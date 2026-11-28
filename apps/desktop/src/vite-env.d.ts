@@ -11,6 +11,8 @@ interface ImportMetaEnv {
   readonly CHEMDRAFT_TOOLBAR_PROFILE?: string;
   // Build-time startup command from vite.config.ts `define`; "" when unset (src/plugins/webStartupCommandName.ts).
   readonly CHEMDRAFT_WEB_STARTUP_COMMAND?: string;
+  // Build-time comma-separated dangerous permissions the startup command may run with; "" when unset.
+  readonly CHEMDRAFT_WEB_STARTUP_ALLOW_PERMISSIONS?: string;
 }
 
 declare module "node:fs" {

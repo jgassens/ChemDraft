@@ -161,8 +161,12 @@ the student draws. Generic: any plugin can use it.
 - **Game build startup command (no API change).** `CHEMDRAFT_WEB_STARTUP_COMMAND` (`--startup-command=`;
   the game scripts set `plugin.nmrGame.play`) runs one preloaded plugin's command once after the
   preloaded plugins load, through MainWindow's ordinary `invoke`, and suppresses the automatic first-run
-  tour. Core, bundled-plugin, unknown and malformed ids are refused with a diagnostic; refused in any
-  Tauri build. `plugins/webStartupCommand{,Name}.ts`. Tests: `plugins/webStartupCommand{.dom,Name}.test.ts`,
+  tour. Core, bundled-plugin, unknown and malformed ids are refused with a diagnostic, as is a plugin
+  declaring a dangerous permission (the diagnostic names it) unless the build lists that permission in
+  `CHEMDRAFT_WEB_STARTUP_ALLOW_PERMISSIONS` (`--startup-allow-permissions=`; only `model.load` is
+  accepted, anything else fails the build; the game scripts set `model.load` because Spectrum Match
+  loads its GNN only on the student's click). Both variables are refused in any Tauri build.
+  `plugins/webStartupCommand{,Name}.ts`. Tests: `plugins/webStartupCommand{.dom,Name}.test.ts`,
   `scripts/desktop-tauri.test.ts`, `scripts/vite-with-web-plugins.test.ts`. Remaining: the hands-on check.
 - **Review fixes.** A live re-run only runs a command the reporting plugin registered itself
   (`PluginPanelController` drops any other `liveRerun` and records `panel-live-rerun-refused`); a

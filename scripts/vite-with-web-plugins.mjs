@@ -7,6 +7,10 @@
 //   --toolbar-profile=<name>   sets CHEMDRAFT_TOOLBAR_PROFILE; vite.config.ts rejects a name no profile has.
 //   --startup-command=<id>     sets CHEMDRAFT_WEB_STARTUP_COMMAND, the preloaded plugin's command the page
 //                              runs once its plugins have loaded (apps/desktop/src/plugins/webStartupCommand.ts).
+//   --startup-allow-permissions=<list>
+//                              sets CHEMDRAFT_WEB_STARTUP_ALLOW_PERMISSIONS, the dangerous permissions that
+//                              command's plugin may declare and still run at startup; vite.config.ts accepts
+//                              only model.load (apps/desktop/src/plugins/webStartupCommandName.ts).
 //
 // Browser build only. The Tauri build never calls this, and the Vite plugin and vite.config.ts refuse to
 // run inside a Tauri build with these variables set (scripts/web-plugins/vitePlugin.ts).
@@ -21,7 +25,8 @@ const DEFAULT_DIR = join(APP_DIR, ".web-plugins");
 
 const LEADING_FLAGS = {
   "--toolbar-profile=": "CHEMDRAFT_TOOLBAR_PROFILE",
-  "--startup-command=": "CHEMDRAFT_WEB_STARTUP_COMMAND"
+  "--startup-command=": "CHEMDRAFT_WEB_STARTUP_COMMAND",
+  "--startup-allow-permissions=": "CHEMDRAFT_WEB_STARTUP_ALLOW_PERMISSIONS"
 };
 
 /** The environment and Vite arguments for one run: leading launcher flags become variables. */

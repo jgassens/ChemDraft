@@ -10,7 +10,7 @@ import { workerChunksGuard, workerRuntimeChunks } from "../../tools/worker-chunk
 import { isTauriBuildEnv, webPluginsVitePlugins } from "../../scripts/web-plugins/vitePlugin";
 import { buildAboutProvenance } from "./src/about/buildProvenance";
 import { toolbarProfileForBuild } from "./src/toolbars/toolbarProfileName";
-import { webStartupCommandForBuild } from "./src/plugins/webStartupCommandName";
+import { webStartupAllowPermissionsForBuild, webStartupCommandForBuild } from "./src/plugins/webStartupCommandName";
 
 import {
   INSTALLED_PLUGIN_URL_PREFIX,
@@ -27,6 +27,12 @@ const toolbarProfile = toolbarProfileForBuild(process.env.CHEMDRAFT_TOOLBAR_PROF
 // Build-time startup command (`dev:web:game` / `build:web:game`): a preloaded plugin's command the browser
 // build runs once its plugins have loaded. Unset is no startup command; refused inside a Tauri build.
 const webStartupCommand = webStartupCommandForBuild(process.env.CHEMDRAFT_WEB_STARTUP_COMMAND, isTauriBuildEnv(process.env));
+// The dangerous permissions that startup command may still run with (the game build: model.load only).
+// Anything outside the allowlist fails the build; refused inside a Tauri build.
+const webStartupAllowPermissions = webStartupAllowPermissionsForBuild(
+  process.env.CHEMDRAFT_WEB_STARTUP_ALLOW_PERMISSIONS,
+  isTauriBuildEnv(process.env)
+);
 
 // fileURLToPath (not URL.pathname) so a checkout path containing spaces — e.g. a git worktree at
 // ".../chemdraw-structure inspector" — decodes to a real filesystem path instead of a "%20" one
@@ -200,6 +206,7 @@ export default defineConfig({
     "import.meta.env.CHEMDRAFT_WKPROFILE": JSON.stringify(process.env.CHEMDRAFT_WKPROFILE === "1" ? "1" : ""),
     "import.meta.env.CHEMDRAFT_TOOLBAR_PROFILE": JSON.stringify(toolbarProfile ?? ""),
     "import.meta.env.CHEMDRAFT_WEB_STARTUP_COMMAND": JSON.stringify(webStartupCommand ?? ""),
+    "import.meta.env.CHEMDRAFT_WEB_STARTUP_ALLOW_PERMISSIONS": JSON.stringify(webStartupAllowPermissions.join(",")),
     __BUILD_STAMP__: JSON.stringify(buildStamp()),
     __WORKTREE_LABEL__: JSON.stringify(worktreeLabel())
   },

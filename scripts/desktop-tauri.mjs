@@ -120,11 +120,23 @@ export function assertNoWebStartupCommand(env) {
   }
 }
 
+// The startup command's permission opt-in (CHEMDRAFT_WEB_STARTUP_ALLOW_PERMISSIONS) is for the browser game
+// build alone, like the command itself; refuse it before anything builds. vite.config.ts refuses it too.
+export function assertNoWebStartupAllowPermissions(env) {
+  if (env.CHEMDRAFT_WEB_STARTUP_ALLOW_PERMISSIONS !== undefined && env.CHEMDRAFT_WEB_STARTUP_ALLOW_PERMISSIONS.trim() !== "") {
+    throw new Error(
+      `CHEMDRAFT_WEB_STARTUP_ALLOW_PERMISSIONS=${env.CHEMDRAFT_WEB_STARTUP_ALLOW_PERMISSIONS} is set, but it is for the browser build only ` +
+        "(pnpm --filter @chemdraft/desktop build:web:game). Unset it to build or run the desktop app."
+    );
+  }
+}
+
 function main() {
   try {
     assertNoWebPluginsDir(process.env);
     assertNoToolbarProfile(process.env);
     assertNoWebStartupCommand(process.env);
+    assertNoWebStartupAllowPermissions(process.env);
   } catch (error) {
     console.error(error.message);
     process.exit(1);

@@ -1383,9 +1383,16 @@ browser build invokes that command once, through the same command path a menu it
 the plugin's command queue and the status line all apply). It runs only if a *preloaded* plugin
 registered it: a core command, a bundled plugin's command, an unknown id or a malformed one is not run,
 and a diagnostic names the reason (plugin diagnostics and the console). If the preloaded plugin failed
-to load, its load failure is the only message. It never runs twice in a page load, and with a startup
+to load, its load failure is the only message. A preloaded plugin that declares any dangerous permission
+is refused too, and the diagnostic names the permission(s) that blocked it: nothing dangerous runs
+without your action, and a build setting is not one. A build may relax this for exactly one permission
+with `CHEMDRAFT_WEB_STARTUP_ALLOW_PERMISSIONS` (via `--startup-allow-permissions=`), a comma-separated
+list in which only `model.load` is accepted; any other name, another dangerous permission included, fails
+the build. The game scripts set it to `model.load`, because Spectrum Match declares `model.load` for its
+GNN but loads the model only when the student clicks its download button. A plugin that declares any
+other dangerous permission is still refused. It never runs twice in a page load, and with a startup
 command set the first-run tour does not open on its own (Help > Take the Tour still opens it). Unset
-(every other script) changes nothing. Like the toolbar profile, a desktop build refuses the variable in
+(every other script) changes nothing. Like the toolbar profile, a desktop build refuses both variables in
 `scripts/desktop-tauri.mjs` and in `vite.config.ts` inside any Tauri build.
 
 At startup the browser build reads `/web-plugins/index.json`. If it is missing, there are no preloaded

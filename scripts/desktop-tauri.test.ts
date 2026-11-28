@@ -145,3 +145,29 @@ describe("web startup command refusal", () => {
     expect(args).toContain("build");
   });
 });
+
+describe("web startup allow-permissions refusal", () => {
+  it.each(["darwin", "win32"])("refuses an inherited CHEMDRAFT_WEB_STARTUP_ALLOW_PERMISSIONS on %s before building, signing or packaging", async (platform) => {
+    vi.spyOn(process, "platform", "get").mockReturnValue(platform as NodeJS.Platform);
+    vi.spyOn(process, "argv", "get").mockReturnValue(["node", "desktop-tauri.mjs", "--package-build", "--bundles", platform === "darwin" ? "dmg" : "nsis"]);
+    const exit = vi.spyOn(process, "exit").mockImplementation(() => { throw new Error("test exit"); });
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.stubEnv("CHEMDRAFT_WEB_STARTUP_ALLOW_PERMISSIONS", "model.load");
+    await expect(import("./desktop-tauri.mjs")).rejects.toThrow("test exit");
+    expect(exit).toHaveBeenCalledWith(1);
+    expect(error).toHaveBeenCalledWith(expect.stringMatching(/CHEMDRAFT_WEB_STARTUP_ALLOW_PERMISSIONS=model\.load is set.*browser build only/));
+    expect(vi.mocked(spawnSync)).not.toHaveBeenCalled();
+  });
+
+  it("allows an unset or empty value, and the build goes ahead", async () => {
+    const { assertNoWebStartupAllowPermissions } = await import("./desktop-tauri.mjs");
+    expect(() => assertNoWebStartupAllowPermissions({})).not.toThrow();
+    expect(() => assertNoWebStartupAllowPermissions({ CHEMDRAFT_WEB_STARTUP_ALLOW_PERMISSIONS: "" })).not.toThrow();
+    expect(() => assertNoWebStartupAllowPermissions({ CHEMDRAFT_WEB_STARTUP_ALLOW_PERMISSIONS: "  " })).not.toThrow();
+    expect(() => assertNoWebStartupAllowPermissions({ CHEMDRAFT_WEB_STARTUP_ALLOW_PERMISSIONS: "model.load" })).toThrow(/browser build only/);
+    vi.resetModules();
+    vi.stubEnv("CHEMDRAFT_WEB_STARTUP_ALLOW_PERMISSIONS", "");
+    const { args } = await build("win32", true);
+    expect(args).toContain("build");
+  });
+});

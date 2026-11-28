@@ -1566,8 +1566,13 @@ start (macOS and Windows).
 - Game build start: with the Spectrum Match plugin staged, a fresh profile on `dev:web:game` (and a
   served `build:web:game`) opens with the board on starter puzzle 1 and no welcome tour; Help > Take the
   Tour still opens it. Reload: the board opens once, not twice. Plain `dev:web:plugins` opens no board and
-  shows the tour as usual. `CHEMDRAFT_WEB_STARTUP_COMMAND=plugin.nmrGame.play pnpm --filter
-  @chemdraft/desktop build` must refuse to start (macOS and Windows).
+  shows the tour as usual. The board opens although the plugin declares `model.load` (the game scripts
+  pass `--startup-allow-permissions=model.load`), and no model downloads or loads until you click the
+  panel's download button. `CHEMDRAFT_WEB_STARTUP_COMMAND=plugin.nmrGame.play pnpm --filter
+  @chemdraft/desktop build` and `CHEMDRAFT_WEB_STARTUP_ALLOW_PERMISSIONS=model.load pnpm --filter
+  @chemdraft/desktop build` must each refuse to start (macOS and Windows), and from `apps/desktop`,
+  `node ../../scripts/vite-with-web-plugins.mjs --startup-allow-permissions=network.fetch build` must fail
+  with a message naming `network.fetch`.
 
 ## NMR panel (macOS and Windows)
 

@@ -194,6 +194,31 @@ describe("decideWebStartupCommand", () => {
     })).toEqual({ kind: "refuse", message: expect.stringMatching(/declares the dangerous permissions document\.write, network\.fetch,/) });
   });
 
+  it("by default refuses a plugin whose only dangerous permission is model.load", () => {
+    const lookup = (id: string) => id === BOARD_COMMAND ? { id, title: id, source: "plugin" as const, pluginId: PRELOADED_ID } : undefined;
+    const modelOnly: WebPreloadedPluginEntry = { ...entry, manifest: { ...manifest, permissions: ["ui.panel", "model.load"] } };
+    expect(decideWebStartupCommand({ commandId: BOARD_COMMAND, preloaded: [modelOnly], failures: [], getCommand: lookup }))
+      .toEqual({ kind: "refuse", message: expect.stringMatching(/declares the dangerous permission model\.load,/) });
+    expect(decideWebStartupCommand({ commandId: BOARD_COMMAND, preloaded: [modelOnly], failures: [], getCommand: lookup, allowedPermissions: [] }))
+      .toEqual({ kind: "refuse", message: expect.stringMatching(/declares the dangerous permission model\.load,/) });
+  });
+
+  it("with model.load allowed, runs a model.load-only plugin and still refuses one that also declares another, naming only that one", () => {
+    const lookup = (id: string) => id === BOARD_COMMAND ? { id, title: id, source: "plugin" as const, pluginId: PRELOADED_ID } : undefined;
+    const withPermissions = (permissions: PluginPermission[]): WebPreloadedPluginEntry => ({ ...entry, manifest: { ...manifest, permissions } });
+    const decide = (permissions: PluginPermission[]) => decideWebStartupCommand({
+      commandId: BOARD_COMMAND, preloaded: [withPermissions(permissions)], failures: [], getCommand: lookup, allowedPermissions: ["model.load"]
+    });
+    expect(decide(["ui.panel", "plugin.storage", "model.load"])).toEqual({ kind: "run", commandId: BOARD_COMMAND, pluginId: PRELOADED_ID });
+    expect(decide(["ui.panel", "model.load", "network.fetch"])).toEqual({
+      kind: "refuse",
+      message: `Startup command "${BOARD_COMMAND}" was not run: its plugin "${PRELOADED_ID}" declares the dangerous permission network.fetch, so its commands run only when you choose them.`
+    });
+    for (const permission of dangerousPluginPermissions.filter(name => name !== "model.load")) {
+      expect(decide(["model.load", permission])).toEqual({ kind: "refuse", message: expect.stringContaining(`declares the dangerous permission ${permission},`) });
+    }
+  });
+
   it("runs a plugin with Spectrum Match's exact permission set, none of which is dangerous", () => {
     const spectrumMatch: PluginPermission[] = ["document.read", "selection.read", "chemistry.compute", "ui.menu", "ui.panel", "plugin.storage"];
     for (const permission of spectrumMatch) expect(dangerousPluginPermissions as readonly string[]).not.toContain(permission);

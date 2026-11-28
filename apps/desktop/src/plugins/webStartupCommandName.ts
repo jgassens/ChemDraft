@@ -28,3 +28,48 @@ export function webStartupCommandForBuild(value: string | undefined, tauriBuild:
   }
   return parseWebStartupCommand(value);
 }
+
+export const WEB_STARTUP_ALLOW_PERMISSIONS_ENV = "CHEMDRAFT_WEB_STARTUP_ALLOW_PERMISSIONS";
+
+/**
+ * The dangerous permissions a build may let its startup command run with
+ * (`CHEMDRAFT_WEB_STARTUP_ALLOW_PERMISSIONS`). Only `model.load`: the game build's plugin declares it but
+ * loads a model only when the student clicks its download button, so opening its board at startup does
+ * nothing dangerous. Every other dangerous permission keeps a startup plugin refused (AGENTS.md §3.2).
+ */
+export const WEB_STARTUP_ALLOWABLE_PERMISSIONS = ["model.load"] as const;
+export type WebStartupAllowablePermission = (typeof WEB_STARTUP_ALLOWABLE_PERMISSIONS)[number];
+
+/**
+ * Parses the comma-separated `CHEMDRAFT_WEB_STARTUP_ALLOW_PERMISSIONS`. Unset or blank is none (today's
+ * behaviour: any dangerous permission refuses the startup command). Any name outside
+ * `WEB_STARTUP_ALLOWABLE_PERMISSIONS`, an empty entry included, throws, so a typo or a broader opt-in fails
+ * the build instead of shipping.
+ */
+export function parseWebStartupAllowPermissions(value: string | undefined): WebStartupAllowablePermission[] {
+  if (value === undefined || value.trim() === "") return [];
+  const allowable = new Set<string>(WEB_STARTUP_ALLOWABLE_PERMISSIONS);
+  const names = value.split(",").map(name => name.trim());
+  const rejected = names.filter(name => !allowable.has(name));
+  if (rejected.length > 0) {
+    throw new Error(
+      `${WEB_STARTUP_ALLOW_PERMISSIONS_ENV}="${value}" lists ${rejected.map(name => (name ? `"${name}"` : "an empty entry")).join(", ")}; ` +
+        `a startup command may only be allowed to run with ${WEB_STARTUP_ALLOWABLE_PERMISSIONS.join(", ")}.`
+    );
+  }
+  return [...new Set(names)] as WebStartupAllowablePermission[];
+}
+
+/**
+ * The startup command's allowed dangerous permissions for this Vite run. Browser build only, like the
+ * startup command itself: inside a Tauri build any non-empty value is refused.
+ */
+export function webStartupAllowPermissionsForBuild(value: string | undefined, tauriBuild: boolean): WebStartupAllowablePermission[] {
+  if (tauriBuild && value !== undefined && value.trim() !== "") {
+    throw new Error(
+      `${WEB_STARTUP_ALLOW_PERMISSIONS_ENV}="${value}" is set inside a Tauri build. It is for the browser build only ` +
+        "(pnpm --filter @chemdraft/desktop build:web:game). Unset it to build or run the desktop app."
+    );
+  }
+  return parseWebStartupAllowPermissions(value);
+}

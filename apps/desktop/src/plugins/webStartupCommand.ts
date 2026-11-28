@@ -7,7 +7,10 @@
  * by a *preloaded* plugin may run this way: core commands and bundled-plugin commands are refused, as is
  * an id that is not a well-formed command id, each with a specific diagnostic. A preloaded plugin that
  * declares any dangerous permission (`dangerousPluginPermissions`) is refused too: nothing dangerous runs
- * without explicit user action (AGENTS.md §3.2), and a build-time variable is not one. When the command
+ * without explicit user action (AGENTS.md §3.2), and a build-time variable is not one. The one exception
+ * is a permission the build lists in `CHEMDRAFT_WEB_STARTUP_ALLOW_PERMISSIONS` (only `model.load` may be
+ * listed; the game build lists it because its plugin loads a model only when the student clicks to
+ * download it); any other dangerous permission still refuses, and the refusal names it. When the command
  * is unknown and a preloaded plugin that could have registered it failed to load, that failure is already
  * on the status line and nothing more is said; an unrelated failure does not hide an unknown id. It runs
  * at most once per page load, so a dev-server hot reload that remounts the app does not run it again. A
@@ -21,10 +24,14 @@ import { useEffect, useRef } from "react";
 
 import type { TourMode } from "../tour/tourState";
 import type { WebPreloadedPluginEntry, WebPreloadedPluginFailure } from "./webPreloadedPlugins";
-import { parseWebStartupCommand } from "./webStartupCommandName";
+import { parseWebStartupAllowPermissions, parseWebStartupCommand } from "./webStartupCommandName";
 
 /** This build's startup command; `undefined` for every desktop build and the normal web build. */
 export const webStartupCommandId = parseWebStartupCommand(import.meta.env.CHEMDRAFT_WEB_STARTUP_COMMAND);
+
+/** Dangerous permissions this build lets the startup command run with; empty for every build but the
+ *  game build. vite.config.ts has already validated the list, so this cannot throw in a built app. */
+export const webStartupAllowedPermissions: readonly string[] = parseWebStartupAllowPermissions(import.meta.env.CHEMDRAFT_WEB_STARTUP_ALLOW_PERMISSIONS);
 
 export const WEB_STARTUP_COMMAND_DIAGNOSTIC = "web-startup-command-refused";
 
@@ -42,9 +49,14 @@ export interface WebStartupCommandContext {
   failures: readonly WebPreloadedPluginFailure[];
   /** The app's command registry lookup. */
   getCommand: (commandId: string) => CommandDefinition | undefined;
+  /** Dangerous permissions the owning plugin may declare and still run (default: this build's
+   *  `CHEMDRAFT_WEB_STARTUP_ALLOW_PERMISSIONS`). */
+  allowedPermissions?: readonly string[];
 }
 
-export function decideWebStartupCommand({ commandId, preloaded, failures, getCommand }: WebStartupCommandContext): WebStartupCommandDecision {
+export function decideWebStartupCommand({
+  commandId, preloaded, failures, getCommand, allowedPermissions = webStartupAllowedPermissions
+}: WebStartupCommandContext): WebStartupCommandDecision {
   const prefix = `Startup command "${commandId}" was not run:`;
   if (!isValidToolsetCommandId(commandId)) {
     return { kind: "refuse", message: `${prefix} it is not a valid command id.` };
@@ -64,7 +76,8 @@ export function decideWebStartupCommand({ commandId, preloaded, failures, getCom
       : "ChemDraft itself";
     return { kind: "refuse", message: `${prefix} it is registered by ${registeredBy}; only a preloaded plugin's command may run at startup.` };
   }
-  const dangerous = new Set<string>(dangerousPluginPermissions);
+  const allowed = new Set(allowedPermissions);
+  const dangerous = new Set<string>(dangerousPluginPermissions.filter(permission => !allowed.has(permission)));
   const declaredDangerous = owner.manifest.permissions.filter(permission => dangerous.has(permission));
   if (declaredDangerous.length > 0) {
     return {
@@ -111,6 +124,8 @@ export interface UseWebStartupCommandOptions {
   invoke: (commandId: string) => void | Promise<void>;
   /** Records a refusal or a failed invocation (plugin diagnostics and the console). */
   report: (message: string) => void;
+  /** Defaults to this build's `CHEMDRAFT_WEB_STARTUP_ALLOW_PERMISSIONS`. */
+  allowedPermissions?: readonly string[];
 }
 
 /** Runs the startup command once per page load, after the preloaded plugins have loaded. A ref guards the
@@ -125,8 +140,8 @@ export function useWebStartupCommand(options: UseWebStartupCommandOptions): void
     if (settledRef.current || !commandId || !enabled || !preloadedLoad) return;
     settledRef.current = true;
     if (!claimWebStartupCommandForPage()) return;
-    const { getCommand, invoke, report } = current.current;
-    const decision = decideWebStartupCommand({ commandId, preloaded: preloadedLoad.loaded, failures: preloadedLoad.failures, getCommand });
+    const { getCommand, invoke, report, allowedPermissions } = current.current;
+    const decision = decideWebStartupCommand({ commandId, preloaded: preloadedLoad.loaded, failures: preloadedLoad.failures, getCommand, allowedPermissions });
     if (decision.kind === "refuse") {
       report(decision.message);
       return;
