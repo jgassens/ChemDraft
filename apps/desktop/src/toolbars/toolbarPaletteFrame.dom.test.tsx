@@ -13,6 +13,8 @@ import {
   webFloatingPaletteWidth,
   type DesktopToolsetRegistry
 } from "../toolsets";
+import { allShellCommands } from "../commands";
+import { createPhase4Document } from "../documentWorkflow";
 import { MAIN_TOOLBAR_DEFAULTS_REVISION } from "./toolbarLayoutState";
 import { applyToolbarProfile } from "./toolbarProfile";
 import { WebFloatingPaletteSection } from "./WebFloatingPaletteSection";
@@ -218,6 +220,7 @@ describe("browser floating Main toolbar frame", () => {
     expectEveryItemInside(layout);
     // The last column the hands-on check saw spill out of the frame.
     expect(layout.items.map(item => item.id)).toEqual(expect.arrayContaining(["tool.charge", "structure.cleanup2d"]));
+    expect(layout.items.map(item => item.id)).toEqual(expect.arrayContaining(["edit.undo", "edit.redo"]));
   });
 
   it("holds every item after the user changes the profile's Main toolbar", () => {
@@ -401,5 +404,83 @@ describe("webFloatingPalettePosition", () => {
     expect(left.dataset.paletteWidth).toBe(String(rendered));
     const right = render(10_000);
     expect(right.dataset.paletteX).toBe(String(1024 - WEB_FLOATING_PALETTE_GRAB_MARGIN_PX));
+  });
+});
+
+describe("molecule-drawing Main toolbar Undo and Redo buttons", () => {
+  const registry = new ToolsetRegistry(applyToolbarProfile(desktopToolsets, "molecule-drawing"));
+  const live = (canUndo: boolean, canRedo: boolean) => allShellCommands(
+    createPhase4Document(), undefined, { structureSearchEnabled: true, availability: { canUndo, canRedo } }
+  );
+
+  function renderMain(canUndo: boolean, canRedo: boolean, onInvoke: (commandId: string) => void) {
+    const toolset = registry.require("core.main");
+    const overrides = new Map(live(canUndo, canRedo).map(command => [command.id, command]));
+    const groups = getToolsetPaletteGroups(toolset.id, registry, overrides, false).map(group => group.items);
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    act(() => root!.render(
+      <ToolPalette
+        itemGroups={groups}
+        gridLayout={toolset.gridLayout}
+        mode="floating"
+        orientation={toolset.gridLayout?.orientation ?? "vertical"}
+        title={toolset.title}
+        toolsetId={toolset.id}
+        platform="macos"
+        onInvoke={onInvoke}
+      />
+    ));
+    const button = (id: string) => container!.querySelector<HTMLButtonElement>(`button[data-command-id="${id}"]`)!;
+    return { undo: button("edit.undo"), redo: button("edit.redo") };
+  }
+
+  /** A real mouse click: pointerdown, mousedown, pointerup, mouseup, click. */
+  function click(button: HTMLButtonElement): void {
+    act(() => {
+      for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "click"]) {
+        button.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button: 0 }));
+      }
+    });
+  }
+
+  it("draws the app's own undo and redo icons, with the shortcut in the tooltip", () => {
+    const { undo, redo } = renderMain(true, true, () => {});
+    expect(undo.disabled).toBe(false);
+    expect(redo.disabled).toBe(false);
+    expect(undo.querySelector("svg")).not.toBeNull();
+    expect(redo.querySelector("svg")).not.toBeNull();
+    expect(undo.querySelector("svg")!.innerHTML).not.toBe(redo.querySelector("svg")!.innerHTML);
+    expect(undo.dataset.tooltip).toBe(`Undo (${undo.dataset.shortcutLabel})`);
+    expect(redo.dataset.tooltip).toBe(`Redo (${redo.dataset.shortcutLabel})`);
+    expect(undo.dataset.shortcutLabel).not.toBe("No shortcut");
+    expect(redo.dataset.shortcutLabel).not.toBe("No shortcut");
+    expect(redo.dataset.shortcutLabel).not.toBe(undo.dataset.shortcutLabel);
+  });
+
+  it("is disabled with nothing to undo or redo, and a click on a disabled button invokes nothing", () => {
+    const onInvoke = vi.fn();
+    const { undo, redo } = renderMain(false, false, onInvoke);
+    expect(undo.disabled).toBe(true);
+    expect(redo.disabled).toBe(true);
+    click(undo);
+    click(redo);
+    expect(onInvoke).not.toHaveBeenCalled();
+  });
+
+  it("invokes edit.undo / edit.redo exactly once per click", () => {
+    const onInvoke = vi.fn();
+    const { undo, redo } = renderMain(true, true, onInvoke);
+    click(undo);
+    expect(onInvoke.mock.calls).toEqual([["edit.undo"]]);
+    click(redo);
+    expect(onInvoke.mock.calls).toEqual([["edit.undo"], ["edit.redo"]]);
+  });
+
+  it("enables only the side that has history", () => {
+    const { undo, redo } = renderMain(true, false, () => {});
+    expect(undo.disabled).toBe(false);
+    expect(redo.disabled).toBe(true);
   });
 });

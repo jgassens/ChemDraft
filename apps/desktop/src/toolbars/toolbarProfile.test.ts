@@ -10,8 +10,9 @@ import {
   placePaletteGridItems,
   type DesktopToolsetDefinition
 } from "../toolsets";
+import { createPhase4Document } from "../documentWorkflow";
 import { MAIN_TOOLBAR_DEFAULTS_REVISION } from "./toolbarLayoutState";
-import { applyToolbarProfile, MOLECULE_DRAWING_MAIN_ITEM_IDS } from "./toolbarProfile";
+import { applyToolbarProfile, MOLECULE_DRAWING_MAIN_ITEM_IDS, MOLECULE_DRAWING_SHELL_COMMAND_IDS } from "./toolbarProfile";
 import { parseToolbarProfileName, TOOLBAR_PROFILE_NAMES, toolbarProfileForBuild } from "./toolbarProfileName";
 
 const OTHER_CORE_TOOLSETS = [
@@ -95,6 +96,16 @@ describe("no toolbar profile (every desktop build and the normal web build)", ()
     expect(mainItemIds(registry)).toContain("tool.text");
     expect(mainItemIds(registry)).not.toContain("tool.chain");
   });
+
+  it("adds no Undo or Redo button to any toolbar", () => {
+    const registry = createDesktopToolsetRegistry();
+    for (const toolset of registry.listToolsets()) {
+      const ids = getToolsetPaletteGroups(toolset.id, registry, new Map(), false)
+        .flatMap(group => group.items.map(item => item.id));
+      expect(ids).not.toContain("edit.undo");
+      expect(ids).not.toContain("edit.redo");
+    }
+  });
 });
 
 describe("molecule-drawing toolbar profile", () => {
@@ -156,6 +167,11 @@ describe("molecule-drawing toolbar profile", () => {
     );
     // Then the divider, the full height of the toolbar, right after the zoom group.
     expect(at("core.main.divider.1")).toMatchObject({ column: 4, row: 0, rowSpan: 2 });
+    // Undo over Redo in one column of their own, then a second divider before the drawing tools.
+    expect(at("edit.undo")).toEqual({ column: 5, row: 0, colSpan: 1, rowSpan: 1 });
+    expect(at("edit.redo")).toEqual({ column: 5, row: 1, colSpan: 1, rowSpan: 1 });
+    expect(at("core.main.divider.2")).toMatchObject({ column: 6, row: 0, rowSpan: 2 });
+    expect(at("tool.bond")).toEqual({ column: 7, row: 0, colSpan: 1, rowSpan: 1 });
 
     // No empty cell anywhere before the last column.
     const columns = Math.max(...placements.map(placement => placement.column + placement.colSpan));
@@ -174,7 +190,7 @@ describe("molecule-drawing toolbar profile", () => {
       for (let row = 0; row < rows; row += 1) if (!occupied.has(`${column},${row}`)) empty.push(`${column},${row}`);
     }
     expect(empty).toEqual([]);
-    expect(columns).toBe(10);
+    expect(columns).toBe(12);
   });
 
   it("keeps the flyouts of Bond, Double Bond, Chain, Rings and Charge", () => {
@@ -192,6 +208,52 @@ describe("molecule-drawing toolbar profile", () => {
     for (const item of items) {
       if (item.primary.type === "command") expect(item.primary.command.enabled ?? true).toBe(true);
     }
+  });
+
+  it("adds Undo and Redo buttons backed by the shell commands, enabled only while there is history", () => {
+    expect([...MOLECULE_DRAWING_SHELL_COMMAND_IDS]).toEqual(["edit.undo", "edit.redo"]);
+    const shell = (canUndo: boolean, canRedo: boolean) => gameCommands.allShellCommands(
+      createPhase4Document(), undefined, { structureSearchEnabled: true, availability: { canUndo, canRedo } }
+    );
+    for (const id of MOLECULE_DRAWING_SHELL_COMMAND_IDS) expect(gameShell.SHELL_COMMAND_IDS).toContain(id);
+    // Presentation mirrors the shell command: title, its original icon and its shortcut.
+    const plain = game.getToolsetPaletteGroups("core.main", gameRegistry(), new Map(), false).flatMap(group => group.items);
+    for (const id of ["edit.undo", "edit.redo"]) {
+      const item = plain.find(candidate => candidate.id === id)!;
+      const command = shell(true, true).find(candidate => candidate.id === id)!;
+      expect(item.primary).toMatchObject({ type: "command", command: { id } });
+      expect(item).toMatchObject({ kind: "button", label: command.title, icon: command.icon, submenu: null });
+      expect(item.tooltip).toMatchObject({ title: command.title, shortcut: command.shortcut });
+      expect(item.tooltip.shortcutLabel).toBeTruthy();
+      // A profile default, not a user's toolbar addition.
+      expect(item.customAddition).toBeUndefined();
+    }
+    expect(plain.find(item => item.id === "edit.undo")?.icon).toBe("undo");
+    expect(plain.find(item => item.id === "edit.redo")?.icon).toBe("redo");
+
+    // On screen the palette merges the live shell commands, as MainWindow does with shellCommandsById.
+    const enabled = (canUndo: boolean, canRedo: boolean) => {
+      const overrides = new Map(shell(canUndo, canRedo).map(command => [command.id, command]));
+      const items = game.getToolsetPaletteGroups("core.main", gameRegistry(), overrides, false).flatMap(group => group.items);
+      return ["edit.undo", "edit.redo"].map(id => {
+        const primary = items.find(item => item.id === id)!.primary;
+        return primary.type === "command" ? primary.command.enabled !== false : undefined;
+      });
+    };
+    expect(enabled(false, false)).toEqual([false, false]);
+    expect(enabled(true, false)).toEqual([true, false]);
+    expect(enabled(false, true)).toEqual([false, true]);
+    expect(enabled(true, true)).toEqual([true, true]);
+  });
+
+  it("survives a saved layout reload with Undo and Redo where the profile puts them", () => {
+    const userLayout: ToolsetLayoutState = {
+      version: 1,
+      mainToolbarDefaultsRevision: MAIN_TOOLBAR_DEFAULTS_REVISION,
+      toolsetOverrides: [{ toolsetId: "core.main", visible: true }],
+      userToolsets: []
+    };
+    expect(gameMainItemIds(gameRegistry(userLayout))).toEqual([...MOLECULE_DRAWING_MAIN_ITEM_IDS]);
   });
 
   it("starts every other core toolset hidden and leaves plugin toolsets alone", () => {
