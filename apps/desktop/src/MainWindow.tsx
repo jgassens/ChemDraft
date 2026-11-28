@@ -1945,7 +1945,29 @@ function guardedClipboardPasteDecision(read: ClipboardReadPayload): GuardedClipb
   return { kind: "decided", payload, decision: tableClipboardDecisionBeforePicture(payload) };
 }
 
-const CURRENT_BUILD_STAMP = "11.28.08.10-opus";
+const CURRENT_BUILD_STAMP = "11.28.10.05-opus";
+
+/** The shell history commands, whose quick-action copies carry live undo/redo availability. */
+const SHELL_HISTORY_COMMAND_IDS: ReadonlySet<string> = new Set(["edit.undo", "edit.redo"]);
+
+/**
+ * The commands the document window binds keys for. A toolbar copy of Undo or Redo (the molecule-drawing
+ * profile's Main, or one added from the Customize gallery) is enabled by default and carries the same
+ * shortcut, so feeding it to the registry would keep Cmd/Ctrl+Z (and the redo chords) bound while there
+ * is nothing to undo. The quick-action copy owns those commands' shortcuts and availability, so the
+ * toolbar copy is left out of the shortcut list only; the toolbar button itself still takes its enabled
+ * state from the live command.
+ */
+export function mainWindowShortcutCommands(
+  state: Parameters<typeof createMainWindowShortcutCommands>[0],
+  overrides?: Parameters<typeof createMainWindowShortcutCommands>[1],
+  platform?: ShortcutPlatform
+): CommandSpec[] {
+  const ownedByQuickActions = new Set(state.quickActions.map(command => command.id));
+  const toolCommandSpecs = state.toolCommandSpecs.filter(command =>
+    !(SHELL_HISTORY_COMMAND_IDS.has(command.id) && ownedByQuickActions.has(command.id)));
+  return createMainWindowShortcutCommands({ ...state, toolCommandSpecs }, overrides, platform);
+}
 
 /** How a command is invoked. `liveRerunStillWanted` marks a live panel's automatic re-run: a queued
  *  one that reaches the front of its plugin's queue starts only while this still returns true. */
@@ -3886,7 +3908,7 @@ export function MainWindow({
     void broadcastToolsetCommandSpecs(shellCommandSpecsRef.current).catch(() => undefined);
   }, [shellCommandSpecsSignature]);
   const shortcutCommands = useMemo(
-    () => createMainWindowShortcutCommands({ quickActions, layerActions, toolCommandSpecs }, shortcutOverrides, shortcutPlatform),
+    () => mainWindowShortcutCommands({ quickActions, layerActions, toolCommandSpecs }, shortcutOverrides, shortcutPlatform),
     [shortcutOverrides, shortcutPlatform, layerActions, quickActions, toolCommandSpecs]
   );
   const shortcutRegistry = useMemo(
