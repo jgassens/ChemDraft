@@ -3837,9 +3837,13 @@ textarea:focus-visible,
   display: grid;
   align-items: start;
   justify-items: center;
-  min-width: max(900px, calc((var(--page-layout-width) * var(--page-scale)) + 136px));
+  /* --page-stage-inset-left/right: room the game build's initial view reserves beside the page for a
+     panel docked over the canvas, so CSS centring lands in the visible part (initialPageView.ts).
+     Unset in every other build, where they are 0px and the stage is as before. */
+  min-width: max(900px, calc((var(--page-layout-width) * var(--page-scale)) + 136px
+    + var(--page-stage-inset-left, 0px) + var(--page-stage-inset-right, 0px)));
   min-height: max(1180px, calc((var(--page-layout-height) * var(--page-scale)) + 120px));
-  padding: 44px 68px 76px;
+  padding: 44px calc(68px + var(--page-stage-inset-right, 0px)) 76px calc(68px + var(--page-stage-inset-left, 0px));
   /* The content under the pointer during a pinch must also opt out of native
      touch gestures so the editor's zoom handlers stay in control. */
   touch-action: none;
@@ -3847,7 +3851,7 @@ textarea:focus-visible,
 
 .canvas-region.rulers-visible .page-stage {
   padding-top: 76px;
-  padding-left: 100px;
+  padding-left: calc(100px + var(--page-stage-inset-left, 0px));
 }
 
 .document-board {

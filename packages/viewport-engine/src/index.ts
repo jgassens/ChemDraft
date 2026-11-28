@@ -166,6 +166,60 @@ export function zoomViewportBy(viewport: ViewportState, scaleDelta: number, foca
   return zoomViewportAtPoint(viewport, viewport.scale * scaleDelta, focalScreenPoint);
 }
 
+/** A horizontal stretch of screen, left inclusive, right exclusive. */
+export interface HorizontalSpan {
+  left: number;
+  right: number;
+}
+
+/**
+ * The part of a viewport's width that rectangles docked over it leave visible. An occluder that
+ * overlaps the viewport trims the edge it sits nearer to: one whose centre lies right of the
+ * viewport's centre moves the right edge in to its left side, one left of it moves the left edge in
+ * to its right side. Occluders that miss the viewport, or have no area, are ignored.
+ */
+export function unoccludedHorizontalSpan(viewport: ViewportRect, occluders: readonly ViewportRect[]): HorizontalSpan {
+  const viewportRight = viewport.x + viewport.width;
+  const viewportBottom = viewport.y + viewport.height;
+  const centre = viewport.x + viewport.width / 2;
+  let left = viewport.x;
+  let right = viewportRight;
+  for (const rect of occluders) {
+    if (!(rect.width > 0 && rect.height > 0)) continue;
+    const overlaps = rect.x < viewportRight && rect.x + rect.width > viewport.x
+      && rect.y < viewportBottom && rect.y + rect.height > viewport.y;
+    if (!overlaps) continue;
+    if (rect.x + rect.width / 2 >= centre) right = Math.min(right, Math.max(rect.x, viewport.x));
+    else left = Math.max(left, Math.min(rect.x + rect.width, viewportRight));
+  }
+  return { left, right: Math.max(left, right) };
+}
+
+/**
+ * Screen x of a page's left edge that centres a page `pageWidth` wide in `span`; when the span is
+ * narrower than the page, the page's left edge sits on the span's left edge instead.
+ */
+export function centredPageLeft(span: HorizontalSpan, pageWidth: number): number {
+  const width = span.right - span.left;
+  return width > pageWidth ? span.left + (width - pageWidth) / 2 : span.left;
+}
+
+/**
+ * The scroll position that moves a page whose left/top edge is currently at `pageScreen` (screen
+ * coordinates, at the current scroll) to `targetScreen`. Pass the current scroll offsets; the result
+ * is not clamped to the scroll range, which the scroll container does itself.
+ */
+export function scrollToPlacePage(
+  scroll: Point,
+  pageScreen: Point,
+  targetScreen: Point
+): Point {
+  return {
+    x: scroll.x + pageScreen.x - targetScreen.x,
+    y: scroll.y + pageScreen.y - targetScreen.y
+  };
+}
+
 export function wheelDeltaToZoomFactor(deltaY: number, sensitivity = 0.002): number {
   return Math.exp(-deltaY * sensitivity);
 }

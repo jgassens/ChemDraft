@@ -102,7 +102,9 @@ export function PluginPanelSurface(props: PluginPanelSurfaceProps) {
     .join(" ");
 
   return (
-    <div className={className} data-testid="plugin-surface">
+    // data-canvas-occluder: docked over the canvas, so the game build's initial view centres the
+    // page in what it leaves visible (initialPageView.ts).
+    <div className={className} data-testid="plugin-surface" data-canvas-occluder="">
       {openPanel ? (
         <OpenPanelView
           panel={openPanel}

@@ -168,6 +168,20 @@ the student draws. Generic: any plugin can use it.
   loads its GNN only on the student's click). Both variables are refused in any Tauri build.
   `plugins/webStartupCommand{,Name}.ts`. Tests: `plugins/webStartupCommand{.dom,Name}.test.ts`,
   `scripts/desktop-tauri.test.ts`, `scripts/vite-with-web-plugins.test.ts`. Remaining: the hands-on check.
+- **Game build initial view (no API change).** The `molecule-drawing` profile also opens the page at
+  120% (the first tab's `createViewportState` scale) and centres it horizontally in the part of the
+  canvas no in-window panel covers, top of the page in view. Surfaces docked over the canvas carry
+  `data-canvas-occluder` (the browser build's plugin surface); `measureInitialPageView` measures them,
+  and viewport-engine's `unoccludedHorizontalSpan` / `centredPageLeft` / `scrollToPlacePage` give the
+  visible span, target and scroll. The page stage reserves the covered width as
+  `--page-stage-inset-left/right` padding (0px when unset, so other builds lay out as before), so the
+  page under the panel stays reachable by scrolling at any zoom; when the visible span is narrower than
+  the page, the page's left edge sits on the span's left edge. It centres at first layout and once more
+  when the panel first docks, never after a zoom or a scroll it did not make. Not saved as a
+  preference; the browser build restores no session, so every load re-applies it. New tabs open at
+  100% as before. At 1440x900 (overlay scrollbars, Letter page): visible 0-1002px, inset 438px, page
+  979.2px wide at 11.4px, scroll 56.6px. `initialPageView.ts`. Tests: `initialPageView{,.dom}.test.ts`,
+  `packages/viewport-engine/src/index.test.ts`. Remaining: the hands-on check.
 - **Review fixes.** A live re-run only runs a command the reporting plugin registered itself
   (`PluginPanelController` drops any other `liveRerun` and records `panel-live-rerun-refused`); a
   queued live re-run is dropped when it reaches the front if its panel closed, its plugin unloaded or

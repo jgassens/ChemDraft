@@ -1395,6 +1395,13 @@ command set the first-run tour does not open on its own (Help > Take the Tour st
 (every other script) changes nothing. Like the toolbar profile, a desktop build refuses both variables in
 `scripts/desktop-tauri.mjs` and in `vite.config.ts` inside any Tauri build.
 
+The `molecule-drawing` profile also sets the game's **initial view**: the page opens at 120%, centred in
+the part of the canvas the in-window plugin panel does not cover, with its top in view (on a window too
+narrow for that, the page's left edge sits at the canvas's left edge). When the panel opens after the
+first layout, as the startup command's board does, the page is centred again once, unless you have
+already zoomed or scrolled. Nothing is saved, so every load starts the same way; other builds keep the
+100% start.
+
 At startup the browser build reads `/web-plugins/index.json`. If it is missing, there are no preloaded
 plugins and nothing is reported. Each listed package is loaded from its own same-origin directory
 through `loadPackagedPlugin`, after the same checks as an installed plugin: manifest schema, the

@@ -1573,6 +1573,15 @@ start (macOS and Windows).
   @chemdraft/desktop build` must each refuse to start (macOS and Windows), and from `apps/desktop`,
   `node ../../scripts/vite-with-web-plugins.mjs --startup-allow-permissions=network.fetch build` must fail
   with a message naming `network.fetch`.
+- Game build initial view: in a 1440x900 browser window, a fresh `dev:web:game` load (and a served
+  `build:web:game`) shows 120% in the zoom widget, the page's top edge in view, and the page centred
+  between the canvas's left edge and the Spectrum Match board's left edge (equal gaps, about 11px each;
+  with always-shown scrollbars the canvas is 15px narrower, so check the gaps are equal rather than the
+  number). Scroll right: the part of the page under the board comes into view. Reload: the same view.
+  Narrow the window until the gap would be negative and reload: the page's left edge sits on the
+  canvas's left edge. Scroll or zoom before the board appears (throttle the network), then let it open:
+  the view does not jump. Plain `dev:web:plugins` and the desktop app open at 100% with the page centred
+  in the whole canvas, as before.
 
 ## NMR panel (macOS and Windows)
 

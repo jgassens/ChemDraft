@@ -916,6 +916,7 @@ import {
 import {
   createDefaultVisibleToolsetIds,
   defaultVisibleToolsetIds,
+  desktopToolbarProfile,
   desktopToolbarProfileVisibility,
   desktopToolsetRegistry,
   compoundLayoutRegistry,
@@ -957,6 +958,20 @@ import { usePluginRuntime, pluginCommandFailure } from "./plugins/usePluginRunti
 import { isTauriHost } from "./plugins/pluginStagingFs";
 import { tourModeForStartupCommand, useWebStartupCommand, WEB_STARTUP_COMMAND_DIAGNOSTIC, webStartupCommandId } from "./plugins/webStartupCommand";
 import { PluginPanelSurface } from "./plugins/PluginPanelSurface";
+import {
+  CANVAS_OCCLUDER_ATTRIBUTE,
+  createInitialPageViewProgress,
+  initialPageScroll,
+  initialPageViewForProfile,
+  initialViewportOptions,
+  measureInitialPageView,
+  pageStageInsetCssVars,
+  recordInitialPageViewCentred,
+  settleInitialPageView,
+  shouldCentreInitialPageView,
+  type InitialPageViewMeasurement,
+  type PageStageInset
+} from "./initialPageView";
 import { PLUGIN_DIAGNOSTICS_COMMAND_ID } from "./plugins/pluginMenuModel";
 import { buildPluginSelectionSnapshot, computeObjectFingerprint } from "./plugins/selectionSnapshot";
 import type { OpenPluginPanel } from "./plugins/types";
@@ -1945,7 +1960,9 @@ function guardedClipboardPasteDecision(read: ClipboardReadPayload): GuardedClipb
   return { kind: "decided", payload, decision: tableClipboardDecisionBeforePicture(payload) };
 }
 
-const CURRENT_BUILD_STAMP = "11.28.10.05-opus";
+const CURRENT_BUILD_STAMP = "11.28.11.40-opus";
+/** The game build's starting zoom and centring (initialPageView.ts); undefined in every other build. */
+const buildInitialPageView = initialPageViewForProfile(desktopToolbarProfile);
 
 /** The shell history commands, whose quick-action copies carry live undo/redo availability. */
 const SHELL_HISTORY_COMMAND_IDS: ReadonlySet<string> = new Set(["edit.undo", "edit.redo"]);
@@ -3188,8 +3205,14 @@ export function MainWindow({
   const artStyleQaEnabled = useMemo(() => shouldEnableArtStyleQaLayer(), []);
   const [artStyleQaRunCount, setArtStyleQaRunCount] = useState(0);
   const [viewport, setViewport] = useState(() =>
-    createViewportState({ rulerUnit: rulerUnitForDocument(initialDocument) })
+    createViewportState({ rulerUnit: rulerUnitForDocument(initialDocument), ...initialViewportOptions(buildInitialPageView) })
   );
+  // Game build only: room kept beside the page for a docked panel (see centreInitialPageView).
+  const [pageStageInset, setPageStageInset] = useState<PageStageInset | undefined>();
+  const initialPageViewProgressRef = useRef(createInitialPageViewProgress());
+  // Where the initial view last put the canvas scroll, so its own scroll event is not taken for the user's.
+  const initialPageViewScrollRef = useRef({ left: 0, top: 0 });
+  const pendingInitialPageViewRef = useRef<InitialPageViewMeasurement | undefined>(undefined);
   const [rulerFrame, setRulerFrame] = useState<RulerFrame>(() => ({
     horizontalScrollPx: 0,
     verticalScrollPx: 0,
@@ -4959,6 +4982,64 @@ export function MainWindow({
       nextCanvas.scrollLeft += nextClientPoint.x - targetClientPoint.x;
       nextCanvas.scrollTop += nextClientPoint.y - targetClientPoint.y;
     });
+  }, []);
+
+  /**
+   * The game build's initial view: the page centred in the part of the canvas no docked panel
+   * covers, at the build's starting zoom (set in the viewport's initial state). Runs at first layout
+   * and once more when a panel first docks over the canvas, never after the user zooms or scrolls.
+   */
+  const centreInitialPageView = useCallback(() => {
+    const progress = initialPageViewProgressRef.current;
+    const canvas = canvasRegionRef.current;
+    if (!buildInitialPageView || !canvas || progress.settled) return;
+    const occluders = Array.from(globalThis.document.querySelectorAll(`[${CANVAS_OCCLUDER_ATTRIBUTE}]`));
+    const measurement = measureInitialPageView(canvas, occluders, rulersVisible ? RULER_THICKNESS : 0);
+    if (!shouldCentreInitialPageView(progress, measurement.occluderPresent)) return;
+    recordInitialPageViewCentred(progress, measurement.occluderPresent);
+    // The stage takes the new inset on the next commit; the layout effect below then scrolls.
+    pendingInitialPageViewRef.current = measurement;
+    setPageStageInset(measurement.inset);
+  }, [rulersVisible]);
+
+  useLayoutEffect(() => {
+    const measurement = pendingInitialPageViewRef.current;
+    pendingInitialPageViewRef.current = undefined;
+    const canvas = canvasRegionRef.current;
+    const page = pageRef.current;
+    if (!measurement || !canvas || !page || initialPageViewProgressRef.current.settled) return;
+    const next = initialPageScroll(canvas, page.getBoundingClientRect(), measurement);
+    canvas.scrollLeft = next.scrollLeft;
+    canvas.scrollTop = next.scrollTop;
+    // The container clamps to its scroll range; remember what it actually took.
+    initialPageViewScrollRef.current = { left: canvas.scrollLeft, top: canvas.scrollTop };
+    updateRulerFrame();
+  }, [pageStageInset, updateRulerFrame]);
+
+  useLayoutEffect(() => {
+    centreInitialPageView();
+    // First layout only; later calls come from the panel effect below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // A zoom (any scale but the starting one) or a scroll the initial view did not make settles it.
+  useEffect(() => {
+    if (buildInitialPageView && viewport.scale !== buildInitialPageView.scale) {
+      settleInitialPageView(initialPageViewProgressRef.current);
+    }
+  }, [viewport.scale]);
+  useEffect(() => {
+    const canvas = canvasRegionRef.current;
+    if (!buildInitialPageView || !canvas) return undefined;
+    const onScroll = () => {
+      const expected = initialPageViewScrollRef.current;
+      if (canvas.scrollLeft !== expected.left || canvas.scrollTop !== expected.top) {
+        settleInitialPageView(initialPageViewProgressRef.current);
+        canvas.removeEventListener("scroll", onScroll);
+      }
+    };
+    canvas.addEventListener("scroll", onScroll, { passive: true });
+    return () => canvas.removeEventListener("scroll", onScroll);
   }, []);
 
   const zoomCanvasAtVisibleCenter = useCallback((nextScale: number) => {
@@ -14332,6 +14413,12 @@ export function MainWindow({
     }
   });
   const { isPluginCommand: pluginCommandExists, invokePluginCommand } = pluginRuntime;
+  // The game build's panel opens after its plugin loads, so the initial view re-centres once when the
+  // browser build's panel surface first docks over the canvas (centreInitialPageView decides).
+  const pluginPanelSurfaceShown = !isDesktopRuntime() && (pluginRuntime.openPanel !== undefined || pluginDiagnosticsOpen);
+  useLayoutEffect(() => {
+    if (pluginPanelSurfaceShown) centreInitialPageView();
+  }, [centreInitialPageView, pluginPanelSurfaceShown]);
   // The tour shows a plugin's step only when the menus show that plugin's item.
   tourPluginCommandsRef.current = availableTourPluginCommands(pluginRuntime.pluginMenuItems);
   tourActionRef.current = action => tour.completeOrRun(action, {
@@ -24586,7 +24673,7 @@ export function MainWindow({
               pageHeight={activePage.height}
             />
           ) : null}
-          <div className="page-stage" style={{ ...viewportCssVars(viewport), ...pageCssVars } as CSSProperties}>
+          <div className="page-stage" style={{ ...viewportCssVars(viewport), ...pageCssVars, ...pageStageInsetCssVars(pageStageInset) } as CSSProperties}>
             <div className="document-board without-rulers">
               <div
                 ref={pageRef}

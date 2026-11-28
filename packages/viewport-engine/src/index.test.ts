@@ -3,10 +3,13 @@ import {
   buildCrosshairTicks,
   buildRulerTicks,
   centimeterRulerUnit,
+  centredPageLeft,
   createRulerRenderState,
   createViewportState,
   pageToScreen,
   screenToPage,
+  scrollToPlacePage,
+  unoccludedHorizontalSpan,
   viewportCssVars,
   wheelDeltaToZoomFactor,
   zoomViewportAtPoint,
@@ -153,5 +156,36 @@ describe("viewport engine", () => {
       "minor",
       "half"
     ]);
+  });
+
+  it("trims a viewport's visible span by the occluders docked over it", () => {
+    const viewport = { x: 0, y: 40, width: 1440, height: 860 };
+    // A right-docked panel, as the browser build's plugin surface (right 8px, width 430px).
+    expect(unoccludedHorizontalSpan(viewport, [{ x: 1002, y: 96, width: 430, height: 600 }]))
+      .toEqual({ left: 0, right: 1002 });
+    // A left-docked card trims the left edge; one outside the viewport, or empty, is ignored.
+    expect(unoccludedHorizontalSpan(viewport, [
+      { x: 0, y: 100, width: 200, height: 100 },
+      { x: 1500, y: 100, width: 200, height: 100 },
+      { x: 700, y: 100, width: 0, height: 100 },
+      { x: 700, y: 0, width: 100, height: 30 }
+    ])).toEqual({ left: 200, right: 1440 });
+    expect(unoccludedHorizontalSpan(viewport, [])).toEqual({ left: 0, right: 1440 });
+    // An occluder covering everything leaves an empty span, never an inverted one.
+    const covered = unoccludedHorizontalSpan(viewport, [{ x: -10, y: 0, width: 2000, height: 2000 }]);
+    expect(covered.right - covered.left).toBe(0);
+  });
+
+  it("centres a page in a span, or aligns its left edge when the span is narrower", () => {
+    expect(centredPageLeft({ left: 0, right: 1002 }, 816 * 1.2)).toBeCloseTo(11.4, 10);
+    expect(centredPageLeft({ left: 32, right: 1002 }, 816 * 1.2)).toBe(32);
+    expect(centredPageLeft({ left: 100, right: 500 }, 200)).toBe(200);
+  });
+
+  it("computes the scroll that moves a page edge to a target", () => {
+    const scroll = scrollToPlacePage({ x: 0, y: 0 }, { x: 68, y: 84 }, { x: 11.4, y: 84 });
+    expect(scroll.x).toBeCloseTo(56.6, 10);
+    expect(scroll.y).toBe(0);
+    expect(scrollToPlacePage({ x: 30, y: 10 }, { x: 50, y: 20 }, { x: 60, y: 30 })).toEqual({ x: 20, y: 0 });
   });
 });
