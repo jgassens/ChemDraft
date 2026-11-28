@@ -115,6 +115,15 @@ fn kind_spec(kind: &str) -> Result<DialogKindSpec, String> {
             fit_content: true,
             preserve_user_frame: false,
         }),
+        "pluginQuestion" => Ok(DialogKindSpec {
+            maximizable: false,
+            resizable: true,
+            title: "Plugin question",
+            size: (460.0, 220.0),
+            min_size: (340.0, 140.0),
+            fit_content: true,
+            preserve_user_frame: false,
+        }),
         "arrangementSpacing" => Ok(DialogKindSpec {
             maximizable: false,
             resizable: true,
@@ -193,6 +202,7 @@ fn native_window_title(kind: &str, spec_title: &str, snapshot_title: &str) -> St
             | "about"
             | "pageEnlargement"
             | "pluginTextPrompt"
+            | "pluginQuestion"
     ) {
         snapshot_title.to_string()
     } else {
@@ -415,6 +425,73 @@ impl PluginTextPromptSnapshot {
 #[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
 enum PluginTextPromptAction {
     Submit { value: String },
+    Cancel {},
+}
+/// A plugin's dialogs.ask question (API 0.1.29). Limits mirror PluginAskRequestSchema (UTF-16 units).
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PluginQuestionSnapshot {
+    title: String,
+    message: String,
+    buttons: Vec<PluginQuestionButton>,
+    /// Type-checked here; `reserve_action` and the close handler read it from the retained JSON.
+    #[allow(dead_code)]
+    dismissible: bool,
+    plugin_name: String,
+    plugin_id: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PluginQuestionButton {
+    id: String,
+    label: String,
+    #[serde(default)]
+    primary: Option<bool>,
+}
+/// Plain text: no NUL or other control characters except tab and line feed (the owner normalises
+/// line endings); single-line fields refuse line feeds too.
+fn question_text(text: &str, max: usize, multiline: bool) -> bool {
+    prompt_text(text, 1, max)
+        && !text.trim().is_empty()
+        && text
+            .chars()
+            .all(|c| !c.is_control() || c == '\t' || (multiline && c == '\n'))
+}
+fn question_button_id(id: &str) -> bool {
+    (1..=40).contains(&id.len())
+        && id.bytes().all(|c| {
+            c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')
+        })
+}
+impl PluginQuestionSnapshot {
+    fn valid(&self) -> bool {
+        question_text(&self.title, 120, false)
+            && question_text(&self.message, 4000, true)
+            && (1..=3).contains(&self.buttons.len())
+            && self.buttons.iter().enumerate().all(|(index, button)| {
+                question_button_id(&button.id)
+                    && question_text(&button.label, 60, false)
+                    && !self.buttons[..index]
+                        .iter()
+                        .any(|other| other.id == button.id)
+            })
+            && self
+                .buttons
+                .iter()
+                .filter(|button| button.primary == Some(true))
+                .count()
+                <= 1
+            && prompt_text(&self.plugin_name, 1, 128)
+            && prompt_text(&self.plugin_id, 1, 256)
+    }
+}
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
+enum PluginQuestionAction {
+    Choose {
+        #[serde(rename = "buttonId")]
+        button_id: String,
+    },
     Cancel {},
 }
 #[derive(Deserialize)]
@@ -1177,6 +1254,12 @@ impl Message {
             && self.message_type == "result"
             && self.data["status"] == "preview"
     }
+    /// Delivered to the dialog in ordered private-channel chunks: an export preview, or a plugin
+    /// question, whose 4000-character message can exceed the 4096-byte single-delivery limit.
+    fn is_chunked_host_delivery(&self) -> bool {
+        self.is_preview()
+            || (self.dialog_kind == "pluginQuestion" && self.message_type == "snapshot")
+    }
     fn validate(&self) -> Result<(), String> {
         if serde_json::to_vec(self).map_err(|e| e.to_string())?.len()
             > if self.is_preview() {
@@ -1227,6 +1310,24 @@ impl Message {
                 PluginTextPromptAction::Cancel {} => true,
             }),
             "result" if self.dialog_kind == "pluginTextPrompt" => false,
+            "snapshot" if self.dialog_kind == "pluginQuestion" => {
+                serde_json::from_value::<PluginQuestionSnapshot>(self.data.clone())
+                    .is_ok_and(|s| s.valid())
+                    // An explicit null is not "absent": primary is a boolean when present.
+                    && self.data["buttons"].as_array().is_some_and(|buttons| {
+                        buttons
+                            .iter()
+                            .all(|button| !button.get("primary").is_some_and(Value::is_null))
+                    })
+            }
+            "action" if self.dialog_kind == "pluginQuestion" => serde_json::from_value::<
+                PluginQuestionAction,
+            >(self.data.clone())
+            .is_ok_and(|a| match a {
+                PluginQuestionAction::Choose { button_id } => question_button_id(&button_id),
+                PluginQuestionAction::Cancel {} => true,
+            }),
+            "result" | "preview" if self.dialog_kind == "pluginQuestion" => false,
             "snapshot" if self.dialog_kind == "atomProblem" => {
                 serde_json::from_value::<AtomProblemSnapshot>(self.data.clone()).is_ok_and(|s| {
                     valid_title(&s.title)
@@ -1722,7 +1823,7 @@ fn preview_delivery_chunks(text: &str, request_id: &str) -> Vec<Value> {
     parts.into_iter().enumerate().map(|(index, text)| json!({ "previewChunk": { "requestId": request_id, "index": index, "total": total, "text": text } })).collect()
 }
 fn send_host(session: &Session, message: &Message) -> Result<(), String> {
-    if message.is_preview() {
+    if message.is_chunked_host_delivery() {
         let text = serde_json::to_string(&json!({ "senderWindowId": super::MAIN_WINDOW_LABEL, "windowLabel": session.registration.window_label, "message": message })).map_err(|e| e.to_string())?;
         let channel = session
             .host_channel
@@ -1776,6 +1877,22 @@ fn reserve_action(session: &mut Session, message: &Message) -> Result<bool, Stri
         && session.snapshot.data["submitEnabled"] == false
     {
         return Err("Switch back to this question's drawing to insert".into());
+    }
+    // A plugin question's answer must be one of its own buttons; a question that is not dismissible
+    // refuses a dismissal from its window (only the owner, when the request ends, can close it).
+    if message.dialog_kind == "pluginQuestion"
+        && message.data["action"] == "choose"
+        && !session.snapshot.data["buttons"]
+            .as_array()
+            .is_some_and(|buttons| buttons.iter().any(|b| b["id"] == message.data["buttonId"]))
+    {
+        return Err("Unknown button in this plugin question".into());
+    }
+    if message.dialog_kind == "pluginQuestion"
+        && message.data["action"] == "cancel"
+        && session.snapshot.data["dismissible"] == false
+    {
+        return Err("This plugin question needs an answer".into());
     }
     if message.dialog_kind == "structureTemplates"
         && message.data["action"] == "insert"
@@ -1909,7 +2026,7 @@ fn register(
     // Independent questions must never share consent, even for the same drawing.
     if !matches!(
         message.dialog_kind.as_str(),
-        "pageEnlargement" | "pluginTextPrompt"
+        "pageEnlargement" | "pluginTextPrompt" | "pluginQuestion"
     ) && registry.sessions.values().any(|s| {
         s.snapshot.document_tab_id == message.document_tab_id
             && s.snapshot.dialog_kind == message.dialog_kind
@@ -2451,9 +2568,16 @@ fn close_session<R: Runtime>(app: &tauri::AppHandle<R>, host_id: &str, reason: &
         }
     }
 }
+/// A plugin question the plugin marked `dismissible: false`: its title-bar close does nothing.
+fn question_needs_answer(snapshot: &Message) -> bool {
+    snapshot.dialog_kind == "pluginQuestion" && snapshot.data["dismissible"] == false
+}
 /// Request-bound questions: closing one returns focus to the document when it held focus.
 fn is_question_kind(kind: &str) -> bool {
-    matches!(kind, "pageEnlargement" | "pluginTextPrompt")
+    matches!(
+        kind,
+        "pageEnlargement" | "pluginTextPrompt" | "pluginQuestion"
+    )
 }
 fn close_page_enlargement_on_main<R: Runtime>(
     window: &tauri::WebviewWindow<R>,
@@ -4740,18 +4864,23 @@ pub(crate) fn on_window_event<R: Runtime>(window: &tauri::Window<R>, event: &Win
         }
         WindowEvent::CloseRequested { api, .. }
             if window.label().starts_with("dialog-main-pageEnlargement-")
-                || window.label().starts_with("dialog-main-pluginTextPrompt-") =>
+                || window.label().starts_with("dialog-main-pluginTextPrompt-")
+                || window.label().starts_with("dialog-main-pluginQuestion-") =>
         {
-            let host_id = REGISTRY
+            let found = REGISTRY
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .sessions
                 .iter()
                 .find(|(_, s)| s.registration.window_label == window.label())
-                .map(|(id, _)| id.clone());
-            if let Some(host_id) = host_id {
+                .map(|(id, s)| (id.clone(), question_needs_answer(&s.snapshot)));
+            if let Some((host_id, needs_answer)) = found {
                 api.prevent_close();
-                close_session(window.app_handle(), &host_id, "close");
+                // A question that is not dismissible stays open until it is answered or its
+                // request ends (the owner then closes it through dialog_close).
+                if !needs_answer {
+                    close_session(window.app_handle(), &host_id, "close");
+                }
             }
         }
         WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed => {
@@ -10331,6 +10460,141 @@ mod tests {
         assert!(message.validate().is_err());
     }
 
+    fn plugin_question() -> Message {
+        let mut message = snapshot();
+        message.dialog_kind = "pluginQuestion".into();
+        message.data = json!({"title": "Replace spectrum?", "message": "Replace it?\n\n- keeps peaks",
+            "buttons": [{"id": "replace", "label": "Replace", "primary": true}, {"id": "keep", "label": "Keep"}],
+            "dismissible": true, "pluginName": "NMR Game", "pluginId": "org.chemdraft.nmr-game"});
+        message
+    }
+    #[test]
+    fn plugin_question_registers_owned_question_windows_and_validates_its_snapshot() {
+        let spec = kind_spec("pluginQuestion").unwrap();
+        assert!(!spec.maximizable && spec.resizable && spec.fit_content);
+        assert!(include_str!("../capabilities/dialog-host.json")
+            .contains("dialog-main-pluginQuestion-*"));
+        assert!(is_dialog_label("dialog-main-pluginQuestion-3"));
+        assert!(is_question_kind("pluginQuestion"));
+        assert_eq!(
+            native_window_title("pluginQuestion", spec.title, "Replace spectrum?"),
+            "Replace spectrum?"
+        );
+        let valid = plugin_question();
+        assert!(valid.validate().is_ok());
+        assert!(valid.is_chunked_host_delivery());
+        // The largest request the plugin API accepts fits the 16 KiB input limit.
+        let mut largest = valid.clone();
+        largest.data["title"] = json!("題".repeat(120));
+        largest.data["message"] = json!("語".repeat(4000));
+        largest.data["buttons"] = json!([0, 1, 2]
+            .iter()
+            .map(|i| json!({"id": format!("{i}").repeat(40), "label": "釦".repeat(60)}))
+            .collect::<Vec<_>>());
+        assert!(largest.validate().is_ok());
+        let with = |field: &str, value: Value| {
+            let mut message = valid.clone();
+            message.data[field] = value;
+            message.validate()
+        };
+        for (field, value) in [
+            ("title", json!("")),
+            ("title", json!("t".repeat(121))),
+            ("title", json!("a\nb")),
+            ("message", json!("")),
+            ("message", json!("   ")),
+            ("message", json!("m".repeat(4001))),
+            ("message", json!("bell\u{7}")),
+            ("message", json!("c1\u{85}")),
+            ("buttons", json!([])),
+            (
+                "buttons",
+                json!([{"id": "a", "label": "A"}, {"id": "a", "label": "B"}]),
+            ),
+            (
+                "buttons",
+                json!([{"id": "a", "label": "A", "primary": true}, {"id": "b", "label": "B", "primary": true}]),
+            ),
+            ("buttons", json!([{"id": "A", "label": "A"}])),
+            (
+                "buttons",
+                json!([{"id": "a", "label": "A", "primary": null}]),
+            ),
+            ("buttons", json!([{"id": "a", "label": "A", "extra": 1}])),
+            (
+                "buttons",
+                json!([{"id": "a", "label": "A"}, {"id": "b", "label": "B"}, {"id": "c", "label": "C"}, {"id": "d", "label": "D"}]),
+            ),
+            ("dismissible", json!(null)),
+            ("extra", json!(true)),
+        ] {
+            assert!(with(field, value).is_err(), "{field} should be refused");
+        }
+        let mut registry = Registry::default();
+        let (first, _) = register(&mut registry, valid.clone(), false).unwrap();
+        let mut next = valid.clone();
+        next.session_id = "next-question".into();
+        let (second, _) = register(&mut registry, next, false).unwrap();
+        assert_ne!(first.window_label, second.window_label);
+        assert!(first
+            .window_label
+            .starts_with("dialog-main-pluginQuestion-"));
+    }
+    #[test]
+    fn plugin_question_accepts_only_its_own_buttons_and_dismissal_while_dismissible() {
+        let mut registry = Registry::default();
+        let mut snapshot = plugin_question();
+        snapshot.data["dismissible"] = json!(false);
+        assert!(question_needs_answer(&snapshot));
+        assert!(!question_needs_answer(&plugin_question()));
+        let (registration, _) = register(&mut registry, snapshot.clone(), false).unwrap();
+        let session = registry.sessions.get_mut(&registration.host_id).unwrap();
+        let mut action = snapshot.clone();
+        action.message_type = "action".into();
+        for data in [
+            json!({"action": "choose", "buttonId": "keep"}),
+            json!({"action": "cancel"}),
+        ] {
+            action.data = data;
+            assert!(action.validate().is_ok());
+        }
+        for data in [
+            json!({"action": "choose"}),
+            json!({"action": "choose", "buttonId": "UP"}),
+            json!({"action": "choose", "buttonId": "a", "extra": 1}),
+            json!({"action": "submit", "value": "x"}),
+            json!({"action": "cancel", "buttonId": "keep"}),
+        ] {
+            action.data = data;
+            assert!(action.validate().is_err());
+        }
+        action.request_id = "unknown".into();
+        action.data = json!({"action": "choose", "buttonId": "other"});
+        assert!(reserve_action(session, &action).is_err());
+        action.request_id = "dismiss".into();
+        action.data = json!({"action": "cancel"});
+        assert!(reserve_action(session, &action).is_err());
+        action.request_id = "answer".into();
+        action.data = json!({"action": "choose", "buttonId": "keep"});
+        assert!(reserve_action(session, &action).unwrap());
+        action.request_id = "second-answer".into();
+        action.data = json!({"action": "choose", "buttonId": "replace"});
+        assert!(reserve_action(session, &action).is_err());
+        action.message_type = "result".into();
+        action.data = json!({"status": "accepted"});
+        assert!(action.validate().is_err());
+    }
+    #[test]
+    fn plugin_question_snapshots_reach_the_dialog_in_private_channel_chunks() {
+        let mut message = plugin_question();
+        message.data["message"] = json!("語".repeat(4000));
+        let text = serde_json::to_string(&json!({"senderWindowId": "main", "windowLabel": "dialog-main-pluginQuestion-1", "message": message})).unwrap();
+        let chunks = preview_delivery_chunks(&text, &message.request_id);
+        assert!(chunks.len() > 1);
+        for chunk in &chunks {
+            assert!(serde_json::to_vec(chunk).unwrap().len() <= PREVIEW_CHANNEL_BYTES);
+        }
+    }
     fn plugin_text_prompt() -> Message {
         let mut message = snapshot();
         message.dialog_kind = "pluginTextPrompt".into();

@@ -193,6 +193,31 @@ the student draws. Generic: any plugin can use it.
 - **Version.** Unmerged PR #466 (app handoff) also claims 0.1.28-0.1.29; whichever lands second renumbers.
 - **Remaining:** hands-on pass of a live panel on macOS and Windows; move to `docs/shipped/` on landing.
 
+# Plugin question box (`dialogs.ask`, API 0.1.29)
+
+For the NMR game and any plugin that needs a yes/no/maybe answer mid-command. Same availability as
+`promptText` (`ui.panel`, host with dialog UI, only during one of the plugin's own commands).
+
+- **Contract.** `PluginAskRequestSchema` (strict): title 1–120 (one line), plain-text message 1–4000
+  (blank lines = paragraphs, `- ` / `N. ` runs may render as lists, never HTML), 1–3 buttons with
+  unique `[a-z0-9._-]` ids (1–40), labels 1–60, at most one primary; `dismissible` defaults to true.
+  Result `{status:"chosen", buttonId}` or `{status:"dismissed"}`. One open question per plugin: a
+  second `ask` rejects at once (does not queue); a command may ask again after the answer. Command
+  end/cancel, plugin unregister and closing the question's tab all resolve dismissed.
+- **Web build.** `PluginQuestionDialog`: React portal over the document, `role="dialog"`
+  `aria-modal`, labelled by the title, focus on the primary button, Tab trapped, Escape/backdrop
+  only when dismissible, focus restored. Never `window.open`/alert/confirm. `promptText` was
+  already an in-page modal on web; unchanged.
+- **Desktop.** New native dialog kind `pluginQuestion` (`dialog-main-pluginQuestion-<slot>`) through
+  the shared dialog host, owned by the document window and centred over it the first time. Its
+  snapshot (up to ~14 KiB for a 4000-character CJK message) travels to the dialog in the existing
+  ordered private-channel chunks used by export previews, so the 4096-byte single-delivery limit
+  never clips a message. Rust refuses unknown buttons and, for `dismissible: false`, both the
+  `cancel` action and the title-bar close.
+- **Version.** 0.1.29; renumber if PR #466 (app handoff) lands first with the same number.
+- **Remaining:** hands-on pass of both platforms (Escape/close on a non-dismissible question,
+  long CJK message, focus return to the canvas); move to `docs/shipped/` on landing.
+
 # Parked
 
 These items are not in flight; reopening any item needs a reason recorded here first.

@@ -50,6 +50,8 @@ import type { DocumentObject } from "@chemdraft/chem-core";
  * PluginWorkerCapabilityError and PluginRequestError (first reason: `hydrogen_count_unrepresentable`).
  * 0.1.28 adds live panel re-run and documents.getMolecules: optional panel report `liveRerun` with `rerunCommandId`, and
  * `documents.getMolecules()` (every molecule on the active page, gated by `document.read`).
+ * 0.1.29 adds `PluginDialogsAPI.ask`: a host-owned question box (title, plain-text message, one to three
+ * buttons) resolving `{ status: "chosen", buttonId }` or `{ status: "dismissed" }`, gated like promptText.
  *
  * The MINOR stays at 1 for both. For a 0.x release `isPluginApiVersionCompatible` treats the minor as
  * the compatibility boundary, so 0.2.0 would have made every plugin declaring `^0.1.0` — the NMR
@@ -59,7 +61,7 @@ import type { DocumentObject } from "@chemdraft/chem-core";
  * local structure recognition, `^0.1.7` for structure naming, `^0.1.8` for external tools), which this host satisfies and an
  * older one correctly does not.
  */
-export const PluginApiVersion = "0.1.28" as const;
+export const PluginApiVersion = "0.1.29" as const;
 
 export const pluginPermissions = [
   "document.read",
@@ -1565,6 +1567,75 @@ export type PluginPromptTextRequest = z.input<typeof PluginPromptTextRequestSche
 export type NormalizedPluginPromptTextRequest = z.output<typeof PluginPromptTextRequestSchema>;
 export type PluginPromptTextResult = z.infer<typeof PluginPromptTextResultSchema>;
 
+/** API 0.1.29 limits for `PluginDialogsAPI.ask`, in UTF-16 code units. */
+export const PluginAskLimits = {
+  title: 120,
+  message: 4_000,
+  buttons: 3,
+  buttonId: 40,
+  buttonLabel: 60
+} as const;
+
+/** Control characters (C0 other than tab, line feed and carriage return; DEL; C1) and lone surrogates. */
+// eslint-disable-next-line no-control-regex
+const ASK_FORBIDDEN_CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]|\p{Surrogate}/u;
+const askText = (max: number) =>
+  z
+    .string()
+    .min(1)
+    .max(max)
+    .refine((value) => !ASK_FORBIDDEN_CONTROL.test(value), "Must not contain control characters or unpaired surrogates.")
+    .refine((value) => value.trim().length > 0, "Must contain visible text.");
+
+export const PluginAskButtonSchema = z
+  .object({
+    id: z.string().min(1).max(PluginAskLimits.buttonId).regex(/^[a-z0-9._-]+$/, "Button ids use only a-z, 0-9, '.', '_' and '-'."),
+    label: askText(PluginAskLimits.buttonLabel).refine((value) => !/[\r\n]/.test(value), "A button label is one line."),
+    primary: z.boolean().optional()
+  })
+  .strict();
+
+/**
+ * One question for the user (API 0.1.29). `message` is plain text: a blank line separates
+ * paragraphs, and a run of lines starting with "- " or "1. " may be shown as a list. Nothing else is
+ * interpreted — no HTML, no markdown; the host renders it as text. Line endings are normalised to "\n".
+ */
+export const PluginAskRequestSchema = z
+  .object({
+    title: askText(PluginAskLimits.title).refine((value) => !/[\r\n]/.test(value), "The title is one line."),
+    message: askText(PluginAskLimits.message),
+    buttons: z.array(PluginAskButtonSchema).min(1).max(PluginAskLimits.buttons),
+    dismissible: z.boolean().default(true)
+  })
+  .strict()
+  .superRefine((request, context) => {
+    const seen = new Set<string>();
+    request.buttons.forEach((button, index) => {
+      if (seen.has(button.id)) {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["buttons", index, "id"],
+          message: `Button id "${button.id}" is used more than once.`
+        });
+      }
+      seen.add(button.id);
+    });
+    if (request.buttons.filter((button) => button.primary === true).length > 1) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ["buttons"], message: "At most one button may be primary." });
+    }
+  })
+  .transform((request) => ({ ...request, message: request.message.replace(/\r\n?/g, "\n") }));
+
+export const PluginAskResultSchema = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("chosen"), buttonId: z.string().min(1).max(PluginAskLimits.buttonId) }).strict(),
+  z.object({ status: z.literal("dismissed") }).strict()
+]);
+
+export type PluginAskButton = z.input<typeof PluginAskButtonSchema>;
+export type PluginAskRequest = z.input<typeof PluginAskRequestSchema>;
+export type NormalizedPluginAskRequest = z.output<typeof PluginAskRequestSchema>;
+export type PluginAskResult = z.infer<typeof PluginAskResultSchema>;
+
 export interface PluginDialogsAPI {
   /**
    * Asks the user for one line of text. `maxLength` and `initialValue` count UTF-16 code units, but the
@@ -1574,6 +1645,18 @@ export interface PluginDialogsAPI {
    * 2,800 such bytes cannot be submitted. See docs/plugin-architecture/AUTHORING.md.
    */
   promptText(request: PluginPromptTextRequest): Promise<PluginPromptTextResult>;
+  /**
+   * API 0.1.29. Asks the user a question with one to three buttons and resolves with the button they
+   * chose (`{ status: "chosen", buttonId }`) or `{ status: "dismissed" }` when they closed it without
+   * choosing (Escape, the close button or the backdrop, only while `dismissible`, the default), when
+   * the asking command ends or is cancelled, or when the plugin is disabled. Same availability as
+   * `promptText`: present with `ui.panel`, callable only while one of the plugin's own commands is
+   * running, and rejected by a host with no question UI. One question per plugin at a time: a second
+   * `ask` while one is open rejects at once with a PluginHostError (it does not queue). A command may
+   * ask again after the first answer. The message is shown as plain text (see PluginAskRequestSchema).
+   * Optional so that hosts and test doubles written against API 0.1.28 still type-check.
+   */
+  ask?(request: PluginAskRequest): Promise<PluginAskResult>;
 }
 
 export const PluginImageSourceSchema = z.enum(["file", "screenRegion"]);

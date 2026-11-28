@@ -45,7 +45,7 @@ function manifestDocument(id: string, overrides: Partial<PluginManifest> = {}): 
     ...overrides,
     chemdraftPackage: {
       sdk: "@chemdraft/plugin-api",
-      sdkVersion: "0.1.28",
+      sdkVersion: "0.1.29",
       sourceCommit: "0fd3eceec674f207fe2651fe7a19f6438a55fb17",
       sourceTree: "clean",
       licenseFile: "LICENSE",

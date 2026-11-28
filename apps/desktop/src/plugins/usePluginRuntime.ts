@@ -49,6 +49,7 @@ import { registerBundledPlugins, type BundledPluginDescriptor } from "./register
 import { loadWebPreloadedPlugins, type WebPreloadedPluginEntry, type WebPreloadedPluginFailure } from "./webPreloadedPlugins";
 import type { OpenPluginPanel, PluginDiagnostic } from "./types";
 import type { OpenPluginTextPrompt } from "./PluginPromptTextController";
+import type { OpenPluginQuestion } from "./PluginAskController";
 import type { OpenPluginImageRequest } from "./PluginImageRequestController";
 import type {
   OpenStructureRecognitionInstall,
@@ -145,6 +146,8 @@ export interface PluginRuntimeView {
   /** Desktop-native report windows: per plugin+panel id, several may float at once. */
   detachedPanels: readonly OpenPluginPanel[];
   openTextPrompt: OpenPluginTextPrompt | undefined;
+  /** The dialogs.ask question on screen (API 0.1.29). */
+  openQuestion: OpenPluginQuestion | undefined;
   openImageRequest: OpenPluginImageRequest | undefined;
   openRecognitionInstall: OpenStructureRecognitionInstall | undefined;
   recognitionEngineStatus: StructureRecognitionEngineStatus | undefined;
@@ -157,6 +160,8 @@ export interface PluginRuntimeView {
   closePanel: () => void;
   submitTextPrompt: (id: number, value: string) => void;
   cancelTextPrompt: (id: number) => void;
+  chooseQuestionButton: (id: number, buttonId: string) => void;
+  dismissQuestion: (id: number) => void;
   acquireImage: (id: number, source: PluginImageSource) => void;
   openImagePermissionSettings: (id: number) => void;
   refreshImagePermission: (id: number) => void;
@@ -248,6 +253,7 @@ export function usePluginRuntime(providers: PluginRuntimeProviders): PluginRunti
     const unsubscribeRuntime = runtime.onDidChange(bumpVersion);
     const unsubscribePanels = runtime.panels.subscribe(bumpVersion);
     const unsubscribePrompts = runtime.prompts.subscribe(bumpVersion);
+    const unsubscribeQuestions = runtime.questions.subscribe(bumpVersion);
     const unsubscribeImages = runtime.images.subscribe(bumpVersion);
     // No engine status call at startup (§15): the plugin manager and the recognition command each
     // ask when they need it.
@@ -274,6 +280,7 @@ export function usePluginRuntime(providers: PluginRuntimeProviders): PluginRunti
       unsubscribeRuntime();
       unsubscribePanels();
       unsubscribePrompts();
+      unsubscribeQuestions();
       unsubscribeImages();
       unsubscribeRecognition();
       disconnectProgress();
@@ -595,6 +602,7 @@ export function usePluginRuntime(providers: PluginRuntimeProviders): PluginRunti
   );
   const diagnostics = useMemo(() => runtime.panels.getDiagnostics(), [runtime, version]);
   const openTextPrompt = useMemo(() => runtime.prompts.getOpenPrompt(), [runtime, version]);
+  const openQuestion = useMemo(() => runtime.questions.getOpenQuestion(), [runtime, version]);
   const openImageRequest = useMemo(() => runtime.images.getOpenRequest(), [runtime, version]);
   const openRecognitionInstall = useMemo(() => runtime.recognition.getOpenInstall(), [runtime, version]);
   const recognitionEngineStatus = useMemo(() => runtime.recognition.getStatus(), [runtime, version]);
@@ -615,6 +623,8 @@ export function usePluginRuntime(providers: PluginRuntimeProviders): PluginRunti
   const closePanel = useCallback(() => runtime.panels.closePanel(), [runtime]);
   const submitTextPrompt = useCallback((id: number, value: string) => runtime.prompts.submit(id, value), [runtime]);
   const cancelTextPrompt = useCallback((id: number) => runtime.prompts.cancel(id), [runtime]);
+  const chooseQuestionButton = useCallback((id: number, buttonId: string) => runtime.questions.choose(id, buttonId), [runtime]);
+  const dismissQuestion = useCallback((id: number) => runtime.questions.dismiss(id), [runtime]);
   const acquireImage = useCallback(
     (id: number, source: PluginImageSource) => void runtime.images.acquire(id, source),
     [runtime]
@@ -684,6 +694,7 @@ export function usePluginRuntime(providers: PluginRuntimeProviders): PluginRunti
     openPanel,
     detachedPanels,
     openTextPrompt,
+    openQuestion,
     openImageRequest,
     openRecognitionInstall,
     recognitionEngineStatus,
@@ -694,6 +705,8 @@ export function usePluginRuntime(providers: PluginRuntimeProviders): PluginRunti
     closePanel,
     submitTextPrompt,
     cancelTextPrompt,
+    chooseQuestionButton,
+    dismissQuestion,
     acquireImage,
     openImagePermissionSettings,
     refreshImagePermission,

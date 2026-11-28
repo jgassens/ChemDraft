@@ -944,6 +944,66 @@ describe("documents.applyPatch survives the worker boundary", () => {
   });
 });
 
+describe("dialogs.ask (API 0.1.29) survives the worker boundary", () => {
+  it("round-trips the question and the chosen button through linked endpoints", async () => {
+    const askManifest = parsePluginManifest({
+      id: "org.test.ask-worker", name: "Worker Ask Probe", version: "0", apiVersion: "^0.1.29", entry: "x",
+      permissions: ["ui.panel"], contributes: { commands: [{ id: "plugin.askWorker.run", title: "Run" }] }
+    });
+    const registration: PluginWorkerRegistration = {
+      manifest: askManifest,
+      commandHandlers: {
+        "plugin.askWorker.run": async (context) => context.dialogs?.ask?.({
+          title: "Overwrite?", message: "Replace the spectrum?\n\n- keeps peaks\n- drops notes",
+          buttons: [{ id: "replace", label: "Replace", primary: true }, { id: "keep", label: "Keep" }], dismissible: false
+        })
+      }
+    };
+    const ask = vi.fn(async () => ({ status: "chosen" as const, buttonId: "replace" }));
+    const host = new PluginHost({ ask });
+    const bridge = startWorkerRoutedPlugin(registration);
+    host.registerPlugin(askManifest, delegatingOptions(askManifest, bridge));
+
+    await expect(host.invokeCommand("plugin.askWorker.run")).resolves.toEqual({ status: "chosen", buttonId: "replace" });
+    expect(ask).toHaveBeenCalledWith(
+      { id: askManifest.id, name: askManifest.name },
+      { title: "Overwrite?", message: "Replace the spectrum?\n\n- keeps peaks\n- drops notes",
+        buttons: [{ id: "replace", label: "Replace", primary: true }, { id: "keep", label: "Keep" }], dismissible: false },
+      expect.any(AbortSignal),
+      { documentKey: undefined }
+    );
+    bridge.terminate();
+  });
+
+  it("delivers a dismissal and a host refusal back to worker code", async () => {
+    const askManifest = parsePluginManifest({
+      id: "org.test.ask-worker-refusal", name: "Worker Ask Refusal", version: "0", apiVersion: "^0.1.29", entry: "x",
+      permissions: ["ui.panel"], contributes: { commands: [{ id: "plugin.askWorkerRefusal.run", title: "Run" }] }
+    });
+    const registration: PluginWorkerRegistration = {
+      manifest: askManifest,
+      commandHandlers: {
+        "plugin.askWorkerRefusal.run": async (context) => {
+          const answer = await context.dialogs!.ask!({ title: "Q", message: "M", buttons: [{ id: "ok", label: "OK" }] });
+          try {
+            await context.dialogs!.ask!({ title: "Q", message: "M", buttons: [{ id: "a", label: "A" }, { id: "a", label: "B" }] });
+            return "unexpectedly accepted duplicate ids";
+          } catch (error) {
+            return { answer, refusal: (error as Error).message };
+          }
+        }
+      }
+    };
+    const host = new PluginHost({ ask: async () => ({ status: "dismissed" as const }) });
+    const bridge = startWorkerRoutedPlugin(registration);
+    host.registerPlugin(askManifest, delegatingOptions(askManifest, bridge));
+    await expect(host.invokeCommand("plugin.askWorkerRefusal.run")).resolves.toEqual({
+      answer: { status: "dismissed" }, refusal: expect.stringMatching(/used more than once/)
+    });
+    bridge.terminate();
+  });
+});
+
 describe("dialogs.promptText survives the worker boundary", () => {
   it("round-trips the request and exact submitted value through linked endpoints", async () => {
     const dialogManifest = parsePluginManifest({

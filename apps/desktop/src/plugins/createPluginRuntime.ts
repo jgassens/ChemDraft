@@ -56,6 +56,7 @@ import type { CanvasOverlayContentSection, CanvasOverlayDraftRestore } from "./p
 import { PLUGIN_COMMAND_WITHOUT_HANDLER, type DesktopToolsetDefinition } from "../toolsets";
 import { PluginPanelController } from "./PluginPanelController";
 import { PluginPromptTextController } from "./PluginPromptTextController";
+import { PluginAskController } from "./PluginAskController";
 import { createDefaultImageSourceRegistry, type ImageSourceRegistry } from "./ImageSourceProvider";
 import { PluginImageRequestController } from "./PluginImageRequestController";
 import { StructureRecognitionController } from "./StructureRecognitionController";
@@ -221,6 +222,8 @@ export interface DesktopPluginRuntime {
   host: PluginHost;
   panels: PluginPanelController;
   prompts: PluginPromptTextController;
+  /** dialogs.ask questions (API 0.1.29), one on screen at a time. */
+  questions: PluginAskController;
   images: PluginImageRequestController;
   recognition: StructureRecognitionController;
   naming: StructureNamingController;
@@ -301,6 +304,7 @@ export function createPluginRuntime(options: DesktopPluginRuntimeOptions): Deskt
   let controller: PluginPanelController | undefined;
   const activeDocumentKey = () => options.getActiveDocumentKey?.() ?? documentIdentityKey(options.getActiveDocument());
   const prompts = new PluginPromptTextController(activeDocumentKey);
+  const questions = new PluginAskController();
   const images = new PluginImageRequestController(
     options.imageSourceRegistry ?? createDefaultImageSourceRegistry()
   );
@@ -604,6 +608,7 @@ export function createPluginRuntime(options: DesktopPluginRuntimeOptions): Deskt
       controller?.showReport(pluginId, panelId, report);
     },
     promptText: (plugin, request, signal, context) => prompts.promptText(plugin, request, signal, context?.documentKey),
+    ask: (plugin, request, signal, context) => questions.ask(plugin, request, signal, context?.documentKey),
     requestImage: (plugin, request, signal) => images.requestImage(plugin, request, signal),
     recognizeStructure: (plugin, image, signal) => recognition.recognize(plugin, image, signal),
     externalTools,
@@ -672,7 +677,7 @@ export function createPluginRuntime(options: DesktopPluginRuntimeOptions): Deskt
     notifyActiveDocumentChanged(documentKey) {
       // A prompt's command can write only to the document it started on, so its answer is accepted
       // only while that document is active; the window going away ends every document-bound prompt.
-      if (documentKey === null) prompts.cancelDocument(null);
+      if (documentKey === null) { prompts.cancelDocument(null); questions.cancelDocument(null); }
       else prompts.activeDocumentChanged();
       if (activeDocument?.documentKey === documentKey) return;
       activeDocument = { documentKey, sequence: (activeDocument?.sequence ?? 0) + 1 };
@@ -681,6 +686,7 @@ export function createPluginRuntime(options: DesktopPluginRuntimeOptions): Deskt
     host,
     panels: controller,
     prompts,
+    questions,
     images,
     recognition,
     naming,

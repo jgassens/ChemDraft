@@ -18,7 +18,7 @@ export const DIALOG_PROTOCOL_VERSION = 1;
 export const DIALOG_MAX_BYTES = 16 * 1024;
 export const DIALOG_PREVIEW_MAX_BYTES = 5 * 1024 * 1024;
 
-export type DialogKind = "pageSize" | "pageEnlargement" | "pluginTextPrompt" | "arrangementSpacing" | "reactionConditions" | "export" | "engineInstall" | "toolInstall" | "customColor" | "insertTable" | "structureTemplates" | "atomProblem" | "vibeCodeGuide" | "guidedTour" | "about";
+export type DialogKind = "pageSize" | "pageEnlargement" | "pluginTextPrompt" | "pluginQuestion" | "arrangementSpacing" | "reactionConditions" | "export" | "engineInstall" | "toolInstall" | "customColor" | "insertTable" | "structureTemplates" | "atomProblem" | "vibeCodeGuide" | "guidedTour" | "about";
 export type { AtomProblemAction } from "@chemdraft/document-workflow-core";
 import type { AtomProblemAction } from "@chemdraft/document-workflow-core";
 export interface AtomProblemSnapshot {
@@ -155,6 +155,40 @@ function validPluginTextPromptSnapshot(d: Record<string, unknown>): boolean {
     text(d.title, L.title) && text(d.label, L.label) && text(d.placeholder, L.placeholder, 0) && text(d.submitLabel, L.submitLabel) &&
     text(d.initialValue, Number(d.maxLength), 0) && text(d.pluginName, L.pluginName) && text(d.pluginId, L.pluginId);
 }
+/** A plugin's question with buttons (dialogs.ask, API 0.1.29). Limits mirror PluginAskRequestSchema. */
+export interface PluginQuestionSnapshot {
+  title: string; message: string;
+  buttons: { id: string; label: string; primary?: boolean }[];
+  dismissible: boolean; pluginName: string; pluginId: string;
+}
+export const PLUGIN_QUESTION_LIMITS = { title: 120, message: 4000, buttons: 3, buttonId: 40, buttonLabel: 60, pluginName: 128, pluginId: 256 } as const;
+// Control characters other than tab (and line feed where allowed), C1 included, and lone surrogates:
+// Rust refuses exactly these (char::is_control), and a lone surrogate cannot cross into Rust at all.
+// eslint-disable-next-line no-control-regex
+const QUESTION_FORBIDDEN = /[\u0000-\u0008\u000a-\u001f\u007f-\u009f]|\p{Surrogate}/u;
+// eslint-disable-next-line no-control-regex
+const QUESTION_FORBIDDEN_MULTILINE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]|\p{Surrogate}/u;
+const questionText = (v: unknown, max: number, multiline = false): boolean =>
+  typeof v === "string" && v.length >= 1 && v.length <= max && v.trim().length > 0 &&
+  !(multiline ? QUESTION_FORBIDDEN_MULTILINE : QUESTION_FORBIDDEN).test(v);
+export const validPluginQuestionButtonId = (v: unknown): v is string =>
+  typeof v === "string" && v.length >= 1 && v.length <= PLUGIN_QUESTION_LIMITS.buttonId && /^[a-z0-9._-]+$/.test(v);
+export function validPluginQuestionSnapshot(d: Record<string, unknown>): boolean {
+  const L = PLUGIN_QUESTION_LIMITS;
+  const text = (v: unknown, max: number) => typeof v === "string" && v.length >= 1 && v.length <= max && !v.includes("\0");
+  if (!keys(d, ["title", "message", "buttons", "dismissible", "pluginName", "pluginId"]) || typeof d.dismissible !== "boolean" ||
+      !questionText(d.title, L.title) || !questionText(d.message, L.message, true) || !text(d.pluginName, L.pluginName) || !text(d.pluginId, L.pluginId) ||
+      !Array.isArray(d.buttons) || d.buttons.length < 1 || d.buttons.length > L.buttons) return false;
+  const ids = new Set<string>();
+  let primaries = 0;
+  for (const button of d.buttons as unknown[]) {
+    if (!record(button) || !keys(button, ["id", "label"], ["primary"]) || !validPluginQuestionButtonId(button.id) || ids.has(button.id) ||
+        !questionText(button.label, L.buttonLabel) || (button.primary !== undefined && typeof button.primary !== "boolean")) return false;
+    ids.add(button.id);
+    if (button.primary === true) primaries++;
+  }
+  return primaries <= 1;
+}
 export interface ExportDialogResult {
   status: "picked" | "exported" | "cancelled" | "error";
   destinationPath?: string;
@@ -169,6 +203,7 @@ export type DialogSnapshot = DialogEnvelope & (
   | { dialogKind: "pageSize"; type: "snapshot"; data: PageSize & { title: string } }
   | { dialogKind: "pageEnlargement"; type: "snapshot"; data: { title: typeof PAGE_ENLARGEMENT_TITLE } }
   | { dialogKind: "pluginTextPrompt"; type: "snapshot"; data: PluginTextPromptSnapshot }
+  | { dialogKind: "pluginQuestion"; type: "snapshot"; data: PluginQuestionSnapshot }
   | { dialogKind: "arrangementSpacing"; type: "snapshot"; data: SpacingSnapshot }
   | { dialogKind: "reactionConditions"; type: "snapshot"; data: ConditionsSnapshot }
   | { dialogKind: "export"; type: "snapshot"; data: { title: string; options: ExportOptions; frame?: ExportFrame } }
@@ -183,7 +218,7 @@ export interface AboutSnapshot { title: string; version: string; buildStamp: str
 export type DialogMessage = DialogSnapshot | (DialogEnvelope & (
   | { type: "request"; data: Record<string, never> }
   | { type: "ready"; data: Record<string, never> | DialogContentFit }
-  | { type: "action"; data: ({ action: "apply" } & (PageSize | InsertTableOptions)) | { action: "apply"; hex: string } | { action: "clear" } | { action: "apply"; draft: ReactionConditionsDraft } | { action: AtomProblemAction; targetVersion: number } | { action: "apply" | "preview"; percent: number } | { action: "insert"; templateId: string } | { action: "submit"; value: string } | { action: "enlarge" | "cancel" | "saveStarter" | "openPluginManager" | "copyVersion" } | { action: EngineInstallAction | ToolInstallAction } | { action: "export" | "chooseDestination" | "preview"; options: ExportOptions } | TourAction }
+  | { type: "action"; data: ({ action: "apply" } & (PageSize | InsertTableOptions)) | { action: "apply"; hex: string } | { action: "clear" } | { action: "apply"; draft: ReactionConditionsDraft } | { action: AtomProblemAction; targetVersion: number } | { action: "apply" | "preview"; percent: number } | { action: "insert"; templateId: string } | { action: "submit"; value: string } | { action: "choose"; buttonId: string } | { action: "enlarge" | "cancel" | "saveStarter" | "openPluginManager" | "copyVersion" } | { action: EngineInstallAction | ToolInstallAction } | { action: "export" | "chooseDestination" | "preview"; options: ExportOptions } | TourAction }
   | { type: "preview"; data: SpacingPreview }
   | { type: "result"; data: { status: "accepted" | "applied" | "inserted" | "progress" | ExportDialogResult["status"] | "preview" | "frame"; preview?: ExportPreviewResult; frame?: ExportFrame; error?: string; destinationPath?: string; filename?: string; notice?: string } }
   | { type: "closed"; data: { reason: DialogCloseReason } }
@@ -211,7 +246,7 @@ export function parseDialogMessage(value: unknown): DialogMessage | undefined {
   try {
     if (new TextEncoder().encode(JSON.stringify(value)).length > (record(value) && value.dialogKind === "export" && value.type === "result" && record(value.data) && value.data.status === "preview" ? DIALOG_PREVIEW_MAX_BYTES : DIALOG_MAX_BYTES)) return undefined;
     if (!record(value) || !keys(value, ["protocolVersion", "ownerWindowId", "documentTabId", "dialogKind", "sessionId", "requestId", "snapshotRevision", "type", "data"])) return undefined;
-    if (value.protocolVersion !== 1 || value.ownerWindowId !== "main" || typeof value.dialogKind !== "string" || !["pageSize", "pageEnlargement", "pluginTextPrompt", "arrangementSpacing", "reactionConditions", "export", "engineInstall", "toolInstall", "insertTable", "customColor", "structureTemplates", "atomProblem", "vibeCodeGuide", "guidedTour", "about"].includes(value.dialogKind) ||
+    if (value.protocolVersion !== 1 || value.ownerWindowId !== "main" || typeof value.dialogKind !== "string" || !["pageSize", "pageEnlargement", "pluginTextPrompt", "pluginQuestion", "arrangementSpacing", "reactionConditions", "export", "engineInstall", "toolInstall", "insertTable", "customColor", "structureTemplates", "atomProblem", "vibeCodeGuide", "guidedTour", "about"].includes(value.dialogKind) ||
         !token(value.documentTabId) || !token(value.sessionId) || !token(value.requestId) ||
         !Number.isSafeInteger(value.snapshotRevision) || Number(value.snapshotRevision) < 1 || !record(value.data)) return undefined;
     const d = value.data;
@@ -228,6 +263,15 @@ export function parseDialogMessage(value: unknown): DialogMessage | undefined {
         case "action": return (d.action === "cancel" ? keys(d, ["action"]) : d.action === "submit" && keys(d, ["action", "value"]) &&
           typeof d.value === "string" && d.value.length > 0 && d.value.length <= PLUGIN_TEXT_PROMPT_LIMITS.maxLength && !d.value.includes("\0")) &&
           serializedBytes(value) <= PLUGIN_TEXT_PROMPT_MAX_BYTES ? value as unknown as DialogMessage : undefined;
+        case "result": case "preview": return undefined;
+      }
+    }
+    if (value.dialogKind === "pluginQuestion") {
+      switch (value.type) {
+        // Rust delivers the snapshot in ordered private-channel chunks; the 16 KiB input limit above bounds it.
+        case "snapshot": return validPluginQuestionSnapshot(d) ? value as unknown as DialogMessage : undefined;
+        case "action": return (d.action === "cancel" ? keys(d, ["action"]) : d.action === "choose" && keys(d, ["action", "buttonId"]) &&
+          validPluginQuestionButtonId(d.buttonId)) ? value as unknown as DialogMessage : undefined;
         case "result": case "preview": return undefined;
       }
     }

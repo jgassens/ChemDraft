@@ -82,7 +82,7 @@ export const PLUGIN_WORKER_CAPABILITY_METHODS = {
   overlays: ["setStatus", "setTranscript", "setContent", "open"],
   chemistry: ["properties", "isotopeEnvelope", "nameToStructure", "structureFromSmiles", "structureToName", "embed3d", "minimize3d", "flatten3d",
     ...pluginRequestMethods("chemistry")],
-  dialogs: ["promptText"],
+  dialogs: ["promptText", "ask"],
   images: ["requestImage"],
   recognition: ["recognizeStructure"],
   tools: ["status", "install", "signIn", "run", "poll", "cancel", "clearConversation"],

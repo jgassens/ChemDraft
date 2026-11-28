@@ -141,7 +141,7 @@ into core — e.g. `import type { ChemDraftDocument, DocumentPatch } from "@chem
 ```
 
 `apiVersion` in your manifest declares the SDK contract you target (`PluginApiVersion`, currently
-`0.1.28`). API 0.1.28 adds [live panel re-run and `documents.getMolecules()`](#live-panels-and-page-molecules-0128). API 0.1.21 adds plugin chemistry properties and plugin assistant tools (#310).
+`0.1.29`). API 0.1.29 adds [`dialogs.ask`](#questions-with-buttons-0129), a question box with one to three buttons. API 0.1.28 adds [live panel re-run and `documents.getMolecules()`](#live-panels-and-page-molecules-0128). API 0.1.21 adds plugin chemistry properties and plugin assistant tools (#310).
 API 0.1.22 adds optional name-to-structure `source`, `matchedName` and `matchedCas` provenance for the offline name dictionary (#318).
 API 0.1.23 adds native wavy single bonds (#327).
 Set `MoleculeBond.display.bondStyle: "wavy"` only with `order: "single"`; the schema rejects other orders.
@@ -174,12 +174,13 @@ API 0.1.7 adds host-owned `context.chemistry.structureToName`; plugins that use 
 use it should declare `^0.1.6`. API 0.1.5 added command-scoped `context.images.requestImage`, 0.1.4 added
 `context.documents.applyPatch`, and 0.1.3 added the host-owned `context.dialogs.promptText`
 capability. API 0.1.9 adds `context.assistant` for request-scoped tools and MCP sessions.
-Existing `^0.1.0` through `^0.1.26` packages remain compatible, each on a host at or above the version
+Existing `^0.1.0` through `^0.1.28` packages remain compatible, each on a host at or above the version
 it declares.
 
 | API version | Additive capability | Permission |
 | --- | --- | --- |
 | 0.1.27 | Optional refusal `reason` and `details` on `PluginWorkerCapabilityError` and request failures (first reason: `hydrogen_count_unrepresentable`) | No new permission |
+| 0.1.29 | `dialogs.ask`: a question with one to three buttons, resolving the chosen button or `dismissed` | `ui.panel` (as `promptText`) |
 | 0.1.28 | Live panel re-run (`liveRerun` with `rerunCommandId` on a panel report) and `documents.getMolecules()` | `ui.panel` for the panel; `document.read` for `getMolecules` |
 | 0.1.26 | Request lifecycle, pinned document reads and patches, session-local tools, chemistry and depiction, and document-change notifications | Existing permissions, listed below |
 | 0.1.25 | Optional bracketUsage, repeatCount and crossingBondIds (scoped objectId/bondId references); legacy repeatUnit remains supported | No new permission |
@@ -525,6 +526,61 @@ most 1,600 such bytes (for example 533 CJK characters) is always shown whole, ex
 at a character boundary. An answer is limited to `maxLength` and to about 2,800 such bytes (for
 example 933 CJK characters): the window keeps Submit off for a longer one. The browser build has
 neither byte limit.
+
+## Questions with buttons (0.1.29)
+
+A plugin declaring `ui.panel` and `apiVersion: "^0.1.29"` may ask the user a question with one to
+three buttons from inside one of its own command handlers. Availability is exactly as for
+`promptText`: `dialogs` is present with `ui.panel` whether the plugin runs in-process or in its
+worker, and a host with no question UI rejects the call. `ask` is typed optional, so write
+`context.dialogs?.ask?.(...)`:
+
+```ts
+const answer = await context.dialogs?.ask?.({
+  title: "Replace the spectrum?",
+  message: "The panel already shows a spectrum for this molecule.\n\n- Replace discards it\n- Keep leaves it as it is",
+  buttons: [
+    { id: "keep", label: "Keep" },
+    { id: "replace", label: "Replace", primary: true }
+  ],
+  dismissible: true // the default
+});
+
+if (answer?.status === "chosen" && answer.buttonId === "replace") {
+  // ...
+} // otherwise { status: "dismissed" }, or the chosen button's id
+```
+
+The request is validated by `PluginAskRequestSchema` (strict; lengths in UTF-16 code units):
+
+- `title`: 1–120 characters, one line.
+- `message`: 1–4,000 characters of **plain text**. A blank line separates paragraphs, and a run of
+  lines that all start with `- ` (or all with `1. `, `2. `, …) may be shown as a list. Nothing else is
+  interpreted: no HTML, no markdown; the host renders the text as text, so `<b>` or `**` appear
+  literally. Line endings are normalised to `\n`. Control characters other than tab and newline,
+  and unpaired surrogates, are refused.
+- `buttons`: 1–3 of `{ id, label, primary? }`. `id` is 1–40 characters of `a-z`, `0-9`, `.`, `_`
+  and `-`, unique within the question; `label` is 1–60 characters, one line; at most one button is
+  `primary`. Focus starts on the primary button (on the first button when none is primary).
+- `dismissible` (default `true`): whether Escape, Cmd+. (macOS), Cmd/Ctrl+W, the window's close
+  button or a click on the backdrop may close the question without a choice. With `false` the user
+  must choose a button.
+
+The result is `{ status: "chosen", buttonId }` (always one of the question's own ids) or
+`{ status: "dismissed" }`. A question also ends as dismissed, whatever `dismissible` says, when the
+asking command returns or is cancelled, when the plugin is disabled or unregistered, or when the
+document tab the command started on closes. So do not return from the command before you have the
+answer.
+
+`ask` rejects outside the plugin's active command invocation. Unlike `promptText`, a command may ask
+more than once, **one question at a time**: a second `ask` while the plugin's first is still open
+rejects at once with a `PluginHostError` (`already has an open dialogs.ask question`); it does not
+queue. Await each answer before asking again. Questions from different plugins queue in the host and
+are shown one at a time.
+
+In the browser build the question is an in-page modal over the document (never a browser window or
+popup); on desktop it is its own small native window owned by the document window, centred over it
+the first time, like `promptText`. Both name the requesting plugin.
 
 ## External tools (0.1.8)
 

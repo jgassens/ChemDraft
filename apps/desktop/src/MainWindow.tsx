@@ -951,6 +951,8 @@ import { PluginManagerDialog } from "./plugins/PluginManagerDialog";
 import { revealRecognitionScreenCaptures } from "./plugins/recognitionScreenCaptures";
 import { PluginPromptTextDialog } from "./plugins/PluginPromptTextDialog";
 import { pluginTextPromptTabState, presentPluginTextPromptsNatively } from "./plugins/nativePluginTextPrompts";
+import { PluginQuestionDialog } from "./plugins/PluginQuestionDialog";
+import { presentPluginQuestionsNatively } from "./plugins/nativePluginQuestions";
 import { PluginImageRequestDialog } from "./plugins/PluginImageRequestDialog";
 import { StructureRecognitionInstallDialog } from "./plugins/StructureRecognitionInstallDialog";
 import { RecognitionProgressIndicator } from "./plugins/RecognitionProgressIndicator";
@@ -1960,7 +1962,7 @@ function guardedClipboardPasteDecision(read: ClipboardReadPayload): GuardedClipb
   return { kind: "decided", payload, decision: tableClipboardDecisionBeforePicture(payload) };
 }
 
-const CURRENT_BUILD_STAMP = "11.28.11.40-opus";
+const CURRENT_BUILD_STAMP = "11.28.11.41-opus";
 /** The game build's starting zoom and centring (initialPageView.ts); undefined in every other build. */
 const buildInitialPageView = initialPageViewForProfile(desktopToolbarProfile);
 
@@ -3286,6 +3288,8 @@ export function MainWindow({
     if (key) pluginRuntimeRef.current?.host.closeRequestsForDocument(key);
     // The tab closed or its document was replaced: a plugin text prompt asked from it ends as cancelled.
     if (key) pluginRuntimeRef.current?.prompts.cancelDocument(key);
+    // A dialogs.ask question asked from it ends as dismissed.
+    if (key) pluginRuntimeRef.current?.questions.cancelDocument(key);
   }, []);
   // The open tab whose document has this key (the active tab for no key); undefined once it closed or was replaced.
   const documentTabForKey = useCallback((key: string | undefined) => {
@@ -14448,6 +14452,17 @@ export function MainWindow({
       onError: setStatus
     });
   }, [documentTabForKey, pluginRuntime.runtime]);
+  // dialogs.ask (API 0.1.29) asks in its own native window through the same dialog host, owned by this
+  // document window and centred over it the first time (AGENTS.md §12). The browser build renders the
+  // in-page modal below. Closing the question's tab ends it as dismissed (`invalidateRequestDocument`).
+  useEffect(() => {
+    if (!isDesktopRuntime()) return;
+    return presentPluginQuestionsNatively(pluginRuntime.runtime.questions, {
+      coordinator: () => dialogCoordinatorRef.current,
+      documentTab: documentTabForKey,
+      onError: setStatus
+    });
+  }, [documentTabForKey, pluginRuntime.runtime]);
   // Opening, closing or moving a tab can change which "(tab N)" an open prompt's status line names.
   useEffect(() => {
     pluginRuntime.runtime.prompts.activeDocumentChanged();
@@ -24304,6 +24319,17 @@ export function MainWindow({
             documentTabForKey(pluginRuntime.openTextPrompt.documentKey))}
           onSubmit={pluginRuntime.submitTextPrompt}
           onCancel={pluginRuntime.cancelTextPrompt}
+        />
+      ) : null}
+
+      {/* Browser build only: an in-page modal overlay, never a browser window or popup. The desktop
+          app asks in its own native dialog window (presentPluginQuestionsNatively above). */}
+      {!isDesktopRuntime() && pluginRuntime.openQuestion ? (
+        <PluginQuestionDialog
+          key={pluginRuntime.openQuestion.id}
+          question={pluginRuntime.openQuestion}
+          onChoose={pluginRuntime.chooseQuestionButton}
+          onDismiss={pluginRuntime.dismissQuestion}
         />
       ) : null}
 

@@ -139,7 +139,7 @@ describe("isPluginApiVersionCompatible", () => {
     expect(isPluginApiVersionCompatible("^0.1.14", "0.1.13")).toBe(false);
     expect(isPluginApiVersionCompatible("^0.1.15", PluginApiVersion)).toBe(true);
     expect(isPluginApiVersionCompatible("^0.1.15", "0.1.14")).toBe(false);
-    expect(PluginApiVersion).toBe("0.1.28");
+    expect(PluginApiVersion).toBe("0.1.29");
     expect(isPluginApiVersionCompatible("^0.1.23", PluginApiVersion)).toBe(true);
     expect(isPluginApiVersionCompatible("^0.1.24", PluginApiVersion)).toBe(true);
     expect(isPluginApiVersionCompatible("^0.1.24", "0.1.23")).toBe(false);
@@ -149,7 +149,8 @@ describe("isPluginApiVersionCompatible", () => {
     expect(isPluginApiVersionCompatible("^0.1.28", PluginApiVersion)).toBe(true);
     expect(isPluginApiVersionCompatible("^0.1.28", "0.1.26")).toBe(false);
     // No reserved gap: a plugin asking for an API this host has not shipped is refused.
-    expect(isPluginApiVersionCompatible("^0.1.29", PluginApiVersion)).toBe(false);
+    expect(isPluginApiVersionCompatible("^0.1.29", PluginApiVersion)).toBe(true);
+    expect(isPluginApiVersionCompatible("^0.1.29", "0.1.28")).toBe(false);
     expect(isPluginApiVersionCompatible("^0.1.30", PluginApiVersion)).toBe(false);
     expect(isPluginApiVersionCompatible("^0.1.26", "0.1.25")).toBe(false);
     expect(isPluginApiVersionCompatible("^0.1.23", "0.1.22")).toBe(false);

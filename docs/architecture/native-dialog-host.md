@@ -406,7 +406,8 @@ capability window matcher; URLs remain host IDs. Keep files, history, settings a
 in MainWindow. Add contract, lifecycle, originating-context and both-platform manual tests.
 
 Report readers, plugin manager and toolbar customization are deliberately unimplemented, and so
-are plugin prompts other than the one-line `dialogs.promptText` question (`pluginTextPrompt`, below).
+are plugin prompts other than the one-line `dialogs.promptText` question (`pluginTextPrompt`, below)
+and the `dialogs.ask` question with buttons (`pluginQuestion`, below).
 Modal plugin prompts need an explicit document input lease at the coordinator seam, including all
 command/pointer/menu/clipboard paths and dependent prompt stacking; Page Size has no such lease, and
 neither does `pluginTextPrompt`, which is modeless. Other kinds will need their own busy/progress contracts,
@@ -478,6 +479,45 @@ closes the window, even one still opening. As with page enlargement, the native 
 to the document window when the question held focus, and the document restores focus to the
 active canvas. A native creation failure reports status and cancels the request; there is no in-page
 fallback on desktop. The browser build has no owned native windows and renders the same `PluginTextPromptForm` as an in-page modal.
+
+## Plugin question with buttons
+
+`dialogs.ask` (API 0.1.29) opens the `pluginQuestion` kind, labeled `dialog-main-pluginQuestion-<slot>`:
+a small, resizable, content-fit native window owned by the document window, centered over it the
+first time, titled with the plugin's own title, naming the requesting plugin and ID, exactly like
+`pluginTextPrompt`. Each question has its own session, so two questions never share an answer.
+
+The strict TypeScript and Rust snapshots carry `title` (1–120, one line), `message` (1–4000, plain
+text with tab and line feed allowed), `buttons` (1–3 of `{ id, label, primary? }`: ids 1–40 of
+`[a-z0-9._-]`, unique; labels 1–60, one line; at most one primary), `dismissible`, `pluginName`
+(1–128) and `pluginId` (1–256), lengths in UTF-16 units as in `PluginAskRequestSchema`, no control
+characters other than those named, no unknown fields, no explicit null. Its actions are
+`{ action: "choose", buttonId }` and `cancel`; there is no result message. Rust accepts `choose` only
+for one of the retained snapshot's own buttons and, while `dismissible` is false, refuses `cancel`
+and ignores the title-bar close (the window stays open until a button is chosen or the owner closes
+it); the owner applies the same rules.
+
+The message is rendered as text: blank lines separate paragraphs and a block whose every line starts
+with `- ` or `N. ` is shown as a list; nothing is parsed as HTML or markdown.
+
+The largest snapshot the plugin API allows is about 14 KiB of serialized JSON, within the 16 KiB
+input limit but over the 4096-byte single-delivery limit, so Rust sends `pluginQuestion` snapshots to
+the dialog in the same ordered private-channel chunks as export previews (at most 7168 escaped bytes
+of text each, every delivery below 8192 bytes). The dialog reassembles exactly one snapshot and
+accepts the result only if it is a `pluginQuestion` snapshot whose request ID matches the chunks.
+Owner-bound messages (`request`, `ready`, `action`, `closed`) are small and unchanged. No capability
+family or delivery limit was broadened; the capability file gains only the
+`dialog-main-pluginQuestion-*` label pattern.
+
+`PluginAskController` queues questions from different plugins (plugin-host keeps one open question
+per plugin, rejecting a second); `presentPluginQuestionsNatively` shows the head of the queue on the
+tab whose document the asking command started on. A choice resolves the request with that button;
+Cancel-type input (Escape on key release, Cmd+. on macOS, Cmd/Ctrl+W, the title-bar close) resolves it
+as dismissed only while the question is dismissible. When the request ends first (the command
+returned or was cancelled, the plugin was disabled) or the question's tab closes, its signal closes
+the window, even one still opening, and the request resolves as dismissed. Focus returns to the
+document when the question held it. There is no in-page fallback on desktop. The browser build renders
+the same `PluginQuestionForm` in an in-page modal (`PluginQuestionDialog`), never a browser window.
 
 ## Stage 2: modeless Export
 

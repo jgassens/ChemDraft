@@ -667,6 +667,9 @@ import type {
   PluginPanelReport,
   PluginPermission,
   NormalizedPluginPromptTextRequest,
+  NormalizedPluginAskRequest,
+  PluginAskRequest,
+  PluginAskResult,
   NormalizedPluginImageRequest,
   PluginPromptTextRequest,
   PluginPromptTextResult,
@@ -706,6 +709,8 @@ import {
   PluginCommandInputSchema,
   PluginPromptTextRequestSchema,
   PluginPromptTextResultSchema,
+  PluginAskRequestSchema,
+  PluginAskResultSchema,
   PluginStructureFromSmilesRequestSchema,
   PluginExternalToolStatusSchema,
   PluginExternalToolRunRequestSchema,
@@ -1073,6 +1078,15 @@ export interface PluginHostOptions {
     signal: AbortSignal,
     context?: { documentKey?: string }
   ) => PluginPromptTextResult | Promise<PluginPromptTextResult>;
+  /** API 0.1.29: shows host-owned question UI (`dialogs.ask`). Same contract as `promptText`: the
+   *  signal aborts when the command ends or the plugin unregisters, and the embedder then closes the
+   *  question; the plugin host resolves the call as dismissed either way. */
+  ask?: (
+    plugin: { id: string; name: string },
+    request: NormalizedPluginAskRequest,
+    signal: AbortSignal,
+    context?: { documentKey?: string }
+  ) => PluginAskResult | Promise<PluginAskResult>;
   /** Host-managed AI command-line tools. Plugins never supply argv or environment variables. */
   externalTools?: PluginHostExternalTools;
   /** Acquires an image through host-owned UI. The signal aborts when the command ends/unregisters. */
@@ -1182,6 +1196,7 @@ export class PluginHost {
   private readonly createStorage?: PluginHostOptions["createStorage"];
   private readonly showPanelReport?: PluginHostOptions["showPanelReport"];
   private readonly promptText?: PluginHostOptions["promptText"];
+  private readonly ask?: PluginHostOptions["ask"];
   private readonly externalTools?: PluginHostOptions["externalTools"];
   private readonly assistant?: PluginHostAssistant;
   private readonly overlays?: PluginHostOptions["overlays"];
@@ -1210,6 +1225,8 @@ export class PluginHost {
     string,
     { invocationToken: symbol; abortController: AbortController }
   >();
+  /** At most one open dialogs.ask question per plugin (API 0.1.29). */
+  private readonly openAsks = new Map<string, { invocationToken: symbol; abortController: AbortController }>();
   private readonly openImageRequests = new Map<symbol, Set<AbortController>>();
   private readonly providedImagesByInvocation = new Map<symbol, PluginProvidedImage[]>();
   private readonly openRecognitionRequests = new Map<symbol, Set<AbortController>>();
@@ -1241,6 +1258,7 @@ export class PluginHost {
     this.createStorage = options.createStorage;
     this.showPanelReport = options.showPanelReport;
     this.promptText = options.promptText;
+    this.ask = options.ask;
     this.externalTools = options.externalTools;
     this.assistant = options.assistant;
     this.overlays = options.overlays;
@@ -1309,6 +1327,7 @@ export class PluginHost {
   unregisterPlugin(pluginId: string): void {
     const plugin = this.requireRegisteredPlugin(pluginId);
     this.cancelOpenTextPrompt(pluginId);
+    this.openAsks.get(pluginId)?.abortController.abort();
     this.cancelOpenImageRequests(pluginId);
     this.externalTools?.cancelAllForPlugin(pluginId);
     this.assistant?.closeAllForPlugin(pluginId);
@@ -1939,7 +1958,8 @@ export class PluginHost {
     const dialogs: PluginDialogsAPI | undefined = this.hasPermission(pluginId, "ui.panel")
       ? {
           promptText: async (request: PluginPromptTextRequest) =>
-            this.promptTextForPlugin(pluginId, invocationToken, request)
+            this.promptTextForPlugin(pluginId, invocationToken, request),
+          ask: async (request: PluginAskRequest) => this.askForPlugin(pluginId, invocationToken, request)
         }
       : undefined;
     const images: PluginImagesAPI | undefined = this.hasPermission(pluginId, "image.read")
@@ -2917,6 +2937,63 @@ export class PluginHost {
     }
   }
 
+  /**
+   * dialogs.ask (API 0.1.29). Callable only during one of the plugin's own commands; unlike promptText a
+   * command may ask more than once, one question at a time. A second ask while one is open rejects at
+   * once (it does not queue): the plugin awaits each answer before asking again. The question ends as
+   * dismissed when its command ends or is cancelled, or the plugin unregisters.
+   */
+  private async askForPlugin(
+    pluginId: string,
+    invocationToken: symbol | undefined,
+    request: PluginAskRequest
+  ): Promise<PluginAskResult> {
+    this.requirePermission(pluginId, "ui.panel");
+    if (!invocationToken || this.activeCommandInvocations.get(invocationToken)?.pluginId !== pluginId) {
+      throw new PluginHostError(
+        `Plugin "${pluginId}" may call dialogs.ask only while one of its own commands is executing.`
+      );
+    }
+    if (this.openAsks.has(pluginId)) {
+      throw new PluginHostError(
+        `Plugin "${pluginId}" already has an open dialogs.ask question; wait for its answer before asking again.`
+      );
+    }
+    if (!this.ask) {
+      throw new PluginHostError(`This host provides no question UI for plugin "${pluginId}".`);
+    }
+    const parsedRequest = PluginAskRequestSchema.parse(request);
+    const plugin = this.requireRegisteredPlugin(pluginId);
+    const abortController = new AbortController();
+    const open = { invocationToken, abortController };
+    this.openAsks.set(pluginId, open);
+    const dismissedOnAbort = new Promise<PluginAskResult>((resolve) => {
+      abortController.signal.addEventListener("abort", () => resolve({ status: "dismissed" }), { once: true });
+    });
+    try {
+      const result = await Promise.race([
+        Promise.resolve(
+          this.ask(
+            { id: plugin.manifest.id, name: plugin.manifest.name },
+            parsedRequest,
+            abortController.signal,
+            { documentKey: this.activeCommandInvocations.get(invocationToken)?.documentKey }
+          )
+        ),
+        dismissedOnAbort
+      ]);
+      const parsedResult = PluginAskResultSchema.parse(result);
+      if (parsedResult.status === "chosen" && !parsedRequest.buttons.some((button) => button.id === parsedResult.buttonId)) {
+        throw new PluginHostError(`Plugin "${pluginId}" question returned a button it did not offer.`);
+      }
+      return parsedResult;
+    } finally {
+      if (this.openAsks.get(pluginId) === open) {
+        this.openAsks.delete(pluginId);
+      }
+    }
+  }
+
   private async requestImageForPlugin(
     pluginId: string,
     invocationToken: symbol | undefined,
@@ -3143,6 +3220,9 @@ export class PluginHost {
     this.openExternalToolInstalls.delete(invocationToken);
     if (pluginId && this.openTextPrompts.get(pluginId)?.invocationToken === invocationToken) {
       this.cancelOpenTextPrompt(pluginId);
+    }
+    if (pluginId && this.openAsks.get(pluginId)?.invocationToken === invocationToken) {
+      this.openAsks.get(pluginId)?.abortController.abort();
     }
   }
 

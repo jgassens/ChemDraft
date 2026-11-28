@@ -8443,6 +8443,12 @@ body.file-warnings-window {
 .plugin-text-prompt-native > .cd-dialog-fit-body { margin: 0; padding: 0; overflow-wrap: anywhere; }
 .plugin-text-prompt-form .plugin-prompt-body p { margin: 0; color: var(--cd-text-secondary); }
 .plugin-text-prompt-form .plugin-prompt-body p[role="alert"] { color: var(--cd-danger); }
+/* A plugin's question with buttons (dialogs.ask): plain text, paragraphs and simple lists only. */
+.plugin-question-message { display: grid; gap: var(--cd-space-3); max-height: min(60dvh, 420px); overflow-y: auto; overflow-wrap: anywhere; }
+.plugin-question-message p { margin: 0; white-space: pre-wrap; color: var(--cd-text-primary); }
+.plugin-question-message ul, .plugin-question-message ol { margin: 0; padding-left: 1.5em; white-space: pre-wrap; }
+.plugin-question-form .plugin-prompt-body p[role="alert"] { margin: 0; color: var(--cd-danger); }
+.plugin-question-form .plugin-question-primary { border-color: var(--cd-accent); background: var(--cd-accent); color: white; font-weight: 650; }
 /* Document Zoom on the tool grid: four cells in one row — Zoom Out in one cell, the percentage menu
    across two cells and the gap between them, Zoom In in one cell — with the grid's own cell
    (--cd-control-height) and gap (--cd-space-2), so every part's edges meet the cells below.

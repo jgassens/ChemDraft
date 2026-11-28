@@ -50,7 +50,9 @@ export async function subscribeDialogHost(hostId: string, handler: (message: Dia
       try { delivery = JSON.parse(serialized) as DialogDelivery; } catch { return; }
       if (!delivery || typeof delivery !== "object" || Array.isArray(delivery) || "previewChunk" in delivery) return;
       const preview = parseDialogMessage(delivery.message);
-      if (!preview || preview.requestId !== requestId || preview.type !== "result" || preview.data.status !== "preview") return;
+      // Rust chunks export previews and plugin-question snapshots (a question's message can exceed one delivery).
+      if (!preview || preview.requestId !== requestId || !(preview.type === "result" && preview.data.status === "preview" ||
+          preview.type === "snapshot" && preview.dialogKind === "pluginQuestion")) return;
     }
     const message = parseDialogMessage(delivery.message);
     if (active && message && delivery.senderWindowId === message.ownerWindowId) handler(message);

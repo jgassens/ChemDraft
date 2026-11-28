@@ -303,7 +303,9 @@ export function runPluginWorker(
           // primarily for installed plugins, whose handlers always run here without DOM access; a
           // missing map entry would therefore make the API dead on arrival despite working in-process.
           promptText: (request) =>
-            call("dialogs", "promptText", [request]) as ReturnType<PluginDialogsAPI["promptText"]>
+            call("dialogs", "promptText", [request]) as ReturnType<PluginDialogsAPI["promptText"]>,
+          ask: (request) =>
+            call("dialogs", "ask", [request]) as ReturnType<NonNullable<PluginDialogsAPI["ask"]>>
         }
       : undefined;
 
