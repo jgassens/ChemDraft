@@ -86,7 +86,14 @@ afterEach(() => {
 });
 
 /** The plugin runtime and the startup command together, as MainWindow wires them, optionally under StrictMode. */
-async function renderApp(options: { commandId: string | undefined; strict?: boolean; registry?: CommandRegistry }) {
+async function renderApp(options: {
+  commandId: string | undefined;
+  strict?: boolean;
+  registry?: CommandRegistry;
+  /** Which copy of the hook to drive; defaults to the statically imported one. */
+  useHook?: typeof useWebStartupCommand;
+}) {
+  const useStartup = options.useHook ?? useWebStartupCommand;
   const registry = options.registry ?? new CommandRegistry();
   const invoke = vi.fn(async (commandId: string) => { await registry.invoke(commandId); });
   const report = vi.fn();
@@ -97,7 +104,7 @@ async function renderApp(options: { commandId: string | undefined; strict?: bool
       getSelection: () => ({ objectIds: [], molecules: [] }),
       commandRegistry: registry
     });
-    useWebStartupCommand({
+    useStartup({
       commandId: options.commandId,
       enabled: !isTauriHost(),
       preloadedLoad: view.preloadedPluginsLoad,
@@ -219,15 +226,28 @@ describe("decideWebStartupCommand", () => {
     }
   });
 
-  it("runs a plugin with Spectrum Match's exact permission set, none of which is dangerous", () => {
-    const spectrumMatch: PluginPermission[] = ["document.read", "selection.read", "chemistry.compute", "ui.menu", "ui.panel", "plugin.storage"];
-    for (const permission of spectrumMatch) expect(dangerousPluginPermissions as readonly string[]).not.toContain(permission);
+  it("runs a plugin whose permissions are all non-dangerous", () => {
+    const safe: PluginPermission[] = ["document.read", "selection.read", "chemistry.compute", "ui.menu", "ui.panel", "plugin.storage"];
+    for (const permission of safe) expect(dangerousPluginPermissions as readonly string[]).not.toContain(permission);
     expect(decideWebStartupCommand({
       commandId: BOARD_COMMAND,
-      preloaded: [{ ...entry, manifest: { ...manifest, permissions: spectrumMatch } }],
+      preloaded: [{ ...entry, manifest: { ...manifest, permissions: safe } }],
       failures: [],
       getCommand: id => id === BOARD_COMMAND ? { id, title: id, source: "plugin", pluginId: PRELOADED_ID } : undefined
     })).toEqual({ kind: "run", commandId: BOARD_COMMAND, pluginId: PRELOADED_ID });
+  });
+
+  it("the game's real permission set is refused by default and runs only with model.load allowed", () => {
+    const game: PluginPermission[] = ["document.read", "selection.read", "chemistry.compute", "ui.menu", "ui.panel", "plugin.storage", "model.load"];
+    const decide = (allowedPermissions?: readonly string[]) => decideWebStartupCommand({
+      commandId: BOARD_COMMAND,
+      preloaded: [{ ...entry, manifest: { ...manifest, permissions: game } }],
+      failures: [],
+      getCommand: id => id === BOARD_COMMAND ? { id, title: id, source: "plugin", pluginId: PRELOADED_ID } : undefined,
+      allowedPermissions
+    });
+    expect(decide()).toEqual({ kind: "refuse", message: expect.stringMatching(/declares the dangerous permission model\.load,/) });
+    expect(decide(["model.load"])).toEqual({ kind: "run", commandId: BOARD_COMMAND, pluginId: PRELOADED_ID });
   });
 });
 
@@ -371,5 +391,45 @@ describe("useWebStartupCommand with the plugin runtime", () => {
     } finally {
       mocks.tauri = false;
     }
+  });
+});
+
+describe("useWebStartupCommand with the allow list read from the build env, as production does", () => {
+  const gamePermissions: PluginPermission[] = ["document.read", "selection.read", "chemistry.compute", "ui.menu", "ui.panel", "plugin.storage", "model.load"];
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  });
+
+  /** A fresh copy of the module, so its module-level reader parses the stubbed env as a build would. */
+  async function renderWithEnv(allowList: string) {
+    vi.stubEnv("CHEMDRAFT_WEB_STARTUP_ALLOW_PERMISSIONS", allowList);
+    vi.resetModules();
+    const fresh = await import("./webStartupCommand");
+    const gameManifest: PluginManifest = { ...manifest, permissions: gamePermissions };
+    mocks.loadWebPreloadedPlugins.mockImplementation(async ({ runtime }) => {
+      runtime.registerPlugin(gameManifest, entry.descriptor!.options);
+      return { loaded: [{ ...entry, manifest: gameManifest }], failures: [] };
+    });
+    const result = await renderApp({ commandId: BOARD_COMMAND, useHook: fresh.useWebStartupCommand });
+    return { ...result, allowed: fresh.webStartupAllowedPermissions };
+  }
+
+  it("invokes the model.load plugin's command exactly once when the env allows model.load", async () => {
+    const { invoke, report, allowed } = await renderWithEnv("model.load");
+    expect(allowed).toEqual(["model.load"]);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(invoke).toHaveBeenCalledWith(BOARD_COMMAND);
+    expect(boardHandler).toHaveBeenCalledTimes(1);
+    expect(report).not.toHaveBeenCalled();
+  });
+
+  it("refuses it, invoking nothing, when the env allow list is empty", async () => {
+    const { invoke, report, allowed } = await renderWithEnv("");
+    expect(allowed).toEqual([]);
+    expect(invoke).not.toHaveBeenCalled();
+    expect(boardHandler).not.toHaveBeenCalled();
+    expect(report).toHaveBeenCalledWith(expect.stringMatching(/dangerous permission model\.load/));
   });
 });

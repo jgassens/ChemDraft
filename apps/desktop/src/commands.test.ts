@@ -369,3 +369,18 @@ describe("Interactive 3D availability", () => {
     expect(withoutSessionUnavailableCommands(fallback, new Set())).toBe(fallback);
   });
 });
+
+describe("Undo and Redo disabled reasons", () => {
+  const find = (canUndo: boolean, canRedo: boolean, id: string) =>
+    createQuickActions(createPhase4Document(), undefined, { canUndo, canRedo }).find((command) => command.id === id)!;
+
+  it("explain why they are disabled", () => {
+    expect(find(false, false, "edit.undo")).toMatchObject({ enabled: false, disabledReason: "Nothing to undo" });
+    expect(find(false, false, "edit.redo")).toMatchObject({ enabled: false, disabledReason: "Nothing to redo" });
+  });
+
+  it("carry no reason when enabled", () => {
+    expect(find(true, true, "edit.undo")).toMatchObject({ enabled: true, disabledReason: undefined });
+    expect(find(true, true, "edit.redo")).toMatchObject({ enabled: true, disabledReason: undefined });
+  });
+});
