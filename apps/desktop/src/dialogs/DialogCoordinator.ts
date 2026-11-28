@@ -5,7 +5,7 @@ import { KEYBINDING_SCHEME } from "../keybindingSettings";
 import { VIBE_CODE_GUIDE } from "./vibeCodeGuideText";
 import type { ConditionsSnapshot } from "./dialogProtocol";
 import type { ReactionConditionsDraft } from "@chemdraft/document-workflow-core";
-import { dialogEnvelope, parseDialogMessage, validateDialogDelivery, type DialogCloseReason, type DialogEnvelope, type DialogMessage, type DialogRegistration, type PageSize, type SpacingSnapshot, type ExportDialogResult, PAGE_ENLARGEMENT_TITLE, boundedPluginTextPromptSnapshot, type PluginTextPromptSnapshot, type PluginQuestionSnapshot, SPACING_PREVIEW_CHUNK_SIZE, SPACING_PREVIEW_MAX_CHUNKS } from "./dialogProtocol";
+import { dialogEnvelope, parseDialogMessage, validateDialogDelivery, type DialogCloseReason, type DialogEnvelope, type DialogMessage, type DialogRegistration, type PageSize, type SpacingSnapshot, type ExportDialogResult, PAGE_ENLARGEMENT_TITLE, boundedPluginTextPromptSnapshot, boundedPluginQuestionSnapshot, type PluginTextPromptSnapshot, type PluginQuestionSnapshot, SPACING_PREVIEW_CHUNK_SIZE, SPACING_PREVIEW_MAX_CHUNKS } from "./dialogProtocol";
 import type { ExportOptions, ExportFrame, ExportPreviewResult } from "./exportOptions";
 import type { DialogDelivery, DialogTransport } from "./dialogTransport";
 import type { DialogKind, EngineInstallSnapshot, EngineInstallAction, ToolInstallSnapshot, ToolInstallAction } from "./dialogProtocol";
@@ -198,7 +198,7 @@ export class DialogCoordinator {
     if (signal?.aborted) return Promise.resolve({ status: "dismissed" });
     return new Promise(resolve => {
       const question: PluginQuestionQuestion = { signal, resolve };
-      void this.open(tabId, "pluginQuestion", data, undefined, undefined, undefined, undefined, undefined, question)
+      void this.open(tabId, "pluginQuestion", boundedPluginQuestionSnapshot(data), undefined, undefined, undefined, undefined, undefined, question)
         .catch(error => {
           if (!signal?.aborted) this.owner.onError(`${data.title} could not open: ${String(error)}`);
           resolve({ status: "dismissed" });

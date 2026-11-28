@@ -105,6 +105,38 @@ describe("DialogCoordinator.askPluginQuestion", () => {
     await h.coordinator.dispose();
   });
 
+  it("opens a question whose manifest id and name exceed the native limits, clipped at a code point, and resolves by button", async () => {
+    const h = host();
+    const request = PluginAskRequestSchema.parse({ title: "Replace?", message: "Sure?", buttons: [{ id: "yes", label: "Yes" }] });
+    const pluginId = `org.${"x".repeat(296)}`, pluginName = "😀".repeat(100);
+    const answer = h.coordinator.askPluginQuestion("tab-1", pluginQuestionSnapshot({ id: 7, pluginId, pluginName, request }));
+    await vi.waitFor(() => expect(h.transport.open).toHaveBeenCalledOnce());
+    const sent = h.snapshotAt(0) as { data: PluginQuestionSnapshot };
+    expect(sent.data.pluginId).toBe(pluginId.slice(0, 256));
+    expect(sent.data.pluginName).toBe("😀".repeat(64));
+    expect(parseDialogMessage(sent)).toEqual(sent);
+    await h.deliver(0, "ready", {});
+    await h.deliver(0, "action", { action: "choose", buttonId: "yes" });
+    await expect(answer).resolves.toEqual({ status: "chosen", buttonId: "yes" });
+    await h.coordinator.dispose();
+  });
+
+  it("opens a text prompt with the same over-long plugin identity", async () => {
+    const h = host();
+    const answer = h.coordinator.promptPluginText("tab-1", { title: "T", label: "L", placeholder: "", initialValue: "", submitLabel: "OK",
+      maxLength: 10, pluginName: "n".repeat(200), pluginId: "i".repeat(300) });
+    await vi.waitFor(() => expect(h.transport.open).toHaveBeenCalledOnce());
+    const sent = h.snapshotAt(0) as { dialogKind: string; data: { pluginName: string; pluginId: string } };
+    expect(sent.dialogKind).toBe("pluginTextPrompt");
+    expect(parseDialogMessage(sent)).toEqual(sent);
+    expect(sent.data.pluginName.length).toBeLessThanOrEqual(128);
+    expect(sent.data.pluginId.length).toBeLessThanOrEqual(256);
+    await h.deliver(0, "ready", {});
+    await h.deliver(0, "closed", { reason: "close" }, "main");
+    await expect(answer).resolves.toEqual({ status: "cancelled" });
+    await h.coordinator.dispose();
+  });
+
   it("dismisses on cancel or title-bar close only while dismissible", async () => {
     for (const close of [
       (h: ReturnType<typeof host>) => h.deliver(0, "action", { action: "cancel" }),

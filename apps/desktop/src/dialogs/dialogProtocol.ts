@@ -162,6 +162,14 @@ export interface PluginQuestionSnapshot {
   dismissible: boolean; pluginName: string; pluginId: string;
 }
 export const PLUGIN_QUESTION_LIMITS = { title: 120, message: 4000, buttons: 3, buttonId: 40, buttonLabel: 60, pluginName: 128, pluginId: 256 } as const;
+/** Plugin identity is display-only here (the host routes answers by its own question id), so like
+ * promptText it is clipped to the native limits at a code-point boundary instead of letting an
+ * over-long manifest id or name make the native snapshot invalid and the question dismissed. */
+export function boundedPluginQuestionSnapshot(data: PluginQuestionSnapshot): PluginQuestionSnapshot {
+  const L = PLUGIN_QUESTION_LIMITS;
+  const clip = (text: string, max: number, fallback: string) => clipDialogText(text.replaceAll("\0", ""), max, Number.MAX_SAFE_INTEGER) || fallback;
+  return { ...data, pluginName: clip(data.pluginName, L.pluginName, "Plugin"), pluginId: clip(data.pluginId, L.pluginId, "plugin") };
+}
 // Control characters other than tab (and line feed where allowed), C1 included, and lone surrogates:
 // Rust refuses exactly these (char::is_control), and a lone surrogate cannot cross into Rust at all.
 // eslint-disable-next-line no-control-regex
