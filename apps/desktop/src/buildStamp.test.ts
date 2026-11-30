@@ -57,3 +57,29 @@ it("recognises every way of importing the module and nothing else", () => {
   expect(importsBuildStamp(top, 'import { x } from "./perf/buildStamp";')).toBe(false);
   expect(importsBuildStamp(top, 'import { x } from "./buildStampHelper";')).toBe(false);
 });
+
+// Format of the stamp (AGENTS.md section 16): MM.DD.HH.MM-agent. The full-length check keeps
+// JavaScript's "$" from accepting a trailing newline.
+const STAMP_FORMAT = /^[0-9]{2}\.[0-9]{2}\.[0-9]{2}\.[0-9]{2}-[a-z]+$/;
+const stampMatches = (value: string) => STAMP_FORMAT.exec(value)?.[0].length === value.length;
+
+it("keeps CURRENT_BUILD_STAMP in the MM.DD.HH.MM-agent format", async () => {
+  const { CURRENT_BUILD_STAMP } = await import("./buildStamp");
+  expect(stampMatches(CURRENT_BUILD_STAMP)).toBe(true);
+});
+
+it("accepts real past stamps and rejects malformed ones", () => {
+  for (const good of ["11.28.13.00-opus", "11.01.15.42-sonnet", "11.01.08.00-codex"]) {
+    expect(stampMatches(good)).toBe(true);
+  }
+  for (const bad of [
+    "11.28.13.00",
+    "11.28.13.000-opus",
+    "11.28.13.00 opus",
+    "11.28.13.00-opus ",
+    "11.28.13.00-opus\n",
+    "11.28.13.00-opus\n11.28.13.00-opus",
+  ]) {
+    expect(stampMatches(bad)).toBe(false);
+  }
+});
