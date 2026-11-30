@@ -9,7 +9,7 @@ import type { PerfProbe } from "./probe";
 import { nativeMoleculeRings } from "@chemdraft/layout-engine";
 import { insertNativeTemplateMolecule } from "../documentWorkflow";
 
-const sourceStamp = readFileSync("apps/desktop/src/MainWindow.tsx", "utf8")
+const sourceStamp = readFileSync("apps/desktop/src/buildStamp.ts", "utf8")
   .match(/^const CURRENT_BUILD_STAMP = "([^"]+)";$/m)![1];
 
 const native = vi.hoisted(() => ({ desktop: true, runtime: undefined as import("../plugins/createPluginRuntime").DesktopPluginRuntime | undefined, panelOpen: vi.fn(), analysisPublish: vi.fn(), reportPublish: vi.fn(), invoke: vi.fn(), open: vi.fn(), close: vi.fn(), windows: new Set<string>(),

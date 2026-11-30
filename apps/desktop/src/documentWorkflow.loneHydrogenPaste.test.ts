@@ -7,8 +7,11 @@ import * as workflow from "./documentWorkflow";
 
 // A recompute that throws, for the fail-safe: the native metadata derivation throws for any graph
 // holding the atom id "poison-h". Every other graph is derived by the real implementation.
-vi.mock("@chemdraft/document-workflow-core", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@chemdraft/document-workflow-core")>();
+// The migration lives in document-workflow-core's loneHydrogenCache.ts, which imports the
+// derivation from its sibling ./atoms rather than through the package entry, so the mock must
+// replace that module; mocking "@chemdraft/document-workflow-core" would never reach it.
+vi.mock("../../../packages/document-workflow-core/src/atoms", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../../packages/document-workflow-core/src/atoms")>();
   return {
     ...actual,
     nativeSingleBondGraphMetadata: (...args: Parameters<typeof actual.nativeSingleBondGraphMetadata>) => {

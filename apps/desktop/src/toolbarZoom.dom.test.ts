@@ -39,7 +39,8 @@ describe("document zoom toolbar", () => {
   }
   const snapshot = () => window.__CHEMDRAFT_AGENT__!.snapshot();
 
-  it.each([false, true])("keeps the visible center fixed after scrolling, with rulers=%s", async rulers => {
+  /** Mount Main with the page-stage geometry jsdom lacks; returns the anchor probe and frame queue. */
+  async function mountWithGeometry(rulers: boolean) {
     const frames = new Map<number, FrameRequestCallback>(); let frameId = 0;
     vi.spyOn(window, "requestAnimationFrame").mockImplementation(callback => { frames.set(++frameId, callback); return frameId; });
     vi.spyOn(window, "cancelAnimationFrame").mockImplementation(id => { frames.delete(id); });
@@ -71,6 +72,11 @@ describe("document zoom toolbar", () => {
       const centerY = 93 + canvas.clientHeight / 2 + (rulers ? 16 : 0);
       return { x: (centerX - pageRect.left) / scale, y: (centerY - pageRect.top) / scale };
     };
+    return { canvas, page, frames, focalPagePoint };
+  }
+
+  it.each([false, true])("keeps the visible center fixed after scrolling, with rulers=%s", async rulers => {
+    const { canvas, frames, focalPagePoint } = await mountWithGeometry(rulers);
     const anchor = focalPagePoint(); const original = snapshot().document;
     for (const action of ["view.zoomIn", "view.zoomOut", "view.zoomPercent.400", "view.zoomPercent.200"]) {
       await command(action);
@@ -82,6 +88,36 @@ describe("document zoom toolbar", () => {
       expect(snapshot().document).toEqual(original);
     }
     expect(canvas.scrollLeft).toBeGreaterThan(180);
+  });
+
+  // RC8 hands-on (macOS): choosing 25% in the zoom menu left the page out of view until the user
+  // scrolled. The scroll ran in an animation frame that nothing ordered after React's commit; it now
+  // runs in the commit that lays out the new scale, so it holds with no frame run at all, and when
+  // two zooms land before one commit.
+  it.each([false, true])("scrolls in the zoom's own commit, without an animation frame, with rulers=%s", async rulers => {
+    const { canvas, page, frames, focalPagePoint } = await mountWithGeometry(rulers);
+    const anchor = focalPagePoint();
+    await command("view.zoomPercent.400");
+    expect(focalPagePoint().x).toBeCloseTo(anchor.x, 6);
+    expect(focalPagePoint().y).toBeCloseTo(anchor.y, 6);
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(DOM_COMMAND_EVENT, { detail: { commandId: "view.zoomIn" } }));
+      window.dispatchEvent(new CustomEvent(DOM_COMMAND_EVENT, { detail: { commandId: "view.zoomPercent.200" } }));
+    });
+    expect((snapshot().viewport as { scale: number }).scale).toBe(2);
+    expect(focalPagePoint().x).toBeCloseTo(anchor.x, 6);
+    expect(focalPagePoint().y).toBeCloseTo(anchor.y, 6);
+    // The typed value, from the zoom menu itself: the page centre stays in the visible area.
+    await choose("25");
+    expect((snapshot().viewport as { scale: number }).scale).toBe(0.25);
+    const rect = page.getBoundingClientRect();
+    const left = 142 + (rulers ? 32 : 0), top = 93 + (rulers ? 32 : 0);
+    expect(rect.left + rect.width / 2).toBeGreaterThanOrEqual(left);
+    expect(rect.left + rect.width / 2).toBeLessThanOrEqual(1142);
+    expect(rect.top + rect.height / 2).toBeGreaterThanOrEqual(top);
+    expect(rect.top + rect.height / 2).toBeLessThanOrEqual(93 + canvas.clientHeight);
+    // None of this ran a queued animation frame.
+    frames.clear();
   });
 
   it("invokes buttons and exact preset commands once and displays intermediate percentages", async () => {

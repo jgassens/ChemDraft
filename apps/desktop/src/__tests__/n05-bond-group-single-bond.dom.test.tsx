@@ -20,7 +20,17 @@ import type { ToolsetPopoverContentPayload } from "../window-manager";
 
 const native = vi.hoisted(() => ({
   content: undefined as undefined | ((payload: ToolsetPopoverContentPayload) => void),
-  command: vi.fn(async () => {}), hide: vi.fn(async () => {}), show: vi.fn(async () => true)
+  /** route_toolset_command as Rust runs it for a popover: a drawing-tool claim is credited to the
+   *  popover's verified flyout opening and dispatched into the toolbar windows before the command. */
+  command: vi.fn(async (commandId: string, options?: {
+    flyoutOpening?: { toolsetId: string; flyoutId: string };
+    toolChoice?: object;
+  }) => {
+    if (!options?.toolChoice || !options.flyoutOpening) return;
+    const { toolsetId, flyoutId } = options.flyoutOpening;
+    window.dispatchEvent(new CustomEvent("chemdraft:toolbar-tool-choice", { detail: { toolsetId, flyoutId, commandId } }));
+  }),
+  hide: vi.fn(async () => {}), show: vi.fn(async () => true)
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => {}) }));
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ hide: native.hide, setFocus: vi.fn(async () => {}) }) }));
@@ -45,7 +55,7 @@ vi.mock("../window-manager", async importOriginal => ({
   showCurrentToolsetPopoverWindow: native.show
 }));
 
-const VARIANTS = ["tool.wedgeBond", "tool.hashedBond", "tool.boldBond", "tool.dashedBond"] as const;
+const VARIANTS = ["tool.wedgeBond", "tool.hashedBond", "tool.boldBond", "tool.dashedBond", "tool.wavyBond"] as const;
 
 /** The Main toolbar's bond group as shipped: Single Bond (with its submenu) through Bold Bond. */
 function mainBondGroup(): ToolbarPaletteItemModel[] {
@@ -107,7 +117,7 @@ describe.each(["macos", "windows"] as const)("bond group keeps Single Bond one c
   const items = mainBondGroup();
   const onInvoke = vi.fn();
   const renderPalette = (activeTool: string, onRequestFlyout?: (request: unknown) => void) => act(async () => {
-    paletteRoot.render(createElement(ToolPalette, { groups: [], itemGroups: [items], activeTool, onInvoke, onRequestFlyout, platform }));
+    paletteRoot.render(createElement(ToolPalette, { groups: [], itemGroups: [items], toolsetId: "core.main", activeTool, onInvoke, onRequestFlyout, platform }));
   });
   const owner = () => paletteHost.querySelector<HTMLButtonElement>('[data-toolbar-item-id="tool.bond"] > button')!;
 

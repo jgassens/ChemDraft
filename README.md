@@ -17,6 +17,10 @@
 </p>
 
 <p align="center">
+  <a href="https://buymeacoffee.com/gassensmith"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me a Coffee" height="45"></a>
+</p>
+
+<p align="center">
   <img src="site/assets/workspace-reaction-scheme.webp" width="760" alt="A Suzuki coupling drawn in ChemDraft">
 </p>
 
@@ -212,6 +216,8 @@ Bug reports, feature requests and pull requests are all welcome.
 - Upcoming work is on the [roadmap](ROADMAP.md).
 
 If ChemDraft helps your work, you can [support its development](https://buymeacoffee.com/gassensmith).
+
+Read the [code signing policy](https://chemdraft.ai/code-signing) and the [privacy policy](https://chemdraft.ai/privacy).
 
 ## License
 

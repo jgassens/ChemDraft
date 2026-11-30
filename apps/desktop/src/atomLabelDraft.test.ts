@@ -3,8 +3,8 @@ import { applyPatches, createDocumentHistory, moleculeToMolfileV2000, type ChemD
 import { atomDisplayLabel } from "@chemdraft/layout-engine";
 import { testMoleculeFromSmiles } from "@chemdraft/layout-engine/testing";
 import { nativeBondOrderResolution, nativeSingleBondGraphMetadata, normalizeNativeMoleculeGeometry, tryNativeSingleBondGraphSmiles } from "@chemdraft/document-workflow-core";
-import { atomLabelDraftDocumentUnchanged, createAtomLabelDraftRollback, recordAtomLabelDraftRollback, restoreAtomLabelDraft, type AtomLabelDraftState } from "./atomLabelDraft";
-import { applyColorToNativeMoleculePart, applyNativeAtomElementTarget, commitNativeAtomLabelTarget, convertNativeTextObjectToAtomLabel, createPhase4Document, insertNativeTemplateMolecule, insertNativeTextObject, moveNativeMoleculeParts, nativeMoleculeInvalidAtomStates } from "./documentWorkflow";
+import { atomLabelDraftChargeChangedOutside, atomLabelDraftDocumentUnchanged, atomLabelDraftWriteCharge, createAtomLabelDraftRollback, recordAtomLabelDraftRollback, restoreAtomLabelDraft, type AtomLabelDraftState } from "./atomLabelDraft";
+import { applyColorToNativeMoleculePart, applyNativeAtomElementTarget, applyNativeAtomLabelDraft, atomLabelEditKeepsStartingLabel, commitNativeAtomLabelTarget, finishNativeAtomLabelEdit, insertNativeSingleBondMolecule, type NativeAtomLabelEditStart, convertNativeTextObjectToAtomLabel, createPhase4Document, insertNativeTemplateMolecule, insertNativeTextObject, moveNativeMoleculeParts, nativeMoleculeInvalidAtomStates } from "./documentWorkflow";
 
 function molecule(document: ChemDraftDocument): MoleculeObject {
   return document.pages[0].objects[0] as MoleculeObject;
@@ -108,6 +108,74 @@ describe("atom-label draft rollback", () => {
     expect(restored.atoms[0]).toEqual({ ...before.atoms[0], x: edited.atoms[0]!.x, y: edited.atoms[0]!.y,
       formalCharge: 1, labelOffset: { x: 10, y: 20 } });
     expectDerivedFromGraph(restored);
+  });
+
+  it("cancelling a charged draft (Zn2+) restores the element and the charge exactly", () => {
+    const { document, before, state } = fixture();
+    const preview = draft(document, state, "Zn2+");
+    expect(molecule(preview).atoms[0]).toMatchObject({ element: "Zn", formalCharge: 2, labelLiteral: true });
+    expect(molecule(restoreAtomLabelDraft(preview, state))).toEqual(before);
+    // Several keys, the last with a different charge: still the original back.
+    const second = draft(preview, state, "Fe3+");
+    expect(molecule(second).atoms[0]).toMatchObject({ element: "Fe", formalCharge: 3 });
+    expect(molecule(restoreAtomLabelDraft(second, state))).toEqual(before);
+  });
+
+  it("cancelling a charged draft keeps a charge another edit set meanwhile", () => {
+    const { document, before, state } = fixture();
+    const preview = draft(document, state, "Zn2+");
+    const current = molecule(preview);
+    const edited = { ...current, atoms: current.atoms.map(atom => atom.id === state.atomId ? { ...atom, formalCharge: -1 } : atom) };
+    const restored = molecule(restoreAtomLabelDraft(replaceMolecule(preview, edited), state));
+    expect(restored.atoms[0]).toEqual({ ...before.atoms[0], formalCharge: -1 });
+  });
+
+  it("cancelling after C -> Zn2+ -> another edit sets -1 -> Fe3+ restores C with the other edit's -1", () => {
+    const { document, before, state } = fixture();
+    expect(before.atoms[0]).toMatchObject({ element: "C", formalCharge: 0 });
+    const zinc = draft(document, state, "Zn2+");
+    const current = molecule(zinc);
+    // Another command changes the charge while the label editor is still open.
+    const external = replaceMolecule(zinc, { ...current, atoms: current.atoms.map(atom => atom.id === state.atomId
+      ? { ...atom, formalCharge: -1 } : atom) });
+    const iron = draft(external, state, "Fe3+");
+    expect(molecule(iron).atoms[0]).toMatchObject({ element: "Fe", formalCharge: 3 });
+    const restored = molecule(restoreAtomLabelDraft(iron, state));
+    expect(restored.atoms[0]).toEqual({ ...before.atoms[0], formalCharge: -1 });
+    expectDerivedFromGraph(restored);
+    // A later key with no charge of its own still cancels back to the other edit's charge.
+    const plain = draft(iron, state, "Fe");
+    expect(molecule(restoreAtomLabelDraft(plain, state)).atoms[0]).toEqual({ ...before.atoms[0], formalCharge: -1 });
+  });
+
+  it("tells a charge another edit set since the draft's last write from the draft's own", () => {
+    const { document, state } = fixture();
+    expect(atomLabelDraftChargeChangedOutside(document, state)).toBe(false);
+    const zinc = draft(document, state, "Zn2+");
+    // The draft's own +2 is its own charge, not another edit's.
+    expect(atomLabelDraftChargeChangedOutside(zinc, state)).toBe(false);
+    const current = molecule(zinc);
+    const external = replaceMolecule(zinc, { ...current, atoms: current.atoms.map(atom => atom.id === state.atomId
+      ? { ...atom, formalCharge: -1 } : atom) });
+    expect(atomLabelDraftChargeChangedOutside(external, state)).toBe(true);
+    // A move or another atom's charge is not this atom's charge.
+    const moved = replaceMolecule(zinc, { ...current, atoms: current.atoms.map((atom, index) => atom.id === state.atomId
+      ? { ...atom, x: atom.x + 40 } : index === 2 ? { ...atom, formalCharge: 1 } : atom) });
+    expect(atomLabelDraftChargeChangedOutside(moved, state)).toBe(false);
+    // A later draft write makes the charge the draft's again.
+    const iron = draft(external, state, "Fe3+");
+    expect(atomLabelDraftChargeChangedOutside(iron, state)).toBe(false);
+    // An atom that is gone is no outside charge.
+    const removed = replaceMolecule(iron, { ...molecule(iron), atoms: molecule(iron).atoms.filter(atom => atom.id !== state.atomId) });
+    expect(atomLabelDraftChargeChangedOutside(removed, state)).toBe(false);
+  });
+
+  it("cancelling after C -> Zn2+ -> Fe3+ with no other edit restores C with its original charge", () => {
+    const { document, before, state } = fixture();
+    const iron = draft(draft(document, state, "Zn2+"), state, "Fe3+");
+    expect(molecule(iron).atoms[0]).toMatchObject({ element: "Fe", formalCharge: 3 });
+    expect(state.draftRollback.chargeBefore).toBeUndefined();
+    expect(molecule(restoreAtomLabelDraft(iron, state))).toEqual(before);
   });
 
   it("does not adopt an external edit as draft cleanup when more keys follow it", () => {
@@ -403,5 +471,127 @@ describe("immutable atom-label cancellation snapshots", () => {
     const withLargeObject = { ...document, pages: [{ ...page, objects: [...page.objects, other] }] };
     const copy = { ...withLargeObject, pages: [{ ...withLargeObject.pages[0]!, objects: [...withLargeObject.pages[0]!.objects] }] };
     expect(atomLabelDraftDocumentUnchanged(copy, withLargeObject, state)).toBe(true);
+  });
+});
+
+describe("a charge another edit sets while a label draft is open", () => {
+  // The editor's own wiring (MainWindow `updateAtomLabelDraft` and `finishedAtomLabelDraft`): each key
+  // writes the draft with the charge `atomLabelDraftWriteCharge` gives and records the rollback; the
+  // close restores the draft's baseline and, for a side-dependent label, writes its start back.
+  type Start = Omit<NativeAtomLabelEditStart, "formalCharge"> & { formalCharge: number | undefined };
+
+  function ethaneSession(label?: string) {
+    let document = insertNativeSingleBondMolecule(createPhase4Document("Label charge"), { x: 300, y: 300 });
+    const atomId = molecule(document).atoms[0]!.id;
+    const target = { objectId: molecule(document).id, kind: "atom" as const, atomId, distanceToPointer: 0 };
+    if (label) document = applyNativeAtomElementTarget(document, target, label, { literal: true });
+    const before = molecule(document);
+    const atom = before.atoms.find(candidate => candidate.id === atomId)!;
+    const state: AtomLabelDraftState = { objectId: before.id, atomId, draftBeforeAtom: atom, draftBeforeMolecule: before,
+      draftRollback: createAtomLabelDraftRollback(before) };
+    const start: Start = { element: atom.element, literal: atom.labelLiteral === true,
+      ...(atom.labelBondSide ? { labelBondSide: atom.labelBondSide } : {}), formalCharge: atom.formalCharge };
+    return { document, target, state, start };
+  }
+
+  type Session = ReturnType<typeof ethaneSession>;
+
+  function key(session: Session, document: ChemDraftDocument, label: string): ChemDraftDocument {
+    const { formalCharge, ...start } = session.start;
+    const next = applyNativeAtomLabelDraft(document, session.target, label,
+      { ...start, ...atomLabelDraftWriteCharge(document, session.state, formalCharge) });
+    recordAtomLabelDraftRollback(session.state, molecule(document), molecule(next));
+    return next;
+  }
+
+  function close(session: Session, document: ChemDraftDocument): ChemDraftDocument {
+    const { formalCharge, ...start } = session.start;
+    return finishNativeAtomLabelEdit(restoreAtomLabelDraft(document, session.state), session.target,
+      { ...start, ...atomLabelDraftWriteCharge(document, session.state, formalCharge) });
+  }
+
+  function charged(document: ChemDraftDocument, atomId: string, formalCharge: number): ChemDraftDocument {
+    const current = molecule(document);
+    return replaceMolecule(document, { ...current, atoms: current.atoms.map(atom => atom.id === atomId ? { ...atom, formalCharge } : atom) });
+  }
+
+  function chargeOf(document: ChemDraftDocument, atomId: string) {
+    const atom = molecule(document).atoms.find(candidate => candidate.id === atomId)!;
+    return [atom.element, atom.formalCharge];
+  }
+
+  it("keeps it through later uncharged keys, and Cancel keeps it too", () => {
+    const session = ethaneSession();
+    const { atomId } = session.state;
+    let present = key(session, session.document, "N");
+    expect(chargeOf(present, atomId)).toEqual(["N", 0]);
+    present = charged(present, atomId, 1);
+    present = key(session, present, "Na");
+    expect(chargeOf(present, atomId)).toEqual(["Na", 1]);
+    present = key(session, present, "N");
+    expect(chargeOf(present, atomId)).toEqual(["N", 1]);
+    expect(chargeOf(restoreAtomLabelDraft(present, session.state), atomId)).toEqual(["C", 1]);
+  });
+
+  it("keeps it when a side-dependent label (SCN) is closed on its starting text", () => {
+    const session = ethaneSession("SCN");
+    const { atomId } = session.state;
+    expect(atomLabelEditKeepsStartingLabel({ ...session.start, formalCharge: undefined })).toBe(true);
+    // Changed after the draft's last key, then closed.
+    let present = key(session, key(session, session.document, "SC"), "SCN");
+    present = charged(present, atomId, 1);
+    expect(chargeOf(close(session, present), atomId)).toEqual(["SCN", 1]);
+    // Changed mid-draft, then typed back to the starting text and closed.
+    const again = ethaneSession("SCN");
+    let typed = charged(key(again, again.document, "SC"), atomId, 1);
+    typed = key(again, typed, "SCN");
+    expect(chargeOf(typed, atomId)).toEqual(["SCN", 1]);
+    expect(chargeOf(close(again, typed), atomId)).toEqual(["SCN", 1]);
+  });
+
+  // OpenAI review (RC9 round 6): a later edit that changed only a label field superseded the draft and
+  // dropped the recorded outside charge, so typing away and back wrote the starting 0 again and the
+  // close of SCN kept that 0, while Cancel put back +1.
+  it("keeps it when a later edit changes only a label field, through more keys and the close", () => {
+    const session = ethaneSession("SCN");
+    const { atomId } = session.state;
+    let present = charged(key(session, session.document, "SC"), atomId, 1);
+    present = key(session, present, "SCN");
+    expect(chargeOf(present, atomId)).toEqual(["SCN", 1]);
+    const current = molecule(present);
+    present = replaceMolecule(present, { ...current, atoms: current.atoms.map(atom =>
+      atom.id === atomId ? { ...atom, labelLiteral: !atom.labelLiteral } : atom) });
+    // Only the charge is under test: the flipped literal flag changes how the typed text reads.
+    present = key(session, present, "SC");
+    expect(chargeOf(present, atomId)[1]).toBe(1);
+    present = key(session, present, "SCN");
+    expect(chargeOf(present, atomId)[1]).toBe(1);
+    expect(chargeOf(close(session, present), atomId)[1]).toBe(1);
+    expect(chargeOf(restoreAtomLabelDraft(present, session.state), atomId)[1]).toBe(1);
+  });
+
+  it("with no other edit, an uncharged draft and the close still return to the starting charge", () => {
+    const session = ethaneSession();
+    const { atomId } = session.state;
+    let present = key(session, session.document, "Zn2+");
+    expect(chargeOf(present, atomId)).toEqual(["Zn", 2]);
+    present = key(session, present, "Zn");
+    expect(chargeOf(present, atomId)).toEqual(["Zn", 0]);
+    const scn = ethaneSession("SCN");
+    const typedBack = key(scn, key(scn, scn.document, "SC"), "SCN");
+    expect(chargeOf(typedBack, atomId)).toEqual(["SCN", 0]);
+    expect(close(scn, typedBack).pages).toEqual(typedBack.pages);
+  });
+
+  it("still applies a charge the user types, then falls back to the other edit's charge", () => {
+    const session = ethaneSession();
+    const { atomId } = session.state;
+    let present = charged(key(session, session.document, "Z"), atomId, 1);
+    present = key(session, present, "Zn2+");
+    expect(chargeOf(present, atomId)).toEqual(["Zn", 2]);
+    present = key(session, present, "Zn2");
+    expect(chargeOf(present, atomId)).toEqual(["Zn2", 1]);
+    present = key(session, present, "N-");
+    expect(chargeOf(present, atomId)).toEqual(["N", -1]);
   });
 });

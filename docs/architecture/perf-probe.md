@@ -117,7 +117,7 @@ No unbound key text, pointer coordinates, file names or document contents are lo
 | `commandId` | Shared registry command ID when available. Absent for input with no command. |
 | `window` | Input origin, or destination role for surface rows: `main`, `toolset`, `settings` (Drawn Structure Settings), `inspector` (Art, Text, Ring, Molecular and other object property windows), `palette-popover`, `dialog`, `plugin-panel`, `preferences`, or `spin3d-debugger`. |
 | `platform` | `macos`, `windows`, or `linux`; tests pass the platform explicitly. |
-| `buildStamp` | `CURRENT_BUILD_STAMP` from `MainWindow.tsx` plus the build stamp, which already contains the worktree label. The label appears once. |
+| `buildStamp` | `CURRENT_BUILD_STAMP` from `apps/desktop/src/buildStamp.ts` plus the build stamp, which already contains the worktree label. The label appears once. |
 | `t0` | Input timestamp, aligned to the process's monotonic epoch, in milliseconds. For `startup` rows, Rust stamps native window creation in its `on_window_ready` callback; this includes webview load and calibration. Web preview uses the webview time origin. Main `cold-launch` uses Rust process start. |
 | `firstFrameMs` | Timestamp of a task posted from the first eligible rAF, minus `t0`; see `extra.frameSource`. A `MessageChannel` task (or bound `window.setTimeout(..., 0)` fallback) runs after that rendering turn, including work performed later in the same frame. For async commands this can precede the eventual state update. Native opens use the destination frame. This is an after-paint observation, not a compositor/display presentation timestamp. |
 | `rafStartMs` | rAF callback entry minus `t0`, retained separately so rendering work before the post-frame task remains visible. Remote rows carry the destination's rAF entry. |
@@ -159,7 +159,7 @@ Toolbar-local rows retain `doneSignal: "forwarded"`, `extra.nonCompleting: true`
 completion/frame latency. Count one interaction by its IDs; do not sum its rows.
 Additional surface/startup rows are not inputs. Canvas pointerdown remains pending across preview frames until the document commits.
 The main window gives the probe the **same live shortcut registry instance** used by its keydown
-handler. Resolution honors the active binding scheme, platform alternates (including Windows Ctrl+Y),
+handler. Resolution honors the shortcut set and the user's custom keys, platform alternates (including Windows Ctrl+Y),
 disabled commands, and text-field filtering. This also identifies clipboard shortcuts which are
 left to native clipboard events rather than dispatched through `invoke`. Dispatch instrumentation
 can refine the command ID; internal forced-document-history wrappers are stripped from Undo/Redo.
@@ -257,13 +257,15 @@ from clicking the application's icon.
 
 ## One monotonic clock across webviews
 
-The literal `CURRENT_BUILD_STAMP` stays in `MainWindow.tsx`, where CI reads it. When the gated
-main-window probe starts, its first clock call registers the combined stamp with Rust. Only the
-native-authenticated main window may register it; a different stamp cannot replace it during that
-process. Clock replies share that stamp with secondary webviews without importing `MainWindow`.
-Rust overwrites `buildStamp` on every appended row, including dialog rows, with the registered
-value, and refuses writes before registration. Disabled runs cannot register a stamp or write a log.
-Web preview passes the same main-window literal directly to its browser-buffer writer.
+The literal `CURRENT_BUILD_STAMP` lives in `apps/desktop/src/buildStamp.ts`, where CI reads it, and
+`MainWindow.tsx` is the only module that imports it (`apps/desktop/src/buildStamp.test.ts` keeps
+that list). When the gated main-window probe starts, its first clock call registers the combined
+stamp with Rust. Only the native-authenticated main window may register it; a different stamp
+cannot replace it during that process. Clock replies share that stamp with secondary webviews
+without importing `MainWindow` or `buildStamp.ts`. Rust overwrites `buildStamp` on every appended
+row, including dialog rows, with the registered value, and refuses writes before registration.
+Disabled runs cannot register a stamp or write a log. Web preview passes the same main-window
+literal directly to its browser-buffer writer.
 
 Rust samples an `Instant` and the wall-clock epoch once at startup. Subsequent timestamps use
 `startup_epoch_ms + Instant::elapsed()`; later wall-clock adjustments cannot change durations.

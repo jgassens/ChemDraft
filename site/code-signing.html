@@ -3,7 +3,6 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="robots" content="noindex">
     <title>Code signing — ChemDraft</title>
     <meta name="description" content="ChemDraft code signing policy.">
     <link rel="icon" href="assets/chemdraft-icon.png" type="image/png">
@@ -23,6 +22,8 @@
         <a href="./#assistants">AI assistants</a>
         <a href="./#support">Support</a>
         <a href="https://github.com/jgassens/ChemDraft">GitHub</a>
+        <a href="code-signing">Code signing</a>
+        <a href="privacy">Privacy</a>
       </nav>
     </header>
 
@@ -37,7 +38,7 @@
           <h2 id="signing">Code signing policy</h2>
           <p>ChemDraft is an open-source chemical drawing application whose core is licensed under Apache-2.0. Its source and release history are public in <a class="text-link" href="https://github.com/jgassens/ChemDraft">jgassens/ChemDraft</a>.</p>
           <p>ChemDraft has applied for code signing through the <a class="text-link" href="https://signpath.org">SignPath Foundation</a>, pending approval. Current Windows downloads are not yet Authenticode-signed.</p>
-          <p><strong>Signed artifacts.</strong> This policy covers only the Windows NSIS installers (<code>ChemDraft_*_x64-setup.exe</code>) built from this repository by <a class="text-link" href="https://github.com/jgassens/ChemDraft/blob/main/.github/workflows/windows-release.yml">windows-release.yml</a> on GitHub-hosted Windows runners. Signing requests use the workflow’s uploaded installer artifact and CI provenance. It does not authorize signing locally built executables, third-party binaries, plugins or unrelated projects. macOS artifacts are outside this Foundation signing policy.</p>
+          <p><strong>Signed artifacts.</strong> This policy covers only the three Windows NSIS installers: <code>ChemDraft_*_x64-setup.exe</code> (per-user), <code>ChemDraft_*_x64-allusers-setup.exe</code> (all users) and <code>ChemDraft_*_x64-allusers-offline-setup.exe</code> (all users, with the WebView2 runtime included for offline or IT-managed machines), built from this repository by <a class="text-link" href="https://github.com/jgassens/ChemDraft/blob/main/.github/workflows/windows-release.yml">windows-release.yml</a> on GitHub-hosted Windows runners. Signing requests use the workflow’s uploaded installer artifact and CI provenance. It does not authorize signing locally built executables, third-party binaries, plugins or unrelated projects. macOS artifacts are outside this Foundation signing policy.</p>
           <p><strong>Review and approval.</strong> Release source changes go through pull-request review and required CI checks. The SignPath project, signing policy, approval rules and certificate subject are applied for, pending approval.</p>
         </div>
       </section>

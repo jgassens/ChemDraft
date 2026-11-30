@@ -5,6 +5,7 @@ import { structureSearchCommands } from "./structureSearch";
 import { STRUCTURE_SEARCH_DEFAULT_ENABLED } from "./structureSearchSettings";
 import { convertTextToAtomLabelCommandId, nativeStylePresetActions, structureInteractive3dCommandId } from "./commands";
 import { formatShortcutLabel } from "./toolsets";
+import { ACTUAL_SIZE_COMMAND_ID } from "./documentZoom";
 import { VIBE_CODE_STARTER_COMMAND_ID, vibeCodeStarterCommand } from "./commands/vibeCodeStarter";
 
 /**
@@ -148,8 +149,7 @@ export interface AppMenuContext {
    * for the pure core menu, so the native-sync test's base model is unaffected.
    */
   pluginMenuItems?: readonly PluginAppMenuItem[];
-  /** Active keybinding scheme; the ChemDraw scheme relabels the accelerators that differ. */
-  keybindingScheme?: "chemdraft" | "chemdraw";
+  /** The user's custom keys for the shortcut set; they relabel the accelerators they change. */
   keybindingOverrides?: ShortcutOverrides;
   /**
    * Commands this build cannot run for the whole session (`sessionUnavailableCommandIds`). Their
@@ -265,7 +265,6 @@ function buildPageSetupSubmenu(): AppMenuSubmenu {
  */
 export function buildAppMenuModel(context: AppMenuContext): AppMenuSection[] {
   separatorSeq = 0;
-  const chemDrawScheme = context.keybindingScheme === "chemdraw";
   const platform = context.platform ?? detectShortcutPlatform();
   const preferences = preferencesMenuPlacement(platform);
 
@@ -290,7 +289,7 @@ export function buildAppMenuModel(context: AppMenuContext): AppMenuSection[] {
         separator(),
         buildPageSetupSubmenu(),
         separator(),
-        command("export.open", "Export…", { accelerator: chemDrawScheme ? "Ctrl+Cmd+E" : "Shift+Cmd+E" }),
+        command("export.open", "Export…", { accelerator: "Ctrl+Cmd+E" }),
         ...(platform === "macos" ? [] : [separator(), command("view.togglePreferences", preferences.label, { accelerator: "Cmd+," })])
       ]
     },
@@ -337,12 +336,18 @@ export function buildAppMenuModel(context: AppMenuContext): AppMenuSection[] {
       id: "view",
       label: "View",
       items: [
+        // The toolbar zoom widget's own commands (`documentZoom.ts`); lib.rs `create_view_menu`.
+        // Zoom In/Out show their classic keys (keybindingScheme.ts); Actual Size has none.
+        command("view.zoomIn", "Zoom In", { accelerator: "Shift+Cmd+>" }),
+        command("view.zoomOut", "Zoom Out", { accelerator: "Shift+Cmd+<" }),
+        command(ACTUAL_SIZE_COMMAND_ID, "Actual Size"),
+        separator(),
         command("view.toggleRulers", "Show Rulers", {
-          accelerator: chemDrawScheme ? "Cmd+;" : "Cmd+R",
+          accelerator: "Cmd+;",
           checked: context.rulersVisible
         }),
         command("view.toggleCrosshairs", "Show Crosshairs", {
-          accelerator: chemDrawScheme ? "Alt+Cmd+X" : "Shift+Cmd+R",
+          accelerator: "Alt+Cmd+X",
           checked: context.crosshairsVisible
         }),
         separator(),
