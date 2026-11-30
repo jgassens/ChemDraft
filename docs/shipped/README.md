@@ -1,5 +1,57 @@
 # Shipped slices
 
+## Image drag and drop (2026-11-24)
+
+PR #491 lets PNG, JPEG, GIF, WebP and SVG files be dropped on the canvas as native picture objects,
+the same model Paste Picture uses. One handler in `apps/desktop/src/imageDrop/` serves the native
+path drop and the browser file drop. Pictures are recognised by their bytes; BMP, TIFF, HEIC, AVIF,
+SVGZ, PDF and files over 20 MB are refused by name before reading. JPEG, GIF and WebP are stored as
+PNG, and SVG as a sanitised, allow-listed copy. All pictures of one drop are one "Insert Image" undo
+entry, placed at the drop point in the tab under the drop; no drop navigates a window. Shipped in
+1.2.3. See the [manual checklist](../manual-stress-checklist.md).
+
+## Molecule angle entry (2026-11-24)
+
+PR #451 (landed through PR #486) adds Rotate Molecule to the canvas context menu for one whole
+native molecule. It reuses angle entry, preview, cancel and Undo/Redo; pointer rotation and
+Shift/tilt behavior are unchanged. Shipped in 1.2.3. See the
+[manual checklist](../manual-stress-checklist.md).
+
+## Main document zoom controls (2026-11-24)
+
+PR #453 (landed through PR #486) adds the customizable Main toolbar zoom widget: Zoom Out, Zoom In
+and exact 25/50/75/100/200/400% presets. The buttons step through
+25/50/75/100/125/150/200/300/400/600/850%; wheel and pinch stay smooth. Toolbar and keyboard zoom
+anchor at the measured center of the visible workspace. Document geometry and history are untouched.
+Shipped in 1.2.3. See the [manual checklist](../manual-stress-checklist.md).
+
+## Native effect color picker (2026-11-24)
+
+PR #450 (landed through PR #486) routes effect colors through the existing owned popover, with
+target-specific preview, commit and cancel, and keeps the inline web fallback. Shipped in 1.2.3.
+See the [manual checklist](../manual-stress-checklist.md).
+
+## Fixed-width text wrapping (2026-11-24)
+
+PR #454 (landed through PR #486) wraps resized fixed-width and fixed-size ordinary text without
+rewriting its source. Word wrapping and line metrics are shared with sizing, and paragraphs are told
+apart from soft wraps. Authored reaction conditions and auto text are unchanged. Shipped in 1.2.3.
+
+## Curly pair usage hint (2026-11-24)
+
+PR #452 (landed through PR #486) corrects the curly tool's stale single-glyph hint and adds tests
+for click and drag pair placement. Curly, square and round pairs with editable repeat labels were
+already in place; no tool, document or schema change. Shipped in 1.2.3.
+
+## Nested inspector scrollbar drag (2026-11-24)
+
+PR #449 (merged, reverted by PR #472 and re-applied the same day) stops a press on a palette's
+scrollbar from dragging the palette. Palettes drag from their background; a press on a scroll owner
+that is showing a scrollbar stays with the webview, on the drag path and on the Windows
+text-input-lease hand-back path. Native title dragging, disabled-control exclusion, click
+compensation and the mouse fallback are unchanged. Shipped in 1.2.3. See the
+[manual checklist](../manual-stress-checklist.md).
+
 ## Custom colors and bond tools (2026-11-10)
 
 PR #340 adds persistent custom color swatches to the Main toolbar's customization gallery and
