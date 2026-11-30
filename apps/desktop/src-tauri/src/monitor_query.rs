@@ -223,6 +223,8 @@ pub(crate) struct MonitorLogicalArea {
     /// global space and on macOS; on Windows, in a window's space, this monitor's scale over the
     /// window's (a native menu 200 px tall on a 150% monitor spans 300 units of a 100% window).
     units_per_logical_pixel: f64,
+    /// The monitor's own scale factor, whatever space the bounds are reported in.
+    scale: f64,
 }
 
 /// The first monitor whose whole bounds, in `space`, contain the point (x, y) given in `space`.
@@ -233,7 +235,30 @@ fn area_containing(
     y: f64,
     space: PointSpace,
 ) -> Option<MonitorLogicalArea> {
-    monitors
+    area_containing_at_scale(monitors, x, y, space, None)
+}
+
+/// [`area_containing`], preferring the monitor at `preferred_scale` where several contain the point.
+///
+/// Global-logical bounds are each monitor's physical frame divided by its own scale, so on
+/// mixed-DPI setups they overlap: a 150% display right of a 100% primary at physical x = 1920
+/// spans logical 1280..3840, inside the primary's 0..1920. `preferred_scale` is the scale factor
+/// of the window the point was measured in (its outer position divided by that scale, plus its
+/// own logical offsets), making (x * scale, y * scale) that window's physical pixel. Among the
+/// monitors whose global bounds contain the point, the one at that scale is the one whose physical
+/// frame holds that pixel, and two monitors at one scale never overlap, so it is unambiguous.
+///
+/// Only the global space overlaps, so a window space ignores the preference. Without one (or with
+/// one that is not finite and positive), or when no containing monitor has it (the point lies off
+/// the measuring window's monitor), the first monitor containing the point, as before.
+fn area_containing_at_scale(
+    monitors: &[MonitorGeometry],
+    x: f64,
+    y: f64,
+    space: PointSpace,
+    preferred_scale: Option<f64>,
+) -> Option<MonitorLogicalArea> {
+    let mut containing = monitors
         .iter()
         .map(|monitor| {
             let divisor = space.divisor(monitor);
@@ -245,12 +270,27 @@ fn area_containing(
                     divisor,
                 ),
                 units_per_logical_pixel: monitor.scale() / divisor,
+                scale: monitor.scale(),
             }
         })
-        .find(|area| {
+        .filter(|area| {
             let b = area.bounds;
             x >= b.left && x < b.right && y >= b.top && y < b.bottom
-        })
+        });
+    let first = containing.next()?;
+    let preferred_scale = match space {
+        PointSpace::Global => preferred_scale.filter(|scale| scale.is_finite() && *scale > 0.0),
+        PointSpace::Window { .. } => None,
+    };
+    let Some(preferred_scale) = preferred_scale else {
+        return Some(first);
+    };
+    // Scales are read from different native calls; compare them with some slack.
+    let at_scale = |area: &MonitorLogicalArea| (area.scale - preferred_scale).abs() < 0.01;
+    if at_scale(&first) {
+        return Some(first);
+    }
+    Some(containing.find(at_scale).unwrap_or(first))
 }
 
 #[cfg(test)]
@@ -271,16 +311,30 @@ pub(crate) fn current_window_logical_work_area(
     Some(MonitorGeometry::of(&monitor).logical_work_area())
 }
 
-/// The logical bounds and work area of the monitor under the logical point (x, y), if any. With
-/// `window_space`, the point and the answer are in the calling window's own logical space (its
-/// `window_logical_position` plus client coordinates), which stays one-to-one with the desktop when
-/// the monitors' scales differ; otherwise in the global logical space.
+/// The scale factor of the window a toolset popover's anchor was measured in: the palette that
+/// owns `toolset_id` (every palette opens its popovers under its own toolset id), else the document
+/// window (the canvas's bond-stereo popover has no palette).
+fn popover_owner_scale<R: Runtime>(app: &AppHandle<R>, toolset_id: &str) -> Option<f64> {
+    app.get_webview_window(&crate::toolset_window_label(toolset_id))
+        .or_else(|| app.get_webview_window(crate::MAIN_WINDOW_LABEL))?
+        .scale_factor()
+        .ok()
+}
+
+/// The logical bounds and work area of the monitor under the logical point (x, y), if any, with
+/// that monitor's scale. With `window_space`, the point and the answer are in the calling window's
+/// own logical space (its `window_logical_position` plus client coordinates), which stays
+/// one-to-one with the desktop when the monitors' scales differ; otherwise in the global logical
+/// space. With `toolset_id` (a popover's) in the global space, the point was measured in that
+/// popover's owner window, whose scale picks the right monitor where mixed-DPI global bounds
+/// overlap (see [`area_containing_at_scale`]); the window space never overlaps and ignores it.
 #[tauri::command]
 pub(crate) fn monitor_logical_bounds_at(
     window: tauri::WebviewWindow,
     x: f64,
     y: f64,
     window_space: Option<bool>,
+    toolset_id: Option<String>,
 ) -> Option<MonitorLogicalArea> {
     let space = if window_space.unwrap_or(false) {
         PointSpace::Window {
@@ -290,9 +344,15 @@ pub(crate) fn monitor_logical_bounds_at(
     } else {
         PointSpace::Global
     };
-    let monitors = available_monitors(window.app_handle()).ok()?;
+    let app = window.app_handle();
+    let monitors = available_monitors(app).ok()?;
     let geometry: Vec<MonitorGeometry> = monitors.iter().map(MonitorGeometry::of).collect();
-    area_containing(&geometry, x, y, space)
+    match (space, toolset_id.as_deref()) {
+        (PointSpace::Global, Some(toolset_id)) => {
+            area_containing_at_scale(&geometry, x, y, space, popover_owner_scale(app, toolset_id))
+        }
+        _ => area_containing(&geometry, x, y, space),
+    }
 }
 
 #[cfg(test)]
@@ -379,6 +439,126 @@ mod tests {
     }
 
     #[test]
+    fn work_area_at_a_point_is_that_monitors_work_area_and_scale() {
+        // A 150% laptop panel left of a 100% primary, each with a top bar and a bottom taskbar.
+        let monitors = [
+            monitor(1.0, 0.0, 0.0, 1920.0, 1080.0),
+            monitor(1.5, -3456.0, 0.0, 3456.0, 2160.0),
+        ];
+        let at =
+            |x: f64, y: f64| area_containing_at_scale(&monitors, x, y, PointSpace::Global, None);
+        let left = at(-100.0, 1430.0).unwrap();
+        assert_eq!(
+            (left.work_area, left.scale),
+            (
+                LogicalBounds {
+                    left: -2304.0,
+                    top: 24.0,
+                    right: 0.0,
+                    bottom: 1400.0
+                },
+                1.5
+            )
+        );
+        // The same point read as the whole monitor.
+        assert_eq!(left.bounds.bottom, 1440.0);
+        let primary = at(10.0, 10.0).unwrap();
+        assert_eq!((primary.work_area.bottom, primary.scale), (1040.0, 1.0));
+        assert_eq!(at(5000.0, 0.0), None);
+    }
+
+    #[test]
+    fn overlapping_mixed_dpi_bounds_pick_the_monitor_at_the_measuring_scale() {
+        // A 150% display right of a 100% primary: its logical bounds (1280..3840) start inside
+        // the primary's (0..1920), so logical x = 1600 lies on both.
+        let monitors = [
+            monitor(1.0, 0.0, 0.0, 1920.0, 1080.0),
+            monitor(1.5, 1920.0, 0.0, 3840.0, 2160.0),
+        ];
+        let at = |x: f64, y: f64, scale: Option<f64>| {
+            area_containing_at_scale(&monitors, x, y, PointSpace::Global, scale).unwrap()
+        };
+        // Measured in a palette on the 150% display: physical x 2400, the secondary.
+        let secondary = at(1600.0, 500.0, Some(1.5));
+        assert_eq!(
+            (secondary.work_area, secondary.scale),
+            (
+                LogicalBounds {
+                    left: 1280.0,
+                    top: 24.0,
+                    right: 3840.0,
+                    bottom: 1400.0
+                },
+                1.5
+            )
+        );
+        // A scale that differs in its last digits still matches.
+        assert_eq!(at(1600.0, 500.0, Some(1.500_000_1)).scale, 1.5);
+        // Measured in a window on the primary: physical x 1600, the primary.
+        let primary = at(1600.0, 500.0, Some(1.0));
+        assert_eq!((primary.work_area.right, primary.scale), (1920.0, 1.0));
+        // Outside the overlap only one monitor contains the point, whatever the scale.
+        assert_eq!(at(2500.0, 500.0, Some(1.0)).scale, 1.5);
+        // No scale (or a nonsense one): the first match, as before.
+        for scale in [None, Some(0.0), Some(f64::NAN), Some(2.0)] {
+            assert_eq!(at(1600.0, 500.0, scale).scale, 1.0);
+        }
+        // `area_containing` keeps the first match.
+        assert_eq!(
+            area_containing(&monitors, 1600.0, 500.0, PointSpace::Global),
+            Some(at(1600.0, 500.0, None))
+        );
+    }
+
+    #[test]
+    fn same_scale_monitors_ignore_the_scale() {
+        let monitors = [
+            monitor(1.5, 0.0, 0.0, 2880.0, 1620.0),
+            monitor(1.5, 2880.0, 0.0, 2880.0, 1620.0),
+        ];
+        for scale in [None, Some(1.5), Some(1.0)] {
+            let at = |x: f64| {
+                area_containing_at_scale(&monitors, x, 10.0, PointSpace::Global, scale)
+                    .unwrap()
+                    .bounds
+            };
+            assert_eq!(at(1919.0).right, 1920.0);
+            assert_eq!(at(1920.0).left, 1920.0);
+        }
+    }
+
+    #[test]
+    fn a_window_space_ignores_a_preferred_scale() {
+        // The physical desktop of the Windows case above, seen from a 100% window: nothing
+        // overlaps, so a preference for 1.5 changes neither the divisor, the units nor the match.
+        let monitors = [
+            monitor(1.0, 0.0, 0.0, 1920.0, 1080.0),
+            monitor(1.5, 1920.0, 0.0, 3840.0, 2160.0),
+        ];
+        let space = window_space(1.0, false);
+        for (x, y) in [(1600.0, 500.0), (1900.0, 100.0), (2000.0, 1500.0)] {
+            assert_eq!(
+                area_containing_at_scale(&monitors, x, y, space, Some(1.5)),
+                area_containing(&monitors, x, y, space)
+            );
+        }
+        let own = area_containing_at_scale(&monitors, 1600.0, 500.0, space, Some(1.5)).unwrap();
+        assert_eq!(
+            (own.bounds.right, own.units_per_logical_pixel, own.scale),
+            (1920.0, 1.0, 1.0)
+        );
+        let other = area_containing_at_scale(&monitors, 2000.0, 1500.0, space, Some(1.0)).unwrap();
+        assert_eq!(
+            (
+                other.work_area.left,
+                other.units_per_logical_pixel,
+                other.scale
+            ),
+            (1920.0, 1.5, 1.5)
+        );
+    }
+
+    #[test]
     fn the_monitor_area_keeps_the_bounds_at_the_top_level_and_adds_the_work_area() {
         let area =
             logical_area_containing(&[monitor(1.0, 0.0, 0.0, 800.0, 600.0)], 1.0, 1.0).unwrap();
@@ -387,7 +567,8 @@ mod tests {
             serde_json::json!({
                 "left": 0.0, "top": 0.0, "right": 800.0, "bottom": 600.0,
                 "workArea": { "left": 0.0, "top": 24.0, "right": 800.0, "bottom": 560.0 },
-                "unitsPerLogicalPixel": 1.0
+                "unitsPerLogicalPixel": 1.0,
+                "scale": 1.0
             })
         );
     }
