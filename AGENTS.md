@@ -434,7 +434,7 @@ Identify a build by its stamp, never by its window.
 
 Keep tasks narrow and never invent a dependency's capabilities. At closeout:
 
-- Bump `CURRENT_BUILD_STAMP` in `apps/desktop/src/MainWindow.tsx` (CI requires it for any change under
+- Bump `CURRENT_BUILD_STAMP` in `apps/desktop/src/buildStamp.ts` (CI requires it for any change under
   `apps/desktop/src`, `src-tauri/src`, or `packages`). Its suffix names the authoring agent (`-opus`,
   `-codex`, `-fable`), never the branch.
 - Launch the new build (§15) and run the gauntlet (§14).

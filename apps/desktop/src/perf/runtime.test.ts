@@ -7,7 +7,7 @@ import { PerfRecordSchema } from "./probe";
 import { readFileSync } from "node:fs";
 import toolsets from "../toolsets/desktop-toolsets.json";
 
-const source = readFileSync("apps/desktop/src/MainWindow.tsx", "utf8");
+const source = readFileSync("apps/desktop/src/buildStamp.ts", "utf8");
 const sourceStamp = source.match(/^const CURRENT_BUILD_STAMP = "([^"]+)";$/m)![1];
 
 const { invoke, subscribePopover } = vi.hoisted(() => ({ invoke: vi.fn(), subscribePopover: vi.fn() }));
