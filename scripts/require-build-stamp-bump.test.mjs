@@ -18,7 +18,10 @@ for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"]) delete env[na
 
 const SKIP = { skip: process.platform === "win32" ? "the stamp check is a bash script that runs on the Linux runner" : false };
 
-const LAYOUTS = [{ name: "stamp in MainWindow.tsx", stampFile: "apps/desktop/src/MainWindow.tsx" }];
+const LAYOUTS = [
+  { name: "stamp in MainWindow.tsx", stampFile: "apps/desktop/src/MainWindow.tsx" },
+  { name: "stamp in buildStamp.ts", stampFile: "apps/desktop/src/buildStamp.ts" }
+];
 
 const A = "11.01.01.01-test";
 const B = "11.01.01.02-test";
@@ -198,3 +201,77 @@ for (const layout of LAYOUTS) {
     assert.equal(result.stdout, bumped("", A));
   });
 }
+
+// The declaration moved from OLD to NEW. Each commit is read from NEW when it has that file, else from OLD.
+const OLD = "apps/desktop/src/MainWindow.tsx";
+const NEW = "apps/desktop/src/buildStamp.ts";
+const STRAY = "99.99.99.99-stray";
+
+test("move: the pull request that moves the declaration and bumps it passes", SKIP, (t) => {
+  const { commit, run } = repo(t);
+  const c0 = commit({ [OLD]: stamp(A), [SRC]: "1\n" });
+  const head = commit({ [OLD]: "// moved\n", [NEW]: stamp(B) });
+  const result = run(c0, head);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, bumped(A, B));
+});
+
+test("move: the pull request that moves the declaration without a bump fails", SKIP, (t) => {
+  const { commit, run } = repo(t);
+  const c0 = commit({ [OLD]: stamp(A), [SRC]: "1\n" });
+  const head = commit({ [OLD]: "// moved\n", [NEW]: stamp(A) });
+  const result = run(c0, head);
+  assert.equal(result.status, 1);
+  assert.ok(result.stderr.includes("Build stamp not bumped."), result.stderr);
+  assert.ok(result.stderr.includes(`is still "${A}"`), result.stderr);
+  assert.ok(result.stderr.includes(`Edit ${NEW}:`), result.stderr);
+});
+
+test("move: a head from before the move against a base after it is read from the old file", SKIP, (t) => {
+  const { commit, run } = repo(t);
+  const c0 = commit({ [OLD]: stamp(A), [SRC]: "1\n" });
+  const base = commit({ [OLD]: "// moved\n", [NEW]: stamp(B) });
+  const head = commit({ "docs/readme.md": "x\n" }, c0);
+  const result = run(base, head);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, bumped(B, A));
+});
+
+test("move: the new file wins over a leftover declaration in the old one", SKIP, (t) => {
+  const { commit, run } = repo(t);
+  const c0 = commit({ [NEW]: stamp(A), [OLD]: "// x\n", [SRC]: "1\n" });
+  const head = commit({ [SRC]: "2\n", [NEW]: stamp(B), [OLD]: stamp(STRAY) });
+  const result = run(c0, head);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, bumped(A, B));
+  assert.ok(!result.stdout.includes(STRAY) && !result.stderr.includes(STRAY), result.stdout + result.stderr);
+});
+
+test("move: a bumped leftover declaration does not stand in for the unchanged new file", SKIP, (t) => {
+  const { commit, run } = repo(t);
+  const c0 = commit({ [NEW]: stamp(A), [OLD]: "// x\n", [SRC]: "1\n" });
+  const head = commit({ [SRC]: "2\n", [OLD]: stamp(STRAY) });
+  const result = run(c0, head);
+  assert.equal(result.status, 1);
+  assert.ok(result.stderr.includes("Build stamp not bumped."), result.stderr);
+  assert.ok(result.stderr.includes(`is still "${A}"`), result.stderr);
+  assert.ok(result.stderr.includes(`Edit ${NEW}:`), result.stderr);
+});
+
+test("move: a new file the check cannot read fails", SKIP, (t) => {
+  const { commit, run } = repo(t);
+  const c0 = commit({ [NEW]: stamp(A), [SRC]: "1\n" });
+  const head = commit({ [SRC]: "2\n", [NEW]: 'export const CURRENT_BUILD_STAMP = "11.01.01.02-test";\n' });
+  const result = run(c0, head);
+  assert.equal(result.status, 1);
+  assert.ok(result.stderr.includes(`Could not read CURRENT_BUILD_STAMP from ${NEW} at ${head}.`), result.stderr);
+});
+
+test("move: when a commit has the new file the old one is not consulted", SKIP, (t) => {
+  const { commit, run } = repo(t);
+  const c0 = commit({ [NEW]: stamp(A), [SRC]: "1\n" });
+  const head = commit({ [SRC]: "2\n", [NEW]: 'export const CURRENT_BUILD_STAMP = "11.01.01.02-test";\n', [OLD]: stamp(STRAY) });
+  const result = run(c0, head);
+  assert.equal(result.status, 1);
+  assert.ok(result.stderr.includes(`Could not read CURRENT_BUILD_STAMP from ${NEW} at ${head}.`), result.stderr);
+});
