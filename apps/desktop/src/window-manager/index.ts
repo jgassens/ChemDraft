@@ -14,6 +14,7 @@ import { ELECTRON_MARK_EDITING_STORAGE_KEY, loadDirectElectronMarkEditing } from
 import { isKeybindingSettings, KEYBINDING_SCHEME, type KeybindingSettings } from "../keybindingSettings";
 import { migrateLegacyToolsetIds } from "../toolbars/legacyToolsetIds";
 import { listenCurrentWindowEvent, listenTauriEvent, safeTauriWindowListen } from "./tauriEvents";
+import type { PopoverWorkArea } from "./popoverPlacement";
 import type { ToolbarToolChoiceClaim } from "./toolbarToolChoice";
 import {
   compareToolsetPopoverOpenings, type AcceptedToolsetPopoverOpening, type ToolsetPopoverDismissPayload,
@@ -540,8 +541,12 @@ export type ToolsetPopoverContent = ToolsetPopoverOpening & (
  *  first open down by exactly the height delta. Size first, then position, then show —
  *  the order the tooltip window has always used. */
 export interface ToolsetPopoverAnchor {
+  /** The below-anchor top-left (anchor left, anchor bottom + gap) in global logical coordinates. */
   x: number;
   y: number;
+  /** The control's own rect in global logical coordinates, so the popover can flip above it and
+   *  stay inside the work area (window-manager/popoverPlacement.ts). */
+  rect?: { left: number; top: number; right: number; bottom: number };
 }
 
 export type ToolsetPopoverContentPayload = { toolsetId: string; anchor?: ToolsetPopoverAnchor } & ToolsetPopoverContent;
@@ -1798,8 +1803,36 @@ export async function monitorWorkAreaInWindowSpaceAt(
   };
 }
 
+/** The work area (taskbar, Dock and menu bar excluded) and scale of the monitor under the
+ *  global-logical point, for placing a popover that must stay fully visible. `toolsetId` is the
+ *  popover's: the point was measured in the window that owns it (its palette, or the document
+ *  window), whose scale picks the right monitor where mixed-DPI monitors' logical bounds overlap
+ *  (monitor_query.rs). The work area is chosen as `monitorLogicalWorkAreaAt` chooses it (the
+ *  whole monitor when the native side reports no work area). Falls back to the calling window's
+ *  own work area when no monitor contains the point, and is undefined when that fails too (or
+ *  outside the desktop runtime). */
+export async function popoverWorkAreaAt(
+  x: number,
+  y: number,
+  toolsetId?: string
+): Promise<PopoverWorkArea | undefined> {
+  if (!isDesktopRuntime()) {
+    return undefined;
+  }
+  const { invoke } = await import("@tauri-apps/api/core");
+  const area = await invoke<MonitorLogicalArea | null>("monitor_logical_bounds_at", { x, y, toolsetId })
+    .catch(() => null);
+  if (isLogicalBounds(area)) {
+    const workArea = isLogicalBounds(area.workArea) ? logicalBounds(area.workArea) : logicalBounds(area);
+    const scale = area.scale;
+    return typeof scale === "number" && Number.isFinite(scale) && scale > 0 ? { ...workArea, scale } : workArea;
+  }
+  const own = await invoke<MonitorLogicalBounds | null>("current_window_logical_work_area").catch(() => null);
+  return own ? { ...own, scale: window.devicePixelRatio || 1 } : undefined;
+}
+
 /** What `monitor_logical_bounds_at` returns: the whole monitor, plus its work area. */
-type MonitorLogicalArea = MonitorLogicalBounds & { workArea?: MonitorLogicalBounds; unitsPerLogicalPixel?: number };
+type MonitorLogicalArea = MonitorLogicalBounds & { workArea?: MonitorLogicalBounds; unitsPerLogicalPixel?: number; scale?: number };
 
 const logicalBounds = ({ left, top, right, bottom }: MonitorLogicalBounds): MonitorLogicalBounds =>
   ({ left, top, right, bottom });
