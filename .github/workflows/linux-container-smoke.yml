@@ -179,7 +179,9 @@ jobs:
                   fonts-dejavu-core x11-utils xclip xdotool kwin-wayland
                 ;;
               fedora)
-                dnf install -y at-spi2-core python3-gobject-base dejavu-sans-fonts /usr/bin/xprop \
+                # KWin pulls in systemd, which conflicts with the image's
+                # systemd-standalone-tmpfiles; --allowerasing lets dnf swap them.
+                dnf install -y --allowerasing at-spi2-core python3-gobject-base dejavu-sans-fonts /usr/bin/xprop \
                   xclip xdotool /usr/bin/kwin_wayland
                 ;;
             esac
