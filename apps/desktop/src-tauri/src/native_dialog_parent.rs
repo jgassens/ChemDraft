@@ -7,40 +7,47 @@
 //! Without WM_TRANSIENT_FOR the window manager does not keep the chooser above the document, so one
 //! click on the document window buried it and the Open or Save looked as if nothing had happened.
 //!
-//! Neither dependency can be given a parent from outside, so `ParentedFileDialogs` wraps the
-//! dialog plugin as registered: when an `open` or `save` request arrives it starts a short poll on
-//! GTK's main thread, then hands the request on unchanged. Outside a sandbox GTK shows a
-//! `GtkFileChooserNative` as an in-process `GtkFileChooserDialog`; the poll finds it once it is
-//! shown (`gtk_native_dialog_run` dispatches timeouts in its nested loop) and makes it transient for
-//! the window that asked, or for the document window when that one is hidden (palettes are hidden
-//! while a file panel is up). macOS and Windows never compile the wrapper.
+//! Neither dependency can be given a parent from outside, so every Linux build serves `open` and
+//! `save` itself (`appimage_dialogs`), and each handler calls [`begin_file_chooser`] once its
+//! arguments are decoded and before it builds the chooser. That claims the app-wide
+//! [`ChooserSlot`] and arms a short poll on GTK's main thread. When GTK shows the chooser in
+//! process (a `GtkFileChooserDialog`, also GTK's own fallback when a portal was asked for but is
+//! not there), the poll finds it once it is shown (`gtk_native_dialog_run` dispatches timeouts in
+//! its nested loop) and makes it transient for the window that asked, or for the document window
+//! when that one is hidden (palettes are hidden while a file panel is up). A true portal chooser
+//! is out of process: the poll never sees a candidate and leaves it alone. macOS and Windows never
+//! compile any of this.
 //!
 //! Nothing GTK shows ties a chooser to the request that opened it: titles repeat, and two windows
-//! can ask at overlapping times. So only one request may be parented at a time, app-wide
-//! ([`ChooserSlot`]), and its poll considers only choosers created after it started. A request
-//! from any window while another is in flight opens nothing and is refused with
-//! [`ALREADY_OPEN`], which the frontend reports as it reports a second dialog in one window.
+//! can ask at overlapping times. So only one request may be in flight at a time, app-wide, and its
+//! poll considers only choosers created after it started. The command holds the slot from its
+//! decoded arguments until it returns ([`ChooserRequest`]): a selection, a cancel and an error all
+//! free it at once, and a poll that gives up does not. A request from any window while another is
+//! in flight opens nothing and is refused with [`ALREADY_OPEN`], which the frontend reports as it
+//! reports a second dialog in one window.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 
 /// The rejection a refused request gets. The frontend matches it exactly: it is
 /// `FILE_DIALOG_ALREADY_OPEN_STATUS` in `apps/desktop/src/fileDialogGuard.ts`.
 const ALREADY_OPEN: &str = "A file dialog is already open";
 
-/// Whether a dialog-plugin command opens a file chooser (`message`, `ask` and `confirm` do not).
-fn opens_chooser(command: &str) -> bool {
+/// The error a refused `open` or `save` returns. The dialog plugin serializes an I/O error as its
+/// message alone, so the frontend receives exactly [`ALREADY_OPEN`].
+fn refusal() -> tauri_plugin_dialog::Error {
+    tauri_plugin_dialog::Error::Io(std::io::Error::other(ALREADY_OPEN))
+}
+
+/// Whether a dialog-plugin command opens a file chooser (`message`, `ask` and `confirm` do not):
+/// the commands `AppImageDialogs` serves through its own `open` and `save` handlers.
+pub(crate) fn opens_chooser(command: &str) -> bool {
     matches!(command, "open" | "save")
 }
 
-/// Whether GTK shows its file choosers through the desktop portal, out of process, where the poll
-/// can never find them (GTK 3's `gdk_should_use_portal`: inside Flatpak, or `GTK_USE_PORTAL=1`).
-/// Such requests are neither polled nor held: no in-process chooser exists to parent wrongly, and
-/// holding them would refuse every other request for the whole wait.
-fn gtk_uses_portal(in_flatpak: bool, gtk_use_portal: Option<&str>) -> bool {
-    in_flatpak || gtk_use_portal.is_some_and(|value| value.starts_with('1'))
-}
-
-/// The one chooser request that may be parented at a time, app-wide.
+/// The one chooser request that may be in flight at a time, app-wide.
 struct ChooserSlot {
     busy: AtomicBool,
 }
@@ -52,24 +59,76 @@ impl ChooserSlot {
         }
     }
 
-    /// Take the slot, or `None` while another request holds it. The slot is free again when the
-    /// claim is dropped, however its poll ends (chooser closed, poll gave up, poll never started).
-    fn claim(&self) -> Option<ChooserClaim<'_>> {
+    /// Take the slot for one `open` or `save`, or `None` while another request holds it.
+    fn begin(&self) -> Option<ChooserRequest<'_>> {
         self.busy
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .ok()
-            .map(|_| ChooserClaim { slot: self })
+            .map(|_| ChooserRequest {
+                slot: self,
+                done: Arc::new(AtomicBool::new(false)),
+            })
     }
 }
 
-/// Holds [`ChooserSlot`] until dropped.
-struct ChooserClaim<'a> {
+/// Held by an `open` or `save` command until it returns, whatever it returns. Dropping it marks
+/// the request done, which stops its poll, and only then frees [`ChooserSlot`]: the next request's
+/// chooser can only appear after this one's poll has been told to stop.
+pub(crate) struct ChooserRequest<'a> {
     slot: &'a ChooserSlot,
+    done: Arc<AtomicBool>,
 }
 
-impl Drop for ChooserClaim<'_> {
+impl ChooserRequest<'_> {
+    /// The poll for this request's chooser. It shares only whether the request is done; the slot
+    /// stays with the request, so the poll ending (timeout, or never run) frees nothing.
+    fn poll(&self) -> ChooserPoll {
+        ChooserPoll {
+            done: Arc::clone(&self.done),
+        }
+    }
+}
+
+impl Drop for ChooserRequest<'_> {
     fn drop(&mut self) {
+        self.done.store(true, Ordering::Release);
         self.slot.busy.store(false, Ordering::Release);
+    }
+}
+
+/// What the GTK poll for one request keeps: whether that request is done.
+struct ChooserPoll {
+    done: Arc<AtomicBool>,
+}
+
+/// What one poll does.
+#[derive(Debug, PartialEq, Eq)]
+enum PollAction {
+    /// Make the chooser at this index transient for the owner, and stop.
+    Parent(usize),
+    Wait,
+    /// Stop without parenting: the request is done, or the time is up.
+    Stop,
+}
+
+impl ChooserPoll {
+    /// One poll of the GTK toplevels. A request that is done stops its poll before anything else,
+    /// so a chooser seen afterwards, which can only be a later request's, is never parented by it.
+    fn next(
+        &self,
+        choosers: &[ChooserView],
+        owner: bool,
+        elapsed: std::time::Duration,
+    ) -> PollAction {
+        if self.done.load(Ordering::Acquire) {
+            return PollAction::Stop;
+        }
+        let ours = pick_chooser(choosers);
+        match (poll_step(ours.is_some(), owner, elapsed), ours) {
+            (PollStep::Parent, Some(index)) => PollAction::Parent(index),
+            (PollStep::Wait, _) => PollAction::Wait,
+            (PollStep::Parent, None) | (PollStep::GiveUp, _) => PollAction::Stop,
+        }
     }
 }
 
@@ -98,14 +157,13 @@ fn pick_chooser(choosers: &[ChooserView]) -> Option<usize> {
 }
 
 /// How long the poll looks for its chooser. A request can wait for a free async worker on a slow
-/// machine before rfd builds the chooser, so this is generous. It is also how long a request that
-/// fails before showing a chooser keeps [`ChooserSlot`]: the wrapper cannot see the reply.
+/// machine before rfd builds the chooser, so this is generous. It bounds only the poll: the
+/// request keeps [`ChooserSlot`] until its command returns.
 const CHOOSER_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// What one poll does.
+/// What one poll decides from what it found.
 #[derive(Debug, PartialEq, Eq)]
 enum PollStep {
-    /// Make the chooser transient for the owner, then watch it until it closes.
     Parent,
     Wait,
     /// Stop without parenting: the time is up.
@@ -125,164 +183,95 @@ fn poll_step(found: bool, owner: bool, elapsed: std::time::Duration) -> PollStep
 }
 
 #[cfg(target_os = "linux")]
-pub(super) use linux::ParentedFileDialogs;
+pub(crate) use linux::begin_file_chooser;
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use super::{
-        gtk_uses_portal, opens_chooser, pick_chooser, poll_step, ChooserClaim, ChooserSlot,
-        ChooserView, PollStep, ALREADY_OPEN,
-    };
-    use tauri::{
-        ipc::Invoke, plugin::Plugin, webview::PageLoadPayload, AppHandle, Manager, RunEvent,
-        Runtime, Webview, Window,
-    };
+    use super::{refusal, ChooserPoll, ChooserRequest, ChooserSlot, ChooserView, PollAction};
+    use tauri::{Manager, Runtime, Window};
 
     /// How often the poll looks for the chooser and its owner.
     const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(25);
 
-    /// Held from an `open` or `save` request until its chooser closes, or its poll gives up.
+    /// Held by one `open` or `save` command, from its decoded arguments until it returns.
     static CHOOSER_SLOT: ChooserSlot = ChooserSlot::new();
 
-    /// The dialog plugin as registered, with every file chooser it opens made transient for the
-    /// window that asked. Everything else is passed through untouched, the request included.
-    pub(crate) struct ParentedFileDialogs<P> {
-        pub(crate) inner: P,
+    /// Begin one `open` or `save` for `caller`: claim the app-wide slot, or refuse with
+    /// `ALREADY_OPEN` while another window's request is in flight; then arm the parenting poll on
+    /// GTK's main thread and wait (without blocking that thread) until it has taken its snapshot
+    /// of the choosers that already exist, so the chooser the builder is about to open is new to
+    /// it. The caller keeps the returned request in a named binding until it returns. If the poll
+    /// cannot be armed, the request fails and its claim is released.
+    pub(crate) async fn begin_file_chooser<R: Runtime>(
+        caller: Window<R>,
+    ) -> tauri_plugin_dialog::Result<ChooserRequest<'static>> {
+        let request = CHOOSER_SLOT.begin().ok_or_else(refusal)?;
+        let poll = request.poll();
+        let (armed, on_armed) = tokio::sync::oneshot::channel::<()>();
+        let owner = caller.clone();
+        caller.run_on_main_thread(move || {
+            arm_poll(owner, poll);
+            let _ = armed.send(());
+        })?;
+        on_armed.await.map_err(|_| {
+            std::io::Error::other("The file chooser could not be prepared on the main thread")
+        })?;
+        Ok(request)
     }
 
-    impl<R: Runtime, P: Plugin<R>> Plugin<R> for ParentedFileDialogs<P> {
-        fn name(&self) -> &'static str {
-            self.inner.name()
-        }
+    /// On GTK's main thread: note the choosers that exist now, then poll for this request's chooser
+    /// and make it transient for `caller`, or for the document window while `caller` is hidden. The
+    /// poll stops once it has parented, once the request is done, or after `CHOOSER_WAIT`.
+    fn arm_poll<R: Runtime>(caller: Window<R>, poll: ChooserPoll) {
+        use gtk::prelude::{Cast, GtkWindowExt, ObjectExt, WidgetExt};
 
-        fn initialize(
-            &mut self,
-            app: &AppHandle<R>,
-            config: serde_json::Value,
-        ) -> Result<(), Box<dyn std::error::Error>> {
-            self.inner.initialize(app, config)
-        }
-
-        fn initialization_script(&self) -> Option<String> {
-            self.inner.initialization_script()
-        }
-
-        // `initialization_script_2` keeps its default, which reads `initialization_script` above:
-        // tauri does not export its return type. `AppImageDialogs`, the plugin this wraps, keeps
-        // the default as well, so its script is registered exactly as before.
-
-        fn window_created(&mut self, window: Window<R>) {
-            self.inner.window_created(window)
-        }
-
-        fn webview_created(&mut self, webview: Webview<R>) {
-            self.inner.webview_created(webview)
-        }
-
-        fn on_navigation(&mut self, webview: &Webview<R>, url: &tauri::Url) -> bool {
-            self.inner.on_navigation(webview, url)
-        }
-
-        fn on_page_load(&mut self, webview: &Webview<R>, payload: &PageLoadPayload<'_>) {
-            self.inner.on_page_load(webview, payload)
-        }
-
-        fn on_event(&mut self, app: &AppHandle<R>, event: &RunEvent) {
-            self.inner.on_event(app, event)
-        }
-
-        fn extend_api(&mut self, invoke: Invoke<R>) -> bool {
-            let portal = || {
-                gtk_uses_portal(
-                    std::path::Path::new("/.flatpak-info").exists(),
-                    std::env::var("GTK_USE_PORTAL").ok().as_deref(),
-                )
-            };
-            if opens_chooser(invoke.message.command()) && !portal() {
-                let Some(claim) = CHOOSER_SLOT.claim() else {
-                    // Another window's chooser is in flight: parenting both could swap them.
-                    invoke.resolver.reject(ALREADY_OPEN);
-                    return true;
-                };
-                parent_file_chooser(invoke.message.webview_ref().window(), claim);
-            }
-            self.inner.extend_api(invoke)
-        }
-    }
-
-    /// Poll GTK's main thread for this request's chooser and make it transient for `caller`, or
-    /// for the document window while `caller` is hidden; then watch it, and drop `claim` once it
-    /// closes. Started before the request is handed on, so the choosers it sees first are all
-    /// earlier requests'; the IPC handler already runs on the main thread, where
-    /// `run_on_main_thread` runs at once. Whichever way the poll ends, or if it never starts,
-    /// its closure is dropped and `claim` with it.
-    fn parent_file_chooser<R: Runtime>(caller: Window<R>, claim: ChooserClaim<'static>) {
         let app = caller.app_handle().clone();
-        let _ = caller.clone().run_on_main_thread(move || {
-            use gtk::prelude::{Cast, GtkWindowExt, ObjectExt, WidgetExt};
-
-            let choosers = || {
-                gtk::Window::list_toplevels()
-                    .into_iter()
-                    .filter_map(|widget| widget.downcast::<gtk::FileChooserDialog>().ok())
-                    .collect::<Vec<gtk::FileChooserDialog>>()
-            };
-            // Weak, so a finalized earlier chooser never matches a new one at its address.
-            let earlier: Vec<gtk::glib::WeakRef<gtk::FileChooserDialog>> = choosers()
+        let choosers = || {
+            gtk::Window::list_toplevels()
+                .into_iter()
+                .filter_map(|widget| widget.downcast::<gtk::FileChooserDialog>().ok())
+                .collect::<Vec<gtk::FileChooserDialog>>()
+        };
+        // Weak, so a finalized earlier chooser never matches a new one at its address.
+        let earlier: Vec<gtk::glib::WeakRef<gtk::FileChooserDialog>> = choosers()
+            .iter()
+            .map(|chooser| chooser.downgrade())
+            .collect();
+        let owner = move || {
+            caller
+                .gtk_window()
+                .ok()
+                .filter(|window| window.is_visible())
+                .or_else(|| {
+                    app.get_webview_window(crate::MAIN_WINDOW_LABEL)
+                        .and_then(|main| main.gtk_window().ok())
+                        .filter(|main| main.is_visible())
+                })
+        };
+        let started = std::time::Instant::now();
+        let _ = gtk::glib::timeout_add_local(POLL_INTERVAL, move || {
+            let choosers = choosers();
+            let views: Vec<ChooserView> = choosers
                 .iter()
-                .map(|chooser| chooser.downgrade())
+                .map(|chooser| ChooserView {
+                    new: !earlier
+                        .iter()
+                        .any(|old| old.upgrade().as_ref() == Some(chooser)),
+                    has_parent: chooser.transient_for().is_some(),
+                    visible: chooser.is_visible(),
+                })
                 .collect();
-            let owner = move || {
-                caller
-                    .gtk_window()
-                    .ok()
-                    .filter(|window| window.is_visible())
-                    .or_else(|| {
-                        app.get_webview_window(crate::MAIN_WINDOW_LABEL)
-                            .and_then(|main| main.gtk_window().ok())
-                            .filter(|main| main.is_visible())
-                    })
-            };
-            let started = std::time::Instant::now();
-            let mut parented: Option<gtk::glib::WeakRef<gtk::FileChooserDialog>> = None;
-            let _ = gtk::glib::timeout_add_local(POLL_INTERVAL, move || {
-                // Moved in so that it is dropped with this closure, when the poll ends.
-                let _claim = &claim;
-                if let Some(chooser) = &parented {
-                    let open = chooser
-                        .upgrade()
-                        .is_some_and(|chooser| chooser.is_visible());
-                    return if open {
-                        gtk::glib::ControlFlow::Continue
-                    } else {
-                        gtk::glib::ControlFlow::Break
-                    };
-                }
-                let choosers = choosers();
-                let views: Vec<ChooserView> = choosers
-                    .iter()
-                    .map(|chooser| ChooserView {
-                        new: !earlier
-                            .iter()
-                            .any(|old| old.upgrade().as_ref() == Some(chooser)),
-                        has_parent: chooser.transient_for().is_some(),
-                        visible: chooser.is_visible(),
-                    })
-                    .collect();
-                let ours = pick_chooser(&views).map(|index| &choosers[index]);
-                let parent = owner();
-                match poll_step(ours.is_some(), parent.is_some(), started.elapsed()) {
-                    PollStep::Parent => {
-                        if let (Some(chooser), Some(parent)) = (ours, parent) {
-                            chooser.set_transient_for(Some(parent.upcast_ref::<gtk::Window>()));
-                            parented = Some(chooser.downgrade());
-                        }
-                        gtk::glib::ControlFlow::Continue
+            let parent = owner();
+            match poll.next(&views, parent.is_some(), started.elapsed()) {
+                PollAction::Parent(index) => {
+                    if let (Some(chooser), Some(parent)) = (choosers.get(index), parent) {
+                        chooser.set_transient_for(Some(parent.upcast_ref::<gtk::Window>()));
                     }
-                    PollStep::Wait => gtk::glib::ControlFlow::Continue,
-                    PollStep::GiveUp => gtk::glib::ControlFlow::Break,
+                    gtk::glib::ControlFlow::Break
                 }
-            });
+                PollAction::Wait => gtk::glib::ControlFlow::Continue,
+                PollAction::Stop => gtk::glib::ControlFlow::Break,
+            }
         });
     }
 }
@@ -291,6 +280,8 @@ mod linux {
 mod tests {
     use super::*;
 
+    /// `AppImageDialogs::extend_api` serves exactly these through its own handlers (which hold the
+    /// slot); every other dialog command keeps its existing route.
     #[test]
     fn only_open_and_save_open_a_chooser() {
         assert!(opens_chooser("open"));
@@ -309,47 +300,132 @@ mod tests {
     }
 
     #[test]
-    fn portal_choosers_are_neither_polled_nor_held() {
-        assert!(gtk_uses_portal(true, None));
-        assert!(gtk_uses_portal(false, Some("1")));
-        assert!(!gtk_uses_portal(false, None));
-        assert!(!gtk_uses_portal(false, Some("0")));
-        assert!(!gtk_uses_portal(false, Some("")));
-    }
-
-    #[test]
     fn a_second_request_is_refused_while_one_is_in_flight() {
         let slot = ChooserSlot::new();
-        let first = slot.claim();
+        let first = slot.begin();
         assert!(first.is_some());
-        // Window B asks while window A's chooser is in flight: refused, whichever window asks.
-        assert!(slot.claim().is_none());
-        assert!(slot.claim().is_none());
+        // Window B asks while window A's command is in flight: refused, whichever window asks.
+        assert!(slot.begin().is_none());
+        assert!(slot.begin().is_none());
         drop(first);
-        // A's chooser closed, or its poll gave up: the next request goes through.
-        let second = slot.claim();
+        // A's command returned: the next request goes through.
+        let second = slot.begin();
         assert!(second.is_some());
-        assert!(slot.claim().is_none());
+        assert!(slot.begin().is_none());
     }
 
     #[test]
-    fn the_slot_is_released_however_the_poll_ends() {
+    fn the_refusal_reaches_the_frontend_as_the_bare_message() {
+        assert_eq!(
+            serde_json::to_value(refusal()).unwrap(),
+            serde_json::json!(ALREADY_OPEN)
+        );
+    }
+
+    /// One `open` or `save`, shaped as the handlers are: the request is taken after the arguments
+    /// are decoded, its poll is armed (and kept alive in `polls`, as GTK's timeout keeps it), and
+    /// the named binding holds the request until the command returns `outcome`.
+    fn command(
+        slot: &ChooserSlot,
+        polls: &mut Vec<ChooserPoll>,
+        outcome: Result<Option<&str>, &str>,
+    ) -> Result<Option<String>, String> {
+        let _request = slot.begin().ok_or_else(|| ALREADY_OPEN.to_owned())?;
+        polls.push(_request.poll());
+        outcome
+            .map(|picked| picked.map(str::to_owned))
+            .map_err(str::to_owned)
+    }
+
+    #[test]
+    fn selection_cancel_and_error_free_the_slot_when_the_command_returns() {
+        let ms = std::time::Duration::from_millis;
         let slot = ChooserSlot::new();
-        // A poll that never started: its closure, and the claim in it, is dropped unrun.
-        let never_run = {
-            let claim = slot.claim().expect("free");
-            move || drop(claim)
-        };
-        assert!(slot.claim().is_none());
-        drop(never_run);
-        assert!(slot.claim().is_some());
-        // A poll that panics on the way out still drops its claim.
-        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _claim = slot.claim().expect("free");
-            panic!("poll failed");
-        }));
-        assert!(panicked.is_err());
-        assert!(slot.claim().is_some());
+        for outcome in [
+            Ok(Some("/tmp/a.cdxml")),
+            Ok(None),
+            Err("the chooser failed"),
+        ] {
+            let mut polls = Vec::new();
+            // No chooser has appeared yet, and the poll is still armed.
+            assert_eq!(
+                command(&slot, &mut polls, outcome),
+                outcome
+                    .map(|picked| picked.map(str::to_owned))
+                    .map_err(str::to_owned)
+            );
+            let next = slot.begin();
+            assert!(next.is_some(), "{outcome:?}: the slot is still held");
+            drop(next);
+            // The finished request's poll stops instead of waiting out CHOOSER_WAIT.
+            assert_eq!(polls[0].next(&[], true, ms(25)), PollAction::Stop);
+        }
+    }
+
+    #[test]
+    fn a_request_keeps_the_slot_after_its_poll_ends_until_the_command_returns() {
+        let slot = ChooserSlot::new();
+        let request = slot.begin().expect("free");
+        let poll = request.poll();
+        // No GTK chooser ever appears (an out-of-process portal chooser, or a slow builder): the
+        // poll times out and GTK drops it.
+        assert_eq!(poll.next(&[], true, CHOOSER_WAIT), PollAction::Stop);
+        drop(poll);
+        // The command is still waiting on its chooser: a second request is refused.
+        assert!(slot.begin().is_none());
+        drop(request);
+        assert!(slot.begin().is_some());
+    }
+
+    #[test]
+    fn a_poll_for_a_completed_command_never_parents_the_next_chooser() {
+        let ms = std::time::Duration::from_millis;
+        let slot = ChooserSlot::new();
+        let shown = [view(true, false, true)];
+        let request = slot.begin().expect("free");
+        let poll = request.poll();
+        assert_eq!(poll.next(&shown, true, ms(25)), PollAction::Parent(0));
+        drop(request);
+        // Its chooser closed before the poll saw it; a visible candidate now is someone else's.
+        assert_eq!(poll.next(&shown, true, ms(50)), PollAction::Stop);
+        let next = slot.begin().expect("free");
+        assert_eq!(poll.next(&shown, true, ms(75)), PollAction::Stop);
+        // The next request's own poll is the one that parents it.
+        assert_eq!(
+            next.poll().next(&shown, true, ms(25)),
+            PollAction::Parent(0)
+        );
+    }
+
+    #[test]
+    fn a_gtk_fallback_under_a_portal_preference_is_parented() {
+        let ms = std::time::Duration::from_millis;
+        let previous = std::env::var_os("GTK_USE_PORTAL");
+        std::env::set_var("GTK_USE_PORTAL", "1");
+        let slot = ChooserSlot::new();
+        let request = slot.begin().expect("free");
+        // The request is held whatever GTK will choose.
+        let refused = slot.begin().is_none();
+        let poll = request.poll();
+        // A true portal chooser is out of process: no GTK candidate, so nothing is parented.
+        let portal = poll.next(&[], true, ms(25));
+        // Two indistinguishable candidates are left alone.
+        let two = [view(true, false, true), view(true, false, true)];
+        let ambiguous = poll.next(&two, true, ms(50));
+        // GTK fell back to its in-process chooser: the new visible parentless one is parented.
+        let fallback = poll.next(
+            &[view(false, false, true), view(true, false, true)],
+            true,
+            ms(75),
+        );
+        match previous {
+            Some(value) => std::env::set_var("GTK_USE_PORTAL", value),
+            None => std::env::remove_var("GTK_USE_PORTAL"),
+        }
+        assert!(refused);
+        assert_eq!(portal, PollAction::Wait);
+        assert_eq!(ambiguous, PollAction::Wait);
+        assert_eq!(fallback, PollAction::Parent(1));
     }
 
     #[test]
@@ -361,11 +437,11 @@ mod tests {
             for _ in 0..8 {
                 scope.spawn(|| {
                     barrier.wait();
-                    if let Some(claim) = SLOT.claim() {
+                    if let Some(request) = SLOT.begin() {
                         granted.fetch_add(1, Ordering::SeqCst);
                         // Hold it until every thread has tried.
                         barrier.wait();
-                        drop(claim);
+                        drop(request);
                     } else {
                         barrier.wait();
                     }
@@ -373,7 +449,7 @@ mod tests {
             }
         });
         assert_eq!(granted.load(Ordering::SeqCst), 1);
-        assert!(SLOT.claim().is_some());
+        assert!(SLOT.begin().is_some());
     }
 
     fn view(new: bool, has_parent: bool, visible: bool) -> ChooserView {

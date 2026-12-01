@@ -7,7 +7,7 @@ import { DefaultNativeTextStyle } from "@chemdraft/chem-core";
 import type { ArtInspectorEffectKind } from "./artInspectorModel";
 import { objectCustomColorCommandId, objectEffectColorCommandId } from "./commands";
 import {
-  popoverWorkAreaAt, setCurrentWindowLogicalPosition,
+  popoverWorkAreaAt, setCurrentWindowLogicalPosition, showCurrentToolsetPopoverWindow,
   type ToolsetArtStylePayload, type ToolsetPopoverContentPayload, type ToolsetTextStylePayload
 } from "./window-manager";
 import { PalettePopoverWindow } from "./PalettePopoverWindow";
@@ -185,6 +185,74 @@ describe("native palette color targets", () => {
       measured.mockRestore();
       vi.unstubAllGlobals();
     }
+  });
+  // The reveal of an opening and a resize placement of the SAME opening race for the monitor query.
+  // The resize started later, so it measured the newer size: the reveal must not write its older
+  // position over it, and the popover shows only once the winning position write has settled.
+  describe.each([false, true])("a reveal superseded by a same-opening resize (dismissed while pending: %s)", (dismiss) => {
+    it(dismiss ? "never shows a popover dismissed while the newer placement is pending"
+      : "writes no stale position and shows once after the newest placement", async () => {
+      const resized: Array<() => void> = [];
+      vi.stubGlobal("ResizeObserver", class {
+        constructor(callback: () => void) { resized.push(callback); }
+        observe() {}
+        disconnect() {}
+      });
+      const box = (height: number) =>
+        ({ x: 0, y: 0, left: 0, top: 0, width: 252, height, right: 252, bottom: height, toJSON: () => ({}) } as DOMRect);
+      const measured = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(box(187));
+      const flush = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+      const area = { left: 0, top: 0, right: 1920, bottom: 1040, scale: 1 };
+      let releaseArea: () => void = () => {};
+      vi.mocked(popoverWorkAreaAt).mockImplementation(() =>
+        new Promise<typeof area>(resolve => { releaseArea = () => resolve(area); }));
+      let finishNewerWrite: () => void = () => {};
+      let newerWriteStarted = false;
+      vi.mocked(setCurrentWindowLogicalPosition).mockImplementation(async (position) => {
+        if (position.x === 500 && position.y === 666) {
+          newerWriteStarted = true;
+          await new Promise<void>(resolve => { finishNewerWrite = resolve; });
+        }
+      });
+      try {
+        // A prewarmed window, remounted so the size effect sees the ResizeObserver stub.
+        act(() => root.unmount());
+        root = createRoot(container);
+        await act(async () => root.render(createElement(PalettePopoverWindow, { toolsetId: "core.art", prewarm: true })));
+        expect(resized.length).toBeGreaterThan(0);
+        const swatch = { left: 500, top: 900, right: 522, bottom: 922 };
+        await act(async () => bridge.content!({
+          toolsetId: "core.art", kind: "artColor", effectKind: "shadow", openedAt: 1, generation: 1,
+          anchor: { x: swatch.left, y: swatch.bottom + 4, rect: swatch }
+        } as ToolsetPopoverContentPayload));
+        // The reveal (252 x 187) is waiting on the monitor query.
+        await vi.waitFor(() => expect(popoverWorkAreaAt).toHaveBeenCalled());
+        // The content grows to 230 high before the query answers; the observer places it again.
+        measured.mockReturnValue(box(230));
+        act(() => resized.forEach(callback => callback()));
+        await flush();
+        releaseArea();
+        await vi.waitFor(() => expect(newerWriteStarted).toBe(true));
+        await flush();
+        const positions = () => vi.mocked(setCurrentWindowLogicalPosition).mock.calls.map(([position]) => position);
+        // Flipped above the swatch at the older height would be y = 900 - 4 - 187.
+        expect(positions()).not.toContainEqual({ x: 500, y: 709 });
+        expect(showCurrentToolsetPopoverWindow).not.toHaveBeenCalled();
+        if (dismiss) act(() => bridge.dismiss!());
+        finishNewerWrite();
+        await flush();
+        await flush();
+        expect(positions()).not.toContainEqual({ x: 500, y: 709 });
+        expect(positions().at(-1)).toEqual({ x: 500, y: 666 });
+        if (dismiss) expect(showCurrentToolsetPopoverWindow).not.toHaveBeenCalled();
+        else expect(showCurrentToolsetPopoverWindow).toHaveBeenCalledTimes(1);
+      } finally {
+        measured.mockRestore();
+        vi.mocked(setCurrentWindowLogicalPosition).mockImplementation(async () => undefined);
+        vi.mocked(popoverWorkAreaAt).mockImplementation(async () => undefined);
+        vi.unstubAllGlobals();
+      }
+    });
   });
   // The hand port of the work-area query (the release keeps its own work-area helper unchanged),
   // against the real window-manager module and a mocked native side.

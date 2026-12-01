@@ -20,7 +20,7 @@
     "name": "save",
     "async": true,
     "generics": "<R: Runtime>",
-    "parameters": "window: Window<R>, options: Options,",
+    "parameters": "window: Window<R>, options: SaveOptions,",
     "returnType": "tauri_plugin_dialog::Result<Option<FilePath>>"
   },
   {

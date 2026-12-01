@@ -1484,15 +1484,10 @@ pub fn run() {
         .register_uri_scheme_protocol("tauri", installed_plugins::handle_tauri_request);
     let dialogs = tauri_plugin_dialog::init();
     // Every Linux build wraps the dialog plugin: message prompts need a parent (rfd drops it), and
-    // AppImage builds also take over the file pickers. The outer wrapper makes every file chooser
-    // transient for the window that asked (rfd drops that parent too).
+    // the file pickers hold one app-wide chooser slot per request and are made transient for the
+    // window that asked (rfd drops that parent too; see native_dialog_parent.rs).
     #[cfg(target_os = "linux")]
-    let builder = builder.plugin(native_dialog_parent::ParentedFileDialogs {
-        inner: appimage_dialogs::AppImageDialogs {
-            inner: dialogs,
-            appimage: is_appimage,
-        },
-    });
+    let builder = builder.plugin(appimage_dialogs::AppImageDialogs { inner: dialogs });
     #[cfg(not(target_os = "linux"))]
     let builder = builder.plugin(dialogs);
     let builder = builder
