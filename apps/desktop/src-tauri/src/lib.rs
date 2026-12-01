@@ -3334,8 +3334,6 @@ fn restore_utility_labels<R: Runtime>(
         if window.is_minimized().unwrap_or(true) {
             continue;
         }
-        // The pre-hide position a fixed Linux palette is put back at after its show, if any.
-        let mut restore_to: Option<(i32, i32)> = None;
         if let Some(toolset_id) = toolset_id_for_window_label(app, &label) {
             buffer_utility_recovery_position(&window);
             let resizable = toolset_is_resizable(&toolset_id);
@@ -3389,12 +3387,22 @@ fn restore_utility_labels<R: Runtime>(
                 hidden_at.map(Into::into),
                 "dialog-end",
             );
-            // Linux: where the palette must be once it is mapped again (see below the show).
-            restore_to = if keep_hidden_frame && !refit {
-                hidden_at
-            } else {
-                None
-            };
+            // X11/XWayland: a palette that keeps its pre-hide frame holds it through any placement
+            // the window manager makes as it maps it again (centered, cascaded, or a late one after
+            // an earlier move back), not only its clamp (GitHub #304; QN-08). The same pin and the
+            // same looks after the show do it; a grip-rail drag ends the pin at once
+            // (window_drag::start). The pin exists only where pin_palette_for_map made one: on
+            // X11/XWayland, with the pre-hide grip rail reachable.
+            if keep_hidden_frame && !refit {
+                let marked = palette_map_pin::with_pins(|pins| {
+                    pins.mark_dialog_restore(&label, std::time::Instant::now())
+                });
+                if marked {
+                    palette_frame_log(format_args!(
+                        "pin label={label} path=dialog-end dialog-restore"
+                    ));
+                }
+            }
         }
         if dialog_windows::is_dialog_label(&label) {
             dialog_windows::mark_transient(&label);
@@ -3406,11 +3414,9 @@ fn restore_utility_labels<R: Runtime>(
         } else {
             if toolset_id_for_window_label(app, &label).is_some() {
                 buffer_utility_recovery_position(&window);
-                // X11: a palette mapped again at the clamp of its pin may get no Moved event.
+                // X11: a palette mapped again at the clamp of its pin, or after a dialog anywhere
+                // else, may get no Moved event.
                 correct_pinned_palette_after_map(&window, "dialog-end");
-                // Linux: a window manager may place the mapped palette anywhere (centered,
-                // cascaded), not only at its pin's clamp. Put it back at its pre-hide position.
-                return_restored_palette_after_map(&window, restore_to, "dialog-end");
             }
             if dialog_windows::is_dialog_label(&label) {
                 buffer_utility_recovery_position(&window);
@@ -13540,21 +13546,6 @@ fn restore_keeps_hidden_frame(linux: bool, resizable: bool, hidden_at: Option<(i
     linux && !resizable && hidden_at.is_some()
 }
 
-/// After a restored palette is mapped again: where to move it, if the window manager placed it
-/// away from `target` (the position it had when it was hidden). `None` when it is already there
-/// within `tolerance` pixels, or when there is no target.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn restore_position_correction(
-    target: Option<(i32, i32)>,
-    live: (i32, i32),
-    tolerance: i32,
-) -> Option<(i32, i32)> {
-    let target = target?;
-    let tolerance = tolerance.max(0);
-    let off = (live.0 - target.0).abs() > tolerance || (live.1 - target.1).abs() > tolerance;
-    off.then_some(target)
-}
-
 /// What a pinned palette's positions are judged against (palette_map_pin::Layout): its outer frame,
 /// the monitors' work areas as they are now, and what the grip-rail test needs.
 struct PalettePinFrame {
@@ -13677,8 +13668,10 @@ fn palette_position_to_keep_at<R: Runtime>(
 /// show is queued on the GTK main loop, so on Linux the frame is judged from that loop once the
 /// palette is mapped (palette_map_pin::after_map_step), not before the map has happened. The first
 /// look that sees it mapped starts the pin's clock, and the looks go on while the pin lives: KWin's
-/// placement can come long after GTK reports the requested position. A no-op for an unpinned
-/// palette, and so on macOS, Windows and native Wayland.
+/// placement can come long after GTK reports the requested position. A dialog-restore pin
+/// (palette_map_pin::MapPins::mark_dialog_restore) is moved back from any position the window
+/// manager settles it at, not only the clamp. A no-op for an unpinned palette, and so on macOS,
+/// Windows and native Wayland.
 fn correct_pinned_palette_after_map<R: Runtime>(
     window: &tauri::WebviewWindow<R>,
     path: &'static str,
@@ -13722,93 +13715,8 @@ fn correct_pinned_palette_after_map<R: Runtime>(
     }
 }
 
-/// Linux X11/XWayland: once a palette restored after a dialog is mapped again, put it back at
-/// `target`, the position it had when the dialog hid it, if the window manager placed it anywhere
-/// else (GitHub #304: Main came back somewhere else after the page-size question).
-/// [`correct_pinned_palette_after_map`] only undoes a placement at the pin's clamp; this undoes
-/// any. The move goes through `_NET_MOVERESIZE_WINDOW` (utility_window::move_mapped), like the
-/// pin's own moves back, and re-targets the pin first so the Moved event it causes is held there
-/// rather than read as a user move. The frame is judged once, when the palette is first seen
-/// mapped (waiting at most `palette_map_pin::AFTER_MAP_WAIT`). A drag the user starts before that
-/// look cancels the move (palette_map_pin::MapPins::move_back_after_restore): the drag is never
-/// undone. A no-op with no target, on native Wayland, and on macOS and Windows.
-fn return_restored_palette_after_map<R: Runtime>(
-    window: &tauri::WebviewWindow<R>,
-    target: Option<(i32, i32)>,
-    path: &'static str,
-) {
-    #[cfg(target_os = "linux")]
-    {
-        let Some(target) = target else {
-            return;
-        };
-        if !utility_window::map_replaces_position(window.app_handle()) {
-            return;
-        }
-        let restored = window.clone();
-        // A drag started from here on is the user's and cancels the move back.
-        let requested = std::time::Instant::now();
-        let _ = window.run_on_main_thread(move || {
-            let started = std::time::Instant::now();
-            let _ = gtk::glib::timeout_add_local(palette_map_pin::AFTER_MAP_INTERVAL, move || {
-                use gtk::prelude::WidgetExt;
-
-                let mapped = restored
-                    .gtk_window()
-                    .is_ok_and(|native| native.is_mapped() && native.is_visible());
-                if !mapped {
-                    return if started.elapsed() < palette_map_pin::AFTER_MAP_WAIT {
-                        gtk::glib::ControlFlow::Continue
-                    } else {
-                        gtk::glib::ControlFlow::Break
-                    };
-                }
-                let Ok(live) = restored.outer_position() else {
-                    return gtk::glib::ControlFlow::Break;
-                };
-                let live = (live.x, live.y);
-                let tolerance = restored
-                    .scale_factor()
-                    .map(toolset_fit::tolerance)
-                    .unwrap_or(2);
-                if let Some(position) = restore_position_correction(Some(target), live, tolerance) {
-                    let webview: &tauri::Webview<R> = restored.as_ref();
-                    let native = webview.window();
-                    let allowed = palette_map_pin::with_pins(|pins| {
-                        pins.move_back_after_restore(
-                            native.label(),
-                            position,
-                            requested,
-                            std::time::Instant::now(),
-                        )
-                    });
-                    if !allowed {
-                        palette_frame_log(format_args!(
-                            "map label={} path={path} live={live:?} target={position:?} \
-                             restore-pre-hide-position skipped=user-drag after={:?}",
-                            native.label(),
-                            started.elapsed()
-                        ));
-                        return gtk::glib::ControlFlow::Break;
-                    }
-                    let sent = utility_window::move_mapped(&native, position);
-                    palette_frame_log(format_args!(
-                        "map label={} path={path} live={live:?} -> {position:?} \
-                         restore-pre-hide-position move-back={sent:?} after={:?}",
-                        native.label(),
-                        started.elapsed()
-                    ));
-                }
-                gtk::glib::ControlFlow::Break
-            });
-        });
-    }
-    #[cfg(not(target_os = "linux"))]
-    let _ = (window, target, path);
-}
-
 /// One look at a pinned palette just shown again ([`correct_pinned_palette_after_map`]): moves it
-/// back when it is mapped at its pin's clamp. `looks` is what this run's earlier looks saw. Returns
+/// back when it is mapped at its pin's clamp (or, for a dialog-restore pin, anywhere else). `looks` is what this run's earlier looks saw. Returns
 /// whether to look again later: while the pin lives and the palette stays shown.
 fn look_at_pinned_palette_after_map<R: Runtime>(
     window: &tauri::WebviewWindow<R>,
@@ -13907,7 +13815,8 @@ fn pin_palette_for_map<R: Runtime>(
 /// (palette_map_pin). If so the palette is moved back to its pin, and the caller must not save the
 /// position. Only a position where the window manager's clamp would put the pinned frame counts;
 /// anywhere else is a real move (a drag, or a window-manager move the user asked for), which ends
-/// the pin and is saved as usual. A pin whose title strip can no longer be grabbed on the current
+/// the pin and is saved as usual. A dialog-restore pin counts any position but its target as the
+/// map's (palette_map_pin::MapPins::mark_dialog_restore); a grip-rail drag ends it first. A pin whose title strip can no longer be grabbed on the current
 /// monitors is dropped rather than restored, so the usual handling keeps the palette reachable.
 /// Unpinned palettes, and every palette off Linux X11, report false.
 fn palette_moved_by_map<R: Runtime>(window: &tauri::Window<R>) -> bool {
@@ -18952,14 +18861,22 @@ mod tests {
             .find("restore_refits_toolset(resizable, fitted && !keep_hidden_frame")
             .unwrap();
         expect_true(hidden < keep && keep < refit);
-        // Put back at the pre-hide position after the show, whatever the window manager did.
+        // Held at the pre-hide position whatever the window manager does: the pin is marked as a
+        // dialog restore, only when the frame is kept, after it is made and before the show, and
+        // the existing looks after the show undo a placement that sends no Moved event.
+        let pin = restore.find("pin_palette_for_map(").unwrap();
+        let gate = restore.find("if keep_hidden_frame && !refit {").unwrap();
+        let mark = restore.find(".mark_dialog_restore(&label,").unwrap();
         let show = restore
             .find("restore_utility_in_document_group(&window)")
             .unwrap();
-        let back = restore
-            .find("return_restored_palette_after_map(&window, restore_to")
+        let looks = restore
+            .find("correct_pinned_palette_after_map(&window, \"dialog-end\")")
             .unwrap();
-        expect_true(show < back);
+        expect_true(pin < gate && gate < mark && mark < show && show < looks);
+        // One pin and one run of looks: no separate timer moves the palette after the show.
+        expect_false(source.contains(concat!("fn return_restored", "_palette_after_map")));
+        expect_false(restore.contains("move_mapped("));
         // With the Linux decision folded in, a fitted palette whose title is reachable keeps its
         // frame; macOS and Windows still re-place it (restore_keeps_hidden_frame is false there).
         for linux in [false, true] {
@@ -18970,20 +18887,16 @@ mod tests {
     }
 
     #[test]
-    fn the_move_back_after_a_restore_yields_to_a_user_drag() {
-        // The look after the map asks the pins first (palette_map_pin's
-        // a_drag_after_a_restore_is_never_undone_by_the_move_back), and a drag tells them.
-        let source = include_str!("lib.rs");
-        let start = source
-            .find("fn return_restored_palette_after_map<")
-            .unwrap();
-        let rest = &source[start..];
-        let callback = &rest[..rest.find("\n}\n").unwrap()];
-        let asked = callback.find(".move_back_after_restore(").unwrap();
-        let moved = callback.find("utility_window::move_mapped(").unwrap();
-        expect_true(asked < moved);
-        expect_false(callback.contains(".moved_by_chemdraft("));
-        expect_true(include_str!("window_drag.rs").contains(".drag_started(window.label()"));
+    fn a_grip_rail_drag_ends_the_restore_pin_before_the_native_drag() {
+        // The pin ends at once (palette_map_pin's a_grip_drag_ends_a_dialog_restore_pin_at_once),
+        // so neither a Moved event nor a look after the map moves the dragged palette back.
+        let drag = include_str!("window_drag.rs");
+        let start = drag.find("pub(crate) fn start(").unwrap();
+        let rest = &drag[start..];
+        let start_fn = &rest[..rest.find("\n}\n").unwrap()];
+        let forget = start_fn.find("pins.forget(window.label())").unwrap();
+        let native = start_fn.find("window.start_dragging()").unwrap();
+        expect_true(forget < native);
     }
 
     #[test]
@@ -18996,30 +18909,6 @@ mod tests {
         expect_false(restore_keeps_hidden_frame(true, false, None));
         // macOS and Windows are unchanged.
         expect_false(restore_keeps_hidden_frame(false, false, hidden));
-    }
-
-    #[test]
-    fn a_palette_placed_elsewhere_by_the_window_manager_is_moved_back_to_its_pre_hide_position() {
-        let hidden = Some((0, 150));
-        // Mapped where it was hidden, or within the window manager's rounding: left alone.
-        expect_eq(None, restore_position_correction(hidden, (0, 150), 2));
-        expect_eq(None, restore_position_correction(hidden, (2, 148), 2));
-        // Re-placed (centered, cascaded) on the map: moved back.
-        expect_eq(
-            Some((0, 150)),
-            restore_position_correction(hidden, (320, 400), 2),
-        );
-        expect_eq(
-            Some((0, 150)),
-            restore_position_correction(hidden, (0, 153), 2),
-        );
-        // No pre-hide position: nothing to restore.
-        expect_eq(None, restore_position_correction(None, (320, 400), 2));
-        // A negative tolerance is treated as exact.
-        expect_eq(
-            Some((0, 150)),
-            restore_position_correction(hidden, (1, 150), -5),
-        );
     }
 
     #[test]
