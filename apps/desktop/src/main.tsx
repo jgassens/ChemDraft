@@ -4,11 +4,15 @@ import { App } from "./App";
 import { perfProbeRequestedFromWindow } from "./perf/gate";
 import { perfHook } from "./perf/runtime";
 import { installContextMenuGuard } from "./contextMenuGuard";
+import { installNativeAppHandoffReceiver } from "./appHandoff/nativeMenu";
 import { installDropNavigationGuard } from "./imageDrop/dropNavigationGuard";
 import { isBlockedByModalDialog } from "@chemdraft/shortcut-engine";
 import "./App.css";
 
 const utilityWindow = new URLSearchParams(window.location.search).has("window");
+const listenForAppHandoff = "__TAURI_INTERNALS__" in window && window === window.top && !utilityWindow
+  ? installNativeAppHandoffReceiver(window) : undefined;
+
 // The document window owns its canvas context menu; all other app windows share this guard.
 if (utilityWindow) installContextMenuGuard();
 // No drop navigates any window. Only the document window takes files (outside modal dialogs); a
@@ -18,7 +22,7 @@ installDropNavigationGuard(window, utilityWindow ? {} : { acceptsFiles: target =
 function mount() {
   createRoot(document.getElementById("root") as HTMLElement).render(
     <StrictMode>
-      <App />
+      <App listenForAppHandoff={listenForAppHandoff} />
     </StrictMode>
   );
 }

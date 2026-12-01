@@ -1339,6 +1339,62 @@ function minimalManifest(id: string): PluginManifest {
   };
 }
 
+describe("PluginHost captured command selection", () => {
+  it.each(["before", "during"] as const)("refuses when the active document switches %s the provider read", async switchTime => {
+    const first = createEmptyDocument({ id: "first", pageId: "page" });
+    const second = createEmptyDocument({ id: "second", pageId: "page" });
+    let active = first;
+    let finishRead: (() => void) | undefined;
+    const readDocument = vi.fn<() => ChemDraftDocument | Promise<ChemDraftDocument>>(() => active).mockImplementationOnce(() => first)
+      .mockImplementationOnce(() => {
+        const captured = active;
+        return new Promise<typeof first>(resolve => { finishRead = () => resolve(captured); });
+      });
+    const readSelection = vi.fn(() => ({ objectIds: [], molecules: [] }));
+    const host = new PluginHost({ getActiveDocument: readDocument, getActiveDocumentKey: () => active.id,
+      captureSelection: () => ({ objectIds: [], read: readSelection }) });
+    const commandId = "plugin.selection.read";
+    const manifest = minimalManifest("org.test.selection");
+    manifest.apiVersion = `^${PluginApiVersion}`;
+    manifest.permissions = ["selection.read"];
+    manifest.contributes.commands = [{ id: commandId, title: "Read selection", enabled: true, requiredPermissions: [] }];
+    host.registerPlugin(manifest, { commandHandlers: { [commandId]: async context => {
+      if (switchTime === "before") active = second;
+      const selection = context.selection!.getSelection();
+      active = switchTime === "before" ? first : second;
+      finishRead?.();
+      return selection;
+    } } });
+    await expect(host.invokeCommand(commandId)).rejects.toThrow("The active document changed while reading the command's selection.");
+    expect(readDocument).toHaveBeenCalledTimes(switchTime === "before" ? 1 : 2);
+    expect(readSelection).not.toHaveBeenCalled();
+  });
+
+  it("refuses selected handoff chemistry before reading when another document is active", async () => {
+    const first = createEmptyDocument({ id: "first", pageId: "page" });
+    const second = createEmptyDocument({ id: "second", pageId: "page" });
+    let active = first;
+    const readDocument = vi.fn(() => active);
+    const suggestConnectionPoints = vi.fn(() => ({ points: [] }));
+    const host = new PluginHost({ getActiveDocument: readDocument, getActiveDocumentKey: () => active.id, suggestConnectionPoints });
+    const commandId = "plugin.handoff.suggest";
+    const manifest = minimalManifest("org.test.handoff-key");
+    manifest.apiVersion = `^${PluginApiVersion}`;
+    manifest.permissions = ["chemistry.compute", "selection.read"];
+    manifest.contributes.commands = [{ id: commandId, title: "Suggest", enabled: true, requiredPermissions: [] }];
+    let readsBefore = -1;
+    host.registerPlugin(manifest, { commandHandlers: { [commandId]: async context => {
+      active = second;
+      readsBefore = readDocument.mock.calls.length;
+      return context.chemistry!.suggestConnectionPoints!({ objectId: "m1", anchors: ["a1"] });
+    } } });
+    await expect(host.invokeCommand(commandId)).rejects.toThrow(
+      "chemistry.suggestConnectionPoints refused because the active document changed during the command.");
+    expect(readDocument).toHaveBeenCalledTimes(readsBefore);
+    expect(suggestConnectionPoints).not.toHaveBeenCalled();
+  });
+});
+
 describe("PluginHost request tool document capabilities", () => {
   it("routes all depiction providers through the pinned request and refuses foreign or ended invocations", async () => {
     const pinned = createEmptyDocument({ title: "Pinned depiction" });

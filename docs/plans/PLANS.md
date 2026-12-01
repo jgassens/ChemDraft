@@ -8,6 +8,23 @@ in progress rather than a changelog.
 
 # In flight
 
+# App handoff host capability
+
+Phase 1 of [Send to Crystal Builder](send-to-crystal-builder.md) adds API 0.1.28 app handoff,
+native consent and companion pipelines, selection connection points, and handoff chemistry, and
+API 0.1.29's bounded companion retry: under the one build confirmation, up to two plugin-supplied
+alternative inputs that differ from the first only in atom coordinates, by at most 0.1 Å per atom,
+tried only after a completed attempt reports the plugin's declared poor result. Provenance and a
+user-started native menu command gate each handoff. Stable builds require an allowlisted plugin
+installed from its catalog repository with a verified checksum; ChemDraft (dev) also accepts
+hand-installed packages and legacy install records for allowlisted IDs, and unlisted plugins are
+refused in every build. Every companion launch after the first, and opening the output, needs that
+click to be still live, so closing or reloading the document window or choosing the plugin's command
+again stops the build. The companion plugin is a separate Phase 2. Verify the hands-on checklist on
+macOS and Windows before closeout.
+
+---
+
 ## Molecule angle entry (`resubmit/molecule-rotation`)
 
 Adapt the requested numeric context-menu option from #183 to current main's shared canvas-menu

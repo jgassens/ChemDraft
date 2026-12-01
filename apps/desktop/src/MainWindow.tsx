@@ -1,3 +1,4 @@
+import type { ListenForAppHandoff } from "./appHandoff/nativeMenu";
 import { basename } from "@tauri-apps/api/path";
 import { interactive3dWorkspaceStatusText, Interactive3dWorkspaceStatus } from "./Interactive3dWorkspaceStatus";
 import { CanvasContextMenu, NATIVE_CANVAS_MENU_CLOSED_EVENT } from "./CanvasContextMenu";
@@ -960,7 +961,8 @@ import { usePluginRuntime, pluginCommandFailure } from "./plugins/usePluginRunti
 import { isTauriHost } from "./plugins/pluginStagingFs";
 import { PluginPanelSurface } from "./plugins/PluginPanelSurface";
 import { PLUGIN_DIAGNOSTICS_COMMAND_ID } from "./plugins/pluginMenuModel";
-import { buildPluginSelectionSnapshot, computeObjectFingerprint } from "./plugins/selectionSnapshot";
+import { buildPluginSelectionSnapshot, computeObjectFingerprint, pluginSelectionObjectIds } from "./plugins/selectionSnapshot";
+import { assertConnectionPointSource, assertVerifiedConnectionPointEdit, verifyConnectionPointEdit } from "./plugins/connectionPointEdit";
 import { buildMainWindowNativeMenuItems, syncPluginNativeMenuItems } from "./plugins/nativePluginMenu";
 import {
   arrowNudgeOffset,
@@ -1960,6 +1962,32 @@ function guardedClipboardPasteDecision(read: ClipboardReadPayload): GuardedClipb
   return { kind: "decided", payload, decision: tableClipboardDecisionBeforePicture(payload) };
 }
 
+/** A connection-point mark's history entry and the native part selections on either side of it. */
+interface ConnectionPointMarkHistory {
+  before: ChemDraftDocument;
+  after: ChemDraftDocument;
+  selectionBefore: NativeMoleculeSelectionPart[];
+  markers: NativeMoleculeSelectionPart[];
+}
+
+interface ConnectionPointMarks {
+  byBefore: WeakMap<ChemDraftDocument, ConnectionPointMarkHistory>;
+  byAfter: WeakMap<ChemDraftDocument, ConnectionPointMarkHistory>;
+}
+
+/**
+ * The mark whose own history step `direction` would take from `history`, if any: undo when the
+ * entry below the present is the mark's before-document and the present has the mark's content;
+ * redo when the next entry is its after-document and the present has the content from before it.
+ */
+function connectionPointMarkStep(marks: ConnectionPointMarks, history: DocumentHistory,
+  direction: "undo" | "redo"): ConnectionPointMarkHistory | undefined {
+  const neighbour = direction === "undo" ? history.past.at(-1) : history.future[0];
+  const mark = neighbour && (direction === "undo" ? marks.byBefore : marks.byAfter).get(neighbour);
+  if (!mark) return undefined;
+  const expected = direction === "undo" ? mark.after : mark.before;
+  return assistantDocumentContentUnchanged(expected, history.present, { checkBracketIdentity: true }) ? mark : undefined;
+}
 
 const NUMERIC_ENTRY_DURING_DRAG_STATUS = "Finish the current drag, then enter a value";
 
@@ -2240,6 +2268,7 @@ interface ChemDraftAgentArtDebugSnapshot {
 }
 
 export interface MainWindowProps {
+  listenForAppHandoff?: ListenForAppHandoff;
   initialPaletteMode?: PaletteMode;
   initialRulersVisible?: boolean;
   initialCrosshairsVisible?: boolean;
@@ -2307,6 +2336,7 @@ function molecularInspectorSubject(molecule: MoleculeObject, document: ChemDraft
 }
 
 export function MainWindow({
+  listenForAppHandoff,
   initialPaletteMode = "floating",
   initialRulersVisible = true,
   initialCrosshairsVisible = true,
@@ -3181,6 +3211,9 @@ export function MainWindow({
     height: 0
   }));
   const [status, setStatus] = useState("Blank native document");
+  const lastAppHandoffStatus = useRef<{ message: string; feedback?: object }>(undefined);
+  const handoffStatusLines = lastAppHandoffStatus.current?.message === status && status.includes("\n")
+    ? status.split("\n") : undefined;
   const tableDraftStatusRef = useRef<{ announced: string; original: string } | undefined>(undefined);
   // Keep import findings and the latest save findings independent for this tab.
   // Replacing the document drops both (resetDocumentHistory).
@@ -3260,6 +3293,9 @@ export function MainWindow({
   const documentHistoryRef = useRef<DocumentHistory>(documentHistory);
   const documentUndoLabelsRef = useRef(new WeakMap<ChemDraftDocument, string>());
   const repeatUnitHistorySelectionsRef = useRef(new WeakMap<ChemDraftDocument, NativeMoleculeSelectionPart[]>());
+  // Each connection-point mark's history entry, keyed by its before- and after-document (see
+  // restoreDocumentHistory). One document can be both one mark's result and the next mark's start.
+  const connectionPointMarksRef = useRef<ConnectionPointMarks>({ byBefore: new WeakMap(), byAfter: new WeakMap() });
   const fileStateRef = useRef<NativeFileState>(fileState);
   // Successful explicit saves, per tab, including a save completed while its label editor is open.
   const documentSaveRevisionsRef = useRef(new Map<string, number>());
@@ -10623,10 +10659,17 @@ export function MainWindow({
     finishActiveNativeTextEdit();
     let nextHistory: DocumentHistory | undefined;
     let undoLabel: string | undefined;
+    let markSelection: NativeMoleculeSelectionPart[] | undefined;
     installDocumentHistory((history) => {
+      // Only the step of a connection-point mark itself, found by its recorded documents (a
+      // selection-only change since still counts), moves between exactly those documents and restores
+      // the selection from before the mark (undo) or its new markers (redo). Every other step is untouched.
+      const mark = connectionPointMarkStep(connectionPointMarksRef.current, history, direction);
+      markSelection = mark && (direction === "undo" ? mark.selectionBefore : mark.markers);
       const recordedAfter = assistantRecordedAfterRef.current.get(history.present);
       const currentHistory = { ...history,
-        present: direction === "undo" && recordedAfter ? recordedAfter : atomLabelHistorySnapshot(history.present) };
+        present: mark ? (direction === "undo" ? mark.after : mark.before)
+          : direction === "undo" && recordedAfter ? recordedAfter : atomLabelHistorySnapshot(history.present) };
       const restored = direction === "undo" ? undoDocumentHistory(currentHistory) : redoDocumentHistory(currentHistory);
       if (restored === currentHistory) return history;
       undoLabel = direction === "undo"
@@ -10641,7 +10684,8 @@ export function MainWindow({
     }
 
     const repeatUnitSelection = repeatUnitHistorySelectionsRef.current.get(nextHistory.present);
-    if (repeatUnitSelection) setSelectedNativeMoleculeParts(repeatUnitSelection);
+    if (markSelection) setSelectedNativeMoleculeParts(markSelection);
+    else if (repeatUnitSelection) setSelectedNativeMoleculeParts(repeatUnitSelection);
 
     historyNavigationCountRef.current += 1;
     // Redoing the supplied practice structure returns to the clean starting drawing.
@@ -14231,7 +14275,14 @@ export function MainWindow({
   // reach the host through refs, so it is never rebuilt when they change (see usePluginRuntime).
   const nameResolutionStatusRef = useRef<string | undefined>(undefined);
   const pluginRuntime = usePluginRuntime({
+    listenForAppHandoff,
     onPluginUpdateStatus: setStatus,
+    onAppHandoffStatus: (message, feedback, replaceOwnStatus) => {
+      const previous = lastAppHandoffStatus.current;
+      if (replaceOwnStatus && (!previous || previous.feedback !== feedback)) return;
+      lastAppHandoffStatus.current = { message, feedback };
+      setStatus(current => !replaceOwnStatus || current === previous?.message ? message : current);
+    },
     onNameResolutionStatus: text => {
       nameResolutionStatusRef.current = text;
       if (text) setStatus(text);
@@ -14285,10 +14336,17 @@ export function MainWindow({
     // `warnings` is the collector of the command invocation that is reading (see the plugin command
     // dispatch below); a read outside one gets none and stays silent.
     getSelection: (warnings) => buildPluginSelectionSnapshot(documentRef.current, warnings),
+    captureSelection: document => {
+      const parts = selectedNativeMoleculePartsRef.current;
+      const selection = document.selection;
+      return { objectIds: pluginSelectionObjectIds(document, parts), read: (live, pages, warnings) =>
+        buildPluginSelectionSnapshot({ ...live, selection }, warnings, undefined, parts, pages) };
+    },
     commandRegistry: registry,
     createStorage: createPersistentPluginStorage,
     onProposedPatchesChanged: () => setPatchQueueVersion((version) => version + 1),
-    applyDocumentPatch: async ({ plugin, command, patch, undoLabel, signal, writeScopeObjectIds, writeScopePages, repeatUnitCleanup, onCommitted }) => {
+    applyDocumentPatch: async ({ plugin, command, patch, undoLabel, signal, writeScopeObjectIds, writeScopePages, repeatUnitCleanup, connectionPointEdit,
+      onCommitted }) => {
       if (quitInteractionRef.current) throw new Error("Quit is waiting for a choice; nothing was inserted.");
       const gate = pluginWriteGateRef.current;
       if (!gate) throw new Error("The document window is closing; nothing was inserted.");
@@ -14305,6 +14363,7 @@ export function MainWindow({
           throw new Error("The document changed while the plugin was running; nothing was inserted.");
         }
         const before = documentRef.current;
+        if (connectionPointEdit) assertConnectionPointSource(before, connectionPointEdit);
         assertPluginPatchWriteScope(before, patch, writeScopeObjectIds, undefined, undefined, writeScopePages);
         const previousIds = new Set(before.pages.flatMap(page => page.objects.map(object => object.id)));
         const applied = applyPluginDocumentPatch(before, patch, {
@@ -14313,6 +14372,7 @@ export function MainWindow({
             bounds: assistantHistoryPort.getViewportRect?.(activeDocumentTabIdRef.current) }
         });
         const assistantTxId = assistantTransactions.activeTransactionForPlugin(plugin.id, activeDocumentTabIdRef.current);
+        if (connectionPointEdit && assistantTxId) throw new Error("Finish the active assistant request before marking connection points.");
         if (!assistantTxId && assistantTransactions.activeTransactionForPlugin(plugin.id)) {
           throw new Error("The assistant request belongs to another document tab; write refused.");
         }
@@ -14333,7 +14393,8 @@ export function MainWindow({
         }
         const authored = rebasePluginPatch(before, patch);
         const normalized = normalizeCommittedDocument(placed);
-        const refreshed = refreshPluginPatchChemistry(before, normalized, authored, writeScopeObjectIds, signal, writeScopePages);
+        const refreshed = connectionPointEdit ? verifyConnectionPointEdit(before, normalized, connectionPointEdit, signal)
+          : refreshPluginPatchChemistry(before, normalized, authored, writeScopeObjectIds, signal, writeScopePages);
         const isCurrent = () => mountedRef.current && !quitInteractionRef.current && documentIdentityRef.current === documentIdentity &&
           assistantDocumentContentUnchanged(before, documentRef.current, { checkBracketIdentity: true });
         let prepared = normalized;
@@ -14346,22 +14407,40 @@ export function MainWindow({
           }
         }
         let committed = prepared;
+        const markedAtoms = connectionPointEdit && fromSelectionItems(connectionPointEdit.atomIds.map(atomId => ({
+          kind: "atom", objectId: connectionPointEdit.source.id, atomId
+        }))).nativeMoleculeParts;
         const pending = commitWithPageFit(before, prepared, (document, fitBaseline) => {
           // Compare the fitted commit against the original pages plus their consented deltas.
           const baseline = fitBaseline(before);
           let cleanup: ReturnType<typeof finishScopedRepeatUnitCleanup>;
           const assertFinalDocument = (document: ChemDraftDocument) => {
             assertPluginDocumentWriteScope(baseline, document, patch, writeScopeObjectIds, writeScopePages);
+            if (connectionPointEdit) assertConnectionPointSource(documentRef.current, connectionPointEdit);
             signal?.throwIfAborted();
             pluginRuntimeRef.current!.host.requirePermission(plugin.id, "document.write");
             cleanup = finishScopedRepeatUnitCleanup(repeatUnitCleanup, before, document, authored.patch);
             committed = cleanup?.document ?? document;
+            if (connectionPointEdit) assertVerifiedConnectionPointEdit(prepared, committed, connectionPointEdit);
             return committed;
           };
           // Both history paths normalize again; check their actual final state, after page fit too.
           let installed = true;
           if (assistantTxId) assistantTransactions.writeAssistantTransaction(assistantTxId, document, applied.receipt.objectIds, prepared, assertFinalDocument);
-          else installed = commitDocumentChange(document, undoLabel, false, assertFinalDocument, PLUGIN_WRITE);
+          else {
+            const selectionBefore = selectedNativeMoleculePartsRef.current;
+            installed = commitDocumentChange(document, undoLabel, false, assertFinalDocument, PLUGIN_WRITE);
+            if (markedAtoms) {
+              if (!installed) throw new Error("The verified connection points could not be committed.");
+              const { past, present } = documentHistoryRef.current;
+              const previous = past.at(-1);
+              if (previous) {
+                const mark = { before: previous, after: present, selectionBefore, markers: markedAtoms };
+                connectionPointMarksRef.current.byBefore.set(previous, mark);
+                connectionPointMarksRef.current.byAfter.set(present, mark);
+              }
+            }
+          }
           cleanup?.record();
           // The host grants this write's insertions by the identity of the objects committed here.
           if (installed) onCommitted?.(committed);
@@ -14372,7 +14451,8 @@ export function MainWindow({
           pageFitPendingRef.current += 1;
           try { await pending; } finally { pageFitPendingRef.current -= 1; }
         }
-        setSelectedNativeMoleculePart(undefined);
+        if (markedAtoms) setSelectedNativeMoleculeParts(markedAtoms);
+        else setSelectedNativeMoleculePart(undefined);
         const insertedObject = patch.patch.op === "addObject" ? patch.patch.object : undefined;
         const insertedDescription = insertedObject?.type === "molecule"
           ? "structure"
@@ -25136,11 +25216,13 @@ export function MainWindow({
               title={spin3dErrorMessage ?? (interactive3dWorkspace ? interactive3dWorkspaceStatusText({
                 status: interactive3dWorkspace.status, energyLabel: interactive3dWorkspace.energyLabel,
                 warnings: interactive3dWorkspace.session?.warnings ?? []
-              }) : statusMessageTitle(hoveredNativeWarning ?? status, fileWarningsTooltip(warningReports)))}>
+              }) : !hoveredNativeWarning && handoffStatusLines
+                ? status : statusMessageTitle(hoveredNativeWarning ?? status, fileWarningsTooltip(warningReports)))}>
               {spin3dErrorMessage ?? (interactive3dWorkspace
                 ? <Interactive3dWorkspaceStatus status={interactive3dWorkspace.status}
                     energyLabel={interactive3dWorkspace.energyLabel} warnings={interactive3dWorkspace.session?.warnings ?? []} />
-                : hoveredNativeWarning ?? status)}
+                : hoveredNativeWarning ?? (handoffStatusLines ? handoffStatusLines.map((line, index) =>
+                  <span key={index} className="status-message-line">{line}</span>) : status))}
             </span>
             {openWarnings ? (
               <button
