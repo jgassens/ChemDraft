@@ -127,6 +127,50 @@ jobs:
           dirty=$(git status --porcelain --untracked-files=normal)
           [ -z "$dirty" ] || { printf '::error::The source tree is dirty before the bundle build:\n%s\n' "$dirty"; exit 1; }
 
+      # The Tauri bundler downloads five AppImage tools, unpinned and unchecked, and keeps whatever it
+      # gets: on 2026-11-30 an XML error page saved as AppRun-x86_64 shipped as AppRun.wrapped. Fetch
+      # them here from pinned URLs, check each SHA-256 and its first bytes, and put them where the
+      # bundler looks. Checked against tauri-bundler 2.9.2 (the one @tauri-apps/cli 2.11.2 ships),
+      # crates/tauri-bundler/src/bundle/linux/appimage/linuxdeploy.rs at tag tauri-cli-v2.11.2:
+      # tools_path is dirs::cache_dir()/tauri (use_local_tools_dir is false by default and the app does
+      # not set it), the names are AppRun-<arch>, linuxdeploy-<arch>.AppImage, linuxdeploy-plugin-gtk.sh,
+      # linuxdeploy-plugin-gstreamer.sh and linuxdeploy-plugin-appimage.AppImage (<arch> is the target
+      # triple's first part, x86_64), and prepare_tools downloads each one only if `!path.exists()`.
+      # (It later overwrites bytes 8-10 of linuxdeploy-x86_64.AppImage, which keeps the ELF magic.)
+      - name: Fetch and verify the AppImage tools the Tauri bundler uses
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          [ "$ARCH" = amd64 ] || { echo "::error::no pinned AppImage tools for $ARCH"; exit 1; }
+          cache_home=${XDG_CACHE_HOME:-}
+          case "$cache_home" in /*) ;; *) cache_home="$HOME/.cache" ;; esac
+          tools="$cache_home/tauri"
+          stage=$(mktemp -d)
+          trap 'rm -rf -- "$stage"' EXIT
+          mkdir -p "$tools"
+          # name|kind|sha256|url
+          while IFS='|' read -r name kind sha url; do
+            curl --fail --location --silent --show-error --retry 3 --output "$stage/$name" "$url" \
+              || { echo "::error::Could not download $name from $url"; exit 1; }
+            printf '%s  %s\n' "$sha" "$stage/$name" | sha256sum -c --status - \
+              || { echo "::error::SHA-256 mismatch for $name (expected $sha, got $(sha256sum "$stage/$name" | cut -d' ' -f1))"; exit 1; }
+            magic=$(head -c 4 "$stage/$name" | od -An -tx1 | tr -d ' \n')
+            if [ "$kind" = elf ]; then
+              [ "$magic" = 7f454c46 ] || { echo "::error::$name does not start with the ELF magic"; exit 1; }
+            else
+              [ "${magic:0:4}" = 2321 ] || { echo "::error::$name does not start with '#!'"; exit 1; }
+            fi
+            install -m 0755 -- "$stage/$name" "$tools/$name"
+            echo "$name verified"
+          done <<'TOOLS'
+          AppRun-x86_64|elf|f30140a43a0a59e46db21bdefdf749b9e9f2c6946e92afabbacf98b8ae73fb4f|https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64
+          linuxdeploy-x86_64.AppImage|elf|e762bea85c8eb0d4b3508d46e5c1f037f717d0f9303ae3b4aafc8b04991fa1ef|https://github.com/tauri-apps/binary-releases/releases/download/linuxdeploy/linuxdeploy-x86_64.AppImage
+          linuxdeploy-plugin-gtk.sh|script|7804c9eef13e59bf2783aad9882ef9db8f3f3f9e8d631874b1d348d550a3693f|https://raw.githubusercontent.com/tauri-apps/linuxdeploy-plugin-gtk/dda522bce37387f1b853d9095713bfaa924c8423/linuxdeploy-plugin-gtk.sh
+          linuxdeploy-plugin-gstreamer.sh|script|c107b49d84edbffc6ab226ed1007e0626a4f7aa2c3a36b7782bef62351d49e94|https://raw.githubusercontent.com/tauri-apps/linuxdeploy-plugin-gstreamer/2a2e67491c32995a3f279ad0ecbe77abd512b42a/linuxdeploy-plugin-gstreamer.sh
+          linuxdeploy-plugin-appimage.AppImage|elf|992d502a248e14ab185448ddf6f6e7d25558cb84d4623c354c3af350c25fccb3|https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/1-alpha-20250213-1/linuxdeploy-plugin-appimage-x86_64.AppImage
+          TOOLS
+
       - name: Build stable .deb and AppImage
         env:
           CHEMDRAFT_STABLE_BUILD: '1'
@@ -236,6 +280,19 @@ jobs:
           [[ "$offset" =~ ^[1-9][0-9]*$ ]]
           "$image" --appimage-extract > original-extraction.log
           test -x squashfs-root/AppRun
+          check_apprun() {
+            local f first
+            for f in squashfs-root/AppRun squashfs-root/AppRun.wrapped; do
+              [[ -e "$f" ]] || { [[ "$f" = *.wrapped ]] && continue; }
+              first=$(head -n 1 -- "$f" | head -c 200 | tr -d '\000')
+              if [[ "$(head -c 4 -- "$f" | od -An -tx1 | tr -d ' \n')" != 7f454c46 && "$(head -c 2 -- "$f")" != '#!' ]] \
+                || [[ "$first" == *'<?xml'* || "$first" == *'<html'* || "$first" == *'<!DOCTYPE'* ]]; then
+                printf '::error::%s is not an ELF file or a script. First line: %s\n' "$f" "$first"
+                return 1
+              fi
+            done
+          }
+          check_apprun
           # Libraries the host must supply. Wayland and the compiler runtimes must match the host's
           # graphics stack. The rest are dependencies of host Mesa (libEGL_mesa, libgallium, libgbm,
           # the DRI drivers): linuxdeploy bundles the Ubuntu 22.04 copies, which then shadow the
@@ -289,6 +346,19 @@ jobs:
           cd verify
           ../repacked.AppImage --appimage-extract > repacked-extraction.log
           test -x squashfs-root/AppRun
+          check_apprun() {
+            local f first
+            for f in squashfs-root/AppRun squashfs-root/AppRun.wrapped; do
+              [[ -e "$f" ]] || { [[ "$f" = *.wrapped ]] && continue; }
+              first=$(head -n 1 -- "$f" | head -c 200 | tr -d '\000')
+              if [[ "$(head -c 4 -- "$f" | od -An -tx1 | tr -d ' \n')" != 7f454c46 && "$(head -c 2 -- "$f")" != '#!' ]] \
+                || [[ "$first" == *'<?xml'* || "$first" == *'<html'* || "$first" == *'<!DOCTYPE'* ]]; then
+                printf '::error::%s is not an ELF file or a script. First line: %s\n' "$f" "$first"
+                return 1
+              fi
+            done
+          }
+          check_apprun
           # The shipped payload's sidecar must be the pinned build byte for byte and complete the handshake.
           node "$GITHUB_WORKSPACE/scripts/verify-committed-linux-sidecar.mjs" --packaged squashfs-root/usr/bin/avogadro3d-sidecar || { echo "::error::$APPIMAGE does not carry the pinned 3D sidecar."; exit 1; }
           echo 'Shared libraries under usr/lib in the repacked AppImage:'
