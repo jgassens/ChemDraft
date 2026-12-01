@@ -120,35 +120,6 @@ jobs:
       # sidecar is verified in place, pnpm installs from the frozen lockfile, and the OPSIN runtime
       # goes to the ignored resources/opsin/jre. Cargo.lock must already be current, or cargo would
       # rewrite it during the bundle build.
-      - name: Check the source tree is clean before the bundle build
-        run: |
-          set -euo pipefail
-          cargo metadata --locked --format-version 1 --manifest-path apps/desktop/src-tauri/Cargo.toml > /dev/null
-          dirty=$(git status --porcelain --untracked-files=normal)
-          [ -z "$dirty" ] || { printf '::error::The source tree is dirty before the bundle build:\n%s\n' "$dirty"; exit 1; }
-
-      # The Tauri bundler downloads five AppImage tools, unpinned and unchecked, and keeps whatever it
-      # gets: on 2026-11-30 an XML error page saved as AppRun-x86_64 shipped as AppRun.wrapped. Fetch
-      # them here from pinned URLs, check each SHA-256 and its first bytes, and put them where the
-      # bundler looks. Checked against tauri-bundler 2.9.2 (the one @tauri-apps/cli 2.11.2 ships),
-      # crates/tauri-bundler/src/bundle/linux/appimage/linuxdeploy.rs at tag tauri-cli-v2.11.2:
-      # tools_path is dirs::cache_dir()/tauri (use_local_tools_dir is false by default and the app does
-      # not set it), the names are AppRun-<arch>, linuxdeploy-<arch>.AppImage, linuxdeploy-plugin-gtk.sh,
-      # linuxdeploy-plugin-gstreamer.sh and linuxdeploy-plugin-appimage.AppImage (<arch> is the target
-      # triple's first part, x86_64), and prepare_tools downloads each one only if `!path.exists()`.
-      # (It later overwrites bytes 8-10 of linuxdeploy-x86_64.AppImage, which keeps the ELF magic.)
-      # The plugin is the numbered release 1-alpha-20250213-1 because a numbered release cannot be
-      # replaced upstream, unlike 'continuous'. It is older than the 'continuous' build Tauri
-      # fetched before (2026-06-07).
-      # The appimagetool inside that plugin would download the AppImage type2 runtime (the first
-      # bytes of the shipped AppImage) from type2-runtime 'continuous'. So the runtime is pinned too
-      # and handed over as LDAI_RUNTIME_FILE. Checked in linuxdeploy-plugin-appimage at tag
-      # 1-alpha-20250213-1: src/main.cpp maps LDAI_RUNTIME_FILE to `appimagetool --runtime-file <path>`,
-      # and ci/build-bundle.sh bundles appimagetool 'continuous', whose src/appimagetool.c as of
-      # the release date (commit 8e5b4c0, 2025-02-13) has --runtime-file and reads that file instead of
-      # downloading.
-      # Tauri's linuxdeploy.rs sets no runtime variable and does not clear the environment, so
-      # LDAI_RUNTIME_FILE from $GITHUB_ENV reaches the plugin.
       - name: Fetch and verify the AppImage tools the Tauri bundler uses
         env:
           ARCH: ${{ matrix.arch }}
@@ -191,6 +162,35 @@ jobs:
           TOOLS
           echo "LDAI_RUNTIME_FILE=$runtime_dir/runtime-x86_64" >> "$GITHUB_ENV"
 
+      - name: Check the source tree is clean before the bundle build
+        run: |
+          set -euo pipefail
+          cargo metadata --locked --format-version 1 --manifest-path apps/desktop/src-tauri/Cargo.toml > /dev/null
+          dirty=$(git status --porcelain --untracked-files=normal)
+          [ -z "$dirty" ] || { printf '::error::The source tree is dirty before the bundle build:\n%s\n' "$dirty"; exit 1; }
+
+      # The Tauri bundler downloads five AppImage tools, unpinned and unchecked, and keeps whatever it
+      # gets: on 2026-11-30 an XML error page saved as AppRun-x86_64 shipped as AppRun.wrapped. Fetch
+      # them here from pinned URLs, check each SHA-256 and its first bytes, and put them where the
+      # bundler looks. Checked against tauri-bundler 2.9.2 (the one @tauri-apps/cli 2.11.2 ships),
+      # crates/tauri-bundler/src/bundle/linux/appimage/linuxdeploy.rs at tag tauri-cli-v2.11.2:
+      # tools_path is dirs::cache_dir()/tauri (use_local_tools_dir is false by default and the app does
+      # not set it), the names are AppRun-<arch>, linuxdeploy-<arch>.AppImage, linuxdeploy-plugin-gtk.sh,
+      # linuxdeploy-plugin-gstreamer.sh and linuxdeploy-plugin-appimage.AppImage (<arch> is the target
+      # triple's first part, x86_64), and prepare_tools downloads each one only if `!path.exists()`.
+      # (It later overwrites bytes 8-10 of linuxdeploy-x86_64.AppImage, which keeps the ELF magic.)
+      # The plugin is the numbered release 1-alpha-20250213-1 because a numbered release cannot be
+      # replaced upstream, unlike 'continuous'. It is older than the 'continuous' build Tauri
+      # fetched before (2026-06-07).
+      # The appimagetool inside that plugin would download the AppImage type2 runtime (the first
+      # bytes of the shipped AppImage) from type2-runtime 'continuous'. So the runtime is pinned too
+      # and handed over as LDAI_RUNTIME_FILE. Checked in linuxdeploy-plugin-appimage at tag
+      # 1-alpha-20250213-1: src/main.cpp maps LDAI_RUNTIME_FILE to `appimagetool --runtime-file <path>`,
+      # and ci/build-bundle.sh bundles appimagetool 'continuous', whose src/appimagetool.c as of
+      # the release date (commit 8e5b4c0, 2025-02-13) has --runtime-file and reads that file instead of
+      # downloading.
+      # Tauri's linuxdeploy.rs sets no runtime variable and does not clear the environment, so
+      # LDAI_RUNTIME_FILE from $GITHUB_ENV reaches the plugin.
       - name: Build stable .deb and AppImage
         env:
           CHEMDRAFT_STABLE_BUILD: '1'
