@@ -699,6 +699,7 @@ export async function renderReactionScheme(
   });
   const { document, warnings: layoutWarnings, alignmentWarnings } = await layoutReactionSchemeAsync({
     alignProduct,
+    radicalDots: true,
     style: options.style,
     reactants: reactants.map(componentFor),
     products: products.map(componentFor),
