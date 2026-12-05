@@ -20,7 +20,7 @@
     "name": "save",
     "async": true,
     "generics": "<R: Runtime>",
-    "parameters": "window: Window<R>, options: Options,",
+    "parameters": "window: Window<R>, options: SaveOptions,",
     "returnType": "tauri_plugin_dialog::Result<Option<FilePath>>"
   },
   {
@@ -852,7 +852,7 @@
     "name": "monitor_logical_bounds_at",
     "async": false,
     "generics": "",
-    "parameters": "window: tauri::WebviewWindow, x: f64, y: f64, window_space: Option<bool>,",
+    "parameters": "window: tauri::WebviewWindow, x: f64, y: f64, window_space: Option<bool>, toolset_id: Option<String>,",
     "returnType": "Option<MonitorLogicalArea>"
   },
   {

@@ -145,60 +145,6 @@ function pendingPlaceholderToolset(toolsetId: string): DesktopToolsetDefinition 
   };
 }
 
-/** Rounding slack between the reported content width and the window's integer viewport width. */
-const LINUX_PALETTE_OVERFLOW_TOLERANCE_PX = 1;
-
-/**
- * Linux only (B3 follow-up). Rust caps a palette window's width at the monitor work area, but the
- * shell is width:max-content with a nowrap row, so on a narrow screen the right end of the Main
- * toolbar (natural 1311 px) was clipped and unreachable. Once the window we were given is narrower
- * than the natural width we reported, cap the content body at the viewport and let it scroll
- * sideways. Returns the size to report:
- * - width stays the NATURAL content width in both modes (the capped body's hidden part is added back
- *   from scrollWidth - clientWidth), so turning the scroller on or off never changes the width
- *   request and cannot change the window width that decides the mode;
- * - height gains the horizontal scrollbar's measured thickness (offsetHeight - clientHeight of the
- *   scroller; 0 for an overlay scrollbar), so the X11 min = max pin (B1) shows the row and the bar.
- * `fittedWidth` is the width Rust last accepted. The scroller turns on only after Rust has been given
- * this natural width (so a window that has not been fitted yet never flashes a scrollbar) and stays
- * on while the natural width still exceeds the viewport.
- * `gripWidth` is the window chrome beside the body (the grip rail), so a capped body plus the rail
- * fills the viewport exactly.
- */
-function fitLinuxPaletteHorizontalOverflow(
-  shell: HTMLElement,
-  body: HTMLElement,
-  measured: DOMRect,
-  fittedWidth: number | undefined,
-  viewportWidth: number,
-  gripWidth: number
-): { width: number; height: number } {
-  const wasOverflowing = body.dataset.paletteHorizontalOverflow === "true";
-  let width = Math.ceil(wasOverflowing ? measured.width + body.scrollWidth - body.clientWidth : measured.width);
-  // A capped body's scrollWidth is rounded to whole pixels; keep the accepted width across that
-  // rounding so the size key does not jitter by a pixel between the two modes.
-  if (wasOverflowing && fittedWidth !== undefined
-    && Math.abs(width - fittedWidth) <= LINUX_PALETTE_OVERFLOW_TOLERANCE_PX) {
-    width = fittedWidth;
-  }
-  const overflow = (wasOverflowing || width === fittedWidth)
-    && width - viewportWidth > LINUX_PALETTE_OVERFLOW_TOLERANCE_PX;
-  const maxWidth = overflow ? `${Math.max(0, Math.floor(viewportWidth - gripWidth))}px` : "";
-  let rect = measured;
-  if (overflow !== wasOverflowing || body.style.maxWidth !== maxWidth) {
-    if (overflow) body.dataset.paletteHorizontalOverflow = "true";
-    else delete body.dataset.paletteHorizontalOverflow;
-    body.style.overflowX = overflow ? "auto" : "";
-    body.style.maxWidth = maxWidth;
-    rect = shell.getBoundingClientRect();
-  }
-  if (!overflow) return { width, height: Math.ceil(rect.height) };
-  const scrollbar = Math.max(0, body.offsetHeight - body.clientHeight);
-  // Everything but the scroller's box, plus the scroller's full content and its scrollbar. Correct
-  // whether the engine adds the bar to the auto height or takes it out of the content area.
-  return { width, height: Math.ceil(rect.height - body.offsetHeight + body.scrollHeight + scrollbar) };
-}
-
 const PALETTE_FIT_ATTEMPTS = 3;
 const PALETTE_FIT_SETTLE_MS = 50;
 
@@ -223,15 +169,29 @@ export function PaletteWindow({
   platform?: ShortcutPlatform;
 }) {
   useEffect(() => installNativeFlyoutKeyboard(platform), [platform]);
+  // Linux: a fixed-content palette always keeps its natural size and never scrolls (GitHub #304;
+  // owner rule for toolbars). If its window comes out narrower than the content, whether by a
+  // pixel of rounding at a fractional scale or because the window manager refused a frame wider
+  // than the screen, the document clips the overhang instead of showing a scrollbar that scrolls
+  // the tools out of view. Resizable inspectors, macOS and Windows are unchanged.
+  useEffect(() => {
+    if (platform !== "linux" || resizable) return;
+    const html = document.documentElement;
+    const page = document.body;
+    const previous = { html: html.style.overflow, page: page.style.overflow };
+    html.style.overflow = "hidden";
+    page.style.overflow = "hidden";
+    return () => {
+      html.style.overflow = previous.html;
+      page.style.overflow = previous.page;
+    };
+  }, [platform, resizable]);
   const dragRef = useRef<PaletteWindowDrag | null>(null);
   const shellRef = useRef<HTMLElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
-  const gripRef = useRef<HTMLDivElement | null>(null);
   const settlingBeforeForwardRef = useRef(false);
   const lastLoggedSizeRef = useRef<string>("");
   const sizeAnimationFrameRef = useRef<number | undefined>(undefined);
-  // Linux: the verified natural content width, kept across size-effect reruns.
-  const fittedPaletteWidthRef = useRef<number | undefined>(undefined);
   const compoundLayoutSettings = useCompoundLayoutSettings();
   const compoundLayoutsEnabled = compoundLayoutSettings.enabled;
   const [unfilteredToolsetRegistry, setToolsetRegistry] = useState(() => initialRegistry ?? desktopToolsetRegistry);
@@ -614,7 +574,7 @@ export function PaletteWindow({
     let disposed = false;
     let sizing = false;
     let pending = false;
-    let verifiedFit: { key: string; target: ToolsetWindowSize; viewportWidth: number } | undefined;
+    let verifiedFit: { key: string; target: ToolsetWindowSize } | undefined;
     let failedKey: string | undefined;
     let handledPlacementKey: string | undefined;
     const readClientSize = () => currentPaletteWindowSize().catch(() => undefined);
@@ -637,18 +597,13 @@ export function PaletteWindow({
         // width/height:max-content (see CSS), so its measured box is the natural content size:
         // the window shrinks when the manifest size is too big (blank gaps) and grows when
         // content is larger (crowded rows). colorPickerOpen reserves room for the open swatch.
+        // A fixed palette always reports its natural size, on every platform: it is never shrunk,
+        // scaled, wrapped or given a scrollbar, even when it is wider than the work area or the
+        // window's reported viewport (owner rule for toolbars). It may then run off the screen, and
+        // the user drags it.
         const rect = shell?.getBoundingClientRect();
-        let contentWidth = rect ? Math.ceil(rect.width) : 0;
-        let contentHeight = rect ? Math.ceil(rect.height) : 0;
-        // The window's live inner width: the overflow decision and the re-send check below both use it.
-        const viewportWidth = window.innerWidth;
-        // Linux: when the capped window is narrower than the content, scroll sideways (width stays
-        // natural; height gains the scrollbar). macOS and Windows never take this branch.
-        if (platform === "linux" && shell && bodyRef.current && rect && contentWidth > 0) {
-          ({ width: contentWidth, height: contentHeight } = fitLinuxPaletteHorizontalOverflow(
-            shell, bodyRef.current, rect, fittedPaletteWidthRef.current, viewportWidth,
-            gripRef.current?.getBoundingClientRect().width ?? 0));
-        }
+        const contentWidth = rect ? Math.ceil(rect.width) : 0;
+        const contentHeight = rect ? Math.ceil(rect.height) : 0;
         const width = contentWidth || fallbackWidth;
         const height = Math.min(availableHeight,
           Math.max(colorPickerOpen ? 292 : 0, contentHeight || fallbackHeight));
@@ -664,22 +619,23 @@ export function PaletteWindow({
         }
         const placementKey = workAreaPlacementKey(area);
         if (!isDesktopRuntime()) {
-          fittedPaletteWidthRef.current = width;
           handledPlacementKey = placementKey;
           return;
         }
         const sizeKey = `${width}x${height}`;
         const placedKey = `${sizeKey}:${placementKey}`;
-        // A Linux cap depends on the monitor's work area and scale.
+        // Linux: Rust places a palette against its monitor's work area (toolset_content_placement:
+        // the height is capped there and the frame rounded at the monitor's scale; the width is
+        // never capped), so one natural size can need a different frame on another monitor or scale.
         const key = platform === "linux" ? placedKey : sizeKey;
         // An exhausted fit stops only for its own placement: a new monitor, scale or work area
         // gets fresh attempts on every platform.
         if (placedKey === failedKey) return;
         if (verifiedFit?.key === key) {
-          const capChanged = platform === "linux"
-            && viewportWidth !== verifiedFit.viewportWidth && viewportWidth !== fittedPaletteWidthRef.current;
           // A later native resize can overwrite a verified fit without changing the measured shell.
-          if (!capChanged && paletteClientSizeMatches(await readClientSize(), verifiedFit.target)) return;
+          // Only the native frame decides: a viewport narrower than the natural width (a window
+          // running off a narrow screen) is not a reason to re-send.
+          if (paletteClientSizeMatches(await readClientSize(), verifiedFit.target)) return;
         }
         if (disposed) return;
         verifiedFit = undefined;
@@ -704,8 +660,7 @@ export function PaletteWindow({
           live = await readClientSize();
           if (disposed) return;
           if (target && paletteClientSizeMatches(live, target)) {
-            verifiedFit = { key, target, viewportWidth };
-            fittedPaletteWidthRef.current = width;
+            verifiedFit = { key, target };
             handledPlacementKey = placementKey;
             return;
           }
@@ -1165,13 +1120,25 @@ export function PaletteWindow({
     // Armed only once the open is actually going through. Priming it before the abortable read
     // above meant a press that never opened anything still armed the replay, so the prewarmed
     // window's mount request got answered and revealed a popover nobody asked for at (0, 0).
-    lastPopoverPayloadRef.current = { content, anchor: { x: screenX, y: screenY } };
+    // The control's own rect rides along too: once it knows its size, the popover flips above
+    // the control or shifts to stay inside the work area (never under the taskbar or Dock).
+    const popoverAnchor: ToolsetPopoverAnchor = {
+      x: screenX,
+      y: screenY,
+      rect: {
+        left: windowPosition.x + anchor.left,
+        top: windowPosition.y + anchor.top,
+        right: windowPosition.x + anchor.right,
+        bottom: windowPosition.y + anchor.bottom
+      }
+    };
+    lastPopoverPayloadRef.current = { content, anchor: popoverAnchor };
     await openToolsetPopoverWindow(toolset.id, kind, screenX, screenY);
     if (!isCurrent() || lastPopoverPayloadRef.current?.content !== content) return false;
     // The anchor rides along so the popover can re-assert its position AFTER sizing to
     // content — a bottom-anchored macOS resize otherwise shifts the first open down by
     // the height delta (Rust positions the old-size window; the resize moves its top).
-    await setToolsetPopoverContent(toolset.id, content, { x: screenX, y: screenY });
+    await setToolsetPopoverContent(toolset.id, content, popoverAnchor);
     return isCurrent() && lastPopoverPayloadRef.current?.content === content;
   };
 
@@ -1514,7 +1481,6 @@ export function PaletteWindow({
           dots below it; a press anywhere on the rail but the button drags the window. The name
           stays in the DOM, visually hidden, alongside the shell's aria-label. */}
       <div
-        ref={gripRef}
         className="palette-title"
         data-platform={platform}
         data-palette-title-drag-surface="true"

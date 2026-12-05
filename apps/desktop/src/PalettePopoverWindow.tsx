@@ -14,6 +14,7 @@ import {
   acceptFlyoutOpening, closeFlyoutOpening, currentFlyoutOpening, dismissFlyoutOpenings,
   matchesToolsetPopoverOpening, newFlyoutOpeningState, resolveFlyoutOpening, wasFlyoutOpeningDismissed
 } from "./window-manager/flyoutOpeningRule";
+import { popoverAnchorRect, resolveAnchoredPopoverPosition, type PopoverWorkArea } from "./window-manager/popoverPlacement";
 import type { ShortcutPlatform } from "@chemdraft/shortcut-engine";
 import {
   isToolsetPopoverVisible,
@@ -34,6 +35,7 @@ import {
   sendPaletteCommandCommit,
   sendPaletteCommandPreview,
   sendBondStereoPopoverAction,
+  popoverWorkAreaAt,
   setCurrentWindowLogicalPosition,
   setCurrentWindowLogicalSize,
   setPaletteCommandHitBoxes,
@@ -119,6 +121,35 @@ export function PalettePopoverWindow({
   // resize: macOS resizes are bottom-anchored, so a height change after Rust's set_position
   // would otherwise shove the window down by the delta — the first-open misposition.
   const anchorRef = useRef<ToolsetPopoverAnchor | undefined>(undefined);
+  // Bumped by every placement and every new anchor. A placement still awaiting the monitor query
+  // when a newer one starts (or a newer anchor arrives) must not write its stale position over the
+  // newer popover's.
+  const placementRef = useRef(0);
+  // The newest resize placement, published under its generation and the content it placed, so a
+  // reveal it superseded can wait for it to finish and then show the popover where it put it.
+  const resizePlacementRef = useRef<{ generation: number; content: ToolsetPopoverContent; done: Promise<void> } | undefined>(
+    undefined
+  );
+  // The work area of the monitor under the current anchor, read once per anchor.
+  const anchorWorkAreaRef = useRef<{ anchor: ToolsetPopoverAnchor; area: Promise<PopoverWorkArea | undefined> } | undefined>(
+    undefined
+  );
+  // Never the bare anchor: below it the popover can run past the work area — under the Windows
+  // taskbar or the Dock — when its control is near the bottom (or right) of the screen. Flip above
+  // or shift so the whole frame stays on the anchor's monitor (popoverPlacement.ts).
+  const anchoredPosition = async (anchor: ToolsetPopoverAnchor, size: { width: number; height: number }) => {
+    if (anchorWorkAreaRef.current?.anchor !== anchor) {
+      const rect = popoverAnchorRect(anchor);
+      anchorWorkAreaRef.current = {
+        anchor,
+        area: Promise.resolve()
+          .then(() => popoverWorkAreaAt((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2, toolsetId))
+          .catch(() => undefined)
+      };
+    }
+    const area = anchorWorkAreaRef.current.area;
+    return resolveAnchoredPopoverPosition(anchor, { width: Math.ceil(size.width), height: Math.ceil(size.height) }, () => area);
+  };
   const [content, setContent] = useState<ToolsetPopoverContent>(() =>
     kind === "flyout"
       ? { kind: "flyout", flyout: { flyoutId: "", title: "", commands: [] } }
@@ -264,6 +295,7 @@ export function PalettePopoverWindow({
       dismissedRef.current = false;
       if (payload.anchor && typeof payload.anchor.x === "number" && typeof payload.anchor.y === "number") {
         anchorRef.current = payload.anchor;
+        ++placementRef.current;
       }
       if (payload.kind === "textColor" || payload.kind === "artColor") setDraft(undefined);
       const next: ToolsetPopoverContent = { ...payload, ...opening,
@@ -332,13 +364,18 @@ export function PalettePopoverWindow({
       if (!rect || rect.width === 0 || rect.height === 0) {
         return;
       }
-      void (async () => {
+      const placement = ++placementRef.current;
+      const done = (async () => {
         await setCurrentWindowLogicalSize({ width: Math.ceil(rect.width), height: Math.ceil(rect.height) });
         const anchor = anchorRef.current;
-        if (anchor) {
-          await setCurrentWindowLogicalPosition(anchor);
+        if (anchor && placement === placementRef.current) {
+          const position = await anchoredPosition(anchor, rect);
+          if (placement === placementRef.current) {
+            await setCurrentWindowLogicalPosition(position);
+          }
         }
       })().catch(() => undefined).finally(resetScroll);
+      resizePlacementRef.current = { generation: placement, content: contentRef.current, done };
     };
 
     applySize();
@@ -392,6 +429,23 @@ export function PalettePopoverWindow({
     // chain's position write would move the visible window back to the old anchor.
     let cancelled = false;
     const perfShown = perfShownRef.current;
+    // This reveal places the popover itself; resize placements still in flight are superseded.
+    // A resize placement of this same opening that starts later supersedes the reveal in turn: it
+    // measured the newer size, so the reveal must not write its older position over it.
+    let generation = ++placementRef.current;
+    const current = () => !cancelled && !dismissedRef.current && contentRef.current === content;
+    // Once superseded, wait for the newest placement of this opening to finish (each one that
+    // supersedes it in turn), so the popover shows where the winner put it. A dismissal, a newer
+    // opening or a placement of other content ends the reveal instead.
+    const holdsNewestPlacement = async () => {
+      while (current() && generation !== placementRef.current) {
+        const pending = resizePlacementRef.current;
+        if (!pending || pending.content !== content || pending.generation !== placementRef.current) return false;
+        await pending.done;
+        generation = pending.generation;
+      }
+      return current();
+    };
     void (async () => {
       if (rect && rect.width > 0 && rect.height > 0) {
         await setCurrentWindowLogicalSize({ width: Math.ceil(rect.width), height: Math.ceil(rect.height) }).catch(
@@ -402,10 +456,14 @@ export function PalettePopoverWindow({
         return;
       }
       const anchor = anchorRef.current;
-      if (anchor) {
-        await setCurrentWindowLogicalPosition(anchor).catch(() => undefined);
+      if (anchor && generation === placementRef.current) {
+        const size = rect && rect.width > 0 && rect.height > 0 ? rect : { width: window.innerWidth, height: window.innerHeight };
+        const position = await anchoredPosition(anchor, size).catch(() => anchor);
+        if (current() && generation === placementRef.current) {
+          await setCurrentWindowLogicalPosition(position).catch(() => undefined);
+        }
       }
-      if (cancelled || dismissedRef.current || contentRef.current !== content) {
+      if (!await holdsNewestPlacement()) {
         perfHook(() => perfProbe?.surfaceShown(perfShown, "no-op"));
         return;
       }

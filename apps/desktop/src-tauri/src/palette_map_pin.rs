@@ -17,19 +17,41 @@
 //! and so does not pull back into the work area. A Moved event anywhere else is a real move (a drag,
 //! a window manager move the user asked for such as Alt-drag): it ends the pin and is saved as usual.
 //! A move ChemDraft makes itself re-targets the pin; the earlier target is then superseded, and a
-//! Moved event still on its way to it is ignored. A drag the user starts ends the pin. A palette
+//! Moved event still on its way to it is ignored. A drag the user starts from the grip rail ends the
+//! pin at once (window_drag::start). A palette
 //! shown again while already at its pin's clamp (a move back lost when it was hidden) is moved back
 //! at once, since the map may report no move. A palette closed while pinned saves its pin, and a
 //! reopen of the same hidden window pins that position rather than the clamp it may still sit at.
 //! Only Linux X11/XWayland pins palettes (utility_window::map_replaces_position); elsewhere no pin
 //! exists and every Moved event is handled as before.
+//!
+//! A pin's clock starts again at the first look that sees its palette mapped, and those looks go
+//! on until the pin ends: KWin can report its placement long after the show was requested (Linux
+//! VM, 1.2.3: Main pinned at -143,159 was clamped to 0,159 after a 1.5-s pin had expired, and
+//! 0,159 was saved).
+//!
+//! A palette shown again after a dialog at its reachable pre-hide position is a dialog-restore pin
+//! ([`MapPins::mark_dialog_restore`]). A window manager may place such a palette anywhere as it maps
+//! it (centered, cascaded), not only at the clamp, and may do so after an earlier placement was
+//! already moved back. So for the whole pin, any position that is not the target and not a
+//! superseded target is the map's: it is moved back with the same budget of moves back as a clamp,
+//! then held, and never saved; the pin stays after a move back lands. The owner accepted (QN-08)
+//! that a move the window manager makes for the user in that time (Alt-drag, keyboard move) is
+//! treated the same way, since it carries no sign that the user asked for it; a drag from
+//! ChemDraft's grip rail ends the pin first. Ordinary pins (a reopen, a creation) keep the rule
+//! above.
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-/// How long after a map a move to the window manager's clamp counts as its placement.
-const PIN_DURATION: Duration = Duration::from_millis(1500);
+/// How long a move to the window manager's clamp counts as its placement: from the first look that
+/// sees the palette mapped ([`MapPins::mapped_look`]), or from the pin while no look has. A busy
+/// main thread can hand ChemDraft the window manager's Moved event over a second after the map.
+const PIN_DURATION: Duration = Duration::from_secs(5);
+/// How long a pin that expired by itself is remembered, only to log a Moved event that arrives
+/// just after it ([`MapPins::expired_pin`]).
+const EXPIRED_PIN_MEMORY: Duration = Duration::from_secs(10);
 /// How many times a pin moves the palette back before it leaves the window manager's position.
 const MAX_CORRECTIONS: u8 = 2;
 /// Pixels of slack for a window manager rounding a position.
@@ -95,15 +117,18 @@ pub(crate) enum MovedDecision {
     Unpinned,
     /// The palette is at its pin: handle the move as usual.
     AtPin,
-    /// The window manager clamped it as it mapped it: do not save it, and move it back here.
+    /// The window manager clamped it (or, for a dialog-restore pin, placed it anywhere) as it
+    /// mapped it: do not save it, and move it back here.
     Reassert((i32, i32)),
-    /// Still clamped after the moves back: do not save it, and leave it to the window manager.
+    /// Still placed there after the moves back, or a dialog-restore pin's move back from this
+    /// position is still on its way: do not save it, and do not move it again.
     Hold((i32, i32)),
     /// A move to a target ChemDraft has since replaced (a correction or clamp still on its way):
     /// do not save it and do not move it; ChemDraft's newer move follows.
     Superseded,
     /// Not where the window manager's clamp would put it, so the user moved it: the pin is gone,
-    /// handle the move as usual.
+    /// handle the move as usual. Never for a dialog-restore pin, which treats any such position as
+    /// the window manager's placement.
     Moved,
     /// The window manager clamped it, but the pinned position's title strip can no longer be
     /// grabbed on the current monitors: the pin is gone, handle the move as usual.
@@ -121,11 +146,27 @@ struct Pin {
     /// predicted with the size it was made for, not only with the size the frame has now.
     sizes: Vec<(i32, i32)>,
     until: Instant,
+    /// Whether a look has seen the palette mapped, which restarted `until`
+    /// ([`MapPins::mapped_look`]).
+    mapped: bool,
     corrections: u8,
+    /// The clamp position a move back was last sent for, by a Moved event or a look: a look that
+    /// finds the frame still there does not send another one (the first is on its way).
+    answered: Option<Pixels>,
     /// Earlier targets ChemDraft moved the palette away from while it was pinned, each with the
     /// frame size it had then: a late clamp of an old target is predicted with the old frame, not
     /// with the size a content fit has given it since.
     superseded: Vec<SupersededTarget>,
+    /// A dialog-restore pin ([`MapPins::mark_dialog_restore`]): any unexplained position is the
+    /// map's placement, and the pin stays after a move back lands.
+    restore: bool,
+}
+
+/// A pin that expired by itself: its target and when it expired.
+#[derive(Debug, Clone, Copy)]
+struct ExpiredPin {
+    position: Pixels,
+    at: Instant,
 }
 
 /// Where a reported position lies relative to a pin.
@@ -149,6 +190,8 @@ pub(crate) struct MapPins {
     /// target had: a reopen of the same hidden window pins that position, not the clamp the hidden
     /// window may still sit at.
     closed: HashMap<String, ClosedPin>,
+    /// Pins that expired by themselves in the last [`EXPIRED_PIN_MEMORY`], for the diagnostic.
+    expired: HashMap<String, ExpiredPin>,
 }
 
 fn near(a: (i32, i32), b: (i32, i32)) -> bool {
@@ -270,7 +313,22 @@ impl Pin {
 
 impl MapPins {
     fn prune(&mut self, now: Instant) {
-        self.pins.retain(|_, pin| now < pin.until);
+        let expired = &mut self.expired;
+        self.pins.retain(|label, pin| {
+            let live = now < pin.until;
+            if !live {
+                expired.insert(
+                    label.clone(),
+                    ExpiredPin {
+                        position: pin.position,
+                        at: pin.until,
+                    },
+                );
+            }
+            live
+        });
+        self.expired
+            .retain(|_, record| now.saturating_duration_since(record.at) < EXPIRED_PIN_MEMORY);
     }
 
     /// Hold `label` at `target` through the map that is about to happen. `size` is its outer
@@ -284,14 +342,18 @@ impl MapPins {
     ) {
         self.prune(now);
         self.closed.remove(label);
+        self.expired.remove(label);
         let ClosedPin { position, sizes } = target.into();
         let mut pin = Pin {
             position,
             size: None,
             sizes,
             until: now + PIN_DURATION,
+            mapped: false,
             corrections: 0,
+            answered: None,
             superseded: Vec::new(),
+            restore: false,
         };
         if let Some(size) = size {
             pin.record_size(size);
@@ -327,6 +389,7 @@ impl MapPins {
                     sizes: old_sizes,
                 });
                 pin.corrections = 0;
+                pin.answered = None;
             } else if let Some(size) = size {
                 pin.record_size(size);
             }
@@ -345,10 +408,30 @@ impl MapPins {
         }
     }
 
-    /// The user is dragging the palette, or its window is gone: every later move is not a map's.
+    /// The user is dragging the palette from its grip rail, or its window is gone: every later move
+    /// is not a map's. A dialog-restore pin ends here too, before the native drag starts.
     pub(crate) fn forget(&mut self, label: &str) {
         self.pins.remove(label);
         self.closed.remove(label);
+        self.expired.remove(label);
+    }
+
+    /// The live pin of `label` holds a palette shown again after a dialog at its reachable
+    /// pre-hide position: for the rest of the pin, any position the window manager reports that is
+    /// neither the target nor a superseded target is its placement of the mapped palette, not only
+    /// the predicted clamp. Such a position is moved back with the pin's budget of moves back and
+    /// then held, and is never saved; the pin stays after a move back lands, so a later placement
+    /// is undone too. Returns whether `label` had a live pin to mark. The caller marks only a pin
+    /// at the pre-hide position (X11/XWayland, title reachable there), before the show.
+    pub(crate) fn mark_dialog_restore(&mut self, label: &str, now: Instant) -> bool {
+        self.prune(now);
+        match self.pins.get_mut(label) {
+            Some(pin) => {
+                pin.restore = true;
+                true
+            }
+            None => false,
+        }
     }
 
     /// The palette is being closed: its pin ends. `kept` is the position saved for it when it was
@@ -358,6 +441,7 @@ impl MapPins {
     /// record keeps every frame size the target had, so the clamp of the frame it was mapped with
     /// is still recognised after a content fit has resized it.
     pub(crate) fn close(&mut self, label: &str, kept: Option<(i32, i32)>) {
+        self.expired.remove(label);
         let pin = self.pins.remove(label);
         match kept {
             Some(kept) => {
@@ -415,6 +499,8 @@ impl MapPins {
     /// live, the live frame may be the window manager's clamp, so the pin target is the user's.
     /// A live frame that is neither the target, its clamp nor a superseded target is a real move
     /// whose Moved event has yet to run (judged against `layout` when the caller has one): it wins.
+    /// For a dialog-restore pin such a frame is the window manager's placement, so the target wins,
+    /// unless the target's title can no longer be grabbed: then the live frame does.
     pub(crate) fn position_to_keep(
         &mut self,
         label: &str,
@@ -427,7 +513,15 @@ impl MapPins {
             return live;
         };
         match (live, layout) {
-            (Some(live), Some(layout)) if pin.spot(live, layout) == Spot::Elsewhere => Some(live),
+            (Some(live), Some(layout)) => {
+                let spot = pin.spot(live, layout);
+                let keep_live = if pin.restore {
+                    spot != Spot::Target && !(layout.title_reachable)(pin.position)
+                } else {
+                    spot == Spot::Elsewhere
+                };
+                Some(if keep_live { live } else { pin.position })
+            }
             _ => Some(pin.position),
         }
     }
@@ -435,7 +529,10 @@ impl MapPins {
     /// A pinned palette was just shown again and its `live` frame already sits at the pin's clamp.
     /// The window manager may report no move for it (the frame was clamped before and the move back
     /// was lost when it was hidden), so the move back is due now: returns the target to move it to,
-    /// and counts it as one of the pin's moves back. `None` when no move back is due.
+    /// and counts it as one of the pin's moves back. `None` when no move back is due, including
+    /// when one was already sent for this very position and has yet to land. A dialog-restore pin
+    /// moves back from any position that is not its target or a superseded target, from the same
+    /// budget as its Moved events.
     pub(crate) fn correction_due(
         &mut self,
         label: &str,
@@ -445,14 +542,75 @@ impl MapPins {
     ) -> Option<(i32, i32)> {
         self.prune(now);
         let pin = self.pins.get_mut(label)?;
-        if pin.spot(live, layout) != Spot::Clamp
+        let placement = match pin.spot(live, layout) {
+            Spot::Clamp => true,
+            Spot::Elsewhere => pin.restore,
+            Spot::Target | Spot::Superseded => false,
+        };
+        if pin.answered.is_some_and(|answered| near(answered, live))
+            || !placement
             || pin.corrections >= MAX_CORRECTIONS
             || !(layout.title_reachable)(pin.position)
         {
             return None;
         }
         pin.corrections += 1;
+        pin.answered = Some(live);
         Some(pin.position)
+    }
+
+    /// One look at `label` while it is mapped (see [`after_map_step`]): `live` is its frame now,
+    /// and `looks` what the same run of looks saw before. The first look at a pin starts its clock
+    /// again, so the pin lasts [`PIN_DURATION`] from the map rather than from the show request.
+    /// Returns whether to judge the frame now ([`Self::correction_due`]): at the run's first look,
+    /// which catches a palette mapped at its old clamp with no Moved event, and after that only
+    /// once the frame has stayed at a new position since the previous look, so that a Moved event
+    /// reporting that position is handled first. Never at the target, and once per position. A look
+    /// that finds a dialog-restore pin's palette at its target acknowledges a move back that landed
+    /// with no Moved event, so a later placement at the same point is moved back again.
+    pub(crate) fn mapped_look(
+        &mut self,
+        label: &str,
+        live: (i32, i32),
+        looks: &mut AfterMapLooks,
+        now: Instant,
+    ) -> bool {
+        self.prune(now);
+        let first = !std::mem::replace(&mut looks.mapped, true);
+        let previous = looks.previous.replace(live);
+        if previous != Some(live) {
+            looks.judged = None;
+        }
+        let Some(pin) = self.pins.get_mut(label) else {
+            return false;
+        };
+        if !pin.mapped {
+            pin.mapped = true;
+            pin.until = pin.until.max(now + PIN_DURATION);
+        }
+        if pin.restore && near(live, pin.position) {
+            pin.answered = None;
+        }
+        let due =
+            live != pin.position && looks.judged != Some(live) && (first || previous == Some(live));
+        if due {
+            looks.judged = Some(live);
+        }
+        due
+    }
+
+    /// The target of `label`'s pin and how long ago it expired, when it expired by itself within
+    /// the last [`EXPIRED_PIN_MEMORY`] and no newer pin, close or drag has replaced it. Only for
+    /// the diagnostic: a Moved event this late is handled as usual.
+    pub(crate) fn expired_pin(
+        &mut self,
+        label: &str,
+        now: Instant,
+    ) -> Option<((i32, i32), Duration)> {
+        self.prune(now);
+        self.expired
+            .get(label)
+            .map(|record| (record.position, now.saturating_duration_since(record.at)))
     }
 
     pub(crate) fn moved(
@@ -470,25 +628,41 @@ impl MapPins {
         match pin.spot(position, layout) {
             Spot::Target => {
                 pin.record_size(layout.size);
-                // Before any move back, the window manager's placement may still be on its way
-                // (GTK reports the requested position first). Once a move back has landed, it is
-                // done.
-                if pin.corrections > 0 {
+                if pin.restore {
+                    // A dialog restore holds for its whole time: the window manager can place the
+                    // palette again after a move back has landed. The move back is acknowledged, so
+                    // a later placement at the same point gets its own; the count stays.
+                    pin.answered = None;
+                } else if pin.corrections > 0 {
+                    // Before any move back, the window manager's placement may still be on its way
+                    // (GTK reports the requested position first). Once a move back has landed, it
+                    // is done.
                     self.pins.remove(label);
                 }
                 MovedDecision::AtPin
             }
             Spot::Superseded => MovedDecision::Superseded,
-            Spot::Elsewhere => {
+            Spot::Elsewhere if !pin.restore => {
                 self.pins.remove(label);
                 MovedDecision::Moved
             }
-            Spot::Clamp => {
+            Spot::Clamp | Spot::Elsewhere => {
                 pin.record_size(layout.size);
                 if !(layout.title_reachable)(target) {
                     self.pins.remove(label);
                     return MovedDecision::Unreachable(target);
                 }
+                if pin.restore
+                    && pin
+                        .answered
+                        .is_some_and(|answered| near(answered, position))
+                {
+                    // The same position reported again while its move back is on its way: hold it
+                    // without spending another move back.
+                    return MovedDecision::Hold(target);
+                }
+                // A look after the map leaves this position to the move back decided here.
+                pin.answered = Some(position);
                 if pin.corrections >= MAX_CORRECTIONS {
                     return MovedDecision::Hold(target);
                 }
@@ -502,25 +676,52 @@ impl MapPins {
 /// What one look at a palette just shown again does (see [`AFTER_MAP_INTERVAL`]). The show is
 /// queued on the GTK main loop, so the frame is judged once the palette is mapped, not as the show
 /// is requested: judged before the map, a palette that then maps at its pin's clamp with no Moved
-/// event would stay there.
+/// event would stay there. GTK reports the requested position first, and the window manager's
+/// placement may come much later, so the looks go on for as long as the pin lives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AfterMapStep {
-    /// Mapped: judge the frame now, then stop looking.
+    /// Mapped: judge the frame now ([`MapPins::mapped_look`]), and look again after
+    /// [`AFTER_MAP_INTERVAL`] while the pin lives.
     Check,
     /// Not mapped yet: look again after [`AFTER_MAP_INTERVAL`].
     Wait,
-    /// No pin left to hold, or the map did not come within [`AFTER_MAP_WAIT`]: stop looking.
+    /// No pin left to hold, the palette was hidden again after a look saw it mapped, or the map
+    /// did not come within [`AFTER_MAP_WAIT`]: stop looking.
     Stop,
 }
 
+/// What one run of looks at a palette just shown again remembers from look to look.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct AfterMapLooks {
+    /// Whether a look of this run has seen the palette mapped.
+    mapped: bool,
+    /// The frame the previous look saw.
+    previous: Option<Pixels>,
+    /// The frame last judged, until the frame moves.
+    judged: Option<Pixels>,
+}
+
+impl AfterMapLooks {
+    /// Whether a look of this run has seen the palette mapped.
+    pub(crate) fn seen_mapped(&self) -> bool {
+        self.mapped
+    }
+}
+
 /// The decision behind each look: `pinned` is whether the palette still has a live pin, `mapped`
-/// whether it is mapped (and visible), and `elapsed` the time since the show.
-pub(crate) fn after_map_step(pinned: bool, mapped: bool, elapsed: Duration) -> AfterMapStep {
+/// whether it is mapped (and visible), `seen_mapped` whether an earlier look of the same run saw
+/// it mapped, and `elapsed` the time since the show.
+pub(crate) fn after_map_step(
+    pinned: bool,
+    mapped: bool,
+    seen_mapped: bool,
+    elapsed: Duration,
+) -> AfterMapStep {
     if !pinned {
         AfterMapStep::Stop
     } else if mapped {
         AfterMapStep::Check
-    } else if elapsed >= AFTER_MAP_WAIT {
+    } else if seen_mapped || elapsed >= AFTER_MAP_WAIT {
         AfterMapStep::Stop
     } else {
         AfterMapStep::Wait
@@ -823,6 +1024,50 @@ mod tests {
     }
 
     #[test]
+    fn a_grip_drag_ends_a_dialog_restore_pin_at_once() {
+        let restored = Instant::now();
+        let at = |ms: u64| restored + Duration::from_millis(ms);
+        let mut pins = MapPins::default();
+        // The page-size prompt ends: Main is pinned at its pre-hide position and shown again.
+        pins.pin(MAIN, (450, 315), Some(MAIN_SIZE), restored);
+        assert!(pins.mark_dialog_restore(MAIN, restored));
+        assert_eq!(
+            pins.moved(MAIN, (369, 315), &vm(), at(100)),
+            MovedDecision::Reassert((450, 315))
+        );
+        assert_eq!(
+            pins.moved(MAIN, (450, 315), &vm(), at(150)),
+            MovedDecision::AtPin
+        );
+        // The user grabs the grip rail (window_drag::start) before a late placement arrives.
+        pins.forget(MAIN);
+        assert_eq!(pins.target(MAIN, at(200)), None);
+        // The drag's moves are the user's: no look moves it back, and they are saved as usual.
+        let mut looks = AfterMapLooks::default();
+        assert!(!pins.mapped_look(MAIN, (184, 463), &mut looks, at(250)));
+        assert_eq!(pins.correction_due(MAIN, (184, 463), &vm(), at(250)), None);
+        assert_eq!(
+            pins.position_to_keep(MAIN, Some((184, 463)), Some(&vm()), at(250)),
+            Some((184, 463))
+        );
+        assert_eq!(
+            pins.moved(MAIN, (184, 463), &vm(), at(300)),
+            MovedDecision::Unpinned
+        );
+        // A later restore pins afresh; that earlier drag does not block it.
+        let again = at(2000);
+        pins.pin(MAIN, (184, 463), Some(MAIN_SIZE), again);
+        assert!(pins.mark_dialog_restore(MAIN, again));
+        assert_eq!(
+            pins.moved(MAIN, (600, 200), &vm(), again),
+            MovedDecision::Reassert((184, 463))
+        );
+        // Other palettes' drags do not end it.
+        pins.forget("toolset-core-rings");
+        assert_eq!(pins.target(MAIN, again), Some((184, 463)));
+    }
+
+    #[test]
     fn a_correction_to_a_superseded_target_is_neither_saved_nor_corrected() {
         let now = Instant::now();
         let mut pins = MapPins::default();
@@ -1026,24 +1271,478 @@ mod tests {
     fn a_palette_just_shown_is_judged_once_it_is_mapped() {
         let soon = AFTER_MAP_INTERVAL;
         // The show is still queued: look again.
-        assert_eq!(after_map_step(true, false, soon), AfterMapStep::Wait);
+        assert_eq!(after_map_step(true, false, false, soon), AfterMapStep::Wait);
         assert_eq!(
-            after_map_step(true, false, Duration::ZERO),
+            after_map_step(true, false, false, Duration::ZERO),
             AfterMapStep::Wait
         );
         // Mapped: judge now, even at the last look.
-        assert_eq!(after_map_step(true, true, soon), AfterMapStep::Check);
+        assert_eq!(after_map_step(true, true, false, soon), AfterMapStep::Check);
         assert_eq!(
-            after_map_step(true, true, AFTER_MAP_WAIT),
+            after_map_step(true, true, false, AFTER_MAP_WAIT),
             AfterMapStep::Check
         );
         // Never mapped in time, or the pin is gone (expired, dragged, closed): stop.
         assert_eq!(
-            after_map_step(true, false, AFTER_MAP_WAIT),
+            after_map_step(true, false, false, AFTER_MAP_WAIT),
             AfterMapStep::Stop
         );
-        assert_eq!(after_map_step(false, true, soon), AfterMapStep::Stop);
-        assert_eq!(after_map_step(false, false, soon), AfterMapStep::Stop);
+        assert_eq!(after_map_step(false, true, false, soon), AfterMapStep::Stop);
+        assert_eq!(
+            after_map_step(false, false, false, soon),
+            AfterMapStep::Stop
+        );
+    }
+
+    #[test]
+    fn the_looks_after_the_map_go_on_while_the_pin_lives() {
+        // Seen mapped once: keep checking long after the map wait, for as long as the pin lives.
+        let late = PIN_DURATION;
+        assert_eq!(after_map_step(true, true, true, late), AfterMapStep::Check);
+        // Hidden again (another dialog): this run stops; the next show starts its own.
+        assert_eq!(
+            after_map_step(true, false, true, AFTER_MAP_INTERVAL),
+            AfterMapStep::Stop
+        );
+        // The pin ended: stop.
+        assert_eq!(after_map_step(false, true, true, late), AfterMapStep::Stop);
+    }
+
+    /// The Linux VM, 1.2.3: Main at its natural width (1423 x 86) left overhanging the left edge.
+    const OVERHANG: (i32, i32) = (-143, 159);
+    const NATURAL_MAIN: (i32, i32) = (1423, 86);
+
+    fn natural_main() -> Layout<'static> {
+        Layout {
+            size: NATURAL_MAIN,
+            ..vm()
+        }
+    }
+
+    #[test]
+    fn a_window_manager_clamp_reported_after_a_busy_second_is_still_moved_back() {
+        let now = Instant::now();
+        let mut pins = MapPins::default();
+        pins.pin(MAIN, OVERHANG, Some(NATURAL_MAIN), now);
+        // KWin keeps the frame inside the work area on the left edge.
+        assert_eq!(
+            predicted_clamp(OVERHANG, NATURAL_MAIN, &SCREEN),
+            Some((0, 159))
+        );
+        // The main thread was busy after the page-size question: the Moved event for the clamp is
+        // handled 1.6 s after the pin, later than the 1.5-s pin lasted. It is still the map's.
+        let late = now + Duration::from_millis(1600);
+        assert_eq!(
+            pins.moved(MAIN, (0, 159), &natural_main(), late),
+            MovedDecision::Reassert(OVERHANG)
+        );
+        assert_eq!(
+            pins.position_to_keep(MAIN, Some((0, 159)), Some(&natural_main()), late),
+            Some(OVERHANG)
+        );
+    }
+
+    /// A late placement that is neither the pin target nor its clamp (a window manager centering
+    /// or cascading the palette it just mapped again, or a move it makes for an Alt-drag).
+    const LATE: (i32, i32) = (200, 300);
+
+    #[test]
+    fn a_late_placement_after_a_dialog_restore_is_still_moved_back() {
+        let now = Instant::now();
+        let at = |ms: u64| now + Duration::from_millis(ms);
+        let mut pins = MapPins::default();
+        pins.pin(MAIN, OVERHANG, Some(NATURAL_MAIN), now);
+        // restore_utility_labels marks the pin of a palette kept at its pre-hide frame.
+        assert!(pins.mark_dialog_restore(MAIN, now));
+        // First mapped look: GTK reports the target.
+        let mut looks = AfterMapLooks::default();
+        assert!(!pins.mapped_look(MAIN, OVERHANG, &mut looks, at(50)));
+        // KWin's predicted clamp, moved back, and the move back lands.
+        assert_eq!(
+            pins.moved(MAIN, (0, 159), &natural_main(), at(100)),
+            MovedDecision::Reassert(OVERHANG)
+        );
+        assert_eq!(
+            pins.moved(MAIN, OVERHANG, &natural_main(), at(150)),
+            MovedDecision::AtPin
+        );
+        // The pin still owns the position after the return.
+        assert_eq!(pins.target(MAIN, at(150)), Some(OVERHANG));
+        // 1.6 s later the window manager reports another position: still the map's placement.
+        assert_eq!(
+            pins.moved(MAIN, LATE, &natural_main(), at(1600)),
+            MovedDecision::Reassert(OVERHANG)
+        );
+        // A hide or close before the move back lands keeps the pre-hide position.
+        assert_eq!(
+            pins.position_to_keep(MAIN, Some(LATE), Some(&natural_main()), at(1610)),
+            Some(OVERHANG)
+        );
+        assert_eq!(
+            pins.position_to_keep(MAIN, None, Some(&natural_main()), at(1610)),
+            Some(OVERHANG)
+        );
+        // That move back lands too, and the pin still holds for the rest of its time.
+        assert_eq!(
+            pins.moved(MAIN, OVERHANG, &natural_main(), at(1650)),
+            MovedDecision::AtPin
+        );
+        assert_eq!(pins.target(MAIN, at(1650)), Some(OVERHANG));
+    }
+
+    #[test]
+    fn a_stable_late_placement_after_a_dialog_restore_is_moved_back_with_no_moved_event() {
+        let now = Instant::now();
+        let at = |ms: u64| now + Duration::from_millis(ms);
+        let mut pins = MapPins::default();
+        pins.pin(MAIN, OVERHANG, Some(NATURAL_MAIN), now);
+        assert!(pins.mark_dialog_restore(MAIN, now));
+        let mut looks = AfterMapLooks::default();
+        assert!(!pins.mapped_look(MAIN, OVERHANG, &mut looks, at(50)));
+        // The window manager centers the palette late and reports no move: the looks catch it once
+        // it stays put.
+        assert!(!pins.mapped_look(MAIN, LATE, &mut looks, at(1600)));
+        assert!(pins.mapped_look(MAIN, LATE, &mut looks, at(1650)));
+        assert_eq!(
+            pins.correction_due(MAIN, LATE, &natural_main(), at(1650)),
+            Some(OVERHANG)
+        );
+        // Sent once for that position, and a hide or close before it lands keeps the pre-hide
+        // position.
+        assert_eq!(
+            pins.correction_due(MAIN, LATE, &natural_main(), at(1700)),
+            None
+        );
+        assert_eq!(
+            pins.position_to_keep(MAIN, Some(LATE), Some(&natural_main()), at(1700)),
+            Some(OVERHANG)
+        );
+        // A late Moved event for the same position is held without spending the last move back.
+        assert_eq!(
+            pins.moved(MAIN, LATE, &natural_main(), at(1710)),
+            MovedDecision::Hold(OVERHANG)
+        );
+        // The move back lands and only a look sees it. Placed at the same point again, the
+        // palette still gets the pin's last move back.
+        assert!(!pins.mapped_look(MAIN, OVERHANG, &mut looks, at(1750)));
+        assert_eq!(pins.target(MAIN, at(1750)), Some(OVERHANG));
+        assert!(!pins.mapped_look(MAIN, LATE, &mut looks, at(1800)));
+        assert!(pins.mapped_look(MAIN, LATE, &mut looks, at(1850)));
+        assert_eq!(
+            pins.correction_due(MAIN, LATE, &natural_main(), at(1850)),
+            Some(OVERHANG)
+        );
+    }
+
+    #[test]
+    fn a_dialog_restore_pin_moves_back_a_second_placement_at_the_same_point() {
+        let now = Instant::now();
+        let at = |ms: u64| now + Duration::from_millis(ms);
+        let mut pins = MapPins::default();
+        pins.pin(MAIN, OVERHANG, Some(NATURAL_MAIN), now);
+        assert!(pins.mark_dialog_restore(MAIN, now));
+        assert_eq!(
+            pins.moved(MAIN, LATE, &natural_main(), at(100)),
+            MovedDecision::Reassert(OVERHANG)
+        );
+        // The same position reported again before the move back lands: no second move back.
+        assert_eq!(
+            pins.moved(MAIN, LATE, &natural_main(), at(120)),
+            MovedDecision::Hold(OVERHANG)
+        );
+        // The move back lands with no Moved event; a poll sees the palette at its target.
+        let mut looks = AfterMapLooks::default();
+        assert!(!pins.mapped_look(MAIN, OVERHANG, &mut looks, at(200)));
+        // Displaced to the same point again: a new placement, moved back with the last correction.
+        assert_eq!(
+            pins.moved(MAIN, LATE, &natural_main(), at(1600)),
+            MovedDecision::Reassert(OVERHANG)
+        );
+        assert_eq!(
+            pins.position_to_keep(MAIN, Some(LATE), Some(&natural_main()), at(1600)),
+            Some(OVERHANG)
+        );
+    }
+
+    #[test]
+    fn a_dialog_restore_pin_holds_once_its_moves_back_are_spent() {
+        let now = Instant::now();
+        let at = |ms: u64| now + Duration::from_millis(ms);
+        let mut pins = MapPins::default();
+        pins.pin(MAIN, OVERHANG, Some(NATURAL_MAIN), now);
+        assert!(pins.mark_dialog_restore(MAIN, now));
+        for (moved, landed) in [(100, 150), (1600, 1650)] {
+            assert_eq!(
+                pins.moved(MAIN, LATE, &natural_main(), at(moved)),
+                MovedDecision::Reassert(OVERHANG)
+            );
+            assert_eq!(
+                pins.moved(MAIN, OVERHANG, &natural_main(), at(landed)),
+                MovedDecision::AtPin
+            );
+        }
+        // Landing at the target never refills the budget: a third placement is held, not moved,
+        // by the Moved event and by the looks alike, and never saved.
+        assert_eq!(
+            pins.moved(MAIN, LATE, &natural_main(), at(2000)),
+            MovedDecision::Hold(OVERHANG)
+        );
+        assert_eq!(
+            pins.correction_due(MAIN, LATE, &natural_main(), at(2050)),
+            None
+        );
+        assert_eq!(
+            pins.moved(MAIN, (0, 159), &natural_main(), at(2100)),
+            MovedDecision::Hold(OVERHANG)
+        );
+        assert_eq!(
+            pins.correction_due(MAIN, (300, 400), &natural_main(), at(2150)),
+            None
+        );
+        assert_eq!(
+            pins.position_to_keep(MAIN, Some(LATE), Some(&natural_main()), at(2200)),
+            Some(OVERHANG)
+        );
+    }
+
+    #[test]
+    fn a_dialog_restore_pin_whose_target_is_unreachable_leaves_the_placement() {
+        let now = Instant::now();
+        let layout = Layout {
+            title_reachable: &unreachable,
+            ..natural_main()
+        };
+        let mut pins = MapPins::default();
+        pins.pin(MAIN, OVERHANG, Some(NATURAL_MAIN), now);
+        assert!(pins.mark_dialog_restore(MAIN, now));
+        // A hide or close with no Moved event yet: the live frame, not the unreachable target.
+        assert_eq!(
+            pins.position_to_keep(MAIN, Some(LATE), Some(&layout), now),
+            Some(LATE)
+        );
+        assert_eq!(
+            pins.position_to_keep(MAIN, Some((0, 159)), Some(&layout), now),
+            Some((0, 159))
+        );
+        // No move back from a look, and the Moved event gives the pin up.
+        assert_eq!(pins.correction_due(MAIN, LATE, &layout, now), None);
+        assert_eq!(
+            pins.moved(MAIN, LATE, &layout, now),
+            MovedDecision::Unreachable(OVERHANG)
+        );
+        assert_eq!(pins.target(MAIN, now), None);
+    }
+
+    #[test]
+    fn a_dialog_restore_pin_expires_five_seconds_after_the_map() {
+        let now = Instant::now();
+        let mut pins = MapPins::default();
+        pins.pin(MAIN, OVERHANG, Some(NATURAL_MAIN), now);
+        assert!(pins.mark_dialog_restore(MAIN, now));
+        let mapped = now + Duration::from_millis(50);
+        let mut looks = AfterMapLooks::default();
+        assert!(!pins.mapped_look(MAIN, OVERHANG, &mut looks, mapped));
+        let end = mapped + PIN_DURATION;
+        // Just inside the hold: still the map's.
+        assert_eq!(
+            pins.moved(MAIN, LATE, &natural_main(), end - Duration::from_millis(1)),
+            MovedDecision::Reassert(OVERHANG)
+        );
+        // At the boundary the pin is gone: a move is handled, and saved, as usual.
+        assert_eq!(pins.target(MAIN, end), None);
+        assert_eq!(
+            pins.position_to_keep(MAIN, Some((300, 400)), Some(&natural_main()), end),
+            Some((300, 400))
+        );
+        assert_eq!(
+            pins.moved(MAIN, (300, 400), &natural_main(), end),
+            MovedDecision::Unpinned
+        );
+        assert_eq!(
+            pins.correction_due(MAIN, (300, 400), &natural_main(), end),
+            None
+        );
+    }
+
+    #[test]
+    fn a_dialog_restore_pin_keeps_the_target_and_superseded_target_rules() {
+        let now = Instant::now();
+        let mut pins = MapPins::default();
+        pins.pin(MAIN, OVERHANG, Some(NATURAL_MAIN), now);
+        assert!(pins.mark_dialog_restore(MAIN, now));
+        // ChemDraft moves the palette itself (a content fit): the old target is superseded.
+        pins.moved_by_chemdraft(MAIN, (-100, 159), Some(NATURAL_MAIN), now);
+        assert_eq!(
+            pins.moved(MAIN, OVERHANG, &natural_main(), now),
+            MovedDecision::Superseded
+        );
+        assert_eq!(
+            pins.correction_due(MAIN, OVERHANG, &natural_main(), now),
+            None
+        );
+        assert_eq!(
+            pins.moved(MAIN, (-100, 159), &natural_main(), now),
+            MovedDecision::AtPin
+        );
+        // Still a dialog restore at the new target.
+        assert_eq!(
+            pins.moved(MAIN, LATE, &natural_main(), now),
+            MovedDecision::Reassert((-100, 159))
+        );
+    }
+
+    #[test]
+    fn an_ordinary_pin_still_ends_at_a_late_move_elsewhere() {
+        let now = Instant::now();
+        let at = |ms: u64| now + Duration::from_millis(ms);
+        let mut pins = MapPins::default();
+        // Only a live pin can be marked.
+        assert!(!pins.mark_dialog_restore(MAIN, now));
+        // A reopen or creation pin: the landed move back ends it, and a later move is the user's.
+        pins.pin(MAIN, OVERHANG, Some(NATURAL_MAIN), now);
+        assert_eq!(
+            pins.moved(MAIN, (0, 159), &natural_main(), at(100)),
+            MovedDecision::Reassert(OVERHANG)
+        );
+        assert_eq!(
+            pins.moved(MAIN, OVERHANG, &natural_main(), at(150)),
+            MovedDecision::AtPin
+        );
+        assert_eq!(pins.target(MAIN, at(150)), None);
+        assert_eq!(
+            pins.moved(MAIN, LATE, &natural_main(), at(1600)),
+            MovedDecision::Unpinned
+        );
+        // Before any move back, a move elsewhere ends it, and a look leaves it alone.
+        pins.pin(MAIN, OVERHANG, Some(NATURAL_MAIN), now);
+        assert_eq!(pins.correction_due(MAIN, LATE, &natural_main(), now), None);
+        assert_eq!(
+            pins.position_to_keep(MAIN, Some(LATE), Some(&natural_main()), now),
+            Some(LATE)
+        );
+        assert_eq!(
+            pins.moved(MAIN, LATE, &natural_main(), now),
+            MovedDecision::Moved
+        );
+    }
+
+    #[test]
+    fn the_pin_clock_starts_when_a_look_first_sees_the_palette_mapped() {
+        let now = Instant::now();
+        let mut pins = MapPins::default();
+        pins.pin(MAIN, OVERHANG, Some(NATURAL_MAIN), now);
+        // The map is seen only 3 s after the pin (a slow show); GTK still reports the target.
+        let mapped = now + Duration::from_secs(3);
+        let mut looks = AfterMapLooks::default();
+        assert!(!pins.mapped_look(MAIN, OVERHANG, &mut looks, mapped));
+        assert!(looks.seen_mapped());
+        // KWin's clamp is handled after the pin's first PIN_DURATION, within the one from the map.
+        let late = now + PIN_DURATION + Duration::from_secs(1);
+        assert_eq!(
+            pins.moved(MAIN, (0, 159), &natural_main(), late),
+            MovedDecision::Reassert(OVERHANG)
+        );
+        // Later looks do not start the clock again: the pin still ends PIN_DURATION after the map.
+        assert!(!pins.mapped_look(MAIN, OVERHANG, &mut looks, late));
+        assert_eq!(pins.target(MAIN, mapped + PIN_DURATION), None);
+        assert_eq!(
+            pins.moved(MAIN, (0, 159), &natural_main(), mapped + PIN_DURATION),
+            MovedDecision::Unpinned
+        );
+    }
+
+    #[test]
+    fn a_look_judges_a_new_position_only_once_it_stays_put() {
+        let now = Instant::now();
+        let mut pins = MapPins::default();
+        pins.pin(MAIN, OVERHANG, Some(NATURAL_MAIN), now);
+        let mut looks = AfterMapLooks::default();
+        let at = |ms: u64| now + Duration::from_millis(ms);
+        // First look: GTK still reports the target. Nothing to judge.
+        assert!(!pins.mapped_look(MAIN, OVERHANG, &mut looks, at(50)));
+        // KWin's clamp appears: its Moved event gets the first turn.
+        assert!(!pins.mapped_look(MAIN, (0, 159), &mut looks, at(100)));
+        // Still there at the next look: judge it, once.
+        assert!(pins.mapped_look(MAIN, (0, 159), &mut looks, at(150)));
+        assert!(!pins.mapped_look(MAIN, (0, 159), &mut looks, at(200)));
+        // A run's first look judges at once: a palette mapped at its old clamp may get no Moved.
+        let mut fresh = AfterMapLooks::default();
+        assert!(pins.mapped_look(MAIN, (0, 159), &mut fresh, at(250)));
+        // No pin, nothing to judge.
+        let mut other = AfterMapLooks::default();
+        assert!(!pins.mapped_look("toolset-core-rings", (0, 0), &mut other, at(250)));
+    }
+
+    #[test]
+    fn a_look_does_not_send_a_second_move_back_for_a_clamp_already_answered() {
+        let now = Instant::now();
+        let mut pins = MapPins::default();
+        pins.pin(MAIN, OVERHANG, Some(NATURAL_MAIN), now);
+        // The Moved event for KWin's clamp is moved back.
+        assert_eq!(
+            pins.moved(MAIN, (0, 159), &natural_main(), now),
+            MovedDecision::Reassert(OVERHANG)
+        );
+        // A look before that move back lands finds the frame still at the clamp: no second one.
+        assert_eq!(
+            pins.correction_due(MAIN, (0, 159), &natural_main(), now),
+            None
+        );
+        // So KWin clamping once more still gets its own move back rather than being left there.
+        assert_eq!(
+            pins.moved(MAIN, (0, 159), &natural_main(), now),
+            MovedDecision::Reassert(OVERHANG)
+        );
+        // A move back a look sent first is not repeated by the next look either.
+        let mut pins = MapPins::default();
+        pins.pin(MAIN, OVERHANG, Some(NATURAL_MAIN), now);
+        assert_eq!(
+            pins.correction_due(MAIN, (0, 159), &natural_main(), now),
+            Some(OVERHANG)
+        );
+        assert_eq!(
+            pins.correction_due(MAIN, (0, 159), &natural_main(), now),
+            None
+        );
+        // A new target ChemDraft moves the palette to starts with nothing answered.
+        pins.moved_by_chemdraft(MAIN, (-100, 159), Some(NATURAL_MAIN), now);
+        assert_eq!(
+            pins.correction_due(MAIN, (0, 159), &natural_main(), now),
+            Some((-100, 159))
+        );
+    }
+
+    #[test]
+    fn a_pin_that_expired_by_itself_is_remembered_briefly_for_the_log() {
+        let now = Instant::now();
+        let mut pins = MapPins::default();
+        pins.pin(MAIN, OVERHANG, Some(NATURAL_MAIN), now);
+        assert_eq!(pins.expired_pin(MAIN, now), None);
+        let late = now + PIN_DURATION + Duration::from_millis(250);
+        assert_eq!(
+            pins.moved(MAIN, (0, 159), &natural_main(), late),
+            MovedDecision::Unpinned
+        );
+        assert_eq!(
+            pins.expired_pin(MAIN, late),
+            Some((OVERHANG, Duration::from_millis(250)))
+        );
+        // Forgotten after a while, and at once by a new pin or a drag.
+        assert_eq!(
+            pins.expired_pin(MAIN, now + PIN_DURATION + EXPIRED_PIN_MEMORY),
+            None
+        );
+        pins.pin(MAIN, OVERHANG, None, late);
+        assert_eq!(pins.expired_pin(MAIN, late), None);
+        pins.forget(MAIN);
+        assert_eq!(pins.expired_pin(MAIN, late + PIN_DURATION), None);
+        // A pin a user move ended did not expire.
+        pins.pin(MAIN, OVERHANG, Some(NATURAL_MAIN), now);
+        assert_eq!(
+            pins.moved(MAIN, (300, 400), &natural_main(), now),
+            MovedDecision::Moved
+        );
+        assert_eq!(pins.expired_pin(MAIN, late), None);
     }
 
     #[test]
