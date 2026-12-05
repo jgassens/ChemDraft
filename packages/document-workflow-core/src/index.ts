@@ -26,6 +26,7 @@ export * from "./labelOnBondedAtom";
 export * from "./molecule";
 export * from "./pageConstraint";
 export * from "./moleculeSmiles";
+export * from "./radicalRepresentation";
 export * from "./reactionArrows";
 export * from "./reactionArrowAttachments";
 export * from "./reactionScheme";

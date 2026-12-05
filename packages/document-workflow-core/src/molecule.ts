@@ -28,6 +28,7 @@ import {
 
 import { documentDrawingDefaults, type DocumentDrawingDefaults } from "./drawingDefaults";
 import { pageConstrainedShift } from "./pageConstraint";
+import { RadicalRepresentationError, radicalDotMarksForMolecule } from "./radicalRepresentation";
 
 export type NativeDoubleBondSide = NonNullable<MoleculeBond["display"]>["doubleBondSide"];
 
@@ -52,7 +53,7 @@ const nativeMoleculePadding = 8;
  *  adapter's `depictSmiles2D`. Kept structural so this module never imports the
  *  engine (which stays behind a dynamic import to keep it out of the static graph). */
 export interface PastedStructureDepiction {
-  atoms: ReadonlyArray<{ element: string; isotope?: number; x: number; y: number; charge: number }>;
+  atoms: ReadonlyArray<{ element: string; isotope?: number; x: number; y: number; charge: number; markRadicals?: number }>;
   bonds: ReadonlyArray<{ from: number; to: number; order: MoleculeBond["order"]; stereo?: "either"; wedge: "wedge" | "hashed" | "wavy" | null }>;
 }
 
@@ -61,13 +62,21 @@ export interface PastedStructureDepiction {
  * this conversion beside `insertSmilesMolecule` means RDKit and the OpenChemLib fallback share
  * the app's existing molfile parser, including its fixed-column and wedge-direction handling.
  */
-export function pastedStructureDepictionFromMolfile(molfile: string): PastedStructureDepiction {
+export function pastedStructureDepictionFromMolfile(
+  molfile: string,
+  options: { radicals?: boolean } = {}
+): PastedStructureDepiction {
   const graph = parseMolfileGraph(molfile);
+  if (options.radicals) {
+    const singlet = graph.warnings.find(warning => warning.code === "clipboard.radical_singlet_unsupported");
+    if (singlet) throw new RadicalRepresentationError(`Cannot carry the radicals of this structure: ${singlet.message}`);
+  }
   const atomIndexById = new Map(graph.atoms.map((atom, index) => [atom.id, index]));
   return {
     atoms: graph.atoms.map((atom) => ({
       element: atom.element,
       ...(atom.isotope === undefined ? {} : { isotope: atom.isotope }),
+      ...(options.radicals && atom.markRadicals !== undefined ? { markRadicals: atom.markRadicals } : {}),
       x: atom.x,
       y: atom.y,
       charge: atom.formalCharge
@@ -176,6 +185,7 @@ export function createSmilesMolecule(
       id: `a${index}`,
       element: atom.element,
       ...(atom.isotope === undefined ? {} : { isotope: atom.isotope }),
+      ...((atom.markRadicals ?? 0) > 0 ? { markRadicals: atom.markRadicals } : {}),
       x: atom.x,
       y: atom.y,
       formalCharge: atom.charge
@@ -200,6 +210,7 @@ export function createSmilesMolecule(
     id: atom.id,
     element: atom.element,
     ...(atom.isotope === undefined ? {} : { isotope: atom.isotope }),
+    ...((atom.markRadicals ?? 0) > 0 ? { markRadicals: atom.markRadicals } : {}),
     x: atom.x,
     y: atom.y,
     formalCharge: atom.formalCharge
@@ -298,11 +309,14 @@ export function insertSmilesMolecule(
 ): ChemDraftDocument {
   const object = createSmilesMolecule(document, point, depiction, smilesText, SMILES_PASTE_SOURCE, options);
   const page = firstPage(document);
+  const { marks, warnings } = radicalDotMarksForMolecule(page, object);
+  object.compatibility?.warnings.push(...warnings.map(message => ({ code: "smiles.radical_mark_default_placement", message })));
 
   return applyPatches(
     document,
     [
       { op: "addObject", pageId: page.id, object },
+      ...marks.map(mark => ({ op: "addObject" as const, pageId: page.id, object: mark })),
       { op: "setSelection", pageId: page.id, objectIds: [object.id] }
     ],
     { now: phase4Timestamp }
