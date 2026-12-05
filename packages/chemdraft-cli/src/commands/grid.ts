@@ -221,7 +221,13 @@ export async function renderGrid(
   if (!pageWidth) throw new Error("The grid document has no page.");
   const layout = layoutGrid({
     style: args.style,
-    entries: entries.map((entry) => ({ molecule: entry.built.molecule, bounds: entry.bounds, label: entry.label })),
+    entries: entries.map(({ built, bounds, label }) => ({
+      molecule: built.molecule,
+      marks: built.document.pages[0]!.objects.flatMap(object => object.type === "electron-mark" &&
+        object.anchor.kind === "atom" && object.anchor.objectId === built.molecule.id ? [object] : []),
+      bounds,
+      label
+    })),
     columns: args.columns,
     gutter: args.gutter,
     anchor: { x: 24, y: 24 },

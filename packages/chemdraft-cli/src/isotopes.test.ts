@@ -10,7 +10,7 @@ import { installIsotopeTestEngine } from "./isotopes.testUtils";
 import { isotopeInsertSmiles, isotopeReactions, expectIsotopeGraph } from
   "../../document-workflow-core/test/isotopeInsertFixtures";
 import { runCli } from "./cli";
-import { canonicalSmiles, buildSmilesDocument, renderSmilesToAssets } from "./document";
+import { canonicalSmiles, buildSmilesDocument, currentMoleculeIdentityMolfile, renderSmilesToAssets } from "./document";
 import { renderReactionScheme } from "./commands/reaction";
 
 vi.setConfig({ testTimeout: 60_000 });
@@ -81,13 +81,34 @@ describe("CLI isotope preservation", () => {
       reactants: ["CCO"], agents: ["[15N]=O"], products: ["CC=O"]
     })).rejects.toThrow("SMILES contains a radical that ChemDraft cannot yet draw: [15N]=O");
   });
-  it.each(["[CH3]", "[15N]=O"])("continues refusing radicals: %s", async smiles => {
-    const lines: string[] = [];
-    const code = await runCli(["document", "--smiles", smiles, "--out", join(directory, "radical.json")],
-      { stdout: line => lines.push(line), stderr: () => {} });
-    expect(code).toBe(1);
-    expect(JSON.parse(lines[0]!)).toMatchObject({ ok: false, error: expect.stringMatching(/radical/) });
-    expect(JSON.parse(lines[0]!).error).not.toContain("radical/isotope");
-    await expect(readFile(join(directory, "radical.json"))).rejects.toMatchObject({ code: "ENOENT" });
+  it.each([
+    { name: "methyl", smiles: "[CH3]" },
+    { name: "nitrogen-15-monoxide", smiles: "[15N]=O" }
+  ])("preserves radicals in document, render and every chemical export: $smiles", async ({ name, smiles }) => {
+    const expected = await canonicalSmiles(smiles, "source");
+    const verifyCanonical = async (molecule: MoleculeObject) => {
+      const { contents } = await currentMoleculeIdentityMolfile(molecule);
+      expect(await canonicalSmiles(contents, "native graph")).toBe(expected);
+    };
+    await verifyCanonical((await buildSmilesDocument(smiles)).molecule);
+    const path = join(directory, `${name}.json`);
+    await run(["document", "--smiles", smiles, "--out", path]);
+    const native = openChemDraftPayload(await readFile(path, "utf8")).document!;
+    await verifyCanonical(native.pages[0]!.objects[0] as MoleculeObject);
+    const rendered = await renderSmilesToAssets(smiles, { width: 160 });
+    expect(rendered.svg).toContain("<svg");
+    await verifyCanonical(rendered.molecule);
+    for (const format of ["mol", "sdf", "smi", "cdxml"]) {
+      const out = join(directory, `${name}.${format}`);
+      await run(["export", "--smiles", smiles, "--out", out]);
+      const contents = await readFile(out, "utf8");
+      if (format === "cdxml") {
+        const reopened = openChemDraftPayload(contents).document!;
+        await verifyCanonical(reopened.pages[0]!.objects[0] as MoleculeObject);
+      } else {
+        const structure = format === "smi" ? contents.trim().split(/\s/)[0]! : contents.split("> <")[0]!;
+        expect(await canonicalSmiles(structure, "export")).toBe(expected);
+      }
+    }
   });
 });

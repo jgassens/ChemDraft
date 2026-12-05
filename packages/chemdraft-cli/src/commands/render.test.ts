@@ -332,17 +332,19 @@ describe("headless ChemDraft rendering", () => {
     }
   );
 
-  it("preserves isotope labels while refusing radicals", async () => {
+  it("preserves isotope labels and supported radicals while refusing four unpaired electrons", async () => {
     const jobsPath = join(outputDirectory, "unsupported-labels.json");
     await writeFile(jobsPath, JSON.stringify([
+      { name: "too-many", smiles: "[C]" },
       { name: "radical", smiles: "[CH3]" },
       { name: "carbon-13", smiles: "C[13CH2]O" },
       { name: "deuterium", smiles: "[2H]C(Cl)(Br)F" },
       { name: "ethanol", smiles: "CCO" }
     ]));
     const stdout: string[] = [];
+    const outDir = join(outputDirectory, "unsupported-label-output");
     const code = await runCli(
-      ["--batch", jobsPath, "--out-dir", join(outputDirectory, "unsupported-label-output")],
+      ["--batch", jobsPath, "--out-dir", outDir],
       { stdout: (line) => stdout.push(line), stderr: () => undefined }
     );
     const results = stdout.map((line) => JSON.parse(line) as {
@@ -352,16 +354,16 @@ describe("headless ChemDraft rendering", () => {
     });
     expect(code).toBe(1);
     expect(results.map(({ smiles, ok }) => ({ smiles, ok }))).toEqual([
-      { smiles: "[CH3]", ok: false },
+      { smiles: "[C]", ok: false },
+      { smiles: "[CH3]", ok: true },
       { smiles: "C[13CH2]O", ok: true },
       { smiles: "[2H]C(Cl)(Br)F", ok: true },
       { smiles: "CCO", ok: true }
     ]);
-    for (const [index, result] of results.slice(0, 1).entries()) {
-      expect(result.error).toContain(`Atom ${index === 1 ? 2 : 1}`);
-      expect(result.error).toContain("radical");
-      expect(result.error).toContain("cannot yet draw");
-    }
+    expect(results[0]!.error).toBe(
+      'Unable to render SMILES "[C]": Atom 1 carries 4 radical electrons; ChemDraft can draw at most two unpaired electrons on one atom.'
+    );
+    await expect(readFile(join(outDir, "too-many.png"))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("reports an unparseable SMILES without a stack trace and exits 1", async () => {
