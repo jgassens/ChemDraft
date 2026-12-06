@@ -6313,6 +6313,41 @@ function rxnBlockLabel(rxnText: string, index: number): string {
   return `agent ${index - reactants - products + 1}`;
 }
 
+/**
+ * The `$MOL` ordinals of an RXN file that `extractRxnMolfileBlocks` did not return: blocks that failed
+ * format detection, or a block a previous one (missing its `M  END`) ran over. Markers are counted the
+ * way the extractor numbers them, one per line that is `$MOL` once trimmed.
+ */
+function unreadableRxnBlockOrdinals(rxnText: string, blocks: readonly { blockIndex: number }[]): number[] {
+  const markers = rxnText.replace(/\r\n?/g, "\n").split("\n").filter((line) => line.trim() === "$MOL").length;
+  const read = new Set(blocks.map((block) => block.blockIndex));
+  return Array.from({ length: markers }, (_, ordinal) => ordinal).filter((ordinal) => !read.has(ordinal));
+}
+
+function joinRxnBlockLabels(labels: readonly string[]): string {
+  return labels.length <= 1 ? (labels[0] ?? "") : `${labels.slice(0, -1).join(", ")} and ${labels[labels.length - 1]}`;
+}
+
+/** The refusal of an RXN paste with unreadable blocks, naming each by its place in the reaction. */
+function rxnUnreadableBlocksRefusal(rxnText: string, unreadable: readonly number[], readCount: number): string {
+  const labels = unreadable.map((ordinal) => rxnBlockLabel(rxnText, ordinal));
+  const total = readCount + unreadable.length;
+  return `RXN paste refused: ${joinRxnBlockLabels(labels)} could not be read as ` +
+    `${unreadable.length === 1 ? "a MOL block" : "MOL blocks"}; pasting only ${readCount} of the ${total} ` +
+    "molecules would change the reaction.";
+}
+
+/**
+ * A standalone 3D MOL paste's refusal (or wait for the chemistry engine), restated for the RXN block
+ * it came from. The reason after the "3D MOL paste refused: " prefix is kept word for word.
+ */
+function rxnBlock3dMessage(label: string, message: string): string {
+  if (message === molPaste3dWaiting) {
+    return `RXN paste is waiting for the chemistry engine to load to check ${label}, a 3D MOL block. Paste again in a moment.`;
+  }
+  return `RXN paste refused: ${label} is a 3D MOL block, and ${message.slice(molPaste3dPrefix.length)}`;
+}
+
 /** A pasted MOL/RXN keeps its mapped source text, but no native atom carries the maps. */
 const pastedAtomMapsNotKeptStatus = ATOM_MAPS_NOT_KEPT_NOTICE;
 
@@ -6442,20 +6477,48 @@ export function applyClipboardPastePayload(
       };
     }
 
+    // A `$MOL` block that fails format detection is not extracted. Leaving it out would change the
+    // reaction, so the whole paste is refused with the blocks named, as an unreadable MOL is refused.
+    const unreadable = unreadableRxnBlockOrdinals(payload.text, molfileBlocks);
+    if (unreadable.length > 0) {
+      const message = rxnUnreadableBlocksRefusal(payload.text, unreadable, molfileBlocks.length);
+      return {
+        document, kind: payload.kind, status: message,
+        warnings: [...payload.warnings, { code: "clipboard.rxn_block_unreadable", message }]
+      };
+    }
+
     try {
       // Each inserted block's own warnings, read where it was inserted: the paste status names the
       // radicals and counts a block could not keep, not only the last block's.
       let blockStatus = "";
-      const nextDocument = molfileBlocks.reduce((currentDocument, block, index) => {
+      let nextDocument = document;
+      for (const [index, block] of molfileBlocks.entries()) {
         const offsetPoint = {
           x: point.x + index * 180,
           y: point.y
         };
-        const inserted = insertNativeMolfileMolecule(currentDocument, offsetPoint, block.text, block.format);
+        const label = rxnBlockLabel(payload.text, block.blockIndex);
+        let created: MoleculeObject;
+        try {
+          // The same reader a standalone MOL paste uses: a block with depth gets the 3D verification
+          // (`createVerified3dMolPaste`), and a flat block the flat reader it always had.
+          created = createClipboardMolfileMolecule(nextDocument, offsetPoint,
+            { kind: "molfile", format: block.format, text: block.text, warnings: [] });
+        } catch (error) {
+          if (error instanceof Error && (error.message === molPaste3dWaiting || error.message.startsWith(molPaste3dPrefix))) {
+            const message = rxnBlock3dMessage(label, error.message);
+            return {
+              document, kind: payload.kind, status: message,
+              warnings: [...payload.warnings, { code: "clipboard.rxn_3d_paste", message }]
+            };
+          }
+          throw error;
+        }
+        nextDocument = insertCreatedMolfileMolecule(nextDocument, created);
         blockStatus += molfileRadicalAndValenceStatus(
-          getSelectedMolecule(inserted)?.compatibility?.warnings ?? [], rxnBlockLabel(payload.text, block.blockIndex));
-        return inserted;
-      }, document);
+          getSelectedMolecule(nextDocument)?.compatibility?.warnings ?? [], label);
+      }
       const selected = getSelectedMolecule(nextDocument);
       const rxnWarnings = [
         ...payload.warnings,
