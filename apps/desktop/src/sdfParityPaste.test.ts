@@ -498,3 +498,90 @@ describe("paste checks the source against the molecule the reader returned", () 
     refuse(source!, "clipboard.molfile_parse_failed", parseFailed + reason);
   });
 });
+
+describe("the paste reads one connection table and refuses lines it could misread", () => {
+  const CO = [
+    "methanol", "  ChemDraft         2D", "",
+    "  2  1  0  0  0  0  0  0  0  0999 V2000",
+    "    0.0000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0",
+    "    1.5000    0.0000    0.0000 O   0  0  0  0  0  0  0  0  0  0  0  0",
+    "  1  2  1  0  0  0  0",
+    "M  END"
+  ];
+  const methanol: Identity = ["CO", "CH4O", 0, 2, 1];
+  const nf = (indent: string) => [
+    "  0  0  0     0  0            999 V3000",
+    "M  V30 BEGIN CTAB", "M  V30 COUNTS 2 1 0 0 0", "M  V30 BEGIN ATOM",
+    "M  V30 1 N 0 0 0 0", "M  V30 2 F 1.5 0 0 0", "M  V30 END ATOM",
+    "M  V30 BEGIN BOND", "M  V30 1 1 1 2", "M  V30 END BOND", "M  V30 END CTAB", "M  END"
+  ].map(line => indent + line);
+  const failed = (line: number, text: string, reason: string) =>
+    `${parseFailed}MOL paste refused: line ${line} ("${text}") ${reason}`;
+  const indented = "is an M  V30 record indented with whitespace inside the connection table; it is neither read nor skipped.";
+
+  it.each([["indented", "  "], ["unindented", ""]])(
+    "pastes the V2000 C-O of an SD record whose NOTE field holds an %s V3000 N-F table, never N-F", async (_name, indent) => {
+      const text = [...CO, ">  <NOTE>", ...nf(indent), "", S, ""].join(LF);
+      const result = paste(text);
+      expect(result.status).toBe(V2000);
+      expect(result.warnings).toEqual([flatImport]);
+      const molecule = selected(result);
+      expect(molecule.atoms.map(atom => atom.element)).toEqual(["C", "O"]);
+      expect(molecule.structure).toBe(text);
+      await expectIdentity(molecule, CO.join(LF), methanol);
+    });
+
+  it("refuses a continued COUNTS record followed by plain text and an indented M  V30 line", () => {
+    const text = [...X.slice(0, 5), "M  V30 COUNTS 2 -", "plain text", "  M  V30 1 0 0 0",
+      "M  V30 BEGIN ATOM", "M  V30 1 Cl 0 0 0 0", "M  V30 2 Cl 1.5 0 0 0", "M  V30 END ATOM",
+      "M  V30 BEGIN BOND", "M  V30 1 1 1 2", "M  V30 END BOND", "M  V30 END CTAB", "M  END"].join(LF);
+    refuse(text, "clipboard.molfile_parse_failed", parseFailed + 'MOL paste refused: line 6 ends with "-", continuing ' +
+      'a V3000 record, but the next line, line 7 ("plain text"), is not an M  V30 line.');
+  });
+
+  it.each(["1 0", "2 0"])("refuses an indented M  V30 atom record inside the CTAB (COUNTS %s), naming the line", counts => {
+    const text = X.join(LF).replace("COUNTS 1 0", `COUNTS ${counts}`)
+      .replace("M  V30 END ATOM", "  M  V30 2 F 1.5 0 0 0\nM  V30 END ATOM");
+    refuse(text, "clipboard.molfile_parse_failed", failed(9, "  M  V30 2 F 1.5 0 0 0", indented));
+  });
+
+  it.each([["V2000", CL], ["V3000", X]] as const)("refuses a %s table after a single-space M END", (_name, second) => {
+    const text = [...F.slice(0, -1), "M END", ...second].join(LF);
+    refuse(text, "clipboard.molfile_parse_failed", failed(6, "M END",
+      'is not the M  END terminator (written "M  END", with two spaces); the connection table is not read past it.'));
+  });
+
+  it("pastes a V2000 alias whose text looks like M  V30 BEGIN CTAB, as atom-block data", async () => {
+    const text = [...CO.slice(0, -1), "A    1", "M  V30 BEGIN CTAB", "M  END"].join(LF);
+    const result = paste(text);
+    expect(result.status).toBe(V2000);
+    const molecule = selected(result);
+    expect(molecule.atoms.map(atom => atom.element)).toEqual(["C", "O"]);
+    await expectIdentity(molecule, CO.join(LF), methanol);
+  });
+
+  it.each(["M  V30", "M  V30  "])("never counts an empty %j record as a declared atom", async empty => {
+    const declaredTwo = X.join(LF).replace("COUNTS 1 0", "COUNTS 2 0").replace("M  V30 END ATOM", `${empty}\nM  V30 END ATOM`);
+    refuse(declaredTwo, "clipboard.molfile_parse_failed",
+      parseFailed + "The V3000 counts line declares 2 atoms and 0 bonds, but the paste produced 1 atom and 0 bonds.");
+    const result = paste(X.join(LF).replace("M  V30 END ATOM", `${empty}\nM  V30 END ATOM`));
+    expect(result.status).toBe(V3000);
+    expect(result.warnings).toEqual([flatImport]);
+    await expectIdentity(selected(result), CL.join(LF), chlorine);
+  });
+
+  it.each(["  M  V30", "\tM  V30"])("refuses an indented empty %j record", empty => {
+    const text = X.join(LF).replace("COUNTS 1 0", "COUNTS 2 0").replace("M  V30 END ATOM", `${empty}\nM  V30 END ATOM`);
+    refuse(text, "clipboard.molfile_parse_failed", failed(9, empty, indented));
+  });
+
+  it("names the RXN block whose table holds an indented M  V30 record", () => {
+    const product = X.map(line => line === "M  V30 END ATOM" ? "  M  V30 2 F 1.5 0 0 0\nM  V30 END ATOM" : line);
+    const document = paste(F.join(LF)).document;
+    const result = applyClipboardPastePayload(document, inspect([...RXN.slice(0, 5), "$MOL", ...F, "$MOL", ...product].join(LF)), point);
+    expect(result.status).toBe("RXN paste refused: product 1 could not be read as a MOL block: MOL paste refused: " +
+      `line 9 ("  M  V30 2 F 1.5 0 0 0") ${indented}`);
+    expect(result.document).toBe(document);
+    expect(result.selectedObjectId).toBeUndefined();
+  });
+});
