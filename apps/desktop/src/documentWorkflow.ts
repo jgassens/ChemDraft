@@ -3281,12 +3281,7 @@ export function nativeTemplatePlacementResult(
   document: ChemDraftDocument,
   placement: { point: PagePoint; target?: NativeMoleculeDeleteTarget },
   templateId: NativeMoleculeTemplateId
-): {
-  plan?: NativeTemplatePlacementPlan;
-  refusal?: "sprout-page-edge" | "bond-cannot-accept";
-  /** A specific status line for the refusal, when the generic reason would hide why. */
-  refusalMessage?: string;
-} {
+): { plan?: NativeTemplatePlacementPlan; refusal?: "sprout-page-edge" | "bond-cannot-accept" } {
   const { point, target } = placement;
   if (target) {
     const molecule = firstPage(document).objects.find((object): object is MoleculeObject =>
@@ -3311,11 +3306,7 @@ export function nativeTemplatePlacementResult(
     const fusion = target.kind === "bond"
       ? fuseNativeTemplateRingToBond(molecule, target.bondId, point, templateId)
       : undefined;
-    if (fusion && "refusal" in fusion) {
-      return fusion.refusalMessage
-        ? { refusal: fusion.refusal, refusalMessage: fusion.refusalMessage }
-        : { refusal: fusion.refusal };
-    }
+    if (fusion && "refusal" in fusion) return { refusal: fusion.refusal };
     const nextMolecule = fusion?.molecule ?? attachment?.molecule;
     if (!nextMolecule) {
       return { plan: standaloneNativeTemplateFallbackPlan(
@@ -3610,9 +3601,7 @@ function doubleBondSideTowardPoint(fromAtom: MoleculeAtom, toAtom: MoleculeAtom,
   return offsetDoubleBondSideTowardPoint(fromAtom, toAtom, point) ?? "left";
 }
 
-type NativeTemplateBondFusion =
-  | { molecule: MoleculeObject }
-  | { refusal: "bond-cannot-accept"; refusalMessage?: string };
+type NativeTemplateBondFusion = { molecule: MoleculeObject } | { refusal: "bond-cannot-accept" };
 
 function fuseNativeTemplateRingToBond(
   molecule: MoleculeObject,
@@ -3763,33 +3752,7 @@ function fuseNativeTemplateRingVerticesToBond(
     return { molecule: fused };
   }
   const normalized = normalizeFusedBenzeneRingBonds(molecule, fused, ringAtomIds, newBonds);
-  if (!normalized) {
-    return { refusal: "bond-cannot-accept" };
-  }
-  if ("existingSp3AtomIds" in normalized) {
-    return {
-      refusal: "bond-cannot-accept",
-      refusalMessage: benzeneFusionExistingSp3RefusalMessage(molecule, normalized.existingSp3AtomIds)
-    };
-  }
-  return { molecule: normalized };
-}
-
-/**
- * The status line for a benzene fusion refused because it would leave existing atoms without
- * their double bond. Atoms are named by element and 1-based position in the drawn molecule.
- */
-function benzeneFusionExistingSp3RefusalMessage(molecule: MoleculeObject, atomIds: readonly string[]): string {
-  const names = atomIds.map((atomId) => {
-    const index = molecule.atoms.findIndex((atom) => atom.id === atomId);
-    return `${molecule.atoms[index]?.element ?? "C"}${index + 1}`;
-  });
-  const list = names.length <= 1
-    ? names[0] ?? ""
-    : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
-  return names.length <= 1
-    ? `Benzene fusion refused: it would turn existing atom ${list} into an sp3 carbon and change the structure as drawn.`
-    : `Benzene fusion refused: it would turn existing atoms ${list} into sp3 carbons and change the structure as drawn.`;
+  return normalized ? { molecule: normalized } : { refusal: "bond-cannot-accept" };
 }
 
 // Closure snap radius. Kept below the minimum distance between two distinct atoms the suite
@@ -4265,7 +4228,6 @@ interface NativeAromaticRingCycle {
 interface NativeAromaticMatching {
   bondIds: string[];
   matchedAtoms: number;
-  protectedAtomsMatched: number;
   keptDoubleAtomsMatched: number;
   existingDoubleBonds: number;
   sharedDoubleBonds: number;
@@ -4287,7 +4249,7 @@ function normalizeFusedBenzeneRingBonds(
   fused: MoleculeObject,
   ringAtomIds: readonly string[],
   addedBonds: readonly MoleculeBond[]
-): MoleculeObject | { existingSp3AtomIds: string[] } | undefined {
+): MoleculeObject | undefined {
   const bondBetween = (a: string, b: string) => fused.bonds.find((bond) =>
     (bond.fromAtomId === a && bond.toAtomId === b) || (bond.fromAtomId === b && bond.toAtomId === a)
   );
@@ -4406,7 +4368,6 @@ function normalizeFusedBenzeneRingBonds(
     const bonds = bondsAtAtom(molecule, atomId);
     return bonds.some((bond) => bond.order === "double") || bonds.filter((bond) => bond.order === "aromatic").length >= 2;
   };
-  const existingPiAtomIds = new Set(before.atoms.filter((atom) => hasRingPi(before, atom.id)).map((atom) => atom.id));
 
   const kekulize = (
     excludedAtomIds: ReadonlySet<string>,
@@ -4421,14 +4382,9 @@ function normalizeFusedBenzeneRingBonds(
     const keptDoubleAtomIds = new Set([...matchableAtomIds].filter((atomId) =>
       bondsAtAtom(fused, atomId).some((bond) => bond.order === "double" && !rewritable.has(bond.id))
     ));
-    // Atoms drawn with a double bond that only the re-pairing can give back. When the system is
-    // odd, its one unpaired carbon goes to a new atom (1H-phenalene) rather than one of these.
-    const protectedAtomIds = new Set([...matchableAtomIds].filter((atomId) =>
-      existingPiAtomIds.has(atomId) && !keptDoubleAtomIds.has(atomId)
-    ));
-    const doubleBondIds = new Set(chooseNativeAromaticDoubleBondIds(
-      fused, matchableAtomIds, candidateBondIds, penalizedBondIds, keptDoubleAtomIds, protectedAtomIds
-    ));
+    const doubleBondIds = new Set(
+      chooseNativeAromaticDoubleBondIds(fused, matchableAtomIds, candidateBondIds, penalizedBondIds, keptDoubleAtomIds)
+    );
     const nextBonds = fused.bonds.map((bond) => {
       if (!rewritable.has(bond.id)) {
         return bond;
@@ -4482,16 +4438,6 @@ function normalizeFusedBenzeneRingBonds(
   // unpaired. Refuse a closure that falls further short, or would use a coordination bond.
   if (newRingHasDativeBond || unpairedNewRingAtoms > 1) {
     return undefined;
-  }
-  // An atom the user drew with a double bond must keep one. A peri closure across naphthalene,
-  // anthracene, phenanthrene or pyrene makes an odd system with one unpaired carbon; the matching
-  // puts it on a new atom (1H-phenalene, the step on the way to pyrene or coronene). It used to
-  // land on a drawn atom (9bH-phenalene's central carbon), silently giving a drawn aromatic carbon
-  // a hydrogen. Should a closure still leave a drawn atom without its double bond, refuse it.
-  // Existing sp3 atoms that gain a double bond (1H-phenalene's CH2 closing to pyrene) are fine.
-  const existingSp3AtomIds = [...existingPiAtomIds].filter((atomId) => !hasRingPi(next, atomId));
-  if (existingSp3AtomIds.length > 0) {
-    return { existingSp3AtomIds };
   }
   if (next.bonds.every((bond, index) => bond === fused.bonds[index])) {
     return fused;
@@ -4762,8 +4708,7 @@ function chooseNativeAromaticDoubleBondIds(
   aromaticAtomIds: ReadonlySet<string>,
   candidateBondIds: readonly string[],
   sharedBondIds: ReadonlySet<string> = new Set(),
-  keptDoubleAtomIds: ReadonlySet<string> = new Set(),
-  protectedAtomIds: ReadonlySet<string> = new Set()
+  keptDoubleAtomIds: ReadonlySet<string> = new Set()
 ): string[] {
   const candidateBonds = candidateBondIds
     .map((bondId) => molecule.bonds.find((bond) => bond.id === bondId))
@@ -4784,14 +4729,7 @@ function chooseNativeAromaticDoubleBondIds(
     }
 
     if (unmatchedAtomIds.length === 0) {
-      return {
-        bondIds: [],
-        matchedAtoms: 0,
-        protectedAtomsMatched: 0,
-        keptDoubleAtomsMatched: 0,
-        existingDoubleBonds: 0,
-        sharedDoubleBonds: 0
-      };
+      return { bondIds: [], matchedAtoms: 0, keptDoubleAtomsMatched: 0, existingDoubleBonds: 0, sharedDoubleBonds: 0 };
     }
 
     const unmatched = new Set(unmatchedAtomIds);
@@ -4808,8 +4746,6 @@ function chooseNativeAromaticDoubleBondIds(
       const candidate: NativeAromaticMatching = {
         bondIds: [bond.id, ...next.bondIds],
         matchedAtoms: next.matchedAtoms + 2,
-        protectedAtomsMatched: next.protectedAtomsMatched +
-          Number(protectedAtomIds.has(atomId)) + Number(protectedAtomIds.has(otherAtomId)),
         keptDoubleAtomsMatched: next.keptDoubleAtomsMatched +
           Number(keptDoubleAtomIds.has(atomId)) + Number(keptDoubleAtomIds.has(otherAtomId)),
         existingDoubleBonds: next.existingDoubleBonds + (bond.order === "double" ? 1 : 0),
@@ -4828,17 +4764,12 @@ function chooseNativeAromaticDoubleBondIds(
 }
 
 function nativeAromaticMatchingIsBetter(candidate: NativeAromaticMatching, current: NativeAromaticMatching): boolean {
-  // Prefer the largest matching first. For equal sizes, prefer covering every atom that was drawn
-  // with a double bond (an odd system then leaves a new atom unpaired, never a drawn one); this
-  // only decides between matchings that leave an atom out. Then prefer matching fewer carbons that
+  // Prefer the largest matching first. For equal sizes, prefer matching fewer carbons that
   // already have a kept double bond, then use the fewest shared double bonds. This keeps fusion
   // bonds single in cata-condensed systems and uses only the shared doubles peri-fused systems
   // need. Next prefer keeping existing double bonds, then use a stable order.
   if (candidate.matchedAtoms !== current.matchedAtoms) {
     return candidate.matchedAtoms > current.matchedAtoms;
-  }
-  if (candidate.protectedAtomsMatched !== current.protectedAtomsMatched) {
-    return candidate.protectedAtomsMatched > current.protectedAtomsMatched;
   }
   if (candidate.keptDoubleAtomsMatched !== current.keptDoubleAtomsMatched) {
     return candidate.keptDoubleAtomsMatched < current.keptDoubleAtomsMatched;
@@ -9342,8 +9273,6 @@ function nativeSproutPatched(
 export type NativeRingHotkeyResult = {
   document: ChemDraftDocument;
   refusal?: NativeRingHotkeyRefusal;
-  /** A specific status line for the refusal, when the generic reason would hide why. */
-  refusalMessage?: string;
 };
 
 /**
@@ -9487,11 +9416,7 @@ export function nativeRingHotkeyFuseAtBondTarget(
   };
   const fused = fuseNativeTemplateRingToBond(molecule, target.bondId, orientationPoint, templateId);
   if (!fused) return { document, refusal: "ring-geometry-unavailable" };
-  if ("refusal" in fused) {
-    return fused.refusalMessage
-      ? { document, refusal: fused.refusal, refusalMessage: fused.refusalMessage }
-      : { document, refusal: fused.refusal };
-  }
+  if ("refusal" in fused) return { document, refusal: fused.refusal };
   return nativeRingHotkeyPatched(document, page, molecule, fused.molecule);
 }
 
