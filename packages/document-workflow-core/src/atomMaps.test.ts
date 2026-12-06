@@ -104,6 +104,13 @@ describe("molfileAtomMapNumbers", () => {
     expect(molfileAtomMapNumbers(v3000(["M  V30 1 C 0 0 0 0 AAMAP=3"]))).toEqual([3]);
   });
 
+  it("reads indented V3000 records exactly as the paste reader does", () => {
+    const text = ["", "  ChemDraft", "", "  0  0  0     0  0            999 V3000",
+      "  M  V30 BEGIN CTAB", " M  V30 COUNTS 2 0 0 0 0", "\tM  V30 BEGIN ATOM", "  M  V30 1 C 0 0 0 4",
+      " M  V30 2 O 1.5 0 0 -", "  M  V30  5", " M  V30 END ATOM", " M  V30 END CTAB", "M  END"].join("\n");
+    expect(molfileAtomMapNumbers(text)).toEqual([4, 5]);
+  });
+
   it("does not read SMILES maps from a molfile or molfile columns from a SMILES", () => {
     expect(moleculeSourceHasAtomMaps({ structureFormat: "molfile-v2000", structure: v2000("[CH3:1]", [0]) })).toBe(false);
     expect(moleculeSourceHasAtomMaps({ structureFormat: "smiles", structure: "[CH3:1]O" })).toBe(true);
