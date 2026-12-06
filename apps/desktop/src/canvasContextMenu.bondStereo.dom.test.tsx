@@ -328,7 +328,7 @@ describe.each<ShortcutPlatform>(["macos", "windows"])("native badge popover (%s)
         badge.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button: 0 }));
       }
     });
-    expect(currentWindowLogicalPosition).toHaveBeenCalledWith("inner");
+    expect(currentWindowLogicalPosition).toHaveBeenCalledWith("inner", { includeScale: true });
     // Windows keeps keyboard navigation in the document to avoid activating the palette.
     expect(openToolsetPopoverWindow).toHaveBeenCalledWith("core.bondStereo", "flyout", 130, 254,
       keyboard && platform !== "windows" ? "focus" : "preserve");
