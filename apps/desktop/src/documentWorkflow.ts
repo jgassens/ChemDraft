@@ -263,10 +263,13 @@ import {
 } from "@chemdraft/layout-engine";
 import { bondedElementLabelMeaning } from "@chemdraft/template-library";
 import {
-  extractRxnMolfileBlocks,
+  assertMolfilePasteCounts,
   findSingleReadableSdRecord,
+  MolfileAtomFieldError,
   parseMolfileGraph,
   readMolfilePasteTable,
+  readRxnMolfile,
+  rxnPasteCountMismatch,
   type ClipboardDetectedPayload,
   type ClipboardMolfileFormat,
   type ClipboardTransferWarning,
@@ -5638,6 +5641,7 @@ export function createNativeMolfileMolecule(
   format: ClipboardMolfileFormat,
   graph: ParsedMolfileGraph = parseMolfileGraph(molfile)
 ): MoleculeObject {
+  assertMolfilePasteCounts(molfile, graph);
   if (graph.atoms.length === 0) {
     throw new Error("Cannot paste MOL payload: no atoms were found.");
   }
@@ -6254,6 +6258,7 @@ function createClipboardMolfileMolecule(document: ChemDraftDocument, point: Page
   try {
     graph = parseMolfileGraph(text, { includeZ: depth });
   } catch (error) {
+    if (depth && error instanceof MolfileAtomFieldError) throw new Error(molPaste3dPrefix + error.message);
     if (!depth || (error instanceof Error && error.message.startsWith(molPaste3dPrefix)) ||
       isMolPasteUnrepresentableFeatureError(error)) throw error;
     throw new Error(table.unreadRecords ? molPaste3dSkipped : molPaste3dUnverifiable);
@@ -6272,7 +6277,9 @@ function createClipboardMolfileMolecule(document: ChemDraftDocument, point: Page
     graph.warnings.some(warning => warning.code.endsWith("_skipped"))) throw new Error(molPaste3dSkipped);
   if (graph.warnings.some(warning => ["clipboard.radical_singlet_unsupported", "clipboard.valence_not_read",
     "clipboard.isotope_default_mass_unknown"].includes(warning.code))) throw new Error(molPaste3dUnverifiable);
-  return createVerified3dMolPaste(document, point, graph, table);
+  const molecule = createVerified3dMolPaste(document, point, graph, table);
+  assertMolfilePasteCounts(text, molecule);
+  return molecule;
 }
 
 /**
@@ -6430,9 +6437,9 @@ export function applyClipboardPastePayload(
   }
 
   if (payload.kind === "rxnfile") {
-    let molfileBlocks: ReturnType<typeof extractRxnMolfileBlocks>;
+    let reaction: ReturnType<typeof readRxnMolfile>;
     try {
-      molfileBlocks = extractRxnMolfileBlocks(payload.text);
+      reaction = readRxnMolfile(payload.text);
     } catch (error) {
       const message = error instanceof Error ? error.message : "RXN paste refused: the molecule blocks could not be read.";
       return {
@@ -6440,7 +6447,7 @@ export function applyClipboardPastePayload(
         warnings: [...payload.warnings, { code: "clipboard.rxn_block_unreadable", message }]
       };
     }
-    if (molfileBlocks.length === 0) {
+    if (!reaction || (!reaction.blocks.length && Object.values(reaction.declared).every(count => count === 0))) {
       return {
         document,
         status: payload.warnings[0]?.message ?? "RXN paste is not implemented yet.",
@@ -6453,11 +6460,14 @@ export function applyClipboardPastePayload(
     const warnings = [...payload.warnings];
     const mappedBlocks: string[] = [];
     let nextDocument = document;
-    for (const { blockIndex, label, format, text } of molfileBlocks) {
+    const produced = { reactant: 0, product: 0, agent: 0 };
+    for (const { blockIndex, role, label, format, text } of reaction.blocks) {
       const offsetPoint = { x: point.x + blockIndex * 180, y: point.y };
       try {
         const created = createClipboardMolfileMolecule(nextDocument, offsetPoint, { kind: "molfile", format, text, warnings: [] });
+        const previousLength = firstPage(nextDocument).objects.length;
         nextDocument = insertCreatedMolfileMolecule(nextDocument, created);
+        produced[role] += firstPage(nextDocument).objects.slice(previousLength).filter(object => object.type === "molecule").length;
       } catch (error) {
         const is3d = error instanceof Error && (error.message === molPaste3dWaiting || error.message.startsWith(molPaste3dPrefix));
         const detail = error instanceof Error ? `: ${error.message}` : ".";
@@ -6475,6 +6485,11 @@ export function applyClipboardPastePayload(
       blockStatus += molfileWarningStatus(blockWarnings, label);
       if (molfileAtomMapNumbers(text).length) mappedBlocks.push(label);
     }
+    const message = rxnPasteCountMismatch(reaction.declared, produced);
+    if (message) {
+      return { document, kind: payload.kind, status: message,
+        warnings: [...payload.warnings, { code: "clipboard.rxn_block_unreadable", message }] };
+    }
     if (mappedBlocks.length) {
       blockStatus += `; ${mappedBlocks.join(", ")}: ${pastedAtomMapsNotKeptStatus}`;
     }
@@ -6482,9 +6497,10 @@ export function applyClipboardPastePayload(
       code: "clipboard.rxn_mol_blocks_imported",
       message: "ChemDraft extracted editable MOL blocks from the RXN clipboard payload; reaction arrows, roles, and layout are not imported yet."
     });
+    const total = produced.reactant + produced.product + produced.agent;
     return {
       document: nextDocument,
-      status: `Pasted ${molfileBlocks.length} editable RXN molecule block${molfileBlocks.length === 1 ? "" : "s"}${blockStatus}`,
+      status: `Pasted ${total} editable RXN molecule block${total === 1 ? "" : "s"}${blockStatus}`,
       kind: payload.kind,
       selectedObjectId: getSelectedMolecule(nextDocument)?.id,
       warnings

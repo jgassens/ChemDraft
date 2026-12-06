@@ -174,8 +174,6 @@ it("pastes equal and one-unit z spreads through the planar path with the engine 
 it.each([
   ["V2000 blank z", v2000("Blank z", [[0, 0, 2, "C"], [1.5, 0, 2, "O"]], [[1, 2, 1, 0]])
     .replace(coordinate(2) + " O", " ".repeat(10) + " O"), "V2000"],
-  ["V3000 missing z and map", withDepthSpread(2, 2).replace("2 O 1.5 0 2 0", "2 O 1.5 0"), "V3000"],
-  ["V3000 missing z", withDepthSpread(2, 2).replace("2 O 1.5 0 2 0", "2 O 1.5 0 0"), "V3000"],
   ["V3000 tolerance boundary", withDepthSpread(2, 2.0001), "V3000"]
 ])("pastes %s through the legacy flat reader while the engine is cold", (_name, text, version) => {
   const result = paste(text);
@@ -184,6 +182,14 @@ it.each([
   expect(molecule.structure).toBe(text);
   expect(molecule.atoms.map(atom => atom.element)).toEqual(["C", "O"]);
   expect(molecule.bonds).toHaveLength(1);
+  expect(loadRdkitWithAppLoader).not.toHaveBeenCalled();
+});
+
+it.each(["2 O 1.5 0", "2 O 1.5 0 0"])("refuses a flat V3000 row without a readable map field: %s", row => {
+  const document = createPhase4Document();
+  refuse(withDepthSpread(2, 2).replace("2 O 1.5 0 2 0", row),
+    "ChemDraft detected a MOL structure on the clipboard, but could not parse it: V3000 atom 2 has an invalid atom-map number.",
+    document);
   expect(loadRdkitWithAppLoader).not.toHaveBeenCalled();
 });
 

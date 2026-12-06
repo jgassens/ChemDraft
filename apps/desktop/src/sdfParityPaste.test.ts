@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import type { ChemDraftDocument, MoleculeObject } from "@chemdraft/chem-core";
-import { inspectClipboardPayload, parseMolfileGraph, type ClipboardDetectedPayload } from "@chemdraft/clipboard-adapter";
+import type { ClipboardDetectedPayload } from "@chemdraft/clipboard-adapter";
+import * as clipboard from "@chemdraft/clipboard-adapter";
 import { chemicalIdentitySource, molfileAtomMapNumbers, moleculeSmiles } from "@chemdraft/document-workflow-core";
 import type { ExportWarning } from "@chemdraft/export-engine";
 import { compositionFromRdkitJson, ensureRdkit } from "@chemdraft/rdkit-adapter";
@@ -9,6 +10,7 @@ import { applyClipboardPastePayload, createPhase4Document, getSelectedMolecule }
 import { installDomRdkitLoader } from "./testSupport/rdkitIdentity";
 
 vi.mock("./rdkitWasmLoader", () => ({ registerRdkitWasmLoader: vi.fn() }));
+const { inspectClipboardPayload, parseMolfileGraph } = clipboard;
 
 const CL = [
   "chlorine",
@@ -297,6 +299,11 @@ describe("RXN block boundaries and per-block warnings", () => {
   const br = CL.map(line => line.replace("chlorine", "bromine").replace("Cl ", "Br "));
 
   it.each([
+    ["a blank line before a second CTAB in the reactant", [...RXN.slice(0, 4), "  1  0", "$MOL",
+      ...F.slice(0, -1), ...X.slice(0, 4), "", ...X.slice(4, -1), " M END "], /reactant 1.*unterminated/],
+    ["a flat V3000 product whose inner counts disagree", [...header, "$MOL", ...F, "$MOL",
+      ...X.slice(0, -1).map(line => line.replace("COUNTS 1 0", "COUNTS 2 1")), " M END "],
+      /product 1.*declares 2 atoms and 1 bond, but the paste produced 1 atom and 0 bonds/],
     ["missing second marker", [...header, "$MOL", ...F, ...CL], /product 1.*missing.*\$MOL/],
     ["missing first terminator", [...header, "$MOL", ...F.slice(0, -1), "$MOL", ...CL], /reactant 1.*unterminated/],
     ["two connection tables without a boundary", [...header, "$MOL", ...F.slice(0, -1), ...CL, "$MOL", ...br], /reactant 1.*unterminated/],
@@ -340,6 +347,40 @@ describe("RXN block boundaries and per-block warnings", () => {
     expect(molecules.map(molecule => molecule.atoms[0]?.element)).toEqual(["F", "Cl"]);
   });
 
+  it.each([F, X].flatMap(block => [0, 1, 2].map(index => ({ block, index }))))(
+    "keeps M  END as text on MOL header line $index", ({ block, index }) => {
+      const source = block.map((value, line) => line === index ? "M  END" : value);
+      const result = react([...header, "$MOL", ...source, "$MOL", ...CL]);
+      expect(result.status).toBe("Pasted 2 editable RXN molecule blocks");
+      const molecules = result.document.pages[0]!.objects.filter((o): o is MoleculeObject => o.type === "molecule");
+      expect(molecules.map(o => o.structure)).toEqual([source.join(LF), CL.join(LF)]);
+      expect(molecules.map(o => o.atoms[0]?.element)).toEqual([block === F ? "F" : "Cl", "Cl"]);
+    });
+
+  it("reports only the missing agent when the reactant's comment is $MOL", () => {
+    const document = paste(CL.join(LF)).document;
+    const result = react([...header.slice(0, 4), "  1  1  1", "$MOL",
+      ...F.map((value, i) => i === 2 ? "$MOL" : value), "$MOL", ...CL], document);
+    expect(result.status).toMatch(/agent 1 is missing its \$MOL line\..*declares 1.*0 were found/);
+    expect(result.status).not.toMatch(/reactant|unterminated/);
+    expect(result.document).toBe(document);
+    expect(result.selectedObjectId).toBeUndefined();
+  });
+
+  it("refuses a role mismatch even if extraction returns the declared total", () => {
+    const document = paste(CL.join(LF)).document;
+    const reaction = clipboard.readRxnMolfile(RXN.join(LF))!;
+    const read = vi.spyOn(clipboard, "readRxnMolfile").mockReturnValue({
+      ...reaction, blocks: reaction.blocks.map(block => ({ ...block, role: "reactant" }))
+    });
+    try {
+      const result = react(RXN, document);
+      expect(result.status).toMatch(/reactant 2.*declares 1.*produced 2/);
+      expect(result.document).toBe(document);
+      expect(result.selectedObjectId).toBeUndefined();
+    } finally { read.mockRestore(); }
+  });
+
   it("names both mapped blocks in the atom-map notice", () => {
     const result = react([...header, "$MOL", ...MAP, "$MOL", ...MAP]);
     expect(result.status).toContain(`reactant 1, product 1: ${mapSuffix}`);
@@ -377,5 +418,66 @@ describe("refusals that recovery does not change", () => {
 
   it("keeps the no-atoms refusal when an unreadable piece is detected", () => {
     refuse(["M  END", ...X.slice(1), S, ...F].join(LF), "clipboard.molfile_parse_failed", noAtoms);
+  });
+});
+
+describe("paste checks the source against the molecule the reader returned", () => {
+  it.each([F, X].map(block => ({ block, format: block === F ? "V2000" : "V3000" })))(
+    "checks $format counts even when the reader reports success", ({ block }) => {
+      const source = block.join(LF);
+      const graph = parseMolfileGraph(source);
+      const document = paste(CL.join(LF)).document;
+      const read = vi.spyOn(clipboard, "parseMolfileGraph").mockReturnValue({
+        ...graph, atoms: [...graph.atoms, { ...graph.atoms[0]!, id: "other" }]
+      });
+      try {
+        const result = paste(source, document);
+        expect(result.status).toContain("declares 1 atom and 0 bonds, but the paste produced 2 atoms and 0 bonds");
+        expect(result.document).toBe(document);
+        expect(result.selectedObjectId).toBeUndefined();
+      } finally { read.mockRestore(); }
+    });
+
+  it("checks a merged block without using the RXN splitter", () => {
+    const source = [...F.slice(0, -1), ...X.slice(0, 4), "", ...X.slice(4)].join(LF);
+    refuse(source, "clipboard.molfile_parse_failed", parseFailed + "The MOL block contains multiple connection tables before its terminator.");
+  });
+
+  it("reports a truncated V2000 atom and bond table", () => {
+    const source = F.join(LF).replace("  1  0  0", "  2  1  0");
+    refuse(source, "clipboard.molfile_parse_failed",
+      parseFailed + "The V2000 counts line declares 2 atoms and 1 bond, but the paste produced 1 atom and 0 bonds.");
+  });
+
+  it("names an unreadable lone V3000 atom and reports that zero were produced", () => {
+    const source = X.join(LF).replace("1 Cl 0", '1 "" 0');
+    refuse(source, "clipboard.molfile_parse_failed", parseFailed +
+      "The V3000 counts line declares 1 atom and 0 bonds, but the paste produced 0 atoms and 0 bonds. " +
+      "Atom 1 could not be read: its atom type is blank.");
+  });
+
+  it("refuses a skipped V3000 bond when the declaration needs it", () => {
+    const source = X.join(LF).replace("COUNTS 1 0", "COUNTS 1 1")
+      .replace("M  V30 END CTAB", 'M  V30 BEGIN BOND\nM  V30 1 1 "1"2 99\nM  V30 END BOND\nM  V30 END CTAB');
+    refuse(source, "clipboard.molfile_parse_failed",
+      parseFailed + "The V3000 counts line declares 1 atom and 1 bond, but the paste produced 1 atom and 0 bonds.");
+  });
+
+  const replaceField = (start: number, end: number, field: string) =>
+    [...F.slice(0, 4), F[4]!.slice(0, start) + field + F[4]!.slice(end), F[5]!].join(LF);
+  it.each([
+    [replaceField(31, 34, "   "), "V2000 atom 1 has an unreadable atom label."],
+    [replaceField(34, 36, " x"), "V2000 atom 1 has an invalid mass difference."],
+    [replaceField(36, 39, "  8"), "V2000 atom 1 has an invalid charge code."],
+    [replaceField(60, 63, "  x"), "V2000 atom 1 has an invalid atom-map number."],
+    [[...F.slice(0, -1), "M  CHG  1   1   ?", F[5]].join(LF), "V2000 atom 1 has an invalid M CHG charge."],
+    [[...F.slice(0, -1), "M  ISO  1   1   ?", F[5]].join(LF), "V2000 atom 1 has an invalid M ISO mass."],
+    [X.join(LF).replace("1 Cl 0", "1 42 0"), "V3000 atom 1 has an unreadable atom label."],
+    [X.join(LF).replace("Cl 0 0 0 0", "Cl 0 0 0 bad"), "V3000 atom 1 has an invalid atom-map number."],
+    ...["CHG=+x", "CHG=-1.5", "MASS=", "MASS=37x", "AAMAP=3x"].map(field => [
+      X.join(LF).replace("Cl 0 0 0 0", `Cl 0 0 0 0 ${field}`), `V3000 atom 1 has an invalid ${field.split("=")[0]} field.`
+    ])
+  ])("names the atom when a source field cannot be read (%s)", (source, reason) => {
+    refuse(source!, "clipboard.molfile_parse_failed", parseFailed + reason);
   });
 });
