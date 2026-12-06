@@ -119,7 +119,7 @@ function paste(text: string, document = createPhase4Document()) {
 const flatBlock = v2000("Flat", [[0, 0, 0, "C"], [1.5, 0, 0, "O"]], [[1, 2, 1, 0]]);
 const rxnPositions = ["reactant 1", "product 1", "agent 1"] as const;
 function rxnText(blocks: readonly string[], counts = "  1  1"): string {
-  return ["$RXN", "", "  ChemDraft", "", counts, ...blocks.flatMap(block => ["$MOL", block])].join("\n");
+  return ["$RXN", "", "  ChemDraft", "", counts, ...blocks.flatMap(block => ["$MOL", block.trimEnd()])].join("\n");
 }
 function pasteRxn(text: string, document = createPhase4Document()) {
   const payload = inspectClipboardPayload({ types: ["text/plain"], textItems: [{ type: "text/plain", text }] });
@@ -345,6 +345,7 @@ describe("with RDKit available", () => {
       const status = `RXN paste refused: ${label} is a 3D MOL block, and ${reason}`;
       expect(result.status).toBe(status);
       expect(result.warnings).toContainEqual({ code: "clipboard.rxn_3d_paste", message: status });
+      for (const { code } of alone.warnings) expect(result.warnings).toContainEqual({ code, message: status });
       // MainWindow records an undo entry only for a changed document.
       expect(result.document).toBe(document);
       expect(result.document.selection).toBe(document.selection);
@@ -364,6 +365,19 @@ describe("with RDKit available", () => {
 
   const relative = v3000.replace("M  V30 4 1 1 5", "M  V30 4 1 1 5 CFG=1")
     .replace("M  V30 END CTAB", "M  V30 BEGIN COLLECTION\nM  V30 MDLV30/STEREL1 ATOMS=(1 1)\nM  V30 END COLLECTION\nM  V30 END CTAB");
+  it.each(["STEREL1", "STEABS", "STERAC2"])("names a flat %s collection both alone and inside an RXN", group => {
+    const block = relative.replace("3D", "2D").replace("0.3 0.25 1 0", "0.3 0.25 0 0").replace("STEREL1", group);
+    expect(parseMolfileGraph(block, { includeZ: true }).atoms.every(atom => atom.z === 0)).toBe(true);
+    const alone = paste(block);
+    const reaction = pasteRxn(rxnText([flatBlock, block]));
+    const code = "clipboard.enhanced_stereo_group_not_kept";
+    const message = `The V3000 enhanced stereo group MDLV30/${group} is not kept in the editable molecule.`;
+    expect(alone.status).toContain(message);
+    expect(alone.warnings).toContainEqual({ code, message });
+    expect(reaction.status).toContain(`product 1: ${message}`);
+    expect(reaction.warnings).toContainEqual({ code, message: `product 1: ${message}` });
+    for (const result of [alone, reaction]) expect(getSelectedMolecule(result.document)?.structure.trimEnd()).toBe(block.trimEnd());
+  });
   const sru = carbonChain.replace("M  END", ["M  STY  1   1 SRU", "M  SAL   1  2   2   3",
     "M  SBL   1  2   1   3", "M  SMT   1 n", "M  SCN  1   1 EU", "M  END"].join("\n"));
   const sup = v3000Block("Expanded SUP", depthAtoms, depthBonds, ['1 SUP 0 ATOMS=(2 1 5) XBONDS=(3 1 2 3) LABEL="R"']);

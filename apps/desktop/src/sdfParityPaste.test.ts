@@ -278,6 +278,8 @@ describe("whole-text reads that succeed are unchanged", () => {
     expect(result.status).toBe("Pasted 2 editable RXN molecule blocks");
     expect(result.warnings).toEqual([
       { code: "clipboard.rxn_not_implemented", message: "The clipboard contains RXN text, but RXN paste is not implemented yet." },
+      { code: flatImport.code, message: `reactant 1: ${flatImport.message}` },
+      { code: flatImport.code, message: `product 1: ${flatImport.message}` },
       { code: "clipboard.rxn_mol_blocks_imported", message: "ChemDraft extracted editable MOL blocks from the RXN clipboard " +
         "payload; reaction arrows, roles, and layout are not imported yet." }
     ]);
@@ -285,6 +287,51 @@ describe("whole-text reads that succeed are unchanged", () => {
     expect(molecules).toHaveLength(2);
     await expectIdentity(molecules[0]!, F.join(LF), fluorine, 0);
     await expectIdentity(molecules[1]!, CL.join(LF), chlorine, 1);
+  });
+});
+
+describe("RXN block boundaries and per-block warnings", () => {
+  const react = (lines: string[], document = createPhase4Document()) =>
+    applyClipboardPastePayload(document, inspect(lines.join(CRLF)), point);
+  const header = RXN.slice(0, 5);
+
+  it.each([
+    ["missing second marker", [...header, "$MOL", ...F, ...CL], /product 1.*missing.*\$MOL/],
+    ["missing first terminator", [...header, "$MOL", ...F.slice(0, -1), "$MOL", ...CL], /reactant 1.*unterminated/],
+    ["unterminated headerless reactant", [...header, "$MOL", ...F.slice(3, -1), "$MOL", ...CL.slice(3)], /reactant 1.*unterminated/],
+    ["short unreadable reactant before headerless product", [...header, "$MOL", "junk", "M  END", "$MOL", ...CL.slice(3)],
+      /reactant 1 could not be read/],
+    ["missing final terminator", RXN.slice(0, -1), /product 1.*unterminated/],
+    ["padded marker", [...header, "$MOL", ...F, "$MOL ", ...CL], /product 1.*missing.*\$MOL/],
+    ["intervening blank", [...header, "$MOL", ...F, "", "$MOL", ...CL], /product 1.*missing.*\$MOL/],
+    ["extra block", [...RXN, "$MOL", ...F], /after the 2 molecule blocks/],
+    ["invalid agent count", [...header.slice(0, 4), "  1  1 -1", ...RXN.slice(5)], /header.*counts/],
+    ["missing agent", [...header.slice(0, 4), "  1  1  1", ...RXN.slice(5)], /agent 1.*missing.*\$MOL/]
+  ] as const)("refuses %s without changing the document or selection", (_name, lines, reason) => {
+    const document = paste(F.join(LF)).document;
+    const result = react([...lines], document);
+    expect(result.status).toMatch(reason);
+    expect(result.warnings).toContainEqual({ code: "clipboard.rxn_block_unreadable", message: result.status });
+    expect(result.document).toBe(document);
+    expect(result.selectedObjectId).toBeUndefined();
+  });
+
+  it.each([0, 2])("preserves literal $MOL on MOL header line %i", line => {
+    const block = F.map((value, index) => index === line ? "$MOL" : value);
+    const result = react([...header, "$MOL", ...block, "$MOL", ...CL]);
+    expect(result.status).toBe("Pasted 2 editable RXN molecule blocks");
+    const molecules = result.document.pages[0]!.objects.filter((o): o is MoleculeObject => o.type === "molecule");
+    expect(molecules.map(molecule => molecule.structure)).toEqual([block.join(LF), CL.join(LF)]);
+    expect(molecules.map(molecule => molecule.atoms[0]?.element)).toEqual(["F", "Cl"]);
+  });
+
+  it.each([[RAD, singlet.message], [MAP, mapSuffix]] as const)("labels each product's standalone notices", (block, notice) => {
+    const alone = paste(block.join(LF));
+    const result = react([...header, "$MOL", ...F, "$MOL", ...block]);
+    expect(result.status).toContain(`product 1: ${notice}`);
+    for (const { code, message } of alone.warnings) {
+      expect(result.warnings).toContainEqual({ code, message: `product 1: ${message}` });
+    }
   });
 });
 

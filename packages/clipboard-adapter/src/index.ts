@@ -184,11 +184,9 @@ export interface ParsedMolfileGraph {
 export interface ExtractedRxnMolfileBlock {
   format: ClipboardMolfileFormat;
   text: string;
-  /**
-   * 0-based ordinal of this block's `$MOL` marker in the RXN file, counting blocks that were
-   * skipped as unreadable, so the block keeps its reactant/product place in the counts line.
-   */
+  /** Zero-based position among the molecules declared by the RXN header. */
   blockIndex: number;
+  label: string;
 }
 
 const textLikeTypePatterns = [
@@ -989,7 +987,7 @@ interface MolfilePasteTable {
   bonds: MolfilePasteBondRow[];
   unexpectedAtoms?: { z?: number }[];
   groupTypes: string[];
-  enhancedStereo: boolean;
+  enhancedStereoGroups: string[];
   atomLists: boolean;
   countMismatch: boolean;
   unreadRecords: boolean;
@@ -1056,7 +1054,7 @@ function readV2000PasteTable(lines: string[]): MolfilePasteTable {
       return !match || match[2]!.trim().split(/\s+/).length !== Number(match[1]) * 2;
     });
   return {
-    source, atoms, bonds, groupTypes, countMismatch, unreadRecords, format: "molfile-v2000", enhancedStereo: false,
+    source, atoms, bonds, groupTypes, countMismatch, unreadRecords, format: "molfile-v2000", enhancedStereoGroups: [],
     // A bad counts line can put a depth-bearing atom outside the declared atom rows.
     unexpectedAtoms: unreadRecords ? records.slice(atomCount).filter(isV2000AtomLine)
       .map(line => ({ z: readMolfileDepth(parseV2000AtomLine(line).depthField) })) : undefined,
@@ -1110,6 +1108,7 @@ function readV3000PasteTable(lines: string[]): MolfilePasteTable {
   const groupTypes: string[] = [];
   const atomRows = new Map<number, { prefix: string; fields: string[] }>();
   const bondRows = new Map<number, number>();
+  const enhancedStereoGroups = new Set<string>();
   const sections = new Set<string>();
   let section: string | undefined;
   let counts: RegExpExecArray | null | undefined;
@@ -1150,6 +1149,8 @@ function readV3000PasteTable(lines: string[]): MolfilePasteTable {
       if (![id, order, from, to].every(field => /^[+-]?\d+$/.test(field ?? "")) ||
         properties.length > 1 || properties.some(field => !/^CFG=[0-3]$/.test(field))) unreadRecords = true;
     } else if (section === "COLLECTION") {
+      const group = /^MDLV30\/(?:STEABS|STER(?:EL|AC)\d*)\b/.exec(line)?.[0];
+      if (group) enhancedStereoGroups.add(group);
       if (!/^MDLV30\/STEABS\s+ATOMS=\(\d+(?:\s+\d+)+\)$/.test(line)) unreadRecords = true;
     } else {
       if (section === "SGROUP") groupTypes.push(line.split(/\s+/)[1] ?? "");
@@ -1162,7 +1163,7 @@ function readV3000PasteTable(lines: string[]): MolfilePasteTable {
   if (!groupTypes.length && (sections.has("SGROUP") || Number(counts?.[3]) > 0)) groupTypes.push("");
   return {
     source, atoms, bonds, groupTypes, countMismatch, unreadRecords, atomLists: false, format: "molfile-v3000",
-    enhancedStereo: body.some(line => /^MDLV30\/STER(?:EL|AC)/.test(line)),
+    enhancedStereoGroups: [...enhancedStereoGroups],
     stereoWitness(wedgeRow) {
       const planar = wedgeRow !== undefined;
       const rewritten = body.map((line, index) => {
@@ -1179,43 +1180,72 @@ function readV3000PasteTable(lines: string[]): MolfilePasteTable {
   };
 }
 
+function rxnCounts(line = "") {
+  // CTfile counts occupy three columns each. Also accept separated, unpadded fields.
+  const fields = /^\s*(\d{1,3})\s+(\d{1,3})(?:\s+(\d{1,3}))?\s*$/.exec(line)
+    ?? /^([ \d]{3})([ \d]{3})([ \d]{3})?$/.exec(line.trimEnd());
+  if (!fields || !fields.slice(1).every(field => field === undefined || /^ *\d+$/.test(field))) return undefined;
+  return { reactants: Number(fields[1]), products: Number(fields[2]), agents: Number(fields[3] ?? 0) };
+}
+
+function rxnMolBodyStart(lines: readonly string[], start: number): number {
+  for (const length of [0, 1, 3]) {
+    const index = start + length;
+    const line = lines[index] ?? "";
+    if (!v2000Tagged.test(line) && !v3000Tagged.test(line) && !shortV2000CountsLine.test(line)) continue;
+    // A compact or headerless connection table proves its start with its first record.
+    // Never look past its atoms for a counts-shaped title in a later block.
+    const next = lines[index + 1] ?? "";
+    if (length !== 3 && !isV2000AtomLine(next) && !/^M  V30\s+BEGIN\s+CTAB\s*$/.test(next)) continue;
+    // A short, unreadable block ("junk", "M  END") still owns its terminator.
+    for (let header = start; header < index; header++) {
+      if (lines[header]?.trimEnd() === "M  END" && lines[header + 1] === "$MOL") return start;
+    }
+    return index;
+  }
+  return start;
+}
+
+/** Read every block in header order or refuse the reaction. A MOL title or comment may literally be "$MOL". */
 export function extractRxnMolfileBlocks(rxnfile: string): ExtractedRxnMolfileBlock[] {
-  const normalized = normalizeClipboardText(rxnfile);
-  if (!looksLikeRxnfile(normalized)) {
-    return [];
-  }
-
-  const lines = normalized.split("\n");
+  const lines = normalizeClipboardText(rxnfile).trimStart().split("\n");
+  if (lines[0]?.trimEnd() !== "$RXN" || lines.length === 1) return [];
+  // Length-prefixed clipboard RXNs can have just one program line before the counts.
+  const fullHeaderCounts = rxnCounts(lines[4]);
+  const compactHeader = !fullHeaderCounts && lines[3] === "$MOL";
+  const counts = compactHeader ? rxnCounts(lines[2]) : fullHeaderCounts;
+  if (!counts) throw new Error("RXN paste refused: the header's reactant, product and agent counts could not be read.");
+  const { reactants, products, agents } = counts;
+  const total = reactants + products + agents;
   const blocks: ExtractedRxnMolfileBlock[] = [];
-  // Every `$MOL` marker's ordinal in the file, numbered from the lines themselves: the loop below
-  // jumps past a block's lines, and a block missing its M  END can run over a later marker.
-  const markerOrdinals = new Map<number, number>();
-  lines.forEach((line, lineIndex) => {
-    if (line.trim() === "$MOL") markerOrdinals.set(lineIndex, markerOrdinals.size);
-  });
-  for (let index = 0; index < lines.length; index += 1) {
-    if (lines[index]?.trim() !== "$MOL") {
-      continue;
+  const unreadable: string[] = [];
+  let cursor = compactHeader ? 3 : 5;
+  for (let i = 0; i < total; i++) {
+    const label = i < reactants ? `reactant ${i + 1}` : i < reactants + products
+      ? `product ${i - reactants + 1}` : `agent ${i - reactants - products + 1}`;
+    if (lines[cursor] !== "$MOL") throw new Error(`RXN paste refused: ${label} is missing its $MOL line.`);
+    const start = cursor + 1;
+    // Protect free-text MOL headers from delimiter interpretation, including the compact
+    // one-line header used by length-prefixed clipboard data. A headerless table starts at zero.
+    cursor = rxnMolBodyStart(lines, start);
+    while (cursor < lines.length && lines[cursor]!.trimEnd() !== "M  END" && lines[cursor] !== "$MOL") cursor++;
+    if (lines[cursor]?.trimEnd() !== "M  END") {
+      throw new Error(`RXN paste refused: ${label} is unterminated (missing M  END).`);
     }
-
-    const blockIndex = markerOrdinals.get(index)!;
-    const blockLines: string[] = [];
-    for (let lineIndex = index + 1; lineIndex < lines.length; lineIndex += 1) {
-      const line = lines[lineIndex] ?? "";
-      blockLines.push(line);
-      if (line.trim() === "M  END") {
-        index = lineIndex;
-        break;
-      }
-    }
-
-    const text = blockLines.join("\n");
+    const text = lines.slice(start, ++cursor).join("\n");
     const format = detectMolfileFormat(text);
-    if (format) {
-      blocks.push({ format, text, blockIndex });
-    }
+    if (format) blocks.push({ format, text, blockIndex: i, label });
+    else unreadable.push(label);
   }
-
+  while (cursor < lines.length && lines[cursor]!.trim() === "") cursor++;
+  if (cursor < lines.length) {
+    throw new Error(`RXN paste refused: unexpected data after the ${total} molecule blocks declared by the header.`);
+  }
+  if (unreadable.length) {
+    const labels = unreadable.length === 1 ? unreadable[0] : unreadable.slice(0, -1).join(", ") + " and " + unreadable.at(-1);
+    throw new Error(`RXN paste refused: ${labels} could not be read as ${unreadable.length === 1 ? "a MOL block" : "MOL blocks"}; ` +
+      `pasting only ${blocks.length} of the ${total} molecules would change the reaction.`);
+  }
   return blocks;
 }
 
