@@ -2022,7 +2022,10 @@ function unreadableV3000Field(name: string, value: string | undefined): string {
 function joinV3000ContinuationLines(rawLines: readonly string[]): string[] {
   const joined: string[] = [];
   let pending: string | undefined;
-  for (const raw of rawLines) {
+  for (const untrimmed of rawLines) {
+    // Trimmed before the prefix is recognised, so an empty record of any indentation (" M  V30")
+    // is the same blank line as a bare one: never a skipped record, never counted.
+    const raw = untrimmed.trim();
     const isBlockLine = /^M  V30(\s|$)/.test(raw);
     // A continuation's leading whitespace may separate fields across the wrap.
     const body = pending !== undefined && isBlockLine

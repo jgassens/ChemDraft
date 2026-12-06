@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { JSDOM } from "jsdom";
 import roundingCases from "./clipboardSizeRounding.json";
 import {
+  assertMolfilePasteCounts,
   MAX_CLIPBOARD_BYTES, MAX_CLIPBOARD_TEXT_BYTES, clipboardTextByteLength, clipboardSizeRefusalMessage,
   guardClipboardPayload,
   detectMolfileFormat,
@@ -1468,5 +1469,48 @@ describe("findSingleReadableSdRecord", () => {
     const many = [">  <NOTE>", "$$$$".repeat(5000), ""];
     expect(findSingleReadableSdRecord([...D, S, ...CL, ...many].join(LF)))
       .toEqual({ text: [...CL, ...many].join(LF), format: "molfile-v2000", leftOut: 1 });
+  });
+});
+
+describe("indented empty V3000 records are blank lines, not skipped records", () => {
+  const table = (counts: string, atoms: string[], bonds: string[]) => [
+    "ChemDraft V3000", "  ChemDraft", "",
+    "  0  0  0  0  0  0            999 V3000",
+    "M  V30 BEGIN CTAB",
+    `M  V30 COUNTS ${counts} 0 0 0`,
+    "M  V30 BEGIN ATOM", ...atoms, "M  V30 END ATOM",
+    "M  V30 BEGIN BOND", ...bonds, "M  V30 END BOND",
+    "M  V30 END CTAB", "M  END", ""
+  ].join("\n");
+  const check = (text: string) => assertMolfilePasteCounts(text, parseMolfileGraph(text));
+  const indentedEmpty = [" M  V30", " M  V30 ", "  M  V30", "\tM  V30 \t"];
+
+  it("refuses a declared atom replaced by an indented empty record", () => {
+    for (const blank of indentedEmpty) {
+      const text = table("2 0", ["M  V30 1 C 0 0 0 0", blank], []);
+      const graph = parseMolfileGraph(text);
+      expect(graph.atoms).toHaveLength(1);
+      expect(graph.warnings ?? []).toEqual([]);
+      expect(() => check(text)).toThrow("The V3000 counts line declares 2 atoms and 0 bonds, but the paste produced 1 atom and 0 bonds.");
+    }
+  });
+
+  it("refuses a declared bond replaced by an indented empty record", () => {
+    for (const blank of indentedEmpty) {
+      const text = table("2 2", ["M  V30 1 C 0 0 0 0", "M  V30 2 C 1 0 0 0"], ["M  V30 1 1 1 2", blank]);
+      const graph = parseMolfileGraph(text);
+      expect(graph.bonds).toHaveLength(1);
+      expect(graph.warnings ?? []).toEqual([]);
+      expect(() => check(text)).toThrow("The V3000 counts line declares 2 atoms and 2 bonds, but the paste produced 2 atoms and 1 bond.");
+    }
+  });
+
+  it("pastes normally, with no warning, when counts match around an indented empty record", () => {
+    const text = table("2 1", ["M  V30 1 C 0 0 0 0", " M  V30", "M  V30 2 O 1 0 0 0"], [" M  V30 ", "M  V30 1 1 1 2"]);
+    const graph = parseMolfileGraph(text);
+    expect(graph.atoms).toHaveLength(2);
+    expect(graph.bonds).toHaveLength(1);
+    expect(graph.warnings ?? []).toEqual([]);
+    expect(() => check(text)).not.toThrow();
   });
 });
