@@ -4,6 +4,7 @@ import roundingCases from "./clipboardSizeRounding.json";
 import {
   MAX_CLIPBOARD_BYTES, MAX_CLIPBOARD_TEXT_BYTES, clipboardTextByteLength, clipboardSizeRefusalMessage,
   guardClipboardPayload,
+  assertMolfilePasteCounts,
   detectMolfileFormat,
   extractRxnMolfileBlocks,
   findSingleReadableSdRecord,
@@ -15,6 +16,7 @@ import {
   looksLikeSmiles,
   looksLikeSmilesStrict,
   parseMolfileGraph,
+  readMolfileCtab,
   smilesListCandidates,
   smilesListTokens,
   smilesListDecision
@@ -1468,5 +1470,161 @@ describe("findSingleReadableSdRecord", () => {
     const many = [">  <NOTE>", "$$$$".repeat(5000), ""];
     expect(findSingleReadableSdRecord([...D, S, ...CL, ...many].join(LF)))
       .toEqual({ text: [...CL, ...many].join(LF), format: "molfile-v2000", leftOut: 1 });
+  });
+});
+
+describe("MOL connection table: one record list, read fail-closed", () => {
+  const LF = "\n";
+  const CO = [
+    "methanol", "  ChemDraft         2D", "",
+    "  2  1  0  0  0  0  0  0  0  0999 V2000",
+    "    0.0000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0",
+    "    1.5000    0.0000    0.0000 O   0  0  0  0  0  0  0  0  0  0  0  0",
+    "  1  2  1  0  0  0  0",
+    "M  END"
+  ];
+  /** A V3000 N-F table (2 atoms, 1 bond: the same counts as C-O), every line prefixed by `indent`. */
+  const nf = (indent: string, atoms = ["M  V30 1 N 0 0 0 0", "M  V30 2 F 1.5 0 0 0"]) => [
+    "  0  0  0     0  0            999 V3000",
+    "M  V30 BEGIN CTAB", `M  V30 COUNTS ${atoms.length} 1 0 0 0`, "M  V30 BEGIN ATOM", ...atoms, "M  V30 END ATOM",
+    "M  V30 BEGIN BOND", "M  V30 1 1 1 2", "M  V30 END BOND", "M  V30 END CTAB", "M  END"
+  ].map(line => indent + line);
+  const X = (atoms: string[], counts = `${atoms.length} 0`) => [
+    "chlorine", "  ChemDraft         2D", "",
+    "  0  0  0     0  0            999 V3000",
+    "M  V30 BEGIN CTAB", `M  V30 COUNTS ${counts} 0 0 0`, "M  V30 BEGIN ATOM", ...atoms, "M  V30 END ATOM",
+    "M  V30 END CTAB", "M  END"
+  ];
+  const elements = (text: string) => parseMolfileGraph(text).atoms.map(atom => atom.element);
+  const refusal = (index: number, line: string, reason: string) => `MOL paste refused: line ${index} ("${line}") ${reason}`;
+  const indented = "is an M  V30 record indented with whitespace inside the connection table; it is neither read nor skipped.";
+  const singleSpaceEnd = 'is not the M  END terminator (written "M  END", with two spaces); the connection table is not read past it.';
+
+  it.each([["two spaces", "  "], ["a tab", "\t"], ["no indent", ""]])(
+    "reads the V2000 structure of an SD record whose NOTE field holds a V3000 N-F table (%s)", (_name, indent) => {
+      const text = [...CO, ">  <NOTE>", ...nf(indent), "", "$$$$", ""].join(LF);
+      expect(detectMolfileFormat(text)).toBe("molfile-v2000");
+      const graph = parseMolfileGraph(text);
+      expect(graph.atoms.map(atom => atom.element)).toEqual(["C", "O"]);
+      expect(graph.bonds).toHaveLength(1);
+      const ctab = readMolfileCtab(text);
+      expect(ctab.end).toBe(7);
+      expect(ctab.records.map(record => record.text)).toEqual(CO.slice(4, 7));
+      expect(() => assertMolfilePasteCounts(text, graph)).not.toThrow();
+      // The count check reads the V2000 table too, never the table in the data field.
+      const nff = [...CO, ">  <NOTE>", ...nf(indent, ["M  V30 1 N 0 0 0 0", "M  V30 2 F 1.5 0 0 0", "M  V30 3 F 3 0 0 0"]), "", "$$$$"]
+        .join(LF);
+      expect(() => assertMolfilePasteCounts(nff, graph)).not.toThrow();
+      expect(() => assertMolfilePasteCounts(nff, { atoms: [1, 2, 3], bonds: [1] }))
+        .toThrow("The V2000 counts line declares 2 atoms and 1 bond, but the paste produced 3 atoms and 1 bond.");
+    });
+
+  it("refuses a continued COUNTS record followed by plain text and an indented M  V30 line", () => {
+    const lines = [
+      ...X([]).slice(0, 5), "M  V30 COUNTS 2 -", "plain text", "  M  V30 1 0 0 0",
+      "M  V30 BEGIN ATOM", "M  V30 1 Cl 0 0 0 0", "M  V30 2 Cl 1.5 0 0 0", "M  V30 END ATOM",
+      "M  V30 BEGIN BOND", "M  V30 1 1 1 2", "M  V30 END BOND", "M  V30 END CTAB", "M  END"
+    ];
+    const reason = 'MOL paste refused: line 6 ends with "-", continuing a V3000 record, but the next line, ';
+    expect(() => parseMolfileGraph(lines.join(LF))).toThrow(`${reason}line 7 ("plain text"), is not an M  V30 line.`);
+    expect(() => readMolfileCtab(lines.join(LF))).toThrow(`${reason}line 7 ("plain text"), is not an M  V30 line.`);
+    // Without the plain text, the indented line is no continuation either; nor is a blank line.
+    const direct = lines.filter(line => line !== "plain text").join(LF);
+    expect(() => parseMolfileGraph(direct)).toThrow(`${reason}line 7 ("  M  V30 1 0 0 0"), is not an M  V30 line.`);
+    const blank = lines.map(line => line === "plain text" ? "" : line).join(LF);
+    expect(() => parseMolfileGraph(blank)).toThrow(`${reason}line 7 (""), is not an M  V30 line.`);
+    // A continuation must reach an M  V30 line before the table ends.
+    const last = [...X(["M  V30 1 Cl 0 0 0 0 -"]).slice(0, 8), "M  END"].join(LF);
+    expect(() => parseMolfileGraph(last)).toThrow('line 8 ends with "-", continuing a V3000 record, but the next line, ' +
+      'line 9 ("M  END"), is not an M  V30 line.');
+  });
+
+  it("still joins a continuation followed directly by an M  V30 line", () => {
+    const text = X(["M  V30 1 Cl 0 0 0 0 -", "M  V30 CHG=-1"], "1 0").join(LF);
+    const graph = parseMolfileGraph(text);
+    expect(graph.atoms.map(atom => [atom.element, atom.formalCharge])).toEqual([["Cl", -1]]);
+    expect(readMolfileCtab(text).records.map(record => [record.line, record.text]))
+      .toContainEqual([8, "1 Cl 0 0 0 0 CHG=-1"]);
+    expect(() => assertMolfilePasteCounts(text, graph)).not.toThrow();
+  });
+
+  it.each([["two spaces", "  "], ["a tab", "\t"], ["one space", " "]])(
+    "refuses an M  V30 record indented with %s inside a CTAB, naming the line", (_name, indent) => {
+      const line = `${indent}M  V30 2 F 1.5 0 0 0`;
+      for (const counts of ["1 0", "2 0"]) {
+        const text = X(["M  V30 1 Cl 0 0 0 0", line], counts).join(LF);
+        expect(() => parseMolfileGraph(text)).toThrow(refusal(9, line, indented));
+        expect(() => assertMolfilePasteCounts(text, { atoms: [1], bonds: [] })).toThrow(refusal(9, line, indented));
+      }
+      // The same line inside a V2000 table.
+      const v2000 = [...CO.slice(0, 7), `${indent}M  V30 BEGIN CTAB`, "M  END"].join(LF);
+      expect(() => parseMolfileGraph(v2000)).toThrow(refusal(8, `${indent}M  V30 BEGIN CTAB`, indented));
+    });
+
+  it("refuses a second table after a single-space M END", () => {
+    const F = ["fluorine", "  ChemDraft         2D", "",
+      "  1  0  0  0  0  0  0  0  0  0999 V2000",
+      "    0.0000    0.0000    0.0000 F   0  0  0  0  0  0  0  0  0  0  0  0"];
+    const CL = X(["M  V30 1 Cl 0 0 0 0"]);
+    const v2000Cl = ["chlorine", "  ChemDraft         2D", "", "  1  0  0  0  0  0  0  0  0  0999 V2000",
+      "    0.0000    0.0000    0.0000 Cl  0  0  0  0  0  0  0  0  0  0  0  0", "M  END"];
+    for (const second of [CL, v2000Cl]) {
+      const text = [...F, "M END", ...second].join(LF);
+      expect(() => parseMolfileGraph(text)).toThrow(refusal(6, "M END", singleSpaceEnd));
+      expect(() => assertMolfilePasteCounts(text, { atoms: [1], bonds: [] })).toThrow(refusal(6, "M END", singleSpaceEnd));
+    }
+    // A V3000 table ended by a single-space M END, before a V2000 table.
+    const v3000First = [...CL.slice(0, -1), " M END ", ...v2000Cl].join(LF);
+    expect(() => parseMolfileGraph(v3000First)).toThrow(refusal(11, " M END", singleSpaceEnd));
+  });
+
+  it("refuses a second BEGIN CTAB and an SD separator before M  END", () => {
+    const rgroup = [...X(["M  V30 1 Cl 0 0 0 0"]).slice(0, -1), "M  V30 BEGIN RGROUP 1", "M  V30 BEGIN CTAB",
+      "M  V30 COUNTS 1 0 0 0 0", "M  V30 BEGIN ATOM", "M  V30 1 F 0 0 0 0", "M  V30 END ATOM", "M  V30 END CTAB",
+      "M  V30 END RGROUP", "M  END"].join(LF);
+    expect(() => parseMolfileGraph(rgroup))
+      .toThrow(refusal(12, "M  V30 BEGIN CTAB", "starts a second connection table before the first one's M  END."));
+    const unterminated = [...X(["M  V30 1 Cl 0 0 0 0"]).slice(0, -1), "$$$$", ...CO, "$$$$"].join(LF);
+    expect(() => parseMolfileGraph(unterminated)).toThrow('MOL paste refused: the SD record separator on line 11 ("$$$$") ' +
+      "ends the record before its connection table reaches M  END.");
+  });
+
+  it("reads a V2000 alias whose text looks like M  V30 BEGIN CTAB as the alias, not a record", () => {
+    const text = [...CO.slice(0, 7), "A    1", "M  V30 BEGIN CTAB", "M  END"].join(LF);
+    expect(detectMolfileFormat(text)).toBe("molfile-v2000");
+    const graph = parseMolfileGraph(text);
+    expect(graph.atoms.map(atom => atom.element)).toEqual(["C", "O"]);
+    expect(readMolfileCtab(text).records.at(-1)).toEqual({ line: 9, text: "M  V30 BEGIN CTAB", data: true });
+    expect(() => assertMolfilePasteCounts(text, graph)).not.toThrow();
+    // Alias text is never read as a property line either.
+    const charged = [...CO.slice(0, 7), "A    1", "M  CHG  1   1   1", "M  END"].join(LF);
+    expect(parseMolfileGraph(charged).atoms.map(atom => atom.formalCharge)).toEqual([0, 0]);
+  });
+
+  it.each(["M  V30", "M  V30   "])("never counts an empty %j record as an atom", empty => {
+    const declaredTwo = X(["M  V30 1 Cl 0 0 0 0", empty], "2 0").join(LF);
+    const graph = parseMolfileGraph(declaredTwo);
+    expect(graph.atoms).toHaveLength(1);
+    expect(graph.warnings.map(warning => warning.code)).not.toContain("clipboard.v3000_atom_skipped");
+    expect(readMolfileCtab(declaredTwo).records.map(record => record.text)).not.toContain("");
+    expect(() => assertMolfilePasteCounts(declaredTwo, graph))
+      .toThrow("The V3000 counts line declares 2 atoms and 0 bonds, but the paste produced 1 atom and 0 bonds.");
+    const declaredOne = X(["M  V30 1 Cl 0 0 0 0", empty], "1 0").join(LF);
+    expect(elements(declaredOne)).toEqual(["Cl"]);
+    expect(() => assertMolfilePasteCounts(declaredOne, parseMolfileGraph(declaredOne))).not.toThrow();
+  });
+
+  it.each(["  M  V30", "\tM  V30", " M  V30  "])("refuses an indented empty %j record instead of counting it", empty => {
+    const text = X(["M  V30 1 Cl 0 0 0 0", empty], "2 0").join(LF);
+    expect(() => parseMolfileGraph(text)).toThrow(refusal(9, empty.trimEnd(), indented));
+  });
+
+  it("finds the V3000 table once in a whole SD item, before the item's first M  END", () => {
+    const text = [">  <NOTE>", "sample", "", "$$$$", ...X(["M  V30 1 Cl 0 0 0 0"]), ">  <NOTE>",
+      ...nf("  "), "", "$$$$"].join(LF);
+    expect(elements(text)).toEqual(["Cl"]);
+    const ctab = readMolfileCtab(text);
+    expect([ctab.begin, ctab.end]).toEqual([8, 14]);
+    expect(() => assertMolfilePasteCounts(text, parseMolfileGraph(text))).not.toThrow();
   });
 });
