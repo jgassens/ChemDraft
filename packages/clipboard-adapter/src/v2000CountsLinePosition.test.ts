@@ -163,6 +163,16 @@ describe("headerless CTABs of 1, 2 and 3 atoms, tagged or not, with leading blan
   });
 });
 
+describe("a blank line inside the declared atom block", () => {
+  it("refuses instead of reading a shortened atom block", () => {
+    const text = ["methanol", "  Other", "", "  2  0  0  0  0  0  0  0  0  0999 V2000",
+      methanol.atoms[0]!, "", methanol.atoms[1]!, "M  END"].join("\n");
+    expect(() => parseMolfileGraph(text)).toThrow(
+      "MOL paste refused: the counts line declares 2 atoms but only 1 atom rows were read."
+    );
+  });
+});
+
 describe("a counts line declaring no atoms never hides atom records", () => {
   const loose = ["0 0 0 C 0 0 0", "1 0 0 O 0 0 0", "2 0 0 N 0 0 0"];
 

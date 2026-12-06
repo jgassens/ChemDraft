@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import { inspectClipboardPayload, parseMolfileGraph } from "@chemdraft/clipboard-adapter";
-import { serializeDocument } from "@chemdraft/chem-core";
-import { chemicalIdentitySource, molfileHasDepth } from "@chemdraft/document-workflow-core";
+import { assertMolfilePasteCounts, inspectClipboardPayload, parseMolfileGraph } from "@chemdraft/clipboard-adapter";
+import { serializeDocument, type MoleculeObject } from "@chemdraft/chem-core";
+import { chemicalIdentitySource, molfileAtomMapNumbers, molfileHasDepth } from "@chemdraft/document-workflow-core";
 import * as rdkitAdapter from "@chemdraft/rdkit-adapter";
 import { compositionFromRdkitJson, ensureRdkit, type RdkitMinimalModule } from "@chemdraft/rdkit-adapter";
 import {
@@ -115,6 +115,20 @@ function paste(text: string, document = createPhase4Document()) {
   return applyClipboardPastePayload(document, payload, point);
 }
 
+// RXN text whose `$MOL` blocks go through the same reader as a standalone MOL paste.
+const flatBlock = v2000("Flat", [[0, 0, 0, "C"], [1.5, 0, 0, "O"]], [[1, 2, 1, 0]]);
+const rxnPositions = ["reactant 1", "product 1", "agent 1"] as const;
+function rxnText(blocks: readonly string[], counts = "  1  1"): string {
+  return ["$RXN", "", "  ChemDraft", "", counts, ...blocks.flatMap(block => ["$MOL", block])].join("\n");
+}
+function pasteRxn(text: string, document = createPhase4Document()) {
+  const payload = inspectClipboardPayload({ types: ["text/plain"], textItems: [{ type: "text/plain", text }] });
+  expect(payload.kind).toBe("rxnfile");
+  return applyClipboardPastePayload(document, payload, point);
+}
+const moleculesOf = (document: ReturnType<typeof createPhase4Document>) =>
+  document.pages[0]!.objects.filter((object): object is MoleculeObject => object.type === "molecule");
+
 function identity(text: string) {
   const mol = rdkit.get_mol(text, JSON.stringify({ removeHs: false }));
   if (!mol) throw new Error("RDKit could not read the fixture.");
@@ -148,14 +162,18 @@ it("pastes equal and one-unit z spreads through the planar path with the engine 
     expect(molecule.bonds[3]?.display?.bondStyle).toBe("wedge");
   }
   expect(molfileHasDepth(parseMolfileGraph(planar(2.0002), { includeZ: true }).atoms)).toBe(true);
+  // Flat RXN blocks keep the flat reader: no engine, wedges kept as drawn.
+  const rxn = pasteRxn(rxnText([planar(2), planar(2.0001)]));
+  expect(rxn.status).toBe("Pasted 2 editable RXN molecule blocks");
+  const rxnMolecules = moleculesOf(rxn.document);
+  expect(rxnMolecules).toHaveLength(2);
+  for (const molecule of rxnMolecules) expect(molecule.bonds[3]?.display?.bondStyle).toBe("wedge");
   expect(loadRdkitWithAppLoader).not.toHaveBeenCalled();
 });
 
 it.each([
   ["V2000 blank z", v2000("Blank z", [[0, 0, 2, "C"], [1.5, 0, 2, "O"]], [[1, 2, 1, 0]])
     .replace(coordinate(2) + " O", " ".repeat(10) + " O"), "V2000"],
-  ["V3000 missing z and map", withDepthSpread(2, 2).replace("2 O 1.5 0 2 0", "2 O 1.5 0"), "V3000"],
-  ["V3000 missing z", withDepthSpread(2, 2).replace("2 O 1.5 0 2 0", "2 O 1.5 0 0"), "V3000"],
   ["V3000 tolerance boundary", withDepthSpread(2, 2.0001), "V3000"]
 ])("pastes %s through the legacy flat reader while the engine is cold", (_name, text, version) => {
   const result = paste(text);
@@ -167,6 +185,177 @@ it.each([
   expect(loadRdkitWithAppLoader).not.toHaveBeenCalled();
 });
 
+// Round 7: base 0b0a70dfd pasted a short flat row that ends before its aamap field as an unmapped
+// atom; refusing it as an invalid map was a regression.
+it.each(["2 O 1.5 0", "2 O 1.5 0 0"])("pastes a flat V3000 row without an aamap field as unmapped oxygen: %s", row => {
+  const text = withDepthSpread(2, 2).replace("2 O 1.5 0 2 0", row);
+  const result = paste(text);
+  expect(result.status).toBe("Pasted editable MOL V3000 structure");
+  expect(getSelectedMolecule(result.document)?.atoms.map(atom => [atom.element, atom.formalCharge])).toEqual([["C", 0], ["O", 0]]);
+  expect(molfileAtomMapNumbers(text)).toEqual([]);
+  expect(loadRdkitWithAppLoader).not.toHaveBeenCalled();
+});
+
+const oxygenRow = atomLine([1.5, 0, 2, "O"]);
+const replaceOxygenRow = (row: string) =>
+  v2000("Blank z", [[0, 0, 2, "C"], [1.5, 0, 2, "O"]], [[1, 2, 1, 0]]).replace(oxygenRow, row);
+
+it("pastes oxygen from a loose atom row with only x and y", () => {
+  const result = paste(replaceOxygenRow("1.5 0 O"));
+  expect(result.status).toBe("Pasted editable MOL V2000 structure");
+  expect(getSelectedMolecule(result.document)?.atoms.map(atom => atom.element)).toEqual(["C", "O"]);
+});
+
+it.each(["1.5 0", "1.5 0 2", "1.5 0 2 0 0", oxygenRow.slice(0, 31) + "   " + oxygenRow.slice(34)])(
+  "refuses a missing atom label and identifies the affected atom", row => {
+    const document = createPhase4Document();
+    const result = paste(replaceOxygenRow(row), document);
+    expect(result.status).toContain("V2000 atom 2 has an unreadable atom label");
+    expect(result.document).toBe(document);
+  }
+);
+
+it("reports the oxygen map in a flat V2000 paste with a blank depth column", () => {
+  const row = oxygenRow.slice(0, 20) + " ".repeat(10) + oxygenRow.slice(30, 60) + "  7" + oxygenRow.slice(63);
+  const result = paste(replaceOxygenRow(row));
+  expect(result.status).toContain("atom-map numbers are not kept yet");
+  expect(getSelectedMolecule(result.document)?.atoms.map(atom => atom.element)).toEqual(["C", "O"]);
+});
+
+it.each([
+  ["V2000", ["1 0 V2000", "    0.0000".repeat(3) + "\tO    " + "  3  0" + " ".repeat(18) + "  7  0  0", "M  END"], 1],
+  ["V3000", ["0 0", "M  V30 BEGIN CTAB", "M  V30 COUNTS 1 0 0 0 0", "M  V30 BEGIN ATOM",
+    "M  V30 1 O 0 0 0 7", "M  V30 END ATOM", "M  V30 END CTAB", "M  END"], 0]
+] as const)("keeps the oxygen charge and reports map 7 in headerless %s", (version, lines, formalCharge) => {
+  const text = lines.join("\n");
+  const result = paste(text);
+  expect(result.status).toContain(`Pasted editable MOL ${version} structure; atom-map numbers are not kept yet`);
+  const molecule = getSelectedMolecule(result.document)!;
+  expect(molecule.atoms).toMatchObject([{ element: "O", formalCharge }]);
+  expect(molecule.atoms[0]?.isotope).toBeUndefined();
+  expect(molfileAtomMapNumbers(text)).toEqual([7]);
+});
+
+const flatV3000 = withDepthSpread(0, 0);
+it.each([
+  [replaceOxygenRow(oxygenRow.slice(0, 60) + "  x" + oxygenRow.slice(63)), "V2000 atom 2 has an invalid atom-map number"],
+  [replaceOxygenRow("1.5 0 0 O 1e0 0"), "V2000 atom 2 has an invalid mass difference"],
+  ...[
+    ["2 O 1.5 0 0 1x", "invalid atom-map number"],
+    ["2 O 1.5 0 0 0 AAMAP = 7x", "invalid AAMAP field"],
+    ["2 O 1.5 0 0 0 MASS=", "invalid MASS field"],
+    ["2 O 1.5 0 0 0 CHG = bad", "invalid CHG field"],
+    ["2 0 1.5 0 0 0", "unreadable atom label"]
+  ].map(([row, reason]) => [flatV3000.replace("2 O 1.5 0 0 0", row!), reason!])
+])("refuses unreadable atom chemistry before changing the document", (text, reason) => {
+  const document = createPhase4Document();
+  const result = paste(text!, document);
+  expect(result.document).toBe(document);
+  expect(result.status).toContain("atom 2");
+  expect(result.status).toContain(reason);
+});
+
+it("reads charge and mass with spaced equals signs and the map after a padded quoted label", () => {
+  const text = flatV3000.replace("2 O 1.5 0 0 0", '2 " O " 1.5 0 0 7 CHG = -1 MASS = 18');
+  const result = paste(text);
+  expect(getSelectedMolecule(result.document)?.atoms[1]).toMatchObject({ element: "O", formalCharge: -1, isotope: 18 });
+  expect(molfileAtomMapNumbers(text)).toEqual([7]);
+  expect(result.status).toContain("atom-map numbers");
+});
+
+it("checks the source counts even when a different reader supplied the graph", () => {
+  const v2 = v2000("Test", [[0, 0, 0, "C"]], []);
+  expect(() => assertMolfilePasteCounts(v2, parseMolfileGraph(flatV3000)))
+    .toThrow(/declares 1 atom and 0 bonds.*produced 2 atoms and 1 bond/);
+  expect(() => assertMolfilePasteCounts(flatV3000, parseMolfileGraph(v2)))
+    .toThrow(/declares 2 atoms and 1 bond.*produced 1 atom and 0 bonds/);
+});
+
+it("reads a continued V3000 COUNTS declaration", () => {
+  const result = paste(flatV3000.replace("M  V30 COUNTS", "M  V30 COU-\nM  V30 NTS"));
+  expect(result.status).toBe("Pasted editable MOL V3000 structure");
+});
+
+it.each([
+  ["COUNTS 2 1", "COUNTS 3 1", /declares 3 atoms and 1 bond.*produced 2 atoms and 1 bond/],
+  ["COUNTS 2 1", "COUNTS 2 0", /declares 2 atoms and 0 bonds.*produced 2 atoms and 1 bond/]
+])("refuses a V3000 counts mismatch", (from, to, reason) => {
+  const document = createPhase4Document();
+  const result = paste(flatV3000.replace(from, to), document);
+  expect(result.document).toBe(document);
+  expect(result.status).toMatch(reason);
+});
+
+it("names the unreadable atom and the declared and parsed counts", () => {
+  const text = flatV3000.replace("COUNTS 2 1", "COUNTS 4 1").replace("M  V30 END ATOM", 'M  V30 10 " " 2 1 0 0\nM  V30 END ATOM');
+  const document = createPhase4Document();
+  const result = paste(text, document);
+  expect(result.document).toBe(document);
+  expect(result.status).toMatch(/declares 4 atoms and 1 bond.*produced 2 atoms and 1 bond.*atom 10.*blank/);
+});
+
+it("accounts for a warned bond skip within its RXN block and refuses an additional missing bond", () => {
+  const product = flatV3000.replace("M  V30 1 1 1 2", 'M  V30 1 1 "1"2 99');
+  const document = createPhase4Document();
+  const result = pasteRxn(rxnText([flatV3000, product]), document);
+  expect(moleculesOf(result.document).map(molecule => molecule.bonds.length)).toEqual([1, 0]);
+  expect(result.warnings).toContainEqual({
+    code: "clipboard.v3000_bond_skipped", message: 'product 1: Skipped unsupported V3000 bond line: 1 1 "1"2 99'
+  });
+
+  const mismatch = pasteRxn(rxnText([flatV3000, product.replace("COUNTS 2 1", "COUNTS 2 2")]), document);
+  expect(mismatch.status).toMatch(/product 1.*declares 2 atoms and 2 bonds.*produced 2 atoms and 0 bonds/);
+  expect(mismatch.document).toBe(document);
+  expect(mismatch.selectedObjectId).toBeUndefined();
+});
+
+const rxnPayload = (counts: string, blocks: string[]) => inspectClipboardPayload({
+  types: ["text/plain"], textItems: [{ type: "text/plain", text:
+    ["$RXN", "title", "program", "", counts, ...blocks.flatMap(block => ["$MOL", block])].join("\r\n") }]
+});
+
+it("accepts an RXN with all three declared roles present", () => {
+  const payload = rxnPayload("  1  1  1", [flatV3000, flatV3000, flatV3000]);
+  const result = applyClipboardPastePayload(createPhase4Document(), payload, point);
+  expect(result.status).toBe("Pasted 3 editable RXN molecule blocks");
+  expect(result.document.pages[0]?.objects.filter(object => object.type === "molecule")).toHaveLength(3);
+});
+
+it.each([
+  ["  1  1  1", [flatV3000, flatV3000], /agent 1 is missing.*declares 1.*0 were found/],
+  ["  1100", [flatV3000, flatV3000], /product 2 is missing.*declares 100.*1 were found/],
+  ["1 1", ["junk\nM  END", flatV3000], /reactant 1 could not be read.*only 1 of the 2 molecules/],
+  ["1 1", [flatV3000.replace("M  END", ""), flatV3000], /reactant 1 is unterminated/],
+  ["1 0", [], /reactant 1 is missing.*declares 1.*0 were found/],
+  ["1 0", [flatV3000, flatV3000], /block 2 starts after the 1 molecule blocks declared/],
+  ["1 0", [flatV3000, "junk\nM  END"], /block 2 starts after the 1 molecule blocks declared/],
+  ["1 1", [flatV3000, flatV3000.replace("COUNTS 2 1", "COUNTS 2 3")],
+    /product 1.*declares 2 atoms and 3 bonds.*produced 2 atoms and 1 bond/]
+])("refuses the whole RXN when a block or its contents are missing or extra", (counts, blocks, reason) => {
+  const document = createPhase4Document();
+  const result = applyClipboardPastePayload(document, rxnPayload(counts, blocks), point);
+  expect(result.document).toBe(document);
+  expect(result.selectedObjectId).toBeUndefined();
+  expect(result.status).toMatch(reason);
+});
+
+it.each([
+  [v3000.replace("COUNTS 5 4", "COUNTS 5 5"), /declares 5 atoms and 5 bonds.*contains 5 atoms and 4 bonds/],
+  [depth.replace("\n  5  4 ", "\n  6  4 "), /declares 6 atoms and 4 bonds.*contains 5 atoms and 4 bonds/]
+])("includes the source and observed counts in a 3D preflight refusal", (block, counts) => {
+  const document = createPhase4Document();
+  const result = paste(block, document);
+  expect(result.document).toBe(document);
+  expect(result.warnings.map(warning => warning.message).join(" ")).toMatch(counts);
+});
+
+it("identifies the atom when a loose row has an unreadable depth before the label", () => {
+  const document = createPhase4Document();
+  const result = paste(replaceOxygenRow("1.5 0 bad O"), document);
+  expect(result.status).toContain("V2000 atom 2 has invalid coordinates");
+  expect(result.document).toBe(document);
+});
+
 it("leaves the document alone during startup and retries a failed load on the next paste", async () => {
   const document = paste(agree.replace(coordinate(1) + " I", coordinate(0) + " I")).document;
   expect(document.selection.objectIds).toHaveLength(1);
@@ -176,6 +365,14 @@ it("leaves the document alone during startup and retries a failed load on the ne
   load.mockImplementationOnce(() => stalled);
   refuse(depth, waiting, document);
   refuse(depth, waiting, document);
+  // A 3D block inside RXN text waits for the same engine, naming the block; nothing is inserted.
+  const rxnWaiting = pasteRxn(rxnText([flatBlock, depth]), document);
+  const rxnWaitingStatus =
+    "RXN paste is waiting for the chemistry engine to load to check product 1, a 3D MOL block. Paste again in a moment.";
+  expect(rxnWaiting.status).toBe(rxnWaitingStatus);
+  expect(rxnWaiting.warnings).toContainEqual({ code: "clipboard.rxn_3d_paste", message: rxnWaitingStatus });
+  expect(rxnWaiting.document).toBe(document);
+  expect(rxnWaiting.selectedObjectId).toBeUndefined();
   expect(load).toHaveBeenCalledTimes(1);
   rejectLoad(new Error("WASM unavailable"));
   await stalled.catch(() => {});
@@ -264,6 +461,67 @@ describe("with RDKit available", () => {
     if (smiles === "CCCC") expect(stored.bonds.every(bond => !bond.bondStyle && !bond.stereo)).toBe(true);
   });
 
+  const rxnAccepted = ["Depth", "Mirror", "explicit deuterium", "Agree", "No stereocenters", "E alkene", "Two fragments", "Naphthalene"];
+
+  it.each(accepted.filter(fixture => rxnAccepted.includes(fixture.name)))(
+    "verifies $name inside RXN text exactly as when pasted alone", ({
+      block, smiles, wedge = false, formula = "CBrClFI", charge = 0, atoms = 5, bonds = 4
+    }) => {
+      const expected = { smiles: identity(smiles).smiles, formula, formalCharge: charge, atomCount: atoms, bondCount: bonds };
+      const alone = getSelectedMolecule(normalizeCommittedDocument(paste(block).document))!;
+      expect(identity(alone.structure)).toEqual(expected);
+      const result = pasteRxn(rxnText([flatBlock, block]));
+      expect(result.status).toBe("Pasted 2 editable RXN molecule blocks");
+      const molecules = moleculesOf(normalizeCommittedDocument(result.document));
+      expect(molecules).toHaveLength(2);
+      expect(molecules[0]!.atoms.map(atom => atom.element)).toEqual(["C", "O"]);
+      const product = molecules[1]!;
+      expect(product.structureFormat).toBe("molfile-v2000");
+      const warnings: string[] = [];
+      expect(identity(chemicalIdentitySource(product, warnings, "v2000").molfile)).toEqual(expected);
+      expect(warnings).toEqual([]);
+      expect(identity(product.structure)).toEqual(expected);
+      expect(parseMolfileGraph(product.structure, { includeZ: true }).atoms.every(atom => atom.z === 0)).toBe(true);
+      const drawnBonds = (molecule: MoleculeObject) =>
+        molecule.bonds.map(bond => [bond.fromAtomId, bond.toAtomId, bond.order, bond.display?.bondStyle ?? ""]);
+      expect(drawnBonds(product)).toEqual(drawnBonds(alone));
+      const wedges = product.bonds.filter(bond => ["wedge", "hashed"].includes(bond.display?.bondStyle ?? ""));
+      if (wedge) expect(wedges.some(bond => bond.fromAtomId === "atom_001")).toBe(true);
+      else expect(wedges).toEqual([]);
+    });
+
+  const mappedAtom = atomLine(depthAtoms[0]!);
+  const mappedDepth = depth.replace(mappedAtom, mappedAtom.slice(0, 60) + "  7" + mappedAtom.slice(63));
+
+  it.each([
+    ["Disagree", disagree],
+    ["Second conflict", secondConflict],
+    ["allene", allene],
+    ["mapped V2000", mappedDepth],
+    ["unknown property", depth.replace("M  END", "M  UNS  1\nM  END")],
+    ["V2000 count mismatch", depth.replace("\n  5  4 ", "\n  6  4 ")]
+  ])("refuses %s inside RXN text as when pasted alone, naming its place", (_name, block) => {
+    const document = paste(depth).document;
+    expect(document.selection.objectIds).toHaveLength(1);
+    const alone = paste(block, document);
+    expect(alone.document).toBe(document);
+    expect(alone.status.startsWith("3D MOL paste refused: ")).toBe(true);
+    const reason = alone.status.slice("3D MOL paste refused: ".length);
+    if (_name === "mapped V2000") expect(reason).toContain("atom map numbers");
+    rxnPositions.forEach((label, slot) => {
+      const blocks = rxnPositions.map((_position, index) => index === slot ? block : flatBlock);
+      const result = pasteRxn(rxnText(blocks, "  1  1  1"), document);
+      const status = `RXN paste refused: ${label} is a 3D MOL block, and ${reason}`;
+      expect(result.status).toBe(status);
+      expect(result.warnings).toContainEqual({ code: "clipboard.rxn_3d_paste", message: status });
+      for (const { code } of alone.warnings) expect(result.warnings).toContainEqual({ code, message: status });
+      // MainWindow records an undo entry only for a changed document.
+      expect(result.document).toBe(document);
+      expect(result.document.selection).toBe(document.selection);
+      expect(result.selectedObjectId).toBeUndefined();
+    });
+  });
+
   it.each([[depth, depthSmiles], [mirror, mirrorSmiles]])("keeps a mirror's identity through save, reopen and Copy As MOL",
     async (block, smiles) => {
       const document = normalizeCommittedDocument(paste(block).document);
@@ -276,6 +534,19 @@ describe("with RDKit available", () => {
 
   const relative = v3000.replace("M  V30 4 1 1 5", "M  V30 4 1 1 5 CFG=1")
     .replace("M  V30 END CTAB", "M  V30 BEGIN COLLECTION\nM  V30 MDLV30/STEREL1 ATOMS=(1 1)\nM  V30 END COLLECTION\nM  V30 END CTAB");
+  it.each(["STEREL1", "STEABS", "STERAC2"])("names a flat %s collection both alone and inside an RXN", group => {
+    const block = relative.replace("3D", "2D").replace("0.3 0.25 1 0", "0.3 0.25 0 0").replace("STEREL1", group);
+    expect(parseMolfileGraph(block, { includeZ: true }).atoms.every(atom => atom.z === 0)).toBe(true);
+    const alone = paste(block);
+    const reaction = pasteRxn(rxnText([flatBlock, block]));
+    const code = "clipboard.enhanced_stereo_group_not_kept";
+    const message = `The V3000 enhanced stereo group MDLV30/${group} is not kept in the editable molecule.`;
+    expect(alone.status).toContain(message);
+    expect(alone.warnings).toContainEqual({ code, message });
+    expect(reaction.status).toContain(`product 1: ${message}`);
+    expect(reaction.warnings).toContainEqual({ code, message: `product 1: ${message}` });
+    for (const result of [alone, reaction]) expect(getSelectedMolecule(result.document)?.structure.trimEnd()).toBe(block.trimEnd());
+  });
   const sru = carbonChain.replace("M  END", ["M  STY  1   1 SRU", "M  SAL   1  2   2   3",
     "M  SBL   1  2   1   3", "M  SMT   1 n", "M  SCN  1   1 EU", "M  END"].join("\n"));
   const sup = v3000Block("Expanded SUP", depthAtoms, depthBonds, ['1 SUP 0 ATOMS=(2 1 5) XBONDS=(3 1 2 3) LABEL="R"']);
@@ -379,6 +650,17 @@ describe("with RDKit available", () => {
     const skippedAtom = hapto3d.replace("3 C 1.299 0.75 -0.4 0", "3 C bad 0.75 -0.4 0");
     refuse(skippedBond, "3D MOL paste refused: the source contains a record the MOL reader skipped.", document);
     refuse(skippedAtom, "3D MOL paste refused: the source contains a record the MOL reader skipped.", document);
+  });
+
+  it.each([
+    [depth.replace("M  END", "M  CHG  1   2 1.5\nM  END"), 'V2000 atom 2 has M  CHG charge "1.5"'],
+    [v3000.replace("2 F 1 0 0 0", "2 F 1 0 0 0 CHG=1.5"), "V3000 atom 2 (F) has CHG=1.5"]
+  ])("shows the specific charge refusal for a depth-bearing paste", (block, message) => {
+    const document = paste(depth).document;
+    const result = paste(block, document);
+    expect(result.status).toContain(`MOL paste refused: ${message}; the charge must be an integer.`);
+    expect(result.document).toBe(document);
+    expect(result.selectedObjectId).toBeUndefined();
   });
 
   it("refuses a final read-back with the opposite handedness", () => {

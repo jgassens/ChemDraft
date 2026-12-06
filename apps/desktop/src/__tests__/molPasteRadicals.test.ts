@@ -167,11 +167,18 @@ describe("pasted MOL keeps its radicals and stated hydrogens (bug mol-paste-drop
 
 describe("pasted MOL says what it could not keep", () => {
   it.each(flavors)("%s: a singlet radical is named in the paste status and warnings", (_flavor, write) => {
-    const { result, document } = paste(write({ atoms: [C(), C({ rad: 1 })], bonds: [[1, 2, 1]] }));
+    const block = write({ atoms: [C(), C({ rad: 1 })], bonds: [[1, 2, 1]] });
+    const { result, document } = paste(block);
     expect(moleculeOf(document)).toBeTruthy();
     expect(result.status).toMatch(/^Pasted editable MOL V[23]000 structure; /);
     expect(result.status).toMatch(/Atom 2 \(C\) is marked as a singlet radical/);
     expect(result.warnings.map((warning) => warning.code)).toContain("clipboard.radical_singlet_unsupported");
+    const rxn = ["$RXN", "", "", "", "  1  1", "$MOL", write({ atoms: [C()], bonds: [] }), "$MOL", block].join("\n");
+    const reaction = applyClipboardPastePayload(createPhase4Document(), { kind: "rxnfile", text: rxn, warnings: [] }, point);
+    expect(reaction.status).toContain("product 1: Atom 2 (C) is marked as a singlet radical");
+    for (const { code, message } of result.warnings) {
+      expect(reaction.warnings).toContainEqual({ code, message: `product 1: ${message}` });
+    }
   });
 
   it.each(flavors)("%s: a valence the bonds make unreadable is named in the paste status", (_flavor, write) => {
@@ -269,20 +276,64 @@ describe("an RXN status labels each block by its place in the file (review of mo
   }), point).status;
 
   it("reads the fixed-width counts line '  1100' as 1 reactant and 100 products", () => {
-    const status = rxnStatus(["$RXN", "", "  test", "", "  1100", "$MOL", plain, "$MOL", radical(4)].join("\n"));
+    const products = [radical(4), ...Array<string>(99).fill(plain)];
+    const status = rxnStatus(["$RXN", "", "  test", "", "  1100", "$MOL", plain, ...products.flatMap(mol => ["$MOL", mol])].join("\n"));
     expect(status).toContain("product 1: Atom 2 (C) has atom-block charge code 4");
     expect(status).not.toContain("reactant 2:");
   });
 
-  it("labels a block after a skipped unreadable $MOL block by its own position in the file", () => {
+  // An unreadable block is never left out quietly: a reaction missing a molecule is a different
+  // reaction, so the whole paste is refused, as an unreadable MOL is, naming the block by its place.
+  const rxnPaste = (rxn: string) => {
+    const document = createPhase4Document("RXN paste");
+    const result = applyClipboardPastePayload(document, inspectClipboardPayload({
+      types: ["chemical/x-mdl-rxnfile"], textItems: [{ type: "chemical/x-mdl-rxnfile", text: rxn }]
+    }), point);
+    return { document, result };
+  };
+  const expectRefusedRxn = (rxn: string, status: string) => {
+    const { document, result } = rxnPaste(rxn);
+    expect(result.status).toBe(status);
+    expect(result.warnings).toContainEqual({ code: "clipboard.rxn_block_unreadable", message: status });
+    // Same document reference: nothing inserted, no Undo step, no unsaved mark.
+    expect(result.document).toBe(document);
+    expect(result.selectedObjectId).toBeUndefined();
+  };
+
+  it("refuses an RXN paste whose first $MOL block is unreadable, naming it by its position in the file", () => {
     const rxn = ["$RXN", "", "  test", "", "  2  1", "$MOL", "junk", "M  END", "$MOL", radical(4), "$MOL", radical(3)].join("\n");
-    const status = rxnStatus(rxn);
-    expect(status).toMatch(/^Pasted 2 editable RXN molecule blocks/);
-    expect(status).toContain("reactant 2: Atom 2 (C) has atom-block charge code 4");
-    expect(status).toContain("product 1: Atom 2 (C) has atom-block charge code 3");
-    expect(status).not.toContain("reactant 1:");
-    // The unreadable first block is not extracted; the two that are keep their file ordinals.
-    expect(extractRxnMolfileBlocks(rxn).map((block) => block.blockIndex)).toEqual([1, 2]);
+    expectRefusedRxn(rxn,
+      "RXN paste refused: reactant 1 could not be read as a MOL block; pasting only 2 of the 3 molecules would change the reaction.");
+    expect(() => extractRxnMolfileBlocks(rxn)).toThrow(/reactant 1 could not be read/);
+  });
+
+  it("names an unreadable product block, and every unreadable block, in the refusal", () => {
+    expectRefusedRxn(["$RXN", "", "  test", "", "  2  2", "$MOL", plain, "$MOL", plain, "$MOL", plain, "$MOL", "junk", "M  END"].join("\n"),
+      "RXN paste refused: product 2 could not be read as a MOL block; pasting only 3 of the 4 molecules would change the reaction.");
+    expectRefusedRxn(["$RXN", "", "  test", "", "  1  1  1", "$MOL", plain, "$MOL", "junk", "M  END", "$MOL", "junk", "M  END"].join("\n"),
+      "RXN paste refused: product 1 and agent 1 could not be read as MOL blocks; pasting only 1 of the 3 molecules would change the reaction.");
+  });
+
+  it("names the block when none can be extracted", () => {
+    expectRefusedRxn(["$RXN", "", "  test", "", "  1  0", "$MOL", "junk", "M  END"].join("\n"),
+      "RXN paste refused: reactant 1 could not be read as a MOL block; pasting only 0 of the 1 molecules would change the reaction.");
+  });
+
+  it("names a detected block when its MOL reader throws, preserving the reader's reason", () => {
+    const invalid = plain.replace(/\n\s*1\s+2\s+1\s+0[^\n]*\nM  END/, "\n  1  9  1  0\nM  END");
+    expect(invalid).not.toBe(plain);
+    const { document, result } = rxnPaste(["$RXN", "", "  test", "", "  1  1", "$MOL", plain, "$MOL", invalid].join("\n"));
+    expect(result.document).toBe(document);
+    expect(result.status).toMatch(/^RXN paste refused: product 1 could not be read as a MOL block: .+/);
+    expect(result.warnings).toContainEqual({ code: "clipboard.rxn_block_unreadable", message: result.status });
+  });
+
+  it("pastes the same RXN unchanged once every block is readable", () => {
+    const { result } = rxnPaste(["$RXN", "", "  test", "", "  2  1", "$MOL", plain, "$MOL", radical(4), "$MOL", radical(3)].join("\n"));
+    expect(result.status).toMatch(/^Pasted 3 editable RXN molecule blocks/);
+    expect(result.status).toContain("reactant 2: Atom 2 (C) has atom-block charge code 4");
+    expect(result.status).toContain("product 1: Atom 2 (C) has atom-block charge code 3");
+    expect(result.status).not.toContain("reactant 1:");
   });
 });
 

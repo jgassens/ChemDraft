@@ -87,7 +87,8 @@ describe("RXN paste", () => {
 
   it("names a mapped RXN paste in its status", () => {
     const result = paste(rxn([1, 2, 1, 2]));
-    expect(result.status).toBe(`Pasted 2 editable RXN molecule blocks; ${notice}`);
+    // The notice names the mapped blocks.
+    expect(result.status).toBe("Pasted 2 editable RXN molecule blocks; reactant 1, product 1: atom-map numbers are not kept yet; they will be dropped on export or when the structure is edited");
   });
 
   it("leaves an unmapped RXN paste's status unchanged", () => {

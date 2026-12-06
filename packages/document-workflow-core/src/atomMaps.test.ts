@@ -68,6 +68,24 @@ describe("molfileAtomMapNumbers", () => {
     expect(molfileAtomMapNumbers(v2000("title", [0, 0], { version: "" }))).toEqual([]);
   });
 
+  it("reads V2000 maps when a header comment ends in v3000", () => {
+    const text = ["", "title", "  Other", "comment v3000", "  1  0  0  0  0  0            999 V2000",
+      "    0.0000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  7  0  0", "M  END"].join("\n");
+    expect(molfileAtomMapNumbers(text)).toEqual([7]);
+    expect(moleculeSourceHasAtomMaps({ structureFormat: "molfile-v2000", structure: text })).toBe(true);
+  });
+
+  it("reads map 7 from a V2000 atom with a blank depth column", () => {
+    const rows = v2000("title", [0, 7]).split("\n");
+    rows[5] = rows[5]!.slice(0, 20) + " ".repeat(10) + rows[5]!.slice(30);
+    expect(molfileAtomMapNumbers(rows.join("\n"))).toEqual([7]);
+  });
+
+  it("reads V2000 maps when the header contains a V3000 counts line and block marker", () => {
+    const text = ["0 0 V3000", "M  V30 BEGIN CTAB", "comment", ...v2000("title", [7]).split("\n").slice(3)].join("\n");
+    expect(molfileAtomMapNumbers(text)).toEqual([7]);
+  });
+
   it("ignores class 0 and ChemDraft's own R-group numbers", () => {
     // ChemDraft's writer (chem-core molfile.ts) always pairs an R# atom with its M  RGP entry.
     const rgroup = v2000("", [2, 0]).replace("C   0  0  0  0  0  0  0  0  0  2", "R#  0  0  0  0  0  0  0  0  0  2")
@@ -177,6 +195,15 @@ describe("review findings (1.2.3)", () => {
         [atomLine(coordinates(0), "C", 1), atomLine(coordinates(1.5), "C", 2)]);
       expect(molfileAtomMapNumbers(text)).toEqual([1, 2]);
     }
+  });
+
+  it("uses the structure reader's counts detection for a headerless versionless table", () => {
+    const text = ["5 0 0 0 0 0",
+      "0 0 0 C 0 0 0 0 0 0 0 0 0 7 0 0",
+      ...["O", "N", "C", "C"].map((symbol, index) => `${index + 1} 0 0 ${symbol} 0 0 0`),
+      "M  END"].join("\n");
+    expect(molfileAtomMapNumbers(text)).toEqual([7]);
+    expect(moleculeSourceHasAtomMaps({ structureFormat: "molfile-v2000", structure: text })).toBe(true);
   });
 
   it("reads a one-line RXN block header, as the clipboard reader does", () => {
@@ -459,6 +486,13 @@ describe("fourth review findings (1.2.3)", () => {
     const v2000Shaped = ["  1  0  0  0  0  0  0  0  0  0999 V2000",
       "    0.0000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  5  0  0", "M  END"];
     expect(molfileAtomMapNumbers(ctab(v2000Shaped, ["M  V30 1 C 0 0 0 0"]))).toEqual([]);
+  });
+
+  it.each(["M  FOO", "M  V30 BEGIN CTAB"])("reads only the V3000 atom block after a V2000-shaped header ending in %s", comment => {
+    const header = ["", "", "", "  1  0  0  0  0  0  0  0  0  0999 V2000",
+      "    0.0000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  5  0  0", comment];
+    expect(molfileAtomMapNumbers(ctab(header, ["M  V30 1 O 0 0 0 0"]))).toEqual([]);
+    expect(molfileAtomMapNumbers(ctab(header, ["M  V30 1 O 0 0 0 7"]))).toEqual([7]);
   });
 
   it("never excuses a signed or zero-padded value as ChemDraft's R-group number (rule 1)", () => {
