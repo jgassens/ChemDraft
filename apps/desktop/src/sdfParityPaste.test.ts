@@ -386,6 +386,20 @@ describe("RXN block boundaries and per-block warnings", () => {
     expect(result.status).toContain(`reactant 1, product 1: ${mapSuffix}`);
   });
 
+  it("refuses a repeated source block even when each role has its declared molecule count", () => {
+    const document = paste(CL.join(LF)).document;
+    const reaction = clipboard.readRxnMolfile(RXN.join(LF))!;
+    const read = vi.spyOn(clipboard, "readRxnMolfile").mockReturnValue({
+      ...reaction, blocks: reaction.blocks.map(block => ({ ...block, blockIndex: 0 }))
+    });
+    try {
+      const result = react(RXN, document);
+      expect(result.status).toContain("molecule block 2 was expected, but the paste produced block 1");
+      expect(result.document).toBe(document);
+      expect(result.selectedObjectId).toBeUndefined();
+    } finally { read.mockRestore(); }
+  });
+
   it.each([[RAD, singlet.message], [MAP, mapSuffix]] as const)("labels each product's standalone notices", (block, notice) => {
     const alone = paste(block.join(LF));
     const result = react([...header, "$MOL", ...F, "$MOL", ...block]);

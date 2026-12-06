@@ -947,13 +947,21 @@ export function parseMolfileGraph(molfile: string, { includeZ = false } = {}): P
     : parseV2000Molfile(normalized, includeZ);
 }
 
+function molfileCountSummary(atoms: number, bonds: number): string {
+  return `${atoms} atom${atoms === 1 ? "" : "s"} and ${bonds} bond${bonds === 1 ? "" : "s"}`;
+}
+
 function readMolfileDepth(field: string | undefined): number | undefined {
   if (!field?.trim() || field === '""') return undefined;
   const z = Number(field);
   return Number.isFinite(z) ? z : undefined;
 }
 
-export class MolfileAtomFieldError extends Error {}
+export class MolfileAtomFieldError extends Error {
+  constructor(readonly reason: string, detail?: string) {
+    super(detail ? `MOL paste refused: ${detail}` : reason);
+  }
+}
 
 function atomIntegerField(field: string | undefined): number {
   return field !== undefined && /^[+-]?\d+$/.test(field) && Number.isSafeInteger(Number(field)) ? Number(field) : NaN;
@@ -999,6 +1007,7 @@ interface MolfilePasteTable {
   enhancedStereoGroups: string[];
   atomLists: boolean;
   countMismatch: boolean;
+  countError?: string;
   unreadRecords: boolean;
   stereoWitness(wedgeRow?: number): string;
 }
@@ -1028,12 +1037,12 @@ function readV2000PasteTable(lines: string[]): MolfilePasteTable {
   const properties = records.slice(atomCount + bondCount);
   const misplacedBondRows = atomLines.map(line => !isV2000AtomLine(line) && isV2000BondLine(line));
   const atoms = atomLines.map((line, index) => {
-    const { element, depthField, atomMap } = parseV2000AtomLine(line);
+    const { element, depthField, mapField } = parseV2000AtomLine(line);
     return {
       number: index + 1,
       element,
       z: misplacedBondRows[index] ? undefined : readMolfileDepth(depthField),
-      mapped: atomMap > 0
+      mapped: nonzeroMolfileField(mapField)
     };
   });
   const bonds = bondLines.map((line, index) => ({ number: index + 1, ...parseV2000BondLine(line) }));
@@ -1047,6 +1056,15 @@ function readV2000PasteTable(lines: string[]): MolfilePasteTable {
   const source = countsLine ? pasteMolfileHeader("3D") + [countsLine, ...records, "M  END", ""].join("\n") : undefined;
   const countMismatch = counts?.error !== undefined || atomLines.length !== atomCount || bondLines.length !== bondCount ||
     misplacedBondRows.some(Boolean) || bondLines.some(isV2000AtomLine);
+  let countError = counts?.error;
+  if (countMismatch && !countError) {
+    const propertyStart = records.findIndex(line => v2000AfterTable.test(line));
+    const table = propertyStart < 0 ? records : records.slice(0, propertyStart);
+    const actualAtoms = table.filter(isV2000AtomLine).length;
+    const actualBonds = table.filter(line => !isV2000AtomLine(line) && isV2000BondLine(line)).length;
+    countError = `The block declares ${molfileCountSummary(atomCount, bondCount)} ` +
+      `and its table contains ${molfileCountSummary(actualAtoms, actualBonds)}.`;
+  }
   const unreadRecords = end === -1 || countMismatch ||
     atomLines.some(line => !isV2000AtomLine(line) ||
       (usesV2000AtomColumns(line) ? [42, 45, 51, 54, 57, 63, 66].some(start => nonzeroMolfileField(line.slice(start, start + 3)))
@@ -1063,7 +1081,7 @@ function readV2000PasteTable(lines: string[]): MolfilePasteTable {
       return !match || match[2]!.trim().split(/\s+/).length !== Number(match[1]) * 2;
     });
   return {
-    source, atoms, bonds, groupTypes, countMismatch, unreadRecords, format: "molfile-v2000", enhancedStereoGroups: [],
+    source, atoms, bonds, groupTypes, countMismatch, countError, unreadRecords, format: "molfile-v2000", enhancedStereoGroups: [],
     // A bad counts line can put a depth-bearing atom outside the declared atom rows.
     unexpectedAtoms: unreadRecords ? records.slice(atomCount).filter(isV2000AtomLine)
       .map(line => ({ z: readMolfileDepth(parseV2000AtomLine(line).depthField) })) : undefined,
@@ -1096,11 +1114,22 @@ function v2000PasteWitnessAtom(line: string, planar: boolean): string {
   return fields.join(" ");
 }
 
-function locateV3000CountsLine(lines: readonly string[]) {
-  const begin = lines.findIndex(line => /^M {2}V30\s+BEGIN\s+CTAB\s*$/.test(line));
-  let countsIndex = begin - 1;
-  while (countsIndex >= 0 && lines[countsIndex]!.trim() === "") countsIndex--;
-  return { begin, countsIndex: countsIndex >= 0 && v3000Tagged.test(lines[countsIndex]!) ? countsIndex : -1 };
+export function locateV3000CountsLine(lines: readonly string[]) {
+  let begin = -1;
+  let previous = -1;
+  for (const [index, line] of lines.entries()) {
+    if (!line.trim()) continue;
+    if (/^M {2}V30\s+BEGIN\s+CTAB\s*$/.test(line)) {
+      if (previous >= 0 && v3000Tagged.test(lines[previous]!)) return { begin: index, countsIndex: previous };
+      // A header comment can itself say BEGIN CTAB. Keep looking for the tagged
+      // pair until the block starts, retaining the first marker for a malformed block.
+      if (begin < 0) begin = index;
+    } else if (begin >= 0 && (/^M {2}V30\s+COUNTS\b/.test(line) || line.trim() === "M  END")) {
+      break;
+    }
+    previous = index;
+  }
+  return { begin, countsIndex: -1 };
 }
 
 function readV3000PasteTable(lines: string[]): MolfilePasteTable {
@@ -1172,6 +1201,10 @@ function readV3000PasteTable(lines: string[]): MolfilePasteTable {
   if (!groupTypes.length && (sections.has("SGROUP") || Number(counts?.[3]) > 0)) groupTypes.push("");
   return {
     source, atoms, bonds, groupTypes, countMismatch, unreadRecords, atomLists: false, format: "molfile-v3000",
+    countError: !countMismatch ? undefined : counts
+      ? `The block declares ${molfileCountSummary(Number(counts[1]), Number(counts[2]))} and ${counts[3]} S-groups. ` +
+        `Its table contains ${molfileCountSummary(atoms.length, bonds.length)} and ${groupTypes.length} S-groups.`
+      : "The V3000 COUNTS record could not be read.",
     enhancedStereoGroups: [...enhancedStereoGroups],
     stereoWitness(wedgeRow) {
       const planar = wedgeRow !== undefined;
@@ -1207,21 +1240,27 @@ function startsRxnMolTable(line: string, next = ""): boolean {
 const rxnMolTerminator = /^M +END$/;
 
 function molfileCountMismatch(version: string, counts: V2000CountsReading, atoms: number, bonds: number): string {
-  const quantity = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
-  return `The ${version} counts line declares ${quantity(counts.atomCount, "atom")} and ${quantity(counts.bondCount, "bond")}, ` +
-    `but the paste produced ${quantity(atoms, "atom")} and ${quantity(bonds, "bond")}.`;
+  return `The ${version} counts line declares ${molfileCountSummary(counts.atomCount, counts.bondCount)}, ` +
+    `but the paste produced ${molfileCountSummary(atoms, bonds)}.`;
 }
 
 /** Check the finished molecule against the source, independently of the reader and RXN splitter. */
 export function assertMolfilePasteCounts(text: string, molecule: {
-  atoms: readonly unknown[]; bonds: readonly unknown[]; unreadAtom?: ParsedMolfileGraph["unreadAtom"]
+  atoms: readonly unknown[];
+  bonds: readonly unknown[];
+  warnings?: readonly ClipboardTransferWarning[];
+  unreadAtom?: ParsedMolfileGraph["unreadAtom"];
 }): void {
   for (const record of normalizeClipboardText(text).split(/^[ \t]*\$\$\$\$[ \t]*$/m)) {
     const lines = record.split("\n");
     const v2 = locateV2000CountsLine(lines);
     const v3 = locateV3000CountsLine(lines);
     if (!v2 && v3.begin < 0) continue;
-    const isV2000 = v2 !== undefined && (v3.begin < 0 || v2.index < v3.begin);
+    // A headerless V3000 table may have an untagged outer "0 0" row.
+    // A V2000 table with its own rows before BEGIN CTAB is a separate table.
+    const separateV2000 = v2 && v2.index < v3.begin &&
+      lines.slice(v2.index + 1, v3.begin).some(line => line.trim() !== "");
+    const isV2000 = v2 !== undefined && (v3.begin < 0 || separateV2000 || detectMolfileFormat(record) === "molfile-v2000");
     const start = isV2000 ? v2.index : v3.begin;
     let end = start + 1;
     while (end < lines.length && !rxnMolTerminator.test(lines[end]!.trim())) end++;
@@ -1241,10 +1280,21 @@ export function assertMolfilePasteCounts(text: string, molecule: {
       if (declarations.length === 1 && fields) counts = { atomCount: Number(fields[1]), bondCount: Number(fields[2]) };
     }
     if (!counts) break;
-    if (counts.atomCount !== molecule.atoms.length || counts.bondCount !== molecule.bonds.length) {
-      const detail = molecule.unreadAtom;
-      throw new Error(molfileCountMismatch(isV2000 ? "V2000" : "V3000", counts, molecule.atoms.length, molecule.bonds.length) +
-        (detail ? ` Atom ${detail.number} could not be read: ${detail.reason}.` : ""));
+    const skips = isV2000 ? [] : molecule.warnings?.filter(warning =>
+      warning.code === "clipboard.v3000_atom_skipped" || warning.code === "clipboard.v3000_bond_skipped") ?? [];
+    const skippedAtoms = skips.filter(warning => warning.code === "clipboard.v3000_atom_skipped").length;
+    const skippedBonds = skips.length - skippedAtoms;
+    if (counts.atomCount !== molecule.atoms.length + skippedAtoms || counts.bondCount !== molecule.bonds.length + skippedBonds) {
+      const unread = molecule.unreadAtom;
+      throw new Error([molfileCountMismatch(isV2000 ? "V2000" : "V3000", counts, molecule.atoms.length, molecule.bonds.length),
+        ...(unread ? [`V3000 atom ${unread.number} could not be read: ${unread.reason}.`] : []),
+        ...skips.map(warning => warning.message)].join(" "));
+    }
+    // An empty graph still cannot be inserted. Identify the source atom that prevented the paste.
+    if (molecule.atoms.length === 0 && molecule.unreadAtom) {
+      const { number, reason } = molecule.unreadAtom;
+      throw new Error(molfileCountMismatch("V3000", counts, 0, molecule.bonds.length) +
+        ` Atom ${number} could not be read: ${reason}.`);
     }
     return;
   }
@@ -1338,7 +1388,7 @@ export function readRxnMolfile(rxnfile: string): { declared: RxnCounts; blocks: 
 }
 
 /** Check the molecules produced for each role against the original RXN header. */
-export function rxnPasteCountMismatch(declared: RxnCounts, produced: RxnCounts): string | undefined {
+export function rxnPasteCountMismatch(declared: RxnCounts, produced: RxnCounts, blockIndices: readonly number[] = []): string | undefined {
   for (const role of ["reactant", "product", "agent"] as const) {
     if (declared[role] !== produced[role]) {
       const number = Math.min(declared[role], produced[role]) + 1;
@@ -1346,6 +1396,9 @@ export function rxnPasteCountMismatch(declared: RxnCounts, produced: RxnCounts):
         `The header declares ${declared[role]} for this role, but the paste produced ${produced[role]}.`;
     }
   }
+  // Equal role totals can still hide an omitted block paired with a repeated one.
+  const gap = blockIndices.findIndex((ordinal, index) => ordinal !== index);
+  if (gap >= 0) return `RXN paste refused: molecule block ${gap + 1} was expected, but the paste produced block ${blockIndices[gap]! + 1}.`;
 }
 
 export function detectMolfileFormat(text: string): ClipboardMolfileFormat | undefined {
@@ -1358,7 +1411,19 @@ export function detectMolfileFormat(text: string): ClipboardMolfileFormat | unde
   // and classifying prose as a molfile sent it to a parser that throws. Require the structural
   // marker a real V3000 molfile always carries — its "M  V30 " block lines, or at minimum the
   // "M  END" terminator the V2000 branch below already insists on.
-  if (normalized.includes("M  V30 ") || (/\bV3000\b/.test(normalized) && normalized.includes("M  END"))) {
+  if (/^M  V30(?:\s|$)/m.test(normalized) || (/\bV3000\b/.test(normalized) && normalized.includes("M  END"))) {
+    const lines = normalized.split("\n");
+    // V30 records in the table take precedence even with an untagged outer counts line.
+    // V30 text confined to the title, program or comment belongs to the header.
+    const v3000 = locateV3000CountsLine(lines);
+    const v2000 = normalized.includes("M  END") ? locateV2000CountsLine(lines) : undefined;
+    if (v2000 && v2000.index > v3000.countsIndex) {
+      for (const line of lines.slice(v2000.index + 1)) {
+        if (line.trim() === "M  END") break;
+        if (/^M  V30(?:\s|$)/.test(line)) return "molfile-v3000";
+      }
+      return "molfile-v2000";
+    }
     return "molfile-v3000";
   }
   if (/\bV2000\b/.test(normalized) && normalized.includes("M  END")) {
@@ -1536,6 +1601,14 @@ const mdlDefaultMass: Readonly<Record<string, number>> = {
   Os: 192, Ir: 193, Pt: 195, Au: 197, Hg: 202, Tl: 205, Pb: 208, Bi: 209
 };
 
+function normalizeMolfileAtomIsotope(atom: ParsedClipboardAtom, version: string, number: number): ParsedClipboardAtom {
+  try {
+    return normalizeAtomIsotope(atom);
+  } catch (error) {
+    throw new Error(`MOL paste refused: ${version} atom ${number} (${atom.element}): ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
 function parseV2000Molfile(molfile: string, includeZ: boolean): ParsedMolfileGraph {
   const lines = molfile.split("\n");
   const counts = locateV2000CountsLine(lines);
@@ -1579,24 +1652,32 @@ function parseV2000Molfile(molfile: string, includeZ: boolean): ParsedMolfileGra
   const warnings: ClipboardTransferWarning[] = [];
 
   const atoms = atomLines.map((line, index): ParsedClipboardAtom => {
-    const { x, y, depthField, element, chargeCode, massDifference, valenceCode, atomMap } = parseV2000AtomLine(line);
+    const { x, y, depthField, element, chargeField, chargeCode, massDifference, valenceCode, mapField } = parseV2000AtomLine(line);
     const z = includeZ ? parseMolfileDepth(depthField, index + 1) : undefined;
-    if (!v2000Symbol.test(element)) {
+    if (!isV2000AtomLabel(element)) {
       throw new MolfileAtomFieldError(`V2000 atom ${index + 1} has an unreadable atom label.`);
+    }
+    if (!validV2000Coordinates(x, y, depthField)) {
+      throw new MolfileAtomFieldError(`V2000 atom ${index + 1} has invalid coordinates.`);
+    }
+    const chargeText = chargeField.trim();
+    if (!Number.isFinite(chargeCode)) {
+      throw new MolfileAtomFieldError(`V2000 atom ${index + 1} has an invalid charge code.`,
+        `V2000 atom ${index + 1} (${element}) has atom-row charge "${chargeText}"; ` +
+        "the charge must be an integer.");
+    }
+    if (chargeCode < 0 || chargeCode > 7) {
+      throw new MolfileAtomFieldError(`V2000 atom ${index + 1} has an invalid charge code.`,
+        `V2000 atom ${index + 1} (${element}) has atom-row charge code "${chargeText}"; ` +
+        "the code must be between 0 and 7.");
     }
     if (!Number.isInteger(massDifference)) {
       throw new MolfileAtomFieldError(`V2000 atom ${index + 1} has an invalid mass difference.`);
     }
-    if (!Number.isInteger(chargeCode) || chargeCode < 0 || chargeCode > 7) {
-      throw new MolfileAtomFieldError(`V2000 atom ${index + 1} has an invalid charge code.`);
-    }
-    if (!Number.isInteger(atomMap) || atomMap < 0) {
+    if (mapField && (!/^\d+$/.test(mapField) || !Number.isSafeInteger(Number(mapField)))) {
       throw new MolfileAtomFieldError(`V2000 atom ${index + 1} has an invalid atom-map number.`);
     }
     if (massDifference !== 0) massDifferences.set(index + 1, massDifference);
-    if (!Number.isFinite(x) || !Number.isFinite(y)) {
-      throw new Error(`V2000 atom ${index + 1} has invalid coordinates.`);
-    }
 
     const atomLineCharge = chargeFromV2000AtomCode(chargeCode);
     if (atomLineCharge !== 0) {
@@ -1679,7 +1760,7 @@ function parseV2000Molfile(molfile: string, includeZ: boolean): ParsedMolfileGra
         }
         if (!Number.isFinite(mass)) throw new MolfileAtomFieldError(`V2000 atom ${atomIndex} has an invalid M ISO mass.`);
         // Validate even an entry subsequently superseded by another property line.
-        normalizeAtomIsotope({ ...atoms[atomIndex - 1]!, isotope: mass });
+        normalizeMolfileAtomIsotope({ ...atoms[atomIndex - 1]!, isotope: mass }, "V2000", atomIndex);
         isotopeMasses.set(atomIndex, mass);
       }
       continue;
@@ -1709,12 +1790,19 @@ function parseV2000Molfile(molfile: string, includeZ: boolean): ParsedMolfileGra
 
     sawChgLine = true;
     const pairCount = atomIntegerField(fields[2]);
-    if (!(pairCount >= 1 && pairCount <= 8)) throw new Error("V2000 M CHG line has an invalid entry count.");
+    if (!(pairCount >= 1 && pairCount <= 8)) {
+      throw new Error(`MOL paste refused: V2000 M  CHG entry count "${fields[2] ?? ""}" is invalid; atom charges cannot be read.`);
+    }
     for (let index = 0; index < pairCount; index += 1) {
       const atomIndex = atomIntegerField(fields[3 + index * 2]);
       if (!atoms[atomIndex - 1]) throw new Error("V2000 M CHG line has an invalid atom reference.");
-      const charge = atomIntegerField(fields[4 + index * 2]);
-      if (!Number.isFinite(charge)) throw new MolfileAtomFieldError(`V2000 atom ${atomIndex} has an invalid M CHG charge.`);
+      const chargeField = fields[4 + index * 2];
+      const charge = atomIntegerField(chargeField);
+      if (!Number.isFinite(charge)) {
+        throw new MolfileAtomFieldError(`V2000 atom ${atomIndex} has an invalid M CHG charge.`,
+          `V2000 atom ${atomIndex} has M  CHG charge "${chargeField ?? ""}"; ` +
+          "the charge must be an integer.");
+      }
       chgLineCharges.set(atomIndex, charge);
     }
   }
@@ -1757,7 +1845,7 @@ function parseV2000Molfile(molfile: string, includeZ: boolean): ParsedMolfileGra
       }
     }
     if (mass !== undefined) {
-      const normalized = normalizeAtomIsotope({ ...atom, isotope: mass });
+      const normalized = normalizeMolfileAtomIsotope({ ...atom, isotope: mass }, "V2000", i);
       Object.assign(atom, normalized);
       if (normalized.isotope === undefined) delete atom.isotope;
     }
@@ -1912,7 +2000,7 @@ function readStatedHydrogens(
  * unquoted but untrimmed, with the rest of the line after it. Every other field keeps base's
  * whitespace split (C-00 C5).
  */
-function readQuotedV3000AtomType(line: string): { type: string; rest: string } | undefined {
+export function readQuotedV3000AtomType(line: string): { type: string; rest: string } | undefined {
   const match = line.match(/^\S+\s+"((?:[^"]|"")*)"(?=\s|$)/);
   return match ? { type: match[1]!.replace(/""/g, '"'), rest: line.slice(match[0].length) } : undefined;
 }
@@ -2022,7 +2110,6 @@ function parseV3000Molfile(molfile: string, includeZ: boolean): ParsedMolfileGra
       let coordinateFields = fields.slice(2);
       // Only a quoted atom type is read differently from base; the properties are then read from
       // the rest of the line, so text inside the quotes is never taken for CHG=, MASS= and so on.
-      let properties = line;
       let unreadable: string | undefined;
       const quotedType = element.startsWith('"');
       if (quotedType) {
@@ -2033,7 +2120,6 @@ function parseV3000Molfile(molfile: string, includeZ: boolean): ParsedMolfileGra
           const rest = quoted.rest.split(/\s+/).filter((field) => field !== "");
           element = quoted.type;
           coordinateFields = rest;
-          properties = quoted.rest;
         }
       }
       // Trimmed for matching and storing alike; a blank type is skipped, as base skipped it.
@@ -2044,6 +2130,9 @@ function parseV3000Molfile(molfile: string, includeZ: boolean): ParsedMolfileGra
       const z = includeZ && Number.isInteger(index) && unreadable === undefined
         ? parseMolfileDepth(v3000DepthField(depthField, mapField), index) : undefined;
       if (unreadable === undefined && element === "") unreadable = "its atom type is blank";
+      if (element !== "" && (!Number.isNaN(Number(element)) || !/[A-Za-z*?]/.test(element) || element.includes("="))) {
+        throw new MolfileAtomFieldError(`V3000 atom ${index} has an unreadable atom label.`);
+      }
       // A quoted type that opens a query list ("NOT [C,N") but never closes it is unreadable, as
       // base (which split it on whitespace) found it; it must not be stored as a literal element.
       if (unreadable === undefined && quotedType && /^(?:NOT\s*)?\[/i.test(element) && !element.endsWith("]")) {
@@ -2066,39 +2155,43 @@ function parseV3000Molfile(molfile: string, includeZ: boolean): ParsedMolfileGra
         throw new Error(`V3000 atom ${index} is a query atom list ("${element}"), which ChemDraft cannot represent.`);
       }
 
-      if (!/[A-Za-z*?]/.test(element) || element.includes("=")) {
-        throw new MolfileAtomFieldError(`V3000 atom ${index} has an unreadable atom label.`);
-      }
       if (!(atomIntegerField(mapField) >= 0)) {
         throw new MolfileAtomFieldError(`V3000 atom ${index} has an invalid atom-map number.`);
       }
-      const attributes = new Map<string, number>();
-      // A quoted display string can itself contain " CHG=1 ". Only read whole attributes.
-      const attributeText = coordinateFields.slice(4).join(" ");
-      for (const [field] of attributeText.matchAll(/(?:[^"\s]|"[^"]*")+/g)) {
-        const match = /^(CHG|MASS|AAMAP)\b(.*)$/i.exec(field);
-        if (!match) continue;
-        const key = match[1]!.toUpperCase();
-        const value = atomIntegerField(match[2]?.startsWith("=") ? match[2].slice(1) : undefined);
-        if (!Number.isFinite(value) || attributes.has(key) || (key === "AAMAP" && value < 0) ||
-          (key === "MASS" && (value < 1 || value > 999) && element !== "D" && element !== "T")) {
-          throw new MolfileAtomFieldError(`V3000 atom ${index} has an invalid ${key} field.`);
+      const properties = coordinateFields.slice(4).join(" ");
+      const values = new Map<string, number>();
+      for (const match of properties.matchAll(/"(?:[^"]|"")*"|(?:^|\s)(CHG|MASS|AAMAP)\b(?:\s*=\s*(\S*))?/gi)) {
+        if (!match[1]) continue;
+        const name = match[1]!.toUpperCase();
+        const value = match[2];
+        const integer = atomIntegerField(value);
+        if (!Number.isFinite(integer)) {
+          const field = name === "CHG" ? "charge" : name === "MASS" ? "mass" : "map";
+          throw new MolfileAtomFieldError(`V3000 atom ${index} has an invalid ${name} field.`,
+            `V3000 atom ${index} (${element}) has ${name}=${value ?? ""}; ` +
+            `the ${field} must be an integer.`);
         }
-        attributes.set(key, value);
+        if ((name === "AAMAP" && integer < 0) ||
+          (name === "MASS" && (integer < 1 || integer > 999) && element !== "D" && element !== "T")) {
+          throw new MolfileAtomFieldError(`V3000 atom ${index} has an invalid ${name} field.`);
+        }
+        if (values.has(name)) throw new Error(`MOL paste refused: V3000 atom ${index} (${element}) repeats ${name}.`);
+        values.set(name, integer);
       }
       // The whole token, so a value that is not an integer (RAD=2.5, RAD=2x) is refused or warned
       // about below rather than truncated to its leading digits or skipped.
       const radMatch = properties.match(/\bRAD=(\S+)/);
       const valMatch = properties.match(/\bVAL=(\S+)/);
-      const atom: ParsedClipboardAtom = normalizeAtomIsotope({
+      const mass = values.get("MASS");
+      const atom: ParsedClipboardAtom = normalizeMolfileAtomIsotope({
         id: atomId(index),
         element,
-        ...(attributes.has("MASS") ? { isotope: attributes.get("MASS") } : {}),
+        ...(mass !== undefined ? { isotope: mass } : {}),
         x,
         y,
         ...(z === undefined ? {} : { z }),
-        formalCharge: attributes.get("CHG") ?? 0
-      });
+        formalCharge: values.get("CHG") ?? 0
+      }, "V3000", index);
       atoms.push(atom);
       if (radMatch) {
         const code = Number(radMatch[1]);
@@ -2378,17 +2471,31 @@ function isTaggedMolCountsLine(line: string): boolean {
   return (v2000Tagged.test(line) || v3000Tagged.test(line)) && v2000CountsReadings(line).length > 0;
 }
 
-/** One fixed-width V2000 coordinate field (10 characters, `xxxxx.xxxx`); neighbours may touch. */
-const v2000Coordinate = /^ *[-+]?(?:\d+(?:\.\d*)?|\.\d+) *$/;
-const v2000Symbol = /^[A-Za-z*?][A-Za-z0-9#*?]{0,2}$/;
-/** An under-padded atom line from a writer that separates fields with whitespace instead. */
-const v2000LooseAtomLine = /^\s*[-+]?\d+(?:\.\d+)?\s+[-+]?\d+(?:\.\d+)?\s+[-+]?\d+(?:\.\d+)?\s+[A-Za-z*?][A-Za-z0-9#*?]*(?:\s|$)/;
+/** Each ten-character coordinate column holds a single field. Adjacent coordinates may touch. */
+function usesV2000AtomColumns(line: string): boolean {
+  return (line[30] === " " || line[30] === "\t") &&
+    [0, 10, 20].every(start => /^\s*\S*\s*$/.test(line.slice(start, start + 10)));
+}
+
+function isV2000AtomLabel(field: string | undefined): boolean {
+  return /^[A-Za-z*?][A-Za-z0-9#*?]{0,2}$/.test(field ?? "");
+}
+
+function validV2000Coordinates(x: number, y: number, depthField: string | undefined): boolean {
+  return Number.isFinite(x) && Number.isFinite(y) && (!depthField?.trim() || Number.isFinite(Number(depthField)));
+}
+
 /** What may follow a V2000 connection table: a property line, the record end, or nothing. */
 const v2000AfterTable = /^(?:M {2}|A {2}|V {2}|G {2}|S {2}SKP|\$\$\$\$|> )/;
 
 function isV2000AtomLine(line: string): boolean {
-  return (line.length >= 34 && [0, 10, 20].every((start) => v2000Coordinate.test(line.slice(start, start + 10))) &&
-    v2000Symbol.test(line.slice(31, 34).trim())) || v2000LooseAtomLine.test(line);
+  return readV2000AtomLine(line) !== undefined;
+}
+
+/** Read the atom fields used by the graph and map readers, skipping malformed records in a scan. */
+export function readV2000AtomLine(line: string) {
+  const atom = parseV2000AtomLine(line);
+  return isV2000AtomLabel(atom.element) && validV2000Coordinates(atom.x, atom.y, atom.depthField) ? atom : undefined;
 }
 
 function isV2000BondLine(line: string): boolean {
@@ -2418,9 +2525,8 @@ type V2000CountsLocation =
  * An atom record is never a counts line, at any position, unless it ends in the V2000 tag (a short
  * tagged counts line such as "  2  1  0 V2000" has the loose atom-record shape); where a header
  * seems present, a short untagged first line of two counts is taken only with a complete table.
- * The separate atom-map detector (`v2000CountsLine` in document-workflow-core's atomMaps.ts) also
- * considers the standard positions and can miss a map when an atom record looks like a counts
- * line; its fix belongs to the atom-map work.
+ * The atom-map reader calls this same locator, so structure and map detection never choose different
+ * counts lines.
  *
  * If no candidate fits, the first lenient reading is kept, except that a line with two readings
  * (unpadded "100 100": 100/10 by columns, 100/100 by fields) is refused rather than read as either,
@@ -2428,7 +2534,7 @@ type V2000CountsLocation =
  * undeclared atom or bond record. Finally, a selected counts line declaring 0 atoms
  * while atom-record-shaped lines follow is refused, never returned as an empty molecule.
  */
-function locateV2000CountsLine(lines: readonly string[]): V2000CountsLocation | undefined {
+export function locateV2000CountsLine(lines: readonly string[]): V2000CountsLocation | undefined {
   const found = locateV2000CountsLineUnguarded(lines);
   if (found && found.error === undefined && found.atomCount === 0 && lines.slice(found.index + 1).some(isV2000AtomLine)) {
     return {
@@ -2525,6 +2631,11 @@ function locateV2000CountsLineUnguarded(lines: readonly string[]): V2000CountsLo
       // inspected, so property payloads are never taken for connection-table rows. A zero-atom
       // reading followed by atom records is left to the zero-atom guard in locateV2000CountsLine.
       const reading = readings[0]!;
+      const atomRows = lines.slice(index + 1, index + 1 + reading.atomCount);
+      const blankRow = atomRows.findIndex(atomRow => atomRow.trim() === "");
+      if (blankRow >= 0) return {
+        index, error: `MOL paste refused: the counts line declares ${reading.atomCount} atoms but only ${blankRow} atom rows were read.`
+      };
       const recordIndex = index + 1 + reading.atomCount + reading.bondCount;
       const next = lines[recordIndex];
       const unexpected = next === undefined ? undefined
@@ -2621,37 +2732,37 @@ function bondId(index: number): string {
 // offset, falling back to whitespace only for non-conforming writers that under-pad.
 function parseV2000AtomLine(line: string): {
   x: number; y: number; depthField: string | undefined;
-  element: string; chargeCode: number; massDifference: number; valenceCode: number; atomMap: number
+  element: string; mapField: string | undefined; chargeField: string; chargeCode: number; massDifference: number; valenceCode: number
 } {
   if (usesV2000AtomColumns(line)) {
     // x[0,10) y[10,20) z[20,30) symbol[31,34) … charge[36,39)
     return {
-      x: Number(line.slice(0, 10)),
-      y: Number(line.slice(10, 20)),
+      x: Number(line.slice(0, 10).trim() || NaN),
+      y: Number(line.slice(10, 20).trim() || NaN),
       depthField: line.slice(20, 30),
       element: line.slice(31, 34).trim(),
+      mapField: line.slice(60, 63).trim(),
       massDifference: atomIntegerField(line.slice(34, 36).trim() || "0"),
+      chargeField: line.slice(36, 39),
       chargeCode: atomIntegerField(line.slice(36, 39).trim() || "0"),
-      atomMap: atomIntegerField(line.slice(60, 63).trim() || "0"),
       // parity[39,42) hydrogen-count[42,45) stereo-care[45,48) valence[48,51)
       valenceCode: Number(line.slice(48, 51).trim() || "0")
     };
   }
   const fields = line.trim().split(/\s+/);
+  // A loose row can omit z. The mass difference following the label is numeric when present.
+  const labelIndex = isV2000AtomLabel(fields[2]) && !isV2000AtomLabel(fields[3]) ? 2 : 3;
   return {
     x: Number(fields[0]),
     y: Number(fields[1]),
-    depthField: fields[2],
-    element: fields[3] ?? "",
-    massDifference: atomIntegerField(fields[4] ?? "0"),
-    chargeCode: atomIntegerField(fields[5] ?? "0"),
-    atomMap: atomIntegerField(fields[13] ?? "0"),
-    valenceCode: Number(fields[9] ?? "0")
+    depthField: labelIndex === 2 ? undefined : fields[2],
+    element: fields[labelIndex] ?? "",
+    mapField: fields[labelIndex + 10],
+    massDifference: atomIntegerField(fields[labelIndex + 1] ?? "0"),
+    chargeField: fields[labelIndex + 2] ?? "",
+    chargeCode: atomIntegerField(fields[labelIndex + 2] ?? "0"),
+    valenceCode: Number(fields[labelIndex + 6] ?? "0")
   };
-}
-
-function usesV2000AtomColumns(line: string): boolean {
-  return line.length >= 34 && v2000Coordinate.test(line.slice(0, 10)) && v2000Coordinate.test(line.slice(10, 20));
 }
 
 function parseV2000BondLine(line: string): { fromIndex: number; toIndex: number; orderCode: number; stereoCode: number } {

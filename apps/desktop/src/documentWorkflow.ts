@@ -5962,7 +5962,7 @@ function checkMolPasteSourceRecords(table: MolPasteTable): void {
   if (table.bonds.some(bond => Number.isInteger(bond.orderCode) && ![1, 2, 3, 4, 9].includes(bond.orderCode))) {
     throw new Error(molPaste3dUnknown);
   }
-  if (table.countMismatch) throw new Error(molPaste3dSkipped);
+  if (table.countMismatch) throw new Error(molPaste3dSkipped, { cause: table.countError });
   // In a malformed table the apparent endpoints can belong to a skipped record.
   if (table.unreadRecords) return;
   const atoms = new Set(table.atoms.map(atom => atom.number));
@@ -6258,10 +6258,15 @@ function createClipboardMolfileMolecule(document: ChemDraftDocument, point: Page
   try {
     graph = parseMolfileGraph(text, { includeZ: depth });
   } catch (error) {
-    if (depth && error instanceof MolfileAtomFieldError) throw new Error(molPaste3dPrefix + error.message);
+    if (error instanceof MolfileAtomFieldError) {
+      throw new Error(depth ? molPaste3dPrefix + error.message.replace(/^MOL paste refused: /, "") : error.reason);
+    }
+    if (depth && error instanceof Error && error.message.startsWith("MOL paste refused: ")) {
+      throw new Error(molPaste3dPrefix + error.message.slice("MOL paste refused: ".length));
+    }
     if (!depth || (error instanceof Error && error.message.startsWith(molPaste3dPrefix)) ||
       isMolPasteUnrepresentableFeatureError(error)) throw error;
-    throw new Error(table.unreadRecords ? molPaste3dSkipped : molPaste3dUnverifiable);
+    throw new Error(table.unreadRecords ? molPaste3dSkipped : molPaste3dUnverifiable, { cause: error });
   }
   if (!depth) {
     for (const group of table.enhancedStereoGroups) {
@@ -6402,7 +6407,9 @@ export function applyClipboardPastePayload(
       error instanceof Error && (error.message === molPaste3dWaiting || error.message.startsWith(molPaste3dPrefix))
         ? {
           document, kind: payload.kind, status: error.message,
-          warnings: [...payload.warnings, { code: "clipboard.molfile_3d_paste", message: error.message }]
+          warnings: [...payload.warnings, { code: "clipboard.molfile_3d_paste", message: error.message },
+            ...(error.cause ? [{ code: "clipboard.molfile_3d_paste",
+              message: error.cause instanceof Error ? error.cause.message : String(error.cause) }] : [])]
         }
         : undefined;
     try {
@@ -6461,13 +6468,19 @@ export function applyClipboardPastePayload(
     const mappedBlocks: string[] = [];
     let nextDocument = document;
     const produced = { reactant: 0, product: 0, agent: 0 };
+    const blockIndices: number[] = [];
     for (const { blockIndex, role, label, format, text } of reaction.blocks) {
       const offsetPoint = { x: point.x + blockIndex * 180, y: point.y };
       try {
         const created = createClipboardMolfileMolecule(nextDocument, offsetPoint, { kind: "molfile", format, text, warnings: [] });
         const previousLength = firstPage(nextDocument).objects.length;
         nextDocument = insertCreatedMolfileMolecule(nextDocument, created);
-        produced[role] += firstPage(nextDocument).objects.slice(previousLength).filter(object => object.type === "molecule").length;
+        for (const object of firstPage(nextDocument).objects.slice(previousLength)) {
+          if (object.type === "molecule") {
+            produced[role]++;
+            blockIndices.push(blockIndex);
+          }
+        }
       } catch (error) {
         const is3d = error instanceof Error && (error.message === molPaste3dWaiting || error.message.startsWith(molPaste3dPrefix));
         const detail = error instanceof Error ? `: ${error.message}` : ".";
@@ -6477,6 +6490,8 @@ export function applyClipboardPastePayload(
           document, kind: payload.kind, status: message,
           warnings: [...payload.warnings,
             { code: is3d ? "clipboard.molfile_3d_paste" : "clipboard.molfile_parse_failed", message },
+            ...(is3d && error.cause ? [{ code: "clipboard.molfile_3d_paste",
+              message: `${label}: ${error.cause instanceof Error ? error.cause.message : String(error.cause)}` }] : []),
             { code: is3d ? "clipboard.rxn_3d_paste" : "clipboard.rxn_block_unreadable", message }]
         };
       }
@@ -6485,7 +6500,7 @@ export function applyClipboardPastePayload(
       blockStatus += molfileWarningStatus(blockWarnings, label);
       if (molfileAtomMapNumbers(text).length) mappedBlocks.push(label);
     }
-    const message = rxnPasteCountMismatch(reaction.declared, produced);
+    const message = rxnPasteCountMismatch(reaction.declared, produced, blockIndices);
     if (message) {
       return { document, kind: payload.kind, status: message,
         warnings: [...payload.warnings, { code: "clipboard.rxn_block_unreadable", message }] };

@@ -4,7 +4,10 @@
 // MOL/RXN block) is reported on open and on every export that drops them.
 
 import type { ChemDraftDocument, MoleculeObject } from "@chemdraft/chem-core";
-import { normalizeClipboardMolfileText, readV2000CountsLine } from "@chemdraft/clipboard-adapter";
+import {
+  detectMolfileFormat, locateV2000CountsLine, locateV3000CountsLine, normalizeClipboardMolfileText, readQuotedV3000AtomType,
+  readV2000AtomLine
+} from "@chemdraft/clipboard-adapter";
 import type { ExportWarning } from "@chemdraft/export-engine";
 
 /** A bracket atom's class: `[CH3:1]`. Bracket atoms contain no other colon or whitespace. */
@@ -70,108 +73,12 @@ export function stripSmilesAtomMaps(smiles: string): { smiles: string; removed: 
 
 const blankLine = (line: string) => line.trim() === "";
 
-/** One fixed-width V2000 coordinate field (10 characters, `xxxxx.xxxx`); neighbours may touch. */
-const v2000Coordinate = /^ *[-+]?(?:\d+(?:\.\d*)?|\.\d+) *$/;
-const v2000Symbol = /^[A-Za-z*?][A-Za-z0-9#*?]{0,2}$/;
-/** An under-padded atom line from a writer that separates fields with whitespace instead. */
-const v2000LooseAtomLine = /^\s*[-+]?\d+(?:\.\d+)?\s+[-+]?\d+(?:\.\d+)?\s+[-+]?\d+(?:\.\d+)?\s+[A-Za-z*?][A-Za-z0-9#*?]*(?:\s|$)/;
-
-/**
- * A V2000 atom line, read by its columns (CTfile spec): x, y and z in columns 1-30, the symbol in
- * 32-34, and the atom-atom mapping number `mmm` in 61-63. Columns, not whitespace: coordinates of
- * 10000 or more touch ("12345.6789-1234.5678"). A line that is not fixed-width but separates its
- * fields with whitespace is read by field instead (`mmm` is the fourteenth). Undefined if neither.
- */
-function v2000AtomLine(line: string): { symbol: string; map: number } | undefined {
-  if (line.length >= 34 && [0, 10, 20].every(start => v2000Coordinate.test(line.slice(start, start + 10))) &&
-      v2000Symbol.test(line.slice(31, 34).trim())) {
-    const field = line.slice(60, 63);
-    return { symbol: line.slice(31, 34).trim(), map: /^ *\d+ *$/.test(field) ? Number(field) : 0 };
-  }
-  if (!v2000LooseAtomLine.test(line)) return undefined;
-  const fields = line.trim().split(/\s+/);
-  return { symbol: fields[3]!, map: /^\d+$/.test(fields[13] ?? "") ? Number(fields[13]) : 0 };
-}
-
-/** A V2000 bond line: first and second atom in columns 1-6 (touching from 100 on), then the type. */
-function isV2000BondLine(line: string): boolean {
-  const first = line.slice(0, 3), second = line.slice(3, 6), type = line.slice(6, 9);
-  if ([first, second, type].every(field => /^ *\d+$/.test(field)) && Number(first) > 0 && Number(second) > 0) return true;
-  return /^\s*[1-9]\d*\s+[1-9]\d*\s+\d+(?:\s|$)/.test(line);
-}
-
-/** What may follow a V2000 connection table: a property line, the record end, or nothing. */
-const v2000AfterTable = /^(?:M {2}|A {2}|V {2}|G {2}|S {2}SKP|\$\$\$\$|> )/;
-
-interface CountsReading { atomCount: number; bondCount: number }
-
-/**
- * Every reading of a V2000 counts-shaped line: the fixed-width "aaabbb" columns, and separate
- * unpadded fields ("100 100  0  0  0  0" is 100 atoms and 100 bonds unpadded, but 100 and 10 by
- * columns). Each reading must then be confirmed by the connection table after the line. A line
- * tagged V3000 is not a V2000 counts line.
- */
-function v2000CountsReadings(line: string): CountsReading[] {
-  if (/\bV3000\s*$/i.test(line)) return [];
-  if (readV2000CountsLine(line) === undefined && !/^\s*\d+(?:\s+\d+)+(?:\s+V2000)?\s*$/i.test(line)) return [];
-  const readings: CountsReading[] = [];
-  const atoms = line.slice(0, 3), bonds = line.slice(3, 6);
-  if (/^ *\d+$/.test(atoms) && /^ *\d+$/.test(bonds)) readings.push({ atomCount: Number(atoms), bondCount: Number(bonds) });
-  const fields = /^\s*(\d{1,3})\s+(\d{1,3})(?=\s|$)/.exec(line);
-  if (fields && !readings.some(reading => reading.atomCount === Number(fields[1]) && reading.bondCount === Number(fields[2]))) {
-    readings.push({ atomCount: Number(fields[1]), bondCount: Number(fields[2]) });
-  }
-  return readings;
-}
-
-interface V2000Counts extends CountsReading { index: number }
-
-/**
- * The counts line of a V2000 molfile. The three header lines (title, program, comment) are never
- * read as structure: a title such as "V2000 export" or "[OH:2]" cannot be mistaken for it. Leading
- * blank lines before the header are allowed; a blank title looks the same, so each candidate
- * position is tried, each reading of it (`v2000CountsReadings`), and must be followed by a real
- * connection table, which a comment shaped like a counts line (even one declaring no atoms) is not.
- * Only when no standard position holds a counts-shaped line at all (V2000 or V3000), so the text
- * has no three-line header, are its first lines tried, in order, as the clipboard reader tries
- * them: a ChemDraw for Mac RXN block has a one-line header. They too must be followed by a real
- * connection table. When no candidate passes, maps are still read from the first one
- * whose declared atom lines all read as atoms (a missed map is lost data; an extra notice is noise).
- */
-function v2000CountsLine(lines: readonly string[]): V2000Counts | undefined {
-  const leadingBlank = leadingBlankLines(lines);
-  const standard = Array.from({ length: leadingBlank + 1 }, (_, offset) => offset + 3).filter(index => index < lines.length);
-  // A counts line (V2000 or V3000) at a standard position means the text has a three-line header,
-  // and header lines are never structure. Only a text without one (a one-line RXN block header)
-  // has its first lines tried.
-  const hasHeader = standard.some(index => v2000CountsReadings(lines[index]!).length > 0 || v3000CountsShaped(lines[index]!));
-  const shortHeader = hasHeader ? [] : Array.from({ length: leadingBlank + 3 }, (_, index) => index);
-  const candidates = [...standard, ...shortHeader].filter(index => index < lines.length)
-    .flatMap(index => v2000CountsReadings(lines[index]!).map(reading => ({ index, ...reading })));
-  const atomsOf = (counts: V2000Counts) => lines.slice(counts.index + 1, counts.index + 1 + counts.atomCount);
-  const atomsRead = (counts: V2000Counts) => {
-    const atoms = atomsOf(counts);
-    return atoms.length === counts.atomCount && atoms.every(atom => v2000AtomLine(atom) !== undefined);
-  };
-  const strict = candidates.find(counts => {
-    const start = counts.index + 1 + counts.atomCount;
-    const bonds = lines.slice(start, start + counts.bondCount);
-    const after = lines[start + counts.bondCount];
-    return atomsRead(counts) && bonds.length === counts.bondCount && bonds.every(isV2000BondLine) &&
-      (after === undefined || blankLine(after) || v2000AfterTable.test(after));
-  });
-  return strict ?? candidates.find(counts => counts.atomCount > 0 && atomsRead(counts));
-}
-
 /** Blank lines before the header. The V2000 reading allows them; RDKit reads them as the header. */
 function leadingBlankLines(lines: readonly string[]): number {
   let count = 0;
   while (count < lines.length && blankLine(lines[count]!)) count += 1;
   return count;
 }
-
-/** A V3000 counts line ("  0  0  0     0  0            999 V3000", or a short "0 0 V3000"). */
-const v3000CountsShaped = (line: string) => /\bV3000\s*$/i.test(line);
 
 /**
  * Whether the counts line at `countsIndex` follows ChemDraft's own writer's header (`chem-core`
@@ -209,39 +116,26 @@ function ownRGroupAtom(
 
 /**
  * The nonzero atom-atom-mapping numbers of a molfile's atoms (V2000 `mmm` column, V3000 positional
- * aamap or `AAMAP=`). Header lines never decide the format: the text is read both as V2000 and as
- * V3000, each reading finds maps only where that reading is valid (a V2000 connection table, a
- * V3000 atom block), and every map either reading finds is kept (a missed map is lost data; an
- * extra notice is noise). A V3000 atom keeps the positional map when it is nonzero (as RDKit reads
+ * aamap or `AAMAP=`). The clipboard structure reader decides the format.
+ * A V3000 atom keeps the positional map when it is nonzero (as RDKit reads
  * it) and the `AAMAP=` keyword (spaces allowed around "=") otherwise, so neither can hide the other.
  * The one exception is ChemDraft's own R-group encoding (`ownRGroupAtom`), and only in the
  * positional field. `drawn` is the molecule the molfile belongs to, when there is one.
  */
 export function molfileAtomMapNumbers(molfile: string, drawn?: DrawnAtoms): number[] {
-  const lines = normalizeClipboardMolfileText(molfile).split("\n");
-  return mapUnion(v2000AtomMapNumbers(lines, drawn), v3000AtomMapNumbers(lines, drawn));
-}
-
-/** Every map of `first`, then each map of `second` beyond the times `first` already has it. */
-function mapUnion(first: readonly number[], second: readonly number[]): number[] {
-  const unmatched = [...first];
-  return [...first, ...second.filter(map => {
-    const index = unmatched.indexOf(map);
-    if (index < 0) return true;
-    unmatched.splice(index, 1);
-    return false;
-  })];
-}
-
-function v2000AtomMapNumbers(lines: readonly string[], drawn: DrawnAtoms | undefined): number[] {
-  const counts = v2000CountsLine(lines);
-  if (!counts) return [];
+  const text = normalizeClipboardMolfileText(molfile);
+  const lines = text.split("\n");
+  if (detectMolfileFormat(text) === "molfile-v3000") return v3000AtomMapNumbers(lines, drawn);
+  const counts = locateV2000CountsLine(lines);
+  if (!counts || counts.error !== undefined) return [];
   const ownWriter = chemDraftHeader(lines, counts.index);
   const atomLines = lines.slice(counts.index + 1, counts.index + 1 + counts.atomCount);
   const rgroups = ownWriter ? v2000RGroupNumbers(lines.slice(counts.index + 1 + counts.atomCount)) : new Map<number, number>();
   return atomLines.flatMap((line, index) => {
-    const { symbol, map } = v2000AtomLine(line)!;
-    if (map <= 0 || ownRGroupAtom(ownWriter, symbol, map, rgroups.get(index + 1), index + 1, drawn)) return [];
+    const atom = readV2000AtomLine(line);
+    if (!atom?.mapField || !/^\d+$/.test(atom.mapField)) return [];
+    const map = Number(atom.mapField);
+    if (map <= 0 || ownRGroupAtom(ownWriter, atom.element, map, rgroups.get(index + 1), index + 1, drawn)) return [];
     return [map];
   });
 }
@@ -251,16 +145,10 @@ const v3000Integer = (text: string | undefined) => /^[+-]?\d+$/.test(text ?? "")
 
 function v3000AtomMapNumbers(lines: readonly string[], drawn: DrawnAtoms | undefined): number[] {
   const blockLine = (line: string) => /^M {2}V30(?:\s|$)/.test(line);
-  // The three header lines are never structure, in either reading: RDKit's (lines 1-3) or the V2000
-  // reading's, which allows blank lines before them. A valid V3000 CTAB never starts earlier: its
-  // counts line, BEGIN CTAB and COUNTS lines all come after the blank lines.
-  const start = leadingBlankLines(lines) + 3;
-  if (!lines.slice(start).some(blockLine)) return [];
-  // The counts line is the last non-blank line before BEGIN CTAB; ChemDraft's header the three above it.
-  const beginCtab = lines.findIndex((line, index) => index >= start && /^M {2}V30\s+BEGIN\s+CTAB\b/.test(line));
-  let countsIndex = beginCtab - 1;
-  while (countsIndex >= 0 && blankLine(lines[countsIndex]!)) countsIndex -= 1;
-  const ownWriter = beginCtab >= 0 && chemDraftHeader(lines, countsIndex);
+  const { begin, countsIndex } = locateV3000CountsLine(lines);
+  // For a block missing its counts line, retain the tolerant scan past the three header lines.
+  const start = begin >= 0 ? begin : leadingBlankLines(lines) + 3;
+  const ownWriter = chemDraftHeader(lines, countsIndex);
   const atoms: { id: string; symbol: string; value: number; native: boolean; keyword: boolean; rgroup: number | undefined }[] = [];
   let inAtoms = false;
   let pending = "";
@@ -278,13 +166,16 @@ function v3000AtomMapNumbers(lines: readonly string[], drawn: DrawnAtoms | undef
     if (!inAtoms) continue;
     // index type x y z aamap [key=value ...]
     const fields = line.split(/\s+/);
-    const positional = v3000Integer(fields[5]);
-    const keywordText = /(?:^|\s)AAMAP\s*=\s*([+-]?\d+)/i.exec(line)?.[1];
-    const rgroupText = /\bRGROUPS\s*=\s*\(\s*1\s+(\d+)\s*\)/i.exec(line)?.[1];
+    const quoted = fields[1]?.startsWith('"') ? readQuotedV3000AtomType(line) : undefined;
+    const tail = quoted ? quoted.rest.trim().split(/\s+/) : fields.slice(2);
+    const positional = v3000Integer(tail[3]);
+    const properties = quoted?.rest ?? line;
+    const keywordText = /(?:^|\s)AAMAP\s*=\s*([+-]?\d+)(?=\s|$)/i.exec(properties)?.[1];
+    const rgroupText = /\bRGROUPS\s*=\s*\(\s*1\s+(\d+)\s*\)/i.exec(properties)?.[1];
     atoms.push({
-      id: fields[0] ?? "", symbol: fields[1] ?? "", value: positional > 0 ? positional : v3000Integer(keywordText),
+      id: fields[0] ?? "", symbol: quoted?.type ?? fields[1] ?? "", value: positional > 0 ? positional : v3000Integer(keywordText),
       // ChemDraft writes the R-group number bare: no sign, no leading zeros ("+1" and "01" are not its).
-      native: positional > 0 && fields[5] === String(positional),
+      native: positional > 0 && tail[3] === String(positional),
       keyword: keywordText !== undefined, rgroup: rgroupText !== undefined ? Number(rgroupText) : undefined
     });
   }

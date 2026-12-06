@@ -694,6 +694,37 @@ describe("clipboard-adapter", () => {
     expect(withChg.atoms[1].formalCharge).toBe(-1);
   });
 
+  it("refuses malformed charges with the atom and value instead of guessing", () => {
+    for (const code of ["8", "-1"]) {
+      expect(() => parseMolfileGraph(cyclopropaneV2000.replace("N   0  0", `N   0${code.padStart(3)}`))).toThrow(
+        `MOL paste refused: V2000 atom 3 (N) has atom-row charge code "${code}"; the code must be between 0 and 7.`
+      );
+    }
+    expect(() => parseMolfileGraph(cyclopropaneV2000.replace("M  CHG  1   3   1", "M  CHG  nope   3   1"))).toThrow(
+      'MOL paste refused: V2000 M  CHG entry count "nope" is invalid; atom charges cannot be read.'
+    );
+    expect(() => parseMolfileGraph(cyclopropaneV2000.replace("M  CHG  1   3   1", "M  CHG  1   3 1.5"))).toThrow(
+      'MOL paste refused: V2000 atom 3 has M  CHG charge "1.5"; the charge must be an integer.'
+    );
+    expect(() => parseMolfileGraph(cyclopropaneV2000.replace("N   0  0", "N   01.5"))).toThrow(
+      'MOL paste refused: V2000 atom 3 (N) has atom-row charge "1.5"; the charge must be an integer.'
+    );
+    expect(() => parseMolfileGraph(etheneV3000.replace("CHG=-1", "CHG=1.5"))).toThrow(
+      "MOL paste refused: V3000 atom 2 (C) has CHG=1.5; the charge must be an integer."
+    );
+  });
+
+  it("keeps valid integer charges and the declared graph unchanged", () => {
+    const v2000 = parseMolfileGraph(cyclopropaneV2000);
+    expect(v2000.atoms.map((atom) => atom.formalCharge)).toEqual([0, 0, 1]);
+    expect(v2000.atoms).toHaveLength(3);
+    expect(v2000.bonds).toHaveLength(3);
+    const v3000 = parseMolfileGraph(etheneV3000);
+    expect(v3000.atoms.map((atom) => atom.formalCharge)).toEqual([0, -1]);
+    expect(v3000.atoms).toHaveLength(2);
+    expect(v3000.bonds).toHaveLength(1);
+  });
+
   it("parses V2000 columns even when coordinates abut (≥100 magnitude)", () => {
     // Two coordinates at magnitude ≥100 fill their 10-char columns with no separator
     // ("-123.4567-123.4567"); a whitespace split would read them as one token.
