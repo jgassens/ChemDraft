@@ -185,11 +185,14 @@ it.each([
   expect(loadRdkitWithAppLoader).not.toHaveBeenCalled();
 });
 
-it.each(["2 O 1.5 0", "2 O 1.5 0 0"])("refuses a flat V3000 row without a readable map field: %s", row => {
-  const document = createPhase4Document();
-  refuse(withDepthSpread(2, 2).replace("2 O 1.5 0 2 0", row),
-    "ChemDraft detected a MOL structure on the clipboard, but could not parse it: V3000 atom 2 has an invalid atom-map number.",
-    document);
+// Round 7: base 0b0a70dfd pasted a short flat row that ends before its aamap field as an unmapped
+// atom; refusing it as an invalid map was a regression.
+it.each(["2 O 1.5 0", "2 O 1.5 0 0"])("pastes a flat V3000 row without an aamap field as unmapped oxygen: %s", row => {
+  const text = withDepthSpread(2, 2).replace("2 O 1.5 0 2 0", row);
+  const result = paste(text);
+  expect(result.status).toBe("Pasted editable MOL V3000 structure");
+  expect(getSelectedMolecule(result.document)?.atoms.map(atom => [atom.element, atom.formalCharge])).toEqual([["C", 0], ["O", 0]]);
+  expect(molfileAtomMapNumbers(text)).toEqual([]);
   expect(loadRdkitWithAppLoader).not.toHaveBeenCalled();
 });
 
@@ -238,7 +241,6 @@ it.each([
   [replaceOxygenRow(oxygenRow.slice(0, 60) + "  x" + oxygenRow.slice(63)), "V2000 atom 2 has an invalid atom-map number"],
   [replaceOxygenRow("1.5 0 0 O 1e0 0"), "V2000 atom 2 has an invalid mass difference"],
   ...[
-    ["2 O 1.5 0", "invalid atom-map number"],
     ["2 O 1.5 0 0 1x", "invalid atom-map number"],
     ["2 O 1.5 0 0 0 AAMAP = 7x", "invalid AAMAP field"],
     ["2 O 1.5 0 0 0 MASS=", "invalid MASS field"],

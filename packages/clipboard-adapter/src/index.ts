@@ -2027,7 +2027,7 @@ function joinV3000ContinuationLines(rawLines: readonly string[]): string[] {
     // A continuation's leading whitespace may separate fields across the wrap.
     const body = pending !== undefined && isBlockLine
       ? raw.replace(/^M  V30 ?/, "").trimEnd()
-      : raw.replace(/^M  V30\s+/, "").trim();
+      : raw.replace(/^M  V30(?:\s+|$)/, "").trim();
     if (pending !== undefined) {
       if (!isBlockLine) {
         // A continuation must be followed by another block line; anything else means the file is
@@ -2102,6 +2102,10 @@ function parseV3000Molfile(molfile: string, includeZ: boolean): ParsedMolfileGra
       section = undefined;
       continue;
     }
+    // A blank line (bare, or an empty "M  V30" line) is not a record: it is neither read nor
+    // reported as a skipped one, so it can never stand in for a declared atom or bond in the
+    // count check (assertMolfilePasteCounts) that counts skipped records as accounted for.
+    if (line.trim() === "") continue;
 
     if (section === "atom") {
       const fields = line.split(/\s+/);
@@ -2155,10 +2159,16 @@ function parseV3000Molfile(molfile: string, includeZ: boolean): ParsedMolfileGra
         throw new Error(`V3000 atom ${index} is a query atom list ("${element}"), which ChemDraft cannot represent.`);
       }
 
-      if (!(atomIntegerField(mapField) >= 0)) {
+      // A short row (as base read it) may end before the aamap field, or reach a KEY=value
+      // property early ("1 O 0 0 0", "1 O 0 0 CHG=-1"): the positional fields stop at the first
+      // property, and a missing aamap means unmapped. Properties are read from there on.
+      const firstProperty = coordinateFields.findIndex((field) => field.includes("="));
+      const propertyStart = firstProperty >= 0 ? Math.min(firstProperty, 4) : 4;
+      const positionalMap = propertyStart > 3 ? mapField : undefined;
+      if (positionalMap !== undefined && !(atomIntegerField(positionalMap) >= 0)) {
         throw new MolfileAtomFieldError(`V3000 atom ${index} has an invalid atom-map number.`);
       }
-      const properties = coordinateFields.slice(4).join(" ");
+      const properties = coordinateFields.slice(propertyStart).join(" ");
       const values = new Map<string, number>();
       for (const match of properties.matchAll(/"(?:[^"]|"")*"|(?:^|\s)(CHG|MASS|AAMAP)\b(?:\s*=\s*(\S*))?/gi)) {
         if (!match[1]) continue;
