@@ -223,6 +223,14 @@ pub(crate) struct MonitorLogicalArea {
     /// global space and on macOS; on Windows, in a window's space, this monitor's scale over the
     /// window's (a native menu 200 px tall on a 150% monitor spans 300 units of a 100% window).
     units_per_logical_pixel: f64,
+    /// The monitor's own scale factor. A Windows popover sized in device pixels spans those
+    /// pixels divided by this in the global space, so placement needs it to keep the window inside
+    /// the work area (see `placePopoverWindow` in the frontend).
+    scale: f64,
+    /// The CALLING window's visible-frame insets ([`VisibleFrameInsets`]), so a popover can keep
+    /// its visible frame, not its outer rectangle or its content, inside the work area.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    window_frame: Option<VisibleFrameInsets>,
 }
 
 /// The first monitor whose whole bounds, in `space`, contain the point (x, y) given in `space`.
@@ -245,6 +253,8 @@ fn area_containing(
                     divisor,
                 ),
                 units_per_logical_pixel: monitor.scale() / divisor,
+                scale: monitor.scale(),
+                window_frame: None,
             }
         })
         .find(|area| {
@@ -286,7 +296,8 @@ pub(crate) fn current_window_logical_work_area(
 /// The logical bounds and work area of the monitor under the logical point (x, y), if any. With
 /// `window_space`, the point and the answer are in the calling window's own logical space (its
 /// `window_logical_position` plus client coordinates), which stays one-to-one with the desktop when
-/// the monitors' scales differ; otherwise in the global logical space.
+/// the monitors' scales differ; otherwise in the global logical space. The answer also carries the
+/// calling window's visible-frame insets (`windowFrame`), for the popovers that place themselves.
 #[tauri::command]
 pub(crate) fn monitor_logical_bounds_at(
     window: tauri::WebviewWindow,
@@ -304,7 +315,207 @@ pub(crate) fn monitor_logical_bounds_at(
     };
     let monitors = available_monitors(window.app_handle()).ok()?;
     let geometry: Vec<MonitorGeometry> = monitors.iter().map(MonitorGeometry::of).collect();
-    area_containing(&geometry, x, y, space)
+    let area = area_containing(&geometry, x, y, space)?;
+    Some(MonitorLogicalArea {
+        window_frame: window_visible_frame(&window),
+        ..area
+    })
+}
+
+/// Where a window's VISIBLE frame sits relative to the position it is placed at and the content
+/// (client) size it is given, in the window's logical units (physical pixels over its scale):
+/// placed at (x, y) with content size (w, h), its visible frame spans
+/// `x + left .. x + left + w + right` and `y + top .. y + top + h + bottom`.
+///
+/// On Windows a window's position is its OUTER rectangle, which includes an invisible resize
+/// border (about 11 px at 200%), and the visible border adds a few pixels around the content: a
+/// popover clamped by its content size alone ended 15 px past the work area's right edge. The
+/// popovers subtract these when they clamp (`placePopoverWindow` in the frontend). Borderless
+/// macOS and Linux windows report all zeros.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub(crate) struct VisibleFrameInsets {
+    left: f64,
+    top: f64,
+    right: f64,
+    bottom: f64,
+}
+
+/// A rectangle in physical desktop pixels, right and bottom exclusive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PhysicalRect {
+    left: i64,
+    top: i64,
+    right: i64,
+    bottom: i64,
+}
+
+impl PhysicalRect {
+    fn width(&self) -> i64 {
+        self.right - self.left
+    }
+
+    fn height(&self) -> i64 {
+        self.bottom - self.top
+    }
+
+    fn contains(&self, other: &PhysicalRect) -> bool {
+        other.left >= self.left
+            && other.top >= self.top
+            && other.right <= self.right
+            && other.bottom <= self.bottom
+    }
+}
+
+/// The physical insets of one frame style (see [`VisibleFrameInsets`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PhysicalFrameInsets {
+    left: i64,
+    top: i64,
+    right: i64,
+    bottom: i64,
+}
+
+impl PhysicalFrameInsets {
+    /// The visible frame measured against the outer rectangle and the client size.
+    fn measured(outer: PhysicalRect, client: (i64, i64), visible: PhysicalRect) -> Self {
+        Self {
+            left: visible.left - outer.left,
+            top: visible.top - outer.top,
+            right: visible.width() - client.0,
+            bottom: visible.height() - client.1,
+        }
+    }
+
+    fn logical(self, scale: f64) -> VisibleFrameInsets {
+        let scale = if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        };
+        VisibleFrameInsets {
+            left: self.left as f64 / scale,
+            top: self.top as f64 / scale,
+            right: self.right as f64 / scale,
+            bottom: self.bottom as f64 / scale,
+        }
+    }
+}
+
+/// Frames of the same style at the same DPI have the same insets: the scale, and how much larger
+/// the outer rectangle is than the client area.
+type FrameStyleKey = (u64, i64, i64);
+
+/// The last exact reading per frame style. DWM may report a hidden (prewarmed, never shown) window's
+/// frame as its whole outer rectangle; a popover's first placement then uses the exact insets an
+/// earlier window of the same style had, when there was one.
+static MEASURED_FRAMES: std::sync::Mutex<Vec<(FrameStyleKey, PhysicalFrameInsets)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// The insets of a window with this `outer` rectangle and `client` size whose visible frame the
+/// platform reports as `visible` (None: no such report, as on macOS and Linux). Without a usable
+/// report the whole outer rectangle counts as visible, which keeps the visible frame inside
+/// wherever the outer one is. `known` holds earlier exact readings (see [`MEASURED_FRAMES`]).
+fn resolve_frame_insets(
+    outer: PhysicalRect,
+    client: (i64, i64),
+    visible: Option<PhysicalRect>,
+    scale: f64,
+    known: &mut Vec<(FrameStyleKey, PhysicalFrameInsets)>,
+) -> PhysicalFrameInsets {
+    let key = (
+        scale.to_bits(),
+        outer.width() - client.0,
+        outer.height() - client.1,
+    );
+    let whole = PhysicalFrameInsets::measured(outer, client, outer);
+    let usable = visible
+        .filter(|visible| visible.width() > 0 && visible.height() > 0 && outer.contains(visible));
+    match usable {
+        // Strictly inside the outer rectangle: an exact reading. Remember it for this style.
+        Some(visible) if visible != outer => {
+            let insets = PhysicalFrameInsets::measured(outer, client, visible);
+            known.retain(|(style, _)| *style != key);
+            known.push((key, insets));
+            insets
+        }
+        _ => known
+            .iter()
+            .find(|(style, _)| *style == key)
+            .map(|(_, insets)| *insets)
+            .unwrap_or(whole),
+    }
+}
+
+/// The window's visible frame on Windows: DWM's extended frame bounds, which leave out the
+/// invisible resize border that `GetWindowRect` (Tauri's outer position and size) includes.
+#[cfg(windows)]
+fn platform_visible_frame<R: Runtime>(window: &tauri::WebviewWindow<R>) -> Option<PhysicalRect> {
+    use windows_sys::Win32::Foundation::{HWND, RECT};
+    // dwmapi is a system library every Windows build links already (Tao uses it); windows-sys
+    // exposes it only behind a feature this crate does not enable.
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmGetWindowAttribute(
+            hwnd: HWND,
+            attribute: u32,
+            value: *mut core::ffi::c_void,
+            size: u32,
+        ) -> i32;
+    }
+    const DWMWA_EXTENDED_FRAME_BOUNDS: u32 = 9;
+    let hwnd = window.hwnd().ok()?.0 as HWND;
+    let mut rect = RECT::default();
+    // SAFETY: a read of a live window's attribute into a RECT of the size passed.
+    let status = unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            (&mut rect as *mut RECT).cast(),
+            std::mem::size_of::<RECT>() as u32,
+        )
+    };
+    (status >= 0).then_some(PhysicalRect {
+        left: rect.left.into(),
+        top: rect.top.into(),
+        right: rect.right.into(),
+        bottom: rect.bottom.into(),
+    })
+}
+
+/// macOS and Linux draw these borderless windows without a separate frame: the outer rectangle is
+/// what is visible.
+#[cfg(not(windows))]
+fn platform_visible_frame<R: Runtime>(_window: &tauri::WebviewWindow<R>) -> Option<PhysicalRect> {
+    None
+}
+
+/// The calling window's [`VisibleFrameInsets`], read natively. `None` when the window's geometry
+/// cannot be read.
+pub(crate) fn window_visible_frame<R: Runtime>(
+    window: &tauri::WebviewWindow<R>,
+) -> Option<VisibleFrameInsets> {
+    let scale = window.scale_factor().ok()?;
+    let position = window.outer_position().ok()?;
+    let size = window.outer_size().ok()?;
+    let client = window.inner_size().ok()?;
+    let outer = PhysicalRect {
+        left: position.x.into(),
+        top: position.y.into(),
+        right: i64::from(position.x) + i64::from(size.width),
+        bottom: i64::from(position.y) + i64::from(size.height),
+    };
+    let visible = platform_visible_frame(window);
+    let mut known = MEASURED_FRAMES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let insets = resolve_frame_insets(
+        outer,
+        (client.width.into(), client.height.into()),
+        visible,
+        scale,
+        &mut known,
+    );
+    Some(insets.logical(scale))
 }
 
 #[cfg(test)]
@@ -399,8 +610,46 @@ mod tests {
             serde_json::json!({
                 "left": 0.0, "top": 0.0, "right": 800.0, "bottom": 600.0,
                 "workArea": { "left": 0.0, "top": 24.0, "right": 800.0, "bottom": 560.0 },
-                "unitsPerLogicalPixel": 1.0
+                "unitsPerLogicalPixel": 1.0,
+                "scale": 1.0
             })
+        );
+    }
+
+    #[test]
+    fn the_monitor_area_reports_the_scale_of_the_monitor_under_the_point() {
+        // A 200% primary (2880x1306 physical, a 96 px taskbar) and a 100% monitor to its LEFT,
+        // at a negative origin.
+        let primary = MonitorGeometry {
+            scale: 2.0,
+            position: (0.0, 0.0),
+            size: (2880.0, 1306.0),
+            work_position: (0.0, 0.0),
+            work_size: (2880.0, 1210.0),
+        };
+        let left = monitor(1.0, -1920.0, 0.0, 1920.0, 1080.0);
+        let monitors = [primary, left];
+        let area = logical_area_containing(&monitors, 400.0, 300.0).unwrap();
+        assert_eq!(area.scale, 2.0);
+        assert_eq!(
+            area.work_area,
+            LogicalBounds {
+                left: 0.0,
+                top: 0.0,
+                right: 1440.0,
+                bottom: 605.0
+            }
+        );
+        let area = logical_area_containing(&monitors, -100.0, 300.0).unwrap();
+        assert_eq!(area.scale, 1.0);
+        assert_eq!((area.work_area.left, area.work_area.right), (-1920.0, 0.0));
+        // The scale stays the monitor's own in a window's space too.
+        let area = area_containing(&monitors, 400.0, 300.0, window_space(1.0, false)).unwrap();
+        assert_eq!((area.scale, area.units_per_logical_pixel), (2.0, 2.0));
+        let broken = monitor(0.0, 0.0, 0.0, 800.0, 600.0);
+        assert_eq!(
+            logical_area_containing(&[broken], 1.0, 1.0).unwrap().scale,
+            1.0
         );
     }
 
@@ -491,5 +740,125 @@ mod tests {
         let monitors = [monitor(1.0, 0.0, 0.0, 800.0, 600.0)];
         let area = area_containing(&monitors, 10.0, 10.0, window_space(0.0, false)).unwrap();
         assert_eq!(area.bounds.right, 800.0);
+    }
+
+    fn rect(left: i64, top: i64, right: i64, bottom: i64) -> PhysicalRect {
+        PhysicalRect {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
+
+    #[test]
+    fn the_windows_frame_measured_at_200_percent_gives_the_visible_insets() {
+        // The Text-150 ring flyout at 200%: GetWindowRect 296x285 at x 3034, client 270x270, DWM
+        // visible frame 3045..3319 (top and bottom assumed 1 px and 4 px past the client).
+        let outer = rect(3034, 100, 3330, 385);
+        let visible = rect(3045, 101, 3319, 375);
+        let mut known = Vec::new();
+        let insets = resolve_frame_insets(outer, (270, 270), Some(visible), 2.0, &mut known);
+        assert_eq!(
+            insets,
+            PhysicalFrameInsets {
+                left: 11,
+                top: 1,
+                right: 4,
+                bottom: 4
+            }
+        );
+        assert_eq!(
+            insets.logical(2.0),
+            VisibleFrameInsets {
+                left: 5.5,
+                top: 0.5,
+                right: 2.0,
+                bottom: 2.0
+            }
+        );
+        // Placed at x with content width 270, the visible frame is x + 11 .. x + 11 + 270 + 4.
+        assert_eq!(3034 + insets.left, visible.left);
+        assert_eq!(3034 + insets.left + 270 + insets.right, visible.right);
+    }
+
+    #[test]
+    fn without_a_visible_frame_the_whole_outer_rectangle_counts() {
+        let outer = rect(0, 0, 296, 285);
+        let mut known = Vec::new();
+        let whole = PhysicalFrameInsets {
+            left: 0,
+            top: 0,
+            right: 26,
+            bottom: 15,
+        };
+        assert_eq!(
+            resolve_frame_insets(outer, (270, 270), None, 2.0, &mut known),
+            whole
+        );
+        // A report that is the outer rectangle, empty, or outside it says nothing more.
+        for visible in [outer, rect(5, 5, 5, 5), rect(-1, 0, 290, 280)] {
+            assert_eq!(
+                resolve_frame_insets(outer, (270, 270), Some(visible), 2.0, &mut known),
+                whole
+            );
+        }
+        assert!(known.is_empty());
+        // macOS and Linux borderless windows: outer and client agree, no insets at all.
+        assert_eq!(
+            resolve_frame_insets(rect(10, 10, 110, 60), (100, 50), None, 2.0, &mut known)
+                .logical(2.0),
+            VisibleFrameInsets {
+                left: 0.0,
+                top: 0.0,
+                right: 0.0,
+                bottom: 0.0
+            }
+        );
+    }
+
+    #[test]
+    fn the_monitor_area_reports_the_calling_windows_frame_when_it_has_one() {
+        let area =
+            logical_area_containing(&[monitor(2.0, 0.0, 0.0, 3304.0, 2074.0)], 1.0, 1.0).unwrap();
+        let frame = PhysicalFrameInsets {
+            left: 11,
+            top: 1,
+            right: 4,
+            bottom: 4,
+        }
+        .logical(2.0);
+        let value = serde_json::to_value(MonitorLogicalArea {
+            window_frame: Some(frame),
+            ..area
+        })
+        .unwrap();
+        assert_eq!(
+            value["windowFrame"],
+            serde_json::json!({ "left": 5.5, "top": 0.5, "right": 2.0, "bottom": 2.0 })
+        );
+    }
+
+    #[test]
+    fn a_hidden_window_uses_the_last_exact_reading_of_its_frame_style() {
+        let mut known = Vec::new();
+        let exact = resolve_frame_insets(
+            rect(3034, 100, 3330, 385),
+            (270, 270),
+            Some(rect(3045, 101, 3319, 375)),
+            2.0,
+            &mut known,
+        );
+        // Another window of the same style, hidden, whose DWM frame is its outer rectangle.
+        let hidden = rect(0, 0, 956, 945);
+        assert_eq!(
+            resolve_frame_insets(hidden, (930, 930), Some(hidden), 2.0, &mut known),
+            exact
+        );
+        // A different scale is a different style: the whole outer rectangle stands.
+        assert_eq!(
+            resolve_frame_insets(hidden, (930, 930), Some(hidden), 2.5, &mut known).left,
+            0
+        );
     }
 }

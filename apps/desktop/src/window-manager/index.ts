@@ -1,6 +1,7 @@
 import { EXPORT_PREVIEW_STORAGE_KEY, loadExportPreviewEnabled } from "../exportPreviewSettings";
 import type { AnalysisReport } from "@chemdraft/analysis-core";
 import type { NativeTextStyle, TextSpan } from "@chemdraft/chem-core";
+import type { ShortcutPlatform } from "@chemdraft/shortcut-engine";
 import type { tableInspectorSnapshot } from "../tableCommands";
 import type { ToolsetDefinition } from "@chemdraft/toolset-registry";
 import type { ArtInspectorEffectKind, ArtInspectorModel, ArtInspectorPaintTarget } from "../artInspectorModel";
@@ -15,12 +16,17 @@ import { isKeybindingSettings, KEYBINDING_SCHEME, type KeybindingSettings } from
 import { migrateLegacyToolsetIds } from "../toolbars/legacyToolsetIds";
 import { listenCurrentWindowEvent, listenTauriEvent, safeTauriWindowListen } from "./tauriEvents";
 import type { ToolbarToolChoiceClaim } from "./toolbarToolChoice";
+import { contentPhysicalSize, type PopoverFrameInsets, type PopoverPlacementAnchor } from "./popoverPlacement";
 import {
   compareToolsetPopoverOpenings, type AcceptedToolsetPopoverOpening, type ToolsetPopoverDismissPayload,
   type ToolsetPopoverOpening, type ToolsetFlyoutClosedNotice
 } from "./flyoutOpeningRule";
 
 export { compareToolsetPopoverOpenings } from "./flyoutOpeningRule";
+export {
+  contentPhysicalSize, placePopoverInWorkArea, placePopoverWindow, popoverAnchorProbe, popoverLogicalSize,
+  type PopoverFrameInsets, type PopoverPlacement, type PopoverPlacementAnchor
+} from "./popoverPlacement";
 export type { AcceptedToolsetPopoverOpening, ToolsetPopoverDismissPayload, ToolsetPopoverOpening } from "./flyoutOpeningRule";
 
 import { isDocumentZoomState, type DocumentZoomState } from "../documentZoom";
@@ -538,11 +544,10 @@ export type ToolsetPopoverContent = ToolsetPopoverOpening & (
  *  push so the popover can re-assert it AFTER sizing itself: macOS anchors window resizes
  *  at the bottom-left, so a content-fit height change after Rust's set_position shoved the
  *  first open down by exactly the height delta. Size first, then position, then show —
- *  the order the tooltip window has always used. */
-export interface ToolsetPopoverAnchor {
-  x: number;
-  y: number;
-}
+ *  the order the tooltip window has always used. `flipY` (and `flipX` for a side-opening
+ *  popover) is where its far edge goes when it does not fit on the preferred side; the
+ *  popover keeps itself inside its anchor monitor's work area (`placePopoverWindow`). */
+export type ToolsetPopoverAnchor = PopoverPlacementAnchor;
 
 export type ToolsetPopoverContentPayload = { toolsetId: string; anchor?: ToolsetPopoverAnchor } & ToolsetPopoverContent;
 type ToolsetPopoverContentNotice = ToolsetPopoverContentPayload | (AcceptedToolsetPopoverOpening & { accepted: true });
@@ -1151,7 +1156,10 @@ export async function startPaletteWindowDrag(grabX: number, grabY: number): Prom
   await invoke("start_window_drag", { grabX, grabY });
 }
 
-export async function currentWindowLogicalPosition(origin: "outer" | "inner" = "outer"): Promise<ToolsetWindowPosition | undefined> {
+export async function currentWindowLogicalPosition(
+  origin: "outer" | "inner" = "outer",
+  { includeScale }: { includeScale?: boolean } = {}
+): Promise<(ToolsetWindowPosition & { scale?: number; frame?: PopoverFrameInsets }) | undefined> {
   if (!isDesktopRuntime()) {
     return undefined;
   }
@@ -1163,13 +1171,40 @@ export async function currentWindowLogicalPosition(origin: "outer" | "inner" = "
   const { invoke } = await import("@tauri-apps/api/core");
   // Canvas client rectangles start inside the document's native title bar and borders.
   // Undecorated palettes retain their existing outer-origin contract.
+  type PositionReply = ToolsetWindowPosition & { scale?: number; frame?: unknown };
   const position = origin === "inner"
-    ? await invoke<{ x: number; y: number }>("window_logical_position", { contentOrigin: true })
-    : await invoke<{ x: number; y: number }>("window_logical_position");
+    ? await invoke<PositionReply>("window_logical_position", { contentOrigin: true })
+    : await invoke<PositionReply>("window_logical_position");
   if (typeof position?.x !== "number" || typeof position?.y !== "number") {
     return undefined;
   }
-  return { x: position.x, y: position.y };
+  const { x, y, scale } = position;
+  // With the scale, an outer read also carries the window's visible-frame insets, which are relative
+  // to its outer position (`PopoverFrameInsets`), when the native side measures them.
+  const frame = includeScale && origin === "outer" ? frameInsets(position.frame) : undefined;
+  return {
+    x, y,
+    ...(includeScale && typeof scale === "number" ? { scale } : {}),
+    ...(frame ? { frame } : {})
+  };
+}
+
+const frameInsets = (value: unknown): PopoverFrameInsets | undefined => {
+  if (typeof value !== "object" || value === null) return undefined;
+  const sides = value as Record<string, unknown>;
+  const finite = (side: string) => typeof sides[side] === "number" && Number.isFinite(sides[side]);
+  return ["left", "top", "right", "bottom"].every(finite)
+    ? { left: sides.left as number, top: sides.top as number, right: sides.right as number, bottom: sides.bottom as number }
+    : undefined;
+};
+
+/** Convert local CSS lengths to native logical lengths on Windows, where WebView2 may also apply Text size. */
+export function cssToNativeLogicalFactor(platform: ShortcutPlatform, pageRatio: number, nativeScale?: number): number {
+  if (platform === "windows" && Number.isFinite(pageRatio) && pageRatio > 0 &&
+      nativeScale !== undefined && Number.isFinite(nativeScale) && nativeScale > 0) {
+    return pageRatio / nativeScale;
+  }
+  return 1;
 }
 
 /** Move the calling window to `position` in global logical coordinates (the space
@@ -1193,6 +1228,14 @@ export async function setCurrentWindowLogicalSize(size: ToolsetWindowSize): Prom
 
   const { getCurrentWindow, LogicalSize } = await import("@tauri-apps/api/window");
   await getCurrentWindow().setSize(new LogicalSize(size.width, size.height));
+}
+
+/** Fit a Windows webview in device pixels using the ratio that applied to its CSS measurement. */
+export async function setCurrentContentWindowSize(size: ToolsetWindowSize, pageRatio: number): Promise<void> {
+  if (!isDesktopRuntime()) return;
+  const { width, height } = contentPhysicalSize(size, pageRatio);
+  const { getCurrentWindow, PhysicalSize } = await import("@tauri-apps/api/window");
+  await getCurrentWindow().setSize(new PhysicalSize(width, height));
 }
 
 type CurrentWindowLogicalWorkArea = MonitorLogicalBounds & { physicalHeight?: number };
@@ -1238,13 +1281,6 @@ export async function clampCurrentInspectorFrame(): Promise<void> {
   if (!isDesktopRuntime()) return;
   const { invoke } = await import("@tauri-apps/api/core");
   await invoke("clamp_current_inspector_frame");
-}
-
-/** Convert a page measurement to whole device pixels that cover it. */
-export function contentPhysicalSize(size: ToolsetWindowSize, pixelRatio: number): ToolsetWindowSize {
-  const ratio = Number.isFinite(pixelRatio) && pixelRatio > 0 ? pixelRatio : 1;
-  const coveringExtent = (length: number) => Math.max(length > 0 ? 1 : 0, Math.ceil(length * ratio));
-  return { width: coveringExtent(size.width), height: coveringExtent(size.height) };
 }
 
 /** Request a fit and get the physical client size to verify, or null if the window is minimized. */
@@ -1782,10 +1818,32 @@ export async function monitorLogicalWorkAreaAt(
   if (!isDesktopRuntime()) {
     return undefined;
   }
+  return (await monitorPlacementAreaAt(x, y))?.workArea;
+}
+
+/** The work area of the monitor under a global logical point, as `monitorLogicalWorkAreaAt`, with
+ *  that monitor's own scale and the CALLING window's visible-frame insets (`PopoverFrameInsets`)
+ *  when the native side reports them. Popovers place themselves with it (`placePopoverWindow`): a
+ *  Windows window spans its device pixels over the scale of its monitor, and its position is its
+ *  outer rectangle, invisible resize border included. */
+export async function monitorPlacementAreaAt(
+  x: number,
+  y: number
+): Promise<{ workArea: MonitorLogicalBounds; scale?: number; frame?: PopoverFrameInsets } | undefined> {
+  if (!isDesktopRuntime()) {
+    return undefined;
+  }
   const area = await monitorLogicalAreaAt(x, y);
   if (!area) return undefined;
   // An older native side reports only the whole monitor; that is still better than nothing.
-  return isLogicalBounds(area.workArea) ? logicalBounds(area.workArea) : logicalBounds(area);
+  const workArea = isLogicalBounds(area.workArea) ? logicalBounds(area.workArea) : logicalBounds(area);
+  const { scale } = area;
+  const frame = frameInsets(area.windowFrame);
+  return {
+    workArea,
+    ...(typeof scale === "number" && Number.isFinite(scale) && scale > 0 ? { scale } : {}),
+    ...(frame ? { frame } : {})
+  };
 }
 
 /** The work area of the monitor under a point given in the calling window's own logical space
@@ -1812,7 +1870,9 @@ export async function monitorWorkAreaInWindowSpaceAt(
 }
 
 /** What `monitor_logical_bounds_at` returns: the whole monitor, plus its work area. */
-type MonitorLogicalArea = MonitorLogicalBounds & { workArea?: MonitorLogicalBounds; unitsPerLogicalPixel?: number };
+type MonitorLogicalArea = MonitorLogicalBounds & {
+  workArea?: MonitorLogicalBounds; unitsPerLogicalPixel?: number; scale?: number; windowFrame?: unknown;
+};
 
 const logicalBounds = ({ left, top, right, bottom }: MonitorLogicalBounds): MonitorLogicalBounds =>
   ({ left, top, right, bottom });

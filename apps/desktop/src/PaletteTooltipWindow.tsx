@@ -1,11 +1,15 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { detectShortcutPlatform, type ShortcutPlatform } from "@chemdraft/shortcut-engine";
 import {
+  cssToNativeLogicalFactor,
+  currentWindowLogicalPosition,
   listenForPaletteTooltipHide,
   listenForPaletteTooltipShow,
-  monitorLogicalBoundsAt,
+  monitorLogicalWorkAreaAt,
+  placePopoverInWorkArea,
   setCurrentWindowLogicalSize,
   type MonitorLogicalBounds,
+  type PopoverFrameInsets,
   type PaletteTooltipPayload
 } from "./window-manager";
 
@@ -30,11 +34,8 @@ function hideTooltipWindow(isCurrent: () => boolean) {
 }
 
 /**
- * Linux sizes the tooltip inside the show command, not with a separate window resize first: Rust
- * pins the GtkWindow to this content size (min = max hints) and resizes it on the main thread
- * before placing and mapping it, so a short tooltip after a long one shrinks instead of keeping
- * the previous frame (a one-line tooltip in a 220x64 window). macOS and Windows keep resizing from
- * the webview first and pass only the position.
+ * Linux pins and resizes the GtkWindow before placing and mapping it. Windows sizes the tooltip
+ * after placing it, using the destination scale. macOS resizes from the webview before showing.
  */
 export function paletteTooltipShowArgs(
   position: { x: number; y: number },
@@ -42,7 +43,7 @@ export function paletteTooltipShowArgs(
   platform: ShortcutPlatform,
   sourceToolsetId?: string
 ): { x: number; y: number; width?: number; height?: number; sourceToolsetId?: string } {
-  const args = platform === "linux"
+  const args = platform === "linux" || platform === "windows"
     ? { x: position.x, y: position.y, width: size.width, height: size.height }
     : { x: position.x, y: position.y };
   // The palette that asked: Rust refuses the reveal when that palette closed or hid while this
@@ -63,12 +64,13 @@ function showTooltipWindow(
 }
 
 /**
- * Pure placement: center on the anchor, flip above when there's no room below, and clamp
- * within the bounds of the monitor the ANCHOR lives on (global logical coordinates). The
- * old clamp used `window.screen` — the display this (hidden, usually primary-screen)
- * window was on — which dragged tooltips for a second-screen palette back to the primary
- * display's edge. With no bounds (anchor on no known monitor), place at the anchor unclamped:
- * a tooltip at the anchor is always better than one on the wrong screen.
+ * Pure placement: center on the anchor, flip above when there's no room below, and keep it
+ * inside the work area of the monitor the ANCHOR lives on (global logical coordinates), 4 px
+ * from its edges — the popovers' rule (placePopoverInWorkArea). The old clamp used
+ * `window.screen` — the display this (hidden, usually primary-screen) window was on — which
+ * dragged tooltips for a second-screen palette back to the primary display's edge. With no
+ * bounds (anchor on no known monitor), place at the anchor unclamped: a tooltip at the anchor
+ * is always better than one on the wrong screen.
  */
 export function placePaletteTooltip(input: {
   anchorCenterX: number;
@@ -77,19 +79,18 @@ export function placePaletteTooltip(input: {
   width: number;
   height: number;
   bounds?: MonitorLogicalBounds;
+  /** The tooltip window's visible-frame insets (see `PopoverFrameInsets`); none when omitted. */
+  frame?: PopoverFrameInsets;
 }): { x: number; y: number } {
-  const { anchorCenterX, belowY, aboveY, width, height, bounds } = input;
-  const margin = 4;
-  let x = Math.round(anchorCenterX - width / 2);
-  let y = Math.round(belowY);
-  if (bounds) {
-    x = Math.max(bounds.left + margin, Math.min(x, bounds.right - width - margin));
-    if (y + height > bounds.bottom - margin) {
-      y = Math.round(aboveY - height);
-    }
-    y = Math.max(bounds.top + margin, y);
-  }
-  return { x, y };
+  const { anchorCenterX, belowY, aboveY, width, height, bounds, frame } = input;
+  const { x, y } = placePopoverInWorkArea({
+    anchor: { x: anchorCenterX - width / 2, y: belowY, flipY: aboveY },
+    size: { width, height },
+    workArea: bounds,
+    margin: 4,
+    frame
+  });
+  return { x: Math.round(x), y: Math.round(y) };
 }
 
 export interface PaletteTooltipWindowProps {
@@ -154,37 +155,41 @@ export function PaletteTooltipWindow({
     if (!rect || rect.width === 0 || rect.height === 0) {
       return;
     }
-    const width = Math.ceil(rect.width);
-    const height = Math.ceil(rect.height);
+    const pageRatio = window.devicePixelRatio;
+    const logicalSize = { width: Math.ceil(rect.width), height: Math.ceil(rect.height) };
     let cancelled = false;
     const generation = generationRef.current;
     const superseded = () => cancelled || generationRef.current !== generation;
     void (async () => {
       // Clamp against the monitor that contains the ANCHOR (the hovered button), not
       // whichever display this floating window is currently on — see placePaletteTooltip.
-      // The monitor query and the resize are independent, so they run together; placement and
-      // reveal are then one command (see show_toolset_tooltip_window).
-      // Linux applies the size in the show command instead (paletteTooltipShowArgs).
+      // Run the query alongside the macOS resize or Windows measurement-scale read. Linux
+      // and Windows apply the size in the show command (paletteTooltipShowArgs).
       const anchorProbeY = (payload.aboveY + payload.belowY) / 2;
-      const [bounds] = await Promise.all([
-        monitorLogicalBoundsAt(payload.anchorCenterX, anchorProbeY),
-        platform === "linux" ? undefined : setCurrentWindowLogicalSize({ width, height })
+      const [bounds, measurementWindow] = await Promise.all([
+        monitorLogicalWorkAreaAt(payload.anchorCenterX, anchorProbeY),
+        platform === "windows"
+          ? currentWindowLogicalPosition("outer", { includeScale: true }).catch(() => undefined) : undefined,
+        platform === "macos" ? setCurrentWindowLogicalSize(logicalSize) : undefined
       ]);
       // Superseded while awaiting: placing now would drag the (already re-placed, visible) window
       // back to the previous button's anchor, or re-show a tooltip the pointer already left.
       if (superseded()) {
         return;
       }
-      const { x, y } = placePaletteTooltip({
+      const scale = measurementWindow?.scale;
+      const factor = scale === undefined ? 1 : cssToNativeLogicalFactor(platform, pageRatio, scale);
+      const size = platform === "windows" ? { width: rect.width * factor, height: rect.height * factor } : logicalSize;
+      const position = placePaletteTooltip({
         anchorCenterX: payload.anchorCenterX,
         belowY: payload.belowY,
         aboveY: payload.aboveY,
-        width,
-        height,
-        bounds
+        ...size,
+        bounds,
+        frame: measurementWindow?.frame
       });
       showTooltipWindow(
-        paletteTooltipShowArgs({ x, y }, { width, height }, platform, payload.sourceToolsetId),
+        paletteTooltipShowArgs(position, size, platform, payload.sourceToolsetId),
         () => !superseded()
       );
     })().catch(() => undefined);

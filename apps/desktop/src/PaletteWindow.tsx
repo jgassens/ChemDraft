@@ -59,6 +59,7 @@ import {
   closeToolsetPopoverWindow,
   isToolsetPopoverWindowVisible,
   newToolsetPopoverOpening,
+  cssToNativeLogicalFactor,
   currentWindowLogicalPosition,
   currentWindowLogicalWorkArea,
   currentPaletteWindowSize,
@@ -1006,18 +1007,20 @@ export function PaletteWindow({
       tooltipRequest += 1;
       dismissal.shown();
       const request = tooltipRequest;
+      const pageRatio = window.devicePixelRatio;
       void (async () => {
-        const windowPosition = await currentWindowLogicalPosition().catch(() => undefined);
+        const windowPosition = await currentWindowLogicalPosition("outer", { includeScale: true }).catch(() => undefined);
         if (!windowPosition || request !== tooltipRequest) {
           return;
         }
+        const factor = windowPosition.scale === undefined ? 1 : cssToNativeLogicalFactor(platform, pageRatio, windowPosition.scale);
         await showPaletteFloatingTooltip({
           title: title ?? "",
           description,
           shortcut,
-          anchorCenterX: windowPosition.x + anchor.left + (anchor.right - anchor.left) / 2,
-          belowY: windowPosition.y + anchor.bottom + 6,
-          aboveY: windowPosition.y + anchor.top - 6,
+          anchorCenterX: windowPosition.x + ((anchor.left + anchor.right) / 2) * factor,
+          belowY: windowPosition.y + (anchor.bottom + 6) * factor,
+          aboveY: windowPosition.y + (anchor.top - 6) * factor,
           sourceToolsetId: toolset.id
         });
       })().catch(() => undefined);
@@ -1185,40 +1188,46 @@ export function PaletteWindow({
     void dismissToolsetPopovers(toolsetPopoverTimestamp()).catch(() => undefined);
   };
 
-  const openPopover = async (anchor: ToolbarPopoverAnchor, kind: string, content: ToolsetPopoverContent, request: number) => {
+  const openPopover = async (anchor: ToolbarPopoverAnchor, pageRatio: number, kind: string, content: ToolsetPopoverContent, request: number) => {
     const isCurrent = () => popoverRequestRef.current === request;
     if (!isCurrent()) return false;
     // No silent origin fallback: a failed position read once sent the first popover
     // open to the anchor offset from (0,0) — inches from its button — while every
     // later open worked. Retry once, then abort; a popout that doesn't appear (and
     // works on the next press) beats one that appears in the wrong place.
-    let windowPosition = await currentWindowLogicalPosition().catch(() => undefined);
+    let windowPosition = await currentWindowLogicalPosition("outer", { includeScale: true }).catch(() => undefined);
     if (!isCurrent()) return false;
     if (!windowPosition) {
-      windowPosition = await currentWindowLogicalPosition().catch(() => undefined);
+      windowPosition = await currentWindowLogicalPosition("outer", { includeScale: true }).catch(() => undefined);
       if (!isCurrent()) return false;
     }
     if (!windowPosition) {
       return false;
     }
-    const screenX = windowPosition.x + anchor.left;
-    const screenY = windowPosition.y + anchor.bottom + 4;
+    const factor = windowPosition.scale === undefined ? 1 : cssToNativeLogicalFactor(platform, pageRatio, windowPosition.scale);
+    // Opens below the button; `flipY` is where its bottom edge goes when the popover flips above
+    // the button to stay inside the work area (placePopoverWindow).
+    const screenAnchor: ToolsetPopoverAnchor = {
+      x: windowPosition.x + anchor.left * factor, y: windowPosition.y + (anchor.bottom + 4) * factor,
+      ...(Number.isFinite(anchor.top) ? { flipY: windowPosition.y + (anchor.top - 4) * factor } : {})
+    };
     // Armed only once the open is actually going through. Priming it before the abortable read
     // above meant a press that never opened anything still armed the replay, so the prewarmed
     // window's mount request got answered and revealed a popover nobody asked for at (0, 0).
-    lastPopoverPayloadRef.current = { content, anchor: { x: screenX, y: screenY } };
-    await openToolsetPopoverWindow(toolset.id, kind, screenX, screenY);
+    lastPopoverPayloadRef.current = { content, anchor: screenAnchor };
+    await openToolsetPopoverWindow(toolset.id, kind, screenAnchor.x, screenAnchor.y);
     if (!isCurrent() || lastPopoverPayloadRef.current?.content !== content) return false;
     // The anchor rides along so the popover can re-assert its position AFTER sizing to
     // content — a bottom-anchored macOS resize otherwise shifts the first open down by
     // the height delta (Rust positions the old-size window; the resize moves its top).
-    await setToolsetPopoverContent(toolset.id, content, { x: screenX, y: screenY });
+    await setToolsetPopoverContent(toolset.id, content, screenAnchor);
     return isCurrent() && lastPopoverPayloadRef.current?.content === content;
   };
 
   // Flyout opens and swatch toggles share the entire native operation, including visibility reads.
   // Snapshot the opening before awaiting: a late reply never authorizes closing its replacement.
   const openColorPopover = (anchor: ToolbarPopoverAnchor, kind: "artColor" | "textColor" = "artColor", effectKind?: ArtInspectorEffectKind) => {
+    const pageRatio = window.devicePixelRatio;
     const request = popoverRequestRef.current;
     enqueuePopoverOperation(async () => {
       if (popoverRequestRef.current !== request) return;
@@ -1240,13 +1249,14 @@ export function PaletteWindow({
         }
       }
       const content: ToolsetPopoverContent = { kind, ...(kind === "artColor" ? { effectKind } : {}), ...newToolsetPopoverOpening() };
-      if (await openPopover(anchor, kind, content, request)) {
+      if (await openPopover(anchor, pageRatio, kind, content, request)) {
         await requestToolsetTextStyle();
       }
     });
   };
 
   const openFlyoutPopover = (request: ToolbarFlyoutRequest) => {
+    const pageRatio = window.devicePixelRatio;
     const sequence = ++popoverRequestRef.current;
     const opening = newToolsetPopoverOpening();
     const content: ToolsetPopoverContent = { kind: "flyout", flyout: request.flyout, ...opening };
@@ -1257,7 +1267,7 @@ export function PaletteWindow({
       if (pending) await pending;
       let opened = false;
       try {
-        opened = await openPopover(request.anchor, "flyout", content, sequence);
+        opened = await openPopover(request.anchor, pageRatio, "flyout", content, sequence);
       } finally {
         if (pending && !opened) {
           if (lastPopoverPayloadRef.current?.content === content) lastPopoverPayloadRef.current = undefined;
