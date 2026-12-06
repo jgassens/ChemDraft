@@ -4404,13 +4404,18 @@ function normalizeFusedBenzeneRingBonds(
     return bonds.some((bond) => bond.order === "double") || bonds.filter((bond) => bond.order === "aromatic").length >= 2;
   };
   const existingPiAtomIds = new Set(before.atoms.filter((atom) => hasRingPi(before, atom.id)).map((atom) => atom.id));
+  const drawnSp3AtomIds = new Set(systemAtomIdList.filter((atomId) =>
+    before.atoms.some((atom) => atom.id === atomId) && !existingPiAtomIds.has(atomId)
+  ));
 
   const kekulize = (
     excludedAtomIds: ReadonlySet<string>,
     extraBondIds: readonly string[] = []
   ): { next: MoleculeObject; covered: number } => {
     const rewritable = new Set([...rewritableBondIds, ...extraBondIds]);
-    const matchableAtomIds = new Set(systemAtomIdList.filter((atomId) => !excludedAtomIds.has(atomId)));
+    const matchableAtomIds = new Set(systemAtomIdList.filter((atomId) =>
+      !excludedAtomIds.has(atomId) && (systemAtomIdList.length % 2 === 0 || !drawnSp3AtomIds.has(atomId))
+    ));
     const candidateBondIds = [...rewritable].filter((bondId) => {
       const bond = fused.bonds.find((candidate) => candidate.id === bondId);
       return Boolean(bond && matchableAtomIds.has(bond.fromAtomId) && matchableAtomIds.has(bond.toAtomId));
@@ -4419,7 +4424,8 @@ function normalizeFusedBenzeneRingBonds(
       bondsAtAtom(fused, atomId).some((bond) => bond.order === "double" && !rewritable.has(bond.id))
     ));
     // Atoms drawn with a double bond that only the re-pairing can give back. When the system is
-    // odd, its one unpaired carbon goes to a new atom (1H-phenalene) rather than one of these.
+    // odd, drawn sp3 atoms are excluded above too: its one unpaired carbon goes to a new atom
+    // (1H-phenalene), never to any atom that was already drawn.
     const protectedAtomIds = new Set([...matchableAtomIds].filter((atomId) =>
       existingPiAtomIds.has(atomId) && !keptDoubleAtomIds.has(atomId)
     ));
@@ -4452,7 +4458,8 @@ function normalizeFusedBenzeneRingBonds(
   // A fusion atom with a kept C=C or C=O outside any fully conjugated ring can still take a
   // double bond in the new ring if it gives a larger matching. Between equal-size matchings,
   // prefer leaving such atoms with their kept double bonds alone. Saturated fusion atoms can
-  // also take a ring double bond. Atom-state diagnostics flag any overfilled atoms. A fusion atom
+  // also take a ring double bond in an even system; drawn sp3 atoms in an odd peri system stay sp3.
+  // Atom-state diagnostics flag any overfilled atoms. A fusion atom
   // whose π electrons already sit in a conjugated ring can take a second double bond in a later
   // attempt if it gives more atoms of the system a double bond. Odd systems (a phenalene closure)
   // keep one atom without a double bond. Every bond outside the new ring and the aromatic system
@@ -4485,7 +4492,8 @@ function normalizeFusedBenzeneRingBonds(
   // puts it on a new atom (1H-phenalene, the step on the way to pyrene or coronene). It used to
   // land on a drawn atom (9bH-phenalene's central carbon), silently giving a drawn aromatic carbon
   // a hydrogen. Should a closure still leave a drawn atom without its double bond, refuse it.
-  // Existing sp3 atoms that gain a double bond (1H-phenalene's CH2 closing to pyrene) are fine.
+  // Existing sp3 atoms that gain a double bond in an even completion (1H-phenalene's CH2 closing
+  // to pyrene) are fine.
   const existingSp3AtomIds = [...existingPiAtomIds].filter((atomId) => !hasRingPi(next, atomId));
   if (existingSp3AtomIds.length > 0) {
     return { existingSp3AtomIds };

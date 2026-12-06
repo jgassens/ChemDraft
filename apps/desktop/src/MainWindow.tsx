@@ -4869,7 +4869,8 @@ export function MainWindow({
   const applyHoveredNativeTargetEdit = useCallback((
     expectedKind: "atom" | "bond",
     statusNoun: string,
-    edit: (document: ChemDraftDocument, target: NativeMoleculeDeleteTarget) => ChemDraftDocument | NativeAtomSproutHotkeyResult,
+    edit: (document: ChemDraftDocument, target: NativeMoleculeDeleteTarget) =>
+      ChemDraftDocument | (NativeAtomSproutHotkeyResult & { refusalMessage?: string }),
     undoLabel?: string
   ) => {
     const target = hoveredNativeDeleteTargetRef.current
@@ -4881,10 +4882,12 @@ export function MainWindow({
 
     const currentDocument = documentRef.current;
     const result = edit(currentDocument, target);
-    const { document: nextDocument, refusal } = "document" in result ? result : { document: result, refusal: undefined };
+    const { document: nextDocument, refusal, refusalMessage } = "document" in result
+      ? result
+      : { document: result, refusal: undefined, refusalMessage: undefined };
     if (nextDocument === currentDocument) {
       setStatus(refusal
-        ? `Cannot add ${statusNoun} here: ${nativeTemplateFallbackReasonText(refusal)}`
+        ? refusalMessage ?? `Cannot add ${statusNoun} here: ${nativeTemplateFallbackReasonText(refusal)}`
         : `Cannot add ${statusNoun} here`);
       return;
     }
@@ -16837,7 +16840,7 @@ export function MainWindow({
     target?: NativeMoleculeDeleteTarget
   ) => {
     const currentDocument = documentRef.current;
-    const { plan, refusal } = nativeTemplatePlacementResult(currentDocument, { point, target }, templateId);
+    const { plan, refusal, refusalMessage } = nativeTemplatePlacementResult(currentDocument, { point, target }, templateId);
     const nextDocument = plan
       ? applyNativeTemplatePlacementPlan(currentDocument, plan)
       : currentDocument;
@@ -16886,7 +16889,7 @@ export function MainWindow({
     templatePreviewTargetKeyRef.current = undefined;
     templatePreviewPlanRef.current = undefined;
     setStatus(refusal
-      ? `Cannot add ${nativeTemplateStatusLabel(templateId)} here: ${nativeTemplateFallbackReasonText(refusal)}`
+      ? refusalMessage ?? `Cannot add ${nativeTemplateStatusLabel(templateId)} here: ${nativeTemplateFallbackReasonText(refusal)}`
       : nativeTemplateStatusForApplication(templateId, target, changed, plan?.fallbackReason));
   }, [assignHoveredNativeDeleteTarget, commitDocumentChangeWithPageFit]);
 

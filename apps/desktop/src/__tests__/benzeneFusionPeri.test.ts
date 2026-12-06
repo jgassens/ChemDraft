@@ -1,16 +1,27 @@
+// @vitest-environment jsdom
+
 // A benzene fused across a peri position of naphthalene, 1-methylnaphthalene, anthracene,
 // phenanthrene or pyrene makes an odd fused system with one unavoidable sp3 carbon. It used to land
 // on an atom the user drew (9bH-phenalene, with a hydrogen on naphthalene's central carbon),
 // silently. The sp3 carbon now goes to one of the new atoms (1H-phenalene, the step on the way to
-// pyrene or coronene), and every drawn atom keeps its double bond. A fusion that would still take
-// a drawn atom's double bond is refused. Closures whose only sp3 carbon was already drawn
+// pyrene or coronene), every drawn sp2 atom keeps its double bond, and every drawn sp3 atom stays
+// sp3. A fusion that would still take a drawn atom's double bond is refused. Closures whose only
+// sp3 carbon was already drawn
 // (1H-phenalene to pyrene), coronene-style closures and ordinary fusions are unchanged.
-import { beforeAll, describe, expect, it } from "vitest";
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChemDraftDocument, MoleculeBond, MoleculeObject } from "@chemdraft/chem-core";
 import { moleculeSmiles } from "@chemdraft/document-workflow-core";
+import { atomDrawnHydrogenCount } from "@chemdraft/layout-engine";
 import { depictSmiles2D } from "@chemdraft/ocl-adapter";
 import { computeStructureIdentifiers } from "@chemdraft/rdkit-adapter/identifiers";
-import { installNodeRdkitModuleLoader } from "@chemdraft/rdkit-adapter/node";
+import { getAssistantHistoryPort } from "../assistant/historyPort";
+import * as workflow from "../documentWorkflow";
+import { MainWindow } from "../MainWindow";
+import { MemoryStorage } from "../testSupport/memoryStorage";
+import { installDomRdkitLoader } from "../testSupport/rdkitIdentity";
+import { DOM_COMMAND_EVENT } from "../window-manager";
 import {
   applyNativeTemplatePlacementPlan,
   applyNativeTemplateToolAtTarget,
@@ -22,7 +33,10 @@ import {
   type NativeMoleculeDeleteTarget
 } from "../documentWorkflow";
 
-beforeAll(() => installNodeRdkitModuleLoader());
+vi.mock("../rdkitWasmLoader", () => ({ registerRdkitWasmLoader: vi.fn() }));
+(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+beforeAll(() => installDomRdkitLoader());
 
 const canonical = (graph: MoleculeObject) => moleculeSmiles(graph, 0, [], computeStructureIdentifiers);
 
@@ -169,8 +183,20 @@ describe.each(routes)("benzene fusion across a peri position (%s route)", (route
       expect(fused.chemistry?.totalCharge ?? 0).toBe(0);
       expect(fused.atoms.length - molecule.atoms.length).toBe(added);
       expect(nativeMoleculeInvalidAtomStates(fused)).toEqual([]);
-      // Every atom drawn with a double bond keeps one: no drawn aromatic carbon becomes sp3.
-      drawnSp2.forEach((atom) => expect(hasDouble(fused, atom.id), `bond ${target.id} atom ${atom.id}`).toBe(true));
+      molecule.atoms.forEach((atom) => {
+        const after = fused.atoms.find((candidate) => candidate.id === atom.id)!;
+        const context = `bond ${target.id} atom ${atom.id}`;
+        const hybridization = (graph: MoleculeObject) => hasDouble(graph, atom.id) ? "sp2" : "sp3";
+        expect(hybridization(fused), context).toBe(hybridization(molecule));
+        const ringBondsGained = fused.bonds.filter((bond) =>
+          !molecule.bonds.some((beforeBond) => beforeBond.id === bond.id) &&
+          (bond.fromAtomId === atom.id || bond.toAtomId === atom.id)
+        ).length;
+        expect(ringBondsGained, context).toBeLessThanOrEqual(1);
+        expect(atomDrawnHydrogenCount(after, fused.bonds, fused.atoms), context)
+          .toBe(atomDrawnHydrogenCount(atom, molecule.bonds, molecule.atoms)! - ringBondsGained);
+        expect(after.formalCharge ?? 0, context).toBe(atom.formalCharge ?? 0);
+      });
       // The one ring carbon without a double bond is new, or was already sp3 as drawn.
       const sp3RingCarbons = fused.atoms.filter((atom) => degree(fused, atom.id) >= 2 && !hasDouble(fused, atom.id));
       expect(sp3RingCarbons, `bond ${target.id}`).toHaveLength(1);
@@ -250,5 +276,84 @@ describe.each(routes)("benzene fusion across a peri position (%s route)", (route
       }
       expect(fusions).toBeGreaterThanOrEqual(6);
     }
+  });
+});
+
+describe("benzene fusion refusal status", () => {
+  let root: Root;
+  let container: HTMLDivElement;
+  const specific = "Benzene fusion refused: existing atom C1 must keep its drawn hybridization.";
+  const rect = { x: 0, y: 0, left: 0, top: 0, right: 792, bottom: 612, width: 792, height: 612,
+    toJSON: () => ({}) } as DOMRect;
+
+  beforeEach(() => {
+    vi.stubGlobal("localStorage", new MemoryStorage());
+    vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+    vi.stubGlobal("CSS", { escape: (value: string) => value });
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    container.remove();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  async function pointer(type: "pointermove" | "pointerdown" | "pointerup", point: { x: number; y: number }) {
+    const page = container.querySelector<HTMLElement>(".page")!;
+    page.setPointerCapture = () => {};
+    page.releasePointerCapture = () => {};
+    page.hasPointerCapture = () => false;
+    const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0,
+      buttons: type === "pointerdown" ? 1 : 0, clientX: point.x, clientY: point.y });
+    Object.defineProperties(event, { pointerId: { value: 7 }, pointerType: { value: "mouse" }, isPrimary: { value: true } });
+    await act(async () => { page.dispatchEvent(event); });
+  }
+
+  it.each(routes)("shows the specific refusal and creates no undo entry on the %s route", async (route) => {
+    const { document, molecule } = fromSmiles("CC");
+    const bond = molecule.bonds[0]!;
+    const from = molecule.atoms.find((atom) => atom.id === bond.fromAtomId)!;
+    const to = molecule.atoms.find((atom) => atom.id === bond.toAtomId)!;
+    const midpoint = { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 };
+    if (route === "tool") {
+      vi.spyOn(workflow, "nativeTemplatePlacementResult").mockReturnValue({
+        refusal: "bond-cannot-accept", refusalMessage: specific
+      });
+    } else {
+      vi.spyOn(workflow, "nativeRingHotkeyFuseAtBondTarget").mockReturnValue({
+        document, refusal: "bond-cannot-accept", refusalMessage: specific
+      });
+    }
+    await act(async () => root.render(createElement(MainWindow, {
+      initialDocument: document,
+      initialActiveToolCommandId: route === "tool" ? "tool.benzene" : "tool.select",
+      initialPaletteMode: "hidden", initialRulersVisible: false, initialCrosshairsVisible: false,
+      nativePalette: false
+    })));
+    for (const element of container.querySelectorAll<HTMLElement>(".page, .canvas-region")) {
+      element.getBoundingClientRect = () => rect;
+    }
+    const history = getAssistantHistoryPort();
+    const before = history.read("initial")!;
+
+    await pointer("pointermove", midpoint);
+    if (route === "tool") {
+      await pointer("pointerdown", midpoint);
+      await pointer("pointerup", midpoint);
+    } else {
+      await act(async () => {
+        window.dispatchEvent(new CustomEvent(DOM_COMMAND_EVENT, {
+          detail: { commandId: "bond.fuseRingAtHoveredBond.benzene" }
+        }));
+      });
+    }
+
+    expect(container.querySelector("[data-status-message]")?.textContent).toBe(specific);
+    expect(history.read("initial")).toBe(before);
+    expect(container.querySelector("main")?.getAttribute("data-can-undo")).toBe("false");
   });
 });
