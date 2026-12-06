@@ -6468,23 +6468,20 @@ export function applyClipboardPastePayload(
 
   if (payload.kind === "rxnfile") {
     const molfileBlocks = extractRxnMolfileBlocks(payload.text);
-    if (molfileBlocks.length === 0) {
-      return {
-        document,
-        status: payload.warnings[0]?.message ?? "RXN paste is not implemented yet.",
-        kind: payload.kind,
-        warnings: payload.warnings
-      };
-    }
-
-    // A `$MOL` block that fails format detection is not extracted. Leaving it out would change the
-    // reaction, so the whole paste is refused with the blocks named, as an unreadable MOL is refused.
     const unreadable = unreadableRxnBlockOrdinals(payload.text, molfileBlocks);
     if (unreadable.length > 0) {
       const message = rxnUnreadableBlocksRefusal(payload.text, unreadable, molfileBlocks.length);
       return {
         document, kind: payload.kind, status: message,
         warnings: [...payload.warnings, { code: "clipboard.rxn_block_unreadable", message }]
+      };
+    }
+    if (molfileBlocks.length === 0) {
+      return {
+        document,
+        status: payload.warnings[0]?.message ?? "RXN paste is not implemented yet.",
+        kind: payload.kind,
+        warnings: payload.warnings
       };
     }
 
@@ -6513,7 +6510,12 @@ export function applyClipboardPastePayload(
               warnings: [...payload.warnings, { code: "clipboard.rxn_3d_paste", message }]
             };
           }
-          throw error;
+          const detail = error instanceof Error ? `: ${error.message}` : ".";
+          const message = `RXN paste refused: ${label} could not be read as a MOL block${detail}`;
+          return {
+            document, kind: payload.kind, status: message,
+            warnings: [...payload.warnings, { code: "clipboard.rxn_block_unreadable", message }]
+          };
         }
         nextDocument = insertCreatedMolfileMolecule(nextDocument, created);
         blockStatus += molfileRadicalAndValenceStatus(

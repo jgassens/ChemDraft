@@ -338,6 +338,7 @@ describe("with RDKit available", () => {
     expect(alone.document).toBe(document);
     expect(alone.status.startsWith("3D MOL paste refused: ")).toBe(true);
     const reason = alone.status.slice("3D MOL paste refused: ".length);
+    if (_name === "mapped V2000") expect(reason).toContain("atom map numbers");
     rxnPositions.forEach((label, slot) => {
       const blocks = rxnPositions.map((_position, index) => index === slot ? block : flatBlock);
       const result = pasteRxn(rxnText(blocks, "  1  1  1"), document);

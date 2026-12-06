@@ -307,6 +307,20 @@ describe("an RXN status labels each block by its place in the file (review of mo
       "RXN paste refused: product 1 and agent 1 could not be read as MOL blocks; pasting only 1 of the 3 molecules would change the reaction.");
   });
 
+  it("names the block when none can be extracted", () => {
+    expectRefusedRxn(["$RXN", "", "  test", "", "  1  0", "$MOL", "junk", "M  END"].join("\n"),
+      "RXN paste refused: reactant 1 could not be read as a MOL block; pasting only 0 of the 1 molecules would change the reaction.");
+  });
+
+  it("names a detected block when its MOL reader throws, preserving the reader's reason", () => {
+    const invalid = plain.replace(/\n\s*1\s+2\s+1\s+0[^\n]*\nM  END/, "\n  1  9  1  0\nM  END");
+    expect(invalid).not.toBe(plain);
+    const { document, result } = rxnPaste(["$RXN", "", "  test", "", "  1  1", "$MOL", plain, "$MOL", invalid].join("\n"));
+    expect(result.document).toBe(document);
+    expect(result.status).toMatch(/^RXN paste refused: product 1 could not be read as a MOL block: .+/);
+    expect(result.warnings).toContainEqual({ code: "clipboard.rxn_block_unreadable", message: result.status });
+  });
+
   it("pastes the same RXN unchanged once every block is readable", () => {
     const { result } = rxnPaste(["$RXN", "", "  test", "", "  2  1", "$MOL", plain, "$MOL", radical(4), "$MOL", radical(3)].join("\n"));
     expect(result.status).toMatch(/^Pasted 3 editable RXN molecule blocks/);
