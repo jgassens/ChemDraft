@@ -1,6 +1,7 @@
 import { EXPORT_PREVIEW_STORAGE_KEY, loadExportPreviewEnabled } from "../exportPreviewSettings";
 import type { AnalysisReport } from "@chemdraft/analysis-core";
 import type { NativeTextStyle, TextSpan } from "@chemdraft/chem-core";
+import type { ShortcutPlatform } from "@chemdraft/shortcut-engine";
 import type { tableInspectorSnapshot } from "../tableCommands";
 import type { ToolsetDefinition } from "@chemdraft/toolset-registry";
 import type { ArtInspectorEffectKind, ArtInspectorModel, ArtInspectorPaintTarget } from "../artInspectorModel";
@@ -1151,7 +1152,10 @@ export async function startPaletteWindowDrag(grabX: number, grabY: number): Prom
   await invoke("start_window_drag", { grabX, grabY });
 }
 
-export async function currentWindowLogicalPosition(origin: "outer" | "inner" = "outer"): Promise<ToolsetWindowPosition | undefined> {
+export async function currentWindowLogicalPosition(
+  origin: "outer" | "inner" = "outer",
+  { includeScale }: { includeScale?: boolean } = {}
+): Promise<(ToolsetWindowPosition & { scale?: number }) | undefined> {
   if (!isDesktopRuntime()) {
     return undefined;
   }
@@ -1163,13 +1167,24 @@ export async function currentWindowLogicalPosition(origin: "outer" | "inner" = "
   const { invoke } = await import("@tauri-apps/api/core");
   // Canvas client rectangles start inside the document's native title bar and borders.
   // Undecorated palettes retain their existing outer-origin contract.
+  type PositionReply = ToolsetWindowPosition & { scale?: number };
   const position = origin === "inner"
-    ? await invoke<{ x: number; y: number }>("window_logical_position", { contentOrigin: true })
-    : await invoke<{ x: number; y: number }>("window_logical_position");
+    ? await invoke<PositionReply>("window_logical_position", { contentOrigin: true })
+    : await invoke<PositionReply>("window_logical_position");
   if (typeof position?.x !== "number" || typeof position?.y !== "number") {
     return undefined;
   }
-  return { x: position.x, y: position.y };
+  const { x, y, scale } = position;
+  return includeScale && typeof scale === "number" ? { x, y, scale } : { x, y };
+}
+
+/** Convert local CSS lengths to native logical lengths on Windows, where WebView2 may also apply Text size. */
+export function cssToNativeLogicalFactor(platform: ShortcutPlatform, pageRatio: number, nativeScale?: number): number {
+  if (platform === "windows" && Number.isFinite(pageRatio) && pageRatio > 0 &&
+      nativeScale !== undefined && Number.isFinite(nativeScale) && nativeScale > 0) {
+    return pageRatio / nativeScale;
+  }
+  return 1;
 }
 
 /** Move the calling window to `position` in global logical coordinates (the space
@@ -1193,6 +1208,14 @@ export async function setCurrentWindowLogicalSize(size: ToolsetWindowSize): Prom
 
   const { getCurrentWindow, LogicalSize } = await import("@tauri-apps/api/window");
   await getCurrentWindow().setSize(new LogicalSize(size.width, size.height));
+}
+
+/** Fit a Windows webview in device pixels using the ratio that applied to its CSS measurement. */
+export async function setCurrentContentWindowSize(size: ToolsetWindowSize, pageRatio: number): Promise<void> {
+  if (!isDesktopRuntime()) return;
+  const { width, height } = contentPhysicalSize(size, pageRatio);
+  const { getCurrentWindow, PhysicalSize } = await import("@tauri-apps/api/window");
+  await getCurrentWindow().setSize(new PhysicalSize(width, height));
 }
 
 type CurrentWindowLogicalWorkArea = MonitorLogicalBounds & { physicalHeight?: number };

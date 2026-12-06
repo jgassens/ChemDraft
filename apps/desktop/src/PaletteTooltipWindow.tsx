@@ -1,6 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { detectShortcutPlatform, type ShortcutPlatform } from "@chemdraft/shortcut-engine";
 import {
+  cssToNativeLogicalFactor,
+  currentWindowLogicalPosition,
   listenForPaletteTooltipHide,
   listenForPaletteTooltipShow,
   monitorLogicalBoundsAt,
@@ -30,11 +32,8 @@ function hideTooltipWindow(isCurrent: () => boolean) {
 }
 
 /**
- * Linux sizes the tooltip inside the show command, not with a separate window resize first: Rust
- * pins the GtkWindow to this content size (min = max hints) and resizes it on the main thread
- * before placing and mapping it, so a short tooltip after a long one shrinks instead of keeping
- * the previous frame (a one-line tooltip in a 220x64 window). macOS and Windows keep resizing from
- * the webview first and pass only the position.
+ * Linux pins and resizes the GtkWindow before placing and mapping it. Windows sizes the tooltip
+ * after placing it, using the destination scale. macOS resizes from the webview before showing.
  */
 export function paletteTooltipShowArgs(
   position: { x: number; y: number },
@@ -42,7 +41,7 @@ export function paletteTooltipShowArgs(
   platform: ShortcutPlatform,
   sourceToolsetId?: string
 ): { x: number; y: number; width?: number; height?: number; sourceToolsetId?: string } {
-  const args = platform === "linux"
+  const args = platform === "linux" || platform === "windows"
     ? { x: position.x, y: position.y, width: size.width, height: size.height }
     : { x: position.x, y: position.y };
   // The palette that asked: Rust refuses the reveal when that palette closed or hid while this
@@ -154,37 +153,40 @@ export function PaletteTooltipWindow({
     if (!rect || rect.width === 0 || rect.height === 0) {
       return;
     }
-    const width = Math.ceil(rect.width);
-    const height = Math.ceil(rect.height);
+    const pageRatio = window.devicePixelRatio;
+    const logicalSize = { width: Math.ceil(rect.width), height: Math.ceil(rect.height) };
     let cancelled = false;
     const generation = generationRef.current;
     const superseded = () => cancelled || generationRef.current !== generation;
     void (async () => {
       // Clamp against the monitor that contains the ANCHOR (the hovered button), not
       // whichever display this floating window is currently on — see placePaletteTooltip.
-      // The monitor query and the resize are independent, so they run together; placement and
-      // reveal are then one command (see show_toolset_tooltip_window).
-      // Linux applies the size in the show command instead (paletteTooltipShowArgs).
+      // Run the query alongside the macOS resize or Windows measurement-scale read. Linux
+      // and Windows apply the size in the show command (paletteTooltipShowArgs).
       const anchorProbeY = (payload.aboveY + payload.belowY) / 2;
-      const [bounds] = await Promise.all([
+      const [bounds, measurementWindow] = await Promise.all([
         monitorLogicalBoundsAt(payload.anchorCenterX, anchorProbeY),
-        platform === "linux" ? undefined : setCurrentWindowLogicalSize({ width, height })
+        platform === "windows"
+          ? currentWindowLogicalPosition("outer", { includeScale: true }).catch(() => undefined) : undefined,
+        platform === "macos" ? setCurrentWindowLogicalSize(logicalSize) : undefined
       ]);
       // Superseded while awaiting: placing now would drag the (already re-placed, visible) window
       // back to the previous button's anchor, or re-show a tooltip the pointer already left.
       if (superseded()) {
         return;
       }
-      const { x, y } = placePaletteTooltip({
+      const scale = measurementWindow?.scale;
+      const factor = scale === undefined ? 1 : cssToNativeLogicalFactor(platform, pageRatio, scale);
+      const size = platform === "windows" ? { width: rect.width * factor, height: rect.height * factor } : logicalSize;
+      const position = placePaletteTooltip({
         anchorCenterX: payload.anchorCenterX,
         belowY: payload.belowY,
         aboveY: payload.aboveY,
-        width,
-        height,
+        ...size,
         bounds
       });
       showTooltipWindow(
-        paletteTooltipShowArgs({ x, y }, { width, height }, platform, payload.sourceToolsetId),
+        paletteTooltipShowArgs(position, size, platform, payload.sourceToolsetId),
         () => !superseded()
       );
     })().catch(() => undefined);

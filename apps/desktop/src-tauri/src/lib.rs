@@ -7244,6 +7244,7 @@ fn effective_toolset_popover_focus_mode(
 struct WindowLogicalPosition {
     x: f64,
     y: f64,
+    scale: f64,
 }
 
 /// The calling window's outer position in global logical coordinates, read natively.
@@ -7267,6 +7268,7 @@ fn window_logical_position(
     Ok(WindowLogicalPosition {
         x: position.x,
         y: position.y,
+        scale,
     })
 }
 
@@ -7306,13 +7308,11 @@ fn toolset_tooltip_suppressed<'a>(windows: impl IntoIterator<Item = (&'a str, bo
 }
 
 /// Place the (pre-built, hidden) tooltip window at global-logical `x`/`y` (when given) and order it
-/// front. The tooltip webview invokes this after sizing itself: palettes and popovers become visible
-/// through this same NSWindow::orderFront path, whereas Tauri's JS `show()` did not reliably display
-/// the focusable(false) panel.
+/// front. On macOS the webview sizes itself before invoking this. Palettes and popovers use the same
+/// NSWindow::orderFront path to reveal their focusable(false) panels.
 ///
-/// Linux passes the measured `width`/`height` too: the size is pinned (min = max hints) and applied
-/// here, on the main thread, before the position and the map, so each tooltip gets its own size.
-/// macOS and Windows size the window from the webview first and pass neither.
+/// Linux passes the measured size for GTK to pin and apply before placement. Windows passes native
+/// logical dimensions for conversion to physical pixels at the window's scale after placement.
 #[tauri::command]
 fn show_toolset_tooltip_window(
     app: tauri::AppHandle,
@@ -7357,12 +7357,19 @@ fn show_toolset_tooltip_window(
         utility_window::pin_content_fit_frame(&webview.window(), size.into())?;
         window.set_size(size).map_err(|error| error.to_string())?;
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", windows)))]
     let _ = (width, height);
     // Placing and showing in one command halves the tooltip's IPC round trips (it used to be
     // monitor query → set size → set position → show, all strictly sequential).
     if let (Some(x), Some(y)) = (x, y) {
         set_window_global_logical_position(&window, x, y)?;
+    }
+    #[cfg(windows)]
+    {
+        let scale = window.scale_factor().map_err(|error| error.to_string())?;
+        if let Some(size) = tooltip_physical_size(width, height, scale) {
+            window.set_size(size).map_err(|error| error.to_string())?;
+        }
     }
     #[cfg(target_os = "macos")]
     {
@@ -7387,13 +7394,26 @@ fn show_toolset_tooltip_window(
 }
 
 /// A tooltip size the show command may apply: both sides given, finite and positive.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", windows, test))]
 fn tooltip_content_size(width: Option<f64>, height: Option<f64>) -> Option<(f64, f64)> {
     let (width, height) = (width?, height?);
     [width, height]
         .into_iter()
         .all(|n| n.is_finite() && n > 0.0)
         .then_some((width, height))
+}
+
+#[cfg(any(windows, test))]
+fn tooltip_physical_size(
+    width: Option<f64>,
+    height: Option<f64>,
+    scale: f64,
+) -> Option<tauri::PhysicalSize<u32>> {
+    let (width, height) = tooltip_content_size(width, height)?;
+    Some(tauri::PhysicalSize::new(
+        physical_extent_covering(width, scale),
+        physical_extent_covering(height, scale),
+    ))
 }
 
 /// Raise a just-shown floating window above its siblings (the palettes and the other utility
@@ -17909,13 +17929,42 @@ mod tests {
             tooltip_content_size(Some(105.0), Some(22.0)),
             Some((105.0, 22.0))
         );
-        // macOS and Windows pass no size; the webview already sized the window.
+        // macOS passes no size; the webview already sized the window.
         assert_eq!(tooltip_content_size(None, None), None);
         assert_eq!(tooltip_content_size(Some(105.0), None), None);
         assert_eq!(tooltip_content_size(None, Some(22.0)), None);
         for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
             assert_eq!(tooltip_content_size(Some(bad), Some(22.0)), None);
             assert_eq!(tooltip_content_size(Some(105.0), Some(bad)), None);
+        }
+    }
+
+    #[test]
+    fn tooltip_content_size_covers_the_destination_scale() {
+        assert_eq!(
+            tooltip_physical_size(Some(131.25), Some(27.5), 1.25),
+            Some(tauri::PhysicalSize::new(165, 35))
+        );
+        assert_eq!(
+            tooltip_physical_size(Some(131.25), Some(27.5), 1.0),
+            Some(tauri::PhysicalSize::new(132, 28))
+        );
+        for (measurement_scale, page_ratio, width, height) in [
+            (1.0, 1.0, 105, 22),
+            (1.0, 1.25, 132, 28),
+            (1.0, 1.5, 158, 33),
+            (1.25, 1.5625, 165, 35),
+            (1.25, 1.875, 197, 42),
+            (2.0, 2.0, 210, 44),
+        ] {
+            assert_eq!(
+                tooltip_physical_size(
+                    Some(105.0 * page_ratio / measurement_scale),
+                    Some(22.0 * page_ratio / measurement_scale),
+                    measurement_scale,
+                ),
+                Some(tauri::PhysicalSize::new(width, height))
+            );
         }
     }
 

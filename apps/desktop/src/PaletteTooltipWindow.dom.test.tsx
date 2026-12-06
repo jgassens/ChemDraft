@@ -10,10 +10,13 @@ const native = vi.hoisted(() => ({
   hide: undefined as undefined | (() => void),
   invoke: vi.fn(async () => {}),
   bounds: vi.fn(async () => ({ left: 0, top: 0, right: 1920, bottom: 1080 })),
+  position: vi.fn(async () => ({ x: 0, y: 0, scale: 1 })),
   setSize: vi.fn(async () => {})
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: native.invoke }));
-vi.mock("./window-manager", () => ({
+vi.mock("./window-manager", async importOriginal => ({
+  ...await importOriginal<typeof import("./window-manager")>(),
+  currentWindowLogicalPosition: native.position,
   listenForPaletteTooltipShow: async (callback: typeof native.show) => { native.show = callback; return () => {}; },
   listenForPaletteTooltipHide: async (callback: typeof native.hide) => { native.hide = callback; return () => {}; },
   monitorLogicalBoundsAt: native.bounds,
@@ -31,12 +34,11 @@ beforeEach(async () => {
   });
   container = document.createElement("div"); document.body.append(container);
   root = createRoot(container);
-  // jsdom reports no navigator.platform, which detects as Linux. These tests pin the macOS/Windows
-  // path (resize from the webview, then show at a position); the Linux test below re-renders.
+  // Start on the macOS path, which resizes from the webview before showing at a position.
   await act(async () => root.render(createElement(PaletteTooltipWindow, { platform: "macos" })));
 });
 afterEach(async () => {
-  await act(async () => root.unmount()); container.remove(); vi.restoreAllMocks();
+  await act(async () => root.unmount()); container.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals();
 });
 
 it("does not let A's queued native hide hide B's same-tick show", async () => {
@@ -77,10 +79,28 @@ it("sends the palette that asked with a reveal that finished measuring after its
   );
 });
 
-it("keeps resizing from the webview before showing on macOS and Windows", async () => {
+it("keeps resizing from the webview before showing on macOS", async () => {
   await act(async () => native.show!(payload("A")));
   expect(native.setSize).toHaveBeenCalledExactlyOnceWith({ width: 100, height: 26 });
   expect(native.invoke).toHaveBeenCalledExactlyOnceWith("show_toolset_tooltip_window", { x: 150, y: 100 });
+});
+
+it.each([
+  [{ left: 0, top: 0, right: 1920, bottom: 1080 }, 100],
+  [{ left: 0, top: 0, right: 400, bottom: 125 }, 53]
+])("places and shows a Windows tooltip with its native logical size in %j", async (bounds, y) => {
+  vi.stubGlobal("devicePixelRatio", 1.25);
+  native.bounds.mockResolvedValueOnce(bounds);
+  await act(async () => root.render(createElement(PaletteTooltipWindow, { platform: "windows" })));
+  vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockReturnValue({
+    x: 0, y: 0, left: 0, top: 0, right: 105, bottom: 22, width: 105, height: 22, toJSON: () => undefined
+  });
+  await act(async () => native.show!({ title: "Orbital Lobe Tool", anchorCenterX: 300, belowY: 100, aboveY: 80 }));
+  expect.soft(native.setSize).not.toHaveBeenCalled();
+  expect.soft(native.invoke).toHaveBeenCalledExactlyOnceWith(
+    "show_toolset_tooltip_window", { x: 234, y, width: 131.25, height: 27.5 }
+  );
+  expect(native.position).toHaveBeenCalledExactlyOnceWith("outer", { includeScale: true });
 });
 
 it("on Linux sizes each tooltip in the show command, shrinking after a larger one", async () => {

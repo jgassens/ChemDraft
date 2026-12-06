@@ -9,10 +9,12 @@ describe("paletteTooltipShowArgs", () => {
     expect(paletteTooltipShowArgs(position, size, "linux")).toEqual({ x: 147, y: 100, width: 105, height: 22 });
   });
 
-  it("passes only the position on macOS and Windows, which resize from the webview first", () => {
-    for (const platform of ["macos", "windows"] as const) {
-      expect(paletteTooltipShowArgs(position, size, platform)).toEqual({ x: 147, y: 100 });
-    }
+  it("passes only the position on macOS", () => {
+    expect(paletteTooltipShowArgs(position, size, "macos")).toEqual({ x: 147, y: 100 });
+  });
+
+  it("passes the native logical size with the position on Windows", () => {
+    expect(paletteTooltipShowArgs(position, size, "windows")).toEqual({ x: 147, y: 100, width: 105, height: 22 });
   });
 
   it("names the palette that asked, so Rust can refuse a reveal for a palette that closed", () => {

@@ -6,7 +6,7 @@ import { listenCurrentWindowEvent } from "./window-manager/tauriEvents";
 import type { ShortcutPlatform } from "@chemdraft/shortcut-engine";
 import { detectDesktopShortcutPlatform } from "./keyboardShortcuts";
 import {
-  closeToolsetPopoverWindow, currentWindowLogicalPosition, listenForBondStereoPopoverActions,
+  closeToolsetPopoverWindow, cssToNativeLogicalFactor, currentWindowLogicalPosition, listenForBondStereoPopoverActions,
   listenForToolsetPopoverContentRequests, listenForToolsetPopoverDismiss, openToolsetPopoverWindow,
   sendBondStereoPopoverAction, sendToolsetFlyoutKey, setToolsetPopoverContent, newToolsetPopoverOpening, compareToolsetPopoverOpenings,
   type ToolsetPopoverAnchor, type ToolsetPopoverContent
@@ -142,6 +142,7 @@ export function useBondStereoPopover(options: {
   }, [options.document, options.targets]);
 
   return (request: BondStereoBadgeRequest) => {
+    const pageRatio = window.devicePixelRatio;
     const { openedAt, generation } = newToolsetPopoverOpening();
     close();
     const { document, reader } = latest.current;
@@ -161,10 +162,11 @@ export function useBondStereoPopover(options: {
     session.current = opened;
     enqueue(async () => {
       if (session.current !== opened) return;
-      const position = await currentWindowLogicalPosition("inner");
+      const position = await currentWindowLogicalPosition("inner", { includeScale: true });
       if (session.current !== opened) return;
       if (!position) { close(); return; }
-      opened.anchor = { x: position.x + request.rect.left, y: position.y + request.rect.bottom + 4 };
+      const factor = position.scale === undefined ? 1 : cssToNativeLogicalFactor(platform, pageRatio, position.scale);
+      opened.anchor = { x: position.x + request.rect.left * factor, y: position.y + (request.rect.bottom + 4) * factor };
       await openToolsetPopoverWindow(BOND_STEREO_POPOVER_ID, "flyout", opened.anchor.x, opened.anchor.y,
         request.keyboard && platform !== "windows" ? "focus" : "preserve");
       if (session.current !== opened) return;
