@@ -119,7 +119,7 @@ function paste(text: string, document = createPhase4Document()) {
 const flatBlock = v2000("Flat", [[0, 0, 0, "C"], [1.5, 0, 0, "O"]], [[1, 2, 1, 0]]);
 const rxnPositions = ["reactant 1", "product 1", "agent 1"] as const;
 function rxnText(blocks: readonly string[], counts = "  1  1"): string {
-  return ["$RXN", "", "  ChemDraft", "", counts, ...blocks.flatMap(block => ["$MOL", block.trimEnd()])].join("\n");
+  return ["$RXN", "", "  ChemDraft", "", counts, ...blocks.flatMap(block => ["$MOL", block])].join("\n");
 }
 function pasteRxn(text: string, document = createPhase4Document()) {
   const payload = inspectClipboardPayload({ types: ["text/plain"], textItems: [{ type: "text/plain", text }] });

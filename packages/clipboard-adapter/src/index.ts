@@ -1188,23 +1188,14 @@ function rxnCounts(line = "") {
   return { reactants: Number(fields[1]), products: Number(fields[2]), agents: Number(fields[3] ?? 0) };
 }
 
-function rxnMolBodyStart(lines: readonly string[], start: number): number {
-  for (const length of [0, 1, 3]) {
-    const index = start + length;
-    const line = lines[index] ?? "";
-    if (!v2000Tagged.test(line) && !v3000Tagged.test(line) && !shortV2000CountsLine.test(line)) continue;
-    // A compact or headerless connection table proves its start with its first record.
-    // Never look past its atoms for a counts-shaped title in a later block.
-    const next = lines[index + 1] ?? "";
-    if (length !== 3 && !isV2000AtomLine(next) && !/^M  V30\s+BEGIN\s+CTAB\s*$/.test(next)) continue;
-    // A short, unreadable block ("junk", "M  END") still owns its terminator.
-    for (let header = start; header < index; header++) {
-      if (lines[header]?.trimEnd() === "M  END" && lines[header + 1] === "$MOL") return start;
-    }
-    return index;
-  }
-  return start;
+function startsRxnMolTable(line: string, next = ""): boolean {
+  // The first record distinguishes a connection table from a counts-shaped title or comment.
+  if (!v2000Tagged.test(line) && !v3000Tagged.test(line) && !shortV2000CountsLine.test(line)) return false;
+  return /^M  V30\s+BEGIN\s+CTAB\s*$/.test(next) ||
+    (!v2000Tagged.test(next) && !v3000Tagged.test(next) && isV2000AtomLine(next));
 }
+
+const rxnMolTerminator = /^M +END$/;
 
 /** Read every block in header order or refuse the reaction. A MOL title or comment may literally be "$MOL". */
 export function extractRxnMolfileBlocks(rxnfile: string): ExtractedRxnMolfileBlock[] {
@@ -1212,7 +1203,11 @@ export function extractRxnMolfileBlocks(rxnfile: string): ExtractedRxnMolfileBlo
   if (lines[0]?.trimEnd() !== "$RXN" || lines.length === 1) return [];
   // Length-prefixed clipboard RXNs can have just one program line before the counts.
   const fullHeaderCounts = rxnCounts(lines[4]);
-  const compactHeader = !fullHeaderCounts && lines[3] === "$MOL";
+  const nextNonblank = (index: number) => {
+    while (index < lines.length && lines[index]!.trim() === "") index++;
+    return index;
+  };
+  const compactHeader = !fullHeaderCounts && lines[nextNonblank(3)]?.trim() === "$MOL";
   const counts = compactHeader ? rxnCounts(lines[2]) : fullHeaderCounts;
   if (!counts) throw new Error("RXN paste refused: the header's reactant, product and agent counts could not be read.");
   const { reactants, products, agents } = counts;
@@ -1220,25 +1215,46 @@ export function extractRxnMolfileBlocks(rxnfile: string): ExtractedRxnMolfileBlo
   const blocks: ExtractedRxnMolfileBlock[] = [];
   const unreadable: string[] = [];
   let cursor = compactHeader ? 3 : 5;
+  let possibleUnterminated: string | undefined;
   for (let i = 0; i < total; i++) {
     const label = i < reactants ? `reactant ${i + 1}` : i < reactants + products
       ? `product ${i - reactants + 1}` : `agent ${i - reactants - products + 1}`;
-    if (lines[cursor] !== "$MOL") throw new Error(`RXN paste refused: ${label} is missing its $MOL line.`);
-    const start = cursor + 1;
-    // Protect free-text MOL headers from delimiter interpretation, including the compact
-    // one-line header used by length-prefixed clipboard data. A headerless table starts at zero.
-    cursor = rxnMolBodyStart(lines, start);
-    while (cursor < lines.length && lines[cursor]!.trimEnd() !== "M  END" && lines[cursor] !== "$MOL") cursor++;
-    if (lines[cursor]?.trimEnd() !== "M  END") {
+    cursor = nextNonblank(cursor);
+    if (lines[cursor]?.trim() !== "$MOL") {
+      // A marker in a header slot can also introduce a headerless table after a truncated block.
+      const detail = possibleUnterminated ? `${possibleUnterminated} may be unterminated, or ` : "";
+      throw new Error(`RXN paste refused: ${detail}${label} is missing its $MOL line.`);
+    }
+    const start = ++cursor;
+    let inTable = false;
+    let markerInHeader = false;
+    while (cursor < lines.length) {
+      const token = lines[cursor]!.trim();
+      if (rxnMolTerminator.test(token)) break;
+      if (token === "$MOL") {
+        if (inTable || cursor >= start + 3) break;
+        markerInHeader = true;
+        possibleUnterminated ??= label;
+      } else if (startsRxnMolTable(lines[cursor]!, lines[cursor + 1])) {
+        if (inTable) break;
+        inTable = true;
+      } else if (markerInHeader && !inTable && cursor === start + 3) {
+        // The marker did not belong to a three-line MOL header followed by its table.
+        break;
+      }
+      cursor++;
+    }
+    if (!rxnMolTerminator.test(lines[cursor]?.trim() ?? "")) {
       throw new Error(`RXN paste refused: ${label} is unterminated (missing M  END).`);
     }
-    const text = lines.slice(start, ++cursor).join("\n");
+    // The shared MOL readers expect the canonical end record. Keep every preceding line verbatim.
+    lines[cursor++] = "M  END";
+    const text = lines.slice(start, cursor).join("\n");
     const format = detectMolfileFormat(text);
     if (format) blocks.push({ format, text, blockIndex: i, label });
     else unreadable.push(label);
   }
-  while (cursor < lines.length && lines[cursor]!.trim() === "") cursor++;
-  if (cursor < lines.length) {
+  if (nextNonblank(cursor) < lines.length) {
     throw new Error(`RXN paste refused: unexpected data after the ${total} molecule blocks declared by the header.`);
   }
   if (unreadable.length) {
@@ -2405,7 +2421,7 @@ export function findV2000CountsLineIndex(lines: readonly string[]): number {
 }
 
 function decodeMacLengthPrefixedMolfile(text: string): string | undefined {
-  if (text.includes("\n") || !/(V2000|V3000|M  END)/.test(text)) {
+  if (text.includes("\n") || !/(V2000|V3000|M  END|\$RXN)/.test(text)) {
     return undefined;
   }
 
@@ -2431,6 +2447,7 @@ function decodeMacLengthPrefixedMolfile(text: string): string | undefined {
   }
 
   const decoded = records.join("\n");
+  if (records[0]?.trim() === "$RXN") return decoded;
   if (!/(V2000|V3000)/.test(decoded) || !decoded.includes("M  END")) {
     return undefined;
   }

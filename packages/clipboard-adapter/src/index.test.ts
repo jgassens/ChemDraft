@@ -828,6 +828,17 @@ describe("clipboard-adapter", () => {
     expect(parseMolfileGraph(blocks[1].text).bonds[0]?.order).toBe("double");
   });
 
+  it("accepts whitespace at compact length-prefixed RXN block boundaries", () => {
+    const rxn = lengthPrefixedClipboardMolfile([
+      "$RXN", "Program", "  1  0", " ", " $MOL ", "Program",
+      "  1  0  0  0  0  0            999 V2000",
+      "    0.0000    0.0000    0.0000 F   0  0  0  0  0  0  0  0  0  0  0  0", " M END "
+    ]);
+    const blocks = extractRxnMolfileBlocks(rxn);
+    expect(blocks.map(block => block.label)).toEqual(["reactant 1"]);
+    expect(parseMolfileGraph(blocks[0]!.text).atoms.map(atom => atom.element)).toEqual(["F"]);
+  });
+
   it("classifies ordinary text as editable plain text", () => {
     const detected = inspectClipboardPayload({
       types: ["public.utf8-plain-text"],

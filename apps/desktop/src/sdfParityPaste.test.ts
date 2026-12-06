@@ -294,16 +294,21 @@ describe("RXN block boundaries and per-block warnings", () => {
   const react = (lines: string[], document = createPhase4Document()) =>
     applyClipboardPastePayload(document, inspect(lines.join(CRLF)), point);
   const header = RXN.slice(0, 5);
+  const br = CL.map(line => line.replace("chlorine", "bromine").replace("Cl ", "Br "));
 
   it.each([
     ["missing second marker", [...header, "$MOL", ...F, ...CL], /product 1.*missing.*\$MOL/],
     ["missing first terminator", [...header, "$MOL", ...F.slice(0, -1), "$MOL", ...CL], /reactant 1.*unterminated/],
+    ["two connection tables without a boundary", [...header, "$MOL", ...F.slice(0, -1), ...CL, "$MOL", ...br], /reactant 1.*unterminated/],
     ["unterminated headerless reactant", [...header, "$MOL", ...F.slice(3, -1), "$MOL", ...CL.slice(3)], /reactant 1.*unterminated/],
+    ["two junk lines before the product", [...header, "$MOL", "junk", "junk", "$MOL", ...CL], /reactant 1.*unterminated/],
+    ["two junk lines before a headerless product", [...header, "$MOL", "junk", "junk", "$MOL", ...CL.slice(3)], /reactant 1.*unterminated/],
     ["short unreadable reactant before headerless product", [...header, "$MOL", "junk", "M  END", "$MOL", ...CL.slice(3)],
       /reactant 1 could not be read/],
     ["missing final terminator", RXN.slice(0, -1), /product 1.*unterminated/],
-    ["padded marker", [...header, "$MOL", ...F, "$MOL ", ...CL], /product 1.*missing.*\$MOL/],
-    ["intervening blank", [...header, "$MOL", ...F, "", "$MOL", ...CL], /product 1.*missing.*\$MOL/],
+    ["padded delimiters followed by an extra bromine block",
+      [...header, "$MOL", ...F.slice(0, -1), " M  END", "$MOL ", ...CL, "$MOL", ...br], /after the 2 molecule blocks/],
+    ["trailing text", [...RXN, "", "unexpected"], /after the 2 molecule blocks/],
     ["extra block", [...RXN, "$MOL", ...F], /after the 2 molecule blocks/],
     ["invalid agent count", [...header.slice(0, 4), "  1  1 -1", ...RXN.slice(5)], /header.*counts/],
     ["missing agent", [...header.slice(0, 4), "  1  1  1", ...RXN.slice(5)], /agent 1.*missing.*\$MOL/]
@@ -316,13 +321,28 @@ describe("RXN block boundaries and per-block warnings", () => {
     expect(result.selectedObjectId).toBeUndefined();
   });
 
-  it.each([0, 2])("preserves literal $MOL on MOL header line %i", line => {
+  it.each([
+    ["blank separator", [...header, "$MOL", ...F, "", "$MOL", ...CL]],
+    ["padded delimiters", [...header, " \t", " $MOL", ...F.slice(0, -1), " M END  ", "$MOL ", ...CL.slice(0, -1), "M   END", " \t"]]
+  ] as const)("pastes F then Cl with %s", (_name, lines) => {
+    const result = react([...lines]);
+    expect(result.status).toBe("Pasted 2 editable RXN molecule blocks");
+    const molecules = result.document.pages[0]!.objects.filter((o): o is MoleculeObject => o.type === "molecule");
+    expect(molecules.map(molecule => molecule.atoms[0]?.element)).toEqual(["F", "Cl"]);
+  });
+
+  it.each([0, 1, 2])("preserves literal $MOL on MOL header line %i", line => {
     const block = F.map((value, index) => index === line ? "$MOL" : value);
     const result = react([...header, "$MOL", ...block, "$MOL", ...CL]);
     expect(result.status).toBe("Pasted 2 editable RXN molecule blocks");
     const molecules = result.document.pages[0]!.objects.filter((o): o is MoleculeObject => o.type === "molecule");
     expect(molecules.map(molecule => molecule.structure)).toEqual([block.join(LF), CL.join(LF)]);
     expect(molecules.map(molecule => molecule.atoms[0]?.element)).toEqual(["F", "Cl"]);
+  });
+
+  it("names both mapped blocks in the atom-map notice", () => {
+    const result = react([...header, "$MOL", ...MAP, "$MOL", ...MAP]);
+    expect(result.status).toContain(`reactant 1, product 1: ${mapSuffix}`);
   });
 
   it.each([[RAD, singlet.message], [MAP, mapSuffix]] as const)("labels each product's standalone notices", (block, notice) => {

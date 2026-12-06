@@ -6476,9 +6476,7 @@ export function applyClipboardPastePayload(
       if (molfileAtomMapNumbers(text).length) mappedBlocks.push(label);
     }
     if (mappedBlocks.length) {
-      // Keep one notice when the entire reaction is mapped. Otherwise identify the affected blocks.
-      const scope = mappedBlocks.length === molfileBlocks.length && mappedBlocks.length > 1 ? "" : mappedBlocks.join(", ") + ": ";
-      blockStatus += `; ${scope}${pastedAtomMapsNotKeptStatus}`;
+      blockStatus += `; ${mappedBlocks.join(", ")}: ${pastedAtomMapsNotKeptStatus}`;
     }
     warnings.push({
       code: "clipboard.rxn_mol_blocks_imported",
