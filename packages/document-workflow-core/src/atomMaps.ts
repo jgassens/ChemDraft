@@ -6,7 +6,7 @@
 import type { ChemDraftDocument, MoleculeObject } from "@chemdraft/chem-core";
 import {
   detectMolfileFormat, locateV2000CountsLine, locateV3000CountsLine, normalizeClipboardMolfileText, readQuotedV3000AtomType,
-  readV2000AtomLine, readV3000Record
+  readV2000AtomLine
 } from "@chemdraft/clipboard-adapter";
 import type { ExportWarning } from "@chemdraft/export-engine";
 
@@ -144,6 +144,7 @@ export function molfileAtomMapNumbers(molfile: string, drawn?: DrawnAtoms): numb
 const v3000Integer = (text: string | undefined) => /^[+-]?\d+$/.test(text ?? "") ? Number(text) : 0;
 
 function v3000AtomMapNumbers(lines: readonly string[], drawn: DrawnAtoms | undefined): number[] {
+  const blockLine = (line: string) => /^M {2}V30(?:\s|$)/.test(line);
   const { begin, countsIndex } = locateV3000CountsLine(lines);
   // For a block missing its counts line, retain the tolerant scan past the three header lines.
   const start = begin >= 0 ? begin : leadingBlankLines(lines) + 3;
@@ -152,13 +153,11 @@ function v3000AtomMapNumbers(lines: readonly string[], drawn: DrawnAtoms | undef
   let inAtoms = false;
   let pending = "";
   for (const raw of lines.slice(start)) {
-    // The text after "M  V30 ", as RDKit reads it; the clipboard reader's own record definition, so
-    // an indented record is read here exactly as the paste reads it. A line ending in "-" continues
-    // on the next M  V30 line: the "-" is dropped and the next line's text appended whole, so a
-    // leading space there still separates two fields ("0-" then " +1" is "0 +1").
-    const record = readV3000Record(raw);
-    if (record === null) continue;
-    const joined = pending + record;
+    if (!blockLine(raw)) continue;
+    // The text after "M  V30 ", as RDKit reads it. A line ending in "-" continues on the next M  V30
+    // line: the "-" is dropped and the next line's text appended whole, so a leading space there
+    // still separates two fields ("0-" then " +1" is "0 +1").
+    const joined = pending + raw.replace(/^M {2}V30 ?/, "");
     if (joined.trimEnd().endsWith("-")) { pending = joined.trimEnd().slice(0, -1); continue; }
     const line = joined.trim();
     pending = "";

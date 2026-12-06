@@ -1119,12 +1119,12 @@ export function locateV3000CountsLine(lines: readonly string[]) {
   let previous = -1;
   for (const [index, line] of lines.entries()) {
     if (!line.trim()) continue;
-    if (/^BEGIN\s+CTAB$/.test(readV3000Record(line)?.trim() ?? "")) {
+    if (/^M {2}V30\s+BEGIN\s+CTAB\s*$/.test(line)) {
       if (previous >= 0 && v3000Tagged.test(lines[previous]!)) return { begin: index, countsIndex: previous };
       // A header comment can itself say BEGIN CTAB. Keep looking for the tagged
       // pair until the block starts, retaining the first marker for a malformed block.
       if (begin < 0) begin = index;
-    } else if (begin >= 0 && (/^COUNTS\b/.test(readV3000Record(line)?.trim() ?? "") || line.trim() === "M  END")) {
+    } else if (begin >= 0 && (/^M {2}V30\s+COUNTS\b/.test(line) || line.trim() === "M  END")) {
       break;
     }
     previous = index;
@@ -1150,7 +1150,7 @@ function readV3000PasteTable(lines: string[]): MolfilePasteTable {
   const sections = new Set<string>();
   let section: string | undefined;
   let counts: RegExpExecArray | null | undefined;
-  let unreadRecords = end === -1 || rawBody.some(line => !readV3000Record(line)?.trim());
+  let unreadRecords = end === -1 || rawBody.some(line => !/^M {2}V30\s+\S/.test(line));
   for (const [index, line] of body.entries()) {
     if ((index === 0 && line === "BEGIN CTAB") || (index === body.length - 1 && line === "END CTAB")) continue;
     if (line.startsWith("COUNTS ")) {
@@ -1233,7 +1233,7 @@ function rxnCounts(line = "") {
 function startsRxnMolTable(line: string, next = ""): boolean {
   // The first record distinguishes a connection table from a counts-shaped title or comment.
   if (!v2000Tagged.test(line) && !v3000Tagged.test(line) && !shortV2000CountsLine.test(line)) return false;
-  return /^BEGIN\s+CTAB$/.test(readV3000Record(next)?.trim() ?? "") ||
+  return /^M  V30\s+BEGIN\s+CTAB\s*$/.test(next) ||
     (!v2000Tagged.test(next) && !v3000Tagged.test(next) && isV2000AtomLine(next));
 }
 
@@ -1266,7 +1266,7 @@ export function assertMolfilePasteCounts(text: string, molecule: {
     while (end < lines.length && !rxnMolTerminator.test(lines[end]!.trim())) end++;
     const body = lines.slice(start + 1, end);
     if (body.some((line, i) => startsRxnMolTable(line, body[i + 1]) || isTaggedMolCountsLine(line) ||
-      /^BEGIN\s+CTAB$/.test(readV3000Record(line)?.trim() ?? ""))) {
+      /^M  V30\s+BEGIN\s+CTAB\s*$/.test(line))) {
       throw new Error("The MOL block contains multiple connection tables before its terminator.");
     }
     let counts: V2000CountsReading | undefined;
@@ -1274,7 +1274,7 @@ export function assertMolfilePasteCounts(text: string, molecule: {
       if (v2.error !== undefined) throw new Error(v2.error);
       counts = v2;
     } else {
-      const declarations = joinV3000ContinuationLines(body.filter(line => readV3000Record(line) !== null))
+      const declarations = joinV3000ContinuationLines(body.filter(line => /^M  V30\s/.test(line)))
         .filter(line => /^COUNTS\b/.test(line));
       const fields = declarations[0]?.match(/^COUNTS\s+(\d+)\s+(\d+)(?:\s|$)/);
       if (declarations.length === 1 && fields) counts = { atomCount: Number(fields[1]), bondCount: Number(fields[2]) };
@@ -1411,8 +1411,8 @@ export function detectMolfileFormat(text: string): ClipboardMolfileFormat | unde
   // and classifying prose as a molfile sent it to a parser that throws. Require the structural
   // marker a real V3000 molfile always carries — its "M  V30 " block lines, or at minimum the
   // "M  END" terminator the V2000 branch below already insists on.
-  const lines = normalized.split("\n");
-  if (lines.some(line => readV3000Record(line) !== null) || (/\bV3000\b/.test(normalized) && normalized.includes("M  END"))) {
+  if (/^M  V30(?:\s|$)/m.test(normalized) || (/\bV3000\b/.test(normalized) && normalized.includes("M  END"))) {
+    const lines = normalized.split("\n");
     // V30 records in the table take precedence even with an untagged outer counts line.
     // V30 text confined to the title, program or comment belongs to the header.
     const v3000 = locateV3000CountsLine(lines);
@@ -1420,7 +1420,7 @@ export function detectMolfileFormat(text: string): ClipboardMolfileFormat | unde
     if (v2000 && v2000.index > v3000.countsIndex) {
       for (const line of lines.slice(v2000.index + 1)) {
         if (line.trim() === "M  END") break;
-        if (readV3000Record(line) !== null) return "molfile-v3000";
+        if (/^M  V30(?:\s|$)/.test(line)) return "molfile-v3000";
       }
       return "molfile-v2000";
     }
@@ -2012,22 +2012,6 @@ function unreadableV3000Field(name: string, value: string | undefined): string {
 }
 
 /**
- * The one definition of a V3000 record line, shared by every reader (parser, continuation joiner,
- * count backstop, multiple-table guard, format detection, atom-map scan).
- *
- * The line is trimmed at both ends before the "M  V30" prefix is recognised, so indentation never
- * decides whether a line is a record. Returns null for a line that is not a record, "" for an
- * empty record ("M  V30" alone), and otherwise the text after the prefix and its one separating
- * space. That text keeps any further leading whitespace, because a continuation's leading space
- * separates two fields across a wrap; a caller reading a whole record trims it.
- */
-export function readV3000Record(line: string): string | null {
-  const trimmed = line.trim();
-  if (!/^M {2}V30(?:\s|$)/.test(trimmed)) return null;
-  return trimmed.slice(6).replace(/^ /, "");
-}
-
-/**
  * Strip the "M  V30 " prefix and rejoin wrapped lines.
  *
  * V3000 keeps lines within 80 columns by ending a wrapped one with "-" and continuing it on the
@@ -2038,13 +2022,12 @@ export function readV3000Record(line: string): string | null {
 function joinV3000ContinuationLines(rawLines: readonly string[]): string[] {
   const joined: string[] = [];
   let pending: string | undefined;
-  for (const untrimmed of rawLines) {
-    // readV3000Record trims before recognising the prefix, so an empty record of any indentation
-    // (" M  V30") is the same blank line as a bare one: never a skipped record, never counted.
-    const record = readV3000Record(untrimmed);
-    const isBlockLine = record !== null;
+  for (const raw of rawLines) {
+    const isBlockLine = /^M  V30(\s|$)/.test(raw);
     // A continuation's leading whitespace may separate fields across the wrap.
-    const body = pending !== undefined && isBlockLine ? record : (record ?? untrimmed).trim();
+    const body = pending !== undefined && isBlockLine
+      ? raw.replace(/^M  V30 ?/, "").trimEnd()
+      : raw.replace(/^M  V30(?:\s+|$)/, "").trim();
     if (pending !== undefined) {
       if (!isBlockLine) {
         // A continuation must be followed by another block line; anything else means the file is
