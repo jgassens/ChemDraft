@@ -470,11 +470,14 @@ describe("paste checks the source against the molecule the reader returned", () 
       "Atom 1 could not be read: its atom type is blank.");
   });
 
-  it("refuses a skipped V3000 bond when the declaration needs it", () => {
+  it("pastes with a warning when a declared V3000 bond line is skipped", () => {
     const source = X.join(LF).replace("COUNTS 1 0", "COUNTS 1 1")
       .replace("M  V30 END CTAB", 'M  V30 BEGIN BOND\nM  V30 1 1 "1"2 99\nM  V30 END BOND\nM  V30 END CTAB');
-    refuse(source, "clipboard.molfile_parse_failed",
-      parseFailed + "The V3000 counts line declares 1 atom and 1 bond, but the paste produced 1 atom and 0 bonds.");
+    const result = paste(source);
+    const molecule = getSelectedMolecule(result.document);
+    expect(molecule?.atoms).toHaveLength(1);
+    expect(molecule?.bonds).toHaveLength(0);
+    expect(result.warnings.map((warning) => warning.code)).toContain("clipboard.v3000_bond_skipped");
   });
 
   const replaceField = (start: number, end: number, field: string) =>
