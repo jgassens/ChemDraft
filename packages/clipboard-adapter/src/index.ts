@@ -2160,9 +2160,10 @@ function parseV3000Molfile(molfile: string, includeZ: boolean): ParsedMolfileGra
       }
 
       // A short row (as base read it) may end before the aamap field, or reach a KEY=value
-      // property early ("1 O 0 0 0", "1 O 0 0 CHG=-1"): the positional fields stop at the first
-      // property, and a missing aamap means unmapped. Properties are read from there on.
-      const firstProperty = coordinateFields.findIndex((field) => field.includes("="));
+      // property early ("1 O 0 0 0", "1 O 0 0 CHG=-1", "1 O 0 0 CHG = -1"): the positional fields
+      // stop at the first property, and a missing aamap means unmapped. Properties are read from there on.
+      const firstProperty = coordinateFields.findIndex((field, position) => field.includes("=") ||
+        (/^[A-Za-z]\w*$/.test(field) && coordinateFields[position + 1]?.startsWith("=") === true));
       const propertyStart = firstProperty >= 0 ? Math.min(firstProperty, 4) : 4;
       const positionalMap = propertyStart > 3 ? mapField : undefined;
       if (positionalMap !== undefined && !(atomIntegerField(positionalMap) >= 0)) {

@@ -249,7 +249,7 @@ describe("MOL paste, round 7: blank V3000 lines and short flat rows", () => {
   });
 
   it("reads properties that start before the aamap field of a short row, as base did", () => {
-    for (const row of ["M  V30 1 O 0 0 0 CHG=-1", "M  V30 1 O 0 0 CHG=-1"]) {
+    for (const row of ["M  V30 1 O 0 0 0 CHG=-1", "M  V30 1 O 0 0 CHG=-1", "M  V30 1 O 0 0 CHG = -1", "M  V30 1 O 0 0 0 CHG =-1"]) {
       const { result } = paste(v3000Declared("1 0", [row], []));
       expect(result.status).toBe("Pasted editable MOL V3000 structure");
       const [molecule] = molecules(result);
