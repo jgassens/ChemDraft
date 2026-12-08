@@ -109,7 +109,20 @@ test("the container smoke checks the installed sidecar from the .deb and the App
   assert.match(container, /- native\/avogadro3d-sidecar\/\*\*/);
   assert.match(container, /- scripts\/check-engine3d-sidecar\.mjs/);
   // Every distro installs Node for the check.
-  assert.match(container, /libgtk-3-0t64 libxdo3 nodejs \\\n/);
+  assert.match(container, /libgtk-3-0t64 libxdo3 \\\n/);
+  assert.doesNotMatch(container, /libgtk-3-0t64 libxdo3 nodejs/);
+  const debianStart = container.indexOf('if [[ "$DISTRO" == debian ]]');
+  const debianEnd = container.indexOf('elif [[ "$DISTRO" == fedora ]]');
+  assert.ok(debianStart >= 0 && debianEnd >= 0 && debianStart < debianEnd, "Debian setup slice markers must exist in order");
+  const debianSetup = container.slice(debianStart, debianEnd);
+  assert.match(debianSetup, /^\s*node_version=v\d+\.\d+\.\d+\s*$/m);
+  assert.match(debianSetup, /^\s*node_sha256=[0-9a-f]{64}\s*$/m);
+  assert.doesNotMatch(debianSetup, /SHASUMS256\.txt/);
+  const digestMatch = /^\s*echo "\$\{node_sha256\}  \$\{node_dir\}\/\$\{node_archive\}" \| sha256sum -c -\s*$/m.exec(debianSetup);
+  const extractionMatch = /^\s*tar -xJf "\$\{node_dir\}\/\$\{node_archive\}" -C \/usr\/local\b.*$/m.exec(debianSetup);
+  assert.ok(digestMatch, "the digest check must be an uncommented line");
+  assert.ok(extractionMatch, "the extraction must be an uncommented line");
+  assert.ok(digestMatch.index < extractionMatch.index);
   assert.match(container, /xorg-x11-server-Xvfb \\\n\s+nodejs gtk3 libxdo/);
   assert.match(container, /pacman -Syu --noconfirm --needed bash dbus procps-ng shadow strace util-linux nodejs \\\n/);
   const check = read("scripts/check-engine3d-sidecar.mjs");

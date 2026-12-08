@@ -20,6 +20,13 @@
 //   6. the embedder then replaces X by a same-id, same-content impostor (remove + insert, as a paste or
 //      undo can), and the command's third write to X must be refused and change nothing.
 //
+// A second, independent case (ChemDraft 1.2.4, API 0.1.28) uses the same SDK and the same embedder
+// chem-core with an embedder that never calls `onCommitted` and answers `getActiveDocument` with a
+// promise of the document it captured when called. A command declaring ^0.1.26, with nothing selected,
+// inserts N and then moves it: the host pins N from its one post-commit read, so the move is allowed.
+// After the embedder replaces N by a same-id copy, the command's third write to N must be refused and
+// change nothing. Both cases must pass.
+//
 // Exit codes: 0 = pass; 1 = an expectation failed (message says which); 2 = prerequisites missing
 // (run `pnpm build:sdk` first, or install dependencies). Needs no network.
 //
@@ -204,8 +211,89 @@ async function run() {
   const probe = findX(current);
   check(runtime.holds(probe, chemCore.objectIdentity(probe)), "the embedder's chem-core does not use the published runtime");
 
+  const asyncRefusal = await asyncInsertThenEdit(sdk, chemCore);
+
   console.log("sdk-identity smoke: PASS — two writes through another chem-core copy kept the SDK's Send-time pin; " +
-    `the same-id impostor was refused (${outcome.impostor.message}).`);
+    `the same-id impostor was refused (${outcome.impostor.message}). Through an embedder without onCommitted that ` +
+    "returns the committed document asynchronously, a ^0.1.26 command edited its own insertion and a same-id copy " +
+    `of it was refused (${asyncRefusal}).`);
+}
+
+// The second case (see the header): insert, edit the insertion, then refusal after a same-id replacement,
+// through an embedder that omits onCommitted and whose getActiveDocument settles later.
+async function asyncInsertThenEdit(sdk, chemCore) {
+  const { PluginHost, assertPluginPatchWriteScope, assertPluginDocumentWriteScope } = sdk;
+  const empty = chemCore.createEmptyDocument({ now });
+  const pageId = "page-1";
+  // Nothing selected: the command's only scope is what it inserts.
+  let current = chemCore.toEngineDocument({ ...empty,
+    pages: [{ ...empty.pages[0], id: pageId, objects: [molecule("Y", 200)] }],
+    selection: { pageId, objectIds: [] } });
+  const findN = document => document.pages.flatMap(page => page.objects).filter(object => object.id === "N");
+
+  // Commits through the embedder's chem-core, with the desktop's two scope checks, and reports the
+  // written id in the receipt. It never calls request.onCommitted.
+  let commits = 0;
+  const applyDocumentPatch = async request => {
+    const before = current;
+    assertPluginPatchWriteScope(before, request.patch, request.writeScopeObjectIds, undefined, undefined, request.writeScopePages);
+    const after = chemCore.applyPatch(before, request.patch.patch, { now });
+    assertPluginDocumentWriteScope(before, after, request.patch, request.writeScopeObjectIds, request.writeScopePages);
+    current = after;
+    commits += 1;
+    const patch = request.patch.patch;
+    return { applied: true, objectIds: [patch.op === "addObject" ? patch.object.id : patch.objectId] };
+  };
+  // Captures the live (immutable) document when called; only the settlement is deferred.
+  const getActiveDocument = () => {
+    const snapshot = current;
+    return new Promise(resolve => setTimeout(() => resolve(snapshot), 0));
+  };
+
+  let impostor;
+  const replaceNWithCopy = () => {
+    const [original] = findN(current);
+    current = chemCore.applyPatches(current, [{ op: "removeObject", objectId: "N" },
+      { op: "addObject", pageId, object: structuredClone(original) }], { now });
+    [impostor] = findN(current);
+    check(impostor && impostor !== original, "async case setup: the same-id copy of N was not inserted");
+  };
+
+  const host = new PluginHost({ getActiveDocument, applyDocumentPatch });
+  host.registerPlugin({ id: "org.chemdraft.smoke.async-insert", name: "Async insert smoke", version: "0.0.1", apiVersion: "^0.1.26",
+    entry: "plugin.js", permissions: ["document.write"],
+    contributes: { commands: [{ id: "plugin.asyncinsertsmoke.run", title: "Insert then move" }] }
+  }, { commandHandlers: { "plugin.asyncinsertsmoke.run": async ctx => {
+    const outcome = {};
+    const attempt = async (step, patch) => {
+      try {
+        outcome[step] = { allowed: true, receipt: await ctx.documents.applyPatch({ reason: step, patch }) };
+      } catch (error) {
+        outcome[step] = { allowed: false, message: error?.message ?? String(error) };
+      }
+      return outcome[step].allowed;
+    };
+    if (!await attempt("insert", { op: "addObject", pageId, object: molecule("N", 400) })) return outcome;
+    if (!await attempt("edit", { op: "updateObject", objectId: "N", changes: { x: 450 } })) return outcome;
+    replaceNWithCopy();
+    await attempt("impostor", { op: "updateObject", objectId: "N", changes: { x: 500 } });
+    return outcome;
+  } } });
+
+  const outcome = await host.invokeCommand("plugin.asyncinsertsmoke.run");
+
+  check(outcome.insert?.allowed, `async case: the insertion was refused: ${outcome.insert?.message}`);
+  check(outcome.insert.receipt?.applied === true && outcome.insert.receipt.objectIds?.length === 1 &&
+    outcome.insert.receipt.objectIds[0] === "N", `async case: unexpected insertion receipt ${JSON.stringify(outcome.insert.receipt)}`);
+  check(outcome.edit?.allowed, "async case: the command's edit of its own insertion was refused (no insertion pin from the " +
+    `asynchronous post-commit read): ${outcome.edit?.message}`);
+  check(outcome.impostor, "async case: the command never reached the write to the same-id copy");
+  check(!outcome.impostor.allowed, "async case: a write to a same-id copy of the insertion was allowed (granted by id, not identity)");
+  check(commits === 2, `async case: expected exactly 2 committed writes, saw ${commits}`);
+  const remaining = findN(current);
+  check(remaining.length === 1 && remaining[0] === impostor, "async case: the refused write to the copy still changed the document");
+  check(impostor.x === 450, `async case: the copy should carry the edit's x (450), found ${impostor.x}`);
+  return outcome.impostor.message;
 }
 
 try {

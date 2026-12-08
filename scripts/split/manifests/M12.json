@@ -1,0 +1,35 @@
+{
+  "step": "M12",
+  "files": {
+    "atomLabelEditSession.ts": [
+      "AtomLabelEditState",
+      "AtomLabelFinishReason",
+      "AtomLabelEditOptions",
+      "documentHasAtomLabelDraft",
+      "atomLabelEditStart",
+      "atomLabelEditWriteStart",
+      "atomLabelEditKeepsStartingText",
+      "finishedAtomLabelDraft",
+      "inlineEditorBlurEndsEdit",
+      "atomLabelUndoLabel"
+    ],
+    "status/placementStatusText.ts": [
+      "nativeBondToolStatusLabel",
+      "nativePlacementStatusLabel",
+      "nativeReactionArrowAriaLabel",
+      "nativeReactionArrowStatusLabel",
+      "nativeTemplateStatusLabel",
+      "nativeTemplateFallbackReasonText",
+      "nativeTemplateStatusForApplication"
+    ],
+    "status/objectToolbarLabels.ts": [
+      "documentObjectToolbarColor",
+      "documentObjectTransformLabel",
+      "metadataColor",
+      "metadataStringValue",
+      "nativeMoleculeBaseBondColor",
+      "nativeMoleculeBaseAtomLabelColor",
+      "nativeMoleculeSelectionColor"
+    ]
+  }
+}

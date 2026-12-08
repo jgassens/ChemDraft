@@ -1,0 +1,19 @@
+{
+  "step": "M8",
+  "files": {
+    "canvas/GraphicGlyph.tsx": [
+      "BracketGlyph",
+      "reactSvgPaintAttrs",
+      "reactSvgPaintValue",
+      "reactSvgPaintDefinitions",
+      "reactSvgFlattenedMarker",
+      "reactSvgShaftMark",
+      "markerTerminalDirection",
+      "reactSvgEffectDefinitions",
+      "reactSvgEffectSourceProps",
+      "reactSvgSketchEffectPaths",
+      "reactSvgSketchEffectSourcePaths",
+      "GraphicGlyph"
+    ]
+  }
+}

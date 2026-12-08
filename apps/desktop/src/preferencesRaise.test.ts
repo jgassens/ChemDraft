@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
+import { readMainWindowSources } from "./testSupport/mainWindowSources";
 
 it("activates ChemDraft on macOS when the menu reveals Preferences before focusing it", () => {
   const dialogs = readFileSync(new URL("../src-tauri/src/dialog_windows.rs", import.meta.url), "utf8");
@@ -43,7 +44,7 @@ it("restores the document without focus before creating or raising Preferences o
 });
 
 it("makes retained Preferences key as well as frontmost on macOS, keeping Windows activation", () => {
-  const main = readFileSync(new URL("./MainWindow.tsx", import.meta.url), "utf8");
+  const main = readMainWindowSources();
   const command = main.split("if (action.id === PREFERENCES_COMMAND_ID || action.id === KEYBOARD_PREFERENCES_COMMAND_ID)")[1]!
     .split("if (action.id === SPIN3D_DEBUGGER_COMMAND_ID)")[0]!;
   expect(command).toContain('await invoke("toggle_preferences_window")');

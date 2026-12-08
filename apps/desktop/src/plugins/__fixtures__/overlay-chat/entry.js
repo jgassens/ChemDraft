@@ -42,9 +42,9 @@ async function execute({ commandId, input }, call) {
     const tool = await call("tools", "status", { tool: "codex" });
     await call("overlays", "setContent", { overlayId, sections: [
       { kind: "text", title: "Setup — choose a mode", body: "Select a test mode" },
-      { kind: "actions", id: "setup-finish", buttons: [action("finish", "Finish setup")] },
+      { kind: "actions", id: "setup-finish", title: "General actions", buttons: [action("finish", "Finish setup")] },
       { kind: "text", title: "Local mode", body: `Installed ${tool.version}. Signed in` },
-      { kind: "actions", id: "setup-choice", buttons: [action("choose", "Use this mode")] }
+      { kind: "actions", id: "setup-choice", buttons: [action("choose", "Use this mode"), action("open", "Check again")] }
     ] });
   };
   switch (commandId) {

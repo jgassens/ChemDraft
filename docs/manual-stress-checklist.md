@@ -14,6 +14,16 @@ Check center anchoring after scrolling, rulers on/off and scrollbar appearance, 
 layouts, old-session restore and display scaling. Molecules, undo history and exported page size
 must stay unchanged. Repeat with native palettes on Windows and both macOS builds.
 
+Zoom on the cell grid: on Main, Zoom Out sits exactly over Selection, the percentage menu exactly
+over Lasso and Eraser (its left edge on Lasso's, its right edge on Eraser's), and Zoom In exactly
+over Text, with the same gaps as the tools; the first divider follows straight after, spanning both
+rows, with no empty cells beside Text. "100%", "400%" and "850%" read in full with the arrow showing;
+note whether a smooth-zoom value such as "156.3%" clips. Pick presets and type a digit with the menu
+focused (type-ahead selects the preset). Customize Toolbar: the zoom shows three dashed boxes (one,
+two and one cells), not one wide box; drag it to a new place, drag it out, re-add it from the
+gallery (four cells again) and Restore Defaults. A layout saved by 1.2.2/RC5 loads with the
+four-cell zoom, and Main still fits its content. Windows and both macOS builds.
+
 Effect color popovers: select art or a molecule, enable Glow/Shadow/Sketch in Color Controls, then
 open Effect. The entire picker must fit in its owned window. Preview, commit, cancel and switch
 between effects, fill and text colors; only the intended target should change. Repeat at mixed
@@ -30,6 +40,33 @@ Windows** unless the item names one platform. `docs/windows-port-stress-test.md`
 port's own hands-on pass.
 
 Speed runs on both platforms: follow the [timing probe protocol](architecture/perf-probe.md), including the bridge-off no-log check.
+
+### Crystal Builder and app handoff
+
+Run on macOS Apple silicon, macOS Intel, and Windows. Linux: not in this build.
+
+- Run these checks with `CHEMDRAFT_TRACE_APP_HANDOFF=1` set (see "Diagnosing a handoff" in
+  `docs/plugin-architecture/AUTHORING.md`) and attach the `[app handoff ...]` stderr lines to any
+  failure you report.
+- Install the Crystal Builder plugin. In setup choose Crystal Builder in the native app chooser.
+  Repeat with a cancelled chooser, then use **Set Up** in Plugin Manager and choose the app.
+- Select a molecule and Send it to Crystal Builder. Check the native consent box: **Remember this
+  decision** starts unchecked. With it unchecked, answer and Send again; the box asks again. Check
+  it and approve: later sends do not ask for consent. Revoke under Plugin Manager > **App handoff
+  consents**, then check it and refuse: later sends remain refused. Revoke the refusal and verify
+  consent is requested again. Check the same remembered decisions apply to menu and Assistant runs.
+- With a remembered approval, send a request with format warnings: review the warnings-only
+  Continue/Cancel box and check both choices. Send an unrepresentable stereo case: it is refused
+  with a reason and the drawing is unchanged. Status says the open request was sent, not that the
+  file opened.
+- Sending or building with a MOF linker needs connection points first. Draw benzene, select its
+  two para carbons and run **Plugins > Mark Connection Points**, then use **Send as MOF Linker**.
+  Carboxylic-acid carbons are refused (no free valence), and refusals show in the status bar.
+  Afterwards check that marking was one labelled Undo entry: Undo removes both X, and Redo
+  restores them.
+- Build MOF from the menu using MOF-5, and from the Assistant with “build UiO-66”. Check the
+  result and reported warnings. Press **Stop** during a build; start another and quit during the
+  build. Check that no Crystal Builder build process remains after either action.
 
 Native drawing presets (macOS and Windows): apply each Structure ▸ Drawing style item to selected molecules/text and to an unselected multi-page document; check new-object defaults, retained chemistry, wedge/hash and double-bond spacing, changed-object selection, save/reopen, and exactly one named Undo/Redo entry. Reapplying a matching preset adds no entry.
 
@@ -149,6 +186,42 @@ appears, click once on an empty part of another palette. The flyout's `_NET_WM_U
 long-press's time, not the later click's (`xev -root` or `xinput test-xi2 --root` shows both), and
 it still opens without an attention state.
 
+Floating Main toolbar fit (macOS, Windows and Linux): on first launch and after relaunch, check
+that the toolbar fits all its buttons and there is no empty gray space. It has no title row or
+empty strip above the buttons: it is as tall as its two button rows plus a thin (4 px) margin. On
+its left is a slim grip column (about 14 px) with the close control at its top (the red dot on
+macOS and Linux, a small × on Windows) and grip dots below; there is no wider grip column and no
+gap at the right edge after the last control. Drag the toolbar by the grip column: it moves, and
+pressing a tool button never moves it. Click the close control: the toolbar closes, and View ▸
+Toolbars brings it back the same size. Tab to the close control: it is announced as a button with
+its name, and the toolbar window keeps its name for VoiceOver/Narrator/Orca. Repeat for each other
+floating palette (Structure, Arrows, Annotations, Art, Orbitals, Layout, Style, Text, Rings) and the
+resizable inspectors (Drawn Structure Settings, Molecular Inspector): each has the same grip column
+and close control, no title row, and is dragged by the grip; the inspectors still resize from their
+edges and their content still scrolls. Fixed toolbars are never resizable, scaled, wrapped or given
+a scrollbar (Linux keeps its sideways scroller only when the screen is narrower than Main).
+
+Toolbar right-click menu (macOS, Windows and Linux): right-click the Main toolbar on its grip column,
+on a gap between buttons, and on a tool button (Single Bond, then Undo). Each time a native menu
+appears at the pointer with Customize Toolbar… and Hide Toolbar; it is a system menu, not a box drawn
+inside the toolbar or the document. The button under the pointer does not fire: the tool does not
+change, the button shows no pressed state, Undo undoes nothing, the toolbar does not move,
+no flyout opens, and a tooltip showing for that button hides rather than sitting over the menu. On
+macOS, Control-click does the same as a right-click (no drag, no command). Choose
+Customize Toolbar…: the Main toolbar's customize gallery opens (Done bar and gallery tray), the same
+as View ▸ Customize Main Toolbar…; press Done. Right-click again and choose Hide Toolbar: Main hides
+and View ▸ Toolbars shows it unchecked; bring it back from there. Press Escape or click away
+with the menu open: nothing runs. Repeat on another toolbar (Arrows, Style) and on an inspector
+(Molecular Inspector): the menu has Hide Toolbar only, because the gallery customizes Main only, and
+Hide hides that toolbar, not Main. Afterwards, left-click a tool and drag the grip: both still work,
+and the document keeps the keyboard (M switches tools). On Windows also check that the toolbar never
+takes the taskbar or the keyboard while its menu is open, with the toolbar on a second monitor at a
+different scale: the menu opens at the pointer on that monitor. Still on Windows, click another
+application (Notepad) so it is in front, then right-click a ChemDraft toolbar without clicking
+ChemDraft first: no menu opens and ChemDraft does not come forward; click the document, then
+right-click the toolbar again and the menu opens. With a plugin that contributes a toolbar
+installed, right-click that toolbar: the menu has Hide Toolbar only, and Hide hides that toolbar.
+
 Palette first paint (Windows): quit ChemDraft, then cold-launch it. The Main toolbar and the other
 open palettes appear with their content in the palette's light grey, with no black frame and no
 blank light frames first. Press and hold a flyout button and open a color picker: each popover, and
@@ -200,7 +273,7 @@ and a further Escape hands the keyboard back to the document.
 Tab out of the palette and a control finishing with no palette destination, on both platforms.
 Tab/click between palette controls keeps their keyboard lease. Switching apps, clicking another
 palette, or opening a native color/select chooser must never pull focus back to the document.
-Foreground after dragging: on Windows drag the Text toolbar by its title and background, release,
+Foreground after dragging: on Windows drag the Text toolbar by its grip column and background, release,
 then immediately press M. The document receives it and the toolbar stays where dropped. Repeat
 a press with no movement and a drag while a keyboard lease is held: dragging ends any lease,
 and the document has the keyboard afterwards. Switching apps during the gesture must not steal
@@ -208,8 +281,8 @@ focus. On macOS verify dragging still leaves the document key.
 Nested palette scrollbars: in Object Settings, drag the panel's vertical thumb and press its track,
 then on a tall palette that scrolls as a whole on a short display; contents scroll without moving the
 palette. Repeat with pointer and mouse input on Windows/WebView2 and both macOS builds (System
-Settings scroll bars both automatic/overlay and always shown), at mixed display scales. The title,
-content grip and palette background still move the window. The one exception is the own box of an
+Settings scroll bars both automatic/overlay and always shown), at mixed display scales. The grip
+column and palette background still move the window. The one exception is the own box of an
 element that is showing a scrollbar (it scrolls and its content overflows): a press anywhere on it,
 including its blank area beside or below the contents, stays with the webview and does not drag,
 since a macOS overlay scrollbar cannot be told apart from that area. Presses on non-interactive
@@ -634,15 +707,14 @@ or on a since-detached display.
 Keybinding and molecule-editing surfaces added since: the Chain tools flyout (Chain / Flexible
 Chain) opened cold and warm, with a flexible-chain drag that turns corners both free and
 atom-anchored while a straight drag still reproduces the straight planner exactly; the numeric
-hover hotkeys in both keybinding schemes (rings 3–0 attach/fuse over atoms and bonds, wedge/hash
+hover hotkeys (rings 3–0 attach/fuse over atoms and bonds, wedge/hash
 sprouts 4/5, carbonyl 2, gem-dimethyl 9, the 0-key cyclic bond closing a ring), `g` over an atom or bond
 for cyclopropyl or fused cyclopropane, `u` over a bond for fused cyclobutane, and `.` over an atom
-for a radical; each edit undoes in one step. In the compatibility scheme, `v` mirrors `g`; in the
-default scheme, `v` selects the Select tool even over an atom. Check these on both platforms, with tool keys
-following the selected scheme — `e` over an atom applies the Et nickname in the ChemDraw scheme,
-while ChemDraft's `e` arms the eraser; charge stacking
+for a radical; each edit undoes in one step. `v` mirrors `g`. Check these on both platforms — `e`
+over an atom applies the Et nickname, while `e` over empty canvas with nothing selected arms the
+arrow tool; charge stacking
 by hotkey and by the charge tool up to ±9 and back down to mark removal;
-hover an atom of a selected and an unselected ring and press + (Shift+= and numpad +) and then -; a PHYSICAL main-keyboard Shift+= must be pressed by a person, because automation tools inject "=" with code NumpadEqual and do not prove the physical path; holding the pointer still after Shift raises the rotation handles: each charges that atom, in both schemes; with nothing hovered (including after moving off the canvas) and no atom selected, + and - pick the charge tools in the ChemDraft scheme, while with one atom selected and nothing hovered, + and - charge the selected atom (as a literal + did before);
+hover an atom of a selected and an unselected ring and press + (Shift+= and numpad +) and then -; a PHYSICAL main-keyboard Shift+= must be pressed by a person, because automation tools inject "=" with code NumpadEqual and do not prove the physical path; holding the pointer still after Shift raises the rotation handles: each charges that atom; with nothing hovered (including after moving off the canvas) and no atom selected, + and - do nothing (the charge tools have no default key), while with one atom selected and nothing hovered, + and - charge the selected atom (as a literal + did before);
 with **Direct electron-mark editing** off (the default), check radical/lone-pair painted-ink-only picking over
 atoms, bonds and filled rings, repeated radical/lone-pair tool placement on existing ink, and
 absence of mark resize/rotation handles.
@@ -682,8 +754,8 @@ stripping a labeled atom back to skeleton carbon before the second press deletes
 dragged onto another molecule object's atom merging the two objects into one; magnetic
 canonical-geometry snap during atom drags, partial-selection drags, and fragment rotations — a
 release outside the capture window must land exactly at the pointer; junction-pivot rotation
-holding the junction and attachment bond fixed; and switching the keybinding scheme live with the
-main window, detached palettes, and the native menu accelerators all following.
+holding the junction and attachment bond fixed; and changing a key in Preferences ▸ Keyboard live
+with the main window, detached palettes, and the native menu accelerators all following.
 
 File open: with ChemDraft quit, double-click a `.chemdraft` in Finder (macOS) / Explorer (Windows); the app opens with that document and does not crash.
 
@@ -1455,6 +1527,7 @@ with a preview/flyout open: it closes, controls disappear and direct commands re
 - Drag from the node to aim freely; hold Shift for 15-degree steps. Preview and release must match. Cancel a page-started and object-started drag; the pre-gesture document must return. Undo/Redo each placement once.
 - Select an orbital: its rotation handle should be visible without Shift or a double-click on its body. Rotate to an arbitrary angle about its node; Shift snaps and double-clicking the handle permits exact numeric entry. Direct Edit must still expose path nodes.
 - Verify existing orbitals and molecules do not move or change chemistry, and native save/reopen plus SVG/PDF export retain all overlapping shapes. Test zoomed and mixed-DPI configurations.
+- Orbital size (1.2.3): on a small chain drawn in the default style, place each orbital tool on a carbon. One lobe reaches about 0.8 of a bond length from the atom, a p orbital about 1.6 bond lengths tip to tip, and an s orbital's diameter matches one p lobe. Change the document style's bond length (for example to an ACS style) and place them again: they scale with the new bonds. Reopen a document saved by 1.2.2 or earlier that has orbitals: they keep their old size, and the document is not marked edited. SVG, PDF and CDXML exports of the new orbitals match the canvas. The tunable is `ORBITAL_LOBE_LENGTH_IN_BOND_LENGTHS` in `apps/desktop/src/orbitalSize.ts`.
 
 2. **Fresh-document startup, on macOS and Windows:** with the preference OFF, create named and
    unsaved tabs, quit, and relaunch using the approved worktree launch command; confirm restoration.
@@ -1565,6 +1638,15 @@ visible, and clicking away restores the updated drawing. Check Select/Text tool 
   With delayed native visibility IPC, press Escape from the canvas and open an editor before the
   response arrives: that same Escape must cancel the editor. Repeat with a newly opened dialog;
   the delayed Escape must reach the dialog, with no canvas action.
+- Bond dropdown face (1.2.4). The Bond button always shows Single Bond.
+  With Selection active on the Main toolbar, open the Bond dropdown (the native flyout on macOS)
+  and choose Dashed: the separate Dashed button lights, the Bond face still shows Single Bond and
+  is not lit, and a drag draws a dashed bond. Click the Bond face once: it lights and draws a
+  single bond. Choose Wavy from the Bond dropdown: the face still shows Single Bond, no toolbar
+  button is lit, and a drag draws a wavy bond. Choose Cyclohexane from the ring dropdown: its face
+  shows Cyclohexane and is lit. Repeat the first two checks on the floating Structure toolbar:
+  Main's buttons stay plain. Press the Bond tool's shortcut: the Bond face lights. Open Customize
+  Main Toolbar: the Bond icon looks as before.
 
 ## Formatting several text boxes
 
@@ -1847,21 +1929,77 @@ whole-molecule cleanup with the existing behavior, and check save/reopen and exp
 
 ## Preferences > Keyboard
 
-- On macOS and Windows, use **Try it** on step 2 of the guided tour. Preferences should open or
+- On macOS and Windows, step 2 of the guided tour is "Keyboard shortcuts": it shows a few keys and
+  no choice of presets, and Preferences > Keyboard has no preset chooser either. Use **Try it** on
+  that step. Preferences should open or
   raise with the Keyboard search field focused. Filter for Save and assign a new shortcut.
   Check the File menu label and trigger Save from the document window with the new shortcut.
 - Assign Save's shortcut to another action. Cancel first, then repeat and choose Replace.
   Check that only the replacement action runs. Clear and reset a menu, tool, and hover action,
-  then use **Reset all to scheme defaults**. Switch schemes and relaunch to verify each scheme
-  retains its own changes. Repeat with the Preferences window already open.
+  then use **Reset all to defaults**. Relaunch to verify custom keys persist. Repeat with the
+  Preferences window already open. Eraser, Lasso and Cyclopentane have no default key: assign one
+  each and use it.
 - While the recorder is active try F5, Ctrl+R, and Cmd/Ctrl+Q and W. Verify the reserved-key
   explanation for keys delivered to the recorder and that the document never reloads or closes.
   Try Escape to cancel and verify normal menu accelerators work again afterward.
-- In the Classic desktop-compatible scheme record and use B and Shift+B with Caps Lock both
+- Record and use B and Shift+B with Caps Lock both
   off and on. Only Shift changes the hover key. Lowercase b sets Br and uppercase B sets boron.
+- Upgrade check, on macOS and Windows: start from an install whose `preferences.json` has
+  `"shortcutScheme": "chemdraft"` and a custom key under `shortcutOverrides.chemdraft` (one free,
+  such as F6 for Eraser, and one taken, such as E). Launch the new build: the status line says once
+  "Keyboard shortcuts now use one standard set. You can change any key in Preferences ▸ Keyboard."
+  (the same words on Windows); F6 still erases, E is the arrow tool, and the
+  message does not come back on the next launch. A corrupt `preferences.json` must not stop the
+  app from starting on the one set.
 - Try the normal Cut, Copy and Paste menu items with focus on a text field and with canvas
   selection, before and after changing their shortcuts. Check that Windows utility windows
   stay menu-free and the macOS app menu restores its shortcuts if Preferences loses focus mid-recording.
+
+## App handoff (macOS and Windows)
+
+Run on the owner's MacBook for macOS UI and on a Windows CI-built installer; use the Intel iMac
+for processor-specific behavior. Use an eligible official catalog plugin and its native menu command.
+
+- Pick an app, decline consent, then accept and send a file. Revoke consent in Plugin Manager and
+  send again; verify consent is requested again.
+- Bounded retry (API 0.1.29): run a build whose plugin sends two alternative inputs and a retry
+  condition, with the companion reporting a poor value for the first input. Verify the build
+  confirmation says up to 3 builds, that the next input moves no atom more than 0.1 Å, and when it
+  builds again, that no box appears between attempts, that only the final build opens, and that the
+  status names the attempt count. Revoke consent, or replace the companion, while the first attempt
+  runs and verify no second attempt starts. While a step runs, close the document window (macOS:
+  reopen it from the Dock afterwards), then separately reload it, and separately choose the plugin's
+  menu command again: verify no later step or attempt starts and nothing opens, and that a new build
+  from the menu afterwards runs normally. Repeat the close with a single build (no retry). Have the
+  plugin send an alternative with another comment line, or with one atom moved 0.2 Å, and verify
+  the request fails with `bad-param` before any box. Repeat with a companion that exits nonzero or
+  times out and verify there is no second attempt.
+- Alternate sending a file and running a build with the same app. Each asks for consent once. Revoke one operation and verify the other stays allowed.
+- With a fresh app pick, approve only a pipeline. Remove or change its companion executable while
+  leaving the main app intact. Check that app status still reports the app as available and includes
+  the companion error. Try a build and verify it is refused. Send a file and verify it asks for
+  separate consent and opens the file after approval. Restore the original companion executable
+  before continuing, and check that app status no longer reports the companion error.
+- In the development app's consent store, duplicate the rows for one plugin and app using a version 1
+  fixture. Verify handoff for that group is refused and a different app or plugin can still hand off.
+  In Plugin Manager, verify one "Conflicting consents" entry appears for the affected app. Revoke it,
+  pick the app again, and verify that every operation needs fresh consent. Restore the fixture and
+  uninstall the affected plugin to verify its rows are cleared and other grants still work.
+  Uninstall a plugin that never received handoff consent and verify every listed consent remains.
+- Move the chosen app and retry. Check for an `app-changed` or `app-missing` failure, then restore
+  the app to its previous location or pick it again before continuing.
+- Send file names with spaces, non-ASCII characters, and a reserved Windows name; check the opened
+  file and sanitized name.
+- Run a companion build with warnings and verify the confirmation shows them before launch. Cancel
+  and verify no build starts; repeat and accept. Check the success status is attributed to the
+  plugin, and native failure or cancellation takes precedence over success text.
+- Check the plugin sees the running host version. Select individual atoms and mark connection
+  points; verify each anchor gains one single-bonded X in one undo entry, and undo/redo restores it.
+  Then select another atom of that molecule, mark it as a repeat unit, undo twice and redo once;
+  verify the X atoms are selected again.
+  Check that a whole-object selection and an invalid anchor do not silently mark atoms.
+- Check palette focus behavior and, on Windows, that no console flashes. Quit ChemDraft and verify
+  the receiving app remains running.
 
 ## Linux startup and session end
 
@@ -1913,7 +2051,7 @@ Run under KDE Plasma (Wayland session, so the app uses XWayland) and on GNOME.
 - 1280-wide screen: set the display to 1280x800 and relaunch. The Main toolbar keeps its natural
   width (two rows of tools, about 1400 px with the zoom widget), stays where it was saved and runs
   off the right edge of the screen. It is not shrunk, does not wrap and shows no scrollbar. Drag it
-  left by its title until the last tool is on screen: it stays where it was dropped, and is still
+  left by its grip column until the last tool is on screen: it stays where it was dropped, and is still
   there after Shift+Ctrl+S then Esc and after quitting and relaunching. At 1680x1050 the Main
   toolbar also keeps its full width and saved position.
 - 1024-wide screen and 150% scale: set the display to 1024x768, relaunch, and repeat at
@@ -1933,13 +2071,14 @@ Run under KDE Plasma (Wayland session, so the app uses XWayland) and on GNOME.
   unchanged by the dialogs).
 - Work-area fits are not saved (B9, all three builds; on Linux run under XWayland): open Drawn
   Structure Settings at 1680x1050 and drag it to the right half, top edge about 160 px down.
-  Switch the display live to 1024x768. It is pulled onto the smaller screen, and its title strip
-  is below the Main toolbar, never under it: drag it by the title to prove it. Without touching it,
+  Switch the display live to 1024x768. It is pulled onto the smaller screen, and its top edge
+  is below the Main toolbar, never under it: look at the grip column to confirm it is fully visible and
+  clear of Main, but do not drag or click it, because a drag saves a new position. Without touching it,
   switch back to 1680x1050: within about a second it returns to the exact spot and size it had
   before (toolbar-state.json still holds that frame throughout). Repeat, but this time drag it a
   little while at 1024x768: back at 1680x1050 it stays where you dropped it. The same holds for
   the Main toolbar on Linux: at 1024 it keeps its natural width and stays at its saved spot while
-  at least 48 px of its title is still on the screen; only a Main saved farther right than that is
+  at least 48 px of its top edge is still on the screen; only a Main saved farther right than that is
   moved, to the work area's left edge (running off the right edge). Back at 1680 it returns to its
   saved position. Quit at 1024x768 and relaunch at 1680x1050: palettes open at their 1680
   positions, not the squeezed ones.
@@ -2012,6 +2151,23 @@ Run under KDE Plasma (Wayland session, so the app uses XWayland) and on GNOME.
   file, and with a new untitled document. Export (File ▸ Export) dialogs show their format name.
   macOS and Windows Save dialogs list their file types in the same order as before.
 
+## Linux paste from LibreOffice (1.2.3)
+
+Run under KDE Plasma (Wayland session, so the app uses XWayland), on GNOME, and on an X11 session.
+Use the LibreOffice your distribution ships.
+
+- Writer text: type "Hello benzene" in Writer, make it bold, copy it and press Ctrl+V on the
+  ChemDraft canvas. The status reads "Pasted editable text" and the text box says "Hello benzene",
+  never `{\rtf1\ansi…`. Repeat with plain text, a bulleted line, a heading, and
+  "Ångström β-lactam 日本語 ± 5 °C".
+- SMILES typed in Writer (`c1ccc(O)cc1`): the paste matches pasting the same text from a plain
+  text editor.
+- Two Writer lines with a tab between columns (`Name⇥MW`, `benzene⇥78.11`) paste as a 2×2 table,
+  as on macOS and Windows. A 2×2 Writer table and a Calc range A1:B2 paste as tables, as before.
+- Paste a Writer copy into a focused text field (a text box being edited, a table cell): the plain
+  text goes in.
+- Copy from a text editor (gedit or KWrite), a browser and ChemDraft itself: paste is unchanged.
+
 ## Image drag and drop (macOS and Windows, 1.2.3)
 
 Run on macOS (Retina and a 1x external display) and on Windows at 100%, 150% and 200% display
@@ -2022,7 +2178,9 @@ lossy and a lossless WebP, an SVG with gradients and `<use href="#id">`, a BMP, 
 
 - Each format: drag it from Finder / Explorer onto the page. It appears centred under the pointer,
   at its natural size, selected; the status names it. The JPEG stands upright (EXIF honoured); the
-  GIF and WebP show their first frame. A picture larger than the page is shrunk to fit inside it.
+  GIF and WebP show their first frame. A picture larger than 80% of the page in either direction is
+  shrunk to fit the centred 80% of the page, the status says "scaled to fit the page", and all eight
+  selection handles are on the canvas with page margin around them.
 - Drop point: drop a small picture with a sharp centre (a crosshair PNG): the pointer's tip is the
   picture's centre within 1-2 px, horizontally and vertically, never a title bar's height below it.
   Check it in a normal window, in full screen (macOS: no title bar shown, then again with the title
@@ -2035,11 +2193,22 @@ lossy and a lossless WebP, an SVG with gradients and `<use href="#id">`, a BMP, 
   ruler and over each scrollbar: the picture lands just inside the drawable area, never under the
   ruler or scrollbar. Move the window between displays with different scaling and drop again: the
   picture still lands under the pointer.
-- Several files: drop five PNGs at once. They cascade down and to the right from the drop point in
-  one "Insert Image" undo entry, all selected. Undo removes all five; Redo restores them exactly.
-  The first Cmd/Ctrl+Z after the drop undoes the drop. Drop five near the bottom-right corner: they
-  cascade up and to the left, none on top of another. Drop fifty small pictures: every one has its
-  own position on the page.
+- Several files: drop five PNGs at once, of clearly different sizes, the largest last. The first is
+  centred at the pointer, and where there is room each following top-left corner steps 24 page
+  pixels down and to the right, so every earlier picture stays reachable along its top and left
+  edges and each can be clicked on its own. They land in one "Insert Image" undo entry, all
+  selected. Undo removes all five; Redo restores them exactly. The first Cmd/Ctrl+Z after the drop
+  undoes the drop. Drop five near the bottom-right corner: they cascade up and to the left, and each
+  can still be clicked on its own. Drop fifty small pictures: every one has its own position on the
+  page.
+- Mixed sizes: drop a page-sized picture together with two small ones. The large one shrinks into
+  the margin box, keeping its margin on every side, and the small ones sit at their own cascaded
+  positions above it, starting from its top-left corner. Then, on an 800 × 600 page, drop three
+  pictures 160 × 960, 320 × 960 and 1200 × 960 together near the right edge: they shrink to 80, 160
+  and 600 wide, 480 high, and each can be clicked on its own (the 600 wide one is painted at the
+  back, the 160 above it, the 80 on top). Drop the same three near the bottom-right corner: each
+  can still be clicked on its own. After every drop all the pictures are selected, in the order
+  dropped.
 - Mixed: drop a PNG and a `.cdxml` together. The picture lands in the current tab and the document
   opens in its own tab; that tab's status names both files, "Inserted picture mixed.png; Opened
   mixed.cdxml as …", worded as the open itself words it (with its warnings count, if any, and no
@@ -2091,6 +2260,55 @@ lossy and a lossless WebP, an SVG with gradients and `<use href="#id">`, a BMP, 
   they draw the same, and an SVG embedding a WebP bitmap warns that headless export leaves it out.
 - Mixed sizes: drop a page-sized picture together with two small ones: the small ones sit at their
   own cascaded positions, not on top of each other.
+- Phone photo speed and size (RC5 report: `IMG_0896.JPG`, 1.7 MB, 3264 × 2448, EXIF orientation 6,
+  took 4.2-4.5 s to appear on an Intel iMac and grew the session to 49.9 MB after two drops). Use a
+  portrait phone JPEG of 1.5-3 MB with EXIF orientation 6, and another with orientation 8 or 3. Quit
+  with no document open, note the size of `document-session.json` in the app data folder (macOS
+  `~/Library/Application Support/org.chemdraft.desktop/`, Windows `%APPDATA%\org.chemdraft.desktop\`),
+  relaunch, and record on each machine:
+  - drop to visible: from releasing the mouse to the picture showing, by stopwatch or screen
+    recording; well under 1 s on Apple silicon, and record the Intel and Windows times;
+  - drop to idle: until a 1 px arrow-key nudge of another object moves at once (no beach ball or
+    busy cursor), and peak memory in Activity Monitor / Task Manager;
+  - each later edit: nudge the photo 1 px with an arrow key and resize it by a corner, ten times: each
+    responds at once, with no core pinned after it (Activity Monitor / Task Manager CPU);
+  - after a second drop of the same photo and a one-second pause, `document-session.json` holds each
+    photo once, as the tab's native JSON: under twice the two photos' bytes (about 6 MB for two
+    1.7 MB photos), never tens of MB. Open it in a text editor: there is no `contents` field at the
+    top level (only `version`, `savedAt`, `tabs`, `activeTabIndex` and, if any, `unrestoredTabs`),
+    and each tab's `contents` starts with `{`, not `<?xml`.
+  The photo stands upright on the canvas, in File ▸ Export as SVG, PDF, PNG and JPEG, in Copy then
+  Paste into Word or PowerPoint and Preview / Paint, after Save and reopen as `.chemdraft`, and after
+  quit and relaunch from the session. Its status says only "Inserted picture …; scaled to fit the
+  page: …" (no "stored at … pixels" note: the JPEG keeps its own bytes). A GIF or WebP over 4096
+  pixels on a side says "stored at … pixels (from …), the most a picture converted to PNG keeps".
+- The photo in other apps. SVG export writes the JPEG itself (`<image href="data:image/jpeg;base64,…">`
+  with a `transform` that turns it upright), not an SVG picture: open the exported SVG in a browser,
+  Inkscape and Illustrator (and place it in Word / PowerPoint): the photo shows, upright, in each;
+  record any that does not. PDF export carries the JPEG's own bytes: the PDF is about the photo's
+  size (not several times it), and the photo is upright and sharp at 400% in Preview, Acrobat and
+  Edge. Edit ▸ Copy with the photo selected, then paste into Word / PowerPoint, Preview ▸ New from
+  Clipboard (macOS) and Paint (Windows): a visible, upright photo each time. Repeat with an
+  orientation-3 (upside-down) or orientation-8 photo.
+- Camera photo over 4096 px: drop a full-resolution camera JPEG (6000 × 4000 or larger, 5-15 MB,
+  ideally a portrait with EXIF orientation 6). The status says "…: scaled down to 4096 px (from
+  4000 × 6000 pixels)" (the upright size), the picture is upright and drawn at the same size a
+  4096 px version would be scaled to on the page, and `document-session.json` grows by about the
+  scaled JPEG's size (a few MB), not the original's. A JPEG of exactly 4096 px on its longest side
+  is kept as it is, with no note.
+- Damaged JPEG: make two copies of a phone JPEG, one cut to half its length and one with only its
+  last two bytes (the FF D9 end marker) removed (macOS: `head -c <bytes> photo.jpg > cut.jpg`;
+  Windows PowerShell: `$b = [IO.File]::ReadAllBytes("photo.jpg"); [IO.File]::WriteAllBytes("cut.jpg",
+  $b[0..($b.Length / 2)])`). Drop each: the status says "…: its image data is cut short or damaged,
+  so it was converted to PNG as decoded; part of it may be missing", the picture shows what the
+  webview could decode (the cut one grey or smeared at the bottom) and stands upright, and an SVG
+  export of it holds `data:image/png`, never `data:image/jpeg`. A JPEG the webview cannot decode at
+  all is refused by name ("the JPEG could not be converted: …"). The intact photo still drops with no
+  note.
+- Old sessions: with a session written by 1.2.3 RC5 or 1.2.2 that holds a dropped picture (copy
+  `document-session.json` before upgrading), launch the new build: every tab restores with its
+  pictures, and the next autosave rewrites the file in the smaller form. Then relaunch 1.2.2 on that
+  new session file: its tabs restore too.
 - Stalled disk: drop a picture from a network share, then disconnect it mid-read: after 30 seconds
   the status names the file, and a later drop works.
 - Tabs and guards: start a drop of the large JPEG and switch tabs before it appears: it is not
@@ -2109,6 +2327,18 @@ lossy and a lossless WebP, an SVG with gradients and `<use href="#id">`, a BMP, 
   moving, rotating and drawing) another object; hold the gesture past the moment the picture would
   appear, then finish it. The picture appears once the gesture ends, the gesture's result is kept,
   and Undo removes the picture first, then the gesture.
+- Handles at the page edge (owner rule: handles are never hidden off canvas): place each of a
+  picture, a rectangle, a molecule, a text box, a reaction arrow, a bracket, a charge mark (with
+  direct electron-mark editing on) and a two-object group flush against each page edge and corner,
+  at 50%, 100% and 400% zoom. Select it: every resize, rotate (hold Shift) and 3D-tilt handle, the
+  text box's four edge bars and the group frame draw in full over the pasteboard past the edge, and
+  each one drags. Enlarge a page-filling picture from a corner and choose Keep Page Size: its handles
+  stay visible and grabbable beyond the page. Content itself is still cut at the page edge. On a
+  small molecule with an unspecified double bond (draw CC=CC; its badge shows), click that bond so
+  the fragment frame's corner handle overlaps the badge: the badge draws above the handle and a click
+  on it opens the bond-stereo popover without starting a resize. Select the whole molecule and
+  double-click a corner for the typed size entry: the entry draws above the badge. Deselect after
+  each: no handle pixels are left on the pasteboard.
 - Resize: drag every corner handle of a picture, with and without Shift, rotated, and inside a
   group: the aspect ratio never changes. Move, Delete, Cut/Paste still work. Double-click a corner
   handle of a picture for the stretch entry: typing in X fills Y with the same value (and the other
@@ -2121,6 +2351,14 @@ lossy and a lossless WebP, an SVG with gradients and `<use href="#id">`, a BMP, 
   in the page. The app never replaces itself with the file or URL; text can still be dropped into a
   text field, but a link dropped on a read-only part inside an editable area does not navigate.
 
+Phone photo timings (see "Phone photo speed and size" above), one row per machine:
+
+| Machine | Drop to visible | Drop to idle | Each later edit | Session after two drops | Peak memory |
+| --- | --- | --- | --- | --- | --- |
+| Apple silicon macOS | | | | | |
+| Intel macOS | | | | | |
+| Windows x64 | | | | | |
+
 ## Status line over the rulers (macOS and Windows, 1.2.3)
 
 Status line clear of the rulers: with rulers on, drop a picture (status "Inserted picture …") and
@@ -2130,3 +2368,367 @@ each sits on a panel-coloured background that reads over the page. Turn rulers o
 back to the window's left margin with no gap. Shrink the window to its narrowest: a long status ends
 in an ellipsis inside the window, still right of the ruler and never over the top ruler. With no
 status, no empty chip shows. Check on Windows and both macOS builds, at 100% and 150% display scale.
+
+## Typed element symbols become atoms (macOS and Windows, 1.2.3)
+
+Beside a drawn ligand, take the Text tool, click empty canvas, type `Zn`, click away: it becomes a
+selectable zinc atom. Repeat with `Zn2+`, `Zn+2`, `Fe3+`, `Cl-`, `Na+`, and with `Zn` followed by a
+superscript `2+` (Superscript Text on the selected `2+`): each becomes one atom of that element with
+that charge, the charge drawn as on any charged atom, and the status reads "Placed naked Zn2+ atom".
+One Undo removes the atom (no text box left behind); Redo brings it back. Draw a bond from the zinc
+to a ligand N with the Bond tool, and another from an N to the zinc: both connect and the charge
+stays. `H2O`, `CO2`, `hello`, `Xx`, `zn`, `Zn 2+`, two lines, or bold/coloured text stay text; a box
+finished with Esc stays text. Open a saved document holding a text `Zn`, paste a text `Zn`, and
+import a CDXML with a `Zn` caption: none of them turns into an atom, even after opening it for
+editing and clicking away unchanged. Check on Windows and both macOS builds.
+
+## Relabelling an atom with an element and its charge (macOS and Windows, 1.2.3)
+
+Draw a short chain. With the Text tool, click its end carbon and type `Zn2+` key by key, then
+Enter: the atom becomes zinc with charge +2, the charge drawn as on any charged atom, and the
+inspector or a SMILES copy shows `[Zn+2]`, never an element named `Zn2+`. One Undo puts back the
+carbon with no charge; Redo brings the zinc back. Repeat with `Zn+2`, `Fe3+`, `Cl-`, `Na+`, and with
+`Zn²⁺` typed as superscript characters: the same element and charge each time, and the same atom the
+text gives typed in empty canvas. Relabel an N to `N+`: nitrogen with charge +1. Type `Zn2+` on a
+carbon and press Esc: the carbon and its zero charge come back, with nothing to undo. Type `Zn2+`,
+delete back to `Zn`, Enter: zinc with no charge. On an N+ (from `C[N+](C)(C)C`), type `O`: O keeps
+the +1, as before. `NH4+`, `OH-`, `Xx2+` and lower-case `zn2+` behave as they did before this change.
+Finish a Text-tool box reading `Zn2+` on an existing atom: that atom becomes Zn2+, and the box goes.
+A document saved before this change with an atom whose element reads `Zn2+` opens unchanged, and
+clicking that atom with the Text tool, then Esc or Enter with nothing typed, leaves it unchanged;
+typing `Zn2+` there makes it zinc with charge +2. Check on Windows and both macOS builds.
+
+## Held gestures and previews (macOS, Windows and Linux, 1.2.4)
+
+These steps hold a canvas gesture while something else happens. Run them after any change that
+moves or rewrites gesture, history, tab, save or plugin-write code of the document window, and in
+each release's hands-on pass: on macOS (Apple silicon and Intel builds) and Windows x64, and on
+Linux (beta) under KDE Plasma (XWayland) and GNOME when a Linux beta is being tested. A step marked
+**Record** has no fixed expected result yet: run it first on the build before the change (the last
+release, or the commit before the change), write the result beside the step, and the build after
+the change must give the same result. Keep the stated invariants even when a detail is marked
+**Record**. Use the same starting drawings and settings on both builds.
+
+Comparing two builds (the build before a change and the build after it): use one revision of this
+checklist for both, the same fixture files and the same starting session. Whoever prepares the run
+supplies the two built apps, each from its own worktree at a fixed commit, the fixture files and
+the results of the automated checks for exactly those commits; the tester drives the apps and
+installs or builds nothing. A CI result counts only for the commit it tested: report it with that
+commit, or say that no matching result exists, and report it separately from whether a Linux
+desktop was driven (a CI job on Ubuntu is not a Linux desktop run).
+
+Development builds share one settings folder and one saved session, so the second build would start
+from whatever the first one left. Before each build is launched, with the development app closed,
+restore the same saved starting state (known settings and plugins, the drawings A and B below as
+the only restored tabs, A active) and fresh copies of the fixture files; keep the tester's own
+development profile aside and put it back at the end. At each launch confirm the restored tabs
+against that starting state. Keep a quit-and-relaunch check within one build. On the build before
+the change run the **Record** steps and the smoke pass; on the build after it run the smoke pass
+and every part of this section. If a step with a fixed expected result fails on the build after the
+change, repeat exactly that setup on the build before the change first. If it fails there too, the
+change did not cause it: record an inherited defect or an error in this checklist, to be decided
+separately. If it passes there, reproduce the failure on the build after the change, then find the
+first commit between the two builds where it appears. On Windows run the comparison at 100% display
+scaling, then repeat the paragraphs marked Windows at 150%.
+
+Edits that should keep the chemistry are checked when they are committed. A refused edit leaves
+the drawing as it was, adds no Undo step and shows a status that starts "Cannot ". In the first
+seconds after a launch the check may still be starting, and the status then ends "is still
+starting; try again in a moment."; so after each launch wait about ten seconds before the first
+edit. Where a step expects an Undo step and the build refuses the edit instead, write the status
+beside the step. A refusal is a defect when it blocks a move, a turn in the page, a corner
+(uniform) resize, or a 3D tilt of a molecule with no stereo element at all (no wedge, hash or wavy
+bond and no E/Z double bond, for example methylcyclohexane): none of these changes the chemistry,
+so report it as a defect, never as the expected result of the step. A side-handle (non-uniform)
+resize, or a 3D tilt, of a molecule with an E/Z double bond may be refused by the chemistry guard
+with a "Cannot" status that names the bond; record that refusal with the status text. It is not a
+defect.
+
+- A key pressed while a mouse button is held needs real input. Agent-bridge events do not prove it.
+- Claude computer use cannot send Escape (it is its stop key; see
+  `docs/windows-port-stress-test.md`, "Testing notes"): pause the controller before a person
+  presses it, or send Escape through DevTools `Input.dispatchKeyEvent` when no button is held.
+- The gesture families, used below: move a whole molecule (Select tool); drag one atom of a
+  molecule; resize from a corner handle; rotate from the rotate handle (hold Shift to show it); the
+  3D-tilt handle; draw a bond from an atom; hold-place a ring or template; drag a chain; draw a
+  reaction arrow; draw a curved mechanism arrow; a freehand art stroke; drag a Bezier node; the
+  rounded-corner radius handle; a gradient handle; resize a text box by its edge; lone-pair
+  placement; marquee; lasso.
+
+### Tab switch during a held gesture
+
+Use three saved drawings: A (`hold.chemdraft`) with two molecules (one a ring) and a text box, B
+(`other.chemdraft`) with one molecule, and C (`external-open.chemdraft`), any other drawing. Open
+A and B in two tabs and keep C closed: a file that is already open only activates its own tab.
+Note A's Undo menu label and whether its title shows it edited. In A, press on a molecule
+with Select, drag it about 100 px and keep the button down. Press Control+Tab (on macOS the Control
+key; Command+Tab switches to another app). B shows. Release over
+B's page: nothing in B moves, B's selection and Undo history are what they were, and nothing
+follows the pointer afterwards. Press Ctrl+Shift+Tab: in A the molecule is where the drag started,
+the Undo label and the edited mark are unchanged, and the next click on the molecule selects it
+normally. Repeat for every gesture family; for draw gestures nothing new is left in A or in B.
+Repeat with File > New (Cmd+N / Ctrl+N) instead of Ctrl+Tab, and with C opened from outside while
+the button is held. For each external-open repetition, start with A active and C closed, and
+close C before setting up the next repetition.
+
+Target the build under test explicitly. In a branch worktree on macOS, set `TEST_APP` to the
+bundle of the build under test (`./run-app` leaves it at `app/ChemDraft (dev).app` in its
+worktree). From the fixture folder, run:
+`sleep 5; open -a "$TEST_APP" external-open.chemdraft`.
+In a Windows command prompt, set `TEST_EXE` to the full path of the running worktree binary.
+From the fixture folder, run this on one line:
+`timeout /t 5 /nobreak >nul & start "" "%TEST_EXE%" "external-open.chemdraft"`.
+For a Linux development run, set `TEST_EXE` to the running worktree binary and run:
+`sleep 5; "$TEST_EXE" external-open.chemdraft`.
+When testing an AppImage, use `sleep 5; ./ChemDraft.AppImage external-open.chemdraft` with the
+matching AppImage. For packaged release testing, the helper can use Open With and select the
+release candidate explicitly. C opens in a new tab, the held gesture ends, and releasing does
+nothing.
+
+Typed entry: in A select one molecule, right-click, Rotate molecule, type 30 (the molecule turns),
+then press Ctrl+Tab (or click tab B) without Enter. Switch back: the molecule is at its original
+angle, no angle box shows, and Undo has no new step. Repeat with the stretch box.
+
+Inline editor: in A type half an atom label (`OM`), press Ctrl+Tab, switch back: the label is
+committed exactly as a click-away commits it (one Undo step), and B never received a keystroke.
+Repeat with a text box being typed, a bracket's repeat label and a table cell. In a table cell with
+an IME composition still open, Ctrl+Tab does not switch and the status reads "Finish typing in the
+table first."
+
+Spin 3D: open Spin 3D on a molecule in A, drag to turn it, press Ctrl+Tab and come back: the
+overlay is closed, A shows the 2D drawing from before Spin 3D, and Undo has no new step.
+
+Colour preview: in A select a molecule, open Bond color in the palette and hover (do not click) a
+swatch so the canvas previews it, then press Ctrl+Tab and come back. The switch settles the
+chooser first, so the colour that was showing stays in A as exactly one Undo step; B is never
+recoloured. **Record** this as well.
+
+Windows: repeat the first paragraph at 150% display scaling, and with a palette focused just before
+the drag (click a tool on Main first).
+
+### Undo during a held gesture
+
+Draw a bond, then a second bond (two Undo steps). With Select, press on the molecule, drag it about
+100 px and keep the button down. Press Cmd+Z (macOS) or Ctrl+Z (Windows, Linux). The status reads
+"Finish or cancel the current drag first"; the molecule, its preview and both Undo stacks stay as
+they were, and the drag carries on. Release: the move lands as one Undo step. Undo now undoes the
+move, and once more the second bond. Repeat for every gesture family; for draw gestures the release
+adds the drawn object as one step, and for a marquee or lasso it changes the selection and adds no
+Undo step; a Bezier node dragged while drawing a path adds its step only when the path is finished.
+A curved mechanism arrow released away from an atom or charge adds nothing.
+
+Nothing to undo: open a drawing from disk and edit nothing. Hold a drag and press Cmd/Ctrl+Z: on
+macOS and Linux the status reads "Finish or cancel the current drag first"; on Windows, **Record**
+what shows. The drag carries on and the release commits it as one Undo step.
+
+Redo during a drag: undo one step, start a drag, hold, press the Redo key: it is refused as above,
+and the release commits the drag.
+
+Release outside the window: hold a drag, press Cmd/Ctrl+Z (refused), move the pointer out of the
+ChemDraft window and release there. Come back without pressing: hover highlights work, and the first
+click selects normally (it is not swallowed).
+
+Spin 3D: open Spin 3D, turn the molecule and let go, press Cmd/Ctrl+Z once: the overlay closes with
+its cancelled status and the drawing is unchanged. Press Cmd/Ctrl+Z again: the last real edit is
+undone. With the button still down during a turn, **Record** what Cmd/Ctrl+Z does: the refusal does
+not cover a Spin 3D turn until 1.2.5.
+
+Menu undo while typing, **Record**: type in a text box, then choose Edit > Undo with the mouse
+(macOS app menu; Windows and Linux document-window menu). Whatever the result, the text edit is
+finished before history moves and no characters are lost or doubled.
+
+macOS: keys only while a button is held (the menu cannot be clicked then). Windows: in "Redo during
+a drag" also press Ctrl+Y, refused the same way; after the release, Edit > Undo in the menu undoes
+exactly once.
+
+### Plugin or assistant write during a held gesture
+
+A write that arrives while an editing gesture is held (the gestures the steps below use: a move,
+resize, rotate, a bond or freehand stroke being drawn), or while a typed rotate or stretch box is
+open, waits until it ends and then lands as its own Undo step on top. A held marquee or lasso does
+not block writes: the write may land before the release. Inline text and atom-label editors do not
+make it wait. If a provider replies before the gesture starts, retry the timing. If a required
+plugin or account is unavailable, record the affected steps as not run and give the reason.
+
+- ChemDraft Assistant (set up as in "ChemDraft Assistant tools" above): send "draw aspirin" and,
+  before the reply draws, press on another molecule and hold the drag until the request has had
+  time to reach its write. A request waiting for the write may finish only after release. Nothing
+  is inserted while the button is down. Release: the move lands, then the assistant's
+  drawing appears. One Undo removes the whole request; a second Undo removes the move. Repeat, but
+  press Escape before releasing: the move is cancelled, the drawing still lands, and one Undo
+  removes it. Repeat with a resize, a rotate, a bond being drawn and a freehand stroke.
+- A plugin that inserts directly (Name to Structure (OPSIN), if installed): type a name, press
+  Enter and at once start a drag; hold five seconds. Same results; while the button is down the
+  status may read "<plugin name>: finish the current edit to insert the result".
+- Typed entry: send the assistant request, then open Rotate molecule on another molecule and type
+  30 before the reply draws. The drawing waits. Press Enter: the rotation is one Undo step and the
+  drawing a second one on top. Repeat ending with Escape: only the drawing is in Undo.
+- Inline editor, **Record**: send the request, then double-click a text box and type three letters
+  (or type half an atom label) before the reply draws. Whatever the result, the typed letters are
+  never lost or doubled, the insertion is exactly one Undo step, and the editor either stays open
+  with its text or is committed once.
+- Tab switch while a write waits, **Record**: send the request, hold a drag in tab A and press
+  Ctrl+Tab before the reply. The held gesture ends as in "Tab switch during a held gesture". The
+  drawing lands only in A, the tab the request started in, or nowhere; B never changes.
+- Windows that write are refused during a typed entry: open Rotate molecule and type 30 (no Enter),
+  then use each window below. Each shows its message and changes nothing. Press Enter in the angle
+  box and repeat: it works. Templates (click a tile): "Finish the current drawing gesture, then
+  insert the template again." Insert > Table… (Insert): "Finish the current drawing gesture, then
+  insert the table again." Custom Page Size (Apply): "Finish the current drawing gesture, then apply
+  the page size again." The spacing window of the compound layout tools (Save): "Finish the current
+  drawing gesture, then save the spacing again." The atom problem window's fix: "Finish the current
+  drawing gesture before fixing the atom." Reaction conditions (Save): "Finish the drawing gesture
+  before saving conditions." If the angle box closes when the other window takes the click, write
+  that down; the window's action must then simply work.
+- Proposal accept: with a recognition proposal waiting in the review window, type 30 in a Rotate
+  molecule box on the canvas, then click Accept: the status reads "Finish the current edit on the
+  canvas, then accept the proposal again." and the proposal stays pending. Press Enter on the
+  canvas, Accept again: it applies as one Undo step.
+
+Windows: when the insertion lands, the window that reports it does not take the keyboard (press a
+tool's one-key shortcut straight after: the tool changes). Linux (beta): if neither the Assistant
+nor Name to Structure is available, say so.
+
+### Save during a held gesture
+
+Start from `hold.chemdraft` (drawing A above; without it, save a drawing with two molecules, one a
+ring, under that name) so the title shows it clean. Press on a corner
+handle of one molecule, drag to about twice its size and keep the button down. Press Cmd+S (macOS)
+or Ctrl+S (Windows, Linux) once. The status reads "Saved hold.chemdraft" and no Save panel opens.
+Release: the molecule stays enlarged and the title shows the drawing edited. Copy `hold.chemdraft`
+in Finder, Explorer or the file manager and File > Open the copy: the molecule has its original
+size. Back in the first tab, one Undo returns the molecule to its original size. Repeat, but press
+Escape instead of releasing: the molecule returns to its original size; **Record** whether the
+title then shows the drawing clean. Repeat both with one atom dragged out of a ring (a part drag).
+
+Other families, **Record**: a whole-molecule move, a rotate-handle drag, a bond drawn from an atom,
+a ring held before placement and a freehand stroke. For each: exactly one file write, no Save
+panel, and the saved file opens without a warning and holds either the drawing from before the
+gesture or the one after it, never a mix (for the whole-molecule move: from before). If the key
+does not reach the app while the button is held, write that down.
+
+Typed entry: with `hold.chemdraft` clean, select a molecule, Rotate molecule, type 30 and press
+Cmd/Ctrl+S: the file holds the turned molecule. Press Escape: the molecule returns to its original
+angle and the title shows the drawing edited. Save again: clean. Repeat ending with Enter instead of
+Escape: Undo has one rotation step; **Record** whether the title shows the drawing edited.
+
+Drafts: repeat "Save with an OMe draft open" (above) with a table cell being typed and with a
+bracket's repeat label: the saved file has the typed text, the editor stays open, and finishing the
+edit afterwards adds one Undo step.
+
+Colour preview and Spin 3D, **Record**: hover a swatch in Bond color so the canvas previews it and
+press Cmd/Ctrl+S; separately, open Spin 3D, turn the molecule and press Cmd/Ctrl+S. In both, the
+saved file opens without a warning, holds exactly the drawing before the preview or exactly the
+drawing after it, never a mix, and its Copy As > SMILES equals the original's.
+
+Autosave: with an unsaved edit already made, hold a resize for five seconds without releasing, then
+have a helper end the app from outside (macOS: Activity Monitor, Force Quit; Windows: Task Manager,
+End task; Linux: `kill -KILL`). Relaunch: the restored tab holds the drawing from before the
+resize, complete, with no half-sized molecule.
+
+macOS: confirm exactly one write (the file's modified time changes once) on both builds. Windows:
+Ctrl+S with the document focused, and again straight after clicking a palette tool. Linux (beta):
+Ctrl+S on a named file does not open the Save dialog.
+
+### Release after a cancel
+
+For every gesture family: start the gesture, drag about 100 px, press Escape with the button still
+down, keep moving for a second, then release. After Escape nothing follows the pointer. The release
+changes nothing: no object moves, nothing new is drawn, Undo has no new step, and the title's
+edited mark is unchanged. Choose the Select tool, then click an object: it is selected. After a
+cancelled Bond drag Bond stays the active tool, so a click on an existing bond while Bond is active
+cycles its order; that is correct, not a defect. Then the next drag works and is one Undo step (for
+marquee and lasso, which add no document history, the next drag changes the selection and no Undo step
+is added). Press Escape again after the release: it does what Escape
+does with no gesture, not a second cancel. For the 3D-tilt handle, **Record** whether that next
+drag adds one Undo step or is refused, and write down the status. Use a molecule with no stereo
+element, for example methylcyclohexane: a refused tilt of it is a defect, so report it as a defect
+with the steps and the build stamp. Repeat on a molecule with an E/Z double bond: a refusal with a
+"Cannot" status naming the bond is recorded and is not a defect.
+
+Release outside the window: start each gesture, press Escape, move the pointer off the ChemDraft
+window and release over the desktop or another app. Come back without pressing: hover highlights
+work, nothing follows the pointer, and the first click is not swallowed. Repeat without Escape (drag
+off the window and release there), **Record**: the gesture ends once, as one Undo step, as a cancel,
+or, for a marquee or lasso completed without Escape, as a selection change with no Undo step; never
+two of these. All three are passes. If you press Escape during the marquee or lasso drag and then release the
+button outside the window, the selection stays exactly as it was before the drag and no Undo step
+is added; a selection change is expected only when the drag is completed without Escape.
+
+Losing the pointer: start each gesture and, with the button down, switch to another app from the
+keyboard (macOS: Cmd+Tab, then also Mission Control with Ctrl+Up; Windows: Alt+Tab, then also the
+Windows key; Linux: Alt+Tab, then also a workspace switch). Release there and switch back. No
+gesture is still live: moving the pointer with no button down moves nothing, Shift is not stuck (no
+rotate handles show unless Shift is held), and Undo holds at most one new step.
+
+A second button, **Record**: start a move with a mouse and, with the left button still down, press
+and release the right button. No context-menu action runs on the half-moved drawing, and releasing
+the left button ends the move once.
+
+macOS: with a mouse and with the trackpad (a trackpad drag can end by lifting without a click).
+Windows: at 100% and 150% scaling; release a drag on a second monitor with a different scale; with
+a pen or touch screen if one is fitted. Linux (beta): also hold the Meta key mid-drag, which KDE
+uses to move windows.
+
+### Post-refactor smoke pass
+
+About 15 minutes per platform, the same every time, so passes can be compared. Run it after every
+change that moves code out of `apps/desktop/src/MainWindow.tsx`, on the labelled worktree build. It
+does not replace the full hands-on pass. Write down the build stamp in the status row and in About;
+both must match the worktree and commit assigned for that run, including a pre-move baseline run.
+The same list is the short check of a combined candidate, a release branch head on which several
+changes have landed: run it on a labelled build of exactly that commit, launched from its worktree
+with `./run-app` on macOS Apple silicon (`./run-app -t x86_64-apple-darwin` for the Intel build
+when that build is in scope) or with `pnpm dev` on Windows.
+
+1. Launch, or take over the app prepared for the run. The window title carries the worktree label,
+   palettes appear, and the last session's tabs restore; in a comparison of two builds they are the
+   tabs of the saved starting state.
+2. Draw a bond, a benzene ring fused to it, an OMe label typed over an atom, and a `+` charge (hover
+   an atom and press `+`). Undo four times, Redo four times: each is one step with its own label.
+3. Move, rotate (Shift handle) and resize the molecule; press Escape during one of each. One Undo
+   step per finished gesture, none per cancelled one.
+4. Place a text box, type, Bold with Cmd/Ctrl+B, click away. Insert > Table…, type in two cells
+   using Tab.
+5. Copy and Paste the molecule; Edit > Copy As > SMILES and paste into a plain text editor; paste a
+   SMILES from that editor back. Copy the selected molecule as SMILES, move, rotate or resize it,
+   and copy it again. Then cancel another transform of the same molecule and copy again. The three
+   SMILES strings must match.
+6. File > New, draw in it, Ctrl+Tab back and forth: each tab keeps its drawing, selection, zoom and
+   Undo history.
+7. Save as `.chemdraft`, Save As `.cdxml`, close the tab, reopen both. Export SVG, PDF and PNG.
+8. Click a tool on Main; long-press the Bond button for its flyout; type 30 in Target bond length
+   and press Return; hover and then click a Bond color swatch. After each, press a tool's one-key
+   shortcut: the tool changes (the document has the keyboard).
+9. Open Spin 3D on the molecule, drag, click outside to flatten, Undo once.
+10. Drop one PNG from the file manager onto the page; Undo removes it.
+11. Analyze > Molecular Inspector… with the molecule selected: the window opens and shows it. If
+    Name to Structure is installed, convert "aspirin".
+12. Right-click the molecule, Rotate molecule, type 90, Enter.
+13. Open Preferences and close it, changing nothing.
+14. Quit with an unsaved Untitled tab, relaunch: the tab is back with its drawing.
+
+macOS only (Apple silicon and Intel builds): Edit > Undo and Edit > Redo from the app menu each act
+exactly once; Cmd+S on a named file writes once; Control-click on the molecule opens the context
+menu and does not start a drag; the red close button hides the window, and clicking the Dock icon
+brings it back with the drawing; Cmd+Q with a palette open quits.
+
+Windows only: the menu is on the document window and no palette has one; Ctrl+Y redoes; F5 and
+Ctrl+R do not reload the page (the drawing and its Undo history stay), on the canvas, in a text box
+and in a table cell. Palettes stay off the taskbar and leave keyboard focus on the drawing when
+choosing a tool. The title-bar X quits and the relaunch restores the drawing. Open the same file
+again with different letter case in its path, such as `HoldCase\A.chemdraft` and
+`holdcase\a.chemdraft` in the same test folder. There is one tab. In a development build File >
+Check for Updates… reports "Updates are off in development builds. Install the released ChemDraft
+to get updates." For a branch, do these checks in the app launched from its worktree with
+`pnpm dev`; a branch pass builds and installs no installer. Installer file-extension registration
+and the installed-build menu churn wait for the release gate: there, run
+`pnpm smoke:windows-menu-churn` against the installed release candidate built by
+`.github/workflows/windows-release.yml`. Pass `--exe` with that installed executable if running
+the smoke from a branch worktree.
+
+Linux beta only (KDE Plasma under XWayland, and GNOME): with a molecule selected, Edit > Copy and
+Edit > Paste chosen with the mouse work, and Edit > Cut removes it; Window > Minimize, Maximize /
+Restore and Close Window act on the document window; the title shows the version with β; Ctrl+Y
+redoes; F5 does not reload; click Target bond length and type 30: the digits go into the field;
+closing the window saves the session as before and the relaunch restores it.

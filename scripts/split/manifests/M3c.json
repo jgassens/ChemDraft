@@ -1,0 +1,10 @@
+{
+  "step": "M3c",
+  "files": {
+    "canvas/Spin3dOverlayView.tsx": [
+      "Spin3dState",
+      "SpinCarriedMark",
+      "SpinOverlay"
+    ]
+  }
+}

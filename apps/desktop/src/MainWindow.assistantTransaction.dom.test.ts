@@ -37,7 +37,7 @@ describe("MainWindow assistant history port", () => {
     HTMLElement.prototype.setPointerCapture = () => {};
     HTMLElement.prototype.releasePointerCapture = () => {};
     HTMLElement.prototype.hasPointerCapture = () => false;
-    saveKeybindingSettings({ scheme: "chemdraft" });
+    saveKeybindingSettings({ scheme: "chemdraw" });
     window.history.replaceState(null, "", "/?agentBridge=1");
     container = document.createElement("div"); document.body.append(container);
     root = createRoot(container);
@@ -135,7 +135,7 @@ describe("MainWindow assistant history port", () => {
           const result = await ctx.requests!.begin({ label: "Public" });
           if (!result.ok) throw new Error(result.error.message);
           const { requestId } = result.value;
-          await expect(ctx.assistant!.beginRequest({ prompt: "Same command" })).rejects.toThrow(/public request invocation/);
+          await expect(ctx.assistant!.beginRequest({ prompt: "Same command" })).rejects.toThrow(/bound tool invocation cannot control a legacy assistant request/);
           await ctx.documents.applyPatch!({ reason: "First public write", patch: patch("public-one") });
           await expect(runtime.invokeCommand("plugin.both.legacy")).rejects.toMatchObject({ code: "busy" });
           expect(await ctx.documents.applyRequestPatch!({ requestId, patch: patch("public-two") })).toMatchObject({ ok: true });

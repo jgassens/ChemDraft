@@ -3,13 +3,15 @@
  * handshake check, plus the worker-side runtime's message handling in isolation (announcement,
  * capability request/response correlation, permission-gated context shape, panel-close forwarding).
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, expectTypeOf, it, vi } from "vitest";
 
-import { AssistantCapabilityPermissions, PluginApiVersion, PluginRequestLimits, parsePluginManifest, type PluginManifest } from "./index";
+import { AssistantCapabilityPermissions, PluginApiVersion, PluginRequestLimits, parsePluginManifest, type PluginManifest,
+  type PluginAppsAPI, type PluginSetupContext, type PluginStorage, type PluginWorkerRegistration } from "./index";
 import {
   PLUGIN_WORKER_CAPABILITY_METHODS,
   PLUGIN_WORKER_PROTOCOL_VERSION,
   PluginWorkerErrorCodes,
+  asHostToWorkerMessage,
   checkWorkerHandshake,
   isPluginApiVersionCompatible,
   supportsPluginRefusalFields,
@@ -21,6 +23,16 @@ import {
 } from "./workerProtocol";
 import { PluginWorkerCapabilityError, runPluginWorker } from "./workerRuntime";
 import { PluginRequestErrorSchema, pluginRequestFailure } from "./requestSchemas";
+
+describe("forward-compatible host identity", () => {
+  it("keeps invocations and removes invalid host identities", () => {
+    const base = { kind: "invokeCommand", commandRequestId: 1, commandId: "plugin.runtime.run" };
+    expect(asHostToWorkerMessage({ ...base, host: { name: "ChemDraft", version: "1", future: true } })).toEqual({ ...base, host: { name: "ChemDraft", version: "1" } });
+    expect(asHostToWorkerMessage({ ...base, host: { name: "Other", version: "1" } })).toEqual(base);
+    expect(asHostToWorkerMessage({ ...base, host: 42 })).toEqual(base);
+    expect(asHostToWorkerMessage({ ...base, host: Object.assign([], { name: "ChemDraft", version: "1" }) })).toEqual(base);
+  });
+});
 
 const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 const commandId = "plugin.runtime.run";
@@ -70,6 +82,63 @@ function manifest(permissions: PluginManifest["permissions"]): PluginManifest {
     }
   });
 }
+
+describe("plugin setup", () => {
+  it("adds an optional worker hook with only the storage and chooser types", () => {
+    expectTypeOf<PluginWorkerRegistration["onSetup"]>().toEqualTypeOf<
+      ((context: PluginSetupContext) => void | Promise<void>) | undefined
+    >();
+    expectTypeOf<PluginSetupContext>().toEqualTypeOf<{
+      storage?: PluginStorage;
+      apps?: Pick<PluginAppsAPI, "chooseApp">;
+    }>();
+    expect(manifest([]).setup).toBeUndefined();
+    expect(parsePluginManifest({ ...manifest([]), setup: true }).setup).toBe(true);
+  });
+
+  it("round-trips the chooser and storage with the setup invocation id", async () => {
+    const endpoint = new ControlledEndpoint();
+    const onSetup = vi.fn<NonNullable<PluginWorkerRegistration["onSetup"]>>(async context => {
+      expect(Object.keys(context).sort()).toEqual(["apps", "storage"]);
+      expect(Object.keys(context.apps!)).toEqual(["chooseApp"]);
+      const reply = await context.apps!.chooseApp({ purpose: "Choose companion" });
+      if (reply.status === "chosen") await context.storage!.set("companion", reply.app.appId);
+    });
+    runPluginWorker({
+      manifest: { ...manifest(["apps.handoff", "native.execute", "plugin.storage", "document.read"]), setup: true },
+      commandHandlers: {}, onSetup
+    }, endpoint);
+    expect(endpoint.sent[0]).toMatchObject({ kind: "ready", hasSetupHandler: true });
+    expect(onSetup).not.toHaveBeenCalled();
+    endpoint.deliver({ kind: "invokeSetup", commandRequestId: 14 });
+    expect(endpoint.sent[1]).toMatchObject({ kind: "capabilityRequest", commandRequestId: 14, requestId: 1,
+      namespace: "apps", method: "chooseApp", args: [{ purpose: "Choose companion" }] });
+    endpoint.deliver({ kind: "capabilityResult", requestId: 1, ok: true,
+      value: { status: "chosen", app: { appId: "opaque", displayName: "Companion" } } });
+    await flush();
+    expect(endpoint.sent[2]).toMatchObject({ kind: "capabilityRequest", commandRequestId: 14, requestId: 2,
+      namespace: "storage", method: "set", args: ["companion", "opaque"] });
+    endpoint.deliver({ kind: "capabilityResult", requestId: 2, ok: true, value: undefined });
+    await flush();
+    expect(endpoint.sent[3]).toMatchObject({ kind: "commandSettled", commandRequestId: 14, ok: true });
+  });
+
+  it("omits the chooser without its permission and forwards thrown hooks", async () => {
+    const endpoint = new ControlledEndpoint();
+    runPluginWorker({
+      manifest: { ...manifest(["native.execute", "document.read"]), setup: true },
+      commandHandlers: {},
+      onSetup(context) {
+        expect(context).toEqual({});
+        throw new Error("Setup failed");
+      }
+    }, endpoint);
+    endpoint.deliver({ kind: "invokeSetup", commandRequestId: 1 });
+    await flush();
+    expect(endpoint.sent[1]).toMatchObject({ kind: "commandSettled", commandRequestId: 1, ok: false,
+      error: { message: "Setup failed" } });
+  });
+});
 
 describe("supportsPluginTableInsertion", () => {
   it.each([
@@ -139,7 +208,7 @@ describe("isPluginApiVersionCompatible", () => {
     expect(isPluginApiVersionCompatible("^0.1.14", "0.1.13")).toBe(false);
     expect(isPluginApiVersionCompatible("^0.1.15", PluginApiVersion)).toBe(true);
     expect(isPluginApiVersionCompatible("^0.1.15", "0.1.14")).toBe(false);
-    expect(PluginApiVersion).toBe("0.1.27");
+    expect(PluginApiVersion).toBe("0.1.29");
     expect(isPluginApiVersionCompatible("^0.1.23", PluginApiVersion)).toBe(true);
     expect(isPluginApiVersionCompatible("^0.1.24", PluginApiVersion)).toBe(true);
     expect(isPluginApiVersionCompatible("^0.1.24", "0.1.23")).toBe(false);
@@ -147,6 +216,10 @@ describe("isPluginApiVersionCompatible", () => {
     expect(isPluginApiVersionCompatible("^0.1.25", "0.1.24")).toBe(false);
     expect(isPluginApiVersionCompatible("^0.1.26", PluginApiVersion)).toBe(true);
     expect(isPluginApiVersionCompatible("^0.1.26", "0.1.25")).toBe(false);
+    expect(isPluginApiVersionCompatible("^0.1.28", PluginApiVersion)).toBe(true);
+    expect(isPluginApiVersionCompatible("^0.1.29", PluginApiVersion)).toBe(true);
+    expect(isPluginApiVersionCompatible("^0.1.29", "0.1.28")).toBe(false);
+    expect(isPluginApiVersionCompatible("^0.1.28", "0.1.27")).toBe(false);
     expect(isPluginApiVersionCompatible("^0.1.23", "0.1.22")).toBe(false);
     expect(isPluginApiVersionCompatible("^0.1.16", PluginApiVersion)).toBe(true);
     expect(isPluginApiVersionCompatible("^0.1.16", "0.1.15")).toBe(false);
@@ -169,10 +242,10 @@ describe("chemistry worker capability allowlist", () => {
   it("includes command-scoped table insertion", () => {
     expect(PLUGIN_WORKER_CAPABILITY_METHODS.documents).toContain("insertTable");
   });
-  it("includes all chemistry methods through API 0.1.26", () => {
+  it("includes all chemistry methods through API 0.1.29", () => {
     expect(PLUGIN_WORKER_CAPABILITY_METHODS.chemistry).toEqual([
       "properties", "isotopeEnvelope", "nameToStructure", "structureFromSmiles", "structureToName", "embed3d", "minimize3d", "flatten3d",
-      "inspectStructure", "rings"
+      "handoffGraph", "suggestConnectionPoints", "inspectStructure", "rings"
     ]);
   });
   it("includes structureToName", () => {
@@ -205,6 +278,118 @@ describe("checkWorkerHandshake", () => {
 });
 
 describe("runPluginWorker", () => {
+  it("runs a command when host identity is unknown or extended", async () => {
+    const endpoint = new ControlledEndpoint();
+    runPluginWorker({ manifest: manifest([]), commandHandlers: { [commandId]: context => context.host ?? null } }, endpoint);
+    endpoint.deliverRaw({ kind: "invokeCommand", commandRequestId: 1, commandId, host: { name: "Other", version: "1" } });
+    await flush();
+    expect(endpoint.sent.at(-1)).toMatchObject({ kind: "commandSettled", ok: true, value: null });
+    endpoint.deliverRaw({ kind: "invokeCommand", commandRequestId: 2, commandId, host: { name: "ChemDraft", version: "1", future: true } });
+    await flush();
+    expect(endpoint.sent.at(-1)).toMatchObject({ kind: "commandSettled", ok: true, value: { name: "ChemDraft", version: "1" } });
+  });
+  it.each([
+    { permissions: [], allowed: false },
+    { permissions: ["apps.handoff"], allowed: false },
+    { permissions: ["native.execute"], allowed: false },
+    { permissions: ["apps.handoff", "native.execute"], allowed: true }
+  ] satisfies { permissions: PluginManifest["permissions"]; allowed: boolean }[])(
+    "exposes apps only with both permissions ($permissions)",
+    async ({ permissions, allowed }) => {
+      const endpoint = new ControlledEndpoint();
+      runPluginWorker({
+        manifest: { ...manifest([]), permissions },
+        commandHandlers: { [commandId]: context => context.apps ? Object.keys(context.apps) : null }
+      }, endpoint);
+      endpoint.deliver({ kind: "invokeCommand", commandRequestId: 1, commandId });
+      await flush();
+      const methods = ["chooseApp", "status", "sendFile", "runCompanion", "openCompanionOutput"];
+      expect(PLUGIN_WORKER_CAPABILITY_METHODS.apps).toEqual(methods);
+      expect(endpoint.sent.at(-1)).toMatchObject({ kind: "commandSettled", ok: true, value: allowed ? methods : null });
+    }
+  );
+
+  it("keeps apps absent from both tool invocation paths", async () => {
+    const endpoint = new ControlledEndpoint();
+    const seen: boolean[] = [];
+    runPluginWorker({
+      manifest: { ...manifest(["apps.handoff", "native.execute"]), apiVersion: "^0.1.29" },
+      commandHandlers: {},
+      onAssistantToolCall: context => {
+        seen.push("apps" in context);
+        return { content: [] };
+      },
+      onToolCall: context => {
+        seen.push("apps" in context);
+        return { ok: true, value: null };
+      }
+    }, endpoint);
+    endpoint.deliver({ kind: "invokeAssistantTool", commandRequestId: 1, sessionId: "s", name: "find", input: {} });
+    endpoint.deliver({ kind: "invokeTool", commandRequestId: 2, call: { requestId: "r", sessionId: "s", name: "find", input: {} } });
+    await flush();
+    expect(seen).toEqual([false, false]);
+  });
+
+  it("relays a bounded companion retry and its attempts through the Worker (API 0.1.29)", async () => {
+    const endpoint = new ControlledEndpoint();
+    const request = {
+      appId: "opaque", pipeline: "mofBuild", combination: "pcu", input: { extension: "xyz" as const, text: "1\n\nC 0 0 0\n" },
+      retry: { inputs: ["1\nb\nC 0 0 0.01\n"], when: { step: "build", label: "Joint twist left", notEqual: 0 } }
+    };
+    runPluginWorker({
+      manifest: { ...manifest(["apps.handoff", "native.execute"]), apiVersion: "^0.1.29" },
+      commandHandlers: { [commandId]: async context => {
+        const tooMany = { ...request, retry: { ...request.retry, inputs: ["a", "b", "c"] } };
+        await expect(context.apps!.runCompanion(tooMany)).rejects.toMatchObject({ code: PluginWorkerErrorCodes.MalformedMessage });
+        return context.apps!.runCompanion(request);
+      } }
+    }, endpoint);
+    endpoint.deliver({ kind: "invokeCommand", commandRequestId: 1, commandId });
+    await flush();
+    endpoint.deliver({ kind: "capabilityResult", requestId: 1, ok: false, error: {
+      code: "PluginHostError", message: "Invalid apps.runCompanion request."
+    } });
+    await flush();
+    expect(endpoint.sent.at(-1)).toEqual({
+      kind: "capabilityRequest", requestId: 2, commandRequestId: 1, namespace: "apps", method: "runCompanion", args: [request]
+    });
+    const done = { status: "done", steps: [], opened: true, attempts: 3, variant: 2 };
+    endpoint.deliver({ kind: "capabilityResult", requestId: 2, ok: true, value: done });
+    await flush();
+    expect(endpoint.sent.at(-1)).toMatchObject({ kind: "commandSettled", ok: true, value: done });
+  });
+
+  it("forwards strict apps payloads without a credential and rejects extra request or result fields", async () => {
+    const endpoint = new ControlledEndpoint();
+    const requests = { purpose: "Send the structure" };
+    runPluginWorker({
+      manifest: { ...manifest(["apps.handoff", "native.execute"]), apiVersion: "^0.1.29" },
+      commandHandlers: { [commandId]: async context => {
+        const spoofed = { ...requests, token: "proof" };
+        await expect(context.apps!.chooseApp(spoofed)).rejects.toMatchObject({ code: PluginWorkerErrorCodes.MalformedMessage });
+        return context.apps!.chooseApp(requests);
+      } }
+    }, endpoint);
+    endpoint.deliver({ kind: "invokeCommand", commandRequestId: 1, commandId });
+    await flush();
+    expect(endpoint.sent.filter(message => message.kind === "capabilityRequest")).toEqual([{
+      kind: "capabilityRequest", requestId: 1, commandRequestId: 1, namespace: "apps", method: "chooseApp", args: [null]
+    }]);
+    endpoint.deliver({ kind: "capabilityResult", requestId: 1, ok: false, error: {
+      code: "PluginHostError", message: "Invalid apps.chooseApp request."
+    } });
+    await flush();
+    expect(endpoint.sent.at(-1)).toEqual({
+      kind: "capabilityRequest", requestId: 2, commandRequestId: 1, namespace: "apps", method: "chooseApp", args: [requests]
+    });
+    endpoint.deliver({ kind: "capabilityResult", requestId: 2, ok: true, value: {
+      status: "chosen", app: { appId: "opaque", displayName: "Crystal Builder", path: "/host/app" }
+    } });
+    await flush();
+    expect(endpoint.sent.at(-1)).toMatchObject({ kind: "commandSettled", ok: false,
+      error: { code: PluginWorkerErrorCodes.MalformedMessage } });
+  });
+
   it("correlates concurrent 3D replies by id even when the second command finishes first", async () => {
     const endpoint = new ControlledEndpoint();
     runPluginWorker({ manifest: manifest(["chemistry.compute"]), commandHandlers: {
@@ -653,7 +838,7 @@ describe("refusal reason and details (API 0.1.27)", () => {
     expect(PluginRequestErrorSchema.safeParse({ code: "invalid", message: "Refused.", reason: "hydrogen_count_unrepresentable", details }).success).toBe(true);
     expect(PluginRequestErrorSchema.safeParse({ code: "invalid", message: "Refused.", reason: "Bad Reason" }).success).toBe(false);
     expect(PluginRequestErrorSchema.safeParse({ code: "invalid", message: "Refused.", details: { atom: { id: "h" } } }).success).toBe(false);
-    expect(["^0.1.27", "~0.1.27", "0.1.30", "^0.1.26", "^0.1.0", "bogus"].map(supportsPluginRefusalFields))
+    expect(["^0.1.27", "~0.1.27", "0.1.29", "^0.1.26", "^0.1.0", "bogus"].map(supportsPluginRefusalFields))
       .toEqual([true, true, true, false, false, false]);
   });
 });

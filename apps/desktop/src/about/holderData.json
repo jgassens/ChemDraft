@@ -174,6 +174,13 @@
         "linux"
       ]
     },
+    "cargo:regex@1.12.3": {
+      "holders": [
+        "Copyright (c) 2014 The Rust Project Developers"
+      ],
+      "from": "license file",
+      "platforms": "all"
+    },
     "cargo:reqwest@0.12.28": {
       "holders": [
         "Copyright 2016 Sean McArthur",
@@ -337,6 +344,15 @@
       "platforms": "all"
     },
     "cargo:windows-sys@0.61.2": {
+      "holders": [
+        "Copyright (c) Microsoft Corporation"
+      ],
+      "from": "license file",
+      "platforms": [
+        "windows"
+      ]
+    },
+    "cargo:windows@0.61.3": {
       "holders": [
         "Copyright (c) Microsoft Corporation"
       ],

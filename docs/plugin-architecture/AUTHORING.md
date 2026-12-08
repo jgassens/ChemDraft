@@ -141,7 +141,7 @@ into core — e.g. `import type { ChemDraftDocument, DocumentPatch } from "@chem
 ```
 
 `apiVersion` in your manifest declares the SDK contract you target (`PluginApiVersion`, currently
-`0.1.27`). API 0.1.21 adds plugin chemistry properties and plugin assistant tools (#310).
+`0.1.29`). API 0.1.21 adds plugin chemistry properties and plugin assistant tools (#310).
 API 0.1.22 adds optional name-to-structure `source`, `matchedName` and `matchedCas` provenance for the offline name dictionary (#318).
 API 0.1.23 adds native wavy single bonds (#327).
 Set `MoleculeBond.display.bondStyle: "wavy"` only with `order: "single"`; the schema rejects other orders.
@@ -153,6 +153,12 @@ and binary CDX import/export (#316). API 0.1.25 adds optional bracketUsage, repe
 API 0.1.26 adds [request-bound plugin tools](#request-bound-plugin-tools), depiction, and document-change notifications.
 API 0.1.27 adds optional machine-readable [refusal fields](#refusal-reasons-and-details), `reason` and
 `details`, beside a refused call's code and message.
+API 0.1.28 changes nothing a plugin sees. It restores the 0.1.26 contract that a command may edit its
+own insertion when the embedding host omits `onCommitted` and returns the committed document
+asynchronously (see [Embedding hosts: object identity](#embedding-hosts-object-identity-123)).
+API 0.1.29 adds [app handoff](#app-handoff), selection connection points and handoff graphs,
+[bounded retries](#bounded-companion-retry), [shared assistant tools and companion batches](#shared-assistant-tools-and-companion-batches),
+[installed plugin setup](#plugin-setup), and [companion workspaces and JSON output selection](#companion-workspaces).
 API 0.1.20 adds optional `tableStyle.autoColumnMinEm`, the minimum auto column width in em. API 0.1.19 bounds panel reports: strings, collection sizes, aggregate work and UTF-8 JSON
 size are validated before a report is forwarded to the renderer (see [Panel report limits](#panel-report-limits)).
 API 0.1.17 adds optional `MoleculeBond.stereo: "either"` for an E/Z-unspecified double bond.
@@ -174,11 +180,13 @@ API 0.1.7 adds host-owned `context.chemistry.structureToName`; plugins that use 
 use it should declare `^0.1.6`. API 0.1.5 added command-scoped `context.images.requestImage`, 0.1.4 added
 `context.documents.applyPatch`, and 0.1.3 added the host-owned `context.dialogs.promptText`
 capability. API 0.1.9 adds `context.assistant` for request-scoped tools and MCP sessions.
-Existing `^0.1.0` through `^0.1.26` packages remain compatible, each on a host at or above the version
+Existing `^0.1.0` through `^0.1.28` packages remain compatible, each on a host at or above the version
 it declares.
 
 | API version | Additive capability | Permission |
 | --- | --- | --- |
+| 0.1.29 | App handoff with warnings and success status, host identity, atom IDs, connection points, handoff graphs and graph input to `embed3d`. Companion pipelines support bounded retries, parameters, named inputs, candidate batches, workspaces, JSON output selection and the relative `filed` path. Plugins may declare setup and share assistant tools. | `apps.handoff` and `native.execute` for handoff and the setup chooser, `plugin.storage` for setup settings, `selection.read` and `chemistry.compute` for handoff chemistry, `document.write` for connection point writes, `assistant.tools.share` for shared tools |
+| 0.1.28 | No plugin-facing change: an embedder that omits `onCommitted` and returns the committed document asynchronously again lets a command edit its own insertion | No new permission |
 | 0.1.27 | Optional refusal `reason` and `details` on `PluginWorkerCapabilityError` and request failures (first reason: `hydrogen_count_unrepresentable`) | No new permission |
 | 0.1.26 | Request lifecycle, pinned document reads and patches, session-local tools, chemistry and depiction, and document-change notifications | Existing permissions, listed below |
 | 0.1.25 | Optional bracketUsage, repeatCount and crossingBondIds (scoped objectId/bondId references); legacy repeatUnit remains supported | No new permission |
@@ -192,6 +200,397 @@ it declares.
 | 0.1.17 | Optional bond `stereo: "either"` for E/Z-unspecified double bonds | No new permission |
 | 0.1.16 | Optional atom `isotope` fields | No new permission |
 | 0.1.15 | `chemistry.embed3d`, `minimize3d`, `flatten3d` | `chemistry.compute`, during the plugin's own command |
+
+## App handoff
+
+Declare `apiVersion: "^0.1.29"` and both `apps.handoff` and `native.execute`.
+Stable builds require an allowlisted plugin installed from its matching catalog repository with a
+verified checksum. ChemDraft (dev) also accepts hand-installed packages and legacy install records
+for allowlisted IDs. The native consent box explains when a hand-installed package is accepted only
+because this is a development build. Handoff plugins must run in a Worker. Their own user-started
+native menu commands and host-routed shared assistant tools can authorize handoff.
+The native Build/Send confirmation and the candidate-list confirmation have an unchecked-by-default
+**Remember this decision** box. An unchecked answer asks again next time; a checked approval or refusal
+is lasting, covers menu and assistant runs, and is revocable under **App handoff consents** in the Plugin Manager.
+A remembered approval still shows a warnings-only Continue/Cancel box when a request carries warnings.
+The saved decision applies to the same plugin, app identity, and pipeline or file send.
+The host authenticates the Worker relay for that invocation. One invocation can send
+one file or run one pipeline. A shown host box consumes the allowance even when cancelled.
+Using a remembered approval also consumes the allowance when no box is shown.
+
+- `context.apps.chooseApp({ purpose })` opens the native picker and returns `chosen` with an opaque
+  `appId` and display name, or `cancelled`. No app path is exposed. `purpose` is at most 200 characters.
+- `status({ appId })` reports `available: true` when the chosen main app is present and unchanged.
+  The optional `reason` can still describe a companion problem. The host checks companion
+  availability and identity again when running a pipeline. Choose the app again after an identity
+  change to get a fresh confirmation. File send requires its own consent.
+- `sendFile({ appId, fileName, extension, text, warnings? })` writes a temporary UTF-8 file and
+  opens it with the app. The host sanitizes the file name; extensions are `xyz`, `cif`, `mol`, `sdf`,
+  `pdb`, `smi`, `csv`, `json`, or `txt`. Text is limited to 5 MiB. Warnings appear under the
+  plugin's name in the native send confirmation. With a remembered approval, a native
+  **App handoff format warnings** box asks the user to continue or cancel. The limit is 20 lines
+  of 300 Unicode code points each, up to 24,019 UTF-8 bytes including line separators and excluding
+  the host's heading.
+- `runCompanion({ appId, pipeline, combination, input?, openOutput?, warnings? })` runs the complete declared
+  pipeline. Input is one UTF-8 file of at most 1 MiB. Optional plain-text warnings appear in the
+  build confirmation and on a possible rebuild, under the plugin's name. A remembered approval
+  keeps the combination chooser for single builds started from the menu and asks the user to
+  continue or cancel when there are warnings. Warnings accept up to 20 lines of 300 Unicode code
+  points each at the API boundary. Each serialized menu combination or rebuild snapshot has a
+  budget of 3,400 UTF-8 bytes, including the envelope, plugin name, choices, composition, and JSON
+  escaping.
+  For Crystal Builder's two pcu/N16 choices and a C₆H₄X₂ input, the confirmation leaves 2,770 bytes
+  for the JSON warning array and the rebuild preflight leaves 2,900 bytes. The confirmation limit
+  fits 2,739 unescaped ASCII bytes in ten lines. Larger choices, names, or compositions can leave
+  less room. The host checks both budgets before opening the menu combination dialog.
+
+The command can correct a refused request and retry while it still has its handoff allowance.
+The host keeps the refusal visible until a later call to the same capability succeeds. A
+concurrent attempt cannot clear a refusal it started before. Await every capability call before
+returning a command result.
+
+For example, inside an eligible command handler:
+
+```ts
+const picked = await context.apps!.chooseApp({ purpose: "Open a text file" });
+if (picked.status === "chosen") {
+  const result = await context.apps!.sendFile({
+    appId: picked.app.appId, fileName: "notes", extension: "txt", text: "Hello from ChemDraft\n"
+  });
+  if (result.status === "failed") throw new Error(result.message);
+}
+```
+
+The optional `context.host?.version` identifies the running ChemDraft version. Web hosts and hosts
+without a native version may omit `host`. In ordinary commands targeting `^0.1.29` or later,
+`selection.getSelection()` keeps the starting object and atom IDs and reads current molecule
+content from those objects. A second read can see X atoms added by the command. For earlier API
+versions, each read uses the current whole-object selection, which may change while a command runs.
+The optional `selectedAtomIds` contains drawn atom IDs matching `handoffGraph` and is empty for
+whole-object selection.
+
+With `document.write`, `documents.addConnectionPoints` accepts one batch of 1–999 anchors in one
+molecule selected when the command started. The host applies a successful batch as one patch and
+refuses a second call for that molecule in the same command because the molecule has changed.
+Pass all of its anchors in the same call or start a new command to mark additional points.
+Each anchor must be an RDKit-aromatic carbon with room for a new single bond. The host refuses the
+whole batch if the molecule has any non-aromatic ring, any cumulated double bonds (including
+allenes, ketenes and carbodiimides), any retained nested CDXML fragment, or any stored or imported
+stereochemistry record (non-empty `chemistry.stereochemistry` or retained source stereo attributes).
+It also refuses assigned or potential tetrahedral or double-bond stereochemistry in the original
+or marked molecule, and wedged, hashed, wavy or E/Z-unspecified bonds in the drawing.
+The marking rule covers stereochemistry ChemDraft perceives or stores. ChemDraft does not perceive
+a biaryl axis that is neither drawn nor stored, and marking leaves that axis unchanged. Any refusal
+leaves the drawing unchanged.
+Draw X by hand in these cases. Check for the method on older hosts.
+
+```ts
+const anchors = molecule.selectedAtomIds ?? [];
+if (anchors.length && context.documents.addConnectionPoints) {
+  await context.documents.addConnectionPoints({ objectId: molecule.objectId, anchors: [...anchors] });
+}
+```
+
+An eligible handoff command may return `{ ok: true, data: { status: "Sent" } }`. Plugin status and
+failure detail are plain text with the plugin name displayed in a host-rendered label. The host
+reads at most 500 Unicode code points of each message, adds an ellipsis when truncated, and limits
+the display name to 80 code points. Control and invisible format characters are removed, and line
+breaks become spaces. If a handoff is refused, the status area shows the host's reason and any
+plugin failure detail on separate lines. Once native code confirms a send or build, the status area
+keeps that outcome alongside any remaining refusal and the plugin's attributed success summary.
+Selection warnings appear under the host's `Selection warning` label and use the same text bounds.
+If a build completed and its output could not open, the host shows the open error alongside any
+plugin success summary.
+
+Companion pipelines are declared in the manifest's `companions` array, including an ID, relative
+macOS and Windows tool paths inside the chosen app, tested versions, ordered steps with arguments and
+timeouts, and named `combinations` or [parameters](#shared-assistant-tools-and-companion-batches). The Windows tool must be an `.exe`. Start every pipeline with
+the `preflight` step and arguments `["capabilities", "--json"]`. Declare the XYZ inputs a companion
+step needs. When the pipeline declares combinations, the plugin supplies a declared combination
+ID. Host placeholders provide file paths and declared values. Each occupies a whole argument or
+follows a fixed `key=` prefix. The host validates the declaration, runs all steps in order, checks
+the app and tool, and refuses untested versions. See `PluginCompanionPipeline` in the SDK for the
+schema; each step is capped at 300 seconds and the pipeline at 600 seconds. Every launch after the
+first step, and opening the output, also needs the menu click to be still live (hosts with API
+0.1.29): closing or reloading the document window, choosing one of the plugin's menu commands again,
+or clearing the plugin's consents ends the build before its next step with `bad-param`, and the
+output is not opened. A step already running finishes within its time limit; quitting stops it.
+The companion must not detach helpers into a new session or process group (including `setsid` or
+daemonizing on macOS), or break away from the Job Object on Windows. On Stop, timeout and quit,
+the host stops and reaps the companion's process group or Job Object; it cannot supervise detached helpers.
+
+The native host asks for consent for the app and, for a companion, its pipeline. Consent is visible
+and revocable in Plugin Manager, and is cleared on uninstall or an update dropping `apps.handoff`.
+Reinstalling requires fresh consent even if cleanup failed. App identity and pipeline changes
+also require renewed consent. `sendFile` returns `sent`, `declined`, or
+`failed` with a code and message; `runCompanion` returns `done`, `declined`, or `failed`, with an
+optional bounded diagnostic. Handle cancellation and failure explicitly; failures include missing or
+changed apps, launch or write failures, and companion version, timeout, exit, or output errors.
+Invalid requests and unauthorized calls can also reject. Do not treat a declined or failed operation
+as success.
+
+**Diagnosing a handoff.** Start ChemDraft with the environment variable
+`CHEMDRAFT_TRACE_APP_HANDOFF=1` and it writes one line to stderr for each traced event, in the
+form `[app handoff +<ms>ms] <event> (<file>:<line>:<column>)`: the milliseconds since the first
+traced event, a fixed event name, and the place in ChemDraft's source that recorded it. The trace
+follows the menu arming lifecycle of a handoff: a menu click armed, dispatch begun, submission
+claimed, presentation authorized and an arm retired, plus some of the refusals along the way. It is
+not a complete record: some refusals and every other step of a handoff are not traced. The lines
+hold no paths, file contents or document data, so they can be attached to a bug report as they are. Any
+other value, or none, leaves the trace off. On macOS, run the app's binary from Terminal, for
+example `CHEMDRAFT_TRACE_APP_HANDOFF=1 /Applications/ChemDraft.app/Contents/MacOS/chemdraft`. On
+Windows the app has no console, so redirect stderr to a file from PowerShell:
+`$env:CHEMDRAFT_TRACE_APP_HANDOFF = "1"; Start-Process -FilePath <ChemDraft executable> -RedirectStandardError handoff-trace.txt`.
+
+### Companion workspaces
+
+Declare `apiVersion: "^0.1.29"` and both handoff permissions. Use `{workspaceDir}` as a whole
+argument or after a fixed `key=` prefix. ChemDraft creates the directory on demand in its app
+data. Each plugin ID and companion pipeline ID has a persistent parent directory that survives
+restarts and handoff cache cleanup. Within it, ChemDraft creates a fresh private directory for every attempt and candidate.
+The companion may write files there, but files from one attempt are not available to the next.
+Candidate directories keep their results separate until the user chooses one.
+
+Set `open` on the pipeline to select a file reported by a step after preflight. The named step or
+an earlier step must receive `{workspaceDir}`. The step prints one JSON object within the 1 MiB
+stdout limit. Its `jsonField` is a top-level key containing an absolute file path. The host checks
+that the file exists, resolves inside this attempt or candidate's workspace, matches the declared `extension`
+from the handoff allowlist, and was written during that run or candidate. Paths through symlinks or
+Windows junctions are refused. ChemDraft records the file's identity, modification time, and size
+when the named step ends, and checks them again before opening. In reports and messages returned
+to the plugin, a known folder prefix (the user's home folder, the system temporary folder, a drive
+or share root used as one of those, and the run's own folders) is replaced with
+`[local path removed]` at folder boundaries, and the rest of the path is kept, so
+`/Users/name/Lab/x.cif` arrives as `[local path removed]/Lab/x.cif` and `/Users/name-old/x.cif`
+is left alone. Matching ignores case and slash direction, accepts any long or short (8.3) spelling of
+each Windows folder name, and reads percent-encoded text, such as a file URL or a query string, as
+decoded: `file:///Users/name%2FLab` arrives as `file://[local path removed]%2FLab`. The declared
+`jsonField` value is replaced in full with `[local path removed]`, not only its prefix. A report
+key naming such a folder makes the report invalid.
+
+```json
+{
+  "id": "buildStructure",
+  "tool": { "macos": "Contents/MacOS/structure-cli", "windows": "structure-cli.exe" },
+  "testedVersions": ["1.0.0"],
+  "steps": [
+    { "id": "preflight", "args": ["capabilities", "--json"], "timeoutSeconds": 5 },
+    {
+      "id": "build",
+      "args": ["build", "--workspace", "{workspaceDir}", "--json"],
+      "timeoutSeconds": 120
+    }
+  ],
+  "combinations": { "default": {} },
+  "open": { "step": "build", "jsonField": "filed", "extension": "cif" }
+}
+```
+
+For a single build, pass `openOutput: true` to open the verified result. For a batch, use
+`apps.openCompanionOutput({ candidate: index })` in the same invocation. Pass
+`includeFiled: true` to receive `filed` on a successful workspace open, for example
+`"Filed a1b2c3d4e5f60718293a4b5c6d7e8f90/results/framework.cif"`. The path is relative to the persistent pipeline workspace,
+includes the random attempt or candidate directory name, uses `/` on both platforms, and can be
+shown in a saved-file message. Requests without `includeFiled` keep the original result
+shape, including for plugins using earlier SDKs. Temporary outputs have no `filed` path.
+
+On macOS, a pipeline that declares `open` passes the verified file as a startup argument on cold
+launch and sends an open-document event if the app is already running. Pipelines that omit `open`
+select their last declared temporary output and use the macOS open-document event for both launches.
+On Windows, ChemDraft passes the file path directly to the verified executable.
+`{outputFile:ext}` and `{previousOutput}` control temporary pipeline files.
+
+### Shared assistant tools and companion batches
+
+Declare `apiVersion: "^0.1.29"`, `assistant.tools.share`, and `contributes.assistantTools` to make
+up to eight tools available to other plugins' assistant MCP sessions. Register `onAssistantToolCall`
+in your Worker to handle them. The session catalog accommodates up to 48 tools including host and
+session-local tools. Each shared tool can set `timeoutSeconds` between 1 and 600, with a default of
+120. See [Shared assistant tools](shared-assistant-tools.md) for the manifest and handler contract.
+
+Declare `apiVersion: "^0.1.29"` and both handoff permissions to use the companion additions. A pipeline can
+declare up to eight `parameters` alongside `combinations` or by themselves. Each parameter has `name`,
+`label`, `pattern`, and `maxLength`. Use a lowercase ASCII letter followed by at most 31 ASCII letters
+or digits for the name. Labels are plain text
+up to 60 characters. Patterns must start with `^` and end with `$` and follow the grammar below.
+The host matches the entire value. Values are safe
+single arguments of up to `maxLength` characters, with a maximum of 64. They start with a letter,
+digit, or underscore and may additionally contain dots, plus signs, hyphens, commas, and equals
+signs. Consecutive dots are refused. An argument can use `{param.topology}` or a fixed prefix such
+as `topology={param.topology}`. Supply one value for every declared parameter. The build and rebuild
+confirmations show each label and value.
+
+### Companion parameter pattern grammar
+
+The SDK and native host accept the same patterns, with the same meaning in JavaScript `RegExp`
+(with the `u` flag) and Rust `regex`:
+
+- Printable ASCII only, at most 200 characters.
+- Literals are printable ASCII except `\ ^ $ . | ? * + ( ) [ ] { }`.
+- Escapes are `\` followed only by one of `\ ^ $ . | ? * + ( ) [ ] { } /` (or `-` inside a class).
+  No `\d`, `\w`, `\s`, `\b`, backreferences, or other escapes.
+- `.` matches any character except a line terminator; `^` and `$` are anchors and `|` is alternation.
+  The host also refuses `\r`, U+2028 and U+2029 for `.` to match both engines.
+- Groups `( … )` and `(?: … )` are never empty. Lookaround, named groups and inline flags are refused.
+- Classes `[…]` and `[^…]` are never empty; they hold literals, escapes and ascending ranges such as
+  `a-z`. A literal `-` goes first or last; `[`, `&`, `~` and a later `^` are refused.
+- Quantifiers `*`, `+`, `?`, `{n}`, `{n,}`, `{n,m}` (n ≤ m ≤ 1000) are each optionally lazy (`?`)
+  and follow a literal, escape, `.`, class or group, never an anchor or another quantifier.
+  Zero-width assertions are refused anywhere inside a quantified group, including nested groups and
+  alternatives; this includes `^`, `$`, `\b`, `\B` and similar assertions. Assertion escapes such as
+  `\b` and `\B` are also refused outside quantified groups.
+- The expanded size of at most 1000 keeps the native automaton within its compile limit. Each atom
+  counts 1 (an anchor 0; `.` 2; a negated class 2 + floor(items / 8)). An item is a literal, an
+  escape, a range or a literal `-`. A group counts the sum of its alternatives, and a quantifier
+  multiplies by its upper bound, or its lower bound plus one when unbounded.
+
+### Named inputs and candidate batches
+
+Declare `inputs: [{ name, extension }]` on one step for up to 32 named XYZ or CGD files. File names start with an ASCII
+letter and contain at most 32 ASCII letters, digits, or underscores. Names must be unique when
+compared without case and portable to Windows. Run with `inputs: { [name]: { extension, text } }` using
+the declared extension (`"xyz"` or `"cgd"`). The host writes each file as `<name>.<extension>` in a fresh directory. Refer to that directory with `{inputDir}`
+and to a declared stem with `{inputStem.<name>}`. Each file can contain up to 1 MiB of UTF-8 text,
+and all named files in one candidate can total up to 4 MiB. The host validates the XYZ files and
+groups identical formulas and atom counts in the build and rebuild confirmations. CGD topology files
+must be UTF-8 text without NUL. Single XYZ `input` with `{inputStem}`
+is also supported.
+
+Pass one to six `candidates: [{ parameters?, inputs?, input? }]` instead of the top-level parameters and inputs. The same
+`combination`, if required by the pipeline, applies to every candidate. The native candidate-list
+confirmation lists every candidate in order and follows the consent rule described above. The host checks the companion version once, then runs the remaining
+steps independently for each candidate, continuing after individual failures. The 600-second
+limit covers the entire batch, including preflight. The done result contains a `candidates` array
+with zero-based indexes, candidate status, and completed step reports. A failed candidate includes
+its failure code and message and can include a diagnostic. Candidate step reports cover the steps after the shared preflight. Batch runs open
+no files. After the run, call `apps.openCompanionOutput({ candidate: index })` once in the same invocation
+to open a successful candidate's output in the chosen app. If the index has no output, you can
+correct it and try again within the same invocation. Batch runs are incompatible with `retry`
+and `openOutput: true`.
+
+For example, a pipeline declaring a `topology` parameter and named `node` and `edge` inputs can be
+called as follows.
+
+```ts
+const result = await context.apps!.runCompanion({
+  appId,
+  pipeline: "mofBuild",
+  candidates: ["pcu", "dia"].map(topology => ({
+    parameters: { topology },
+    inputs: {
+      node: { extension: "xyz", text: nodeXyz },
+      edge: { extension: "xyz", text: edgeXyz }
+    }
+  }))
+});
+if (result.status === "done" && "candidates" in result) {
+  const candidate = result.candidates.find(row => row.status === "done");
+  if (candidate) await context.apps?.openCompanionOutput?.({ candidate: candidate.index });
+}
+```
+
+A shared assistant tool can use this capability when ChemDraft routes the call to its owning
+plugin and that plugin declares both handoff permissions. The relay is scoped to the individual
+invocation and ends on completion, cancellation, owner unload, request end, document window closure
+or reload, or after ten minutes. The remembered app handoff decision also applies to a send or
+build from a shared assistant tool. A remembered approval skips the consent box, and any warnings
+for that request still require the user to continue or cancel.
+
+### Bounded companion retry
+
+API 0.1.29. Some companion searches end in a poor result for one input and a good one for an input
+that differs very slightly. `runCompanion` accepts an optional `retry` so the host can try again in
+the same consented run, without asking the user again between attempts:
+
+```ts
+const result = await context.apps!.runCompanion({
+  appId, pipeline: "mofBuild", combination: "pcu-N16-1x1x1", openOutput: true,
+  input: { extension: "xyz", text: first },
+  retry: {
+    inputs: [nudgedA, nudgedB],  // one or two alternative texts
+    when: { step: "build", label: "Joint twist left", notEqual: 0 }
+  }
+});
+if (result.status === "done" && result.attempts && result.attempts > 1) {
+  // result.variant 0 is `input`; n is retry.inputs[n - 1].
+}
+```
+
+- **Inputs.** `retry` requires `input`. Supply every alternative up front: one or two texts with the
+  first input's extension and its 1 MiB UTF-8 limit. Each alternative must be the first input with
+  only atom coordinates changed: the same lines in the same order with the same line breaks, and
+  the atom count line, comment line and bond records byte for byte. Each atom record keeps its
+  element; only its three coordinates, and the spaces or tabs between its fields, may differ. No
+  atom may be more than 0.1 Å (`PluginAppHandoffLimits.retryDisplacementAngstroms`) from its
+  position in the first input, and each alternative must move at least one atom from where every
+  earlier input has it. Alternatives are refused when the first input has no bond records, or when
+  the host detects a changed or near-planar double-bond or allene configuration. It also checks every
+  atom with three or more bonded neighbours, regardless of element, by a signed volume in Å³ that
+  counts as near-planar at 1e-4 or less; "first three neighbours" means the three with the lowest
+  atom numbers.
+  - **Three neighbours:** the volume of the first three neighbours relative to the centre. A centre
+    near-planar in the first input is skipped. Any other must, in each alternative, keep the sign
+    of that volume and stay above 1e-4 Å³ in absolute value.
+  - **Four neighbours:** the signed volume of the four neighbours. A centre near-planar in the first
+    input must stay near-planar (1e-4 Å³ or less in absolute value). Any other must, in each
+    alternative, keep the sign of that volume and stay above 1e-4 Å³ in absolute value.
+  - **Five or more neighbours:** a centre with more than 24 neighbours, or with a neighbour farther
+    than 10 Å from it in the first input, is declined. When the centre and all its neighbours lie
+    within 1e-4 Å of one least-squares plane fitted to them in the first input, the centre is judged
+    by that plane alone: in each alternative every one of those points must lie within 1e-4 Å of
+    the plane fitted afresh to the alternative's coordinates, and every neighbour within 10 Å of the
+    centre. A neighbourhood whose root-mean-square spread along its second principal axis is under
+    0.001 Å is a line, not a plane. Any other centre is judged like a three-neighbour one by its
+    first three neighbours: it is declined when that volume is near-planar in the first input, and
+    otherwise must, in each alternative, keep the sign of that volume and stay above 1e-4 Å³ in
+    absolute value.
+
+  Before anything is shown or run, the host refuses any other request with
+  `bad-param`.
+- **Condition.** `when` is data, not code: a declared step ID, a row label of 1–80 plain characters
+  (no control or invisible format characters, no line breaks, no leading or trailing spaces), and one
+  finite number. The host reads the condition from the report the plugin receives, after it has
+  substituted known folder prefixes (see `open` above), so labels are matched against the
+  substituted text, and a label that substitution could rewrite is refused with `bad-param`: one
+  containing a backslash, `file:` or a percent-encoded separator (`%2F` or `%5C`, either case), a
+  `/` right after a percent escape such as `%3A`, or
+  `/` at the start or after a non-letter, non-digit character, except after
+  a parenthesized screw axis such as `P2(1)/c`. The replacement label `[local path removed]` is
+  also refused. The step must belong to the pipeline. After an attempt **completes**, the host looks
+  in that step's JSON report only at `tables[i].rows[j]`: the report must be an object whose `tables`
+  is an array. A table that is not an object with a `rows` array, and a row that is not an object,
+  contributes nothing. A row matches when its `label` string equals the declared label exactly.
+  The condition holds only when exactly one row matches and its `value` is a finite JSON number, or a
+  string whose trimmed text parses as one, and that number is not equal to `notEqual`. A missing
+  step, table or row, a duplicate step or row, or a missing, non-numeric, or non-finite value does
+  not hold, so the host does not retry. Every completed attempt has a JSON report for each step; an
+  attempt that fails has none to judge.
+- **When it retries.** Only after a completed attempt for which the condition holds, and only while an
+  untried input remains: at most three attempts. A crash, timeout, nonzero exit, unreadable or
+  missing output, refused launch, or declined box never leads to another attempt.
+- **One confirmation.** The build confirmation states the maximum number of builds, that the next
+  input keeps the atoms, bonds and comment line and moves no atom more than 0.1 Å, and when the host
+  builds again. No box appears between attempts. The invocation
+  still allows one `runCompanion` call. A later rebuild offer reruns only the input finally used.
+- **Checks on every launch.** Each attempt revalidates consent, the app and companion identity, the
+  plugin install, and the menu command, exactly as each step of a single run does. Every step of
+  every later attempt, and opening the final output, also needs the menu click to be still live:
+  revoking consent, uninstalling or disabling the plugin, a changed app or companion, closing or
+  reloading the document window, quitting, or choosing one of the plugin's menu commands again
+  stops the sequence before its next launch. Each attempt keeps the 600-second pipeline bound,
+  and the whole sequence is bounded by `PluginAppHandoffLimits.retrySequenceSeconds` (1200 seconds).
+- **Output.** Each attempt uses its own temporary folder, removed like a single run's. Only the final
+  attempt's output is opened when `openOutput` is set; earlier outputs are never opened. If every
+  attempt meets the condition, the last one is returned and opened as a single run would be.
+- **Result.** With `retry`, `done`, and a `failed` result once the first attempt has begun, carry
+  `attempts` (attempts started, 1–3) and `variant` (`attempts - 1`: 0 for `input`, n for `retry.inputs[n - 1]`); the
+  returned steps, output, or failure come from that variant. A later attempt counts once its first
+  companion step has started: one stopped before that (the time limit, revoked consent, an ended
+  menu click, quitting) is not counted, and its failure carries the counts of the attempts that ran.
+  A failure on a later attempt is returned as that failure, never as an earlier attempt's success. Requests without `retry` return
+  results without these fields.
+
+The plugin judges the final result itself and applies the same judgement to every variant.
 
 ## Request-bound plugin tools
 
@@ -1006,9 +1405,36 @@ of what was refused. On `applyPatch` and `insertTable` they appear on the reject
 failure's `error` object, sent only to a plugin declaring `^0.1.27` or later. Handle a refusal that
 carries neither, since most do not.
 
-| `reason` | Refused when | `details` |
-| --- | --- | --- |
-| `hydrogen_count_unrepresentable` | A write would store `hydrogenCount` other than 0 on an atom that cannot carry hydrogens of its own: an `H`, `D` or `T` atom, the unknown atom `*`, another label naming no element (no element symbol starts it), such as the generic labels `A`, `Q`, `M`, `X` and R-groups like `R1`, or an abbreviation such as `OMe`, `Ph` or `CF3`, whose hydrogens come from what it stands for. `details.element` gives the label. No label, formula or export reads such a count, so it would be lost silently. A label that names an element and spells its hydrogens (`NH2`, `CH3`, `NHMe`) is not refused. Omit `hydrogenCount` or set it to 0 (a request write fails with code `invalid`). A count the molecule already held unchanged is not refused. | `{ moleculeId, atomId, element, hydrogenCount }` |
+The host uses `hydrogen_count_unrepresentable` when a plugin write or proposal acceptance cannot
+preserve a stated hydrogen count. Request writes report this reason with code `invalid`.
+The refusal details contain `moleculeId`, `atomId`, `element` (the atom label), and `hydrogenCount`
+(the stated count).
+
+- The host refuses a nonzero count on an `H`, `D` or `T` atom, the unknown atom `*`, a generic label
+  naming no element such as `A` or `R1`, or an abbreviation such as `OMe`, `Ph` or `CF3`. This includes
+  a literal `Ac`, `Pr` or `Ts` on a bond, where the label means acetyl, n-propyl or tosyl. Omit
+  `hydrogenCount` or state 0 for these atoms.
+- When a label spells one heavy atom and its hydrogens, the stated count must match the text.
+  `OH` and `HO` both spell 1, `NH2` and `H2N` spell 2, and `CH3` and `H3C` spell 3. A literal
+  element label such as `C` spells 0. A mismatch adds `details.labelHydrogenCount` with the count
+  read from the text. Omit `hydrogenCount` or state that count. This check also applies to condensed
+  labels without `labelLiteral`. A composite label such as `NHMe` is outside this single-heavy-atom check.
+- A count the patch drops, including 0, is refused if the host cannot verify it on the resulting
+  atom. Bond edits and changes to the atom's chemical fields can drop the count. If the resulting
+  atom survives with the field omitted, both write paths allow a count guaranteed by the label,
+  including 0 on an abbreviation or a label naming no element. Proposal acceptance can also allow
+  a dropped count if the embedding application verifies that the resulting chemistry matches.
+  To set a count that would otherwise be dropped, update it after editing the atom or its bonds.
+- In a `batch`, a stated count stays requested until the batch ends. A later operation that writes
+  the molecule's atoms again without `hydrogenCount` on that atom (a move, say), or that changes
+  only bonds, does not withdraw it: the whole batch is refused unless the count is kept or one of
+  the allowances above applies. Stating a count on the atom again replaces the request. The request
+  ends, with no refusal, when a later operation removes the atom or the molecule, or changes what
+  the atom is (its element, typed label, charge, isotope, radical marks or scheme abbreviation)
+  without stating a count.
+- A lone `H`, `D` or `T` atom that states no count is a radical (H•). Stating 0 on such an atom in
+  the write that removes its last bond is refused on both write paths, because the dropped 0 would
+  commit the radical. Omit the count to commit the radical on purpose.
 
 ```ts
 try {
@@ -1021,8 +1447,8 @@ try {
 }
 ```
 
-Only plugin and assistant writes are refused this way. A document that already stores such a count
-(an older file, a restored session, a paste) opens and edits as stored, and the app flags the atom.
+A document that already stores an ignored or overridden count opens as stored. A plugin edit can
+keep the same count on the same atom if the label and how it treats the count are unchanged.
 
 ### Embedding hosts: object identity (1.2.3)
 
@@ -1051,8 +1477,33 @@ second write to the same object still resolves. For that, the embedder:
 - calls `retainObjectIdentity(before, after)` from `@chemdraft/chem-core` for each object value it
   edits itself instead of through chem-core's patches (only a same-id, same-type value continues an
   object);
-- reports the document each write committed through the request's `onCommitted`, so the write's
-  insertions are granted by the identity of the objects actually inserted.
+- reports the document each write committed through the request's `onCommitted`, called as the
+  write commits, so the write's insertions are granted by the identity of the objects actually
+  inserted. Prefer this: it names the committed state itself, and no later edit can be mistaken for it.
+
+An embedder that omits `onCommitted` gets one fallback, for an ordinary command only (restored in API
+0.1.28). Immediately after `applyDocumentPatch` returns, the host calls `getActiveDocument` once. The
+embedder must supply the document this write committed **when that read is invoked**. It may settle
+the read later, through a promise, but the value must be the state of this commit, captured at the
+call: under each inserted id, the host pins the one object in that snapshot that the write made new,
+by its identity. A provider that waits and then samples whichever document or object is current is
+not sufficient: by then a paste, an undo or another insert may have installed a different object
+under the inserted id, and that object would be taken for the insertion. The document key cannot
+catch this. It names a document, not one state of it, so the host's key checks before and after the
+read tell a tab switch or File > Open apart from this commit, but not this commit from a later edit
+of the same document. An embedder that lets another write replace the committed document before the
+read can capture it needs `onCommitted`. That includes the interval between committing, settling
+`applyDocumentPatch`, and the host resuming after it.
+
+That read grants nothing when the key differs from the command's before or after the read, when the
+command ends or its plugin unregisters while it is pending (the host stops waiting at once and ignores
+a late answer), when the read throws, rejects or returns no document, and when the snapshot holds no
+single new object under an inserted id. The grant is unavailable, nothing more: the write committed,
+`applyPatch` returns its receipt unchanged, and only a later write to that insertion is refused as out
+of scope. A refused or rolled-back commit is different: `applyPatch` rejects and the document is
+unchanged. A synchronous answer is used at once, with no extra wait. The legacy assistant tool path
+uses only a synchronous answer or `onCommitted`, request overrides read their own document and never
+make this read, and a bound request records its insertions itself.
 
 The first copy publishes only if the global property can be defined: it publishes the runtime as a
 fixed, hidden property that cannot be replaced. It exposes only what chem-core already exports: read an object's identity, test one, and
@@ -1229,6 +1680,36 @@ options and native messaging APIs are preserved. The shim is installed in the pl
 not reinstalled by the nested worker's blob wrapper, which is why deeper nesting still fails.
 macOS and web builds retain their native behavior. Classic workers and cross-origin URLs are not
 shimmed. This grants no additional permissions or network access.
+
+### Plugin setup
+
+Declare `apiVersion: "^0.1.29"` and `setup: true` in your manifest and supply
+`onSetup?: (context: PluginSetupContext) => void | Promise<void>` in the worker registration.
+ChemDraft runs setup after installing or updating the package. A timeout or error leaves setup incomplete
+and is retried on the next enable or app launch. Cancelling the picker records a declined receipt,
+which suppresses automatic retry for that version. In Add or Remove Plugins, users can select
+**Set Up <plugin name>…** to run declined setup again.
+
+The setup context exposes the same per-plugin `storage` as commands when the manifest declares
+`plugin.storage`. It exposes only `apps.chooseApp` from the app handoff API, gated by both
+`apps.handoff` and `native.execute` and the existing app handoff install policy. Save the returned
+opaque app ID in setup and read it from storage in later commands and shared assistant tools. They
+can use that ID with the same native app-choice store and the usual operation consent. The macOS
+and Windows picker is owned by the document window. Await each chooser call within `onSetup`.
+The host ends the chooser grant when setup returns or reaches its five-minute deadline. Each chooser
+has at most four minutes. A cancelled picker, timeout, or thrown error leaves the package installed.
+
+```ts
+runPluginWorker({
+  manifest: companionManifest, // setup: true, with plugin.storage, apps.handoff and native.execute
+  commandHandlers,
+  async onSetup({ apps, storage }) {
+    if (!apps || !storage) throw new Error("Companion setup requires the app chooser and plugin storage.");
+    const result = await apps.chooseApp({ purpose: "Choose the companion app." });
+    if (result.status === "chosen") await storage.set("companionAppId", result.app.appId);
+  }
+});
+```
 
 ## Distribute
 

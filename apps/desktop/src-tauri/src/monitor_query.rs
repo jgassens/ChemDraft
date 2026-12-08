@@ -143,59 +143,379 @@ impl MonitorGeometry {
         }
     }
 
-    fn logical(&self, position: (f64, f64), size: (f64, f64)) -> LogicalBounds {
-        let scale = self.scale();
-        let (left, top) = (position.0 / scale, position.1 / scale);
+    fn divided(position: (f64, f64), size: (f64, f64), divisor: f64) -> LogicalBounds {
+        let (left, top) = (position.0 / divisor, position.1 / divisor);
         LogicalBounds {
             left,
             top,
-            right: left + size.0 / scale,
-            bottom: top + size.1 / scale,
+            right: left + size.0 / divisor,
+            bottom: top + size.1 / divisor,
         }
     }
 
     /// The work area (without taskbar, panels or Dock), divided by the monitor's own scale.
     fn logical_work_area(&self) -> LogicalBounds {
-        self.logical(self.work_position, self.work_size)
+        Self::divided(self.work_position, self.work_size, self.scale())
     }
 
     /// The whole monitor, divided by its own scale.
+    #[cfg(test)]
     fn logical_bounds(&self) -> LogicalBounds {
-        self.logical(self.position, self.size)
+        Self::divided(self.position, self.size, self.scale())
     }
 }
 
-/// The logical bounds of the first monitor that contains the logical point (x, y).
-fn logical_bounds_containing(
+/// macOS lays every display out in one space of points, and Tauri's "physical" frames there are
+/// those points times each display's own scale, so dividing a display by its own scale is what
+/// puts all of them, and every window, back in that one space. Windows (and X11) lay the displays
+/// out in physical pixels, so one shared divisor keeps them side by side; dividing each by its own
+/// scale makes a 150% display beside a 100% one overlap it or leave a gap.
+#[cfg(target_os = "macos")]
+const DESKTOP_IN_POINTS: bool = true;
+#[cfg(not(target_os = "macos"))]
+const DESKTOP_IN_POINTS: bool = false;
+
+/// The coordinate space a point is given in, and the monitor areas are reported in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum PointSpace {
+    /// ChemDraft's global logical space: each monitor divided by its own scale. One-to-one on
+    /// macOS; on Windows mixed scales overlap (see `global_logical_to_physical` in lib.rs).
+    Global,
+    /// The calling window's own logical space, the one `window_logical_position` reports in and
+    /// its client coordinates add to: its physical position divided by its scale. On Windows that
+    /// is the physical desktop divided by the window's scale, so it holds every monitor without
+    /// overlap; on macOS it is the shared space of points (`DESKTOP_IN_POINTS`).
+    Window { scale: f64, desktop_in_points: bool },
+}
+
+impl PointSpace {
+    /// What a monitor's physical geometry is divided by to land in this space.
+    fn divisor(self, monitor: &MonitorGeometry) -> f64 {
+        match self {
+            PointSpace::Window {
+                scale,
+                desktop_in_points: false,
+            } if scale > 0.0 => scale,
+            PointSpace::Window {
+                desktop_in_points: false,
+                ..
+            } => 1.0,
+            PointSpace::Global
+            | PointSpace::Window {
+                desktop_in_points: true,
+                ..
+            } => monitor.scale(),
+        }
+    }
+}
+
+/// The monitor under a point: its whole bounds (the same four fields as before, at the top level,
+/// so callers that clamp to the full monitor keep working) and its work area, which leaves out the
+/// Dock and menu bar on macOS and the taskbar on Windows. Both come from the same `tauri::Monitor`
+/// on every platform, so neither side needs platform code here.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct MonitorLogicalArea {
+    #[serde(flatten)]
+    bounds: LogicalBounds,
+    work_area: LogicalBounds,
+    /// How many units of the reported space one logical pixel on this monitor spans: 1 in the
+    /// global space and on macOS; on Windows, in a window's space, this monitor's scale over the
+    /// window's (a native menu 200 px tall on a 150% monitor spans 300 units of a 100% window).
+    units_per_logical_pixel: f64,
+    /// The monitor's own scale factor. A Windows popover sized in device pixels spans those
+    /// pixels divided by this in the global space, so placement needs it to keep the window inside
+    /// the work area (see `placePopoverWindow` in the frontend).
+    scale: f64,
+    /// The CALLING window's visible-frame insets ([`VisibleFrameInsets`]), so a popover can keep
+    /// its visible frame, not its outer rectangle or its content, inside the work area.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    window_frame: Option<VisibleFrameInsets>,
+}
+
+/// The first monitor whose whole bounds, in `space`, contain the point (x, y) given in `space`.
+/// The whole bounds decide, so a point over the Dock or taskbar still finds its monitor.
+fn area_containing(
     monitors: &[MonitorGeometry],
     x: f64,
     y: f64,
-) -> Option<LogicalBounds> {
+    space: PointSpace,
+) -> Option<MonitorLogicalArea> {
     monitors
         .iter()
-        .map(MonitorGeometry::logical_bounds)
-        .find(|b| x >= b.left && x < b.right && y >= b.top && y < b.bottom)
+        .map(|monitor| {
+            let divisor = space.divisor(monitor);
+            MonitorLogicalArea {
+                bounds: MonitorGeometry::divided(monitor.position, monitor.size, divisor),
+                work_area: MonitorGeometry::divided(
+                    monitor.work_position,
+                    monitor.work_size,
+                    divisor,
+                ),
+                units_per_logical_pixel: monitor.scale() / divisor,
+                scale: monitor.scale(),
+                window_frame: None,
+            }
+        })
+        .find(|area| {
+            let b = area.bounds;
+            x >= b.left && x < b.right && y >= b.top && y < b.bottom
+        })
 }
 
-/// The calling window's monitor work area, in logical coordinates. `None` when there is no monitor.
+#[cfg(test)]
+fn logical_area_containing(
+    monitors: &[MonitorGeometry],
+    x: f64,
+    y: f64,
+) -> Option<MonitorLogicalArea> {
+    area_containing(monitors, x, y, PointSpace::Global)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WindowLogicalWorkArea {
+    #[serde(flatten)]
+    bounds: LogicalBounds,
+    physical_height: u32,
+}
+
+/// The calling window's monitor work area in logical coordinates, with its physical height.
+/// `None` when there is no monitor.
 #[tauri::command]
 pub(crate) fn current_window_logical_work_area(
     window: tauri::WebviewWindow,
-) -> Option<LogicalBounds> {
+) -> Option<WindowLogicalWorkArea> {
     let monitor = current_monitor(&window).ok().flatten()?;
-    Some(MonitorGeometry::of(&monitor).logical_work_area())
+    Some(WindowLogicalWorkArea {
+        bounds: MonitorGeometry::of(&monitor).logical_work_area(),
+        physical_height: monitor.work_area().size.height,
+    })
 }
 
-/// The logical bounds of the monitor under the logical point (x, y), if any.
+/// The logical bounds and work area of the monitor under the logical point (x, y), if any. With
+/// `window_space`, the point and the answer are in the calling window's own logical space (its
+/// `window_logical_position` plus client coordinates), which stays one-to-one with the desktop when
+/// the monitors' scales differ; otherwise in the global logical space. The answer also carries the
+/// calling window's visible-frame insets (`windowFrame`), for the popovers that place themselves.
 #[tauri::command]
 pub(crate) fn monitor_logical_bounds_at(
     window: tauri::WebviewWindow,
     x: f64,
     y: f64,
-) -> Option<LogicalBounds> {
+    window_space: Option<bool>,
+) -> Option<MonitorLogicalArea> {
+    let space = if window_space.unwrap_or(false) {
+        PointSpace::Window {
+            scale: window.scale_factor().ok()?,
+            desktop_in_points: DESKTOP_IN_POINTS,
+        }
+    } else {
+        PointSpace::Global
+    };
     let monitors = available_monitors(window.app_handle()).ok()?;
     let geometry: Vec<MonitorGeometry> = monitors.iter().map(MonitorGeometry::of).collect();
-    logical_bounds_containing(&geometry, x, y)
+    let area = area_containing(&geometry, x, y, space)?;
+    Some(MonitorLogicalArea {
+        window_frame: window_visible_frame(&window),
+        ..area
+    })
+}
+
+/// Where a window's VISIBLE frame sits relative to the position it is placed at and the content
+/// (client) size it is given, in the window's logical units (physical pixels over its scale):
+/// placed at (x, y) with content size (w, h), its visible frame spans
+/// `x + left .. x + left + w + right` and `y + top .. y + top + h + bottom`.
+///
+/// On Windows a window's position is its OUTER rectangle, which includes an invisible resize
+/// border (about 11 px at 200%), and the visible border adds a few pixels around the content: a
+/// popover clamped by its content size alone ended 15 px past the work area's right edge. The
+/// popovers subtract these when they clamp (`placePopoverWindow` in the frontend). Borderless
+/// macOS and Linux windows report all zeros.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub(crate) struct VisibleFrameInsets {
+    left: f64,
+    top: f64,
+    right: f64,
+    bottom: f64,
+}
+
+/// A rectangle in physical desktop pixels, right and bottom exclusive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PhysicalRect {
+    left: i64,
+    top: i64,
+    right: i64,
+    bottom: i64,
+}
+
+impl PhysicalRect {
+    fn width(&self) -> i64 {
+        self.right - self.left
+    }
+
+    fn height(&self) -> i64 {
+        self.bottom - self.top
+    }
+
+    fn contains(&self, other: &PhysicalRect) -> bool {
+        other.left >= self.left
+            && other.top >= self.top
+            && other.right <= self.right
+            && other.bottom <= self.bottom
+    }
+}
+
+/// The physical insets of one frame style (see [`VisibleFrameInsets`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PhysicalFrameInsets {
+    left: i64,
+    top: i64,
+    right: i64,
+    bottom: i64,
+}
+
+impl PhysicalFrameInsets {
+    /// The visible frame measured against the outer rectangle and the client size.
+    fn measured(outer: PhysicalRect, client: (i64, i64), visible: PhysicalRect) -> Self {
+        Self {
+            left: visible.left - outer.left,
+            top: visible.top - outer.top,
+            right: visible.width() - client.0,
+            bottom: visible.height() - client.1,
+        }
+    }
+
+    fn logical(self, scale: f64) -> VisibleFrameInsets {
+        let scale = if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        };
+        VisibleFrameInsets {
+            left: self.left as f64 / scale,
+            top: self.top as f64 / scale,
+            right: self.right as f64 / scale,
+            bottom: self.bottom as f64 / scale,
+        }
+    }
+}
+
+/// Frames of the same style at the same DPI have the same insets: the scale, and how much larger
+/// the outer rectangle is than the client area.
+type FrameStyleKey = (u64, i64, i64);
+
+/// The last exact reading per frame style. DWM may report a hidden (prewarmed, never shown) window's
+/// frame as its whole outer rectangle; a popover's first placement then uses the exact insets an
+/// earlier window of the same style had, when there was one.
+static MEASURED_FRAMES: std::sync::Mutex<Vec<(FrameStyleKey, PhysicalFrameInsets)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// The insets of a window with this `outer` rectangle and `client` size whose visible frame the
+/// platform reports as `visible` (None: no such report, as on macOS and Linux). Without a usable
+/// report the whole outer rectangle counts as visible, which keeps the visible frame inside
+/// wherever the outer one is. `known` holds earlier exact readings (see [`MEASURED_FRAMES`]).
+fn resolve_frame_insets(
+    outer: PhysicalRect,
+    client: (i64, i64),
+    visible: Option<PhysicalRect>,
+    scale: f64,
+    known: &mut Vec<(FrameStyleKey, PhysicalFrameInsets)>,
+) -> PhysicalFrameInsets {
+    let key = (
+        scale.to_bits(),
+        outer.width() - client.0,
+        outer.height() - client.1,
+    );
+    let whole = PhysicalFrameInsets::measured(outer, client, outer);
+    let usable = visible
+        .filter(|visible| visible.width() > 0 && visible.height() > 0 && outer.contains(visible));
+    match usable {
+        // Strictly inside the outer rectangle: an exact reading. Remember it for this style.
+        Some(visible) if visible != outer => {
+            let insets = PhysicalFrameInsets::measured(outer, client, visible);
+            known.retain(|(style, _)| *style != key);
+            known.push((key, insets));
+            insets
+        }
+        _ => known
+            .iter()
+            .find(|(style, _)| *style == key)
+            .map(|(_, insets)| *insets)
+            .unwrap_or(whole),
+    }
+}
+
+/// The window's visible frame on Windows: DWM's extended frame bounds, which leave out the
+/// invisible resize border that `GetWindowRect` (Tauri's outer position and size) includes.
+#[cfg(windows)]
+fn platform_visible_frame<R: Runtime>(window: &tauri::WebviewWindow<R>) -> Option<PhysicalRect> {
+    use windows_sys::Win32::Foundation::{HWND, RECT};
+    // dwmapi is a system library every Windows build links already (Tao uses it); windows-sys
+    // exposes it only behind a feature this crate does not enable.
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmGetWindowAttribute(
+            hwnd: HWND,
+            attribute: u32,
+            value: *mut core::ffi::c_void,
+            size: u32,
+        ) -> i32;
+    }
+    const DWMWA_EXTENDED_FRAME_BOUNDS: u32 = 9;
+    let hwnd = window.hwnd().ok()?.0 as HWND;
+    let mut rect = RECT::default();
+    // SAFETY: a read of a live window's attribute into a RECT of the size passed.
+    let status = unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            (&mut rect as *mut RECT).cast(),
+            std::mem::size_of::<RECT>() as u32,
+        )
+    };
+    (status >= 0).then_some(PhysicalRect {
+        left: rect.left.into(),
+        top: rect.top.into(),
+        right: rect.right.into(),
+        bottom: rect.bottom.into(),
+    })
+}
+
+/// macOS and Linux draw these borderless windows without a separate frame: the outer rectangle is
+/// what is visible.
+#[cfg(not(windows))]
+fn platform_visible_frame<R: Runtime>(_window: &tauri::WebviewWindow<R>) -> Option<PhysicalRect> {
+    None
+}
+
+/// The calling window's [`VisibleFrameInsets`], read natively. `None` when the window's geometry
+/// cannot be read.
+pub(crate) fn window_visible_frame<R: Runtime>(
+    window: &tauri::WebviewWindow<R>,
+) -> Option<VisibleFrameInsets> {
+    let scale = window.scale_factor().ok()?;
+    let position = window.outer_position().ok()?;
+    let size = window.outer_size().ok()?;
+    let client = window.inner_size().ok()?;
+    let outer = PhysicalRect {
+        left: position.x.into(),
+        top: position.y.into(),
+        right: i64::from(position.x) + i64::from(size.width),
+        bottom: i64::from(position.y) + i64::from(size.height),
+    };
+    let visible = platform_visible_frame(window);
+    let mut known = MEASURED_FRAMES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let insets = resolve_frame_insets(
+        outer,
+        (client.width.into(), client.height.into()),
+        visible,
+        scale,
+        &mut known,
+    );
+    Some(insets.logical(scale))
 }
 
 #[cfg(test)]
@@ -240,21 +560,305 @@ mod tests {
             monitor(1.0, 0.0, 0.0, 1920.0, 1080.0),
             monitor(2.0, 3840.0, 0.0, 5120.0, 2880.0),
         ];
-        let right = logical_bounds_containing(&monitors, 2000.0, 100.0).unwrap();
+        let right = logical_area_containing(&monitors, 2000.0, 100.0)
+            .unwrap()
+            .bounds;
         assert_eq!(
             (right.left, right.right, right.bottom),
             (1920.0, 4480.0, 1440.0)
         );
-        let left = logical_bounds_containing(&monitors, 0.0, 0.0).unwrap();
+        let left = logical_area_containing(&monitors, 0.0, 0.0).unwrap().bounds;
         assert_eq!(left.right, 1920.0);
         // Right and bottom edges belong to the next monitor, as in the frontend's old check.
         assert_eq!(
-            logical_bounds_containing(&monitors, 1920.0, 10.0)
+            logical_area_containing(&monitors, 1920.0, 10.0)
                 .unwrap()
+                .bounds
                 .left,
             1920.0
         );
-        assert_eq!(logical_bounds_containing(&monitors, 9000.0, 0.0), None);
-        assert_eq!(logical_bounds_containing(&[], 0.0, 0.0), None);
+        assert_eq!(logical_area_containing(&monitors, 9000.0, 0.0), None);
+        assert_eq!(logical_area_containing(&[], 0.0, 0.0), None);
+    }
+
+    #[test]
+    fn the_monitor_under_a_point_reports_its_work_area_in_its_own_scale() {
+        let monitors = [
+            monitor(1.0, 0.0, 0.0, 1920.0, 1080.0),
+            monitor(2.0, 3840.0, 0.0, 5120.0, 2880.0),
+        ];
+        // A point over the second monitor's Dock/taskbar strip still finds that monitor.
+        let area = logical_area_containing(&monitors, 2000.0, 1430.0).unwrap();
+        assert_eq!(
+            area.work_area,
+            LogicalBounds {
+                left: 1920.0,
+                top: 24.0,
+                right: 4480.0,
+                bottom: 1400.0
+            }
+        );
+        assert_eq!(area.bounds.bottom, 1440.0);
+    }
+
+    #[test]
+    fn the_monitor_area_keeps_the_bounds_at_the_top_level_and_adds_the_work_area() {
+        let area =
+            logical_area_containing(&[monitor(1.0, 0.0, 0.0, 800.0, 600.0)], 1.0, 1.0).unwrap();
+        assert_eq!(
+            serde_json::to_value(area).unwrap(),
+            serde_json::json!({
+                "left": 0.0, "top": 0.0, "right": 800.0, "bottom": 600.0,
+                "workArea": { "left": 0.0, "top": 24.0, "right": 800.0, "bottom": 560.0 },
+                "unitsPerLogicalPixel": 1.0,
+                "scale": 1.0
+            })
+        );
+    }
+
+    #[test]
+    fn the_monitor_area_reports_the_scale_of_the_monitor_under_the_point() {
+        // A 200% primary (2880x1306 physical, a 96 px taskbar) and a 100% monitor to its LEFT,
+        // at a negative origin.
+        let primary = MonitorGeometry {
+            scale: 2.0,
+            position: (0.0, 0.0),
+            size: (2880.0, 1306.0),
+            work_position: (0.0, 0.0),
+            work_size: (2880.0, 1210.0),
+        };
+        let left = monitor(1.0, -1920.0, 0.0, 1920.0, 1080.0);
+        let monitors = [primary, left];
+        let area = logical_area_containing(&monitors, 400.0, 300.0).unwrap();
+        assert_eq!(area.scale, 2.0);
+        assert_eq!(
+            area.work_area,
+            LogicalBounds {
+                left: 0.0,
+                top: 0.0,
+                right: 1440.0,
+                bottom: 605.0
+            }
+        );
+        let area = logical_area_containing(&monitors, -100.0, 300.0).unwrap();
+        assert_eq!(area.scale, 1.0);
+        assert_eq!((area.work_area.left, area.work_area.right), (-1920.0, 0.0));
+        // The scale stays the monitor's own in a window's space too.
+        let area = area_containing(&monitors, 400.0, 300.0, window_space(1.0, false)).unwrap();
+        assert_eq!((area.scale, area.units_per_logical_pixel), (2.0, 2.0));
+        let broken = monitor(0.0, 0.0, 0.0, 800.0, 600.0);
+        assert_eq!(
+            logical_area_containing(&[broken], 1.0, 1.0).unwrap().scale,
+            1.0
+        );
+    }
+
+    fn window_space(scale: f64, desktop_in_points: bool) -> PointSpace {
+        PointSpace::Window {
+            scale,
+            desktop_in_points,
+        }
+    }
+
+    #[test]
+    fn a_windows_pointer_on_a_150_percent_monitor_beside_a_100_percent_window_finds_that_monitor() {
+        // Physical desktop: a 100% 1920x1080 primary, and a 150% 3840x2160 monitor to its right.
+        let monitors = [
+            monitor(1.0, 0.0, 0.0, 1920.0, 1080.0),
+            monitor(1.5, 1920.0, 0.0, 3840.0, 2160.0),
+        ];
+        // The window is on the 100% monitor, so its space is the physical desktop. The pointer is
+        // low on the 150% monitor, at physical (2000, 1500).
+        let space = window_space(1.0, false);
+        let area = area_containing(&monitors, 2000.0, 1500.0, space).unwrap();
+        assert_eq!(
+            area.work_area,
+            LogicalBounds {
+                left: 1920.0,
+                top: 36.0,
+                right: 5760.0,
+                bottom: 2100.0
+            }
+        );
+        assert_eq!(area.units_per_logical_pixel, 1.5);
+        // Each monitor divided by its own scale puts the 150% one at logical 1280..3840 x 0..1440,
+        // which misses the pointer altogether.
+        assert_eq!(logical_area_containing(&monitors, 2000.0, 1500.0), None);
+        // A pointer just left of the boundary stays on the 100% monitor.
+        let own = area_containing(&monitors, 1900.0, 100.0, space).unwrap();
+        assert_eq!(own.bounds.right, 1920.0);
+        assert_eq!(own.units_per_logical_pixel, 1.0);
+    }
+
+    #[test]
+    fn a_windows_window_at_150_percent_reports_a_100_percent_neighbour_in_its_own_space() {
+        let monitors = [
+            monitor(1.5, 0.0, 0.0, 2880.0, 1620.0),
+            monitor(1.0, 2880.0, 0.0, 1920.0, 1080.0),
+        ];
+        // Physical (3000, 100) is (2000, 66.7) in the 150% window's space. Each monitor divided by
+        // its own scale would leave a gap there (1920..2880) and find nothing.
+        let space = window_space(1.5, false);
+        let area = area_containing(&monitors, 2000.0, 100.0 / 1.5, space).unwrap();
+        assert_eq!((area.bounds.left, area.bounds.right), (1920.0, 3200.0));
+        assert!((area.units_per_logical_pixel - 1.0 / 1.5).abs() < 1e-12);
+        assert_eq!(
+            logical_area_containing(&monitors, 2000.0, 100.0 / 1.5),
+            None
+        );
+    }
+
+    #[test]
+    fn a_macos_window_space_is_the_shared_space_of_points() {
+        // A 200% Retina panel (1440x900 points) and a 100% display to its right at point 1440.
+        let monitors = [
+            monitor(2.0, 0.0, 0.0, 2880.0, 1800.0),
+            monitor(1.0, 1440.0, 0.0, 1920.0, 1080.0),
+        ];
+        for window_scale in [1.0, 2.0] {
+            let space = window_space(window_scale, true);
+            let area = area_containing(&monitors, 1500.0, 1000.0, space).unwrap();
+            assert_eq!(
+                area.work_area,
+                LogicalBounds {
+                    left: 1440.0,
+                    top: 24.0,
+                    right: 3360.0,
+                    bottom: 1040.0
+                }
+            );
+            assert_eq!(area.units_per_logical_pixel, 1.0);
+            assert_eq!(
+                Some(area),
+                logical_area_containing(&monitors, 1500.0, 1000.0)
+            );
+        }
+    }
+
+    #[test]
+    fn a_zero_window_scale_counts_as_one() {
+        let monitors = [monitor(1.0, 0.0, 0.0, 800.0, 600.0)];
+        let area = area_containing(&monitors, 10.0, 10.0, window_space(0.0, false)).unwrap();
+        assert_eq!(area.bounds.right, 800.0);
+    }
+
+    fn rect(left: i64, top: i64, right: i64, bottom: i64) -> PhysicalRect {
+        PhysicalRect {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
+
+    #[test]
+    fn the_windows_frame_measured_at_200_percent_gives_the_visible_insets() {
+        // The Text-150 ring flyout at 200%: GetWindowRect 296x285 at x 3034, client 270x270, DWM
+        // visible frame 3045..3319 (top and bottom assumed 1 px and 4 px past the client).
+        let outer = rect(3034, 100, 3330, 385);
+        let visible = rect(3045, 101, 3319, 375);
+        let mut known = Vec::new();
+        let insets = resolve_frame_insets(outer, (270, 270), Some(visible), 2.0, &mut known);
+        assert_eq!(
+            insets,
+            PhysicalFrameInsets {
+                left: 11,
+                top: 1,
+                right: 4,
+                bottom: 4
+            }
+        );
+        assert_eq!(
+            insets.logical(2.0),
+            VisibleFrameInsets {
+                left: 5.5,
+                top: 0.5,
+                right: 2.0,
+                bottom: 2.0
+            }
+        );
+        // Placed at x with content width 270, the visible frame is x + 11 .. x + 11 + 270 + 4.
+        assert_eq!(3034 + insets.left, visible.left);
+        assert_eq!(3034 + insets.left + 270 + insets.right, visible.right);
+    }
+
+    #[test]
+    fn without_a_visible_frame_the_whole_outer_rectangle_counts() {
+        let outer = rect(0, 0, 296, 285);
+        let mut known = Vec::new();
+        let whole = PhysicalFrameInsets {
+            left: 0,
+            top: 0,
+            right: 26,
+            bottom: 15,
+        };
+        assert_eq!(
+            resolve_frame_insets(outer, (270, 270), None, 2.0, &mut known),
+            whole
+        );
+        // A report that is the outer rectangle, empty, or outside it says nothing more.
+        for visible in [outer, rect(5, 5, 5, 5), rect(-1, 0, 290, 280)] {
+            assert_eq!(
+                resolve_frame_insets(outer, (270, 270), Some(visible), 2.0, &mut known),
+                whole
+            );
+        }
+        assert!(known.is_empty());
+        // macOS and Linux borderless windows: outer and client agree, no insets at all.
+        assert_eq!(
+            resolve_frame_insets(rect(10, 10, 110, 60), (100, 50), None, 2.0, &mut known)
+                .logical(2.0),
+            VisibleFrameInsets {
+                left: 0.0,
+                top: 0.0,
+                right: 0.0,
+                bottom: 0.0
+            }
+        );
+    }
+
+    #[test]
+    fn the_monitor_area_reports_the_calling_windows_frame_when_it_has_one() {
+        let area =
+            logical_area_containing(&[monitor(2.0, 0.0, 0.0, 3304.0, 2074.0)], 1.0, 1.0).unwrap();
+        let frame = PhysicalFrameInsets {
+            left: 11,
+            top: 1,
+            right: 4,
+            bottom: 4,
+        }
+        .logical(2.0);
+        let value = serde_json::to_value(MonitorLogicalArea {
+            window_frame: Some(frame),
+            ..area
+        })
+        .unwrap();
+        assert_eq!(
+            value["windowFrame"],
+            serde_json::json!({ "left": 5.5, "top": 0.5, "right": 2.0, "bottom": 2.0 })
+        );
+    }
+
+    #[test]
+    fn a_hidden_window_uses_the_last_exact_reading_of_its_frame_style() {
+        let mut known = Vec::new();
+        let exact = resolve_frame_insets(
+            rect(3034, 100, 3330, 385),
+            (270, 270),
+            Some(rect(3045, 101, 3319, 375)),
+            2.0,
+            &mut known,
+        );
+        // Another window of the same style, hidden, whose DWM frame is its outer rectangle.
+        let hidden = rect(0, 0, 956, 945);
+        assert_eq!(
+            resolve_frame_insets(hidden, (930, 930), Some(hidden), 2.0, &mut known),
+            exact
+        );
+        // A different scale is a different style: the whole outer rectangle stands.
+        assert_eq!(
+            resolve_frame_insets(hidden, (930, 930), Some(hidden), 2.5, &mut known).left,
+            0
+        );
     }
 }

@@ -1,0 +1,53 @@
+{
+  "step": "M17",
+  "files": {
+    "files/nativePaths.ts": [
+      "ensureChemDraftFileExtension",
+      "ensureExportFileExtension",
+      "documentTabPathKey",
+      "nativePathBasename",
+      "resolveNativePathBasename",
+      "nativePathDirname",
+      "nativePathJoin",
+      "nativePathWithBasename"
+    ],
+    "files/nativeFiles.ts": [
+      "ResolvedOpenDocument",
+      "OpenDocumentContentsOptions",
+      "nativeOpenDocumentEvent",
+      "NATIVE_OPEN_DEDUPE_WINDOW_MS",
+      "NativeOpenReceipt",
+      "NativeOpenDocumentPayload",
+      "DocumentOpenRequest",
+      "downloadExportResult",
+      "writeNativeExportResult",
+      "pickNativeOpenPaths",
+      "pickNativeSavePath",
+      "pickNativeExportTarget",
+      "pickNativeExportPath",
+      "pickNativeMoleculeTemplateOpenPath",
+      "pickNativeMoleculeTemplateSavePath",
+      "TauriDialogModule",
+      "tauriDialogModulePromise",
+      "loadTauriDialogModule",
+      "prewarmNativeDialogModule",
+      "readNativeBinaryFile",
+      "confirmNativeOpen",
+      "takePendingNativeOpenDocuments",
+      "listenForNativeOpenDocuments",
+      "isNativeOpenDocumentPayload",
+      "writeNativeTextFile",
+      "writeNativeBinaryFile",
+      "downloadText",
+      "downloadBlob",
+      "arrayBufferFromBytes"
+    ],
+    "files/documentOpenStatus.ts": [
+      "resolveOpenResultDocument",
+      "formatSaveStatus",
+      "openSourceLabel",
+      "formatOpenStatus",
+      "formatOpenFailure"
+    ]
+  }
+}

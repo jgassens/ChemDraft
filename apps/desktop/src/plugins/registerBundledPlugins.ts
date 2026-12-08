@@ -1,6 +1,7 @@
 import { createMassRegistration, massFragmentManifest, massFragmentPluginId } from "@chemdraft/plugin-mass-fragment";
 import {
   PluginApiVersion,
+  readSharedAssistantTools,
   type PluginActiveDocumentChangedHandler,
   type PluginAssistantToolHandler,
   type PluginCommandHandler,
@@ -8,17 +9,20 @@ import {
   type PluginToolHandler,
   type PluginWorkerHandle
 } from "@chemdraft/plugin-api";
-import type { RegisterPluginOptions } from "@chemdraft/plugin-host";
+import { pluginCommandSignal, type RegisterPluginOptions } from "@chemdraft/plugin-host";
 import type { ShortcutPlatform } from "@chemdraft/shortcut-engine";
 
 import { detectDesktopShortcutPlatform } from "../keyboardShortcuts";
 import type { DesktopPluginRuntime } from "./createPluginRuntime";
 import { PluginWorkerBridge, PluginWorkerBridgeError } from "./PluginWorkerBridge";
 import { loadDisabledPluginIds } from "./pluginPreferences";
+import type { InstalledPluginRecord } from "./installedPluginStore";
+import { runInstalledPluginSetup } from "./pluginSetup";
 
 export interface BundledPluginDescriptor {
   manifest: PluginManifest;
   options: RegisterPluginOptions;
+  installedRecord?: InstalledPluginRecord;
   /** Present when the plugin's *execution* runs in a per-plugin Web Worker (ADR-0029, M34). The
    *  command handlers in `options` delegate to this bridge; `bridge.terminate()` is the full teardown
    *  M36's uninstall will call. Absent when the plugin runs in-process (no Worker, e.g. tests). */
@@ -95,15 +99,18 @@ export function createBundledPluginDescriptors(
  *  through exactly this path — that identity is what makes a packaged plugin behave the same as a
  *  bundled one, rather than merely similarly. */
 export function createWorkerRoutedOptions(manifest: PluginManifest, bridge: PluginWorkerBridge): RegisterPluginOptions {
+  const sharesAssistantTools = readSharedAssistantTools(manifest).length > 0;
   const commandHandlers: Record<string, PluginCommandHandler> = {};
   for (const command of manifest.contributes.commands) {
-    commandHandlers[command.id] = (context) => bridge.invokeCommand(command.id, context);
+    commandHandlers[command.id] = (context) => bridge.invokeCommand(command.id, context, pluginCommandSignal(context));
   }
   return {
+    execution: "worker",
     commandHandlers,
+    ...(manifest.setup ? { onSetup: (context, signal) => bridge.invokeSetup(context, signal) } : {}),
     onPanelClosed: (panelId) => bridge.notifyPanelClosed(panelId),
     get onAssistantToolCall(): PluginAssistantToolHandler | undefined {
-      return bridge.hasAssistantToolHandler()
+      return sharesAssistantTools || bridge.hasAssistantToolHandler()
         ? (context, call, signal) => bridge.invokeAssistantTool(context, call, signal)
         : undefined;
     },
@@ -192,7 +199,8 @@ export function applyEnabledPlugins(
       // ui.toolbar gate and whole-plugin rollback no matter how a plugin arrives.
       descriptor.activate?.();
       try {
-        runtime.registerPlugin(descriptor.manifest, descriptor.options);
+        runtime.registerPlugin(descriptor.manifest, descriptor.options, descriptor.installedRecord);
+        void runInstalledPluginSetup(runtime, descriptor);
       } catch (error) {
         descriptor.deactivate?.();
         throw error;

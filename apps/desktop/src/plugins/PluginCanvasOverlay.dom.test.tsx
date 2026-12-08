@@ -99,7 +99,8 @@ async function render(windowId = "main"): Promise<void> {
   await act(async () => root.render(<PluginCanvasOverlay overlay={{ ...overlay, showPanelLink, prompt: { ...overlay.prompt, maxLength } }} viewportRef={viewportRef}
     overlayLayerRef={overlayLayerRef} statusRowRef={statusRowRef}
     gestureActive={gestureActive} status={status} onAction={action} windowId={windowId} shortcutPlatform={platform}
-    requestPending={requestPending} documentState={documentState}
+    documentState={documentState}
+    onStop={requestPending ? () => { requestPending = false; } : undefined}
     statusSource={statusSource}
     transcriptSource={transcriptSource}
     contentSource={contentSource ?? contentRuntime} openSource={contentRuntime}
@@ -260,7 +261,7 @@ describe("PluginCanvasOverlay", () => {
     await act(async () => enter());
     await act(async () => enterText("Next"));
     await act(async () => enter());
-    expect(container.textContent).toContain("Wait for the current request to finish, or press Stop.");
+    expect(container.querySelector("[role=alert]")).toBeNull(); // Send has yet to be acknowledged.
     await act(async () => send.click());
     expect(action).toHaveBeenCalledOnce();
     expect(textarea.value).toBe("Next");
@@ -278,7 +279,8 @@ describe("PluginCanvasOverlay", () => {
     await act(async () => enter());
     await act(async () => send.click());
     expect(action).toHaveBeenCalledOnce();
-    expect(container.textContent).toContain("Wait for the current request to finish, or press Stop.");
+    expect(container.textContent).toContain("This prompt is unavailable.");
+    expect(container.querySelector(".plugin-canvas-overlay-header .plugin-report-action")).toBeNull();
     expect(textarea.value).toBe("Next");
     expect(textarea.disabled).toBe(false);
     await act(async () => contentRuntime.host.createCommandContext("widget").overlays!.setContent({
@@ -290,19 +292,23 @@ describe("PluginCanvasOverlay", () => {
     expect(textarea.value).toBe("");
   });
 
-  it.each(["macos", "windows"] as const)("clears a busy hint independently on host completion, prompt re-enable, or document change on %s", async targetPlatform => {
+  it.each(["macos", "windows"] as const)("shows Stop while the host is busy and clears the busy hint when Stop makes it idle on %s", async targetPlatform => {
     platform = targetPlatform; await render(); await expand();
     const api = contentRuntime.host.createCommandContext("widget").overlays!;
     const textarea = container.querySelector("textarea")!;
     await act(async () => enterText("Next request"));
-    for (const reason of ["host completion", "prompt re-enabled", "document changed"]) {
+    for (const reason of ["Stop", "document changed"]) {
       requestPending = true; await render();
       await act(async () => api.setContent({ overlayId: overlay.id, sections: [], prompt: { disabled: true } }));
       await act(async () => textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
       expect(container.querySelector("[role=alert]")?.textContent).toBe("Wait for the current request to finish, or press Stop.");
-      if (reason === "host completion") { requestPending = false; await render(); }
-      else if (reason === "prompt re-enabled") await act(async () => api.setContent({ overlayId: overlay.id, sections: [] }));
-      else { documentState = {}; await render(); }
+      const stop = container.querySelector<HTMLButtonElement>(".plugin-canvas-overlay-header .plugin-report-action")!;
+      expect(stop.textContent).toBe("Stop");
+      if (reason === "Stop") {
+        await act(async () => stop.click());
+        await render();
+        expect(stop.isConnected).toBe(false);
+      } else { documentState = {}; await render(); }
       expect(container.querySelector("[role=alert]")).toBeNull();
       expect(textarea.value).toBe("Next request");
       expect(action).not.toHaveBeenCalled();
@@ -460,6 +466,8 @@ describe("PluginCanvasOverlay", () => {
     viewportHeight = 800; root = createRoot(container); await render(); await expand();
     expect(widget().style.height).toBe("280px");
     expect(widget().style.maxHeight).toBe("672px");
+    expect(container.querySelector(".plugin-canvas-overlay-transcript")).toBeNull();
+    await act(async () => transcriptSource.set([{ role: "assistant", text: "Reply" }]));
     expect(container.querySelector('[role="log"]')!.compareDocumentPosition(container.querySelector("textarea")!)
       & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     const header = container.querySelector(".plugin-canvas-overlay-header")!;
@@ -471,10 +479,10 @@ describe("PluginCanvasOverlay", () => {
 
   it("resumes following replies after the reader submits their own prompt", async () => {
     await expand();
+    await act(async () => transcriptSource.set([{ role: "assistant", text: "Previous" }]));
     const log = container.querySelector<HTMLElement>('[role="log"]')!;
     let scrollHeight = 200;
     Object.defineProperties(log, { scrollHeight: { get: () => scrollHeight }, clientHeight: { value: 48 } });
-    await act(async () => transcriptSource.set([{ role: "assistant", text: "Previous" }]));
     await act(async () => { log.scrollTop = 20; log.dispatchEvent(new Event("scroll")); });
     await act(async () => enterText("Next question"));
     await act(async () => container.querySelector<HTMLButtonElement>(".plugin-report-action-primary")!.click());
@@ -586,6 +594,8 @@ describe("PluginCanvasOverlay", () => {
     const content = container.querySelector<HTMLElement>(".plugin-canvas-overlay-content")!;
     expect(content.querySelector(".plugin-report")?.textContent).toContain("Choose an AI");
     expect(content.querySelector("img")?.alt).toBe("Preview");
+    expect(content.nextElementSibling?.getAttribute("role")).toBeNull();
+    await act(async () => transcriptSource.set([{ role: "assistant", text: "Reply" }]));
     expect(content.nextElementSibling?.getAttribute("role")).toBe("log");
     Object.defineProperty(content.firstElementChild!, "scrollHeight", { value: 1000 });
     await act(async () => window.dispatchEvent(new Event("resize")));
@@ -637,6 +647,8 @@ describe("PluginCanvasOverlay", () => {
 
   it("renders roles and errors, follows only a reader at the bottom, and keeps focus and drafts", async () => {
     await expand(); await act(async () => enterText("Reply"));
+    expect(container.querySelector(".plugin-canvas-overlay-transcript")).toBeNull();
+    await act(async () => transcriptSource.set([{ role: "user", text: "Question" }]));
     const textarea = container.querySelector("textarea")!;
     const log = container.querySelector<HTMLElement>('[role="log"]')!;
     let scrollHeight = 200;
@@ -657,7 +669,8 @@ describe("PluginCanvasOverlay", () => {
     scrollHeight = 400;
     await act(async () => transcriptSource.set([{ role: "assistant", text: "Newest" }]));
     expect(log.scrollTop).toBe(400);
-    await act(async () => transcriptSource.set([])); expect(log.textContent).toBe("");
+    await act(async () => transcriptSource.set([]));
+    expect(container.querySelector(".plugin-canvas-overlay-transcript")).toBeNull();
     expect(transcriptSource.subscriberCount).toBe(1);
     await act(async () => root.unmount()); expect(transcriptSource.subscriberCount).toBe(0);
     root = createRoot(container); await render("second-window"); await expand();

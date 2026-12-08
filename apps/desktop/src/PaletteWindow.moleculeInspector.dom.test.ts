@@ -16,6 +16,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { applyPatches, createEmptyDocument, DefaultNativeTextStyle, type MoleculeObject } from "@chemdraft/chem-core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { PaletteWindow } from "./PaletteWindow";
+import { readMainWindowSources } from "./testSupport/mainWindowSources";
 import { createMoleculeInspectorModel } from "./moleculeInspectorModel";
 import { moleculeStructureBondLengthCommandId, moleculeDoubleBondPositionCommandId } from "./commands";
 import { planPageSvgRender, type PageSvgFragment } from "@chemdraft/layout-engine";
@@ -244,7 +245,7 @@ describe("the detached Molecular Inspector palette can actually act", () => {
   it("routes an interpretation change to the main window, which owns the analysis", async () => {
     const source = await readFile(resolve(process.cwd(), "apps/desktop/src/PaletteWindow.tsx"), "utf8");
     expect(source).toContain("sendPaletteInspectorAction");
-    const main = await readFile(resolve(process.cwd(), "apps/desktop/src/MainWindow.tsx"), "utf8");
+    const main = readMainWindowSources();
     expect(main).toContain("listenForPaletteInspectorActions");
   });
 });

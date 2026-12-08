@@ -5,7 +5,7 @@
 <h1 align="center">ChemDraft</h1>
 
 <p align="center">
-  <b>A free, open-source chemical drawing app for macOS and Windows.</b>
+  <b>A free, open-source chemical drawing app for macOS and Windows, with a beta for Linux.</b>
 </p>
 
 <p align="center">
@@ -14,6 +14,10 @@
   <a href="#plugins">Plugins</a> ·
   <a href="#use-chemdraft-from-scripts-and-ai-assistants">Agents</a> ·
   <a href="https://github.com/jgassens/ChemDraft/issues">Report a problem</a>
+</p>
+
+<p align="center">
+  <a href="https://buymeacoffee.com/gassensmith"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me a Coffee" height="45"></a>
 </p>
 
 <p align="center">
@@ -52,6 +56,31 @@ comes from, plus β: ChemDraft 1.2.3β is the Linux beta of 1.2.3, attached to t
 - It leaves beta once it passes testing on real desktops (GNOME, KDE and Cinnamon, on X11 and
   Wayland) and has its own update system. See the [roadmap](ROADMAP.md#linux) and
   [docs/releasing/linux.md](docs/releasing/linux.md).
+
+To install the Linux beta:
+
+1. Open the [latest release](https://github.com/jgassens/ChemDraft/releases/latest) and look for
+   the files that end in `_amd64.deb` and `_amd64.AppImage`. Not every release has them, because
+   macOS and Windows releases do not wait for Linux. If the latest release has none, take the
+   newest release that has them from the [releases page](https://github.com/jgassens/ChemDraft/releases).
+2. Download the `.deb` or the AppImage, and `SHA256SUMS-linux.txt`. To check the download, run
+   `sha256sum --ignore-missing -c SHA256SUMS-linux.txt` in the same folder, and make sure the
+   `OK` line names the file you are about to install. If your browser renamed the download (for
+   example `ChemDraft_1.2.3-beta_amd64(1).deb`), the check skips it; give it its original name
+   first.
+3. Install it. Use the name of the file you downloaded; the examples are for 1.2.3β.
+   - `.deb`: `sudo apt install ./ChemDraft_1.2.3-beta_amd64.deb`, then start ChemDraft from your
+     app menu or with `chemdraft`. To remove it: `sudo apt remove chem-draft`.
+   - AppImage: `chmod +x ChemDraft_1.2.3-beta_amd64.AppImage`, then
+     `./ChemDraft_1.2.3-beta_amd64.AppImage`. If it stops with "Cannot mount AppImage, please
+     check your FUSE setup", run `./ChemDraft_1.2.3-beta_amd64.AppImage --appimage-extract-and-run`
+     instead, or install your distribution's FUSE 2 package (`libfuse2t64` on Ubuntu 24.04,
+     `libfuse2` on Ubuntu 22.04).
+
+If something goes wrong, [open an issue](https://github.com/jgassens/ChemDraft/issues). Say which
+distribution and desktop you use (for example Ubuntu 24.04 with GNOME), whether it runs on X11 or
+Wayland, and which package you installed. Start ChemDraft from a terminal (`chemdraft`, or the
+AppImage) and paste what it prints.
 
 ## What ChemDraft does
 
@@ -180,6 +209,11 @@ node scripts/build-opsin-runtime.mjs   # once per machine; never copy it between
   `./run-app -t x86_64-apple-darwin` builds the Intel app; `./run-app --dev` runs with hot reload.
 - **Windows:** `pnpm dev`, or `pnpm --filter @chemdraft/desktop build --bundles nsis` for an
   installer.
+- **Linux (beta):** on Ubuntu 22.04 or later, Debian 12 or later and their relatives, first install
+  the system libraries:
+  `sudo apt install build-essential pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev libsoup-3.0-dev libssl-dev libxdo-dev patchelf`.
+  Then `pnpm dev` runs with hot reload. Building the `.deb` and AppImage is described in
+  [docs/releasing/linux.md](docs/releasing/linux.md).
 
 Builds from a branch other than `main` run as a separate app, "ChemDraft (dev)", so they never
 replace an installed ChemDraft.
@@ -205,13 +239,17 @@ Bug reports, feature requests and pull requests are all welcome.
 
 - In the app, **Help ▸ Report a Bug…** starts a report for you. Or open a
   [GitHub issue](https://github.com/jgassens/ChemDraft/issues) with the app version, your operating
-  system and the steps that reproduce the problem.
+  system (on Linux, also your desktop and whether it runs on X11 or Wayland) and the steps that
+  reproduce the problem.
 - Code changes go in through pull requests. Every change has to work on macOS Apple silicon, macOS
-  Intel and Windows, and CI must pass on all of its hosts before it merges. Read
+  Intel and Windows and keep the Linux build working, and CI must pass on all of its hosts
+  (Linux included) before it merges. Read
   [AGENTS.md](AGENTS.md) first; it applies to human contributors and AI coding assistants alike.
 - Upcoming work is on the [roadmap](ROADMAP.md).
 
 If ChemDraft helps your work, you can [support its development](https://buymeacoffee.com/gassensmith).
+
+Read the [code signing policy](https://chemdraft.ai/code-signing) and the [privacy policy](https://chemdraft.ai/privacy).
 
 ## License
 

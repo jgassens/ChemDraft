@@ -73,13 +73,18 @@ Its HTTPS links open in the system browser.
 ## Guided tour
 
 The app-wide `guidedTour` session uses the document-owned dialog host and remembers its frame
-by kind. Its allowlist covers the three practice commands, shortcut selection, Skip and Finish.
+by kind. Its allowlist covers the practice commands, Skip and Finish. The tour offers no shortcut
+choice: there is one shortcut set, and its Keyboard step's Try it opens Preferences ▸ Keyboard.
 The dialog sends only the typed action and the owner invokes registered commands. The practice
 drawing is a separate clean tab populated through the structure template workflow.
 
-The native `preferences.json` file in app data stores the shortcut scheme and the guided-tour
-seen flag. An absent flag is unseen for both new installs and upgrades. The previous shortcut
-setting remains readable as the migration fallback until a scheme is saved to the native file.
+The native `preferences.json` file in app data stores the shortcut set's id, the user's custom
+keys and the guided-tour seen flag. An absent flag is unseen for both new installs and upgrades.
+There is one shortcut set, native and webview alike: the native menu, `set_keybinding_scheme` and
+the tour's snapshot know only its id. The native file keeps whatever set id and custom keys an older
+version stored, verbatim, so an old file always loads; the webview's one-time move
+(`shortcutDefaultMigration.ts`) reads them on launch and maps the install onto the single set,
+merging the file's and the cache's custom keys entry by entry so none is lost.
 The desktop writes the seen flag on Skip, Finish or title-bar close. The browser preview has its
 own local setting. Document-window tests can set `tourMode` to `force` or `suppress`.
 
@@ -697,3 +702,22 @@ and sends only normalized RGB hex on OK. The owner persists the slot without app
 drawing, and Clear invokes the slot's registered clear command. Changing slots replaces the
 previous draft; reopening the same slot retains it. Settings notifications and storage events
 refresh every palette webview. No plugin API or dialog-owner permission is broadened.
+
+## App handoff
+
+Rust opens the document-owned `appHandoff` window through the shared dialog host. It uses
+the standard opaque dialog route, per-kind frame persistence, and platform ownership and
+focus behavior. Confirmation shows the input formula and atom count calculated by Rust,
+with the suggested combination preselected among the declared combinations. The dialog sends
+the selected combination ID or Cancel. Rust checks the action against the session snapshot
+and settles it over a one-shot channel. Title-bar close settles as Cancel.
+
+The result uses a separate session. When Rust offers a rebuild, the box shows the completed
+combination, the reported joint twist score when available, and the repeat offered for Rebuild.
+The Rebuild action carries no parameters. Rust reruns the held input with its bound rebuild
+combination and returns the outcome through the original handoff call. The dialog snapshot
+fits the 3400-byte private transport budget and contains display data and choices only.
+Plugin Manager displays app locations and a separate consent row for file handoff and each
+approved pipeline. Each operation can be revoked independently. A conflicting app group has one
+entry covering all its operations. Revoking that entry removes the whole group. Worker replies carry
+path-free results.

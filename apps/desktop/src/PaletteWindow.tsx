@@ -2,6 +2,7 @@ import { isDrawingToolCommand } from "./drawingTools";
 import { installPopoverEscapeRouting } from "./window-manager/popoverEscape";
 import { isScrollOwnerPress } from "./window-manager/scrollOwnerPress";
 import { listenCurrentWindowEvent } from "./window-manager/tauriEvents";
+import type { ToolbarToolChoiceClaim } from "./window-manager/toolbarToolChoice";
 import type { AnalysisReport } from "@chemdraft/analysis-core";
 import type { DocumentZoomState } from "./documentZoom";
 import { listenForToolsetZoom, requestToolsetZoom } from "./window-manager";
@@ -22,15 +23,16 @@ import { createTableInspectorModel, type TableInspectorControl, type TableInspec
 import { createPhase4Document } from "./documentWorkflow";
 import { createDesktopShortcutRegistry, detectDesktopShortcutPlatform } from "./keyboardShortcuts";
 import type { ShortcutPlatform } from "@chemdraft/shortcut-engine";
-import { NATIVE_MENU_COMMAND_IDS, paletteMenuShortcut } from "./paletteMenuShortcuts";
+import { paletteLeavesChordToNativeMenu, paletteMenuShortcut } from "./paletteMenuShortcuts";
 import { installNativeFlyoutKeyboard } from "./nativeFlyoutKeyboard";
+import { installToolsetContextMenu } from "./nativeToolsetContextMenu";
 import { createPaletteTooltipDismissal, dispatchPaletteTooltipDismiss } from "./paletteTooltipDismissal";
 import { pollPlacementAgainstFit, pollWorkAreaChanges, workAreaPlacementKey } from "./window-manager/workAreaPoll";
 import { disabledControlAtPointer, installPaletteInputFocus, isPaletteInputFocusPending, paletteInputFocusControl, PALETTE_INPUT_FOCUS_COMMIT_EVENT } from "./plugins/pluginPanelInputFocus";
 import { editHistoryDirection, forceDocumentHistoryCommandId, isCleanPaletteNumberInput, isTextEditingElement } from "./editHistoryRouting";
 import { applyKeybindingSchemeToCommands } from "./keybindingScheme";
 import { useCompoundLayoutSettings } from "./useCompoundLayoutTools";
-import { loadKeybindingSettings } from "./keybindingSettings";
+import { KEYBINDING_SCHEME, loadKeybindingSettings } from "./keybindingSettings";
 import { TOOLBAR_SELECTION_KINDS, type ToolbarSelectionModel } from "./toolbars/toolbarSelectionKind";
 import { filterToolbarCustomizationCommands } from "./toolbars/toolbarCustomizationCommands";
 import { ToolbarCustomizeController } from "./toolbars/CustomizeMainToolbar/ToolbarCustomizeController";
@@ -57,8 +59,10 @@ import {
   closeToolsetPopoverWindow,
   isToolsetPopoverWindowVisible,
   newToolsetPopoverOpening,
+  cssToNativeLogicalFactor,
   currentWindowLogicalPosition,
   currentWindowLogicalWorkArea,
+  currentPaletteWindowSize,
   clampCurrentInspectorFrame,
   isDesktopRuntime,
   fitCurrentPaletteWindow,
@@ -103,7 +107,8 @@ import {
   type ToolsetArtStylePayload,
   type ToolsetMoleculeInspectorPayload,
   type ToolsetPopoverAnchor,
-  type ToolsetPopoverContent
+  type ToolsetPopoverContent,
+  type ToolsetWindowSize
 } from "./window-manager";
 
 type PaletteWindowDrag = {
@@ -158,13 +163,16 @@ const LINUX_PALETTE_OVERFLOW_TOLERANCE_PX = 1;
  * `fittedWidth` is the width Rust last accepted. The scroller turns on only after Rust has been given
  * this natural width (so a window that has not been fitted yet never flashes a scrollbar) and stays
  * on while the natural width still exceeds the viewport.
+ * `gripWidth` is the window chrome beside the body (the grip rail), so a capped body plus the rail
+ * fills the viewport exactly.
  */
 function fitLinuxPaletteHorizontalOverflow(
   shell: HTMLElement,
   body: HTMLElement,
   measured: DOMRect,
   fittedWidth: number | undefined,
-  viewportWidth: number
+  viewportWidth: number,
+  gripWidth: number
 ): { width: number; height: number } {
   const wasOverflowing = body.dataset.paletteHorizontalOverflow === "true";
   let width = Math.ceil(wasOverflowing ? measured.width + body.scrollWidth - body.clientWidth : measured.width);
@@ -176,7 +184,7 @@ function fitLinuxPaletteHorizontalOverflow(
   }
   const overflow = (wasOverflowing || width === fittedWidth)
     && width - viewportWidth > LINUX_PALETTE_OVERFLOW_TOLERANCE_PX;
-  const maxWidth = overflow ? `${Math.max(0, Math.floor(viewportWidth))}px` : "";
+  const maxWidth = overflow ? `${Math.max(0, Math.floor(viewportWidth - gripWidth))}px` : "";
   let rect = measured;
   if (overflow !== wasOverflowing || body.style.maxWidth !== maxWidth) {
     if (overflow) body.dataset.paletteHorizontalOverflow = "true";
@@ -190,6 +198,24 @@ function fitLinuxPaletteHorizontalOverflow(
   // Everything but the scroller's box, plus the scroller's full content and its scrollbar. Correct
   // whether the engine adds the bar to the auto height or takes it out of the content area.
   return { width, height: Math.ceil(rect.height - body.offsetHeight + body.scrollHeight + scrollbar) };
+}
+
+const PALETTE_FIT_ATTEMPTS = 3;
+const PALETTE_FIT_SETTLE_MS = 50;
+
+function readPalettePageRatio(): number {
+  const ratio = window.devicePixelRatio;
+  return Number.isFinite(ratio) && ratio > 0 ? ratio : 1;
+}
+
+function paletteClientSizeMatches(
+  live: ToolsetWindowSize | undefined, target: ToolsetWindowSize, mustCover: boolean
+): boolean {
+  // Native size conversions can round either dimension by one physical pixel.
+  return live !== undefined
+    && Math.abs(live.width - target.width) <= 1
+    && Math.abs(live.height - target.height) <= 1
+    && (!mustCover || (live.width >= target.width && live.height >= target.height));
 }
 
 export function PaletteWindow({
@@ -209,10 +235,11 @@ export function PaletteWindow({
   const dragRef = useRef<PaletteWindowDrag | null>(null);
   const shellRef = useRef<HTMLElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
+  const gripRef = useRef<HTMLDivElement | null>(null);
   const settlingBeforeForwardRef = useRef(false);
   const lastLoggedSizeRef = useRef<string>("");
   const sizeAnimationFrameRef = useRef<number | undefined>(undefined);
-  // Linux: the content width Rust last accepted, kept across size-effect reruns.
+  // Linux: the verified natural content width, kept across size-effect reruns.
   const fittedPaletteWidthRef = useRef<number | undefined>(undefined);
   const compoundLayoutSettings = useCompoundLayoutSettings();
   const compoundLayoutsEnabled = compoundLayoutSettings.enabled;
@@ -232,8 +259,7 @@ export function PaletteWindow({
   const commandSpecsRef = useRef(commandSpecs);
   const commandSpecsSignatureRef = useRef(toolsetCommandSpecsSignature(commandSpecs));
   const [keybindingSettings, setKeybindingSettings] = useState(loadKeybindingSettings);
-  const { scheme: keybindingScheme } = keybindingSettings;
-  const shortcutOverrides = keybindingSettings.overrides?.[keybindingScheme];
+  const shortcutOverrides = keybindingSettings.overrides?.[KEYBINDING_SCHEME];
   useEffect(() => installPopoverEscapeRouting(), []);
 
   useEffect(() => {
@@ -307,15 +333,15 @@ export function PaletteWindow({
   );
   // The main window owns live command metadata/availability and publishes snapshots to detached
   // palettes. The state initializer above is only a first-paint fallback before that handshake.
-  // Snapshots arrive already remapped for the active keybinding scheme; re-applying here covers the
-  // first-paint fallback and live scheme flips (the transform is idempotent by command id).
+  // Snapshots arrive already remapped to the shortcut set and custom keys; re-applying here covers the
+  // first-paint fallback and live custom-key changes (the transform is idempotent by command id).
   // The fallback specs are built before the sidecar status is known: filter them too, so the
   // Customize gallery and shortcuts never offer what the palette leaves out.
   const allCommands = useMemo(
     () => applyKeybindingSchemeToCommands(
-      withoutSessionUnavailableCommands(commandSpecs, unavailableCommandIds), keybindingScheme, shortcutOverrides
+      withoutSessionUnavailableCommands(commandSpecs, unavailableCommandIds), shortcutOverrides
     ),
-    [commandSpecs, keybindingScheme, shortcutOverrides, unavailableCommandIds]
+    [commandSpecs, shortcutOverrides, unavailableCommandIds]
   );
   const galleryCommands = useMemo(
     () => filterToolbarCustomizationCommands(allCommands, compoundLayoutSettings),
@@ -350,6 +376,19 @@ export function PaletteWindow({
       }
     };
   }, []);
+
+  // On macOS the pointer feed is the only hover source, so native :hover, which a click can leave
+  // stuck on the clicked button in a panel that never becomes the key window, is switched off by
+  // this body class (see the scoped hover rules in App.css). Windows and Linux keep native hover.
+  useEffect(() => {
+    if (platform !== "macos") {
+      return undefined;
+    }
+    document.body.classList.add("palette-hover-synthetic");
+    return () => {
+      document.body.classList.remove("palette-hover-synthetic");
+    };
+  }, [platform]);
 
   useEffect(() => {
     let active = true;
@@ -522,8 +561,31 @@ export function PaletteWindow({
   // after a checkbox/slider/select click. Command buttons keep the document's keyboard.
   useEffect(() => {
     const shell = shellRef.current;
-    if (shell) return installPaletteInputFocus(shell, platform,
+    if (!shell) return;
+    const uninstallLease = installPaletteInputFocus(shell, platform,
       (event) => !!paletteMenuShortcut(event, shortcutRegistryRef.current));
+    // Return in an inspector number field commits (React's handler, which runs first and
+    // prevents the default) and then ends the edit, like Return in a text field (C-00 8c).
+    // Moving focus from the field to the shell is a focus change with a destination, so the
+    // lease finishes synchronously and asks native code to hand the keyboard back to the
+    // document window on macOS and Windows alike. A plain blur would wait for the settled-blur
+    // check, and a one-key tool shortcut already queued behind Return would find the lease
+    // still pending and be dropped. Then leave the shell too, as a settled blur does.
+    const releaseNumberOnReturn = (event: KeyboardEvent) => {
+      const target = event.target;
+      if (event.key !== "Enter" || event.isComposing || !event.defaultPrevented ||
+        !(target instanceof HTMLInputElement) || target.type !== "number" ||
+        !target.hasAttribute("data-palette-number-draft") || !shell.contains(target) ||
+        document.activeElement !== target) return;
+      shell.focus({ preventScroll: true });
+      if (document.activeElement === shell) shell.blur();
+      else target.blur();
+    };
+    window.addEventListener("keydown", releaseNumberOnReturn);
+    return () => {
+      window.removeEventListener("keydown", releaseNumberOnReturn);
+      uninstallLease();
+    };
   }, [platform]);
 
   useEffect(() => {
@@ -561,27 +623,28 @@ export function PaletteWindow({
     let disposed = false;
     let sizing = false;
     let pending = false;
-    let lastSize = "";
-    // Linux: the work area + scale and the window's inner width at the last accepted fit (below).
-    let fittedPlacementKey: string | undefined;
-    let fittedViewportWidth: number | undefined;
-    // Resolves to whether the window is fitted to the current work area: true after an accepted fit
-    // or when nothing needs sending, false when the fit was refused, deferred behind one in flight,
-    // or abandoned. The Linux work-area poll below retries until it is true.
-    const applySize = async (): Promise<boolean> => {
-      if (disposed) return false;
+    let verifiedFit: { key: string; target: ToolsetWindowSize; viewportWidth: number } | undefined;
+    let failedKey: string | undefined;
+    let handledPlacementKey: string | undefined;
+    const readClientSize = () => currentPaletteWindowSize().catch(() => undefined);
+    const applySize = async () => {
+      if (disposed) return;
       if (sizing) {
         pending = true;
-        return false;
+        return;
       }
       sizing = true;
       try {
         const area = await currentWindowLogicalWorkArea();
-        if (disposed) return false;
-        // Cap the shared body, not individual inspector sections. Keep the title outside the scroll
-        // area and measure only after applying the monitor-based cap (never a vh feedback loop).
-        const availableHeight = Math.floor(area.bottom - area.top);
-        if (bodyRef.current) bodyRef.current.style.maxHeight = `${Math.max(0, availableHeight - 22)}px`;
+        if (disposed) return;
+        const pageRatio = platform === "windows" ? readPalettePageRatio() : undefined;
+        if (pageRatio !== undefined) watchResolution(pageRatio);
+        // Cap the shared body, not individual inspector sections. The grip rail sits beside the body,
+        // not above it, so the body may use the full work-area height. Measure only after applying
+        // the monitor-based cap (never a vh feedback loop).
+        const availableHeight = Math.floor(pageRatio !== undefined && area.physicalHeight !== undefined
+          ? area.physicalHeight / pageRatio : area.bottom - area.top);
+        if (bodyRef.current) bodyRef.current.style.maxHeight = `${Math.max(0, availableHeight)}px`;
         // Fit the window to the palette's own content in BOTH dimensions. The shell is
         // width/height:max-content (see CSS), so its measured box is the natural content size:
         // the window shrinks when the manifest size is too big (blank gaps) and grows when
@@ -595,12 +658,13 @@ export function PaletteWindow({
         // natural; height gains the scrollbar). macOS and Windows never take this branch.
         if (platform === "linux" && shell && bodyRef.current && rect && contentWidth > 0) {
           ({ width: contentWidth, height: contentHeight } = fitLinuxPaletteHorizontalOverflow(
-            shell, bodyRef.current, rect, fittedPaletteWidthRef.current, viewportWidth));
+            shell, bodyRef.current, rect, fittedPaletteWidthRef.current, viewportWidth,
+            gripRef.current?.getBoundingClientRect().width ?? 0));
         }
         const width = contentWidth || fallbackWidth;
         const height = Math.min(availableHeight,
           Math.max(colorPickerOpen ? 292 : 0, contentHeight || fallbackHeight));
-        if (width <= 0 || height <= 0) return false;
+        if (width <= 0 || height <= 0) return;
         // Dev-only size probe: open the palette window's devtools console to read exact
         // content-vs-window numbers for any palette that still looks wrong.
         if (import.meta.env.DEV) {
@@ -610,29 +674,72 @@ export function PaletteWindow({
             console.log(`[palette-size] ${toolset.id}: content ${contentWidth}x${contentHeight} -> window ${width}x${height}`);
           }
         }
+        const placementKey = workAreaPlacementKey(area, pageRatio);
+        if (!isDesktopRuntime()) {
+          fittedPaletteWidthRef.current = width;
+          handledPlacementKey = placementKey;
+          return;
+        }
         const sizeKey = `${width}x${height}`;
-        // Linux: Rust caps a palette's width at its monitor's work area (toolset_content_placement),
-        // so one natural size needs a different window on another monitor. Re-send an unchanged size
-        // when what Rust caps against changed since the last accepted fit: the work area or scale (a
-        // move to another monitor, a resolution or panel change), or the window's inner width when it
-        // is not simply the width we asked for. Rust then widens a capped palette on a wide monitor
-        // or caps it on a narrow one, and the resize that follows re-runs the overflow decision
-        // against the new width. Both values are recorded on every accepted fit, so a re-run with
-        // nothing changed (including the resize after our own height change, which leaves the inner
-        // width alone) never re-sends; an identical request on an unchanged monitor gives the same
-        // frame, so a forced re-send settles after at most one more fit. macOS and Windows keep the
-        // plain size dedupe.
-        const placementKey = workAreaPlacementKey(area);
-        const placementChanged = platform === "linux" && fittedPlacementKey !== undefined && (
-          placementKey !== fittedPlacementKey
-          || (viewportWidth !== fittedViewportWidth && viewportWidth !== fittedPaletteWidthRef.current));
-        if (sizeKey === lastSize && !placementChanged) return true;
-        if (!await fitCurrentPaletteWindow({ width, height }, area)) return false;
-        lastSize = sizeKey;
-        fittedPaletteWidthRef.current = width;
-        fittedPlacementKey = placementKey;
-        fittedViewportWidth = viewportWidth;
-        return true;
+        const placedKey = `${sizeKey}:${placementKey}`;
+        // A Linux cap depends on the monitor's work area and scale.
+        const key = platform === "linux" ? placedKey : pageRatio === undefined ? sizeKey : `${sizeKey}@${pageRatio}`;
+        // An exhausted fit stops only for its own placement: a new monitor, scale or work area
+        // gets fresh attempts on every platform.
+        if (placedKey === failedKey) return;
+        const pageFits = () => pageRatio === undefined || (window.innerWidth >= width && window.innerHeight >= height);
+        const queueIfRatioChanged = () => {
+          if (pageRatio === undefined || readPalettePageRatio() === pageRatio) return false;
+          pending = true;
+          return true;
+        };
+        if (verifiedFit?.key === key) {
+          const capChanged = platform === "linux"
+            && viewportWidth !== verifiedFit.viewportWidth && viewportWidth !== fittedPaletteWidthRef.current;
+          // A later native resize can overwrite a verified fit without changing the measured shell.
+          if (!capChanged) {
+            const live = await readClientSize();
+            if (disposed || queueIfRatioChanged()) return;
+            if (paletteClientSizeMatches(live, verifiedFit.target, pageRatio !== undefined) && pageFits()) return;
+          }
+        }
+        if (disposed) return;
+        verifiedFit = undefined;
+        failedKey = undefined;
+
+        let target: ToolsetWindowSize | undefined;
+        let live: ToolsetWindowSize | undefined;
+        let nativeFits = false;
+        let resizeError: string | undefined;
+        const windowsSizing = pageRatio === undefined ? undefined : { pixelRatio: pageRatio };
+        for (let attempt = 0; attempt < PALETTE_FIT_ATTEMPTS; attempt += 1) {
+          try {
+            const requested = await fitCurrentPaletteWindow({ width, height }, area, windowsSizing);
+            if (!requested) return; // Minimized. A restore or work-area event can try again.
+            target = requested;
+            resizeError = undefined;
+          } catch (error) {
+            resizeError = String(error).replace(/\s+/g, " ");
+          }
+          if (disposed) return;
+          // AppKit, Win32 and GTK can acknowledge the request before the client frame settles.
+          await new Promise(resolve => window.setTimeout(resolve, PALETTE_FIT_SETTLE_MS));
+          if (disposed) return;
+          live = await readClientSize();
+          if (disposed || queueIfRatioChanged()) return;
+          nativeFits = target !== undefined && paletteClientSizeMatches(live, target, pageRatio !== undefined);
+          if (target && nativeFits && pageFits()) {
+            verifiedFit = { key, target, viewportWidth };
+            fittedPaletteWidthRef.current = width;
+            handledPlacementKey = placementKey;
+            return;
+          }
+        }
+        failedKey = placedKey;
+        handledPlacementKey = placementKey;
+        const targetSize = target ? `${target.width}x${target.height} physical px` : `${width}x${height} CSS px`;
+        const liveSize = live && !nativeFits ? `${live.width}x${live.height} physical px` : `${window.innerWidth}x${window.innerHeight} CSS px (webview)`;
+        console.error(`[palette-size] ${toolset.id} failed to fit after ${PALETTE_FIT_ATTEMPTS} attempts (target ${targetSize}, live ${liveSize})${resizeError ? `: ${resizeError}` : ""}`);
       } finally {
         sizing = false;
         if (pending && !disposed) {
@@ -643,7 +750,7 @@ export function PaletteWindow({
     };
 
     const scheduleSize = () => {
-      if (sizeAnimationFrameRef.current !== undefined) {
+      if (disposed || sizeAnimationFrameRef.current !== undefined) {
         return;
       }
 
@@ -652,33 +759,40 @@ export function PaletteWindow({
         void applySize().catch(() => undefined);
       });
     };
+    let resolution: MediaQueryList | undefined;
+    let watchedRatio: number | undefined;
+    const watchResolution = (ratio: number) => {
+      if (ratio === watchedRatio) return;
+      resolution?.removeEventListener("change", onResolutionChange);
+      watchedRatio = ratio;
+      resolution = window.matchMedia?.(`(resolution: ${ratio}dppx)`);
+      resolution?.addEventListener("change", onResolutionChange);
+    };
+    const onResolutionChange = () => {
+      const ratio = readPalettePageRatio();
+      if (ratio === watchedRatio) return;
+      watchResolution(ratio);
+      scheduleSize();
+    };
+    if (platform === "windows") watchResolution(readPalettePageRatio());
     void applySize().catch(() => undefined);
     const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(scheduleSize);
     if (shell) observer?.observe(shell);
     let unlisten: (() => void) | undefined;
-    void listenForCurrentWindowWorkAreaChanges(scheduleSize).then((cleanup) => {
+    void listenForCurrentWindowWorkAreaChanges(scheduleSize, true).then((cleanup) => {
       if (disposed) cleanup();
       else unlisten = cleanup;
     });
-    // Linux: a panel added, removed or resized, or a live resolution change, changes the work area
-    // with no move, resize or scale event. The 1.2.2 VM (KDE, XWayland) left Main at x = 0 and
-    // 1311 px wide on a 1280 or 1024 screen: its width is pinned by the X11 min = max hints (B1), so
-    // the window manager cannot shrink it, and at the left edge nothing moved it. Poll the work area
-    // like the inspector does and refit on a change. The fit runs directly, not through scheduleSize:
-    // a window the compositor is not repainting may not run animation frames. The poll compares each
-    // read (work area and scale) with the placement key of the last accepted fit, which applySize
-    // records from the area that fit actually used: a fit for another area between polls (a move)
-    // is what the next read is checked against, a refused fit is retried on the next poll and an
-    // accepted one ends it; applySize re-sends only when the work area differs from the last
-    // accepted fit's (placementChanged), so this cannot loop. macOS and Windows never cap a
-    // palette's width (toolset_content_placement), keep the plain size dedupe and do not poll.
+    // Linux work-area changes can arrive without window events or animation frames. Stop retrying
+    // an exhausted fit for that placement, but let the poll refit when the work area changes again.
     const stopAreaPoll = platform === "linux"
-      ? pollPlacementAgainstFit(applySize, currentWindowLogicalWorkArea, () => fittedPlacementKey)
+      ? pollPlacementAgainstFit(applySize, currentWindowLogicalWorkArea, () => handledPlacementKey)
       : undefined;
 
     return () => {
       disposed = true;
       observer?.disconnect();
+      resolution?.removeEventListener("change", onResolutionChange);
       stopAreaPoll?.();
       unlisten?.();
       if (sizeAnimationFrameRef.current !== undefined) {
@@ -755,6 +869,9 @@ export function PaletteWindow({
     let unlistenMove: (() => void) | undefined;
     let unlistenLeave: (() => void) | undefined;
     let lastElement: Element | null = null;
+    // The hovered button itself: its contents can be re-rendered away under the pointer, after
+    // which closest() on the detached node no longer finds it.
+    let lastHoverable: Element | null = null;
     const HOVER_CLASS = "palette-synthetic-hover";
 
     const syntheticPointer = (type: string, target: Element, relatedTarget: Element | null, x?: number, y?: number) => {
@@ -769,12 +886,12 @@ export function PaletteWindow({
         })
       );
     };
-    const swapHoverClass = (previous: Element | null, next: Element | null) => {
-      const previousHoverable = previous?.closest(".icon-button, .toolbar-text-button, .toolbar-align-button");
-      const nextHoverable = next?.closest(".icon-button, .toolbar-text-button, .toolbar-align-button");
-      if (previousHoverable !== nextHoverable) {
-        previousHoverable?.classList.remove(HOVER_CLASS);
+    const swapHoverClass = (next: Element | null) => {
+      const nextHoverable = next?.closest(".icon-button, .toolbar-text-button, .toolbar-align-button") ?? null;
+      if (nextHoverable !== lastHoverable) {
+        lastHoverable?.classList.remove(HOVER_CLASS);
         nextHoverable?.classList.add(HOVER_CLASS);
+        lastHoverable = nextHoverable;
       }
     };
     const handleLeave = () => {
@@ -782,7 +899,7 @@ export function PaletteWindow({
         return;
       }
       syntheticPointer("pointerout", lastElement, null);
-      swapHoverClass(lastElement, null);
+      swapHoverClass(null);
       lastElement = null;
     };
     const handleMove = (x: number, y: number) => {
@@ -810,7 +927,7 @@ export function PaletteWindow({
       if (element) {
         syntheticPointer("pointerover", element, previous, x, y);
       }
-      swapHoverClass(previous, element);
+      swapHoverClass(element);
     };
 
     void listenForPalettePointer(toolset.id, (payload) => handleMove(payload.x, payload.y))
@@ -890,18 +1007,20 @@ export function PaletteWindow({
       tooltipRequest += 1;
       dismissal.shown();
       const request = tooltipRequest;
+      const pageRatio = window.devicePixelRatio;
       void (async () => {
-        const windowPosition = await currentWindowLogicalPosition().catch(() => undefined);
+        const windowPosition = await currentWindowLogicalPosition("outer", { includeScale: true }).catch(() => undefined);
         if (!windowPosition || request !== tooltipRequest) {
           return;
         }
+        const factor = windowPosition.scale === undefined ? 1 : cssToNativeLogicalFactor(platform, pageRatio, windowPosition.scale);
         await showPaletteFloatingTooltip({
           title: title ?? "",
           description,
           shortcut,
-          anchorCenterX: windowPosition.x + anchor.left + (anchor.right - anchor.left) / 2,
-          belowY: windowPosition.y + anchor.bottom + 6,
-          aboveY: windowPosition.y + anchor.top - 6,
+          anchorCenterX: windowPosition.x + ((anchor.left + anchor.right) / 2) * factor,
+          belowY: windowPosition.y + (anchor.bottom + 6) * factor,
+          aboveY: windowPosition.y + (anchor.top - 6) * factor,
           sourceToolsetId: toolset.id
         });
       })().catch(() => undefined);
@@ -922,7 +1041,7 @@ export function PaletteWindow({
         const drafts = shellRef.current?.querySelectorAll<HTMLElement>('[data-palette-number-draft="true"]');
         // Settle into the original document before Save/Export or a tab change. Commits
         // and commands share ordered IPC; suppress AppKit's menu when settling a draft.
-        if (platform === "macos" && NATIVE_MENU_COMMAND_IDS.has(menuCommand) && !drafts?.length) return;
+        if (paletteLeavesChordToNativeMenu(menuCommand, platform) && !drafts?.length) return;
         event.preventDefault();
         settlingBeforeForwardRef.current = true;
         try {
@@ -980,6 +1099,25 @@ export function PaletteWindow({
     if (isDrawingToolCommand(commandId)) dismissPaletteFlyouts();
     void sendPaletteCommand(commandId).catch(() => undefined);
   };
+  // A drawing tool chosen through one of this palette's controls: the claim rides with the command, and
+  // Rust credits it to this window's own toolset when it tells the other toolbar windows.
+  const invokeToolChoice = (commandId: string, toolChoice: ToolbarToolChoiceClaim) => {
+    if (isDrawingToolCommand(commandId)) dismissPaletteFlyouts();
+    void sendPaletteCommand(commandId, { toolChoice }).catch(() => undefined);
+  };
+  const invokeCommandRef = useRef(invokeCommand);
+  invokeCommandRef.current = invokeCommand;
+  // Right-click (Control-click on macOS) anywhere on the toolbar: the grip, a gap or a button opens
+  // the toolbar's native menu on the document window, and the press never reaches what is under it.
+  // Only the toolset id is sent; Rust builds the menu's items for the toolset of this window.
+  // A placeholder for a toolset whose definition has not arrived yet, and customize mode, get no menu.
+  const contextMenuToolsetIdRef = useRef<string | undefined>(undefined);
+  contextMenuToolsetIdRef.current = knownToolset ? toolset.id : undefined;
+  useEffect(() => installToolsetContextMenu(window, {
+    platform,
+    toolsetId: () => customizeThisPaletteRef.current ? undefined : contextMenuToolsetIdRef.current,
+    onInvoke: commandId => invokeCommandRef.current(commandId)
+  }), [platform]);
   const previewCommand = (commandId: string) => {
     void sendPaletteCommandPreview(commandId).catch(() => undefined);
   };
@@ -1050,40 +1188,46 @@ export function PaletteWindow({
     void dismissToolsetPopovers(toolsetPopoverTimestamp()).catch(() => undefined);
   };
 
-  const openPopover = async (anchor: ToolbarPopoverAnchor, kind: string, content: ToolsetPopoverContent, request: number) => {
+  const openPopover = async (anchor: ToolbarPopoverAnchor, pageRatio: number, kind: string, content: ToolsetPopoverContent, request: number) => {
     const isCurrent = () => popoverRequestRef.current === request;
     if (!isCurrent()) return false;
     // No silent origin fallback: a failed position read once sent the first popover
     // open to the anchor offset from (0,0) — inches from its button — while every
     // later open worked. Retry once, then abort; a popout that doesn't appear (and
     // works on the next press) beats one that appears in the wrong place.
-    let windowPosition = await currentWindowLogicalPosition().catch(() => undefined);
+    let windowPosition = await currentWindowLogicalPosition("outer", { includeScale: true }).catch(() => undefined);
     if (!isCurrent()) return false;
     if (!windowPosition) {
-      windowPosition = await currentWindowLogicalPosition().catch(() => undefined);
+      windowPosition = await currentWindowLogicalPosition("outer", { includeScale: true }).catch(() => undefined);
       if (!isCurrent()) return false;
     }
     if (!windowPosition) {
       return false;
     }
-    const screenX = windowPosition.x + anchor.left;
-    const screenY = windowPosition.y + anchor.bottom + 4;
+    const factor = windowPosition.scale === undefined ? 1 : cssToNativeLogicalFactor(platform, pageRatio, windowPosition.scale);
+    // Opens below the button; `flipY` is where its bottom edge goes when the popover flips above
+    // the button to stay inside the work area (placePopoverWindow).
+    const screenAnchor: ToolsetPopoverAnchor = {
+      x: windowPosition.x + anchor.left * factor, y: windowPosition.y + (anchor.bottom + 4) * factor,
+      ...(Number.isFinite(anchor.top) ? { flipY: windowPosition.y + (anchor.top - 4) * factor } : {})
+    };
     // Armed only once the open is actually going through. Priming it before the abortable read
     // above meant a press that never opened anything still armed the replay, so the prewarmed
     // window's mount request got answered and revealed a popover nobody asked for at (0, 0).
-    lastPopoverPayloadRef.current = { content, anchor: { x: screenX, y: screenY } };
-    await openToolsetPopoverWindow(toolset.id, kind, screenX, screenY);
+    lastPopoverPayloadRef.current = { content, anchor: screenAnchor };
+    await openToolsetPopoverWindow(toolset.id, kind, screenAnchor.x, screenAnchor.y);
     if (!isCurrent() || lastPopoverPayloadRef.current?.content !== content) return false;
     // The anchor rides along so the popover can re-assert its position AFTER sizing to
     // content — a bottom-anchored macOS resize otherwise shifts the first open down by
     // the height delta (Rust positions the old-size window; the resize moves its top).
-    await setToolsetPopoverContent(toolset.id, content, { x: screenX, y: screenY });
+    await setToolsetPopoverContent(toolset.id, content, screenAnchor);
     return isCurrent() && lastPopoverPayloadRef.current?.content === content;
   };
 
   // Flyout opens and swatch toggles share the entire native operation, including visibility reads.
   // Snapshot the opening before awaiting: a late reply never authorizes closing its replacement.
   const openColorPopover = (anchor: ToolbarPopoverAnchor, kind: "artColor" | "textColor" = "artColor", effectKind?: ArtInspectorEffectKind) => {
+    const pageRatio = window.devicePixelRatio;
     const request = popoverRequestRef.current;
     enqueuePopoverOperation(async () => {
       if (popoverRequestRef.current !== request) return;
@@ -1105,13 +1249,14 @@ export function PaletteWindow({
         }
       }
       const content: ToolsetPopoverContent = { kind, ...(kind === "artColor" ? { effectKind } : {}), ...newToolsetPopoverOpening() };
-      if (await openPopover(anchor, kind, content, request)) {
+      if (await openPopover(anchor, pageRatio, kind, content, request)) {
         await requestToolsetTextStyle();
       }
     });
   };
 
   const openFlyoutPopover = (request: ToolbarFlyoutRequest) => {
+    const pageRatio = window.devicePixelRatio;
     const sequence = ++popoverRequestRef.current;
     const opening = newToolsetPopoverOpening();
     const content: ToolsetPopoverContent = { kind: "flyout", flyout: request.flyout, ...opening };
@@ -1122,7 +1267,7 @@ export function PaletteWindow({
       if (pending) await pending;
       let opened = false;
       try {
-        opened = await openPopover(request.anchor, "flyout", content, sequence);
+        opened = await openPopover(request.anchor, pageRatio, "flyout", content, sequence);
       } finally {
         if (pending && !opened) {
           if (lastPopoverPayloadRef.current?.content === content) lastPopoverPayloadRef.current = undefined;
@@ -1330,11 +1475,14 @@ export function PaletteWindow({
         itemGroups={renderItemGroups}
         gridLayout={toolset.gridLayout}
         activeTool={activeTool}
+        toolsetId={toolset.id}
         mode="floating"
+        contentGrip={false}
         orientation={toolset.gridLayout?.orientation ?? "vertical"}
         title={toolset.title}
         onRequestFlyout={openFlyoutPopover}
         onInvoke={invokeCommand}
+        onInvokeToolChoice={invokeToolChoice}
         customize={customizeThisPalette ? { groupIds: renderGroups.map((group) => group.id) } : undefined}
         widgetState={{
           commandSpecs: allCommands,
@@ -1412,10 +1560,16 @@ export function PaletteWindow({
       onMouseDown={startMouseDragFromPaletteSurface}
       onMouseUp={stopPaletteWindowMouseDrag}
     >
+      {/* Undecorated window chrome: a slim grip rail down the left edge, never a title row, so a
+          fixed toolbar is as tall as its rows. It holds the close button at the top and the grip
+          dots below it; a press anywhere on the rail but the button drags the window. The name
+          stays in the DOM, visually hidden, alongside the shell's aria-label. */}
       <div
+        ref={gripRef}
         className="palette-title"
         data-platform={platform}
         data-palette-title-drag-surface="true"
+        data-palette-window-grip="true"
         onPointerDown={startDragFromTitle}
         onPointerUp={stopPaletteWindowDrag}
         onPointerCancel={stopPaletteWindowDrag}
@@ -1424,8 +1578,8 @@ export function PaletteWindow({
         onMouseUp={stopPaletteWindowMouseDrag}
       >
         {platform === "windows" ? (
-          // Windows convention: a visible "×" at the top right that closes on release, so pressing
-          // and dragging off cancels. The press only stops propagation so it never starts a drag.
+          // Windows: a visible "×" (top of the grip rail) that closes on release, so pressing and
+          // dragging off cancels. The press only stops propagation so it never starts a drag.
           <button
             className="palette-close-button palette-close-button--end"
             type="button"

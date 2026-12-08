@@ -314,6 +314,6 @@ describe.skipIf(!hasRealPackage)("the real mass-fragment-demo package", () => {
     const manifest = JSON.parse(new TextDecoder().decode(entries.find((entry) => entry.path === "manifest.json")!.bytes));
     expect(manifest.id).toBe("org.chemdraft.mass.fragment");
     expect(manifest.entry).toBe("entry.js");
-    expect(manifest.permissions).toEqual(["selection.read", "analysis.write", "ui.menu", "ui.panel"]);
+    expect(manifest.permissions).toEqual(["selection.read", "analysis.write", "chemistry.compute", "ui.menu", "ui.panel"]);
   });
 });

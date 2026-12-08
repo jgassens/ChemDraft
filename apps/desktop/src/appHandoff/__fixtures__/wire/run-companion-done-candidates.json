@@ -1,0 +1,28 @@
+{
+  "candidates": [
+    {
+      "index": 0,
+      "status": "done",
+      "steps": [
+        {
+          "id": "build",
+          "json": {
+            "ok": true
+          }
+        }
+      ]
+    },
+    {
+      "code": "exit-nonzero",
+      "diagnostic": {
+        "exitCode": 2,
+        "step": "build"
+      },
+      "index": 1,
+      "message": "The companion build exited unsuccessfully.",
+      "status": "failed",
+      "steps": []
+    }
+  ],
+  "status": "done"
+}

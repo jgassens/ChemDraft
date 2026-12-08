@@ -1,0 +1,26 @@
+{
+  "step": "M10",
+  "files": {
+    "canvas/transformControls.tsx": [
+      "ArtObjectTransformFrame",
+      "ObjectResizeHandles",
+      "RotationInputPopover",
+      "linkedObjectResizeDraft",
+      "ObjectResizeInputPopover",
+      "HomeInputIcon",
+      "CancelRotationInputIcon",
+      "ObjectResizeReadout",
+      "RotateSelectionIcon",
+      "RotateSelectionReadout",
+      "ProjectedPlaneTiltIcon",
+      "ProjectedPlaneTiltReadout"
+    ],
+    "canvas/selectionOverlays.tsx": [
+      "SelectionMarqueeOverlay",
+      "EraserSweepPreviewOverlay",
+      "SelectionLassoOverlay",
+      "GroupSelectionOverlay",
+      "lassoPathD"
+    ]
+  }
+}

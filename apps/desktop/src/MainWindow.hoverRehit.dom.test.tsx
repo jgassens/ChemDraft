@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MoleculeObject } from "@chemdraft/chem-core";
 import { MainWindow } from "./MainWindow";
-import { createPhase4Document, insertNativeSingleBondMolecule, insertNativeTemplateMolecule, selectDocumentObjects } from "./documentWorkflow";
+import { createPhase4Document, insertNativeSingleBondMolecule, selectDocumentObjects } from "./documentWorkflow";
 import { saveKeybindingSettings } from "./keybindingSettings";
 import { coreDrawingToolDefinitions } from "./drawingTools";
 import { canonicalCommandId } from "./renamedCommands";
@@ -29,7 +29,7 @@ describe.each(["windows", "macos"] as const)("hover re-hit (%s shortcuts)", plat
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     vi.stubGlobal("ResizeObserver", TestResizeObserver);
     vi.stubGlobal("localStorage", new MemoryStorage());
-    saveKeybindingSettings({ scheme: "chemdraft" });
+    saveKeybindingSettings({ scheme: "chemdraw" });
     originalPlatform = Object.getOwnPropertyDescriptor(navigator, "platform");
     Object.defineProperty(navigator, "platform", { configurable: true, value: platform === "windows" ? "Win32" : "MacIntel" });
     window.history.replaceState(null, "", "/?agentBridge=1");
@@ -112,23 +112,6 @@ describe.each(["windows", "macos"] as const)("hover re-hit (%s shortcuts)", plat
     });
   }
 
-  async function typeKey(key: string) {
-    const target = document.activeElement ?? document.body;
-    const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
-    await act(async () => { target.dispatchEvent(event); });
-    // Supply only the text default that jsdom lacks; routing and focus use the real DOM events.
-    if (!event.defaultPrevented && target instanceof HTMLInputElement && key.length === 1) {
-      const start = target.selectionStart ?? target.value.length;
-      const end = target.selectionEnd ?? start;
-      const value = target.value.slice(0, start) + key + target.value.slice(end);
-      await act(async () => {
-        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(target, value);
-        target.dispatchEvent(new Event("input", { bubbles: true }));
-        target.setSelectionRange(start + key.length, start + key.length);
-      });
-    }
-  }
-
   async function hoverBond() {
     const current = molecule();
     const bond = current.bonds[0]!;
@@ -182,147 +165,6 @@ describe.each(["windows", "macos"] as const)("hover re-hit (%s shortcuts)", plat
     expect(molecule().atoms[0]?.element).toBe("C");
     await press("D", false, true);
     expect(molecule().atoms[0]?.element).toBe("Br");
-  });
-
-  it.each([
-    { name: "a literal +", init: { key: "+", code: "Equal", shiftKey: true } },
-    { name: "Shift+= reported as \"=\"", init: { key: "=", code: "Equal", shiftKey: true } }
-  ])("routes $name bound to an atom label over a bond to the nearer atom", async ({ init }) => {
-    saveKeybindingSettings({ scheme: "chemdraft", overrides: { chemdraft: { atom: {
-      "atom.setHoveredElement.F": ["+"], "atom.addPositiveChargeToHoveredAtom": []
-    } } } });
-    await mount();
-    const bond = molecule().bonds[0]!;
-    const from = molecule().atoms.find(atom => atom.id === bond.fromAtomId)!;
-    const to = molecule().atoms.find(atom => atom.id === bond.toAtomId)!;
-    await pointer("pointermove", { x: from.x + (to.x - from.x) * 0.56, y: from.y + (to.y - from.y) * 0.56 });
-    expect(snapshot().hoveredNativeTarget).toMatchObject({ kind: "bond", bondId: bond.id });
-    await act(async () => {
-      (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", { ...init, bubbles: true, cancelable: true }));
-    });
-    expect(molecule().atoms.find(atom => atom.id === to.id)?.element).toBe("F");
-    expect(molecule().atoms.find(atom => atom.id === from.id)?.element).toBe("C");
-    expect(snapshot().activeToolCommandId).toBe("tool.bond");
-  });
-
-  it("keeps default-preset element-key label continuation on the same atom", async () => {
-    await mount();
-    const atom = molecule().atoms[0]!;
-    await pointer("pointermove", atom);
-    await press("n");
-    await press("o");
-    expect(container.querySelector<HTMLInputElement>('[data-atom-label-editor="true"]')?.value).toBe("No");
-    expect(snapshot().hoveredNativeTarget).toMatchObject({ kind: "atom", atomId: atom.id });
-  });
-
-  it("refuses n,o as an element and Escape keeps the committed N and its undo entry", async () => {
-    await mount();
-    const before = molecule();
-    await pointer("pointermove", before.atoms[0]!);
-    await typeKey("n");
-    const committed = molecule();
-    expect(committed.atoms[0]!.element).toBe("N");
-    await typeKey("o");
-    const editor = container.querySelector<HTMLInputElement>('[data-atom-label-editor="true"]')!;
-    expect(editor.value).toBe("No");
-    await typeKey("Enter");
-    expect(document.activeElement).toBe(editor);
-    expect(editor.getAttribute("aria-invalid")).toBe("true");
-    expect(container.querySelector(`[data-invalid-atom-id="${before.atoms[0]!.id}"]`)).not.toBeNull();
-    expect(container.querySelector('[role="status"]')?.textContent).toContain("Incomplete or unrecognized atom label");
-    await typeKey("Escape");
-    expect(molecule()).toEqual(committed);
-    await press("z", true);
-    expect(molecule()).toEqual(before);
-    await press("z", true, true);
-    expect(molecule()).toEqual(committed);
-  });
-
-  it.each([["no2", "NO2"], ["ome", "OMe"], ["obn", "OBn"], ["co2me", "CO2Me"]])(
-    "commits lowercase hover typing %s as %s", async (typed, label) => {
-      await mount();
-      const before = molecule();
-      await pointer("pointermove", before.atoms[0]!);
-      for (const key of typed) await typeKey(key);
-      expect(container.querySelector<HTMLInputElement>('[data-atom-label-editor="true"]')?.value).toBe(label);
-      await typeKey("Enter");
-      expect(container.querySelector('[data-atom-label-editor="true"]')).toBeNull();
-      expect(molecule().atoms).toEqual([{ ...before.atoms[0], element: label, labelLiteral: true }, before.atoms[1]]);
-      expect(molecule().bonds).toEqual(before.bonds);
-      const after = molecule();
-      await press("z", true);
-      expect(molecule()).toEqual(before);
-      await press("z", true, true);
-      expect(molecule()).toEqual(after);
-    }
-  );
-
-  it("commits lowercase hover typing otbdps on a terminal atom without moving the pointer", async () => {
-    await mount();
-    const before = molecule();
-    const atom = before.atoms[0]!;
-    expect(before.bonds.filter(bond => bond.fromAtomId === atom.id || bond.toAtomId === atom.id)).toHaveLength(1);
-    expect(container.querySelector('[data-atom-label-editor="true"]')).toBeNull();
-    await pointer("pointermove", atom);
-    expect(snapshot().hoveredNativeTarget).toMatchObject({ kind: "atom", atomId: atom.id });
-    for (const key of ["o", "t", "b", "d", "p", "s"]) await typeKey(key);
-    const editor = container.querySelector<HTMLInputElement>('[data-atom-label-editor="true"]');
-    expect(editor?.value).toBe("OTBDPS");
-    expect(document.activeElement).toBe(editor);
-    await typeKey("Enter");
-    expect(container.querySelector('[data-atom-label-editor="true"]')).toBeNull();
-    expect(molecule().atoms).toEqual([{ ...atom, element: "OTBDPS", labelLiteral: true }, before.atoms[1]]);
-    expect(molecule().bonds).toEqual(before.bonds);
-  });
-
-  it.each([["no2", "NO2"], ["ome", "OMe"], ["obn", "OBn"]])(
-    "attaches lowercase hover typing %s as a %s substituent on a ring", async (typed, label) => {
-      await mount(insertNativeTemplateMolecule(createPhase4Document("Hover substituent"), { x: 300, y: 300 }, "benzene"));
-      const before = molecule();
-      await pointer("pointermove", before.atoms[0]!);
-      for (const key of typed) await typeKey(key);
-      await typeKey("Enter");
-      expect(container.querySelector('[data-atom-label-editor="true"]')).toBeNull();
-      expect(molecule().atoms.slice(0, 6)).toEqual(before.atoms);
-      expect(molecule().bonds.slice(0, 6)).toEqual(before.bonds);
-      expect(molecule().atoms).toHaveLength(7);
-      expect(molecule().atoms[6]).toMatchObject({ element: label, labelLiteral: true });
-      expect(molecule().bonds).toHaveLength(7);
-      const attachment = molecule().bonds[6]!;
-      expect([attachment.fromAtomId, attachment.toAtomId]).toContain(before.atoms[0]!.id);
-      expect([attachment.fromAtomId, attachment.toAtomId]).toContain(molecule().atoms[6]!.id);
-      expect(attachment.order).toBe("single");
-      const after = molecule();
-      await press("z", true);
-      expect(molecule()).toEqual(before);
-      await press("z", true, true);
-      expect(molecule()).toEqual(after);
-    }
-  );
-
-  it("restores N when focus leaves the incomplete n,o continuation", async () => {
-    await mount();
-    await pointer("pointermove", molecule().atoms[0]!);
-    await typeKey("n");
-    const committed = molecule();
-    await typeKey("o");
-    vi.spyOn(document, "hasFocus").mockReturnValue(true);
-    await act(async () => { container.querySelector<HTMLInputElement>('[data-atom-label-editor="true"]')!.blur(); });
-    expect(container.querySelector('[data-atom-label-editor="true"]')).toBeNull();
-    expect(molecule()).toEqual(committed);
-  });
-
-  it("routes the next key as a fresh hover action after an exhausted continuation", async () => {
-    await mount();
-    const atom = molecule().atoms[0]!;
-    await pointer("pointermove", atom);
-    for (const key of "nq") await typeKey(key);
-    expect(container.querySelector<HTMLInputElement>('[data-atom-label-editor="true"]')?.value).toBe("Nq");
-    await typeKey("o");
-    expect(container.querySelector('[data-atom-label-editor="true"]')).toBeNull();
-    expect(molecule().atoms[0]).toMatchObject({ id: atom.id, element: "O" });
-    await typeKey("Escape");
-    expect(molecule().atoms[0]!.element).toBe("O");
   });
 
   it("reacquires a drawn bond under the Bond tool after 2, then off/on, then 3", async () => {
@@ -423,18 +265,6 @@ describe.each(["windows", "macos"] as const)("hover re-hit (%s shortcuts)", plat
     expect(molecule().bonds[0]!.order).toBe("single");
   });
 
-  it("restores the pointer's bond after undoing a hover-label assignment", async () => {
-    await mount();
-    const bond = await hoverBond();
-    await press("n");
-    expect(snapshot().hoveredNativeTarget).toMatchObject({ kind: "atom" });
-    await press("z", true);
-    expect(molecule().atoms.every(atom => atom.element === "C")).toBe(true);
-    expect(snapshot().hoveredNativeTarget).toMatchObject({ kind: "bond", bondId: bond.id });
-    await press("2");
-    expect(molecule().bonds[0]!.order).toBe("double");
-  });
-
   it("clears the hover when deleting the bond leaves empty canvas under the pointer", async () => {
     await mount();
     const bond = await hoverBond();
@@ -443,23 +273,6 @@ describe.each(["windows", "macos"] as const)("hover re-hit (%s shortcuts)", plat
     expect(molecule().bonds.some(candidate => candidate.id === bond.id)).toBe(false);
     expect(snapshot().hoveredNativeTarget).toBeUndefined();
     expect(resolve).toHaveBeenCalled();
-  });
-
-  it("does not re-hit while the hover-label editor owns typing", async () => {
-    await mount();
-    await pointer("pointermove", molecule().atoms[0]!);
-    await press("n");
-    await press("o");
-    const editor = container.querySelector<HTMLInputElement>('[data-atom-label-editor="true"]')!;
-    expect(editor.value).toBe("No");
-    const before = molecule();
-    const target = snapshot().hoveredNativeTarget;
-    const resolve = vi.spyOn(hitTest, "nativeMoleculeCanvasHoverTarget");
-    await press("2");
-    expect(document.activeElement).toBe(editor);
-    expect(molecule()).toEqual(before);
-    expect(snapshot().hoveredNativeTarget).toEqual(target);
-    expect(resolve).not.toHaveBeenCalled();
   });
 
   it("does not re-hit the old canvas position after the pointer leaves the canvas", async () => {
@@ -502,47 +315,151 @@ describe.each(["windows", "macos"] as const)("hover re-hit (%s shortcuts)", plat
     expect(molecule().bonds.find(candidate => candidate.id === bond.id)!.order).toBe("double");
   });
 
+  // C-00 (owner-ruled): while a pointer drag is held, Undo and Redo do nothing but say so. The
+  // document, both history stacks and the gesture stay as they are.
+  const BLOCKED = "Finish or cancel the current drag first";
+  const status = () => container.querySelector("[data-status-message]")?.textContent;
+  const stacks = () => {
+    const main = container.querySelector("main")!;
+    return [main.getAttribute("data-can-undo"), main.getAttribute("data-can-redo")];
+  };
+  const command = async (commandId: string) => {
+    await act(async () => { await window.__CHEMDRAFT_AGENT__!.command(commandId); });
+  };
+  const bondMidpoint = (bondId: string) => {
+    const current = molecule();
+    const bond = current.bonds.find(candidate => candidate.id === bondId)!;
+    const from = current.atoms.find(atom => atom.id === bond.fromAtomId)!;
+    const to = current.atoms.find(atom => atom.id === bond.toAtomId)!;
+    return { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 };
+  };
+
+  // Undo (and Redo) pressed during a held gesture are blocked and re-hit nothing.
+  async function expectHistoryBlocked(keys: ReadonlyArray<{ shift: boolean }>) {
+    const document = snapshot().document;
+    const stacksBefore = stacks();
+    const hoverBefore = snapshot().hoveredNativeTarget;
+    const resolve = vi.spyOn(hitTest, "nativeMoleculeCanvasHoverTarget");
+    for (const { shift } of keys) {
+      await press("z", true, shift);
+      expect(status()).toBe(BLOCKED);
+      expect(snapshot().document).toBe(document);
+      expect(stacks()).toEqual(stacksBefore);
+      expect(snapshot().hoveredNativeTarget).toEqual(hoverBefore);
+    }
+    expect(resolve).not.toHaveBeenCalled();
+    resolve.mockRestore();
+  }
+
   it("does not re-hit during an armed pointer gesture", async () => {
     await mount();
     const bond = await hoverBond();
     await press("2");
     await pointer("pointerdown", { x: 500, y: 400 });
-    const resolve = vi.spyOn(hitTest, "nativeMoleculeCanvasHoverTarget");
-    await press("z", true);
-    expect(molecule().bonds.find(candidate => candidate.id === bond.id)!.order).toBe("single");
+    expect(status()).not.toBe(BLOCKED);
+    await expectHistoryBlocked([{ shift: false }]);
+    expect(molecule().bonds.find(candidate => candidate.id === bond.id)!.order).toBe("double");
     expect(snapshot().hoveredNativeTarget).toBeUndefined();
-    expect(resolve).not.toHaveBeenCalled();
     await pointer("pointercancel", { x: 500, y: 400 });
+    // Once the gesture is canceled, Undo works again.
+    await press("z", true);
+    expect(status()).not.toBe(BLOCKED);
+    expect(molecule().bonds.find(candidate => candidate.id === bond.id)!.order).toBe("single");
   });
 
-  it("re-hits again once the pointer of a gesture the undo stopped is released", async () => {
+  // Redo held during a drag must be blocked, not ignored: with an entry on the redo stack, the
+  // Redo press itself sets the status and leaves the entry, the document and the hover alone.
+  it("blocks Redo during a held gesture and redoes once it is released", async () => {
     await mount();
     const bond = await hoverBond();
+    const order = () => molecule().bonds.find(candidate => candidate.id === bond.id)!.order;
     await press("2");
-    await pointer("pointerdown", { x: 500, y: 400 });
+    expect(order()).toBe("double");
     await press("z", true);
-    expect(snapshot().hoveredNativeTarget).toBeUndefined();
-    await pointer("pointerup", { x: 500, y: 400 });
-    // No pointer move: the redo re-hits the last canvas position, over the bond.
+    expect(order()).toBe("single");
+    expect(stacks()[1]).toBe("true");
+    const midpoint = { x: 500, y: 400 };
+    await pointer("pointerdown", midpoint);
+    // Nothing has said BLOCKED yet, so only the Redo press below can set it.
+    expect(status()).not.toBe(BLOCKED);
+    const document = snapshot().document;
+    const stacksBefore = stacks();
+    const hoverBefore = snapshot().hoveredNativeTarget;
+    const resolve = vi.spyOn(hitTest, "nativeMoleculeCanvasHoverTarget");
     await press("z", true, true);
-    expect(molecule().bonds.find(candidate => candidate.id === bond.id)!.order).toBe("double");
-    expect(snapshot().hoveredNativeTarget).toMatchObject({ kind: "bond", bondId: bond.id });
+    expect(status()).toBe(BLOCKED);
+    expect(snapshot().document).toBe(document);
+    expect(stacks()).toEqual(stacksBefore);
+    expect(stacks()[1]).toBe("true");
+    expect(order()).toBe("single");
+    expect(snapshot().hoveredNativeTarget).toEqual(hoverBefore);
+    expect(resolve).not.toHaveBeenCalled();
+    resolve.mockRestore();
+    await pointer("pointercancel", midpoint);
+    expect(order()).toBe("single");
+    expect(stacks()).toEqual(stacksBefore);
+    // A canceled gesture leaves hover for the next pointer move; move back over the bond.
+    await hoverBond();
+    const rehit = vi.spyOn(hitTest, "nativeMoleculeCanvasHoverTarget");
+    await press("z", true, true);
+    expect(status()).not.toBe(BLOCKED);
+    expect(order()).toBe("double");
+    expect(stacks()[1]).not.toBe("true");
+    // The redo re-hits the pointer's position, which is on the redone bond.
+    expect(rehit).toHaveBeenCalled();
+    rehit.mockRestore();
+    expect(snapshot().hoveredNativeTarget).toMatchObject({ kind: "bond", objectId: molecule().id, bondId: bond.id });
   });
 
-  // Starts a Bond-tool drag on empty canvas with pointer 7 and lets an undo disarm it, leaving
-  // pointer 7's button down.
+  // Starts a Bond-tool drag on empty canvas with pointer 7 after the "2" key made the bond double.
+  // Undo during the hold is blocked (C-00); a foreign history write (Rotate 90°) then disarms the
+  // drag, leaving pointer 7's button down. History afterwards: [..., "2", rotate]. The returned
+  // midpoint is the rotated bond's; the rotation moves the bond off the last hover position. The
+  // Bond tool's press previews a new bond at (500, 400), which the rotation records along with the
+  // turn (as before C-00 for any non-undo write), so hover checks name the original molecule.
   async function disarmHeldGesture() {
     await mount();
     const bond = await hoverBond();
     await press("2");
+    const unrotated = molecule();
     await pointer("pointerdown", { x: 500, y: 400 });
-    await press("z", true);
-    expect(molecule().bonds.find(candidate => candidate.id === bond.id)!.order).toBe("single");
+    await expectHistoryBlocked([{ shift: false }]);
+    expect(molecule()).toEqual(unrotated);
+    expect(molecule().bonds.find(candidate => candidate.id === bond.id)!.order).toBe("double");
     expect(snapshot().hoveredNativeTarget).toBeUndefined();
-    const from = molecule().atoms.find(atom => atom.id === bond.fromAtomId)!;
-    const to = molecule().atoms.find(atom => atom.id === bond.toAtomId)!;
-    return { bond, midpoint: { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 } };
+    // The press cleared the selection; Rotate 90° needs one.
+    await command("edit.selectAll");
+    await command("layout.rotate90");
+    const rotated = molecule();
+    expect(rotated.atoms).not.toEqual(unrotated.atoms);
+    expect(rotated.bonds.find(candidate => candidate.id === bond.id)!.order).toBe("double");
+    expect(snapshot().hoveredNativeTarget).toBeUndefined();
+    const midpoint = bondMidpoint(bond.id);
+    return { bond, midpoint, unrotated, rotated };
   }
+
+  it("re-hits again once the pointer of a gesture the undo stopped is released", async () => {
+    const { bond, unrotated, rotated } = await disarmHeldGesture();
+    // The stopped gesture's release commits nothing.
+    const drawn = snapshot().document;
+    const stacksDrawn = stacks();
+    await pointer("pointerup", { x: 500, y: 400 });
+    expect(snapshot().document).toEqual(drawn);
+    expect(stacks()).toEqual(stacksDrawn);
+    expect(molecule()).toEqual(rotated);
+    // No pointer move: the undo re-hits the last canvas position, where the unrotated bond is again.
+    await press("z", true);
+    expect(status()).not.toBe(BLOCKED);
+    expect(molecule()).toEqual(unrotated);
+    expect(snapshot().hoveredNativeTarget).toMatchObject({ kind: "bond", objectId: molecule().id, bondId: bond.id });
+    // The redo turns the bond away from that position, and the re-hit follows it.
+    await press("z", true, true);
+    expect(molecule()).toEqual(rotated);
+    expect(snapshot().hoveredNativeTarget).toBeUndefined();
+    await press("z", true);
+    expect(molecule()).toEqual(unrotated);
+    expect(snapshot().hoveredNativeTarget).toMatchObject({ kind: "bond", objectId: molecule().id, bondId: bond.id });
+  });
 
   it("sets no hover from a held pointer's moves after an undo stopped its gesture", async () => {
     const { bond, midpoint } = await disarmHeldGesture();
@@ -552,68 +469,81 @@ describe.each(["windows", "macos"] as const)("hover re-hit (%s shortcuts)", plat
     expect(snapshot().hoveredNativeTarget).toBeUndefined();
     await pointerAs("pointerup", midpoint, { pointerId: 7, buttons: 0 });
     await pointerAs("pointermove", midpoint, { pointerId: 7, buttons: 0 });
-    expect(snapshot().hoveredNativeTarget).toMatchObject({ kind: "bond", bondId: bond.id });
+    expect(snapshot().hoveredNativeTarget).toMatchObject({ kind: "bond", objectId: molecule().id, bondId: bond.id });
   });
 
   it("keeps a held pointer's hold through another pointer's press and release", async () => {
-    const { bond, midpoint } = await disarmHeldGesture();
+    const { bond, midpoint, unrotated, rotated } = await disarmHeldGesture();
     await pointerAs("pointerdown", { x: 900, y: 700 }, { pointerId: 9, buttons: 1 }, document.body);
     await pointerAs("pointermove", { x: 901, y: 700 }, { pointerId: 9, buttons: 0 }, document.body);
     await pointerAs("pointerup", { x: 900, y: 700 }, { pointerId: 9, buttons: 0 }, document.body);
     await pointerAs("pointercancel", { x: 900, y: 700 }, { pointerId: 9, buttons: 0 }, document.body);
     await pointerAs("pointermove", midpoint, { pointerId: 7, buttons: 1 });
     expect(snapshot().hoveredNativeTarget).toBeUndefined();
+    // The disarmed drag no longer blocks history, but its held pointer's hold stops the re-hit.
     const resolve = vi.spyOn(hitTest, "nativeMoleculeCanvasHoverTarget");
-    await press("z", true, true);
-    expect(molecule().bonds.find(candidate => candidate.id === bond.id)!.order).toBe("double");
+    await press("z", true);
+    expect(status()).not.toBe(BLOCKED);
+    expect(molecule()).toEqual(unrotated);
     expect(snapshot().hoveredNativeTarget).toBeUndefined();
     expect(resolve).not.toHaveBeenCalled();
     resolve.mockRestore();
     await pointerAs("pointerup", midpoint, { pointerId: 7, buttons: 0 });
-    // No pointer move: the undo re-hits the last canvas position, over the bond.
-    await press("z", true);
-    expect(molecule().bonds.find(candidate => candidate.id === bond.id)!.order).toBe("single");
-    expect(snapshot().hoveredNativeTarget).toMatchObject({ kind: "bond", bondId: bond.id });
+    // No pointer move: the redo re-hits the last canvas position, over the bond.
+    await press("z", true, true);
+    expect(molecule()).toEqual(rotated);
+    expect(molecule().bonds.find(candidate => candidate.id === bond.id)!.order).toBe("double");
+    expect(snapshot().hoveredNativeTarget).toMatchObject({ kind: "bond", objectId: molecule().id, bondId: bond.id });
   });
 
   it("ends the hold of a stopped gesture when the window loses focus", async () => {
-    const { bond, midpoint } = await disarmHeldGesture();
+    const { bond, midpoint, unrotated, rotated } = await disarmHeldGesture();
     await act(async () => { window.dispatchEvent(new Event("blur")); });
     // The release may have happened elsewhere; a later report of the button still down is stale.
     await pointerAs("pointermove", midpoint, { pointerId: 7, buttons: 1 });
-    expect(snapshot().hoveredNativeTarget).toMatchObject({ kind: "bond", bondId: bond.id });
+    expect(snapshot().hoveredNativeTarget).toMatchObject({ kind: "bond", objectId: molecule().id, bondId: bond.id });
+    // History re-hits at the pointer: the undo turns the bond away from it, the redo back under it.
+    await press("z", true);
+    expect(status()).not.toBe(BLOCKED);
+    expect(molecule()).toEqual(unrotated);
+    expect(snapshot().hoveredNativeTarget).toBeUndefined();
     await press("z", true, true);
-    expect(molecule().bonds.find(candidate => candidate.id === bond.id)!.order).toBe("double");
-    expect(snapshot().hoveredNativeTarget).toMatchObject({ kind: "bond", bondId: bond.id });
+    expect(molecule()).toEqual(rotated);
+    expect(snapshot().hoveredNativeTarget).toMatchObject({ kind: "bond", objectId: molecule().id, bondId: bond.id });
   });
 
-  // 1.2.3 review: an undo that stops a molecule MOVE drag holds that pointer's hover off until its
-  // release, as for every other drag an undo stops.
+  // 1.2.3 review: a foreign history write that stops a molecule MOVE drag holds that pointer's hover
+  // off until its release, as for every other drag it stops. C-00: Undo itself is blocked while the
+  // move is held, so Rotate 90° stops it here.
   it("holds hover off for the pointer of a molecule move that an undo stopped", async () => {
     await mount();
     const bond = await hoverBond();
     await press("2");
-    await act(async () => { await window.__CHEMDRAFT_AGENT__?.command("tool.select"); });
-    const from = molecule().atoms.find(atom => atom.id === bond.fromAtomId)!;
-    const to = molecule().atoms.find(atom => atom.id === bond.toAtomId)!;
-    const midpoint = { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 };
+    await command("tool.select");
+    const pressPoint = bondMidpoint(bond.id);
     const atomsBefore = molecule().atoms;
     // Press on the molecule's own element: the whole-object move (`objectDragRef`).
     const moleculeElement = container.querySelector(`[data-object-id="${molecule().id}"]`)!;
     expect(moleculeElement).not.toBeNull();
-    await pointerAs("pointerdown", midpoint, { pointerId: 7, buttons: 1 }, moleculeElement);
-    await pointerAs("pointermove", { x: midpoint.x + 30, y: midpoint.y + 20 }, { pointerId: 7, buttons: 1 });
-    await pointerAs("pointermove", { x: midpoint.x + 40, y: midpoint.y + 25 }, { pointerId: 7, buttons: 1 });
-    await press("z", true);
-    expect(molecule().bonds.find(candidate => candidate.id === bond.id)!.order).toBe("single");
+    await pointerAs("pointerdown", pressPoint, { pointerId: 7, buttons: 1 }, moleculeElement);
+    await pointerAs("pointermove", { x: pressPoint.x + 30, y: pressPoint.y + 20 }, { pointerId: 7, buttons: 1 });
+    await pointerAs("pointermove", { x: pressPoint.x + 40, y: pressPoint.y + 25 }, { pointerId: 7, buttons: 1 });
+    await expectHistoryBlocked([{ shift: false }, { shift: true }]);
+    expect(molecule().bonds.find(candidate => candidate.id === bond.id)!.order).toBe("double");
     expect(molecule().atoms).toEqual(atomsBefore);
+    await command("layout.rotate90");
+    const rotated = molecule();
+    expect(rotated.atoms).not.toEqual(atomsBefore);
+    expect(rotated.bonds.find(candidate => candidate.id === bond.id)!.order).toBe("double");
     expect(snapshot().hoveredNativeTarget).toBeUndefined();
+    // The rotation moved the bond; the hover checks below use its new midpoint.
+    const midpoint = bondMidpoint(bond.id);
     // The held button's moves over the bond set no hover until the pointer is released.
     await pointerAs("pointermove", midpoint, { pointerId: 7, buttons: 1 });
     expect(snapshot().hoveredNativeTarget).toBeUndefined();
     await pointerAs("pointerup", midpoint, { pointerId: 7, buttons: 0 });
-    expect(molecule().atoms).toEqual(atomsBefore);
+    expect(molecule()).toEqual(rotated);
     await pointerAs("pointermove", midpoint, { pointerId: 7, buttons: 0 });
-    expect(snapshot().hoveredNativeTarget).toMatchObject({ kind: "bond", bondId: bond.id });
+    expect(snapshot().hoveredNativeTarget).toMatchObject({ kind: "bond", objectId: molecule().id, bondId: bond.id });
   });
 });

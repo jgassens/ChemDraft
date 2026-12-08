@@ -6,6 +6,28 @@
         <description>Signed ChemDraft updates for macOS.</description>
         <language>en</language>
         <item>
+            <title>1.2.4</title>
+            <pubDate>Mon, 07 Dec 2026 10:22:12 -0600</pubDate>
+            <link>https://github.com/jgassens/ChemDraft</link>
+            <sparkle:version>1.2.4</sparkle:version>
+            <sparkle:shortVersionString>1.2.4</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>11.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <sparkle:releaseNotesLink>https://raw.githubusercontent.com/jgassens/ChemDraft/main/release-notes/macos/ChemDraft_1.2.4_aarch64.md</sparkle:releaseNotesLink>
+            <enclosure url="https://github.com/jgassens/ChemDraft/releases/download/v1.2.4/ChemDraft_1.2.4_aarch64.dmg" length="84136103" type="application/octet-stream" sparkle:edSignature="POlTHRBOCGBYQNHVu9uqCBDAkerlRRap8XPUw4894F5q/LjWJY8/IeNOlRp4LRTvC6PEAbHk1udZ8/ijoskXDA=="/>
+        </item>
+        <item>
+            <title>1.2.3</title>
+            <pubDate>Sat, 28 Nov 2026 23:34:53 -0600</pubDate>
+            <link>https://github.com/jgassens/ChemDraft</link>
+            <sparkle:version>1.2.3</sparkle:version>
+            <sparkle:shortVersionString>1.2.3</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>11.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <sparkle:releaseNotesLink>https://raw.githubusercontent.com/jgassens/ChemDraft/main/release-notes/macos/ChemDraft_1.2.3_aarch64.md</sparkle:releaseNotesLink>
+            <enclosure url="https://github.com/jgassens/ChemDraft/releases/download/v1.2.3/ChemDraft_1.2.3_aarch64.dmg" length="83346291" type="application/octet-stream" sparkle:edSignature="yb29ZKKgsjGTipxOxvP67JUqCpXUvZLYLFBd5x08EHs8sUlPDAY2aHJtinFTLXx1Q3pdhovYekt8z+MsKVmfBA=="/>
+        </item>
+        <item>
             <title>1.2.2</title>
             <pubDate>Mon, 23 Nov 2026 11:20:41 -0600</pubDate>
             <link>https://github.com/jgassens/ChemDraft</link>

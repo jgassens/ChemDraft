@@ -107,7 +107,8 @@ next installer by hand once.
 
 The updater compares the installed app's version with the feed's `version`. Every Windows release
 must therefore raise `version` in `apps/desktop/src-tauri/tauri.conf.json`, and must never reuse a
-published version.
+published version. The same value is kept in three more files; step 1 of
+[Publishing an update](macos-updates.md#publishing-an-update) lists all four.
 
 ### GitHub Actions path
 

@@ -1,3 +1,4 @@
+mod app_handoff;
 #[cfg(target_os = "linux")]
 mod appimage_dialogs;
 #[cfg(target_os = "linux")]
@@ -202,6 +203,9 @@ const LINUX_CLOSE_WINDOW_FILE_MENU_ID: &str = "window.close.fileMenu";
 #[cfg(any(target_os = "linux", test))]
 const WINDOW_ACTION_EVENT: &str = "chemdraft://window-action";
 const DOM_COMMAND_EVENT: &str = "chemdraft:native-command";
+/// Which toolbar control a drawing tool was chosen through, dispatched by Rust into the toolbar
+/// windows (`toolbarToolChoice.ts`). Only Rust can put a DOM event into another webview.
+const TOOLBAR_TOOL_CHOICE_DOM_EVENT: &str = "chemdraft:toolbar-tool-choice";
 #[cfg(target_os = "macos")]
 const PALETTE_POINTER_EVENT: &str = "chemdraft://palette-pointer";
 /// macOS: the pointer poll's leave. Linux: a GTK leave-notify on the palette
@@ -455,9 +459,14 @@ impl QuitFlow {
     }
 }
 
+/// Every committed flush comes here, the Windows and Linux session ends included, so the handoff
+/// menu clicks end here too (`QuitHost::end_handoff_clicks`), before the document is asked.
 fn request_document_quit_flush<R: Runtime>(
     app: &tauri::AppHandle<R>,
 ) -> tauri::Result<Option<u64>> {
+    if let Some(handoff) = app.try_state::<app_handoff::State>() {
+        handoff.end_for_quit();
+    }
     if app.get_webview_window(MAIN_WINDOW_LABEL).is_none() {
         return Ok(None);
     }
@@ -526,6 +535,11 @@ trait QuitHost: Clone + Send + 'static {
         thread::spawn(task);
     }
     fn drain_pending_position_writes(&self) {}
+    /// Ends every app handoff menu click, as closing the document window does, once a quit is
+    /// committed: running companion work then starts no further step or attempt and opens nothing,
+    /// while a step already running finishes within its limit (the exit's `shutdown` stops it).
+    /// No click arms after it, even one that checked for a quit just before the commit.
+    fn end_handoff_clicks(&self);
     /// Asks the event loop, on the main thread, to end the app.
     fn exit(&self);
     /// Completes the pending AppKit termination handshake on the main thread.
@@ -574,6 +588,12 @@ impl<R: Runtime> QuitHost for tauri::AppHandle<R> {
                 .is_ok()
     }
 
+    fn end_handoff_clicks(&self) {
+        if let Some(handoff) = self.try_state::<app_handoff::State>() {
+            handoff.end_for_quit();
+        }
+    }
+
     fn exit(&self) {
         tauri::AppHandle::exit(self, 0);
     }
@@ -595,6 +615,7 @@ impl<R: Runtime> QuitHost for tauri::AppHandle<R> {
     #[cfg(windows)]
     fn force_exit(&self, waited: Duration, reason: QuitReason) {
         eprintln!("{}", forced_exit_message(reason, waited));
+        self.state::<app_handoff::State>().stop_processes();
         self.state::<ocsr_engine::OcsrEngineState>()
             .kill_for_forced_exit();
         self.state::<naming_engine::NamingEngineState>()
@@ -650,6 +671,13 @@ fn request_quit<R: Runtime>(app: &tauri::AppHandle<R>) {
     }
 }
 
+/// A quit is committed (a flush requested or the quit decided), so no app handoff click may arm.
+/// The handoff reads it under its arms lock (`app_handoff::State::arm_click`), so it must keep to
+/// atomic flags and take no lock.
+pub(crate) fn quit_committed() -> bool {
+    QUIT.in_progress()
+}
+
 fn prompt_waits_for_user(flow: &QuitFlow) -> bool {
     matches!(
         flow.prompt.lock().unwrap().1,
@@ -665,6 +693,8 @@ fn request_quit_with<H: QuitHost>(flow: &'static QuitFlow, host: &H, force_repea
         }
         return;
     }
+    // The quit is committed: as a window close does, end the handoff clicks before the flush.
+    host.end_handoff_clicks();
     arm_quit_flush_grace(flow, host);
     if !host.ask_document_to_flush() {
         quit_now_with(flow, host, QuitReason::NoDocument);
@@ -791,6 +821,8 @@ fn resume_prompted_quit_with<H: QuitHost>(
     prompt.1 = QuitPromptPhase::Flushing;
     flow.requested.store(true, Ordering::SeqCst);
     drop(prompt);
+    // The prompt was answered with quit: the quit is committed from here.
+    host.end_handoff_clicks();
     arm_prompt_grace(flow, host, request_id, QuitPromptPhase::Flushing);
     true
 }
@@ -802,6 +834,8 @@ fn quit_now_with<H: QuitHost>(flow: &'static QuitFlow, host: &H, reason: QuitRea
         // The committed system shutdown owns the flush and the exit deadline.
         return;
     }
+    // A prompt whose grace ran out decides the quit here without a flush request.
+    host.end_handoff_clicks();
     #[cfg(any(target_os = "macos", test))]
     {
         let mut reply = flow.appkit_reply.lock().unwrap();
@@ -1001,6 +1035,11 @@ const TOOLSET_CUSTOMIZATION_STATE_FILENAME: &str = "toolbar-layout-state.json";
 const TOOLSET_CUSTOMIZATION_EXTENSIONS_FILENAME: &str = "toolbar-layout-state.v2.json";
 const DOCUMENT_SESSION_FILENAME: &str = "document-session.json";
 const ABOUT_COMMAND_ID: &str = "help.about";
+/// View > Zoom In, Zoom Out and Actual Size run the toolbar zoom widget's own commands
+/// (`documentZoom.ts`); Actual Size is its 100% preset.
+const ZOOM_IN_COMMAND_ID: &str = "view.zoomIn";
+const ZOOM_OUT_COMMAND_ID: &str = "view.zoomOut";
+const ACTUAL_SIZE_COMMAND_ID: &str = "view.zoomPercent.100";
 const MENU_COMMAND_IDS: &[&str] = &[
     "table.insertDialog",
     "template.insertDialog",
@@ -1031,6 +1070,9 @@ const MENU_COMMAND_IDS: &[&str] = &[
     "page.setSizeCustom",
     "page.setOrientation.portrait",
     "page.setOrientation.landscape",
+    ZOOM_IN_COMMAND_ID,
+    ZOOM_OUT_COMMAND_ID,
+    ACTUAL_SIZE_COMMAND_ID,
     "view.toggleRulers",
     "view.toggleCrosshairs",
     "view.customizeToolbars",
@@ -1107,9 +1149,9 @@ struct ToolbarsMenuModel(std::sync::Mutex<(Vec<ToolbarMenuEntry>, ViewMenuState)
 #[derive(Default)]
 struct NativeMenuNeedsRebuild(AtomicBool);
 
-/// Which keyboard-shortcut scheme the app runs under (mirrors the webview's persisted setting; JS
-/// pushes it on startup and on change via `set_keybinding_scheme`). Read at menu-build time so the
-/// few native accelerators that differ between the schemes stay in step with the webview registry.
+/// ChemDraft's one built-in keyboard-shortcut set (owner decision, 2026-11-26). Its id, "chemdraw",
+/// is a storage and protocol id only and is never shown. The native menu's default accelerators come
+/// from it; the user's custom keys arrive from the webview as `MenuAcceleratorOverrides`.
 #[derive(
     Clone,
     Copy,
@@ -1124,15 +1166,9 @@ struct NativeMenuNeedsRebuild(AtomicBool);
 )]
 #[serde(rename_all = "lowercase")]
 enum KeybindingScheme {
-    ChemDraft,
-    /// The industry-standard scheme, the default for new installs since 1.2.3. The native menu is
-    /// built with it until the document window pushes the stored scheme (`set_keybinding_scheme`).
     #[default]
     ChemDraw,
 }
-
-#[derive(Default)]
-struct KeybindingSchemeState(std::sync::Mutex<KeybindingScheme>);
 
 type MenuAccelerators = std::collections::BTreeMap<String, Option<String>>;
 
@@ -1150,12 +1186,6 @@ fn native_menu_shortcut<R: Runtime>(
 fn custom_menu_shortcut<R: Runtime>(app: &tauri::AppHandle<R>, id: &str) -> Option<Option<String>> {
     app.try_state::<MenuAcceleratorOverrides>()
         .and_then(|state| state.0.lock().unwrap().get(id).cloned())
-}
-
-fn current_keybinding_scheme<R: Runtime>(app: &tauri::AppHandle<R>) -> KeybindingScheme {
-    app.try_state::<KeybindingSchemeState>()
-        .and_then(|state| state.0.lock().ok().map(|guard| *guard))
-        .unwrap_or_default()
 }
 
 #[derive(Clone, Copy, Debug, serde::Serialize)]
@@ -1458,6 +1488,9 @@ pub fn run() {
         builder
     };
     let builder = builder
+        .plugin(app_handoff::registration_policy(
+            &context.config().identifier,
+        ))
         .manage(perf_log)
         .manage(PendingOpenDocument::default())
         .manage(canvas_context_menu::PopupState::default())
@@ -1466,12 +1499,12 @@ pub fn run() {
         .manage(Engine3dSidecarSessions::default())
         .manage(ocsr_engine::OcsrEngineState::default())
         .manage(external_tools::ExternalToolsState::default())
+        .manage(app_handoff::State::default())
         .manage(naming_engine::NamingEngineState::default())
         .manage(ToolsetWindowDirectory::default())
         .manage(PluginNativeMenuItems::default())
         .manage(ToolbarsMenuModel::default())
         .manage(NativeMenuNeedsRebuild::default())
-        .manage(KeybindingSchemeState::default())
         .manage(MenuAcceleratorOverrides::default())
         // Take over the app's OWN `tauri://` origin so one handler serves both the document and any
         // staged plugin package (ADR-0029 §6 as amended; M36). This *replaces* Tauri's built-in
@@ -1490,7 +1523,7 @@ pub fn run() {
     #[cfg(not(target_os = "linux"))]
     let builder = builder.plugin(dialogs);
     let builder = builder
-        .plugin(tauri_plugin_fs::init())
+        .plugin(app_handoff::ordered_filesystem())
         // Host-owned network transport for the allowlisted plugin-update catalog. Installed plugin
         // workers remain under connect-src 'self' and never receive this capability.
         .plugin(tauri_plugin_http::init());
@@ -1553,6 +1586,9 @@ pub fn run() {
                     }
                 }
             }
+            if webview.label() == MAIN_WINDOW_LABEL && matches!(payload.event(), PageLoadEvent::Started) {
+                webview.state::<app_handoff::State>().discard_menu_invocations(false);
+            }
             if is_input_focus_window_label(webview.label())
                 && matches!(payload.event(), PageLoadEvent::Started)
             {
@@ -1597,7 +1633,8 @@ pub fn run() {
                     && custom_menu_shortcut(app, command_id).is_some()))
                 || is_core_routed_dynamic_menu_command(command_id, &current_plugin_menu_items(app))
             {
-                if let Err(error) = emit_menu_command(app, command_id) {
+                let handoff = app_handoff::arm_native_menu(app, command_id);
+                if let Err(error) = handoff.and_then(|invocation| emit_menu_command(app, command_id, invocation)) {
                     eprintln!("Could not route ChemDraft menu command {command_id}: {error}");
                 }
             }
@@ -1628,6 +1665,10 @@ pub fn run() {
                     WindowEvent::CloseRequested { api, .. } => {
                         api.prevent_close();
                         if !prompt_waits_for_user(&QUIT) {
+                            // Hiding keeps the app alive, so end the window's menu clicks here:
+                            // running companion work launches and opens nothing more.
+                            // Dock reopen reuses this webview and its synchronized menu.
+                            window.state::<app_handoff::State>().discard_menu_invocations(true);
                             dialog_windows::dismiss_owned(window.app_handle(), "ownerClose");
                             if let Err(error) = window.hide() {
                                 eprintln!("Could not hide ChemDraft main window: {error}");
@@ -1640,6 +1681,8 @@ pub fn run() {
                     #[cfg(not(target_os = "macos"))]
                     WindowEvent::CloseRequested { api, .. } => {
                         api.prevent_close();
+                        // Quitting waits for the document's flush; launch nothing meanwhile.
+                        window.state::<app_handoff::State>().discard_menu_invocations(false);
                         request_quit(window.app_handle());
                     }
                     WindowEvent::Destroyed => {
@@ -1652,6 +1695,7 @@ pub fn run() {
                         dialog_windows::dismiss_owned(window.app_handle(), "quit");
                         window.state::<ocsr_engine::OcsrEngineState>().shutdown();
                         external_tools::shutdown(window.app_handle());
+                        window.state::<app_handoff::State>().shutdown();
                         assistant_mcp::shutdown();
                         window
                             .state::<naming_engine::NamingEngineState>()
@@ -1898,6 +1942,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             first_paint::window_first_paint,
             canvas_context_menu::popup_canvas_context_menu,
+            canvas_context_menu::popup_toolbar_context_menu,
             file_warnings_window::file_warnings_open,
             file_warnings_window::file_warnings_request,
             file_warnings_window::file_warnings_publish,
@@ -1909,6 +1954,12 @@ pub fn run() {
             assistant_mcp::assistant_mcp_session_close,
             assistant_mcp::assistant_mcp_respond,
             assistant_mcp::assistant_mcp_status,
+            app_handoff::endpoint::app_handoff_menu_invocation,
+            app_handoff::endpoint::app_handoff_assistant_invocation,
+            app_handoff::endpoint::app_handoff_call,
+            app_handoff::endpoint::app_handoff_consent_list,
+            app_handoff::endpoint::app_handoff_consent_revoke,
+            app_handoff::endpoint::app_handoff_consent_clear_plugin,
             external_tools::external_tool_status,
             external_tools::external_tool_install,
             external_tools::external_tool_cancel_install,
@@ -2067,6 +2118,7 @@ pub fn run() {
                     panel_full_size::restore_all(app);
                     app.state::<ocsr_engine::OcsrEngineState>().shutdown();
                     external_tools::shutdown(app);
+                    app.state::<app_handoff::State>().shutdown();
                     assistant_mcp::shutdown();
                     app.state::<naming_engine::NamingEngineState>().shutdown();
                 }
@@ -2079,6 +2131,7 @@ pub fn run() {
                 panel_full_size::restore_all(app);
                 app.state::<ocsr_engine::OcsrEngineState>().shutdown();
                 external_tools::shutdown(app);
+                app.state::<app_handoff::State>().shutdown();
                 assistant_mcp::shutdown();
                 app.state::<naming_engine::NamingEngineState>().shutdown();
             }
@@ -2146,6 +2199,7 @@ fn setup_primary_app(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::E
     ocsr.start_idle_reaper();
     ocsr.remove_stale_staging(app);
     external_tools::setup(app);
+    app_handoff::cleanup(app);
     let naming = app.state::<naming_engine::NamingEngineState>();
     naming.start_idle_reaper();
     naming.remove_stale_staging(app);
@@ -3312,14 +3366,14 @@ fn restore_utility_labels<R: Runtime>(
             buffer_utility_recovery_position(&window);
             let resizable = toolset_is_resizable(&toolset_id);
             // A dialog must not move palettes (B6). A palette the user left partly off-screen keeps
-            // its place; only one whose title can no longer be grabbed is pulled back. Clamping
+            // its place; only one whose grip rail can no longer be grabbed is pulled back. Clamping
             // every palette here made Main jump after any prompt when it overhung the screen edge
             // (GitHub #304). A frame ChemDraft fitted to a smaller work area still recovers, which
             // returns it to the user's frame once there is room (B9). Resizable inspectors
             // (Molecular Inspector, Drawn Structure Settings) keep the full-frame fit they always
-            // had: their whole content must stay usable, not just their title.
+            // had: their whole content must stay usable, not just their grip rail.
             //
-            // The title test uses the frame recorded just before the hide, not the hidden window's.
+            // The rail test uses the frame recorded just before the hide, not the hidden window's.
             let hidden_at = UTILITY_SUSPENSION
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -3327,7 +3381,7 @@ fn restore_utility_labels<R: Runtime>(
             let fitted = toolset_fit::with_memory(|memory| memory.is_fitted(&label));
             let mut title_reachable = None;
             let refit = restore_refits_toolset(resizable, fitted, || {
-                let reachable = toolset_title_reachable(app, &window, hidden_at);
+                let reachable = toolset_grip_rail_reachable(app, &window, hidden_at);
                 title_reachable = Some(reachable);
                 reachable
             });
@@ -4718,7 +4772,7 @@ fn set_toolbars_menu(
                     &entries,
                     view_state,
                     &current_plugin_menu_items(&app),
-                    current_keybinding_scheme(&app),
+                    KeybindingScheme::ChemDraw,
                 )
             },
         )?;
@@ -6570,24 +6624,29 @@ impl ScreenRect {
         }
     }
 
+    /// Whether a window with a title row across its top (an analysis panel) can be grabbed by
+    /// it: enough of the row's width lies on this work area, and its full height is clear of the
+    /// menu bar, taskbar or Dock.
     fn contains_title_strip(&self, x: f64, y: f64, width: f64, title_height: f64) -> bool {
-        self.contains_title_strip_at_scale(x, y, width, title_height, 1.0)
+        let overlap = (x + width).min(self.x + self.width) - x.max(self.x);
+        overlap >= width.min(48.0) && y >= self.y && y + title_height <= self.y + self.height
     }
 
-    fn contains_title_strip_at_scale(
-        &self,
-        x: f64,
-        y: f64,
-        width: f64,
-        title_height: f64,
-        scale: f64,
-    ) -> bool {
-        // Leave enough horizontal room to grab the title, and keep its full height clear of
-        // the menu bar, taskbar or Dock.
-        let overlap = (x + width).min(self.x + self.width) - x.max(self.x);
-        overlap >= width.min(48.0 * scale)
+    /// Whether a palette whose outer frame starts at (`x`, `y`) can be grabbed and closed by its
+    /// grip rail: the rail's full width on its left edge, from the close control at its top down
+    /// through the first grip dots ([`TOOLSET_GRIP_RAIL_REACH_HEIGHT`]), lies on this work area.
+    /// Palettes have no title row, so how much of the frame's right part is on screen does not
+    /// matter. `scale` converts the rail's point sizes into this rectangle's units (1 for
+    /// logical points, the window's scale for physical pixels).
+    fn contains_grip_rail_at_scale(&self, x: f64, y: f64, scale: f64) -> bool {
+        x >= self.x
+            && x + TOOLSET_GRIP_RAIL_WIDTH * scale <= self.x + self.width
             && y >= self.y
-            && y + title_height <= self.y + self.height
+            && y + TOOLSET_GRIP_RAIL_REACH_HEIGHT * scale <= self.y + self.height
+    }
+
+    fn contains_grip_rail(&self, x: f64, y: f64) -> bool {
+        self.contains_grip_rail_at_scale(x, y, 1.0)
     }
 }
 
@@ -7240,6 +7299,12 @@ fn effective_toolset_popover_focus_mode(
 struct WindowLogicalPosition {
     x: f64,
     y: f64,
+    scale: f64,
+    /// Where the window's visible frame sits relative to its position and content size
+    /// (`monitor_query::VisibleFrameInsets`). The palette tooltip keeps that frame, not its outer
+    /// rectangle or its content, inside the work area; popovers get it with the monitor query.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    frame: Option<monitor_query::VisibleFrameInsets>,
 }
 
 /// The calling window's outer position in global logical coordinates, read natively.
@@ -7263,6 +7328,8 @@ fn window_logical_position(
     Ok(WindowLogicalPosition {
         x: position.x,
         y: position.y,
+        scale,
+        frame: monitor_query::window_visible_frame(&window),
     })
 }
 
@@ -7302,13 +7369,11 @@ fn toolset_tooltip_suppressed<'a>(windows: impl IntoIterator<Item = (&'a str, bo
 }
 
 /// Place the (pre-built, hidden) tooltip window at global-logical `x`/`y` (when given) and order it
-/// front. The tooltip webview invokes this after sizing itself: palettes and popovers become visible
-/// through this same NSWindow::orderFront path, whereas Tauri's JS `show()` did not reliably display
-/// the focusable(false) panel.
+/// front. On macOS the webview sizes itself before invoking this. Palettes and popovers use the same
+/// NSWindow::orderFront path to reveal their focusable(false) panels.
 ///
-/// Linux passes the measured `width`/`height` too: the size is pinned (min = max hints) and applied
-/// here, on the main thread, before the position and the map, so each tooltip gets its own size.
-/// macOS and Windows size the window from the webview first and pass neither.
+/// Linux passes the measured size for GTK to pin and apply before placement. Windows passes native
+/// logical dimensions for conversion to physical pixels at the window's scale after placement.
 #[tauri::command]
 fn show_toolset_tooltip_window(
     app: tauri::AppHandle,
@@ -7353,12 +7418,19 @@ fn show_toolset_tooltip_window(
         utility_window::pin_content_fit_frame(&webview.window(), size.into())?;
         window.set_size(size).map_err(|error| error.to_string())?;
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", windows)))]
     let _ = (width, height);
     // Placing and showing in one command halves the tooltip's IPC round trips (it used to be
     // monitor query → set size → set position → show, all strictly sequential).
     if let (Some(x), Some(y)) = (x, y) {
         set_window_global_logical_position(&window, x, y)?;
+    }
+    #[cfg(windows)]
+    {
+        let scale = window.scale_factor().map_err(|error| error.to_string())?;
+        if let Some(size) = tooltip_physical_size(width, height, scale) {
+            window.set_size(size).map_err(|error| error.to_string())?;
+        }
     }
     #[cfg(target_os = "macos")]
     {
@@ -7383,13 +7455,26 @@ fn show_toolset_tooltip_window(
 }
 
 /// A tooltip size the show command may apply: both sides given, finite and positive.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", windows, test))]
 fn tooltip_content_size(width: Option<f64>, height: Option<f64>) -> Option<(f64, f64)> {
     let (width, height) = (width?, height?);
     [width, height]
         .into_iter()
         .all(|n| n.is_finite() && n > 0.0)
         .then_some((width, height))
+}
+
+#[cfg(any(windows, test))]
+fn tooltip_physical_size(
+    width: Option<f64>,
+    height: Option<f64>,
+    scale: f64,
+) -> Option<tauri::PhysicalSize<u32>> {
+    let (width, height) = tooltip_content_size(width, height)?;
+    Some(tauri::PhysicalSize::new(
+        physical_extent_covering(width, scale),
+        physical_extent_covering(height, scale),
+    ))
 }
 
 /// Raise a just-shown floating window above its siblings (the palettes and the other utility
@@ -7434,6 +7519,99 @@ struct ToolsetFlyoutOpening {
 enum ToolsetPopoverCommandSource {
     TextColor,
     Flyout(ToolsetFlyoutOpening),
+}
+
+/// What a palette window or flyout popover says about the control a drawing tool was chosen
+/// through, sent with the command. It names no toolbar, and any toolset id in the payload is
+/// ignored: the toolbar comes from the sender (`verified_toolbar_tool_choice`).
+#[derive(Debug, Default, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ToolbarToolChoiceClaim {
+    item_id: Option<String>,
+    flyout_id: Option<String>,
+}
+
+/// A toolbar tool choice as the toolbar windows receive it, credited to the sender's own toolbar.
+#[derive(Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ToolbarToolChoice {
+    toolset_id: String,
+    command_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    item_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    flyout_id: Option<String>,
+}
+
+/// The window a toolbar tool choice came from, as Rust knows it rather than as the page says.
+enum ToolbarToolChoiceSender<'a> {
+    /// A flyout popover dispatching under its current opening, which `show_toolset_popover_window`
+    /// matched to the popover's own label and `route_toolset_command` matched to the request.
+    Flyout(&'a ToolsetFlyoutOpening),
+    /// A palette window, with the toolset id recorded when Rust built it.
+    Palette(&'a str),
+}
+
+/// A window can only speak for its own toolbar: a palette for the toolset it was built for, a
+/// flyout popover for the dropdown its verified opening belongs to.
+fn verified_toolbar_tool_choice(
+    sender: ToolbarToolChoiceSender<'_>,
+    command_id: &str,
+    claim: ToolbarToolChoiceClaim,
+) -> ToolbarToolChoice {
+    match sender {
+        ToolbarToolChoiceSender::Flyout(opening) => ToolbarToolChoice {
+            toolset_id: opening.toolset_id.clone(),
+            command_id: command_id.to_string(),
+            item_id: None,
+            flyout_id: Some(opening.flyout_id.clone()),
+        },
+        ToolbarToolChoiceSender::Palette(toolset_id) => ToolbarToolChoice {
+            toolset_id: toolset_id.to_string(),
+            command_id: command_id.to_string(),
+            item_id: claim.item_id,
+            flyout_id: claim.flyout_id,
+        },
+    }
+}
+
+/// Every window that draws toolbars except the sender, which applied its own choice when it was
+/// made: an echo arriving after the tool changed again would restore a stale choice there.
+fn toolbar_tool_choice_targets<'a>(
+    sender_label: &str,
+    palette_labels: impl IntoIterator<Item = &'a String>,
+) -> Vec<String> {
+    let mut targets = vec![MAIN_WINDOW_LABEL.to_string()];
+    for label in palette_labels {
+        if !targets.contains(label) {
+            targets.push(label.clone());
+        }
+    }
+    targets.retain(|label| label != sender_label);
+    targets
+}
+
+fn deliver_toolbar_tool_choice<R: Runtime>(
+    app: &tauri::AppHandle<R>,
+    sender_label: &str,
+    choice: &ToolbarToolChoice,
+) {
+    let palette_labels: Vec<String> = app
+        .state::<ToolsetWindowDirectory>()
+        .labels
+        .lock()
+        .map(|labels| labels.keys().cloned().collect())
+        .unwrap_or_default();
+    for label in toolbar_tool_choice_targets(sender_label, &palette_labels) {
+        if let Some(target) = app.get_webview_window(&label) {
+            // Best effort: a toolbar that misses a choice treats the tool as chosen elsewhere.
+            if let Err(error) =
+                dispatch_dom_toolset_event(&target, choice, TOOLBAR_TOOL_CHOICE_DOM_EVENT)
+            {
+                log::debug!("toolbar tool choice not delivered to {label}: {error}");
+            }
+        }
+    }
 }
 
 fn toolset_popover_command_sources(
@@ -7690,13 +7868,14 @@ fn clamp_current_inspector_frame(window: tauri::WebviewWindow) {
     }
 }
 
-/// Resize to measured content, keeping the native top-left that is current when the resize runs.
+/// Request a content resize and return its physical client-size target for settled readback.
 #[tauri::command]
 fn resize_toolset_window(
     window: tauri::WebviewWindow,
     width: f64,
     height: f64,
-) -> Result<bool, String> {
+    physical_size: Option<tauri::PhysicalSize<u32>>,
+) -> Result<Option<tauri::PhysicalSize<u32>>, String> {
     let app = window.app_handle();
     let toolset_id = toolset_id_for_window_label(app, window.label());
     if toolset_id.is_none_or(|id| toolset_is_resizable(&id)) {
@@ -7705,6 +7884,7 @@ fn resize_toolset_window(
     if ![width, height]
         .into_iter()
         .all(|n| n.is_finite() && n > 0.0)
+        || physical_size.is_some_and(|size| size.width == 0 || size.height == 0)
     {
         return Err("Tool palette dimensions must be positive and finite.".into());
     }
@@ -7713,7 +7893,7 @@ fn resize_toolset_window(
     let webview: &tauri::Webview = window.as_ref();
     let window = webview.window();
     if toolset_frame_is_transient(app, &window) {
-        return Ok(false);
+        return Ok(None);
     }
     let monitor = monitor_query::current_monitor(&window)
         .map_err(|error| error.to_string())?
@@ -7723,15 +7903,13 @@ fn resize_toolset_window(
     // Only Linux builds use native Wayland (uses_native_wayland is false elsewhere). The compositor
     // places the window, so cap both sides to the work area and leave the position alone.
     if utility_window::uses_native_wayland(app)? {
-        window
-            .set_size(tauri::LogicalSize::new(
-                width.min(area.width),
-                height.min(area.height),
-            ))
-            .map_err(|error| error.to_string())?;
-        return Ok(true);
+        let size = tauri::LogicalSize::new(width.min(area.width), height.min(area.height));
+        let scale = window.scale_factor().map_err(|error| error.to_string())?;
+        window.set_size(size).map_err(|error| error.to_string())?;
+        return Ok(Some(size.to_physical(scale)));
     }
     let scale = monitor.scale_factor();
+    let physical_size = if cfg!(windows) { physical_size } else { None };
     #[cfg(not(target_os = "macos"))]
     let window_scale = window.scale_factor().unwrap_or(scale);
     let position = window.outer_position().map_err(|error| error.to_string())?;
@@ -7754,8 +7932,9 @@ fn resize_toolset_window(
             ))
         })
         .unwrap_or(origin);
-    let mut placement = toolset_content_placement(source, (width, height), scale, area);
-    // The monitor under most of the palette can differ from the one under its title.
+    let mut placement =
+        toolset_content_placement(source, (width, height), scale, area, physical_size);
+    // The monitor under most of the palette can differ from the one under its grip rail.
     if placement.position != source
         && monitor_query::available_monitors(app)
             .unwrap_or_default()
@@ -7764,20 +7943,17 @@ fn resize_toolset_window(
                 // AppKit reports the outer position in the window's backing scale.
                 #[cfg(target_os = "macos")]
                 {
-                    monitor_logical_work_area(monitor).contains_title_strip(
+                    monitor_logical_work_area(monitor).contains_grip_rail(
                         f64::from(source.0) / scale,
                         f64::from(source.1) / scale,
-                        width,
-                        TOOLSET_TITLE_HEIGHT,
                     )
                 }
-                // Windows uses one virtual desktop in physical pixels. Size the title with
+                // Windows uses one virtual desktop in physical pixels. Size the rail with
                 // the window's DPI before comparing it to another monitor's physical work area.
                 #[cfg(not(target_os = "macos"))]
                 {
-                    toolset_title_in_physical_work_area(
+                    toolset_grip_rail_in_physical_work_area(
                         source,
-                        width,
                         window_scale,
                         monitor.work_area(),
                     )
@@ -7807,6 +7983,7 @@ fn resize_toolset_window(
             },
         ),
     });
+    let target = tauri::PhysicalSize::new(placement.size.0, placement.size.1);
     // A palette pinned through a map (palette_map_pin) is held where this fit puts it, with the
     // outer frame the fit gives it. A fit in place keeps the pin's target but still records the
     // new frame, so a later retarget archives the target with the size it really had.
@@ -7839,27 +8016,24 @@ fn resize_toolset_window(
     // X11/XWayland: pin the GtkWindow to the new size before resizing it. GTK clamps a resize to
     // the window's current hints, which still hold the previous content size.
     #[cfg(target_os = "linux")]
-    utility_window::pin_content_fit_frame(
-        &window,
-        tauri::PhysicalSize::new(placement.size.0, placement.size.1).into(),
-    )?;
+    utility_window::pin_content_fit_frame(&window, target.into())?;
     #[cfg(not(target_os = "macos"))]
     if placement.position == origin {
         windows_activation_log::frame_set(window.label(), "toolbar content fit", "pixels", || {
             (placement.position, placement.size)
         });
-        window
-            .set_size(tauri::PhysicalSize::new(placement.size.0, placement.size.1))
-            .map_err(|error| error.to_string())?;
-        return Ok(true);
+        window.set_size(target).map_err(|error| error.to_string())?;
+        return Ok(Some(target));
     }
     panel_full_size::apply(&window, placement, "toolbar content fit")?;
-    Ok(true)
+    Ok(Some(target))
 }
 
-fn toolset_title_in_physical_work_area(
+/// Whether a palette's grip rail lies on a physical work area. The rail is sized with the palette
+/// window's own scale, which can differ from the monitor's (Windows mixes monitor scales in one
+/// virtual desktop).
+fn toolset_grip_rail_in_physical_work_area(
     position: (i32, i32),
-    width: f64,
     window_scale: f64,
     area: &tauri::PhysicalRect<i32, u32>,
 ) -> bool {
@@ -7869,13 +8043,7 @@ fn toolset_title_in_physical_work_area(
         f64::from(area.size.width),
         f64::from(area.size.height),
     )
-    .contains_title_strip_at_scale(
-        f64::from(position.0),
-        f64::from(position.1),
-        width * window_scale,
-        TOOLSET_TITLE_HEIGHT * window_scale,
-        window_scale,
-    )
+    .contains_grip_rail_at_scale(f64::from(position.0), f64::from(position.1), window_scale)
 }
 
 fn toolset_content_placement(
@@ -7883,29 +8051,42 @@ fn toolset_content_placement(
     size: (f64, f64),
     scale: f64,
     area: ScreenRect,
+    physical_size: Option<tauri::PhysicalSize<u32>>,
 ) -> panel_window_frame::Placement {
     let position =
         logical_toolset_position_from_physical(f64::from(position.0), f64::from(position.1), scale);
-    let height = size.1.min(area.height);
-    // A fixed palette keeps its measured width on every platform, even one wider than the work
-    // area (owner decision, 1.2.3): on Linux the Main toolbar is not narrowed to the screen or
-    // given a sideways scrollbar. It may run off the screen's edge, and the user drags it.
-    let width = size.0;
+    let (width, height, size) = if let Some(physical) = physical_size {
+        // Windows content arrives in device pixels at the webview's ratio. The monitor scale
+        // is still the conversion for placement. Cap against the current monitor in case it
+        // changed since the page measured the work area.
+        let height = physical.height.min((area.height * scale).round() as u32);
+        (
+            f64::from(physical.width) / scale,
+            f64::from(height) / scale,
+            (physical.width, height),
+        )
+    } else {
+        // A fixed palette keeps its measured width on every platform, even one wider than the work
+        // area (owner decision, 1.2.3): on Linux the Main toolbar is not narrowed to the screen or
+        // given a sideways scrollbar. It may run off the screen's edge, and the user drags it.
+        let (width, height) = (size.0, size.1.min(area.height));
+        // Linux: round the physical size up, never to nearest. At a fractional scale rounding could
+        // leave the window a fraction of a CSS pixel smaller than the content it was asked to fit,
+        // and WebKitGTK then shows a scrollbar (GitHub #304, 150%).
+        #[cfg(target_os = "linux")]
+        let physical = (
+            physical_extent_covering(width, scale),
+            physical_extent_covering(height, scale),
+        );
+        #[cfg(not(target_os = "linux"))]
+        let physical = {
+            let size = tauri::LogicalSize::new(width, height).to_physical::<u32>(scale);
+            (size.width, size.height)
+        };
+        (width, height, physical)
+    };
     let position = toolset_position_in_work_area(position, width, height, area);
     let position = tauri::LogicalPosition::new(position.x, position.y).to_physical::<i32>(scale);
-    // Linux: round the physical size up, never to nearest. At a fractional scale rounding could
-    // leave the window a fraction of a CSS pixel smaller than the content it was asked to fit, and
-    // WebKitGTK then shows a scrollbar (GitHub #304, 150%). macOS and Windows are unchanged.
-    #[cfg(target_os = "linux")]
-    let size = (
-        physical_extent_covering(width, scale),
-        physical_extent_covering(height, scale),
-    );
-    #[cfg(not(target_os = "linux"))]
-    let size = {
-        let size = tauri::LogicalSize::new(width, height).to_physical::<u32>(scale);
-        (size.width, size.height)
-    };
     panel_window_frame::Placement {
         position: (position.x, position.y),
         size,
@@ -8089,6 +8270,7 @@ fn route_toolset_command(
     preserve_input_focus: Option<bool>,
     commit: Option<bool>,
     flyout_opening: Option<ToolsetFlyoutOpening>,
+    tool_choice: Option<ToolbarToolChoiceClaim>,
 ) -> Result<(), String> {
     if utility_windows_suspended() && !commit.unwrap_or(false) {
         return Ok(());
@@ -8118,7 +8300,10 @@ fn route_toolset_command(
         return Ok(());
     }
 
-    if let Some(session_id) = flyout_opening.and_then(|opening| opening.bond_stereo_session_id) {
+    if let Some(session_id) = flyout_opening
+        .as_ref()
+        .and_then(|opening| opening.bond_stereo_session_id.clone())
+    {
         if matches!(command_id, "geometry" | "flipped" | "keep") {
             app.emit_to(
                 MAIN_WINDOW_LABEL,
@@ -8143,6 +8328,32 @@ fn route_toolset_command(
             },
             "chemdraft://palette-command-commit",
         );
+    }
+    // Which control the tool was chosen through reaches the toolbars before the command lands, so
+    // the new active tool is credited to it. The toolbar is the sender's own, never the payload's:
+    // a popover reaching here dispatches under its verified opening; a palette is looked up by the
+    // label Rust recorded when it built the window; any other sender's claim is dropped.
+    if let Some(claim) = tool_choice {
+        let choice = if window.label().starts_with("toolset-popover-") {
+            flyout_opening.as_ref().map(|opening| {
+                verified_toolbar_tool_choice(
+                    ToolbarToolChoiceSender::Flyout(opening),
+                    command_id,
+                    claim,
+                )
+            })
+        } else {
+            toolset_id_for_window_label(&app, window.label()).map(|toolset_id| {
+                verified_toolbar_tool_choice(
+                    ToolbarToolChoiceSender::Palette(&toolset_id),
+                    command_id,
+                    claim,
+                )
+            })
+        };
+        if let Some(choice) = choice {
+            deliver_toolbar_tool_choice(&app, window.label(), &choice);
+        }
     }
     emit_command_to_main(&app, command_id)?;
     // Select changes and clean-number undo update the document while the control
@@ -10030,6 +10241,7 @@ fn menu_command_target_label<'a>(command_id: &str, focused_label: Option<&'a str
 fn emit_menu_command<R: Runtime>(
     app: &tauri::AppHandle<R>,
     command_id: &str,
+    handoff: Option<app_handoff::MenuInvocation>,
 ) -> Result<(), String> {
     let focused_label = app
         .webview_windows()
@@ -10060,6 +10272,30 @@ fn emit_menu_command<R: Runtime>(
         // Match the normal AppKit edit menus and dispatch to the key window's first responder.
         unsafe { application.sendAction_to_from(action, None, None) };
         return Ok(());
+    }
+    if let Some(invocation) = handoff {
+        let target = app
+            .get_webview_window(MAIN_WINDOW_LABEL)
+            .ok_or("Main document window is not available.")?;
+        let payload = serde_json::to_string(&invocation).map_err(|error| error.to_string())?;
+        // Only the first-party document bootstrap installs this non-replaceable receiver.
+        // Check inside the evaluated script so navigation between the menu event and delivery
+        // cannot pass the nonce to a different page (including same-origin installed assets).
+        let origin = if tauri::is_dev() {
+            app.config()
+                .build
+                .dev_url
+                .as_ref()
+                .map(|url| url.origin().ascii_serialization())
+        } else {
+            None
+        }
+        .unwrap_or_else(|| installed_plugins::APP_ORIGIN.into());
+        let origin = serde_json::to_string(&origin).map_err(|e| e.to_string())?;
+        return target.eval(format!(
+            "if (location.protocol + '//' + location.host === {origin} && (location.pathname === '/' || location.pathname === '/index.html')) void window.__CHEMDRAFT_NATIVE_HANDOFF__?.({payload})"
+        ))
+            .map_err(|error| error.to_string());
     }
     if target_label == MAIN_WINDOW_LABEL {
         return emit_command_to_main(app, command_id);
@@ -10099,9 +10335,9 @@ fn dispatch_dom_command_event<R: Runtime>(
     dispatch_dom_toolset_event(main, payload, DOM_COMMAND_EVENT)
 }
 
-fn dispatch_dom_toolset_event<R: Runtime>(
+fn dispatch_dom_toolset_event<R: Runtime, T: serde::Serialize>(
     main: &tauri::WebviewWindow<R>,
-    payload: &ToolsetCommandPayload,
+    payload: &T,
     event_name: &str,
 ) -> Result<(), String> {
     let payload_json = serde_json::to_string(payload).map_err(|error| error.to_string())?;
@@ -10438,12 +10674,13 @@ fn sync_plugin_menu_items(
 ) -> Result<(), String> {
     run_on_main_thread_blocking(&app.clone(), move || {
         app.state::<PluginNativeMenuItems>().apply_update(
+            &app.state::<app_handoff::State>(),
             &app.state::<NativeMenuNeedsRebuild>().0,
             items,
             |previous, next| update_installed_plugin_menu(&app, previous, next),
             |next| {
                 let (entries, view) = current_toolbars_menu_model(&app);
-                reinstall_app_menu(&app, &entries, view, next, current_keybinding_scheme(&app))
+                reinstall_app_menu(&app, &entries, view, next, KeybindingScheme::ChemDraw)
             },
         )
     })?
@@ -10452,6 +10689,7 @@ fn sync_plugin_menu_items(
 impl PluginNativeMenuItems {
     fn apply_update(
         &self,
+        handoff: &app_handoff::State,
         needs_rebuild: &AtomicBool,
         items: Vec<PluginMenuItemInput>,
         update_properties: impl FnOnce(
@@ -10460,6 +10698,13 @@ impl PluginNativeMenuItems {
         ) -> Result<(), String>,
         rebuild: impl FnOnce(&[PluginMenuItemInput]) -> Result<(), String>,
     ) -> Result<(), String> {
+        // Native menu clicks and updates are dispatched on the UI thread. Retire
+        // affected clicks at their launch gates before publishing or mutating the model.
+        let mut commands = HashMap::new();
+        for item in &items {
+            *commands.entry(item.id.clone()).or_insert(false) |= item.enabled;
+        }
+        handoff.retain_menu_commands(commands);
         let previous = self.0.lock().unwrap().clone();
         let result = apply_menu_update(
             needs_rebuild,
@@ -10653,7 +10898,6 @@ fn classify_toolbars_menu_update(
 impl KeybindingScheme {
     fn export(self) -> &'static str {
         match self {
-            Self::ChemDraft => "CmdOrCtrl+Shift+E",
             Self::ChemDraw if cfg!(target_os = "macos") => "Ctrl+Command+E",
             Self::ChemDraw => "CmdOrCtrl+E",
         }
@@ -10661,27 +10905,49 @@ impl KeybindingScheme {
 
     fn rulers(self) -> &'static str {
         match self {
-            Self::ChemDraft => "CmdOrCtrl+R",
             Self::ChemDraw => "CmdOrCtrl+;",
         }
     }
 
     fn crosshairs(self) -> &'static str {
         match self {
-            Self::ChemDraft => "CmdOrCtrl+Shift+R",
             Self::ChemDraw => "Alt+CmdOrCtrl+X",
         }
     }
+
+    /// Zoom In's classic key, Shift+Cmd/Ctrl+> (keybindingScheme.ts). muda has no ">" key, so the
+    /// item carries the same physical key on a US layout: Shift+period.
+    fn zoom_in(self) -> &'static str {
+        match self {
+            Self::ChemDraw => "Shift+CmdOrCtrl+.",
+        }
+    }
+
+    /// Zoom Out's classic key, Shift+Cmd/Ctrl+<, as Shift+comma (see `zoom_in`).
+    fn zoom_out(self) -> &'static str {
+        match self {
+            Self::ChemDraw => "Shift+CmdOrCtrl+,",
+        }
+    }
 }
+
+/// A shortcut-set id exactly as preferences.json stores it. The native side has one set
+/// (`KeybindingScheme`) and never reads this: the menu always runs on that set. The id is kept
+/// verbatim, whatever an older version wrote, because the webview's one-time move to the single set
+/// (`shortcutDefaultMigration.ts`) reads it, and the custom keys an older version stored under it, to
+/// map the install onto the single set. So an old value still loads and never fails startup.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Deserialize, serde::Serialize)]
+#[serde(transparent)]
+struct StoredShortcutSetId(String);
 
 #[derive(Default, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct DesktopPreferences {
     #[serde(skip_serializing_if = "Option::is_none")]
-    shortcut_scheme: Option<KeybindingScheme>,
+    shortcut_scheme: Option<StoredShortcutSetId>,
     #[serde(skip_serializing_if = "Option::is_none")]
     shortcut_overrides:
-        Option<std::collections::BTreeMap<KeybindingScheme, ShortcutScopeOverrides>>,
+        Option<std::collections::BTreeMap<StoredShortcutSetId, ShortcutScopeOverrides>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     guided_tour_seen: Option<bool>,
 }
@@ -10699,7 +10965,9 @@ struct ShortcutScopeOverrides {
 
 impl DesktopPreferences {
     fn apply_patch(&mut self, patch: Self) {
-        self.shortcut_scheme = patch.shortcut_scheme.or(self.shortcut_scheme);
+        if patch.shortcut_scheme.is_some() {
+            self.shortcut_scheme = patch.shortcut_scheme;
+        }
         if let Some(overrides) = patch.shortcut_overrides {
             self.shortcut_overrides
                 .get_or_insert_with(Default::default)
@@ -10775,13 +11043,12 @@ fn set_keybinding_scheme(
     if window.label() != MAIN_WINDOW_LABEL {
         return Err("Only the document window can update menu shortcuts.".into());
     }
+    // There is one set; the webview names it, and nothing else is accepted.
     let parsed = match scheme.as_deref() {
-        Some("chemdraft") => KeybindingScheme::ChemDraft,
         Some("chemdraw") => KeybindingScheme::ChemDraw,
         _ => return Err("Unknown keybinding scheme.".into()),
     };
     run_on_main_thread_blocking(&app.clone(), move || {
-        let changed = current_keybinding_scheme(&app) != parsed;
         let overrides = app.state::<MenuAcceleratorOverrides>();
         let old_accelerators = {
             let mut live = overrides.0.lock().unwrap();
@@ -10789,33 +11056,16 @@ fn set_keybinding_scheme(
                 .filter(|next| *live != *next)
                 .map(|next| std::mem::replace(&mut *live, next))
         };
-        let update = if old_accelerators.is_some() || (changed && cfg!(windows)) {
+        // The set never changes, so only new custom keys change the menu.
+        let update = if old_accelerators.is_some() {
             MenuUpdate::Rebuild
-        } else if changed {
-            MenuUpdate::Properties
         } else {
             MenuUpdate::Unchanged
         };
         let result = apply_menu_update(
             &app.state::<NativeMenuNeedsRebuild>().0,
             update,
-            || {
-                let menu = installed_app_menu(&app)?;
-                for (id, default) in [
-                    ("export.open", parsed.export()),
-                    ("view.toggleRulers", parsed.rulers()),
-                    ("view.toggleCrosshairs", parsed.crosshairs()),
-                ] {
-                    let accelerator = native_menu_shortcut(&app, id, default);
-                    match required_menu_item(&menu, id)? {
-                        MenuItemKind::MenuItem(item) => item.set_accelerator(accelerator),
-                        MenuItemKind::Check(item) => item.set_accelerator(accelerator),
-                        _ => return Err(format!("Expected an accelerator menu item for {id}")),
-                    }
-                    .map_err(|e| e.to_string())?;
-                }
-                Ok(())
-            },
+            || Ok(()),
             || {
                 let (entries, view) = current_toolbars_menu_model(&app);
                 reinstall_app_menu(
@@ -10833,7 +11083,6 @@ fn set_keybinding_scheme(
             }
             return Err(error);
         }
-        *app.state::<KeybindingSchemeState>().0.lock().unwrap() = parsed;
         Ok(())
     })?
 }
@@ -10960,7 +11209,7 @@ fn create_app_menu<R: Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<Menu<
         &[],
         ViewMenuState::default(),
         &plugin_items,
-        current_keybinding_scheme(app),
+        KeybindingScheme::ChemDraw,
     )
 }
 
@@ -11685,6 +11934,30 @@ fn create_view_menu<R: Runtime>(
     view_state: ViewMenuState,
     scheme: KeybindingScheme,
 ) -> tauri::Result<Submenu<R>> {
+    // The same items on every platform: app-wide on macOS, the document window's menu elsewhere
+    // (`install_app_menu`). Zoom In/Out show their existing keys; Actual Size has no default key.
+    let zoom_in = MenuItem::with_id(
+        app,
+        ZOOM_IN_COMMAND_ID,
+        "Zoom In",
+        true,
+        native_menu_shortcut(app, ZOOM_IN_COMMAND_ID, scheme.zoom_in()),
+    )?;
+    let zoom_out = MenuItem::with_id(
+        app,
+        ZOOM_OUT_COMMAND_ID,
+        "Zoom Out",
+        true,
+        native_menu_shortcut(app, ZOOM_OUT_COMMAND_ID, scheme.zoom_out()),
+    )?;
+    let actual_size = MenuItem::with_id(
+        app,
+        ACTUAL_SIZE_COMMAND_ID,
+        "Actual Size",
+        true,
+        None::<&str>,
+    )?;
+    let zoom_separator = PredefinedMenuItem::separator(app)?;
     // Real checked state (from JS), not a hardcoded true — otherwise a full-menu rebuild would
     // re-check these while the feature is off, desyncing the menu from the document.
     let show_rulers = CheckMenuItem::with_id(
@@ -11733,6 +12006,10 @@ fn create_view_menu<R: Runtime>(
         "View",
         true,
         &[
+            &zoom_in,
+            &zoom_out,
+            &actual_size,
+            &zoom_separator,
             &show_rulers,
             &show_crosshairs,
             &separator,
@@ -11860,7 +12137,7 @@ fn ensure_toolset_window<R: Runtime>(
         // Already built — but it may have been created (or dragged) offscreen earlier, or the
         // display it lived on may have been unplugged while it was hidden. Re-clamp on the way in,
         // so re-opening from View ▸ Toolbars is always enough to recover a lost palette. The clamp
-        // moves a toolbar only when its title strip is unreachable.
+        // moves a toolbar only when its grip rail is unreachable.
         let hidden = !window.is_visible().unwrap_or(false);
         // A palette closed while pinned (palette_map_pin) may still sit at the window manager's
         // clamp; it reopens from the position saved at the close, as long as nothing moved it
@@ -12533,6 +12810,13 @@ fn is_routed_menu_command(command_id: &str) -> bool {
 }
 
 const TOOLSET_TITLE_HEIGHT: f64 = 22.0;
+/// Width of a palette's grip rail, the drag surface on its left edge with the close control at its
+/// top (`.palette-window-shell > .palette-title` in App.css). Palettes have no title row.
+const TOOLSET_GRIP_RAIL_WIDTH: f64 = 14.0;
+/// How much of the grip rail, from its top, must lie on a work area for the palette to count as
+/// reachable: the 14 px close control and the first grip dots below it. The same height the old
+/// title row needed, so the top and bottom edges are judged as before.
+const TOOLSET_GRIP_RAIL_REACH_HEIGHT: f64 = 22.0;
 /// The Main toolbar, which stacks above the other palettes (`DEFAULT_TOOLSET_ID` in TypeScript).
 const MAIN_TOOLSET_ID: &str = "core.main";
 /// The smallest a scrolling inspector may be resized to (its builder's `min_inner_size`).
@@ -12623,7 +12907,9 @@ fn toolset_position_in_work_area(
     height: f64,
     area: ScreenRect,
 ) -> ToolsetWindowPosition {
-    if area.contains_title_strip(position.x, position.y, width, TOOLSET_TITLE_HEIGHT) {
+    // A palette the user left partly off-screen keeps its place while its grip rail (and the
+    // close control at its top) can still be grabbed.
+    if area.contains_grip_rail(position.x, position.y) {
         return position;
     }
     // Pin oversized palettes to the top-left of the work area.
@@ -12648,7 +12934,8 @@ fn inspector_frame_in_work_area(
 }
 
 /// Pull a palette back onto an attached monitor. Scrolling inspectors need the full viewport
-/// inside the work area, while a toolbar only needs a reachable title before it fits its content.
+/// inside the work area, while a toolbar only needs a reachable grip rail before it fits its
+/// content.
 ///
 /// Positions are persisted in logical points, so a toolbar last parked on an external display comes
 /// back at coordinates that no longer exist once that display is unplugged. The window is then
@@ -12684,7 +12971,7 @@ fn clamp_toolset_frame<R: Runtime>(
             )
         })
         .collect::<Vec<_>>();
-    let area = toolset_work_area_for_origin(position, width, &areas).unwrap_or_else(|| {
+    let area = toolset_work_area_for_origin(position, &areas).unwrap_or_else(|| {
         let primary = monitor_query::primary_monitor(app).ok().flatten();
         monitor_logical_work_area(primary.as_ref().unwrap_or(&monitors[0]))
     });
@@ -12776,7 +13063,6 @@ fn saved_toolset_state<R: Runtime>(
 #[cfg(any(not(windows), test))]
 fn toolset_work_area_for_origin(
     position: ToolsetWindowPosition,
-    width: f64,
     monitors: &[(ScreenRect, ScreenRect)],
 ) -> Option<ScreenRect> {
     monitors
@@ -12787,9 +13073,9 @@ fn toolset_work_area_for_origin(
                 && (bounds.y..bounds.y + bounds.height).contains(&position.y)
         })
         .or_else(|| {
-            monitors.iter().find(|(_, area)| {
-                area.contains_title_strip(position.x, position.y, width, TOOLSET_TITLE_HEIGHT)
-            })
+            monitors
+                .iter()
+                .find(|(_, area)| area.contains_grip_rail(position.x, position.y))
         })
         .map(|(_, area)| *area)
 }
@@ -12895,7 +13181,7 @@ fn clamp_toolset_frame_in_physical_space_clear_of(
             if resizable {
                 return None;
             }
-            // A partially offscreen toolbar can still have a reachable title.
+            // A partially offscreen toolbar can still have a reachable grip rail.
             monitors.iter().find(|monitor| {
                 let (x, y) = monitor.identity.position;
                 let area = monitor.work_area;
@@ -12906,13 +13192,7 @@ fn clamp_toolset_frame_in_physical_space_clear_of(
                     area.width * scale,
                     area.height * scale,
                 )
-                .contains_title_strip_at_scale(
-                    physical.0,
-                    physical.1,
-                    size.0 * source_scale,
-                    TOOLSET_TITLE_HEIGHT * source_scale,
-                    source_scale,
-                )
+                .contains_grip_rail_at_scale(physical.0, physical.1, source_scale)
             })
         })
         .unwrap_or(primary);
@@ -13072,7 +13352,7 @@ fn recover_offscreen_toolset_window<R: Runtime>(
             position.y,
             size.width,
             size.height,
-            toolset_title_reachable(app, window, None),
+            toolset_grip_rail_reachable(app, window, None),
             source.x,
             source.y,
             clamped.x,
@@ -13192,7 +13472,7 @@ fn recover_offscreen_toolset_window<R: Runtime>(
             palette_frame_log(format_args!(
                 "recover label={label} path={path} read={physical:?} size={live_size:?} \
                  fitted={fitted} title_reachable={} -> {:?} size->{:?} apply={}",
-                toolset_title_reachable(&app, &target, Some(physical)),
+                toolset_grip_rail_reachable(&app, &target, Some(physical)),
                 placement.position,
                 placement.size,
                 plan.apply,
@@ -13270,22 +13550,21 @@ fn visible_toolset_physical_position<R: Runtime>(
 }
 
 /// Whether restoring utilities after a dialog runs the full-frame fit on a toolset window.
-/// Resizable inspectors always do, as they did before palettes got the title-only test; a palette
-/// does only when ChemDraft fitted its frame earlier or its title can no longer be grabbed.
+/// Resizable inspectors always do, as they did before palettes got the grip-rail-only test; a
+/// palette does only when ChemDraft fitted its frame earlier or its grip rail can no longer be
+/// grabbed.
 fn restore_refits_toolset(
     resizable: bool,
     fitted: bool,
-    title_reachable: impl FnOnce() -> bool,
+    grip_rail_reachable: impl FnOnce() -> bool,
 ) -> bool {
-    resizable || fitted || !title_reachable()
+    resizable || fitted || !grip_rail_reachable()
 }
 
 /// What a pinned palette's positions are judged against (palette_map_pin::Layout): its outer frame,
-/// the monitors' work areas as they are now, and what the title test needs.
+/// the monitors' work areas as they are now, and what the grip-rail test needs.
 struct PalettePinFrame {
     size: (i32, i32),
-    /// The outer width in logical pixels, for the title test.
-    width: f64,
     scale: f64,
     monitor_areas: Vec<tauri::PhysicalRect<i32, u32>>,
     work_areas: Vec<palette_map_pin::WorkArea>,
@@ -13315,23 +13594,22 @@ impl PalettePinFrame {
                 i32::try_from(size.width).unwrap_or(i32::MAX),
                 i32::try_from(size.height).unwrap_or(i32::MAX),
             ),
-            width: size.to_logical::<f64>(scale).width,
             scale,
             monitor_areas,
             work_areas,
         })
     }
 
-    /// The restore's title test (toolset_title_reachable) on the monitors as they are now. Pins
-    /// exist only on Linux X11, which reports physical pixels.
-    fn title_reachable(&self, target: (i32, i32)) -> bool {
+    /// The restore's grip-rail test (toolset_grip_rail_reachable) on the monitors as they are now.
+    /// Pins exist only on Linux X11, which reports physical pixels.
+    fn grip_rail_reachable(&self, target: (i32, i32)) -> bool {
         self.monitor_areas
             .iter()
-            .any(|area| toolset_title_in_physical_work_area(target, self.width, self.scale, area))
+            .any(|area| toolset_grip_rail_in_physical_work_area(target, self.scale, area))
     }
 
     fn judge<T>(&self, task: impl FnOnce(&palette_map_pin::Layout<'_>) -> T) -> T {
-        let title_reachable = |target: (i32, i32)| self.title_reachable(target);
+        let title_reachable = |target: (i32, i32)| self.grip_rail_reachable(target);
         task(&palette_map_pin::Layout {
             size: self.size,
             work_areas: &self.work_areas,
@@ -13503,7 +13781,7 @@ fn pin_palette_for_map<R: Runtime>(
                     .ok()
                     .map(|position| (position.x, position.y).into())
             })
-            .filter(|target| toolset_title_reachable(app, window, Some(target.position)))
+            .filter(|target| toolset_grip_rail_reachable(app, window, Some(target.position)))
     };
     palette_frame_log(format_args!(
         "pin label={label} path={path} moved_to={moved_to:?} hidden_at={hidden_at:?} \
@@ -13590,11 +13868,12 @@ fn palette_moved_by_map<R: Runtime>(window: &tauri::Window<R>) -> bool {
     }
 }
 
-/// Whether enough of a palette's title strip lies on a monitor's work area for the user to grab it.
-/// Uses the same per-platform test as the content fit: points on macOS, virtual-desktop pixels
-/// elsewhere (Windows mixes monitor scales; Linux X11 reports pixels). `position` is the physical
-/// outer position to test, such as the one recorded before a hide; `None` reads the window's own.
-fn toolset_title_reachable<R: Runtime>(
+/// Whether enough of a palette's grip rail (the close control at its top and the grip below it)
+/// lies on a monitor's work area for the user to grab it. Uses the same per-platform test as the
+/// content fit: points on macOS, virtual-desktop pixels elsewhere (Windows mixes monitor scales;
+/// Linux X11 reports pixels). `position` is the physical outer position to test, such as the one
+/// recorded before a hide; `None` reads the window's own.
+fn toolset_grip_rail_reachable<R: Runtime>(
     app: &tauri::AppHandle<R>,
     window: &tauri::WebviewWindow<R>,
     position: Option<(i32, i32)>,
@@ -13606,26 +13885,23 @@ fn toolset_title_reachable<R: Runtime>(
             Err(_) => return false,
         },
     };
-    let (Ok(size), Ok(scale)) = (window.outer_size(), window.scale_factor()) else {
+    let Ok(scale) = window.scale_factor() else {
         return false;
     };
-    let width = size.to_logical::<f64>(scale).width;
     monitor_query::available_monitors(app)
         .unwrap_or_default()
         .iter()
         .any(|monitor| {
             #[cfg(target_os = "macos")]
             {
-                monitor_logical_work_area(monitor).contains_title_strip(
+                monitor_logical_work_area(monitor).contains_grip_rail(
                     f64::from(position.0) / scale,
                     f64::from(position.1) / scale,
-                    width,
-                    TOOLSET_TITLE_HEIGHT,
                 )
             }
             #[cfg(not(target_os = "macos"))]
             {
-                toolset_title_in_physical_work_area(position, width, scale, monitor.work_area())
+                toolset_grip_rail_in_physical_work_area(position, scale, monitor.work_area())
             }
         })
 }
@@ -14221,15 +14497,57 @@ mod tests {
     use super::*;
 
     #[test]
-    fn keybinding_scheme_defaults_to_the_industry_standard_scheme() {
+    fn the_native_menu_has_one_shortcut_set() {
         assert_eq!(KeybindingScheme::default(), KeybindingScheme::ChemDraw);
-        let state = KeybindingSchemeState::default();
-        assert_eq!(*state.0.lock().unwrap(), KeybindingScheme::ChemDraw);
-        assert_eq!(KeybindingScheme::default().rulers(), "CmdOrCtrl+;");
-        // An explicit scheme in the preferences file still wins, and none stored stays None.
-        let stored: DesktopPreferences =
-            serde_json::from_value(serde_json::json!({ "shortcutScheme": "chemdraft" })).unwrap();
-        assert_eq!(stored.shortcut_scheme, Some(KeybindingScheme::ChemDraft));
+        assert_eq!(KeybindingScheme::ChemDraw.rulers(), "CmdOrCtrl+;");
+        assert_eq!(KeybindingScheme::ChemDraw.crosshairs(), "Alt+CmdOrCtrl+X");
+        // The View menu's zoom items keep the classic keys; no Cmd/Ctrl+=, - or 0 default.
+        assert_eq!(KeybindingScheme::ChemDraw.zoom_in(), "Shift+CmdOrCtrl+.");
+        assert_eq!(KeybindingScheme::ChemDraw.zoom_out(), "Shift+CmdOrCtrl+,");
+        for id in [
+            ZOOM_IN_COMMAND_ID,
+            ZOOM_OUT_COMMAND_ID,
+            ACTUAL_SIZE_COMMAND_ID,
+        ] {
+            assert!(is_routed_menu_command(id), "{id}");
+        }
+        #[cfg(target_os = "macos")]
+        assert_eq!(KeybindingScheme::ChemDraw.export(), "Ctrl+Command+E");
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(KeybindingScheme::ChemDraw.export(), "CmdOrCtrl+E");
+        // The set's id is the only one the webview's menu push and the tour protocol accept.
+        assert_eq!(
+            serde_json::to_value(KeybindingScheme::ChemDraw).unwrap(),
+            serde_json::json!("chemdraw")
+        );
+        assert!(
+            serde_json::from_value::<KeybindingScheme>(serde_json::json!("chemdraft")).is_err()
+        );
+    }
+
+    #[test]
+    fn desktop_preferences_load_any_stored_shortcut_set_id_unchanged() {
+        // A retired preset's id, an unknown id and the set's own id all load, so an old
+        // preferences.json never fails startup, and the webview's one-time move still sees the old
+        // id and the custom keys stored under it.
+        for id in ["chemdraft", "chemdraw", "vim"] {
+            let stored: DesktopPreferences = serde_json::from_value(serde_json::json!({
+                "shortcutScheme": id,
+                "shortcutOverrides": { id: { "commands": { "document.save": ["Mod+F9"] } } }
+            }))
+            .unwrap();
+            assert_eq!(
+                stored.shortcut_scheme,
+                Some(StoredShortcutSetId(id.to_owned()))
+            );
+            assert_eq!(
+                serde_json::to_value(&stored).unwrap(),
+                serde_json::json!({
+                    "shortcutScheme": id,
+                    "shortcutOverrides": { id: { "commands": { "document.save": ["Mod+F9"] } } }
+                })
+            );
+        }
         let empty: DesktopPreferences = serde_json::from_value(serde_json::json!({})).unwrap();
         assert_eq!(empty.shortcut_scheme, None);
     }
@@ -14943,29 +15261,76 @@ mod tests {
     }
 
     #[test]
-    fn palette_content_fit_recovers_the_title_strip_and_keeps_a_reachable_dragged_origin() {
+    fn palette_content_fit_uses_webview_physical_size() {
+        let origin = (160, 104);
+        let area = ScreenRect::new(0.0, 24.0, 3000.0, 1440.0);
+        let css = (1306.0, 60.0);
+        for (scale, page_ratio, width, height) in [
+            (1.0, 1.0, 1306, 60),
+            (1.0, 1.25, 1633, 75),
+            (1.0, 1.5, 1959, 90),
+            (1.25, 1.5625, 2041, 94),
+            (1.25, 1.875, 2449, 113),
+            (2.0, 2.0, 2612, 120),
+        ] {
+            let measured = tauri::PhysicalSize::new(width, height);
+            let fit = toolset_content_placement(origin, css, scale, area, Some(measured));
+            assert_eq!(fit.size, (width, height), "page ratio {page_ratio}");
+            assert_eq!(fit.position, origin);
+            assert_eq!(fit.scale, scale);
+        }
+
+        let scale = 1.25;
+        let work_area = ScreenRect::new(0.0, 24.0, 3000.0, 1000.0 / scale);
+        let fit = toolset_content_placement(
+            origin,
+            (1306.0, 921.0),
+            scale,
+            work_area,
+            Some(tauri::PhysicalSize::new(2041, 1440)),
+        );
+        assert_eq!(fit.size, (2041, 1000));
+        assert_eq!(fit.position, origin);
+        assert_eq!(fit.scale, scale);
+
+        let legacy = toolset_content_placement(origin, css, 2.0, area, None);
+        assert_eq!(legacy.size, (2612, 120));
+        assert_eq!(legacy.position, origin);
+        assert_eq!(legacy.scale, 2.0);
+    }
+
+    #[test]
+    fn palette_content_fit_recovers_the_grip_rail_and_keeps_a_reachable_dragged_origin() {
         let area = ScreenRect::new(0.0, 24.0, 950.0, 636.0);
         for scale in [1.0, 1.5, 2.0] {
             let physical = |(x, y): (f64, f64)| ((x * scale) as i32, (y * scale) as i32);
-            // In each case the body may be visible but the title does not have a usable strip.
+            // In each case the body may be visible but the grip rail (close control on top) is
+            // not on the work area.
             for origin in [
                 (286.0, -100.0),
                 (286.0, 0.0),
-                (904.0, 110.0),
+                (-100.0, 110.0),
+                (940.0, 110.0),
                 (310.0, 640.0),
             ] {
-                let fit = toolset_content_placement(physical(origin), (940.0, 200.0), scale, area);
+                let fit =
+                    toolset_content_placement(physical(origin), (940.0, 200.0), scale, area, None);
                 assert_ne!(fit.position, physical(origin));
-                assert!(area.contains_title_strip(
+                assert!(area.contains_grip_rail(
                     f64::from(fit.position.0) / scale,
                     f64::from(fit.position.1) / scale,
-                    940.0,
-                    TOOLSET_TITLE_HEIGHT,
                 ));
             }
-            for origin in [(310.0, 110.0), (902.0, 638.0)] {
+            // A palette whose right part runs off the screen keeps its place while the rail is on
+            // it (904: only 46 of 940 points are on screen, all of them the rail and beyond).
+            for origin in [
+                (310.0, 110.0),
+                (902.0, 638.0),
+                (904.0, 110.0),
+                (936.0, 110.0),
+            ] {
                 let dragged = physical(origin);
-                let fit = toolset_content_placement(dragged, (940.0, 660.0), scale, area);
+                let fit = toolset_content_placement(dragged, (940.0, 660.0), scale, area, None);
                 assert_eq!(fit.position, dragged);
                 assert_eq!(fit.size, ((940.0 * scale) as u32, (636.0 * scale) as u32));
             }
@@ -14983,7 +15348,6 @@ mod tests {
         };
         let area = toolset_work_area_for_origin(
             origin,
-            500.0,
             &[(primary, primary), (secondary, secondary_work_area)],
         )
         .unwrap();
@@ -15133,32 +15497,215 @@ mod tests {
     }
 
     #[test]
-    fn palette_title_does_not_overlap_a_high_dpi_monitor_across_a_physical_gap() {
-        // The 200% display starts at x = 1920. The 160 px palette on the 100% display starts
-        // 200 physical pixels before that edge, leaving a 40 px gap.
+    fn palette_grip_rail_does_not_overlap_a_high_dpi_monitor_across_a_physical_gap() {
+        // The 200% display starts at x = 1920. A 100% palette's 14 px rail must lie wholly on it.
         let high_dpi_work_area = tauri::PhysicalRect {
             position: tauri::PhysicalPosition::new(1920, 0),
             size: tauri::PhysicalSize::new(3840, 2080),
         };
-        assert!(!toolset_title_in_physical_work_area(
+        // 200 px before the edge: most of a wide palette may be on the display, never the rail.
+        assert!(!toolset_grip_rail_in_physical_work_area(
             (1720, 100),
-            160.0,
             1.0,
             &high_dpi_work_area,
         ));
-        assert!(toolset_title_in_physical_work_area(
-            (1808, 100),
-            160.0,
+        assert!(!toolset_grip_rail_in_physical_work_area(
+            (1919, 100),
             1.0,
             &high_dpi_work_area,
         ));
-        // At 200%, a 22-point title needs 44 physical pixels below the top edge.
-        assert!(!toolset_title_in_physical_work_area(
+        assert!(toolset_grip_rail_in_physical_work_area(
+            (1920, 100),
+            1.0,
+            &high_dpi_work_area,
+        ));
+        // At 200% the rail's reach (close control and first grip dots, 22 points) needs 44
+        // physical pixels above the bottom edge, and its 14 points need 28 before the right edge.
+        assert!(!toolset_grip_rail_in_physical_work_area(
             (1920, 2040),
-            160.0,
             2.0,
             &high_dpi_work_area,
         ));
+        assert!(toolset_grip_rail_in_physical_work_area(
+            (1920, 2036),
+            2.0,
+            &high_dpi_work_area,
+        ));
+        assert!(toolset_grip_rail_in_physical_work_area(
+            (5732, 100),
+            2.0,
+            &high_dpi_work_area,
+        ));
+        assert!(!toolset_grip_rail_in_physical_work_area(
+            (5733, 100),
+            2.0,
+            &high_dpi_work_area,
+        ));
+    }
+
+    #[test]
+    fn a_palette_saved_with_its_grip_rail_off_the_left_edge_moves_on_screen() {
+        let bounds = ScreenRect::new(0.0, 0.0, 1440.0, 900.0);
+        let area = ScreenRect::new(0.0, 24.0, 1440.0, 876.0);
+        let saved = ToolsetWindowPosition {
+            x: -100.0,
+            y: 200.0,
+        };
+        // 200 of the 300 points are on screen, which a title row would have accepted (analysis
+        // panels still use that rule), but the rail and its close control (x -100..-86) are not.
+        assert!(area.contains_title_strip(saved.x, saved.y, 300.0, TOOLSET_TITLE_HEIGHT));
+        assert!(!area.contains_grip_rail(saved.x, saved.y));
+        // No work area can explain the origin, so the caller falls back to the primary.
+        assert_eq!(toolset_work_area_for_origin(saved, &[(bounds, area)]), None);
+        let (position, width, height) =
+            toolset_frame_in_work_area(saved, (300.0, 60.0), false, area);
+        assert_eq!(
+            (position.x, position.y, width, height),
+            (0.0, 200.0, 300.0, 60.0)
+        );
+        assert!(area.contains_grip_rail(position.x, position.y));
+        // The content fit moves it too, at every scale.
+        for scale in [1.0, 1.5, 2.0] {
+            let origin = ((saved.x * scale) as i32, (saved.y * scale) as i32);
+            let fit = toolset_content_placement(origin, (300.0, 60.0), scale, area, None);
+            assert_eq!(fit.position, (0, (200.0 * scale) as i32));
+        }
+        // And so does the Windows clamp in virtual-desktop pixels.
+        let monitor = ToolsetMonitor {
+            identity: panel_window_frame::MonitorIdentity {
+                name: None,
+                position: (0, 0),
+                size: (1440, 900),
+            },
+            scale: 1.0,
+            work_area: area,
+        };
+        let (placement, adjusted) = clamp_toolset_frame_in_physical_space_clear_of(
+            ToolsetFrameOrigin::Physical((-100, 200), 1.0),
+            (300.0, 60.0),
+            false,
+            std::slice::from_ref(&monitor),
+            &monitor,
+            None,
+        );
+        assert!(adjusted);
+        assert_eq!(placement.position, (0, 200));
+    }
+
+    #[test]
+    fn a_palette_whose_right_part_is_off_screen_keeps_its_place_while_its_rail_is_visible() {
+        let bounds = ScreenRect::new(0.0, 0.0, 1440.0, 900.0);
+        let area = ScreenRect::new(0.0, 24.0, 1440.0, 876.0);
+        // Only the rail and 26 points of tools are on screen; the rest runs past the right edge.
+        for x in [1400.0, 1426.0, 0.0] {
+            let saved = ToolsetWindowPosition { x, y: 200.0 };
+            assert!(area.contains_grip_rail(saved.x, saved.y));
+            assert_eq!(
+                toolset_work_area_for_origin(saved, &[(bounds, area)]),
+                Some(area)
+            );
+            let (position, _, _) = toolset_frame_in_work_area(saved, (300.0, 60.0), false, area);
+            assert_eq!((position.x, position.y), (x, 200.0));
+        }
+        // One point further and the rail's right edge leaves the screen.
+        assert!(!area.contains_grip_rail(1427.0, 200.0));
+        let (position, _, _) = toolset_frame_in_work_area(
+            ToolsetWindowPosition {
+                x: 1427.0,
+                y: 200.0,
+            },
+            (300.0, 60.0),
+            false,
+            area,
+        );
+        assert_eq!((position.x, position.y), (1140.0, 200.0));
+        let monitor = ToolsetMonitor {
+            identity: panel_window_frame::MonitorIdentity {
+                name: None,
+                position: (0, 0),
+                size: (1440, 900),
+            },
+            scale: 1.0,
+            work_area: area,
+        };
+        let (placement, adjusted) = clamp_toolset_frame_in_physical_space_clear_of(
+            ToolsetFrameOrigin::Physical((1400, 200), 1.0),
+            (300.0, 60.0),
+            false,
+            std::slice::from_ref(&monitor),
+            &monitor,
+            None,
+        );
+        assert!(!adjusted);
+        assert_eq!(placement.position, (1400, 200));
+    }
+
+    #[test]
+    fn a_palette_grip_rail_is_judged_at_its_monitor_scale_across_mixed_displays() {
+        // A 100% primary and a 200% secondary to its right (2560x1500 pixels, 1280x750 points
+        // with a 720-point work area).
+        let monitors = [
+            ToolsetMonitor {
+                identity: panel_window_frame::MonitorIdentity {
+                    name: None,
+                    position: (0, 0),
+                    size: (1920, 1080),
+                },
+                scale: 1.0,
+                work_area: ScreenRect::new(0.0, 0.0, 1920.0, 1080.0),
+            },
+            ToolsetMonitor {
+                identity: panel_window_frame::MonitorIdentity {
+                    name: None,
+                    position: (1920, 0),
+                    size: (2560, 1500),
+                },
+                scale: 2.0,
+                work_area: ScreenRect::new(0.0, 0.0, 1280.0, 720.0),
+            },
+        ];
+        let clamp = |origin: (i32, i32), scale: f64| {
+            clamp_toolset_frame_in_physical_space_clear_of(
+                ToolsetFrameOrigin::Physical(origin, scale),
+                (300.0, 60.0),
+                false,
+                &monitors,
+                &monitors[0],
+                None,
+            )
+        };
+        // On the 200% display the rail is 28 pixels: at 1240 points its rail (to 1254) is on
+        // the 1280-point work area while most of the 300-point palette is past the edge.
+        let (placement, adjusted) = clamp((1920 + 2480, 200), 2.0);
+        assert!(!adjusted);
+        assert_eq!(placement.position, (4400, 200));
+        // At 1275 points the rail would end at 1289: moved back so the whole palette fits.
+        let (placement, adjusted) = clamp((1920 + 2550, 200), 2.0);
+        assert!(adjusted);
+        assert_eq!(placement.position, (1920 + 2 * 980, 200));
+        // A 100% palette straddling the seam has its rail on neither display.
+        let physical_area = |monitor: &ToolsetMonitor| tauri::PhysicalRect {
+            position: tauri::PhysicalPosition::new(
+                monitor.identity.position.0 + (monitor.work_area.x * monitor.scale) as i32,
+                monitor.identity.position.1 + (monitor.work_area.y * monitor.scale) as i32,
+            ),
+            size: tauri::PhysicalSize::new(
+                (monitor.work_area.width * monitor.scale) as u32,
+                (monitor.work_area.height * monitor.scale) as u32,
+            ),
+        };
+        let areas = monitors.iter().map(physical_area).collect::<Vec<_>>();
+        let reachable = |position: (i32, i32), scale: f64| {
+            areas
+                .iter()
+                .any(|area| toolset_grip_rail_in_physical_work_area(position, scale, area))
+        };
+        assert!(!reachable((1910, 200), 1.0));
+        assert!(reachable((1906, 200), 1.0));
+        assert!(reachable((1920, 200), 1.0));
+        // A 200% palette's rail needs 28 pixels on the 100% display, a 100% palette's only 14.
+        assert!(!reachable((1900, 200), 2.0));
+        assert!(reachable((1900, 200), 1.0));
     }
 
     #[test]
@@ -15422,6 +15969,7 @@ mod tests {
         let mut native_enabled = [true, true];
 
         let result = plugin_model.apply_update(
+            &app_handoff::State::default(),
             &needs_rebuild,
             new,
             |previous, next| {
@@ -15528,6 +16076,9 @@ mod tests {
         );
     }
 
+    /// How often a quit ended the app handoff clicks, and the quit calls made before it first did.
+    type EndedClicks = (usize, Vec<&'static str>);
+
     /// The quit flow's host, where the event loop never manages to end the app (a stuck main
     /// thread): `exit` is recorded and nothing else happens, so the watchdog is what ends it.
     #[derive(Clone)]
@@ -15539,6 +16090,8 @@ mod tests {
         main_thread: Option<std::sync::Arc<Mutex<()>>>,
         /// The reason the watchdog was given, once it has fired.
         forced_reason: std::sync::Arc<Mutex<Option<QuitReason>>>,
+        /// How often the app handoff menu clicks were ended, and the calls made before the first.
+        ended_clicks: std::sync::Arc<Mutex<Option<EndedClicks>>>,
     }
 
     impl StuckAppHost {
@@ -15548,7 +16101,13 @@ mod tests {
                 calls: std::sync::Arc::new(Mutex::new(Vec::new())),
                 main_thread: None,
                 forced_reason: std::sync::Arc::new(Mutex::new(None)),
+                ended_clicks: std::sync::Arc::new(Mutex::new(None)),
             }
+        }
+
+        /// How often the handoff clicks were ended, and the calls made before they first were.
+        fn ended_clicks(&self) -> Option<EndedClicks> {
+            self.ended_clicks.lock().unwrap().clone()
         }
 
         fn needing_main_thread(main_thread: std::sync::Arc<Mutex<()>>) -> Self {
@@ -15580,6 +16139,14 @@ mod tests {
         fn ask_document_to_flush(&self) -> bool {
             self.calls.lock().unwrap().push("ask to flush");
             self.has_document
+        }
+
+        fn end_handoff_clicks(&self) {
+            // Kept apart from `calls`, so the quit-order tests below keep their exact lists.
+            let calls = self.calls();
+            let mut ended = self.ended_clicks.lock().unwrap();
+            let (count, _) = ended.get_or_insert((0, calls));
+            *count += 1;
         }
 
         fn exit(&self) {
@@ -15687,6 +16254,10 @@ mod tests {
             (self.drain)();
         }
 
+        fn end_handoff_clicks(&self) {
+            self.app.end_handoff_clicks();
+        }
+
         fn exit(&self) {
             self.app.exit();
         }
@@ -15698,6 +16269,81 @@ mod tests {
         fn force_exit(&self, waited: Duration, reason: QuitReason) {
             self.app.force_exit(waited, reason);
         }
+    }
+
+    /// File > Exit, Cmd+Q, the Dock and system termination all commit a quit without closing the
+    /// document window, and the document flush runs before the exit's `shutdown`. Each committed
+    /// quit ends the handoff menu clicks first, as the window close does; a save prompt still
+    /// waiting for its answer does not, since it can be cancelled.
+    #[test]
+    fn a_committed_quit_ends_handoff_clicks_before_the_document_flush() {
+        let grace = Duration::from_secs(3);
+        let watchdog = Duration::from_secs(10);
+
+        // Menu quit with the save prompt off, the Windows and Linux window close among them.
+        let flow = test_quit_flow(grace, watchdog);
+        let host = ControlledQuitHost::new();
+        request_quit_with(flow, &host, false);
+        assert_eq!(host.app.ended_clicks(), Some((1, vec![])));
+        host.emit_flush_request();
+        assert_eq!(host.app.calls(), ["timer armed", "ask to flush"]);
+
+        // macOS Dock, AppleScript or logout termination.
+        let flow = test_quit_flow(grace, watchdog);
+        let host = ControlledQuitHost::new();
+        assert!(request_appkit_quit_with(flow, &host));
+        assert_eq!(host.app.ended_clicks(), Some((1, vec![])));
+
+        // Save prompt: shown, nothing ends; answered with quit, the clicks end before the flush.
+        let flow = test_quit_flow(grace, watchdog);
+        let host = ControlledQuitHost::new();
+        let id = request_prompted_quit_with(flow, &host).unwrap();
+        assert_eq!(host.app.ended_clicks(), None);
+        assert!(resume_prompted_quit_with(flow, &host, id));
+        assert_eq!(
+            host.app.ended_clicks(),
+            Some((1, vec!["prompt", "timer armed"]))
+        );
+
+        // A prompt the window never answers: its grace decides the quit.
+        let flow = test_quit_flow(grace, watchdog);
+        let host = ControlledQuitHost::new();
+        request_prompted_quit_with(flow, &host).unwrap();
+        host.fire_timer();
+        assert_eq!(
+            host.app.ended_clicks(),
+            Some((1, vec!["prompt", "timer armed"]))
+        );
+        assert!(host.app.calls().contains(&"exit"));
+    }
+
+    /// The operating system's session end asks the document to flush directly, on Windows and
+    /// Linux alike, so the flush request itself ends the handoff clicks for the quit. That no click
+    /// arms during a quit is a real race test
+    /// (`app_handoff::tests::launch_race::a_click_arming_while_a_quit_commits_does_not_survive_it`).
+    #[test]
+    fn the_session_end_flush_ends_handoff_clicks() {
+        let lib = include_str!("lib.rs");
+        let flush = lib
+            .split("fn request_document_quit_flush<R: Runtime>(")
+            .nth(1)
+            .and_then(|rest| rest.split("\n}\n").next())
+            .unwrap();
+        let discard = flush
+            .find("app_handoff::State>()")
+            .expect("the session-end flush ends the handoff clicks");
+        assert!(
+            discard < flush.find("get_webview_window").unwrap(),
+            "{flush}"
+        );
+        for file in ["windows_session_end.rs", "linux_session_end.rs"] {
+            let source = match file {
+                "windows_session_end.rs" => include_str!("windows_session_end.rs"),
+                _ => include_str!("linux_session_end.rs"),
+            };
+            assert!(source.contains("request_document_quit_flush("), "{file}");
+        }
+        assert!(flush.contains("handoff.end_for_quit();"), "{flush}");
     }
 
     fn queue_test_layout_frame(
@@ -17011,6 +17657,88 @@ mod tests {
     }
 
     #[test]
+    fn toolbar_tool_choices_are_credited_to_the_sending_windows_own_toolbar() {
+        // A plugin toolbar claiming a core toolbar's control: the toolset in the payload is ignored
+        // and the choice is credited to the toolset Rust recorded for the plugin's window.
+        let forged: ToolbarToolChoiceClaim = serde_json::from_value(serde_json::json!({
+            "toolsetId": "core.structure",
+            "itemId": "tool.bond",
+            "flyoutId": "bond-tools"
+        }))
+        .expect("claim");
+        let choice = verified_toolbar_tool_choice(
+            ToolbarToolChoiceSender::Palette("plugin.fixture"),
+            "tool.dashedBond",
+            forged,
+        );
+        expect_eq("plugin.fixture", choice.toolset_id.as_str());
+        expect_eq(Some("tool.bond"), choice.item_id.as_deref());
+
+        // A popover speaks for the dropdown of its verified opening, whatever the claim says.
+        let opening = ToolsetFlyoutOpening {
+            toolset_id: "plugin.fixture".into(),
+            flyout_id: "fixture-tools".into(),
+            opened_at: 1.0,
+            generation: Some(1),
+            bond_stereo_session_id: None,
+        };
+        let choice = verified_toolbar_tool_choice(
+            ToolbarToolChoiceSender::Flyout(&opening),
+            "tool.wedgeBond",
+            ToolbarToolChoiceClaim {
+                item_id: Some("tool.bond".into()),
+                flyout_id: Some("bond-tools".into()),
+            },
+        );
+        expect_eq(
+            &ToolbarToolChoice {
+                toolset_id: "plugin.fixture".into(),
+                command_id: "tool.wedgeBond".into(),
+                item_id: None,
+                flyout_id: Some("fixture-tools".into()),
+            },
+            &choice,
+        );
+        // The DOM payload the toolbars read: camelCase, no nulls for missing controls.
+        expect_eq(
+            serde_json::json!({
+                "toolsetId": "plugin.fixture",
+                "commandId": "tool.wedgeBond",
+                "flyoutId": "fixture-tools"
+            }),
+            serde_json::to_value(&choice).expect("payload"),
+        );
+    }
+
+    #[test]
+    fn toolbar_tool_choices_reach_every_toolbar_window_but_the_sender() {
+        let palettes = [
+            "toolset-core-main".to_string(),
+            "toolset-core-structure".to_string(),
+            "toolset-plugin-fixture".to_string(),
+        ];
+        // An inline choice is never echoed back to the palette it was made in.
+        expect_eq(
+            vec![
+                MAIN_WINDOW_LABEL.to_string(),
+                "toolset-core-main".to_string(),
+                "toolset-plugin-fixture".to_string(),
+            ],
+            toolbar_tool_choice_targets("toolset-core-structure", &palettes),
+        );
+        // A flyout's choice reaches every palette, its owner included.
+        expect_eq(
+            vec![
+                MAIN_WINDOW_LABEL.to_string(),
+                "toolset-core-main".to_string(),
+                "toolset-core-structure".to_string(),
+                "toolset-plugin-fixture".to_string(),
+            ],
+            toolbar_tool_choice_targets("toolset-popover-core-main", &palettes),
+        );
+    }
+
+    #[test]
     fn toolset_window_labels_are_stable_and_sanitized() {
         expect_eq("toolset-core-main", &toolset_window_label("core.main"));
         expect_eq(
@@ -17071,6 +17799,7 @@ mod tests {
         let state: PersistedToolsetState =
             serde_json::from_str(r#"{"x":-125.0,"y":275.0,"width":413.0,"height":317.0}"#).unwrap();
         for (id, expected) in [
+            ("core.main", None),
             ("core.layout", None),
             ("core.ringInspector", None),
             ("core.molecularInspector", Some((413.0, 317.0))),
@@ -17090,7 +17819,7 @@ mod tests {
         let area = ScreenRect::new(0.0, 24.0, 950.0, 636.0);
         for scale in [1.0, 1.5, 2.0] {
             let origin = ((160.0 * scale) as i32, (104.0 * scale) as i32);
-            let fit = toolset_content_placement(origin, (60.0, 54.0), scale, area);
+            let fit = toolset_content_placement(origin, (60.0, 54.0), scale, area, None);
             assert_eq!(fit.position, origin);
             assert_eq!(fit.size, ((60.0 * scale) as u32, (54.0 * scale) as u32));
         }
@@ -17105,16 +17834,16 @@ mod tests {
         for scale in [1.0, 1.5, 2.0] {
             let physical = |(x, y): (f64, f64)| ((x * scale) as i32, (y * scale) as i32);
             let origin = physical((88.0, 154.0));
-            let fit = toolset_content_placement(origin, (1311.0, 85.0), scale, area);
+            let fit = toolset_content_placement(origin, (1311.0, 85.0), scale, area, None);
             let size = ((1311.0 * scale).ceil() as u32, (85.0 * scale).ceil() as u32);
             assert_eq!(fit.size, size);
             assert_eq!(fit.position, origin);
             // About 1400 px, the Main toolbar with the zoom widget: still its natural width.
-            let fit = toolset_content_placement(origin, (1400.0, 85.0), scale, area);
+            let fit = toolset_content_placement(origin, (1400.0, 85.0), scale, area, None);
             assert_eq!(fit.size, ((1400.0 * scale) as u32, size.1));
             assert_eq!(fit.position, origin);
             // A palette that fits keeps its frame on every platform.
-            let fit = toolset_content_placement(origin, (1180.0, 85.0), scale, area);
+            let fit = toolset_content_placement(origin, (1180.0, 85.0), scale, area, None);
             assert_eq!(fit.size, ((1180.0 * scale) as u32, size.1));
             assert_eq!(fit.position, origin);
         }
@@ -17394,13 +18123,42 @@ mod tests {
             tooltip_content_size(Some(105.0), Some(22.0)),
             Some((105.0, 22.0))
         );
-        // macOS and Windows pass no size; the webview already sized the window.
+        // macOS passes no size; the webview already sized the window.
         assert_eq!(tooltip_content_size(None, None), None);
         assert_eq!(tooltip_content_size(Some(105.0), None), None);
         assert_eq!(tooltip_content_size(None, Some(22.0)), None);
         for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
             assert_eq!(tooltip_content_size(Some(bad), Some(22.0)), None);
             assert_eq!(tooltip_content_size(Some(105.0), Some(bad)), None);
+        }
+    }
+
+    #[test]
+    fn tooltip_content_size_covers_the_destination_scale() {
+        assert_eq!(
+            tooltip_physical_size(Some(131.25), Some(27.5), 1.25),
+            Some(tauri::PhysicalSize::new(165, 35))
+        );
+        assert_eq!(
+            tooltip_physical_size(Some(131.25), Some(27.5), 1.0),
+            Some(tauri::PhysicalSize::new(132, 28))
+        );
+        for (measurement_scale, page_ratio, width, height) in [
+            (1.0, 1.0, 105, 22),
+            (1.0, 1.25, 132, 28),
+            (1.0, 1.5, 158, 33),
+            (1.25, 1.5625, 165, 35),
+            (1.25, 1.875, 197, 42),
+            (2.0, 2.0, 210, 44),
+        ] {
+            assert_eq!(
+                tooltip_physical_size(
+                    Some(105.0 * page_ratio / measurement_scale),
+                    Some(22.0 * page_ratio / measurement_scale),
+                    measurement_scale,
+                ),
+                Some(tauri::PhysicalSize::new(width, height))
+            );
         }
     }
 
@@ -17944,10 +18702,15 @@ mod tests {
                 .and_then(serde_json::Value::as_array)
                 .unwrap_or_else(|| panic!("{permission_id} should declare an allow scope"));
 
-            for expected_path in [
-                "$APPDATA/installed-plugins.json",
-                "$APPDATA/installed-plugins.json.tmp",
-            ] {
+            let expected_paths: &[&str] = if permission_id == "fs:allow-rename" {
+                &[
+                    "$APPDATA/installed-plugins.json.tmp",
+                    "$APPDATA/installed-plugins.json",
+                ]
+            } else {
+                &["$APPDATA/installed-plugins.json.tmp"]
+            };
+            for &expected_path in expected_paths {
                 expect_true(paths.iter().any(|entry| {
                     entry.pointer("/path").and_then(serde_json::Value::as_str)
                         == Some(expected_path)
@@ -18237,7 +19000,8 @@ mod tests {
                 panic!("an inspector's title strip is never measured")
             }));
         }
-        // A palette the user left partly off-screen keeps its place while its title is reachable.
+        // A palette the user left partly off-screen keeps its place while its grip rail is
+        // reachable.
         expect_false(restore_refits_toolset(false, false, || true));
         expect_true(restore_refits_toolset(false, false, || false));
         // A frame ChemDraft fitted earlier still recovers.
@@ -18277,7 +19041,7 @@ mod tests {
         let show = restore
             .find("restore_utility_in_document_group(&window)")
             .unwrap();
-        expect_true(hidden < restore.find("toolset_title_reachable(").unwrap());
+        expect_true(hidden < restore.find("toolset_grip_rail_reachable(").unwrap());
         expect_true(pin < show);
         // A palette shown again at its pin's clamp is moved back without waiting for a Moved event.
         expect_true(
@@ -18672,7 +19436,7 @@ mod tests {
             .cloned()
             .collect::<Vec<_>>();
         let mut start_lines = start_lines;
-        for _ in 0..10 {
+        for _ in 0..250 {
             if start_lines.contains(&"ready-event".to_string())
                 && start_lines.contains(
                     &"{\"protocolVersion\":2,\"requestId\":\"r1\",\"type\":\"createSession\"}"
@@ -18706,7 +19470,7 @@ mod tests {
             .cloned()
             .collect::<Vec<_>>();
         let mut sent_lines = sent_lines;
-        for _ in 0..10 {
+        for _ in 0..250 {
             if sent_lines
                 .contains(&"{\"protocolVersion\":2,\"requestId\":\"r2\",\"type\":\"updateDrag\",\"sessionId\":\"s1\",\"atomId\":\"a1\",\"target\":{\"x\":1,\"y\":2,\"z\":3}}".to_string())
             {
@@ -18752,7 +19516,7 @@ mod tests {
             .expect("fake sidecar should start");
 
         let mut stderr_text = started.stderr;
-        for _ in 0..10 {
+        for _ in 0..250 {
             if stderr_text.contains("fake-sidecar-log") {
                 break;
             }

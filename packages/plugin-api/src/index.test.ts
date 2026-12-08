@@ -3,6 +3,9 @@ import pluginApiPackage from "../package.json";
 import type { ChemDraftDocument, DocumentPatch, RecognizedStructureResult } from "./index";
 import {
   AppliedPatchReceiptSchema,
+  PluginAppHandoffLimits,
+  PluginAppHandoffSchemas,
+  PluginCompanionPipelineSchema,
   PluginImageRequestResultSchema,
   PluginImageRequestSchema,
   PluginExternalToolRunRequestSchema,
@@ -749,5 +752,99 @@ describe("SDK document-type re-exports (M33 boundary)", () => {
     const identity = (document: ChemDraftDocument | undefined, patch: DocumentPatch | undefined): number =>
       (document ? 1 : 0) + (patch ? 1 : 0);
     expect(identity(undefined, undefined)).toBe(0);
+  });
+});
+
+describe("0.1.29 companion handoff", () => {
+  const pipeline = {
+    id: "mofBuild",
+    tool: { macos: "Contents/MacOS/build", windows: "bin/build.exe" },
+    testedVersions: ["1.2.3"],
+    parameters: [{ name: "topology", label: "Topology", pattern: "^[a-z]+$", maxLength: 16 }],
+    steps: [
+      { id: "preflight", args: ["capabilities", "--json"], timeoutSeconds: 5 },
+      {
+        id: "build", args: ["build", "net={param.topology}", "{inputDir}", "{inputStem.node}", "{outputFile:cif}"],
+        inputs: [{ name: "node", extension: "xyz" }], timeoutSeconds: 300
+      }
+    ]
+  };
+  const candidate = { parameters: { topology: "pcu" }, inputs: { node: { extension: "xyz", text: "1\\nnode\\nC 0 0 0\\n" } } };
+
+  it("accepts parameters without combinations, as well as both together", () => {
+    expect(PluginCompanionPipelineSchema.safeParse(pipeline).success).toBe(true);
+    expect(PluginCompanionPipelineSchema.safeParse({ ...pipeline, combinations: { small: { repeat: "1x1x1" } } }).success).toBe(true);
+    for (const pattern of ["x$", "^x", "^(x$", "^" + "x".repeat(200) + "$"]) {
+      expect(PluginCompanionPipelineSchema.safeParse({
+        ...pipeline, parameters: [{ ...pipeline.parameters[0], pattern }]
+      }).success).toBe(false);
+    }
+    for (const argument of ["{param.unknown}", "prefix{param.topology}", "{inputStem}", "{inputStem.edge}"]) {
+      expect(PluginCompanionPipelineSchema.safeParse({
+        ...pipeline, steps: [pipeline.steps[0], { ...pipeline.steps[1], args: [argument] }]
+      }).success).toBe(false);
+    }
+  });
+
+  it("accepts comma and equals in companion parameter values while refusing separators and options", () => {
+    const schema = PluginAppHandoffSchemas.runCompanion.request;
+    const request = { appId: "app", pipeline: "mofBuild", parameters: { topology: "0=BTC1395,1=N409_D2h_075" } };
+    expect(schema.safeParse(request).success).toBe(true);
+    for (const value of ["a/b", "a\\b", "a..b", "-option", "has space"]) {
+      expect(schema.safeParse({ ...request, parameters: { topology: value } }).success).toBe(false);
+    }
+  });
+
+  it("accepts up to 32 named XYZ and CGD inputs within the byte limits", () => {
+    const request = { appId: "app", pipeline: "mofBuild" };
+    const schema = PluginAppHandoffSchemas.runCompanion.request;
+    expect(schema.parse({ ...request, ...candidate })).toEqual({ ...request, ...candidate });
+    const text = "é".repeat(PluginAppHandoffLimits.inputBytes / 2);
+    const input = { extension: "cgd", text };
+    const full = Object.fromEntries(Array.from({ length: 32 }, (_, index) =>
+      [`node${index}`, { ...input, text: index < 4 ? text : "" }]));
+    for (const inputs of [
+      { "../node": input }, { NUL: input }, { foo: input, FOO: input },
+      { ...full, extra: { ...input, text: "" } }, { ...full, node4: { ...input, text: "x" } },
+      { a: { ...input, text: text + "x" } }, { a: { ...input, text: "x\0" } },
+      { a: { ...input, text: "\uD800" } }
+    ]) {
+      expect(schema.safeParse({ ...request, inputs }).success).toBe(false);
+    }
+    expect(schema.safeParse({ ...request, inputs: full }).success).toBe(true);
+    expect(schema.safeParse({ ...request, input }).success).toBe(false);
+    expect(PluginAppHandoffSchemas.sendFile.request.safeParse({ appId: "app", fileName: "topology", ...input }).success).toBe(false);
+    expect(schema.safeParse({ ...request, ...candidate, input: candidate.inputs.node }).success).toBe(false);
+    const inputs = Object.entries(full).map(([name, { extension }]) => ({ name, extension }));
+    const withDeclarations = (inputs: unknown[]) => ({ ...pipeline, steps: [pipeline.steps[0],
+      { ...pipeline.steps[1], inputs, args: ["run", "{inputDir}", "{inputStem.node0}"] }] });
+    expect(PluginCompanionPipelineSchema.safeParse(withDeclarations(inputs)).success).toBe(true);
+    expect(PluginCompanionPipelineSchema.safeParse(withDeclarations([...inputs, { name: "extra", extension: "cgd" }])).success).toBe(false);
+  });
+
+  it("requires one to six mutually exclusive candidates and validates the output index", () => {
+    const request = { appId: "app", pipeline: "mofBuild", candidates: [candidate] };
+    expect(PluginAppHandoffSchemas.runCompanion.request.parse(request)).toEqual(request);
+    for (const patch of [
+      { candidates: [] }, { candidates: Array(7).fill(candidate) }, { ...candidate },
+      { openOutput: true }, { retry: { inputs: ["text"], when: { step: "build", label: "Report", notEqual: 0 } } }
+    ]) {
+      expect(PluginAppHandoffSchemas.runCompanion.request.safeParse({ ...request, ...patch }).success).toBe(false);
+    }
+    const open = PluginAppHandoffSchemas.openCompanionOutput.request;
+    expect(open.parse({ candidate: 5 })).toEqual({ candidate: 5 });
+    for (const index of [-1, 6, 0.5]) expect(open.safeParse({ candidate: index }).success).toBe(false);
+  });
+
+  it("accepts the opt-in workspace-relative file receipt and rejects unsafe paths", () => {
+    const { request, result } = PluginAppHandoffSchemas.openCompanionOutput;
+    const optIn = { candidate: 1, includeFiled: true };
+    expect(request.parse(optIn)).toEqual(optIn);
+    expect(result.parse({ status: "opened" })).toEqual({ status: "opened" });
+    const opened = { status: "opened", filed: "Filed results/Échantillon.cif" };
+    expect(result.parse(opened)).toEqual(opened);
+    for (const filed of ["", "/Users/name/result.cif", "C:/result.cif", "C:\\result.cif", "sub/../result.cif", "./result.cif"]) {
+      expect(result.safeParse({ status: "opened", filed }).success).toBe(false);
+    }
   });
 });

@@ -74,10 +74,11 @@ impl DeadlineClass {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CatalogEntry {
     name: String,
     deadline: DeadlineClass,
+    timeout_seconds: Option<u64>,
 }
 
 #[derive(Default, Debug, Deserialize)]
@@ -90,7 +91,7 @@ pub struct SessionCatalog {
 impl SessionCatalog {
     pub fn validate(&self) -> Result<(), String> {
         let mut names = std::collections::HashSet::new();
-        if self.tools.len() > 32
+        if self.tools.len() > 48
             || self.tools.iter().any(|entry| {
                 let name = entry.name.as_bytes();
                 name.len() > 48
@@ -99,6 +100,14 @@ impl SessionCatalog {
                         .iter()
                         .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_')
                     || !names.insert(&entry.name)
+                    || entry.timeout_seconds.is_some_and(|seconds| {
+                        !self.legacy
+                            || !(1..=600).contains(&seconds)
+                            || !matches!(
+                                entry.deadline,
+                                DeadlineClass::ReadCompute | DeadlineClass::RequestWrite
+                            )
+                    })
             })
         {
             return Err("Invalid MCP tool catalog".into());
@@ -114,7 +123,12 @@ impl SessionCatalog {
         self.tools
             .iter()
             .find(|entry| entry.name == name)
-            .map(|entry| entry.deadline.ceiling())
+            .map(|entry| {
+                entry.timeout_seconds.map_or_else(
+                    || entry.deadline.ceiling(),
+                    |seconds| Duration::from_secs(seconds.saturating_add(15).min(615)),
+                )
+            })
     }
 
     pub fn unknown_tool(&self, id: Value, params: &Value) -> Value {

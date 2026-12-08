@@ -701,6 +701,290 @@ describe("graphic path direct editing interactions", () => {
     await escapeAndRelease(before, pageElement(), end, 87, "Move canceled");
   });
 
+  // Something outside the app can take the pointer away mid-drag, so that no release ever arrives. A
+  // drag whose capture is lost that way ends exactly as its own cancel ends it, with no Undo step, and
+  // Undo and Redo work again before any release (Q:undo-guard-stale-ref-after-capture-loss). A capture
+  // the app itself moved elsewhere, or a loss sent to the document, is not such a loss.
+  const BLOCKED = "Finish or cancel the current drag first";
+
+  function statusText() {
+    return container.querySelector('[role="status"]')?.textContent;
+  }
+
+  function dispatchLostCapture(target: EventTarget, pointerId: number) {
+    const event = new MouseEvent("lostpointercapture", { bubbles: true });
+    Object.defineProperties(event, {
+      isPrimary: { value: true },
+      pointerId: { value: pointerId },
+      pointerType: { value: "mouse" }
+    });
+    target.dispatchEvent(event);
+  }
+
+  /** As `escapeAndRelease`, with the capture taken away instead of Escape, and history walked before the release. */
+  async function loseCaptureAndRelease(before: ChemDraftDocument, target: Element, point: { x: number; y: number }, pointerId: number, status: string) {
+    const owner = captures.get(pointerId);
+    if (!owner) throw new Error("Expected a capture owner");
+    expect(captureSets).toContainEqual({ owner, pointerId });
+    const releasesBefore = captureReleases.length;
+    captures.delete(pointerId);
+    await act(async () => { dispatchLostCapture(owner, pointerId); });
+    expect(captures.has(pointerId)).toBe(false);
+    expect(captureReleases.slice(releasesBefore)).toEqual([]);
+    expect(snapshotDocument()).toEqual(before);
+    expect(snapshotDocument().selection).toEqual(before.selection);
+    expect(canHistory("undo")).toBe(true);
+    expect(canHistory("redo")).toBe(true);
+    expect(container.textContent).toContain(status);
+    expect(container.querySelector('[data-art-transform-preview="true"]')).toBeNull();
+    expect(container.querySelector('[data-object-move-preview="true"]')).toBeNull();
+    await command("edit.undo");
+    expect(statusText()).not.toBe(BLOCKED);
+    expect(snapshotDocument()).toEqual(historyBefore.past[0]);
+    await command("edit.redo");
+    expect(snapshotDocument()).toEqual(before);
+    await act(async () => {
+      dispatchPointer(target, "pointermove", { x: point.x + 30, y: point.y + 30 }, pointerId);
+      dispatchPointer(target, "pointerup", point, pointerId);
+      await new Promise((resolve) => window.setTimeout(resolve, 10));
+    });
+    expect(snapshotDocument()).toEqual(before);
+    expect(canHistory("undo")).toBe(true);
+    expect(canHistory("redo")).toBe(true);
+    expect(container.querySelector('[data-art-transform-preview="true"]')).toBeNull();
+    expect(container.querySelector('[data-object-move-preview="true"]')).toBeNull();
+    expect(await historyStacks()).toEqual(historyBefore);
+  }
+
+  /** The gesture is still held: nothing canceled it, its preview stands, and Undo is still refused. */
+  async function held(preview: ChemDraftDocument, text: string) {
+    expect(container.textContent).not.toContain(text);
+    expect(snapshotDocument()).toEqual(preview);
+    await command("edit.undo");
+    expect(statusText()).toBe(BLOCKED);
+    expect(snapshotDocument()).toEqual(preview);
+  }
+
+  /** The held gesture's release added exactly one Undo step, on top of the seeded history. */
+  async function oneCommit(before: ChemDraftDocument) {
+    expect(await historyStacks()).toEqual({ past: [before, ...historyBefore.past], future: [] });
+  }
+
+  /** The setup of "Escape rolls back a %s handle gesture": pressed on the handle, moved on the page. */
+  async function pressHandleGesture(kind: "resize" | "rotate" | "tilt" | "corner" | "path", pointerId: number) {
+    const seeded = insertNativeArtGraphicObject(createPhase4Document("Lost capture handle"),
+      { x: 220, y: 180 }, kind === "path" ? "tool.art.line" : kind === "corner" ? "tool.art.roundedRectShadow" : "tool.art.rect");
+    const objectId = seeded.selection.objectIds[0]!;
+    await renderMainWindow(seeded, { initialActiveToolCommandId: "tool.select" });
+    if (kind === "rotate" || kind === "tilt") await holdShiftForRotationHandles();
+    await seedHistory();
+    const before = snapshotDocument();
+    const object = graphicById(before, objectId);
+    const start = kind === "path" ? debugArtObject(objectId).projectedEditPoints!.middle! :
+      { x: object.x + object.width, y: object.y + object.height };
+    const handle = kind === "resize" ? resizeHandle("bottom-right") : kind === "path" ? pathHandle("middle") :
+      kind === "tilt" ? container.querySelector<HTMLButtonElement>('[data-selection-tilt3d-handle]') :
+      kind === "corner" ? container.querySelector<HTMLButtonElement>('[data-graphic-corner-radius-handle]') :
+      container.querySelector<HTMLButtonElement>('[data-selection-rotate-handle="true"]');
+    if (!handle) throw new Error("Expected gesture handle.");
+    const end = { x: start.x + 80, y: start.y + 50 };
+    await act(async () => { dispatchPointer(handle, "pointerdown", start, pointerId); });
+    await act(async () => {
+      dispatchPointer(pageElement(), "pointermove", end, pointerId);
+      await new Promise((resolve) => window.setTimeout(resolve, 10));
+    });
+    if (!container.querySelector('[data-art-transform-preview="true"]')) {
+      expect(snapshotDocument()).not.toEqual(before);
+    }
+    return { before, objectId, handle, start, end };
+  }
+
+  /** The "mechanism" setup of "Escape releases capture ... for %s editing": the handle pressed and moved. */
+  async function pressMechanismHandle(pointerId: number) {
+    let seeded = applyNativeTemplateToolAtPoint(createPhase4Document("Lost capture mechanism"), { x: 250, y: 260 }, "benzene");
+    const molecule = seeded.pages[0].objects.find(object => object.type === "molecule")!;
+    if (molecule.type !== "molecule") throw new Error("Expected molecule");
+    seeded = createMechanismArrowBetween(seeded, "full-headed",
+      { kind: "atom", objectId: molecule.id, atomId: molecule.atoms[0]!.id },
+      { kind: "atom", objectId: molecule.id, atomId: molecule.atoms[3]!.id });
+    await renderMainWindow(seeded, { initialActiveToolCommandId: "tool.select" });
+    await seedHistory();
+    const before = snapshotDocument();
+    const id = before.selection.objectIds[0]!;
+    const object = before.pages[0].objects.find(object => object.id === id)!;
+    if (object.type !== "mechanism-arrow") throw new Error("Expected mechanism arrow");
+    const start = object.controlPoints[0]!;
+    const handle = container.querySelector<HTMLElement>('[data-mechanism-handle-index="0"]');
+    if (!handle) throw new Error("Expected mechanism handle.");
+    const end = { x: start.x + 70, y: start.y + 60 };
+    await act(async () => { dispatchPointer(handle, "pointerdown", start, pointerId); });
+    await act(async () => {
+      dispatchPointer(handle, "pointermove", end, pointerId);
+      await new Promise((resolve) => window.setTimeout(resolve, 10));
+    });
+    expect(snapshotDocument()).not.toEqual(before);
+    return { before, handle, end };
+  }
+
+  /** (c1) and (c3) after their loss: the edit is still held, follows the pointer and commits once. */
+  async function continueMechanismEdit(before: ChemDraftDocument, preview: ChemDraftDocument, handle: HTMLElement,
+    end: { x: number; y: number }, pointerId: number) {
+    expect(handle.isConnected).toBe(true);
+    await held(preview, "Electron push arrow edit canceled");
+    const next = { x: end.x + 30, y: end.y - 40 };
+    await act(async () => { dispatchPointer(handle, "pointermove", next, pointerId); });
+    expect(snapshotDocument()).not.toEqual(preview);
+    await act(async () => { dispatchPointer(handle, "pointerup", next, pointerId); });
+    expect(statusText()).toBe("Adjusted electron push arrow");
+    await oneCommit(before);
+  }
+
+  it.each(["resize", "rotate", "tilt", "corner", "path"] as const)(
+    "lost capture (d) ends a %s handle gesture as Escape does, and Undo works before the release", async (kind) => {
+      const { before, end } = await pressHandleGesture(kind, 90);
+      await loseCaptureAndRelease(before, pageElement(), end, 90,
+        kind === "path" ? "Path edit canceled" : kind === "resize" ? "Resize canceled" :
+        kind === "tilt" ? "3D rotate canceled" : kind === "corner" ? "Corner radius canceled" : "Rotate canceled");
+    });
+
+  it("lost capture (e) ends an electron push arrow handle edit as Escape does", async () => {
+    const { before, handle, end } = await pressMechanismHandle(91);
+    expect(captures.get(91)).toBe(handle);
+    await loseCaptureAndRelease(before, handle, end, 91, "Electron push arrow edit canceled");
+  });
+
+  it.each(["tool.select", "tool.lasso"])("lost capture (h) abandons a %s region as Escape does", async (tool) => {
+    const seeded = insertNativeArtGraphicObject(createPhase4Document("Lost capture region"), { x: 220, y: 180 }, "tool.art.rect");
+    await renderMainWindow(seeded, { initialActiveToolCommandId: tool });
+    await seedHistory();
+    const before = snapshotDocument();
+    await act(async () => { dispatchPointer(pageElement(), "pointerdown", { x: 100, y: 100 }, 92); });
+    await act(async () => { dispatchPointer(pageElement(), "pointermove", { x: 600, y: 400 }, 92); });
+    expect(container.querySelector('.selection-marquee, .selection-lasso-surface')).not.toBeNull();
+    await loseCaptureAndRelease(before, pageElement(), { x: 600, y: 400 }, 92, "Selection canceled");
+    expect(container.querySelector('.selection-marquee, .selection-lasso-surface')).toBeNull();
+  });
+
+  it("lost capture (c1) sent to the document leaves a held electron push arrow edit live", async () => {
+    const { before, handle, end } = await pressMechanismHandle(93);
+    const preview = snapshotDocument();
+    captures.delete(93);
+    await act(async () => { dispatchLostCapture(document, 93); });
+    await continueMechanismEdit(before, preview, handle, end, 93);
+  });
+
+  it("lost capture (c2) on the path handle whose capture the app moved to the page leaves the path edit live", async () => {
+    const { before, objectId, handle, start } = await pressHandleGesture("path", 94);
+    const preview = snapshotDocument();
+    expect(captureSets).toContainEqual({ owner: handle, pointerId: 94 });
+    expect(captures.get(94)).toBe(pageElement());
+    expect(handle.isConnected).toBe(true);
+    await act(async () => { dispatchLostCapture(handle, 94); });
+    expect(captures.get(94)).toBe(pageElement());
+    await held(preview, "Path edit canceled");
+    const next = { x: start.x + 40, y: start.y - 60 };
+    await act(async () => {
+      dispatchPointer(pageElement(), "pointermove", next, 94);
+      await new Promise((resolve) => window.setTimeout(resolve, 10));
+    });
+    expect(debugArtObject(objectId).object.data.pathControlPoint?.x).toBeCloseTo(next.x, 3);
+    expect(debugArtObject(objectId).object.data.pathControlPoint?.y).toBeCloseTo(next.y, 3);
+    await act(async () => { dispatchPointer(pageElement(), "pointerup", next, 94); });
+    await oneCommit(before);
+  });
+
+  it("lost capture (c3) sent to the page while the mechanism handle still holds capture leaves the edit live", async () => {
+    const { before, handle, end } = await pressMechanismHandle(88);
+    const preview = snapshotDocument();
+    expect(captures.get(88)).toBe(handle);
+    await act(async () => { dispatchLostCapture(pageElement(), 88); });
+    expect(captures.get(88)).toBe(handle);
+    await continueMechanismEdit(before, preview, handle, end, 88);
+  });
+
+  it("lost capture (k1) of a pointer with no gesture leaves a held molecule move live", async () => {
+    const seeded = applyNativeTemplateToolAtPoint(createPhase4Document("Lost capture other pointer"), { x: 200, y: 260 }, "benzene");
+    const objectId = seeded.selection.objectIds[0]!;
+    const object = seeded.pages[0].objects.find((candidate) => candidate.id === objectId)!;
+    if (object.type !== "molecule") throw new Error("Expected molecule");
+    const start = object.atoms[0]!;
+    const end = { x: start.x + 80, y: start.y + 50 };
+    await renderMainWindow(seeded, { initialActiveToolCommandId: "tool.select" });
+    await seedHistory();
+    const before = snapshotDocument();
+    const target = objectElement(objectId);
+    await act(async () => { dispatchPointer(target, "pointerdown", start, 95); });
+    await act(async () => {
+      dispatchPointer(target, "pointermove", end, 95);
+      await new Promise((resolve) => window.setTimeout(resolve, 10));
+    });
+    expect(target.getAttribute("data-object-move-preview")).toBe("true");
+    await act(async () => { dispatchLostCapture(pageElement(), 96); });
+    expect(target.style.translate).toContain("80px");
+    expect(target.style.translate).toContain("50px");
+    expect(canHistory("undo")).toBe(true);
+    expect(canHistory("redo")).toBe(true);
+    await held(before, "Move canceled");
+    expect(target.getAttribute("data-object-move-preview")).toBe("true");
+    await act(async () => {
+      dispatchPointer(target, "pointerup", end, 95);
+      await new Promise((resolve) => window.setTimeout(resolve, 10));
+    });
+    await oneCommit(before);
+  });
+
+  it.each(["lasso", "marquee"] as const)(
+    "lost capture (k6) of two held regions ends only the region whose pointer it names (%s lost first)", async (first) => {
+      const seeded = applyNativeTemplateToolAtPoint(createPhase4Document("Lost capture two regions"),
+        { x: 300, y: 300 }, "benzene");
+      await renderMainWindow(seeded, { initialActiveToolCommandId: "tool.select" });
+      await seedHistory();
+      const molecule = snapshotDocument().pages[0].objects.find(object => object.type === "molecule")!;
+      if (molecule.type !== "molecule") throw new Error("Expected molecule");
+      const atom = molecule.atoms[0]!;
+      // Additive click drills down to one atom without arming a whole-object move.
+      await act(async () => {
+        dispatchPointer(objectElement(molecule.id), "pointerdown", atom, 85, 1, { shiftKey: true });
+        dispatchPointer(pageElement(), "pointerup", atom, 85, 1, { shiftKey: true });
+      });
+      await waitPastDoublePressWindow();
+      const nativePart = () => window.__CHEMDRAFT_AGENT__!.snapshot().selectedNativeMoleculePart;
+      const saved = nativePart();
+      expect(saved).toBeDefined();
+      await command("tool.lasso");
+      const before = snapshotDocument();
+      await act(async () => { dispatchPointer(pageElement(), "pointerdown", { x: 100, y: 100 }, 98); });
+      await act(async () => { dispatchPointer(pageElement(), "pointermove", { x: 600, y: 400 }, 98); });
+      await command("tool.select");
+      await act(async () => { dispatchPointer(pageElement(), "pointerdown", { x: 700, y: 80 }, 99); });
+      await act(async () => { dispatchPointer(pageElement(), "pointermove", { x: 780, y: 200 }, 99); });
+      expect(container.querySelector(".selection-lasso-surface")).not.toBeNull();
+      expect(container.querySelector(".selection-marquee")).not.toBeNull();
+
+      const regions = { lasso: { pointerId: 98, selector: ".selection-lasso-surface", restored: saved },
+        marquee: { pointerId: 99, selector: ".selection-marquee", restored: undefined } };
+      const order = first === "lasso" ? [regions.lasso, regions.marquee] : [regions.marquee, regions.lasso];
+      for (const [index, region] of order.entries()) {
+        const owner = captures.get(region.pointerId);
+        expect(owner).toBe(pageElement());
+        captures.delete(region.pointerId);
+        await act(async () => { dispatchLostCapture(owner!, region.pointerId); });
+        expect(container.querySelector(region.selector)).toBeNull();
+        expect(statusText()).toBe("Selection canceled");
+        // The lasso's press had already cleared the native selection the marquee then saved.
+        expect(nativePart()).toEqual(region.restored);
+        if (index === 0) {
+          const other = order[1]!;
+          expect(container.querySelector(other.selector)).not.toBeNull();
+          await command("edit.undo");
+          expect(statusText()).toBe(BLOCKED);
+          expect(container.querySelector(other.selector)).not.toBeNull();
+        }
+      }
+      expect(snapshotDocument()).toEqual(before);
+      expect(await historyStacks()).toEqual(historyBefore);
+    });
+
   it("previews a line middle-handle drag below the object drag threshold", async () => {
     const document = insertNativeArtGraphicObject(
       createPhase4Document("Immediate Path Preview"),

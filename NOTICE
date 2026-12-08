@@ -123,6 +123,11 @@ IsoSpec (vendored WebAssembly build)
   Source: https://github.com/MatteoLacki/IsoSpec, tag v2.3.5. Unmodified.
   Full licence text: packages/isospec-adapter/vendor/IsoSpec-LICENCE.txt
 
+regex 1.12.3
+  MIT or Apache-2.0; ChemDraft uses it under Apache-2.0.
+  Copyright (c) 2014 The Rust Project Developers.
+  Source: https://github.com/rust-lang/regex/tree/1.12.3
+
 OPSIN (vendored Java archive, name-to-structure)
   MIT. Copyright (c) 2017 Daniel Lowe.
   Source: https://github.com/dan2097/opsin, release 2.9.0. Modified only by code

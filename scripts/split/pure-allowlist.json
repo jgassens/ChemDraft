@@ -1,0 +1,93 @@
+{
+  "initializers": [
+    {
+      "name": "spin3dStereoReferences",
+      "sha256": "c5f9524f3cd8321cf5886d7fd40f54178f46d09ead18123195855349e12b173f",
+      "blob": "3e338e9cc42db927cdb937d9f596b36cf8db49ed",
+      "why": "The built-in WeakMap constructor allocates an empty cache without reading an iterable."
+    },
+    {
+      "name": "VibeCodeGuideForm",
+      "sha256": "5c727b6dc2fa09e981fe7ade6649f1e30c303f822cebcb2bbcf9bfbb001b5cd3",
+      "blob": "3e338e9cc42db927cdb937d9f596b36cf8db49ed",
+      "why": "React lazy wraps the loader without running it, so the import waits for rendering."
+    },
+    {
+      "name": "StructureTemplatePicker",
+      "sha256": "1baee3e791f82b7bbb623212dc9bd32afed770bb6f393d157c012b0db19f45a7",
+      "blob": "3e338e9cc42db927cdb937d9f596b36cf8db49ed",
+      "why": "React lazy wraps the loader without running it, so the import waits for rendering."
+    },
+    {
+      "name": "pendingCrashNoteChecked",
+      "sha256": "fcbcf165908dd18a9e49f7ff27810176db8e9f63b4352213741664245224f8aa",
+      "blob": "3e338e9cc42db927cdb937d9f596b36cf8db49ed",
+      "why": "This initializes a local flag with a boolean literal."
+    },
+    {
+      "name": "exportDialogWarningStyle",
+      "sha256": "0b9604d3303d90e6a17803ca0b0d298143cc07fe381f7d9931ef441972f7592e",
+      "blob": "3e338e9cc42db927cdb937d9f596b36cf8db49ed",
+      "why": "The spread copies own data properties from the plain exportDialogHintStyle literal and adds a literal color."
+    },
+    {
+      "name": "exportDialogPrimaryButtonStyle",
+      "sha256": "907e87c7c772acaf2bbce2386cabff603ff1b4ff5ad9fd6316a03a331249486e",
+      "blob": "3e338e9cc42db927cdb937d9f596b36cf8db49ed",
+      "why": "The spread copies own data properties from the plain exportDialogButtonStyle literal and adds literal colors."
+    },
+    {
+      "name": "PageSvgSurface",
+      "sha256": "a7ece5b54181a77bcacf58502608c29d7cb3570019f2d7f1e3f8c6eed35d476a",
+      "blob": "3e338e9cc42db927cdb937d9f596b36cf8db49ed",
+      "why": "React memo wraps the hoisted PageSvgSurfaceContent function without invoking it."
+    },
+    {
+      "name": "DocumentObjectView",
+      "sha256": "6846847633ddd0c0d72e254e1b2c837e65e53aad468e4c25e56dbf572aed1728",
+      "blob": "3e338e9cc42db927cdb937d9f596b36cf8db49ed",
+      "why": "React memo wraps the hoisted DocumentObjectViewContent function without invoking it."
+    },
+    {
+      "name": "GraphicGlyph",
+      "sha256": "c44ad4d890f512904249f6c6c0c6c1631aaa278107c59c744e4c3b79a8c0d523",
+      "blob": "3e338e9cc42db927cdb937d9f596b36cf8db49ed",
+      "why": "React memo wraps the inline function without invoking it."
+    },
+    {
+      "name": "exportContentFrames",
+      "sha256": "11752ca2666f481d3892d28f709a70c7b26d62c8510b3c56cc3f5cfc5d2da3b1",
+      "blob": "3e338e9cc42db927cdb937d9f596b36cf8db49ed",
+      "why": "The built-in WeakMap constructor allocates an empty cache without reading an iterable."
+    },
+    {
+      "name": "exportFrameCache",
+      "sha256": "3e76bc20c376799d8d591d5099658ffdda69581e6a1360796ea4fcd88a78d3bb",
+      "blob": "3e338e9cc42db927cdb937d9f596b36cf8db49ed",
+      "why": "The built-in WeakMap constructor allocates an empty cache without reading an iterable."
+    },
+    {
+      "name": "exportFrameRevision",
+      "sha256": "5feceb66ffc86f38d952786c6d696c79c2dbc239dd4e91b46729d73a27fb57e9",
+      "blob": "3e338e9cc42db927cdb937d9f596b36cf8db49ed",
+      "why": "This initializes a local counter with a numeric literal."
+    }
+  ],
+  "globalMemberWrites": [
+    {
+      "functionName": "MainWindow",
+      "sha256": "b688c311f23066a344ecd54b9d8dc7655ac0ac2047d646f3240245df42f4f707",
+      "why": "The bridge install runs only after load and uses a fixed constant key that cannot rebind Map, Set, WeakMap, WeakSet, memo, or lazy."
+    },
+    {
+      "functionName": "MainWindow",
+      "sha256": "29d4a05d8dc1b4498c0d9e3cc356c5ee8f717b057215f7c2d6b0c3bdee9f355f",
+      "why": "The title effect runs only after load and assigns a plain string to document.title."
+    },
+    {
+      "functionName": "MainWindow",
+      "sha256": "bd09e7efd89d70283b00629b3845db36aa05c809cf31cb22142bb42fd9e4cf6f",
+      "why": "removes the bridge's own fixed-name global on teardown; runs after load; cannot rebind Map/Set/WeakMap/WeakSet or memo/lazy"
+    }
+  ]
+}

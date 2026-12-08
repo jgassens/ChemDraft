@@ -1,0 +1,52 @@
+{
+  "step": "M4",
+  "files": {
+    "selection/hitGeometry.ts": [
+      "normalizedRect",
+      "rectangleContainsRect",
+      "rectangleIntersectsRect",
+      "pointInRect",
+      "polygonIntersectsRect",
+      "pointInPolygon",
+      "lineIntersectsPolygon",
+      "lineIntersectsRect",
+      "polygonEdges",
+      "polygonContainsRect",
+      "polygonBounds",
+      "rectCorners",
+      "segmentsIntersect",
+      "pointOnSegment"
+    ],
+    "selection/nativeSelectionParts.ts": [
+      "nativeMoleculeRingSelectionFromPoint",
+      "nativeMoleculeRingSelectionFromPointerTarget",
+      "nativeMoleculeRingKeyFromPointerTarget",
+      "nativeRingSelectionItems",
+      "nativeRingSelectionFromItems",
+      "sameIds",
+      "pruneNativeMoleculePart",
+      "nativeSelectionFromHit",
+      "nativeContextMenuSelectionFromHit",
+      "nativeContextMenuSelectionResolutionFromHit",
+      "nativeSelectionAtomIds",
+      "nativeSelectionCoveredAtomIds",
+      "nativeWarningSuppressionScopeForSelection",
+      "nativeMoleculeFragmentSelections",
+      "nativeSelectionBondIds",
+      "nativeSelectionColorTarget",
+      "nativeTransformableSelectionPart",
+      "toggledSelectionIds",
+      "nativeSelectionFromIds",
+      "nativeSelectionWithHitToggled",
+      "nativeMoleculeSelectionDragIntent",
+      "nativeSelectionIncludesAtom",
+      "nativeSelectionIncludesBond",
+      "nativeSelectionRenderKey",
+      "nativeMoleculeSelectionHasVisibleTargets",
+      "nativeSelectionContainsHit",
+      "nativeSelectionContextContainsHit",
+      "nativeMoleculeById",
+      "isWholeNativeMoleculeSelected"
+    ]
+  }
+}

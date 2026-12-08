@@ -6,6 +6,7 @@ import {
   guardClipboardPayload,
   detectMolfileFormat,
   extractRxnMolfileBlocks,
+  findSingleReadableSdRecord,
   inspectClipboardPayload,
   isCdxType,
   isMarkupType,
@@ -1340,3 +1341,90 @@ describe("molfile detection is structural, not keyword-matching", () => {
 function lengthPrefixedClipboardMolfile(lines: readonly string[]): string {
   return lines.map((line) => `\0${String.fromCharCode(line.length)}${line}`).join("");
 }
+
+describe("findSingleReadableSdRecord", () => {
+  const CL = [
+    "chlorine",
+    "  ChemDraft         2D",
+    "",
+    "  1  0  0  0  0  0  0  0  0  0999 V2000",
+    "    0.0000    0.0000    0.0000 Cl  0  0  0  0  0  0  0  0  0  0  0  0",
+    "M  END"
+  ];
+  const F = [
+    "fluorine",
+    "  ChemDraft         2D",
+    "",
+    "  1  0  0  0  0  0  0  0  0  0999 V2000",
+    "    0.0000    0.0000    0.0000 F   0  0  0  0  0  0  0  0  0  0  0  0",
+    "M  END"
+  ];
+  const BAD = [
+    "short table", "  ChemDraft         2D", "",
+    "  2  0  0  0  0  0  0  0  0  0999 V2000",
+    CL[4], "M  ISO  1   1  37", "M  END"
+  ];
+  const D = [">  <NOTE>", "sample description", ""];
+  const S = "$$$$";
+  const LF = "\n", CRLF = "\r\n";
+  const chlorine = (leftOut: number) => ({ text: CL.join(LF), format: "molfile-v2000", leftOut });
+
+  it("returns the sole readable record after a data-only record in LF, CRLF and with a trailing NUL", () => {
+    expect(findSingleReadableSdRecord([...D, S, ...CL].join(LF))).toEqual(chlorine(1));
+    expect(findSingleReadableSdRecord([...D, S, ...CL].join(CRLF))).toEqual(chlorine(1));
+    expect(findSingleReadableSdRecord([...D, S, ...CL].join(LF) + "\0")).toEqual(chlorine(1));
+    expect(findSingleReadableSdRecord([...D, " \t$$$$\t ", ...CL].join(LF))).toEqual(chlorine(1));
+  });
+
+  it("keeps a final LF and an empty title verbatim", () => {
+    expect(findSingleReadableSdRecord([...D, S, ...CL].join(LF) + LF))
+      .toEqual({ text: CL.join(LF) + LF, format: "molfile-v2000", leftOut: 1 });
+    const untitled = ["", ...CL.slice(1)];
+    expect(findSingleReadableSdRecord([...D, S, ...untitled].join(LF)))
+      .toEqual({ text: untitled.join(LF), format: "molfile-v2000", leftOut: 1 });
+  });
+
+  it("counts each nonblank other piece once", () => {
+    expect(findSingleReadableSdRecord(["", " \t", S, ...CL, S, ""].join(LF))).toEqual(chlorine(0));
+    expect(findSingleReadableSdRecord([...D, S, "ordinary continuation", S, ...CL].join(LF))).toEqual(chlorine(2));
+    expect(findSingleReadableSdRecord([">  <NOTE>", "sample description", "", "ordinary continuation", S, ...CL].join(LF)))
+      .toEqual(chlorine(1));
+  });
+
+  it("returns undefined without a separator, with no readable piece, or when another piece is detected", () => {
+    expect(findSingleReadableSdRecord(CL.join(LF))).toBeUndefined();
+    expect(findSingleReadableSdRecord([...F, S, ...CL].join(LF))).toBeUndefined();
+    // BAD is recognized as V2000 but its second atom row is missing.
+    expect(findSingleReadableSdRecord([...D, S, ...BAD, S, ...CL].join(LF))).toBeUndefined();
+    expect(findSingleReadableSdRecord([...D, S, ...D].join(LF))).toBeUndefined();
+  });
+
+  it("caps recovery at 500 pieces and refuses a huge run of separators quickly", () => {
+    const run = (separators: number) => [...D, ...Array<string>(separators).fill(S), ...CL].join(LF);
+    // 499 separators make 500 pieces, 498 of them blank: still recovered, blanks never counted.
+    expect(findSingleReadableSdRecord(run(499))).toEqual(chlorine(1));
+    expect(findSingleReadableSdRecord(run(500))).toBeUndefined();
+    const started = Date.now();
+    expect(findSingleReadableSdRecord(run(2_000_000))).toBeUndefined();
+    expect(Date.now() - started).toBeLessThan(2000);
+  });
+
+  it("counts separators after normalization: NUL-broken separator lines beyond the cap refuse quickly", () => {
+    const broken = "$$\0$$";
+    const run = (separators: number) => [...D, ...Array<string>(separators).fill(broken), ...CL].join(LF);
+    expect(findSingleReadableSdRecord(run(499))).toEqual(chlorine(1));
+    expect(findSingleReadableSdRecord(run(500))).toBeUndefined();
+    const started = Date.now();
+    expect(findSingleReadableSdRecord(run(2_000_000))).toBeUndefined();
+    expect(Date.now() - started).toBeLessThan(2000);
+  });
+
+  it("does not count `$$$$` inside a field value toward the cap", () => {
+    const field = [">  <NOTE>", "$$$$".repeat(499), ""];
+    expect(findSingleReadableSdRecord([...D, S, ...CL, ...field].join(LF)))
+      .toEqual({ text: [...CL, ...field].join(LF), format: "molfile-v2000", leftOut: 1 });
+    const many = [">  <NOTE>", "$$$$".repeat(5000), ""];
+    expect(findSingleReadableSdRecord([...D, S, ...CL, ...many].join(LF)))
+      .toEqual({ text: [...CL, ...many].join(LF), format: "molfile-v2000", leftOut: 1 });
+  });
+});

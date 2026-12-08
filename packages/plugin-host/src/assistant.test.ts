@@ -1,3 +1,4 @@
+import { createEmptyDocument } from "@chemdraft/chem-core";
 import { describe, expect, it, vi } from "vitest";
 import { AssistantCapabilityPermissions, type PluginAssistantAPI } from "@chemdraft/plugin-api";
 import { PluginHost, type PluginHostAssistant } from "./index";
@@ -48,5 +49,43 @@ describe("assistant host gate", () => {
   it("reports unavailable implementation despite permission-based presence", async () => {
     const host = new PluginHost(); host.registerPlugin(manifest);
     await expect(host.createCommandContext(manifest.id).assistant!.listTools()).rejects.toThrow("no assistant tools");
+  });
+});
+describe("assistant Send binding", () => {
+  it("carries the Send-time RequestDocument tabId to beginRequest, so a request the Worker begins after a tab switch is refused or kept on that tab", async () => {
+    const tabChanged = "Assistant request canceled: the document tab changed before the request began.";
+    let activeTab = "tab-a";
+    const document = createEmptyDocument();
+    const assistant = capability();
+    // Models the desktop's rule (AssistantToolsController.beginRequest): a Send binding with no tab
+    // is refused unless its document is still the active one.
+    assistant.beginRequest = vi.fn(async plugin => {
+      const bound = plugin.send?.document;
+      const tab = bound?.tabId ?? (bound?.key === `key:${activeTab}` ? activeTab : undefined);
+      if (!tab) throw new Error(tabChanged);
+      return { requestId: `request:${tab}` };
+    });
+    const capture = vi.fn((withTab: boolean) => {
+      const tabId = activeTab;
+      return { key: `key:${tabId}`, read: () => document, ...(withTab && { tabId }) };
+    });
+    let withTab = true;
+    const host = new PluginHost({ assistant, getActiveDocument: () => document, captureRequestDocument: () => capture(withTab) });
+    const commandId = "plugin.assistant.send";
+    let begin: (() => Promise<unknown>) | undefined;
+    host.registerPlugin({ ...manifest, apiVersion: "^0.1.29", contributes: { commands: [{ id: commandId, title: "Send" }] } },
+      { commandHandlers: { [commandId]: ctx => { begin = () => ctx.assistant!.beginRequest({ prompt: "draw" }); } } });
+
+    await host.invokeCommand(commandId);
+    activeTab = "tab-b";
+    await expect(begin!()).resolves.toEqual({ requestId: "request:tab-a" });
+    expect(vi.mocked(assistant.beginRequest).mock.calls[0]![0].send?.document.tabId).toBe("tab-a");
+
+    withTab = false;
+    activeTab = "tab-a";
+    await host.invokeCommand(commandId);
+    activeTab = "tab-b";
+    await expect(begin!()).rejects.toThrow(tabChanged);
+    expect(vi.mocked(assistant.beginRequest).mock.calls[1]![0].send?.document.tabId).toBeUndefined();
   });
 });

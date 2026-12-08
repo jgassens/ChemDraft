@@ -134,9 +134,19 @@ jobs:
           if [[ "$DISTRO" == debian ]]; then
             apt-get update
             apt-get install -y --no-install-recommends \
-              dbus-daemon passwd procps strace util-linux weston xwayland xvfb libgtk-3-0t64 libxdo3 nodejs \
+              ca-certificates curl xz-utils dbus-daemon passwd procps strace util-linux weston xwayland xvfb libgtk-3-0t64 libxdo3 \
               libegl1 libegl-mesa0 libgl1 libgl1-mesa-dri libgpg-error0 \
               libwayland-client0 libwayland-egl1 libwayland-cursor0 libwayland-server0
+            # Avoid the Debian sid node-* transition (2026-12-06).
+            node_version=v22.22.1
+            # The digest is pinned in reviewed code; update it together with node_version.
+            node_sha256=9a6bc82f9b491279147219f6a18add1e18424dce90d41d2a5fcd69d4924ba3aa
+            node_archive="node-${node_version}-linux-x64.tar.xz"
+            node_dir=$(mktemp -d)
+            curl -fsSL "https://nodejs.org/dist/${node_version}/${node_archive}" -o "${node_dir}/${node_archive}"
+            echo "${node_sha256}  ${node_dir}/${node_archive}" | sha256sum -c -
+            tar -xJf "${node_dir}/${node_archive}" -C /usr/local --strip-components=1
+            rm -rf "$node_dir"
             if [[ "$PACKAGE" == deb ]]; then
               apt-get install -y --no-install-recommends "${bundles[0]}"
             fi
@@ -179,7 +189,9 @@ jobs:
                   fonts-dejavu-core x11-utils xclip xdotool kwin-wayland
                 ;;
               fedora)
-                dnf install -y at-spi2-core python3-gobject-base dejavu-sans-fonts /usr/bin/xprop \
+                # KWin pulls in systemd, which conflicts with the image's
+                # systemd-standalone-tmpfiles; --allowerasing lets dnf swap them.
+                dnf install -y --allowerasing at-spi2-core python3-gobject-base dejavu-sans-fonts /usr/bin/xprop \
                   xclip xdotool /usr/bin/kwin_wayland
                 ;;
             esac

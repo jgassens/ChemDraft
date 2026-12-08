@@ -5,13 +5,13 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, 'release/**']
 
 # A new push supersedes the run in flight for the same ref. main is exempt: its runs are the record
 # of what actually landed.
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/heads/release/') }}
 
 permissions:
   contents: read
@@ -43,7 +43,7 @@ jobs:
       - name: Release and build tooling tests
         env:
           NODE_OPTIONS: --no-experimental-strip-types
-        run: node --test "scripts/*.test.mjs" "tools/release/*.test.mjs"
+        run: node --test "scripts/*.test.mjs" "tools/release/*.test.mjs" "docs/plugin-architecture/*.test.mjs"
 
       # The Vite build, without the Tauri bundle: catches bundling and import errors that neither
       # tsc nor vitest sees, and needs no macOS runner. The Rust job builds this again because
@@ -129,7 +129,7 @@ jobs:
       - name: Release and build tooling tests
         env:
           NODE_OPTIONS: --no-experimental-strip-types
-        run: node --test "scripts/*.test.mjs" "tools/release/*.test.mjs"
+        run: node --test "scripts/*.test.mjs" "tools/release/*.test.mjs" "docs/plugin-architecture/*.test.mjs"
 
       # Also required by tauri_build (see the rust job). No Sparkle step: it is macOS-only.
       - run: pnpm --filter @chemdraft/desktop build:web

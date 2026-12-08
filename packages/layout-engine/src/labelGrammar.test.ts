@@ -9,11 +9,14 @@ import { describe, expect, it } from "vitest";
 
 import {
   nativeAtomLabelReading,
+  nativeElementWithChargeLabel,
   nativeHoverAtomLabelCanContinue,
   nativeHoverAtomLabelCompletion,
   nativeLabelGroupAttachment,
   nativeLabelReadingDependsOnBondSide,
+  nativeRelabelElementAndCharge,
   nativeSingleHeavyElementLabelValence,
+  nativeStatedLabelCharge,
   parseCondensedLabelFormula
 } from "./index";
 import { nativeElementSymbols } from "./valence";
@@ -129,5 +132,86 @@ describe("chem-core's abbreviation reading (isTableAbbreviationLabel) is this gr
     // Not vacuous: the table's spellings are abbreviations, elements are not.
     expect(abbreviationSpellings.every(isTableAbbreviationLabel)).toBe(true);
     expect(["Ac", "Pr", "Ts", "C", "O"].some(isTableAbbreviationLabel)).toBe(false);
+  });
+});
+
+describe("an element symbol with a typed charge (nativeElementWithChargeLabel)", () => {
+  it.each([
+    ["Zn", "Zn", 0], ["Zn2+", "Zn", 2], ["Zn+2", "Zn", 2], ["Fe3+", "Fe", 3], ["Fe+3", "Fe", 3],
+    ["Cl-", "Cl", -1], ["Na+", "Na", 1], ["O2-", "O", -2], ["O-2", "O", -2], ["S2-", "S", -2],
+    ["Cu+", "Cu", 1], ["N", "N", 0], ["C", "C", 0], ["O", "O", 0], ["H+", "H", 1], ["H-", "H", -1],
+    ["Zn\u00B2\u207A", "Zn", 2], ["Cl\u207B", "Cl", -1], ["Cl\u2212", "Cl", -1], ["Fe\u207A\u00B3", "Fe", 3]
+  ] as const)("reads '%s' as %s with charge %d", (label, element, charge) => {
+    expect(nativeElementWithChargeLabel(label)).toEqual({ element, charge });
+  });
+
+  it.each([
+    "", "hello", "H2O", "CO2", "CO", "NH", "OH-", "NH4+", "OMe", "Me", "Ph", "R", "Xx", "Xx2+", "zn", "ZN", "zn2+",
+    " Zn", "Zn ", "Zn 2+", "Zn\n", "Zn2+\nZn", "Zn++", "Zn--", "Zn+-", "Zn0+", "Zn+0", "Zn10+", "Zn2", "2+", "+",
+    "Zn2+2", "H2+", "C5+", "N6-", "H+2"
+  ])("keeps '%s' as not an element with a charge", label => {
+    expect(nativeElementWithChargeLabel(label)).toBeUndefined();
+  });
+
+  it("names the same element the grammar's element reading does, for every exact symbol", () => {
+    for (const symbol of nativeElementSymbols) {
+      const reading = nativeAtomLabelReading(symbol);
+      expect(nativeElementWithChargeLabel(symbol), symbol)
+        .toEqual(reading.kind === "element" && reading.element === symbol ? { element: symbol, charge: 0 } : undefined);
+    }
+  });
+});
+
+describe("the charge an atom label plainly states (nativeStatedLabelCharge)", () => {
+  const sup = { plus: "\u207A", minus: "\u207B", two: "\u00B2", dash: "\u2212" };
+  const plus = [
+    "NH3+", "NH4+", "OH2+", "PH3+", "Ac+", "N+", "H3N+", `NH3${sup.plus}`, " NH3+ "
+  ];
+  const minus = ["CH3-", "OMe-", "OH-", "Ph-", "O-", "COO-", `OH${sup.minus}`];
+  it.each(plus)("reads '%s' as stating +1, which the drawing shows raised", label => {
+    expect(nativeStatedLabelCharge(label)).toBe(1);
+    expect(nativeAtomLabelReading(label).kind).toBe("unrecognized");
+  });
+  it.each(minus)("reads '%s' as stating -1, which the drawing shows raised", label => {
+    expect(nativeStatedLabelCharge(label)).toBe(-1);
+    expect(nativeAtomLabelReading(label).kind).toBe("unrecognized");
+  });
+  it.each([
+    // A raised digit with the sign: a split that only knows the digits 1 to 9 still gives no number.
+    "Zn2+", "O2-", "Fe3+", "Zn0+", "Zn12+", "CO2-", "SO3-", "SO42-", "PO43-", "NMe3+", "CH3CO2-", "NH12+", "C5+", "O3-",
+    // Superscript forms.
+    `Zn${sup.two}${sup.plus}`, `FeOH${sup.two}${sup.plus}`, `SO4${sup.two}${sup.minus}`, `Zn2${sup.plus}`,
+    `SO3${sup.minus}`, `Zn${sup.two}+`, `Zn${sup.plus}${sup.plus}`, `${sup.two}Zn${sup.plus}`,
+    // The rest.
+    "XxH3+", "R+", "Zn+2", "OMe+2", "C+5", "O-3", `Fe3${sup.dash}`, `OH${sup.dash}`, "NH3", "t-Bu", "O", "OMe -",
+    "OMe\u2014", "[NH3+]", "[NH3]+", "Zn++", "Zn+0", "", "-"
+  ])("reads '%s' as stating no single raised charge", label => {
+    expect(nativeStatedLabelCharge(label)).toBeUndefined();
+  });
+});
+
+describe("what relabelling an atom with typed text sets (nativeRelabelElementAndCharge)", () => {
+  it.each([
+    ["Zn2+", "Zn", 2], ["Zn+2", "Zn", 2], ["Fe3+", "Fe", 3], ["Cl-", "Cl", -1], ["Na+", "Na", 1],
+    ["N+", "N", 1], ["O-", "O", -1], ["Zn\u00B2\u207A", "Zn", 2], ["Cl\u2212", "Cl", -1], [" Zn2+ ", "Zn", 2]
+  ] as const)("relabels '%s' as %s with exactly charge %d, whatever the atom had", (label, element, charge) => {
+    for (const start of [0, 1, -2]) {
+      expect(nativeRelabelElementAndCharge(label, start)).toEqual({ element, formalCharge: charge });
+    }
+  });
+
+  it.each([
+    ["Zn", "Zn"], ["N", "N"], ["n", "N"], ["cl", "Cl"], ["Xx", "Xx"], ["Xx2+", "Xx2+"], ["OMe", "OMe"],
+    ["NH4+", "NH4+"], ["OH-", "OH-"], ["zn2+", "zn2+"], ["Zn++", "Zn++"], ["C5+", "C5+"], ["Zn2", "Zn2"]
+  ] as const)("keeps today's relabel for '%s' (%s) and the starting charge", (label, element) => {
+    expect(nativeRelabelElementAndCharge(label, 0)).toEqual({ element, formalCharge: 0 });
+    expect(nativeRelabelElementAndCharge(label, 1)).toEqual({ element, formalCharge: 1 });
+  });
+
+  it("reads every charged label the free text box reads, to the same element and charge", () => {
+    for (const label of ["Zn2+", "Zn+2", "Fe3+", "Cl-", "Na+", "N+", "H+", "H-", "O2-", "Zn\u00B2\u207A"]) {
+      const free = nativeElementWithChargeLabel(label)!;
+      expect(nativeRelabelElementAndCharge(label, 0), label).toEqual({ element: free.element, formalCharge: free.charge });
+    }
   });
 });

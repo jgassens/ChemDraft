@@ -42,6 +42,7 @@ import { buildDocumentSessionEnvelope, parseDocumentSessionEnvelope } from "./do
 import { restoreSessionWarningReports } from "./openWarnings";
 import { problemDocument, problemMolecule } from "./testSupport/atomProblemFixtures";
 import { DialogCoordinator } from "./dialogs/DialogCoordinator";
+import { readMainWindowSources } from "./testSupport/mainWindowSources";
 import { dialogEnvelope, parseDialogMessage, type AtomProblemSnapshot, type DialogMessage } from "./dialogs/dialogProtocol";
 import type { DialogTransport } from "./dialogs/dialogTransport";
 
@@ -188,7 +189,7 @@ describe("atom problem native host policy", () => {
     const capability = JSON.parse(readFileSync(new URL("../src-tauri/capabilities/dialog-host.json", import.meta.url), "utf8"));
     expect(capability.windows).toContain("dialog-main-atomProblem-*");
     expect(capability.permissions).toEqual(["allow-dialog-request", "allow-dialog-send"]);
-    const source = readFileSync(new URL("./MainWindow.tsx", import.meta.url), "utf8");
+    const source = readMainWindowSources();
     expect(source).toContain("coordinator.openAtomProblem(tabId, data)");
     expect(source).not.toContain("<AtomProblemForm");
     const message = { protocolVersion: 1, ownerWindowId: "main", documentTabId: "tab", dialogKind: "atomProblem", sessionId: "session", requestId: "request", snapshotRevision: 1, type: "snapshot", data };
@@ -505,7 +506,6 @@ describe("a stated hydrogen count shows everywhere, as a hand-drawn under-filled
     expect(stated.badged).toEqual(expected.badged ? [moleculesOrThrow(statedDocument)[0].atoms[0]!.id] : []);
     // Plain, the same atoms count what their bonds give: a lone H or D is one radical atom (H•, D; owner decision 2026-11-23), and CH4Fe.
     expect((await reading(openedDocument(fragmentCdxml(body)))).formula).toBe({ H: "H", D: "D", C: "CH4Fe", CH3: "CH4Fe" }[typedLabel]);
-    if (typedLabel === "CH3") return; // Copy As MOL writes a typed "CH3" as a dummy atom; the engine spells it.
     for (const flavor of ["v2000", "v3000"] as const) {
       expect(copyAsMolfile(statedDocument, flavor, [])).toBe(copyAsMolfile(typedDocument, flavor, []));
     }

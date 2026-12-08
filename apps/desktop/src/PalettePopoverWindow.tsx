@@ -9,6 +9,7 @@ import { detectDesktopShortcutPlatform } from "./keyboardShortcuts";
 import { preventPaletteCommandPointerFocus } from "./paletteCommandPointerFocus";
 import { observePaletteHitBoxes } from "./commandHitBoxes";
 import { listenCurrentWindowEvent } from "./window-manager/tauriEvents";
+import { flyoutToolChoiceClaim } from "./window-manager/toolbarToolChoice";
 import {
   acceptFlyoutOpening, closeFlyoutOpening, currentFlyoutOpening, dismissFlyoutOpenings,
   matchesToolsetPopoverOpening, newFlyoutOpeningState, resolveFlyoutOpening, wasFlyoutOpeningDismissed
@@ -33,6 +34,10 @@ import {
   sendPaletteCommandCommit,
   sendPaletteCommandPreview,
   sendBondStereoPopoverAction,
+  setCurrentContentWindowSize,
+  monitorPlacementAreaAt,
+  placePopoverWindow,
+  popoverAnchorProbe,
   setCurrentWindowLogicalPosition,
   setCurrentWindowLogicalSize,
   setPaletteCommandHitBoxes,
@@ -43,7 +48,8 @@ import {
   type ToolsetFlyoutCommandOpening,
   type ToolsetFlyoutCommandSnapshot,
   type ToolsetPopoverAnchor,
-  type ToolsetPopoverContent
+  type ToolsetPopoverContent,
+  type ToolsetWindowSize
 } from "./window-manager";
 
 /**
@@ -73,6 +79,11 @@ function flyoutCommandOpening(toolsetId: string, content: ToolsetPopoverContent)
   if (content.kind !== "flyout" || content.openedAt === undefined) return;
   return { toolsetId, flyoutId: content.flyout.flyoutId, openedAt: content.openedAt, generation: content.generation,
     ...(content.flyout.variant === "bondStereo" ? { bondStereoSessionId: content.flyout.id } : {}) };
+}
+
+function readPopoverPageRatio(): number {
+  const ratio = window.devicePixelRatio;
+  return Number.isFinite(ratio) && ratio > 0 ? ratio : 1;
 }
 
 export function PalettePopoverWindow({
@@ -126,6 +137,42 @@ export function PalettePopoverWindow({
   const [artStyle, setArtStyle] = useState<ToolsetArtStylePayload | undefined>();
   const contentRef = useRef(content);
   const shownContentRef = useRef<ToolsetPopoverContent | undefined>(undefined);
+  const windowsSizeWorkRef = useRef(Promise.resolve());
+  const scheduleWindowsRefitRef = useRef<() => void>(undefined);
+  const sizeToContent = (size: ToolsetWindowSize, pageRatio: number, isCurrent: () => boolean) => {
+    if (platform !== "windows") {
+      return setCurrentWindowLogicalSize({ width: Math.ceil(size.width), height: Math.ceil(size.height) });
+    }
+    // A new reveal must size after any resize already sent for the previous opening.
+    const work = windowsSizeWorkRef.current.then(() => {
+      if (isCurrent()) return setCurrentContentWindowSize(size, pageRatio);
+    });
+    windowsSizeWorkRef.current = work.catch(() => undefined);
+    return work;
+  };
+  // The anchor monitor's work area and scale, queried while the window sizes itself. The same reply
+  // carries this window's visible-frame insets: a Windows window's position includes an invisible
+  // resize border, so clamping the content alone left the visible frame past the work area's edge.
+  const anchorArea = (anchor: ToolsetPopoverAnchor | undefined) => {
+    if (!anchor) return Promise.resolve(undefined);
+    const probe = popoverAnchorProbe(anchor);
+    return monitorPlacementAreaAt(probe.x, probe.y).catch(() => undefined);
+  };
+  // Every popover path places its sized window with this one rule: under (or beside) the anchor,
+  // flipped above when it would cross the work area's bottom and fits there, else clamped so its
+  // VISIBLE frame stays inside it; a window larger than the work area is pinned to its top/left
+  // edge (placePopoverWindow).
+  const placeInWorkArea = async (
+    anchor: ToolsetPopoverAnchor, size: ToolsetWindowSize | undefined, pageRatio: number,
+    area: ReturnType<typeof anchorArea>, isCurrent: () => boolean
+  ) => {
+    const placement = await area;
+    if (!isCurrent()) return;
+    const { x, y } = size
+      ? placePopoverWindow({ anchor, cssSize: size, platform, pageRatio, area: placement, frame: placement?.frame })
+      : anchor;
+    await setCurrentWindowLogicalPosition({ x, y });
+  };
   const pendingChoiceRef = useRef<ToolsetPopoverContent | undefined>(undefined);
   const [highlightedCommandId, setHighlightedCommandId] = useState<string>();
   const highlightedCommandRef = useRef<string | undefined>(undefined);
@@ -326,28 +373,79 @@ export function PalettePopoverWindow({
   // so size and position travel as a pair.
   useEffect(() => {
     const shell = shellRef.current;
+    let disposed = false;
     const applySize = () => {
+      const opening = contentRef.current;
+      const isCurrent = () => !disposed && !dismissedRef.current && contentRef.current === opening &&
+        (platform !== "windows" || shownContentRef.current === opening);
+      if (!isCurrent()) return;
       const rect = shell?.getBoundingClientRect();
       if (!rect || rect.width === 0 || rect.height === 0) {
         return;
       }
+      const pageRatio = readPopoverPageRatio();
+      const anchor = anchorRef.current;
+      const size = { width: rect.width, height: rect.height };
+      const area = anchorArea(anchor);
       void (async () => {
-        await setCurrentWindowLogicalSize({ width: Math.ceil(rect.width), height: Math.ceil(rect.height) });
-        const anchor = anchorRef.current;
-        if (anchor) {
-          await setCurrentWindowLogicalPosition(anchor);
+        await sizeToContent(size, pageRatio, isCurrent);
+        if (anchor && isCurrent()) {
+          await placeInWorkArea(anchor, size, pageRatio, area, isCurrent);
         }
-      })().catch(() => undefined).finally(resetScroll);
+      })().catch(() => undefined).finally(() => { if (isCurrent()) resetScroll(); });
     };
 
     applySize();
-    if (!shell || typeof ResizeObserver === "undefined") {
-      return;
+    const observer = shell && typeof ResizeObserver !== "undefined" ? new ResizeObserver(applySize) : undefined;
+    if (shell) observer?.observe(shell);
+    let frame: number | undefined;
+    let scheduledOpening: ToolsetPopoverContent;
+    const scheduleRefit = () => {
+      if (disposed) return;
+      scheduledOpening = contentRef.current;
+      if (frame !== undefined) return;
+      frame = window.requestAnimationFrame(() => {
+        frame = undefined;
+        if (contentRef.current === scheduledOpening) applySize();
+      });
+    };
+    let resolution: MediaQueryList | undefined;
+    let watchedRatio: number | undefined;
+    const watchResolution = (ratio: number) => {
+      if (ratio === watchedRatio) return;
+      resolution?.removeEventListener("change", onResolutionChange);
+      watchedRatio = ratio;
+      resolution = window.matchMedia?.(`(resolution: ${ratio}dppx)`);
+      resolution?.addEventListener("change", onResolutionChange);
+    };
+    const onResolutionChange = () => {
+      const ratio = readPopoverPageRatio();
+      if (ratio === watchedRatio) return;
+      watchResolution(ratio);
+      scheduleRefit();
+    };
+    let unlistenScale: (() => void) | undefined;
+    if (platform === "windows") {
+      scheduleWindowsRefitRef.current = scheduleRefit;
+      watchResolution(readPopoverPageRatio());
+      window.addEventListener("resize", onResolutionChange);
+      void listenCurrentWindowEvent("tauri://scale-change", () => {
+        watchResolution(readPopoverPageRatio());
+        scheduleRefit();
+      }).then(stop => {
+        if (disposed) stop(); else unlistenScale = stop;
+      }).catch(() => undefined);
     }
-    const observer = new ResizeObserver(() => applySize());
-    observer.observe(shell);
-    return () => observer.disconnect();
-  }, []);
+    return () => {
+      disposed = true;
+      observer?.disconnect();
+      scheduleWindowsRefitRef.current = undefined;
+      if (frame !== undefined) window.cancelAnimationFrame(frame);
+      resolution?.removeEventListener("change", onResolutionChange);
+      window.removeEventListener("resize", onResolutionChange);
+      unlistenScale?.();
+    };
+  }, [platform]);
 
   // Reveal the window once the requested content is committed and measured. This runs on EVERY
   // content push, not once: Rust never shows a reused window (that would flash whatever it painted
@@ -386,25 +484,24 @@ export function PalettePopoverWindow({
     // the content-fit resize let the bottom-anchored resize drag the top edge down by the
     // height delta, which is exactly where the first open used to land.
     const rect = shellRef.current?.getBoundingClientRect();
+    const pageRatio = readPopoverPageRatio();
+    const anchor = anchorRef.current;
     // A dismissal (or a newer content push) during this awaited chain must stop it: the trailing
     // show() would otherwise resurrect a popover the user just clicked away from, and a superseded
     // chain's position write would move the visible window back to the old anchor.
     let cancelled = false;
+    const isCurrent = () => !cancelled && !dismissedRef.current && contentRef.current === content;
     const perfShown = perfShownRef.current;
+    const size = rect && rect.width > 0 && rect.height > 0 ? { width: rect.width, height: rect.height } : undefined;
+    const area = anchorArea(anchor);
     void (async () => {
-      if (rect && rect.width > 0 && rect.height > 0) {
-        await setCurrentWindowLogicalSize({ width: Math.ceil(rect.width), height: Math.ceil(rect.height) }).catch(
-          () => undefined
-        );
+      if (size) {
+        await sizeToContent(size, pageRatio, isCurrent).catch(() => undefined);
       }
-      if (cancelled) {
-        return;
+      if (anchor && isCurrent()) {
+        await placeInWorkArea(anchor, size, pageRatio, area, isCurrent).catch(() => undefined);
       }
-      const anchor = anchorRef.current;
-      if (anchor) {
-        await setCurrentWindowLogicalPosition(anchor).catch(() => undefined);
-      }
-      if (cancelled || dismissedRef.current || contentRef.current !== content) {
+      if (!isCurrent()) {
         perfHook(() => perfProbe?.surfaceShown(perfShown, "no-op"));
         return;
       }
@@ -428,6 +525,7 @@ export function PalettePopoverWindow({
           return;
         }
         shownContentRef.current = content;
+        if (platform === "windows" && pageRatio !== readPopoverPageRatio()) scheduleWindowsRefitRef.current?.();
         const opening = currentFlyoutOpening(openingsRef.current, toolsetId);
         if (opening && matchesToolsetPopoverOpening(opening, content)) {
           void notifyToolsetPopoverContentAccepted(opening).catch(() => undefined);
@@ -593,7 +691,14 @@ export function PalettePopoverWindow({
       if (current.flyout.variant === "bondStereo") {
         const action = command.id === "keep" ? "keep" : command.id === "molecule.bondStereo:flipped" ? "flipped" : "geometry";
         if (current.flyout.id) await sendBondStereoPopoverAction({ sessionId: current.flyout.id, action }, opening);
-      } else await sendPaletteCommand(command.id, { flyoutOpening: opening });
+      } else {
+        // A drawing tool is credited to the dropdown it was chosen from, so the owning toolbar updates
+        // that dropdown's variant and highlight and no other control's. The claim names no toolbar:
+        // Rust takes it from this popover's verified opening and tells the toolbars before the command
+        // lands. An action (align, arrange, ...) carries no claim and moves no highlight.
+        const toolChoice = flyoutToolChoiceClaim(command.id);
+        await sendPaletteCommand(command.id, { flyoutOpening: opening, ...(toolChoice ? { toolChoice } : {}) });
+      }
     } catch {
       // A failed dispatch still dismisses the chosen opening.
     } finally {

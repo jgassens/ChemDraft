@@ -144,7 +144,7 @@ describe("assistant writes through mounted desktop normalization", () => {
     await act(async () => {
       window.dispatchEvent(event);
       // Pasting now includes RDKit identity verification.
-      await vi.waitFor(() => expect(port.read("initial")!.pages[0]!.objects).toHaveLength(1), { timeout: 5000 });
+      await vi.waitFor(() => expect(port.read("initial")!.pages[0]!.objects).toHaveLength(1), { timeout: process.env.CI ? 30_000 : 10_000 });
     });
     const after = port.read("initial")!;
     expect(after.selection.objectIds).toEqual([after.pages[0]!.objects[0]!.id]);

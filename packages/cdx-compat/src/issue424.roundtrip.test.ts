@@ -372,6 +372,20 @@ describe("issue #424: chemistry invariants through a plain Save As of a whole sc
       current = reopened;
     }
   });
+
+  it("keeps a well-formed abbreviation's chemistry (CCO) through a visible Save As", async () => {
+    const wellFormed = '<CDXML><page id="1"><fragment id="2"><n id="3" p="100 100"/>' +
+      '<n id="9" p="130 100" NodeType="Fragment"><fragment id="19">' +
+      '<n id="21" p="150 100"/><n id="20" p="170 100" Element="8"/><n id="25" p="120 100" NodeType="ExternalConnectionPoint"/>' +
+      '<b id="22" B="21" E="20"/><b id="26" B="25" E="21"/></fragment><t><s>OMe</s></t></n>' +
+      '<b id="4" B="3" E="9"/></fragment></page></CDXML>';
+    const original = objectsOf<MoleculeObject>(open(wellFormed), "molecule")[0]!;
+    expect(original.atoms).toHaveLength(3);
+    expect(await canonical(original)).toBe("CCO");
+    const reopened = objectsOf<MoleculeObject>(saveAsWithoutPayload(open(wellFormed)).reopened, "molecule")[0]!;
+    expect(reopened.atoms).toHaveLength(3);
+    expect(await canonical(reopened)).toBe("CCO");
+  });
 });
 
 describe("issue #424: malformed input fails safely", () => {
@@ -428,6 +442,142 @@ describe("issue #424: malformed input fails safely", () => {
     expect(molecule.atoms.map(atom => atom.element).sort()).toEqual(["C", "C", "N", "O"]);
     expect(bonds).toEqual(["C-C"]);
     expect(opened.warnings.filter(w => w.code === "cdxml.bond_alias_id_ambiguous")).toHaveLength(2);
+  });
+
+  // Audit B3 (1.2.3 RC8): two ordinary nodes sharing an id. A bond naming it was joined to the last
+  // node carrying it; the file cannot say which it meant, so it joins none, with a warning naming the id.
+  it("skips, with a warning naming the id, a bond naming an id two ordinary nodes share", () => {
+    const { molecule, bonds, opened } = moleculeOf('<n id="7" p="100 100"/><n id="7" p="120 100" Element="8"/>' +
+      '<n id="9" p="140 100" Element="7"/><b id="4" B="7" E="9"/>');
+    expect(molecule.atoms.map(atom => atom.element)).toEqual(["C", "O", "N"]);
+    expect(bonds).toEqual([]);
+    expect(opened.warnings.filter(w => w.code === "cdxml.bond_node_id_duplicated").map(w => w.message)).toEqual([
+      "CDXML bond 4 names node 7, an id carried by 2 nodes of its fragment; it was not joined to any of them and was skipped."
+    ]);
+    expect(codes(opened.warnings)).not.toContain("cdxml.bond_alias_id_ambiguous");
+  });
+
+  // B3 follow-up (CodeRabbit on PR 529): the alias check tested only the abbreviation's own id. When
+  // its attachment atom's id (21) was carried by another node too, the alias resolved to the last of
+  // them and the bond joined the wrong atom with no warning.
+  it("skips, with a warning, a bond naming an abbreviation whose attachment id another node shares", () => {
+    const { molecule, bonds, opened } = moleculeOf(`<n id="2" p="100 100"/>${abbreviation("9", 140, 20, 8, "OH")}` +
+      '<n id="21" p="180 100" Element="7"/><b id="4" B="2" E="9"/>');
+    expect(molecule.atoms.map(atom => atom.element).sort()).toEqual(["C", "N", "O"]);
+    expect(bonds).toEqual([]);
+    expect(opened.warnings.filter(w => w.code === "cdxml.bond_alias_id_ambiguous").map(w => w.message)).toEqual([
+      "CDXML bond 4 names node 9, an expanded abbreviation whose attachment atom id 21 is carried by 2 nodes of its fragment; " +
+        "it was not joined to any of them and was skipped."
+    ]);
+    expect(codes(opened.warnings)).toContain("cdxml.bond_endpoints_invalid");
+  });
+
+  it("still joins a bond to an abbreviation whose attachment id is unique, beside a duplicated id", () => {
+    const { bonds, opened } = moleculeOf(`<n id="2" p="100 100"/>${abbreviation("9", 140, 20, 8, "OH")}` +
+      '<n id="7" p="180 100" Element="7"/><n id="7" p="200 100" Element="16"/><b id="4" B="2" E="9"/>');
+    expect(bonds).toEqual(["C-O"]);
+    expect(codes(opened.warnings)).not.toContain("cdxml.bond_alias_id_ambiguous");
+    expect(codes(opened.warnings)).not.toContain("cdxml.bond_endpoints_invalid");
+  });
+
+  // B3 follow-up (OpenAI review, RC9 round 6): aliases were resolved one by one, so alias 9 (attached
+  // to its nested atom 21) resolved before a second abbreviation carrying id 21 made 21 ambiguous: in
+  // one node order the bond joined with no warning, in the other it was dropped with none.
+  it.each([
+    ["alias 9 first", `${abbreviation("9", 140, 20, 8, "OH")}${abbreviation("21", 180, 30, 7, "NH2")}`],
+    ["alias 21 first", `${abbreviation("21", 180, 30, 7, "NH2")}${abbreviation("9", 140, 20, 8, "OH")}`]
+  ])("resolves an alias whose attachment id another abbreviation carries the same way in either order (%s)", (_order, abbreviations) => {
+    const { molecule, bonds, opened } = moleculeOf(`<n id="2" p="100 100"/>${abbreviations}<b id="4" B="2" E="9"/>`);
+    expect(molecule.atoms.map(atom => atom.element).sort()).toEqual(["C", "N", "O"]);
+    expect(bonds).toEqual([]);
+    expect(opened.warnings.filter(w => w.code === "cdxml.bond_alias_id_ambiguous").map(w => w.message)).toEqual([
+      "CDXML bond 4 names node 9, an expanded abbreviation whose attachment atom id 21 is carried by 2 nodes of its fragment; " +
+        "it was not joined to any of them and was skipped."
+    ]);
+  });
+
+  // B3 follow-up (RC9 round 7): only expanded abbreviations with an attachment were counted as
+  // carriers of their id. An attachment-free one (here nested in a sibling wrapper, whose own
+  // attachment is its carbon) sharing id 9 with a connected abbreviation went uncounted, so a bond
+  // naming 9 joined with no warning and 9 was retained as that atom's source id, in either order.
+  const unattachedWrapper = (id: string) =>
+    '<n id="50" p="220 100" NodeType="Fragment"><fragment id="51"><n id="52" p="220 100"/>' +
+    '<n id="53" p="210 100" NodeType="ExternalConnectionPoint"/><b id="54" B="53" E="52"/>' +
+    `<n id="${id}" p="240 100" NodeType="Fragment"><fragment id="60"><n id="61" p="240 100" Element="7"/></fragment>` +
+    '<t p="236 104"><s font="3" size="10" face="0">NH</s></t></n></fragment>' +
+    '<t p="216 104"><s font="3" size="10" face="0">R</s></t></n>';
+  const retainedIdsOf = (source: string) => {
+    const opened = openChemDraftPayload(`<CDXML>${fontTable}<page><fragment id="1">${source}</fragment><scheme id="99"/></page></CDXML>`);
+    const molecule = objectsOf<MoleculeObject>(opened.document!, "molecule")[0]!;
+    const atomIds = (molecule.compatibility?.unknown.cdxmlAtomIdsByAtomId ?? {}) as Record<string, string>;
+    const bonds = molecule.bonds.map(bond => [bond.fromAtomId, bond.toAtomId].map(id => molecule.atoms.find(atom => atom.id === id)!.element).join("-"));
+    return { opened, molecule, bonds, retained: Object.values(atomIds) };
+  };
+  it.each([
+    ["connected first", `${abbreviation("9", 140, 20, 8, "OH")}${unattachedWrapper("9")}`],
+    ["unattached first", `${unattachedWrapper("9")}${abbreviation("9", 140, 20, 8, "OH")}`]
+  ])("skips a bond naming an id an attachment-free abbreviation shares with a connected one (%s)", (_order, nodes) => {
+    const { molecule, bonds, opened, retained } = retainedIdsOf(`<n id="2" p="100 100"/>${nodes}<b id="4" B="2" E="9"/>`);
+    expect(molecule.atoms.map(atom => atom.element).sort()).toEqual(["C", "C", "N", "O"]);
+    expect(bonds).toEqual([]);
+    expect(opened.warnings.filter(w => w.code === "cdxml.bond_alias_id_ambiguous").map(w => w.message)).toEqual([
+      "CDXML bond 4 names node 9, an id carried by an expanded abbreviation and by another node; it was not joined to either and was skipped."
+    ]);
+    expect(retained).not.toContain("9");
+    expect(retained).toEqual(expect.arrayContaining(["2", "21", "50", "61"]));
+  });
+
+  it("still imports an attachment-free abbreviation whose id is unique", () => {
+    const { molecule, bonds, opened, retained } = retainedIdsOf(`<n id="2" p="100 100"/>${abbreviation("9", 140, 20, 8, "OH")}` +
+      `${unattachedWrapper("70")}<b id="4" B="2" E="9"/>`);
+    expect(molecule.atoms.map(atom => atom.element).sort()).toEqual(["C", "C", "N", "O"]);
+    expect(bonds).toEqual(["C-O"]);
+    expect(codes(opened.warnings)).not.toContain("cdxml.bond_alias_id_ambiguous");
+    expect(codes(opened.warnings)).not.toContain("cdxml.bond_endpoints_invalid");
+    expect(retained).toEqual(expect.arrayContaining(["2", "9", "50", "61"]));
+  });
+
+  // B3 follow-up (OpenAI review, RC9 round 6): literal labels were looked up by id, so a plain oxygen
+  // sharing id 7 with a Me nickname imported as Me too, with no warning that the oxygen had changed.
+  it.each([
+    ["oxygen first", '<n id="7" p="100 100" Element="8"/><n id="7" p="120 100" NodeType="Nickname"><t p="116 104"><s font="3" size="10" face="0">Me</s></t></n>'],
+    ["nickname first", '<n id="7" p="120 100" NodeType="Nickname"><t p="116 104"><s font="3" size="10" face="0">Me</s></t></n><n id="7" p="100 100" Element="8"/>']
+  ])("keeps a plain atom sharing an id with a kept label as its own element, with a warning (%s)", (_order, nodes) => {
+    const { molecule, opened } = moleculeOf(nodes);
+    const oxygen = molecule.atoms.find(atom => atom.x === pt(100))!;
+    const methyl = molecule.atoms.find(atom => atom.x === pt(120))!;
+    expect(oxygen.element).toBe("O");
+    expect(oxygen.labelLiteral).toBeUndefined();
+    expect(methyl).toMatchObject({ element: "Me", labelLiteral: true });
+    expect(opened.warnings.filter(w => w.code === "cdxml.atom_label_id_duplicated").map(w => w.message)).toEqual([
+      'CDXML node 7 ("Me") shares its id with 1 other node of its fragment; the label was kept on that node only, ' +
+        "and no node sharing the id took it."
+    ]);
+  });
+
+  // B3 follow-up (CodeRabbit on PR 529): circular-ordering inference read the raw bond list, so bonds
+  // dropped for a duplicated endpoint (11, 12 name node 7, carried twice) made 1=2 look like a ring
+  // bond and gave it a side toward the last node 7, a ring the imported graph does not contain.
+  it("gives a kept double bond no side from bonds the import dropped", () => {
+    const { molecule, opened } = moleculeOf('<n id="1" p="100 100"/><n id="2" p="120 100"/>' +
+      '<n id="7" p="110 80" Element="8"/><n id="7" p="110 80" Element="7"/>' +
+      '<b id="10" B="1" E="2" Order="2" BondCircularOrdering="11 0 0 12"/><b id="11" B="1" E="7"/><b id="12" B="2" E="7"/>');
+    expect(molecule.bonds.map(bond => bond.order)).toEqual(["double"]);
+    expect(molecule.bonds[0]!.display?.doubleBondSide).toBeUndefined();
+    expect(codes(opened.warnings)).toContain("cdxml.bond_node_id_duplicated");
+  });
+
+  it("still gives a kept ring double bond its side from kept bonds named in its circular ordering", () => {
+    const { molecule } = moleculeOf('<n id="1" p="100 100"/><n id="2" p="120 100"/><n id="3" p="110 80"/>' +
+      '<b id="10" B="1" E="2" Order="2" BondCircularOrdering="11 0 0 12"/><b id="11" B="1" E="3"/><b id="12" B="2" E="3"/>');
+    expect(molecule.bonds[0]!.display?.doubleBondSide).toBeDefined();
+  });
+
+  it("still joins bonds between uniquely named nodes beside a duplicated id", () => {
+    const { bonds, opened } = moleculeOf('<n id="7" p="100 100"/><n id="7" p="120 100" Element="8"/>' +
+      '<n id="9" p="140 100" Element="7"/><n id="10" p="160 100" Element="16"/><b id="4" B="9" E="10"/>');
+    expect(bonds).toEqual(["N-S"]);
+    expect(codes(opened.warnings)).not.toContain("cdxml.bond_node_id_duplicated");
   });
 
   it("says that an atom with neither p nor a usable xyz has lost its position", () => {
