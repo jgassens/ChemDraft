@@ -16,6 +16,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { expect } from "vitest";
+import { graphicPathEditPoints } from "@chemdraft/art-engine";
 import type { ChemDraftDocument, DocumentObject, GraphicObject, MechanismArrowObject, MoleculeObject } from "@chemdraft/chem-core";
 import { MainWindow, type MainWindowProps } from "../MainWindow";
 import {
@@ -23,6 +24,7 @@ import {
   createMechanismArrowBetween,
   createPhase4Document,
   insertNativeArtGraphicObject,
+  insertNativeSingleBondMolecule,
   selectDocumentObjects
 } from "../documentWorkflow";
 import { DOCUMENT_HISTORY_LIMIT } from "../documentHistoryBudget";
@@ -1055,8 +1057,323 @@ export const PRECEDENT_SESSION_DRIVERS: readonly SessionDriver[] = Object.freeze
   regionDriver("lasso", "tool.lasso", ".selection-lasso-surface", [{ x: 650, y: 100 }, { x: 650, y: 450 }, { x: 100, y: 450 }])
 ]);
 
+const partDrag: SessionDriver = {
+  id: "part-drag", family: "object", tool: "tool.select", captureOwnerKind: "page",
+  previewsInDocument: true, writesOnRelease: true, undoStatus: "Undid Move", redoStatus: "Redid Move",
+  cancelCapture: "explicit", holdsUndo: true,
+  document: () => benzeneDocument({ x: 300, y: 300 }),
+  async prepare(host) {
+    const molecule = onlyObject(host.document(), "molecule");
+    const atom = molecule.atoms[0];
+    await host.pointer(host.objectElement(molecule.id), "pointerdown", atom, 2, { shiftKey: true });
+    await host.pointerToOwner("pointerup", atom, 2, { shiftKey: true });
+    expect(host.snapshot().selectedNativeMoleculePart).toEqual({ objectId: molecule.id, kind: "atom", atomId: atom.id });
+  },
+  checkRelease(host, doc0) {
+    const molecule = onlyObject(doc0, "molecule");
+    const q = molecule.atoms[1];
+    const a = molecule.atoms[0];
+    const length = Math.hypot(a.x + 80 - q.x, a.y + 50 - q.y);
+    const released = host.document();
+    expectOnlyChanged(doc0, released, {
+      [molecule.id]: (before, after) => {
+        if (before.type !== "molecule" || after.type !== "molecule") throw new Error("Expected a molecule.");
+        expect(identityOf(after)).toEqual(identityOf(before));
+        after.atoms.forEach((atom, index) => {
+          const expected = index === 0 ? { x: q.x + length * Math.cos(Math.PI / 6), y: q.y + length * 0.5 } : before.atoms[index];
+          expect(atom.x).toBeCloseTo(expected.x, 3);
+          expect(atom.y).toBeCloseTo(expected.y, 3);
+        });
+      }
+    });
+    expect(host.status()).toBe("Moved selected molecule part");
+  },
+  begin(host, options = {}) {
+    return beginGesture(host, "part-drag", options, current => {
+      const molecule = onlyObject(current.document(), "molecule");
+      const start = molecule.atoms[0];
+      return { pressTarget: current.objectElement(molecule.id), start, moves: defaultMoves(start) };
+    });
+  }
+};
+
+const resizeMolecule: SessionDriver = {
+  id: "resize-molecule",
+  family: "handle",
+  tool: "tool.select",
+  captureOwnerKind: "page",
+  previewsInDocument: true,
+  writesOnRelease: true,
+  undoStatus: "Undid Resize molecule",
+  redoStatus: "Redid Resize molecule",
+  cancelCapture: "explicit",
+  holdsUndo: true,
+  document: () => benzeneDocument({ x: 200, y: 260 }),
+  checkRelease(host, doc0) {
+    const molecule = onlyObject(doc0, "molecule");
+    const center = moleculeCenter(molecule);
+    const released = host.document();
+    expectOnlyChanged(doc0, released, {
+      [molecule.id]: (before, after) => {
+        expectMoleculeMoved(before, after, point => ({
+          x: center.x + 1.75 * (point.x - center.x),
+          y: center.y + 1.75 * (point.y - center.y)
+        }));
+        if (after.type !== "molecule") throw new Error("Expected a molecule.");
+        expect(after.transform?.scaleX).toBeCloseTo(1.75, 6);
+        expect(after.transform?.scaleY).toBeCloseTo(1.75, 6);
+      }
+    });
+    expect(released.selection).toEqual(doc0.selection);
+    expect(host.status()).toBe("Resized selected molecule");
+  },
+  begin(host, options = {}) {
+    return beginGesture(host, "resize-molecule", options, current => {
+      const center = moleculeCenter(onlyObject(current.document(), "molecule"));
+      return {
+        pressTarget: requireElement(current, '[data-object-resize-corner="bottom-right"]'),
+        start: offset(center, 40, 40),
+        moves: [offset(center, 55, 55), offset(center, 70, 70)]
+      };
+    });
+  }
+};
+
+function graphicHandleDriver(kind: "rotate" | "resize" | "tilt" | "corner" | "path"): SessionDriver {
+  const id = kind === "corner" ? "corner-radius" : kind === "path" ? "path-edit" : `${kind}-graphic`;
+  const selector = kind === "rotate" ? '[data-selection-rotate-handle="true"]' :
+    kind === "resize" ? '[data-object-resize-corner="bottom-right"]' :
+    kind === "tilt" ? '[data-selection-tilt3d-handle="true"]' :
+    kind === "corner" ? '[data-graphic-corner-radius-handle="true"]' : '[data-graphic-path-handle="middle"]';
+  return {
+    id, family: "handle", tool: "tool.select", captureOwnerKind: "page",
+    previewsInDocument: kind !== "rotate",
+    ...(kind === "rotate" ? { previewSelector: '[data-art-transform-preview="true"]' } : {}),
+    writesOnRelease: true,
+    undoStatus: kind === "resize" ? "Undid Resize object" : WRITE_UNDO_STATUS,
+    redoStatus: kind === "resize" ? "Redid Resize object" : WRITE_REDO_STATUS,
+    cancelCapture: "explicit", holdsUndo: true,
+    document: () => insertNativeArtGraphicObject(sessionDocument(), { x: 220, y: 180 },
+      kind === "corner" ? "tool.art.roundedRectShadow" : kind === "path" ? "tool.art.line" : "tool.art.rect"),
+    async prepare(host) {
+      if (kind === "rotate" || kind === "tilt") await host.key("Shift", { code: "ShiftLeft", shiftKey: true });
+    },
+    checkRelease(host, doc0, gesture) {
+      const before = onlyObject(doc0, "graphic");
+      const after = onlyObject(host.document(), "graphic");
+      expect(after.id).toBe(before.id);
+      expect(host.document().selection).toEqual(doc0.selection);
+      if (kind === "rotate") expect(after.rotation).toBeCloseTo(90, 6);
+      if (kind === "resize") {
+        expect(after.x).toBeCloseTo(101.6428, 3);
+        expect(after.y).toBeCloseTo(114.246, 3);
+        expect(after.width).toBeCloseTo(236.7144, 3);
+        expect(after.height).toBeCloseTo(131.508, 3);
+      }
+      if (kind === "tilt") {
+        expect(after.style.tiltXDegrees).toBe(-50);
+        expect(after.style.tiltYDegrees).toBe(80);
+      }
+      if (kind === "corner") expect(after.data.cornerRadiusPx).toBe(20);
+      if (kind === "path") {
+        expect(after.data.artPathKind).toBe("quadratic");
+        expect(after.data.pathControlPoint).toEqual(offset(gesture.start, 80, 50));
+        const points = graphicPathEditPoints(before);
+        expect(points).toBeDefined();
+        expect(after.data.lineStart).toEqual(points?.start);
+        expect(after.data.lineEnd).toEqual(points?.end);
+      }
+      expect(host.status()).toBe(kind === "rotate" ? "Rotated selected art object" :
+        kind === "resize" ? "Resized selected art object" : kind === "tilt" ? "3D rotate applied" :
+        kind === "corner" ? "Adjusted corner radius" : "Bent selected line into a curve");
+    },
+    begin(host, options = {}) {
+      return beginGesture(host, id, options, current => {
+        const graphic = onlyObject(current.document(), "graphic");
+        let start = { x: graphic.x + graphic.width, y: graphic.y + graphic.height };
+        if (kind === "path") {
+          const result = window.__CHEMDRAFT_AGENT__!.debugArtObject(graphic.id);
+          if (!result.ok || !result.projectedEditPoints?.middle) throw new Error("Expected projected middle point.");
+          start = result.projectedEditPoints.middle;
+        }
+        const center = rectangleCenter(graphic);
+        return { pressTarget: requireElement(current, selector), start,
+          moves: kind === "rotate" ? [offset(center, 8, 28), offset(center, -20, 36)] : defaultMoves(start) };
+      });
+    }
+  };
+}
+
+const bondDraw: SessionDriver = {
+  id: "bond-draw", family: "draw", tool: "tool.bond", captureOwnerKind: "object",
+  previewsInDocument: false, previewSelector: ".native-freeform-bond-preview", writesOnRelease: true,
+  undoStatus: "Undid Add Bond", redoStatus: "Redid Add Bond", cancelCapture: "explicit", holdsUndo: true,
+  document: () => benzeneDocument({ x: 300, y: 300 }),
+  checkRelease(host, doc0) {
+    const before = onlyObject(doc0, "molecule");
+    const after = onlyObject(host.document(), "molecule");
+    expect(after.id).toBe(before.id);
+    expect(after.atoms.slice(0, 6)).toEqual(before.atoms);
+    expect(after.bonds.slice(0, 6)).toEqual(before.bonds);
+    expect(after.atoms).toHaveLength(7);
+    expect(after.bonds).toHaveLength(7);
+    expect(after.atoms[6]).toMatchObject({ id: "atom_007", element: "C", formalCharge: 0, x: before.atoms[0].x, y: before.atoms[0].y - 40 });
+    expect(after.atoms[6].isotope).toBeUndefined();
+    expect(after.atoms[6].markRadicals ?? 0).toBe(0);
+    expect(after.bonds[6]).toMatchObject({ id: "bond_007", fromAtomId: "atom_001", toAtomId: "atom_007", order: "single" });
+    expect(host.status()).toBe("Placed freeform carbon bond; molecule has 7 atoms");
+  },
+  begin(host, options = {}) {
+    return beginGesture(host, "bond-draw", options, current => {
+      const molecule = onlyObject(current.document(), "molecule");
+      const start = molecule.atoms[0];
+      return { pressTarget: current.objectElement(molecule.id), start, moves: [offset(start, 0, -20), offset(start, 0, -40)] };
+    });
+  }
+};
+
+const placementChain: SessionDriver = {
+  id: "placement-chain-on-atom", family: "draw", tool: "tool.chain", captureOwnerKind: "object",
+  previewsInDocument: true, writesOnRelease: true, undoStatus: "Undid Add Chain", redoStatus: "Redid Add Chain",
+  cancelCapture: "explicit", holdsUndo: true,
+  document: () => benzeneDocument({ x: 200, y: 260 }),
+  checkRelease(host, doc0) {
+    const before = onlyObject(doc0, "molecule");
+    const after = onlyObject(host.document(), "molecule");
+    expect(after.id).toBe(before.id);
+    expect(after.atoms.slice(0, 6)).toEqual(before.atoms);
+    expect(after.bonds.slice(0, 6)).toEqual(before.bonds);
+    expect(after.atoms).toHaveLength(12);
+    expect(after.bonds).toHaveLength(12);
+    for (let i = 6; i < 12; i += 1) {
+      const id = String(i + 1).padStart(3, "0");
+      const previous = i === 6 ? "002" : String(i).padStart(3, "0");
+      expect(after.atoms[i]).toMatchObject({ id: `atom_${id}`, element: "C", formalCharge: 0 });
+      expect(after.atoms[i].isotope).toBeUndefined();
+      expect(after.atoms[i].markRadicals ?? 0).toBe(0);
+      expect(after.bonds[i]).toMatchObject({ id: `bond_${id}`, fromAtomId: `atom_${previous}`, toAtomId: `atom_${id}`, order: "single" });
+    }
+    expect(host.status()).toBe("Inserted carbon chain");
+  },
+  begin(host, options = {}) {
+    return beginGesture(host, "placement-chain-on-atom", options, current => {
+      const molecule = onlyObject(current.document(), "molecule");
+      const start = molecule.atoms.reduce((a, b) => b.x > a.x ? b : a);
+      return { pressTarget: current.objectElement(molecule.id), start,
+        moves: Array.from({ length: 6 }, (_, i) => offset(start, 20 * (i + 1), 0)) };
+    });
+  }
+};
+
+const placementBond: SessionDriver = {
+  id: "placement-bond-on-page", family: "draw", tool: "tool.bond", captureOwnerKind: "page",
+  previewsInDocument: true, writesOnRelease: true, undoStatus: "Undid Add Bond", redoStatus: "Redid Add Bond",
+  cancelCapture: "explicit", holdsUndo: true,
+  document() {
+    const doc = insertNativeSingleBondMolecule(sessionDocument(), { x: 300, y: 300 });
+    return selectDocumentObjects(doc, doc.pages[0].id, []);
+  },
+  checkRelease(host, doc0) {
+    const original = onlyObject(doc0, "molecule");
+    const objects = host.document().pages[0].objects;
+    expect(objects).toHaveLength(2);
+    expect(objects[0]).toEqual(original);
+    const added = objects[1];
+    if (added.type !== "molecule") throw new Error("Expected a molecule.");
+    expect(host.document().selection.objectIds).toEqual([added.id]);
+    expect(added.atoms).toHaveLength(2);
+    expect(added.bonds).toHaveLength(1);
+    expect(added.atoms[0]).toMatchObject({ id: "atom_001", element: "C", formalCharge: 0, x: 500, y: 400 });
+    expect(added.atoms[1]).toMatchObject({ id: "atom_002", element: "C", formalCharge: 0 });
+    expect(added.atoms[1].x).toBeCloseTo(500 + 22 * Math.cos(Math.PI / 6), 6);
+    expect(added.atoms[1].y).toBeCloseTo(411, 6);
+    for (const atom of added.atoms) {
+      expect(atom.isotope).toBeUndefined();
+      expect(atom.markRadicals ?? 0).toBe(0);
+    }
+    expect(added.bonds[0]).toMatchObject({ id: "bond_001", fromAtomId: "atom_001", toAtomId: "atom_002", order: "single" });
+    expect(host.status()).toBe("Inserted rotated single bond molecule");
+  },
+  begin(host, options = {}) {
+    return beginGesture(host, "placement-bond-on-page", options, current => {
+      const start = { x: 500, y: 400 };
+      return { pressTarget: current.page(), start, moves: defaultMoves(start) };
+    });
+  }
+};
+
+function artDrawDriver(polyline: boolean): SessionDriver {
+  const id = polyline ? "polyline-draw" : "freehand";
+  return {
+    id, family: "draw", tool: polyline ? "tool.art.polyline" : "tool.art.pencil",
+    captureOwnerKind: polyline ? "none" : "page", previewsInDocument: false,
+    previewSelector: polyline ? '[data-polyline-art-preview-layer="true"]' : '[data-freehand-art-preview-path][data-active="true"]',
+    writesOnRelease: true, undoStatus: WRITE_UNDO_STATUS, redoStatus: WRITE_REDO_STATUS,
+    cancelCapture: polyline ? "none" : "explicit", holdsUndo: !polyline, document: sessionDocument,
+    checkRelease(host, doc0) {
+      const released = host.document();
+      expect(released.pages[0].objects).toHaveLength(doc0.pages[0].objects.length + 1);
+      const graphic = onlyObject(released, "graphic");
+      expect(released.selection.objectIds).toEqual([graphic.id]);
+      expect(graphic.data.artPathKind).toBe(polyline ? "polyline" : "freehand");
+      if (polyline) {
+        expect(graphic.data.pathClosed).toBe(false);
+        expect(graphic.data.pathNodes).toEqual([{ point: { x: 160, y: 140 } }, { point: { x: 220, y: 168 } }]);
+      } else {
+        expect(graphic.data.freehandPoints).toEqual([
+          { x: 180, y: 180, pressure: 0.2 }, { x: 214, y: 196, pressure: 0.9 }, { x: 252, y: 178, pressure: 0.45 }
+        ]);
+      }
+      expect(host.status()).toBe(polyline ? "Selection: click object or canvas; drag moves or selects; choose another tool" :
+        "Pencil: drag to draw; keep dragging to continue; release ends, Esc cancels");
+      expect(host.container.querySelector('[data-active-tool="tool.select"]')).not.toBeNull();
+    },
+    async begin(host, options = {}) {
+      host.separatePresses();
+      const active = host.activeTabId();
+      const tabId = options.tabId ?? active;
+      if (tabId !== active) throw new Error(`Tab ${tabId} is not the active tab (${active})`);
+      const pointerId = options.pointerId ?? 1;
+      const pressTarget = host.page();
+      const start = polyline ? { x: 160, y: 140 } : { x: 180, y: 180 };
+      const end = polyline ? { x: 220, y: 168 } : { x: 252, y: 178 };
+      await host.pointer(pressTarget, "pointerdown", start, pointerId, polyline ? undefined : { pressure: 0.2 });
+      const ownerAtStart = host.captures.owner(pointerId);
+      if (polyline) await host.pointerToOwner("pointermove", end, pointerId, { buttons: 0 });
+      else {
+        await host.pointerToOwner("pointermove", { x: 214, y: 196 }, pointerId, { pressure: 0.9 });
+        await host.pointerToOwner("pointermove", end, pointerId, { pressure: 0.45 });
+      }
+      await host.flushFrames();
+      return {
+        driverId: id, tabId, pointerId, pressTarget, start, end, ownerAtStart,
+        captureOwner: () => host.captures.owner(pointerId),
+        async release() {
+          if (polyline) {
+            await host.pointer(host.page(), "pointerdown", end, pointerId);
+            await host.key("Enter");
+          } else await host.pointerToOwner("pointerup", end, pointerId, { pressure: 0.45 });
+          await host.flushFrames();
+        },
+        async cancel() {
+          await host.pointerToOwner("pointercancel", end, pointerId);
+          await host.flushFrames();
+        }
+      };
+    }
+  };
+}
+
+export const HANDLE_AND_DRAW_SESSION_DRIVERS: readonly SessionDriver[] = Object.freeze([
+  partDrag, resizeMolecule,
+  graphicHandleDriver("rotate"), graphicHandleDriver("resize"), graphicHandleDriver("tilt"),
+  graphicHandleDriver("corner"), graphicHandleDriver("path"), bondDraw, placementChain, placementBond,
+  artDrawDriver(false), artDrawDriver(true)
+]);
+
 export function sessionDriver(id: string): SessionDriver {
-  const driver = PRECEDENT_SESSION_DRIVERS.find(candidate => candidate.id === id);
+  const driver = PRECEDENT_SESSION_DRIVERS.find(candidate => candidate.id === id)
+    ?? HANDLE_AND_DRAW_SESSION_DRIVERS.find(candidate => candidate.id === id);
   if (!driver) throw new Error(`Unknown session driver: ${id}`);
   return driver;
 }
