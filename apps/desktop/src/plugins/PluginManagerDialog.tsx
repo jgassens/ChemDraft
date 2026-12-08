@@ -13,9 +13,10 @@ import {
   type DesktopPluginRuntime
 } from "./createPluginRuntime";
 import type { ExternalToolConsent } from "../externalTools/externalToolsEngine";
+import { AppHandoffConsentSection } from "../appHandoff/AppHandoffConsentSection";
 import {
-  PluginInstallError,
-  PluginInstallErrorCodes,
+  type PluginInstallError,
+  isCommittedUninstallError,
   type InstalledPluginCatalogEntry,
   type PluginPackageInspection
 } from "./installPluginPackage";
@@ -33,6 +34,7 @@ import { installedPluginCatalogKey, type TimedPluginUpdateCheckResult } from "./
 import { installSpaceStatement } from "../dialogs/engineInstallText";
 import { RecognitionInstallProgress } from "./RecognitionInstallProgress";
 import { applyEnabledPlugins, type BundledPluginDescriptor } from "./registerBundledPlugins";
+import { pluginSetupCommandId } from "./pluginSetup";
 import type { StructureRecognitionInstallRun } from "./StructureRecognitionController";
 import { formatDiskBytes, recognitionInstallErrorMessage } from "./StructureRecognitionInstallDialog";
 import type { StructureRecognitionEngineStatus } from "./structureRecognitionEngine";
@@ -355,6 +357,18 @@ export function PluginManagerDialog({
       }
     });
 
+  const setUpPlugin = async (pluginId: string): Promise<void> => {
+    setError(undefined);
+    setNoticeState(undefined);
+    try {
+      const result = await runtime.invokeCommand(pluginSetupCommandId(pluginId));
+      if (result === "cancelled") setNoticeState({ text: "Plugin setup was cancelled." });
+      else if (result === "complete") setNoticeState({ text: "Plugin setup completed." });
+    } catch (cause) {
+      setError(messageOf(cause));
+    }
+  };
+
   const engineInstalling =
     recognitionEngineInstall?.running === true || recognitionEngineStatus?.state === "installing";
   const pendingEngine = requiredEngine(pendingOfficialPluginId);
@@ -422,7 +436,7 @@ export function PluginManagerDialog({
         try {
           await onUninstallPlugin!(pluginId);
         } catch (error) {
-          if (!(error instanceof PluginInstallError) || error.code !== PluginInstallErrorCodes.UninstallStorageDeleteFailed) {
+          if (!isCommittedUninstallError(error)) {
             throw error;
           }
           // Uninstall already committed; finish the same follow-ups as a successful removal.
@@ -619,6 +633,7 @@ export function PluginManagerDialog({
               const unavailable =
                 installed && (installedEntry?.descriptor === undefined || unavailablePermissions.length > 0);
               const updateResult = updateResults.get(manifest.id);
+              const settingUp = enabled && runtime.host.isPluginSetupRunning(manifest.id);
               return (
                 <li className="plugin-manager-item" data-plugin-id={manifest.id} key={manifest.id}>
                   <div className="plugin-manager-details">
@@ -635,6 +650,7 @@ export function PluginManagerDialog({
                       ) : null}
                     </div>
                     <div className="plugin-manager-id">{manifest.id}</div>
+                    {settingUp ? <p role="status">Setting up {manifest.name}…</p> : null}
                     {manifest.description ? <p>{manifest.description}</p> : null}
                     {isOfficialPluginExperimental(manifest.id) ? (
                       <p className="plugin-manager-experimental-note" data-testid="plugin-experimental-note">
@@ -685,6 +701,16 @@ export function PluginManagerDialog({
                       />
                       <span>{unavailable ? "Unavailable" : enabled ? "Enabled" : "Disabled"}</span>
                     </label>
+                    {enabled && runtime.host.commands.get(pluginSetupCommandId(manifest.id)) ? (
+                      <button
+                        className="plugin-manager-button"
+                        disabled={busy || settingUp}
+                        onClick={() => void setUpPlugin(manifest.id)}
+                        type="button"
+                      >
+                        Set Up {manifest.name}…
+                      </button>
+                    ) : null}
                     {installed && updateResult?.status === "available" ? (
                       <button
                         className="plugin-manager-button"
@@ -720,6 +746,10 @@ export function PluginManagerDialog({
               );
             })}
           </ul>
+
+          {runtime.appHandoffConsents && <AppHandoffConsentSection consents={runtime.appHandoffConsents}
+            pluginNames={new Map(installedPlugins.map(({ record }) => [record.id, record.name]))}
+            catalogKey={installedCatalogKey} disabled={busy} />}
 
           <section className="plugin-manager-available" aria-labelledby={`${titleId}-available`}>
             <h3 id={`${titleId}-available`}>Available</h3>

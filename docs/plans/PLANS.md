@@ -8,68 +8,71 @@ in progress rather than a changelog.
 
 # In flight
 
-## Molecule angle entry (`resubmit/molecule-rotation`)
+## ChemDraft 1.2.4 (branch `release/1.2.4`)
 
-Adapt the requested numeric context-menu option from #183 to current main's shared canvas-menu
-model and current rigid rotation engine. Offer Rotate Molecule only for a whole native molecule;
-reuse angle entry, preview, cancel and Undo/Redo. Keep current pointer rotation and Shift/tilt
-behavior. Cover both platform settings, arbitrary angles, isotope/charge/stereo and geometry.
-Native Windows and both macOS builds remain unverified.
+1.2.4 is a maintenance release: bug fixes from the 1.2.3 reports, and the first part of one
+structural job, taking `apps/desktop/src/MainWindow.tsx` apart by ownership. Stages 0 and 1 are
+the 1.2.4 part and have landed. By the owner's decision of 2026-12-05, stages 2 to 5 move to 1.2.5
+so 1.2.4 can ship sooner. Do not start stages 2 to 5 on `release/1.2.4`. The file is about 25,000
+lines, and the `MainWindow()` component alone is about 23,000. The aim is that adding a gesture or
+changing how a document is saved needs fewer unrelated things understood. A smaller line count is
+not the aim.
 
-## Main document zoom controls (`resubmit/document-zoom`)
+Work for 1.2.4 lands on `release/1.2.4` by pull request. Stage 0 landed on `main` first; this branch
+then took all of `main` in one merge, and it merges back into `main` once, at release. Linux beta
+work and the Office editing branch (`wip/office-editing`) follow their own schedules.
 
-Rebuild #188 on current main. Add the customizable Main widget with Zoom Out/In and exact
-25/50/75/100/200/400% presets. Step buttons through 25/50/75/100/125/150/200/300/400/600/850%;
-keep wheel/pinch smooth. Anchor toolbar/keyboard zoom at the measured visible workspace center,
-accounting for rulers and scrollbars, and guard queued work when documents change. Broadcast only
-validated small view state to palettes. Preserve document geometry/history and current clipboard,
-assistant, text/color and menu infrastructure. Native Windows and both macOS checks remain pending.
+### Rules
 
-## Native effect color picker (`resubmit/effect-color-picker`)
+- **A move and a behavior change never share one change.** A move changes no behavior and no text
+  apart from imports and exports. A fix moves nothing.
+- **A move is proven, not eyeballed.** Moved declarations are byte-identical, and a verifier checks
+  every step. `MainWindow.tsx` keeps exporting every name it exported before, so tests keep their
+  imports. Tests that read the main window's code as text read it through one helper that joins
+  `MainWindow.tsx` with the files split out of it, so a move changes no test file.
+- **One commit path.** Document changes are installed by `installDocumentHistory`, one labelled undo
+  entry each. No new code writes document history another way, and no feature gets its own document
+  state.
+- **No giant hook.** The state of `MainWindow()` is not gathered into one hook or one context that
+  everything reads.
+- **Chemistry and rendering math stay in their packages** (`AGENTS.md` sections 7 and 9).
+- **Command IDs and the command registry's identity do not change** (`AGENTS.md` section 10).
+- **Native code is fixed in place.** No function moves between Rust files in this release. A
+  refactor change adds, removes and re-signs no native command, so `build.rs`, the permission and
+  capability files and `apps/desktop/src/perf/commandSignatures.json` stay out of every move.
+- **A refactor change edits no `package.json`, lock file or `Cargo.toml`.**
 
-Rebuild #180 on current main's art/text color and opening-session protocol. Route effect colors
-through the existing owned popover, preserve target-specific preview/commit/cancel and opening
-identity, and keep the inline web fallback. Cover target changes, ordinary paint and dismissal.
-Native Windows and both macOS builds, display scaling and monitor checks remain pending.
+### Stages
 
-## Fixed-width text wrapping (`resubmit/text-box-wrap`)
+| Stage | Release | Scope | Where the code goes | Left for a later release |
+|---|---|---|---|---|
+| 0 | 1.2.4 | The build stamp declaration gets its own file. | `apps/desktop/src/buildStamp.ts` | A stamp derived at build time |
+| 1 | 1.2.4 | The top-level code of `MainWindow.tsx` (everything outside `MainWindow()` except a short stay list) moves out, leaf first, by a generator whose every step a verifier checks. | `apps/desktop/src/documentWindow/`; the tools in `scripts/split/` | Pruning imports, deleting dead code, re-pointing test imports |
+| 2 | 1.2.5 | The gesture slots report to one trait table and registry, and the hand-kept session lists are derived from it. One handler family moves as a pilot: arrow edit. | `apps/desktop/src/interaction/sessions/` | Every other gesture family |
+| 3 | 1.2.5 | One recorder for undo entries, one primitive for writing into a tab that is not showing, and a test that nothing bypasses the commit path. | `apps/desktop/src/documentHistoryBudget.ts`, `apps/desktop/src/workspace/` | Extracting the save, session and file hooks |
+| 4 | 1.2.5 | The self-contained blocks of `coreCommandBindings` move out as register functions called in their original order. | `apps/desktop/src/commands/bindings/` | App and tab commands, arrange, quick actions, nudge, keyboard dispatch |
+| 5 | 1.2.5 | The picture half of file drop moves out; opening documents stays in `MainWindow.tsx`. | `apps/desktop/src/imageDrop/` | The document-open half |
 
-Rebuild #216 with current font/script metrics, shared SVG live editing, conditions text and page-fit
-bounds. Wrap resized fixed-width/fixed-size ordinary text without rewriting its source. Share
-word wrapping and line metrics with sizing; distinguish paragraphs from soft wraps. Keep authored
-reaction conditions and auto text unchanged. Test drag/release/blur, Undo/Redo, formatted text,
-Unicode and Windows paragraphs. Native Windows and both macOS builds remain pending.
+For 1.2.4, make the remaining fixes in today's code, then change the version and run the release
+gate before shipping.
 
-## Curly pair usage hint (`resubmit/curly-bracket-pair`)
+In 1.2.5, the order is the stage 3 recorder, stage 2, the rest of stage 3, the second hands-on
+pass and checkpoint 2, then stage 5, stage 4 and checkpoint 3. Stages 2 to 5 keep the scope in the
+table. Their work packages exist in short form, written against an earlier tree. Rewrite them
+against the tree that 1.2.4 ships. At checkpoint 3 the integrator has a checked tree for
+reassessing the ledger.
+After the reassessment, land #527 first in the fix phase, then the other remaining fixes in the
+code's new home. During stages 2 to 5, run only the named independent fixes whose changes touch
+neither moved code nor behavior recorded by the baseline. The checkpoints certify the combined
+tree at each stage.
 
-Current main already implements curly/square/round pairs and editable repeat labels, superseding
-the implementation proposed in #185. Correct the remaining stale single-glyph hint on the curly
-tool and characterize click/drag pair placement. No duplicate tool or document/schema changes.
+### What the moves must not change
 
-## Nested inspector scrollbar drag (`resubmit/palette-scrollbar`)
-
-Resubmit #178 against current main. Palettes drag from their background again; only presses that
-may be scrollbar presses are excluded. A press whose target is a scroll owner showing a scrollbar
-(overflow auto/scroll/overlay on an axis where its content overflows, and the scrollbar not hidden
-by `scrollbar-width: none` or a zero-size `::-webkit-scrollbar`) stays with the webview, on both
-the drag and the Windows text-input-lease hand-back paths. That includes the owner's own blank
-area, since overlay scrollbars draw inside it; its descendants, scrollers whose content fits, and
-the hidden-scrollbar floating tool palette background still drag. Preserve native title dragging,
-disabled-control exclusion, click compensation and the mouse fallback. Test both platform routes; actual Windows/macOS
-scrollbar dragging and mixed-DPI native checks remain pending.
-
-## Image drag and drop (`feat/1.2.3-image-drop`)
-
-Drop PNG, JPEG, GIF, WebP and SVG files on the canvas (owner request for 1.2.3), as native picture
-objects through `createImageGraphicObject`, the same model Paste Picture uses. One shared handler in
-`apps/desktop/src/imageDrop/` serves the Tauri path drop and the browser `File` drop: pictures are
-recognised by their bytes, documents keep the open path unchanged, BMP/TIFF/HEIC/AVIF/SVGZ/PDF and
-files over 20 MB are refused by name before reading. JPEG/GIF/WebP are decoded by the webview after a
-header pixel-cap check and stored as PNG; SVG is sanitised into an inert, allow-listed copy. All
-pictures of a drop are one "Insert Image" entry, placed at the drop point (per-platform position
-conversion; on macOS Rust removes the live title-bar inset, `file_drop.rs`), in the tab under the drop
-only; the drop's status stays with that tab and is also shown on the tab in front. No drop navigates any window. Pictures keep their aspect
-ratio under every resize. Hands-on pass on native Windows and both macOS builds remains pending.
+Switching tabs during a preview, Undo during a drag, a plugin write during an edit, Save during a
+preview, and a late pointer-up after a cancel. Stage 1 moves only code outside `MainWindow()`, so
+the handlers behind these stay where they are until stages 2, 3 and 5 in 1.2.5, and tests pin each
+behavior before its handler moves. Each is checked by hand on macOS and Windows together with
+focus, shortcuts and file handling (`docs/manual-stress-checklist.md`).
 
 # ChemDraft Assistant plugin (active, branches claude/assistant-*)
 
@@ -148,30 +151,28 @@ Other parked work:
 
 These are standing gaps left by the toolbar,
 palette, and arrow bug-fixes slice (shipped 2026-08-02, PR #26, merge `2fa4c21` — see
-`docs/shipped/README.md`), not active work. One of its three original open items has since been
-fixed; it is not repeated here.
+`docs/shipped/README.md`), not active work. Two of its three original open items have since been
+fixed; they are noted under the one that remains.
 
 1. **Art inspector still styles only graphics and molecules.** `ArtInspectorStyleObject` is
-   `GraphicObject | MoleculeObject` (`apps/desktop/src/artInspectorModel.ts:156`), so Color
-   Controls and Object Settings route a bracket or mechanism-arrow selection to a status message
+   `GraphicObject | MoleculeObject` (search for the type in `apps/desktop/src/artInspectorModel.ts`),
+   so Color Controls and Object Settings route a bracket or mechanism-arrow selection to a status message
    rather than a working panel. Widening it is its own slice.
-2. **Stale comment in the CDXML importer.** `packages/cdx-compat/src/index.ts:2445` says
-   equilibrium and retrosynthesis "stay the legacy `reaction-arrow` object until they're migrated
-   in a later pass" — they were migrated in `163d7b7` and `4248c59`, and the condition on the
-   line below already routes all four kinds to `importReactionArrowAsArtArrow`. Only `unknown` is
-   legacy now. One-line comment fix.
 
-(Fixed since: the third original open item — that electron-pushing arrows were art, not mechanism
-annotations, and `tool.mechanismArrow` was a retired stub — was resolved 2026-08-12 by PR #32,
+(Fixed since: the stale comment in the CDXML importer, which said equilibrium and retrosynthesis arrows
+stay legacy `reaction-arrow` objects, was removed on 2026-11-09 by commit `0646687b0`; the third
+original open item — that electron-pushing arrows were art, not mechanism annotations, and `tool.mechanismArrow` was a retired stub — was resolved 2026-08-12 by PR #32,
 merge `a4477da`. `tool.mechanismArrow` and `tool.mechanismFishhook` are now live, atom/charge-anchored
 `mechanism-arrow` document objects; see `docs/shipped/README.md`. `packages/mechanism-tools` is
 still only shared types, but the working feature lives in `chem-core`, `documentWorkflow.ts`, and
 `layout-engine`, not that package.)
 
-Work scoped to a branch other than `main` carries its own plan; this file does not describe it.
+Work scoped to a branch other than `main` carries its own plan, unless a section of this file names that branch.
 
 ---
 
-Repo-wide scope lives in `docs/plans/PLAN.md`. One further scoped plan applies inside its area:
-`docs/plans/spin3d-forcefields.md` (Phase 3 blocked on owner decisions). The selection-architecture plan
+Repo-wide scope lives in `docs/plans/PLAN.md`. Two further scoped documents apply inside their areas:
+`docs/plans/spin3d-forcefields.md` (Phase 3 blocked on owner decisions) and
+`docs/plans/textbox-behavior.md` (the text box editing spec; each line carries a test ID). The
+selection-architecture plan
 finished and moved to `docs/shipped/selection-policy-refactor.md`.

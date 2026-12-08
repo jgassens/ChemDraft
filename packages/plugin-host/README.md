@@ -71,6 +71,21 @@ its identity to ask about page enlargement once per user action, and its cancell
 late writes while a native page question is open. This is not a plugin-visible capability or a
 change to `@chemdraft/plugin-api`.
 
+Call the request's host-only `onCommitted` with the document the write committed, as it commits:
+the host grants the write's insertions by the identity of the objects actually inserted there, so the
+command can edit its own insertion and nothing that later reuses the id. Prefer it. An embedder that
+omits it must supply the committed document when the host invokes `getActiveDocument` once,
+immediately after `applyDocumentPatch` returns, for an ordinary command (0.1.28). Settling that read
+later through a promise is fine; returning a later state is not, and sampling whichever object is
+current after a delay is not sufficient, because a same-id object installed meanwhile would be taken
+for the insertion. The active-document key names a document, not one state of it, so it cannot
+detect that. An embedder that lets another write replace the committed document before that read
+captures it (including between committing, settling `applyDocumentPatch` and the host resuming after
+it) needs `onCommitted`. When the read cannot be used (key changed before or after it, command ended
+or plugin unregistered while it is pending, read failed or found no single new object), the host
+grants nothing and still returns the write's receipt; a refused or rolled-back commit rejects instead.
+See `docs/plugin-architecture/AUTHORING.md`, "Embedding hosts: object identity".
+
 Canvas overlays are registered only with `ui.canvas`, owned command references, and an overlay id
 unique across registered plugins. `listCanvasOverlays()` returns `{ pluginId, overlay }` entries.
 An embedding host can supply `overlays.setStatus(pluginId, overlayId, text)`; the capability

@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { createEmptyDocument, type GraphicObject } from "@chemdraft/chem-core";
-import { DROP_CASCADE_OFFSET, insertDroppedImages, placeDroppedImages } from "./insertDroppedImages";
+import { createEmptyDocument, type ChemDraftDocument, type GraphicObject } from "@chemdraft/chem-core";
+import { visiblePaintOrder } from "./dropStacking";
+import {
+  DROP_CASCADE_OFFSET, DROP_FIT_PAGE_FRACTION, arrangeDroppedImages, insertDroppedImages, placeDroppedImages
+} from "./insertDroppedImages";
 import type { PreparedDroppedImage } from "./prepareDroppedImage";
 import { PNG_1X1_BASE64, pngWithSize } from "./testFixtures";
 
@@ -12,10 +15,32 @@ describe("placeDroppedImages", () => {
       .toEqual([{ x: 350, y: 275, width: 100, height: 50, scaled: false }]);
   });
 
-  it("scales a picture larger than the page down uniformly, never up", () => {
+  it("scales a picture larger than the page's centred margin box down uniformly into it, never up", () => {
+    expect(DROP_FIT_PAGE_FRACTION).toBe(0.8);
     const [frame] = placeDroppedImages(page, { x: 400, y: 300 }, [{ width: 1600, height: 400 }]);
-    expect(frame).toEqual({ x: 0, y: 200, width: 800, height: 200, scaled: true });
+    // The box is 640 × 480 at (80, 60).
+    expect(frame).toEqual({ x: 80, y: 220, width: 640, height: 160, scaled: true });
     expect(placeDroppedImages(page, { x: 0, y: 0 }, [{ width: 2, height: 2 }])[0]).toMatchObject({ width: 2, height: 2 });
+    // Just over the box in one direction is enough to shrink it.
+    expect(placeDroppedImages(page, { x: 400, y: 300 }, [{ width: 700, height: 100 }])[0])
+      .toEqual({ x: 80, y: 300 - 100 * 640 / 700 / 2, width: 640, height: 100 * 640 / 700, scaled: true });
+  });
+
+  it("lands a page-sized photo with a margin on every side, wherever it is dropped (owner rule, 2026-11-27)", () => {
+    // The hands-on case: a 2448 × 3264 portrait photo on a US Letter page once landed at 792 × 1056, edge to edge.
+    const letter = { width: 816, height: 1056 };
+    for (const point of [{ x: 408, y: 528 }, { x: 0, y: 0 }, { x: 816, y: 1056 }, { x: 10, y: 900 }]) {
+      const [frame] = placeDroppedImages(letter, point, [{ width: 2448, height: 3264 }]);
+      expect(frame!.scaled).toBe(true);
+      expect(frame!.width / frame!.height).toBeCloseTo(2448 / 3264, 9);
+      expect(frame!.height).toBeCloseTo(1056 * 0.8, 9);
+      expect(frame!.y).toBeCloseTo(1056 * 0.1, 9);
+      expect(frame!.x).toBeGreaterThanOrEqual(816 * 0.1 - 1e-9);
+      expect(frame!.x + frame!.width).toBeLessThanOrEqual(816 * 0.9 + 1e-9);
+    }
+    const [centred] = placeDroppedImages(letter, { x: 408, y: 528 }, [{ width: 2448, height: 3264 }]);
+    expect(centred!.x).toBeCloseTo(91.2, 9);
+    expect(centred!.width).toBeCloseTo(633.6, 9);
   });
 
   it("shifts a picture near the edge so it lies wholly on the page", () => {
@@ -45,9 +70,9 @@ describe("placeDroppedImages", () => {
       expect(frame.x + frame.width).toBeLessThanOrEqual(page.width + 1e-9);
       expect(frame.y + frame.height).toBeLessThanOrEqual(page.height + 1e-9);
     }
-    // A picture as large as the page leaves no room: only then do pictures share a position.
+    // A picture as large as the page fills the margin box and leaves no room: only then do pictures share a position.
     const full = placeDroppedImages(page, { x: 400, y: 300 }, [page, page]);
-    expect(full.map(frame => [frame.x, frame.y])).toEqual([[0, 0], [0, 0]]);
+    expect(full.map(frame => [frame.x, frame.y])).toEqual([[80, 60], [80, 60]]);
   });
 
   it("keeps the first of many pictures centred on the drop point, shrinking later steps instead", () => {
@@ -70,12 +95,27 @@ describe("placeDroppedImages", () => {
 
 describe("placeDroppedImages with mixed sizes", () => {
   it("gives small pictures their own positions beside one that fills the page", () => {
+    // Top-left corners cascade (owner decision QN-10, 2026-11-30): the small pictures start from the
+    // shrunk picture's corner in the margin box, not near the drop point, so each earlier picture keeps
+    // a strip along its top and left edges that no later one covers.
     const frames = placeDroppedImages(page, { x: 400, y: 300 }, [page, { width: 40, height: 40 }, { width: 40, height: 40 }]);
-    expect(frames.map(frame => [frame.x, frame.y])).toEqual([
-      [0, 0],
-      [380 + DROP_CASCADE_OFFSET, 280 + DROP_CASCADE_OFFSET],
-      [380 + 2 * DROP_CASCADE_OFFSET, 280 + 2 * DROP_CASCADE_OFFSET]
-    ]);
+    expect(frames.map(frame => [frame.x, frame.y])).toEqual([[80, 60], [104, 84], [128, 108]]);
+  });
+
+  it("leaves a strip above and to the left of every later picture in a five-size cascade", () => {
+    const sizes = [
+      { width: 40, height: 60 }, { width: 120, height: 40 }, { width: 60, height: 180 },
+      { width: 400, height: 300 }, { width: 200, height: 120 }
+    ];
+    const frames = placeDroppedImages(page, { x: 200, y: 150 }, sizes);
+    expect(frames[0]).toMatchObject({ x: 180, y: 120 });
+    expect(frames.map(({ width, height }) => ({ width, height }))).toEqual(sizes);
+    for (const [index, frame] of frames.entries()) {
+      for (const later of frames.slice(index + 1)) {
+        expect(later.x - frame.x).toBeGreaterThanOrEqual(DROP_CASCADE_OFFSET);
+        expect(later.y - frame.y).toBeGreaterThanOrEqual(DROP_CASCADE_OFFSET);
+      }
+    }
   });
 
   it("keeps each picture within its own room, with distinct positions for every picture that has room", () => {
@@ -89,6 +129,19 @@ describe("placeDroppedImages with mixed sizes", () => {
     }
     const small = frames.slice(1, 11).map(frame => `${frame.x},${frame.y}`);
     expect(new Set(small).size).toBe(10);
+  });
+
+  it("keeps large pictures of the same size distinct when reversing at a page edge", () => {
+    // 600 × 400 fits the 640 × 480 margin box, so these pictures keep their size and the whole page.
+    const sizes = [{ width: 40, height: 40 }, ...Array.from({ length: 14 }, () => ({ width: 600, height: 400 }))];
+    const frames = placeDroppedImages(page, { x: 780, y: 580 }, sizes);
+    expect(frames[0]).toMatchObject({ x: 760, y: 560 });
+    expect(new Set(frames.map(({ x, y }) => `${x},${y}`)).size).toBe(sizes.length);
+    const last = frames.at(-1)!;
+    expect(Math.abs(last.x)).toBeLessThanOrEqual(1e-9);
+    expect(Math.abs(last.y)).toBeLessThanOrEqual(1e-9);
+    expect(frames.map(({ width, height, scaled }) => ({ width, height, scaled })))
+      .toEqual(sizes.map(({ width, height }) => ({ width, height, scaled: false })));
   });
 });
 
@@ -116,9 +169,207 @@ describe("insertDroppedImages", () => {
     const [small, wide] = result.document.pages[0]!.objects as GraphicObject[];
     expect([small!.width, small!.height]).toEqual([30, 20]);
     expect(small!.data.image?.pixelWidth).toBe(1);
-    const pageWidth = result.document.pages[0]!.width;
-    expect(wide!.width).toBeCloseTo(pageWidth);
-    expect(wide!.height).toBeCloseTo(10 * pageWidth / 4000);
+    const boxWidth = result.document.pages[0]!.width * DROP_FIT_PAGE_FRACTION;
+    expect(wide!.width).toBeCloseTo(boxWidth);
+    expect(wide!.height).toBeCloseTo(10 * boxWidth / 4000);
     expect(result.scaledToPage).toEqual(["big.png"]);
+  });
+
+  it("keeps a later large picture behind a smaller one it would hide in an up-left cascade", () => {
+    const document = createEmptyDocument({ title: "Drop" });
+    const page = document.pages[0]!;
+    const result = insertDroppedImages(document, [
+      image("small.png", { naturalSize: { width: 40, height: 40 } }),
+      image("large.png", { naturalSize: { width: 300, height: 300 } })
+    ], { x: page.width - 50, y: page.height - 50 });
+    const [large, small] = result.document.pages[0]!.objects as GraphicObject[];
+    expect([large!.id, small!.id]).toEqual([...result.objectIds].reverse());
+    expect(result.document.selection.objectIds).toEqual(result.objectIds);
+    expect(small).toMatchObject({ x: page.width - 70, y: page.height - 70, width: 40, height: 40 });
+    expect(large).toMatchObject({
+      x: page.width - 300 - DROP_CASCADE_OFFSET, y: page.height - 300 - DROP_CASCADE_OFFSET, width: 300, height: 300
+    });
+  });
+});
+
+interface Box { x: number; y: number; width: number; height: number }
+
+/** `box` minus `cut`: up to four boxes, exactly. */
+function subtractBox(box: Box, cut: Box): Box[] {
+  const left = Math.max(box.x, cut.x);
+  const right = Math.min(box.x + box.width, cut.x + cut.width);
+  const top = Math.max(box.y, cut.y);
+  const bottom = Math.min(box.y + box.height, cut.y + cut.height);
+  if (left >= right || top >= bottom) return [box];
+  const pieces: Box[] = [
+    { x: box.x, y: box.y, width: left - box.x, height: box.height },
+    { x: right, y: box.y, width: box.x + box.width - right, height: box.height },
+    { x: left, y: box.y, width: right - left, height: top - box.y },
+    { x: left, y: bottom, width: right - left, height: box.y + box.height - bottom }
+  ];
+  return pieces.filter(piece => piece.width > 0 && piece.height > 0);
+}
+
+const identical = (a: Box, b: Box) =>
+  [a.x - b.x, a.y - b.y, a.width - b.width, a.height - b.height].every(difference => Math.abs(difference) <= 1e-9);
+
+/** For each picture on the page, bottom to top: the area no picture painted above it covers, unless that one has its very frame. */
+function visibleAreas(pictures: readonly Box[]): number[] {
+  return pictures.map((picture, index) => {
+    let pieces = [{ x: picture.x, y: picture.y, width: picture.width, height: picture.height }];
+    for (const above of pictures.slice(index + 1)) {
+      if (!identical(above, picture)) pieces = pieces.flatMap(piece => subtractBox(piece, above));
+    }
+    return pieces.reduce((sum, piece) => sum + piece.width * piece.height, 0);
+  });
+}
+
+describe("every picture of a drop keeps visible area", () => {
+  const image = (name: string, width: number, height: number): PreparedDroppedImage =>
+    ({ name, mimeType: "image/png", dataBase64: PNG_1X1_BASE64, notes: [], naturalSize: { width, height } });
+  const onPage = (width: number, height: number): ChemDraftDocument => {
+    const document = createEmptyDocument({ title: "Drop" });
+    const page = document.pages[0]!;
+    return { ...document, pages: [{ ...page, width, height, layout: { ...page.layout!, widthPx: width, heightPx: height } }] };
+  };
+  const pictures = (document: ChemDraftDocument) => document.pages[0]!.objects as GraphicObject[];
+  const paintOrderOf = (result: { document: ChemDraftDocument; objectIds: string[] }) =>
+    pictures(result.document).map(object => result.objectIds.indexOf(object.id));
+
+  it("paints a narrow picture above the wider one two others would hide between them", () => {
+    // All three shrink into the 640 × 480 margin box: 80, 160 and 600 wide, 480 high.
+    const sizes = [{ width: 160, height: 960 }, { width: 320, height: 960 }, { width: 1200, height: 960 }];
+    const cascade = placeDroppedImages(page, { x: 660, y: 300 }, sizes);
+    expect(cascade.map(({ x, y, width, height }) => [x, y, width, height]))
+      .toEqual([[620, 60, 80, 480], [540, 60, 160, 480], [80, 60, 600, 480]]);
+    const arranged = arrangeDroppedImages(page, { x: 660, y: 300 }, sizes);
+    // The cascade is kept: these pictures only change paint order.
+    expect(arranged.frames).toEqual(cascade);
+    expect(arranged.paintOrder).toEqual([2, 1, 0]);
+    expect(arranged.stacked).toEqual([]);
+    const result = insertDroppedImages(onPage(800, 600), sizes.map(({ width, height }) => image(`${width}.png`, width, height)), { x: 660, y: 300 });
+    const painted = pictures(result.document);
+    expect(paintOrderOf(result)).toEqual([2, 1, 0]);
+    for (const area of visibleAreas(painted)) expect(area).toBeGreaterThan(0);
+    expect(result.document.selection.objectIds).toEqual(result.objectIds);
+    expect(result.objectIds.map(id => painted.find(object => object.id === id)!.width)).toEqual([80, 160, 600]);
+  });
+
+  it("gives pictures a shared corner when no paint order of the cascade leaves each one visible", () => {
+    // They shrink to 20, 620 and 640 wide, 480 high: the cascade puts the 20 and 620 wide pictures
+    // side by side, tiling the box-sized one.
+    const sizes = [{ width: 40, height: 960 }, { width: 1240, height: 960 }, { width: 1600, height: 1200 }];
+    const cascade = placeDroppedImages(page, { x: 85, y: 300 }, sizes);
+    expect(cascade.map(({ x, width }) => [x, width])).toEqual([[80, 20], [100, 620], [80, 640]]);
+    expect(visiblePaintOrder(cascade)).toBeUndefined();
+    const arranged = arrangeDroppedImages(page, { x: 85, y: 300 }, sizes);
+    expect(arranged.frames.map(({ x, y }) => [x, y])).toEqual([[80, 60], [80, 60], [80, 60]]);
+    expect(arranged.paintOrder).toEqual([2, 1, 0]);
+    const result = insertDroppedImages(onPage(800, 600), sizes.map(({ width, height }) => image(`${width}.png`, width, height)), { x: 85, y: 300 });
+    const painted = pictures(result.document);
+    expect(paintOrderOf(result)).toEqual([2, 1, 0]);
+    expect(painted.map(({ x, y, width }) => [x, y, width])).toEqual([[80, 60, 640], [80, 60, 620], [80, 60, 20]]);
+    for (const area of visibleAreas(painted)) expect(area).toBeGreaterThan(0);
+    expect(result.document.selection.objectIds).toEqual(result.objectIds);
+  });
+
+  it("moves a copy that would share its twin's frame to where it shows an edge, keeping the rest visible", () => {
+    // No paint order of the cascade works, so every picture takes one corner: the two 20 wide copies
+    // would share a frame. The later copy moves the shortest way that leaves every picture visible.
+    const sizes = [{ width: 40, height: 960 }, { width: 1240, height: 960 }, { width: 1600, height: 1200 }, { width: 40, height: 960 }];
+    expect(visiblePaintOrder(placeDroppedImages(page, { x: 85, y: 300 }, sizes))).toBeUndefined();
+    const arranged = arrangeDroppedImages(page, { x: 85, y: 300 }, sizes);
+    expect(arranged.stacked).toEqual([]);
+    expect(arranged.frames.map(({ x, y }) => [x, y])).toEqual([[80, 60], [80, 60], [80, 60], [80 + DROP_CASCADE_OFFSET, 60]]);
+    const result = insertDroppedImages(onPage(800, 600), sizes.map(({ width, height }, index) => image(`${index}.png`, width, height)), { x: 85, y: 300 });
+    const painted = pictures(result.document);
+    for (const area of visibleAreas(painted)) expect(area).toBeGreaterThan(0);
+    expect(result.document.selection.objectIds).toEqual(result.objectIds);
+  });
+
+  it("keeps pictures as large as the page stacked in the margin box", () => {
+    const sizes = [{ width: 800, height: 600 }, { width: 50, height: 50 }, { width: 1600, height: 1200 }, { width: 800, height: 600 }];
+    const result = insertDroppedImages(onPage(800, 600), sizes.map(({ width, height }, index) => image(`${index}.png`, width, height)), { x: 400, y: 300 });
+    const painted = pictures(result.document);
+    for (const index of [0, 2, 3]) {
+      expect(painted.find(object => object.id === result.objectIds[index])).toMatchObject({ x: 80, y: 60, width: 640, height: 480 });
+    }
+    expect(paintOrderOf(result).at(-1)).toBe(1);
+    expect(visibleAreas(painted).at(-1)).toBeGreaterThan(0);
+    expect(arrangeDroppedImages(page, { x: 400, y: 300 }, sizes).stacked).toEqual([[0, 2, 3]]);
+    expect(result.document.selection.objectIds).toEqual(result.objectIds);
+  });
+
+  it("holds over many mixed sizes, page sizes and drop points, with the selection in drop order", () => {
+    // Deterministic: mulberry32.
+    let seed = 0x5eed1234;
+    const random = () => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const pick = <T,>(values: readonly T[]): T => values[Math.floor(random() * values.length)]!;
+    const between = (low: number, high: number) => Math.round(low + random() * (high - low));
+    let reordered = 0;
+    let sharedCorner = 0;
+    let separated = 0;
+    for (let trial = 0; trial < 1500; trial++) {
+      const page = pick([{ width: 800, height: 600 }, { width: 612, height: 792 }, { width: between(80, 2000), height: between(80, 2000) }]);
+      const count = random() < 0.1 ? between(9, 20) : between(1, 8);
+      const sizes: Array<{ width: number; height: number }> = [];
+      for (let index = 0; index < count; index++) {
+        const side = (extent: number) => pick([
+          between(1, 30), between(20, Math.max(20, extent / 2)), between(extent / 2, extent), extent, extent - between(1, 30),
+          between(extent, 3 * extent)
+        ]);
+        sizes.push(index && random() < 0.15 ? { ...sizes[between(0, index - 1)]! } : { width: Math.max(1, side(page.width)), height: Math.max(1, side(page.height)) });
+      }
+      const coordinate = (extent: number) => pick([between(0, extent), 0, extent, between(extent - 40, extent), between(0, 40), between(-50, extent + 50)]);
+      const point = { x: coordinate(page.width), y: coordinate(page.height) };
+      const box = {
+        x: page.width * (1 - DROP_FIT_PAGE_FRACTION) / 2, y: page.height * (1 - DROP_FIT_PAGE_FRACTION) / 2,
+        width: page.width * DROP_FIT_PAGE_FRACTION, height: page.height * DROP_FIT_PAGE_FRACTION
+      };
+      const cascade = placeDroppedImages(page, point, sizes);
+      const order = visiblePaintOrder(cascade);
+      if (!order) sharedCorner++;
+      else if (order.some((index, at) => index !== at)) reordered++;
+      const result = insertDroppedImages(onPage(page.width, page.height), sizes.map(({ width, height }, index) => image(`${index}.png`, width, height)), point);
+      const painted = pictures(result.document);
+      const context = JSON.stringify({ page, point, sizes });
+      const areas = visibleAreas(painted);
+      for (const [index, area] of areas.entries()) {
+        const frame = painted[index]!;
+        expect(area, `${context}: picture ${frame.id}`).toBeGreaterThan(1e-9);
+        expect(frame.x, context).toBeGreaterThanOrEqual(0);
+        expect(frame.y, context).toBeGreaterThanOrEqual(0);
+        expect(frame.x + frame.width, context).toBeLessThanOrEqual(page.width + 1e-9);
+        expect(frame.y + frame.height, context).toBeLessThanOrEqual(page.height + 1e-9);
+      }
+      expect(result.document.selection.objectIds, context).toEqual(result.objectIds);
+      const arranged = arrangeDroppedImages(page, point, sizes);
+      expect(result.objectIds.map(id => painted.find(object => object.id === id)!), context)
+        .toMatchObject(arranged.frames.map(({ x, y, width, height }) => ({ x, y, width, height })));
+      for (const frame of arranged.frames.filter(frame => frame.scaled)) {
+        expect(frame.x, context).toBeGreaterThanOrEqual(box.x - 1e-9);
+        expect(frame.y, context).toBeGreaterThanOrEqual(box.y - 1e-9);
+        expect(frame.x + frame.width, context).toBeLessThanOrEqual(box.x + box.width + 1e-9);
+        expect(frame.y + frame.height, context).toBeLessThanOrEqual(box.y + box.height + 1e-9);
+      }
+      // Pictures share a frame only when it fills the margin box, and the arrangement lists every one of them.
+      const stacked = arranged.frames.flatMap((frame, index) =>
+        arranged.frames.some((other, at) => at !== index && identical(other, frame)) ? [index] : []);
+      expect(arranged.stacked.flat().sort((a, b) => a - b), context).toEqual(stacked);
+      for (const index of stacked) expect(identical(arranged.frames[index]!, box), `${context}: stacked ${index}`).toBe(true);
+      // Wherever the cascade can be ordered and no two of its pictures coincide, it is kept as placed.
+      const coincident = cascade.some((frame, index) => cascade.some((other, at) => at !== index && identical(other, frame)));
+      if (order && !coincident) expect(arranged.frames, context).toEqual(cascade);
+      if (arranged.frames.some((frame, index) => !identical(frame, (order ? cascade : arranged.frames)[index]!)) && stacked.length < count) separated++;
+    }
+    // Every repair is exercised.
+    expect(reordered).toBeGreaterThan(20);
+    expect(sharedCorner).toBeGreaterThan(0);
+    expect(separated).toBeGreaterThan(0);
   });
 });

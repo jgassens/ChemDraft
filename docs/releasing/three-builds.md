@@ -80,7 +80,7 @@ Do not use Windows PowerShell text output to rewrite the combined file.
 ## Draft the body on macOS
 
 Prepare `release-notes/macos/ChemDraft_X.Y.Z_aarch64.md`,
-`release-notes/macos-intel/ChemDraft_X.Y.Z_x86_64.md`, and `release-notes/windows-X.Y.Z.md`.
+`release-notes/macos-intel/ChemDraft_X.Y.Z_x86_64.md`, `release-notes/windows-X.Y.Z.md`, and `release-notes/windows-X.Y.Z-update.md` (the short updater notes).
 From the repository root on the release Mac run:
 
 ```text

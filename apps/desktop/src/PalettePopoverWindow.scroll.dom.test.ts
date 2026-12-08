@@ -19,7 +19,10 @@ const native = vi.hoisted(() => ({
   key: undefined as undefined | ((payload: ToolsetFlyoutKey) => void),
   release: undefined as undefined | ((payload: { toolsetId: string; releasedAt: number }) => void),
   resized: undefined as undefined | (() => void),
+  scaleChanged: undefined as undefined | (() => void),
   show: vi.fn<typeof import("./window-manager").showCurrentToolsetPopoverWindow>(async () => true), size: vi.fn(async () => {}),
+  setSize: vi.fn(async (_size: { width: number; height: number }) => {}),
+  position: vi.fn(async (_anchor: { x: number; y: number }) => {}),
   invoke: vi.fn(async (_command: string, _args?: Record<string, unknown>): Promise<unknown> => undefined),
   visible: vi.fn(async () => true),
   command: vi.fn<typeof import("./window-manager").sendPaletteCommand>(async () => {}),
@@ -27,8 +30,24 @@ const native = vi.hoisted(() => ({
   sendKey: vi.fn(async (_payload: ToolsetFlyoutKey) => {})
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: native.invoke }));
-vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ hide: async () => {}, setFocus: async () => {} }) }));
+class PhysicalSize {
+  constructor(readonly width: number, readonly height: number) {}
+}
+class LogicalSize {
+  constructor(readonly width: number, readonly height: number) {}
+}
+vi.mock("@tauri-apps/api/window", () => ({
+  PhysicalSize, LogicalSize,
+  getCurrentWindow: () => ({ hide: async () => {}, setFocus: async () => {}, setSize: native.setSize })
+}));
 vi.mock("@tauri-apps/api/webview", () => ({ getCurrentWebview: () => ({ setFocus: async () => {} }) }));
+vi.mock("./window-manager/tauriEvents", async importOriginal => ({
+  ...await importOriginal<typeof import("./window-manager/tauriEvents")>(),
+  listenCurrentWindowEvent: async (name: string, handler: () => void) => {
+    if (name === "tauri://scale-change") native.scaleChanged = handler;
+    return () => { if (native.scaleChanged === handler) native.scaleChanged = undefined; };
+  }
+}));
 vi.mock("./plugins/pluginPanelInputFocus", async importOriginal => ({
   ...await importOriginal<typeof import("./plugins/pluginPanelInputFocus")>(),
   installPaletteInputFocus: () => () => {}
@@ -55,7 +74,7 @@ vi.mock("./window-manager", async importOriginal => ({
   listenForBondStereoPopoverActions: vi.fn(async () => () => {}),
   listenForToolsetTextStyle: vi.fn(async () => () => {}),
   requestToolsetPopoverContent: vi.fn(async () => {}), requestToolsetTextStyle: vi.fn(async () => {}),
-  setCurrentWindowLogicalSize: native.size, setCurrentWindowLogicalPosition: vi.fn(async () => {}),
+  setCurrentWindowLogicalSize: native.size, setCurrentWindowLogicalPosition: native.position,
   showCurrentToolsetPopoverWindow: native.show
 }));
 
@@ -111,6 +130,181 @@ function records() {
   return native.invoke.mock.calls.filter(([command]) => command === "perf_log_append")
     .map(call => JSON.parse((call as unknown as [string, { line: string }])[1].line));
 }
+
+it.each(["windows", "macos", "linux"] as const)("fits the measured shell before showing and on resize on %s", async platform => {
+  const anchor = { x: 325, y: 355 };
+  vi.stubGlobal("devicePixelRatio", platform === "windows" ? 1.5625 : 2);
+  vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockReturnValue({
+    top: 0, left: 0, width: 220, height: 64, bottom: 64, right: 220, x: 0, y: 0, toJSON() {}
+  });
+  await act(async () => root.render(createElement(PalettePopoverWindow, { toolsetId: "core.main", kind: "flyout", prewarm: true, platform })));
+  const setter = platform === "windows" ? native.setSize : native.size;
+  const expectedSize = platform === "windows" ? new PhysicalSize(344, 100) : { width: 220, height: 64 };
+  for (const generation of [1, 2]) {
+    setter.mockClear();
+    native.position.mockClear();
+    native.show.mockClear();
+    await act(async () => pushContent({ ...rings, generation, anchor }));
+    expect(setter).toHaveBeenCalledExactlyOnceWith(expectedSize);
+    expect(native.position).toHaveBeenLastCalledWith(anchor);
+    expect(setter.mock.invocationCallOrder[0]).toBeLessThan(native.position.mock.invocationCallOrder.at(-1)!);
+    expect(native.position.mock.invocationCallOrder.at(-1)!).toBeLessThan(native.show.mock.invocationCallOrder[0]);
+  }
+  await act(async () => native.resized?.());
+  expect(setter).toHaveBeenCalledTimes(2);
+  expect(setter).toHaveBeenLastCalledWith(expectedSize);
+  if (platform === "windows") {
+    expect(native.size).not.toHaveBeenCalled();
+    for (const [size] of native.setSize.mock.calls) expect(size).toBeInstanceOf(PhysicalSize);
+  } else {
+    expect(native.setSize).not.toHaveBeenCalled();
+  }
+});
+
+// The Windows hands-on: display 200% (scale 2), work area 2880x1210 physical = 1440x605 global
+// logical. The E/Z menu (196x229 CSS) opens from a canvas badge whose document origin is the work
+// area's top-left. Round 1 sized it right but left it under the taskbar or off-screen.
+const handsOnArea = {
+  left: 0, top: 0, right: 1440, bottom: 653, workArea: { left: 0, top: 0, right: 1440, bottom: 605 },
+  unitsPerLogicalPixel: 1, scale: 2
+};
+const ezContent = (anchor: ToolsetPopoverContentPayload["anchor"]): ToolsetPopoverContentPayload => ({
+  toolsetId: "core.bondStereo", kind: "flyout", openedAt: 1, anchor,
+  flyout: { id: "session-1", flyoutId: "core.bondStereo", title: "E/Z not specified", variant: "bondStereo", commands: [
+    { id: "molecule.bondStereo:geometry", title: "Use drawn geometry (E)", enabled: true, active: false },
+    { id: "molecule.bondStereo:flipped", title: "Use the other geometry (Z)", enabled: true, active: false }
+  ] }
+});
+function physicalFrame(position: { x: number; y: number }, size: InstanceType<typeof PhysicalSize>, scale = 2) {
+  const left = Math.round(position.x * scale), top = Math.round(position.y * scale);
+  return { left, top, right: left + size.width, bottom: top + size.height };
+}
+
+it.each([
+  // Text 125: badge at CSS y 351 of a 484 CSS work area; round 1 opened it at CSS 362-591.
+  { pageRatio: 2.5, badgeTop: 351, beforeCss: [362, 591], afterCss: [117.8, 346.8] },
+  // Text 150: badge at CSS y 229 of a 403.3 CSS work area; round 1 opened it at CSS 240-469.
+  { pageRatio: 3, badgeTop: 229, beforeCss: [240, 469], afterCss: [1210 / 3 - 229, 1210 / 3] }
+])("places the E/Z menu at page ratio $pageRatio fully inside a 2880x1210 work area", async ({ pageRatio, badgeTop, beforeCss, afterCss }) => {
+  vi.stubGlobal("devicePixelRatio", pageRatio);
+  vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockReturnValue({
+    top: 0, left: 0, width: 196, height: 229, bottom: 229, right: 196, x: 0, y: 0, toJSON() {}
+  });
+  native.invoke.mockImplementation(async command => command === "monitor_logical_bounds_at" ? handsOnArea : undefined);
+  try {
+    await act(async () => root.render(createElement(PalettePopoverWindow, { toolsetId: "core.bondStereo", kind: "flyout", prewarm: true, platform: "windows" })));
+    const factor = pageRatio / 2;
+    const anchor = { x: 600 * factor, y: (badgeTop + 7 + 4) * factor, flipY: (badgeTop - 4) * factor };
+    expect([anchor.y / factor, anchor.y / factor + 229]).toEqual(beforeCss);
+    await act(async () => pushContent(ezContent(anchor)));
+    const size = new PhysicalSize(Math.ceil(196 * pageRatio), Math.ceil(229 * pageRatio));
+    expect(native.setSize).toHaveBeenCalledExactlyOnceWith(size);
+    // The work area comes from the monitor under the badge itself.
+    expect(native.invoke).toHaveBeenCalledWith("monitor_logical_bounds_at", { x: anchor.x, y: (anchor.y + anchor.flipY) / 2 });
+    const [placed] = native.position.mock.lastCall!;
+    expect(placed.x).toBe(anchor.x);
+    expect(placed.y / factor).toBeCloseTo(afterCss[0], 5);
+    expect(placed.y / factor + 229).toBeCloseTo(afterCss[1], 5);
+    const frame = physicalFrame(placed, size);
+    expect(frame.top).toBeGreaterThanOrEqual(0);
+    expect(frame.bottom).toBeLessThanOrEqual(1210);
+    expect(frame.right).toBeLessThanOrEqual(2880);
+    expect(native.position.mock.invocationCallOrder.at(-1)!).toBeLessThan(native.show.mock.invocationCallOrder[0]);
+  } finally {
+    native.invoke.mockReset();
+  }
+});
+
+it("re-places a revealed Windows popover inside the work area when the page ratio changes", async () => {
+  vi.stubGlobal("matchMedia", vi.fn(() => new EventTarget()));
+  vi.stubGlobal("devicePixelRatio", 2);
+  vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockReturnValue({
+    top: 0, left: 0, width: 196, height: 229, bottom: 229, right: 196, x: 0, y: 0, toJSON() {}
+  });
+  native.invoke.mockImplementation(async command => command === "monitor_logical_bounds_at" ? handsOnArea : undefined);
+  try {
+    await act(async () => root.render(createElement(PalettePopoverWindow, { toolsetId: "core.bondStereo", kind: "flyout", prewarm: true, platform: "windows" })));
+    // Anchored by the opener at Text 100 (factor 1): badge 351-358 CSS fits below at 362-591 of 605.
+    const anchor = { x: 600, y: 362, flipY: 347 };
+    await act(async () => pushContent(ezContent(anchor)));
+    expect(native.position).toHaveBeenLastCalledWith({ x: 600, y: 362 });
+    // Text size goes to 150%: the window refits to 687 px tall and no longer fits below.
+    vi.stubGlobal("devicePixelRatio", 3);
+    await act(async () => {
+      native.scaleChanged?.();
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    expect(native.setSize).toHaveBeenLastCalledWith(new PhysicalSize(588, 687));
+    const [placed] = native.position.mock.lastCall!;
+    expect(placed).toEqual({ x: 600, y: 347 - 343.5 });
+    expect(physicalFrame(placed, new PhysicalSize(588, 687)).bottom).toBeLessThanOrEqual(1210);
+  } finally {
+    native.invoke.mockReset();
+  }
+});
+
+it("places at the anchor when the native side reports no monitor", async () => {
+  vi.stubGlobal("devicePixelRatio", 2.5);
+  await act(async () => root.render(createElement(PalettePopoverWindow, { toolsetId: "core.bondStereo", kind: "flyout", prewarm: true, platform: "windows" })));
+  await act(async () => pushContent(ezContent({ x: 750, y: 452.5, flipY: 433.75 })));
+  expect(native.position).toHaveBeenLastCalledWith({ x: 750, y: 452.5 });
+});
+
+it("refits a revealed Windows popover when the native scale or page ratio changes", async () => {
+  const resolutions: EventTarget[] = [];
+  vi.stubGlobal("matchMedia", vi.fn(() => {
+    const resolution = new EventTarget();
+    resolutions.push(resolution);
+    return resolution;
+  }));
+  vi.stubGlobal("devicePixelRatio", 1.5625);
+  vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockReturnValue({
+    top: 0, left: 0, width: 220, height: 64, bottom: 64, right: 220, x: 0, y: 0, toJSON() {}
+  });
+  await act(async () => root.render(createElement(PalettePopoverWindow, { toolsetId: "core.main", kind: "flyout", prewarm: true, platform: "windows" })));
+  await act(async () => pushContent(rings));
+  native.setSize.mockClear();
+  vi.stubGlobal("devicePixelRatio", 1.875);
+  await act(async () => {
+    native.scaleChanged?.();
+    window.dispatchEvent(new Event("resize"));
+    await vi.advanceTimersByTimeAsync(50);
+  });
+  expect(native.setSize).toHaveBeenCalledExactlyOnceWith(new PhysicalSize(413, 120));
+  vi.stubGlobal("devicePixelRatio", 1.25);
+  await act(async () => {
+    resolutions.at(-1)?.dispatchEvent(new Event("change"));
+    await vi.advanceTimersByTimeAsync(50);
+  });
+  expect(native.setSize).toHaveBeenCalledTimes(2);
+  expect(native.setSize).toHaveBeenLastCalledWith(new PhysicalSize(275, 80));
+  expect(native.show).toHaveBeenCalledTimes(1);
+});
+
+it.each(["replaced", "dismissed"])("keeps a Windows popover %s during sizing from showing its old opening", async action => {
+  const oldAnchor = { x: 100, y: 200 };
+  const newAnchor = { x: 325, y: 355 };
+  await act(async () => root.render(createElement(PalettePopoverWindow, { toolsetId: "core.main", kind: "flyout", prewarm: true, platform: "windows" })));
+  let finishSizing!: () => void;
+  native.setSize.mockImplementationOnce(() => new Promise(resolve => { finishSizing = resolve; }));
+  await act(async () => pushContent({ ...rings, generation: 1, anchor: oldAnchor }));
+  expect(native.setSize).toHaveBeenCalledOnce();
+  expect(native.show).not.toHaveBeenCalled();
+  if (action === "replaced") {
+    await act(async () => pushContent({ ...rings, generation: 2, anchor: newAnchor }));
+  } else {
+    await act(async () => native.dismiss?.({ requestedAt: 2 }));
+  }
+  expect(native.show).not.toHaveBeenCalled();
+  await act(async () => finishSizing());
+  if (action === "replaced") {
+    expect(native.position).toHaveBeenCalledExactlyOnceWith(newAnchor);
+    expect(native.show).toHaveBeenCalledExactlyOnceWith("preserve", "flyout", { ...ringSession, generation: 2 });
+  } else {
+    expect(native.position).not.toHaveBeenCalled();
+    expect(native.show).not.toHaveBeenCalled();
+  }
+});
 
 it("clears retained document/root/shell scrolling on content update, fit and reveal", async () => {
   await act(async () => root.render(createElement(PalettePopoverWindow, { toolsetId: "core.main", kind: "flyout", prewarm: true })));

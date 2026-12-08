@@ -1,0 +1,34 @@
+{
+  "step": "M19",
+  "files": {
+    "agentBridgeHost.ts": [
+      "ChemDraftAgentArtDebugSnapshot",
+      "shouldEnableAgentBridge",
+      "agentBridgeDocumentPayloadFromHash",
+      "agentObjectSummary",
+      "resolveAgentPointInDocument",
+      "agentObjectAnchorPoint"
+    ],
+    "browserGates.ts": [
+      "shouldEnableArtTransformQaLayer",
+      "shouldEnableArtStyleQaLayer",
+      "openBrowserUtilityWindow"
+    ],
+    "interactive3dWorkspaceModel.ts": [
+      "Interactive3dWorkspaceState",
+      "Interactive3dDragVisualTarget",
+      "Interactive3dDragSchedulerState",
+      "Interactive3dAtom",
+      "Interactive3dBond",
+      "formatInteractive3dEnergy",
+      "interactive3dEnergyLabel",
+      "interactive3dPostOpenSessionChanged",
+      "interactive3dPostOpenPollingComplete",
+      "INTERACTIVE_3D_DRAG_UPDATE_INTERVAL_MS",
+      "INTERACTIVE_3D_POST_OPEN_POLL_COUNT",
+      "INTERACTIVE_3D_POST_OPEN_POLL_MS",
+      "interactive3dAtomsForMolecule",
+      "interactive3dBondsForMolecule"
+    ]
+  }
+}

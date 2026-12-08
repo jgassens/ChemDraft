@@ -1,0 +1,446 @@
+{
+  "description": "Path detection shared by the SDK and the native host. labels: the SDK refuses a retry label exactly when pathLike is true (appHandoff.ts companionPathLike), and the host's path_like (runner.rs) gives the same answer, so its retry check refuses the same labels. A label is path-like when it holds a backslash, file:, or a percent-encoded separator (%2F, %5C, either case), or a / at the start, right after a percent escape, or after a character other than a letter or digit (except after a screw axis such as P2(1)/c). Each text is a plain label of up to 80 characters.",
+  "labels": [
+    {
+      "text": "Saved:/Users/name/x.cif",
+      "pathLike": true,
+      "note": "Sol probe: the SDK accepted this label and the host refused it"
+    },
+    {
+      "text": "output:/Users/My Files/x.cif",
+      "pathLike": true
+    },
+    {
+      "text": "output:C:\\Users\\name\\x.cif",
+      "pathLike": true
+    },
+    {
+      "text": "Saved:\\\\server\\share\\x.cif",
+      "pathLike": true
+    },
+    {
+      "text": "Saved:C:/Users/name/file.cif",
+      "pathLike": true
+    },
+    {
+      "text": "C:/x.cif",
+      "pathLike": true
+    },
+    {
+      "text": "c:/x",
+      "pathLike": true
+    },
+    {
+      "text": "error,/private/tmp/file",
+      "pathLike": true
+    },
+    {
+      "text": "details—/Users/name/x.cif",
+      "pathLike": true,
+      "note": "a slash after a dash, which is not a letter or digit"
+    },
+    {
+      "text": "/tmp/x",
+      "pathLike": true
+    },
+    {
+      "text": "~/x.cif",
+      "pathLike": true
+    },
+    {
+      "text": "(/Users/x)",
+      "pathLike": true
+    },
+    {
+      "text": "\"/x\"",
+      "pathLike": true
+    },
+    {
+      "text": "x=/tmp",
+      "pathLike": true
+    },
+    {
+      "text": "./run/x.cif",
+      "pathLike": true
+    },
+    {
+      "text": "../x",
+      "pathLike": true
+    },
+    {
+      "text": "see file:x",
+      "pathLike": true
+    },
+    {
+      "text": "a\\b",
+      "pathLike": true
+    },
+    {
+      "text": "a / b",
+      "pathLike": true,
+      "note": "a slash after a space"
+    },
+    {
+      "text": "Energy (eV)/atom",
+      "pathLike": true,
+      "note": "a slash after a parenthesis that is not a screw axis"
+    },
+    {
+      "text": "%2FUsers%2Falice",
+      "pathLike": true,
+      "note": "a percent-encoded slash, which host redaction decodes"
+    },
+    {
+      "text": "%2fusers",
+      "pathLike": true
+    },
+    {
+      "text": "Saved:%5CUsers",
+      "pathLike": true,
+      "note": "a percent-encoded backslash"
+    },
+    {
+      "text": "a%5cb",
+      "pathLike": true
+    },
+    {
+      "text": "C%3A/Users/alice",
+      "pathLike": true,
+      "note": "a slash right after a percent escape, here an encoded colon"
+    },
+    {
+      "text": "x%41/y",
+      "pathLike": true
+    },
+    {
+      "text": "P2(a)/c",
+      "pathLike": true
+    },
+    {
+      "text": "(1)/c",
+      "pathLike": true,
+      "note": "no axis digit before the parenthesis"
+    },
+    {
+      "text": "P2(1)/c",
+      "pathLike": false,
+      "note": "screw axis"
+    },
+    {
+      "text": "P6(3)/mmc",
+      "pathLike": false
+    },
+    {
+      "text": "P4(2)/n",
+      "pathLike": false
+    },
+    {
+      "text": "P2(1)/c at 1/2 occupancy",
+      "pathLike": false
+    },
+    {
+      "text": "P21/c",
+      "pathLike": false
+    },
+    {
+      "text": "P 1 21/c 1",
+      "pathLike": false
+    },
+    {
+      "text": "P4_2/mnm",
+      "pathLike": false
+    },
+    {
+      "text": "I41/amd",
+      "pathLike": false
+    },
+    {
+      "text": "C2/c",
+      "pathLike": false
+    },
+    {
+      "text": "Fm-3m",
+      "pathLike": false
+    },
+    {
+      "text": "R-3c:H",
+      "pathLike": false
+    },
+    {
+      "text": "-x,y+1/2,-z+1/2",
+      "pathLike": false,
+      "note": "a symmetry operation"
+    },
+    {
+      "text": "x+1/2",
+      "pathLike": false
+    },
+    {
+      "text": "1/2",
+      "pathLike": false
+    },
+    {
+      "text": "Å/atom",
+      "pathLike": false,
+      "note": "a slash after a non-ASCII letter"
+    },
+    {
+      "text": "m²/g",
+      "pathLike": false,
+      "note": "a slash after a superscript digit, which is numeric"
+    },
+    {
+      "text": "run/output.cif",
+      "pathLike": false,
+      "note": "relative"
+    },
+    {
+      "text": "a/b",
+      "pathLike": false
+    },
+    {
+      "text": "a/Users/alice/x.cif",
+      "pathLike": false,
+      "note": "a hostRoots folder after a letter: accepted here and left unchanged by host redaction"
+    },
+    {
+      "text": "Lab2/private/var/folders/xy/T",
+      "pathLike": false,
+      "note": "a hostRoots folder after a digit"
+    },
+    {
+      "text": "10% yield",
+      "pathLike": false
+    },
+    {
+      "text": "a%2/b",
+      "pathLike": false,
+      "note": "not a complete percent escape"
+    },
+    {
+      "text": "Total energy",
+      "pathLike": false
+    }
+  ],
+  "hostRoots": {
+    "description": "Host only (runner.rs). The host replaces a known folder (the user's home folder, the system temporary folder, or one of the run's own folders) with [local path removed] in report values and in stderr returned to the plugin, keeping the text around it, and refuses a report key naming one. A folder counts where it starts the text or follows a character other than a letter or digit, and ends the text or is followed by a separator or a character other than a letter, digit, '-', '_' or '.'. Case and slash direction are ignored, a run of separators reads as one, and percent-encoded text is read as decoded with the encoded text replaced, so %2FUsers%2Falice%2Fx keeps %2Fx. The tests use these roots in place of the real ones; redacted is the text the plugin receives. Any text the SDK accepts as a retry label passes unchanged.",
+    "roots": [
+      "/Users/alice",
+      "C:\\Users\\alice",
+      "C:\\Users\\Alice B",
+      "/var/folders/xy/T",
+      "/private/var/folders/xy/T",
+      "/private/var/folders/xy/T/chemdraft-handoff-7f3a"
+    ],
+    "cases": [
+      {
+        "text": "/Users/alice/x.cif",
+        "redacted": "[local path removed]/x.cif"
+      },
+      {
+        "text": "/Users/alice",
+        "redacted": "[local path removed]"
+      },
+      {
+        "text": "wrote /Users/alice/Lab (old)/result.cif",
+        "redacted": "wrote [local path removed]/Lab (old)/result.cif"
+      },
+      {
+        "text": "Saved:/Users/alice/x",
+        "redacted": "Saved:[local path removed]/x"
+      },
+      {
+        "text": "Saved://Users/alice/x",
+        "redacted": "Saved:/[local path removed]/x"
+      },
+      {
+        "text": "file:///Users/alice/x.cif",
+        "redacted": "file://[local path removed]/x.cif"
+      },
+      {
+        "text": "FILE:///USERS/ALICE/X.CIF",
+        "redacted": "FILE://[local path removed]/X.CIF"
+      },
+      {
+        "text": "file:\\C:\\Users\\alice\\x.cif",
+        "redacted": "file:\\[local path removed]\\x.cif"
+      },
+      {
+        "text": "file:\\\\C:\\\\Users\\\\alice\\\\x.cif",
+        "redacted": "file:\\\\[local path removed]\\\\x.cif"
+      },
+      {
+        "text": "file:///C:/Users/Alice%20B/x.cif",
+        "redacted": "file:///[local path removed]/x.cif"
+      },
+      {
+        "text": "file:///c:/users/alice%20b/x.cif",
+        "redacted": "file:///[local path removed]/x.cif"
+      },
+      {
+        "text": "C:\\Users\\Alice B\\x.cif",
+        "redacted": "[local path removed]\\x.cif"
+      },
+      {
+        "text": "https://example.org/?input=C:/Users/alice/result.cif",
+        "redacted": "https://example.org/?input=[local path removed]/result.cif"
+      },
+      {
+        "text": "c:\\users\\ALICE\\x",
+        "redacted": "[local path removed]\\x"
+      },
+      {
+        "text": "\\\\?\\C:\\Users\\alice\\x",
+        "redacted": "[local path removed]\\x"
+      },
+      {
+        "text": "(/Users/alice)",
+        "redacted": "([local path removed])"
+      },
+      {
+        "text": "'/Users/alice/x'",
+        "redacted": "'[local path removed]/x'"
+      },
+      {
+        "text": "error,/Users/alice/x",
+        "redacted": "error,[local path removed]/x"
+      },
+      {
+        "text": "see /Users/alice/x and /Users/alice/y",
+        "redacted": "see [local path removed]/x and [local path removed]/y"
+      },
+      {
+        "text": "/Users//alice/x",
+        "redacted": "[local path removed]/x"
+      },
+      {
+        "text": "/var/folders/xy/T/chemdraft-1/x",
+        "redacted": "[local path removed]/chemdraft-1/x"
+      },
+      {
+        "text": "/private/var/folders/xy/T/x",
+        "redacted": "[local path removed]/x"
+      },
+      {
+        "text": "/private/var/folders/xy/T/chemdraft-handoff-7f3a/run/out.cif",
+        "redacted": "[local path removed]/run/out.cif"
+      },
+      {
+        "text": "https://example.org/?input=%2FUsers%2Falice%2Fx.cif",
+        "redacted": "https://example.org/?input=[local path removed]%2Fx.cif"
+      },
+      {
+        "text": "%2fusers%2FALICE",
+        "redacted": "[local path removed]"
+      },
+      {
+        "text": "/Users/al%69ce/x",
+        "redacted": "[local path removed]/x"
+      },
+      {
+        "text": "file:///C%3A/Users/Alice%20B/x.cif",
+        "redacted": "file:///[local path removed]/x.cif"
+      },
+      {
+        "text": "C%3A%5CUsers%5Calice%5Cx",
+        "redacted": "[local path removed]%5Cx"
+      },
+      {
+        "text": "https://example.org/?next=/dashboard",
+        "redacted": "https://example.org/?next=/dashboard"
+      },
+      {
+        "text": "https://example.org/profile:/dashboard",
+        "redacted": "https://example.org/profile:/dashboard"
+      },
+      {
+        "text": "Angle \\theta",
+        "redacted": "Angle \\theta"
+      },
+      {
+        "text": "cache/Users/alice-quality",
+        "redacted": "cache/Users/alice-quality"
+      },
+      {
+        "text": "/Users/alice-old/x",
+        "redacted": "/Users/alice-old/x"
+      },
+      {
+        "text": "file:///Users/alice%2Dold/x.cif",
+        "redacted": "file:///Users/alice%2Dold/x.cif"
+      },
+      {
+        "text": "%2FUsers%2Falice%2Eold",
+        "redacted": "%2FUsers%2Falice%2Eold"
+      },
+      {
+        "text": "/Users/alice.bak/x",
+        "redacted": "/Users/alice.bak/x"
+      },
+      {
+        "text": "/Users/alicex",
+        "redacted": "/Users/alicex"
+      },
+      {
+        "text": "x/Users/alice/y",
+        "redacted": "x/Users/alice/y"
+      },
+      {
+        "text": "/Users/bob/x",
+        "redacted": "/Users/bob/x"
+      },
+      {
+        "text": "/var/folders/xy/Tmp/x",
+        "redacted": "/var/folders/xy/Tmp/x"
+      },
+      {
+        "text": "/private/var/folders/xy/T2/x",
+        "redacted": "/private/var/folders/xy/T2/x"
+      },
+      {
+        "text": "P2(1)/c",
+        "redacted": "P2(1)/c"
+      },
+      {
+        "text": "Signal/noise-ratio",
+        "redacted": "Signal/noise-ratio"
+      },
+      {
+        "text": "Width (/ right)",
+        "redacted": "Width (/ right)"
+      },
+      {
+        "text": "run/output.cif",
+        "redacted": "run/output.cif"
+      },
+      {
+        "text": "./run/x.cif",
+        "redacted": "./run/x.cif"
+      },
+      {
+        "text": "../x",
+        "redacted": "../x"
+      },
+      {
+        "text": "/tmp/x",
+        "redacted": "/tmp/x"
+      },
+      {
+        "text": "C:/x.cif",
+        "redacted": "C:/x.cif"
+      },
+      {
+        "text": "~/x.cif",
+        "redacted": "~/x.cif"
+      },
+      {
+        "text": "1/2",
+        "redacted": "1/2"
+      },
+      {
+        "text": "a / b",
+        "redacted": "a / b"
+      }
+    ]
+  }
+}

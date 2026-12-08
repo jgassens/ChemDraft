@@ -1,6 +1,6 @@
 [package]
 name = "chemdraft"
-version = "1.2.3"
+version = "1.2.4"
 description = "ChemDraft desktop shell"
 authors = ["ChemDraft contributors"]
 edition = "2021"
@@ -37,6 +37,8 @@ tokio = { version = "=1.52.3", features = ["net", "io-util", "sync", "time", "ma
 getrandom = "=0.3.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Already locked through Tauri. Compile companion parameter patterns with bounded resources.
+regex = "=1.12.3"
 # Verifies every OCSR engine download before use; also the test-only check that the vendored OPSIN
 # jar's bytes match the SHA-256 in its BUILD.md. Pinned to the version already in Cargo.lock.
 sha2 = "0.10"
@@ -53,11 +55,14 @@ tauri-plugin-single-instance = "2"
 # Already in the graph through tauri/tao; used directly for window z-order checks, the clipboard, and
 # the OCSR engine seam (free-disk query, CREATE_NO_WINDOW and junction relocation).
 [target.'cfg(windows)'.dependencies]
+# Match Tauri's locked COM bindings for the cancellable system file dialog.
+windows = { version = "0.61.3", features = ["Win32_System_Com", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging"] }
 windows-sys = { version = "0.61", features = [
   "Win32_Foundation",
   "Win32_Graphics_Gdi",
   "Win32_Globalization",
   "Win32_Security",
+  "Win32_Security_Authorization",
   "Win32_Security_WinTrust",
   "Win32_Security_Cryptography_Catalog",
   "Win32_Security_Cryptography_Sip",
@@ -67,15 +72,21 @@ windows-sys = { version = "0.61", features = [
   "Win32_System_Memory",
   "Win32_System_IO",
   "Win32_System_JobObjects",
+  "Win32_System_LibraryLoader",
   "Win32_System_Ioctl",
   "Win32_System_SystemServices",
   "Win32_System_Threading",
   "Win32_UI_WindowsAndMessaging",
+  "Win32_UI_Controls_Dialogs",
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_Input_Pointer",
   "Win32_UI_HiDpi",
   "Win32_UI_Shell",
 ] }
+
+# The dialog template is data only and its encoding is tested on all hosts.
+[target.'cfg(not(windows))'.dev-dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_SystemServices", "Win32_UI_WindowsAndMessaging"] }
 
 # The OCSR engine's process-group kill, waitid and statvfs, plus macOS's single-instance flock.
 [target.'cfg(unix)'.dependencies]
@@ -104,7 +115,12 @@ block2 = "0.6"
 # Match Tauri's app-data resolver before creating the main application.
 dirs = "6"
 objc2 = { version = "0.6", default-features = false }
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSAlert", "NSPasteboard", "NSWindow", "NSEvent", "NSApplication", "NSGraphics", "NSMenu", "NSMenuItem"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSBundle", "NSData", "NSString", "NSGeometry", "NSNotification", "NSOperation", "NSTimer", "block2"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+  "NSAlert", "NSApplication", "NSButton", "NSControl", "NSEvent", "NSGraphics",
+  "NSMenu", "NSMenuItem", "NSOpenPanel", "NSPasteboard", "NSResponder", "NSRunningApplication",
+  "NSSavePanel", "NSScrollView", "NSText",
+  "NSTextContainer", "NSTextView", "NSView", "NSWindow", "block2",
+] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSArray", "NSBundle", "NSData", "NSString", "NSGeometry", "NSNotification", "NSOperation", "NSTimer", "NSURL", "block2"] }
 objc2-web-kit = { version = "0.3.2", default-features = false, features = ["WKWebView", "objc2-app-kit"] }
 tauri-plugin-sparkle-updater = "=0.2.4"

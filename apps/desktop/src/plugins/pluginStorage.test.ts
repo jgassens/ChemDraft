@@ -6,7 +6,7 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: (...args: unknown[]) => invoke(...args)
 }));
 
-import { createPersistentPluginStorage, deletePersistentPluginStorage } from "./pluginStorage";
+import { createPersistentPluginStorage, deletePersistentPluginStorage, flushPersistentPluginStorage } from "./pluginStorage";
 
 const tauriGlobal = globalThis as typeof globalThis & { __TAURI_INTERNALS__?: unknown };
 
@@ -52,6 +52,17 @@ describe("createPersistentPluginStorage", () => {
   function writtenContents(index = 0): unknown {
     return JSON.parse(writeCalls()[index][1].contents);
   }
+
+  it("flushes setup settings immediately and rejects if the save fails", async () => {
+    invoke.mockResolvedValueOnce(null).mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("disk unavailable"));
+    const storage = createPersistentPluginStorage("org.test.setup", vi.fn());
+    await storage.set("companion", "first");
+    await flushPersistentPluginStorage(storage);
+    expect(writtenContents()).toEqual({ companion: "first" });
+    await storage.set("companion", "second");
+    await expect(flushPersistentPluginStorage(storage)).rejects.toThrow("Plugin settings could not be saved.");
+    expect(writtenContents(1)).toEqual({ companion: "second" });
+  });
 
   it("never writes after a failed read — a rejection is not an empty file", async () => {
     // `.catch(() => null)` flattened a read failure into "absent", so the in-memory map stayed

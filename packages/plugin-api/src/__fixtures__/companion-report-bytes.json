@@ -1,0 +1,166 @@
+{
+  "description": "Companion report size accounting. The SDK bounds each step report at stepJsonBytes as the UTF-8 length of JSON.stringify of the value the plugin receives (requestPayload.ts boundedRequestJson); the native host (runner.rs sdk_json_bytes, parse_output) counts the same bytes, with numbers in JavaScript's shortest form, and refuses a report over the limit before it captures or reports any output file. Each value's json text must measure bytes on both sides. Each boundary report is the JSON array [padding, element, element, ...] with count copies of element (no padding when absent); bytes is its measured size and accepted whether a step report of that size passes. Each value's json text is one serde_json and JavaScript both read as the same double: serde_json's default parser can land one unit in the last place off (it reads -1.5e-300 as -1.4999999999999998e-300), which is harmless at run time because the plugin receives the host's own serialization of the double the host measured.",
+  "limit": 1048576,
+  "values": [
+    {
+      "json": "1e20",
+      "bytes": 21
+    },
+    {
+      "json": "100000000000000000000",
+      "bytes": 21
+    },
+    {
+      "json": "-1e20",
+      "bytes": 22
+    },
+    {
+      "json": "1e21",
+      "bytes": 5
+    },
+    {
+      "json": "1.5e300",
+      "bytes": 8
+    },
+    {
+      "json": "-2.5e-300",
+      "bytes": 9
+    },
+    {
+      "json": "5e-324",
+      "bytes": 6
+    },
+    {
+      "json": "1.7976931348623157e308",
+      "bytes": 23
+    },
+    {
+      "json": "1e-7",
+      "bytes": 4
+    },
+    {
+      "json": "0.000001",
+      "bytes": 8
+    },
+    {
+      "json": "1.0",
+      "bytes": 1
+    },
+    {
+      "json": "-0.0",
+      "bytes": 1
+    },
+    {
+      "json": "0",
+      "bytes": 1
+    },
+    {
+      "json": "0.1",
+      "bytes": 3
+    },
+    {
+      "json": "123456789.123",
+      "bytes": 13
+    },
+    {
+      "json": "12345678901234567890",
+      "bytes": 20
+    },
+    {
+      "json": "-9223372036854775808",
+      "bytes": 20
+    },
+    {
+      "json": "9007199254740993",
+      "bytes": 16
+    },
+    {
+      "json": "9999999999999999999",
+      "bytes": 20
+    },
+    {
+      "json": "1234567890123456789012",
+      "bytes": 22
+    },
+    {
+      "json": "2.5e-6",
+      "bytes": 9
+    },
+    {
+      "json": "123e-20",
+      "bytes": 8
+    },
+    {
+      "json": "\"/Users\"",
+      "bytes": 8
+    },
+    {
+      "json": "\"\\u0001\\b\\f\\n\\r\\t\\\"\\\\\"",
+      "bytes": 22
+    },
+    {
+      "json": "\"\\u007f\\u2028é😀\"",
+      "bytes": 12
+    },
+    {
+      "json": "true",
+      "bytes": 4
+    },
+    {
+      "json": "false",
+      "bytes": 5
+    },
+    {
+      "json": "null",
+      "bytes": 4
+    },
+    {
+      "json": "{\"a\":[1e20,{\"b\":null}],\"c\":\"x\"}",
+      "bytes": 48
+    },
+    {
+      "json": "[]",
+      "bytes": 2
+    },
+    {
+      "json": "{}",
+      "bytes": 2
+    },
+    {
+      "json": "[1.0,2.50,-0.0]",
+      "bytes": 9
+    }
+  ],
+  "boundary": [
+    {
+      "padding": "12345678",
+      "element": "1e20",
+      "count": 47662,
+      "bytes": 1048576,
+      "accepted": true,
+      "note": "exactly 1 MiB in JavaScript form, about 233 KiB as written"
+    },
+    {
+      "padding": "123456789",
+      "element": "1e20",
+      "count": 47662,
+      "bytes": 1048577,
+      "accepted": false,
+      "note": "one byte over"
+    },
+    {
+      "element": "1e20",
+      "count": 50000,
+      "bytes": 1100001,
+      "accepted": false,
+      "note": "Sol probe: 50,000 values of 1e20"
+    },
+    {
+      "element": "1.0",
+      "count": 200000,
+      "bytes": 400001,
+      "accepted": true,
+      "note": "1.0 is 1 in JavaScript form, though the host writes 1.0"
+    }
+  ]
+}

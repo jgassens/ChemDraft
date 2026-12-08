@@ -62,6 +62,13 @@ function pointer(target: Element, type: string, x: number, y: number, buttons = 
   target.dispatchEvent(event);
 }
 
+function pointerAs(pointerId: number, target: Element, type: string, x: number, y: number, buttons = type === "pointerup" ? 0 : 1) {
+  const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0,
+    buttons, clientX: x, clientY: y });
+  Object.defineProperties(event, { pointerId: { value: pointerId }, isPrimary: { value: true }, pointerType: { value: "mouse" } });
+  target.dispatchEvent(event);
+}
+
 function rectFor(document: ChemDraftDocument): DOMRect {
   const { width, height } = document.pages[0];
   return { x: 0, y: 0, left: 0, top: 0, width, height, right: width, bottom: height, toJSON: () => ({}) };
@@ -274,6 +281,146 @@ describe("Spin 3D on the canvas", () => {
       { diagnostic: expect.stringMatching(/^press 1 at .*: rotate$/) }));
     await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("engine3d_sidecar_status",
       { diagnostic: "release 1: rotate ended after 1 moves" }));
+  });
+
+  // Interactive 3D with a sidecar that answers every drag, a capture model in which a pointer keeps its
+  // capture until the app releases it or the test takes it away, and a rotate spot and a tug atom.
+  async function openTugAndRotate() {
+    const initial = modeledDrawing();
+    const molecule = getSelectedMolecule(initial)!;
+    const ids = molecule.atoms.map(atom => atom.id);
+    const pairs: [number, number][] = molecule.bonds.map(bond => [ids.indexOf(bond.fromAtomId), ids.indexOf(bond.toAtomId)]);
+    const placement = {
+      centerX: molecule.atoms.reduce((sum, a) => sum + a.x, 0) / ids.length,
+      centerY: molecule.atoms.reduce((sum, a) => sum + a.y, 0) / ids.length,
+      scale: orientedOverlayScale(molecule.atoms, seed, pairs, quatToViewMatrix(orientation))
+    };
+    const captured = new Set<number>();
+    Element.prototype.setPointerCapture = (pointerId: number) => { captured.add(pointerId); };
+    Element.prototype.releasePointerCapture = (pointerId: number) => { captured.delete(pointerId); };
+    Element.prototype.hasPointerCapture = (pointerId: number) => captured.has(pointerId);
+    const requests: Engine3DRequest[] = [];
+    let revision = 0;
+    vi.mocked(invoke).mockImplementation(async (name, args) => {
+      if (name === "engine3d_sidecar_status") return { available: true, source: "bundled", logEnabled: true };
+      if (!name.startsWith("engine3d_sidecar_")) return undefined;
+      const line = (args as { lines?: string[] })?.lines?.[0];
+      const request = line ? JSON.parse(line) as Engine3DRequest : undefined;
+      if (request) requests.push(request);
+      const output: Engine3dSidecarSessionOutput = { processSessionId: "process", stdoutLines: [], stderr: "", exited: false };
+      if (!request) return output;
+      const envelope = { protocolVersion: Engine3DProtocolVersion, sessionId: "session", requestId: request.requestId };
+      output.stdoutLines.push(JSON.stringify({ ...envelope, type: "response", ok: true, result: { sessionId: "session" } }));
+      const reason = request.type === "createSession" ? "embed" : request.type === "updateDrag" ? "drag"
+        : request.type === "endDrag" ? "settle" : undefined;
+      if (reason) output.stdoutLines.push(JSON.stringify({ ...envelope, type: "event", eventType: "coordinatesChanged", reason,
+        coordinateRevision: ++revision, coords3dByAtomId: positionMap(ids, seed) }));
+      return output;
+    });
+    const diagnostics = () => vi.mocked(invoke).mock.calls
+      .filter(([name]) => name === "engine3d_sidecar_status")
+      .map(([, args]) => (args as { diagnostic?: string } | undefined)?.diagnostic)
+      .filter((line): line is string => typeof line === "string");
+    await mount(initial);
+    await command("structure.openInteractive3d");
+    await vi.waitFor(() => expect(status()).toContain(`${interactive3dPhaseLabel("ready")} · `));
+
+    const atoms = projectSpin(seed, pairs, orientation, placement).atoms;
+    const pullRadius = Math.max(6, 0.5 * placement.scale * medianBondLength3d(seed, pairs));
+    const clearance = (point: { x: number; y: number }) =>
+      Math.min(...atoms.map(atom => Math.hypot(atom.sx - point.x, atom.sy - point.y)));
+    const candidates = [0, 0.25, 0.5, 0.75, 1].flatMap(fx => [0, 0.25, 0.5, 0.75, 1].map(fy => ({
+      x: molecule.x - 12 + fx * (molecule.width + 24),
+      y: molecule.y - 12 + fy * (molecule.height + 24)
+    })));
+    const spot = candidates.reduce((best, point) => clearance(point) > clearance(best) ? point : best);
+    expect(clearance(spot)).toBeGreaterThan(pullRadius);
+    const svg = overlay()!;
+    svg.getBoundingClientRect = () => rectFor(initial);
+    return { ids, captured, requests, diagnostics, spot, grab: atoms[0]!, svg };
+  }
+
+  it("a tug beside a held rotation: its lost capture and its release leave the rotation to its own pointer", async () => {
+    // Review of the capture-loss fix: a tug on pointer 2 beside a rotation held on pointer 1 lost its
+    // capture, which cleared the tug, so pointer 2's release fell through and ended pointer 1's rotation.
+    const { ids, captured, requests, diagnostics, spot, grab, svg } = await openTugAndRotate();
+    const types = () => requests.map(request => request.type);
+    await act(async () => pointerAs(1, svg, "pointerdown", spot.x, spot.y));
+    await act(async () => {
+      pointerAs(2, svg, "pointerdown", grab.sx, grab.sy);
+      pointerAs(2, svg, "pointermove", grab.sx, grab.sy - 5);
+    });
+    await vi.waitFor(() => expect(types()).toEqual(["createSession", "beginDrag", "updateDrag"]));
+    expect([...captured].sort()).toEqual([1, 2]);
+
+    // Pointer 1 still has its capture: pointer 2's loss leaves the tug to pointer 2's release.
+    captured.delete(2);
+    await act(async () => pointerAs(2, svg, "lostpointercapture", grab.sx, grab.sy - 5, 0));
+    expect(diagnostics().filter(line => line.startsWith("lost capture "))).toEqual([]);
+    await act(async () => pointerAs(2, svg, "pointerup", grab.sx, grab.sy - 5));
+    await vi.waitFor(() => expect(types()).toEqual(["createSession", "beginDrag", "updateDrag", "endDrag"]));
+    await vi.waitFor(() => expect(diagnostics()).toContain(`release 2: pull of atom ${ids[0]} ended`));
+    expect(diagnostics().filter(line => line.includes("rotate ended"))).toEqual([]);
+    await act(async () => new Promise(resolve => setTimeout(resolve, 0)));
+
+    // Pointer 1 now loses its capture outside the app. A tug on pointer 3 that loses its capture settles
+    // on that loss, so pointer 3's release, which still reaches the overlay, has no tug to end: only
+    // the pointer that pressed the rotation ends it.
+    captured.delete(1);
+    await act(async () => pointerAs(1, svg, "lostpointercapture", spot.x, spot.y, 0));
+    await act(async () => {
+      pointerAs(3, svg, "pointerdown", grab.sx, grab.sy);
+      pointerAs(3, svg, "pointermove", grab.sx, grab.sy - 5);
+    });
+    await vi.waitFor(() => expect(types().slice(4)).toEqual(["beginDrag", "updateDrag"]));
+    captured.delete(3);
+    await act(async () => pointerAs(3, svg, "lostpointercapture", grab.sx, grab.sy - 5, 0));
+    await vi.waitFor(() => expect(diagnostics()).toContain(`lost capture 3: pull of atom ${ids[0]} settled`));
+    await vi.waitFor(() => expect(types().slice(4)).toEqual(["beginDrag", "updateDrag", "endDrag"]));
+    await act(async () => pointerAs(3, svg, "pointerup", grab.sx, grab.sy - 5));
+    await act(async () => new Promise(resolve => setTimeout(resolve, 0)));
+    expect(diagnostics().filter(line => line.includes("rotate ended"))).toEqual([]);
+
+    // The rotation is still pointer 1's: it follows pointer 1 and ends on pointer 1's release.
+    const held = svg.innerHTML;
+    await act(async () => pointerAs(1, svg, "pointermove", spot.x + 40, spot.y + 25));
+    await act(async () => new Promise(resolve => requestAnimationFrame(() => resolve(undefined))));
+    expect(svg.innerHTML).not.toBe(held);
+    await act(async () => pointerAs(1, svg, "pointerup", spot.x + 40, spot.y + 25));
+    await vi.waitFor(() => expect(diagnostics()).toContain("release 1: rotate ended after 1 moves"));
+    expect(diagnostics().filter(line => line.includes("rotate ended"))).toEqual(["release 1: rotate ended after 1 moves"]);
+    expect(requests).toHaveLength(7);
+    expect(overlay()).toBe(svg);
+    await command("edit.undo");
+    expect(overlay()).toBeNull();
+    expect(status()).toContain("Interactive 3D canceled");
+  });
+
+  it("a tug beside a rotation whose pointer lost its capture settles on its own lost capture and frees Undo", async () => {
+    // Review of the capture-loss fix: the rotation's pointer lost its capture and was released outside
+    // the app, so the rotation stayed marked as dragging. A tug's later lost capture then counted that
+    // rotation as held, left the tug armed, and Undo kept answering "Finish or cancel the current drag first".
+    const { ids, captured, requests, diagnostics, spot, grab, svg } = await openTugAndRotate();
+    await act(async () => pointerAs(1, svg, "pointerdown", spot.x, spot.y));
+    captured.delete(1);
+    await act(async () => pointerAs(1, svg, "lostpointercapture", spot.x, spot.y, 0));
+    await act(async () => {
+      pointerAs(2, svg, "pointerdown", grab.sx, grab.sy);
+      pointerAs(2, svg, "pointermove", grab.sx, grab.sy - 5);
+    });
+    await vi.waitFor(() => expect(requests.map(request => request.type)).toEqual(["createSession", "beginDrag", "updateDrag"]));
+
+    captured.delete(2);
+    await act(async () => pointerAs(2, svg, "lostpointercapture", grab.sx, grab.sy - 5, 0));
+    await vi.waitFor(() => expect(requests.map(request => request.type))
+      .toEqual(["createSession", "beginDrag", "updateDrag", "endDrag"]));
+    expect(diagnostics()).toContain(`lost capture 2: pull of atom ${ids[0]} settled`);
+    await act(async () => new Promise(resolve => setTimeout(resolve, 0)));
+    expect(overlay()).toBe(svg);
+    await command("edit.undo");
+    expect(status()).not.toBe("Finish or cancel the current drag first");
+    expect(status()).toContain("Interactive 3D canceled");
+    expect(overlay()).toBeNull();
   });
 
   it("names the view Esc and Undo close: Interactive 3D canceled, Spin canceled", async () => {
@@ -498,5 +645,194 @@ describe("Spin 3D on the canvas", () => {
         expect(spin3dModelCoordsForMolecule(validSpin3dModelFor(flattened)!, flattened)).toEqual(settled);
       }
     }
+  });
+
+  it.each(["held tug", "queued press released before the loss", "queued press that loses its capture",
+    "queued press that loses its capture, then a released press", "released head and a lost tail on other pointers"])(
+    "a lost capture settles a %s or counts as its release", async action => {
+    const initial = modeledDrawing();
+    const molecule = getSelectedMolecule(initial)!;
+    const ids = molecule.atoms.map(atom => atom.id);
+    const pairs: [number, number][] = molecule.bonds.map(bond => [ids.indexOf(bond.fromAtomId), ids.indexOf(bond.toAtomId)]);
+    const placement = {
+      centerX: molecule.atoms.reduce((sum, a) => sum + a.x, 0) / ids.length,
+      centerY: molecule.atoms.reduce((sum, a) => sum + a.y, 0) / ids.length,
+      scale: orientedOverlayScale(molecule.atoms, seed, pairs, quatToViewMatrix(orientation))
+    };
+    const settled = seed.slice();
+    settled[1] += 0.28;
+    const firstGrab = projectSpin(seed, pairs, orientation, placement).atoms[0];
+    const secondGrab = projectSpin(settled, pairs, orientation, placement).atoms[0];
+    const queued = action !== "held tug";
+    let finishSettle!: () => void;
+    let revision = 0;
+    let delayedOnce = false;
+    const requests: Engine3DRequest[] = [];
+    vi.mocked(invoke).mockImplementation(async (name, args) => {
+      if (name === "engine3d_sidecar_status") return { available: true, source: "bundled", logEnabled: true };
+      if (!name.startsWith("engine3d_sidecar_")) return undefined;
+      const line = (args as { lines?: string[] })?.lines?.[0];
+      const request = line ? JSON.parse(line) as Engine3DRequest : undefined;
+      if (request) requests.push(request);
+      const output: Engine3dSidecarSessionOutput = { processSessionId: "process", stdoutLines: [], stderr: "", exited: false };
+      if (!request) return output;
+      const envelope = { protocolVersion: Engine3DProtocolVersion, sessionId: "session", requestId: request.requestId };
+      output.stdoutLines.push(JSON.stringify({ ...envelope, type: "response", ok: true, result: { sessionId: "session" } }));
+      const emit = (reason: "embed" | "drag" | "settle", coords: Float64Array) => output.stdoutLines.push(JSON.stringify({
+        ...envelope, type: "event", eventType: "coordinatesChanged", reason,
+        coordinateRevision: ++revision, coords3dByAtomId: positionMap(ids, coords)
+      }));
+      if (request.type === "createSession") {
+        const coordinates = request.input.coords3dByAtomId;
+        emit("embed", coordinates?.[ids[0]]?.y === settled[1] ? settled : seed);
+      }
+      if (request.type === "updateDrag") emit("drag", seed);
+      if (request.type === "endDrag") {
+        if (!delayedOnce) {
+          delayedOnce = true;
+          if (queued) await new Promise<void>(resolve => { finishSettle = resolve; });
+        }
+        emit("settle", settled);
+      }
+      return output;
+    });
+    const types = () => requests.map(request => request.type);
+    const endDrags = () => requests.filter(request => request.type === "endDrag");
+    const diagnostics = () => vi.mocked(invoke).mock.calls
+      .filter(([name]) => name === "engine3d_sidecar_status")
+      .map(([, args]) => (args as { diagnostic?: string } | undefined)?.diagnostic)
+      .filter((line): line is string => typeof line === "string");
+    const canUndoRedo = () => {
+      const main = container.querySelector("main")!;
+      return [main.getAttribute("data-can-undo"), main.getAttribute("data-can-redo")];
+    };
+    const expectUpdate = (request: Engine3DRequest, target: [number, number, number]) => {
+      expect(request).toMatchObject({ type: "updateDrag", atomId: ids[0] });
+      if (request.type !== "updateDrag") return;
+      expect(request.target.x).toBeCloseTo(target[0]);
+      expect(request.target.y).toBeCloseTo(target[1]);
+      expect(request.target.z).toBeCloseTo(target[2]);
+    };
+    const settledTypes = ["createSession", "beginDrag", "updateDrag", "endDrag", "beginDrag", "updateDrag", "endDrag"];
+    const open = async () => {
+      await command("structure.openInteractive3d");
+      await vi.waitFor(() => expect(status()).toContain(interactive3dPhaseLabel("ready")));
+      const element = overlay()!;
+      element.getBoundingClientRect = () => rectFor(initial);
+      return element;
+    };
+    const finishUndo = async () => {
+      await command("edit.undo");
+      expect(overlay()).toBeNull();
+      expect(status()).toContain("Interactive 3D canceled");
+      expect(snapshot()).toEqual(before);
+      expect(canUndoRedo()).toEqual(["false", "false"]);
+    };
+
+    await mount(initial);
+    const before = snapshot();
+    expect(canUndoRedo()).toEqual(["false", "false"]);
+    const svg = await open();
+
+    if (action === "held tug") {
+      await act(async () => {
+        pointer(svg, "pointerdown", firstGrab.sx, firstGrab.sy);
+        pointer(svg, "pointermove", firstGrab.sx, firstGrab.sy - 5);
+      });
+      await vi.waitFor(() => expect(types()).toEqual(["createSession", "beginDrag", "updateDrag"]));
+      await act(async () => pointer(svg, "lostpointercapture", firstGrab.sx, firstGrab.sy - 5, 0));
+      await vi.waitFor(() => expect(types()).toEqual(["createSession", "beginDrag", "updateDrag", "endDrag"]));
+      expect(requests[3]).toMatchObject({ type: "endDrag", atomId: ids[0], cancelled: false });
+      await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("engine3d_sidecar_status",
+        { diagnostic: `lost capture 1: pull of atom ${ids[0]} settled` }));
+      // No pointerup yet: the settled pull no longer blocks Undo.
+      await finishUndo();
+
+      // A fresh held tug: a pointerup after the loss ends nothing a second time.
+      const svg2 = await open();
+      await act(async () => {
+        pointer(svg2, "pointerdown", firstGrab.sx, firstGrab.sy);
+        pointer(svg2, "pointermove", firstGrab.sx, firstGrab.sy - 5);
+      });
+      await act(async () => pointer(svg2, "lostpointercapture", firstGrab.sx, firstGrab.sy - 5, 0));
+      await vi.waitFor(() => expect(endDrags()).toHaveLength(2));
+      await act(async () => pointer(svg2, "pointerup", firstGrab.sx, firstGrab.sy - 5));
+      expect(endDrags()).toHaveLength(2);
+      expect(overlay()).toBe(svg2);
+      expect(invoke).not.toHaveBeenCalledWith("engine3d_sidecar_status",
+        { diagnostic: `release 1: pull of atom ${ids[0]} ended` });
+      await finishUndo();
+      return;
+    }
+
+    await act(async () => {
+      pointer(svg, "pointerdown", firstGrab.sx, firstGrab.sy);
+      pointer(svg, "pointermove", firstGrab.sx, firstGrab.sy - 5);
+      pointer(svg, "pointerup", firstGrab.sx, firstGrab.sy - 5);
+    });
+    expect(requests).toHaveLength(4);
+    const secondTarget: [number, number, number] = [settled[0], settled[1] + 4 / placement.scale, settled[2]];
+
+    if (action === "queued press released before the loss") {
+      await act(async () => {
+        pointer(svg, "pointerdown", secondGrab.sx, secondGrab.sy);
+        pointer(svg, "pointermove", secondGrab.sx, secondGrab.sy - 4);
+        pointer(svg, "pointerup", secondGrab.sx, secondGrab.sy - 4);
+        pointer(svg, "lostpointercapture", secondGrab.sx, secondGrab.sy - 4, 0);
+      });
+      expect(requests).toHaveLength(4);
+      await act(async () => finishSettle());
+      await vi.waitFor(() => expect(types().slice(0, 7)).toEqual(settledTypes));
+      expectUpdate(requests[5], secondTarget);
+    } else if (action === "queued press that loses its capture" ||
+      action === "queued press that loses its capture, then a released press") {
+      await act(async () => {
+        pointer(svg, "pointerdown", secondGrab.sx, secondGrab.sy);
+        pointer(svg, "pointermove", secondGrab.sx, secondGrab.sy - 4);
+        pointer(svg, "lostpointercapture", secondGrab.sx, secondGrab.sy - 4, 0);
+      });
+      expect(requests).toHaveLength(4);
+      const third = action !== "queued press that loses its capture";
+      if (third) {
+        await act(async () => {
+          pointer(svg, "pointerdown", secondGrab.sx, secondGrab.sy);
+          pointer(svg, "pointermove", secondGrab.sx, secondGrab.sy - 4);
+          pointer(svg, "pointerup", secondGrab.sx, secondGrab.sy - 4);
+        });
+        expect(requests).toHaveLength(4);
+      }
+      await act(async () => finishSettle());
+      await vi.waitFor(() => expect(types().slice(0, third ? 10 : 7)).toEqual(
+        third ? [...settledTypes, "beginDrag", "updateDrag", "endDrag"] : settledTypes));
+      expectUpdate(requests[5], secondTarget);
+      if (third) expectUpdate(requests[8], secondTarget);
+      expect(invoke).toHaveBeenCalledWith("engine3d_sidecar_status", { diagnostic: "lost capture 1: queued press released" });
+      const count = requests.length;
+      await act(async () => pointer(svg, "pointerup", secondGrab.sx, secondGrab.sy - 4));
+      expect(requests).toHaveLength(count);
+    } else {
+      await act(async () => {
+        pointerAs(2, svg, "pointerdown", secondGrab.sx, secondGrab.sy);
+        pointerAs(2, svg, "pointermove", secondGrab.sx, secondGrab.sy - 4);
+        pointerAs(2, svg, "pointerup", secondGrab.sx, secondGrab.sy - 4);
+        pointerAs(3, svg, "pointerdown", secondGrab.sx, secondGrab.sy);
+        pointerAs(3, svg, "pointermove", secondGrab.sx, secondGrab.sy - 8);
+      });
+      await act(async () => pointerAs(4, svg, "lostpointercapture", secondGrab.sx, secondGrab.sy - 8, 0));
+      expect(requests).toHaveLength(4);
+      expect(diagnostics().filter(line => line.startsWith("lost capture "))).toEqual([]);
+      await act(async () => pointerAs(3, svg, "lostpointercapture", secondGrab.sx, secondGrab.sy - 8, 0));
+      expect(requests).toHaveLength(4);
+      await act(async () => finishSettle());
+      await vi.waitFor(() => expect(types()).toEqual([...settledTypes, "beginDrag", "updateDrag", "endDrag"]));
+      for (const request of requests) {
+        if (request.type === "beginDrag" || request.type === "endDrag") expect(request.atomId).toBe(ids[0]);
+      }
+      expectUpdate(requests[2], [seed[0], seed[1] + 5 / placement.scale, seed[2]]);
+      expectUpdate(requests[5], secondTarget);
+      expectUpdate(requests[8], [settled[0], settled[1] + 8 / placement.scale, settled[2]]);
+      expect(diagnostics().filter(line => line.startsWith("lost capture "))).toEqual(["lost capture 3: queued press released"]);
+    }
+    await finishUndo();
   });
 });

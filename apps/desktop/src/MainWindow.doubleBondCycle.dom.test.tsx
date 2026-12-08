@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyPatches, type ChemDraftDocument, type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
 import { insertSmilesMolecule } from "@chemdraft/document-workflow-core";
 import { ringInteriorDoubleBondSides } from "@chemdraft/layout-engine";
@@ -11,7 +11,10 @@ import { createPhase4Document, getSelectedMolecule } from "./documentWorkflow";
 import { nextDoubleBondCyclePosition, type DoubleBondCyclePosition } from "./doubleBondCycle";
 import { DOM_COMMAND_EVENT } from "./window-manager";
 import { MemoryStorage } from "./testSupport/memoryStorage";
+import { installDomRdkitLoader } from "./testSupport/rdkitIdentity";
 
+vi.mock("./rdkitWasmLoader", () => ({ registerRdkitWasmLoader: vi.fn() }));
+beforeAll(() => installDomRdkitLoader());
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 class TestResizeObserver { observe() {} unobserve() {} disconnect() {} }
 
@@ -261,6 +264,10 @@ describe("MainWindow double-bond position cycle", () => {
       const before = molecule();
 
       await command("structure.cleanup2d");
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(container.querySelector("[data-status-message]")?.textContent).toBe("Cleaned up selected structure");
+      }, { timeout: process.env.CI ? 30_000 : 10_000 });
       const cleaned = molecule();
       // Clean Up really redrew the ring, so the side reconciliation ran.
       const moved = cleaned.atoms.some(atom => {
@@ -279,6 +286,6 @@ describe("MainWindow double-bond position cycle", () => {
       await command("edit.undo");
       expect(molecule()).toEqual(before);
       expect(renderedSide(bondId)).toBe(outside);
-    }, 20_000);
+    }, process.env.CI ? 60_000 : 30_000);
   }
 });

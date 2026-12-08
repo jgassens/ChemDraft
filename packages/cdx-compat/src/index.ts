@@ -54,6 +54,12 @@ import { planMoleculeAtomLabels } from "@chemdraft/layout-engine";
 import { atomDerivedHydrogenCount, nativeBondOrderResolution, nativeElementFromAtomLabel } from "@chemdraft/layout-engine";
 import { sha256Hex, utf8Bytes, utf8String } from "./sha256";
 import { PROPS } from "./cdxTags";
+import { canonicalReactionStepAtomMap, reactionStepAtomMapAttributes, resolveReactionStepAtomMaps } from "./reactionAtomMaps";
+export {
+  describeDroppedAtomMapEdges, reactionStepAtomMapAttributes, reactionStepAttributes, resolveReactionStepAtomMaps,
+  type DroppedReactionStepAtomMapEdge, type ReactionStepAtomMapAttribute, type ReactionStepAtomMapEdge,
+  type ReactionStepAtomMapResolution, type ReactionStepAtomRef
+} from "./reactionAtomMaps";
 import { cdxmlLimits } from "./cdxmlLimits";
 import { addImportedRadicalMarks } from "./importedRadicalMarks";
 import { isStandardAtomRadicalMark, standardRadicalMarkPageIndex, type StandardRadicalMarkPageIndex } from "./standardRadicalMarks";
@@ -180,6 +186,12 @@ export function exportDocumentToCdx(document: ChemDraftDocument, options: CdxExp
       const point = parseCdxmlXyPoint(x.attrs[alias]);
       const standard = parseCdxmlXyPoint(x.attrs[endpoint]);
       if (point && standard && point.x === standard.x && point.y === standard.y) delete x.attrs[alias];
+    }
+    // Binary Closed is a presence-only flag, so an explicit Closed="no" cannot be written. Without it
+    // the import reads the closed bit of CurveType, and an explicitly open curve would reopen closed.
+    if (x.name === "curve" && x.attrs.Closed !== undefined && !cdxmlCurveIsClosed(x.attrs)) {
+      const curveType = parseInteger(x.attrs.CurveType?.trim());
+      if (curveType !== undefined && curveType & CDX_CURVE_TYPE_CLOSED) x.attrs.CurveType = String(curveType & ~CDX_CURVE_TYPE_CLOSED);
     }
     x.kids = x.kids.filter((child) => {
       if (child.name === "objecttag" && child.attrs.Name?.startsWith(ChemDraftObjectTagPrefix)) {
@@ -346,6 +358,8 @@ interface VisibleExportContext {
   crossingFrontKeysByRefKey: Map<string, { front: number; back: number }>;
   /** Built on the page's first radical-dot check (isStandardAtomRadicalMark), then reused. */
   radicalMarks?: StandardRadicalMarkPageIndex;
+  /** Atom ids of each molecule, built on a molecule's first lone-pair check (moleculeHasAtom). */
+  atomIdSets?: Map<MoleculeObject, Set<string>>;
 }
 
 interface UnknownObjectExportDiagnostics {
@@ -1366,7 +1380,7 @@ function buildVisiblePageChildren(page: DocumentPage, pageBackgroundColor: strin
   const visibleChildren = page.objects.filter(object => !groupedIds.has(object.id)).map(emit).filter(Boolean);
   // Cyclic or multiply-owned native groups still export each drawable at most once.
   for (const object of page.objects) if (!emitted.has(object.id)) visibleChildren.push(emit(object));
-  visibleChildren.push(...exportReactionSchemes(page, context.ids, allocator, warnings, objectsById));
+  visibleChildren.push(...exportReactionSchemes(page, context, allocator, warnings, objectsById));
   visibleChildren.push(...exportBracketPairs(page, context, allocator, warnings));
   return visibleChildren.length > 0 ? `\n${visibleChildren.map((child) => indent(child, 4)).join("\n")}\n  ` : "";
 }
@@ -1516,10 +1530,82 @@ function importReactionStep(
   };
 }
 
+/**
+ * An expanded abbreviation's attachment atom has two source ids, the abbreviation node's and the nested
+ * atom's own, but its molecule keeps one (`cdxmlAtomIdsByAtomId`). A map id is renamed to the kept id
+ * only when the page anchor of the kept id is the same atom of the same molecule; an id without a unique
+ * anchor stays as written and is resolved, or dropped with a warning, later. Only the text of the
+ * atom-map step attributes changes.
+ */
+function canonicalizeImportedReactionStepAtomMaps(
+  reaction: ReactionObject, anchors: ReadonlyMap<string, Anchor | undefined>, objects: ReadonlyMap<string, DocumentObject>
+): void {
+  const attributes = reaction.compatibility?.unknown.cdxmlStepAttributes;
+  if (!isRecord(attributes)) return;
+  const keptIdsByMolecule = new Map<string, Record<string, string>>();
+  const keptIds = (objectId: string) => {
+    let kept = keptIdsByMolecule.get(objectId);
+    if (kept === undefined) {
+      const molecule = objects.get(objectId);
+      kept = molecule?.type === "molecule" ? preservedCurveAttributes(molecule.compatibility?.unknown.cdxmlAtomIdsByAtomId) : {};
+      keptIdsByMolecule.set(objectId, kept);
+    }
+    return kept;
+  };
+  const keptSourceId = (sourceId: string) => {
+    const anchor = anchors.get(sourceId);
+    if (anchor?.kind !== "atom" || anchor.objectId === undefined || anchor.atomId === undefined) return undefined;
+    const kept = keptIds(anchor.objectId)[anchor.atomId];
+    if (kept === undefined || kept === sourceId) return undefined;
+    const keptAnchor = anchors.get(kept);
+    return keptAnchor?.kind === "atom" && keptAnchor.objectId === anchor.objectId && keptAnchor.atomId === anchor.atomId ? kept : undefined;
+  };
+  for (const attribute of reactionStepAtomMapAttributes) {
+    const text = attributes[attribute];
+    if (typeof text !== "string") continue;
+    const canonical = canonicalReactionStepAtomMap(text, keptSourceId);
+    if (canonical !== text) attributes[attribute] = canonical;
+  }
+}
+
+/**
+ * Rewrites a step's atom-map lists to the node ids its atoms were exported with. A stored id names an
+ * atom of the step's own components (`resolveReactionStepAtomMaps`), so a copied step writes the
+ * copy's nodes and a step whose atoms were renumbered (a copy written first claimed their source
+ * ids) still writes its own. A pair that cannot be resolved, or whose atom was not written, is
+ * dropped with a warning rather than written pointing at another atom.
+ */
+function exportReactionStepAtomMaps(
+  reaction: ReactionObject, attributes: Record<string, string>, context: VisibleExportContext,
+  warnings: CompatibilityConversionWarning[], objects: ReadonlyMap<string, DocumentObject>
+): void {
+  for (const resolution of resolveReactionStepAtomMaps(reaction, objects)) {
+    const { attribute } = resolution;
+    if (attributes[attribute] === undefined) continue;
+    const exported: string[] = [];
+    const dropped = [...resolution.dropped];
+    for (const edge of resolution.edges) {
+      const [fromNode, toNode] = [edge.from, edge.to].map(end => context.atomIdsByObjectId.get(end.objectId)?.get(end.atomId));
+      if (fromNode !== undefined && toNode !== undefined) exported.push(fromNode, toNode);
+      else dropped.push({ sourceIds: [edge.from.sourceId, edge.to.sourceId], reason: "its atom was not written" });
+    }
+    if (dropped.length) {
+      warnings.push({ code: "cdxml.reaction_atom_map_pair_dropped", sourceObjectId: reaction.id,
+        message: `Reaction ${reaction.id}: ${dropped.length} atom-map pair${dropped.length === 1 ? " was" : "s were"} dropped from ${attribute} ` +
+          `on export (${dropped.map(edge => `${edge.sourceIds.join("→")}: ${edge.reason}`).join("; ")}); it is not written pointing at another atom.` });
+    }
+    const value = exported.join(" ");
+    if (!value) delete attributes[attribute];
+    // Keep the source text (its whitespace too) when every pair is written with its source ids.
+    else if (splitCdxmlIdList(attributes[attribute]).join(" ") !== value) attributes[attribute] = value;
+  }
+}
+
 function exportReactionSchemes(
-  page: DocumentPage, ids: Map<string, string>, allocator: IdAllocator,
+  page: DocumentPage, context: VisibleExportContext, allocator: IdAllocator,
   warnings: CompatibilityConversionWarning[], objects: ReadonlyMap<string, DocumentObject>
 ): string[] {
+  const ids = context.ids;
   const schemes = new Map<string, { id: string; attributes: Record<string, string>; reactions: ReactionObject[] }>();
   for (const reaction of page.objects) {
     if (reaction.type !== "reaction") continue;
@@ -1549,6 +1635,7 @@ function exportReactionSchemes(
           message: `Reaction ${reaction.id} has unrecognized source child content preserved only in the native payload.` });
       }
       if (reaction.mappingState === "absent") delete attributes.ReactionStepAtomMap;
+      exportReactionStepAtomMaps(reaction, attributes, context, warnings, objects);
       for (const attribute of Object.keys(attributes)) {
         // Opaque atom-map lists follow the same nonempty-list rule as interpreted step lists.
         if (attribute.startsWith("ReactionStep") && !attributes[attribute].trim()) {
@@ -1557,7 +1644,9 @@ function exportReactionSchemes(
         }
         if (attribute.startsWith("ReactionStep") && !reactionListAttributes.some(known => known === attribute)) {
           warnings.push({ code: "cdxml.reaction_step_attribute_preserved", sourceObjectId: reaction.id,
-            message: `Reaction ${reaction.id}: ${attribute} is exported opaquely from source metadata; it has not been interpreted or updated for native edits.` });
+            message: reactionStepAtomMapAttributes.some(name => name === attribute)
+              ? `Reaction ${reaction.id}: ${attribute} is written from source metadata with each pair pointed at the nodes its atoms were exported as; pairs are not added or re-derived after native edits.`
+              : `Reaction ${reaction.id}: ${attribute} is exported opaquely from source metadata; it has not been interpreted or updated for native edits.` });
         }
       }
       const references = isRecord(source?.cdxmlStepReferences) ? source.cdxmlStepReferences : {};
@@ -1631,6 +1720,15 @@ function exportReactionSchemes(
   });
 }
 
+/** Whether a molecule has an atom with this id, from a per-molecule id set built once per export
+ * (a scan of `molecule.atoms` per lone pair made a fragment of many lone-pair atoms quadratic). */
+function moleculeHasAtom(molecule: MoleculeObject, atomId: string, context: VisibleExportContext): boolean {
+  const cache = context.atomIdSets ??= new Map();
+  let ids = cache.get(molecule);
+  if (!ids) cache.set(molecule, ids = new Set(molecule.atoms.map(atom => atom.id)));
+  return ids.has(atomId);
+}
+
 function exportLonePair(
   mark: ElectronMarkObject, context: VisibleExportContext, allocator: IdAllocator,
   objects: ReadonlyMap<string, DocumentObject>
@@ -1643,7 +1741,7 @@ function exportLonePair(
   if (mark.anchor.kind === "atom") {
     const { objectId, atomId } = mark.anchor;
     const molecule = objectId && objects.get(objectId);
-    if (!atomId || !molecule || molecule.type !== "molecule" || !molecule.atoms.some(atom => atom.id === atomId)) return undefined;
+    if (!atomId || !molecule || molecule.type !== "molecule" || !moleculeHasAtom(molecule, atomId, context)) return undefined;
     const nodeId = idFor(atomIdsForMolecule(molecule, context, allocator), atomId, allocator);
     attachment = `<represent object="${nodeId}" attribute="Radical"/>`;
   } else if (mark.anchor.kind !== "point") return undefined;
@@ -2209,9 +2307,11 @@ function exportMoleculeObject(
   const labels = hasIsotopes
     ? new Map(planMoleculeAtomLabels(molecule).map((plan) => [plan.atom.id, plan.layout.runs]))
     : undefined;
+  // Read once per molecule: filtering the source id map for every atom made a large fragment quadratic.
+  const sourceAtomIds = preservedCurveAttributes(molecule.compatibility?.unknown.cdxmlAtomIdsByAtomId);
   const atomLines = molecule.atoms.map((atom) => {
     const nodeId = idFor(atomIds, atom.id, allocator);
-    const sourceAtomId = preservedCurveAttributes(molecule.compatibility?.unknown.cdxmlAtomIdsByAtomId)[atom.id];
+    const sourceAtomId = sourceAtomIds[atom.id];
     if (sourceAtomId) context.sourceIds.set(sourceAtomId, nodeId);
     // An element symbol chemists write on bonds — "Ar" (aryl), "Ac", "Pr", "Ts" — typed as a label is
     // not that element on a bonded atom. Writing its atomic number would hand every CDXML reader
@@ -4283,8 +4383,10 @@ function importPageObjects(
   pendingSteps.forEach(({ scheme, schemeIndex, step, stepIndex }) => {
     const reaction = importReactionStep(scheme, step, pageIndex, schemeIndex, stepIndex,
       rootsBySourceId, objectsById, supersededBySourceId, warnings, sourceFormat);
-    if (reaction) objects.push(reaction);
-    else {
+    if (reaction) {
+      canonicalizeImportedReactionStepAtomMaps(reaction, context.atomAnchorsBySourceId, objectsById);
+      objects.push(reaction);
+    } else {
       warnings.push({ code: "cdxml.reaction_step_preserved", sourceObjectId: step.attributes.id,
         message: `${sourceFormat} step ${step.attributes.id ?? "(unknown)"} has no resolvable arrow, reactant or product links; preserved as an unknown compatibility object instead of an empty native reaction.` });
       objects.push(importUnknownCompatibilityObject(step, pageIndex, objectIndex++, sourceFormat));
@@ -4438,10 +4540,25 @@ function applyImportTransformToPageObjects(
     return page;
   }
 
-  return {
-    ...page,
-    objects: page.objects.map((object) => transposeImportedObject(object))
-  };
+  // A group's frame was the union of its members before the transpose. Members tagged x-first are not
+  // swapped, so the swapped group box no longer encloses them. Members precede their group in page
+  // order (a nested group included), so each group takes the union of its already transformed members.
+  const transformedById = new Map<string, DocumentObject>();
+  const objects = page.objects.map((source) => {
+    let object = transposeImportedObject(source);
+    if (object.type === "group") {
+      const bounds = unionObjectBounds(object.childObjectIds.flatMap((id) => {
+        const member = transformedById.get(id);
+        return member === undefined ? [] : [member];
+      }));
+      if (bounds !== undefined) {
+        object = { ...object, ...bounds };
+      }
+    }
+    transformedById.set(object.id, object);
+    return object;
+  });
+  return { ...page, objects };
 }
 
 /**
@@ -4540,13 +4657,20 @@ function transposePoint(point: Point): Point {
 interface ExpandedCdxmlNodes {
   atomElements: XmlElementView[];
   bondElements: XmlElementView[];
-  /** Abbreviation node id -> the nested atom id its outer bonds should attach to. */
-  attachmentByCdxmlId: Map<string, string>;
-  /** Abbreviation node id -> the label to keep when the nested fragment could not be expanded. */
-  literalLabelByCdxmlId: Map<string, string>;
+  /**
+   * Every expanded abbreviation (an alias), inner ones before the abbreviation holding them, with
+   * the id its connection point names in its nested fragment, if it has one. A list, never a map
+   * keyed by id: two aliases carrying one id are both kept, so `resolveCdxmlFragmentSourceIds` sees
+   * the clash. An abbreviation without an attachment is listed too: it still carries its id.
+   */
+  aliases: { aliasCdxmlId: string; attachmentCdxmlId?: string }[];
+  /** Node -> the label it keeps as a literal one. Keyed by the node itself, never by its id. */
+  literalLabelByNode: Map<XmlElementView, string>;
   abbreviations: {
     source: XmlElementView;
-    atomCdxmlIds: string[];
+    /** The expanded nodes this abbreviation stands for, by element: membership never resolves an id. */
+    atomNodes: XmlElementView[];
+    /** The id its connection point names; resolved, like every id, by `resolveCdxmlFragmentSourceIds`. */
     attachmentCdxmlId?: string;
     expanded: boolean;
     depth: number;
@@ -4561,8 +4685,8 @@ function expandCdxmlAbbreviationNodes(
 ): ExpandedCdxmlNodes {
   const expandedAtoms: XmlElementView[] = [];
   const expandedBonds: XmlElementView[] = [...bondElements];
-  const attachmentByCdxmlId = new Map<string, string>();
-  const literalLabelByCdxmlId = new Map<string, string>();
+  const aliases: ExpandedCdxmlNodes["aliases"] = [];
+  const literalLabelByNode = new Map<XmlElementView, string>();
   const abbreviations: ExpandedCdxmlNodes["abbreviations"] = [];
 
   for (const atomElement of atomElements) {
@@ -4578,9 +4702,9 @@ function expandCdxmlAbbreviationNodes(
         (statedElement === undefined || atomicNumberForElementSymbol(statedElement) === undefined) && cdxmlAtomLabelText(atomElement);
       if (["Nickname", "Fragment", "Formula", "GenericNickname", "Monomer", "4", "5", "6", "7", "14"].includes(atomElement.attributes.NodeType) || unspecifiedLabel) {
         const label = cdxmlAtomLabelText(atomElement);
-        literalLabelByCdxmlId.set(nodeId, label ?? "*");
+        literalLabelByNode.set(atomElement, label ?? "*");
         // Keep the source kind, charge, annotations and label runs for visible interchange.
-        abbreviations.push({ source: atomElement, atomCdxmlIds: [nodeId], expanded: false, depth });
+        abbreviations.push({ source: atomElement, atomNodes: [atomElement], expanded: false, depth });
         warnings.push({
           code: "cdxml.abbreviation_not_expanded",
           sourceObjectId: nodeId,
@@ -4590,7 +4714,7 @@ function expandCdxmlAbbreviationNodes(
         });
       } else if (depth > 0) {
         // Live atoms inside rebuilt superatoms need the same attribute merge as literal nodes.
-        abbreviations.push({ source: atomElement, atomCdxmlIds: [nodeId], expanded: false, depth });
+        abbreviations.push({ source: atomElement, atomNodes: [atomElement], expanded: false, depth });
       }
       continue;
     }
@@ -4626,9 +4750,9 @@ function expandCdxmlAbbreviationNodes(
         message: `Kept abbreviation node ${nodeId}${label ? ` ("${label}")` : ""} as ${keptAs}: ${notExpandableReason}`
       });
       expandedAtoms.push(atomElement);
-      abbreviations.push({ source: atomElement, atomCdxmlIds: [nodeId], expanded: false, depth });
+      abbreviations.push({ source: atomElement, atomNodes: [atomElement], expanded: false, depth });
       if (label) {
-        literalLabelByCdxmlId.set(nodeId, label);
+        literalLabelByNode.set(atomElement, label);
       }
       continue;
     }
@@ -4642,24 +4766,26 @@ function expandCdxmlAbbreviationNodes(
     );
     expandedAtoms.push(...inner.atomElements);
     expandedBonds.push(...inner.bondElements);
-    inner.attachmentByCdxmlId.forEach((value, key) => attachmentByCdxmlId.set(key, value));
-    inner.literalLabelByCdxmlId.forEach((value, key) => literalLabelByCdxmlId.set(key, value));
-    const attachmentCdxmlId = attachment === undefined ? undefined : inner.attachmentByCdxmlId.get(attachment) ?? attachment;
+    aliases.push(...inner.aliases);
+    inner.literalLabelByNode.forEach((value, node) => literalLabelByNode.set(node, value));
     if (!label) warnings.push({ code: "cdxml.abbreviation_label_missing",
       message: `Expanded abbreviation node ${nodeId} has no label text; its source node is retained as compatibility data.` });
     abbreviations.push({ source: atomElement, expanded: true, depth,
-      atomCdxmlIds: inner.atomElements.map(atom => atom.attributes.id ?? ""), attachmentCdxmlId });
+      atomNodes: inner.atomElements, attachmentCdxmlId: attachment });
     abbreviations.push(...inner.abbreviations);
-    if (attachment !== undefined) {
-      attachmentByCdxmlId.set(nodeId, inner.attachmentByCdxmlId.get(attachment) ?? attachment);
+    // Every expanded wrapper carries its own id, attached or not, so a clash with it is always seen.
+    // The attachment may name a nested abbreviation; the chain is followed when ids are resolved.
+    // A wrapper with neither an id nor an attachment carries nothing and names nothing.
+    if (nodeId !== "" || attachment !== undefined) {
+      aliases.push({ aliasCdxmlId: nodeId, ...(attachment === undefined ? {} : { attachmentCdxmlId: attachment }) });
     }
   }
 
   return {
     atomElements: expandedAtoms,
     bondElements: expandedBonds,
-    attachmentByCdxmlId,
-    literalLabelByCdxmlId,
+    aliases,
+    literalLabelByNode,
     abbreviations
   };
 }
@@ -4669,6 +4795,85 @@ function cdxmlAtomLabelText(atomElement: XmlElementView): string | undefined {
   const labelElement = childElements(atomElement, "t")[0];
   const text = labelElement ? textContent(labelElement.children).trim() : "";
   return text || atomElement.attributes.GenericNickname?.trim() || undefined;
+}
+
+/**
+ * A fragment's one resolution of source ids (AGENTS.md §7), decided before anything reads an id and
+ * independent of node order. Phase A counts, in a single pass, every carrier of an id: each node of
+ * the expanded fragment (plain atoms, expanded abbreviation internals, kept abbreviations) and each
+ * expanded abbreviation (an alias), with or without an attachment. Attachment ids are references, not carriers. Phase B reads only
+ * those counts: an id names a node only when exactly one carrier holds it and that carrier is a node;
+ * an alias names an atom only when its own id and its attachment id (followed through nested
+ * aliases) both resolve. Nothing is decided while the counts are still incomplete, so the order in
+ * which nodes or aliases appear cannot change the result.
+ */
+interface CdxmlSourceIdResolution {
+  /** Source id -> index of the one node it names. Node ids in node order, then aliases in expansion order. */
+  nodeIndexBySourceId: Map<string, number>;
+  /** How many nodes and aliases of the fragment carry each id. */
+  carrierCountBySourceId: Map<string, number>;
+  /** Alias id -> why a reference to it names no atom, when the reason is a shared id. */
+  aliasProblemById: Map<string, string>;
+  /** The literal label each node keeps: its own, never one looked up through an id. */
+  literalLabels: readonly (string | undefined)[];
+}
+
+function resolveCdxmlFragmentSourceIds(
+  nodes: readonly { sourceId: string; literalLabel?: string }[],
+  aliases: readonly { aliasCdxmlId: string; attachmentCdxmlId?: string }[]
+): CdxmlSourceIdResolution {
+  // Phase A: every carrier of every id, counted once over the whole fragment.
+  const carrierCountBySourceId = new Map<string, number>();
+  const count = (id: string) => carrierCountBySourceId.get(id) ?? 0;
+  for (const node of nodes) carrierCountBySourceId.set(node.sourceId, count(node.sourceId) + 1);
+  for (const alias of aliases) carrierCountBySourceId.set(alias.aliasCdxmlId, count(alias.aliasCdxmlId) + 1);
+
+  // Phase B: resolution from the finished counts only.
+  const nodeIndexBySourceId = new Map<string, number>();
+  nodes.forEach((node, index) => {
+    if (count(node.sourceId) === 1) nodeIndexBySourceId.set(node.sourceId, index);
+  });
+  const uniqueAliasById = new Map(aliases.filter(alias => count(alias.aliasCdxmlId) === 1)
+    .map(alias => [alias.aliasCdxmlId, alias]));
+  const aliasProblemById = new Map<string, string>();
+  for (const alias of aliases) {
+    if (count(alias.aliasCdxmlId) > 1) {
+      aliasProblemById.set(alias.aliasCdxmlId, "an id carried by an expanded abbreviation and by another node; " +
+        "it was not joined to either and was skipped.");
+    }
+  }
+  const aliasOutcome = new Map<string, { nodeIndex?: number; problem?: string }>();
+  const resolveAlias = (alias: { aliasCdxmlId: string; attachmentCdxmlId?: string }, visiting: Set<string>): { nodeIndex?: number; problem?: string } => {
+    const known = aliasOutcome.get(alias.aliasCdxmlId);
+    if (known) return known;
+    // A cycle of abbreviations naming each other resolves to nothing; no shared id caused it.
+    if (visiting.has(alias.aliasCdxmlId)) return {};
+    visiting.add(alias.aliasCdxmlId);
+    const attachment = alias.attachmentCdxmlId;
+    let outcome: { nodeIndex?: number; problem?: string } = {};
+    if (attachment === undefined) {
+      // An abbreviation with no attachment names no atom; it only carries its id.
+    } else if (count(attachment) > 1) {
+      outcome = { problem: `an expanded abbreviation whose attachment atom id ${attachment} is carried by ` +
+        `${count(attachment)} nodes of its fragment; it was not joined to any of them and was skipped.` };
+    } else if (nodeIndexBySourceId.has(attachment)) {
+      outcome = { nodeIndex: nodeIndexBySourceId.get(attachment) };
+    } else {
+      const nested = uniqueAliasById.get(attachment);
+      const inner = nested ? resolveAlias(nested, visiting) : {};
+      outcome = inner.problem ? { problem: `an expanded abbreviation attached through node ${attachment}, ${inner.problem}` } : inner;
+    }
+    visiting.delete(alias.aliasCdxmlId);
+    aliasOutcome.set(alias.aliasCdxmlId, outcome);
+    return outcome;
+  };
+  for (const alias of aliases) {
+    if (count(alias.aliasCdxmlId) !== 1) continue;
+    const outcome = resolveAlias(alias, new Set());
+    if (outcome.nodeIndex !== undefined) nodeIndexBySourceId.set(alias.aliasCdxmlId, outcome.nodeIndex);
+    else if (outcome.problem !== undefined) aliasProblemById.set(alias.aliasCdxmlId, outcome.problem);
+  }
+  return { nodeIndexBySourceId, carrierCountBySourceId, aliasProblemById, literalLabels: nodes.map(node => node.literalLabel) };
 }
 
 function importFragment(
@@ -4699,19 +4904,31 @@ function importFragment(
   }
 
   const objectId = `cdxml_molecule_${pageIndex + 1}_${objectIndex}`;
-  const atomIdByCdxmlId = new Map<string, string>();
+  const atomIdAt = (atomIndex: number) => `atom_${String(atomIndex + 1).padStart(3, "0")}`;
+  // One resolution of source ids per fragment, decided before any reference is read and before any
+  // atom is built (`resolveCdxmlFragmentSourceIds`). Every consumer below (literal labels, bond
+  // endpoints, abbreviation aliases, double-bond sides, superatom attachments, the retained id map and
+  // lone-pair anchors) reads `atomIdBySourceId` or this resolution and nothing else, so no reference
+  // resolves to the last of several nodes. A node without an id is keyed by its generated atom id.
+  const nodeSourceIds = atomElements.map((atomElement, atomIndex) => atomElement.attributes.id ?? atomIdAt(atomIndex));
+  const resolution = resolveCdxmlFragmentSourceIds(
+    atomElements.map((atomElement, atomIndex) => ({ sourceId: nodeSourceIds[atomIndex],
+      literalLabel: expansion.literalLabelByNode.get(atomElement) })),
+    expansion.aliases);
+  const carrierCount = (cdxmlId: string) => resolution.carrierCountBySourceId.get(cdxmlId) ?? 0;
+  const duplicatedNodeId = (cdxmlId: string | undefined) => cdxmlId !== undefined && carrierCount(cdxmlId) > 1;
+  const atomIdBySourceId = new Map([...resolution.nodeIndexBySourceId].map(([sourceId, atomIndex]) => [sourceId, atomIdAt(atomIndex)]));
   const cdxmlAtomStereochemistryByAtomId: Record<string, { assignment: "R" | "S"; cdxmlAtomId: string; geometry?: string }> = {};
   const statedHydrogensByAtomId = new Map<string, number>();
   const atomLabelColors: Record<string, string> = {};
   const bondColors: Record<string, string> = {};
   const atoms: MoleculeAtom[] = atomElements.map((atomElement, atomIndex) => {
-    const atomId = `atom_${String(atomIndex + 1).padStart(3, "0")}`;
+    const atomId = atomIdAt(atomIndex);
     const cdxmlId = atomElement.attributes.id ?? atomId;
     const label = childElements(atomElement, "t")[0];
     const labelRun = label ? childElements(label, "s")[0] : undefined;
     const color = colorForCdxmlIndex(labelRun?.attributes.color ?? label?.attributes.color ?? atomElement.attributes.color ?? fragment.attributes.color, context.colorTable);
     if (color) atomLabelColors[atomId] = color;
-    atomIdByCdxmlId.set(cdxmlId, atomId);
     const statedHydrogensText = atomElement.attributes.NumHydrogens;
     const statedHydrogens = statedHydrogensText?.trim() ? parseInteger(statedHydrogensText) : undefined;
     if (statedHydrogens !== undefined && statedHydrogens >= 0) {
@@ -4732,7 +4949,13 @@ function importFragment(
     const z = spatial && Math.abs(cdxmlToCssPx(spatial[0]) - point.x) < 0.0001 &&
       Math.abs(cdxmlToCssPx(spatial[1]) - point.y) < 0.0001 ? cdxmlToCssPx(spatial[2]) : undefined;
     const labelPoint = cdxmlAtomLabelPoint(atomElement);
-    const literalLabel = expansion.literalLabelByCdxmlId.get(cdxmlId);
+    const literalLabel = resolution.literalLabels[atomIndex];
+    if (literalLabel !== undefined && duplicatedNodeId(cdxmlId)) {
+      // The label is this node's own; a node sharing its id keeps its own element (AGENTS.md §7).
+      warnings.push({ code: "cdxml.atom_label_id_duplicated", sourceObjectId: objectId, atomIds: [atomId],
+        message: `${context.sourceFormat} node ${cdxmlId} ("${literalLabel}") shares its id with ${carrierCount(cdxmlId) - 1} other ` +
+          `node${carrierCount(cdxmlId) === 2 ? "" : "s"} of its fragment; the label was kept on that node only, and no node sharing the id took it.` });
+    }
     let element = elementFromCdxmlAtom(atomElement.attributes.Element);
     if (element === undefined) {
       // Kept as an unknown atom with its bonds, never carbon: the file names no element here, and
@@ -4766,32 +4989,32 @@ function importFragment(
       ...(labelPoint ? { labelOffset: { x: labelPoint.x - point.x, y: labelPoint.y - point.y } } : {})
     };
   });
-  // A bond drawn to an abbreviation now lands on the atom its connection point marked — the sulfur
-  // of an expanded SO3, not the vanished node. When another node, or another expanded abbreviation,
-  // carries the same id, a bond naming that id could mean either, so it resolves to neither and is
-  // skipped with a warning, as a lone pair naming a shared id stays unattached.
-  const nodeCdxmlIds = new Set(atomElements.flatMap(atomElement => atomElement.attributes.id ?? []));
-  const expandedCountByCdxmlId = new Map<string, number>();
-  for (const item of expansion.abbreviations) {
-    const id = item.source.attributes.id;
-    if (item.expanded && id !== undefined) expandedCountByCdxmlId.set(id, (expandedCountByCdxmlId.get(id) ?? 0) + 1);
+  // How warnings name an atom: its own source id, or the abbreviation id that stands for it.
+  const cdxmlIdByAtomId = new Map(atoms.map((atom, atomIndex) => [atom.id, nodeSourceIds[atomIndex]]));
+  // A bond drawn to an expanded abbreviation lands on the atom its connection point marked: the
+  // sulfur of an expanded SO3, not the vanished node. Where the resolution found the alias ambiguous,
+  // a bond naming it is skipped with a warning saying why (`ambiguousAliasIds`).
+  for (const alias of expansion.aliases) {
+    const atomId = atomIdBySourceId.get(alias.aliasCdxmlId);
+    // Resolved only when no node carries its id, so this never renames a node's own atom.
+    if (atomId !== undefined) cdxmlIdByAtomId.set(atomId, alias.aliasCdxmlId);
   }
-  const ambiguousAliasIds = new Set<string>();
-  expansion.attachmentByCdxmlId.forEach((attachmentCdxmlId, abbreviationCdxmlId) => {
-    if (nodeCdxmlIds.has(abbreviationCdxmlId) || (expandedCountByCdxmlId.get(abbreviationCdxmlId) ?? 0) > 1) {
-      ambiguousAliasIds.add(abbreviationCdxmlId);
-      return;
-    }
-    const atomId = atomIdByCdxmlId.get(attachmentCdxmlId);
-    if (atomId) {
-      atomIdByCdxmlId.set(abbreviationCdxmlId, atomId);
-    }
+  /** Alias id -> why a bond naming it was skipped. */
+  const ambiguousAliasIds = resolution.aliasProblemById;
+  const resolvedAtomId = (cdxmlId: string | undefined) => cdxmlId === undefined ? undefined : atomIdBySourceId.get(cdxmlId);
+  const atomById = new Map(atoms.map((atom) => [atom.id, atom]));
+  const atomForSourceId = (cdxmlId: string | undefined) => {
+    const atomId = resolvedAtomId(cdxmlId);
+    return atomId === undefined ? undefined : atomById.get(atomId);
+  };
+  // A bond whose end resolves to no atom, or to none of several, joins nothing (skipped below, with
+  // a warning). Circular-ordering sides read only the bonds kept: two ends resolving to two atoms.
+  const bondEndpoint = (cdxmlId: string | undefined) => resolvedAtomId(cdxmlId) ?? "";
+  const retainedBondElements = bondElements.filter((bondElement) => {
+    const fromAtomId = resolvedAtomId(bondElement.attributes.B);
+    const toAtomId = resolvedAtomId(bondElement.attributes.E);
+    return fromAtomId !== undefined && toAtomId !== undefined && fromAtomId !== toAtomId;
   });
-  const bondEndpoint = (cdxmlId: string | undefined) =>
-    cdxmlId !== undefined && ambiguousAliasIds.has(cdxmlId) ? "" : atomIdByCdxmlId.get(cdxmlId ?? "") ?? cdxmlId ?? "";
-  const atomByCdxmlId = new Map<string, MoleculeAtom>(
-    atomElements.map((atomElement, atomIndex) => [atomElement.attributes.id ?? atoms[atomIndex].id, atoms[atomIndex]])
-  );
   const cdxmlIdByBondId = new Map<string, string>();
   const cdxmlUnknownBondOrdersByBondId: Record<string, string> = {};
   const dashedSingleBondIds: string[] = [];
@@ -4812,8 +5035,12 @@ function importFragment(
     };
     const ambiguousEnd = [bondElement.attributes.B, bondElement.attributes.E].find(id => id !== undefined && ambiguousAliasIds.has(id));
     if (ambiguousEnd !== undefined) warnings.push({ code: "cdxml.bond_alias_id_ambiguous", sourceObjectId: objectId,
-      message: `${context.sourceFormat} bond ${bondElement.attributes.id ?? bondId} names node ${ambiguousEnd}, an id carried by an ` +
-        "expanded abbreviation and by another node; it was not joined to either and was skipped." });
+      message: `${context.sourceFormat} bond ${bondElement.attributes.id ?? bondId} names node ${ambiguousEnd}, ${ambiguousAliasIds.get(ambiguousEnd)}` });
+    const duplicatedEnd = ambiguousEnd === undefined
+      ? [bondElement.attributes.B, bondElement.attributes.E].find(duplicatedNodeId) : undefined;
+    if (duplicatedEnd !== undefined) warnings.push({ code: "cdxml.bond_node_id_duplicated", sourceObjectId: objectId,
+      message: `${context.sourceFormat} bond ${bondElement.attributes.id ?? bondId} names node ${duplicatedEnd}, an id carried by ` +
+        `${carrierCount(duplicatedEnd)} nodes of its fragment; it was not joined to any of them and was skipped.` });
     const cdxmlBondId = bondElement.attributes.id ?? bondId;
     const ref = { objectId, bondId };
     context.bondRefsByCdxmlId.set(cdxmlBondId, ref);
@@ -4832,7 +5059,7 @@ function importFragment(
     const explicitSide = doubleBondSideFromCdxmlDoublePosition(bondElement.attributes.DoublePosition);
     if (order === "double" && explicitSide) explicitPositionIds.add(bondId);
     const doubleBondSide = explicitSide
-      ?? (order === "double" ? doubleBondSideFromCircularOrdering(bondElement, bondElements, atomByCdxmlId) : undefined);
+      ?? (order === "double" ? doubleBondSideFromCircularOrdering(bondElement, retainedBondElements, atomForSourceId) : undefined);
     if (doubleBondSide) {
       bond.display = { ...(bond.display ?? {}), doubleBondSide };
     }
@@ -4949,8 +5176,9 @@ function importFragment(
   // ordinary atom's stated count is decided by `keepStatedHydrogens` once those are in place.
   const aromaticAtomIds = new Set(normalizedBonds.flatMap((bond) =>
     bond.order === "aromatic" ? [bond.fromAtomId, bond.toAtomId] : []));
+  const atomIdByNode = new Map(atomElements.map((atomElement, atomIndex) => [atomElement, atoms[atomIndex].id]));
   const snapshotAtomIds = new Set(expansion.abbreviations.filter(item => !item.expanded)
-    .flatMap(item => item.atomCdxmlIds.map(id => atomIdByCdxmlId.get(id))));
+    .flatMap(item => item.atomNodes.map(node => atomIdByNode.get(node))));
   const ordinaryStatedAtoms: MoleculeAtom[] = [];
   for (const atom of atoms) {
     const stated = statedHydrogensByAtomId.get(atom.id);
@@ -4961,8 +5189,8 @@ function importFragment(
     }
   }
   warnings.push(...keepStatedHydrogens(ordinaryStatedAtoms, atoms, normalizedBonds,
-    statedHydrogensByAtomId, atomIdByCdxmlId, context.sourceFormat, objectId));
-  warnings.push(...notCountedStatedHydrogens(atoms, normalizedBonds, atomIdByCdxmlId, context.sourceFormat, objectId));
+    statedHydrogensByAtomId, cdxmlIdByAtomId, context.sourceFormat, objectId));
+  warnings.push(...notCountedStatedHydrogens(atoms, normalizedBonds, cdxmlIdByAtomId, context.sourceFormat, objectId));
   const atomStereochemistry = Object.entries(cdxmlAtomStereochemistryByAtomId).map(
     ([atomId, stereo]) => `${atomId}:${stereo.assignment}`
   );
@@ -4992,11 +5220,11 @@ function importFragment(
   // take only atoms/bonds. Superatoms identify a labelled subset of that graph, never extra atoms.
   let superatomIndex = 0;
   const abbreviationRecords = expansion.abbreviations.map(item => ({
-    atomIds: item.atomCdxmlIds.flatMap(id => atomIdByCdxmlId.get(id) ?? []),
+    atomIds: item.atomNodes.flatMap(node => atomIdByNode.get(node) ?? []),
     expanded: item.expanded,
     depth: item.depth,
     ...(!item.expanded ? { nativeState: cdxmlAtomNativeState(
-      atoms.find(atom => atom.id === atomIdByCdxmlId.get(item.atomCdxmlIds[0]))!, atomStereochemistry) } : {}),
+      atoms.find(atom => atom.id === atomIdByNode.get(item.atomNodes[0]))!, atomStereochemistry) } : {}),
     // Superatom metadata has no ID. Retain its original array index as the source association,
     // independently of membership (nested groups can contain exactly the same live atoms).
     ...(item.expanded && cdxmlAtomLabelText(item.source) ? { superatomIndex: superatomIndex++ } : {}),
@@ -5015,7 +5243,7 @@ function importFragment(
     if (!item.expanded || !label) return [];
     const atomIds = abbreviationRecords[index].atomIds;
     const members = new Set(atomIds);
-    const attachmentAtomId = item.attachmentCdxmlId && atomIdByCdxmlId.get(item.attachmentCdxmlId);
+    const attachmentAtomId = resolvedAtomId(item.attachmentCdxmlId);
     const body: MoleculeObject = { id: objectId, type: "molecule", ...bounds, rotation: 0, style: {},
       structure: "", structureFormat: "unknown", superatoms: [], rGroups: [],
       atoms: atoms.filter(atom => members.has(atom.id)),
@@ -5025,14 +5253,8 @@ function importFragment(
       attachmentPoints: attachmentAtomId ? [{ kind: "atom" as const, objectId, atomId: attachmentAtomId }] : [], warnings: [] }];
   });
 
-  // A source id shared by two nodes names neither: keep it out so no reference resolves to one.
-  // Count once: rescanning every node per id made large fragments quadratic.
-  const nodeCountBySourceId = new Map<string, number>();
-  for (const atomElement of atomElements) {
-    const sourceId = atomElement.attributes.id;
-    if (sourceId !== undefined) nodeCountBySourceId.set(sourceId, (nodeCountBySourceId.get(sourceId) ?? 0) + 1);
-  }
-  const uniqueSourceIds = [...atomIdByCdxmlId].filter(([sourceId]) => (nodeCountBySourceId.get(sourceId) ?? 0) < 2);
+  // Only ids that resolve to one atom (`atomIdBySourceId`, decided above) are kept as source ids.
+  const uniqueSourceIds = [...atomIdBySourceId];
   if (context.preserveReactionIds) {
     // Lone pairs resolve through every id, so an expanded abbreviation node (an alias) and its nested
     // attachment atom both name that atom; the reversed map below keeps only one of them. Every
@@ -5056,7 +5278,7 @@ function importFragment(
       // only when none of them is shared, or it may name a guessed atom.
       const resolvedUniquely = findElements(item.source.children, "n").every(node =>
         node.attributes.id === undefined || pageUnique(node.attributes.id));
-      record(aliasId, resolvedUniquely ? atomIdByCdxmlId.get(item.attachmentCdxmlId) : undefined);
+      record(aliasId, resolvedUniquely ? atomIdBySourceId.get(aliasId) : undefined);
     }
   }
 
@@ -5170,13 +5392,20 @@ function doubleBondSideFromCdxmlDoublePosition(value: string | undefined): Doubl
   return undefined;
 }
 
+/** The fragment's one source-id resolution (`atomIdBySourceId` in `importFragment`): an atom, or none. */
+type CdxmlAtomResolver = (cdxmlId: string | undefined) => MoleculeAtom | undefined;
+
+/**
+ * `bondElements` are the bonds the import keeps; ends are compared as the atoms they resolve to, so a
+ * bond the import dropped, or an id several nodes carry, never places a kept double bond.
+ */
 function doubleBondSideFromCircularOrdering(
   bondElement: XmlElementView,
   bondElements: readonly XmlElementView[],
-  atomByCdxmlId: ReadonlyMap<string, MoleculeAtom>
+  atomForSourceId: CdxmlAtomResolver
 ): DoubleBondSide | undefined {
   const ordering = bondElement.attributes.BondCircularOrdering?.trim().split(/\s+/) ?? [];
-  if (ordering.length === 0 || !cdxmlBondIsInCycle(bondElement, bondElements)) {
+  if (ordering.length === 0 || !cdxmlBondIsInCycle(bondElement, bondElements, atomForSourceId)) {
     return undefined;
   }
 
@@ -5190,8 +5419,8 @@ function doubleBondSideFromCircularOrdering(
   // ChemDraw's circular-order slots 0/3 and 1/2 are the same-side pairs for
   // ring double bonds; prefer the first resolvable pair to mimic its auto side.
   return (
-    consistentSideForCircularOrderingGroup([ordering[0], ordering[3]], bondElement, bondElementById, atomByCdxmlId)
-    ?? consistentSideForCircularOrderingGroup([ordering[1], ordering[2]], bondElement, bondElementById, atomByCdxmlId)
+    consistentSideForCircularOrderingGroup([ordering[0], ordering[3]], bondElement, bondElementById, atomForSourceId)
+    ?? consistentSideForCircularOrderingGroup([ordering[1], ordering[2]], bondElement, bondElementById, atomForSourceId)
   );
 }
 
@@ -5199,11 +5428,11 @@ function consistentSideForCircularOrderingGroup(
   ids: readonly (string | undefined)[],
   bondElement: XmlElementView,
   bondElementById: ReadonlyMap<string, XmlElementView>,
-  atomByCdxmlId: ReadonlyMap<string, MoleculeAtom>
+  atomForSourceId: CdxmlAtomResolver
 ): DoubleBondSide | undefined {
   const sides = ids
     .filter((id): id is string => id !== undefined && id !== "0")
-    .map((id) => sideForAttachedCdxmlBond(id, bondElement, bondElementById, atomByCdxmlId))
+    .map((id) => sideForAttachedCdxmlBond(id, bondElement, bondElementById, atomForSourceId))
     .filter((side): side is DoubleBondSide => side !== undefined);
   if (sides.length === 0) {
     return undefined;
@@ -5215,31 +5444,32 @@ function sideForAttachedCdxmlBond(
   attachedBondId: string,
   bondElement: XmlElementView,
   bondElementById: ReadonlyMap<string, XmlElementView>,
-  atomByCdxmlId: ReadonlyMap<string, MoleculeAtom>
+  atomForSourceId: CdxmlAtomResolver
 ): DoubleBondSide | undefined {
   const attachedBond = bondElementById.get(attachedBondId);
-  const beginId = bondElement.attributes.B;
-  const endId = bondElement.attributes.E;
-  const fromAtom = beginId ? atomByCdxmlId.get(beginId) : undefined;
-  const toAtom = endId ? atomByCdxmlId.get(endId) : undefined;
-  if (!attachedBond || !beginId || !endId || !fromAtom || !toAtom) {
+  const fromAtom = atomForSourceId(bondElement.attributes.B);
+  const toAtom = atomForSourceId(bondElement.attributes.E);
+  if (!attachedBond || !fromAtom || !toAtom) {
     return undefined;
   }
 
-  const attachedBeginId = attachedBond.attributes.B;
-  const attachedEndId = attachedBond.attributes.E;
-  const otherAtomId = attachedBeginId === beginId || attachedBeginId === endId
-    ? attachedEndId
-    : attachedEndId === beginId || attachedEndId === endId
-      ? attachedBeginId
+  const attachedBegin = atomForSourceId(attachedBond.attributes.B);
+  const attachedEnd = atomForSourceId(attachedBond.attributes.E);
+  const otherAtom = attachedBegin === fromAtom || attachedBegin === toAtom
+    ? attachedEnd
+    : attachedEnd === fromAtom || attachedEnd === toAtom
+      ? attachedBegin
       : undefined;
-  const otherAtom = otherAtomId ? atomByCdxmlId.get(otherAtomId) : undefined;
   return otherAtom ? offsetDoubleBondSideTowardPoint(fromAtom, toAtom, otherAtom) : undefined;
 }
 
-function cdxmlBondIsInCycle(bondElement: XmlElementView, bondElements: readonly XmlElementView[]): boolean {
-  const beginId = bondElement.attributes.B;
-  const endId = bondElement.attributes.E;
+function cdxmlBondIsInCycle(
+  bondElement: XmlElementView,
+  bondElements: readonly XmlElementView[],
+  atomForSourceId: CdxmlAtomResolver
+): boolean {
+  const beginId = atomForSourceId(bondElement.attributes.B)?.id;
+  const endId = atomForSourceId(bondElement.attributes.E)?.id;
   if (!beginId || !endId) {
     return false;
   }
@@ -5249,8 +5479,8 @@ function cdxmlBondIsInCycle(bondElement: XmlElementView, bondElements: readonly 
     if (candidate === bondElement) {
       return;
     }
-    const candidateBeginId = candidate.attributes.B;
-    const candidateEndId = candidate.attributes.E;
+    const candidateBeginId = atomForSourceId(candidate.attributes.B)?.id;
+    const candidateEndId = atomForSourceId(candidate.attributes.E)?.id;
     if (!candidateBeginId || !candidateEndId) {
       return;
     }
@@ -5571,7 +5801,8 @@ function importGraphic(
   if (element.attributes.GraphicType === "Bracket" && !["Square", "Round", "Curly"].includes(element.attributes.BracketType)) {
     context.warnings.push({ code: "cdxml.bracket_type_preserved", sourceObjectId: element.attributes.id,
       message: `${context.sourceFormat} bracket ${element.attributes.id ?? "(unknown)"} has unsupported bracket kind "${element.attributes.BracketType ?? "unspecified"}"; it is not imported as a native glyph and is not written to visible export. Its source remains an unknown compatibility object.` });
-    return importUnknownCompatibilityObject(element, pageIndex, objectIndex, context.sourceFormat);
+    // Its frame is the graphic BoundingBox, which codec v1 wrote x-first like every native graphic.
+    return importUnknownCompatibilityObject(element, pageIndex, objectIndex, context.sourceFormat, "xy");
   }
   if (element.attributes.GraphicType === "Bracket" && ["Square", "Round", "Curly"].includes(element.attributes.BracketType)) {
     if (hasUnmappedBracketStyle(element.attributes)) {
@@ -5646,6 +5877,14 @@ function importGraphic(
     };
   }
 
+  const graphicType = element.attributes.GraphicType;
+  if (graphicType === "Symbol" || graphicType === "Orbital") {
+    // Lone pairs were taken natively before this point; every other symbol, and every orbital, has
+    // no native shape and is drawn as a labelled placeholder box. Said at import, not only on SVG export.
+    const subtype = graphicType === "Symbol" ? element.attributes.SymbolType : element.attributes.OrbitalType;
+    context.warnings.push({ code: "cdxml.graphic_placeholder", sourceObjectId: element.attributes.id,
+      message: `${context.sourceFormat} ${graphicType} graphic ${element.attributes.id ?? "(unknown)"}${subtype ? ` (${graphicType === "Symbol" ? "SymbolType" : "OrbitalType"} "${subtype}")` : ""} has no native shape; it is shown as a placeholder, and its source attributes are retained for ${context.sourceFormat} export.` });
+  }
   return importShapeGraphic(element, pageIndex, objectIndex, context, "graphic");
 }
 
@@ -5821,12 +6060,14 @@ function importCurveGraphic(
 ): DocumentObject {
   const nodes = curveNodesFromCdxml(element.attributes.CurvePoints);
   if (!nodes) {
-    const object = importUnknownCompatibilityObject(element, pageIndex, objectIndex, context.sourceFormat);
+    const object = importUnknownCompatibilityObject(element, pageIndex, objectIndex, context.sourceFormat, "xy");
     const message = `${context.sourceFormat} curve "${element.attributes.id ?? object.id}" has invalid or unsupported CurvePoints; the original curve is preserved for ${context.sourceFormat} export.`;
     context.warnings.push({ code: "cdxml.curve_points_preserved", message, sourceObjectId: object.id });
     return { ...object, compatibility: { ...object.compatibility!, unknown: {
       cdxmlCurveAttributes: element.attributes,
-      cdxmlCurveColor: colorForCdxmlIndex(element.attributes.color, context.colorTable) ?? defaultCdxmlStrokeColor
+      cdxmlCurveColor: colorForCdxmlIndex(element.attributes.color, context.colorTable) ?? defaultCdxmlStrokeColor,
+      // Its frame is the curve BoundingBox, x-first in codec v1 exactly as for a valid curve.
+      cdxmlCoordinateSpace: "xy"
     } } };
   }
   const id = `cdxml_graphic_${pageIndex + 1}_${objectIndex}`;
@@ -5858,6 +6099,10 @@ function importCurveGraphic(
   const lineType = normalizedCdxmlToken(element.attributes.LineType);
   if (lineType && !["solid", "dashed", "bold"].includes(lineType)) {
     note("cdxml.curve_line_type_approximation", `${context.sourceFormat} curve "${element.attributes.id ?? id}" has LineType="${element.attributes.LineType}"; the Bezier is drawn as a solid native stroke and the source LineType is retained for ${context.sourceFormat} export.`);
+  }
+  const ignoredCurveTypeFlags = ignoredCdxCurveTypeFlags(element.attributes);
+  if (ignoredCurveTypeFlags.length) {
+    note("cdxml.curve_type_flags_ignored", `${context.sourceFormat} curve "${element.attributes.id ?? id}" has CurveType="${element.attributes.CurveType}" with flags this import does not honour (${ignoredCurveTypeFlags.join(", ")}); they are not drawn, and the source CurveType is retained for ${context.sourceFormat} export.`);
   }
   const effectiveElement = { ...element, attributes: { ...context.curveLineDefaults, ...element.attributes } };
   if (["LineWidth", "BoldWidth"].some(name => effectiveElement.attributes[name] !== undefined &&
@@ -5920,7 +6165,60 @@ function curveNodesFromCdxml(value: string | undefined): GraphicPathNode[] | und
 }
 
 function cdxmlCurveIsClosed(attributes: Record<string, string>): boolean {
+  if (attributes.Closed === undefined) {
+    const curveType = cdxCurveTypeBits(attributes);
+    return curveType !== undefined && (curveType & CDX_CURVE_TYPE_CLOSED) !== 0;
+  }
   return ["yes", "true", "1"].includes(normalizedCdxmlToken(attributes.Closed));
+}
+
+// The legacy CurveType bitfield (CDX property 0x0A08, CDXML attribute CurveType). These bit values
+// come from the published CDX format specification (its CDXCurveType enumeration), not from this
+// repository, which only names the property (cdxTags.ts). Explicit Closed, FillType, LineType and
+// Arrowhead* attributes always win over the matching bits.
+const CDX_CURVE_TYPE_CLOSED = 0x0001;
+const CDX_CURVE_TYPE_FILLED = 0x0080;
+const CDX_CURVE_TYPE_SHADED = 0x0100;
+const CDX_CURVE_TYPE_LINE_FLAGS: ReadonlyArray<readonly [number, string]> = [[0x0002, "dashed"], [0x0004, "bold"]];
+const CDX_CURVE_TYPE_ARROW_FLAGS: ReadonlyArray<readonly [number, string]> = [[0x0008, "arrow at end"],
+  [0x0010, "arrow at start"], [0x0020, "half arrow at end"], [0x0040, "half arrow at start"]];
+const CDX_CURVE_TYPE_DOUBLED = 0x0200;
+const CDX_CURVE_TYPE_KNOWN = 0x03ff;
+
+/** The CurveType bits as an unsigned 16-bit value (the binary reader decodes the property signed). */
+function cdxCurveTypeBits(attributes: Record<string, string>): number | undefined {
+  const value = parseInteger(attributes.CurveType?.trim());
+  return value === undefined ? undefined : value & 0xffff;
+}
+
+/** The fill a curve's CurveType states, used only when the curve has no explicit FillType. */
+function cdxCurveTypeFill(attributes: Record<string, string>): "solid" | "shaded" | undefined {
+  if (attributes.FillType !== undefined) return undefined;
+  const curveType = cdxCurveTypeBits(attributes);
+  if (curveType === undefined) return undefined;
+  return curveType & CDX_CURVE_TYPE_FILLED ? "solid" : curveType & CDX_CURVE_TYPE_SHADED ? "shaded" : undefined;
+}
+
+/** CurveType flags this import does not honour, named; flags an explicit attribute overrides are not listed. */
+function ignoredCdxCurveTypeFlags(attributes: Record<string, string>): string[] {
+  const curveType = cdxCurveTypeBits(attributes);
+  if (curveType === undefined) return [];
+  const ignored: string[] = [];
+  if (attributes.LineType === undefined) {
+    for (const [bit, name] of CDX_CURVE_TYPE_LINE_FLAGS) if (curveType & bit) ignored.push(name);
+  }
+  // Heads are read per end: ArrowheadHead is the end head and ArrowheadTail the start head, and ArrowheadType
+  // alone draws neither. An end's bits are lost unless that end's own attribute is present (even as None).
+  for (const [bit, name] of CDX_CURVE_TYPE_ARROW_FLAGS) {
+    const attribute = name.endsWith("at end") ? "ArrowheadHead" : "ArrowheadTail";
+    if (curveType & bit && attributes[attribute] === undefined) ignored.push(name);
+  }
+  if (curveType & CDX_CURVE_TYPE_DOUBLED) ignored.push("doubled");
+  const unknown = curveType & ~CDX_CURVE_TYPE_KNOWN & 0xffff;
+  for (let bit = 0x0400; bit <= 0x8000; bit <<= 1) {
+    if (unknown & bit) ignored.push(`unknown bit 0x${bit.toString(16).padStart(4, "0")}`);
+  }
+  return ignored;
 }
 
 /** The native arrow tool an imported `<arrow>` stands for, judged by which ends carry heads. */
@@ -6133,7 +6431,8 @@ function graphicStyleFromCdxmlShape(
 
 function graphicStyleFromCdxmlCurve(element: XmlElementView, colorTable: CdxmlColorTable, warn?: (message: string) => void): GraphicObject["style"] {
   const style = graphicStyleFromCdxmlShape(element, colorTable);
-  const fillType = normalizedCdxmlToken(element.attributes.FillType);
+  const curveTypeFill = element.name === "curve" ? cdxCurveTypeFill(element.attributes) : undefined;
+  const fillType = curveTypeFill ?? normalizedCdxmlToken(element.attributes.FillType);
   if (["solid", "2", "shaded", "4"].includes(fillType)) {
     style.fillColor = style.strokeColor;
     // Shape subtypes already define gloss; only curves need the solid approximation.
@@ -6143,8 +6442,9 @@ function graphicStyleFromCdxmlCurve(element: XmlElementView, colorTable: CdxmlCo
     delete style.fillMode;
   }
   if (fillType && !["unspecified", "0", "none", "1", "solid", "2"].includes(fillType)) {
-    warn?.(`Curve "${element.attributes.id ?? "(unknown)"}" has FillType="${element.attributes.FillType}" with no native equivalent; ` +
-      (["shaded", "4"].includes(fillType) ? "a solid fill is used" : "no fill is used") + "; the source FillType is retained for export.");
+    const source = curveTypeFill ? `CurveType="${element.attributes.CurveType}" (shaded)` : `FillType="${element.attributes.FillType}"`;
+    warn?.(`Curve "${element.attributes.id ?? "(unknown)"}" has ${source} with no native equivalent; ` +
+      (["shaded", "4"].includes(fillType) ? "a solid fill is used" : "no fill is used") + `; the source ${curveTypeFill ? "CurveType" : "FillType"} is retained for export.`);
   }
   const width = normalizedCdxmlToken(element.attributes.LineType) === "bold"
     ? parseNumber(element.attributes.BoldWidth) ?? parseNumber(element.attributes.LineWidth)
@@ -6250,14 +6550,34 @@ function unionObjectBounds(
   return { x: left, y: top, width: right - left, height: bottom - top };
 }
 
-function importUnknownCompatibilityObject(element: XmlElementView, pageIndex: number, objectIndex: number, sourceFormat: "CDXML" | "CDX"): UnknownCompatibilityObject {
+/** Where an unknown object stands on the page: its own BoundingBox when it has a usable one, else a
+ *  1x1 frame at its `p`, and only then the page origin. Placing every unknown object at the origin
+ *  stacked them there and stretched an enclosing group's frame (the union of its members) to it.
+ *
+ *  Codec v1 transposition: the frame is read x-first, so a caller whose element codec v1 wrote
+ *  x-first (a `<curve>` or `<graphic>` BoundingBox) passes `coordinateSpace: "xy"`, and the object is
+ *  tagged as native objects of that source are, so the v1 transpose leaves it alone. Every other
+ *  caller passes nothing: codec v1 never wrote those elements (unknown objects were not exported to
+ *  the visible layer at all), steps, schemes and bracketed groups carry no BoundingBox or `p` in
+ *  practice, and invalid long tags are added after the transpose has run. */
+function unknownCompatibilityObjectFrame(element: XmlElementView): { x: number; y: number; width: number; height: number } {
+  const box = parseCdxmlXyBoundingBox(element.attributes.BoundingBox);
+  if (box) return box;
+  const point = parseCdxmlXyPoint(element.attributes.p);
+  return point ? { ...point, width: 1, height: 1 } : { x: 0, y: 0, width: 1, height: 1 };
+}
+
+function importUnknownCompatibilityObject(
+  element: XmlElementView,
+  pageIndex: number,
+  objectIndex: number,
+  sourceFormat: "CDXML" | "CDX",
+  coordinateSpace?: "xy"
+): UnknownCompatibilityObject {
   return {
     id: `cdxml_unknown_${pageIndex + 1}_${objectIndex}`,
     type: "unknown-compatibility-object",
-    x: 0,
-    y: 0,
-    width: 1,
-    height: 1,
+    ...unknownCompatibilityObjectFrame(element),
     rotation: 0,
     style: {},
     sourceFormat: "cdxml",
@@ -6268,7 +6588,7 @@ function importUnknownCompatibilityObject(element: XmlElementView, pageIndex: nu
       sourceFormat: "cdxml",
       originalId: element.attributes.id,
       warnings: [],
-      unknown: {}
+      unknown: coordinateSpace ? { cdxmlCoordinateSpace: coordinateSpace } : {}
     }
   };
 }
@@ -6824,12 +7144,11 @@ function keepStatedHydrogens(
   atoms: readonly MoleculeAtom[],
   bonds: readonly MoleculeBond[],
   statedHydrogensByAtomId: ReadonlyMap<string, number>,
-  atomIdByCdxmlId: ReadonlyMap<string, string>,
+  cdxmlIdByAtomId: ReadonlyMap<string, string>,
   sourceFormat: string,
   objectId: string
 ): CompatibilityConversionWarning[] {
   if (candidates.length === 0) return [];
-  const cdxmlIdByAtomId = new Map([...atomIdByCdxmlId].map(([cdxmlId, atomId]) => [atomId, cdxmlId]));
   const resolution = nativeBondOrderResolution(atoms, bonds);
   // Every count is derived before any is stored: a stored count is part of the resolution's key.
   const decisions = candidates.map((atom) => {
@@ -6905,13 +7224,12 @@ function keepStatedHydrogens(
 function notCountedStatedHydrogens(
   atoms: readonly MoleculeAtom[],
   bonds: readonly MoleculeBond[],
-  atomIdByCdxmlId: ReadonlyMap<string, string>,
+  cdxmlIdByAtomId: ReadonlyMap<string, string>,
   sourceFormat: string,
   objectId: string
 ): CompatibilityConversionWarning[] {
   const notCounted = atoms.filter((atom) => atomIgnoresStatedHydrogenCount(atom, bonds));
   if (notCounted.length === 0) return [];
-  const cdxmlIdByAtomId = new Map([...atomIdByCdxmlId].map(([cdxmlId, atomId]) => [atomId, cdxmlId]));
   return [{
     code: "cdxml.atom_hydrogen_count_not_counted",
     message: `${sourceFormat} import: ${statedHydrogenCountNotCountedText(notCounted, (atom) => cdxmlIdByAtomId.get(atom.id) ?? atom.id, bonds)}`,

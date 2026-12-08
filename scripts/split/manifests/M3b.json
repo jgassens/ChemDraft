@@ -1,0 +1,49 @@
+{
+  "step": "M3b",
+  "files": {
+    "canvas/nativeBondPreviews.tsx": [
+      "NativeBondGrowthPreview",
+      "directionsNearlyEqual",
+      "NativeFreeformBondPreview"
+    ],
+    "canvas/canvasOverlays.tsx": [
+      "MechanismArrowPreviewOverlay",
+      "CrosshairOverlay",
+      "Spin3dGeneratingCue",
+      "NativeTemplateGhostOverlay"
+    ],
+    "canvas/contextMenus.tsx": [
+      "ObjectLayerContextMenu",
+      "PageContextMenu"
+    ],
+    "canvas/rulersAndTape.tsx": [
+      "RULER_THICKNESS",
+      "rulerUnitForDocument",
+      "rulerUnitForPageLayout",
+      "DocumentRulers",
+      "rulerFramesEqual",
+      "formatRulerText",
+      "constrainTapeMeasurePoint",
+      "formatTapeMeasureDistance",
+      "TapeMeasureOverlay"
+    ],
+    "prompts/inViewportPrompts.tsx": [
+      "ImportedPageFitPromptState",
+      "MoleculeStyleOverridePromptProps",
+      "MoleculeStyleOverridePrompt",
+      "ImportedPageFitPromptProps",
+      "ImportedPageFitPrompt",
+      "pageFitPromptLayoutLabel",
+      "pageFitRecommendedLabel",
+      "exportDialogBackdropStyle",
+      "exportDialogPanelStyle",
+      "exportDialogHeaderStyle",
+      "exportDialogTitleStyle",
+      "exportDialogHintStyle",
+      "exportDialogWarningStyle",
+      "exportDialogFooterStyle",
+      "exportDialogButtonStyle",
+      "exportDialogPrimaryButtonStyle"
+    ]
+  }
+}

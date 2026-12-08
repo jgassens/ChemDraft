@@ -19,6 +19,10 @@ export function documentZoomScaleForCommand(commandId: string): number | undefin
   const percent = DOCUMENT_ZOOM_PRESETS.find(value => documentZoomCommandId(value) === commandId);
   return percent === undefined ? undefined : percent / 100;
 }
+/** View ▸ Actual Size: the toolbar's own 100% preset command, so both share one action. */
+export const ACTUAL_SIZE_COMMAND_ID = documentZoomCommandId(100);
+/** The View menu's zoom commands, in menu order: Zoom In, Zoom Out, Actual Size. */
+export const ZOOM_MENU_COMMAND_IDS: readonly string[] = ["view.zoomIn", "view.zoomOut", ACTUAL_SIZE_COMMAND_ID];
 export const documentZoomActions: CommandSpec[] = DOCUMENT_ZOOM_PRESETS.map(percent => ({
   id: documentZoomCommandId(percent), title: `Zoom to ${percent}%`, icon: "zoomIn", source: "core", category: "view"
 }));
@@ -29,17 +33,62 @@ export function normalizeDocumentZoomRange(viewport: ViewportState): ViewportSta
 }
 export type DocumentZoomState = Pick<ViewportState, "scale" | "minZoom" | "maxZoom">;
 
-/** Center of the visible drawing area, excluding borders, scrollbars and visible rulers. */
-export function documentZoomClientCenter(
+export interface DocumentZoomClientRect { left: number; top: number; width: number; height: number }
+type CanvasClientBox = { clientLeft: number; clientTop: number; clientWidth: number; clientHeight: number };
+
+/** The visible drawing area in client coordinates, excluding borders, scrollbars and visible rulers. */
+export function documentZoomVisibleRect(
   rect: { left: number; top: number },
-  canvas: { clientLeft: number; clientTop: number; clientWidth: number; clientHeight: number },
+  canvas: CanvasClientBox,
   rulerInset: number
-) {
+): DocumentZoomClientRect {
   const insetX = Math.min(rulerInset, canvas.clientWidth);
   const insetY = Math.min(rulerInset, canvas.clientHeight);
   return {
-    x: rect.left + canvas.clientLeft + insetX + (canvas.clientWidth - insetX) / 2,
-    y: rect.top + canvas.clientTop + insetY + (canvas.clientHeight - insetY) / 2
+    left: rect.left + canvas.clientLeft + insetX,
+    top: rect.top + canvas.clientTop + insetY,
+    width: canvas.clientWidth - insetX,
+    height: canvas.clientHeight - insetY
+  };
+}
+
+/** Center of the visible drawing area, excluding borders, scrollbars and visible rulers. */
+export function documentZoomClientCenter(
+  rect: { left: number; top: number },
+  canvas: CanvasClientBox,
+  rulerInset: number
+) {
+  const visible = documentZoomVisibleRect(rect, canvas, rulerInset);
+  return { x: visible.left + visible.width / 2, y: visible.top + visible.height / 2 };
+}
+
+/**
+ * How far to scroll the canvas after a zoom about the visible centre (toolbar buttons, the zoom
+ * menu, View ▸ Zoom and the zoom keys), once the new scale is laid out. `page` is the page's client
+ * rect at the new scale before this scroll, `focal` the client point the anchored page point now
+ * sits at, `visible` the drawing area (`documentZoomVisibleRect`). Adding the result to
+ * scrollLeft/scrollTop puts the anchor back at the visible centre, as the buttons always did, but
+ * never leaves the page out of view: per axis, a page that fits the visible area keeps its centre
+ * inside it, and a larger page keeps covering the visible centre. Without this, an anchor on the
+ * pasteboard beside a small page (a typed 25% or 400% from a scrolled view) carried the view off
+ * the page, which stayed out of sight until the user scrolled.
+ */
+export function documentZoomCenterScroll(
+  page: DocumentZoomClientRect,
+  focal: { x: number; y: number },
+  visible: DocumentZoomClientRect
+): { x: number; y: number } {
+  const axis = (pageStart: number, pageSize: number, focalAt: number, viewStart: number, viewSize: number) => {
+    const center = viewStart + viewSize / 2;
+    // Scrolling by `delta` moves the page's start to pageStart - delta.
+    const [min, max] = pageSize <= viewSize
+      ? [pageStart + pageSize / 2 - (viewStart + viewSize), pageStart + pageSize / 2 - viewStart]
+      : [pageStart - center, pageStart + pageSize - center];
+    return Math.min(max, Math.max(min, focalAt - center));
+  };
+  return {
+    x: axis(page.left, page.width, focal.x, visible.left, visible.width),
+    y: axis(page.top, page.height, focal.y, visible.top, visible.height)
   };
 }
 

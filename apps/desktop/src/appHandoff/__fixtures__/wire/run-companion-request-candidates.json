@@ -1,0 +1,28 @@
+{
+  "appId": "0123456789abcdef0123456789abcdef",
+  "candidates": [
+    {
+      "inputs": {
+        "edge": {
+          "extension": "xyz",
+          "text": "1\nedge\nC 0 0 0\n"
+        }
+      },
+      "parameters": {
+        "topology": "pcu"
+      }
+    },
+    {
+      "inputs": {
+        "edge": {
+          "extension": "xyz",
+          "text": "1\nedge\nN 0 0 0\n"
+        }
+      },
+      "parameters": {
+        "topology": "dia"
+      }
+    }
+  ],
+  "pipeline": "mofBuild"
+}

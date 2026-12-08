@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-app-handoff-assistant-invocation"
+description = "Enables the app_handoff_assistant_invocation command without any pre-configured scope."
+commands.allow = ["app_handoff_assistant_invocation"]
+
+[[permission]]
+identifier = "deny-app-handoff-assistant-invocation"
+description = "Denies the app_handoff_assistant_invocation command without any pre-configured scope."
+commands.deny = ["app_handoff_assistant_invocation"]

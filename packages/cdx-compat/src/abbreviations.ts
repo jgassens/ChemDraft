@@ -26,6 +26,8 @@ export function abbreviationExpansionIssue(
   if (charge !== 0) return `its charge ${charge} cannot be assigned to a nested atom without guessing.`;
   if (!body.length) return "it carries no atoms to expand.";
   if (connectionPoints.size > 1) return `it attaches at ${connectionPoints.size} points, and which bond meets which atom cannot be read from the file.`;
+  const sharedId = body.map(atom => atom.id).find(id => id !== undefined && id !== "" && connectionPoints.has(id));
+  if (sharedId !== undefined) return `its external connection point shares id ${sharedId} with an atom inside it, so which bond is the attachment cannot be read from the file.`;
   if (connections.length > connectionPoints.size) return "its external connection point does not have exactly one attachment bond.";
   if (attachment !== undefined && !body.some(atom => atom.id === attachment)) return "its attachment bond does not reach a body atom.";
   if (outerBonds.some(bond => bond.B === attributes.id || bond.E === attributes.id) && attachment === undefined) {

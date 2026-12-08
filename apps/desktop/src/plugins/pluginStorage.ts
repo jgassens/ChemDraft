@@ -4,6 +4,7 @@ import { isDesktopRuntime } from "../window-manager";
 const WRITE_DEBOUNCE_MS = 250;
 
 interface StorageCache {
+  flush: () => Promise<void>;
   prepareDelete: () => Promise<void>;
   finishDelete: () => void;
 }
@@ -11,8 +12,14 @@ interface StorageCache {
 // The host retains storage objects across unregister/register. Reset those objects in place so
 // reinstalling in this session cannot reuse their loaded values (including the web-only backend).
 const cachesByPluginId = new Map<string, Set<StorageCache>>();
+const cacheByStorage = new WeakMap<PluginStorage, StorageCache>();
 const generationsByPluginId = new Map<string, number>();
 const storageGeneration = (pluginId: string): number => generationsByPluginId.get(pluginId) ?? 0;
+
+/** A setup receipt is persisted only after the settings it describes have reached disk. */
+export async function flushPersistentPluginStorage(storage: PluginStorage | undefined): Promise<void> {
+  if (storage) await cacheByStorage.get(storage)?.flush();
+}
 
 /** Host-only cleanup, called after teardown on explicit uninstall, never on update or id handover. */
 export async function deletePersistentPluginStorage(pluginId: string): Promise<void> {
@@ -53,6 +60,7 @@ export function createPersistentPluginStorage(
   let loadedGeneration = storageGeneration(pluginId);
   let writeTimer: ReturnType<typeof setTimeout> | undefined;
   let pendingWrite = Promise.resolve();
+  let lastWriteError: unknown;
   let deleting = false;
   // Set when the existing contents could not be read, so persisting would clobber them.
   let persistDisabled = false;
@@ -115,34 +123,38 @@ export function createPersistentPluginStorage(
     return loaded;
   };
 
+  const write = (): void => {
+    writeTimer = undefined;
+    pendingWrite = pendingWrite.then(async () => {
+      try {
+        // Guard serialization and the dynamic import too. Ordinary storage writes run detached
+        // from the caller, and setup waits for the result before recording completion.
+        const { invoke } = await import("@tauri-apps/api/core");
+        const contents = JSON.stringify(Object.fromEntries(values.entries()));
+        await invoke("plugin_storage_write", { pluginId, contents });
+        lastWriteError = undefined;
+      } catch (error) {
+        lastWriteError = error;
+        report("could not be saved", error);
+      }
+    });
+  };
+
   const scheduleWrite = (): void => {
-    if (!isDesktopRuntime() || persistDisabled || deleting) {
-      return;
-    }
-    if (writeTimer !== undefined) {
-      clearTimeout(writeTimer);
-    }
-    writeTimer = setTimeout(() => {
-      writeTimer = undefined;
-      pendingWrite = pendingWrite.then(async () => {
-        try {
-          // The whole body is guarded, not just the invoke. The dynamic import can fail, and
-          // JSON.stringify throws on a cyclic value or a BigInt that a plugin stored quite
-          // legitimately — and this runs detached from the caller, so anything escaping here is an
-          // unhandled rejection: no diagnostic, and no sign that nothing was saved.
-          const { invoke } = await import("@tauri-apps/api/core");
-          const contents = JSON.stringify(Object.fromEntries(values.entries()));
-          await invoke("plugin_storage_write", { pluginId, contents });
-        } catch (error) {
-          // The debounce already resolved the caller's `set()`, so this cannot be surfaced as a
-          // rejection there — but it must not vanish either. Values stay readable in memory.
-          report("could not be saved", error);
-        }
-      });
-    }, WRITE_DEBOUNCE_MS);
+    if (!isDesktopRuntime() || persistDisabled || deleting) return;
+    clearTimeout(writeTimer);
+    writeTimer = setTimeout(write, WRITE_DEBOUNCE_MS);
   };
 
   const cache: StorageCache = {
+    async flush() {
+      if (writeTimer !== undefined) {
+        clearTimeout(writeTimer);
+        write();
+      }
+      await pendingWrite;
+      if (persistDisabled || lastWriteError !== undefined) throw new Error("Plugin settings could not be saved.");
+    },
     async prepareDelete() {
       deleting = true;
       if (writeTimer !== undefined) {
@@ -157,6 +169,7 @@ export function createPersistentPluginStorage(
       values.clear();
       loaded = undefined;
       persistDisabled = false;
+      lastWriteError = undefined;
       deleting = false;
     }
   };
@@ -167,7 +180,7 @@ export function createPersistentPluginStorage(
   }
   caches.add(cache);
 
-  return {
+  const storage: PluginStorage = {
     async get(key) {
       await ensureLoaded();
       return values.get(key) as never;
@@ -187,4 +200,6 @@ export function createPersistentPluginStorage(
       return [...values.keys()].sort();
     }
   };
+  cacheByStorage.set(storage, cache);
+  return storage;
 }

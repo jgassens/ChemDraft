@@ -150,9 +150,9 @@ describe.each(["macos", "windows"] as const)("palette input focus (%s)", (platfo
     windowListeners = vi.spyOn(window, "addEventListener");
     native.platform = platform;
     native.failPointerSubscription = false;
-    // The chords and tool hotkeys below are ChemDraft's scheme; pin it rather than rely on the default.
+    // The chords and tool hotkeys below are the built-in shortcut set's.
     vi.stubGlobal("localStorage", new MemoryStorage());
-    saveKeybindingSettings({ scheme: "chemdraft" });
+    saveKeybindingSettings({ scheme: "chemdraw" });
     native.invoke.mockReset().mockImplementation(async (command: string, args?: { editing: boolean }) =>
       command === "register_plugin_panel_input_focus" ? "palette-page" : args?.editing);
     vi.mocked(sendPaletteCommand).mockClear();
@@ -399,10 +399,9 @@ describe.each(["macos", "windows"] as const)("palette input focus (%s)", (platfo
     const input = await mountSettings();
     const control = kind === "number" ? input : await nonTextControl("select");
     await clickControl(control);
-    if (kind === "number") {
-      await type(input, "26");
-      await press(input, "Enter");
-    }
+    // A clean, held number: Return would now end the edit and release the lease (C-00 8c),
+    // so commit with a step, which keeps the field and its lease.
+    if (kind === "number") await press(input, "ArrowUp");
     // Only macOS has an app-wide menu. A Windows palette must route its own key once.
     let notify!: (event: PaletteClickPendingEvent) => void;
     const stopGuard = installMainWindowPalettePendingKeys(async (listener) => {
@@ -475,11 +474,12 @@ describe.each(["macos", "windows"] as const)("palette input focus (%s)", (platfo
       expect(sendPaletteCommand, key).not.toHaveBeenCalled();
       expect(sendPaletteCommandCommit, key).not.toHaveBeenCalled();
     }
-    for (const [key, shiftKey, command] of [
+    // Export is Ctrl+Cmd+E on macOS, which collapses to Ctrl+E elsewhere.
+    for (const [key, shiftKey, command, ctrlKey] of [
       ["s", false, "document.save"], ["s", true, "document.saveAs"], ["o", false, "document.open"],
       ["n", false, "document.new"], ["w", false, "document.closeTab"],
-      ["e", true, "export.open"], [",", false, "view.togglePreferences"],
-      ["-", false, "view.zoomOut"], ["r", false, "view.toggleRulers"]
+      ["e", false, "export.open", true], [",", false, "view.togglePreferences"],
+      ["<", true, "view.zoomOut"], [";", false, "view.toggleRulers"]
     ] as const) {
       // A new draft for each command; an acknowledged prior value must not mask this edit.
       await snapshot(31);
@@ -487,7 +487,7 @@ describe.each(["macos", "windows"] as const)("palette input focus (%s)", (platfo
       await type(input, "31");
       vi.mocked(sendPaletteCommand).mockClear();
       vi.mocked(sendPaletteCommandCommit).mockClear();
-      const event = await press(input, key, { ...modifier, shiftKey });
+      const event = await press(input, key, { ...modifier, shiftKey, ...(ctrlKey ? { ctrlKey } : {}) });
       expect(event.defaultPrevented, command).toBe(true);
       expect(sendPaletteCommandCommit).toHaveBeenCalledExactlyOnceWith(moleculeStructureBondLengthCommandId(31), { settleBeforeForward: true });
       expect(sendPaletteCommand).toHaveBeenCalledExactlyOnceWith(command, { preserveInputFocus: true });
@@ -526,7 +526,7 @@ describe.each(["macos", "windows"] as const)("palette input focus (%s)", (platfo
     const control = await nonTextControl(kind);
     await clickControl(control);
     for (const [key, modifiers, command] of [
-      ["=", { metaKey: platform === "macos", ctrlKey: platform === "windows" }, "view.zoomIn"],
+      [">", { metaKey: platform === "macos", ctrlKey: platform === "windows", shiftKey: true }, "view.zoomIn"],
       ["Tab", { ctrlKey: true }, "document.nextTab"],
       ["Tab", { ctrlKey: true, shiftKey: true }, "document.previousTab"],
       ["w", { metaKey: platform === "macos", ctrlKey: platform === "windows" }, "document.closeTab"]
@@ -545,7 +545,7 @@ describe.each(["macos", "windows"] as const)("palette input focus (%s)", (platfo
 
   it("forwards without preserveInputFocus when no lease exists", async () => {
     await mountSettings();
-    const event = await press(document.body, "=", { metaKey: platform === "macos", ctrlKey: platform === "windows" });
+    const event = await press(document.body, ">", { metaKey: platform === "macos", ctrlKey: platform === "windows", shiftKey: true });
     expect(event.defaultPrevented).toBe(true);
     expect(sendPaletteCommand).toHaveBeenCalledExactlyOnceWith("view.zoomIn");
   });
@@ -767,7 +767,7 @@ describe.each(["macos", "windows"] as const)("palette input focus (%s)", (platfo
     await clickControl(button);
     expect(leases().filter(([, args]) => args.editing)).toHaveLength(0);
     const shell = container.querySelector<HTMLElement>(".palette-window-shell")!;
-    const hotkey = await press(shell, "m");
+    const hotkey = await press(shell, "x");
     expect(sendPaletteCommand).toHaveBeenCalledExactlyOnceWith("tool.bond");
     expect(hotkey.defaultPrevented).toBe(true);
     // jsdom does not hit-test CSS: assert the pass-through rule excludes buttons.
@@ -811,15 +811,15 @@ describe.each(["macos", "windows"] as const)("palette input focus (%s)", (platfo
     expect(document.activeElement).toBe(container.querySelector(".palette-window-shell"));
   });
 
-  it.each(["Enter", "ArrowUp"])("keeps number editing keys local after a %s commit and its snapshot", async (key) => {
+  // Return ends the edit and hands the keyboard back instead (c00BondLengthReturnFocus.dom.test.ts).
+  it("keeps number editing keys local after an ArrowUp commit and its snapshot", async () => {
     const input = await mountSettings("core.drawnStructureSettings", lengthModel(22));
     await clickControl(input);
-    if (key === "Enter") await type(input, "26");
-    await press(input, key);
-    await snapshot(key === "Enter" ? 26 : 22.5);
+    await press(input, "ArrowUp");
+    await snapshot(22.5);
     expect(document.activeElement).toBe(input);
     expect(leases().map(([, args]) => args.editing)).toEqual([true]);
-    expect(sendPaletteCommandCommit).toHaveBeenCalledExactlyOnceWith(moleculeStructureBondLengthCommandId(key === "Enter" ? 26 : 22.5));
+    expect(sendPaletteCommandCommit).toHaveBeenCalledExactlyOnceWith(moleculeStructureBondLengthCommandId(22.5));
     for (const next of ["Delete", "Backspace", "a", "2", "6"]) {
       const event = await press(document.activeElement as HTMLInputElement, next, {
         ctrlKey: next === "a" && platform === "windows", metaKey: next === "a" && platform === "macos"
@@ -1103,7 +1103,7 @@ describe.each(["macos", "windows"] as const)("palette input focus (%s)", (platfo
     expect(document.activeElement).toBe(control);
     vi.mocked(sendPaletteCommand).mockClear();
     native.resolved.mockClear();
-    const event = new KeyboardEvent("keydown", { key: "m", bubbles: true, cancelable: true });
+    const event = new KeyboardEvent("keydown", { key: "x", bubbles: true, cancelable: true });
     await act(async () => control.dispatchEvent(event));
     expect(native.resolved).toHaveBeenCalledTimes(kind === "select" ? 0 : 1);
     if (kind === "select") expect(sendPaletteCommand).not.toHaveBeenCalled();
@@ -1143,7 +1143,7 @@ describe.each(["macos", "windows"] as const)("palette input focus (%s)", (platfo
       expect(event.defaultPrevented, key).toBe(false);
       expect(document.activeElement, key).toBe(control);
     }
-    const hotkey = new KeyboardEvent("keydown", { key: "m", bubbles: true, cancelable: true });
+    const hotkey = new KeyboardEvent("keydown", { key: "x", bubbles: true, cancelable: true });
     await act(async () => control.dispatchEvent(hotkey));
     expect(native.resolved).toHaveBeenCalledTimes(kind === "select" ? 0 : 1);
     if (kind === "select") expect(sendPaletteCommand).not.toHaveBeenCalled();

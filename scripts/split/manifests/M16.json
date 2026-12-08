@@ -1,0 +1,69 @@
+{
+  "step": "M16",
+  "files": {
+    "commands/moleculeRingStyleCommands.ts": [
+      "ObjectStyleRingOverrideMode",
+      "ObjectStyleCommandApplyResult",
+      "applyObjectStyleCommandToMoleculeRings",
+      "objectStyleResultWithRingOverrideChoice",
+      "moleculeObjectIdsWithRingOverrides",
+      "moleculeRingSolidFallbackColor",
+      "moleculeRingStyleRecord",
+      "graphicPaintRecordColor",
+      "metadataStyleString"
+    ],
+    "clipboard/selectionClipboardPlacement.ts": [
+      "SelectionClipboardSourceAction",
+      "SelectionClipboardPasteState",
+      "SELECTION_CLIPBOARD_PASTE_OFFSET_PX",
+      "shouldLetSystemClipboardHandleCommand",
+      "selectionClipboardTextItems",
+      "selectionClipboardPayloadKey",
+      "initialSelectionClipboardPasteState",
+      "nextSelectionClipboardPastePlacement",
+      "selectionClipboardPastePoint",
+      "selectionClipboardPasteBoundsFitPage",
+      "clampSelectionClipboardPastePoint"
+    ],
+    "clipboard/clipboardPasteDecision.ts": [
+      "tableClipboardDecisionBeforePicture",
+      "GuardedClipboardPaste",
+      "guardedClipboardPasteDecision",
+      "inspectPastePayload"
+    ],
+    "commands/layoutCommandIds.ts": [
+      "isLayerCommandId",
+      "alignModeForCommandId",
+      "distributeAxisForCommandId"
+    ],
+    "commands/toolCommandSpecs.ts": [
+      "mechanismArrowKindForToolCommand",
+      "chargeMarkEndpointAtPoint",
+      "chargeValueForToolCommand",
+      "atomHasImplicitHydrogen"
+    ],
+    "status/statusText.ts": [
+      "selectToolStatusLabel",
+      "pathArtDrawStatusLabel",
+      "freehandArtStatusLabel",
+      "scissorsStatusLabel",
+      "eyedropperStatusLabel",
+      "eyedropperChooseTargetStatusLabel",
+      "eyedropperSameTargetStatusLabel",
+      "formatAnalysisRunStatus",
+      "formatAnalysisStatus",
+      "nativePlaceholderAtomStatus",
+      "nativeTextObjectLabel",
+      "selectedNativeTextObjectLabel",
+      "objectStyleResultStatus",
+      "electronMarkSpecStatusNoun",
+      "formatValidationFailure",
+      "validationResultReport"
+    ],
+    "proposalWindowLifecycle.ts": [
+      "proposalReviewAfterOpen",
+      "settleAnalysisWindowOpen",
+      "proposalWindowLifecycle"
+    ]
+  }
+}

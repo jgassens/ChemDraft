@@ -137,4 +137,83 @@ describe("group labels export as the canvas draws them", () => {
     expect(run.attrs["text-anchor"]).toBe(textAnchor);
     expect(svg).toMatch(new RegExp(`<text[^>]*x="${run.attrs.x}"[^>]*text-anchor="${textAnchor}"|<text[^>]*text-anchor="${textAnchor}"[^>]*x="${run.attrs.x}"`));
   });
+
+  // A terminal NH3+ on the left end of its bond draws H3N+ with N on the atom and its plus clear of the
+  // bond (owner decision 2026-11-30). The SVG carries the canvas plan's charge run and bond ends.
+  it.each([
+    ["the stored literal NH3+ (charge 0)", 0, "thin", "NH3+", 0],
+    ["the stored literal NH3+ (charge 0)", 30, "thin", "NH3+", 0],
+    ["the literal NH3 with formal charge +1", 0, "thin", "NH3", 1],
+    ["the literal NH3 with formal charge +1", 30, "thin", "NH3", 1],
+    ["the stored literal NH3+ (charge 0)", 30, "bold", "NH3+", 0],
+    // Round 2: the sign clears every stroke of a multiple bond; the SVG still carries the canvas plan.
+    ["the stored literal NH3+ (charge 0)", 0, "double", "NH3+", 0],
+    ["the literal NH3 with formal charge +1", 0, "triple", "NH3", 1]
+  ] as const)("%s on a %d° rightward %s bond exports the canvas's H3N+ and bond ends", (_name, degrees, width, element, formalCharge) => {
+    const bold = width === "bold";
+    const order = width === "double" || width === "triple" ? width : "single";
+    const radians = (degrees * Math.PI) / 180;
+    const molecule: MoleculeObject = {
+      id: "mol_nh3", type: "molecule", x: 120, y: 110, width: 60, height: 50, rotation: 0,
+      style: { source: "chemdraft-native-drawing" },
+      structureFormat: "smiles", structure: "", superatoms: [], rGroups: [],
+      atoms: [
+        { id: "n", element, x: 140, y: 140, formalCharge, labelLiteral: true },
+        { id: "c1", element: "C", x: 140 + 22 * Math.cos(radians), y: 140 - 22 * Math.sin(radians), formalCharge: 0 }
+      ],
+      bonds: [{ id: "b1", fromAtomId: "n", toAtomId: "c1", order, ...(bold ? { display: { bondStyle: "bold" as const } } : {}) }]
+    };
+    const document = applyPatch(createEmptyDocument({ now: timestamp }), { op: "addObject", pageId: "page_001", object: molecule });
+    const svg = exportDocumentToSvg(document).contents;
+    const parsed = new JSDOM(svg, { contentType: "image/svg+xml" }).window.document;
+    const plan = planMoleculeAtomLabels(molecule).find((candidate) => candidate.atom.id === "n")!;
+    expect(plan.label).toBe("H3N+");
+    expect(svg).toContain('data-atom-label="H3N+"');
+    expect(svg).not.toContain('data-atom-label="NH3+"');
+
+    // Runs: the same text, x, y and anchor as the canvas plan, the plus included.
+    const canvas = planPageSvgRender(document.pages[0]!).fragments.flatMap(elementFragments);
+    const canvasRuns = canvas.find((fragment) => fragment.attrs["data-atom-label"] === "H3N+")!
+      .children.flatMap(elementFragments).filter((fragment) => fragment.attrs.class === "native-atom-label-run");
+    const exported = [...parsed.querySelectorAll('[data-atom-label="H3N+"] [data-atom-label-run]')];
+    expect(exported.map((run) => run.textContent)).toEqual(plan.layout.runs.map((run) => run.text));
+    expect(exported).toHaveLength(canvasRuns.length);
+    exported.forEach((run, index) => {
+      expect(Number(run.getAttribute("x"))).toBeCloseTo(plan.layout.runs[index]!.x, 3);
+      expect(Number(run.getAttribute("x"))).toBeCloseTo(Number(canvasRuns[index]!.attrs.x), 3);
+      expect(Number(run.getAttribute("y"))).toBeCloseTo(Number(canvasRuns[index]!.attrs.y), 3);
+      expect(run.getAttribute("text-anchor")).toBe(plan.layout.runs[index]!.textAnchor);
+    });
+    // The glyphs keep the layout's advance boxes in the SVG, to its 3-decimal coordinates.
+    const exportedBoxes = atomLabelGlyphBoxes(exported.map((run, index) => ({
+      ...plan.layout.runs[index]!,
+      x: Number(run.getAttribute("x")),
+      textAnchor: run.getAttribute("text-anchor") as "start" | "middle" | "end"
+    })), plan.drawingStyle);
+    const layoutBoxes = atomLabelGlyphBoxes(plan.layout.runs, plan.drawingStyle);
+    exportedBoxes.forEach((box, index) => {
+      expect(box.left).toBeCloseTo(layoutBoxes[index]!.left, 3);
+    });
+    const nitrogen = layoutBoxes.find((box) => box.text === "N")!;
+    expect(plan.anchor.x + (nitrogen.left + nitrogen.right) / 2).toBeCloseTo(140, 6);
+
+    // Bond: the visible ends the canvas draws, and none of the editor's hit targets. (The SVG writer
+    // drops `class`, so the bond's pieces are matched by their bond id, in order.)
+    const canvasBond = canvas.filter((fragment) => fragment.attrs["data-bond-id"] === "b1");
+    const visible = canvasBond.filter((fragment) => String(fragment.attrs.class).includes("native-bond-line"));
+    expect(visible.length).toBeGreaterThan(0);
+    expect(canvasBond.some((fragment) => fragment.attrs.class === "native-bond-hit-target")).toBe(true);
+    const exportedBond = [...parsed.querySelectorAll('[data-bond-id="b1"]')];
+    expect(exportedBond.map((element) => element.tagName)).toEqual(visible.map((fragment) => fragment.tag));
+    visible.forEach((fragment, index) => {
+      for (const attribute of fragment.tag === "line" ? ["x1", "y1", "x2", "y2"] : ["points"]) {
+        const exportedValues = String(exportedBond[index]!.getAttribute(attribute)).split(/[\s,]+/).map(Number);
+        const canvasValues = String(fragment.attrs[attribute]).split(/[\s,]+/).map(Number);
+        expect(exportedValues).toHaveLength(canvasValues.length);
+        exportedValues.forEach((value, valueIndex) => expect(value).toBeCloseTo(canvasValues[valueIndex]!, 3));
+      }
+    });
+    expect(canvas.filter((fragment) => fragment.attrs["data-hit-target"] !== undefined).length).toBeGreaterThan(0);
+    expect(parsed.querySelectorAll("[data-hit-target]")).toHaveLength(0);
+  });
 });

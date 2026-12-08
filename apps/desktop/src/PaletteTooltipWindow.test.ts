@@ -9,10 +9,12 @@ describe("paletteTooltipShowArgs", () => {
     expect(paletteTooltipShowArgs(position, size, "linux")).toEqual({ x: 147, y: 100, width: 105, height: 22 });
   });
 
-  it("passes only the position on macOS and Windows, which resize from the webview first", () => {
-    for (const platform of ["macos", "windows"] as const) {
-      expect(paletteTooltipShowArgs(position, size, platform)).toEqual({ x: 147, y: 100 });
-    }
+  it("passes only the position on macOS", () => {
+    expect(paletteTooltipShowArgs(position, size, "macos")).toEqual({ x: 147, y: 100 });
+  });
+
+  it("passes the native logical size with the position on Windows", () => {
+    expect(paletteTooltipShowArgs(position, size, "windows")).toEqual({ x: 147, y: 100, width: 105, height: 22 });
   });
 
   it("names the palette that asked, so Rust can refuse a reveal for a palette that closed", () => {
@@ -79,7 +81,7 @@ describe("placePaletteTooltip", () => {
     expect(placed.y).toBe(940 - 26);
   });
 
-  it("never rises above the anchor monitor's top edge", () => {
+  it("stays inside the work area when it fits neither below nor above the anchor", () => {
     const bounds = { left: 0, top: 0, right: 1512, bottom: 982 };
     const placed = placePaletteTooltip({
       anchorCenterX: 400,
@@ -88,7 +90,16 @@ describe("placePaletteTooltip", () => {
       ...size,
       bounds
     });
-    expect(placed.y).toBe(4);
+    expect(placed.y).toBe(982 - 26 - 4);
+  });
+
+  it("keeps above a Windows taskbar: the bounds are the work area, flipped when it fits above", () => {
+    // Display 200%, Text 150%: a 2880x1210 physical work area is 1440x605 global logical.
+    const workArea = { left: 0, top: 0, right: 1440, bottom: 605 };
+    const placed = placePaletteTooltip({ anchorCenterX: 1430, belowY: 596, aboveY: 560, width: 131.25, height: 41.25, bounds: workArea });
+    expect(placed).toEqual({ x: Math.round(1440 - 4 - 131.25), y: Math.round(560 - 41.25) });
+    expect(placed.y + 41.25).toBeLessThanOrEqual(605);
+    expect(placed.x + 131.25).toBeLessThanOrEqual(1440);
   });
 
   it("places at the anchor unclamped when no monitor bounds are known", () => {

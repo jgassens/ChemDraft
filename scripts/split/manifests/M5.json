@@ -1,0 +1,47 @@
+{
+  "step": "M5",
+  "files": {
+    "selection/regionSelection.ts": [
+      "lassoPointsForPreview",
+      "lassoPointsForSelection",
+      "selectionInSelectionRect",
+      "EraserMoleculePart",
+      "EraserSweep",
+      "eraserSweepInSelectionRect",
+      "eraserSweepMoleculePart",
+      "isBareSkeletonCarbon",
+      "applyEraserSweep",
+      "eraserSweepStatus",
+      "selectionInSelectionLasso",
+      "promotedSelectionForGroupedObjects",
+      "selectionInSelectionPolygon",
+      "nativeMoleculeSelectionCoversWholeObject",
+      "objectBounds",
+      "nativeMoleculeSelectionInRect",
+      "nativeMoleculeSelectionInPolygon",
+      "nativeBondIntersectsRect",
+      "nativeBondIntersectsPolygon"
+    ],
+    "selection/pointerPicks.ts": [
+      "selectionChromeConsumesPointerTarget",
+      "parentGroupForDocumentObject",
+      "selectableDocumentObjectIdForPointer",
+      "groupedDragObjectIdsForPointer",
+      "visualSelectionBounds",
+      "contextMenuObjectOccupiesPoint",
+      "contextMenuSelectionAtPoint",
+      "displayedGroupSelectionBounds",
+      "previewedGroupSelectionBounds",
+      "objectTransformPreviewCoversSelection",
+      "pointInsideObjectBounds",
+      "textObjectAtPoint",
+      "nativeMoleculeObjectAtPoint",
+      "moleculeTransformFrameForSelection"
+    ],
+    "selection/selectionStatusText.ts": [
+      "selectionSubtractStatusLabel",
+      "objectSelectionStatusLabel",
+      "selectionStatusLabel"
+    ]
+  }
+}

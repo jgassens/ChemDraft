@@ -1,0 +1,40 @@
+{
+  "step": "M6",
+  "files": {
+    "selection/layerCommands.ts": [
+      "bondDepthRefsFromNativeSelection",
+      "bondDepthContextFromNativeSelection",
+      "applyLayerCommandToDocumentSelection",
+      "bondDepthCommandIdForObjectLayerCommand",
+      "objectLayerPlacementForCommandId",
+      "nativeMoleculeForSelectionPart",
+      "planBondDepthPatches",
+      "isBondDepthCommandId",
+      "crossingClearPatchesForObjectLayerPlacement",
+      "reorderSelectedDocumentObjectWithCrossingDefaults",
+      "objectLayerPlacementAffectedObjectIds",
+      "crossingTouchesSelectedAndAffectedObject",
+      "bondDepthStatusForCommand",
+      "menuCrossingFromResolved",
+      "uniqueBondRefs",
+      "bondRefInSet"
+    ],
+    "selection/objectActivation.ts": [
+      "shouldActivateDocumentObject",
+      "shouldDragDocumentObject",
+      "shouldOpenMoleculeEditorFromObjectClick",
+      "hoveredNativeTargetShortcutCommand",
+      "activeNativeTargetShortcutCommand",
+      "nativeDeleteTargetFromSelectionPart"
+    ],
+    "selection/doublePress.ts": [
+      "DOUBLE_PRESS_MS",
+      "DOUBLE_PRESS_SCREEN_PX",
+      "SelectionPressSample",
+      "TransformHandlePressKind",
+      "TransformHandlePressSample",
+      "isSelectionDoublePress",
+      "isTransformHandleDoublePress"
+    ]
+  }
+}

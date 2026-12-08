@@ -5,13 +5,14 @@ import { createContext, runInContext } from "node:vm";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { PluginWorkerHandle, WorkerToHostMessage } from "@chemdraft/plugin-api";
+import type { PluginCommandContext, PluginWorkerHandle, WorkerToHostMessage } from "@chemdraft/plugin-api";
 import type { EventCallback } from "@tauri-apps/api/event";
 import { loadPackagedPlugin } from "./loadPackagedPlugin";
 import { TauriExternalToolsEngine } from "../externalTools/externalToolsEngine";
 import { TauriAssistantMcpEngine } from "../assistant/assistantMcpEngine";
 import { MainWindow } from "../MainWindow";
 import { createPhase4Document } from "../documentWorkflow";
+import { deferred } from "../testSupport/deferred";
 import { MemoryStorage } from "../testSupport/memoryStorage";
 
 const native = vi.hoisted(() => ({
@@ -203,12 +204,16 @@ async function command(action: () => void): Promise<void> {
   expect(native.workerSettlements.at(-1)).toMatchObject({ ok: true });
 }
 
-async function loadTestPlugin(origin: string): Promise<void> {
+async function mountDesktop(): Promise<void> {
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
   await act(async () => root!.render(<MainWindow initialDocument={createPhase4Document("Overlay chat")}
     initialPaletteMode="hidden" initialRulersVisible={false} nativePalette={false} />));
+}
+
+async function loadTestPlugin(origin: string): Promise<void> {
+  await mountDesktop();
   descriptor = loadPackagedPlugin({ baseUrl: `${origin}/installed-plugins/overlay-chat/`, manifest }, {
     createWorker: entryUrl => {
       expect(entryUrl.href).toBe(`${origin}/installed-plugins/overlay-chat/entry.js`);
@@ -221,6 +226,103 @@ async function loadTestPlugin(origin: string): Promise<void> {
   expect(descriptor.manifest.contributes.canvasOverlays![0]!.prompt.select).toBeUndefined();
   await act(async () => { native.runtime!.registerPlugin(descriptor!.manifest, descriptor!.options); });
 }
+
+describe("Assistant overlay request lifetime", () => {
+  it.each(["cooperative Stop", "fallback Stop", "request deadline"] as const)("returns to idle on %s after a repeated invocation", async outcome => {
+    await mountDesktop();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const pluginId = "org.chemdraft.assistant";
+    const commandId = "plugin.assistant.send";
+    const stopId = "plugin.assistant.stop";
+    const overlayId = "overlay.assistant.chat";
+    const running = deferred<void>();
+    const stopSettled = deferred<void>();
+    const stopSignIn = vi.fn();
+    const content = { overlayId, sections: [{ kind: "text" as const, body: "Stop command updated the overlay" }] };
+    const request = vi.fn(async ({ overlays }: PluginCommandContext) => {
+      await overlays!.setContent({ overlayId, sections: [{ kind: "actions", id: "running", buttons: [
+        { id: "duplicate", label: "Run again", commandId },
+        { id: "stop", label: "Plugin Stop", commandId: stopId },
+        { id: "stop-sign-in", label: "Stop waiting for sign-in", commandId: stopId, payload: { provider: "codex" } }
+      ] }] });
+      await running.promise;
+    });
+    const stop = vi.fn(async ({ overlays }: PluginCommandContext) => {
+      await overlays!.setContent(content);
+      if (outcome === "cooperative Stop") running.resolve();
+      else await stopSettled.promise;
+    });
+    const invokeMenu = () => window.dispatchEvent(new CustomEvent("chemdraft:native-command", { detail: { commandId } }));
+    try {
+      await act(async () => {
+        native.runtime!.registerPlugin({
+          id: pluginId, name: "Assistant", version: "1", apiVersion: "^0.1.29", entry: "index.js", permissions: ["ui.canvas", "ui.menu"],
+          contributes: {
+            commands: [{ id: commandId, title: "Send" }, { id: stopId, title: "Stop" }],
+            menus: [{ id: "menu.assistant.send", title: "Send", location: "plugins", commandId }],
+            canvasOverlays: [{ id: overlayId, title: "Assistant", commandId, icon: "data:image/png;base64,YQ==",
+              prompt: { kind: "prompt", id: "prompt", label: "Ask", commandId } }]
+          }
+        }, { commandHandlers: { [commandId]: request, [stopId]: ctx => {
+          if (ctx.input?.payload !== undefined) stopSignIn(ctx.input.payload);
+          else return stop(ctx);
+        } } });
+      });
+      await act(async () => overlay().querySelector<HTMLButtonElement>(".plugin-canvas-overlay-icon")!.click());
+      await act(async () => invokeMenu());
+      expect(request).toHaveBeenCalledOnce();
+      const hostStop = button("Stop");
+      expect(hostStop.closest(".plugin-canvas-overlay-header")).not.toBeNull();
+      expect(overlay().textContent).not.toContain("Plugin Stop");
+      await act(async () => button("Stop waiting for sign-in").click());
+      expect(stopSignIn).toHaveBeenCalledWith({ provider: "codex" });
+      expect(stop).not.toHaveBeenCalled();
+      expect(button("Stop")).toBe(hostStop);
+
+      await act(async () => button("Run again").click());
+      expect(container.querySelector("[data-status-message]")!.textContent).toBe("Wait for the current request to finish, or press Stop.");
+      await act(async () => invokeMenu());
+      expect(request).toHaveBeenCalledOnce();
+      expect(button("Stop")).toBe(hostStop);
+
+      const wait = outcome === "request deadline" ? 35 * 60_000 : 5_000;
+      if (outcome !== "request deadline") {
+        await act(async () => hostStop.click());
+        expect(stop).toHaveBeenCalledOnce();
+        expect(overlay().textContent).toContain("Stop command updated the overlay");
+      }
+      if (outcome !== "cooperative Stop") {
+        await act(async () => { await vi.advanceTimersByTimeAsync(wait - 1); });
+        expect(hostStop.isConnected).toBe(true);
+        await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+        expect(status().textContent).toBe(outcome === "request deadline" ? "The request timed out." : "Request stopped.");
+        if (outcome === "fallback Stop") expect(overlay().textContent).toContain("Stop command updated the overlay");
+      } else {
+        await act(async () => { await vi.advanceTimersByTimeAsync(wait); });
+        expect(status().textContent).not.toBe("Request stopped.");
+      }
+      expect(hostStop.isConnected).toBe(false);
+      if (outcome === "request deadline") {
+        expect(button("Plugin Stop")).toBeDefined();
+        const signIn = button("Stop waiting for sign-in");
+        await act(async () => signIn.click());
+        expect(stopSignIn).toHaveBeenCalledTimes(2);
+      } else {
+        expect(overlay().textContent).not.toContain("Plugin Stop");
+      }
+      expect(stop).toHaveBeenCalledTimes(outcome === "request deadline" ? 0 : 1);
+      await act(async () => invokeMenu());
+      expect(request).toHaveBeenCalledTimes(2);
+    } finally {
+      await act(async () => {
+        running.resolve();
+        stopSettled.resolve();
+        if (native.runtime!.host.getPlugin(pluginId)) native.runtime!.unregisterPlugin(pluginId);
+      });
+      vi.useRealTimers();
+    }
+  });
+});
 
 async function openFromPluginsMenu(origin: string): Promise<void> {
   await loadTestPlugin(origin);
@@ -238,6 +340,9 @@ async function openFromPluginsMenu(origin: string): Promise<void> {
   expect(overlay().querySelector("select")).toBeNull();
   expect(overlay().querySelectorAll("textarea")).toHaveLength(1);
   expect(overlay().querySelector(".plugin-canvas-overlay-content")!.textContent).toContain("Setup — choose a mode");
+  expect(button("Finish setup").closest(".plugin-canvas-overlay-primary-actions")).not.toBeNull();
+  expect(button("Check again").closest(".plugin-canvas-overlay-content")).not.toBeNull();
+  expect(overlay().querySelector(".plugin-canvas-overlay-transcript")).toBeNull();
   expect(native.invoke).toHaveBeenCalledWith("external_tool_status", expect.objectContaining({ tool: "codex" }));
 }
 
@@ -287,7 +392,7 @@ function expectSetupRefusal(): void {
   const message = "Finish Setup above before sending a request.";
   expect(status().textContent).toContain(message);
   // Refusal belongs in the one status line, without a duplicate transcript notice.
-  expect(overlay().querySelector('[role="log"]')!.textContent).not.toContain(message);
+  expect(overlay().querySelector('[role="log"]')).toBeNull();
   expect(overlay().querySelector('[data-role="assistant"]')).toBeNull();
   expectNothingRan();
 }
@@ -337,7 +442,8 @@ describe.each(["tauri://localhost", "http://tauri.localhost"])("Overlay chat (%s
     await act(async () => button("Send").click());
     expect(native.workerSettlements).toHaveLength(settlements);
     expectNothingRan();
-    expect(overlay().textContent).toContain("Wait for the current request to finish, or press Stop.");
+    expect(overlay().textContent).toContain("This prompt is unavailable.");
+    expect(overlay().querySelector(".plugin-canvas-overlay-header .plugin-report-action")).toBeNull();
     expect(textarea.disabled).toBe(false);
     expect(textarea.value).toBe(prompt);
     await act(async () => api.setContent({ overlayId, sections: [] }));
@@ -376,13 +482,14 @@ describe.each(["tauri://localhost", "http://tauri.localhost"])("Overlay chat (%s
     expectNothingRan();
   });
 
-  it("refuses a second request while the plugin command is pending and keeps the next draft", async () => {
+  it.each(["finishes", "stops"])("keeps the next draft while the request %s and offers Stop without a plugin action", async outcome => {
     await openFromPluginsMenu(origin); await finishLocalSetup();
     const original = native.invoke.getMockImplementation()!;
     let finish!: () => void;
     const running = new Promise<void>(resolve => { finish = resolve; });
+    let pending = true;
     native.invoke.mockImplementation(async (name: string, args?: Record<string, unknown>) => {
-      if (name === "external_tool_run_poll") await running;
+      if (name === "external_tool_run_poll" && pending) await running;
       return original(name, args);
     });
     const textarea = overlay().querySelector("textarea")!;
@@ -399,14 +506,30 @@ describe.each(["tauri://localhost", "http://tauri.localhost"])("Overlay chat (%s
     await type("Draw ethanol");
     await act(async () => enter());
     expect(overlay().textContent).toContain("Wait for the current request to finish, or press Stop.");
+    const stop = button("Stop");
+    expect(stop.closest(".plugin-canvas-overlay-header")).not.toBeNull();
     await act(async () => button("Send").click());
     expect(textarea.value).toBe("Draw ethanol");
-    await act(async () => {
-      finish();
-      await vi.waitFor(() => expect(overlay().querySelector('[data-role="assistant"]')).not.toBeNull());
-    });
+    if (outcome === "stops") {
+      await act(async () => stop.click());
+      expect(native.invoke).toHaveBeenCalledWith("external_tool_run_cancel", { runId: "run-test" });
+      expect(overlay().querySelector('[role="alert"]')).toBeNull();
+      expect(status().textContent).toBe("Request stopped.");
+    } else {
+      await act(async () => {
+        finish();
+        await vi.waitFor(() => expect(overlay().querySelector('[data-role="assistant"]')).not.toBeNull());
+      });
+    }
+    expect(stop.isConnected).toBe(false);
     expect(native.invoke.mock.calls.filter(([name]) => name === "external_tool_run_start")).toHaveLength(1);
     expect(textarea.value).toBe("Draw ethanol");
+    pending = false;
+    finish();
+    if (outcome === "stops") {
+      await command(() => enter());
+      expect(native.invoke.mock.calls.filter(([name]) => name === "external_tool_run_start")).toHaveLength(2);
+    }
   });
 
   it("uses the mode chosen in Setup when the owner's next action is typing and pressing Enter", async () => {
@@ -429,7 +552,7 @@ describe.each(["tauri://localhost", "http://tauri.localhost"])("Overlay chat (%s
     await submit(prompt);
     expectToolReply();
     await command(() => button("New conversation").click());
-    expect(overlay().querySelector('[role="log"]')!.textContent).toBe("");
+    expect(overlay().querySelector('[role="log"]')).toBeNull();
     expect(status().textContent).toBe("Local ready");
     expectLocalChoice();
     expect(native.invoke.mock.calls.filter(([command]) => command === "external_tool_run_start")).toHaveLength(1);

@@ -130,6 +130,20 @@ async fn send(host: String, raw: String) -> Reply {
     send_with_read_timeout(host, raw, Duration::from_secs(5)).await
 }
 
+async fn assert_listener_closed(host: &str) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if tokio::net::TcpStream::connect(host).await.is_err() {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "listener was still accepting connections after close"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 async fn send_with_read_timeout(host: String, raw: String, read_timeout: Duration) -> Reply {
     tokio::task::spawn_blocking(move || {
         let mut socket = TcpStream::connect(host).unwrap();
@@ -540,8 +554,7 @@ async fn deadlines_busy_fifth_call_cancellation_and_close_mid_call() {
         reply.assert_status(200);
         assert_eq!(reply.json()["error"]["message"], "ChemDraft session closed");
     }
-    tokio::task::yield_now().await;
-    assert!(TcpStream::connect(&f.host).is_err());
+    assert_listener_closed(&f.host).await;
 }
 
 #[test]
@@ -594,10 +607,34 @@ fn tool_deadlines_preserve_reads_and_allow_bounded_confirmation() {
         )
         .is_err());
     }
-    for names in [vec!["x", "x"], vec!["X"], vec!["x"; 33]] {
+    for names in [vec!["x", "x"], vec!["X"]] {
         let catalog: protocol::SessionCatalog = serde_json::from_value(json!({"legacy":false,
             "tools":names.iter().map(|name| json!({"name":name,"deadline":"readCompute"})).collect::<Vec<_>>()})).unwrap();
         assert!(catalog.validate().is_err());
+    }
+    for size in [48, 49] {
+        let catalog: protocol::SessionCatalog = serde_json::from_value(json!({"legacy":true,
+            "tools":(0..size).map(|i| json!({"name":format!("tool_{i}"),"deadline":"readCompute"})).collect::<Vec<_>>() })).unwrap();
+        assert_eq!(catalog.validate().is_ok(), size == 48);
+    }
+    for (legacy, class, seconds, valid) in [
+        (true, "readCompute", 1, true),
+        (true, "requestWrite", 600, true),
+        (true, "requestWrite", 601, false),
+        (true, "requestWrite", 0, false),
+        (true, "naming", 600, false),
+        (false, "requestWrite", 600, false),
+    ] {
+        let catalog: protocol::SessionCatalog = serde_json::from_value(json!({"legacy":legacy,
+            "tools":[{"name":"shared","deadline":class,"timeoutSeconds":seconds}]}))
+        .unwrap();
+        assert_eq!(catalog.validate().is_ok(), valid);
+        if valid {
+            assert_eq!(
+                catalog.deadline("tools/call", &json!({"name":"shared"})),
+                Some(Duration::from_secs(seconds + 15))
+            );
+        }
     }
 }
 
@@ -876,10 +913,9 @@ async fn lazy_listener_session_limits_randomness_close_and_shutdown() {
     let raw = format!("POST /mcp/{} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}", ids[0], host);
     send(host.clone(), raw).await.assert_status(404);
     manager.shutdown();
-    tokio::task::yield_now().await;
     assert!(!manager.status().listening);
     assert_eq!(manager.status().session_count, 0);
-    assert!(TcpStream::connect(host).is_err());
+    assert_listener_closed(&host).await;
     let (sender, _) = mpsc::channel();
     assert!(manager
         .open_catalog(

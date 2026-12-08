@@ -53,6 +53,13 @@ Every code change must work on all three. A change that works on only one build 
   `## Windows` sections. See `docs/releasing/`. The Windows installers are
   built only by `.github/workflows/windows-release.yml` on a GitHub-hosted runner (owner rule,
   2026-10-22), never on a local machine or VM; the Windows session tests the installers CI built.
+- **Linux is not part of the joint release (owner rule, 2026-11-25).** The Linux `.deb` and AppImage
+  are a beta that ships only when the owner says so, on its own schedule. A macOS or Windows release
+  never waits for Linux, never includes it by default, and is never held or changed to suit it. No
+  session starts, schedules or holds a Linux release on its own initiative. Linux has no assigned
+  maintainer; the owner would like someone to take it on. Code changes still keep Linux building and
+  CI's Linux checks green. Attach Linux packages to a release draft only when the owner asks: the
+  release tools include whatever Linux files are attached. See `docs/releasing/linux.md`.
 
 ## 2. Orientation
 
@@ -105,18 +112,24 @@ A plugin imports **only `@chemdraft/plugin-api`** (plus ordinary npm packages), 
 menus, panels, toolbar buttons, inspectors, templates, importers, exporters, analyzers, transformers,
 and recognizers.
 
-`PluginApiVersion` is `0.1.27`. API 0.1.20 added `tableStyle.autoColumnMinEm`; 0.1.21 adds
+`PluginApiVersion` is `0.1.29`. API 0.1.20 added `tableStyle.autoColumnMinEm`; 0.1.21 adds
 plugin chemistry properties and plugin assistant tools; 0.1.22 adds name-to-structure result
 source and dictionary match provenance; 0.1.23 adds native wavy single bonds;
 0.1.24 adds reaction schemes and binary CDX; 0.1.25 adds bracketed groups, 0.1.26 adds
-request-bound tools and depiction, and 0.1.27 adds optional refusal reason and details on plugin
-errors (unrepresentable hydrogen count). For a 0.x version the minor is the compatibility boundary, so additive
+request-bound tools and depiction, 0.1.27 adds optional refusal reason and details on plugin
+errors (unrepresentable hydrogen count), and 0.1.28 restores insert-then-edit for an embedder that
+omits `onCommitted` and returns the committed document asynchronously (no plugin-facing change).
+API 0.1.29 adds app handoff, connection points and handoff graphs, bounded companion retries,
+parameters, named inputs, candidate batches, persistent workspaces and JSON output paths,
+shared assistant tools, and the installed plugin setup hook.
+For a 0.x version the minor is the compatibility boundary, so additive
 methods bump the patch and a plugin declares the caret version it needs. Record each bump in the
 `plugin-api` header comment and `AUTHORING.md`.
 
 Permission names are defined in `plugin-api`. The dangerous ones are `filesystem.write`,
-`network.fetch`, `native.execute`, `model.load`, `model.download`, `clipboard.read`, `document.write`,
-and `image.read` beyond a user-chosen image. A plugin never receives a capability it did not declare,
+`network.fetch`, `native.execute`, `apps.handoff`, `assistant.tools.share`, `model.load`,
+`model.download`, `clipboard.read`, `document.write`, and `image.read` beyond a user-chosen image.
+A plugin never receives a capability it did not declare,
 and any capability that spawns a process also requires `native.execute` (OPSIN name→structure needs
 it beside `chemistry.compute`).
 
@@ -427,9 +440,15 @@ Identify a build by its stamp, never by its window.
 
 Keep tasks narrow and never invent a dependency's capabilities. At closeout:
 
-- Bump `CURRENT_BUILD_STAMP` in `apps/desktop/src/MainWindow.tsx` (CI requires it for any change under
-  `apps/desktop/src`, `src-tauri/src`, or `packages`). Its suffix names the authoring agent (`-opus`,
-  `-codex`, `-fable`), never the branch.
+- Bump `CURRENT_BUILD_STAMP` in `apps/desktop/src/buildStamp.ts` (CI requires it for any change under
+  `apps/desktop/src`, `src-tauri/src`, or `packages`). Use `MM.DD.HH.MM-agent`: month, day, hour,
+  and minute each have two digits; the lowercase agent suffix names the session that writes the stamp,
+  never the branch. Write it once per pull request, at closeout, in the session that integrates and
+  lands the branch; a worker task that is one of several on a branch leaves that file alone. The file
+  holds nothing else, so a merge conflict in it is never a real conflict: write a new stamp and keep
+  neither side's.
+  This format applies to stamps written from this change on. Leave older stamps as recorded in
+  the commit history.
 - Launch the new build (§15) and run the gauntlet (§14).
 - Move a finished slice from `docs/plans/PLANS.md` to `docs/shipped/README.md`.
 - Report: **Summary**, **Files changed**, **Tests run**, **Results** (pass or fail, honestly),

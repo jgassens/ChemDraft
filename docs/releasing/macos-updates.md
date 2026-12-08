@@ -111,8 +111,11 @@ Sparkle compares the packaged app's `CFBundleVersion`. Tauri derives the macOS v
 `apps/desktop/src-tauri/tauri.conf.json`, so every published update must increase that `version`.
 Do not reuse a published version.
 
-1. Increase `version` in `apps/desktop/src-tauri/tauri.conf.json`, prepare the release notes,
-   run the normal tests/build, and commit before producing release artifacts. Build from a clean tree.
+1. Increase the version in the four files that carry it: `apps/desktop/src-tauri/tauri.conf.json`,
+   `apps/desktop/package.json`, `apps/desktop/src-tauri/Cargo.toml` and the `chemdraft` entry of
+   `apps/desktop/src-tauri/Cargo.lock` (`tools/release/version-files.test.mjs` fails while they
+   disagree). Prepare the release notes, run the normal tests/build, and commit before producing
+   release artifacts. Build from a clean tree.
 2. Build, sign, notarize, staple and verify both Mac artifacts using the steps below and
    `/Users/jeremiahgassensmith/programming/.notary/NOTORIZE.md`.
 3. Generate and verify both feeds as described below. Create GitHub release `vX.Y.Z` with both

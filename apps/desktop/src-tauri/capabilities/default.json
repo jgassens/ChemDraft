@@ -139,13 +139,45 @@
         },
         {
           "path": "$TEMP/**"
-        },
-        {
-          "path": "$APPDATA/installed-plugins"
-        },
-        {
-          "path": "$APPDATA/installed-plugins/**"
         }
+      ],
+      "deny": [
+        "$APPLOCALDATA/app-handoff",
+        "$APPLOCALDATA/app-handoff/**",
+        "$APPLOCALDATA/installed-plugins.json",
+        "$APPLOCALDATA/installed-plugins.json.tmp",
+        "$APPLOCALDATA/installed-plugins",
+        "$APPLOCALDATA/installed-plugins/**",
+        "$APPDATA/app-handoff",
+        "$APPDATA/app-handoff/**",
+        "$APPDATA/installed-plugins.json",
+        "$APPDATA/installed-plugins.json.tmp",
+        "$APPDATA/installed-plugins",
+        "$APPDATA/installed-plugins/**",
+        "$LOCALDATA/org.chemdraft.desktop/app-handoff",
+        "$LOCALDATA/org.chemdraft.desktop/app-handoff/**",
+        "$LOCALDATA/org.chemdraft.desktop/installed-plugins.json",
+        "$LOCALDATA/org.chemdraft.desktop/installed-plugins.json.tmp",
+        "$LOCALDATA/org.chemdraft.desktop/installed-plugins",
+        "$LOCALDATA/org.chemdraft.desktop/installed-plugins/**",
+        "$LOCALDATA/org.chemdraft.desktop.dev/app-handoff",
+        "$LOCALDATA/org.chemdraft.desktop.dev/app-handoff/**",
+        "$LOCALDATA/org.chemdraft.desktop.dev/installed-plugins.json",
+        "$LOCALDATA/org.chemdraft.desktop.dev/installed-plugins.json.tmp",
+        "$LOCALDATA/org.chemdraft.desktop.dev/installed-plugins",
+        "$LOCALDATA/org.chemdraft.desktop.dev/installed-plugins/**",
+        "$DATA/org.chemdraft.desktop/app-handoff",
+        "$DATA/org.chemdraft.desktop/app-handoff/**",
+        "$DATA/org.chemdraft.desktop/installed-plugins.json",
+        "$DATA/org.chemdraft.desktop/installed-plugins.json.tmp",
+        "$DATA/org.chemdraft.desktop/installed-plugins",
+        "$DATA/org.chemdraft.desktop/installed-plugins/**",
+        "$DATA/org.chemdraft.desktop.dev/app-handoff",
+        "$DATA/org.chemdraft.desktop.dev/app-handoff/**",
+        "$DATA/org.chemdraft.desktop.dev/installed-plugins.json",
+        "$DATA/org.chemdraft.desktop.dev/installed-plugins.json.tmp",
+        "$DATA/org.chemdraft.desktop.dev/installed-plugins",
+        "$DATA/org.chemdraft.desktop.dev/installed-plugins/**"
       ]
     },
     "fs:allow-read",
@@ -194,17 +226,40 @@
           "path": "$TEMP/**"
         },
         {
-          "path": "$APPDATA/installed-plugins.json"
-        },
-        {
           "path": "$APPDATA/installed-plugins.json.tmp"
-        },
-        {
-          "path": "$APPDATA/installed-plugins"
-        },
-        {
-          "path": "$APPDATA/installed-plugins/**"
         }
+      ],
+      "deny": [
+        "$APPLOCALDATA/app-handoff",
+        "$APPLOCALDATA/app-handoff/**",
+        "$APPLOCALDATA/installed-plugins.json",
+        "$APPLOCALDATA/installed-plugins",
+        "$APPLOCALDATA/installed-plugins/**",
+        "$APPDATA/app-handoff",
+        "$APPDATA/app-handoff/**",
+        "$APPDATA/installed-plugins.json",
+        "$APPDATA/installed-plugins",
+        "$APPDATA/installed-plugins/**",
+        "$LOCALDATA/org.chemdraft.desktop/app-handoff",
+        "$LOCALDATA/org.chemdraft.desktop/app-handoff/**",
+        "$LOCALDATA/org.chemdraft.desktop/installed-plugins.json",
+        "$LOCALDATA/org.chemdraft.desktop/installed-plugins",
+        "$LOCALDATA/org.chemdraft.desktop/installed-plugins/**",
+        "$LOCALDATA/org.chemdraft.desktop.dev/app-handoff",
+        "$LOCALDATA/org.chemdraft.desktop.dev/app-handoff/**",
+        "$LOCALDATA/org.chemdraft.desktop.dev/installed-plugins.json",
+        "$LOCALDATA/org.chemdraft.desktop.dev/installed-plugins",
+        "$LOCALDATA/org.chemdraft.desktop.dev/installed-plugins/**",
+        "$DATA/org.chemdraft.desktop/app-handoff",
+        "$DATA/org.chemdraft.desktop/app-handoff/**",
+        "$DATA/org.chemdraft.desktop/installed-plugins.json",
+        "$DATA/org.chemdraft.desktop/installed-plugins",
+        "$DATA/org.chemdraft.desktop/installed-plugins/**",
+        "$DATA/org.chemdraft.desktop.dev/app-handoff",
+        "$DATA/org.chemdraft.desktop.dev/app-handoff/**",
+        "$DATA/org.chemdraft.desktop.dev/installed-plugins.json",
+        "$DATA/org.chemdraft.desktop.dev/installed-plugins",
+        "$DATA/org.chemdraft.desktop.dev/installed-plugins/**"
       ]
     },
     {
@@ -231,6 +286,32 @@
         {
           "path": "$APPDATA/installed-plugins/**"
         }
+      ],
+      "deny": [
+        "$APPLOCALDATA/app-handoff",
+        "$APPLOCALDATA/app-handoff/**",
+        "$APPLOCALDATA/installed-plugins.json",
+        "$APPLOCALDATA/installed-plugins.json.tmp",
+        "$APPDATA/app-handoff",
+        "$APPDATA/app-handoff/**",
+        "$APPDATA/installed-plugins.json",
+        "$APPDATA/installed-plugins.json.tmp",
+        "$LOCALDATA/org.chemdraft.desktop/app-handoff",
+        "$LOCALDATA/org.chemdraft.desktop/app-handoff/**",
+        "$LOCALDATA/org.chemdraft.desktop/installed-plugins.json",
+        "$LOCALDATA/org.chemdraft.desktop/installed-plugins.json.tmp",
+        "$LOCALDATA/org.chemdraft.desktop.dev/app-handoff",
+        "$LOCALDATA/org.chemdraft.desktop.dev/app-handoff/**",
+        "$LOCALDATA/org.chemdraft.desktop.dev/installed-plugins.json",
+        "$LOCALDATA/org.chemdraft.desktop.dev/installed-plugins.json.tmp",
+        "$DATA/org.chemdraft.desktop/app-handoff",
+        "$DATA/org.chemdraft.desktop/app-handoff/**",
+        "$DATA/org.chemdraft.desktop/installed-plugins.json",
+        "$DATA/org.chemdraft.desktop/installed-plugins.json.tmp",
+        "$DATA/org.chemdraft.desktop.dev/app-handoff",
+        "$DATA/org.chemdraft.desktop.dev/app-handoff/**",
+        "$DATA/org.chemdraft.desktop.dev/installed-plugins.json",
+        "$DATA/org.chemdraft.desktop.dev/installed-plugins.json.tmp"
       ]
     },
     {
@@ -242,6 +323,32 @@
         {
           "path": "$APPDATA/installed-plugins/**"
         }
+      ],
+      "deny": [
+        "$APPLOCALDATA/app-handoff",
+        "$APPLOCALDATA/app-handoff/**",
+        "$APPLOCALDATA/installed-plugins.json",
+        "$APPLOCALDATA/installed-plugins.json.tmp",
+        "$APPDATA/app-handoff",
+        "$APPDATA/app-handoff/**",
+        "$APPDATA/installed-plugins.json",
+        "$APPDATA/installed-plugins.json.tmp",
+        "$LOCALDATA/org.chemdraft.desktop/app-handoff",
+        "$LOCALDATA/org.chemdraft.desktop/app-handoff/**",
+        "$LOCALDATA/org.chemdraft.desktop/installed-plugins.json",
+        "$LOCALDATA/org.chemdraft.desktop/installed-plugins.json.tmp",
+        "$LOCALDATA/org.chemdraft.desktop.dev/app-handoff",
+        "$LOCALDATA/org.chemdraft.desktop.dev/app-handoff/**",
+        "$LOCALDATA/org.chemdraft.desktop.dev/installed-plugins.json",
+        "$LOCALDATA/org.chemdraft.desktop.dev/installed-plugins.json.tmp",
+        "$DATA/org.chemdraft.desktop/app-handoff",
+        "$DATA/org.chemdraft.desktop/app-handoff/**",
+        "$DATA/org.chemdraft.desktop/installed-plugins.json",
+        "$DATA/org.chemdraft.desktop/installed-plugins.json.tmp",
+        "$DATA/org.chemdraft.desktop.dev/app-handoff",
+        "$DATA/org.chemdraft.desktop.dev/app-handoff/**",
+        "$DATA/org.chemdraft.desktop.dev/installed-plugins.json",
+        "$DATA/org.chemdraft.desktop.dev/installed-plugins.json.tmp"
       ]
     },
     {
@@ -253,6 +360,32 @@
         {
           "path": "$APPDATA/installed-plugins/**"
         }
+      ],
+      "deny": [
+        "$APPLOCALDATA/app-handoff",
+        "$APPLOCALDATA/app-handoff/**",
+        "$APPLOCALDATA/installed-plugins.json",
+        "$APPLOCALDATA/installed-plugins.json.tmp",
+        "$APPDATA/app-handoff",
+        "$APPDATA/app-handoff/**",
+        "$APPDATA/installed-plugins.json",
+        "$APPDATA/installed-plugins.json.tmp",
+        "$LOCALDATA/org.chemdraft.desktop/app-handoff",
+        "$LOCALDATA/org.chemdraft.desktop/app-handoff/**",
+        "$LOCALDATA/org.chemdraft.desktop/installed-plugins.json",
+        "$LOCALDATA/org.chemdraft.desktop/installed-plugins.json.tmp",
+        "$LOCALDATA/org.chemdraft.desktop.dev/app-handoff",
+        "$LOCALDATA/org.chemdraft.desktop.dev/app-handoff/**",
+        "$LOCALDATA/org.chemdraft.desktop.dev/installed-plugins.json",
+        "$LOCALDATA/org.chemdraft.desktop.dev/installed-plugins.json.tmp",
+        "$DATA/org.chemdraft.desktop/app-handoff",
+        "$DATA/org.chemdraft.desktop/app-handoff/**",
+        "$DATA/org.chemdraft.desktop/installed-plugins.json",
+        "$DATA/org.chemdraft.desktop/installed-plugins.json.tmp",
+        "$DATA/org.chemdraft.desktop.dev/app-handoff",
+        "$DATA/org.chemdraft.desktop.dev/app-handoff/**",
+        "$DATA/org.chemdraft.desktop.dev/installed-plugins.json",
+        "$DATA/org.chemdraft.desktop.dev/installed-plugins.json.tmp"
       ]
     },
     {
@@ -264,6 +397,32 @@
         {
           "path": "$APPDATA/installed-plugins.json.tmp"
         }
+      ],
+      "deny": [
+        "$APPLOCALDATA/app-handoff",
+        "$APPLOCALDATA/app-handoff/**",
+        "$APPLOCALDATA/installed-plugins",
+        "$APPLOCALDATA/installed-plugins/**",
+        "$APPDATA/app-handoff",
+        "$APPDATA/app-handoff/**",
+        "$APPDATA/installed-plugins",
+        "$APPDATA/installed-plugins/**",
+        "$LOCALDATA/org.chemdraft.desktop/app-handoff",
+        "$LOCALDATA/org.chemdraft.desktop/app-handoff/**",
+        "$LOCALDATA/org.chemdraft.desktop/installed-plugins",
+        "$LOCALDATA/org.chemdraft.desktop/installed-plugins/**",
+        "$LOCALDATA/org.chemdraft.desktop.dev/app-handoff",
+        "$LOCALDATA/org.chemdraft.desktop.dev/app-handoff/**",
+        "$LOCALDATA/org.chemdraft.desktop.dev/installed-plugins",
+        "$LOCALDATA/org.chemdraft.desktop.dev/installed-plugins/**",
+        "$DATA/org.chemdraft.desktop/app-handoff",
+        "$DATA/org.chemdraft.desktop/app-handoff/**",
+        "$DATA/org.chemdraft.desktop/installed-plugins",
+        "$DATA/org.chemdraft.desktop/installed-plugins/**",
+        "$DATA/org.chemdraft.desktop.dev/app-handoff",
+        "$DATA/org.chemdraft.desktop.dev/app-handoff/**",
+        "$DATA/org.chemdraft.desktop.dev/installed-plugins",
+        "$DATA/org.chemdraft.desktop.dev/installed-plugins/**"
       ]
     },
     {

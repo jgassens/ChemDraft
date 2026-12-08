@@ -1,9 +1,10 @@
 import { bondDrawingToolCommandId } from "./bondToolCommands";
-import { lonePairPlacementPlanForAtom, nativeChargePlacementPointForAtom, nativeRadicalPlacementPointForAtom, nativeChargeMarkSizePx, nativeAtomHitRadiusPx } from "@chemdraft/layout-engine";
+import { canvasFontFallback } from "./canvasHandwritingFont";
+import { lonePairPlacementPlanForAtom, nativeChargePlacementPointForAtom, nativeRadicalPlacementPointForAtom, nativeChargeMarkSizePx, nativeAtomHitRadiusPx, nativeAtomLabelChargeHitBoxes, isPatrickHandFont } from "@chemdraft/layout-engine";
 export { nativeChargePlacementPointForAtom, nativeChargeMarkSizePx, nativeAtomHitRadiusPx } from "@chemdraft/layout-engine";
 import {
   assertMolfileExportIdentity, type ComputeStructureIdentifiers, moleculeToInteropMolfile,
-  atomProblem, readNativeDocumentContents, formulaSpansFromText,
+  atomProblem, nativeAtomProblemDisplayState, readNativeDocumentContents, formulaSpansFromText,
   nativeElectronMarkAtomKey, nativeElectronMarkAssignments, electronMarkAtomContribution, isEditableNativeMoleculeGraph,
   nativeChargeValue, nativeChargeMarkCenter, nativeChargeAssociationRadiusPx, nativeChargeMarkMaxMagnitude,
   type NativeElectronMarkAssignmentOptions
@@ -14,22 +15,33 @@ export {
 } from "@chemdraft/document-workflow-core";
 import { loadDirectElectronMarkEditing } from "./electronMarkEditingSettings";
 import { identifiersWithMolfileStereo, sourceCoordinateWarnings } from "./documentWorkflow.molfileStereo";
-import { IMPLIED_RADICAL_CACHE_NOT_REFRESHED_CODE } from "./openWarnings";
-/** The open report's code for a molecule whose lone-H (H•) cache the refresh declined to change. */
-export { IMPLIED_RADICAL_CACHE_NOT_REFRESHED_CODE } from "./openWarnings";
-import { bracketVisualBounds } from "@chemdraft/layout-engine";
+import { readGraph as readRdkitGraph } from "./chemistry3d/model";
+import { parity, stereoGraph, stereoNeighbors } from "./chemistry3d/stereo";
+import { loadRdkitWithAppLoader } from "./plugins/rdkitAppLoader";
+import type { RdkitJsMol, RdkitJson, RdkitMinimalModule } from "@chemdraft/rdkit-adapter";
+import {
+  IMPLIED_RADICAL_CACHE_NOT_REFRESHED_CODE, impliedRadicalCacheNotRefreshedWarnings, refreshNativeSingleBondGraph, withImpliedRadicalChemistryRederived
+} from "@chemdraft/document-workflow-core";
+// The lone-H (H•) cache migration lives in document-workflow-core, shared with the CLI and MCP.
+export {
+  IMPLIED_RADICAL_CACHE_NOT_REFRESHED_CODE, impliedRadicalCacheDeclinedLine, impliedRadicalCacheNotRefreshedText,
+  impliedRadicalCacheNotRefreshedWarnings, rederiveImpliedRadicalChemistryOf, refreshNativeSingleBondGraph,
+  withImpliedRadicalChemistryRederived, type ImpliedRadicalCacheDecline, type ImpliedRadicalRefreshTarget
+} from "@chemdraft/document-workflow-core";
+import { bracketVisualBounds, normalizeTextLineBreaks, textObjectWithNormalizedLineBreaks } from "@chemdraft/layout-engine";
 import { repeatUnits, repeatUnitExportWarnings, repeatUnitMolfileGroups } from "@chemdraft/export-engine";
 import { nativeMoleculeLayoutQuality } from "./depiction2d/layoutQuality";
 import { planObjectArrangement, moleculeAnchorForArrangement, moleculeVisualBoundsForArrangement, textVisualBoundsForArrangement, type ArrangementLayout, type ArrangementOptions, type ArrangementItem, type LayoutBounds } from "@chemdraft/layout-engine";
 import { combinedLayoutBounds, planObjectAlignment, planObjectDistribution, type ObjectAlignMode, type ObjectDistributeAxis, type ObjectDistributeMode } from "@chemdraft/layout-engine";
 import { nativeFormattedTextObjectSize, reconcileReactionArrowAttachments } from "@chemdraft/document-workflow-core";
-import { withArrowAttachmentIds } from "@chemdraft/layout-engine";
+import { objectFrameBoundsForPageFit, withArrowAttachmentIds } from "@chemdraft/layout-engine";
 import { snapRotationDegrees } from "./rotationSnap";
 import { snapPlacementDegrees } from "./placementSnap";
+import { sizeOrbitalToolForBondLength } from "./orbitalSize";
 import { nativeTemplateForToolCommand as sharedTemplateForToolCommand } from "./ringTemplates";
 import { projectedDoubleBondSides } from "./interaction/projectedDoubleBondSides";
-import { buildTableObject, pageConstrainedShift } from "@chemdraft/document-workflow-core";
-import { planTableLayout, planTextObjectPlacement, tableVisualBoundsForArrangement, textAutoSizePageLimits, transformPointForObject, rotatedGraphicLocalBounds } from "@chemdraft/layout-engine";
+import { assertNoNewCleanupMoleculeOverlaps, buildTableObject, cleanUpMoleculeSelections2d, cleanupSelectionAtomIds, pageConstrainedShift, type CleanupMoleculeSelection, type ConstrainedCleanupEngines } from "@chemdraft/document-workflow-core";
+import { planTableLayout, planTextObjectPlacement, tableVisualBoundsForArrangement, textAutoSizePageLimits, transformPointForObject, inverseTransformPointForObject, rotatedGraphicLocalBounds } from "@chemdraft/layout-engine";
 import { carryElectronMarksToRedrawnMolecule, electronMarkCarryMolecule, type ElectronMarkCarryPlacement } from "@chemdraft/layout-engine";
 import { validTableDimensions, type TableInsertDimensions } from "./dialogs/insertTableOptions";
 import { doubleBondStereoState, perceivedSpecifiedDoubleBondIds } from "./interaction/doubleBondStereo";
@@ -39,6 +51,7 @@ import { loadDrawingSettings } from "./drawingSettings";
 import { marksFollowAtoms, moleculeAtomChemistryChanges, type CommitChemistryPolicy } from "./commitChemistryGuard";
 import type { storedCoordinatesMatchStereo } from "@chemdraft/ocl-adapter";
 import type { DoubleBondStereoReader } from "./interaction/doubleBondStereo";
+import { CLEAN_UP_STEREO_READER_UNAVAILABLE, CleanUpStereoEngineTimeoutError, cleanUpDrawingMayCarryStereo, cleanUpStereoVerdict, type CleanUpSkip, type CleanUpStereoReader, type CleanUpStereoVerdict } from "./cleanUpStereoGuard";
 import { nativeDocumentExportWarnings, nativeMoleculeExportWarnings } from "@chemdraft/document-workflow-core";
 import {
   ATOM_MAPS_NOT_KEPT_NOTICE, ATOM_MAPS_NOT_KEPT_OPEN_CODE, atomMapsDroppedMessage, atomMapsNotKeptOpenWarnings, molfileAtomMapNumbers,
@@ -111,10 +124,8 @@ import {
   DEFAULT_MIN_PROJECTED_BOND_LENGTH_FRACTION,
   pageLayoutSourceUnit,
   flattenPerspectiveFrom3D,
-  atomImpliedRadicalCount,
-  atomicNumberForElementSymbol,
-  atomStatedHydrogenCount,
-  ignoredHydrogenCountAtomKind,
+  atomIgnoresStatedHydrogenCount,
+  statedHydrogenCountNotCountedText,
   isDativeBond,
   isEngineDocument,
   isMetalSymbol,
@@ -129,7 +140,6 @@ import {
   nativeDrawingStyleFromObjectStyle,
   nativeTextStyleFromObjectStyle,
   textStyleToObjectStyle,
-  withBracketChemistryWarnings,
   type Anchor,
   type ArrowObject,
   type BracketObject,
@@ -173,7 +183,10 @@ import {
   exportDocumentToCdxml as exportDocumentToCdxmlEnvelope,
   openChemDraftPayload,
   importCdx,
+  reactionStepAtomMapAttributes,
+  resolveReactionStepAtomMaps,
   type ChemDraftOpenResult,
+  type DroppedReactionStepAtomMapEdge,
   type CompatibilityConversionWarning
 } from "@chemdraft/cdx-compat";
 import type { StructureAnalysisResult } from "@chemdraft/chemistry-adapter";
@@ -231,16 +244,29 @@ import {
   reconcileRingDoubleBondSides,
   smallestRingAtomIdsByBondId,
   defaultMechanismArrowControls,
-  hydrogenCountElement,
+  atomDerivedHydrogenCount,
+  ElectronMarkPlacementIndex,
   mechanismArrowGeometry,
+  nativeAtomValenceForCharge,
   nativeBondOrderResolution,
+  nativeBondValenceContribution,
+  nativeElementWithChargeLabel,
   nativeGroupLabelDisplay,
+  nativeRelabelElementAndCharge,
   representativeMoleculeBondLength,
-  resolvePageAnchorPoint
+  resolvePageAnchorPoint,
+  countLayoutDefects,
+  layoutReflectableBranches,
+  reflectPointAcrossLine,
+  untangleLayoutBranches,
+  type LayoutDefects
 } from "@chemdraft/layout-engine";
+import { bondedElementLabelMeaning } from "@chemdraft/template-library";
 import {
   extractRxnMolfileBlocks,
+  findSingleReadableSdRecord,
   parseMolfileGraph,
+  readMolfilePasteTable,
   type ClipboardDetectedPayload,
   type ClipboardMolfileFormat,
   type ClipboardTransferWarning,
@@ -252,6 +278,7 @@ import {
   bondGeometry,
   clamp,
   assertMolfileHasKnownBondOrders,
+  chemicalIdentitySource,
   createNativeReactionArrow,
   createSmilesMolecule,
   insertSmilesMolecule,
@@ -266,6 +293,7 @@ import {
   longestNativePath,
   moleculeGeometryFromAtoms,
   moleculeObjectChanges,
+  molfileHasDepth,
   nativeAdjacency,
   nativeAtomBondOrderUsage,
   nativeAtomExternalValence,
@@ -273,6 +301,7 @@ import {
   nativeAtomLabelFreeValence,
   nativeAtomLabelContextInMolecule,
   type LabelOnBondedAtomDecision,
+  nativeAtomChargeSupportsValence,
   nativeAtomFormalChargeForValence,
   nativeAtomValence,
   nativeAtomValidationState,
@@ -305,7 +334,7 @@ import {
   scaleParsedMolfileAtoms,
   SMILES_PASTE_SOURCE,
   stereoPerceptionMolfile,
-  tryNativeSingleBondGraphSmiles
+  unverifiableStereoReason
 } from "@chemdraft/document-workflow-core";
 
 // The pure document-building helpers live in @chemdraft/document-workflow-core, so the
@@ -717,6 +746,8 @@ export const nativeArtToolDefinitions: readonly NativeArtToolDefinition[] = [
   artArcTool("arc90Dashed", "Dashed Quarter Arc", 90, true),
   // Orbital tools keep their chemistry command ids (tool.lobe, …) but ride the art pipeline:
   // parametric closed paths get pointer placement, transform chrome, and SVG export for free.
+  // Their sizes here are design units only: placement rescales each one from the document's bond
+  // length (ORBITAL_LOBE_LENGTH_IN_BOND_LENGTHS in orbitalSize.ts), keeping these proportions.
   artShapeTool("lobe", "Orbital Lobe", "path", 40, 60, {
     artPathKind: "bezier",
     pathClosed: true,
@@ -938,13 +969,13 @@ export function nativeMoleculeInvalidAtomStates(
 ): NativeAtomValidationState[] {
   const resolution = nativeBondOrderResolution(molecule.atoms, molecule.bonds);
   return molecule.atoms
-    .map((atom) => nativeAtomValidationState(
+    .map((atom) => nativeAtomProblemDisplayState(atom, nativeAtomValidationState(
       atom,
       molecule.bonds,
       atom.formalCharge + (chargeByAtomId.get(atom.id) ?? 0),
       molecule.atoms,
       resolution
-    ))
+    )))
     .filter((state) => !state.valid);
 }
 
@@ -1530,10 +1561,15 @@ export function createNativeArtGraphicObject(
   point: PagePoint,
   commandId: string
 ): GraphicObject | undefined {
-  const tool = nativeArtToolForCommand(commandId);
-  if (!tool) {
+  const definition = nativeArtToolForCommand(commandId);
+  if (!definition) {
     return undefined;
   }
+  // Orbitals are sized from the active style's bond length (orbitalSize.ts), so they stay in
+  // proportion to the structures they are drawn on. Only new placements are sized here.
+  const tool = nativeArtToolIsOrbital(definition.commandId)
+    ? sizeOrbitalToolForBondLength(definition, documentDrawingDefaults(document).bondLengthPx)
+    : definition;
 
   const page = firstPage(document);
   const orbitalPlacement = nativeOrbitalPlacementAtPoint(document, point, tool);
@@ -1620,10 +1656,13 @@ function nativeOrbitalPlacementAtPoint(
     return node && Math.hypot(node.x - target.atom.x, node.y - target.atom.y) < 0.01;
   });
   if (!target || existingNodeOnAtom) {
+    // Existing nodes are looked for around the atom the click resolved to, which a click on its label's moved
+    // sign can be farther from than this radius, and otherwise around the click.
+    const centre = target?.atom ?? point;
     const orbitals = firstPage(document).objects.flatMap(object => {
       const anchor = nativeOrbitalAnchorPoint(object);
-      return anchor && Math.hypot(point.x - anchor.x, point.y - anchor.y) <= 12 ? [{ object, anchor }] : [];
-    }).sort((a, b) => Math.hypot(point.x - a.anchor.x, point.y - a.anchor.y) - Math.hypot(point.x - b.anchor.x, point.y - b.anchor.y));
+      return anchor && Math.hypot(centre.x - anchor.x, centre.y - anchor.y) <= 12 ? [{ object, anchor }] : [];
+    }).sort((a, b) => Math.hypot(centre.x - a.anchor.x, centre.y - a.anchor.y) - Math.hypot(centre.x - b.anchor.x, centre.y - b.anchor.y));
     const anchor = target?.atom ?? orbitals[0]?.anchor ?? point;
     // Choose a visible, unoccupied direction for repeated clicks at the same node. A p
     // orbital is an axis (180 degrees); a single lobe has a direction (360 degrees). A p
@@ -1684,7 +1723,9 @@ function nativeOrbitalAtomAtPoint(
       if (object.type !== "molecule") {
         return undefined;
       }
-      const hit = findNativeMoleculeDeleteHit(object, point);
+      // Atoms, bonds and label hit boxes are in the molecule's own frame, which a turned molecule draws
+      // turned: read the click there, as the canvas pointer lookup does (`nativeMoleculeHitFromPointerTarget`).
+      const hit = findNativeMoleculeDeleteHit(object, inverseTransformPointForObject(object, point));
       if (hit?.kind !== "atom") {
         return undefined;
       }
@@ -1698,7 +1739,25 @@ function nativeOrbitalAtomAtPoint(
       layerIndex: number;
     } => candidate !== undefined)
     .sort((left, right) => left.distance - right.distance || right.layerIndex - left.layerIndex)[0];
-  return target ? { molecule: target.molecule, atom: target.atom } : undefined;
+  if (!target) {
+    return undefined;
+  }
+  // The orbital is placed and aimed on the page, where the atom and its bonds are drawn.
+  const molecule = nativeMoleculeAtomsOnPage(target.molecule);
+  const atom = molecule.atoms.find((candidate) => candidate.id === target.atom.id);
+  return atom ? { molecule, atom } : undefined;
+}
+
+/** The molecule with its atoms where they are drawn on the page: turned with its frame, unchanged at rotation 0. */
+function nativeMoleculeAtomsOnPage(molecule: MoleculeObject): MoleculeObject {
+  if (molecule.rotation === 0) {
+    return molecule;
+  }
+  return {
+    ...molecule,
+    rotation: 0,
+    atoms: molecule.atoms.map((atom) => ({ ...atom, ...transformPointForObject(molecule, atom) }))
+  };
 }
 
 /** Bearings (radians, sorted) from an atom to each bonded neighbour. */
@@ -3214,12 +3273,12 @@ export function planNativeTemplatePlacement(
   return nativeTemplatePlacementResult(document, placement, templateId).plan;
 }
 
-/** Resolve a template click, retaining the reason when page bounds refuse its placement. */
+/** Resolve a template click, retaining the reason when placement is refused. */
 export function nativeTemplatePlacementResult(
   document: ChemDraftDocument,
   placement: { point: PagePoint; target?: NativeMoleculeDeleteTarget },
   templateId: NativeMoleculeTemplateId
-): { plan?: NativeTemplatePlacementPlan; refusal?: "sprout-page-edge" } {
+): { plan?: NativeTemplatePlacementPlan; refusal?: "sprout-page-edge" | "bond-cannot-accept" } {
   const { point, target } = placement;
   if (target) {
     const molecule = firstPage(document).objects.find((object): object is MoleculeObject =>
@@ -3241,9 +3300,11 @@ export function nativeTemplatePlacementResult(
       : undefined;
     // A page-blocked attachment is refused, never turned into a separate ring elsewhere.
     if (attachment?.refusal) return { refusal: attachment.refusal };
-    const nextMolecule = target.kind === "bond"
+    const fusion = target.kind === "bond"
       ? fuseNativeTemplateRingToBond(molecule, target.bondId, point, templateId)
-      : attachment?.molecule;
+      : undefined;
+    if (fusion && "refusal" in fusion) return { refusal: fusion.refusal };
+    const nextMolecule = fusion?.molecule ?? attachment?.molecule;
     if (!nextMolecule) {
       return { plan: standaloneNativeTemplateFallbackPlan(
         document,
@@ -3537,12 +3598,14 @@ function doubleBondSideTowardPoint(fromAtom: MoleculeAtom, toAtom: MoleculeAtom,
   return offsetDoubleBondSideTowardPoint(fromAtom, toAtom, point) ?? "left";
 }
 
+type NativeTemplateBondFusion = { molecule: MoleculeObject } | { refusal: "bond-cannot-accept" };
+
 function fuseNativeTemplateRingToBond(
   molecule: MoleculeObject,
   bondId: string,
   point: PagePoint,
   templateId: NativeMoleculeTemplateId
-): MoleculeObject | undefined {
+): NativeTemplateBondFusion | undefined {
   const size = nativeTemplateRingSize(templateId);
   const targetBond = molecule.bonds.find((bond) => bond.id === bondId);
   const fromAtom = targetBond
@@ -3556,7 +3619,7 @@ function fuseNativeTemplateRingToBond(
   }
 
   if (isNativeChairTemplate(templateId)) {
-    return fuseNativeChairTemplateToBond(
+    const fused = fuseNativeChairTemplateToBond(
       molecule,
       targetBond,
       fromAtom,
@@ -3564,6 +3627,7 @@ function fuseNativeTemplateRingToBond(
       point,
       templateId === "chairCyclohexaneB"
     );
+    return fused ? { molecule: fused } : undefined;
   }
 
   const vertexCandidates = nativeRingVertexCandidatesForSharedBond(molecule, fromAtom, toAtom, point, size);
@@ -3588,7 +3652,7 @@ function fuseNativeTemplateRingVerticesToBond(
   toAtom: MoleculeAtom,
   vertices: readonly PagePoint[],
   templateId: NativeMoleculeTemplateId
-): MoleculeObject | undefined {
+): NativeTemplateBondFusion | undefined {
   const size = nativeTemplateRingSize(templateId);
 
   // Closure-aware vertex resolution: a proposed ring vertex that lands on an existing atom
@@ -3681,7 +3745,11 @@ function fuseNativeTemplateRingVerticesToBond(
     [...molecule.atoms, ...newAtoms],
     [...molecule.bonds, ...newBonds]
   );
-  return templateId === "benzene" ? normalizeNativeAromaticTemplateBonds(fused) : fused;
+  if (templateId !== "benzene") {
+    return { molecule: fused };
+  }
+  const normalized = normalizeFusedBenzeneRingBonds(molecule, fused, ringAtomIds, newBonds);
+  return normalized ? { molecule: normalized } : { refusal: "bond-cannot-accept" };
 }
 
 // Closure snap radius. Kept below the minimum distance between two distinct atoms the suite
@@ -4157,77 +4225,358 @@ interface NativeAromaticRingCycle {
 interface NativeAromaticMatching {
   bondIds: string[];
   matchedAtoms: number;
+  keptDoubleAtomsMatched: number;
   existingDoubleBonds: number;
   sharedDoubleBonds: number;
 }
 
-function normalizeNativeAromaticTemplateBonds(molecule: MoleculeObject): MoleculeObject {
-  const allCycles = findNativeSixMemberCarbonRingCycles(molecule);
-  const aromaticCycles = allCycles.filter((cycle) =>
-    cycle.bondIds.filter((bondId) =>
-      molecule.bonds.some((bond) => bond.id === bondId && bond.order === "double")
-    ).length >= 2
+/**
+ * Choose the Kekulé double bonds of a benzene ring just fused onto `before`.
+ *
+ * Only these bonds may change order: the bonds the fusion added, and the bonds of six-membered
+ * carbon rings that were ALREADY benzenoid before the fusion (every atom carrying exactly one
+ * double bond, inside such a ring) and that share atoms with the new ring. Re-choosing double
+ * bonds inside an already aromatic system only moves its Kekulé structure; any other ring — one
+ * with an sp3 carbon, an exocyclic C=O, a cyclohexadiene — keeps every bond order as drawn. The
+ * one exception is an odd fused system (1H-phenalene) that this closure makes even: its single
+ * sp3 carbon was the unavoidable gap in an aromatic polycycle, which the closure completes.
+ */
+function normalizeFusedBenzeneRingBonds(
+  before: MoleculeObject,
+  fused: MoleculeObject,
+  ringAtomIds: readonly string[],
+  addedBonds: readonly MoleculeBond[]
+): MoleculeObject | undefined {
+  const bondBetween = (a: string, b: string) => fused.bonds.find((bond) =>
+    (bond.fromAtomId === a && bond.toAtomId === b) || (bond.fromAtomId === b && bond.toAtomId === a)
   );
-
-  if (aromaticCycles.length === 0) {
-    return molecule;
+  const newRingBonds = ringAtomIds.map((atomId, index) => bondBetween(atomId, ringAtomIds[(index + 1) % ringAtomIds.length] ?? atomId));
+  if (!newRingBonds.every((bond) => bond !== undefined)) {
+    return undefined;
+  }
+  const atomById = new Map(fused.atoms.map((atom) => [atom.id, atom]));
+  const newRing: NativeAromaticRingCycle = {
+    atomIds: [...ringAtomIds],
+    bondIds: newRingBonds.map((bond) => bond.id),
+    center: centroidOfPoints(ringAtomIds.map((id) => atomById.get(id)).filter((atom): atom is MoleculeAtom => Boolean(atom)))
+  };
+  if (ringAtomIds.some((id) => atomById.get(id)?.element !== "C")) {
+    // A ring through a heteroatom is outside this normalization; keep the template's bonds and
+    // touch nothing else, as before.
+    return fused;
   }
 
-  const allCycleMembership = bondCycleMembership(allCycles);
-  const aromaticCycleMembership = bondCycleMembership(aromaticCycles);
-  const aromaticAtomIds = new Set(aromaticCycles.flatMap((cycle) => cycle.atomIds));
-  const aromaticBondIds = new Set(aromaticCycles.flatMap((cycle) => cycle.bondIds));
-  const candidateBondIds = [...aromaticBondIds].filter((bondId) => {
-    const bond = molecule.bonds.find((candidate) => candidate.id === bondId);
-    if (!bond || !aromaticAtomIds.has(bond.fromAtomId) || !aromaticAtomIds.has(bond.toAtomId)) {
-      return false;
-    }
-
-    // The bond must lie ENTIRELY within aromatic rings, so a benzene/cyclohexane fusion bond —
-    // which also belongs to the saturated ring — stays single. But a bond shared between two
-    // AROMATIC rings (every inner-ring bond of a peri-fused system like coronene) is eligible;
-    // forbidding it left the inner carbons with no double bond at all, reading as sp3.
-    const aromaticMembership = aromaticCycleMembership.get(bondId) ?? 0;
-    const totalMembership = allCycleMembership.get(bondId) ?? 0;
-    return aromaticMembership >= 1 && totalMembership === aromaticMembership;
+  // The aromatic system the new ring joins: benzenoid rings of the original molecule connected
+  // to it through shared atoms.
+  const newBondIds = new Set(addedBonds.map((bond) => bond.id));
+  const { benzenoid, oddSystems } = benzenoidNativeCarbonRings(before, addedBonds);
+  const eligible: NativeAromaticRingCycle[] = [newRing];
+  const systemAtomIds = new Set(ringAtomIds);
+  const touchesSystem = (ring: NativeAromaticRingCycle) => ring.atomIds.some((id) => systemAtomIds.has(id));
+  const addToSystem = (rings: readonly NativeAromaticRingCycle[]) => rings.forEach((ring) => {
+    eligible.push(ring);
+    ring.atomIds.forEach((id) => systemAtomIds.add(id));
   });
-  // Bonds shared by more than one aromatic ring. We still PREFER double bonds on unshared
-  // (perimeter) bonds, so cata-condensed systems (naphthalene, acenes) keep their conventional
-  // Kekulé with single fusion bonds, while peri-fused systems use the fewest shared double bonds
-  // needed to give every carbon a double bond (coronene's inner ring gets three, not six spokes).
-  const sharedAromaticBondIds = new Set(
-    candidateBondIds.filter((bondId) => (aromaticCycleMembership.get(bondId) ?? 0) > 1)
-  );
-  const doubleBondIds = new Set(
-    chooseNativeAromaticDoubleBondIds(molecule, aromaticAtomIds, candidateBondIds, sharedAromaticBondIds)
-  );
-  if (doubleBondIds.size === 0) {
-    return molecule;
+  for (let grew = true; grew;) {
+    grew = false;
+    benzenoid.forEach((ring) => {
+      if (!eligible.includes(ring) && touchesSystem(ring)) {
+        addToSystem([ring]);
+        grew = true;
+      }
+    });
+    // An odd fused system with its one unavoidable sp3 carbon (the 1H-phenalene an earlier
+    // closure left on the way to pyrene or coronene) joins only when this closure makes the
+    // system even, so a full Kekulé structure — the aromatic polycycle — now exists.
+    oddSystems.forEach((rings) => {
+      if (rings.some((ring) => eligible.includes(ring)) || !rings.some(touchesSystem)) {
+        return;
+      }
+      const atomCount = new Set([...systemAtomIds, ...rings.flatMap((ring) => ring.atomIds)]).size;
+      if (atomCount % 2 === 0) {
+        addToSystem(rings);
+        grew = true;
+      }
+    });
   }
-
-  const nextBonds = molecule.bonds.map((bond) => {
-    if (!aromaticBondIds.has(bond.id)) {
-      return bond;
+  const preAromaticInSystem = eligible.filter((ring) => ring !== newRing);
+  const allCycles = findNativeSixMemberCarbonRingCycles(fused);
+  const eligibleKeys = new Set(eligible.map((ring) => canonicalNativeRingCycleKey(ring.bondIds)));
+  // A closure can complete another ring out of new bonds and aromatic atoms (a peri-fused
+  // centre); it belongs to the system too.
+  allCycles.forEach((cycle) => {
+    const key = canonicalNativeRingCycleKey(cycle.bondIds);
+    if (!eligibleKeys.has(key) && cycle.bondIds.some((id) => newBondIds.has(id)) &&
+      cycle.atomIds.every((id) => systemAtomIds.has(id))) {
+      eligible.push(cycle);
+      eligibleKeys.add(key);
     }
-
-    if (!doubleBondIds.has(bond.id)) {
-      return nativeBondWithOrderAndDoubleSide(bond, "single");
-    }
-
-    const ring = aromaticCycles.find((cycle) => cycle.bondIds.includes(bond.id));
-    const fromAtom = molecule.atoms.find((atom) => atom.id === bond.fromAtomId);
-    const toAtom = molecule.atoms.find((atom) => atom.id === bond.toAtomId);
-    const side = ring && fromAtom && toAtom
-      ? doubleBondSideTowardPoint(fromAtom, toAtom, ring.center)
-      : bond.display?.doubleBondSide;
-    return nativeBondWithOrderAndDoubleSide(bond, "double", side);
   });
 
-  if (nextBonds.every((bond, index) => bond === molecule.bonds[index])) {
-    return molecule;
+  // Bonds whose order may be re-chosen.
+  const dativeBondIds = new Set(fused.bonds.filter(isDativeBond).map((bond) => bond.id));
+  const rewritableBondIds = new Set([
+    ...newBondIds,
+    ...preAromaticInSystem.flatMap((ring) => ring.bondIds)
+  ].filter((bondId) => !dativeBondIds.has(bondId)));
+  const bondsAtAtom = (molecule: MoleculeObject, atomId: string) =>
+    molecule.bonds.filter((bond) => bond.fromAtomId === atomId || bond.toAtomId === atomId);
+  const newRingBondIds = new Set(newRing.bondIds);
+  const systemAtomIdList = [...new Set([...ringAtomIds, ...preAromaticInSystem.flatMap((ring) => ring.atomIds)])];
+  // A new-ring atom whose kept double bond is the shared bond already has its ring double bond.
+  const sharedDoubleAtomIds = new Set(ringAtomIds.filter((atomId) =>
+    bondsAtAtom(fused, atomId).some((bond) =>
+      !rewritableBondIds.has(bond.id) && newRingBondIds.has(bond.id) && bond.order === "double"
+    )
+  ));
+  // A fusion atom whose π electrons already belong to a conjugated ring contributes them to the
+  // new ring without a second double bond. This includes pyridine and quinone: fusion onto the
+  // single bond between the two C=C bonds of o-benzoquinone gives naphthalene-2,3-dione with two
+  // double bonds in the new ring and valid valences.
+  const conjugatedAtomIds = new Set(ringAtomIds.filter((atomId) => {
+    const kept = bondsAtAtom(before, atomId).filter((bond) => !rewritableBondIds.has(bond.id));
+    return kept.filter((bond) => bond.order === "aromatic").length >= 2 ||
+      kept.some((bond) => bond.order === "double" && nativeBondInFullyConjugatedRing(before, bond));
+  }));
+  // Prefer double bonds on bonds of one aromatic ring only: a bond shared by two aromatic rings,
+  // or with a ring outside the system (the benzene/cyclohexane fusion bond), stays single when a
+  // Kekulé structure allows it. Cata-condensed systems (naphthalene, acenes) keep single fusion
+  // bonds; peri-fused ones (coronene) use only the shared double bonds they need.
+  const eligibleMembership = bondCycleMembership(eligible);
+  const allMembership = bondCycleMembership(allCycles);
+  const inRingOutsideSystem = (bondId: string) =>
+    (allMembership.get(bondId) ?? 0) > (eligibleMembership.get(bondId) ?? 0);
+  const penalizedBondIds = new Set([...rewritableBondIds].filter((bondId) =>
+    (eligibleMembership.get(bondId) ?? 0) > 1 || inRingOutsideSystem(bondId)
+  ));
+  // Existing single bonds of the new ring itself (the clicked bond, or a bond a closure reused)
+  // that were in no ring before the fusion — no ring of any size or composition, not only the
+  // six-membered carbon rings above. Doubling one is a last resort, for a closure whose new ring
+  // has too few new bonds to hold three double bonds. A bond that already lay in a ring (a
+  // cyclopentane, a cycloheptane, a pyrrolidine or oxane, a macrocycle) keeps its order, so that
+  // ring's unsaturation never changes. (Checked on `before`: after the fusion every bond of the new
+  // ring also lies on the envelope cycle around any ring it is fused to. A six-membered carbon ring
+  // this closure completes besides the new one is excluded too, as before.)
+  const newRingSingleBondIds = newRingBonds.flatMap((bond) =>
+    bond.order === "single" && !dativeBondIds.has(bond.id) && !rewritableBondIds.has(bond.id) &&
+    !inRingOutsideSystem(bond.id) && !nativeBondIsInRing(before, bond.id) ? [bond.id] : []
+  );
+  const hasRingPi = (molecule: MoleculeObject, atomId: string) => {
+    const bonds = bondsAtAtom(molecule, atomId);
+    return bonds.some((bond) => bond.order === "double") || bonds.filter((bond) => bond.order === "aromatic").length >= 2;
+  };
+
+  const kekulize = (
+    excludedAtomIds: ReadonlySet<string>,
+    extraBondIds: readonly string[] = []
+  ): { next: MoleculeObject; covered: number } => {
+    const rewritable = new Set([...rewritableBondIds, ...extraBondIds]);
+    const matchableAtomIds = new Set(systemAtomIdList.filter((atomId) => !excludedAtomIds.has(atomId)));
+    const candidateBondIds = [...rewritable].filter((bondId) => {
+      const bond = fused.bonds.find((candidate) => candidate.id === bondId);
+      return Boolean(bond && matchableAtomIds.has(bond.fromAtomId) && matchableAtomIds.has(bond.toAtomId));
+    });
+    const keptDoubleAtomIds = new Set([...matchableAtomIds].filter((atomId) =>
+      bondsAtAtom(fused, atomId).some((bond) => bond.order === "double" && !rewritable.has(bond.id))
+    ));
+    const doubleBondIds = new Set(
+      chooseNativeAromaticDoubleBondIds(fused, matchableAtomIds, candidateBondIds, penalizedBondIds, keptDoubleAtomIds)
+    );
+    const nextBonds = fused.bonds.map((bond) => {
+      if (!rewritable.has(bond.id)) {
+        return bond;
+      }
+      if (!doubleBondIds.has(bond.id)) {
+        return bond.order === "single" ? bond : nativeBondWithOrderAndDoubleSide(bond, "single");
+      }
+      const ring = eligible.find((cycle) => cycle.bondIds.includes(bond.id));
+      const fromAtom = atomById.get(bond.fromAtomId);
+      const toAtom = atomById.get(bond.toAtomId);
+      const side = ring && fromAtom && toAtom
+        ? doubleBondSideTowardPoint(fromAtom, toAtom, ring.center)
+        : bond.display?.doubleBondSide;
+      if (bond.order === "double" && side === bond.display?.doubleBondSide) {
+        return bond;
+      }
+      return nativeBondWithOrderAndDoubleSide(bond, "double", side);
+    });
+    const next: MoleculeObject = { ...fused, bonds: nextBonds };
+    // Any double bond counts toward coverage, including one outside the new ring.
+    return { next, covered: systemAtomIdList.filter((atomId) => hasRingPi(next, atomId)).length };
+  };
+
+  // A fusion atom with a kept C=C or C=O outside any fully conjugated ring can still take a
+  // double bond in the new ring if it gives a larger matching. Between equal-size matchings,
+  // prefer leaving such atoms with their kept double bonds alone. Saturated fusion atoms can
+  // also take a ring double bond. Atom-state diagnostics flag any overfilled atoms. A fusion atom
+  // whose π electrons already sit in a conjugated ring can take a second double bond in a later
+  // attempt if it gives more atoms of the system a double bond. Odd systems (a phenalene closure)
+  // keep one atom without a double bond. Every bond outside the new ring and the aromatic system
+  // keeps its order.
+  const attempts = [
+    () => kekulize(new Set([...sharedDoubleAtomIds, ...conjugatedAtomIds])),
+    ...(conjugatedAtomIds.size > 0 ? [() => kekulize(sharedDoubleAtomIds)] : []),
+    ...(newRingSingleBondIds.length > 0 ? [() => kekulize(sharedDoubleAtomIds, newRingSingleBondIds)] : [])
+  ];
+  let best = attempts[0]!();
+  for (const attempt of attempts.slice(1)) {
+    if (best.covered === systemAtomIdList.length) {
+      break;
+    }
+    const candidate = attempt();
+    if (candidate.covered > best.covered) {
+      best = candidate;
+    }
+  }
+  const next = best.next;
+  const newRingHasDativeBond = next.bonds.some((bond) => newRingBondIds.has(bond.id) && isDativeBond(bond));
+  const unpairedNewRingAtoms = ringAtomIds.filter((atomId) => !hasRingPi(next, atomId)).length;
+  // Odd fused intermediates and the valence-preserving alkene tie-break can leave one carbon
+  // unpaired. Refuse a closure that falls further short, or would use a coordination bond.
+  if (newRingHasDativeBond || unpairedNewRingAtoms > 1) {
+    return undefined;
+  }
+  if (next.bonds.every((bond, index) => bond === fused.bonds[index])) {
+    return fused;
+  }
+  return refreshNativeSingleBondGraph(fused, fused.atoms, next.bonds);
+}
+
+/**
+ * Six-membered carbon rings that are aromatic as drawn. `benzenoid`: every ring atom is a neutral
+ * carbon with exactly one double bond, and that double bond belongs to a benzenoid ring (so
+ * naphthalene's second ring, whose fusion atoms take their double bond in the first ring, still
+ * counts). `oddSystems`: fused systems of such rings with an odd number of carbons, all paired
+ * but the one sp3 carbon an odd system must keep (1H-phenalene). A ring with any other sp3
+ * carbon, or an exocyclic C=X, is in neither.
+ */
+function benzenoidNativeCarbonRings(molecule: MoleculeObject, addedBonds: readonly MoleculeBond[]): {
+  benzenoid: NativeAromaticRingCycle[];
+  oddSystems: NativeAromaticRingCycle[][];
+} {
+  const addedBondsByAtom = new Map<string, number>();
+  for (const bond of addedBonds) {
+    addedBondsByAtom.set(bond.fromAtomId, (addedBondsByAtom.get(bond.fromAtomId) ?? 0) + 1);
+    addedBondsByAtom.set(bond.toAtomId, (addedBondsByAtom.get(bond.toAtomId) ?? 0) + 1);
+  }
+  const bondsByAtom = new Map<string, MoleculeBond[]>();
+  const dativeBondIds = new Set<string>();
+  for (const bond of molecule.bonds) {
+    if (isDativeBond(bond)) dativeBondIds.add(bond.id);
+    const atomIds = bond.fromAtomId === bond.toAtomId ? [bond.fromAtomId] : [bond.fromAtomId, bond.toAtomId];
+    for (const atomId of atomIds) {
+      const bonds = bondsByAtom.get(atomId);
+      if (bonds) {
+        bonds.push(bond);
+      } else {
+        bondsByAtom.set(atomId, [bond]);
+      }
+    }
+  }
+  // Each atom's one double bond; null when it has none; absent when it cannot be aromatic here.
+  const doubleBondByAtom = new Map<string, MoleculeBond | null>();
+  molecule.atoms.forEach((atom) => {
+    const bonds = bondsByAtom.get(atom.id) ?? [];
+    const doubles = bonds.filter((bond) => bond.order === "double");
+    const plain = bonds.every((bond) => bond.order === "single" || bond.order === "double");
+    if (atom.element === "C" && (atom.formalCharge ?? 0) === 0 && !atom.markRadicals && plain && doubles.length <= 1) {
+      if (doubles.length === 0) {
+        // Odd completion needs one extra covalent slot after the closure's new single bonds.
+        const singles = bonds.reduce((sum, bond) => sum + nativeBondValenceContribution(bond), 0);
+        if (singles + (addedBondsByAtom.get(atom.id) ?? 0) >= nativeAtomValenceForCharge("C", 0)) return;
+      }
+      doubleBondByAtom.set(atom.id, doubles[0] ?? null);
+    }
+  });
+  // Rings of such carbons with at most one without a double bond, every double bond inside the
+  // ring set; largest such set.
+  let rings = findNativeSixMemberCarbonRingCycles(molecule).filter((ring) =>
+    ring.bondIds.every((bondId) => !dativeBondIds.has(bondId)) &&
+    ring.atomIds.every((atomId) => doubleBondByAtom.has(atomId)) &&
+    ring.atomIds.filter((atomId) => doubleBondByAtom.get(atomId) === null).length <= 1
+  );
+  for (let changed = true; changed;) {
+    const ringBondIds = new Set(rings.flatMap((ring) => ring.bondIds));
+    const kept = rings.filter((ring) =>
+      ring.atomIds.every((atomId) => {
+        const double = doubleBondByAtom.get(atomId);
+        return double === null || ringBondIds.has(double?.id ?? "");
+      })
+    );
+    changed = kept.length !== rings.length;
+    rings = kept;
   }
 
-  return refreshNativeSingleBondGraph(molecule, molecule.atoms, nextBonds);
+  // Group into fused systems (rings sharing an atom) and classify each.
+  const benzenoid: NativeAromaticRingCycle[] = [];
+  const oddSystems: NativeAromaticRingCycle[][] = [];
+  const unassigned = new Set(rings);
+  while (unassigned.size > 0) {
+    const first = unassigned.values().next().value as NativeAromaticRingCycle;
+    unassigned.delete(first);
+    const system = [first];
+    const atomIds = new Set(first.atomIds);
+    for (let grew = true; grew;) {
+      grew = false;
+      [...unassigned].forEach((ring) => {
+        if (ring.atomIds.some((id) => atomIds.has(id))) {
+          unassigned.delete(ring);
+          system.push(ring);
+          ring.atomIds.forEach((id) => atomIds.add(id));
+          grew = true;
+        }
+      });
+    }
+    const unpaired = [...atomIds].filter((id) => doubleBondByAtom.get(id) === null).length;
+    if (unpaired === 0) {
+      benzenoid.push(...system);
+    } else if (unpaired === 1 && atomIds.size % 2 === 1) {
+      oddSystems.push(system);
+    }
+  }
+  return { benzenoid, oddSystems };
+}
+
+/**
+ * Whether a double bond lies in a ring of up to eight atoms where each atom has exactly one
+ * double bond. An atom's double bond can point out of the ring, so a quinone ring qualifies.
+ */
+function nativeBondInFullyConjugatedRing(molecule: MoleculeObject, bond: MoleculeBond): boolean {
+  const doubleCount = new Map<string, number>();
+  molecule.bonds.forEach((candidate) => {
+    if (candidate.order === "double") {
+      doubleCount.set(candidate.fromAtomId, (doubleCount.get(candidate.fromAtomId) ?? 0) + 1);
+      doubleCount.set(candidate.toAtomId, (doubleCount.get(candidate.toAtomId) ?? 0) + 1);
+    }
+  });
+  const conjugated = (atomId: string) => doubleCount.get(atomId) === 1 &&
+    molecule.bonds.every((candidate) =>
+      (candidate.fromAtomId !== atomId && candidate.toAtomId !== atomId) ||
+      candidate.order === "single" || candidate.order === "double"
+    );
+  if (!conjugated(bond.fromAtomId) || !conjugated(bond.toAtomId)) {
+    return false;
+  }
+  const maxRingSize = 8;
+  const search = (atomId: string, path: string[]): boolean => {
+    for (const candidate of molecule.bonds) {
+      if (candidate.id === bond.id || (candidate.fromAtomId !== atomId && candidate.toAtomId !== atomId)) {
+        continue;
+      }
+      const next = candidate.fromAtomId === atomId ? candidate.toAtomId : candidate.fromAtomId;
+      if (next === bond.fromAtomId && path.length >= 3) {
+        return true;
+      }
+      if (path.includes(next) || path.length >= maxRingSize || !conjugated(next)) {
+        continue;
+      }
+      if (search(next, [...path, next])) {
+        return true;
+      }
+    }
+    return false;
+  };
+  return search(bond.toAtomId, [bond.fromAtomId, bond.toAtomId]);
 }
 
 function refreshNativeCyclicDoubleBondSides(before: MoleculeObject, after: MoleculeObject): MoleculeObject {
@@ -4305,6 +4654,39 @@ function findNativeCarbonRingCycles(
   return [...cycles.values()];
 }
 
+/**
+ * Whether a bond lies in a ring of the molecule — of any size, through any element: its two atoms
+ * stay connected without it (it is not a bridge of the graph).
+ */
+function nativeBondIsInRing(molecule: MoleculeObject, bondId: string): boolean {
+  const bond = molecule.bonds.find((candidate) => candidate.id === bondId);
+  if (!bond) {
+    return false;
+  }
+  const adjacency = new Map<string, string[]>();
+  molecule.bonds.forEach((candidate) => {
+    if (candidate.id === bondId) {
+      return;
+    }
+    adjacency.set(candidate.fromAtomId, [...(adjacency.get(candidate.fromAtomId) ?? []), candidate.toAtomId]);
+    adjacency.set(candidate.toAtomId, [...(adjacency.get(candidate.toAtomId) ?? []), candidate.fromAtomId]);
+  });
+  const seen = new Set([bond.fromAtomId]);
+  const queue = [bond.fromAtomId];
+  for (let index = 0; index < queue.length; index += 1) {
+    for (const atomId of adjacency.get(queue[index]!) ?? []) {
+      if (atomId === bond.toAtomId) {
+        return true;
+      }
+      if (!seen.has(atomId)) {
+        seen.add(atomId);
+        queue.push(atomId);
+      }
+    }
+  }
+  return false;
+}
+
 function canonicalNativeRingCycleKey(bondIds: readonly string[]): string {
   return [...bondIds].sort().join("|");
 }
@@ -4322,7 +4704,8 @@ function chooseNativeAromaticDoubleBondIds(
   molecule: MoleculeObject,
   aromaticAtomIds: ReadonlySet<string>,
   candidateBondIds: readonly string[],
-  sharedBondIds: ReadonlySet<string> = new Set()
+  sharedBondIds: ReadonlySet<string> = new Set(),
+  keptDoubleAtomIds: ReadonlySet<string> = new Set()
 ): string[] {
   const candidateBonds = candidateBondIds
     .map((bondId) => molecule.bonds.find((bond) => bond.id === bondId))
@@ -4343,7 +4726,7 @@ function chooseNativeAromaticDoubleBondIds(
     }
 
     if (unmatchedAtomIds.length === 0) {
-      return { bondIds: [], matchedAtoms: 0, existingDoubleBonds: 0, sharedDoubleBonds: 0 };
+      return { bondIds: [], matchedAtoms: 0, keptDoubleAtomsMatched: 0, existingDoubleBonds: 0, sharedDoubleBonds: 0 };
     }
 
     const unmatched = new Set(unmatchedAtomIds);
@@ -4360,6 +4743,8 @@ function chooseNativeAromaticDoubleBondIds(
       const candidate: NativeAromaticMatching = {
         bondIds: [bond.id, ...next.bondIds],
         matchedAtoms: next.matchedAtoms + 2,
+        keptDoubleAtomsMatched: next.keptDoubleAtomsMatched +
+          Number(keptDoubleAtomIds.has(atomId)) + Number(keptDoubleAtomIds.has(otherAtomId)),
         existingDoubleBonds: next.existingDoubleBonds + (bond.order === "double" ? 1 : 0),
         sharedDoubleBonds: next.sharedDoubleBonds + (sharedBondIds.has(bond.id) ? 1 : 0)
       };
@@ -4376,12 +4761,15 @@ function chooseNativeAromaticDoubleBondIds(
 }
 
 function nativeAromaticMatchingIsBetter(candidate: NativeAromaticMatching, current: NativeAromaticMatching): boolean {
-  // Cover the most carbons first (a perfect matching = every carbon gets one double bond), then
-  // use the FEWEST shared/fusion double bonds (so cata-condensed systems keep single fusion
-  // bonds and peri-fused systems use only the shared doubles they truly need), then prefer
-  // keeping existing double bonds for stability across incremental fusions, then a stable order.
+  // Prefer the largest matching first. For equal sizes, prefer matching fewer carbons that
+  // already have a kept double bond, then use the fewest shared double bonds. This keeps fusion
+  // bonds single in cata-condensed systems and uses only the shared doubles peri-fused systems
+  // need. Next prefer keeping existing double bonds, then use a stable order.
   if (candidate.matchedAtoms !== current.matchedAtoms) {
     return candidate.matchedAtoms > current.matchedAtoms;
+  }
+  if (candidate.keptDoubleAtomsMatched !== current.keptDoubleAtomsMatched) {
+    return candidate.keptDoubleAtomsMatched < current.keptDoubleAtomsMatched;
   }
   if (candidate.sharedDoubleBonds !== current.sharedDoubleBonds) {
     return candidate.sharedDoubleBonds < current.sharedDoubleBonds;
@@ -4659,6 +5047,13 @@ function nativeTextObjectToAtomLabelDisabledReason(
   const target = candidate.target;
   const atom = target.kind === "atom" ? candidate.molecule.atoms.find(a => a.id === target.atomId) : undefined;
   const label = normalizeNativeAtomElementLabel(candidate.text.text);
+  // A charged element ("Zn2+") always relabels its atom (`commitNativeAtomLabelTarget`), unless
+  // that atom cannot hold it faithfully (`chargedAtomRelabelRefusal`).
+  const charged = nativeElementWithChargeLabel(candidate.text.text.trim());
+  if (atom && charged && charged.charge !== 0) {
+    return chargedAtomRelabelRefusal(atom, candidate.molecule, candidate.text.text) ??
+      atomLabelIsotopeRefusal(atom, charged.element, candidate.molecule, true);
+  }
   if (atom && labelOnBondedAtom(label, atom, candidate.molecule).kind !== "substituent") {
     return atomLabelIsotopeRefusal(atom, label, candidate.molecule, true);
   }
@@ -4724,43 +5119,131 @@ export function selectedTextToAtomLabelResult(document: ChemDraftDocument): Text
     : result;
 }
 
-/** Exact elements and case-sensitive groups may auto-convert; groups need an atom target. */
-export function canAutoConvertNativeTextObjectToAtom(document: ChemDraftDocument, objectId: string): boolean {
+/**
+ * The whole-object text properties that change how the characters themselves look. Only these keep
+ * a typed element symbol as text; layout properties (alignment, line height, paragraph and letter
+ * spacing, box sizing mode, width, wrapping, rotation) say nothing about the glyphs and are ignored.
+ */
+const nativeTextCharacterAppearanceKeys = [
+  "fontFamily",
+  "fontSizePx",
+  "color",
+  "fontWeight",
+  "fontStyle",
+  "textDecoration"
+] as const;
+
+/**
+ * Whether a text box's characters look the way they did when the box was created: the document's
+ * text defaults overlaid with `baselineStyle`, the style the box was created with, exactly as
+ * `createNativeTextObject` resolves them (with no `baselineStyle`, the document defaults alone).
+ * Compared on the character-appearance properties (`nativeTextCharacterAppearanceKeys`) after
+ * resolution, so a box that omits a property matches the default it falls back to. Layout
+ * (alignment, spacing, sizing mode) is not formatting here and is not compared, so a right-aligned
+ * box still reads as plain.
+ */
+function nativeTextObjectHasDefaultStyle(
+  style: Record<string, unknown> | undefined,
+  document: ChemDraftDocument | undefined,
+  baselineStyle?: Partial<NativeTextStyle>
+): boolean {
+  if (!style) return true;
+  const defaults = textStyleToObjectStyle({
+    ...(document && (document.styles.drawing !== undefined || document.styles.text !== undefined)
+      ? documentDrawingDefaults(document).textStyle : {}),
+    ...baselineStyle
+  });
+  const resolved = textStyleToObjectStyle(nativeTextStyleFromObjectStyle(style));
+  return nativeTextCharacterAppearanceKeys.every(key => Object.is(resolved[key], defaults[key]));
+}
+
+/**
+ * The atom a finished text box stands for when its whole content is one element symbol, in its
+ * exact case, with an optional formal charge after it ("Zn", "Zn2+", "Zn+2", "Fe3+", "Cl-"). The
+ * text is read by the atom-label grammar (`nativeElementWithChargeLabel`); the text must be plain:
+ * the whole box in the formatting it was created with (`document`'s text defaults, the app defaults
+ * when it is omitted, overlaid with `baselineStyle`, the style passed when the box was created), no
+ * run styling, the symbol on the baseline, and the charge on the baseline or
+ * superscript, so "Zn" with a superscript "2+" reads as Zn2+. Anything else stays text: words,
+ * formulas ("H2O"), abbreviations, several lines, an unknown symbol ("Xx"), subscripts, styled runs,
+ * or a box whose characters are formatted as a whole (bold, italic, underline, a color, another font
+ * or size than it was created with). Layout alone (a right-aligned or fixed-width box) does not count
+ * as formatting.
+ */
+export function nativeTextObjectElementWithCharge(
+  object: { text: string; spans?: readonly TextSpan[]; style?: Record<string, unknown> },
+  document?: ChemDraftDocument,
+  baselineStyle?: Partial<NativeTextStyle>
+): { element: string; formalCharge: number } | undefined {
+  const reading = nativeElementWithChargeLabel(object.text);
+  if (!reading) return undefined;
+  if (!nativeTextObjectHasDefaultStyle(object.style, document, baselineStyle)) return undefined;
+  const spans = object.spans ?? [];
+  if (spans.length > 0) {
+    if (spans.map(span => span.text).join("") !== object.text) return undefined;
+    const symbolLength = reading.element.length;
+    let offset = 0;
+    for (const span of spans) {
+      if (Object.keys(span.style ?? {}).length > 0) return undefined;
+      const script = span.script ?? "normal";
+      const touchesSymbol = span.text.length > 0 && offset < symbolLength;
+      if (script === "subscript" || (touchesSymbol && script !== "normal")) return undefined;
+      offset += span.text.length;
+    }
+  }
+  return { element: reading.element, formalCharge: reading.charge };
+}
+
+/**
+ * Exact elements (optionally charged) and case-sensitive groups may auto-convert; groups need an
+ * atom target. `baselineStyle` is the style the box was created with
+ * (`nativeTextObjectElementWithCharge`).
+ */
+export function canAutoConvertNativeTextObjectToAtom(
+  document: ChemDraftDocument,
+  objectId: string,
+  baselineStyle?: Partial<NativeTextStyle>
+): boolean {
   const object = firstPage(document).objects.find((candidate) => candidate.id === objectId);
   if (object?.type !== "text" || object.text.length === 0 || object.text !== object.text.trim()) return false;
-  return nativeElementFromAtomLabel(object.text) === object.text ||
+  return nativeTextObjectElementWithCharge(object, document, baselineStyle) !== undefined ||
     nativeAtomLabelReading(object.text, { bonded: true }).kind === "group";
 }
 
 /**
- * Text anchored on an atom uses the literal label editor's path. In open space, keep the
- * existing exact-element conversion: a one-atom molecule centered on the edited text frame. Other text
- * stays text. A bare covalent-table element is valence-flagged until it gains enough bonds.
+ * Text anchored on an atom uses the literal label editor's path, which relabels that atom; a charged
+ * symbol ("Zn2+") sets the atom's element and charge there, as the label editor does. In open space,
+ * an exact element symbol, optionally charged (`nativeTextObjectElementWithCharge`), becomes a
+ * one-atom molecule centered on the edited text frame, with that element and formal charge. Other
+ * text stays text. A bare covalent-table element is valence-flagged until it gains enough bonds.
+ * `options.baselineStyle` is the style the box was created with (`nativeTextObjectElementWithCharge`).
  */
 export function convertNativeTextObjectToAtom(
   document: ChemDraftDocument,
   objectId: string,
-  options: { skipAtomLabel?: boolean; placementPoint?: PagePoint } = {}
+  options: { skipAtomLabel?: boolean; placementPoint?: PagePoint; baselineStyle?: Partial<NativeTextStyle> } = {}
 ): ChemDraftDocument {
-  if (!canAutoConvertNativeTextObjectToAtom(document, objectId)) {
+  if (!canAutoConvertNativeTextObjectToAtom(document, objectId, options.baselineStyle)) {
     return document;
   }
+  const page = firstPage(document);
+  const object = page.objects.find((candidate): candidate is TextObject =>
+    candidate.id === objectId && candidate.type === "text"
+  );
+  const typedAtom = object ? nativeTextObjectElementWithCharge(object, document, options.baselineStyle) : undefined;
+  // Callers that skip the label path have already performed this hit-test themselves.
   if (!options.skipAtomLabel) {
     const labelResult = convertNativeTextObjectToAtomLabel(document, objectId, undefined, options.placementPoint);
     if (labelResult.target) {
       return labelResult.document;
     }
   }
-  const page = firstPage(document);
-  const object = page.objects.find((candidate): candidate is TextObject =>
-    candidate.id === objectId && candidate.type === "text"
-  );
   // A group belongs on an existing atom; only an exact element can become a naked atom.
-  if (!object || nativeElementFromAtomLabel(object.text) !== object.text) {
+  if (!object || !typedAtom) {
     return document;
   }
 
-  const normalized = object.text;
+  const normalized = typedAtom.element;
 
   const center = { x: object.x + object.width / 2, y: object.y + object.height / 2 };
   const atom: MoleculeAtom = {
@@ -4768,7 +5251,7 @@ export function convertNativeTextObjectToAtom(
     element: normalized,
     x: center.x,
     y: center.y,
-    formalCharge: 0,
+    formalCharge: typedAtom.formalCharge,
     // A typed label is literal: no implicit hydrogens, and the valence badge stays until the
     // atom's bonds actually satisfy it.
     labelLiteral: true,
@@ -5010,6 +5493,75 @@ export function insertNativeSymbolGlyph(
   );
 }
 
+/**
+ * An atom named the way the MOL reader's own warnings name it ("Atom 3 (N)"): by its 1-based number
+ * in the file, not by the native id (`atom_003`) the reader derives from it.
+ */
+function pastedAtomNumber(atom: Pick<MoleculeAtom, "id">): string {
+  const digits = /(\d+)$/.exec(atom.id)?.[1];
+  return digits === undefined ? atom.id : String(Number(digits));
+}
+
+/**
+ * A stated hydrogen count on a pasted atom, as the CDXML import keeps `NumHydrogens` on an ordinary
+ * atom (`keepStatedHydrogens`): kept only where it disagrees with the count the atom derives from
+ * its bonds, charge and radicals (`atomDerivedHydrogenCount`, the one copy the label, formula and
+ * SMILES share), or where an explicit zero is needed to preserve the file's valence. A kept conflicting
+ * count is counted everywhere and the atom is badged by the validation state; this returns one
+ * compatibility warning naming those atoms. A hydrogen atom keeps only a stated 0 (the reader has
+ * already refused any other count with a warning). A label that names no element (a generic label
+ * such as A or R1, an unknown atom, an abbreviation) keeps what the file states, as the CDXML import
+ * does, and gets the CDXML import's second warning: nothing counts that stated count
+ * (`statedHydrogenCountNotCountedText`, the one wording). Mutates `atoms`.
+ */
+function keepPastedStatedHydrogens(atoms: MoleculeAtom[], bonds: readonly MoleculeBond[]): CompatibilityWarning[] {
+  const candidates = atoms.filter((atom) => atom.hydrogenCount !== undefined);
+  if (candidates.length === 0) return [];
+  // Every count is derived before any is stored: a stored count is part of the resolution's key.
+  const unstored = atoms.map((atom): MoleculeAtom => {
+    const { hydrogenCount: _stated, ...rest } = atom;
+    return rest;
+  });
+  const resolution = nativeBondOrderResolution(unstored, bonds);
+  const kept: { atom: MoleculeAtom; stated: number; derived: number }[] = [];
+  for (const [index, atom] of atoms.entries()) {
+    const stated = atom.hydrogenCount;
+    if (stated === undefined) continue;
+    const derived = atomDerivedHydrogenCount(unstored[index]!, bonds, unstored, resolution);
+    const hydrogenAtom = atom.element === "H" || atom.element === "D" || atom.element === "T";
+    const element = nativeElementFromAtomLabel(atom.element);
+    const valenceUsed = (resolution.bondOrderUsage.get(atom.id) ?? 0) + (atom.markRadicals ?? 0);
+    // The derived count floors at zero even for unsupported valences (e.g. neutral S with three
+    // single bonds). Keep the stated zero so a MOL reader never has to infer its own count.
+    const keepZero = stated === 0 && (hydrogenAtom ||
+      (element !== undefined && !nativeAtomChargeSupportsValence(element, valenceUsed, atom.formalCharge)));
+    if (derived === stated && !keepZero) {
+      delete atom.hydrogenCount;
+    } else if (derived !== undefined && derived !== stated) {
+      kept.push({ atom, stated, derived });
+    }
+  }
+  const hydrogens = (count: number) => `${count} hydrogen${count === 1 ? "" : "s"}`;
+  const warnings: CompatibilityWarning[] = [];
+  if (kept.length > 0) {
+    warnings.push({
+      code: "clipboard.molfile_hydrogen_count_kept",
+      message: `MOL paste: ${kept.map(({ atom, stated, derived }) =>
+        `atom ${pastedAtomNumber(atom)} (${atom.element}) states ${hydrogens(stated)}, ChemDraft derives ${derived}`).join("; ")}. ` +
+        `The stated count${kept.length === 1 ? " is" : "s are"} kept, and the atom${kept.length === 1 ? " is" : "s are"} flagged.`
+    });
+  }
+  // Read after the loop: a count the loop deleted is not stored, so only kept counts are named.
+  const notCounted = atoms.filter((atom) => atomIgnoresStatedHydrogenCount(atom, bonds));
+  if (notCounted.length > 0) {
+    warnings.push({
+      code: "clipboard.molfile_hydrogen_count_not_counted",
+      message: `MOL paste: ${statedHydrogenCountNotCountedText(notCounted, pastedAtomNumber, bonds)}`
+    });
+  }
+  return warnings;
+}
+
 export function createNativeMolfileMolecule(
   document: ChemDraftDocument,
   point: PagePoint,
@@ -5029,11 +5581,25 @@ export function createNativeMolfileMolecule(
     ...(atom.isotope === undefined ? {} : { isotope: atom.isotope }),
     x: atom.x,
     y: atom.y,
-    formalCharge: atom.formalCharge
+    formalCharge: atom.formalCharge,
+    // Unpaired electrons the file states (M  RAD, RAD=, V2000 charge code 4), as the CDXML import
+    // reads `Radical`: a mark contribution that `insertNativeMolfileMolecule` backs with the
+    // editable radical-dot marks commit normalization needs to keep it.
+    ...(atom.markRadicals ? { markRadicals: atom.markRadicals } : {}),
+    // Candidate stated count (V2000 valence field, V3000 VAL=); `keepPastedStatedHydrogens` decides.
+    ...(atom.hydrogenCount === undefined ? {} : { hydrogenCount: atom.hydrogenCount })
   })) satisfies MoleculeAtom[];
   const atomIds = new Set(atoms.map((atom) => atom.id));
+  // The reader refuses a bond naming a missing atom; one that still arrives here must refuse the
+  // paste, never be filtered away, which silently changed the structure (C-00 C5).
   const bonds = graph.bonds
-    .filter((bond) => atomIds.has(bond.fromAtomId) && atomIds.has(bond.toAtomId))
+    .map((bond) => {
+      const missing = [bond.fromAtomId, bond.toAtomId].find((id) => !atomIds.has(id));
+      if (missing !== undefined) {
+        throw new Error(`MOL bond ${bond.id} refers to atom ${missing}, which the structure does not contain.`);
+      }
+      return bond;
+    })
     .map((bond) => ({
       id: bond.id,
       fromAtomId: bond.fromAtomId,
@@ -5044,8 +5610,10 @@ export function createNativeMolfileMolecule(
       // V3000 CFG) instead of silently dropping them (AGENTS.md §5.7).
       ...(bond.bondStyle ? { display: { bondStyle: bond.bondStyle } } : {})
     })) satisfies MoleculeBond[];
+  const keptHydrogenWarnings = keepPastedStatedHydrogens(atoms, bonds);
   const warnings = [
     ...clipboardWarningsToCompatibilityWarnings(graph.warnings),
+    ...keptHydrogenWarnings,
     {
       code: "clipboard.molfile_imported",
       message: "Pasted from MOL clipboard text; unsupported MOL fields were not imported into native geometry."
@@ -5184,27 +5752,507 @@ export function insertSmilesMoleculeGridStatus(
   return status;
 }
 
+/**
+ * `markRadicals` is a mark contribution, never an intrinsic atom radical: commit normalization
+ * re-derives it from the page's electron marks and would clear one no mark carries. So each
+ * pasted radical electron gets the editable radical-dot mark the atom tool creates, placed the way
+ * the CDXML import places its own (the same layout-engine placement and mark shape). Where the
+ * layout finds no free spot for a dot (a crowded atom), the dot goes at a fixed offset from the atom
+ * instead and one warning names the atom: the radical is never left without a mark (normalization
+ * would clear it, silently) and never skipped without a word (AGENTS.md section 7).
+ */
+function pastedRadicalMarks(
+  page: DocumentPage, molecule: MoleculeObject
+): { marks: ElectronMarkObject[]; warnings: CompatibilityWarning[] } {
+  const wanted = molecule.atoms.filter((atom) => (atom.markRadicals ?? 0) > 0);
+  if (wanted.length === 0) return { marks: [], warnings: [] };
+  const marks = ElectronMarkPlacementIndex.of(page.objects);
+  const ids = new Set(page.objects.map((object) => object.id));
+  ids.add(molecule.id);
+  const created: ElectronMarkObject[] = [];
+  const defaultPlaced: string[] = [];
+  const size = nativeChargeMarkSizePx;
+  for (const atom of wanted) {
+    for (let index = 0; index < atom.markRadicals!; index++) {
+      let point = nativeRadicalPlacementPointForAtom(molecule, atom.id, marks, page.width, page.height);
+      if (!point) {
+        // The molecule is freshly built with no rotation, so its frame is the page's: one dot
+        // diameter up and to the right of the atom, each further electron one diameter along.
+        point = { x: atom.x + size * (1 + index), y: atom.y - size };
+        if (!defaultPlaced.includes(pastedAtomNumber(atom))) defaultPlaced.push(pastedAtomNumber(atom));
+      }
+      let id = `${molecule.id}_${atom.id}_radical_${index + 1}`;
+      while (ids.has(id)) id += "_";
+      ids.add(id);
+      const mark: ElectronMarkObject = {
+        id, type: "electron-mark", markKind: "radical-dot",
+        x: Math.max(0, Math.min(point.x - size / 2, page.width - size)),
+        y: Math.max(0, Math.min(point.y - size / 2, page.height - size)),
+        width: size, height: size, rotation: 0, style: { source: "chemdraft-native-charge" },
+        anchor: { kind: "atom", objectId: molecule.id, atomId: atom.id },
+        atomAssociation: "explicit"
+      };
+      created.push(mark);
+      marks.add(mark);
+    }
+  }
+  const atomNames = defaultPlaced.map((number) => {
+    const atom = wanted.find((candidate) => pastedAtomNumber(candidate) === number)!;
+    return `atom ${number} (${atom.element})`;
+  });
+  return {
+    marks: created,
+    warnings: atomNames.length === 0 ? [] : [{
+      code: "clipboard.molfile_radical_mark_default_placement",
+      message: `MOL paste: no free spot was found beside ${atomNames.join(", ")} for its radical dot, so the dot ` +
+        "was placed at a default position next to the atom and may overlap its label or bonds; the radical is kept."
+    }]
+  };
+}
+
 export function insertNativeMolfileMolecule(
   document: ChemDraftDocument,
   point: PagePoint,
   molfile: string,
   format: ClipboardMolfileFormat
 ): ChemDraftDocument {
+  return insertCreatedMolfileMolecule(document, createNativeMolfileMolecule(document, point, molfile, format));
+}
+
+function insertCreatedMolfileMolecule(document: ChemDraftDocument, created: MoleculeObject): ChemDraftDocument {
   const page = firstPage(document);
-  const object = createNativeMolfileMolecule(document, point, molfile, format);
+  const { marks: radicalMarks, warnings: radicalWarnings } = pastedRadicalMarks(page, created);
+  const object: MoleculeObject = radicalWarnings.length === 0 ? created : {
+    ...created,
+    compatibility: { ...created.compatibility!, warnings: [...created.compatibility!.warnings, ...radicalWarnings] }
+  };
 
   return applyPatches(
     document,
     [
       { op: "addObject", pageId: page.id, object },
+      ...radicalMarks.map((mark) => ({ op: "addObject" as const, pageId: page.id, object: mark })),
       { op: "setSelection", pageId: page.id, objectIds: [object.id] }
     ],
     { now: phase4Timestamp }
   );
 }
 
+const molPaste3dPrefix = "3D MOL paste refused: ";
+const molPaste3dHeader = molPaste3dPrefix + "the block's header could not be read.";
+const molPaste3dMaps = molPaste3dPrefix + "the source contains atom map numbers.";
+const molPaste3dEnhanced = molPaste3dPrefix + "the source contains enhanced or relative stereochemistry.";
+const molPaste3dQueries = molPaste3dPrefix + "the source contains query atoms, query bonds or atom lists.";
+const molPaste3dUnknown = molPaste3dPrefix + "the source has an indeterminate bond order.";
+const molPaste3dSkipped = molPaste3dPrefix + "the source contains a record the MOL reader skipped.";
+const molPaste3dUnverifiable = molPaste3dPrefix + "the source contains chemistry or stereo that cannot be verified in a flat drawing.";
+const molPaste3dMismatch = molPaste3dPrefix + "the drawing does not match the source chemistry or stereochemistry.";
+const molPaste3dWaiting = "3D MOL paste is waiting for the chemistry engine to load. Paste again in a moment.";
+const molPaste3dLoadFailed = molPaste3dPrefix + "the chemistry engine could not load. Paste again to retry.";
+const molPaste3dReadOptions = JSON.stringify({ removeHs: false });
+
+type MolPasteTable = ReturnType<typeof readMolfilePasteTable>;
+type MolPasteRdkit = typeof import("@chemdraft/rdkit-adapter");
+type MolPasteEngine = { rdkit: RdkitMinimalModule; adapter: MolPasteRdkit };
+let molPasteEngine: MolPasteEngine | undefined;
+let molPasteEngineLoading = false;
+let molPasteEngineFailed = false;
+
+function getMolPasteEngine(): MolPasteEngine {
+  if (molPasteEngine) return molPasteEngine;
+  const failed = molPasteEngineFailed;
+  if (!molPasteEngineLoading) {
+    molPasteEngineLoading = true;
+    void loadRdkitWithAppLoader(() => import("@chemdraft/rdkit-adapter"))
+      .then(async adapter => ({ adapter, rdkit: await adapter.ensureRdkit() }))
+      .then(engine => {
+        molPasteEngine = engine;
+        molPasteEngineFailed = false;
+      }, () => { molPasteEngineFailed = true; })
+      .finally(() => { molPasteEngineLoading = false; });
+  }
+  throw new Error(failed ? molPaste3dLoadFailed : molPaste3dWaiting);
+}
+
+function refuseMolPasteSubstanceGroup(type: string | undefined): never {
+  const label = type && /^[A-Z]{3}$/.test(type) ? `the ${type} S-group` : "the S-group";
+  throw new Error(molPaste3dPrefix + `${label} cannot be kept in the drawing.`);
+}
+
+function checkMolPasteSourceRecords(table: MolPasteTable): void {
+  if (!table.source) throw new Error(molPaste3dHeader);
+  if (table.atoms.some(atom => atom.mapped) || molfileAtomMapNumbers(table.source).length) throw new Error(molPaste3dMaps);
+  if (table.enhancedStereo) throw new Error(molPaste3dEnhanced);
+  if (table.groupTypes.length) refuseMolPasteSubstanceGroup(table.groupTypes[0]);
+  if (table.atomLists || table.atoms.some(atom => /^(?:A|Q|L|(?:NOT\s*)?\[.*)$/i.test(atom.element)) ||
+    table.bonds.some(bond => bond.orderCode >= 5 && bond.orderCode <= 8)) throw new Error(molPaste3dQueries);
+  if (table.bonds.some(bond => Number.isInteger(bond.orderCode) && ![1, 2, 3, 4, 9].includes(bond.orderCode))) {
+    throw new Error(molPaste3dUnknown);
+  }
+  if (table.countMismatch) throw new Error(molPaste3dSkipped);
+  // In a malformed table the apparent endpoints can belong to a skipped record.
+  if (table.unreadRecords) return;
+  const atoms = new Set(table.atoms.map(atom => atom.number));
+  const bonds = new Set(table.bonds.map(bond => bond.number));
+  const pairs = new Set(table.bonds.map(bond => molPasteBondKey(bond.fromIndex, bond.toIndex)));
+  if (atoms.size !== table.atoms.length || bonds.size !== table.bonds.length || pairs.size !== table.bonds.length ||
+    [...atoms, ...bonds].some(number => number < 1) ||
+    table.bonds.some(bond => Number.isInteger(bond.fromIndex) && Number.isInteger(bond.toIndex) &&
+      (bond.fromIndex === bond.toIndex || !atoms.has(bond.fromIndex) || !atoms.has(bond.toIndex)))) {
+    throw new Error(molPaste3dMismatch);
+  }
+}
+
+function checkMolPasteSourceJson(json: RdkitJson, adapter: MolPasteRdkit): void {
+  const graph = json.molecules[0] as (RdkitJson["molecules"][number] & {
+    stereoGroups?: { type: string }[];
+    substanceGroups?: { properties?: { TYPE?: string } }[];
+  }) | undefined;
+  if (!graph || json.molecules.length !== 1) throw new Error(molPaste3dUnverifiable);
+  if (graph.stereoGroups?.some(group => group.type !== "abs")) throw new Error(molPaste3dEnhanced);
+  if (graph.substanceGroups?.length) refuseMolPasteSubstanceGroup(graph.substanceGroups[0]?.properties?.TYPE);
+  if (graph.extensions?.some(extension => {
+    if (extension == null) throw new TypeError("Invalid RDKit extension");
+    return typeof extension === "object" && "name" in extension && extension.name === "rdkitQueries";
+  })) throw new Error(molPaste3dQueries);
+  if (adapter.rdkitHasIndeterminateBonds(json)) throw new Error(molPaste3dUnknown);
+}
+
+function withMolPasteRead<T>(rdkit: RdkitMinimalModule, text: string, status: string, read: (mol: RdkitJsMol) => T): T {
+  let mol: RdkitJsMol | null = null;
+  try {
+    mol = rdkit.get_mol(text, molPaste3dReadOptions);
+    if (!mol) throw new Error(status);
+    return read(mol);
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith(molPaste3dPrefix)) throw error;
+    throw new Error(status);
+  } finally {
+    mol?.delete();
+  }
+}
+
+function molPasteBondKey(a: number, b: number): string {
+  return `${Math.min(a, b)}:${Math.max(a, b)}`;
+}
+
+function molPasteBondOrder(bond: ParsedMolfileGraph["bonds"][number]): number {
+  if (bond.bondStyle === "dashed") return 17;
+  return { single: 1, double: 2, triple: 3, aromatic: 1.5, unknown: 0 }[bond.order];
+}
+
+function molPasteGraphBonds(graph: ParsedMolfileGraph) {
+  const atomIndices = new Map(graph.atoms.map((atom, index) => [atom.id, index]));
+  const bonds = new Map<string, { bond: ParsedMolfileGraph["bonds"][number]; start: number }>();
+  if (atomIndices.size !== graph.atoms.length || new Set(graph.bonds.map(bond => bond.id)).size !== graph.bonds.length) {
+    throw new Error(molPaste3dMismatch);
+  }
+  for (const bond of graph.bonds) {
+    const start = atomIndices.get(bond.fromAtomId);
+    const end = atomIndices.get(bond.toAtomId);
+    if (start === undefined || end === undefined || start === end) throw new Error(molPaste3dMismatch);
+    const key = molPasteBondKey(start, end);
+    if (bonds.has(key)) throw new Error(molPaste3dMismatch);
+    bonds.set(key, { bond, start });
+  }
+  return bonds;
+}
+
+function molPasteAromaticBonds(source: RdkitJson["molecules"][number]): Set<number> {
+  const representation = (source.extensions as { name: string; aromaticBonds?: number[] }[] | undefined)
+    ?.find(extension => extension.name === "rdkitRepresentation");
+  return new Set(representation?.aromaticBonds);
+}
+
+function matchMolPasteGraph(graph: ParsedMolfileGraph, json: RdkitJson, adapter: MolPasteRdkit) {
+  const source = json.molecules[0]!;
+  const defaults = json.defaults?.atom;
+  if (source.atoms.length !== graph.atoms.length || source.bonds.length !== graph.bonds.length ||
+    graph.atoms.some((atom, index) => {
+      const engine = source.atoms[index]!;
+      const identity = normalizeAtomIsotope({
+        element: adapter.elementSymbol(engine.z ?? defaults?.z ?? 6),
+        isotope: (engine.isotope ?? defaults?.isotope) || undefined
+      });
+      return atom.element !== identity.element || atom.isotope !== identity.isotope ||
+        atom.formalCharge !== (engine.chg ?? defaults?.chg ?? 0) ||
+        (atom.markRadicals ?? 0) !== (engine.nRad ?? defaults?.nRad ?? 0);
+    })) throw new Error(molPaste3dMismatch);
+  const bonds = molPasteGraphBonds(graph);
+  const aromatic = molPasteAromaticBonds(source);
+  const aromaticOrders = source.atoms.map(() => ({ engine: 0, explicit: 0, unspecified: 0 }));
+  const seen = new Set<string>();
+  source.bonds.forEach((bond, index) => {
+    const key = molPasteBondKey(...bond.atoms);
+    const found = bonds.get(key);
+    if (!found || seen.has(key)) throw new Error(molPaste3dMismatch);
+    seen.add(key);
+    const order = molPasteBondOrder(found.bond);
+    const engineOrder = bond.bo ?? json.defaults?.bond?.bo ?? 1;
+    if (aromatic.has(index) && [1, 1.5, 2].includes(order)) {
+      for (const atom of bond.atoms) {
+        const orders = aromaticOrders[atom]!;
+        orders.engine += engineOrder;
+        if (order === 1.5) orders.unspecified++;
+        else orders.explicit += order;
+      }
+    } else if (order !== engineOrder || order === 1.5) {
+      throw new Error(molPaste3dMismatch);
+    }
+  });
+  // RDKit may pick a different Kekulé form. Check each atom's aromatic bond-order sum.
+  // A CTAB type-4 bond leaves its Kekulé order open to either single or double.
+  if (aromaticOrders.some(({ engine, explicit, unspecified }) =>
+    engine < explicit + unspecified || engine > explicit + 2 * unspecified)) throw new Error(molPaste3dMismatch);
+  return bonds;
+}
+
+function verifyMolPasteAxialStereo(rdkit: RdkitMinimalModule, json: RdkitJson): void {
+  const source = json.molecules[0]!;
+  if (source.bonds.some(bond => String(bond.stereo).startsWith("atrop_"))) {
+    throw new Error(molPaste3dPrefix + "atropisomeric (axial) stereo cannot be drawn.");
+  }
+  const aromatic = molPasteAromaticBonds(source);
+  const neighbors = source.atoms.map<number[]>(() => []);
+  const doubles = source.atoms.map<number[]>(() => []);
+  for (const [index, bond] of source.bonds.entries()) {
+    const [a, b] = bond.atoms;
+    neighbors[a]!.push(b);
+    neighbors[b]!.push(a);
+    if (!aromatic.has(index) && (bond.bo ?? json.defaults?.bond?.bo ?? 1) === 2) {
+      doubles[a]!.push(b);
+      doubles[b]!.push(a);
+    }
+  }
+  for (const [start, attached] of doubles.entries()) {
+    if (attached.length !== 1) continue;
+    let previous = start;
+    let end = attached[0]!;
+    let length = 1;
+    while (doubles[end]!.length === 2 && neighbors[end]!.length === 2) {
+      const next = doubles[end]!.find(atom => atom !== previous)!;
+      previous = end;
+      end = next;
+      length++;
+    }
+    if (length < 2 || doubles[end]!.length !== 1 || start > end) continue;
+    const kind = length % 2 !== 0 ? "cumulene cis/trans stereo"
+      : length === 2 ? "allene (axial) stereo" : "cumulene (axial) stereo";
+    const refusal = molPaste3dPrefix + `${kind} cannot be verified in a flat drawing.`;
+    if (hasDistinctMolPasteAxisLigands(rdkit, json, start, attached[0]!, neighbors[start]!, refusal) &&
+      hasDistinctMolPasteAxisLigands(rdkit, json, end, previous, neighbors[end]!, refusal)) throw new Error(refusal);
+  }
+}
+
+function hasDistinctMolPasteAxisLigands(rdkit: RdkitMinimalModule, json: RdkitJson, end: number,
+  axisNeighbor: number, neighbors: readonly number[], refusal: string): boolean {
+  const source = json.molecules[0]!;
+  const defaults = json.defaults?.atom;
+  const ligands = neighbors.filter(index => index !== axisNeighbor);
+  const center = source.atoms[end]!;
+  const hydrogens = center.impHs ?? defaults?.impHs ?? 0;
+  // An imine-like end can have a lone pair and one ligand, as in a ketenimine.
+  if (ligands.length === 1 && hydrogens === 0 && (center.z ?? defaults?.z ?? 6) === 7 &&
+    (center.chg ?? defaults?.chg ?? 0) <= 0) return true;
+  if (!ligands.length || ligands.length + hydrogens !== 2) return false;
+  const a = ligands[0]!;
+  const atomIdentity = (index: number) => {
+    const atom = source.atoms[index]!;
+    return [atom.z ?? defaults?.z ?? 6, atom.isotope ?? defaults?.isotope ?? 0,
+      atom.chg ?? defaults?.chg ?? 0, atom.nRad ?? defaults?.nRad ?? 0].join(",");
+  };
+  if (hydrogens === 1) return atomIdentity(a) !== "1,0,0,0";
+  const b = ligands[1]!;
+  if (atomIdentity(a) !== atomIdentity(b)) return true;
+
+  // Mark the end and one ligand at a time in a disposable RDKit graph. Equal canonical
+  // identities establish symmetry at this end, including when the ligands are ring paths.
+  const usedIsotopes = new Set(source.atoms.map(atom => atom.isotope ?? defaults?.isotope ?? 0));
+  let endMarker = 1000;
+  while (usedIsotopes.has(endMarker)) endMarker++;
+  let ligandMarker = endMarker + 1;
+  while (usedIsotopes.has(ligandMarker)) ligandMarker++;
+  if (ligandMarker > 65535) throw new Error(refusal);
+  const markedIdentity = (ligand: number) => {
+    const atoms = source.atoms.map((atom, index) => index === end ? { ...atom, isotope: endMarker }
+      : index === ligand ? { ...atom, isotope: ligandMarker } : atom);
+    const { bonds, extensions } = source;
+    const probeGraph = JSON.stringify({ ...json, molecules: [{ atoms, bonds, extensions }] });
+    return withMolPasteRead(rdkit, probeGraph, refusal, probe => {
+      const smiles = probe.get_smiles?.();
+      if (!smiles) throw new Error(refusal);
+      return smiles;
+    });
+  };
+  return markedIdentity(a) !== markedIdentity(b);
+}
+
+function verifyMolPasteWedges(rdkit: RdkitMinimalModule, table: MolPasteTable): void {
+  const hashCode = table.format === "molfile-v3000" ? 3 : 6;
+  const wedges = table.bonds.flatMap((bond, row) => bond.stereoCode === 1 || bond.stereoCode === hashCode ? [row] : []);
+  if (!wedges.length) return;
+  const { depth, potential } = withMolPasteRead(rdkit, table.stereoWitness(), molPaste3dUnverifiable, mol => {
+    const stereo = (mol as RdkitJsMol & { get_stereo_tags?(): string }).get_stereo_tags?.();
+    if (!stereo) throw new Error(molPaste3dUnverifiable);
+    const { CIP_atoms } = JSON.parse(stereo) as { CIP_atoms: [number, string][] };
+    return { depth: stereoGraph(mol), potential: new Set(CIP_atoms.map(([index]) => index)) };
+  });
+  const indices = new Map(table.atoms.map((atom, index) => [atom.number, index]));
+  for (const row of wedges) {
+    const atomNumber = table.bonds[row]!.fromIndex;
+    const index = indices.get(atomNumber)!;
+    const unverified = molPaste3dPrefix + `the wedge or depth does not establish stereo at atom ${atomNumber}.`;
+    const witness = withMolPasteRead(rdkit, table.stereoWitness(row), unverified, stereoGraph);
+    const depthNeighbors = stereoNeighbors(depth, index);
+    const witnessNeighbors = stereoNeighbors(witness, index);
+    const sign = parity(depth, index, depthNeighbors);
+    const witnessSign = parity(witness, index, witnessNeighbors);
+    if (!sign && !witnessSign && !potential.has(index)) continue;
+    if (!sign || !witnessSign ||
+      [...depthNeighbors].sort((a, b) => a - b).join(",") !== [...witnessNeighbors].sort((a, b) => a - b).join(",")) {
+      throw new Error(unverified);
+    }
+    if (sign !== witnessSign) throw new Error(molPaste3dPrefix + `the wedge and depth disagree at atom ${atomNumber}.`);
+  }
+}
+
+function molPasteIdentity(mol: RdkitJsMol, json: RdkitJson, adapter: MolPasteRdkit): string {
+  const smiles = mol.get_smiles?.();
+  if (!smiles || json.molecules.length !== 1) throw new Error("RDKit did not return a single CTAB identity.");
+  const { formula, formalCharge, atomCount, bondCount, radicalElectronCount } = adapter.compositionFromRdkitJson(json);
+  return JSON.stringify([smiles, formula, formalCharge, atomCount, bondCount, radicalElectronCount]);
+}
+
+function createVerified3dMolPaste(document: ChemDraftDocument, point: PagePoint, graph: ParsedMolfileGraph, table: MolPasteTable): MoleculeObject {
+  const { rdkit, adapter } = getMolPasteEngine();
+  const source = table.source!;
+  const { json, identity, sourceBonds } = withMolPasteRead(rdkit, source, molPaste3dUnverifiable, mol => {
+    const json = readRdkitGraph(mol);
+    checkMolPasteSourceJson(json, adapter);
+    const sourceBonds = matchMolPasteGraph(graph, json, adapter);
+    verifyMolPasteAxialStereo(rdkit, json);
+    if (unverifiableStereoReason(rdkit, source)) throw new Error(molPaste3dUnverifiable);
+    return { json, identity: molPasteIdentity(mol, json, adapter), sourceBonds };
+  });
+  verifyMolPasteWedges(rdkit, table);
+  return withMolPasteRead(rdkit, source, molPaste3dMismatch, mol => {
+    if (!mol.set_new_coords || !mol.set_new_coords(false)) throw new Error(molPaste3dMismatch);
+    const large = graph.atoms.length > 999 || graph.bonds.length > 999;
+    const depiction = large ? (mol as RdkitJsMol & { get_v3Kmolblock?: () => string }).get_v3Kmolblock?.() : mol.get_molblock?.();
+    if (!depiction) throw new Error(molPaste3dMismatch);
+    const flat = parseMolfileGraph(depiction, { includeZ: true });
+    if (flat.atoms.some(atom => atom.z !== 0)) throw new Error(molPaste3dMismatch);
+    const flatBonds = matchMolPasteGraph(flat, json, adapter);
+    const atoms = graph.atoms.map((atom, index) => ({ ...atom, x: flat.atoms[index]!.x, y: flat.atoms[index]!.y, z: 0 }));
+    const bonds = [...sourceBonds].map(([key, original]) => {
+      const { bond, start } = original;
+      const { bond: drawn, start: flatStart } = flatBonds.get(key)!;
+      if (bond.bondStyle === "wavy" || bond.stereo === "either" || bond.bondStyle === "dashed") return bond;
+      const directed = drawn.bondStyle === "wedge" || drawn.bondStyle === "hashed";
+      const reverse = directed && start !== flatStart;
+      return {
+        ...bond,
+        fromAtomId: reverse ? bond.toAtomId : bond.fromAtomId,
+        toAtomId: reverse ? bond.fromAtomId : bond.toAtomId,
+        bondStyle: directed ? drawn.bondStyle : undefined
+      };
+    });
+    const molecule = createNativeMolfileMolecule(document, point, depiction, graph.format, { ...graph, atoms, bonds });
+    const warnings: string[] = [];
+    const { molfile } = chemicalIdentitySource(molecule, warnings, graph.format === "molfile-v3000" ? "v3000" : "v2000");
+    if (warnings.length || withMolPasteRead(rdkit, molfile, molPaste3dMismatch,
+      readBack => molPasteIdentity(readBack, readRdkitGraph(readBack), adapter)) !== identity) {
+      throw new Error(molPaste3dMismatch);
+    }
+    return { ...molecule, structure: molfile };
+  });
+}
+
+const molPasteUnrepresentableFeaturePattern =
+  /^V3000 (?:bond -?\d+ is a bond with several end points|atom -?\d+ is a query atom list) \(".+"\), which ChemDraft cannot represent\.$/;
+
+function isMolPasteUnrepresentableFeatureError(error: unknown): boolean {
+  return error instanceof Error && molPasteUnrepresentableFeaturePattern.test(error.message);
+}
+
+function createClipboardMolfileMolecule(document: ChemDraftDocument, point: PagePoint,
+  payload: Extract<ClipboardDetectedPayload, { kind: "molfile" }>): MoleculeObject {
+  const { text, format } = payload;
+  const table = readMolfilePasteTable(text, format);
+  const depth = molfileHasDepth(table.unexpectedAtoms ? [...table.atoms, ...table.unexpectedAtoms] : table.atoms);
+  if (depth) checkMolPasteSourceRecords(table);
+  let graph: ParsedMolfileGraph;
+  try {
+    graph = parseMolfileGraph(text, { includeZ: depth });
+  } catch (error) {
+    if (!depth || (error instanceof Error && error.message.startsWith(molPaste3dPrefix)) ||
+      isMolPasteUnrepresentableFeatureError(error)) throw error;
+    throw new Error(table.unreadRecords ? molPaste3dSkipped : molPaste3dUnverifiable);
+  }
+  if (!depth) return createNativeMolfileMolecule(document, point, text, format, graph);
+  if (graph.bonds.some(bond => bond.order === "unknown")) throw new Error(molPaste3dUnknown);
+  if (table.unreadRecords || graph.atoms.length !== table.atoms.length || graph.bonds.length !== table.bonds.length ||
+    graph.warnings.some(warning => warning.code.endsWith("_skipped"))) throw new Error(molPaste3dSkipped);
+  if (graph.warnings.some(warning => ["clipboard.radical_singlet_unsupported", "clipboard.valence_not_read",
+    "clipboard.isotope_default_mass_unknown"].includes(warning.code))) throw new Error(molPaste3dUnverifiable);
+  return createVerified3dMolPaste(document, point, graph, table);
+}
+
+/**
+ * Reader warnings about radicals and stated hydrogens that a paste could not keep (a singlet radical,
+ * a valence that gives no count), a stated count kept on a label that nothing counts, a radical dot
+ * placed by default, and the V3000 lines or isotope masses the reader skipped. They go in the paste
+ * status, not only the warnings list, because the structure on the canvas differs from the file in
+ * exactly these atoms (AGENTS.md section 7).
+ */
+const molfileRadicalAndValenceWarningCodes: ReadonlySet<string> = new Set([
+  "clipboard.radical_singlet_unsupported", "clipboard.valence_not_read", "clipboard.radical_code_superseded",
+  "clipboard.charge_code_superseded",
+  "clipboard.molfile_radical_mark_default_placement",
+  // `keepPastedStatedHydrogens`: a count stated on a label naming no element is stored, not counted.
+  "clipboard.molfile_hydrogen_count_not_counted",
+  // Reader warnings that were only in the warnings list: the lines and isotopes they name are not on the canvas.
+  "clipboard.v3000_atom_skipped", "clipboard.v3000_bond_skipped", "clipboard.isotope_default_mass_unknown"
+]);
+
+function molfileRadicalAndValenceStatus(warnings: readonly { code: string; message: string }[], block?: string): string {
+  return warnings.filter((warning) => molfileRadicalAndValenceWarningCodes.has(warning.code))
+    .map((warning) => `; ${block ? `${block}: ` : ""}${warning.message}`).join("");
+}
+
+/**
+ * Which molecule of an RXN file an inserted `$MOL` block is, for the paste status: atom numbers in a
+ * warning restart at 1 in every block, so "Atom 3" alone could be any of them. The V2000 RXN counts
+ * line (the fifth line: reactants, products, then agents) says how the blocks divide; a file whose
+ * counts cannot be read gets "molecule block N". `index` is the block's `$MOL` ordinal in the file
+ * (`ExtractedRxnMolfileBlock.blockIndex`), not its place among the blocks that were read.
+ */
+function rxnBlockLabel(rxnText: string, index: number): string {
+  const counts = rxnText.replace(/\r\n?/g, "\n").trimStart().split("\n")[4] ?? "";
+  // Fixed-width "rrrppp" first, as the V2000 counts line is read (abutting when a count reaches
+  // 100: "  1100" is 1 reactant, 100 products); else two separate fields of at most three digits.
+  const reactantColumn = counts.slice(0, 3).trim();
+  const productColumn = counts.slice(3, 6).trim();
+  const fields = /^\d+$/.test(reactantColumn) && /^\d+$/.test(productColumn)
+    ? [reactantColumn, productColumn]
+    : counts.match(/^\s*(\d{1,3})\s+(\d{1,3})(?=\s|$)/)?.slice(1, 3);
+  if (!fields) return `molecule block ${index + 1}`;
+  const reactants = Number(fields[0]);
+  const products = Number(fields[1]);
+  if (index < reactants) return `reactant ${index + 1}`;
+  if (index < reactants + products) return `product ${index - reactants + 1}`;
+  return `agent ${index - reactants - products + 1}`;
+}
+
 /** A pasted MOL/RXN keeps its mapped source text, but no native atom carries the maps. */
 const pastedAtomMapsNotKeptStatus = ATOM_MAPS_NOT_KEPT_NOTICE;
+
+/** The other nonblank SD pieces a recovered MOL paste did not insert. */
+function sdfRecordsLeftOutMessage(count: number): string {
+  return count === 1
+    ? "left out 1 other record that is not a readable MOL structure"
+    : `left out ${count} other records that are not readable MOL structures`;
+}
 
 export function applyClipboardPastePayload(
   document: ChemDraftDocument,
@@ -5257,21 +6305,48 @@ export function applyClipboardPastePayload(
     // not a molfile at all. `parseMolfileGraph` throws on malformed input, and an exception here
     // escapes the whole paste handler — paste then does nothing at all, with no message. Fail the
     // same way the RXN branch below does: keep the document, report why (§16).
-    try {
-      const nextDocument = insertNativeMolfileMolecule(document, point, payload.text, payload.format);
+    // `leftOut` other SD records are reported only once the insert has succeeded (AGENTS.md section 7).
+    const pasteMolfile = (molfile: Extract<ClipboardDetectedPayload, { kind: "molfile" }>, leftOut: number): ClipboardPasteResult => {
+      const nextDocument = insertCreatedMolfileMolecule(document, createClipboardMolfileMolecule(document, point, molfile));
       const selected = getSelectedMolecule(nextDocument);
       const parsedWarnings = selected?.compatibility?.warnings
         .filter((warning) => warning.code.startsWith("clipboard."))
         .map((warning) => ({ code: warning.code, message: warning.message })) ?? [];
+      const omission = leftOut ? [{ code: "clipboard.sdf_records_left_out", message: sdfRecordsLeftOutMessage(leftOut) }] : [];
       return {
         document: nextDocument,
-        status: `Pasted editable ${payload.format === "molfile-v3000" ? "MOL V3000" : "MOL V2000"} structure` +
-          (molfileAtomMapNumbers(payload.text).length ? `; ${pastedAtomMapsNotKeptStatus}` : ""),
+        status: `Pasted editable ${molfile.format === "molfile-v3000" ? "MOL V3000" : "MOL V2000"} structure` +
+          molfileRadicalAndValenceStatus(selected?.compatibility?.warnings ?? []) +
+          (molfileAtomMapNumbers(molfile.text).length ? `; ${pastedAtomMapsNotKeptStatus}` : "") +
+          omission.map((warning) => `; ${warning.message}`).join(""),
         kind: payload.kind,
         selectedObjectId: selected?.id,
-        warnings: [...payload.warnings, ...parsedWarnings]
+        warnings: [...molfile.warnings, ...parsedWarnings, ...omission]
       };
+    };
+    const molfile3dResult = (error: unknown): ClipboardPasteResult | undefined =>
+      error instanceof Error && (error.message === molPaste3dWaiting || error.message.startsWith(molPaste3dPrefix))
+        ? {
+          document, kind: payload.kind, status: error.message,
+          warnings: [...payload.warnings, { code: "clipboard.molfile_3d_paste", message: error.message }]
+        }
+        : undefined;
+    try {
+      return pasteMolfile(payload, 0);
     } catch (error) {
+      const result3d = molfile3dResult(error);
+      if (result3d) return result3d;
+      // A generic refusal of SD text: retry the one readable record when no other piece is detected as MOL.
+      const record = findSingleReadableSdRecord(payload.text);
+      if (record) {
+        try {
+          return pasteMolfile({ ...payload, text: record.text, format: record.format }, record.leftOut);
+        } catch (retryError) {
+          const retry3d = molfile3dResult(retryError);
+          if (retry3d) return retry3d;
+          // Any other retry error keeps the original whole-text refusal below.
+        }
+      }
       const warning = {
         code: "clipboard.molfile_parse_failed",
         message: error instanceof Error
@@ -5299,12 +6374,18 @@ export function applyClipboardPastePayload(
     }
 
     try {
+      // Each inserted block's own warnings, read where it was inserted: the paste status names the
+      // radicals and counts a block could not keep, not only the last block's.
+      let blockStatus = "";
       const nextDocument = molfileBlocks.reduce((currentDocument, block, index) => {
         const offsetPoint = {
           x: point.x + index * 180,
           y: point.y
         };
-        return insertNativeMolfileMolecule(currentDocument, offsetPoint, block.text, block.format);
+        const inserted = insertNativeMolfileMolecule(currentDocument, offsetPoint, block.text, block.format);
+        blockStatus += molfileRadicalAndValenceStatus(
+          getSelectedMolecule(inserted)?.compatibility?.warnings ?? [], rxnBlockLabel(payload.text, block.blockIndex));
+        return inserted;
       }, document);
       const selected = getSelectedMolecule(nextDocument);
       const rxnWarnings = [
@@ -5317,6 +6398,7 @@ export function applyClipboardPastePayload(
       return {
         document: nextDocument,
         status: `Pasted ${molfileBlocks.length} editable RXN molecule block${molfileBlocks.length === 1 ? "" : "s"}` +
+          blockStatus +
           (molfileBlocks.some(block => molfileAtomMapNumbers(block.text).length) ? `; ${pastedAtomMapsNotKeptStatus}` : ""),
         kind: payload.kind,
         selectedObjectId: selected?.id,
@@ -5375,29 +6457,55 @@ export function getSelectedTextObject(document: ChemDraftDocument): TextObject |
 export function updateNativeTextObjectText(
   document: ChemDraftDocument,
   objectId: string,
-  text: string,
-  originalFrame?: Pick<TextObject, "x" | "y" | "width" | "height">
+  editedText: string,
+  originalFrame?: Pick<TextObject, "x" | "y" | "width" | "height">,
+  /** Characters just typed after a script toggle at a collapsed caret take that script. */
+  typedScript?: { range: NativeTextSelectionRange; script: TextSpan["script"] },
+  /**
+   * The exact runs to give the edited text, as a native undo or redo inside the editor returns to
+   * an earlier state. Ignored unless they spell `editedText` exactly.
+   */
+  restoredSpans?: readonly TextSpan[]
 ): ChemDraftDocument {
   const location = findTextObjectLocation(document, objectId);
   if (!location) {
     return document;
   }
   const { object, page } = location;
-  const spans = textObjectSpansForTextChange(object, text);
+  // Text box text holds LF only (docs/plans/textbox-behavior.md). Compare against the stored
+  // runs with their line breaks normalized too, so an older CRLF object keeps its formatting.
+  const text = normalizeTextLineBreaks(editedText);
+  const restored = restoredSpans && restoredSpans.map((span) => span.text).join("") === text
+    ? normalizeTextSpans(restoredSpans.map((span) => ({ ...span, style: { ...span.style } })))
+    : undefined;
+  const normalizedObject = textObjectWithNormalizedLineBreaks(object);
+  // A caret-toggled script knows exactly where the characters went in, so splice the runs there:
+  // a prefix/suffix diff would place a repeated letter ("HH" to "HHH") after the run it matched.
+  const insertedSpans = typedScript && !restored
+    ? textObjectSpansForInsertionAt(normalizedObject, text, typedScript.range)
+    : undefined;
+  const changedSpans = restored ?? insertedSpans ?? textObjectSpansForTextChange(normalizedObject, text);
+  // Applied before sizing, so the box is measured with the smaller script glyphs.
+  const spans = typedScript && !restored
+    ? updateTextObjectSpansInRange({ ...object, text, spans: changedSpans }, typedScript.range,
+      (span) => ({ ...span, script: typedScript.script }))
+    : changedSpans;
   const fixedWidth = object.style.textBoxSizingMode === "fixed-width" || object.style.textBoxSizingMode === "fixed-size";
   const fixedSize = object.style.textBoxSizingMode === "fixed-size";
   const frame = { ...object, x: 0, y: 0 };
   const placement = planTextObjectPlacement(frame);
   const minimumHeight = nativeTextObjectMinimumDimensions.height;
-  const limits = fixedWidth ? undefined : textAutoSizePageLimits(object, page, minimumHeight);
+  // The height is never capped at the page bottom (H2): the box reaches past it instead. Auto
+  // width never wraps (H3), so its height does not depend on the width the page leaves it.
+  const limits = fixedWidth ? undefined : textAutoSizePageLimits(object, page, minimumHeight,
+    nativeTextObjectSizeForText(text, object.style, { spans }).height);
   const size = nativeTextObjectSizeForText(text, object.style, {
     spans,
     width: fixedWidth ? object.width : undefined,
     height: fixedSize ? object.height : undefined,
     maxWidth: limits?.maxWidth ?? page.width - object.x,
-    maxHeight: fixedWidth ? Math.max(minimumHeight, page.height - object.y) : undefined
+    maxHeight: fixedSize ? Math.max(minimumHeight, page.height - object.y) : undefined
   });
-  if (limits) size.height = Math.min(size.height, Math.max(minimumHeight, limits.maxHeight(size.width)));
 
   let { x, y } = object;
   if (!fixedWidth) {
@@ -5487,7 +6595,9 @@ export function updateNativeTextObjectStyle(
   if (!location) {
     return document;
   }
-  const { object, page } = location;
+  const { page } = location;
+  // An older CRLF object is stored with LF, its runs on the same characters (N1).
+  const object = textObjectWithNormalizedLineBreaks(location.object);
   const nextStyle = nativeTextStyleFromObjectStyle({
     ...nativeTextStyleFromObjectStyle(object.style),
     ...style
@@ -5510,7 +6620,6 @@ export function updateNativeTextObjectStyle(
     maxWidth: Math.max(nativeTextObjectMinimumDimensions.width, page.width - object.x),
     maxHeight: Math.max(nativeTextObjectMinimumDimensions.height, page.height - object.y)
   });
-
   return applyPatch(
     document,
     {
@@ -5523,7 +6632,8 @@ export function updateNativeTextObjectStyle(
           ...object.style,
           ...textStyleToObjectStyle(nextStyle)
         },
-        ...(spans ? { spans } : {})
+        ...(object === location.object ? {} : { text: object.text }),
+        ...(spans || object !== location.object ? { spans: spans ?? object.spans } : {})
       }
     },
     { now: phase4Timestamp }
@@ -5539,7 +6649,8 @@ export function updateNativeTextObjectScript(
   if (!location) {
     return document;
   }
-  const { object } = location;
+  // An older CRLF object is stored with LF, its runs on the same characters (N1).
+  const object = textObjectWithNormalizedLineBreaks(location.object);
   const spans = textObjectSpansForWorkflow(object);
 
   return applyPatch(
@@ -5548,6 +6659,7 @@ export function updateNativeTextObjectScript(
       op: "updateObject",
       objectId,
       changes: {
+        ...(object === location.object ? {} : { text: object.text }),
         spans: spans.length > 0
           ? normalizeTextSpans(spans.map(span => ({ ...span, script })))
           : [{ text: object.text, script, style: {} }]
@@ -5555,6 +6667,26 @@ export function updateNativeTextObjectScript(
     },
     { now: phase4Timestamp }
   );
+}
+
+/**
+ * A copy of the formatting runs of a text object (LF line breaks), whole and exact, for putting
+ * back with `updateNativeTextObjectText(..., restoredSpans)`.
+ */
+export function textObjectFormattingRuns(stored: TextObject): TextSpan[] {
+  return textObjectSpansForWorkflow(textObjectWithNormalizedLineBreaks(stored))
+    .map((span) => ({ ...span, style: { ...span.style } }));
+}
+
+/**
+ * The script a character typed at `offset` would take: the run it lands in, else the run before
+ * it, else the object's own script (the same choice a text change makes for inserted text).
+ */
+export function textScriptForTypingAt(stored: TextObject, offset: number): TextSpan["script"] {
+  const object = textObjectWithNormalizedLineBreaks(stored);
+  const spans = textObjectSpansForWorkflow(object);
+  return (textSpanAtOffset(spans, offset) ?? textSpanAtOffset(spans, Math.max(0, offset - 1)))?.script
+    ?? textObjectUniformScript(object);
 }
 
 export function updateNativeTextObjectScriptRange(
@@ -5568,7 +6700,9 @@ export function updateNativeTextObjectScriptRange(
     return document;
   }
 
-  const spans = updateTextObjectSpansInRange(location.object, range, (span) => ({
+  // The range is the editor's (LF line breaks); an older CRLF object is normalized with it.
+  const object = textObjectWithNormalizedLineBreaks(location.object);
+  const spans = updateTextObjectSpansInRange(object, range, (span) => ({
     ...span,
     script
   }));
@@ -5578,7 +6712,7 @@ export function updateNativeTextObjectScriptRange(
     {
       op: "updateObject",
       objectId,
-      changes: { spans }
+      changes: object === location.object ? { spans } : { text: object.text, spans }
     },
     { now: phase4Timestamp }
   );
@@ -5595,7 +6729,9 @@ export function updateNativeTextObjectStyleRange(
     return document;
   }
 
-  const spans = updateTextObjectSpansInRange(location.object, range, (span) => ({
+  // The range is the editor's (LF line breaks); an older CRLF object is normalized with it.
+  const object = textObjectWithNormalizedLineBreaks(location.object);
+  const spans = updateTextObjectSpansInRange(object, range, (span) => ({
     ...span,
     style: {
       ...span.style,
@@ -5608,7 +6744,7 @@ export function updateNativeTextObjectStyleRange(
     {
       op: "updateObject",
       objectId,
-      changes: { spans }
+      changes: object === location.object ? { spans } : { text: object.text, spans }
     },
     { now: phase4Timestamp }
   );
@@ -8246,9 +9382,9 @@ export function nativeRingHotkeyFuseAtBondTarget(
     y: midpoint.y + outward.y * nativeBondLength
   };
   const fused = fuseNativeTemplateRingToBond(molecule, target.bondId, orientationPoint, templateId);
-  return fused
-    ? nativeRingHotkeyPatched(document, page, molecule, fused)
-    : { document, refusal: "ring-geometry-unavailable" };
+  if (!fused) return { document, refusal: "ring-geometry-unavailable" };
+  if ("refusal" in fused) return { document, refusal: fused.refusal };
+  return nativeRingHotkeyPatched(document, page, molecule, fused.molecule);
 }
 
 function addChargeMarkAtPoint(
@@ -8347,607 +9483,6 @@ export function normalizeCommittedDocument(
   // Idempotent: a document the default normalization produced is its own committed normal form.
   if (Object.keys(options).length === 0) committedNormalForms.set(normalized, normalized);
   return normalized;
-}
-
-/**
- * Re-derives the cached chemistry (structure, formula, masses, radicalCount) of each molecule holding
- * a lone hydrogen atom's implied radical (`atomImpliedRadicalCount`; H•, owner decision 2026-11-23),
- * through the path every graph edit takes (`refreshNativeSingleBondGraph`). Documents saved before
- * that reading cache an earlier reading of the lone H (H2: "[HH]", formula H2; or the bare atom with
- * no radical), which would disagree with the H• the canvas draws. Only those molecules are touched;
- * atoms, bonds and geometry stay as stored, and every other molecule keeps its stored chemistry.
- *
- * A stored cache is replaced only when it is provably ChemDraft's own stale output for this very
- * drawing (`impliedRadicalCacheRefresh`): every field the refresh would write equals, string for
- * string, the complete record ChemDraft held for the drawing under ONE earlier lone-H reading
- * (`earlierLoneHydrogenReadings`), its diagnostics and the page's own annotations included
- * (`annotatedOnPage`). Nothing stored is parsed. The native derivation is neither isomeric nor
- * stereo-perceiving, so a stored record carrying stereo, a molfile, other chemistry, or anything else
- * the native writer would not have written fails that comparison, and so does a record of a reading
- * this cannot rebuild exactly. Such a molecule keeps its whole stored cache, and the refresh says so:
- * a console warning naming the molecule, one line per molecule naming it in `warningsOut`
- * (`impliedRadicalCacheDeclinedLine`; paste shows them in the status line, as a plugin write shows
- * its own), and, on open and restore, the open report (`impliedRadicalCacheNotRefreshedWarnings`,
- * added by `openNativeDocument`).
- *
- * The ONE implementation for every way a stored molecule object enters an open document:
- * - open and session restore, through `normalizeCommittedDocument` (every molecule);
- * - a native ChemDraft clipboard paste (`pasteSelectionClipboardPayload`, the pasted molecules);
- * - a plugin `documents.applyPatch` insert or an accepted proposal (`applyPluginDocumentPatch`,
- *   the inserted molecules; a batch can name them all at once with `rederiveImpliedRadicalChemistryOf`).
- * `only` limits it to the objects that operation brought in; `occasion` names it in the log.
- *
- * Fail safe: this is a refresh of a cache, never a reason to refuse a document or an insertion. If
- * the recompute throws on an unusual molecule, that molecule stays exactly as stored (no chemistry
- * is changed), the error is logged with the molecule id, and the rest proceeds.
- */
-export function withImpliedRadicalChemistryRederived(
-  document: ChemDraftDocument,
-  options: { only?: (pageId: string, objectId: string) => boolean; occasion?: string; warningsOut?: string[] } = {}
-): ChemDraftDocument {
-  const { only, warningsOut } = options;
-  // One line per kept molecule, naming it: two kept molecules are two lines, never one anonymous
-  // sentence twice, and a molecule is named once.
-  const named = new Set<string>();
-  return rederiveImpliedRadicalCaches(
-    document,
-    (pageId) => only ? (objectId) => only(pageId, objectId) : () => true,
-    options.occasion ?? "on open",
-    (_pageId, objectId, text) => {
-      const line = impliedRadicalCacheDeclinedLine(objectId, text);
-      if (named.has(line)) return;
-      named.add(line);
-      warningsOut?.push(line);
-    }
-  );
-}
-
-/** A molecule an operation brought into a document: the page it is on and its object id. */
-export interface ImpliedRadicalRefreshTarget {
-  pageId: string;
-  objectId: string;
-}
-
-/** A molecule whose lone-H cache the refresh kept as stored, and what the user is told about it. */
-export interface ImpliedRadicalCacheDecline {
-  pageId: string;
-  objectId: string;
-  /** `impliedRadicalCacheNotRefreshedText`: what was not refreshed and why. */
-  text: string;
-}
-
-/**
- * `withImpliedRadicalChemistryRederived` for the named molecules only, in one pass: a plugin batch
- * that inserts N molecules names them all here instead of walking the whole document once per
- * insertion. Pages no target names are not visited; each named page is visited once. Every target
- * the refresh declines is returned with its page, id and text (in page order, then object order), so
- * the caller can attribute each warning to its molecule; each is also logged, like every refresh.
- * A target that is not a molecule, or not on that page, is ignored. The document comes back as the
- * same instance when nothing was refreshed.
- *
- * `storedCtabVerified`: the caller verifies each target's stored CTAB against its drawing before it
- * commits (a plugin insert: `refreshPluginPatchChemistry`), so a CTAB that is ChemDraft's own writing
- * of the drawing (each lone H as H•), beside a chemistry record that already states today's reading,
- * is left to that check, with no warning (`statesTodaysReading`).
- */
-export function rederiveImpliedRadicalChemistryOf(
-  document: ChemDraftDocument,
-  targets: Iterable<ImpliedRadicalRefreshTarget>,
-  options: { occasion?: string; storedCtabVerified?: boolean } = {}
-): { document: ChemDraftDocument; declined: ImpliedRadicalCacheDecline[] } {
-  const idsByPage = new Map<string, Set<string>>();
-  for (const { pageId, objectId } of targets) {
-    const ids = idsByPage.get(pageId) ?? new Set<string>();
-    idsByPage.set(pageId, ids);
-    ids.add(objectId);
-  }
-  const declined: ImpliedRadicalCacheDecline[] = [];
-  if (idsByPage.size === 0) return { document, declined };
-  const refreshed = rederiveImpliedRadicalCaches(
-    document,
-    (pageId) => {
-      const ids = idsByPage.get(pageId);
-      return ids ? (objectId) => ids.has(objectId) : undefined;
-    },
-    options.occasion ?? "on plugin insert",
-    (pageId, objectId, text) => { declined.push({ pageId, objectId, text }); },
-    options.storedCtabVerified === true
-  );
-  return { document: refreshed, declined };
-}
-
-/**
- * The refresh itself. `select(pageId)` names which objects of that page to consider (undefined: skip
- * the page unvisited); `onDeclined` hears each molecule kept as stored, after its console warning.
- * `storedCtabVerified` as in `rederiveImpliedRadicalChemistryOf`.
- */
-function rederiveImpliedRadicalCaches(
-  document: ChemDraftDocument,
-  select: (pageId: string) => ((objectId: string) => boolean) | undefined,
-  occasion: string,
-  onDeclined: (pageId: string, objectId: string, text: string) => void,
-  storedCtabVerified = false
-): ChemDraftDocument {
-  let changed = false;
-  const pages = document.pages.map((page) => {
-    const selected = select(page.id);
-    if (!selected) return page;
-    let pageChanged = false;
-    // One context per page and pass, so the page's bracket notes are computed once (`annotatedOnPage`).
-    const context: LoneHydrogenPageContext = { document, page };
-    const objects = page.objects.map((object) => {
-      if (object.type !== "molecule" || !selected(object.id)) return object;
-      try {
-        const refresh = impliedRadicalCacheRefresh(object, context, storedCtabVerified);
-        if (refresh.kind === "unchanged") return object;
-        if (refresh.kind === "declined") {
-          // Kept exactly as stored, and said so: never a partly refreshed, contradictory cache.
-          const text = impliedRadicalCacheNotRefreshedText();
-          console.warn(`Kept the stored chemistry of molecule ${object.id} ${occasion}: ${text}`);
-          onDeclined(page.id, object.id, text);
-          return object;
-        }
-        // Only the cached chemistry is replaced: atoms, bonds and geometry stay as stored.
-        const refreshed = { ...object, ...refresh.cache };
-        pageChanged = true;
-        return refreshed;
-      } catch (error) {
-        console.error(`Could not re-derive the cached chemistry of molecule ${object.id} ${occasion}; keeping it as stored`, error);
-        return object;
-      }
-    });
-    if (!pageChanged) return page;
-    changed = true;
-    return { ...page, objects };
-  });
-  return changed ? adoptDerivedDocument(document, { ...document, pages }) : document;
-}
-
-/**
- * What a declined refresh tells the user: that the molecule's lone-H cache was not refreshed, why (its
- * stored chemistry is not ChemDraft's own earlier output for the drawing, so refreshing could lose
- * what it holds), and that it is kept exactly as saved.
- */
-export function impliedRadicalCacheNotRefreshedText(): string {
-  return "The cached chemistry of a molecule with a lone H (H•) was not refreshed, because its stored chemistry " +
-    "is not ChemDraft's own earlier output for this drawing (it may hold stereochemistry or other chemistry), and " +
-    "refreshing would overwrite it. Its stored structure, formula and stereochemistry are kept exactly as saved, " +
-    "so they may still read the lone H as H2.";
-}
-
-/**
- * The line a paste's status shows for a molecule whose lone-H cache was kept as stored: the molecule
- * named, then the open report's text (`impliedRadicalCacheNotRefreshedText`). A plugin write names
- * its kept molecules in the same words (`applyPluginDocumentPatch`).
- */
-export function impliedRadicalCacheDeclinedLine(objectId: string, text = impliedRadicalCacheNotRefreshedText()): string {
-  return `Kept the stored chemistry of molecule "${objectId}": ${text}`;
-}
-
-/** The cached fields the lone-H refresh compares with an earlier reading and writes. */
-type LoneHydrogenCache = Pick<MoleculeObject, "structureFormat" | "structure" | "chemistry">;
-
-/**
- * Where a molecule the lone-H refresh reads sits: its document, and the page of it holding the
- * molecule. One context serves every molecule of the page in one pass (`rederiveImpliedRadicalCaches`,
- * `impliedRadicalCacheNotRefreshedWarnings`), so the page's bracket notes are computed once.
- */
-interface LoneHydrogenPageContext {
-  document: ChemDraftDocument;
-  page: DocumentPage;
-  /** Filled on first use (`pageBracketNotes`): chem-core's bracket notes for each molecule of the page. */
-  bracketNotes?: ReadonlyMap<DocumentObject, readonly CompatibilityWarning[]>;
-}
-
-/** The code of chem-core's page note on a molecule inside a repeat-unit or multiple-group bracket pair. */
-const BRACKET_MULTIPLIER_NOTE_CODE = "chemistry.bracket_multiplier";
-
-type ImpliedRadicalCacheRefresh =
-  | { kind: "unchanged" }
-  | { kind: "refreshed"; cache: Pick<MoleculeObject, "structure" | "structureFormat" | "chemistry" | "compatibility"> }
-  | { kind: "declined" };
-
-/**
- * What re-deriving `object`'s lone-H cache does. Nothing stored is parsed; stored values are only
- * compared, string for string, with complete records ChemDraft writes, each annotated as ChemDraft
- * annotates a record on `object`'s page (`annotatedOnPage`), so a stored record, which has been
- * through that annotation, is compared with records that have too:
- * 1. no lone H (`atomImpliedRadicalCount`), or a cache today's record (`today`: the native
- *    derivation, annotated) already reproduces (structure, format, chemistry record, compared as
- *    release/1.2.3 compares them, and a cached SMILES copy `compatibility.unknown.smiles`, absent,
- *    empty or today's structure): unchanged;
- * 2. a cache that is ChemDraft's own output for this drawing under ONE earlier lone-H reading
- *    (`earlierLoneHydrogenReadings`: that era's complete record, each reading applied to every
- *    hydrogen atom it read differently, and offered only where it can be rebuilt exactly;
- *    `storedCacheIs`: every field the refresh would write equals that reading's, a field absent in
- *    storage counting as equal): refreshed to today's structure, format and annotated chemistry
- *    record, and a cached SMILES copy to its structure. The stored record was the native writer's own
- *    non-isomeric output, so nothing is lost;
- * 3. a cache that already states today's reading (`statesTodaysReading`): unchanged, kept as stored
- *    with no warning. With `storedCtabVerified` (a plugin insert, whose verifier checks a stored
- *    CTAB against the drawing before it commits) that includes a stored CTAB beside a record stating
- *    today's reading, where the CTAB is ChemDraft's own writing of the drawing, every lone H as H•;
- * 4. anything else (stereo, other chemistry, a mix of readings, a record the native writer would not
- *    have written): declined, so the molecule keeps its whole stored cache and the caller warns.
- * May throw (the derivation).
- */
-function impliedRadicalCacheRefresh(
-  object: MoleculeObject, context: LoneHydrogenPageContext, storedCtabVerified = false
-): ImpliedRadicalCacheRefresh {
-  if (!object.atoms.some((atom) => atomImpliedRadicalCount(atom, object.bonds) > 0)) return { kind: "unchanged" };
-  const derived = refreshNativeSingleBondGraph(object, object.atoms, object.bonds);
-  const today = annotatedOnPage(context, object,
-    { structureFormat: derived.structureFormat, structure: derived.structure, chemistry: derived.chemistry });
-  const copy: unknown = object.compatibility?.unknown.smiles;
-  if (today.structure === object.structure && today.structureFormat === object.structureFormat &&
-      JSON.stringify(today.chemistry) === JSON.stringify(object.chemistry) &&
-      (copy === undefined || copy === "" || copy === today.structure)) return { kind: "unchanged" };
-  const readings = earlierLoneHydrogenReadings(derived).map((reading) => annotatedOnPage(context, object, reading));
-  if (!readings.some((reading) => storedCacheIs(object, reading))) {
-    return statesTodaysReading(object, today, storedCtabVerified) ? { kind: "unchanged" } : { kind: "declined" };
-  }
-  const cache = { structureFormat: today.structureFormat, structure: today.structure, chemistry: today.chemistry };
-  const compatibility = object.compatibility;
-  // `storedCacheIs` proved a present copy to be the earlier reading's structure: it takes today's.
-  if (!compatibility || typeof copy !== "string" || copy === "" || copy === today.structure) return { kind: "refreshed", cache };
-  return { kind: "refreshed", cache: { ...cache, compatibility: { ...compatibility, unknown: { ...compatibility.unknown, smiles: today.structure } } } };
-}
-
-/**
- * `cache` as ChemDraft holds it for `object` on its page: the record after chem-core's own page
- * annotation of molecule records (`withBracketChemistryWarnings`), run by that very function on that
- * very page. Every patch and every document read runs it, so a stored record the refresh reads has
- * been through it; today it adds the note of a molecule inside a repeat-unit or multiple-group
- * bracket pair (`chemistry.bracket_multiplier`). A read drops every such note a file stores and adds
- * the page's own, so whatever an era's writer stored there, a genuine record of that era carries at
- * the refresh exactly the note this adds; the note follows the page and the drawing, never how a
- * lone H is read. The refresh writes today's record annotated in the same way, as the next commit
- * would leave it. A record with no chemistry is returned as it is (nothing is annotated).
- *
- * The notes themselves are chem-core's, computed once per page and pass (`pageBracketNotes`); they
- * depend on the page's brackets and on the molecule's id and atoms, never on its cached record, so
- * every molecule and every candidate record of the page reuses them. Each record then takes them as
- * that function takes them: its own bracket notes dropped, the page's appended, and the record left
- * as it is when that changes nothing.
- */
-function annotatedOnPage(context: LoneHydrogenPageContext, object: MoleculeObject, cache: LoneHydrogenCache): LoneHydrogenCache {
-  if (!cache.chemistry) return cache;
-  context.bracketNotes ??= pageBracketNotes(context.document, context.page);
-  const notes = context.bracketNotes.get(object);
-  if (!notes) return cache;
-  const previous = cache.chemistry.warnings;
-  if (notes.length === 0 && !previous.some((warning) => warning.code === BRACKET_MULTIPLIER_NOTE_CODE)) return cache;
-  const warnings = [...previous.filter((warning) => warning.code !== BRACKET_MULTIPLIER_NOTE_CODE), ...notes];
-  if (JSON.stringify(previous) === JSON.stringify(warnings)) return cache;
-  return { ...cache, chemistry: { ...cache.chemistry, warnings } };
-}
-
-/**
- * chem-core's bracket notes (`chemistry.bracket_multiplier`) for each molecule of `page`, keyed by the
- * page's own molecule object: `withBracketChemistryWarnings`, run once on `page` of `document` with
- * every molecule's record emptied of warnings (a molecule with no record given an empty one, so it is
- * annotated too), so whatever it leaves on a record is exactly the page's notes for that molecule.
- * Bracket membership reads the page's brackets and each molecule's id, atoms and bonds (a stored
- * structure only for a molecule with no atoms, which holds no lone H), never a cached record, so the
- * notes hold for any record the refresh compares or writes.
- */
-function pageBracketNotes(document: ChemDraftDocument, page: DocumentPage): Map<DocumentObject, readonly CompatibilityWarning[]> {
-  const emptied = page.objects.map((object): DocumentObject => object.type !== "molecule" ? object : {
-    ...object,
-    chemistry: { isotopeLabels: [], stereochemistry: [], ...object.chemistry, warnings: [] }
-  });
-  const annotated = withBracketChemistryWarnings({ ...document, pages: [{ ...page, objects: emptied }] }).pages[0]?.objects ?? [];
-  const notes = new Map<DocumentObject, readonly CompatibilityWarning[]>();
-  page.objects.forEach((object, index) => {
-    const result = annotated[index];
-    if (object.type === "molecule" && result?.type === "molecule") notes.set(object, result.chemistry?.warnings ?? []);
-  });
-  return notes;
-}
-
-/**
- * Step 3 of `impliedRadicalCacheRefresh`: whether `object`'s stored cache already states today's
- * reading of its drawing, so there is nothing to refresh and nothing to warn about: every stored
- * field the refresh compares equals today's record (`today`: the derivation, annotated on the page;
- * `storedCacheIs`: an empty structure or copy and an absent record field count as equal). Nothing
- * stored is parsed.
- *
- * A stored CTAB (molfile V2000 or V3000) is not the native writer's (it writes SMILES only), so the
- * refresh never wrote that CTAB and never replaces it. It states today's reading only where this
- * code confirms it does without parsing it (`storedCtabIsOwnWriting`: it is, string for string,
- * ChemDraft's own CTAB writing of the drawing, which writes each lone H, D or T as H•), and is then
- * left as stored only where the caller also verifies it against the drawing before committing
- * (`storedCtabVerified`: a plugin insert, whose verifier reads it with RDKit), beside a chemistry
- * record that states the radical count, so the record itself reads the lone H as H•. The verifier
- * does not compare radicals, so a CTAB this cannot confirm (a lone H written with no radical, which a
- * reader takes as H2; any other writer's CTAB) is declined, and so is every CTAB anywhere else (open,
- * restore, paste: nothing verifies it), so the user is told its cache was kept.
- */
-function statesTodaysReading(object: MoleculeObject, today: LoneHydrogenCache, storedCtabVerified: boolean): boolean {
-  const ctab = object.structure !== "" && (object.structureFormat === "molfile-v2000" || object.structureFormat === "molfile-v3000");
-  if (ctab && (!storedCtabVerified || object.chemistry?.radicalCount === undefined || !storedCtabIsOwnWriting(object))) return false;
-  return storedCacheIs(ctab ? { ...object, structure: "" } : object, today);
-}
-
-/**
- * Whether `object`'s stored CTAB is exactly what ChemDraft's own CTAB writer writes for its drawing
- * in the stored format (`moleculeToMolfileV2000` / `moleculeToMolfileV3000`, with the drawing's
- * Kekulé orders), with nothing the writer reports as lost. That writer writes each lone H, D or T
- * (`atomImpliedRadicalCount`) at the zero-valence sentinel (V2000 valence 15, V3000 VAL=-1), which a
- * reader takes as one atom carrying one radical electron, so an equal CTAB states every lone H as
- * today's H•. Nothing stored is parsed: the stored text is only compared with the writer's. A CTAB
- * the writer cannot write, or writes only with a loss, is not confirmed.
- */
-function storedCtabIsOwnWriting(object: MoleculeObject): boolean {
-  try {
-    const options = { kekuleBondOrders: nativeBondOrderResolution(object.atoms, object.bonds).kekuleOrders };
-    const written = object.structureFormat === "molfile-v2000"
-      ? moleculeToMolfileV2000(object, options)
-      : moleculeToMolfileV3000(object, options);
-    return written.warnings.length === 0 && written.contents === object.structure;
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Whether `object` stores exactly `reading` in every field the lone-H refresh writes: its structure
- * with its format, the cached SMILES copy `compatibility.unknown.smiles`, and each field of its
- * chemistry record (formula, masses, counts, charge, radicals, isotope labels, stereochemistry,
- * warnings, and any other). Values are compared as strings (JSON for records and lists). A field
- * absent in storage (an empty structure or copy, no chemistry record, an undefined record field)
- * counts as equal; a stored field the reading does not have does not.
- */
-function storedCacheIs(object: MoleculeObject, reading: LoneHydrogenCache): boolean {
-  if (object.structure !== "" &&
-      (object.structure !== reading.structure || object.structureFormat !== reading.structureFormat)) return false;
-  const copy: unknown = object.compatibility?.unknown.smiles;
-  if (copy !== undefined && copy !== "" && copy !== reading.structure) return false;
-  const stored = object.chemistry;
-  if (!stored) return true;
-  const expected: Record<string, unknown> = reading.chemistry ?? {};
-  return Object.entries(stored).every(([key, value]) =>
-    value === undefined || JSON.stringify(value) === JSON.stringify(expected[key]));
-}
-
-/**
- * The complete caches ChemDraft's native derivation wrote for this drawing under the earlier
- * readings of a hydrogen atom, each the whole record ONE earlier writer wrote (structure, format, and
- * every field of the chemistry record, its diagnostics included; `impliedRadicalCacheRefresh` then
- * adds the page's annotations through chem-core's own function), computed by today's writer from
- * `derived` (`refreshNativeSingleBondGraph`'s result: its atoms are the ones the derivation read, its
- * structure and chemistry today's H• reading). Each reading is applied to EVERY hydrogen atom it read
- * differently from today, all at once, so a stored cache matches a reading only when it is one era's
- * output throughout; a mix of eras matches none. Each record holds only the diagnostics that writer
- * wrote (`eraDiagnostics`), so a record carrying a diagnostic only a later writer wrote matches no
- * earlier one. A reading whose record today's writer cannot rebuild exactly, in every field, is not
- * offered at all, so it never matches in part:
- * - H2 (863c8f229 until e7ef3bc68): each H, D or T atom with no covalent bond (a lone one, or one
- *   bonded only datively, a dative bond costing it nothing) carried one hydrogen of its own, as RDKit
- *   read the molfile's H without a valence field (`h2ReadingHydrogenCarrier`): SMILES [HH], [2HH],
- *   [3HH] (a dative Fe–D beside a lone H: [2HH][Fe].[HH], H3DFe); no radical (`h2ReadingCache`);
- * - the bare atom with no radical: today's structure and record, with the radicals counting no lone
- *   hydrogen atom. A datively bonded H, D or T read then as it does today (the single atom, no
- *   radical), so only the lone ones differ, and in the radical count alone. Two writers wrote it, with
- *   different diagnostics, so each is its own record:
- *   - e7ef3bc68 until 95783e713 (`"bare"`): it derived no hydrogen for a hydrogen atom, as today's
- *     does, so its diagnostics about one (a stated count it does not count: "... SMILES count 0.")
- *     are today's, word for word; it wrote none about an abbreviation's stated count;
- *   - release 1.2.2 (`"release-1.2.2"`, and an earlier release where its record is the same): it read
- *     no stated hydrogen count at all, so it wrote no diagnostic about one, and its formula, masses and
- *     SMILES never counted one. Where today's writer counts a stated count (`atomStatedHydrogenCount`)
- *     its record is not release 1.2.2's, so that reading is not offered.
- * Every other part of the cache is today's derivation's: no reading is isomeric, and none ever wrote
- * stereo.
- */
-function earlierLoneHydrogenReadings(derived: MoleculeObject): LoneHydrogenCache[] {
-  const { atoms, bonds, chemistry } = derived;
-  const readings: LoneHydrogenCache[] = [];
-  const carriers = atoms.filter((atom) => h2ReadingHydrogenCarrier(atom, bonds));
-  const h2 = h2ReadingCache(derived, new Set(carriers.map((atom) => atom.id)));
-  if (h2) readings.push(h2);
-  const lone = atoms.filter((atom) => atomImpliedRadicalCount(atom, bonds) > 0);
-  const bare = (era: "bare" | "release-1.2.2"): LoneHydrogenCache | undefined => {
-    const cache = { structureFormat: derived.structureFormat, structure: derived.structure };
-    if (!chemistry) return { ...cache, chemistry };
-    const warnings = eraDiagnostics(era, chemistry.warnings, atoms, bonds);
-    return warnings && { ...cache, chemistry: { ...chemistry, radicalCount: (chemistry.radicalCount ?? 0) - lone.length, warnings } };
-  };
-  const developed = bare("bare");
-  if (developed) readings.push(developed);
-  if (!atoms.some((atom) => atomStatedHydrogenCount(atom, bonds) !== undefined)) {
-    const released = bare("release-1.2.2");
-    if (released && JSON.stringify(released) !== JSON.stringify(developed)) readings.push(released);
-  }
-  return readings;
-}
-
-/**
- * The diagnostics (`chemistry.warnings`) the earlier writer `era` wrote for a drawing, from the ones
- * today's validator writes for it read as that era read it (`warnings`, written for `atoms` and
- * `bonds`), or undefined when that writer wrote one this cannot rebuild word for word (the reading is
- * then not offered). Each diagnostic is told by the rule that wrote it (document-workflow-core's
- * `nativeAtomValidationState` for the atom it names), and kept, dropped (that writer had no such
- * rule, and wrote nothing in its place) or declined (that writer wrote it in other words), from the
- * history of the validator (document-workflow-core's atoms.ts, chem-core's hydrogenHints.ts,
- * layout-engine's `atomDerivedHydrogenCount`):
- * - about no atom (an unknown bond order, an isotope with no mass): unchanged since release 1.2.2, kept;
- * - an atom's valence, aromaticity or label (not about a stated count): unchanged since release 1.2.2,
- *   kept, but for e7ef3bc68's judging of an H atom stating 0 as a typed H. "bare" wrote that too;
- *   release 1.2.2 did not, but a stated 0 on an H atom is a count today's writer counts, so release
- *   1.2.2's reading is not offered there. 863c8f229 derived one hydrogen for every neutral H, D or T
- *   atom with no covalent bond and no radical mark, and judged a stated 0 on one as a count to check,
- *   so for "h2" no diagnostic about an H, D or T atom is rebuilt (nor one about a hydrogen that
- *   reading added);
- * - a stated count that disagrees with the derived one (9ffa39a38): written in the same words by
- *   "h2" and "bare", kept; release 1.2.2 read no stated count, and its reading is not offered where
- *   today's writer counts one (`earlierLoneHydrogenReadings`), so none reaches it here: declined;
- * - a stated count nothing counts, on a hydrogen atom, the unknown atom or a label naming no element
- *   (f5ab763ac, 937c15fed, e866c62a5): written in the same words by "h2" and "bare", kept; release
- *   1.2.2 wrote none, dropped;
- * - such a count on an abbreviation (OMe, Ph; a typed Ac, Pr or Ts on a bond: 94e7e2d1e, 043a85dd4),
- *   after every earlier writer. Release 1.2.2 wrote none, dropped. "h2" and "bare" read an
- *   abbreviation's label as their label grammar's when an element symbol begins it (OMe, Ph, CF3, a
- *   typed Ac), writing nothing, dropped; one no element symbol begins (Me, Et) they read as a label
- *   naming no element, and wrote that diagnostic in those words, declined.
- * A diagnostic about an atom its validator finds valid is no such writer's, declined.
- */
-function eraDiagnostics(
-  era: "h2" | "bare" | "release-1.2.2",
-  warnings: readonly CompatibilityWarning[],
-  atoms: readonly MoleculeAtom[],
-  bonds: readonly MoleculeBond[]
-): CompatibilityWarning[] | undefined {
-  if (warnings.length === 0) return [];
-  const atomById = new Map(atoms.map((atom) => [atom.id, atom]));
-  let resolution: ReturnType<typeof nativeBondOrderResolution> | undefined;
-  const kept: CompatibilityWarning[] = [];
-  for (const warning of warnings) {
-    const atom = warning.objectId === undefined ? undefined : atomById.get(warning.objectId);
-    if (!atom) {
-      kept.push(warning);
-      continue;
-    }
-    if (era === "h2" && hydrogenCountElement(atom) === "H") return undefined;
-    resolution ??= nativeBondOrderResolution(atoms, bonds);
-    const state = nativeAtomValidationState(atom, bonds, atom.formalCharge, atoms, resolution);
-    if (state.valid) return undefined;
-    if (state.hydrogenCountNotCounted !== true) {
-      if (state.statedHydrogens !== undefined && era === "release-1.2.2") return undefined;
-      kept.push(warning);
-      continue;
-    }
-    if (era === "release-1.2.2") continue;
-    if (ignoredHydrogenCountAtomKind(atom, bonds) !== "an abbreviation") {
-      kept.push(warning);
-      continue;
-    }
-    const label = atom.element.trim();
-    const elementBegins = atomicNumberForElementSymbol(label.slice(0, 2)) !== undefined ||
-      atomicNumberForElementSymbol(label.slice(0, 1)) !== undefined;
-    if (!elementBegins) return undefined;
-  }
-  return kept;
-}
-
-/**
- * Whether the H2 reading (863c8f229 until e7ef3bc68) gave `atom` a hydrogen of its own: a hydrogen
- * atom as that era's writer told one, by layout-engine's `hydrogenCountElement` (H for any label the
- * writer's element normalization folds to H, a stored "h" included, and for D and T), that is not a
- * typed literal, neutral, carries no radical mark and states no count of its own
- * (`atomStatedHydrogenCount`), with no covalent bond: its bonds, if any, are all dative, which cost
- * it no valence (layout-engine's `nativeBondValenceContribution`). Its derived count was then
- * hydrogen's valence of 1. Every lone hydrogen atom (`atomImpliedRadicalCount`) is one.
- */
-function h2ReadingHydrogenCarrier(atom: MoleculeAtom, bonds: readonly MoleculeBond[]): boolean {
-  if (hydrogenCountElement(atom) !== "H") return false;
-  if (atom.labelLiteral === true || atom.formalCharge !== 0 || (atom.markRadicals ?? 0) !== 0) return false;
-  if (atomStatedHydrogenCount(atom, bonds) !== undefined) return false;
-  return bonds.every((bond) => (bond.fromAtomId !== atom.id && bond.toAtomId !== atom.id) || isDativeBond(bond));
-}
-
-/**
- * The H2 reading's complete cache (`earlierLoneHydrogenReadings`) for `derived`'s hydrogen atoms that
- * reading gave a hydrogen of their own (`loneIds`: `h2ReadingHydrogenCarrier`, lone and dative-only
- * alike), or undefined when it cannot be written exactly, in every field. Computed by today's native
- * writer from the drawing alone:
- * - the chemistry record from the drawing with each such atom bonded to a hydrogen atom of its own,
- *   listed right after it, so the formula and masses count that hydrogen where the H2 reading
- *   counted it and the atom carries no radical; the atom and bond counts are the drawing's. The H2
- *   writer's record had the same fields in the same order (only its radical count differed from
- *   today's: radical marks alone, which is what such atoms bonded to a hydrogen leave);
- * - its diagnostics (`warnings`), which that era's validator wrote reading each such atom as holding
- *   one hydrogen (its derived count 1, which a diagnostic about it states: a stated count it does not
- *   count ends "... SMILES count 1."). Today's validator never derives a hydrogen for a hydrogen atom
- *   (layout-engine's `atomDerivedHydrogenCount`), bonded or not, so a diagnostic about such an atom,
- *   or any other hydrogen atom, or its added hydrogen, cannot be rebuilt as that era wrote it: then
- *   there is no H2 reading (`eraDiagnostics`, which also leaves out the diagnostics only later writers
- *   wrote). Every other atom's diagnostics must not depend on how such an atom is read: only when the
- *   drawing as read today (`derived`) and as partnered here give the same list is that list taken as
- *   that era's; when they differ there is no H2 reading either;
- * - the structure from the drawing with each such atom written as a hydrogen atom of an isotope no
- *   atom of the molecule has, a token the writer writes for nothing else, which then becomes the H2
- *   reading's token for that atom. Components and their order follow the bonds, which are the
- *   drawing's, so every other character is today's writer's.
- */
-function h2ReadingCache(derived: MoleculeObject, loneIds: ReadonlySet<string>): LoneHydrogenCache | undefined {
-  const { atoms, bonds } = derived;
-  if (loneIds.size === 0) return undefined;
-  const takenIds = new Set([...atoms.map((atom) => atom.id), ...bonds.map((bond) => bond.id)]);
-  const partneredAtoms: MoleculeAtom[] = [];
-  const partnerBonds: MoleculeBond[] = [];
-  for (const atom of atoms) {
-    partneredAtoms.push(atom);
-    if (!loneIds.has(atom.id)) continue;
-    const id = `${atom.id}\u0000h2`;
-    if (takenIds.has(id)) return undefined;
-    partneredAtoms.push({ id, element: "H", x: atom.x, y: atom.y, formalCharge: 0 });
-    partnerBonds.push({ id, fromAtomId: atom.id, toAtomId: id, order: "single" });
-  }
-  const partneredBonds = [...bonds, ...partnerBonds];
-  const metadata = nativeSingleBondGraphMetadata(partneredAtoms, partneredBonds);
-  // The H2 writer's diagnostics, where they can be rebuilt (see above): the same whichever way those
-  // atoms are read, none about a hydrogen atom, and only those that era's writer wrote.
-  if (JSON.stringify(metadata.warnings) !== JSON.stringify(derived.chemistry?.warnings ?? [])) return undefined;
-  const warnings = eraDiagnostics("h2", metadata.warnings, partneredAtoms, partneredBonds);
-  if (!warnings) return undefined;
-  const chemistry = { ...metadata, atomCount: atoms.length, bondCount: bonds.length, warnings };
-
-  const takenIsotopes = new Set(atoms.map((atom) => atom.isotope));
-  let isotope = 900_000;
-  const tokens: [sentinel: string, token: string][] = [];
-  const marked = atoms.map((atom): MoleculeAtom => {
-    if (!loneIds.has(atom.id)) return atom;
-    do {
-      isotope += 1;
-    } while (takenIsotopes.has(isotope));
-    // The H2 reading's token: the atom's own isotope prefix and one hydrogen ([HH], [2HH], [3HH]).
-    const prefix = atom.element === "D" ? "2" : atom.element === "T" ? "3" : String(atom.isotope ?? "");
-    tokens.push([`[${isotope}H]`, `[${prefix}HH]`]);
-    return { id: atom.id, element: "H", isotope, x: atom.x, y: atom.y, formalCharge: 0 };
-  });
-  const written = tryNativeSingleBondGraphSmiles(marked, bonds);
-  let structure = "smiles" in written ? written.smiles : "";
-  if (structure !== "") {
-    for (const [sentinel, token] of tokens) {
-      const parts = structure.split(sentinel);
-      // Each such atom is written once.
-      if (parts.length !== 2) return undefined;
-      structure = parts.join(token);
-    }
-  }
-  return { structureFormat: "smiles", structure, chemistry };
-}
-
-/**
- * One open warning per molecule of `document` whose lone-H cache the open refresh
- * (`withImpliedRadicalChemistryRederived`, run when the read document is committed) will decline
- * to change, naming why. `openNativeDocument` adds them to the open report, so File > Open and
- * session restore show what was kept stale. `source` begins each message: which document it is
- * about, when an open offers two. A molecule whose recompute throws is left to the refresh, which
- * logs it.
- */
-export function impliedRadicalCacheNotRefreshedWarnings(
-  document: ChemDraftDocument,
-  source = "ChemDraft document"
-): { code: string; message: string; sourceObjectId: string }[] {
-  return document.pages.flatMap((page) => {
-    // One context per page, as the refresh keeps one (`annotatedOnPage`).
-    const context: LoneHydrogenPageContext = { document, page };
-    return page.objects.flatMap((object) => {
-      if (object.type !== "molecule") return [];
-      try {
-        const refresh = impliedRadicalCacheRefresh(object, context);
-        return refresh.kind === "declined" ? [{
-          code: IMPLIED_RADICAL_CACHE_NOT_REFRESHED_CODE,
-          message: `${source}: ${impliedRadicalCacheNotRefreshedText()}`,
-          sourceObjectId: object.id
-        }] : [];
-      } catch {
-        return [];
-      }
-    });
-  });
 }
 
 /**
@@ -9473,6 +10008,11 @@ export function findNativeMoleculeDeleteHit(
     };
   }
 
+  const labelChargeHit = nativeAtomLabelChargeHit(molecule, point);
+  if (labelChargeHit) {
+    return labelChargeHit;
+  }
+
   const bondHit = findNearestBondHit({
     atoms: molecule.atoms,
     bonds: molecule.bonds,
@@ -9491,6 +10031,79 @@ export function findNativeMoleculeDeleteHit(
     terminalAtomId: bondHit.nearestTerminalAtomId,
     distanceToPointer: bondHit.distance
   };
+}
+
+/**
+ * A terminal ammonium's sign drawn clear of its bond (H3N+ on a left end) can lie outside its atom's hit
+ * circle. It is still that atom's label, so a point on it picks the atom, before any bond: the same box the
+ * canvas draws as the atom's hit target (layout-engine's `nativeAtomLabelChargeHitBoxes`). The distance is
+ * the pointer's to the atom itself, so a nearer part of another molecule still wins the cross-molecule sort.
+ * The boxes are measured in the label font the canvas paints (`nativeMoleculeAsPainted`).
+ */
+function nativeAtomLabelChargeHit(molecule: MoleculeObject, point: PagePoint): NativeMoleculeDeleteHit | undefined {
+  // Cached per molecule and empty for nearly every one: a miss costs no walk over the atoms.
+  const boxes = nativeAtomLabelChargeHitBoxes(nativeMoleculeAsPainted(molecule));
+  let best: NativeMoleculeDeleteHit | undefined;
+  for (const box of boxes) {
+    if (point.x < box.x || point.x > box.x + box.width || point.y < box.y || point.y > box.y + box.height) continue;
+    const atom = molecule.atoms.find((candidate) => candidate.id === box.atomId);
+    if (!atom) continue;
+    const distanceToPointer = Math.hypot(point.x - atom.x, point.y - atom.y);
+    if (!best || distanceToPointer < best.distanceToPointer) best = { kind: "atom", atomId: atom.id, distanceToPointer };
+  }
+  return best;
+}
+
+// The display copy `nativeMoleculeCanvasFontFallback` makes of each molecule (the molecule itself when it has
+// no handwriting label font), kept per immutable molecule object so the sign boxes measured on it stay cached.
+const nativeMoleculeCanvasFontFallbacks = new WeakMap<MoleculeObject, MoleculeObject>();
+
+/**
+ * The molecule in the label font the canvas paints it with. `useCanvasHandwritingFont` draws a handwriting
+ * label in its sans fallback (`canvasFontFallback`) until the bundled face has loaded, and for good if it never
+ * does, so a sign laid out in the stored face would sit somewhere other than the painted one.
+ */
+function nativeMoleculeAsPainted(molecule: MoleculeObject): MoleculeObject {
+  let fallback = nativeMoleculeCanvasFontFallbacks.get(molecule);
+  if (!fallback) {
+    fallback = nativeMoleculeCanvasFontFallback(molecule);
+    nativeMoleculeCanvasFontFallbacks.set(molecule, fallback);
+  }
+  return fallback === molecule || canvasHandwritingFaceLoaded() ? molecule : fallback;
+}
+
+/**
+ * `canvasFontFallback` of the molecule, each atom's own label face included. That copy substitutes a
+ * handwriting face under the `atomLabelFontFamily` key, but `style.atomLabelFontFamilies` keys its faces by
+ * atom id: an atom set to the handwriting face there is just as unloaded, and the browser paints its glyphs in
+ * the stack's next family, sans. Each such entry gets the substitution the molecule-wide face gets.
+ */
+function nativeMoleculeCanvasFontFallback(molecule: MoleculeObject): MoleculeObject {
+  const fallback = canvasFontFallback(molecule);
+  const families = fallback.style.atomLabelFontFamilies;
+  if (!families || typeof families !== "object" || Array.isArray(families)) {
+    return fallback;
+  }
+  let changed = false;
+  const substituted = Object.fromEntries(Object.entries(families).map(([atomId, family]) => {
+    const next = canvasFontFallback({ atomLabelFontFamily: family }).atomLabelFontFamily;
+    changed ||= next !== family;
+    return [atomId, next];
+  }));
+  return changed ? { ...fallback, style: { ...fallback.style, atomLabelFontFamilies: substituted } } : fallback;
+}
+
+/**
+ * Whether the handwriting label face has loaded, the state in which `useCanvasHandwritingFont` paints it rather
+ * than its fallback: that hook loads it through `loadCanvasHandwritingFont` and keeps the fallback while no face
+ * is loaded (no FontFaceSet, still loading, or failed). Read synchronously from the document's font set.
+ */
+function canvasHandwritingFaceLoaded(): boolean {
+  let loaded = false;
+  globalThis.document?.fonts?.forEach((face) => {
+    loaded ||= face.status === "loaded" && isPatrickHandFont(face.family);
+  });
+  return loaded;
 }
 
 // Within this along-bond distance of an endpoint the ATOM wins (spiro); beyond it the BOND
@@ -9939,11 +10552,9 @@ function applyFlippedMoleculeBondStereo(
   const end = doubleBondReflectionEnd(molecule, bond)!;
   const from = molecule.atoms.find(a => a.id === bond.fromAtomId)!;
   const to = molecule.atoms.find(a => a.id === bond.toAtomId)!;
-  const dx = to.x - from.x, dy = to.y - from.y, squared = dx * dx + dy * dy;
-  const reflect = (point: PagePoint): PagePoint => {
-    const projection = ((point.x - from.x) * dx + (point.y - from.y) * dy) / squared;
-    return { x: 2 * (from.x + projection * dx) - point.x, y: 2 * (from.y + projection * dy) - point.y };
-  };
+  const dx = to.x - from.x, dy = to.y - from.y;
+  // The same mirror Clean Up's branch reflection uses (layout-engine, AGENTS.md section 9).
+  const reflect = (point: PagePoint): PagePoint => reflectPointAcrossLine(point, from, to);
   const atoms = molecule.atoms.map(atom => end.has(atom.id) ? { ...atom, ...reflect(atom) } : atom);
   const bonds = molecule.bonds.map(edge => {
     if (edge.id === bond.id) return withoutDoubleBondStereo(edge);
@@ -10239,6 +10850,12 @@ export function applyNativeAtomElementTarget(
      * still the label's one bonded atom (`withNativeLabelBondSides`).
      */
     labelBondSide?: MoleculeAtom["labelBondSide"];
+    /**
+     * The charge a label with no charge of its own gives the atom: a label edit's starting charge,
+     * so a draft that typed a charge and then deleted it ("Zn2+" back to "Zn") puts that charge
+     * back. Default: the atom's present charge, kept as a relabel always kept it.
+     */
+    formalCharge?: number;
   } = {}
 ): ChemDraftDocument {
   if (target.kind !== "atom") {
@@ -10254,7 +10871,10 @@ export function applyNativeAtomElementTarget(
   }
 
   const atom = molecule.atoms.find((candidate) => candidate.id === target.atomId);
-  const normalizedElement = normalizeNativeAtomElementLabel(element);
+  // A typed element with its charge ("Zn2+", "N+") sets that element and exactly that charge, the
+  // atom a free text box of the same text becomes; any other text keeps the charge (AGENTS.md §7).
+  const { element: normalizedElement, formalCharge } =
+    nativeRelabelElementAndCharge(element, options.formalCharge ?? atom?.formalCharge ?? 0);
   const labelVisible = normalizedElement === "C";
   // Only the text tool passes literal: a typed label means exactly what it says. A hotkey
   // relabel omits it and thereby CLEARS the flag — pressing an element key over any atom
@@ -10263,11 +10883,13 @@ export function applyNativeAtomElementTarget(
   if (!atom || normalizedElement.length === 0) {
     return document;
   }
+  if (chargedAtomRelabelRefusal(atom, molecule, element)) return document;
   if (atomLabelIsotopeRefusal(atom, normalizedElement, molecule, literal)) return document;
 
   const restoredSide = options.labelBondSide;
   if (
     atom.element === normalizedElement &&
+    atom.formalCharge === formalCharge &&
     (atom.labelVisible === true) === labelVisible &&
     (atom.labelLiteral === true) === literal &&
     (restoredSide === undefined || sameLabelBondSide(atom.labelBondSide, restoredSide))
@@ -10277,7 +10899,7 @@ export function applyNativeAtomElementTarget(
 
   const atoms = molecule.atoms.map((candidate) => {
     if (candidate.id !== target.atomId) return candidate;
-    const relabelled = nativeAtomWithElement(candidate, normalizedElement, labelVisible, literal);
+    const relabelled = { ...nativeAtomWithElement(candidate, normalizedElement, labelVisible, literal), formalCharge };
     return restoredSide ? { ...relabelled, labelBondSide: restoredSide } : relabelled;
   });
   const nextMolecule = refreshNativeSingleBondGraph(molecule, atoms, molecule.bonds);
@@ -10289,6 +10911,38 @@ export function applyNativeAtomElementTarget(
   );
 }
 
+/** Why a charged label typed over an atom that carries a charge mark is refused. */
+export const chargedLabelOnChargeMarkRefusal = "Remove the charge mark before typing a charged label.";
+
+/**
+ * Why typed label text that is an element with its own charge ("N+", "Zn2+", "Ac+") must not relabel
+ * this atom, or undefined. Text with no charge of its own is never refused here: today's relabel
+ * applies to it unchanged. Two cases are refused, and change nothing, because the atom could not
+ * hold the typed charge faithfully (AGENTS.md §7):
+ * - The atom carries a charge mark (`markCharge` not 0). Its formal charge is the mark's share plus
+ *   its own, so writing the typed total would leave a hidden remainder once the mark is removed:
+ *   "N+" over an atom whose +2 is all mark is a hidden -1 after the mark goes.
+ * - The atom has a bond and the typed symbol is one a typed label on a bonded atom reads as a group,
+ *   not that element (`bondedElementLabelMeaning`, the same list validation and the file writers
+ *   read: "Ac" acetyl, "Pr" n-propyl, "Ts" tosyl, "Ar" aryl). Stored as the element with a charge,
+ *   it would be read back as the group. Unbonded, the symbol is the element and is not refused.
+ */
+export function chargedAtomRelabelRefusal(
+  atom: MoleculeAtom,
+  molecule: MoleculeObject,
+  label: string
+): string | undefined {
+  const typed = label.trim();
+  const charged = nativeElementWithChargeLabel(typed);
+  if (!charged || charged.charge === 0) return undefined;
+  if ((atom.markCharge ?? 0) !== 0) return chargedLabelOnChargeMarkRefusal;
+  const groupName = bondedElementLabelMeaning(charged.element);
+  if (groupName !== undefined && molecule.bonds.some(bond => bond.fromAtomId === atom.id || bond.toAtomId === atom.id)) {
+    return `${typed} on a bonded atom reads as the ${groupName} group; draw the ion unbonded or set the charge separately.`;
+  }
+  return undefined;
+}
+
 /** Two recorded bond sides are the same record: the same side, read against the same neighbour. */
 function sameLabelBondSide(
   first: MoleculeAtom["labelBondSide"],
@@ -10297,11 +10951,18 @@ function sameLabelBondSide(
   return first?.side === second?.side && first?.atomId === second?.atomId;
 }
 
-/** A label-edit session's starting label: its text, literal flag and recorded bond side. */
+/** A label-edit session's starting label: its text, literal flag, recorded bond side and charge. */
 export interface NativeAtomLabelEditStart {
   element: string;
   literal: boolean;
   labelBondSide?: MoleculeAtom["labelBondSide"];
+  /**
+   * The charge a draft with no charge of its own writes: the atom's formal charge when the session
+   * began, so typing a charge ("Zn2+") and deleting it again leaves the charge the atom started with.
+   * Left out, a draft keeps the atom's present charge — as the editor leaves it once another edit
+   * changed the charge while the draft was open (`atomLabelDraftWriteCharge`).
+   */
+  formalCharge?: number;
 }
 
 /**
@@ -10327,13 +10988,15 @@ export function applyNativeAtomLabelDraft(
   draft: string,
   start: NativeAtomLabelEditStart
 ): ChemDraftDocument {
+  const startCharge = start.formalCharge !== undefined ? { formalCharge: start.formalCharge } : {};
   if (normalizeNativeAtomElementLabel(draft) === start.element && atomLabelEditKeepsStartingLabel(start)) {
     return applyNativeAtomElementTarget(document, target, start.element, {
       literal: start.literal,
-      ...(start.labelBondSide ? { labelBondSide: start.labelBondSide } : {})
+      ...(start.labelBondSide ? { labelBondSide: start.labelBondSide } : {}),
+      ...startCharge
     });
   }
-  return applyNativeAtomElementTarget(document, target, draft, { literal: true });
+  return applyNativeAtomElementTarget(document, target, draft, { literal: true, ...startCharge });
 }
 
 /**
@@ -10359,7 +11022,8 @@ export function finishNativeAtomLabelEdit(
   }
   return applyNativeAtomElementTarget(document, target, initial.element, {
     literal: initial.literal,
-    ...(initial.labelBondSide ? { labelBondSide: initial.labelBondSide } : {})
+    ...(initial.labelBondSide ? { labelBondSide: initial.labelBondSide } : {}),
+    ...(initial.formalCharge !== undefined ? { formalCharge: initial.formalCharge } : {})
   });
 }
 
@@ -10377,10 +11041,20 @@ export function commitNativeAtomLabelTarget(
   const beforeAtom = options.beforeAtom ?? atom;
   const beforeMolecule = options.beforeMolecule ?? molecule;
   const normalized = normalizeNativeAtomElementLabel(label);
-  if (options.literal === true && typedLabelIsDrawnLabel(normalized, beforeAtom, beforeMolecule)) return { document, target };
-  const decision = labelOnBondedAtom(normalized, beforeAtom, beforeMolecule, options.replaceElement);
+  // A typed element with its charge ("Zn2+", "Cl-", "N+") is that one atom, charge included: it
+  // relabels this atom with both (`applyNativeAtomElementTarget`) and is never placed as a neutral
+  // substituent, nor read as the drawn label typed back.
+  const charged = nativeElementWithChargeLabel(label.trim());
+  const chargedElement = charged && charged.charge !== 0 ? charged.element : undefined;
+  // An atom that cannot hold the typed charge faithfully refuses it and changes nothing: one with a
+  // charge mark, or a bonded one whose symbol reads as a group there (`chargedAtomRelabelRefusal`).
+  const chargedRefusal = chargedElement ? chargedAtomRelabelRefusal(atom, molecule, label) : undefined;
+  if (chargedRefusal) return { document, target, message: chargedRefusal, refusal: chargedRefusal };
+  if (options.literal === true && !chargedElement && typedLabelIsDrawnLabel(normalized, beforeAtom, beforeMolecule)) return { document, target };
+  const decision: LabelOnBondedAtomDecision | undefined = chargedElement
+    ? undefined : labelOnBondedAtom(normalized, beforeAtom, beforeMolecule, options.replaceElement);
   const relabel = (reason?: string) => {
-    const refusal = atomLabelIsotopeRefusal(beforeAtom, normalized, beforeMolecule, options.literal === true);
+    const refusal = atomLabelIsotopeRefusal(beforeAtom, chargedElement ?? normalized, beforeMolecule, options.literal === true);
     if (refusal) return { document, target, message: refusal, refusal };
     const relabeled = applyNativeAtomElementTarget(document, target, label, options);
     const ringRefusal = typedLabelRingRefusal(normalized, relabeled, document, target, beforeAtom, beforeMolecule, options);
@@ -10390,6 +11064,7 @@ export function commitNativeAtomLabelTarget(
       ...(reason ? { message: `Relabeled ${normalized}: ${reason}` } : {})
     };
   };
+  if (!decision) return relabel();
   if (decision.kind !== "substituent") return relabel(decision.reason === "source-valence"
     ? `the original ${beforeAtom.element} atom cannot take another bond` : undefined);
   const atoms = molecule.atoms.map(a => a.id === atom.id ? { ...beforeAtom, x: a.x, y: a.y } : a);
@@ -10909,6 +11584,37 @@ function textObjectSpansForTextChange(object: TextObject, nextText: string): Tex
       ? [{ text: insertedText, script: insertionSpan.script, style: { ...insertionSpan.style } }]
       : []),
     ...textSpansForRange(currentSpans, object.text.length - suffixLength, object.text.length)
+  ]);
+}
+
+/**
+ * The runs for `nextText` when it is `object.text` with characters inserted exactly at `range`,
+ * keeping every existing run on both sides of the insertion; undefined for any other change.
+ * The new characters take the formatting the diff path would give them, at the same offset.
+ */
+function textObjectSpansForInsertionAt(
+  object: TextObject,
+  nextText: string,
+  range: NativeTextSelectionRange
+): TextSpan[] | undefined {
+  const { start, end } = range;
+  const insertedLength = end - start;
+  if (start < 0 || insertedLength <= 0 || start > object.text.length ||
+      nextText.length !== object.text.length + insertedLength ||
+      nextText.slice(0, start) !== object.text.slice(0, start) ||
+      nextText.slice(end) !== object.text.slice(start)) {
+    return undefined;
+  }
+
+  const currentSpans = textObjectSpansForWorkflow(object);
+  const insertionSpan = textSpanAtOffset(currentSpans, start)
+    ?? textSpanAtOffset(currentSpans, Math.max(0, start - 1))
+    ?? { text: "", script: textObjectUniformScript(object), style: {} };
+
+  return normalizeTextSpans([
+    ...textSpansForRange(currentSpans, 0, start),
+    { text: nextText.slice(start, end), script: insertionSpan.script, style: { ...insertionSpan.style } },
+    ...textSpansForRange(currentSpans, start, object.text.length)
   ]);
 }
 
@@ -14176,7 +14882,8 @@ export function documentObjectInteractionBounds(
 /** Union axis-aligned bounding box (and center) of the selected objects, in page coords. */
 export function selectionBounds(
   objects: readonly DocumentObject[],
-  ids: readonly string[]
+  ids: readonly string[],
+  boundsOf: (object: DocumentObject, objects: readonly DocumentObject[]) => ObjectBounds = documentObjectInteractionBounds
 ): SelectionBounds | undefined {
   // Bounds are order-free, so walk the resolved ids rather than scanning the page for them.
   const objectById = objectByIdIndex(objects);
@@ -14190,7 +14897,7 @@ export function selectionBounds(
     if (!object) {
       continue;
     }
-    const bounds = documentObjectInteractionBounds(object, objects);
+    const bounds = boundsOf(object, objects);
     minX = Math.min(minX, bounds.x);
     minY = Math.min(minY, bounds.y);
     maxX = Math.max(maxX, bounds.x + bounds.width);
@@ -15185,14 +15892,36 @@ function groupMoveTranslatesArrowGeometry(object: DocumentObject, movedIds: Read
   );
 }
 
+/**
+ * The box the page-edge move limits hold on the page. A rotated object (picture, shape, arrow,
+ * bracket, text) is drawn turned about its frame centre, so after Rotate 90° its drawn box no
+ * longer matches its stored frame: limit the rotated frame, or it overhangs the page edge (and is
+ * clipped there) while the arrows already report the page edge. Molecules store rotated atom
+ * coordinates (their rotation stays 0); tables and mechanism arrows keep their own bounds.
+ */
+function documentObjectPageLimitBounds(object: DocumentObject, objects: readonly DocumentObject[]): ObjectBounds {
+  if (!pageLimitUsesRotatedFrame(object)) return documentObjectInteractionBounds(object, objects);
+  // Snap away float noise (cos 90° is 6e-17): an exact quarter turn must reach the edge exactly,
+  // or a nudge against it would move by 1e-13 px instead of reporting the page edge.
+  const snap = (value: number) => Math.round(value * 1e9) / 1e9;
+  const bounds = objectFrameBoundsForPageFit(object);
+  const x = snap(bounds.x), y = snap(bounds.y);
+  return { x, y, width: snap(bounds.x + bounds.width) - x, height: snap(bounds.y + bounds.height) - y };
+}
+
+function pageLimitUsesRotatedFrame(object: DocumentObject): boolean {
+  return object.type !== "molecule" && object.type !== "table" && object.type !== "mechanism-arrow" &&
+    Number.isFinite(object.rotation) && object.rotation % 360 !== 0;
+}
+
 function clampedObjectMovePosition(page: DocumentPage, object: DocumentObject, position: PagePoint): PagePoint {
   const attachedIds = withArrowAttachmentIds(page.objects, [object.id]);
-  if (attachedIds.length > 1) {
-    const bounds = selectionBounds(page.objects, attachedIds);
-    if (bounds) {
-      const delta = clampedSelectionMoveDelta(page, bounds, position.x - object.x, position.y - object.y);
-      return { x: object.x + delta.x, y: object.y + delta.y };
-    }
+  const bounds = attachedIds.length > 1
+    ? selectionBounds(page.objects, attachedIds, documentObjectPageLimitBounds)
+    : pageLimitUsesRotatedFrame(object) ? documentObjectPageLimitBounds(object, page.objects) : undefined;
+  if (bounds) {
+    const delta = clampedSelectionMoveDelta(page, bounds, position.x - object.x, position.y - object.y);
+    return { x: object.x + delta.x, y: object.y + delta.y };
   }
   return {
     x: clamp(position.x, 0, Math.max(0, page.width - object.width)),
@@ -15200,7 +15929,7 @@ function clampedObjectMovePosition(page: DocumentPage, object: DocumentObject, p
   };
 }
 
-function clampedSelectionMoveDelta(page: DocumentPage, bounds: SelectionBounds, dx: number, dy: number): PagePoint {
+function clampedSelectionMoveDelta(page: DocumentPage, bounds: ObjectBounds, dx: number, dy: number): PagePoint {
   return {
     x: clamp(dx, -bounds.x, Math.max(-bounds.x, page.width - (bounds.x + bounds.width))),
     y: clamp(dy, -bounds.y, Math.max(-bounds.y, page.height - (bounds.y + bounds.height)))
@@ -15218,7 +15947,7 @@ export function documentObjectMoveDeltaResolver(
   if (!page) return () => ({ x: 0, y: 0 });
   if (groupObjectIds && groupObjectIds.length > 1) {
     const ids = resolveGroupedDocumentObjectIds(page.objects, groupObjectIds);
-    const bounds = selectionBounds(page.objects, [...expandWithAnchoredMarkIds(page.objects, ids)]);
+    const bounds = selectionBounds(page.objects, [...expandWithAnchoredMarkIds(page.objects, ids)], documentObjectPageLimitBounds);
     return bounds ? (dx, dy) => clampedSelectionMoveDelta(page, bounds, dx, dy) : () => ({ x: 0, y: 0 });
   }
   const object = objectOnPage(page, objectId);
@@ -15241,7 +15970,7 @@ export function moveDocumentObjects(
   if (!page) return document;
   const objectIds = resolveGroupedDocumentObjectIds(page.objects, ids);
   const set = expandWithAnchoredMarkIds(page.objects, objectIds);
-  const bounds = selectionBounds(page.objects, [...set]);
+  const bounds = selectionBounds(page.objects, [...set], documentObjectPageLimitBounds);
   if (!bounds) {
     return document;
   }
@@ -15920,7 +16649,8 @@ function duplicateSelectedDocumentObjectsOnce(
 
   // The copies of what was selected at the top level: a nested group's copy is reached through its
   // parent's, as the original was.
-  remapCopiedReactionReferences(document, patches, duplicateIdByOriginalId);
+  remapCopiedReactionReferences(document, patches, duplicateIdByOriginalId,
+    new Map(page.objects.map(object => [object.id, object])), warningsOut);
   // Marks copied only because their molecule was: they follow it but are not part of the selection.
   // Every carried mark is now atom-anchored to its copied molecule, so the move below carries it with
   // that molecule (or the group copy containing it) exactly once, like any atom-anchored mark.
@@ -16403,7 +17133,8 @@ export function pasteSelectionClipboardPayload(
   const fallbackSelectionIds = selectedIds.length > 0
     ? selectedIds
     : [...idBySourceId.values()];
-  remapCopiedReactionReferences(document, patches, idBySourceId);
+  remapCopiedReactionReferences(document, patches, idBySourceId,
+    new Map(sourceChildren.map(object => [object.id, object])), warningsOut);
   patches.push({ op: "setSelection", pageId: page.id, objectIds: fallbackSelectionIds });
 
   const next = applyPatches(document, patches, { now: phase4Timestamp });
@@ -16471,11 +17202,26 @@ function remapCopiedElectronMarkAssociations(
 }
 
 /** A copied step refers to the copied drawables, including forward references and shared intermediates. */
-function remapCopiedReactionReferences(document: ChemDraftDocument, patches: DocumentPatch[], ids: ReadonlyMap<string, string>): void {
+/**
+ * Points each copied reaction at its copied objects. `ids` maps original object ids to copy ids and
+ * `sources` holds the originals by their ids (the page for Duplicate, the clipboard objects for paste).
+ *
+ * A CDXML/CDX step's atom-map edges are source node ids that name atoms of the step's own components
+ * (`resolveReactionStepAtomMaps`). Each edge of the original is resolved, then kept only when both of
+ * its atoms were copied, through `ids`, into a component of the copy that still carries that node id;
+ * the copy's map then names the copy's atoms and never the original's. Any other edge is dropped and
+ * reported in `warningsOut` (AGENTS.md section 7); a copy left with no edges records its map absent.
+ */
+function remapCopiedReactionReferences(
+  document: ChemDraftDocument, patches: DocumentPatch[], ids: ReadonlyMap<string, string>,
+  sources: ReadonlyMap<string, DocumentObject>, warningsOut?: string[]
+): void {
   const remap = (references: readonly string[]) => references.flatMap(id => {
     const copiedId = ids.get(id);
     return copiedId === undefined ? [] : [copiedId];
   });
+  const originalIdByCopyId = new Map([...ids].map(([originalId, copyId]) => [copyId, originalId]));
+  const copiedById = new Map(patches.flatMap(patch => patch.op === "addObject" ? [[patch.object.id, patch.object] as const] : []));
   const copiedSchemeKeys = new Map<string, string>();
   const schemeKeys = new Set<string>();
   for (const object of [
@@ -16513,10 +17259,45 @@ function remapCopiedReactionReferences(document: ChemDraftDocument, patches: Doc
       }
       compatibility = { ...compatibility, unknown };
     }
+    const components = reaction.components.flatMap(component => remap([component.objectId]).map(objectId => ({ ...component, objectId })));
+    const original = sources.get(originalIdByCopyId.get(reaction.id) ?? "");
+    let mappingState = reaction.mappingState;
+    const resolutions = original?.type === "reaction" ? resolveReactionStepAtomMaps(original, sources) : [];
+    if (resolutions.length && compatibility) {
+      const componentIds = new Set(components.map(component => component.objectId));
+      const copiedAtomKeepsNode = (end: { objectId: string; atomId: string; sourceId: string }) => {
+        const copyId = ids.get(end.objectId);
+        const copy = copyId === undefined || !componentIds.has(copyId) ? undefined : copiedById.get(copyId);
+        if (copy?.type !== "molecule" || !copy.atoms.some(atom => atom.id === end.atomId)) return false;
+        const nodeIds = copy.compatibility?.unknown.cdxmlAtomIdsByAtomId;
+        return !!nodeIds && typeof nodeIds === "object" && (nodeIds as Record<string, unknown>)[end.atomId] === end.sourceId;
+      };
+      const stepAttributes = { ...(compatibility.unknown.cdxmlStepAttributes as Record<string, unknown>) };
+      const dropped: DroppedReactionStepAtomMapEdge[] = [];
+      for (const resolution of resolutions) {
+        const kept: string[] = [];
+        dropped.push(...resolution.dropped);
+        for (const edge of resolution.edges) {
+          if (copiedAtomKeepsNode(edge.from) && copiedAtomKeepsNode(edge.to)) kept.push(edge.from.sourceId, edge.to.sourceId);
+          else dropped.push({ sourceIds: [edge.from.sourceId, edge.to.sourceId], reason: "its atom was not copied" });
+        }
+        if (!kept.length) delete stepAttributes[resolution.attribute];
+        else if (kept.length !== resolution.value.trim().split(/\s+/).length) stepAttributes[resolution.attribute] = kept.join(" ");
+      }
+      compatibility = { ...compatibility, unknown: { ...compatibility.unknown, cdxmlStepAttributes: stepAttributes } };
+      if (!reactionStepAtomMapAttributes.some(attribute => typeof stepAttributes[attribute] === "string" && (stepAttributes[attribute] as string).trim())) {
+        mappingState = "absent";
+      }
+      if (dropped.length) {
+        warningsOut?.push(`Copied reaction atom map: ${dropped.length} atom-map pair${dropped.length === 1 ? " was" : "s were"} dropped ` +
+          `(${dropped.map(edge => `${edge.sourceIds.join("→")}: ${edge.reason}`).join("; ")}); the copy's map never names the original's atoms.`);
+      }
+    }
     patch.object = {
       ...reaction,
       ...(compatibility === undefined ? {} : { compatibility }),
-      components: reaction.components.flatMap(component => remap([component.objectId]).map(objectId => ({ ...component, objectId }))),
+      mappingState,
+      components,
       conditionsTextObjectIds: remap(reaction.conditionsTextObjectIds),
       ...(reaction.arrowObjectIds === undefined ? {} : { arrowObjectIds: remap(reaction.arrowObjectIds) }),
       ...(reaction.plusObjectIds === undefined ? {} : { plusObjectIds: remap(reaction.plusObjectIds) })
@@ -17068,43 +17849,255 @@ export function cleanUpSelectedNativeMolecule2d(document: ChemDraftDocument): Ch
   return cleanUpNativeMolecules2d(document, document.selection.objectIds);
 }
 
+/** The Clean Up stereo guard (see cleanUpStereoGuard.ts). */
+export interface CleanUpStereoGuardOptions {
+  /** Reads a structure's stereo as Copy As SMILES exports it (`loadCleanUpStereoReader`).
+   *  Without it a proposed layout is kept from replacing its drawing and reported "unchecked". */
+  stereoReader?: CleanUpStereoReader;
+  /** Accepted unreadable structures that also need the native identity check after normalization. */
+  verifiedByNativeGraph?: Set<string>;
+  /** Receives every molecule Clean Up kept as drawn, and why: its stereo, or (polygon-and-tree
+   *  layout only) a layout worse than the drawing. Recorded as the layout runs, so the status never
+   *  has to run it again to explain an unchanged structure (`cleanUpSkipStatus`). */
+  skipped?: CleanUpSkip[];
+}
+
+/** Cleanup selections belong to one page. Keep ID-only layout patches and their mark lookups
+ *  inside that page, so another page's object with the same ID cannot be read or updated. */
+function cleanupPageDocument(document: ChemDraftDocument): ChemDraftDocument {
+  return document.pages.length === 1 ? document : adoptDerivedDocument(toEngineDocument(document), {
+    ...document, pages: [selectionPage(document)]
+  });
+}
+
+function replaceCleanupPage(
+  document: ChemDraftDocument, originalPageDocument: ChemDraftDocument, prepared: ChemDraftDocument
+): ChemDraftDocument {
+  if (prepared === originalPageDocument) return document;
+  if (originalPageDocument === document) return prepared;
+  const page = selectionPage(document);
+  return adoptDerivedDocument(document, {
+    ...document, updatedAt: prepared.updatedAt,
+    pages: document.pages.map(candidate => candidate === page ? prepared.pages[0]! : candidate)
+  });
+}
+
+/** A drawing's layout defects (`countLayoutDefects`) against its own mean bond length. With
+ *  `counts`, only the contacts and crossings touching an atom it accepts are counted, and labels
+ *  are not measured; otherwise labels are measured with `labelBoxes` (planned when omitted). */
+function nativeCleanupDefects(
+  molecule: MoleculeObject, counts?: (atomIndex: number) => boolean, labelBoxes?: readonly LayoutLabelBox[]
+): LayoutDefects {
+  const index = new Map(molecule.atoms.map((atom, i) => [atom.id, i]));
+  const bonds = molecule.bonds.flatMap(bond => {
+    const from = index.get(bond.fromAtomId), to = index.get(bond.toAtomId);
+    return from === undefined || to === undefined || from === to ? [] : [{ from, to }];
+  });
+  if (bonds.length === 0) return { contacts: 0, crossings: 0, labels: 0 };
+  const mean = bonds.reduce((sum, { from, to }) =>
+    sum + Math.hypot(molecule.atoms[from]!.x - molecule.atoms[to]!.x, molecule.atoms[from]!.y - molecule.atoms[to]!.y), 0) / bonds.length;
+  return countLayoutDefects(molecule.atoms, bonds, mean, counts ? { counts } : { labelBoxes: labelBoxes ?? moleculeLayoutLabelBoxes(molecule) });
+}
+
+/**
+ * Why Clean Up must keep `drawn` rather than commit `cleaned`, as the end of a status sentence;
+ * undefined when the layout may land. Clean Up never commits a layout that puts an atom it moved
+ * on top of another atom or a bond, nor one that crosses more bonds, or runs more atom labels into
+ * each other or into bonds, than the drawing did. Components the polygon-and-tree pass leaves as
+ * drawn (fused ring systems) keep whatever contacts the drawing had. `cleanedLabels` are the
+ * cleaned layout's label boxes when the layout already planned them; the drawing's labels are
+ * planned only when the cleaned layout has a label collision to compare against.
+ */
+function cleanUpLayoutRefusal(drawn: MoleculeObject, cleaned: NativeCleanupLayout): string | undefined {
+  const moved = (i: number) => {
+    const before = drawn.atoms[i], after = cleaned.molecule.atoms[i];
+    return !before || !after || Math.abs(before.x - after.x) > 0.001 || Math.abs(before.y - after.y) > 0.001;
+  };
+  const now = nativeCleanupDefects(cleaned.molecule, undefined, cleaned.labelBoxes);
+  const was = now.crossings > 0 || now.labels > 0 ? nativeCleanupDefects(drawn) : undefined;
+  const harms = [
+    nativeCleanupDefects(cleaned.molecule, moved).contacts > 0 ? "put atoms on top of each other or on bonds" : undefined,
+    was && now.labels > was.labels ? "run atom labels into each other or into bonds" : undefined,
+    was && now.crossings > was.crossings ? "crossed bonds" : undefined
+  ].filter((harm): harm is string => harm !== undefined);
+  if (harms.length === 0) return undefined;
+  const listed = harms.length === 1 ? harms[0] : `${harms.slice(0, -1).join(", ")} and ${harms.at(-1)}`;
+  // A component too large for the untangling search keeps its first layout; say that, not just
+  // what the layout would have done, so a structure one atom over the limit is not a mystery.
+  return cleaned.oversized
+    ? `it has more than ${CLEANUP_UNTANGLE_MAX_ATOMS} atoms in one piece, too many for Clean Up to untangle, and tidying it would have ${listed}`
+    : `tidying it would have ${listed}`;
+}
+
+/** The polygon-and-tree layout of every target Clean Up may commit, in target order; a target whose
+ *  layout is worse than its drawing is recorded in `skipped` and left out. */
+function proposeNativeCleanUps(
+  document: ChemDraftDocument, objectIds: readonly string[], skipped: CleanUpSkip[] | undefined
+): { molecule: MoleculeObject; cleaned: MoleculeObject }[] {
+  const page = selectionPage(document);
+  return [...new Set(objectIds)].flatMap((objectId) => {
+    const molecule = moleculeOnPage(page, objectId);
+    if (!molecule || !isEditableNativeMoleculeGraph(molecule)) {
+      return [];
+    }
+    const layout = cleanUpNativeMoleculeLayout2d(molecule);
+    const cleaned = layout.molecule;
+    const bondDisplayChanged = cleaned.bonds.some((bond, index) => bond !== molecule.bonds[index]);
+    if (!(nativeMoleculeGeometryOrTransformChanged(molecule, cleaned) || bondDisplayChanged ||
+      molecule.style.projection !== cleaned.style.projection)) {
+      return [];
+    }
+    // Do no harm: a layout that would leave atoms on top of each other (or on bonds), or cross
+    // more bonds or collide more atom labels than the drawing already does, is not committed.
+    // The untangle pass normally prevents this; the check catches what it cannot (crowded ortho
+    // groups such as two tert-butyls, components over the untangling size limit). The refusal is
+    // recorded here, as it happens, so the status names it even when another selected structure
+    // was cleaned.
+    const layoutRefusal = cleanUpLayoutRefusal(molecule, layout);
+    if (layoutRefusal) {
+      skipped?.push({ objectId: molecule.id, reason: "layout", detail: layoutRefusal });
+      return [];
+    }
+    return [{ molecule, cleaned }];
+  });
+}
+
+function applyNativeCleanUps(document: ChemDraftDocument, accepted: readonly { molecule: MoleculeObject; cleaned: MoleculeObject }[]): ChemDraftDocument {
+  if (accepted.length === 0) {
+    return document;
+  }
+  const local = cleanupPageDocument(document);
+  const prepared = applyPatches(local, accepted.map(({ molecule, cleaned }) =>
+    ({ op: "updateObject" as const, objectId: molecule.id, changes: cleaned })), { now: phase4Timestamp });
+  return replaceCleanupPage(document, local, prepared);
+}
+
+/** Polygon-and-tree geometry for layout tests. The command uses cleanUpNativeMolecules2dGuarded. */
 export function cleanUpNativeMolecules2d(
   document: ChemDraftDocument,
   objectIds: readonly string[]
 ): ChemDraftDocument {
-  const targetIds = [...new Set(objectIds)];
-  if (targetIds.length === 0) {
-    return document;
-  }
+  return applyNativeCleanUps(document, proposeNativeCleanUps(document, objectIds, undefined));
+}
 
-  const moleculeById = new Map<string, MoleculeObject>();
-  document.pages.forEach((page) => {
-    page.objects.forEach((object) => {
-      if (object.type === "molecule" && isEditableNativeMoleculeGraph(object)) {
-        moleculeById.set(object.id, object);
+/** Compare every proposed polygon-and-tree layout with the drawing as Copy As SMILES exports it. */
+export async function cleanUpNativeMolecules2dGuarded(
+  document: ChemDraftDocument,
+  objectIds: readonly string[],
+  stereoGuard: CleanUpStereoGuardOptions
+): Promise<ChemDraftDocument> {
+  const accepted: { molecule: MoleculeObject; cleaned: MoleculeObject }[] = [];
+  for (const proposal of proposeNativeCleanUps(document, objectIds, stereoGuard.skipped)) {
+    const verdict = await cleanUpStereoVerdict(proposal.molecule, proposal.cleaned, stereoGuard.stereoReader, stereoGuard.verifiedByNativeGraph);
+    if (verdict) stereoGuard.skipped?.push({ objectId: proposal.molecule.id, ...verdict });
+    else accepted.push(proposal);
+  }
+  return applyNativeCleanUps(document, accepted);
+}
+
+/** Check the drawing before passing it to a layout engine that may throw on unreadable input. */
+async function cleanUpUnreadableDrawing(
+  molecule: MoleculeObject, reader: CleanUpStereoReader | undefined
+): Promise<CleanUpStereoVerdict | undefined> {
+  if (!reader) return { reason: "unchecked", detail: CLEAN_UP_STEREO_READER_UNAVAILABLE };
+  const drawn = await reader(molecule);
+  if (!drawn.ok && cleanUpDrawingMayCarryStereo(molecule)) return { reason: "unchecked", detail: drawn.detail };
+}
+
+/** Constrained cleanup serializes the native graph through a stereo-only writer that refuses
+ * query bonds. Use a temporary single-bond graph for its fitting, and give the layout engine
+ * the real type-8 query molfile. Restore the native orders before the layout can be accepted. */
+function cleanUpQueryBondSelection(
+  document: ChemDraftDocument, molecule: MoleculeObject, selection: CleanupMoleculeSelection & { objectId: string },
+  engines: ConstrainedCleanupEngines
+): ChemDraftDocument {
+  const queries = new Set(molecule.bonds.filter(bond => bond.order === "unknown").map(bond => bond.id));
+  const proxy: MoleculeObject = { ...molecule, bonds: molecule.bonds.map(bond =>
+    queries.has(bond.id) ? { ...bond, order: "single" } : bond) };
+  const withMolecule = (base: ChemDraftDocument, replaced: MoleculeObject, replacement: MoleculeObject) => adoptDerivedDocument(base, {
+    ...base, pages: base.pages.map(page => ({ ...page, objects: page.objects.map(object => object === replaced ? replacement : object) }))
+  });
+  const queryMolfile = moleculeToMolfileV2000(molecule, { fromDocFrame: true, abbreviations: "rgroup",
+    kekuleBondOrders: nativeBondOrderResolution(molecule.atoms, molecule.bonds).kekuleOrders }).contents;
+  const input = withMolecule(document, molecule, proxy);
+  const prepared = cleanUpMoleculeSelections2d(input, [selection], {
+    relayout: (_molfile, options) => engines.relayout(queryMolfile, options),
+    // The caller verifies this layout against the original native graph below.
+    assertIdentity: () => {}
+  }, { deferPageOverlapCheck: true });
+  if (prepared === input) return document;
+  const cleaned = moleculeOnPage(selectionPage(prepared), molecule.id)!;
+  return withMolecule(prepared, cleaned, { ...cleaned, bonds: cleaned.bonds.map(bond =>
+    queries.has(bond.id) ? { ...bond, order: "unknown" } : bond) });
+}
+
+/**
+ * Clean Up Selection (`cleanUpMoleculeSelections2d`) behind the same stereo guard: OpenChemLib's
+ * identity check refuses a changed parity outright, but where OpenChemLib and Copy As SMILES read a
+ * drawing differently only the export reading can tell. A selection whose layout fails the guard
+ * is dropped and its structure kept as drawn, including its anchored marks. The other selections
+ * are laid out again without it.
+ * That second layout is read again before it is returned, like the first, and so on until a layout
+ * has no refusal left.
+ */
+export async function cleanUpMoleculeSelections2dGuarded(
+  document: ChemDraftDocument,
+  selections: readonly (CleanupMoleculeSelection & { objectId: string })[],
+  engines: ConstrainedCleanupEngines,
+  options: { deferPageOverlapCheck?: boolean },
+  stereoGuard: CleanUpStereoGuardOptions
+): Promise<ChemDraftDocument> {
+  const local = cleanupPageDocument(document);
+  const page = selectionPage(local);
+  const refused = new Set<string>();
+  const querySelections = new Set<string>();
+  const reader = stereoGuard.stereoReader;
+  for (const selection of selections) {
+    const molecule = moleculeOnPage(page, selection.objectId);
+    if (!molecule || refused.has(molecule.id)) continue;
+    const selected = cleanupSelectionAtomIds(molecule, selection);
+    if (selected.size === molecule.atoms.length ||
+      !molecule.bonds.some(bond => selected.has(bond.fromAtomId) && selected.has(bond.toAtomId))) continue;
+    const verdict = await cleanUpUnreadableDrawing(molecule, reader);
+    if (!verdict) {
+      // Query bonds are unreadable by the export reader and only get here without stereo.
+      if (molecule.bonds.some(bond => bond.order === "unknown") && !cleanUpDrawingMayCarryStereo(molecule)) {
+        querySelections.add(molecule.id);
       }
-    });
-  });
-
-  const patches = targetIds.flatMap((objectId) => {
-    const molecule = moleculeById.get(objectId);
-    if (!molecule) {
-      return [];
+      continue;
     }
-
-    const cleaned = cleanUpNativeMoleculeGeometry2d(molecule);
-    const bondDisplayChanged = cleaned.bonds.some((bond, index) => bond !== molecule.bonds[index]);
-    return nativeMoleculeGeometryOrTransformChanged(molecule, cleaned) || bondDisplayChanged ||
-      molecule.style.projection !== cleaned.style.projection
-      ? [{ op: "updateObject" as const, objectId: molecule.id, changes: cleaned }]
-      : [];
-  });
-
-  if (patches.length === 0) {
-    return document;
+    stereoGuard.skipped?.push({ objectId: molecule.id, ...verdict });
+    refused.add(molecule.id);
   }
-
-  return applyPatches(document, patches, { now: phase4Timestamp });
+  let remaining = selections.filter(selection => !refused.has(selection.objectId));
+  // Each pass refuses at least one more structure or returns, so this ends.
+  while (remaining.length > 0) {
+    let prepared = cleanUpMoleculeSelections2d(local, remaining.filter(selection => !querySelections.has(selection.objectId)),
+      engines, querySelections.size ? { deferPageOverlapCheck: true } : options);
+    for (const selection of remaining) {
+      if (!querySelections.has(selection.objectId)) continue;
+      const molecule = moleculeOnPage(selectionPage(prepared), selection.objectId)!;
+      prepared = cleanUpQueryBondSelection(prepared, molecule, selection, engines);
+    }
+    if (querySelections.size && !options.deferPageOverlapCheck) assertNoNewCleanupMoleculeOverlaps(local, prepared);
+    const preparedPage = selectionPage(prepared);
+    const refusedBefore = refused.size;
+    const verifiedByNativeGraph = new Set<string>();
+    for (const objectId of new Set(remaining.map(selection => selection.objectId))) {
+      const before = moleculeOnPage(page, objectId), after = moleculeOnPage(preparedPage, objectId);
+      if (!before || !after || before === after) continue;
+      const verdict = await cleanUpStereoVerdict(before, after, reader, verifiedByNativeGraph);
+      if (!verdict) continue;
+      stereoGuard.skipped?.push({ objectId, ...verdict });
+      refused.add(objectId);
+    }
+    if (refused.size === refusedBefore) {
+      for (const objectId of verifiedByNativeGraph) stereoGuard.verifiedByNativeGraph?.add(objectId);
+      return replaceCleanupPage(document, local, prepared);
+    }
+    remaining = remaining.filter(selection => !refused.has(selection.objectId));
+  }
+  return document;
 }
 
 /** True when any connected component of the molecule carries MORE than one ring (fused, bridged,
@@ -17216,13 +18209,17 @@ export function cleanUpStructureStatus(
   document: ChemDraftDocument, objectIds: readonly string[], changed: boolean, warnings: readonly string[] = []
 ): string {
   const label = objectIds.length === 1 ? "structure" : "structures";
+  const page = selectionPage(document);
   const defective = objectIds.map(id => {
-    const molecule = findMoleculeObject(document, id);
+    const molecule = moleculeOnPage(page, id);
     return molecule ? nativeMoleculeLayoutQuality(molecule) : undefined;
   }).find(quality => quality && layoutAtomAndLabelDefects(quality) > 0);
   const overlap = defective?.overlappingAtoms.length ? "overlapping atoms"
     : defective?.atomBondOverlaps.length ? "atoms overlapping bonds"
     : defective?.collinearBondOverlaps.length ? "overlapping bonds" : "overlapping atom labels";
+  // A structure Clean Up kept as drawn (stereo, or a layout worse than the drawing) is named by
+  // the refusals it recorded while laying out (`cleanUpSkipStatus`), passed in `warnings`
+  // by the caller; the layout is never run again here.
   const status = changed ? `Cleaned up selected ${label}` : defective
     ? `Clean Up couldn't fix the selected ${label}: the drawing still has ${overlap}.`
     : `Selected ${label} already clean`;
@@ -17386,9 +18383,37 @@ export async function prepareNativeMoleculeEngineRelayout(
   }
   let alternates: readonly NativeMoleculeRelayoutEngine[] = [];
   try { alternates = await loadAlternates(); } catch (error) {
+    if (error instanceof CleanUpStereoEngineTimeoutError) throw error;
     options.warnings?.push(`Clean Up could not load alternate layouts: ${error instanceof Error ? error.message : String(error)}`);
   }
   return chooseEngineRelayout(document, objectId, primary, alternates, options);
+}
+
+/** Compare the selected page's engine re-layout with the drawing as Copy As SMILES exports it. */
+export async function prepareGuardedCleanUpEngineRelayout(
+  document: ChemDraftDocument, objectId: string, relayout: NativeMoleculeRelayoutEngine,
+  loadAlternates: () => Promise<readonly NativeMoleculeRelayoutEngine[]>,
+  options: NativeEngineRelayoutOptions, stereoGuard: CleanUpStereoGuardOptions
+): Promise<ChemDraftDocument> {
+  const local = cleanupPageDocument(document);
+  const molecule = moleculeOnPage(selectionPage(local), objectId);
+  if (!molecule) return document;
+  const keepDrawn = (verdict: CleanUpStereoVerdict) => {
+    stereoGuard.skipped?.push({ objectId, ...verdict });
+    return document;
+  };
+  const reader = stereoGuard.stereoReader;
+  const unreadable = await cleanUpUnreadableDrawing(molecule, reader);
+  if (unreadable) return keepDrawn(unreadable);
+
+  // A discarded layout's warnings describe a drawing that never lands.
+  const warnings: string[] = [];
+  const next = await prepareNativeMoleculeEngineRelayout(local, objectId, relayout, loadAlternates, { ...options, warnings });
+  const after = next === local ? undefined : moleculeOnPage(selectionPage(next), objectId);
+  const verdict = after ? await cleanUpStereoVerdict(molecule, after, reader, stereoGuard.verifiedByNativeGraph) : undefined;
+  if (verdict) return keepDrawn(verdict);
+  options.warnings?.push(...warnings);
+  return replaceCleanupPage(document, local, next);
 }
 
 /**
@@ -20119,8 +21144,8 @@ export function flattenSpunMolecule(
   const patches: DocumentPatch[] = [{ op: "updateObject", objectId, changes: committed }];
   // Carry each mark with its atom (its offset kept, or turned to a free side when the projection
   // puts that spot on another atom, a bond or a label), in the same patch set so one undo restores
-  // it. The frame is the committed molecule's own, its rotation included: the live overlay places
-  // the marks in the same frame (`spinOverlayCarriedMarkPlacements`).
+  // it. The frame is the committed molecule's own, its rotation included; the live overlay places
+  // the marks by the same rule in the unturned frame it draws in (`spinOverlayCarriedMarkPlacements`).
   patches.push(...carriedElectronMarkPatches(page, molecule, { ...molecule, ...committed }));
   const pageId = page.id;
   for (const crossing of page.crossings) {
@@ -20176,8 +21201,10 @@ function isSpin3dStereoMarker(bond: MoleculeBond): boolean {
 /**
  * The charge/radical/lone-pair marks a Spin 3D session carries with molecule `objectId`, each with the
  * atom it follows, whether or not the mark itself is selected. Flatten and the live overlay place
- * them with the same rule (`carriedElectronMarkPlacements`), so the mark never lags the spin and is
- * committed where it was painted.
+ * them with the same rule (`carriedElectronMarkPlacements`), so the mark never lags the spin and always
+ * sits beside the atom it follows. For a molecule not turned on the page the mark is committed where it
+ * was painted; for a turned one the overlay draws unturned and release turns the molecule, so the live
+ * and committed page positions differ, each beside its displayed atom.
  */
 export function spin3dCarriedElectronMarks(
   page: DocumentPage, objectId: string
@@ -20198,8 +21225,10 @@ export interface CarriedElectronMarkPlacement extends ElectronMarkCarryPlacement
 /**
  * Where the marks molecule `before` owns on `page` go when it is redrawn as `after` (same atom ids,
  * new positions, `after`'s own frame and rotation): Spin 3D flatten and its live overlay, X/Y
- * rotation of a stored 3D model, and 3D clean-up all use this, so the overlay paints each mark where
- * the commit puts it. Which marks travel, and what they must keep off (`after`'s atoms, bonds and
+ * rotation of a stored 3D model, and 3D clean-up all use this, so each mark sits beside the atom it
+ * follows. For a molecule not turned on the page the overlay paints each mark where the commit puts
+ * it; for a turned one the overlay draws unturned and the commit uses the turned frame, so the live
+ * and committed page positions differ, each beside its displayed atom. Which marks travel, and what they must keep off (`after`'s atoms, bonds and
  * the labels it draws, and every other molecule on `page`), is gathered here; where they go is
  * layout-engine's `carryElectronMarksToRedrawnMolecule`, the one copy of that math. Positions only:
  * no chemistry.
@@ -20236,17 +21265,19 @@ export function spinFlattenedMoleculeFrame(molecule: MoleculeObject, atoms: Mole
 /**
  * Where the Spin 3D live overlay paints the marks of `source` for its projected atoms `atoms`: the
  * placement flatten commits for those atoms (`carriedElectronMarkPlacements` in
- * `spinFlattenedMoleculeFrame`), so each mark is painted at the page position release stores it at.
- * For a molecule turned on the page (rotation not 0) that is the turned position, while the overlay
- * itself draws the projection unturned (a mismatch of the overlay drawing, not of the marks).
- * Release still moves everything by the page clamp when flatten has to pull the molecule into the page.
+ * `spinFlattenedMoleculeFrame`), read in the frame the overlay draws them in. The overlay draws the
+ * projection unturned (its bonds at rotation 0, its atom labels at the projected points), so the
+ * marks are placed with rotation 0 too: each sits beside the live atom it belongs to. For a molecule
+ * not turned on the page that is exactly the page position release stores; a turned one is turned by
+ * release, and each mark goes with its atom. Release also moves everything by the page
+ * clamp when flatten has to pull the molecule into the page.
  */
 export function spinOverlayCarriedMarkPlacements(
   page: DocumentPage,
   source: MoleculeObject,
   atoms: MoleculeAtom[]
 ): Map<string, CarriedElectronMarkPlacement> {
-  return carriedElectronMarkPlacements(page, source, spinFlattenedMoleculeFrame(source, atoms));
+  return carriedElectronMarkPlacements(page, source, { ...spinFlattenedMoleculeFrame(source, atoms), rotation: 0 });
 }
 
 /** Patches that carry `before`'s marks to `after` (see `carriedElectronMarkPlacements`). Legacy atom
@@ -20832,12 +21863,23 @@ function flattenNativeMoleculeDepth(molecule: MoleculeObject): MoleculeObject {
   };
 }
 
-function cleanUpNativeMoleculeGeometry2d(molecule: MoleculeObject): MoleculeObject {
+/** Clean Up's polygon-and-tree layout of one molecule, and what laying it out found. */
+interface NativeCleanupLayout {
+  molecule: MoleculeObject;
+  /** A component had more than `CLEANUP_UNTANGLE_MAX_ATOMS` atoms, so it kept its first layout
+   *  without the untangling search. */
+  oversized: boolean;
+  /** The laid-out molecule's label boxes (page coordinates, molecule atom indices), when the
+   *  untangling search already planned them for every atom; the refusal check reuses them. */
+  labelBoxes?: readonly LayoutLabelBox[];
+}
+
+function cleanUpNativeMoleculeLayout2d(molecule: MoleculeObject): NativeCleanupLayout {
   if (molecule.atoms.length <= 1 || molecule.bonds.length === 0) {
-    return withNativeMoleculeTransform(
+    return { molecule: withNativeMoleculeTransform(
       normalizeNativeMoleculeGeometry(flattenNativeMoleculeDepth(molecule)),
       defaultNativeMoleculeTransform
-    );
+    ), oversized: false };
   }
 
   const atomById = new Map(molecule.atoms.map((atom) => [atom.id, atom]));
@@ -20848,8 +21890,14 @@ function cleanUpNativeMoleculeGeometry2d(molecule: MoleculeObject): MoleculeObje
   // to the molecule STYLE's bond length — the one standard the engine route also uses — so a
   // molecule in a style with a longer or shorter bond comes out at that length, not the default.
   const styleScale = nativeDrawingStyleFromObjectStyle(molecule.style).bondLengthPx / nativeBondLength;
+  // Kekulé orders for label planning, resolved once (only when a search needs labels).
+  let resolution: ReturnType<typeof nativeBondOrderResolution> | undefined;
+  let oversized = false;
+  let labelBoxes: LayoutLabelBox[] | undefined;
+  const components = nativeComponents(molecule.atoms, adjacency);
+  const moleculeIndex = new Map(molecule.atoms.map((atom, i) => [atom.id, i]));
 
-  nativeComponents(molecule.atoms, adjacency).forEach((componentIds) => {
+  components.forEach((componentIds) => {
     const componentAtomSet = new Set(componentIds);
     const componentAtoms = componentIds
       .map((atomId) => atomById.get(atomId))
@@ -20864,21 +21912,34 @@ function cleanUpNativeMoleculeGeometry2d(molecule: MoleculeObject): MoleculeObje
       return;
     }
     const componentCenter = averagePagePoint(componentAtoms);
-    const layout = cleanUpNativeMoleculeComponent2d({
+    const untangled = untangleNativeCleanupLayout(cleanUpNativeMoleculeComponent2d({
       componentAtoms,
       componentAtomSet,
       atomById,
       adjacency,
       bondByAtomPair
-    });
+    }), componentIds, componentBonds, cleanupComponentLabelBoxes(molecule, componentIds, styleScale, () => resolution ??=
+      nativeBondOrderResolution(molecule.atoms, molecule.bonds)));
+    const { layout } = untangled;
+    oversized ||= untangled.oversized;
     const layoutCenter = averagePagePoint([...layout.values()]);
+    const toPage = (x: number, y: number) => ({
+      x: componentCenter.x + (x - layoutCenter.x) * styleScale,
+      y: componentCenter.y + (y - layoutCenter.y) * styleScale
+    });
 
     layout.forEach((point, atomId) => {
-      nextAtomPoints.set(atomId, {
-        x: roundGeometryCoordinate(componentCenter.x + (point.x - layoutCenter.x) * styleScale),
-        y: roundGeometryCoordinate(componentCenter.y + (point.y - layoutCenter.y) * styleScale)
-      });
+      const page = toPage(point.x, point.y);
+      nextAtomPoints.set(atomId, { x: roundGeometryCoordinate(page.x), y: roundGeometryCoordinate(page.y) });
     });
+    // Labels are planned from the whole molecule, so a plan made while the other components were
+    // still where they were drawn is reused only when there are no other components.
+    if (components.length === 1 && untangled.labelBoxes) {
+      labelBoxes = untangled.labelBoxes.map(box => ({
+        ...toPage(box.x, box.y), atom: moleculeIndex.get(componentIds[box.atom]!)!,
+        width: box.width * styleScale, height: box.height * styleScale
+      }));
+    }
   });
 
   const atoms = molecule.atoms.map((atom) => {
@@ -20904,7 +21965,89 @@ function cleanUpNativeMoleculeGeometry2d(molecule: MoleculeObject): MoleculeObje
     }),
     defaultNativeMoleculeTransform
   );
-  return { ...cleaned, bonds: reconcileRingDoubleBondSides(molecule, cleaned, undefined, { repairStationaryOffsets: true }) };
+  return {
+    molecule: { ...cleaned, bonds: reconcileRingDoubleBondSides(molecule, cleaned, undefined, { repairStationaryOffsets: true }) },
+    oversized,
+    ...(labelBoxes ? { labelBoxes } : {})
+  };
+}
+
+/**
+ * The most atoms one connected piece may have for Clean Up to untangle its layout (the search in
+ * `untangleNativeCleanupLayout`). A larger piece keeps its first layout; if that layout has
+ * contacts, crossings or label collisions the drawing does not, Clean Up keeps the drawing and
+ * its status names this limit (`cleanUpLayoutRefusal`).
+ */
+const CLEANUP_UNTANGLE_MAX_ATOMS = 400;
+
+/**
+ * The polygon-and-tree layout picks each chain's zigzag from the drawing one atom at a time,
+ * without looking at the rest of the molecule, so two chains (aspirin's ortho ester and acid)
+ * can land on the same lattice point, cross, or run their atom labels into each other. When that
+ * happens, reflect whole branches about the bond that carries them (`untangleLayoutBranches`), so
+ * every bond length and angle stays ideal. A reflection never moves a wedged or hashed
+ * stereocenter or its neighbors, and never pivots on a double bond. A layout with no defects is
+ * returned untouched. `labelBoxes` comes back when the search planned every atom's label for the
+ * layout it returns (layout units, component indices).
+ */
+function untangleNativeCleanupLayout(
+  layout: ReadonlyMap<string, PagePoint>,
+  componentIds: readonly string[],
+  componentBonds: readonly MoleculeBond[],
+  labelBoxes: (points: readonly PagePoint[], atoms: readonly number[]) => readonly LayoutLabelBox[]
+): { layout: ReadonlyMap<string, PagePoint>; oversized: boolean; labelBoxes?: readonly LayoutLabelBox[] } {
+  if (componentIds.length > CLEANUP_UNTANGLE_MAX_ATOMS) return { layout, oversized: true };
+  if (componentIds.length < 4 || componentIds.some(id => !layout.has(id))) return { layout, oversized: false };
+  const index = new Map(componentIds.map((id, i) => [id, i]));
+  const bonds = componentBonds.map(bond => ({ from: index.get(bond.fromAtomId)!, to: index.get(bond.toAtomId)! }));
+  const stereocenters = new Set(componentBonds.flatMap(bond =>
+    bond.display?.bondStyle === "wedge" || bond.display?.bondStyle === "hashed" ? [index.get(bond.fromAtomId)!] : []));
+  const branches = layoutReflectableBranches(componentIds.length, bonds, {
+    fixedBond: bond => componentBonds[bond]!.order === "double",
+    fixedAtom: atom => stereocenters.has(atom)
+  });
+  const points = componentIds.map(id => layout.get(id)!);
+  let planned: readonly LayoutLabelBox[] | undefined;
+  const untangled = untangleLayoutBranches(points, bonds, nativeBondLength, branches, {
+    labelBoxes, onLabelBoxes: boxes => { planned = boxes; }
+  });
+  return {
+    layout: untangled === points ? layout : new Map(componentIds.map((id, i) => [id, untangled[i]!])),
+    oversized: false,
+    ...(planned ? { labelBoxes: planned } : {})
+  };
+}
+
+/**
+ * Label boxes for a component laid out at the default bond length, as `untangleLayoutBranches`
+ * asks for them: the molecule is placed at the style's size (the size its labels are drawn at),
+ * the layout engine plans the requested atoms' labels, and the boxes come back in layout units.
+ */
+function cleanupComponentLabelBoxes(
+  molecule: MoleculeObject,
+  componentIds: readonly string[],
+  styleScale: number,
+  resolution: () => ReturnType<typeof nativeBondOrderResolution>
+): (points: readonly PagePoint[], atoms: readonly number[]) => readonly LayoutLabelBox[] {
+  const local = new Map(componentIds.map((id, i) => [id, i]));
+  const style = flatNativeMoleculeStyle(molecule);
+  return (points, atoms) => {
+    const placed: MoleculeObject = {
+      ...molecule,
+      style,
+      atoms: molecule.atoms.map(({ z: _z, ...atom }) => {
+        const i = local.get(atom.id);
+        return i === undefined ? atom : { ...atom, x: points[i]!.x * styleScale, y: points[i]!.y * styleScale };
+      })
+    };
+    const atomIds = new Set(atoms.map(i => componentIds[i]!));
+    return moleculeLayoutLabelBoxes(placed, { resolution: resolution(), atomIds }).flatMap(box => {
+      const i = local.get(molecule.atoms[box.atom]!.id);
+      return i === undefined ? [] : [{
+        atom: i, x: box.x / styleScale, y: box.y / styleScale, width: box.width / styleScale, height: box.height / styleScale
+      }];
+    });
+  };
 }
 
 function cleanUpNativeMoleculeComponent2d(input: {
@@ -20988,6 +22131,8 @@ function layoutNativeCleanupSubtree(input: {
   atomId: string;
   parentAtomId: string;
   directionAngle: number;
+  /** The turn, in radians, the bond into this atom made at its parent; undefined at a root or ring. */
+  incomingTurn?: number;
   componentAtomSet: ReadonlySet<string>;
   atomById: ReadonlyMap<string, MoleculeAtom>;
   adjacency: ReadonlyMap<string, readonly string[]>;
@@ -21014,20 +22159,27 @@ function layoutNativeCleanupSubtree(input: {
     componentAtomSet: input.componentAtomSet,
     adjacency: input.adjacency
   }).filter((neighborId) => !input.placed.has(neighborId));
+  // Children are placed around the bond as it lies in the NEW layout. Measuring the incoming
+  // direction from the old drawing instead mixed two frames: after a Spin 3D flatten the drawn
+  // bonds point anywhere, so a child could be folded back onto its parent's ring or siblings.
   const childAngles = cleanupChildAngles(
     input.atomId,
     input.parentAtomId,
     childIds,
     input.atomById,
-    input.bondByAtomPair
+    input.bondByAtomPair,
+    input.directionAngle + Math.PI,
+    input.incomingTurn
   );
 
   childIds.forEach((childId, index) => {
+    const directionAngle = childAngles[index] ?? input.directionAngle;
     layoutNativeCleanupSubtree({
       ...input,
       atomId: childId,
       parentAtomId: input.atomId,
-      directionAngle: childAngles[index] ?? input.directionAngle
+      directionAngle,
+      incomingTurn: signedAngleBetween(directionAngle, input.directionAngle)
     });
   });
 }
@@ -21137,7 +22289,9 @@ function cleanupChildAngles(
   parentAtomId: string,
   childIds: readonly string[],
   atomById: ReadonlyMap<string, MoleculeAtom>,
-  bondByAtomPair: ReadonlyMap<string, MoleculeBond>
+  bondByAtomPair: ReadonlyMap<string, MoleculeBond>,
+  placedIncomingAngle: number,
+  incomingTurn?: number
 ): readonly number[] {
   if (childIds.length === 0) {
     return [];
@@ -21149,23 +22303,50 @@ function cleanupChildAngles(
     return childIds.map(() => 0);
   }
 
-  const incomingAngle = Math.atan2(parentPoint.y - atomPoint.y, parentPoint.x - atomPoint.x);
+  // Candidates are built around the placed bond; the drawing only picks among them, by its turn
+  // relative to its own incoming bond (the drawn angle rotated into the layout frame).
+  const drawnIncomingAngle = Math.atan2(parentPoint.y - atomPoint.y, parentPoint.x - atomPoint.x);
+  const incomingAngle = placedIncomingAngle;
+  const frameTurn = incomingAngle - drawnIncomingAngle;
+  const drawnAngle = (neighborId: string) => {
+    const angle = existingNeighborAngle(atomId, neighborId, atomById);
+    return angle === undefined ? undefined : angle + frameTurn;
+  };
   const idealAngle = idealNativeCleanupAngleRadians(atomId, bondByAtomPair);
   if (childIds.length === 1) {
     const candidates = idealAngle === Math.PI
       ? [incomingAngle + Math.PI]
       : [incomingAngle + idealAngle, incomingAngle - idealAngle];
-    return [chooseCandidateAngle(existingNeighborAngle(atomId, childIds[0], atomById), candidates)];
+    const drawn = drawnAngle(childIds[0]);
+    // A chain drawn straight through this atom prefers neither turn. Picking the first every time
+    // curled a straight chain into a ring of contacts; zigzag instead, turning against the turn
+    // into this atom.
+    if (candidates.length === 2 && drawn !== undefined && incomingTurn !== undefined &&
+      Math.abs(incomingTurn) > CLEANUP_STRAIGHT_TOLERANCE_RADIANS &&
+      // A bend of d off straight puts the drawn bond 2d nearer one candidate than the other.
+      Math.abs(angularDistance(candidates[0]!, drawn) - angularDistance(candidates[1]!, drawn)) < 2 * CLEANUP_STRAIGHT_TOLERANCE_RADIANS) {
+      const forward = incomingAngle + Math.PI;
+      return [candidates.find(candidate => Math.sign(signedAngleBetween(candidate, forward)) === -Math.sign(incomingTurn)) ?? candidates[0]!];
+    }
+    return [chooseCandidateAngle(drawn, candidates)];
   }
 
   if (childIds.length === 2 && idealAngle !== Math.PI) {
     const candidates = [incomingAngle + idealAngle, incomingAngle - idealAngle];
-    return assignAnglesToNeighbors({ atomId, neighborIds: childIds, candidateAngles: candidates, atomById });
+    return assignAnglesToNeighbors({ atomId, neighborIds: childIds, candidateAngles: candidates, atomById, frameTurn });
   }
 
   const forwardAngle = incomingAngle + Math.PI;
   const candidates = branchAnglesAroundPreferred(forwardAngle, childIds.length);
-  return assignAnglesToNeighbors({ atomId, neighborIds: childIds, candidateAngles: candidates, atomById });
+  return assignAnglesToNeighbors({ atomId, neighborIds: childIds, candidateAngles: candidates, atomById, frameTurn });
+}
+
+/** A drawn chain bent by less than this (either way, in radians) counts as straight. */
+const CLEANUP_STRAIGHT_TOLERANCE_RADIANS = Math.PI / 180;
+
+/** `angle` minus `from`, wrapped into (-pi, pi]. */
+function signedAngleBetween(angle: number, from: number): number {
+  return Math.atan2(Math.sin(angle - from), Math.cos(angle - from));
 }
 
 function orderedCleanupNeighbors(input: {
@@ -21224,10 +22405,13 @@ function assignAnglesToNeighbors(input: {
   neighborIds: readonly string[];
   candidateAngles: readonly number[];
   atomById: ReadonlyMap<string, MoleculeAtom>;
+  /** Rotation from the drawing's frame into the candidates' frame. */
+  frameTurn?: number;
 }): readonly number[] {
   const remainingCandidates = [...input.candidateAngles];
   return input.neighborIds.map((neighborId) => {
-    const existingAngle = existingNeighborAngle(input.atomId, neighborId, input.atomById);
+    const drawn = existingNeighborAngle(input.atomId, neighborId, input.atomById);
+    const existingAngle = drawn === undefined ? undefined : drawn + (input.frameTurn ?? 0);
     if (remainingCandidates.length === 0) {
       return existingAngle ?? 0;
     }
@@ -22255,13 +23439,11 @@ export async function copyAsSmiles(document: ChemDraftDocument, warningsOut?: st
 }
 
 /**
- * The copy scope as one merged molfile. A group label whose bonds fit it is written out as its atoms
- * inside a superatom (`SUP`) S-group carrying the label. `warningsOut` receives the writer's
- * lossy-emission notes (V2000 flattens dative bonds to single; any other label — a placeholder,
- * unrecognized text, a flagged group, a bonded "Ar" — writes as a dummy atom) — V3000 keeps dative
- * bonds as coordination type 9 and stays silent about them.
- * Serialization only: clipboard commands use copyAsMolfileForExport to verify the final bytes.
- * External copies default to Angstrom units; identifier computation requests raw coordinates.
+ * The copy scope as one merged molfile. Expanded groups carry their label in a superatom (`SUP`)
+ * S-group. Labels spelling one heavy atom and its hydrogens use the element and an explicit valence.
+ * `warningsOut` reports labels written as dummy atoms and dative bonds flattened to single in V2000.
+ * Clipboard commands use copyAsMolfileForExport to verify the final bytes. External copies default
+ * to Angstrom units, and identifier computation requests raw coordinates.
  */
 export function copyAsMolfile(
   document: ChemDraftDocument,
@@ -22278,6 +23460,13 @@ export function copyAsMolfile(
   // Valid group labels are written as their atoms, each wrapped in a superatom S-group carrying
   // the label, so a reader that contracts abbreviations still shows "OMe".
   const { molecule: merged, expansions, placeholderAtoms } = expandNativeMoleculeLabelGroups(scoped);
+  for (const atom of merged.atoms) {
+    if ((atom.markRadicals ?? 0) <= 0 || placeholderAtoms.has(atom.id)) continue;
+    const spelled = nativeSingleHeavyElementLabelValence(atom.element);
+    if (spelled && spelled.element !== atom.element) {
+      placeholderAtoms.set(atom.id, "it carries radical electrons, so its stated hydrogen count cannot be preserved");
+    }
+  }
   const writerWarnings: string[] = [];
   const repeatWarnings: ExportWarning[] = [];
   const repeatUnitGroups = repeatUnitMolfileGroups(document, molecules, repeatWarnings, { merged: true, expansions });
@@ -22301,6 +23490,7 @@ export function copyAsMolfile(
     kekuleBondOrders: nativeBondOrderResolution(merged.atoms, merged.bonds).kekuleOrders,
     superatomGroups: expansions,
     repeatUnitGroups,
+    spellLabel: nativeSingleHeavyElementLabelValence,
     placeholderAtoms
   };
   try {
@@ -23448,32 +24638,6 @@ function nativeMoleculeAfterPartDelete(
   return refreshNativeSingleBondGraph(molecule, atoms, bonds);
 }
 
-export function refreshNativeSingleBondGraph(
-  molecule: MoleculeObject,
-  atoms: readonly MoleculeAtom[],
-  bonds: readonly MoleculeBond[]
-): MoleculeObject {
-  // Clear import hints before deriving labels, formula, validation and the stored structure.
-  atoms = clearChangedAtomHydrogenHints(molecule, atoms, bonds);
-  // Every label and bond edit passes here, and no layout change does: record the side each
-  // side-dependent label ("SCN") was written with, so later moves, rotations and flips keep it.
-  atoms = withNativeLabelBondSides({ atoms: [...atoms], bonds: [...bonds] }).atoms;
-  const storedSmiles = tryNativeSingleBondGraphSmiles(atoms, bonds);
-  return normalizeNativeMoleculeGeometry({
-    ...molecule,
-    // `structure` is re-derived as SMILES here, so the format must say so. Leaving an imported
-    // molfile format in place would hand SMILES text to a molfile parser — the plugin selection
-    // snapshot and the Ketcher adapter both choose their parser from this field.
-    structureFormat: "smiles",
-    // The schema requires a string. Empty means unavailable, never a stale or single-collapsed
-    // SMILES; export recomputes from the graph and reports the unknown bond ids.
-    structure: "smiles" in storedSmiles ? storedSmiles.smiles : "",
-    chemistry: nativeSingleBondGraphMetadata(atoms, bonds),
-    atoms: [...atoms],
-    bonds: [...bonds]
-  });
-}
-
 function syncMoleculePreviewFromEditorSave(
   previous: MoleculeObject,
   saved: MoleculeObject
@@ -23956,7 +25120,7 @@ function reorderMoleculeBonds(
   return reordered;
 }
 
-function atomChargeLabelSuffix(charge: number): string {
+export function atomChargeLabelSuffix(charge: number): string {
   if (charge === 0) {
     return "";
   }

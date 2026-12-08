@@ -199,3 +199,15 @@ transform into an `updateObject` operation using its `changes` field. Match the
 `insertionSources` by local object ID and pass the corresponding batch operation index
 and `sourceSmiles` in `expectedStructures`. Write through `documents.applyRequestPatch` to
 get the committed IDs and the host's scope and chemistry checks.
+
+### Companion handoff in 0.1.29
+
+Declare parameters and named XYZ inputs in the companion pipeline. Submit a single build or up to
+six candidates under one confirmation. A batch keeps successful outputs available until the owning
+invocation ends, and `apps.openCompanionOutput` opens at most one. A host-routed shared assistant
+tool uses the same handoff permissions. The native Build/Send confirmation and the candidate-list confirmation
+have an unchecked-by-default **Remember this decision** box. An unchecked answer asks again next time;
+a checked approval or refusal is lasting, covers menu and assistant runs, and is revocable under
+**App handoff consents** in the Plugin Manager. A remembered approval still shows a warnings-only Continue/Cancel
+box when a request carries warnings.
+See the [plugin authoring guide](../../docs/plugin-architecture/AUTHORING.md#shared-assistant-tools-and-companion-batches).

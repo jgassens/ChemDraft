@@ -37,6 +37,7 @@ const BITMAP_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="60" height="3
 /** The webview's decoders: the JPEG converter returns a real 1 × 1 PNG, and every check decodes. */
 const decoders: DroppedImageDecoders = {
   rasterToPng: async () => ({ png: pngBytes(), width: 1, height: 1, sourceWidth: 1, sourceHeight: 1, downscaled: false }),
+  rasterToJpeg: async () => { throw new Error("no JPEG here is over the side cap"); },
   decodeCheck: async () => ({ width: 1, height: 1 })
 };
 
@@ -61,7 +62,9 @@ async function scene(): Promise<Scene> {
   const { document: dropped, objectIds: ids } = insertDroppedImages(base, images, { x: 200, y: 200 });
   // Move, resize and rotate, differently for each picture.
   let edited = moveDocumentObjects(dropped, [ids[0]!], 17, 23);
-  edited = scaleDocumentObjectsAroundPoint(edited, [ids[1]!], { x: 224, y: 224 }, 30, 20);
+  const second = pictures(dropped)[1]!;
+  edited = scaleDocumentObjectsAroundPoint(edited, [ids[1]!],
+    { x: second.x + second.width / 2, y: second.y + second.height / 2 }, 30, 20);
   edited = scaleDocumentObjectsAroundPoint(edited, [ids[2]!], { x: 300, y: 300 }, 1.5, 0.5);
   edited = applyPatch(edited, { op: "updateObject", objectId: ids[0]!, changes: { rotation: 30 } });
   edited = applyPatch(edited, { op: "updateObject", objectId: ids[2]!, changes: { rotation: -45 } });

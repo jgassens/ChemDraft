@@ -124,8 +124,10 @@ machines", which the asset check requires to be attached.
    optionally enter a tracked repository notes path in `notes_file`. The CLI equivalent is:
 
    ```text
-   gh workflow run windows-release.yml --ref vX.Y.Z -f ref=vX.Y.Z -f upload_to_release=vX.Y.Z -f notes_file=release-notes/windows-X.Y.Z.md
+   gh workflow run windows-release.yml --ref vX.Y.Z -f ref=vX.Y.Z -f upload_to_release=vX.Y.Z -f notes_file=release-notes/windows-X.Y.Z-update.md
    ```
+
+   The `-update.md` file is the short text the update prompt shows (keep it to a few lines with a link to the GitHub release), while `windows-X.Y.Z.md` holds the full notes for the release body.
 
    Omit optional inputs when unused. A full commit SHA is also accepted for `ref`, provided the
    selected workflow branch/tag resolves to that same commit. Matching the dispatched workflow

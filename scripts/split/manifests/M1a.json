@@ -1,0 +1,32 @@
+{
+  "step": "M1a",
+  "files": {
+    "types/canvasTypes.ts": [
+      "PalettePosition",
+      "ClientPoint",
+      "NativeTextEditorChange",
+      "ObjectPointerEvent",
+      "ObjectMouseEvent",
+      "PaletteDragState",
+      "WebKitGestureEvent",
+      "RulerFrame"
+    ],
+    "types/selectionTypes.ts": [
+      "NativeMoleculeSelectionPart",
+      "NativeMoleculeRingSelectionItem",
+      "NativeMoleculeTransformableSelectionPart",
+      "NativeMoleculeRingSelectionPart",
+      "NativeMoleculeRingSetSelectionPart",
+      "ToolbarStyleTargetSnapshot",
+      "NativeMoleculeSelectionDragIntent",
+      "SelectionMarqueeState",
+      "SelectionLassoState",
+      "ObjectContextMenuState",
+      "ContextMenuSelection",
+      "BondDepthMenuCrossing",
+      "BondDepthCommandId",
+      "BondDepthContext",
+      "LayerCommandSelectionResult"
+    ]
+  }
+}

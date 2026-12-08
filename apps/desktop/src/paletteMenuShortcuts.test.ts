@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
-import { NATIVE_MENU_COMMAND_IDS } from "./paletteMenuShortcuts";
+import { NATIVE_MENU_COMMAND_IDS, paletteLeavesChordToNativeMenu } from "./paletteMenuShortcuts";
 
 const readNative = (path: string) => readFileSync(fileURLToPath(new URL(`../src-tauri/${path}`, import.meta.url)), "utf8");
 
@@ -16,9 +16,22 @@ it("keeps palette native-menu routes exactly in step with Rust, including named 
   });
   expect(ids.length).toBeGreaterThan(0);
   expect([...NATIVE_MENU_COMMAND_IDS].sort()).toEqual(ids.sort());
-  for (const command of ["view.zoomIn", "view.zoomOut", "document.nextTab", "document.previousTab", "document.closeTab"]) {
+  for (const command of ["document.nextTab", "document.previousTab", "document.closeTab"]) {
     expect(NATIVE_MENU_COMMAND_IDS.has(command), command).toBe(false);
   }
+});
+
+it("forwards the View menu's zoom keys from a palette itself, on macOS too", () => {
+  // The native items carry Shift+Cmd+. / Shift+Cmd+, which AppKit need not match against the
+  // ">" / "<" those presses report, so palettes keep forwarding zoom keys as they did before.
+  for (const command of ["view.zoomIn", "view.zoomOut", "view.zoomPercent.100"]) {
+    expect(NATIVE_MENU_COMMAND_IDS.has(command), command).toBe(true);
+    for (const platform of ["macos", "windows", "linux"] as const) {
+      expect(paletteLeavesChordToNativeMenu(command, platform), `${command} ${platform}`).toBe(false);
+    }
+  }
+  expect(paletteLeavesChordToNativeMenu("view.toggleRulers", "macos")).toBe(true);
+  expect(paletteLeavesChordToNativeMenu("view.toggleRulers", "windows")).toBe(false);
 });
 
 it("makes a released palette non-focusable even when the foreground hand-back fails", () => {

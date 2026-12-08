@@ -8,6 +8,7 @@ import { filterToolbarCustomizationCommands } from "../toolbars/toolbarCustomiza
 import { registerVibeCodeStarter, VIBE_CODE_STARTER_COMMAND_ID, VIBE_CODE_SAVE_COMMAND_ID, vibeCodeStarterCommand } from "../commands/vibeCodeStarter";
 import { save } from "../nativeFileDialog";
 import { gatherThisComputer, PLUGIN_STARTER_FILENAME, type VibeCodeStarterSaveOptions } from "./vibeCodeStarter";
+import { readMainWindowSources } from "../testSupport/mainWindowSources";
 
 const native = vi.hoisted(() => ({
   save: vi.fn(), write: vi.fn(), documents: vi.fn(), join: vi.fn(), version: vi.fn(), appData: vi.fn(), invoke: vi.fn()
@@ -119,7 +120,7 @@ describe("plugin starter command", () => {
   });
 
   it("uses the tested binding and existing save helpers in MainWindow and offers Customize the registered starter", () => {
-    const main = readFileSync(new URL("../MainWindow.tsx", import.meta.url), "utf8");
+    const main = readMainWindowSources();
     expect(main).toContain("registerVibeCodeStarter(register, {");
     expect(main).toContain("pickSavePath: pickNativeExportPath");
     expect(main).toContain("writeText: writeNativeTextFile");

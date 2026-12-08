@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   clipboardPayloadFromDataTransfer,
+  readClipboardPayload,
   normalizeClipboardWriteTextItems,
   pngWithPhysicalDensity,
   writeClipboardDataTransfer,
@@ -9,6 +10,8 @@ import {
   writeClipboardText,
   writeClipboardTextItems
 } from "./clipboard";
+import { bytesToBase64 } from "./imageDrop/prepareDroppedImage";
+import { damagedDropFixture, testPng } from "./imageDrop/pngTestImages";
 
 const native = vi.hoisted(() => ({ desktop: true, invoke: vi.fn() }));
 vi.mock("./window-manager", () => ({ isDesktopRuntime: () => native.desktop }));
@@ -24,6 +27,26 @@ afterEach(() => {
 });
 
 describe("desktop clipboard bridge", () => {
+  it("skips a damaged PNG from the native payload with the drop's reason", async () => {
+    const bytes = damagedDropFixture("r8-damaged.png");
+    native.invoke.mockResolvedValue({ types: ["image/png"], textItems: [],
+      imageItems: [{ type: "image/png", bytesBase64: bytesToBase64(bytes) }] });
+    const payload = await readClipboardPayload();
+    expect(native.invoke).toHaveBeenCalledOnce();
+    expect(native.invoke).toHaveBeenCalledWith("read_clipboard_payload");
+    expect(payload).not.toHaveProperty("imageItems");
+    expect(payload.skippedImageItems).toEqual([{ type: "image/png", byteLength: bytes.length,
+      reason: "the PNG could not be decoded: its image data is damaged." }]);
+  });
+
+  it("returns a native payload with an intact PNG unchanged", async () => {
+    const native_payload = { types: ["image/png"], textItems: [],
+      imageItems: [{ type: "image/png", bytesBase64: bytesToBase64(testPng({ width: 5, height: 4 })) }] };
+    native.invoke.mockResolvedValue(native_payload);
+    await expect(readClipboardPayload()).resolves.toBe(native_payload);
+    expect(native.invoke).toHaveBeenCalledOnce();
+  });
+
   it("extracts text items from paste event clipboard data", async () => {
     const payload = await clipboardPayloadFromDataTransfer({
       types: ["text/html", "text/plain", "public.svg-image"],

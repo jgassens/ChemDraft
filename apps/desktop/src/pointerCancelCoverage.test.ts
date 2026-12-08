@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readMainWindowSources } from "./testSupport/mainWindowSources";
 import { describe, expect, it } from "vitest";
 
 /**
@@ -23,7 +23,7 @@ import { describe, expect, it } from "vitest";
  *    with it would pass. It now requires one of the three disposal forms this file actually uses.
  */
 describe("pointer-cancel coverage", () => {
-  const source = readFileSync("apps/desktop/src/MainWindow.tsx", "utf8");
+  const source = readMainWindowSources();
 
   /**
    * The executable body of a `const <name> = useCallback(`, stopping at its dependency array.

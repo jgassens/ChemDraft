@@ -1,0 +1,36 @@
+{
+  "step": "M9",
+  "files": {
+    "canvas/artEditHandleModel.ts": [
+      "graphicPathEditStatus",
+      "graphicPathEditDragIsSemanticArc",
+      "nativeGraphicPathEditPointFromProjectedDrag",
+      "nativeGraphicLocalPointFromProjectedDrag",
+      "nativeGraphicCornerRadiusPointFromProjectedDrag",
+      "graphicCornerRadiusReadoutValue",
+      "graphicArcSweepRadiansLabel",
+      "isSemanticCircularGraphicArc",
+      "isNativeArtLineFamilyGraphic",
+      "graphicObjectHasDirectEditChrome",
+      "isLinearGradientHandleId",
+      "graphicGradientHandleStatusName",
+      "GraphicGradientHandleObject",
+      "projectGraphicGradientHandlePoint",
+      "graphicShowsArrowheadSizeHandles",
+      "graphicSystemReadoutTransform",
+      "GraphicPathSegmentHitPlan",
+      "graphicPathSegmentHitPlans",
+      "graphicPathSegmentHitPathD",
+      "bezierControlHandlePlans",
+      "graphicPathNodeIndexFromEditHandle",
+      "defaultBezierControlPoint"
+    ],
+    "canvas/ArtEditHandles.tsx": [
+      "GraphicEyedropperTargetOverlay",
+      "GraphicCornerRadiusHandle",
+      "GraphicLinearGradientHandles",
+      "GraphicRadialGradientHandles",
+      "GraphicPathEditHandles"
+    ]
+  }
+}

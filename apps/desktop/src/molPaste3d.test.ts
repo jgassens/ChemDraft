@@ -1,0 +1,415 @@
+import { beforeAll, describe, expect, it, vi } from "vitest";
+import { inspectClipboardPayload, parseMolfileGraph } from "@chemdraft/clipboard-adapter";
+import { serializeDocument } from "@chemdraft/chem-core";
+import { chemicalIdentitySource, molfileHasDepth } from "@chemdraft/document-workflow-core";
+import * as rdkitAdapter from "@chemdraft/rdkit-adapter";
+import { compositionFromRdkitJson, ensureRdkit, type RdkitMinimalModule } from "@chemdraft/rdkit-adapter";
+import {
+  applyClipboardPastePayload, copyAsMolfileForExport, createPhase4Document, getSelectedMolecule, normalizeCommittedDocument,
+  openNativeDocument
+} from "./documentWorkflow";
+import { loadRdkitWithAppLoader } from "./plugins/rdkitAppLoader";
+import { installDomRdkitLoader } from "./testSupport/rdkitIdentity";
+
+vi.mock("./rdkitWasmLoader", () => ({ registerRdkitWasmLoader: vi.fn() }));
+vi.mock("./plugins/rdkitAppLoader", async importOriginal => {
+  const original = await importOriginal<typeof import("./plugins/rdkitAppLoader")>();
+  return { loadRdkitWithAppLoader: vi.fn(original.loadRdkitWithAppLoader) };
+});
+
+type AtomRow = [x: number, y: number, z: number, element: string];
+type BondRow = [from: number, to: number, order: number, stereo: number];
+const depthAtoms: AtomRow[] = [
+  [0, 0, 0, "C"], [1, 0, 0, "F"], [-0.5, 0.866, 0, "Cl"], [-0.5, -0.866, 0, "Br"], [0.3, 0.25, 1, "I"]
+];
+const depthBonds: BondRow[] = [[1, 2, 1, 0], [1, 3, 1, 0], [1, 4, 1, 0], [1, 5, 1, 0]];
+const coordinate = (value: number) => value.toFixed(4).padStart(10);
+const column = (value: number) => String(value).padStart(3);
+const atomLine = ([x, y, z, element]: AtomRow) =>
+  `${coordinate(x)}${coordinate(y)}${coordinate(z)} ${element.padEnd(3)} 0  0  0  0  0  0  0  0  0  0  0  0`;
+const bondLine = (bond: BondRow) => `${bond.map(column).join("")}  0  0  0`;
+function v2000(name: string, atoms: AtomRow[], bonds: BondRow[], properties: string[] = []): string {
+  return [
+    name, `  ChemDraft         ${name === "Depth" ? "2D" : "3D"}`, "",
+    `${column(atoms.length)}${column(bonds.length)}  0  0  0  0  0  0  0  0999 V2000`,
+    ...atoms.map(atomLine), ...bonds.map(bondLine), ...properties, "M  END", ""
+  ].join("\n");
+}
+const depth = v2000("Depth", depthAtoms, depthBonds);
+const mirror = v2000("Mirror", [...depthAtoms.slice(0, 4), [0.3, 0.25, -1, "I"]], depthBonds);
+const deuterated = v2000("Explicit deuterium", depthAtoms.map(([x, y, z, element]) =>
+  [x, y, z, element === "F" ? "D" : element]), depthBonds);
+const carbonChain = v2000("No stereocenters", [[0, 0, 0, "C"], [1.5, 0, 0, "C"], [2.2, 1.28, 0, "C"], [3.2, 1.5, 1.1, "C"]],
+  [[1, 2, 1, 0], [2, 3, 1, 0], [3, 4, 1, 0]]);
+const agree = v2000("Agree", depthAtoms, [...depthBonds.slice(0, 3), [1, 5, 1, 1]]);
+const disagree = v2000("Disagree", depthAtoms, [...depthBonds.slice(0, 3), [1, 5, 1, 6]]);
+const alkene = v2000("E alkene", [[-1.45, 0, 1.1, "F"], [-0.75, 0, 0, "C"], [0.75, 0, 0, "C"], [1.45, 0, -1.1, "F"]],
+  [[1, 2, 1, 0], [2, 3, 2, 0], [3, 4, 1, 0]]);
+const fragments = v2000("Two fragments", [...depthAtoms, [4, 0, 0, "C"], [5.5, 0, 0, "N"]],
+  [...depthBonds, [6, 7, 1, 0]], ["M  CHG  1   7   1"]);
+const secondConflict = v2000("Second conflict", [...depthAtoms, ...depthAtoms],
+  [...depthBonds, [6, 7, 1, 0], [6, 8, 1, 0], [6, 9, 1, 0], [6, 10, 1, 6]]);
+function v3000Block(name: string, atoms: AtomRow[], bonds: BondRow[], groups: string[] = []): string {
+  return [
+    name, "  ChemDraft         3D", "", "  0  0  0     0  0            999 V3000",
+    "M  V30 BEGIN CTAB", `M  V30 COUNTS ${atoms.length} ${bonds.length} ${groups.length} 0 0`, "M  V30 BEGIN ATOM",
+    ...atoms.map(([x, y, z, element], i) => `M  V30 ${i + 1} ${element} ${x} ${y} ${z} 0`),
+    "M  V30 END ATOM", "M  V30 BEGIN BOND",
+    ...bonds.map(([from, to, order, stereo], i) => `M  V30 ${i + 1} ${order} ${from} ${to}${stereo ? ` CFG=${stereo}` : ""}`),
+    "M  V30 END BOND",
+    ...(groups.length ? ["M  V30 BEGIN SGROUP", ...groups.map(group => `M  V30 ${group}`), "M  V30 END SGROUP"] : []),
+    "M  V30 END CTAB", "M  END", ""
+  ].join("\n");
+}
+const v3000 = v3000Block("V3000", depthAtoms, depthBonds);
+const withDepthSpread = (first: number, last: number) =>
+  v3000Block("Small depth spread", [[0, 0, first, "C"], [1.5, 0, last, "O"]], [[1, 2, 1, 0]]);
+const alleneAtoms: AtomRow[] = [[-2, 1, 0, "C"], [-1, 0, 0, "C"], [0, 0, 0, "C"], [1, 0, 0, "C"], [2, 0, 1, "C"]];
+const alleneBonds: BondRow[] = [[1, 2, 1, 0], [2, 3, 2, 0], [3, 4, 2, 0], [4, 5, 1, 0]];
+const allene = v2000("Allene", alleneAtoms, alleneBonds);
+const alleneMirror = v2000("Allene mirror", alleneAtoms.map(([x, y, z, element]) => [x, y, -z, element]), alleneBonds);
+const achiralAllene = v2000("Achiral allene", alleneAtoms.slice(1), [[1, 2, 2, 0], [2, 3, 2, 0], [3, 4, 1, 0]]);
+const symmetricAllene = v2000("Equivalent methyl ligands", [...alleneAtoms, [-2, -1, 0, "C"]],
+  [...alleneBonds, [2, 6, 1, 0]]);
+const longCumulene = v2000("Long cumulene", [...alleneAtoms.slice(0, 4), [2, 0, 0, "C"], [3, 0, 0, "C"], [4, 0, 1, "C"]],
+  [...alleneBonds.slice(0, 3), [4, 5, 2, 0], [5, 6, 2, 0], [6, 7, 1, 0]]);
+const geometricCumulene = v2000("Geometric cumulene", [...alleneAtoms.slice(0, 4), [2, 0, 0, "C"], [3, 1, 0.5, "C"]],
+  [...alleneBonds.slice(0, 3), [4, 5, 2, 0], [5, 6, 1, 0]]);
+
+function benzeneBlock(substituted: boolean, alternate: boolean, reverse: boolean): string {
+  const atoms: AtomRow[] = Array.from({ length: 6 }, (_, index) => {
+    const angle = index * Math.PI / 3;
+    return [1.4 * Math.cos(angle), Math.sin(angle), 0.5 * Math.sin(angle), "C"];
+  });
+  const bonds: BondRow[] = atoms.map((_, index) => [index + 1, (index + 1) % 6 + 1, (index + Number(alternate)) % 2 + 1, 0]);
+  if (substituted) {
+    atoms.push([2.9, 0, 0, "C"]);
+    bonds.push([1, 7, 1, 0]);
+  }
+  const name = substituted ? "Toluene" : "Benzene";
+  if (!reverse) return v2000(name, atoms, bonds);
+  return v2000(name, atoms.reverse(), bonds.reverse().map(([from, to, order, stereo]) =>
+    [atoms.length + 1 - from, atoms.length + 1 - to, order, stereo]));
+}
+const naphthalene = v2000("Naphthalene",
+  [[0, 0, 0, "C"], [1, -0.5, -0.25, "C"], [1, -1.5, -0.75, "C"], [0, -2, -1, "C"],
+    [-1, -1.5, -0.75, "C"], [-1, -0.5, -0.25, "C"], [-1, 0.5, 0.25, "C"], [-1, 1.5, 0.75, "C"],
+    [0, 2, 1, "C"], [1, 1.5, 0.75, "C"]],
+  [[1, 2, 1, 0], [2, 3, 2, 0], [3, 4, 1, 0], [4, 5, 2, 0], [5, 6, 1, 0], [6, 1, 2, 0],
+    [1, 10, 1, 0], [10, 9, 2, 0], [9, 8, 1, 0], [8, 7, 2, 0], [7, 6, 1, 0]]);
+const source3d = (block: string) => block.replace(/^.*\n.*\n/, "ChemDraft MOL paste\n  ChemDraft         3D\n");
+const point = { x: 300, y: 250 };
+const depthSmiles = "F[C@@](Cl)(Br)I";
+const mirrorSmiles = "F[C@](Cl)(Br)I";
+const waiting = "3D MOL paste is waiting for the chemistry engine to load. Paste again in a moment.";
+const loadFailed = "3D MOL paste refused: the chemistry engine could not load. Paste again to retry.";
+const mismatch = "3D MOL paste refused: the drawing does not match the source chemistry or stereochemistry.";
+const axialRefusal = "3D MOL paste refused: allene (axial) stereo cannot be verified in a flat drawing.";
+
+let rdkit: RdkitMinimalModule;
+beforeAll(() => installDomRdkitLoader());
+
+function paste(text: string, document = createPhase4Document()) {
+  const payload = inspectClipboardPayload({ types: ["text/plain"], textItems: [{ type: "text/plain", text }] });
+  expect(payload.kind).toBe("molfile");
+  return applyClipboardPastePayload(document, payload, point);
+}
+
+function identity(text: string) {
+  const mol = rdkit.get_mol(text, JSON.stringify({ removeHs: false }));
+  if (!mol) throw new Error("RDKit could not read the fixture.");
+  try {
+    const { formula, formalCharge, atomCount, bondCount } = compositionFromRdkitJson(JSON.parse(mol.get_json!()));
+    return { smiles: mol.get_smiles!(), formula, formalCharge, atomCount, bondCount };
+  } finally { mol.delete(); }
+}
+
+function refuse(text: string, status: string, document = createPhase4Document()) {
+  const result = paste(text, document);
+  expect(result.status).toBe(status);
+  expect(result.warnings).toContainEqual(expect.objectContaining({ message: status }));
+  // MainWindow records an undo entry only for a changed document.
+  expect(result.document).toBe(document);
+  expect(result.document.selection).toBe(document.selection);
+  expect(result.selectedObjectId).toBeUndefined();
+}
+
+it("pastes equal and one-unit z spreads through the planar path with the engine cold", () => {
+  const planar = (lastZ: number) => v2000("Agree",
+    depthAtoms.map(([x, y, , element], index) => [x, y, index === 4 ? lastZ : 2, element]),
+    [...depthBonds.slice(0, 3), [1, 5, 1, 1]]);
+  for (const lastZ of [2, 2.0001]) {
+    const text = planar(lastZ);
+    expect(molfileHasDepth(parseMolfileGraph(text, { includeZ: true }).atoms)).toBe(false);
+    const result = paste(text);
+    expect(result.status).toBe("Pasted editable MOL V2000 structure");
+    const molecule = getSelectedMolecule(result.document)!;
+    expect(molecule.structure).toBe(text);
+    expect(molecule.bonds[3]?.display?.bondStyle).toBe("wedge");
+  }
+  expect(molfileHasDepth(parseMolfileGraph(planar(2.0002), { includeZ: true }).atoms)).toBe(true);
+  expect(loadRdkitWithAppLoader).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["V2000 blank z", v2000("Blank z", [[0, 0, 2, "C"], [1.5, 0, 2, "O"]], [[1, 2, 1, 0]])
+    .replace(coordinate(2) + " O", " ".repeat(10) + " O"), "V2000"],
+  ["V3000 missing z and map", withDepthSpread(2, 2).replace("2 O 1.5 0 2 0", "2 O 1.5 0"), "V3000"],
+  ["V3000 missing z", withDepthSpread(2, 2).replace("2 O 1.5 0 2 0", "2 O 1.5 0 0"), "V3000"],
+  ["V3000 tolerance boundary", withDepthSpread(2, 2.0001), "V3000"]
+])("pastes %s through the legacy flat reader while the engine is cold", (_name, text, version) => {
+  const result = paste(text);
+  expect(result.status).toBe(`Pasted editable MOL ${version} structure`);
+  const molecule = getSelectedMolecule(result.document)!;
+  expect(molecule.structure).toBe(text);
+  expect(molecule.atoms.map(atom => atom.element)).toEqual(["C", "O"]);
+  expect(molecule.bonds).toHaveLength(1);
+  expect(loadRdkitWithAppLoader).not.toHaveBeenCalled();
+});
+
+it("leaves the document alone during startup and retries a failed load on the next paste", async () => {
+  const document = paste(agree.replace(coordinate(1) + " I", coordinate(0) + " I")).document;
+  expect(document.selection.objectIds).toHaveLength(1);
+  let rejectLoad!: (error: Error) => void;
+  const stalled = new Promise<never>((_resolve, reject) => { rejectLoad = reject; });
+  const load = vi.mocked(loadRdkitWithAppLoader);
+  load.mockImplementationOnce(() => stalled);
+  refuse(depth, waiting, document);
+  refuse(depth, waiting, document);
+  expect(load).toHaveBeenCalledTimes(1);
+  rejectLoad(new Error("WASM unavailable"));
+  await stalled.catch(() => {});
+  // Let the app finish its failure handler before the next paste starts the retry.
+  await new Promise(resolve => setTimeout(resolve, 0));
+  load.mockResolvedValueOnce(rdkitAdapter);
+  refuse(depth, loadFailed, document);
+  expect(load).toHaveBeenCalledTimes(2);
+  await vi.waitFor(() => expect(paste(depth, document).status).toBe("Pasted editable MOL V2000 structure"));
+  expect(document.selection.objectIds).toHaveLength(1);
+  expect(load).toHaveBeenCalledTimes(2);
+});
+
+interface AcceptedFixture {
+  name: string;
+  block: string;
+  reference: string;
+  smiles: string;
+  wedge?: boolean;
+  formula?: string;
+  charge?: number;
+  atoms?: number;
+  bonds?: number;
+  version?: "v2000" | "v3000";
+}
+
+const accepted: AcceptedFixture[] = [
+  { name: "Depth", block: depth, reference: depth, smiles: depthSmiles, wedge: true },
+  { name: "V2000 CRLF", block: depth.replaceAll("\n", "\r\n"), reference: depth, smiles: depthSmiles, wedge: true },
+  { name: "Mirror", block: mirror, reference: mirror, smiles: mirrorSmiles, wedge: true },
+  { name: "explicit deuterium", block: deuterated, reference: deuterated, smiles: "[2H][C@@](Cl)(Br)I", formula: "CDBrClI", wedge: true },
+  { name: "Agree", block: agree, reference: agree, smiles: depthSmiles, wedge: true },
+  { name: "No stereocenters", block: carbonChain, reference: carbonChain, smiles: "CCCC", formula: "C4H10", atoms: 4, bonds: 3 },
+  { name: "Wedge on a non-stereocentre", block: carbonChain.replace(bondLine([1, 2, 1, 0]), bondLine([1, 2, 1, 1])),
+    reference: carbonChain, smiles: "CCCC", formula: "C4H10", atoms: 4, bonds: 3 },
+  { name: "Achiral allene", block: achiralAllene, reference: achiralAllene, smiles: "C=C=CC", formula: "C4H6", atoms: 4, bonds: 3 },
+  { name: "Allene with two equivalent methyl ligands", block: symmetricAllene, reference: symmetricAllene,
+    smiles: "CC(C)=C=CC", formula: "C6H10", atoms: 6, bonds: 5 },
+  { name: "E alkene", block: alkene, reference: alkene, smiles: "F/C=C/F", formula: "C2H2F2", atoms: 4, bonds: 3 },
+  { name: "V3000 LF", block: v3000, reference: v3000, smiles: depthSmiles, wedge: true, version: "v3000" },
+  { name: "V3000 CRLF", block: v3000.replaceAll("\n", "\r\n"), reference: v3000, smiles: depthSmiles, wedge: true, version: "v3000" },
+  { name: "headerless Depth", block: depth.split("\n").slice(3).join("\n"), reference: depth, smiles: depthSmiles, wedge: true },
+  { name: "leading-blank Depth", block: "\n" + depth, reference: depth, smiles: depthSmiles, wedge: true },
+  { name: "Two fragments", block: fragments, reference: fragments, smiles: depthSmiles + ".C[NH3+]",
+    formula: "C2H6BrClFIN", charge: 1, atoms: 7, bonds: 5, wedge: true },
+  ...[0.00014, 0.0002].map((z): AcceptedFixture => {
+    const block = withDepthSpread(0, z);
+    return { name: `V3000 spread ${z}`, block, reference: block, smiles: "CO", formula: "CH4O",
+      atoms: 2, bonds: 1, version: "v3000" };
+  }),
+  ...[false, true].flatMap(substituted => [false, true].flatMap(alternate => [false, true].map((reverse): AcceptedFixture => {
+    const block = benzeneBlock(substituted, alternate, reverse);
+    return { name: `${substituted ? "Toluene" : "Benzene"}, Kekulé form ${Number(alternate) + 1}, reversed order ${reverse}`,
+      block, reference: block, smiles: substituted ? "Cc1ccccc1" : "c1ccccc1", formula: substituted ? "C7H8" : "C6H6",
+      atoms: substituted ? 7 : 6, bonds: substituted ? 7 : 6 };
+  }))),
+  { name: "Naphthalene", block: naphthalene, reference: naphthalene, smiles: "c1ccc2ccccc2c1",
+    formula: "C10H8", atoms: 10, bonds: 11 }
+];
+
+describe("with RDKit available", () => {
+  beforeAll(async () => {
+    rdkit = await ensureRdkit();
+    await vi.waitFor(() => expect(paste(depth).status).toBe("Pasted editable MOL V2000 structure"));
+  });
+
+  it.each(accepted)("preserves $name as an editable, verified 2D molecule", ({
+    block, reference, smiles, wedge = false, formula = "CBrClFI", charge = 0, atoms = 5, bonds = 4, version = "v2000"
+  }) => {
+    const expected = { smiles: identity(smiles).smiles, formula, formalCharge: charge, atomCount: atoms, bondCount: bonds };
+    expect(identity(source3d(reference))).toEqual(expected);
+    const result = paste(block);
+    expect(result.status).toBe(`Pasted editable MOL ${version.toUpperCase()} structure`);
+    const molecule = getSelectedMolecule(normalizeCommittedDocument(result.document));
+    expect(molecule).toBeDefined();
+    const wedges = molecule!.bonds.filter(bond => ["wedge", "hashed"].includes(bond.display?.bondStyle ?? ""));
+    if (wedge) expect(wedges.some(bond => bond.fromAtomId === "atom_001")).toBe(true);
+    else expect(wedges).toEqual([]);
+    expect(molecule!.structureFormat).toBe(`molfile-${version}`);
+    const warnings: string[] = [];
+    expect(identity(chemicalIdentitySource(molecule!, warnings, version).molfile)).toEqual(expected);
+    expect(warnings).toEqual([]);
+    expect(identity(molecule!.structure)).toEqual(expected);
+    const stored = parseMolfileGraph(molecule!.structure, { includeZ: true });
+    expect(stored.atoms.every(atom => atom.z === 0)).toBe(true);
+    if (smiles === "CCCC") expect(stored.bonds.every(bond => !bond.bondStyle && !bond.stereo)).toBe(true);
+  });
+
+  it.each([[depth, depthSmiles], [mirror, mirrorSmiles]])("keeps a mirror's identity through save, reopen and Copy As MOL",
+    async (block, smiles) => {
+      const document = normalizeCommittedDocument(paste(block).document);
+      const reopened = openNativeDocument(serializeDocument(document)).document;
+      expect(reopened).toBeDefined();
+      const copied = await copyAsMolfileForExport(reopened!, "v2000");
+      expect(copied).toBeDefined();
+      expect(identity(copied!)).toEqual(identity(smiles));
+    });
+
+  const relative = v3000.replace("M  V30 4 1 1 5", "M  V30 4 1 1 5 CFG=1")
+    .replace("M  V30 END CTAB", "M  V30 BEGIN COLLECTION\nM  V30 MDLV30/STEREL1 ATOMS=(1 1)\nM  V30 END COLLECTION\nM  V30 END CTAB");
+  const sru = carbonChain.replace("M  END", ["M  STY  1   1 SRU", "M  SAL   1  2   2   3",
+    "M  SBL   1  2   1   3", "M  SMT   1 n", "M  SCN  1   1 EU", "M  END"].join("\n"));
+  const sup = v3000Block("Expanded SUP", depthAtoms, depthBonds, ['1 SUP 0 ATOMS=(2 1 5) XBONDS=(3 1 2 3) LABEL="R"']);
+
+  it("refuses both allene mirrors even though RDKit gives them the same plain SMILES", () => {
+    const document = paste(depth).document;
+    expect(identity(allene).smiles).toBe("CC=C=CC");
+    expect(identity(alleneMirror)).toEqual(identity(allene));
+    refuse(allene, axialRefusal, document);
+    refuse(alleneMirror, axialRefusal, document);
+  });
+
+  it("refuses a biaryl axis with encoded atropisomeric stereo", () => {
+    const smiles = "Cc1cccc(Cl)c1-c1c(F)cccc1Br";
+    const mol = rdkit.get_mol(`${smiles} |wU:7.6|`) as ReturnType<typeof rdkit.get_mol> &
+      { get_v3Kmolblock(): string };
+    let planar: string;
+    try {
+      expect(mol.set_new_coords!(false)).toBe(true);
+      planar = mol.get_v3Kmolblock();
+    } finally { mol.delete(); }
+    // Give the second ring depth without changing RDKit's atropisomer wedge record.
+    const block = source3d(planar).split("\n").map(line => {
+      const fields = line.split(/\s+/);
+      if (/^M  V30 (?:9|1[0-6]) (?:C|F|Br) /.test(line)) {
+        const x = Number(fields[4]), y = Number(fields[5]);
+        return `M  V30 ${fields[2]} ${fields[3]} ${x} ${y} ${(x - y / Math.sqrt(3)) / 2} 0`;
+      }
+      return line;
+    }).join("\n");
+    const source = rdkit.get_mol(block)!;
+    try {
+      expect(source.get_json!()).toMatch(/"stereo":"atrop_(?:cw|ccw)"/);
+      expect(source.get_smiles!()).toBe(identity(smiles).smiles);
+    } finally { source.delete(); }
+    refuse(block, "3D MOL paste refused: atropisomeric (axial) stereo cannot be drawn.");
+  });
+
+  it.each([
+    ["Disagree", disagree, "the wedge and depth disagree at atom 1."],
+    ["Second conflict", secondConflict, "the wedge and depth disagree at atom 6."],
+    ["Relative", relative, "the source contains enhanced or relative stereochemistry."],
+    ["SRU", sru, "the SRU S-group cannot be kept in the drawing."],
+    ["expanded SUP", sup, "the SUP S-group cannot be kept in the drawing."],
+    ["long cumulene", longCumulene, "cumulene (axial) stereo cannot be verified in a flat drawing."],
+    ["geometric cumulene", geometricCumulene, "cumulene cis/trans stereo cannot be verified in a flat drawing."],
+    ["missing V3000 depth and map", v3000.replace("2 F 1 0 0 0", "2 F 1 0"), "atom 2 has missing depth."],
+    ["missing V3000 depth", v3000.replace("2 F 1 0 0 0", "2 F 1 0 0"), "atom 2 has missing depth."],
+    ["blank V3000 depth", v3000.replace("2 F 1 0 0 0", '2 F 1 0 "" 0'), "atom 2 has blank depth."],
+    ["nonfinite V3000 depth", v3000.replace("2 F 1 0 0 0", "2 F 1 0 Infinity 0"), "atom 2 has nonfinite depth."],
+    ["Query", v3000.replace("2 F ", "2 [C,N] "), "the source contains query atoms, query bonds or atom lists."],
+    ["Quoted query", v3000.replace("2 F ", '2 "NOT [C,N]" '), "the source contains query atoms, query bonds or atom lists."],
+    ["Mapped", v3000.replace("1 C 0 0 0 0", "1 C 0 0 0 7"), "the source contains atom map numbers."],
+    ["missing V3000 counts line", v3000.split("\n").filter(line => !line.endsWith("999 V3000")).join("\n"),
+      "the block's header could not be read."],
+    ["count mismatch", v3000.replace("COUNTS 5 4", "COUNTS 5 5"), "the source contains a record the MOL reader skipped."],
+    ["V2000 count mismatch", depth.replace("\n  5  4 ", "\n  6  4 "), "the source contains a record the MOL reader skipped."],
+    ["unknown property", depth.replace("M  END", "M  UNS  1\nM  END"), "the source contains a record the MOL reader skipped."],
+    ["indeterminate order", v3000.replace("M  V30 4 1 1 5", "M  V30 4 0 1 5"), "the source has an indeterminate bond order."],
+    ["duplicate endpoint pair", v3000.replace("M  V30 4 1 1 5", "M  V30 4 1 2 1"),
+      "the drawing does not match the source chemistry or stereochemistry."]
+  ])("refuses %s and keeps the current selection", (_name, block, status) => {
+    const document = paste(depth).document;
+    expect(document.selection.objectIds).toHaveLength(1);
+    refuse(block, `3D MOL paste refused: ${status}`, document);
+  });
+
+  const hapto3dAtoms: AtomRow[] = [
+    [0, 0, 0.5, "Fe"], [1, 1, 0, "C"], [1.299, 0.75, -0.4, "C"], [0.6, 0.6, 0.2, "*"]
+  ];
+  const hapto3d = v3000Block("Hapto 3D", hapto3dAtoms, [[2, 3, 1, 0], [1, 4, 1, 0]]);
+  const hapto2d = v3000Block("Hapto 2D", hapto3dAtoms.map(([x, y, , element]) => [x, y, 0, element]), [[2, 3, 1, 0], [1, 4, 1, 0]]);
+
+  it.each([
+    ["inline Endpts=/ATTACH=", "M  V30 2 1 1 4 Endpts=(2 2 3) ATTACH=ALL", "Endpts=(2 2 3)"],
+    ["wrapped ENDPTS=/ATTACH=", "M  V30 2 1 1 4-\nM  V30  ENDPTS=(2 2 3) ATTACH=ALL", "ENDPTS=(2 2 3)"]
+  ])("refuses 3D V3000 %s with the parser's bond-naming message", (_name, bondRecord, endpointsText) => {
+    const block3d = hapto3d.replace("M  V30 2 1 1 4", bondRecord);
+    const block2d = hapto2d.replace("M  V30 2 1 1 4", bondRecord);
+    const expected = "ChemDraft detected a MOL structure on the clipboard, but could not parse it: " +
+      `V3000 bond 2 is a bond with several end points ("${endpointsText}"), which ChemDraft cannot represent.`;
+    const document = paste(depth).document;
+    expect(document.selection.objectIds).toHaveLength(1);
+    const result = paste(block3d, document);
+    expect(result.status).toContain("V3000 bond 2 is a bond with several end points");
+    expect(result.status).toBe(expected);
+    expect(result.status).toBe(paste(block2d, document).status);
+    expect(result.warnings).toContainEqual(expect.objectContaining({
+      code: "clipboard.molfile_parse_failed", message: expected
+    }));
+    // MainWindow records an undo entry only for a changed document.
+    expect(result.document).toBe(document);
+    expect(result.document.selection).toBe(document.selection);
+    expect(result.selectedObjectId).toBeUndefined();
+  });
+
+  it("still refuses a 3D V3000 file with a genuinely skipped record using the generic skipped message", () => {
+    const document = paste(depth).document;
+    expect(document.selection.objectIds).toHaveLength(1);
+    const skippedBond = hapto3d.replace("M  V30 2 1 1 4", 'M  V30 2 1 "1"2 99');
+    const skippedAtom = hapto3d.replace("3 C 1.299 0.75 -0.4 0", "3 C bad 0.75 -0.4 0");
+    refuse(skippedBond, "3D MOL paste refused: the source contains a record the MOL reader skipped.", document);
+    refuse(skippedAtom, "3D MOL paste refused: the source contains a record the MOL reader skipped.", document);
+  });
+
+  it("refuses a final read-back with the opposite handedness", () => {
+    const document = paste(depth).document;
+    const original = rdkit.get_mol.bind(rdkit);
+    const read = vi.spyOn(rdkit, "get_mol").mockImplementation((text, options) =>
+      original(text.startsWith("\n  ChemDraft\n") ? mirrorSmiles : text, options));
+    try {
+      refuse(depth, mismatch, document);
+      expect(read.mock.calls.some(([text]) => text.startsWith("\n  ChemDraft\n"))).toBe(true);
+    } finally { read.mockRestore(); }
+  });
+});
+
+it("reads quoted V3000 and loose V2000 depth only when requested", () => {
+  const quoted = v3000.replace("5 I ", '5 "I" ');
+  expect(parseMolfileGraph(quoted, { includeZ: true }).atoms[4]?.z).toBe(1);
+  const singleAtom = v2000("Loose", [[1, 2, 3, "C"]], []).replace(atomLine([1, 2, 3, "C"]), "1 2 3 C");
+  expect(parseMolfileGraph(singleAtom, { includeZ: true }).atoms[0]?.z).toBe(3);
+  expect(parseMolfileGraph(singleAtom)).toEqual({
+    format: "molfile-v2000", atoms: [{ id: "atom_001", element: "C", x: 1, y: 2, formalCharge: 0 }], bonds: [], warnings: []
+  });
+  expect(parseMolfileGraph(quoted)).toEqual(parseMolfileGraph(v3000));
+  expect(parseMolfileGraph(quoted).atoms.every(atom => !Object.hasOwn(atom, "z"))).toBe(true);
+});
+
+it.each([
+  ["missing", "1 2"],
+  ["blank", coordinate(1) + coordinate(2) + "          " + atomLine([1, 2, 3, "C"]).slice(30)],
+  ["nonfinite", coordinate(1) + coordinate(2) + "  Infinity" + atomLine([1, 2, 3, "C"]).slice(30)]
+])("rejects %s V2000 depth at the source atom number", (reason, row) => {
+  const text = v2000("Invalid depth", [[1, 2, 3, "C"]], []).replace(atomLine([1, 2, 3, "C"]), row);
+  expect(() => parseMolfileGraph(text, { includeZ: true })).toThrow(`3D MOL paste refused: atom 1 has ${reason} depth.`);
+});
