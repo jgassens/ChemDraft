@@ -3,17 +3,20 @@ import { act, createElement, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { Molecule } from "openchemlib";
-import { applyPatches, type ChemDraftDocument, type MoleculeObject } from "@chemdraft/chem-core";
-import { nativeSingleBondGraphSmiles } from "@chemdraft/document-workflow-core";
+import { applyPatch, applyPatches, type ChemDraftDocument, type ElectronMarkObject, type MoleculeObject, type TableObject, type TextObject } from "@chemdraft/chem-core";
+import { testMoleculeFromSmiles } from "@chemdraft/layout-engine/testing";
+import { nativeSingleBondGraphMetadata, nativeSingleBondGraphSmiles, resolveStructureTemplateName } from "@chemdraft/document-workflow-core";
 import type { ShortcutPlatform } from "@chemdraft/shortcut-engine";
 import { MainWindow } from "./MainWindow";
 import { inspectStructureOffThread } from "./depiction2d/identityClient";
 import { getAssistantHistoryPort } from "./assistant/historyPort";
+import { beginAssistantTransaction, endAssistantTransaction, writeAssistantTransaction } from "./assistant/assistantTransaction";
+import { saveDirectElectronMarkEditing } from "./electronMarkEditingSettings";
 import { atomProblemCommandId } from "./atomProblemCommands";
 import { saveCompoundLayoutSettings, type CompoundLayoutSettings } from "./compoundLayoutSettings";
 import {
-  arrangeSelectedDocumentObjects, createNativeArtLineGraphicObject, createNativeSingleBondMolecule,
-  createPhase4Document, selectDocumentObjects
+  applyChargeToolAtNativeAtom, arrangeSelectedDocumentObjects, createNativeArtLineGraphicObject, createNativeSingleBondMolecule,
+  createPhase4Document, normalizeCommittedDocument, selectDocumentObjects
 } from "./documentWorkflow";
 import { DOCUMENT_SESSION_SAVE_DEBOUNCE_MS, parseDocumentSessionEnvelope } from "./documentSession";
 import { setNativePromptProvider } from "./nativePrompt";
@@ -24,7 +27,7 @@ import { DOM_COMMAND_EVENT, setToolbarsMenu } from "./window-manager";
 import { broadcastAnalysisWindowSnapshot, respondToProposalDecision } from "./plugins/panelBridge";
 import type { ChemDraftAgentBridge } from "./agentBridge";
 import type { DesktopPreferences } from "./desktopPreferences";
-import type { DialogMessage } from "./dialogs/dialogProtocol";
+import type { DialogMessage, DialogSnapshot, InsertTableOptions } from "./dialogs/dialogProtocol";
 import type { DialogDelivery } from "./dialogs/dialogTransport";
 import type { QuitFlushPhase, ToolsetWindowState } from "./window-manager";
 import { posix, win32 } from "node:path";
@@ -323,6 +326,31 @@ function arrowIdOf(snapshot: ChemDraftDocument) {
   return snapshot.pages[0]!.objects.find(object => object.type === "graphic")!.id;
 }
 
+/** Copied from MainWindow.carriedChargeLayout.dom.test.ts: two glycines with default +1 marks (distant = false) and an arrow. */
+function twoGlycinesAndArrow(distant = true): ChemDraftDocument {
+  let document = createPhase4Document("Distant glycine charges");
+  for (const [index, [x, y]] of [[100, 100], [310, 240]].entries()) {
+    const graph = testMoleculeFromSmiles("NCC(=O)O");
+    const points = [[0, 0], [22, 12], [44, 0], [44, -22], [66, 12]];
+    const atoms = graph.atoms.map((atom, i) => ({ ...atom, x: x + points[i][0], y: y + points[i][1] }));
+    const molecule: MoleculeObject = { id: `glycine_${index}`, type: "molecule", x, y: y - 22, width: 66, height: 34,
+      rotation: 0, style: {}, atoms, bonds: graph.bonds, structureFormat: "smiles",
+      structure: nativeSingleBondGraphSmiles(atoms, graph.bonds), chemistry: nativeSingleBondGraphMetadata(atoms, graph.bonds),
+      superatoms: [], rGroups: [] };
+    document = applyPatch(document, { op: "addObject", pageId: document.pages[0].id, object: molecule });
+    document = normalizeCommittedDocument(applyChargeToolAtNativeAtom(document, { kind: "charge", charge: 1 },
+      { kind: "atom", objectId: molecule.id, atomId: atoms[0].id, distanceToPointer: 0 }));
+    if (!distant) continue;
+    const mark = document.pages[0].objects.find(object => object.type === "electron-mark" && object.anchor.objectId === molecule.id)!;
+    const center = { x: 450 + index * 100, y: 390 + index * 90 };
+    // Legacy explicit links remain valid even though a new direct drop here would dissociate.
+    document = normalizeCommittedDocument(applyPatch(document, { op: "updateObject", objectId: mark.id,
+      changes: { x: center.x - mark.width / 2, y: center.y - mark.height / 2, atomAssociation: "explicit" } }));
+  }
+  const arrow = createNativeArtLineGraphicObject(document, { x: 660, y: 540 }, { x: 750, y: 540 }, "tool.art.reactionArrow")!;
+  return applyPatch(document, { op: "addObject", pageId: document.pages[0].id, object: arrow });
+}
+
 const rows: ParkedRow[] = [
   {
     name: "page size",
@@ -547,6 +575,16 @@ describe.each(["macos", "windows", "linux"] as const)("parked tab commits (%s)",
     expect(container.querySelector(`[data-document-tab-id="${added}"]`)!.getAttribute("data-active")).toBe("true");
     return { added, order };
   }
+  /** New tab, then its autosave: the baseline every "no new save afterwards" check rests on. */
+  async function addTabSaved() {
+    native.saveSession.mockClear();
+    const { added, order } = await addTab();
+    const saved = await autosave() as Saved;
+    expect(native.saveSession).toHaveBeenCalled();
+    expect(saved.tabs).toHaveLength(2);
+    expect(saved.activeTabIndex).toBe(order.indexOf(added));
+    return { added, order, saved };
+  }
 
   type Saved = NonNullable<ReturnType<typeof parseDocumentSessionEnvelope>> & { tabs: { contents: string }[]; activeTabIndex: number };
   const savedTab = (saved: Saved, order: string[], tabId: string) => saved.tabs[order.indexOf(tabId)]!;
@@ -568,13 +606,8 @@ describe.each(["macos", "windows", "linux"] as const)("parked tab commits (%s)",
     const before = structuredClone(read("initial"));
     await row.open();
     await deliver("ready", {});
-    native.saveSession.mockClear();
-    const { added, order } = await addTab();
+    const { added, order, saved: afterNew } = await addTabSaved();
     const other = bridge().snapshot().document;
-    const afterNew = await autosave() as Saved;
-    expect(native.saveSession).toHaveBeenCalled();
-    expect(afterNew.tabs).toHaveLength(2);
-    expect(afterNew.activeTabIndex).toBe(order.indexOf(added));
     hooks.afterNew?.(afterNew, order);
     native.saveSession.mockClear();
     await deliver("action", row.action());
@@ -605,12 +638,14 @@ describe.each(["macos", "windows", "linux"] as const)("parked tab commits (%s)",
   }
 
   /** Undo the parked write on return, then undo again, then redo. */
-  async function undoUndoRedo(row: ParkedRow, written: { before: ChemDraftDocument; parked: ChemDraftDocument; reference: ChemDraftDocument }) {
+  async function undoUndoRedo(row: Pick<ParkedRow, "label" | "changed">,
+    written: { before: ChemDraftDocument; parked: ChemDraftDocument; reference: ChemDraftDocument }, afterUndo?: () => void) {
     const { before, parked, reference } = written;
     await command("edit.undo");
     expect(bridge().snapshot().document).toEqual(before);
     expect(status()).toBe(`Undid ${row.label}`);
     expect(canUndo()).toBe("false");
+    afterUndo?.();
     await command("edit.undo");
     expect(status()).toBe("Nothing to undo");
     await command("edit.redo");
@@ -750,5 +785,334 @@ describe.each(["macos", "windows", "linux"] as const)("parked tab commits (%s)",
     expect(graphsOf(bridge().snapshot().document)[original.id]).toEqual(fixtureGraph);
     await command("edit.undo");
     expect(status()).toBe("Nothing to undo");
+  });
+
+  // --- insertion writers, the assistant transaction and spacing marks ---
+
+  /** The statuses the host was sent as `result` messages for one request, from what the transport mock was asked to publish. */
+  const receiptsFor = (hostId: string, requestId: string) => native.dialogPublish.mock.calls
+    .filter(([host, message]) => host === hostId && message.type === "result" && message.requestId === requestId)
+    .map(([, message]) => message.data.status as string);
+  const dirtyFlag = () => expect(bridge().snapshot().file.dirty).toBe(true);
+
+  const CROWN_SMILES = Molecule.fromSmiles("C1COCCOCCOCCOCCOCCO1").toIsomericSmiles();
+  /** The parked drawing holds the original CC untouched plus exactly one new object. */
+  function expectOriginalKept(document: ChemDraftDocument, reference: ChemDraftDocument) {
+    const original = molecules(reference)[0]!;
+    expectNeutralCC(moleculeById(document, original.id));
+    expect(graphsOf(document)[original.id]).toEqual(graphsOf(reference)[original.id]);
+    expect(document.pages[0]!.objects).toHaveLength(reference.pages[0]!.objects.length + 1);
+    return original;
+  }
+  function expectCrownInserted(document: ChemDraftDocument, _before: ChemDraftDocument, reference: ChemDraftDocument) {
+    const original = expectOriginalKept(document, reference);
+    expect(moleculeIds(document)).toHaveLength(moleculeIds(reference).length + 1);
+    const added = molecules(document).filter(molecule => molecule.id !== original.id);
+    expect(added).toHaveLength(1);
+    const crown = added[0]!;
+    expect(crown.atoms).toHaveLength(18);
+    expect(crown.bonds).toHaveLength(18);
+    expect(crown.bonds!.every(bond => bond.order === "single")).toBe(true);
+    expect(crown.atoms!.filter(atom => atom.element === "C")).toHaveLength(12);
+    expect(crown.atoms!.filter(atom => atom.element === "O")).toHaveLength(6);
+    expect(crown.atoms!.every(atom => atom.formalCharge === 0 && (atom.markRadicals ?? 0) === 0)).toBe(true);
+    expect(smilesOf(crown)).toBe(CROWN_SMILES);
+    expect(document.selection.objectIds).toEqual([crown.id]);
+  }
+  function expectTableInserted(document: ChemDraftDocument, _before: ChemDraftDocument, reference: ChemDraftDocument) {
+    expectOriginalKept(document, reference);
+    expect(moleculeIds(document)).toEqual(moleculeIds(reference));
+    const tables = document.pages[0]!.objects.filter((object): object is TableObject => object.type === "table");
+    expect(tables).toHaveLength(1);
+    const table = tables[0]!;
+    expect(document.selection.objectIds).toEqual([table.id]);
+    expect(table.tableStyle.preset).toBe("grid");
+    expect(table.rows).toHaveLength(2);
+    expect(table.columns).toHaveLength(2);
+    expect(table.headerRowCount).toBe(1);
+  }
+
+  /** One dialog's pinned snapshot fields paired with that same dialog's action, each typed by the protocol. */
+  type InsertionDialog =
+    | { snapshot: { dialogKind: "structureTemplates"; data: Partial<Extract<DialogSnapshot, { dialogKind: "structureTemplates" }>["data"]> };
+        action: Extract<Extract<DialogMessage, { type: "action" }>["data"], { action: "insert"; templateId: string }> }
+    | { snapshot: { dialogKind: "insertTable"; data: Partial<Extract<DialogSnapshot, { dialogKind: "insertTable" }>["data"]> };
+        action: { action: "apply" } & InsertTableOptions };
+  type Insertion = InsertionDialog & {
+    openCommand: string;
+    /** The receipt the host must be sent once the write is done. */
+    receipt: "inserted" | "applied";
+    /** `applied` closes the window with `apply`; `inserted` keeps the Templates window open. */
+    closes: boolean;
+    label: string;
+    status: string;
+    changed: (document: ChemDraftDocument, before: ChemDraftDocument, reference: ChemDraftDocument) => void;
+  };
+  /** Insert through a dialog into the parked `initial` tab, then return to it and undo. */
+  async function parkedInsertion(insertion: Insertion) {
+    const fixture = singleMoleculeDocument("Untitled");
+    // The identity reference: the fixture itself, before the window mounts and normalizes it.
+    const reference = structuredClone(fixture);
+    const molecule = molecules(reference)[0]!;
+    installPointerCapture();
+    await mount(fixture, false, platform);
+    installPageGeometry();
+    await clickFirstAtom(moleculeById(read("initial"), molecule.id));
+    expect(bridge().snapshot().selectedNativeMoleculePart)
+      .toEqual({ kind: "atom", objectId: molecule.id, atomId: molecule.atoms![0]!.id });
+    expect(captureOwners.size).toBe(0);
+    await autosave();
+    const before = structuredClone(read("initial"));
+
+    await command(insertion.openCommand);
+    expect(native.dialogSnapshot).toMatchObject(insertion.snapshot);
+    const hostId = native.dialogHostId!;
+    expect(hostId).toBeDefined();
+    await deliver("ready", {});
+    const { added, order } = await addTabSaved();
+    const other = bridge().snapshot().document;
+    native.saveSession.mockClear();
+    const parked = read("initial");
+    const requestId = await deliver("action", insertion.action);
+    await act(async () => { await vi.waitFor(() => expect(read("initial")).not.toBe(parked)); });
+    await act(async () => { await vi.waitFor(() => expect(receiptsFor(hostId, requestId)).toContain(insertion.receipt)); });
+
+    // Still showing the added tab; the insertion went into the parked one.
+    expect(container.querySelector(`[data-document-tab-id="${added}"]`)!.getAttribute("data-active")).toBe("true");
+    expect(bridge().snapshot().document).toBe(other);
+    const written = structuredClone(read("initial"));
+    insertion.changed(written, before, reference);
+    const addedIds = written.selection.objectIds;
+    expect(addedIds).toHaveLength(1);
+    expect(dirtyDot("initial")).not.toBeNull();
+    const saved = await autosave() as Saved;
+    expect(native.saveSession).toHaveBeenCalled();
+    expect(saved.tabs).toHaveLength(2);
+    expect(saved.activeTabIndex).toBe(order.indexOf(added));
+    expect(savedTab(saved, order, added)).toMatchObject({ blank: true, dirty: false });
+    expect(savedTab(saved, order, "initial")).toMatchObject({ dirty: true, pristine: false });
+    const savedDocument = JSON.parse(savedTab(saved, order, "initial").contents) as ChemDraftDocument;
+    // The saved copy holds the very object the parked document got: same id, same type, same graphs by id.
+    expect(savedDocument.selection.objectIds).toEqual(addedIds);
+    const objectsOf = (document: ChemDraftDocument) => document.pages.flatMap(page => page.objects);
+    const writtenObject = objectsOf(written).find(object => object.id === addedIds[0]);
+    expect(writtenObject).toBeDefined();
+    const savedObject = objectsOf(savedDocument).find(object => object.id === addedIds[0]);
+    expect(savedObject).toBeDefined();
+    expect(savedObject!.type).toBe(writtenObject!.type);
+    const writtenGraphs = graphsOf(written);
+    const savedGraphs = graphsOf(savedDocument);
+    for (const id of moleculeIds(written)) expect(savedGraphs[id]).toEqual(writtenGraphs[id]);
+    insertion.changed(savedDocument, before, reference);
+    if (insertion.closes) {
+      await act(async () => { await vi.waitFor(() => expect(native.dialogClose).toHaveBeenCalledWith(hostId, "apply")); });
+    }
+
+    // Return: the tab shows what was written, labeled and undoable, with no atom part selected.
+    await command("document.activateTab.initial");
+    expect(bridge().snapshot().document).toEqual(written);
+    expect(status()).toBe(insertion.status);
+    dirtyFlag();
+    expect(canUndo()).toBe("true");
+    expect(bridge().snapshot().document.selection.objectIds).toEqual(written.selection.objectIds);
+    expect(bridge().snapshot().selectedNativeMoleculePart).toBeUndefined();
+    await undoUndoRedo(insertion, { before, parked: written, reference }, dirtyFlag);
+    if (!insertion.closes) expect(native.dialogClose.mock.calls.some(call => call[0] === hostId)).toBe(false);
+  }
+
+  it("template insert: parked insertion, one labeled undo entry on return", async () => {
+    const templateId = resolveStructureTemplateName("18-crown-6")!.id;
+    await parkedInsertion({
+      openCommand: "template.insertDialog",
+      snapshot: { dialogKind: "structureTemplates", data: { templateIds: expect.arrayContaining([templateId]) } },
+      action: { action: "insert", templateId },
+      receipt: "inserted", closes: false,
+      label: "Insert 18-Crown-6", status: "Insert 18-Crown-6",
+      changed: expectCrownInserted
+    });
+  });
+
+  it("Insert Table: parked insertion, one labeled undo entry on return", async () => {
+    await parkedInsertion({
+      openCommand: "table.insertDialog",
+      snapshot: { dialogKind: "insertTable", data: { rows: 6, columns: 4 } },
+      action: { action: "apply", rows: 2, columns: 2, headerRows: 1, preset: "grid" },
+      receipt: "applied", closes: true,
+      label: "Insert table", status: "Inserted table",
+      changed: expectTableInserted
+    });
+  });
+
+  it("assistant write into a parked tab leaves the autosave idle and the unsaved marker hidden (assistant-write-hidden-tab-no-dirty, defect, pinned)", async () => {
+    const fixture = createPhase4Document("Untitled");
+    const reference = structuredClone(fixture);
+    await mount(fixture, false, platform);
+    const before = structuredClone(read("initial"));
+    const tx = beginAssistantTransaction({ pluginId: "org.chemdraft.assistant", runId: "run", tabId: "initial",
+      label: "Add two captions", sendSelection: read("initial").selection });
+    const { added, order } = await addTabSaved();
+    const other = bridge().snapshot().document;
+    native.saveSession.mockClear();
+    const captions = (document: ChemDraftDocument, _before: ChemDraftDocument, source: ChemDraftDocument) => {
+      const texts = document.pages[0]!.objects.filter((object): object is TextObject => object.type === "text");
+      expect(texts.map(text => text.id)).toEqual(["caption_one", "caption_two"]);
+      expect(document.pages[0]!.objects).toHaveLength(source.pages[0]!.objects.length + 2);
+      expect(document.selection.objectIds).toEqual(["caption_one", "caption_two"]);
+    };
+    await act(async () => {
+      for (const id of ["caption_one", "caption_two"]) {
+        const object: TextObject = { id, type: "text", x: 100, y: 100, width: 100, height: 20,
+          rotation: 0, style: {}, text: id, spans: [] };
+        writeAssistantTransaction(tx, applyPatch(read("initial"), { op: "addObject", pageId: read("initial").pages[0]!.id, object }));
+      }
+      endAssistantTransaction(tx, { touchedIds: [] });
+    });
+
+    expect(container.querySelector(`[data-document-tab-id="${added}"]`)!.getAttribute("data-active")).toBe("true");
+    expect(bridge().snapshot().document).toBe(other);
+    const written = structuredClone(read("initial"));
+    captions(written, before, reference);
+    await autosave();
+    // PINS BUG assistant-write-hidden-tab-no-dirty: a parked assistant write marks the snapshot dirty. A render can show the marker. Autosave needs a dependency change or an already pending timer.
+    expect(native.saveSession).not.toHaveBeenCalled();
+    expect(dirtyDot("initial")).toBeNull();
+
+    native.saveSession.mockClear();
+    await command("document.activateTab.initial");
+    dirtyFlag();
+    expect(bridge().snapshot().selectedNativeMoleculePart).toBeUndefined();
+    expect(canUndo()).toBe("true");
+    // After the return the showing tab has changed, so an autosave does run.
+    const saved = await autosave() as Saved;
+    expect(native.saveSession).toHaveBeenCalled();
+    expect(saved.tabs).toHaveLength(2);
+    expect(saved.activeTabIndex).toBe(order.indexOf("initial"));
+    expect(savedTab(saved, order, added)).toMatchObject({ blank: true, dirty: false });
+    expect(savedTab(saved, order, "initial")).toMatchObject({ dirty: true, pristine: false });
+    captions(JSON.parse(savedTab(saved, order, "initial").contents) as ChemDraftDocument, before, reference);
+    await undoUndoRedo({ label: "ChemDraft Assistant: Add two captions", changed: captions },
+      { before, parked: written, reference }, dirtyFlag);
+  });
+
+  const GLYCINE_SMILES = Molecule.fromSmiles("[NH3+]CC(=O)O").toIsomericSmiles();
+  /** What the 90% spacing left in `after`, measured against this mount's own `before` and the fixture's identity. */
+  function expectSpacingResult(after: ChemDraftDocument, before: ChemDraftDocument, reference: ChemDraftDocument) {
+    expectSameIdentity(after, reference);
+    let moved = false;
+    for (const id of ["glycine_0", "glycine_1"]) {
+      const now = moleculeById(after, id);
+      const was = moleculeById(before, id);
+      if (now.x !== was.x || now.y !== was.y) moved = true;
+      expect(now.atoms).toHaveLength(5);
+      expect(now.bonds).toHaveLength(4);
+      expect(now.bonds!.filter(bond => bond.order === "double")).toHaveLength(1);
+      expect(now.bonds!.filter(bond => bond.order === "single")).toHaveLength(3);
+      for (const bond of was.bonds!) expect(now.bonds!.find(candidate => candidate.id === bond.id)?.order).toBe(bond.order);
+      expect(now.atoms!.every(atom => (atom.markRadicals ?? 0) === 0)).toBe(true);
+      expect(now.atoms!.filter(atom => atom.element === "N").map(atom => atom.formalCharge)).toEqual([1]);
+      expect(now.atoms!.filter(atom => atom.element !== "N").every(atom => atom.formalCharge === 0)).toBe(true);
+      expect(smilesOf(now)).toBe(GLYCINE_SMILES);
+      for (const atom of was.atoms!) {
+        const moved = now.atoms!.find(candidate => candidate.id === atom.id)!;
+        expect(moved.x).toBeCloseTo(atom.x + (now.x - was.x));
+        expect(moved.y).toBeCloseTo(atom.y + (now.y - was.y));
+      }
+    }
+    expect(moved).toBe(true);
+
+    const marksOf = (document: ChemDraftDocument) =>
+      document.pages[0]!.objects.filter((object): object is ElectronMarkObject => object.type === "electron-mark");
+    const originalIds = marksOf(reference).map(mark => mark.id).sort();
+    expect(originalIds).toHaveLength(2);
+    expect(marksOf(after).map(mark => mark.id).sort()).toEqual(originalIds);
+    for (const id of originalIds) {
+      const now = marksOf(after).find(mark => mark.id === id)!;
+      const was = marksOf(before).find(mark => mark.id === id)!;
+      // The owner comes from the fixture, never from the mounted document.
+      const fixtureMark = marksOf(reference).find(mark => mark.id === id)!;
+      expect(now.anchor).toEqual(fixtureMark.anchor);
+      const ownerId = fixtureMark.anchor.objectId!;
+      expect(ownerId).toBeDefined();
+      const nitrogen = moleculeById(after, ownerId).atoms!.find(atom => atom.element === "N")!;
+      expect(now.anchor).toEqual(was.anchor);
+      expect(now.anchor).toMatchObject({ kind: "atom", objectId: ownerId, atomId: nitrogen.id });
+      expect(now).toMatchObject({ markKind: "charge", charge: 1 });
+      expect(now.atomAssociation).toBeUndefined();
+      const owner = moleculeById(after, ownerId);
+      const ownerWas = moleculeById(before, ownerId);
+      expect(now.x).toBeCloseTo(was.x + (owner.x - ownerWas.x));
+      expect(now.y).toBeCloseTo(was.y + (owner.y - ownerWas.y));
+    }
+  }
+  /** The showing-tab and parked-tab results agree on every molecule, atom and mark, by id. */
+  function expectSameSpacing(a: ChemDraftDocument, b: ChemDraftDocument) {
+    for (const id of ["glycine_0", "glycine_1"]) {
+      const first = moleculeById(a, id);
+      const second = moleculeById(b, id);
+      expect(second.x).toBeCloseTo(first.x);
+      expect(second.y).toBeCloseTo(first.y);
+      for (const atom of first.atoms!) {
+        const other = second.atoms!.find(candidate => candidate.id === atom.id)!;
+        expect(other.x).toBeCloseTo(atom.x);
+        expect(other.y).toBeCloseTo(atom.y);
+      }
+    }
+    const marksOf = (document: ChemDraftDocument) =>
+      document.pages[0]!.objects.filter((object): object is ElectronMarkObject => object.type === "electron-mark");
+    expect(marksOf(b).map(mark => mark.id).sort()).toEqual(marksOf(a).map(mark => mark.id).sort());
+    for (const mark of marksOf(a)) {
+      const other = marksOf(b).find(candidate => candidate.id === mark.id)!;
+      expect(other.x).toBeCloseTo(mark.x);
+      expect(other.y).toBeCloseTo(mark.y);
+      expect(other.anchor).toEqual(mark.anchor);
+      expect(other.atomAssociation).toEqual(mark.atomAssociation);
+    }
+  }
+  /** Mount `fixture`, apply 90% spacing to a select-all, either while `initial` shows or while it is parked, then undo. */
+  async function spacingMount(fixture: ChemDraftDocument, reference: ChemDraftDocument, parkedTab: boolean) {
+    saveDirectElectronMarkEditing(true);
+    saveCompoundLayoutSettings({ enabled: true });
+    await mount(fixture, false, platform);
+    await command("edit.selectAll");
+    const before = structuredClone(read("initial"));
+    await command("layout.adjustArrangementSpacing");
+    const hostId = native.dialogHostId!;
+    expect(hostId).toBeDefined();
+    await deliver("ready", {});
+    let added: string | undefined;
+    let blank: ChemDraftDocument | undefined;
+    if (parkedTab) {
+      added = (await addTab()).added;
+      blank = bridge().snapshot().document;
+    }
+    const requestId = await deliver("action", { action: "apply", percent: 90 });
+    await act(async () => { await vi.waitFor(() => expect(receiptsFor(hostId, requestId)).toContain("applied")); });
+    if (parkedTab) {
+      expect(container.querySelector(`[data-document-tab-id="${added}"]`)!.getAttribute("data-active")).toBe("true");
+      expect(bridge().snapshot().document).toBe(blank);
+    }
+    const after = structuredClone(read("initial"));
+    expectSpacingResult(after, before, reference);
+    expect(dirtyDot("initial")).not.toBeNull();
+    if (parkedTab) await command("document.activateTab.initial");
+    expect(status()).toBe("Spacing adjusted to 90%");
+    dirtyFlag();
+    expect(canUndo()).toBe("true");
+    await undoUndoRedo({ label: "Adjust arrangement spacing",
+      changed: (document, was, source) => expectSpacingResult(document, was, source) },
+    { before, parked: after, reference }, dirtyFlag);
+    return after;
+  }
+
+  it("spacing with charge marks: parked tab compared with the showing tab", async () => {
+    const fixture = twoGlycinesAndArrow(false);
+    const reference = structuredClone(fixture);
+    const showing = await spacingMount(fixture, reference, false);
+    await act(async () => { root!.unmount(); });
+    root = undefined;
+    container.replaceChildren();
+    native.session = undefined;
+    const parkedResult = await spacingMount(fixture, reference, true);
+    expectSameSpacing(showing, parkedResult);
   });
 });
