@@ -132,7 +132,10 @@ macOS and `%APPDATA%\Claude\` on Windows. Restart the client after editing.
 
 To use a house style for CDXML exports, set
 `CHEMDRAFT_CDXML_STYLE_REFERENCE` in the server's environment to the CDXML
-file you want to use. For example, in Claude Code:
+file you want to use. For example, in Claude Code, run the command below.
+When `chemdraft` is already registered, remove it first with
+`claude mcp remove chemdraft`, then run the command. The old registration's
+settings are not kept, so repeat each `-e` setting it had on the new command:
 
 ```sh
 claude mcp add --scope user -e CHEMDRAFT_CDXML_STYLE_REFERENCE="<style-file.cdxml>" chemdraft -- pnpm -s --dir "<checkout>" chemdraft-mcp

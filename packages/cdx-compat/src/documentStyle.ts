@@ -189,9 +189,30 @@ function fontNameFor(id: string | undefined, fonts: ReadonlyMap<string | undefin
   return name;
 }
 
+// A word CSS accepts in an unquoted font family: a letter or underscore, then letters, marks,
+// digits, `_` or `-`.
+const plainCssFamilyWord = /^[\p{L}_][\p{L}\p{M}\p{N}_-]*$/u;
+
+const cssKeywordFontNames = new Set([
+  "inherit", "initial", "unset", "revert", "revert-layer", "revert-rule", "default",
+  "serif", "sans-serif", "monospace", "cursive", "fantasy", "system-ui",
+  "ui-serif", "ui-sans-serif", "ui-monospace", "ui-rounded", "math", "emoji", "fangsong"
+]);
+
+const cssReservedFontWords = new Set(["inherit", "initial", "unset", "revert", "revert-layer", "revert-rule", "default"]);
+
 function fontStack(name: string): string {
   const fallbacks = ["Arial", "Helvetica", "sans-serif"].filter((fallback) => fallback.toLowerCase() !== name.toLowerCase());
-  return [name, ...fallbacks].join(", ");
+  // A whole name that is a CSS-wide or generic-family keyword, any name with a CSS-wide or default
+  // word, or a name with a word CSS cannot take unquoted ("3270 Narrow", "Roman 10.5", or an empty
+  // word from two spaces in a row) is quoted; otherwise a browser drops the declaration or selects
+  // a generic family. A generic-family word inside a longer name does not require quoting. The name
+  // passed safeFontName, which refuses quotes and backslashes, so nothing needs escaping.
+  const words = name.split(" ");
+  const plain = !cssKeywordFontNames.has(name.toLowerCase())
+    && !words.some((word) => cssReservedFontWords.has(word.toLowerCase()))
+    && words.every((word) => plainCssFamilyWord.test(word));
+  return [plain ? name : `'${name}'`, ...fallbacks].join(", ");
 }
 
 function formatPoints(value: number): string {

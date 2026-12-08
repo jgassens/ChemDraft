@@ -1,7 +1,7 @@
 import { constants, type BigIntStats } from "node:fs";
 import { lstat, open, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join, posix, resolve, win32 } from "node:path";
+import hostPath, { posix, win32 } from "node:path";
 
 import {
   nativeDrawingStyleFromCdxmlStyle,
@@ -45,7 +45,14 @@ export interface LoadedStyleReference extends ResolvedStyleReference {
   missing: string[];
 }
 
-type StyleReferenceSourceLookup = (request: StyleReferenceRequest) => ResolvedStyleReference | undefined;
+type StyleReferenceSourceLookup = (
+  request: StyleReferenceRequest,
+  platform: NodeJS.Platform
+) => ResolvedStyleReference | undefined;
+
+function pathFunctions(platform: NodeJS.Platform): typeof hostPath {
+  return platform === "win32" ? win32 : hostPath;
+}
 
 /**
  * Every place a reference may be named, highest precedence first. A style file is used only when
@@ -56,14 +63,20 @@ type StyleReferenceSourceLookup = (request: StyleReferenceRequest) => ResolvedSt
 const styleReferenceSources: readonly StyleReferenceSourceLookup[] = [
   ({ flag }) => (flag === undefined ? undefined : { path: flag, source: "flag" }),
   ({ argument }) => (argument === undefined ? undefined : { path: argument, source: "argument" }),
-  ({ env }) => {
+  ({ env }, platform) => {
     const configured = env?.[CDXML_STYLE_REFERENCE_ENV]?.trim();
     if (!configured) return undefined;
-    // `~` here is the user's own spelling of a path they named, not a default location.
-    const expanded = configured === "~" || configured.startsWith("~/") ? join(homedir(), configured.slice(1)) : configured;
-    return { path: resolve(expanded), source: "environment" };
+    const paths = pathFunctions(platform);
+    return { path: paths.resolve(expandHome(configured, platform)), source: "environment" };
   }
 ];
+
+/** Expands a leading `~` or `~/` to the home directory; any other text is returned unchanged.
+ *  `~` here is the user's own spelling of a path they named, not a default location. */
+function expandHome(text: string, platform: NodeJS.Platform): string {
+  const paths = pathFunctions(platform);
+  return text === "~" || text.startsWith("~/") ? paths.join(homedir(), text.slice(1)) : text;
+}
 
 /** The reference a CDXML export should use and where it was named, or undefined when none was. */
 export function resolveStyleReference(
@@ -71,12 +84,13 @@ export function resolveStyleReference(
   platform: NodeJS.Platform = process.platform
 ): ResolvedStyleReference | undefined {
   for (const lookup of styleReferenceSources) {
-    const resolved = lookup(request);
+    const resolved = lookup(request, platform);
     if (resolved === undefined) continue;
-    // The environment lookup has already resolved its path against the host, which can hide a
-    // network path's shape, so that source is checked from the text the user wrote.
+    // The environment lookup has already resolved its path, which can hide a network path's
+    // shape, so that source is checked from the text the user wrote, after `~`
+    // expansion: `~/x` names a file in the home directory, wherever the working directory is.
     if (resolved.source === "environment") {
-      const written = request.env?.[CDXML_STYLE_REFERENCE_ENV]?.trim() ?? "";
+      const written = expandHome(request.env?.[CDXML_STYLE_REFERENCE_ENV]?.trim() ?? "", platform);
       refuseNonLocalWindowsPath({ ...resolved, path: written }, platform);
     }
     return resolved;
@@ -96,6 +110,11 @@ function unusable(reference: ResolvedStyleReference, reason: string): CliUsageEr
 
 const leadingTwoSeparators = /^[\\/]{2}/;
 
+function isWindowsStyleDeviceName(part: string): boolean {
+  const stem = part.split(".", 1)[0]!.replace(/ +$/, "");
+  return !/\s$/.test(stem) && isWindowsDeviceName(stem);
+}
+
 /**
  * Refuses, by the shape of the text alone, a path Windows would send to the network or to the
  * device namespace: UNC (`\\host\share\x`, `//host/share/x`), `\\.\pipe\x`, `\\?\C:\x` and
@@ -103,19 +122,36 @@ const leadingTwoSeparators = /^[\\/]{2}/;
  * user's credentials, and a device-namespace name can be a pipe that a stat or open would connect
  * to, so this runs before any filesystem call, for every source of a reference. It applies on
  * Windows only; on POSIX a leading `//` is an ordinary path. The path's win32 resolved form is
- * checked too, in case a relative path resolves onto a share.
+ * checked too, in case a relative path resolves onto a share. Every resolved path part must be
+ * a plain file or folder name: no reserved device name, Windows punctuation or control character,
+ * and no trailing dot or space.
  */
 export function refuseNonLocalWindowsPath(reference: ResolvedStyleReference, platform: NodeJS.Platform = process.platform): void {
   if (platform !== "win32") return;
   const path = reference.path;
-  const resolved = leadingTwoSeparators.test(path) ? path : path.includes("\0") ? "" : win32.resolve(path);
-  if (!leadingTwoSeparators.test(resolved)) return;
-  // `\\.\` and `\\?\` (either slash) are the device namespace, except `UNC\host\share` inside
-  // it, which addresses a network share; anything else is a UNC host.
-  if (/^[\\/]{2}[.?][\\/]/.test(resolved) && !/^[\\/]{2}[.?][\\/]UNC(?:[\\/]|$)/i.test(resolved)) {
-    throw unusable(reference, "it is a Windows device-namespace path (\\\\.\\ or \\\\?\\), which is refused before it is opened.");
+  const name = win32.basename(path);
+  if (isWindowsStyleDeviceName(name)) {
+    throw unusable(reference, `${JSON.stringify(name)} is a Windows device name, not a file.`);
   }
-  throw unusable(reference, "it is a network (UNC) path, which is refused so that Windows never contacts another host.");
+  const resolved = leadingTwoSeparators.test(path) ? path : path.includes("\0") ? "" : win32.resolve(path);
+  if (leadingTwoSeparators.test(resolved)) {
+    // `\\.\` and `\\?\` (either slash) are the device namespace, except `UNC\host\share` inside
+    // it, which addresses a network share; anything else is a UNC host.
+    if (/^[\\/]{2}[.?][\\/]/.test(resolved) && !/^[\\/]{2}[.?][\\/]UNC(?:[\\/]|$)/i.test(resolved)) {
+      throw unusable(reference, "it is a Windows device-namespace path (\\\\.\\ or \\\\?\\), which is refused before it is opened.");
+    }
+    throw unusable(reference, "it is a network (UNC) path, which is refused so that Windows never contacts another host.");
+  }
+  if (path.includes("\0")) return;
+  const root = win32.parse(resolved).root;
+  for (const part of resolved.slice(root.length).split(/[\\/]/).filter(Boolean)) {
+    if (isWindowsStyleDeviceName(part)) {
+      throw unusable(reference, `${JSON.stringify(part)} is a Windows device name, not a file.`);
+    }
+    if (/[:*?"<>|\u0000-\u001f]|[. ]$/.test(part)) {
+      throw unusable(reference, `the path part ${JSON.stringify(part)} is not a plain Windows file or folder name.`);
+    }
+  }
 }
 
 /** What the path checks found out about an argument's name before anything is read. */
@@ -153,9 +189,6 @@ export function validateStyleReferenceArgumentPath(
   }
   const paths = platform === "win32" ? win32 : posix;
   const name = paths.basename(path);
-  if (platform === "win32" && isWindowsDeviceName(name)) {
-    throw unusable(reference, `${JSON.stringify(name)} is a Windows device name, not a file.`);
-  }
   const extension = paths.extname(name).toLowerCase();
   if (extension === ".cdxml") return { shortCdx: false };
   if (extension === ".cdx" && shortNameCdx.test(name)) return { shortCdx: true };
@@ -173,15 +206,39 @@ function sameFile(checked: BigIntStats, opened: BigIntStats): boolean {
   return checked.dev === opened.dev && checked.ino === opened.ino;
 }
 
+/** On Windows an agent-supplied path is checked part by part before the file is opened, and it is
+ *  refused if any part is a link. The walk stops at the first part that `lstat` reports as a link. */
+async function checkWindowsArgumentComponents(reference: ResolvedStyleReference): Promise<BigIntStats> {
+  const absolute = win32.resolve(reference.path);
+  const root = win32.parse(absolute).root;
+  const check = async (path: string, finalComponent = false): Promise<BigIntStats> => {
+    const checked = await lstat(path, { bigint: true });
+    if (!finalComponent && checked.isSymbolicLink()) {
+      throw unusable(reference, "it passes through a link; an agent-supplied style reference must name the file by its real location.");
+    }
+    return checked;
+  };
+  let current = root;
+  let checked = await check(current);
+  const components = absolute.slice(root.length).split(/[\\/]/).filter(Boolean);
+  for (const [index, component] of components.entries()) {
+    current = win32.join(current, component);
+    checked = await check(current, index === components.length - 1);
+  }
+  return checked;
+}
+
 /**
  * Read and parse a style reference, failing with the reason when it cannot be used: not an existing
  * regular file, larger than the CLI's 5 MB input cap, not CDXML, or holding an unusable value. The
  * file is parsed with CDXML import's XML rules and limits. A reference from the MCP argument is
  * untrusted agent input: it must also pass the path and extension checks first, and its final path
- * component must not be a symbolic link (a link would let an agent read a file it did not name, and
- * the report would show only the link). For every source, a network (UNC) or Windows
- * device-namespace path is refused by shape before any filesystem call, and the file opened must
- * be the file checked: the device and inode of the opened handle are compared with the earlier check.
+ * component must not be a symbolic link; on Windows its path is checked part by part before the
+ * file is opened and refused if any part is a link (a link would let an agent read a file it did
+ * not name, and the report would show only the link). For every
+ * source, a network (UNC), device-namespace, or reserved device path is refused by shape before any
+ * filesystem call, and the file opened must be the file checked: the device and inode of the opened
+ * handle are compared with the earlier check.
  */
 export async function loadStyleReference(
   reference: ResolvedStyleReference,
@@ -190,16 +247,20 @@ export async function loadStyleReference(
   const untrusted = reference.source === "argument";
   const platform = hooks.platform ?? process.platform;
   // Every source passes through here, so this is the one place that refuses a network or
-  // device-namespace path before the first filesystem call.
+  // device-namespace or reserved device path before the first filesystem call.
   refuseNonLocalWindowsPath(reference, platform);
   const { shortCdx } = untrusted ? validateStyleReferenceArgumentPath(reference, platform) : { shortCdx: false };
   let bytes: Buffer;
   try {
     // Check before opening and on the handle. Nonblocking open covers a FIFO swapped in between
     // the two checks on POSIX. Windows has no O_NONBLOCK flag or filesystem FIFOs. For the MCP
-    // argument the check is lstat, so a symbolic link is refused rather than followed, and O_NOFOLLOW
-    // (POSIX) makes the open itself refuse one swapped in after the check.
-    const checked = untrusted ? await lstat(reference.path, { bigint: true }) : await stat(reference.path, { bigint: true });
+    // argument the check is lstat, so a symbolic link is refused rather than followed. Windows checks
+    // every component; O_NOFOLLOW (POSIX) makes the open itself refuse one swapped in after the check.
+    const checked = untrusted
+      ? platform === "win32"
+        ? await checkWindowsArgumentComponents(reference)
+        : await lstat(reference.path, { bigint: true })
+      : await stat(reference.path, { bigint: true });
     if (checked.isSymbolicLink()) {
       throw unusable(reference, "it is a symbolic link; an agent-supplied style reference must name the file itself.");
     }

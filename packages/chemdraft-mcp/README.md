@@ -72,8 +72,10 @@ details](../chemdraft-cli/README.md#fixed-scale-document-figures).
   field. When a reference is used, the result includes `styleReference` with its `path` and
   `source` (`"argument"` or `"environment"`). The argument must name an existing regular `.cdxml`
   file (any case; a Windows 8.3 short name ending `.CDX` is accepted when the file is CDXML) up to
-  5 MB, with no `..` segment. Its final path component must not be a symbolic link. On Windows,
-  network (UNC) and device-namespace paths are refused, for the environment variable too, as is a relative path whose
+  5 MB, with no `..` segment. Its final path component must not be a symbolic link; on Windows, an
+  agent-supplied path is checked part by part before the file is opened and refused if any part is a
+  link. Network (UNC) and device-namespace paths are refused
+  on Windows, for the environment variable too, as is a relative path whose
   working directory is a network share; mapped network drive letters are not refused by this rule (to use a file on
   a share, copy it to a local folder). Output
   filename rules do not apply to it. References are parsed with CDXML import limits. An invalid

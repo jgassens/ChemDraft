@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as fsPromises from "node:fs/promises";
 import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -15,6 +15,7 @@ import { buildSmilesDocument, canonicalSmiles } from "../document";
 import {
   CDXML_STYLE_REFERENCE_ENV,
   loadStyleReference,
+  refuseNonLocalWindowsPath,
   resolveStyleReference,
   validateStyleReferenceArgumentPath
 } from "../styleReference";
@@ -27,7 +28,7 @@ vi.setConfig({ testTimeout: 60_000 });
 // none of them. The positive-control test below proves the wrapper sees the module's own calls.
 async function wrapFilesystemModule<T extends object>(importOriginal: () => Promise<T>): Promise<T & { default: unknown }> {
   const actual = await importOriginal();
-  const wrapped: Record<string, unknown> = { ...actual };
+  const wrapped: Record<string, unknown> = { ...(actual as Record<string, unknown>) };
   for (const [name, value] of Object.entries(actual)) {
     if (typeof value === "function") wrapped[name] = vi.fn(value as (...args: never[]) => unknown);
   }
@@ -103,6 +104,24 @@ function visibleBondLengths(contents: string): number[] {
   });
 }
 
+/** The chemical records another CDXML reader sees, without consulting the embedded native payload. */
+function visibleChemistry(contents: string) {
+  const attributes = (record: string): Record<string, string> => {
+    const result: Record<string, string> = {};
+    for (const match of record.matchAll(/ ([A-Za-z_][\w.:-]*)="([^"]*)"/g)) result[match[1]!] = match[2]!;
+    return result;
+  };
+  const atoms = [...contents.matchAll(/<n\b[^>]*>/g)].map(match => {
+    const atom = attributes(match[0]);
+    return { id: atom.id, element: atom.Element, charge: atom.Charge, isotope: atom.Isotope };
+  });
+  const bonds = [...contents.matchAll(/<b\b[^>]*>/g)].map(match => {
+    const bond = attributes(match[0]);
+    return { order: bond.Order, display: bond.Display, display2: bond.Display2, begin: bond.B, end: bond.E };
+  });
+  return { atoms, bonds };
+}
+
 function reopenedMolecule(contents: string): MoleculeObject {
   const opened = openChemDraftPayload(contents);
   expect(opened.source).toBe("native-payload");
@@ -149,6 +168,15 @@ describe("chemdraft export --style-reference", () => {
     expect(await runExportCommand(["--smiles", L_ALANINE, "--out", out, "--style-reference", reference], io, {})).toBe(0);
     expect(JSON.parse(io.stdoutLines[0]!)).toMatchObject({ ok: true, smiles: L_ALANINE });
     for (const length of visibleBondLengths(await readFile(out, "utf8"))) expect(length).toBeCloseTo(14.4, 2);
+
+    const plainOut = join(directory, "l-alanine-unstyled.cdxml");
+    const plainIo = collectIo();
+    expect(await runExportCommand(["--smiles", L_ALANINE, "--out", plainOut], plainIo, {})).toBe(0);
+    const styledChemistry = visibleChemistry(await readFile(out, "utf8"));
+    const plainChemistry = visibleChemistry(await readFile(plainOut, "utf8"));
+    expect(styledChemistry.atoms.length).toBeGreaterThan(0);
+    expect(styledChemistry.bonds.some(bond => bond.display?.toLowerCase().includes("wedge") || bond.display?.toLowerCase().includes("hash"))).toBe(true);
+    expect(styledChemistry).toEqual(plainChemistry);
   });
 
   it("styles every structure in a CDXML batch", async () => {
@@ -402,8 +430,8 @@ describe("style references: network (UNC) and device-namespace paths are refused
   it.each(NETWORK_PATHS)("refuses %s on win32 for the environment variable without touching the filesystem", async (path, kind) => {
     resetFilesystemCalls();
     const env = { [CDXML_STYLE_REFERENCE_ENV]: path };
-    // The environment lookup resolves the path against the host; the shape is checked first, so a
-    // POSIX host standing in for Windows cannot turn the UNC path into something harmless.
+    // The environment lookup resolves the path first, and the written text is checked immediately
+    // afterward, so a POSIX host standing in for Windows cannot turn the UNC path into something harmless.
     expect(() => resolveStyleReference({ env }, "win32")).toThrow(kind);
     expect(filesystemCalls()).toEqual([]);
   });
@@ -431,6 +459,34 @@ describe("style references: network (UNC) and device-namespace paths are refused
       expect(() => validateStyleReferenceArgumentPath({ path: "styles\\x.cdxml", source: "argument" }, "win32")).toThrow("network (UNC)");
     } finally {
       cwd.mockRestore();
+    }
+  });
+
+  it("checks a ~ path from the environment after expanding it, with a local home and a share working directory", () => {
+    // `~/x.cdxml` names a file in the home directory; the working directory plays no part in it.
+    const home = ["C:", "home", "tester"].join(win32.sep);
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("USERPROFILE", home);
+    const cwd = vi.spyOn(process, "cwd").mockReturnValue(win32.sep + win32.sep + ["host", "share", "work"].join(win32.sep));
+    try {
+      expect(resolveStyleReference({ env: { [CDXML_STYLE_REFERENCE_ENV]: "~/x.cdxml" } }, "win32")?.source).toBe("environment");
+      const resolved = resolveStyleReference({ env: { [CDXML_STYLE_REFERENCE_ENV]: "~/x.cdxml" } }, "win32");
+      expect(resolved?.path).toBe(win32.join(home, "x.cdxml"));
+      expect(() => refuseNonLocalWindowsPath(resolved!, "win32")).not.toThrow();
+    } finally {
+      cwd.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("refuses a ~ path from the environment at resolve time when the home directory is a share", () => {
+    const home = win32.sep + win32.sep + ["server", "home", "tester"].join(win32.sep);
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("USERPROFILE", home);
+    try {
+      expect(() => resolveStyleReference({ env: { [CDXML_STYLE_REFERENCE_ENV]: "~/x.cdxml" } }, "win32")).toThrow("network (UNC)");
+    } finally {
+      vi.unstubAllEnvs();
     }
   });
 
@@ -469,7 +525,166 @@ describe("style references: network (UNC) and device-namespace paths are refused
   });
 });
 
+describe("style references: reserved Windows device names", () => {
+  it.each(["argument", "flag", "environment"] as const)("refuses a reserved name from the %s on win32 without touching the filesystem", async (source) => {
+    resetFilesystemCalls();
+    const path = "C:\\TEMP\\NUL.cdxml";
+    if (source === "environment") {
+      expect(() => resolveStyleReference({ env: { [CDXML_STYLE_REFERENCE_ENV]: path } }, "win32")).toThrow("Windows device name");
+    } else {
+      await expect(loadStyleReference({ path, source }, { platform: "win32" })).rejects.toThrow("Windows device name");
+    }
+    expect(filesystemCalls()).toEqual([]);
+  });
+});
+
+describe("style references: every resolved Windows path part is a plain name", () => {
+  it.each([
+    ["argument", "NUL:", 'the path part "NUL:" is not a plain Windows file or folder name.'],
+    ["flag", "C:\\styles\\NUL\\.", '"NUL" is a Windows device name, not a file.'],
+    ["flag", "C:\\styles\\AUX .templates\\acs.cdxml", '"AUX .templates" is a Windows device name, not a file.'],
+    ["environment", "C:\\styles\\aux\\acs.cdxml", '"aux" is a Windows device name, not a file.'],
+    ["argument", "C:\\styles\\acs.cdxml:1", 'the path part "acs.cdxml:1" is not a plain Windows file or folder name.'],
+    ["flag", "C:\\styles\\acs.cdxml.", 'the path part "acs.cdxml." is not a plain Windows file or folder name.'],
+    ["argument", "C:\\styles\\acs.cdxml ", 'the path part "acs.cdxml " is not a plain Windows file or folder name.'],
+    ["environment", "C:\\styles\\bad\u0001name.cdxml", `the path part ${JSON.stringify("bad\u0001name.cdxml")} is not a plain Windows file or folder name.`]
+  ] as const)("refuses %s path %s on win32 without touching the filesystem", async (source, path, reason) => {
+    resetFilesystemCalls();
+    if (source === "environment") {
+      expect(() => resolveStyleReference({ env: { [CDXML_STYLE_REFERENCE_ENV]: path } }, "win32")).toThrow(reason);
+    } else {
+      await expect(loadStyleReference({ path, source }, { platform: "win32" })).rejects.toThrow(reason);
+    }
+    expect(filesystemCalls()).toEqual([]);
+  });
+
+  it("accepts plain Windows names with spaces, commas, parentheses and non-ASCII letters", async () => {
+    resetFilesystemCalls();
+    const path = "C:\\chemdraft-no-such-style-reference\\ACS 1996, journal (résumé)\\House Style, final (v2).cdxml";
+    await expect(loadStyleReference({ path, source: "flag" }, { platform: "win32" }))
+      .rejects.toThrow("no such file (ENOENT).");
+    expect(filesystemCalls()).toEqual(["fs/promises.stat"]);
+    resetFilesystemCalls();
+  });
+
+  it("accepts Windows names with a non-ASCII space after a device name", async () => {
+    resetFilesystemCalls();
+    const path = "C:\\chemdraft-no-such-style-reference\\AUX\u00a0.templates\\NUL\u00a0.cdxml";
+    await expect(loadStyleReference({ path, source: "flag" }, { platform: "win32" }))
+      .rejects.toThrow("no such file (ENOENT).");
+    expect(filesystemCalls()).toEqual(["fs/promises.stat"]);
+    resetFilesystemCalls();
+    expect(() => resolveStyleReference({ env: { [CDXML_STYLE_REFERENCE_ENV]: path } }, "win32")).not.toThrow();
+  });
+
+  it.each(["darwin", "linux"] as const)("leaves Windows-only path-part rules unused on %s", (platform) => {
+    const path = "/tmp/NUL:/house style, résumé (v2).cdxml. ";
+    expect(() => refuseNonLocalWindowsPath({ path, source: "flag" }, platform)).not.toThrow();
+  });
+});
+
 describe("styleReference argument: symbolic links and file identity", () => {
+  it("refuses a Windows argument whose final component is a link with the final-link message", async () => {
+    const fileInfo = await fsPromises.lstat(reference, { bigint: true });
+    resetFilesystemCalls();
+    const path = "C:\\styles\\ordinary\\linked.cdxml";
+    const lstatMock = vi.mocked(fsPromises.lstat);
+    const originalLstat = lstatMock.getMockImplementation()!;
+    lstatMock.mockImplementation(async component => String(component) === path
+      ? { ...fileInfo, isSymbolicLink: () => true }
+      : fileInfo);
+    try {
+      await expect(loadStyleReference({ path, source: "argument" }, { platform: "win32" }))
+        .rejects.toThrow("it is a symbolic link; an agent-supplied style reference must name the file itself");
+      expect(lstatMock.mock.calls.map(([component]) => String(component))).toEqual([
+        "C:\\", "C:\\styles", "C:\\styles\\ordinary", path
+      ]);
+      expect(filesystemCalls()).toEqual(["fs/promises.lstat"]);
+    } finally {
+      lstatMock.mockReset();
+      lstatMock.mockImplementation(originalLstat);
+      resetFilesystemCalls();
+    }
+  });
+
+  it("refuses an argument when any Windows path component is a link, before following it", async () => {
+    const fileInfo = await fsPromises.lstat(reference, { bigint: true });
+    resetFilesystemCalls();
+    const path = "C:\\styles\\linked\\reference.cdxml";
+    const linkedDirectory = "C:\\styles\\linked";
+    const lstatMock = vi.mocked(fsPromises.lstat);
+    const originalLstat = lstatMock.getMockImplementation()!;
+    lstatMock.mockImplementation(async component => String(component) === linkedDirectory
+      ? { ...fileInfo, isSymbolicLink: () => true }
+      : fileInfo);
+    try {
+      await expect(loadStyleReference({ path, source: "argument" }, { platform: "win32" }))
+        .rejects.toThrow("passes through a link; an agent-supplied style reference must name the file by its real location");
+      expect(lstatMock.mock.calls.map(([component]) => String(component))).toEqual([
+        "C:\\", "C:\\styles", linkedDirectory
+      ]);
+      expect(filesystemCalls()).toEqual(["fs/promises.lstat"]);
+    } finally {
+      lstatMock.mockReset();
+      lstatMock.mockImplementation(originalLstat);
+      resetFilesystemCalls();
+    }
+  });
+
+  it("loads a Windows argument with no link component", async () => {
+    const fileInfo = await fsPromises.lstat(reference, { bigint: true });
+    const handle = await fsPromises.open(reference, "r");
+    resetFilesystemCalls();
+    const path = "C:\\styles\\ordinary\\reference.cdxml";
+    const lstatMock = vi.mocked(fsPromises.lstat);
+    const openMock = vi.mocked(fsPromises.open);
+    const originalLstat = lstatMock.getMockImplementation()!;
+    const originalOpen = openMock.getMockImplementation()!;
+    lstatMock.mockImplementation(async () => fileInfo);
+    openMock.mockImplementation(async () => handle);
+    try {
+      expect((await loadStyleReference({ path, source: "argument" }, { platform: "win32" })).style.bondLengthPt).toBe(14.4);
+      expect(lstatMock.mock.calls.map(([component]) => String(component))).toEqual([
+        "C:\\", "C:\\styles", "C:\\styles\\ordinary", path
+      ]);
+    } finally {
+      lstatMock.mockReset();
+      lstatMock.mockImplementation(originalLstat);
+      openMock.mockReset();
+      openMock.mockImplementation(originalOpen);
+      resetFilesystemCalls();
+    }
+  });
+
+  it("still loads the same linked Windows path named by the flag", async () => {
+    const fileInfo = await fsPromises.lstat(reference, { bigint: true });
+    const handle = await fsPromises.open(reference, "r");
+    resetFilesystemCalls();
+    const path = "C:\\styles\\linked\\reference.cdxml";
+    const lstatMock = vi.mocked(fsPromises.lstat);
+    const statMock = vi.mocked(fsPromises.stat);
+    const openMock = vi.mocked(fsPromises.open);
+    const originalLstat = lstatMock.getMockImplementation()!;
+    const originalStat = statMock.getMockImplementation()!;
+    const originalOpen = openMock.getMockImplementation()!;
+    lstatMock.mockImplementation(async () => ({ ...fileInfo, isSymbolicLink: () => true }));
+    statMock.mockImplementation(async () => fileInfo);
+    openMock.mockImplementation(async () => handle);
+    try {
+      expect((await loadStyleReference({ path, source: "flag" }, { platform: "win32" })).style.bondLengthPt).toBe(14.4);
+      expect(lstatMock).not.toHaveBeenCalled();
+      expect(statMock).toHaveBeenCalledOnce();
+    } finally {
+      lstatMock.mockReset();
+      lstatMock.mockImplementation(originalLstat);
+      statMock.mockReset();
+      statMock.mockImplementation(originalStat);
+      openMock.mockReset();
+      openMock.mockImplementation(originalOpen);
+      resetFilesystemCalls();
+    }
+  });
+
   async function symlinkOrSkip(target: string, link: string): Promise<boolean> {
     try {
       await symlink(target, link);

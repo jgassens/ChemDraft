@@ -120,6 +120,47 @@ describe("nativeDrawingStyleFromCdxmlStyle", () => {
       atomLabelFontStyle: "italic"
     });
   });
+
+  it("quotes a label font name that CSS cannot take unquoted", () => {
+    // "3270" starts with a digit, so the unquoted family is invalid CSS and a browser would drop
+    // the whole font-family declaration.
+    expect(nativeDrawingStyleFromCdxmlStyle({ labelFontName: "3270 Narrow" }).atomLabelFontFamily)
+      .toBe("'3270 Narrow', Arial, Helvetica, sans-serif");
+  });
+
+  it.each([
+    "inherit", "initial", "unset", "revert", "revert-layer", "revert-rule", "default",
+    "serif", "Serif", "sans-serif", "monospace", "cursive", "fantasy", "system-ui",
+    "ui-serif", "ui-sans-serif", "ui-monospace", "ui-rounded", "math", "emoji", "fangsong"
+  ])("quotes the whole CSS keyword font name %s", (name) => {
+    const fallbacks = ["Arial", "Helvetica", "sans-serif"].filter(fallback => fallback.toLowerCase() !== name.toLowerCase());
+    expect(nativeDrawingStyleFromCdxmlStyle({ labelFontName: name }).atomLabelFontFamily)
+      .toBe([`'${name}'`, ...fallbacks].join(", "));
+  });
+
+  it.each([
+    "Roman inherit", "Roman initial", "Roman unset", "Roman revert", "Roman revert-layer", "Roman revert-rule", "Roman default",
+    "Initial Caps", "UNSET Sans"
+  ])("quotes the font name %s with a reserved CSS word", (name) => {
+    expect(nativeDrawingStyleFromCdxmlStyle({ labelFontName: name }).atomLabelFontFamily)
+      .toBe(`'${name}', Arial, Helvetica, sans-serif`);
+  });
+
+  it.each(["Noto Serif", "Noto Emoji"])("leaves the generic family word in %s unquoted", (name) => {
+    expect(nativeDrawingStyleFromCdxmlStyle({ labelFontName: name }).atomLabelFontFamily)
+      .toBe(`${name}, Arial, Helvetica, sans-serif`);
+  });
+
+  it.each(["Helvetica", "游ゴシック", "Noto Serif"])("leaves the ordinary font name %s unquoted", (name) => {
+    const fallbacks = ["Arial", "Helvetica", "sans-serif"].filter(fallback => fallback.toLowerCase() !== name.toLowerCase());
+    expect(nativeDrawingStyleFromCdxmlStyle({ labelFontName: name }).atomLabelFontFamily)
+      .toBe([name, ...fallbacks].join(", "));
+  });
+
+  it.each(["Roman 10.5", "Two  Spaces"])("keeps quoting the font name %s with a word CSS cannot take unquoted", (name) => {
+    expect(nativeDrawingStyleFromCdxmlStyle({ labelFontName: name }).atomLabelFontFamily)
+      .toBe(`'${name}', Arial, Helvetica, sans-serif`);
+  });
 });
 
 describe("CDXML export with a document style", () => {
