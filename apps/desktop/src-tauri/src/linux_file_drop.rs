@@ -9,8 +9,9 @@
 //! So this accepts (`gdk_drag_status(COPY)`) as soon as wry holds the file list: our
 //! `drag-data-received` handler runs right after wry's, which has stored the paths, so the drop it
 //! allows reaches wry's `drag-drop` handler with them. Later positions are answered the same way.
-//! When a file drag still ends over the page without a drop, the page shows a status line
-//! ([`DOCUMENT_FILE_DROP_MISSED_EVENT`]) and one line goes to stderr.
+//! When a file drag still ends over the page without a drop, this emits
+//! [`DOCUMENT_FILE_DROP_MISSED_EVENT`] and writes one line to stderr; nothing in the page shows a
+//! status line yet.
 
 use std::time::{Duration, Instant};
 
@@ -90,19 +91,10 @@ impl<D: PartialEq> DropWatch<D> {
     }
 }
 
+/// Installed on each document webview by the document-only ready hook in
+/// `webview_recovery::plugin`.
 #[cfg(target_os = "linux")]
-pub(super) fn plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
-    tauri::plugin::Builder::new("linux-file-drop")
-        .on_webview_ready(|webview| {
-            if crate::is_document_window(webview.label()) {
-                install(webview);
-            }
-        })
-        .build()
-}
-
-#[cfg(target_os = "linux")]
-fn install<R: tauri::Runtime>(webview: tauri::Webview<R>) {
+pub(super) fn install<R: tauri::Runtime>(webview: tauri::Webview<R>) {
     use gtk::{gdk, glib, prelude::*};
     use std::{cell::RefCell, rc::Rc};
     use tauri::Emitter;
@@ -269,6 +261,7 @@ mod tests {
         assert!(!is_external_file_drag::<&str>(false, []));
     }
 
+    // Checks only that both languages spell the event name alike, not that anything receives it.
     #[test]
     fn the_page_listens_for_the_same_event_name() {
         let page = include_str!(concat!(

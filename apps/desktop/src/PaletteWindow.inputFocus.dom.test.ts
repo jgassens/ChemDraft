@@ -399,10 +399,9 @@ describe.each(["macos", "windows"] as const)("palette input focus (%s)", (platfo
     const input = await mountSettings();
     const control = kind === "number" ? input : await nonTextControl("select");
     await clickControl(control);
-    if (kind === "number") {
-      await type(input, "26");
-      await press(input, "Enter");
-    }
+    // A clean, held number: Return would now end the edit and release the lease (C-00 8c),
+    // so commit with a step, which keeps the field and its lease.
+    if (kind === "number") await press(input, "ArrowUp");
     // Only macOS has an app-wide menu. A Windows palette must route its own key once.
     let notify!: (event: PaletteClickPendingEvent) => void;
     const stopGuard = installMainWindowPalettePendingKeys(async (listener) => {
@@ -812,15 +811,15 @@ describe.each(["macos", "windows"] as const)("palette input focus (%s)", (platfo
     expect(document.activeElement).toBe(container.querySelector(".palette-window-shell"));
   });
 
-  it.each(["Enter", "ArrowUp"])("keeps number editing keys local after a %s commit and its snapshot", async (key) => {
+  // Return ends the edit and hands the keyboard back instead (c00BondLengthReturnFocus.dom.test.ts).
+  it("keeps number editing keys local after an ArrowUp commit and its snapshot", async () => {
     const input = await mountSettings("core.drawnStructureSettings", lengthModel(22));
     await clickControl(input);
-    if (key === "Enter") await type(input, "26");
-    await press(input, key);
-    await snapshot(key === "Enter" ? 26 : 22.5);
+    await press(input, "ArrowUp");
+    await snapshot(22.5);
     expect(document.activeElement).toBe(input);
     expect(leases().map(([, args]) => args.editing)).toEqual([true]);
-    expect(sendPaletteCommandCommit).toHaveBeenCalledExactlyOnceWith(moleculeStructureBondLengthCommandId(key === "Enter" ? 26 : 22.5));
+    expect(sendPaletteCommandCommit).toHaveBeenCalledExactlyOnceWith(moleculeStructureBondLengthCommandId(22.5));
     for (const next of ["Delete", "Backspace", "a", "2", "6"]) {
       const event = await press(document.activeElement as HTMLInputElement, next, {
         ctrlKey: next === "a" && platform === "windows", metaKey: next === "a" && platform === "macos"

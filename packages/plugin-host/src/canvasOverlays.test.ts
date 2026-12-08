@@ -15,6 +15,38 @@ const manifest = {
 const input: PluginCommandInput = { source: "overlay", overlayId, sectionId: "composer", control: "prompt", text: "Draw water" };
 
 describe("PluginHost canvas overlays", () => {
+  it("rejects overlay status and transcript writes from a stopped command", async () => {
+    const setStatus = vi.fn();
+    const setTranscript = vi.fn();
+    const host = new PluginHost({ overlays: { setStatus, setTranscript } });
+    let context!: PluginCommandContext;
+    let enter!: () => void;
+    const entered = new Promise<void>(resolve => { enter = resolve; });
+    let finish!: () => void;
+    const running = new Promise<void>(resolve => { finish = resolve; });
+    host.registerPlugin(manifest, { commandHandlers: { [commandId]: async ctx => {
+      context = ctx;
+      enter();
+      await running;
+    } } });
+    const stop = new AbortController();
+    const command = expect(host.invokeCommand(commandId, { signal: stop.signal })).rejects.toThrow("Stopped");
+    await entered;
+    const api = context.overlays!;
+    await api.setStatus({ overlayId, text: "Working" });
+    await api.setTranscript({ overlayId, entries: [{ role: "assistant", text: "Working" }] });
+    stop.abort(new Error("Stopped"));
+    await command;
+    try {
+      await expect(api.setStatus({ overlayId, text: "Late status" })).rejects.toThrow("Stopped");
+      await expect(api.setTranscript({ overlayId, entries: [] })).rejects.toThrow("Stopped");
+      expect(setStatus).toHaveBeenCalledOnce();
+      expect(setTranscript).toHaveBeenCalledOnce();
+    } finally {
+      finish();
+    }
+  });
+
   it("validates and snapshots prompt overrides before forwarding them to the embedding host", async () => {
     const setContent = vi.fn();
     const host = new PluginHost({ overlays: { setStatus: vi.fn(), setContent } });

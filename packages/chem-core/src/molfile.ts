@@ -225,11 +225,10 @@ function warnUnresolvedAromaticBonds(
   }
 }
 
-function v3000BondAtomIds(bond: MoleculeBond, atomById: ReadonlyMap<string, MoleculeAtom>): [string, string] {
+function v3000BondAtomIds(bond: MoleculeBond, metalAtomIds: ReadonlySet<string>): [string, string] {
   // CTfile type 9 is directional: donor first, acceptor second. Drawing from the metal must not
   // turn an amine donor into an acceptor and cost it a hydrogen when a chemistry engine reads it.
-  if (isDativeBond(bond) && isMetalSymbol(atomById.get(bond.fromAtomId)!.element) &&
-    !isMetalSymbol(atomById.get(bond.toAtomId)!.element)) {
+  if (isDativeBond(bond) && metalAtomIds.has(bond.fromAtomId) && !metalAtomIds.has(bond.toAtomId)) {
     return [bond.toAtomId, bond.fromAtomId];
   }
   return [bond.fromAtomId, bond.toAtomId];
@@ -268,21 +267,20 @@ const MOLFILE_ATOM_SYMBOLS = new Set<string>([...elementSymbols, "D", "T", "*"])
  * depending on the ring's Kekulé pattern, and 1.5 per
  * bond matched that only by accident (a benzene C, 3) and was wrong elsewhere (a furan O read 3, a
  * fused C 4.5). V2000 emits dative as single; V3000 readers count a coordination bond only at its
- * acceptor, so its donor gets nothing. Shared by the literal-valence pass and the spell guard so
- * the two can never disagree.
+ * acceptor, so its donor gets nothing. The spell guard checks candidate symbols and the final
+ * literal-valence pass uses the same endpoint order as the written bond.
  */
 function bondValenceIncrements(
   bond: MoleculeBond,
-  atomById: ReadonlyMap<string, MoleculeAtom>,
-  format: "V2000" | "V3000",
-  kekuleBondOrders: ReadonlyMap<string, number>
+  kekuleBondOrders: ReadonlyMap<string, number>,
+  v3000MetalAtomIds?: ReadonlySet<string>
 ): [[string, number], [string, number]] | undefined {
   const kekuleOrder = bond.order === "aromatic" ? kekuleBondOrders.get(bond.id) : undefined;
   if (bond.order === "aromatic" && kekuleOrder !== 1 && kekuleOrder !== 2) return undefined;
   const order = kekuleOrder ?? BOND_VALENCE_INCREMENT[bond.order];
   if (order === undefined) return undefined;
-  const dative = format === "V3000" && isDativeBond(bond);
-  const [from, to] = dative ? v3000BondAtomIds(bond, atomById) : [bond.fromAtomId, bond.toAtomId];
+  const dative = v3000MetalAtomIds !== undefined && isDativeBond(bond);
+  const [from, to] = dative ? v3000BondAtomIds(bond, v3000MetalAtomIds) : [bond.fromAtomId, bond.toAtomId];
   return [[from, dative ? 0 : order], [to, order]];
 }
 
@@ -298,7 +296,8 @@ function literalAtomValences(
   kekuleBondOrders: ReadonlyMap<string, number>,
   spelledHydrogens: ReadonlyMap<string, number> = new Map(),
   placeholderAtoms: ReadonlyMap<string, string> = new Map(),
-  messageFormat?: MolfileWriteOptions["messageFormat"]
+  messageFormat?: MolfileWriteOptions["messageFormat"],
+  v3000MetalAtomIds?: ReadonlySet<string>
 ): Map<string, number> {
   const valences = new Map(atoms
     .filter((atom) =>
@@ -315,7 +314,7 @@ function literalAtomValences(
   const unresolved = new Set<string>();
   const unknownContact = new Set<string>();
   for (const bond of bonds) {
-    const increments = bondValenceIncrements(bond, atomById, format, kekuleBondOrders);
+    const increments = bondValenceIncrements(bond, kekuleBondOrders, v3000MetalAtomIds);
     if (!increments) {
       unresolved.add(bond.fromAtomId);
       unresolved.add(bond.toAtomId);
@@ -387,6 +386,20 @@ function molfileAtomSymbols(
   }));
   const rgroups: { atomNumber: number; rgroup: number }[] = [];
   const spelledHydrogens = new Map<string, number>();
+  const directSymbol = (atom: MoleculeAtom) => !options.placeholderAtoms?.has(atom.id) &&
+    MOLFILE_ATOM_SYMBOLS.has(atom.element) && !(options.abbreviations === "rgroup" && atom.element === "*");
+  const spelledLabels = new Map<string, { element: string; hydrogens: number }>();
+  if (options.spellLabel) {
+    for (const atom of atoms) {
+      if (directSymbol(atom) || options.placeholderAtoms?.has(atom.id)) continue;
+      if (options.abbreviations !== "rgroup" && rGroupNumberFromLabel(atom.element) !== undefined) continue;
+      const spelled = options.spellLabel(atom.element);
+      if (spelled && spelled.element !== "*" && MOLFILE_ATOM_SYMBOLS.has(spelled.element) &&
+        Number.isInteger(spelled.hydrogens) && spelled.hydrogens >= 0) {
+        spelledLabels.set(atom.id, spelled);
+      }
+    }
+  }
   // Bond-order sums and unresolved bond contact, computed only when a label might be spelled: a
   // spelled atom's hydrogens are carried by its explicit valence, so the sum decides whether
   // spelling is even possible.
@@ -399,9 +412,12 @@ function molfileAtomSymbols(
         valence.set(id, entry);
         return entry;
       };
-      const atomById = new Map(atoms.map((atom) => [atom.id, atom]));
+      const v3000MetalAtomIds = format === "V3000" ? new Set(atoms.filter(atom => {
+        const symbol = directSymbol(atom) ? atom.element : spelledLabels.get(atom.id)?.element;
+        return symbol !== undefined && isMetalSymbol(symbol);
+      }).map(atom => atom.id)) : undefined;
       for (const bond of bonds) {
-        const increments = bondValenceIncrements(bond, atomById, format, options.kekuleBondOrders);
+        const increments = bondValenceIncrements(bond, options.kekuleBondOrders, v3000MetalAtomIds);
         if (!increments) {
           for (const id of [bond.fromAtomId, bond.toAtomId]) {
             const entry = entryOf(id);
@@ -425,11 +441,7 @@ function molfileAtomSymbols(
     // A literal "*" label (a pasted dummy atom) is a valid molfile symbol, but in rgroup mode it
     // must not pass through: OpenChemLib reads "*" as a carbon, which is exactly the misranking
     // this mode exists to prevent. It is a group the file does not spell, like any other label.
-    if (
-      placeholderReason === undefined &&
-      MOLFILE_ATOM_SYMBOLS.has(atom.element) &&
-      !(options.abbreviations === "rgroup" && atom.element === "*")
-    ) {
+    if (directSymbol(atom)) {
       // A count the atom states for itself (`atomStatedHydrogenCount`) takes the explicit valence a
       // typed literal label's hydrogens take, so a reader counts exactly those hydrogens: an O
       // stated with 0 H is written as a typed "O" is. When the valence cannot say it exactly, the
@@ -460,16 +472,10 @@ function molfileAtomSymbols(
       }
       return atom.element;
     }
-    const spelled = placeholderReason === undefined ? options.spellLabel?.(atom.element) : undefined;
+    const spelled = spelledLabels.get(atom.id);
     // Why a label that spells cleanly still cannot be written as its element, if it cannot.
     let unspellable: string | undefined;
-    if (
-      spelled &&
-      spelled.element !== "*" &&
-      MOLFILE_ATOM_SYMBOLS.has(spelled.element) &&
-      Number.isInteger(spelled.hydrogens) &&
-      spelled.hydrogens >= 0
-    ) {
+    if (spelled) {
       // A spelled label is only as good as the explicit valence that carries its hydrogens. An
       // unknown-order or unresolved aromatic bond leaves that valence unknown, and a sum past the
       // field's ceiling cannot be written at all. Writing the bare element in either case lets the
@@ -487,10 +493,8 @@ function molfileAtomSymbols(
         return spelled.element;
       }
     }
-    const reason = unspellable ? `; it cannot be written as ${spelled!.element} because ${unspellable}` : "";
-    const what = placeholderReason === undefined
-      ? `Atom label "${atom.element}" is not an element symbol${reason}`
-      : `Atom label "${atom.element}" stands for a group here (${placeholderReason})`;
+    let symbol = "*";
+    let placeholder = "a dummy atom (*)";
     if (options.abbreviations === "rgroup") {
       let rgroup = drawnRgroup ?? rgroupByLabel.get(atom.element);
       if (rgroup === undefined) {
@@ -500,15 +504,23 @@ function molfileAtomSymbols(
         rgroupByLabel.set(atom.element, rgroup);
       }
       rgroups.push({ atomNumber: index + 1, rgroup });
-      options.warnings?.push(
-        `${what}; written as R-group placeholder R${rgroup} — the label's group is not represented in ${options.messageFormat ?? "the molfile"}.`
-      );
-      return "R#";
+      symbol = "R#";
+      placeholder = `R-group placeholder R${rgroup}`;
     }
-    options.warnings?.push(
-      `${what}; written as a dummy atom (*) — the label's group is not represented in ${options.messageFormat ?? "the molfile"}.`
-    );
-    return "*";
+    const target = options.messageFormat ?? "the molfile";
+    // SMILES conversion classifies and deduplicates its label warnings by their existing prefix.
+    if (atom.element === "X" && options.messageFormat !== "SMILES") {
+      options.warnings?.push(
+        `Connection point "X" at atom ${index + 1} was written as ${placeholder}. Its label is lost in ${target}.`
+      );
+    } else {
+      const reason = unspellable ? `; it cannot be written as ${spelled!.element} because ${unspellable}` : "";
+      const what = placeholderReason === undefined
+        ? `Atom label "${atom.element}" is not an element symbol${reason}`
+        : `Atom label "${atom.element}" stands for a group here (${placeholderReason})`;
+      options.warnings?.push(`${what}; written as ${placeholder} — the label's group is not represented in ${target}.`);
+    }
+    return symbol;
   });
   return { symbols, rgroups, spelledHydrogens };
 }
@@ -731,7 +743,6 @@ export function moleculeToMolfileV3000(mol: MoleculeObject, options: MolfileWrit
   }
   const atoms = mol.atoms;
   const atomIndex = new Map(atoms.map((atom, index) => [atom.id, index + 1] as const)); // 1-based
-  const atomById = new Map(atoms.map((atom) => [atom.id, atom]));
   const writableBonds = mol.bonds.filter(
     (bond) => atomIndex.has(bond.fromAtomId) && atomIndex.has(bond.toAtomId)
   );
@@ -751,8 +762,10 @@ export function moleculeToMolfileV3000(mol: MoleculeObject, options: MolfileWrit
   ];
 
   const { symbols, rgroups, spelledHydrogens } = molfileAtomSymbols(atoms, writableBonds, "V3000", options);
+  const metalAtomIds = new Set(atoms.filter((_, index) => isMetalSymbol(symbols[index]!)).map(atom => atom.id));
   const literalValences = literalAtomValences(
-    atoms, writableBonds, "V3000", options.warnings, options.kekuleBondOrders, spelledHydrogens, options.placeholderAtoms, options.messageFormat
+    atoms, writableBonds, "V3000", options.warnings, options.kekuleBondOrders,
+    spelledHydrogens, options.placeholderAtoms, options.messageFormat, metalAtomIds
   );
   const rgroupByAtomNumber = new Map(rgroups.map((entry) => [entry.atomNumber, entry.rgroup]));
   atoms.forEach((atom, index) => {
@@ -772,7 +785,7 @@ export function moleculeToMolfileV3000(mol: MoleculeObject, options: MolfileWrit
 
   lines.push("M  V30 END ATOM", "M  V30 BEGIN BOND");
   writableBonds.forEach((bond, index) => {
-    const [from, to] = v3000BondAtomIds(bond, atomById);
+    const [from, to] = v3000BondAtomIds(bond, metalAtomIds);
     const stereo = bondStereoFlag(bond);
     const config = stereo === 1 ? " CFG=1" : stereo === 6 ? " CFG=3" : (stereo === 3 || stereo === 4) ? " CFG=2" : "";
     lines.push(

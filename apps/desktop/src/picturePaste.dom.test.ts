@@ -16,6 +16,7 @@ import * as windowManager from "./window-manager";
 import { applyClipboardPastePayload, createPhase4Document, setDocumentCustomPageSize } from "./documentWorkflow";
 import { pictureSvg } from "./testSupport/imageFixture";
 import { PageEnlargementConsent } from "./pageEnlargement";
+import { damagedDropFixture } from "./imageDrop/pngTestImages";
 
 const picturePngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAJAAAABICAYAAAAZK3z6AAAA80lEQVR4nO3OsQkAMBDEsNt/6c8OaYzBhXptu0v+4YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YG44YGYPTnRs7EzXJbBAAAAAElFTkSuQmCC";
 
@@ -149,18 +150,19 @@ describe("picture paste and canvas", { timeout: 30_000 }, () => {
           window.dispatchEvent(event);
           expect(event.defaultPrevented).toBe(true);
         });
-        await waitForPaste(() => expect(snapshot().pages[0]!.objects).toHaveLength(1));
       }
-      const objects = snapshot().pages[0]!.objects;
-      expect(objects).toHaveLength(1);
-      expect(objects[0]).toMatchObject({ type: "table", rows: [
-        { cells: [{ text: "Material" }, { text: "MW (g/mol)" }, { text: "Density (g/mL)" }] },
-        { cells: [{ text: "allyl alcohol" }, { text: "58.08" }, { text: "0.854" }] },
-        { cells: [{ text: "Ti(OiPr)4" }, { text: "284.22" }, { text: "0.96" }] },
-        { cells: [{ text: "TBHPa" }, { text: "90.12" }, { text: "—" }] }
-      ] });
-      expect(snapshot().selection.objectIds).toEqual([objects[0]!.id]);
-      expect(container.querySelector('[role="status"]')?.textContent).toContain("Pasted table");
+      await waitForPaste(() => {
+        const objects = snapshot().pages[0]!.objects;
+        expect(objects).toHaveLength(1);
+        expect(objects[0]).toMatchObject({ type: "table", rows: [
+          { cells: [{ text: "Material" }, { text: "MW (g/mol)" }, { text: "Density (g/mL)" }] },
+          { cells: [{ text: "allyl alcohol" }, { text: "58.08" }, { text: "0.854" }] },
+          { cells: [{ text: "Ti(OiPr)4" }, { text: "284.22" }, { text: "0.96" }] },
+          { cells: [{ text: "TBHPa" }, { text: "90.12" }, { text: "—" }] }
+        ] });
+        expect(snapshot().selection.objectIds).toEqual([objects[0]!.id]);
+        expect(container.querySelector('[role="status"]')?.textContent).toContain("Pasted table");
+      });
       await command("edit.undo");
       expect(snapshot().pages[0]!.objects).toHaveLength(0);
       expect(canUndo()).toBe(false);
@@ -433,6 +435,18 @@ describe("picture paste and canvas", { timeout: 30_000 }, () => {
     vi.stubGlobal("Image", class { src = ""; async decode() { throw new Error("decode failed"); } });
     await pasteFiles([file], () => expect(container.querySelector('[role="status"]')?.textContent).toBe("Couldn't paste the picture: the image data could not be decoded."));
     expect(container.querySelector('[role="status"]')?.textContent).toBe("Couldn't paste the picture: the image data could not be decoded.");
+    expect(snapshot().pages[0]!.objects).toHaveLength(0);
+    expect(canUndo()).toBe(false);
+  });
+
+  it("refuses a PNG with damaged image data that the browser decodes, with the drop's reason", async () => {
+    await render();
+    const damaged = damagedDropFixture("r8-damaged.png");
+    const damagedBytes = new Uint8Array(new ArrayBuffer(damaged.length));
+    damagedBytes.set(damaged);
+    const file = new File([damagedBytes], "damaged.png", { type: "image/png" });
+    const message = "Couldn't paste the picture: the PNG could not be decoded: its image data is damaged.";
+    await pasteFiles([file], () => expect(container.querySelector('[role="status"]')?.textContent).toBe(message));
     expect(snapshot().pages[0]!.objects).toHaveLength(0);
     expect(canUndo()).toBe(false);
   });

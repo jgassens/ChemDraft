@@ -3,7 +3,7 @@
 // leaves the document, selection and undo untouched, even a save that looks chemically unchanged
 // (comparing a save to the stored molecule could misread a real edit as no change).
 // Molecules without marks save as before.
-import { readFileSync } from "node:fs";
+import { readMainWindowSources } from "./testSupport/mainWindowSources";
 import { describe, expect, it } from "vitest";
 import {
   applyPatch,
@@ -198,7 +198,7 @@ describe("1.2.2 fallback: a marked molecule's editor save", () => {
   });
 
   it("MainWindow returns false on a refusal, so the host never reports Applied, and has no unchanged branch", () => {
-    const source = readFileSync(new URL("./MainWindow.tsx", import.meta.url), "utf8");
+    const source = readMainWindowSources();
     const start = source.indexOf("const handleApplyKetcherEdit = useCallback(");
     const body = source.slice(start, source.indexOf("}, [commitDocumentChangeWithPageFit]);", start));
     expect(body).toMatch(/if \(applied\.refusal\) \{\s*setStatus\(applied\.refusal\);\s*return false;\s*\}/);

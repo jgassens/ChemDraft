@@ -16,7 +16,7 @@ import { JSDOM } from "jsdom";
 import { Resvg } from "@resvg/resvg-js";
 import { jsPDF } from "jspdf";
 import { exportDocumentToCdxml } from "@chemdraft/cdx-compat";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { crc32, deflateSync } from "node:zlib";
 import { exportDocumentToPdf, exportSvgToPdf, svgPictureRasterSize, SVG_PICTURE_MAX_RASTER_PIXELS, type SvgPictureRasterRequest } from "./pdf";
 import { exportDocumentToSvg } from "./svg";
@@ -36,6 +36,14 @@ function filledRingFixture(): MoleculeObject {
 const timestamp = "2026-05-29T00:00:00.000Z";
 
 describe("exportDocumentToPdf", () => {
+  beforeAll(async () => {
+    const png = Buffer.from(new Resvg('<svg xmlns="http://www.w3.org/2000/svg" width="2" height="1"><rect width="2" height="1" fill="red"/></svg>').render().asPng()).toString("base64");
+    const document = createEmptyDocument();
+    document.pages[0]!.objects = [createImageGraphicObject({ id: "warmup-picture", mimeType: "image/png",
+      dataBase64: png, center: { x: 10, y: 10 } })];
+    await withPdfDom(domParser => exportDocumentToPdf(document, { domParser }));
+  }, process.env.CI ? 60_000 : 20_000);
+
   it.each(["document", "SVG"].flatMap(caller => [0, 0.35, 1].map(opacity => ({ caller, opacity }))))(
     "applies picture opacity $opacity once in the $caller PDF path", async ({ caller, opacity }) => {
       const png = Buffer.from(new Resvg('<svg xmlns="http://www.w3.org/2000/svg" width="2" height="1"><rect width="2" height="1" fill="red"/></svg>').render().asPng()).toString("base64");
@@ -69,7 +77,8 @@ describe("exportDocumentToPdf", () => {
       }
       expect(painted).toEqual([opacity, 1]);
       expect(result.warnings).toEqual([]);
-    });
+    // Windows CI can take longer on the first PDF export.
+    }, process.env.CI ? 60_000 : 20_000);
 
   it.each(["document", "SVG"])("draws a paste-accepted ~16.8 MB PNG through the %s PDF caller", async (caller) => {
     const png = largePicturePng();

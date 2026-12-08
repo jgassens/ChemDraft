@@ -359,16 +359,30 @@ function replacedObjects(base: ChemDraftDocument, next: ChemDraftDocument,
   for (const page of next.pages) {
     for (const object of page.objects) if (!validated.has(object)) add(fresh, page.id, object);
   }
+  // First page wins for a repeated page id, as Array.prototype.find does.
+  const pagesById = (pages: ChemDraftDocument["pages"]) => {
+    const map = new Map<string, ChemDraftDocument["pages"][number]>();
+    for (const page of pages) if (!map.has(page.id)) map.set(page.id, page);
+    return map;
+  };
+  const basePageById = pagesById(base.pages), nextPageById = pagesById(next.pages);
+  // Per call only: an unchanged page shares its objects array between base and next.
+  const uniqueByPage = new Map<readonly DocumentObject[], Map<string, DocumentObject | undefined>>();
+  const uniqueOf = (objects: readonly DocumentObject[]) => {
+    let unique = uniqueByPage.get(objects);
+    if (!unique) uniqueByPage.set(objects, unique = uniqueObjectsById(objects));
+    return unique;
+  };
   const replaced = new Map<DocumentObject, DocumentObject>();
   for (const [id, successors] of fresh) {
     const predecessors = gone.get(id);
     if (successors.length !== 1 || predecessors?.length !== 1) continue;
     const [successor] = successors as [Located], [predecessor] = predecessors as [Located];
     if (successor.pageId !== predecessor.pageId || successor.object.type !== predecessor.object.type) continue;
-    const basePage = base.pages.find(page => page.id === predecessor.pageId);
-    const nextPage = next.pages.find(page => page.id === successor.pageId);
-    if (!basePage || !nextPage || uniqueObjectsById(basePage.objects).get(id) !== predecessor.object ||
-      uniqueObjectsById(nextPage.objects).get(id) !== successor.object) continue;
+    const basePage = basePageById.get(predecessor.pageId);
+    const nextPage = nextPageById.get(successor.pageId);
+    if (!basePage || !nextPage || uniqueOf(basePage.objects).get(id) !== predecessor.object ||
+      uniqueOf(nextPage.objects).get(id) !== successor.object) continue;
     replaced.set(successor.object, predecessor.object);
   }
   return replaced;

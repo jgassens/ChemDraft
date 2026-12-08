@@ -2,7 +2,7 @@
 // so an edit that adds, removes or rewires atoms could silently put a charge or radical mark on a
 // different atom. 1.2.2 fallback: any chemical edit of a marked molecule is refused with one message
 // (see ketcherMarkedFallback.test.ts); unmarked molecules commit as before.
-import { readFileSync } from "node:fs";
+import { readMainWindowSources } from "./testSupport/mainWindowSources";
 import { describe, expect, it, vi } from "vitest";
 import { applyPatch, type ChemDraftDocument, type MoleculeAtom, type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
 import { phase4Timestamp } from "@chemdraft/document-workflow-core";
@@ -153,7 +153,7 @@ describe("Ketcher Apply status", () => {
   });
 
   it("MainWindow reports the edit applied only when its commit went through (a page-size question or a refusal keeps its own status)", () => {
-    const source = readFileSync(new URL("./MainWindow.tsx", import.meta.url), "utf8");
+    const source = readMainWindowSources();
     const start = source.indexOf("const handleApplyKetcherEdit = useCallback(");
     expect(start).toBeGreaterThan(-1);
     const body = source.slice(start, source.indexOf("}, [commitDocumentChangeWithPageFit]);", start));

@@ -97,6 +97,12 @@ describe("plugin starter Markdown", () => {
     expect(markdown).toMatch(new RegExp(`Use Git, Node ${nodeMajor}\\b, and pnpm`));
   });
 
+  it.each(["ci.yml", "macos-intel-smoke.yml"])("checks the plugin authoring guides in every Node test step of %s", workflow => {
+    const commands = read(`.github/workflows/${workflow}`).split("\n").filter(line => line.includes("run: node --test "));
+    expect(commands.length).toBeGreaterThan(0);
+    for (const command of commands) expect(command).toContain('"docs/plugin-architecture/*.test.mjs"');
+  });
+
   it("creates the package before installing and stages the lockfile before packaging on both platforms", () => {
     const steps = markdown.split("# Build, test, package and install\n")[1]!;
     const rows = steps.split("\n").filter(line => line.startsWith("| "));

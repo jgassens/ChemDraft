@@ -50,6 +50,11 @@ export interface RequestDocument {
   /** Current immutable snapshot. The identity stays stable until editing. */
   read(): ChemDraftDocument | undefined;
   viewport?(): RequestViewport | undefined;
+  /** The host's id for the tab holding this document instance, when it has tabs. Captured at Send,
+   * it binds a legacy assistant request the Worker begins later to that tab rather than the active
+   * one; a host that omits it has the request refused once the active document is no longer this
+   * one. The plugin host never reads it, only carries it to the assistant (AssistantSendCapture). */
+  tabId?: string;
 }
 
 type VerifyWrite = (before: ChemDraftDocument, draft: ChemDraftDocument, scope: ReadonlySet<string>,

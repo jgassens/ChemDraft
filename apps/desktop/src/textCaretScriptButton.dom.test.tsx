@@ -124,14 +124,18 @@ describe.each(["macos", "windows"] as const)("script buttons follow the caret (%
 describe("toolbar toggle hover", () => {
   // The pointer usually rests on x2 after clicking it, so a hover drawn like the lit state hid
   // whether the script was on. Hover and the palette's synthetic hover now leave "on" to .active.
-  const css = readFileSync("apps/desktop/src/App.css", "utf8");
+  // Comments are stripped so the one above the toggle hover rules does not hide the first selector.
+  const css = readFileSync("apps/desktop/src/App.css", "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
   const rulesFor = (selector: RegExp) => [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)]
     .filter(([, selectors]) => selectors!.split(",").some(part => selector.test(part.trim())))
     .map(([, selectors, body]) => ({ selectors: selectors!.trim(), body: body! }));
 
   it.each(["toolbar-text-button", "toolbar-align-button"])("%s hover does not look active", (name) => {
-    const hover = rulesFor(new RegExp(`^\\.${name}(:hover|\\.palette-synthetic-hover)`));
-    expect(hover.length).toBeGreaterThan(0);
+    const hover = rulesFor(new RegExp(`^(?::where\\(body:not\\(\\.palette-hover-synthetic\\)\\)\\s+)?\\.${name}(:hover|\\.palette-synthetic-hover)`));
+    // The scoped native rule and the synthetic one.
+    expect(hover.length).toBeGreaterThanOrEqual(2);
+    expect(hover.some(rule => rule.selectors.includes(`:where(body:not(.palette-hover-synthetic)) .${name}:hover`))).toBe(true);
+    expect(hover.some(rule => rule.selectors.includes(`.${name}.palette-synthetic-hover`))).toBe(true);
     for (const rule of hover) {
       expect(rule.selectors).toMatch(/:not\(\.active\)/);
       expect(rule.body).not.toMatch(/--cd-bg-active|--cd-focus-ring/);

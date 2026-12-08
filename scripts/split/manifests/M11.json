@@ -1,0 +1,21 @@
+{
+  "step": "M11",
+  "files": {
+    "artQaScenes.ts": [
+      "ArtTransformQaDraft",
+      "ART_TRANSFORM_QA_OBJECT_IDS",
+      "ART_STYLE_QA_OBJECT_IDS",
+      "artTransformQaSceneDocument",
+      "artTransformQaSelectionDocument",
+      "artStyleQaSceneDocument",
+      "artStyleQaStressDocument",
+      "artStyleQaObject",
+      "artTransformQaObject",
+      "artTransformQaDegrees"
+    ],
+    "canvas/artQaLayers.tsx": [
+      "ArtTransformQaLayer",
+      "ArtStyleQaLayer"
+    ]
+  }
+}

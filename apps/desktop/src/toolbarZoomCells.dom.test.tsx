@@ -649,6 +649,7 @@ describe.each(PLATFORMS)("Document Zoom controls with real events (%s)", platfor
     expect(onInvoke.mock.calls).toEqual([[documentZoomCommandId(percent)]]);
   });
 
+  // Budget for the slow-host full-suite gate (Intel iMac, --maxWorkers=4).
   it("stays four cells with working buttons after reorder, drag-out, gallery re-add and Restore Defaults", async () => {
     const rects = installLayoutRects();
     try {
@@ -714,5 +715,5 @@ describe.each(PLATFORMS)("Document Zoom controls with real events (%s)", platfor
     } finally {
       rects.mockRestore();
     }
-  });
+  }, 30_000);
 });

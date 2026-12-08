@@ -79,6 +79,16 @@ export function bondsOverlap(p: LayoutPoint, q: LayoutPoint, r: LayoutPoint, s: 
   return Math.min(1, Math.max(u, v)) - Math.max(0, Math.min(u, v)) > 1e-10;
 }
 
+/** How bond p–q meets bond r–s: a proper crossing, a collinear overlap (a contact), or not at all.
+ *  The one classification every geometry count here uses. */
+export function bondPairOverlap(
+  p: LayoutPoint, q: LayoutPoint, r: LayoutPoint, s: LayoutPoint, reference: number
+): "crossing" | "collinear" | undefined {
+  if (!bondsOverlap(p, q, r, s, reference)) return undefined;
+  const epsilon = 1e-10 * reference ** 2;
+  return Math.abs(cross(p, q, r)) <= epsilon && Math.abs(cross(p, q, s)) <= epsilon ? "collinear" : "crossing";
+}
+
 /** Geometry-independent snapshot, shared by all rigid-repair trials for one candidate. */
 export interface LayoutTopology {
   rings: number[][];
@@ -292,10 +302,9 @@ function layoutGeometry(
       const b = bonds[j];
       const p = atoms[a.from], q = atoms[a.to], r = atoms[b.from], t = atoms[b.to];
       if (!diagnostics && (Math.abs(cross(p, q, r)) > epsilon || Math.abs(cross(p, q, t)) > epsilon)) continue;
-      if (bondsOverlap(p, q, r, t, reference)) {
-        if (Math.abs(cross(p, q, r)) <= epsilon && Math.abs(cross(p, q, t)) <= epsilon) collinearBondOverlaps.push([i, j]);
-        else crossings.push([i, j]);
-      }
+      const overlap = bondPairOverlap(p, q, r, t, reference);
+      if (overlap === "collinear") collinearBondOverlaps.push([i, j]);
+      else if (overlap === "crossing") crossings.push([i, j]);
     }
   });
   const atomBondOverlaps: [number, number][] = [];

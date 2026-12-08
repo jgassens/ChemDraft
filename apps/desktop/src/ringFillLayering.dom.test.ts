@@ -1273,6 +1273,7 @@ describe("canvas ring-fill layers", () => {
     expect(container.querySelector("[data-graphic-marker-handle]")).toBeNull();
   });
 
+  // Budget for the slow-host full-suite gate (Intel iMac, --maxWorkers=4).
   it.each(["shape", "400 labels"])("keeps molecule handles, hover rings and label editor above a later %s", async front => {
     const fixture = rectangleFixture();
     const labels = Array.from({ length: 400 }, (_, index) => ({ ...fixture.text, x: 600, y: 500, id: `chrome-label-${index}` }));
@@ -1290,7 +1291,7 @@ describe("canvas ring-fill layers", () => {
     expect(editor).not.toBeNull();
     expectInteractionAbovePaint(editor);
     expect(getComputedStyle(editor).pointerEvents).not.toBe("none");
-  });
+  }, 30_000);
 
   it.each(["lasso", "marquee", "spin"])("keeps %s above both SVG runs of a 400-label page", async kind => {
     const fixture = rectangleFixture();

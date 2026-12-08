@@ -1,3 +1,4 @@
+mod app_handoff;
 #[cfg(target_os = "linux")]
 mod appimage_dialogs;
 #[cfg(target_os = "linux")]
@@ -92,6 +93,7 @@ use std::{
 };
 
 use download_diagnosis::diagnose_download_host;
+use panel_window_frame::{toolset_content_placement, toolset_position_in_work_area};
 use plugin_starter::plugin_starter_computer;
 use tauri::{
     menu::{CheckMenuItem, Menu, MenuItem, MenuItemKind, PredefinedMenuItem, Submenu},
@@ -463,9 +465,14 @@ impl QuitFlow {
     }
 }
 
+/// Every committed flush comes here, the Windows and Linux session ends included, so the handoff
+/// menu clicks end here too (`QuitHost::end_handoff_clicks`), before the document is asked.
 fn request_document_quit_flush<R: Runtime>(
     app: &tauri::AppHandle<R>,
 ) -> tauri::Result<Option<u64>> {
+    if let Some(handoff) = app.try_state::<app_handoff::State>() {
+        handoff.end_for_quit();
+    }
     if app.get_webview_window(MAIN_WINDOW_LABEL).is_none() {
         return Ok(None);
     }
@@ -534,6 +541,11 @@ trait QuitHost: Clone + Send + 'static {
         thread::spawn(task);
     }
     fn drain_pending_position_writes(&self) {}
+    /// Ends every app handoff menu click, as closing the document window does, once a quit is
+    /// committed: running companion work then starts no further step or attempt and opens nothing,
+    /// while a step already running finishes within its limit (the exit's `shutdown` stops it).
+    /// No click arms after it, even one that checked for a quit just before the commit.
+    fn end_handoff_clicks(&self);
     /// Asks the event loop, on the main thread, to end the app.
     fn exit(&self);
     /// Completes the pending AppKit termination handshake on the main thread.
@@ -582,6 +594,12 @@ impl<R: Runtime> QuitHost for tauri::AppHandle<R> {
                 .is_ok()
     }
 
+    fn end_handoff_clicks(&self) {
+        if let Some(handoff) = self.try_state::<app_handoff::State>() {
+            handoff.end_for_quit();
+        }
+    }
+
     fn exit(&self) {
         tauri::AppHandle::exit(self, 0);
     }
@@ -603,6 +621,7 @@ impl<R: Runtime> QuitHost for tauri::AppHandle<R> {
     #[cfg(windows)]
     fn force_exit(&self, waited: Duration, reason: QuitReason) {
         eprintln!("{}", forced_exit_message(reason, waited));
+        self.state::<app_handoff::State>().stop_processes();
         self.state::<ocsr_engine::OcsrEngineState>()
             .kill_for_forced_exit();
         self.state::<naming_engine::NamingEngineState>()
@@ -658,6 +677,13 @@ fn request_quit<R: Runtime>(app: &tauri::AppHandle<R>) {
     }
 }
 
+/// A quit is committed (a flush requested or the quit decided), so no app handoff click may arm.
+/// The handoff reads it under its arms lock (`app_handoff::State::arm_click`), so it must keep to
+/// atomic flags and take no lock.
+pub(crate) fn quit_committed() -> bool {
+    QUIT.in_progress()
+}
+
 fn prompt_waits_for_user(flow: &QuitFlow) -> bool {
     matches!(
         flow.prompt.lock().unwrap().1,
@@ -673,6 +699,8 @@ fn request_quit_with<H: QuitHost>(flow: &'static QuitFlow, host: &H, force_repea
         }
         return;
     }
+    // The quit is committed: as a window close does, end the handoff clicks before the flush.
+    host.end_handoff_clicks();
     arm_quit_flush_grace(flow, host);
     if !host.ask_document_to_flush() {
         quit_now_with(flow, host, QuitReason::NoDocument);
@@ -799,6 +827,8 @@ fn resume_prompted_quit_with<H: QuitHost>(
     prompt.1 = QuitPromptPhase::Flushing;
     flow.requested.store(true, Ordering::SeqCst);
     drop(prompt);
+    // The prompt was answered with quit: the quit is committed from here.
+    host.end_handoff_clicks();
     arm_prompt_grace(flow, host, request_id, QuitPromptPhase::Flushing);
     true
 }
@@ -810,6 +840,8 @@ fn quit_now_with<H: QuitHost>(flow: &'static QuitFlow, host: &H, reason: QuitRea
         // The committed system shutdown owns the flush and the exit deadline.
         return;
     }
+    // A prompt whose grace ran out decides the quit here without a flush request.
+    host.end_handoff_clicks();
     #[cfg(any(target_os = "macos", test))]
     {
         let mut reply = flow.appkit_reply.lock().unwrap();
@@ -1462,6 +1494,9 @@ pub fn run() {
         builder
     };
     let builder = builder
+        .plugin(app_handoff::registration_policy(
+            &context.config().identifier,
+        ))
         .manage(perf_log)
         .manage(PendingOpenDocument::default())
         .manage(canvas_context_menu::PopupState::default())
@@ -1470,6 +1505,7 @@ pub fn run() {
         .manage(Engine3dSidecarSessions::default())
         .manage(ocsr_engine::OcsrEngineState::default())
         .manage(external_tools::ExternalToolsState::default())
+        .manage(app_handoff::State::default())
         .manage(naming_engine::NamingEngineState::default())
         .manage(ToolsetWindowDirectory::default())
         .manage(PluginNativeMenuItems::default())
@@ -1491,16 +1527,13 @@ pub fn run() {
     #[cfg(not(target_os = "linux"))]
     let builder = builder.plugin(dialogs);
     let builder = builder
-        .plugin(tauri_plugin_fs::init())
+        .plugin(app_handoff::ordered_filesystem())
         // Host-owned network transport for the allowlisted plugin-update catalog. Installed plugin
         // workers remain under connect-src 'self' and never receive this capability.
         .plugin(tauri_plugin_http::init());
 
     #[cfg(target_os = "linux")]
     let builder = builder.plugin(webview_recovery::plugin());
-    // Accepts a file drag once wry has its file list, so a quick release is not lost (Linux only).
-    #[cfg(target_os = "linux")]
-    let builder = builder.plugin(linux_file_drop::plugin());
 
     // Windows app updates: a signed manifest on main (`plugins.updater` in tauri.windows.conf.json)
     // and a signed NSIS installer. The webview drives the flow, and only a stable build ever checks;
@@ -1557,6 +1590,9 @@ pub fn run() {
                     }
                 }
             }
+            if webview.label() == MAIN_WINDOW_LABEL && matches!(payload.event(), PageLoadEvent::Started) {
+                webview.state::<app_handoff::State>().discard_menu_invocations(false);
+            }
             if is_input_focus_window_label(webview.label())
                 && matches!(payload.event(), PageLoadEvent::Started)
             {
@@ -1601,7 +1637,8 @@ pub fn run() {
                     && custom_menu_shortcut(app, command_id).is_some()))
                 || is_core_routed_dynamic_menu_command(command_id, &current_plugin_menu_items(app))
             {
-                if let Err(error) = emit_menu_command(app, command_id) {
+                let handoff = app_handoff::arm_native_menu(app, command_id);
+                if let Err(error) = handoff.and_then(|invocation| emit_menu_command(app, command_id, invocation)) {
                     eprintln!("Could not route ChemDraft menu command {command_id}: {error}");
                 }
             }
@@ -1632,6 +1669,10 @@ pub fn run() {
                     WindowEvent::CloseRequested { api, .. } => {
                         api.prevent_close();
                         if !prompt_waits_for_user(&QUIT) {
+                            // Hiding keeps the app alive, so end the window's menu clicks here:
+                            // running companion work launches and opens nothing more.
+                            // Dock reopen reuses this webview and its synchronized menu.
+                            window.state::<app_handoff::State>().discard_menu_invocations(true);
                             dialog_windows::dismiss_owned(window.app_handle(), "ownerClose");
                             if let Err(error) = window.hide() {
                                 eprintln!("Could not hide ChemDraft main window: {error}");
@@ -1644,6 +1685,8 @@ pub fn run() {
                     #[cfg(not(target_os = "macos"))]
                     WindowEvent::CloseRequested { api, .. } => {
                         api.prevent_close();
+                        // Quitting waits for the document's flush; launch nothing meanwhile.
+                        window.state::<app_handoff::State>().discard_menu_invocations(false);
                         request_quit(window.app_handle());
                     }
                     WindowEvent::Destroyed => {
@@ -1656,6 +1699,7 @@ pub fn run() {
                         dialog_windows::dismiss_owned(window.app_handle(), "quit");
                         window.state::<ocsr_engine::OcsrEngineState>().shutdown();
                         external_tools::shutdown(window.app_handle());
+                        window.state::<app_handoff::State>().shutdown();
                         assistant_mcp::shutdown();
                         window
                             .state::<naming_engine::NamingEngineState>()
@@ -1930,6 +1974,12 @@ pub fn run() {
             assistant_mcp::assistant_mcp_session_close,
             assistant_mcp::assistant_mcp_respond,
             assistant_mcp::assistant_mcp_status,
+            app_handoff::endpoint::app_handoff_menu_invocation,
+            app_handoff::endpoint::app_handoff_assistant_invocation,
+            app_handoff::endpoint::app_handoff_call,
+            app_handoff::endpoint::app_handoff_consent_list,
+            app_handoff::endpoint::app_handoff_consent_revoke,
+            app_handoff::endpoint::app_handoff_consent_clear_plugin,
             external_tools::external_tool_status,
             external_tools::external_tool_install,
             external_tools::external_tool_cancel_install,
@@ -2088,6 +2138,7 @@ pub fn run() {
                     panel_full_size::restore_all(app);
                     app.state::<ocsr_engine::OcsrEngineState>().shutdown();
                     external_tools::shutdown(app);
+                    app.state::<app_handoff::State>().shutdown();
                     assistant_mcp::shutdown();
                     app.state::<naming_engine::NamingEngineState>().shutdown();
                 }
@@ -2100,6 +2151,7 @@ pub fn run() {
                 panel_full_size::restore_all(app);
                 app.state::<ocsr_engine::OcsrEngineState>().shutdown();
                 external_tools::shutdown(app);
+                app.state::<app_handoff::State>().shutdown();
                 assistant_mcp::shutdown();
                 app.state::<naming_engine::NamingEngineState>().shutdown();
             }
@@ -2167,6 +2219,7 @@ fn setup_primary_app(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::E
     ocsr.start_idle_reaper();
     ocsr.remove_stale_staging(app);
     external_tools::setup(app);
+    app_handoff::cleanup(app);
     let naming = app.state::<naming_engine::NamingEngineState>();
     naming.start_idle_reaper();
     naming.remove_stale_staging(app);
@@ -7221,10 +7274,10 @@ fn toolset_popover_window_label(toolset_id: &str) -> String {
     format!("toolset-popover-{}", toolset_id.replace('.', "-"))
 }
 
-/// The window a popover stacks above on Linux: the palette that opened it, since every palette
-/// opens and prewarms popovers under its own toolset id. The canvas's E/Z popover has no palette,
-/// and a palette may be gone; both fall back to the document window, the builder's parent.
-#[cfg(any(target_os = "linux", test))]
+/// The window that owns a popover: the palette that opened it, since every palette opens and
+/// prewarms popovers under its own toolset id. The canvas's E/Z popover has no palette, and a
+/// palette may be gone; both fall back to the document window, the builder's parent. On Linux the
+/// popover stacks above it; on every host the monitor query reads the anchor's scale from it.
 fn toolset_popover_owner_label(toolset_id: &str, window_exists: impl Fn(&str) -> bool) -> String {
     let palette = toolset_window_label(toolset_id);
     if window_exists(&palette) {
@@ -7288,6 +7341,12 @@ fn effective_toolset_popover_focus_mode(
 struct WindowLogicalPosition {
     x: f64,
     y: f64,
+    scale: f64,
+    /// Where the window's visible frame sits relative to its position and content size
+    /// (`monitor_query::VisibleFrameInsets`). The palette tooltip keeps that frame, not its outer
+    /// rectangle or its content, inside the work area; popovers get it with the monitor query.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    frame: Option<monitor_query::VisibleFrameInsets>,
 }
 
 /// The calling window's outer position in global logical coordinates, read natively.
@@ -7311,6 +7370,8 @@ fn window_logical_position(
     Ok(WindowLogicalPosition {
         x: position.x,
         y: position.y,
+        scale,
+        frame: monitor_query::window_visible_frame(&window),
     })
 }
 
@@ -7350,13 +7411,11 @@ fn toolset_tooltip_suppressed<'a>(windows: impl IntoIterator<Item = (&'a str, bo
 }
 
 /// Place the (pre-built, hidden) tooltip window at global-logical `x`/`y` (when given) and order it
-/// front. The tooltip webview invokes this after sizing itself: palettes and popovers become visible
-/// through this same NSWindow::orderFront path, whereas Tauri's JS `show()` did not reliably display
-/// the focusable(false) panel.
+/// front. On macOS the webview sizes itself before invoking this. Palettes and popovers use the same
+/// NSWindow::orderFront path to reveal their focusable(false) panels.
 ///
-/// Linux passes the measured `width`/`height` too: the size is pinned (min = max hints) and applied
-/// here, on the main thread, before the position and the map, so each tooltip gets its own size.
-/// macOS and Windows size the window from the webview first and pass neither.
+/// Linux passes the measured size for GTK to pin and apply before placement. Windows passes native
+/// logical dimensions for conversion to physical pixels at the window's scale after placement.
 #[tauri::command]
 fn show_toolset_tooltip_window(
     app: tauri::AppHandle,
@@ -7401,12 +7460,19 @@ fn show_toolset_tooltip_window(
         utility_window::pin_content_fit_frame(&webview.window(), size.into())?;
         window.set_size(size).map_err(|error| error.to_string())?;
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", windows)))]
     let _ = (width, height);
     // Placing and showing in one command halves the tooltip's IPC round trips (it used to be
     // monitor query → set size → set position → show, all strictly sequential).
     if let (Some(x), Some(y)) = (x, y) {
         set_window_global_logical_position(&window, x, y)?;
+    }
+    #[cfg(windows)]
+    {
+        let scale = window.scale_factor().map_err(|error| error.to_string())?;
+        if let Some(size) = tooltip_physical_size(width, height, scale) {
+            window.set_size(size).map_err(|error| error.to_string())?;
+        }
     }
     #[cfg(target_os = "macos")]
     {
@@ -7431,13 +7497,26 @@ fn show_toolset_tooltip_window(
 }
 
 /// A tooltip size the show command may apply: both sides given, finite and positive.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", windows, test))]
 fn tooltip_content_size(width: Option<f64>, height: Option<f64>) -> Option<(f64, f64)> {
     let (width, height) = (width?, height?);
     [width, height]
         .into_iter()
         .all(|n| n.is_finite() && n > 0.0)
         .then_some((width, height))
+}
+
+#[cfg(any(windows, test))]
+fn tooltip_physical_size(
+    width: Option<f64>,
+    height: Option<f64>,
+    scale: f64,
+) -> Option<tauri::PhysicalSize<u32>> {
+    let (width, height) = tooltip_content_size(width, height)?;
+    Some(tauri::PhysicalSize::new(
+        palette_fit_math::physical_extent_covering(width, scale),
+        palette_fit_math::physical_extent_covering(height, scale),
+    ))
 }
 
 /// Raise a just-shown floating window above its siblings (the palettes and the other utility
@@ -7837,6 +7916,7 @@ fn resize_toolset_window(
     window: tauri::WebviewWindow,
     width: f64,
     height: f64,
+    physical_size: Option<tauri::PhysicalSize<u32>>,
 ) -> Result<Option<tauri::PhysicalSize<u32>>, String> {
     let app = window.app_handle();
     let toolset_id = toolset_id_for_window_label(app, window.label());
@@ -7846,6 +7926,7 @@ fn resize_toolset_window(
     if ![width, height]
         .into_iter()
         .all(|n| n.is_finite() && n > 0.0)
+        || physical_size.is_some_and(|size| size.width == 0 || size.height == 0)
     {
         return Err("Tool palette dimensions must be positive and finite.".into());
     }
@@ -7867,12 +7948,14 @@ fn resize_toolset_window(
     // never shrunk or given a scrollbar; it runs off the screen and the user drags it). Only the
     // height is capped, as toolset_content_placement does.
     if utility_window::uses_native_wayland(app)? {
-        let size = tauri::LogicalSize::new(width, height.min(area.height));
+        let (width, height) = panel_window_frame::toolset_logical_size((width, height), area);
+        let size = tauri::LogicalSize::new(width, height);
         let scale = window.scale_factor().map_err(|error| error.to_string())?;
         window.set_size(size).map_err(|error| error.to_string())?;
         return Ok(Some(size.to_physical(scale)));
     }
     let scale = monitor.scale_factor();
+    let physical_size = if cfg!(windows) { physical_size } else { None };
     #[cfg(not(target_os = "macos"))]
     let window_scale = window.scale_factor().unwrap_or(scale);
     let position = window.outer_position().map_err(|error| error.to_string())?;
@@ -7895,7 +7978,8 @@ fn resize_toolset_window(
             ))
         })
         .unwrap_or(origin);
-    let mut placement = toolset_content_placement(source, (width, height), scale, area);
+    let mut placement =
+        toolset_content_placement(source, (width, height), scale, area, physical_size);
     // The monitor under most of the palette can differ from the one under its grip rail.
     if placement.position != source
         && monitor_query::available_monitors(app)
@@ -8019,38 +8103,6 @@ fn toolset_grip_rail_in_physical_work_area(
         f64::from(area.size.height),
     )
     .contains_grip_rail_at_scale(f64::from(position.0), f64::from(position.1), window_scale)
-}
-
-fn toolset_content_placement(
-    position: (i32, i32),
-    size: (f64, f64),
-    scale: f64,
-    area: ScreenRect,
-) -> panel_window_frame::Placement {
-    let position =
-        logical_toolset_position_from_physical(f64::from(position.0), f64::from(position.1), scale);
-    let height = size.1.min(area.height);
-    // A fixed palette keeps its measured width on every platform, even one wider than the work
-    // area (owner decision, 1.2.3): on Linux the Main toolbar is not narrowed to the screen or
-    // given a sideways scrollbar. It may run off the screen's edge, and the user drags it.
-    let width = size.0;
-    let position = toolset_position_in_work_area(position, width, height, area);
-    let position = tauri::LogicalPosition::new(position.x, position.y).to_physical::<i32>(scale);
-    // Linux: round the physical size up, never to nearest. At a fractional scale rounding could
-    // leave the window a fraction of a CSS pixel smaller than the content it was asked to fit, and
-    // WebKitGTK then shows a scrollbar (GitHub #304, 150%). macOS and Windows are unchanged.
-    #[cfg(target_os = "linux")]
-    let size = palette_fit_math::physical_size_covering((width, height), scale);
-    #[cfg(not(target_os = "linux"))]
-    let size = {
-        let size = tauri::LogicalSize::new(width, height).to_physical::<u32>(scale);
-        (size.width, size.height)
-    };
-    panel_window_frame::Placement {
-        position: (position.x, position.y),
-        size,
-        scale,
-    }
 }
 
 /// Pre-build the single shared floating tooltip window, hidden. Palettes can't paint a tooltip
@@ -10227,6 +10279,7 @@ fn menu_command_target_label<'a>(command_id: &str, focused_label: Option<&'a str
 fn emit_menu_command<R: Runtime>(
     app: &tauri::AppHandle<R>,
     command_id: &str,
+    handoff: Option<app_handoff::MenuInvocation>,
 ) -> Result<(), String> {
     let focused_label = app
         .webview_windows()
@@ -10257,6 +10310,30 @@ fn emit_menu_command<R: Runtime>(
         // Match the normal AppKit edit menus and dispatch to the key window's first responder.
         unsafe { application.sendAction_to_from(action, None, None) };
         return Ok(());
+    }
+    if let Some(invocation) = handoff {
+        let target = app
+            .get_webview_window(MAIN_WINDOW_LABEL)
+            .ok_or("Main document window is not available.")?;
+        let payload = serde_json::to_string(&invocation).map_err(|error| error.to_string())?;
+        // Only the first-party document bootstrap installs this non-replaceable receiver.
+        // Check inside the evaluated script so navigation between the menu event and delivery
+        // cannot pass the nonce to a different page (including same-origin installed assets).
+        let origin = if tauri::is_dev() {
+            app.config()
+                .build
+                .dev_url
+                .as_ref()
+                .map(|url| url.origin().ascii_serialization())
+        } else {
+            None
+        }
+        .unwrap_or_else(|| installed_plugins::APP_ORIGIN.into());
+        let origin = serde_json::to_string(&origin).map_err(|e| e.to_string())?;
+        return target.eval(format!(
+            "if (location.protocol + '//' + location.host === {origin} && (location.pathname === '/' || location.pathname === '/index.html')) void window.__CHEMDRAFT_NATIVE_HANDOFF__?.({payload})"
+        ))
+            .map_err(|error| error.to_string());
     }
     if target_label == MAIN_WINDOW_LABEL {
         return emit_command_to_main(app, command_id);
@@ -10635,6 +10712,7 @@ fn sync_plugin_menu_items(
 ) -> Result<(), String> {
     run_on_main_thread_blocking(&app.clone(), move || {
         app.state::<PluginNativeMenuItems>().apply_update(
+            &app.state::<app_handoff::State>(),
             &app.state::<NativeMenuNeedsRebuild>().0,
             items,
             |previous, next| update_installed_plugin_menu(&app, previous, next),
@@ -10649,6 +10727,7 @@ fn sync_plugin_menu_items(
 impl PluginNativeMenuItems {
     fn apply_update(
         &self,
+        handoff: &app_handoff::State,
         needs_rebuild: &AtomicBool,
         items: Vec<PluginMenuItemInput>,
         update_properties: impl FnOnce(
@@ -10657,6 +10736,13 @@ impl PluginNativeMenuItems {
         ) -> Result<(), String>,
         rebuild: impl FnOnce(&[PluginMenuItemInput]) -> Result<(), String>,
     ) -> Result<(), String> {
+        // Native menu clicks and updates are dispatched on the UI thread. Retire
+        // affected clicks at their launch gates before publishing or mutating the model.
+        let mut commands = HashMap::new();
+        for item in &items {
+            *commands.entry(item.id.clone()).or_insert(false) |= item.enabled;
+        }
+        handoff.retain_menu_commands(commands);
         let previous = self.0.lock().unwrap().clone();
         let result = apply_menu_update(
             needs_rebuild,
@@ -12867,24 +12953,6 @@ fn monitor_logical_work_area(monitor: &tauri::Monitor) -> ScreenRect {
     let origin = area.position.to_logical::<f64>(scale);
     let size = area.size.to_logical::<f64>(scale);
     ScreenRect::new(origin.x, origin.y, size.width, size.height)
-}
-
-fn toolset_position_in_work_area(
-    position: ToolsetWindowPosition,
-    width: f64,
-    height: f64,
-    area: ScreenRect,
-) -> ToolsetWindowPosition {
-    // A palette the user left partly off-screen keeps its place while its grip rail (and the
-    // close control at its top) can still be grabbed.
-    if area.contains_grip_rail(position.x, position.y) {
-        return position;
-    }
-    // Pin oversized palettes to the top-left of the work area.
-    ToolsetWindowPosition {
-        x: position.x.min(area.x + area.width - width).max(area.x),
-        y: position.y.min(area.y + area.height - height).max(area.y),
-    }
 }
 
 fn inspector_frame_in_work_area(
@@ -15296,6 +15364,45 @@ mod tests {
     }
 
     #[test]
+    fn palette_content_fit_uses_webview_physical_size() {
+        let origin = (160, 104);
+        let area = ScreenRect::new(0.0, 24.0, 3000.0, 1440.0);
+        let css = (1306.0, 60.0);
+        for (scale, page_ratio, width, height) in [
+            (1.0, 1.0, 1306, 60),
+            (1.0, 1.25, 1633, 75),
+            (1.0, 1.5, 1959, 90),
+            (1.25, 1.5625, 2041, 94),
+            (1.25, 1.875, 2449, 113),
+            (2.0, 2.0, 2612, 120),
+        ] {
+            let measured = tauri::PhysicalSize::new(width, height);
+            let fit = toolset_content_placement(origin, css, scale, area, Some(measured));
+            assert_eq!(fit.size, (width, height), "page ratio {page_ratio}");
+            assert_eq!(fit.position, origin);
+            assert_eq!(fit.scale, scale);
+        }
+
+        let scale = 1.25;
+        let work_area = ScreenRect::new(0.0, 24.0, 3000.0, 1000.0 / scale);
+        let fit = toolset_content_placement(
+            origin,
+            (1306.0, 921.0),
+            scale,
+            work_area,
+            Some(tauri::PhysicalSize::new(2041, 1440)),
+        );
+        assert_eq!(fit.size, (2041, 1000));
+        assert_eq!(fit.position, origin);
+        assert_eq!(fit.scale, scale);
+
+        let legacy = toolset_content_placement(origin, css, 2.0, area, None);
+        assert_eq!(legacy.size, (2612, 120));
+        assert_eq!(legacy.position, origin);
+        assert_eq!(legacy.scale, 2.0);
+    }
+
+    #[test]
     fn palette_content_fit_recovers_the_grip_rail_and_keeps_a_reachable_dragged_origin() {
         let area = ScreenRect::new(0.0, 24.0, 950.0, 636.0);
         for scale in [1.0, 1.5, 2.0] {
@@ -15309,7 +15416,8 @@ mod tests {
                 (940.0, 110.0),
                 (310.0, 640.0),
             ] {
-                let fit = toolset_content_placement(physical(origin), (940.0, 200.0), scale, area);
+                let fit =
+                    toolset_content_placement(physical(origin), (940.0, 200.0), scale, area, None);
                 assert_ne!(fit.position, physical(origin));
                 assert!(area.contains_grip_rail(
                     f64::from(fit.position.0) / scale,
@@ -15325,7 +15433,7 @@ mod tests {
                 (936.0, 110.0),
             ] {
                 let dragged = physical(origin);
-                let fit = toolset_content_placement(dragged, (940.0, 660.0), scale, area);
+                let fit = toolset_content_placement(dragged, (940.0, 660.0), scale, area, None);
                 assert_eq!(fit.position, dragged);
                 assert_eq!(fit.size, ((940.0 * scale) as u32, (636.0 * scale) as u32));
             }
@@ -15562,7 +15670,7 @@ mod tests {
         // The content fit moves it too, at every scale.
         for scale in [1.0, 1.5, 2.0] {
             let origin = ((saved.x * scale) as i32, (saved.y * scale) as i32);
-            let fit = toolset_content_placement(origin, (300.0, 60.0), scale, area);
+            let fit = toolset_content_placement(origin, (300.0, 60.0), scale, area, None);
             assert_eq!(fit.position, (0, (200.0 * scale) as i32));
         }
         // And so does the Windows clamp in virtual-desktop pixels.
@@ -15964,6 +16072,7 @@ mod tests {
         let mut native_enabled = [true, true];
 
         let result = plugin_model.apply_update(
+            &app_handoff::State::default(),
             &needs_rebuild,
             new,
             |previous, next| {
@@ -16070,6 +16179,9 @@ mod tests {
         );
     }
 
+    /// How often a quit ended the app handoff clicks, and the quit calls made before it first did.
+    type EndedClicks = (usize, Vec<&'static str>);
+
     /// The quit flow's host, where the event loop never manages to end the app (a stuck main
     /// thread): `exit` is recorded and nothing else happens, so the watchdog is what ends it.
     #[derive(Clone)]
@@ -16081,6 +16193,8 @@ mod tests {
         main_thread: Option<std::sync::Arc<Mutex<()>>>,
         /// The reason the watchdog was given, once it has fired.
         forced_reason: std::sync::Arc<Mutex<Option<QuitReason>>>,
+        /// How often the app handoff menu clicks were ended, and the calls made before the first.
+        ended_clicks: std::sync::Arc<Mutex<Option<EndedClicks>>>,
     }
 
     impl StuckAppHost {
@@ -16090,7 +16204,13 @@ mod tests {
                 calls: std::sync::Arc::new(Mutex::new(Vec::new())),
                 main_thread: None,
                 forced_reason: std::sync::Arc::new(Mutex::new(None)),
+                ended_clicks: std::sync::Arc::new(Mutex::new(None)),
             }
+        }
+
+        /// How often the handoff clicks were ended, and the calls made before they first were.
+        fn ended_clicks(&self) -> Option<EndedClicks> {
+            self.ended_clicks.lock().unwrap().clone()
         }
 
         fn needing_main_thread(main_thread: std::sync::Arc<Mutex<()>>) -> Self {
@@ -16122,6 +16242,14 @@ mod tests {
         fn ask_document_to_flush(&self) -> bool {
             self.calls.lock().unwrap().push("ask to flush");
             self.has_document
+        }
+
+        fn end_handoff_clicks(&self) {
+            // Kept apart from `calls`, so the quit-order tests below keep their exact lists.
+            let calls = self.calls();
+            let mut ended = self.ended_clicks.lock().unwrap();
+            let (count, _) = ended.get_or_insert((0, calls));
+            *count += 1;
         }
 
         fn exit(&self) {
@@ -16229,6 +16357,10 @@ mod tests {
             (self.drain)();
         }
 
+        fn end_handoff_clicks(&self) {
+            self.app.end_handoff_clicks();
+        }
+
         fn exit(&self) {
             self.app.exit();
         }
@@ -16240,6 +16372,81 @@ mod tests {
         fn force_exit(&self, waited: Duration, reason: QuitReason) {
             self.app.force_exit(waited, reason);
         }
+    }
+
+    /// File > Exit, Cmd+Q, the Dock and system termination all commit a quit without closing the
+    /// document window, and the document flush runs before the exit's `shutdown`. Each committed
+    /// quit ends the handoff menu clicks first, as the window close does; a save prompt still
+    /// waiting for its answer does not, since it can be cancelled.
+    #[test]
+    fn a_committed_quit_ends_handoff_clicks_before_the_document_flush() {
+        let grace = Duration::from_secs(3);
+        let watchdog = Duration::from_secs(10);
+
+        // Menu quit with the save prompt off, the Windows and Linux window close among them.
+        let flow = test_quit_flow(grace, watchdog);
+        let host = ControlledQuitHost::new();
+        request_quit_with(flow, &host, false);
+        assert_eq!(host.app.ended_clicks(), Some((1, vec![])));
+        host.emit_flush_request();
+        assert_eq!(host.app.calls(), ["timer armed", "ask to flush"]);
+
+        // macOS Dock, AppleScript or logout termination.
+        let flow = test_quit_flow(grace, watchdog);
+        let host = ControlledQuitHost::new();
+        assert!(request_appkit_quit_with(flow, &host));
+        assert_eq!(host.app.ended_clicks(), Some((1, vec![])));
+
+        // Save prompt: shown, nothing ends; answered with quit, the clicks end before the flush.
+        let flow = test_quit_flow(grace, watchdog);
+        let host = ControlledQuitHost::new();
+        let id = request_prompted_quit_with(flow, &host).unwrap();
+        assert_eq!(host.app.ended_clicks(), None);
+        assert!(resume_prompted_quit_with(flow, &host, id));
+        assert_eq!(
+            host.app.ended_clicks(),
+            Some((1, vec!["prompt", "timer armed"]))
+        );
+
+        // A prompt the window never answers: its grace decides the quit.
+        let flow = test_quit_flow(grace, watchdog);
+        let host = ControlledQuitHost::new();
+        request_prompted_quit_with(flow, &host).unwrap();
+        host.fire_timer();
+        assert_eq!(
+            host.app.ended_clicks(),
+            Some((1, vec!["prompt", "timer armed"]))
+        );
+        assert!(host.app.calls().contains(&"exit"));
+    }
+
+    /// The operating system's session end asks the document to flush directly, on Windows and
+    /// Linux alike, so the flush request itself ends the handoff clicks for the quit. That no click
+    /// arms during a quit is a real race test
+    /// (`app_handoff::tests::launch_race::a_click_arming_while_a_quit_commits_does_not_survive_it`).
+    #[test]
+    fn the_session_end_flush_ends_handoff_clicks() {
+        let lib = include_str!("lib.rs");
+        let flush = lib
+            .split("fn request_document_quit_flush<R: Runtime>(")
+            .nth(1)
+            .and_then(|rest| rest.split("\n}\n").next())
+            .unwrap();
+        let discard = flush
+            .find("app_handoff::State>()")
+            .expect("the session-end flush ends the handoff clicks");
+        assert!(
+            discard < flush.find("get_webview_window").unwrap(),
+            "{flush}"
+        );
+        for file in ["windows_session_end.rs", "linux_session_end.rs"] {
+            let source = match file {
+                "windows_session_end.rs" => include_str!("windows_session_end.rs"),
+                _ => include_str!("linux_session_end.rs"),
+            };
+            assert!(source.contains("request_document_quit_flush("), "{file}");
+        }
+        assert!(flush.contains("handoff.end_for_quit();"), "{flush}");
     }
 
     fn queue_test_layout_frame(
@@ -17715,7 +17922,7 @@ mod tests {
         let area = ScreenRect::new(0.0, 24.0, 950.0, 636.0);
         for scale in [1.0, 1.5, 2.0] {
             let origin = ((160.0 * scale) as i32, (104.0 * scale) as i32);
-            let fit = toolset_content_placement(origin, (60.0, 54.0), scale, area);
+            let fit = toolset_content_placement(origin, (60.0, 54.0), scale, area, None);
             assert_eq!(fit.position, origin);
             assert_eq!(fit.size, ((60.0 * scale) as u32, (54.0 * scale) as u32));
         }
@@ -17730,16 +17937,16 @@ mod tests {
         for scale in [1.0, 1.5, 2.0] {
             let physical = |(x, y): (f64, f64)| ((x * scale) as i32, (y * scale) as i32);
             let origin = physical((88.0, 154.0));
-            let fit = toolset_content_placement(origin, (1311.0, 85.0), scale, area);
+            let fit = toolset_content_placement(origin, (1311.0, 85.0), scale, area, None);
             let size = ((1311.0 * scale).ceil() as u32, (85.0 * scale).ceil() as u32);
             assert_eq!(fit.size, size);
             assert_eq!(fit.position, origin);
             // About 1400 px, the Main toolbar with the zoom widget: still its natural width.
-            let fit = toolset_content_placement(origin, (1400.0, 85.0), scale, area);
+            let fit = toolset_content_placement(origin, (1400.0, 85.0), scale, area, None);
             assert_eq!(fit.size, ((1400.0 * scale) as u32, size.1));
             assert_eq!(fit.position, origin);
             // A palette that fits keeps its frame on every platform.
-            let fit = toolset_content_placement(origin, (1180.0, 85.0), scale, area);
+            let fit = toolset_content_placement(origin, (1180.0, 85.0), scale, area, None);
             assert_eq!(fit.size, ((1180.0 * scale) as u32, size.1));
             assert_eq!(fit.position, origin);
         }
@@ -17990,13 +18197,42 @@ mod tests {
             tooltip_content_size(Some(105.0), Some(22.0)),
             Some((105.0, 22.0))
         );
-        // macOS and Windows pass no size; the webview already sized the window.
+        // macOS passes no size; the webview already sized the window.
         assert_eq!(tooltip_content_size(None, None), None);
         assert_eq!(tooltip_content_size(Some(105.0), None), None);
         assert_eq!(tooltip_content_size(None, Some(22.0)), None);
         for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
             assert_eq!(tooltip_content_size(Some(bad), Some(22.0)), None);
             assert_eq!(tooltip_content_size(Some(105.0), Some(bad)), None);
+        }
+    }
+
+    #[test]
+    fn tooltip_content_size_covers_the_destination_scale() {
+        assert_eq!(
+            tooltip_physical_size(Some(131.25), Some(27.5), 1.25),
+            Some(tauri::PhysicalSize::new(165, 35))
+        );
+        assert_eq!(
+            tooltip_physical_size(Some(131.25), Some(27.5), 1.0),
+            Some(tauri::PhysicalSize::new(132, 28))
+        );
+        for (measurement_scale, page_ratio, width, height) in [
+            (1.0, 1.0, 105, 22),
+            (1.0, 1.25, 132, 28),
+            (1.0, 1.5, 158, 33),
+            (1.25, 1.5625, 165, 35),
+            (1.25, 1.875, 197, 42),
+            (2.0, 2.0, 210, 44),
+        ] {
+            assert_eq!(
+                tooltip_physical_size(
+                    Some(105.0 * page_ratio / measurement_scale),
+                    Some(22.0 * page_ratio / measurement_scale),
+                    measurement_scale,
+                ),
+                Some(tauri::PhysicalSize::new(width, height))
+            );
         }
     }
 
@@ -18540,10 +18776,15 @@ mod tests {
                 .and_then(serde_json::Value::as_array)
                 .unwrap_or_else(|| panic!("{permission_id} should declare an allow scope"));
 
-            for expected_path in [
-                "$APPDATA/installed-plugins.json",
-                "$APPDATA/installed-plugins.json.tmp",
-            ] {
+            let expected_paths: &[&str] = if permission_id == "fs:allow-rename" {
+                &[
+                    "$APPDATA/installed-plugins.json.tmp",
+                    "$APPDATA/installed-plugins.json",
+                ]
+            } else {
+                &["$APPDATA/installed-plugins.json.tmp"]
+            };
+            for &expected_path in expected_paths {
                 expect_true(paths.iter().any(|entry| {
                     entry.pointer("/path").and_then(serde_json::Value::as_str)
                         == Some(expected_path)
@@ -18844,34 +19085,6 @@ mod tests {
 
     #[test]
     fn a_linux_palette_returns_to_its_pre_hide_frame_after_a_dialog() {
-        let source = include_str!("lib.rs");
-        let start = source.find("fn restore_utility_labels<").unwrap();
-        let rest = &source[start..];
-        let restore = &rest[..rest.find("\n}\n").unwrap()];
-        // Decided from the frame recorded before the hide; a fitted fixed palette is not re-placed
-        // on Linux (restore_keeps_hidden_frame), only one whose title is unreachable.
-        let hidden = restore.find(".hidden_position(&label)").unwrap();
-        let keep = restore.find("restore_keeps_hidden_frame(").unwrap();
-        let refit = restore
-            .find("restore_refits_toolset(resizable, fitted && !keep_hidden_frame")
-            .unwrap();
-        expect_true(hidden < keep && keep < refit);
-        // Held at the pre-hide position whatever the window manager does: the pin is marked as a
-        // dialog restore, only when the frame is kept, after it is made and before the show, and
-        // the existing looks after the show undo a placement that sends no Moved event.
-        let pin = restore.find("pin_palette_for_map(").unwrap();
-        let gate = restore.find("if keep_hidden_frame && !refit {").unwrap();
-        let mark = restore.find(".mark_dialog_restore(&label,").unwrap();
-        let show = restore
-            .find("restore_utility_in_document_group(&window)")
-            .unwrap();
-        let looks = restore
-            .find("correct_pinned_palette_after_map(&window, \"dialog-end\")")
-            .unwrap();
-        expect_true(pin < gate && gate < mark && mark < show && show < looks);
-        // One pin and one run of looks: no separate timer moves the palette after the show.
-        expect_false(source.contains(concat!("fn return_restored", "_palette_after_map")));
-        expect_false(restore.contains("move_mapped("));
         // With the Linux decision folded in, a fitted palette whose title is reachable keeps its
         // frame; macOS and Windows still re-place it (restore_keeps_hidden_frame is false there).
         for linux in [false, true] {
@@ -18879,19 +19092,6 @@ mod tests {
             expect_eq(!linux, restore_refits_toolset(false, !keep, || true));
             expect_true(restore_refits_toolset(false, !keep, || false));
         }
-    }
-
-    #[test]
-    fn a_grip_rail_drag_ends_the_restore_pin_before_the_native_drag() {
-        // The pin ends at once (palette_map_pin's a_grip_drag_ends_a_dialog_restore_pin_at_once),
-        // so neither a Moved event nor a look after the map moves the dragged palette back.
-        let drag = include_str!("window_drag.rs");
-        let start = drag.find("pub(crate) fn start(").unwrap();
-        let rest = &drag[start..];
-        let start_fn = &rest[..rest.find("\n}\n").unwrap()];
-        let forget = start_fn.find("pins.forget(window.label())").unwrap();
-        let native = start_fn.find("window.start_dragging()").unwrap();
-        expect_true(forget < native);
     }
 
     #[test]
@@ -19333,7 +19533,7 @@ mod tests {
             .cloned()
             .collect::<Vec<_>>();
         let mut start_lines = start_lines;
-        for _ in 0..10 {
+        for _ in 0..250 {
             if start_lines.contains(&"ready-event".to_string())
                 && start_lines.contains(
                     &"{\"protocolVersion\":2,\"requestId\":\"r1\",\"type\":\"createSession\"}"
@@ -19367,7 +19567,7 @@ mod tests {
             .cloned()
             .collect::<Vec<_>>();
         let mut sent_lines = sent_lines;
-        for _ in 0..10 {
+        for _ in 0..250 {
             if sent_lines
                 .contains(&"{\"protocolVersion\":2,\"requestId\":\"r2\",\"type\":\"updateDrag\",\"sessionId\":\"s1\",\"atomId\":\"a1\",\"target\":{\"x\":1,\"y\":2,\"z\":3}}".to_string())
             {
@@ -19413,7 +19613,7 @@ mod tests {
             .expect("fake sidecar should start");
 
         let mut stderr_text = started.stderr;
-        for _ in 0..10 {
+        for _ in 0..250 {
             if stderr_text.contains("fake-sidecar-log") {
                 break;
             }

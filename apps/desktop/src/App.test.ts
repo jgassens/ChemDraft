@@ -61,6 +61,7 @@ import {
   viewActions
 } from "./commands";
 import { sessionUnavailableCommandIds } from "./sessionUnavailableCommands";
+import { readMainWindowSources } from "./testSupport/mainWindowSources";
 import {
   applyAnalysisToSelectedMolecule,
   applyChargeToolAtNativeAtom,
@@ -256,7 +257,7 @@ function buttonMarkupForCommand(markup: string, commandId: string): string {
 const appCss = readFileSync(new URL("./App.css", import.meta.url), "utf8");
 const toolPaletteSource = readFileSync(new URL("./ToolPalette.tsx", import.meta.url), "utf8");
 const toolbarTooltipSource = readFileSync(new URL("./toolbars/toolbarTooltip.tsx", import.meta.url), "utf8");
-const mainWindowSource = readFileSync(new URL("./MainWindow.tsx", import.meta.url), "utf8");
+const mainWindowSource = readMainWindowSources();
 const exportFormSource = readFileSync(new URL("./dialogs/ExportForm.tsx", import.meta.url), "utf8");
 const desktopCapabilitiesSource = readFileSync(
   new URL("../src-tauri/capabilities/default.json", import.meta.url),
@@ -1859,7 +1860,7 @@ describe("ChemDraft desktop shell", () => {
 
   it("keeps native template dialogs on the fast path", () => {
     expect(mainWindowSource).toContain("prewarmNativeDialogModule()");
-    expect(mainWindowSource).toContain("tauriDialogModulePromise ??= import(\"./nativeFileDialog\")");
+    expect(mainWindowSource).toMatch(/tauriDialogModulePromise \?\?= import\("(?:\.\.?\/)+nativeFileDialog"\)/);
     expect(mainWindowSource).toContain("dialogs.prewarmNativeFileDialogs()");
     expect(mainWindowSource).toContain("const { open } = await loadTauriDialogModule();");
     expect(mainWindowSource).toContain("const { save } = await loadTauriDialogModule();");

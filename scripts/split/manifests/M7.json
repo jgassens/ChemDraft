@@ -1,0 +1,45 @@
+{
+  "step": "M7",
+  "files": {
+    "canvas/objectProjection.ts": [
+      "DocumentObjectProjectionMatrix",
+      "DocumentObjectProjection",
+      "documentObjectSupportsArtTransform",
+      "textSelectionFrame",
+      "documentObjectOuterCssTransform",
+      "documentObjectOuterCssTransformOrigin",
+      "objectTransformPreviewCssTransform",
+      "graphicVisualCssRotationDegrees",
+      "graphicVisualCssStyle",
+      "objectTransformPreviewCssOrigin",
+      "documentObjectProjectedPlaneProjection",
+      "documentObjectArtTransformFrameStyle",
+      "documentObjectProjectedPlaneBounds",
+      "roundCssCoordinate",
+      "formatCssNumber",
+      "projectArtPoint",
+      "artProjectionSvgTransform",
+      "artTransformQaProjectedCorners"
+    ],
+    "canvas/artTransformPreviewSvg.ts": [
+      "ART_TRANSFORM_DRAG_PREVIEW_BOUNDS_ONLY",
+      "createArtTransformDragPreviewProxies",
+      "createGraphicArtTransformDragPreviewProxy",
+      "graphicArtTransformPreviewSvgDataUrl",
+      "previewSvgPaintAttrs",
+      "previewSvgPaintDefinition",
+      "previewSvgGlossPaintAttrs",
+      "previewSvgGlossDefinition",
+      "previewSvgEffectSourceAttrs",
+      "previewSvgEffectSourcePath",
+      "previewSvgEffectSourceLine",
+      "previewSvgEffectSourceShape",
+      "previewSvgEffectDefinition",
+      "previewSvgSketchEffects",
+      "PreviewSvgGradientStop",
+      "previewSvgGradientStops",
+      "previewSvgGradientTransformAttr",
+      "xmlAttributeValue"
+    ]
+  }
+}

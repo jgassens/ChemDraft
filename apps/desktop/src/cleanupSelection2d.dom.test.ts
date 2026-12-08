@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, createElement, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyPatch, createEmptyDocument, nativeDrawingStyleFromObjectStyle, sameBracketIdentity, type ChemDraftDocument, type ElectronMarkObject, type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
 import { createSmilesMolecule } from "@chemdraft/document-workflow-core";
 import * as ocl from "@chemdraft/ocl-adapter";
@@ -10,11 +10,15 @@ import { MainWindow } from "./MainWindow";
 import { cleanUpNativeMolecules2d, copyAsMolfile, insertNativeBracket } from "./documentWorkflow";
 import * as workflow from "./documentWorkflow";
 import { toggleBracketRepeatUnit } from "./bracketCommands";
+import { loadCleanUpStereoReader } from "./cleanUpStereoGuard";
 import { getAssistantHistoryPort } from "./assistant/historyPort";
 import { MemoryStorage } from "./testSupport/memoryStorage";
+import { installDomRdkitLoader } from "./testSupport/rdkitIdentity";
 import { DOM_COMMAND_EVENT } from "./window-manager";
 
 vi.mock("@scena/react-ruler", () => ({ default: () => createElement("canvas") }));
+vi.mock("./rdkitWasmLoader", () => ({ registerRdkitWasmLoader: vi.fn() }));
+beforeAll(() => installDomRdkitLoader());
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 class TestResizeObserver { observe() {} unobserve() {} disconnect() {} }
 const rect = { x: 0, y: 0, left: 0, top: 0, right: 792, bottom: 612, width: 792, height: 612,
@@ -44,6 +48,12 @@ describe("Clean Up Selection command", () => {
   const status = () => container.querySelector("[role=status]")?.textContent;
   async function command(commandId: string) {
     await act(async () => window.dispatchEvent(new CustomEvent(DOM_COMMAND_EVENT, { detail: { commandId } })));
+    if (commandId === "structure.cleanup2d") {
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(status()).not.toMatch(/^Cleaning up selected /);
+      });
+    }
   }
   async function render(initialDocument: ChemDraftDocument) {
     await act(async () => root.render(createElement(StrictMode, null, createElement(MainWindow, {
@@ -134,6 +144,41 @@ describe("Clean Up Selection command", () => {
     await command("structure.cleanup2d");
     await vi.waitFor(() => expect(status()).toBe("Selected structure already clean"));
   }, 20_000);
+
+  it.each(["five-valent carbon", "unknown-order bond"] as const)("cleans selected atoms in an unreadable structure containing %s", async kind => {
+    const { document, molecule } = straightChain();
+    if (kind === "five-valent carbon") {
+      for (const [i, [x, y]] of [[100, 85], [45, 140], [100, 195], [135, 175]].entries()) {
+        molecule.atoms.push({ id: `branch${i}`, element: "C", x: x!, y: y!, formalCharge: 0 });
+        molecule.bonds.push({ id: `branch-bond${i}`, fromAtomId: "a1", toAtomId: `branch${i}`, order: "single" });
+      }
+    } else {
+      molecule.bonds[3]!.order = "unknown";
+    }
+    // Select the stretched terminal bond and leave the rest of the structure fixed.
+    molecule.atoms[4]!.x += 35;
+    molecule.atoms[4]!.y += 45;
+    await render(document);
+    const original = objects()[0]!;
+    const { bond, wrapper } = await selectBond(original, original.bonds[3]!, 711);
+    expect(wrapper().dataset.selectedNativeBondId).toBe(bond.id);
+    const before = structuredClone(current());
+    const reader = (await loadCleanUpStereoReader())!;
+    expect(await reader(original)).toMatchObject({ ok: false });
+
+    await command("structure.cleanup2d");
+
+    expect(status()).toBe("Cleaned up selected structure");
+    const cleaned = objects()[0]!;
+    expect(cleaned.atoms[4]).not.toEqual(original.atoms[4]);
+    expect(cleaned.atoms.filter((_, i) => i !== 3 && i !== 4)).toEqual(original.atoms.filter((_, i) => i !== 3 && i !== 4));
+    expect(cleaned.atoms.map(({ x, y, ...atom }) => atom)).toEqual(original.atoms.map(({ x, y, ...atom }) => atom));
+    expect(cleaned.bonds).toEqual(original.bonds);
+    await command("edit.undo");
+    expect(status()).toBe("Undid Clean Up Selection");
+    expect(current()).toEqual(before);
+    expect(container.querySelector("main")?.getAttribute("data-can-undo")).toBe("false");
+  });
 
   it("undoes and redoes reflected ring coordinates and double-bond sides together", async () => {
     const smiles = "CC1=CC=CC=C1";
@@ -514,8 +559,11 @@ describe("Clean Up Selection command", () => {
   it("refuses whole-molecule cleanup when refitting would enclose another molecule", async () => {
     const { document, molecule } = straightChain();
     const cleaned = cleanUpNativeMolecules2d(document, [molecule.id]).pages[0]!.objects[0] as MoleculeObject;
-    const second = cleaned.atoms[1]!, fourth = cleaned.atoms[3]!;
-    const x = (second.x + fourth.x) / 2, y = fourth.y;
+    const second = cleaned.atoms[1]!, third = cleaned.atoms[2]!, fourth = cleaned.atoms[3]!;
+    // Inside the cleaned repeat unit's extent (where the refit bracket goes) but above the drawn
+    // bracket, which spans y 132-148: the top edge of the cleaned zigzag a2-a3-a4.
+    const x = (second.x + fourth.x) / 2, y = Math.min(second.y, third.y, fourth.y);
+    expect(y).toBeLessThan(132);
     document.pages[0]!.objects.push({ ...molecule, id: "spectator", x, y, width: 1, height: 1,
       structure: "C", atoms: [{ ...molecule.atoms[0]!, x, y }], bonds: [] });
     const marked = toggleBracketRepeatUnit(insertNativeBracket(document, { x: 132, y: 132 }, "square", { x: 208, y: 148 }));

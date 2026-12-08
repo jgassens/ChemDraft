@@ -1,0 +1,24 @@
+{
+  "step": "M2",
+  "files": {
+    "canvasPrimitives.ts": [
+      "DOCUMENT_OBJECT_LAYER_OFFSET",
+      "clamp",
+      "markFrame",
+      "clientPointDistance",
+      "cssEscapeIdentifier",
+      "degreesToRadians",
+      "radiansToDegrees",
+      "capitalizeLabel",
+      "clientPointIsInsideRect",
+      "pageScaledCssPx",
+      "formatSvgNumber"
+    ],
+    "documentLookup.ts": [
+      "documentObjectCenter",
+      "graphicObjectIsFreehandPath",
+      "findDocumentObject",
+      "isNativeMoleculeGraph"
+    ]
+  }
+}

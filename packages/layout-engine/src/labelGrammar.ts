@@ -525,6 +525,23 @@ export function nativeSingleHeavyElementLabelValence(
 export interface AtomLabelAnchor {
   side: "start" | "end";
   length: number;
+  /**
+   * Set only on a terminal ammonium drawn "H3N+" with its one bond on its right, under automatic
+   * alignment and placement (layout-engine's `nonElementAtomLabelPlacement`): the unit direction from
+   * the atom to its bonded neighbour. The layout keeps the sign clear of that bond and clips the bond
+   * against the body alone. Display only; every other anchored label leaves it unset.
+   *
+   * `strokes`, when the molecule is known (layout-engine's `planMoleculeAtomLabels`): every stroke the
+   * bond draws, relative to the atom, as the renderer draws it (each line of a double or triple bond,
+   * a bold band at its resolved width), each with the half-width of its ink. The sign clears these as
+   * well as the default band. Unset (the live Spin 3D overlay, which knows only projected neighbours),
+   * the default band alone.
+   */
+  chargeClearOfBond?: {
+    x: number;
+    y: number;
+    strokes?: readonly { x1: number; y1: number; x2: number; y2: number; halfWidth: number }[];
+  };
 }
 
 /**

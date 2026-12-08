@@ -231,6 +231,19 @@ fn gtk_buttons(buttons: MessageDialogButtons) -> MessageDialogButtons {
     }
 }
 
+/// The document window's GTK window while it is visible, else nothing: the parent for a prompt or
+/// chooser whose caller is hidden or gone. Callers look it up on every poll, since the document
+/// window may be shown, or hidden, after the poll started.
+pub(super) fn visible_document_parent<R: Runtime>(
+    app: &AppHandle<R>,
+) -> Option<gtk::ApplicationWindow> {
+    use gtk::prelude::WidgetExt;
+
+    app.get_webview_window(super::MAIN_WINDOW_LABEL)
+        .and_then(|main| main.gtk_window().ok())
+        .filter(|main| main.is_visible())
+}
+
 /// Make this prompt's GTK message dialog transient for the document window.
 ///
 /// tauri-plugin-dialog passes the calling window as the parent, but rfd's GTK backend builds its
@@ -264,10 +277,7 @@ fn parent_message_dialog<R: Runtime>(
 
         // Prefer the document window: palettes are hidden while a prompt is up.
         let owner = move || {
-            handle
-                .get_webview_window(super::MAIN_WINDOW_LABEL)
-                .and_then(|main| main.gtk_window().ok())
-                .filter(|main| main.is_visible())
+            visible_document_parent(&handle)
                 .or_else(|| caller.as_ref().and_then(|caller| caller.gtk_window().ok()))
         };
         let message_dialogs = || {

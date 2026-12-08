@@ -242,11 +242,7 @@ mod linux {
                 .gtk_window()
                 .ok()
                 .filter(|window| window.is_visible())
-                .or_else(|| {
-                    app.get_webview_window(crate::MAIN_WINDOW_LABEL)
-                        .and_then(|main| main.gtk_window().ok())
-                        .filter(|main| main.is_visible())
-                })
+                .or_else(|| crate::appimage_dialogs::visible_document_parent(&app))
         };
         let started = std::time::Instant::now();
         let _ = gtk::glib::timeout_add_local(POLL_INTERVAL, move || {

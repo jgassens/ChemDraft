@@ -16,6 +16,7 @@ import {
   nativeLabelReadingDependsOnBondSide,
   nativeRelabelElementAndCharge,
   nativeSingleHeavyElementLabelValence,
+  nativeStatedLabelCharge,
   parseCondensedLabelFormula
 } from "./index";
 import { nativeElementSymbols } from "./valence";
@@ -158,6 +159,34 @@ describe("an element symbol with a typed charge (nativeElementWithChargeLabel)",
       expect(nativeElementWithChargeLabel(symbol), symbol)
         .toEqual(reading.kind === "element" && reading.element === symbol ? { element: symbol, charge: 0 } : undefined);
     }
+  });
+});
+
+describe("the charge an atom label plainly states (nativeStatedLabelCharge)", () => {
+  const sup = { plus: "\u207A", minus: "\u207B", two: "\u00B2", dash: "\u2212" };
+  const plus = [
+    "NH3+", "NH4+", "OH2+", "PH3+", "Ac+", "N+", "H3N+", `NH3${sup.plus}`, " NH3+ "
+  ];
+  const minus = ["CH3-", "OMe-", "OH-", "Ph-", "O-", "COO-", `OH${sup.minus}`];
+  it.each(plus)("reads '%s' as stating +1, which the drawing shows raised", label => {
+    expect(nativeStatedLabelCharge(label)).toBe(1);
+    expect(nativeAtomLabelReading(label).kind).toBe("unrecognized");
+  });
+  it.each(minus)("reads '%s' as stating -1, which the drawing shows raised", label => {
+    expect(nativeStatedLabelCharge(label)).toBe(-1);
+    expect(nativeAtomLabelReading(label).kind).toBe("unrecognized");
+  });
+  it.each([
+    // A raised digit with the sign: a split that only knows the digits 1 to 9 still gives no number.
+    "Zn2+", "O2-", "Fe3+", "Zn0+", "Zn12+", "CO2-", "SO3-", "SO42-", "PO43-", "NMe3+", "CH3CO2-", "NH12+", "C5+", "O3-",
+    // Superscript forms.
+    `Zn${sup.two}${sup.plus}`, `FeOH${sup.two}${sup.plus}`, `SO4${sup.two}${sup.minus}`, `Zn2${sup.plus}`,
+    `SO3${sup.minus}`, `Zn${sup.two}+`, `Zn${sup.plus}${sup.plus}`, `${sup.two}Zn${sup.plus}`,
+    // The rest.
+    "XxH3+", "R+", "Zn+2", "OMe+2", "C+5", "O-3", `Fe3${sup.dash}`, `OH${sup.dash}`, "NH3", "t-Bu", "O", "OMe -",
+    "OMe\u2014", "[NH3+]", "[NH3]+", "Zn++", "Zn+0", "", "-"
+  ])("reads '%s' as stating no single raised charge", label => {
+    expect(nativeStatedLabelCharge(label)).toBeUndefined();
   });
 });
 

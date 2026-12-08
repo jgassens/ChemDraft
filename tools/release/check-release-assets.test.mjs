@@ -468,3 +468,36 @@ test("the final publishing checklist requires Mac verification of both DMGs with
   assert.match(mac, /sets\n`CHEMDRAFT_RELEASE_BUILD=1` automatically/);
   assert.doesNotMatch(mac, /both staples|validate` on \*\*both\*\* app and DMG|staple and validate the app and DMG/);
 });
+
+test("CI runs on pull requests and on main and release/** pushes, and only other branches cancel in progress", () => {
+  const ci = readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8").replace(/\r\n?/g, "\n");
+  const on = ci.split(/^on:\n/m)[1].split(/^\S/m)[0];
+  // pull_request is present with no filter (no branches/paths) so release/1.2.4 pull requests run.
+  assert.match(on, /^ {2}pull_request:[ \t]*\n(?= {2}\S)/m);
+  assert.doesNotMatch(on, /pull_request:[^\n]*\S[^\n]*\n/);
+  assert.equal(on.split(/^ {2}push:\n/m)[0].split("pull_request:")[1].trim(), "");
+  // push branches are exactly main and release/**.
+  const push = on.split(/^ {2}push:\n/m)[1];
+  const branches = push.match(/^ {4}branches:\s*\[([^\]\n]*)\][ \t]*$/m);
+  assert.ok(branches, "push.branches must be an inline list");
+  assert.deepEqual(branches[1].split(",").map((b) => b.trim().replace(/^'(.*)'$/, "$1").replace(/^"(.*)"$/, "$1")), ["main", "release/**"]);
+  // concurrency group and cancel expression.
+  const concurrency = ci.split(/^concurrency:\n/m)[1].split(/^\S/m)[0];
+  assert.match(concurrency, /^ {2}group: ci-\$\{\{ github\.ref \}\}$/m);
+  const cancel = concurrency.match(/^ {2}cancel-in-progress: (.+)$/m);
+  assert.ok(cancel, "cancel-in-progress must be set");
+  assert.equal(cancel[1], "${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/heads/release/') }}");
+  // Evaluate the expression text from the file: terms joined by &&, each `github.ref != '<ref>'` or `!startsWith(github.ref, '<prefix>')`.
+  const evaluate = (expression, ref) => {
+    const body = expression.match(/^\$\{\{ (.*) \}\}$/)[1];
+    return body.split(" && ").every((term) => {
+      let m;
+      if ((m = term.match(/^github\.ref != '([^']*)'$/))) return ref !== m[1];
+      if ((m = term.match(/^!startsWith\(github\.ref, '([^']*)'\)$/))) return !ref.startsWith(m[1]);
+      throw new Error(`unsupported term in cancel-in-progress: ${term}`);
+    });
+  };
+  assert.equal(evaluate(cancel[1], "refs/heads/main"), false);
+  assert.equal(evaluate(cancel[1], "refs/heads/release/1.2.4"), false);
+  assert.equal(evaluate(cancel[1], "refs/heads/feature/x"), true);
+});

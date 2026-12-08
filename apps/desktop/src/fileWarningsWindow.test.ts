@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { openChemDraftPayload } from "@chemdraft/cdx-compat";
 import type { OpenWarningsReport } from "./openWarnings";
+import { readMainWindowSources } from "./testSupport/mainWindowSources";
 import { createFileWarningsSession, fileWarningsAssembler, fileWarningsSnapshot, routeFileWarningsAction, type FileWarningsAction, type FileWarningsTransport } from "./fileWarningsProtocol";
 
 function fixture() {
@@ -130,7 +131,7 @@ describe("native file warnings", () => {
 describe("warnings presentation source guards", () => {
   const source = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
   it("keeps desktop warning presentation native and the toggle command-backed", () => {
-    const main = source("./MainWindow.tsx");
+    const main = readMainWindowSources();
     expect(main).toContain("useHtmlFileWarnings && openWarningsListShown && openWarnings");
     expect(main).toContain("aria-controls={useHtmlFileWarnings && openWarningsListShown");
     expect(main).toContain("invokeCommandRef.current(TOGGLE_OPEN_WARNINGS_COMMAND_ID)");

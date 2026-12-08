@@ -1,7 +1,19 @@
 import type { ChemDraftDocument, DocumentPatch } from "@chemdraft/chem-core";
 import { z } from "zod";
 import { panelReportLimitIssue, PluginPanelReportLimits, snapshotPanelReport } from "./reportLimits";
+import {
+  boundedHandoffText, PluginAppHandoffLimits, PluginAppHandoffSchemas as legacyHandoffSchemas,
+  PluginCompanionPipelineSchema as legacyCompanionPipeline,
+  PluginCompanionStepSchema as legacyCompanionStep, PluginCompanionRetrySchema,
+  PluginHandoffDiagnosticSchema, PluginHandoffRunCompanionFailureCodeSchema,
+  PluginHandoffRunCompanionResultSchema as legacyCompanionResult,
+  type PluginAppsAPI as LegacyPluginAppsAPI
+} from "./appHandoff";
+import { companionPatternAssertionIssue, isSupportedCompanionPattern } from "./companionPattern";
+import { SharedAssistantToolContributionSchema, SharedAssistantToolPermission } from "./sharedAssistantTools";
 export { PluginPanelReportLimits, snapshotPanelReport } from "./reportLimits";
+export * from "./appHandoff";
+export * from "./sharedAssistantTools";
 export * from "./chemistry3d";
 export * from "./requestSchemas";
 export * from "./requestCapabilities";
@@ -10,7 +22,8 @@ export { PluginToolDefinitionSchema, type PluginToolDefinition, type PluginToolI
 import type { PluginDepictionAPI, PluginRequestChemistryAPI, PluginRequestDocumentAPI, PluginRequestsAPI,
   PluginToolSessionsAPI } from "./requestCapabilities";
 import type { PluginEmbed3DRequest, PluginEmbed3DResult, PluginMinimize3DRequest, PluginMinimize3DResult,
-  PluginFlatten3DRequest, PluginFlatten3DResult } from "./chemistry3d";
+  PluginFlatten3DRequest, PluginFlatten3DResult, PluginHandoffGraphRequest, PluginHandoffGraphResult,
+  PluginSuggestConnectionPointsRequest, PluginSuggestConnectionPointsResult } from "./chemistry3d";
 
 // Re-export the chem-core types the SDK's own signatures reference (e.g. `getActiveDocument()` returns
 // a `ChemDraftDocument`, document patch methods take a `DocumentPatch`). Surfacing them here keeps the plugin
@@ -48,6 +61,15 @@ import type { DocumentObject } from "@chemdraft/chem-core";
  * 0.1.26 adds optional request-bound document access, tool sessions, chemistry and depiction, and document-change events.
  * 0.1.27 adds optional machine-readable refusal fields, `reason` and `details`, on PluginWorkerErrorPayload,
  * PluginWorkerCapabilityError and PluginRequestError (first reason: `hydrogen_count_unrepresentable`).
+ * 0.1.28 changes no plugin-facing type. It restores the 0.1.26 insert-then-edit contract for an embedder
+ * that omits `onCommitted` and answers `getActiveDocument` with a promise: the host awaits that read once,
+ * right after the write, and pins the command's insertion by the identity it holds there.
+ * 0.1.29 adds native app handoff and manifest-declared companion pipelines, warnings, success status and host identity.
+ * Selection snapshots expose atom IDs and drawn X connection points. Commands can mark connection points, request
+ * handoff graphs and bond growth suggestions, and pass a graph to embed3d.
+ * Companion builds support bounded coordinate retries, parameters, named XYZ and CGD inputs, candidate batches,
+ * persistent workspaces, JSON output paths and an optional workspace-relative filed path from openCompanionOutput.
+ * Plugins can share assistant tools and declare a Worker setup hook with scoped storage and a native app chooser.
  *
  * The MINOR stays at 1 for both. For a 0.x release `isPluginApiVersionCompatible` treats the minor as
  * the compatibility boundary, so 0.2.0 would have made every plugin declaring `^0.1.0` — the NMR
@@ -57,7 +79,195 @@ import type { DocumentObject } from "@chemdraft/chem-core";
  * local structure recognition, `^0.1.7` for structure naming, `^0.1.8` for external tools), which this host satisfies and an
  * older one correctly does not.
  */
-export const PluginApiVersion = "0.1.27" as const;
+export const PluginApiVersion = "0.1.29" as const;
+
+// The public manifest extends the original handoff grammar. The native host compiles the
+// declarations and re-checks every request against the installed manifest before showing consent.
+const legacyPipelineFields = legacyCompanionPipeline.innerType().shape;
+const companionParameterName = z.string().regex(/^[a-z][a-zA-Z0-9]{0,31}$/u);
+const companionInputName = z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,31}$/u)
+  .refine(name => !/^(?:con|prn|aux|nul|(?:com|lpt)[1-9])$/iu.test(name));
+const companionParameterValue = z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_.+,=-]{0,63}$/u)
+  .refine(value => !value.includes(".."));
+// One grammar for the SDK and the native host (see companionPattern.ts); RegExp stays as a backstop.
+const companionParameterPattern = z.string().max(400).refine(pattern => {
+  if (!pattern.startsWith("^") || !/(?<!\\)(?:\\\\)*\$$/u.test(pattern) ||
+      !isSupportedCompanionPattern(pattern)) return false;
+  try {
+    new RegExp(pattern, "u");
+    return true;
+  } catch {
+    return false;
+  }
+}, pattern => ({ message: companionPatternAssertionIssue(pattern) ?? "Use an anchored companion parameter pattern of up to 200 characters in the supported grammar: " +
+  "literals, escaped punctuation, '.', classes, groups, alternation and quantifiers, without lookaround, " +
+  "backreferences, named groups, inline flags or class escapes such as \\d." }));
+
+export const PluginCompanionParameterSchema = z.object({
+  name: companionParameterName,
+  label: z.string().min(1).max(120).refine(label => boundedHandoffText(label, 60, false) === label),
+  pattern: companionParameterPattern,
+  maxLength: z.number().int().min(1).max(64)
+}).strict();
+
+const namedCompanionExtension = z.enum(["xyz", "cgd"]);
+const namedCompanionInput = z.object({ name: companionInputName, extension: namedCompanionExtension }).strict();
+const namesUnique = (names: string[]) => new Set(names.map(name => name.toLowerCase())).size === names.length;
+
+export const PluginCompanionStepSchema = legacyCompanionStep.extend({
+  inputs: z.array(namedCompanionInput).min(1).max(PluginAppHandoffLimits.namedInputCount)
+    .refine(inputs => namesUnique(inputs.map(input => input.name)), "Companion input names must be unique, ignoring case.").optional()
+}).refine(step => step.input === undefined || step.inputs === undefined, "Declare single or named companion inputs.");
+
+export const PluginCompanionPipelineSchema = legacyCompanionPipeline.innerType().extend({
+  steps: z.array(PluginCompanionStepSchema).min(1),
+  combinations: legacyPipelineFields.combinations.default({}),
+  parameters: z.array(PluginCompanionParameterSchema).max(8).optional()
+}).superRefine((pipeline, ctx) => {
+  const { parameters = [], combinations, steps } = pipeline;
+  const names = new Set(parameters.map(parameter => parameter.name));
+  if (names.size !== parameters.length) {
+    ctx.addIssue({ code: "custom", path: ["parameters"], message: "Duplicate companion parameter name." });
+  }
+  if (!names.size && !Object.keys(combinations).length) {
+    ctx.addIssue({ code: "custom", path: ["combinations"], message: "A companion pipeline requires combinations, parameters, or both." });
+  }
+  const namedInputs = steps.find(step => step.inputs)?.inputs;
+  const legacyInput = steps.some(step => step.input !== undefined);
+  const legacySteps = steps.map(({ inputs, ...step }, stepIndex) => ({
+    ...step,
+    input: inputs ? { extension: "xyz" as const } : step.input,
+    args: step.args.map((argument, argIndex) => {
+      const placeholder = /^(?:([A-Za-z0-9_.-]+=))?\{([^{}]+)\}$/u.exec(argument);
+      if (!placeholder) return argument;
+      const [, prefix = "", name] = placeholder;
+      const refuse = (message: string) =>
+        ctx.addIssue({ code: "custom", path: ["steps", stepIndex, "args", argIndex], message });
+      if (name.startsWith("param.")) {
+        if (!names.has(name.slice("param.".length))) refuse("Undeclared companion parameter.");
+        return prefix + "_parameter";
+      }
+      if (name.startsWith("inputStem.")) {
+        if (!namedInputs?.some(input => input.name === name.slice("inputStem.".length))) {
+          refuse("Undeclared named companion input.");
+        }
+        return prefix + "{inputStem}";
+      }
+      if (name === "inputStem" && !legacyInput && namedInputs) refuse("{inputStem} requires single input.");
+      return argument;
+    })
+  }));
+  const legacy = legacyCompanionPipeline.safeParse({
+    id: pipeline.id, tool: pipeline.tool, testedVersions: pipeline.testedVersions, steps: legacySteps,
+    combinations: Object.keys(combinations).length ? combinations : { parameterized: {} },
+    open: pipeline.open
+  });
+  if (!legacy.success) {
+    for (const issue of legacy.error.issues) ctx.addIssue(issue);
+  }
+});
+
+export type PluginCompanionPipeline = z.infer<typeof PluginCompanionPipelineSchema>;
+export type PluginCompanionStep = z.infer<typeof PluginCompanionStepSchema>;
+export type PluginCompanionParameter = z.infer<typeof PluginCompanionParameterSchema>;
+
+const legacyCompanionRequest = legacyHandoffSchemas.runCompanion.request.innerType();
+const companionTextInput = legacyCompanionRequest.shape.input.unwrap();
+const companionEncoder = new TextEncoder();
+const namedCompanionText = companionTextInput.extend({ extension: namedCompanionExtension })
+  .refine(input => input.extension !== "cgd" || !/[\u0000\uD800-\uDFFF]/u.test(input.text), {
+    path: ["text"], message: "CGD input must be UTF-8 text without NUL."
+  });
+const namedCompanionInputs = z.record(companionInputName, namedCompanionText).superRefine((inputs, ctx) => {
+  const names = Object.keys(inputs);
+  if (names.length < 1 || names.length > PluginAppHandoffLimits.namedInputCount || !namesUnique(names)) {
+    ctx.addIssue({ code: "custom", message: "Supply one to 32 unique named companion inputs." });
+  }
+  if (Object.values(inputs).reduce((sum, input) => sum + companionEncoder.encode(input.text).length, 0) >
+      PluginAppHandoffLimits.namedInputBytes) {
+    ctx.addIssue({ code: "custom", message: "Named inputs exceed 4 MiB in total." });
+  }
+});
+const candidateFields = {
+  input: companionTextInput.optional(),
+  inputs: namedCompanionInputs.optional(),
+  parameters: z.record(companionParameterName, companionParameterValue).refine(values => Object.keys(values).length <= 8).optional()
+};
+export const PluginCompanionCandidateSchema = z.object(candidateFields).strict()
+  .refine(value => value.input === undefined || value.inputs === undefined, "Supply single or named companion inputs.");
+
+const candidateIndex = z.number().int().min(0).max(5);
+
+export const PluginHandoffRunCompanionRequestSchema = legacyCompanionRequest.extend({
+  ...candidateFields,
+  combination: legacyCompanionRequest.shape.combination.optional(),
+  candidates: z.array(PluginCompanionCandidateSchema).min(1).max(6).optional(),
+  retry: PluginCompanionRetrySchema.optional()
+}).superRefine((request, ctx) => {
+  if (request.candidates && (request.openOutput === true ||
+      [request.parameters, request.inputs, request.input, request.retry].some(value => value !== undefined))) {
+    ctx.addIssue({ code: "custom", path: ["candidates"], message: "Candidates replace top-level build inputs, retry, and automatic opening." });
+  }
+  if (request.input !== undefined && request.inputs !== undefined) {
+    ctx.addIssue({ code: "custom", path: ["inputs"], message: "Supply single or named companion inputs." });
+  }
+  if (request.retry !== undefined && request.input === undefined) {
+    ctx.addIssue({ code: "custom", path: ["retry"], message: "A companion retry requires an input." });
+  }
+});
+
+const candidateSteps = z.array(z.object({
+  id: legacyCompanionStep.shape.id, json: PluginHandoffDiagnosticSchema.shape.json.unwrap()
+}).strict());
+const candidateResultFields = { index: candidateIndex, steps: candidateSteps };
+const candidateResults = z.array(z.discriminatedUnion("status", [
+  z.object({ ...candidateResultFields, status: z.literal("done") }).strict(),
+  z.object({
+    ...candidateResultFields, status: z.literal("failed"), code: PluginHandoffRunCompanionFailureCodeSchema,
+    message: z.string().min(1), diagnostic: PluginHandoffDiagnosticSchema.optional()
+  }).strict()
+])).min(1).max(6).refine(results => results.every((result, index) => result.index === index));
+
+export const PluginHandoffRunCompanionResultSchema = z.union([
+  z.object({ status: z.literal("done"), candidates: candidateResults }).strict(),
+  legacyCompanionResult
+]);
+
+export const PluginHandoffOpenCompanionOutputRequestSchema = z.object({
+  candidate: candidateIndex,
+  /** Include the verified workspace-relative path when the output opens. */
+  includeFiled: z.boolean().optional()
+}).strict();
+const workspaceRelativePath = z.string().refine(path => path.split("/").every(part =>
+  part.length > 0 && part !== "." && part !== ".." && !/[<>:"\\|?\x00-\x1f\x7f-\x9f*]/u.test(part)
+));
+export const PluginHandoffOpenCompanionOutputResultSchema = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("opened"), filed: workspaceRelativePath.optional() }).strict(),
+  z.object({ status: z.literal("failed"), code: z.literal("launch-failed"), message: z.string().min(1) }).strict()
+]);
+
+export type PluginCompanionCandidate = z.infer<typeof PluginCompanionCandidateSchema>;
+export type PluginHandoffCompanionBuildRequest = z.infer<typeof PluginHandoffRunCompanionRequestSchema>;
+export type PluginHandoffRunCompanionResult = z.infer<typeof PluginHandoffRunCompanionResultSchema>;
+export type PluginHandoffOpenCompanionOutputRequest = z.infer<typeof PluginHandoffOpenCompanionOutputRequestSchema>;
+export type PluginHandoffOpenCompanionOutputResult = z.infer<typeof PluginHandoffOpenCompanionOutputResultSchema>;
+
+export interface PluginCompanionAppsAPI extends Omit<LegacyPluginAppsAPI, "runCompanion"> {
+  runCompanion(request: PluginHandoffCompanionBuildRequest & { candidates?: undefined }):
+    Promise<z.infer<typeof legacyCompanionResult>>;
+  runCompanion(request: PluginHandoffCompanionBuildRequest): Promise<PluginHandoffRunCompanionResult>;
+  openCompanionOutput?(request: PluginHandoffOpenCompanionOutputRequest): Promise<PluginHandoffOpenCompanionOutputResult>;
+}
+
+export type PluginAppsAPI = PluginCompanionAppsAPI;
+
+export const PluginAppHandoffSchemas = {
+  ...legacyHandoffSchemas,
+  runCompanion: { request: PluginHandoffRunCompanionRequestSchema, result: PluginHandoffRunCompanionResultSchema },
+  openCompanionOutput: {
+    request: PluginHandoffOpenCompanionOutputRequestSchema, result: PluginHandoffOpenCompanionOutputResultSchema
+  }
+} as const;
 
 export const pluginPermissions = [
   "document.read",
@@ -82,6 +292,8 @@ export const pluginPermissions = [
   "network.fetch",
   "native.execute",
   "assistant.run",
+  SharedAssistantToolPermission,
+  "apps.handoff",
   "plugin.storage"
 ] as const;
 
@@ -94,7 +306,9 @@ export const dangerousPluginPermissions = [
   "clipboard.read",
   "document.write",
   "image.read",
-  "assistant.run"
+  "assistant.run",
+  SharedAssistantToolPermission,
+  "apps.handoff"
 ] as const satisfies readonly PluginPermission[];
 
 export const PluginPermissionSchema = z.enum(pluginPermissions);
@@ -357,7 +571,8 @@ export const PluginContributionsSchema = z
     exporters: z.array(PluginFormatContributionSchema).default([]),
     analyzers: z.array(PluginAnalyzerContributionSchema).default([]),
     transformers: z.array(PluginTransformerContributionSchema).default([]),
-    recognizers: z.array(PluginRecognizerContributionSchema).default([])
+    recognizers: z.array(PluginRecognizerContributionSchema).default([]),
+    assistantTools: z.array(SharedAssistantToolContributionSchema).max(8).optional()
   })
   .strict()
   .default({});
@@ -373,6 +588,8 @@ export const PluginManifestSchema = z
     description: z.string().optional(),
     author: z.string().optional(),
     license: z.string().optional(),
+    setup: z.literal(true).optional(),
+    companions: z.array(PluginCompanionPipelineSchema).optional(),
     contributes: PluginContributionsSchema
   })
   .strict()
@@ -389,6 +606,26 @@ export const PluginManifestSchema = z
         path: ["permissions"],
         message: `Plugin "${manifest.id}" declares "assistant.run" without "native.execute". External tools spawn processes; declare both permissions.`
       });
+    }
+    if (manifest.contributes.assistantTools !== undefined && !declaredPermissions.has(SharedAssistantToolPermission)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["permissions"],
+        message: `Shared assistant tools require ${SharedAssistantToolPermission}.`
+      });
+    }
+    if (declaredPermissions.has("apps.handoff") && !declaredPermissions.has("native.execute")) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["permissions"],
+        message: `Plugin "${manifest.id}" declares "apps.handoff" without "native.execute". App handoff can start processes. Declare both permissions.`
+      });
+    }
+    if (manifest.companions?.length) {
+      if (!declaredPermissions.has("apps.handoff")) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["companions"], message: "Companion pipelines require apps.handoff." });
+      }
+      addDuplicateIssue(manifest.companions.map(pipeline => pipeline.id), ["companions"], "companion pipeline id", ctx);
     }
     for (const { path, permissions } of collectContributionPermissions(manifest.contributes)) {
       for (const permission of permissions) {
@@ -1070,6 +1307,9 @@ export interface PluginDocumentAPI extends PluginRequestDocumentAPI {
    * One "Insert table" undo entry; the table stays selected and is editable by this invocation.
    * Invalid input rejects with validation errors identifying the offending row/cell. */
   insertTable?(spec: PluginTableSpec): Promise<AppliedPatchReceipt>;
+  /** Adds one single-bonded X to each named anchor in a molecule selected at command start.
+   * Requires document.write and an active command. A refused anchor leaves the drawing unchanged. */
+  addConnectionPoints?(request: import("./chemistry3d").PluginAddConnectionPointsRequest): Promise<AppliedPatchReceipt>;
 }
 
 export const PluginStructureFormatSchema = z.enum(["smiles", "molfile-v2000", "molfile-v3000", "unknown"]);
@@ -1080,11 +1320,26 @@ export type PluginStructureFormat = z.infer<typeof PluginStructureFormatSchema>;
 
 export interface PluginSelectedMolecule {
   objectId: string;
+  /** Drawn atom IDs as returned by handoffGraph. Empty for whole-object, bond-only, and ring selections. */
+  selectedAtomIds?: readonly string[];
   /** ChemDraft document/page identity, when the provider has page context. */
   documentId?: string;
   pageId?: string;
   structureFormat: PluginStructureFormat;
   structure: string;
+  /**
+   * Drawn `X` markers, in atom order. Desktop snapshots provide an empty list when no markers
+   * can be indexed, including when the stored structure is used as a fallback. Older providers
+   * may omit this field.
+   */
+  connectionPoints?: readonly {
+    /** The marker's 1-based atom index in the V2000 molfile. */
+    atom: number;
+    /** The sole neighbor's 1-based molfile index, or 0 when there is no unique attachment. */
+    anchor: number;
+    /** Drawn covalent order (1, 2, 3, or aromatic 1.5), or 0 if absent, unknown or dative. */
+    bondOrder: number;
+  }[];
   /**
    * Change detector for the source payload — NOT a canonical chemical identity or molecular hash.
    * A redraw or reserialization of an equivalent molecule may change it (safe over-invalidation).
@@ -1485,6 +1740,10 @@ export interface PluginChemistryAPI extends PluginRequestChemistryAPI {
   /** API 0.1.15: chemistry.compute only, during this plugin's own command. Explicit Hs;
    * independently embedded components start side by side. Only model.coords may be edited. */
   embed3d?(request: PluginEmbed3DRequest): Promise<PluginEmbed3DResult>;
+  /** Audit one selected molecule in the plugin's command. Requires chemistry.compute and selection.read. */
+  handoffGraph?(request: PluginHandoffGraphRequest): Promise<PluginHandoffGraphResult>;
+  /** Suggest new X positions in anchor order. Requires chemistry.compute and selection.read. */
+  suggestConnectionPoints?(request: PluginSuggestConnectionPointsRequest): Promise<PluginSuggestConnectionPointsResult>;
   minimize3d?(request: PluginMinimize3DRequest): Promise<PluginMinimize3DResult>;
   /** Returns native objects only; insert through documents.applyPatch. Never changes the document. */
   flatten3d?(request: PluginFlatten3DRequest): Promise<PluginFlatten3DResult>;
@@ -1811,7 +2070,20 @@ export interface PluginRuntimeIdentity {
   permissions: readonly PluginPermission[];
 }
 
+export const PluginHostIdentitySchema = z.object({ name: z.literal("ChemDraft"), version: z.string().min(1) }).strict();
+export type PluginHostIdentity = Readonly<z.infer<typeof PluginHostIdentitySchema>>;
+
+/** The capabilities available during an installed plugin's setup. */
+export interface PluginSetupContext {
+  /** Present when the plugin declares `plugin.storage`. */
+  storage?: PluginStorage;
+  /** Present when the plugin declares both `apps.handoff` and `native.execute`. */
+  apps?: Pick<PluginAppsAPI, "chooseApp">;
+}
+
 export interface PluginCommandContext {
+  /** The running application. Older hosts may omit this field. */
+  host?: PluginHostIdentity;
   /** Validated input from a host-rendered panel or canvas control. */
   input?: PluginCommandInput;
   plugin: PluginRuntimeIdentity;
@@ -1836,6 +2108,8 @@ export interface PluginCommandContext {
   recognition?: PluginRecognitionAPI;
   /** Present only when the plugin declares both "assistant.run" and "native.execute". */
   tools?: PluginToolsAPI;
+  /** Requires "apps.handoff" and "native.execute" and an armed native menu or shared tool invocation. */
+  apps?: PluginAppsAPI;
   assistant?: PluginAssistantAPI;
   /** Request lifecycle and page-space decisions (API 0.1.26). */
   requests?: PluginRequestsAPI;
@@ -1864,6 +2138,12 @@ export type PluginCommandResult<Result = unknown> =
       };
       warnings?: RecognitionWarning[];
     };
+
+/** A native handoff menu command can return plain-text status in its successful result data.
+ * ChemDraft attributes it to the plugin and shows up to 500 Unicode code points on one line,
+ * followed by an ellipsis if truncated. Native failures and cancellations take precedence.
+ */
+export type PluginHandoffCommandResult = PluginCommandResult<{ status: string }>;
 
 export interface PluginManifestValidationResult {
   ok: boolean;
@@ -1997,6 +2277,7 @@ export {
   isPluginApiVersionCompatible,
   supportsPluginTableInsertion,
   supportsPluginRequestTools,
+  supportsPluginHandoffSelection,
   supportsPluginRefusalFields,
   isPinnedRequestToolCapability,
   checkWorkerHandshake,

@@ -1,0 +1,19 @@
+{
+  "step": "M18",
+  "files": {
+    "export/exportDialogResult.ts": [
+      "createDefaultExportDialogState",
+      "boundExportNotice",
+      "formatExportStatus",
+      "exportContentFrames",
+      "exportPresentationDocument",
+      "exportFrameCache",
+      "exportFrameRevision",
+      "exportDialogFrame",
+      "createDialogExportPreview",
+      "createDialogExportResult",
+      "sanitizedDialogNumber",
+      "createExportFilename"
+    ]
+  }
+}

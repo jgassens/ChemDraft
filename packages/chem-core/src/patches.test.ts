@@ -13,6 +13,7 @@ import { createEmptyDocument, deserializeDocument } from "./document";
 import { applyPatchWithHistory, createDocumentHistory, redo, undo } from "./history";
 import { GraphicObjectSchema, type ChemDraftDocument, type DocumentObject, type GraphicObject, type ReactionObject } from "./schemas";
 import { createImageGraphicObject } from "./image";
+import { hasObjectIdentity, objectIdentity } from "./objectIdentity";
 
 const now = "2026-09-26T00:00:00.000Z";
 
@@ -514,5 +515,59 @@ describe("picture data through an edit", () => {
       changes: { data: { image: { ...image, pixelWidth: 40_000 } } } as Partial<DocumentObject> }, { now })).toThrow(DocumentPatchError);
     // The trust lasts only for that one edit: a later object with the same data in a new document is checked again.
     expect(() => GraphicObjectSchema.parse({ ...picture, data: { image: { ...image, dataBase64: `${image.dataBase64}*` } } })).toThrow();
+  });
+});
+
+describe("adoptDerivedDocument cost", () => {
+  const editedCopies = (objects: readonly DocumentObject[]) =>
+    objects.map(object => ({ ...object, x: object.x + 1 }) as DocumentObject);
+
+  it("scans the page a bounded number of times, not once per replaced object", () => {
+    const base = documentWith(300);
+    const page = base.pages[0]!;
+    let reads = 0;
+    const objects = new Proxy(editedCopies(page.objects), {
+      get(target, key, receiver) {
+        if (typeof key === "string" && /^\d+$/.test(key)) reads += 1;
+        return Reflect.get(target, key, receiver);
+      }
+    });
+    const next = { ...base, pages: [{ ...page, objects }] } as ChemDraftDocument;
+    adoptDerivedDocument(base, next);
+    // Fails before the fix: the page index was rebuilt per replaced object, 90900 reads (about 300 x 303).
+    expect(reads).toBeLessThan(10 * 300);
+  });
+
+  it("lets every edited copy keep its predecessor's identity", () => {
+    const base = documentWith(300);
+    const page = base.pages[0]!;
+    const next = { ...base, pages: [{ ...page, objects: editedCopies(page.objects) }] } as ChemDraftDocument;
+    const adopted = adoptDerivedDocument(base, next);
+    for (let i = 0; i < 300; i += 1) {
+      const original = base.pages[0]!.objects[i]!;
+      const copy = adopted.pages[0]!.objects[i]!;
+      expect(hasObjectIdentity(copy, objectIdentity(original))).toBe(true);
+      expect(copy).toEqual({ ...original, x: original.x + 1 });
+    }
+  });
+
+  it("resolves a duplicated page id to its first page, as find does", () => {
+    const source = documentWith(1);
+    const first = source.pages[0]!;
+    const base = toEngineDocument({
+      ...source,
+      pages: [first, { ...first, objects: [textObject("on-second-page", 5)] }]
+    } as ChemDraftDocument);
+    const [basePage0, basePage1] = [base.pages[0]!, base.pages[1]!];
+    const next = {
+      ...base,
+      pages: [
+        { ...basePage0, objects: editedCopies(basePage0.objects) },
+        { ...basePage1, objects: editedCopies(basePage1.objects) }
+      ]
+    } as ChemDraftDocument;
+    const adopted = adoptDerivedDocument(base, next);
+    expect(hasObjectIdentity(adopted.pages[0]!.objects[0]!, objectIdentity(basePage0.objects[0]!))).toBe(true);
+    expect(hasObjectIdentity(adopted.pages[1]!.objects[0]!, objectIdentity(basePage1.objects[0]!))).toBe(false);
   });
 });

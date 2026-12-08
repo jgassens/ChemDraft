@@ -755,6 +755,13 @@ describe.each(["macos", "windows"] as const)("text edit history (%s)", platform 
     await glyphPress(alpha);
     expect(editor()).not.toBeNull();
     await type("Alphax"); await pagePress();
+    // End the page press before Undo: Undo is blocked while a pointer drag is held (C-00). The press
+    // is canceled rather than released, so it commits nothing of its own and Undo still steps the edit.
+    await act(async () => {
+      const event = new MouseEvent("pointercancel", { bubbles: true, cancelable: true, button: 0, buttons: 0, clientX: 100, clientY: 500 });
+      Object.defineProperties(event, { pointerId: { value: 7 }, pointerType: { value: "mouse" }, isPrimary: { value: true } });
+      container.querySelector(".page")!.dispatchEvent(event);
+    });
     await undo();
     expect(container.textContent).toContain("Undid Edit Text");
     expect(texts().map(object => object.text)).toEqual(["Alpha"]);

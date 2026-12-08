@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
-import { broadcastToolsetZoom, currentWindowLogicalWorkArea, fitCurrentPaletteWindow, monitorLogicalBoundsAt, monitorLogicalWorkAreaAt, type ToolsetWindowSize } from "./index";
+import { broadcastToolsetZoom, contentPhysicalSize, currentWindowLogicalWorkArea, fitCurrentPaletteWindow, monitorLogicalBoundsAt, monitorLogicalWorkAreaAt, type ToolsetWindowSize } from "./index";
 import { PaletteWindow } from "../PaletteWindow";
 import { createDesktopToolsetRegistry, desktopToolsetRegistry, getToolsetItemGroups, initialToolsetWindowSize } from "../toolsets";
 import type { ShortcutPlatform } from "@chemdraft/shortcut-engine";
@@ -57,8 +57,9 @@ describe("palette work-area sizing", () => {
 
   // The scale conversion itself is tested in Rust (monitor_query.rs).
   it("uses the native work area, which excludes OS chrome", async () => {
-    native.workArea.mockResolvedValue({ left: -1920, top: 24, right: 0, bottom: 1040 });
-    expect(await currentWindowLogicalWorkArea()).toEqual({ left: -1920, top: 24, right: 0, bottom: 1040 });
+    const area = { left: -1920, top: 24, right: 0, bottom: 1040, physicalHeight: 1270 };
+    native.workArea.mockResolvedValue(area);
+    expect(await currentWindowLogicalWorkArea()).toEqual(area);
     expect(native.invoke).toHaveBeenCalledWith("current_window_logical_work_area", {});
   });
 
@@ -163,16 +164,11 @@ describe("palette work-area sizing", () => {
     const nativeSource = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../src-tauri/src/lib.rs"), "utf8");
     const resize = nativeSource.split("fn resize_toolset_window(")[1]!.split("/// Pre-build")[0]!;
     expect(resize).toMatch(
-      /let area = monitor_logical_work_area\(&monitor\);[\s\S]*let position = window\.outer_position\(\)[^\n]*\n\s*let origin = \(position\.x, position\.y\);[\s\S]*?\.unwrap_or\(origin\);\s*let mut placement = toolset_content_placement\(source, \(width, height\), scale, area\);/,
+      /let area = monitor_logical_work_area\(&monitor\);[\s\S]*let position = window\.outer_position\(\)[^\n]*\n\s*let origin = \(position\.x, position\.y\);[\s\S]*?\.unwrap_or\(origin\);\s*let mut placement =\s*toolset_content_placement\(source, \(width, height\), scale, area, physical_size\);/,
     );
     // A palette ChemDraft fitted to a smaller work area starts from its saved position (B9).
     expect(resize).toMatch(/let source = fitted\s*\.then\(\|\| saved_toolset_state\(app, label\)\)/);
     expect(resize.match(/let area = /g)).toHaveLength(1);
-    expect(resize).toContain("toolset_position_in_work_area(position, width, height, area)");
-    const recover = nativeSource.split("fn toolset_position_in_work_area(")[1]!.split("/// Pull a palette")[0]!;
-    // Palettes have no title row: recovery judges the 14 pt left grip rail, not a title strip.
-    expect(recover).toContain("area.contains_grip_rail(position.x, position.y)");
-    expect(recover).not.toContain("contains_title_strip");
     // Inspectors (resizable) still recover by full-frame clamp into the work area.
     const inspector = nativeSource.split("fn inspector_frame_in_work_area(")[1]!.split("fn clamp_toolset_frame<")[0]!;
     // The slice must isolate just this function: a wrong end marker runs to end of file.
@@ -301,7 +297,7 @@ describe("palette work-area sizing", () => {
     // runs off a narrow screen. `scrollbar` is the horizontal scrollbar's thickness (0 for overlay).
     const mountMain = async (platform: "linux" | "macos" | "windows", windowWidth: number, scrollbar = SCROLLBAR) => {
       vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-      vi.stubGlobal("innerWidth", windowWidth);
+      if (platform !== "windows") vi.stubGlobal("innerWidth", windowWidth);
       vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => window.setTimeout(() => callback(0), 0));
       vi.stubGlobal("cancelAnimationFrame", (handle: number) => window.clearTimeout(handle));
       native.workArea.mockResolvedValue({ left: 0, top: 0, right: windowWidth, bottom: 768 });
@@ -310,9 +306,15 @@ describe("palette work-area sizing", () => {
       });
       let liveSize: ToolsetWindowSize;
       native.clientSize.mockImplementation(() => liveSize);
-      native.resize.mockImplementation((size: ToolsetWindowSize) => {
+      if (platform === "windows") {
+        vi.spyOn(window, "innerWidth", "get").mockImplementation(() =>
+          liveSize ? Math.floor(liveSize.width / window.devicePixelRatio) : windowWidth);
+        vi.spyOn(window, "innerHeight", "get").mockImplementation(() =>
+          liveSize ? Math.floor(liveSize.height / window.devicePixelRatio) : 768);
+      }
+      native.resize.mockImplementation((size: ToolsetWindowSize & { physicalSize?: ToolsetWindowSize }) => {
         // Native readback sees the applied frame before the test delivers the webview resize.
-        liveSize = physical(size);
+        liveSize = platform === "windows" && size.physicalSize ? size.physicalSize : physical(size);
         return liveSize;
       });
       installLayoutModel(scrollbar);
@@ -340,7 +342,7 @@ describe("palette work-area sizing", () => {
       // target), which is what a window running off a narrow screen reports.
       const nativeResizeTo = async (width: number) => {
         if (platform !== "linux") liveSize = { ...liveSize, width: Math.ceil(width * window.devicePixelRatio) };
-        vi.stubGlobal("innerWidth", width);
+        if (platform !== "windows") vi.stubGlobal("innerWidth", width);
         await nativeResize();
       };
       // Actual stale native geometry: something outside the fit overwrote the client frame.
@@ -423,7 +425,7 @@ describe("palette work-area sizing", () => {
         expectNaturalAndUnscrolled(scroller);
         expect(document.documentElement.style.overflow).toBe("");
         expect(document.body.style.overflow).toBe("");
-        expect(distinctSizes()).toEqual([NATURAL_SIZE]);
+        expect(distinctSizes()).toEqual([platform === "windows" ? { ...NATURAL_SIZE, physicalSize: NATURAL_SIZE } : NATURAL_SIZE]);
       } finally {
         await unmount();
       }
@@ -807,43 +809,90 @@ describe("palette work-area sizing", () => {
     // loses two 24px columns and their 4px gaps. Then 28px narrower (1328 -> 1300, derived): the
     // style widget spans the 11 cells it draws, not 12, so one 24px column and its 4px gap go.
     const MAIN_FIT = { width: 1300, height: 60 };
+    const WINDOWS_MAIN_FIT = { width: 1306, height: 60 };
+    const SMALL_VIEWPORT = { width: 200, height: 400 };
+    const TEXT_SCALE_FIT = { width: 2041, height: 94 };
+    const windowsScales = [
+      [1, 1, 1306, 60],
+      [1, 1.25, 1633, 75],
+      [1, 1.5, 1959, 90],
+      [1.25, 1.5625, 2041, 94],
+      [1.25, 1.875, 2449, 113],
+      [2, 2, 2612, 120]
+    ] as const;
 
     async function mountMain({
       platform = "macos",
       registry = desktopToolsetRegistry,
       initial,
       measured = MAIN_FIT,
+      pageRatio = 2,
+      displayScale,
+      physicalWorkHeight,
+      viewportOverride,
+      nativeTarget,
       shouldApply = (_attempt: number) => true,
-      appliedTarget = (target: ToolsetWindowSize) => target
+      appliedTarget = (target: ToolsetWindowSize, _attempt: number) => target
     }: {
       platform?: ShortcutPlatform;
       registry?: ReturnType<typeof createDesktopToolsetRegistry>;
       initial: ToolsetWindowSize;
       measured?: ToolsetWindowSize;
+      pageRatio?: number;
+      displayScale?: number;
+      physicalWorkHeight?: number;
+      viewportOverride?: ToolsetWindowSize;
+      nativeTarget?: ToolsetWindowSize;
       shouldApply?: (attempt: number) => boolean;
-      appliedTarget?: (target: ToolsetWindowSize) => ToolsetWindowSize;
+      appliedTarget?: (target: ToolsetWindowSize, attempt: number) => ToolsetWindowSize;
     }) {
       // Load the native API before advancing fake time through the resize/readback sequence.
       await import("@tauri-apps/api/window");
-      const physical = ({ width, height }: ToolsetWindowSize) => ({
-        width: width * window.devicePixelRatio, height: height * window.devicePixelRatio
-      });
+      const physical = (size: ToolsetWindowSize) => {
+        const width = size.width * window.devicePixelRatio;
+        const height = size.height * window.devicePixelRatio;
+        return platform === "windows" ? { width: Math.ceil(width), height: Math.ceil(height) } : { width, height };
+      };
       vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-      vi.stubGlobal("devicePixelRatio", 2);
+      vi.stubGlobal("devicePixelRatio", pageRatio);
       vi.spyOn(document, "hidden", "get").mockReturnValue(false);
-      native.workArea.mockResolvedValue({ left: 0, top: 0, right: 2560, bottom: 1440 });
-      // jsdom has no layout. Use the shell dimensions measured in WebKit for these layouts.
-      vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
-        return this.matches(".palette-window-shell") ? new DOMRect(0, 0, measured.width, measured.height) : new DOMRect();
+      native.workArea.mockResolvedValue({
+        left: 0, top: 0, right: 2560,
+        bottom: physicalWorkHeight === undefined ? 1440 : physicalWorkHeight / (displayScale ?? pageRatio),
+        ...(physicalWorkHeight === undefined ? {} : { physicalHeight: physicalWorkHeight })
       });
+      // jsdom has no layout. Model the intrinsic shell and the cap on a scrollable body.
+      vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+        if (!this.matches(".palette-window-shell")) return new DOMRect();
+        const body = this.querySelector<HTMLElement>(".palette-window-content");
+        const cap = physicalWorkHeight === undefined ? measured.height : Number.parseFloat(body?.style.maxHeight ?? "");
+        return new DOMRect(0, 0, measured.width, Math.min(measured.height, cap));
+      });
+      if (physicalWorkHeight !== undefined) {
+        vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(function (this: Element) {
+          return this.matches(".palette-window-content") ? measured.height : 0;
+        });
+      }
       let live = physical(initial);
-      vi.spyOn(window, "innerWidth", "get").mockImplementation(() => live.width / window.devicePixelRatio);
-      vi.spyOn(window, "innerHeight", "get").mockImplementation(() => live.height / window.devicePixelRatio);
+      const viewport = (axis: keyof ToolsetWindowSize) => {
+        const css = live[axis] / window.devicePixelRatio;
+        return platform === "windows" ? (viewportOverride?.[axis] ?? Math.floor(css)) : css;
+      };
+      vi.spyOn(window, "innerWidth", "get").mockImplementation(() => viewport("width"));
+      vi.spyOn(window, "innerHeight", "get").mockImplementation(() => viewport("height"));
       native.clientSize.mockImplementation(() => live);
-      native.resize.mockImplementation((size: ToolsetWindowSize) => {
-        const target = physical(size);
-        if (shouldApply(native.resize.mock.calls.length)) {
-          live = appliedTarget(target);
+      native.resize.mockImplementation((size: ToolsetWindowSize & { physicalSize?: ToolsetWindowSize }) => {
+        const scale = displayScale ?? window.devicePixelRatio;
+        let target = { width: size.width * scale, height: size.height * scale };
+        if (platform === "windows") {
+          const requested = size.physicalSize ?? { width: Math.round(target.width), height: Math.round(target.height) };
+          target = nativeTarget ?? {
+            width: requested.width, height: Math.min(requested.height, physicalWorkHeight ?? Infinity)
+          };
+        }
+        const attempt = native.resize.mock.calls.length;
+        if (shouldApply(attempt)) {
+          live = appliedTarget(target, attempt);
           window.dispatchEvent(new Event("resize"));
         }
         return target;
@@ -871,6 +920,153 @@ describe("palette work-area sizing", () => {
         }
       };
     }
+
+    it.each(windowsScales)("fits Windows Main at display %s and page ratio %s in %s × %s physical pixels", async (displayScale, pageRatio, width, height) => {
+      const physicalSize = { width, height };
+      expect(contentPhysicalSize(WINDOWS_MAIN_FIT, pageRatio)).toEqual(physicalSize);
+      const { live, settle, unmount } = await mountMain({
+        platform: "windows", displayScale, pageRatio, initial: SMALL_VIEWPORT, measured: WINDOWS_MAIN_FIT
+      });
+      try {
+        await settle();
+        expect(live()).toEqual(physicalSize);
+        expect(native.resize.mock.calls).toEqual([[{ ...WINDOWS_MAIN_FIT, physicalSize }]]);
+        expect(window.innerWidth).toBeGreaterThanOrEqual(WINDOWS_MAIN_FIT.width);
+        expect(window.innerHeight).toBeGreaterThanOrEqual(WINDOWS_MAIN_FIT.height);
+      } finally {
+        await unmount();
+      }
+    });
+
+    it.each([0, -1, NaN, Infinity])("uses a 1:1 page ratio for invalid ratio %s", ratio => {
+      expect(contentPhysicalSize(WINDOWS_MAIN_FIT, ratio)).toEqual(WINDOWS_MAIN_FIT);
+    });
+
+    it("fits 1306 × 60 CSS pixels on macOS at 2× with the logical payload", async () => {
+      const { live, settle, unmount } = await mountMain({
+        initial: SMALL_VIEWPORT, measured: WINDOWS_MAIN_FIT, displayScale: 2, pageRatio: 2
+      });
+      try {
+        await settle();
+        expect(live()).toEqual({ width: 2612, height: 120 });
+        expect(native.resize.mock.calls).toEqual([[WINDOWS_MAIN_FIT]]);
+      } finally {
+        await unmount();
+      }
+    });
+
+    it("caps the scrollable body using the physical work area and the Windows page ratio", async () => {
+      const { container, live, settle, unmount } = await mountMain({
+        platform: "windows", displayScale: 1.25, pageRatio: 1.5625, initial: SMALL_VIEWPORT,
+        physicalWorkHeight: 1000, measured: { width: 1306, height: 900 }
+      });
+      try {
+        await settle();
+        const body = container.querySelector<HTMLElement>(".palette-window-content")!;
+        expect(body.scrollHeight).toBe(900);
+        expect(body.style.maxHeight).toBe("640px");
+        expect(live().height).toBe(1000);
+        expect(window.innerHeight).toBe(640);
+        expect(native.resize.mock.calls).toEqual([[{
+          width: 1306, height: 640, physicalSize: { width: 2041, height: 1000 }
+        }]]);
+      } finally {
+        await unmount();
+      }
+    });
+
+    it.each(["width", "height"] as const)("retries when the Windows client %s is one physical pixel short", async axis => {
+      const error = vi.spyOn(console, "error").mockImplementation(() => {});
+      const { live, settle, unmount } = await mountMain({
+        platform: "windows", displayScale: 1.25, pageRatio: 1.5625, initial: SMALL_VIEWPORT,
+        measured: WINDOWS_MAIN_FIT, viewportOverride: WINDOWS_MAIN_FIT, nativeTarget: TEXT_SCALE_FIT,
+        appliedTarget: (target, attempt) => attempt === 1 ? { ...target, [axis]: target[axis] - 1 } : target
+      });
+      try {
+        await settle();
+        expect(native.resize).toHaveBeenCalledTimes(2);
+        expect(live()).toEqual(TEXT_SCALE_FIT);
+        expect([window.innerWidth, window.innerHeight]).toEqual([1306, 60]);
+        expect(error).not.toHaveBeenCalled();
+      } finally {
+        await unmount();
+      }
+    });
+
+    it("exhausts three fits if the Windows viewport stays short despite a matching native frame", async () => {
+      const error = vi.spyOn(console, "error").mockImplementation(() => {});
+      const { live, settle, unmount } = await mountMain({
+        platform: "windows", displayScale: 1.25, pageRatio: 1.5625, initial: SMALL_VIEWPORT,
+        measured: WINDOWS_MAIN_FIT, viewportOverride: { width: 1046, height: 48 }, nativeTarget: TEXT_SCALE_FIT
+      });
+      try {
+        await settle();
+        expect(live()).toEqual(TEXT_SCALE_FIT);
+        expect(native.resize).toHaveBeenCalledTimes(3);
+        for (let event = 0; event < 3; event += 1) {
+          window.dispatchEvent(new Event("resize"));
+          await settle();
+        }
+        expect(native.resize).toHaveBeenCalledTimes(3);
+        expect(error).toHaveBeenCalledExactlyOnceWith(
+          "[palette-size] core.main failed to fit after 3 attempts (target 2041x94 physical px, live 1046x48 CSS px (webview))"
+        );
+      } finally {
+        await unmount();
+      }
+    });
+
+    it("refits an unchanged Windows shell after a page-only ratio change", async () => {
+      const oldQuery = new EventTarget();
+      const newQuery = new EventTarget();
+      const removeOld = vi.spyOn(oldQuery, "removeEventListener");
+      const removeNew = vi.spyOn(newQuery, "removeEventListener");
+      const matchMedia = vi.fn((query: string) => query === "(resolution: 1.25dppx)" ? oldQuery : newQuery);
+      vi.stubGlobal("matchMedia", matchMedia);
+      const { live, settle, unmount } = await mountMain({
+        platform: "windows", displayScale: 1.25, pageRatio: 1.25, initial: SMALL_VIEWPORT, measured: WINDOWS_MAIN_FIT
+      });
+      try {
+        await settle();
+        expect(live()).toEqual({ width: 1633, height: 75 });
+        expect(native.resize).toHaveBeenCalledTimes(1);
+        vi.stubGlobal("devicePixelRatio", 1.5625);
+        oldQuery.dispatchEvent(new Event("change"));
+        await settle();
+        expect(live()).toEqual(TEXT_SCALE_FIT);
+        expect(native.resize.mock.calls.slice(1)).toEqual([[{ ...WINDOWS_MAIN_FIT, physicalSize: TEXT_SCALE_FIT }]]);
+        expect(matchMedia.mock.calls).toEqual([["(resolution: 1.25dppx)"], ["(resolution: 1.5625dppx)"]]);
+        expect(removeOld).toHaveBeenCalledExactlyOnceWith("change", expect.any(Function));
+        oldQuery.dispatchEvent(new Event("change"));
+        newQuery.dispatchEvent(new Event("change"));
+        newQuery.dispatchEvent(new Event("change"));
+        await settle();
+        expect(native.resize).toHaveBeenCalledTimes(2);
+      } finally {
+        await unmount();
+      }
+      expect(removeNew).toHaveBeenCalledExactlyOnceWith("change", expect.any(Function));
+    });
+
+    it("starts a fresh Windows fit when the page ratio changes during readback", async () => {
+      const error = vi.spyOn(console, "error").mockImplementation(() => {});
+      const { settle, unmount } = await mountMain({
+        platform: "windows", displayScale: 1.25, pageRatio: 1.25, initial: SMALL_VIEWPORT, measured: WINDOWS_MAIN_FIT
+      });
+      try {
+        await settle(0);
+        expect(native.resize).toHaveBeenCalledTimes(1);
+        vi.stubGlobal("devicePixelRatio", 1.5625);
+        await settle();
+        expect(native.resize.mock.calls).toEqual([
+          [{ ...WINDOWS_MAIN_FIT, physicalSize: { width: 1633, height: 75 } }],
+          [{ ...WINDOWS_MAIN_FIT, physicalSize: TEXT_SCALE_FIT }]
+        ]);
+        expect(error).not.toHaveBeenCalled();
+      } finally {
+        await unmount();
+      }
+    });
 
     it("converges from the shipped Main startup frame and holds its fit when zoom settles at 100%", async () => {
       const initial = initialToolsetWindowSize(main, getToolsetItemGroups(main.id));
@@ -922,10 +1118,9 @@ describe("palette work-area sizing", () => {
           element => element.getAttribute("data-toolbar-item-id")))).toEqual(visibleItems);
         await settle();
         expect(live()).toEqual({ width: 248, height: 120 });
-        expect(native.resize.mock.calls).toEqual([
-          [{ width: 124, height: 60 }],
-          [{ width: 124, height: 60 }]
-        ]);
+        const size = { width: 124, height: 60 };
+        const expected = platform === "windows" ? { ...size, physicalSize: { width: 248, height: 120 } } : size;
+        expect(native.resize.mock.calls).toEqual([[expected], [expected]]);
       } finally {
         await unmount();
       }

@@ -17,4 +17,8 @@ it("keeps a visible content scrollbar on WebKit and WebView2, with fixed primary
   expect(rule(".plugin-canvas-overlay-content::-webkit-scrollbar")).toContain("width: 8px");
   expect(rule(".plugin-canvas-overlay-content::-webkit-scrollbar-thumb")).toContain("background:");
   expect(rule(".plugin-canvas-overlay-primary-actions")).toContain("flex-shrink: 0");
+  expect(rule(".plugin-canvas-overlay .plugin-report")).toContain("overflow: visible");
+  expect(rule(".plugin-canvas-overlay-content")).toContain("position: relative");
+  expect(rule(".plugin-canvas-overlay-transcript")).toContain("overflow-y: auto");
+  expect(rule(".plugin-canvas-overlay-transcript")).toContain("border: 1px solid");
 });

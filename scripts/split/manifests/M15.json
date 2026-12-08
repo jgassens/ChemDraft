@@ -1,0 +1,79 @@
+{
+  "step": "M15",
+  "files": {
+    "gestures/transformInputMath.ts": [
+      "PROJECTED_PLANE_TILT_DRAG_PX",
+      "OBJECT_RESIZE_MIN_SCALE",
+      "SPIN_AXIS_X",
+      "SPIN_AXIS_Y",
+      "SPIN_AXIS_Z",
+      "nativeMoleculeObjectIdsForGroupProjectedPlaneTilt",
+      "parseRotationInputDegrees",
+      "rotationInputDraftDegrees",
+      "rotationInputHomeDraftDegrees",
+      "parseObjectResizeInputPercent",
+      "objectResizeInputDraftPercent",
+      "manualRotationDeltaDegrees",
+      "normalizeRotationInputDegrees",
+      "nativePlacementRotationDegrees",
+      "projectedPlaneTiltRadiansFromDrag",
+      "projectedPlaneTiltVectorFromDrag",
+      "rotateSpin3dXY",
+      "documentObjectProjectedPlaneTiltVectorFromDrag",
+      "projectedPlaneTiltReadoutDegrees",
+      "projectedPlaneTiltSignedReadoutDegrees",
+      "projectedPlaneTiltReadoutLabel",
+      "projectedPlaneTiltCommitHistory",
+      "rotationReadoutDegrees",
+      "cumulativeRotationReadoutDegrees",
+      "objectResizeStretches",
+      "objectResizeScaleFromDrag",
+      "objectResizeReadoutPercent",
+      "cumulativeObjectResizeScale",
+      "clampObjectResizeScale"
+    ],
+    "gestures/pathArtPreview.ts": [
+      "PEN_CONTROL_DRAG_THRESHOLD_PX",
+      "freehandPointFromPointerEvent",
+      "appendFreehandDragPoint",
+      "resetFreehandArtPreviewPath",
+      "freehandArtPreviewPathD",
+      "pathArtPreviewPathD",
+      "pathArtPreviewControlPlans",
+      "pathArtPreviewSegmentCommand",
+      "formatSvgPreviewPoint",
+      "pathCloseTolerance",
+      "penControlDragThreshold"
+    ],
+    "gestures/objectMovePreview.ts": [
+      "graphicObjectIdsForCssDragPreview",
+      "objectIdsForRetainedMovePreview",
+      "mechanismArrowIdsForMovePreview",
+      "RetainedObjectMoveTarget",
+      "retainedObjectMoveTargets",
+      "translateRetainedObjectMoveTargets",
+      "restoreRetainedObjectMoveTargets"
+    ],
+    "gestures/templatePreview.ts": [
+      "shouldBlockPendingInlineEditorCanvasKey",
+      "nativeTemplatePreviewTargetKey",
+      "shouldReplanNativeTemplatePreview",
+      "nativeTemplatePreviewKey",
+      "nativeDoubleBondSidePreviewFromHit"
+    ],
+    "gestures/viewportHelpers.ts": [
+      "findNearestCrossingHit",
+      "clientPointFromElementCenter",
+      "clientPointFromGesture",
+      "shouldUseViewportWheelZoom",
+      "pagePointFromRenderedPageRect"
+    ],
+    "toolsetPositions.ts": [
+      "updateVisibleToolsets",
+      "TOOLSET_STAGGER_STEP_PX",
+      "toolsetStaggerIndex",
+      "createDefaultToolsetPositions",
+      "defaultToolsetPosition"
+    ]
+  }
+}

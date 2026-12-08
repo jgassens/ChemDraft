@@ -1,0 +1,41 @@
+{
+  "step": "M3a",
+  "files": {
+    "canvas/pageSvgFragments.ts": [
+      "objectOverlayFragmentsByObjectId",
+      "reuseUnchangedFragments",
+      "pageSvgFragmentListsEqual",
+      "pageSvgFragmentsEqual",
+      "renderPageSvgFragment",
+      "stripPageSvgFragmentByKey",
+      "renderStaticPageSvgFragment",
+      "staticSvgProps",
+      "reactSvgProps",
+      "reactSvgAttributeName"
+    ],
+    "canvas/useStableCallbacks.ts": [
+      "useStableCallbacks"
+    ],
+    "canvas/pageInteraction.tsx": [
+      "objectHoverOwner",
+      "PageInteractionPortal"
+    ],
+    "canvas/svgEffectRegion.ts": [
+      "SvgEffectFilterRegion",
+      "svgEffectPadding",
+      "svgEffectFilterRegionForPlan"
+    ],
+    "canvas/textObjectContent.tsx": [
+      "TextObjectContent",
+      "textScriptForTextObject",
+      "textScriptForTextRange",
+      "textStyleForTextRange",
+      "textSpanCss",
+      "textSpanString",
+      "textSpanNumber"
+    ],
+    "prompts/FileWarningsList.tsx": [
+      "FileWarningsList"
+    ]
+  }
+}

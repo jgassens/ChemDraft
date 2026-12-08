@@ -22,6 +22,7 @@ interface Transaction extends BeginAssistantTransaction {
   split: boolean;
   ended: boolean;
   interrupted: boolean;
+  strictRequest?: boolean;
   after?: WeakRef<ChemDraftDocument>;
   pageConsent?: PageEnlargementConsent;
 }
@@ -94,8 +95,12 @@ export class AssistantTransactions {
 
   /** Call only after the host has validated the patch and fixed write scope. No tool is retained. */
   writeAssistantTransaction(txId: string, after: ChemDraftDocument, touchedIds: readonly string[] = [],
-    selectionDocument: ChemDraftDocument = after, assertFinalDocument?: (document: ChemDraftDocument) => ChemDraftDocument | void): void {
+    selectionDocument: ChemDraftDocument = after, assertFinalDocument?: (document: ChemDraftDocument) => ChemDraftDocument | void,
+    strictRequest = false): void {
     const tx = this.running(txId);
+    if ((tx.strictRequest || strictRequest) && tx.split) {
+      throw new RequestWriteError("interrupted", "The drawing was edited after this request's last write.");
+    }
     const current = this.document(tx.tabId);
     if (after === current) return;
     const touched = new Set(tx.touched);
@@ -112,6 +117,7 @@ export class AssistantTransactions {
     else this.port.push(tx.tabId, tx.writes === 0 && !tx.interrupted ? tx.snapshot ?? current : current, selected, tx.label, assertFinalDocument);
     // A rejected final-state guard must not grow the request's selection or open an undo entry.
     tx.touched = touched;
+    tx.strictRequest ||= strictRequest;
     tx.openEntry = true;
     tx.writes += 1;
     tx.snapshot = undefined; // History now owns the baseline; do not defeat its memory budget.

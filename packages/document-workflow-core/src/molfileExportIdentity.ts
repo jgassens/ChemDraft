@@ -81,8 +81,8 @@ function coordinateFreeStructure(molfile: string, graph: ParsedMolfileGraph): st
   const lines = molfile.replace(/\r\n?/g, "\n").split("\n");
   const radicals = graph.atoms.map(() => 0);
   const bondEncoding: { type: number; stereo: number }[] = [];
-  // The clipboard parser owns element/charge/isotope and directed connectivity. Supplement
-  // fields it does not expose: MDL radical codes, exact query bond types, and raw stereo flags.
+  // Use the clipboard parser's element, charge, isotope, stated hydrogens and directed connectivity.
+  // Supplement them with MDL radical codes, exact query bond types, and raw stereo flags.
   if (graph.format === "molfile-v2000") {
     const counts = findV2000CountsLineIndex(lines);
     const atomStart = counts + 1;
@@ -122,7 +122,9 @@ function coordinateFreeStructure(molfile: string, graph: ParsedMolfileGraph): st
   }
   const atomIndices = new Map(graph.atoms.map((atom, index) => [atom.id, index]));
   return JSON.stringify({
-    atoms: graph.atoms.map((atom, index) => [atom.element, atom.formalCharge, atom.isotope ?? 0, radicals[index]]),
+    atoms: graph.atoms.map((atom, index) => [
+      atom.element, atom.formalCharge, atom.isotope ?? 0, radicals[index], atom.hydrogenCount ?? null
+    ]),
     bonds: graph.bonds.map((bond, index) => {
       const from = atomIndices.get(bond.fromAtomId);
       const to = atomIndices.get(bond.toAtomId);

@@ -1008,13 +1008,15 @@ textarea:focus-visible,
 .plugin-canvas-overlay-chat[hidden] { display: none; }
 .plugin-canvas-overlay-chat > :not(.plugin-canvas-overlay-transcript):not(.plugin-canvas-overlay-content) { flex-shrink: 0; }
 .plugin-canvas-overlay-content {
-  flex: 0 1 auto; min-height: 0; overflow-y: scroll; overflow-x: hidden; overscroll-behavior: contain;
+  position: relative;
+  flex: 0 1 auto; min-height: min(4rem, 100%); overflow-y: scroll; overflow-x: hidden; overscroll-behavior: contain;
   scrollbar-gutter: stable; scrollbar-width: thin; scrollbar-color: var(--cd-text-muted) transparent;
   overflow-wrap: anywhere;
 }
 .plugin-canvas-overlay-content::-webkit-scrollbar { width: 8px; }
 .plugin-canvas-overlay-content::-webkit-scrollbar-thumb { background: var(--cd-text-muted); border-radius: 4px; }
 .plugin-canvas-overlay-primary-actions { flex-shrink: 0; }
+.plugin-canvas-overlay .plugin-report { overflow: visible; padding: 0; }
 .plugin-canvas-overlay-primary-actions .plugin-report-section { margin: var(--cd-space-2) 0 0; }
 .plugin-canvas-overlay-resize {
   position: absolute; top: 0; left: 0; right: 0; height: 7px;
@@ -1027,9 +1029,14 @@ textarea:focus-visible,
   background: var(--cd-border-control);
 }
 .plugin-canvas-overlay-transcript {
-  flex: 1 1 48px; min-height: 0; overflow: auto; overflow-wrap: anywhere;
+  flex: 1 1 48px; min-height: 0; overflow-y: auto; overflow-x: hidden; overflow-wrap: anywhere;
+  border: 1px solid var(--cd-border-control); border-radius: var(--cd-radius-control);
+  padding: var(--cd-space-2); background: var(--cd-bg-control);
+  scrollbar-width: thin; scrollbar-color: var(--cd-text-muted) transparent;
   margin-top: var(--cd-space-2); overscroll-behavior: contain;
 }
+.plugin-canvas-overlay-transcript::-webkit-scrollbar { width: 8px; }
+.plugin-canvas-overlay-transcript::-webkit-scrollbar-thumb { background: var(--cd-text-muted); border-radius: 4px; }
 .plugin-canvas-overlay-entry { white-space: pre-wrap; line-height: 16px; margin-bottom: 4px; }
 .plugin-canvas-overlay-entry > strong { font-size: 10px; margin-right: 6px; }
 .plugin-canvas-overlay-entry[data-role="user"] { color: var(--cd-accent-text); }
@@ -1048,9 +1055,10 @@ textarea:focus-visible,
 }
 .plugin-canvas-overlay-icon[hidden] { display: none; }
 .plugin-canvas-overlay-icon img { width: 24px; height: 24px; }
-.plugin-canvas-overlay-header { display: flex; align-items: center; justify-content: space-between; cursor: ns-resize; touch-action: none; }
+.plugin-canvas-overlay-header { display: flex; align-items: center; flex-wrap: wrap; cursor: ns-resize; touch-action: none; }
+.plugin-canvas-overlay-header-actions { display: flex; align-items: center; gap: var(--cd-space-2); margin-inline-start: auto; }
 .plugin-report-composer-counter { margin: var(--cd-space-2) 0 0; color: var(--cd-text-muted); font-size: 11px; text-align: right; }
-.plugin-canvas-overlay-header button { color: var(--cd-text-secondary); background: transparent; border: 0; cursor: pointer; }
+.plugin-canvas-overlay-collapse { color: var(--cd-text-secondary); background: transparent; border: 0; cursor: pointer; }
 .plugin-canvas-overlay .plugin-report-composer { position: static; margin: 0; padding: var(--cd-space-3) 0 0; border: 0; }
 .plugin-canvas-overlay textarea { box-sizing: border-box; resize: none; }
 .plugin-canvas-overlay-status { margin: var(--cd-space-2) 0 0; color: var(--cd-text-muted); font-size: 11px; overflow-wrap: anywhere; }
@@ -2507,9 +2515,11 @@ textarea:focus-visible,
 }
 
 /* Hover on a toggle must not look like "on": the pointer often rests on x2 after a click, so a
-   hover drawn as the lit state hid whether the script was really on (RC7, Windows). */
-.toolbar-align-button:hover:not(.active),
-.toolbar-text-button:hover:not(.active) {
+   hover drawn as the lit state hid whether the script was really on (RC7, Windows).
+   The :where() scope switches native :hover off in macOS palettes, where the pointer feed drives
+   .palette-synthetic-hover instead and a click can leave native :hover stuck. */
+:where(body:not(.palette-hover-synthetic)) .toolbar-align-button:hover:not(.active),
+:where(body:not(.palette-hover-synthetic)) .toolbar-text-button:hover:not(.active) {
   border-color: var(--cd-accent-border);
   background-color: var(--cd-bg-hover);
 }
@@ -3375,7 +3385,7 @@ textarea:focus-visible,
   height: 27px;
 }
 
-.icon-button:hover:not(:disabled):not([data-disabled="true"]) {
+:where(body:not(.palette-hover-synthetic)) .icon-button:hover:not(:disabled):not([data-disabled="true"]) {
   border-color: var(--cd-border-control);
   background: var(--cd-bg-hover);
 }
@@ -6362,6 +6372,12 @@ textarea:focus-visible,
 
 .status-message {
   pointer-events: auto;
+}
+
+.status-message-line {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Shrinks far ahead of the status (its shrink factor dwarfs the left part's), down to its floor; the

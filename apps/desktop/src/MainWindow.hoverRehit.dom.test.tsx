@@ -315,47 +315,151 @@ describe.each(["windows", "macos"] as const)("hover re-hit (%s shortcuts)", plat
     expect(molecule().bonds.find(candidate => candidate.id === bond.id)!.order).toBe("double");
   });
 
+  // C-00 (owner-ruled): while a pointer drag is held, Undo and Redo do nothing but say so. The
+  // document, both history stacks and the gesture stay as they are.
+  const BLOCKED = "Finish or cancel the current drag first";
+  const status = () => container.querySelector("[data-status-message]")?.textContent;
+  const stacks = () => {
+    const main = container.querySelector("main")!;
+    return [main.getAttribute("data-can-undo"), main.getAttribute("data-can-redo")];
+  };
+  const command = async (commandId: string) => {
+    await act(async () => { await window.__CHEMDRAFT_AGENT__!.command(commandId); });
+  };
+  const bondMidpoint = (bondId: string) => {
+    const current = molecule();
+    const bond = current.bonds.find(candidate => candidate.id === bondId)!;
+    const from = current.atoms.find(atom => atom.id === bond.fromAtomId)!;
+    const to = current.atoms.find(atom => atom.id === bond.toAtomId)!;
+    return { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 };
+  };
+
+  // Undo (and Redo) pressed during a held gesture are blocked and re-hit nothing.
+  async function expectHistoryBlocked(keys: ReadonlyArray<{ shift: boolean }>) {
+    const document = snapshot().document;
+    const stacksBefore = stacks();
+    const hoverBefore = snapshot().hoveredNativeTarget;
+    const resolve = vi.spyOn(hitTest, "nativeMoleculeCanvasHoverTarget");
+    for (const { shift } of keys) {
+      await press("z", true, shift);
+      expect(status()).toBe(BLOCKED);
+      expect(snapshot().document).toBe(document);
+      expect(stacks()).toEqual(stacksBefore);
+      expect(snapshot().hoveredNativeTarget).toEqual(hoverBefore);
+    }
+    expect(resolve).not.toHaveBeenCalled();
+    resolve.mockRestore();
+  }
+
   it("does not re-hit during an armed pointer gesture", async () => {
     await mount();
     const bond = await hoverBond();
     await press("2");
     await pointer("pointerdown", { x: 500, y: 400 });
-    const resolve = vi.spyOn(hitTest, "nativeMoleculeCanvasHoverTarget");
-    await press("z", true);
-    expect(molecule().bonds.find(candidate => candidate.id === bond.id)!.order).toBe("single");
+    expect(status()).not.toBe(BLOCKED);
+    await expectHistoryBlocked([{ shift: false }]);
+    expect(molecule().bonds.find(candidate => candidate.id === bond.id)!.order).toBe("double");
     expect(snapshot().hoveredNativeTarget).toBeUndefined();
-    expect(resolve).not.toHaveBeenCalled();
     await pointer("pointercancel", { x: 500, y: 400 });
+    // Once the gesture is canceled, Undo works again.
+    await press("z", true);
+    expect(status()).not.toBe(BLOCKED);
+    expect(molecule().bonds.find(candidate => candidate.id === bond.id)!.order).toBe("single");
   });
 
-  it("re-hits again once the pointer of a gesture the undo stopped is released", async () => {
+  // Redo held during a drag must be blocked, not ignored: with an entry on the redo stack, the
+  // Redo press itself sets the status and leaves the entry, the document and the hover alone.
+  it("blocks Redo during a held gesture and redoes once it is released", async () => {
     await mount();
     const bond = await hoverBond();
+    const order = () => molecule().bonds.find(candidate => candidate.id === bond.id)!.order;
     await press("2");
-    await pointer("pointerdown", { x: 500, y: 400 });
+    expect(order()).toBe("double");
     await press("z", true);
-    expect(snapshot().hoveredNativeTarget).toBeUndefined();
-    await pointer("pointerup", { x: 500, y: 400 });
-    // No pointer move: the redo re-hits the last canvas position, over the bond.
+    expect(order()).toBe("single");
+    expect(stacks()[1]).toBe("true");
+    const midpoint = { x: 500, y: 400 };
+    await pointer("pointerdown", midpoint);
+    // Nothing has said BLOCKED yet, so only the Redo press below can set it.
+    expect(status()).not.toBe(BLOCKED);
+    const document = snapshot().document;
+    const stacksBefore = stacks();
+    const hoverBefore = snapshot().hoveredNativeTarget;
+    const resolve = vi.spyOn(hitTest, "nativeMoleculeCanvasHoverTarget");
     await press("z", true, true);
-    expect(molecule().bonds.find(candidate => candidate.id === bond.id)!.order).toBe("double");
-    expect(snapshot().hoveredNativeTarget).toMatchObject({ kind: "bond", bondId: bond.id });
+    expect(status()).toBe(BLOCKED);
+    expect(snapshot().document).toBe(document);
+    expect(stacks()).toEqual(stacksBefore);
+    expect(stacks()[1]).toBe("true");
+    expect(order()).toBe("single");
+    expect(snapshot().hoveredNativeTarget).toEqual(hoverBefore);
+    expect(resolve).not.toHaveBeenCalled();
+    resolve.mockRestore();
+    await pointer("pointercancel", midpoint);
+    expect(order()).toBe("single");
+    expect(stacks()).toEqual(stacksBefore);
+    // A canceled gesture leaves hover for the next pointer move; move back over the bond.
+    await hoverBond();
+    const rehit = vi.spyOn(hitTest, "nativeMoleculeCanvasHoverTarget");
+    await press("z", true, true);
+    expect(status()).not.toBe(BLOCKED);
+    expect(order()).toBe("double");
+    expect(stacks()[1]).not.toBe("true");
+    // The redo re-hits the pointer's position, which is on the redone bond.
+    expect(rehit).toHaveBeenCalled();
+    rehit.mockRestore();
+    expect(snapshot().hoveredNativeTarget).toMatchObject({ kind: "bond", objectId: molecule().id, bondId: bond.id });
   });
 
-  // Starts a Bond-tool drag on empty canvas with pointer 7 and lets an undo disarm it, leaving
-  // pointer 7's button down.
+  // Starts a Bond-tool drag on empty canvas with pointer 7 after the "2" key made the bond double.
+  // Undo during the hold is blocked (C-00); a foreign history write (Rotate 90°) then disarms the
+  // drag, leaving pointer 7's button down. History afterwards: [..., "2", rotate]. The returned
+  // midpoint is the rotated bond's; the rotation moves the bond off the last hover position. The
+  // Bond tool's press previews a new bond at (500, 400), which the rotation records along with the
+  // turn (as before C-00 for any non-undo write), so hover checks name the original molecule.
   async function disarmHeldGesture() {
     await mount();
     const bond = await hoverBond();
     await press("2");
+    const unrotated = molecule();
     await pointer("pointerdown", { x: 500, y: 400 });
-    await press("z", true);
-    expect(molecule().bonds.find(candidate => candidate.id === bond.id)!.order).toBe("single");
+    await expectHistoryBlocked([{ shift: false }]);
+    expect(molecule()).toEqual(unrotated);
+    expect(molecule().bonds.find(candidate => candidate.id === bond.id)!.order).toBe("double");
     expect(snapshot().hoveredNativeTarget).toBeUndefined();
-    const from = molecule().atoms.find(atom => atom.id === bond.fromAtomId)!;
-    const to = molecule().atoms.find(atom => atom.id === bond.toAtomId)!;
-    return { bond, midpoint: { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 } };
+    // The press cleared the selection; Rotate 90° needs one.
+    await command("edit.selectAll");
+    await command("layout.rotate90");
+    const rotated = molecule();
+    expect(rotated.atoms).not.toEqual(unrotated.atoms);
+    expect(rotated.bonds.find(candidate => candidate.id === bond.id)!.order).toBe("double");
+    expect(snapshot().hoveredNativeTarget).toBeUndefined();
+    const midpoint = bondMidpoint(bond.id);
+    return { bond, midpoint, unrotated, rotated };
   }
+
+  it("re-hits again once the pointer of a gesture the undo stopped is released", async () => {
+    const { bond, unrotated, rotated } = await disarmHeldGesture();
+    // The stopped gesture's release commits nothing.
+    const drawn = snapshot().document;
+    const stacksDrawn = stacks();
+    await pointer("pointerup", { x: 500, y: 400 });
+    expect(snapshot().document).toEqual(drawn);
+    expect(stacks()).toEqual(stacksDrawn);
+    expect(molecule()).toEqual(rotated);
+    // No pointer move: the undo re-hits the last canvas position, where the unrotated bond is again.
+    await press("z", true);
+    expect(status()).not.toBe(BLOCKED);
+    expect(molecule()).toEqual(unrotated);
+    expect(snapshot().hoveredNativeTarget).toMatchObject({ kind: "bond", objectId: molecule().id, bondId: bond.id });
+    // The redo turns the bond away from that position, and the re-hit follows it.
+    await press("z", true, true);
+    expect(molecule()).toEqual(rotated);
+    expect(snapshot().hoveredNativeTarget).toBeUndefined();
+    await press("z", true);
+    expect(molecule()).toEqual(unrotated);
+    expect(snapshot().hoveredNativeTarget).toMatchObject({ kind: "bond", objectId: molecule().id, bondId: bond.id });
+  });
 
   it("sets no hover from a held pointer's moves after an undo stopped its gesture", async () => {
     const { bond, midpoint } = await disarmHeldGesture();
@@ -365,68 +469,81 @@ describe.each(["windows", "macos"] as const)("hover re-hit (%s shortcuts)", plat
     expect(snapshot().hoveredNativeTarget).toBeUndefined();
     await pointerAs("pointerup", midpoint, { pointerId: 7, buttons: 0 });
     await pointerAs("pointermove", midpoint, { pointerId: 7, buttons: 0 });
-    expect(snapshot().hoveredNativeTarget).toMatchObject({ kind: "bond", bondId: bond.id });
+    expect(snapshot().hoveredNativeTarget).toMatchObject({ kind: "bond", objectId: molecule().id, bondId: bond.id });
   });
 
   it("keeps a held pointer's hold through another pointer's press and release", async () => {
-    const { bond, midpoint } = await disarmHeldGesture();
+    const { bond, midpoint, unrotated, rotated } = await disarmHeldGesture();
     await pointerAs("pointerdown", { x: 900, y: 700 }, { pointerId: 9, buttons: 1 }, document.body);
     await pointerAs("pointermove", { x: 901, y: 700 }, { pointerId: 9, buttons: 0 }, document.body);
     await pointerAs("pointerup", { x: 900, y: 700 }, { pointerId: 9, buttons: 0 }, document.body);
     await pointerAs("pointercancel", { x: 900, y: 700 }, { pointerId: 9, buttons: 0 }, document.body);
     await pointerAs("pointermove", midpoint, { pointerId: 7, buttons: 1 });
     expect(snapshot().hoveredNativeTarget).toBeUndefined();
+    // The disarmed drag no longer blocks history, but its held pointer's hold stops the re-hit.
     const resolve = vi.spyOn(hitTest, "nativeMoleculeCanvasHoverTarget");
-    await press("z", true, true);
-    expect(molecule().bonds.find(candidate => candidate.id === bond.id)!.order).toBe("double");
+    await press("z", true);
+    expect(status()).not.toBe(BLOCKED);
+    expect(molecule()).toEqual(unrotated);
     expect(snapshot().hoveredNativeTarget).toBeUndefined();
     expect(resolve).not.toHaveBeenCalled();
     resolve.mockRestore();
     await pointerAs("pointerup", midpoint, { pointerId: 7, buttons: 0 });
-    // No pointer move: the undo re-hits the last canvas position, over the bond.
-    await press("z", true);
-    expect(molecule().bonds.find(candidate => candidate.id === bond.id)!.order).toBe("single");
-    expect(snapshot().hoveredNativeTarget).toMatchObject({ kind: "bond", bondId: bond.id });
+    // No pointer move: the redo re-hits the last canvas position, over the bond.
+    await press("z", true, true);
+    expect(molecule()).toEqual(rotated);
+    expect(molecule().bonds.find(candidate => candidate.id === bond.id)!.order).toBe("double");
+    expect(snapshot().hoveredNativeTarget).toMatchObject({ kind: "bond", objectId: molecule().id, bondId: bond.id });
   });
 
   it("ends the hold of a stopped gesture when the window loses focus", async () => {
-    const { bond, midpoint } = await disarmHeldGesture();
+    const { bond, midpoint, unrotated, rotated } = await disarmHeldGesture();
     await act(async () => { window.dispatchEvent(new Event("blur")); });
     // The release may have happened elsewhere; a later report of the button still down is stale.
     await pointerAs("pointermove", midpoint, { pointerId: 7, buttons: 1 });
-    expect(snapshot().hoveredNativeTarget).toMatchObject({ kind: "bond", bondId: bond.id });
+    expect(snapshot().hoveredNativeTarget).toMatchObject({ kind: "bond", objectId: molecule().id, bondId: bond.id });
+    // History re-hits at the pointer: the undo turns the bond away from it, the redo back under it.
+    await press("z", true);
+    expect(status()).not.toBe(BLOCKED);
+    expect(molecule()).toEqual(unrotated);
+    expect(snapshot().hoveredNativeTarget).toBeUndefined();
     await press("z", true, true);
-    expect(molecule().bonds.find(candidate => candidate.id === bond.id)!.order).toBe("double");
-    expect(snapshot().hoveredNativeTarget).toMatchObject({ kind: "bond", bondId: bond.id });
+    expect(molecule()).toEqual(rotated);
+    expect(snapshot().hoveredNativeTarget).toMatchObject({ kind: "bond", objectId: molecule().id, bondId: bond.id });
   });
 
-  // 1.2.3 review: an undo that stops a molecule MOVE drag holds that pointer's hover off until its
-  // release, as for every other drag an undo stops.
+  // 1.2.3 review: a foreign history write that stops a molecule MOVE drag holds that pointer's hover
+  // off until its release, as for every other drag it stops. C-00: Undo itself is blocked while the
+  // move is held, so Rotate 90° stops it here.
   it("holds hover off for the pointer of a molecule move that an undo stopped", async () => {
     await mount();
     const bond = await hoverBond();
     await press("2");
-    await act(async () => { await window.__CHEMDRAFT_AGENT__?.command("tool.select"); });
-    const from = molecule().atoms.find(atom => atom.id === bond.fromAtomId)!;
-    const to = molecule().atoms.find(atom => atom.id === bond.toAtomId)!;
-    const midpoint = { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 };
+    await command("tool.select");
+    const pressPoint = bondMidpoint(bond.id);
     const atomsBefore = molecule().atoms;
     // Press on the molecule's own element: the whole-object move (`objectDragRef`).
     const moleculeElement = container.querySelector(`[data-object-id="${molecule().id}"]`)!;
     expect(moleculeElement).not.toBeNull();
-    await pointerAs("pointerdown", midpoint, { pointerId: 7, buttons: 1 }, moleculeElement);
-    await pointerAs("pointermove", { x: midpoint.x + 30, y: midpoint.y + 20 }, { pointerId: 7, buttons: 1 });
-    await pointerAs("pointermove", { x: midpoint.x + 40, y: midpoint.y + 25 }, { pointerId: 7, buttons: 1 });
-    await press("z", true);
-    expect(molecule().bonds.find(candidate => candidate.id === bond.id)!.order).toBe("single");
+    await pointerAs("pointerdown", pressPoint, { pointerId: 7, buttons: 1 }, moleculeElement);
+    await pointerAs("pointermove", { x: pressPoint.x + 30, y: pressPoint.y + 20 }, { pointerId: 7, buttons: 1 });
+    await pointerAs("pointermove", { x: pressPoint.x + 40, y: pressPoint.y + 25 }, { pointerId: 7, buttons: 1 });
+    await expectHistoryBlocked([{ shift: false }, { shift: true }]);
+    expect(molecule().bonds.find(candidate => candidate.id === bond.id)!.order).toBe("double");
     expect(molecule().atoms).toEqual(atomsBefore);
+    await command("layout.rotate90");
+    const rotated = molecule();
+    expect(rotated.atoms).not.toEqual(atomsBefore);
+    expect(rotated.bonds.find(candidate => candidate.id === bond.id)!.order).toBe("double");
     expect(snapshot().hoveredNativeTarget).toBeUndefined();
+    // The rotation moved the bond; the hover checks below use its new midpoint.
+    const midpoint = bondMidpoint(bond.id);
     // The held button's moves over the bond set no hover until the pointer is released.
     await pointerAs("pointermove", midpoint, { pointerId: 7, buttons: 1 });
     expect(snapshot().hoveredNativeTarget).toBeUndefined();
     await pointerAs("pointerup", midpoint, { pointerId: 7, buttons: 0 });
-    expect(molecule().atoms).toEqual(atomsBefore);
+    expect(molecule()).toEqual(rotated);
     await pointerAs("pointermove", midpoint, { pointerId: 7, buttons: 0 });
-    expect(snapshot().hoveredNativeTarget).toMatchObject({ kind: "bond", bondId: bond.id });
+    expect(snapshot().hoveredNativeTarget).toMatchObject({ kind: "bond", objectId: molecule().id, bondId: bond.id });
   });
 });

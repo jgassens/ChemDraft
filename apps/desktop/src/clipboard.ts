@@ -1,6 +1,7 @@
 import type { ClipboardReadPayload } from "@chemdraft/clipboard-adapter";
 import { MAX_IMAGE_OBJECT_BYTES, validatePngImage } from "@chemdraft/chem-core";
 import { isDesktopRuntime } from "./window-manager";
+import { withDamagedPngsSkipped } from "./clipboardPngIntegrity";
 
 export interface ClipboardWriteTextItem {
   type: string;
@@ -21,7 +22,7 @@ export interface ClipboardWriteResult {
 export async function readClipboardPayload(): Promise<ClipboardReadPayload> {
   if (isDesktopRuntime()) {
     const { invoke } = await import("@tauri-apps/api/core");
-    return invoke<ClipboardReadPayload>("read_clipboard_payload");
+    return skipDamagedPngs(await invoke<ClipboardReadPayload>("read_clipboard_payload"));
   }
 
   const text = await readBrowserClipboardText();
@@ -29,6 +30,16 @@ export async function readClipboardPayload(): Promise<ClipboardReadPayload> {
     types: text ? ["text/plain"] : [],
     textItems: text ? [{ type: "text/plain", text }] : []
   };
+}
+
+/**
+ * Paste refuses a PNG with damaged image data as a drop does. The check is imported statically: a lazy
+ * import made the first paste carrying a PNG (a Word or Excel table puts one beside its HTML and RTF)
+ * wait on loading a module before it could read anything, so it finished later than every other paste.
+ */
+async function skipDamagedPngs(payload: ClipboardReadPayload): Promise<ClipboardReadPayload> {
+  if (!payload.imageItems?.some(item => item.type === "image/png")) return payload;
+  return withDamagedPngsSkipped(payload);
 }
 
 export async function writeClipboardText(text: string): Promise<boolean> {
@@ -393,5 +404,6 @@ export async function clipboardPayloadFromDataTransfer(
     (payload.imageItems ??= []).push({ type, bytesBase64 });
   }
 
-  return payload;
+  // After the webview decode, so what it refuses keeps its own reason.
+  return skipDamagedPngs(payload);
 }

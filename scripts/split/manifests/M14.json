@@ -1,0 +1,12 @@
+{
+  "step": "M14",
+  "files": {
+    "canvas/DocumentObjectView.tsx": [
+      "DocumentObjectView",
+      "DocumentObjectViewContent",
+      "arrowAnchorPointRelativeToObject",
+      "moleculeDrawingPrimitive",
+      "moleculeAriaLabel"
+    ]
+  }
+}

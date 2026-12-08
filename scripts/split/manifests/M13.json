@@ -1,0 +1,11 @@
+{
+  "step": "M13",
+  "files": {
+    "canvas/PageSvgSurface.tsx": [
+      "PageSvgSurface",
+      "PageSvgSurfaceContent",
+      "objectTransformPreviewSvgTransform",
+      "editorPageSvgSurfaceIncludesObject"
+    ]
+  }
+}

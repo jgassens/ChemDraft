@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readMainWindowSources } from "./testSupport/mainWindowSources";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ChemDraftDocument, MoleculeObject } from "@chemdraft/chem-core";
 import { parseMolfileGraph } from "@chemdraft/clipboard-adapter";
@@ -56,7 +56,7 @@ describe("desktop final MOL/SDF identity guard", () => {
     const writeText = vi.fn();
     const setStatus = vi.fn();
     // Exercise the actual command branch, including its await, write ordering and error handler.
-    const source = readFileSync(new URL("./MainWindow.tsx", import.meta.url), "utf8");
+    const source = readMainWindowSources();
     const command = flavor === "v2000" ? "molV2000" : "mol";
     const start = source.indexOf(`case "clipboard.copyAs.${command}": {`);
     const end = source.indexOf("\n      case ", start + 1);
@@ -184,6 +184,24 @@ describe("desktop final MOL/SDF identity guard", () => {
   });
 
   describe.each(["v2000", "v3000"] as const)("coordinate-free %s fallback", flavor => {
+    it("refuses NH in place of NH2 when SMILES is unavailable", async () => {
+      const document = createPhase4Document("Hydrogen identity");
+      const molecule = createNativeMolfileMolecule(document, { x: 100, y: 100 }, depictSmiles2D("CN").molfile, "molfile-v2000");
+      document.pages[0]!.objects = [molecule];
+      const n = molecule.atoms.find(atom => atom.element === "N")!;
+      Object.assign(n, { element: "NH2", labelLiteral: true });
+      const source = copyAsMolfile(document, flavor, [], { coordinateUnits: "raw" })!;
+      n.element = "NH";
+      const exported = copyAsMolfile(document, flavor)!;
+      const nitrogenHydrogens = (contents: string) => parseMolfileGraph(contents).atoms
+        .find(atom => atom.element === "N")?.hydrogenCount;
+      expect(nitrogenHydrogens(source)).toBe(2);
+      expect(nitrogenHydrogens(exported)).toBe(1);
+      await expect(assertMolfileExportIdentity(source, exported, undefined, "MOL export")).rejects.toThrow(
+        "MOL export refused: the exported structure differs from the drawing (coordinate-free MOL atom or bond data differ)."
+      );
+    });
+
     const mutations: [string, (molecule: MoleculeObject) => void][] = [
       ["atom count", molecule => { molecule.atoms.push({ id: "extra", element: "C", formalCharge: 0, x: 50, y: 50 }); }],
       ["element", molecule => { molecule.atoms[0]!.element = "N"; }],

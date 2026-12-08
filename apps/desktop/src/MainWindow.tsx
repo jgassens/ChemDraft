@@ -1,4 +1,5 @@
-import { basename } from "@tauri-apps/api/path";
+import type { ListenForAppHandoff } from "./appHandoff/nativeMenu";
+import "@tauri-apps/api/path";
 import { interactive3dWorkspaceStatusText, Interactive3dWorkspaceStatus } from "./Interactive3dWorkspaceStatus";
 import { CanvasContextMenu, NATIVE_CANVAS_MENU_CLOSED_EVENT } from "./CanvasContextMenu";
 import { PLUGIN_CHANGE_REFUSED, RECOGNITION_REFUSED, chemistryRefusalOf, refusalSentence } from "./plugins/requestWrites/chemistryRefusal";
@@ -8,10 +9,11 @@ import {
   effectiveTypedScriptAtCaret, pendingTypedScriptStatus, pendingTypedScriptSurvivesSelection, recordTextEditFormatting, stepTextEditFormatting,
   toggledPendingTypedScript, typedScriptInsertion, type PendingTypedScript, type TextEditFormattingTimeline
 } from "./typedTextScript";
-import { CONTEXT_STEREO_DEADLINE_MS, loadStereoEngine, resolveContextStereo, stereoReadoutRequest } from "./stereoReadout";
+import { CONTEXT_STEREO_DEADLINE_MS, resolveContextStereo, stereoReadoutRequest } from "./stereoReadout";
+import { cleanUpNativeIdentityRefusal, cleanUpSkipStatus, loadCleanUpStereoReader, waitForCleanUpStereoEngine, type CleanUpSkip, type CleanUpStereoReader } from "./cleanUpStereoGuard";
 import { RequestWriteError } from "@chemdraft/plugin-host";
 import { createRequestHistory } from "./plugins/requestWrites/requestHistory";
-import { electronMarkInteractionFrames } from "./electronMarkInteraction";
+import "./electronMarkInteraction";
 import { installPopoverEscapeRouting } from "./window-manager/popoverEscape";
 import { BracketLabelEditor, type BracketLabelEditorHandle } from "./BracketLabelEditor";
 import { createBracketCommands, selectedBracketPair, toggleBracketRepeatUnit, setBracketRepeatLabel, bracketRepeatUnitStatus, prepareCleanupRepeatUnits } from "./bracketCommands";
@@ -20,7 +22,7 @@ import { useCanvasHandwritingFont } from "./canvasHandwritingFont";
 import { nativeTemplateForToolCommand } from "./ringTemplates";
 import { ATOM_MAPS_REMOVED_STATUS, documentDrawingDefaults, stripSmilesAtomMaps } from "@chemdraft/document-workflow-core";
 import { nativeStylePresetPatchForSelection } from "./nativeStylePresetCommand";
-import { AtomProblemMarker } from "./AtomProblemMarker";
+import "./AtomProblemMarker";
 import { atomProblemCommandId, atomProblemCommands, atomProblemSnapshot, type AtomProblemTarget } from "./atomProblemCommands";
 import { atomProblem, type AtomProblemAction } from "@chemdraft/document-workflow-core";
 import { applyNativeAtomProblemFix } from "./documentWorkflow";
@@ -29,7 +31,7 @@ import { dropElectronMark, dropElectronMarksInSelection, electronMarkDropTarget,
 import { chargeAssociationUndoLabel, electronMarkUndoLabel } from "./electronMarkUndoLabel";
 import {
   CHEMISTRY_EDIT, PLUGIN_WRITE, PRESERVE_CHEMISTRY, TEXT_EDIT, chemistryEditOf, chemistryRefusalStatus, policyChemistryRefusals,
-  preserveChemistry, selectionTransformChemistry, structureEditChemistry, structureEditorChemistry, withIndependentlyMovedMarks,
+  flipChemistry, loadCommitStereoEngine, pendingCommitStereoCheck, preserveChemistry, selectionTransformChemistry, structureEditChemistry, structureEditorChemistry, withIndependentlyMovedMarks,
   type CommitChemistryPolicy, type IndependentMarkMoves
 } from "./commitChemistryGuard";
 import { nativeBenzeneHotkeyAtAtomTarget, nativeFragmentSproutTarget, nativeDieneFuseTarget, nativeOxoHotkeyTarget, nativeBranchedHotkeyTarget, type FragmentSproutKind } from "./sproutHotkeys";
@@ -51,7 +53,7 @@ import type { InsertTableOptions } from "./dialogs/dialogProtocol";
 import { paletteFocusDiagnostic } from "./paletteFocusDiagnostic";
 import { installMainWindowPalettePendingKeys } from "./palettePendingKeys";
 import { installNativeFlyoutKeyboard } from "./nativeFlyoutKeyboard";
-import { assertNoNewCleanupMoleculeOverlaps, cleanUpMoleculeSelections2d, cleanupSelectionAtomIds, nextObjectId, structureTemplateLayoutMessage, type PagePoint } from "@chemdraft/document-workflow-core";
+import { assertNoNewCleanupMoleculeOverlaps, cleanupSelectionAtomIds, nextObjectId, structureTemplateLayoutMessage, type PagePoint } from "@chemdraft/document-workflow-core";
 import { insertStructureTemplate } from "./structureTemplateInsertion";
 import { pageOcclusionRects, readCanvasOcclusion } from "./window-manager/canvasOcclusion";
 import { commitWithPageFit, PageEnlargementConsent, planDocumentPageFit, planRequestPageFit } from "./pageEnlargement";
@@ -85,7 +87,7 @@ import { snapPlacementDegrees } from "./placementSnap";
 import { listenCurrentWindowEvent, listenTauriEvent } from "./window-manager/tauriEvents";
 import { reactionConditionsDraft, setReactionArrowConditions, type ReactionConditionsDraft } from "@chemdraft/document-workflow-core";
 import { arrowAttachmentFrame, atomProblemBadgeCentre, atomProblemBadgePlacementZoom, moleculeLayoutLabelBoxes, type AtomProblemBadgeMark } from "@chemdraft/layout-engine";
-import { OpenWarningsList } from "./OpenWarningsList";
+import "./OpenWarningsList";
 import { useNativeFileWarnings } from "./useNativeFileWarnings";
 import { lastExportDirectory } from "./exportDirectory";
 import { ImportedPageFitGate } from "./importedPageFitGate";
@@ -113,7 +115,7 @@ import {
 } from "./openWarnings";
 import { modifierHint, type HeldModifiers, type ModifierHintContext, type ModifierHintInteraction } from "./modifierHints";
 import { DocumentTabList, type DocumentTabListHandle } from "./DocumentTabList";
-import { modifierLabels } from "./modifierLabels";
+import "./modifierLabels";
 import {
   Fragment,
   createElement,
@@ -214,7 +216,7 @@ import {
   type RulerUnitState,
   type ViewportState
 } from "@chemdraft/viewport-engine";
-import ScenaRuler from "@scena/react-ruler";
+import "@scena/react-ruler";
 import { assertPluginDocumentWriteScope, assertPluginPatchWriteScope, CommandRegistry, finishScopedRepeatUnitCleanup, rebasePluginPatch } from "@chemdraft/plugin-host";
 import { PluginCommandInputSchema, type PluginCommandInput, type PluginPanelReport } from "@chemdraft/plugin-api";
 import { createCoreCommandRegistrar } from "./commands/coreCommandRegistrar";
@@ -295,10 +297,11 @@ import {
 import { isAnalysisWindowActionAuthorized, resolvePluginPanelAction } from "./plugins/pluginPanelActions";
 import { canvasOverlayDockSlots, PluginCanvasOverlay } from "./plugins/PluginCanvasOverlay";
 import { pluginPanelOpenCommand } from "./plugins/pluginPanelOpenCommand";
-import { canvasOverlayPrompt, OVERLAY_BUSY_MESSAGE, pluginCanvasOverlayOpenCommand } from "./plugins/pluginCanvasOverlayControls";
+import { assistantOverlayStopCommand, canvasOverlayPrompt, OVERLAY_BUSY_MESSAGE, OVERLAY_PROMPT_DISABLED_MESSAGE, pluginCanvasOverlayOpenCommand } from "./plugins/pluginCanvasOverlayControls";
 import type { PluginPanelActionRequest, PluginPanelActionResult } from "./plugins/pluginPanelActionTypes";
 import { handleSpectrumWindowAction, saveBinaryFileHere, saveTextFileHere, spectrumToPdf } from "./plugins/spectrumExport";
-import type { QueuedProposedPatch } from "@chemdraft/plugin-host";
+import type { QueuedProposedPatch, RequestDocument } from "@chemdraft/plugin-host";
+import type { AssistantDocumentBinding } from "./assistant/AssistantToolsController";
 import { hoverKeyFromEvent, isBlockedByModalDialog, resolveHoverKey, shouldIgnoreShortcutTarget, subscribeToModalDialogChanges, type ShortcutPlatform } from "@chemdraft/shortcut-engine";
 import {
   atomLabelAnchorOffset,
@@ -346,11 +349,8 @@ import {
   type NativeArtVisualPlan,
   type ResolvedBondCrossing
 } from "@chemdraft/layout-engine";
-import { measureTextEditorMetrics, measureTextEditorViewport } from "./textEditorMetrics";
-import {
-  createTextEditorSession, dragTextEditor, moveTextEditorCaretForKey, paintTextEditorChrome, pressTextEditor,
-  selectTextEditorLineDeletion, textEditorLayout as textBoxEditorLayout, type TextEditorSession
-} from "./textBoxEditor";
+import "./textEditorMetrics";
+import "./textBoxEditor";
 // `/adapter`, NOT the barrel: the barrel re-exports `./analysis`, which reaches the pKa network's
 // 4.2 MB of JSON. Measured with the repo's own vite build, that model was 4,042,470 characters of a
 // 7.43 MB startup chunk — parsed synchronously before the first frame, on the path this app's whole
@@ -641,12 +641,13 @@ import {
   formatElementList,
   nativeMoleculeUnmodeledMetalElements,
   applyNativeMoleculeEngineRelayout,
-  prepareNativeMoleculeEngineRelayout,
+  prepareGuardedCleanUpEngineRelayout,
   cleanUpStructureStatus,
   type NativeMoleculeRelayoutEngine,
   carryElectronMarksWithMovedAtoms,
   type AtomMotion,
-  cleanUpNativeMolecules2d,
+  cleanUpNativeMolecules2dGuarded,
+  cleanUpMoleculeSelections2dGuarded,
   moleculeHasFusedRingSystem,
   attachSpin3dModelFromConformer,
   conformerGraphSignature,
@@ -960,7 +961,8 @@ import { usePluginRuntime, pluginCommandFailure } from "./plugins/usePluginRunti
 import { isTauriHost } from "./plugins/pluginStagingFs";
 import { PluginPanelSurface } from "./plugins/PluginPanelSurface";
 import { PLUGIN_DIAGNOSTICS_COMMAND_ID } from "./plugins/pluginMenuModel";
-import { buildPluginSelectionSnapshot, computeObjectFingerprint } from "./plugins/selectionSnapshot";
+import { buildPluginSelectionSnapshot, computeObjectFingerprint, pluginSelectionObjectIds } from "./plugins/selectionSnapshot";
+import { assertConnectionPointSource, assertVerifiedConnectionPointEdit, verifyConnectionPointEdit } from "./plugins/connectionPointEdit";
 import { buildMainWindowNativeMenuItems, syncPluginNativeMenuItems } from "./plugins/nativePluginMenu";
 import {
   arrowNudgeOffset,
@@ -987,15 +989,15 @@ import { exportDefaultPath, stripExportFileExtension } from "./exportFilename";
 import { boundedHistoryPast } from "./documentHistoryBudget";
 import { ExportForm, rasterExportFormatForDialogFormat } from "./dialogs/ExportForm";
 import type { ExportDialogState, ExportOptions, ExportPreviewResult, ExportFrame } from "./dialogs/exportOptions";
-import { supportsTransparentRasterBackground } from "./dialogs/exportOptions";
+import "./dialogs/exportOptions";
 import { exportOptions } from "./dialogs/exportOptionsValidation";
 import type { ExportDialogResult } from "./dialogs/dialogProtocol";
-import { exportDialogHeight, exportDialogSizeError } from "./dialogs/exportPresentation";
+import "./dialogs/exportPresentation";
 import { DialogCoordinator } from "./dialogs/DialogCoordinator";
 import type { StructureTemplatesSnapshot } from "./dialogs/dialogProtocol";
 import { nativeDialogTransport } from "./dialogs/dialogTransport";
 import { PageSizeForm, formatPageSizeFieldValue, pageSizeUnitShortLabel, type PageSizeDraft } from "./dialogs/PageSizeForm";
-import { atomLabelEditorWidth } from "./atomLabelEditorWidth";
+import "./atomLabelEditorWidth";
 import {
   askToSendCrashReport,
   briefLine,
@@ -1132,709 +1134,241 @@ import {
   type AgentResolvedPoint,
   type AgentSnapshot
 } from "./agentBridge";
+import {
+  type ChemDraftAgentArtDebugSnapshot, agentBridgeDocumentPayloadFromHash, agentObjectSummary, resolveAgentPointInDocument,
+  shouldEnableAgentBridge
+} from "./documentWindow/agentBridgeHost";
+import {
+  type ArtTransformQaDraft, artStyleQaSceneDocument, artStyleQaStressDocument, artTransformQaSceneDocument,
+  artTransformQaSelectionDocument
+} from "./documentWindow/artQaScenes";
+import {
+  type AtomLabelEditOptions, type AtomLabelEditState, type AtomLabelFinishReason, atomLabelEditKeepsStartingText,
+  atomLabelEditWriteStart, atomLabelUndoLabel, documentHasAtomLabelDraft, finishedAtomLabelDraft
+} from "./documentWindow/atomLabelEditSession";
+import { openBrowserUtilityWindow, shouldEnableArtStyleQaLayer, shouldEnableArtTransformQaLayer } from "./documentWindow/browserGates";
+import { DocumentObjectView } from "./documentWindow/canvas/DocumentObjectView";
+import { PageSvgSurface, editorPageSvgSurfaceIncludesObject } from "./documentWindow/canvas/PageSvgSurface";
+import { type Spin3dState, type SpinCarriedMark, SpinOverlay } from "./documentWindow/canvas/Spin3dOverlayView";
+import {
+  graphicCornerRadiusReadoutValue, graphicGradientHandleStatusName, graphicObjectHasDirectEditChrome, graphicPathEditStatus,
+  graphicPathNodeIndexFromEditHandle, isLinearGradientHandleId, isNativeArtLineFamilyGraphic, isSemanticCircularGraphicArc,
+  nativeGraphicCornerRadiusPointFromProjectedDrag, nativeGraphicLocalPointFromProjectedDrag, nativeGraphicPathEditPointFromProjectedDrag
+} from "./documentWindow/canvas/artEditHandleModel";
+import { ArtStyleQaLayer, ArtTransformQaLayer } from "./documentWindow/canvas/artQaLayers";
+import { createArtTransformDragPreviewProxies, graphicArtTransformPreviewSvgDataUrl } from "./documentWindow/canvas/artTransformPreviewSvg";
+import {
+  CrosshairOverlay, MechanismArrowPreviewOverlay, NativeTemplateGhostOverlay, Spin3dGeneratingCue
+} from "./documentWindow/canvas/canvasOverlays";
+import { ObjectLayerContextMenu, PageContextMenu } from "./documentWindow/canvas/contextMenus";
+import {
+  type DocumentObjectProjectionMatrix, documentObjectSupportsArtTransform, projectArtPoint, textSelectionFrame
+} from "./documentWindow/canvas/objectProjection";
+import { PageInteractionPortal, objectHoverOwner } from "./documentWindow/canvas/pageInteraction";
+import { objectOverlayFragmentsByObjectId, reuseUnchangedFragments } from "./documentWindow/canvas/pageSvgFragments";
+import {
+  DocumentRulers, RULER_THICKNESS, TapeMeasureOverlay, constrainTapeMeasurePoint, formatTapeMeasureDistance, rulerFramesEqual,
+  rulerUnitForDocument, rulerUnitForPageLayout
+} from "./documentWindow/canvas/rulersAndTape";
+import {
+  EraserSweepPreviewOverlay, GroupSelectionOverlay, SelectionLassoOverlay, SelectionMarqueeOverlay
+} from "./documentWindow/canvas/selectionOverlays";
+import {
+  TextObjectContent, textScriptForTextObject, textScriptForTextRange, textStyleForTextRange
+} from "./documentWindow/canvas/textObjectContent";
+import { useStableCallbacks } from "./documentWindow/canvas/useStableCallbacks";
+import {
+  capitalizeLabel, clamp, clientPointDistance, clientPointIsInsideRect, cssEscapeIdentifier, degreesToRadians, formatSvgNumber,
+  markFrame, radiansToDegrees
+} from "./documentWindow/canvasPrimitives";
+import { guardedClipboardPasteDecision } from "./documentWindow/clipboard/clipboardPasteDecision";
+import {
+  type SelectionClipboardPasteState, initialSelectionClipboardPasteState, nextSelectionClipboardPastePlacement,
+  selectionClipboardPastePoint, selectionClipboardPayloadKey, selectionClipboardTextItems, shouldLetSystemClipboardHandleCommand
+} from "./documentWindow/clipboard/selectionClipboardPlacement";
+import { alignModeForCommandId, distributeAxisForCommandId, isLayerCommandId } from "./documentWindow/commands/layoutCommandIds";
+import {
+  type ObjectStyleCommandApplyResult, type ObjectStyleRingOverrideMode, applyObjectStyleCommandToMoleculeRings,
+  objectStyleResultWithRingOverrideChoice
+} from "./documentWindow/commands/moleculeRingStyleCommands";
+import {
+  atomHasImplicitHydrogen, chargeMarkEndpointAtPoint, chargeValueForToolCommand, mechanismArrowKindForToolCommand
+} from "./documentWindow/commands/toolCommandSpecs";
+import {
+  documentObjectCenter, findDocumentObject, graphicObjectIsFreehandPath, isNativeMoleculeGraph
+} from "./documentWindow/documentLookup";
+import {
+  boundExportNotice, createDefaultExportDialogState, createDialogExportPreview, createDialogExportResult, exportDialogFrame,
+  formatExportStatus
+} from "./documentWindow/export/exportDialogResult";
+import {
+  formatOpenFailure, formatOpenStatus, formatSaveStatus, openSourceLabel, resolveOpenResultDocument
+} from "./documentWindow/files/documentOpenStatus";
+import {
+  type DocumentOpenRequest, NATIVE_OPEN_DEDUPE_WINDOW_MS, type NativeOpenDocumentPayload, type OpenDocumentContentsOptions,
+  confirmNativeOpen, downloadExportResult, downloadText, listenForNativeOpenDocuments, pickNativeExportPath, pickNativeExportTarget,
+  pickNativeMoleculeTemplateOpenPath, pickNativeMoleculeTemplateSavePath, pickNativeOpenPaths, pickNativeSavePath,
+  prewarmNativeDialogModule, readNativeBinaryFile, takePendingNativeOpenDocuments, writeNativeExportResult, writeNativeTextFile
+} from "./documentWindow/files/nativeFiles";
+import {
+  documentTabPathKey, ensureChemDraftFileExtension, nativePathBasename, nativePathDirname, nativePathJoin, nativePathWithBasename,
+  resolveNativePathBasename
+} from "./documentWindow/files/nativePaths";
+import {
+  type RetainedObjectMoveTarget, graphicObjectIdsForCssDragPreview, mechanismArrowIdsForMovePreview, objectIdsForRetainedMovePreview,
+  restoreRetainedObjectMoveTargets, retainedObjectMoveTargets, translateRetainedObjectMoveTargets
+} from "./documentWindow/gestures/objectMovePreview";
+import {
+  appendFreehandDragPoint, freehandArtPreviewPathD, freehandPointFromPointerEvent, pathArtPreviewControlPlans, pathArtPreviewPathD,
+  pathCloseTolerance, penControlDragThreshold, resetFreehandArtPreviewPath
+} from "./documentWindow/gestures/pathArtPreview";
+import {
+  nativeDoubleBondSidePreviewFromHit, nativeTemplatePreviewKey, nativeTemplatePreviewTargetKey, shouldBlockPendingInlineEditorCanvasKey,
+  shouldReplanNativeTemplatePreview
+} from "./documentWindow/gestures/templatePreview";
+import {
+  SPIN_AXIS_Z, cumulativeObjectResizeScale, cumulativeRotationReadoutDegrees, documentObjectProjectedPlaneTiltVectorFromDrag,
+  manualRotationDeltaDegrees, nativeMoleculeObjectIdsForGroupProjectedPlaneTilt, nativePlacementRotationDegrees,
+  objectResizeInputDraftPercent, objectResizeReadoutPercent, objectResizeScaleFromDrag, objectResizeStretches,
+  parseObjectResizeInputPercent, parseRotationInputDegrees, projectedPlaneTiltCommitHistory, projectedPlaneTiltRadiansFromDrag,
+  projectedPlaneTiltReadoutDegrees, projectedPlaneTiltReadoutLabel, projectedPlaneTiltVectorFromDrag, rotateSpin3dXY,
+  rotationInputDraftDegrees, rotationInputHomeDraftDegrees, rotationReadoutDegrees
+} from "./documentWindow/gestures/transformInputMath";
+import {
+  clientPointFromGesture, findNearestCrossingHit, pagePointFromRenderedPageRect, shouldUseViewportWheelZoom
+} from "./documentWindow/gestures/viewportHelpers";
+import {
+  INTERACTIVE_3D_DRAG_UPDATE_INTERVAL_MS, INTERACTIVE_3D_POST_OPEN_POLL_COUNT, INTERACTIVE_3D_POST_OPEN_POLL_MS,
+  type Interactive3dDragSchedulerState, type Interactive3dWorkspaceState, interactive3dAtomsForMolecule, interactive3dBondsForMolecule,
+  interactive3dEnergyLabel, interactive3dPostOpenPollingComplete, interactive3dPostOpenSessionChanged
+} from "./documentWindow/interactive3dWorkspaceModel";
+import { FileWarningsList } from "./documentWindow/prompts/FileWarningsList";
+import {
+  ImportedPageFitPrompt, type ImportedPageFitPromptState, MoleculeStyleOverridePrompt, exportDialogBackdropStyle,
+  exportDialogFooterStyle, exportDialogHintStyle, exportDialogPanelStyle, exportDialogTitleStyle, exportDialogWarningStyle,
+  pageFitPromptLayoutLabel, pageFitRecommendedLabel
+} from "./documentWindow/prompts/inViewportPrompts";
+import { proposalReviewAfterOpen, proposalWindowLifecycle, settleAnalysisWindowOpen } from "./documentWindow/proposalWindowLifecycle";
+import {
+  DOUBLE_PRESS_SCREEN_PX, type SelectionPressSample, type TransformHandlePressKind, type TransformHandlePressSample,
+  isSelectionDoublePress, isTransformHandleDoublePress
+} from "./documentWindow/selection/doublePress";
+import {
+  applyLayerCommandToDocumentSelection, bondDepthCommandIdForObjectLayerCommand, bondDepthContextFromNativeSelection,
+  bondDepthRefsFromNativeSelection, bondDepthStatusForCommand, crossingClearPatchesForObjectLayerPlacement, isBondDepthCommandId,
+  planBondDepthPatches, reorderSelectedDocumentObjectWithCrossingDefaults
+} from "./documentWindow/selection/layerCommands";
+import {
+  isWholeNativeMoleculeSelected, nativeContextMenuSelectionFromHit, nativeContextMenuSelectionResolutionFromHit,
+  nativeMoleculeFragmentSelections, nativeMoleculeRingSelectionFromPoint, nativeMoleculeRingSelectionFromPointerTarget,
+  nativeMoleculeSelectionDragIntent, nativeMoleculeSelectionHasVisibleTargets, nativeSelectionColorTarget,
+  nativeSelectionContextContainsHit, nativeSelectionFromHit, nativeSelectionRenderKey, nativeSelectionWithHitToggled,
+  nativeTransformableSelectionPart, nativeWarningSuppressionScopeForSelection, pruneNativeMoleculePart
+} from "./documentWindow/selection/nativeSelectionParts";
+import {
+  activeNativeTargetShortcutCommand, hoveredNativeTargetShortcutCommand, nativeDeleteTargetFromSelectionPart,
+  shouldActivateDocumentObject, shouldDragDocumentObject, shouldOpenMoleculeEditorFromObjectClick
+} from "./documentWindow/selection/objectActivation";
+import {
+  contextMenuObjectOccupiesPoint, contextMenuSelectionAtPoint, displayedGroupSelectionBounds, groupedDragObjectIdsForPointer,
+  moleculeTransformFrameForSelection, nativeMoleculeObjectAtPoint, parentGroupForDocumentObject, selectableDocumentObjectIdForPointer,
+  selectionChromeConsumesPointerTarget, textObjectAtPoint, visualSelectionBounds
+} from "./documentWindow/selection/pointerPicks";
+import {
+  type EraserMoleculePart, type EraserSweep, applyEraserSweep, eraserSweepInSelectionRect, eraserSweepMoleculePart, eraserSweepStatus,
+  lassoPointsForSelection, selectionInSelectionLasso, selectionInSelectionPolygon, selectionInSelectionRect
+} from "./documentWindow/selection/regionSelection";
+import {
+  objectSelectionStatusLabel, selectionStatusLabel, selectionSubtractStatusLabel
+} from "./documentWindow/selection/selectionStatusText";
+import {
+  documentObjectToolbarColor, documentObjectTransformLabel, nativeMoleculeSelectionColor
+} from "./documentWindow/status/objectToolbarLabels";
+import {
+  nativeBondToolStatusLabel, nativePlacementStatusLabel, nativeReactionArrowStatusLabel, nativeTemplateFallbackReasonText,
+  nativeTemplateStatusForApplication, nativeTemplateStatusLabel
+} from "./documentWindow/status/placementStatusText";
+import {
+  electronMarkSpecStatusNoun, eyedropperChooseTargetStatusLabel, eyedropperSameTargetStatusLabel, eyedropperStatusLabel,
+  formatAnalysisRunStatus, formatAnalysisStatus, formatValidationFailure, freehandArtStatusLabel, nativePlaceholderAtomStatus,
+  nativeTextObjectLabel, objectStyleResultStatus, pathArtDrawStatusLabel, scissorsStatusLabel, selectToolStatusLabel,
+  selectedNativeTextObjectLabel, validationResultReport
+} from "./documentWindow/status/statusText";
+import {
+  TOOLSET_STAGGER_STEP_PX, createDefaultToolsetPositions, defaultToolsetPosition, toolsetStaggerIndex, updateVisibleToolsets
+} from "./documentWindow/toolsetPositions";
+import type {
+  ClientPoint, NativeTextEditorChange, ObjectMouseEvent, ObjectPointerEvent, PaletteDragState, PalettePosition, RulerFrame,
+  WebKitGestureEvent
+} from "./documentWindow/types/canvasTypes";
+import type {
+  BezierArtNodeDragState, FreeformNativeBondPreview, FreehandArtDragState, GraphicCornerRadiusDragState,
+  GraphicCornerRadiusReadoutState, GraphicGradientDragState, GraphicMarkerDragState, GraphicPathEditDragState, GroupTransformDragState,
+  HoveredNativeAtom, NativeBondDragState, NativeBondEditDragState, NativeDoubleBondSidePreview, NativePartDragState,
+  NativePlacementDragState, ObjectDragState, ObjectResizeCorner, ObjectResizeDragState, ObjectResizeInputState,
+  ObjectResizeReadoutState, ObjectResizeScale, ObjectRotateDragState, ObjectRotateReadoutState, ObjectTransformPreviewState,
+  PathArtDrawKind, PathArtDrawState, PathArtPreviewState, ProjectedPlaneTiltDragState, ProjectedPlaneTiltReadoutState,
+  RotationInputDraftDocumentResult, RotationInputState, SelectedGraphicPathNodeState, Spin3dRotateSnapshot, TapeMeasureDragState,
+  TapeMeasureOverlayState, TextResizeEdge, TextResizeState
+} from "./documentWindow/types/gestureStateTypes";
+import type {
+  BondDepthCommandId, BondDepthContext, ContextMenuSelection, LayerCommandSelectionResult, NativeMoleculeRingSelectionPart,
+  NativeMoleculeSelectionDragIntent, NativeMoleculeSelectionPart, NativeMoleculeTransformableSelectionPart, ObjectContextMenuState,
+  SelectionLassoState, SelectionMarqueeState, ToolbarStyleTargetSnapshot
+} from "./documentWindow/types/selectionTypes";
+
+// Moved to ./documentWindow; re-exported so tests keep importing them from "./MainWindow".
+export {
+  EraserSweepPreviewOverlay, ObjectLayerContextMenu, PageContextMenu, SelectionLassoOverlay, SelectionMarqueeOverlay,
+  TapeMeasureOverlay, activeNativeTargetShortcutCommand, applyEraserSweep, applyLayerCommandToDocumentSelection,
+  bondDepthCommandIdForObjectLayerCommand, bondDepthContextFromNativeSelection, bondDepthRefsFromNativeSelection, boundExportNotice,
+  createDefaultExportDialogState, createDialogExportPreview, createDialogExportResult, crossingClearPatchesForObjectLayerPlacement,
+  cumulativeObjectResizeScale, cumulativeRotationReadoutDegrees, documentObjectProjectedPlaneTiltVectorFromDrag, documentTabPathKey,
+  editorPageSvgSurfaceIncludesObject, electronMarkSpecStatusNoun, eraserSweepInSelectionRect, eraserSweepMoleculePart,
+  eraserSweepStatus, exportDialogFrame, formatExportStatus, graphicArtTransformPreviewSvgDataUrl, groupedDragObjectIdsForPointer,
+  hoveredNativeTargetShortcutCommand, initialSelectionClipboardPasteState, isSelectionDoublePress, manualRotationDeltaDegrees,
+  nativeContextMenuSelectionFromHit, nativeContextMenuSelectionResolutionFromHit, nativeDeleteTargetFromSelectionPart,
+  nativeMoleculeFragmentSelections, nativeMoleculeObjectAtPoint, nativeMoleculeRingSelectionFromPoint,
+  nativeMoleculeRingSelectionFromPointerTarget, nativeMoleculeSelectionDragIntent, nativeMoleculeSelectionHasVisibleTargets,
+  nativePathBasename, nativePathDirname, nativePathJoin, nativePathWithBasename, nativePlaceholderAtomStatus,
+  nativePlacementRotationDegrees, nativeSelectionFromHit, nativeSelectionWithHitToggled, nativeTemplateFallbackReasonText,
+  nativeTemplatePreviewKey, nativeTemplatePreviewTargetKey, nativeTemplateStatusForApplication,
+  nativeWarningSuppressionScopeForSelection, nextSelectionClipboardPastePlacement, objectResizeInputDraftPercent,
+  objectResizeReadoutPercent, objectResizeScaleFromDrag, objectResizeStretches, pagePointFromRenderedPageRect,
+  parseObjectResizeInputPercent, parseRotationInputDegrees, planBondDepthPatches, projectedPlaneTiltCommitHistory,
+  projectedPlaneTiltRadiansFromDrag, projectedPlaneTiltReadoutDegrees, projectedPlaneTiltReadoutLabel, projectedPlaneTiltVectorFromDrag,
+  proposalReviewAfterOpen, proposalWindowLifecycle, pruneNativeMoleculePart, reorderSelectedDocumentObjectWithCrossingDefaults,
+  rotationInputDraftDegrees, rotationInputHomeDraftDegrees, rotationReadoutDegrees, selectionClipboardPastePoint,
+  selectionClipboardPayloadKey, selectionClipboardTextItems, selectionInSelectionLasso, selectionInSelectionPolygon,
+  selectionInSelectionRect, settleAnalysisWindowOpen, shouldActivateDocumentObject, shouldBlockPendingInlineEditorCanvasKey,
+  shouldDragDocumentObject, shouldLetSystemClipboardHandleCommand, shouldOpenMoleculeEditorFromObjectClick,
+  shouldReplanNativeTemplatePreview, shouldUseViewportWheelZoom, visualSelectionBounds
+};
+export type {
+  BondDepthCommandId, BondDepthContext, EraserMoleculePart, EraserSweep, LayerCommandSelectionResult, NativeMoleculeRingSelectionPart,
+  NativeMoleculeSelectionDragIntent, NativeMoleculeSelectionPart, SelectionClipboardPasteState, SelectionPressSample
+};
 
 // Re-exported so existing tests can keep importing it from "./MainWindow" while the
 // implementation lives in the pure, separately-tested interaction layer.
 export { nativeMoleculeCanvasHoverTarget };
 
 type PaletteMode = "floating" | "hidden";
-type PalettePosition = { x: number; y: number };
-type ClientPoint = { x: number; y: number };
-/** What the inline text editor knows about a change besides the new text. */
-type NativeTextEditorChange = {
-  /** The collapsed caret once the change landed; undefined while a range stays selected. */
-  caret?: number;
-  /** The browser's InputEvent.inputType ("insertText", "historyUndo", ...), when it has one. */
-  inputType?: string;
-};
-type ObjectPointerEvent = PointerEvent<Element>;
-type ObjectMouseEvent = ReactMouseEvent<Element>;
-type PaletteDragState = {
-  toolsetId: string;
-  pointerId: number;
-  originX: number;
-  originY: number;
-  startX: number;
-  startY: number;
-};
-type WebKitGestureEvent = Event & {
-  clientX?: number;
-  clientY?: number;
-  scale?: number;
-};
-type RulerFrame = {
-  horizontalScrollPx: number;
-  verticalScrollPx: number;
-  width: number;
-  height: number;
-};
-type HoveredNativeAtom = {
-  objectId: string;
-  atomId: string;
-  direction: ClientPoint;
-  candidateDirections: ClientPoint[];
-  newAtomPoint: ClientPoint;
-  /** Existing atom the previewed growth would connect to instead of adding a new one. */
-  targetAtomId?: string;
-};
-type FreeformNativeBondPreview = {
-  objectId: string;
-  atomId: string;
-  targetAtomId?: string;
-  newAtomPoint: ClientPoint;
-  customLength: boolean;
-  lengthAngstrom: number;
-};
-type NativeBondDragState = {
-  pointerId: number;
-  objectId: string;
-  atomId: string;
-  bondStyle?: NativeBondDisplayStyle;
-  bondOrder?: NativeBondOrderValue;
-  bondStereo?: "either";
-  startPoint: ClientPoint;
-  latestPoint: ClientPoint;
-  dragging: boolean;
-  connectsForeignAtom: boolean;
-  freeformUnlocked: boolean;
-  altKey: boolean;
-};
-type NativePlacementDragState = {
-  pointerId: number;
-  kind: "single-bond" | "template" | "arrow" | "chain" | "art-line" | "orbital" | "bracket" | "lone-pair";
-  startDocument: ChemDraftDocument;
-  placementDocument: ChemDraftDocument;
-  objectId: string;
-  startPoint: ClientPoint;
-  latestPoint: ClientPoint;
-  bondStyle?: NativeBondDisplayStyle;
-  bondOrder?: NativeBondOrderValue;
-  bondStereo?: "either";
-  templateId?: NativeMoleculeTemplateId;
-  arrowKind?: ArrowObject["arrowKind"];
-  bracketKind?: BracketObject["bracketKind"];
-  chainAnchor?: NativeChainAnchor;
-  /** Flexible chain variant: the zig-zag follows the accumulated pointer path. */
-  chainFlexible?: boolean;
-  /** Pointer path (page coords) accumulated across the drag for the flexible chain. */
-  chainPath?: ClientPoint[];
-  artLineCommandId?: string;
-  orbitalCommandId?: string;
-  lonePairTarget?: NativeMoleculeDeleteTarget;
-  shiftKey?: boolean;
-  dragging: boolean;
-  altKey: boolean;
-};
-type NativeBondEditDragState = {
-  pointerId: number;
-  objectId: string;
-  target: NativeBondOrderTarget;
-  startDocument: ChemDraftDocument;
-  startPoint: ClientPoint;
-  latestPoint: ClientPoint;
-  dragging: boolean;
-};
-type NativeDoubleBondSidePreview = {
-  objectId: string;
-  bondId: string;
-  side: NativeDoubleBondSide;
-};
-type TapeMeasureOverlayState = {
-  startPoint: ClientPoint;
-  latestPoint: ClientPoint;
-  constrained: boolean;
-  dragging: boolean;
-};
-type TapeMeasureDragState = TapeMeasureOverlayState & {
-  pointerId: number;
-};
-type ObjectDragState = {
-  pointerId: number;
-  objectId: string;
-  startDocument: ChemDraftDocument;
-  startPoint: ClientPoint;
-  latestPoint: ClientPoint;
-  startObjectX: number;
-  startObjectY: number;
-  bondTarget?: NativeBondOrderTarget;
-  // When the grabbed object is part of a multi-object selection, the whole set moves
-  // together by the pointer delta (group move). Undefined ⇒ single-object move.
-  groupObjectIds?: readonly string[];
-  artPreviewProxies?: Record<string, ArtTransformDragPreviewProxy>;
-  moveDeltaResolver?: (dx: number, dy: number) => ClientPoint;
-  movePreviewObjectIds?: readonly string[];
-  movePreviewArrowIds?: readonly string[];
-  dropStatus?: string;
-  dragging: boolean;
-};
-type GraphicPathEditDragState = {
-  pointerId: number;
-  objectId: string;
-  handle: NativeGraphicPathEditHandle;
-  startDocument: ChemDraftDocument;
-  workingDocument: ChemDraftDocument;
-  startPoint: ClientPoint;
-  latestPoint: ClientPoint;
-  dragging: boolean;
-};
-type GraphicMarkerDragState = {
-  pointerId: number;
-  objectId: string;
-  markerId: NativeGraphicMarkerHandleId;
-  startDocument: ChemDraftDocument;
-  startPoint: ClientPoint;
-  latestPoint: ClientPoint;
-  // Shift held ⇒ resize only the dragged arrowhead; otherwise a double-headed arrow resizes both heads
-  // symmetrically. Tracked live so toggling Shift mid-drag takes effect.
-  shiftKey: boolean;
-  dragging: boolean;
-};
-type GraphicGradientDragState = {
-  pointerId: number;
-  objectId: string;
-  target: GraphicStylePaintTarget;
-  handle: NativeGraphicGradientHandleId;
-  startDocument: ChemDraftDocument;
-  startPoint: ClientPoint;
-  latestPoint: ClientPoint;
-  dragging: boolean;
-};
-type GraphicCornerRadiusDragState = {
-  pointerId: number;
-  objectId: string;
-  startDocument: ChemDraftDocument;
-  startPoint: ClientPoint;
-  latestPoint: ClientPoint;
-  dragging: boolean;
-};
-type GraphicCornerRadiusReadoutState = {
-  objectId: string;
-  radius: number;
-};
-type FreehandArtDragState = {
-  pointerId: number;
-  commandId: string;
-  startDocument: ChemDraftDocument;
-  points: GraphicFreehandPoint[];
-  startPoint: ClientPoint;
-  latestPoint: ClientPoint;
-  dragging: boolean;
-};
-type PathArtDrawKind = "polyline" | "bezier";
-type PathArtDrawNode = {
-  point: ClientPoint;
-  inControl?: ClientPoint;
-  outControl?: ClientPoint;
-};
-type PathArtDrawState = {
-  commandId: string;
-  pathKind: PathArtDrawKind;
-  startDocument: ChemDraftDocument;
-  nodes: PathArtDrawNode[];
-  latestPoint?: ClientPoint;
-  closed: boolean;
-};
-type PathArtPreviewState = {
-  pathKind: PathArtDrawKind;
-  nodes: PathArtDrawNode[];
-  latestPoint?: ClientPoint;
-  closed: boolean;
-};
-type SelectedGraphicPathNodeState = {
-  objectId: string;
-  nodeIndex: number;
-};
-type BezierArtNodeDragState = {
-  pointerId: number;
-  commandId: string;
-  nodeIndex: number;
-  startPoint: ClientPoint;
-  latestPoint: ClientPoint;
-  dragging: boolean;
-};
-// Captured at pointer-down when a whole molecule carries a valid persisted Spin 3D
-// model, so the rotate handles re-project the real conformer instead of shearing the
-// flattened 2D drawing. Snapshotting here avoids re-reading/re-validating per frame.
-type Spin3dRotateSnapshot = {
-  /** Committed orientation at pointer-down; per-drag deltas compose onto this (no drift). */
-  startOrientation: Quaternion;
-  /** Conformer (math frame, y-up), reordered into the current molecule's atom order. */
-  coords3d: Float64Array;
-  /** Fixed visual placement shared by every preview frame in this drag. */
-  placement: ScreenPlacement;
-  /** E/Z perception runs once at pointer-down; undefined retains the conservative guard. */
-  specifiedDoubleBondIds?: ReadonlySet<string>;
-  atomIds: string[];
-  engine?: Spin3dEngineProvenance;
-};
-type ObjectRotateDragState = {
-  pointerId: number;
-  objectId: string;
-  target?: NativeMoleculeTransformableSelectionPart;
-  startDocument: ChemDraftDocument;
-  centerPoint: ClientPoint;
-  rotationSweep: ReturnType<typeof createRotationSweep>;
-  isOrbital: boolean;
-  startRotationDegrees: number;
-  shiftKey: boolean;
-  artPreviewProxies?: Record<string, ArtTransformDragPreviewProxy>;
-  dragging: boolean;
-  spin3dModel?: Spin3dRotateSnapshot;
-};
-type ObjectRotateReadoutState = {
-  objectId: string;
-  degrees: number;
-};
-type ProjectedPlaneTiltDragState = {
-  pointerId: number;
-  objectId: string;
-  target?: NativeMoleculeTransformableSelectionPart;
-  startDocument: ChemDraftDocument;
-  centerPoint: ClientPoint;
-  axisAngleRad: number;
-  startPoint: ClientPoint;
-  startTiltXRad: number;
-  startTiltYRad: number;
-  startRotationDegrees: number;
-  latestPoint: ClientPoint;
-  latestTiltXRad: number;
-  latestTiltYRad: number;
-  clamped: boolean;
-  dragging: boolean;
-  spin3dModel?: Spin3dRotateSnapshot;
-  /** Hold the last renderable projection when a preview frame is refused. */
-  lastValidPreviewDocument?: ChemDraftDocument;
-  /** A mandatory model refusal must survive the pointer-up status message. */
-  rotationRefusal?: string;
-};
-type ProjectedPlaneTiltReadoutState = {
-  objectId: string;
-  label: string;
-  limited: boolean;
-};
-type RotationInputBase = {
-  objectId: string;
-  target?: NativeMoleculeTransformableSelectionPart;
-  targetLabel: string;
-  startDocument: ChemDraftDocument;
-  warnings?: readonly string[];
-  rotationRefusal?: string;
-};
 
-type RotationInputState =
-  | (RotationInputBase & {
-      kind: "z";
-      draftZDegrees: string;
-      homeZDegrees: string;
-    })
-  | (RotationInputBase & {
-      kind: "xy";
-      draftXDegrees: string;
-      draftYDegrees: string;
-      homeXDegrees: string;
-      homeYDegrees: string;
-    });
-
-type RotationInputDraftDocumentResult =
-  | {
-      kind: "z";
-      document: ChemDraftDocument;
-      zDegrees: number;
-    }
-  | {
-      kind: "xy";
-      document: ChemDraftDocument;
-      tiltXRad: number;
-      tiltYRad: number;
-      clamped: boolean;
-      verifiedSpin3d?: boolean;
-      rotationRefusal?: string;
-    };
-type ObjectResizeInputState = {
-  objectId: string;
-  target?: NativeMoleculeTransformableSelectionPart;
-  targetLabel: string;
-  corner: ObjectResizeCorner;
-  startDocument: ChemDraftDocument;
-  draftXPercent: string;
-  draftYPercent: string;
-  homeXPercent: string;
-  homeYPercent: string;
-  /**
-   * A picture keeps its aspect ratio (it scales by the mean of a stretch), so its X and Y entries are
-   * one value: typing either sets both, and the readout shows the scale actually applied.
-   */
-  linkedAxes?: boolean;
-};
-type ObjectResizeCorner = "top-left" | "top-right" | "bottom-left" | "bottom-right";
-type ObjectResizeDragState = {
-  pointerId: number;
-  objectId: string;
-  target?: NativeMoleculeTransformableSelectionPart;
-  corner: ObjectResizeCorner;
-  startDocument: ChemDraftDocument;
-  centerPoint: ClientPoint;
-  startPoint: ClientPoint;
-  startCumulativeScale: ObjectResizeScale;
-  latestPoint: ClientPoint;
-  latestScale: ObjectResizeScale;
-  latestCumulativeScale: ObjectResizeScale;
-  stretching: boolean;
-  dragging: boolean;
-};
-type ObjectResizeReadoutState = {
-  objectId: string;
-  scaleXPercent: number;
-  scaleYPercent: number;
-};
-type ArtTransformQaDraft = {
-  rotationDegrees: string;
-  tiltXDegrees: string;
-  tiltYDegrees: string;
-};
-type ObjectResizeScale = {
-  x: number;
-  y: number;
-};
-type ObjectTransformPreviewMode = "move" | "rotate" | "resize";
-type ObjectTransformPreviewState = {
-  pointerId: number;
-  objectIds: readonly string[];
-  mode: ObjectTransformPreviewMode;
-  origin: ClientPoint;
-  translateX: number;
-  translateY: number;
-  rotationDegrees: number;
-  scaleX: number;
-  scaleY: number;
-  artPreviewProxies?: Record<string, ArtTransformDragPreviewProxy>;
-  /** Move existing paint/hit/chrome nodes without entering React's render path. */
-  retainedMove?: boolean;
-  arrowPreviewFragments?: ReadonlyMap<string, readonly PageSvgElementFragment[]>;
-  arrowPreviewObjects?: ReadonlyMap<string, {
-    object: Extract<DocumentObject, { type: "mechanism-arrow" }>;
-    interactionBounds: ReturnType<typeof documentObjectInteractionBounds>;
-  }>;
-};
-type ArtTransformDragPreviewProxy = {
-  kind: "svg-image" | "bounds";
-  imageUrl?: string;
-  width: number;
-  height: number;
-  rasterScale: number;
-};
-// One drag that rotates or scales a whole multi-object selection about its shared center.
-type GroupTransformDragState = {
-  pointerId: number;
-  mode: "rotate" | "resize" | "projected-plane-tilt";
-  objectIds: readonly string[];
-  startDocument: ChemDraftDocument;
-  center: ClientPoint;
-  startPoint: ClientPoint;
-  latestPoint: ClientPoint;
-  rotationSweep?: ReturnType<typeof createRotationSweep>;
-  shiftKey: boolean;
-  latestTiltXRad?: number;
-  latestTiltYRad?: number;
-  clamped?: boolean;
-  dragging: boolean;
-};
-type MoleculeTransformFrame = {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-};
-type TextResizeEdge = "left" | "right" | "top" | "bottom";
-type TextResizeState = {
-  pointerId: number;
-  objectId: string;
-  edge: TextResizeEdge;
-  startDocument: ChemDraftDocument;
-  startPoint: ClientPoint;
-  latestPoint: ClientPoint;
-  startObjectX: number;
-  startObjectY: number;
-  startObjectWidth: number;
-  startObjectHeight: number;
-};
 type NativeFileState = {
   path?: string;
   dirty: boolean;
   restoreSavePathError?: string;
 };
-type ResolvedOpenDocument = {
-  document: ChemDraftDocument;
-  source: ReturnType<typeof openNativeDocument>["source"];
-  statusSourceLabel?: string;
-};
-type OpenDocumentContentsOptions = {
-  onOpened?: () => void;
-  onRefused?: (message: string) => void;
-  /** Restore-session path: the contents hold edits never written to `path`. */
-  dirty?: boolean;
-  /** Replaces the "Opened …" status line (e.g. "Restored last session — …"). */
-  statusOverride?: string;
-  /**
-   * The open's own status line once its tab is in front, for a drop's outcome: the "Opened …" line
-   * (or `statusOverride`) without the page-size clause, which is stale once the prompt is answered,
-   * or that the file was already open.
-   */
-  onStatus?: (status: string) => void;
-};
-export type NativeMoleculeSelectionPart =
-  | { objectId: string; kind: "atom"; atomId: string }
-  | { objectId: string; kind: "bond"; bondId: string }
-  | { objectId: string; kind: "ring"; ringKey: string; atomIds: readonly string[]; bondIds: readonly string[] }
-  | { objectId: string; kind: "rings"; rings: readonly NativeMoleculeRingSelectionItem[] }
-  | { objectId: string; kind: "parts"; atomIds: readonly string[]; bondIds: readonly string[] };
-type NativeMoleculeRingSelectionItem = { ringKey: string; atomIds: readonly string[]; bondIds: readonly string[] };
-type NativeMoleculeTransformableSelectionPart = Exclude<NativeMoleculeSelectionPart, { kind: "ring" | "rings" }>;
-export type NativeMoleculeRingSelectionPart = Extract<NativeMoleculeSelectionPart, { kind: "ring" }>;
-type NativeMoleculeRingSetSelectionPart = Extract<NativeMoleculeSelectionPart, { kind: "rings" }>;
-type ToolbarStyleTargetSnapshot = ToolbarColorSelection;
-type NativePartDragState = {
-  pointerId: number;
-  objectId: string;
-  target: NativeMoleculeTransformableSelectionPart;
-  startDocument: ChemDraftDocument;
-  startPoint: ClientPoint;
-  latestPoint: ClientPoint;
-  dragging: boolean;
-};
-export type NativeMoleculeSelectionDragIntent =
-  | { kind: "whole-object" }
-  | { kind: "native-part"; target: NativeMoleculeTransformableSelectionPart }
-  | { kind: "none" };
-type AtomLabelEditState = AtomLabelDraftState & {
-  beforeAtom: MoleculeAtom;
-  beforeMolecule: MoleculeObject;
-  continuesHotkey: boolean;
-  hotkeyUndoDocument?: ChemDraftDocument;
-  /** Shared between keys so a superseding external label also owns the close selection. */
-  cancellation: { superseded?: boolean };
-  saveRevision: number;
-  /** Render-only attachment target; keyboard ownership remains on atomId. */
-  previewAtomId?: string;
-  objectId: string;
-  atomId: string;
-  initialElement: string;
-  initialLiteral: boolean;
-  /**
-   * The atom's formal charge before the edit. A draft typed with a charge ("Zn2+") sets it; a draft
-   * with none (typed, or with its charge deleted again) puts this one back.
-   */
-  initialFormalCharge: number;
-  /**
-   * The label's recorded bond side before the edit. Each keystroke relabels the atom and so drops
-   * it; cancelling puts it back with the label, so a cancelled edit changes nothing, even on a
-   * molecule turned round since the label was written.
-   */
-  initialLabelBondSide?: MoleculeAtom["labelBondSide"];
-  /**
-   * The document and history position the session began in. Its close writes the label back only
-   * into that same document and history line — never into a file opened since, or the state an
-   * undo or redo landed on.
-   */
-  documentIdentity: number;
-  historyNavigation: number;
-  draft: string;
-  /**
-   * The selection in force before the edit selected the atom. A deliberate hover close restores
-   * it exactly; a blur-ended edit excludes the edited molecule to avoid stray single-key hotkeys.
-   */
-  selectionBefore: {
-    objectIds: readonly string[];
-    nativeParts: readonly NativeMoleculeSelectionPart[];
-  };
-};
-/**
- * How an atom-label edit ended. "commit" is a deliberate Enter or Tab; "blur" is focus leaving the
- * editor, which can happen mid-word (a click elsewhere, another window taking focus).
- */
-type AtomLabelFinishReason = "commit" | "blur";
-type AtomLabelEditOptions = {
-  clearDraft?: boolean;
-  draft?: string;
-  beforeAtom?: MoleculeAtom;
-  beforeMolecule?: MoleculeObject;
-  hotkeyChanged?: boolean;
-  hotkeyUndoDocument?: ChemDraftDocument;
-  saveRevision?: number;
-};
 
-function documentHasAtomLabelDraft(document: ChemDraftDocument, state: AtomLabelEditState): boolean {
-  const object = findDocumentObject(document, state.objectId);
-  const atom = object?.type === "molecule" ? object.atoms.find(a => a.id === state.atomId) : undefined;
-  // An isotope refusal, or a refused charged label (`chargedAtomRelabelRefusal`), keeps the original
-  // atom as the preview while the editor still owns it; its close still reports the refusal.
-  const refusedDraft = atom?.isotope !== undefined ||
-    (atom !== undefined && object?.type === "molecule" && chargedAtomRelabelRefusal(atom, object, state.draft) !== undefined);
-  return (atom?.labelLiteral === true && (!state.draft.trim() || atom.element === normalizeNativeAtomElementLabel(state.draft) ||
-    atom.element === nativeRelabelElementAndCharge(state.draft, state.initialFormalCharge).element)) ||
-    (refusedDraft && documentOwnsAtomLabelDraft(document, state));
-}
-
-/** The session's starting label, without its charge: see `atomLabelEditWriteStart` for the charge. */
-function atomLabelEditStart(state: AtomLabelEditState) {
-  return { element: state.initialElement, literal: state.initialLiteral, labelBondSide: state.initialLabelBondSide };
-}
-
-/**
- * The session's start as a draft write or the close passes it on (`applyNativeAtomLabelDraft`,
- * `finishNativeAtomLabelEdit`): its charge is the one an uncharged draft leaves, which keeps a charge
- * another edit set while the draft was open (`atomLabelDraftWriteCharge`).
- */
-function atomLabelEditWriteStart(current: ChemDraftDocument, state: AtomLabelEditState) {
-  return { ...atomLabelEditStart(state), ...atomLabelDraftWriteCharge(current, state, state.initialFormalCharge) };
-}
-
-function atomLabelEditKeepsStartingText(state: AtomLabelEditState): boolean {
-  return normalizeNativeAtomElementLabel(state.draft) === state.initialElement &&
-    atomLabelEditKeepsStartingLabel(atomLabelEditStart(state));
-}
-
-/** The same close decision for the editor and every flush; never mutates the session. */
-function finishedAtomLabelDraft(current: ChemDraftDocument, state: AtomLabelEditState) {
-  const target = { objectId: state.objectId, kind: "atom" as const, atomId: state.atomId, distanceToPointer: 0 };
-  const baseline = restoreAtomLabelDraft(current, state);
-  // The recorded/side-dependent starting label wins before considering an attachment.
-  if (atomLabelEditKeepsStartingText(state)) {
-    // Its charge is judged against the document the draft last wrote (`current`), not the baseline.
-    return { baseline, document: finishNativeAtomLabelEdit(baseline, target, atomLabelEditWriteStart(current, state)), target };
-  }
-  // Ordinary labels still go through the typed relabel decision (C/N can become literal).
-  const unchanged = !state.draft.trim();
-  // A charged draft ("Zn2+") never writes its charge over one another edit set on the atom since the
-  // draft last wrote it: the close is refused and the atom left as Cancel leaves it, its label as
-  // before the edit and the other edit's charge kept. Uncharged drafts keep that charge anyway
-  // (`atomLabelDraftWriteCharge`), and the typed relabel below keeps the baseline's charge.
-  if (!unchanged && (nativeElementWithChargeLabel(state.draft.trim())?.charge ?? 0) !== 0 &&
-    atomLabelDraftChargeChangedOutside(current, state)) {
-    return {
-      baseline, document: baseline, target,
-      message: atomLabelDraftChargeChangedStatus, refusal: atomLabelDraftChargeChangedStatus
-    };
-  }
-  return { baseline, ...(unchanged ? { document: baseline, target } : commitNativeAtomLabelTarget(baseline, target, state.draft, {
-    literal: true, beforeAtom: state.beforeAtom, beforeMolecule: state.beforeMolecule, replaceElement: true
-  })) };
-}
-
-/** A native palette/popover deactivates the document; that blur does not finish an inline edit. */
-function inlineEditorBlurEndsEdit(editor: HTMLElement): boolean {
-  return editor.ownerDocument.hasFocus();
-}
-type SelectionMarqueeState = {
-  pointerId: number;
-  startNativeSelections: NativeMoleculeSelectionPart[];
-  startPoint: ClientPoint;
-  latestPoint: ClientPoint;
-  dragging: boolean;
-};
-type SelectionLassoState = {
-  pointerId: number;
-  startNativeSelections: NativeMoleculeSelectionPart[];
-  startPoint: ClientPoint;
-  points: ClientPoint[];
-  latestPoint: ClientPoint;
-  subtracting: boolean;
-  dragging: boolean;
-};
-type ObjectContextMenuState = {
-  objectId: string;
-  targetKind: "object" | NativeMoleculeSelectionPart["kind"];
-  bondDepthContext?: BondDepthContext;
-  /** Present when the right-clicked scope carries (or has dismissed) valence warnings. */
-  atomWarning?: { scope: readonly NativeWarningSuppressionScope[]; suppressed: boolean; count: number; problemCommandId?: string };
-  loadStereoReadout?: () => Promise<string | undefined>;
-  x: number;
-  y: number;
-};
-type ContextMenuSelection = { objectId: string; part?: NativeMoleculeSelectionPart };
-type BondDepthMenuCrossing = Pick<ResolvedBondCrossing, "key" | "bonds" | "front" | "back" | "hasOverride">;
-export type BondDepthCommandId = "bondDepth.bringInFront" | "bondDepth.sendBehind" | "bondDepth.useDefault";
-export interface BondDepthContext {
-  targetBondRefs: BondRef[];
-  relevantCrossings: BondDepthMenuCrossing[];
-  hasOverrides: boolean;
-}
-export interface LayerCommandSelectionResult {
-  document: ChemDraftDocument;
-  placement?: ObjectReorderPlacement;
-  bondDepthCommandId?: BondDepthCommandId;
-  bondDepthContext?: BondDepthContext;
-}
-type ImportedPageFitPromptState = ImportedPageFitRecommendation & {
-  displayName: string;
-  /** Identifies this open operation even when consecutive files have the same basename. */
-  requestId: string;
-};
-type SelectionClipboardSourceAction = "copy" | "cut" | "external";
-
-export interface SelectionClipboardPasteState {
-  key: string;
-  pasteCount: number;
-  sourceAction: SelectionClipboardSourceAction;
-  /** Page point the last paste was aimed at, when it was aimed at the pointer. */
-  anchor?: ClientPoint;
-  /** First clamped centre in this run, shared by native and imported clipboard content. */
-  origin?: ClientPoint;
-  /** Any intervening document edit, selection change or history navigation ends the run. */
-  document?: ChemDraftDocument;
-}
 // Width/height are kept as strings so the inputs stay editable (mid-typing "1." etc.);
 // they are parsed + validated on Apply.
 type CustomPageSizeDialogState = PageSizeDraft;
-type ObjectStyleRingOverrideMode = "prompt" | "keep" | "clear";
-type ObjectStyleCommandApplyResult = {
-  document: ChemDraftDocument;
-  handled: boolean;
-  targeted: boolean;
-  message: string;
-  needsRingOverrideChoice?: boolean;
-  ringOverrideObjectIds?: string[];
-};
 type MoleculeStyleOverridePromptState = {
   commandId: string;
   target: GraphicStylePaintTarget;
   startDocument: ChemDraftDocument;
   objectIds: string[];
-};
-
-type Interactive3dWorkspaceState = {
-  openId: number;
-  objectId: string;
-  source: string;
-  bridgeAvailable: boolean;
-  status: string;
-  session?: Engine3dWorkspaceSessionState;
-  selectedAtomIds: readonly string[];
-  atoms: readonly Interactive3dAtom[];
-  bonds: readonly Interactive3dBond[];
-  energyLabel?: string;
-  dragVisualTarget?: Interactive3dDragVisualTarget;
-};
-
-type Interactive3dDragVisualTarget = {
-  generation: number;
-  atomId: string;
-  target: Engine3DCoordinate;
-};
-
-type Interactive3dDragSchedulerState = {
-  generation: number;
-  openId: number;
-  atomId: string;
-  session: Engine3dWorkspaceSessionState;
-  beginPending: boolean;
-  latestTarget?: Engine3DCoordinate;
-  pendingUpdate: boolean;
-  updateInFlight: boolean;
-  ending: boolean;
-  lastSentAt: number;
-  timer?: number;
-  updatePromise?: Promise<void>;
 };
 
 type SpinOverlayPointer = Pick<PointerEvent<SVGSVGElement>, "pointerId" | "clientX" | "clientY" | "currentTarget">;
@@ -1853,58 +1387,19 @@ function spinOverlayPagePoint(event: SpinOverlayPointer, page: { width: number; 
   };
 }
 
-type Interactive3dAtom = {
-  id: string;
-  element: string;
-};
-
-type Interactive3dBond = {
-  fromAtomId: string;
-  toAtomId: string;
-  order: string | number;
-};
-
-function formatInteractive3dEnergy(value: number): string {
-  if (!Number.isFinite(value)) {
-    return "n/a";
-  }
-  return Math.abs(value) >= 10000 ? value.toExponential(3) : value.toFixed(3);
-}
-
-function interactive3dEnergyLabel(session: Engine3dWorkspaceSessionState): string | undefined {
-  const forceField = session.forceField;
-  if (forceField) {
-    const energy = typeof forceField.energy === "number" && Number.isFinite(forceField.energy)
-      ? ` · ${formatInteractive3dEnergy(forceField.energy)} ${forceField.energyUnits ?? "kJ/mol"}`
-      : "";
-    return `${forceField.name} ${forceField.status}${energy}`;
-  }
-  return session.energy !== undefined ? `Energy ${formatInteractive3dEnergy(session.energy)}` : undefined;
-}
-
-function interactive3dPostOpenSessionChanged(
-  previous: Engine3dWorkspaceSessionState,
-  next: Engine3dWorkspaceSessionState
-): boolean {
-  return next.coordinateRevision !== previous.coordinateRevision ||
-    next.lastCoordinateReason !== previous.lastCoordinateReason ||
-    next.energy !== previous.energy ||
-    next.forceField?.status !== previous.forceField?.status ||
-    next.errors.length !== previous.errors.length ||
-    next.warnings.length !== previous.warnings.length ||
-    next.closed !== previous.closed ||
-    next.exited !== previous.exited;
-}
-
-function interactive3dPostOpenPollingComplete(session: Engine3dWorkspaceSessionState): boolean {
-  return session.lastCoordinateReason === "initial-relax" ||
-    session.closed ||
-    session.exited ||
-    session.errors.length > 0;
-}
-
 // Filled only by the existing lazy imports; synchronous spin paths never load an engine.
 let cachedOclAdapter: typeof import("@chemdraft/ocl-adapter") | undefined;
+// Clean Up's stereo reader (RDKit, as Copy As SMILES reads stereo), loaded the first time a Clean Up
+// needs it and never at startup. A failed load is retried by the next Clean Up.
+let cleanUpStereoReaderLoad: Promise<{ reader: CleanUpStereoReader | undefined; loadError?: string }> | undefined;
+function cleanUpStereoReader() {
+  return cleanUpStereoReaderLoad ??= (async () => {
+    let loadError: string | undefined;
+    const reader = await loadCleanUpStereoReader(message => { loadError = message; });
+    if (!reader) cleanUpStereoReaderLoad = undefined;
+    return { reader, loadError };
+  })();
+}
 let spin3dRdkit: RdkitMinimalModule | undefined;
 const spin3dStereoReferences = new WeakMap<MoleculeObject, Spin3dStereoReference>();
 const spin3dDrawingChangedMessage =
@@ -1924,42 +1419,41 @@ function spin3dStereoReference(molecule: MoleculeObject, rdkit: RdkitMinimalModu
   return reference;
 }
 
-const RULER_THICKNESS = 32;
-const INTERACTIVE_3D_DRAG_UPDATE_INTERVAL_MS = 33;
-const INTERACTIVE_3D_POST_OPEN_POLL_COUNT = 8;
-const INTERACTIVE_3D_POST_OPEN_POLL_MS = 90;
 const FREEFORM_BOND_DRAG_THRESHOLD = 6;
 const DOUBLE_BOND_SIDE_DRAG_THRESHOLD = 4;
-const PROJECTED_PLANE_TILT_DRAG_PX = 360;
 const OBJECT_DRAG_THRESHOLD = 4;
 const GRAPHIC_HANDLE_DRAG_THRESHOLD = 1;
-const PEN_CONTROL_DRAG_THRESHOLD_PX = 10;
 const LASSO_POINT_SPACING_PX = 3;
-const OBJECT_RESIZE_MIN_SCALE = 0.12;
-const DOCUMENT_OBJECT_LAYER_OFFSET = 20;
-// The shared decision retains pictures when a table is refused or only holds a figure caption;
-// what is neither a selection nor a table gets the paste inspection with its SVG-as-picture rules.
-function tableClipboardDecisionBeforePicture(payload: ClipboardReadPayload) {
-  return tableClipboardPasteDecision(payload, html => new DOMParser().parseFromString(html, "text/html"), inspectPastePayload);
+
+const OVERLAY_REQUEST_TIMEOUT_MS = 35 * 60_000;
+const OVERLAY_STOP_GRACE_MS = 5_000;
+
+/** A connection-point mark's history entry and the native part selections on either side of it. */
+interface ConnectionPointMarkHistory {
+  before: ChemDraftDocument;
+  after: ChemDraftDocument;
+  selectionBefore: NativeMoleculeSelectionPart[];
+  markers: NativeMoleculeSelectionPart[];
 }
 
-type GuardedClipboardPaste =
-  | { kind: "refused"; message: string }
-  | { kind: "decided"; payload: ClipboardReadPayload; decision: TableClipboardPasteDecision };
+interface ConnectionPointMarks {
+  byBefore: WeakMap<ChemDraftDocument, ConnectionPointMarkHistory>;
+  byAfter: WeakMap<ChemDraftDocument, ConnectionPointMarkHistory>;
+}
 
 /**
- * One order for every paste entry point: the size guard on the raw read first (an oversized
- * chemistry flavor refuses with its own message and never falls back), then the private selection
- * and tables, read only from admitted flavors, then the inspection for everything else.
+ * The mark whose own history step `direction` would take from `history`, if any: undo when the
+ * entry below the present is the mark's before-document and the present has the mark's content;
+ * redo when the next entry is its after-document and the present has the content from before it.
  */
-function guardedClipboardPasteDecision(read: ClipboardReadPayload): GuardedClipboardPaste {
-  // The private selection parser also copies text; admit flavors before trying it.
-  const payload = guardClipboardPayload(read);
-  const refusal = clipboardChemistrySizeRefusal(payload);
-  if (refusal) return { kind: "refused", message: refusal };
-  return { kind: "decided", payload, decision: tableClipboardDecisionBeforePicture(payload) };
+function connectionPointMarkStep(marks: ConnectionPointMarks, history: DocumentHistory,
+  direction: "undo" | "redo"): ConnectionPointMarkHistory | undefined {
+  const neighbour = direction === "undo" ? history.past.at(-1) : history.future[0];
+  const mark = neighbour && (direction === "undo" ? marks.byBefore : marks.byAfter).get(neighbour);
+  if (!mark) return undefined;
+  const expected = direction === "undo" ? mark.after : mark.before;
+  return assistantDocumentContentUnchanged(expected, history.present, { checkBracketIdentity: true }) ? mark : undefined;
 }
-
 
 const NUMERIC_ENTRY_DURING_DRAG_STATUS = "Finish the current drag, then enter a value";
 
@@ -2008,7 +1502,6 @@ export function startMainWindowPerfProbe(): void {
 }
 /** Whether this page load already asked the native side for a crash note from the last run. */
 let pendingCrashNoteChecked = false;
-const SELECTION_CLIPBOARD_PASTE_OFFSET_PX = 24;
 const artBooleanOperationByCommandId: Record<string, NativeArtBooleanOperation> = {
   [artBooleanOperationCommandIds.union]: "union",
   [artBooleanOperationCommandIds.subtract]: "subtract",
@@ -2016,26 +1509,6 @@ const artBooleanOperationByCommandId: Record<string, NativeArtBooleanOperation> 
   [artBooleanOperationCommandIds.split]: "split"
 };
 
-
-function interactive3dAtomsForMolecule(molecule: MoleculeObject): readonly Interactive3dAtom[] {
-  return molecule.atoms.map((atom) => ({
-    id: atom.id,
-    element: atom.element
-  }));
-}
-
-function interactive3dBondsForMolecule(molecule: MoleculeObject): readonly Interactive3dBond[] {
-  return molecule.bonds.map((bond) => ({
-    fromAtomId: bond.fromAtomId,
-    toAtomId: bond.toAtomId,
-    order: bond.order
-  }));
-}
-
-const ART_TRANSFORM_DRAG_PREVIEW_BOUNDS_ONLY = false;
-const ART_TRANSFORM_DRAG_PREVIEW_MAX_RASTER_PX = 2048;
-const ART_TRANSFORM_QA_OBJECT_IDS = ["art_qa_rect", "art_qa_ellipse"] as const;
-const ART_STYLE_QA_OBJECT_IDS = ["art_style_qa_rect", "art_style_qa_ellipse", "art_style_qa_line", "art_style_qa_arc"] as const;
 
 function createShellCommandMap(commands: readonly CommandSpec[]): ReadonlyMap<string, CommandSpec> {
   const byId = new Map<string, CommandSpec>();
@@ -2079,12 +1552,6 @@ export function spin3dHydrogenWarnings(molecule: MoleculeObject): string[] {
 // fine for small structures, catastrophic for a 60-atom branched chain.
 const SPIN_IN_PAGE_MAX_ATOMS = 30;
 
-// Unit axes (math frame: x right, y up, z toward viewer) for composing the per-drag
-// rotation quaternion that 3D-backed X/Y/Z rotation feeds into flattenSpunMolecule.
-const SPIN_AXIS_X: Vec3 = [1, 0, 0];
-const SPIN_AXIS_Y: Vec3 = [0, 1, 0];
-const SPIN_AXIS_Z: Vec3 = [0, 0, 1];
-
 // A committed flatten always emits "perspective-cleanup" (see packages/chem-core/src/perspective.ts) —
 // expected on every reprojection, not a caveat — so every status built from FlattenSpunOutcome.warnings
 // drops it the same way commitSpinFlatten's own `meaningful` filter does.
@@ -2092,154 +1559,11 @@ export function flattenWarningMessages(warnings: readonly FlattenWarning[]): str
   return warnings.filter((warning) => warning.code !== "perspective-cleanup").map((warning) => warning.message);
 }
 
-function selectToolStatusLabel(): string {
-  return drawingToolStatusLabel("tool.select", "Selection Tool");
-}
-
-function pathArtDrawStatusLabel(pathKind: PathArtDrawKind, nodeCount?: number): string {
-  const countLabel = nodeCount === undefined ? "" : ` (${nodeCount})`;
-  return pathKind === "bezier"
-    ? `Pen: click points${countLabel}; drag handles; Enter ends, Esc cancels`
-    : `Polyline: click points${countLabel}; Backspace removes point; Enter/double-click ends, Esc cancels`;
-}
-
-function freehandArtStatusLabel(commandId: string): string {
-  return drawingToolStatusLabel(commandId, commandId === "tool.art.brush" ? "Brush" : "Pencil");
-}
-
-function scissorsStatusLabel(action = "click path to split"): string {
-  return `Scissors: ${action}; click path for more; Esc exits`;
-}
-
-function eyedropperStatusLabel(target: GraphicStylePaintTarget): string {
-  const targetLabel = target === "fill" ? "Fill" : "Stroke";
-  return `Eyedropper: ${targetLabel} target selected; click source art; switch Fill/Stroke, ${modifierLabels().optionGlyph} click copies all; Esc exits`;
-}
-
-function eyedropperChooseTargetStatusLabel(target: GraphicStylePaintTarget): string {
-  const targetLabel = target === "fill" ? "Fill" : "Stroke";
-  return `Eyedropper: click ${targetLabel.toLowerCase()} target art; then click source; Esc exits`;
-}
-
-function eyedropperSameTargetStatusLabel(target: GraphicStylePaintTarget): string {
-  const targetLabel = target === "fill" ? "Fill" : "Stroke";
-  return `Eyedropper: ${targetLabel} target selected; click different source art; switch Fill/Stroke, ${modifierLabels().optionGlyph} click copies all; Esc exits`;
-}
-// Whole-molecule double-click is normally read from the browser's `event.detail` click
-// counter. That counter is unreliable when the first press mutates the DOM/selection under
-// the pointer (seen at low zoom, where the wide bond catcher routes the press to the object
-// handler and the first click selects a part, so the second press never reaches detail 2).
-// We OR `event.detail` with a self-tracked detector keyed on wall-clock time and SCREEN
-// distance (zoom-independent), shared by the page and object selection handlers.
-const DOUBLE_PRESS_MS = 400;
-const DOUBLE_PRESS_SCREEN_PX = 6;
-
-export interface SelectionPressSample {
-  time: number;
-  x: number;
-  y: number;
-  /** The document object resolved under the press, if any. */
-  objectId?: string;
-  /**
-   * The molecule sub-part the press resolved to (atom/bond/ring), if any. Different parts count
-   * only when both presses stay on the same molecule and are spatially tight; clicking a distant
-   * ring or a neighboring molecule remains ordinary part selection.
-   */
-  partKey?: string;
-}
-
-type TransformHandlePressKind =
-  | "rotate-z"
-  | "rotate-xy"
-  | `resize-${ObjectResizeCorner}`;
-
-interface TransformHandlePressSample extends SelectionPressSample {
-  objectId: string;
-  handleKind: TransformHandlePressKind;
-}
-
-/**
- * True when `current` is the second press of a double-click. Two presses that resolve to the
- * same object within the time window count, even when they land on different visible parts —
- * a small low-zoom object can span more than the screen-distance fallback, and the first press
- * mutates selection so the browser's `event.detail` counter is unreliable. Empty-canvas /
- * cross-target presses fall back to a tight screen-distance check.
- */
-export function isSelectionDoublePress(
-  previous: SelectionPressSample | undefined,
-  current: SelectionPressSample,
-  windowMs: number = DOUBLE_PRESS_MS,
-  radiusPx: number = DOUBLE_PRESS_SCREEN_PX
-): boolean {
-  if (!previous || current.time - previous.time > windowMs) {
-    return false;
-  }
-  // When both presses resolve to an object, the double-click is defined by the same object
-  // (regardless of screen distance — a small low-zoom object exceeds the fallback radius).
-  if (previous.objectId !== undefined && current.objectId !== undefined) {
-    return previous.objectId === current.objectId;
-  }
-  // Empty-canvas / unresolved presses fall back to a tight screen-distance check.
-  return Math.hypot(current.x - previous.x, current.y - previous.y) <= radiusPx;
-}
-
-function isTransformHandleDoublePress(
-  previous: TransformHandlePressSample | undefined,
-  current: TransformHandlePressSample,
-  windowMs: number = DOUBLE_PRESS_MS,
-  radiusPx: number = 18
-): boolean {
-  return Boolean(
-    previous &&
-    current.time - previous.time <= windowMs &&
-    previous.objectId === current.objectId &&
-    previous.handleKind === current.handleKind &&
-    Math.hypot(current.x - previous.x, current.y - previous.y) <= radiusPx
-  );
-}
 /** Persisted per-tool "draw new arrows like this" defaults (documentWorkflow's session registry). */
 const ARROW_STYLE_DEFAULTS_STORAGE_KEY = "chemdraft.arrowStyleDefaults.v1";
-const nativeOpenDocumentEvent = "chemdraft://open-document";
-// Coalesce repeated same-path + same-content OS requests arriving close together,
-// while still allowing a deliberate later re-open.
-const NATIVE_OPEN_DEDUPE_WINDOW_MS = 1500;
-
-interface NativeOpenReceipt {
-  batch: number;
-  file: number;
-}
-
-interface NativeOpenDocumentPayload {
-  receipt?: NativeOpenReceipt;
-  path: string;
-  displayName: string;
-  contents: string;
-  bytes?: number[];
-}
-
-interface DocumentOpenRequest {
-  receipt?: NativeOpenReceipt;
-  contents: DocumentContents | (() => Promise<DocumentContents>);
-  displayName: string;
-  path?: string;
-}
-
-interface ChemDraftAgentArtDebugSnapshot {
-  ok: true;
-  object: GraphicObject;
-  editPoints?: NativeGraphicPathEditPoints;
-  projectedEditPoints?: NativeGraphicPathEditPoints;
-  plan: {
-    pathD?: string;
-    frameBounds: ReturnType<typeof planNativeArtVisual>["frameBounds"];
-    markerHandles: ReturnType<typeof planNativeArtVisual>["markerHandles"];
-    projectionTransform?: string;
-    width: number;
-    height: number;
-  };
-}
 
 export interface MainWindowProps {
+  listenForAppHandoff?: ListenForAppHandoff;
   initialPaletteMode?: PaletteMode;
   initialRulersVisible?: boolean;
   initialCrosshairsVisible?: boolean;
@@ -2289,13 +1613,6 @@ function isCanvasDrawingPress(canvas: HTMLElement, event: { target: EventTarget 
   return x >= inset && y >= inset && x < canvas.clientWidth && y < canvas.clientHeight;
 }
 
-function inspectPastePayload(payload: ClipboardReadPayload): ClipboardDetectedPayload {
-  return inspectClipboardPayload({
-    ...payload,
-    types: payload.types.map((type) => type.trim().toLowerCase() === "public.svg-image" ? "public.svg" : type)
-  });
-}
-
 function molecularInspectorSubject(molecule: MoleculeObject, document: ChemDraftDocument): string {
   return analysisSubjectKey({
     ...molecule,
@@ -2307,6 +1624,7 @@ function molecularInspectorSubject(molecule: MoleculeObject, document: ChemDraft
 }
 
 export function MainWindow({
+  listenForAppHandoff,
   initialPaletteMode = "floating",
   initialRulersVisible = true,
   initialCrosshairsVisible = true,
@@ -2606,7 +1924,10 @@ export function MainWindow({
   // nor starts one.
   const disarmedGesturePointerIdsRef = useRef(new Set<number>());
   const artStylePreviewRef = useRef<{ startDocument: ChemDraftDocument; undoLabel: string; commandKey: string; commandId: string } | null>(null);
-  const moleculeInspectorPreviewRef = useRef<{ startDocument: ChemDraftDocument; undoLabel: string; commandKey: string; commandId: string } | null>(null);
+  // `chemistry` is the commit policy of a preview that changes chemistry on purpose (a bond stereo
+  // command's scoped chemistry edit); unset, the preview settles under PRESERVE_CHEMISTRY.
+  const moleculeInspectorPreviewRef = useRef<{ startDocument: ChemDraftDocument; undoLabel: string; commandKey: string; commandId: string;
+    chemistry?: CommitChemistryPolicy } | null>(null);
   const settlePalettePreviewRef = useRef<(reason: string) => void>(() => undefined);
   const palettePreviewSettlingRef = useRef(false);
   const palettePreviewHandlersRef = useRef<{
@@ -2663,6 +1984,8 @@ export function MainWindow({
   const spinRafRef = useRef<number | null>(null);
   // Pointer moves applied to the current rotate grab, for the CHEMDRAFT_ENGINE3D_LOG release line.
   const spinRotateMovesRef = useRef(0);
+  // The pointer that pressed the current rotate grab; only its release ends the rotation.
+  const spinRotatePointerIdRef = useRef<number | undefined>(undefined);
   const groupTransformMachineRef = useRef<InteractionState>(initialInteractionState());
   const gestureStartScaleRef = useRef(1);
   const lastCanvasPointerClientPointRef = useRef<ClientPoint | undefined>(undefined);
@@ -3181,6 +2504,9 @@ export function MainWindow({
     height: 0
   }));
   const [status, setStatus] = useState("Blank native document");
+  const lastAppHandoffStatus = useRef<{ message: string; feedback?: object }>(undefined);
+  const handoffStatusLines = lastAppHandoffStatus.current?.message === status && status.includes("\n")
+    ? status.split("\n") : undefined;
   const tableDraftStatusRef = useRef<{ announced: string; original: string } | undefined>(undefined);
   // Keep import findings and the latest save findings independent for this tab.
   // Replacing the document drops both (resetDocumentHistory).
@@ -3224,7 +2550,7 @@ export function MainWindow({
   moleculeStyleOverridePromptRef.current = moleculeStyleOverridePrompt;
   const [interactive3dWorkspace, setInteractive3dWorkspace] = useState<Interactive3dWorkspaceState | undefined>();
   const [, setLastAnalysis] = useState<StructureAnalysisResult | null>(null);
-  const invokeCommandRef = useRef<(commandId: string, options?: { input?: PluginCommandInput }) => void | Promise<void>>(() => undefined);
+  const invokeCommandRef = useRef<(commandId: string, options?: { input?: PluginCommandInput; signal?: AbortSignal }) => void | Promise<void>>(() => undefined);
   const documentRef = useRef(document);
   // Identifies the working document for a plugin's `documents.applyPatch` (see
   // `DesktopPluginRuntimeOptions.getActiveDocumentKey`). Bumped only in `resetDocumentHistory` — the
@@ -3259,7 +2585,24 @@ export function MainWindow({
   const historyNavigationCountRef = useRef(0);
   const documentHistoryRef = useRef<DocumentHistory>(documentHistory);
   const documentUndoLabelsRef = useRef(new WeakMap<ChemDraftDocument, string>());
+  // Documents whose label was only carried over from the entry they replaced in place (a drag's
+  // preview frames, a selection change). That label names the earlier action: a commit that records
+  // such a document as a NEW entry must never take it as its own (C-00: a bond drawn after a charge
+  // undid as "Add Charge"). `claimDocumentUndoLabel` is the one way a commit labels its entry.
+  const inheritedUndoLabelDocumentsRef = useRef(new WeakSet<ChemDraftDocument>());
+  /** The label a commit of `document` as a new entry may reuse: its own, never an inherited one. */
+  const ownDocumentUndoLabel = useCallback((document: ChemDraftDocument): string | undefined =>
+    inheritedUndoLabelDocumentsRef.current.has(document) ? undefined : documentUndoLabelsRef.current.get(document), []);
+  /** Label a newly recorded entry, or leave it unlabeled; either way drop any inherited label. */
+  const claimDocumentUndoLabel = useCallback((document: ChemDraftDocument, label: string | undefined) => {
+    if (label) documentUndoLabelsRef.current.set(document, label);
+    else if (inheritedUndoLabelDocumentsRef.current.has(document)) documentUndoLabelsRef.current.delete(document);
+    inheritedUndoLabelDocumentsRef.current.delete(document);
+  }, []);
   const repeatUnitHistorySelectionsRef = useRef(new WeakMap<ChemDraftDocument, NativeMoleculeSelectionPart[]>());
+  // Each connection-point mark's history entry, keyed by its before- and after-document (see
+  // restoreDocumentHistory). One document can be both one mark's result and the next mark's start.
+  const connectionPointMarksRef = useRef<ConnectionPointMarks>({ byBefore: new WeakMap(), byAfter: new WeakMap() });
   const fileStateRef = useRef<NativeFileState>(fileState);
   // Successful explicit saves, per tab, including a save completed while its label editor is open.
   const documentSaveRevisionsRef = useRef(new Map<string, number>());
@@ -4171,8 +3514,12 @@ export function MainWindow({
       if (nextDocument === currentHistory.present) return currentHistory;
 
       const present = normalizeCommittedDocument(nextDocument);
-      const undoLabel = labelReplacement?.(present) ?? documentUndoLabelsRef.current.get(currentHistory.present);
+      // Still the same entry: it keeps the present's label, marked as carried over unless replaced.
+      const replacement = labelReplacement?.(present);
+      const undoLabel = replacement ?? documentUndoLabelsRef.current.get(currentHistory.present);
       if (undoLabel) documentUndoLabelsRef.current.set(present, undoLabel);
+      if (undoLabel && !replacement) inheritedUndoLabelDocumentsRef.current.add(present);
+      else inheritedUndoLabelDocumentsRef.current.delete(present);
       changed = true;
       return { ...currentHistory, present };
     }, false, palettePreview);
@@ -4209,10 +3556,9 @@ export function MainWindow({
     chemistry?: CommitChemistryPolicy) => {
     const normalized = normalizeCommittedDocument(before ? carryElectronMarksWithMovedAtoms(before, nextDocument, chemistry) : nextDocument);
     const present = assertFinalDocument?.(normalized) ?? normalized;
-    const label = undoLabel ?? documentUndoLabelsRef.current.get(nextDocument);
-    if (label) documentUndoLabelsRef.current.set(present, label);
+    claimDocumentUndoLabel(present, undoLabel ?? ownDocumentUndoLabel(nextDocument));
     return present;
-  }, []);
+  }, [claimDocumentUndoLabel, ownDocumentUndoLabel]);
   const pageFitPendingRef = useRef(0);
   const pluginPageConsentsRef = useRef(new WeakMap<AbortSignal, PageEnlargementConsent>());
   // Every commit is checked for chemistry changes to molecules that existed before it, after
@@ -4230,7 +3576,7 @@ export function MainWindow({
     const prepare = (before: ChemDraftDocument, next: ChemDraftDocument) => {
       if (typeof undoLabel !== "function") return prepareDocumentCommit(next, undoLabel, assertFinalDocument, before, chemistry);
       const present = prepareDocumentCommit(next, undefined, assertFinalDocument, before, chemistry);
-      documentUndoLabelsRef.current.set(present, undoLabel(before, present));
+      claimDocumentUndoLabel(present, undoLabel(before, present));
       return present;
     };
     // Validate the actual final state before checkpointing typing or settling other history.
@@ -4293,7 +3639,7 @@ export function MainWindow({
       return nextFileState;
     });
     return true;
-  }, [atomLabelHistorySnapshot, installDocumentHistory, prepareDocumentCommit, reportChemistryRefusal]);
+  }, [atomLabelHistorySnapshot, claimDocumentUndoLabel, installDocumentHistory, prepareDocumentCommit, reportChemistryRefusal]);
   // Only insertion and automatic re-layout callers opt into the pre-commit page question.
   // Hand gestures, typing, styling and arrange commands use the synchronous commit above.
   const commitDocumentChangeWithPageFit = useCallback((
@@ -4350,6 +3696,8 @@ export function MainWindow({
   settlePalettePreviewRef.current = (reason) => {
     const session = artStylePreviewRef.current ?? moleculeInspectorPreviewRef.current;
     if (!session) return;
+    // A molecule-inspector preview that changes chemistry on purpose carries its scoped policy.
+    const chemistry = (artStylePreviewRef.current ? undefined : moleculeInspectorPreviewRef.current?.chemistry) ?? PRESERVE_CHEMISTRY;
     paletteFocusDiagnostic(`settle command=${session.commandId} targets=${JSON.stringify(documentRef.current.selection.objectIds)} before=open: ${session.commandKey} outcome=${documentHistoryRef.current.present === session.startDocument ? "unchanged" : "changed"} reason=${reason}`);
     palettePreviewSettlingRef.current = true;
     // Clear ownership before installing history: recursive installs and late chooser
@@ -4357,11 +3705,14 @@ export function MainWindow({
     artStylePreviewRef.current = null;
     moleculeInspectorPreviewRef.current = null;
     const previewDocument = documentRef.current;
-    const present = previewDocument === session.startDocument ? undefined : prepareDocumentCommit(previewDocument, session.undoLabel);
+    // Prepared from the session's start, as the preview's own commit is: marks the edit did not
+    // move stay free (`carryElectronMarksWithMovedAtoms`).
+    const present = previewDocument === session.startDocument ? undefined
+      : prepareDocumentCommit(previewDocument, session.undoLabel, undefined, session.startDocument, chemistry);
     // A style preview must not change chemistry either; a refused one is withdrawn, unrecorded. The
     // check runs before the typing checkpoint, so a refusal leaves no "Edit Text" entry either: the
     // undo stack is exactly as it was.
-    const refusal = present && commitChemistryRefusal(session.startDocument, previewDocument, present, PRESERVE_CHEMISTRY, session.undoLabel);
+    const refusal = present && commitChemistryRefusal(session.startDocument, previewDocument, present, chemistry, session.undoLabel);
     if (refusal) {
       installDocumentHistory((history) => history.present === session.startDocument ? history : { ...history, present: session.startDocument });
       palettePreviewSettlingRef.current = false;
@@ -4665,8 +4016,9 @@ export function MainWindow({
       reportChemistryRefusal(refusal);
       return false;
     }
-    // An unchanged entry records nothing, not even a label on the document it leaves in place.
-    if (undoLabel && previewDocument !== startDocument) documentUndoLabelsRef.current.set(previewDocument, undoLabel);
+    // An unchanged entry records nothing, not even a label on the document it leaves in place. A
+    // changed one is a new entry: its own label, never the one its preview frame carried over.
+    if (previewDocument !== startDocument) claimDocumentUndoLabel(previewDocument, undoLabel);
     const resumeTextEdit = checkpointTextEditBeforeCommitRef.current(startDocument);
     let changed = false;
     try {
@@ -4683,7 +4035,7 @@ export function MainWindow({
     if (!changed) return false;
     markDocumentDirty();
     return true;
-  }, [atomLabelHistorySnapshot, installDocumentHistory, markDocumentDirty, reconcileSavedDocumentDirtyState, reportChemistryRefusal]);
+  }, [atomLabelHistorySnapshot, claimDocumentUndoLabel, installDocumentHistory, markDocumentDirty, reconcileSavedDocumentDirtyState, reportChemistryRefusal]);
 
   useEffect(() => {
     if (!bondToolActive) {
@@ -5775,9 +5127,13 @@ export function MainWindow({
       : placementStatus);
   }, [commitDocumentChange, selectedNativeMoleculePart]);
 
-  const cleanUpSelectedStructure = useCallback(() => {
+  const cleanUpSelectedStructure = useCallback((setTabStatus: (tabId: string, message: string) => void) => {
+    const tabId = activeDocumentTabIdRef.current;
+    const reportStatus = (message: string) => setTabStatus(tabId, message);
     const currentDocument = documentRef.current;
     const selectedParts = selectedNativeMoleculePartsRef.current;
+    const selectedPage = currentDocument.pages.find(page => page.id === currentDocument.selection.pageId) ?? currentDocument.pages[0];
+    const targetOnSelectedPage = (objectId: string) => selectedPage?.objects.find(object => object.id === objectId);
     const fragments = nativeMoleculeFragmentSelections(selectedParts);
     const targetObjectIds = [
       ...new Set([
@@ -5786,7 +5142,7 @@ export function MainWindow({
       ])
     ];
     if (targetObjectIds.length === 0) {
-      setStatus("No selected structure to clean up");
+      reportStatus("No selected structure to clean up");
       return;
     }
 
@@ -5803,20 +5159,30 @@ export function MainWindow({
     const targetLabel = targetObjectIds.length === 1 ? "structure" : "structures";
     const onlyDisconnectedAtoms = fragments.length > 0 && targetObjectIds.every(id =>
       fragments.some(fragment => fragment.objectId === id)) && fragments.every(fragment => {
-      const target = findDocumentObject(currentDocument, fragment.objectId);
+      const target = targetOnSelectedPage(fragment.objectId);
       if (target?.type !== "molecule" || !isNativeMoleculeGraph(target)) return false;
       const selected = cleanupSelectionAtomIds(target, fragment);
       return selected.size > 0 && !target.bonds.some(bond =>
         selected.has(bond.fromAtomId) && selected.has(bond.toAtomId));
     });
-    const cleanedStatus = (changed: boolean, warnings: readonly string[] = []) =>
-      !changed && onlyDisconnectedAtoms
+    // Molecules Clean Up kept as drawn are named in plain words, among the targets as drawn (so
+    // two isomers of one formula can be told apart); when nothing else changed, that is the
+    // whole status rather than "already clean".
+    const targetMolecules = targetObjectIds.flatMap(id => {
+      const target = targetOnSelectedPage(id);
+      return target?.type === "molecule" ? [target] : [];
+    });
+    const cleanedStatus = (changed: boolean, warnings: readonly string[] = [], skipped: readonly CleanUpSkip[] = [], loadError?: string) => {
+      const skip = cleanUpSkipStatus(skipped, targetMolecules, loadError);
+      if (skip && !changed) return skip;
+      return !changed && onlyDisconnectedAtoms
         ? "Nothing to clean up: the selected atoms aren't connected to each other. Select a bond or neighboring atoms."
-        : cleanUpStructureStatus(documentRef.current, targetObjectIds, changed, warnings);
+        : cleanUpStructureStatus(documentRef.current, targetObjectIds, changed, skip ? [...warnings, skip] : warnings);
+    };
     const partialSelections = fragments.filter(fragment => {
       // The legacy store may include a part's host in objectIds. The part defines its scope;
       // a true whole-molecule pick clears that molecule's part in the selection policy.
-      const target = findDocumentObject(currentDocument, fragment.objectId);
+      const target = targetOnSelectedPage(fragment.objectId);
       if (target?.type !== "molecule" || !isNativeMoleculeGraph(target)) return false;
       const selected = cleanupSelectionAtomIds(target, fragment);
       return selected.size > 0 && selected.size < target.atoms.length;
@@ -5825,7 +5191,8 @@ export function MainWindow({
     const cleanupLabel = partialSelections.length ? "Clean Up Selection" : "Clean Up";
     const reportCleanupFailure = (error: unknown) => {
       const message = error instanceof Error ? error.message : String(error);
-      setStatus(/^(Clean Up:|Clean Up Selection:|Clean Up refused:)/.test(message) ? message : `Clean up failed: ${message}`);
+      const refusal = /^(Clean Up:|Clean Up Selection:|Clean Up refused:|Clean Up could not check stereochemistry:)/.test(message);
+      reportStatus(refusal ? message : `Clean up failed: ${message}`);
     };
 
     // The polygon+tree pass idealises single-ring components in place. Anything with more than
@@ -5838,97 +5205,112 @@ export function MainWindow({
     // entry, and the engine's lazy load only happens when such a target exists.
     const engineTargetIds = targetObjectIds.filter((targetId) => {
       if (partialIds.has(targetId)) return false;
-      const target = findDocumentObject(currentDocument, targetId);
+      const target = targetOnSelectedPage(targetId);
       return target?.type === "molecule" && isNativeMoleculeGraph(target) && moleculeHasFusedRingSystem(target);
     });
     const nativeTargetIds = targetObjectIds.filter((targetId) => !engineTargetIds.includes(targetId) && !partialIds.has(targetId));
-    if (engineTargetIds.length === 0 && partialSelections.length === 0) {
-      let assertMembership: ReturnType<typeof prepareCleanupRepeatUnits>["assertMembership"];
-      try {
-        const changed = commitDocumentChangeWithPageFit((current) => {
-          const result = prepareCleanupRepeatUnits(current, cleanUpNativeMolecules2d(current, nativeTargetIds), nativeTargetIds);
-          assertNoNewCleanupMoleculeOverlaps(current, result.document, cleanupLabel);
-          assertMembership = result.assertMembership;
-          return result.document;
-        }, undefined, undefined, final => assertMembership?.(final));
-        resetCleanupChrome();
-        setStatus(cleanedStatus(changed));
-      } catch (error) {
-        reportCleanupFailure(error);
-      }
-      return;
-    }
-
     resetCleanupChrome();
-    setStatus(`Cleaning up selected ${targetLabel}…`);
-    void (async () => {
+    reportStatus(`Cleaning up selected ${targetLabel}…`);
+    return (async () => {
       try {
-        const { relayoutMolfile2D, perceiveStereoCentersFromMolfile, assertConstrainedLayoutIdentity } = cachedOclAdapter = await import("@chemdraft/ocl-adapter");
+        // The engines load on first use: OpenChemLib for the engine re-layout and Clean Up
+        // Selection, RDKit to verify every proposed layout before committing it.
+        const ocl = engineTargetIds.length > 0 || partialSelections.length > 0
+          ? cachedOclAdapter = await waitForCleanUpStereoEngine(import("@chemdraft/ocl-adapter"), "OpenChemLib")
+          : undefined;
+        const { reader, loadError } = await waitForCleanUpStereoEngine(cleanUpStereoReader(), "RDKit");
+        const stereoGuard = {
+          stereoReader: reader,
+          skipped: [] as CleanUpSkip[],
+          verifiedByNativeGraph: new Set<string>()
+        };
         const warnings: string[] = [];
         let alternatePromise: Promise<readonly NativeMoleculeRelayoutEngine[]> | undefined;
-        const loadAlternates = () => alternatePromise ??= (async () => {
+        const loadAlternates = () => alternatePromise ??= waitForCleanUpStereoEngine((async () => {
           const { registerRdkitWasmLoader } = await import("./rdkitWasmLoader");
           registerRdkitWasmLoader();
           const { createRdkit2DRelayouts } = await import("@chemdraft/rdkit-adapter/depiction");
           return createRdkit2DRelayouts();
-        })();
-        let prepared = cleanUpNativeMolecules2d(currentDocument, nativeTargetIds);
-        prepared = cleanUpMoleculeSelections2d(prepared, partialSelections, {
-          relayout: relayoutMolfile2D, assertIdentity: assertConstrainedLayoutIdentity
-        }, { deferPageOverlapCheck: true });
-        for (const objectId of engineTargetIds) {
+        })(), "RDKit");
+        let prepared = await cleanUpNativeMolecules2dGuarded(currentDocument, nativeTargetIds, stereoGuard);
+        if (ocl && partialSelections.length) {
+          prepared = await cleanUpMoleculeSelections2dGuarded(prepared, partialSelections, {
+            relayout: ocl.relayoutMolfile2D, assertIdentity: ocl.assertConstrainedLayoutIdentity
+          }, { deferPageOverlapCheck: true }, stereoGuard);
+        }
+        for (const objectId of ocl ? engineTargetIds : []) {
           // 2D Cleanup idealises to the style's bond length like the polygon+tree pass does, so
           // repeated cleanups converge instead of freezing whatever scale the drawing drifted to.
-          // The perceiver is the read-back guard: the rebuilt drawing must say the same R/S it
-          // said before, or nothing commits.
-          const target = findDocumentObject(prepared, objectId);
+          // The perceiver drives the engine's own R/S read-back (it redraws wedges to match);
+          // the Clean Up stereo guard then compares the exported stereo before and after and
+          // keeps a molecule whose stereo would change or cannot be checked exactly as drawn.
+          const target = targetOnSelectedPage(objectId);
           const targetBondLengthPx = target?.type === "molecule"
             ? nativeDrawingStyleFromObjectStyle(target.style).bondLengthPx
             : undefined;
-          prepared = await prepareNativeMoleculeEngineRelayout(prepared, objectId, relayoutMolfile2D, loadAlternates, {
+          prepared = await prepareGuardedCleanUpEngineRelayout(prepared, objectId, ocl!.relayoutMolfile2D, loadAlternates, {
             targetBondLengthPx,
             warnings,
-            perceiveStereo: perceiveStereoCentersFromMolfile
-          });
+            perceiveStereo: ocl!.perceiveStereoCentersFromMolfile
+          }, stereoGuard);
         }
-        // Loading an alternate can yield to editing. Never replace edits made since preparation
-        // started; all accepted candidates otherwise land together in exactly one history entry.
-        if (documentRef.current !== currentDocument || selectedNativeMoleculePartsRef.current !== selectedParts) {
-          setStatus("Clean up canceled because the document changed");
-          return;
-        }
+        // Never replace edits made while preparing the layout or waiting for the stereo check.
+        const cleanupIsCurrent = () => {
+          if (activeDocumentTabIdRef.current === tabId && documentRef.current === currentDocument &&
+              selectedNativeMoleculePartsRef.current === selectedParts) return true;
+          reportStatus("Clean up canceled because the document changed");
+          return false;
+        };
+        if (!cleanupIsCurrent()) return;
         const { document, assertMembership } = prepareCleanupRepeatUnits(currentDocument, prepared, targetObjectIds);
         assertNoNewCleanupMoleculeOverlaps(currentDocument, document, cleanupLabel);
+        const pendingStereoCheck = document === currentDocument ? undefined : pendingCommitStereoCheck(() => ({
+          before: committedNormalForm(currentDocument),
+          after: prepareDocumentCommit(document, undefined, undefined, currentDocument, PRESERVE_CHEMISTRY)
+        }));
+        if (pendingStereoCheck) {
+          await waitForCleanUpStereoEngine(pendingStereoCheck, "OpenChemLib");
+          if (!cleanupIsCurrent()) return;
+        }
         const changed = commitDocumentChangeWithPageFit(document, partialSelections.length ? "Clean Up Selection" : undefined, undefined,
-          partialSelections.length ? (finalDocument) => {
+          partialSelections.length || stereoGuard.verifiedByNativeGraph.size ? (finalDocument) => {
             assertMembership?.(finalDocument);
             // Normalization can reassociate electron marks, including to a structure outside
             // the selection. Validate every native molecule in the exact document that will
             // enter history, after all normalization and before any document/history write.
-            const finalObjects = new Map(finalDocument.pages.flatMap(page => page.objects).map(object => [object.id, object]));
-            for (const before of currentDocument.pages.flatMap(page => page.objects)) {
-              if (before.type !== "molecule" || !isNativeMoleculeGraph(before)) continue;
-              const after = finalObjects.get(before.id);
-              if (after === before) continue;
-              try {
-                if (after?.type !== "molecule" || before.atoms.some((atom, i) => {
-                  const next = after.atoms[i];
-                  return !next || atom.id !== next.id || atom.element !== next.element ||
-                    atom.isotope !== next.isotope || atom.formalCharge !== next.formalCharge ||
-                    (atom.markRadicals ?? 0) !== (next.markRadicals ?? 0);
-                })) throw new Error("Native atom identity changed.");
-                assertConstrainedLayoutIdentity(stereoPerceptionMolfile(before), stereoPerceptionMolfile(after));
-              } catch {
-                throw new Error(`Clean Up Selection refused: final commit normalization would change chemistry in structure ${before.id}. The drawing was kept unchanged.`);
+            for (const page of currentDocument.pages) {
+              const finalPage = finalDocument.pages.find(candidate => candidate.id === page.id);
+              const finalObjects = new Map(finalPage?.objects.map(object => [object.id, object]));
+              for (const before of page.objects) {
+                if (before.type !== "molecule" || !isNativeMoleculeGraph(before)) continue;
+                const after = finalObjects.get(before.id);
+                if (after === before) continue;
+                if (page.id === selectedPage?.id && stereoGuard.verifiedByNativeGraph.has(before.id)) {
+                  const detail = cleanUpNativeIdentityRefusal(before, after?.type === "molecule" ? after : undefined);
+                  if (detail) throw new Error(`${cleanupLabel}: final commit normalization refused because ${detail}. The drawing was kept unchanged.`);
+                  continue;
+                }
+                if (!partialSelections.length) continue;
+                try {
+                  if (after?.type !== "molecule" || before.atoms.some((atom, i) => {
+                    const next = after.atoms[i];
+                    return !next || atom.id !== next.id || atom.element !== next.element ||
+                      atom.isotope !== next.isotope || atom.formalCharge !== next.formalCharge ||
+                      (atom.markRadicals ?? 0) !== (next.markRadicals ?? 0);
+                  })) throw new Error("Native atom identity changed.");
+                  ocl!.assertConstrainedLayoutIdentity(stereoPerceptionMolfile(before), stereoPerceptionMolfile(after));
+                } catch {
+                  throw new Error(`Clean Up Selection refused: final commit normalization would change chemistry in structure ${before.id}. The drawing was kept unchanged.`);
+                }
               }
             }
           } : assertMembership);
-        setStatus(cleanedStatus(changed, warnings));
+        reportStatus(cleanedStatus(changed, warnings, stereoGuard.skipped, loadError));
       } catch (error) {
         reportCleanupFailure(error);
       }
     })();
-  }, [assignHoveredNativeDeleteTarget, commitDocumentChangeWithPageFit]);
+  }, [assignHoveredNativeDeleteTarget, commitDocumentChangeWithPageFit, prepareDocumentCommit]);
 
   // ── 3D spin (Phase 4) ──────────────────────────────────────────────────────
   const applySpin = useCallback((next: Spin3dState | undefined) => {
@@ -6143,7 +5525,7 @@ export function MainWindow({
       ? ` — note: ${unrepresentableStereoKinds.join(" & ")} stereochemistry isn't captured by the flat drawing (kept in the 3D model; lost on export or a structural edit)`
       : "";
     try {
-      commitDocumentChangeWithPageFit(committedDocument, undefined, () => {
+      commitDocumentChangeWithPageFit(committedDocument, "Flatten Spin 3D", () => {
         const flattened = findDocumentObject(documentRef.current, objectId);
         if (flattened?.type === "molecule") {
           spin3dModelCacheRef.current.set(objectId, { signature: conformerGraphSignature(flattened), coords3d, quat, engine });
@@ -6178,11 +5560,12 @@ export function MainWindow({
       .catch(() => {
         /* best-effort: rotate commits fall back to legacy geometry-only flatten */
       });
-    // Warm the canvas menu's stereo readout too: the native popup (macOS and Windows) waits only
-    // NATIVE_STEREO_READOUT_BUDGET_MS for its R/S or E/Z row before opening without it.
-    void loadStereoEngine().catch(() => {
-      /* best-effort: the menu retries the load and omits the row meanwhile */
-    });
+    // Warm the stereo engine in the background (one shared lazy load, §13) for the canvas menu's
+    // readout (the native popup waits only NATIVE_STEREO_READOUT_BUDGET_MS for its R/S or E/Z row)
+    // and for the commit guard's stereo read-back, which refuses a stereo-relevant preserving
+    // commit until it is ready (`commitChemistryGuard.ts`). Never rejects; a failure is remembered,
+    // named in those refusals and retried on the next commit that needs it.
+    void loadCommitStereoEngine();
     return () => {
       cancelled = true;
     };
@@ -6854,6 +6237,7 @@ export function MainWindow({
     }
     logEngine3dDiagnostic(`press ${event.pointerId} at ${pageX.toFixed(1)}, ${pageY.toFixed(1)}: rotate`);
     spinRotateMovesRef.current = 0;
+    spinRotatePointerIdRef.current = event.pointerId;
     applySpin({ ...state, dragging: true, lastClient: { x: event.clientX, y: event.clientY } });
   }, [applySpin, captureGesturePointer, commitSpinFlatten, spinOverlayTugHit]);
 
@@ -6917,6 +6301,20 @@ export function MainWindow({
     }
   }, []);
 
+  // Settles a held tug as its release does: the one end command goes through the dispatcher, which
+  // may set the settling status, send a pending update first, or send nothing once the session is
+  // gone. A lost capture (something outside the app took the pointer away) counts as the release.
+  const settleSpin3dTug = useCallback((pointerId: number, reason: "release" | "lost capture"): boolean => {
+    const tug = spin3dTugDragRef.current;
+    if (!tug || tug.pointerId !== pointerId) return false;
+    spin3dTugDragRef.current = undefined;
+    logEngine3dDiagnostic(reason === "release"
+      ? `release ${pointerId}: pull of atom ${tug.atomId} ended`
+      : `lost capture ${pointerId}: pull of atom ${tug.atomId} settled`);
+    sendInteractive3dDragCommandRef.current("endDrag", tug.atomId);
+    return true;
+  }, []);
+
   const finishSpinOverlayPointer = useCallback((event: SpinOverlayPointer) => {
     const state = spin3dStateRef.current;
     if (!state) return;
@@ -6929,20 +6327,15 @@ export function MainWindow({
     }
     // Releasing a tug ends the drag on the sidecar (which runs its release settle); the overlay
     // keeps the settled geometry and stays in spin mode for the next tug/rotate.
-    const tug = spin3dTugDragRef.current;
-    if (tug && tug.pointerId === event.pointerId) {
-      spin3dTugDragRef.current = undefined;
-      logEngine3dDiagnostic(`release ${event.pointerId}: pull of atom ${tug.atomId} ended`);
-      sendInteractive3dDragCommandRef.current("endDrag", tug.atomId);
-      return;
-    }
+    if (settleSpin3dTug(event.pointerId, "release")) return;
     // Releasing ends the rotation but STAYS in spin mode — grab inside the box again
     // to keep rotating, or click outside to flatten (handled in pointer-down). Esc cancels.
-    if (state.dragging) {
+    // Another pointer's release (a tug held beside the rotation) does not end it.
+    if (state.dragging && spinRotatePointerIdRef.current === event.pointerId) {
       logEngine3dDiagnostic(`release ${event.pointerId}: rotate ended after ${spinRotateMovesRef.current} moves`);
       applySpin({ ...state, dragging: false, lastClient: undefined });
     }
-  }, [applySpin]);
+  }, [applySpin, settleSpin3dTug]);
 
   const handleSpinOverlayPointerDown = useCallback((event: PointerEvent<SVGSVGElement>) => {
     event.preventDefault();
@@ -7847,7 +7240,7 @@ export function MainWindow({
     // Coalesce only with the first key's own entry; a later external commit stays separate.
     if (changed && state.continuesHotkey && documentHistoryRef.current.past.at(-1) === state.hotkeyUndoDocument) {
       replacePresentDocument(result.document);
-      documentUndoLabelsRef.current.set(documentRef.current, atomLabelUndoLabel(result.baseline, result.target, state.draft));
+      claimDocumentUndoLabel(documentRef.current, atomLabelUndoLabel(result.baseline, result.target, state.draft));
     } else if (changed) {
       commitDocumentHistoryFrom(result.baseline, result.document, atomLabelUndoLabel(result.baseline, result.target, state.draft), undefined, CHEMISTRY_EDIT);
       // snapshotDocumentTab finishes drafts before close/quit checks this ref. The history
@@ -7865,7 +7258,7 @@ export function MainWindow({
     else if (changed) setStatus(`Labeled atom ${normalizeNativeAtomElementLabel(state.draft)}`);
     else setStatus("");
     return result;
-  }, [commitDocumentHistoryFrom, replacePresentDocument]);
+  }, [claimDocumentUndoLabel, commitDocumentHistoryFrom, replacePresentDocument]);
 
   /**
    * Put the selection back the way it was before `state`'s edit selected its atom. The atom was
@@ -9998,7 +9391,7 @@ export function MainWindow({
   const applyMoleculeInspectorCommandToDocument = useCallback((
     currentDocument: ChemDraftDocument,
     commandId: string
-  ): { document: ChemDraftDocument; handled: boolean; targeted: boolean; message: string } => {
+  ): { document: ChemDraftDocument; handled: boolean; targeted: boolean; message: string; chemistry?: CommitChemistryPolicy } => {
     const fillColor = moleculeRingFillColorForCommand(commandId);
     if (fillColor) {
       const targets = selectedMoleculeRingTargetsForCommand(fillColor.ringKey);
@@ -10167,10 +9560,14 @@ export function MainWindow({
       const state = currentMoleculeInspector.structure.bondStereo!;
       const reason = stereo.value === "flipped" ? nativeBondStereoFlipDisabledReason(currentDocument, bondTargets, bondStereoReader)
         : stereo.value === "either" ? state.eitherDisabledReason : state.geometryDisabledReason;
+      // Setting E/Z unspecified, drawn or the other geometry changes stereo on purpose: a chemistry
+      // edit of exactly the molecules owning the target bonds. Every other molecule, and every
+      // other inspector command (display only), stays under PRESERVE_CHEMISTRY (AGENTS.md section 7).
       return {
         document: applyMoleculeBondStereo(currentDocument, bondTargets, stereo.value, bondStereoReader),
         handled: true, targeted: true,
-        message: reason ?? (stereo.value === "either" ? "E/Z unspecified" : stereo.value === "flipped" ? "Use the other geometry" : "Use drawn geometry")
+        message: reason ?? (stereo.value === "either" ? "E/Z unspecified" : stereo.value === "flipped" ? "Use the other geometry" : "Use drawn geometry"),
+        chemistry: chemistryEditOf([...new Set(bondTargets.map(target => target.objectId))], "change this double bond's E/Z")
       };
     }
     const position = moleculeDoubleBondPositionForCommand(commandId);
@@ -10397,7 +9794,8 @@ export function MainWindow({
       return true;
     }
 
-    const changed = commitDocumentChange(result.document, moleculeDoubleBondPositionForCommand(commandId) || moleculeBondStereoForCommand(commandId) ? result.message : undefined);
+    const changed = commitDocumentChange(result.document, moleculeDoubleBondPositionForCommand(commandId) || moleculeBondStereoForCommand(commandId) ? result.message : undefined,
+      false, undefined, result.chemistry);
     setActiveEditorObjectId(undefined);
     setStatus(changed ? result.message : "Selected molecule style unchanged");
     return true;
@@ -10413,8 +9811,12 @@ export function MainWindow({
       return;
     }
 
-    moleculeInspectorPreviewRef.current = { startDocument, undoLabel: result.message, commandKey: palettePreviewCommandKey(commandId), commandId };
-    replacePresentDocument(result.document, true);
+    moleculeInspectorPreviewRef.current = { startDocument, undoLabel: result.message, commandKey: palettePreviewCommandKey(commandId), commandId,
+      chemistry: result.chemistry };
+    // Shown as a commit would record it (`prepareDocumentCommit` from `startDocument`): a mark the
+    // edit did not move stays free even when an atom moves next to it, so a settled preview records
+    // exactly what a click records.
+    replacePresentDocument(carryElectronMarksWithMovedAtoms(startDocument, result.document, result.chemistry), true);
   }, [applyMoleculeInspectorCommandToDocument, replacePresentDocument, settleOtherPalettePreview]);
 
   const commitMoleculeInspectorPreview = useCallback((commandId: string) => {
@@ -10434,7 +9836,7 @@ export function MainWindow({
     }
 
     const changed = result.document !== session.startDocument;
-    if (changed) commitDocumentHistoryFrom(session.startDocument, result.document, result.message);
+    if (changed) commitDocumentHistoryFrom(session.startDocument, result.document, result.message, undefined, result.chemistry);
     else replacePresentDocument(session.startDocument, true);
     setActiveEditorObjectId(undefined);
     setStatus(changed ? result.message : "Selected molecule style unchanged");
@@ -10611,6 +10013,17 @@ export function MainWindow({
   ]);
 
   const restoreDocumentHistory = useCallback((direction: "undo" | "redo") => {
+    // A held pointer gesture previews from its own start document and commits on release. Moving
+    // history under it lets that release commit on top of (or rewrite) the entry it moved to, so
+    // while any drag is held, Undo and Redo (menu, shortcut and panel alike) leave the document,
+    // both stacks, the preview and the gesture exactly as they are (C-00 review, round 2). A marquee
+    // or lasso counts once it drags; a bare press on the page previews nothing and commits nothing.
+    const heldGestures = [...snapshotDragRefs, nativeBondDragRef, tapeMeasureDragRef, mechanismArrowDragRef,
+      bezierArtNodeDragRef, spin3dTugDragRef];
+    if (heldGestures.some(ref => ref.current) || selectionMarqueeRef.current?.dragging || selectionLassoRef.current?.dragging) {
+      setStatus("Finish or cancel the current drag first");
+      return;
+    }
     if (cancelSpin3dSession(openSpin3dViewCanceledStatus())) {
       return;
     }
@@ -10623,10 +10036,17 @@ export function MainWindow({
     finishActiveNativeTextEdit();
     let nextHistory: DocumentHistory | undefined;
     let undoLabel: string | undefined;
+    let markSelection: NativeMoleculeSelectionPart[] | undefined;
     installDocumentHistory((history) => {
+      // Only the step of a connection-point mark itself, found by its recorded documents (a
+      // selection-only change since still counts), moves between exactly those documents and restores
+      // the selection from before the mark (undo) or its new markers (redo). Every other step is untouched.
+      const mark = connectionPointMarkStep(connectionPointMarksRef.current, history, direction);
+      markSelection = mark && (direction === "undo" ? mark.selectionBefore : mark.markers);
       const recordedAfter = assistantRecordedAfterRef.current.get(history.present);
       const currentHistory = { ...history,
-        present: direction === "undo" && recordedAfter ? recordedAfter : atomLabelHistorySnapshot(history.present) };
+        present: mark ? (direction === "undo" ? mark.after : mark.before)
+          : direction === "undo" && recordedAfter ? recordedAfter : atomLabelHistorySnapshot(history.present) };
       const restored = direction === "undo" ? undoDocumentHistory(currentHistory) : redoDocumentHistory(currentHistory);
       if (restored === currentHistory) return history;
       undoLabel = direction === "undo"
@@ -10641,7 +10061,8 @@ export function MainWindow({
     }
 
     const repeatUnitSelection = repeatUnitHistorySelectionsRef.current.get(nextHistory.present);
-    if (repeatUnitSelection) setSelectedNativeMoleculeParts(repeatUnitSelection);
+    if (markSelection) setSelectedNativeMoleculeParts(markSelection);
+    else if (repeatUnitSelection) setSelectedNativeMoleculeParts(repeatUnitSelection);
 
     historyNavigationCountRef.current += 1;
     // Redoing the supplied practice structure returns to the clean starting drawing.
@@ -10683,7 +10104,7 @@ export function MainWindow({
           : "Redid document change"
     );
   }, [assignHoveredNativeDeleteTarget, atomLabelHistorySnapshot, cancelSpin3dSession, finishActiveNativeTextEdit, installDocumentHistory,
-    openSpin3dViewCanceledStatus]);
+    openSpin3dViewCanceledStatus, snapshotDragRefs]);
 
   const cancelDocumentTabSessions = useCallback(() => {
     // Settle chooser edits before choosing a rollback snapshot. Otherwise the
@@ -11363,7 +10784,7 @@ export function MainWindow({
     const snapshot = documentTabSnapshotsRef.current.get(tabId);
     if (!snapshot) throw new Error("The originating drawing is unavailable.");
     const present = normalizeCommittedDocument(setDocumentCustomPageSize(snapshot.history.present, size));
-    documentUndoLabelsRef.current.set(present, "Set Custom Page Size");
+    claimDocumentUndoLabel(present, "Set Custom Page Size");
     for (const listener of assistantUserEditListenersRef.current) listener(tabId);
     documentTabSnapshotsRef.current.set(tabId, { ...snapshot,
       history: { past: boundedHistoryPast([...snapshot.history.past, snapshot.history.present], present), present, future: [] },
@@ -11403,7 +10824,7 @@ export function MainWindow({
     const refusal = commitChemistryRefusal(source, result.document, present,
       selectionTransformChemistry("adjust arrangement spacing", result.independentlyMovedMarkIds));
     if (refusal) throw new Error(refusal);
-    documentUndoLabelsRef.current.set(present, chargeAssociationUndoLabel(source, present, "Adjust arrangement spacing"));
+    claimDocumentUndoLabel(present, chargeAssociationUndoLabel(source, present, "Adjust arrangement spacing"));
     for (const listener of assistantUserEditListenersRef.current) listener(tabId);
     documentTabSnapshotsRef.current.set(tabId, { ...snapshot,
       history: { past: boundedHistoryPast([...snapshot.history.past, source], present), present, future: [] },
@@ -11455,7 +10876,7 @@ export function MainWindow({
       setStatus(result.status);
     } else if (snapshot) {
       const present = normalizeCommittedDocument(result.document);
-      documentUndoLabelsRef.current.set(present, result.label);
+      claimDocumentUndoLabel(present, result.label);
       for (const listener of assistantUserEditListenersRef.current) listener(tabId);
       documentTabSnapshotsRef.current.set(tabId, { ...snapshot,
         history: { past: boundedHistoryPast([...snapshot.history.past, source], present), present, future: [] },
@@ -11484,7 +10905,7 @@ export function MainWindow({
     if (next === current) return;
     const snapshot = documentTabSnapshotsRef.current.get(tabId)!;
     const present = normalizeCommittedDocument(next);
-    documentUndoLabelsRef.current.set(present, "Edit reaction conditions");
+    claimDocumentUndoLabel(present, "Edit reaction conditions");
     for (const listener of assistantUserEditListenersRef.current) listener(tabId);
     documentTabSnapshotsRef.current.set(tabId, { ...snapshot,
       history: { past: boundedHistoryPast([...snapshot.history.past, current], present), present, future: [] },
@@ -13622,8 +13043,10 @@ export function MainWindow({
         }
 
         // `motion` names a turn or flip, which two atoms (or atoms on one line) cannot tell apart.
+        // `chemistry` is the commit policy: only the Flip commands pass `flipChemistry`, the one
+        // policy under which a molecule may be mirrored without the stereo read-back.
         const commitSelectionTransform = (transform: (current: ChemDraftDocument) => ChemDraftDocument, emptyStatus: string,
-          motion?: AtomMotion) => {
+          motion?: AtomMotion, chemistry: typeof selectionTransformChemistry = selectionTransformChemistry) => {
           let markStatus: string | undefined;
           const markIds = new Set<string>();
           const changed = commitDocumentChange(current => {
@@ -13631,13 +13054,13 @@ export function MainWindow({
             markStatus = result.status;
             replaceMarkIds(markIds, result.independentlyMovedMarkIds);
             return result.document;
-          }, layoutUndoLabel, false, undefined, selectionTransformChemistry(undefined, markIds));
+          }, layoutUndoLabel, false, undefined, chemistry(undefined, markIds));
           setStatus(markStatus ?? (changed ? action.title : emptyStatus));
         };
 
         if (action.id === "layout.flipHorizontal" || action.id === "layout.flipVertical") {
           const axis = action.id === "layout.flipHorizontal" ? "horizontal" : "vertical";
-          commitSelectionTransform(current => flipSelectedDocumentObjects(current, axis), "No selected object", "mirror");
+          commitSelectionTransform(current => flipSelectedDocumentObjects(current, axis), "No selected object", "mirror", flipChemistry);
           return;
         }
 
@@ -13769,8 +13192,7 @@ export function MainWindow({
         }
 
         if (tool.id === structureCleanupCommandId) {
-          cleanUpSelectedStructure();
-          return;
+          return cleanUpSelectedStructure(setTabStatus);
         }
 
         if (tool.id === structureSpin3dCommandId) {
@@ -14085,6 +13507,7 @@ export function MainWindow({
     clearDocumentInteractionState,
     cleanUpSelectedStructure3d,
     cleanUpSelectedStructure,
+    setTabStatus,
     startSpin3d,
     commitDocumentChange,
     commitDocumentChangeWithPageFit,
@@ -14178,19 +13601,22 @@ export function MainWindow({
   const pluginPanelStalenessSentRef = useRef(new Map<string, { revision: number; stale: boolean }>());
   const openedPluginPanelWindowsRef = useRef(new Set<string>());
   // Serialize repeated analyzer requests per owning plugin. Reports do not expose an invocation id,
-  // so overlapping runs cannot otherwise prove which late result is older. A monotonic generation
-  // suppresses obsolete status updates while the queue guarantees the newest requested run settles
-  // last; ordinary commands remain serialized only with repeats of that same command.
-  const pluginCommandQueuesRef = useRef(new Map<string, Promise<void>>());
-  const [pendingPluginCommands, setPendingPluginCommands] = useState<ReadonlySet<string>>(() => new Set());
-  const pluginCommandGenerationsRef = useRef(new Map<string, number>());
+  // so overlapping runs cannot otherwise prove which late result is older. Only the last pending
+  // run publishes status. Ordinary commands serialize only with repeats of that same command.
+  const pluginCommandQueuesRef = useRef(new Map<string, {
+    completion: Promise<void>;
+    pending: Set<Promise<void>>;
+    writeWarningStatuses: string[];
+    started: boolean;
+    stop?: AbortController;
+    stopping?: boolean;
+  }>());
+  const [, refreshPluginCommandQueues] = useState(0);
+  // Per overlay command: the plugin Stop invocation bound to its current or last stopped request.
+  const overlayStopInvocationsRef = useRef(new Map<string, AbortController>());
   // Per menu-invoked plugin command: the status of each write it made that carried a warning (a lone-H
   // cache kept as stored), so the command's final status, which reports its selection warnings, keeps it.
   const pluginWriteWarningStatusesRef = useRef(new Map<string, string[]>());
-  // Per plugin command queue: the write-warning statuses of its newest requested run. A run a newer
-  // one supersedes publishes no status, so it hands its committed writes' warnings to that run, which
-  // settles after it and publishes them: a committed write's warning is never lost.
-  const pluginCommandLatestWriteWarningsRef = useRef(new Map<string, string[]>());
   // A refused analyzer run opens no report window; this notice says why (see AnalyzerNotice).
   const [analyzerNotice, setAnalyzerNotice] = useState<AnalyzerNotice | undefined>(undefined);
   const analyzerNoticeIdRef = useRef(0);
@@ -14231,7 +13657,14 @@ export function MainWindow({
   // reach the host through refs, so it is never rebuilt when they change (see usePluginRuntime).
   const nameResolutionStatusRef = useRef<string | undefined>(undefined);
   const pluginRuntime = usePluginRuntime({
+    listenForAppHandoff,
     onPluginUpdateStatus: setStatus,
+    onAppHandoffStatus: (message, feedback, replaceOwnStatus) => {
+      const previous = lastAppHandoffStatus.current;
+      if (replaceOwnStatus && (!previous || previous.feedback !== feedback)) return;
+      lastAppHandoffStatus.current = { message, feedback };
+      setStatus(current => !replaceOwnStatus || current === previous?.message ? message : current);
+    },
     onNameResolutionStatus: text => {
       nameResolutionStatusRef.current = text;
       if (text) setStatus(text);
@@ -14243,11 +13676,14 @@ export function MainWindow({
     captureRequestDocument: () => {
       const tabId = activeDocumentTabIdRef.current;
       const key = requestDocumentKey(tabId);
-      return {
+      // The tab lets a legacy assistant request begun later by the Worker stay on this Send's tab.
+      const document: RequestDocument & AssistantDocumentBinding = {
         key,
+        tabId,
         read: () => requestDocumentKeysRef.current.get(tabId) === key ? assistantHistoryPort.read(tabId) : undefined,
         viewport: () => assistantHistoryPort.getViewportRect?.(tabId)
       };
+      return document;
     },
     requestPageSpace: {
       plan: planRequestPageFit,
@@ -14285,10 +13721,17 @@ export function MainWindow({
     // `warnings` is the collector of the command invocation that is reading (see the plugin command
     // dispatch below); a read outside one gets none and stays silent.
     getSelection: (warnings) => buildPluginSelectionSnapshot(documentRef.current, warnings),
+    captureSelection: document => {
+      const parts = selectedNativeMoleculePartsRef.current;
+      const selection = document.selection;
+      return { objectIds: pluginSelectionObjectIds(document, parts), read: (live, pages, warnings) =>
+        buildPluginSelectionSnapshot({ ...live, selection }, warnings, undefined, parts, pages) };
+    },
     commandRegistry: registry,
     createStorage: createPersistentPluginStorage,
     onProposedPatchesChanged: () => setPatchQueueVersion((version) => version + 1),
-    applyDocumentPatch: async ({ plugin, command, patch, undoLabel, signal, writeScopeObjectIds, writeScopePages, repeatUnitCleanup, onCommitted }) => {
+    applyDocumentPatch: async ({ plugin, command, patch, undoLabel, signal, writeScopeObjectIds, writeScopePages, repeatUnitCleanup, connectionPointEdit,
+      onCommitted }) => {
       if (quitInteractionRef.current) throw new Error("Quit is waiting for a choice; nothing was inserted.");
       const gate = pluginWriteGateRef.current;
       if (!gate) throw new Error("The document window is closing; nothing was inserted.");
@@ -14305,6 +13748,7 @@ export function MainWindow({
           throw new Error("The document changed while the plugin was running; nothing was inserted.");
         }
         const before = documentRef.current;
+        if (connectionPointEdit) assertConnectionPointSource(before, connectionPointEdit);
         assertPluginPatchWriteScope(before, patch, writeScopeObjectIds, undefined, undefined, writeScopePages);
         const previousIds = new Set(before.pages.flatMap(page => page.objects.map(object => object.id)));
         const applied = applyPluginDocumentPatch(before, patch, {
@@ -14313,6 +13757,7 @@ export function MainWindow({
             bounds: assistantHistoryPort.getViewportRect?.(activeDocumentTabIdRef.current) }
         });
         const assistantTxId = assistantTransactions.activeTransactionForPlugin(plugin.id, activeDocumentTabIdRef.current);
+        if (connectionPointEdit && assistantTxId) throw new Error("Finish the active assistant request before marking connection points.");
         if (!assistantTxId && assistantTransactions.activeTransactionForPlugin(plugin.id)) {
           throw new Error("The assistant request belongs to another document tab; write refused.");
         }
@@ -14333,7 +13778,8 @@ export function MainWindow({
         }
         const authored = rebasePluginPatch(before, patch);
         const normalized = normalizeCommittedDocument(placed);
-        const refreshed = refreshPluginPatchChemistry(before, normalized, authored, writeScopeObjectIds, signal, writeScopePages);
+        const refreshed = connectionPointEdit ? verifyConnectionPointEdit(before, normalized, connectionPointEdit, signal)
+          : refreshPluginPatchChemistry(before, normalized, authored, writeScopeObjectIds, signal, writeScopePages);
         const isCurrent = () => mountedRef.current && !quitInteractionRef.current && documentIdentityRef.current === documentIdentity &&
           assistantDocumentContentUnchanged(before, documentRef.current, { checkBracketIdentity: true });
         let prepared = normalized;
@@ -14346,22 +13792,40 @@ export function MainWindow({
           }
         }
         let committed = prepared;
+        const markedAtoms = connectionPointEdit && fromSelectionItems(connectionPointEdit.atomIds.map(atomId => ({
+          kind: "atom", objectId: connectionPointEdit.source.id, atomId
+        }))).nativeMoleculeParts;
         const pending = commitWithPageFit(before, prepared, (document, fitBaseline) => {
           // Compare the fitted commit against the original pages plus their consented deltas.
           const baseline = fitBaseline(before);
           let cleanup: ReturnType<typeof finishScopedRepeatUnitCleanup>;
           const assertFinalDocument = (document: ChemDraftDocument) => {
             assertPluginDocumentWriteScope(baseline, document, patch, writeScopeObjectIds, writeScopePages);
+            if (connectionPointEdit) assertConnectionPointSource(documentRef.current, connectionPointEdit);
             signal?.throwIfAborted();
             pluginRuntimeRef.current!.host.requirePermission(plugin.id, "document.write");
             cleanup = finishScopedRepeatUnitCleanup(repeatUnitCleanup, before, document, authored.patch);
             committed = cleanup?.document ?? document;
+            if (connectionPointEdit) assertVerifiedConnectionPointEdit(prepared, committed, connectionPointEdit);
             return committed;
           };
           // Both history paths normalize again; check their actual final state, after page fit too.
           let installed = true;
           if (assistantTxId) assistantTransactions.writeAssistantTransaction(assistantTxId, document, applied.receipt.objectIds, prepared, assertFinalDocument);
-          else installed = commitDocumentChange(document, undoLabel, false, assertFinalDocument, PLUGIN_WRITE);
+          else {
+            const selectionBefore = selectedNativeMoleculePartsRef.current;
+            installed = commitDocumentChange(document, undoLabel, false, assertFinalDocument, PLUGIN_WRITE);
+            if (markedAtoms) {
+              if (!installed) throw new Error("The verified connection points could not be committed.");
+              const { past, present } = documentHistoryRef.current;
+              const previous = past.at(-1);
+              if (previous) {
+                const mark = { before: previous, after: present, selectionBefore, markers: markedAtoms };
+                connectionPointMarksRef.current.byBefore.set(previous, mark);
+                connectionPointMarksRef.current.byAfter.set(present, mark);
+              }
+            }
+          }
           cleanup?.record();
           // The host grants this write's insertions by the identity of the objects committed here.
           if (installed) onCommitted?.(committed);
@@ -14372,7 +13836,8 @@ export function MainWindow({
           pageFitPendingRef.current += 1;
           try { await pending; } finally { pageFitPendingRef.current -= 1; }
         }
-        setSelectedNativeMoleculePart(undefined);
+        if (markedAtoms) setSelectedNativeMoleculeParts(markedAtoms);
+        else setSelectedNativeMoleculePart(undefined);
         const insertedObject = patch.patch.op === "addObject" ? patch.patch.object : undefined;
         const insertedDescription = insertedObject?.type === "molecule"
           ? "structure"
@@ -15004,7 +14469,7 @@ export function MainWindow({
     []
   );
 
-  const invokeUnmeasured = useCallback(async (commandId: string, options?: { input?: PluginCommandInput }) => {
+  const invokeUnmeasured = useCallback(async (commandId: string, options?: { input?: PluginCommandInput; signal?: AbortSignal }) => {
     if (!isSelectionNudgeCommand(commandId)) arrowNudgeBurstRef.current = undefined;
     if (commandId === "arrow.conditions" && !isDesktopRuntime()) { arrowCommandTargetRef.current = undefined; return; }
     const featureDisabled = compoundLayoutCommandDisabledReason(commandId, compoundLayoutSettingsRef.current);
@@ -15151,45 +14616,62 @@ export function MainWindow({
     // For plugin-owned commands, ADR-0010 applies: a command may fail by throwing OR by resolving
     // { ok: false } — surface both on the status line, attributed to the plugin.
     if (pluginCommandExists(commandId)) {
-      const owner = pluginRuntime.plugins.find((manifest) =>
-        manifest.contributes.commands.some((command) => command.id === commandId)
-      );
+      const pluginId = registry.get(commandId)?.pluginId;
+      const owner = pluginId ? pluginRuntime.runtime.host.getPlugin(pluginId)?.manifest : undefined;
       if (perfProbe && owner?.contributes.panels.some(panel => pluginPanelOpenCommand(owner, panel.id) === commandId)) {
         perfHook(() => perfProbe?.expectSignal("window-shown", commandId));
       }
-      const analyzerOwned = owner?.contributes.analyzers.some((analyzer) => analyzer.commandId === commandId) ?? false;
-      const queueKey = analyzerOwned && owner ? `analyzer:${owner.id}` : `command:${commandId}`;
-      const generation = (pluginCommandGenerationsRef.current.get(queueKey) ?? 0) + 1;
-      pluginCommandGenerationsRef.current.set(queueKey, generation);
-      const previous = pluginCommandQueuesRef.current.get(queueKey) ?? Promise.resolve();
-      setPendingPluginCommands(current => new Set(current).add(queueKey));
-      // Collected per invocation: the status of each write this run commits with a warning. Kept on
-      // failure too, since a committed write stays on the canvas whatever the command does next.
-      const writeWarningStatuses: string[] = [];
-      pluginCommandLatestWriteWarningsRef.current.set(queueKey, writeWarningStatuses);
-      const superseded = () => {
-        if (!mountedRef.current) return true;
-        if (pluginCommandGenerationsRef.current.get(queueKey) === generation) return false;
-        const latest = pluginCommandLatestWriteWarningsRef.current.get(queueKey);
-        if (latest && latest !== writeWarningStatuses) latest.push(...writeWarningStatuses);
-        return true;
-      };
+      const overlayOwned = owner?.contributes.canvasOverlays?.some(overlay => overlay.commandId === commandId) ?? false;
+      const analyzerOwned = owner?.contributes.analyzers.some(analyzer => analyzer.commandId === commandId) ?? false;
+      // Every analyzer of one plugin shares a queue, an overlay command that is also an analyzer
+      // included, so a later run never overlaps an earlier one or loses its report to it. The
+      // command's own entry carries its completion and, for an overlay, its pending state and Stop.
+      const commandKey = `command:${commandId}`;
+      const queueKey = analyzerOwned && owner ? `analyzer:${owner.id}` : commandKey;
+      // Keep the original overlay invocation reachable by Stop, including when reentered
+      // through a menu or an action button instead of Send.
+      if (overlayOwned && pluginCommandQueuesRef.current.has(commandKey)) {
+        setStatus(OVERLAY_BUSY_MESSAGE);
+        return;
+      }
+      const queued = pluginCommandQueuesRef.current.get(queueKey);
+      const pending = queued?.pending ?? new Set<Promise<void>>();
+      const previous = queued?.completion ?? Promise.resolve();
+      const stop = overlayOwned ? new AbortController() : undefined;
+      if (stop) {
+        // A Stop still running for this overlay's previous request is bound to that request: once a
+        // new request starts, it may no longer update the overlay or hold up this request's Stop.
+        overlayStopInvocationsRef.current.get(commandId)?.abort(new Error("Request stopped."));
+        overlayStopInvocationsRef.current.delete(commandId);
+      }
+      // The caller's own signal (the overlay Stop command's), or this overlay request's.
+      const signal = stop?.signal ?? options?.signal;
+      // The last pending run reports warnings from all committed writes in this queue.
+      const writeWarningStatuses = queued?.writeWarningStatuses ?? [];
+      const superseded = () => !mountedRef.current || pending.size > 1;
       const failedStatus = (message: string) => [...writeWarningStatuses, `Plugin command failed: ${message}`].join(" ");
       const run = previous
         .catch(() => undefined)
         .then(async () => {
+          if (stop?.signal.aborted) return;
+          entry.started = true;
           // Collected per invocation: only this command's own selection reads can add to it.
           const selectionWarnings: string[] = [];
           pluginWriteWarningStatusesRef.current.set(commandId, writeWarningStatuses);
           let result: unknown;
           try {
-            result = await invokePluginCommand(commandId, { selectionWarnings, input: options?.input });
+            const deadline = stop && setTimeout(() => stop.abort(new Error("The request timed out.")), OVERLAY_REQUEST_TIMEOUT_MS);
+            try {
+              result = await invokePluginCommand(commandId, { selectionWarnings, input: options?.input, signal });
+            } finally {
+              clearTimeout(deadline);
+            }
           } finally {
             if (pluginWriteWarningStatusesRef.current.get(commandId) === writeWarningStatuses) {
               pluginWriteWarningStatusesRef.current.delete(commandId);
             }
           }
-          if (superseded()) return;
+          if (superseded() || signal?.aborted) return;
           const failure = pluginCommandFailure(result);
           if (failure) {
             setStatus(failedStatus(failure));
@@ -15205,25 +14687,30 @@ export function MainWindow({
           }
         })
         .catch((error: unknown) => {
-          if (superseded()) return;
+          if (superseded() || signal?.aborted) return;
           const message = error instanceof Error ? error.message : String(error);
           setStatus(failedStatus(message));
           if (analyzerOwned && owner) showAnalyzerNotice(owner.id, owner.name, message);
         });
       let tracked: Promise<void>;
       tracked = run.finally(() => {
-        if (pluginCommandQueuesRef.current.get(queueKey) === tracked) {
+        pending.delete(tracked);
+        const commandSettled = pluginCommandQueuesRef.current.get(commandKey)?.completion === tracked;
+        if (pluginCommandQueuesRef.current.get(queueKey)?.completion === tracked) {
           pluginCommandQueuesRef.current.delete(queueKey);
-          pluginCommandGenerationsRef.current.delete(queueKey);
-          pluginCommandLatestWriteWarningsRef.current.delete(queueKey);
-          if (mountedRef.current) {
-            setPendingPluginCommands(current => {
-              const next = new Set(current); next.delete(queueKey); return next;
-            });
+        }
+        if (commandSettled) {
+          pluginCommandQueuesRef.current.delete(commandKey);
+          if (mountedRef.current && stop) {
+            refreshPluginCommandQueues(current => current + 1);
           }
         }
       });
-      pluginCommandQueuesRef.current.set(queueKey, tracked);
+      pending.add(tracked);
+      const entry = { completion: tracked, pending, writeWarningStatuses, started: false, stop };
+      if (queueKey !== commandKey) pluginCommandQueuesRef.current.set(queueKey, entry);
+      pluginCommandQueuesRef.current.set(commandKey, entry);
+      if (stop) refreshPluginCommandQueues(current => current + 1);
       void tracked;
       return;
     }
@@ -15244,6 +14731,7 @@ export function MainWindow({
     pluginCommandExists,
     pluginRuntime.diagnostics,
     pluginRuntime.plugins,
+    pluginRuntime.runtime,
     publishAnalysisWindow,
     restoreDocumentHistory,
     showAnalyzerNotice
@@ -15251,7 +14739,7 @@ export function MainWindow({
 
   // Preserve the action's promise itself. Diagnostics never add an await or alter its outcome.
   const invoke = useMemo(() => {
-    return (commandId: string, options?: { input?: PluginCommandInput }) => {
+    return (commandId: string, options?: { input?: PluginCommandInput; signal?: AbortSignal }) => {
       if (!perfProbe) return invokeUnmeasured(commandId, options);
       const span = perfHook(() => perfProbe?.command(isForcedDocumentHistoryCommandId(commandId) ? stripForcedDocumentHistorySuffix(commandId) : commandId));
       if (pluginCommandExists(commandId)) perfHook(() => perfProbe?.registryExpected(span));
@@ -15276,6 +14764,44 @@ export function MainWindow({
       return { ok: false, message: error instanceof Error ? error.message : String(error) };
     }
   };
+  const stopOverlayRequest = (pluginId: string, commandId: string) => {
+    const commandKey = `command:${commandId}`;
+    const queued = pluginCommandQueuesRef.current.get(commandKey);
+    if (!queued?.stop || queued.stopping) return;
+    queued.stopping = true;
+    const request = queued.stop;
+    if (!queued.started) {
+      // No plugin handler has run. Release Send now, leaving the analyzer promise chain in order.
+      request.abort(new Error("Request stopped."));
+      queued.pending.delete(queued.completion);
+      pluginCommandQueuesRef.current.delete(commandKey);
+      refreshPluginCommandQueues(current => current + 1);
+      return;
+    }
+    // The plugin's Stop command runs bound to the request it stops (this one), never to whichever
+    // request is current when it settles: its signal expires with the fallback, and when the next
+    // request for this overlay starts, so a late Stop can neither update that request's overlay nor
+    // hold up its Stop behind this one in the Stop command's queue.
+    const stopInvocation = new AbortController();
+    const abort = () => {
+      request.abort(new Error("Request stopped."));
+      stopInvocation.abort(new Error("Request stopped."));
+      if (overlayStopInvocationsRef.current.get(commandId) === stopInvocation) overlayStopInvocationsRef.current.delete(commandId);
+    };
+    const stopCommand = assistantOverlayStopCommand(pluginRuntime.runtime.host.getPlugin(pluginId)?.manifest);
+    if (!stopCommand || !registry.get(stopCommand)?.enabled) {
+      abort();
+      return;
+    }
+    // The Assistant's command can also clear its own worker state. The host owns the deadline
+    // and can still cancel the request if that command stalls or no run handle was published.
+    const timer = setTimeout(abort, OVERLAY_STOP_GRACE_MS);
+    void queued.completion.then(() => clearTimeout(timer));
+    overlayStopInvocationsRef.current.set(commandId, stopInvocation);
+    void Promise.resolve(invokeCommandRef.current(stopCommand, { signal: stopInvocation.signal })).catch(() => {
+      if (!stopInvocation.signal.aborted) abort();
+    });
+  };
   const dispatchOverlayAction = async (pluginId: string, overlayId: string,
     request: PluginPanelActionRequest): Promise<PluginPanelActionResult> => {
     const runtime = pluginRuntime.runtime;
@@ -15284,8 +14810,11 @@ export function MainWindow({
     const overlay = declaration.overlay;
     const content = runtime.getCanvasOverlayContents().get(overlayId) ?? [];
     const prompt = canvasOverlayPrompt(overlay, content);
-    if (request.control === "prompt" && request.sectionId === prompt.id && prompt.disabled) {
-      return { ok: false, message: OVERLAY_BUSY_MESSAGE };
+    if (request.control === "prompt" && request.sectionId === prompt.id) {
+      if (pluginCommandQueuesRef.current.get(`command:${overlay.commandId}`)?.stop) {
+        return { ok: false, message: OVERLAY_BUSY_MESSAGE };
+      }
+      if (prompt.disabled) return { ok: false, message: OVERLAY_PROMPT_DISABLED_MESSAGE };
     }
     // Reuse the panel validator for live limits, controls and ownership. The overlay's top-level
     // command owns Send; its prompt.commandId is never trusted as an alternate submit route.
@@ -15301,15 +14830,16 @@ export function MainWindow({
     const { panelId: _panelId, ...input } = resolved.input;
     const parsed = PluginCommandInputSchema.safeParse({ ...input, source: "overlay", overlayId });
     if (!parsed.success) return { ok: false, message: "The overlay action is invalid." };
-    const queueKey = `command:${resolved.commandId}`;
-    if (request.control === "prompt" && pluginCommandQueuesRef.current.has(queueKey)) {
+    if (resolved.commandId === overlay.commandId && pluginCommandQueuesRef.current.get(`command:${overlay.commandId}`)?.stop) {
+      setStatus(OVERLAY_BUSY_MESSAGE);
       return { ok: false, message: OVERLAY_BUSY_MESSAGE };
     }
+    const queueKey = `command:${resolved.commandId}`;
     // Send acknowledges acceptance immediately so the next draft stays editable. Action buttons
     // instead settle with their command: focus recovery must cover its final content replacement,
     // including Stop. Different commands still run independently, so Stop never waits for Send.
     const accepted = await acceptPluginInput(resolved.commandId, parsed.data);
-    if (accepted.ok && request.control === "button") await pluginCommandQueuesRef.current.get(queueKey);
+    if (accepted.ok && request.control === "button") await pluginCommandQueuesRef.current.get(queueKey)?.completion;
     return accepted;
   };
 
@@ -16142,8 +15672,10 @@ export function MainWindow({
   }, [releaseGesturePointer]);
 
   // Snapshot previews enter history only on pointerup. Escape must also disarm the session
-  // and discard the deferred CSS preview used by graphics.
-  const cancelSelectionPointerGesture = useCallback((): string | undefined => {
+  // and discard the deferred CSS preview used by graphics. With a `pointerId` (a lost capture), only
+  // the gesture whose ref holds that pointer ends, with its own machine and readout; another gesture
+  // held on another pointer stays armed. No gesture on that pointer: nothing changes.
+  const cancelSelectionPointerGesture = useCallback((pointerId?: number): string | undefined => {
     const sessions = [
       [objectDragRef, "Move"],
       [nativePartDragRef, "Move"],
@@ -16159,17 +15691,32 @@ export function MainWindow({
     ] as const;
     for (const [ref, label] of sessions) {
       const drag = ref.current;
-      if (!drag) continue;
+      if (!drag || (pointerId !== undefined && drag.pointerId !== pointerId)) continue;
       ref.current = null;
       replacePresentDocument(drag.startDocument);
       clearObjectTransformPreview(drag.pointerId);
-      objectDragMachineRef.current = initialInteractionState();
-      objectRotateMachineRef.current = initialInteractionState();
-      groupTransformMachineRef.current = initialInteractionState();
-      setObjectResizeReadout(undefined);
-      setObjectRotateReadout(undefined);
-      setProjectedPlaneTiltReadout(undefined);
-      setNativeDoubleBondSidePreview(undefined);
+      if (pointerId === undefined) {
+        objectDragMachineRef.current = initialInteractionState();
+        objectRotateMachineRef.current = initialInteractionState();
+        groupTransformMachineRef.current = initialInteractionState();
+        setObjectResizeReadout(undefined);
+        setObjectRotateReadout(undefined);
+        setProjectedPlaneTiltReadout(undefined);
+        setNativeDoubleBondSidePreview(undefined);
+      } else {
+        // Both object move presses and the native-part press start the object-drag machine, so it is
+        // reset only while it still tracks this pointer. The other machines and readouts are one ref's own.
+        if ((ref === objectDragRef || ref === nativePartDragRef) && objectDragMachineRef.current.pointerId === pointerId) {
+          objectDragMachineRef.current = initialInteractionState();
+        }
+        if (ref === objectRotateDragRef) {
+          objectRotateMachineRef.current = initialInteractionState();
+          setObjectRotateReadout(undefined);
+        }
+        if (ref === groupTransformDragRef) groupTransformMachineRef.current = initialInteractionState();
+        if (ref === objectResizeDragRef) setObjectResizeReadout(undefined);
+        if (ref === nativeBondEditDragRef) setNativeDoubleBondSidePreview(undefined);
+      }
       releaseGesturePointer(drag.pointerId);
       setHoveredNativeAtom(undefined);
       assignHoveredNativeDeleteTarget(undefined);
@@ -16180,7 +15727,30 @@ export function MainWindow({
       setArrowEditTargetId(undefined);
       return `${label} canceled`;
     }
-    const region = selectionLassoRef.current ?? selectionMarqueeRef.current;
+    if (pointerId !== undefined) {
+      // Only the region this pointer holds ends, restoring the selection it saved at its press.
+      const lasso = selectionLassoRef.current;
+      const marquee = selectionMarqueeRef.current;
+      const heldRegion = lasso?.pointerId === pointerId ? lasso : marquee?.pointerId === pointerId ? marquee : undefined;
+      if (heldRegion) {
+        setSelectedNativeMoleculeParts(heldRegion.startNativeSelections);
+        if (heldRegion === lasso) {
+          selectionLassoRef.current = null;
+          lassoMachineRef.current = initialInteractionState();
+          setSelectionLasso(undefined);
+        } else {
+          selectionMarqueeRef.current = null;
+          marqueeMachineRef.current = initialInteractionState();
+          setSelectionMarquee(undefined);
+          setEraserSweepPreview(undefined);
+        }
+        releaseGesturePointer(heldRegion.pointerId);
+        assignHoveredNativeDeleteTarget(undefined);
+        setHoveredNativeAtom(undefined);
+        return "Selection canceled";
+      }
+    }
+    const region = pointerId === undefined ? selectionLassoRef.current ?? selectionMarqueeRef.current : undefined;
     if (region) {
       setSelectedNativeMoleculeParts(region.startNativeSelections);
       selectionLassoRef.current = null;
@@ -16195,10 +15765,10 @@ export function MainWindow({
       setHoveredNativeAtom(undefined);
       return "Selection canceled";
     }
-    if (nativeBondDragRef.current) {
-      const pointerId = nativeBondDragRef.current.pointerId;
+    const bondDrag = nativeBondDragRef.current;
+    if (bondDrag && (pointerId === undefined || bondDrag.pointerId === pointerId)) {
       nativeBondDragRef.current = null;
-      releaseGesturePointer(pointerId);
+      releaseGesturePointer(bondDrag.pointerId);
       setNativeDoubleBondSidePreview(undefined);
       assignHoveredNativeDeleteTarget(undefined);
       setFreeformNativeBond(undefined);
@@ -16217,6 +15787,134 @@ export function MainWindow({
     tapeMeasureDragRef.current = null;
     releaseGesturePointer(drag.pointerId);
   }, [releaseGesturePointer]);
+
+  /** Abandon an in-flight corner-radius drag, restoring its start document. False when none is held. */
+  const cancelGraphicCornerRadiusDrag = useCallback((): boolean => {
+    const graphicCornerRadiusDrag = graphicCornerRadiusDragRef.current;
+    if (!graphicCornerRadiusDrag) {
+      return false;
+    }
+    replacePresentDocument(graphicCornerRadiusDrag.startDocument);
+    graphicCornerRadiusDragRef.current = null;
+    setGraphicCornerRadiusReadout(undefined);
+    releaseGesturePointer(graphicCornerRadiusDrag.pointerId);
+    setStatus("Corner radius canceled");
+    return true;
+  }, [releaseGesturePointer, replacePresentDocument]);
+
+  /** Abandon an in-flight Pencil or Brush stroke, restoring its start document. False when none is held. */
+  const cancelFreehandArtDrag = useCallback((): boolean => {
+    const freehandArtDrag = freehandArtDragRef.current;
+    if (!freehandArtDrag) {
+      return false;
+    }
+    replacePresentDocument(freehandArtDrag.startDocument);
+    clearNativeFreehandArtDrag();
+    setStatus(freehandArtStatusLabel(freehandArtDrag.commandId));
+    return true;
+  }, [clearNativeFreehandArtDrag, replacePresentDocument]);
+
+  /** Abandon an in-flight 3D tilt, restoring its start document and part. False when none is held. */
+  const cancelProjectedPlaneTiltDrag = useCallback((): boolean => {
+    const projectedPlaneTiltDrag = projectedPlaneTiltDragRef.current;
+    if (!projectedPlaneTiltDrag) {
+      return false;
+    }
+    projectedPlaneTiltMachineRef.current = initialInteractionState();
+    if (!projectedPlaneTiltDrag.spin3dModel) replacePresentDocument(projectedPlaneTiltDrag.startDocument);
+    setSelectedNativeMoleculePart(projectedPlaneTiltDrag.target);
+    clearProjectedPlaneTiltDrag();
+    setProjectedPlaneTiltReadout(undefined);
+    setStatus("3D rotate canceled");
+    return true;
+  }, [clearProjectedPlaneTiltDrag, replacePresentDocument, setSelectedNativeMoleculePart]);
+
+  // Something outside the app (an app switch while the button is held) can take a held pointer away,
+  // so that no pointerup or pointercancel ever reaches the drag: its ref would stay set and Undo and
+  // Redo would stay refused. The gesture whose ref holds the lost pointer ends as its own cancel route
+  // ends it, with no Undo step (Q:undo-guard-stale-ref-after-capture-loss). Not a loss: an owner that
+  // left the document (the event goes to the document), and a capture the app moved to the page, the
+  // canvas region or another owner, which still holds or is about to hold the pointer. A Spin 3D tug
+  // settles as a release does, and the last queued Spin press is recorded as released. A normal release
+  // nulls each ref in its pointerup before the browser's own lostpointercapture, which then finds
+  // nothing to end.
+  useEffect(() => {
+    const endGestureOnLostCapture = (event: globalThis.PointerEvent) => {
+      // `replacePresentDocument` throws once quit is completing.
+      if (typeof event.pointerId !== "number" || quitMutationFrozenRef.current) return;
+      const pointerId = event.pointerId;
+      if (!(event.target instanceof Element) || !event.target.isConnected) return;
+      // Live: the owner the app captured the pointer on, the page or the canvas region still has it.
+      const stillCaptured = (id: number) => Boolean(pointerCaptureOwnersRef.current.get(id)?.hasPointerCapture?.(id) ||
+        pageRef.current?.hasPointerCapture?.(id) || canvasRegionRef.current?.hasPointerCapture?.(id));
+      if (stillCaptured(pointerId)) return;
+      // While another pointer holds a gesture, the loss does nothing: that gesture's preview may sit
+      // in this one's start document (or the reverse), so a cancel here could restore the other
+      // gesture's preview with no Undo step. This gesture stays armed and ends on its own pointerup,
+      // pointercancel or Escape, as before. A lasso or marquee region previews nothing in the document
+      // and does not count. Held means that pointer still has its capture: a gesture whose pointer
+      // already lost it (its release then went elsewhere) holds nothing and does not count.
+      const heldElsewhere = [...snapshotDragRefs, nativeBondDragRef, tapeMeasureDragRef, mechanismArrowDragRef,
+        bezierArtNodeDragRef, spin3dTugDragRef].some(ref => ref.current && ref.current.pointerId !== pointerId &&
+        stillCaptured(ref.current.pointerId));
+      const rotatePointerId = spinRotatePointerIdRef.current;
+      const lastQueuedPress = deferredSpinGesturesRef.current.at(-1);
+      if (heldElsewhere || (spin3dStateRef.current?.dragging && rotatePointerId !== undefined &&
+        rotatePointerId !== pointerId && stillCaptured(rotatePointerId)) ||
+        (lastQueuedPress && !lastQueuedPress.up && lastQueuedPress.down.pointerId !== pointerId &&
+          stillCaptured(lastQueuedPress.down.pointerId))) return;
+
+      // A held Spin 3D tug settles as its release does; a queued press that loses its capture is
+      // recorded as released at its last recorded position, and the ordinary replay decides what it does.
+      if (settleSpin3dTug(pointerId, "lost capture")) return;
+      const queuedPress = deferredSpinGesturesRef.current.at(-1);
+      if (queuedPress && queuedPress.down.pointerId === pointerId && !queuedPress.up) {
+        queuedPress.up = queuedPress.move ?? queuedPress.down;
+        logEngine3dDiagnostic(`lost capture ${pointerId}: queued press released`);
+        return;
+      }
+      if (nativePlacementDragRef.current?.pointerId === pointerId) {
+        cancelNativePlacementDrag();
+        return;
+      }
+      if (tapeMeasureDragRef.current?.pointerId === pointerId) {
+        setTapeMeasure(undefined);
+        clearTapeMeasureDrag();
+        setStatus("Measurement canceled");
+        return;
+      }
+      if (mechanismArrowDragRef.current?.pointerId === pointerId) {
+        cancelMechanismArrowDrag();
+        setStatus("Electron push arrow canceled");
+        return;
+      }
+      if (graphicCornerRadiusDragRef.current?.pointerId === pointerId) {
+        cancelGraphicCornerRadiusDrag();
+        return;
+      }
+      if (freehandArtDragRef.current?.pointerId === pointerId) {
+        cancelFreehandArtDrag();
+        return;
+      }
+      if (projectedPlaneTiltDragRef.current?.pointerId === pointerId) {
+        cancelProjectedPlaneTiltDrag();
+        return;
+      }
+      if (bezierArtNodeDragRef.current?.pointerId === pointerId) {
+        // As the page's pointercancel: the whole Pen path being drawn is abandoned.
+        const draw = pathArtDrawRef.current;
+        clearNativePathArtDraw();
+        if (draw) setStatus(pathArtDrawStatusLabel(draw.pathKind));
+        return;
+      }
+      const canceled = cancelSelectionPointerGesture(pointerId);
+      if (canceled) setStatus(canceled);
+    };
+    window.addEventListener("lostpointercapture", endGestureOnLostCapture, true);
+    return () => window.removeEventListener("lostpointercapture", endGestureOnLostCapture, true);
+  }, [cancelFreehandArtDrag, cancelGraphicCornerRadiusDrag, cancelMechanismArrowDrag, cancelNativePlacementDrag,
+    cancelProjectedPlaneTiltDrag, cancelSelectionPointerGesture, clearNativePathArtDraw, clearTapeMeasureDrag,
+    settleSpin3dTug, snapshotDragRefs]);
 
   useEffect(() => installPopoverEscapeRouting(() => Boolean(
     activeAtomLabelEditRef.current || activeTextEditObjectIdRef.current || tableCellEditRef.current
@@ -16342,22 +16040,14 @@ export function MainWindow({
       }
 
       if (event.key === "Escape" && graphicCornerRadiusDragRef.current) {
-        const graphicCornerRadiusDrag = graphicCornerRadiusDragRef.current;
         event.preventDefault();
-        replacePresentDocument(graphicCornerRadiusDrag.startDocument);
-        graphicCornerRadiusDragRef.current = null;
-        setGraphicCornerRadiusReadout(undefined);
-        releaseGesturePointer(graphicCornerRadiusDrag.pointerId);
-        setStatus("Corner radius canceled");
+        cancelGraphicCornerRadiusDrag();
         return;
       }
 
       if (event.key === "Escape" && freehandArtDragRef.current) {
-        const freehandArtDrag = freehandArtDragRef.current;
         event.preventDefault();
-        replacePresentDocument(freehandArtDrag.startDocument);
-        clearNativeFreehandArtDrag();
-        setStatus(freehandArtStatusLabel(freehandArtDrag.commandId));
+        cancelFreehandArtDrag();
         return;
       }
 
@@ -16393,14 +16083,8 @@ export function MainWindow({
       }
 
       if (event.key === "Escape" && projectedPlaneTiltDragRef.current) {
-        const projectedPlaneTiltDrag = projectedPlaneTiltDragRef.current;
         event.preventDefault();
-        projectedPlaneTiltMachineRef.current = initialInteractionState();
-        if (!projectedPlaneTiltDrag.spin3dModel) replacePresentDocument(projectedPlaneTiltDrag.startDocument);
-        setSelectedNativeMoleculePart(projectedPlaneTiltDrag.target);
-        clearProjectedPlaneTiltDrag();
-        setProjectedPlaneTiltReadout(undefined);
-        setStatus("3D rotate canceled");
+        cancelProjectedPlaneTiltDrag();
         return;
       }
 
@@ -16534,6 +16218,9 @@ export function MainWindow({
     cancelSelectionPointerGesture,
     cancelMechanismArrowDrag,
     cancelNativePlacementDrag,
+    cancelGraphicCornerRadiusDrag,
+    cancelFreehandArtDrag,
+    cancelProjectedPlaneTiltDrag,
     clearNativeFreehandArtDrag,
     clearNativePathArtDraw,
     clearProjectedPlaneTiltDrag,
@@ -17288,7 +16975,7 @@ export function MainWindow({
     const selected = getSelectedMolecule(nextDocument);
     const atomCount = selected?.atoms.length ?? 0;
     // Scoped: a standalone bond must not take a neighbouring molecule's loose charge mark.
-    commitDocumentChange(nextDocument, undefined, false, undefined, structureEditChemistry("draw this bond"));
+    commitDocumentChange(nextDocument, "Add Bond", false, undefined, structureEditChemistry("draw this bond"));
     setActiveEditorObjectId(undefined);
     setActiveTextEditObjectId(undefined);
     setActiveAtomLabelEdit(undefined);
@@ -17310,10 +16997,35 @@ export function MainWindow({
       ? applyNativeTemplatePlacementPlan(currentDocument, plan)
       : currentDocument;
     const changed = nextDocument !== currentDocument;
+    // An atom placement shares the clicked atom with the new ring. That is spiro only when the atom
+    // already sat on a ring (two of its neighbours still meet without it); on a chain the ring is
+    // simply attached (C-00 review).
+    const attachedRingUndoLabel = () => {
+      const molecule = target?.kind === "atom" ? findDocumentObject(currentDocument, target.objectId) : undefined;
+      if (molecule?.type !== "molecule" || target?.kind !== "atom") return "Attach Ring";
+      const neighbours = (atomId: string) => molecule.bonds.flatMap(bond => bond.fromAtomId === atomId ? [bond.toAtomId]
+        : bond.toAtomId === atomId ? [bond.fromAtomId] : []);
+      const starts = neighbours(target.atomId);
+      const onRing = starts.some((start, index) => {
+        const seen = new Set([target.atomId, start]);
+        for (const queue = [start]; queue.length > 0;) {
+          for (const next of neighbours(queue.pop()!)) {
+            if (seen.has(next)) continue;
+            if (starts.indexOf(next) > index) return true;
+            seen.add(next);
+            queue.push(next);
+          }
+        }
+        return false;
+      });
+      return onRing ? "Add Spiro Ring" : "Attach Ring";
+    };
     if (changed) {
       commitDocumentChangeWithPageFit(
         nextDocument,
-        plan?.fallbackReason ? `Placed ${nativeTemplateStatusLabel(templateId)} separately` : undefined,
+        plan?.fallbackReason ? `Placed ${nativeTemplateStatusLabel(templateId)} separately`
+          // Each placement names its own action, never the entry before it (C-00).
+          : plan?.kind === "standalone" ? "Add Ring" : plan?.kind === "attach-atom" ? attachedRingUndoLabel() : "Fuse Ring",
         // Scoped: a fused template changes the molecule it fuses onto, never any other one.
         undefined, undefined, structureEditChemistry("place this template")
       );
@@ -17537,7 +17249,7 @@ export function MainWindow({
       selected.atoms.length === previousMolecule.atoms.length &&
       selected.bonds.length > previousMolecule.bonds.length;
     if (nextDocument !== sourceDocument) {
-      commitDocumentChange(nextDocument, undefined, false, undefined, structureEditChemistry("draw this bond"));
+      commitDocumentChange(nextDocument, "Add Bond", false, undefined, structureEditChemistry("draw this bond"));
     }
     setActiveEditorObjectId(undefined);
     setActiveTextEditObjectId(undefined);
@@ -17946,10 +17658,13 @@ export function MainWindow({
       : drag.kind === "lone-pair" ? CHEMISTRY_EDIT : PRESERVE_CHEMISTRY;
     if (drag.kind === "template" || drag.kind === "orbital" || drag.kind === "bracket" ||
       (!drag.dragging && (drag.kind === "arrow" || drag.kind === "art-line"))) {
-      commitInsertionHistoryWithPageFit(drag.startDocument, placed, drag.kind === "bracket" ? `Draw ${drag.bracketKind} bracket pair` : undefined, chemistry);
+      commitInsertionHistoryWithPageFit(drag.startDocument, placed, drag.kind === "bracket" ? `Draw ${drag.bracketKind} bracket pair`
+        : drag.kind === "template" ? "Add Ring" : undefined, chemistry);
     } else {
       return commitDocumentHistoryFrom(drag.startDocument, placed, drag.kind === "lone-pair"
-        ? electronMarkUndoLabel(drag.startDocument, placed, { kind: "lone-pair" }) : undefined, undefined, chemistry);
+        ? electronMarkUndoLabel(drag.startDocument, placed, { kind: "lone-pair" })
+        : drag.kind === "single-bond" ? "Add Bond"
+        : drag.kind === "chain" ? "Add Chain" : undefined, undefined, chemistry);
     }
     return true;
   }, [commitDocumentHistoryFrom, commitInsertionHistoryWithPageFit, nativePlacementDocumentFromDrag, replacePresentDocument]);
@@ -18896,7 +18611,7 @@ export function MainWindow({
     const changed = !session.rotationRefusal &&
       commitLiveInputPreview(session.startDocument, rotatedType === "electron-mark" ? "Rotate electron mark" : undefined);
     if (changed) {
-      documentUndoLabelsRef.current.set(documentHistoryRef.current.present, rotateLabel);
+      claimDocumentUndoLabel(documentHistoryRef.current.present, rotateLabel);
     }
     updateRotationInput(undefined);
     setObjectRotateReadout(undefined);
@@ -18904,7 +18619,7 @@ export function MainWindow({
     setStatus(session.rotationRefusal ??
       [changed ? "Rotation applied" : "Rotation unchanged", ...new Set(session.warnings ?? [])].join(" "));
     return changed;
-  }, [commitLiveInputPreview, updateRotationInput]);
+  }, [claimDocumentUndoLabel, commitLiveInputPreview, updateRotationInput]);
   handleRotationInputKeepRef.current = handleRotationInputKeep;
   handleRotationInputCancelRef.current = handleRotationInputCancel;
 
@@ -19101,7 +18816,8 @@ export function MainWindow({
       return false;
     }
 
-    const undoLabel = findDocumentObject(drag.startDocument, drag.objectId)?.type === "electron-mark" ? "Resize electron mark" : undefined;
+    const resizedType = findDocumentObject(drag.startDocument, drag.objectId)?.type;
+    const undoLabel = resizedType === "electron-mark" ? "Resize electron mark" : resizedType === "molecule" ? "Resize molecule" : "Resize object";
     const chemistry = selectionTransformChemistry("resize", independentlyMovedMarkIds);
     // Enlarging past the page edge asks the same Enlarge / Keep Page Size question as pasting or
     // placing a large structure (owner rule 2026-11-27): the page grows (shifting content when
@@ -19187,7 +18903,7 @@ export function MainWindow({
       return false;
     }
 
-    commitDocumentHistoryFrom(drag.startDocument, resized);
+    commitDocumentHistoryFrom(drag.startDocument, resized, "Resize text box");
     return true;
   }, [commitDocumentHistoryFrom, replacePresentDocument, resizeTextDocumentFromDrag]);
 
@@ -25031,13 +24747,15 @@ export function MainWindow({
               transcriptSource={pluginRuntime.runtime}
               contentSource={pluginRuntime.runtime}
               openSource={pluginRuntime.runtime}
-              requestPending={pendingPluginCommands.has(`command:${overlay.commandId}`)}
+              onStop={pluginCommandQueuesRef.current.get(`command:${overlay.commandId}`)?.stop
+                ? () => stopOverlayRequest(pluginId, overlay.commandId) : undefined}
+              stopCommandId={assistantOverlayStopCommand(manifest)}
               documentState={document}
               onAction={request => dispatchOverlayAction(pluginId, overlay.id, request)}
               onInitialize={openCommandId ? async () => {
                 const queueKey = `command:${openCommandId}`;
                 if (!pluginCommandQueuesRef.current.has(queueKey)) await invokeCommandRef.current(openCommandId);
-                await pluginCommandQueuesRef.current.get(queueKey);
+                await pluginCommandQueuesRef.current.get(queueKey)?.completion;
               } : undefined}
               onFocusDrawing={() => canvasRegionRef.current?.focus({ preventScroll: true })}
               panelTitle={panel?.title}
@@ -25136,11 +24854,13 @@ export function MainWindow({
               title={spin3dErrorMessage ?? (interactive3dWorkspace ? interactive3dWorkspaceStatusText({
                 status: interactive3dWorkspace.status, energyLabel: interactive3dWorkspace.energyLabel,
                 warnings: interactive3dWorkspace.session?.warnings ?? []
-              }) : statusMessageTitle(hoveredNativeWarning ?? status, fileWarningsTooltip(warningReports)))}>
+              }) : !hoveredNativeWarning && handoffStatusLines
+                ? status : statusMessageTitle(hoveredNativeWarning ?? status, fileWarningsTooltip(warningReports)))}>
               {spin3dErrorMessage ?? (interactive3dWorkspace
                 ? <Interactive3dWorkspaceStatus status={interactive3dWorkspace.status}
                     energyLabel={interactive3dWorkspace.energyLabel} warnings={interactive3dWorkspace.session?.warnings ?? []} />
-                : hoveredNativeWarning ?? status)}
+                : hoveredNativeWarning ?? (handoffStatusLines ? handoffStatusLines.map((line, index) =>
+                  <span key={index} className="status-message-line">{line}</span>) : status))}
             </span>
             {openWarnings ? (
               <button
@@ -25282,8537 +25002,8 @@ export function MainWindow({
   );
 }
 
-function applyObjectStyleCommandToMoleculeRings(
-  currentDocument: ChemDraftDocument,
-  commandId: string,
-  target: GraphicStylePaintTarget,
-  ringTargets: readonly NativeMoleculeRingTarget[]
-): ObjectStyleCommandApplyResult {
-  const unsupportedRingResult = (message: string): ObjectStyleCommandApplyResult => ({
-    document: currentDocument,
-    handled: true,
-    targeted: false,
-    message
-  });
-
-  const applyToRings = (
-    update: (document: ChemDraftDocument, target: NativeMoleculeRingTarget) => ChemDraftDocument,
-    singularMessage: string,
-    pluralMessage: string
-  ): ObjectStyleCommandApplyResult => ({
-    document: ringTargets.reduce(update, currentDocument),
-    handled: true,
-    targeted: ringTargets.length > 0,
-    message: ringTargets.length === 1 ? singularMessage : pluralMessage
-  });
-
-  const noneCommand = objectStyleNoneCommands.find((command) => command.id === commandId);
-  if (noneCommand) {
-    return noneCommand.target === "fill"
-      ? applyToRings(
-          (nextDocument, ringTarget) => applyMoleculeRingFillNone(nextDocument, ringTarget),
-          "Removed selected ring fill",
-          `Removed ${ringTargets.length} selected ring fills`
-        )
-      : unsupportedRingResult("Selected rings do not have an Art stroke");
-  }
-
-  const paintType = objectPaintTypeForCommand(commandId);
-  if (paintType) {
-    if (target !== "fill") {
-      return unsupportedRingResult("Selected rings do not have an Art stroke");
-    }
-    if (paintType === "none") {
-      return applyToRings(
-        (nextDocument, ringTarget) => applyMoleculeRingFillNone(nextDocument, ringTarget),
-        "Removed selected ring fill",
-        `Removed ${ringTargets.length} selected ring fills`
-      );
-    }
-    if (paintType === "solid") {
-      return applyToRings(
-        (nextDocument, ringTarget) => applyMoleculeRingFillColor(
-          nextDocument,
-          ringTarget,
-          moleculeRingSolidFallbackColor(currentDocument, ringTarget)
-        ),
-        "Updated selected ring fill paint",
-        `Updated ${ringTargets.length} selected ring fill paints`
-      );
-    }
-    return unsupportedRingResult("Selected rings support solid fill only");
-  }
-
-  const opacity = objectOpacityForCommand(commandId);
-  if (opacity) {
-    return opacity.key === "fillOpacity"
-      ? applyToRings(
-          (nextDocument, ringTarget) => applyMoleculeRingFillOpacity(nextDocument, ringTarget, opacity.value),
-          "Updated selected ring fill opacity",
-          `Updated ${ringTargets.length} selected ring fill opacities`
-        )
-      : unsupportedRingResult("Selected rings do not have object opacity");
-  }
-
-  const disabledEffectKind = objectEffectDisableForCommand(commandId);
-  if (disabledEffectKind) {
-    return applyToRings(
-      (nextDocument, ringTarget) => deactivateMoleculeRingEffect(nextDocument, ringTarget, disabledEffectKind),
-      `Disabled selected ring ${disabledEffectKind} effect`,
-      `Disabled ${ringTargets.length} selected ring ${disabledEffectKind} effects`
-    );
-  }
-
-  const effectKind = objectEffectForCommand(commandId);
-  if (effectKind) {
-    return applyToRings(
-      (nextDocument, ringTarget) => applyMoleculeRingEffect(nextDocument, ringTarget, effectKind),
-      effectKind === "none" ? "Cleared selected ring effects" : `Applied selected ring ${effectKind} effect`,
-      effectKind === "none"
-        ? `Cleared ${ringTargets.length} selected ring effects`
-        : `Applied ${ringTargets.length} selected ring ${effectKind} effects`
-    );
-  }
-
-  const effectColor = objectEffectColorForCommand(commandId);
-  if (effectColor) {
-    return applyToRings(
-      (nextDocument, ringTarget) =>
-        applyMoleculeRingEffectColor(nextDocument, ringTarget, effectColor.effectKind, effectColor.color),
-      `Updated selected ring ${effectColor.effectKind} color`,
-      `Updated ${ringTargets.length} selected ring ${effectColor.effectKind} colors`
-    );
-  }
-
-  const effectOpacity = objectEffectOpacityForCommand(commandId);
-  if (effectOpacity) {
-    return applyToRings(
-      (nextDocument, ringTarget) =>
-        applyMoleculeRingEffectOpacity(nextDocument, ringTarget, effectOpacity.effectKind, effectOpacity.opacity),
-      `Updated selected ring ${effectOpacity.effectKind} opacity`,
-      `Updated ${ringTargets.length} selected ring ${effectOpacity.effectKind} opacities`
-    );
-  }
-
-  const effectSize = objectEffectSizeForCommand(commandId);
-  if (effectSize) {
-    return applyToRings(
-      (nextDocument, ringTarget) =>
-        applyMoleculeRingEffectSize(nextDocument, ringTarget, effectSize.effectKind, effectSize.size),
-      `Updated selected ring ${effectSize.effectKind} size`,
-      `Updated ${ringTargets.length} selected ring ${effectSize.effectKind} sizes`
-    );
-  }
-
-  const selectedColor = objectColorForCommand(commandId);
-  if (selectedColor) {
-    return target === "fill"
-      ? applyToRings(
-          (nextDocument, ringTarget) => applyMoleculeRingFillColor(nextDocument, ringTarget, selectedColor),
-          "Updated selected ring fill",
-          `Updated ${ringTargets.length} selected ring fills`
-        )
-      : unsupportedRingResult("Selected rings do not have an Art stroke");
-  }
-
-  return { document: currentDocument, handled: false, targeted: false, message: "" };
-}
-
-function objectStyleResultWithRingOverrideChoice(
-  currentDocument: ChemDraftDocument,
-  result: ObjectStyleCommandApplyResult,
-  moleculeObjectIds: readonly string[],
-  mode: ObjectStyleRingOverrideMode
-): ObjectStyleCommandApplyResult {
-  if (!result.handled || !result.targeted) {
-    return result;
-  }
-
-  const objectIdsWithRingOverrides = moleculeObjectIdsWithRingOverrides(currentDocument, moleculeObjectIds);
-  if (objectIdsWithRingOverrides.length === 0) {
-    return result;
-  }
-
-  if (mode === "clear") {
-    return {
-      ...result,
-      document: clearMoleculeRingStyles(result.document, objectIdsWithRingOverrides),
-      message: `${result.message}; cleared ring overrides`
-    };
-  }
-
-  if (mode === "keep") {
-    return result;
-  }
-
-  return {
-    ...result,
-    document: currentDocument,
-    needsRingOverrideChoice: true,
-    ringOverrideObjectIds: objectIdsWithRingOverrides
-  };
-}
-
-function moleculeObjectIdsWithRingOverrides(
-  document: ChemDraftDocument,
-  objectIds: readonly string[]
-): string[] {
-  return objectIds.filter((objectId) => {
-    const object = findDocumentObject(document, objectId);
-    if (object?.type !== "molecule") {
-      return false;
-    }
-
-    const ringStyles = object.style.ringStyles;
-    return Boolean(
-      ringStyles &&
-      typeof ringStyles === "object" &&
-      !Array.isArray(ringStyles) &&
-      Object.keys(ringStyles).length > 0
-    );
-  });
-}
-
-function moleculeRingSolidFallbackColor(
-  document: ChemDraftDocument,
-  target: NativeMoleculeRingTarget
-): string {
-  const object = findDocumentObject(document, target.objectId);
-  if (object?.type !== "molecule") {
-    return "#111111";
-  }
-
-  const ringStyle = moleculeRingStyleRecord(object.style.ringStyles, target.ringKey);
-  const ringPaint = graphicPaintRecordColor(ringStyle.fillPaint);
-  if (ringPaint) {
-    return ringPaint;
-  }
-
-  const ringFillColor = metadataStyleString(ringStyle.fillColor);
-  if (ringFillColor && ringFillColor.toLowerCase() !== "none") {
-    return ringFillColor;
-  }
-
-  const objectPaint = graphicPaintRecordColor(object.style.fillPaint);
-  if (objectPaint) {
-    return objectPaint;
-  }
-
-  const objectFillColor = metadataStyleString(object.style.fillColor);
-  return objectFillColor && objectFillColor.toLowerCase() !== "none"
-    ? objectFillColor
-    : "#111111";
-}
-
-function moleculeRingStyleRecord(value: unknown, ringKey: string): Record<string, unknown> {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    return {};
-  }
-
-  const style = (value as Record<string, unknown>)[ringKey];
-  return style && typeof style === "object" && !Array.isArray(style)
-    ? style as Record<string, unknown>
-    : {};
-}
-
-function graphicPaintRecordColor(value: unknown): string | undefined {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    return undefined;
-  }
-
-  const paint = value as Record<string, unknown>;
-  return paint.kind === "solid" ? metadataStyleString(paint.color) : undefined;
-}
-
-function metadataStyleString(value: unknown): string | undefined {
-  return typeof value === "string" ? value : undefined;
-}
-
-interface MoleculeStyleOverridePromptProps {
-  objectCount: number;
-  onKeep: () => void;
-  onClear: () => void;
-  onCancel: () => void;
-}
-
-function MoleculeStyleOverridePrompt({
-  objectCount,
-  onKeep,
-  onClear,
-  onCancel
-}: MoleculeStyleOverridePromptProps) {
-  const moleculeLabel = objectCount === 1 ? "This molecule has" : "These molecules have";
-  const prompt = useNativePrompt({
-    title: "Per-Ring Attributes",
-    message: `${moleculeLabel} per-ring attributes from the Molecule Inspector. Whole-molecule appearance changes can either keep those ring overrides or clear them for a uniform molecule.\n\nClearing per-ring attributes removes them from the whole selected molecule. Use Undo to restore them.`,
-    kind: "warning",
-    choices: [
-      { id: "keep", label: "Keep Overrides" },
-      { id: "clear", label: "Clear Overrides", destructive: true },
-      { id: "cancel", label: "Cancel", cancel: true }
-    ]
-  }, (choice) => {
-    if (choice === "keep") onKeep();
-    else if (choice === "clear") onClear();
-    else onCancel();
-  }, "ring-overrides");
-  if (!prompt.visible) return null;
-
-  return (
-    <div
-      aria-label="Per-ring appearance attributes"
-      aria-modal="true"
-      role="dialog"
-      style={exportDialogBackdropStyle}
-      onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); prompt.choose("cancel"); } }}
-    >
-      <section style={exportDialogPanelStyle}>
-        <div style={exportDialogHeaderStyle}>
-          <h2 style={exportDialogTitleStyle}>Per-Ring Attributes</h2>
-        </div>
-        <p style={exportDialogHintStyle}>
-          {moleculeLabel} per-ring attributes from the Molecule Inspector. Whole-molecule appearance changes can either keep those ring overrides or clear them for a uniform molecule.
-        </p>
-        <p style={exportDialogWarningStyle}>
-          Clearing per-ring attributes removes them from the whole selected molecule. Use Undo to restore them.
-        </p>
-        <div style={exportDialogFooterStyle}>
-          <button autoFocus type="button" style={exportDialogButtonStyle} onClick={() => prompt.choose("cancel")}>
-            Cancel
-          </button>
-          <button type="button" style={exportDialogButtonStyle} onClick={() => prompt.choose("keep")}>
-            Keep Overrides
-          </button>
-          <button type="button" style={exportDialogPrimaryButtonStyle} onClick={() => prompt.choose("clear")}>
-            Clear Overrides
-          </button>
-        </div>
-      </section>
-    </div>
-  );
-}
-
-interface ImportedPageFitPromptProps {
-  recommendation: ImportedPageFitPromptState;
-  onKeep: () => void;
-  onResize: () => void;
-}
-
-function ImportedPageFitPrompt({ recommendation, onKeep, onResize }: ImportedPageFitPromptProps) {
-  const currentLabel = pageFitPromptLayoutLabel(recommendation.currentPageTitle, recommendation.currentOrientation);
-  const recommendedLabel = pageFitRecommendedLabel(recommendation);
-  const overflow = [
-    recommendation.overflowLeftPx > 0 ? `${Math.ceil(recommendation.overflowLeftPx)} px left of the page` : undefined,
-    recommendation.overflowTopPx > 0 ? `${Math.ceil(recommendation.overflowTopPx)} px above the page` : undefined,
-    recommendation.overflowRightPx > 0 ? `${Math.ceil(recommendation.overflowRightPx)} px wider` : undefined,
-    recommendation.overflowBottomPx > 0 ? `${Math.ceil(recommendation.overflowBottomPx)} px taller` : undefined
-  ].filter(Boolean).join(" and ");
-
-  const prompt = useNativePrompt({
-    title: "Imported Content Exceeds Page",
-    serializationKey: "imported-page-fit",
-    message: `${recommendation.displayName} extends beyond ${currentLabel}${overflow ? ` by about ${overflow}` : ""}.\n\nChange the page to ${recommendedLabel} to fit the imported content?`,
-    kind: "warning",
-    choices: [
-      { id: "resize", label: `Use ${recommendedLabel} Page` },
-      { id: "keep", label: "Cancel", cancel: true }
-    ]
-  }, (choice) => { if (choice === "resize") onResize(); else onKeep(); }, recommendation.requestId);
-  if (!prompt.visible) return null;
-
-  return (
-    <div
-      aria-label="Imported content page size"
-      aria-modal="true"
-      role="dialog"
-      style={exportDialogBackdropStyle}
-      onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); prompt.choose("keep"); } }}
-    >
-      <section style={exportDialogPanelStyle}>
-        <div style={exportDialogHeaderStyle}>
-          <h2 style={exportDialogTitleStyle}>Imported Content Exceeds Page</h2>
-        </div>
-        <p style={exportDialogHintStyle}>
-          {recommendation.displayName} extends beyond {currentLabel}{overflow ? ` by about ${overflow}` : ""}.
-        </p>
-        <p style={exportDialogHintStyle}>
-          Change the page to {recommendedLabel} to fit the imported content?
-        </p>
-        <div style={exportDialogFooterStyle}>
-          <button autoFocus type="button" style={exportDialogButtonStyle} onClick={() => prompt.choose("keep")}>
-            Cancel
-          </button>
-          <button type="button" style={exportDialogPrimaryButtonStyle} onClick={() => prompt.choose("resize")}>
-            Use {recommendedLabel} Page
-          </button>
-        </div>
-      </section>
-    </div>
-  );
-}
-
-function pageFitPromptLayoutLabel(pageTitle: string, orientation: "portrait" | "landscape"): string {
-  return `${pageTitle} ${orientation === "landscape" ? "Landscape" : "Portrait"}`;
-}
-
-/** The recommended-size label: a custom title already carries its dimensions, so the
- *  portrait/landscape suffix (meaningful only for presets) is omitted for it. */
-function pageFitRecommendedLabel(recommendation: ImportedPageFitRecommendation): string {
-  return recommendation.recommendedPresetId === "custom"
-    ? recommendation.recommendedPageTitle
-    : pageFitPromptLayoutLabel(recommendation.recommendedPageTitle, recommendation.recommendedOrientation);
-}
-
-export function createDefaultExportDialogState(
-  document: ChemDraftDocument,
-  destinationDirectory?: string,
-  savedDocumentPath?: string
-): ExportDialogState {
-  const descriptor = getExportFormatDescriptor("pdf");
-  const filename = createExportFilename(document, descriptor.extensions[0] ?? descriptor.id, savedDocumentPath);
-  return {
-    format: descriptor.id,
-    filename,
-    destinationPath: nativePathJoin(destinationDirectory, filename),
-    svg: {
-      includeWarnings: true,
-      includePageGuides: false
-    },
-    pdf: {
-      compress: true,
-      includePageGuides: false,
-      page: "current",
-      pdfType: "vector",
-      background: "white"
-    },
-    raster: {
-      scale: 1,
-      background: "white",
-      jpegQuality: 90,
-      maxDimensionPx: 8192
-    },
-    cdxml: {
-      creationProgram: "ChemDraft"
-    },
-    busy: false
-  };
-}
-
-const exportDialogBackdropStyle: CSSProperties = {
-  alignItems: "center",
-  background: "rgba(12, 18, 24, 0.22)",
-  display: "flex",
-  inset: 0,
-  justifyContent: "center",
-  padding: 24,
-  position: "absolute",
-  zIndex: 1200
-};
-
-const exportDialogPanelStyle: CSSProperties = {
-  background: "#f7f9fb",
-  border: "1px solid #b7c1ca",
-  borderRadius: 8,
-  boxShadow: "0 18px 48px rgba(20, 30, 40, 0.22)",
-  color: "#18212a",
-  display: "grid",
-  gap: 8,
-  maxHeight: "calc(100vh - 64px)",
-  maxWidth: "calc(100vw - 48px)",
-  overflow: "auto",
-  padding: 16,
-  width: 480
-};
-
-const exportDialogHeaderStyle: CSSProperties = {
-  alignItems: "center",
-  display: "flex",
-  justifyContent: "space-between",
-  marginBottom: 4
-};
-
-const exportDialogTitleStyle: CSSProperties = {
-  fontSize: 16,
-  fontWeight: 650,
-  lineHeight: 1.2,
-  margin: 0
-};
-
-const exportDialogHintStyle: CSSProperties = {
-  color: "#52606d",
-  fontSize: 12,
-  lineHeight: 1.3,
-  margin: "0 0 2px"
-};
-
-const exportDialogWarningStyle: CSSProperties = {
-  ...exportDialogHintStyle,
-  color: "#875300"
-};
-
-const exportDialogFooterStyle: CSSProperties = {
-  display: "flex",
-  gap: 8,
-  justifyContent: "flex-end",
-  marginTop: 10
-};
-
-const exportDialogButtonStyle: CSSProperties = {
-  background: "#ffffff",
-  border: "1px solid #aeb8c2",
-  borderRadius: 6,
-  color: "#18212a",
-  font: "inherit",
-  fontSize: 13,
-  minHeight: 30,
-  padding: "4px 12px"
-};
-
-const exportDialogPrimaryButtonStyle: CSSProperties = {
-  ...exportDialogButtonStyle,
-  background: "#1967d2",
-  borderColor: "#1967d2",
-  color: "#ffffff"
-};
-
-function clamp(value: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, value));
-}
-
-function markFrame<T>(label: string, fn: () => T): T {
-  const perf = typeof performance !== "undefined" ? performance : undefined;
-  const start = perf?.now();
-  try {
-    return fn();
-  } finally {
-    if (start !== undefined) {
-      const elapsed = perf!.now() - start;
-      if (elapsed > 8) {
-        console.warn(`[perf] ${label}: ${elapsed.toFixed(1)}ms`);
-      }
-    }
-  }
-}
-
-function clientPointDistance(left: ClientPoint, right: ClientPoint): number {
-  return Math.hypot(left.x - right.x, left.y - right.y);
-}
-
-function freehandPointFromPointerEvent(point: ClientPoint, event: Pick<ObjectPointerEvent, "pressure">): GraphicFreehandPoint {
-  const pressure = typeof event.pressure === "number" && Number.isFinite(event.pressure) && event.pressure > 0
-    ? clamp(event.pressure, 0, 1)
-    : 0.5;
-  return {
-    x: point.x,
-    y: point.y,
-    pressure
-  };
-}
-
-function appendFreehandDragPoint(drag: FreehandArtDragState, point: GraphicFreehandPoint): void {
-  const previous = drag.points[drag.points.length - 1];
-  if (
-    previous &&
-    Math.hypot(previous.x - point.x, previous.y - point.y) < 0.75 &&
-    Math.abs((previous.pressure ?? 0.5) - (point.pressure ?? 0.5)) < 0.01
-  ) {
-    return;
-  }
-  drag.points.push(point);
-}
-
-function resetFreehandArtPreviewPath(path: SVGPathElement | null): void {
-  if (!path) {
-    return;
-  }
-
-  path.removeAttribute("d");
-  path.removeAttribute("stroke");
-  path.removeAttribute("stroke-width");
-  path.removeAttribute("data-active");
-}
-
-function freehandArtPreviewPathD(points: readonly GraphicFreehandPoint[]): string {
-  const [first, ...rest] = points;
-  if (!first) {
-    return "";
-  }
-
-  if (rest.length === 0) {
-    return `M ${formatSvgNumber(first.x)} ${formatSvgNumber(first.y)} L ${formatSvgNumber(first.x + 0.01)} ${formatSvgNumber(first.y)}`;
-  }
-
-  return [
-    `M ${formatSvgNumber(first.x)} ${formatSvgNumber(first.y)}`,
-    ...rest.map((point) => `L ${formatSvgNumber(point.x)} ${formatSvgNumber(point.y)}`)
-  ].join(" ");
-}
-
-function pathArtPreviewPathD(preview: PathArtPreviewState): string {
-  const nodes = preview.nodes.map((node) => ({ ...node }));
-  const lastNode = nodes[nodes.length - 1];
-  if (
-    preview.latestPoint &&
-    (!lastNode || clientPointDistance(lastNode.point, preview.latestPoint) >= 0.75)
-  ) {
-    nodes.push({ point: preview.latestPoint });
-  }
-
-  const [first, ...rest] = nodes;
-  if (!first) {
-    return "";
-  }
-
-  if (rest.length === 0) {
-    return `M ${formatSvgNumber(first.point.x)} ${formatSvgNumber(first.point.y)} L ${formatSvgNumber(first.point.x + 0.01)} ${formatSvgNumber(first.point.y)}`;
-  }
-
-  const commands = [`M ${formatSvgPreviewPoint(first.point)}`];
-  for (let index = 1; index < nodes.length; index += 1) {
-    commands.push(pathArtPreviewSegmentCommand(preview.pathKind, nodes[index - 1]!, nodes[index]!));
-  }
-  if (preview.closed) {
-    const last = nodes[nodes.length - 1]!;
-    if (preview.pathKind === "bezier" && (last.outControl || first.inControl)) {
-      commands.push(pathArtPreviewSegmentCommand(preview.pathKind, last, first));
-    }
-    commands.push("Z");
-  }
-  return commands.join(" ");
-}
-
-function pathArtPreviewControlPlans(preview: PathArtPreviewState): Array<{
-  anchor: ClientPoint;
-  index: number;
-  kind: "in" | "out";
-  point: ClientPoint;
-}> {
-  if (preview.pathKind !== "bezier") {
-    return [];
-  }
-
-  return preview.nodes.flatMap((node, index) => [
-    node.inControl ? {
-      anchor: node.point,
-      index,
-      kind: "in" as const,
-      point: node.inControl
-    } : undefined,
-    node.outControl ? {
-      anchor: node.point,
-      index,
-      kind: "out" as const,
-      point: node.outControl
-    } : undefined
-  ].filter((control): control is {
-    anchor: ClientPoint;
-    index: number;
-    kind: "in" | "out";
-    point: ClientPoint;
-  } => control !== undefined));
-}
-
-function pathArtPreviewSegmentCommand(
-  pathKind: PathArtDrawKind,
-  startNode: PathArtDrawNode,
-  endNode: PathArtDrawNode
-): string {
-  if (pathKind === "bezier" && (startNode.outControl || endNode.inControl)) {
-    return [
-      "C",
-      formatSvgPreviewPoint(startNode.outControl ?? startNode.point),
-      formatSvgPreviewPoint(endNode.inControl ?? endNode.point),
-      formatSvgPreviewPoint(endNode.point)
-    ].join(" ");
-  }
-
-  return `L ${formatSvgPreviewPoint(endNode.point)}`;
-}
-
-function formatSvgPreviewPoint(point: ClientPoint): string {
-  return `${formatSvgNumber(point.x)} ${formatSvgNumber(point.y)}`;
-}
-
-function pathCloseTolerance(scale: number): number {
-  return Math.max(6, 10 / Math.max(scale, 0.1));
-}
-
-function penControlDragThreshold(scale: number): number {
-  return Math.max(4, PEN_CONTROL_DRAG_THRESHOLD_PX / Math.max(scale, 0.1));
-}
-
-function graphicObjectIdsForCssDragPreview(drag: ObjectDragState): string[] | undefined {
-  const objectIds = drag.groupObjectIds && drag.groupObjectIds.length > 1
-    ? [...drag.groupObjectIds]
-    : [drag.objectId];
-  return objectIds.every((objectId) => findDocumentObject(drag.startDocument, objectId)?.type === "graphic")
-    ? objectIds
-    : undefined;
-}
-
-/** Include group descendants and the atom-anchored marks carried by the move commit. */
-function objectIdsForRetainedMovePreview(drag: ObjectDragState): string[] {
-  const objects = drag.startDocument.pages[0].objects;
-  const ids = new Set(resolveGroupedDocumentObjectIds(objects, drag.groupObjectIds ?? [drag.objectId]));
-  const atomsByMolecule = new Map(objects.flatMap(object => object.type === "molecule" && ids.has(object.id)
-    ? [[object.id, new Set(object.atoms.map(atom => atom.id))] as const] : []));
-  for (const object of objects) {
-    if (object.type === "electron-mark" && object.anchor.kind === "atom" &&
-      object.anchor.objectId && object.anchor.atomId &&
-      atomsByMolecule.get(object.anchor.objectId)?.has(object.anchor.atomId)) ids.add(object.id);
-  }
-  return [...ids];
-}
-
-function mechanismArrowIdsForMovePreview(page: DocumentPage, movedObjectIds: readonly string[]): string[] {
-  const moved = new Set(movedObjectIds);
-  return page.objects.flatMap(object => object.type === "mechanism-arrow" &&
-    (moved.has(object.id) || [object.source, object.target].some(anchor =>
-      anchor.kind !== "point" && anchor.objectId !== undefined && moved.has(anchor.objectId))) ? [object.id] : []);
-}
-
-type RetainedObjectMoveTarget = {
-  element: HTMLElement | SVGElement;
-  svg: boolean;
-  transform: string | null;
-  translate: string;
-};
-
-function retainedObjectMoveTargets(
-  page: HTMLElement | null,
-  objectIds: readonly string[],
-  arrowFragments?: ReadonlyMap<string, readonly PageSvgElementFragment[]>
-): RetainedObjectMoveTarget[] {
-  if (!page) return [];
-  const ids = new Set(objectIds);
-  // Collect once per gesture, scoped to this page. Descendant bond/atom catchers ride
-  // with their paint wrapper; translating them individually would apply the delta twice.
-  // An object's chrome (in the page) and its handle copy (beside it) both ride along.
-  const owner = (element: Element) => element.getAttribute("data-object-controls") ?? element.getAttribute("data-object-chrome");
-  return [...page.querySelectorAll<HTMLElement | SVGElement>(
-    ".document-object[data-object-id], [data-object-controls], [data-object-chrome], [data-page-svg-object-visual], [data-group-selection]"
-  )].filter(element => !arrowFragments?.has(element.getAttribute("data-page-svg-object-visual") ??
-    owner(element) ?? element.getAttribute("data-object-id") ?? "") &&
-    (ids.has(element.getAttribute("data-object-id") ??
-    owner(element) ?? element.getAttribute("data-page-svg-object-visual") ?? "") ||
-    (objectIds.length > 1 && element.hasAttribute("data-group-selection"))))
-    .map(element => ({ element, svg: element.hasAttribute("data-page-svg-object-visual"),
-      transform: element.getAttribute("transform"), translate: element.style.translate }));
-}
-
-function translateRetainedObjectMoveTargets(targets: readonly RetainedObjectMoveTarget[], dx: number, dy: number): void {
-  for (const { element, svg, transform } of targets) {
-    element.setAttribute("data-object-move-preview", "true");
-    if (svg) {
-      element.setAttribute("transform", `translate(${formatSvgNumber(dx)} ${formatSvgNumber(dy)})${transform ? ` ${transform}` : ""}`);
-    } else {
-      // The individual translate property precedes the committed rotation/projection.
-      // It moves both paint and hit targets in page space, even for a tilted molecule.
-      element.style.translate = `${pageScaledCssPx(dx)} ${pageScaledCssPx(dy)}`;
-    }
-  }
-}
-
-function restoreRetainedObjectMoveTargets(targets: readonly RetainedObjectMoveTarget[]): void {
-  for (const { element, svg, transform, translate } of targets) {
-    element.removeAttribute("data-object-move-preview");
-    if (svg) {
-      if (transform === null) element.removeAttribute("transform");
-      else element.setAttribute("transform", transform);
-    } else {
-      element.style.translate = translate;
-    }
-  }
-}
-
-function createArtTransformDragPreviewProxies(
-  document: ChemDraftDocument,
-  objectIds: readonly string[],
-  viewportScale: number
-): Record<string, ArtTransformDragPreviewProxy> | undefined {
-  if (objectIds.length === 0) {
-    return undefined;
-  }
-
-  const proxies: Record<string, ArtTransformDragPreviewProxy> = {};
-  for (const objectId of objectIds) {
-    const object = findDocumentObject(document, objectId);
-    if (object?.type !== "graphic") {
-      return undefined;
-    }
-    proxies[objectId] = createGraphicArtTransformDragPreviewProxy(object, viewportScale);
-  }
-
-  return proxies;
-}
-
-function createGraphicArtTransformDragPreviewProxy(
-  object: GraphicObject,
-  viewportScale: number
-): ArtTransformDragPreviewProxy {
-  const rasterScale = Math.max(0.25, viewportScale);
-  if (ART_TRANSFORM_DRAG_PREVIEW_BOUNDS_ONLY) {
-    return {
-      kind: "bounds",
-      width: Math.max(1, object.width),
-      height: Math.max(1, object.height),
-      rasterScale
-    };
-  }
-
-  const preview = graphicArtTransformPreviewSvgDataUrl(object);
-  return preview
-    ? { kind: "svg-image", ...preview, rasterScale }
-    : { kind: "bounds", width: Math.max(1, object.width), height: Math.max(1, object.height), rasterScale };
-}
-
-export function graphicArtTransformPreviewSvgDataUrl(object: GraphicObject): {
-  imageUrl: string;
-  width: number;
-  height: number;
-} | undefined {
-  if (object.graphicKind === "image" && object.data.image) {
-    return {
-      imageUrl: `data:${object.data.image.mimeType};base64,${object.data.image.dataBase64}`,
-      width: object.width, height: object.height
-    };
-  }
-  try {
-    const plan = planNativeArtVisual(object, { coordinateSpace: "local" });
-    const width = Math.max(1, plan.width);
-    const height = Math.max(1, plan.height);
-    const freehandPath = graphicObjectIsFreehandPath(object);
-    const fillPaintId = `preview-fill-${object.id}`;
-    const strokePaintId = `preview-stroke-${object.id}`;
-    const glossPaintId = `preview-gloss-${object.id}`;
-    const effectFilterId = `preview-effects-${object.id}`;
-    const strokeAttrs = [
-      previewSvgPaintAttrs("stroke", plan.stroke.paint, strokePaintId),
-      `stroke-width="${xmlAttributeValue(plan.stroke.width)}"`,
-      plan.stroke.dasharray ? `stroke-dasharray="${xmlAttributeValue(plan.stroke.dasharray)}"` : "",
-      `stroke-linecap="${xmlAttributeValue(plan.stroke.lineCap)}"`,
-      `stroke-linejoin="${xmlAttributeValue(plan.stroke.lineJoin)}"`,
-      `stroke-miterlimit="${xmlAttributeValue(plan.stroke.miterLimit)}"`,
-      `vector-effect="${plan.projectionTransform ? "none" : "non-scaling-stroke"}"`
-    ].filter(Boolean).join(" ");
-    const fillAttrs = plan.fill.mode === "gloss" && plan.glossGradient
-      ? previewSvgGlossPaintAttrs(glossPaintId, plan.fill.opacity)
-      : previewSvgPaintAttrs("fill", plan.fill.paint, fillPaintId);
-    const definitions = [
-      plan.fill.mode === "gloss" && plan.glossGradient
-        ? previewSvgGlossDefinition(plan.glossGradient, glossPaintId)
-        : previewSvgPaintDefinition(plan.fill.paint, fillPaintId),
-      previewSvgPaintDefinition(plan.stroke.paint, strokePaintId),
-      previewSvgEffectDefinition(plan, effectFilterId)
-    ].filter(Boolean).join("");
-    const pathD = plan.visiblePathD ?? plan.pathD;
-    const projectionTransform = plan.projectionTransform
-      ? ` transform="${xmlAttributeValue(plan.projectionTransform)}"`
-      : "";
-    let body = "";
-    const closedFillEffectSource = plan.capabilities.supportsFill && !plan.capabilities.isOpenStroke;
-    const pathFillEffectSource = freehandPath || closedFillEffectSource || !plan.capabilities.supportsStroke;
-
-    if (plan.projectedShapePathD) {
-      body = [
-        previewSvgEffectSourcePath(plan, effectFilterId, plan.projectedShapePathD, closedFillEffectSource),
-        `<path d="${xmlAttributeValue(plan.projectedShapePathD)}" ${fillAttrs} ${strokeAttrs}/>`
-      ].filter(Boolean).join("");
-    } else if (object.graphicKind === "path" && pathD) {
-      const pathFillAttrs = freehandPath || plan.capabilities.supportsFill
-        ? fillAttrs
-        : `fill="none"`;
-      body = [
-        previewSvgEffectSourcePath(plan, effectFilterId, pathD, pathFillEffectSource, projectionTransform),
-        `<path d="${xmlAttributeValue(pathD)}" ${pathFillAttrs} ${strokeAttrs}${projectionTransform}/>`
-      ].filter(Boolean).join("");
-    } else if (object.graphicKind === "line" && plan.visibleLine) {
-      body = [
-        previewSvgEffectSourceLine(plan, effectFilterId, plan.visibleLine, projectionTransform),
-        `<line x1="${xmlAttributeValue(plan.visibleLine.x1)}" y1="${xmlAttributeValue(plan.visibleLine.y1)}" x2="${xmlAttributeValue(plan.visibleLine.x2)}" y2="${xmlAttributeValue(plan.visibleLine.y2)}" fill="none" ${strokeAttrs}${projectionTransform}/>`
-      ].filter(Boolean).join("");
-    } else if (object.graphicKind === "rect") {
-      const rectGeometry = `x="${xmlAttributeValue(plan.stroke.width / 2)}" y="${xmlAttributeValue(plan.stroke.width / 2)}" width="${xmlAttributeValue(Math.max(width - plan.stroke.width, 0.5))}" height="${xmlAttributeValue(Math.max(height - plan.stroke.width, 0.5))}" rx="${xmlAttributeValue(plan.cornerRadius)}" ry="${xmlAttributeValue(plan.cornerRadius)}"`;
-      body = [
-        previewSvgEffectSourceShape(plan, effectFilterId, "rect", rectGeometry, closedFillEffectSource, projectionTransform),
-        `<rect ${rectGeometry} ${fillAttrs} ${strokeAttrs}${projectionTransform}/>`
-      ].filter(Boolean).join("");
-    } else if (object.graphicKind === "ellipse") {
-      const ellipseGeometry = `cx="${xmlAttributeValue(width / 2)}" cy="${xmlAttributeValue(height / 2)}" rx="${xmlAttributeValue(Math.max(width / 2 - plan.stroke.width / 2, 0.5))}" ry="${xmlAttributeValue(Math.max(height / 2 - plan.stroke.width / 2, 0.5))}"`;
-      body = [
-        previewSvgEffectSourceShape(plan, effectFilterId, "ellipse", ellipseGeometry, closedFillEffectSource, projectionTransform),
-        `<ellipse ${ellipseGeometry} ${fillAttrs} ${strokeAttrs}${projectionTransform}/>`
-      ].filter(Boolean).join("");
-    }
-
-    if (!body) {
-      return undefined;
-    }
-
-    const opacity = plan.opacity === 1 ? "" : ` opacity="${xmlAttributeValue(plan.opacity)}"`;
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${xmlAttributeValue(width)}" height="${xmlAttributeValue(height)}" viewBox="0 0 ${xmlAttributeValue(width)} ${xmlAttributeValue(height)}"${opacity}>${definitions}${body}${previewSvgSketchEffects(plan, object.id)}</svg>`;
-    return {
-      imageUrl: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`,
-      width,
-      height
-    };
-  } catch {
-    return undefined;
-  }
-}
-
-function previewSvgPaintAttrs(
-  attribute: "fill" | "stroke",
-  paint: NativeArtPaintPlan,
-  id: string
-): string {
-  if (paint.kind === "none") {
-    return `${attribute}="none"`;
-  }
-  if (paint.kind === "solid") {
-    return [
-      `${attribute}="${xmlAttributeValue(paint.color)}"`,
-      paint.opacity === 1 ? "" : `${attribute}-opacity="${xmlAttributeValue(paint.opacity)}"`
-    ].filter(Boolean).join(" ");
-  }
-  return `${attribute}="url(#${xmlAttributeValue(id)})"`;
-}
-
-function previewSvgPaintDefinition(paint: NativeArtPaintPlan, id: string): string {
-  if (paint.kind === "linear-gradient") {
-    return `<defs><linearGradient id="${xmlAttributeValue(id)}" x1="${xmlAttributeValue(paint.x1)}" y1="${xmlAttributeValue(paint.y1)}" x2="${xmlAttributeValue(paint.x2)}" y2="${xmlAttributeValue(paint.y2)}"${previewSvgGradientTransformAttr(paint.gradientTransform)} gradientUnits="userSpaceOnUse">${previewSvgGradientStops(paint.stops)}</linearGradient></defs>`;
-  }
-  if (paint.kind === "radial-gradient") {
-    return `<defs><radialGradient id="${xmlAttributeValue(id)}" cx="${xmlAttributeValue(paint.cx)}" cy="${xmlAttributeValue(paint.cy)}" r="${xmlAttributeValue(paint.r)}"${typeof paint.fx === "number" ? ` fx="${xmlAttributeValue(paint.fx)}"` : ""}${typeof paint.fy === "number" ? ` fy="${xmlAttributeValue(paint.fy)}"` : ""}${previewSvgGradientTransformAttr(paint.gradientTransform)} gradientUnits="userSpaceOnUse">${previewSvgGradientStops(paint.stops)}</radialGradient></defs>`;
-  }
-  return "";
-}
-
-function previewSvgGlossPaintAttrs(id: string, opacity: number): string {
-  return [
-    `fill="url(#${xmlAttributeValue(id)})"`,
-    opacity === 1 ? "" : `fill-opacity="${xmlAttributeValue(opacity)}"`
-  ].filter(Boolean).join(" ");
-}
-
-function previewSvgGlossDefinition(
-  gradient: NonNullable<NativeArtVisualPlan["glossGradient"]>,
-  id: string
-): string {
-  return `<defs><radialGradient id="${xmlAttributeValue(id)}" cx="${xmlAttributeValue(gradient.cx)}" cy="${xmlAttributeValue(gradient.cy)}" r="${xmlAttributeValue(gradient.r)}"${previewSvgGradientTransformAttr(gradient.gradientTransform)} gradientUnits="userSpaceOnUse">${previewSvgGradientStops(gradient.stops)}</radialGradient></defs>`;
-}
-
-function previewSvgEffectSourceAttrs(
-  plan: NativeArtVisualPlan,
-  effectFilterId: string,
-  includeFill: boolean
-): string {
-  const hasFilter = plan.effects.some((effect) => effect.kind === "shadow" || effect.kind === "glow");
-  if (!hasFilter) {
-    return "";
-  }
-
-  const fill = includeFill && plan.fill.paint.kind !== "none" ? "#000000" : "none";
-  const stroke = plan.capabilities.supportsStroke && plan.stroke.paint.kind !== "none" ? "#000000" : "none";
-  return [
-    `class="graphic-glyph-effect-source"`,
-    `data-graphic-effect-source="true"`,
-    `fill="${fill}"`,
-    `stroke="${stroke}"`,
-    `stroke-width="${xmlAttributeValue(plan.stroke.width)}"`,
-    plan.stroke.dasharray ? `stroke-dasharray="${xmlAttributeValue(plan.stroke.dasharray)}"` : "",
-    `stroke-linecap="${xmlAttributeValue(plan.stroke.lineCap)}"`,
-    `stroke-linejoin="${xmlAttributeValue(plan.stroke.lineJoin)}"`,
-    `stroke-miterlimit="${xmlAttributeValue(plan.stroke.miterLimit)}"`,
-    `vector-effect="${plan.projectionTransform ? "none" : "non-scaling-stroke"}"`,
-    `pointer-events="none"`,
-    `filter="url(#${xmlAttributeValue(effectFilterId)})"`
-  ].filter(Boolean).join(" ");
-}
-
-function previewSvgEffectSourcePath(
-  plan: NativeArtVisualPlan,
-  effectFilterId: string,
-  pathD: string,
-  includeFill: boolean,
-  transform = ""
-): string {
-  const attrs = previewSvgEffectSourceAttrs(plan, effectFilterId, includeFill);
-  return attrs ? `<path d="${xmlAttributeValue(pathD)}" ${attrs}${transform}/>` : "";
-}
-
-function previewSvgEffectSourceLine(
-  plan: NativeArtVisualPlan,
-  effectFilterId: string,
-  line: NonNullable<NativeArtVisualPlan["visibleLine"]>,
-  transform = ""
-): string {
-  const attrs = previewSvgEffectSourceAttrs(plan, effectFilterId, false);
-  return attrs
-    ? `<line x1="${xmlAttributeValue(line.x1)}" y1="${xmlAttributeValue(line.y1)}" x2="${xmlAttributeValue(line.x2)}" y2="${xmlAttributeValue(line.y2)}" ${attrs}${transform}/>`
-    : "";
-}
-
-function previewSvgEffectSourceShape(
-  plan: NativeArtVisualPlan,
-  effectFilterId: string,
-  tag: "ellipse" | "rect",
-  geometry: string,
-  includeFill: boolean,
-  transform = ""
-): string {
-  const attrs = previewSvgEffectSourceAttrs(plan, effectFilterId, includeFill);
-  return attrs ? `<${tag} ${geometry} ${attrs}${transform}/>` : "";
-}
-
-type SvgEffectFilterRegion = { x: number; y: number; width: number; height: number };
-
-function svgEffectPadding(effect: NativeArtVisualPlan["effects"][number]): number {
-  if (effect.kind === "shadow") {
-    return Math.max(Math.abs(effect.offsetX), Math.abs(effect.offsetY)) + effect.blurPx * 4 + 2;
-  }
-  if (effect.kind === "glow") {
-    return effect.blurPx * 4 + effect.spreadPx * 2 + 2;
-  }
-  return 0;
-}
-
-function svgEffectFilterRegionForPlan(plan: NativeArtVisualPlan): SvgEffectFilterRegion {
-  const padding = Math.max(24, ...plan.effects.map(svgEffectPadding));
-  return {
-    x: plan.frameBounds.x - padding,
-    y: plan.frameBounds.y - padding,
-    width: Math.max(plan.frameBounds.width + padding * 2, 1),
-    height: Math.max(plan.frameBounds.height + padding * 2, 1)
-  };
-}
-
-function previewSvgEffectDefinition(plan: NativeArtVisualPlan, id: string): string {
-  const effects = plan.effects.filter((effect): effect is Extract<NativeArtVisualPlan["effects"][number], { kind: "shadow" | "glow" }> =>
-    effect.kind === "shadow" || effect.kind === "glow"
-  );
-  if (effects.length === 0) {
-    return "";
-  }
-
-  const children: string[] = [];
-  const mergeInputs: string[] = [];
-  effects.forEach((effect) => {
-    if (effect.kind === "shadow") {
-      const blurResult = `${id}-shadow-blur`;
-      const offsetResult = `${id}-shadow-offset`;
-      const floodResult = `${id}-shadow-color`;
-      const result = `${id}-shadow`;
-      children.push(
-        `<feGaussianBlur in="SourceAlpha" stdDeviation="${xmlAttributeValue(effect.blurPx)}" result="${xmlAttributeValue(blurResult)}"/>`,
-        `<feOffset in="${xmlAttributeValue(blurResult)}" dx="${xmlAttributeValue(effect.offsetX)}" dy="${xmlAttributeValue(effect.offsetY)}" result="${xmlAttributeValue(offsetResult)}"/>`,
-        `<feFlood flood-color="${xmlAttributeValue(effect.color)}" flood-opacity="${xmlAttributeValue(effect.opacity)}" result="${xmlAttributeValue(floodResult)}"/>`,
-        `<feComposite in="${xmlAttributeValue(floodResult)}" in2="${xmlAttributeValue(offsetResult)}" operator="in" result="${xmlAttributeValue(result)}"/>`
-      );
-      mergeInputs.push(result);
-      return;
-    }
-
-    const spreadResult = `${id}-glow-spread`;
-    const blurInput = effect.spreadPx > 0 ? spreadResult : "SourceAlpha";
-    const blurResult = `${id}-glow-blur`;
-    const floodResult = `${id}-glow-color`;
-    const compositeResult = `${id}-glow`;
-    if (effect.spreadPx > 0) {
-      children.push(`<feMorphology in="SourceAlpha" operator="dilate" radius="${xmlAttributeValue(effect.spreadPx)}" result="${xmlAttributeValue(spreadResult)}"/>`);
-    }
-    children.push(
-      `<feGaussianBlur in="${xmlAttributeValue(blurInput)}" stdDeviation="${xmlAttributeValue(effect.blurPx)}" result="${xmlAttributeValue(blurResult)}"/>`,
-      `<feFlood flood-color="${xmlAttributeValue(effect.color)}" flood-opacity="${xmlAttributeValue(effect.opacity)}" result="${xmlAttributeValue(floodResult)}"/>`,
-      `<feComposite in="${xmlAttributeValue(floodResult)}" in2="${xmlAttributeValue(blurResult)}" operator="in" result="${xmlAttributeValue(compositeResult)}"/>`
-    );
-    mergeInputs.push(compositeResult);
-  });
-
-  const mergeNodes = [
-    ...mergeInputs.map((input) => `<feMergeNode in="${xmlAttributeValue(input)}"/>`)
-  ].join("");
-  const region = svgEffectFilterRegionForPlan(plan);
-  return [
-    `<defs><filter id="${xmlAttributeValue(id)}" filterUnits="userSpaceOnUse"`,
-    ` x="${xmlAttributeValue(region.x)}" y="${xmlAttributeValue(region.y)}"`,
-    ` width="${xmlAttributeValue(region.width)}" height="${xmlAttributeValue(region.height)}"`,
-    ` color-interpolation-filters="sRGB">${children.join("")}<feMerge>${mergeNodes}</feMerge></filter></defs>`
-  ].join("");
-}
-
-function previewSvgSketchEffects(plan: NativeArtVisualPlan, objectId: string): string {
-  const sketch = plan.effects.find((effect) => effect.kind === "sketch");
-  if (!sketch) {
-    return "";
-  }
-
-  const transform = plan.projectedShapePathD || !plan.projectionTransform
-    ? ""
-    : ` transform="${xmlAttributeValue(plan.projectionTransform)}"`;
-  return sketch.paths.map((path, index) => [
-    `<path class="graphic-glyph-sketch" data-preview-sketch="${xmlAttributeValue(`${objectId}-${index}`)}"`,
-    ` d="${xmlAttributeValue(path.d)}"`,
-    ` fill="${xmlAttributeValue(path.fill ?? "none")}"`,
-    ` stroke="${xmlAttributeValue(path.stroke)}"`,
-    ` stroke-width="${xmlAttributeValue(path.strokeWidth)}"`,
-    sketch.opacity === 1 ? "" : ` stroke-opacity="${xmlAttributeValue(sketch.opacity)}"`,
-    ` stroke-linecap="round" stroke-linejoin="round" pointer-events="none"${transform}/>`
-  ].join("")).join("");
-}
-
-type PreviewSvgGradientStop = { offset: number; color: string; opacity: number };
-
-function previewSvgGradientStops(stops: readonly PreviewSvgGradientStop[]): string {
-  return stops.map((stop) => [
-    `<stop offset="${xmlAttributeValue(`${Number((stop.offset * 100).toFixed(4))}%`)}"`,
-    ` stop-color="${xmlAttributeValue(stop.color)}"`,
-    stop.opacity === 1 ? "" : ` stop-opacity="${xmlAttributeValue(stop.opacity)}"`,
-    "/>"
-  ].join("")).join("");
-}
-
-function previewSvgGradientTransformAttr(transform: string | undefined): string {
-  return transform ? ` gradientTransform="${xmlAttributeValue(transform)}"` : "";
-}
-
-function xmlAttributeValue(value: string | number | undefined): string {
-  const text = typeof value === "number" ? String(formatSvgNumber(value)) : String(value ?? "");
-  return text
-    .replace(/&/g, "&amp;")
-    .replace(/"/g, "&quot;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
-}
-
-function cssEscapeIdentifier(value: string): string {
-  return typeof CSS !== "undefined" && typeof CSS.escape === "function"
-    ? CSS.escape(value)
-    : value.replace(/["\\]/g, "\\$&");
-}
-
-function findNearestCrossingHit(
-  crossings: readonly ResolvedBondCrossing[],
-  point: ClientPoint,
-  hitRadius = 10
-): ResolvedBondCrossing | undefined {
-  return crossings
-    .map((crossing) => ({
-      crossing,
-      distance: clientPointDistance(point, crossing.point)
-    }))
-    .filter((candidate) => candidate.distance <= hitRadius)
-    .sort((left, right) => left.distance - right.distance || left.crossing.key.localeCompare(right.crossing.key))[0]?.crossing;
-}
-
-function documentObjectCenter(object: Pick<DocumentObject, "x" | "y" | "width" | "height">): ClientPoint {
-  return {
-    x: object.x + object.width / 2,
-    y: object.y + object.height / 2
-  };
-}
-
-function nativeMoleculeObjectIdsForGroupProjectedPlaneTilt(
-  objects: readonly DocumentObject[],
-  objectIds: readonly string[]
-): string[] {
-  if (objectIds.length <= 1) {
-    return [];
-  }
-  const selected = new Set(objectIds);
-  const molecules = objects.filter((object): object is MoleculeObject => selected.has(object.id) && object.type === "molecule");
-  if (molecules.length !== objectIds.length) {
-    return [];
-  }
-  return molecules.every((object) => isNativeMoleculeGraph(object) && object.atoms.length > 0)
-    ? molecules.map((object) => object.id)
-    : [];
-}
-
-export function parseRotationInputDegrees(value: string): number | undefined {
-  const trimmed = value.trim();
-  // A trailing decimal point ("1.") is still being typed; it must not preview or be kept.
-  if (trimmed.length === 0 || trimmed.endsWith(".")) {
-    return undefined;
-  }
-  const parsed = Number(trimmed);
-  return Number.isFinite(parsed) ? parsed : undefined;
-}
-
-export function rotationInputDraftDegrees(degrees: number): string {
-  return `${Number(degrees.toFixed(3))}`;
-}
-
-export function rotationInputHomeDraftDegrees(kind: "z"): { draftZDegrees: string };
-export function rotationInputHomeDraftDegrees(kind: "xy"): { draftXDegrees: string; draftYDegrees: string };
-export function rotationInputHomeDraftDegrees(kind: "z" | "xy") {
-  return kind === "z"
-    ? { draftZDegrees: "0" }
-    : { draftXDegrees: "0", draftYDegrees: "0" };
-}
-
-export function parseObjectResizeInputPercent(value: string): number | undefined {
-  const trimmed = value.trim();
-  // A trailing decimal point ("1.") is still being typed; it must not preview or be kept.
-  if (trimmed.length === 0 || trimmed.endsWith(".")) {
-    return undefined;
-  }
-  const parsed = Number(trimmed);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
-}
-
-export function objectResizeInputDraftPercent(scale: number): string {
-  return `${objectResizeReadoutPercent(scale)}`;
-}
-
-export function manualRotationDeltaDegrees(fromDegrees: number, toDegrees: number): number {
-  let delta = normalizeRotationInputDegrees(toDegrees) - normalizeRotationInputDegrees(fromDegrees);
-  if (delta > 180) {
-    delta -= 360;
-  }
-  if (delta < -180) {
-    delta += 360;
-  }
-  return Number(delta.toFixed(3));
-}
-
-function normalizeRotationInputDegrees(degrees: number): number {
-  let normalized = degrees % 360;
-  if (normalized < 0) {
-    normalized += 360;
-  }
-  return Number(normalized.toFixed(3));
-}
-
-function degreesToRadians(degrees: number): number {
-  return degrees * Math.PI / 180;
-}
-
-function radiansToDegrees(radians: number): number {
-  return radians * 180 / Math.PI;
-}
-
-export function nativePlacementRotationDegrees(start: ClientPoint, latest: ClientPoint): number {
-  const dx = latest.x - start.x;
-  const dy = latest.y - start.y;
-  if (Math.hypot(dx, dy) <= 0.001) {
-    return 0;
-  }
-
-  return placementAimDegrees(start, latest);
-}
-
-export function projectedPlaneTiltRadiansFromDrag(start: ClientPoint, latest: ClientPoint): number {
-  const rawTilt = (start.y - latest.y) / PROJECTED_PLANE_TILT_DRAG_PX * projectedPlaneTiltMaxRadians;
-  return Number(wrapProjectedPlaneTiltVectorRadians(rawTilt, 0).tiltXRad.toFixed(6));
-}
-
-export function projectedPlaneTiltVectorFromDrag(start: ClientPoint, latest: ClientPoint): { xRad: number; yRad: number } {
-  const rawXTilt = (start.y - latest.y) / PROJECTED_PLANE_TILT_DRAG_PX * projectedPlaneTiltMaxRadians;
-  const rawYTilt = (latest.x - start.x) / PROJECTED_PLANE_TILT_DRAG_PX * projectedPlaneTiltMaxRadians;
-  const wrapped = wrapProjectedPlaneTiltVectorRadians(rawXTilt, rawYTilt);
-  return {
-    xRad: Number(wrapped.tiltXRad.toFixed(6)),
-    yRad: Number(wrapped.tiltYRad.toFixed(6))
-  };
-}
-
-function rotateSpin3dXY(startOrientation: Quaternion, xRad: number, yRad: number): Quaternion {
-  const delta = quatMultiply(quatFromAxisAngle(SPIN_AXIS_Y, yRad), quatFromAxisAngle(SPIN_AXIS_X, xRad));
-  return quatNormalize(quatMultiply(delta, startOrientation));
-}
-
-export function documentObjectProjectedPlaneTiltVectorFromDrag(
-  start: ClientPoint,
-  latest: ClientPoint
-): { xRad: number; yRad: number } {
-  return projectedPlaneTiltVectorFromDrag(start, latest);
-}
-
-export function projectedPlaneTiltReadoutDegrees(tiltRad: number): number {
-  return Math.round(Math.abs(tiltRad) * 180 / Math.PI);
-}
-
-function projectedPlaneTiltSignedReadoutDegrees(tiltRad: number): number {
-  const degrees = Math.round(tiltRad * 180 / Math.PI);
-  return Object.is(degrees, -0) ? 0 : degrees;
-}
-
-export function projectedPlaneTiltReadoutLabel(tiltXRad: number, tiltYRad = 0): string {
-  const xDegrees = projectedPlaneTiltSignedReadoutDegrees(tiltXRad);
-  const yDegrees = projectedPlaneTiltSignedReadoutDegrees(tiltYRad);
-  if (yDegrees === 0) {
-    return `${Math.abs(xDegrees)}°`;
-  }
-  if (xDegrees === 0) {
-    return `Y ${yDegrees}°`;
-  }
-  // Both axes are non-zero here (the single-axis cases returned above).
-  return `X ${xDegrees}° / Y ${yDegrees}°`;
-}
-
-export function projectedPlaneTiltCommitHistory(
-  currentHistory: DocumentHistory,
-  startDocument: ChemDraftDocument,
-  nextDocument: ChemDraftDocument
-): DocumentHistory {
-  return {
-    past: boundedHistoryPast([...currentHistory.past, startDocument], nextDocument),
-    present: nextDocument,
-    future: []
-  };
-}
-
-export function rotationReadoutDegrees(angleDegrees: number): number {
-  const normalized = ((angleDegrees % 360) + 360) % 360;
-  const rounded = Math.round(normalized);
-  if (rounded === 0 && Math.abs(angleDegrees) >= 0.5) {
-    return 360;
-  }
-  return rounded === 360 ? 360 : rounded;
-}
-
-export function cumulativeRotationReadoutDegrees(startDegrees: number, deltaDegrees: number): number {
-  return rotationReadoutDegrees(startDegrees + deltaDegrees);
-}
-
-/** Pictures keep their aspect ratio: Shift (stretch) resizes a picture uniformly, from any corner. */
-export function objectResizeStretches(drag: Pick<ObjectResizeDragState, "startDocument" | "objectId" | "target">, stretching: boolean): boolean {
-  if (!stretching || drag.target) return stretching;
-  const object = findDocumentObject(drag.startDocument, drag.objectId);
-  return !(object?.type === "graphic" && object.graphicKind === "image");
-}
-
-export function objectResizeScaleFromDrag(
-  center: ClientPoint,
-  start: ClientPoint,
-  latest: ClientPoint,
-  stretch: boolean
-): ObjectResizeScale {
-  const startVector = {
-    x: start.x - center.x,
-    y: start.y - center.y
-  };
-  const latestVector = {
-    x: latest.x - center.x,
-    y: latest.y - center.y
-  };
-  const startLengthSquared = startVector.x * startVector.x + startVector.y * startVector.y;
-  if (startLengthSquared <= 0.001) {
-    return { x: 1, y: 1 };
-  }
-
-  if (!stretch) {
-    const projectedScale =
-      (latestVector.x * startVector.x + latestVector.y * startVector.y) / startLengthSquared;
-    const uniformScale = clampObjectResizeScale(projectedScale);
-    return { x: uniformScale, y: uniformScale };
-  }
-
-  return {
-    x: clampObjectResizeScale(Math.abs(startVector.x) <= 0.001 ? 1 : latestVector.x / startVector.x),
-    y: clampObjectResizeScale(Math.abs(startVector.y) <= 0.001 ? 1 : latestVector.y / startVector.y)
-  };
-}
-
-export function objectResizeReadoutPercent(scale: number): number {
-  return Math.round(scale * 100);
-}
-
-export function cumulativeObjectResizeScale(
-  startScale: ObjectResizeScale,
-  deltaScale: ObjectResizeScale
-): ObjectResizeScale {
-  return {
-    x: Number((startScale.x * deltaScale.x).toFixed(4)),
-    y: Number((startScale.y * deltaScale.y).toFixed(4))
-  };
-}
-
-function clampObjectResizeScale(scale: number): number {
-  return Number(Math.max(OBJECT_RESIZE_MIN_SCALE, scale).toFixed(4));
-}
-
-function capitalizeLabel(label: string): string {
-  return label.length > 0 ? `${label[0].toUpperCase()}${label.slice(1)}` : label;
-}
-
-function graphicPathEditStatus(drag: GraphicPathEditDragState, changed: boolean): string {
-  if (/^node:\d+:(in|out)$/.test(drag.handle)) {
-    return changed ? "Adjusted Bezier control handle" : "Bezier control handle unchanged";
-  }
-
-  if (drag.handle.startsWith("node:")) {
-    return changed ? "Moved selected path node" : "Selected path node unchanged";
-  }
-
-  const semanticArc = graphicPathEditDragIsSemanticArc(drag);
-  if (!changed) {
-    return semanticArc ? "Selected arc geometry unchanged" : "Selected line geometry unchanged";
-  }
-  if (semanticArc) {
-    return drag.handle === "middle" ? "Adjusted selected arc radius" : "Adjusted selected arc sweep";
-  }
-  return drag.handle === "middle" ? "Bent selected line into a curve" : "Adjusted selected line endpoint";
-}
-
-function graphicPathEditDragIsSemanticArc(drag: GraphicPathEditDragState): boolean {
-  const object = findDocumentObject(drag.workingDocument, drag.objectId) ??
-    findDocumentObject(drag.startDocument, drag.objectId);
-  const points = object?.type === "graphic" ? nativeGraphicPathEditPoints(object) : undefined;
-  return object?.type === "graphic" && points !== undefined && isSemanticCircularGraphicArc(object, points);
-}
-
-function nativeGraphicPathEditPointFromProjectedDrag(
-  document: ChemDraftDocument,
-  objectId: string,
-  point: ClientPoint
-): ClientPoint {
-  const object = findDocumentObject(document, objectId);
-  if (object?.type !== "graphic") {
-    return point;
-  }
-  return unprojectGraphicObjectPoint(object, unrotateGraphicVisualPagePoint(object, point), { coordinateSpace: "page" });
-}
-
-function nativeGraphicLocalPointFromProjectedDrag(
-  document: ChemDraftDocument,
-  objectId: string,
-  point: ClientPoint
-): ClientPoint {
-  const object = findDocumentObject(document, objectId);
-  if (object?.type === "molecule") {
-    return {
-      x: point.x - object.x,
-      y: point.y - object.y
-    };
-  }
-  if (object?.type !== "graphic") {
-    return point;
-  }
-
-  const unprojected = unprojectGraphicObjectPoint(object, unrotateGraphicVisualPagePoint(object, point), { coordinateSpace: "page" });
-  return {
-    x: unprojected.x - object.x,
-    y: unprojected.y - object.y
-  };
-}
-
-function nativeGraphicCornerRadiusPointFromProjectedDrag(
-  document: ChemDraftDocument,
-  objectId: string,
-  point: ClientPoint
-): ClientPoint {
-  const object = findDocumentObject(document, objectId);
-  if (object?.type !== "graphic") {
-    return point;
-  }
-  return nativeGraphicLocalPointFromProjectedDrag(document, objectId, point);
-}
-
-function graphicCornerRadiusReadoutValue(object: GraphicObject): number {
-  const point = nativeGraphicCornerRadiusEditPoint(object);
-  return point ? point.x : 0;
-}
-
-function graphicArcSweepRadiansLabel(object: GraphicObject): string {
-  const rawSweep = typeof object.data.arcSweepRadians === "number" && Number.isFinite(object.data.arcSweepRadians)
-    ? object.data.arcSweepRadians
-    : Math.PI;
-  const sweep = Math.max(Math.PI / 180, Math.min(Math.PI * 2 - Math.PI / 1800, Math.abs(rawSweep)));
-  return `${sweep.toFixed(3)} rad`;
-}
-
-function isSemanticCircularGraphicArc(
-  object: GraphicObject,
-  points: NativeGraphicPathEditPoints
-): boolean {
-  return points.pathKind === "arc" && object.data.pathControlPoint === undefined;
-}
-
-function nativeBondToolStatusLabel(bondStyle: NativeBondDisplayStyle | undefined): string {
-  if (bondStyle === "wavy") return "wavy bond";
-  if (bondStyle === "wedge") {
-    return "solid wedge bond";
-  }
-  if (bondStyle === "hashed") {
-    return "hashed wedge bond";
-  }
-  if (bondStyle === "dashed") {
-    return "dashed bond";
-  }
-  if (bondStyle === "bold") {
-    return "bold bond";
-  }
-
-  return "single bond";
-}
-
-function nativePlacementStatusLabel(drag: NativePlacementDragState): string {
-  if (drag.kind === "lone-pair") return "lone pair";
-  if (drag.kind === "bracket") return `${drag.bracketKind} bracket pair`;
-  if (drag.kind === "orbital" && drag.orbitalCommandId) return nativeArtToolForCommand(drag.orbitalCommandId)?.title.toLowerCase() ?? "orbital";
-  if (drag.kind === "arrow" && drag.arrowKind) {
-    return `${nativeReactionArrowStatusLabel(drag.arrowKind)} arrow`;
-  }
-  if (drag.kind === "art-line" && drag.artLineCommandId) {
-    return nativeArtToolForCommand(drag.artLineCommandId)?.title.toLowerCase() ?? "line";
-  }
-  if (drag.kind === "chain") {
-    return drag.chainFlexible ? "flexible carbon chain" : "carbon chain";
-  }
-  return drag.kind === "template" && drag.templateId
-    ? `${nativeTemplateStatusLabel(drag.templateId)} template`
-    : `${drag.bondOrder && drag.bondOrder !== "single" ? `${drag.bondOrder} bond` : nativeBondToolStatusLabel(drag.bondStyle)} molecule`;
-}
-
-function nativeReactionArrowAriaLabel(arrowKind: ArrowObject["arrowKind"]): string {
-  switch (arrowKind) {
-    case "forward":
-      return "Forward reaction arrow";
-    case "resonance":
-      return "Resonance arrow";
-    case "equilibrium":
-      return "Equilibrium arrow";
-    case "retrosynthesis":
-      return "Retrosynthesis arrow";
-    default:
-      return "Reaction arrow";
-  }
-}
-
-function nativeReactionArrowStatusLabel(arrowKind: ArrowObject["arrowKind"]): string {
-  switch (arrowKind) {
-    case "forward":
-      return "reaction";
-    case "resonance":
-      return "resonance";
-    case "equilibrium":
-      return "equilibrium";
-    case "retrosynthesis":
-      return "retrosynthesis";
-    default:
-      return "reaction";
-  }
-}
-
-function nativeTemplateStatusLabel(templateId: NativeMoleculeTemplateId): string {
-  switch (templateId) {
-    case "cyclopropane": return "cyclopropane";
-    case "cyclobutane": return "cyclobutane";
-    case "cycloheptane": return "cycloheptane";
-    case "cyclooctane": return "cyclooctane";
-    case "cyclopentane":
-      return "cyclopentane";
-    case "cyclohexane":
-      return "cyclohexane";
-    case "benzene":
-      return "benzene";
-    case "chairCyclohexaneA":
-      return "chair cyclohexane A";
-    case "chairCyclohexaneB":
-      return "chair cyclohexane B";
-    default:
-      return "structure";
-  }
-}
-
-/** Why a ring or sprout could not change the target molecule, worded for the status line. */
-export function nativeTemplateFallbackReasonText(reason: NativeAtomSproutRefusal): string {
-  switch (reason) {
-    case "atom-no-free-valence":
-      return "that atom has no free valence";
-    case "branched-carbon-full":
-      return "this carbon already uses all four valences; branched alkyl needs one attachment bond";
-    case "sprout-no-free-direction":
-      return "there is no free direction to grow into without overlapping";
-    case "sprout-page-edge":
-      return "the page edge blocks every direction";
-    case "closure-bond-exists":
-      return "those atoms are already connected";
-    case "ring-geometry-unavailable":
-      return "the ring's geometry could not be placed there";
-    case "structure-not-editable":
-      return "that structure cannot be edited";
-    case "bond-cannot-accept":
-      return "that bond cannot accept a ring";
-    case "target-unavailable":
-      return "that target is unavailable";
-  }
-}
-
-export function nativeTemplateStatusForApplication(
-  templateId: NativeMoleculeTemplateId,
-  target: NativeMoleculeDeleteTarget | undefined,
-  changed: boolean,
-  fallbackReason?: NativeTemplateFallbackReason
-): string {
-  if (!target) {
-    return `Inserted ${nativeTemplateStatusLabel(templateId)} template`;
-  }
-
-  if (!changed) {
-    return `${capitalizeLabel(nativeTemplateStatusLabel(templateId))} template not applied`;
-  }
-
-  if (fallbackReason) {
-    return `Placed ${nativeTemplateStatusLabel(templateId)} separately: ${nativeTemplateFallbackReasonText(fallbackReason)}`;
-  }
-
-  return target.kind === "bond"
-    ? `Fused ${nativeTemplateStatusLabel(templateId)} template`
-    : `Made spiro ${nativeTemplateStatusLabel(templateId)} template`;
-}
-
-/** Plain canvas keys wait for a newly opened inline editor to receive focus; command chords route. */
-export function shouldBlockPendingInlineEditorCanvasKey(
-  event: Pick<KeyboardEvent, "metaKey" | "ctrlKey">
-): boolean {
-  return !event.metaKey && !event.ctrlKey;
-}
-
-/** The stable portion of a template-hover cache key, known before the placement is planned. */
-export function nativeTemplatePreviewTargetKey(
-  templateId: NativeMoleculeTemplateId,
-  target: NativeMoleculeDeleteTarget | undefined,
-  point: ClientPoint
-): string {
-  if (!target) {
-    return ["standalone", templateId, Math.round(point.x / 4), Math.round(point.y / 4)].join("|");
-  }
-  return [templateId, target.objectId, target.kind, target.kind === "bond" ? target.bondId : target.atomId].join("|");
-}
-
-/** Rejected attachment plans follow the pointer; successful fuse/spiro plans stay target-stable. */
-export function shouldReplanNativeTemplatePreview(
-  cachedTargetKey: string | undefined,
-  targetKey: string,
-  cachedPlan: NativeTemplatePlacementPlan | undefined
-): boolean {
-  return cachedTargetKey !== targetKey || Boolean(cachedPlan?.fallbackReason);
-}
-
-/**
- * A fallback ring's clear placement is selected from the pointer position, unlike a fuse/spiro
- * plan. Keep that point in its cache key so the ring painted at the last hover is the ring clicked.
- */
-export function nativeTemplatePreviewKey(
-  templateId: NativeMoleculeTemplateId,
-  target: NativeMoleculeDeleteTarget | undefined,
-  point: ClientPoint,
-  plan: NativeTemplatePlacementPlan | undefined
-): string {
-  const targetKey = nativeTemplatePreviewTargetKey(templateId, target, point);
-  if (!target) return targetKey;
-  return plan?.fallbackReason
-    ? [targetKey, point.x, point.y].join("|")
-    : targetKey;
-}
-
 function nativeAtomBondCount(molecule: MoleculeObject, atomId: string): number {
   return molecule.bonds.filter((bond) => bond.fromAtomId === atomId || bond.toAtomId === atomId).length;
-}
-
-function nativeDoubleBondSidePreviewFromHit(
-  objectId: string,
-  molecule: MoleculeObject,
-  hit: NativeMoleculeDeleteHit,
-  point: ClientPoint,
-  hitTolerance: NativeMoleculeHitTolerance
-): NativeDoubleBondSidePreview | undefined {
-  if (hit.kind !== "bond") {
-    return undefined;
-  }
-
-  const bond = molecule.bonds.find((candidate) => candidate.id === hit.bondId);
-  if (!bond || bond.order !== "double") {
-    return undefined;
-  }
-
-  const side = doubleBondSideForPoint(molecule, bond, point, hitTolerance);
-  return side ? { objectId, bondId: bond.id, side } : undefined;
-}
-
-function updateVisibleToolsets(current: ReadonlySet<string>, toolsetId: string, visible: boolean): Set<string> {
-  const next = new Set(current);
-  if (visible) {
-    next.add(toolsetId);
-  } else {
-    next.delete(toolsetId);
-  }
-
-  return next;
-}
-
-export function shouldActivateDocumentObject(object: DocumentObject | undefined, activeToolKind: string): boolean {
-  return object !== undefined && activeToolKind === "selection";
-}
-
-export function shouldDragDocumentObject(object: DocumentObject | undefined, activeToolKind: string, directElectronMarkEditing = false): boolean {
-  if (activeToolKind === "selection") {
-    return true;
-  }
-
-  return activeToolKind === "charge" && object?.type === "electron-mark" &&
-    (directElectronMarkEditing || object.markKind === "charge");
-}
-
-export function shouldOpenMoleculeEditorFromObjectClick(
-  object: DocumentObject | undefined,
-  activeToolKind: string,
-  clickCount: number
-): object is MoleculeObject {
-  void object;
-  void activeToolKind;
-  void clickCount;
-  return false;
-}
-
-export function hoveredNativeTargetShortcutCommand(
-  target: NativeMoleculeDeleteTarget | undefined,
-  key: string,
-  tables?: HoverShortcutTables
-): string | undefined {
-  if (target?.kind !== "atom" && target?.kind !== "bond") return undefined;
-  if (tables) return tables[target.kind].get(key);
-  const defaults = defaultHoverShortcuts(target.kind);
-  return Object.hasOwn(defaults, key) ? defaults[key] : undefined;
-}
-
-export function activeNativeTargetShortcutCommand(
-  document: ChemDraftDocument,
-  selectedPart: NativeMoleculeSelectionPart | undefined,
-  hoveredTarget: NativeMoleculeDeleteTarget | undefined,
-  key: string,
-  tables?: HoverShortcutTables
-): string | undefined {
-  if (key === "." && hoveredTarget?.kind !== "atom") return undefined;
-  return hoveredNativeTargetShortcutCommand(
-    hoveredTarget ?? nativeDeleteTargetFromSelectionPart(document, selectedPart),
-    key,
-    tables
-  );
-}
-
-export function shouldLetSystemClipboardHandleCommand(commandId: string): boolean {
-  return (
-    commandId === "clipboard.copy" ||
-    commandId === "clipboard.cut" ||
-    commandId === "clipboard.paste"
-  );
-}
-
-export function selectionClipboardTextItems(
-  payload: ChemDraftSelectionClipboardPayload
-): ClipboardWriteTextItem[] {
-  const text = serializeSelectionClipboardPayload(payload);
-  const items: ClipboardWriteTextItem[] = [
-    { type: CHEMDRAFT_SELECTION_CLIPBOARD_TYPE, text }
-  ];
-  // Publish a human-readable public flavor only when the selection has real text; never leak the
-  // selection JSON as text/plain to external apps.
-  const plainText = selectionClipboardPlainText(payload);
-  if (plainText.length > 0) {
-    items.push({ type: "text/plain", text: plainText });
-  }
-  return items;
-}
-
-export function selectionClipboardPayloadKey(payload: ChemDraftSelectionClipboardPayload): string {
-  return serializeSelectionClipboardPayload(payload);
-}
-
-export function initialSelectionClipboardPasteState(
-  payload: ChemDraftSelectionClipboardPayload,
-  sourceAction: SelectionClipboardSourceAction
-): SelectionClipboardPasteState {
-  return {
-    key: selectionClipboardPayloadKey(payload),
-    pasteCount: 0,
-    sourceAction
-  };
-}
-
-/**
- * One placement sequence for every clipboard format, independent of clipboard identity.
- * The first native copy retains its source-position offset; imports start at their prepared
- * viewport position. Subsequent pastes step from the first clamped centre until placement resets.
- * Keep that origin fixed so a run at a page edge does not bounce between two positions.
- */
-export function nextSelectionClipboardPastePlacement(
-  payload: ChemDraftSelectionClipboardPayload,
-  previousState: SelectionClipboardPasteState | undefined,
-  page: DocumentPage,
-  anchor?: ClientPoint,
-  initialOffset = 1
-): { point: ClientPoint; state: SelectionClipboardPasteState } {
-  const key = selectionClipboardPayloadKey(payload);
-  const sourceAction = previousState?.key === key ? previousState.sourceAction : "external";
-  const previousAnchor = previousState?.anchor;
-  const pointerStayedPut = anchor && previousAnchor
-    ? Math.abs(previousAnchor.x - anchor.x) < 1 && Math.abs(previousAnchor.y - anchor.y) < 1
-    : anchor === undefined && previousAnchor === undefined;
-  const continues = previousState?.origin !== undefined && previousState.pasteCount > 0 && pointerStayedPut;
-  const centre = continues ? previousState.origin! : anchor ?? {
-    x: payload.bounds.centerX, y: payload.bounds.centerY
-  };
-  const bounds: SelectionBounds = {
-    ...payload.bounds,
-    x: centre.x - payload.bounds.width / 2,
-    y: centre.y - payload.bounds.height / 2,
-    centerX: centre.x,
-    centerY: centre.y
-  };
-  // A pointer at the copied selection's centre must not hide its first duplicate.
-  // Match both IDs and snapshots: a cut, moved source or external import keeps its
-  // invocation-point placement. A pointer elsewhere is also an explicit new placement.
-  const copiesInPlace = initialOffset > 0 && payload.objects.length > 0 &&
-    Math.abs(centre.x - payload.bounds.centerX) < 1 && Math.abs(centre.y - payload.bounds.centerY) < 1 &&
-    payload.objects.every(object => {
-      const source = page.objects.find(candidate => candidate.id === object.id);
-      return source !== undefined && JSON.stringify(source) === JSON.stringify(object);
-    });
-  const offsetIndex = continues ? previousState.pasteCount
-    : sourceAction === "cut" ? 0 : copiesInPlace ? initialOffset : anchor ? 0 : initialOffset;
-  const point = clampSelectionClipboardPastePoint(selectionClipboardPastePoint(bounds, page, offsetIndex), bounds, page);
-  return {
-    point,
-    state: { key, sourceAction, pasteCount: continues ? previousState.pasteCount + 1 : 1, anchor,
-      origin: continues ? previousState.origin : point }
-  };
-}
-
-export function selectionClipboardPastePoint(
-  bounds: SelectionBounds,
-  page: DocumentPage,
-  offsetIndex: number
-): ClientPoint {
-  if (offsetIndex <= 0) {
-    return { x: bounds.centerX, y: bounds.centerY };
-  }
-
-  const offset = SELECTION_CLIPBOARD_PASTE_OFFSET_PX * offsetIndex;
-  const candidates: ClientPoint[] = [
-    { x: bounds.centerX + offset, y: bounds.centerY + offset },
-    { x: bounds.centerX - offset, y: bounds.centerY - offset },
-    { x: bounds.centerX + offset, y: bounds.centerY - offset },
-    { x: bounds.centerX - offset, y: bounds.centerY + offset }
-  ];
-  const fittingCandidate = candidates.find((point) =>
-    selectionClipboardPasteBoundsFitPage(bounds, point, page)
-  );
-  if (fittingCandidate) {
-    return fittingCandidate;
-  }
-
-  return clampSelectionClipboardPastePoint(candidates[0], bounds, page);
-}
-
-function selectionClipboardPasteBoundsFitPage(
-  bounds: SelectionBounds,
-  point: ClientPoint,
-  page: DocumentPage
-): boolean {
-  const halfWidth = bounds.width / 2;
-  const halfHeight = bounds.height / 2;
-  return (
-    point.x - halfWidth >= 0 &&
-    point.y - halfHeight >= 0 &&
-    point.x + halfWidth <= page.width &&
-    point.y + halfHeight <= page.height
-  );
-}
-
-function clampSelectionClipboardPastePoint(
-  point: ClientPoint,
-  bounds: SelectionBounds,
-  page: DocumentPage
-): ClientPoint {
-  const halfWidth = bounds.width / 2;
-  const halfHeight = bounds.height / 2;
-  const minX = Math.min(halfWidth, page.width / 2);
-  const maxX = Math.max(page.width - halfWidth, page.width / 2);
-  const minY = Math.min(halfHeight, page.height / 2);
-  const maxY = Math.max(page.height - halfHeight, page.height / 2);
-
-  return {
-    x: clamp(point.x, minX, maxX),
-    y: clamp(point.y, minY, maxY)
-  };
-}
-
-export function nativeDeleteTargetFromSelectionPart(
-  document: ChemDraftDocument,
-  part: NativeMoleculeSelectionPart | undefined
-): NativeMoleculeDeleteTarget | undefined {
-  if (!part) {
-    return undefined;
-  }
-
-  const object = findDocumentObject(document, part.objectId);
-  if (object?.type !== "molecule") {
-    return undefined;
-  }
-
-  if (part.kind === "atom") {
-    return object.atoms.some((atom) => atom.id === part.atomId)
-      ? {
-          objectId: part.objectId,
-          kind: "atom",
-          atomId: part.atomId,
-          distanceToPointer: 0
-        }
-      : undefined;
-  }
-
-  if (part.kind !== "bond") {
-    return undefined;
-  }
-
-  const bond = object.bonds.find((candidate) => candidate.id === part.bondId);
-  return bond
-    ? {
-        objectId: part.objectId,
-        kind: "bond",
-        bondId: bond.id,
-        fromAtomId: bond.fromAtomId,
-        toAtomId: bond.toAtomId,
-        distanceToPointer: 0
-      }
-    : undefined;
-}
-
-function isLayerCommandId(commandId: string): boolean {
-  if (isCompoundLayoutCommand(commandId)) return true;
-  return (
-    commandId === "layout.bringToFront" ||
-    commandId === "layout.bringForward" ||
-    commandId === "layout.sendBackward" ||
-    commandId === "layout.sendToBack" ||
-    commandId === "layout.alignLeft" ||
-    commandId === "layout.alignCenter" ||
-    commandId === "layout.alignRight" ||
-    commandId === "layout.alignTop" ||
-    commandId === "layout.alignMiddle" ||
-    commandId === "layout.alignBottom" ||
-    commandId === "layout.distributeHorizontal" ||
-    commandId === "layout.distributeVertical" ||
-    commandId === distributeModeCommandIds.centers ||
-    commandId === distributeModeCommandIds.spacing ||
-    commandId === "layout.flipHorizontal" ||
-    commandId === "layout.flipVertical" ||
-    commandId === "layout.rotateMolecule" ||
-    commandId === "layout.rotate90" ||
-    commandId === "layout.duplicate" ||
-    commandId === "layout.group" ||
-    commandId === "layout.ungroup" ||
-    commandId === artBooleanOperationCommandIds.union ||
-    commandId === artBooleanOperationCommandIds.subtract ||
-    commandId === artBooleanOperationCommandIds.intersect ||
-    commandId === artBooleanOperationCommandIds.split
-  );
-}
-
-function alignModeForCommandId(commandId: string): DocumentAlignMode | undefined {
-  switch (commandId) {
-    case "layout.alignLeft":
-      return "left";
-    case "layout.alignCenter":
-      return "center";
-    case "layout.alignRight":
-      return "right";
-    case "layout.alignTop":
-      return "top";
-    case "layout.alignMiddle":
-      return "middle";
-    case "layout.alignBottom":
-      return "bottom";
-    default:
-      return undefined;
-  }
-}
-
-function distributeAxisForCommandId(commandId: string): DocumentDistributeAxis | undefined {
-  switch (commandId) {
-    case "layout.distributeHorizontal":
-      return "horizontal";
-    case "layout.distributeVertical":
-      return "vertical";
-    default:
-      return undefined;
-  }
-}
-
-const TOOLSET_STAGGER_STEP_PX = 18;
-
-// Registry-order index used to stagger a palette's first-ever placement. Shared by the native window
-// geometry (toolsetWindowGeometry) and the in-window web-palette default so the two can't silently
-// diverge on how they stagger (only their base anchor differs).
-function toolsetStaggerIndex(toolsetId: string, registry: DesktopToolsetRegistry): number {
-  return Math.max(0, registry.listToolsets().findIndex((toolset) => toolset.id === toolsetId));
-}
-
-function createDefaultToolsetPositions(registry: DesktopToolsetRegistry): Record<string, PalettePosition> {
-  return Object.fromEntries(
-    registry.listToolsets().map((toolset, index) => [
-      toolset.id,
-      { x: 34 + index * TOOLSET_STAGGER_STEP_PX, y: 116 + index * TOOLSET_STAGGER_STEP_PX }
-    ])
-  );
-}
-
-function defaultToolsetPosition(toolsetId: string, registry: DesktopToolsetRegistry): PalettePosition {
-  const offset = toolsetStaggerIndex(toolsetId, registry) * TOOLSET_STAGGER_STEP_PX;
-  return { x: 34 + offset, y: 116 + offset };
-}
-
-function clientPointFromElementCenter(element: HTMLElement): ClientPoint {
-  const rect = element.getBoundingClientRect();
-  return {
-    x: rect.left + rect.width / 2,
-    y: rect.top + rect.height / 2
-  };
-}
-
-function clientPointFromGesture(
-  event: WebKitGestureEvent,
-  element: HTMLElement,
-  fallback?: ClientPoint
-): ClientPoint {
-  if (typeof event.clientX === "number" && typeof event.clientY === "number") {
-    return { x: event.clientX, y: event.clientY };
-  }
-
-  return fallback ?? clientPointFromElementCenter(element);
-}
-
-export function shouldUseViewportWheelZoom(event: Pick<globalThis.WheelEvent, "ctrlKey" | "deltaY" | "metaKey">): boolean {
-  return Number.isFinite(event.deltaY) && event.deltaY !== 0 && (event.ctrlKey || event.metaKey);
-}
-
-export function pagePointFromRenderedPageRect(
-  rect: Pick<DOMRect, "left" | "top">,
-  scale: number,
-  clientPoint: ClientPoint
-): ClientPoint {
-  // The page-coordinate conversion lives in the camera module (single source of truth);
-  // this thin wrapper preserves the existing call sites and test imports.
-  return clientToPage(clientPoint, { pageRect: rect, scale });
-}
-
-function clientPointIsInsideRect(
-  point: ClientPoint,
-  rect: Pick<DOMRect, "bottom" | "left" | "right" | "top">
-): boolean {
-  return point.x >= rect.left && point.x <= rect.right && point.y >= rect.top && point.y <= rect.bottom;
-}
-
-function rulerUnitForDocument(document: ChemDraftDocument | undefined): RulerUnitState {
-  return rulerUnitForPageLayout(document?.pages[0]?.layout);
-}
-
-function rulerUnitForPageLayout(layout: ChemDraftDocument["pages"][number]["layout"] | undefined): RulerUnitState {
-  return layout?.sourceUnit === "mm" ? centimeterRulerUnit : inchRulerUnit;
-}
-
-function DocumentRulers({
-  viewport,
-  frame,
-  pageWidth,
-  pageHeight
-}: {
-  viewport: ViewportState;
-  frame: RulerFrame;
-  pageWidth: number;
-  pageHeight: number;
-}) {
-  const horizontalRuler = createRulerRenderState(viewport, pageWidth, frame.horizontalScrollPx);
-  const verticalRuler = createRulerRenderState(viewport, pageHeight, frame.verticalScrollPx);
-
-  return (
-    <div className="document-rulers-overlay" aria-hidden="true">
-      <div className="ruler-corner" aria-hidden="true" />
-      <div className="ruler ruler-top" style={{ width: frame.width, height: RULER_THICKNESS }}>
-        <ScenaRuler
-          type="horizontal"
-          width={frame.width}
-          height={RULER_THICKNESS}
-          scrollPos={horizontalRuler.scrollPos}
-          zoom={horizontalRuler.zoom}
-          unit={horizontalRuler.unit}
-          segment={horizontalRuler.segment}
-          range={horizontalRuler.range}
-          negativeRuler={false}
-          backgroundColor="#f9faf9"
-          lineColor="#8f9aa1"
-          textColor="#2a3035"
-          font="11px system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
-          mainLineSize={22}
-          longLineSize={15}
-          shortLineSize={8}
-          textOffset={[4, -5]}
-          textFormat={(value) => formatRulerText(value)}
-          useResizeObserver={false}
-        />
-      </div>
-      <div className="ruler ruler-left" style={{ width: RULER_THICKNESS, height: frame.height }}>
-        <ScenaRuler
-          type="vertical"
-          width={RULER_THICKNESS}
-          height={frame.height}
-          scrollPos={verticalRuler.scrollPos}
-          zoom={verticalRuler.zoom}
-          unit={verticalRuler.unit}
-          segment={verticalRuler.segment}
-          range={verticalRuler.range}
-          negativeRuler={false}
-          backgroundColor="#f9faf9"
-          lineColor="#8f9aa1"
-          textColor="#2a3035"
-          font="11px system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
-          mainLineSize={22}
-          longLineSize={15}
-          shortLineSize={8}
-          textOffset={[4, -5]}
-          textFormat={(value) => formatRulerText(value)}
-          useResizeObserver={false}
-        />
-      </div>
-      <span className="ruler-unit-label" aria-hidden="true">
-        {viewport.rulerUnit.label}
-      </span>
-    </div>
-  );
-}
-
-function rulerFramesEqual(left: RulerFrame, right: RulerFrame): boolean {
-  return (
-    Math.abs(left.horizontalScrollPx - right.horizontalScrollPx) < 0.5 &&
-    Math.abs(left.verticalScrollPx - right.verticalScrollPx) < 0.5 &&
-    left.width === right.width &&
-    left.height === right.height
-  );
-}
-
-function formatRulerText(value: number): string {
-  return Number.isInteger(value) ? String(value) : value.toFixed(1);
-}
-
-function constrainTapeMeasurePoint(startPoint: ClientPoint, point: ClientPoint, constrained: boolean): ClientPoint {
-  if (!constrained) {
-    return point;
-  }
-
-  const dx = point.x - startPoint.x;
-  const dy = point.y - startPoint.y;
-  const length = Math.hypot(dx, dy);
-  if (length < 0.001) {
-    return point;
-  }
-
-  const snappedAngle = Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) * (Math.PI / 4);
-  return {
-    x: startPoint.x + Math.cos(snappedAngle) * length,
-    y: startPoint.y + Math.sin(snappedAngle) * length
-  };
-}
-
-function formatTapeMeasureDistance(
-  startPoint: ClientPoint,
-  latestPoint: ClientPoint,
-  rulerUnit: RulerUnitState
-): string {
-  const distancePx = Math.hypot(latestPoint.x - startPoint.x, latestPoint.y - startPoint.y);
-  if (rulerUnit.kind === "pixel") {
-    return `${Math.round(distancePx)} px`;
-  }
-
-  const value = distancePx / rulerUnit.pixelsPerUnit;
-  const formatted = value >= 10 ? value.toFixed(1) : value.toFixed(2);
-  return `${formatted} ${rulerUnit.label}`;
-}
-
-export function TapeMeasureOverlay({
-  measurement,
-  pageWidth,
-  pageHeight,
-  rulerUnit
-}: {
-  measurement: TapeMeasureOverlayState;
-  pageWidth: number;
-  pageHeight: number;
-  rulerUnit: RulerUnitState;
-}) {
-  const label = formatTapeMeasureDistance(measurement.startPoint, measurement.latestPoint, rulerUnit);
-  const midpoint = {
-    x: (measurement.startPoint.x + measurement.latestPoint.x) / 2,
-    y: (measurement.startPoint.y + measurement.latestPoint.y) / 2
-  };
-
-  return (
-    <div
-      className="tape-measure-overlay"
-      aria-hidden="true"
-      data-tape-measure-dragging={measurement.dragging ? "true" : undefined}
-      data-tape-measure-constrained={measurement.constrained ? "true" : undefined}
-    >
-      <svg
-        className="tape-measure-line-layer"
-        viewBox={`0 0 ${pageWidth} ${pageHeight}`}
-        style={{
-          width: `calc(${pageWidth}px * var(--page-scale))`,
-          height: `calc(${pageHeight}px * var(--page-scale))`
-        }}
-      >
-        <line
-          className="tape-measure-line"
-          x1={measurement.startPoint.x}
-          y1={measurement.startPoint.y}
-          x2={measurement.latestPoint.x}
-          y2={measurement.latestPoint.y}
-        />
-        <circle className="tape-measure-endpoint" cx={measurement.startPoint.x} cy={measurement.startPoint.y} r={3.5} />
-        <circle className="tape-measure-endpoint" cx={measurement.latestPoint.x} cy={measurement.latestPoint.y} r={3.5} />
-      </svg>
-      <div
-        className="tape-measure-label"
-        style={{
-          left: `calc(${midpoint.x}px * var(--page-scale))`,
-          top: `calc(${midpoint.y}px * var(--page-scale))`
-        }}
-      >
-        {label}
-      </div>
-    </div>
-  );
-}
-
-function MechanismArrowPreviewOverlay({
-  preview,
-  pageWidth,
-  pageHeight
-}: {
-  preview: { arrowKind: "full-headed" | "half-headed"; sourcePoint: ClientPoint; latestPoint: ClientPoint };
-  pageWidth: number;
-  pageHeight: number;
-}) {
-  const controls = defaultMechanismArrowControls(preview.sourcePoint, preview.latestPoint);
-  const pathD = controls.length === 1
-    ? `M ${preview.sourcePoint.x} ${preview.sourcePoint.y} Q ${controls[0].x} ${controls[0].y} ${preview.latestPoint.x} ${preview.latestPoint.y}`
-    : `M ${preview.sourcePoint.x} ${preview.sourcePoint.y} C ${controls[0].x} ${controls[0].y} ${controls[1].x} ${controls[1].y} ${preview.latestPoint.x} ${preview.latestPoint.y}`;
-
-  return (
-    <div className="mechanism-arrow-preview-overlay" aria-hidden="true">
-      <svg
-        className="mechanism-arrow-preview-layer"
-        viewBox={`0 0 ${pageWidth} ${pageHeight}`}
-        style={{
-          width: `calc(${pageWidth}px * var(--page-scale))`,
-          height: `calc(${pageHeight}px * var(--page-scale))`
-        }}
-      >
-        <path className="mechanism-arrow-preview-path" d={pathD} data-arrow-kind={preview.arrowKind} />
-      </svg>
-    </div>
-  );
-}
-
-function CrosshairOverlay({
-  horizontalTicks,
-  verticalTicks
-}: {
-  horizontalTicks: ReturnType<typeof buildCrosshairTicks>;
-  verticalTicks: ReturnType<typeof buildCrosshairTicks>;
-}) {
-  return (
-    <div className="crosshair-overlay" aria-hidden="true">
-      <div className="crosshair-axis crosshair-axis-vertical" />
-      <div className="crosshair-axis crosshair-axis-horizontal" />
-      {verticalTicks.map((tick) => (
-        <span
-          className={["crosshair-tick", "crosshair-tick-on-vertical", `crosshair-tick-${tick.kind}`].join(" ")}
-          key={`vertical-${tick.index}`}
-          style={{ top: `calc(${tick.position}px * var(--page-scale))` }}
-        />
-      ))}
-      {horizontalTicks.map((tick) => (
-        <span
-          className={["crosshair-tick", "crosshair-tick-on-horizontal", `crosshair-tick-${tick.kind}`].join(" ")}
-          key={`horizontal-${tick.index}`}
-          style={{ left: `calc(${tick.position}px * var(--page-scale))` }}
-        />
-      ))}
-    </div>
-  );
-}
-
-// A non-interactive ghost of the ring a template click will place, drawn from the SAME plan the
-// click commits (so what you see is exactly what lands). Only the parts NEW to this placement are
-// drawn — a full hexagon for a standalone insert, the open arc that shares the targeted edge for a
-// fusion, the arc hanging off the shared atom for a spiro, and just the missing edges for a
-// closure. The ghost only turns red (data-ghost-invalid) when the placement would actually make
-// one of the atoms it touches invalid — the same predicate that paints the red "!" — so valid
-// spiro rings (cyclohexane/cyclopentane, degree-4 sp3) stay neutral and only genuinely bad
-// products (e.g. a spiro carbon shared by two aromatic rings) warn.
-interface Spin3dState {
-  sourceMolecule: MoleculeObject;
-  stereoReference?: Spin3dStereoReference;
-  objectId: string;
-  quat: Quaternion;
-  coords3d: Float64Array;
-  /** A validated cursor pin for painting only. Flatten uses the last solver geometry. */
-  previewCoords3d?: Float64Array;
-  bondPairs: [number, number][];
-  /** Per atom: the exact label the 2D drawing shows (undefined = unlabeled carbon). */
-  atomLabels: (string | undefined)[];
-  /** Per atom: resolved label drawing style, including sparse atom-specific overrides. */
-  atomLabelStyles: (NativeDrawingStyle | undefined)[];
-  /** The source 2D atoms (same order as atomLabels/projection) — used for label-offset
-   *  aware bond-end trimming, matching the committed 2D drawing. */
-  atoms: readonly MoleculeAtom[];
-  placement: ScreenPlacement;
-  fragmentArrangement?: SpinFragmentArrangement;
-  /** The molecule's selection box (page coords): drag inside to rotate, click outside to flatten. */
-  selectionBox: { x: number; y: number; width: number; height: number };
-  dragging: boolean;
-  lastClient?: { x: number; y: number };
-  /** Engine provenance recorded into the persisted 3D model on flatten (best-effort). */
-  engine?: Spin3dEngineProvenance;
-}
-
-/**
- * On-canvas "Generating 3D…" cue shown over a molecule while its FIRST conformer embed
- * runs (the one-time ~1–2s cost a prefetch cache-hit otherwise hides). Positioned in the
- * same page-coordinate frame the SpinOverlay uses (a % of the positioned canvas area), so
- * it lands on the molecule at any zoom. Purely additive chrome — never touches the document
- * or the conformer geometry. Its CSS fade-in is delayed so a fast cache-hit (~90ms, which
- * unmounts this almost immediately) never flashes it.
- */
-function Spin3dGeneratingCue({ box, atomCount, pageWidth, pageHeight }: {
-  box: { x: number; y: number; width: number; height: number };
-  atomCount: number;
-  pageWidth: number;
-  pageHeight: number;
-}) {
-  const centerX = box.x + box.width / 2;
-  const centerY = box.y + box.height / 2;
-  const leftPct = pageWidth > 0 ? (centerX / pageWidth) * 100 : 50;
-  const topPct = pageHeight > 0 ? (centerY / pageHeight) * 100 : 50;
-  return (
-    <div
-      aria-hidden="true"
-      data-spin3d-generating="true"
-      className="spin3d-generating-cue"
-      style={{ left: `${leftPct}%`, top: `${topPct}%` }}
-    >
-      <span className="spin3d-generating-cue__spinner" />
-      <span>Generating 3D… ({atomCount} atoms)</span>
-    </div>
-  );
-}
-
-/**
- * Transient 3D spin overlay (Phase 4). A full-page SVG that dims the canvas, paints
- * the spun conformer in painter's order (far → near), and owns its own pointer
- * drag — so it needs no changes to the existing page/object pointer handlers. It
- * never mutates the document; the flatten-on-release commit is Phase 5.
- */
-interface SpinCarriedMark {
-  markId: string;
-  /** The mark's page paint, drawn where it stands now; the overlay moves it to its placement. */
-  fragments: readonly PageSvgElementFragment[];
-  /** The mark is selected: the overlay draws its selection box around it where it is painted. */
-  selected: boolean;
-}
-
-function SpinOverlay({
-  state,
-  carriedMarks = [],
-  placeCarriedMarks,
-  pageWidth,
-  pageHeight,
-  drawingStyle,
-  onPointerDown,
-  onPointerMove,
-  onPointerUp,
-  onPointerCancel
-}: {
-  state: Spin3dState;
-  /** Charge/radical marks that follow their atoms through the spin. */
-  carriedMarks?: readonly SpinCarriedMark[];
-  /** Where the carried marks go for the projected atoms: `spinOverlayCarriedMarkPlacements`, as flatten commits them. */
-  placeCarriedMarks?: (atoms: MoleculeAtom[]) => ReadonlyMap<string, CarriedElectronMarkPlacement>;
-  pageWidth: number;
-  pageHeight: number;
-  /** The molecule's own 2D drawing style — the overlay renders with the SAME colors,
-   *  stroke widths, label fonts and multi-bond geometry as the drawing it replaces,
-   *  so spinning never reads as a different engine taking over. */
-  drawingStyle: NativeDrawingStyle;
-  onPointerDown: (event: PointerEvent<SVGSVGElement>) => void;
-  onPointerMove: (event: PointerEvent<SVGSVGElement>) => void;
-  onPointerUp: (event: PointerEvent<SVGSVGElement>) => void;
-  onPointerCancel: (event: PointerEvent<SVGSVGElement>) => void;
-}) {
-  const fonts = useCanvasHandwritingFont(useMemo(() => ({
-    drawingStyle, atomLabelStyles: state.atomLabelStyles, sourceMolecule: state.sourceMolecule
-  }), [drawingStyle, state.atomLabelStyles, state.sourceMolecule]));
-  drawingStyle = fonts.drawingStyle;
-  state = { ...state, atomLabelStyles: fonts.atomLabelStyles, sourceMolecule: fonts.sourceMolecule };
-  const paintedCoords = state.previewCoords3d ?? state.coords3d;
-  const projection = projectSpin(paintedCoords, state.bondPairs, state.quat, state.placement);
-  // Depth-cue weights computed with the EXACT recipe flattenSpunMolecule commits, so the
-  // live overlay's stroke weighting is identical to the flattened result (no snap on
-  // release). `undefined` = near-planar view ⇒ no depth cue, same as the commit.
-  const depthWeights = bondDepthWeights(paintedCoords, state.bondPairs, quatToViewMatrix(state.quat));
-  // Per-labeled-atom depth weight, derived from the incident bonds' weights exactly as the
-  // committed 2D render does (packages/layout-engine averageDefinedDepthWeights over the SAME
-  // per-bond weights), so label depth-cueing matches on flatten — no re-shade on release.
-  const atomIncidentWeights: (number | undefined)[][] = projection.atoms.map(() => []);
-  state.bondPairs.forEach(([from, to], bondIndex) => {
-    const weight = depthWeights[bondIndex];
-    atomIncidentWeights[from]?.push(weight);
-    atomIncidentWeights[to]?.push(weight);
-  });
-  // Labeled atoms painted far → near so a nearer heteroatom's glyph sits over a farther one where
-  // the projection stacks them; halo and fill passes share this order. Each label resolves its
-  // per-atom Inspector style (font, color, halo color/width, anchor placement) exactly as the
-  // committed 2D render does, so styled labels look identical live and on flatten.
-  // A group label ("OMe") is drawn the way round its bond reads, with the atom it bonds to on the
-  // atom, as the flat drawing does (layout-engine's nonElementAtomLabelPlacement). Its bonds turn as
-  // the molecule spins, so it is placed from the projected heavy neighbours each frame.
-  const projectedByIndex = new Map(projection.atoms.map((atom) => [atom.index, atom]));
-  const carriedMarkPlacements = carriedMarks.length > 0 ? placeCarriedMarks?.(state.atoms.map((atom, index) => {
-    const projected = projectedByIndex.get(index);
-    return projected ? { ...atom, x: projected.sx, y: projected.sy } : atom;
-  })) : undefined;
-  const heavyNeighbourIndices: number[][] = state.atoms.map(() => []);
-  state.bondPairs.forEach(([from, to]) => {
-    if (nativeElementFromAtomLabel(state.atoms[to]?.element ?? "") !== "H") heavyNeighbourIndices[from]?.push(to);
-    if (nativeElementFromAtomLabel(state.atoms[from]?.element ?? "") !== "H") heavyNeighbourIndices[to]?.push(from);
-  });
-  const spinLabels = projection.atoms
-    .flatMap((atom) => {
-      const drawnLabel = state.atomLabels[atom.index];
-      if (!drawnLabel) return [];
-      const labelStyle = state.atomLabelStyles[atom.index] ?? drawingStyle;
-      const groupAtom = state.atoms[atom.index];
-      const placement = groupAtom
-        ? nonElementAtomLabelPlacement(
-            { ...groupAtom, x: atom.sx, y: atom.sy },
-            (heavyNeighbourIndices[atom.index] ?? []).flatMap((index) => {
-              const neighbour = projectedByIndex.get(index);
-              return neighbour ? [{ x: neighbour.sx, y: neighbour.sy }] : [];
-            }),
-            labelStyle,
-            recordedLabelBondSide(groupAtom, heavyNeighbourIndices[atom.index]?.map((index) => state.atoms[index]?.id).filter((id): id is string => id !== undefined) ?? [])
-          )
-        : undefined;
-      const label = placement?.label ?? drawnLabel;
-      const layout = atomLabelLayout(label, labelStyle, placement?.anchor);
-      const sourceAtom = state.atoms[atom.index];
-      const anchorOffset = sourceAtom
-        ? atomLabelAnchorOffset(sourceAtom, label, labelStyle, layout)
-        : { x: 0, y: 0 };
-      const weight = averageDefinedDepthWeights(atomIncidentWeights[atom.index] ?? []);
-      return [{
-        atom,
-        label,
-        labelStyle,
-        anchorOffset,
-        weight,
-        scale: depthCuedLabelScale(weight),
-        runs: layout.runs,
-        haloColor: labelStyle.atomLabelBackgroundColor !== "transparent" ? labelStyle.atomLabelBackgroundColor : undefined,
-        haloWidth: atomLabelHaloWidthPx(labelStyle)
-      }];
-    })
-    .sort((a, b) => (a.weight ?? 0.5) - (b.weight ?? 0.5));
-  return (
-    <svg
-      aria-hidden="true"
-      data-spin3d-overlay="true"
-      viewBox={`0 0 ${pageWidth} ${pageHeight}`}
-      style={{ position: "absolute", inset: 0, width: "100%", height: "100%", zIndex: 50, pointerEvents: "auto", cursor: "grab", touchAction: "none" }}
-      onPointerDown={onPointerDown}
-      onPointerMove={onPointerMove}
-      onPointerUp={onPointerUp}
-      onPointerCancel={onPointerCancel}
-    >
-      {/* Full-page transparent hit-catcher. An SVG root only hit-tests where it is PAINTED,
-          so without this a pointer-down on empty page area (away from a bond/atom) misses the
-          overlay entirely and falls through to the tool underneath — e.g. the active benzene
-          tool drops a new ring instead of the click flattening. A transparent-filled rect
-          counts as painted (fill is rgba 0, not `none`), so every in-page click reaches
-          handleSpinOverlayPointerDown, which routes inside-box → rotate, outside → flatten. */}
-      <rect x={0} y={0} width={pageWidth} height={pageHeight} fill="transparent" />
-      {spinJoinedBondFragments(state.sourceMolecule, projection, depthWeights).map(renderStaticPageSvgFragment)}
-      {/* Labels, painted far → near, depth-cued to match the bonds: far labels fade lighter and
-          shrink slightly, near labels stay dark and full-size. The knockout is a glyph-hugging
-          halo (paint-order stroke, painted UNDER the fill) instead of an opaque box, so bonds
-          behind a label vanish right at the letters; a nearer label's halo also clears a farther
-          one it overlaps. Per-atom Inspector styles feed the SAME halo: the per-atom background
-          color IS the halo stroke ("transparent" opts out), and the anchor honors per-atom
-          placement/offsets so the live overlay matches the flatten commit exactly. */}
-      {spinLabels.map(({ atom, label, labelStyle, anchorOffset, weight, scale, runs, haloColor, haloWidth }) => (
-        <g
-          key={`label-${atom.index}`}
-          data-atom-label={label}
-          transform={`translate(${atom.sx + anchorOffset.x} ${atom.sy + anchorOffset.y})${scale === 1 ? "" : ` scale(${scale})`}`}
-          fill={depthCuedLabelColor(labelStyle.atomLabelColor, weight)}
-          stroke={haloColor}
-          strokeWidth={haloColor === undefined ? undefined : haloWidth}
-          strokeLinejoin="round"
-          strokeLinecap="round"
-          paintOrder="stroke"
-          fontFamily={labelStyle.atomLabelFontFamily}
-          fontSize={labelStyle.atomLabelFontSizePx}
-          fontWeight={labelStyle.atomLabelFontWeight}
-          fontStyle={labelStyle.atomLabelFontStyle}
-          style={{ pointerEvents: "none", userSelect: "none" }}
-        >
-          {runs.map((run, runIndex) => (
-            <text
-              key={runIndex}
-              x={run.x}
-              y={run.y}
-              textAnchor={run.textAnchor}
-              dominantBaseline="central"
-              fontSize={atomLabelRunFontSize(run.script, labelStyle) ?? labelStyle.atomLabelFontSizePx}
-            >
-              {run.text}
-            </text>
-          ))}
-        </g>
-      ))}
-      {/* Each mark goes where flatten commits it (the ScreenPlacement contract): its offset from
-          its projected atom kept, or turned about the atom to a free side when that spot lands on
-          another atom, a bond or a label (its own molecule's or another's). A lone pair turns with
-          it. A molecule turned on the page is drawn unturned here, its marks with it, beside the
-          atoms this overlay draws; release turns the molecule, and each mark goes with its atom. */}
-      {carriedMarks.map(({ markId, fragments, selected }) => {
-        const placement = carriedMarkPlacements?.get(markId);
-        if (!placement) return null;
-        const { mark } = placement;
-        return (
-          <g key={`mark-${markId}`} data-spin3d-electron-mark={markId}
-            data-spin3d-mark-offset={`${placement.x - mark.x} ${placement.y - mark.y}`}
-            data-spin3d-mark-turn={placement.turnDegrees}
-            transform={carriedElectronMarkSvgTransform(mark, placement)}
-            style={{ pointerEvents: "none" }}>
-            {fragments.map(renderStaticPageSvgFragment)}
-            {/* The page hides the mark's own selection box during the spin (it would stay at the
-                old spot); this one travels with the mark. */}
-            {selected ? (
-              <rect data-spin3d-mark-selection={markId} x={mark.x - 3} y={mark.y - 3}
-                width={mark.width + 6} height={mark.height + 6} fill="none"
-                stroke="var(--cd-accent)" strokeWidth={2} vectorEffect="non-scaling-stroke" />
-            ) : null}
-          </g>
-        );
-      })}
-      <text
-        x={pageWidth / 2}
-        y={24}
-        textAnchor="middle"
-        fontSize={13}
-        fill="var(--cd-text-secondary, #555)"
-        style={{ pointerEvents: "none", userSelect: "none" }}
-      >
-        Drag the molecule to rotate · click outside to flatten · Esc to cancel
-      </text>
-    </svg>
-  );
-}
-
-function NativeTemplateGhostOverlay({
-  plan,
-  pageWidth,
-  pageHeight
-}: {
-  plan: NativeTemplatePlacementPlan;
-  pageWidth: number;
-  pageHeight: number;
-}) {
-  const atomById = new Map(plan.molecule.atoms.map((atom) => [atom.id, atom] as const));
-  const addedBondIds = new Set(plan.addedBondIds);
-  const ghostBonds = plan.molecule.bonds.filter((bond) => addedBondIds.has(bond.id));
-  const invalidAtomIds = new Set(nativeMoleculeInvalidAtomStates(plan.molecule).map((state) => state.atomId));
-  const touchedAtomIds = new Set<string>(plan.addedAtomIds);
-  ghostBonds.forEach((bond) => {
-    touchedAtomIds.add(bond.fromAtomId);
-    touchedAtomIds.add(bond.toAtomId);
-  });
-  const producesInvalidAtom = [...touchedAtomIds].some((atomId) => invalidAtomIds.has(atomId));
-  return (
-    <svg
-      className="native-template-ghost-surface"
-      data-ghost-invalid={producesInvalidAtom ? "true" : undefined}
-      aria-hidden="true"
-      viewBox={`0 0 ${pageWidth} ${pageHeight}`}
-    >
-      {ghostBonds.map((bond) => {
-        const from = atomById.get(bond.fromAtomId);
-        const to = atomById.get(bond.toAtomId);
-        return from && to ? (
-          <line
-            key={bond.id}
-            className="native-template-ghost-bond"
-            x1={from.x}
-            y1={from.y}
-            x2={to.x}
-            y2={to.y}
-          />
-        ) : null;
-      })}
-      {plan.addedAtomIds.map((atomId) => {
-        const atom = atomById.get(atomId);
-        return atom ? (
-          <circle key={atomId} className="native-template-ghost-atom" cx={atom.x} cy={atom.y} r={2.5} />
-        ) : null;
-      })}
-    </svg>
-  );
-}
-
-export function SelectionMarqueeOverlay({
-  startPoint,
-  latestPoint
-}: {
-  startPoint: ClientPoint;
-  latestPoint: ClientPoint;
-}) {
-  const rect = normalizedRect(startPoint, latestPoint);
-  return (
-    <div
-      className="selection-marquee"
-      aria-hidden="true"
-      style={{
-        left: `calc(${rect.x}px * var(--page-scale))`,
-        top: `calc(${rect.y}px * var(--page-scale))`,
-        width: `calc(${rect.width}px * var(--page-scale))`,
-        height: `calc(${rect.height}px * var(--page-scale))`
-      }}
-    />
-  );
-}
-
-/**
- * The Eraser marquee's live preview: exactly what release will erase, drawn from the same
- * `EraserSweep` the pointer-up hands to `applyEraserSweep`. Whole objects get an outline; a
- * molecule shows only its touched atoms and bonds (and the bonds of any atom it erases).
- */
-export function EraserSweepPreviewOverlay({
-  sweep,
-  objects,
-  pageWidth,
-  pageHeight
-}: {
-  sweep: EraserSweep;
-  objects: readonly DocumentObject[];
-  pageWidth: number;
-  pageHeight: number;
-}) {
-  const byId = new Map(objects.map((object) => [object.id, object]));
-  return (
-    <svg
-      className="selection-lasso-surface eraser-sweep-preview"
-      aria-hidden="true"
-      viewBox={`0 0 ${pageWidth} ${pageHeight}`}
-      style={{
-        width: `calc(${pageWidth}px * var(--page-scale))`,
-        height: `calc(${pageHeight}px * var(--page-scale))`
-      }}
-    >
-      {sweep.objectIds.map((objectId) => {
-        const object = byId.get(objectId);
-        if (!object) {
-          return null;
-        }
-        const bounds = documentObjectVisualBounds(object, objects);
-        return (
-          <rect
-            className="eraser-sweep-object"
-            data-eraser-preview-object={objectId}
-            key={`object-${objectId}`}
-            x={bounds.x}
-            y={bounds.y}
-            width={bounds.width}
-            height={bounds.height}
-          />
-        );
-      })}
-      {sweep.moleculeParts.map((part) => {
-        const molecule = byId.get(part.objectId);
-        if (molecule?.type !== "molecule") {
-          return null;
-        }
-        const atomsById = new Map(molecule.atoms.map((atom) => [atom.id, atom]));
-        const erasedAtomIds = new Set(part.atomIds);
-        const bondIds = new Set(part.bondIds);
-        const bonds = molecule.bonds.filter((bond) =>
-          bondIds.has(bond.id) || erasedAtomIds.has(bond.fromAtomId) || erasedAtomIds.has(bond.toAtomId)
-        );
-        return (
-          <g data-eraser-preview-molecule={part.objectId} key={`molecule-${part.objectId}`}>
-            {bonds.map((bond) => {
-              const from = atomsById.get(bond.fromAtomId);
-              const to = atomsById.get(bond.toAtomId);
-              return from && to ? (
-                <line
-                  className="native-bond-delete-hover"
-                  data-eraser-preview-bond={bond.id}
-                  key={bond.id}
-                  x1={from.x}
-                  y1={from.y}
-                  x2={to.x}
-                  y2={to.y}
-                />
-              ) : null;
-            })}
-            {part.atomIds.map((atomId) => {
-              const atom = atomsById.get(atomId);
-              return atom ? (
-                <circle
-                  className="native-atom-delete-hover"
-                  data-eraser-preview-atom={atomId}
-                  key={atomId}
-                  cx={atom.x}
-                  cy={atom.y}
-                  r={8}
-                />
-              ) : null;
-            })}
-          </g>
-        );
-      })}
-    </svg>
-  );
-}
-
-export function SelectionLassoOverlay({
-  points,
-  latestPoint,
-  pageWidth,
-  pageHeight
-}: {
-  points: readonly ClientPoint[];
-  latestPoint: ClientPoint;
-  pageWidth: number;
-  pageHeight: number;
-}) {
-  const pathPoints = lassoPointsForPreview(points, latestPoint);
-  const pathD = lassoPathD(pathPoints);
-  return (
-    <svg
-      className="selection-lasso-surface"
-      aria-hidden="true"
-      viewBox={`0 0 ${pageWidth} ${pageHeight}`}
-      style={{
-        width: `calc(${pageWidth}px * var(--page-scale))`,
-        height: `calc(${pageHeight}px * var(--page-scale))`
-      }}
-    >
-      {pathD ? <path className="selection-lasso-fill" d={pathD} /> : null}
-      {pathD ? <path className="selection-lasso-path" d={pathD} /> : null}
-    </svg>
-  );
-}
-
-// One bounding box + rotate/resize handles around a multi-object selection, so the
-// whole group can be rotated or scaled as one. Reuses the per-molecule handle classes.
-function GroupSelectionOverlay({
-  bounds,
-  canProjectedPlaneTilt,
-  rotationHandlesVisible,
-  onProjectedPlaneTiltStart,
-  onRotateStart,
-  onResizeStart
-}: {
-  bounds: SelectionBounds;
-  canProjectedPlaneTilt: boolean;
-  rotationHandlesVisible: boolean;
-  onProjectedPlaneTiltStart(event: PointerEvent<HTMLButtonElement>): void;
-  onRotateStart(event: PointerEvent<HTMLButtonElement>): void;
-  onResizeStart(corner: ObjectResizeCorner): (event: PointerEvent<HTMLButtonElement>) => void;
-}) {
-  return (
-    <div
-      className="object-transform-frame group-selection-frame"
-      data-group-selection="true"
-      data-has-tilt3d={canProjectedPlaneTilt ? "true" : undefined}
-      style={{
-        left: `calc(${bounds.x}px * var(--page-scale))`,
-        top: `calc(${bounds.y}px * var(--page-scale))`,
-        width: `calc(${bounds.width}px * var(--page-scale))`,
-        height: `calc(${bounds.height}px * var(--page-scale))`
-      }}
-    >
-      <ObjectResizeHandles
-        targetLabel="selected group"
-        onResizeDoubleClick={() => (event) => {
-          event.preventDefault();
-          event.stopPropagation();
-        }}
-        onResizeStart={onResizeStart}
-      />
-      {/*
-        The 2D rotate handle is a privileged control of the group frame: like the always-on
-        resize handles above, it stays visible whenever a group is selected and does not wait
-        for the shift-key reveal (rotationHandlesVisible) that gates the per-object handles.
-        The heavier 3D-tilt handle below stays shift-gated.
-      */}
-      <button
-        type="button"
-        className="object-rotate-handle"
-        aria-label="Rotate selected group"
-        data-selection-rotate-handle="true"
-        data-group-rotate-handle="true"
-        title="Rotate selected group"
-        onPointerDown={onRotateStart}
-      >
-        <RotateSelectionIcon />
-      </button>
-      {canProjectedPlaneTilt && rotationHandlesVisible ? (
-        <button
-          type="button"
-          className="object-tilt3d-handle"
-          aria-label="3D rotate selected molecules"
-          data-selection-tilt3d-handle="true"
-          data-group-tilt3d-handle="true"
-          title="3D rotate selected molecules"
-          onPointerDown={onProjectedPlaneTiltStart}
-        >
-          <ProjectedPlaneTiltIcon />
-        </button>
-      ) : null}
-    </div>
-  );
-}
-
-function ArtTransformQaLayer({
-  page,
-  selectionObjectIds,
-  draft,
-  onDraftChange,
-  onApplyScene,
-  onApplySelection
-}: {
-  page: ChemDraftDocument["pages"][number];
-  selectionObjectIds: readonly string[];
-  draft: ArtTransformQaDraft;
-  onDraftChange(nextDraft: ArtTransformQaDraft): void;
-  onApplyScene(): void;
-  onApplySelection(): void;
-}) {
-  const selectionSet = new Set(selectionObjectIds);
-  const graphicTargets = page.objects.filter((object): object is GraphicObject => object.type === "graphic");
-  const targetObjects = graphicTargets.filter((object) =>
-    selectionSet.has(object.id) || ART_TRANSFORM_QA_OBJECT_IDS.includes(object.id as typeof ART_TRANSFORM_QA_OBJECT_IDS[number])
-  );
-  const overlayObjects = targetObjects.length > 0 ? targetObjects : graphicTargets;
-  const selectedGraphicIds = graphicTargets.filter((object) => selectionSet.has(object.id)).map((object) => object.id);
-  const handleDraftChange = (field: keyof ArtTransformQaDraft) => (event: ChangeEvent<HTMLInputElement>) => {
-    onDraftChange({ ...draft, [field]: event.currentTarget.value });
-  };
-
-  return (
-    <>
-      <svg
-        className="art-transform-qa-overlay"
-        data-art-transform-qa-layer="true"
-        data-art-transform-qa-object-count={overlayObjects.length}
-        data-art-transform-qa-selected-ids={selectedGraphicIds.join(",")}
-        aria-hidden="true"
-        viewBox={`0 0 ${page.width} ${page.height}`}
-      >
-        {overlayObjects.map((object) => {
-          const corners = artTransformQaProjectedCorners(object);
-          const projection = documentObjectProjectedPlaneProjection(object);
-          const projectedBounds = projection
-            ? {
-                x: object.x + (Number.parseFloat(`${projection.frameStyle?.left ?? 0}`) || 0),
-                y: object.y + (Number.parseFloat(`${projection.frameStyle?.top ?? 0}`) || 0),
-                width: Number.parseFloat(`${projection.frameStyle?.width ?? object.width}`) || object.width,
-                height: Number.parseFloat(`${projection.frameStyle?.height ?? object.height}`) || object.height
-              }
-            : { x: object.x, y: object.y, width: object.width, height: object.height };
-
-          return (
-            <g data-art-transform-qa-object-id={object.id} key={object.id}>
-              <rect
-                className="art-transform-qa-model-frame"
-                x={object.x}
-                y={object.y}
-                width={object.width}
-                height={object.height}
-              />
-              <polygon
-                className="art-transform-qa-projected-corners"
-                points={corners.map((point) => `${formatSvgNumber(point.x)},${formatSvgNumber(point.y)}`).join(" ")}
-              />
-              <rect
-                className="art-transform-qa-projected-bounds"
-                x={projectedBounds.x}
-                y={projectedBounds.y}
-                width={projectedBounds.width}
-                height={projectedBounds.height}
-              />
-              <text className="art-transform-qa-label" x={object.x} y={Math.max(10, object.y - 8)}>
-                {object.id}
-              </text>
-            </g>
-          );
-        })}
-      </svg>
-      <section
-        className="art-transform-qa-panel"
-        data-art-transform-qa-panel="true"
-        data-art-transform-qa-selected-ids={selectedGraphicIds.join(",")}
-        data-art-transform-qa-target-count={overlayObjects.length}
-        aria-label="Art transform QA"
-        onPointerDown={(event) => event.stopPropagation()}
-        onPointerMove={(event) => event.stopPropagation()}
-        onPointerUp={(event) => event.stopPropagation()}
-        onClick={(event) => event.stopPropagation()}
-      >
-        <div className="art-transform-qa-title">Art QA</div>
-        <div className="art-transform-qa-fields">
-          <label>
-            Z
-            <input
-              aria-label="Art QA Z degrees"
-              data-art-transform-qa-input="z"
-              inputMode="decimal"
-              type="number"
-              value={draft.rotationDegrees}
-              onChange={handleDraftChange("rotationDegrees")}
-            />
-          </label>
-          <label>
-            X
-            <input
-              aria-label="Art QA X degrees"
-              data-art-transform-qa-input="x"
-              inputMode="decimal"
-              type="number"
-              value={draft.tiltXDegrees}
-              onChange={handleDraftChange("tiltXDegrees")}
-            />
-          </label>
-          <label>
-            Y
-            <input
-              aria-label="Art QA Y degrees"
-              data-art-transform-qa-input="y"
-              inputMode="decimal"
-              type="number"
-              value={draft.tiltYDegrees}
-              onChange={handleDraftChange("tiltYDegrees")}
-            />
-          </label>
-        </div>
-        <div className="art-transform-qa-actions">
-          <button type="button" data-art-transform-qa-action="scene" onClick={onApplyScene}>
-            Scene
-          </button>
-          <button type="button" data-art-transform-qa-action="apply" onClick={onApplySelection}>
-            Apply
-          </button>
-        </div>
-        <output className="art-transform-qa-output" data-art-transform-qa-output="true">
-          {selectedGraphicIds.length > 0 ? selectedGraphicIds.join(", ") : "no graphic selected"}
-        </output>
-      </section>
-    </>
-  );
-}
-
-function ArtStyleQaLayer({
-  page,
-  runCount,
-  selectionObjectIds,
-  onApplyScene,
-  onRunStress
-}: {
-  page: ChemDraftDocument["pages"][number];
-  runCount: number;
-  selectionObjectIds: readonly string[];
-  onApplyScene(): void;
-  onRunStress(): void;
-}) {
-  const styleObjectCount = page.objects.filter((object) =>
-    object.type === "graphic" && ART_STYLE_QA_OBJECT_IDS.includes(object.id as typeof ART_STYLE_QA_OBJECT_IDS[number])
-  ).length;
-  const selectedStyleObjectIds = selectionObjectIds.filter((objectId) =>
-    ART_STYLE_QA_OBJECT_IDS.includes(objectId as typeof ART_STYLE_QA_OBJECT_IDS[number])
-  );
-
-  return (
-    <section
-      className="art-style-qa-panel"
-      data-art-style-qa-panel="true"
-      data-art-style-qa-count={styleObjectCount}
-      data-art-style-qa-run-count={runCount}
-      data-art-style-qa-selected-ids={selectedStyleObjectIds.join(",")}
-      aria-label="Art style QA"
-      onPointerDown={(event) => event.stopPropagation()}
-      onPointerMove={(event) => event.stopPropagation()}
-      onPointerUp={(event) => event.stopPropagation()}
-      onClick={(event) => event.stopPropagation()}
-    >
-      <div className="art-style-qa-title">Art Style QA</div>
-      <div className="art-style-qa-actions">
-        <button type="button" data-art-style-qa-action="scene" onClick={onApplyScene}>
-          Scene
-        </button>
-        <button type="button" data-art-style-qa-action="stress" onClick={onRunStress}>
-          Stress
-        </button>
-      </div>
-      <output className="art-style-qa-output" data-art-style-qa-output="true">
-        {styleObjectCount} graphics / pass {runCount}
-      </output>
-    </section>
-  );
-}
-
-export function ObjectLayerContextMenu(props: {
-  rotateMoleculeAction?: CommandSpec;
-  arrowActions?: readonly CommandSpec[];
-  layoutActions?: readonly CommandSpec[];
-  tableActions?: readonly CommandSpec[];
-  bracketActions?: readonly CommandSpec[];
-  bondStereoActions?: readonly CommandSpec[];
-  objectId: string;
-  objectIndex: number;
-  objectCount: number;
-  targetKind: ObjectContextMenuState["targetKind"];
-  bondDepthContext?: ObjectContextMenuState["bondDepthContext"];
-  atomWarning?: ObjectContextMenuState["atomWarning"];
-  arrowStyleSource?: { title: string };
-  /** Read-only R/S or E/Z row for the right-clicked atom or bond (see `stereoReadoutRequest`). */
-  loadStereoReadout?: () => Promise<string | undefined>;
-  position: ClientPoint;
-  onInvoke(commandId: string): void;
-  onFocusReturn?(): void;
-  onDismiss?(): void;
-}) {
-  return <CanvasContextMenu key={`${props.objectId}:${props.position.x}:${props.position.y}`}
-    {...props} items={buildObjectCanvasMenu(props)} label="Object layer options"
-    onDismiss={props.onDismiss ?? (() => {})} />;
-}
-
-/** Right-click menu for bare page: what you can still do when nothing is under the pointer. */
-export function PageContextMenu(props: {
-  position: ClientPoint;
-  onInvoke(commandId: string): void;
-  onFocusReturn?(): void;
-  onDismiss?(): void;
-}) {
-  return <CanvasContextMenu key={`${props.position.x}:${props.position.y}`}
-    {...props} items={pageCanvasMenu} label="Page options" targetKind="page"
-    onDismiss={props.onDismiss ?? (() => {})} />;
-}
-
-function normalizedRect(startPoint: ClientPoint, latestPoint: ClientPoint): {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-} {
-  const x = Math.min(startPoint.x, latestPoint.x);
-  const y = Math.min(startPoint.y, latestPoint.y);
-  return {
-    x,
-    y,
-    width: Math.abs(startPoint.x - latestPoint.x),
-    height: Math.abs(startPoint.y - latestPoint.y)
-  };
-}
-
-function selectionChromeConsumesPointerTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof Element)) {
-    return false;
-  }
-
-  return target.closest([
-    "[data-selection-rotate-handle='true']",
-    "[data-selection-tilt3d-handle='true']",
-    "[data-object-resize-corner]",
-    "[data-graphic-corner-radius-handle='true']",
-    "[data-graphic-path-handle]",
-    "[data-graphic-marker-handle]",
-    "[data-rotation-input-popover='true']",
-    "[data-scale-input-popover='true']"
-  ].join(",")) !== null;
-}
-
-function lassoPointsForPreview(points: readonly ClientPoint[], latestPoint: ClientPoint): ClientPoint[] {
-  if (points.length === 0) {
-    return [latestPoint];
-  }
-  const lastPoint = points[points.length - 1];
-  return clientPointDistance(lastPoint, latestPoint) > 0.001
-    ? [...points, latestPoint]
-    : [...points];
-}
-
-function lassoPointsForSelection(lasso: SelectionLassoState, latestPoint: ClientPoint): ClientPoint[] {
-  const points = lassoPointsForPreview(lasso.points, latestPoint);
-  return points.length >= 3 ? points : [];
-}
-
-function lassoPathD(points: readonly ClientPoint[]): string {
-  if (points.length < 2) {
-    return "";
-  }
-
-  const commands = points.map((point, index) =>
-    `${index === 0 ? "M" : "L"} ${formatSvgNumber(point.x)} ${formatSvgNumber(point.y)}`
-  );
-  return points.length >= 3 ? `${commands.join(" ")} Z` : commands.join(" ");
-}
-
-export function selectionInSelectionRect(
-  objects: readonly DocumentObject[],
-  startPoint: ClientPoint,
-  latestPoint: ClientPoint
-): { objectIds: string[]; nativeSelection?: NativeMoleculeSelectionPart } {
-  const rect = normalizedRect(startPoint, latestPoint);
-  const objectIds: string[] = [];
-  let nativeSelection: NativeMoleculeSelectionPart | undefined;
-
-  for (const object of objects) {
-    if (object.type === "group") {
-      continue;
-    }
-
-    if (object.type === "molecule" && isNativeMoleculeGraph(object)) {
-      const moleculeSelection = nativeMoleculeSelectionInRect(object, rect);
-      if (!moleculeSelection) {
-        continue;
-      }
-
-      if (nativeMoleculeSelectionCoversWholeObject(object, moleculeSelection)) {
-        objectIds.push(object.id);
-        continue;
-      }
-
-      nativeSelection ??= moleculeSelection;
-      continue;
-    }
-
-    if (object.type === "graphic") {
-      if (graphicObjectIntersectsRect(object, rect)) {
-        objectIds.push(object.id);
-      }
-      continue;
-    }
-
-    if (rectangleContainsRect(rect, objectBounds(object, objects))) {
-      objectIds.push(object.id);
-    }
-  }
-
-  return promotedSelectionForGroupedObjects(objects, objectIds, nativeSelection);
-}
-
-export type EraserMoleculePart = { objectId: string; kind: "parts"; atomIds: readonly string[]; bondIds: readonly string[] };
-export type EraserSweep = { objectIds: string[]; moleculeParts: EraserMoleculePart[] };
-
-/**
- * What one eraser marquee removes. Shapes, text and other objects it touches go whole. A native
- * molecule loses only what the rectangle touched: the atoms inside it and the bonds it crosses.
- * Erasing three bonds of a forty-carbon chain must not take the other thirty-seven atoms with it.
- */
-export function eraserSweepInSelectionRect(
-  objects: readonly DocumentObject[],
-  startPoint: ClientPoint,
-  latestPoint: ClientPoint
-): EraserSweep {
-  const rect = normalizedRect(startPoint, latestPoint);
-  const objectIds: string[] = [];
-  const moleculeParts: EraserMoleculePart[] = [];
-
-  for (const object of objects) {
-    if (object.type === "group") {
-      continue;
-    }
-
-    if (object.type === "molecule" && isNativeMoleculeGraph(object)) {
-      const hitAtomIds = object.atoms.filter((atom) => pointInRect(atom, rect)).map((atom) => atom.id);
-      const hitBondIds = object.bonds.filter((bond) => nativeBondIntersectsRect(object, bond, rect)).map((bond) => bond.id);
-      if (hitAtomIds.length > 0 || hitBondIds.length > 0) {
-        moleculeParts.push({ objectId: object.id, kind: "parts", ...eraserSweepMoleculePart(object, hitAtomIds, hitBondIds) });
-      }
-      continue;
-    }
-
-    if (object.type === "graphic") {
-      const plan = planNativeArtVisual(object, { coordinateSpace: "local" });
-      if (
-        plan.capabilities.isOpenStroke
-          ? graphicObjectIntersectsRect(object, rect)
-          : rectangleIntersectsRect(rect, documentObjectVisualBounds(object))
-      ) {
-        objectIds.push(object.id);
-      }
-      continue;
-    }
-
-    if (rectangleIntersectsRect(rect, objectBounds(object, objects))) {
-      objectIds.push(object.id);
-    }
-  }
-
-  return { objectIds, moleculeParts };
-}
-
-/**
- * The atoms and bonds one eraser sweep removes from `molecule`, given what the rectangle hit:
- * `hitAtomIds` are the atoms inside it, `hitBondIds` the bonds it crosses. Removing an atom also
- * removes its bonds (`applyNativeMoleculePartDeleteTarget`), so only extra atoms need adding here.
- *
- * An atom the sweep cuts loose (it had bonds, none survive) goes too when it is a bare skeleton
- * carbon, which would otherwise be drawn as a stray "CH4". A labelled, charged or radical atom
- * carries chemistry the user stated, so it stays as a visible fragment to erase on purpose
- * (AGENTS.md §7: never change chemistry silently). An atom that had no bonds before is untouched.
- */
-export function eraserSweepMoleculePart(
-  molecule: MoleculeObject,
-  hitAtomIds: readonly string[],
-  hitBondIds: readonly string[]
-): { atomIds: string[]; bondIds: string[] } {
-  const hitAtoms = new Set(hitAtomIds);
-  const hitBonds = new Set(hitBondIds);
-  const formerDegree = new Map<string, number>();
-  const survivingDegree = new Map<string, number>();
-  for (const bond of molecule.bonds) {
-    const survives = !hitBonds.has(bond.id) && !hitAtoms.has(bond.fromAtomId) && !hitAtoms.has(bond.toAtomId);
-    for (const atomId of [bond.fromAtomId, bond.toAtomId]) {
-      formerDegree.set(atomId, (formerDegree.get(atomId) ?? 0) + 1);
-      if (survives) {
-        survivingDegree.set(atomId, (survivingDegree.get(atomId) ?? 0) + 1);
-      }
-    }
-  }
-  const orphanedBareCarbonIds = molecule.atoms
-    .filter((atom) =>
-      !hitAtoms.has(atom.id) &&
-      (formerDegree.get(atom.id) ?? 0) > 0 &&
-      (survivingDegree.get(atom.id) ?? 0) === 0 &&
-      isBareSkeletonCarbon(atom))
-    .map((atom) => atom.id);
-  return { atomIds: [...hitAtomIds, ...orphanedBareCarbonIds], bondIds: [...hitBondIds] };
-}
-
-function isBareSkeletonCarbon(atom: MoleculeAtom): boolean {
-  return atom.element === "C" &&
-    (atom.formalCharge ?? 0) === 0 &&
-    !atom.markRadicals &&
-    atom.labelLiteral !== true &&
-    atom.labelVisible !== true;
-}
-
-/**
- * Apply an eraser sweep as one document change: whole objects first, then each molecule's touched
- * parts. A molecule the part-delete path refuses (not an editable native graph) is removed whole,
- * as the eraser always did.
- */
-export function applyEraserSweep(document: ChemDraftDocument, sweep: EraserSweep): ChemDraftDocument {
-  const wholeObjects = new Set(sweep.objectIds);
-  const patches: DocumentPatch[] = [...wholeObjects].map(objectId => ({ op: "removeObject", objectId }));
-  for (const part of sweep.moleculeParts) {
-    if (wholeObjects.has(part.objectId) || (!part.atomIds.length && !part.bondIds.length)) continue;
-    patches.push(nativeMoleculePartDeletePatch(document, part) ?? { op: "removeObject", objectId: part.objectId });
-  }
-  return applyPatches(document, patches);
-}
-
-export function eraserSweepStatus(sweep: EraserSweep): string {
-  const atomCount = sweep.moleculeParts.reduce((sum, part) => sum + part.atomIds.length, 0);
-  const bondCount = sweep.moleculeParts.reduce((sum, part) => sum + part.bondIds.length, 0);
-  const counted = (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`;
-  const pieces = [
-    ...(atomCount > 0 ? [counted(atomCount, "atom")] : []),
-    ...(bondCount > 0 ? [counted(bondCount, "bond")] : []),
-    ...(sweep.objectIds.length > 0 ? [counted(sweep.objectIds.length, "object")] : [])
-  ];
-  return pieces.length === 0 ? "Nothing erased" : `Erased ${pieces.join(", ")}`;
-}
-
-export function selectionInSelectionLasso(
-  objects: readonly DocumentObject[],
-  points: readonly ClientPoint[]
-): { objectIds: string[]; nativeSelection?: NativeMoleculeSelectionPart } {
-  if (points.length < 3) {
-    return { objectIds: [], nativeSelection: undefined };
-  }
-
-  const objectIds: string[] = [];
-  let nativeSelection: NativeMoleculeSelectionPart | undefined;
-
-  for (const object of objects) {
-    if (object.type === "group") {
-      continue;
-    }
-
-    if (object.type === "molecule" && isNativeMoleculeGraph(object)) {
-      const moleculeSelection = nativeMoleculeSelectionInPolygon(object, points);
-      if (!moleculeSelection) {
-        continue;
-      }
-
-      if (nativeMoleculeSelectionCoversWholeObject(object, moleculeSelection)) {
-        objectIds.push(object.id);
-        continue;
-      }
-
-      nativeSelection ??= moleculeSelection;
-      continue;
-    }
-
-    if (object.type === "graphic") {
-      if (graphicObjectIntersectsPolygon(object, points)) {
-        objectIds.push(object.id);
-      }
-      continue;
-    }
-
-    if (polygonIntersectsRect(points, objectBounds(object, objects))) {
-      objectIds.push(object.id);
-    }
-  }
-
-  return promotedSelectionForGroupedObjects(objects, objectIds, nativeSelection);
-}
-
-function promotedSelectionForGroupedObjects(
-  objects: readonly DocumentObject[],
-  objectIds: readonly string[],
-  nativeSelection: NativeMoleculeSelectionPart | undefined
-): { objectIds: string[]; nativeSelection?: NativeMoleculeSelectionPart } {
-  const selectableObjectIds = promoteDocumentObjectIdsToSelectableGroups(objects, objectIds);
-  if (!nativeSelection) {
-    return { objectIds: selectableObjectIds, nativeSelection: undefined };
-  }
-
-  const nativeSelectableId = promoteDocumentObjectIdsToSelectableGroups(objects, [nativeSelection.objectId])[0];
-  if (!nativeSelectableId || nativeSelectableId === nativeSelection.objectId) {
-    return { objectIds: selectableObjectIds, nativeSelection };
-  }
-
-  return {
-    objectIds: selectableObjectIds.includes(nativeSelectableId)
-      ? selectableObjectIds
-      : [...selectableObjectIds, nativeSelectableId],
-    nativeSelection: undefined
-  };
-}
-
-function selectionSubtractStatusLabel(selection: { objectIds: readonly string[]; nativeSelection?: NativeMoleculeSelectionPart }): string {
-  const removedCount = selection.objectIds.length + (selection.nativeSelection ? 1 : 0);
-  if (removedCount === 0) {
-    return "Selection unchanged";
-  }
-  return removedCount === 1 ? "Subtracted from selection" : `Subtracted ${removedCount} items from selection`;
-}
-
-export function selectionInSelectionPolygon(
-  objects: readonly DocumentObject[],
-  polygon: readonly ClientPoint[]
-): { objectIds: string[]; nativeSelection?: NativeMoleculeSelectionPart } {
-  if (polygon.length < 3) {
-    return { objectIds: [] };
-  }
-
-  const objectIds: string[] = [];
-  let nativeSelection: NativeMoleculeSelectionPart | undefined;
-
-  for (const object of objects) {
-    if (object.type === "molecule" && isNativeMoleculeGraph(object)) {
-      const moleculeSelection = nativeMoleculeSelectionInPolygon(object, polygon);
-      if (!moleculeSelection) {
-        continue;
-      }
-
-      // If the lasso caught every atom and bond, it enclosed the whole molecule —
-      // select it as an object (resize/rotate as a unit). Testing atom/bond coverage
-      // is what the user actually drew around; gating on the padded bounding rect on
-      // top of that just made "lasso around everything" unpredictably fall to a
-      // fragment selection instead.
-      if (nativeMoleculeSelectionCoversWholeObject(object, moleculeSelection)) {
-        objectIds.push(object.id);
-        continue;
-      }
-
-      nativeSelection ??= moleculeSelection;
-      continue;
-    }
-
-    if (polygonContainsRect(polygon, objectBounds(object, objects))) {
-      objectIds.push(object.id);
-    }
-  }
-
-  return { objectIds, nativeSelection };
-}
-
-function nativeMoleculeSelectionCoversWholeObject(
-  object: MoleculeObject,
-  selection: NativeMoleculeSelectionPart
-): boolean {
-  if (selection.kind === "atom") {
-    return object.atoms.length === 1 && object.bonds.length === 0;
-  }
-  if (selection.kind === "bond") {
-    return object.atoms.length === 0 && object.bonds.length === 1;
-  }
-
-  if (selection.kind === "ring" || selection.kind === "rings") {
-    return false;
-  }
-
-  return (
-    selection.atomIds.length === object.atoms.length &&
-    selection.bondIds.length === object.bonds.length
-  );
-}
-
-function rectangleContainsRect(
-  outer: { x: number; y: number; width: number; height: number },
-  inner: { x: number; y: number; width: number; height: number }
-): boolean {
-  return (
-    inner.x >= outer.x &&
-    inner.x + inner.width <= outer.x + outer.width &&
-    inner.y >= outer.y &&
-    inner.y + inner.height <= outer.y + outer.height
-  );
-}
-
-function rectangleIntersectsRect(
-  first: { x: number; y: number; width: number; height: number },
-  second: { x: number; y: number; width: number; height: number }
-): boolean {
-  return (
-    first.x <= second.x + second.width &&
-    first.x + first.width >= second.x &&
-    first.y <= second.y + second.height &&
-    first.y + first.height >= second.y
-  );
-}
-
-function objectBounds(
-  object: DocumentObject,
-  objects: readonly DocumentObject[] = [object]
-): { x: number; y: number; width: number; height: number } {
-  return documentObjectInteractionBounds(object, objects);
-}
-
-function parentGroupForDocumentObject(
-  objects: readonly DocumentObject[],
-  objectId: string
-): GroupObject | undefined {
-  return objects.find((object): object is GroupObject =>
-    object.type === "group" && object.childObjectIds.includes(objectId)
-  );
-}
-
-function selectableDocumentObjectIdForPointer(document: ChemDraftDocument, objectId: string): string {
-  return promoteDocumentObjectIdsToSelectableGroups(document.pages[0]?.objects ?? [], [objectId])[0] ?? objectId;
-}
-
-export function groupedDragObjectIdsForPointer(document: ChemDraftDocument, objectId: string): string[] | undefined {
-  const objects = document.pages[0]?.objects ?? [];
-  if (document.selection.objectIds.length === 1 && document.selection.objectIds.includes(objectId)) {
-    return undefined;
-  }
-
-  const resolvedSelectionIds = resolveGroupedDocumentObjectIds(objects, document.selection.objectIds);
-  if (resolvedSelectionIds.length > 1 && resolvedSelectionIds.includes(objectId)) {
-    return resolvedSelectionIds;
-  }
-
-  const parentGroup = parentGroupForDocumentObject(objects, objectId);
-  if (!parentGroup) {
-    return undefined;
-  }
-
-  const groupObjectIds = resolveGroupedDocumentObjectIds(objects, [parentGroup.id]);
-  return groupObjectIds.length > 1 ? groupObjectIds : undefined;
-}
-
-export function visualSelectionBounds(
-  objects: readonly DocumentObject[],
-  ids: readonly string[]
-): SelectionBounds | undefined {
-  const selectedIds = new Set(resolveGroupedDocumentObjectIds(objects, ids));
-  let minX = Infinity;
-  let minY = Infinity;
-  let maxX = -Infinity;
-  let maxY = -Infinity;
-  let count = 0;
-
-  for (const object of objects) {
-    if (!selectedIds.has(object.id)) {
-      continue;
-    }
-
-    const bounds = documentObjectVisualBounds(object, objects);
-    minX = Math.min(minX, bounds.x);
-    minY = Math.min(minY, bounds.y);
-    maxX = Math.max(maxX, bounds.x + bounds.width);
-    maxY = Math.max(maxY, bounds.y + bounds.height);
-    count += 1;
-  }
-
-  if (count === 0) {
-    return undefined;
-  }
-
-  return {
-    x: minX,
-    y: minY,
-    width: maxX - minX,
-    height: maxY - minY,
-    centerX: (minX + maxX) / 2,
-    centerY: (minY + maxY) / 2
-  };
-}
-
-/** Whether a non-molecule object's frame (text: its rotated box) covers the point. */
-function contextMenuObjectOccupiesPoint(
-  object: DocumentObject, objects: readonly DocumentObject[], point: ClientPoint
-): boolean {
-  return object.type === "text" ? textObjectAtPoint([object], point) !== undefined
-    : pointInRect(point, documentObjectVisualBounds(object, objects));
-}
-
-/** Use the selection frames from the topmost object down. */
-function contextMenuSelectionAtPoint(
-  objects: readonly DocumentObject[],
-  selectedIds: ReadonlySet<string>,
-  partsByObjectId: ReadonlyMap<string, NativeMoleculeSelectionPart>,
-  point: ClientPoint,
-  groupFrame?: SelectionBounds
-): ContextMenuSelection | undefined {
-  if (selectedIds.size === 0 && partsByObjectId.size === 0) return undefined;
-  for (let layer = objects.length - 1; layer >= 0; layer--) {
-    const object = objects[layer]!;
-    const part = partsByObjectId.get(object.id);
-    if (!part && !selectedIds.has(object.id)) continue;
-    if (object.type === "molecule" && isNativeMoleculeGraph(object)) {
-      const localPoint = inverseTransformPointForObject(object, point);
-      const rings = nativeRingSelectionItems(part);
-      if (rings.length > 0) {
-        if (rings.some(ring => {
-          const bounds = nativeMoleculePartBounds(object, { ...ring, objectId: object.id, kind: "parts" });
-          return bounds && pointInRect(localPoint, bounds);
-        })) return { objectId: object.id, part };
-        continue;
-      }
-      const target = nativeTransformableSelectionPart(part);
-      const bounds = target && nativeMoleculePartBounds(object, target);
-      if (part && !bounds) continue;
-      const atomIds = part && new Set(nativeSelectionCoveredAtomIds(object, part));
-      const frame = moleculeTransformFrameForSelection(object, bounds, atomIds);
-      if (pointInRect(localPoint, { ...frame, x: object.x + frame.x, y: object.y + frame.y })) {
-        return { objectId: object.id, part };
-      }
-    } else if (contextMenuObjectOccupiesPoint(object, objects, point)) {
-      return { objectId: object.id };
-    }
-  }
-  // Bare paper between whole-selected objects, inside the group frame that is drawn around them.
-  if (groupFrame && pointInRect(point, groupFrame)) {
-    for (let layer = objects.length - 1; layer >= 0; layer--) {
-      if (selectedIds.has(objects[layer]!.id)) return { objectId: objects[layer]!.id };
-    }
-  }
-  return undefined;
-}
-
-/** The group frame GroupSelectionOverlay draws, and its pre-preview bounds, for a multi-object selection. */
-function displayedGroupSelectionBounds(
-  objects: readonly DocumentObject[],
-  resolvedSelectionObjectIds: readonly string[],
-  selectionChromeActive: boolean,
-  preview: ObjectTransformPreviewState | undefined
-): { raw?: SelectionBounds; shown?: SelectionBounds } {
-  if (!selectionChromeActive || resolvedSelectionObjectIds.length <= 1) return {};
-  const raw = visualSelectionBounds(objects, resolvedSelectionObjectIds);
-  if (!raw) return {};
-  return { raw, shown: previewedGroupSelectionBounds(raw, resolvedSelectionObjectIds, preview) };
-}
-
-function previewedGroupSelectionBounds(
-  bounds: SelectionBounds,
-  selectedIds: readonly string[],
-  preview: ObjectTransformPreviewState | undefined
-): SelectionBounds {
-  if (preview?.mode !== "move" || !objectTransformPreviewCoversSelection(preview, selectedIds)) {
-    return bounds;
-  }
-
-  return {
-    x: bounds.x + preview.translateX,
-    y: bounds.y + preview.translateY,
-    width: bounds.width,
-    height: bounds.height,
-    centerX: bounds.centerX + preview.translateX,
-    centerY: bounds.centerY + preview.translateY
-  };
-}
-
-function objectTransformPreviewCoversSelection(
-  preview: ObjectTransformPreviewState,
-  selectedIds: readonly string[]
-): boolean {
-  if (preview.objectIds.length !== selectedIds.length) {
-    return false;
-  }
-
-  const previewIds = new Set(preview.objectIds);
-  return selectedIds.every((id) => previewIds.has(id));
-}
-
-function pointInsideObjectBounds(
-  point: ClientPoint,
-  object: DocumentObject,
-  paddingPx = 0
-): boolean {
-  const bounds = objectBounds(object);
-  return (
-    point.x >= bounds.x - paddingPx &&
-    point.x <= bounds.x + bounds.width + paddingPx &&
-    point.y >= bounds.y - paddingPx &&
-    point.y <= bounds.y + bounds.height + paddingPx
-  );
-}
-
-function textObjectAtPoint(
-  objects: readonly DocumentObject[],
-  point: ClientPoint
-): TextObject | undefined {
-  for (let index = objects.length - 1; index >= 0; index -= 1) {
-    const object = objects[index];
-    if (object.type !== "text") {
-      continue;
-    }
-    // Text's CSS box (and selection frame) rotates around its center. Test in that
-    // local frame, rather than the unrotated box or a larger rotated bounding box.
-    const rotationRad = degreesToRadians(-object.rotation);
-    const localPoint = Math.abs(object.rotation) < 0.001 ? point : rotatePointAroundCenter(
-      point,
-      { x: object.x + object.width / 2, y: object.y + object.height / 2 },
-      Math.cos(rotationRad),
-      Math.sin(rotationRad)
-    );
-    if (pointInRect(localPoint, documentObjectVisualBounds(object))) {
-      return object;
-    }
-  }
-  return undefined;
-}
-
-export function nativeMoleculeObjectAtPoint(
-  objects: readonly DocumentObject[],
-  point: ClientPoint
-): MoleculeObject | undefined {
-  for (let index = objects.length - 1; index >= 0; index -= 1) {
-    const object = objects[index];
-    if (object.type === "molecule" && isNativeMoleculeGraph(object) && pointInsideObjectBounds(point, object, 4)) {
-      return object;
-    }
-  }
-  return undefined;
-}
-
-function moleculeTransformFrameForSelection(
-  object: MoleculeObject,
-  selectedPartBounds: { x: number; y: number; width: number; height: number } | undefined,
-  selectedAtomIds?: ReadonlySet<string>
-): MoleculeTransformFrame {
-  const bounds = moleculeSelectionBounds(object, selectedPartBounds ?? object,
-    selectedPartBounds ? selectedAtomIds : undefined);
-  const rawFrame = {
-    x: bounds.x - object.x,
-    y: bounds.y - object.y,
-    width: bounds.width,
-    height: bounds.height
-  };
-  const minSize = 28;
-  const width = Math.max(rawFrame.width, minSize);
-  const height = Math.max(rawFrame.height, minSize);
-  const center = {
-    x: rawFrame.x + rawFrame.width / 2,
-    y: rawFrame.y + rawFrame.height / 2
-  };
-
-  return {
-    x: center.x - width / 2,
-    y: center.y - height / 2,
-    width,
-    height
-  };
-}
-
-function nativeMoleculeSelectionInRect(
-  object: MoleculeObject,
-  rect: { x: number; y: number; width: number; height: number }
-): NativeMoleculeSelectionPart | undefined {
-  const atomIds = object.atoms
-    .filter((atom) => pointInRect(atom, rect))
-    .map((atom) => atom.id);
-  const bondIds = object.bonds
-    .filter((bond) => nativeBondIntersectsRect(object, bond, rect))
-    .map((bond) => bond.id);
-
-  if (atomIds.length === 0 && bondIds.length === 0) {
-    return undefined;
-  }
-
-  if (atomIds.length === 1 && bondIds.length === 0) {
-    return { objectId: object.id, kind: "atom", atomId: atomIds[0] };
-  }
-
-  if (atomIds.length === 0 && bondIds.length === 1) {
-    return { objectId: object.id, kind: "bond", bondId: bondIds[0] };
-  }
-
-  return { objectId: object.id, kind: "parts", atomIds, bondIds };
-}
-
-function nativeMoleculeSelectionInPolygon(
-  object: MoleculeObject,
-  polygon: readonly ClientPoint[]
-): NativeMoleculeSelectionPart | undefined {
-  const atomIds = object.atoms
-    .filter((atom) => pointInPolygon(atom, polygon))
-    .map((atom) => atom.id);
-  const bondIds = object.bonds
-    .filter((bond) => nativeBondIntersectsPolygon(object, bond, polygon))
-    .map((bond) => bond.id);
-
-  if (atomIds.length === 0 && bondIds.length === 0) {
-    return undefined;
-  }
-
-  if (atomIds.length === 1 && bondIds.length === 0) {
-    return { objectId: object.id, kind: "atom", atomId: atomIds[0] };
-  }
-
-  if (atomIds.length === 0 && bondIds.length === 1) {
-    return { objectId: object.id, kind: "bond", bondId: bondIds[0] };
-  }
-
-  return { objectId: object.id, kind: "parts", atomIds, bondIds };
-}
-
-function nativeBondIntersectsRect(
-  object: MoleculeObject,
-  bond: MoleculeObject["bonds"][number],
-  rect: { x: number; y: number; width: number; height: number }
-): boolean {
-  const fromAtom = object.atoms.find((atom) => atom.id === bond.fromAtomId);
-  const toAtom = object.atoms.find((atom) => atom.id === bond.toAtomId);
-  if (!fromAtom || !toAtom) {
-    return false;
-  }
-
-  return (
-    pointInRect(fromAtom, rect) ||
-    pointInRect(toAtom, rect) ||
-    lineIntersectsRect(fromAtom, toAtom, rect)
-  );
-}
-
-function nativeBondIntersectsPolygon(
-  object: MoleculeObject,
-  bond: MoleculeObject["bonds"][number],
-  polygon: readonly ClientPoint[]
-): boolean {
-  const fromAtom = object.atoms.find((atom) => atom.id === bond.fromAtomId);
-  const toAtom = object.atoms.find((atom) => atom.id === bond.toAtomId);
-  if (!fromAtom || !toAtom) {
-    return false;
-  }
-
-  return (
-    pointInPolygon(fromAtom, polygon) ||
-    pointInPolygon(toAtom, polygon) ||
-    lineIntersectsPolygon(fromAtom, toAtom, polygon)
-  );
-}
-
-function pointInRect(
-  point: ClientPoint,
-  rect: { x: number; y: number; width: number; height: number }
-): boolean {
-  return (
-    point.x >= rect.x &&
-    point.x <= rect.x + rect.width &&
-    point.y >= rect.y &&
-    point.y <= rect.y + rect.height
-  );
-}
-
-function polygonIntersectsRect(
-  polygon: readonly ClientPoint[],
-  rect: { x: number; y: number; width: number; height: number }
-): boolean {
-  if (polygon.length < 3) {
-    return false;
-  }
-
-  const corners = rectCorners(rect);
-  return (
-    corners.some((corner) => pointInPolygon(corner, polygon)) ||
-    polygon.some((point) => pointInRect(point, rect)) ||
-    polygonEdges(polygon).some(([start, end]) => lineIntersectsRect(start, end, rect))
-  );
-}
-
-function pointInPolygon(point: ClientPoint, polygon: readonly ClientPoint[]): boolean {
-  if (polygon.length < 3) {
-    return false;
-  }
-
-  if (polygonEdges(polygon).some(([start, end]) => pointOnSegment(point, start, end))) {
-    return true;
-  }
-
-  let inside = false;
-  for (let index = 0, previous = polygon.length - 1; index < polygon.length; previous = index, index += 1) {
-    const currentPoint = polygon[index];
-    const previousPoint = polygon[previous];
-    const crossesY = (currentPoint.y > point.y) !== (previousPoint.y > point.y);
-    if (!crossesY) {
-      continue;
-    }
-
-    const xAtY = ((previousPoint.x - currentPoint.x) * (point.y - currentPoint.y)) /
-      (previousPoint.y - currentPoint.y) + currentPoint.x;
-    if (point.x <= xAtY) {
-      inside = !inside;
-    }
-  }
-  return inside;
-}
-
-export function nativeMoleculeRingSelectionFromPoint(
-  object: MoleculeObject,
-  point: ClientPoint
-): NativeMoleculeRingSelectionPart | undefined {
-  const ring = nativeMoleculeRings(object)
-    .filter((candidate) => pointInPolygon(point, candidate.points))
-    .sort((a, b) => a.area - b.area || a.ringKey.localeCompare(b.ringKey))[0];
-  return ring
-    ? {
-        objectId: object.id,
-        kind: "ring",
-        ringKey: ring.ringKey,
-        atomIds: ring.atomIds,
-        bondIds: ring.bondIds
-      }
-    : undefined;
-}
-
-/**
- * The shipped ring-press resolver. Reads the ring key straight off the pressed SVG node when the
- * browser gave us one, and falls back to a geometric pick within this molecule otherwise.
- *
- * Exported for tests: the `data-ring-hit-key` branch runs FIRST on every ring press, and had no
- * coverage at all — only the geometric fallback did.
- */
-export function nativeMoleculeRingSelectionFromPointerTarget(
-  object: MoleculeObject,
-  target: EventTarget | null,
-  point: ClientPoint
-): NativeMoleculeRingSelectionPart | undefined {
-  const targetRingKey = nativeMoleculeRingKeyFromPointerTarget(target);
-  if (targetRingKey) {
-    const ring = nativeMoleculeRings(object).find((candidate) => candidate.ringKey === targetRingKey);
-    if (ring) {
-      return {
-        objectId: object.id,
-        kind: "ring",
-        ringKey: ring.ringKey,
-        atomIds: ring.atomIds,
-        bondIds: ring.bondIds
-      };
-    }
-  }
-
-  return nativeMoleculeRingSelectionFromPoint(object, point);
-}
-
-function nativeMoleculeRingKeyFromPointerTarget(target: EventTarget | null): string | undefined {
-  if (!(target instanceof Element)) {
-    return undefined;
-  }
-
-  return target.closest("[data-ring-hit-key]")?.getAttribute("data-ring-hit-key") ?? undefined;
-}
-
-function nativeRingSelectionItems(part: NativeMoleculeSelectionPart | undefined): NativeMoleculeRingSelectionItem[] {
-  if (part?.kind === "ring") {
-    return [{
-      ringKey: part.ringKey,
-      atomIds: part.atomIds,
-      bondIds: part.bondIds
-    }];
-  }
-
-  return part?.kind === "rings" ? [...part.rings] : [];
-}
-
-function nativeRingSelectionFromItems(
-  objectId: string,
-  rings: readonly NativeMoleculeRingSelectionItem[]
-): NativeMoleculeRingSelectionPart | NativeMoleculeRingSetSelectionPart | undefined {
-  const unique = rings.filter((ring, index) =>
-    rings.findIndex((candidate) => candidate.ringKey === ring.ringKey) === index
-  );
-  if (unique.length === 0) {
-    return undefined;
-  }
-
-  if (unique.length === 1) {
-    const ring = unique[0];
-    return {
-      objectId,
-      kind: "ring",
-      ringKey: ring.ringKey,
-      atomIds: ring.atomIds,
-      bondIds: ring.bondIds
-    };
-  }
-
-  return { objectId, kind: "rings", rings: unique };
-}
-
-/** Whether two id lists hold the same ids in the same order. */
-function sameIds(a: readonly string[], b: readonly string[]): boolean {
-  return a.length === b.length && a.every((id, index) => id === b[index]);
-}
-
-/**
- * Validate one molecule's selected part against the current document (atoms/bonds/rings may have
- * been deleted, or the Rings toolbar closed) and return the still-valid part, or undefined to drop it.
- * Shared by the post-mutation prune effect so every selected molecule stays consistent (Phase 7
- * keeps a part per molecule, so this runs once per entry instead of once for a single slot).
- */
-// Prunes a stored native part against the current document, dropping only parts whose
-// atoms/bonds/rings no longer exist. It deliberately does NOT clear ring parts based on
-// whether the Rings toolbar is open: that state is synced from asynchronous native
-// window events and can momentarily read "closed" while the toolbar is genuinely open,
-// which used to clobber a just-made ring selection on the next document change. Clearing a
-// ring selection when the toolbar is *deliberately* closed is handled in `toggleToolset`.
-export function pruneNativeMoleculePart(
-  document: ChemDraftDocument,
-  part: NativeMoleculeSelectionPart
-): NativeMoleculeSelectionPart | undefined {
-  const object = findDocumentObject(document, part.objectId);
-  if (object?.type !== "molecule") {
-    return undefined;
-  }
-
-  if (part.kind === "atom") {
-    return object.atoms.some((atom) => atom.id === part.atomId) ? part : undefined;
-  }
-
-  if (part.kind === "bond") {
-    return object.bonds.some((bond) => bond.id === part.bondId) ? part : undefined;
-  }
-
-  if (part.kind === "ring") {
-    const ring = nativeMoleculeRings(object).find((candidate) => candidate.ringKey === part.ringKey);
-    if (!ring) return undefined;
-    // Same ring, same atoms and bonds: keep the identity (see the parts case below).
-    if (sameIds(ring.atomIds, part.atomIds) && sameIds(ring.bondIds, part.bondIds)) return part;
-    return { ...part, atomIds: ring.atomIds, bondIds: ring.bondIds };
-  }
-
-  if (part.kind === "rings") {
-    const objectRings = nativeMoleculeRings(object);
-    const rings = part.rings.flatMap((selectedRing) => {
-      const ring = objectRings.find((candidate) => candidate.ringKey === selectedRing.ringKey);
-      return ring ? [{ ringKey: ring.ringKey, atomIds: ring.atomIds, bondIds: ring.bondIds }] : [];
-    });
-    const next = nativeRingSelectionFromItems(part.objectId, rings);
-    // The same rings with the same atoms and bonds: keep the identity (see the parts case below).
-    if (next?.kind === "rings" && next.rings.length === part.rings.length && next.rings.every((ring, index) =>
-      ring.ringKey === part.rings[index].ringKey && sameIds(ring.atomIds, part.rings[index].atomIds) &&
-      sameIds(ring.bondIds, part.rings[index].bondIds))) return part;
-    return next;
-  }
-
-  const atomIds = part.atomIds.filter((atomId) => object.atoms.some((atom) => atom.id === atomId));
-  const bondIds = part.bondIds.filter((bondId) => object.bonds.some((bond) => bond.id === bondId));
-  // Nothing pruned: keep the identity, so an edit that keeps every atom (an arrow-key nudge) does not
-  // churn the part selection, which would end the nudge burst and split it into one Undo per press.
-  if (atomIds.length === part.atomIds.length && bondIds.length === part.bondIds.length) return part;
-  return atomIds.length > 0 || bondIds.length > 0 ? { ...part, atomIds, bondIds } : undefined;
-}
-
-function lineIntersectsPolygon(
-  start: ClientPoint,
-  end: ClientPoint,
-  polygon: readonly ClientPoint[]
-): boolean {
-  return (
-    pointInPolygon(start, polygon) ||
-    pointInPolygon(end, polygon) ||
-    polygonEdges(polygon).some(([edgeStart, edgeEnd]) => segmentsIntersect(start, end, edgeStart, edgeEnd))
-  );
-}
-
-function lineIntersectsRect(
-  start: ClientPoint,
-  end: ClientPoint,
-  rect: { x: number; y: number; width: number; height: number }
-): boolean {
-  const left = rect.x;
-  const right = rect.x + rect.width;
-  const top = rect.y;
-  const bottom = rect.y + rect.height;
-
-  return (
-    segmentsIntersect(start, end, { x: left, y: top }, { x: right, y: top }) ||
-    segmentsIntersect(start, end, { x: right, y: top }, { x: right, y: bottom }) ||
-    segmentsIntersect(start, end, { x: right, y: bottom }, { x: left, y: bottom }) ||
-    segmentsIntersect(start, end, { x: left, y: bottom }, { x: left, y: top })
-  );
-}
-
-function polygonEdges(polygon: readonly ClientPoint[]): Array<[ClientPoint, ClientPoint]> {
-  return polygon.map((point, index) => [point, polygon[(index + 1) % polygon.length]]);
-}
-
-function polygonContainsRect(
-  polygon: readonly ClientPoint[],
-  rect: { x: number; y: number; width: number; height: number },
-  marginPx = 0
-): boolean {
-  const expanded = {
-    x: rect.x - marginPx,
-    y: rect.y - marginPx,
-    width: rect.width + marginPx * 2,
-    height: rect.height + marginPx * 2
-  };
-  return rectangleContainsRect(polygonBounds(polygon), expanded) &&
-    rectCorners(expanded).every((point) => pointInPolygon(point, polygon));
-}
-
-function polygonBounds(polygon: readonly ClientPoint[]): { x: number; y: number; width: number; height: number } {
-  const xs = polygon.map((point) => point.x);
-  const ys = polygon.map((point) => point.y);
-  const minX = Math.min(...xs);
-  const minY = Math.min(...ys);
-  return {
-    x: minX,
-    y: minY,
-    width: Math.max(...xs) - minX,
-    height: Math.max(...ys) - minY
-  };
-}
-
-function rectCorners(rect: { x: number; y: number; width: number; height: number }): ClientPoint[] {
-  return [
-    { x: rect.x, y: rect.y },
-    { x: rect.x + rect.width, y: rect.y },
-    { x: rect.x + rect.width, y: rect.y + rect.height },
-    { x: rect.x, y: rect.y + rect.height }
-  ];
-}
-
-function segmentsIntersect(a: ClientPoint, b: ClientPoint, c: ClientPoint, d: ClientPoint): boolean {
-  const abx = b.x - a.x;
-  const aby = b.y - a.y;
-  const cdx = d.x - c.x;
-  const cdy = d.y - c.y;
-  const denominator = abx * cdy - aby * cdx;
-
-  if (denominator === 0) {
-    return false;
-  }
-
-  const acx = c.x - a.x;
-  const acy = c.y - a.y;
-  const t = (acx * cdy - acy * cdx) / denominator;
-  const u = (acx * aby - acy * abx) / denominator;
-
-  return t >= 0 && t <= 1 && u >= 0 && u <= 1;
-}
-
-function pointOnSegment(point: ClientPoint, start: ClientPoint, end: ClientPoint): boolean {
-  const lengthSquared = (end.x - start.x) ** 2 + (end.y - start.y) ** 2;
-  if (lengthSquared === 0) {
-    // Degenerate (zero-length) segment — lasso paths routinely contain consecutive
-    // duplicate points (release without moving). Without this guard the cross/dot
-    // math below degenerates to 0 <= 0 and EVERY point tests "on segment", which
-    // made pointInPolygon swallow the whole page and the lasso grab whole molecules.
-    return point.x === start.x && point.y === start.y;
-  }
-
-  const cross = (point.y - start.y) * (end.x - start.x) - (point.x - start.x) * (end.y - start.y);
-  if (Math.abs(cross) > 0.0001) {
-    return false;
-  }
-
-  const dot = (point.x - start.x) * (end.x - start.x) + (point.y - start.y) * (end.y - start.y);
-  if (dot < 0) {
-    return false;
-  }
-
-  return dot <= lengthSquared;
-}
-
-export function nativeSelectionFromHit(
-  objectId: string,
-  hit: NativeMoleculeDeleteHit
-): NativeMoleculeTransformableSelectionPart {
-  return hit.kind === "atom"
-    ? { objectId, kind: "atom", atomId: hit.atomId }
-    : { objectId, kind: "bond", bondId: hit.bondId };
-}
-
-export function nativeContextMenuSelectionFromHit(
-  objectId: string,
-  hit: NativeMoleculeDeleteHit,
-  currentPart: NativeMoleculeSelectionPart | undefined,
-  molecule?: MoleculeObject
-): NativeMoleculeSelectionPart {
-  const compatibleCurrentPart = currentPart?.objectId === objectId ? currentPart : undefined;
-  // Preserve the existing (possibly multi-part) selection when the hit is inside the visible
-  // selected fragment — including an endpoint atom of a selected bond — not just when the raw
-  // primitive id is explicitly listed. Falls back to strict containment without the molecule.
-  const preserve = compatibleCurrentPart !== undefined && (
-    molecule
-      ? nativeSelectionContextContainsHit(molecule, compatibleCurrentPart, hit)
-      : nativeSelectionContainsHit(compatibleCurrentPart, hit)
-  );
-  return preserve && compatibleCurrentPart
-    ? compatibleCurrentPart
-    : nativeSelectionFromHit(objectId, hit);
-}
-
-export function nativeContextMenuSelectionResolutionFromHit(
-  document: ChemDraftDocument,
-  objectId: string,
-  hit: NativeMoleculeDeleteHit,
-  currentPart: NativeMoleculeSelectionPart | undefined
-): {
-  selectedPart?: NativeMoleculeSelectionPart;
-  targetKind: "object" | NativeMoleculeSelectionPart["kind"];
-} {
-  if (isWholeNativeMoleculeSelected(document, objectId, currentPart)) {
-    return { targetKind: "object" };
-  }
-
-  const selectedPart = nativeContextMenuSelectionFromHit(
-    objectId,
-    hit,
-    currentPart,
-    nativeMoleculeById(document, objectId)
-  );
-  return {
-    selectedPart,
-    targetKind: selectedPart.kind
-  };
-}
-
-function nativeSelectionAtomIds(part: NativeMoleculeSelectionPart | undefined): string[] {
-  if (part?.kind === "atom") {
-    return [part.atomId];
-  }
-
-  return part?.kind === "parts" ? [...part.atomIds] : [];
-}
-
-/** Every atom a selection part covers, including the endpoints of selected bonds. */
-function nativeSelectionCoveredAtomIds(molecule: MoleculeObject, part: NativeMoleculeSelectionPart): string[] {
-  const bondEndpointIds = (bondIds: readonly string[]): string[] =>
-    bondIds.flatMap((bondId) => {
-      const bond = molecule.bonds.find((candidate) => candidate.id === bondId);
-      return bond ? [bond.fromAtomId, bond.toAtomId] : [];
-    });
-  switch (part.kind) {
-    case "atom":
-      return [part.atomId];
-    case "bond":
-      return bondEndpointIds([part.bondId]);
-    case "ring":
-      return [...part.atomIds];
-    case "rings":
-      return [...new Set(part.rings.flatMap((ring) => [...ring.atomIds]))];
-    case "parts":
-      return [...new Set([...part.atomIds, ...bondEndpointIds(part.bondIds)])];
-  }
-}
-
-/**
- * Build the warning-action scope from the selection encoding. A selected native part must
- * remain narrower than its host molecule even though the policy also stores that molecule's
- * object id; otherwise a cross-molecule part selection silently becomes a whole-object action.
- */
-export function nativeWarningSuppressionScopeForSelection(
-  document: ChemDraftDocument,
-  parts: readonly NativeMoleculeSelectionPart[],
-  clickedObjectId: string,
-  targetKind: "object" | NativeMoleculeSelectionPart["kind"],
-  preserveMultiSelection: boolean
-): NativeWarningSuppressionScope[] {
-  const objectIds = preserveMultiSelection ? document.selection.objectIds : [clickedObjectId];
-  const partsByObjectId = new Map<string, NativeMoleculeSelectionPart[]>();
-  for (const part of parts) {
-    const current = partsByObjectId.get(part.objectId) ?? [];
-    current.push(part);
-    partsByObjectId.set(part.objectId, current);
-  }
-
-  const scope: NativeWarningSuppressionScope[] = [];
-  for (const objectId of objectIds) {
-    const molecule = findDocumentObject(document, objectId);
-    if (molecule?.type !== "molecule") {
-      continue;
-    }
-
-    const selectedParts = partsByObjectId.get(objectId) ?? [];
-    if (!preserveMultiSelection && targetKind === "object") {
-      scope.push({ objectId });
-      continue;
-    }
-    if (selectedParts.length === 0) {
-      if (preserveMultiSelection) {
-        scope.push({ objectId });
-      }
-      continue;
-    }
-
-    const atomIds = [...new Set(selectedParts.flatMap((part) => nativeSelectionCoveredAtomIds(molecule, part)))];
-    if (atomIds.length > 0) {
-      scope.push({ objectId, atomIds });
-    }
-  }
-  return scope;
-}
-
-/**
- * Collapse the selected molecule parts into one fragment per molecule — the shape the clipboard
- * and the fragment delete both take. A ring contributes its atoms and bonds; a lone selected atom
- * or bond is a one-element fragment. Selecting parts of two molecules yields two fragments.
- */
-export function nativeMoleculeFragmentSelections(
-  parts: readonly NativeMoleculeSelectionPart[]
-): NativeMoleculeFragmentSelection[] {
-  const byObjectId = new Map<string, { objectId: string; atomIds: string[]; bondIds: string[] }>();
-  const fragmentFor = (objectId: string) => {
-    const existing = byObjectId.get(objectId);
-    if (existing) {
-      return existing;
-    }
-    const created = { objectId, atomIds: [], bondIds: [] };
-    byObjectId.set(objectId, created);
-    return created;
-  };
-
-  for (const part of parts) {
-    const fragment = fragmentFor(part.objectId);
-    switch (part.kind) {
-      case "atom":
-        fragment.atomIds.push(part.atomId);
-        break;
-      case "bond":
-        fragment.bondIds.push(part.bondId);
-        break;
-      case "ring":
-        fragment.atomIds.push(...part.atomIds);
-        fragment.bondIds.push(...part.bondIds);
-        break;
-      case "rings":
-        for (const ring of part.rings) {
-          fragment.atomIds.push(...ring.atomIds);
-          fragment.bondIds.push(...ring.bondIds);
-        }
-        break;
-      case "parts":
-        fragment.atomIds.push(...part.atomIds);
-        fragment.bondIds.push(...part.bondIds);
-        break;
-    }
-  }
-
-  return [...byObjectId.values()].map((fragment) => ({
-    objectId: fragment.objectId,
-    atomIds: [...new Set(fragment.atomIds)],
-    bondIds: [...new Set(fragment.bondIds)]
-  }));
-}
-
-function nativeSelectionBondIds(part: NativeMoleculeSelectionPart | undefined): string[] {
-  if (part?.kind === "bond") {
-    return [part.bondId];
-  }
-
-  return part?.kind === "parts" ? [...part.bondIds] : [];
-}
-
-function nativeSelectionColorTarget(
-  part: NativeMoleculeSelectionPart | undefined
-): ToolbarColorSelection["moleculePart"] {
-  return part?.kind === "ring" || part?.kind === "rings" ? undefined : part;
-}
-
-function nativeTransformableSelectionPart(
-  part: NativeMoleculeSelectionPart | undefined
-): NativeMoleculeTransformableSelectionPart | undefined {
-  return part?.kind === "ring" || part?.kind === "rings" ? undefined : part;
-}
-
-export function bondDepthRefsFromNativeSelection(
-  part: NativeMoleculeSelectionPart | undefined,
-  document?: ChemDraftDocument
-): BondRef[] {
-  const molecule = part && document
-    ? nativeMoleculeForSelectionPart(document, part)
-    : undefined;
-  const atomIds = new Set(nativeSelectionAtomIds(part));
-  const explicitBondIds = nativeSelectionBondIds(part);
-  const incidentBondIds = molecule
-    ? molecule.bonds
-        .filter((bond) => atomIds.has(bond.fromAtomId) || atomIds.has(bond.toAtomId))
-        .map((bond) => bond.id)
-    : [];
-
-  return uniqueBondRefs([...explicitBondIds, ...incidentBondIds].map((bondId) => ({
-    objectId: part?.objectId ?? "",
-    bondId
-  })).filter((ref) => ref.objectId.length > 0));
-}
-
-export function bondDepthContextFromNativeSelection(
-  part: NativeMoleculeSelectionPart | undefined,
-  crossings: readonly ResolvedBondCrossing[],
-  document?: ChemDraftDocument
-): BondDepthContext | undefined {
-  const targetBondRefs = uniqueBondRefs(bondDepthRefsFromNativeSelection(part, document));
-  if (targetBondRefs.length === 0) {
-    return undefined;
-  }
-
-  const relevantCrossings = crossings
-    .filter((crossing) => crossing.bonds.some((ref) => bondRefInSet(ref, targetBondRefs)))
-    .map(menuCrossingFromResolved);
-  if (relevantCrossings.length === 0) {
-    return undefined;
-  }
-
-  return {
-    targetBondRefs,
-    relevantCrossings,
-    hasOverrides: relevantCrossings.some((crossing) => crossing.hasOverride)
-  };
-}
-
-export function applyLayerCommandToDocumentSelection(
-  document: ChemDraftDocument,
-  commandId: string,
-  options: {
-    selectedNativeMoleculePart?: NativeMoleculeSelectionPart;
-    crossings?: readonly ResolvedBondCrossing[];
-  } = {}
-): LayerCommandSelectionResult {
-  const placement = objectLayerPlacementForCommandId(commandId);
-  if (!placement) {
-    return { document };
-  }
-
-  const bondDepthCommandId = bondDepthCommandIdForObjectLayerCommand(commandId);
-  if (options.selectedNativeMoleculePart && bondDepthCommandId) {
-    const page = document.pages[0];
-    const crossings = options.crossings ?? planPageSvgRender(page).crossings;
-    const bondDepthContext = bondDepthContextFromNativeSelection(
-      options.selectedNativeMoleculePart,
-      crossings,
-      document
-    );
-    const patches = planBondDepthPatches(page.id, bondDepthContext, bondDepthCommandId);
-    return {
-      document: patches.length > 0 ? applyPatches(document, patches) : document,
-      placement,
-      bondDepthCommandId,
-      bondDepthContext
-    };
-  }
-
-  return {
-    document: reorderSelectedDocumentObjectWithCrossingDefaults(document, placement),
-    placement
-  };
-}
-
-export function bondDepthCommandIdForObjectLayerCommand(commandId: string): BondDepthCommandId | undefined {
-  if (commandId === "layout.bringToFront" || commandId === "layout.bringForward") {
-    return "bondDepth.bringInFront";
-  }
-
-  if (commandId === "layout.sendToBack" || commandId === "layout.sendBackward") {
-    return "bondDepth.sendBehind";
-  }
-
-  return undefined;
-}
-
-function objectLayerPlacementForCommandId(commandId: string): ObjectReorderPlacement | undefined {
-  if (commandId === "layout.bringToFront") {
-    return "front";
-  }
-
-  if (commandId === "layout.bringForward") {
-    return "forward";
-  }
-
-  if (commandId === "layout.sendToBack") {
-    return "back";
-  }
-
-  if (commandId === "layout.sendBackward") {
-    return "backward";
-  }
-
-  return undefined;
-}
-
-function nativeMoleculeForSelectionPart(
-  document: ChemDraftDocument,
-  part: NativeMoleculeSelectionPart
-): MoleculeObject | undefined {
-  return document.pages
-    .flatMap((page) => page.objects)
-    .find((object): object is MoleculeObject =>
-      object.type === "molecule" && object.id === part.objectId
-    );
-}
-
-export function planBondDepthPatches(
-  pageId: string,
-  context: BondDepthContext | undefined,
-  commandId: BondDepthCommandId
-): DocumentPatch[] {
-  if (!context) {
-    return [];
-  }
-
-  if (commandId === "bondDepth.useDefault") {
-    return context.relevantCrossings
-      .filter((crossing) => crossing.hasOverride)
-      .map((crossing) => ({
-        op: "clearCrossingOverride",
-        pageId,
-        bonds: crossing.bonds
-      }));
-  }
-
-  return context.relevantCrossings.flatMap((crossing) => {
-    const crossingTargets = crossing.bonds.filter((ref) => bondRefInSet(ref, context.targetBondRefs));
-    if (crossingTargets.length !== 1) {
-      return [];
-    }
-
-    const target = crossingTargets[0];
-    if (commandId === "bondDepth.bringInFront") {
-      return sameBondRef(crossing.front, target)
-        ? []
-        : [{
-            op: "setCrossingOverride",
-            pageId,
-            crossing: { bonds: crossing.bonds, front: target }
-          }];
-    }
-
-    const other = crossing.bonds.find((ref) => !sameBondRef(ref, target));
-    return other && sameBondRef(crossing.front, target)
-      ? [{
-          op: "setCrossingOverride",
-          pageId,
-          crossing: { bonds: crossing.bonds, front: other }
-        }]
-      : [];
-  });
-}
-
-function isBondDepthCommandId(commandId: string): commandId is BondDepthCommandId {
-  return commandId === "bondDepth.bringInFront" ||
-    commandId === "bondDepth.sendBehind" ||
-    commandId === "bondDepth.useDefault";
-}
-
-export function crossingClearPatchesForObjectLayerPlacement(
-  page: ChemDraftDocument["pages"][number],
-  objectIds: string | readonly string[],
-  placement: ObjectReorderPlacement
-): DocumentPatch[] {
-  const selectedObjectIds = Array.isArray(objectIds) ? objectIds : [objectIds];
-  const affectedObjectIds = objectLayerPlacementAffectedObjectIds(page.objects, selectedObjectIds, placement);
-  if (affectedObjectIds.length === 0) {
-    return [];
-  }
-
-  const selected = new Set(selectedObjectIds);
-  const affected = new Set(affectedObjectIds);
-  return page.crossings
-    .filter((crossing) => crossingTouchesSelectedAndAffectedObject(crossing.bonds, selected, affected))
-    .map((crossing) => ({
-      op: "clearCrossingOverride",
-      pageId: page.id,
-      bonds: crossing.bonds
-    }));
-}
-
-export function reorderSelectedDocumentObjectWithCrossingDefaults(
-  document: ChemDraftDocument,
-  placement: ObjectReorderPlacement
-): ChemDraftDocument {
-  const objectIds = selectedLayerObjectIds(document);
-  if (objectIds.length === 0) {
-    return document;
-  }
-
-  const page = document.pages.find((candidate) => objectIds.some((objectId) =>
-    candidate.objects.some((object) => object.id === objectId)
-  ));
-  if (!page) {
-    return document;
-  }
-
-  const crossingPatches = crossingClearPatchesForObjectLayerPlacement(page, objectIds, placement);
-  const reordered = reorderSelectedDocumentObject(document, placement);
-  return crossingPatches.length > 0 ? applyPatches(reordered, crossingPatches) : reordered;
-}
-
-function objectLayerPlacementAffectedObjectIds(
-  objects: readonly DocumentObject[],
-  objectIds: string | readonly string[],
-  placement: ObjectReorderPlacement
-): string[] {
-  const currentOrder = objects.map((object) => object.id);
-  const candidateObjectIds = Array.isArray(objectIds) ? objectIds : [objectIds];
-  const selected = new Set(candidateObjectIds.filter((objectId) => currentOrder.includes(objectId)));
-  if (selected.size === 0) {
-    return [];
-  }
-
-  if (placement === "front" || placement === "back") {
-    return currentOrder.filter((objectId) => !selected.has(objectId));
-  }
-
-  const nextOrder = reorderedLayerObjectIds(currentOrder, candidateObjectIds, placement);
-  return currentOrder.filter((objectId, index) =>
-    !selected.has(objectId) && nextOrder[index] !== objectId
-  );
-}
-
-function crossingTouchesSelectedAndAffectedObject(
-  bonds: readonly [BondRef, BondRef],
-  selectedObjectIds: ReadonlySet<string>,
-  affectedObjectIds: ReadonlySet<string>
-): boolean {
-  const [first, second] = bonds;
-  return (selectedObjectIds.has(first.objectId) && affectedObjectIds.has(second.objectId)) ||
-    (selectedObjectIds.has(second.objectId) && affectedObjectIds.has(first.objectId));
-}
-
-function bondDepthStatusForCommand(commandId: BondDepthCommandId): string {
-  if (commandId === "bondDepth.bringInFront") {
-    return "Brought bond depth forward";
-  }
-  if (commandId === "bondDepth.sendBehind") {
-    return "Sent bond depth behind";
-  }
-  return "Restored default bond depth";
-}
-
-function menuCrossingFromResolved(crossing: ResolvedBondCrossing): BondDepthMenuCrossing {
-  return {
-    key: crossing.key,
-    bonds: crossing.bonds,
-    front: crossing.front,
-    back: crossing.back,
-    hasOverride: crossing.hasOverride
-  };
-}
-
-function uniqueBondRefs(refs: readonly BondRef[]): BondRef[] {
-  const seen = new Set<string>();
-  return refs.filter((ref) => {
-    const key = bondRefKey(ref);
-    if (seen.has(key)) {
-      return false;
-    }
-    seen.add(key);
-    return true;
-  });
-}
-
-function bondRefInSet(ref: BondRef, refs: readonly BondRef[]): boolean {
-  return refs.some((candidate) => sameBondRef(candidate, ref));
-}
-
-function toggledSelectionIds(ids: readonly string[], id: string): string[] {
-  return ids.includes(id)
-    ? ids.filter((candidate) => candidate !== id)
-    : [...ids, id];
-}
-
-function nativeSelectionFromIds(
-  objectId: string,
-  atomIds: readonly string[],
-  bondIds: readonly string[]
-): NativeMoleculeSelectionPart | undefined {
-  if (atomIds.length === 0 && bondIds.length === 0) {
-    return undefined;
-  }
-
-  if (atomIds.length === 1 && bondIds.length === 0) {
-    return { objectId, kind: "atom", atomId: atomIds[0] };
-  }
-
-  if (atomIds.length === 0 && bondIds.length === 1) {
-    return { objectId, kind: "bond", bondId: bondIds[0] };
-  }
-
-  return { objectId, kind: "parts", atomIds: [...atomIds], bondIds: [...bondIds] };
-}
-
-export function nativeSelectionWithHitToggled(
-  currentPart: NativeMoleculeSelectionPart | undefined,
-  objectId: string,
-  hit: NativeMoleculeDeleteHit
-): NativeMoleculeSelectionPart | undefined {
-  const compatibleCurrentPart = currentPart?.objectId === objectId ? currentPart : undefined;
-  const atomIds = nativeSelectionAtomIds(compatibleCurrentPart);
-  const bondIds = nativeSelectionBondIds(compatibleCurrentPart);
-
-  return hit.kind === "atom"
-    ? nativeSelectionFromIds(objectId, toggledSelectionIds(atomIds, hit.atomId), bondIds)
-    : nativeSelectionFromIds(objectId, atomIds, toggledSelectionIds(bondIds, hit.bondId));
-}
-
-export function nativeMoleculeSelectionDragIntent(
-  document: ChemDraftDocument,
-  objectId: string,
-  selectedPart: NativeMoleculeSelectionPart | undefined,
-  hit: NativeMoleculeDeleteHit | undefined
-): NativeMoleculeSelectionDragIntent {
-  if (!hit) {
-    return { kind: "none" };
-  }
-
-  const selectableObjectId = promoteDocumentObjectIdsToSelectableGroups(
-    document.pages[0]?.objects ?? [],
-    [objectId]
-  )[0] ?? objectId;
-  if (selectableObjectId !== objectId) {
-    return { kind: "whole-object" };
-  }
-
-  if (isWholeNativeMoleculeSelected(document, objectId, selectedPart)) {
-    return { kind: "whole-object" };
-  }
-
-  const currentPart = selectedPart?.objectId === objectId ? selectedPart : undefined;
-  const molecule = nativeMoleculeById(document, objectId);
-  // Dragging from an endpoint atom of a selected bond should move the whole selected fragment,
-  // matching the visible selection — so use the same context-aware containment as right-click.
-  const withinSelection = currentPart !== undefined && (
-    molecule
-      ? nativeSelectionContextContainsHit(molecule, currentPart, hit)
-      : nativeSelectionContainsHit(currentPart, hit)
-  );
-  if (withinSelection && currentPart && currentPart.kind !== "ring" && currentPart.kind !== "rings") {
-    return { kind: "native-part", target: currentPart };
-  }
-
-  if (hit.kind === "atom") {
-    return { kind: "native-part", target: nativeSelectionFromHit(objectId, hit) };
-  }
-
-  return { kind: "none" };
-}
-
-function nativeSelectionIncludesAtom(part: NativeMoleculeSelectionPart | undefined, atomId: string): boolean {
-  if (part?.kind === "atom") {
-    return part.atomId === atomId;
-  }
-
-  return part?.kind === "parts" && part.atomIds.includes(atomId);
-}
-
-function nativeSelectionIncludesBond(part: NativeMoleculeSelectionPart | undefined, bondId: string): boolean {
-  if (part?.kind === "bond") {
-    return part.bondId === bondId;
-  }
-
-  return part?.kind === "parts" && part.bondIds.includes(bondId);
-}
-
-function nativeSelectionRenderKey(part: NativeMoleculeSelectionPart | undefined): string {
-  if (!part) {
-    return "none";
-  }
-
-  if (part.kind === "atom") {
-    return `atom:${part.atomId}`;
-  }
-
-  if (part.kind === "bond") {
-    return `bond:${part.bondId}`;
-  }
-
-  if (part.kind === "ring") {
-    return `ring:${part.ringKey}`;
-  }
-
-  if (part.kind === "rings") {
-    return `rings:${part.rings.map((ring) => ring.ringKey).join(",")}`;
-  }
-
-  return `parts:a=${part.atomIds.join(",")};b=${part.bondIds.join(",")}`;
-}
-
-export function nativeMoleculeSelectionHasVisibleTargets(
-  object: MoleculeObject,
-  selected: boolean,
-  selectedPart: NativeMoleculeSelectionPart | undefined
-): boolean {
-  if (selected && selectedPart?.objectId !== object.id) {
-    return object.atoms.length > 0 || object.bonds.length > 0;
-  }
-
-  if (!selectedPart || selectedPart.objectId !== object.id) {
-    return false;
-  }
-
-  return (
-    object.atoms.some((atom) => nativeSelectionIncludesAtom(selectedPart, atom.id)) ||
-    object.bonds.some((bond) => nativeSelectionIncludesBond(selectedPart, bond.id))
-  );
-}
-
-function nativeSelectionContainsHit(
-  part: NativeMoleculeSelectionPart,
-  hit: NativeMoleculeDeleteHit
-): boolean {
-  if (hit.kind === "atom") {
-    return nativeSelectionIncludesAtom(part, hit.atomId);
-  }
-
-  return nativeSelectionIncludesBond(part, hit.bondId);
-}
-
-/**
- * Whether a hit belongs to the *visible* selected fragment, not just the raw primitive list.
- * The selection blob draws each selected bond's endpoint atoms as selected (see the
- * `selectedAtomIds.add(bond.fromAtomId/.toAtomId)` expansion in the molecule renderer), so a
- * right-click or drag that lands on such an endpoint atom should be treated as inside the
- * selection — even though the atom id is not explicitly stored in `part.atomIds`. The strict
- * `nativeSelectionContainsHit` stays for primitive-identity callers (e.g. delete).
- */
-function nativeSelectionContextContainsHit(
-  molecule: MoleculeObject,
-  part: NativeMoleculeSelectionPart,
-  hit: NativeMoleculeDeleteHit
-): boolean {
-  if (part.kind === "ring" || part.kind === "rings") {
-    return nativeRingSelectionItems(part).some(ring =>
-      hit.kind === "atom" ? ring.atomIds.includes(hit.atomId) : ring.bondIds.includes(hit.bondId));
-  }
-  if (nativeSelectionContainsHit(part, hit)) {
-    return true;
-  }
-
-  if (hit.kind === "atom") {
-    return molecule.bonds.some(
-      (bond) =>
-        nativeSelectionIncludesBond(part, bond.id) &&
-        (bond.fromAtomId === hit.atomId || bond.toAtomId === hit.atomId)
-    );
-  }
-
-  return false;
-}
-
-/** The molecule object for `objectId`, or undefined when it is not an editable molecule. */
-function nativeMoleculeById(document: ChemDraftDocument, objectId: string): MoleculeObject | undefined {
-  const object = findDocumentObject(document, objectId);
-  return object?.type === "molecule" ? object : undefined;
-}
-
-function isWholeNativeMoleculeSelected(
-  document: ChemDraftDocument,
-  objectId: string,
-  selectedPart: NativeMoleculeSelectionPart | undefined
-): boolean {
-  const selectedObjectIds = resolveGroupedDocumentObjectIds(
-    document.pages[0]?.objects ?? [],
-    document.selection.objectIds
-  );
-  return selectedObjectIds.includes(objectId) && selectedPart?.objectId !== objectId;
-}
-
-function objectSelectionStatusLabel(document: ChemDraftDocument): string {
-  const { objectIds } = document.selection;
-  if (objectIds.length === 1) {
-    const object = findDocumentObject(document, objectIds[0]);
-    if (object?.type === "bracket") return "Selected bracket";
-    if (object?.type === "group") return "Selected group";
-    if (object?.type === "electron-mark") return `Selected ${electronMarkName(object).toLowerCase()}`;
-  }
-  return selectionStatusLabel({ objectIds });
-}
-
-function selectionStatusLabel(selection: {
-  objectIds: readonly string[];
-  nativeSelection?: NativeMoleculeSelectionPart;
-  /** Phase 7: when a selection spans several molecules, the aggregate drives the label. */
-  nativeSelections?: readonly NativeMoleculeSelectionPart[];
-}): string {
-  const nativeSelections = selection.nativeSelections ?? (selection.nativeSelection ? [selection.nativeSelection] : []);
-  const partHostIds = new Set(nativeSelections.map(part => part.objectId));
-  const wholeObjectCount = selection.objectIds.filter(objectId => !partHostIds.has(objectId)).length;
-  if (nativeSelections.length > 1 || (nativeSelections.length > 0 && wholeObjectCount > 0)) {
-    let atoms = 0;
-    let bonds = 0;
-    let rings = 0;
-    for (const part of nativeSelections) {
-      if (part.kind === "atom") {
-        atoms += 1;
-      } else if (part.kind === "bond") {
-        bonds += 1;
-      } else if (part.kind === "ring") {
-        rings += 1;
-      } else if (part.kind === "rings") {
-        rings += part.rings.length;
-      } else {
-        atoms += part.atomIds.length;
-        bonds += part.bondIds.length;
-      }
-    }
-    if (wholeObjectCount > 0) {
-      const count = atoms + bonds + rings;
-      return `Selected ${count} molecule ${count === 1 ? "part" : "parts"} and ${wholeObjectCount} ${wholeObjectCount === 1 ? "object" : "objects"}`;
-    }
-    if (rings > 0 && atoms === 0 && bonds === 0) {
-      return `Selected ${rings} rings`;
-    }
-    if (rings === 0) {
-      return `Selected ${atoms + bonds} molecule parts`;
-    }
-    return `Selected ${atoms + bonds + rings} molecule parts`;
-  }
-
-  if (selection.nativeSelection?.kind === "atom") {
-    return "Selected atom";
-  }
-
-  if (selection.nativeSelection?.kind === "bond") {
-    return "Selected bond";
-  }
-
-  if (selection.nativeSelection?.kind === "ring") {
-    return "Selected ring";
-  }
-
-  if (selection.nativeSelection?.kind === "rings") {
-    return `Selected ${selection.nativeSelection.rings.length} rings`;
-  }
-
-  if (selection.nativeSelection?.kind === "parts") {
-    const count = selection.nativeSelection.atomIds.length + selection.nativeSelection.bondIds.length;
-    return count === 1 ? "Selected molecule part" : `Selected ${count} molecule parts`;
-  }
-
-  if (selection.objectIds.length === 1) {
-    return "Selected object";
-  }
-
-  if (selection.objectIds.length > 1) {
-    return `Selected ${selection.objectIds.length} objects`;
-  }
-
-  return "No selection";
-}
-
-function objectHoverOwner(target: EventTarget | null): string | undefined {
-  if (!(target instanceof Element)) return undefined;
-  const owner = target.closest("[data-page-svg-object-visual], [data-object-controls], [data-object-chrome], [data-object-id]");
-  return owner?.getAttribute("data-page-svg-object-visual") ?? owner?.getAttribute("data-object-controls") ??
-    owner?.getAttribute("data-object-chrome") ?? owner?.getAttribute("data-object-id") ?? undefined;
-}
-
-function PageInteractionPortal({ target, children }: { target: HTMLDivElement | null; children: ReactNode }) {
-  // Static rendering has no mounted DOM target. Keep its affordance markup available.
-  return target ? createPortal(children, target) : <>{children}</>;
-}
-
-// Object paint does not change on hover. Its handlers use the same stable wrappers as the views.
-const PageSvgSurface = memo(PageSvgSurfaceContent);
-
-function PageSvgSurfaceContent({
-  pageScale,
-  directElectronMarkEditing = false,
-  ariaLabel,
-  pageHeight,
-  pageWidth,
-  plan,
-  page,
-  objectOverlayFragments,
-  objectTransformPreview,
-  spinningObjectId,
-  spinCarriedMarkIds,
-  editingTextObjectId,
-  editingTableCell,
-  ...handlers
-}: {
-  pageScale: number;
-  directElectronMarkEditing?: boolean;
-  ariaLabel: string;
-  pageHeight: number;
-  pageWidth: number;
-  plan: PageSvgRenderPlan;
-  page: DocumentPage;
-  objectOverlayFragments: ReadonlyMap<string, readonly PageSvgElementFragment[]>;
-  objectTransformPreview?: ObjectTransformPreviewState;
-  /** The id of the molecule being spun in 3D; its drawn structure fades to a faint ghost. */
-  spinningObjectId?: string;
-  /** Marks the Spin 3D overlay paints at their spun atoms; hidden here so they are not drawn twice. */
-  spinCarriedMarkIds?: ReadonlySet<string>;
-  /** The SVG editing preview owns this text's paint until its edit ends. */
-  editingTextObjectId?: string;
-  editingTableCell?: ActiveTableCell;
-  onPointerDown(objectId: string, event: ObjectPointerEvent): void;
-  onPointerMove(objectId: string, event: ObjectPointerEvent): void;
-  onPointerUp(objectId: string, event: ObjectPointerEvent): void;
-  onPointerCancel(event: ObjectPointerEvent): void;
-  onPointerLeave(objectId: string, event: ObjectPointerEvent): void;
-  onContextMenu(objectId: string, event: ObjectMouseEvent): void;
-  onTextDoubleClick(objectId: string, event: ObjectMouseEvent): void;
-}) {
-  const visualLayers = useMemo(() => {
-    const layers: { layerIndex: number; objects: DocumentObject[] }[] = [];
-    let current: typeof layers[number] | undefined;
-    page.objects.forEach((object, layerIndex) => {
-      if (!editorPageSvgSurfaceIncludesObject(object)) {
-        current = undefined;
-        return;
-      }
-      if (!objectOverlayFragments.get(object.id)?.length) return;
-      if (!current) {
-        current = { layerIndex, objects: [] };
-        layers.push(current);
-      }
-      current.objects.push(object);
-    });
-    return layers;
-  }, [page, objectOverlayFragments]);
-  const previewIds = useMemo(() => new Set(objectTransformPreview?.objectIds ?? []), [objectTransformPreview?.objectIds]);
-
-  return (
-    <>
-      <svg
-        aria-label={`${ariaLabel} page drawing`}
-        className="page-svg-surface"
-        data-page-svg-surface="true"
-        viewBox={`0 0 ${pageWidth} ${pageHeight}`}
-      >
-        {/* Non-object page helpers, if any, stay below the object stack. Each object's
-            hits share its paint layer; no invisible lower copy can steal a front hit. */}
-        {plan.fragments.filter(fragment => fragment.attrs["data-object-id"] === undefined)
-          .map(fragment => renderPageSvgFragment(fragment, handlers))}
-      </svg>
-      {visualLayers.map(({ layerIndex, objects }) => (
-        <svg
-          key={objects[0]!.id}
-          className="page-svg-visual-layer"
-          data-page-svg-visual-layer={layerIndex}
-          viewBox={`0 0 ${pageWidth} ${pageHeight}`}
-          style={{ zIndex: layerIndex + DOCUMENT_OBJECT_LAYER_OFFSET, pointerEvents: "none" }}
-        >
-          {objects.map(object => {
-            const preview = previewIds.has(object.id) ? objectTransformPreview : undefined;
-            const fragments = objectOverlayFragments.get(object.id)!;
-            const editingText = object.type === "text" && object.id === editingTextObjectId;
-            const tableLayout = object.type === "table" ? planTableLayout(object) : undefined;
-            return (
-              <Fragment key={object.id}>
-                <g
-                  data-page-svg-object-visual={object.id}
-                  data-object-type={object.type}
-                  data-layer-index={Number(fragments[0]!.attrs["data-layer-index"])}
-                  opacity={object.id === spinningObjectId ? 0.1 : undefined}
-                  visibility={editingText || spinCarriedMarkIds?.has(object.id) ? "hidden" : undefined}
-                  transform={preview ? objectTransformPreviewSvgTransform(preview) : undefined}
-                  style={{ pointerEvents: object.id === spinningObjectId || editingText || spinCarriedMarkIds?.has(object.id) ? "none" : "auto" }}
-                  onPointerDown={event => handlers.onPointerDown(object.id, event)}
-                  onPointerMove={event => handlers.onPointerMove(object.id, event)}
-                  onPointerUp={event => handlers.onPointerUp(object.id, event)}
-                  onPointerCancel={handlers.onPointerCancel}
-                  onPointerLeave={event => handlers.onPointerLeave(object.id, event)}
-                  onContextMenu={event => handlers.onContextMenu(object.id, event)}
-                  onDoubleClick={object.type === "text" ? event => handlers.onTextDoubleClick(object.id, event) : undefined}
-                >
-                  {object.type === "graphic" ? (
-                    // Keep the existing art renderer and its generous stroke/fill catchers.
-                    // It uses the same art-engine geometry as export, in local coordinates.
-                    <svg x={object.x} y={object.y} width={object.width} height={object.height}
-                      viewBox={`0 0 ${object.width} ${object.height}`} overflow="visible">
-                      <g transform={`rotate(${object.rotation} ${object.width / 2} ${object.height / 2})`}>
-                        {preview?.artPreviewProxies?.[object.id]
-                          ? <ArtTransformDragPreviewProxy proxy={preview.artPreviewProxies[object.id]!} asSvg />
-                          : <GraphicGlyph object={object} definitionPrefix="canvas-" />}
-                      </g>
-                    </svg>
-                  ) : (
-                    <>
-                      {object.type === "table" || object.type === "bracket" || object.type === "reaction-arrow" || object.type === "electron-mark" ? (
-                        <rect {...(object.type === "electron-mark" ? { ...electronMarkHitCatcherAttributes(object), ...electronMarkInteractionFrames(object, pageScale).move } : {
-                          x: object.x, y: object.y,
-                          width: tableLayout?.width ?? object.width,
-                          height: tableLayout?.height ?? object.height,
-                          transform: object.type === "table" ? String(fragments[0].attrs.transform ?? "")
-                            : projectedPlaneSvgTransformForObject(object)
-                        })}
-                          data-table-hit-target={object.type === "table" ? object.id : undefined}
-                          data-electron-mark-hit-target={object.type === "electron-mark" ? object.id : undefined}
-                          fill="transparent" pointerEvents="all" />
-                      ) : null}
-                      {fragments.map(fragment => {
-                        const prefix = editingTableCell?.tableId === object.id
-                          ? `${tableCellElementId(object.id, editingTableCell.rowId,
-                            editingTableCell.columnId)}-line-` : undefined;
-                        return renderStaticPageSvgFragment(prefix ? { ...fragment, children: fragment.children.filter(child =>
-                          child.kind === "text" || !String(child.attrs.id ?? "").startsWith(prefix)) } : fragment);
-                      })}
-                    </>
-                  )}
-                </g>
-                {editingText ? (
-                  // Share the canvas viewport, transform and inherited text styles.
-                  // A second SVG in HTML chrome resolves its fractional viewport
-                  // independently, even with identical text attributes and viewBox math.
-                  <g className="text-object-edit-preview" aria-hidden="true"
-                    transform={preview ? objectTransformPreviewSvgTransform(preview) : undefined}>
-                    {fragments.map(renderStaticPageSvgFragment)}
-                  </g>
-                ) : null}
-              </Fragment>
-            );
-          })}
-        </svg>
-      ))}
-    </>
-  );
-}
-
-function objectTransformPreviewSvgTransform(preview: ObjectTransformPreviewState): string {
-  const { origin, translateX, translateY, rotationDegrees, scaleX, scaleY } = preview;
-  return `translate(${formatSvgNumber(translateX)} ${formatSvgNumber(translateY)}) ` +
-    `translate(${formatSvgNumber(origin.x)} ${formatSvgNumber(origin.y)}) ` +
-    `rotate(${formatSvgNumber(rotationDegrees)}) scale(${formatSvgNumber(scaleX)} ${formatSvgNumber(scaleY)}) ` +
-    `translate(${formatSvgNumber(-origin.x)} ${formatSvgNumber(-origin.y)})`;
-}
-
-export function editorPageSvgSurfaceIncludesObject(object: DocumentObject): boolean {
-  return object.type !== "molecule" || !isNativeMoleculeGraph(object);
-}
-
-function objectOverlayFragmentsByObjectId(plan: PageSvgRenderPlan): ReadonlyMap<string, readonly PageSvgElementFragment[]> {
-  const byObjectId = new Map<string, PageSvgElementFragment[]>();
-  for (const fragment of plan.fragments) {
-    const objectId = fragment.attrs["data-object-id"];
-    if (typeof objectId !== "string") continue;
-    const fragments = byObjectId.get(objectId) ?? [];
-    fragments.push(fragment);
-    byObjectId.set(objectId, fragments);
-  }
-  return byObjectId;
-}
-
-/**
- * `next`, with each object's fragments replaced by the previous array when the two are structurally
- * identical. The page is planned as a whole (a bond crossing gaps the bond beneath it, so a molecule's
- * drawing depends on its neighbours) and every plan yields new arrays; without this, every molecule's
- * memoized view saw a changed prop on every edit and re-rendered.
- */
-function reuseUnchangedFragments(
-  previous: ReadonlyMap<string, readonly PageSvgElementFragment[]> | undefined,
-  next: ReadonlyMap<string, readonly PageSvgElementFragment[]>
-): ReadonlyMap<string, readonly PageSvgElementFragment[]> {
-  if (!previous || previous.size === 0) {
-    return next;
-  }
-  const result = new Map<string, readonly PageSvgElementFragment[]>();
-  for (const [objectId, fragments] of next) {
-    const before = previous.get(objectId);
-    result.set(objectId, before && pageSvgFragmentListsEqual(before, fragments) ? before : fragments);
-  }
-  return result;
-}
-
-function pageSvgFragmentListsEqual(a: readonly PageSvgFragment[], b: readonly PageSvgFragment[]): boolean {
-  if (a.length !== b.length) {
-    return false;
-  }
-  for (let index = 0; index < a.length; index += 1) {
-    if (!pageSvgFragmentsEqual(a[index]!, b[index]!)) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function pageSvgFragmentsEqual(a: PageSvgFragment, b: PageSvgFragment): boolean {
-  if (a === b) {
-    return true;
-  }
-  if (a.kind !== b.kind || a.key !== b.key) {
-    return false;
-  }
-  if (a.kind === "text" || b.kind === "text") {
-    return a.kind === "text" && b.kind === "text" && a.text === b.text;
-  }
-  if (a.tag !== b.tag) {
-    return false;
-  }
-  const names = Object.keys(a.attrs);
-  if (names.length !== Object.keys(b.attrs).length) {
-    return false;
-  }
-  for (const name of names) {
-    if (a.attrs[name] !== b.attrs[name]) {
-      return false;
-    }
-  }
-  return pageSvgFragmentListsEqual(a.children, b.children);
-}
-
-function renderPageSvgFragment(
-  fragment: PageSvgFragment,
-  handlers: {
-    onPointerDown(objectId: string, event: ObjectPointerEvent): void;
-    onPointerMove(objectId: string, event: ObjectPointerEvent): void;
-    onPointerUp(objectId: string, event: ObjectPointerEvent): void;
-    onPointerCancel(event: ObjectPointerEvent): void;
-    onPointerLeave(objectId: string, event: ObjectPointerEvent): void;
-    onContextMenu(objectId: string, event: ObjectMouseEvent): void;
-  }
-): ReturnType<typeof createElement> | string {
-  if (fragment.kind === "text") {
-    return fragment.text;
-  }
-
-  const objectId = typeof fragment.attrs["data-object-id"] === "string"
-    ? fragment.attrs["data-object-id"]
-    : undefined;
-  const props = reactSvgProps(fragment.attrs);
-  if (objectId) {
-    Object.assign(props, {
-      onContextMenu: (event: ObjectMouseEvent) => handlers.onContextMenu(objectId, event),
-      onPointerCancel: (event: ObjectPointerEvent) => handlers.onPointerCancel(event),
-      onPointerDown: (event: ObjectPointerEvent) => handlers.onPointerDown(objectId, event),
-      onPointerLeave: (event: ObjectPointerEvent) => handlers.onPointerLeave(objectId, event),
-      onPointerMove: (event: ObjectPointerEvent) => handlers.onPointerMove(objectId, event),
-      onPointerUp: (event: ObjectPointerEvent) => handlers.onPointerUp(objectId, event)
-    });
-  }
-
-  return createElement(
-    fragment.tag,
-    { ...props, key: fragment.key },
-    ...fragment.children.map((child) => renderPageSvgFragment(child, handlers))
-  );
-}
-
-/** Drop one fragment subtree (by key) from a rendered fragment tree — used to hide the edited
- *  atom's rendered label while the label editor is open, so the draft in the input is the only
- *  visible text (the live-applied label can be wider than the input, e.g. "C" → "CH3"). */
-function stripPageSvgFragmentByKey(
-  fragment: PageSvgElementFragment,
-  key: string
-): PageSvgElementFragment {
-  if (!fragment.children.some((child) => child.key === key || child.kind === "element")) {
-    return fragment;
-  }
-  return {
-    ...fragment,
-    children: fragment.children
-      .filter((child) => child.key !== key)
-      .map((child) => child.kind === "element" ? stripPageSvgFragmentByKey(child, key) : child)
-  };
-}
-
-function renderStaticPageSvgFragment(
-  fragment: PageSvgFragment
-): ReturnType<typeof createElement> | string {
-  if (fragment.kind === "text") {
-    return fragment.text;
-  }
-
-  return createElement(
-    fragment.tag,
-    { ...staticSvgProps(fragment.attrs), key: fragment.key },
-    ...fragment.children.map((child) => renderStaticPageSvgFragment(child))
-  );
-}
-
-function staticSvgProps(attrs: Record<string, PageSvgAttributeValue>): Record<string, unknown> {
-  const props = reactSvgProps(attrs);
-  delete props["data-object-id"];
-  delete props["data-layer-index"];
-  delete props["data-object-type"];
-  return props;
-}
-
-function reactSvgProps(attrs: Record<string, PageSvgAttributeValue>): Record<string, unknown> {
-  return Object.fromEntries(
-    Object.entries(attrs)
-      .filter(([, value]) => value !== undefined && value !== false && value !== "")
-      .map(([key, value]) => [reactSvgAttributeName(key), value])
-  );
-}
-
-function reactSvgAttributeName(name: string): string {
-  return {
-    class: "className",
-    "baseline-shift": "baselineShift",
-    "clip-path": "clipPath",
-    "color-interpolation-filters": "colorInterpolationFilters",
-    "dominant-baseline": "dominantBaseline",
-    "fill-opacity": "fillOpacity",
-    "fill-rule": "fillRule",
-    "flood-color": "floodColor",
-    "flood-opacity": "floodOpacity",
-    "font-family": "fontFamily",
-    "font-size": "fontSize",
-    "font-style": "fontStyle",
-    "font-weight": "fontWeight",
-    "letter-spacing": "letterSpacing",
-    "marker-end": "markerEnd",
-    "marker-start": "markerStart",
-    "paint-order": "paintOrder",
-    "pointer-events": "pointerEvents",
-    "stop-color": "stopColor",
-    "stop-opacity": "stopOpacity",
-    "stroke-dasharray": "strokeDasharray",
-    "stroke-dashoffset": "strokeDashoffset",
-    "stroke-linecap": "strokeLinecap",
-    "stroke-linejoin": "strokeLinejoin",
-    "stroke-miterlimit": "strokeMiterlimit",
-    "stroke-opacity": "strokeOpacity",
-    "stroke-width": "strokeWidth",
-    "text-anchor": "textAnchor",
-    "text-decoration": "textDecoration",
-    "vector-effect": "vectorEffect"
-  }[name] ?? name;
-}
-
-/**
- * Stable wrappers around `callbacks`: each keeps its identity for the component's lifetime and calls
- * whichever callback the latest render supplied, so a memoized child is not re-rendered just because
- * a handler closed over new state. For event handlers only; the ref is written during render (child
- * layout effects run before the parent's), so a call from an event always sees the committed render.
- */
-function useStableCallbacks<T extends Record<string, (...args: never[]) => unknown>>(callbacks: T): T {
-  const latest = useRef(callbacks);
-  latest.current = callbacks;
-  const [stable] = useState(() => {
-    const wrappers: Record<string, (...args: unknown[]) => unknown> = {};
-    for (const key of Object.keys(callbacks)) {
-      wrappers[key] = (...args) => (latest.current[key] as (...args: unknown[]) => unknown)(...args);
-    }
-    return wrappers as unknown as T;
-  });
-  return stable;
-}
-
-// Memoized: an edit to one object of a large page re-renders that object's view, not every view.
-// Every function prop must arrive through `useStableCallbacks` or the memo never hits.
-const DocumentObjectView = memo(DocumentObjectViewContent);
-
-function DocumentObjectViewContent({
-  directElectronMarkEditing = false,
-  electronMarkFrames,
-  atomProblemBadgeZoom,
-  shortcutPlatform,
-  object,
-  layerIndex,
-  interactionLayer,
-  handleLayer = null,
-  pageWidth,
-  pageHeight,
-  pageScale,
-  spinning = false,
-  selected,
-  inGroupSelection,
-  graphicTransformActive,
-  graphicArrowEditActive,
-  graphicShiftTransformActive,
-  graphicDirectEditActive,
-  graphicPathFeedbackActive,
-  graphicSegmentEraseActive,
-  graphicEyedropperTargetActive,
-  activeArtPaintTarget,
-  selectedGraphicPathNodeIndex,
-  selectedPart,
-  transformHandlesEnabled,
-  editingText,
-  inlineEditorReadOnly,
-  editingAtomLabel,
-  growthPreview,
-  deleteTarget,
-  hoverDestructive,
-  freeformPreview,
-  mechanismHandlesVisible,
-  interactionBounds,
-  onMechanismHandlePointerDown,
-  onMechanismHandlePointerMove,
-  onMechanismHandlePointerUp,
-  onMechanismHandlePointerCancel,
-  doubleBondSidePreview,
-  nativeMoleculeSvgFragments,
-  rotateReadout,
-  projectedPlaneTiltReadout,
-  rotationInput,
-  rotationHandlesVisible,
-  resizeReadout,
-  resizeInput,
-  objectTransformPreview,
-  graphicCornerRadiusReadout,
-  onPointerDown,
-  onPointerMove,
-  onPointerUp,
-  onPointerCancel,
-  onPointerLeave,
-  onRotatePointerDown,
-  onRotateDoubleClick,
-  onProjectedPlaneTiltPointerDown,
-  onProjectedPlaneTiltDoubleClick,
-  onGraphicCornerRadiusPointerDown,
-  onGraphicCornerRadiusDoubleClick,
-  onGraphicPathEditPointerDown,
-  onGraphicMarkerPointerDown,
-  onGraphicGradientPointerDown,
-  onRotationInputChange,
-  onRotationInputKeep,
-  onRotationInputHome,
-  onRotationInputCancel,
-  onObjectResizePointerDown,
-  onObjectResizeDoubleClick,
-  onObjectResizeInputChange,
-  onObjectResizeInputKeep,
-  onObjectResizeInputHome,
-  onObjectResizeInputCancel,
-  onContextMenu,
-  onTextChange,
-  onTextEditFinish,
-  onTextSelectionChange,
-  isTextPlaceholderPending,
-  onTextPlaceholderClear,
-  onTextResizeStart,
-  onAtomLabelChange,
-  onAtomLabelCancel,
-  onAtomLabelFinish,
-  onBondStereoBadgeOpen,
-  onAtomProblemInvoke
-}: {
-  directElectronMarkEditing?: boolean;
-  /** The page's electron-mark frames, for a molecule: its atom-problem badges keep clear of them. */
-  electronMarkFrames?: readonly AtomProblemBadgeMark[];
-  /** The zoom a molecule's atom-problem badges are placed for (`atomProblemBadgePlacementZoom`). */
-  atomProblemBadgeZoom?: number;
-  inlineEditorReadOnly: boolean;
-  shortcutPlatform?: ShortcutPlatform;
-  onBondStereoBadgeOpen(request: BondStereoBadgeRequest): void;
-  onAtomProblemInvoke(commandId: string): void;
-  object: DocumentObject;
-  layerIndex: number;
-  interactionLayer: HTMLDivElement | null;
-  /** Unclipped layer beside the page for transform handles; null keeps them in the chrome. */
-  handleLayer?: HTMLDivElement | null;
-  pageWidth: number;
-  pageHeight: number;
-  pageScale?: number;
-  spinning?: boolean;
-  selected: boolean;
-  inGroupSelection: boolean;
-  graphicTransformActive: boolean;
-  graphicArrowEditActive: boolean;
-  graphicShiftTransformActive: boolean;
-  graphicDirectEditActive: boolean;
-  graphicPathFeedbackActive: boolean;
-  graphicSegmentEraseActive: boolean;
-  graphicEyedropperTargetActive: boolean;
-  activeArtPaintTarget: GraphicStylePaintTarget;
-  selectedGraphicPathNodeIndex?: number;
-  selectedPart?: NativeMoleculeSelectionPart;
-  transformHandlesEnabled: boolean;
-  editingText: boolean;
-  editingAtomLabel?: AtomLabelEditState;
-  growthPreview?: HoveredNativeAtom;
-  deleteTarget?: NativeMoleculeDeleteTarget;
-  hoverDestructive: boolean;
-  freeformPreview?: FreeformNativeBondPreview;
-  mechanismHandlesVisible?: boolean;
-  interactionBounds?: { x: number; y: number; width: number; height: number };
-  onMechanismHandlePointerDown(objectId: string, controlIndex: number, event: PointerEvent<HTMLButtonElement>): void;
-  onMechanismHandlePointerMove(event: PointerEvent<HTMLButtonElement>): void;
-  onMechanismHandlePointerUp(event: PointerEvent<HTMLButtonElement>): void;
-  onMechanismHandlePointerCancel(event: PointerEvent<HTMLButtonElement>): void;
-  doubleBondSidePreview?: NativeDoubleBondSidePreview;
-  nativeMoleculeSvgFragments?: readonly PageSvgElementFragment[];
-  rotateReadout?: ObjectRotateReadoutState;
-  projectedPlaneTiltReadout?: ProjectedPlaneTiltReadoutState;
-  rotationInput?: RotationInputState;
-  rotationHandlesVisible: boolean;
-  resizeReadout?: ObjectResizeReadoutState;
-  resizeInput?: ObjectResizeInputState;
-  objectTransformPreview?: ObjectTransformPreviewState;
-  graphicCornerRadiusReadout?: GraphicCornerRadiusReadoutState;
-  onPointerDown(objectId: string, event: ObjectPointerEvent): void;
-  onPointerMove(objectId: string, event: ObjectPointerEvent): void;
-  onPointerUp(objectId: string, event: ObjectPointerEvent): void;
-  onPointerCancel(event: ObjectPointerEvent): void;
-  onPointerLeave(objectId: string, event: ObjectPointerEvent): void;
-  onRotatePointerDown(objectId: string, event: PointerEvent<HTMLButtonElement>): void;
-  onRotateDoubleClick(objectId: string, event: ReactMouseEvent<HTMLButtonElement>): void;
-  onProjectedPlaneTiltPointerDown(objectId: string, event: PointerEvent<HTMLButtonElement>): void;
-  onProjectedPlaneTiltDoubleClick(objectId: string, event: ReactMouseEvent<HTMLButtonElement>): void;
-  onGraphicCornerRadiusPointerDown(objectId: string, event: PointerEvent<HTMLButtonElement>): void;
-  onGraphicCornerRadiusDoubleClick(objectId: string, event: ReactMouseEvent<HTMLButtonElement>): void;
-  onGraphicPathEditPointerDown(objectId: string, handle: NativeGraphicPathEditHandle, event: PointerEvent<Element>): void;
-  onGraphicMarkerPointerDown(objectId: string, markerId: NativeGraphicMarkerHandleId, event: PointerEvent<HTMLButtonElement>): void;
-  onGraphicGradientPointerDown(objectId: string, target: GraphicStylePaintTarget, handle: NativeGraphicGradientHandleId, event: PointerEvent<HTMLButtonElement>): void;
-  onRotationInputChange(nextInput: RotationInputState): void;
-  onRotationInputKeep(input: RotationInputState): void;
-  onRotationInputHome(input: RotationInputState): void;
-  onRotationInputCancel(input: RotationInputState): void;
-  onObjectResizePointerDown(objectId: string, corner: ObjectResizeCorner, event: PointerEvent<HTMLButtonElement>): void;
-  onObjectResizeDoubleClick(objectId: string, corner: ObjectResizeCorner, event: ReactMouseEvent<HTMLButtonElement>): void;
-  onObjectResizeInputChange(nextInput: ObjectResizeInputState): void;
-  onObjectResizeInputKeep(input: ObjectResizeInputState): void;
-  onObjectResizeInputHome(input: ObjectResizeInputState): void;
-  onObjectResizeInputCancel(input: ObjectResizeInputState): void;
-  onContextMenu(objectId: string, event: ObjectMouseEvent): void;
-  onTextChange(objectId: string, text: string, change?: NativeTextEditorChange): void;
-  onTextEditFinish(objectId?: string, reason?: "commit" | "escape"): void;
-  onTextSelectionChange(objectId: string, range: NativeTextSelectionRange): void;
-  isTextPlaceholderPending(objectId: string): boolean;
-  onTextPlaceholderClear(objectId: string): void;
-  onTextResizeStart(objectId: string, edge: TextResizeEdge, event: PointerEvent<HTMLButtonElement>): void;
-  onAtomLabelChange(state: AtomLabelEditState, text: string): void;
-  onAtomLabelCancel(state: AtomLabelEditState): void;
-  onAtomLabelFinish(state: AtomLabelEditState, reason: AtomLabelFinishReason): void;
-}) {
-  const textEditorRef = useRef<HTMLTextAreaElement | null>(null);
-  // The editor's caret and highlight are painted from the layout engine's model of the lines
-  // the page SVG draws (docs/plans/textbox-behavior.md); the textarea is only an input sink.
-  const textCaretRef = useRef<HTMLDivElement | null>(null);
-  const textSelectionLayerRef = useRef<HTMLDivElement | null>(null);
-  const textEditorSessionRef = useRef<TextEditorSession>(createTextEditorSession());
-  const textEditorViewRef = useRef<{
-    object: TextObject; scale: number; originX: number; offset: { x: number; y: number };
-  } | undefined>(undefined);
-  const textEditorModelLayout = (current: TextObject) => textBoxEditorLayout(current,
-    interactionLayer?.closest(".page")?.querySelector<SVGTextContentElement>(
-      `.page-svg-visual-layer [data-page-svg-object-visual="${cssEscapeIdentifier(current.id)}"] text`));
-  const paintTextEditor = (applyPendingSelection = false) => {
-    const view = textEditorViewRef.current, editor = textEditorRef.current;
-    const caret = textCaretRef.current, selectionLayer = textSelectionLayerRef.current;
-    if (!view || !editor || !caret || !selectionLayer) return;
-    const session = textEditorSessionRef.current;
-    const pending = applyPendingSelection ? session.pendingSelection : undefined;
-    if (pending) {
-      session.pendingSelection = undefined;
-      if (editor.value === pending.text) {
-        editor.setSelectionRange(pending.start, pending.end);
-        onTextSelectionChange(view.object.id, { start: pending.start, end: pending.end });
-      }
-    }
-    paintTextEditorChrome({ editor, caret, selectionLayer, layout: textEditorModelLayout(view.object), session,
-      scale: view.scale, originX: view.originX });
-  };
-  const paintTextEditorRef = useRef(paintTextEditor);
-  paintTextEditorRef.current = paintTextEditor;
-  // Invert the same viewport (SVG CTM scale and offset) that places the editor chrome over the
-  // glyphs, then undo the object's rotation: object-relative, unrotated page units.
-  const textEditorPointFromClient = (clientX: number, clientY: number) => {
-    const view = textEditorViewRef.current;
-    if (!view || !interactionLayer || !(view.scale > 0)) return undefined;
-    const layerRect = interactionLayer.getBoundingClientRect();
-    const pagePoint = inverseTransformPointForObject(view.object, {
-      x: (clientX - layerRect.left - view.offset.x) / view.scale,
-      y: (clientY - layerRect.top - view.offset.y) / view.scale
-    });
-    return { x: pagePoint.x - view.object.x, y: pagePoint.y - view.object.y };
-  };
-  useLayoutEffect(() => {
-    if (editingText) paintTextEditorRef.current(true);
-  });
-  useEffect(() => {
-    if (!editingText) return;
-    // Caret moves inside the textarea (arrows, native undo) fire selectionchange on the document.
-    const repaint = () => paintTextEditorRef.current();
-    globalThis.document.addEventListener("selectionchange", repaint);
-    return () => globalThis.document.removeEventListener("selectionchange", repaint);
-  }, [editingText]);
-  const textEditorStyle = object.type === "text" ? nativeTextStyleFromObjectStyle(object.style) : undefined;
-  const [textEditorLayout, setTextEditorLayout] = useState<{
-    metrics: NativeTextCssMetrics | undefined;
-    scale: number;
-    offset: { x: number; y: number };
-  }>();
-
-  useLayoutEffect(() => {
-    if (!editingText || object.type !== "text") return;
-    const placement = planTextObjectPlacement(object);
-    const measure = () => {
-      const viewport = measureTextEditorViewport(interactionLayer) ?? { scale: pageScale ?? 1, offset: { x: 0, y: 0 } };
-      setTextEditorLayout({ ...viewport,
-        metrics: measureTextEditorMetrics(placement.style, viewport.scale, placement.lineAdvance * viewport.scale) });
-    };
-    // A monitor move can change browser font rounding without changing page zoom.
-    // Watch the current resolution again after each change, including a move back.
-    let resolution: MediaQueryList | undefined;
-    const watchResolution = () => {
-      resolution?.removeEventListener("change", onResolutionChange);
-      resolution = window.matchMedia?.(`(resolution: ${window.devicePixelRatio}dppx)`);
-      resolution?.addEventListener("change", onResolutionChange);
-    };
-    const onResolutionChange = () => {
-      watchResolution();
-      measure();
-    };
-    const resizeObserver = new ResizeObserver(measure);
-    for (const target of [interactionLayer?.closest(".page"), interactionLayer?.closest(".canvas-region")]) {
-      if (target) resizeObserver.observe(target);
-    }
-    watchResolution();
-    measure();
-    return () => {
-      resolution?.removeEventListener("change", onResolutionChange);
-      resizeObserver.disconnect();
-    };
-  }, [editingText, object.type, textEditorStyle?.fontFamily, textEditorStyle?.fontSizePx,
-    textEditorStyle?.fontWeight, textEditorStyle?.fontStyle, textEditorStyle?.lineHeight,
-    textEditorStyle?.paragraphSpacingPx, pageScale, pageWidth, pageHeight, interactionLayer]);
-
-  useEffect(() => {
-    if (!editingText || object.type !== "text") {
-      return;
-    }
-
-    const editor = textEditorRef.current;
-    if (!editor) {
-      return;
-    }
-
-    textEditorSessionRef.current = createTextEditorSession();
-    editor.focus();
-    if (isTextPlaceholderPending(object.id)) {
-      editor.select();
-    } else {
-      // SVG glyphs do not provide a textarea offset. Reopened text starts at the end;
-      // later focus retries leave the user's caret and selection alone.
-      const end = editor.value.length;
-      editor.setSelectionRange(end, end);
-    }
-    paintTextEditorRef.current();
-  }, [editingText, object.id, isTextPlaceholderPending]);
-
-  if (object.type === "group") {
-    return null;
-  }
-
-  const handleObjectPointerDown = (event: ObjectPointerEvent) => {
-    onPointerDown(object.id, event);
-  };
-  const handleObjectPointerMove = (event: ObjectPointerEvent) => {
-    onPointerMove(object.id, event);
-  };
-  const handleObjectPointerUp = (event: ObjectPointerEvent) => {
-    onPointerUp(object.id, event);
-  };
-  const handleObjectPointerCancel = (event: ObjectPointerEvent) => {
-    onPointerCancel(event);
-  };
-  const handleObjectPointerLeave = (event: ObjectPointerEvent) => {
-    onPointerLeave(object.id, event);
-  };
-  const handleObjectContextMenu = (event: ObjectMouseEvent) => {
-    onContextMenu(object.id, event);
-  };
-  const handleRotatePointerDown = (event: PointerEvent<HTMLButtonElement>) => {
-    onRotatePointerDown(object.id, event);
-  };
-  const handleRotateDoubleClick = (event: ReactMouseEvent<HTMLButtonElement>) => {
-    onRotateDoubleClick(object.id, event);
-  };
-  const handleProjectedPlaneTiltPointerDown = (event: PointerEvent<HTMLButtonElement>) => {
-    onProjectedPlaneTiltPointerDown(object.id, event);
-  };
-  const handleProjectedPlaneTiltDoubleClick = (event: ReactMouseEvent<HTMLButtonElement>) => {
-    onProjectedPlaneTiltDoubleClick(object.id, event);
-  };
-  const handleGraphicCornerRadiusPointerDown = (event: PointerEvent<HTMLButtonElement>) => {
-    onGraphicCornerRadiusPointerDown(object.id, event);
-  };
-  const handleGraphicCornerRadiusDoubleClick = (event: ReactMouseEvent<HTMLButtonElement>) => {
-    onGraphicCornerRadiusDoubleClick(object.id, event);
-  };
-  const handleGraphicPathEditPointerDown = (handle: NativeGraphicPathEditHandle) => (event: PointerEvent<Element>) => {
-    onGraphicPathEditPointerDown(object.id, handle, event);
-  };
-  const handleGraphicMarkerPointerDown = (markerId: NativeGraphicMarkerHandleId) => (event: PointerEvent<HTMLButtonElement>) => {
-    onGraphicMarkerPointerDown(object.id, markerId, event);
-  };
-  const handleGraphicGradientPointerDown = (
-    target: GraphicStylePaintTarget,
-    handle: NativeGraphicGradientHandleId
-  ) => (event: PointerEvent<HTMLButtonElement>) => {
-    onGraphicGradientPointerDown(object.id, target, handle, event);
-  };
-  const handleObjectResizePointerDown = (corner: ObjectResizeCorner) => (event: PointerEvent<HTMLButtonElement>) => {
-    onObjectResizePointerDown(object.id, corner, event);
-  };
-  const handleObjectResizeDoubleClick = (corner: ObjectResizeCorner) => (event: ReactMouseEvent<HTMLButtonElement>) => {
-    onObjectResizeDoubleClick(object.id, corner, event);
-  };
-  const handleTextChange = (event: ChangeEvent<HTMLTextAreaElement>) => {
-    if (inlineEditorReadOnly) return;
-    textEditorSessionRef.current.affinity = "downstream";
-    textEditorSessionRef.current.goalX = undefined;
-    onTextPlaceholderClear(object.id);
-    const editor = event.currentTarget;
-    // The change first, so a script pending at the caret follows the typed text; then the caret,
-    // which by then sits where the pending script expects it.
-    onTextChange(object.id, editor.value, {
-      caret: editor.selectionStart === editor.selectionEnd ? editor.selectionEnd : undefined,
-      inputType: (event.nativeEvent as InputEvent).inputType
-    });
-    recordTextEditorSelection(editor);
-  };
-  const recordTextEditorSelection = (editor: HTMLTextAreaElement) => {
-    onTextSelectionChange(object.id, {
-      start: editor.selectionStart,
-      end: editor.selectionEnd
-    });
-  };
-  const insertTextAtEditorSelection = (editor: HTMLTextAreaElement, text: string) => {
-    if (object.type !== "text" || text.length === 0) {
-      return;
-    }
-
-    onTextPlaceholderClear(object.id);
-    const start = editor.selectionStart;
-    const end = editor.selectionEnd;
-    const currentValue = editor.value;
-    const nextValue = `${currentValue.slice(0, start)}${text}${currentValue.slice(end)}`;
-    const cursor = start + text.length;
-    // Placed by the next commit's layout effect, once the textarea holds the new text: no
-    // frame shows the caret at the end, and a later key cannot race a deferred move.
-    textEditorSessionRef.current.pendingSelection = { start: cursor, end: cursor, text: nextValue };
-    onTextChange(object.id, nextValue, { caret: cursor, inputType: "insertFromPaste" });
-  };
-  const handleTextPaste = (event: ReactClipboardEvent<HTMLTextAreaElement>) => {
-    if (inlineEditorReadOnly) { event.preventDefault(); event.stopPropagation(); return; }
-    // Text box text holds LF only: a Windows clipboard's CRLF would put the caret, and every
-    // later offset, one character per line break past the textarea's.
-    const text = normalizeTextLineBreaks(event.clipboardData.getData("text/plain"));
-    if (text.length === 0) {
-      return;
-    }
-
-    event.preventDefault();
-    event.stopPropagation();
-    insertTextAtEditorSelection(event.currentTarget, text);
-  };
-  const handleTextKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
-    event.stopPropagation();
-    if (inlineEditorReadOnly) return;
-    if (event.key === "Escape") {
-      event.preventDefault();
-      onTextEditFinish(object.id, "escape");
-      return;
-    }
-
-    const commandKeyPressed = event.metaKey || event.ctrlKey;
-    const key = event.key.toLowerCase();
-
-    if (
-      (!commandKeyPressed && event.key.length === 1) ||
-      ["Backspace", "Delete", "Enter", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"].includes(event.key) ||
-      (commandKeyPressed && ["a", "x"].includes(key))
-    ) {
-      onTextPlaceholderClear(object.id);
-    }
-
-    if (commandKeyPressed && key === "a") {
-      event.preventDefault();
-      event.currentTarget.select();
-      recordTextEditorSelection(event.currentTarget);
-      return;
-    }
-
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-    // Vertical moves and line start/end follow the rendered lines, not the hidden textarea's.
-    const session = textEditorSessionRef.current;
-    const view = textEditorViewRef.current;
-    const platform = shortcutPlatform ?? detectDesktopShortcutPlatform();
-    // Cmd+Backspace/Delete: the native delete then removes exactly the rendered line's span.
-    if (view) selectTextEditorLineDeletion(event.currentTarget, session, textEditorModelLayout(view.object), event, platform);
-    if (view && moveTextEditorCaretForKey(event.currentTarget, session, textEditorModelLayout(view.object), event, platform)) {
-      event.preventDefault();
-      recordTextEditorSelection(event.currentTarget);
-      paintTextEditor();
-      return;
-    }
-    session.goalX = undefined;
-    session.affinity = "downstream";
-    // Other keys move the caret by their default action, after this handler.
-    window.setTimeout(() => paintTextEditorRef.current(), 0);
-
-    // Cmd/Ctrl+V is intentionally not intercepted here: preventing the default action would also
-    // cancel the native `paste` event that handleTextPaste relies on. Let it through so the editor's
-    // onPaste handler inserts clipboard text synchronously, without needing async-read permission.
-  };
-  const handleTextResizeStart = (edge: TextResizeEdge) => (event: PointerEvent<HTMLButtonElement>) => {
-    onTextResizeStart(object.id, edge, event);
-  };
-  const handleAtomLabelKeyDown = (state: AtomLabelEditState, event: ReactKeyboardEvent<HTMLInputElement>) => {
-    event.stopPropagation();
-    if (inlineEditorReadOnly) return;
-    // Tab finishes like Enter. Left to the browser it would move focus to the next control,
-    // ending the edit by blur and sending the rest of the word to the canvas hotkeys.
-    if (event.key === "Enter" || event.key === "Tab") {
-      event.preventDefault();
-      onAtomLabelFinish(state, "commit");
-    }
-    if (event.key === "Escape") {
-      event.preventDefault();
-      onAtomLabelCancel(state);
-    }
-  };
-  const artObjectProjection = documentObjectSupportsArtTransform(object, directElectronMarkEditing)
-    ? documentObjectProjectedPlaneProjection(object)
-    : undefined;
-  const textFrame = object.type === "text" && !editingText ? textSelectionFrame(object) : undefined;
-  const frameBounds = interactionBounds ?? textFrame ?? object;
-  const mechanismRotationOrigin = object.type === "mechanism-arrow"
-    ? objectTransformPreview && objectTransformPreview.mode !== "move"
-      ? { x: objectTransformPreview.origin.x - frameBounds.x, y: objectTransformPreview.origin.y - frameBounds.y }
-      : documentObjectInteractionRotationOrigin(object, frameBounds)
-    : undefined;
-  const style = {
-    left: `${(frameBounds.x / pageWidth) * 100}%`,
-    top: `${(frameBounds.y / pageHeight) * 100}%`,
-    width: `${(frameBounds.width / pageWidth) * 100}%`,
-    height: `${(frameBounds.height / pageHeight) * 100}%`,
-    zIndex: layerIndex + DOCUMENT_OBJECT_LAYER_OFFSET,
-    transform: documentObjectOuterCssTransform(object, artObjectProjection, objectTransformPreview),
-    transformOrigin: mechanismRotationOrigin
-      ? `${pageScaledCssPx(mechanismRotationOrigin.x)} ${pageScaledCssPx(mechanismRotationOrigin.y)}`
-      : textFrame && textFrame !== object
-        ? objectTransformPreview && objectTransformPreview.mode !== "move"
-          ? objectTransformPreviewCssOrigin(frameBounds, objectTransformPreview)
-          : `${pageScaledCssPx(object.x + object.width / 2 - frameBounds.x)} ${pageScaledCssPx(object.y + object.height / 2 - frameBounds.y)}`
-        : documentObjectOuterCssTransformOrigin(object, objectTransformPreview)
-  } as CSSProperties;
-  // The positioned copy carries only edit/preview chrome. Its own z-index is bounded
-  // inside the page's interaction layer, independent of the object's paint index.
-  //
-  // Transform handles (resize/rotate/tilt frames and their typed entry, text resize bars, charge,
-  // arrow and bracket frames) go to the handle layer beside the page instead, so `.page`'s paint
-  // containment never clips them at or past the page edge (owner rule: handles are never hidden
-  // off canvas). They get a second copy of the chrome box, with the same box and transform. Pass
-  // them as `handles`; inside `children`, `inlineHandles` keeps them in the chrome only when there
-  // is no handle layer (static rendering).
-  //
-  // Exactly one element per object carries data-object-controls: the handle copy when handles
-  // are drawn there (it also draws the selection outline, so that is not clipped either), else
-  // the chrome. The chrome always carries data-object-chrome: look there for editors, selection
-  // highlights, badges and previews. A text box's copies also carry data-object-id, as before.
-  const selectionOutline = selected && object.type !== "graphic" &&
-    (object.type !== "molecule" || !isNativeMoleculeGraph(object));
-  const inlineHandles = (children: ReactNode) => handleLayer && interactionLayer ? null : children;
-  const handlesDrawnApart = (handles: ReactNode) => Boolean(handleLayer && interactionLayer && handles);
-  const chrome = (children: ReactNode, extraStyle?: CSSProperties, handles?: ReactNode) => {
-    if (!interactionLayer) return <>{children}</>;
-    const handlesApart = handlesDrawnApart(handles);
-    return <>
-      {createPortal(
-        <div
-          className={["document-object-chrome", selectionOutline && !handlesApart ? "selected" : ""].filter(Boolean).join(" ")}
-          style={{ ...style, ...extraStyle, zIndex: 1 }}
-          data-object-controls={handlesApart ? undefined : object.id}
-          data-object-chrome={object.id}
-          data-object-id={object.type === "text" ? object.id : undefined}
-          onPointerLeave={handleObjectPointerLeave}
-        >
-          {(objectTransformPreview || spinning) && object.type !== "graphic" && nativeMoleculeSvgFragments ? (
-            <svg className="object-transform-preview-visual" viewBox={`0 0 ${object.width} ${object.height}`} aria-hidden="true"
-              data-spin3d-ghost={spinning ? "true" : undefined} style={spinning ? { opacity: 0.1 } : undefined}>
-              <g transform={`translate(${formatSvgNumber(-object.x)} ${formatSvgNumber(-object.y)})`}>
-                {nativeMoleculeSvgFragments.map(renderStaticPageSvgFragment)}
-              </g>
-            </svg>
-          ) : null}
-          {children}
-        </div>, interactionLayer
-      )}
-      {handlesApart && handleLayer ? createPortal(
-        <div
-          className={["document-object-chrome", "document-object-handles", selectionOutline ? "selected" : ""].filter(Boolean).join(" ")}
-          style={{ ...style, ...extraStyle, zIndex: 1 }}
-          data-object-controls={object.id}
-          data-object-handles="true"
-          data-object-id={object.type === "text" ? object.id : undefined}
-          onPointerLeave={handleObjectPointerLeave}
-        >
-          {handles}
-        </div>, handleLayer
-      ) : null}
-    </>;
-  };
-  const artObjectTransformFrameStyle = documentObjectSupportsArtTransform(object, directElectronMarkEditing)
-    ? documentObjectArtTransformFrameStyle(object, artObjectProjection, objectTransformPreview, pageScale)
-    : undefined;
-  const electronMarkFrame = object.type === "electron-mark" && artObjectProjection?.matrix
-    ? documentObjectProjectedPlaneBounds(object.width, object.height, artObjectProjection.matrix)
-    : object;
-  // Three 18px handle widths, measured on screen, including a rotated mark's frame.
-  const compactElectronMarkFrame = object.type === "electron-mark" &&
-    Math.min(electronMarkFrame.width, electronMarkFrame.height) * (pageScale ?? 1) < 54;
-  const graphicPathEditPoints = object.type === "graphic" ? nativeGraphicPathEditPoints(object) : undefined;
-  const graphicPathNodeEditPoints = object.type === "graphic" ? nativeGraphicPathNodeEditPoints(object) : undefined;
-  const graphicCornerRadiusEditPoint = object.type === "graphic" ? nativeGraphicCornerRadiusEditPoint(object) : undefined;
-  const gradientPaintObject = object.type === "graphic" || object.type === "molecule" ? object : undefined;
-  const graphicLinearGradientHandlePoints = gradientPaintObject
-    ? nativeGraphicLinearGradientHandlePoints(gradientPaintObject, activeArtPaintTarget)
-    : undefined;
-  const graphicRadialGradientHandlePoints = gradientPaintObject
-    ? nativeGraphicRadialGradientHandlePoints(gradientPaintObject, activeArtPaintTarget)
-    : undefined;
-  const hasGraphicGradientHandles = graphicLinearGradientHandlePoints !== undefined ||
-    graphicRadialGradientHandlePoints !== undefined;
-  const wholeGradientPaintObjectSelected = object.type !== "molecule" || selectedPart?.objectId !== object.id;
-  const graphicEditHandlesActive = graphicDirectEditActive || !graphicTransformActive;
-  const showGraphicGradientHandles = selected &&
-    gradientPaintObject !== undefined &&
-    wholeGradientPaintObjectSelected &&
-    hasGraphicGradientHandles &&
-    !inGroupSelection &&
-    graphicEditHandlesActive &&
-    !editingText &&
-    !editingAtomLabel &&
-    !rotateReadout &&
-    !projectedPlaneTiltReadout &&
-    !rotationInput &&
-    !resizeReadout &&
-    !resizeInput &&
-    !objectTransformPreview;
-  const pathGraphicInEditMode = (selected || graphicPathFeedbackActive || graphicArrowEditActive) &&
-    // Shift-hover swaps the dot handles for the size box; showing both at once would put a resize
-    // corner on top of an endpoint dot.
-    !graphicShiftTransformActive &&
-    object.type === "graphic" &&
-    (graphicPathEditPoints !== undefined || graphicPathNodeEditPoints !== undefined) &&
-    graphicEditHandlesActive &&
-    // Keep the transform frame hosting typed Z/X/Y entry when Shift releases.
-    !rotationInput &&
-    !showGraphicGradientHandles;
-  const showGraphicCornerRadiusHandle = selected &&
-    object.type === "graphic" &&
-    graphicCornerRadiusEditPoint !== undefined &&
-    !inGroupSelection &&
-    graphicEditHandlesActive &&
-    !pathGraphicInEditMode &&
-    !editingText &&
-    !editingAtomLabel &&
-    !rotateReadout &&
-    !projectedPlaneTiltReadout &&
-    !rotationInput &&
-    !resizeReadout &&
-    !resizeInput;
-  const graphicDirectEditChromeActive = pathGraphicInEditMode ||
-    showGraphicGradientHandles;
-  const showArtObjectTransformFrame = (selected || graphicShiftTransformActive) &&
-    !inGroupSelection &&
-    documentObjectSupportsArtTransform(object, directElectronMarkEditing) &&
-    !graphicDirectEditChromeActive;
-  const zRotationHandleVisible = rotationHandlesVisible || rotateReadout !== undefined;
-  const projectedPlaneTiltHandleVisible = rotationHandlesVisible || projectedPlaneTiltReadout !== undefined;
-  const artObjectTransformFrame = showArtObjectTransformFrame ? (
-    <ArtObjectTransformFrame
-      frameStyle={artObjectTransformFrameStyle}
-      compactResizeHandles={compactElectronMarkFrame}
-      targetLabel="selected art object"
-      canProjectedPlaneTilt={object.type !== "electron-mark" && (object.type !== "graphic" || !graphicObjectIsFreehandPath(object))}
-      rotationHandlesVisible={rotationHandlesVisible}
-      rotateReadout={rotateReadout}
-      projectedPlaneTiltReadout={projectedPlaneTiltReadout}
-      rotationInput={rotationInput}
-      resizeReadout={resizeReadout}
-      resizeInput={resizeInput}
-      onRotatePointerDown={handleRotatePointerDown}
-      onRotateDoubleClick={handleRotateDoubleClick}
-      onProjectedPlaneTiltPointerDown={handleProjectedPlaneTiltPointerDown}
-      onProjectedPlaneTiltDoubleClick={handleProjectedPlaneTiltDoubleClick}
-      onRotationInputChange={onRotationInputChange}
-      onRotationInputKeep={onRotationInputKeep}
-      onRotationInputHome={onRotationInputHome}
-      onRotationInputCancel={onRotationInputCancel}
-      onResizePointerDown={handleObjectResizePointerDown}
-      onResizeDoubleClick={handleObjectResizeDoubleClick}
-      onResizeInputChange={onObjectResizeInputChange}
-      onResizeInputKeep={onObjectResizeInputKeep}
-      onResizeInputHome={onObjectResizeInputHome}
-      onResizeInputCancel={onObjectResizeInputCancel}
-    />
-  ) : null;
-
-  if (object.type === "molecule") {
-    if (isNativeMoleculeGraph(object)) {
-      const drawingStyle = nativeDrawingStyleFromObjectStyle(object.style);
-      const atomLabelPlanByAtomId = new Map(planMoleculeAtomLabels(object).map((plan) => [plan.atom.id, plan]));
-      // Charge-mark chemistry is reconciled INTO atom.formalCharge on commit, so validity and
-      // labels read the molecule directly; atoms whose charge came from a mark carry markCharge.
-      const invalidAtomStates = nativeMoleculeInvalidAtomStates(object);
-      const invalidAtomIds = new Set(invalidAtomStates.filter((state) => !state.warningSuppressed).map((state) => state.atomId));
-      const invalidReasonByAtomId = new Map(invalidAtomStates.map((state) => [state.atomId, state.invalidReason]));
-      // Each badge sits clear of its atom's label (charge, isotope and hydrogen marks included) and
-      // of any electron mark beside it, on a side free of bonds where there is one.
-      const problemLabelBoxes = invalidAtomIds.size > 0 ? moleculeLayoutLabelBoxes(object) : [];
-      const problemBadgeCentreByAtomId = new Map([...invalidAtomIds].map((atomId) => [atomId,
-        atomProblemBadgeCentre(object, atomId, { marks: electronMarkFrames, labelBoxes: problemLabelBoxes, zoom: atomProblemBadgeZoom })]));
-      const resolvedChargeAtomIds = object.atoms
-        .filter((atom) => (atom.markCharge ?? 0) !== 0)
-        .map((atom) => atom.id);
-      const wholeNativeMoleculeSelected = selected && selectedPart?.objectId !== object.id;
-      const selectedBondIds = new Set(
-        wholeNativeMoleculeSelected
-          ? object.bonds.map((bond) => bond.id)
-          : object.bonds
-              .filter((bond) => nativeSelectionIncludesBond(selectedPart, bond.id))
-              .map((bond) => bond.id)
-      );
-      const selectedAtomIds = new Set(
-        wholeNativeMoleculeSelected
-          ? object.atoms.map((atom) => atom.id)
-          : object.atoms
-              .filter((atom) => nativeSelectionIncludesAtom(selectedPart, atom.id))
-              .map((atom) => atom.id)
-      );
-      object.bonds
-        .filter((bond) => selectedBondIds.has(bond.id))
-        .forEach((bond) => {
-          selectedAtomIds.add(bond.fromAtomId);
-          selectedAtomIds.add(bond.toAtomId);
-        });
-      const transformableSelectedPart = nativeTransformableSelectionPart(
-        selectedPart?.objectId === object.id ? selectedPart : undefined
-      );
-      const hasVisibleSelectionTargets = nativeMoleculeSelectionHasVisibleTargets(object, selected, transformableSelectedPart);
-      const moleculeRings = nativeMoleculeRings(object);
-      const selectedRingKeys = selectedPart?.objectId === object.id
-        ? nativeRingSelectionItems(selectedPart).map((ring) => ring.ringKey)
-        : [];
-      const selectedRingKeySet = new Set(selectedRingKeys);
-      const selectedRings = moleculeRings.filter((ring) => selectedRingKeySet.has(ring.ringKey));
-      const selectedFragmentBounds = transformableSelectedPart && hasVisibleSelectionTargets
-        ? nativeMoleculePartBounds(object, transformableSelectedPart)
-        : undefined;
-      const transformFrame = transformHandlesEnabled && !showGraphicGradientHandles && hasVisibleSelectionTargets && !inGroupSelection && (selected || selectedFragmentBounds)
-        ? moleculeTransformFrameForSelection(object, selectedFragmentBounds, selectedAtomIds)
-        : undefined;
-      const transformTargetLabel = selectedFragmentBounds ? "selected molecule fragment" : "selected molecule";
-      const canProjectedPlaneTilt = transformFrame !== undefined;
-      const transformFrameStyle = transformFrame ? {
-        left: `calc(${transformFrame.x}px * var(--page-scale))`,
-        top: `calc(${transformFrame.y}px * var(--page-scale))`,
-        width: `calc(${transformFrame.width}px * var(--page-scale))`,
-        height: `calc(${transformFrame.height}px * var(--page-scale))`
-      } as CSSProperties : undefined;
-      // A molecule selected with its own marks shows the group frame, yet Rotate Molecule turns it as
-      // one molecule (`singleMoleculeTransformSelection`): its angle entry still opens on the molecule's frame.
-      const entryFrame = transformFrame ?? (rotationInput && selected && inGroupSelection && transformHandlesEnabled &&
-        hasVisibleSelectionTargets ? moleculeTransformFrameForSelection(object, undefined, selectedAtomIds) : undefined);
-      const entryFrameStyle = entryFrame === transformFrame ? transformFrameStyle : entryFrame ? {
-        left: `calc(${entryFrame.x}px * var(--page-scale))`,
-        top: `calc(${entryFrame.y}px * var(--page-scale))`,
-        width: `calc(${entryFrame.width}px * var(--page-scale))`,
-        height: `calc(${entryFrame.height}px * var(--page-scale))`
-      } as CSSProperties : undefined;
-      const selectionBlob = selectedBondIds.size > 0 || selectedAtomIds.size > 0 ? (
-        <g
-          className={[
-            "native-molecule-selection-blob",
-            selectedBondIds.size > 0 ? "native-bond-selection-connectors" : "",
-            wholeNativeMoleculeSelected ? "native-whole-selection" : ""
-          ].filter(Boolean).join(" ")}
-          data-selection-blob="true"
-          data-bond-selection-connectors={selectedBondIds.size > 0 ? "true" : undefined}
-          data-whole-molecule-selection={wholeNativeMoleculeSelected ? "true" : undefined}
-        >
-          {object.bonds.flatMap((bond) => {
-            if (!selectedBondIds.has(bond.id)) {
-              return [];
-            }
-
-            const fromAtom = object.atoms.find((atom) => atom.id === bond.fromAtomId);
-            const toAtom = object.atoms.find((atom) => atom.id === bond.toAtomId);
-            if (!fromAtom || !toAtom) {
-              return [];
-            }
-
-            return [
-              <line
-                className={[
-                  "native-selection-blob-bond",
-                  "native-bond-selection-connector",
-                  wholeNativeMoleculeSelected ? "native-whole-selection-bond" : ""
-                ].filter(Boolean).join(" ")}
-                data-selected-bond-id={bond.id}
-                key={`selection-blob-bond-${bond.id}`}
-                x1={fromAtom.x - object.x}
-                y1={fromAtom.y - object.y}
-                x2={toAtom.x - object.x}
-                y2={toAtom.y - object.y}
-              />
-            ];
-          })}
-          {object.atoms
-            .filter((atom) => selectedAtomIds.has(atom.id))
-            .map((atom) => (
-              <circle
-                className={[
-                  "native-selection-blob-atom",
-                  wholeNativeMoleculeSelected ? "native-whole-selection-atom" : "native-atom-selected"
-                ].filter(Boolean).join(" ")}
-                data-selected-atom-id={atom.id}
-                cx={atom.x - object.x}
-                cy={atom.y - object.y}
-                key={`selection-blob-atom-${atom.id}`}
-                r="8.8"
-              />
-          ))}
-          {/* Atom circles cannot cover labels extending away from the atom (H3N, group
-              labels, or a manually offset label). Use the renderer's shared label plan. */}
-          {[...atomLabelPlanByAtomId.values()]
-            .filter((plan) => selectedAtomIds.has(plan.atom.id))
-            .map((plan) => (
-              <rect
-                className="native-selection-blob-atom native-selection-blob-label"
-                data-selected-atom-label-id={plan.atom.id}
-                key={`selection-blob-label-${plan.atom.id}`}
-                x={plan.anchor.x + plan.layout.bounds.x - object.x}
-                y={plan.anchor.y + plan.layout.bounds.y - object.y}
-                width={plan.layout.bounds.width}
-                height={plan.layout.bounds.height}
-                rx="2"
-              />
-          ))}
-        </g>
-      ) : null;
-      const selectedRingBlobs = selectedRings.map((ring) => (
-        <path
-          className="native-molecule-selected-ring"
-          data-selected-ring-key={ring.ringKey}
-          d={ring.pathD}
-          key={`selected-ring-${ring.ringKey}`}
-          transform={`translate(${formatSvgNumber(-object.x)} ${formatSvgNumber(-object.y)})`}
-        />
-      ));
-      const moleculeGradientHandles = showGraphicGradientHandles ? (
-        <>
-          <GraphicLinearGradientHandles
-            object={object}
-            target={activeArtPaintTarget}
-            onPointerDown={handleGraphicGradientPointerDown}
-          />
-          <GraphicRadialGradientHandles
-            object={object}
-            target={activeArtPaintTarget}
-            onPointerDown={handleGraphicGradientPointerDown}
-          />
-        </>
-      ) : null;
-      // Transform handles and their typed entry render in the unclipped handle layer.
-      const moleculeHandleChrome = transformFrame || (entryFrame && (rotationInput || resizeInput)) ? <>
-        {transformFrame ? (
-          <div
-            className="object-transform-frame"
-            data-molecule-transform-frame={selectedFragmentBounds ? "fragment" : "whole"}
-            data-has-tilt3d={canProjectedPlaneTilt ? "true" : undefined}
-            style={transformFrameStyle}
-          >
-            <ObjectResizeHandles
-              targetLabel={transformTargetLabel}
-              onResizeDoubleClick={handleObjectResizeDoubleClick}
-              onResizeStart={handleObjectResizePointerDown}
-            />
-            {resizeReadout && !resizeInput ? (
-              <ObjectResizeReadout
-                scaleXPercent={resizeReadout.scaleXPercent}
-                scaleYPercent={resizeReadout.scaleYPercent}
-              />
-            ) : null}
-            {zRotationHandleVisible ? (
-              <button
-                type="button"
-                className="object-rotate-handle"
-                aria-label={`Rotate ${transformTargetLabel}`}
-                data-selection-rotate-handle="true"
-                title={`Rotate ${transformTargetLabel}`}
-                onPointerDown={handleRotatePointerDown}
-                onDoubleClick={handleRotateDoubleClick}
-              >
-                <RotateSelectionIcon />
-                {rotateReadout ? (
-                  <RotateSelectionReadout degrees={rotateReadout.degrees} />
-                ) : null}
-              </button>
-            ) : null}
-            {canProjectedPlaneTilt && projectedPlaneTiltHandleVisible ? (
-              <button
-                type="button"
-                className="object-tilt3d-handle"
-                aria-label={`3D rotate ${transformTargetLabel}`}
-                data-selection-tilt3d-handle="true"
-                title={`3D rotate ${transformTargetLabel}`}
-                onPointerDown={handleProjectedPlaneTiltPointerDown}
-                onDoubleClick={handleProjectedPlaneTiltDoubleClick}
-              >
-                <ProjectedPlaneTiltIcon />
-                {projectedPlaneTiltReadout ? (
-                  <ProjectedPlaneTiltReadout
-                    label={projectedPlaneTiltReadout.label}
-                    limited={projectedPlaneTiltReadout.limited}
-                  />
-                ) : null}
-              </button>
-            ) : null}
-          </div>
-        ) : null}
-        {entryFrame && (rotationInput || resizeInput) ? (
-          <div
-            className="object-transform-input-layer"
-            data-has-tilt3d={canProjectedPlaneTilt ? "true" : undefined}
-            style={entryFrameStyle}
-          >
-            {rotationInput ? (
-              <RotationInputPopover
-                input={rotationInput}
-                onKeep={onRotationInputKeep}
-                onHome={onRotationInputHome}
-                onCancel={onRotationInputCancel}
-                onChange={onRotationInputChange}
-              />
-            ) : null}
-            {resizeInput ? (
-              <ObjectResizeInputPopover
-                input={resizeInput}
-                onKeep={onObjectResizeInputKeep}
-                onHome={onObjectResizeInputHome}
-                onCancel={onObjectResizeInputCancel}
-                onChange={onObjectResizeInputChange}
-              />
-            ) : null}
-          </div>
-        ) : null}
-      </> : null;
-      // Bond-stereo badges stack above the transform frame and below its typed entry (z-index 3 <
-      // 4 < 5, so a badge under a handle stays visible and claims the press). That order holds only
-      // in one stacking context, so the badges go with the handles when those draw beside the page.
-      const bondStereoBadgeLayer = (
-        <svg
-          className="native-molecule-overlay native-bond-stereo-badge-layer"
-          viewBox={`0 0 ${object.width} ${object.height}`}
-          style={spinning ? { opacity: 0.1 } : undefined}
-        >
-          <BondStereoBadges molecule={object} onOpen={onBondStereoBadgeOpen} />
-        </svg>
-      );
-      const moleculeHandles = moleculeHandleChrome ? <>{bondStereoBadgeLayer}{moleculeHandleChrome}</> : null;
-      return (
-        <div
-          className={[
-            "document-object",
-            "document-object-overlay",
-            "molecule-object",
-            "native-molecule-object",
-            moleculeDrawingPrimitive(object) === "single-bond" ? "native-single-bond" : "native-carbon-chain",
-            selected ? "native-molecule-selected" : ""
-          ].filter(Boolean).join(" ")}
-          style={style}
-          data-object-id={object.id}
-          data-layer-index={layerIndex}
-          data-structure={object.structure}
-          data-atom-count={object.atoms.length}
-          data-bond-count={object.bonds.length}
-          data-bond-orders={object.bonds.map((bond) => `${bond.id}:${bond.order}`).join(",")}
-          data-style-preset-id={drawingStyle.stylePresetId}
-          data-invalid-atom-ids={invalidAtomStates.map((state) => state.atomId).join(",") || undefined}
-          data-resolved-charge-atom-ids={resolvedChargeAtomIds.join(",") || undefined}
-          data-hovered-atom-id={growthPreview?.atomId}
-          data-growth-preview-atom-id={growthPreview?.atomId}
-          data-delete-hover-kind={deleteTarget?.kind}
-          data-delete-hover-atom-id={deleteTarget?.kind === "atom" ? deleteTarget.atomId : undefined}
-          data-delete-hover-bond-id={deleteTarget?.kind === "bond" ? deleteTarget.bondId : undefined}
-          data-selected-native-kind={selectedPart?.kind}
-          data-selected-native-atom-id={selectedPart?.kind === "atom" ? selectedPart.atomId : undefined}
-          data-selected-native-bond-id={selectedPart?.kind === "bond" ? selectedPart.bondId : undefined}
-          data-selected-native-ring-key={selectedPart?.kind === "ring" ? selectedPart.ringKey : undefined}
-          data-selected-native-ring-keys={selectedRingKeys.length > 0 ? selectedRingKeys.join(",") : undefined}
-          data-freeform-preview-atom-id={freeformPreview?.atomId}
-          data-freeform-preview-target-atom-id={freeformPreview?.targetAtomId}
-          data-freeform-preview-custom-length={freeformPreview?.customLength}
-          data-freeform-preview-length-angstrom={freeformPreview?.lengthAngstrom}
-          data-double-bond-preview-bond-id={doubleBondSidePreview?.bondId}
-          data-double-bond-preview-side={doubleBondSidePreview?.side}
-          data-graphic-interaction-mode={showGraphicGradientHandles ? "gradient-edit" : undefined}
-          aria-label={moleculeAriaLabel(object)}
-          onPointerDown={handleObjectPointerDown}
-          onPointerMove={handleObjectPointerMove}
-          onPointerUp={handleObjectPointerUp}
-          onPointerCancel={handleObjectPointerCancel}
-          onPointerLeave={handleObjectPointerLeave}
-          onContextMenu={handleObjectContextMenu}
-        >
-          <svg
-            className="native-molecule-overlay"
-            viewBox={`0 0 ${object.width} ${object.height}`}
-            aria-hidden="true"
-            // While spinning, fade the selection blob/overlays so only the faint structure
-            // and the live 3D overlay read; the transform frame (sibling) stays full opacity.
-            style={spinning ? { opacity: 0.1 } : undefined}
-          >
-            {nativeMoleculeSvgFragments && nativeMoleculeSvgFragments.length > 0 ? (
-              <g
-                className="native-molecule-overlay-visual"
-                data-native-molecule-overlay-visual="true"
-                transform={`translate(${formatSvgNumber(-object.x)} ${formatSvgNumber(-object.y)})`}
-                // The 10% spin ghost lives above the paint stack in the chrome layer.
-                style={spinning ? { visibility: "hidden" } : undefined}
-              >
-                {(editingAtomLabel
-                  ? nativeMoleculeSvgFragments
-                      .filter((fragment) => fragment.key !== `label-${object.id}-${editingAtomLabel.previewAtomId ?? editingAtomLabel.atomId}`)
-                      .map((fragment) => stripPageSvgFragmentByKey(fragment, `label-${object.id}-${editingAtomLabel.previewAtomId ?? editingAtomLabel.atomId}`))
-                  : nativeMoleculeSvgFragments
-                ).map((fragment) => renderStaticPageSvgFragment(fragment))}
-              </g>
-            ) : null}
-          </svg>
-          {chrome(<>
-          <svg
-            className="native-molecule-overlay native-molecule-interaction-overlay"
-            viewBox={`0 0 ${object.width} ${object.height}`}
-            style={spinning ? { opacity: 0.1 } : undefined}
-          >
-            {selectionBlob}
-            {selectedRingBlobs}
-            {object.atoms
-              .filter((atom) => invalidAtomIds.has(atom.id))
-              .map((atom) => (
-                <AtomProblemMarker
-                  target={{ objectId: object.id, atomId: atom.id }}
-                  key={`invalid-${atom.id}`}
-                  explanation={invalidReasonByAtomId.get(atom.id)}
-                  platform={shortcutPlatform}
-                  x={(problemBadgeCentreByAtomId.get(atom.id)?.x ?? atom.x + 9) - object.x}
-                  y={(problemBadgeCentreByAtomId.get(atom.id)?.y ?? atom.y - 9) - object.y}
-                  invoke={onAtomProblemInvoke}
-                />
-              ))}
-            {object.atoms
-              .filter((atom) => deleteTarget?.kind === "atom" && atom.id === deleteTarget.atomId)
-              .map((atom) => (
-                <circle
-                  className={hoverDestructive ? "native-atom-delete-hover" : "native-atom-hover"}
-                  cx={atom.x - object.x}
-                  cy={atom.y - object.y}
-                  key={`hover-${atom.id}`}
-                  r="8"
-                />
-              ))}
-            {/* Bond hover, drawn from the resolver result so it matches the click target
-                (invariant #2) instead of the old CSS :hover decorator. */}
-            {deleteTarget?.kind === "bond"
-              ? [deleteTarget].flatMap((target) => {
-                  const from = object.atoms.find((atom) => atom.id === target.fromAtomId);
-                  const to = object.atoms.find((atom) => atom.id === target.toAtomId);
-                  return from && to
-                    ? [
-                        <line
-                          className={hoverDestructive ? "native-bond-delete-hover" : "native-bond-hover"}
-                          key={`hover-${target.bondId}`}
-                          x1={from.x - object.x}
-                          y1={from.y - object.y}
-                          x2={to.x - object.x}
-                          y2={to.y - object.y}
-                        />
-                      ]
-                    : [];
-                })
-              : null}
-            {object.atoms
-              .filter((atom) => atom.id === growthPreview?.atomId && atom.id !== freeformPreview?.atomId)
-              .map((atom) => (
-                <NativeBondGrowthPreview
-                  atom={atom}
-                  candidateDirections={growthPreview?.candidateDirections ?? [growthPreview?.direction ?? { x: 1, y: 0 }]}
-                  direction={growthPreview?.direction ?? { x: 1, y: 0 }}
-                  key={atom.id}
-                  object={object}
-                />
-              ))}
-            {object.atoms
-              .filter((atom) => atom.id === freeformPreview?.atomId)
-              .map((atom) => (
-                <NativeFreeformBondPreview
-                  atom={atom}
-                  key={atom.id}
-                  newAtomPoint={freeformPreview?.newAtomPoint ?? atom}
-                  object={object}
-                  targetAtom={object.atoms.find((candidate) => candidate.id === freeformPreview?.targetAtomId)}
-              />
-            ))}
-          </svg>
-          {handlesDrawnApart(moleculeHandles) ? null : bondStereoBadgeLayer}
-          {moleculeGradientHandles}
-          {inlineHandles(moleculeHandleChrome)}
-          {editingAtomLabel ? object.atoms
-            .filter((atom) => atom.id === (editingAtomLabel.previewAtomId ?? editingAtomLabel.atomId))
-            .map((atom) => {
-              const editorLabel = editingAtomLabel.draft.trim() || atom.element || "C";
-              const labelStyle = atomLabelPlanByAtomId.get(atom.id)?.drawingStyle ?? drawingStyle;
-              const anchorOffset = atomLabelAnchorOffset(atom, editorLabel, labelStyle);
-              return (
-                <input
-                  aria-label="Atom label"
-                  autoCapitalize="none"
-                  autoComplete="off"
-                  autoCorrect="off"
-                  autoFocus
-                  className="native-atom-label-editor"
-                  data-atom-label-editor="true"
-                  data-atom-label-draft-empty={editingAtomLabel.draft.length === 0 ? "true" : undefined}
-                  data-atom-id={editingAtomLabel.atomId}
-                  key={`atom-label-editor-${editingAtomLabel.atomId}`}
-                  readOnly={inlineEditorReadOnly}
-                  spellCheck={false}
-                  style={{
-                    left: `calc(${atom.x + anchorOffset.x - object.x}px * var(--page-scale))`,
-                    top: `calc(${atom.y + anchorOffset.y - object.y}px * var(--page-scale))`,
-                    width: atomLabelEditorWidth(editingAtomLabel.draft, labelStyle),
-                    fontFamily: labelStyle.atomLabelFontFamily,
-                    fontSize: `calc(${labelStyle.atomLabelFontSizePx}px * var(--page-scale))`,
-                    fontWeight: labelStyle.atomLabelFontWeight,
-                    fontStyle: labelStyle.atomLabelFontStyle
-                  }}
-                  value={editingAtomLabel.draft}
-                  onBlur={(event) => {
-                    // A blur while the document itself has lost focus is the window being
-                    // deactivated (a native palette or popover became key), not the user leaving
-                    // the editor. Keep the edit open: the browser hands focus back to this input
-                    // when the window is reactivated, so the rest of the word still lands here.
-                    if (inlineEditorReadOnly || !inlineEditorBlurEndsEdit(event.currentTarget)) {
-                      return;
-                    }
-                    onAtomLabelFinish(editingAtomLabel, "blur");
-                  }}
-                  onChange={(event) => {
-                    if (!inlineEditorReadOnly) onAtomLabelChange(editingAtomLabel, event.currentTarget.value);
-                  }}
-                  onKeyDown={(event) => handleAtomLabelKeyDown(editingAtomLabel, event)}
-                  onPointerDown={(event) => event.stopPropagation()}
-                />
-              );
-            }) : null}
-          </>, undefined, moleculeHandles)}
-        </div>
-      );
-    }
-
-    return (
-      <div
-        className={["document-object", "document-object-overlay", "molecule-object", selected ? "selected" : ""].filter(Boolean).join(" ")}
-        style={style}
-        data-object-id={object.id}
-        data-layer-index={layerIndex}
-        aria-label={moleculeAriaLabel(object)}
-        onPointerDown={handleObjectPointerDown}
-        onPointerMove={handleObjectPointerMove}
-        onPointerUp={handleObjectPointerUp}
-        onPointerCancel={handleObjectPointerCancel}
-        onPointerLeave={handleObjectPointerLeave}
-      >
-        {chrome(null)}
-      </div>
-    );
-  }
-
-  if (object.type === "mechanism-arrow") {
-    // The curve itself is drawn (and hit) on the page SVG surface; this overlay only carries
-    // the Bezier handles, so the arrow's bounding box never swallows clicks meant for the
-    // molecule it spans.
-    return (
-      <div
-        className={["document-object", "document-object-overlay", "mechanism-arrow-object", selected ? "selected" : ""].filter(Boolean).join(" ")}
-        style={style}
-        data-object-id={object.id}
-        data-layer-index={layerIndex}
-        data-mechanism-arrow-kind={object.arrowKind}
-      >
-        {chrome(mechanismHandlesVisible ? object.controlPoints.map((control, controlIndex) => (
-          <button
-            type="button"
-            className="mechanism-arrow-handle"
-            key={`mechanism-handle-${object.id}-${controlIndex}`}
-            aria-label={`Electron push arrow handle ${controlIndex + 1}`}
-            data-mechanism-handle-index={controlIndex}
-            style={{
-              left: `calc(${control.x - frameBounds.x}px * var(--page-scale))`,
-              top: `calc(${control.y - frameBounds.y}px * var(--page-scale))`
-            }}
-            onPointerDown={(event) => onMechanismHandlePointerDown(object.id, controlIndex, event)}
-            onPointerMove={onMechanismHandlePointerMove}
-            onPointerUp={onMechanismHandlePointerUp}
-            onPointerCancel={onMechanismHandlePointerCancel}
-          />
-        )) : null)}
-      </div>
-    );
-  }
-
-  if (object.type === "electron-mark" && object.markKind === "charge") {
-    // Sign × magnitude, the same value the layout-engine charge fragment reports in data-charge
-    // and draws as the numeral: a mark reading "2+" must announce 2, not ±1.
-    const rawCharge = typeof object.charge === "number" && Number.isInteger(object.charge) && object.charge !== 0
-      ? object.charge
-      : 1;
-    const charge = (rawCharge < 0 ? -1 : 1) * Math.min(nativeChargeMarkMaxMagnitude, Math.abs(rawCharge));
-    const magnitude = Math.abs(charge);
-    const magnitudeText = magnitude > 1 ? ` ${magnitude}${charge > 0 ? "+" : "-"}` : "";
-    return (
-      <div
-        className={["document-object", "document-object-overlay", "charge-mark-object", selected ? "selected" : ""].filter(Boolean).join(" ")}
-        style={style}
-        data-object-id={object.id}
-        data-layer-index={layerIndex}
-        data-charge={charge}
-        aria-label={`${charge > 0 ? "Positive" : "Negative"} charge${magnitudeText}`}
-        onPointerDown={handleObjectPointerDown}
-        onPointerMove={handleObjectPointerMove}
-        onPointerUp={handleObjectPointerUp}
-        onPointerCancel={handleObjectPointerCancel}
-        onPointerLeave={handleObjectPointerLeave}
-      >
-        {chrome(inlineHandles(artObjectTransformFrame), undefined, artObjectTransformFrame)}
-      </div>
-    );
-  }
-
-  if (object.type === "text") {
-    const textStyle = nativeTextStyleFromObjectStyle(object.style);
-    const objectTextScript = textScriptForTextObject(object);
-    const scale = textEditorLayout?.scale ?? pageScale ?? 1;
-    const contentWidth = editingText ? Math.max(0, ...textObjectSpanLines(object).map(line =>
-      measureNativeTextSpanLineWidth(line, textStyle))) : 0;
-    const editorPlacement = planTextObjectEditorPlacement(object, scale, contentWidth,
-      // Replaced in the layout effect before paint. Non-layout hosts (jsdom) have
-      // no measurable CSS font metrics; they can inject them through the reader.
-      textEditorLayout?.metrics ?? { ascentPx: textStyle.fontSizePx * scale, descentPx: 0 }, textEditorLayout?.offset);
-    // Chrome-local x of object.x: the frame may grow around the alignment anchor.
-    textEditorViewRef.current = editingText ? {
-      object, scale, offset: textEditorLayout?.offset ?? { x: 0, y: 0 },
-      originX: (textEditorLayout?.offset.x ?? 0) + object.x * scale - editorPlacement.frame.left
-    } : undefined;
-    // Editor chrome only; never rewrite old/undone stored frames on open.
-    const editorFrameCss: CSSProperties = {};
-    if (editingText) {
-      const frame = editorPlacement.frame;
-      editorFrameCss.width = `${frame.width}px`;
-      editorFrameCss.left = `${frame.left}px`;
-      editorFrameCss.top = `${frame.top}px`;
-      editorFrameCss.height = `${frame.height}px`;
-      editorFrameCss.transformOrigin = `${frame.originX}px ${frame.originY}px`;
-      // Rich-text spans use this inherited scale too, including explicit run sizes.
-      Object.assign(editorFrameCss, { "--page-scale": scale });
-    }
-
-    const textCss = {
-      color: textStyle.color,
-      fontFamily: textStyle.fontFamily,
-      fontWeight: textStyle.fontWeight,
-      fontSize: `calc(${textStyle.fontSizePx}px * var(--page-scale))`,
-      lineHeight: textStyle.lineHeight,
-      letterSpacing: `calc(${textStyle.letterSpacingPx}px * var(--page-scale))`,
-      textAlign: textStyle.textAlign,
-      fontStyle: textStyle.fontStyle,
-      textDecoration: textStyle.textDecoration
-    } as CSSProperties;
-    const textEditorCss = {
-      ...textCss,
-      ...editorPlacement.content,
-      color: "transparent",
-      // The textarea's own caret and highlight follow its browser wrap, not the SVG's lines.
-      caretColor: "transparent",
-      ...(objectTextScript === "normal" ? {} : {
-        fontSize: `calc(${textStyle.fontSizePx * nativeTextScriptFontScale}px * var(--page-scale))`,
-        lineHeight: Math.max(1, textStyle.lineHeight),
-        paddingTop: objectTextScript === "subscript" ? `calc(${textStyle.fontSizePx * 0.3}px * var(--page-scale))` : 0,
-        paddingBottom: objectTextScript === "superscript" ? `calc(${textStyle.fontSizePx * 0.28}px * var(--page-scale))` : 0
-      })
-    } as CSSProperties;
-    // Resize bars and the rotate button draw in the handle layer, outside the page's clip, with
-    // the editor frame's box; the editor itself stays in the chrome.
-    const textHandles = (selected && !inGroupSelection) || editingText ? <>
-      <button
-        type="button"
-        className="text-resize-handle text-resize-handle-left"
-        aria-label="Resize text box left"
-        data-text-resize-edge="left"
-        onPointerDown={handleTextResizeStart("left")}
-      />
-      <button
-        type="button"
-        className="text-resize-handle text-resize-handle-right"
-        aria-label="Resize text box right"
-        data-text-resize-edge="right"
-        onPointerDown={handleTextResizeStart("right")}
-      />
-      <button
-        type="button"
-        className="text-resize-handle text-resize-handle-top"
-        aria-label="Resize text box top"
-        data-text-resize-edge="top"
-        onPointerDown={handleTextResizeStart("top")}
-      />
-      <button
-        type="button"
-        className="text-resize-handle text-resize-handle-bottom"
-        aria-label="Resize text box bottom"
-        data-text-resize-edge="bottom"
-        onPointerDown={handleTextResizeStart("bottom")}
-      />
-      {selected && !inGroupSelection && !editingText && zRotationHandleVisible ? (
-        <button
-          type="button"
-          className="object-rotate-handle text-rotate-handle"
-          aria-label="Rotate selected text box"
-          data-selection-rotate-handle="true"
-          title="Rotate selected text box"
-          onPointerDown={handleRotatePointerDown}
-        >
-          <RotateSelectionIcon />
-          {rotateReadout ? (
-            <RotateSelectionReadout degrees={rotateReadout.degrees} />
-          ) : null}
-        </button>
-      ) : null}
-    </> : null;
-
-    return (
-      <div
-        className={["document-object", "document-object-overlay", "text-object", editingText ? "editing" : "", selected ? "selected" : ""].filter(Boolean).join(" ")}
-        style={{ ...style, ...textCss }}
-        data-object-id={object.id}
-        data-layer-index={layerIndex}
-        data-text-align={textStyle.textAlign}
-        data-text-script={objectTextScript}
-        data-text-sizing-mode={String(object.style.textBoxSizingMode ?? "auto")}
-        onPointerDown={handleObjectPointerDown}
-        onPointerMove={handleObjectPointerMove}
-        onPointerUp={handleObjectPointerUp}
-        onPointerCancel={handleObjectPointerCancel}
-        onPointerLeave={handleObjectPointerLeave}
-      >
-        {chrome(<>
-        {inlineHandles(textHandles)}
-        {editingText ? (
-          <>
-            <textarea
-              aria-label="Text object"
-              autoFocus
-              className="text-object-editor rich-text-object-editor"
-              ref={textEditorRef}
-              readOnly={inlineEditorReadOnly}
-              spellCheck={false}
-              data-text-script={objectTextScript}
-              style={textEditorCss}
-              // LF line breaks, as the textarea's own value reports them (an older file can store CR).
-              value={normalizeTextLineBreaks(object.text)}
-              onChange={handleTextChange}
-              onPaste={handleTextPaste}
-              onFocus={(event) => {
-                if (isTextPlaceholderPending(object.id)) {
-                  event.currentTarget.select();
-                }
-                recordTextEditorSelection(event.currentTarget);
-                paintTextEditor();
-              }}
-              // Click-away commits (exact element-symbol text becomes an atom). The
-              // explicit id matters: canvas pointer handlers clear the edit state before blur.
-              onBlur={(event) => {
-                if (!inlineEditorReadOnly && inlineEditorBlurEndsEdit(event.currentTarget)) {
-                  onTextEditFinish(object.id);
-                }
-                paintTextEditor();
-              }}
-              onKeyDown={handleTextKeyDown}
-              onKeyUp={(event) => {
-                recordTextEditorSelection(event.currentTarget);
-                paintTextEditor();
-              }}
-              onSelect={(event) => {
-                recordTextEditorSelection(event.currentTarget);
-                paintTextEditor();
-              }}
-              // Presses and drags hit-test the rendered lines, never the textarea's own layout,
-              // so the highlighted range is always the range typing replaces.
-              onPointerDown={(event) => {
-                if (!inlineEditorReadOnly) onTextPlaceholderClear(object.id);
-                event.stopPropagation();
-                const view = textEditorViewRef.current;
-                const point = event.button === 0 ? textEditorPointFromClient(event.clientX, event.clientY) : undefined;
-                if (!view || !point) return;
-                event.preventDefault();
-                const editor = event.currentTarget;
-                if (editor.ownerDocument.activeElement !== editor) editor.focus({ preventScroll: true });
-                pressTextEditor(editor, textEditorSessionRef.current, textEditorModelLayout(view.object), point, {
-                  pointerId: event.pointerId, time: event.timeStamp, clientX: event.clientX, clientY: event.clientY,
-                  shiftKey: event.shiftKey
-                });
-                try { editor.setPointerCapture(event.pointerId); } catch { /* the pointer is already gone */ }
-                recordTextEditorSelection(editor);
-                paintTextEditor();
-              }}
-              onMouseDown={(event) => {
-                // The press above owns caret placement; the compatibility mousedown must not.
-                if (event.button === 0 && textEditorPointFromClient(event.clientX, event.clientY)) event.preventDefault();
-              }}
-              onPointerMove={(event) => {
-                const session = textEditorSessionRef.current, view = textEditorViewRef.current;
-                if (!session.drag || session.drag.pointerId !== event.pointerId || !view) return;
-                event.stopPropagation();
-                if ((event.buttons & 1) === 0) { session.drag = undefined; return; }
-                const point = textEditorPointFromClient(event.clientX, event.clientY);
-                if (!point) return;
-                dragTextEditor(event.currentTarget, session, textEditorModelLayout(view.object), point);
-                recordTextEditorSelection(event.currentTarget);
-                paintTextEditor();
-              }}
-              onPointerUp={(event) => {
-                event.stopPropagation();
-                const session = textEditorSessionRef.current, view = textEditorViewRef.current;
-                if (session.drag?.pointerId === event.pointerId && view) {
-                  const point = textEditorPointFromClient(event.clientX, event.clientY);
-                  if (point) dragTextEditor(event.currentTarget, session, textEditorModelLayout(view.object), point);
-                  session.drag = undefined;
-                  try { event.currentTarget.releasePointerCapture(event.pointerId); } catch { /* already released */ }
-                }
-                recordTextEditorSelection(event.currentTarget);
-                paintTextEditor();
-              }}
-              onPointerCancel={() => { textEditorSessionRef.current.drag = undefined; }}
-            />
-            <div className="text-editor-selection-layer" ref={textSelectionLayerRef} aria-hidden="true" />
-            <div className="text-editor-caret" ref={textCaretRef} aria-hidden="true" style={{ backgroundColor: textStyle.color }} />
-          </>
-        ) : null}
-        </>, { ...textCss, ...editorFrameCss }, textHandles)}
-      </div>
-    );
-  }
-
-  if (object.type === "reaction-arrow") {
-    const width = Math.max(object.width, 1);
-    const height = Math.max(object.height, 1);
-    const start = arrowAnchorPointRelativeToObject(object, object.start, { x: 0, y: height / 2 });
-    const end = arrowAnchorPointRelativeToObject(object, object.end, { x: width, y: height / 2 });
-    // Same geometry plan as SVG export (layout-engine), projected per point for Spin 3D parity.
-    const geometry = planReactionArrowGeometry(object.arrowKind, start, end);
-    const project = (point: { x: number; y: number }) =>
-      projectArtPoint(point, width, height, artObjectProjection?.matrix);
-    return (
-      <div
-        className={["document-object", "document-object-overlay", "reaction-arrow-object"].join(" ")}
-        style={style}
-        data-object-id={object.id}
-        data-layer-index={layerIndex}
-        data-arrow-kind={object.arrowKind}
-        aria-label={`${nativeReactionArrowAriaLabel(object.arrowKind)}`}
-        onPointerDown={handleObjectPointerDown}
-        onPointerMove={handleObjectPointerMove}
-        onPointerUp={handleObjectPointerUp}
-        onPointerCancel={handleObjectPointerCancel}
-        onPointerLeave={handleObjectPointerLeave}
-        onContextMenu={handleObjectContextMenu}
-      >
-        <svg
-          className="reaction-arrow-glyph"
-          viewBox={`0 0 ${width} ${height}`}
-          preserveAspectRatio="none"
-          aria-hidden="true"
-        >
-          {geometry.lines.map((line, index) => {
-            const lineStart = project(line.start);
-            const lineEnd = project(line.end);
-            return (
-              <line
-                key={`line-${index}`}
-                className="reaction-arrow-line"
-                x1={formatSvgNumber(lineStart.x)}
-                y1={formatSvgNumber(lineStart.y)}
-                x2={formatSvgNumber(lineEnd.x)}
-                y2={formatSvgNumber(lineEnd.y)}
-              />
-            );
-          })}
-          {geometry.heads.map((head, index) => (
-            <polygon
-              key={`head-${index}`}
-              className={head.filled ? "reaction-arrow-head" : "reaction-arrow-head reaction-arrow-head-open"}
-              points={head.points
-                .map((point) => {
-                  const projected = project(point);
-                  return `${formatSvgNumber(projected.x)},${formatSvgNumber(projected.y)}`;
-                })
-                .join(" ")}
-            />
-          ))}
-        </svg>
-        {chrome(inlineHandles(artObjectTransformFrame), undefined, artObjectTransformFrame)}
-      </div>
-    );
-  }
-
-  if (object.type === "bracket") {
-    return (
-      <div
-        className={["document-object", "document-object-overlay", "bracket-object"].join(" ")}
-        style={style}
-        data-object-id={object.id}
-        data-layer-index={layerIndex}
-        data-bracket-kind={object.bracketKind}
-        data-contained-object-ids={object.containedObjectIds.join(",") || undefined}
-        aria-label={`${object.bracketKind} bracket`}
-        onPointerDown={handleObjectPointerDown}
-        onPointerMove={handleObjectPointerMove}
-        onPointerUp={handleObjectPointerUp}
-        onPointerCancel={handleObjectPointerCancel}
-        onPointerLeave={handleObjectPointerLeave}
-        onContextMenu={handleObjectContextMenu}
-      >
-        <BracketGlyph object={object} projection={artObjectProjection} />
-        {chrome(inlineHandles(artObjectTransformFrame), undefined, artObjectTransformFrame)}
-      </div>
-    );
-  }
-
-  if (object.type === "graphic") {
-    const artTransformProxy = objectTransformPreview?.artPreviewProxies?.[object.id];
-    const graphicVisualRotationDegrees = graphicVisualCssRotationDegrees(
-      object,
-      objectTransformPreview
-    );
-    const graphicVisualStyle = graphicVisualCssStyle(graphicVisualRotationDegrees);
-    const graphicPathEditHandles = pathGraphicInEditMode && !inGroupSelection ? (
-      <GraphicPathEditHandles
-        object={object}
-        nodeEditPoints={graphicPathNodeEditPoints}
-        selectedNodeIndex={selectedGraphicPathNodeIndex}
-        segmentHitTargetsActive={graphicSegmentEraseActive}
-        counterRotationDegrees={graphicVisualRotationDegrees}
-        // Line-family arrows use the small translucent dot handles in every mode (arrow-mode hover
-        // and Select-tool editing alike); other art shapes keep the full opaque direct-edit handles.
-        dotStyle={isNativeArtLineFamilyGraphic(object)}
-        onMarkerPointerDown={handleGraphicMarkerPointerDown}
-        onPointerDown={handleGraphicPathEditPointerDown}
-      />
-    ) : null;
-    const graphicCornerRadiusHandle = showGraphicCornerRadiusHandle ? (
-      <GraphicCornerRadiusHandle
-        object={object}
-        pageScale={pageScale ?? 1}
-        pageWidth={pageWidth}
-        pageHeight={pageHeight}
-        readout={graphicCornerRadiusReadout}
-        counterRotationDegrees={graphicVisualRotationDegrees}
-        onDoubleClick={handleGraphicCornerRadiusDoubleClick}
-        onPointerDown={handleGraphicCornerRadiusPointerDown}
-      />
-    ) : null;
-    const graphicGradientHandles = showGraphicGradientHandles ? (
-      <>
-        <GraphicLinearGradientHandles
-          object={object}
-          target={activeArtPaintTarget}
-          onPointerDown={handleGraphicGradientPointerDown}
-        />
-        <GraphicRadialGradientHandles
-          object={object}
-          target={activeArtPaintTarget}
-          onPointerDown={handleGraphicGradientPointerDown}
-        />
-      </>
-    ) : null;
-    const graphicEyedropperTargetOverlay = graphicEyedropperTargetActive ? (
-      <GraphicEyedropperTargetOverlay
-        target={activeArtPaintTarget}
-        frameStyle={artObjectTransformFrameStyle}
-        counterRotationDegrees={graphicVisualRotationDegrees}
-      />
-    ) : null;
-    return (
-      <div
-        className={["document-object", "document-object-overlay", "graphic-object"].join(" ")}
-        style={style}
-        data-object-id={object.id}
-        data-layer-index={layerIndex}
-        data-graphic-kind={object.graphicKind}
-        data-art-transform-preview={objectTransformPreview ? "true" : undefined}
-        data-art-transform-preview-mode={objectTransformPreview?.mode}
-        data-art-transform-preview-proxy={artTransformProxy?.kind}
-        data-graphic-interaction-mode={(selected || graphicPathFeedbackActive || graphicArrowEditActive || graphicShiftTransformActive) && !inGroupSelection
-          ? pathGraphicInEditMode ? "path-edit"
-            : showGraphicGradientHandles ? "gradient-edit"
-              : showGraphicCornerRadiusHandle ? "corner-radius-edit"
-                : showArtObjectTransformFrame ? "object-transform" : undefined
-          : undefined}
-        aria-label={`${object.graphicKind} graphic`}
-        onPointerDown={handleObjectPointerDown}
-        onPointerMove={handleObjectPointerMove}
-        onPointerUp={handleObjectPointerUp}
-        onPointerCancel={handleObjectPointerCancel}
-        onPointerLeave={handleObjectPointerLeave}
-        onContextMenu={handleObjectContextMenu}
-      >
-        <div
-          className="graphic-visual-shell"
-          data-art-z-rotation={graphicVisualStyle ? formatCssNumber(graphicVisualRotationDegrees) : undefined}
-          style={graphicVisualStyle}
-        >
-          <div
-            className="graphic-glyph-shell"
-            data-art-vector-hidden={artTransformProxy ? "true" : undefined}
-          >
-            {artTransformProxy ? null : <GraphicGlyph object={object} />}
-          </div>
-          {artTransformProxy ? <ArtTransformDragPreviewProxy proxy={artTransformProxy} /> : null}
-        </div>
-        {chrome(<>
-          <div className="graphic-visual-shell" style={graphicVisualStyle}>
-            {artTransformProxy ? <ArtTransformDragPreviewProxy proxy={artTransformProxy} /> : null}
-            {graphicCornerRadiusHandle}
-            {graphicGradientHandles}
-            {graphicPathEditHandles}
-          </div>
-          {graphicEyedropperTargetOverlay}
-          {inlineHandles(artObjectTransformFrame)}
-        </>, undefined, artObjectTransformFrame)}
-      </div>
-    );
-  }
-
-  return (
-    <div
-      className={["document-object", "document-object-overlay", "generic-object", selected ? "selected" : ""].filter(Boolean).join(" ")}
-      style={style}
-      data-object-id={object.id}
-      data-layer-index={layerIndex}
-      onPointerDown={handleObjectPointerDown}
-      onPointerMove={handleObjectPointerMove}
-      onPointerUp={handleObjectPointerUp}
-      onPointerCancel={handleObjectPointerCancel}
-      onPointerLeave={handleObjectPointerLeave}
-    >
-      {chrome(inlineHandles(artObjectTransformFrame), undefined, artObjectTransformFrame)}
-    </div>
-  );
-}
-
-function ArtTransformDragPreviewProxy({ proxy, asSvg = false }: { proxy: ArtTransformDragPreviewProxy; asSvg?: boolean }) {
-  const [rasterImageUrl, setRasterImageUrl] = useState<string | undefined>();
-
-  useEffect(() => {
-    setRasterImageUrl(undefined);
-    // The HTML copy is hidden edit chrome; only the ordered SVG image needs rasterizing.
-    if (!asSvg || proxy.kind !== "svg-image" || !proxy.imageUrl) {
-      return;
-    }
-
-    let active = true;
-    void rasterizeSvgPreviewImage(proxy).then((nextImageUrl) => {
-      if (active && nextImageUrl) {
-        setRasterImageUrl(nextImageUrl);
-      }
-    });
-
-    return () => {
-      active = false;
-    };
-  }, [proxy, asSvg]);
-
-  if (proxy.kind === "svg-image" && proxy.imageUrl) {
-    const imageUrl = rasterImageUrl ?? proxy.imageUrl;
-    if (asSvg) {
-      return <image href={imageUrl} width={proxy.width} height={proxy.height} preserveAspectRatio="none"
-        data-art-transform-drag-preview="image" data-art-transform-drag-preview-source={rasterImageUrl ? "raster" : "svg"}
-        pointerEvents="none" />;
-    }
-    return (
-      <img
-        alt=""
-        aria-hidden="true"
-        className="art-transform-drag-preview art-transform-drag-preview-image"
-        data-art-transform-drag-preview="image"
-        data-art-transform-drag-preview-source={rasterImageUrl ? "raster" : "svg"}
-        decoding="async"
-        draggable={false}
-        src={imageUrl}
-      />
-    );
-  }
-
-  if (asSvg) {
-    return <rect width={proxy.width} height={proxy.height} fill="rgb(29 127 104 / 10%)"
-      stroke="var(--cd-accent)" strokeWidth={1.5} data-art-transform-drag-preview="bounds" pointerEvents="none" />;
-  }
-
-  return (
-    <div
-      aria-hidden="true"
-      className="art-transform-drag-preview art-transform-drag-preview-bounds"
-      data-art-transform-drag-preview="bounds"
-    />
-  );
-}
-
-function GraphicEyedropperTargetOverlay({
-  target,
-  frameStyle,
-  counterRotationDegrees
-}: {
-  target: GraphicStylePaintTarget;
-  frameStyle?: CSSProperties;
-  counterRotationDegrees: number;
-}) {
-  const label = target === "fill" ? "Fill target" : "Stroke target";
-  return (
-    <div
-      aria-hidden="true"
-      className="graphic-eyedropper-target"
-      data-graphic-eyedropper-target={target}
-      style={frameStyle ?? { inset: 0 }}
-    >
-      <span className="graphic-eyedropper-target-badge" style={{
-        transform: graphicSystemReadoutTransform(counterRotationDegrees, "eyedropper-target")
-      }}>
-        {label}
-      </span>
-    </div>
-  );
-}
-
-async function rasterizeSvgPreviewImage(proxy: ArtTransformDragPreviewProxy): Promise<string | undefined> {
-  if (proxy.kind !== "svg-image" || !proxy.imageUrl || typeof window === "undefined" || typeof document === "undefined") {
-    return undefined;
-  }
-
-  const ImageConstructor = window.Image;
-  if (!ImageConstructor) {
-    return undefined;
-  }
-
-  return new Promise((resolve) => {
-    const image = new ImageConstructor();
-    image.decoding = "async";
-    image.onload = () => {
-      try {
-        const size = artPreviewRasterPixelSize(proxy);
-        const canvas = document.createElement("canvas");
-        canvas.width = size.width;
-        canvas.height = size.height;
-        const context = canvas.getContext("2d");
-        if (!context) {
-          resolve(undefined);
-          return;
-        }
-
-        context.clearRect(0, 0, size.width, size.height);
-        context.drawImage(image, 0, 0, size.width, size.height);
-        resolve(canvas.toDataURL("image/png"));
-      } catch {
-        resolve(undefined);
-      }
-    };
-    image.onerror = () => resolve(undefined);
-    image.src = proxy.imageUrl!;
-  });
-}
-
-function artPreviewRasterPixelSize(proxy: ArtTransformDragPreviewProxy): { width: number; height: number } {
-  const deviceScale = typeof window !== "undefined" && Number.isFinite(window.devicePixelRatio)
-    ? Math.max(1, window.devicePixelRatio)
-    : 1;
-  const scale = Math.max(0.25, proxy.rasterScale) * deviceScale;
-  const rawWidth = Math.max(1, Math.ceil(proxy.width * scale));
-  const rawHeight = Math.max(1, Math.ceil(proxy.height * scale));
-  const largestSide = Math.max(rawWidth, rawHeight);
-  if (largestSide <= ART_TRANSFORM_DRAG_PREVIEW_MAX_RASTER_PX) {
-    return { width: rawWidth, height: rawHeight };
-  }
-
-  const reduction = ART_TRANSFORM_DRAG_PREVIEW_MAX_RASTER_PX / largestSide;
-  return {
-    width: Math.max(1, Math.ceil(rawWidth * reduction)),
-    height: Math.max(1, Math.ceil(rawHeight * reduction))
-  };
-}
-
-function ArtObjectTransformFrame({
-  frameStyle,
-  compactResizeHandles = false,
-  targetLabel,
-  canProjectedPlaneTilt,
-  rotationHandlesVisible,
-  rotateReadout,
-  projectedPlaneTiltReadout,
-  rotationInput,
-  resizeReadout,
-  resizeInput,
-  onRotatePointerDown,
-  onRotateDoubleClick,
-  onProjectedPlaneTiltPointerDown,
-  onProjectedPlaneTiltDoubleClick,
-  onRotationInputChange,
-  onRotationInputKeep,
-  onRotationInputHome,
-  onRotationInputCancel,
-  onResizePointerDown,
-  onResizeDoubleClick,
-  onResizeInputChange,
-  onResizeInputKeep,
-  onResizeInputHome,
-  onResizeInputCancel
-}: {
-  frameStyle?: CSSProperties;
-  compactResizeHandles?: boolean;
-  targetLabel: string;
-  canProjectedPlaneTilt: boolean;
-  rotationHandlesVisible: boolean;
-  rotateReadout?: ObjectRotateReadoutState;
-  projectedPlaneTiltReadout?: ProjectedPlaneTiltReadoutState;
-  rotationInput?: RotationInputState;
-  resizeReadout?: ObjectResizeReadoutState;
-  resizeInput?: ObjectResizeInputState;
-  onRotatePointerDown(event: PointerEvent<HTMLButtonElement>): void;
-  onRotateDoubleClick(event: ReactMouseEvent<HTMLButtonElement>): void;
-  onProjectedPlaneTiltPointerDown(event: PointerEvent<HTMLButtonElement>): void;
-  onProjectedPlaneTiltDoubleClick(event: ReactMouseEvent<HTMLButtonElement>): void;
-  onRotationInputChange(nextInput: RotationInputState): void;
-  onRotationInputKeep(input: RotationInputState): void;
-  onRotationInputHome(input: RotationInputState): void;
-  onRotationInputCancel(input: RotationInputState): void;
-  onResizePointerDown(corner: ObjectResizeCorner): (event: PointerEvent<HTMLButtonElement>) => void;
-  onResizeDoubleClick(corner: ObjectResizeCorner): (event: ReactMouseEvent<HTMLButtonElement>) => void;
-  onResizeInputChange(nextInput: ObjectResizeInputState): void;
-  onResizeInputKeep(input: ObjectResizeInputState): void;
-  onResizeInputHome(input: ObjectResizeInputState): void;
-  onResizeInputCancel(input: ObjectResizeInputState): void;
-}) {
-  const zRotationHandleVisible = rotationHandlesVisible || rotateReadout !== undefined;
-  const projectedPlaneTiltHandleVisible = rotationHandlesVisible || projectedPlaneTiltReadout !== undefined;
-  return (
-    <div
-      className={`object-transform-frame${compactResizeHandles ? " object-resize-compact" : ""}`}
-      data-art-transform-frame="true"
-      data-has-tilt3d={canProjectedPlaneTilt ? "true" : undefined}
-      style={frameStyle ?? { inset: 0 }}
-    >
-      <ObjectResizeHandles
-        targetLabel={targetLabel}
-        onResizeDoubleClick={onResizeDoubleClick}
-        onResizeStart={onResizePointerDown}
-      />
-      {resizeReadout && !resizeInput ? (
-        <ObjectResizeReadout
-          scaleXPercent={resizeReadout.scaleXPercent}
-          scaleYPercent={resizeReadout.scaleYPercent}
-        />
-      ) : null}
-      {zRotationHandleVisible ? (
-        <button
-          type="button"
-          className="object-rotate-handle"
-          aria-label={`Rotate ${targetLabel}`}
-          data-selection-rotate-handle="true"
-          title={`Rotate ${targetLabel}`}
-          onPointerDown={onRotatePointerDown}
-          onDoubleClick={onRotateDoubleClick}
-        >
-          <RotateSelectionIcon />
-          {rotateReadout ? (
-            <RotateSelectionReadout degrees={rotateReadout.degrees} />
-          ) : null}
-        </button>
-      ) : null}
-      {canProjectedPlaneTilt && projectedPlaneTiltHandleVisible ? (
-        <button
-          type="button"
-          className="object-tilt3d-handle"
-          aria-label={`X/Y rotate ${targetLabel}`}
-          data-selection-tilt3d-handle="true"
-          title={`X/Y rotate ${targetLabel}`}
-          onPointerDown={onProjectedPlaneTiltPointerDown}
-          onDoubleClick={onProjectedPlaneTiltDoubleClick}
-        >
-          <ProjectedPlaneTiltIcon />
-          {projectedPlaneTiltReadout ? (
-            <ProjectedPlaneTiltReadout
-              label={projectedPlaneTiltReadout.label}
-              limited={projectedPlaneTiltReadout.limited}
-            />
-          ) : null}
-        </button>
-      ) : null}
-      {rotationInput ? (
-        <RotationInputPopover
-          input={rotationInput}
-          onKeep={onRotationInputKeep}
-          onHome={onRotationInputHome}
-          onCancel={onRotationInputCancel}
-          onChange={onRotationInputChange}
-        />
-      ) : null}
-      {resizeInput ? (
-        <ObjectResizeInputPopover
-          input={resizeInput}
-          onKeep={onResizeInputKeep}
-          onHome={onResizeInputHome}
-          onCancel={onResizeInputCancel}
-          onChange={onResizeInputChange}
-        />
-      ) : null}
-    </div>
-  );
-}
-
-function arrowAnchorPointRelativeToObject(
-  object: ArrowObject,
-  anchor: ArrowObject["start"] | ArrowObject["end"],
-  fallback: { x: number; y: number }
-): { x: number; y: number } {
-  if (anchor.kind === "point" && anchor.point) {
-    return {
-      x: anchor.point.x - object.x,
-      y: anchor.point.y - object.y
-    };
-  }
-
-  return fallback;
-}
-
-function BracketGlyph({ object, projection }: { object: BracketObject; projection?: DocumentObjectProjection }) {
-  const width = Math.max(object.width, 1);
-  const height = Math.max(object.height, 1);
-  // Shared generator with SVG export (layout-engine) so canvas and export cannot drift.
-  const pathD = bracketGlyphPathD(object.bracketKind, width, height, undefined, object.side);
-  const label = bracketLabelPlan(object);
-  return (
-    <svg
-      className="bracket-glyph"
-      style={{ overflow: "visible" }}
-      viewBox={`0 0 ${width} ${height}`}
-      preserveAspectRatio="none"
-      aria-hidden="true"
-    >
-      <path
-        className="bracket-glyph-path"
-        d={pathD}
-        transform={projection?.matrix ? artProjectionSvgTransform(width, height, projection.matrix) : undefined}
-      />
-      {label ? <text className="bracket-repeat-label" x={label.x} y={label.y} fontSize={label.fontSize}
-        fontFamily={label.fontFamily} fill="#172026" stroke="none"
-        transform={projection?.matrix ? artProjectionSvgTransform(width, height, projection.matrix) : undefined}>{label.text}</text> : null}
-    </svg>
-  );
-}
-
-function reactSvgPaintAttrs(
-  attribute: "fill" | "stroke",
-  paint: NativeArtPaintPlan,
-  id: string
-): Record<string, string | number | undefined> {
-  const value = reactSvgPaintValue(paint, id);
-  if (paint.kind === "solid") {
-    return {
-      [attribute]: value,
-      [`${attribute}Opacity`]: paint.opacity === 1 ? undefined : paint.opacity
-    };
-  }
-  return { [attribute]: value };
-}
-
-function reactSvgPaintValue(paint: NativeArtPaintPlan, id: string): string {
-  if (paint.kind === "none") {
-    return "none";
-  }
-  if (paint.kind === "solid") {
-    return paint.color;
-  }
-  return `url(#${id})`;
-}
-
-function reactSvgPaintDefinitions(paint: NativeArtPaintPlan, id: string) {
-  if (paint.kind === "linear-gradient") {
-    return (
-      <defs key={`${id}-defs`}>
-        <linearGradient
-          id={id}
-          x1={paint.x1}
-          y1={paint.y1}
-          x2={paint.x2}
-          y2={paint.y2}
-          gradientTransform={paint.gradientTransform}
-          gradientUnits="userSpaceOnUse"
-        >
-          {paint.stops.map((stop, index) => (
-            <stop
-              key={`${id}-stop-${index}`}
-              offset={`${Number((stop.offset * 100).toFixed(4))}%`}
-              stopColor={stop.color}
-              stopOpacity={stop.opacity === 1 ? undefined : stop.opacity}
-            />
-          ))}
-        </linearGradient>
-      </defs>
-    );
-  }
-
-  if (paint.kind === "radial-gradient") {
-    return (
-      <defs key={`${id}-defs`}>
-        <radialGradient
-          id={id}
-          cx={paint.cx}
-          cy={paint.cy}
-          r={paint.r}
-          fx={paint.fx}
-          fy={paint.fy}
-          gradientTransform={paint.gradientTransform}
-          gradientUnits="userSpaceOnUse"
-        >
-          {paint.stops.map((stop, index) => (
-            <stop
-              key={`${id}-stop-${index}`}
-              offset={`${Number((stop.offset * 100).toFixed(4))}%`}
-              stopColor={stop.color}
-              stopOpacity={stop.opacity === 1 ? undefined : stop.opacity}
-            />
-          ))}
-        </radialGradient>
-      </defs>
-    );
-  }
-
-  return null;
-}
-
-function reactSvgFlattenedMarker(
-  marker: NonNullable<NativeArtVisualPlan["markerEnd"]>,
-  terminal: NonNullable<NativeArtVisualPlan["markerEndTerminal"]>,
-  id: string,
-  placement: "start" | "end",
-  color: string,
-  opacity: number
-) {
-  const size = Math.max(2, marker.sizePx);
-  const half = size / 2;
-  const direction = marker.angleDegrees === 0
-    ? markerTerminalDirection(terminal)
-    : { x: Math.cos(marker.angleDegrees * Math.PI / 180), y: Math.sin(marker.angleDegrees * Math.PI / 180) };
-  const normal = { x: -direction.y, y: direction.x };
-  const tip = terminal.point;
-  const markerPoint = (back: number, offset: number) => ({
-    x: tip.x - direction.x * back + normal.x * offset,
-    y: tip.y - direction.y * back + normal.y * offset
-  });
-  const markerPath = (points: ReadonlyArray<{ x: number; y: number }>, closed = true) => [
-    `M ${points[0]?.x ?? tip.x} ${points[0]?.y ?? tip.y}`,
-    ...points.slice(1).map((point) => `L ${point.x} ${point.y}`),
-    closed ? "Z" : ""
-  ].filter(Boolean).join(" ");
-  const sharedStroke = {
-    stroke: color,
-    strokeOpacity: opacity === 1 ? undefined : opacity,
-    strokeLinecap: "round" as const,
-    strokeLinejoin: "round" as const
-  };
-  const sharedProps = {
-    id,
-    "data-graphic-marker": placement
-  };
-
-  if (marker.kind === "filled-arrow") {
-    return <path key={id} {...sharedProps} d={markerPath([tip, markerPoint(size, -half), markerPoint(size, half)])} fill={color} fillOpacity={opacity === 1 ? undefined : opacity} stroke="none" />;
-  }
-  if (marker.kind === "half-arrow") {
-    // Fishhook: a single-sided barb (radical / single-electron pushing). One triangle on one side of
-    // the shaft; the inner point sits slightly back along the shaft so the hook reads as a curl.
-    return <path key={id} {...sharedProps} d={markerPath([tip, markerPoint(size, -half), markerPoint(size * 0.4, 0)])} fill={color} fillOpacity={opacity === 1 ? undefined : opacity} stroke="none" />;
-  }
-  if (marker.kind === "open-arrow") {
-    return <path key={id} {...sharedProps} d={[
-      `M ${tip.x} ${tip.y}`,
-      `L ${markerPoint(size, -half).x} ${markerPoint(size, -half).y}`,
-      `M ${tip.x} ${tip.y}`,
-      `L ${markerPoint(size, half).x} ${markerPoint(size, half).y}`
-    ].join(" ")} fill="none" strokeWidth={Math.max(1.4, size * 0.16)} {...sharedStroke} />;
-  }
-  if (marker.kind === "chevron") {
-    return <path key={id} {...sharedProps} d={markerPath([
-      tip,
-      markerPoint(size * 0.82, -half),
-      markerPoint(size * 0.52, 0),
-      markerPoint(size * 0.82, half)
-    ])} fill={color} fillOpacity={opacity === 1 ? undefined : opacity} stroke="none" />;
-  }
-  if (marker.kind === "diamond") {
-    return <path key={id} {...sharedProps} d={markerPath([
-      tip,
-      markerPoint(size * 0.5, -half),
-      markerPoint(size, 0),
-      markerPoint(size * 0.5, half)
-    ])} fill={color} fillOpacity={opacity === 1 ? undefined : opacity} stroke="none" />;
-  }
-  if (marker.kind === "dot") {
-    const center = markerPoint(half, 0);
-    return <circle key={id} {...sharedProps} cx={center.x} cy={center.y} r={Math.max(1, size * 0.38)} fill={color} fillOpacity={opacity === 1 ? undefined : opacity} />;
-  }
-
-  const barStart = markerPoint(0, -half);
-  const barEnd = markerPoint(0, half);
-  return <path key={id} {...sharedProps} d={`M ${barStart.x} ${barStart.y} L ${barEnd.x} ${barEnd.y}`} fill="none" strokeWidth={Math.max(1.4, size * 0.16)} {...sharedStroke} />;
-}
-
-/** The no-reaction X: two short segments crossing the shaft at its midpoint, rotated ±45° to the
- *  local tangent so the mark tracks the arrow's angle (and the curve, for arcs). */
-function reactSvgShaftMark(
-  mark: NonNullable<NativeArtVisualPlan["shaftMark"]>,
-  id: string,
-  color: string,
-  strokeWidth: number,
-  opacity: number
-) {
-  const direction = mark.direction;
-  const normal = { x: -direction.y, y: direction.x };
-  const arm = mark.sizePx / 2;
-  const invSqrt2 = Math.SQRT1_2;
-  // Unit vectors at ±45° to the tangent.
-  const armA = { x: (direction.x + normal.x) * invSqrt2, y: (direction.y + normal.y) * invSqrt2 };
-  const armB = { x: (direction.x - normal.x) * invSqrt2, y: (direction.y - normal.y) * invSqrt2 };
-  const d = [
-    `M ${mark.point.x - armA.x * arm} ${mark.point.y - armA.y * arm}`,
-    `L ${mark.point.x + armA.x * arm} ${mark.point.y + armA.y * arm}`,
-    `M ${mark.point.x - armB.x * arm} ${mark.point.y - armB.y * arm}`,
-    `L ${mark.point.x + armB.x * arm} ${mark.point.y + armB.y * arm}`
-  ].join(" ");
-  return (
-    <path
-      key={id}
-      id={id}
-      data-graphic-shaft-mark={mark.kind}
-      d={d}
-      fill="none"
-      stroke={color}
-      strokeOpacity={opacity === 1 ? undefined : opacity}
-      strokeWidth={Math.max(1.6, strokeWidth)}
-      strokeLinecap="round"
-      vectorEffect="non-scaling-stroke"
-    />
-  );
-}
-
-function markerTerminalDirection(terminal: NonNullable<NativeArtVisualPlan["markerEndTerminal"]>) {
-  const length = Math.hypot(terminal.direction.x, terminal.direction.y);
-  return Number.isFinite(length) && length > 0.001
-    ? { x: terminal.direction.x / length, y: terminal.direction.y / length }
-    : { x: 1, y: 0 };
-}
-
-function reactSvgEffectDefinitions(plan: NativeArtVisualPlan, id: string) {
-  const effects = plan.effects.filter((effect): effect is Extract<NativeArtVisualPlan["effects"][number], { kind: "shadow" | "glow" }> =>
-    effect.kind === "shadow" || effect.kind === "glow"
-  );
-  if (effects.length === 0) {
-    return null;
-  }
-
-  const filterChildren: ReturnType<typeof createElement>[] = [];
-  const mergeInputs: string[] = [];
-  effects.forEach((effect) => {
-    if (effect.kind === "shadow") {
-      const blurResult = `${id}-shadow-blur`;
-      const offsetResult = `${id}-shadow-offset`;
-      const floodResult = `${id}-shadow-color`;
-      const result = `${id}-shadow`;
-      filterChildren.push(
-        <feGaussianBlur key={blurResult} in="SourceAlpha" stdDeviation={effect.blurPx} result={blurResult} />,
-        <feOffset
-          key={offsetResult}
-          in={blurResult}
-          dx={effect.offsetX}
-          dy={effect.offsetY}
-          result={offsetResult}
-        />,
-        <feFlood key={floodResult} floodColor={effect.color} floodOpacity={effect.opacity} result={floodResult} />,
-        <feComposite key={result} in={floodResult} in2={offsetResult} operator="in" result={result} />
-      );
-      mergeInputs.push(result);
-      return;
-    }
-
-    const spreadResult = `${id}-glow-spread`;
-    const blurInput = effect.spreadPx > 0 ? spreadResult : "SourceAlpha";
-    const blurResult = `${id}-glow-blur`;
-    const floodResult = `${id}-glow-color`;
-    const compositeResult = `${id}-glow`;
-    if (effect.spreadPx > 0) {
-      filterChildren.push(
-        <feMorphology
-          key={spreadResult}
-          in="SourceAlpha"
-          operator="dilate"
-          radius={effect.spreadPx}
-          result={spreadResult}
-        />
-      );
-    }
-    filterChildren.push(
-      <feGaussianBlur key={blurResult} in={blurInput} stdDeviation={effect.blurPx} result={blurResult} />,
-      <feFlood key={floodResult} floodColor={effect.color} floodOpacity={effect.opacity} result={floodResult} />,
-      <feComposite key={compositeResult} in={floodResult} in2={blurResult} operator="in" result={compositeResult} />
-    );
-    mergeInputs.push(compositeResult);
-  });
-  const region = svgEffectFilterRegionForPlan(plan);
-
-  return (
-    <defs>
-      <filter
-        id={id}
-        filterUnits="userSpaceOnUse"
-        x={region.x}
-        y={region.y}
-        width={region.width}
-        height={region.height}
-        colorInterpolationFilters="sRGB"
-      >
-        {filterChildren}
-        <feMerge>
-          {mergeInputs.map((input, index) => <feMergeNode key={`${id}-merge-${index}`} in={input} />)}
-        </feMerge>
-      </filter>
-    </defs>
-  );
-}
-
-function reactSvgEffectSourceProps(plan: NativeArtVisualPlan, effectFilterId: string, includeFill: boolean) {
-  const hasFilter = plan.effects.some((candidate) => candidate.kind === "shadow" || candidate.kind === "glow");
-  if (!hasFilter) {
-    return undefined;
-  }
-
-  const sourceFill = includeFill && plan.fill.paint.kind !== "none" ? "#000000" : "none";
-  const sourceStroke = plan.capabilities.supportsStroke && plan.stroke.paint.kind !== "none" ? "#000000" : "none";
-  return {
-    className: "graphic-glyph-effect-source",
-    "data-graphic-effect-source": "true",
-    fill: sourceFill,
-    stroke: sourceStroke,
-    strokeWidth: plan.stroke.width,
-    strokeDasharray: plan.stroke.dasharray,
-    strokeLinecap: plan.stroke.lineCap,
-    strokeLinejoin: plan.stroke.lineJoin,
-    strokeMiterlimit: plan.stroke.miterLimit,
-    vectorEffect: "non-scaling-stroke" as const,
-    pointerEvents: "none" as const,
-    filter: `url(#${effectFilterId})`
-  };
-}
-
-function reactSvgSketchEffectPaths(plan: NativeArtVisualPlan, objectId: string) {
-  const sketch = plan.effects.find((effect) => effect.kind === "sketch");
-  if (!sketch) {
-    return null;
-  }
-
-  return sketch.paths.map((path, index) => (
-    <path
-      key={`graphic-sketch-${objectId}-${index}`}
-      className="graphic-glyph-sketch"
-      d={path.d}
-      fill={path.fill ?? "none"}
-      stroke={path.stroke}
-      strokeWidth={path.strokeWidth}
-      strokeOpacity={sketch.opacity === 1 ? undefined : sketch.opacity}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      pointerEvents="none"
-    />
-  ));
-}
-
-function reactSvgSketchEffectSourcePaths(plan: NativeArtVisualPlan, objectId: string, effectFilterId: string) {
-  const hasFilter = plan.effects.some((effect) => effect.kind === "shadow" || effect.kind === "glow");
-  const sketch = plan.effects.find((effect) => effect.kind === "sketch");
-  if (!hasFilter || !sketch) {
-    return null;
-  }
-
-  return sketch.paths.map((path, index) => (
-    <path
-      key={`graphic-sketch-effect-source-${objectId}-${index}`}
-      className="graphic-glyph-effect-source"
-      data-graphic-effect-source="true"
-      d={path.d}
-      fill={path.fill && path.fill !== "none" ? "#000000" : "none"}
-      stroke="#000000"
-      strokeWidth={path.strokeWidth}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      filter={`url(#${effectFilterId})`}
-      pointerEvents="none"
-    />
-  ));
-}
-
-const GraphicGlyph = memo(function GraphicGlyph({ object, definitionPrefix = "" }: { object: GraphicObject; definitionPrefix?: string }) {
-  const plan = markFrame("render art object", () => planNativeArtVisual(object, { coordinateSpace: "local" }));
-  if (object.graphicKind === "image" && object.data.image) {
-    const image = object.data.image;
-    return (
-      <svg className="graphic-glyph" viewBox={`0 0 ${object.width} ${object.height}`} preserveAspectRatio="none"
-        opacity={plan.opacity === 1 ? undefined : plan.opacity} aria-hidden="true">
-        <image
-          className="graphic-glyph-image"
-          href={`data:${image.mimeType};base64,${image.dataBase64}`}
-          x={0} y={0} width={object.width} height={object.height}
-          preserveAspectRatio="none" pointerEvents="all"
-        />
-      </svg>
-    );
-  }
-  const freehandPath = graphicObjectIsFreehandPath(object);
-  const width = plan.width;
-  const height = plan.height;
-  const line = plan.line;
-  const visibleLine = plan.visibleLine ?? plan.line;
-  const strokeColor = plan.stroke.color;
-  const strokeWidth = plan.stroke.width;
-  const strokeDasharray = plan.stroke.dasharray;
-  const cornerRadius = plan.cornerRadius;
-  const fillMode = plan.fill.mode;
-  const gradientId = `${definitionPrefix}graphic-gloss-${object.id}`;
-  const effectFilterId = `${definitionPrefix}graphic-effects-${object.id}`;
-  const fillPaintId = `${definitionPrefix}graphic-fill-${object.id}`;
-  const strokePaintId = `${definitionPrefix}graphic-stroke-${object.id}`;
-  const markerStartId = `${definitionPrefix}graphic-marker-start-${object.id}`;
-  const markerEndId = `${definitionPrefix}graphic-marker-end-${object.id}`;
-  const pathD = plan.pathD;
-  const visiblePathD = plan.visiblePathD ?? pathD;
-  const projectionTransform = plan.projectionTransform;
-  const glossGradient = plan.glossGradient;
-  const hitStrokeWidth = Math.max(strokeWidth + 10, 14);
-  const closedFillHitTarget = plan.capabilities.supportsFill && !plan.capabilities.isOpenStroke;
-  const pathFillHitTarget = freehandPath || closedFillHitTarget || !plan.capabilities.supportsStroke;
-  const hasSketchEffect = plan.effects.some((effect) => effect.kind === "sketch");
-  const sketchPaths = reactSvgSketchEffectPaths(plan, object.id);
-  const sketchEffectSourcePaths = reactSvgSketchEffectSourcePaths(plan, object.id, effectFilterId);
-  const shapeEffectSourceProps = hasSketchEffect ? undefined : reactSvgEffectSourceProps(plan, effectFilterId, closedFillHitTarget);
-  const strokeEffectSourceProps = hasSketchEffect ? undefined : reactSvgEffectSourceProps(plan, effectFilterId, false);
-  const pathEffectSourceProps = hasSketchEffect ? undefined : reactSvgEffectSourceProps(plan, effectFilterId, pathFillHitTarget);
-  const fillPaintProps = fillMode === "gloss"
-    ? { fill: `url(#${gradientId})`, fillOpacity: plan.fill.opacity === 1 ? undefined : plan.fill.opacity }
-    : reactSvgPaintAttrs("fill", plan.fill.paint, fillPaintId);
-  const sharedStrokeProps = {
-    ...reactSvgPaintAttrs("stroke", plan.stroke.paint, strokePaintId),
-    strokeWidth,
-    strokeDasharray,
-    strokeLinecap: plan.stroke.lineCap,
-    strokeLinejoin: plan.stroke.lineJoin,
-    strokeMiterlimit: plan.stroke.miterLimit,
-    vectorEffect: "non-scaling-stroke" as const
-  };
-  const cleanStrokeProps = hasSketchEffect
-    ? { ...sharedStrokeProps, stroke: "none" }
-    : sharedStrokeProps;
-  const markerStart = plan.markerStart && plan.markerStartTerminal
-    ? reactSvgFlattenedMarker(plan.markerStart, plan.markerStartTerminal, markerStartId, "start", strokeColor, plan.stroke.opacity)
-    : null;
-  const markerEnd = plan.markerEnd && plan.markerEndTerminal
-    ? reactSvgFlattenedMarker(plan.markerEnd, plan.markerEndTerminal, markerEndId, "end", strokeColor, plan.stroke.opacity)
-    : null;
-  const shaftMark = plan.shaftMark
-    ? reactSvgShaftMark(plan.shaftMark, `graphic-shaft-mark-${object.id}`, strokeColor, strokeWidth, plan.stroke.opacity)
-    : null;
-  return (
-    <svg
-      className="graphic-glyph"
-      viewBox={`0 0 ${width} ${height}`}
-      preserveAspectRatio="none"
-      opacity={plan.opacity === 1 ? undefined : plan.opacity}
-      aria-hidden="true"
-    >
-      {reactSvgPaintDefinitions(plan.fill.paint, fillPaintId)}
-      {reactSvgPaintDefinitions(plan.stroke.paint, strokePaintId)}
-      {reactSvgEffectDefinitions(plan, effectFilterId)}
-      {fillMode === "gloss" ? (
-        <defs>
-          <radialGradient
-            id={gradientId}
-            cx={glossGradient?.cx}
-            cy={glossGradient?.cy}
-            r={glossGradient?.r}
-            gradientTransform={glossGradient?.gradientTransform}
-            gradientUnits="userSpaceOnUse"
-          >
-            {glossGradient?.stops.map((stop, index) => (
-              <stop
-                key={`gloss-stop-${index}`}
-                offset={`${Number((stop.offset * 100).toFixed(4))}%`}
-                stopColor={stop.color}
-                stopOpacity={stop.opacity === 1 ? undefined : stop.opacity}
-              />
-            ))}
-          </radialGradient>
-        </defs>
-      ) : null}
-      {plan.projectedShapePathD ? (
-        <>
-          {closedFillHitTarget ? (
-            <path
-              className="graphic-glyph-hit-target"
-              data-graphic-hit-fill="true"
-              d={plan.projectedShapePathD}
-              fill="transparent"
-              stroke="transparent"
-              strokeWidth={hitStrokeWidth}
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              vectorEffect="non-scaling-stroke"
-              pointerEvents="all"
-            />
-          ) : null}
-          {shapeEffectSourceProps ? (
-            <path
-              d={plan.projectedShapePathD}
-              {...shapeEffectSourceProps}
-            />
-          ) : null}
-          {sketchEffectSourcePaths}
-          <path
-            className="graphic-glyph-stroke graphic-glyph-projected-shape"
-            d={plan.projectedShapePathD}
-            {...fillPaintProps}
-            {...cleanStrokeProps}
-          />
-          {sketchPaths}
-        </>
-      ) : (
-        <g className={projectionTransform ? "graphic-glyph-transform" : undefined} transform={projectionTransform}>
-          {object.graphicKind === "ellipse" ? (
-            <>
-              <ellipse
-                className="graphic-glyph-hit-target"
-                data-graphic-hit-fill="true"
-                cx={width / 2}
-                cy={height / 2}
-                rx={Math.max(width / 2 - strokeWidth / 2, 0.5)}
-                ry={Math.max(height / 2 - strokeWidth / 2, 0.5)}
-                fill="transparent"
-                stroke="transparent"
-                strokeWidth={hitStrokeWidth}
-                vectorEffect="non-scaling-stroke"
-                pointerEvents="all"
-              />
-              {shapeEffectSourceProps ? (
-                <ellipse
-                  cx={width / 2}
-                  cy={height / 2}
-                  rx={Math.max(width / 2 - strokeWidth / 2, 0.5)}
-                  ry={Math.max(height / 2 - strokeWidth / 2, 0.5)}
-                  {...shapeEffectSourceProps}
-                />
-              ) : null}
-              {sketchEffectSourcePaths}
-              <ellipse
-                className="graphic-glyph-stroke graphic-glyph-shape"
-                cx={width / 2}
-                cy={height / 2}
-                rx={Math.max(width / 2 - strokeWidth / 2, 0.5)}
-                ry={Math.max(height / 2 - strokeWidth / 2, 0.5)}
-                {...fillPaintProps}
-                {...cleanStrokeProps}
-              />
-              {sketchPaths}
-            </>
-          ) : object.graphicKind === "rect" ? (
-            <>
-              <rect
-                className="graphic-glyph-hit-target"
-                data-graphic-hit-fill="true"
-                x={strokeWidth / 2}
-                y={strokeWidth / 2}
-                width={Math.max(width - strokeWidth, 0.5)}
-                height={Math.max(height - strokeWidth, 0.5)}
-                rx={cornerRadius}
-                ry={cornerRadius}
-                fill="transparent"
-                stroke="transparent"
-                strokeWidth={hitStrokeWidth}
-                vectorEffect="non-scaling-stroke"
-                pointerEvents="all"
-              />
-              {shapeEffectSourceProps ? (
-                <rect
-                  x={strokeWidth / 2}
-                  y={strokeWidth / 2}
-                  width={Math.max(width - strokeWidth, 0.5)}
-                  height={Math.max(height - strokeWidth, 0.5)}
-                  rx={cornerRadius}
-                  ry={cornerRadius}
-                  {...shapeEffectSourceProps}
-                />
-              ) : null}
-              {sketchEffectSourcePaths}
-              <rect
-                className="graphic-glyph-stroke graphic-glyph-shape"
-                x={strokeWidth / 2}
-                y={strokeWidth / 2}
-                width={Math.max(width - strokeWidth, 0.5)}
-                height={Math.max(height - strokeWidth, 0.5)}
-                rx={cornerRadius}
-                ry={cornerRadius}
-                {...fillPaintProps}
-                {...cleanStrokeProps}
-              />
-              {sketchPaths}
-            </>
-          ) : pathD ? (
-          <>
-            <path
-              className="graphic-glyph-hit-target"
-              data-graphic-hit-fill={pathFillHitTarget ? "true" : undefined}
-              d={pathD}
-              fill={pathFillHitTarget ? "transparent" : "none"}
-              stroke="transparent"
-              strokeWidth={hitStrokeWidth}
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              vectorEffect="non-scaling-stroke"
-              pointerEvents={pathFillHitTarget ? "all" : "stroke"}
-            />
-            {pathEffectSourceProps ? (
-              <path
-                d={visiblePathD}
-                {...pathEffectSourceProps}
-              />
-            ) : null}
-            {sketchEffectSourcePaths}
-            <path
-              className="graphic-glyph-stroke graphic-glyph-path"
-              d={visiblePathD}
-              {...(freehandPath || plan.capabilities.supportsFill ? fillPaintProps : { fill: "none" })}
-              {...cleanStrokeProps}
-            />
-            {sketchPaths}
-            {markerStart}
-            {markerEnd}
-            {shaftMark}
-          </>
-        ) : line && visibleLine ? (
-          <>
-            <line
-              className="graphic-glyph-hit-target"
-              x1={line.x1}
-              y1={line.y1}
-              x2={line.x2}
-              y2={line.y2}
-              stroke="transparent"
-              strokeWidth={hitStrokeWidth}
-              strokeLinecap="round"
-              vectorEffect="non-scaling-stroke"
-              pointerEvents="stroke"
-            />
-            {strokeEffectSourceProps ? (
-              <line
-                x1={visibleLine.x1}
-                y1={visibleLine.y1}
-                x2={visibleLine.x2}
-                y2={visibleLine.y2}
-                {...strokeEffectSourceProps}
-              />
-            ) : null}
-            {sketchEffectSourcePaths}
-            <line
-              className="graphic-glyph-stroke"
-              x1={visibleLine.x1}
-              y1={visibleLine.y1}
-              x2={visibleLine.x2}
-              y2={visibleLine.y2}
-              {...cleanStrokeProps}
-            />
-            {sketchPaths}
-            {markerStart}
-            {markerEnd}
-            {shaftMark}
-          </>
-        ) : (
-          <line className="graphic-glyph-stroke" x1="0" y1="0" x2={width} y2={height} {...sharedStrokeProps} />
-        )}
-        </g>
-      )}
-    </svg>
-  );
-});
-
-function graphicObjectIsFreehandPath(object: GraphicObject): boolean {
-  return object.graphicKind === "path" && object.data.artPathKind === "freehand";
-}
-
-/** Line-family art graphics (straight/wavy lines, arrows, lines bent into a quadratic curve, and
- *  arrow-family arcs — curved pushing/fishhook arrows carrying a marker) — the objects arrow mode
- *  hover-edits in place. Plain arcs, closed shapes, and node paths are excluded. */
-function isNativeArtLineFamilyGraphic(object: DocumentObject): boolean {
-  if (object.type !== "graphic") {
-    return false;
-  }
-  const kind = object.data.artPathKind;
-  if (kind === "line" || kind === "wavy" || kind === "quadratic") {
-    return true;
-  }
-  return kind === "arc" && (object.data.markerStart !== undefined || object.data.markerEnd !== undefined);
-}
-
-function graphicObjectHasDirectEditChrome(object: GraphicObject, target: GraphicStylePaintTarget): boolean {
-  return nativeGraphicPathEditPoints(object) !== undefined ||
-    nativeGraphicPathNodeEditPoints(object) !== undefined ||
-    nativeGraphicCornerRadiusEditPoint(object) !== undefined ||
-    nativeGraphicLinearGradientHandlePoints(object, target) !== undefined ||
-    nativeGraphicRadialGradientHandlePoints(object, target) !== undefined;
-}
-
-function isLinearGradientHandleId(handle: NativeGraphicGradientHandleId): handle is NativeGraphicLinearGradientHandleId {
-  return handle === "start" || handle === "end";
-}
-
-function graphicGradientHandleStatusName(
-  target: GraphicStylePaintTarget,
-  handle: NativeGraphicGradientHandleId
-): string {
-  if (isLinearGradientHandleId(handle)) {
-    return `${target} linear gradient ${handle}`;
-  }
-  return `${target} radial gradient ${handle}`;
-}
-
-function GraphicCornerRadiusHandle({
-  object,
-  pageScale,
-  pageWidth,
-  pageHeight,
-  readout,
-  counterRotationDegrees,
-  onPointerDown,
-  onDoubleClick
-}: {
-  object: GraphicObject;
-  pageScale: number;
-  pageWidth: number;
-  pageHeight: number;
-  readout?: GraphicCornerRadiusReadoutState;
-  counterRotationDegrees: number;
-  onPointerDown(event: PointerEvent<HTMLButtonElement>): void;
-  onDoubleClick(event: ReactMouseEvent<HTMLButtonElement>): void;
-}) {
-  // The placement search projects many candidate spots; repeat it only when
-  // the shape, zoom or page changes, not on every render of the selection.
-  const point = useMemo(
-    () => nativeGraphicCornerRadiusHandlePoint(object, pageScale, { width: pageWidth, height: pageHeight }),
-    [object, pageScale, pageWidth, pageHeight]
-  );
-  if (!point) {
-    return null;
-  }
-
-  const radius = readout?.radius ?? graphicCornerRadiusReadoutValue(object);
-  const projectedPoint = projectGraphicObjectPoint(object, point, { coordinateSpace: "local" });
-  const projectedReadoutPoint = projectGraphicObjectPoint(object, nativeGraphicCornerRadiusEditPoint(object)!, { coordinateSpace: "local" });
-  const label = `Radius: ${Math.round(radius)} px`;
-
-  return (
-    <>
-      <button
-        type="button"
-        className="graphic-corner-radius-handle"
-        aria-label="Adjust corner radius"
-        data-graphic-corner-radius-handle="true"
-        data-graphic-corner-radius-value={String(Math.round(radius))}
-        style={{
-          left: pageScaledCssPx(projectedPoint.x),
-          top: pageScaledCssPx(projectedPoint.y)
-        }}
-        title="Adjust corner radius"
-        onPointerDown={onPointerDown}
-        onDoubleClick={onDoubleClick}
-      />
-      <div
-        className="graphic-corner-radius-readout"
-        data-graphic-corner-radius-readout="true"
-        style={{
-          left: pageScaledCssPx(projectedReadoutPoint.x),
-          top: pageScaledCssPx(projectedReadoutPoint.y),
-          transform: graphicSystemReadoutTransform(counterRotationDegrees, "corner-radius")
-        }}
-      >
-        {label}
-      </div>
-    </>
-  );
-}
-
-type GraphicGradientHandleObject = GraphicObject | MoleculeObject;
-
-function projectGraphicGradientHandlePoint(
-  object: GraphicGradientHandleObject,
-  point: NativeArtPoint,
-  options: { coordinateSpace?: "local" | "page" } = {}
-): NativeArtPoint {
-  if (object.type === "graphic") {
-    return projectGraphicObjectPoint(object, point, options);
-  }
-
-  return options.coordinateSpace === "page"
-    ? { x: point.x - object.x, y: point.y - object.y }
-    : point;
-}
-
-function GraphicLinearGradientHandles({
-  object,
-  target,
-  onPointerDown
-}: {
-  object: GraphicGradientHandleObject;
-  target: GraphicStylePaintTarget;
-  onPointerDown(target: GraphicStylePaintTarget, handle: NativeGraphicGradientHandleId): (event: PointerEvent<HTMLButtonElement>) => void;
-}) {
-  const points = nativeGraphicLinearGradientHandlePoints(object, target);
-  if (!points) {
-    return null;
-  }
-
-  const start = projectGraphicGradientHandlePoint(object, points.start, { coordinateSpace: "local" });
-  const end = projectGraphicGradientHandlePoint(object, points.end, { coordinateSpace: "local" });
-  const width = Math.max(object.width, 1);
-  const height = Math.max(object.height, 1);
-  const handles: Array<{ id: NativeGraphicLinearGradientHandleId; point: NativeArtPoint; label: string }> = [
-    { id: "start", point: start, label: `Move ${target} linear gradient start` },
-    { id: "end", point: end, label: `Move ${target} linear gradient end` }
-  ];
-
-  return (
-    <>
-      <svg
-        className="graphic-gradient-control-layer"
-        viewBox={`0 0 ${formatSvgNumber(width)} ${formatSvgNumber(height)}`}
-        preserveAspectRatio="none"
-        aria-hidden="true"
-        focusable="false"
-        data-graphic-gradient-control-layer={target}
-      >
-        <line
-          className="graphic-gradient-control-line"
-          data-graphic-gradient-control-line={target}
-          x1={formatSvgNumber(start.x)}
-          y1={formatSvgNumber(start.y)}
-          x2={formatSvgNumber(end.x)}
-          y2={formatSvgNumber(end.y)}
-        />
-      </svg>
-      {handles.map(({ id, point, label }) => (
-        <button
-          type="button"
-          className={[
-            "graphic-gradient-handle",
-            `graphic-gradient-handle-${id}`
-          ].join(" ")}
-          aria-label={label}
-          data-graphic-gradient-handle={id}
-          data-graphic-gradient-target={target}
-          key={id}
-          style={{
-            left: pageScaledCssPx(point.x),
-            top: pageScaledCssPx(point.y)
-          }}
-          title={label}
-          onPointerDown={onPointerDown(target, id)}
-        />
-      ))}
-    </>
-  );
-}
-
-function GraphicRadialGradientHandles({
-  object,
-  target,
-  onPointerDown
-}: {
-  object: GraphicGradientHandleObject;
-  target: GraphicStylePaintTarget;
-  onPointerDown(target: GraphicStylePaintTarget, handle: NativeGraphicGradientHandleId): (event: PointerEvent<HTMLButtonElement>) => void;
-}) {
-  const points = nativeGraphicRadialGradientHandlePoints(object, target);
-  if (!points) {
-    return null;
-  }
-
-  const center = projectGraphicGradientHandlePoint(object, points.center, { coordinateSpace: "local" });
-  const radius = projectGraphicGradientHandlePoint(object, points.radius, { coordinateSpace: "local" });
-  const focus = points.focus
-    ? projectGraphicGradientHandlePoint(object, points.focus, { coordinateSpace: "local" })
-    : undefined;
-  const width = Math.max(object.width, 1);
-  const height = Math.max(object.height, 1);
-  const projectedRadius = Math.max(0, Math.hypot(radius.x - center.x, radius.y - center.y));
-  const handles: Array<{ id: NativeGraphicRadialGradientHandleId; point: NativeArtPoint; label: string }> = [
-    { id: "center", point: center, label: `Move ${target} radial gradient center` },
-    { id: "radius", point: radius, label: `Resize ${target} radial gradient radius` },
-    ...(focus ? [{ id: "focus" as const, point: focus, label: `Move ${target} radial gradient focus` }] : [])
-  ];
-
-  return (
-    <>
-      <svg
-        className="graphic-gradient-control-layer"
-        viewBox={`0 0 ${formatSvgNumber(width)} ${formatSvgNumber(height)}`}
-        preserveAspectRatio="none"
-        aria-hidden="true"
-        focusable="false"
-        data-graphic-gradient-control-layer={target}
-      >
-        <circle
-          className="graphic-gradient-radius-ring"
-          data-graphic-gradient-radius-ring={target}
-          cx={formatSvgNumber(center.x)}
-          cy={formatSvgNumber(center.y)}
-          r={formatSvgNumber(projectedRadius)}
-        />
-        <line
-          className="graphic-gradient-control-line graphic-gradient-radius-line"
-          data-graphic-gradient-radius-line={target}
-          x1={formatSvgNumber(center.x)}
-          y1={formatSvgNumber(center.y)}
-          x2={formatSvgNumber(radius.x)}
-          y2={formatSvgNumber(radius.y)}
-        />
-        {focus ? (
-          <line
-            className="graphic-gradient-control-line graphic-gradient-focus-line"
-            data-graphic-gradient-focus-line={target}
-            x1={formatSvgNumber(center.x)}
-            y1={formatSvgNumber(center.y)}
-            x2={formatSvgNumber(focus.x)}
-            y2={formatSvgNumber(focus.y)}
-          />
-        ) : null}
-      </svg>
-      {handles.map(({ id, point, label }) => (
-        <button
-          type="button"
-          className={[
-            "graphic-gradient-handle",
-            `graphic-gradient-handle-${id}`
-          ].join(" ")}
-          aria-label={label}
-          data-graphic-gradient-handle={id}
-          data-graphic-gradient-target={target}
-          key={id}
-          style={{
-            left: pageScaledCssPx(point.x),
-            top: pageScaledCssPx(point.y)
-          }}
-          title={label}
-          onPointerDown={onPointerDown(target, id)}
-        />
-      ))}
-    </>
-  );
-}
-
-/**
- * Whether this object shows draggable arrowhead-size handles.
- *
- * Suppressed only on equilibrium arrows: their shaft-length handles seat themselves at the base of
- * each arrowhead, which is where the arrowhead-size handle also sits — measured 2px apart, so the
- * size handle covered the shaft handle outright and took every press. Every other arrow keeps the
- * handle, since dragging it is the only way to size an arrowhead at all.
- */
-function graphicShowsArrowheadSizeHandles(object: GraphicObject): boolean {
-  return object.data.dualShaft !== true;
-}
-
-function GraphicPathEditHandles({
-  object,
-  nodeEditPoints,
-  selectedNodeIndex,
-  segmentHitTargetsActive,
-  counterRotationDegrees,
-  dotStyle = false,
-  onMarkerPointerDown,
-  onPointerDown
-}: {
-  object: GraphicObject;
-  nodeEditPoints?: NativeGraphicPathNodeEditPoints;
-  selectedNodeIndex?: number;
-  segmentHitTargetsActive: boolean;
-  counterRotationDegrees: number;
-  // Arrow-mode hover editing paints every handle (ends, arc, arrowheads) as a small translucent dot
-  // instead of the full opaque Select-tool chrome, so hovering an arrow reveals subtle grab points
-  // rather than burying it under handles.
-  dotStyle?: boolean;
-  onMarkerPointerDown(markerId: NativeGraphicMarkerHandleId): (event: PointerEvent<HTMLButtonElement>) => void;
-  onPointerDown(handle: NativeGraphicPathEditHandle): (event: PointerEvent<Element>) => void;
-}) {
-  const points = nativeGraphicPathEditPoints(object);
-  if (!points && !nodeEditPoints) {
-    return null;
-  }
-
-  const plan = planNativeArtVisual(object, { coordinateSpace: "local" });
-  const markerHandles = graphicShowsArrowheadSizeHandles(object)
-    ? plan.markerHandles.map((handle) => ({
-        ...handle,
-        point: projectGraphicObjectPoint(object, handle.point, { coordinateSpace: "local" })
-      }))
-    : [];
-  if (nodeEditPoints) {
-    const bezierControlHandles = nodeEditPoints.pathKind === "bezier" && selectedNodeIndex !== undefined
-      ? bezierControlHandlePlans(nodeEditPoints, selectedNodeIndex)
-      : [];
-    const segmentHitPlans = segmentHitTargetsActive
-      ? graphicPathSegmentHitPlans(object, nodeEditPoints)
-      : [];
-    const controlLayerWidth = Math.max(object.width, 1);
-    const controlLayerHeight = Math.max(object.height, 1);
-    return (
-      <>
-        {segmentHitPlans.length > 0 ? (
-          <svg
-            className="graphic-path-segment-hit-layer"
-            viewBox={`0 0 ${formatSvgNumber(controlLayerWidth)} ${formatSvgNumber(controlLayerHeight)}`}
-            preserveAspectRatio="none"
-            aria-hidden="true"
-            focusable="false"
-          >
-            {segmentHitPlans.map((segment) => (
-              <path
-                className="graphic-path-segment-hit-target"
-                data-graphic-path-handle={segment.handle}
-                data-graphic-path-segment-index={segment.index}
-                d={segment.d}
-                key={segment.handle}
-                onPointerDown={onPointerDown(segment.handle)}
-              />
-            ))}
-          </svg>
-        ) : null}
-        {bezierControlHandles.length > 0 ? (
-          <svg
-            className="graphic-bezier-control-layer"
-            viewBox={`0 0 ${formatSvgNumber(controlLayerWidth)} ${formatSvgNumber(controlLayerHeight)}`}
-            preserveAspectRatio="none"
-            aria-hidden="true"
-            focusable="false"
-          >
-            {bezierControlHandles.map((control) => {
-              const anchor = projectGraphicObjectPoint(object, control.anchor);
-              const point = projectGraphicObjectPoint(object, control.point);
-              return (
-                <line
-                  className="graphic-bezier-control-line"
-                  data-graphic-path-control-line={control.handle}
-                  key={`${control.handle}:line`}
-                  x1={formatSvgNumber(anchor.x - object.x)}
-                  y1={formatSvgNumber(anchor.y - object.y)}
-                  x2={formatSvgNumber(point.x - object.x)}
-                  y2={formatSvgNumber(point.y - object.y)}
-                />
-              );
-            })}
-          </svg>
-        ) : null}
-        {bezierControlHandles.map((control) => {
-          const point = projectGraphicObjectPoint(object, control.point);
-          const label = `${control.kind === "in" ? "Adjust incoming" : "Adjust outgoing"} Bezier handle ${control.index + 1}`;
-          return (
-            <button
-              type="button"
-              className="graphic-path-edit-handle graphic-bezier-control-handle"
-              aria-label={label}
-              data-graphic-path-control={control.kind}
-              data-graphic-path-control-index={control.index}
-              data-graphic-path-handle={control.handle}
-              key={control.handle}
-              style={{
-                left: pageScaledCssPx(point.x - object.x),
-                top: pageScaledCssPx(point.y - object.y)
-              }}
-              title={label}
-              onPointerDown={onPointerDown(control.handle)}
-            />
-          );
-        })}
-        {nodeEditPoints.nodes.map((node) => {
-          const point = projectGraphicObjectPoint(object, node.point);
-          const handle = `node:${node.index}` as const;
-          const selected = node.index === selectedNodeIndex;
-          const label = `Move path node ${node.index + 1}`;
-          return (
-            <button
-              type="button"
-              className={[
-                "graphic-path-edit-handle",
-                "graphic-path-edit-handle-node",
-                selected ? "graphic-path-edit-handle-node-selected" : undefined
-              ].filter(Boolean).join(" ")}
-              aria-label={label}
-              data-graphic-path-handle={handle}
-              data-graphic-path-node-index={node.index}
-              data-graphic-path-node-selected={selected ? "true" : undefined}
-              key={handle}
-              style={{
-                left: pageScaledCssPx(point.x - object.x),
-                top: pageScaledCssPx(point.y - object.y)
-              }}
-              title={label}
-              onPointerDown={onPointerDown(handle)}
-            />
-          );
-        })}
-        {markerHandles.map((handle) => (
-          <button
-            type="button"
-            className={[
-              "graphic-path-edit-handle",
-              "graphic-marker-edit-handle",
-              `graphic-marker-edit-handle-${handle.id === "markerStart" ? "start" : "end"}`
-            ].join(" ")}
-            aria-label={handle.id === "markerStart" ? "Adjust start arrowhead size" : "Adjust end arrowhead size"}
-            data-graphic-marker-handle={handle.id}
-            data-graphic-marker-size={String(Math.round(handle.marker.sizePx))}
-            key={handle.id}
-            style={{
-              left: pageScaledCssPx(handle.point.x),
-              top: pageScaledCssPx(handle.point.y)
-            }}
-            title={handle.id === "markerStart" ? "Adjust start arrowhead size" : "Adjust end arrowhead size"}
-            onPointerDown={onMarkerPointerDown(handle.id)}
-          />
-        ))}
-      </>
-    );
-  }
-
-  if (!points) {
-    return null;
-  }
-
-  const circularArc = isSemanticCircularGraphicArc(object, points);
-  const dualShaftScaleHandlePoint = graphicDualShaftScaleHandlePoint(object);
-  const projectedPoints = {
-    start: projectGraphicObjectPoint(object, points.start),
-    middle: projectGraphicObjectPoint(object, points.middle),
-    end: projectGraphicObjectPoint(object, points.end)
-  };
-  const arcRadianReadout = circularArc ? graphicArcSweepRadiansLabel(object) : undefined;
-  const allHandles: Array<{ handle: NativeGraphicPathEditHandle; point: NativeArtPoint; label: string }> = circularArc
-    ? [
-        { handle: "start", point: projectedPoints.start, label: "Adjust arc start" },
-        { handle: "middle", point: projectedPoints.middle, label: "Adjust arc radius" },
-        { handle: "end", point: projectedPoints.end, label: "Adjust arc sweep" }
-      ]
-    : points.shafts
-      // Equilibrium: the axis stays straight, so instead of the curve-bend slot it gets one handle
-      // per half-shaft (each setting that direction's length) plus the off-axis resize knob that
-      // grows the whole arrow — shaft gap and both harpoon heads together.
-      ? [
-          { handle: "start", point: projectedPoints.start, label: "Adjust equilibrium start" },
-          { handle: "end", point: projectedPoints.end, label: "Adjust equilibrium end" },
-          {
-            handle: "shaft:forward" as const,
-            point: projectGraphicObjectPoint(object, points.shafts.forward),
-            label: "Adjust forward arrow length"
-          },
-          {
-            handle: "shaft:reverse" as const,
-            point: projectGraphicObjectPoint(object, points.shafts.reverse),
-            label: "Adjust reverse arrow length"
-          },
-          ...(dualShaftScaleHandlePoint
-            ? [{
-                handle: "middle" as const,
-                point: projectGraphicObjectPoint(object, dualShaftScaleHandlePoint),
-                label: "Resize arrow"
-              }]
-            : [])
-        ]
-      : object.data.dualShaft === true
-        // Retrosynthetic: two shafts, one arrow. Its axis stays straight, so the middle knob resizes
-        // the arrow — shaft gap and head together — instead of bending it. The knob sits off the
-        // axis, where its distance reads as the arrow's heft.
-        ? [
-            { handle: "start", point: projectedPoints.start, label: "Adjust arrow start" },
-            { handle: "end", point: projectedPoints.end, label: "Adjust arrow end" },
-            ...(dualShaftScaleHandlePoint
-              ? [{
-                  handle: "middle" as const,
-                  point: projectGraphicObjectPoint(object, dualShaftScaleHandlePoint),
-                  label: "Resize arrow"
-                }]
-              : [])
-          ]
-        : [
-            { handle: "start", point: projectedPoints.start, label: "Adjust line start" },
-            { handle: "middle", point: projectedPoints.middle, label: "Bend line into curve" },
-            { handle: "end", point: projectedPoints.end, label: "Adjust line end" }
-          ];
-  const handles = allHandles;
-
-  return (
-    <>
-      {handles.map(({ handle, point, label }) => (
-        <button
-          type="button"
-          className={[
-            "graphic-path-edit-handle",
-            `graphic-path-edit-handle-${handle}`,
-            circularArc && handle === "middle" ? "graphic-path-edit-handle-arc-middle" : undefined,
-            // Arrow-mode hover: small translucent dot instead of the full opaque handle.
-            dotStyle ? "graphic-path-edit-handle-dot" : undefined
-          ].filter(Boolean).join(" ")}
-          aria-label={label}
-          data-graphic-path-handle={handle}
-          key={handle}
-          style={{
-            left: pageScaledCssPx(point.x - object.x),
-            top: pageScaledCssPx(point.y - object.y)
-          }}
-          title={label}
-          onPointerDown={onPointerDown(handle)}
-        />
-      ))}
-      {markerHandles.map((handle) => (
-        <button
-          type="button"
-          className={[
-            "graphic-path-edit-handle",
-            "graphic-marker-edit-handle",
-            `graphic-marker-edit-handle-${handle.id === "markerStart" ? "start" : "end"}`,
-            // Arrow-mode hover: small translucent dot instead of the full opaque arrowhead handle.
-            dotStyle ? "graphic-path-edit-handle-dot" : undefined
-          ].filter(Boolean).join(" ")}
-          aria-label={handle.id === "markerStart" ? "Adjust start arrowhead size" : "Adjust end arrowhead size"}
-          data-graphic-marker-handle={handle.id}
-          data-graphic-marker-size={String(Math.round(handle.marker.sizePx))}
-          key={handle.id}
-          style={{
-            left: pageScaledCssPx(handle.point.x),
-            top: pageScaledCssPx(handle.point.y)
-          }}
-          title={handle.id === "markerStart" ? "Adjust start arrowhead size" : "Adjust end arrowhead size"}
-          onPointerDown={onMarkerPointerDown(handle.id)}
-        />
-      ))}
-      {arcRadianReadout ? (
-        <div
-          className="graphic-path-radian-readout"
-          data-graphic-path-readout="true"
-          style={{
-            left: pageScaledCssPx(projectedPoints.middle.x - object.x),
-            top: pageScaledCssPx(projectedPoints.middle.y - object.y),
-            transform: graphicSystemReadoutTransform(counterRotationDegrees, "path-radian")
-          }}
-        >
-          {arcRadianReadout}
-        </div>
-      ) : null}
-    </>
-  );
-}
-
-function graphicSystemReadoutTransform(
-  counterRotationDegrees: number,
-  kind: "corner-radius" | "path-radian" | "eyedropper-target"
-): string {
-  const base = kind === "corner-radius"
-    ? "translate(-50%, calc(-100% - 10px))"
-    : kind === "path-radian"
-      ? "translate(-50%, calc(-100% - 12px))"
-      : "translate(-50%, calc(-100% - 8px))";
-  return Math.abs(counterRotationDegrees) > 0.001
-    ? `${base} rotate(${formatSvgNumber(-counterRotationDegrees)}deg)`
-    : base;
-}
-
-type GraphicPathSegmentHitPlan = {
-  d: string;
-  handle: Extract<NativeGraphicPathEditHandle, `segment:${number}`>;
-  index: number;
-};
-
-function graphicPathSegmentHitPlans(
-  object: GraphicObject,
-  editPoints: NativeGraphicPathNodeEditPoints
-): GraphicPathSegmentHitPlan[] {
-  const nodes = editPoints.nodes;
-  const segmentCount = editPoints.pathClosed ? nodes.length : nodes.length - 1;
-  if (segmentCount <= 0) {
-    return [];
-  }
-
-  const plans: GraphicPathSegmentHitPlan[] = [];
-  for (let index = 0; index < segmentCount; index += 1) {
-    const start = nodes[index];
-    const end = nodes[(index + 1) % nodes.length];
-    if (!start || !end) {
-      continue;
-    }
-    plans.push({
-      d: graphicPathSegmentHitPathD(object, start, end, editPoints.pathKind),
-      handle: `segment:${index}`,
-      index
-    });
-  }
-
-  return plans;
-}
-
-function graphicPathSegmentHitPathD(
-  object: GraphicObject,
-  start: NativeGraphicPathNodeEditPoints["nodes"][number],
-  end: NativeGraphicPathNodeEditPoints["nodes"][number],
-  pathKind: NativeGraphicPathNodeEditPoints["pathKind"]
-): string {
-  const startPoint = projectGraphicObjectPoint(object, start.point);
-  const endPoint = projectGraphicObjectPoint(object, end.point);
-  const move = `M ${formatSvgNumber(startPoint.x - object.x)} ${formatSvgNumber(startPoint.y - object.y)}`;
-  const endCommand = `${formatSvgNumber(endPoint.x - object.x)} ${formatSvgNumber(endPoint.y - object.y)}`;
-  if (pathKind === "bezier" && (start.outControl || end.inControl)) {
-    const outControl = projectGraphicObjectPoint(object, start.outControl ?? start.point);
-    const inControl = projectGraphicObjectPoint(object, end.inControl ?? end.point);
-    return [
-      move,
-      "C",
-      `${formatSvgNumber(outControl.x - object.x)} ${formatSvgNumber(outControl.y - object.y)}`,
-      `${formatSvgNumber(inControl.x - object.x)} ${formatSvgNumber(inControl.y - object.y)}`,
-      endCommand
-    ].join(" ");
-  }
-
-  return `${move} L ${endCommand}`;
-}
-
-function bezierControlHandlePlans(
-  editPoints: NativeGraphicPathNodeEditPoints,
-  selectedNodeIndex: number
-): Array<{
-  anchor: NativeArtPoint;
-  handle: Extract<NativeGraphicPathEditHandle, `node:${number}:in` | `node:${number}:out`>;
-  index: number;
-  kind: "in" | "out";
-  point: NativeArtPoint;
-}> {
-  const nodes = editPoints.nodes;
-  const node = nodes[selectedNodeIndex];
-  if (!node) {
-    return [];
-  }
-
-  const previous = selectedNodeIndex > 0
-    ? nodes[selectedNodeIndex - 1]
-    : editPoints.pathClosed ? nodes[nodes.length - 1] : undefined;
-  const next = selectedNodeIndex < nodes.length - 1
-    ? nodes[selectedNodeIndex + 1]
-    : editPoints.pathClosed ? nodes[0] : undefined;
-  const controls: Array<{
-    anchor: NativeArtPoint;
-    handle: Extract<NativeGraphicPathEditHandle, `node:${number}:in` | `node:${number}:out`>;
-    index: number;
-    kind: "in" | "out";
-    point: NativeArtPoint;
-  }> = [];
-
-  if (previous) {
-    controls.push({
-      anchor: node.point,
-      handle: `node:${selectedNodeIndex}:in`,
-      index: selectedNodeIndex,
-      kind: "in",
-      point: node.inControl ?? defaultBezierControlPoint(node.point, previous.point)
-    });
-  }
-  if (next) {
-    controls.push({
-      anchor: node.point,
-      handle: `node:${selectedNodeIndex}:out`,
-      index: selectedNodeIndex,
-      kind: "out",
-      point: node.outControl ?? defaultBezierControlPoint(node.point, next.point)
-    });
-  }
-
-  return controls;
-}
-
-function graphicPathNodeIndexFromEditHandle(handle: NativeGraphicPathEditHandle): number | undefined {
-  const match = /^node:(\d+)(?::(?:in|out))?$/.exec(handle);
-  if (!match) {
-    return undefined;
-  }
-
-  return Number.parseInt(match[1], 10);
-}
-
-function defaultBezierControlPoint(anchor: NativeArtPoint, target: NativeArtPoint): NativeArtPoint {
-  const dx = target.x - anchor.x;
-  const dy = target.y - anchor.y;
-  const distance = Math.hypot(dx, dy);
-  if (distance < 0.001) {
-    return anchor;
-  }
-
-  const length = Math.min(26, Math.max(10, distance / 4));
-  return {
-    x: anchor.x + dx / distance * length,
-    y: anchor.y + dy / distance * length
-  };
 }
 
 function ArtShapePrimitive({
@@ -33859,265 +25050,6 @@ function ArtShapePrimitive({
       transform={transform}
     />
   );
-}
-
-type DocumentObjectProjectionMatrix = { a: number; b: number; c: number; d: number };
-
-interface DocumentObjectProjection {
-  frameStyle?: CSSProperties;
-  matrix?: DocumentObjectProjectionMatrix;
-}
-
-function documentObjectSupportsArtTransform(object: DocumentObject, directElectronMarkEditing = false): boolean {
-  return object.type === "graphic" || object.type === "bracket" || object.type === "reaction-arrow" || (directElectronMarkEditing && object.type === "electron-mark");
-}
-
-function textSelectionFrame(object: TextObject) {
-  if (object.style.textBoxSizingMode === "fixed-width" || object.style.textBoxSizingMode === "fixed-size" ||
-      object.arrowAttachment?.kind === "conditions" || object.style.reactionPlus === true) return object;
-  const frame = textContentFrame(object);
-  if (frame.x === object.x && frame.y === object.y && frame.width === object.width && frame.height === object.height) return object;
-  // Round expanded edges outward to accommodate fractional font descent.
-  return { ...frame, width: Math.ceil(frame.width), height: Math.ceil(frame.height) };
-}
-
-function documentObjectOuterCssTransform(
-  object: DocumentObject,
-  projection: DocumentObjectProjection | undefined,
-  preview: ObjectTransformPreviewState | undefined
-): string | undefined {
-  if (preview) {
-    return object.type === "graphic"
-      ? objectTransformPreviewCssTransform(preview, { includeRotation: false })
-      : objectTransformPreviewCssTransform(preview);
-  }
-
-  if (object.type === "graphic" || projection?.matrix || Math.abs(object.rotation) < 0.001) {
-    return undefined;
-  }
-
-  return `rotate(${object.rotation}deg)`;
-}
-
-function documentObjectOuterCssTransformOrigin(
-  object: DocumentObject,
-  preview: ObjectTransformPreviewState | undefined
-): string | undefined {
-  if (!preview || (object.type === "graphic" && preview.mode === "rotate")) {
-    return undefined;
-  }
-
-  return objectTransformPreviewCssOrigin(object, preview);
-}
-
-function pageScaledCssPx(value: number): string {
-  return `calc(${value}px * var(--page-scale))`;
-}
-
-function objectTransformPreviewCssTransform(
-  preview: ObjectTransformPreviewState,
-  options: { includeRotation?: boolean } = {}
-): string {
-  const includeRotation = options.includeRotation ?? true;
-  const transforms: string[] = [];
-  if (Math.abs(preview.translateX) > 0.001 || Math.abs(preview.translateY) > 0.001) {
-    transforms.push(`translate(${pageScaledCssPx(formatSvgNumber(preview.translateX))}, ${pageScaledCssPx(formatSvgNumber(preview.translateY))})`);
-  }
-  if (includeRotation && Math.abs(preview.rotationDegrees) > 0.001) {
-    transforms.push(`rotate(${formatSvgNumber(preview.rotationDegrees)}deg)`);
-  }
-  if (Math.abs(preview.scaleX - 1) > 0.001 || Math.abs(preview.scaleY - 1) > 0.001) {
-    transforms.push(`scale(${formatSvgNumber(preview.scaleX)}, ${formatSvgNumber(preview.scaleY)})`);
-  }
-  return transforms.join(" ");
-}
-
-function graphicVisualCssRotationDegrees(
-  object: GraphicObject,
-  preview: ObjectTransformPreviewState | undefined
-): number {
-  const committedRotation = object.rotation;
-  const previewRotation = preview?.mode === "rotate" ? preview.rotationDegrees : 0;
-  return committedRotation + previewRotation;
-}
-
-function graphicVisualCssStyle(rotationDegrees: number): CSSProperties | undefined {
-  if (Math.abs(rotationDegrees) < 0.001) {
-    return undefined;
-  }
-
-  return {
-    transform: `rotate(${formatSvgNumber(rotationDegrees)}deg)`
-  };
-}
-
-function objectTransformPreviewCssOrigin(
-  object: Pick<DocumentObject, "x" | "y" | "width" | "height">,
-  preview: ObjectTransformPreviewState
-): string | undefined {
-  if (preview.mode === "move") {
-    return undefined;
-  }
-
-  const originX = object.width > 0.001
-    ? ((preview.origin.x - object.x) / object.width) * 100
-    : 50;
-  const originY = object.height > 0.001
-    ? ((preview.origin.y - object.y) / object.height) * 100
-    : 50;
-  return `${formatSvgNumber(originX)}% ${formatSvgNumber(originY)}%`;
-}
-
-function documentObjectProjectedPlaneProjection(object: DocumentObject): DocumentObjectProjection | undefined {
-  const tilt = documentObjectProjectedPlaneTilt(object);
-  if (
-    Math.abs(tilt.tiltXDegrees) < 0.001 &&
-    Math.abs(tilt.tiltYDegrees) < 0.001 &&
-    Math.abs(object.rotation) < 0.001
-  ) {
-    return undefined;
-  }
-
-  if (object.type === "graphic") {
-    const plan = planNativeArtVisual(object, { coordinateSpace: "local" });
-    if (!plan.projectionMatrix) {
-      return undefined;
-    }
-
-    return {
-      frameStyle: {
-        left: pageScaledCssPx(plan.frameBounds.x),
-        top: pageScaledCssPx(plan.frameBounds.y),
-        width: pageScaledCssPx(plan.frameBounds.width),
-        height: pageScaledCssPx(plan.frameBounds.height)
-      },
-      matrix: plan.projectionMatrix
-    };
-  }
-
-  const matrix = documentObjectProjectedPlaneMatrix(tilt.tiltXDegrees, tilt.tiltYDegrees, object.rotation);
-  const bounds = documentObjectProjectedPlaneBounds(object.width, object.height, matrix);
-  return {
-    frameStyle: {
-      left: pageScaledCssPx(bounds.x),
-      top: pageScaledCssPx(bounds.y),
-      width: pageScaledCssPx(bounds.width),
-      height: pageScaledCssPx(bounds.height)
-    },
-    matrix
-  };
-}
-
-function documentObjectArtTransformFrameStyle(
-  object: DocumentObject,
-  projection: DocumentObjectProjection | undefined,
-  preview: ObjectTransformPreviewState | undefined,
-  pageScale = 1
-): CSSProperties | undefined {
-  if (object.type === "electron-mark") {
-    const frame = electronMarkInteractionFrames(object, pageScale).controls;
-    return { left: pageScaledCssPx(frame.x), top: pageScaledCssPx(frame.y),
-      width: pageScaledCssPx(frame.width), height: pageScaledCssPx(frame.height) };
-  }
-  if (object.type !== "graphic") {
-    return projection?.frameStyle;
-  }
-
-  const plan = planNativeArtVisual(object, { coordinateSpace: "local" });
-  const bounds = rotatedGraphicLocalBounds(
-    object,
-    plan.frameBounds,
-    graphicVisualCssRotationDegrees(object, preview)
-  );
-  return {
-    left: pageScaledCssPx(bounds.x),
-    top: pageScaledCssPx(bounds.y),
-    width: pageScaledCssPx(bounds.width),
-    height: pageScaledCssPx(bounds.height)
-  };
-}
-
-function documentObjectProjectedPlaneBounds(
-  width: number,
-  height: number,
-  matrix: DocumentObjectProjectionMatrix
-): { x: number; y: number; width: number; height: number } {
-  const halfWidth = Math.max(width, 1) / 2;
-  const halfHeight = Math.max(height, 1) / 2;
-  const corners = [
-    { x: -halfWidth, y: -halfHeight },
-    { x: halfWidth, y: -halfHeight },
-    { x: halfWidth, y: halfHeight },
-    { x: -halfWidth, y: halfHeight }
-  ].map((point) => ({
-    x: matrix.a * point.x + matrix.c * point.y,
-    y: matrix.b * point.x + matrix.d * point.y
-  }));
-  const minX = Math.min(...corners.map((point) => point.x));
-  const maxX = Math.max(...corners.map((point) => point.x));
-  const minY = Math.min(...corners.map((point) => point.y));
-  const maxY = Math.max(...corners.map((point) => point.y));
-
-  return {
-    x: roundCssCoordinate(halfWidth + minX),
-    y: roundCssCoordinate(halfHeight + minY),
-    width: roundCssCoordinate(maxX - minX),
-    height: roundCssCoordinate(maxY - minY)
-  };
-}
-
-function roundCssCoordinate(value: number): number {
-  return Number(value.toFixed(4));
-}
-
-function formatCssNumber(value: number): string {
-  return `${roundCssCoordinate(value)}`;
-}
-
-function projectArtPoint(
-  point: { x: number; y: number },
-  width: number,
-  height: number,
-  matrix: DocumentObjectProjectionMatrix | undefined
-): { x: number; y: number } {
-  if (!matrix) {
-    return point;
-  }
-
-  const halfWidth = Math.max(width, 1) / 2;
-  const halfHeight = Math.max(height, 1) / 2;
-  const dx = point.x - halfWidth;
-  const dy = point.y - halfHeight;
-  return {
-    x: halfWidth + matrix.a * dx + matrix.c * dy,
-    y: halfHeight + matrix.b * dx + matrix.d * dy
-  };
-}
-
-function artProjectionSvgTransform(
-  width: number,
-  height: number,
-  matrix: DocumentObjectProjectionMatrix
-): string {
-  const halfWidth = Math.max(width, 1) / 2;
-  const halfHeight = Math.max(height, 1) / 2;
-  const e = halfWidth - matrix.a * halfWidth - matrix.c * halfHeight;
-  const f = halfHeight - matrix.b * halfWidth - matrix.d * halfHeight;
-  return [
-    "matrix(",
-    formatCssNumber(matrix.a),
-    " ",
-    formatCssNumber(matrix.b),
-    " ",
-    formatCssNumber(matrix.c),
-    " ",
-    formatCssNumber(matrix.d),
-    " ",
-    formatCssNumber(e),
-    " ",
-    formatCssNumber(f),
-    ")"
-  ].join("");
 }
 
 function projectedArtShapePathD(
@@ -34228,2133 +25160,6 @@ function projectedPointsPathD(
   ].filter(Boolean).join(" ");
 }
 
-function artTransformQaProjectedCorners(object: GraphicObject): Array<{ x: number; y: number }> {
-  const projection = documentObjectProjectedPlaneProjection(object);
-  const corners = [
-    { x: 0, y: 0 },
-    { x: object.width, y: 0 },
-    { x: object.width, y: object.height },
-    { x: 0, y: object.height }
-  ];
-  return corners.map((corner) => {
-    const point = projectArtPoint(corner, object.width, object.height, projection?.matrix);
-    return {
-      x: object.x + point.x,
-      y: object.y + point.y
-    };
-  });
-}
-
-function artTransformQaSceneDocument(document: ChemDraftDocument, draft: ArtTransformQaDraft): ChemDraftDocument {
-  const page = document.pages[0];
-  if (!page) {
-    return document;
-  }
-
-  const rotationDegrees = artTransformQaDegrees(draft.rotationDegrees, 28);
-  const tiltXDegrees = artTransformQaDegrees(draft.tiltXDegrees, 35);
-  const tiltYDegrees = artTransformQaDegrees(draft.tiltYDegrees, -20);
-  const objects = [
-    artTransformQaObject({
-      id: ART_TRANSFORM_QA_OBJECT_IDS[0],
-      kind: "rect",
-      x: Math.min(page.width - 112, Math.max(page.margin.left + 238, 190)),
-      y: Math.min(page.height - 120, Math.max(page.margin.top + 520, 430)),
-      width: 96,
-      height: 56,
-      rotationDegrees,
-      tiltXDegrees,
-      tiltYDegrees
-    }),
-    artTransformQaObject({
-      id: ART_TRANSFORM_QA_OBJECT_IDS[1],
-      kind: "ellipse",
-      x: Math.min(page.width - 92, Math.max(page.margin.left + 100, 120)),
-      y: Math.min(page.height - 120, Math.max(page.margin.top + 515, 430)),
-      width: 72,
-      height: 72,
-      rotationDegrees,
-      tiltXDegrees,
-      tiltYDegrees
-    })
-  ];
-  const patches: DocumentPatch[] = objects.flatMap((object): DocumentPatch[] => {
-    const existing = page.objects.find((candidate) => candidate.id === object.id);
-    if (!existing) {
-      return [{ op: "addObject", pageId: page.id, object }];
-    }
-    if (existing.type !== "graphic") {
-      return [
-        { op: "removeObject", objectId: object.id },
-        { op: "addObject", pageId: page.id, object }
-      ];
-    }
-    return [{ op: "updateObject", objectId: object.id, changes: object }];
-  });
-
-  return applyPatches(
-    document,
-    [
-      ...patches,
-      { op: "setSelection", pageId: page.id, objectIds: [ART_TRANSFORM_QA_OBJECT_IDS[0]] }
-    ]
-  );
-}
-
-function artTransformQaSelectionDocument(document: ChemDraftDocument, draft: ArtTransformQaDraft): ChemDraftDocument {
-  const page = document.pages.find((candidate) => candidate.id === document.selection.pageId) ?? document.pages[0];
-  if (!page) {
-    return document;
-  }
-
-  const selectedGraphics = page.objects.filter((object): object is GraphicObject =>
-    object.type === "graphic" && document.selection.objectIds.includes(object.id)
-  );
-  if (selectedGraphics.length === 0) {
-    return document;
-  }
-
-  return applyPatches(
-    document,
-    selectedGraphics.map((object) => {
-      const currentTiltX = typeof object.style.tiltXDegrees === "number" ? object.style.tiltXDegrees : 0;
-      const currentTiltY = typeof object.style.tiltYDegrees === "number" ? object.style.tiltYDegrees : 0;
-      return {
-        op: "updateObject",
-        objectId: object.id,
-        changes: {
-          rotation: artTransformQaDegrees(draft.rotationDegrees, object.rotation),
-          style: {
-            ...object.style,
-            tiltXDegrees: artTransformQaDegrees(draft.tiltXDegrees, currentTiltX),
-            tiltYDegrees: artTransformQaDegrees(draft.tiltYDegrees, currentTiltY)
-          }
-        }
-      };
-    })
-  );
-}
-
-function artStyleQaSceneDocument(document: ChemDraftDocument): ChemDraftDocument {
-  const page = document.pages[0];
-  if (!page) {
-    return document;
-  }
-
-  const baseX = Math.min(page.width - 360, Math.max(page.margin.left + 145, 135));
-  const baseY = Math.min(page.height - 250, Math.max(page.margin.top + 820, 560));
-  const objects = [
-    artStyleQaObject({
-      id: ART_STYLE_QA_OBJECT_IDS[0],
-      kind: "rect",
-      x: baseX,
-      y: baseY,
-      width: 84,
-      height: 48,
-      fillColor: "#f8faf9",
-      strokeColor: "#1d7f68",
-      strokeWidth: 2,
-      data: { cornerRadiusPx: 8, artToolId: "qa-style-rounded-rect" }
-    }),
-    artStyleQaObject({
-      id: ART_STYLE_QA_OBJECT_IDS[1],
-      kind: "ellipse",
-      x: baseX + 120,
-      y: baseY - 6,
-      width: 58,
-      height: 58,
-      fillColor: "#1648ff",
-      strokeColor: "#111111",
-      strokeWidth: 2,
-      data: { artToolId: "qa-style-ellipse" }
-    }),
-    artStyleQaObject({
-      id: ART_STYLE_QA_OBJECT_IDS[2],
-      kind: "line",
-      x: baseX + 215,
-      y: baseY + 12,
-      width: 92,
-      height: 30,
-      fillColor: "none",
-      strokeColor: "#b3261e",
-      strokeWidth: 3,
-      data: {
-        lineStart: { x: baseX + 215, y: baseY + 42 },
-        lineEnd: { x: baseX + 307, y: baseY + 12 },
-        artToolId: "qa-style-line"
-      }
-    }),
-    artStyleQaObject({
-      id: ART_STYLE_QA_OBJECT_IDS[3],
-      kind: "path",
-      x: baseX + 90,
-      y: baseY + 95,
-      width: 64,
-      height: 64,
-      fillColor: "none",
-      strokeColor: "#111111",
-      strokeWidth: 3,
-      data: {
-        artPathKind: "arc",
-        arcStartRadians: Math.PI * 0.15,
-        arcSweepRadians: Math.PI * 1.45,
-        artToolId: "qa-style-arc"
-      }
-    })
-  ];
-  const patches: DocumentPatch[] = objects.flatMap((object): DocumentPatch[] => {
-    const existing = page.objects.find((candidate) => candidate.id === object.id);
-    if (!existing) {
-      return [{ op: "addObject", pageId: page.id, object }];
-    }
-    if (existing.type !== "graphic") {
-      return [
-        { op: "removeObject", objectId: object.id },
-        { op: "addObject", pageId: page.id, object }
-      ];
-    }
-    return [{ op: "updateObject", objectId: object.id, changes: object }];
-  });
-
-  return applyPatches(document, [
-    ...patches,
-    { op: "setSelection", pageId: page.id, objectIds: [ART_STYLE_QA_OBJECT_IDS[0]] }
-  ]);
-}
-
-function artStyleQaStressDocument(document: ChemDraftDocument, runCount: number): ChemDraftDocument {
-  const seededDocument = artStyleQaSceneDocument(document);
-  const page = seededDocument.pages[0];
-  if (!page) {
-    return seededDocument;
-  }
-
-  const fillColors = ["#1d7f68", "#1648ff", "#b3261e", "#6cb155", "#f8faf9"];
-  const strokeColors = ["#111111", "#1d7f68", "#b3261e", "#1648ff", "#4b5563"];
-  const strokeWidths = [1, 1.5, 2, 3, 5];
-  const strokeDasharrays: Array<string | undefined> = [undefined, "8 6", "14 7", "0 6", "8 5 0 5"];
-  const strokeLineCaps: Array<NonNullable<GraphicObject["style"]["strokeLineCap"]>> = ["butt", "round", "square"];
-  const strokeLineJoins: Array<NonNullable<GraphicObject["style"]["strokeLineJoin"]>> = ["miter", "round", "bevel"];
-  const patches = ART_STYLE_QA_OBJECT_IDS.flatMap((objectId, index): DocumentPatch[] => {
-    const object = page.objects.find((candidate): candidate is GraphicObject =>
-      candidate.id === objectId && candidate.type === "graphic"
-    );
-    if (!object) {
-      return [];
-    }
-
-    const step = runCount + index;
-    const fillColor = object.graphicKind === "line" ||
-      object.data.artPathKind === "arc" ||
-      object.data.artPathKind === "quadratic" ||
-      object.data.artPathKind === "wavy"
-      ? "none"
-      : fillColors[step % fillColors.length];
-    const strokeColor = strokeColors[(step * 2) % strokeColors.length];
-    const fillOpacity = Number((0.35 + (step % 5) * 0.13).toFixed(2));
-    const strokeOpacity = Number((0.42 + (step % 4) * 0.15).toFixed(2));
-    return [{
-      op: "updateObject",
-      objectId,
-      changes: {
-        style: {
-          ...object.style,
-          opacity: Number((0.68 + (step % 3) * 0.12).toFixed(2)),
-          fillColor,
-          strokeColor,
-          fillOpacity,
-          strokeOpacity,
-          fillPaint: fillColor === "none"
-            ? { kind: "none" }
-            : { kind: "solid", color: fillColor, opacity: fillOpacity },
-          strokePaint: { kind: "solid", color: strokeColor, opacity: strokeOpacity },
-          strokeWidth: strokeWidths[step % strokeWidths.length],
-          strokeDasharray: strokeDasharrays[step % strokeDasharrays.length],
-          strokeLineCap: strokeLineCaps[step % strokeLineCaps.length],
-          strokeLineJoin: strokeLineJoins[(step + 1) % strokeLineJoins.length],
-          strokeMiterLimit: 4 + step % 5
-        }
-      }
-    }];
-  });
-
-  return applyPatches(seededDocument, [
-    ...patches,
-    { op: "setSelection", pageId: page.id, objectIds: [ART_STYLE_QA_OBJECT_IDS[0]] }
-  ]);
-}
-
-function artStyleQaObject({
-  id,
-  kind,
-  x,
-  y,
-  width,
-  height,
-  fillColor,
-  strokeColor,
-  strokeWidth,
-  data
-}: {
-  id: string;
-  kind: GraphicObject["graphicKind"];
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-  fillColor: string;
-  strokeColor: string;
-  strokeWidth: number;
-  data: GraphicObject["data"];
-}): GraphicObject {
-  return {
-    id,
-    type: "graphic",
-    x,
-    y,
-    width,
-    height,
-    rotation: 0,
-    graphicKind: kind,
-    style: {
-      source: "chemdraft-art-style-qa",
-      strokeColor,
-      fillColor,
-      strokeWidth,
-      strokePaint: { kind: "solid", color: strokeColor, opacity: 1 },
-      fillPaint: fillColor === "none" ? { kind: "none" } : { kind: "solid", color: fillColor, opacity: 1 }
-    },
-    data,
-    compatibility: {
-      sourceFormat: "chemdraft-native",
-      warnings: [],
-      unknown: {}
-    }
-  };
-}
-
-function artTransformQaObject({
-  id,
-  kind,
-  x,
-  y,
-  width,
-  height,
-  rotationDegrees,
-  tiltXDegrees,
-  tiltYDegrees
-}: {
-  id: string;
-  kind: "ellipse" | "rect";
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-  rotationDegrees: number;
-  tiltXDegrees: number;
-  tiltYDegrees: number;
-}): GraphicObject {
-  return {
-    id,
-    type: "graphic",
-    x,
-    y,
-    width,
-    height,
-    rotation: rotationDegrees,
-    graphicKind: kind,
-    style: {
-      source: "chemdraft-art-transform-qa",
-      strokeColor: "#111111",
-      fillColor: "none",
-      strokeWidth: 3,
-      tiltXDegrees,
-      tiltYDegrees
-    },
-    data: kind === "rect" ? { cornerRadiusPx: 9, artToolId: "qa-rounded-rect" } : { artToolId: "qa-ellipse" },
-    compatibility: {
-      sourceFormat: "chemdraft-native",
-      warnings: [],
-      unknown: {}
-    }
-  };
-}
-
-function artTransformQaDegrees(value: string, fallback: number): number {
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : fallback;
-}
-
-function documentObjectToolbarColor(object: DocumentObject): string {
-  if (object.type === "graphic") {
-    const fillColor = metadataStringValue(object.style.fillColor);
-    if (fillColor && fillColor.toLowerCase() !== "none") {
-      return metadataColor(fillColor, object.style.strokeColor, object.style.color, "#111111");
-    }
-    return metadataColor(object.style.strokeColor, object.style.color, "#111111");
-  }
-
-  return metadataColor(object.style.color, object.style.strokeColor, object.style.fillColor, "#111111");
-}
-
-function documentObjectTransformLabel(object: DocumentObject | undefined, directElectronMarkEditing = false): string {
-  if (object?.type === "text") {
-    return "text box";
-  }
-  if (object?.type === "molecule") {
-    return "selected molecule";
-  }
-  if (object?.type === "electron-mark") {
-    return "electron mark";
-  }
-  if (object && documentObjectSupportsArtTransform(object, directElectronMarkEditing)) {
-    return "selected art object";
-  }
-  return "selected object";
-}
-
-function metadataColor(...values: unknown[]): string {
-  for (const value of values) {
-    if (typeof value === "string" && value.trim().length > 0 && value.trim().toLowerCase() !== "none") {
-      return value.trim();
-    }
-  }
-  return "#111111";
-}
-
-function metadataStringValue(value: unknown): string | undefined {
-  return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
-}
-
 function metadataNumberValue(value: unknown, fallback: number): number {
   return typeof value === "number" && Number.isFinite(value) ? value : fallback;
-}
-
-function formatSvgNumber(value: number): number {
-  return Number(value.toFixed(3));
-}
-
-function TextObjectContent({ object, noWrap = false }: {
-  object: TextObject; noWrap?: boolean;
-}) {
-  return (
-    <span className="text-object-content"
-      style={noWrap ? { whiteSpace: "pre", overflowWrap: "normal" } : undefined}>
-      {textObjectSpansForRendering(object).map((span, index) => (
-        <span
-          className="text-object-run"
-          data-text-script={span.script}
-          style={textSpanCss(span)}
-          key={`${span.script}-${index}-${span.text}`}
-        >
-          {span.text}
-        </span>
-      ))}
-    </span>
-  );
-}
-
-function textScriptForTextObject(object: TextObject): TextSpan["script"] {
-  const scripts = new Set(
-    textObjectSpansForRendering(object)
-      .filter((span) => span.text.length > 0)
-      .map((span) => span.script)
-  );
-
-  return scripts.size === 1 ? [...scripts][0] ?? "normal" : "normal";
-}
-
-function textScriptForTextRange(stored: TextObject, range: NativeTextSelectionRange): TextSpan["script"] {
-  // The range is the editor's (LF line breaks); read an older CRLF object the same way.
-  const object = textObjectWithNormalizedLineBreaks(stored);
-  const start = Math.max(0, Math.min(range.start, range.end, object.text.length));
-  const end = Math.max(0, Math.min(Math.max(range.start, range.end), object.text.length));
-  if (start === end) {
-    return textScriptForTextObject(object);
-  }
-
-  let offset = 0;
-  const scripts = new Set<TextSpan["script"]>();
-  textObjectSpansForRendering(object).forEach((span) => {
-    const spanStart = offset;
-    const spanEnd = offset + span.text.length;
-    offset = spanEnd;
-    if (spanEnd > start && spanStart < end) {
-      scripts.add(span.script);
-    }
-  });
-
-  return scripts.size === 1 ? [...scripts][0] ?? "normal" : "normal";
-}
-
-function textStyleForTextRange(stored: TextObject, range: NativeTextSelectionRange): Record<string, unknown> {
-  // The range is the editor's (LF line breaks); read an older CRLF object the same way.
-  const object = textObjectWithNormalizedLineBreaks(stored);
-  const start = Math.max(0, Math.min(range.start, range.end, object.text.length));
-  const end = Math.max(0, Math.min(Math.max(range.start, range.end), object.text.length));
-  if (start === end) {
-    return {};
-  }
-
-  let offset = 0;
-  const values = new Map<string, Set<unknown>>();
-  textObjectSpansForRendering(object).forEach((span) => {
-    const spanStart = offset;
-    const spanEnd = offset + span.text.length;
-    offset = spanEnd;
-    if (spanEnd <= start || spanStart >= end) {
-      return;
-    }
-
-    Object.entries(span.style).forEach(([key, value]) => {
-      const set = values.get(key) ?? new Set<unknown>();
-      set.add(value);
-      values.set(key, set);
-    });
-  });
-
-  return Object.fromEntries(
-    [...values.entries()]
-      .filter(([, valueSet]) => valueSet.size === 1)
-      .map(([key, valueSet]) => [key, [...valueSet][0]])
-  );
-}
-
-function textSpanCss(span: TextSpan): CSSProperties | undefined {
-  const style = span.style;
-  const css: CSSProperties = {};
-  const color = textSpanString(style.color);
-  const fontFamily = textSpanString(style.fontFamily);
-  const fontSizePx = textSpanNumber(style.fontSizePx);
-  const letterSpacingPx = textSpanNumber(style.letterSpacingPx);
-  const fontWeight = textSpanNumber(style.fontWeight);
-  const fontStyle = textSpanString(style.fontStyle);
-  const textDecoration = textSpanString(style.textDecoration);
-
-  if (color) {
-    css.color = color;
-  }
-  if (fontFamily) {
-    css.fontFamily = fontFamily;
-  }
-  if (fontSizePx !== undefined) {
-    css.fontSize = `calc(${fontSizePx}px * var(--page-scale))`;
-  }
-  if (letterSpacingPx !== undefined) {
-    css.letterSpacing = `calc(${letterSpacingPx}px * var(--page-scale))`;
-  }
-  if (fontWeight !== undefined) {
-    css.fontWeight = fontWeight;
-  }
-  if (fontStyle === "italic" || fontStyle === "normal") {
-    css.fontStyle = fontStyle;
-  }
-  if (textDecoration) {
-    css.textDecoration = textDecoration;
-  }
-
-  return Object.keys(css).length > 0 ? css : undefined;
-}
-
-function textSpanString(value: unknown): string | undefined {
-  return typeof value === "string" ? value : undefined;
-}
-
-function textSpanNumber(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
-}
-
-// BASE colors (the user's chosen per-part color, NO perspective depth tint) — used by
-// the toolbar color reflection. The depth-cued renderer colors live in layout-engine
-// (`nativeMoleculeBondColor` there) and intentionally do NOT share these names.
-function nativeMoleculeBaseBondColor(
-  object: MoleculeObject,
-  bondId: string,
-  drawingStyle: NativeDrawingStyle
-): string {
-  return styleColorMapValue(object.style.bondColors, bondId) ?? drawingStyle.bondColor;
-}
-
-function nativeMoleculeBaseAtomLabelColor(
-  object: MoleculeObject,
-  atomId: string,
-  drawingStyle: NativeDrawingStyle
-): string {
-  return styleColorMapValue(object.style.atomLabelColors, atomId) ?? drawingStyle.atomLabelColor;
-}
-
-function nativeMoleculeSelectionColor(
-  object: MoleculeObject,
-  part: NativeMoleculeSelectionPart,
-  drawingStyle: NativeDrawingStyle
-): string {
-  if (part.kind === "atom") {
-    return nativeMoleculeBaseAtomLabelColor(object, part.atomId, drawingStyle);
-  }
-
-  if (part.kind === "bond") {
-    return nativeMoleculeBaseBondColor(object, part.bondId, drawingStyle);
-  }
-
-  if (part.kind === "ring" || part.kind === "rings") {
-    return drawingStyle.bondColor;
-  }
-
-  const firstBondId = part.bondIds[0];
-  if (firstBondId) {
-    return nativeMoleculeBaseBondColor(object, firstBondId, drawingStyle);
-  }
-
-  const firstAtomId = part.atomIds[0];
-  return firstAtomId
-    ? nativeMoleculeBaseAtomLabelColor(object, firstAtomId, drawingStyle)
-    : drawingStyle.bondColor;
-}
-
-function ObjectResizeHandles({
-  targetLabel,
-  onResizeDoubleClick,
-  onResizeStart
-}: {
-  targetLabel: string;
-  onResizeDoubleClick(corner: ObjectResizeCorner): (event: ReactMouseEvent<HTMLButtonElement>) => void;
-  onResizeStart(corner: ObjectResizeCorner): (event: PointerEvent<HTMLButtonElement>) => void;
-}) {
-  const corners: ObjectResizeCorner[] = ["top-left", "top-right", "bottom-left", "bottom-right"];
-
-  return (
-    <>
-      {corners.map((corner) => (
-        <button
-          aria-label={`Resize ${targetLabel} ${corner.replace("-", " ")}`}
-          className={`object-resize-handle object-resize-${corner}`}
-          data-object-resize-corner={corner}
-          key={corner}
-          title={`Resize ${targetLabel}`}
-          type="button"
-          onPointerDown={onResizeStart(corner)}
-          onDoubleClick={onResizeDoubleClick(corner)}
-        />
-      ))}
-    </>
-  );
-}
-
-function RotationInputPopover({
-  input,
-  onKeep,
-  onHome,
-  onCancel,
-  onChange
-}: {
-  input: RotationInputState;
-  onKeep(input: RotationInputState): void;
-  onHome(input: RotationInputState): void;
-  onCancel(input: RotationInputState): void;
-  onChange(input: RotationInputState): void;
-}) {
-  const formRef = useRef<HTMLFormElement>(null);
-  // Each opening (a new start document) takes focus into its first field with the angle selected,
-  // so typing replaces it. A native context menu closing, or the rotate handle's own press, can
-  // move focus back to the canvas or the handle just after the entry mounts; reclaim it then, but
-  // never from another text field the user moved to.
-  useLayoutEffect(() => {
-    const claim = (opening: boolean) => {
-      const form = formRef.current;
-      const field = form?.querySelector<HTMLInputElement>("input");
-      if (!form || !field) return;
-      const active = form.ownerDocument.activeElement;
-      if (active && form.contains(active)) {
-        if (opening && active === field) field.select();
-        return;
-      }
-      if (active && active !== form.ownerDocument.body && isEditableTarget(active)) return;
-      field.focus({ preventScroll: true });
-      field.select();
-    };
-    claim(true);
-    const timers = [0, 16, 80, 250].map(delay => window.setTimeout(() => claim(false), delay));
-    return () => timers.forEach(timer => window.clearTimeout(timer));
-  }, [input.startDocument]);
-  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    event.stopPropagation();
-    onKeep(input);
-  };
-  const handleKeyDown = (event: ReactKeyboardEvent<HTMLFormElement>) => {
-    if (event.key === "Tab" && event.ctrlKey) return;
-    event.stopPropagation();
-    if (event.key === "Escape") {
-      event.preventDefault();
-      onCancel(input);
-    } else if (event.key === "Enter" && !event.nativeEvent.isComposing && event.target instanceof HTMLInputElement) {
-      // Explicit: a form with two fields and no submit button (X/Y) has no implicit submission.
-      event.preventDefault();
-      onKeep(input);
-    }
-  };
-  const stopPointerPropagation = (event: PointerEvent<HTMLFormElement>) => {
-    event.stopPropagation();
-  };
-
-  return (
-    <form
-      ref={formRef}
-      aria-label={`${input.targetLabel} rotation entry`}
-      className="object-rotation-input-popover"
-      data-rotation-input-popover="true"
-      data-rotation-input-kind={input.kind}
-      onSubmit={handleSubmit}
-      onPointerDown={stopPointerPropagation}
-      onDoubleClick={(event) => event.stopPropagation()}
-      onKeyDown={handleKeyDown}
-    >
-      {input.kind === "z" ? (
-        <label className="object-rotation-input-field">
-          <span>Z</span>
-          <input
-            aria-label="Z rotation degrees"
-            autoFocus
-            inputMode="decimal"
-            type="text"
-            value={input.draftZDegrees}
-            onChange={(event) => onChange({ ...input, draftZDegrees: event.currentTarget.value })}
-          />
-        </label>
-      ) : (
-        <>
-          <label className="object-rotation-input-field">
-            <span>X</span>
-            <input
-              aria-label="X rotation degrees"
-              autoFocus
-              inputMode="decimal"
-              type="text"
-              value={input.draftXDegrees}
-              onChange={(event) => onChange({ ...input, draftXDegrees: event.currentTarget.value })}
-            />
-          </label>
-          <label className="object-rotation-input-field">
-            <span>Y</span>
-            <input
-              aria-label="Y rotation degrees"
-              inputMode="decimal"
-              type="text"
-              value={input.draftYDegrees}
-              onChange={(event) => onChange({ ...input, draftYDegrees: event.currentTarget.value })}
-            />
-          </label>
-        </>
-      )}
-      <span aria-hidden="true" className="object-rotation-input-unit">°</span>
-      <button
-        aria-label={input.kind === "z" ? "Set Z rotation to 0 degrees" : "Set X/Y rotation to 0 degrees"}
-        className="object-rotation-input-action"
-        title={input.kind === "z" ? "Set Z rotation to 0 degrees" : "Set X/Y rotation to 0 degrees"}
-        type="button"
-        onClick={(event) => {
-          event.stopPropagation();
-          onHome(input);
-        }}
-      >
-        <HomeInputIcon />
-      </button>
-      <button
-        aria-label="Cancel rotation entry"
-        className="object-rotation-input-action"
-        type="button"
-        onClick={(event) => {
-          event.stopPropagation();
-          onCancel(input);
-        }}
-      >
-        <CancelRotationInputIcon />
-      </button>
-    </form>
-  );
-}
-
-/** One typed stretch value; for a picture (`linkedAxes`) it sets both axes. */
-function linkedObjectResizeDraft(input: ObjectResizeInputState, axis: "x" | "y", value: string): ObjectResizeInputState {
-  if (input.linkedAxes) return { ...input, draftXPercent: value, draftYPercent: value };
-  return axis === "x" ? { ...input, draftXPercent: value } : { ...input, draftYPercent: value };
-}
-
-function ObjectResizeInputPopover({
-  input,
-  onKeep,
-  onHome,
-  onCancel,
-  onChange
-}: {
-  input: ObjectResizeInputState;
-  onKeep(input: ObjectResizeInputState): void;
-  onHome(input: ObjectResizeInputState): void;
-  onCancel(input: ObjectResizeInputState): void;
-  onChange(input: ObjectResizeInputState): void;
-}) {
-  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    event.stopPropagation();
-    onKeep(input);
-  };
-  const handleKeyDown = (event: ReactKeyboardEvent<HTMLFormElement>) => {
-    if (event.key === "Tab" && event.ctrlKey) return;
-    event.stopPropagation();
-    if (event.key === "Escape") {
-      event.preventDefault();
-      onCancel(input);
-    }
-  };
-  const stopPointerPropagation = (event: PointerEvent<HTMLFormElement>) => {
-    event.stopPropagation();
-  };
-
-  return (
-    <form
-      aria-label={`${input.targetLabel} stretch entry`}
-      className="object-scale-input-popover"
-      data-scale-input-popover="true"
-      data-scale-input-corner={input.corner}
-      onSubmit={handleSubmit}
-      onPointerDown={stopPointerPropagation}
-      onDoubleClick={(event) => event.stopPropagation()}
-      onKeyDown={handleKeyDown}
-    >
-      <label className="object-scale-input-field">
-        <span>X</span>
-        <input
-          aria-label="X stretch percent"
-          autoFocus
-          inputMode="decimal"
-          type="text"
-          value={input.draftXPercent}
-          onChange={(event) => onChange(linkedObjectResizeDraft(input, "x", event.currentTarget.value))}
-        />
-      </label>
-      <label className="object-scale-input-field">
-        <span>Y</span>
-        <input
-          aria-label="Y stretch percent"
-          inputMode="decimal"
-          type="text"
-          value={input.draftYPercent}
-          onChange={(event) => onChange(linkedObjectResizeDraft(input, "y", event.currentTarget.value))}
-        />
-      </label>
-      <span aria-hidden="true" className="object-scale-input-unit">%</span>
-      <button
-        aria-label="Restore stretch home"
-        className="object-scale-input-action"
-        type="button"
-        onClick={(event) => {
-          event.stopPropagation();
-          onHome(input);
-        }}
-      >
-        <HomeInputIcon />
-      </button>
-      <button
-        aria-label="Cancel stretch entry"
-        className="object-scale-input-action"
-        type="button"
-        onClick={(event) => {
-          event.stopPropagation();
-          onCancel(input);
-        }}
-      >
-        <CancelRotationInputIcon />
-      </button>
-    </form>
-  );
-}
-
-function HomeInputIcon() {
-  return (
-    <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-      <path d="M2.5 7.3L8 2.9l5.5 4.4" />
-      <path d="M4.2 7.1v6h3V9.7h1.6v3.4h3v-6" />
-    </svg>
-  );
-}
-
-function CancelRotationInputIcon() {
-  return (
-    <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-      <path d="M4.5 4.5l7 7M11.5 4.5l-7 7" />
-    </svg>
-  );
-}
-
-function ObjectResizeReadout({
-  scaleXPercent,
-  scaleYPercent
-}: {
-  scaleXPercent: number;
-  scaleYPercent: number;
-}) {
-  return (
-    <span
-      className="object-resize-readout"
-      data-object-resize-readout="true"
-      aria-label={`Object scale X ${scaleXPercent} percent Y ${scaleYPercent} percent`}
-    >
-      X {scaleXPercent}% Y {scaleYPercent}%
-    </span>
-  );
-}
-
-function RotateSelectionIcon() {
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" data-rotate-icon="double-headed">
-      <path
-        className="object-rotate-arc"
-        d="M7 8.9a6.9 6.9 0 0 1 10.2-1.3"
-      />
-      <path
-        className="object-rotate-arrow"
-        d="M17.4 4.6l0.4 4.1-4.1-0.3"
-      />
-      <path
-        className="object-rotate-arc"
-        d="M17 15.1a6.9 6.9 0 0 1-10.2 1.3"
-      />
-      <path
-        className="object-rotate-arrow"
-        d="M6.6 19.4l-0.4-4.1 4.1 0.3"
-      />
-    </svg>
-  );
-}
-
-function RotateSelectionReadout({ degrees }: { degrees: number }) {
-  return (
-    <span
-      className="object-rotate-readout"
-      data-rotate-readout="true"
-      aria-label={`Rotation ${degrees} degrees`}
-    >
-      {degrees}
-      <span aria-hidden="true">°</span>
-    </span>
-  );
-}
-
-function ProjectedPlaneTiltIcon() {
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" data-tilt3d-icon="circular-arrow">
-      <path
-        className="object-tilt3d-loop"
-        d="M4.2 12.4c0-4.1 4-7.2 9-7.2 4.7 0 8.4 2.8 8.6 6.7"
-      />
-      <path
-        className="object-tilt3d-return"
-        d="M4.7 14.1c1.4 2.9 4.7 4.7 8.7 4.7"
-      />
-      <path
-        className="object-tilt3d-arrowhead"
-        d="M11.2 10.6l7.2 5.5-7.2 5.5v-3.7H7.9v-3.6h3.3z"
-      />
-    </svg>
-  );
-}
-
-function ProjectedPlaneTiltReadout({ label, limited }: { label: string; limited: boolean }) {
-  return (
-    <span
-      className="object-tilt3d-readout"
-      data-tilt3d-readout="true"
-      data-tilt3d-limited={limited ? "true" : undefined}
-      aria-label={limited ? `3D rotate limited ${label}` : `3D rotate ${label}`}
-    >
-      {label}
-    </span>
-  );
-}
-
-function NativeBondGrowthPreview({
-  atom,
-  candidateDirections,
-  direction,
-  object
-}: {
-  atom: MoleculeObject["atoms"][number];
-  candidateDirections: ClientPoint[];
-  direction: ClientPoint;
-  object: MoleculeObject;
-}) {
-  const start = {
-    x: atom.x - object.x,
-    y: atom.y - object.y
-  };
-  const previewLength = 30;
-  const headLength = 7;
-  const headWidth = 4.5;
-  const arrows = candidateDirections.length > 0 ? candidateDirections : [direction];
-
-  return (
-    <g className="native-bond-growth-preview" data-preview-atom-id={atom.id}>
-      {arrows.map((candidateDirection, index) => {
-        const selected = directionsNearlyEqual(candidateDirection, direction);
-        const end = {
-          x: start.x + candidateDirection.x * previewLength,
-          y: start.y + candidateDirection.y * previewLength
-        };
-        const headBase = {
-          x: end.x - candidateDirection.x * headLength,
-          y: end.y - candidateDirection.y * headLength
-        };
-        const normal = {
-          x: -candidateDirection.y,
-          y: candidateDirection.x
-        };
-        const headPoints = [
-          end,
-          {
-            x: headBase.x + normal.x * headWidth,
-            y: headBase.y + normal.y * headWidth
-          },
-          {
-            x: headBase.x - normal.x * headWidth,
-            y: headBase.y - normal.y * headWidth
-          }
-        ].map((point) => `${point.x},${point.y}`).join(" ");
-        const suffix = selected ? "selected" : "alternate";
-
-        return (
-          <g
-            className={`native-bond-preview-option native-bond-preview-option-${suffix}`}
-            data-preview-option={suffix}
-            key={`${candidateDirection.x.toFixed(3)}-${candidateDirection.y.toFixed(3)}-${index}`}
-          >
-            <line
-              className={`native-bond-preview-arrow native-bond-preview-arrow-${suffix}`}
-              x1={start.x}
-              y1={start.y}
-              x2={end.x}
-              y2={end.y}
-            />
-            <polygon
-              className={`native-bond-preview-arrow-head native-bond-preview-arrow-head-${suffix}`}
-              points={headPoints}
-            />
-          </g>
-        );
-      })}
-      <circle
-        className="native-atom-hover"
-        cx={start.x}
-        cy={start.y}
-        r="8"
-      />
-    </g>
-  );
-}
-
-function directionsNearlyEqual(left: ClientPoint, right: ClientPoint): boolean {
-  return Math.hypot(left.x - right.x, left.y - right.y) < 0.01;
-}
-
-function NativeFreeformBondPreview({
-  atom,
-  newAtomPoint,
-  object,
-  targetAtom
-}: {
-  atom: MoleculeObject["atoms"][number];
-  newAtomPoint: ClientPoint;
-  object: MoleculeObject;
-  targetAtom?: MoleculeObject["atoms"][number];
-}) {
-  const start = {
-    x: atom.x - object.x,
-    y: atom.y - object.y
-  };
-  const end = {
-    x: newAtomPoint.x - object.x,
-    y: newAtomPoint.y - object.y
-  };
-
-  return (
-    <g className="native-freeform-bond-preview" data-freeform-preview-atom-id={atom.id}>
-      <line
-        className="native-bond-freeform-line"
-        x1={start.x}
-        y1={start.y}
-        x2={end.x}
-        y2={end.y}
-      />
-      <circle
-        className="native-atom-hover"
-        cx={start.x}
-        cy={start.y}
-        r="8"
-      />
-      <circle
-        className="native-freeform-endpoint"
-        cx={end.x}
-        cy={end.y}
-        r="3.5"
-      />
-      {targetAtom ? (
-        <circle
-          className="native-freeform-target-atom"
-          cx={targetAtom.x - object.x}
-          cy={targetAtom.y - object.y}
-          r="9.5"
-        />
-      ) : null}
-    </g>
-  );
-}
-
-async function resolveOpenResultDocument(result: ReturnType<typeof openNativeDocument>): Promise<ResolvedOpenDocument | undefined> {
-  if (result.document) {
-    return { document: result.document, source: result.source };
-  }
-  if (!result.conflict) {
-    return undefined;
-  }
-
-  if (result.conflict.visibleDocument) {
-    const importVisible = await nativePrompt({
-      title: "Modified visible CDXML",
-      message: "This file's visible CDXML was modified outside ChemDraft. Import the edited visible CDXML subset, or restore the embedded ChemDraft document instead?",
-      kind: "warning",
-      // Cancel keeps the outcome a dismissal always had: the embedded document.
-      choices: [
-        { id: "visible", label: "Import Visible CDXML" },
-        { id: "embedded", label: "Restore Embedded" },
-        { id: "cancel", label: "Cancel", cancel: true }
-      ]
-    }) === "visible";
-    return importVisible
-      ? {
-          document: result.conflict.visibleDocument,
-          source: "external-cdxml",
-          statusSourceLabel: "edited visible CDXML subset"
-        }
-      : {
-          document: result.conflict.embeddedDocument,
-          source: "native-payload",
-          statusSourceLabel: "embedded ChemDraft document"
-        };
-  }
-
-  const restoreEmbedded = await nativePrompt({
-    title: "Restore embedded document?",
-    message: "This file's visible CDXML was modified outside ChemDraft, but ChemDraft could not import a visible subset. Restore the embedded ChemDraft document?",
-    kind: "warning",
-    choices: [{ id: "restore", label: "Restore Embedded" }, { id: "cancel", label: "Cancel", cancel: true }]
-  }) === "restore";
-  return restoreEmbedded
-    ? {
-        document: result.conflict.embeddedDocument,
-        source: "native-payload",
-        statusSourceLabel: "embedded ChemDraft document"
-      }
-    : undefined;
-}
-
-function shouldEnableAgentBridge(): boolean {
-  if (typeof window === "undefined") {
-    return false;
-  }
-
-  try {
-    const params = new URLSearchParams(window.location.search);
-    return params.get("agentBridge") === "1" ||
-      params.get("chemdraftAgentBridge") === "1" ||
-      window.localStorage.getItem("chemdraft.agentBridge") === "enabled";
-  } catch {
-    return false;
-  }
-}
-
-function shouldEnableArtTransformQaLayer(): boolean {
-  if (typeof window === "undefined") {
-    return false;
-  }
-
-  try {
-    const params = new URLSearchParams(window.location.search);
-    if (params.get("artQa") === "0" || params.get("chemdraftArtQa") === "0") {
-      return false;
-    }
-    return params.get("artQa") === "1" ||
-      params.get("chemdraftArtQa") === "1" ||
-      params.get("agentBridge") === "1" ||
-      params.get("chemdraftAgentBridge") === "1" ||
-      window.localStorage.getItem("chemdraft.artTransformQa") === "enabled";
-  } catch {
-    return false;
-  }
-}
-
-function shouldEnableArtStyleQaLayer(): boolean {
-  if (typeof window === "undefined") {
-    return false;
-  }
-
-  try {
-    const params = new URLSearchParams(window.location.search);
-    if (params.get("artStyleQa") === "0" || params.get("chemdraftArtStyleQa") === "0") {
-      return false;
-    }
-    return params.get("artStyleQa") === "1" ||
-      params.get("chemdraftArtStyleQa") === "1" ||
-      window.localStorage.getItem("chemdraft.artStyleQa") === "enabled";
-  } catch {
-    return false;
-  }
-}
-
-function openBrowserUtilityWindow(windowKind: string, section = ""): boolean {
-  if (typeof window === "undefined") {
-    return false;
-  }
-
-  const url = new URL(window.location.href);
-  url.searchParams.set("window", windowKind);
-  url.hash = section;
-  const opened = window.open(
-    url.toString(),
-    `chemdraft-${windowKind}`,
-    "popup,width=960,height=720"
-  );
-  return opened !== null;
-}
-
-/** One list and focus boundary, with import findings before the latest save findings. */
-function FileWarningsList({ reports, document, onShow, onClose }: {
-  reports: readonly OpenWarningsReport[];
-  document: ChemDraftDocument;
-  onShow: (selection: OpenWarningSelection, label: string) => void;
-  onClose: () => void;
-}) {
-  if (reports.length === 1) {
-    return <OpenWarningsList report={reports[0]!} document={document} onShow={onShow} onClose={onClose} />;
-  }
-  const heading = reports.map(openWarningsHeading).join("; ");
-  const keepFocus = (event: ReactMouseEvent) => event.preventDefault();
-  return (
-    <div id={OPEN_WARNINGS_LIST_ID} className="open-warnings-list" data-open-warnings-list role="dialog" aria-label={heading}>
-      <div className="open-warnings-header">
-        <h2 className="open-warnings-heading">Open and save warnings</h2>
-        <button type="button" className="open-warnings-close" aria-label="Close the warnings list" onMouseDown={keepFocus} onClick={onClose}>
-          ×
-        </button>
-      </div>
-      <div className="open-warnings-items">
-        {reports.map((report, reportIndex) => (
-          <section key={reportIndex} aria-label={openWarningsHeading(report)}>
-            <div className="open-warnings-header">
-              <h3 className="open-warnings-heading">{openWarningsHeading(report)}</h3>
-            </div>
-            <ol className="open-warnings-items">
-              {report.warnings.map((warning, index) => {
-                const target = describeOpenWarningTarget(document, warning);
-                const selection = target.selection;
-                return (
-                  <li key={index} className="open-warnings-item" data-open-warning-row data-warning-code={warning.code}>
-                    <p className="open-warnings-message">{warning.message}</p>
-                    <div className="open-warnings-meta">
-                      <span className={target.missing ? "open-warnings-target missing" : "open-warnings-target"} data-open-warning-target>
-                        {target.label}
-                      </span>
-                      <code className="open-warnings-code">{warning.code}</code>
-                      {selection ? (
-                        <button type="button" className="open-warnings-show" data-open-warning-show
-                          onMouseDown={keepFocus} onClick={() => onShow(selection, target.label)}>
-                          Show
-                        </button>
-                      ) : null}
-                    </div>
-                  </li>
-                );
-              })}
-            </ol>
-          </section>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-function agentBridgeDocumentPayloadFromHash(): { contents: string; displayName: string; path?: string } | undefined {
-  if (typeof window === "undefined" || window.location.hash.length <= 1) {
-    return undefined;
-  }
-
-  try {
-    const params = new URLSearchParams(window.location.hash.slice(1));
-    const text = params.get("openDocumentText");
-    if (text) {
-      return {
-        contents: text,
-        displayName: params.get("displayName") ?? "Agent document",
-        path: params.get("path") ?? undefined
-      };
-    }
-
-    const encoded = params.get("openDocumentBase64");
-    if (!encoded) {
-      return undefined;
-    }
-
-    return {
-      contents: window.atob(encoded),
-      displayName: params.get("displayName") ?? "Agent document",
-      path: params.get("path") ?? undefined
-    };
-  } catch {
-    return undefined;
-  }
-}
-
-function formatSaveStatus(filename: string, warnings: readonly { code: string; message: string }[]): string {
-  return warnings.length > 0
-    ? `Saved ${filename} with ${warnings.length} compatibility warning(s)`
-    : `Saved ${filename}`;
-}
-
-/** Bound the complete JSON-encoded notice, leaving room for the delivery envelope. */
-export function boundExportNotice(details: string): string {
-  const fits = (text: string) => text.length <= 1024 && new TextEncoder().encode(JSON.stringify(text)).length <= 1000;
-  if (fits(details)) return details;
-  const suffix = "\nAdditional warning details omitted.";
-  const prefix = Array.from(details.slice(0, 1024));
-  while (!fits(prefix.join("") + suffix)) prefix.pop();
-  return prefix.join("") + suffix;
-}
-
-export function formatExportStatus(
-  label: string,
-  format: ExportFormatId,
-  warnings: readonly { message: string; severity?: string }[]
-): string {
-  const failedStructures = warnings.filter((warning) => warning.severity === "error");
-  if (failedStructures.length > 0) {
-    const withoutSmiles = format === "sdf";
-    const outcome = withoutSmiles ? "exported without SMILES" : "could not be written";
-    return `Exported ${label} with ${warnings.length} warning(s); ${failedStructures.length} structure${failedStructures.length === 1 ? "" : "s"} ${outcome}: ${failedStructures[0].message}`;
-  }
-  return warnings.length > 0
-    ? `Exported ${label} with ${warnings.length} warning(s)`
-    : `Exported ${label}`;
-}
-
-// The same identity-keyed frame serves dialog renders, debounced previews and final export.
-// Weak keys release cached frames with their source documents.
-const exportContentFrames = new WeakMap<ChemDraftDocument, ChemDraftDocument>();
-function exportPresentationDocument(document: ChemDraftDocument, crop: "page" | "content"): ChemDraftDocument {
-  if (crop === "page") return document;
-  let framed = exportContentFrames.get(document);
-  if (!framed) {
-    framed = copyAsScopedDocument({ ...document, selection: { ...document.selection, objectIds: [] } });
-    exportContentFrames.set(document, framed);
-  }
-  return framed;
-}
-
-const exportFrameCache = new WeakMap<ChemDraftDocument, ExportFrame>();
-let exportFrameRevision = 0;
-export function exportDialogFrame(document: ChemDraftDocument): ExportFrame {
-  const cached = exportFrameCache.get(document);
-  if (cached) return cached;
-  const content = exportPresentationDocument(document, "content").pages[0];
-  const page = document.pages[0];
-  const frame = { page: { width: page.width, height: page.height }, content: { width: content.width, height: content.height }, revision: ++exportFrameRevision };
-  exportFrameCache.set(document, frame);
-  return frame;
-}
-
-export async function createDialogExportPreview(document: ChemDraftDocument, options: ExportOptions, live: () => boolean = () => true): Promise<ExportPreviewResult> {
-  if (!live()) throw new Error("Preview was superseded.");
-  // Webviews cannot reliably embed PDFs. Show the SVG page layout used by the PDF
-  // writer, with PDF guides and its white background, without generating PDF bytes.
-  // Preview less portable raster formats through PNG, keeping the TIFF background.
-  const state: ExportDialogState = options.format === "pdf"
-    ? { ...options, busy: false, format: "svg", svg: { includeWarnings: true, includePageGuides: options.pdf.includePageGuides },
-      presentation: options.presentation ? { ...options.presentation, background: "white" } : undefined }
-    : options.format === "tiff" || options.format === "bmp" || options.format === "gif"
-    ? { ...options, busy: false, format: "png", raster: { ...options.raster,
-      background: supportsTransparentRasterBackground(options.format) ? options.raster.background : "white" } }
-    : { ...options, busy: false };
-  const result = await createDialogExportResult(document, state, true);
-  // Native rasterization already in flight cannot be interrupted. Avoid
-  // base64 encoding or transporting its bytes after a newer request supersedes this one.
-  if (!live()) throw new Error("Preview was superseded.");
-  const bytes = result.kind === "text" ? new TextEncoder().encode(result.contents) : result.bytes;
-  let binary = "";
-  for (let offset = 0; offset < bytes.length; offset += 8192) binary += String.fromCharCode(...bytes.subarray(offset, offset + 8192));
-  const framed = exportPresentationDocument(document, options.presentation?.crop ?? "page").pages[0];
-  const width = options.presentation?.width ?? framed.width;
-  const height = options.presentation ? exportDialogHeight(options.presentation, framed.height / framed.width) : framed.height;
-  const scale = Math.min(1, 800 / Math.max(width, height));
-  const clipped = framed.objects.some(object => object.x < 0 || object.y < 0 || object.x + object.width > framed.width || object.y + object.height > framed.height);
-  const warnings = [...result.warnings.map(warning => warning.message), ...(clipped ? ["Objects extend beyond the export frame and may be clipped. Choose Content crop or adjust the page."] : [])];
-  const boundedWarnings = warnings.slice(0, 99).map(warning => warning.replaceAll("\0", "").slice(0, 2048));
-  if (warnings.length > 99) boundedWarnings.push("Additional warnings omitted. Review the final export warnings for details.");
-  return { url: `data:${result.mimeType};base64,${btoa(binary)}`, kind: "image",
-    width: Math.max(1, width * scale), height: Math.max(1, height * scale),
-    warnings: boundedWarnings };
-}
-
-export async function createDialogExportResult(
-  document: ChemDraftDocument,
-  state: ExportDialogState,
-  preview = false,
-  title?: string
-): Promise<ExportResult> {
-  const descriptor = getExportFormatDescriptor(state.format);
-  const presentation = state.presentation ?? { width: document.pages[0].width, dpi: 96, crop: "page" as const, background: "white" as const };
-  const sized = state.presentation !== undefined;
-  if (state.format === "svg" || state.format === "pdf" || rasterExportFormatForDialogFormat(state.format)) {
-    document = exportPresentationDocument(document, presentation.crop);
-  }
-  if (sized && !preview && (state.format === "svg" || state.format === "pdf" || rasterExportFormatForDialogFormat(state.format))) {
-    const error = exportDialogSizeError(state, document.pages[0].height / document.pages[0].width);
-    if (error) throw new Error(error);
-  }
-  let width = sanitizedDialogNumber(presentation.width, 800, 1, 8192);
-  const ratio = document.pages[0].height / document.pages[0].width;
-  // Cap renderer dimensions, not just the displayed image. Keep final export sizing intact.
-  const requestedHeight = exportDialogHeight(presentation, ratio);
-  let height = Number.isFinite(requestedHeight) && requestedHeight > 0 ? requestedHeight : 800;
-  if (preview) {
-    const scale = Math.min(1, 800 / Math.max(width, height));
-    width = Math.max(1, width * scale);
-    height = Math.max(1, height * scale);
-  }
-  if (sized && height > 8192 && (state.format === "svg" || state.format === "pdf" || rasterExportFormatForDialogFormat(state.format))) throw new Error("Export height exceeds 8192 pixels. Reduce the width.");
-  const dpi = preview ? 96 : sanitizedDialogNumber(presentation.dpi, 96, 36, 1200);
-
-  if (state.format === "svg") {
-    const result = (await exportPhase4Svg(document, {
-      title,
-      ...(sized || preview ? { outputWidth: preview ? width : Number((width / dpi * 25.4).toFixed(4)),
-      outputHeight: preview ? height : Number((height / dpi * 25.4).toFixed(4)),
-      outputUnit: preview ? undefined : "mm" as const } : {}),
-      ...(sized ? { background: presentation.background === "transparent" ? "transparent" as const : "#ffffff" } : {}),
-      includeWarnings: state.svg.includeWarnings,
-      includePageGuides: state.svg.includePageGuides
-    }));
-    return {
-      format: descriptor.id,
-      kind: "text",
-      contents: result.contents,
-      mimeType: descriptor.mimeType,
-      extension: descriptor.extensions[0] ?? "svg",
-      warnings: result.warnings
-    };
-  }
-
-  if (state.format === "pdf") {
-    return exportPhase4Pdf(document, {
-      ...(sized || preview ? { outputWidth: width / dpi * 96, outputHeight: height / dpi * 96 } : {}),
-      compress: state.pdf.compress,
-      includePageGuides: state.pdf.includePageGuides
-    });
-  }
-
-  if (state.format === "cdx") return exportDocumentCdx(document, false);
-
-  if (state.format === "cdxml") {
-    return exportPhase4Cdxml(document, {
-      creationProgram: state.cdxml.creationProgram.trim() || "ChemDraft"
-    });
-  }
-
-  if (state.format === "sdf") {
-    return await exportStructureListSdf(document);
-  }
-
-  if (state.format === "smiles") {
-    return await exportStructureListSmi(document);
-  }
-
-  const rasterFormat = rasterExportFormatForDialogFormat(state.format);
-  if (rasterFormat) {
-    if (!isDesktopRuntime()) {
-      throw new Error(`${descriptor.menuLabel} export requires the ChemDraft desktop app.`);
-    }
-    const transparent = supportsTransparentRasterBackground(rasterFormat) && state.raster.background === "transparent";
-    // The SVG must omit its white page rect for a transparent request, otherwise resvg
-    // paints it over the intentionally unfilled pixmap and the image comes out opaque white.
-    const svgResult = (await exportPhase4Svg(document, {
-      ...(sized || preview ? { outputWidth: width, outputHeight: height } : {}),
-      includeWarnings: true,
-      background: transparent ? "transparent" : "#ffffff"
-    }));
-    const rasterResult = await rasterizeSvgNative(svgResult.contents, rasterFormat, {
-      scale: sized || preview ? 1 : sanitizedDialogNumber(state.raster.scale, 1, 1, 4),
-      // Legacy scale-based exports use the source SVG's 96 CSS px/inch. Rust multiplies
-      // by the applied scale (including clamping); explicitly sized output uses its chosen DPI.
-      cssPxPerInch: sized || preview ? dpi : CSS_PX_PER_INCH,
-      background: transparent ? "transparent" : "#ffffff",
-      jpegQuality: sanitizedDialogNumber(state.raster.jpegQuality, 90, 1, 100),
-      maxDimensionPx: sanitizedDialogNumber(state.raster.maxDimensionPx, 8192, 1, 8192)
-    });
-
-    return {
-      format: descriptor.id,
-      kind: "binary",
-      bytes: rasterResult.bytes,
-      mimeType: descriptor.mimeType,
-      extension: descriptor.extensions[0] ?? rasterFormat,
-      warnings: [
-        ...svgResult.warnings,
-        ...rasterResult.warnings
-      ]
-    };
-  }
-
-  throw new Error(`${descriptor.menuLabel} export is not implemented.`);
-}
-
-function downloadExportResult(filename: string, result: ExportResult): void {
-  if (result.kind === "text") {
-    downloadText(filename, result.contents, result.mimeType);
-    return;
-  }
-
-  downloadBlob(filename, new Blob([arrayBufferFromBytes(result.bytes)], { type: result.mimeType }));
-}
-
-/** With `createNew`, fails instead of replacing a file already at `path`. */
-async function writeNativeExportResult(path: string, result: ExportResult, createNew = false): Promise<void> {
-  if (result.kind === "text") {
-    await writeNativeTextFile(path, result.contents, createNew);
-    if (perfProbe) perfHook(() => perfProbe?.signal("export-written"));
-    return;
-  }
-
-  await writeNativeBinaryFile(path, result.bytes, createNew);
-  if (perfProbe) perfHook(() => perfProbe?.signal("export-written"));
-}
-
-function sanitizedDialogNumber(value: number, fallback: number, min: number, max: number): number {
-  return Number.isFinite(value) ? clamp(value, min, max) : fallback;
-}
-
-function openSourceLabel(source: ReturnType<typeof openNativeDocument>["source"], statusSourceLabel?: string): string {
-  return statusSourceLabel ?? (
-    source === "legacy-json"
-      ? "legacy ChemDraft JSON"
-      : source === "external-cdxml"
-        ? "external CDXML subset"
-        : "ChemDraft CDXML envelope"
-  );
-}
-
-function formatOpenStatus(filename: string, sourceLabel: string, warnings: readonly { code: string; message: string }[]): string {
-  return warnings.length > 0
-    ? `Opened ${filename} as ${sourceLabel} with ${warningCountLabel(warnings.length)}`
-    : `Opened ${filename} as ${sourceLabel}`;
-}
-
-function formatOpenFailure(warnings: readonly { code: string; message: string }[]): string {
-  if (warnings.length === 0) {
-    return "Open failed without a compatibility warning.";
-  }
-  return warnings.map((warning) => warning.message).join(" ");
-}
-
-async function pickNativeOpenPaths(): Promise<string[]> {
-  const { open } = await loadTauriDialogModule();
-  const selected = await open({
-    title: "Open ChemDraft, CDXML or CDX Document",
-    multiple: true,
-    fileAccessMode: "scoped"
-  });
-  return typeof selected === "string" ? [selected] : selected ?? [];
-}
-
-async function pickNativeSavePath(
-  defaultPath: string,
-  options?: { title: string; extension: string },
-  ownPath?: string,
-  platform?: ShortcutPlatform
-): Promise<string | undefined> {
-  const { save } = await loadTauriDialogModule();
-  const selected = await save({
-    title: options?.title ?? "Save ChemDraft Document",
-    defaultPath,
-    filters: options ? [{ name: "Saved document", extensions: [options.extension] }] : [
-      { name: "ChemDraft", extensions: ["chemdraft"] },
-      { name: "CDXML", extensions: ["cdxml"] },
-      { name: "CDX (*.cdx)", extensions: ["cdx"] }
-    ]
-  });
-  return selected ? resolveNativeSavePanelPath(selected, options ? [options.extension] : DOCUMENT_SAVE_EXTENSIONS, { ownPath, platform }) : undefined;
-}
-
-async function pickNativeExportTarget(
-  defaultPath: string,
-  formatLabel: string,
-  extensions: readonly string[],
-  focusExportSessionId?: string,
-  platform?: ShortcutPlatform
-): Promise<RepeatedExtensionSaveTarget | undefined> {
-  const { save } = await loadTauriDialogModule();
-  const selected = await save({
-    title: `Export ${formatLabel}`,
-    defaultPath: exportDefaultPath(defaultPath, extensions),
-    filters: [{ name: formatLabel, extensions: [...extensions] }]
-  }, focusExportSessionId);
-  return selected ? resolveNativeSavePanelTarget(selected, extensions, { platform }) : undefined;
-}
-
-/** For callers that write right after the pick. */
-async function pickNativeExportPath(
-  defaultPath: string,
-  formatLabel: string,
-  extensions: readonly string[],
-  focusExportSessionId?: string
-): Promise<string | undefined> {
-  return (await pickNativeExportTarget(defaultPath, formatLabel, extensions, focusExportSessionId))?.path;
-}
-
-async function pickNativeMoleculeTemplateOpenPath(): Promise<string | undefined> {
-  const { open } = await loadTauriDialogModule();
-  const selected = await open({
-    title: "Import Drawn Structure Settings Template",
-    multiple: false,
-    fileAccessMode: "scoped",
-    filters: [
-      { name: "Drawn Structure Settings Templates", extensions: ["template", "cds"] },
-      { name: "Style Sheets (.cds)", extensions: ["cds"] },
-      { name: "ChemDraft Templates", extensions: ["template"] }
-    ]
-  });
-  return typeof selected === "string" ? selected : undefined;
-}
-
-async function pickNativeMoleculeTemplateSavePath(defaultPath: string): Promise<string | undefined> {
-  const { save } = await loadTauriDialogModule();
-  const selected = await save({
-    title: "Export Drawn Structure Settings Template",
-    defaultPath,
-    filters: [{ name: "Drawn Structure Settings Template", extensions: ["template"] }]
-  });
-  const resolved = selected ? await resolveNativeSavePanelPath(selected, ["template"]) : undefined;
-  return resolved ? resolveNativeAppendedExtensionPath(resolved, ensureExportFileExtension(resolved, ["template"])) : undefined;
-}
-
-type TauriDialogModule = typeof import("./nativeFileDialog");
-let tauriDialogModulePromise: Promise<TauriDialogModule> | undefined;
-
-function loadTauriDialogModule(): Promise<TauriDialogModule> {
-  tauriDialogModulePromise ??= import("./nativeFileDialog");
-  return tauriDialogModulePromise;
-}
-
-function prewarmNativeDialogModule(): void {
-  if (!isDesktopRuntime()) {
-    return;
-  }
-
-  void loadTauriDialogModule().then((dialogs) => dialogs.prewarmNativeFileDialogs()).catch(() => {
-    tauriDialogModulePromise = undefined;
-  });
-}
-
-async function readNativeBinaryFile(path: string): Promise<Uint8Array> {
-  const { readFile } = await import("@tauri-apps/plugin-fs");
-  return readFile(path);
-}
-
-async function confirmNativeOpen(receipt: NativeOpenReceipt, opened: boolean): Promise<void> {
-  const { invoke } = await import("@tauri-apps/api/core");
-  await invoke("take_pending_open_document", { confirmation: { receipt, opened } });
-}
-
-async function takePendingNativeOpenDocuments(): Promise<NativeOpenDocumentPayload[]> {
-  const { invoke } = await import("@tauri-apps/api/core");
-  const payloads = await invoke<NativeOpenDocumentPayload[]>("take_pending_open_document");
-  return payloads.filter(isNativeOpenDocumentPayload);
-}
-
-async function listenForNativeOpenDocuments(
-  handler: () => void
-): Promise<() => void> {
-  return listenTauriEvent<null>(nativeOpenDocumentEvent, handler);
-}
-
-function isNativeOpenDocumentPayload(value: unknown): value is NativeOpenDocumentPayload {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    typeof (value as NativeOpenDocumentPayload).path === "string" &&
-    typeof (value as NativeOpenDocumentPayload).displayName === "string" &&
-    typeof (value as NativeOpenDocumentPayload).contents === "string" &&
-    ((value as NativeOpenDocumentPayload).bytes === undefined ||
-      Array.isArray((value as NativeOpenDocumentPayload).bytes))
-  );
-}
-
-async function writeNativeTextFile(path: string, contents: string, createNew = false): Promise<void> {
-  const { writeTextFile } = await import("@tauri-apps/plugin-fs");
-  if (createNew) await writeTextFile(path, contents, { createNew: true });
-  else await writeTextFile(path, contents);
-}
-
-async function writeNativeBinaryFile(path: string, bytes: Uint8Array, createNew = false): Promise<void> {
-  const { writeFile } = await import("@tauri-apps/plugin-fs");
-  if (createNew) await writeFile(path, bytes, { createNew: true });
-  else await writeFile(path, bytes);
-}
-
-function ensureChemDraftFileExtension(path: string): string {
-  return /\.(chemdraft|cdxml|cdx)$/i.test(path) ? path : `${path}.chemdraft`;
-}
-
-function ensureExportFileExtension(path: string, extensions: readonly string[]): string {
-  if (extensions.length === 0) {
-    return path;
-  }
-  const escapedExtensions = extensions.map((extension) => extension.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-  const extensionPattern = new RegExp(`\\.(${escapedExtensions.join("|")})$`, "i");
-  return extensionPattern.test(path) ? path : `${path}.${extensions[0]}`;
-}
-
-export function documentTabPathKey(path: string, platform = detectDesktopShortcutPlatform()): string {
-  const key = path.replace(/\\/g, "/");
-  return platform === "windows" ? key.toLowerCase() : key;
-}
-
-export function nativePathBasename(path: string): string {
-  return path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
-}
-
-async function resolveNativePathBasename(path: string): Promise<string> {
-  return await basename(path).catch(() => undefined) ?? nativePathBasename(path);
-}
-
-export function nativePathDirname(path: string): string | undefined {
-  const normalized = path.replace(/\\/g, "/").replace(/\/+$/, "");
-  const separatorIndex = normalized.lastIndexOf("/");
-  if (separatorIndex <= 0) {
-    return undefined;
-  }
-  return normalized.slice(0, separatorIndex);
-}
-
-export function nativePathJoin(directory: string | undefined, filename: string): string | undefined {
-  if (!directory) {
-    return undefined;
-  }
-  return `${directory.replace(/[\\/]+$/, "")}/${filename}`;
-}
-
-export function nativePathWithBasename(path: string | undefined, filename: string): string | undefined {
-  return nativePathJoin(path ? nativePathDirname(path) : undefined, filename);
-}
-
-function downloadText(filename: string, contents: string, mimeType: string): void {
-  downloadBlob(filename, new Blob([contents], { type: mimeType }));
-}
-
-function downloadBlob(filename: string, blob: Blob): void {
-  const url = URL.createObjectURL(blob);
-  const anchor = globalThis.document.createElement("a");
-  anchor.href = url;
-  anchor.download = filename;
-  anchor.click();
-  window.setTimeout(() => URL.revokeObjectURL(url), 0);
-}
-
-function createExportFilename(document: ChemDraftDocument, extension: string, savedDocumentPath?: string): string {
-  const stem = stripExportFileExtension(collapseRepeatedFileExtension(
-    savedDocumentPath ? nativePathBasename(savedDocumentPath) : document.title, DOCUMENT_SAVE_EXTENSIONS));
-  const baseName = stem.trim().replace(/[^a-z0-9._-]+/gi, "-") || "Untitled";
-  // The dialog contract caps filenames at 256 UTF-16 units. The sanitized stem is
-  // ASCII, so slicing it cannot split a surrogate pair. Preserve the full extension.
-  return `${baseName.slice(0, 256 - extension.length - 1)}.${extension}`;
-}
-
-function arrayBufferFromBytes(bytes: Uint8Array): ArrayBuffer {
-  const buffer = new ArrayBuffer(bytes.byteLength);
-  new Uint8Array(buffer).set(bytes);
-  return buffer;
-}
-
-/**
- * The status line for a completed run.
- *
- * Counts what declined rather than only what succeeded: "46 properties" beside a silent decline reads
- * as a complete answer, which is the impression docs/plans/PLANS.md §10 spends a paragraph warning against.
- */
-function formatAnalysisRunStatus(run: AnalysisRun): string {
-  const computed = run.results.filter((result) => result.status === "ok").length;
-  // Two different words for two different things: "declined" is a capability gap (Crippen has no
-  // sodium parameters), "not applicable" is a method whose claim does not fit this structure (a
-  // molecule with no nitrogen cannot lose ammonia). Collapsing them makes an ordinary analysis read
-  // as though something went wrong.
-  const declined = run.results.filter((result) => result.status === "unsupported").length;
-  const inapplicable = run.results.filter((result) => result.status === "not-applicable").length;
-  if (computed === 0) {
-    return run.warnings[0]?.message ?? "Analysis produced no results";
-  }
-  const parts = [`${computed} propert${computed === 1 ? "y" : "ies"}`];
-  if (declined > 0) parts.push(`${declined} declined`);
-  if (inapplicable > 0) parts.push(`${inapplicable} not applicable`);
-  return `Analyzed: ${parts.join(", ")}`;
-}
-
-function formatAnalysisStatus(analysis: StructureAnalysisResult): string {
-  const formula = analysis.properties.formula ?? "formula unavailable";
-  const mass = analysis.properties.averageMass ? `, avg mass ${analysis.properties.averageMass.toFixed(3)}` : "";
-  const warningText = analysis.validation.warnings.length > 0 ? ` with ${analysis.validation.warnings.length} warning(s)` : "";
-  return `Validated ${formula}${mass}${warningText}`;
-}
-
-export function nativePlaceholderAtomStatus(labels: readonly string[]): string | undefined {
-  if (labels.length === 0) {
-    return undefined;
-  }
-  const placeholderAtoms = labels
-    .map((label) => `[*] for "${label}"`)
-    .join(", ");
-  return `${labels.length} placeholder atom${labels.length === 1 ? "" : "s"} (${placeholderAtoms}); formula and properties kept from the drawing`;
-}
-
-function findDocumentObject(document: ChemDraftDocument, objectId: string): DocumentObject | undefined {
-  for (const page of document.pages) {
-    const object = page.objects.find((candidate) => candidate.id === objectId);
-    if (object) {
-      return object;
-    }
-  }
-
-  return undefined;
-}
-
-function atomLabelUndoLabel(
-  sourceDocument: ChemDraftDocument,
-  resultTarget: NativeMoleculeDeleteTarget | undefined,
-  label: string,
-  relabelUndoLabel = "Edit Atom Label"
-): string {
-  const sourceObject = resultTarget?.kind === "atom"
-    ? findDocumentObject(sourceDocument, resultTarget.objectId)
-    : undefined;
-  const attachedSubstituent = sourceObject?.type === "molecule" && resultTarget?.kind === "atom" &&
-    !sourceObject.atoms.some((atom) => atom.id === resultTarget.atomId);
-  return attachedSubstituent
-    ? `Add ${normalizeNativeAtomElementLabel(label)} substituent`
-    : relabelUndoLabel;
-}
-
-function nativeTextObjectLabel(document: ChemDraftDocument, objectId: string): string {
-  const object = findDocumentObject(document, objectId);
-  return object?.type === "text" ? object.text : "";
-}
-
-function selectedNativeTextObjectLabel(document: ChemDraftDocument): string {
-  const objectId = document.selection.objectIds[0];
-  return objectId ? nativeTextObjectLabel(document, objectId) : "";
-}
-
-function agentObjectSummary(object: DocumentObject): AgentSnapshot["objects"][number] {
-  return {
-    id: object.id,
-    type: object.type,
-    x: object.x,
-    y: object.y,
-    width: object.width,
-    height: object.height,
-    atomCount: object.type === "molecule" ? object.atoms.length : undefined,
-    bondCount: object.type === "molecule" ? object.bonds.length : undefined
-  };
-}
-
-function resolveAgentPointInDocument(
-  target: AgentPointTarget,
-  document: ChemDraftDocument,
-  pageRect: Pick<DOMRect, "left" | "top">,
-  scale: number
-): AgentResolvedPoint {
-  if ("page" in target) {
-    return {
-      page: target.page,
-      client: pageToClient(target.page, { pageRect, scale }),
-      target,
-      source: "page"
-    };
-  }
-
-  if ("client" in target) {
-    return {
-      page: clientToPage(target.client, { pageRect, scale }),
-      client: target.client,
-      target,
-      source: "client"
-    };
-  }
-
-  if ("objectId" in target) {
-    const object = findDocumentObject(document, target.objectId);
-    if (!object) {
-      throw new Error(`Agent bridge could not resolve object "${target.objectId}".`);
-    }
-    const pagePoint = agentObjectAnchorPoint(object, target.anchor ?? "center");
-    return {
-      page: pagePoint,
-      client: pageToClient(pagePoint, { pageRect, scale }),
-      target,
-      source: "object"
-    };
-  }
-
-  if ("atom" in target) {
-    const object = findDocumentObject(document, target.atom.objectId);
-    if (object?.type !== "molecule") {
-      throw new Error(`Agent bridge could not resolve molecule "${target.atom.objectId}".`);
-    }
-    const atom = object.atoms.find((candidate) => candidate.id === target.atom.atomId);
-    if (!atom) {
-      throw new Error(`Agent bridge could not resolve atom "${target.atom.atomId}".`);
-    }
-    const pagePoint = { x: atom.x, y: atom.y };
-    return {
-      page: pagePoint,
-      client: pageToClient(pagePoint, { pageRect, scale }),
-      target,
-      source: "atom"
-    };
-  }
-
-  const object = findDocumentObject(document, target.bond.objectId);
-  if (object?.type !== "molecule") {
-    throw new Error(`Agent bridge could not resolve molecule "${target.bond.objectId}".`);
-  }
-  const bond = object.bonds.find((candidate) => candidate.id === target.bond.bondId);
-  if (!bond) {
-    throw new Error(`Agent bridge could not resolve bond "${target.bond.bondId}".`);
-  }
-  const fromAtom = object.atoms.find((candidate) => candidate.id === bond.fromAtomId);
-  const toAtom = object.atoms.find((candidate) => candidate.id === bond.toAtomId);
-  if (!fromAtom || !toAtom) {
-    throw new Error(`Agent bridge could not resolve atoms for bond "${target.bond.bondId}".`);
-  }
-  const pagePoint = target.bond.anchor === "from"
-    ? { x: fromAtom.x, y: fromAtom.y }
-    : target.bond.anchor === "to"
-      ? { x: toAtom.x, y: toAtom.y }
-      : { x: (fromAtom.x + toAtom.x) / 2, y: (fromAtom.y + toAtom.y) / 2 };
-  return {
-    page: pagePoint,
-    client: pageToClient(pagePoint, { pageRect, scale }),
-    target,
-    source: "bond"
-  };
-}
-
-function agentObjectAnchorPoint(object: DocumentObject, anchor: AgentObjectAnchor): AgentPoint {
-  if (anchor === "topLeft") {
-    return { x: object.x, y: object.y };
-  }
-  if (anchor === "topRight") {
-    return { x: object.x + object.width, y: object.y };
-  }
-  if (anchor === "bottomLeft") {
-    return { x: object.x, y: object.y + object.height };
-  }
-  if (anchor === "bottomRight") {
-    return { x: object.x + object.width, y: object.y + object.height };
-  }
-
-  return {
-    x: object.x + object.width / 2,
-    y: object.y + object.height / 2
-  };
-}
-
-function moleculeDrawingPrimitive(object: MoleculeObject): "single-bond" | undefined {
-  return object.style.drawingPrimitive === "single-bond" && object.atoms.length === 2 ? "single-bond" : undefined;
-}
-
-function mechanismArrowKindForToolCommand(commandId: string): "full-headed" | "half-headed" | undefined {
-  if (commandId === "tool.mechanismArrow") {
-    return "full-headed";
-  }
-  if (commandId === "tool.mechanismFishhook") {
-    return "half-headed";
-  }
-  return undefined;
-}
-
-/** The charge/electron mark under the pointer, as an electron-push endpoint. */
-function chargeMarkEndpointAtPoint(
-  document: ChemDraftDocument,
-  point: ClientPoint
-): MechanismArrowEndpoint | undefined {
-  const hitPaddingPx = 4;
-  const mark = document.pages[0]?.objects.find((object) =>
-    object.type === "electron-mark" &&
-    point.x >= object.x - hitPaddingPx && point.x <= object.x + object.width + hitPaddingPx &&
-    point.y >= object.y - hitPaddingPx && point.y <= object.y + object.height + hitPaddingPx
-  );
-  return mark ? { kind: "object", objectId: mark.id } : undefined;
-}
-
-function chargeValueForToolCommand(commandId: string): NativeElectronMarkSpec | undefined {
-  switch (commandId) {
-    // The group button acts as its most-used member: the circled anion.
-    case "tool.charge":
-      return { kind: "charge", charge: -1 };
-    case "tool.plus":
-      return { kind: "charge", charge: 1 };
-    case "tool.minus":
-      return { kind: "charge", charge: -1 };
-    case "tool.plusPlain":
-      return { kind: "charge", charge: 1, chargeStyle: "plain" };
-    case "tool.minusPlain":
-      return { kind: "charge", charge: -1, chargeStyle: "plain" };
-    case "tool.radicalCation":
-      return { kind: "charge", charge: 1, radical: true };
-    case "tool.radicalAnion":
-      return { kind: "charge", charge: -1, radical: true };
-    case "tool.radical":
-      return { kind: "radical-dot" };
-    case "tool.lonePair":
-      return { kind: "lone-pair" };
-    default:
-      return undefined;
-  }
-}
-
-function objectStyleResultStatus(commandId: string, fallback: string): string {
-  const wave = objectWaveForCommand(commandId);
-  if (wave) return `Wave ${wave.setting} set to ${wave.value}${wave.setting === "smoothness" ? "%" : " px"}`;
-  const electron = electronMarkStyleCommands.find(command => command.id === commandId);
-  if (electron) return `Electron mark ${electron.property} set to ${electron.property === "size" ? electron.value : electron.value.toFixed(2)} px`;
-  return fallback;
-}
-
-export function electronMarkSpecStatusNoun(spec: NativeElectronMarkSpec, placedCharge?: number): string {
-  if (spec.kind === "radical-dot") {
-    return "radical electron";
-  }
-  if (spec.kind === "lone-pair") {
-    return "lone pair";
-  }
-  // The spec carries only the ±1 increment; `placedCharge` is the stacked total on the mark after
-  // the commit. A multi-magnitude mark is named with its numeral ("positive charge 2+"), matching
-  // what the layout-engine charge fragment draws.
-  const charge = placedCharge ?? spec.charge;
-  const magnitude = Math.abs(charge);
-  const suffix = magnitude > 1 ? ` ${magnitude}${charge > 0 ? "+" : "-"}` : "";
-  if (spec.radical) {
-    return `${charge > 0 ? "radical cation" : "radical anion"}${suffix}`;
-  }
-  return `${charge > 0 ? "positive charge" : "negative charge"}${suffix}`;
-}
-
-function atomHasImplicitHydrogen(molecule: MoleculeObject, atom: MoleculeAtom): boolean {
-  const element = nativeElementFromAtomLabel(atom.element);
-  if (!element || element === "H" || atom.labelLiteral === true) return false;
-  // The hydrogens the drawn label shows (layout-engine, AGENTS.md §9): a stated count where the atom
-  // has one; else none for a carbon bonded only datively.
-  return (atomDrawnHydrogenCount(atom, molecule.bonds, molecule.atoms) ?? 0) > 0;
-}
-
-function moleculeAriaLabel(object: MoleculeObject): string {
-  if (object.chemistry?.formula) {
-    return `Molecule ${object.chemistry.formula}`;
-  }
-
-  if (object.structure.length <= 40 && !object.structure.includes("\n")) {
-    return `Molecule ${object.structure}`;
-  }
-
-  return `Molecule ${object.structureFormat}`;
-}
-
-function isNativeMoleculeGraph(object: MoleculeObject): boolean {
-  return object.atoms.length > 0;
-}
-
-function formatValidationFailure(analysis: StructureAnalysisResult): string {
-  const firstError = analysis.validation.errors[0] ?? analysis.validation.warnings[0];
-  return firstError ? `Validation unavailable: ${firstError.message}` : "Validation unavailable";
-}
-
-/** Host-owned presentation of the adapter result; no chemistry is derived at this UI boundary. */
-function validationResultReport(analysis: StructureAnalysisResult): PluginPanelReport {
-  const rows = [
-    { label: "Status", value: analysis.validation.valid ? "Valid" : "Invalid" },
-    { label: "Formula", value: analysis.properties.formula ?? "Unavailable" },
-    {
-      label: "Average mass",
-      value: analysis.properties.averageMass === undefined ? "Unavailable" : analysis.properties.averageMass.toFixed(3)
-    },
-    {
-      label: "Exact mass",
-      value: analysis.properties.exactMass === undefined ? "Unavailable" : analysis.properties.exactMass.toFixed(5)
-    },
-    {
-      label: "Total charge",
-      value: analysis.properties.totalCharge === undefined ? "Unavailable" : String(analysis.properties.totalCharge)
-    },
-    { label: "Atoms", value: analysis.properties.atomCount === undefined ? "Unavailable" : String(analysis.properties.atomCount) },
-    { label: "Bonds", value: analysis.properties.bondCount === undefined ? "Unavailable" : String(analysis.properties.bondCount) }
-  ];
-  const notices = [
-    ...analysis.validation.errors,
-    ...analysis.validation.warnings,
-    ...analysis.warnings
-  ].filter(
-    (notice, index, all) =>
-      all.findIndex((candidate) => candidate.code === notice.code && candidate.message === notice.message) === index
-  );
-
-  return {
-    title: "Validation Result",
-    sections: [
-      { kind: "keyValue", title: "Selected structure", rows },
-      ...(notices.length > 0
-        ? [
-            {
-              kind: "table" as const,
-              title: "Warnings and errors",
-              columns: ["Severity", "Code", "Message"],
-              rows: notices.map((notice) => [notice.severity, notice.code, notice.message])
-            }
-          ]
-        : [{ kind: "text" as const, body: "No validation warnings or errors were reported." }])
-    ]
-  };
-}
-
-/** Proposal-window state once a native open settles: open only if it succeeded and work remains. */
-export function proposalReviewAfterOpen(
-  current: { pending: number; windowOpen: boolean },
-  opened: boolean
-): { pending: number; windowOpen: boolean } {
-  return { ...current, windowOpen: opened && current.pending > 0 };
-}
-
-/** Run a native window open; resolve whether it succeeded, reporting a failure through `onError`. */
-export async function settleAnalysisWindowOpen(
-  open: () => Promise<void>,
-  onError: (message: string) => void
-): Promise<boolean> {
-  try {
-    await open();
-    return true;
-  } catch (error) {
-    onError(error instanceof Error ? error.message : String(error));
-    return false;
-  }
-}
-
-export function proposalWindowLifecycle(
-  previousCount: number,
-  currentCount: number
-): "idle" | "open" | "update" | "close" {
-  if (currentCount <= 0) return previousCount > 0 ? "close" : "idle";
-  return previousCount <= 0 || currentCount > previousCount ? "open" : "update";
 }

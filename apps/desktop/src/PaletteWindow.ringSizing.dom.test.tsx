@@ -71,10 +71,12 @@ it.each(["macos", "windows"] as const)(
     let workAreaHeight = 560;
     const invoke = vi.fn((command: string, payload: unknown) => {
       if (command === "current_window_logical_work_area") {
-        return { left: 0, top: 24, right: 960, bottom: 24 + workAreaHeight };
+        const bounds = { left: 0, top: 24, right: 960, bottom: 24 + workAreaHeight };
+        return platform === "windows" ? { ...bounds, physicalHeight: workAreaHeight } : bounds;
       }
       if (command === "resize_toolset_window") {
-        frame = payload as typeof legacySize;
+        const size = payload as typeof legacySize & { physicalSize?: typeof legacySize };
+        frame = platform === "windows" ? size.physicalSize! : size;
         return frame;
       }
       if (command === "plugin:window|inner_size") return frame;
@@ -114,7 +116,8 @@ it.each(["macos", "windows"] as const)(
         expect(getComputedStyle(controls).maxHeight).toBe("none");
         expect(getComputedStyle(body).overflowY).toBe("auto");
         expect(body.style.maxHeight).toBe(`${workAreaHeight}px`);
-        expect(invoke).toHaveBeenCalledWith("resize_toolset_window", { width: 339, height: expectedHeight });
+        const size = { width: 339, height: expectedHeight };
+        expect(invoke).toHaveBeenCalledWith("resize_toolset_window", platform === "windows" ? { ...size, physicalSize: size } : size);
         expect([window.innerWidth, window.innerHeight]).toEqual([339, expectedHeight]);
       } finally {
         await act(async () => root.unmount());

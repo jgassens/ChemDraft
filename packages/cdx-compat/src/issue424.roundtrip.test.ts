@@ -372,6 +372,20 @@ describe("issue #424: chemistry invariants through a plain Save As of a whole sc
       current = reopened;
     }
   });
+
+  it("keeps a well-formed abbreviation's chemistry (CCO) through a visible Save As", async () => {
+    const wellFormed = '<CDXML><page id="1"><fragment id="2"><n id="3" p="100 100"/>' +
+      '<n id="9" p="130 100" NodeType="Fragment"><fragment id="19">' +
+      '<n id="21" p="150 100"/><n id="20" p="170 100" Element="8"/><n id="25" p="120 100" NodeType="ExternalConnectionPoint"/>' +
+      '<b id="22" B="21" E="20"/><b id="26" B="25" E="21"/></fragment><t><s>OMe</s></t></n>' +
+      '<b id="4" B="3" E="9"/></fragment></page></CDXML>';
+    const original = objectsOf<MoleculeObject>(open(wellFormed), "molecule")[0]!;
+    expect(original.atoms).toHaveLength(3);
+    expect(await canonical(original)).toBe("CCO");
+    const reopened = objectsOf<MoleculeObject>(saveAsWithoutPayload(open(wellFormed)).reopened, "molecule")[0]!;
+    expect(reopened.atoms).toHaveLength(3);
+    expect(await canonical(reopened)).toBe("CCO");
+  });
 });
 
 describe("issue #424: malformed input fails safely", () => {

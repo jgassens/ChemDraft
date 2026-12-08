@@ -5,7 +5,7 @@
 // move paths; the final describe block is the control for mark drags, which keep today's policy.
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyPatch, type ChemDraftDocument, type ElectronMarkObject,
   type MoleculeAtom, type MoleculeObject } from "@chemdraft/chem-core";
 import { nativeMoleculeRings, transformPointForObject } from "@chemdraft/layout-engine";
@@ -17,7 +17,10 @@ import { DOM_COMMAND_EVENT } from "./window-manager";
 import { ammoniumElectronMarkDropFixture, dropMark, dropMolecule, electronMarkDropFixture,
   fourBondNitrogenElectronMarkDropFixture, threeAtomChainElectronMarkFixture } from "./testSupport/electronMarkDropFixture";
 import { MemoryStorage } from "./testSupport/memoryStorage";
+import { installDomRdkitLoader } from "./testSupport/rdkitIdentity";
 
+vi.mock("./rdkitWasmLoader", () => ({ registerRdkitWasmLoader: vi.fn() }));
+beforeAll(() => installDomRdkitLoader());
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 class TestResizeObserver { observe() {} unobserve() {} disconnect() {} }
 
@@ -546,6 +549,10 @@ describe.each(["macos", "windows"] as const)("charge always follows its atom (%s
       await mount(workflow.selectDocumentObjects(charged.document, charged.document.pages[0].id, [charged.moleculeId]));
       const before = snapshot();
       await command("structure.cleanup2d");
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(status()).toBe("Cleaned up selected structure");
+      });
       const after = snapshot();
       expectAtomMoved(before, after, charged, 0.5);
       expectKeptThrough(before, after, charged, 1);

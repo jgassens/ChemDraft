@@ -1,6 +1,10 @@
-import { describe, expect, it } from "vitest";
-import { type ChemDraftDocument, type MoleculeAtom, type MoleculeObject } from "@chemdraft/chem-core";
-import { nativeAtomLabelReading } from "@chemdraft/layout-engine";
+import { beforeAll, describe, expect, it } from "vitest";
+import { serializeDocument, type ChemDraftDocument, type MoleculeAtom, type MoleculeObject } from "@chemdraft/chem-core";
+import { atomProblem, nativeSingleBondGraphMetadata, nativeSingleBondGraphSmiles } from "@chemdraft/document-workflow-core";
+import { exportDocumentToSvg } from "@chemdraft/export-engine";
+import { atomDisplayLabel, nativeAtomLabelReading } from "@chemdraft/layout-engine";
+import { computeStructureIdentifiers } from "@chemdraft/rdkit-adapter/identifiers";
+import { installNodeRdkitModuleLoader } from "@chemdraft/rdkit-adapter/node";
 import { abbreviationBondedSpellings, bondedElementLabelMeaning } from "@chemdraft/template-library";
 import {
   applyNativeAtomElementTarget,
@@ -10,11 +14,13 @@ import {
   commitNativeAtomLabelTarget,
   convertNativeTextObjectToAtom,
   convertNativeTextObjectToAtomLabel,
+  createNativeSavePayload,
   createPhase4Document,
   finishNativeAtomLabelEdit,
   insertNativeSingleBondMolecule,
   insertNativeTemplateMolecule,
-  insertNativeTextObject
+  insertNativeTextObject,
+  nativeMoleculeInvalidAtomStates
 } from "./documentWorkflow";
 
 // Relabelling an existing atom with typed text: an element symbol with a charge ("Zn2+", "N+")
@@ -258,5 +264,76 @@ describe("a charged label the atom cannot hold is refused and changes nothing", 
     for (const label of ["N", "O", "Ac", "Ts", "NH4+", "OMe", "Zn"]) {
       expect(chargedAtomRelabelRefusal(atomIn(document, atom.id), molecule(document), label)).toBeUndefined();
     }
+  });
+});
+
+describe("a label that shows a charge other than the one the atom stores", () => {
+  beforeAll(() => installNodeRdkitModuleLoader());
+
+  const unknown = (text: string) => `${text} isn't an element or a known group.`;
+  const stated = (a: number, b: number) => `The label states formal charge ${a}, but the atom stores formal charge ${b}.`;
+  const reasons = (document: ChemDraftDocument, atomId: string) =>
+    nativeMoleculeInvalidAtomStates(molecule(document)).filter(state => state.atomId === atomId).map(state => state.invalidReason);
+  const commit = (document: ChemDraftDocument, target: ReturnType<typeof ethane>["target"], text: string) =>
+    commitNativeAtomLabelTarget(document, target, text, { literal: true, replaceElement: true }).document;
+
+  it.each([
+    ["O- then NH3+", ["O-", "NH3+"], "NH3+", -1, `${unknown("NH3+")} ${stated(1, -1)}`],
+    ["neutral then NH3+", ["NH3+"], "NH3+", 0, `${unknown("NH3+")} ${stated(1, 0)}`],
+    ["neutral then NH4+", ["NH4+"], "NH4+", 0, `${unknown("NH4+")} ${stated(1, 0)}`],
+    ["neutral then O-", ["O-"], "O", -1, undefined],
+    ["O- then NH3", ["O-", "NH3"], "NH3", -1,
+      "NH3 puts 4 bonds on N (1 from bonds to other atoms + 3 H); N with charge -1 normally makes 2."],
+    ["neutral then OMe-", ["OMe-"], "OMe-", 0, `${unknown("OMe-")} ${stated(-1, 0)}`]
+  ] as const)("%s keeps the stored text and charge and reports the exact reason", (_name, texts, element, charge, reason) => {
+    const { document, atom, target } = ethane();
+    const committed = texts.reduce<ChemDraftDocument>((current, text) => commit(current, target, text), document);
+    expect(atomIn(committed, atom.id)).toMatchObject({ element, formalCharge: charge });
+    expect(reasons(committed, atom.id)).toEqual(reason === undefined ? [] : [reason]);
+  });
+
+  it.each([["NH3+", 1], ["Zn2+", -1]] as const)("a stored %s at charge %d adds no sentence", (text, charge) => {
+    const { document, atom } = ethane();
+    const stored = withAtom(document, atom.id, { element: text, formalCharge: charge, labelLiteral: true });
+    expect(atomIn(stored, atom.id)).toMatchObject({ element: text, formalCharge: charge, labelLiteral: true });
+    expect(reasons(stored, atom.id)).toEqual([unknown(text)]);
+  });
+
+  it("badges the same stored mismatch with or without a typed-label flag", () => {
+    const { document, atom } = ethane();
+    const stored = withAtom(document, atom.id, { element: "NH3+", formalCharge: -1 });
+    expect(atomIn(stored, atom.id).labelLiteral).toBeUndefined();
+    expect(reasons(stored, atom.id)).toEqual([`${unknown("NH3+")} ${stated(1, -1)}`]);
+  });
+
+  it("computing the badge changes no chemistry, bytes or drawing, and no export draws it", async () => {
+    const { document, atom, target } = ethane();
+    const committed = ["O-", "NH3+"].reduce<ChemDraftDocument>((current, text) => commit(current, target, text), document);
+    const mol = molecule(committed);
+    const atoms = structuredClone(mol.atoms), bonds = structuredClone(mol.bonds);
+    const smilesOf = async () => (await computeStructureIdentifiers(nativeSingleBondGraphSmiles(mol.atoms, mol.bonds)))?.smiles;
+    const snapshot = () => ({ json: serializeDocument(committed), save: createNativeSavePayload(structuredClone(committed)).contents });
+    const metadata = nativeSingleBondGraphMetadata(mol.atoms, mol.bonds);
+    expect(metadata).toMatchObject({ formula: "CH3", atomCount: 2, bondCount: 1, totalCharge: -1 });
+    const smilesBefore = await smilesOf();
+    expect(smilesBefore).toBeTruthy();
+    const before = snapshot();
+    const label = atomDisplayLabel(mol.atoms.find(a => a.id === atom.id)!, mol.bonds, undefined, mol.atoms);
+    expect(label).toBe("NH3+-");
+    const states = nativeMoleculeInvalidAtomStates(mol);
+    const problem = atomProblem(mol, atom.id);
+    expect(states.filter(state => state.atomId === atom.id)).toHaveLength(1);
+    expect(problem!.explanation).toContain(stated(1, -1));
+    expect(mol.atoms).toEqual(atoms);
+    expect(mol.bonds).toEqual(bonds);
+    expect(nativeSingleBondGraphMetadata(mol.atoms, mol.bonds)).toEqual(metadata);
+    const smilesAfter = await smilesOf();
+    expect(smilesAfter).toBe(smilesBefore);
+    expect(snapshot()).toEqual(before);
+    expect(atomDisplayLabel(mol.atoms.find(a => a.id === atom.id)!, mol.bonds, undefined, mol.atoms)).toBe("NH3+-");
+    const svg = exportDocumentToSvg(committed, { includeWarnings: true }).contents;
+    expect(svg).toContain(`data-object-id="${mol.id}"`);
+    expect(svg).not.toContain("data-invalid-atom-id");
+    expect(svg).not.toContain(stated(1, -1));
   });
 });

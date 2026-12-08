@@ -7,7 +7,7 @@ import { DefaultNativeTextStyle } from "@chemdraft/chem-core";
 import type { ArtInspectorEffectKind } from "./artInspectorModel";
 import { objectCustomColorCommandId, objectEffectColorCommandId } from "./commands";
 import {
-  popoverWorkAreaAt, setCurrentWindowLogicalPosition, showCurrentToolsetPopoverWindow,
+  popoverWorkAreaAt, setCurrentContentWindowSize, setCurrentWindowLogicalPosition, showCurrentToolsetPopoverWindow,
   type ToolsetArtStylePayload, type ToolsetPopoverContentPayload, type ToolsetTextStylePayload
 } from "./window-manager";
 import { PalettePopoverWindow } from "./PalettePopoverWindow";
@@ -27,6 +27,7 @@ vi.mock("./window-manager", async (importOriginal) => ({
   listenForToolsetPopoverDismiss: async (handler: typeof bridge.dismiss) => { bridge.dismiss = handler; return () => {}; },
   requestToolsetPopoverContent: vi.fn(async () => undefined), requestToolsetTextStyle: vi.fn(async () => undefined),
   setCurrentWindowLogicalSize: vi.fn(async () => undefined), setCurrentWindowLogicalPosition: vi.fn(async () => undefined),
+  setCurrentContentWindowSize: vi.fn(async () => undefined),
   popoverWorkAreaAt: vi.fn(async () => undefined),
   showCurrentToolsetPopoverWindow: vi.fn(async () => true),
   sendPaletteCommandPreview: bridge.preview, sendPaletteCommandCommit: bridge.commit,
@@ -108,10 +109,15 @@ describe("native palette color targets", () => {
   it.each([1, 1.25, 1.5])("keeps the Effect color popover inside the work area near the taskbar at scale %s", async (scale) => {
     const workArea = { left: 0, top: 0, right: 2304, bottom: 1296, scale };
     vi.mocked(popoverWorkAreaAt).mockResolvedValue(workArea);
+    // Windows with no Text scaling: the page ratio is the monitor's scale.
+    vi.stubGlobal("devicePixelRatio", scale);
     const measured = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
       { x: 0, y: 0, left: 0, top: 0, width: 252, height: 187, right: 252, bottom: 187, toJSON: () => ({}) } as DOMRect
     );
     try {
+      act(() => root.unmount());
+      root = createRoot(container);
+      await act(async () => root.render(createElement(PalettePopoverWindow, { toolsetId: "core.art", prewarm: true, platform: "windows" })));
       const swatch = { left: 1500, top: 1182, right: 1522, bottom: 1204 };
       await act(async () => bridge.content!({
         toolsetId: "core.art", kind: "artColor", effectKind: "shadow", openedAt: 1, generation: 1,
@@ -132,6 +138,7 @@ describe("native palette color targets", () => {
       expect(popoverWorkAreaAt).toHaveBeenCalledWith(1511, 1193, "core.art");
     } finally {
       measured.mockRestore();
+      vi.unstubAllGlobals();
     }
   });
   // A resize-driven placement awaiting the monitor query must not land after a newer open and move
@@ -152,11 +159,12 @@ describe("native palette color targets", () => {
     vi.mocked(popoverWorkAreaAt).mockImplementation((x) => x === 111
       ? new Promise<typeof area>(resolve => { releaseFirstArea = () => resolve(area); })
       : Promise.resolve(area));
+    vi.stubGlobal("devicePixelRatio", 1);
     try {
-      // A fresh window, so the size effect sees the ResizeObserver stub.
+      // A fresh Windows window, so the size effect sees the ResizeObserver stub.
       act(() => root.unmount());
       root = createRoot(container);
-      await act(async () => root.render(createElement(PalettePopoverWindow, { toolsetId: "core.art", prewarm: true })));
+      await act(async () => root.render(createElement(PalettePopoverWindow, { toolsetId: "core.art", prewarm: true, platform: "windows" })));
       const first = { left: 100, top: 100, right: 122, bottom: 122 };
       const second = { left: 500, top: 300, right: 522, bottom: 322 };
       await act(async () => bridge.content!({
@@ -164,10 +172,15 @@ describe("native palette color targets", () => {
         anchor: { x: first.left, y: first.bottom + 4, rect: first }
       } as ToolsetPopoverContentPayload));
       await flush();
-      // The first popover resizes; its placement waits on the (slow) monitor query.
+      // The first popover grows and resizes; its placement waits on the (slow) monitor query. On
+      // Windows only a changed measurement places the window before the reveal shows it.
       expect(resized.length).toBeGreaterThan(0);
+      measured.mockReturnValue(
+        { x: 0, y: 0, left: 0, top: 0, width: 252, height: 230, right: 252, bottom: 230, toJSON: () => ({}) } as DOMRect
+      );
       act(() => resized.forEach(callback => callback()));
       await flush();
+      expect(vi.mocked(setCurrentContentWindowSize).mock.lastCall).toEqual([{ width: 252, height: 230 }, 1]);
       // A newer open on another control places itself while that query is still pending.
       await act(async () => bridge.content!({
         toolsetId: "core.art", kind: "artColor", openedAt: 2, generation: 2,
@@ -189,9 +202,10 @@ describe("native palette color targets", () => {
   // The reveal of an opening and a resize placement of the SAME opening race for the monitor query.
   // The resize started later, so it measured the newer size: the reveal must not write its older
   // position over it, and the popover shows only once the winning position write has settled.
+  // On Windows the resize passes the pre-show measurement gate first (a changed measurement only).
   describe.each([false, true])("a reveal superseded by a same-opening resize (dismissed while pending: %s)", (dismiss) => {
-    it(dismiss ? "never shows a popover dismissed while the newer placement is pending"
-      : "writes no stale position and shows once after the newest placement", async () => {
+    it.each(["macos", "windows"] as const)(dismiss ? "never shows a popover dismissed while the newer placement is pending on %s"
+      : "writes no stale position and shows once after the newest placement on %s", async (platform) => {
       const resized: Array<() => void> = [];
       vi.stubGlobal("ResizeObserver", class {
         constructor(callback: () => void) { resized.push(callback); }
@@ -214,11 +228,13 @@ describe("native palette color targets", () => {
           await new Promise<void>(resolve => { finishNewerWrite = resolve; });
         }
       });
+      // Windows with no Text scaling, as the newer-opening race: the page ratio is the monitor's scale.
+      if (platform === "windows") vi.stubGlobal("devicePixelRatio", 1);
       try {
         // A prewarmed window, remounted so the size effect sees the ResizeObserver stub.
         act(() => root.unmount());
         root = createRoot(container);
-        await act(async () => root.render(createElement(PalettePopoverWindow, { toolsetId: "core.art", prewarm: true })));
+        await act(async () => root.render(createElement(PalettePopoverWindow, { toolsetId: "core.art", prewarm: true, platform })));
         expect(resized.length).toBeGreaterThan(0);
         const swatch = { left: 500, top: 900, right: 522, bottom: 922 };
         await act(async () => bridge.content!({
@@ -231,6 +247,10 @@ describe("native palette color targets", () => {
         measured.mockReturnValue(box(230));
         act(() => resized.forEach(callback => callback()));
         await flush();
+        // The changed measurement passed the Windows gate and sized the window before the query answers.
+        if (platform === "windows") {
+          expect(vi.mocked(setCurrentContentWindowSize).mock.lastCall).toEqual([{ width: 252, height: 230 }, 1]);
+        }
         releaseArea();
         await vi.waitFor(() => expect(newerWriteStarted).toBe(true));
         await flush();
@@ -252,6 +272,213 @@ describe("native palette color targets", () => {
         vi.mocked(popoverWorkAreaAt).mockImplementation(async () => undefined);
         vi.unstubAllGlobals();
       }
+    });
+  });
+  // The same race at its last boundary. The newest placement's `done` has settled and the reveal has
+  // learned, inside its async helper, that it holds that placement; its own continuation resumes a
+  // tick later. Something that runs in that tick (a dismissal, another resize of this opening) is
+  // seen only by a synchronous check right before the show. The cases find that tick without
+  // reaching into the product: a control opening settles the held write and counts the microtask
+  // turns until the show call, and a fresh opening acts on the last of those turns.
+  describe("a reveal at the boundary between its newest placement and the show", () => {
+    const box = (height: number) =>
+      ({ x: 0, y: 0, left: 0, top: 0, width: 252, height, right: 252, bottom: height, toJSON: () => ({}) } as DOMRect);
+    const positions = () => vi.mocked(setCurrentWindowLogicalPosition).mock.calls.map(([position]) => position);
+    const area = { left: 0, top: 0, right: 1920, bottom: 1040, scale: 1 };
+    type Deferred<T> = { promise: Promise<T>; resolve: (value: T) => void; reject: (reason: Error) => void };
+    const deferred = <T,>(): Deferred<T> => {
+      let resolve: (value: T) => void = () => {};
+      let reject: (reason: Error) => void = () => {};
+      const promise = new Promise<T>((settle, fail) => { resolve = settle; reject = fail; });
+      return { promise, resolve, reject };
+    };
+    // The most microtask turns any wait in these cases may take: the count loop and every wait for a
+    // bridge call share it, so a skipped call fails the case instead of waiting for the test timeout.
+    const MAX_TURNS = 1000;
+    // A bridge mock's calls, in order: `started(n)` settles once the product has made call n and
+    // gives the test that call's reply, which stays pending until the test settles it (or, given
+    // `answer`, is already settled with it). `name` says which mock it is, for a call that never comes.
+    const heldCalls = <T,>(name: string, answer?: () => T) => {
+      const calls: Array<{ started: Deferred<void>; reply: Deferred<T>; began: boolean }> = [];
+      const at = (index: number) => (calls[index] ??= { started: deferred<void>(), reply: deferred<T>(), began: false });
+      let made = 0;
+      return {
+        call: () => {
+          const held = at(made++);
+          held.began = true;
+          held.started.resolve();
+          if (answer) held.reply.resolve(answer());
+          return held.reply.promise;
+        },
+        started: async (index: number) => {
+          const held = at(index);
+          if (!held.began) {
+            // Counts turns beside the wait; at the limit it fails the wait, from inside the caller's `act`.
+            void (async () => {
+              for (let turn = 0; turn < MAX_TURNS && !held.began; turn += 1) await Promise.resolve();
+              if (!held.began) {
+                held.started.reject(new Error(
+                  `${name} call ${index} never came within ${MAX_TURNS} microtask turns`));
+              }
+            })();
+          }
+          await held.started.promise;
+          return at(index).reply;
+        }
+      };
+    };
+    // Microtask turns only, one `await Promise.resolve()` each: no timer runs in these cases.
+    const turns = async (count: number) => {
+      for (let turn = 0; turn < count; turn += 1) await Promise.resolve();
+    };
+    const showCalls = () => vi.mocked(showCurrentToolsetPopoverWindow).mock.calls.length;
+    let restoreMeasurement = () => {};
+    afterEach(() => {
+      restoreMeasurement();
+      vi.mocked(setCurrentWindowLogicalPosition).mockImplementation(async () => undefined);
+      vi.mocked(popoverWorkAreaAt).mockImplementation(async () => undefined);
+      vi.mocked(setCurrentContentWindowSize).mockImplementation(async () => undefined);
+      vi.mocked(showCurrentToolsetPopoverWindow).mockImplementation(async () => true);
+      vi.unstubAllGlobals();
+    });
+    // Mounts a fresh prewarmed window on `platform`, opens the (500,900) swatch at 252 x 187, grows
+    // it to 230 while the monitor query is pending, answers the query and leaves that resize's
+    // (500,666) write held. Every monitor query and position write stays pending until the case
+    // settles it; size writes and the show answer at once, and each call signals its start.
+    async function raceToTheShow(platform: "macos" | "windows") {
+      const resized: Array<() => void> = [];
+      vi.stubGlobal("ResizeObserver", class {
+        constructor(callback: () => void) { resized.push(callback); }
+        observe() {}
+        disconnect() {}
+      });
+      // Windows with no Text scaling, as the newer-opening race: the page ratio is the monitor's scale.
+      if (platform === "windows") vi.stubGlobal("devicePixelRatio", 1);
+      restoreMeasurement();
+      const measured = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(box(187));
+      restoreMeasurement = () => measured.mockRestore();
+      const queries = heldCalls<typeof area>("monitor query");
+      const writes = heldCalls<void>("position write");
+      const sizes = heldCalls<void>("size write", () => undefined);
+      const shows = heldCalls<boolean>("show", () => true);
+      vi.mocked(popoverWorkAreaAt).mockClear().mockImplementation(() => queries.call());
+      vi.mocked(setCurrentWindowLogicalPosition).mockClear().mockImplementation(() => writes.call());
+      vi.mocked(setCurrentContentWindowSize).mockClear().mockImplementation(() => sizes.call());
+      vi.mocked(showCurrentToolsetPopoverWindow).mockClear().mockImplementation(() => shows.call());
+      // A prewarmed window, remounted so the size effect sees the ResizeObserver stub.
+      act(() => root.unmount());
+      root = createRoot(container);
+      await act(async () => root.render(createElement(PalettePopoverWindow, { toolsetId: "core.art", prewarm: true, platform })));
+      expect(resized.length).toBeGreaterThan(0);
+      const swatch = { left: 500, top: 900, right: 522, bottom: 922 };
+      // React commits the opening as the `act` ends; the reveal starts from that commit.
+      await act(async () => bridge.content!({
+        toolsetId: "core.art", kind: "artColor", effectKind: "shadow", openedAt: 1, generation: 1,
+        anchor: { x: swatch.left, y: swatch.bottom + 4, rect: swatch }
+      } as ToolsetPopoverContentPayload));
+      expect(popoverWorkAreaAt).toHaveBeenCalled();
+      // The reveal (252 x 187) is waiting on the monitor query.
+      let firstQuery: Deferred<typeof area> | undefined;
+      await act(async () => { firstQuery = await queries.started(0); });
+      measured.mockReturnValue(box(230));
+      await act(async () => {
+        resized.forEach(callback => callback());
+        // The changed measurement passed the Windows gate and sizes the window before the query answers.
+        if (platform === "windows") await sizes.started(1);
+      });
+      if (platform === "windows") {
+        expect(vi.mocked(setCurrentContentWindowSize).mock.lastCall).toEqual([{ width: 252, height: 230 }, 1]);
+      }
+      let resizeWrite: Deferred<void> | undefined;
+      await act(async () => {
+        firstQuery!.resolve(area);
+        resizeWrite = await writes.started(0);
+      });
+      // The superseded reveal wrote nothing; the resize's write is under way and nothing has shown.
+      expect(positions()).toEqual([{ x: 500, y: 666 }]);
+      expect(showCalls()).toBe(0);
+      return { resized, measured, queries, writes, sizes, shows, resizeWrite: resizeWrite! };
+    }
+    // Settles the held (500,666) write inside one async `act`, then lets one microtask turn pass at
+    // a time until the show call, or until `atTurn` turns have passed. There, before any further
+    // turn, `then` starts (its synchronous part runs at once) and the `act` waits for it. The control
+    // opening and the fresh one share this loop, so the turns they count are the same turns.
+    async function settleTheResizeWrite(write: Deferred<void>, atTurn = Number.POSITIVE_INFINITY,
+      then: () => Promise<void> = async () => {}) {
+      let counted = 0;
+      let shownThen = -1;
+      await act(async () => {
+        write.resolve();
+        while (counted < atTurn && showCalls() === 0 && counted < MAX_TURNS) {
+          await Promise.resolve();
+          counted += 1;
+        }
+        shownThen = showCalls();
+        await then();
+      });
+      return { counted, shownThen };
+    }
+    // The control opening: the turn on which the show call lands once the resize's write settles.
+    async function turnOfTheShow(platform: "macos" | "windows") {
+      const { resizeWrite } = await raceToTheShow(platform);
+      const { counted, shownThen } = await settleTheResizeWrite(resizeWrite);
+      // The turn counted is the show's own: the show had landed when the count loop stopped.
+      expect(shownThen).toBe(1);
+      expect(showCalls()).toBe(1);
+      expect(positions()).toEqual([{ x: 500, y: 666 }]);
+      return counted;
+    }
+
+    it.each(["macos", "windows"] as const)("never shows a popover dismissed after the placement settles on %s", async (platform) => {
+      const showTurn = await turnOfTheShow(platform);
+      const { resizeWrite } = await raceToTheShow(platform);
+      // On the last turn before the show the reveal already holds the newest placement: dismiss it.
+      const { shownThen: shownAtDismissal } = await settleTheResizeWrite(resizeWrite, showTurn - 1, async () => {
+        bridge.dismiss!();
+        // As many turns again as the whole wait from the write to the show.
+        await turns(showTurn);
+      });
+      expect(shownAtDismissal).toBe(0);
+      expect(positions().at(-1)).toEqual({ x: 500, y: 666 });
+      expect(showCurrentToolsetPopoverWindow).not.toHaveBeenCalled();
+    });
+
+    it.each(["macos", "windows"] as const)("waits for a resize queued after the placement settles, then shows once on %s", async (platform) => {
+      const showTurn = await turnOfTheShow(platform);
+      const { resized, measured, queries, writes, sizes, shows, resizeWrite } = await raceToTheShow(platform);
+      let laterArea: Deferred<typeof area> | undefined;
+      // On the last turn before the show the content grows again, to 260.
+      const { shownThen: shownAtResize } = await settleTheResizeWrite(resizeWrite, showTurn - 1, async () => {
+        measured.mockReturnValue(box(260));
+        resized.forEach(callback => callback());
+        // The later placement asks for the work area again; its reply stays held.
+        laterArea = await queries.started(1);
+        if (platform === "windows") await sizes.started(2);
+      });
+      expect(shownAtResize).toBe(0);
+      expect(showCurrentToolsetPopoverWindow).not.toHaveBeenCalled();
+      if (platform === "windows") {
+        expect(vi.mocked(setCurrentContentWindowSize).mock.lastCall).toEqual([{ width: 252, height: 260 }, 1]);
+      }
+      // It writes 900 - 4 - 260 = 636, and that write stays held too.
+      let laterWrite: Deferred<void> | undefined;
+      await act(async () => {
+        laterArea!.resolve(area);
+        laterWrite = await writes.started(1);
+      });
+      expect(positions().at(-1)).toEqual({ x: 500, y: 636 });
+      expect(showCurrentToolsetPopoverWindow).not.toHaveBeenCalled();
+      await act(async () => {
+        laterWrite!.resolve();
+        await shows.started(0);
+        // As many turns again as the whole wait from a write to the show: no second show follows.
+        await turns(showTurn);
+      });
+      expect(showCurrentToolsetPopoverWindow).toHaveBeenCalledTimes(1);
+      const laterWriteCall = vi.mocked(setCurrentWindowLogicalPosition).mock.invocationCallOrder.at(-1)!;
+      expect(vi.mocked(showCurrentToolsetPopoverWindow).mock.invocationCallOrder[0]).toBeGreaterThan(laterWriteCall);
+      expect(positions().at(-1)).toEqual({ x: 500, y: 636 });
+      expect(positions()).not.toContainEqual({ x: 500, y: 709 });
     });
   });
   // The hand port of the work-area query (the release keeps its own work-area helper unchanged),
@@ -287,9 +514,9 @@ describe("native palette color targets", () => {
       // No monitor under the point, or the query fails: this window's own work area at its scale.
       vi.stubGlobal("devicePixelRatio", 1.5);
       answers.boundsAt.mockResolvedValue(null);
-      expect(await actual.popoverWorkAreaAt(9000, 0, "core.art")).toEqual({ left: -1920, top: 24, right: 0, bottom: 1040, scale: 1.5 });
+      expect(await actual.popoverWorkAreaAt(9000, 0, "core.art")).toEqual({ left: -1920, top: 24, right: 0, bottom: 1040, estimatedScale: 1.5 });
       answers.boundsAt.mockRejectedValue(new Error("no monitor"));
-      expect(await actual.popoverWorkAreaAt(9000, 0, "core.art")).toEqual({ left: -1920, top: 24, right: 0, bottom: 1040, scale: 1.5 });
+      expect(await actual.popoverWorkAreaAt(9000, 0, "core.art")).toEqual({ left: -1920, top: 24, right: 0, bottom: 1040, estimatedScale: 1.5 });
       expect(answers.ownWorkArea).toHaveBeenCalledTimes(2);
       // Both fail: undefined.
       answers.ownWorkArea.mockRejectedValue(new Error("no monitor"));

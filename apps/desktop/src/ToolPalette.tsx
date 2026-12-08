@@ -303,6 +303,11 @@ export function ToolPalette({
   const [dropdownVariants, setDropdownVariants] = useState<Readonly<Record<string, string>>>({});
   // The control the current tool was chosen through, on any toolbar (see toolbarHighlightedItemId).
   const [toolChoice, setToolChoice] = useState<ToolbarToolChoice>();
+  const activeToolRef = useRef(activeTool);
+  activeToolRef.current = activeTool;
+  // A choice from a native flyout or another window that arrived before its tool was active: it may
+  // explain only the next tool change (see REMOTE_TOOL_CHOICE_GRACE_MS).
+  const pendingRemoteChoiceRef = useRef<{ choice: ToolbarToolChoice; at: number } | undefined>(undefined);
   const rememberDropdownVariant = useCallback((itemId: string, commandId: string) => {
     setDropdownVariants((current) => current[itemId] === commandId ? current : { ...current, [itemId]: commandId });
   }, []);
@@ -311,7 +316,13 @@ export function ToolPalette({
     // back later (an echo) would restore it after a shortcut, the menu bar or the canvas had changed
     // the tool since, so it is ignored; only a native flyout's choice (no item id) is news here.
     if (choice.toolsetId === paletteKey && choice.itemId !== undefined) return;
-    setToolChoice((current) => current && sameToolbarToolChoice(current, choice) ? current : choice);
+    if (choice.commandId === activeToolRef.current) {
+      pendingRemoteChoiceRef.current = undefined;
+      setToolChoice((current) => current && sameToolbarToolChoice(current, choice) ? current : choice);
+    } else {
+      // Not the active tool (yet, or any more): hold it for the next tool change only.
+      pendingRemoteChoiceRef.current = { choice, at: Date.now() };
+    }
     if (choice.toolsetId !== paletteKey || choice.flyoutId === undefined) return;
     // A native flyout knows only its flyout id; find the dropdown it belongs to here.
     const owner = choiceItemsRef.current.find((item) => item.submenu?.id === choice.flyoutId);
@@ -321,7 +332,18 @@ export function ToolPalette({
   }), [paletteKey, rememberDropdownVariant]);
   // A choice only explains the tool it chose. Once another tool is active (a shortcut, the menu bar,
   // the canvas), forget it so a later return to that tool by those routes is not credited to it.
+  // A pending remote choice is taken by this change: it counts if this change is to its tool within
+  // REMOTE_TOOL_CHOICE_GRACE_MS of its arrival, and is dropped either way.
   useEffect(() => {
+    const pending = pendingRemoteChoiceRef.current;
+    pendingRemoteChoiceRef.current = undefined;
+    if (pending && pending.choice.commandId === activeTool) {
+      const elapsed = Date.now() - pending.at;
+      if (elapsed >= 0 && elapsed <= REMOTE_TOOL_CHOICE_GRACE_MS) {
+        setToolChoice(pending.choice);
+        return;
+      }
+    }
     setToolChoice((current) => current && current.commandId !== activeTool ? undefined : current);
   }, [activeTool]);
   const highlightedItemId = toolbarHighlightedItemId(choiceItems, dropdownVariants, activeTool, toolChoice, paletteKey);
@@ -330,6 +352,8 @@ export function ToolPalette({
       rememberDropdownVariant(item.id, commandId);
     }
     if (isDrawingToolCommand(commandId)) {
+      // A newer press here takes precedence over a remote choice still waiting for its tool.
+      pendingRemoteChoiceRef.current = undefined;
       const claim: ToolbarToolChoiceClaim = viaMenu && item.submenu
         ? { itemId: item.id, flyoutId: item.submenu.id }
         : { itemId: item.id };
@@ -931,11 +955,13 @@ function TextToolbarStyleControls() {
 const MOLECULE_INSPECTOR_TABS = ["structure", "atom-labels", "templates"] as const;
 
 function MoleculeInspectorNumericControl({
-  label, value, mixed, range, commandId, disabled, onCommit, onPreview, onCancel
+  label, value, mixed, snapshot, range, commandId, disabled, onCommit, onPreview, onCancel
 }: {
   label: string;
   value: number | null | undefined;
   mixed: boolean | undefined;
+  /** The document snapshot the value came from; a new object for every snapshot received. */
+  snapshot: unknown;
   range: { min: number; max: number; step: number };
   commandId: (value: number) => string;
   disabled: boolean;
@@ -956,6 +982,8 @@ function MoleculeInspectorNumericControl({
     if (inputRef.current) inputRef.current.dataset.paletteNumberDraft = String(typed);
   };
   const pendingCommit = useRef<number | undefined>(undefined);
+  // Whether Return ended the edit that made the outstanding commit (as opposed to a step).
+  const pendingCommitEnded = useRef(false);
   const committedValues = useRef(new Set<number>());
   const [sliderDraft, setSliderDraft] = useState<number | null>(null);
   const sliderChanged = useRef<number | undefined>(undefined);
@@ -970,6 +998,26 @@ function MoleculeInspectorNumericControl({
     }
     if (!dirty.current && !ownEcho) setDraft(null);
   }, [value, mixed]);
+  const reconciledSnapshot = useRef(snapshot);
+  useEffect(() => {
+    // Runs after the value effect above, which already settles an echo that changed the value.
+    if (reconciledSnapshot.current === snapshot) return;
+    reconciledSnapshot.current = snapshot;
+    // Once Return (or a click away) has ended the edit, the next document snapshot answers the
+    // commit even if its value did not change: the document rejected the edit or clamped it
+    // back. Forget the outstanding commit, so the same value can be submitted again, and show
+    // the document's value, even if the field has been focused again since, unless the user
+    // has typed in it since that commit. A focused field whose latest commit was a step keeps
+    // its pending value: during a held arrow, snapshots arrive late and out of order and must
+    // not pull the field back.
+    if (pendingCommit.current === undefined) return;
+    if (!pendingCommitEnded.current &&
+      inputRef.current && inputRef.current.ownerDocument.activeElement === inputRef.current) return;
+    pendingCommit.current = undefined;
+    pendingCommitEnded.current = false;
+    committedValues.current.clear();
+    if (!dirty.current) setDraft(null);
+  }, [snapshot]);
   useEffect(() => {
     // Snapshots can acknowledge this gesture's previews late or out of order.
     // Keep the latest draft and pending commit until release in either case.
@@ -1014,6 +1062,7 @@ function MoleculeInspectorNumericControl({
       if (next !== (pendingCommit.current ?? (mixed ? undefined : value))) {
         committedValues.current.add(next);
         pendingCommit.current = next;
+        pendingCommitEnded.current = false;
         onCommit(commandId(next));
       }
     } else {
@@ -1078,13 +1127,19 @@ function MoleculeInspectorNumericControl({
         onBlur={(event) => {
           if (dirty.current) {
             commit(event.currentTarget.value);
+            revert();
+          } else if (pendingCommit.current === undefined) {
+            revert();
           }
-          revert();
+          // Otherwise an already-committed value (Return in a floating palette blurs the field)
+          // stays shown until the document acknowledges it, instead of flashing the old value.
         }}
         onKeyDown={(event) => {
           if (event.key === "Enter") {
             event.preventDefault();
             commit(event.currentTarget.value);
+            // Return ends the edit: the document's next snapshot answers this commit.
+            if (pendingCommit.current !== undefined) pendingCommitEnded.current = true;
           } else if (event.key === "Escape") {
             revert();
             onCancel?.();
@@ -1430,6 +1485,7 @@ function MoleculeInspectorControls({ ringOnly = false }: { ringOnly?: boolean })
         label={label}
         value={value}
         mixed={mixed}
+        snapshot={currentMoleculeInspector}
         range={range}
         commandId={commandId}
         disabled={disabled}
@@ -4039,6 +4095,12 @@ function toolbarItemHasFixedFace(item: ToolbarPaletteItemModel): boolean {
     && Boolean(item.submenu && item.submenu.items.length > 0)
     && FIXED_FACE_DROPDOWN_IDS.has(item.primary.command.id);
 }
+
+/**
+ * A choice from a native flyout or another window can arrive just before or just after the tool change
+ * it explains; one that arrives earlier counts only for the next change, within this time.
+ */
+export const REMOTE_TOOL_CHOICE_GRACE_MS = 1000;
 
 function sameToolbarToolChoice(a: ToolbarToolChoice, b: ToolbarToolChoice): boolean {
   return a.toolsetId === b.toolsetId && a.commandId === b.commandId && a.itemId === b.itemId && a.flyoutId === b.flyoutId;

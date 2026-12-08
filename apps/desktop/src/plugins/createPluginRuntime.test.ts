@@ -33,6 +33,84 @@ import type {
 
 const emptySelection: PluginSelectionSnapshot = { objectIds: [], molecules: [] };
 
+it("cancels external runs from the stopped overlay invocation, including a late native start", async () => {
+  const runtime = createPluginRuntime({ getActiveDocument: () => createPhase4Document("External runs") });
+  const pluginId = "org.test.overlayRuns";
+  const send = "plugin.overlayRuns.send";
+  const other = "plugin.overlayRuns.other";
+  const handle = (runId: string) => ({ runId, pid: 1, cwd: "test", startedAt: "2026-12-03" });
+  const started = deferred<void>();
+  const late = deferred<ReturnType<typeof handle>>();
+  const run = vi.spyOn(runtime.externalTools, "run")
+    .mockResolvedValueOnce(handle("other"))
+    .mockResolvedValueOnce(handle("request"))
+    .mockImplementationOnce(() => { started.resolve(); return late.promise; });
+  const cancel = vi.spyOn(runtime.externalTools, "cancel").mockResolvedValue(undefined);
+  const request = { tool: "codex" as const, conversationId: "test-conversation", prompt: "Test", systemPrompt: "" };
+  runtime.registerPlugin({
+    id: pluginId, name: "Overlay runs", entry: "index.js", apiVersion: "^0.1.29", version: "1",
+    permissions: ["ui.canvas", "assistant.run", "native.execute"], contributes: {
+      commands: [{ id: send, title: "Send" }, { id: other, title: "Other task" }],
+      canvasOverlays: [{ id: "overlay.overlayRuns.chat", commandId: send, title: "Overlay", icon: "data:image/png;base64,YQ==",
+        prompt: { kind: "prompt", id: "prompt", label: "Ask", commandId: send } }]
+    }
+  }, { commandHandlers: {
+    [other]: ctx => ctx.tools!.run(request),
+    [send]: async ctx => {
+      await ctx.tools!.run(request);
+      return ctx.tools!.run(request);
+    }
+  } });
+  const stop = new AbortController();
+  try {
+    await expect(runtime.invokeCommand(other)).resolves.toMatchObject({ runId: "other" });
+    const result = runtime.invokeCommand(send, { signal: stop.signal });
+    await started.promise;
+    const rejected = expect(result).rejects.toThrow("Request stopped.");
+    stop.abort(new Error("Request stopped."));
+    await rejected;
+    expect(cancel.mock.calls.map(([, args]) => args.runId)).toEqual(["request"]);
+    late.resolve(handle("late"));
+    await vi.waitFor(() => expect(cancel.mock.calls.map(([, args]) => args.runId)).toEqual(["request", "late"]));
+    expect(run).toHaveBeenCalledTimes(3);
+  } finally {
+    runtime.unregisterPlugin(pluginId);
+  }
+});
+
+it("links a legacy assistant request to the host cancel signal without ending it when its command returns", async () => {
+  const { context } = testContext();
+  const transactions = new AssistantTransactions({
+    read: context.getDocument, push: () => {}, amend: () => {}, select: () => {},
+    onUserEdit: () => () => {}, undo: () => false
+  });
+  const runtime = createPluginRuntime({
+    getActiveDocument: context.getDocument, getAssistantDocument: context.getDocument,
+    getActiveDocumentTab: () => ({ id: context.tabId }), assistantTransactions: () => transactions
+  });
+  const pluginId = "org.test.legacyCancel";
+  const command = "plugin.legacyCancel.begin";
+  runtime.registerPlugin({
+    id: pluginId, name: "Legacy", entry: "index.js", apiVersion: "^0.1.21", version: "1",
+    permissions: [...AssistantCapabilityPermissions], contributes: { commands: [{ id: command, title: "Begin" }] }
+  }, { commandHandlers: { [command]: ctx => ctx.assistant!.beginRequest({ prompt: "Draw" }) } });
+  const assistant = runtime.host.createCommandContext(pluginId).assistant!;
+  const owner = new AbortController();
+  try {
+    const first = await runtime.invokeCommand(command, { signal: owner.signal }) as { requestId: string };
+    await expect(assistant.beginRequest({ prompt: "Again" })).rejects.toThrow("already has an assistant request");
+    owner.abort();
+    await expect(assistant.endRequest(first)).rejects.toThrow("The assistant request has ended");
+
+    const independent = await runtime.invokeCommand(command) as { requestId: string };
+    await expect(assistant.beginRequest({ prompt: "Again" })).rejects.toThrow("already has an assistant request");
+    await expect(assistant.endRequest(independent)).resolves.toMatchObject({ touchedIds: [] });
+  } finally {
+    runtime.unregisterPlugin(pluginId);
+    transactions.dispose();
+  }
+});
+
 it("expires page consent once per request and ignores a late affirmative answer", async () => {
   vi.useFakeTimers();
   const document = createPhase4Document("Page consent");

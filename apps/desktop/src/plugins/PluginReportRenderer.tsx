@@ -129,13 +129,14 @@ function PluginReportSectionView({ section, copyText, onAction }: {
   return <section className="plugin-report-section"><pre>{JSON.stringify(section, null, 2)}</pre></section>;
 }
 
-export function PluginPromptSection({ section, onAction, includeSelected = false, busyMessage, messageResetKey, requestPending = false, draftRestore, onConsumeDraftRestore, onDraftChange }: {
+export function PluginPromptSection({ section, onAction, includeSelected = false, busyMessage, disabledMessage, messageResetKey, requestPending = false, draftRestore, onConsumeDraftRestore, onDraftChange }: {
   section: Extract<PluginPanelSection, { kind: "prompt" }>;
   onAction?: PluginPanelActionHandler;
   /** Overlays retain the choice locally and include it with Send as well as select actions. */
   includeSelected?: boolean;
   /** Overlay submissions stay editable and explain why a running request cannot accept Send. */
   busyMessage?: string;
+  disabledMessage?: string;
   /** Host document state; stale busy refusals must not travel to an edited or different document. */
   messageResetKey?: unknown;
   /** Host command lifetime when acceptance returns before execution completes. */
@@ -149,8 +150,9 @@ export function PluginPromptSection({ section, onAction, includeSelected = false
   const [message, setMessage] = useState<string>();
   const [pending, setPending] = useState(false);
   const clearBusyMessage = () => setMessage(current => current === busyMessage ? undefined : current);
-  useEffect(() => { if (!pending) clearBusyMessage(); }, [pending]);
-  useEffect(() => { if (!section.disabled) clearBusyMessage(); }, [section.disabled]);
+  useEffect(() => {
+    if (!section.disabled) setMessage(current => current === disabledMessage ? undefined : current);
+  }, [section.disabled, disabledMessage]);
   useEffect(() => { if (!requestPending) clearBusyMessage(); }, [requestPending]);
   useEffect(clearBusyMessage, [messageResetKey]);
   // React state alone does not guard two events delivered before the next render.
@@ -175,7 +177,8 @@ export function PluginPromptSection({ section, onAction, includeSelected = false
   const canSubmit = canAttempt && !busy && !overLimit;
   const submit = async (): Promise<void> => {
     if (busy || submitting.current) {
-      if (busyMessage) setMessage(busyMessage);
+      if (requestPending && busyMessage) setMessage(busyMessage);
+      else if (section.disabled && disabledMessage) setMessage(disabledMessage);
       return;
     }
     if (!canSubmit || !onAction) return;
@@ -195,6 +198,7 @@ export function PluginPromptSection({ section, onAction, includeSelected = false
       setPending(false);
     }
   };
+  const refusal = message === busyMessage && !requestPending ? undefined : message;
   const keyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
     const nativeEvent = event.nativeEvent;
     if (event.key !== "Enter" || event.shiftKey || nativeEvent.isComposing || nativeEvent.keyCode === 229) return;
@@ -245,12 +249,12 @@ export function PluginPromptSection({ section, onAction, includeSelected = false
         </select>
       </label> : null}
       <button type="button" className="plugin-report-action plugin-report-action-primary"
-        disabled={!canAttempt || (busy && !busyMessage)} aria-disabled={!canSubmit || undefined} onClick={() => void submit()}>
+        disabled={!canAttempt || (busy && !busyMessage && !disabledMessage)} aria-disabled={!canSubmit || undefined} onClick={() => void submit()}>
         {section.submitLabel}
       </button>
     </div>
     {section.hint ? <p className="plugin-report-composer-hint">{section.hint}</p> : null}
-    {lengthMessage || message ? <p id={`plugin-prompt-${section.id}-error`} className="plugin-report-composer-error" role="alert">{lengthMessage ?? message}</p> : null}
+    {lengthMessage || refusal ? <p id={`plugin-prompt-${section.id}-error`} className="plugin-report-composer-error" role="alert">{lengthMessage ?? refusal}</p> : null}
   </section>;
 }
 

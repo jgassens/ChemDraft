@@ -229,6 +229,55 @@ describe("Pen native art interactions", () => {
     expect(snapshotObjectCount()).toBe(0);
   });
 
+  function dispatchLostCapture(target: EventTarget, pointerId: number) {
+    const event = new MouseEvent("lostpointercapture", { bubbles: true });
+    Object.defineProperties(event, {
+      isPrimary: { value: true },
+      pointerId: { value: pointerId },
+      pointerType: { value: "mouse" }
+    });
+    target.dispatchEvent(event);
+  }
+
+  // Something outside the app can take the pointer away while a Bezier handle is held. The Pen path
+  // being drawn is then abandoned, as a pointercancel abandons it, and Undo and Redo work again.
+  it("abandons the Pen path when a held Bezier handle drag loses its pointer capture", async () => {
+    await renderMainWindow();
+
+    await act(async () => {
+      clickPoint({ x: 160, y: 140 }, 41);
+      dispatchPointer(pageElement(), "pointerdown", { x: 220, y: 168 }, 42);
+      dispatchPointer(pageElement(), "pointermove", { x: 240, y: 180 }, 42);
+    });
+    expect(container.querySelector("[data-path-art-kind=\"bezier\"]")).not.toBeNull();
+
+    await act(async () => {
+      dispatchLostCapture(pageElement(), 42);
+    });
+    const main = container.querySelector("main");
+    expect(container.querySelector("[data-path-art-kind=\"bezier\"]")).toBeNull();
+    expect(container.querySelector("[data-path-art-preview-layer=\"true\"]")).toBeNull();
+    expect(snapshotObjectCount()).toBe(0);
+    expect(main?.getAttribute("data-can-undo")).toBe("false");
+    expect(main?.getAttribute("data-can-redo")).toBe("false");
+    expect(container.querySelector("[data-status-message]")?.textContent)
+      .toBe("Pen: click points; drag handles; Enter ends, Esc cancels");
+
+    await act(async () => {
+      await window.__CHEMDRAFT_AGENT__!.command("edit.undo");
+    });
+    expect(container.querySelector("[data-status-message]")?.textContent).toBe("Nothing to undo");
+
+    await act(async () => {
+      dispatchPointer(pageElement(), "pointermove", { x: 260, y: 190 }, 42);
+      dispatchPointer(pageElement(), "pointerup", { x: 260, y: 190 }, 42);
+      dispatchKey("Enter");
+    });
+    expect(snapshotObjectCount()).toBe(0);
+    expect(main?.getAttribute("data-can-undo")).toBe("false");
+    expect(main?.getAttribute("data-can-redo")).toBe("false");
+  });
+
   it("keeps small Pen click jitter from creating accidental Bezier controls", async () => {
     await renderMainWindow();
 

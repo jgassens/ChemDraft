@@ -197,7 +197,9 @@ describe("assistant write structural sharing", () => {
       expect(restored.present).toBe(before);
       expect(redo(restored).present).toBe(after);
     } finally { serialization.mockRestore(); clone.mockRestore(); await s.finish(); }
-  });
+    // Building and writing 5000 molecules takes seconds under a loaded runner; the guard above counts
+    // work, not wall time, so only the default 5 s timeout is raised, as in other heavy suites.
+  }, 20_000);
 });
 
 function placementSetup(platform?: "macos" | "windows") {

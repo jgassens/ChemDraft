@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyPatch, applyPatches, createEmptyDocument, DocumentObjectSchema } from "@chemdraft/chem-core";
 import { createSmilesMolecule, normalizeNativeMoleculeGeometry, resolveStructureTemplateName } from "@chemdraft/document-workflow-core";
 import { depictSmiles2D } from "@chemdraft/ocl-adapter";
@@ -17,8 +17,10 @@ import * as clipboard from "./clipboard";
 import type { DesktopPluginRuntime } from "./plugins/createPluginRuntime";
 import { DOM_COMMAND_EVENT } from "./window-manager";
 import { MemoryStorage } from "./testSupport/memoryStorage";
+import { installDomRdkitLoader } from "./testSupport/rdkitIdentity";
 
 vi.mock("./rdkitWasmLoader", () => ({ registerRdkitWasmLoader: vi.fn() }));
+beforeAll(() => installDomRdkitLoader());
 vi.mock("@scena/react-ruler", () => ({ default: () => <canvas /> }));
 const captured = vi.hoisted(() => ({ runtime: undefined as DesktopPluginRuntime | undefined }));
 vi.mock("./plugins/createPluginRuntime", async original => {
@@ -696,7 +698,13 @@ describe.each(["macos", "windows"] as const)("mounted page commits on %s", platf
       await command("clipboard.paste");
     }
     if (action === "duplicate") await command("layout.duplicate");
-    if (action === "cleanup") await command("structure.cleanup2d");
+    if (action === "cleanup") {
+      await command("structure.cleanup2d");
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(container.querySelector("[data-status-message]")?.textContent).toBe("Cleaned up selected structure");
+      }, { timeout: 4_000 });
+    }
     if (action === "plugin batch" || action === "reviewed proposal") {
       const object = createSmilesMolecule(before, { x: 600, y: 600 }, depictSmiles2D("CCCCCCCCCCCC"), "CCCCCCCCCCCC");
       const runtime = captured.runtime!;

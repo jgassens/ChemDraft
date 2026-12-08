@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readMainWindowSources } from "./testSupport/mainWindowSources";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const fs = vi.hoisted(() => ({ existing: new Set<string>() }));
@@ -41,7 +41,7 @@ describe("resolveNativeAppendedExtensionPath", () => {
 });
 
 describe("paths that append an extension after the save panel", () => {
-  const source = readFileSync(new URL("./MainWindow.tsx", import.meta.url), "utf8");
+  const source = readMainWindowSources();
 
   it("Save As confirms the appended .chemdraft path before writing", () => {
     expect(source).toMatch(/path = picked && await resolveNativeAppendedExtensionPath\(picked, ensureChemDraftFileExtension\(picked\),/);

@@ -19,12 +19,14 @@ import {
   type PluginManifest,
   type PluginWorkerHandle
 } from "@chemdraft/plugin-api";
+import { PluginSetupTeardownPendingError } from "@chemdraft/plugin-host";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const storageInvoke = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke: storageInvoke }));
 
 import { createZipFixture, sidecarFor, tamperByte } from "../testSupport/zipFixture";
+import { deferred } from "../testSupport/deferred";
 import { createPluginRuntime, type DesktopPluginRuntime } from "./createPluginRuntime";
 import { INSTALLED_PLUGINS_RECORD_FILE } from "./installedPluginPaths";
 import {
@@ -45,6 +47,8 @@ import {
 import { PluginPackageError, PluginPackageErrorCodes } from "./pluginPackageArchive";
 import type { PluginStagingFs } from "./pluginStagingFs";
 import { createPersistentPluginStorage, deletePersistentPluginStorage } from "./pluginStorage";
+import { applyEnabledPlugins } from "./registerBundledPlugins";
+import { createPluginSetupStore, pluginSetupCommandId, runInstalledPluginSetup } from "./pluginSetup";
 
 const PLUGIN_ID = "org.chemdraft.test.installable";
 const COMMAND_ID = "plugin.installable.run";
@@ -174,6 +178,7 @@ interface FakeWorkerOptions {
   apiVersion?: string;
   /** Never send `ready`, to simulate an entry that fails to start. */
   silent?: boolean;
+  onSetup?: () => void | Promise<void>;
 }
 
 /**
@@ -198,6 +203,13 @@ function createFakeWorker(options: FakeWorkerOptions = {}): { handle: PluginWork
           emit({ kind: "commandSettled", commandRequestId: request.commandRequestId, ok: true, value: { from: "installed" } })
         );
       }
+      if (request.kind === "invokeSetup") {
+        void Promise.resolve().then(options.onSetup).then(
+          () => emit({ kind: "commandSettled", commandRequestId: request.commandRequestId, ok: true }),
+          error => emit({ kind: "commandSettled", commandRequestId: request.commandRequestId, ok: false,
+            error: { code: "TEST_SETUP_FAILED", message: String(error) } })
+        );
+      }
     },
     terminate: () => {
       terminated = true;
@@ -212,7 +224,8 @@ function createFakeWorker(options: FakeWorkerOptions = {}): { handle: PluginWork
             data: {
               kind: "ready",
               protocolVersion: options.protocolVersion ?? PLUGIN_WORKER_PROTOCOL_VERSION,
-              apiVersion: options.apiVersion ?? "^0.1.0"
+              apiVersion: options.apiVersion ?? "^0.1.0",
+              ...(options.onSetup ? { hasSetupHandler: true } : {})
             }
           });
         });
@@ -243,6 +256,8 @@ async function installFixture(
     zip?: Uint8Array;
     worker?: FakeWorkerOptions;
     replaces?: ReturnType<typeof bundledCopy>;
+    installedAt?: Date;
+    provenance?: import("@chemdraft/plugin-host").PluginAppHandoffProvenance;
   } = {}
 ) {
   const fs = options.fs ?? new MemoryStagingFs();
@@ -256,6 +271,8 @@ async function installFixture(
     inspection,
     origin: ORIGIN,
     createWorker: () => worker.handle,
+    installedAt: options.installedAt,
+    provenance: options.provenance,
     replaces: options.replaces as never
   });
   return { fs, runtime, result, worker };
@@ -856,6 +873,166 @@ describe("updateInstalledPluginPackage", () => {
   });
 });
 
+describe("installed app handoff lifecycle", () => {
+  const id = "org.chemdraft.handoff.crystalBuilder";
+  const permissions = ["apps.handoff", "native.execute", "ui.menu"] as const;
+  const provenance = {
+    source: "catalog" as const,
+    repository: "jgassens/ChemDraft-CrystalBuilder-Plugin",
+    checksumVerified: true
+  };
+
+  async function fixture() {
+    const fs = new MemoryStagingFs();
+    const rows = new Set([id, "org.chemdraft.other"]);
+    const clearPlugin = vi.fn(async (pluginId: string) => { rows.delete(pluginId); });
+    const runtime = createPluginRuntime({
+      getActiveDocument: () => undefined,
+      appHandoffConsents: { clearPlugin, list: async () => [], revoke: async () => [] }
+    });
+    const zip = await createPackage({
+      manifest: manifestDocument({ id, permissions: [...permissions] })
+    });
+    return { fs, rows, clearPlugin, runtime, zip };
+  }
+
+  it("registers and reloads verified provenance, preserving consent on a retaining update and disable", async () => {
+    const f = await fixture();
+    const { result } = await installFixture({ ...f, provenance });
+    expect(await loadInstalledPluginRecords(f.fs)).toEqual([expect.objectContaining(provenance)]);
+    const inspection = await updateInspection("2.1.0", { id, permissions: [...permissions] });
+    const updated = await updateInstalledPluginPackage({
+      ...f, current: installedCatalogEntry(result), inspection, provenance, disabled: false,
+      origin: ORIGIN, createWorker: () => createFakeWorker().handle
+    });
+    expect(updated.record).toMatchObject({ ...provenance, version: "2.1.0" });
+    expect(updated.record.handoffInstallId).toBe(result.record.handoffInstallId);
+    expect(await loadInstalledPluginRecords(f.fs)).toEqual([updated.record]);
+    expect(f.clearPlugin).not.toHaveBeenCalled();
+    expect(f.rows.has(id)).toBe(true);
+
+    const reopened = createRuntime();
+    const { installed, failures } = await loadInstalledPlugins({
+      runtime: reopened, fs: f.fs, origin: ORIGIN, disabledIds: new Set([id]),
+      createWorker: () => createFakeWorker().handle
+    });
+    expect(failures).toEqual([]);
+    expect(reopened.host.getPlugin(id)).toBeUndefined();
+    applyEnabledPlugins(reopened, new Set(), [installed[0].descriptor!]);
+    expect(reopened.host.getPlugin(id)?.manifest.version).toBe("2.1.0");
+    applyEnabledPlugins(reopened, new Set([id]), [installed[0].descriptor!]);
+    expect(f.rows.has(id)).toBe(true);
+  });
+
+  it("rejects a checksum-verified sideload and a record with no provenance", async () => {
+    const f = await fixture();
+    await expect(installFixture({ ...f, provenance: { source: "sideload", checksumVerified: true } }))
+      .rejects.toThrow(/official catalog repository/);
+    await expect(installFixture(f)).rejects.toThrow(/official catalog repository/);
+    expect(await loadInstalledPluginRecords(f.fs)).toEqual([]);
+    expect(f.runtime.host.getPlugin(id)).toBeUndefined();
+  });
+
+  it("updates without consulting handoff consent when neither version declares it", async () => {
+    const f = await fixture();
+    const zip = await createPackage({ manifest: manifestDocument({ id }) });
+    const { result } = await installFixture({ ...f, zip, provenance });
+    f.clearPlugin.mockRejectedValue(new Error("Handoff consent store is unavailable"));
+    const updated = await updateInstalledPluginPackage({
+      ...f, current: installedCatalogEntry(result), inspection: await updateInspection("2.1.0", { id }),
+      provenance, disabled: false, origin: ORIGIN, createWorker: () => createFakeWorker().handle
+    });
+    expect(f.clearPlugin).not.toHaveBeenCalled();
+    expect(updated.record.version).toBe("2.1.0");
+    expect(await loadInstalledPluginRecords(f.fs)).toEqual([updated.record]);
+  });
+
+  it.each([false, true])("clears only this plugin's rows when an update drops the permission (disabled=%s)", async disabled => {
+    const f = await fixture();
+    const { result } = await installFixture({ ...f, provenance });
+    if (disabled) applyEnabledPlugins(f.runtime, new Set([id]), [result.descriptor]);
+    const versionsAtCleanup: (string | undefined)[] = [];
+    f.clearPlugin.mockImplementation(async pluginId => {
+      versionsAtCleanup.push(f.runtime.host.getPlugin(pluginId)?.manifest.version);
+      f.rows.delete(pluginId);
+    });
+    await updateInstalledPluginPackage({
+      ...f, current: installedCatalogEntry(result), inspection: await updateInspection("2.1.0", { id }),
+      provenance, disabled, origin: ORIGIN, createWorker: () => createFakeWorker().handle
+    });
+    expect(f.clearPlugin).toHaveBeenCalledExactlyOnceWith(id);
+    // Cleanup runs after the catalog names the replacement.
+    expect(versionsAtCleanup).toEqual([disabled ? undefined : "2.1.0"]);
+    expect(await loadInstalledPluginRecords(f.fs)).toEqual([expect.objectContaining({ version: "2.1.0" })]);
+    expect(f.rows).toEqual(new Set(["org.chemdraft.other"]));
+    expect(f.runtime.host.getPlugin(id)?.manifest.version).toBe(disabled ? undefined : "2.1.0");
+  });
+
+  it("keeps a remembered refusal when the catalog commit of a permission-dropping update fails", async () => {
+    const f = await fixture();
+    const { result } = await installFixture({ ...f, provenance });
+    // The remembered refusal for the installed version is the row the fixture keeps for this id.
+    expect(f.rows.has(id)).toBe(true);
+    f.fs.failNextRename = true;
+    await expect(updateInstalledPluginPackage({
+      ...f, current: installedCatalogEntry(result), inspection: await updateInspection("2.1.0", { id }),
+      provenance, disabled: false, origin: ORIGIN, createWorker: () => createFakeWorker().handle
+    })).rejects.toThrow(/kept the installed version/i);
+    expect(f.clearPlugin).not.toHaveBeenCalled();
+    expect(f.rows).toEqual(new Set([id, "org.chemdraft.other"]));
+    expect(f.runtime.host.getPlugin(id)?.manifest.version).toBe("2.0.1");
+    expect(await loadInstalledPluginRecords(f.fs)).toEqual([result.record]);
+  });
+
+  it("keeps the committed update and reports a diagnostic if clearing dropped consent fails", async () => {
+    const f = await fixture();
+    const { result } = await installFixture({ ...f, provenance });
+    const report = vi.spyOn(f.runtime.panels, "reportDiagnostic");
+    f.clearPlugin.mockRejectedValueOnce(new Error("Handoff consent store is unavailable"));
+    const updated = await updateInstalledPluginPackage({
+      ...f, current: installedCatalogEntry(result), inspection: await updateInspection("2.1.0", { id }),
+      provenance, disabled: false, origin: ORIGIN, createWorker: () => createFakeWorker().handle
+    });
+    expect(f.clearPlugin).toHaveBeenCalledExactlyOnceWith(id);
+    expect(report).toHaveBeenCalledWith("installed-plugin-update-handoff-consent-clear-failed",
+      expect.stringMatching(/updated to 2\.1\.0 without app handoff, but its saved app handoff choices could not be deleted: Handoff consent store is unavailable/));
+    expect(f.runtime.host.getPlugin(id)?.manifest.version).toBe("2.1.0");
+    expect(await loadInstalledPluginRecords(f.fs)).toEqual([updated.record]);
+    expect(updated.record.handoffInstallId).toBeUndefined();
+  });
+
+  it("deletes all of the plugin's rows on uninstall after removing its registration and record", async () => {
+    const f = await fixture();
+    const { result } = await installFixture({ ...f, provenance });
+    f.clearPlugin.mockImplementation(async pluginId => {
+      expect(f.runtime.host.getPlugin(pluginId)).toBeUndefined();
+      expect(await loadInstalledPluginRecords(f.fs)).toEqual([]);
+      f.rows.delete(pluginId);
+    });
+    await uninstallPlugin({ ...f, pluginId: id, descriptor: result.descriptor });
+    expect(f.clearPlugin).toHaveBeenCalledExactlyOnceWith(id);
+    expect(f.rows).toEqual(new Set(["org.chemdraft.other"]));
+  });
+
+  it("assigns a new handoff install ID when reinstalling the same package after consent cleanup fails", async () => {
+    const f = await fixture();
+    const options = { ...f, provenance, installedAt: new Date("2026-11-24T00:00:00Z") };
+    const { result: first } = await installFixture(options);
+    f.clearPlugin.mockRejectedValueOnce(new Error("Handoff consent store is unavailable"));
+    await expect(uninstallPlugin({ ...f, pluginId: id, descriptor: first.descriptor }))
+      .rejects.toThrow(/was uninstalled, but its app handoff consents could not be deleted/);
+    expect(f.rows.has(id)).toBe(true);
+    const { result: next } = await installFixture(options);
+    expect(next.record).toMatchObject({
+      sourceChecksum: first.record.sourceChecksum,
+      installedAt: first.record.installedAt,
+      handoffInstallId: expect.any(String)
+    });
+    expect(next.record.handoffInstallId).not.toBe(first.record.handoffInstallId);
+    expect(await loadInstalledPluginRecords(f.fs)).toEqual([next.record]);
+  });
+});
+
 describe("uninstallPlugin path validation", () => {
   it("forgets a record whose recorded path is unsafe, without deleting anything", async () => {
     const { fs, runtime, result: installed, worker } = await installFixture();
@@ -1299,6 +1476,104 @@ describe("plugin storage lifecycle", () => {
     expect(clearConsent).toHaveBeenCalledWith(PLUGIN_ID);
     expect(await loadInstalledPluginRecords(fs)).toEqual([]);
     expect(fs.pathsUnder(`${result.record.stagedPath}/`)).toEqual([]);
+  });
+});
+
+describe("installed plugin setup", () => {
+  const setupCommand = pluginSetupCommandId(PLUGIN_ID);
+  const apiVersion = "^0.1.29";
+
+  it("exposes the retryable teardown error through the plugin host package", () => {
+    expect(new PluginSetupTeardownPendingError()).toMatchObject({ name: "PluginSetupTeardownPendingError", retryable: true });
+  });
+
+  it("returns committed install and update records independently of a pending setup hook", async () => {
+    const zip = await createPackage({ manifest: manifestDocument({ apiVersion, setup: true }) });
+    const setup = deferred<void>();
+    const onSetup = vi.fn(() => setup.promise);
+    const { fs, runtime, result } = await installFixture({ zip, worker: { apiVersion, onSetup } });
+    expect(await loadInstalledPluginRecords(fs)).toEqual([result.record]);
+    const installing = runInstalledPluginSetup(runtime, result.descriptor);
+    await vi.waitFor(() => expect(onSetup).toHaveBeenCalledOnce());
+    const updated = await updateInstalledPluginPackage({
+      runtime, fs, current: installedCatalogEntry(result), origin: ORIGIN, disabled: false,
+      inspection: await updateInspection("2.1.0", { apiVersion, setup: true }),
+      createWorker: () => createFakeWorker({ apiVersion, onSetup }).handle
+    });
+    expect(await loadInstalledPluginRecords(fs)).toEqual([updated.record]);
+    const updating = runInstalledPluginSetup(runtime, updated.descriptor);
+    await vi.waitFor(() => expect(onSetup).toHaveBeenCalledTimes(2));
+    expect(runtime.host.isPluginSetupRunning(PLUGIN_ID)).toBe(true);
+    setup.resolve();
+    await Promise.all([installing, updating]);
+  });
+
+  it("starts after the install is recorded, skips completed versions on restart, and reruns by command", async () => {
+    const fs = new MemoryStagingFs();
+    const values = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => { values.set(key, value); },
+      removeItem: (key: string) => { values.delete(key); }
+    };
+    const runtime = createPluginRuntime({ getActiveDocument: () => undefined, setupStore: createPluginSetupStore(storage) });
+    storage.setItem(`chemdraft.plugins.setup.${PLUGIN_ID}`, '["0.9.0"]');
+    expect(createPluginSetupStore(storage).get(PLUGIN_ID, "0.9.0")).toBe("complete");
+    const onSetup = vi.fn(async () => {
+      const records = await loadInstalledPluginRecords(fs);
+      expect(records.some(record => record.id === PLUGIN_ID)).toBe(true);
+    });
+    const zip = await createPackage({ manifest: manifestDocument({ apiVersion, setup: true }) });
+    const { result } = await installFixture({ fs, runtime, zip, worker: { apiVersion, onSetup } });
+    await runInstalledPluginSetup(runtime, result.descriptor);
+    expect(createPluginSetupStore(storage).get(PLUGIN_ID, "0.9.0")).toBe("complete");
+    expect(onSetup).toHaveBeenCalledTimes(1);
+    expect(runtime.host.commands.get(setupCommand)?.title).toBe("Set Up Installable Test Plugin…");
+    await expect(runtime.invokeCommand(setupCommand)).resolves.toBe("complete");
+    expect(onSetup).toHaveBeenCalledTimes(2);
+
+    const restarted = createPluginRuntime({ getActiveDocument: () => undefined, setupStore: createPluginSetupStore(storage) });
+    const reload = await loadInstalledPlugins({
+      runtime: restarted, fs, origin: ORIGIN,
+      createWorker: () => createFakeWorker({ apiVersion, onSetup }).handle
+    });
+    expect(reload.failures).toEqual([]);
+    expect(onSetup).toHaveBeenCalledTimes(2);
+
+    const inspection = await updateInspection("2.1.0", { apiVersion, setup: true });
+    const latest = await updateInstalledPluginPackage({
+      runtime: restarted, fs, current: reload.installed[0]!, inspection, origin: ORIGIN, disabled: false,
+      createWorker: () => createFakeWorker({ apiVersion, onSetup }).handle
+    });
+    await runInstalledPluginSetup(restarted, latest.descriptor);
+    expect(onSetup).toHaveBeenCalledTimes(3);
+    expect(createPluginSetupStore(storage).get(PLUGIN_ID, latest.record.version)).toBe("complete");
+    await uninstallPlugin({ fs, runtime: restarted, pluginId: PLUGIN_ID, record: latest.record, descriptor: latest.descriptor });
+    expect(createPluginSetupStore(storage).get(PLUGIN_ID, latest.record.version)).toBeUndefined();
+  });
+
+  it("keeps a package installed after a setup error and retries on startup and enable", async () => {
+    const onSetup = vi.fn().mockRejectedValueOnce(new Error("setup failed")).mockRejectedValueOnce(new Error("still failing"));
+    const zip = await createPackage({ manifest: manifestDocument({ apiVersion, setup: true }) });
+    const { fs, result, runtime } = await installFixture({ zip, worker: { apiVersion, onSetup } });
+    await runInstalledPluginSetup(runtime, result.descriptor);
+    expect(onSetup).toHaveBeenCalledTimes(1);
+    expect(await loadInstalledPluginRecords(fs)).toEqual([result.record]);
+    await expect(runtime.invokeCommand(COMMAND_ID)).resolves.toEqual({ from: "installed" });
+
+    const restarted = createRuntime();
+    const { installed, failures } = await loadInstalledPlugins({
+      runtime: restarted, fs, origin: ORIGIN, createWorker: () => createFakeWorker({ apiVersion, onSetup }).handle
+    });
+    expect(failures).toEqual([]);
+    await vi.waitFor(() => expect(restarted.panels.getDiagnostics()).toContainEqual(expect.objectContaining({
+      code: "installed-plugin-setup-failed", message: expect.stringContaining("still failing")
+    })));
+    const descriptors = [installed[0]!.descriptor!];
+    applyEnabledPlugins(restarted, new Set([PLUGIN_ID]), descriptors);
+    expect(restarted.host.commands.has(setupCommand)).toBe(false);
+    applyEnabledPlugins(restarted, new Set(), descriptors);
+    await vi.waitFor(() => expect(onSetup).toHaveBeenCalledTimes(3));
   });
 });
 

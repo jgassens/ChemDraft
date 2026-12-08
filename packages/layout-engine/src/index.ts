@@ -10,6 +10,7 @@ export { rotatedGraphicLocalBounds } from "./graphicBounds";
 import type { LayoutLabelBox } from "./layoutQuality";
 import { bondsOverlap } from "./layoutQuality";
 export * from "./layoutRepair";
+export * from "./layoutBranchReflection";
 export { routeAtomAnnotationLeaders, type AnnotationLeader } from "./annotationLeaders";
 export { DocumentStyleScale, documentStylePointBounds, FigureStyles, type FigureStyle } from "./documentStyle";
 export {
@@ -122,7 +123,7 @@ export {
 } from "./textLayout";
 export * from "./textEditorLayout";
 import { nativeTextScriptFontScale, nativeTextSubscriptOffsetEm } from "./textMetrics";
-import { nativeGroupLabelDisplay, type AtomLabelAnchor } from "./labelGrammar";
+import { nativeAtomLabelReading as readAtomLabel, nativeGroupLabelDisplay, type AtomLabelAnchor } from "./labelGrammar";
 import { moleculeSketchTickPath, type MoleculeSketchTick } from "./sketchTicks";
 
 export {
@@ -227,6 +228,8 @@ export interface BondExtensionPlanningInput {
   pageBounds: LayoutBounds;
   objectBounds?: LayoutBounds;
   preferredAtomId?: string;
+  /** Set false when the caller must place a new atom instead of closing onto an existing atom. */
+  allowExistingTarget?: boolean;
   /** @deprecated Drawing accepts any degree; retained for source compatibility and ignored. */
   maxBondsPerAtom?: number;
   targetBondAngleDegrees?: number;
@@ -418,7 +421,7 @@ export function planBondExtension(input: BondExtensionPlanningInput): BondExtens
       x: source.atom.x + candidate.direction.x * input.bondLength,
       y: source.atom.y + candidate.direction.y * input.bondLength
     }, input.pageBounds);
-    const targetAtom = guidedBondTargetAtom({
+    const targetAtom = input.allowExistingTarget === false ? undefined : guidedBondTargetAtom({
       atoms: input.atoms,
       bonds: input.bonds,
       sourceAtom: source.atom,
@@ -452,6 +455,28 @@ export function planBondExtension(input: BondExtensionPlanningInput): BondExtens
   }
   // No direction leaves a visible bond inside the page: decline rather than draw one.
   return undefined;
+}
+
+/** New-atom placement for a click centered on an existing atom, using the bond tool's planner. */
+export function planNativeNewBondForAtom(
+  molecule: MoleculeObject,
+  atomId: string,
+  pageBounds: LayoutBounds
+): BondExtensionPlan | undefined {
+  const atom = molecule.atoms.find(candidate => candidate.id === atomId);
+  if (!atom) return undefined;
+  const style = nativeDrawingStyleFromObjectStyle(molecule.style);
+  return planBondExtension({
+    atoms: molecule.atoms,
+    bonds: molecule.bonds,
+    clickPoint: atom,
+    preferredAtomId: atomId,
+    allowExistingTarget: false,
+    bondLength: style.bondLengthPx,
+    targetBondAngleDegrees: style.chainAngleDegrees,
+    hitRadius: nativeAtomHitRadiusPx,
+    pageBounds
+  });
 }
 
 /** Rotation step of the ring-attachment search, in degrees. */
@@ -2090,17 +2115,7 @@ function planNativeMoleculeGraphSvg(
   // Per-labeled-atom depth weight, derived from the incident bonds' baked weights (the SAME
   // derivation the live overlay runs), so labels depth-cue in lock-step with the bonds and the
   // flatten-on-release commit changes nothing visually.
-  const incidentBondWeights = new Map<string, (number | undefined)[]>();
-  for (const bond of object.bonds) {
-    for (const atomId of [bond.fromAtomId, bond.toAtomId]) {
-      const list = incidentBondWeights.get(atomId) ?? [];
-      list.push(bond.display?.depthWeight);
-      incidentBondWeights.set(atomId, list);
-    }
-  }
-  const labelDepthWeightByAtomId = new Map<string, number | undefined>(
-    atomLabels.map((plan) => [plan.atom.id, averageDefinedDepthWeights(incidentBondWeights.get(plan.atom.id) ?? [])])
-  );
+  const labelDepthWeightByAtomId = moleculeLabelDepthWeights(object, atomLabels.map((plan) => plan.atom.id));
   const fillRings = nativeMoleculeRings(object);
   const fillUnderlayFragments = moleculeFillUnderlayFragments(object, fillRings);
   // Paint labels far → near so a nearer heteroatom's glyph sits over a farther one where the 3D
@@ -2164,16 +2179,34 @@ function planNativeMoleculeGraphSvg(
     ]);
   });
   const indicatorFragments = moleculeStructureIndicatorFragments(object, drawingStyle, moleculeStrokeOpacity);
-  const atomHitFragments = object.atoms.map((atom) =>
-    elementFragment("circle", `atom-hit-${object.id}-${atom.id}`, {
-      class: "native-atom-hit-target",
-      "data-hit-target": "atom",
-      "data-atom-id": atom.id,
-      cx: atom.x,
-      cy: atom.y,
-      r: 8
-    })
-  );
+  // A terminal ammonium's sign drawn clear of its bond can lie outside its atom's circle; it is still that
+  // atom's label, so it gets a target of its own: the same box the coordinate lookup reads
+  // (`nativeAtomLabelChargeHitBoxes`). Under the atom circles, so a circle keeps any point both cover.
+  const chargeHitBoxes = atomLabelChargeHitBoxes(object, atomLabels, labelDepthWeightByAtomId);
+  if (!atomLabelChargeHitBoxCache.has(object)) atomLabelChargeHitBoxCache.set(object, chargeHitBoxes);
+  const atomHitFragments = [
+    ...chargeHitBoxes.map((box) =>
+      elementFragment("rect", `atom-charge-hit-${object.id}-${box.atomId}`, {
+        class: "native-atom-hit-target",
+        "data-hit-target": "atom",
+        "data-atom-id": box.atomId,
+        x: box.x,
+        y: box.y,
+        width: box.width,
+        height: box.height
+      })
+    ),
+    ...object.atoms.map((atom) =>
+      elementFragment("circle", `atom-hit-${object.id}-${atom.id}`, {
+        class: "native-atom-hit-target",
+        "data-hit-target": "atom",
+        "data-atom-id": atom.id,
+        cx: atom.x,
+        cy: atom.y,
+        r: 8
+      })
+    )
+  ];
   const effectSource = moleculeEffectSourceFragment(
     object,
     effects,
@@ -5945,8 +5978,9 @@ function svgFlattenedMarkerFragments(
 
   if (marker.kind === "half-arrow") {
     // Fishhook: a single-sided barb whose inner point sits back along the shaft. Same geometry the
-    // canvas draws (MainWindow's marker renderer) — without this branch it fell through to the bar
-    // fallback below and every fishhook/equilibrium head exported as a perpendicular crossbar.
+    // canvas draws (`reactSvgFlattenedMarker` in `apps/desktop/src/documentWindow/canvas/GraphicGlyph.tsx`) —
+    // without this branch it fell through to the bar fallback below and every fishhook/equilibrium
+    // head exported as a perpendicular crossbar.
     return [elementFragment("path", id, {
       ...attrs,
       d: markerPath([tip, markerPoint(size, -half), markerPoint(size * 0.4, 0)]),
@@ -6459,7 +6493,8 @@ function textFragment(key: string, text: string): PageSvgTextFragment {
   return { kind: "text", key, text };
 }
 
-function bondLineSegments(
+/** @internal The lines a bond is drawn with, clipped against its atoms' labels; the renderer's own step. */
+export function bondLineSegments(
   fromAtom: MoleculeAtom,
   toAtom: MoleculeAtom,
   object: MoleculeObject,
@@ -6827,7 +6862,9 @@ function atomLabelBoundsRelativeToAtom(
   drawingStyle: NativeDrawingStyle,
   layout: AtomLabelLayout = atomLabelLayout(label, drawingStyle)
 ): { x: number; y: number; width: number; height: number } {
-  const { bounds } = layout;
+  // Bond clipping and the bold band's end plane read this. A terminal ammonium's sign sits clear of its
+  // bond (`chargeBounds`), so that bond stops at the body alone and the sign does not shorten it.
+  const bounds = layout.bodyBounds ?? layout.bounds;
   const anchorOffset = atomLabelAnchorOffset(atom, label, drawingStyle, layout);
   return {
     x: anchorOffset.x + bounds.x,
@@ -6853,6 +6890,14 @@ export interface AtomLabelLayoutRun extends AtomLabelRun {
 export interface AtomLabelLayout {
   bounds: { x: number; y: number; width: number; height: number };
   runs: AtomLabelLayoutRun[];
+  /**
+   * Set only for a terminal ammonium's sign kept clear of its bond (`AtomLabelAnchor.chargeClearOfBond`):
+   * the charge run's final box, relative to the label anchor. `bounds` encloses it as well, for
+   * selection, measurement and SVG.
+   */
+  chargeBounds?: { x: number; y: number; width: number; height: number };
+  /** With `chargeBounds`: the padded box of the label body alone, which the bond is clipped against. */
+  bodyBounds?: { x: number; y: number; width: number; height: number };
 }
 
 export interface AtomLabelPlan {
@@ -6875,10 +6920,17 @@ export interface AtomLabelPlan {
 
 export function planMoleculeAtomLabels(
   object: MoleculeObject,
-  resolution: NativeBondOrderResolution = nativeBondOrderResolution(object.atoms, object.bonds)
+  resolution: NativeBondOrderResolution = nativeBondOrderResolution(object.atoms, object.bonds),
+  /** Plan only these atoms' labels; omitted, every atom's. */
+  atomIds?: ReadonlySet<string>
 ): AtomLabelPlan[] {
   const drawingStyle = nativeDrawingStyleFromObjectStyle(object.style);
+  // Derived once per molecule, on the first moved sign: one pass over the bonds, not one per sign.
+  let depthWeights: ReadonlyMap<string, number | undefined> | undefined;
+  const depthWeightOf = (atomId: string) =>
+    (depthWeights ??= moleculeLabelDepthWeights(object, object.atoms.map((candidate) => candidate.id))).get(atomId);
   return object.atoms.flatMap((atom) => {
+    if (atomIds && !atomIds.has(atom.id)) return [];
     const atomLabelStyle = nativeMoleculeAtomLabelStyle(object, atom.id, drawingStyle);
     const plan = planAtomLabel(
       atom,
@@ -6888,8 +6940,168 @@ export function planMoleculeAtomLabels(
       object.atoms,
       resolution
     );
-    return plan ? [plan] : [];
+    if (!plan) return [];
+    const clearOf = plan.labelAnchor?.chargeClearOfBond;
+    const strokes = clearOf ? terminalAmmoniumBondStrokes(object, atom, drawingStyle) : undefined;
+    // A terminal ammonium's sign clears every stroke its bond draws. `labelAnchor` stays what
+    // `nonElementAtomLabelPlacement` gave, as the live Spin 3D overlay sees it.
+    const planned = strokes?.length
+      ? { ...plan, layout: atomLabelLayout(plan.label, plan.drawingStyle, { ...plan.labelAnchor!, chargeClearOfBond: { ...clearOf!, strokes } }) }
+      : plan;
+    return [withDepthCuedChargeBounds(planned, depthWeightOf)];
   });
+}
+
+/**
+ * A terminal ammonium's sign drawn clear of its bond (`AtomLabelLayout.chargeBounds`) can sit outside its
+ * atom's hit circle, and its fill is scaled about the label anchor by the depth cue (`depthCuedLabelScale`)
+ * while selection reads the unscaled `bounds`. So `bounds` here also encloses the sign's run box as it is
+ * drawn, scaled; `bodyBounds`, which the bond is clipped against, stays the body's alone. Every other plan,
+ * and any drawn at scale 1, is returned as it was.
+ */
+function withDepthCuedChargeBounds(plan: AtomLabelPlan, depthWeightOf: (atomId: string) => number | undefined): AtomLabelPlan {
+  const { bounds, chargeBounds } = plan.layout;
+  if (!chargeBounds) return plan;
+  const scale = depthCuedLabelScale(depthWeightOf(plan.atom.id));
+  if (scale === 1) return plan;
+  const x = Math.min(bounds.x, chargeBounds.x * scale);
+  const y = Math.min(bounds.y, chargeBounds.y * scale);
+  const right = Math.max(bounds.x + bounds.width, (chargeBounds.x + chargeBounds.width) * scale);
+  const bottom = Math.max(bounds.y + bounds.height, (chargeBounds.y + chargeBounds.height) * scale);
+  return { ...plan, layout: { ...plan.layout, bounds: { x, y, width: right - x, height: bottom - y } } };
+}
+
+/**
+ * Per labelled atom, the depth weight its label is cued with: the average of its incident bonds' baked
+ * weights, the same derivation the live Spin 3D overlay runs, so labels depth-cue in lock-step with the
+ * bonds and flattening on release changes nothing visually.
+ */
+function moleculeLabelDepthWeights(object: MoleculeObject, atomIds: Iterable<string>): Map<string, number | undefined> {
+  const incidentBondWeights = new Map<string, (number | undefined)[]>();
+  for (const bond of object.bonds) {
+    for (const atomId of [bond.fromAtomId, bond.toAtomId]) {
+      const list = incidentBondWeights.get(atomId) ?? [];
+      list.push(bond.display?.depthWeight);
+      incidentBondWeights.set(atomId, list);
+    }
+  }
+  return new Map<string, number | undefined>(
+    [...atomIds].map((atomId) => [atomId, averageDefinedDepthWeights(incidentBondWeights.get(atomId) ?? [])])
+  );
+}
+
+/** A terminal ammonium's moved sign as an atom hit box, in the molecule's own (unrotated) page coordinates. */
+export interface NativeAtomLabelChargeHitBox {
+  atomId: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * The box a terminal ammonium's sign drawn clear of its bond is hit by: its run box
+ * (`AtomLabelLayout.chargeBounds`) scaled about the label anchor by the depth cue, as the fill is drawn.
+ * Undefined for every label whose sign was not moved, which keeps the atom circle as its only target.
+ */
+function atomLabelChargeHitBox(plan: AtomLabelPlan, depthWeight: number | undefined): NativeAtomLabelChargeHitBox | undefined {
+  const box = plan.layout.chargeBounds;
+  if (!box) return undefined;
+  const scale = depthCuedLabelScale(depthWeight);
+  return {
+    atomId: plan.atom.id,
+    x: plan.anchor.x + box.x * scale,
+    y: plan.anchor.y + box.y * scale,
+    width: box.width * scale,
+    height: box.height * scale
+  };
+}
+
+function atomLabelChargeHitBoxes(
+  object: MoleculeObject,
+  plans: readonly AtomLabelPlan[],
+  depthWeights?: ReadonlyMap<string, number | undefined>
+): readonly NativeAtomLabelChargeHitBox[] {
+  const moved = plans.filter((plan) => plan.layout.chargeBounds);
+  if (moved.length === 0) return [];
+  const weights = depthWeights ?? moleculeLabelDepthWeights(object, moved.map((plan) => plan.atom.id));
+  return moved.flatMap((plan) => {
+    const box = atomLabelChargeHitBox(plan, weights.get(plan.atom.id));
+    return box ? [box] : [];
+  });
+}
+
+// Molecule objects are immutable, so a pointer move reads the boxes the canvas render computed.
+const atomLabelChargeHitBoxCache = new WeakMap<MoleculeObject, readonly NativeAtomLabelChargeHitBox[]>();
+
+/**
+ * Every terminal ammonium sign in the molecule that is drawn clear of its bond, as the atom hit boxes the
+ * canvas draws for it (`native-atom-hit-target` rects): the editor's coordinate lookup uses the same boxes,
+ * so a click on the visible sign picks its atom with or without a hit-target hint. Empty for a molecule with
+ * no such label. Cached per molecule object. The boxes are measured in `object`'s own label font, so pass the
+ * molecule as it is painted: while the canvas draws a handwriting label in its sans fallback, that copy.
+ */
+export function nativeAtomLabelChargeHitBoxes(object: MoleculeObject): readonly NativeAtomLabelChargeHitBox[] {
+  let boxes = atomLabelChargeHitBoxCache.get(object);
+  if (!boxes) {
+    boxes = atomLabelChargeHitBoxes(object, planMoleculeAtomLabels(object));
+    atomLabelChargeHitBoxCache.set(object, boxes);
+  }
+  return boxes;
+}
+
+/**
+ * The strokes a terminal ammonium's one heavy bond draws, relative to the atom (`AtomLabelAnchor.
+ * chargeClearOfBond.strokes`): the renderer's own lines (`bondLineSegments`, unclipped, which encloses
+ * every clipped stroke the label leaves), at the renderer's resolved per-bond style
+ * (`nativeMoleculeBondDrawingStyle`): each line at its own width, a bold band between its own edge
+ * offsets (`boldBondEdgeOffsets`), and a wedge, hashed or wavy bond at its full bold width.
+ */
+function terminalAmmoniumBondStrokes(
+  object: MoleculeObject,
+  atom: MoleculeAtom,
+  drawingStyle: NativeDrawingStyle
+): NonNullable<NonNullable<AtomLabelAnchor["chargeClearOfBond"]>["strokes"]> | undefined {
+  const atoms = new Map(object.atoms.map((candidate) => [candidate.id, candidate]));
+  const heavy = object.bonds.filter((bond) => {
+    const otherId = bond.fromAtomId === atom.id ? bond.toAtomId : bond.toAtomId === atom.id ? bond.fromAtomId : undefined;
+    const other = otherId ? atoms.get(otherId) : undefined;
+    return other !== undefined && nativeElementFromAtomLabel(other.element) !== "H";
+  });
+  if (heavy.length !== 1) return undefined;
+  const bond = heavy[0]!;
+  const from = atoms.get(bond.fromAtomId);
+  const to = atoms.get(bond.toAtomId);
+  if (!from || !to) return undefined;
+  const style = nativeMoleculeBondDrawingStyle(object, bond.id, drawingStyle);
+  const bondStyle = nativeBondDisplayStyle(bond);
+  const bold = bond.order !== "unknown" && bondStyle === "bold";
+  const banded = bond.order !== "unknown" && (bondStyle === "wedge" || bondStyle === "hashed" || bondStyle === "wavy");
+  return bondLineSegments(from, to, object, bond, style, undefined, undefined, undefined, undefined, ringInteriorBondSides(object).get(bond.id))
+    .flatMap((line) => {
+      const length = Math.hypot(line.x2 - line.x1, line.y2 - line.y1);
+      if (length === 0) return [];
+      const normal = { x: -(line.y2 - line.y1) / length, y: (line.x2 - line.x1) / length };
+      const segment: PageMoleculeBondSegment = { ...line, bond, key: "" };
+      let low: number;
+      let high: number;
+      if (bold && line.segment === "primary") {
+        [low, high] = boldBondEdgeOffsets(nativeBondStrokeWidth(bond, style),
+          depthCuedBondStrokeWidth(style.bondStrokeWidthPx, bond.display?.depthWeight), line.boldSide, boldBondPiSeparation(segment, style));
+      } else {
+        const half = Math.max(nativeBondSegmentStrokeWidth(segment, style),
+          banded && line.segment === "primary" ? style.bondBoldWidthPx : 0) / 2;
+        [low, high] = [-half, half];
+      }
+      const shift = (low + high) / 2;
+      return [{
+        x1: line.x1 + normal.x * shift - atom.x,
+        y1: line.y1 + normal.y * shift - atom.y,
+        x2: line.x2 + normal.x * shift - atom.x,
+        y2: line.y2 + normal.y * shift - atom.y,
+        halfWidth: (high - low) / 2
+      }];
+    });
 }
 
 const sansSerifLabelFamilies: ReadonlySet<string> = new Set(["arial", "helvetica", "sans-serif"]);
@@ -6977,10 +7189,20 @@ export function atomLabelGlyphBounds(plan: AtomLabelPlan): LayoutBounds {
     height: Math.max(...boxes.map(box => box.y + box.height)) - y };
 }
 
-/** Collision boxes follow the drawn glyphs; clipping/halos retain their own padding. */
-export function moleculeLayoutLabelBoxes(object: MoleculeObject): LayoutLabelBox[] {
+/** Collision boxes follow the drawn glyphs; clipping/halos retain their own padding.
+ *
+ * `resolution` may come from another placement of the same atoms and bonds (a layout search
+ * trying many placements resolves Kekulé orders once): only its atom lookup carries coordinates,
+ * and that is rebuilt from `object`. `atomIds` limits the boxes to those atoms' labels. */
+export function moleculeLayoutLabelBoxes(
+  object: MoleculeObject,
+  options: { resolution?: NativeBondOrderResolution; atomIds?: ReadonlySet<string> } = {}
+): LayoutLabelBox[] {
   const indices = new Map(object.atoms.map((atom, i) => [atom.id, i]));
-  return planMoleculeAtomLabels(object).map(plan => {
+  const resolution = options.resolution
+    ? { ...options.resolution, atomById: new Map(object.atoms.map(atom => [atom.id, atom])) }
+    : undefined;
+  return planMoleculeAtomLabels(object, resolution, options.atomIds).map(plan => {
     const bounds = atomLabelGlyphBounds(plan);
     return { atom: indices.get(plan.atom.id)!, x: plan.anchor.x + bounds.x,
       y: plan.anchor.y + bounds.y, width: bounds.width, height: bounds.height };
@@ -7688,13 +7910,18 @@ export function atomLabelLayout(label: string, drawingStyle: NativeDrawingStyle,
   if (!isPatrickHandFont(drawingStyle.atomLabelFontFamily)) return layout;
   // Selection, hit testing, bond clipping and halo clipping all consume these bounds.
   // Keep placement intact, but enclose real handwriting ink as well as the old padding.
-  const ink = handwritingLabelGlyphBounds(layout.runs, drawingStyle);
   const padding = drawingStyle.atomLabelPaddingPx;
-  const x = Math.min(layout.bounds.x, ink.x - padding);
-  const y = Math.min(layout.bounds.y, ink.y - padding);
-  return { ...layout, bounds: { x, y,
-    width: Math.max(layout.bounds.x + layout.bounds.width, ink.x + ink.width + padding) - x,
-    height: Math.max(layout.bounds.y + layout.bounds.height, ink.y + ink.height + padding) - y } };
+  const enclose = (box: LayoutBounds, runs: readonly AtomLabelLayoutRun[], pad: number): LayoutBounds => {
+    const ink = handwritingLabelGlyphBounds(runs, drawingStyle);
+    const x = Math.min(box.x, ink.x - pad);
+    const y = Math.min(box.y, ink.y - pad);
+    return { x, y, width: Math.max(box.x + box.width, ink.x + ink.width + pad) - x,
+      height: Math.max(box.y + box.height, ink.y + ink.height + pad) - y };
+  };
+  return { ...layout, bounds: enclose(layout.bounds, layout.runs, padding),
+    // A terminal ammonium's sign is its last run (`anchoredAtomLabelLayout`).
+    ...(layout.bodyBounds ? { bodyBounds: enclose(layout.bodyBounds, layout.runs.slice(0, -1), padding) } : {}),
+    ...(layout.chargeBounds ? { chargeBounds: enclose(layout.chargeBounds, layout.runs.slice(-1), 0) } : {}) };
 }
 
 function handwritingLabelGlyphBounds(runs: readonly AtomLabelLayoutRun[], drawingStyle: NativeDrawingStyle): LayoutBounds {
@@ -7981,17 +8208,26 @@ function anchoredAtomLabelLayout(
     }
     left = cursor + gap;
   }
+  const padding = drawingStyle.atomLabelPaddingPx;
+  const bond = !fromStart && chargeRun ? anchor.chargeClearOfBond : undefined;
+  const bodyBounds = { x: left - padding, y: top - padding, width: right - left + padding * 2, height: bottom - top + padding * 2 };
+  let chargeBounds: AtomLabelLayout["chargeBounds"];
   if (chargeRun) {
     // As in the centred layouts: raised after the label's right end.
     const chargeFontSize = atomLabelRunFontSize(chargeRun.script, drawingStyle) ?? fontSize;
-    const x = right + fontSize * 0.08;
-    const y = -fontSize * 0.48;
+    const advance = atomLabelRunAdvance(chargeRun, drawingStyle);
+    let x = right + fontSize * 0.08;
+    let y = -fontSize * 0.48;
+    if (bond) {
+      ({ x, y } = terminalAmmoniumChargePosition(runs, chargeRun, { x, y }, bond, drawingStyle));
+    }
     runs.push({ ...chargeRun, x, y, textAnchor: "start" });
     top = Math.min(top, y - chargeFontSize * 0.52);
     bottom = Math.max(bottom, y + chargeFontSize * 0.52);
-    right = x + atomLabelRunAdvance(chargeRun, drawingStyle);
+    left = Math.min(left, x);
+    right = bond ? Math.max(right, x + advance) : x + advance;
+    chargeBounds = { x, y: y - chargeFontSize * 0.52, width: advance, height: chargeFontSize * 1.04 };
   }
-  const padding = drawingStyle.atomLabelPaddingPx;
   return {
     bounds: {
       x: left - padding,
@@ -7999,8 +8235,111 @@ function anchoredAtomLabelLayout(
       width: right - left + padding * 2,
       height: bottom - top + padding * 2
     },
-    runs
+    runs,
+    ...(bond ? { bodyBounds, chargeBounds } : {})
   };
+}
+
+/**
+ * Where a terminal ammonium's "+" goes in "H3N+" drawn with its bond on the right
+ * (`AtomLabelAnchor.chargeClearOfBond`). The bond is always taken as at least a band as wide as a
+ * default bold bond along `bond`; where the molecule is known, every stroke the bond actually draws
+ * (`bond.strokes`: both lines of a double, all three of a triple, a bold band at its resolved width)
+ * must be cleared as well. Each is cleared by its ink's half-width plus a small gap. The sign keeps its
+ * ordinary place, raised after N, where every stroke misses its ink (a bond heading lower right). Where
+ * one does not, the sign is lifted just clear of the highest stroke, still above the start of the bond,
+ * if that takes no more than 0.2 em (a bond running right, the reported case). Otherwise (a bond heading
+ * upper right, or a multiple or wide bond that would need more lift) it moves to the free corner above
+ * and to the left of N, toward the label body: its ink a gap above the body's and ending a gap short of
+ * the leftmost stroke's ink, where no bond leaving the atom to the right can reach it. Ink is the glyph
+ * extent the collision boxes use (`atomLabelCharacterExtent`).
+ */
+function terminalAmmoniumChargePosition(
+  bodyRuns: readonly AtomLabelLayoutRun[],
+  chargeRun: AtomLabelRun,
+  ordinary: LayoutPoint,
+  bond: NonNullable<AtomLabelAnchor["chargeClearOfBond"]>,
+  drawingStyle: NativeDrawingStyle
+): LayoutPoint {
+  const fontSize = drawingStyle.atomLabelFontSizePx;
+  const size = atomLabelRunFontSize(chargeRun.script, drawingStyle) ?? fontSize;
+  const advance = atomLabelRunAdvance(chargeRun, drawingStyle);
+  const extent = (text: string) => {
+    const extents = [...text].map(atomLabelCharacterExtent);
+    return { ascent: Math.max(...extents.map((entry) => entry.ascent)), descent: Math.max(...extents.map((entry) => entry.descent)) };
+  };
+  const sign = extent(chargeRun.text);
+  const gap = fontSize * 0.06;
+  const reach = fontSize * 10;
+  // Each stroke as a centre line and the distance the sign's ink must keep from it.
+  const strokes = [
+    { a: { x: 0, y: 0 }, b: { x: bond.x * reach, y: bond.y * reach },
+      clearance: Math.max(drawingStyle.bondStrokeWidthPx, drawingStyle.bondBoldWidthPx) / 2 + gap },
+    ...(bond.strokes ?? []).map((stroke) => ({ a: { x: stroke.x1, y: stroke.y1 }, b: { x: stroke.x2, y: stroke.y2 },
+      clearance: stroke.halfWidth + gap }))
+  ];
+  const clear = (at: LayoutPoint) => {
+    const box = { x: at.x, y: at.y + size * (0.35 - sign.ascent), width: advance, height: size * (sign.ascent + sign.descent) };
+    return strokes.every((stroke) => segmentBoxDistance(stroke.a, stroke.b, box) >= stroke.clearance);
+  };
+  if (clear(ordinary)) {
+    return ordinary;
+  }
+  if (bond.x > 0) {
+    // Each stroke runs along the bond. The highest band's upper edge over the sign's width, and the
+    // sign lifted so its ink ends there.
+    const slope = bond.y / bond.x;
+    const bandTop = Math.min(...strokes.map((stroke) => {
+      const lineY = (x: number) => stroke.a.y + slope * (x - stroke.a.x);
+      return Math.min(lineY(ordinary.x), lineY(ordinary.x + advance)) - stroke.clearance / bond.x;
+    })) - 1e-6;
+    const lifted = { x: ordinary.x, y: Math.min(ordinary.y, bandTop - size * (0.35 + sign.descent)) };
+    if (ordinary.y - lifted.y <= fontSize * 0.2 && clear(lifted)) {
+      return lifted;
+    }
+  }
+  const bodyInkTop = Math.min(...bodyRuns.map((run) => {
+    const runSize = atomLabelRunFontSize(run.script, drawingStyle) ?? fontSize;
+    return run.y + runSize * (0.35 - extent(run.text).ascent);
+  }));
+  // A gap short of the leftmost stroke's ink: its nearer end, less its clearance.
+  const strokesLeft = Math.min(...strokes.map((stroke) => Math.min(stroke.a.x, stroke.b.x) - stroke.clearance));
+  return {
+    x: strokesLeft - advance,
+    y: bodyInkTop - gap - size * (0.35 + sign.descent)
+  };
+}
+
+/** The distance from segment a–b to an axis-aligned box: zero where they meet. */
+function segmentBoxDistance(a: LayoutPoint, b: LayoutPoint, box: { x: number; y: number; width: number; height: number }): number {
+  // Clip the segment to the box (Liang–Barsky); any part left inside means they meet.
+  let low = 0;
+  let high = 1;
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  for (const [p, q] of [[-dx, a.x - box.x], [dx, box.x + box.width - a.x], [-dy, a.y - box.y], [dy, box.y + box.height - a.y]] as const) {
+    if (p === 0) {
+      if (q < 0) { low = 1; high = 0; break; }
+      continue;
+    }
+    const t = q / p;
+    if (p < 0) low = Math.max(low, t);
+    else high = Math.min(high, t);
+  }
+  if (low <= high) return 0;
+  const toBox = (point: LayoutPoint) => Math.hypot(
+    Math.max(box.x - point.x, 0, point.x - box.x - box.width),
+    Math.max(box.y - point.y, 0, point.y - box.y - box.height)
+  );
+  const squared = dx * dx + dy * dy;
+  const toSegment = (point: LayoutPoint) => {
+    const t = squared === 0 ? 0 : Math.max(0, Math.min(1, ((point.x - a.x) * dx + (point.y - a.y) * dy) / squared));
+    return Math.hypot(point.x - a.x - t * dx, point.y - a.y - t * dy);
+  };
+  return Math.min(toBox(a), toBox(b), ...[
+    { x: box.x, y: box.y }, { x: box.x + box.width, y: box.y },
+    { x: box.x, y: box.y + box.height }, { x: box.x + box.width, y: box.y + box.height }
+  ].map(toSegment));
 }
 
 function atomLabelParts(label: string): { bodyRuns: AtomLabelRun[]; chargeRun?: AtomLabelRun } {
@@ -8040,6 +8379,30 @@ function splitAtomLabelCharge(label: string): { body: string; charge?: string } 
   }
 
   return { body: label };
+}
+
+/**
+ * The formal charge an atom label plainly states: 1 or -1 for a single sign at the end of the
+ * written text, which the drawing shows raised ("NH3+", "OMe-", "OH⁻"), else undefined. A charge
+ * with a digit ("Zn2+", "SO42-", "Zn²⁺"), a doubled sign, brackets or any other text states no
+ * single raised charge. The text before the sign must be an exact element symbol or an ASCII
+ * stem the grammar reads as an element, D/T, spelled label, group or formula. Read-only: nothing
+ * about how a label is read, drawn or committed depends on it.
+ */
+export function nativeStatedLabelCharge(label: string): number | undefined {
+  let text = label.trim();
+  if (/[\u2070\u00B9\u00B2\u00B3\u2074-\u2079]/.test(text)) return undefined;
+  const signs = text.match(/[\u207A\u207B]/g);
+  if (signs) {
+    if (signs.length !== 1 || !/[\u207A\u207B]$/.test(text)) return undefined;
+    text = `${text.slice(0, -1)}${text.endsWith("\u207A") ? "+" : "-"}`;
+  }
+  const { body, charge } = splitAtomLabelCharge(text);
+  if (charge !== "+" && charge !== "-") return undefined;
+  if (body.length === 0) return undefined;
+  const recognized = nativeElementFromAtomLabel(body) === body || (/^[A-Za-z][A-Za-z0-9]*$/.test(body)
+    && ["element", "heavy-hydrogen", "spelled", "group", "formula"].includes(readAtomLabel(body).kind));
+  return recognized ? (charge === "+" ? 1 : -1) : undefined;
 }
 
 function atomLabelRunWidth(run: AtomLabelRun, drawingStyle: NativeDrawingStyle): number {
@@ -8431,9 +8794,45 @@ export function nonElementAtomLabelPlacement(
   }
   const charge = chargeLabelSuffix(atom.formalCharge - (atom.markCharge ?? 0));
   const symbol = atom.element.trim() || "C";
+  const ammonium = terminalAmmoniumLabelPlacement(atom, `${symbol}${charge}`, neighbors, drawingStyle);
+  if (ammonium) return ammonium;
   const side = drawingStyle.atomLabelAlignment === "automatic" ? groupLabelDisplaySide(atom, symbol, neighbors) : undefined;
   const group = side ? nativeGroupLabelDisplay(symbol, side, readingSide ?? side) : undefined;
   return group ? { label: `${group.text}${charge}`, anchor: group.anchor } : { label: `${symbol}${charge}` };
+}
+
+/**
+ * A terminal ammonium, drawn with N on its atom (owner decision 2026-11-30, Q:nh3plus-left-end-overlaps-
+ * bond): `displayed` is the text the label would show, its stored text with the charge it draws, and
+ * must read exactly "NH3" or "H3N" with one "+" after it, whether the stored text carries the "+"
+ * (a literal "NH3+" with no charge) or the charge field does ("NH3" with +1). One bonded heavy atom,
+ * automatic alignment and placement, and no hand-placed offset. With the bond on its right (chem-core's
+ * side test) it is drawn "H3N+" with its last N on the atom, and its anchor carries the bond's
+ * direction so the layout keeps the sign clear of it; otherwise "NH3+" with its first N on the atom.
+ * Undefined for anything else, which keeps the path it had. Display only: the stored text and charge
+ * never change, and no other charged label is moved (Q:charge-sign-on-bond-path stays open).
+ */
+function terminalAmmoniumLabelPlacement(
+  atom: MoleculeAtom,
+  displayed: string,
+  neighbors: readonly { x: number; y: number }[],
+  drawingStyle: NativeDrawingStyle
+): AtomDisplayLabelPlacement | undefined {
+  if (neighbors.length !== 1 || atom.labelOffset ||
+    drawingStyle.atomLabelAlignment !== "automatic" || drawingStyle.atomLabelPlacement !== "automatic") {
+    return undefined;
+  }
+  const { body, charge } = splitAtomLabelCharge(displayed);
+  if (charge !== "+" || (body !== "NH3" && body !== "H3N")) return undefined;
+  const neighbor = neighbors[0]!;
+  if (drawnLabelBondSide(atom, neighbors) !== "right") {
+    return { label: "NH3+", anchor: { side: "start", length: 1 } };
+  }
+  const length = Math.hypot(neighbor.x - atom.x, neighbor.y - atom.y);
+  return {
+    label: "H3N+",
+    anchor: { side: "end", length: 1, chargeClearOfBond: { x: (neighbor.x - atom.x) / length, y: (neighbor.y - atom.y) / length } }
+  };
 }
 
 /**
@@ -8657,7 +9056,9 @@ function nativeBoldBondPolygons(object: MoleculeObject, segment: PageMoleculeBon
     let from = start, to = end;
     for (const label of planMoleculeAtomLabels(object, resolution)) {
       if (![segment.bond.fromAtomId, segment.bond.toAtomId].includes(label.atom.id)) continue;
-      const box = label.layout.bounds;
+      // The label body, as every other bond clip reads it (`atomLabelBoundsRelativeToAtom`): a terminal
+      // ammonium's sign sits clear of this bond, and `bounds` (selection) also holds its depth-scaled ink.
+      const box = label.layout.bodyBounds ?? label.layout.bounds;
       const projections = [box.x, box.x + box.width].flatMap(x => [box.y, box.y + box.height]
         .map(y => project({ x: label.atom.x + x, y: label.atom.y + y })));
       if (label.atom.id === segment.bond.fromAtomId) from = Math.max(from, ...projections);

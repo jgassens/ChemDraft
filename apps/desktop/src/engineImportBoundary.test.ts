@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
+import { mainWindowSourceFiles } from "./testSupport/mainWindowSources";
 
 const engines = new Set(["openchemlib", "@chemdraft/ocl-adapter"]);
 
@@ -79,5 +80,21 @@ describe("startup document/interaction engine boundary", () => {
     `, true)).toHaveLength(5);
     const file = new URL("./MainWindow.tsx", import.meta.url);
     expect(runtimeEngineImports(readFileSync(file, "utf8"), true), fileURLToPath(file)).toEqual([]);
+  });
+
+  it("keeps files split out of MainWindow and the image-drop folder free of every runtime engine import", () => {
+    const root = new URL("./", import.meta.url);
+    const imageDropFiles = readdirSync(new URL("imageDrop/", root), { recursive: true })
+      .filter((name): name is string => typeof name === "string" && /\.[cm]?[jt]sx?$/.test(name) &&
+        !/\.(test|spec)\.[cm]?[jt]sx?$/.test(name))
+      .map(name => `imageDrop/${name.split("\\").join("/")}`);
+    expect(imageDropFiles).toContain("imageDrop/dropHandler.ts");
+    const files = [
+      ...mainWindowSourceFiles().slice(1),
+      ...imageDropFiles.map(name => ({ path: name, text: readFileSync(new URL(name, root), "utf8") }))
+    ];
+    for (const { path, text } of files) {
+      expect(runtimeEngineImports(text), path).toEqual([]);
+    }
   });
 });

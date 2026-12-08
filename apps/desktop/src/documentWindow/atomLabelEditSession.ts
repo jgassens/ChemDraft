@@ -1,0 +1,148 @@
+import { nativeElementWithChargeLabel, nativeRelabelElementAndCharge } from "@chemdraft/layout-engine";
+import type { ChemDraftDocument, MoleculeAtom, MoleculeObject } from "@chemdraft/chem-core";
+import {
+  type AtomLabelDraftState, atomLabelDraftChargeChangedOutside, atomLabelDraftChargeChangedStatus, atomLabelDraftWriteCharge,
+  documentOwnsAtomLabelDraft, restoreAtomLabelDraft
+} from "../atomLabelDraft";
+import {
+  type NativeMoleculeDeleteTarget, atomLabelEditKeepsStartingLabel, chargedAtomRelabelRefusal, commitNativeAtomLabelTarget,
+  finishNativeAtomLabelEdit, normalizeNativeAtomElementLabel
+} from "../documentWorkflow";
+import { findDocumentObject } from "./documentLookup";
+import type { NativeMoleculeSelectionPart } from "./types/selectionTypes";
+
+export type AtomLabelEditState = AtomLabelDraftState & {
+  beforeAtom: MoleculeAtom;
+  beforeMolecule: MoleculeObject;
+  continuesHotkey: boolean;
+  hotkeyUndoDocument?: ChemDraftDocument;
+  /** Shared between keys so a superseding external label also owns the close selection. */
+  cancellation: { superseded?: boolean };
+  saveRevision: number;
+  /** Render-only attachment target; keyboard ownership remains on atomId. */
+  previewAtomId?: string;
+  objectId: string;
+  atomId: string;
+  initialElement: string;
+  initialLiteral: boolean;
+  /**
+   * The atom's formal charge before the edit. A draft typed with a charge ("Zn2+") sets it; a draft
+   * with none (typed, or with its charge deleted again) puts this one back.
+   */
+  initialFormalCharge: number;
+  /**
+   * The label's recorded bond side before the edit. Each keystroke relabels the atom and so drops
+   * it; cancelling puts it back with the label, so a cancelled edit changes nothing, even on a
+   * molecule turned round since the label was written.
+   */
+  initialLabelBondSide?: MoleculeAtom["labelBondSide"];
+  /**
+   * The document and history position the session began in. Its close writes the label back only
+   * into that same document and history line — never into a file opened since, or the state an
+   * undo or redo landed on.
+   */
+  documentIdentity: number;
+  historyNavigation: number;
+  draft: string;
+  /**
+   * The selection in force before the edit selected the atom. A deliberate hover close restores
+   * it exactly; a blur-ended edit excludes the edited molecule to avoid stray single-key hotkeys.
+   */
+  selectionBefore: {
+    objectIds: readonly string[];
+    nativeParts: readonly NativeMoleculeSelectionPart[];
+  };
+};
+/**
+ * How an atom-label edit ended. "commit" is a deliberate Enter or Tab; "blur" is focus leaving the
+ * editor, which can happen mid-word (a click elsewhere, another window taking focus).
+ */
+export type AtomLabelFinishReason = "commit" | "blur";
+export type AtomLabelEditOptions = {
+  clearDraft?: boolean;
+  draft?: string;
+  beforeAtom?: MoleculeAtom;
+  beforeMolecule?: MoleculeObject;
+  hotkeyChanged?: boolean;
+  hotkeyUndoDocument?: ChemDraftDocument;
+  saveRevision?: number;
+};
+
+export function documentHasAtomLabelDraft(document: ChemDraftDocument, state: AtomLabelEditState): boolean {
+  const object = findDocumentObject(document, state.objectId);
+  const atom = object?.type === "molecule" ? object.atoms.find(a => a.id === state.atomId) : undefined;
+  // An isotope refusal, or a refused charged label (`chargedAtomRelabelRefusal`), keeps the original
+  // atom as the preview while the editor still owns it; its close still reports the refusal.
+  const refusedDraft = atom?.isotope !== undefined ||
+    (atom !== undefined && object?.type === "molecule" && chargedAtomRelabelRefusal(atom, object, state.draft) !== undefined);
+  return (atom?.labelLiteral === true && (!state.draft.trim() || atom.element === normalizeNativeAtomElementLabel(state.draft) ||
+    atom.element === nativeRelabelElementAndCharge(state.draft, state.initialFormalCharge).element)) ||
+    (refusedDraft && documentOwnsAtomLabelDraft(document, state));
+}
+
+/** The session's starting label, without its charge: see `atomLabelEditWriteStart` for the charge. */
+function atomLabelEditStart(state: AtomLabelEditState) {
+  return { element: state.initialElement, literal: state.initialLiteral, labelBondSide: state.initialLabelBondSide };
+}
+
+/**
+ * The session's start as a draft write or the close passes it on (`applyNativeAtomLabelDraft`,
+ * `finishNativeAtomLabelEdit`): its charge is the one an uncharged draft leaves, which keeps a charge
+ * another edit set while the draft was open (`atomLabelDraftWriteCharge`).
+ */
+export function atomLabelEditWriteStart(current: ChemDraftDocument, state: AtomLabelEditState) {
+  return { ...atomLabelEditStart(state), ...atomLabelDraftWriteCharge(current, state, state.initialFormalCharge) };
+}
+
+export function atomLabelEditKeepsStartingText(state: AtomLabelEditState): boolean {
+  return normalizeNativeAtomElementLabel(state.draft) === state.initialElement &&
+    atomLabelEditKeepsStartingLabel(atomLabelEditStart(state));
+}
+
+/** The same close decision for the editor and every flush; never mutates the session. */
+export function finishedAtomLabelDraft(current: ChemDraftDocument, state: AtomLabelEditState) {
+  const target = { objectId: state.objectId, kind: "atom" as const, atomId: state.atomId, distanceToPointer: 0 };
+  const baseline = restoreAtomLabelDraft(current, state);
+  // The recorded/side-dependent starting label wins before considering an attachment.
+  if (atomLabelEditKeepsStartingText(state)) {
+    // Its charge is judged against the document the draft last wrote (`current`), not the baseline.
+    return { baseline, document: finishNativeAtomLabelEdit(baseline, target, atomLabelEditWriteStart(current, state)), target };
+  }
+  // Ordinary labels still go through the typed relabel decision (C/N can become literal).
+  const unchanged = !state.draft.trim();
+  // A charged draft ("Zn2+") never writes its charge over one another edit set on the atom since the
+  // draft last wrote it: the close is refused and the atom left as Cancel leaves it, its label as
+  // before the edit and the other edit's charge kept. Uncharged drafts keep that charge anyway
+  // (`atomLabelDraftWriteCharge`), and the typed relabel below keeps the baseline's charge.
+  if (!unchanged && (nativeElementWithChargeLabel(state.draft.trim())?.charge ?? 0) !== 0 &&
+    atomLabelDraftChargeChangedOutside(current, state)) {
+    return {
+      baseline, document: baseline, target,
+      message: atomLabelDraftChargeChangedStatus, refusal: atomLabelDraftChargeChangedStatus
+    };
+  }
+  return { baseline, ...(unchanged ? { document: baseline, target } : commitNativeAtomLabelTarget(baseline, target, state.draft, {
+    literal: true, beforeAtom: state.beforeAtom, beforeMolecule: state.beforeMolecule, replaceElement: true
+  })) };
+}
+
+/** A native palette/popover deactivates the document; that blur does not finish an inline edit. */
+export function inlineEditorBlurEndsEdit(editor: HTMLElement): boolean {
+  return editor.ownerDocument.hasFocus();
+}
+
+export function atomLabelUndoLabel(
+  sourceDocument: ChemDraftDocument,
+  resultTarget: NativeMoleculeDeleteTarget | undefined,
+  label: string,
+  relabelUndoLabel = "Edit Atom Label"
+): string {
+  const sourceObject = resultTarget?.kind === "atom"
+    ? findDocumentObject(sourceDocument, resultTarget.objectId)
+    : undefined;
+  const attachedSubstituent = sourceObject?.type === "molecule" && resultTarget?.kind === "atom" &&
+    !sourceObject.atoms.some((atom) => atom.id === resultTarget.atomId);
+  return attachedSubstituent
+    ? `Add ${normalizeNativeAtomElementLabel(label)} substituent`
+    : relabelUndoLabel;
+}

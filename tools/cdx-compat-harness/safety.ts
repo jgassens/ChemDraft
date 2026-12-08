@@ -9,7 +9,7 @@ export const inside = (parent: string, path: string) => {
 
 export async function noSymlink(path: string) {
   try {
-    const entry = await lstat(path);
+    const entry = await lstat(path, { bigint: true });
     if (entry.isSymbolicLink()) throw new Error("Output must not contain symlinks.");
     return entry;
   } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
@@ -22,11 +22,11 @@ export async function destinationRealpath(path: string): Promise<string> {
 }
 
 const originals = new Map<string, Set<string>>();
-const identity = (entry: { dev: number; ino: number }) => `${entry.dev}:${entry.ino}`;
+const identity = (entry: { dev: bigint; ino: bigint }) => `${entry.dev}:${entry.ino}`;
 export async function writableOutput(path: string) {
   const entry = await noSymlink(path);
   if (entry && !entry.isDirectory()) {
-    if (entry.nlink > 1) throw new Error("Output must not contain hardlinked files.");
+    if (entry.nlink > 1n) throw new Error("Output must not contain hardlinked files.");
     for (const [out, ids] of originals) {
       if (inside(out, resolve(path)) && ids.has(identity(entry))) throw new Error("Output must not share an original's inode.");
     }
@@ -46,7 +46,7 @@ export async function validateDestination(original: string, out: string, remembe
   if (rememberOriginal) {
     const key = resolve(out);
     const ids = originals.get(key) ?? new Set<string>();
-    ids.add(identity(await stat(original)));
+    ids.add(identity(await stat(original, { bigint: true })));
     originals.set(key, ids);
   }
 }

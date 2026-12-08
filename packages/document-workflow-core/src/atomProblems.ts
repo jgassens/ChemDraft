@@ -1,14 +1,27 @@
 import type { MoleculeAtom, MoleculeObject } from "@chemdraft/chem-core";
-import { nativeAtomLabelReading, nativeAtomMaxValence, nativeElementFromAtomLabel } from "@chemdraft/layout-engine";
-import { nativeAtomValidationState } from "./atoms";
+import { nativeAtomLabelReading, nativeAtomMaxValence, nativeElementFromAtomLabel, nativeStatedLabelCharge } from "@chemdraft/layout-engine";
+import { nativeAtomValidationState, type NativeAtomValidationState } from "./atoms";
 
 export type AtomProblemAction = "hydrogens" | "charge" | "ignore" | "restore";
 export interface AtomProblemFix { action: AtomProblemAction; label: string; atom: MoleculeAtom }
+/**
+ * What the badge shows: the validator's state, plus one sentence when the label's own stated charge
+ * ("NH3+") differs from the formal charge the atom stores. Presentation only: the raw state, the
+ * stored atom and every export keep their existing reasons, and `invalidDetail` is left as it was.
+ */
+export function nativeAtomProblemDisplayState(atom: MoleculeAtom, state: NativeAtomValidationState): NativeAtomValidationState {
+  const stated = nativeStatedLabelCharge(atom.element);
+  if (stated === undefined || stated === atom.formalCharge) return state;
+  const sentence = `The label states formal charge ${stated}, but the atom stores formal charge ${atom.formalCharge}.`;
+  return { ...state, valid: false, invalidReason: state.invalidReason ? `${state.invalidReason} ${sentence}` : sentence };
+}
+
 /** Suggestions are probes of the existing validator, never another set of chemistry rules. */
 export function atomProblem(molecule: MoleculeObject, atomId: string) {
   const atom = molecule.atoms.find(a => a.id === atomId);
   if (!atom) return undefined;
-  const state = nativeAtomValidationState(atom, molecule.bonds, atom.formalCharge, molecule.atoms);
+  const rawState = nativeAtomValidationState(atom, molecule.bonds, atom.formalCharge, molecule.atoms);
+  const state = nativeAtomProblemDisplayState(atom, rawState);
   if (state.valid) return undefined;
   const candidateState = (candidate: MoleculeAtom) => nativeAtomValidationState(candidate, molecule.bonds,
     candidate.formalCharge, molecule.atoms.map(a => a.id === atomId ? candidate : a));
@@ -25,13 +38,15 @@ export function atomProblem(molecule: MoleculeObject, atomId: string) {
   const composite = reading.kind === "group" && reading.group.kind === "composite" ? reading.group : undefined;
   const element = reading.kind === "element" || reading.kind === "spelled" ? reading.element
     : composite ? nativeElementFromAtomLabel(composite.head) : undefined;
-  if (state.statedHydrogens) {
+  if (rawState.valid) {
+    // Only the label's stated charge disagrees: nothing to change, since the suffix is never a fix.
+  } else if (rawState.statedHydrogens) {
     // A stated count that disagrees with the derived one (a CDXML NumHydrogens kept on import): the
     // fix is to drop it, so the atom counts what its bonds, charge and radicals give. Never a typed
     // label, which would replace the element the file named.
     const { hydrogenCount: _stated, ...derived } = atom;
     if (valid(derived)) {
-      fixes.push({ action: "hydrogens", label: `Use the derived hydrogen count (${state.statedHydrogens.derived})`, atom: derived });
+      fixes.push({ action: "hydrogens", label: `Use the derived hydrogen count (${rawState.statedHydrogens.derived})`, atom: derived });
     }
   } else if (element) {
     const aromatic = molecule.bonds.some(b => b.order === "aromatic" && (b.fromAtomId === atomId || b.toAtomId === atomId));
@@ -46,8 +61,8 @@ export function atomProblem(molecule: MoleculeObject, atomId: string) {
       }
     }
   }
-  if (state.expectedFormalCharge !== undefined && state.expectedFormalCharge !== atom.formalCharge) {
-    const candidate = { ...atom, formalCharge: state.expectedFormalCharge };
+  if (rawState.expectedFormalCharge !== undefined && rawState.expectedFormalCharge !== atom.formalCharge) {
+    const candidate = { ...atom, formalCharge: rawState.expectedFormalCharge };
     if (settled(candidate)) fixes.push({ action: "charge", label: `Set formal charge to ${candidate.formalCharge > 0 ? "+" : ""}${candidate.formalCharge}`, atom: candidate });
   }
   const { warningSuppressed: _suppressed, ...rest } = atom;

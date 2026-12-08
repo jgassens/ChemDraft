@@ -1,5 +1,8 @@
-import type { ChemDraftDocument, DocumentPage, ElectronMarkObject, MoleculeAtom, MoleculeObject } from "@chemdraft/chem-core";
-import { electronMarkAtomContribution } from "@chemdraft/document-workflow-core";
+import type { ChemDraftDocument, DocumentPage, ElectronMarkObject, MoleculeAtom, MoleculeBond, MoleculeObject } from "@chemdraft/chem-core";
+import { isDativeBond } from "@chemdraft/chem-core";
+import { electronMarkAtomContribution, nativeElementFromAtomLabel, nativeLabelBondSide, nativeLabelReadingDependsOnBondSide,
+  stereoPerceptionMolfile } from "@chemdraft/document-workflow-core";
+import { loadStereoEngine, type StereoEngine } from "./stereoReadout";
 
 /**
  * The commit-time chemistry guard (AGENTS.md section 7: an operation that is not a chemistry edit
@@ -37,6 +40,25 @@ export interface MoleculeChemistryChange {
   before?: AtomChemistry;
   /** Absent when the atom, or its molecule, is gone. */
   after?: AtomChemistry;
+  /**
+   * Set for every change other than an atom's charge or radical marks (`moleculeInvariantChanges`):
+   * what changed, as the end of a refusal sentence ("its atom "a2" would be O instead of N").
+   * Such a change is never explained by a mark the operation moved by itself.
+   */
+  detail?: string;
+  /**
+   * Set when the molecule's stereochemistry had to be read back but the stereo engine is not
+   * available (still loading, or failed to load): the refusal says the check could not run yet,
+   * not that the chemistry would change (`describeMoleculeChemistryChange`).
+   */
+  stereoUnchecked?: StereoEngineUnavailable;
+  /**
+   * Set when the engine is loaded but the stereo read-back could not run on this molecule (the
+   * perception molfile could not be written, a perceiver threw or answered for the wrong atoms, or
+   * the engine cannot read atropisomer or allene axes): why, as the end of "cannot be checked because …".
+   * The commit is refused (fail closed), never passed with its stereo unchecked.
+   */
+  stereoUnreadable?: string;
 }
 
 /**
@@ -71,6 +93,8 @@ export type CommitChemistryPolicy =
     readonly rebuiltMoleculeIds?: readonly string[];
     /** See `IndependentMarkMoves`. */
     readonly independentlyMovedMarkIds?: ReadonlySet<string>;
+    /** Flip Horizontal / Vertical only (`flipChemistry`): see `CommitChemistryCheck.mirrorIsTheOperation`. */
+    readonly mirrorIsTheOperation?: boolean;
   }
   | {
     readonly kind: "exempt";
@@ -146,9 +170,23 @@ export function marksFollowAtoms(policy: CommitChemistryPolicy | undefined): boo
  * moved or not, with no exempt atom. Only the marks the transform itself reports it moved without
  * their atom (`independentlyMovedMarkIds`, a mark drop) may change chemistry, under the mark-move
  * policy; a transform that moved none passes none.
+ *
+ * A selection transform never mirrors a molecule: a drag, align, rotate or resize whose result is a
+ * mirror image of a stereo molecule is read back and refused like any other stereo change. Only Flip
+ * Horizontal / Vertical mirrors, and says so explicitly (`flipChemistry`).
  */
 export function selectionTransformChemistry(operation?: string, independentlyMovedMarkIds?: IndependentMarkMoves): CommitChemistryPolicy {
   return withIndependentlyMovedMarks(preserveChemistry(operation), independentlyMovedMarkIds);
+}
+
+/**
+ * Flip Horizontal / Vertical: a selection transform (`selectionTransformChemistry`) whose whole
+ * point is the mirror image, so an exact affine image of a molecule, mirror included, with its
+ * wedges unchanged is not read back for stereo (`mirrorIsTheOperation`). Only the Flip command path
+ * passes it; nothing infers it from geometry.
+ */
+export function flipChemistry(operation?: string, independentlyMovedMarkIds?: IndependentMarkMoves): CommitChemistryPolicy {
+  return withIndependentlyMovedMarks({ kind: "preserve", operation, mirrorIsTheOperation: true }, independentlyMovedMarkIds);
 }
 
 /** `policy` with the marks the operation moved by itself (`IndependentMarkMoves`); unchanged for none. */
@@ -197,6 +235,10 @@ export interface PreexistingChemistryOptions {
   skipMoleculeIds?: ReadonlySet<string>;
   /** Atoms (`atomChemistryKey`) whose change the operation itself explains; never reported. */
   exemptAtomKeys?: ReadonlySet<string>;
+  /** See `CommitChemistryCheck.stereoEngine`. */
+  stereoEngine?: CommitStereoEngineOption;
+  /** See `CommitChemistryCheck.mirrorIsTheOperation`. */
+  mirrorIsTheOperation?: boolean;
 }
 
 const moleculesById = (page: DocumentPage | undefined) => new Map((page?.objects ?? [])
@@ -305,6 +347,10 @@ export function preexistingMoleculeChemistryChanges(
         if (options.exemptAtomKeys?.has(atomChemistryKey(page.id, molecule.id, change.atomId))) continue;
         changes.push({ pageId: page.id, moleculeId: molecule.id, ...change });
       }
+      for (const change of moleculeInvariantChanges(molecule, found, options.stereoEngine, options.mirrorIsTheOperation)) {
+        if (change.atomId !== undefined && options.exemptAtomKeys?.has(atomChemistryKey(page.id, molecule.id, change.atomId))) continue;
+        changes.push({ pageId: page.id, moleculeId: molecule.id, ...change });
+      }
     }
   }
   return changes;
@@ -312,7 +358,18 @@ export function preexistingMoleculeChemistryChanges(
 
 /** "Cannot <operation> without changing the chemistry of molecule "m": its atom "a" would …". */
 export function describeMoleculeChemistryChange(change: MoleculeChemistryChange, operation = "complete this edit"): string {
+  const unchecked = change.stereoUnchecked;
+  if (unchecked) {
+    return unchecked.unavailable === "loading"
+      ? `Cannot ${operation} yet: checking the stereochemistry of molecule "${change.moleculeId}" is still starting; try again in a moment.`
+      : `Cannot ${operation}: the stereochemistry of molecule "${change.moleculeId}" cannot be checked because the stereo engine ` +
+        `failed to load (${unchecked.reason}); try again, and restart ChemDraft if it keeps failing.`;
+  }
+  if (change.stereoUnreadable !== undefined) {
+    return `Cannot ${operation}: the stereochemistry of molecule "${change.moleculeId}" cannot be checked because ${change.stereoUnreadable}.`;
+  }
   const prefix = `Cannot ${operation} without changing the chemistry of molecule "${change.moleculeId}": `;
+  if (change.detail !== undefined) return `${prefix}${change.detail}.`;
   if (change.atomId === undefined) return `${prefix}it would be removed.`;
   const { before, after } = change;
   if (!after || !before) return `${prefix}its atom "${change.atomId}" would be removed.`;
@@ -357,6 +414,22 @@ export interface CommitChemistryCheck {
   structureEdit?: boolean;
   /** Molecules (by id, each on the first page holding it: `namedMoleculeKeys`) the operation is meant to change. */
   editedMoleculeIds?: readonly string[];
+  /**
+   * The stereo read-back engine (`moleculeInvariantChanges`). Absent: the guard's own lazily loaded
+   * OpenChemLib perceivers (`loadCommitStereoEngine`, which MainWindow warms at mount). While that
+   * engine is still loading, or after it failed to load (`StereoEngineUnavailable`), a commit that
+   * needs the read-back is refused with a message saying so (`stereoUnchecked`), never passed
+   * unchecked and never judged by guessing from wedges; so is one whose drawing the loaded engine
+   * cannot read (`stereoUnreadable`). A molecule with no stereo element (`mayCarryStereo`) and a
+   * layout that cannot change stereo (`layoutKeepsStereo`) never need it.
+   */
+  stereoEngine?: CommitStereoEngineOption;
+  /**
+   * The operation is Flip Horizontal / Vertical (`flipChemistry`): an exact affine image of a
+   * molecule, mirror included, with its wedges unchanged, is then not read back for stereo.
+   * Otherwise only an orientation-preserving one (move, align, rotate, scale) skips the read-back.
+   */
+  mirrorIsTheOperation?: boolean;
 }
 
 /**
@@ -378,7 +451,8 @@ export interface CommitChemistryCheck {
 export function commitChemistryRefusals(check: CommitChemistryCheck): string[] {
   if (check.before === check.after) return [];
   const baseline = check.normalize(check.before);
-  let changes = preexistingMoleculeChemistryChanges(baseline, check.after);
+  let changes = preexistingMoleculeChemistryChanges(baseline, check.after,
+    { stereoEngine: check.stereoEngine, mirrorIsTheOperation: check.mirrorIsTheOperation });
   if (changes.length === 0) return [];
   // A scoped edit: the molecules it edits are the operation's own, removal included (a bond that
   // joins B into A removes B); nothing else is.
@@ -391,7 +465,7 @@ export function commitChemistryRefusals(check: CommitChemistryCheck): string[] {
   const exempt = independentlyMovedMarkAtomKeys(check.before, check.next, [baseline, check.after],
     check.independentlyMovedMarkIds, check.markAtoms);
   return changes
-    .filter((change) => change.atomId === undefined || !change.after ||
+    .filter((change) => change.detail !== undefined || change.atomId === undefined || !change.after ||
       !exempt.has(atomChemistryKey(change.pageId, change.moleculeId, change.atomId)))
     .map((change) => describeMoleculeChemistryChange(change, check.operation));
 }
@@ -469,13 +543,13 @@ export function structurallyEditedMoleculeKeys(before: ChemDraftDocument, next: 
  */
 export function policyChemistryRefusals(
   policy: CommitChemistryPolicy,
-  check: Omit<CommitChemistryCheck, "operation" | "structureEdit" | "editedMoleculeIds" | "independentlyMovedMarkIds">,
+  check: Omit<CommitChemistryCheck, "operation" | "structureEdit" | "editedMoleculeIds" | "independentlyMovedMarkIds" | "mirrorIsTheOperation">,
   operation?: string
 ): string[] {
   if (policy.kind !== "preserve") return [];
   return commitChemistryRefusals({ ...check, operation: policy.operation ?? operation,
     structureEdit: policy.structureEdit, editedMoleculeIds: policy.editedMoleculeIds,
-    independentlyMovedMarkIds: policy.independentlyMovedMarkIds });
+    independentlyMovedMarkIds: policy.independentlyMovedMarkIds, mirrorIsTheOperation: policy.mirrorIsTheOperation });
 }
 
 /**
@@ -525,4 +599,779 @@ export function independentlyMovedMarkAtomKeys(
     }
   }
   return keys;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The AGENTS.md section 7 invariants beyond charge (bug chemistry-guard-too-narrow, 1.2.4): a
+// preserving commit used to compare only charge and radical marks, so an element, isotope, stated
+// hydrogen count, bond order, wedge or a mirrored layout changed silently. Cheap fields first.
+// Stereo is judged by what it means, never by which bond carries a wedge (Spin 3D flatten and
+// Clean Up legitimately re-place wedges): R/S per atom and E/Z per double bond as the app's
+// perceivers read the molecule back, and the axial configuration of an atropisomer axis. The
+// read-back runs only for a molecule whose wedge, hash or wavy marks changed, or whose layout
+// changed other than by an orientation-preserving affine map (move, align, rotate, scale; a
+// mirror too under Flip only, `flipChemistry`), which cannot change it. Without the engine (still loading, or failed to load), or when it cannot read the
+// drawing, a molecule that needs the read-back is refused with a message saying so (fail closed);
+// one without any stereo element never waits and is never refused for it.
+// ---------------------------------------------------------------------------------------------
+
+/** The stereo perceivers the guard reads a molecule back with: the app's OpenChemLib ones (`stereoReadout.ts`). */
+export type CommitStereoEngine = StereoEngine;
+
+/** Why the stereo read-back cannot run for this commit: the engine is still loading, or failed to load (`reason`). */
+export type StereoEngineUnavailable =
+  | { readonly unavailable: "loading" }
+  | { readonly unavailable: "failed"; readonly reason: string };
+export const STEREO_ENGINE_LOADING: StereoEngineUnavailable = { unavailable: "loading" };
+/** `CommitChemistryCheck.stereoEngine`: an engine, or why there is none. */
+export type CommitStereoEngineOption = CommitStereoEngine | StereoEngineUnavailable;
+
+const isUnavailable = (option: CommitStereoEngineOption): option is StereoEngineUnavailable => "unavailable" in option;
+
+let loadedStereoEngine: CommitStereoEngine | undefined;
+let stereoEngineLoad: Promise<CommitStereoEngine | undefined> | undefined;
+/** The last load's failure, kept (and named in refusals) until a later load succeeds. */
+let stereoEngineFailure: string | undefined;
+/** Bumped by the test reset, so a load still in flight from an earlier test cannot settle into the next one. */
+let stereoEngineGeneration = 0;
+
+const errorText = (error: unknown) => {
+  const text = error instanceof Error ? error.message : String(error ?? "");
+  return text.trim() || "unknown error";
+};
+
+/**
+ * Loads the stereo engine for the guard (the app's shared lazy load, §13) and keeps it for the
+ * synchronous commit funnel; MainWindow starts it in the background right after mount. Resolves
+ * undefined when it cannot load, and remembers why (`StereoEngineUnavailable`); a later call retries.
+ */
+export function loadCommitStereoEngine(load: () => Promise<StereoEngine> = loadStereoEngine): Promise<CommitStereoEngine | undefined> {
+  if (loadedStereoEngine) return Promise.resolve(loadedStereoEngine);
+  if (!stereoEngineLoad) {
+    const generation = stereoEngineGeneration;
+    stereoEngineLoad = Promise.resolve().then(load).then((engine) => {
+      if (generation === stereoEngineGeneration) {
+        loadedStereoEngine = engine;
+        stereoEngineFailure = undefined;
+        stereoEngineLoad = undefined;
+      }
+      return engine;
+    }, (error: unknown) => {
+      if (generation === stereoEngineGeneration) {
+        stereoEngineFailure = errorText(error);
+        stereoEngineLoad = undefined;
+      }
+      return undefined;
+    });
+  }
+  return stereoEngineLoad;
+}
+
+/** The in-flight load if a preserving commit would be refused while the stereo check starts. */
+export function pendingCommitStereoCheck(
+  normalizedDocuments: () => { before: ChemDraftDocument; after: ChemDraftDocument }
+): Promise<CommitStereoEngine | undefined> | undefined {
+  if (!stereoEngineLoad) return undefined;
+  const { before, after } = normalizedDocuments();
+  const changes = preexistingMoleculeChemistryChanges(before, after, { stereoEngine: STEREO_ENGINE_LOADING });
+  if (changes.some(change => change.stereoUnchecked?.unavailable === "loading")) {
+    return stereoEngineLoad;
+  }
+  return undefined;
+}
+
+/** Test hook: forget the guard's engine, its failure and any load in flight. */
+export function resetCommitStereoEngineForTests(): void {
+  stereoEngineGeneration++;
+  loadedStereoEngine = undefined;
+  stereoEngineLoad = undefined;
+  stereoEngineFailure = undefined;
+}
+
+/**
+ * Test hook: the engine-free stereo scan of one molecule (`mayCarryStereo`, possible atropisomer
+ * axes included), with a fresh scan whose limit on visited neighbour entries is `limit`: its answer,
+ * the entries it visited, and whether it stopped at the limit.
+ */
+export function engineFreeStereoScanForTests(molecule: MoleculeObject, limit = STEREO_SCAN_ENTRY_LIMIT):
+  { mayCarryStereo: boolean; visited: number; limitReached: boolean } {
+  const scan = newStereoScan(molecule, limit);
+  const answer = mayCarryStereo(scan);
+  return { mayCarryStereo: answer, visited: scan.visited, limitReached: scan.exhausted };
+}
+
+/** The engine to read back with, or why there is none; asking starts (or retries) the load. */
+function currentStereoEngine(option: CommitStereoEngineOption | undefined): CommitStereoEngineOption {
+  if (option !== undefined) return option;
+  if (loadedStereoEngine) return loadedStereoEngine;
+  void loadCommitStereoEngine();
+  return stereoEngineFailure === undefined ? STEREO_ENGINE_LOADING : { unavailable: "failed", reason: stereoEngineFailure };
+}
+
+const STEREO_STYLES: ReadonlySet<string> = new Set(["wedge", "hashed", "wavy"]);
+const stereoStyle = (bond: MoleculeBond): string | undefined => {
+  const style = bond.display?.bondStyle;
+  return style !== undefined && STEREO_STYLES.has(style) ? style : undefined;
+};
+const quoted = (value: string | number | undefined, none: string) => value === undefined ? none : String(value);
+
+function atomInvariantChanges(before: MoleculeAtom, after: MoleculeAtom): string[] {
+  const id = before.id;
+  const details: string[] = [];
+  if (before.element !== after.element) details.push(`its atom "${id}" would be ${after.element} instead of ${before.element}`);
+  if (before.isotope !== after.isotope) {
+    details.push(`its atom "${id}" would have isotope ${quoted(after.isotope, "none")} instead of ${quoted(before.isotope, "none")}`);
+  }
+  if (before.hydrogenCount !== after.hydrogenCount) {
+    const stated = (count: number | undefined) => count === undefined ? "no stated hydrogen count" : `a stated hydrogen count of ${count}`;
+    details.push(`its atom "${id}" would have ${stated(after.hydrogenCount)} instead of ${stated(before.hydrogenCount)}`);
+  }
+  if ((before.labelLiteral ?? false) !== (after.labelLiteral ?? false)) {
+    details.push(after.labelLiteral
+      ? `its atom "${id}" would become a literal label (no implicit hydrogens)`
+      : `its atom "${id}" would stop being a literal label and gain implicit hydrogens`);
+  }
+  return details;
+}
+
+function bondInvariantChanges(before: MoleculeBond, after: MoleculeBond): string[] {
+  const id = before.id;
+  const sameEnds = (before.fromAtomId === after.fromAtomId && before.toAtomId === after.toAtomId) ||
+    (before.fromAtomId === after.toAtomId && before.toAtomId === after.fromAtomId);
+  if (!sameEnds) {
+    return [`its bond "${id}" would join atoms "${after.fromAtomId}" and "${after.toAtomId}" instead of "${before.fromAtomId}" and "${before.toAtomId}"`];
+  }
+  const details: string[] = [];
+  if (before.order !== after.order) {
+    details.push(`its bond "${id}" would be ${after.order} instead of ${before.order}`);
+  } else if (isDativeBond(before) !== isDativeBond(after)) {
+    // A dashed single bond is dative and counts no valence; the V2000 perception molfile writes it
+    // as a plain single bond, so the stereo read-back cannot see this change.
+    details.push(isDativeBond(after)
+      ? `its bond "${id}" would be a dative bond instead of a covalent single bond`
+      : `its bond "${id}" would be a covalent single bond instead of a dative bond`);
+  }
+  if (before.stereo !== after.stereo) {
+    details.push(after.stereo === "either"
+      ? `its bond "${id}" would have unspecified (either) E/Z instead of the drawn geometry`
+      : `its bond "${id}" would take E/Z from the drawn geometry instead of unspecified (either)`);
+  }
+  return details;
+}
+
+/**
+ * Whether any wedge, hash or wavy mark changed: its style, or its narrow end. Not a change by
+ * itself (a mark re-placed on another bond can keep every centre); it means the stereo must be
+ * read back.
+ */
+function stereoMarksChanged(before: MoleculeObject, after: MoleculeObject): boolean {
+  if (before.bonds === after.bonds) return false;
+  const afterBonds = new Map(after.bonds.map((bond) => [bond.id, bond]));
+  return before.bonds.some((bond) => {
+    const found = afterBonds.get(bond.id);
+    if (!found || found === bond) return false;
+    const style = stereoStyle(bond);
+    return style !== stereoStyle(found) || (style !== undefined && bond.fromAtomId !== found.fromAtomId);
+  });
+}
+
+/**
+ * Every AGENTS.md section 7 invariant of `before` that `after` (the same molecule after the
+ * operation) does not keep, other than charge and radical marks (`moleculeAtomChemistryChanges`)
+ * and removed atoms, which that comparison reports: element, isotope, stated hydrogen count,
+ * literal flag, added atoms, added, removed or rejoined bonds, bond order, E/Z "either", and the
+ * stereochemistry the result reads back as (`stereoReadBackChanges`): what the wedges mean, not
+ * which bonds carry them. Atoms and bonds are paired by id. Empty when nothing changed.
+ * `mirrorIsTheOperation`: see `CommitChemistryCheck.mirrorIsTheOperation`.
+ */
+export function moleculeInvariantChanges(
+  before: MoleculeObject,
+  after: MoleculeObject,
+  stereoEngine?: CommitStereoEngineOption,
+  mirrorIsTheOperation = false
+): MoleculeInvariantChange[] {
+  if (before === after || (before.atoms === after.atoms && before.bonds === after.bonds)) return [];
+  const changes: MoleculeInvariantChange[] = [];
+  const beforeAtoms = new Map(before.atoms.map((atom) => [atom.id, atom]));
+  const afterAtoms = new Map(after.atoms.map((atom) => [atom.id, atom]));
+  let sameAtoms = before.atoms.length === after.atoms.length;
+  if (before.atoms !== after.atoms) {
+    for (const atom of before.atoms) {
+      const found = afterAtoms.get(atom.id);
+      if (!found) { sameAtoms = false; continue; }
+      if (found === atom) continue;
+      for (const detail of atomInvariantChanges(atom, found)) changes.push({ atomId: atom.id, detail });
+    }
+    for (const atom of after.atoms) {
+      if (!beforeAtoms.has(atom.id)) {
+        sameAtoms = false;
+        changes.push({ detail: `it would gain atom "${atom.id}" (${atom.element})` });
+      }
+    }
+  }
+  if (before.bonds !== after.bonds) {
+    const afterBonds = new Map(after.bonds.map((bond) => [bond.id, bond]));
+    const beforeBondIds = new Set(before.bonds.map((bond) => bond.id));
+    for (const bond of before.bonds) {
+      const found = afterBonds.get(bond.id);
+      if (!found) {
+        changes.push({ detail: `its bond "${bond.id}" between atoms "${bond.fromAtomId}" and "${bond.toAtomId}" would be removed` });
+      } else if (found !== bond) {
+        for (const detail of bondInvariantChanges(bond, found)) changes.push({ detail });
+      }
+    }
+    for (const bond of after.bonds) {
+      if (!beforeBondIds.has(bond.id)) {
+        changes.push({ detail: `it would gain bond "${bond.id}" between atoms "${bond.fromAtomId}" and "${bond.toAtomId}"` });
+      }
+    }
+  }
+  changes.push(...labelBondSideChanges(before, after, afterAtoms));
+  // Stereo is compared only on an unchanged graph: any other change is already refused, and a
+  // read-back of a different graph would only repeat it less precisely.
+  if (changes.length > 0 || !sameAtoms) return changes;
+  const marksChanged = stereoMarksChanged(before, after);
+  if (!marksChanged && before.atoms === after.atoms) return changes;
+  // One scan per molecule for this check: its neighbour map, ring answers and work limit are shared
+  // by every engine-free question asked of that molecule below.
+  const scanBefore = newStereoScan(before);
+  const scanAfter = newStereoScan(after);
+  if (!hasStereoContent(scanBefore) && !hasStereoContent(scanAfter)) return changes;
+  if (!marksChanged && layoutKeepsStereo(before, after, beforeAtoms, mirrorIsTheOperation)) return changes;
+  const engine = currentStereoEngine(stereoEngine);
+  let unreadable: string | undefined;
+  if (!isUnavailable(engine)) {
+    const readBack = stereoReadBackChanges(scanBefore, scanAfter, engine);
+    if (Array.isArray(readBack)) return readBack;
+    unreadable = readBack.unreadable;
+  }
+  // No engine yet (or it failed), or it could not read this drawing: never pass a stereo change
+  // unchecked (fail closed), and never guess from the wedges (that refused what the read-back
+  // accepts). A molecule with no stereo element cannot change stereo by any layout, so only one
+  // that has one waits for the engine, or is refused when the engine cannot read it.
+  if (!mayCarryStereo(scanBefore) && !mayCarryStereo(scanAfter)) return changes;
+  if (!isUnavailable(engine)) {
+    return [{ detail: `its stereochemistry cannot be checked (${unreadable})`, stereoUnreadable: unreadable }];
+  }
+  return [{ detail: engine.unavailable === "loading" ? "its stereochemistry cannot be checked yet"
+    : `its stereochemistry cannot be checked (${engine.reason})`, stereoUnchecked: engine }];
+}
+
+/**
+ * A side-dependent label ("CN", "SCN", "OCN") means its cyano group only with its bond on the left
+ * (`nativeLabelReadingDependsOnBondSide`), so the side it is read with (`nativeLabelBondSide`: the
+ * atom's record while its recorded neighbour is still its one neighbour, else the side the drawing
+ * shows) is chemistry. Compared as read, never as the raw record: gaining a record that writes down
+ * the drawn side (commit normalization, `withNativeLabelBondSides`) changes nothing. Applies under
+ * every policy, Flip included: Flip keeps a label's meaning through its record, never by mirroring it.
+ */
+function labelBondSideChanges(before: MoleculeObject, after: MoleculeObject,
+  afterAtoms: ReadonlyMap<string, MoleculeAtom>): MoleculeInvariantChange[] {
+  const sideDependent = new Map<string, boolean>();
+  const recordable = (atom: MoleculeAtom) => {
+    let answer = sideDependent.get(atom.element);
+    if (answer === undefined) {
+      answer = !nativeElementFromAtomLabel(atom.element) && nativeLabelReadingDependsOnBondSide(atom.element);
+      sideDependent.set(atom.element, answer);
+    }
+    return answer;
+  };
+  // An element change is already refused (`atomInvariantChanges`); only a label kept is compared.
+  const labels = before.atoms.filter((atom) => {
+    const found = afterAtoms.get(atom.id);
+    return found !== undefined && found.element === atom.element && recordable(atom);
+  });
+  if (labels.length === 0) return [];
+  const bondsOf = (molecule: MoleculeObject) => {
+    const ids = new Set(labels.map((atom) => atom.id));
+    const bonds = new Map<string, MoleculeBond[]>();
+    for (const bond of molecule.bonds) {
+      for (const atomId of [bond.fromAtomId, bond.toAtomId]) {
+        if (ids.has(atomId)) bonds.set(atomId, [...(bonds.get(atomId) ?? []), bond]);
+      }
+    }
+    return bonds;
+  };
+  const beforeBonds = bondsOf(before);
+  const afterBonds = bondsOf(after);
+  const changes: MoleculeInvariantChange[] = [];
+  for (const atom of labels) {
+    const was = nativeLabelBondSide(atom, beforeBonds.get(atom.id) ?? [], before.atoms);
+    const now = nativeLabelBondSide(afterAtoms.get(atom.id)!, afterBonds.get(atom.id) ?? [], after.atoms);
+    if (was === now) continue;
+    const side = (value: "left" | "right" | undefined) => value === undefined ? "no bond side" : `its bond on the ${value}`;
+    const reading = was !== undefined && now !== undefined ? `its bond on the ${now} instead of the ${was}`
+      : `${side(now)} instead of ${side(was)}`;
+    changes.push({ detail: `the label of its atom "${atom.id}" would be read with ${reading}` });
+  }
+  return changes;
+}
+
+/** One section 7 invariant change of a molecule (`moleculeInvariantChanges`). */
+export interface MoleculeInvariantChange {
+  atomId?: string;
+  detail: string;
+  /** See `MoleculeChemistryChange.stereoUnchecked`. */
+  stereoUnchecked?: StereoEngineUnavailable;
+  /** See `MoleculeChemistryChange.stereoUnreadable`. */
+  stereoUnreadable?: string;
+}
+
+/**
+ * The most neighbour entries the engine-free stereo scan of one molecule visits in one guard check
+ * (`StereoScan`). An imported graph can be crafted (one atom bonded to hundreds) so that an unbounded
+ * scan does cubic work on the UI thread at every commit. When the limit is reached, the scan answers
+ * that the molecule may carry stereo: that is the safe answer, because such a molecule is then read
+ * back by the stereo engine (or refused when the engine cannot read it), never passed unchecked.
+ */
+export const STEREO_SCAN_ENTRY_LIMIT = 1_000_000;
+
+/**
+ * The engine-free stereo scan of one molecule in one guard check: its neighbour map, built once
+ * (lazily) and shared by every question asked of the molecule; each bond's ring answer, remembered;
+ * the atoms in no ring; and the neighbour entries visited so far, counted against `limit`.
+ */
+interface StereoScan {
+  readonly molecule: MoleculeObject;
+  readonly limit: number;
+  neighbours?: NeighbourMap;
+  /** Atoms outside every ring (pruned leaf by leaf): a bond at such an atom is in no ring. */
+  ringless?: ReadonlySet<string>;
+  readonly rings: Map<string, boolean>;
+  mayHaveAxis?: boolean;
+  visited: number;
+  /** The limit was reached: every later question answers on the safe side (`STEREO_SCAN_ENTRY_LIMIT`). */
+  exhausted: boolean;
+}
+
+function newStereoScan(molecule: MoleculeObject, limit = STEREO_SCAN_ENTRY_LIMIT): StereoScan {
+  return { molecule, limit, rings: new Map(), visited: 0, exhausted: false };
+}
+
+function scanNeighbours(scan: StereoScan): NeighbourMap {
+  if (!scan.neighbours) scan.neighbours = neighbourMap(scan.molecule);
+  return scan.neighbours;
+}
+
+/** Counts one visited neighbour entry; false (and the scan exhausted) once the limit is reached. */
+function visitEntry(scan: StereoScan): boolean {
+  if (scan.exhausted) return false;
+  if (scan.visited >= scan.limit) {
+    scan.exhausted = true;
+    return false;
+  }
+  scan.visited++;
+  return true;
+}
+
+/**
+ * Whether the molecule has a stereo element a layout change could alter the meaning of, decided
+ * without the engine: a wedge, hash or wavy bond, a possible atropisomer axis
+ * (`mayBeAtropisomerAxis`), or a double bond that can be E/Z as drawn (not "either", each end with
+ * another drawn neighbour, and not in a ring of seven or fewer atoms, where OpenChemLib perceives
+ * no E/Z). Conservative: aromatic bonds count as double (the perception molfile may write them as
+ * Kekulé doubles), so a large aromatic ring still waits; a bond of unknown order with another drawn
+ * neighbour at each end counts too, ring or not ("either" or not), since it may be an E/Z double bond
+ * or an axis. True when the scan reaches its limit.
+ *
+ * Depth (`z`) alone is not such an element here: the read-back this stands in for writes z = 0 for
+ * every atom (`stereoPerceptionMolfile`), so it judges the drawing, never depth, and a molecule whose
+ * only stereo hint is depth reads back the same after any layout. Counting depth made a tilt
+ * ("3D rotate selected molecules", which gives atoms depth) of a molecule the engine cannot read,
+ * such as one with unknown bond orders, a refusal although nothing the read-back judges could change.
+ */
+function mayCarryStereo(scan: StereoScan): boolean {
+  const { molecule } = scan;
+  if (molecule.bonds.some((bond) => stereoStyle(bond) !== undefined)) return true;
+  if (scanMayHaveAxis(scan)) return true;
+  const neighbours = scanNeighbours(scan);
+  return molecule.bonds.some((bond) => {
+    const unknownOrder = bond.order === "unknown";
+    if (!unknownOrder && ((bond.order !== "double" && bond.order !== "aromatic") || bond.stereo === "either")) return false;
+    // Whether the atom has a drawn neighbour other than through this bond; undefined at the limit.
+    const others = (atomId: string): boolean | undefined => {
+      for (const entry of neighbours.get(atomId) ?? []) {
+        if (!visitEntry(scan)) return undefined;
+        if (entry.bondId !== bond.id) return true;
+      }
+      return false;
+    };
+    const fromOthers = others(bond.fromAtomId);
+    if (fromOthers === false) return false;
+    const toOthers = others(bond.toAtomId);
+    if (toOthers === false) return false;
+    // Unknown (the limit reached): may be E/Z.
+    if (fromOthers === undefined || toOthers === undefined || unknownOrder) return true;
+    const ring = bondInSmallRing(scan, bond.id, bond.fromAtomId, bond.toAtomId, 7);
+    return ring === undefined || !ring;
+  });
+}
+
+/** Whether any bond of the molecule may be an atropisomer axis (`mayBeAtropisomerAxis`), asked once per scan. */
+function scanMayHaveAxis(scan: StereoScan): boolean {
+  if (scan.mayHaveAxis === undefined) {
+    scan.mayHaveAxis = scan.molecule.bonds.some((bond) => mayBeAtropisomerAxis(scan, bond));
+  }
+  return scan.mayHaveAxis;
+}
+
+type NeighbourMap = ReadonlyMap<string, readonly { atomId: string; bondId: string }[]>;
+
+/** Every atom's drawn neighbours, with the bond to each. */
+function neighbourMap(molecule: MoleculeObject): NeighbourMap {
+  const neighbours = new Map<string, { atomId: string; bondId: string }[]>();
+  const link = (from: string, to: string, bondId: string) => {
+    const list = neighbours.get(from) ?? [];
+    list.push({ atomId: to, bondId });
+    neighbours.set(from, list);
+  };
+  for (const bond of molecule.bonds) {
+    link(bond.fromAtomId, bond.toAtomId, bond.id);
+    link(bond.toAtomId, bond.fromAtomId, bond.id);
+  }
+  return neighbours;
+}
+
+/**
+ * Whether `bond` may be a stereogenic biaryl axis (an atropisomer, as OpenChemLib perceives one
+ * on a hindered biaryl such as BINOL), decided without the engine and on the safe side: a single
+ * bond whose two ends each have two or more other neighbours and sit in a ring of at most eight
+ * atoms, and whose ortho positions (the ends' other neighbours) carry at least three substituents or ring
+ * fusions between them (an ortho atom with three or more drawn neighbours). The cheap tests run
+ * first (both ends' degrees before any list is walked, the ortho count before any ring walk), so a
+ * bond to a leaf, such as every bond of a star-shaped graph, costs no walk at all. True when the
+ * scan reaches its limit (`STEREO_SCAN_ENTRY_LIMIT`).
+ */
+function mayBeAtropisomerAxis(scan: StereoScan, bond: MoleculeBond): boolean {
+  if (bond.order !== "single") return false;
+  const neighbours = scanNeighbours(scan);
+  const ends = [bond.fromAtomId, bond.toAtomId];
+  // The bond is in each end's list at least once, so a list of fewer than three entries leaves
+  // fewer than two other neighbours. (A list may hold the bond twice, a self-bond; the exact
+  // count below then decides.)
+  if (ends.some((end) => (neighbours.get(end)?.length ?? 0) < 3)) return false;
+  const orthos: { end: string; ortho: { atomId: string; bondId: string }[] }[] = [];
+  let hindered = 0;
+  for (const end of ends) {
+    const ortho: { atomId: string; bondId: string }[] = [];
+    for (const entry of neighbours.get(end) ?? []) {
+      if (!visitEntry(scan)) return true;
+      if (entry.bondId !== bond.id) ortho.push(entry);
+    }
+    if (ortho.length < 2) return false;
+    hindered += ortho.filter((entry) => (neighbours.get(entry.atomId)?.length ?? 0) >= 3).length;
+    orthos.push({ end, ortho });
+  }
+  if (hindered < 3) return false;
+  for (const { end, ortho } of orthos) {
+    let inRing = false;
+    for (const entry of ortho) {
+      const ring = bondInSmallRing(scan, entry.bondId, end, entry.atomId, 8);
+      if (ring === undefined) return true;
+      if (ring) { inRing = true; break; }
+    }
+    if (!inRing) return false;
+  }
+  return true;
+}
+
+/**
+ * Whether bond `bondId` (from `from` to `to`) closes a ring of at most `maxRing` atoms
+ * (`inSmallRing`), remembered per bond for the scan; no walk for a bond at an atom in no ring.
+ * Undefined when the scan reached its limit, so the answer is unknown.
+ */
+function bondInSmallRing(scan: StereoScan, bondId: string, from: string, to: string, maxRing: number): boolean | undefined {
+  if (scan.exhausted) return undefined;
+  const key = JSON.stringify([maxRing, bondId, from < to ? from : to, from < to ? to : from]);
+  const known = scan.rings.get(key);
+  if (known !== undefined) return known;
+  const ringless = ringlessAtoms(scan);
+  if (ringless === undefined) return undefined;
+  const answer = ringless.has(from) || ringless.has(to) ? false : inSmallRing(scan, bondId, from, to, maxRing);
+  if (answer === undefined) return undefined;
+  scan.rings.set(key, answer);
+  return answer;
+}
+
+/**
+ * The atoms in no ring: those removed by pruning, again and again, every atom with at most one
+ * bond left (what remains holds every ring). A bond at a removed atom is in no ring. Undefined when
+ * the scan reached its limit.
+ */
+function ringlessAtoms(scan: StereoScan): ReadonlySet<string> | undefined {
+  if (scan.ringless) return scan.ringless;
+  const neighbours = scanNeighbours(scan);
+  const degree = new Map<string, number>();
+  const removed = new Set<string>();
+  const queue: string[] = [];
+  // Every atom a bond names, listed in the molecule or not (a damaged file), so no atom's degree is guessed.
+  for (const [atomId, list] of neighbours) {
+    degree.set(atomId, list.length);
+    if (list.length <= 1) { removed.add(atomId); queue.push(atomId); }
+  }
+  for (let index = 0; index < queue.length; index++) {
+    for (const entry of neighbours.get(queue[index]) ?? []) {
+      if (!visitEntry(scan)) return undefined;
+      if (removed.has(entry.atomId)) continue;
+      const left = (degree.get(entry.atomId) ?? 0) - 1;
+      degree.set(entry.atomId, left);
+      if (left <= 1) { removed.add(entry.atomId); queue.push(entry.atomId); }
+    }
+  }
+  scan.ringless = removed;
+  return removed;
+}
+
+/**
+ * Whether a path from `from` to `to` that avoids bond `bondId` closes a ring of at most `maxRing`
+ * atoms. Every neighbour entry it reads counts against the scan's limit; undefined when it is reached.
+ */
+function inSmallRing(scan: StereoScan, bondId: string,
+  from: string, to: string, maxRing: number): boolean | undefined {
+  const neighbours = scanNeighbours(scan);
+  let frontier = [from];
+  const seen = new Set([from]);
+  // A ring of n atoms is a path of n - 1 bonds from `from` to `to` without the bond itself.
+  for (let depth = 1; depth < maxRing && frontier.length > 0; depth++) {
+    const next: string[] = [];
+    for (const atomId of frontier) {
+      for (const entry of neighbours.get(atomId) ?? []) {
+        if (!visitEntry(scan)) return undefined;
+        if (entry.bondId === bondId || seen.has(entry.atomId)) continue;
+        if (entry.atomId === to) return true;
+        seen.add(entry.atomId);
+        next.push(entry.atomId);
+      }
+    }
+    frontier = next;
+  }
+  return false;
+}
+
+/** Whether the molecule can carry stereo at all: a wedge, hash or wavy bond, a double bond, 3D coordinates, or a possible atropisomer axis. */
+function hasStereoContent(scan: StereoScan): boolean {
+  const { molecule } = scan;
+  if (molecule.bonds.some((bond) => bond.order === "double" || stereoStyle(bond) !== undefined) ||
+    molecule.atoms.some((atom) => atom.z !== undefined)) return true;
+  return scanMayHaveAxis(scan);
+}
+
+/**
+ * Whether `after`'s atom positions are a similarity image of `before`'s that keeps orientation
+ * (translation, rotation, uniform positive scaling), with z unchanged. Such a map keeps every angle
+ * and the side of every line each atom is on, so the drawn tetrahedral and E/Z configuration reads
+ * back unchanged; the read-back is then skipped. With `mirrorAllowed` (Flip only, `flipChemistry`),
+ * a mirror with uniform scale is accepted too: it draws the mirror image, which is what that command
+ * means. A non-uniform scale and a shear are not accepted: they keep sides but not angles, and the
+ * engine also decides by angle thresholds (a substituent close to its double bond's line reads as
+ * unassigned E/Z), so a squash can change the reading. Exact to floating-point tolerance; anything
+ * else (a squash, a shear, a mirror under any other commit, a partial drag, a re-layout, a tilt)
+ * falls to the read-back.
+ */
+function layoutKeepsStereo(before: MoleculeObject, after: MoleculeObject, beforeAtoms: ReadonlyMap<string, MoleculeAtom>,
+  mirrorAllowed: boolean): boolean {
+  const pairs: [MoleculeAtom, MoleculeAtom][] = [];
+  for (const atom of after.atoms) {
+    const old = beforeAtoms.get(atom.id);
+    if (!old || old.z !== atom.z) return false;
+    pairs.push([old, atom]);
+  }
+  if (pairs.length === 0) return true;
+  let extent = 1;
+  for (const [old] of pairs) extent = Math.max(extent, Math.abs(old.x - pairs[0][0].x), Math.abs(old.y - pairs[0][0].y));
+  const tolerance = 1e-7 * extent;
+  const dx = pairs[0][1].x - pairs[0][0].x;
+  const dy = pairs[0][1].y - pairs[0][0].y;
+  if (pairs.every(([old, atom]) => Math.abs(atom.x - old.x - dx) <= tolerance && Math.abs(atom.y - old.y - dy) <= tolerance)) return true;
+  let px = 0, py = 0, qx = 0, qy = 0;
+  for (const [old, atom] of pairs) { px += old.x; py += old.y; qx += atom.x; qy += atom.y; }
+  px /= pairs.length; py /= pairs.length; qx /= pairs.length; qy /= pairs.length;
+  let sxx = 0, sxy = 0, syy = 0, axx = 0, axy = 0, ayx = 0, ayy = 0;
+  for (const [old, atom] of pairs) {
+    const ox = old.x - px, oy = old.y - py, nx = atom.x - qx, ny = atom.y - qy;
+    sxx += ox * ox; sxy += ox * oy; syy += oy * oy;
+    axx += nx * ox; axy += nx * oy; ayx += ny * ox; ayy += ny * oy;
+  }
+  const det = sxx * syy - sxy * sxy;
+  // Collinear (or coincident) atoms: no plane to orient, so let the read-back decide.
+  if (!(det > 1e-12 * (sxx + syy) * (sxx + syy))) return false;
+  const m00 = (axx * syy - axy * sxy) / det, m01 = (axy * sxx - axx * sxy) / det;
+  const m10 = (ayx * syy - ayy * sxy) / det, m11 = (ayy * sxx - ayx * sxy) / det;
+  const norm = m00 * m00 + m01 * m01 + m10 * m10 + m11 * m11;
+  const orientation = m00 * m11 - m01 * m10;
+  if (!((mirrorAllowed ? Math.abs(orientation) : orientation) > 1e-9 * norm)) return false;
+  // Only a similarity keeps every angle: m00 = m11 and m01 = -m10 (orientation kept), or, under Flip,
+  // m00 = -m11 and m01 = m10 (a mirror). A non-uniform scale or a shear goes to the read-back.
+  const similar = 1e-7 * Math.sqrt(norm);
+  const rotation = Math.abs(m00 - m11) <= similar && Math.abs(m01 + m10) <= similar;
+  const mirror = mirrorAllowed && Math.abs(m00 + m11) <= similar && Math.abs(m01 - m10) <= similar;
+  if (!rotation && !mirror) return false;
+  let afterExtent = 1;
+  for (const [, atom] of pairs) afterExtent = Math.max(afterExtent, Math.abs(atom.x - qx), Math.abs(atom.y - qy));
+  const fit = 1e-7 * Math.max(extent, afterExtent);
+  return pairs.every(([old, atom]) => {
+    const ox = old.x - px, oy = old.y - py;
+    return Math.abs(m00 * ox + m01 * oy - (atom.x - qx)) <= fit && Math.abs(m10 * ox + m11 * oy - (atom.y - qy)) <= fit;
+  });
+}
+
+type StereoReading = {
+  molfile: string;
+  centres: Map<string, string>;
+  doubleBonds: Map<string, string>;
+  /** The atropisomer axes OpenChemLib perceives, as bonds of the molecule (`perceiveUnrepresentableStereo`). */
+  axes: MoleculeBond[];
+  /**
+   * The allene (cumulene) centres OpenChemLib perceives, as atoms of the molecule
+   * (`perceiveUnrepresentableStereo`). Their hand is carried by the axis, so the centre perceiver
+   * reports them as unspecified whatever the drawing says; only the canonical identity compares them.
+   */
+  allenes: MoleculeAtom[];
+};
+
+/**
+ * The molecule's stereo as the app's perceivers read it back (`stereoPerceptionMolfile`, as the
+ * flatten and layout guards do), or why it cannot be read: the end of "cannot be checked because
+ * …", naming the step that failed and which drawing (`which`: "before" or "after" the edit).
+ */
+function readStereo(scan: StereoScan, engine: CommitStereoEngine, which: string): StereoReading | { unreadable: string } {
+  const { molecule } = scan;
+  const drawing = `the drawing ${which} the edit`;
+  let molfile: string;
+  try {
+    molfile = stereoPerceptionMolfile(molecule);
+  } catch (error) {
+    return { unreadable: `the stereo perception molfile could not be written for ${drawing} (${errorText(error)})` };
+  }
+  const centres = new Map<string, string>();
+  try {
+    const perceived = engine.perceiveStereoCentersFromMolfile(molfile);
+    if (perceived.length !== molecule.atoms.length) {
+      return { unreadable: `the stereocentre perceiver read ${perceived.length} of the ${molecule.atoms.length} atoms of ${drawing}` };
+    }
+    perceived.forEach((centre, index) => {
+      if (centre.isStereoCenter) centres.set(molecule.atoms[index].id, centre.descriptor);
+    });
+  } catch (error) {
+    return { unreadable: `the stereocentre perceiver failed on ${drawing} (${errorText(error)})` };
+  }
+  const doubleBonds = new Map<string, string>();
+  try {
+    for (const bond of engine.perceiveDoubleBondStereoFromMolfile(molfile)) {
+      const from = molecule.atoms[bond.from]?.id;
+      const to = molecule.atoms[bond.to]?.id;
+      if (from === undefined || to === undefined) {
+        return { unreadable: `the double-bond stereo perceiver named an atom ${drawing} does not have` };
+      }
+      doubleBonds.set(JSON.stringify([from, to].sort()), bond.descriptor);
+    }
+  } catch (error) {
+    return { unreadable: `the double-bond stereo perceiver failed on ${drawing} (${errorText(error)})` };
+  }
+  const axes: MoleculeBond[] = [];
+  const allenes: MoleculeAtom[] = [];
+  if (!engine.perceiveUnrepresentableStereo || !engine.assertConstrainedLayoutIdentity) {
+    if (scanMayHaveAxis(scan)) {
+      return { unreadable: "the stereo engine cannot read atropisomer axes" };
+    }
+    // An atom with two double bonds may be an allene (or cumulene) centre, whose axis only the
+    // perceivers this engine lacks can read.
+    const doubleCounts = new Map<string, number>();
+    for (const bond of molecule.bonds) {
+      if (bond.order !== "double") continue;
+      for (const atomId of new Set([bond.fromAtomId, bond.toAtomId])) {
+        const count = (doubleCounts.get(atomId) ?? 0) + 1;
+        if (count >= 2) return { unreadable: "the stereo engine cannot read allene axes" };
+        doubleCounts.set(atomId, count);
+      }
+    }
+    return { molfile, centres, doubleBonds, axes, allenes };
+  }
+  try {
+    const unrepresentable = engine.perceiveUnrepresentableStereo(molfile);
+    // V2000 input bond order: the perception molfile writes the molecule's bonds in order.
+    for (const index of unrepresentable.atropisomerBonds) {
+      const bond = molecule.bonds[index];
+      if (!bond) return { unreadable: `the atropisomer perceiver named a bond ${drawing} does not have` };
+      axes.push(bond);
+    }
+    // Input atom order, as the centre perceiver's.
+    for (const index of unrepresentable.alleneAtoms) {
+      const atom = molecule.atoms[index];
+      if (!atom) return { unreadable: `the allene perceiver named an atom ${drawing} does not have` };
+      allenes.push(atom);
+    }
+  } catch (error) {
+    return { unreadable: `the atropisomer perceiver failed on ${drawing} (${errorText(error)})` };
+  }
+  return { molfile, centres, doubleBonds, axes, allenes };
+}
+
+const centreReading = (value: string | undefined) => value === undefined ? "no stereocentre"
+  : value === "unspecified" ? "an unspecified stereocentre" : `stereocentre ${value}`;
+const doubleBondReading = (value: string | undefined) => value === undefined ? "no E/Z"
+  : value === "unspecified" ? "unassigned E/Z" : value;
+
+/**
+ * The stereochemistry `after` reads back as against `before`'s, keyed by atom id: every
+ * stereocentre's R/S (or that it is one at all, and whether it is defined: a wavy bond or no mark
+ * reads as unspecified), every specified double bond's E/Z, and, on a molecule with an atropisomer
+ * axis or an allene centre, the axial configuration. A centre inverted, gained or lost, E turned Z, or an axis mirrored
+ * or made undefined is a change; a wedge re-placed on another bond that keeps every centre and axis
+ * is not. The adapter reports axes and allene centres but not their configuration one by one (an
+ * allene centre always reads as an unspecified stereocentre), so axial stereo is
+ * compared as OpenChemLib's canonical identity (idcode, which carries every stereo parity) of the
+ * two drawings, once no centre or double bond has changed: the graph is the same (checked first),
+ * so a different idcode is a different stereo configuration. When either drawing cannot be read,
+ * `unreadable` says why, and the caller refuses the commit (fail closed) unless the molecule has no
+ * stereo element at all (`moleculeInvariantChanges`).
+ */
+function stereoReadBackChanges(scanBefore: StereoScan, scanAfter: StereoScan, engine: CommitStereoEngine):
+  MoleculeInvariantChange[] | { unreadable: string } {
+  const before = scanBefore.molecule;
+  const readBefore = readStereo(scanBefore, engine, "before");
+  if ("unreadable" in readBefore) return readBefore;
+  const readAfter = readStereo(scanAfter, engine, "after");
+  if ("unreadable" in readAfter) return readAfter;
+  const changes: MoleculeInvariantChange[] = [];
+  for (const atom of before.atoms) {
+    const was = readBefore.centres.get(atom.id);
+    const now = readAfter.centres.get(atom.id);
+    if (was !== now) changes.push({ atomId: atom.id, detail: `its atom "${atom.id}" would read as ${centreReading(now)} instead of ${centreReading(was)}` });
+  }
+  for (const key of new Set([...readBefore.doubleBonds.keys(), ...readAfter.doubleBonds.keys()])) {
+    const was = readBefore.doubleBonds.get(key);
+    const now = readAfter.doubleBonds.get(key);
+    if (was === now) continue;
+    const [from, to] = JSON.parse(key) as [string, string];
+    changes.push({ detail: `its double bond between atoms "${from}" and "${to}" would read ${doubleBondReading(now)} instead of ${doubleBondReading(was)}` });
+  }
+  const axisIds = new Set([...readBefore.axes, ...readAfter.axes].map((bond) => bond.id));
+  const axes = before.bonds.filter((bond) => axisIds.has(bond.id));
+  // An allene centre reads as unspecified whatever its axis does (the centre perceiver's choice),
+  // so, like an atropisomer axis, it is compared only by canonical identity.
+  const alleneIds = new Set([...readBefore.allenes, ...readAfter.allenes].map((atom) => atom.id));
+  const allenes = before.atoms.filter((atom) => alleneIds.has(atom.id));
+  if (changes.length > 0 || (axes.length === 0 && allenes.length === 0)) return changes;
+  const kinds = axes.length === 0 ? "allene axes" : allenes.length === 0 ? "atropisomer axes" : "atropisomer and allene axes";
+  const sameIdentity = engine.assertConstrainedLayoutIdentity;
+  if (!sameIdentity) return { unreadable: `the stereo engine cannot read ${kinds}` };
+  try {
+    sameIdentity(readBefore.molfile, readAfter.molfile);
+  } catch (error) {
+    const text = errorText(error);
+    // The adapter's refusal when the canonical identities differ; anything else is a failure to compare.
+    if (!/would change stereochemistry/.test(text)) return { unreadable: `the ${kinds} could not be compared (${text})` };
+    const named: string[] = [];
+    if (axes.length > 0) {
+      named.push(`the atropisomer ${axes.length === 1 ? "axis" : "axes"} ` +
+        axes.map((bond) => `between atoms "${bond.fromAtomId}" and "${bond.toAtomId}"`).join(", "));
+    }
+    if (allenes.length > 0) {
+      named.push(`the allene ${allenes.length === 1 ? "centre at atom" : "centres at atoms"} ` +
+        allenes.map((atom) => `"${atom.id}"`).join(", "));
+    }
+    changes.push({ detail: `its axial stereochemistry would read differently (${named.join("; ")})` });
+  }
+  return changes;
 }

@@ -369,7 +369,8 @@ export type SelectionHit = InteractionTarget | SelectionRingHit;
  * `event.target`.
  *
  * NOT WIRED YET — nothing in the app calls this. The shipped ring press goes through
- * `nativeMoleculeRingSelectionFromPointerTarget` in `MainWindow.tsx`, which does depend on
+ * `nativeMoleculeRingSelectionFromPointerTarget` in
+ * `apps/desktop/src/documentWindow/selection/nativeSelectionParts.ts`, which does depend on
  * `event.target` (it reads `data-ring-hit-key` off the pressed node and only falls back to
  * geometry), and which resolves within a single already-picked molecule rather than across all of
  * them. This function is kept because that difference is the point of it: it is the fix for that

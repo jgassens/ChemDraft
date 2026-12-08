@@ -1645,6 +1645,8 @@ mod tests {
         // Later looks do not start the clock again: the pin still ends PIN_DURATION after the map.
         assert!(!pins.mapped_look(MAIN, OVERHANG, &mut looks, late));
         assert_eq!(pins.target(MAIN, mapped + PIN_DURATION), None);
+        // This pins today's behavior. A move matching the predicted clamp after the hold is meant
+        // not to overwrite the saved position; this expectation changes with that fix.
         assert_eq!(
             pins.moved(MAIN, (0, 159), &natural_main(), mapped + PIN_DURATION),
             MovedDecision::Unpinned

@@ -310,4 +310,136 @@ describe.each(["macos", "windows"] as const)("toolbar tool choices trust only th
     expect(arrow.getAttribute("aria-pressed")).toBeNull();
     expect(arrow.getAttribute("data-command-id")).toBe("tool.art.resonanceArrow");
   });
+
+  /**
+   * A choice from a native flyout or another toolbar window reaches this palette on its own, with no
+   * order against the active-tool broadcast. It counts when it matches the active tool on arrival, or
+   * for the very next tool change if that is to its tool within one second (REMOTE_TOOL_CHOICE_GRACE_MS).
+   * Only Date is faked: the palette compares the time at the next tool change and sets no timer.
+   */
+  const T0 = new Date("2026-11-30T12:00:00.000Z").getTime();
+  const late: ToolbarToolChoice = { toolsetId: "core.main", flyoutId: "arrow-tools", commandId: "tool.art.resonanceArrow" };
+  const deliver = async (detail: ToolbarToolChoice) =>
+    act(async () => window.dispatchEvent(new CustomEvent(TOOLBAR_TOOL_CHOICE_EVENT, { detail })));
+  const at = (ms: number) => vi.setSystemTime(T0 + ms);
+  const withClock = async (body: () => Promise<void>) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(T0);
+    try {
+      await body();
+    } finally {
+      vi.useRealTimers();
+    }
+  };
+  /** The arrow dropdown credited: its face lit, the separate Resonance Arrow button plain. */
+  const expectFaceCredited = (main: ReturnType<typeof palette>) => {
+    expect(pressed(main.container)).toEqual(["tool.art.resonanceArrow"]);
+    expect(main.face("arrow-tools").getAttribute("aria-pressed")).toBe("true");
+    expect(main.face("arrow-tools").getAttribute("data-command-id")).toBe("tool.art.resonanceArrow");
+    expect(main.standalone("tool.art.resonanceArrow")!.getAttribute("aria-pressed")).not.toBe("true");
+  };
+  /** The separate Resonance Arrow button lit; the face plain but still showing the remembered variant. */
+  const expectStandaloneLit = (main: ReturnType<typeof palette>) => {
+    expect(pressed(main.container)).toEqual(["tool.art.resonanceArrow"]);
+    expect(main.standalone("tool.art.resonanceArrow")!.getAttribute("aria-pressed")).toBe("true");
+    expect(main.face("arrow-tools").getAttribute("aria-pressed")).toBeNull();
+    expect(main.face("arrow-tools").getAttribute("data-command-id")).toBe("tool.art.resonanceArrow");
+  };
+
+  it("drops a native flyout choice that arrives after the tool already changed", async () => withClock(async () => {
+    const main = palette("core.main", "toolset-core-main");
+    await main.render("tool.select");
+    await main.render("tool.art.resonanceArrow");
+    await main.render("tool.select");
+    await deliver(late);
+    at(1500);
+    await main.render("tool.art.resonanceArrow");
+    expectStandaloneLit(main);
+  }));
+
+  it("drops a late choice from another toolbar so this toolbar can show the tool", async () => withClock(async () => {
+    const main = palette("core.main", "toolset-core-main");
+    await main.render("tool.select");
+    await main.render("tool.dashedBond");
+    await main.render("tool.select");
+    await deliver({ toolsetId: "core.structure", flyoutId: "bond-tools", commandId: "tool.dashedBond" });
+    at(1500);
+    await main.render("tool.dashedBond");
+    expect(pressed(main.container)).toEqual(["tool.dashedBond"]);
+    expect(main.standalone("tool.dashedBond")!.getAttribute("aria-pressed")).toBe("true");
+  }));
+
+  it("credits a native flyout choice delivered just before its activation", async () => withClock(async () => {
+    const main = palette("core.main", "toolset-core-main");
+    await main.render("tool.select");
+    await deliver(late);
+    at(200);
+    await main.render("tool.art.resonanceArrow");
+    expectFaceCredited(main);
+  }));
+
+  it("credits a native flyout choice delivered just after its activation", async () => withClock(async () => {
+    const main = palette("core.main", "toolset-core-main");
+    await main.render("tool.select");
+    await main.render("tool.art.resonanceArrow");
+    await deliver(late);
+    expectFaceCredited(main);
+    // A return by key with no new choice is not the dropdown's.
+    at(200);
+    await main.render("tool.select");
+    at(400);
+    await main.render("tool.art.resonanceArrow");
+    expectStandaloneLit(main);
+  }));
+
+  it("forgets a pending choice whose activation never came in time", async () => withClock(async () => {
+    const main = palette("core.main", "toolset-core-main");
+    await main.render("tool.select");
+    await deliver(late);
+    at(1500);
+    await main.render("tool.art.resonanceArrow");
+    expectStandaloneLit(main);
+  }));
+
+  it("discards the pending choice after an intervening tool", async () => withClock(async () => {
+    const main = palette("core.main", "toolset-core-main");
+    await main.render("tool.select");
+    await deliver(late);
+    at(200);
+    await main.render("tool.benzene");
+    at(400);
+    await main.render("tool.art.resonanceArrow");
+    expectStandaloneLit(main);
+  }));
+
+  it("keeps a newer local press ahead of a pending flyout choice", async () => withClock(async () => {
+    const main = palette("core.main", "toolset-core-main");
+    await main.render("tool.select");
+    await deliver(late);
+    at(100);
+    await main.click(main.standalone("tool.art.resonanceArrow")!);
+    at(200);
+    await main.render("tool.art.resonanceArrow");
+    expectStandaloneLit(main);
+  }));
+
+  /**
+   * Known defect, characterized: a stale choice followed by a return by key within the grace period.
+   * The palette sees exactly what it sees in "credits a native flyout choice delivered just before its
+   * activation" (a choice that does not match the active tool, then a change to its tool within one
+   * second): the wire payload carries no activation id, so the two cannot be told apart here.
+   * The correct result is the separate Resonance Arrow button lit and the face plain
+   * (expectStandaloneLit); F-toolbar-05-choice-activation-id owns that distinction.
+   */
+  it("still credits a stale flyout choice when the tool returns by key within the grace period (known defect)", async () => withClock(async () => {
+    const main = palette("core.main", "toolset-core-main");
+    await main.render("tool.select");
+    await main.render("tool.art.resonanceArrow");
+    await main.render("tool.select");
+    await deliver(late);
+    at(200);
+    await main.render("tool.art.resonanceArrow");
+    // Should be expectStandaloneLit(main) once a choice can name the activation it explains.
+    expectFaceCredited(main);
+  }));
 });

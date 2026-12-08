@@ -1,6 +1,7 @@
-import { applyPatch, createEmptyDocument, type ChemDraftDocument, type MoleculeObject } from "@chemdraft/chem-core";
+import { applyPatch, createEmptyDocument, hasObjectIdentity, type ChemDraftDocument, type MoleculeObject } from "@chemdraft/chem-core";
 import { PluginApiVersion, PluginRequestLimits, ProposedDocumentPatchSchema } from "@chemdraft/plugin-api";
 import type {
+  AppliedPatchReceipt,
   PluginCommandContext,
   PluginImageRequestResult,
   PluginManifest,
@@ -8,19 +9,24 @@ import type {
   PluginPermission,
   PluginProvidedImage,
   PluginPromptTextResult,
-  PluginToolHandler
+  PluginToolHandler,
+  ProposedDocumentPatch
 } from "@chemdraft/plugin-api";
 import { PluginImageMaxBytes } from "@chemdraft/plugin-api";
 import { describe, expect, it, vi } from "vitest";
 import { commitRequestPatch } from "./requestWrites";
 import pluginHostPackage from "../package.json";
 import {
+  assertPluginPatchWriteScope,
   CommandRegistry,
   CommandRegistryError,
   PluginHost,
   PluginHostError,
   PluginPermissionError,
+  type HostWriteSelection,
+  type PluginPatchApplicationRequest,
   type RequestDepictionProviders,
+  type RequestHistory,
   validateTrustedPluginManifest
 } from "./index";
 
@@ -962,6 +968,412 @@ describe("PluginHost", () => {
     expect(host.listProposedPatches()).toHaveLength(0);
   });
 
+  it("lets a ^0.1.26 command edit its own insertion when the embedder returns the committed document asynchronously and omits onCommitted", async () => {
+    // A third-party embedder: commits through chem-core, never calls onCommitted, and answers
+    // getActiveDocument with a promise. Each read captures the live, immutable document when it is
+    // called; only the promise's resolution is deferred, to a later task.
+    let current = createEmptyDocument({ now: timestamp });
+    const pageId = current.pages[0]!.id;
+    const getActiveDocument = vi.fn(() => {
+      const snapshot = current;
+      return new Promise<ChemDraftDocument>(resolve => setTimeout(() => resolve(snapshot), 0));
+    });
+    const applyDocumentPatch = vi.fn(async (request: PluginPatchApplicationRequest) => {
+      const patch = request.patch.patch;
+      current = applyPatch(current, patch, { now: timestamp });
+      return { applied: true as const, objectIds: patch.op === "addObject" ? [patch.object.id] : patch.op === "updateObject" ? [patch.objectId] : [] };
+    });
+    const host = new PluginHost({ getActiveDocument, applyDocumentPatch });
+    host.registerPlugin({
+      id: "org.test.async-embedder", name: "Async Embedder", version: "0.0.1", apiVersion: "^0.1.26", entry: "dist/plugin.js",
+      permissions: ["document.write"],
+      contributes: { commands: [{ id: "plugin.asyncEmbedder.run", title: "Insert and Move", requiredPermissions: ["document.write"] }] }
+    }, { commandHandlers: { "plugin.asyncEmbedder.run": async (context) => {
+      const inserted = await context.documents.applyPatch!({
+        reason: "Insert", patch: { op: "addObject", pageId, object: moleculeObject() }
+      });
+      const moved = await context.documents.applyPatch!({
+        reason: "Move the insertion", patch: { op: "updateObject", objectId: "mol_001", changes: { x: 300 } }
+      });
+      return { inserted, moved };
+    } } });
+
+    await expect(host.invokeCommand("plugin.asyncEmbedder.run")).resolves.toEqual({
+      inserted: { applied: true, objectIds: ["mol_001"] },
+      moved: { applied: true, objectIds: ["mol_001"] }
+    });
+    expect(applyDocumentPatch).toHaveBeenCalledTimes(2);
+    const secondWrite = applyDocumentPatch.mock.calls[1]![0];
+    const pin = secondWrite.writeScopePages?.get("mol_001");
+    expect(pin?.pageId).toBe(pageId);
+    // The pin names the object the first write actually committed, by its host-owned identity, which
+    // the edit carried through to the final document.
+    const moved = current.pages[0]!.objects.filter(object => object.id === "mol_001");
+    expect(moved).toHaveLength(1);
+    expect(hasObjectIdentity(moved[0]!, pin!.identity)).toBe(true);
+    expect(moved[0]).toMatchObject({ x: 300, y: moleculeObject().y });
+  });
+
+  describe("an embedder without onCommitted that answers the post-commit read asynchronously", () => {
+    const pluginId = "org.test.async-read";
+    const commandId = "plugin.asyncRead.run";
+    const pageId = "page_001";
+    const insertion: ProposedDocumentPatch = { reason: "Insert", patch: { op: "addObject", pageId, object: moleculeObject() } };
+    const move = (x: number): ProposedDocumentPatch => ({ reason: "Move", patch: { op: "updateObject", objectId: "mol_001", changes: { x } } });
+    const receipt = { applied: true, objectIds: ["mol_001"] };
+    type Read = ChemDraftDocument | undefined | Promise<ChemDraftDocument | undefined>;
+    type Write = (context: PluginCommandContext, patch: ProposedDocumentPatch) => Promise<AppliedPatchReceipt>;
+    interface Controls { setKey(key: string): void; failKey(fails: boolean): void; replace(document: ChemDraftDocument): void }
+    interface EmbedderOptions {
+      document?: ChemDraftDocument;
+      onCommitted?: boolean;
+      /** Runs inside the write, after the commit and before applyDocumentPatch returns. */
+      afterCommit?: (controls: Controls) => void;
+      postCommitRead?: (snapshot: ChemDraftDocument, controls: Controls) => Read;
+    }
+
+    function controlled<T>() {
+      let resolve!: (value: T) => void;
+      let reject!: (error: unknown) => void;
+      const promise = new Promise<T>((onResolve, onReject) => { resolve = onResolve; reject = onReject; });
+      return { promise, resolve, reject };
+    }
+    /** Every pending microtask and the timers already due have run. */
+    const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+    /** The insertion got no scope: the edit is refused at the host's id check, before any read or commit. */
+    function expectNoGrant(edit: unknown) {
+      expect(edit).toBeInstanceOf(PluginHostError);
+      expect((edit as Error).message).toBe("mol_001 was not selected when the command started");
+    }
+
+    /**
+     * An embedder that commits through chem-core, has a document key (initially "A"), and answers every
+     * getActiveDocument with a promise of the live, immutable document it captured at the call. It never
+     * calls onCommitted unless asked. Its post-commit read is the read the host makes after a write committed
+     * and before that write's receipt reaches the plugin: `postCommitRead` answers it from the snapshot
+     * captured at the call, and the getter itself resolves `postCommitReadStarted` as that read is made.
+     */
+    function embedder(options: EmbedderOptions = {}) {
+      let current = options.document ?? createEmptyDocument({ now: timestamp });
+      let key = "A";
+      let keyFails = false;
+      let committedAwaitingReceipt = false;
+      let readStarted!: () => void;
+      const postCommitReadStarted = new Promise<void>(resolve => { readStarted = resolve; });
+      const postCommitReads: ChemDraftDocument[] = [];
+      const controls: Controls = {
+        setKey: next => { key = next; },
+        failKey: fails => { keyFails = fails; },
+        replace: next => { current = next; }
+      };
+      const getActiveDocument = vi.fn((): Read => {
+        const snapshot = current;
+        if (!committedAwaitingReceipt) return Promise.resolve(snapshot);
+        committedAwaitingReceipt = false;
+        postCommitReads.push(snapshot);
+        readStarted();
+        return options.postCommitRead ? options.postCommitRead(snapshot, controls) : Promise.resolve(snapshot);
+      });
+      const applyDocumentPatch = vi.fn(async (request: PluginPatchApplicationRequest) => {
+        const patch = request.patch.patch;
+        current = applyPatch(current, patch, { now: timestamp });
+        if (options.onCommitted) request.onCommitted?.(current);
+        committedAwaitingReceipt = true;
+        options.afterCommit?.(controls);
+        return { applied: true as const, objectIds: patch.op === "addObject" ? [patch.object.id] : patch.op === "updateObject" ? [patch.objectId] : [] };
+      });
+      const host = new PluginHost({
+        getActiveDocument, applyDocumentPatch,
+        getActiveDocumentKey: () => {
+          if (keyFails) throw new Error("The embedder cannot name the active document.");
+          return key;
+        }
+      });
+      const write: Write = async (context, patch) => {
+        try {
+          return await context.documents.applyPatch!(patch);
+        } finally {
+          committedAwaitingReceipt = false;
+        }
+      };
+      /** Registers `handler` as an ordinary ^0.1.26 document.write command and invokes it. */
+      const run = <T,>(handler: (context: PluginCommandContext, write: Write) => Promise<T>, writeSelection?: HostWriteSelection) => {
+        host.registerPlugin({
+          id: pluginId, name: "Async Read", version: "0.0.1", apiVersion: "^0.1.26", entry: "dist/plugin.js",
+          permissions: ["document.write"],
+          contributes: { commands: [{ id: commandId, title: "Insert and Move", requiredPermissions: ["document.write"] }] }
+        }, { commandHandlers: { [commandId]: context => handler(context, write) } });
+        return host.invokeCommand<T>(commandId, writeSelection ? { writeSelection } : {});
+      };
+      return { host, run, getActiveDocument, applyDocumentPatch, postCommitReads, postCommitReadStarted, controls, document: () => current };
+    }
+
+    it("grants nothing when the key moves from A to B during the read, even once A is active again", async () => {
+      const read = controlled<ChemDraftDocument | undefined>();
+      const f = embedder({ postCommitRead: () => read.promise });
+      const outcome: { insert?: unknown; edit?: unknown } = {};
+      const pending = f.run(async (context, write) => {
+        outcome.insert = await write(context, insertion);
+        f.controls.setKey("A");
+        outcome.edit = await write(context, move(300)).catch((error: unknown) => error);
+      });
+      await f.postCommitReadStarted;
+      // B stays active through the host's check after the read.
+      f.controls.setKey("B");
+      const committed = f.document();
+      expect(committed.pages[0]!.objects.map(object => object.id)).toEqual(["mol_001"]);
+      read.resolve(committed);
+      await pending;
+      expect(outcome.insert).toEqual(receipt);
+      expectNoGrant(outcome.edit);
+      expect(f.postCommitReads).toHaveLength(1);
+      expect(f.applyDocumentPatch).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not start the read when the key has already moved after the commit", async () => {
+      const f = embedder({ afterCommit: controls => controls.setKey("B") });
+      const outcome = await f.run(async (context, write) => {
+        const insert = await write(context, insertion);
+        f.controls.setKey("A");
+        return { insert, edit: await write(context, move(300)).catch((error: unknown) => error) };
+      });
+      expect(outcome.insert).toEqual(receipt);
+      expectNoGrant(outcome.edit);
+      expect(f.postCommitReads).toHaveLength(0);
+      expect(f.applyDocumentPatch).toHaveBeenCalledTimes(1);
+    });
+
+    it.each<[string, EmbedderOptions]>([
+      ["the key cannot be read before the read starts", { afterCommit: controls => controls.failKey(true) }],
+      ["the key cannot be read after the read", { postCommitRead: (snapshot, controls) => { controls.failKey(true); return Promise.resolve(snapshot); } }]
+    ])("keeps the successful receipt and grants nothing when %s", async (_case, options) => {
+      const f = embedder(options);
+      const outcome = await f.run(async (context, write) => {
+        const insert = await write(context, insertion);
+        f.controls.failKey(false);
+        return { insert, edit: await write(context, move(300)).catch((error: unknown) => error) };
+      });
+      expect(outcome.insert).toEqual(receipt);
+      expectNoGrant(outcome.edit);
+      expect(f.applyDocumentPatch).toHaveBeenCalledTimes(1);
+    });
+
+    it("returns the receipt without waiting when the command ends during the read, and grants nothing later", async () => {
+      const read = controlled<ChemDraftDocument | undefined>();
+      const f = embedder({ postCommitRead: () => read.promise });
+      let saved!: Promise<AppliedPatchReceipt>;
+      let retained!: PluginCommandContext;
+      await f.run(async (context, write) => {
+        retained = context;
+        saved = write(context, insertion);
+        await f.postCommitReadStarted;
+        // The handler returns while the write waits for the read: the command ends.
+      });
+      // The embedder's read is still pending.
+      await expect(saved).resolves.toEqual(receipt);
+      read.resolve(f.document());
+      await settle();
+      await expect(retained.documents.applyPatch!(move(300))).rejects.toThrow(/only while one of its own commands is executing/);
+      expect(f.getActiveDocument).toHaveBeenCalledTimes(3);
+      expect(f.applyDocumentPatch).toHaveBeenCalledTimes(1);
+    });
+
+    it("returns the receipt without waiting when the plugin unregisters during the read, and grants nothing later", async () => {
+      const read = controlled<ChemDraftDocument | undefined>();
+      const hold = controlled<void>();
+      const f = embedder({ postCommitRead: () => read.promise });
+      let saved!: Promise<AppliedPatchReceipt>;
+      const pending = f.run(async (context, write) => {
+        saved = write(context, insertion);
+        await hold.promise;
+      });
+      await f.postCommitReadStarted;
+      f.host.unregisterPlugin(pluginId);
+      // The embedder's read and the command are both still pending.
+      await expect(saved).resolves.toEqual(receipt);
+      // A late rejection is consumed, never reported as unhandled.
+      read.reject(new Error("The embedder's read failed late."));
+      hold.resolve();
+      await pending;
+      await settle();
+      expect(f.getActiveDocument).toHaveBeenCalledTimes(3);
+      expect(f.applyDocumentPatch).toHaveBeenCalledTimes(1);
+    });
+
+    it.each<[string, () => Read]>([
+      ["throws", () => { throw new Error("The embedder's read failed."); }],
+      ["rejects", () => Promise.reject(new Error("The embedder's read failed."))],
+      ["returns no document", () => undefined],
+      ["resolves no document", () => Promise.resolve(undefined)]
+    ])("keeps the successful receipt and grants nothing when the read %s", async (_case, postCommitRead) => {
+      const f = embedder({ postCommitRead });
+      const outcome = await f.run(async (context, write) => {
+        const insert = await write(context, insertion);
+        return { insert, edit: await write(context, move(300)).catch((error: unknown) => error) };
+      });
+      expect(outcome.insert).toEqual(receipt);
+      expectNoGrant(outcome.edit);
+      expect(f.postCommitReads).toHaveLength(1);
+      expect(f.applyDocumentPatch).toHaveBeenCalledTimes(1);
+    });
+
+    it("grants nothing when the snapshot holds two new objects under the receipt id on different pages", async () => {
+      const f = embedder({ postCommitRead: snapshot => Promise.resolve({ ...snapshot,
+        pages: [...snapshot.pages, { ...snapshot.pages[0]!, id: "page_002", objects: [moleculeObject()] }] }) });
+      const outcome = await f.run(async (context, write) => {
+        const insert = await write(context, insertion);
+        return { insert, edit: await write(context, move(300)).catch((error: unknown) => error) };
+      });
+      expect(outcome.insert).toEqual(receipt);
+      expectNoGrant(outcome.edit);
+      expect(f.applyDocumentPatch).toHaveBeenCalledTimes(1);
+    });
+
+    it("refuses a same-id replacement installed after the read captured the insertion", async () => {
+      const read = controlled<void>();
+      const f = embedder({ postCommitRead: snapshot => read.promise.then(() => snapshot) });
+      const outcome: { insert?: unknown; edit?: unknown } = {};
+      const pending = f.run(async (context, write) => {
+        outcome.insert = await write(context, insertion);
+        outcome.edit = await write(context, move(300)).catch((error: unknown) => error);
+      });
+      await f.postCommitReadStarted;
+      // The user deletes the insertion and pastes a copy back under its id: a different object.
+      const insertedObject = f.document().pages[0]!.objects[0]!;
+      const replaced = applyPatch(applyPatch(f.document(), { op: "removeObject", objectId: "mol_001" }, { now: timestamp }),
+        { op: "addObject", pageId, object: structuredClone(insertedObject) }, { now: timestamp });
+      f.controls.replace(replaced);
+      read.resolve();
+      await pending;
+      expect(outcome.insert).toEqual(receipt);
+      // The grant pinned the captured insertion, which is gone; the copy is not in scope.
+      expect(outcome.edit).toBeInstanceOf(Error);
+      expect((outcome.edit as Error).message).not.toBe("mol_001 was not selected when the command started");
+      expect((outcome.edit as Error).message).toMatch(/refused|no longer there/i);
+      expect(f.document()).toBe(replaced);
+      expect(f.applyDocumentPatch).toHaveBeenCalledTimes(1);
+    });
+
+    it("uses onCommitted and never makes the read, even when the read would reject", async () => {
+      const postCommitRead = vi.fn((): Read => Promise.reject(new Error("The embedder's read failed.")));
+      const f = embedder({ onCommitted: true, postCommitRead });
+      const outcome = await f.run(async (context, write) => ({
+        insert: await write(context, insertion),
+        edit: await write(context, move(300))
+      }));
+      expect(outcome).toEqual({ insert: receipt, edit: receipt });
+      expect(postCommitRead).not.toHaveBeenCalled();
+      // Command start and each write's preflight.
+      expect(f.getActiveDocument).toHaveBeenCalledTimes(3);
+      const pin = f.applyDocumentPatch.mock.calls[1]![0].writeScopePages?.get("mol_001");
+      expect(pin?.pageId).toBe(pageId);
+      expect(hasObjectIdentity(f.document().pages[0]!.objects[0]!, pin!.identity)).toBe(true);
+    });
+
+    it("makes no read after an edit-only write", async () => {
+      const start = applyPatch(createEmptyDocument({ now: timestamp }), { op: "addObject", pageId, object: moleculeObject() }, { now: timestamp });
+      const postCommitRead = vi.fn((): Read => Promise.reject(new Error("The embedder's read failed.")));
+      const f = embedder({ document: start, postCommitRead });
+      await expect(f.run((context, write) => write(context, move(300)), { objectIds: ["mol_001"], molecules: [], pageId }))
+        .resolves.toEqual(receipt);
+      expect(postCommitRead).not.toHaveBeenCalled();
+      // Command start and the write's preflight.
+      expect(f.getActiveDocument).toHaveBeenCalledTimes(2);
+      expect(f.document().pages[0]!.objects[0]).toMatchObject({ x: 300 });
+    });
+
+    it("leaves an assistant request override to its own document: no foreground read and no grant to the command", async () => {
+      const f = embedder();
+      let requestDocument = createEmptyDocument({ now: timestamp, title: "Request" });
+      const getDocument = vi.fn(async () => requestDocument);
+      const apply = vi.fn(async (request: PluginPatchApplicationRequest) => {
+        requestDocument = applyPatch(requestDocument, request.patch.patch, { now: timestamp });
+        return { applied: true as const, objectIds: ["mol_001"] };
+      });
+      const outcome = await f.run(async (context, write) => {
+        const reads = f.getActiveDocument.mock.calls.length;
+        const insert = await f.host.applyPatchForPlugin(pluginId, undefined, insertion, { objectIds: [], getDocument, apply });
+        const foregroundReads = f.getActiveDocument.mock.calls.length - reads;
+        return { insert, foregroundReads, edit: await write(context, move(300)).catch((error: unknown) => error) };
+      });
+      expect(outcome.insert).toEqual(receipt);
+      expect(outcome.foregroundReads).toBe(0);
+      expect(getDocument).toHaveBeenCalledTimes(1);
+      expect(apply).toHaveBeenCalledTimes(1);
+      expectNoGrant(outcome.edit);
+      expect(f.applyDocumentPatch).not.toHaveBeenCalled();
+    });
+
+    it("keeps a bound invocation's direct writes on the request path, with no foreground read", async () => {
+      let pinned = createEmptyDocument({ now: timestamp, title: "Pinned" });
+      const getActiveDocument = vi.fn(async () => pinned);
+      const applyDocumentPatch = vi.fn(async () => ({ applied: true as const, objectIds: [] }));
+      const history: RequestHistory = { verify: async (_before, draft) => draft,
+        run: <T,>(apply: () => T) => Promise.resolve(apply()) as Promise<T>,
+        write: (after, _touched, assertFinalDocument) => { assertFinalDocument(after); pinned = after; } };
+      const selection = () => ({ objectIds: [], molecules: [] });
+      const host = new PluginHost({
+        getActiveDocument, getActiveDocumentKey: () => "Pinned", applyDocumentPatch, getSelection: selection, getRequestSelection: selection,
+        captureRequestDocument: () => ({ key: "Pinned", read: () => pinned }), openRequestHistory: () => history
+      });
+      const manifest = minimalManifest("org.test.bound-async");
+      manifest.apiVersion = `^${PluginApiVersion}`;
+      manifest.permissions = ["document.read", "selection.read", "document.write", "chemistry.compute"];
+      manifest.contributes.commands = [{ id: "plugin.boundAsync.run", title: "Run", enabled: true, requiredPermissions: [] }];
+      host.registerPlugin(manifest, { commandHandlers: { "plugin.boundAsync.run": async context => {
+        const request = await context.requests!.begin({ label: "Bound" });
+        if (!request.ok) throw new Error(request.error.message);
+        const reads = getActiveDocument.mock.calls.length;
+        const insert = await context.documents.applyPatch!(insertion);
+        const edit = await context.documents.applyPatch!(move(300));
+        const foregroundReads = getActiveDocument.mock.calls.length - reads;
+        await context.requests!.end({ requestId: request.value.requestId });
+        return { insert, edit, foregroundReads };
+      } } });
+      await expect(host.invokeCommand("plugin.boundAsync.run")).resolves.toEqual({ insert: receipt, edit: receipt, foregroundReads: 0 });
+      expect(applyDocumentPatch).not.toHaveBeenCalled();
+      expect(pinned.pages[0]!.objects.filter(object => object.id === "mol_001")).toEqual([expect.objectContaining({ x: 300 })]);
+    });
+
+    it.each(["pending", "rejecting", "synchronous", "onCommitted"] as const)(
+      "keeps the legacy assistant tool's receipt notification (post-commit read: %s)", async (kind) => {
+        let current = createEmptyDocument({ now: timestamp });
+        let committedAwaitingReceipt = false;
+        const getActiveDocument = vi.fn((): Read => {
+          const snapshot = current;
+          if (!committedAwaitingReceipt) return kind === "synchronous" ? snapshot : Promise.resolve(snapshot);
+          committedAwaitingReceipt = false;
+          if (kind === "pending") return new Promise<ChemDraftDocument>(() => {});
+          if (kind === "rejecting") return Promise.reject(new Error("The embedder's read failed."));
+          return kind === "synchronous" ? snapshot : Promise.reject(new Error("The embedder's read failed."));
+        });
+        const applyDocumentPatch = vi.fn(async (request: PluginPatchApplicationRequest) => {
+          current = applyPatch(current, request.patch.patch, { now: timestamp });
+          if (kind === "onCommitted") request.onCommitted?.(current);
+          committedAwaitingReceipt = true;
+          return { applied: true as const, objectIds: ["mol_001"] };
+        });
+        const host = new PluginHost({ getActiveDocument, applyDocumentPatch });
+        const manifest = minimalManifest("org.test.assistant-async");
+        manifest.apiVersion = "^0.1.26";
+        manifest.permissions = ["document.read", "document.write", "selection.read", "chemistry.compute", "native.execute", "assistant.run"];
+        host.registerPlugin(manifest, { onAssistantToolCall: async context => {
+          const result = await context.documents.applyPatch!(insertion);
+          return { content: [{ type: "text", text: result.objectIds.join(",") }] };
+        } });
+        const notified: { receipt: AppliedPatchReceipt; insertions: ReadonlyMap<string, unknown> }[] = [];
+        await expect(host.invokeAssistantTool(manifest.id, { sessionId: "session", name: "insert", input: {} }, new AbortController().signal,
+          [], (applied, insertions) => notified.push({ receipt: applied, insertions }), undefined, new Map()))
+          .resolves.toMatchObject({ content: [{ type: "text", text: "mol_001" }] });
+        await settle();
+        expect(notified).toHaveLength(1);
+        expect(notified[0]!.receipt).toEqual(receipt);
+        // Only a document the embedder supplies at once (or reports through onCommitted) grants the insertion.
+        expect([...notified[0]!.insertions.keys()]).toEqual(kind === "synchronous" || kind === "onCommitted" ? ["mol_001"] : []);
+        expect(getActiveDocument).toHaveBeenCalledTimes(kind === "onCommitted" ? 1 : 2);
+      });
+  });
+
   it("refuses unselected edits and unsupported direct ops, while proposals stay available", async () => {
     const applyDocumentPatch = vi.fn(async () => ({ applied: true as const, objectIds: [] }));
     const host = new PluginHost({ applyDocumentPatch, now: () => timestamp,
@@ -1143,6 +1555,52 @@ describe("PluginHost", () => {
     expect(check).toHaveBeenCalledWith(expect.objectContaining({ id: "m" }), expect.objectContaining({ id: "a1", hydrogenCount: 3 }));
     const written = updated.pages[0]!.objects[0];
     expect(written?.type === "molecule" && written.bonds.map(bond => bond.id)).toEqual(["b2"]);
+  });
+
+  // The counts a write states are requests the whole batch must keep, on both write paths. A later op that writes
+  // the same molecule's atoms without restating a count keeps the earlier request; it used to replace the record,
+  // so op 1 (a2 states 0, bond redrawn, count dropped: refused alone) passed once op 2 rewrote the atoms, and
+  // ethane (C2H6) was committed where C2H3 was stated.
+  it("keeps a stated hydrogen count requested across a whole batch on both write paths", () => {
+    const atom = (id: string, x: number, hydrogenCount?: number) =>
+      ({ id, element: "C", x, y: 120, formalCharge: 0, ...(hydrogenCount === undefined ? {} : { hydrogenCount }) });
+    const ethane: MoleculeObject = { ...moleculeObject("m"), structure: "", atoms: [atom("a1", 100), atom("a2", 130)],
+      bonds: [{ id: "b1", fromAtomId: "a1", toAtomId: "a2", order: "single" }] };
+    const base = createEmptyDocument({ now: timestamp });
+    const document = applyPatch(base, { op: "addObject", pageId: base.pages[0]!.id, object: ethane }, { now: timestamp });
+    const redraw = { op: "updateObject" as const, objectId: "m", changes: { atoms: [atom("a1", 100), atom("a2", 130, 0)],
+      bonds: [{ id: "b2", fromAtomId: "a1", toAtomId: "a2", order: "single" as const }] } };
+    const batches = {
+      omitted: [redraw, { op: "updateObject" as const, objectId: "m", changes: { atoms: [atom("a1", 101), atom("a2", 131)] } }],
+      restated: [redraw, { op: "updateObject" as const, objectId: "m", changes: { atoms: [atom("a1", 100), atom("a2", 130, 0)] } }],
+      deleted: [redraw, { op: "updateObject" as const, objectId: "m", changes: { atoms: [atom("a1", 100)], bonds: [] } }]
+    };
+    const host = new PluginHost({ now: () => timestamp });
+    host.registerPlugin({ id: "org.chemdraft.patch.demo", name: "Patch Demo", version: "0.0.1", apiVersion: "^1.0.0",
+      entry: "dist/plugin.js", permissions: ["document.proposePatch"] });
+    const refusal = expect.objectContaining({ reason: "hydrogen_count_unrepresentable",
+      details: { moleculeId: "m", atomId: "a2", element: "C", hydrogenCount: 0 } });
+    const applied = (patches: (typeof batches)[keyof typeof batches]) =>
+      assertPluginPatchWriteScope(document,
+        ProposedDocumentPatchSchema.parse({ reason: "stated counts", patch: { op: "batch", patches } }), ["m"]);
+    const accepted = (patches: (typeof batches)[keyof typeof batches]) => {
+      const queued = host.proposePatch("org.chemdraft.patch.demo", { reason: "stated counts", patch: { op: "batch", patches } });
+      try {
+        return host.acceptProposedPatch(queued.id, document, { now: timestamp });
+      } finally {
+        if (host.listProposedPatches("pending").some(pending => pending.id === queued.id)) host.rejectProposedPatch(queued.id);
+      }
+    };
+    const a2 = (written: ReturnType<typeof applied>) => {
+      const molecule = written.pages[0]!.objects[0];
+      return molecule?.type === "molecule" ? molecule.atoms.find(candidate => candidate.id === "a2") : undefined;
+    };
+    for (const write of [applied, accepted]) {
+      expect(() => write(batches.omitted)).toThrow(refusal);
+      // A later op restating the count replaces only that atom's request; one deleting the atom drops it.
+      expect(a2(write(batches.restated))?.hydrogenCount).toBe(0);
+      expect(a2(write(batches.deleted))).toBeUndefined();
+    }
   });
 
   // A hostile plugin can hand the host a self-referencing proposal: the patch interior is
@@ -1373,6 +1831,62 @@ function minimalManifest(id: string): PluginManifest {
     }
   };
 }
+
+describe("PluginHost captured command selection", () => {
+  it.each(["before", "during"] as const)("refuses when the active document switches %s the provider read", async switchTime => {
+    const first = createEmptyDocument({ id: "first", pageId: "page" });
+    const second = createEmptyDocument({ id: "second", pageId: "page" });
+    let active = first;
+    let finishRead: (() => void) | undefined;
+    const readDocument = vi.fn<() => ChemDraftDocument | Promise<ChemDraftDocument>>(() => active).mockImplementationOnce(() => first)
+      .mockImplementationOnce(() => {
+        const captured = active;
+        return new Promise<typeof first>(resolve => { finishRead = () => resolve(captured); });
+      });
+    const readSelection = vi.fn(() => ({ objectIds: [], molecules: [] }));
+    const host = new PluginHost({ getActiveDocument: readDocument, getActiveDocumentKey: () => active.id,
+      captureSelection: () => ({ objectIds: [], read: readSelection }) });
+    const commandId = "plugin.selection.read";
+    const manifest = minimalManifest("org.test.selection");
+    manifest.apiVersion = `^${PluginApiVersion}`;
+    manifest.permissions = ["selection.read"];
+    manifest.contributes.commands = [{ id: commandId, title: "Read selection", enabled: true, requiredPermissions: [] }];
+    host.registerPlugin(manifest, { commandHandlers: { [commandId]: async context => {
+      if (switchTime === "before") active = second;
+      const selection = context.selection!.getSelection();
+      active = switchTime === "before" ? first : second;
+      finishRead?.();
+      return selection;
+    } } });
+    await expect(host.invokeCommand(commandId)).rejects.toThrow("The active document changed while reading the command's selection.");
+    expect(readDocument).toHaveBeenCalledTimes(switchTime === "before" ? 1 : 2);
+    expect(readSelection).not.toHaveBeenCalled();
+  });
+
+  it("refuses selected handoff chemistry before reading when another document is active", async () => {
+    const first = createEmptyDocument({ id: "first", pageId: "page" });
+    const second = createEmptyDocument({ id: "second", pageId: "page" });
+    let active = first;
+    const readDocument = vi.fn(() => active);
+    const suggestConnectionPoints = vi.fn(() => ({ points: [] }));
+    const host = new PluginHost({ getActiveDocument: readDocument, getActiveDocumentKey: () => active.id, suggestConnectionPoints });
+    const commandId = "plugin.handoff.suggest";
+    const manifest = minimalManifest("org.test.handoff-key");
+    manifest.apiVersion = `^${PluginApiVersion}`;
+    manifest.permissions = ["chemistry.compute", "selection.read"];
+    manifest.contributes.commands = [{ id: commandId, title: "Suggest", enabled: true, requiredPermissions: [] }];
+    let readsBefore = -1;
+    host.registerPlugin(manifest, { commandHandlers: { [commandId]: async context => {
+      active = second;
+      readsBefore = readDocument.mock.calls.length;
+      return context.chemistry!.suggestConnectionPoints!({ objectId: "m1", anchors: ["a1"] });
+    } } });
+    await expect(host.invokeCommand(commandId)).rejects.toThrow(
+      "chemistry.suggestConnectionPoints refused because the active document changed during the command.");
+    expect(readDocument).toHaveBeenCalledTimes(readsBefore);
+    expect(suggestConnectionPoints).not.toHaveBeenCalled();
+  });
+});
 
 describe("PluginHost request tool document capabilities", () => {
   it("routes all depiction providers through the pinned request and refuses foreign or ended invocations", async () => {
