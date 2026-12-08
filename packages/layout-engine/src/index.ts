@@ -5060,8 +5060,13 @@ function chargeMarkFragment(object: ElectronMarkObject, layerIndex: number, scal
     ...(object.radical === true ? { "data-charge-radical": "true" } : {}),
     // The stored rotation stays on the object (lone pairs need it), but a charge glyph is text-like:
     // turned about 90 degrees a circled minus reads as a slashed circle. Keep it, and the dot beside
-    // a radical-ion sign, upright. The direct-edit hit catcher stays upright too
-    // (electronMarkHitCatcherAttributes); only a non-square frame's rotated bounds are left as stored.
+    // a radical-ion sign, upright. The click area (electronMarkHitCatcherAttributes), the page-fit
+    // frame (objectFrameBoundsForPageFit), the Copy As crop, and the selection outline and handles
+    // stay upright too. Placement clearance and keep-out code still use the frame turned by the
+    // stored rotation: the drop/tool placement clearance and page clamp (electronMarkFrameHalfExtents),
+    // the style-preset label clearance (electronMarkCentreClearOfAtomLabel) and the valence-badge
+    // keep-out box (atomProblemBadgeCentre). For a square frame their turned box only grows around the
+    // upright one; for a non-square frame (imported or resized) it can leave out part of the upright frame.
   }), children);
 }
 
