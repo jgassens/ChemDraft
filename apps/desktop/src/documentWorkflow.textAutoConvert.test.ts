@@ -1,17 +1,26 @@
 import { describe, expect, it } from "vitest";
-import { applyPatch, DefaultNativeTextStyle, type ChemDraftDocument, type MoleculeObject, type TextSpan } from "@chemdraft/chem-core";
+import {
+  applyPatch, DefaultNativeTextStyle, DocumentObjectSchema,
+  type ChemDraftDocument, type MoleculeObject, type TextSpan
+} from "@chemdraft/chem-core";
+import { nativeSingleBondGraphMetadata } from "@chemdraft/document-workflow-core";
 import { atomDisplayLabel, nativeElementWithChargeLabel } from "@chemdraft/layout-engine";
 import {
   canAutoConvertNativeTextObjectToAtom,
   commitNativeAtomLabelTarget,
   convertNativeTextObjectToAtom,
+  convertNativeTextObjectToAtomLabel,
   createPhase4Document,
   insertNativeSingleBondMolecule,
   insertNativeTemplateMolecule,
   insertNativeTextObject,
   nativeTextObjectElementWithCharge,
+  nativeTextObjectIon,
+  selectedTextToAtomLabelDisabledReason,
+  selectedTextToAtomLabelResult,
   updateNativeTextObjectStyle
 } from "./documentWorkflow";
+import { atomLabelUndoLabel, textToIonUndoLabel } from "./documentWindow/atomLabelEditSession";
 
 describe("finished text auto-conversion", () => {
   it.each(["N", "Cl", "Br", "C", "O"])("converts exact element symbol '%s'", element => {
@@ -90,7 +99,7 @@ describe("typed element symbols with a charge (owner report 1.2.3)", () => {
     expect(molecule.structure).toBe(charge === 0 ? `[${element}]` : `[${element}${charge > 0 ? "+" : "-"}${magnitude}]`);
   });
 
-  it.each(["H2O", "CO2", "hello", "Xx", "Xx2+", "zn2+", "Zn++", "Zn0+", "Zn 2+", "Zn2+\nZn", "OH-", "NH4+", "OMe-", "H2+", "C5+"])(
+  it.each(["H2O", "CO2", "hello", "Xx", "Xx2+", "zn2+", "Zn++", "Zn0+", "Zn 2+", "Zn2+\nZn", "OMe-", "H2+", "C5+"])(
     "keeps '%s' as text", text => {
       const document = insertNativeTextObject(createPhase4Document("Stays text"), { x: 300, y: 300 }, text);
       const id = document.selection.objectIds[0]!;
@@ -171,6 +180,125 @@ describe("typed element symbols with a charge (owner report 1.2.3)", () => {
     expect(fromText).toMatchObject({ element: nativeElementWithChargeLabel(text)!.element, formalCharge: nativeElementWithChargeLabel(text)!.charge });
     if (fromText.formalCharge === 0) expect(atomDisplayLabel(fromText, [], undefined, [fromText])).toBe(text);
     expect(fromText.labelVisible === true).toBe(text === "C");
+  });
+});
+
+describe("typed ions in open space", () => {
+  it.each([
+    ["OH-", "OH", -1, "Made OH- ion; Undo restores the text", "[OH-]", "HO"],
+    ["NH4+", "NH4", 1, "Made NH4+ ion; Undo restores the text", "[NH4+]", "H4N"],
+    ["H3O+", "H3O", 1, "Made H3O+ ion; Undo restores the text", "[OH3+]", "H3O"]
+  ] as const)("converts '%s' through the atom-label path", (text, label, formalCharge, message, structure, formula) => {
+    const document = insertNativeTextObject(createPhase4Document("Typed ion"), { x: 300, y: 300 }, text);
+    const textObject = document.pages[0].objects[0]!;
+    if (textObject.type !== "text") throw new Error("Expected text");
+    expect(canAutoConvertNativeTextObjectToAtom(document, textObject.id)).toBe(true);
+
+    const result = convertNativeTextObjectToAtomLabel(document, textObject.id);
+    expect(result.disabledReason).toBeUndefined();
+    expect(result.message).toBe(message);
+    expect(result.document.pages[0].objects.some(object => object.id === textObject.id)).toBe(false);
+    const { molecule, atom } = onlyAtom(result.document);
+    expect(atom).toMatchObject({ element: label, formalCharge, labelLiteral: true });
+    expect(atom.x).toBeCloseTo(textObject.x + textObject.width / 2);
+    expect(atom.y).toBeCloseTo(textObject.y + textObject.height / 2);
+    expect(molecule.structure).toBe(structure);
+    expect(nativeSingleBondGraphMetadata(molecule.atoms, molecule.bonds).formula).toBe(formula);
+    expect(result.target).toEqual({ objectId: molecule.id, kind: "atom", atomId: atom.id, distanceToPointer: 0 });
+    expect(result.document.selection.objectIds).toEqual([molecule.id]);
+  });
+
+  it.each(["OH- ion", "OH"])("does not admit '%s' in open space", text => {
+    const document = insertNativeTextObject(createPhase4Document("Stays text"), { x: 300, y: 300 }, text);
+    expect(canAutoConvertNativeTextObjectToAtom(document, document.selection.objectIds[0]!)).toBe(false);
+  });
+
+  const attachedText = (text: string) => {
+    const document = insertNativeTextObject(createPhase4Document("Attached text"), { x: 300, y: 300 }, text);
+    const objectId = document.selection.objectIds[0]!;
+    return {
+      document: applyPatch(document, { op: "updateObject", objectId, changes: { arrowAttachment: {
+        kind: "conditions", parentObjectId: "arrow", side: "above", offset: { x: 4, y: -8 },
+        frame: { origin: { x: 300, y: 300 }, tangent: { x: 1, y: 0 }, normal: { x: 0, y: 1 }, length: 40 }
+      } } }),
+      objectId
+    };
+  };
+
+  it.each(["OH-", "Zn2+"])("refuses an '%s' box attached to an arrow", text => {
+    const { document, objectId } = attachedText(text);
+    expect(canAutoConvertNativeTextObjectToAtom(document, objectId)).toBe(false);
+    if (text === "OH-") expect(convertNativeTextObjectToAtom(document, objectId)).toBe(document);
+  });
+
+  it("refuses an OH- box listed in a reaction's conditions", () => {
+    const base = insertNativeTextObject(createPhase4Document("Reaction conditions"), { x: 300, y: 300 }, "OH-");
+    const objectId = base.selection.objectIds[0]!;
+    const reaction = DocumentObjectSchema.parse({
+      id: "reaction", type: "reaction", x: 0, y: 0, width: 10, height: 10,
+      mappingState: "absent", components: [], conditionsTextObjectIds: [objectId]
+    });
+    const document = applyPatch(base, { op: "addObject", pageId: base.pages[0].id, object: reaction });
+    expect(canAutoConvertNativeTextObjectToAtom(document, objectId)).toBe(false);
+    expect(convertNativeTextObjectToAtom(document, objectId)).toBe(document);
+  });
+
+  it("accepts subscript hydrogen digits and a superscript charge in NH4+", () => {
+    expect(nativeTextObjectIon({ text: "NH4+", spans: [
+      span("NH"), span("4", "subscript"), span("+", "superscript")
+    ] })).toEqual({ label: "NH4", formalCharge: 1 });
+  });
+
+  it.each([
+    ["N subscript", { text: "NH4+", spans: [span("N", "subscript"), span("H4+")] }],
+    ["4 superscript", { text: "NH4+", spans: [span("NH"), span("4", "superscript"), span("+")] }],
+    ["+ subscript", { text: "NH4+", spans: [span("NH4"), span("+", "subscript")] }],
+    ["a bold run", { text: "NH4+", spans: [span("NH", "normal", { fontWeight: 700 }), span("4+")] }],
+    ["runs that disagree with the text", { text: "NH4+", spans: [span("NH"), span("3", "subscript"), span("+", "superscript")] }]
+  ] as const)("refuses NH4+ with %s", (_label, object) => {
+    expect(nativeTextObjectIon(object)).toBeUndefined();
+  });
+
+  it("offers the menu conversion for an open-space ion but not a naked element", () => {
+    const ion = insertNativeTextObject(createPhase4Document("Ion menu"), { x: 300, y: 300 }, "OH-");
+    expect(selectedTextToAtomLabelDisabledReason(ion)).toBeUndefined();
+    const element = insertNativeTextObject(createPhase4Document("Element menu"), { x: 300, y: 300 }, "Zn2+");
+    expect(selectedTextToAtomLabelDisabledReason(element)).toBe("No atom within one bond length of the text anchor");
+  });
+
+  it("converts a selected open-space OH- box through the menu command path", () => {
+    const document = insertNativeTextObject(createPhase4Document("Ion menu command"), { x: 300, y: 300 }, "OH-");
+    const textObject = document.pages[0].objects[0]!;
+    if (textObject.type !== "text") throw new Error("Expected text");
+    const result = selectedTextToAtomLabelResult(document);
+    expect(result).toEqual(convertNativeTextObjectToAtomLabel(document, textObject.id));
+    expect(result.disabledReason).toBeUndefined();
+    expect(result.message).toBe("Made OH- ion; Undo restores the text");
+    expect(result.document.pages[0].objects.some(object => object.id === textObject.id)).toBe(false);
+    const { molecule, atom } = onlyAtom(result.document);
+    expect(atom).toMatchObject({ element: "OH", formalCharge: -1, labelLiteral: true });
+    expect(atom.x).toBeCloseTo(textObject.x + textObject.width / 2);
+    expect(atom.y).toBeCloseTo(textObject.y + textObject.height / 2);
+    expect(molecule.structure).toBe("[OH-]");
+    expect(result.document.selection.objectIds).toEqual([molecule.id]);
+  });
+
+  it("labels a new ion's undo separately from an existing atom's relabel", () => {
+    const typed = insertNativeTextObject(createPhase4Document("Ion undo"), { x: 300, y: 300 }, "OH-");
+    const converted = convertNativeTextObjectToAtomLabel(typed, typed.selection.objectIds[0]!);
+    expect(atomLabelUndoLabel(typed, converted.target, "OH-", "Convert Text to Atom Label")).toBe(textToIonUndoLabel);
+    expect(textToIonUndoLabel).toBe("Convert Text to Ion");
+
+    const base = insertNativeSingleBondMolecule(createPhase4Document("Relabel undo"), { x: 300, y: 300 });
+    const molecule = base.pages[0].objects.find((object): object is MoleculeObject => object.type === "molecule")!;
+    const onAtom = insertNativeTextObject(base, molecule.atoms[0]!, "OH-");
+    const relabeled = convertNativeTextObjectToAtomLabel(onAtom, onAtom.selection.objectIds[0]!);
+    const relabeledMolecule = relabeled.document.pages[0].objects.find(
+      (object): object is MoleculeObject => object.type === "molecule" && object.id === molecule.id
+    )!;
+    expect(relabeledMolecule.atoms.find(atom => atom.id === molecule.atoms[0]!.id))
+      .toMatchObject({ element: "OH", formalCharge: -1 });
+    expect(atomLabelUndoLabel(onAtom, relabeled.target, "OH-", "Convert Text to Atom Label")).toBe("Convert Text to Atom Label");
   });
 });
 

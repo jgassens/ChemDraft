@@ -348,9 +348,9 @@ describe.each(["macos", "windows"] as const)("relabel an atom with a typed charg
 
 // A new Text-tool box finished on an atom goes through the same commit as the label editor: a typed
 // NH3+ relabels an unmarked atom as NH3 with +1, in one undo step; on an atom with a charge mark the
-// box stays text and the status shows the refusal; in empty space an NH3+ box stays text (open space
-// belongs to a later change). A Text click on a bare atom opens its label editor, so the box is
-// placed the one way a fresh box lands on an atom: with a click on a filled shape that covers it.
+// box stays text and the status shows the refusal; away from an atom it becomes a one-atom NH3+ ion.
+// A Text click on a bare atom opens its label editor, so the box is placed the one way a fresh box
+// lands on an atom: with a click on a filled shape that covers it.
 describe.each(["macos", "windows"] as const)("a Text-tool box typed NH3+ and finished on an atom (%s)", platform => {
   let container: HTMLDivElement;
   let root: Root;
@@ -506,13 +506,14 @@ describe.each(["macos", "windows"] as const)("a Text-tool box typed NH3+ and fin
       editor!.dispatchEvent(new Event("input", { bubbles: true }));
     });
     expect(texts()).toEqual([expect.objectContaining({ text: value, x: point.x, y: point.y })]);
-    const boxId = texts()[0]!.id;
+    const box = texts()[0]!;
+    const boxId = box.id;
     const othersBeforeFinish = objects().filter(object => object.id !== boxId);
     // Focus leaving the editor commits the box (Escape would keep it literal text).
     await act(async () => { editor!.blur(); });
     await act(async () => { await vi.advanceTimersByTimeAsync(100); });
     expect(textEditor()).toBeNull();
-    return { boxId, othersBeforeFinish };
+    return { box, boxId, othersBeforeFinish };
   }
 
   async function undo() {
@@ -558,7 +559,7 @@ describe.each(["macos", "windows"] as const)("a Text-tool box typed NH3+ and fin
     expect(objects().filter(object => object.id !== boxId)).toEqual(othersBeforeFinish);
   });
 
-  it("keeps an NH3+ box anchored between the atom hit radius and one bond length as text, with no refusal", async () => {
+  it("turns an NH3+ box anchored between the atom hit radius and one bond length into an ion, with no refusal", async () => {
     const { document: initial, moleculeId, atomId, shapeId } = fixture(false);
     await mount(initial);
     const before = moleculeById(moleculeId);
@@ -572,14 +573,20 @@ describe.each(["macos", "windows"] as const)("a Text-tool box typed NH3+ and fin
       y: carbon.y + (carbon.y - neighbor.y) / length * 15
     };
     expect(Math.hypot(anchor.x - carbon.x, anchor.y - carbon.y)).toBeGreaterThan(nativeAtomHitRadiusPx);
-    const { boxId, othersBeforeFinish } =
+    const { box, boxId, othersBeforeFinish } =
       await typeBox(container.querySelector(`[data-object-id="${shapeId}"] .graphic-glyph-hit-target`)!, anchor, "NH3+");
-    expect(texts()).toEqual([expect.objectContaining({ id: boxId, text: "NH3+", x: anchor.x, y: anchor.y })]);
-    expect(canAutoConvertNativeTextObjectToAtom(snapshot().document, boxId)).toBe(false);
-    expect(objects().filter(object => object.id !== boxId)).toEqual(othersBeforeFinish);
+    expect(texts()).toEqual([]);
+    const molecules = objects().filter(object => object.type === "molecule");
+    expect(molecules).toHaveLength(2);
+    const ion = molecules.find(molecule => molecule.id !== moleculeId)!;
+    expect(ion.atoms).toHaveLength(1);
+    expect(ion.atoms[0]).toMatchObject({ element: "NH3", formalCharge: 1, labelLiteral: true });
+    expect(ion.atoms[0]!.x).toBeCloseTo(box.x + box.width / 2);
+    expect(ion.atoms[0]!.y).toBeCloseTo(box.y + box.height / 2);
+    expect(ion.bonds).toEqual([]);
+    expect(objects().filter(object => object.id !== boxId && object.id !== ion.id)).toEqual(othersBeforeFinish);
     expect(moleculeById(moleculeId)).toEqual(before);
-    expect(status() ?? "").not.toContain("Text kept");
-    expect(status() ?? "").not.toContain("Remove the charge mark");
+    expect(status()).toBe("Made NH3+ ion; Undo restores the text");
   });
 
   it("refuses NH3+ typed in the label editor over a carbon owning cancelling +1 and -1 marks, changing nothing", async () => {
@@ -620,13 +627,23 @@ describe.each(["macos", "windows"] as const)("a Text-tool box typed NH3+ and fin
     expect(status()).toBe("Remove the charge mark before typing a charged label.");
   });
 
-  it("keeps an NH3+ box in empty space as text", async () => {
+  it("turns an NH3+ box in empty space into an ion", async () => {
     const { document: initial, moleculeId } = fixture(false);
     await mount(initial);
     const before = moleculeById(moleculeId);
-    await typeBox(container.querySelector(".page")!, { x: 120, y: 500 }, "NH3+");
-    expect(texts()).toEqual([expect.objectContaining({ text: "NH3+", x: 120, y: 500 })]);
-    expect(objects().filter(object => object.type === "molecule")).toEqual([before]);
+    const { box, boxId, othersBeforeFinish } = await typeBox(container.querySelector(".page")!, { x: 120, y: 500 }, "NH3+");
+    expect(texts()).toEqual([]);
+    const molecules = objects().filter(object => object.type === "molecule");
+    expect(molecules).toHaveLength(2);
+    const ion = molecules.find(molecule => molecule.id !== moleculeId)!;
+    expect(ion.atoms).toHaveLength(1);
+    expect(ion.atoms[0]).toMatchObject({ element: "NH3", formalCharge: 1, labelLiteral: true });
+    expect(ion.atoms[0]!.x).toBeCloseTo(box.x + box.width / 2);
+    expect(ion.atoms[0]!.y).toBeCloseTo(box.y + box.height / 2);
+    expect(ion.bonds).toEqual([]);
+    expect(objects().filter(object => object.id !== boxId && object.id !== ion.id)).toEqual(othersBeforeFinish);
+    expect(moleculeById(moleculeId)).toEqual(before);
+    expect(status()).toBe("Made NH3+ ion; Undo restores the text");
   });
 });
 

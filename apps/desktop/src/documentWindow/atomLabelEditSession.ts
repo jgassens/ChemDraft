@@ -132,6 +132,8 @@ export function inlineEditorBlurEndsEdit(editor: HTMLElement): boolean {
   return editor.ownerDocument.hasFocus();
 }
 
+export const textToIonUndoLabel = "Convert Text to Ion";
+
 export function atomLabelUndoLabel(
   sourceDocument: ChemDraftDocument,
   resultTarget: NativeMoleculeDeleteTarget | undefined,
@@ -141,6 +143,7 @@ export function atomLabelUndoLabel(
   const sourceObject = resultTarget?.kind === "atom"
     ? findDocumentObject(sourceDocument, resultTarget.objectId)
     : undefined;
+  if (resultTarget?.kind === "atom" && !sourceObject) return textToIonUndoLabel;
   const attachedSubstituent = sourceObject?.type === "molecule" && resultTarget?.kind === "atom" &&
     !sourceObject.atoms.some((atom) => atom.id === resultTarget.atomId);
   return attachedSubstituent

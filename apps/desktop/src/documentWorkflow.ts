@@ -5074,12 +5074,76 @@ export function selectedTextToAtomLabelDisabledReason(document: ChemDraftDocumen
   if (document.selection.objectIds.length !== 1) {
     return "Select one text box";
   }
-  const reason = nativeTextObjectToAtomLabelDisabledReason(
-    document, nativeTextObjectToAtomLabelTarget(document, document.selection.objectIds[0]!, nativeBondLengthPx)
-  );
+  const objectId = document.selection.objectIds[0]!;
+  const candidate = nativeTextObjectToAtomLabelTarget(document, objectId, nativeBondLengthPx);
+  if (candidate && !candidate.target && nativeTextObjectIon(candidate.text, document) &&
+    canAutoConvertNativeTextObjectToAtom(document, objectId)) return undefined;
+  const reason = nativeTextObjectToAtomLabelDisabledReason(document, candidate);
   return reason === "No atom within reach of the text anchor"
     ? "No atom within one bond length of the text anchor"
     : reason;
+}
+
+function convertNativeTextObjectToSingleAtom(
+  document: ChemDraftDocument,
+  object: TextObject,
+  label: string,
+  formalCharge: number
+): { document: ChemDraftDocument; target: NativeMoleculeDeleteTarget } {
+  const page = firstPage(document);
+  const center = { x: object.x + object.width / 2, y: object.y + object.height / 2 };
+  const atom: MoleculeAtom = {
+    id: "atom_001",
+    element: label,
+    x: center.x,
+    y: center.y,
+    formalCharge,
+    // A typed label is literal: no implicit hydrogens, and the valence badge stays until the
+    // atom's bonds actually satisfy it.
+    labelLiteral: true,
+    // Bare carbons render invisible by default; a typed naked atom must show its symbol.
+    ...(label === "C" ? { labelVisible: true } : {})
+  };
+  const geometry = moleculeGeometryFromAtoms([atom]);
+  const molecule = normalizeNativeMoleculeGeometry({
+    id: nextObjectId(document, "mol_atom"),
+    type: "molecule",
+    x: geometry.x,
+    y: geometry.y,
+    width: geometry.width,
+    height: geometry.height,
+    rotation: 0,
+    transform: defaultNativeMoleculeTransform,
+    style: {
+      ...documentDrawingDefaults(document).objectStyle,
+      source: "chemdraft-native-drawing"
+    },
+    compatibility: {
+      sourceFormat: "chemdraft-native",
+      warnings: [],
+      unknown: {}
+    },
+    structureFormat: "smiles",
+    structure: nativeSingleBondGraphSmiles([atom], []),
+    chemistry: nativeSingleBondGraphMetadata([atom], []),
+    atoms: [atom],
+    bonds: [],
+    superatoms: [],
+    rGroups: []
+  });
+  const converted = applyPatches(
+    document,
+    [
+      { op: "removeObject", objectId: object.id },
+      { op: "addObject", pageId: page.id, object: molecule },
+      { op: "setSelection", pageId: page.id, objectIds: [molecule.id] }
+    ],
+    { now: phase4Timestamp }
+  );
+  return {
+    document: converted,
+    target: { objectId: molecule.id, kind: "atom", atomId: atom.id, distanceToPointer: 0 }
+  };
 }
 
 /** Use the inline editor's literal-label path; no abbreviation expansion or separate parser. */
@@ -5095,6 +5159,14 @@ export function convertNativeTextObjectToAtomLabel(
   }
   const { text, target, molecule } = candidate;
   if (!target || !molecule) {
+    const ion = nativeTextObjectIon(text, document);
+    if (ion) {
+      const converted = convertNativeTextObjectToSingleAtom(document, text, ion.label, ion.formalCharge);
+      return {
+        ...converted,
+        message: `Made ${ion.label}${atomChargeLabelSuffix(ion.formalCharge)} ion; Undo restores the text`
+      };
+    }
     return { document, disabledReason: "No atom within reach of the text anchor" };
   }
   // The menu's prechecks; the commit below gives every other refusal, as the menu reads it
@@ -5204,11 +5276,41 @@ export function nativeTextObjectElementWithCharge(
   return { element: reading.element, formalCharge: reading.charge };
 }
 
+/** A charged spelled label that can stand alone as one literal atom, rather than an element symbol. */
+export function nativeTextObjectIon(
+  object: { text: string; spans?: readonly TextSpan[]; style?: Record<string, unknown> },
+  document?: ChemDraftDocument,
+  baselineStyle?: Partial<NativeTextStyle>
+): { label: string; formalCharge: number } | undefined {
+  const typed = nativeTypedChargedLabel(object.text);
+  if (!typed || typed.charge === 0 || typed.reading.kind === "element") return undefined;
+  if (!nativeTextObjectHasDefaultStyle(object.style, document, baselineStyle)) return undefined;
+  const spans = object.spans ?? [];
+  if (spans.length > 0) {
+    if (spans.map(span => span.text).join("") !== object.text) return undefined;
+    let offset = 0;
+    for (const span of spans) {
+      if (Object.keys(span.style ?? {}).length > 0) return undefined;
+      const script = span.script ?? "normal";
+      if (script === "subscript" && (offset + span.text.length > typed.chargeStart || !/^[0-9]+$/.test(span.text))) {
+        return undefined;
+      }
+      if (script === "superscript" && offset < typed.chargeStart) return undefined;
+      offset += span.text.length;
+    }
+  }
+  return { label: typed.label, formalCharge: typed.charge };
+}
+
+function nativeTextObjectHasReactionAttachment(document: ChemDraftDocument, object: TextObject): boolean {
+  return object.arrowAttachment !== undefined || firstPage(document).objects.some(candidate =>
+    candidate.type === "reaction" && candidate.conditionsTextObjectIds.includes(object.id));
+}
+
 /**
- * Exact elements (optionally charged) and case-sensitive groups may auto-convert; groups need an
- * atom target. A spelled group (`nativeTextObjectSpelledLabelOnAtom`: "NH3+", "OH-", "OH") is
- * admitted only on an atom. `baselineStyle` is the style the box was created with
- * (`nativeTextObjectElementWithCharge`).
+ * Exact elements (optionally charged), typed ions, and case-sensitive groups may auto-convert;
+ * neutral groups need an atom target. Reaction conditions and arrow-attached text always stay text.
+ * `baselineStyle` is the style the box was created with (`nativeTextObjectElementWithCharge`).
  */
 export function canAutoConvertNativeTextObjectToAtom(
   document: ChemDraftDocument,
@@ -5216,8 +5318,10 @@ export function canAutoConvertNativeTextObjectToAtom(
   baselineStyle?: Partial<NativeTextStyle>
 ): boolean {
   const object = firstPage(document).objects.find((candidate) => candidate.id === objectId);
-  if (object?.type !== "text" || object.text.length === 0 || object.text !== object.text.trim()) return false;
+  if (object?.type !== "text" || object.text.length === 0 || object.text !== object.text.trim() ||
+    nativeTextObjectHasReactionAttachment(document, object)) return false;
   return nativeTextObjectElementWithCharge(object, document, baselineStyle) !== undefined ||
+    nativeTextObjectIon(object, document, baselineStyle) !== undefined ||
     nativeAtomLabelReading(object.text, { bonded: true }).kind === "group" ||
     nativeTextObjectSpelledLabelOnAtom(document, object, baselineStyle);
 }
@@ -5230,8 +5334,9 @@ export function canAutoConvertNativeTextObjectToAtom(
  * (`convertNativeTextObjectToAtomLabel`'s default), so a box this admits is one the finish converts
  * or refuses. Such a box goes to that atom's label commit
  * (`convertNativeTextObjectToAtomLabel`), which relabels the atom or, on an atom with a charge mark
- * or an isotope, keeps the box as text and says why. With no atom in reach the box stays text. The
- * text must be plain as an element's is (`nativeTextObjectElementWithCharge`): the box in the
+ * or an isotope, keeps the box as text and says why. With no atom in reach an uncharged box stays
+ * text; a charged one can instead become an ion (`nativeTextObjectIon`). The on-atom text must be
+ * plain as an element's is (`nativeTextObjectElementWithCharge`): the box in the
  * formatting it was created with, no run styling, the label on the baseline, the charge on the
  * baseline or superscript, no subscripts.
  */
@@ -5263,6 +5368,7 @@ function nativeTextObjectSpelledLabelOnAtom(
 /**
  * Text anchored on an atom uses the literal label editor's path, which relabels that atom; a charged
  * symbol ("Zn2+") sets the atom's element and charge there, as the label editor does. In open space,
+ * a typed ion becomes one literal atom through the label result, with its own status and undo label;
  * an exact element symbol, optionally charged (`nativeTextObjectElementWithCharge`), becomes a
  * one-atom molecule centered on the edited text frame, with that element and formal charge. Other
  * text stays text. A bare covalent-table element is valence-flagged until it gains enough bonds.
@@ -5293,58 +5399,7 @@ export function convertNativeTextObjectToAtom(
     return document;
   }
 
-  const normalized = typedAtom.element;
-
-  const center = { x: object.x + object.width / 2, y: object.y + object.height / 2 };
-  const atom: MoleculeAtom = {
-    id: "atom_001",
-    element: normalized,
-    x: center.x,
-    y: center.y,
-    formalCharge: typedAtom.formalCharge,
-    // A typed label is literal: no implicit hydrogens, and the valence badge stays until the
-    // atom's bonds actually satisfy it.
-    labelLiteral: true,
-    // Bare carbons render invisible by default; a typed naked atom must show its symbol.
-    ...(normalized === "C" ? { labelVisible: true } : {})
-  };
-  const geometry = moleculeGeometryFromAtoms([atom]);
-  const molecule = normalizeNativeMoleculeGeometry({
-    id: nextObjectId(document, "mol_atom"),
-    type: "molecule",
-    x: geometry.x,
-    y: geometry.y,
-    width: geometry.width,
-    height: geometry.height,
-    rotation: 0,
-    transform: defaultNativeMoleculeTransform,
-    style: {
-      ...documentDrawingDefaults(document).objectStyle,
-      source: "chemdraft-native-drawing"
-    },
-    compatibility: {
-      sourceFormat: "chemdraft-native",
-      warnings: [],
-      unknown: {}
-    },
-    structureFormat: "smiles",
-    structure: nativeSingleBondGraphSmiles([atom], []),
-    chemistry: nativeSingleBondGraphMetadata([atom], []),
-    atoms: [atom],
-    bonds: [],
-    superatoms: [],
-    rGroups: []
-  });
-
-  return applyPatches(
-    document,
-    [
-      { op: "removeObject", objectId },
-      { op: "addObject", pageId: page.id, object: molecule },
-      { op: "setSelection", pageId: page.id, objectIds: [molecule.id] }
-    ],
-    { now: phase4Timestamp }
-  );
+  return convertNativeTextObjectToSingleAtom(document, object, typedAtom.element, typedAtom.formalCharge).document;
 }
 
 const bracketKindByToolCommandId: ReadonlyMap<string, BracketObject["bracketKind"]> = new Map([
