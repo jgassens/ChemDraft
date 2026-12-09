@@ -4,8 +4,8 @@ import { Resvg } from "@resvg/resvg-js";
 import { readSvgInfo } from "@chemdraft/chem-core";
 import { sanitizeSvgPicture } from "@chemdraft/export-engine";
 import {
-  jpegOrientationMatrix, jpegPictureSvg, jpegPictureSvgLength, orientedJpegSize, readJpegStructure, readKeepableJpeg,
-  type JpegOrientation
+  MAX_JPEG_SEGMENTS, jpegOrientationMatrix, jpegPictureSvg, jpegPictureSvgLength, orientedJpegSize, readJpegStructure,
+  readKeepableJpeg, type JpegOrientation
 } from "./jpegPicture";
 import { bytesToBase64 } from "./prepareDroppedImage";
 import {
@@ -235,6 +235,81 @@ describe("segments a kept JPEG carries", () => {
     const base = syntheticJpeg({ width: 8, height: 8 });
     expect(readKeepableJpeg(withSegmentsAfterSoi(base, commentSegment(), exifSegment(6)))!.orientation).toBe(6);
     expect(readKeepableJpeg(withSegmentsAfterSoi(base, jfxxSegment(), mpfSegment(), xmpSegment(), exifSegment(8)))!.orientation).toBe(8);
+  });
+});
+
+describe("how many segments a kept JPEG may hold", () => {
+  // The synthetic JPEG holds five segments: JFIF APP0, DQT, SOF, DHT and SOS.
+  const BASE_SEGMENTS = 5;
+  const emptyComment = [0xff, 0xfe, 0x00, 0x02];
+  const dri = [0xff, 0xdd, 0x00, 0x04, 0x00, 0x08];
+  const secondScan = [0xff, 0xda, 0x00, 0x08, 0x01, 1, 0x00, 0x00, 0x3f, 0x00, 0x11, 0x22, 0xff, 0xd0, 0x33];
+  const afterScan = (jpeg: Uint8Array, ...inserted: number[]) =>
+    new Uint8Array([...jpeg.subarray(0, jpeg.length - 2), ...inserted, ...jpeg.subarray(jpeg.length - 2)]);
+  const repeated = (count: number, ...bytes: number[]) => Array.from({ length: count }, () => bytes).flat();
+
+  it("removes a run of adjacent segments, before the first scan and between scans, as one", () => {
+    const base = syntheticJpeg({ width: 16, height: 16, scanBytes: 200 });
+    const run = [...commentSegment(), ...emptyComment, ...xmpSegment(), 0xff, ...emptyComment, ...mpfSegment(), ...commentSegment("last")];
+    const jpeg = withSegmentsAfterSoi(afterScan(base, ...run, ...dri, ...run, ...secondScan), run, iccSegment(), run);
+    const kept = readKeepableJpeg(jpeg)!;
+    expect(kept.strippedMetadata).toBe(true);
+    expect(Array.from(kept.bytes)).toEqual(Array.from(withSegmentsAfterSoi(afterScan(base, ...dri, ...secondScan), iccSegment())));
+    // Many adjacent removed segments: every one goes.
+    const many = withSegmentsAfterSoi(base, repeated(2000, ...emptyComment));
+    expect(Array.from(readKeepableJpeg(many)!.bytes)).toEqual(Array.from(base));
+  });
+
+  it("keeps a JPEG with exactly the most segments, and leaves one with more to the conversion route", () => {
+    const base = syntheticJpeg({ width: 16, height: 16, scanBytes: 200 });
+    const atBudget = withSegmentsAfterSoi(base, repeated(MAX_JPEG_SEGMENTS - BASE_SEGMENTS, ...emptyComment));
+    expect(readKeepableJpeg(atBudget)).toEqual({ bytes: base, orientation: 1, strippedMetadata: true });
+    const overBudget = withSegmentsAfterSoi(base, repeated(MAX_JPEG_SEGMENTS - BASE_SEGMENTS + 1, ...emptyComment));
+    expect(readJpegStructure(overBudget)).toBeUndefined();
+    expect(readKeepableJpeg(overBudget)).toBeUndefined();
+  });
+
+  it("counts kept and removed segments alike, before the first scan and between scans together", () => {
+    const base = syntheticJpeg({ width: 16, height: 16, scanBytes: 200 });
+    // Alternating kept (DRI) and removed (COM) segments, so no two removals touch. The second scan's
+    // header is one more segment.
+    const pairs = (MAX_JPEG_SEGMENTS - BASE_SEGMENTS - 1) / 2;
+    expect(Number.isInteger(pairs)).toBe(true);
+    const before = Math.floor(pairs / 2);
+    const build = (between: number) =>
+      withSegmentsAfterSoi(afterScan(base, ...repeated(between, ...dri, ...emptyComment), ...secondScan), repeated(before, ...dri, ...emptyComment));
+    const atBudget = build(pairs - before);
+    const kept = readKeepableJpeg(atBudget)!;
+    expect(kept.strippedMetadata).toBe(true);
+    expect(Array.from(kept.bytes)).toEqual(Array.from(
+      withSegmentsAfterSoi(afterScan(base, ...repeated(pairs - before, ...dri), ...secondScan), repeated(before, ...dri))));
+    // One more pair between the scans: two segments over.
+    expect(readJpegStructure(build(pairs - before + 1))).toBeUndefined();
+    expect(readKeepableJpeg(build(pairs - before + 1))).toBeUndefined();
+    // Only kept segments, all before the first scan.
+    expect(readKeepableJpeg(withSegmentsAfterSoi(base, repeated(MAX_JPEG_SEGMENTS - BASE_SEGMENTS, ...dri)))).toBeDefined();
+    expect(readKeepableJpeg(withSegmentsAfterSoi(base, repeated(MAX_JPEG_SEGMENTS - BASE_SEGMENTS + 1, ...dri)))).toBeUndefined();
+  });
+
+  it("gives up promptly on a 20 MiB file of nothing but empty comments, before or after the first scan", () => {
+    const base = syntheticJpeg({ width: 16, height: 16, scanBytes: 200 });
+    const comments = 5 * 1024 * 1024;
+    const filled = (at: number) => {
+      const out = new Uint8Array(base.length + comments * 4);
+      out.set(base.subarray(0, at));
+      out.set(emptyComment, at);
+      for (let filledBytes = 4; filledBytes < comments * 4; filledBytes *= 2) {
+        out.copyWithin(at + filledBytes, at, at + Math.min(filledBytes, comments * 4 - filledBytes));
+      }
+      out.set(base.subarray(at), at + comments * 4);
+      return out;
+    };
+    for (const jpeg of [filled(2), filled(base.length - 2)]) {
+      const started = performance.now();
+      expect(readKeepableJpeg(jpeg)).toBeUndefined();
+      expect(readJpegStructure(jpeg)).toBeUndefined();
+      expect(performance.now() - started).toBeLessThan(1000);
+    }
   });
 });
 

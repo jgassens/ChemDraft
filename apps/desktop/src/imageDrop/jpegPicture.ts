@@ -66,6 +66,16 @@ const TEM = 0x01;
 /** Start-of-frame markers, as `readJpegHeaderSize` reads them. */
 const SOF = new Set([0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf]);
 
+/**
+ * The most marker segments (each one with a length: tables, frame, scan headers, application
+ * segments, comments) a kept JPEG may hold before its first scan and between its scans together.
+ * Cameras and editors write a few dozen, a progressive file with many scans and a colour profile
+ * split across APP2 segments a few hundred at most. A file with more is not kept as it is: it takes
+ * the PNG conversion route, like a damaged one, so a file made of nothing but tiny segments (an
+ * empty comment is 4 bytes) is never walked segment by segment to its end.
+ */
+export const MAX_JPEG_SEGMENTS = 4096;
+
 const EXIF_HEADER = [0x45, 0x78, 0x69, 0x66, 0x00, 0x00];
 const ORIENTATION_TAG = 0x0112;
 const TIFF_SHORT = 3;
@@ -123,7 +133,8 @@ function exifOrientation(payload: Uint8Array): JpegOrientation | undefined {
 /**
  * The JPEG without its removed segments (`isRemovedSegment`), with its EXIF orientation, when it can
  * be kept as it is: its structure is complete up to the first scan (a frame header, then a scan) and
- * its image data is complete to the end-of-image marker (`JpegStructure.complete`). Undefined otherwise: such a file
+ * its image data is complete to the end-of-image marker (`JpegStructure.complete`), and it holds no more
+ * than `MAX_JPEG_SEGMENTS` segments. Undefined otherwise: such a file
  * takes the PNG conversion route, where the webview's decoder says why it fails.
  */
 export function readKeepableJpeg(bytes: Uint8Array): KeepableJpeg | undefined {
@@ -137,13 +148,14 @@ export function readKeepableJpeg(bytes: Uint8Array): KeepableJpeg | undefined {
  * The JPEG without its removed segments (`isRemovedSegment`: comments and every application segment
  * but JFIF, the ICC profile and Adobe's) and with its EXIF orientation, read from the first Exif APP1
  * before the first scan, when its structure is complete up to the first scan: a frame header, then a
- * scan. Undefined otherwise (a header without image data, a segment running past the end). From the
+ * scan. Undefined otherwise (a header without image data, a segment running past the end, more than
+ * `MAX_JPEG_SEGMENTS` segments before the first scan and between scans together). From the
  * first scan on, the file is checked (`complete`), and only the removed segments between scans and
  * anything after EOI go: the entropy-coded data and every other segment stay byte for byte.
  */
 export function readJpegStructure(bytes: Uint8Array): JpegStructure | undefined {
   if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== SOI) return undefined;
-  const removed: Array<[number, number]> = [];
+  const walk = new SegmentWalk();
   let orientation: JpegOrientation | undefined;
   let frame = false;
   let offset = 2;
@@ -161,20 +173,22 @@ export function readJpegStructure(bytes: Uint8Array): JpegStructure | undefined 
     const length = (bytes[offset]! << 8) | bytes[offset + 1]!;
     const segmentEnd = offset + length;
     if (length < 2 || segmentEnd > bytes.length) return undefined;
+    if (!walk.count()) return undefined;
     if (SOF.has(marker)) frame = true;
     if (marker === SOS) {
       if (!frame) return undefined;
-      const end = imageDataEnd(bytes, segmentEnd, removed);
+      const end = imageDataEnd(bytes, segmentEnd, walk);
+      if (end === TOO_MANY_SEGMENTS) return undefined;
       const kept = end === undefined || end === bytes.length ? bytes : bytes.subarray(0, end);
       return {
-        bytes: withoutRanges(kept, removed), orientation: orientation ?? 1,
-        strippedMetadata: removed.length > 0 || kept.length < bytes.length,
+        bytes: withoutRanges(kept, walk.removed), orientation: orientation ?? 1,
+        strippedMetadata: walk.removed.length > 0 || kept.length < bytes.length,
         complete: end !== undefined
       };
     }
     const payload = bytes.subarray(offset + 2, segmentEnd);
     if (marker === APP1 && orientation === undefined) orientation = exifOrientation(payload);
-    if (isRemovedSegment(marker, payload)) removed.push([segmentStart, segmentEnd]);
+    if (isRemovedSegment(marker, payload)) walk.remove(segmentStart, segmentEnd);
     offset = segmentEnd;
   }
   return undefined;
@@ -186,10 +200,11 @@ export function readJpegStructure(bytes: Uint8Array): JpegStructure | undefined 
  * only when stuffed (0xFF00) and restart markers RST0-RST7 come in order from RST0 in every scan;
  * every segment between scans (tables, restart interval, comments, metadata, the next scan's header)
  * lies inside the file; and the data ends at EOI. Bytes after EOI are not image data and are not
- * judged. Each segment between scans that `isRemovedSegment` removes is added to `removed` (fill bytes
- * included).
+ * judged. Each segment between scans is counted in `walk`, and each one `isRemovedSegment` removes is
+ * added to its removed ranges (fill bytes included). `TOO_MANY_SEGMENTS` when the count passes
+ * `MAX_JPEG_SEGMENTS`: the walk stops there.
  */
-function imageDataEnd(bytes: Uint8Array, offset: number, removed: Array<[number, number]>): number | undefined {
+function imageDataEnd(bytes: Uint8Array, offset: number, walk: SegmentWalk): number | typeof TOO_MANY_SEGMENTS | undefined {
   let expectedRestart = 0;
   // Entropy-coded data: find the marker that ends it.
   for (;;) {
@@ -215,7 +230,8 @@ function imageDataEnd(bytes: Uint8Array, offset: number, removed: Array<[number,
       if (offset + 2 > bytes.length) return undefined;
       const length = (bytes[offset]! << 8) | bytes[offset + 1]!;
       if (length < 2 || offset + length > bytes.length) return undefined;
-      if (isRemovedSegment(marker, bytes.subarray(offset + 2, offset + length))) removed.push([segmentStart, offset + length]);
+      if (!walk.count()) return TOO_MANY_SEGMENTS;
+      if (isRemovedSegment(marker, bytes.subarray(offset + 2, offset + length))) walk.remove(segmentStart, offset + length);
       offset += length;
       if (marker === SOS) break;
       if (offset >= bytes.length || bytes[offset] !== 0xff) return undefined;
@@ -226,6 +242,30 @@ function imageDataEnd(bytes: Uint8Array, offset: number, removed: Array<[number,
       offset += 1;
     }
     expectedRestart = 0;
+  }
+}
+
+const TOO_MANY_SEGMENTS = "too many segments";
+
+/**
+ * The segments walked so far, counted against `MAX_JPEG_SEGMENTS`, and the byte ranges removed, in
+ * order. A removed range that starts where the previous one ends extends it, so a run of removed
+ * segments costs one entry.
+ */
+class SegmentWalk {
+  readonly removed: Array<[number, number]> = [];
+  private segments = 0;
+
+  /** Counts one more segment; false once the count passes `MAX_JPEG_SEGMENTS`. */
+  count(): boolean {
+    this.segments += 1;
+    return this.segments <= MAX_JPEG_SEGMENTS;
+  }
+
+  remove(start: number, end: number): void {
+    const last = this.removed[this.removed.length - 1];
+    if (last && last[1] === start) last[1] = end;
+    else this.removed.push([start, end]);
   }
 }
 
