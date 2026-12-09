@@ -48,6 +48,22 @@
     "returnType": "Result<(), String>"
   },
   {
+    "file": "app_update_install.rs",
+    "name": "check",
+    "async": true,
+    "generics": "<R: Runtime>",
+    "parameters": "webview: Webview<R>, headers: Option<Vec<(String, String)>>, timeout: Option<u64>, proxy: Option<String>, target: Option<String>,",
+    "returnType": "tauri_plugin_updater::Result<Option<UpdateMetadata>>"
+  },
+  {
+    "file": "app_update_install.rs",
+    "name": "stand_in_check",
+    "async": true,
+    "generics": "",
+    "parameters": "",
+    "returnType": "Result<Option<UpdateMetadata>, String>"
+  },
+  {
     "file": "appimage_dialogs.rs",
     "name": "message",
     "async": true,
