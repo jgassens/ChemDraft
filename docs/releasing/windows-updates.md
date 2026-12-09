@@ -239,10 +239,10 @@ These need no installed app and no network feed.
    never name the per-user installer or the offline installer.
 3. To rebuild a feed from an installer and its `.sig`, use the generator's real options
    (`tools/release/windows-update-manifest.ts`). Notes are optional and come from any file you name
-   with `--notes`; `--out` picks the output file:
+   with `--notes`; `--out` picks the output file. Write it outside the checkout (here, `../latest.check.json`, a sibling of the repo folder): pnpm runs the script from the repository root, and `latest.json` there is the live per-user feed, so it must not be overwritten:
 
    ```text
-   pnpm release:windows-manifest --version X.Y.Z --installer path/to/ChemDraft_X.Y.Z_x64-setup.exe --out /tmp/latest.json
+   pnpm release:windows-manifest --version X.Y.Z --installer path/to/ChemDraft_X.Y.Z_x64-setup.exe --out ../latest.check.json
    ```
 
    The `url` in a generated feed always points at the GitHub release `vX.Y.Z`. The generator has no
@@ -264,13 +264,17 @@ other.
 1. Install the older release's installer for the scope under test: `ChemDraft_<ver>_x64-setup.exe`
    (per-user) or `ChemDraft_<ver>_x64-allusers-setup.exe` (all-users; it asks for administrator rights).
 2. Launch it and draw something. Leave the document open.
-3. Wait for the automatic check, or choose File > Check for Updates…. Check these:
-   - the offer names the newer version and shows its notes;
+3. Wait for the automatic check, or choose File > Check for Updates…. Check that the offer names
+   the newer version and shows its notes. Then cancel the offer (Cancel button) and confirm the
+   window stays usable. These cancel checks need the older app, so do them before the uninstall.
+4. For the all-users scope only: open the offer again, choose "Install and Restart", and cancel the
+   administrator prompt. The ChemDraft window must stay open and usable, with the drawing intact.
+5. Open the offer again and run the real update. Check these:
    - choosing "Install and Restart" downloads the update, saves the session, and shows the passive
      installer;
    - ChemDraft reopens on the newer version;
    - the drawing made before the update is restored.
-4. Uninstall that scope before testing the other.
+6. Uninstall that scope before testing the other.
 
 For the all-users scope, also check these (they have not been verified; the historical run below
 covered only the per-user updater):
@@ -281,12 +285,8 @@ covered only the per-user updater):
   writes to Program Files.
 - Accepting an update asks for administrator credentials. With them, the machine copy is replaced,
   the drawing is restored in the original account, and no `%LOCALAPPDATA%\ChemDraft` copy appears.
-- Cancelling the administrator prompt leaves the ChemDraft window open and usable, with the
-  drawing intact. Also cancel the offer itself once.
 - Silent deployment works from an elevated prompt (`ChemDraft_<ver>_x64-allusers-setup.exe /S`), and
   so does uninstall.
-
-For the per-user scope, also cancel the offer (Cancel button) and confirm the window stays usable.
 
 The NSIS installer remembers the folder it last installed to. A silent install (`/S`) without
 `/D=<folder>` reuses that folder. To be sure of the default folder, pass it explicitly:
