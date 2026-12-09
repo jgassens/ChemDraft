@@ -1147,6 +1147,8 @@ interface HistoryStepRecord {
 }
 interface ExportRecord {
   installed: AgentSnapshot; filename: string; result: ExportResult; history: HistoryState;
+  /** A deep clone of the opened drawing taken before export was invoked; `installed.document` aliases the live document. */
+  openedClone: ChemDraftDocument;
   /** A fresh read of the window's drawing after the download was delivered. */
   afterExport: ChemDraftDocument;
 }
@@ -1278,8 +1280,9 @@ function historyCallbacks(platform: Platform, records: RowRecords): ElectronMark
 
     export: input => withMountedWindow(platform, async app => {
       const { installed } = await openFixture(app, input.fixture, `export-${input.angle}`);
+      const openedClone = structuredClone(installed.document);
       const delivered = await app.exportCdxml();
-      records.export.set(key(input), { installed, ...delivered, history: app.history(), afterExport: app.document() });
+      records.export.set(key(input), { installed, openedClone, ...delivered, history: app.history(), afterExport: app.document() });
       if (delivered.result.kind !== "text") throw new Error(`The CDXML export delivered ${delivered.result.kind} contents`);
       const output = workflow.openNativeDocument(delivered.result.contents).document;
       const result: ElectronMarkPayloadResult = {
@@ -1809,14 +1812,14 @@ describe.each(PLATFORMS)("file, history and restore rows (%s)", platform => {
         it("the export dialog delivers one CDXML file of the opened drawing and records no history", () => {
           expect(record().filename).toBe(`export-${angle}-${platform}.cdxml`);
           expect(record().result.mimeType).toBe("chemical/x-cdxml");
-          expect(payload().source.pages).toStrictEqual(record().installed.document.pages);
+          expect(payload().source.pages).toStrictEqual(record().openedClone.pages);
           expect(record().history).toStrictEqual(EMPTY_HISTORY);
         });
 
         it("the window's drawing read fresh after the delivery is still the opened drawing, every mark included", () => {
           const after = record().afterExport;
-          expect(after.pages).toStrictEqual(record().installed.document.pages);
-          expect(storedMarkView(after)).toStrictEqual(storedMarkView(record().installed.document));
+          expect(after.pages).toStrictEqual(record().openedClone.pages);
+          expect(storedMarkView(after)).toStrictEqual(storedMarkView(record().openedClone));
           expect(marksOf(after).map(mark => mark.id).sort()).toStrictEqual(["free", "lp", "m"]);
         });
 
@@ -1831,6 +1834,7 @@ describe.each(PLATFORMS)("file, history and restore rows (%s)", platform => {
           const visible = visibleLonePairs(contents());
           expect(visible.oxygenNodeIds).toHaveLength(1);
           expect(visible.oxygenNodeIds[0]).toEqual(expect.any(String));
+          expect(visible.oxygenNodeIds[0]).not.toBe("");
           expect(visible.lonePairs).toStrictEqual([[{ object: visible.oxygenNodeIds[0], attribute: "Radical" }]]);
         });
 
@@ -1886,7 +1890,8 @@ describe.each(PLATFORMS)("file, history and restore rows (%s)", platform => {
           expect(objectIdsIn(frame)).toStrictEqual([...objectIdsIn(record().installed.document), record().held.provisionalId]);
           const { kept, opened } = frameRecords();
           expect(withoutLonePairAtom(kept)).toStrictEqual(withoutLonePairAtom(opened));
-          // Whatever its stored atom id, lp in the frame links to an atom that exists.
+          // Whatever its stored atom id, lp links to an atom that exists in the press preview and in the held frame.
+          expect(lonePairLinkFailures(record().held.pressed)).toStrictEqual([]);
           expect(lonePairLinkFailures(frame)).toStrictEqual([]);
         });
 
