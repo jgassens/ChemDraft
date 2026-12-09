@@ -3838,22 +3838,43 @@ textarea:focus-visible,
 }
 
 .page-stage {
+  /* Padding, and the inset (the rulers, when shown) a page edge may not pass toward the scroll origin. */
+  --page-stage-pad-top: 44px;
+  --page-stage-pad-right: 68px;
+  --page-stage-pad-bottom: 76px;
+  --page-stage-pad-left: 68px;
+  --page-stage-floor: 0px;
+  --page-stage-width: max(100%, 900px, calc((var(--page-layout-width) * var(--page-scale)) + 136px));
   position: absolute;
   inset: 0;
+  /* Zoom anchoring (resolveZoomAnchorAxis) can give the page a negative translate, which moves its
+     leading edge toward the scroll origin; overflow on that side cannot be scrolled to. The stage
+     then moves right/down by just enough to keep the page's left/top edge at the floor or past it,
+     and the scroll range grows by the same amount. Zero at translate 0, and whenever the edge is
+     already reachable, so the page's resting place and scrollbars are untouched then. The page sits
+     at pad-left + (stage width - pad-left - pad-right - page width) / 2 inside the stage (centred),
+     at pad-top vertically. The zoom fix-up reads the shift back as offsetLeft/offsetTop
+     (applyDocumentZoomAnchorLayout). */
+  left: max(0px, calc(var(--page-stage-floor) - var(--page-translate-x, 0px)
+    - (var(--page-stage-width) + var(--page-stage-pad-left) - var(--page-stage-pad-right)
+      - (var(--page-layout-width) * var(--page-scale))) / 2));
+  top: max(0px, calc(var(--page-stage-floor) - var(--page-stage-pad-top) - var(--page-translate-y, 0px)));
   display: grid;
   align-items: start;
   justify-items: center;
-  min-width: max(900px, calc((var(--page-layout-width) * var(--page-scale)) + 136px));
-  min-height: max(1180px, calc((var(--page-layout-height) * var(--page-scale)) + 120px));
-  padding: 44px 68px 76px;
+  /* 100% (the canvas) keeps the stage as wide/tall as before when it moves. */
+  min-width: var(--page-stage-width);
+  min-height: max(100%, 1180px, calc((var(--page-layout-height) * var(--page-scale)) + 120px));
+  padding: var(--page-stage-pad-top) var(--page-stage-pad-right) var(--page-stage-pad-bottom) var(--page-stage-pad-left);
   /* The content under the pointer during a pinch must also opt out of native
      touch gestures so the editor's zoom handlers stay in control. */
   touch-action: none;
 }
 
 .canvas-region.rulers-visible .page-stage {
-  padding-top: 76px;
-  padding-left: 100px;
+  --page-stage-pad-top: 76px;
+  --page-stage-pad-left: 100px;
+  --page-stage-floor: var(--ruler-thickness);
 }
 
 .document-board {
@@ -6272,7 +6293,10 @@ textarea:focus-visible,
   }
 
   .page-stage {
-    padding: 40px 48px 56px;
+    --page-stage-pad-top: 40px;
+    --page-stage-pad-right: 48px;
+    --page-stage-pad-bottom: 56px;
+    --page-stage-pad-left: 48px;
   }
 
   .statusbar {
@@ -6319,7 +6343,7 @@ textarea:focus-visible,
 /* The status row along the bottom of the workspace (MainWindow): the status, the warnings count and
    the modifier hint on the left, the build stamp on the right. When the row is short of room the
    stamp gives way first, truncating with an ellipsis down to a floor that keeps its start (the build
-   and the start of the worktree label) readable; then the status truncates. The warnings count never
+   and the start of the worktree label) readable; then the status wraps, up to three lines. The warnings count never
    shrinks. A long branch-build stamp at a high display scale is wider than a narrow window's row, so
    a stamp that kept its full width ran over the count and past the row's right edge. */
 /* With rulers on, MainWindow pads the row's left by the ruler's width, so the status starts past the
@@ -6370,8 +6394,41 @@ textarea:focus-visible,
   color: var(--cd-text-muted);
 }
 
+/* A long status wraps rather than truncating on one line: some plugin refusals are shown only here,
+   and their end has to be readable. It shows in full up to three lines, then ends in an ellipsis; the
+   full text stays in its title tooltip. The row is anchored to the bottom of the workspace, over the
+   canvas, so a wrapped status grows upward and moves nothing. A short status is still one line, the
+   same chip. It wraps only at the row's own width, with no cap of its own, so a status that fits the
+   row stays one line. Overrides the shared rule's nowrap above. */
 .status-message {
   pointer-events: auto;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* The panels that sit just above the status row, at bottom: 28px and drawn over it: the open warnings
+   list, the plugin proposals tray (or the pending-proposals badge, same class), an analyzer's refusal
+   notice, and the recognition progress card (fixed to the window's bottom right, a direct child of the
+   shell). While any of them shows, a wrapped status would run up under it, hiding the start of the
+   message, and in a narrow window carry the warnings count up into the open list. So the status keeps
+   to one line, truncating with an ellipsis as it did before the wrap, and the count, the hint and the
+   build stamp stay where they were; the full text is still in the tooltip. A handoff status's own
+   layout (below) sets the same values, so it is unchanged. */
+.app-shell:has(> .recognition-progress, > .workspace > .open-warnings-list, > .workspace > .patch-review-tray, > .workspace > .analyzer-notice) .status-message {
+  display: block;
+  -webkit-line-clamp: none;
+  white-space: nowrap;
+}
+
+/* A handoff status comes as separate lines (MainWindow): those keep their own layout, every line shown,
+   each one line truncating with an ellipsis, as before the wrap above. */
+.status-message:has(> .status-message-line) {
+  display: block;
+  -webkit-line-clamp: none;
+  white-space: nowrap;
 }
 
 .status-message-line {

@@ -1,5 +1,5 @@
 use super::{
-    temp_files,
+    companion_path, temp_files,
     wire::{
         combination_value, id, input_name, optional, parameter_name, parameter_value, Candidate,
         Extension, NamedInputExtension, Parameters, MAX_NAMED_INPUTS, MAX_PARAMETERS,
@@ -899,8 +899,13 @@ pub(super) fn open_command(
             ],
         ),
         // The verified executable receives the file in both cases. A running single-instance
-        // Windows app uses its own open-document forwarding for the second invocation.
-        Platform::Windows => (executable.to_owned(), vec![file.into()]),
+        // Windows app uses its own open-document forwarding for the second invocation. The app
+        // gets the ordinary form of a verbatim path when it names the same file, so its own file
+        // field reads `C:\a\x.cif`; nothing on ChemDraft's side uses this text.
+        Platform::Windows => (
+            executable.to_owned(),
+            vec![companion_path::companion_path_text(file)],
+        ),
     }
 }
 
