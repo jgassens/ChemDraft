@@ -259,7 +259,8 @@ const plainChargeCharacters: Readonly<Record<string, string>> = {
  * The element part is the same exact-case test a finished text box has always passed to become an
  * atom (`nativeElementFromAtomLabel(label) === label`), so a lone "Zn" reads the same with or
  * without this. The charge is split by `nativeTypedChargedLabel`, so a digit after "H" is a
- * hydrogen count, never a charge: "H2+" is not hydrogen with charge 2+.
+ * hydrogen count, never a charge: "H2+" is not hydrogen with charge 2+. A typed "Ac+" is the
+ * acylium ion, a group, not actinium(+1), so it is undefined here; "Ac3+" is actinium.
  */
 export function nativeElementWithChargeLabel(
   label: string
@@ -279,7 +280,7 @@ export interface NativeTypedChargedLabel {
   charge: number;
   /** The index in the text read where the charge begins: the index text-box runs use. */
   chargeStart: number;
-  /** How `label` reads. Never "group" yet: a later change reads one charged group (a typed "Ac+"). */
+  /** How `label` reads. "group" only for the acylium ion, a typed "Ac+" (`nativeTypedLabelIsAcylium`). */
   reading: Extract<NativeAtomLabelReading, { kind: "element" | "spelled" | "group" }>;
 }
 
@@ -290,7 +291,9 @@ export interface NativeTypedChargedLabel {
  * digits and signs and the minus sign read as the plain characters they show ("NH3⁺", "OH−").
  * The charge is a sign with at most one digit, 1 to 9, on either side of it; a missing digit
  * means 1. A digit straight after "H" or after another digit is a count that belongs to the label,
- * so "NH3+" is NH3 with charge +1 and "OH2+" is OH2 with +1, never NH with +3. Everything else is
+ * so "NH3+" is NH3 with charge +1 and "OH2+" is OH2 with +1, never NH with +3. One element symbol
+ * reads as a group: "Ac+" is the acylium ion, the acetyl group with its own +1, as the atom's stored
+ * `labelAsGroup` marker reads it (`nativeTypedLabelIsAcylium`); "Ac3+" and "Ac-" stay actinium. Everything else is
  * refused: whitespace anywhere, groups ("OMe-", "NMe3+": the owner keeps the OMe- badge), lower
  * case ("nh3+"), a doubled or zero charge, and a charge the element's octet cannot hold ("C5+";
  * `nativeAtomChargeIsExpressible`). The charge is the atom's own formal charge, never a charge mark.
@@ -320,9 +323,13 @@ export function nativeTypedChargedLabel(label: string): NativeTypedChargedLabel 
   }
   const stored = label.slice(0, chargeStart);
   const reading = typedChargedLabelReading(stored);
-  return reading && nativeAtomChargeIsExpressible(reading.element, charge)
-    ? { label: stored, charge, chargeStart, reading }
-    : undefined;
+  if (!reading || !nativeAtomChargeIsExpressible(reading.element, charge)) return undefined;
+  if (reading.kind === "element") {
+    // A typed "Ac+" is the acylium ion: the acetyl group carrying its own +1 (owner, 2026-12-08).
+    const group = nativeAtomLabelReading(stored, { typed: true, labelAsGroup: nativeTypedLabelIsAcylium(stored, charge) });
+    if (group.kind === "group") return { label: stored, charge, chargeStart, reading: group };
+  }
+  return { label: stored, charge, chargeStart, reading };
 }
 
 /** An element symbol in its exact case, or one heavy atom spelled with at least one hydrogen. */

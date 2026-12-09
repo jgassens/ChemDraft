@@ -25,10 +25,15 @@ import {
   insertNativeTemplateMolecule,
   insertNativeTextObject,
   nativeMoleculeInvalidAtomStates,
+  nativeTextObjectElementWithCharge,
+  openNativeDocument,
   reconcileNativeChargeMarks,
   selectDocumentObjects,
   selectedTextToAtomLabelDisabledReason
 } from "./documentWorkflow";
+import { cleanUpNativeIdentityRefusal } from "./cleanUpStereoGuard";
+import { refreshPluginPatchChemistry } from "./plugins/applyPluginDocumentPatch";
+import { assertRetainedAnnotationsKept } from "./plugins/requestWrites/storedChemistry";
 
 // Relabelling an existing atom with typed text: an element symbol or a spelled group with a charge
 // ("Zn2+", "N+", "NH3+", "OH-") sets that label and exactly that charge; a spelled group with no
@@ -246,7 +251,12 @@ describe("a label draft and its close carry the charge", () => {
   });
 });
 
+const acyliumOnBondRefusal =
+  "Ac+ is the acylium ion, which takes no bonds; type Ac for an acetyl group, or draw the ion unbonded.";
+const acyliumAtom = { element: "Ac", formalCharge: 1, labelLiteral: true, labelAsGroup: true } as const;
+
 describe("a charged label the atom cannot hold is refused and changes nothing", () => {
+  beforeAll(() => installNodeRdkitModuleLoader());
   /** Ethane whose first carbon's +2 all comes from charge marks (`markCharge`), as reconciliation records it. */
   function markedEthane() {
     const { document, atom, target } = ethane();
@@ -392,7 +402,9 @@ describe("a charged label the atom cannot hold is refused and changes nothing", 
     "refuses %s on a bonded atom, naming the group it would read as", label => {
       const { document, atom, target } = ethane();
       const symbol = label.replace(/[0-9+-]+$/, "");
-      const expected = `${label} on a bonded atom reads as the ${bondedElementLabelMeaning(symbol)} group; draw the ion unbonded or set the charge separately.`;
+      // A typed Ac+ is the acylium ion, which takes no bonds (owner, 2026-12-08); Ac3+ and Ac- read as acetyl there.
+      const expected = label === "Ac+" ? acyliumOnBondRefusal
+        : `${label} on a bonded atom reads as the ${bondedElementLabelMeaning(symbol)} group; draw the ion unbonded or set the charge separately.`;
       expect(chargedAtomRelabelRefusal(atom, molecule(document), label)).toBe(expected);
       expect(applyNativeAtomElementTarget(document, target, label, { literal: true })).toBe(document);
       const result = commitNativeAtomLabelTarget(document, target, label, { literal: true, replaceElement: true });
@@ -402,17 +414,16 @@ describe("a charged label the atom cannot hold is refused and changes nothing", 
     }
   );
 
-  it("names acetyl for Ac+ on a bonded atom", () => {
+  it("names the acylium ion for Ac+ on a bonded atom", () => {
     const { document, atom } = ethane();
-    expect(chargedAtomRelabelRefusal(atom, molecule(document), "Ac+"))
-      .toBe("Ac+ on a bonded atom reads as the acetyl group; draw the ion unbonded or set the charge separately.");
+    expect(chargedAtomRelabelRefusal(atom, molecule(document), "Ac+")).toBe(acyliumOnBondRefusal);
   });
 
   it("keeps a charged Ac text box on a bonded atom as text", () => {
     const { document, atom } = ethane();
     const typed = insertNativeTextObject(document, atom, "Ac+");
     const result = convertNativeTextObjectToAtomLabel(typed, typed.selection.objectIds[0]!);
-    expect(result.disabledReason).toMatch(/^Ac\+ on a bonded atom reads as the acetyl group/);
+    expect(result.disabledReason).toMatch(/^Ac\+ is the acylium ion/);
     expect(result.document).toBe(typed);
   });
 
@@ -422,25 +433,141 @@ describe("a charged label the atom cannot hold is refused and changes nothing", 
     expect(result.refusal).toBeUndefined();
     const relabeled = atomIn(result.document, atom.id);
     expect(relabeled).toMatchObject({ element: "Ac", formalCharge: 0, labelLiteral: true });
+    expect(relabeled.labelAsGroup).toBeUndefined();
     expect(nativeAtomLabelReading(relabeled.element, { bonded: true, typed: true })).toMatchObject({
       kind: "group", group: { kind: "abbreviation", label: "Ac", definition: { name: "acetyl" } }
     });
   });
 
-  it.each([["Ac+", "Ac", 1], ["Pr3+", "Pr", 3], ["Ar+", "Ar", 1]] as const)(
+  it("relabels an unbonded atom typed Ac+ as the acylium ion", () => {
+    const { document, atom, target } = loneCarbon();
+    expect(chargedAtomRelabelRefusal(atom, molecule(document), "Ac+")).toBeUndefined();
+    const result = commitNativeAtomLabelTarget(document, target, "Ac+", { literal: true, replaceElement: true });
+    expect(result.refusal).toBeUndefined();
+    const stored = atomIn(result.document, atom.id);
+    expect(stored).toMatchObject(acyliumAtom);
+    expect(stored.labelAsGroup).toBe(true);
+    expect(nativeAtomLabelReading(stored.element, { typed: true, labelAsGroup: stored.labelAsGroup }).kind).toBe("group");
+  });
+
+  it.each([["Pr3+", "Pr", 3], ["Ar+", "Ar", 1]] as const)(
     "relabels an unbonded atom typed %s as the element %s with charge %d", (label, element, charge) => {
       const { document, atom, target } = loneCarbon();
       expect(chargedAtomRelabelRefusal(atom, molecule(document), label)).toBeUndefined();
       const result = commitNativeAtomLabelTarget(document, target, label, { literal: true, replaceElement: true });
       expect(result.refusal).toBeUndefined();
       expect(atomIn(result.document, atom.id)).toMatchObject({ element, formalCharge: charge });
+      expect(atomIn(result.document, atom.id).labelAsGroup).toBeUndefined();
     }
   );
 
-  it("turns a free Ac+ text box into an actinium atom with charge +1", () => {
+  it("turns a free Ac+ text box into the acylium ion", async () => {
     const typed = insertNativeTextObject(createPhase4Document("Free ion"), { x: 300, y: 300 }, "Ac+");
-    const converted = convertNativeTextObjectToAtom(typed, typed.selection.objectIds[0]!);
-    expect(molecule(converted).atoms).toEqual([expect.objectContaining({ element: "Ac", formalCharge: 1 })]);
+    const id = typed.selection.objectIds[0]!;
+    // The naked-element path leaves it as text: Ac+ is not an element with a charge.
+    expect(nativeTextObjectElementWithCharge({ text: "Ac+", spans: [] })).toBeUndefined();
+    expect(convertNativeTextObjectToAtom(typed, id, { skipAtomLabel: true })).toBe(typed);
+    const labelled = convertNativeTextObjectToAtomLabel(typed, id);
+    expect(labelled.message).toBe("Made Ac+ ion; Undo restores the text");
+    const acylium = (await computeStructureIdentifiers("C[C+]=O"))?.smiles;
+    expect(acylium).toBeTruthy();
+    for (const converted of [convertNativeTextObjectToAtom(typed, id), labelled.document]) {
+      expect(converted.pages[0].objects.some(object => object.type === "text")).toBe(false);
+      expect(converted.pages[0].objects.filter(object => object.type === "molecule")).toHaveLength(1);
+      const mol = molecule(converted);
+      expect(mol.atoms).toEqual([expect.objectContaining(acyliumAtom)]);
+      expect(nativeSingleBondGraphMetadata(mol.atoms, mol.bonds)).toMatchObject({ formula: "C2H3O", totalCharge: 1 });
+      expect((await computeStructureIdentifiers(nativeSingleBondGraphSmiles(mol.atoms, mol.bonds)))?.smiles).toBe(acylium);
+    }
+  });
+
+  it("saves and reopens a typed acylium as the acylium", async () => {
+    const { document, atom, target } = loneCarbon();
+    const committed = commitNativeAtomLabelTarget(document, target, "Ac+", { literal: true, replaceElement: true }).document;
+    const reopened = openNativeDocument(createNativeSavePayload(structuredClone(committed)).contents).document;
+    if (!reopened) throw new Error("Expected the saved document to reopen");
+    const mol = molecule(reopened);
+    expect(atomIn(reopened, atom.id)).toMatchObject(acyliumAtom);
+    expect(nativeSingleBondGraphMetadata(mol.atoms, mol.bonds)).toMatchObject({ formula: "C2H3O", totalCharge: 1 });
+    const acylium = (await computeStructureIdentifiers("C[C+]=O"))?.smiles;
+    expect(acylium).toBeTruthy();
+    expect((await computeStructureIdentifiers(nativeSingleBondGraphSmiles(mol.atoms, mol.bonds)))?.smiles).toBe(acylium);
+  });
+
+  it("sets the acylium marker from the typed label and the atom's own charge only", () => {
+    const { document, atom, target } = loneCarbon();
+    const commit = (start: ChemDraftDocument, label: string, on = target) =>
+      commitNativeAtomLabelTarget(start, on, label, { literal: true, replaceElement: true });
+    const acylium = commit(document, "Ac+").document;
+    expect(atomIn(acylium, atom.id)).toMatchObject(acyliumAtom);
+    // Ac typed over the acylium keeps its +1 and its marker.
+    expect(atomIn(commit(acylium, "Ac").document, atom.id)).toMatchObject(acyliumAtom);
+    expect(applyNativeAtomElementTarget(acylium, target, "Ac", { literal: true })).toBe(acylium);
+    // Ac typed over an older file's lone actinium(+1) makes it the acylium, dropping the dismissed warning.
+    const older = withAtom(document, atom.id, { element: "Ac", formalCharge: 1, labelLiteral: true, warningSuppressed: true });
+    const retyped = atomIn(commit(older, "Ac").document, atom.id);
+    expect(retyped).toMatchObject(acyliumAtom);
+    expect(retyped.warningSuppressed).toBeUndefined();
+    // Any other label clears the marker.
+    const nitrogen = atomIn(commit(acylium, "N").document, atom.id);
+    expect(nitrogen).toMatchObject({ element: "N", formalCharge: 1 });
+    expect(nitrogen.labelAsGroup).toBeUndefined();
+    // A charge mark's +1 is not the atom's own: no acylium.
+    const marked = withAtom(document, atom.id, { formalCharge: 1, markCharge: 1 });
+    const overMark = atomIn(commit(marked, "Ac").document, atom.id);
+    expect(overMark).toMatchObject({ element: "Ac", formalCharge: 1 });
+    expect(overMark.labelAsGroup).toBeUndefined();
+    const actinium = atomIn(commit(document, "Ac3+").document, atom.id);
+    expect(actinium).toMatchObject({ element: "Ac", formalCharge: 3 });
+    expect(actinium.labelAsGroup).toBeUndefined();
+    // A bonded Ac stays acetyl at 0, unmarked.
+    const bonded = ethane();
+    const acetyl = atomIn(commit(bonded.document, "Ac", bonded.target).document, bonded.atom.id);
+    expect(acetyl).toMatchObject({ element: "Ac", formalCharge: 0, labelLiteral: true });
+    expect(acetyl.labelAsGroup).toBeUndefined();
+    // A plain Ac on a bonded atom whose own charge is +1 is acetyl at +1, unmarked: the marker is
+    // only ever set on an atom with no bond, so deleting the bond later leaves no hidden acylium.
+    const chargedBonded = withAtom(bonded.document, bonded.atom.id, { formalCharge: 1 });
+    const acetylCation = atomIn(commit(chargedBonded, "Ac", bonded.target).document, bonded.atom.id);
+    expect(acetylCation).toMatchObject({ element: "Ac", formalCharge: 1, labelLiteral: true });
+    expect(acetylCation.labelAsGroup).toBeUndefined();
+    expect(atomIn(applyNativeAtomElementTarget(chargedBonded, bonded.target, "Ac", { literal: true }), bonded.atom.id).labelAsGroup)
+      .toBeUndefined();
+  });
+
+  it("the menu and the commit refuse Ac+ over a lone 13C atom with the same text", () => {
+    const { document, atom, target } = loneCarbon();
+    const expected = "Cannot relabel 13C as Ac: the label cannot keep isotope 13; clear the isotope first to relabel";
+    const labelled = withAtom(document, atom.id, { isotope: 13 });
+    expect(commitNativeAtomLabelTarget(labelled, target, "Ac+", { literal: true, replaceElement: true }).refusal).toBe(expected);
+    const typed = insertNativeTextObject(labelled, atomIn(labelled, atom.id), "Ac+");
+    expect(selectedTextToAtomLabelDisabledReason(typed)).toBe(expected);
+    const converted = convertNativeTextObjectToAtomLabel(typed, typed.selection.objectIds[0]!);
+    expect(converted.disabledReason).toBe(expected);
+    expect(converted.document).toBe(typed);
+    // A plain Ac over a lone 13C whose own charge is +1 would make the acylium: refused the same way.
+    const charged = withAtom(document, atom.id, { isotope: 13, formalCharge: 1 });
+    expect(commitNativeAtomLabelTarget(charged, target, "Ac", { literal: true, replaceElement: true }).refusal).toBe(expected);
+    expect(applyNativeAtomElementTarget(charged, target, "Ac", { literal: true })).toBe(charged);
+  });
+
+  it("carries the acylium marker through the per-field guards", async () => {
+    const { document, target } = loneCarbon();
+    const committed = commitNativeAtomLabelTarget(document, target, "Ac+", { literal: true, replaceElement: true }).document;
+    const mol = molecule(committed);
+    expect(mol.atoms).toEqual([expect.objectContaining(acyliumAtom)]);
+    const unmarked: MoleculeObject = { ...mol, atoms: mol.atoms.map(({ labelAsGroup: _marker, ...rest }) => rest) };
+    const flagOnly: MoleculeObject = { ...mol, atoms: mol.atoms.map(({ labelLiteral: _literal, ...rest }) => rest) };
+    const plain: MoleculeObject = { ...mol, atoms: mol.atoms.map(({ labelAsGroup: _marker, labelLiteral: _literal, ...rest }) => rest) };
+    expect(cleanUpNativeIdentityRefusal(mol, unmarked)).toBeDefined();
+    expect(() => assertRetainedAnnotationsKept(mol, unmarked)).toThrow();
+    expect(() => assertRetainedAnnotationsKept(flagOnly, plain)).toThrow();
+    const docWithUnmarked: ChemDraftDocument = { ...committed, pages: committed.pages.map(page => ({ ...page,
+      objects: page.objects.map(object => object.id === mol.id ? unmarked : object) })) };
+    const refreshed = refreshPluginPatchChemistry(committed, docWithUnmarked,
+      { patch: { op: "updateObject", objectId: mol.id, changes: { atoms: unmarked.atoms } } } as never);
+    expect(refreshed).toBeInstanceOf(Promise);
+    await refreshed?.catch(() => undefined);
   });
 
   it("never refuses a label with no charge of its own", () => {

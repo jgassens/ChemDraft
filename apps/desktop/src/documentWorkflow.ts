@@ -254,6 +254,7 @@ import {
   nativeGroupLabelDisplay,
   nativeRelabelElementAndCharge,
   nativeTypedChargedLabel,
+  nativeTypedLabelIsAcylium,
   nativeTypedLabelSetsCharge,
   representativeMoleculeBondLength,
   resolvePageAnchorPoint,
@@ -5092,6 +5093,8 @@ function convertNativeTextObjectToSingleAtom(
 ): { document: ChemDraftDocument; target: NativeMoleculeDeleteTarget } {
   const page = firstPage(document);
   const center = { x: object.x + object.width / 2, y: object.y + object.height / 2 };
+  // A typed "Ac+" is the acylium ion: the atom stores the group marker (`nativeTypedLabelIsAcylium`).
+  const labelAsGroup = nativeTypedLabelIsAcylium(label, formalCharge);
   const atom: MoleculeAtom = {
     id: "atom_001",
     element: label,
@@ -5101,6 +5104,7 @@ function convertNativeTextObjectToSingleAtom(
     // A typed label is literal: no implicit hydrogens, and the valence badge stays until the
     // atom's bonds actually satisfy it.
     labelLiteral: true,
+    ...(labelAsGroup ? { labelAsGroup: true } : {}),
     // Bare carbons render invisible by default; a typed naked atom must show its symbol.
     ...(label === "C" ? { labelVisible: true } : {})
   };
@@ -10991,7 +10995,14 @@ export function applyNativeAtomElementTarget(
     return document;
   }
   if (chargedAtomRelabelRefusal(atom, molecule, element, page)) return document;
-  if (atomLabelIsotopeRefusal(atom, normalizedElement, molecule, literal)) return document;
+  // The charge the relabel leaves the atom's own, apart from its charge marks' share: a typed "Ac"
+  // left at an own +1 on an atom with no bond is the acylium ion and stores the group marker; a
+  // charge mark's +1 never makes one, and a bonded "Ac" is acetyl and stores none. Decided from the
+  // stored label ("Ac"), never the raw text ("Ac+").
+  const ownCharge = formalCharge - (atom.markCharge ?? 0);
+  const atomBonded = molecule.bonds.some(bond => bond.fromAtomId === atom.id || bond.toAtomId === atom.id);
+  const labelAsGroup = literal && !atomBonded && nativeTypedLabelIsAcylium(normalizedElement, ownCharge);
+  if (atomLabelIsotopeRefusal(atom, normalizedElement, molecule, literal, ownCharge)) return document;
 
   const restoredSide = options.labelBondSide;
   if (
@@ -10999,6 +11010,7 @@ export function applyNativeAtomElementTarget(
     atom.formalCharge === formalCharge &&
     (atom.labelVisible === true) === labelVisible &&
     (atom.labelLiteral === true) === literal &&
+    (atom.labelAsGroup === true) === labelAsGroup &&
     (restoredSide === undefined || sameLabelBondSide(atom.labelBondSide, restoredSide))
   ) {
     return document;
@@ -11006,7 +11018,9 @@ export function applyNativeAtomElementTarget(
 
   const atoms = molecule.atoms.map((candidate) => {
     if (candidate.id !== target.atomId) return candidate;
-    const relabelled = { ...nativeAtomWithElement(candidate, normalizedElement, labelVisible, literal), formalCharge };
+    const relabelled = {
+      ...nativeAtomWithElement(candidate, normalizedElement, labelVisible, literal, labelAsGroup), formalCharge
+    };
     return restoredSide ? { ...relabelled, labelBondSide: restoredSide } : relabelled;
   });
   const nextMolecule = refreshNativeSingleBondGraph(molecule, atoms, molecule.bonds);
@@ -11021,10 +11035,15 @@ export function applyNativeAtomElementTarget(
 /** Why a charged label typed over an atom that carries a charge mark is refused. */
 export const chargedLabelOnChargeMarkRefusal = "Remove the charge mark before typing a charged label.";
 
+/** Why a typed "Ac+", the acylium ion, is refused on a bonded atom. */
+export const typedAcyliumOnBondRefusal =
+  "Ac+ is the acylium ion, which takes no bonds; type Ac for an acetyl group, or draw the ion unbonded.";
+
 /**
- * Why typed label text with its own charge (`nativeTypedChargedLabel`: an element, "N+", "Zn2+",
- * "Ac+", or a spelled group, "NH3+", "OH-") must not relabel this atom, or undefined. Text with no
- * charge of its own is never refused here: today's relabel applies to it unchanged. Two cases are refused, and change nothing, because the atom could not
+ * Why typed label text with its own charge (`nativeTypedChargedLabel`: an element, "N+", "Zn2+";
+ * the acylium ion, "Ac+"; or a spelled group, "NH3+", "OH-") must not relabel this atom, or
+ * undefined. Text with no
+ * charge of its own is never refused here: today's relabel applies to it unchanged. Three cases are refused, and change nothing, because the atom could not
  * hold the typed charge faithfully (AGENTS.md §7):
  * - The atom carries a charge mark. Its formal charge is the mark's share plus its own, so writing
  *   the typed total would leave a hidden remainder once the mark is removed: "N+" over an atom whose
@@ -11033,6 +11052,9 @@ export const chargedLabelOnChargeMarkRefusal = "Remove the charge mark before ty
  *   marks the atom owns (`committedElectronMarkAssignments`, the ownership reconciliation uses): any
  *   owned mark with a nonzero charge of its own counts, so a +1 and a -1 mark whose shares cancel
  *   (no `markCharge` stored) are still refused.
+ * - The atom has a bond and the typed text is the acylium ion ("Ac+", read as a group by
+ *   `nativeTypedChargedLabel`), which takes no bonds (`typedAcyliumOnBondRefusal`). Unbonded, it is
+ *   the ion and is not refused.
  * - The atom has a bond and the typed text is an element symbol that a typed label on a bonded atom
  *   reads as a group, not that element (`bondedElementLabelMeaning`, the same list validation and the file writers
  *   read: "Ac" acetyl, "Pr" n-propyl, "Ts" tosyl, "Ar" aryl). Stored as the element with a charge,
@@ -11050,9 +11072,13 @@ export function chargedAtomRelabelRefusal(
   if ((atom.markCharge ?? 0) !== 0 || (page !== undefined && atomOwnsChargeMark(page, molecule.id, atom.id))) {
     return chargedLabelOnChargeMarkRefusal;
   }
+  const bonded = molecule.bonds.some(bond => bond.fromAtomId === atom.id || bond.toAtomId === atom.id);
+  if (charged.reading.kind === "group") {
+    return bonded && nativeTypedLabelIsAcylium(charged.label, charged.charge) ? typedAcyliumOnBondRefusal : undefined;
+  }
   if (charged.reading.kind !== "element") return undefined;
   const groupName = bondedElementLabelMeaning(charged.reading.element);
-  if (groupName !== undefined && molecule.bonds.some(bond => bond.fromAtomId === atom.id || bond.toAtomId === atom.id)) {
+  if (groupName !== undefined && bonded) {
     return `${typed} on a bonded atom reads as the ${groupName} group; draw the ion unbonded or set the charge separately.`;
   }
   return undefined;
@@ -11184,8 +11210,12 @@ export function commitNativeAtomLabelTarget(
   if (options.literal === true && !charged && typedLabelIsDrawnLabel(normalized, beforeAtom, beforeMolecule)) return { document, target };
   const decision: LabelOnBondedAtomDecision | undefined = charged
     ? undefined : labelOnBondedAtom(normalized, beforeAtom, beforeMolecule, options.replaceElement);
+  // The own charge the relabel would leave, read from the typed text and the atom it relabels: a
+  // typed "Ac" left at an own +1 is the acylium ion, a group that cannot keep an isotope.
+  const own = nativeRelabelElementAndCharge(label, atom.formalCharge, atom.markCharge ?? 0).formalCharge - (atom.markCharge ?? 0);
   const relabel = (reason?: string) => {
-    const refusal = atomLabelIsotopeRefusal(beforeAtom, stored, beforeMolecule, options.literal === true);
+    const refusal = atomLabelIsotopeRefusal(beforeAtom, stored, beforeMolecule, options.literal === true,
+      charged ? charged.charge : own);
     if (refusal) return { document, target, message: refusal, refusal };
     const relabeled = applyNativeAtomElementTarget(document, target, label, options);
     const ringRefusal = typedLabelRingRefusal(stored, relabeled, document, target, beforeAtom, beforeMolecule, options);
@@ -24491,10 +24521,23 @@ function connectNativeCarbonAtoms(
   return orderedBonds ? refreshNativeBondToolGraph(molecule, molecule.atoms, orderedBonds, options) : undefined;
 }
 
-function atomLabelIsotopeRefusal(atom: MoleculeAtom, label: string, molecule: MoleculeObject, literal: boolean): string | undefined {
+/**
+ * Why relabeling an isotope-labeled atom with `label` is refused: the label reads as something
+ * other than one element. `ownCharge` is the atom's own charge the relabel leaves, so a typed "Ac"
+ * at an own +1 reads as the acylium ion it would store (`nativeTypedLabelIsAcylium`).
+ */
+function atomLabelIsotopeRefusal(
+  atom: MoleculeAtom,
+  label: string,
+  molecule: MoleculeObject,
+  literal: boolean,
+  ownCharge: number
+): string | undefined {
   if (atom.isotope === undefined) return undefined;
   const bonded = molecule.bonds.some(b => b.fromAtomId === atom.id || b.toAtomId === atom.id);
-  const reading = nativeAtomLabelReading(label, { bonded, typed: literal });
+  const reading = nativeAtomLabelReading(label, {
+    bonded, typed: literal, labelAsGroup: literal && nativeTypedLabelIsAcylium(label, ownCharge)
+  });
   if (reading.kind === "element" || reading.kind === "heavy-hydrogen") return undefined;
   return `Cannot relabel ${atom.isotope}${atom.element} as ${label}: the label cannot keep isotope ${atom.isotope}; clear the isotope first to relabel`;
 }
@@ -24503,12 +24546,15 @@ function nativeAtomWithElement(
   atom: MoleculeAtom,
   element: string,
   labelVisible: boolean,
-  labelLiteral = false
+  labelLiteral = false,
+  labelAsGroup = false
 ): MoleculeAtom {
-  // A new label is written afresh, so its recorded bond side goes too and is recorded again for it.
+  // A new label is written afresh, so its recorded bond side goes too and is recorded again for it,
+  // and its group marker is set only when the caller says the new label is the acylium ion.
   const {
     labelVisible: _labelVisible,
     labelLiteral: _labelLiteral,
+    labelAsGroup: _labelAsGroup,
     labelBondSide: _labelBondSide,
     isotope: _isotope,
     warningSuppressed,
@@ -24520,9 +24566,10 @@ function nativeAtomWithElement(
   // for good — through the hover hotkeys and the Delete-to-carbon path alike). The same symbol
   // under the other rule is a different atom too — a typed literal "N" is judged as spelled
   // (a lone one is hypovalent), a hotkey N fills with hydrogens — so only a retype that keeps
-  // both the element and the rule keeps the dismissal.
+  // both the element and the rule keeps the dismissal. A typed "Ac" that gains or loses the acylium
+  // marker is another species too (actinium against the acylium ion), so the marker must match as well.
   const sameElement = normalizeNativeAtomElementLabel(atom.element) === normalizeNativeAtomElementLabel(element);
-  const sameRule = (atom.labelLiteral === true) === labelLiteral;
+  const sameRule = (atom.labelLiteral === true) === labelLiteral && (atom.labelAsGroup === true) === labelAsGroup;
   return {
     ...baseAtom,
     element,
@@ -24530,6 +24577,7 @@ function nativeAtomWithElement(
       ? { isotope: atom.isotope } : {}),
     ...(labelVisible ? { labelVisible: true } : {}),
     ...(labelLiteral ? { labelLiteral: true } : {}),
+    ...(labelAsGroup ? { labelAsGroup: true } : {}),
     ...(warningSuppressed === true && sameElement && sameRule ? { warningSuppressed: true } : {})
   };
 }

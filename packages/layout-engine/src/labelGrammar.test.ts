@@ -18,6 +18,7 @@ import {
   nativeSingleHeavyElementLabelValence,
   nativeStatedLabelCharge,
   nativeTypedChargedLabel,
+  nativeTypedLabelIsAcylium,
   nativeTypedLabelSetsCharge,
   parseCondensedLabelFormula
 } from "./index";
@@ -187,7 +188,10 @@ describe("a typed label with its own charge (nativeTypedChargedLabel)", () => {
     ["Cl-", "Cl", -1, 2, element("Cl")],
     ["N+", "N", 1, 1, element("N")],
     ["O2-", "O", -2, 1, element("O")],
-    ["Ac+", "Ac", 1, 2, element("Ac")]
+    // A typed Ac+ is the acylium ion: the acetyl group read with its marker (owner, 2026-12-08).
+    ["Ac+", "Ac", 1, 2, nativeAtomLabelReading("Ac", { typed: true, labelAsGroup: true })],
+    ["Ac3+", "Ac", 3, 2, element("Ac")],
+    ["Ac-", "Ac", -1, 2, element("Ac")]
   ] as const)("reads '%s' as the label %s with charge %d starting at %d", (text, label, charge, chargeStart, reading) => {
     expect(nativeTypedChargedLabel(text)).toEqual({ label, charge, chargeStart, reading });
   });
@@ -208,6 +212,31 @@ describe("a typed label with its own charge (nativeTypedChargedLabel)", () => {
   ] as const)("reads '%s' as an element with charge, as nativeElementWithChargeLabel does", (text, symbol, charge) => {
     expect(nativeElementWithChargeLabel(text)).toEqual({ element: symbol, charge });
     expect(nativeTypedChargedLabel(text)).toMatchObject({ charge, reading: { kind: "element", element: symbol } });
+  });
+});
+
+describe("a typed Ac+ is the acylium ion; any other Ac keeps its meaning", () => {
+  it("reads Ac+ as the acetyl group carrying +1, never an element with a charge", () => {
+    const typed = nativeTypedChargedLabel("Ac+");
+    expect(typed).toMatchObject({ label: "Ac", charge: 1, chargeStart: 2 });
+    expect(typed?.reading).toMatchObject({ kind: "group", group: { kind: "abbreviation", label: "Ac", definition: { name: "acetyl" } } });
+    expect(nativeTypedChargedLabel("Ac3+")?.reading).toEqual({ kind: "element", element: "Ac" });
+    expect(nativeTypedChargedLabel("Ac-")?.reading).toEqual({ kind: "element", element: "Ac" });
+  });
+
+  it("keeps Ac+ out of the element-with-charge reading, and Ac3+ in it", () => {
+    expect(nativeElementWithChargeLabel("Ac+")).toBeUndefined();
+    expect(nativeElementWithChargeLabel("Ac3+")).toEqual({ element: "Ac", charge: 3 });
+  });
+
+  it("relabels with Ac+ as Ac at exactly +1", () => {
+    expect(nativeRelabelElementAndCharge("Ac+", 0)).toEqual({ element: "Ac", formalCharge: 1 });
+  });
+
+  it.each([
+    ["Ac", 1, true], [" Ac", 1, true], ["Ac", 0, false], ["Ac", 3, false], ["Pr", 1, false]
+  ] as const)("says whether the typed label '%s' with own charge %d is the acylium: %s", (label, charge, acylium) => {
+    expect(nativeTypedLabelIsAcylium(label, charge)).toBe(acylium);
   });
 });
 
