@@ -696,6 +696,79 @@ function OfficialCatalogHarness({
 }
 
 describe("PluginManagerDialog", () => {
+  it("lists an unloadable install whose staged manifest could not be read by its record name and raw message", async () => {
+    const message =
+      `The staged files for "${installedPluginId}" are missing or incomplete (no manifest.json). Uninstall and reinstall it.`;
+    const record = { ...installedEntry().record, name: "Name From The Record", version: "4.5.6" };
+    const onUninstallPlugin = vi.fn(async () => {});
+    mount(createElement(PluginManagerDialog, {
+      runtime: createRuntime(),
+      bundledPlugins: [],
+      installedPlugins: [{ record, manifest: undefined, descriptor: undefined, loadError: message }],
+      onUninstallPlugin,
+      onClose: () => {}
+    }));
+
+    const row = document.querySelector<HTMLElement>(`li[data-plugin-id="${installedPluginId}"]`);
+    expect(row?.dataset.loadFailed).toBe("true");
+    expect(row?.querySelector(".plugin-manager-name")?.textContent).toContain("Name From The Record");
+    expect(row?.querySelector(".plugin-manager-name")?.textContent).toContain("v4.5.6");
+    const error = row?.querySelector<HTMLElement>(`[data-load-error="${installedPluginId}"]`);
+    expect(error?.textContent).toBe(`Could not load: ${message}`);
+    expect(error?.className).toBe("plugin-manager-load-error");
+    expect(row?.querySelector('input[type="checkbox"]')).toBeNull();
+    const uninstall = row?.querySelector<HTMLButtonElement>('[data-action="uninstall-plugin"]');
+    expect(uninstall?.disabled).toBe(false);
+  });
+
+  it("drops an unloadable plugin's handoff consent rows as soon as it is uninstalled", async () => {
+    const record = { ...installedEntry().record, name: "Unloadable Handoff Plugin" };
+    const unloadable = {
+      record, manifest: undefined, descriptor: undefined, loadError: "The staged files are missing."
+    };
+    let stored: AppHandoffConsent[] = [{
+      pluginId: record.id, consentId: "consent-1", appName: "Crystal Builder",
+      appPath: "/Applications/Crystal Builder.app", pipeline: "mofBuild", at: "2026-11-23T12:00:00Z", status: "allowed"
+    }];
+    const list = vi.fn(async () => stored);
+    const runtime = createPluginRuntime({
+      getActiveDocument: () => undefined,
+      appHandoffConsents: { list, revoke: async () => [], clearPlugin: async () => {} }
+    });
+    function UninstallHarness() {
+      const [installed, setInstalled] = useState<readonly (typeof unloadable)[]>([unloadable]);
+      return createElement(PluginManagerDialog, {
+        runtime, bundledPlugins: [], installedPlugins: installed, onClose: () => {},
+        // The real uninstall clears the plugin's saved consents before the record goes away.
+        onUninstallPlugin: async (pluginId: string) => {
+          stored = stored.filter((row) => row.pluginId !== pluginId);
+          setInstalled((current) => current.filter((entry) => entry.record.id !== pluginId));
+        }
+      });
+    }
+    mount(createElement(UninstallHarness));
+    await act(async () => {});
+    const revokeButton = () =>
+      document.querySelector<HTMLButtonElement>('button[aria-label^="Revoke app handoff from"]');
+    const section = revokeButton()!.closest("section")!;
+    expect(section.textContent).toContain("Unloadable Handoff Plugin");
+    expect(section.textContent).toContain("Crystal Builder");
+    const readsBefore = list.mock.calls.length;
+
+    const uninstall = document.querySelector<HTMLButtonElement>(
+      `li[data-plugin-id="${record.id}"] [data-action="uninstall-plugin"]`
+    )!;
+    await act(async () => uninstall.click());
+    await act(async () => {});
+
+    expect(document.querySelector(`li[data-plugin-id="${record.id}"]`)).toBeNull();
+    expect(list.mock.calls.length).toBeGreaterThan(readsBefore);
+    expect(revokeButton()).toBeNull();
+    expect(section.isConnected).toBe(true);
+    expect(section.textContent).not.toContain("Crystal Builder");
+    expect(section.textContent).toContain("No app handoff consents.");
+  });
+
   it("reports completion when explicit setup reuses a saved app without opening a chooser", async () => {
     const entry = installedEntry({
       ...installedManifest, id: "org.chemdraft.handoff.crystalBuilder", apiVersion: "^0.1.29", setup: true,

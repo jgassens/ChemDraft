@@ -6,6 +6,7 @@
 mod arming;
 mod catalog;
 mod command_line;
+mod companion_path;
 mod consent;
 mod dialogs;
 pub(crate) mod endpoint;
