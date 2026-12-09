@@ -1,38 +1,66 @@
 import { describe, expect, it } from "vitest";
 import { wheelDeltaToZoomFactor } from "@chemdraft/viewport-engine";
 import { documentZoomCenterAnchor } from "./documentZoom";
-import { documentZoomAnchorLayout } from "./zoomAnchor";
+import { applyDocumentZoomAnchorLayout, documentZoomAnchorLayout } from "./zoomAnchor";
 
 // `.page-stage` in App.css: the page centred horizontally and at the top, inside 44px/68px/76px
-// padding, with a 900x1180 minimum. The board's translate moves the page and, when positive,
-// extends the canvas's scrollable overflow; the browser clamps scroll to that overflow.
+// padding (76px top and 100px left with rulers), with a 900x1180 minimum. The board's translate
+// moves the page and, when positive, extends the canvas's scrollable overflow; the browser clamps
+// scroll to that overflow. A negative translate that would carry the page's left/top edge past the
+// floor (0, or the 32px rulers) moves the whole stage right/down by the difference (its reach).
 const PAGE = { width: 816, height: 1056 };
 const CANVAS = { left: 40, top: 90 };
 
-interface View { width: number; height: number }
+interface View { width: number; height: number; rulers?: boolean }
 interface State { scale: number; scroll: { x: number; y: number }; translate: { x: number; y: number } }
 
-function stage(view: View, scale: number) {
+function stage(view: View, scale: number, translate: { x: number; y: number }) {
+  const pad = view.rulers ? { top: 76, left: 100, right: 68 } : { top: 44, left: 68, right: 68 };
+  const floor = view.rulers ? 32 : 0;
   const width = PAGE.width * scale, height = PAGE.height * scale;
   const stageWidth = Math.max(view.width, 900, width + 136), stageHeight = Math.max(view.height, 1180, height + 120);
-  return { width, height, x: 68 + (stageWidth - 136 - width) / 2, y: 44, stageWidth, stageHeight };
+  const x = pad.left + (stageWidth - pad.left - pad.right - width) / 2, y = pad.top;
+  return {
+    width, height, x, y, stageWidth, stageHeight, floor,
+    reachX: Math.max(0, floor - x - translate.x), reachY: Math.max(0, floor - y - translate.y)
+  };
+}
+/** The page's edges in the canvas's scroll coordinates (what scrolling can bring into view). */
+function pageExtent(view: View, state: State) {
+  const s = stage(view, state.scale, state.translate);
+  const left = s.reachX + s.x + state.translate.x, top = s.reachY + s.y + state.translate.y;
+  return { left, top, right: left + s.width, bottom: top + s.height };
 }
 function maxScroll(view: View, state: State) {
-  const s = stage(view, state.scale);
+  const s = stage(view, state.scale, state.translate), page = pageExtent(view, state);
   return {
-    x: Math.max(0, Math.max(s.stageWidth, s.x + s.width + state.translate.x) - view.width),
-    y: Math.max(0, Math.max(s.stageHeight, s.y + s.height + state.translate.y) - view.height)
+    x: Math.max(0, Math.max(s.reachX + s.stageWidth, page.right) - view.width),
+    y: Math.max(0, Math.max(s.reachY + s.stageHeight, page.bottom) - view.height)
   };
 }
 function pageRect(view: View, state: State) {
-  const s = stage(view, state.scale);
+  const page = pageExtent(view, state);
   return {
-    left: CANVAS.left + s.x - state.scroll.x + state.translate.x,
-    top: CANVAS.top + s.y - state.scroll.y + state.translate.y,
-    width: s.width, height: s.height
+    left: CANVAS.left + page.left - state.scroll.x, top: CANVAS.top + page.top - state.scroll.y,
+    width: page.right - page.left, height: page.bottom - page.top
   };
 }
 const clamp = (value: number, max: number) => Math.min(Math.max(value, 0), max);
+
+/** `.page-stage` as the fix-up sees it: its size, and the reach shift App.css gives the translate on it. */
+function stageElement(view: View, scale: number, translate: { x: number; y: number }) {
+  const style = new Map<string, string>([["--page-translate-x", `${translate.x}px`], ["--page-translate-y", `${translate.y}px`]]);
+  const laidOut = () => stage(view, scale, {
+    x: parseFloat(style.get("--page-translate-x")!), y: parseFloat(style.get("--page-translate-y")!)
+  });
+  return {
+    get offsetWidth() { return laidOut().stageWidth; },
+    get offsetHeight() { return laidOut().stageHeight; },
+    get offsetLeft() { return laidOut().reachX; },
+    get offsetTop() { return laidOut().reachY; },
+    style: { setProperty: (name: string, value: string) => { style.set(name, value); } }
+  };
+}
 
 /** One zoom through the app's sequence: re-layout, browser scroll clamp, then the anchor fix-up. */
 function zoom(view: View, state: State, scale: number, target: { point: { x: number; y: number } } | "center",
@@ -44,21 +72,42 @@ function zoom(view: View, state: State, scale: number, target: { point: { x: num
   next = { ...next, scroll: { x: clamp(next.scroll.x, limit.x), y: clamp(next.scroll.y, limit.y) } };
   const page = pageRect(view, next);
   const focal = { x: page.left + pagePoint.x * scale, y: page.top + pagePoint.y * scale };
-  const s = stage(view, scale);
   const canvas = {
     scrollLeft: next.scroll.x, scrollTop: next.scroll.y, clientWidth: view.width, clientHeight: view.height,
     scrollWidth: limit.x + view.width, scrollHeight: limit.y + view.height
   };
-  const out = documentZoomAnchorLayout(canvas, { offsetWidth: s.stageWidth, offsetHeight: s.stageHeight }, page, focal,
-    target === "center" ? { visible: { ...CANVAS, ...view } } : target, { translateX: state.translate.x, translateY: state.translate.y });
-  const applied: State = { scale, scroll: { x: out.scrollLeft, y: out.scrollTop }, translate: { x: out.translateX, y: out.translateY } };
+  const element = stageElement(view, scale, state.translate);
+  const out = documentZoomAnchorLayout(canvas, element, page, focal,
+    target === "center" ? { visible: { ...CANVAS, width: view.width, height: view.height } } : target,
+    { translateX: state.translate.x, translateY: state.translate.y });
+  // Unbounded here: whether the browser would keep it is checked below, against the new layout.
+  const scroller = { scrollLeft: 0, scrollTop: 0 };
+  applyDocumentZoomAnchorLayout(scroller, element, out);
+  const applied: State = { scale, scroll: { x: scroller.scrollLeft, y: scroller.scrollTop }, translate: { x: out.translateX, y: out.translateY } };
   // The scroll asked for must be one the browser keeps as is.
   const allowed = maxScroll(view, applied);
-  expect(out.scrollLeft).toBeGreaterThanOrEqual(0);
-  expect(out.scrollTop).toBeGreaterThanOrEqual(0);
-  expect(out.scrollLeft).toBeLessThanOrEqual(allowed.x + 1e-9);
-  expect(out.scrollTop).toBeLessThanOrEqual(allowed.y + 1e-9);
+  expect(applied.scroll.x).toBeGreaterThanOrEqual(-1e-9);
+  expect(applied.scroll.y).toBeGreaterThanOrEqual(-1e-9);
+  expect(applied.scroll.x).toBeLessThanOrEqual(allowed.x + 1e-9);
+  expect(applied.scroll.y).toBeLessThanOrEqual(allowed.y + 1e-9);
+  expectReachable(view, applied);
   return applied;
+}
+
+/**
+ * Every part of the page can be scrolled to: its left/top edge at or past the floor (clear of the
+ * rulers), its right/bottom edge inside the scroll range. And the reach shift only exists while part
+ * of the page is out of view on that side, so it never adds a scrollbar with the page in full view.
+ */
+function expectReachable(view: View, state: State) {
+  const s = stage(view, state.scale, state.translate), page = pageExtent(view, state), range = maxScroll(view, state);
+  expect(page.left).toBeGreaterThanOrEqual(s.floor - 1e-9);
+  expect(page.top).toBeGreaterThanOrEqual(s.floor - 1e-9);
+  expect(page.right).toBeLessThanOrEqual(range.x + view.width + 1e-9);
+  expect(page.bottom).toBeLessThanOrEqual(range.y + view.height + 1e-9);
+  const rect = pageRect(view, state);
+  if (s.reachX > 0) expect(rect.left).toBeLessThan(CANVAS.left + s.floor);
+  if (s.reachY > 0) expect(rect.top).toBeLessThan(CANVAS.top + s.floor);
 }
 
 /** Client position of a page point (page pixels at 100%). */
@@ -87,8 +136,9 @@ const VIEWS: Record<string, View> = {
 const POINTER_FRACTIONS = [0.03, 0.3, 0.5, 0.71, 0.97];
 
 describe("wheel zoom keeps the page point under the pointer", () => {
-  for (const [name, view] of Object.entries(VIEWS)) {
-    it(`over 25% → 400% → 25%, the page ${name} the window`, () => {
+  for (const [name, bare] of Object.entries(VIEWS)) for (const rulers of [false, true]) {
+    const view = { ...bare, rulers };
+    it(`over 25% → 400% → 25%, the page ${name} the window${rulers ? ", rulers shown" : ""}`, () => {
       for (const fx of POINTER_FRACTIONS) {
         for (const fy of POINTER_FRACTIONS) {
           const pointer = { x: CANVAS.left + view.width * fx, y: CANVAS.top + view.height * fy };
@@ -143,6 +193,62 @@ describe("wheel zoom keeps the page point under the pointer", () => {
     for (const scale of sweep(0.25, 4)) state = zoom(view, state, scale, { point: target }, target);
     expect(state.translate.x).toBe(0);
   });
+});
+
+describe("every part of the page stays reachable by scrolling", () => {
+  it("keeps the page's resting place: no reach at translate 0", () => {
+    for (const view of [...Object.values(VIEWS), { width: 1600, height: 1000 }]) for (const rulers of [false, true]) {
+      for (const scale of sweep(0.25, 4)) {
+        expect(stage({ ...view, rulers }, scale, { x: 0, y: 0 })).toMatchObject({ reachX: 0, reachY: 0 });
+      }
+    }
+  });
+
+  for (const rulers of [false, true]) {
+    it(`zooming in on the lower right of a small page${rulers ? ", rulers shown" : ""}`, () => {
+      const view = { width: 2400, height: 1600, rulers };
+      let state: State = { scale: 0.25, scroll: { x: 0, y: 0 }, translate: { x: 0, y: 0 } };
+      const start = pageRect(view, state);
+      const pointer = { x: start.left + start.width * 0.97, y: start.top + start.height * 0.97 };
+      const point = { x: PAGE.width * 0.97, y: PAGE.height * 0.97 };
+      const floor = rulers ? 32 : 0;
+      let leastBareLeft = Infinity, leastBareTop = Infinity;
+      for (const scale of sweep(0.25, 2.7)) {
+        state = zoom(view, state, scale, { point: pointer }, pointer);
+        expect(clientOf(view, state, point).x).toBeCloseTo(pointer.x, 6);
+        expect(clientOf(view, state, point).y).toBeCloseTo(pointer.y, 6);
+        // Where the page's edge would sit with no reach shift: the strip the old layout lost.
+        const s = stage(view, scale, state.translate);
+        leastBareLeft = Math.min(leastBareLeft, s.x + state.translate.x);
+        leastBareTop = Math.min(leastBareTop, s.y + state.translate.y);
+        // While the edge is still reachable on its own the layout is untouched: no extra scroll range.
+        if (s.x + state.translate.x >= floor) expect(s.reachX).toBe(0);
+        if (s.y + state.translate.y >= floor) expect(s.reachY).toBe(0);
+      }
+      expect(state.translate.x).toBeLessThan(0);
+      expect(state.translate.y).toBeLessThan(0);
+      expect(leastBareLeft).toBeLessThan(-500);
+      expect(leastBareTop).toBeLessThan(-500);
+      // Scrolled all the way back, the page's left and top edges are in view, clear of the rulers.
+      const home: State = { ...state, scroll: { x: 0, y: 0 } };
+      expect(pageRect(view, home).left).toBeCloseTo(CANVAS.left + floor, 6);
+      expect(pageRect(view, home).top).toBeCloseTo(CANVAS.top + floor, 6);
+      // And scrolled all the way on, the right and bottom edges.
+      const end: State = { ...state, scroll: maxScroll(view, state) };
+      expect(pageRect(view, end).left + pageRect(view, end).width).toBeLessThanOrEqual(CANVAS.left + view.width + 1e-9);
+      expect(pageRect(view, end).top + pageRect(view, end).height).toBeLessThanOrEqual(CANVAS.top + view.height + 1e-9);
+      // A zoom from the scrolled-back view still holds its anchor, and zooming back out to 25%
+      // keeps it too: the translate is not reset when the page fits the window again.
+      const near = { x: CANVAS.left + floor + 50, y: CANVAS.top + floor + 50 };
+      const nearPoint = { x: (near.x - pageRect(view, home).left) / home.scale, y: (near.y - pageRect(view, home).top) / home.scale };
+      state = home;
+      for (const scale of [3.2, ...sweep(3.2, 0.25)]) {
+        state = zoom(view, state, scale, { point: near }, near);
+        expect(clientOf(view, state, nearPoint).x).toBeCloseTo(near.x, 6);
+        expect(clientOf(view, state, nearPoint).y).toBeCloseTo(near.y, 6);
+      }
+    });
+  }
 });
 
 describe("zoom about the visible centre (buttons, menu, typed values)", () => {

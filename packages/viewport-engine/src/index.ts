@@ -172,7 +172,12 @@ export interface ZoomAnchorAxis {
   focal: number;
   /** Where it has to sit (the pointer for wheel/pinch, the visible centre for buttons). */
   target: number;
-  /** The scroll container's current scroll offset on this axis. */
+  /**
+   * The current scroll offset on this axis, measured from the page stage's origin (the desktop app
+   * moves the stage away from the scroll origin while a negative translate would otherwise carry
+   * the page out of scroll reach; see `.page-stage` in App.css). May be negative after the user
+   * scrolls into that shift.
+   */
   scroll: number;
   /** The largest scroll the page stage allows by itself, without any translate. */
   maxScroll: number;
