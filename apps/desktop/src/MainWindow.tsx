@@ -5115,6 +5115,8 @@ export function MainWindow({
       : placementStatus);
   }, [commitDocumentChange, selectedNativeMoleculePart]);
 
+  // The newest Clean Up per document tab: a run a newer Clean Up superseded stops without a status.
+  const cleanUpRunsRef = useRef(new Map<string, number>());
   const cleanUpSelectedStructure = useCallback((setTabStatus: (tabId: string, message: string) => void) => {
     const tabId = activeDocumentTabIdRef.current;
     const reportStatus = (message: string) => setTabStatus(tabId, message);
@@ -5198,6 +5200,8 @@ export function MainWindow({
     });
     const nativeTargetIds = targetObjectIds.filter((targetId) => !engineTargetIds.includes(targetId) && !partialIds.has(targetId));
     resetCleanupChrome();
+    const run = (cleanUpRunsRef.current.get(tabId) ?? 0) + 1;
+    cleanUpRunsRef.current.set(tabId, run);
     reportStatus(`Cleaning up selected ${targetLabel}…`);
     return (async () => {
       try {
@@ -5244,6 +5248,7 @@ export function MainWindow({
         }
         // Never replace edits made while preparing the layout or waiting for the stereo check.
         const cleanupIsCurrent = () => {
+          if (cleanUpRunsRef.current.get(tabId) !== run) return false;
           if (activeDocumentTabIdRef.current === tabId && documentRef.current === currentDocument &&
               selectedNativeMoleculePartsRef.current === selectedParts) return true;
           reportStatus("Clean up canceled because the document changed");
@@ -5295,7 +5300,7 @@ export function MainWindow({
           } : assertMembership);
         reportStatus(cleanedStatus(changed, warnings, stereoGuard.skipped, loadError));
       } catch (error) {
-        reportCleanupFailure(error);
+        if (cleanUpRunsRef.current.get(tabId) === run) reportCleanupFailure(error);
       }
     })();
   }, [assignHoveredNativeDeleteTarget, commitDocumentChangeWithPageFit, prepareDocumentCommit]);

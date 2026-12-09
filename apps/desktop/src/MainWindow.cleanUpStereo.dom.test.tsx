@@ -302,6 +302,76 @@ describe("Clean Up 2D stereo guard in the window", () => {
     }
   }, 20_000);
 
+  // RDKit held at the Clean Up's first wait, so each Clean Up below is still waiting when the next action lands.
+  function holdRdkitWait() {
+    const gate = deferred<void>();
+    const wait = cleanupStereo.waitForCleanUpStereoEngine;
+    const spy = vi.spyOn(cleanupStereo, "waitForCleanUpStereoEngine").mockImplementation((load, engine, timeoutMs) =>
+      engine === "RDKit" ? gate.promise.then(() => wait(load, engine, timeoutMs)) : wait(load, engine, timeoutMs));
+    return { release: () => gate.resolve(), rdkitWaits: () => spy.mock.calls.filter(([, engine]) => engine === "RDKit").length };
+  }
+  /** Every status-line text shown from now on. */
+  function recordStatuses() {
+    const seen: (string | null | undefined)[] = [status()];
+    const observer = new MutationObserver(() => { if (seen.at(-1) !== status()) seen.push(status()); });
+    observer.observe(container, { subtree: true, childList: true, characterData: true });
+    return { seen, stop: () => observer.disconnect() };
+  }
+
+  it("lets a second Clean Up started while the first waits for RDKit report its own status", async () => {
+    const document = createEmptyDocument();
+    const drawn = scuff(molecule(document, "CCO", 220));
+    document.pages[0]!.objects.push(drawn);
+    document.selection = { pageId: document.pages[0]!.id, objectIds: [drawn.id] };
+    await render(document);
+    const before = current();
+    const held = holdRdkitWait();
+    const statuses = recordStatuses();
+    try {
+      await cleanUp();
+      await cleanUp();
+      expect(held.rdkitWaits()).toBe(2);
+      expect(status()).toBe("Cleaning up selected structure…");
+      expect(current()).toBe(before);
+      await act(async () => held.release());
+      await vi.waitFor(() => expect(status()).toBe("Cleaned up selected structure"), { timeout: 10_000 });
+      await act(async () => {});
+      expect(status()).toBe("Cleaned up selected structure");
+      expect(statuses.seen).not.toContain("Clean up canceled because the document changed");
+      expect(objects()[0]!.atoms).not.toEqual(drawn.atoms);
+      await act(async () => window.dispatchEvent(new CustomEvent(DOM_COMMAND_EVENT, { detail: { commandId: "edit.undo" } })));
+      expect(current()).toEqual(before);
+      expect(canUndo()).toBe("false");
+    } finally {
+      statuses.stop();
+      held.release();
+    }
+  }, 20_000);
+
+  it("still reports canceled when the user edits the document while Clean Up waits for RDKit", async () => {
+    const document = createEmptyDocument();
+    const drawn = scuff(molecule(document, "CCO", 220));
+    const ordinary = ordinaryMolecule(document);
+    document.pages[0]!.objects.push(drawn, ordinary);
+    document.selection = { pageId: document.pages[0]!.id, objectIds: [drawn.id, ordinary.id] };
+    await render(document);
+    const before = current();
+    const held = holdRdkitWait();
+    try {
+      await cleanUp();
+      expect(held.rdkitWaits()).toBe(1);
+      expect(status()).toBe("Cleaning up selected structures…");
+      await act(async () => window.dispatchEvent(new CustomEvent(DOM_COMMAND_EVENT, { detail: { commandId: "layout.alignTop" } })));
+      const edited = current();
+      expect(edited).not.toBe(before);
+      await act(async () => held.release());
+      await vi.waitFor(() => expect(status()).toBe("Clean up canceled because the document changed"), { timeout: 10_000 });
+      expect(current()).toBe(edited);
+    } finally {
+      held.release();
+    }
+  }, 20_000);
+
   it("keeps a molecule that would flip exactly as drawn, says so, and adds no undo entry", async () => {
     const document = createEmptyDocument();
     const { molecule: breaking, status: skip } = await breakingMolecule(document);
