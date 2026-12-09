@@ -5121,6 +5121,9 @@ export function MainWindow({
   const cleanUpSelectedStructure = useCallback((setTabStatus: (tabId: string, message: string) => void) => {
     const tabId = activeDocumentTabIdRef.current;
     const reportStatus = (message: string) => setTabStatus(tabId, message);
+    if (pageFitPendingRef.current) { reportStatus("Finish the page size question before editing."); return; } // its run stays current
+    const run = (cleanUpRunsRef.current.get(tabId) ?? 0) + 1;
+    cleanUpRunsRef.current.set(tabId, run);
     const currentDocument = documentRef.current;
     const selectedParts = selectedNativeMoleculePartsRef.current;
     const selectedPage = currentDocument.pages.find(page => page.id === currentDocument.selection.pageId) ?? currentDocument.pages[0];
@@ -5201,8 +5204,6 @@ export function MainWindow({
     });
     const nativeTargetIds = targetObjectIds.filter((targetId) => !engineTargetIds.includes(targetId) && !partialIds.has(targetId));
     resetCleanupChrome();
-    const run = (cleanUpRunsRef.current.get(tabId) ?? 0) + 1;
-    cleanUpRunsRef.current.set(tabId, run);
     reportStatus(`Cleaning up selected ${targetLabel}…`);
     return (async () => {
       try {

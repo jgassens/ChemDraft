@@ -373,39 +373,67 @@ describe("Clean Up 2D stereo guard in the window", () => {
     }
   }, 20_000);
 
-  it("keeps a Clean Up superseded while its page-size question is open from committing when the question is answered", async () => {
-    // A 20 px page and a shrunken ring: the cleaned ring needs the page enlarged, so Clean Up asks first.
+  // A 20 px page and a shrunken ring: the cleaned ring needs the page enlarged, so Clean Up asks first.
+  function ringNeedingLargerPage() {
     let document = workflow.insertNativeTemplateMolecule(workflow.setDocumentCustomPageSize(createEmptyDocument(),
       { width: 20, height: 20, unit: "css-px" }), { x: 10, y: 10 }, "cyclohexane");
     const ring = document.pages[0]!.objects[0] as MoleculeObject;
     document = applyPatch(document, { op: "updateObject", objectId: ring.id, changes: normalizeNativeMoleculeGeometry({ ...ring,
       atoms: ring.atoms.map(atom => ({ ...atom, x: 100 + atom.x * 0.2, y: 100 + atom.y * 0.2 })) }) });
-    document = { ...document, selection: { pageId: document.pages[0]!.id, objectIds: [ring.id] } };
+    return { ...document, selection: { pageId: document.pages[0]!.id, objectIds: [ring.id] } };
+  }
+
+  it("lets a Clean Up repeated while the page-size question is open say so, and the answer applies the first run", async () => {
     const answer = deferred<string>();
     const prompt = vi.fn(() => answer.promise);
     const restorePrompt = setNativePromptProvider(prompt);
     try {
-      await render(document);
+      await render(ringNeedingLargerPage());
       const before = current();
       await cleanUp();
       await vi.waitFor(() => expect(prompt).toHaveBeenCalledOnce(), { timeout: 10_000 });
       expect(current()).toBe(before);
       await cleanUp();
-      await vi.waitFor(() => expect(status()).not.toBe("Cleaning up selected structure…"), { timeout: 10_000 });
       await act(async () => {});
-      const newerStatus = status();
-      const statuses = recordStatuses();
-      try {
-        await act(async () => answer.resolve("enlarge"));
-        await act(async () => {});
-        await act(async () => {});
-        expect(current()).toBe(before);
-        expect(current().pages[0]!.width).toBe(20);
-        expect(canUndo()).toBe("false");
-        expect(statuses.seen).toEqual([newerStatus]);
-      } finally { statuses.stop(); }
+      expect(status()).toBe("Finish the page size question before editing.");
+      expect(prompt).toHaveBeenCalledOnce();
+      await act(async () => answer.resolve("enlarge"));
+      await vi.waitFor(() => expect(current()).not.toBe(before), { timeout: 10_000 });
+      expect(current().pages[0]!.width).toBeGreaterThan(20);
+      expect(objects()[0]!.atoms).not.toEqual((before.pages[0]!.objects[0] as MoleculeObject).atoms);
+      expect(canUndo()).toBe("true");
     } finally {
       answer.resolve("keep");
+      restorePrompt();
+    }
+  }, 20_000);
+
+  it("keeps a Clean Up superseded by a repeat with nothing selected silent and uncommitted", async () => {
+    const prompt = vi.fn(async () => "enlarge");
+    const restorePrompt = setNativePromptProvider(prompt);
+    const held = holdRdkitWait();
+    try {
+      await render(ringNeedingLargerPage());
+      await cleanUp();
+      expect(held.rdkitWaits()).toBe(1);
+      expect(status()).toBe("Cleaning up selected structure…");
+      await act(async () => getAssistantHistoryPort().select("initial", [], "Deselect"));
+      const deselected = current();
+      expect(deselected.selection.objectIds).toEqual([]);
+      await cleanUp();
+      expect(status()).toBe("No selected structure to clean up");
+      const statuses = recordStatuses();
+      try {
+        await act(async () => held.release());
+        await act(async () => {});
+        await act(async () => {});
+        expect(prompt).not.toHaveBeenCalled();
+        expect(current()).toBe(deselected);
+        expect(current().pages[0]!.width).toBe(20);
+        expect(statuses.seen).toEqual(["No selected structure to clean up"]);
+      } finally { statuses.stop(); }
+    } finally {
+      held.release();
       restorePrompt();
     }
   }, 20_000);
