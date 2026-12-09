@@ -17,6 +17,7 @@ import {
   type LegacyOwnerCase
 } from "../test/electronMarkContractFixtures";
 import {
+  committedElectronMarkAssignments,
   electronMarkAtomContribution,
   nativeElectronMarkAssignments,
   nativeElectronMarkAtomKey,
@@ -311,6 +312,12 @@ describe("four-angle raw truth table and measurements", () => {
           expect(page).toEqual(before);
           expect(item.expectedRaw.assignedChargeByAtomKey.has(cKey)).toBe(false);
           expect(item.expectedRaw.assignedRadicalsByAtomKey.has(cKey)).toBe(false);
+        });
+        it(`${item.id}: committed map and both totals`, () => {
+          const page = item.page;
+          const before = structuredClone(page);
+          expectAssignments(committedElectronMarkAssignments(page), item.expectedCommitted);
+          expect(page).toEqual(before);
         });
       }
     });

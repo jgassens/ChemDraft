@@ -7,11 +7,11 @@ import {
   atomProblem, nativeAtomProblemDisplayState, readNativeDocumentContents, formulaSpansFromText,
   nativeElectronMarkAtomKey, nativeElectronMarkAssignments, electronMarkAtomContribution, isEditableNativeMoleculeGraph,
   nativeChargeValue, nativeChargeMarkCenter, nativeChargeAssociationRadiusPx, nativeChargeMarkMaxMagnitude,
-  type NativeElectronMarkAssignmentOptions
+  committedElectronMarkAssignments, type NativeElectronMarkAssignmentOptions
 } from "@chemdraft/document-workflow-core";
 export {
   isEditableNativeMoleculeGraph, nativeChargeMarkCenter, nativeChargeAssociationRadiusPx, nativeChargeMarkMaxMagnitude,
-  electronMarkAtomContribution
+  electronMarkAtomContribution, committedElectronMarkAssignments
 } from "@chemdraft/document-workflow-core";
 import { loadDirectElectronMarkEditing } from "./electronMarkEditingSettings";
 import { identifiersWithMolfileStereo, sourceCoordinateWarnings } from "./documentWorkflow.molfileStereo";
@@ -9515,69 +9515,6 @@ export function reconcileNativeChargeMarks(
   // so the next edit would deep-copy all of it and every per-object cache (undo sharing, render
   // plans, memoized views) would miss at once. Charge-mark edits are ordinary edits.
   return changed ? adoptDerivedDocument(document, { ...document, pages }) : document;
-}
-
-export function committedElectronMarkAssignments(page: DocumentPage, options: NativeElectronMarkAssignmentOptions = {}) {
-  const assignments = nativeElectronMarkAssignments(page, options);
-  const legacyMarks = page.objects.filter((object): object is ElectronMarkObject =>
-    object.type === "electron-mark" && (object.anchor.kind === "bond" || object.anchor.kind === "object"));
-  if (!legacyMarks.length) return assignments;
-
-  const objects = objectByIdIndex(page.objects);
-  // What each atom's stored contribution leaves for its legacy marks: `markCharge`/`markRadicals`
-  // less what the atom's other (atom- or point-anchored) assigned marks contribute. Only that
-  // remainder can be a legacy mark's own stored contribution; an explicit + on the same atom is
-  // not evidence that a different, legacy + was ever attributed to it.
-  const legacyMarkIds = new Set(legacyMarks.map(mark => mark.id));
-  const storedForLegacy = new Map<string, { charge: number; radicals: number }>();
-  const storedRemainder = (objectId: string, atom: MoleculeAtom) => {
-    const key = nativeElectronMarkAtomKey(objectId, atom.id);
-    let remainder = storedForLegacy.get(key);
-    if (!remainder) {
-      remainder = { charge: atom.markCharge ?? 0, radicals: atom.markRadicals ?? 0 };
-      for (const [markId, other] of assignments.anchorByMarkId) {
-        if (legacyMarkIds.has(markId) || other?.objectId !== objectId || other.atomId !== atom.id) continue;
-        const otherMark = objects.get(markId);
-        if (otherMark?.type !== "electron-mark") continue;
-        const contribution = electronMarkAtomContribution(otherMark);
-        remainder.charge -= contribution.charge;
-        remainder.radicals -= contribution.radicals;
-      }
-      storedForLegacy.set(key, remainder);
-    }
-    return remainder;
-  };
-  for (const mark of legacyMarks) {
-    const owner = assignments.anchorByMarkId.get(mark.id);
-    const molecule = owner && objects.get(owner.objectId);
-    if (!owner || molecule?.type !== "molecule" || !molecule.rotation) continue;
-    const atom = molecule.atoms.find(candidate => candidate.id === owner.atomId);
-    if (!atom) continue;
-    const { charge, radicals } = electronMarkAtomContribution(mark);
-    // Honor stored contributions attributed by the legacy raw-coordinate matcher, each legacy mark
-    // consuming its own share of what the atom stores for them. Every nonzero component is proven on
-    // its own: a radical-ion mark (+1 and a radical) is kept only when the atom stores both its
-    // charge and its radical, so a stored radical never admits an unproven charge, nor the reverse.
-    // An unproven mark has to reach the drawn atom, including after a rotated part drag.
-    const remainder = storedRemainder(owner.objectId, atom);
-    const chargeProven = charge === 0 || (Math.sign(remainder.charge) === Math.sign(charge) &&
-      Math.abs(remainder.charge) >= Math.abs(charge));
-    const radicalsProven = radicals === 0 || remainder.radicals >= radicals;
-    if ((charge !== 0 || radicals !== 0) && chargeProven && radicalsProven) {
-      remainder.charge -= charge;
-      remainder.radicals -= radicals;
-      continue;
-    }
-    const radius = Math.max(nativeChargeAssociationRadiusPx,
-      nativeDrawingStyleFromObjectStyle(molecule.style).bondLengthPx * 1.15);
-    if (distance(nativeChargeMarkCenter(mark), transformPointForObject(molecule, atom)) <= radius) continue;
-
-    assignments.anchorByMarkId.set(mark.id, undefined);
-    const key = nativeElectronMarkAtomKey(owner.objectId, owner.atomId);
-    assignments.assignedChargeByAtomKey.set(key, (assignments.assignedChargeByAtomKey.get(key) ?? 0) - charge);
-    assignments.assignedRadicalsByAtomKey.set(key, (assignments.assignedRadicalsByAtomKey.get(key) ?? 0) - radicals);
-  }
-  return assignments;
 }
 
 const committedMarkAssignmentsByPage = new WeakMap<DocumentPage, ReturnType<typeof committedElectronMarkAssignments>["anchorByMarkId"]>();
@@ -21209,10 +21146,10 @@ function isSpin3dStereoMarker(bond: MoleculeBond): boolean {
 export function spin3dCarriedElectronMarks(
   page: DocumentPage, objectId: string
 ): Array<{ mark: ElectronMarkObject; atomId: string }> {
-  const assignments = nativeElectronMarkAssignments(page).anchorByMarkId;
+  const lookups = spin3dMarkOwnerLookups(page);
   return page.objects.flatMap(mark => {
     if (mark.type !== "electron-mark") return [];
-    const owner = spin3dElectronMarkOwner(mark, assignments);
+    const owner = spin3dElectronMarkOwner(mark, lookups);
     return owner?.objectId === objectId ? [{ mark, atomId: owner.atomId }] : [];
   });
 }
@@ -21371,13 +21308,65 @@ export function uncarriedMarksRefusal(command: string, markCount: number): strin
     : `${command} cannot keep ${markCount} selected marks on atoms of this molecule. Deselect those marks, or move them onto the molecule's atoms.`;
 }
 
-function spin3dElectronMarkOwner(
-  mark: ElectronMarkObject,
-  assignments: ReturnType<typeof nativeElectronMarkAssignments>["anchorByMarkId"]
-) {
+/** What Spin 3D's owner rule reads on one page, each part built on first use and kept for that page. */
+interface Spin3dMarkOwnerLookups {
+  /** The raw pass (`nativeElectronMarkAssignments`). */
+  raw(): ReturnType<typeof nativeElectronMarkAssignments>["anchorByMarkId"];
+  /** The commit owner (`committedElectronMarkAssignments`). */
+  committed(): ReturnType<typeof committedElectronMarkAssignments>["anchorByMarkId"];
+  /** The last editable molecule with this id, as the raw pass resolves an id. */
+  editableMolecule(id: string): MoleculeObject | undefined;
+  /** How many electron-mark objects of the page carry this id. */
+  markCount(id: string): number;
+}
+
+function spin3dMarkOwnerLookups(page: DocumentPage): Spin3dMarkOwnerLookups {
+  let raw: ReturnType<typeof nativeElectronMarkAssignments>["anchorByMarkId"] | undefined;
+  let committed: ReturnType<typeof committedElectronMarkAssignments>["anchorByMarkId"] | undefined;
+  let molecules: Map<string, MoleculeObject> | undefined;
+  let counts: Map<string, number> | undefined;
+  return {
+    raw: () => raw ??= nativeElectronMarkAssignments(page).anchorByMarkId,
+    committed: () => committed ??= committedElectronMarkAssignments(page).anchorByMarkId,
+    editableMolecule: id => {
+      if (!molecules) {
+        molecules = new Map();
+        for (const object of page.objects) {
+          if (object.type === "molecule" && isEditableNativeMoleculeGraph(object)) molecules.set(object.id, object);
+        }
+      }
+      return molecules.get(id);
+    },
+    markCount: id => {
+      if (!counts) {
+        counts = new Map();
+        for (const object of page.objects) {
+          if (object.type === "electron-mark") counts.set(object.id, (counts.get(object.id) ?? 0) + 1);
+        }
+      }
+      return counts.get(id) ?? 0;
+    }
+  };
+}
+
+/**
+ * The atom Spin 3D carries `mark` with. A radical dot or a drawable charge with a complete,
+ * non-explicit atom link to a live atom of an editable molecule, its id unique on the page, follows
+ * its commit owner (`committedElectronMarkAssignments`), as Rotate Molecule and engine clean-up carry
+ * it: within the radius that is its own atom, beyond it the atom the commit gives it, or none. Every
+ * other complete atom link keeps its literal atom; any other mark, the raw pass.
+ */
+function spin3dElectronMarkOwner(mark: ElectronMarkObject, lookups: Spin3dMarkOwnerLookups) {
   const anchor = mark.anchor;
-  return anchor.kind === "atom" && anchor.objectId && anchor.atomId
-    ? { objectId: anchor.objectId, atomId: anchor.atomId } : assignments.get(mark.id);
+  if (anchor.kind !== "atom" || !anchor.objectId || !anchor.atomId) return lookups.raw().get(mark.id);
+  const chargeOrRadical = mark.markKind === "radical-dot" ||
+    (mark.markKind === "charge" && nativeChargeValue(mark.charge) !== undefined);
+  const atomId = anchor.atomId;
+  if (chargeOrRadical && mark.atomAssociation !== "explicit" && lookups.markCount(mark.id) === 1 &&
+      lookups.editableMolecule(anchor.objectId)?.atoms.some(atom => atom.id === atomId)) {
+    return lookups.committed().get(mark.id);
+  }
+  return { objectId: anchor.objectId, atomId };
 }
 
 function repairSpin3dStereoMarkers(
@@ -21491,18 +21480,26 @@ export function assertSpin3dDocumentIdentity(
         if ((other.markRadicals ?? 0) !== (atom.markRadicals ?? 0)) throw new Error(`the radicals on atom ${atom.id} would change`);
       }
     }
-    const originalAssignments = nativeElectronMarkAssignments(page).anchorByMarkId;
-    const nextAssignments = nativeElectronMarkAssignments(nextPage).anchorByMarkId;
+    const originalLookups = spin3dMarkOwnerLookups(page);
+    const nextLookups = spin3dMarkOwnerLookups(nextPage);
     const nextObjects = new Map(nextPage.objects.map(object => [object.id, object]));
     let carried: Map<string, CarriedElectronMarkPlacement> | undefined;
     for (const mark of page.objects) {
       if (mark.type !== "electron-mark") continue;
       const next = nextObjects.get(mark.id);
-      const owner = spin3dElectronMarkOwner(mark, originalAssignments);
-      const nextOwner = next?.type === "electron-mark" ? spin3dElectronMarkOwner(next, nextAssignments) : undefined;
-      if (next?.type !== "electron-mark" || owner?.objectId !== nextOwner?.objectId || owner?.atomId !== nextOwner?.atomId ||
-          (owner && (next.anchor.kind !== "atom" || next.anchor.objectId !== owner.objectId || next.anchor.atomId !== owner.atomId))) {
+      const owner = spin3dElectronMarkOwner(mark, originalLookups);
+      const nextOwner = next?.type === "electron-mark" ? spin3dElectronMarkOwner(next, nextLookups) : undefined;
+      if (next?.type !== "electron-mark" || owner?.objectId !== nextOwner?.objectId || owner?.atomId !== nextOwner?.atomId) {
         throw new Error(`the atom association of the ${mark.markKind} mark ${mark.id} would change`);
+      }
+      // Only a mark the operation carries is committed with an atom anchor naming its owner; an
+      // older bond- or object-anchored mark the operation does not touch keeps its stored anchor.
+      if (owner && page === sourcePage) {
+        carried ??= target ? carriedElectronMarkPlacements(page, stereo.source, target) : new Map();
+        if (carried.has(mark.id) &&
+            (next.anchor.kind !== "atom" || next.anchor.objectId !== owner.objectId || next.anchor.atomId !== owner.atomId)) {
+          throw new Error(`the atom association of the ${mark.markKind} mark ${mark.id} would change`);
+        }
       }
       if (page !== sourcePage || owner?.objectId !== stereo.source.id) continue;
       // The mark must sit where the shared carry rule puts it for the committed atoms: its offset
