@@ -65,7 +65,9 @@ pub(super) fn plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
     tauri::plugin::Builder::new("webview-recovery")
         .on_webview_ready(|webview| {
             if crate::is_document_window(webview.label()) {
-                install(webview);
+                install(webview.clone());
+                // Accepts a file drag once wry has its file list, so a quick release is not lost.
+                crate::linux_file_drop::install(webview);
             }
         })
         .build()

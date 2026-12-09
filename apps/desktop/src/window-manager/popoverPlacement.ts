@@ -50,6 +50,8 @@ export interface PopoverPlacementAnchor {
   flipX?: number;
   /** Where the popover's BOTTOM edge goes when it flips above its anchor. */
   flipY?: number;
+  /** The control the popover opens from, when the opener measured it (`popoverScreenAnchor`). */
+  rect?: PlacementBounds;
 }
 
 /** How one axis was resolved, for diagnostics and tests. */
@@ -62,8 +64,38 @@ export interface PopoverPlacement {
   vertical: AxisPlacement;
 }
 
+/** Space between a popover and the control it opens from, in CSS pixels at the opener. */
+export const POPOVER_ANCHOR_GAP = 4;
+
+/**
+ * The work area of the monitor under a popover's anchor (taskbar, Dock and menu bar excluded),
+ * with the scale the native side measured for that monitor and the popover window's own
+ * visible-frame insets (`popoverWorkAreaAt`). When no monitor is found, the calling window's own
+ * work area comes back with only an `estimatedScale` (its page ratio, which Windows Text size can
+ * enlarge), never a measured `scale` or a frame.
+ */
+export type PopoverWorkArea = PlacementBounds & { scale?: number; estimatedScale?: number; frame?: PopoverFrameInsets };
+
+/** Where {@link placeAnchoredPopover} puts a popover, and on which side of its control. */
+export interface AnchoredPopoverPlacement {
+  x: number;
+  y: number;
+  side: "below" | "above";
+}
+
+// Logical work areas are physical pixels divided by the scale, so 2048 / 1.5 * 1.5 can come back
+// as 2047.9999…; this keeps such values on their own pixel.
+const EPSILON = 1e-6;
+
 const finitePositive = (value: number | undefined): value is number =>
   value !== undefined && Number.isFinite(value) && value > 0;
+
+/** Whether every edge of a rectangle is a finite number. */
+const finiteBounds = (rect: PlacementBounds | undefined): rect is PlacementBounds =>
+  rect !== undefined && [rect.left, rect.top, rect.right, rect.bottom].every(Number.isFinite);
+
+const rectCenter = (rect: PlacementBounds): { x: number; y: number } =>
+  ({ x: (rect.left + rect.right) / 2, y: (rect.top + rect.bottom) / 2 });
 
 /** Convert a page measurement to whole device pixels that cover it. */
 export function contentPhysicalSize(size: PlacementSize, pixelRatio: number): PlacementSize {
@@ -151,9 +183,11 @@ export function placePopoverInWorkArea(input: {
   return { x: horizontal.at, y: vertical.at, horizontal: horizontal.placement, vertical: vertical.placement };
 }
 
-/** The point to find the anchor's monitor by: inside the anchor itself when its far edge is known
- *  (the preferred top-left may sit just past a monitor edge when the anchor is at that edge). */
+/** The point to find the anchor's monitor by: the center of the control when the opener measured
+ *  it, else inside the anchor itself when its far edge is known (the preferred top-left may sit
+ *  just past a monitor edge when the anchor is at that edge). */
 export function popoverAnchorProbe(anchor: PopoverPlacementAnchor): { x: number; y: number } {
+  if (finiteBounds(anchor.rect)) return rectCenter(anchor.rect);
   const finite = (value: number | undefined): value is number => value !== undefined && Number.isFinite(value);
   return {
     x: finite(anchor.flipX) ? (anchor.x + anchor.flipX) / 2 : anchor.x,
@@ -178,4 +212,160 @@ export function placePopoverWindow(input: {
   const { anchor, cssSize, platform, pageRatio, area, frame } = input;
   const size = popoverLogicalSize(cssSize, { platform, pageRatio, monitorScale: area?.scale });
   return placePopoverInWorkArea({ anchor, size, workArea: area?.workArea, frame });
+}
+
+/**
+ * Pure placement for a popover window opened from a control: below the anchor when it fits in the
+ * work area, else above it when that fits, else on the roomier side and shifted until it is
+ * inside. Horizontally it starts at the anchor's left edge and shifts left or right to stay inside.
+ *
+ * Everything is in global logical coordinates, `workArea` being the work area of the monitor the
+ * anchor is on (not the whole screen: the frame must never sit under the Windows taskbar, the Dock
+ * or the menu bar). The result is snapped to that monitor's physical pixel grid (`scale`), rounding
+ * inward, so the window's physical frame — which is what the OS actually clips — stays inside too.
+ * A popover larger than the work area is pinned to its top-left corner.
+ */
+export function placeAnchoredPopover(input: {
+  anchor: PlacementBounds;
+  size: PlacementSize;
+  workArea: PlacementBounds;
+  scale?: number;
+  gap?: number;
+}): AnchoredPopoverPlacement {
+  const { anchor, size, workArea } = input;
+  const gap = input.gap ?? POPOVER_ANCHOR_GAP;
+  const scale = input.scale !== undefined && Number.isFinite(input.scale) && input.scale > 0 ? input.scale : 1;
+  const px = (value: number) => Math.round(value * scale);
+  // `+ 0` turns the -0 that Math.ceil gives for a value just under zero into 0.
+  const areaLeft = Math.ceil(workArea.left * scale - EPSILON) + 0;
+  const areaTop = Math.ceil(workArea.top * scale - EPSILON) + 0;
+  const areaRight = Math.floor(workArea.right * scale + EPSILON);
+  const areaBottom = Math.floor(workArea.bottom * scale + EPSILON);
+  const width = Math.ceil(Math.max(0, size.width) * scale - EPSILON);
+  const height = Math.ceil(Math.max(0, size.height) * scale - EPSILON);
+
+  const belowTop = px(anchor.bottom + gap);
+  const aboveBottom = px(anchor.top - gap);
+  const aboveTop = aboveBottom - height;
+  let side: AnchoredPopoverPlacement["side"];
+  let y: number;
+  if (belowTop + height <= areaBottom) {
+    side = "below";
+    y = belowTop;
+  } else if (aboveTop >= areaTop) {
+    side = "above";
+    y = aboveTop;
+  } else {
+    // Neither side fits whole: take the one with more room, then shift it inside below.
+    side = areaBottom - belowTop >= aboveBottom - areaTop ? "below" : "above";
+    y = side === "below" ? belowTop : aboveTop;
+  }
+  y = Math.max(areaTop, Math.min(y, areaBottom - height));
+  const x = Math.max(areaLeft, Math.min(px(anchor.left), areaRight - width));
+  return { x: x / scale, y: y / scale, side };
+}
+
+/** The anchor rect a popover payload stands for. Older payloads carry only the below-anchor point
+ *  (`y` = anchor bottom + gap); treat those as a zero-height anchor there. */
+export function popoverAnchorRect(anchor: { x: number; y: number; rect?: PlacementBounds }): PlacementBounds {
+  if (anchor.rect) return anchor.rect;
+  const bottom = anchor.y - POPOVER_ANCHOR_GAP;
+  return { left: anchor.x, top: bottom, right: anchor.x, bottom };
+}
+
+/**
+ * Where a popover window of `size` belongs for `anchor`: the work area of the monitor under the
+ * anchor's center (`readArea`), then {@link placeAnchoredPopover} on that monitor's pixel grid
+ * (its measured scale, else the estimated one). With no work area known, the unclamped
+ * below-anchor point — a popover at its control beats one on the wrong screen.
+ */
+export async function resolveAnchoredPopoverPosition(
+  anchor: { x: number; y: number; rect?: PlacementBounds },
+  size: PlacementSize,
+  readArea: (x: number, y: number) => Promise<PopoverWorkArea | undefined>,
+  gap = POPOVER_ANCHOR_GAP
+): Promise<{ x: number; y: number }> {
+  const rect = popoverAnchorRect(anchor);
+  const probe = rectCenter(rect);
+  const area = await readArea(probe.x, probe.y).catch(() => undefined);
+  if (!area) return { x: anchor.x, y: anchor.y };
+  const { x, y } = placeAnchoredPopover({
+    anchor: rect, size, workArea: area, scale: area.scale ?? area.estimatedScale, gap
+  });
+  return { x, y };
+}
+
+/**
+ * The global-logical anchor for a popover opened from `trigger`, a control measured in the opener's
+ * CSS pixels relative to its window origin `origin` (global logical). `factor` converts the
+ * opener's CSS pixels to native logical units (`cssToNativeLogicalFactor`): the popover goes
+ * `POPOVER_ANCHOR_GAP` CSS pixels below the control, or flips to end that far above it, and the
+ * control's own rectangle rides along when all four of its edges are known.
+ */
+export function popoverScreenAnchor(
+  origin: { x: number; y: number },
+  trigger: PlacementBounds,
+  factor: number
+): PopoverPlacementAnchor {
+  const x = (css: number) => origin.x + css * factor;
+  const y = (css: number) => origin.y + css * factor;
+  return {
+    x: x(trigger.left),
+    y: y(trigger.bottom + POPOVER_ANCHOR_GAP),
+    ...(Number.isFinite(trigger.top) ? { flipY: y(trigger.top - POPOVER_ANCHOR_GAP) } : {}),
+    ...(finiteBounds(trigger)
+      ? { rect: { left: x(trigger.left), top: y(trigger.top), right: x(trigger.right), bottom: y(trigger.bottom) } }
+      : {})
+  };
+}
+
+/**
+ * Where a popover opening goes, for its reveal and every refit. Two placement rules share it:
+ *
+ * - An ordinary control rectangle (the opener measured `rect`; no side-opening `flipX`; no visible
+ *   frame insets; and on Windows a page ratio equal to the monitor's measured `scale`, so no Text
+ *   size conversion) is placed on the monitor's physical pixel grid, below the control or on its
+ *   roomier side ({@link resolveAnchoredPopoverPosition}), with the gap the opener used.
+ * - Anything else (a side flip, Windows content scaled by Text size, a framed window, or an anchor
+ *   that is only a point and a flip edge) keeps its visible frame inside the work area
+ *   ({@link placePopoverWindow}), from the actual CSS size and page ratio. A rectangle anchor
+ *   without a flip edge flips to end the same gap above its control.
+ *
+ * A work area with only an `estimatedScale` (the monitor query missed, `popoverWorkAreaAt`) places
+ * only a rectangle anchor; a point or flip anchor then keeps its preferred position, as it does with
+ * no work area at all.
+ */
+export async function placePopoverForOpening(input: {
+  anchor: PopoverPlacementAnchor;
+  cssSize: PlacementSize;
+  platform: ShortcutPlatform;
+  pageRatio: number;
+  area?: PopoverWorkArea;
+}): Promise<{ x: number; y: number }> {
+  const { anchor, cssSize, platform, pageRatio } = input;
+  const rect = finiteBounds(anchor.rect) ? anchor.rect : undefined;
+  const measuredScale = input.area && finitePositive(input.area.scale) ? input.area.scale : undefined;
+  // Only the current-window fallback (no measured scale, an `estimatedScale`) counts as no area for
+  // an anchor without a rect; an older native side's bounds-only monitor reply still places it.
+  const fallback = measuredScale === undefined && input.area?.estimatedScale !== undefined;
+  const area = input.area && (rect || !fallback) ? input.area : undefined;
+  if (!area) return { x: anchor.x, y: anchor.y };
+  const frame = usableFrame(area.frame);
+  const framed = [frame.left, frame.top, frame.right, frame.bottom].some(side => side !== 0);
+  const sideFlip = anchor.flipX !== undefined && Number.isFinite(anchor.flipX);
+  const textScaled = platform === "windows" &&
+    (measuredScale === undefined || Math.abs(pageRatio - measuredScale) > EPSILON);
+  if (rect && !sideFlip && !framed && !textScaled) {
+    const size = popoverLogicalSize(cssSize, { platform, pageRatio, monitorScale: measuredScale });
+    return resolveAnchoredPopoverPosition({ ...anchor, rect }, size, async () => area, anchor.y - rect.bottom);
+  }
+  const flipY = anchor.flipY ?? (rect ? rect.top - (anchor.y - rect.bottom) : undefined);
+  const { left, top, right, bottom } = area;
+  const { x, y } = placePopoverWindow({
+    anchor: flipY === undefined ? anchor : { ...anchor, flipY },
+    cssSize, platform, pageRatio,
+    area: { workArea: { left, top, right, bottom }, scale: measuredScale },
+    frame: area.frame
+  });
+  return { x, y };
 }

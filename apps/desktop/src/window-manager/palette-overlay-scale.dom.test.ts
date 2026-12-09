@@ -96,9 +96,10 @@ it("opens a toolbar flyout below its scaled button and replays the same anchor",
   await act(async () => root.render(createElement(PaletteWindow, { toolsetId: "core.main", platform: "windows" })));
   const button = container.querySelector<HTMLButtonElement>('button[data-command-id="tool.benzene"]')!;
   button.closest<HTMLElement>("[data-command-flyout]")!.getBoundingClientRect = () => rect;
+  // The button's own scaled rectangle rides along, so the popover can place itself against it.
   await expectScaledFlyout("core.main", () => {
     button.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
-  });
+  }, { ...anchor, rect: { left: 325, top: 335, right: 375, bottom: 350 } });
 });
 
 it("converts the toolbar hover center and both tooltip gaps", async () => {
