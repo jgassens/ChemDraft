@@ -770,14 +770,17 @@ impl Pipeline {
                 }
                 Arg::Placeholder(prefix, name) => (prefix, name),
             };
+            // Paths reach the companion as `companion_path_text`; `rendered.output` keeps the
+            // path ChemDraft itself checks and reads.
             let mut arg = OsString::from(prefix);
             match name {
                 "inputDir" if self.input_extension().is_some() || self.named_inputs().is_some() => {
-                    arg.push(directory)
+                    arg.push(companion_path::companion_path_text(directory))
                 }
                 "inputStem" if self.input_extension().is_some() => arg.push(stem),
                 "workspaceDir" => {
-                    arg.push(workspace.ok_or("The companion workspace is unavailable.")?);
+                    let workspace = workspace.ok_or("The companion workspace is unavailable.")?;
+                    arg.push(companion_path::companion_path_text(workspace));
                 }
                 _ if name.strip_prefix("inputStem.").is_some_and(|stem| {
                     self.named_inputs()
@@ -794,11 +797,9 @@ impl Pipeline {
                     arg.push(value);
                 }
                 "previousOutput" => {
-                    arg.push(
-                        previous.ok_or(
-                            "The preceding companion step did not declare an output file.",
-                        )?,
-                    );
+                    let previous = previous
+                        .ok_or("The preceding companion step did not declare an output file.")?;
+                    arg.push(companion_path::companion_path_text(previous));
                     rendered.reads_previous = true;
                 }
                 _ if name.starts_with("outputFile:") => {
@@ -808,7 +809,7 @@ impl Pipeline {
                     if rendered.output.as_ref().is_some_and(|old| old != &path) {
                         return Err("A companion step can declare only one output file.".into());
                     }
-                    arg.push(&path);
+                    arg.push(companion_path::companion_path_text(&path));
                     rendered.output = Some(path);
                 }
                 _ if name.starts_with("combination.") => {
