@@ -429,11 +429,13 @@ export const MoleculeAtomSchema = z
   .strict()
   .superRefine((atom, context) => {
     if (atom.isotope === undefined) return;
-    const message = atom.element === "D" || atom.element === "T"
-      ? "D and T must not carry an isotope field."
-      : atomicNumberForElementSymbol(atom.element) === undefined
-        ? `Isotope mass number requires an element symbol; "${atom.element}" is a label.`
-        : undefined;
+    const message = atom.labelAsGroup === true
+      ? "A group label cannot carry an isotope mass number."
+      : atom.element === "D" || atom.element === "T"
+        ? "D and T must not carry an isotope field."
+        : atomicNumberForElementSymbol(atom.element) === undefined
+          ? `Isotope mass number requires an element symbol; "${atom.element}" is a label.`
+          : undefined;
     if (message) {
       context.addIssue({ code: z.ZodIssueCode.custom, path: ["isotope"], message });
     }

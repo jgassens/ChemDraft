@@ -118,11 +118,11 @@ describe("CDXML export of a stored acylium label", () => {
   it.each([
     [
       { formalCharge: 2, markCharge: 1 },
-      'Atom "Ac" with charge +2 is the acylium ion, not the element Ac; it was exported as the label "Ac" rather than an atomic number.'
+      'Atom "Ac" with charge +2 is the acylium ion, not the element Ac; a reader without the embedded payload reads the exported label "Ac" with total charge +2 as actinium.'
     ],
     [
       { formalCharge: 2, markCharge: 0 },
-      'Atom "Ac" with charge +2 is acetyl, not the element Ac; it was exported as the label "Ac" rather than an atomic number.'
+      'Atom "Ac" with charge +2 is acetyl, not the element Ac; a reader without the embedded payload reads the exported label "Ac" with total charge +2 as actinium.'
     ]
   ])("words the warning from a marked label's actual total charge", (charge, message) => {
     const exported = exportDocumentToCdxml(documentWith([{ ...acylium, ...charge }], []));
@@ -130,6 +130,12 @@ describe("CDXML export of a stored acylium label", () => {
       code: "cdxml.typed_group_label_exported",
       message
     }));
+    const visibleOnly = exported.contents.replace(/<objecttag Name="org\.chemdraft\/[^>]*\/>/g, "");
+    const reopened = openChemDraftPayload(visibleOnly).document!.pages[0]!.objects
+      .find((object): object is MoleculeObject => object.type === "molecule")!;
+    expect(reopened.atoms[0]).toMatchObject({ element: "Ac", formalCharge: 2, labelLiteral: true });
+    expect(reopened.atoms[0]!.labelAsGroup).toBeUndefined();
+    expect(nativeSingleBondGraphMetadata(reopened.atoms, reopened.bonds)).toMatchObject({ formula: "Ac", totalCharge: 2 });
   });
 
   it.each([

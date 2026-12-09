@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   applyPatch, DefaultNativeTextStyle, DocumentObjectSchema,
-  type ChemDraftDocument, type MoleculeObject, type TextSpan
+  type ChemDraftDocument, type ElectronMarkObject, type MoleculeObject, type TextSpan
 } from "@chemdraft/chem-core";
 import { nativeSingleBondGraphMetadata } from "@chemdraft/document-workflow-core";
 import { atomDisplayLabel, nativeElementWithChargeLabel } from "@chemdraft/layout-engine";
@@ -10,12 +10,15 @@ import {
   commitNativeAtomLabelTarget,
   convertNativeTextObjectToAtom,
   convertNativeTextObjectToAtomLabel,
+  createNativeSavePayload,
   createPhase4Document,
   insertNativeSingleBondMolecule,
   insertNativeTemplateMolecule,
   insertNativeTextObject,
   nativeTextObjectElementWithCharge,
   nativeTextObjectIon,
+  normalizeCommittedDocument,
+  openNativeDocument,
   selectedTextToAtomLabelDisabledReason,
   selectedTextToAtomLabelResult,
   updateNativeTextObjectStyle
@@ -299,6 +302,28 @@ describe("typed ions in open space", () => {
     expect(relabeledMolecule.atoms.find(atom => atom.id === molecule.atoms[0]!.id))
       .toMatchObject({ element: "OH", formalCharge: -1 });
     expect(atomLabelUndoLabel(onAtom, relabeled.target, "OH-", "Convert Text to Atom Label")).toBe("Convert Text to Atom Label");
+  });
+
+  it("keeps an OH- box as text when an older floating plus would attach during commit normalization", () => {
+    const typed = insertNativeTextObject(createPhase4Document("Older floating plus"), { x: 300, y: 300 }, "OH-");
+    const text = typed.pages[0].objects[0]!;
+    if (text.type !== "text") throw new Error("Expected text");
+    const center = { x: text.x + text.width / 2 + 8, y: text.y + text.height / 2 };
+    const mark: ElectronMarkObject = {
+      id: "legacy-plus", type: "electron-mark", markKind: "charge", charge: 1,
+      x: center.x - 5, y: center.y - 5, width: 10, height: 10, rotation: 0, style: {},
+      anchor: { kind: "point", point: center }
+    };
+    const withMark = applyPatch(typed, { op: "addObject", pageId: typed.pages[0].id, object: mark });
+    const opened = openNativeDocument(createNativeSavePayload(withMark).contents).document!;
+    const reason = 'Nearby +1 charge mark "legacy-plus" would attach to this ion; move or remove it first.';
+    expect(selectedTextToAtomLabelDisabledReason(opened)).toBe(reason);
+    const result = convertNativeTextObjectToAtomLabel(opened, text.id);
+    expect(result).toEqual({ document: opened, disabledReason: reason, message: `Text kept: ${reason}` });
+    expect(result.document).toBe(opened);
+    expect(normalizeCommittedDocument(result.document).pages[0].objects).toEqual(opened.pages[0].objects);
+    expect(opened.pages[0].objects).toContainEqual(mark);
+    expect(opened.pages[0].objects).toContainEqual(expect.objectContaining({ id: text.id, type: "text", text: "OH-" }));
   });
 });
 

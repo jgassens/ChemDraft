@@ -2352,6 +2352,9 @@ function exportMoleculeObject(
     const bondedMeaning = (bondedAtomIds.has(atom.id) || typedGroupLabel) && atom.labelLiteral === true
       ? bondedElementLabelMeaning(atom.element)
       : undefined;
+    const typedGroupMeaning = typedGroupLabel &&
+      (nativeTypedLabelIsAcylium(atom.element, atom.formalCharge - (atom.markCharge ?? 0)) ? "the acylium ion" : bondedMeaning);
+    const typedGroupVisibleReadsActinium = typedGroupLabel && !nativeTypedLabelIsAcylium(atom.element, atom.formalCharge);
     const heavyHydrogen = atom.element === "D" || atom.element === "T";
     const rGroupLabel = atom.element.startsWith("R") && isGenericAtomLabel(atom.element);
     const isotope = atom.element === "D" ? 2 : atom.element === "T" ? 3 : atom.isotope;
@@ -2387,7 +2390,9 @@ function exportMoleculeObject(
         : typedGroupLabel
           ? {
               code: "cdxml.typed_group_label_exported",
-              message: `Atom "${atom.element}" with charge ${atom.formalCharge > 0 ? "+" : ""}${atom.formalCharge} is ${nativeTypedLabelIsAcylium(atom.element, atom.formalCharge - (atom.markCharge ?? 0)) ? "the acylium ion" : bondedMeaning}, not the element ${atom.element}; it was exported as the label "${atom.element}" rather than an atomic number.`,
+              message: typedGroupVisibleReadsActinium
+                ? `Atom "${atom.element}" with charge ${atom.formalCharge > 0 ? "+" : ""}${atom.formalCharge} is ${typedGroupMeaning}, not the element ${atom.element}; a reader without the embedded payload reads the exported label "${atom.element}" with total charge ${atom.formalCharge > 0 ? "+" : ""}${atom.formalCharge} as actinium.`
+                : `Atom "${atom.element}" with charge ${atom.formalCharge > 0 ? "+" : ""}${atom.formalCharge} is ${typedGroupMeaning}, not the element ${atom.element}; it was exported as the label "${atom.element}" rather than an atomic number.`,
               sourceObjectId: molecule.id, atomIds: [atom.id]
             }
           : {

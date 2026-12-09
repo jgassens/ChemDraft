@@ -4,7 +4,7 @@ import { lonePairPlacementPlanForAtom, nativeChargePlacementPointForAtom, native
 export { nativeChargePlacementPointForAtom, nativeChargeMarkSizePx, nativeAtomHitRadiusPx } from "@chemdraft/layout-engine";
 import {
   assertMolfileExportIdentity, type ComputeStructureIdentifiers, moleculeToInteropMolfile,
-  atomProblem, nativeAtomProblemDisplayState, readNativeDocumentContents, formulaSpansFromText,
+  atomProblem, nativeAtomProblemDisplayState, NativeTypedAcReadAsActiniumCode, readNativeDocumentContents, formulaSpansFromText,
   nativeElectronMarkAtomKey, nativeElectronMarkAssignments, electronMarkAtomContribution, isEditableNativeMoleculeGraph,
   nativeChargeValue, nativeChargeMarkCenter, nativeChargeAssociationRadiusPx, nativeChargeMarkMaxMagnitude,
   type NativeElectronMarkAssignmentOptions
@@ -5078,7 +5078,9 @@ export function selectedTextToAtomLabelDisabledReason(document: ChemDraftDocumen
   const objectId = document.selection.objectIds[0]!;
   const candidate = nativeTextObjectToAtomLabelTarget(document, objectId, nativeBondLengthPx);
   if (candidate && !candidate.target && nativeTextObjectIon(candidate.text, document) &&
-    canAutoConvertNativeTextObjectToAtom(document, objectId)) return undefined;
+    canAutoConvertNativeTextObjectToAtom(document, objectId)) {
+    return convertNativeTextObjectToIon(document, candidate.text)?.disabledReason;
+  }
   const reason = nativeTextObjectToAtomLabelDisabledReason(document, candidate);
   return reason === "No atom within reach of the text anchor"
     ? "No atom within one bond length of the text anchor"
@@ -5150,6 +5152,32 @@ function convertNativeTextObjectToSingleAtom(
   };
 }
 
+function convertNativeTextObjectToIon(
+  document: ChemDraftDocument,
+  text: TextObject
+): TextToAtomLabelResult | undefined {
+  const ion = nativeTextObjectIon(text, document);
+  if (!ion) return undefined;
+  const converted = convertNativeTextObjectToSingleAtom(document, text, ion.label, ion.formalCharge);
+  const target = converted.target;
+  const page = firstPage(converted.document);
+  const owners = committedElectronMarkAssignments(page).anchorByMarkId;
+  const mark = page.objects.find((object): object is ElectronMarkObject => {
+    if (object.type !== "electron-mark" || electronMarkAtomContribution(object).charge === 0) return false;
+    const owner = owners.get(object.id);
+    return owner?.objectId === target.objectId && target.kind === "atom" && owner.atomId === target.atomId;
+  });
+  if (mark) {
+    const charge = electronMarkAtomContribution(mark).charge;
+    const reason = `Nearby ${charge > 0 ? "+" : ""}${charge} charge mark "${mark.id}" would attach to this ion; move or remove it first.`;
+    return { document, disabledReason: reason, message: `Text kept: ${reason}` };
+  }
+  return {
+    ...converted,
+    message: `Made ${ion.label}${atomChargeLabelSuffix(ion.formalCharge)} ion; Undo restores the text`
+  };
+}
+
 /** Use the inline editor's literal-label path; no abbreviation expansion or separate parser. */
 export function convertNativeTextObjectToAtomLabel(
   document: ChemDraftDocument,
@@ -5163,14 +5191,8 @@ export function convertNativeTextObjectToAtomLabel(
   }
   const { text, target, molecule } = candidate;
   if (!target || !molecule) {
-    const ion = nativeTextObjectIon(text, document);
-    if (ion) {
-      const converted = convertNativeTextObjectToSingleAtom(document, text, ion.label, ion.formalCharge);
-      return {
-        ...converted,
-        message: `Made ${ion.label}${atomChargeLabelSuffix(ion.formalCharge)} ion; Undo restores the text`
-      };
-    }
+    const converted = convertNativeTextObjectToIon(document, text);
+    if (converted) return converted;
     return { document, disabledReason: "No atom within reach of the text anchor" };
   }
   // The menu's prechecks; the commit below gives every other refusal, as the menu reads it
@@ -23148,10 +23170,10 @@ function openedLoneHydrogenCacheWarnings(result: ChemDraftOpenResult): ReturnTyp
 /**
  * The open report for the document installed from `result` (`installed`: what MainWindow's
  * `resolveOpenResultDocument` chose, before anything else is done to it): `result.warnings`, less a
- * visible-layer conflict's lone-H warnings about the candidate the user did not install. Restore
- * Embedded reports only the embedded document's kept molecules and Import Visible CDXML only the
- * visible subset's, never a cache in the payload it discarded. Any other open reports
- * `result.warnings` as it is.
+ * visible-layer conflict's candidate-specific lone-H, atom-map and typed-Ac warnings about the
+ * candidate the user did not install. Restore Embedded reports only the embedded document's kept
+ * molecules and Import Visible CDXML only the visible subset's, never a warning in the payload it
+ * discarded. Any other open reports `result.warnings` as it is.
  */
 export function openedDocumentWarnings(result: ChemDraftOpenResult, installed: ChemDraftDocument): ChemDraftOpenResult["warnings"] {
   const conflict = result.conflict;
@@ -23161,8 +23183,8 @@ export function openedDocumentWarnings(result: ChemDraftOpenResult, installed: C
       : undefined;
   if (discarded === undefined) return result.warnings;
   const warnings = result.warnings.filter((warning) =>
-    (warning.code !== IMPLIED_RADICAL_CACHE_NOT_REFRESHED_CODE && warning.code !== ATOM_MAPS_NOT_KEPT_OPEN_CODE) ||
-    !warning.message.startsWith(`${discarded}: `));
+    (warning.code !== IMPLIED_RADICAL_CACHE_NOT_REFRESHED_CODE && warning.code !== ATOM_MAPS_NOT_KEPT_OPEN_CODE &&
+      warning.code !== NativeTypedAcReadAsActiniumCode) || !warning.message.startsWith(`${discarded}: `));
   return warnings.length === result.warnings.length ? result.warnings : warnings;
 }
 

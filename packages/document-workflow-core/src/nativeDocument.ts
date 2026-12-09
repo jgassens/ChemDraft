@@ -44,6 +44,8 @@ export function nativeHydrogenCountNotCountedWarnings(
   }));
 }
 
+export const NativeTypedAcReadAsActiniumCode = "document.typed_ac_read_as_actinium";
+
 /** An older file's lone typed Ac at +1 has no acylium marker, so opening keeps its actinium reading. */
 export function nativeTypedAcReadAsActiniumWarnings(
   document: ChemDraftDocument, source = "ChemDraft document"
@@ -53,12 +55,18 @@ export function nativeTypedAcReadAsActiniumWarnings(
     return object.atoms.filter((atom) => atom.labelLiteral === true && atom.labelAsGroup !== true &&
       !object.bonds.some((bond) => bond.fromAtomId === atom.id || bond.toAtomId === atom.id) &&
       nativeTypedLabelIsAcylium(atom.element, atom.formalCharge - (atom.markCharge ?? 0)))
-      .map((atom) => ({
-        code: "document.typed_ac_read_as_actinium",
-        message: `${source}: atom ${atom.id} (Ac+, no bond) is read as actinium(+1), as the file stores it; if it is the acylium ion, type Ac+ on it again.`,
-        sourceObjectId: object.id,
-        atomIds: [atom.id]
-      }));
+      .map((atom) => {
+        const marked = (atom.markCharge ?? 0) !== 0;
+        const totalCharge = `${atom.formalCharge > 0 ? "+" : ""}${atom.formalCharge}`;
+        return {
+          code: NativeTypedAcReadAsActiniumCode,
+          message: marked
+            ? `${source}: atom ${atom.id} (Ac, atom's own charge +1, total charge ${totalCharge}, no bond) is read as actinium with the atom's own charge +1, as the file stores it; if it is the acylium ion, remove the charge mark before typing Ac+ on it again.`
+            : `${source}: atom ${atom.id} (Ac+, no bond) is read as actinium(+1), as the file stores it; if it is the acylium ion, type Ac+ on it again.`,
+          sourceObjectId: object.id,
+          atomIds: [atom.id]
+        };
+      });
   }));
 }
 
@@ -115,7 +123,14 @@ export function readNativeDocumentContents<T extends NativeDocumentPayload>(
   const notCounted = result.document && result.warnings
     ? nativeHydrogenCountNotCountedWarnings(result.document).filter((warning) => !reported.has(warning.sourceObjectId!))
     : [];
-  const typedAc = result.document && result.warnings ? nativeTypedAcReadAsActiniumWarnings(result.document) : [];
+  const typedAc = !result.warnings ? []
+    : result.document ? nativeTypedAcReadAsActiniumWarnings(result.document)
+      : conflict ? [
+        ...nativeTypedAcReadAsActiniumWarnings(conflict.embeddedDocument, "Embedded ChemDraft document"),
+        ...(conflict.visibleDocument
+          ? nativeTypedAcReadAsActiniumWarnings(conflict.visibleDocument, "Edited visible CDXML subset")
+          : [])
+      ] : [];
   return {
     ...result,
     ...(notCounted.length || typedAc.length ? { warnings: [...result.warnings!, ...notCounted, ...typedAc] } : {}),

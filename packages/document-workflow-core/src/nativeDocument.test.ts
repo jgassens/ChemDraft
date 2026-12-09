@@ -124,6 +124,17 @@ describe("a stated count on a typed Ac, Pr or Ts", () => {
       expect(nativeSingleBondGraphSmiles(openedMolecule.atoms, openedMolecule.bonds)).toBe("[Ac+]");
     });
 
+    it("distinguishes the atom's own charge from its total and says to remove its charge mark before retyping", () => {
+      const document = documentWith(molecule("m", [
+        { id: "ac", element: "Ac", x: 0, y: 0, formalCharge: 2, markCharge: 1, labelLiteral: true }
+      ], []));
+      expect(open(document)).toEqual([{
+        code: "document.typed_ac_read_as_actinium",
+        message: "ChemDraft document: atom ac (Ac, atom's own charge +1, total charge +2, no bond) is read as actinium with the atom's own charge +1, as the file stores it; if it is the acylium ion, remove the charge mark before typing Ac+ on it again.",
+        sourceObjectId: "m", atomIds: ["ac"]
+      }]);
+    });
+
     it.each([
       ["flagged", [{ id: "ac", element: "Ac", x: 0, y: 0, formalCharge: 1, labelLiteral: true, labelAsGroup: true }], []],
       ["bonded", [carbon, { id: "ac", element: "Ac", x: 20, y: 0, formalCharge: 1, labelLiteral: true }], [{ id: "b", fromAtomId: "c", toAtomId: "ac", order: "single" }]],
@@ -132,6 +143,31 @@ describe("a stated count on a typed Ac, Pr or Ts", () => {
       ["charge marked", [{ id: "ac", element: "Ac", x: 0, y: 0, formalCharge: 1, markCharge: 1, labelLiteral: true }], []]
     ])("reports nothing for the %s atom", (_name, atoms, bonds) => {
       expect(open(documentWith(molecule("m", atoms, bonds)))).toEqual([]);
+    });
+
+    it("reports the older typed Ac interpretation for each candidate of a visible-layer conflict", () => {
+      const embeddedDocument = documentWith(molecule("embedded", [
+        { id: "embedded-ac", element: "Ac", x: 0, y: 0, formalCharge: 1, labelLiteral: true }
+      ], []));
+      const visibleDocument = documentWith(molecule("visible", [
+        { id: "visible-ac", element: "Ac", x: 0, y: 0, formalCharge: 1, labelLiteral: true }
+      ], []));
+      const result = readNativeDocumentContents("", () => ({
+        warnings: [], conflict: { embeddedDocument, visibleDocument }
+      }));
+      expect(result.document).toBeUndefined();
+      expect(result.warnings).toEqual([
+        {
+          code: "document.typed_ac_read_as_actinium",
+          message: "Embedded ChemDraft document: atom embedded-ac (Ac+, no bond) is read as actinium(+1), as the file stores it; if it is the acylium ion, type Ac+ on it again.",
+          sourceObjectId: "embedded", atomIds: ["embedded-ac"]
+        },
+        {
+          code: "document.typed_ac_read_as_actinium",
+          message: "Edited visible CDXML subset: atom visible-ac (Ac+, no bond) is read as actinium(+1), as the file stores it; if it is the acylium ion, type Ac+ on it again.",
+          sourceObjectId: "visible", atomIds: ["visible-ac"]
+        }
+      ]);
     });
   });
 });
