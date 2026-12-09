@@ -7,7 +7,7 @@
 // MainWindow's commit funnel; what the app writes for it (the exported SMILES and the formula) is
 // compared before and after. Harness adapted from the 2026-11-25 silent-chemistry sweep.
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { nativeDrawingStyleFromObjectStyle, type ChemDraftDocument, type MoleculeObject } from "@chemdraft/chem-core";
+import { molfileWritableBonds, moleculeToMolfileV2000, nativeDrawingStyleFromObjectStyle, type ChemDraftDocument, type MoleculeObject } from "@chemdraft/chem-core";
 import { cleanUpMoleculeSelection2d, insertSmilesMolecule, moleculeSmiles, nativeSingleBondGraphMetadata, pastedStructureDepictionFromMolfile, stereoPerceptionMolfile } from "@chemdraft/document-workflow-core";
 import * as ocl from "@chemdraft/ocl-adapter";
 import { reflectPointAcrossLine } from "@chemdraft/layout-engine";
@@ -333,6 +333,11 @@ describe("Clean Up 2D stereo guard", () => {
     const verdict = await cleanUpStereoVerdict(chain, chain, reader);
     expect(verdict?.reason).toBe("unchecked");
     expect(verdict?.detail).toBe("the structure checker reads at most 999 bonds, and this molecule has 1,000");
+    // The sentence's count is the writer's own count, and the writer refuses with that same number.
+    const writable = molfileWritableBonds(chain).length;
+    expect(writable).toBe(1000);
+    expect(verdict?.detail).toContain(`this molecule has ${writable.toLocaleString("en-US")}`);
+    expect(() => moleculeToMolfileV2000(chain, { kekuleBondOrders: new Map() })).toThrow(`got 900 atoms, ${writable} bonds`);
   });
 
   it("says how many structures Clean Up skipped without claiming all of the targets", async () => {

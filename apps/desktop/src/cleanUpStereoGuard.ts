@@ -1,4 +1,4 @@
-import type { MoleculeObject } from "@chemdraft/chem-core";
+import { molfileWritableBonds, type MoleculeObject } from "@chemdraft/chem-core";
 import {
   expandNativeMoleculeLabelGroups, moleculeSmiles, nativeMoleculeUnspellableLabels, nativeSingleBondGraphMetadata,
   type ComputeStructureIdentifiers
@@ -140,12 +140,8 @@ async function readCleanUpStereo(
       // The SMILES fallback may hide a V2000 writer failure before RDKit receives a molblock.
       if (!molblock && !readError) {
         const expanded = expandNativeMoleculeLabelGroups(molecule).molecule;
-        // The bonds the V2000 writer counts: those whose two endpoints are both in the atom list
-        // (moleculeToMolfileV2000's `writableBonds`; a bond with a missing endpoint is dropped).
-        const writableBonds = (m: MoleculeObject) => {
-          const ids = new Set(m.atoms.map(atom => atom.id));
-          return m.bonds.filter(bond => ids.has(bond.fromAtomId) && ids.has(bond.toAtomId)).length;
-        };
+        // The bonds the V2000 writer counts: the writer's own rule, shared through chem-core.
+        const writableBonds = (m: MoleculeObject) => molfileWritableBonds(m).length;
         const over = (what: "atoms" | "bonds", count: number, drawnCount: number) =>
           `the structure checker reads at most 999 ${what}, and this molecule has ${count.toLocaleString("en-US")}` +
           (count !== drawnCount ? " with its abbreviations expanded" : "");
