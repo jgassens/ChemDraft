@@ -1,5 +1,5 @@
 import { useEffect, type Dispatch, type SetStateAction } from "react";
-import { resolveZoomAnchor, type Point } from "@chemdraft/viewport-engine";
+import { resolveZoomAnchor, restingScrollAxis, type Point, type RestingViewLayout } from "@chemdraft/viewport-engine";
 import { documentZoomCenterScroll, documentZoomVisibleRect, type DocumentZoomClientRect } from "./documentZoom";
 
 /** What the zoom fix-up reads from the scrolling canvas (`.canvas-region`). */
@@ -54,11 +54,8 @@ export function documentZoomAnchorLayout(
   target: DocumentZoomAnchorTarget,
   translate: { translateX: number; translateY: number }
 ): { scrollLeft: number; scrollTop: number; translateX: number; translateY: number } {
-  const scroll = { x: canvas.scrollLeft - (stage?.offsetLeft ?? 0), y: canvas.scrollTop - (stage?.offsetTop ?? 0) };
-  const maxScroll = {
-    x: scrollRange(stage?.offsetWidth || canvas.scrollWidth, canvas.clientWidth),
-    y: scrollRange(stage?.offsetHeight || canvas.scrollHeight, canvas.clientHeight)
-  };
+  const { offset, maxScroll } = documentZoomStageLayout(canvas, stage);
+  const scroll = { x: canvas.scrollLeft - offset.x, y: canvas.scrollTop - offset.y };
   if ("visible" in target) {
     // Where the page and the anchored point sit with the translate taken off at the same scroll:
     // the translate moves the page by +translate, independent of the scroll. Copy each field: `page`
@@ -84,6 +81,24 @@ export function documentZoomAnchorLayout(
 }
 
 /**
+ * The stage's reach shift (its offset from the scroll origin) and the scroll range it allows by
+ * itself, without any translate: the layout restingView needs to put a saved view's page at its
+ * resting place. The stage's size does not depend on the translate, only its offset does.
+ */
+export function documentZoomStageLayout(
+  canvas: DocumentZoomScrollBox,
+  stage: DocumentZoomStage | null | undefined
+): Required<RestingViewLayout> {
+  return {
+    offset: { x: stage?.offsetLeft ?? 0, y: stage?.offsetTop ?? 0 },
+    maxScroll: {
+      x: scrollRange(stage?.offsetWidth || canvas.scrollWidth, canvas.clientWidth),
+      y: scrollRange(stage?.offsetHeight || canvas.scrollHeight, canvas.clientHeight)
+    }
+  };
+}
+
+/**
  * The translate with each axis on which the page fits the visible area set back to 0, so the page
  * returns to its resting place there (centred horizontally). Used when the window is resized: a
  * pointer zoom that ended with the page fitting keeps its translate (the anchor must hold), but it
@@ -101,9 +116,37 @@ export function documentZoomFitTranslate(
 }
 
 /**
+ * The layout to apply on a window resize (applyDocumentZoomAnchorLayout), or undefined when no axis
+ * changes: the translate from documentZoomFitTranslate, and on each axis it sets back to 0 the
+ * scroll moved with it (restingScrollAxis), so the page lands at its resting place instead of where
+ * the old scroll carries it without its translate (it jumped above the canvas). Axes whose page
+ * does not fit keep their translate and their scroll. Scroll is measured from the stage's origin,
+ * as documentZoomAnchorLayout returns it.
+ */
+export function documentZoomFitLayout(
+  canvas: DocumentZoomScrollBox,
+  stage: DocumentZoomStage | null | undefined,
+  page: { width: number; height: number },
+  visible: { width: number; height: number },
+  translate: { translateX: number; translateY: number }
+): { scrollLeft: number; scrollTop: number; translateX: number; translateY: number } | undefined {
+  const next = documentZoomFitTranslate(page, visible, translate);
+  if (next.translateX === translate.translateX && next.translateY === translate.translateY) return undefined;
+  const { offset, maxScroll } = documentZoomStageLayout(canvas, stage);
+  const axis = (scroll: number, from: number, to: number, shift: number, max: number) =>
+    to === from ? scroll - shift : restingScrollAxis(scroll, from, shift, max);
+  return {
+    scrollLeft: axis(canvas.scrollLeft, translate.translateX, next.translateX, offset.x, maxScroll.x),
+    scrollTop: axis(canvas.scrollTop, translate.translateY, next.translateY, offset.y, maxScroll.y),
+    ...next
+  };
+}
+
+/**
  * On a window resize, set the page translate back to 0 on each axis where the page now fits the
- * visible area (documentZoomFitTranslate). Window resizes only, not canvas resizes: a scrollbar the
- * reach shift adds or removes after a pointer zoom resizes the canvas and must not undo the anchor.
+ * visible area, with that axis's scroll (documentZoomFitLayout). Window resizes only, not canvas
+ * resizes: a scrollbar the reach shift adds or removes after a pointer zoom resizes the canvas and
+ * must not undo the anchor.
  */
 export function useDocumentZoomFitReset<V extends { translateX: number; translateY: number }>(
   canvasRef: { readonly current: HTMLElement | null },
@@ -116,12 +159,13 @@ export function useDocumentZoomFitReset<V extends { translateX: number; translat
     const reset = () => {
       const canvas = canvasRef.current, page = pageRef.current, current = viewportRef.current;
       if (!canvas || !page || (current.translateX === 0 && current.translateY === 0)) return;
-      const pageRect = page.getBoundingClientRect();
+      const stage = page.closest<HTMLElement>(".page-stage");
       const visible = documentZoomVisibleRect(canvas.getBoundingClientRect(), canvas, rulerInset);
-      const next = documentZoomFitTranslate(pageRect, visible, current);
-      if (next.translateX === current.translateX && next.translateY === current.translateY) return;
+      const next = documentZoomFitLayout(canvas, stage, page.getBoundingClientRect(), visible, current);
+      if (!next) return;
+      applyDocumentZoomAnchorLayout(canvas, stage, next);
       setViewport((latest) => {
-        viewportRef.current = { ...latest, ...documentZoomFitTranslate(pageRect, visible, latest) };
+        viewportRef.current = { ...latest, translateX: next.translateX, translateY: next.translateY };
         return viewportRef.current;
       });
     };

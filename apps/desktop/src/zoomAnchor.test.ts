@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { wheelDeltaToZoomFactor } from "@chemdraft/viewport-engine";
+import { restingView, wheelDeltaToZoomFactor } from "@chemdraft/viewport-engine";
 import { documentZoomCenterAnchor } from "./documentZoom";
-import { applyDocumentZoomAnchorLayout, documentZoomAnchorLayout, documentZoomFitTranslate } from "./zoomAnchor";
+import { applyDocumentZoomAnchorLayout, documentZoomAnchorLayout, documentZoomFitLayout, documentZoomFitTranslate, documentZoomStageLayout } from "./zoomAnchor";
 
 // `.page-stage` in App.css: the page centred horizontally and at the top, inside 44px/68px/76px
 // padding (76px top and 100px left with rulers), with a 900x1180 minimum. The board's translate
@@ -358,6 +358,85 @@ describe("documentZoomFitTranslate (window resize)", () => {
   });
   it("keeps it where the page is larger than the visible area", () => {
     expect(documentZoomFitTranslate({ width: 1400, height: 900 }, { width: 1000, height: 700 }, translate)).toEqual(translate);
+  });
+});
+
+
+describe("leaving a pointer zoom's translate: session save and window resize", () => {
+  /** The canvas as the fix-up reads it, for a state laid out in `view`. */
+  function canvasOf(view: View, state: State) {
+    const s = stage(view, state.scale, state.translate), limit = maxScroll(view, state);
+    return {
+      scrollLeft: s.reachX + state.scroll.x, scrollTop: s.reachY + state.scroll.y,
+      clientWidth: view.width, clientHeight: view.height, scrollWidth: limit.x + view.width, scrollHeight: limit.y + view.height
+    };
+  }
+  /** The state after laying out `next` through applyDocumentZoomAnchorLayout. */
+  function applied(view: View, state: State, next: { scrollLeft: number; scrollTop: number; translateX: number; translateY: number }): State {
+    const element = stageElement(view, state.scale, state.translate), scroller = { scrollLeft: 0, scrollTop: 0 };
+    applyDocumentZoomAnchorLayout(scroller, element, next);
+    const translate = { x: next.translateX, y: next.translateY }, s = stage(view, state.scale, translate);
+    return { scale: state.scale, translate, scroll: { x: scroller.scrollLeft - s.reachX, y: scroller.scrollTop - s.reachY } };
+  }
+  function expectInView(view: View, state: State) {
+    const rect = pageRect(view, state);
+    expect(rect.top).toBeGreaterThanOrEqual(CANVAS.top);
+    expect(rect.top + rect.height).toBeLessThanOrEqual(CANVAS.top + view.height);
+  }
+  // A pointer zoom 100% -> 25% about y 650 from scroll 400 leaves translateY 354.5 at scroll 0;
+  // scrolling to 300 then shows the whole 264px page at y 98.5..362.5.
+  const view = { width: 1200, height: 700 };
+  const zoomed: State = { scale: 0.25, scroll: { x: 0, y: 300 }, translate: { x: 0, y: 354.5 } };
+
+  it("the reported state has the page in full view", () => {
+    const after = zoom(view, { scale: 1, scroll: { x: 0, y: 400 }, translate: { x: 0, y: 0 } }, 0.25,
+      { point: { x: CANVAS.left + 600, y: CANVAS.top + 650 } }, { x: CANVAS.left + 600, y: CANVAS.top + 650 });
+    expect(after.translate.y).toBeCloseTo(354.5, 9);
+    expect(pageRect(view, zoomed).top - CANVAS.top).toBeCloseTo(98.5, 9);
+    expectInView(view, zoomed);
+  });
+
+  it("a saved view restores with the page at its resting place, in view", () => {
+    const canvas = canvasOf(view, zoomed);
+    const saved = restingView({ viewport: { translateX: zoomed.translate.x, translateY: zoomed.translate.y },
+      scrollLeft: canvas.scrollLeft, scrollTop: canvas.scrollTop }, documentZoomStageLayout(canvas, stageElement(view, 0.25, zoomed.translate)));
+    expect(saved).toEqual({ viewport: { translateX: 0, translateY: 0 }, scrollLeft: 0, scrollTop: 0 });
+    const restored: State = { scale: 0.25, translate: { x: 0, y: 0 }, scroll: { x: saved.scrollLeft, y: saved.scrollTop } };
+    expect(pageRect(view, restored).top - CANVAS.top).toBe(44);
+    expectInView(view, restored);
+  });
+
+  it("the window growing from 700 to 710 clears the translate and moves the scroll with it", () => {
+    const grown = { width: 1200, height: 710 };
+    const next = documentZoomFitLayout(canvasOf(grown, zoomed), stageElement(grown, 0.25, zoomed.translate),
+      pageRect(grown, zoomed), { width: grown.width, height: grown.height }, { translateX: 0, translateY: 354.5 });
+    expect(next).toEqual({ scrollLeft: 0, scrollTop: 0, translateX: 0, translateY: 0 });
+    const after = applied(grown, zoomed, next!);
+    expect(pageRect(grown, after).top - CANVAS.top).toBe(44);
+    expectInView(grown, after);
+  });
+
+  it("an axis whose page does not fit keeps its translate and its scroll", () => {
+    // 816px wide at 100% in a 500px window: x keeps its translate (-200, so the stage has a reach
+    // shift of 132) and its scroll. The page fits a 1100px height: y goes back to translate 0, and
+    // its scroll moves with it, which here (resting range 0..80) keeps the page exactly where it was.
+    const narrow = { width: 500, height: 1100 };
+    const state: State = { scale: 1, scroll: { x: 300, y: 60 }, translate: { x: -200, y: 30 } };
+    const canvas = canvasOf(narrow, state);
+    expect(canvas.scrollLeft).toBe(432);
+    const next = documentZoomFitLayout(canvas, stageElement(narrow, 1, state.translate), pageRect(narrow, state),
+      { width: narrow.width, height: narrow.height }, { translateX: -200, translateY: 30 })!;
+    expect(next).toEqual({ scrollLeft: 300, scrollTop: 30, translateX: -200, translateY: 0 });
+    const after = applied(narrow, state, next);
+    expect(canvasOf(narrow, after).scrollLeft).toBe(432);
+    expect(pageRect(narrow, after)).toEqual(pageRect(narrow, state));
+  });
+
+  it("does nothing when no axis's translate changes", () => {
+    const narrow = { width: 500, height: 600 };
+    const state: State = { scale: 1, scroll: { x: 300, y: 100 }, translate: { x: -200, y: 80 } };
+    expect(documentZoomFitLayout(canvasOf(narrow, state), stageElement(narrow, 1, state.translate), pageRect(narrow, state),
+      { width: narrow.width, height: narrow.height }, { translateX: -200, translateY: 80 })).toBeUndefined();
   });
 });
 

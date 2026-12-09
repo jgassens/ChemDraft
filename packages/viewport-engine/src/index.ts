@@ -233,6 +233,47 @@ export function restingViewport<V extends { translateX: number; translateY: numb
   return viewport.translateX === 0 && viewport.translateY === 0 ? viewport : { ...viewport, translateX: 0, translateY: 0 };
 }
 
+/**
+ * The scroll on one axis once its page translate is taken off, in scroll coordinates of the resting
+ * layout. The translate moves the page by +translate and the page stage sits `offset` from the
+ * scroll origin (App.css gives the stage that reach shift only while a negative translate needs it),
+ * so `scroll - offset - translate` keeps the page where it was on screen. That is then clamped to
+ * the resting layout's scroll range, `[0, maxScroll]`, where the page sits as the resting layout puts
+ * it. A translate of 0 leaves the scroll as it is.
+ */
+export function restingScrollAxis(scroll: number, translate: number, offset = 0, maxScroll = Number.POSITIVE_INFINITY): number {
+  return translate === 0 ? scroll : clamp(scroll - offset - translate, 0, Math.max(0, maxScroll));
+}
+
+/** What restingView needs from the layout the view was captured in; see restingScrollAxis. */
+export interface RestingViewLayout {
+  /** The page stage's offset from the scroll origin (its reach shift); 0 when left out. */
+  offset?: Point;
+  /** The scroll range with the translate at 0 (stage size less the client size); unbounded when left out. */
+  maxScroll?: Point;
+}
+
+/**
+ * A saved or resized view with its page translate back at 0 and its scroll moved to match
+ * (restingScrollAxis on each axis), so the page sits where the resting layout puts it rather than
+ * where the old scroll would carry a page that has lost its translate. Zeroing the translate alone
+ * once put a page that was in full view entirely above the canvas. Returns the same object when the
+ * translate is already 0.
+ */
+export function restingView<V extends { translateX: number; translateY: number }, T extends { viewport: V; scrollLeft: number; scrollTop: number }>(
+  view: T,
+  layout: RestingViewLayout = {}
+): T {
+  const { translateX, translateY } = view.viewport;
+  if (translateX === 0 && translateY === 0) return view;
+  return {
+    ...view,
+    viewport: restingViewport(view.viewport),
+    scrollLeft: restingScrollAxis(view.scrollLeft, translateX, layout.offset?.x, layout.maxScroll?.x),
+    scrollTop: restingScrollAxis(view.scrollTop, translateY, layout.offset?.y, layout.maxScroll?.y)
+  };
+}
+
 export function wheelDeltaToZoomFactor(deltaY: number, sensitivity = 0.002): number {
   return Math.exp(-deltaY * sensitivity);
 }

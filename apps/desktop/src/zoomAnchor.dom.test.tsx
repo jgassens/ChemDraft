@@ -93,32 +93,33 @@ describe("page translate after zooms, resizes and session restore", () => {
    * fields are prototype getters, as the app gets from getBoundingClientRect (an object spread
    * drops them); a horizontal scrollbar takes 15px from the client height when the stage
    * overflows; the stage moves by its reach shift; and scrollLeft/scrollTop clamp to the scroll
-   * range, snap to device pixels at `dpr`, and turn NaN into 0, as a browser does.
+   * range, snap to device pixels at `dpr`, and turn NaN into 0, as a browser does. `size` is the
+   * canvas's size, read on every access so a test can resize the window.
    */
-  function browserGeometry(dpr = 1) {
+  function browserGeometry(dpr = 1, size: { width: number; height: number } = { width: CANVAS.width, height: CANVAS.height }) {
     const canvas = container.querySelector<HTMLElement>('[aria-label="Document workspace"]')!;
     const page = container.querySelector<HTMLElement>(".page")!;
     const stage = container.querySelector<HTMLElement>(".page-stage")!;
     const css = (name: string) => parseFloat(stage.style.getPropertyValue(name)) || 0;
     const scale = () => css("--page-scale");
-    const clientWidth = CANVAS.width - 15; // scrollbar-gutter: stable
+    const clientWidthOf = () => size.width - 15; // scrollbar-gutter: stable
     const pageWidth = () => 816 * scale(), pageHeight = () => 1056 * scale();
-    const stageWidth = () => Math.max(clientWidth, 900, pageWidth() + 136);
+    const stageWidth = () => Math.max(clientWidthOf(), 900, pageWidth() + 136);
     const stageLeft = () => Math.max(0, -css("--page-translate-x") - (stageWidth() - pageWidth()) / 2);
     const stageTop = () => Math.max(0, -44 - css("--page-translate-y"));
     const pageX = () => 68 + (stageWidth() - 136 - pageWidth()) / 2;
     // A translated page's own box adds to the scrollable overflow, as transforms do.
-    const scrollWidth = () => Math.max(clientWidth, stageLeft() + stageWidth(), stageLeft() + pageX() + css("--page-translate-x") + pageWidth());
-    const clientHeight = () => CANVAS.height - (scrollWidth() > clientWidth ? 15 : 0);
+    const scrollWidth = () => Math.max(clientWidthOf(), stageLeft() + stageWidth(), stageLeft() + pageX() + css("--page-translate-x") + pageWidth());
+    const clientHeight = () => size.height - (scrollWidth() > clientWidthOf() ? 15 : 0);
     const stageHeight = () => Math.max(clientHeight(), 1180, pageHeight() + 120);
     const scrollHeight = () => Math.max(clientHeight(), stageTop() + stageHeight(), stageTop() + 44 + css("--page-translate-y") + pageHeight());
     const snap = (value: number, max: number) =>
       Number.isFinite(value) ? Math.round(Math.min(Math.max(value, 0), Math.max(0, max)) * dpr) / dpr : 0;
     let left = 0, top = 0;
     Object.defineProperties(canvas, {
-      clientLeft: { value: 0 }, clientTop: { value: 0 }, clientWidth: { value: clientWidth }, clientHeight: { get: clientHeight },
+      clientLeft: { value: 0 }, clientTop: { value: 0 }, clientWidth: { get: clientWidthOf }, clientHeight: { get: clientHeight },
       scrollWidth: { get: scrollWidth }, scrollHeight: { get: scrollHeight },
-      scrollLeft: { get: () => left, set: (value: number) => { left = snap(value, scrollWidth() - clientWidth); }, configurable: true },
+      scrollLeft: { get: () => left, set: (value: number) => { left = snap(value, scrollWidth() - clientWidthOf()); }, configurable: true },
       scrollTop: { get: () => top, set: (value: number) => { top = snap(value, scrollHeight() - clientHeight()); }, configurable: true }
     });
     Object.defineProperties(stage, {
@@ -130,7 +131,7 @@ describe("page translate after zooms, resizes and session restore", () => {
       get x() { return this.l; } get y() { return this.t; } get right() { return this.l + this.w; } get bottom() { return this.t + this.h; }
       toJSON() { return {}; }
     }
-    canvas.getBoundingClientRect = () => new Rect(CANVAS.left, CANVAS.top, CANVAS.width, CANVAS.height) as unknown as DOMRect;
+    canvas.getBoundingClientRect = () => new Rect(CANVAS.left, CANVAS.top, size.width, size.height) as unknown as DOMRect;
     page.getBoundingClientRect = () => new Rect(
       CANVAS.left + stageLeft() + pageX() + css("--page-translate-x") - left,
       CANVAS.top + stageTop() + 44 + css("--page-translate-y") - top, pageWidth(), pageHeight()) as unknown as DOMRect;
@@ -139,7 +140,7 @@ describe("page translate after zooms, resizes and session restore", () => {
       const rect = page.getBoundingClientRect();
       return { x: (client.x - rect.left) / viewport().scale, y: (client.y - rect.top) / viewport().scale };
     };
-    const visibleCentre = () => ({ x: CANVAS.left + clientWidth / 2, y: CANVAS.top + clientHeight() / 2 });
+    const visibleCentre = () => ({ x: CANVAS.left + clientWidthOf() / 2, y: CANVAS.top + clientHeight() / 2 });
     return { canvas, page, pagePointAt, centrePoint: () => pagePointAt(visibleCentre()) };
   }
 
@@ -249,6 +250,54 @@ describe("page translate after zooms, resizes and session restore", () => {
     expect(viewport()).toMatchObject({ translateX: 0, translateY: 0 });
     const rect = page.getBoundingClientRect();
     expect(rect.left + rect.width / 2).toBeCloseTo(CANVAS.left + CANVAS.width / 2, 6);
+  }, 30_000);
+
+  /**
+   * The reported case: in a 700px-tall canvas scrolled to 400, a pointer zoom 100% -> 25% about y 650
+   * leaves the page translated down (translateY 354.5, scroll 0); scrolling to 300 then shows the
+   * whole 264px page at y 98.5..362.5. Its resting place is in view too (scroll 0, top at 44).
+   */
+  async function pointerZoomedOutAndScrolled() {
+    await mount("Start");
+    const size = { width: CANVAS.width, height: 700 };
+    const { canvas, page } = browserGeometry(1, size);
+    await act(async () => { canvas.scrollTop = 400; });
+    await wheelOut(canvas, { x: 600, y: CANVAS.top + 650 }, 700);
+    expect(viewport().scale).toBe(0.25);
+    expect(viewport().translateY).toBeCloseTo(354.5, 6);
+    await act(async () => { canvas.scrollTop = 300; });
+    const rect = page.getBoundingClientRect();
+    expect(rect.top - CANVAS.top).toBeCloseTo(98.5, 6);
+    expect(rect.bottom - CANVAS.top).toBeCloseTo(362.5, 6);
+    return { canvas, page, size };
+  }
+
+  it("saves a pointer-zoomed view with its scroll moved with the translate, so the restored page is in view", async () => {
+    await pointerZoomedOutAndScrolled();
+    native.saveSession.mockClear();
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, DOCUMENT_SESSION_SAVE_DEBOUNCE_MS + 200)); });
+    const saved = JSON.parse(JSON.stringify(native.saveSession.mock.calls.at(-1)![0])) as
+      { tabs: { view: { viewport: { translateX: number; translateY: number }; scrollTop: number } }[] };
+    const view = saved.tabs[0]!.view;
+    expect(view.viewport).toMatchObject({ translateX: 0, translateY: 0 });
+    // Restored at translate 0, the page's top sits 44px down the stage, less the scroll. Saving the
+    // old scroll (300) with translate 0 put it at -256..8, above the canvas.
+    expect(view.scrollTop).toBe(0);
+    const top = 44 - view.scrollTop;
+    expect(top).toBeGreaterThanOrEqual(0);
+    expect(top + 264).toBeLessThanOrEqual(700);
+  }, 30_000);
+
+  it("a window resize that clears the translate moves the scroll with it, keeping the page in view", async () => {
+    const { canvas, page, size } = await pointerZoomedOutAndScrolled();
+    size.height = 710;
+    await act(async () => { window.dispatchEvent(new Event("resize")); });
+    expect(viewport()).toMatchObject({ translateX: 0, translateY: 0 });
+    // Clearing the translate alone kept scroll 300 and put the page at -256..8.
+    expect(canvas.scrollTop).toBe(0);
+    const rect = page.getBoundingClientRect();
+    expect(rect.top - CANVAS.top).toBeCloseTo(44, 6);
+    expect(rect.bottom - CANVAS.top).toBeLessThanOrEqual(710);
   }, 30_000);
 
   it("restores a session at translate 0 and saves translate 0 while a pointer zoom holds one", async () => {

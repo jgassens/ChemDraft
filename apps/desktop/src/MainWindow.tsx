@@ -66,7 +66,7 @@ import { onPerfStarted, perfCanvasReady, perfHook, perfProbe, startPerfProbe, na
 import { assistantDocumentContentUnchanged, registerAssistantHistoryPort, type AssistantHistoryPort } from "./assistant/historyPort";
 import { getAssistantTransactions } from "./assistant/assistantTransaction";
 import { documentZoomCenterAnchor, documentZoomScaleForCommand, documentZoomStepScale, documentZoomVisibleRect, normalizeDocumentZoomRange } from "./documentZoom";
-import { applyDocumentZoomAnchorLayout, documentZoomAnchorLayout, useDocumentZoomFitReset } from "./zoomAnchor";
+import { applyDocumentZoomAnchorLayout, documentZoomAnchorLayout, documentZoomStageLayout, useDocumentZoomFitReset } from "./zoomAnchor";
 import { broadcastToolsetZoom, listenForToolsetZoomRequests } from "./window-manager";
 import { acquireNativeUtilitySuspension } from "./nativeUtilitySuspension";
 import { onFileDialogRefused } from "./fileDialogGuard";
@@ -211,7 +211,8 @@ import {
   createRulerRenderState,
   createViewportState,
   inchRulerUnit,
-  restingViewport,
+  restingView,
+  type RestingViewLayout,
   setViewportScale,
   viewportCssVars,
   wheelDeltaToZoomFactor,
@@ -2151,6 +2152,8 @@ export function MainWindow({
     viewport: ViewportState;
     scrollLeft: number;
     scrollTop: number;
+    /** The layout the scroll was captured in, for the session file's resting view (restingView). */
+    stageLayout?: RestingViewLayout;
     assistantViewportRect?: import("./assistant/AssistantToolContext").AssistantRect;
     parts: NativeMoleculeSelectionPart[];
     warnings?: OpenWarningsReport;
@@ -10227,6 +10230,7 @@ export function MainWindow({
     documentTabSnapshotsRef.current.set(activeDocumentTabIdRef.current, {
       history, file, viewport: viewportRef.current,
       scrollLeft: canvas?.scrollLeft ?? 0, scrollTop: canvas?.scrollTop ?? 0,
+      stageLayout: canvas ? documentZoomStageLayout(canvas, canvas.querySelector<HTMLElement>(".page-stage")) : undefined,
       assistantViewportRect: assistantHistoryPort.getViewportRect?.(activeDocumentTabIdRef.current),
       parts: selectedNativeMoleculePartsRef.current,
       warnings: tabWarningsRef.current, saveWarnings: tabSaveWarningsRef.current,
@@ -11327,8 +11331,7 @@ export function MainWindow({
             documentTabSnapshotsRef.current.set(id, {
               history, file: openedDocumentRenumberedObjectIds(opened, resolved.document)
                 ? { ...restoredDocumentFileState(session), dirty: true } : restoredDocumentFileState(session),
-              viewport: session.view ? restingViewport(session.view.viewport) : createViewportState(),
-              scrollLeft: session.view?.scrollLeft ?? 0, scrollTop: session.view?.scrollTop ?? 0, parts: [],
+              ...(session.view ? restingView(session.view) : { viewport: createViewportState(), scrollLeft: 0, scrollTop: 0 }), parts: [],
               warnings: reports.warnings,
               saveWarnings: reports.saveWarnings,
               status: `${shellOpenFailure ? `${shellOpenFailure} — ` : ""}Restored last session — ${session.displayName}${session.dirty ? " (unsaved changes)" : ""}${restoreNotice}${savePathNotice ? `. ${savePathNotice}` : ""}`
@@ -11429,7 +11432,7 @@ export function MainWindow({
         return {
           ...buildDocumentSessionEnvelope(createDocumentSessionSource(tabDocument), file, displayName, documentIsBlank(tabDocument)),
           pristine: !nonPristineTabsRef.current.has(tab.id),
-          view: { viewport: restingViewport(snapshot.viewport), scrollLeft: snapshot.scrollLeft, scrollTop: snapshot.scrollTop },
+          view: restingView({ viewport: snapshot.viewport, scrollLeft: snapshot.scrollLeft, scrollTop: snapshot.scrollTop }, snapshot.stageLayout),
           openWarnings,
           saveWarnings: snapshot.saveWarnings,
           nativeDocumentVersions: tabDocument.formatVersion || tabDocument.minAppVersion ? {
