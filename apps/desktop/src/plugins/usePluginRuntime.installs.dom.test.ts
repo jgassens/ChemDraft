@@ -282,7 +282,8 @@ describe("usePluginRuntime installed catalog readiness", () => {
     document.body.appendChild(container);
     root = createRoot(container);
     await act(async () => root!.render(createElement(Probe)));
-    const request = { appId: "chosen", fileName: "model", extension: "cif" as const, text: "test data" };
+    // The snapshot's selection warnings describe its molfile, so this send is a molfile.
+    const request = { appId: "chosen", fileName: "model", extension: "mol" as const, text: "test data" };
     let attempt: (apps: NonNullable<PluginCommandContext["apps"]>) => Promise<unknown> = apps => apps.sendFile(request);
     let pluginStatus: string | undefined = "  File\r\n\u202eopened.\u2069 ";
     await act(async () => {
@@ -428,14 +429,14 @@ describe("usePluginRuntime installed catalog readiness", () => {
     });
     await act(async () => { await click(); });
     expect(status).toHaveBeenLastCalledWith(
-      "Companion build failed: The build step exited unsuccessfully.\nPlugin (Send to Crystal Builder): The linker has three connection points.\nSelection warning: Selection contains unsupported labels."
+      "Companion build failed: The build step exited unsuccessfully.\nPlugin (Send to Crystal Builder): The linker has three connection points."
     );
 
     pluginStatus = "C6H4X2 build completed.";
     hookMocks.handoffTransport.mockResolvedValueOnce(doneUnopened);
     await act(async () => { await click(); });
     expect(status).toHaveBeenLastCalledWith(
-      "Build completed, but ChemDraft could not send it to the chosen app.\nPlugin (Send to Crystal Builder): C6H4X2 build completed.\nSelection warning: Selection contains unsupported labels."
+      "Build completed, but ChemDraft could not send it to the chosen app.\nPlugin (Send to Crystal Builder): C6H4X2 build completed."
     );
 
     attempt = async apps => {
@@ -447,9 +448,24 @@ describe("usePluginRuntime installed catalog readiness", () => {
     expect(status.mock.lastCall![0].split("\n")).toEqual([
       "Build completed, but ChemDraft could not send it to the chosen app.",
       "Invalid apps.status request at appId.",
-      "Plugin (Send to Crystal Builder): C6H4X2 build completed.",
-      "Selection warning: Selection contains unsupported labels."
+      "Plugin (Send to Crystal Builder): C6H4X2 build completed."
     ]);
+
+    // The 3D route (Send as MOF Linker) sends a CIF, never the snapshot's molfile: the molfile
+    // writer's warnings ("Its label is lost in the molfile") do not describe what was sent.
+    attempt = apps => apps.sendFile({ ...request, extension: "cif" });
+    await act(async () => { await click(); });
+    expect(status).toHaveBeenLastCalledWith("Sent the handoff file to the chosen app.\nPlugin (Send to Crystal Builder): C6H4X2 build completed.");
+    // A command that sends nothing produced no molfile either.
+    attempt = async () => undefined;
+    await act(async () => { await click(); });
+    expect(status).toHaveBeenLastCalledWith("Plugin (Send to Crystal Builder): C6H4X2 build completed.");
+    // An SD file is a molfile: its warnings are reported as before.
+    attempt = apps => apps.sendFile({ ...request, extension: "sdf" });
+    await act(async () => { await click(); });
+    expect(status).toHaveBeenLastCalledWith(
+      "Sent the handoff file to the chosen app.\nPlugin (Send to Crystal Builder): C6H4X2 build completed.\nSelection warning: Selection contains unsupported labels."
+    );
   });
 
   it("removes the UI entry and disabled flag before surfacing a post-uninstall storage deletion error", async () => {
