@@ -3838,22 +3838,43 @@ textarea:focus-visible,
 }
 
 .page-stage {
+  /* Padding, and the inset (the rulers, when shown) a page edge may not pass toward the scroll origin. */
+  --page-stage-pad-top: 44px;
+  --page-stage-pad-right: 68px;
+  --page-stage-pad-bottom: 76px;
+  --page-stage-pad-left: 68px;
+  --page-stage-floor: 0px;
+  --page-stage-width: max(100%, 900px, calc((var(--page-layout-width) * var(--page-scale)) + 136px));
   position: absolute;
   inset: 0;
+  /* Zoom anchoring (resolveZoomAnchorAxis) can give the page a negative translate, which moves its
+     leading edge toward the scroll origin; overflow on that side cannot be scrolled to. The stage
+     then moves right/down by just enough to keep the page's left/top edge at the floor or past it,
+     and the scroll range grows by the same amount. Zero at translate 0, and whenever the edge is
+     already reachable, so the page's resting place and scrollbars are untouched then. The page sits
+     at pad-left + (stage width - pad-left - pad-right - page width) / 2 inside the stage (centred),
+     at pad-top vertically. The zoom fix-up reads the shift back as offsetLeft/offsetTop
+     (applyDocumentZoomAnchorLayout). */
+  left: max(0px, calc(var(--page-stage-floor) - var(--page-translate-x, 0px)
+    - (var(--page-stage-width) + var(--page-stage-pad-left) - var(--page-stage-pad-right)
+      - (var(--page-layout-width) * var(--page-scale))) / 2));
+  top: max(0px, calc(var(--page-stage-floor) - var(--page-stage-pad-top) - var(--page-translate-y, 0px)));
   display: grid;
   align-items: start;
   justify-items: center;
-  min-width: max(900px, calc((var(--page-layout-width) * var(--page-scale)) + 136px));
-  min-height: max(1180px, calc((var(--page-layout-height) * var(--page-scale)) + 120px));
-  padding: 44px 68px 76px;
+  /* 100% (the canvas) keeps the stage as wide/tall as before when it moves. */
+  min-width: var(--page-stage-width);
+  min-height: max(100%, 1180px, calc((var(--page-layout-height) * var(--page-scale)) + 120px));
+  padding: var(--page-stage-pad-top) var(--page-stage-pad-right) var(--page-stage-pad-bottom) var(--page-stage-pad-left);
   /* The content under the pointer during a pinch must also opt out of native
      touch gestures so the editor's zoom handlers stay in control. */
   touch-action: none;
 }
 
 .canvas-region.rulers-visible .page-stage {
-  padding-top: 76px;
-  padding-left: 100px;
+  --page-stage-pad-top: 76px;
+  --page-stage-pad-left: 100px;
+  --page-stage-floor: var(--ruler-thickness);
 }
 
 .document-board {
@@ -6272,7 +6293,10 @@ textarea:focus-visible,
   }
 
   .page-stage {
-    padding: 40px 48px 56px;
+    --page-stage-pad-top: 40px;
+    --page-stage-pad-right: 48px;
+    --page-stage-pad-bottom: 56px;
+    --page-stage-pad-left: 48px;
   }
 
   .statusbar {

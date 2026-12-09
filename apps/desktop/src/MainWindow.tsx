@@ -65,7 +65,8 @@ import { useExportPreviewEnabled } from "./dialogs/useExportPreviewEnabled";
 import { onPerfStarted, perfCanvasReady, perfHook, perfProbe, startPerfProbe, nativeWindowOpening, nativeWindowShown, perfToggleResolved } from "./perf/runtime";
 import { assistantDocumentContentUnchanged, registerAssistantHistoryPort, type AssistantHistoryPort } from "./assistant/historyPort";
 import { getAssistantTransactions } from "./assistant/assistantTransaction";
-import { documentZoomCenterScroll, documentZoomClientCenter, documentZoomScaleForCommand, documentZoomStepScale, documentZoomVisibleRect, normalizeDocumentZoomRange } from "./documentZoom";
+import { documentZoomCenterAnchor, documentZoomScaleForCommand, documentZoomStepScale, documentZoomVisibleRect, normalizeDocumentZoomRange } from "./documentZoom";
+import { applyDocumentZoomAnchorLayout, documentZoomAnchorLayout, documentZoomStageLayout, useDocumentZoomFitReset } from "./zoomAnchor";
 import { broadcastToolsetZoom, listenForToolsetZoomRequests } from "./window-manager";
 import { acquireNativeUtilitySuspension } from "./nativeUtilitySuspension";
 import { onFileDialogRefused } from "./fileDialogGuard";
@@ -210,6 +211,8 @@ import {
   createRulerRenderState,
   createViewportState,
   inchRulerUnit,
+  restingView,
+  type RestingViewLayout,
   setViewportScale,
   viewportCssVars,
   wheelDeltaToZoomFactor,
@@ -2149,6 +2152,8 @@ export function MainWindow({
     viewport: ViewportState;
     scrollLeft: number;
     scrollTop: number;
+    /** The layout the scroll was captured in, for the session file's resting view (restingView). */
+    stageLayout?: RestingViewLayout;
     assistantViewportRect?: import("./assistant/AssistantToolContext").AssistantRect;
     parts: NativeMoleculeSelectionPart[];
     warnings?: OpenWarningsReport;
@@ -4316,27 +4321,26 @@ export function MainWindow({
     if (!anchor || !canvas || !page || documentIdentityRef.current !== anchor.documentIdentity) return;
     const pageRect = page.getBoundingClientRect();
     const focal = pageToClient(anchor.focalPagePoint, { pageRect, scale: viewport.scale });
-    if (anchor.centerRulerInset === undefined) {
-      // Wheel/pinch keeps the point under the pointer.
-      canvas.scrollLeft += focal.x - anchor.clientPoint.x;
-      canvas.scrollTop += focal.y - anchor.clientPoint.y;
-      return;
+    // Wheel/pinch keeps the point under the pointer; toolbar, menu and key zoom bring it back to the
+    // *new* visible center (a scrollbar may have appeared or gone), keeping the page in view.
+    const stage = page.closest<HTMLElement>(".page-stage");
+    const next = documentZoomAnchorLayout(canvas, stage, pageRect, focal,
+      anchor.centerRulerInset === undefined ? { point: anchor.clientPoint }
+        : { visible: documentZoomVisibleRect(canvas.getBoundingClientRect(), canvas, anchor.centerRulerInset) }, viewport);
+    applyDocumentZoomAnchorLayout(canvas, stage, next);
+    if (next.translateX !== viewport.translateX || next.translateY !== viewport.translateY) {
+      setViewport((current) => { viewportRef.current = { ...current, translateX: next.translateX, translateY: next.translateY }; return viewportRef.current; });
     }
-    // Toolbar, menu and key zoom: back to the *new* visible center (a scrollbar may have appeared
-    // or gone), keeping the page in view.
-    const scroll = documentZoomCenterScroll(pageRect, focal,
-      documentZoomVisibleRect(canvas.getBoundingClientRect(), canvas, anchor.centerRulerInset));
-    canvas.scrollLeft += scroll.x;
-    canvas.scrollTop += scroll.y;
   }, [viewport]);
 
   const zoomCanvasAtVisibleCenter = useCallback((nextScale: number) => {
     const canvas = canvasRegionRef.current;
     const center = canvas
-      ? documentZoomClientCenter(canvas.getBoundingClientRect(), canvas, rulersVisible ? RULER_THICKNESS : 0)
+      ? documentZoomCenterAnchor(documentZoomVisibleRect(canvas.getBoundingClientRect(), canvas, rulersVisible ? RULER_THICKNESS : 0), pageRef.current?.getBoundingClientRect())
       : { x: 0, y: 0 };
     zoomCanvasAtClientPoint(nextScale, center, rulersVisible ? RULER_THICKNESS : 0);
   }, [rulersVisible, zoomCanvasAtClientPoint]);
+  useDocumentZoomFitReset(canvasRegionRef, pageRef, rulersVisible ? RULER_THICKNESS : 0, viewportRef, setViewport);
 
   const zoomCanvasFromWheelEvent = useCallback((event: Pick<globalThis.WheelEvent, "clientX" | "clientY" | "ctrlKey" | "deltaY" | "metaKey">) => {
     if (!shouldUseViewportWheelZoom(event)) {
@@ -10226,6 +10230,7 @@ export function MainWindow({
     documentTabSnapshotsRef.current.set(activeDocumentTabIdRef.current, {
       history, file, viewport: viewportRef.current,
       scrollLeft: canvas?.scrollLeft ?? 0, scrollTop: canvas?.scrollTop ?? 0,
+      stageLayout: canvas ? documentZoomStageLayout(canvas, canvas.querySelector<HTMLElement>(".page-stage")) : undefined,
       assistantViewportRect: assistantHistoryPort.getViewportRect?.(activeDocumentTabIdRef.current),
       parts: selectedNativeMoleculePartsRef.current,
       warnings: tabWarningsRef.current, saveWarnings: tabSaveWarningsRef.current,
@@ -11326,8 +11331,7 @@ export function MainWindow({
             documentTabSnapshotsRef.current.set(id, {
               history, file: openedDocumentRenumberedObjectIds(opened, resolved.document)
                 ? { ...restoredDocumentFileState(session), dirty: true } : restoredDocumentFileState(session),
-              viewport: session.view?.viewport ?? createViewportState(),
-              scrollLeft: session.view?.scrollLeft ?? 0, scrollTop: session.view?.scrollTop ?? 0, parts: [],
+              ...(session.view ? restingView(session.view) : { viewport: createViewportState(), scrollLeft: 0, scrollTop: 0 }), parts: [],
               warnings: reports.warnings,
               saveWarnings: reports.saveWarnings,
               status: `${shellOpenFailure ? `${shellOpenFailure} — ` : ""}Restored last session — ${session.displayName}${session.dirty ? " (unsaved changes)" : ""}${restoreNotice}${savePathNotice ? `. ${savePathNotice}` : ""}`
@@ -11428,7 +11432,7 @@ export function MainWindow({
         return {
           ...buildDocumentSessionEnvelope(createDocumentSessionSource(tabDocument), file, displayName, documentIsBlank(tabDocument)),
           pristine: !nonPristineTabsRef.current.has(tab.id),
-          view: { viewport: snapshot.viewport, scrollLeft: snapshot.scrollLeft, scrollTop: snapshot.scrollTop },
+          view: restingView({ viewport: snapshot.viewport, scrollLeft: snapshot.scrollLeft, scrollTop: snapshot.scrollTop }, snapshot.stageLayout),
           openWarnings,
           saveWarnings: snapshot.saveWarnings,
           nativeDocumentVersions: tabDocument.formatVersion || tabDocument.minAppVersion ? {
