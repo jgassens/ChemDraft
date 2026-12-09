@@ -21,6 +21,8 @@ mod fonts;
 mod installed_plugins;
 #[cfg(target_os = "linux")]
 mod linux_clipboard;
+#[cfg(any(target_os = "linux", test))]
+mod linux_file_drop;
 mod linux_session_end;
 #[cfg(any(target_os = "linux", test))]
 mod linux_startup;
@@ -32,12 +34,15 @@ mod macos_single_instance;
 mod main_window_placement;
 mod monitor_query;
 mod naming_engine;
+#[cfg(any(target_os = "linux", test))]
+mod native_dialog_parent;
 mod network_error;
 #[cfg(test)]
 mod network_test_http;
 mod ocsr_engine;
 mod opsin;
 mod palette_first_paint;
+mod palette_fit_math;
 mod palette_map_pin;
 mod panel_full_size;
 mod panel_window;
@@ -88,6 +93,7 @@ use std::{
 };
 
 use download_diagnosis::diagnose_download_host;
+use panel_window_frame::{toolset_content_placement, toolset_position_in_work_area};
 use plugin_starter::plugin_starter_computer;
 use tauri::{
     menu::{CheckMenuItem, Menu, MenuItem, MenuItemKind, PredefinedMenuItem, Submenu},
@@ -1514,12 +1520,10 @@ pub fn run() {
         .register_uri_scheme_protocol("tauri", installed_plugins::handle_tauri_request);
     let dialogs = tauri_plugin_dialog::init();
     // Every Linux build wraps the dialog plugin: message prompts need a parent (rfd drops it), and
-    // AppImage builds also take over the file pickers.
+    // the file pickers hold one app-wide chooser slot per request and are made transient for the
+    // window that asked (rfd drops that parent too; see native_dialog_parent.rs).
     #[cfg(target_os = "linux")]
-    let builder = builder.plugin(appimage_dialogs::AppImageDialogs {
-        inner: dialogs,
-        appimage: is_appimage,
-    });
+    let builder = builder.plugin(appimage_dialogs::AppImageDialogs { inner: dialogs });
     #[cfg(not(target_os = "linux"))]
     let builder = builder.plugin(dialogs);
     let builder = builder
@@ -1817,6 +1821,22 @@ pub fn run() {
             let Some(toolset_id) = toolset_id_for_window_label(app, window.label()) else {
                 return;
             };
+
+            // Linux: GDK's integer scale changed (Tao's only scale event there). Its absence across
+            // a display scale change shows that GDK never saw that change.
+            #[cfg(target_os = "linux")]
+            if let WindowEvent::ScaleFactorChanged { scale_factor, .. } = event {
+                if palette_frame_log_enabled() {
+                    if let Some(palette) = app.get_webview_window(window.label()) {
+                        let webview: &tauri::Webview<_> = palette.as_ref();
+                        palette_scale_log(
+                            webview,
+                            "scale-changed",
+                            format!("event_scale={scale_factor}"),
+                        );
+                    }
+                }
+            }
 
             // Linux X11: a window manager placing a palette it just mapped again is undone, and
             // never saved, even while a restore keeps the suspension active.
@@ -3379,8 +3399,13 @@ fn restore_utility_labels<R: Runtime>(
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .hidden_position(&label);
             let fitted = toolset_fit::with_memory(|memory| memory.is_fitted(&label));
+            // Linux: a fixed palette comes back at the frame it had when the dialog hid it, even one
+            // ChemDraft fitted earlier (GitHub #304: Main came back somewhere else after the
+            // page-size question at 150%). Only an unreachable title still recovers.
+            let keep_hidden_frame =
+                restore_keeps_hidden_frame(cfg!(target_os = "linux"), resizable, hidden_at);
             let mut title_reachable = None;
-            let refit = restore_refits_toolset(resizable, fitted, || {
+            let refit = restore_refits_toolset(resizable, fitted && !keep_hidden_frame, || {
                 let reachable = toolset_grip_rail_reachable(app, &window, hidden_at);
                 title_reachable = Some(reachable);
                 reachable
@@ -3388,8 +3413,8 @@ fn restore_utility_labels<R: Runtime>(
             if palette_frame_log_enabled() {
                 palette_frame_log(format_args!(
                     "restore label={label} path=dialog-end hidden_at={hidden_at:?} live={:?} \
-                     resizable={resizable} fitted={fitted} title_reachable={title_reachable:?} \
-                     refit={refit}",
+                     resizable={resizable} fitted={fitted} keep_hidden_frame={keep_hidden_frame} \
+                     title_reachable={title_reachable:?} refit={refit}",
                     window
                         .outer_position()
                         .ok()
@@ -3410,6 +3435,22 @@ fn restore_utility_labels<R: Runtime>(
                 hidden_at.map(Into::into),
                 "dialog-end",
             );
+            // X11/XWayland: a palette that keeps its pre-hide frame holds it through any placement
+            // the window manager makes as it maps it again (centered, cascaded, or a late one after
+            // an earlier move back), not only its clamp (GitHub #304; QN-08). The same pin and the
+            // same looks after the show do it; a grip-rail drag ends the pin at once
+            // (window_drag::start). The pin exists only where pin_palette_for_map made one: on
+            // X11/XWayland, with the pre-hide grip rail reachable.
+            if keep_hidden_frame && !refit {
+                let marked = palette_map_pin::with_pins(|pins| {
+                    pins.mark_dialog_restore(&label, std::time::Instant::now())
+                });
+                if marked {
+                    palette_frame_log(format_args!(
+                        "pin label={label} path=dialog-end dialog-restore"
+                    ));
+                }
+            }
         }
         if dialog_windows::is_dialog_label(&label) {
             dialog_windows::mark_transient(&label);
@@ -3421,7 +3462,8 @@ fn restore_utility_labels<R: Runtime>(
         } else {
             if toolset_id_for_window_label(app, &label).is_some() {
                 buffer_utility_recovery_position(&window);
-                // X11: a palette mapped again at the clamp of its pin may get no Moved event.
+                // X11: a palette mapped again at the clamp of its pin, or after a dialog anywhere
+                // else, may get no Moved event.
                 correct_pinned_palette_after_map(&window, "dialog-end");
             }
             if dialog_windows::is_dialog_label(&label) {
@@ -7232,10 +7274,10 @@ fn toolset_popover_window_label(toolset_id: &str) -> String {
     format!("toolset-popover-{}", toolset_id.replace('.', "-"))
 }
 
-/// The window a popover stacks above on Linux: the palette that opened it, since every palette
-/// opens and prewarms popovers under its own toolset id. The canvas's E/Z popover has no palette,
-/// and a palette may be gone; both fall back to the document window, the builder's parent.
-#[cfg(any(target_os = "linux", test))]
+/// The window that owns a popover: the palette that opened it, since every palette opens and
+/// prewarms popovers under its own toolset id. The canvas's E/Z popover has no palette, and a
+/// palette may be gone; both fall back to the document window, the builder's parent. On Linux the
+/// popover stacks above it; on every host the monitor query reads the anchor's scale from it.
 fn toolset_popover_owner_label(toolset_id: &str, window_exists: impl Fn(&str) -> bool) -> String {
     let palette = toolset_window_label(toolset_id);
     if window_exists(&palette) {
@@ -7472,8 +7514,8 @@ fn tooltip_physical_size(
 ) -> Option<tauri::PhysicalSize<u32>> {
     let (width, height) = tooltip_content_size(width, height)?;
     Some(tauri::PhysicalSize::new(
-        physical_extent_covering(width, scale),
-        physical_extent_covering(height, scale),
+        palette_fit_math::physical_extent_covering(width, scale),
+        palette_fit_math::physical_extent_covering(height, scale),
     ))
 }
 
@@ -7901,9 +7943,13 @@ fn resize_toolset_window(
         .ok_or("The tool palette's monitor is unavailable.")?;
     let area = monitor_logical_work_area(&monitor);
     // Only Linux builds use native Wayland (uses_native_wayland is false elsewhere). The compositor
-    // places the window, so cap both sides to the work area and leave the position alone.
+    // places the window, so leave the position alone. Like every other platform, a fixed palette
+    // keeps its natural width even when that is wider than the work area (owner rule: a toolbar is
+    // never shrunk or given a scrollbar; it runs off the screen and the user drags it). Only the
+    // height is capped, as toolset_content_placement does.
     if utility_window::uses_native_wayland(app)? {
-        let size = tauri::LogicalSize::new(width.min(area.width), height.min(area.height));
+        let (width, height) = panel_window_frame::toolset_logical_size((width, height), area);
+        let size = tauri::LogicalSize::new(width, height);
         let scale = window.scale_factor().map_err(|error| error.to_string())?;
         window.set_size(size).map_err(|error| error.to_string())?;
         return Ok(Some(size.to_physical(scale)));
@@ -7961,6 +8007,19 @@ fn resize_toolset_window(
             })
     {
         placement.position = source;
+    }
+    // Linux: the CSS size the page measured and the physical frame this fit gives it.
+    #[cfg(target_os = "linux")]
+    if palette_frame_log_enabled() {
+        palette_scale_log(
+            webview,
+            "content-fit",
+            format!(
+                "css_size=({width}, {height}) monitor_scale={scale} window_scale={window_scale} \
+                 origin={origin:?} placement_position={:?} placement_size={:?}",
+                placement.position, placement.size
+            ),
+        );
     }
     // A move made only to fit the work area is not saved as the user's position (B9).
     let plan = toolset_fit::plan_fit(
@@ -8044,99 +8103,6 @@ fn toolset_grip_rail_in_physical_work_area(
         f64::from(area.size.height),
     )
     .contains_grip_rail_at_scale(f64::from(position.0), f64::from(position.1), window_scale)
-}
-
-fn toolset_content_placement(
-    position: (i32, i32),
-    size: (f64, f64),
-    scale: f64,
-    area: ScreenRect,
-    physical_size: Option<tauri::PhysicalSize<u32>>,
-) -> panel_window_frame::Placement {
-    let position =
-        logical_toolset_position_from_physical(f64::from(position.0), f64::from(position.1), scale);
-    let (width, height, size) = if let Some(physical) = physical_size {
-        // Windows content arrives in device pixels at the webview's ratio. The monitor scale
-        // is still the conversion for placement. Cap against the current monitor in case it
-        // changed since the page measured the work area.
-        let height = physical.height.min((area.height * scale).round() as u32);
-        (
-            f64::from(physical.width) / scale,
-            f64::from(height) / scale,
-            (physical.width, height),
-        )
-    } else {
-        // A fixed palette keeps its measured width on every platform, even one wider than the work
-        // area (owner decision, 1.2.3): on Linux the Main toolbar is not narrowed to the screen or
-        // given a sideways scrollbar. It may run off the screen's edge, and the user drags it.
-        let (width, height) = (size.0, size.1.min(area.height));
-        // Linux: round the physical size up, never to nearest. At a fractional scale rounding could
-        // leave the window a fraction of a CSS pixel smaller than the content it was asked to fit,
-        // and WebKitGTK then shows a scrollbar (GitHub #304, 150%).
-        #[cfg(target_os = "linux")]
-        let physical = (
-            physical_extent_covering(width, scale),
-            physical_extent_covering(height, scale),
-        );
-        #[cfg(not(target_os = "linux"))]
-        let physical = {
-            let size = tauri::LogicalSize::new(width, height).to_physical::<u32>(scale);
-            (size.width, size.height)
-        };
-        (width, height, physical)
-    };
-    let position = toolset_position_in_work_area(position, width, height, area);
-    let position = tauri::LogicalPosition::new(position.x, position.y).to_physical::<i32>(scale);
-    panel_window_frame::Placement {
-        position: (position.x, position.y),
-        size,
-        scale,
-    }
-}
-
-/// Rounding slack for a product that should be a whole number of pixels: binary floating point can
-/// land a hair above it, which must not round up a whole extra pixel.
-const PIXEL_ROUNDING_EPSILON: f64 = 1e-6;
-
-/// The smallest whole number of physical pixels that covers `logical` CSS pixels at `scale`.
-/// Linux content fit uses it so a palette window is never a fraction of a pixel short of its
-/// content (GitHub #304).
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn physical_extent_covering(logical: f64, scale: f64) -> u32 {
-    let scale = if scale.is_finite() && scale > 0.0 {
-        scale
-    } else {
-        1.0
-    };
-    if !logical.is_finite() || logical <= 0.0 {
-        return 0;
-    }
-    let physical = (logical * scale - PIXEL_ROUNDING_EPSILON).ceil().max(1.0);
-    if physical >= f64::from(u32::MAX) {
-        u32::MAX
-    } else {
-        physical as u32
-    }
-}
-
-/// The smallest whole number of GTK (logical) units that covers `physical` pixels at GTK's window
-/// `scale`. GTK3 scales are whole numbers, so this only differs from rounding at scale 3 and up
-/// (1966 / 3 = 655.33 rounds to 655, 1965 pixels: one short).
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn logical_extent_covering(physical: u32, scale: f64) -> i32 {
-    let scale = if scale.is_finite() && scale > 0.0 {
-        scale
-    } else {
-        1.0
-    };
-    let logical = (f64::from(physical) / scale - PIXEL_ROUNDING_EPSILON)
-        .ceil()
-        .max(1.0);
-    if logical >= f64::from(i32::MAX) {
-        i32::MAX
-    } else {
-        logical as i32
-    }
 }
 
 /// Pre-build the single shared floating tooltip window, hidden. Palettes can't paint a tooltip
@@ -9399,13 +9365,85 @@ fn palette_frame_log_enabled() -> bool {
     palette_focus_env_log_enabled()
 }
 
+/// When the first palette-frame line was written. Every line ends with the milliseconds since then,
+/// so the time between a show, the window manager's placement and a save can be read off the log.
+static PALETTE_FRAME_LOG_START: std::sync::LazyLock<std::time::Instant> =
+    std::sync::LazyLock::new(std::time::Instant::now);
+
 /// One line per palette move on a restore or re-show (a dialog ending, View ▸ Toolbars, a window
 /// manager placement): which path, the frame it read, the fit memory, whether the title strip was
-/// reachable, and the old and new position. Off by default.
+/// reachable, and the old and new position, then `t=<ms>`. Off by default.
 fn palette_frame_log(message: std::fmt::Arguments<'_>) {
     if palette_frame_log_enabled() {
-        eprintln!("[palette-frame] {message}");
+        eprintln!(
+            "[palette-frame] {message} t={}ms",
+            PALETTE_FRAME_LOG_START.elapsed().as_millis()
+        );
     }
+}
+
+/// Linux: one `scale` line per call with every scale a palette's frame depends on (only with
+/// CHEMDRAFT_PALETTE_FOCUS_LOG=1). On KDE XWayland at 150% palettes opened at 1x frames around
+/// 1.5x content, and positions saved there came back multiplied by 1.5 (Linux VM, 1.2.3). Tao's
+/// window and monitor scales on Linux are GDK's integer scale (tao window.rs, monitor.rs), and
+/// ChemDraft sizes and saves frames by them; nothing here reads a fractional scale. This line shows
+/// what GDK, GTK's font DPI and WebKitGTK each report, next to the frame, so the next run shows
+/// which of them the 1.5 comes from. Read on the main thread, after `detail` (the caller's own
+/// figures) was taken.
+#[cfg(target_os = "linux")]
+fn palette_scale_log<R: Runtime>(webview: &tauri::Webview<R>, path: &'static str, detail: String) {
+    let window = webview.window();
+    let _ = webview.with_webview(move |platform| {
+        use gtk::prelude::{GtkSettingsExt, WidgetExt};
+        use webkit2gtk::WebViewExt;
+
+        let view = platform.inner();
+        let label = window.label();
+        let tao_window_scale = window.scale_factor().ok();
+        let monitor = monitor_query::current_monitor(&window).ok().flatten();
+        let tao_monitor_scale = monitor.as_ref().map(tauri::Monitor::scale_factor);
+        let bounds = monitor.as_ref().map(|monitor| {
+            let (position, size) = (monitor.position(), monitor.size());
+            (position.x, position.y, size.width, size.height)
+        });
+        let work_area = monitor.as_ref().map(|monitor| {
+            let area = monitor.work_area();
+            (
+                area.position.x,
+                area.position.y,
+                area.size.width,
+                area.size.height,
+            )
+        });
+        let gdk_window_scale = window.gtk_window().ok().map(|native| native.scale_factor());
+        let webview_widget_scale = view.scale_factor();
+        let webview_zoom = view.zoom_level();
+        // GTK keeps the Xft DPI in 1024ths of a dot per inch: 96 is 1x, 144 is 1.5x.
+        let xft_dpi =
+            gtk::Settings::default().map(|settings| f64::from(settings.gtk_xft_dpi()) / 1024.0);
+        let gdk_scale = std::env::var("GDK_SCALE").ok();
+        let gdk_dpi_scale = std::env::var("GDK_DPI_SCALE").ok();
+        let outer_position = window
+            .outer_position()
+            .ok()
+            .map(|position| (position.x, position.y));
+        let outer_size = window
+            .outer_size()
+            .ok()
+            .map(|size| (size.width, size.height));
+        let inner_size = window
+            .inner_size()
+            .ok()
+            .map(|size| (size.width, size.height));
+        palette_frame_log(format_args!(
+            "scale label={label} path={path} {detail} tao_window_scale={tao_window_scale:?} \
+             tao_monitor_scale={tao_monitor_scale:?} gdk_window_scale={gdk_window_scale:?} \
+             webview_widget_scale={webview_widget_scale} webview_zoom={webview_zoom} \
+             xft_dpi={xft_dpi:?} GDK_SCALE={gdk_scale:?} GDK_DPI_SCALE={gdk_dpi_scale:?} \
+             monitor={bounds:?} work_area={work_area:?} outer_position={outer_position:?} \
+             outer_size={outer_size:?} inner_size={inner_size:?}"
+        ));
+    });
 }
 
 fn agent_bridge_status_from<I, S>(env_value: Option<&str>, args: I) -> AgentBridgeStatus
@@ -12368,7 +12406,23 @@ fn ensure_toolset_window<R: Runtime>(
         });
     }
     #[cfg(target_os = "linux")]
-    utility_window::set_visible(&window, true)?;
+    {
+        utility_window::set_visible(&window, true)?;
+        // X11: the first map is judged like a re-show, and starts the creation pin's clock.
+        correct_pinned_palette_after_map(&window, "creation");
+        if palette_frame_log_enabled() {
+            let webview: &tauri::Webview<R> = window.as_ref();
+            palette_scale_log(
+                webview,
+                "creation",
+                format!(
+                    "requested_logical_size=({width}, {height}) \
+                     requested_logical_position=({}, {})",
+                    position.x, position.y
+                ),
+            );
+        }
+    }
     #[cfg(windows)]
     {
         let target = window.clone();
@@ -12899,24 +12953,6 @@ fn monitor_logical_work_area(monitor: &tauri::Monitor) -> ScreenRect {
     let origin = area.position.to_logical::<f64>(scale);
     let size = area.size.to_logical::<f64>(scale);
     ScreenRect::new(origin.x, origin.y, size.width, size.height)
-}
-
-fn toolset_position_in_work_area(
-    position: ToolsetWindowPosition,
-    width: f64,
-    height: f64,
-    area: ScreenRect,
-) -> ToolsetWindowPosition {
-    // A palette the user left partly off-screen keeps its place while its grip rail (and the
-    // close control at its top) can still be grabbed.
-    if area.contains_grip_rail(position.x, position.y) {
-        return position;
-    }
-    // Pin oversized palettes to the top-left of the work area.
-    ToolsetWindowPosition {
-        x: position.x.min(area.x + area.width - width).max(area.x),
-        y: position.y.min(area.y + area.height - height).max(area.y),
-    }
 }
 
 fn inspector_frame_in_work_area(
@@ -13561,6 +13597,18 @@ fn restore_refits_toolset(
     resizable || fitted || !grip_rail_reachable()
 }
 
+/// Whether restoring a palette after a dialog keeps the frame it had when the dialog hid it, rather
+/// than re-placing a palette ChemDraft fitted earlier from the user's saved frame (B9).
+///
+/// Linux only, and only for a fixed-content palette whose pre-hide position is known: there the
+/// re-place could put the Main toolbar somewhere other than where the user last saw it (GitHub
+/// #304). The work area did not change for the dialog, and the next content fit still runs the B9
+/// return when it does. macOS and Windows keep the re-place they always had. A palette whose title
+/// is unreachable still recovers (restore_refits_toolset).
+fn restore_keeps_hidden_frame(linux: bool, resizable: bool, hidden_at: Option<(i32, i32)>) -> bool {
+    linux && !resizable && hidden_at.is_some()
+}
+
 /// What a pinned palette's positions are judged against (palette_map_pin::Layout): its outer frame,
 /// the monitors' work areas as they are now, and what the grip-rail test needs.
 struct PalettePinFrame {
@@ -13681,8 +13729,12 @@ fn palette_position_to_keep_at<R: Runtime>(
 /// clamp puts its pin, the map may report no move (the frame was clamped by an earlier map and the
 /// move back was lost when it was hidden): move it back instead of waiting for a Moved event. The
 /// show is queued on the GTK main loop, so on Linux the frame is judged from that loop once the
-/// palette is mapped (palette_map_pin::after_map_step), not before the map has happened. A no-op
-/// for an unpinned palette, and so on macOS, Windows and native Wayland.
+/// palette is mapped (palette_map_pin::after_map_step), not before the map has happened. The first
+/// look that sees it mapped starts the pin's clock, and the looks go on while the pin lives: KWin's
+/// placement can come long after GTK reports the requested position. A dialog-restore pin
+/// (palette_map_pin::MapPins::mark_dialog_restore) is moved back from any position the window
+/// manager settles it at, not only the clamp. A no-op for an unpinned palette, and so on macOS,
+/// Windows and native Wayland.
 fn correct_pinned_palette_after_map<R: Runtime>(
     window: &tauri::WebviewWindow<R>,
     path: &'static str,
@@ -13692,13 +13744,20 @@ fn correct_pinned_palette_after_map<R: Runtime>(
         let target = window.clone();
         let _ = window.run_on_main_thread(move || {
             let started = std::time::Instant::now();
+            let mut looks = palette_map_pin::AfterMapLooks::default();
             let _ = gtk::glib::timeout_add_local(palette_map_pin::AFTER_MAP_INTERVAL, move || {
                 use gtk::prelude::WidgetExt;
 
                 let mapped = target
                     .gtk_window()
                     .is_ok_and(|native| native.is_mapped() && native.is_visible());
-                if look_at_pinned_palette_after_map(&target, mapped, started.elapsed(), path) {
+                if look_at_pinned_palette_after_map(
+                    &target,
+                    mapped,
+                    &mut looks,
+                    started.elapsed(),
+                    path,
+                ) {
                     gtk::glib::ControlFlow::Continue
                 } else {
                     gtk::glib::ControlFlow::Break
@@ -13709,32 +13768,47 @@ fn correct_pinned_palette_after_map<R: Runtime>(
     #[cfg(not(target_os = "linux"))]
     {
         let mapped = window.is_visible().unwrap_or(false);
-        let _ = look_at_pinned_palette_after_map(window, mapped, std::time::Duration::ZERO, path);
+        let _ = look_at_pinned_palette_after_map(
+            window,
+            mapped,
+            &mut palette_map_pin::AfterMapLooks::default(),
+            std::time::Duration::ZERO,
+            path,
+        );
     }
 }
 
 /// One look at a pinned palette just shown again ([`correct_pinned_palette_after_map`]): moves it
-/// back when it is mapped at its pin's clamp. Returns whether to look again later.
+/// back when it is mapped at its pin's clamp (or, for a dialog-restore pin, anywhere else). `looks` is what this run's earlier looks saw. Returns
+/// whether to look again later: while the pin lives and the palette stays shown.
 fn look_at_pinned_palette_after_map<R: Runtime>(
     window: &tauri::WebviewWindow<R>,
     mapped: bool,
+    looks: &mut palette_map_pin::AfterMapLooks,
     elapsed: std::time::Duration,
     path: &str,
 ) -> bool {
     let label = window.label();
     let now = std::time::Instant::now();
     let pinned = palette_map_pin::with_pins(|pins| pins.target(label, now)).is_some();
-    match palette_map_pin::after_map_step(pinned, mapped, elapsed) {
+    match palette_map_pin::after_map_step(pinned, mapped, looks.seen_mapped(), elapsed) {
         palette_map_pin::AfterMapStep::Wait => return true,
         palette_map_pin::AfterMapStep::Stop => return false,
         palette_map_pin::AfterMapStep::Check => {}
     }
-    let webview: &tauri::Webview<R> = window.as_ref();
-    let native = webview.window();
-    let (Ok(live), Some(frame)) = (window.outer_position(), PalettePinFrame::read(&native)) else {
+    let Ok(live) = window.outer_position() else {
         return false;
     };
     let live = (live.x, live.y);
+    // Also starts the pin's clock at the first look. Monitors are read only for a frame to judge.
+    if !palette_map_pin::with_pins(|pins| pins.mapped_look(label, live, looks, now)) {
+        return true;
+    }
+    let webview: &tauri::Webview<R> = window.as_ref();
+    let native = webview.window();
+    let Some(frame) = PalettePinFrame::read(&native) else {
+        return false;
+    };
     let due = frame.judge(|layout| {
         palette_map_pin::with_pins(|pins| pins.correction_due(label, live, layout, now))
     });
@@ -13745,7 +13819,7 @@ fn look_at_pinned_palette_after_map<R: Runtime>(
              after={elapsed:?}"
         ));
     }
-    false
+    true
 }
 
 /// X11/XWayland: hold a palette that is about to be mapped again at the position it must keep
@@ -13804,13 +13878,30 @@ fn pin_palette_for_map<R: Runtime>(
 /// (palette_map_pin). If so the palette is moved back to its pin, and the caller must not save the
 /// position. Only a position where the window manager's clamp would put the pinned frame counts;
 /// anywhere else is a real move (a drag, or a window-manager move the user asked for), which ends
-/// the pin and is saved as usual. A pin whose title strip can no longer be grabbed on the current
+/// the pin and is saved as usual. A dialog-restore pin counts any position but its target as the
+/// map's (palette_map_pin::MapPins::mark_dialog_restore); a grip-rail drag ends it first. A pin whose title strip can no longer be grabbed on the current
 /// monitors is dropped rather than restored, so the usual handling keeps the palette reachable.
 /// Unpinned palettes, and every palette off Linux X11, report false.
 fn palette_moved_by_map<R: Runtime>(window: &tauri::Window<R>) -> bool {
     let label = window.label();
     let now = std::time::Instant::now();
     if palette_map_pin::with_pins(|pins| pins.target(label, now)).is_none() {
+        // A Moved event just after a pin expired by itself is handled as usual and may be saved:
+        // log it, so a window manager placement that came too late shows in the log. Only Linux
+        // X11 pins palettes.
+        let expired = if cfg!(target_os = "linux") && palette_frame_log_enabled() {
+            palette_map_pin::with_pins(|pins| pins.expired_pin(label, now))
+        } else {
+            None
+        };
+        if let Some((pin, ago)) = expired {
+            let moved =
+                visible_toolset_physical_position(window).map(|position| (position.x, position.y));
+            palette_frame_log(format_args!(
+                "map label={label} path=after-pin-expired moved={moved:?} pin={pin:?} \
+                 expired-ago={ago:?} handled-as-usual"
+            ));
+        }
         return false;
     }
     let Some(position) = visible_toolset_physical_position(window) else {
@@ -13959,6 +14050,14 @@ fn persist_toolset_position<R: Runtime>(
     let toolset_id = toolset_id.to_string();
     let position =
         logical_toolset_position_from_physical(f64::from(physical.x), f64::from(physical.y), scale);
+    // Linux: the window manager can move a palette with no user action (KDE rescaling XWayland
+    // positions on a display scale change); this shows what was saved, from what, with which scale.
+    if cfg!(target_os = "linux") && palette_frame_log_enabled() {
+        palette_frame_log(format_args!(
+            "save-position toolset={toolset_id} physical=({}, {}) scale={scale} saved=({}, {})",
+            physical.x, physical.y, position.x, position.y
+        ));
+    }
     update_toolset_layout_state(app, move |layout_state| {
         let state = layout_state.toolsets.entry(toolset_id).or_default();
         state.x = Some(position.x);
@@ -13978,12 +14077,16 @@ fn persist_toolset_size<R: Runtime>(
         return Ok(());
     }
     let scale = window.scale_factor().map_err(|error| error.to_string())?;
-    let size = window
-        .inner_size()
-        .map_err(|error| error.to_string())?
-        .to_logical::<f64>(scale);
+    let physical = window.inner_size().map_err(|error| error.to_string())?;
+    let size = physical.to_logical::<f64>(scale);
     if size.width <= 0.0 || size.height <= 0.0 {
         return Ok(());
+    }
+    if cfg!(target_os = "linux") && palette_frame_log_enabled() {
+        palette_frame_log(format_args!(
+            "save-size toolset={toolset_id} physical=({}, {}) scale={scale} saved=({}, {})",
+            physical.width, physical.height, size.width, size.height
+        ));
     }
     let toolset_id = toolset_id.to_string();
     update_toolset_layout_state(window.app_handle(), move |layout_state| {
@@ -17850,35 +17953,6 @@ mod tests {
     }
 
     #[test]
-    fn content_fit_extents_round_up_to_cover_the_content() {
-        for scale in [1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 3.0] {
-            for logical in 1..=2000 {
-                let logical = f64::from(logical);
-                let physical = physical_extent_covering(logical, scale);
-                // Never short of the content, and never a whole pixel over it.
-                assert!(
-                    f64::from(physical) / scale + 1e-9 >= logical,
-                    "{logical} at {scale}"
-                );
-                assert!(
-                    f64::from(physical) < logical * scale + 1.0,
-                    "{logical} at {scale}"
-                );
-            }
-        }
-        // 81 CSS px at 1.25 is 101.25 px: nearest gives 101 (80.8 CSS px), covering gives 102.
-        assert_eq!(physical_extent_covering(81.0, 1.25), 102);
-        // A product a hair under a whole number is not pushed up a pixel.
-        assert_eq!(physical_extent_covering(1243.0 + 1.0 / 3.0, 1.5), 1865);
-        assert_eq!(physical_extent_covering(0.0, 1.5), 0);
-        assert_eq!(physical_extent_covering(f64::NAN, 1.5), 0);
-        // GTK units: 1966 px at GTK scale 3 needs 656 units (655 would cover only 1965 px).
-        assert_eq!(logical_extent_covering(1966, 3.0), 656);
-        assert_eq!(logical_extent_covering(1966, 2.0), 983);
-        assert_eq!(logical_extent_covering(1967, 1.0), 1967);
-    }
-
-    #[test]
     fn linux_window_menu_items_route_as_registry_commands() {
         let menu_ids = [
             WINDOW_MINIMIZE_COMMAND_ID,
@@ -19007,6 +19081,29 @@ mod tests {
         // A frame ChemDraft fitted earlier still recovers.
         expect_true(restore_refits_toolset(false, true, || true));
         expect_true(toolset_is_resizable("core.molecularInspector"));
+    }
+
+    #[test]
+    fn a_linux_palette_returns_to_its_pre_hide_frame_after_a_dialog() {
+        // With the Linux decision folded in, a fitted palette whose title is reachable keeps its
+        // frame; macOS and Windows still re-place it (restore_keeps_hidden_frame is false there).
+        for linux in [false, true] {
+            let keep = restore_keeps_hidden_frame(linux, false, Some((0, 150)));
+            expect_eq(!linux, restore_refits_toolset(false, !keep, || true));
+            expect_true(restore_refits_toolset(false, !keep, || false));
+        }
+    }
+
+    #[test]
+    fn only_linux_fixed_palettes_with_a_known_pre_hide_position_keep_it() {
+        let hidden = Some((0, 150));
+        expect_true(restore_keeps_hidden_frame(true, false, hidden));
+        // Inspectors are fitted whole on restore, on every platform.
+        expect_false(restore_keeps_hidden_frame(true, true, hidden));
+        // No frame recorded before the hide: nothing to keep.
+        expect_false(restore_keeps_hidden_frame(true, false, None));
+        // macOS and Windows are unchanged.
+        expect_false(restore_keeps_hidden_frame(false, false, hidden));
     }
 
     #[test]
