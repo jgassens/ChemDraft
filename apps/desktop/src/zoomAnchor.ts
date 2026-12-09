@@ -61,8 +61,12 @@ export function documentZoomAnchorLayout(
   };
   if ("visible" in target) {
     // Where the page and the anchored point sit with the translate taken off at the same scroll:
-    // the translate moves the page by +translate, independent of the scroll.
-    const resting = { ...page, left: page.left - translate.translateX, top: page.top - translate.translateY };
+    // the translate moves the page by +translate, independent of the scroll. Copy each field: `page`
+    // is a DOMRect in the app, whose fields are prototype getters that an object spread drops, which
+    // made width/height undefined, the scroll NaN, and the browser then scrolled to 0,0.
+    const resting = {
+      left: page.left - translate.translateX, top: page.top - translate.translateY, width: page.width, height: page.height
+    };
     const shift = documentZoomCenterScroll(resting,
       { x: focal.x - translate.translateX, y: focal.y - translate.translateY }, target.visible);
     // Scroll only: the browser would clamp to the same range.

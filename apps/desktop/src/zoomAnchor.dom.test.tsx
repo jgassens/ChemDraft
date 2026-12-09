@@ -88,9 +88,64 @@ describe("page translate after zooms, resizes and session restore", () => {
     return { canvas, page };
   }
 
-  async function wheelOut(canvas: HTMLElement, at: { x: number; y: number }) {
+  /**
+   * Browser-like `.page-stage` geometry (App.css): the page rect is a DOMRect-shaped object whose
+   * fields are prototype getters, as the app gets from getBoundingClientRect (an object spread
+   * drops them); a horizontal scrollbar takes 15px from the client height when the stage
+   * overflows; the stage moves by its reach shift; and scrollLeft/scrollTop clamp to the scroll
+   * range, snap to device pixels at `dpr`, and turn NaN into 0, as a browser does.
+   */
+  function browserGeometry(dpr = 1) {
+    const canvas = container.querySelector<HTMLElement>('[aria-label="Document workspace"]')!;
+    const page = container.querySelector<HTMLElement>(".page")!;
+    const stage = container.querySelector<HTMLElement>(".page-stage")!;
+    const css = (name: string) => parseFloat(stage.style.getPropertyValue(name)) || 0;
+    const scale = () => css("--page-scale");
+    const clientWidth = CANVAS.width - 15; // scrollbar-gutter: stable
+    const pageWidth = () => 816 * scale(), pageHeight = () => 1056 * scale();
+    const stageWidth = () => Math.max(clientWidth, 900, pageWidth() + 136);
+    const stageLeft = () => Math.max(0, -css("--page-translate-x") - (stageWidth() - pageWidth()) / 2);
+    const stageTop = () => Math.max(0, -44 - css("--page-translate-y"));
+    const pageX = () => 68 + (stageWidth() - 136 - pageWidth()) / 2;
+    // A translated page's own box adds to the scrollable overflow, as transforms do.
+    const scrollWidth = () => Math.max(clientWidth, stageLeft() + stageWidth(), stageLeft() + pageX() + css("--page-translate-x") + pageWidth());
+    const clientHeight = () => CANVAS.height - (scrollWidth() > clientWidth ? 15 : 0);
+    const stageHeight = () => Math.max(clientHeight(), 1180, pageHeight() + 120);
+    const scrollHeight = () => Math.max(clientHeight(), stageTop() + stageHeight(), stageTop() + 44 + css("--page-translate-y") + pageHeight());
+    const snap = (value: number, max: number) =>
+      Number.isFinite(value) ? Math.round(Math.min(Math.max(value, 0), Math.max(0, max)) * dpr) / dpr : 0;
+    let left = 0, top = 0;
+    Object.defineProperties(canvas, {
+      clientLeft: { value: 0 }, clientTop: { value: 0 }, clientWidth: { value: clientWidth }, clientHeight: { get: clientHeight },
+      scrollWidth: { get: scrollWidth }, scrollHeight: { get: scrollHeight },
+      scrollLeft: { get: () => left, set: (value: number) => { left = snap(value, scrollWidth() - clientWidth); }, configurable: true },
+      scrollTop: { get: () => top, set: (value: number) => { top = snap(value, scrollHeight() - clientHeight()); }, configurable: true }
+    });
+    Object.defineProperties(stage, {
+      offsetWidth: { get: stageWidth }, offsetHeight: { get: stageHeight }, offsetLeft: { get: stageLeft }, offsetTop: { get: stageTop }
+    });
+    class Rect {
+      constructor(private readonly l: number, private readonly t: number, private readonly w: number, private readonly h: number) {}
+      get left() { return this.l; } get top() { return this.t; } get width() { return this.w; } get height() { return this.h; }
+      get x() { return this.l; } get y() { return this.t; } get right() { return this.l + this.w; } get bottom() { return this.t + this.h; }
+      toJSON() { return {}; }
+    }
+    canvas.getBoundingClientRect = () => new Rect(CANVAS.left, CANVAS.top, CANVAS.width, CANVAS.height) as unknown as DOMRect;
+    page.getBoundingClientRect = () => new Rect(
+      CANVAS.left + stageLeft() + pageX() + css("--page-translate-x") - left,
+      CANVAS.top + stageTop() + 44 + css("--page-translate-y") - top, pageWidth(), pageHeight()) as unknown as DOMRect;
+    /** The page point at a client point, in page units. */
+    const pagePointAt = (client: { x: number; y: number }) => {
+      const rect = page.getBoundingClientRect();
+      return { x: (client.x - rect.left) / viewport().scale, y: (client.y - rect.top) / viewport().scale };
+    };
+    const visibleCentre = () => ({ x: CANVAS.left + clientWidth / 2, y: CANVAS.top + clientHeight() / 2 });
+    return { canvas, page, pagePointAt, centrePoint: () => pagePointAt(visibleCentre()) };
+  }
+
+  async function wheelOut(canvas: HTMLElement, at: { x: number; y: number }, deltaY = 100) {
     await act(async () => {
-      canvas.dispatchEvent(new WheelEvent("wheel", { ctrlKey: true, deltaY: 100, clientX: at.x, clientY: at.y, bubbles: true, cancelable: true }));
+      canvas.dispatchEvent(new WheelEvent("wheel", { ctrlKey: true, deltaY, clientX: at.x, clientY: at.y, bubbles: true, cancelable: true }));
     });
   }
   const command = (commandId: string) =>
@@ -123,6 +178,67 @@ describe("page translate after zooms, resizes and session restore", () => {
       expect(viewport().translateX).not.toBe(0);
     }
   }, 30_000);
+
+  /** Within 1 CSS px at the current scale. */
+  function expectSamePoint(actual: { x: number; y: number }, expected: { x: number; y: number }, label: string) {
+    const scale = viewport().scale;
+    expect(Math.abs(actual.x - expected.x) * scale, `${label} x`).toBeLessThanOrEqual(1);
+    expect(Math.abs(actual.y - expected.y) * scale, `${label} y`).toBeLessThanOrEqual(1);
+  }
+
+  for (const dpr of [1, 1.5, 3]) {
+    it(`toolbar zoom-in 100 -> 125 -> 150 -> 200 -> 300 keeps the visible-centre page point (dpr ${dpr})`, async () => {
+      await mount("Start");
+      const { canvas, centrePoint } = browserGeometry(dpr);
+      const start = centrePoint();
+      for (const expected of [1.25, 1.5, 2, 3]) {
+        await command("view.zoomIn");
+        expect(viewport().scale).toBeCloseTo(expected, 9);
+        expectSamePoint(centrePoint(), start, `${expected * 100}%`);
+      }
+      expect(canvas.scrollLeft).toBeGreaterThan(0);
+      expect(canvas.scrollTop).toBeGreaterThan(0);
+      // Zoom-out still brings the page back to its resting place once it fits.
+      for (let step = 0; step < 4; step += 1) await command("view.zoomOut");
+      expect(viewport()).toMatchObject({ scale: 1, translateX: 0, translateY: 0 });
+      expectSamePoint(centrePoint(), start, "back at 100%");
+    }, 30_000);
+  }
+
+  it("typed zoom 100 -> 400 keeps the visible-centre page point", async () => {
+    await mount("Start");
+    const { centrePoint } = browserGeometry(1.5);
+    const start = centrePoint();
+    await command("view.zoomPercent.400");
+    expect(viewport().scale).toBe(4);
+    expectSamePoint(centrePoint(), start, "400%");
+  }, 30_000);
+
+  it("typed zoom 25 -> 400 brings the page centre (the anchor while the centre is off the page) to the visible centre", async () => {
+    await mount("Start");
+    const { centrePoint } = browserGeometry(1.5);
+    await command("view.zoomPercent.25");
+    expect(viewport().scale).toBe(0.25);
+    await command("view.zoomPercent.400");
+    expect(viewport().scale).toBe(4);
+    expectSamePoint(centrePoint(), { x: 408, y: 528 }, "400%");
+  }, 30_000);
+
+  for (const dpr of [1.5, 3]) {
+    it(`ten wheel notches in and ten out do not creep at dpr ${dpr}`, async () => {
+      await mount("Start");
+      const { canvas, pagePointAt } = browserGeometry(dpr);
+      await command("view.zoomPercent.200");
+      const pointer = { x: 700.3, y: 400.7 };
+      const start = pagePointAt(pointer);
+      for (let notch = 0; notch < 10; notch += 1) await wheelOut(canvas, pointer, -50);
+      expect(viewport().scale).toBeCloseTo(2 * Math.exp(1), 6);
+      expectSamePoint(pagePointAt(pointer), start, "after ten in");
+      for (let notch = 0; notch < 10; notch += 1) await wheelOut(canvas, pointer, 50);
+      expect(viewport().scale).toBeCloseTo(2, 6);
+      expectSamePoint(pagePointAt(pointer), start, "after ten out");
+    }, 30_000);
+  }
 
   it("a window resize sets the translate back to 0 where the page fits", async () => {
     await mount("Start");

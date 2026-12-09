@@ -371,3 +371,24 @@ describe("documentZoomAnchorLayout without layout", () => {
       .toEqual({ scrollLeft: 580, scrollTop: 490, translateX: 0, translateY: 0 });
   });
 });
+
+describe("documentZoomAnchorLayout with a DOMRect-shaped page", () => {
+  // getBoundingClientRect returns a DOMRect, whose fields are prototype getters: an object spread
+  // drops them. The centre path once spread it, scrolled to NaN, and the browser went to 0,0.
+  class GetterRect {
+    constructor(private readonly l: number, private readonly t: number, private readonly w: number, private readonly h: number) {}
+    get left() { return this.l; } get top() { return this.t; } get width() { return this.w; } get height() { return this.h; }
+  }
+  it("a zoom about the visible centre scrolls by the same amount as for a plain rect", () => {
+    const canvas = { scrollLeft: 0, scrollTop: 0, scrollWidth: 1768, scrollHeight: 2232, clientWidth: 1635, clientHeight: 925 };
+    const stage = { offsetWidth: 1768, offsetHeight: 2232, offsetLeft: 0, offsetTop: 0 };
+    const visible = { left: 0, top: 0, width: 1635, height: 925 };
+    const focal = { x: 884, y: 896 };
+    const plain = documentZoomAnchorLayout(canvas, stage, { left: 68, top: 44, width: 1632, height: 2112 }, focal, { visible },
+      { translateX: 0, translateY: 0 });
+    const fromGetters = documentZoomAnchorLayout(canvas, stage, new GetterRect(68, 44, 1632, 2112), focal, { visible },
+      { translateX: 0, translateY: 0 });
+    expect(plain).toEqual({ scrollLeft: 66.5, scrollTop: 433.5, translateX: 0, translateY: 0 });
+    expect(fromGetters).toEqual(plain);
+  });
+});
