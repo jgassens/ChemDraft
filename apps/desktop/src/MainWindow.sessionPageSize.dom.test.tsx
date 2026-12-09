@@ -417,7 +417,11 @@ describe.each(["macos", "windows", "linux"] as const)("Page Size while a canvas 
     expect(molecules(mounted)).toHaveLength(1);
     const moleculeId = molecules(mounted)[0]!.id;
     expect(chemistryOf(mounted).moleculeIds).toEqual([moleculeId]);
-    const rotation = (document: ChemDraftDocument) => molecules(document).find(object => object.id === moleculeId)!.transform.rotationDegrees;
+    const rotation = (document: ChemDraftDocument) => {
+      const transform = molecules(document).find(object => object.id === moleculeId)!.transform;
+      expect(transform).toBeDefined();
+      return transform!.rotationDegrees;
+    };
     expect(rotation(mounted)).toBe(0);
     await openPageSize();
     await command("layout.rotateMolecule");
