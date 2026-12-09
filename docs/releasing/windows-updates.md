@@ -228,10 +228,10 @@ These need no installed app and no network feed.
    never name the per-user installer or the offline installer.
 3. To rebuild a feed from an installer and its `.sig`, use the generator's real options
    (`tools/release/windows-update-manifest.ts`). Notes are optional and come from any file you name
-   with `--notes`; `--out` picks the output file (here, `latest.json` in the current folder):
+   with `--notes`; `--out` picks the output file. Write it outside the checkout (here, `../latest.check.json`, a sibling of the repo folder): pnpm runs the script from the repository root, and `latest.json` there is the live per-user feed, so it must not be overwritten:
 
    ```text
-   pnpm release:windows-manifest --version X.Y.Z --installer path/to/ChemDraft_X.Y.Z_x64-setup.exe --out latest.json
+   pnpm release:windows-manifest --version X.Y.Z --installer path/to/ChemDraft_X.Y.Z_x64-setup.exe --out ../latest.check.json
    ```
 
    The `url` in a generated feed always points at the GitHub release `vX.Y.Z`. The generator has no
