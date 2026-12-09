@@ -96,7 +96,15 @@ export interface CdxmlExportOptions {
   creationProgram?: string;
   /** CDXML saves embed by default; interchange CDX explicitly disables this. */
   embedNativePayload?: boolean;
+  /** The commit owner of each electron mark, one mark-id map per page in exported page order. The codec
+   * cannot run the commit rule (document-workflow-core depends on this package), so callers hand it in.
+   * A lone pair's explicit atom link is written for its owner only when the two agree; in every other
+   * case, and without a map, the link is written as stored. */
+  electronMarkOwners?: ReadonlyArray<ElectronMarkOwners>;
 }
+
+/** One page's commit owners by mark id; `undefined` means the mark has no owner. */
+export type ElectronMarkOwners = ReadonlyMap<string, { objectId: string; atomId: string } | undefined>;
 
 export interface CdxmlExportResult {
   contents: string;
@@ -360,6 +368,8 @@ interface VisibleExportContext {
   radicalMarks?: StandardRadicalMarkPageIndex;
   /** Atom ids of each molecule, built on a molecule's first lone-pair check (moleculeHasAtom). */
   atomIdSets?: Map<MoleculeObject, Set<string>>;
+  /** This page's commit owners, when the caller supplied them (CdxmlExportOptions.electronMarkOwners). */
+  electronMarkOwners?: ElectronMarkOwners;
 }
 
 interface UnknownObjectExportDiagnostics {
@@ -735,7 +745,8 @@ function exportCdxml(
     const pageBackgroundColor = normalizeRectangleColor(page.compatibility?.unknown.backgroundColor) ?? documentBackgroundColor;
     const fitted = fitVisiblePage(page,
       buildVisiblePageChildren(page, pageBackgroundColor, warnings, fonts, colors,
-        preserveReferenceIds ? reactionAllocator : createIdAllocator(pageIndex), unknownObjects), warnings,
+        preserveReferenceIds ? reactionAllocator : createIdAllocator(pageIndex), unknownObjects,
+        options.electronMarkOwners?.[pageIndex]), warnings,
       parsedDocument.pages.length === 1, sharedPrintMargins);
     // Retain an equivalent source root spelling, and use its exact numbers for later grids.
     if (pageIndex === 0 && equalPrintMargins(fitted.setup.rootAttributes.PrintMargins, sharedPrintMargins)) {
@@ -1337,8 +1348,8 @@ function restorePageOffset(page: XmlElementView, warnings: CompatibilityConversi
   }
 }
 
-function buildVisiblePageChildren(page: DocumentPage, pageBackgroundColor: string, warnings: CompatibilityConversionWarning[], fonts: CdxmlExportFonts, colors: ExportColorTable, allocator: IdAllocator, unknownObjects: UnknownObjectExportDiagnostics): string {
-  const context = createVisibleExportContext(page, pageBackgroundColor, colors, unknownObjects.format === "cdx" ? "CDX" : "CDXML", unknownObjects.embedNativePayload);
+function buildVisiblePageChildren(page: DocumentPage, pageBackgroundColor: string, warnings: CompatibilityConversionWarning[], fonts: CdxmlExportFonts, colors: ExportColorTable, allocator: IdAllocator, unknownObjects: UnknownObjectExportDiagnostics, electronMarkOwners?: ElectronMarkOwners): string {
+  const context = createVisibleExportContext(page, pageBackgroundColor, colors, unknownObjects.format === "cdx" ? "CDX" : "CDXML", unknownObjects.embedNativePayload, electronMarkOwners);
   const objectsById = new Map(page.objects.map((object) => [object.id, object]));
   const preserveSourceIds = page.objects.some(needsSourceGraphicIds);
   for (const object of page.objects) {
@@ -1739,7 +1750,12 @@ function exportLonePair(
       (mark.style.color !== undefined && !normalizeHexColorValue(mark.style.color))) return undefined;
   let attachment = "";
   if (mark.anchor.kind === "atom") {
-    const { objectId, atomId } = mark.anchor;
+    // An explicit link is written for its commit owner when the caller's owner confirms it. Every other
+    // case (no map, no owner, a different atom) keeps the stored link: today the commit owner of an
+    // explicit link to a live atom is that atom, so the bytes are the same either way.
+    const owner = mark.atomAssociation === "explicit" ? context.electronMarkOwners?.get(mark.id) : undefined;
+    const confirmed = owner && owner.objectId === mark.anchor.objectId && owner.atomId === mark.anchor.atomId;
+    const { objectId, atomId } = confirmed ? owner : mark.anchor;
     const molecule = objectId && objects.get(objectId);
     if (!atomId || !molecule || molecule.type !== "molecule" || !moleculeHasAtom(molecule, atomId, context)) return undefined;
     const nodeId = idFor(atomIdsForMolecule(molecule, context, allocator), atomId, allocator);
@@ -2237,7 +2253,7 @@ function exportBracketPairs(page: DocumentPage, context: VisibleExportContext, a
   return groups;
 }
 
-function createVisibleExportContext(page: DocumentPage, pageBackgroundColor: string, colors: ExportColorTable, format: VisibleExportContext["format"], embedNativePayload: boolean): VisibleExportContext {
+function createVisibleExportContext(page: DocumentPage, pageBackgroundColor: string, colors: ExportColorTable, format: VisibleExportContext["format"], embedNativePayload: boolean, electronMarkOwners?: ElectronMarkOwners): VisibleExportContext {
   const crossingPartnerKeysByRefKey = new Map<string, Set<string>>();
   const crossingFrontKeysByRefKey = new Map<string, { front: number; back: number }>();
 
@@ -2263,7 +2279,8 @@ function createVisibleExportContext(page: DocumentPage, pageBackgroundColor: str
     atomIdsByObjectId: new Map(),
     sourceIds: new Map(),
     crossingPartnerKeysByRefKey,
-    crossingFrontKeysByRefKey
+    crossingFrontKeysByRefKey,
+    ...(electronMarkOwners ? { electronMarkOwners } : {})
   };
 }
 
