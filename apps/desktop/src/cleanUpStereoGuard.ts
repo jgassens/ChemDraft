@@ -110,7 +110,7 @@ async function readCleanUpStereo(
   const warnings: Parameters<typeof moleculeSmiles>[2] = [];
   let readError: string | undefined;
   const unreadable = (reason = readError ?? warnings.find(warning => warning.code === "export.invalid_structure")?.message
-    ?? "RDKit returned no usable structure"): CleanUpStereoReadResult => {
+    ?? "RDKit returned no usable structure", overflow?: string): CleanUpStereoReadResult => {
     const bond = molecule.bonds.find(bond => bond.order === "unknown");
     if (bond) {
       const name = (id: string) => {
@@ -119,6 +119,7 @@ async function readCleanUpStereo(
       };
       reason = `unknown-order bond ${name(bond.fromAtomId)}-${name(bond.toAtomId)}`;
     }
+    if (overflow && !bond) return { ok: false, detail: overflow };
     return { ok: false, detail: `the structure checker couldn't read this molecule (${reason.replace(/\.$/, "")})` };
   };
   try {
@@ -139,8 +140,10 @@ async function readCleanUpStereo(
       // The SMILES fallback may hide a V2000 writer failure before RDKit receives a molblock.
       if (!molblock && !readError) {
         const expanded = expandNativeMoleculeLabelGroups(molecule).molecule;
-        if (expanded.atoms.length > 999) return unreadable("more than 999 atoms in the V2000 export");
-        if (expanded.bonds.length > 999) return unreadable("more than 999 bonds in the V2000 export");
+        const over = (what: "atoms" | "bonds", count: number) =>
+          `the structure checker reads at most 999 ${what}, and this molecule has ${count.toLocaleString("en-US")}`;
+        if (expanded.atoms.length > 999) return unreadable(undefined, over("atoms", expanded.atoms.length));
+        if (expanded.bonds.length > 999) return unreadable(undefined, over("bonds", expanded.bonds.length));
       }
       return unreadable();
     }
@@ -395,7 +398,9 @@ export function cleanUpSkipStatus(skipped: readonly CleanUpSkip[], molecules: re
   if (unique.length === 0) return undefined;
   const loadFailure = loadError ? `the structure checker couldn't load (${loadError})` : CLEAN_UP_STEREO_READER_UNAVAILABLE;
   if (unique.every(entry => entry.detail === CLEAN_UP_STEREO_READER_UNAVAILABLE)) {
-    return `Clean Up skipped the selected structures: ${loadFailure}.`;
+    return unique.length === 1
+      ? `Clean Up skipped this structure: ${loadFailure}.`
+      : `Clean Up skipped all ${unique.length} structures: ${loadFailure}.`;
   }
   const names = cleanUpStructureNames(molecules);
   const sentences = unique.slice(0, CLEAN_UP_SKIPS_NAMED)

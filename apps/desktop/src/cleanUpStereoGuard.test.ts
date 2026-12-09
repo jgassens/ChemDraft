@@ -274,7 +274,7 @@ describe("Clean Up 2D stereo guard", () => {
       let loadError: string | undefined;
       expect(await loadCleanUpStereoReader(message => { loadError = message; })).toBeUndefined();
       expect(cleanUpSkipStatus(skipped, [m], loadError))
-        .toBe("Clean Up skipped the selected structures: the structure checker couldn't load (WASM file is missing).");
+        .toBe("Clean Up skipped this structure: the structure checker couldn't load (WASM file is missing).");
     } finally {
       installRealRdkitModuleLoader();
     }
@@ -293,7 +293,32 @@ describe("Clean Up 2D stereo guard", () => {
     const verdict = await cleanUpStereoVerdict(chain, chain, reader);
     expect(verdict?.reason).toBe("unchecked");
     expect(cleanUpSkipStatus([{ objectId: chain.id, ...verdict! }], [chain]))
-      .toBe("Clean Up skipped C1001H2004: the structure checker couldn't read this molecule (more than 999 atoms in the V2000 export).");
+      .toBe("Clean Up skipped C1001H2004: the structure checker reads at most 999 atoms, and this molecule has 1,001.");
+  });
+
+  it("reports the export limit with its count for a stereo-marked structure with more than 999 bonds", async () => {
+    const { m } = await drawn("CC");
+    const chain = {
+      ...m,
+      atoms: Array.from({ length: 900 }, (_, i) => ({ ...m.atoms[0]!, id: `c${i}`, x: i * 20 })),
+      bonds: Array.from({ length: 1000 }, (_, i) => ({
+        ...m.bonds[0]!, id: `b${i}`,
+        fromAtomId: `c${i < 899 ? i : 0}`, toAtomId: `c${i < 899 ? i + 1 : i - 897}`,
+        ...(i === 0 ? { display: { bondStyle: "wedge" as const } } : {})
+      }))
+    };
+    const verdict = await cleanUpStereoVerdict(chain, chain, reader);
+    expect(verdict?.reason).toBe("unchecked");
+    expect(cleanUpSkipStatus([{ objectId: chain.id, ...verdict! }], [chain]))
+      .toMatch(/^Clean Up skipped C900H\d+: the structure checker reads at most 999 bonds, and this molecule has 1,000\.$/);
+  });
+
+  it("says the checker could not load for several skipped structures without naming a selection", async () => {
+    const { m } = await drawn("C[S@](=O)c1ccccc1");
+    const second = { ...m, id: `${m.id}-second` };
+    const skipped = [m, second].map(molecule => ({ objectId: molecule.id, reason: "unchecked" as const, detail: CLEAN_UP_STEREO_READER_UNAVAILABLE }));
+    expect(cleanUpSkipStatus([...skipped, skipped[0]!], [m, second], "WASM file is missing"))
+      .toBe("Clean Up skipped all 2 structures: the structure checker couldn't load (WASM file is missing).");
   });
 
   it("reports the export valence diagnostic for a neutral four-bond nitrogen", async () => {
