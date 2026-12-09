@@ -123,6 +123,22 @@ function expectWrite(row: Row, call: [DocumentSessionEnvelope, { strict?: boolea
   else expect(options?.strict).not.toBe(true);
 }
 
+/** The document files written, without the build status file the window publishes on load. */
+function documentWrites(): string[] {
+  return native.writeFile.mock.calls.map(([path]) => path).filter(path => path !== RUNTIME_BUILD_STATUS_FILE);
+}
+
+/** Lets a dispatched Save run to its end: every pending import, the mocked file plugin (which
+ *  vi.dynamicImportSettled does not see), and the work queued behind them, on the faked clock. */
+async function settleSave() {
+  await act(async () => {
+    await vi.dynamicImportSettled();
+    await import("@tauri-apps/plugin-fs");
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.dynamicImportSettled();
+  });
+}
+
 async function advanceAutosave() {
   await act(async () => { await vi.advanceTimersByTimeAsync(DOCUMENT_SESSION_SAVE_DEBOUNCE_MS + 100); });
 }
@@ -150,8 +166,7 @@ async function runRow(id: DriverId, platform: SessionPlatform, seed: boolean, bo
         await host.command("document.save");
         await vi.waitFor(() => {
           // The mount also writes the window's build status file on load; every other write is the seed.
-          const writes = native.writeFile.mock.calls.map(([path]) => path);
-          expect(writes.filter(path => path !== RUNTIME_BUILD_STATUS_FILE)).toEqual([SEED_PATH]);
+          expect(documentWrites()).toEqual([SEED_PATH]);
           expect(host.status()).toBe("Saved session-flush.chemdraft");
         });
         expect(host.dirty()).toBe(false);
@@ -187,11 +202,13 @@ async function runRow(id: DriverId, platform: SessionPlatform, seed: boolean, bo
   }
 }
 
-/** After any quit lock: every command is refused, so Save writes no file and leaves the status. */
+/** After any quit lock: every command is refused, so Save writes no file and leaves the status.
+ *  A Save writes and sets its status only after several awaits, so let one settle before reading. */
 async function expectSaveRefused(row: Row) {
   const status = row.host.status();
   await row.host.command("document.save");
-  expect(native.writeFile).not.toHaveBeenCalled();
+  await settleSave();
+  expect(documentWrites()).toEqual([]);
   expect(row.host.status()).toBe(status);
 }
 
