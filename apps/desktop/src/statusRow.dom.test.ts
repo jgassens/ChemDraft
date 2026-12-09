@@ -30,8 +30,9 @@ function cssRule(selector: string): string {
 // (the status left with a fixed max-width, the stamp right), a long status or a branch build's long
 // stamp ran one into the other and over the warnings count. In one flex row nothing overlaps: the
 // stamp gives way first (truncating to a floor that keeps the build and the start of the worktree
-// label), then the status; the warnings count never shrinks. A stamp that kept its full width ran
-// over the count, and past the row's end, in a 900 px window at 125% and 150% display scale.
+// label), then the status (wrapping, up to three lines); the warnings count never shrinks. A stamp
+// that kept its full width ran over the count, and past the row's end, in a 900 px window at 125%
+// and 150% display scale.
 // Layout itself is checked in a browser (see the PR); jsdom has none, so this pins the structure and
 // the CSS that layout depends on.
 describe("status row", () => {
@@ -98,6 +99,8 @@ describe("status row", () => {
     expect(cssRule(".status-row-main")).toMatch(/flex: 1 1 auto;/);
     expect(cssRule(".status-row-main")).toMatch(/min-width: 0;/);
     expect(cssRule(".status-message,\n.status-modifier-hint")).toMatch(/min-width: 0;.*text-overflow: ellipsis;.*white-space: nowrap;/);
+    // The status itself then wraps, up to three lines (MainWindow.statusRow.dom.test.tsx).
+    expect(cssRule(".status-message")).toMatch(/-webkit-line-clamp: 3;.*white-space: normal;/);
     // The stamp's shrink factor dwarfs the left part's (1), so it truncates first, down to its floor.
     expect(cssRule(".build-stamp")).toMatch(/flex: 0 1000 auto;/);
     expect(cssRule(".build-stamp")).toContain("min-width: min(260px, 45%);");

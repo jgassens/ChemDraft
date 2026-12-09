@@ -2369,6 +2369,8 @@ back to the window's left margin with no gap. Shrink the window to its narrowest
 in an ellipsis inside the window, still right of the ruler and never over the top ruler. With no
 status, no empty chip shows. Check on Windows and both macOS builds, at 100% and 150% display scale.
 
+Long status (macOS and Windows, 1.2.5): a long plugin refusal in the status bar (Mark Connection Points on a carboxylic-acid carbon; Crystal Builder's allene stereo refusal) is readable in full up to three lines, wrapping upward without moving the canvas, then ends in an ellipsis with the full text in its tooltip; a short status is still one line.
+
 ## Typed element symbols become atoms (macOS and Windows, 1.2.3)
 
 Beside a drawn ligand, take the Text tool, click empty canvas, type `Zn`, click away: it becomes a
