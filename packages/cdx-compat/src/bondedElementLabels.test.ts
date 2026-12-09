@@ -153,6 +153,20 @@ describe("CDXML export of a stored acylium label", () => {
     });
     expect(cdxmlAtomChemistry({ Element: "Ac", Charge: "1" }, "AcO").labelAsGroup).toBeUndefined();
   });
+
+  it("imports an isotopic charged text Ac as actinium and keeps the rest of the file", () => {
+    const result = openChemDraftPayload(`<CDXML><page id="1"><fragment id="2">
+      <n id="a" p="0 0" Element="Ac" Charge="1" Isotope="227"/><n id="c" p="30 0"/>
+    </fragment></page></CDXML>`);
+    expect(result.document, JSON.stringify(result.warnings)).toBeDefined();
+    const molecule = result.document!.pages[0]!.objects
+      .find((object): object is MoleculeObject => object.type === "molecule")!;
+    expect(molecule.atoms).toHaveLength(2);
+    const actinium = molecule.atoms.find((atom) => atom.element === "Ac")!;
+    expect(actinium).toMatchObject({ isotope: 227, formalCharge: 1, labelLiteral: true });
+    expect(actinium.labelAsGroup).toBeUndefined();
+    expect(molecule.atoms.find((atom) => atom.element === "C")).toBeDefined();
+  });
 });
 
 describe("CDXML import keeps a numeric element an element, and a text label a label", () => {

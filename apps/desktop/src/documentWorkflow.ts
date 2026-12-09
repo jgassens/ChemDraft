@@ -5152,6 +5152,25 @@ function convertNativeTextObjectToSingleAtom(
   };
 }
 
+function convertedIonNearbyMarkRefusal(
+  document: ChemDraftDocument,
+  target: NativeMoleculeDeleteTarget
+): string | undefined {
+  const page = firstPage(document);
+  const owners = committedElectronMarkAssignments(page).anchorByMarkId;
+  const mark = page.objects.find((object): object is ElectronMarkObject => {
+    if (object.type !== "electron-mark") return false;
+    const contribution = electronMarkAtomContribution(object);
+    if (contribution.charge === 0 && contribution.radicals === 0) return false;
+    const owner = owners.get(object.id);
+    return owner?.objectId === target.objectId && target.kind === "atom" && owner.atomId === target.atomId;
+  });
+  if (!mark) return undefined;
+  const { charge } = electronMarkAtomContribution(mark);
+  const markDescription = charge !== 0 ? `${charge > 0 ? "+" : ""}${charge} charge mark` : "radical mark";
+  return `Nearby ${markDescription} "${mark.id}" would attach to this ion; move or remove it first.`;
+}
+
 function convertNativeTextObjectToIon(
   document: ChemDraftDocument,
   text: TextObject
@@ -5159,19 +5178,8 @@ function convertNativeTextObjectToIon(
   const ion = nativeTextObjectIon(text, document);
   if (!ion) return undefined;
   const converted = convertNativeTextObjectToSingleAtom(document, text, ion.label, ion.formalCharge);
-  const target = converted.target;
-  const page = firstPage(converted.document);
-  const owners = committedElectronMarkAssignments(page).anchorByMarkId;
-  const mark = page.objects.find((object): object is ElectronMarkObject => {
-    if (object.type !== "electron-mark" || electronMarkAtomContribution(object).charge === 0) return false;
-    const owner = owners.get(object.id);
-    return owner?.objectId === target.objectId && target.kind === "atom" && owner.atomId === target.atomId;
-  });
-  if (mark) {
-    const charge = electronMarkAtomContribution(mark).charge;
-    const reason = `Nearby ${charge > 0 ? "+" : ""}${charge} charge mark "${mark.id}" would attach to this ion; move or remove it first.`;
-    return { document, disabledReason: reason, message: `Text kept: ${reason}` };
-  }
+  const reason = convertedIonNearbyMarkRefusal(converted.document, converted.target);
+  if (reason) return { document, disabledReason: reason, message: `Text kept: ${reason}` };
   return {
     ...converted,
     message: `Made ${ion.label}${atomChargeLabelSuffix(ion.formalCharge)} ion; Undo restores the text`
@@ -5425,7 +5433,11 @@ export function convertNativeTextObjectToAtom(
     return document;
   }
 
-  return convertNativeTextObjectToSingleAtom(document, object, typedAtom.element, typedAtom.formalCharge).document;
+  const converted = convertNativeTextObjectToSingleAtom(document, object, typedAtom.element, typedAtom.formalCharge);
+  if (typedAtom.formalCharge !== 0 && convertedIonNearbyMarkRefusal(converted.document, converted.target)) {
+    return document;
+  }
+  return converted.document;
 }
 
 const bracketKindByToolCommandId: ReadonlyMap<string, BracketObject["bracketKind"]> = new Map([

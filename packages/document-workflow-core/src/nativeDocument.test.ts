@@ -124,13 +124,13 @@ describe("a stated count on a typed Ac, Pr or Ts", () => {
       expect(nativeSingleBondGraphSmiles(openedMolecule.atoms, openedMolecule.bonds)).toBe("[Ac+]");
     });
 
-    it("distinguishes the atom's own charge from its total and says to remove its charge mark before retyping", () => {
+    it("distinguishes the atom's own charge from its total and explains how to restore its charge mark after retyping", () => {
       const document = documentWith(molecule("m", [
         { id: "ac", element: "Ac", x: 0, y: 0, formalCharge: 2, markCharge: 1, labelLiteral: true }
       ], []));
       expect(open(document)).toEqual([{
         code: "document.typed_ac_read_as_actinium",
-        message: "ChemDraft document: atom ac (Ac, atom's own charge +1, total charge +2, no bond) is read as actinium with the atom's own charge +1, as the file stores it; if it is the acylium ion, remove the charge mark before typing Ac+ on it again.",
+        message: "ChemDraft document: atom ac (Ac, atom's own charge +1, total charge +2, no bond) is read as actinium with the atom's own charge +1, as the file stores it; if it is the acylium ion, remove the charge mark and type Ac+ on it again, then add the charge mark back if you want it.",
         sourceObjectId: "m", atomIds: ["ac"]
       }]);
     });
@@ -153,8 +153,9 @@ describe("a stated count on a typed Ac, Pr or Ts", () => {
         { id: "visible-ac", element: "Ac", x: 0, y: 0, formalCharge: 1, labelLiteral: true }
       ], []));
       const result = readNativeDocumentContents("", () => ({
-        warnings: [], conflict: { embeddedDocument, visibleDocument }
+        document: undefined, warnings: [], conflict: { embeddedDocument, visibleDocument }
       }));
+      if (!result.conflict) throw new Error("Expected a visible-layer conflict");
       expect(result.document).toBeUndefined();
       expect(result.warnings).toEqual([
         {

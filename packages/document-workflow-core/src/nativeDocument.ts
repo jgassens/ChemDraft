@@ -61,7 +61,7 @@ export function nativeTypedAcReadAsActiniumWarnings(
         return {
           code: NativeTypedAcReadAsActiniumCode,
           message: marked
-            ? `${source}: atom ${atom.id} (Ac, atom's own charge +1, total charge ${totalCharge}, no bond) is read as actinium with the atom's own charge +1, as the file stores it; if it is the acylium ion, remove the charge mark before typing Ac+ on it again.`
+            ? `${source}: atom ${atom.id} (Ac, atom's own charge +1, total charge ${totalCharge}, no bond) is read as actinium with the atom's own charge +1, as the file stores it; if it is the acylium ion, remove the charge mark and type Ac+ on it again, then add the charge mark back if you want it.`
             : `${source}: atom ${atom.id} (Ac+, no bond) is read as actinium(+1), as the file stores it; if it is the acylium ion, type Ac+ on it again.`,
           sourceObjectId: object.id,
           atomIds: [atom.id]
