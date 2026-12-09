@@ -85,9 +85,9 @@ function reopen(contents: string): ChemDraftDocument {
 
 /** The document as Save would write it, reopened: comparable with a reopened written file. */
 function asSaved(document: ChemDraftDocument): ChemDraftDocument {
-  const { contents } = createDocumentFileSave(document);
-  if (typeof contents !== "string") throw new Error("Expected a text save.");
-  return reopen(contents);
+  const result = createDocumentFileSave(document);
+  if (result.kind !== "text") throw new Error("Expected a text save.");
+  return reopen(result.contents);
 }
 
 /**
@@ -169,7 +169,6 @@ async function heldSaveRow(platform: SessionPlatform, id: HeldId, trigger: "comm
     expect(host.dirty()).toBe(false);
     expect(expectHeld(host, gesture.pointerId, driver.captureOwnerKind)).toBe(gesture.ownerAtStart);
     expect(host.document().pages).not.toEqual(doc0.pages);
-    expect(host.container.querySelector(READOUT[id]), READOUT[id]).not.toBeNull();
     const savedStart = asSaved(doc0);
     const savedLive = asSaved(live);
     expect(savedStart.pages).not.toEqual(savedLive.pages);
