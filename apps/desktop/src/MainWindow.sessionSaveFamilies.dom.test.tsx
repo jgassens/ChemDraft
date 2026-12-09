@@ -88,9 +88,9 @@ function reopen(contents: string): ChemDraftDocument {
 
 /** The document as Save would write it, reopened: comparable with a reopened written file. */
 function asSaved(document: ChemDraftDocument): ChemDraftDocument {
-  const { contents } = createDocumentFileSave(document);
-  if (typeof contents !== "string") throw new Error("Expected a text save.");
-  return reopen(contents);
+  const result = createDocumentFileSave(document);
+  if (result.kind !== "text") throw new Error("Expected a text save.");
+  return reopen(result.contents);
 }
 
 /**
