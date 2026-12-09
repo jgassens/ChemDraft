@@ -20,7 +20,7 @@ import {
   createPluginUpdateChecker, hasOfficialInstalledPlugin, installedPluginCatalogKey,
   schedulePluginUpdateAutoCheck, type CachedPluginUpdateResults, type TimedPluginUpdateCheckResult
 } from "./pluginUpdateAutoCheck";
-import { appHandoffFeedbackMessages, createPluginRuntime, type AppHandoffMenuFeedback, type DesktopPluginRuntime, type DesktopPluginRuntimeOptions, type ProposalDocumentTab } from "./createPluginRuntime";
+import { appHandoffFeedbackMessages, appHandoffSentMolfile, createPluginRuntime, type AppHandoffMenuFeedback, type DesktopPluginRuntime, type DesktopPluginRuntimeOptions, type ProposalDocumentTab } from "./createPluginRuntime";
 import {
   type PluginInstallError,
   isCommittedUninstallError,
@@ -261,7 +261,9 @@ export function usePluginRuntime(providers: PluginRuntimeProviders): PluginRunti
           : feedback.confirmed || (!feedback.pending && !feedback.problems.size)
             ? appHandoffCommandStatus(result, name) : undefined;
         if (detail) messages.push(detail);
-        const selection = boundedHandoffText(Array.from(new Set(warnings)).join(" "));
+        // Selection warnings describe the snapshot's molfile; a handoff that sent another format
+        // (a CIF or XYZ built by the 3D route) did not lose anything to the molfile writer.
+        const selection = appHandoffSentMolfile(feedback) && boundedHandoffText(Array.from(new Set(warnings)).join(" "));
         if (selection) messages.push(`Selection warning: ${selection}`);
         const text = messages.join("\n");
         if (text) providersRef.current.onAppHandoffStatus?.(text, feedback);
