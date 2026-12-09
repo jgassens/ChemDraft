@@ -210,6 +210,12 @@ export function PluginManagerDialog({
   );
   const unloadablePlugins = installedRecords.filter(isUnloadableInstalledPlugin);
   const installedCatalogKey = installedPluginCatalogKey(installedPlugins);
+  // The update checks above key on the loaded installs only. The consent list also covers unloadable
+  // installs, so it reloads whenever any installed record, loaded or not, is added or removed.
+  const consentCatalogKey = JSON.stringify([
+    installedCatalogKey,
+    unloadablePlugins.map(({ record }) => [record.id, record.installedAt]).sort()
+  ]);
   const pendingUpdate =
     pendingUpdateState?.catalogKey === installedCatalogKey ? pendingUpdateState.prepared : undefined;
   const manualResults = updateResultsState?.catalogKey === installedCatalogKey ? updateResultsState : undefined;
@@ -771,7 +777,7 @@ export function PluginManagerDialog({
 
           {runtime.appHandoffConsents && <AppHandoffConsentSection consents={runtime.appHandoffConsents}
             pluginNames={new Map(installedRecords.map(({ record }) => [record.id, record.name]))}
-            catalogKey={installedCatalogKey} disabled={busy} />}
+            catalogKey={consentCatalogKey} disabled={busy} />}
 
           <section className="plugin-manager-available" aria-labelledby={`${titleId}-available`}>
             <h3 id={`${titleId}-available`}>Available</h3>
