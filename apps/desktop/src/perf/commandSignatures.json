@@ -56,14 +56,6 @@
     "returnType": "tauri_plugin_updater::Result<Option<UpdateMetadata>>"
   },
   {
-    "file": "app_update_install.rs",
-    "name": "stand_in_check",
-    "async": true,
-    "generics": "",
-    "parameters": "",
-    "returnType": "Result<Option<UpdateMetadata>, String>"
-  },
-  {
     "file": "appimage_dialogs.rs",
     "name": "message",
     "async": true,

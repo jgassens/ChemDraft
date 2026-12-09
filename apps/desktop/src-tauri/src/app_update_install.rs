@@ -53,34 +53,47 @@ pub(crate) fn route(command: &str, overridden: &str) -> Route {
     }
 }
 
-type CommandHandler<R> = Box<dyn Fn(Invoke<R>) -> bool + Send + Sync>;
-
 /// A plugin that answers one of its commands itself and hands everything else, setup included, to
 /// the plugin it wraps. It keeps the wrapped plugin's name, so Tauri's ACL (resolved by plugin name
 /// and command before `extend_api` runs) and the plugin's config section apply unchanged.
+///
+/// Generic over the wrapped plugin and the handler rather than boxing them as trait objects: a
+/// `Box<dyn Plugin<R>>` or `Box<dyn Fn(Invoke<R>)>` emits a vtable, and a vtable compiles every
+/// hook for the runtime (window, webview and app-handle drop glue, which reaches muda's menu code
+/// and `TaskDialogIndirect`). With static dispatch only the hooks actually called are compiled, so
+/// the unit tests below can exercise the wrapper without bringing a window runtime into the Windows
+/// lib test executable, which has no common-controls v6 manifest (see perf_log.rs, `ClockRequest`).
 #[cfg_attr(not(windows), allow(dead_code))] // only the Windows updater is wrapped
-pub(crate) struct CommandOverride<R: Runtime> {
-    inner: Box<dyn Plugin<R>>,
+pub(crate) struct CommandOverride<P, H> {
+    inner: P,
     command: &'static str,
-    handler: CommandHandler<R>,
+    handler: H,
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
-impl<R: Runtime> CommandOverride<R> {
-    pub(crate) fn new<P, H>(inner: P, command: &'static str, handler: H) -> Self
+impl<P, H> CommandOverride<P, H> {
+    // The bounds are the `Plugin` impl's, stated here too so a closure handler (`generate_handler!`)
+    // gets its `Invoke<R>` argument type inferred.
+    pub(crate) fn new<R>(inner: P, command: &'static str, handler: H) -> Self
     where
-        P: Plugin<R> + 'static,
-        H: Fn(Invoke<R>) -> bool + Send + Sync + 'static,
+        R: Runtime,
+        P: Plugin<R>,
+        H: Fn(Invoke<R>) -> bool + Send,
     {
         Self {
-            inner: Box::new(inner),
+            inner,
             command,
-            handler: Box::new(handler),
+            handler,
         }
     }
 }
 
-impl<R: Runtime> Plugin<R> for CommandOverride<R> {
+impl<R, P, H> Plugin<R> for CommandOverride<P, H>
+where
+    R: Runtime,
+    P: Plugin<R>,
+    H: Fn(Invoke<R>) -> bool + Send,
+{
     fn name(&self) -> &'static str {
         self.inner.name()
     }
@@ -162,7 +175,7 @@ pub(crate) fn before_installer_launch() {}
 
 /// The updater plugin, with `check` replaced so its updates carry [`before_installer_launch`].
 #[cfg(windows)]
-pub(crate) fn updater_plugin<R: Runtime>() -> CommandOverride<R> {
+pub(crate) fn updater_plugin<R: Runtime>() -> impl Plugin<R> {
     CommandOverride::new(
         tauri_plugin_updater::Builder::new().build::<R>(),
         OVERRIDDEN_COMMAND,
@@ -226,6 +239,8 @@ mod tests {
 
     use std::sync::{Arc, Mutex};
 
+    use tauri::test::MockRuntime;
+
     #[test]
     fn the_wrapper_answers_only_check_itself() {
         assert_eq!(OVERRIDDEN_COMMAND, "check");
@@ -279,19 +294,19 @@ mod tests {
         }
     }
 
-    #[tauri::command]
-    async fn stand_in_check() -> Result<Option<UpdateMetadata>, String> {
-        Ok(None)
-    }
-
-    fn wrapped(calls: &Arc<Mutex<Vec<&'static str>>>) -> CommandOverride<tauri::Wry> {
-        // Built the way `updater_plugin` builds it on Windows.
+    /// Built the way `updater_plugin` builds it on Windows, over `MockRuntime` instead of Wry. The
+    /// handler is never called and stays an unnamed closure type: calling it, boxing it or casting it
+    /// to a `fn` pointer would compile its `Invoke` drop glue, and with it the window runtime this
+    /// module's tests must keep out of the Windows test executable (see `CommandOverride`).
+    fn wrapped(
+        calls: &Arc<Mutex<Vec<&'static str>>>,
+    ) -> CommandOverride<RecordingPlugin, impl Fn(Invoke<MockRuntime>) -> bool + Send> {
         CommandOverride::new(
             RecordingPlugin {
                 calls: Arc::clone(calls),
             },
             OVERRIDDEN_COMMAND,
-            tauri::generate_handler![#![plugin(updater)] stand_in_check],
+            |_invoke: Invoke<MockRuntime>| true,
         )
     }
 
@@ -307,7 +322,10 @@ mod tests {
         // Tauri resolves the ACL and the `plugins.<name>` config by this name, so it must stay the
         // wrapped plugin's.
         let calls = Arc::new(Mutex::new(Vec::new()));
-        assert_eq!(wrapped(&calls).name(), "updater");
+        assert_eq!(
+            <_ as Plugin<MockRuntime>>::name(&wrapped(&calls)),
+            "updater"
+        );
         assert_eq!(*calls.lock().unwrap(), ["name"]);
     }
 
@@ -315,7 +333,7 @@ mod tests {
     fn the_wrapper_passes_the_initialization_script_through_unchanged() {
         let calls = Arc::new(Mutex::new(Vec::new()));
         assert_eq!(
-            wrapped(&calls).initialization_script().as_deref(),
+            <_ as Plugin<MockRuntime>>::initialization_script(&wrapped(&calls)).as_deref(),
             Some("window.__wrappedPluginScript = true;")
         );
         assert_eq!(*calls.lock().unwrap(), ["initialization_script"]);

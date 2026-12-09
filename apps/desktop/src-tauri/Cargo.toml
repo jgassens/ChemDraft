@@ -84,6 +84,11 @@ windows-sys = { version = "0.61", features = [
   "Win32_UI_Shell",
 ] }
 
+# `tauri::test::MockRuntime` for app_update_install's wrapper tests, so they need no window runtime
+# (Windows lib test executables have no common-controls v6 manifest). The feature adds no crates.
+[dev-dependencies]
+tauri = { version = "2", features = ["test"] }
+
 # The dialog template is data only and its encoding is tested on all hosts.
 [target.'cfg(not(windows))'.dev-dependencies]
 windows-sys = { version = "0.61", features = ["Win32_System_SystemServices", "Win32_UI_WindowsAndMessaging"] }
