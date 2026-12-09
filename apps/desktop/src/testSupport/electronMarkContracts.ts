@@ -528,8 +528,13 @@ export function moleculeGraph(molecule: MoleculeObject) {
 /** The drawn bond styles the molfile writer turns into stereo flags (wedge, hashed, wavy). */
 export type ElectronMarkStereoBondStyle = "wedge" | "hashed" | "wavy";
 
-/** A bond's stereo-bearing drawn style, as the molfile writer reads it from `display.bondStyle`; any other style is none. */
+/**
+ * A bond's stereo-bearing drawn style, as the molfile writer reads it from `display.bondStyle`: only a
+ * single bond's wedge, hash or wavy style is a stereo flag; any other style, and any style on another
+ * bond order, is none (a double bond's stereo is its stored `bond.stereo`).
+ */
 export function stereoBondStyle(bond: MoleculeBond): ElectronMarkStereoBondStyle | undefined {
+  if (bond.order !== "single") return undefined;
   const style = bond.display?.bondStyle;
   return style === "wedge" || style === "hashed" || style === "wavy" ? style : undefined;
 }
@@ -1411,21 +1416,25 @@ export const ELECTRON_MARK_PRODUCERS: ElectronMarkProducerTable = Object.freeze(
   erase: payloadEntry("erase", policy("CHEMISTRY_EDIT: eraser click"), ["edit"], COMMITTED_CHECKS),
   sweep: payloadEntry("sweep", policy("CHEMISTRY_EDIT: eraser sweep"), ["edit"], COMMITTED_CHECKS),
   "delete-parts": payloadEntry("delete-parts", policy("CHEMISTRY_EDIT: part delete"), ["edit"], COMMITTED_CHECKS),
-  "label-edit": payloadEntry("label-edit", policy("CHEMISTRY_EDIT: label edit"), ["edit", "refusal"], [...COMMITTED_CHECKS, "refusal-message"]),
-  "label-clear": payloadEntry("label-clear", policy("CHEMISTRY_EDIT: label clear"), ["edit", "refusal"], [...COMMITTED_CHECKS, "refusal-message"]),
-  bond: payloadEntry("bond", policy("structureEditChemistry('bond')"), ["edit", "refusal"], [...COMMITTED_CHECKS, "refusal-message"]),
-  chain: payloadEntry("chain", policy("structureEditChemistry('chain')"), ["edit", "refusal"], [...COMMITTED_CHECKS, "refusal-message"]),
-  template: payloadEntry("template", policy("structureEditChemistry('template')"), ["edit", "refusal"], [...COMMITTED_CHECKS, "refusal-message"]),
-  merge: payloadEntry("merge", policy("structureEditChemistry('merge')"), ["edit", "refusal"], [...COMMITTED_CHECKS, "refusal-message"]),
+  // Stage 1 has no refusal fixture for label edit, label clear, bond, chain, template or merge: their
+  // refusals (and the refusal-message check) are registered at stage 4. The rows declare only what runs.
+  "label-edit": payloadEntry("label-edit", policy("CHEMISTRY_EDIT: label edit"), ["edit", "refusal"], COMMITTED_CHECKS),
+  "label-clear": payloadEntry("label-clear", policy("CHEMISTRY_EDIT: label clear"), ["edit", "refusal"], COMMITTED_CHECKS),
+  bond: payloadEntry("bond", policy("structureEditChemistry('bond')"), ["edit", "refusal"], COMMITTED_CHECKS),
+  chain: payloadEntry("chain", policy("structureEditChemistry('chain')"), ["edit", "refusal"], COMMITTED_CHECKS),
+  template: payloadEntry("template", policy("structureEditChemistry('template')"), ["edit", "refusal"], COMMITTED_CHECKS),
+  merge: payloadEntry("merge", policy("structureEditChemistry('merge')"), ["edit", "refusal"], COMMITTED_CHECKS),
   "editor-save": payloadEntry("editor-save", policy("structureEditorChemistry(host)"), ["edit", "refusal"], [...COMMITTED_CHECKS, "refusal-message"]),
   "mol-import": payloadEntry("mol-import", independent("MOL reader output"), ["payload", "admission"], [...PAYLOAD_CONTENT_CHECKS, "session-admission"]),
   "cdxml-import": payloadEntry("cdxml-import", independent("CDXML reader output"), ["payload", "admission"], [...PAYLOAD_CONTENT_CHECKS, "session-admission"]),
   "retained-preview": mountedEntry("retained-preview", independent("painted frames of the retained preview"), ["preview"], ["painted-frames", "row-geometry"]),
   spin: mountedEntry("spin", policy("Spin 3D commit"), ["edit", "refusal"], [...MOUNTED_COMMIT_CHECKS, "refusal-message", "unchanged-history"]),
   "spin-preview": mountedEntry("spin-preview", independent("painted Spin frames"), ["preview"], ["painted-frames", "row-geometry"]),
-  "rotate-model": mountedEntry("rotate-model", policy("3D model rotation commit"), ["edit", "preview"], [...MOUNTED_COMMIT_CHECKS, "painted-frames"]),
+  "rotate-model": mountedEntry("rotate-model", policy("3D model rotation commit"), ["edit", "preview", "refusal"],
+    [...MOUNTED_COMMIT_CHECKS, "painted-frames", "refusal-message", "unchanged-history"]),
   "clean-3d": mountedEntry("clean-3d", policy("3D Clean Up commit"), ["edit", "refusal"], [...MOUNTED_COMMIT_CHECKS, "refusal-message", "unchanged-history"]),
-  "interactive-3d": mountedEntry("interactive-3d", policy("Interactive 3D commit"), ["edit", "preview"], [...MOUNTED_COMMIT_CHECKS, "painted-frames"]),
+  "interactive-3d": mountedEntry("interactive-3d", policy("Interactive 3D commit"), ["admission", "refusal"],
+    ["session-admission", "refusal-message", "unchanged-history"]),
   "plugin-write": mountedEntry("plugin-write", policy("PLUGIN_WRITE"), ["edit", "refusal"], [...MOUNTED_COMMIT_CHECKS, "refusal-message", "unchanged-history"]),
   "assistant-write": mountedEntry("assistant-write", policy("PLUGIN_WRITE: assistant transaction"), ["edit", "refusal"],
     [...MOUNTED_COMMIT_CHECKS, "refusal-message", "unchanged-history"]),
@@ -1451,32 +1460,98 @@ export function modelProducer(id: ElectronMarkModelProducerId): ElectronMarkMode
   return producer;
 }
 
-/**
- * Keys that hold diagnostic or compatibility metadata (a page's or object's compatibility warnings,
- * source format and preserved unknown properties), not drawing or chemistry data.
- */
-const DIAGNOSTIC_METADATA_KEYS: ReadonlySet<string> = new Set(["compatibility"]);
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** `record` without its `key`; the record itself when it has none. */
+function withoutKey(record: Record<string, unknown>, key: string): Record<string, unknown> {
+  if (!Object.prototype.hasOwnProperty.call(record, key)) return record;
+  return Object.fromEntries(Object.entries(record).filter(([name]) => name !== key));
+}
 
 /**
- * Structural equality that tells an absent key from one present with `undefined`, skipping the
- * `ignored` keys at every depth.
+ * A page's or object's `compatibility` record (CompatibilityMetadataSchema) without its diagnostic
+ * `warnings`, or `undefined` when nothing else is left but the schema default (an empty `unknown`): such
+ * a record reads the same as an absent one. Every other field (`sourceFormat`, `originalId` and the whole
+ * `unknown` map, keys and values verbatim) is data: the layout engine reads enhanced stereochemistry from
+ * `compatibility.unknown`, and the exporter reads `originalId` and `sourceFormat`.
  */
-function strictlyEqual(a: unknown, b: unknown, ignored: ReadonlySet<string>): boolean {
+function compatibilityData(value: unknown): unknown {
+  if (!isRecord(value)) return value;
+  const data = withoutKey(value, "warnings");
+  const onlyEmptyUnknown = Object.entries(data).every(([key, field]) => key === "unknown" && isRecord(field) && Object.keys(field).length === 0);
+  return onlyEmptyUnknown ? undefined : data;
+}
+
+/** A record with `compatibility` reduced to its data (`compatibilityData`); the key goes when no data is left. */
+function withCompatibilityData(record: Record<string, unknown>): Record<string, unknown> {
+  // A compatibility key present with `undefined` is not a record: it stays, and still differs from an absent one.
+  if (!isRecord(record.compatibility)) return record;
+  const data = compatibilityData(record.compatibility);
+  return data === undefined ? withoutKey(record, "compatibility") : { ...record, compatibility: data };
+}
+
+/** Each record of a list without its `warnings` key; anything that is not such a list is left as it is. */
+function listWithoutWarnings(value: unknown): unknown {
+  return Array.isArray(value) ? value.map(item => isRecord(item) ? withoutKey(item, "warnings") : item) : value;
+}
+
+/**
+ * An object's drawing and chemistry data: its record with the diagnostic warning lists the schema
+ * defines for it set aside, and nothing else. Those places are the object's compatibility warnings
+ * (BaseObjectSchema), a molecule's chemistry metadata warnings (ChemicalMetadataSchema), each of its
+ * superatoms' and R-group displays' warnings (SuperatomMetadataSchema, RGroupDisplaySchema), and a
+ * mechanism arrow's own warnings (MechanismArrowObjectSchema). A key named `warnings` anywhere else
+ * (an atom id in `compatibility.unknown`, say) is data and is compared.
+ */
+function objectDrawingData(object: unknown): unknown {
+  if (!isRecord(object)) return object;
+  let data = withCompatibilityData(object);
+  if (data.type === "molecule") {
+    if (isRecord(data.chemistry)) data = { ...data, chemistry: withoutKey(data.chemistry, "warnings") };
+    if (Object.prototype.hasOwnProperty.call(data, "superatoms")) data = { ...data, superatoms: listWithoutWarnings(data.superatoms) };
+    if (Object.prototype.hasOwnProperty.call(data, "rGroups")) data = { ...data, rGroups: listWithoutWarnings(data.rGroups) };
+  }
+  if (data.type === "mechanism-arrow") data = withoutKey(data, "warnings");
+  return data;
+}
+
+/** A page's drawing and chemistry data: its compatibility warnings set aside, and each object's (`objectDrawingData`). */
+function pageDrawingData(page: unknown): unknown {
+  if (!isRecord(page)) return page;
+  const data = withCompatibilityData(page);
+  return Array.isArray(data.objects) ? { ...data, objects: data.objects.map(objectDrawingData) } : data;
+}
+
+/**
+ * Structural equality that tells an absent key from one present with `undefined`, and an array hole
+ * from an element present with `undefined`. It skips nothing: the diagnostic places are set aside
+ * before it runs (`pageDrawingData`).
+ */
+function strictlyEqual(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) return true;
-  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
-  if (Array.isArray(a) !== Array.isArray(b)) return false;
-  const aKeys = Object.keys(a).filter(key => !ignored.has(key)), bKeys = Object.keys(b).filter(key => !ignored.has(key));
+  if (Array.isArray(a) && Array.isArray(b)) {
+    if (a.length !== b.length) return false;
+    for (let index = 0; index < a.length; index += 1) {
+      if ((index in a) !== (index in b) || !strictlyEqual(a[index], b[index])) return false;
+    }
+    return true;
+  }
+  if (!isRecord(a) || !isRecord(b)) return false;
+  const aKeys = Object.keys(a), bKeys = Object.keys(b);
   if (aKeys.length !== bKeys.length) return false;
-  return aKeys.every(key => Object.prototype.hasOwnProperty.call(b, key) &&
-    strictlyEqual((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key], ignored));
+  return aKeys.every(key => Object.prototype.hasOwnProperty.call(b, key) && strictlyEqual(a[key], b[key]));
 }
 
 /**
  * True when the two documents draw the same pages, comparing drawing and chemistry data only: a clone
- * of the drawing is not an edit, nor is one that changes only diagnostic metadata (a compatibility warning).
+ * of the drawing is not an edit, nor is one that changes only a diagnostic warning list at one of its
+ * schema-defined places (`objectDrawingData`). A change to compatibility data the drawing or chemistry
+ * reads (enhanced stereochemistry in `compatibility.unknown`, say) is a change, whatever its keys are named.
  */
 export function sameDrawing(a: ChemDraftDocument, b: ChemDraftDocument): boolean {
-  return strictlyEqual(a.pages, b.pages, DIAGNOSTIC_METADATA_KEYS);
+  return strictlyEqual(a.pages.map(pageDrawingData), b.pages.map(pageDrawingData));
 }
 
 /** True when some page of the document holds an object. */
