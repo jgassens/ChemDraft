@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createImageGraphicObject, serializeDocument, type ChemDraftDocument, type GraphicObject } from "@chemdraft/chem-core";
 import { MainWindow, objectResizeStretches } from "./MainWindow";
 import { createPhase4Document } from "./documentWorkflow";
-import { DOCUMENT_FILE_DROP_EVENT } from "./imageDrop/dropPosition";
+import { DOCUMENT_FILE_DROP_EVENT, DOCUMENT_FILE_DROP_MISSED_EVENT } from "./imageDrop/dropPosition";
 import { browserDecodeCheck, browserRasterToPng } from "./imageDrop/rasterDecode";
 import { damagedDropFixture } from "./imageDrop/pngTestImages";
 import { jpegHeader, pngBytes, svgBytes } from "./imageDrop/testFixtures";
@@ -651,6 +651,63 @@ describe("dropping picture files on the document window", { timeout: 3 * DROP_WA
       expect(snapshot().title).toBe("Wide page");
       expect(pictures()).toHaveLength(1);
       expect(centre(pictures()[0]!)).toEqual({ x: centreX, y: page.height / 2 });
+    });
+
+    const MISSED = "No file was dropped. To drop a file, hold it over the page for a moment before releasing.";
+    const missed = () => native.events.get(DOCUMENT_FILE_DROP_MISSED_EVENT)!;
+    const missedSubscriptions = () => native.subscriptions.filter(entry => entry.endsWith(` ${DOCUMENT_FILE_DROP_MISSED_EVENT}`));
+
+    it.each(["linux", "macos", "windows"] as const)("shows the missed-drop status on %s and changes neither the document nor its history", async (platform) => {
+      // The platform is the shortcutPlatform prop; only Linux's native side ever sends the event.
+      native.desktop = true;
+      await mount(createPhase4Document("Desktop"), platform);
+      await eventually(() => expect(native.events.has(DOCUMENT_FILE_DROP_MISSED_EVENT)).toBe(true));
+      const before = agent().snapshot();
+      await act(async () => missed()(null));
+      expect(status()).toBe(MISSED);
+      expect(agent().snapshot()).toEqual(before);
+      expect(tabs()).toHaveLength(1);
+      expect(missedSubscriptions()).toEqual([`listen ${DOCUMENT_FILE_DROP_MISSED_EVENT}`]);
+      await command("edit.undo");
+      expect(status()).toBe("Nothing to undo");
+    });
+
+    it("keeps one missed-drop listener across a tab change and removes it on unmount", async () => {
+      native.desktop = true;
+      await mount(createPhase4Document("Desktop"), "linux");
+      await eventually(() => expect(native.events.has(DOCUMENT_FILE_DROP_MISSED_EVENT)).toBe(true));
+      await command("document.new");
+      await eventually(() => expect(tabs()).toHaveLength(2));
+      expect(missedSubscriptions()).toEqual([`listen ${DOCUMENT_FILE_DROP_MISSED_EVENT}`]);
+      await act(async () => missed()(null));
+      expect(status()).toBe(MISSED);
+      const handler = missed();
+      await act(async () => root.unmount());
+      expect(missedSubscriptions()).toEqual([`listen ${DOCUMENT_FILE_DROP_MISSED_EVENT}`, `unlisten ${DOCUMENT_FILE_DROP_MISSED_EVENT}`]);
+      expect(native.events.has(DOCUMENT_FILE_DROP_MISSED_EVENT)).toBe(false);
+      expect(() => handler(null)).not.toThrow();
+      expect(container.childElementCount).toBe(0);
+    });
+
+    it("still inserts a native drop that follows a missed drop, as one undoable entry", async () => {
+      native.desktop = true;
+      native.files.set("/tmp/Pictures/mol.png", pngBytes());
+      native.stat.mockImplementation(async path => ({ size: native.files.get(path)?.length ?? 0 }));
+      await mount(createPhase4Document("Desktop"), "linux");
+      await eventually(() => {
+        expect(native.events.has(DOCUMENT_FILE_DROP_EVENT)).toBe(true);
+        expect(native.events.has(DOCUMENT_FILE_DROP_MISSED_EVENT)).toBe(true);
+      });
+      await act(async () => missed()(null));
+      expect(status()).toBe(MISSED);
+      await act(async () => native.events.get(DOCUMENT_FILE_DROP_EVENT)!({ paths: ["/tmp/Pictures/mol.png"],
+        position: { x: 300, y: 200 }, units: "css", topInsetRemoved: 0 }));
+      await eventually(() => expect(status()).toBe("Inserted picture mol.png"));
+      expect(pictures()).toHaveLength(1);
+      expect(centre(pictures()[0]!)).toEqual({ x: 300, y: 200 });
+      await command("edit.undo");
+      expect(status()).toBe("Undid Insert Image");
+      expect(pictures()).toHaveLength(0);
     });
   });
 });
