@@ -329,6 +329,25 @@ function lonePairAtomId(document: ChemDraftDocument): string {
   if (typeof atomId !== "string") throw new TypeError("lp is not stored on an atom");
   return atomId;
 }
+/** lp's stored atom id as stored, or undefined when lp or its atom id is missing (never throws). */
+const storedLonePairAtomId = (document: ChemDraftDocument): unknown =>
+  marksOf(document).find(mark => mark.id === "lp")?.anchor.atomId;
+/**
+ * Why lp does not link to a live atom: it is missing, its anchor is not an atom anchor of molecule A, or
+ * the atom it names is not one of A's atoms. Empty when lp links to an atom that exists. Unlike
+ * `liveLinkFailures`, a link that was removed outright fails here.
+ */
+function lonePairLinkFailures(document: ChemDraftDocument): string[] {
+  const mark = marksOf(document).find(candidate => candidate.id === "lp");
+  if (!mark) return ["lp is missing"];
+  const anchor = mark.anchor;
+  if (anchor.kind !== "atom") return [`lp has a ${anchor.kind} anchor`];
+  if (anchor.objectId !== "A") return [`lp links molecule ${String(anchor.objectId)}, not A`];
+  if (typeof anchor.atomId !== "string") return ["lp has no stored atom id"];
+  const host = moleculesOf(document).find(molecule => molecule.id === anchor.objectId);
+  if (!host?.atoms.some(atom => atom.id === anchor.atomId)) return [`lp links a missing atom A/${anchor.atomId}`];
+  return [];
+}
 /** lp's committed owner (commit normalization's assignment), the owner record's field beside the stored link. */
 function lonePairOwner(document: ChemDraftDocument): string | null {
   const record = ownerTriples(document).get(markKey("p", "lp"));
@@ -355,11 +374,27 @@ function findNativeObject(value: unknown, id: string, type: string): Record<stri
   }
   return undefined;
 }
-/** The native document embedded in saved or exported CDXML contents, decoded from its object tag. */
-function embeddedNativeDocument(contents: string): unknown {
-  const root: CdxElement = cdxElementFromOrderedTree(new XMLParser({
+/** CDXML contents parsed to the cdx-compat element tree. */
+function cdxmlRoot(contents: string): CdxElement {
+  return cdxElementFromOrderedTree(new XMLParser({
     preserveOrder: true, ignoreAttributes: false, attributeNamePrefix: "", trimValues: false
   }).parse(contents));
+}
+/**
+ * What the visible CDXML (not the embedded payload) draws for lone pairs: the ids of its oxygen nodes
+ * (`<n Element="8">`) and, for each `SymbolType="LonePair"` graphic, the `represent` children it carries.
+ */
+function visibleLonePairs(contents: string) {
+  const nodes = xmlDescendants(cdxmlRoot(contents));
+  return {
+    oxygenNodeIds: nodes.filter(node => node.name === "n" && node.attrs.Element === "8").map(node => node.attrs.id),
+    lonePairs: nodes.filter(node => node.name === "graphic" && node.attrs.GraphicType === "Symbol" && node.attrs.SymbolType === "LonePair")
+      .map(node => node.kids.filter(kid => kid.name === "represent").map(kid => ({ object: kid.attrs.object, attribute: kid.attrs.attribute })))
+  };
+}
+/** The native document embedded in saved or exported CDXML contents, decoded from its object tag. */
+function embeddedNativeDocument(contents: string): unknown {
+  const root = cdxmlRoot(contents);
   const tag = xmlDescendants(root).find(node => node.name === "objecttag" && node.attrs.Name === ChemDraftObjectTags.nativeDocument);
   const encoded = tag?.attrs.Value ?? tag?.text;
   if (!encoded) throw new TypeError("The contents carry no embedded native document");
@@ -777,12 +812,19 @@ interface HeldBond {
   afterCancel: ChemDraftDocument;
   paintedAfterCancel: boolean;
   historyAfterCancel: HistoryState;
+  /** The drawing, its paint and the history once the same pointer (id 7) is released after the cancel. */
+  afterRelease: ChemDraftDocument;
+  paintedAfterRelease: boolean;
+  historyAfterRelease: HistoryState;
   undoStatus: string;
   afterUndo: ChemDraftDocument;
   historyAfterUndo: HistoryState;
 }
 
-/** The bond tool pressed on empty page and held as a drag, then canceled with Escape, then Undo. */
+/**
+ * The bond tool pressed on empty page and held as a drag, then canceled with Escape, then the same
+ * pointer released where it was held (a canceled gesture must not commit on its pointerup), then Undo.
+ */
 async function holdAndCancelBond(app: MountedWindow, start: ChemDraftDocument): Promise<HeldBond> {
   await app.command("tool.bond");
   const tool = app.snapshot().activeToolCommandId;
@@ -802,10 +844,15 @@ async function holdAndCancelBond(app: MountedWindow, start: ChemDraftDocument): 
   const afterCancel = app.document();
   const paintedAfterCancel = provisionalId !== undefined && app.paintedObjectIds().has(provisionalId);
   const historyAfterCancel = app.history();
+  await app.pointer("pointerup", BOND_HOLD, { pointerId: 7 });
+  const afterRelease = app.document();
+  const paintedAfterRelease = provisionalId !== undefined && app.paintedObjectIds().has(provisionalId);
+  const historyAfterRelease = app.history();
   await app.command("edit.undo");
   return {
     tool, pressed, held, provisionalId, paintedDuringHold, paintedBondsDuringHold, historyHeld, escapePrevented: escape.defaultPrevented, status,
-    afterCancel, paintedAfterCancel, historyAfterCancel, undoStatus: app.status(), afterUndo: app.document(),
+    afterCancel, paintedAfterCancel, historyAfterCancel, afterRelease, paintedAfterRelease, historyAfterRelease,
+    undoStatus: app.status(), afterUndo: app.document(),
     historyAfterUndo: app.history()
   };
 }
@@ -1032,6 +1079,57 @@ const B_CHARGE_LOSS = 'Cannot draw this bond without changing the chemistry of m
 const refusedFor = (operation: string, moleculeId: string) =>
   new RegExp(`^Cannot ${operation} without changing the chemistry of molecule "${moleculeId}": `);
 
+/** Waits for `condition` like `waitUntil`, but reports a timeout as false so a test can assert what it saw. */
+async function settledTo(condition: () => boolean, attempts = 400): Promise<boolean> {
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    if (condition()) return true;
+    await settle();
+  }
+  return condition();
+}
+
+/**
+ * The refused bond of refused-restore, drawn when the tab already has history: the legacy file is opened,
+ * a text note is committed and undone again, which leaves a Redo entry and the opened drawing with its
+ * loose + exactly as the file stores it. The bond is then placed on the + and released, and Redo is used
+ * afterwards. Not a registry row: it checks that the refusal's rollback keeps the history it found.
+ *
+ * A retained Undo entry cannot be set up with the + still loose: the commit that makes the entry is
+ * normalized, which stores the + on b_mol/a0 (B keeps its +1), so the bond then steals nothing and the
+ * commit check itself has nothing to refuse. Only the opened drawing, reached again by Undo, keeps the +
+ * loose, and from there the retained entry is a Redo entry.
+ */
+async function refuseWithRetainedRedo(platform: Platform) {
+  return withMountedWindow(platform, async app => {
+    const file = legacyLooseMarkBesideB();
+    const { installed } = await openFixture(app, file.document, "refused-history-redo");
+    await commitTextNote(app);
+    const afterText = app.document();
+    await app.command("edit.undo");
+    const before = app.document();
+    const historyBefore = app.history();
+    const placement = placeWithAnAtomOn(before, STEAL_CENTER, (document, point) => workflow.nativeSingleBondToolAtPoint(document, point).document);
+    const modelRefusals = policyChemistryRefusals(structureEditChemistry("draw this bond"), {
+      before, next: placement.next, after: workflow.committedNormalForm(placement.next), normalize: workflow.committedNormalForm,
+      markAtoms: workflow.committedElectronMarkAtoms
+    });
+    await app.command("tool.bond");
+    await app.pointer("pointermove", placement.point);
+    await app.pointer("pointerdown", placement.point, { target: app.page() });
+    await app.pointer("pointerup", placement.point, { target: app.page() });
+    await settledTo(() => app.status() === B_CHARGE_LOSS);
+    const status = app.status();
+    const after = app.document();
+    const historyAfter = app.history();
+    await app.command("edit.redo");
+    return {
+      file, installed: installed.document, afterText, before, historyBefore, placement, modelRefusals, status, after, historyAfter,
+      afterRedo: app.document(), historyAfterRedo: app.history(), redoStatus: app.status()
+    };
+  });
+}
+type RetainedRedoRefusal = Awaited<ReturnType<typeof refuseWithRetainedRedo>>;
+
 // ---------------------------------------------------------------------------------------------------
 // The callbacks
 // ---------------------------------------------------------------------------------------------------
@@ -1047,7 +1145,11 @@ interface HistoryStepRecord {
   historyAfterUndo: HistoryState; undoStatus: string; afterRedo?: ChemDraftDocument; historyAfterRedo?: HistoryState;
   redoStatus?: string; cut?: CutObservation;
 }
-interface ExportRecord { installed: AgentSnapshot; filename: string; result: ExportResult; history: HistoryState }
+interface ExportRecord {
+  installed: AgentSnapshot; filename: string; result: ExportResult; history: HistoryState;
+  /** A fresh read of the window's drawing after the download was delivered. */
+  afterExport: ChemDraftDocument;
+}
 interface TabRestoreRecord {
   installed: AgentSnapshot; displayName: string; path: string; parked: ChemDraftDocument; parkedHistory: HistoryState;
   otherTab: { title: string | undefined; objects: number; history: HistoryState }; afterUndo: ChemDraftDocument;
@@ -1177,7 +1279,7 @@ function historyCallbacks(platform: Platform, records: RowRecords): ElectronMark
     export: input => withMountedWindow(platform, async app => {
       const { installed } = await openFixture(app, input.fixture, `export-${input.angle}`);
       const delivered = await app.exportCdxml();
-      records.export.set(key(input), { installed, ...delivered, history: app.history() });
+      records.export.set(key(input), { installed, ...delivered, history: app.history(), afterExport: app.document() });
       if (delivered.result.kind !== "text") throw new Error(`The CDXML export delivered ${delivered.result.kind} contents`);
       const output = workflow.openNativeDocument(delivered.result.contents).document;
       const result: ElectronMarkPayloadResult = {
@@ -1525,10 +1627,27 @@ describe.each(PLATFORMS)("file, history and restore rows (%s)", platform => {
           expect(result.historyUnchanged).toBe(true);
           expect(result.after).toBeDefined();
           expect(pagesWithoutLonePairAtom(result.after!)).toStrictEqual(pagesWithoutLonePairAtom(result.before));
+          // Whatever its stored atom id, lp still links to an atom that exists, after the cancel and after Undo.
+          expect(lonePairLinkFailures(result.after!)).toStrictEqual([]);
+          expect(lonePairLinkFailures(record().held.afterUndo)).toStrictEqual([]);
           expect(record().held.historyHeld).toStrictEqual(EMPTY_HISTORY);
           expect(record().held.historyAfterCancel).toStrictEqual(EMPTY_HISTORY);
           expect(record().held.undoStatus).toBe("Nothing to undo");
           expect(pagesWithoutLonePairAtom(record().held.afterUndo)).toStrictEqual(pagesWithoutLonePairAtom(result.before));
+        });
+
+        it("unchanged-history: releasing the same pointer after Escape places nothing and records no Undo step", () => {
+          const held = record().held;
+          const opened = record().installed.document;
+          expect(objectIdsIn(held.afterRelease)).toStrictEqual(objectIdsIn(opened));
+          expect(moleculesOf(held.afterRelease).map(molecule => molecule.id)).not.toContain(held.provisionalId);
+          expect(held.paintedAfterRelease).toBe(false);
+          expect(pagesWithoutLonePairAtom(held.afterRelease)).toStrictEqual(pagesWithoutLonePairAtom(held.afterCancel));
+          expect(lonePairLinkFailures(held.afterRelease)).toStrictEqual([]);
+          expect(held.historyAfterRelease).toStrictEqual(EMPTY_HISTORY);
+          // Undo comes after the release; nothing was recorded for it to undo.
+          expect(held.undoStatus).toBe("Nothing to undo");
+          expect(held.historyAfterUndo).toStrictEqual(EMPTY_HISTORY);
         });
 
         if (!lonePairLinkMoves(angle)) {
@@ -1538,15 +1657,16 @@ describe.each(PLATFORMS)("file, history and restore rows (%s)", platform => {
             expect(record().held.afterUndo.pages).toStrictEqual(result.before.pages);
           });
         } else {
+          // Every other field, and lp's link to a live atom, is checked above; only lp's original atom id is the defect.
           const observed: { after?: unknown; before?: unknown } = {};
           beforeAll(() => {
             const result = refusal();
             if (!result.after) throw new TypeError("The cancel returned no drawing");
-            observed.after = result.after.pages;
-            observed.before = result.before.pages;
+            observed.after = storedLonePairAtomId(result.after);
+            observed.before = storedLonePairAtomId(result.before);
           });
           it.fails(`${LONE_PAIR_DEFECT} | cancel | stage to be assigned | ${angle}°`, () => {
-            expect(observed.after).toStrictEqual(observed.before);
+            expect(observed.after).toBe(observed.before);
           });
         }
       });
@@ -1693,8 +1813,25 @@ describe.each(PLATFORMS)("file, history and restore rows (%s)", platform => {
           expect(record().history).toStrictEqual(EMPTY_HISTORY);
         });
 
+        it("the window's drawing read fresh after the delivery is still the opened drawing, every mark included", () => {
+          const after = record().afterExport;
+          expect(after.pages).toStrictEqual(record().installed.document.pages);
+          expect(storedMarkView(after)).toStrictEqual(storedMarkView(record().installed.document));
+          expect(marksOf(after).map(mark => mark.id).sort()).toStrictEqual(["free", "lp", "m"]);
+        });
+
         it("payload-source: the dialog's output is exportPhase4Cdxml's for the opened drawing", () => {
           expect(contents()).toBe(workflow.exportPhase4Cdxml(payload().source, { creationProgram: "ChemDraft" }).contents);
+        });
+
+        it("payload-source: the visible CDXML draws lp as one LonePair symbol attached to the exported atom for A/o", () => {
+          // The exported drawing links lp to A/o (the drawing's only oxygen), so the visible graphic must name
+          // that oxygen's node; this reads the CDXML elements only, never the embedded payload.
+          expect(lonePair(payload().source).anchor).toStrictEqual({ kind: "atom", objectId: "A", atomId: "o" });
+          const visible = visibleLonePairs(contents());
+          expect(visible.oxygenNodeIds).toHaveLength(1);
+          expect(visible.oxygenNodeIds[0]).toEqual(expect.any(String));
+          expect(visible.lonePairs).toStrictEqual([[{ object: visible.oxygenNodeIds[0], attribute: "Radical" }]]);
         });
 
         it("payload-source: the decoded native payload keeps the marks, their literal links and the chemistry", () => {
@@ -1749,12 +1886,15 @@ describe.each(PLATFORMS)("file, history and restore rows (%s)", platform => {
           expect(objectIdsIn(frame)).toStrictEqual([...objectIdsIn(record().installed.document), record().held.provisionalId]);
           const { kept, opened } = frameRecords();
           expect(withoutLonePairAtom(kept)).toStrictEqual(withoutLonePairAtom(opened));
+          // Whatever its stored atom id, lp in the frame links to an atom that exists.
+          expect(lonePairLinkFailures(frame)).toStrictEqual([]);
         });
 
         it("row-geometry: the cancel after the hold restores the opened drawing with no history (lp's stored atom id judged apart)", () => {
           const held = record().held;
           expect(held.status).toBe("Single bond molecule canceled");
           expect(pagesWithoutLonePairAtom(held.afterCancel)).toStrictEqual(pagesWithoutLonePairAtom(record().installed.document));
+          expect(lonePairLinkFailures(held.afterCancel)).toStrictEqual([]);
           expect(held.paintedAfterCancel).toBe(false);
           expect(held.historyAfterCancel).toStrictEqual(EMPTY_HISTORY);
         });
@@ -1766,19 +1906,18 @@ describe.each(PLATFORMS)("file, history and restore rows (%s)", platform => {
             expect(record().held.afterCancel.pages).toStrictEqual(record().installed.document.pages);
           });
         } else {
-          const observed: { frame?: unknown; opened?: unknown; afterCancel?: unknown; installed?: unknown } = {};
+          // Every other field, and lp's link to a live atom, is checked above; only lp's original atom id is the defect.
+          const observed: { frame?: unknown; opened?: unknown; afterCancel?: unknown } = {};
           beforeAll(() => {
-            const { kept, opened } = frameRecords();
-            observed.frame = kept;
-            observed.opened = opened;
-            observed.afterCancel = record().held.afterCancel.pages;
-            observed.installed = record().installed.document.pages;
+            observed.frame = storedLonePairAtomId(preview().frames[0]!);
+            observed.opened = storedLonePairAtomId(record().installed.document);
+            observed.afterCancel = storedLonePairAtomId(record().held.afterCancel);
           });
           it.fails(`${LONE_PAIR_DEFECT} | live-preview frame | stage to be assigned | ${angle}°`, () => {
-            expect(observed.frame).toStrictEqual(observed.opened);
+            expect(observed.frame).toBe(observed.opened);
           });
           it.fails(`${LONE_PAIR_DEFECT} | live-preview cancel | stage to be assigned | ${angle}°`, () => {
-            expect(observed.afterCancel).toStrictEqual(observed.installed);
+            expect(observed.afterCancel).toBe(observed.opened);
           });
         }
       });
@@ -2023,6 +2162,45 @@ describe.each(PLATFORMS)("file, history and restore rows (%s)", platform => {
         });
       });
     }
+  });
+
+  describe("refused-restore with an existing Redo entry (not a registry row)", () => {
+    const observed: { value?: RetainedRedoRefusal } = {};
+    beforeAll(async () => { observed.value = await refuseWithRetainedRedo(platform); });
+    const run = () => {
+      if (!observed.value) throw new TypeError("The retained-history refusal did not run");
+      return observed.value;
+    };
+
+    it("the tab starts at the opened drawing with a Redo entry and the loose + stored as the file stores it", () => {
+      const result = run();
+      expect(textRecordsIn(result.afterText).map(text => text.text)).toStrictEqual(["note"]);
+      expect(result.before.pages).toStrictEqual(result.installed.pages);
+      expect(result.historyBefore).toStrictEqual({ canUndo: "false", canRedo: "true" });
+      const mark = storedMarkRecord(result.before, result.file.markId);
+      expect(mark.anchor).toStrictEqual({ kind: "point", point: STEAL_CENTER });
+      expect(Object.hasOwn(mark, "atomAssociation")).toBe(false);
+      expect(result.placement.nearest).toBeLessThan(0.5);
+    });
+
+    it("the loose + triggers the same chemistry refusal, in the commit check and on the status line", () => {
+      const result = run();
+      expect(result.modelRefusals).toStrictEqual([B_CHARGE_LOSS]);
+      expect(result.status).toBe(B_CHARGE_LOSS);
+    });
+
+    it("the refusal puts back the exact starting drawing and keeps the Redo entry", () => {
+      const result = run();
+      expect(result.after.pages).toStrictEqual(result.before.pages);
+      expect(result.historyAfter).toStrictEqual({ canUndo: "false", canRedo: "true" });
+    });
+
+    it("the retained Redo entry still works after the refusal: Redo restores the exact text snapshot", () => {
+      const result = run();
+      expect(result.redoStatus).toBe("Redid document change");
+      expect(result.afterRedo.pages).toStrictEqual(result.afterText.pages);
+      expect(result.historyAfterRedo).toStrictEqual({ canUndo: "true", canRedo: "false" });
+    });
   });
 
   it("ran exactly this suite's eleven rows at 0°, 37°, 90° and 180°", () => {
