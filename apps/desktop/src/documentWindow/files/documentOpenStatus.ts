@@ -79,3 +79,11 @@ export function formatOpenFailure(warnings: readonly { code: string; message: st
   }
   return warnings.map((warning) => warning.message).join(" ");
 }
+
+/**
+ * An open of a file that is already open in a tab: the open switches to that tab instead of adding
+ * another, and says so, by the file's name only.
+ */
+export function formatAlreadyOpenStatus(displayName: string): string {
+  return `${displayName.split(/[\\/]/).at(-1) || displayName} is already open`;
+}

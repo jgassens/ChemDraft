@@ -1069,6 +1069,7 @@ import { applySpinFragmentArrangement, computeSpinFragmentArrangement, type Spin
 import { getConformerWorkerClient } from "./conformerClient";
 import { buildSpin3dFlattenStereoOptions } from "./spin3dFlattenStereoPolicy";
 import { hasSpin3dStereoCandidates, Spin3dStereoReference } from "./interaction/spin3dStereo";
+import { outOfPageTurnRefusal } from "./interaction/pictureTurn";
 import { loadRdkitWithAppLoader } from "./plugins/rdkitAppLoader";
 import {
   buildRuntimeBuildStatus,
@@ -1205,7 +1206,7 @@ import {
   formatExportStatus
 } from "./documentWindow/export/exportDialogResult";
 import {
-  formatOpenFailure, formatOpenStatus, formatSaveStatus, openSourceLabel, resolveOpenResultDocument
+  formatAlreadyOpenStatus, formatOpenFailure, formatOpenStatus, formatSaveStatus, openSourceLabel, resolveOpenResultDocument
 } from "./documentWindow/files/documentOpenStatus";
 import {
   type DocumentOpenRequest, NATIVE_OPEN_DEDUPE_WINDOW_MS, type NativeOpenDocumentPayload, type OpenDocumentContentsOptions,
@@ -10482,7 +10483,8 @@ export function MainWindow({
     if (existing) {
       activateDocumentTab(existing.id, options?.onRefused);
       if (activeDocumentTabIdRef.current === existing.id) {
-        options?.onStatus?.(`${displayName} was already open`);
+        setStatus(formatAlreadyOpenStatus(displayName));
+        options?.onStatus?.(formatAlreadyOpenStatus(displayName));
         options?.onOpened?.();
       }
       perfHook(() => reportOutcome?.("already-open"));
@@ -21789,6 +21791,7 @@ export function MainWindow({
     const selectedFragmentBounds = object?.type === "molecule" && selectedFragmentTarget
       ? nativeMoleculePartBounds(object, selectedFragmentTarget)
       : undefined;
+    if (outOfPageTurnRefusal(object)) { setStatus(outOfPageTurnRefusal(object)!); return false; }
     const canOpenTiltEntry = object && (
       object.type !== "molecule"
         ? documentObjectSupportsArtTransform(object, directElectronMarkEditing) && currentDocument.selection.objectIds.includes(objectId)
@@ -21860,6 +21863,7 @@ export function MainWindow({
       setStatus("X/Y rotate is disabled for freehand art while transform previews are optimized");
       return;
     }
+    if (outOfPageTurnRefusal(object)) { setStatus(outOfPageTurnRefusal(object)!); return; }
     if (object && isTransformHandleSecondPress(objectId, "rotate-xy", event)) {
       openProjectedPlaneTiltInput(objectId);
       return;

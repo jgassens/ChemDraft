@@ -420,6 +420,19 @@ describe("dropping picture files on the document window", { timeout: 3 * DROP_WA
     expect(pictures()).toHaveLength(1);
   });
 
+  it("says plainly that a text file can't be opened, naming what a drop takes, without reading it", async () => {
+    await mount();
+    const before = snapshot();
+    const notes = dropFile("notes.txt", new TextEncoder().encode("CCO\n"));
+    const event = await browserDrop([notes], { x: 100, y: 100 });
+    expect(event.defaultPrevented).toBe(true);
+    await eventually(() => expect(status()).toBe(
+      "notes.txt can't be opened: ChemDraft opens .chemdraft, .cdxml and .cdx documents and inserts PNG, JPEG, GIF, WebP and SVG pictures."));
+    expect(notes.reads()).toBe(0);
+    expect(tabs()).toHaveLength(1);
+    expect(snapshot()).toEqual(before);
+  });
+
   it("prevents navigation for a file dropped outside the canvas and shows copy over the canvas", async () => {
     await mount();
     const over = new Event("dragover", { bubbles: true, cancelable: true });
@@ -503,8 +516,30 @@ describe("dropping picture files on the document window", { timeout: 3 * DROP_WA
       await command("document.new");
       await eventually(() => expect(tabs()).toHaveLength(2));
       await browserDrop([dropFile("again.png", pngBytes()), documentFile("Kept")], { x: 100, y: 100 });
-      await eventually(() => expect(status()).toBe("Inserted picture again.png; Kept.chemdraft was already open"));
+      await eventually(() => expect(status()).toBe("Inserted picture again.png; Kept.chemdraft is already open"));
       expect(snapshot().title).toBe("Kept");
+      expect(tabs()).toHaveLength(2);
+    });
+
+    it("switches to a dropped document that is already open and says so", async () => {
+      await mount();
+      await browserDrop([documentFile("Kept")]);
+      await eventually(() => expect(snapshot().title).toBe("Kept"));
+      await command("document.new");
+      await eventually(() => expect(tabs()).toHaveLength(2));
+      await eventually(() => expect(front()).toBe("Untitled"));
+      await browserDrop([documentFile("Kept")]);
+      await eventually(() => expect(front()).toBe("Kept.chemdraft"));
+      await eventually(() => expect(status()).toBe("Kept.chemdraft is already open"));
+      expect(snapshot().title).toBe("Kept");
+      expect(tabs()).toHaveLength(2);
+      // Dropped again on its own tab: still no second tab, and the same words.
+      await act(async () => { tabs()[1]!.click(); });
+      await eventually(() => expect(front()).toBe("Untitled"));
+      await act(async () => { tabs()[0]!.click(); });
+      await eventually(() => expect(front()).toBe("Kept.chemdraft"));
+      await browserDrop([documentFile("Kept")]);
+      await eventually(() => expect(status()).toBe("Kept.chemdraft is already open"));
       expect(tabs()).toHaveLength(2);
     });
 
@@ -770,5 +805,81 @@ describe("picture resize keeps the aspect ratio", () => {
     expect(objectResizeStretches({ startDocument: withObjects, objectId: "image-1", target: undefined }, true)).toBe(false);
     expect(objectResizeStretches({ startDocument: withObjects, objectId: "rect-1", target: undefined }, true)).toBe(true);
     expect(objectResizeStretches({ startDocument: withObjects, objectId: "image-1", target: undefined }, false)).toBe(false);
+  });
+});
+
+describe("the out-of-page turn of a picture", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  beforeEach(() => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    vi.stubGlobal("localStorage", new MemoryStorage());
+    vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+    for (const method of ["setPointerCapture", "releasePointerCapture", "hasPointerCapture"]) {
+      Object.defineProperty(Element.prototype, method, { configurable: true, value: vi.fn(() => false) });
+    }
+    window.history.replaceState(null, "", "/?agentBridge=1");
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+  });
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    container.remove();
+    delete window.__CHEMDRAFT_AGENT__;
+    window.history.replaceState(null, "", "/");
+    for (const method of ["setPointerCapture", "releasePointerCapture", "hasPointerCapture"]) {
+      Reflect.deleteProperty(Element.prototype, method);
+    }
+    vi.unstubAllGlobals();
+  });
+
+  const status = () => container.querySelector("[data-status-message]")?.textContent;
+  const snapshot = () => window.__CHEMDRAFT_AGENT__!.snapshot().document;
+  const canUndo = () => container.querySelector("main")!.getAttribute("data-can-undo");
+  function pointer(target: Element, type: string, x: number, y: number) {
+    const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, buttons: type === "pointerup" ? 0 : 1, clientX: x, clientY: y });
+    Object.defineProperties(event, { pointerId: { value: 1 }, isPrimary: { value: true }, pointerType: { value: "mouse" } });
+    target.dispatchEvent(event);
+  }
+
+  it("leaves the picture unchanged, with no undo entry, and says it only turns in the page; the in-page turn still turns it", async () => {
+    const base = createPhase4Document("Turn");
+    const picture = createImageGraphicObject({ mimeType: "image/png", dataBase64: picturePngBase64, center: { x: 300, y: 300 }, id: "image-1" });
+    const drawing = { ...base, pages: [{ ...base.pages[0]!, objects: [picture] }], selection: { ...base.selection, objectIds: ["image-1"] } };
+    await act(async () => root.render(<MainWindow initialDocument={drawing} initialActiveToolCommandId="tool.select"
+      initialPaletteMode="hidden" initialRulersVisible={false} initialCrosshairsVisible={false} nativePalette={false} shortcutPlatform="macos" />));
+    await vi.waitFor(() => expect(window.__CHEMDRAFT_AGENT__).toBeDefined());
+    const before = snapshot();
+    expect(canUndo()).toBe("false");
+    await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Shift", shiftKey: true })));
+    const tilt = container.querySelector("[data-selection-tilt3d-handle]");
+    expect(tilt).not.toBeNull();
+    const page = container.querySelector(".page")!;
+    await act(async () => {
+      pointer(tilt!, "pointerdown", 300, 250);
+      pointer(page, "pointermove", 360, 200);
+      pointer(page, "pointerup", 360, 200);
+    });
+    expect(status()).toBe("Pictures can only be turned in the page.");
+    expect(snapshot()).toEqual(before);
+    expect(canUndo()).toBe("false");
+    // The X/Y entry (a double-click on the handle) is refused the same way.
+    await act(async () => tilt!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
+    expect(status()).toBe("Pictures can only be turned in the page.");
+    expect(container.querySelector('[aria-label="X rotation degrees"], [aria-label="Y rotation degrees"]')).toBeNull();
+    expect(snapshot()).toEqual(before);
+
+    // The in-page (Z) turn still turns the picture.
+    const rotate = container.querySelector(".object-rotate-handle");
+    expect(rotate).not.toBeNull();
+    await act(async () => rotate!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
+    const z = container.querySelector<HTMLInputElement>('[aria-label="Z rotation degrees"]')!;
+    expect(z).not.toBeNull();
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(z, "30");
+      z.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect((snapshot().pages[0]!.objects[0] as GraphicObject).rotation).toBeCloseTo(30);
   });
 });

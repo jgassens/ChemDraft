@@ -3,7 +3,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { MAX_IMAGE_OBJECT_BYTES } from "@chemdraft/chem-core";
 import {
-  MAX_DROPPED_IMAGES, MAX_DROPPED_IMAGE_BYTES, MAX_DROPPED_IMAGE_TOTAL_BYTES, classifyDroppedFile, rewordPictureError
+  DROP_ACCEPTS, MAX_DROPPED_IMAGES, MAX_DROPPED_IMAGE_BYTES, MAX_DROPPED_IMAGE_TOTAL_BYTES, classifyDroppedFile, rewordPictureError,
+  unsupportedDropStatus
 } from "./dropFiles";
 import {
   formatImageDropStatus, handleDroppedFiles, prepareDroppedImages, splitDrop, type DroppedImageSource
@@ -66,9 +67,20 @@ describe("classifyDroppedFile", () => {
     // Refusals describe a file by its extension, never by the program that writes it.
     expect(classifyDroppedFile("poster.ai")).toEqual({ kind: "refused",
       reason: ".ai files can't be placed as pictures; export it as PNG or SVG first." });
-    for (const name of ["a.cdxml", "a.chemdraft", "a.cdx", "a.mol", "a.sdf", "a.rxn", "a.smi", "noextension", ".png"]) {
+    // The document types ChemDraft opens, the legacy JSON and XML the Open picker takes, and a name
+    // the opener reads by its contents.
+    for (const name of ["a.cdxml", "a.chemdraft", "a.cdx", "B.CDXML", "legacy.json", "legacy.xml", "noextension", ".png"]) {
       expect(classifyDroppedFile(name).kind, name).toBe("document");
     }
+  });
+
+  it("refuses a type ChemDraft neither opens nor inserts, saying what a drop takes from the format tables", () => {
+    expect(DROP_ACCEPTS).toBe("ChemDraft opens .chemdraft, .cdxml and .cdx documents and inserts PNG, JPEG, GIF, WebP and SVG pictures.");
+    for (const name of ["notes.txt", "C:\\x\\a.mol", "a.sdf", "a.smi", "a.docx", "archive.zip"]) {
+      expect(classifyDroppedFile(name), name).toEqual({ kind: "refused", reason: `its type can't be opened. ${DROP_ACCEPTS}`, unsupportedType: true });
+    }
+    expect(unsupportedDropStatus(["/in/notes.txt"])).toBe(`notes.txt can't be opened: ${DROP_ACCEPTS}`);
+    expect(unsupportedDropStatus(["a.txt", "b.csv", "c.mol"])).toBe(`a.txt, b.csv and c.mol can't be opened: ${DROP_ACCEPTS}`);
   });
 
   it("rewords the shared paste validators for a drop", () => {
@@ -403,6 +415,25 @@ describe("handleDroppedFiles", () => {
     expect(calls).toEqual({ opened: [["a.cdxml", "b.chemdraft"]], inserted: [], status: [] });
   });
 
+  it("says plainly that a dropped file's type is not supported, without reading or opening it", async () => {
+    const { calls, handler } = harness();
+    await handleDroppedFiles([file("/in/notes.txt")], handler);
+    expect(calls.opened).toEqual([]);
+    expect(calls.inserted).toEqual([]);
+    // The drop tab's status, then the outcome (shown through `setStatus` when no `showOutcome` is given).
+    expect(new Set(calls.status)).toEqual(new Set(
+      ["notes.txt can't be opened: ChemDraft opens .chemdraft, .cdxml and .cdx documents and inserts PNG, JPEG, GIF, WebP and SVG pictures."]));
+    // Several share one sentence, beside the pictures and documents of the same drop.
+    const mixed = harness();
+    await handleDroppedFiles([file("a.txt"), file("one.png"), file("b.csv"), file("c.cdxml")], mixed.handler);
+    expect(mixed.calls.opened).toEqual([["c.cdxml"]]);
+    expect(mixed.calls.status.at(-1)).toBe([
+      "Inserted picture one.png",
+      `a.txt and b.csv can't be opened: ${DROP_ACCEPTS.replace(/\.$/, "")}`,
+      "Opened 1 document"
+    ].join("; "));
+  });
+
   it("does both in a mixed drop: pictures first in one insertion, documents after, one combined status", async () => {
     const { calls, handler } = harness();
     await handleDroppedFiles([file("a.cdxml"), file("one.png"), file("bad.bmp"), file("fake.jpg", new TextEncoder().encode("nope")), file("two.png")], handler);
@@ -434,8 +465,8 @@ describe("handleDroppedFiles", () => {
 
   it("never leaves the drop tab on Reading, for a refusal at commit, a refusal at drop time or pictures only", async () => {
     for (const [insert, refusedNow, files] of [
-      ["refuse", undefined, ["one.png", "a.mol"]],
-      ["ok", "finish editing the text first.", ["one.png", "a.mol"]],
+      ["refuse", undefined, ["one.png", "a.chemdraft"]],
+      ["ok", "finish editing the text first.", ["one.png", "a.chemdraft"]],
       ["ok", undefined, ["one.png", "two.png"]]
     ] as const) {
       const dropTab: string[] = [];
@@ -452,22 +483,22 @@ describe("handleDroppedFiles", () => {
 
   it("reports a refused insertion and still opens the documents", async () => {
     const { calls, handler } = harness("refuse");
-    await handleDroppedFiles([file("one.png"), file("a.mol")], handler);
-    expect(calls.opened).toEqual([["a.mol"]]);
+    await handleDroppedFiles([file("one.png"), file("a.chemdraft")], handler);
+    expect(calls.opened).toEqual([["a.chemdraft"]]);
     expect(calls.status.at(-1)).toBe("\"one.png\" was not inserted: the document tab changed during the read; try the drop again; Opened 1 document");
   });
 
   it("names every picture a refused insertion leaves out, beside the documents of a mixed drop", async () => {
     const { calls, handler } = harness("refuse");
-    await handleDroppedFiles([file("a.mol"), file("/in/a.png"), file("b.png"), file("bad.bmp"), file("c.png"), file("b.cdxml")], handler);
-    expect(calls.opened).toEqual([["a.mol", "b.cdxml"]]);
+    await handleDroppedFiles([file("a.chemdraft"), file("/in/a.png"), file("b.png"), file("bad.bmp"), file("c.png"), file("b.cdxml")], handler);
+    expect(calls.opened).toEqual([["a.chemdraft", "b.cdxml"]]);
     expect(calls.status.at(-1)).toBe([
       "\"a.png\", \"b.png\" and \"c.png\" were not inserted: the document tab changed during the read; try the drop again",
       "Couldn't drop \"bad.bmp\": BMP and TIFF pictures can't be dropped yet; save it as PNG or JPEG first",
       "Opened 1 document"
     ].join("; "));
     const two = harness("refuse");
-    await handleDroppedFiles([file("a.png"), file("b.png"), file("d.mol")], two.handler);
+    await handleDroppedFiles([file("a.png"), file("b.png"), file("d.cdx")], two.handler);
     expect(two.calls.status.at(-1)).toBe("\"a.png\" and \"b.png\" were not inserted: the document tab changed during the read; try the drop again; Opened 1 document");
   });
 
@@ -501,7 +532,7 @@ describe("handleDroppedFiles", () => {
   it("tells a guard refusal at drop time, before reading anything, and still opens the documents", async () => {
     const { calls, handler } = harness();
     const source = memorySource("one.png", pngBytes());
-    await handleDroppedFiles([file("one.png"), file("a.mol")], { ...handler, imageSource: () => source,
+    await handleDroppedFiles([file("one.png"), file("a.chemdraft")], { ...handler, imageSource: () => source,
       insertRefusal: () => "finish editing the text first." });
     expect(source.reads).toBe(0);
     expect(calls.inserted).toEqual([]);
@@ -510,7 +541,7 @@ describe("handleDroppedFiles", () => {
 
   it("names the dropped picture files in a refusal at drop time, by their base names", async () => {
     const { calls, handler } = harness();
-    await handleDroppedFiles([file("C:\\in\\one.png"), file("a.mol"), file("/in/two.svg")], { ...handler,
+    await handleDroppedFiles([file("C:\\in\\one.png"), file("a.chemdraft"), file("/in/two.svg")], { ...handler,
       insertRefusal: () => "finish editing the text first." });
     expect(calls.status.at(-1)).toBe("\"one.png\" and \"two.svg\" were not inserted: finish editing the text first; Opened 1 document");
   });

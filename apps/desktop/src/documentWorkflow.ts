@@ -3142,6 +3142,8 @@ export function applyDocumentObjectProjectedPlaneTilt(
 
   const nextTiltX = normalizeDocumentObjectProjectedPlaneTiltDegrees(tiltXDegrees) ?? 0;
   const nextTiltY = normalizeDocumentObjectProjectedPlaneTiltDegrees(tiltYDegrees) ?? 0;
+  // A picture is flat: it only turns in the page (a tilt back to none is still taken).
+  if (object.type === "graphic" && object.graphicKind === "image" && (nextTiltX !== 0 || nextTiltY !== 0)) return document;
   if (
     object.style.tiltXDegrees === nextTiltX &&
     object.style.tiltYDegrees === nextTiltY

@@ -1,7 +1,7 @@
 import { documentTooLargeReason, fitPicturesInDocument, pictureBudgetBytes, savedPictureBytes } from "./dropDocumentBudget";
 import {
   MAX_DROPPED_IMAGES, MAX_DROPPED_IMAGE_BYTES, MAX_DROPPED_IMAGE_TOTAL_BYTES, classifyDroppedFile,
-  droppedFileBaseName, droppedImageSizeError, dropRefusal, formatDropBytes
+  droppedFileBaseName, droppedImageSizeError, dropRefusal, formatDropBytes, unsupportedDropStatus
 } from "./dropFiles";
 import { prepareDroppedImage, type PrepareDroppedImageResult, type PreparedDroppedImage } from "./prepareDroppedImage";
 import { untilAborted, type DecodeOptions, type DroppedImageDecoders } from "./rasterDecode";
@@ -33,6 +33,11 @@ export interface DropRefusalEntry {
    * cap): every file refused for the same one shares one status part, which still names each file.
    */
   wholeDrop?: "count" | "totalBytes";
+  /**
+   * A type ChemDraft neither opens nor inserts: every such file of the drop shares one part, worded
+   * by `unsupportedDropStatus`, where the first of them would have been.
+   */
+  unsupportedType?: true;
 }
 
 export interface SplitDrop<T> {
@@ -41,14 +46,18 @@ export interface SplitDrop<T> {
   refusals: DropRefusalEntry[];
 }
 
-/** Pictures by extension; picture types that cannot be dropped are refused by name; the rest open. */
+/**
+ * Pictures by extension; picture types that cannot be dropped, and types ChemDraft neither opens nor
+ * inserts, are refused by name; documents open.
+ */
 export function splitDrop<T>(files: readonly T[], nameOf: (file: T) => string): SplitDrop<T> {
   const split: SplitDrop<T> = { images: [], documents: [], refusals: [] };
   for (const file of files) {
     const role = classifyDroppedFile(nameOf(file));
     if (role.kind === "image") split.images.push(file);
-    else if (role.kind === "refused") split.refusals.push({ name: nameOf(file), reason: role.reason });
-    else split.documents.push(file);
+    else if (role.kind === "refused") {
+      split.refusals.push({ name: nameOf(file), reason: role.reason, ...(role.unsupportedType ? { unsupportedType: true } : {}) });
+    } else split.documents.push(file);
   }
   return split;
 }
@@ -171,20 +180,24 @@ function quotedNames(names: readonly string[]): string {
 /**
  * One part per refusal, in order. Refusals for the same whole-drop reason share one part, where the
  * first of them would have been, naming every file: `Couldn't drop "a.png", "b.png" and "c.png": …`.
+ * Files of a type ChemDraft neither opens nor inserts share one part the same way:
+ * `notes.txt and data.csv can't be opened: ChemDraft opens …`.
  */
 function refusalParts(refusals: readonly DropRefusalEntry[]): string[] {
   const groups = new Map<string, DropRefusalEntry[]>();
   const parts: Array<DropRefusalEntry | DropRefusalEntry[]> = [];
   for (const refusal of refusals) {
-    if (!refusal.wholeDrop) { parts.push(refusal); continue; }
-    const group = groups.get(refusal.wholeDrop);
+    const key = refusal.wholeDrop ?? (refusal.unsupportedType ? "unsupportedType" : undefined);
+    if (!key) { parts.push(refusal); continue; }
+    const group = groups.get(key);
     if (group) { group.push(refusal); continue; }
     const created = [refusal];
-    groups.set(refusal.wholeDrop, created);
+    groups.set(key, created);
     parts.push(created);
   }
   return parts.map(part => {
     if (!Array.isArray(part)) return dropRefusal(part.name, part.reason);
+    if (part[0]!.unsupportedType) return unsupportedDropStatus(part.map(refusal => refusal.name));
     if (part.length === 1) return dropRefusal(part[0]!.name, part[0]!.reason);
     return `Couldn't drop ${quotedNames(part.map(refusal => refusal.name))}: ${part[0]!.reason}`;
   });

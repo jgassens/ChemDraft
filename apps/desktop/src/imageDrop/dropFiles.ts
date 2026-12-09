@@ -1,7 +1,10 @@
+import { DOCUMENT_SAVE_EXTENSIONS } from "../repeatedSaveExtension";
+
 /**
  * Which dropped files are pictures. The extension only decides which files are read as pictures;
- * what a picture actually is comes from its bytes (export-engine `svgSafety/imageSniff.ts`). Everything else keeps the
- * document-open path exactly as before, so a dropped .cdxml, .chemdraft, .cdx or .mol still opens.
+ * what a picture actually is comes from its bytes (export-engine `svgSafety/imageSniff.ts`). A
+ * document ChemDraft opens (.chemdraft, .cdxml, .cdx, a file without an extension) keeps the
+ * document-open path exactly as before; any other type is refused by name, saying what a drop takes.
  */
 
 /** Per file, checked from metadata before reading and again while reading. */
@@ -13,10 +16,43 @@ export const MAX_DROPPED_IMAGE_TOTAL_BYTES = 200 * 1024 * 1024;
 
 export type DroppedFileRole =
   | { kind: "image" }
-  | { kind: "refused"; reason: string }
+  /** `unsupportedType`: worded by `unsupportedDropStatus` rather than `Couldn't drop "name": reason`. */
+  | { kind: "refused"; reason: string; unsupportedType?: true }
   | { kind: "document" };
 
-const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "jpe", "jfif", "pjpeg", "pjp", "gif", "webp", "svg"]);
+/** The picture types a drop inserts, each by the name a status line gives it. */
+const DROPPED_PICTURE_TYPES: ReadonlyArray<{ label: string; extensions: readonly string[] }> = [
+  { label: "PNG", extensions: ["png"] },
+  { label: "JPEG", extensions: ["jpg", "jpeg", "jpe", "jfif", "pjpeg", "pjp"] },
+  { label: "GIF", extensions: ["gif"] },
+  { label: "WebP", extensions: ["webp"] },
+  { label: "SVG", extensions: ["svg"] }
+];
+
+const IMAGE_EXTENSIONS = new Set(DROPPED_PICTURE_TYPES.flatMap(type => type.extensions));
+
+/**
+ * The document types a drop opens: those a document is saved as, plus the legacy ChemDraft JSON
+ * and XML the Open picker also accepts (not named in a status line), and a name without an
+ * extension, which the opener reads by its contents.
+ */
+const DOCUMENT_EXTENSIONS = new Set(["", ...DOCUMENT_SAVE_EXTENSIONS, "json", "xml"]);
+
+function listWithAnd(items: readonly string[]): string {
+  return items.length > 1 ? `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}` : items[0] ?? "";
+}
+
+/** What a drop takes, from the two tables above. */
+export const DROP_ACCEPTS = `ChemDraft opens ${listWithAnd(DOCUMENT_SAVE_EXTENSIONS.map(extension => `.${extension}`))} documents`
+  + ` and inserts ${listWithAnd(DROPPED_PICTURE_TYPES.map(type => type.label))} pictures.`;
+
+/**
+ * The whole status part for dropped files of a type ChemDraft neither opens nor inserts, every one
+ * by name: `notes.txt can't be opened: ChemDraft opens …`, `a.txt and b.doc can't be opened: …`.
+ */
+export function unsupportedDropStatus(names: readonly string[]): string {
+  return `${listWithAnd(names.map(droppedFileBaseName))} can't be opened: ${DROP_ACCEPTS}`;
+}
 
 /**
  * Picture types a webview cannot decode on every platform (TIFF fails in WebView2), and links and
@@ -59,7 +95,9 @@ export function classifyDroppedFile(name: string): DroppedFileRole {
   const extension = droppedFileExtension(name);
   if (IMAGE_EXTENSIONS.has(extension)) return { kind: "image" };
   const reason = REFUSED_EXTENSIONS[extension];
-  return reason ? { kind: "refused", reason } : { kind: "document" };
+  if (reason) return { kind: "refused", reason };
+  if (DOCUMENT_EXTENSIONS.has(extension)) return { kind: "document" };
+  return { kind: "refused", reason: `its type can't be opened. ${DROP_ACCEPTS}`, unsupportedType: true };
 }
 
 export function formatDropBytes(bytes: number): string {
