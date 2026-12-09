@@ -41,6 +41,7 @@ import { pluginSetupCommandId } from "./pluginSetup";
 import type { StructureRecognitionInstallRun } from "./StructureRecognitionController";
 import { formatDiskBytes, recognitionInstallErrorMessage } from "./StructureRecognitionInstallDialog";
 import type { StructureRecognitionEngineStatus } from "./structureRecognitionEngine";
+import "./PluginManagerDialog.css";
 
 /**
  * True when an Escape belongs to another modal dialog: it was pressed inside one, or one is open over
@@ -1350,7 +1351,7 @@ function UnloadablePluginRow({
           <span className="plugin-manager-badge">Installed</span>
         </div>
         <div className="plugin-manager-id">{record.id}</div>
-        <p className="plugin-manager-update-status is-error" data-load-error={record.id}>
+        <p className="plugin-manager-load-error" data-load-error={record.id}>
           Could not load: {entry.loadError}
         </p>
       </div>

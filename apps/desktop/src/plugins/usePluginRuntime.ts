@@ -475,6 +475,10 @@ export function usePluginRuntime(providers: PluginRuntimeProviders): PluginRunti
     async (pluginId: string): Promise<void> => {
       if (!stagingFs) return;
       const entry = installedPlugins.find((candidate) => candidate.record.id === pluginId);
+      // A record that could not load never registered, so it never took its id from a bundled plugin: a
+      // bundled copy with the same id is still the live plugin, and owns the id's disabled preference.
+      const neverRegistered = entry !== undefined && isUnloadableInstalledPlugin(entry);
+      const bundled = bundledPlugins.find((candidate) => candidate.manifest.id === pluginId);
       let cleanupError: PluginInstallError | undefined;
       try {
         await uninstallPlugin({
@@ -484,9 +488,10 @@ export function usePluginRuntime(providers: PluginRuntimeProviders): PluginRunti
           record: entry?.record,
           descriptor: entry?.descriptor,
           // If this install had taken its id from a bundled plugin, give it back.
-          restores: bundledPlugins.find((candidate) => candidate.manifest.id === pluginId),
+          restores: neverRegistered ? undefined : bundled,
           bundledPlugins,
-          disabledIds: loadDisabledPluginIds()
+          disabledIds: loadDisabledPluginIds(),
+          neverRegistered
         });
       } catch (error) {
         if (!isCommittedUninstallError(error)) {
@@ -498,7 +503,7 @@ export function usePluginRuntime(providers: PluginRuntimeProviders): PluginRunti
       // A plugin can be uninstalled while disabled; clear its preference too, so a later reinstall does
       // not silently arrive already-disabled from a stale id.
       const disabled = loadDisabledPluginIds();
-      if (disabled.delete(pluginId)) {
+      if (!(neverRegistered && bundled) && disabled.delete(pluginId)) {
         saveDisabledPluginIds(disabled);
       }
       setInstalledPlugins((current) => current.filter((candidate) => candidate.record.id !== pluginId));

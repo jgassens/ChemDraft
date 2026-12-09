@@ -887,8 +887,21 @@ export async function uninstallPlugin(options: {
   bundledPlugins?: readonly BundledPluginDescriptor[];
   /** Honored when restoring: a bundled plugin the user disabled must not come back enabled. */
   disabledIds?: ReadonlySet<string>;
+  /**
+   * True for a record that could not load, so it never registered and never replaced anything. Uninstall
+   * then leaves the host alone: whatever is registered under this id (a bundled copy of the same id) is
+   * not this install, so it is neither torn down nor re-registered. When a bundled plugin shares the id,
+   * that plugin also owns the id's consents, setup receipt and stored settings, so only the record and
+   * its staged files are removed; with no such plugin those are cleared as usual.
+   */
+  neverRegistered?: boolean;
 }): Promise<void> {
-  const { runtime, fs, pluginId, descriptor, restores, disabledIds } = options;
+  const { runtime, fs, pluginId, descriptor, disabledIds, neverRegistered = false } = options;
+  // A record that never registered took nothing from a bundled plugin, so there is nothing to hand back.
+  const restores = neverRegistered ? undefined : options.restores;
+  const bundledOwner = neverRegistered
+    ? options.restores ?? options.bundledPlugins?.find((plugin) => plugin.manifest.id === pluginId)
+    : undefined;
 
   // Validate before touching runtime state, but do not let a rejected path abort the uninstall. A
   // path this validator refuses — an id like "packages" that an older build was able to install —
@@ -909,14 +922,16 @@ export async function uninstallPlugin(options: {
     );
   }
 
-  const registered = runtime.host.getPlugin(pluginId);
-  runtime.host.cancelPluginSetup(pluginId);
+  if (!neverRegistered) {
+    const registered = runtime.host.getPlugin(pluginId);
+    runtime.host.cancelPluginSetup(pluginId);
 
-  closePluginPanels(runtime, pluginId);
-  descriptor?.deactivate?.();
-  runtime.externalTools.cancelAllForPlugin(pluginId);
-  if (registered) {
-    runtime.unregisterPlugin(pluginId);
+    closePluginPanels(runtime, pluginId);
+    descriptor?.deactivate?.();
+    runtime.externalTools.cancelAllForPlugin(pluginId);
+    if (registered) {
+      runtime.unregisterPlugin(pluginId);
+    }
   }
   if (stagedPath !== undefined) {
     try {
@@ -928,6 +943,10 @@ export async function uninstallPlugin(options: {
     }
   }
   const remainingInstalls = await removeInstalledPluginRecord(fs, pluginId);
+  if (bundledOwner) {
+    // The bundled copy is the live plugin for this id; its consents, receipt and settings are its own.
+    return;
+  }
 
   // Clear consent after the host and catalog stop exposing the plugin. A later install has a
   // different handoff install ID even if deleting its previous rows fails.

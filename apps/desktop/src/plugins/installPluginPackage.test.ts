@@ -1674,6 +1674,9 @@ describe("loadInstalledPlugins (persistence across restart)", () => {
     expect(failures).toHaveLength(1);
     expect(failures[0].record.id).toBe(PLUGIN_ID);
     expect(failures[0].message).toMatch(/missing or incomplete/i);
+    // No manifest could be read, so the manager falls back to the record and shows the raw message.
+    expect(failures[0].manifest).toBeUndefined();
+    expect(failures[0].reason).toBe(failures[0].message);
   });
 
   it("reports a newer-apiVersion install with a short reason, registers nothing, and can be uninstalled and replaced", async () => {
@@ -1719,6 +1722,104 @@ describe("loadInstalledPlugins (persistence across restart)", () => {
     const { result } = await installFixture({ fs, runtime: restarted });
     expect(result.record.id).toBe(PLUGIN_ID);
     expect(restarted.host.commands.has(COMMAND_ID)).toBe(true);
+  });
+
+  it("reports a load failure that is not about the API version with its real message", async () => {
+    const { fs } = await installFixture();
+
+    const restarted = createRuntime();
+    const { installed, failures } = await loadInstalledPlugins({
+      runtime: restarted,
+      fs,
+      origin: ORIGIN,
+      // The entry starts but speaks a worker protocol this build does not.
+      createWorker: () => createFakeWorker({ protocolVersion: PLUGIN_WORKER_PROTOCOL_VERSION + 1 }).handle
+    });
+
+    expect(installed).toEqual([]);
+    expect(failures).toHaveLength(1);
+    expect(failures[0].manifest?.name).toBe("Installable Test Plugin");
+    // No API-version wording is invented for it: the manager shows what actually went wrong.
+    expect(failures[0].message).not.toMatch(/API version/i);
+    expect(failures[0].reason).toBe(failures[0].message);
+    expect(restarted.host.getPlugin(PLUGIN_ID)).toBeUndefined();
+  });
+
+  it("uninstalling a record that never loaded leaves a bundled plugin with the same id alone", async () => {
+    // Recorded by a build with a newer plugin API; this build bundles a plugin with the same id.
+    const newerHost = "0.2.5";
+    const zip = await createPackage({ manifest: manifestDocument({ apiVersion: "^0.2.0" }) });
+    const fs = new MemoryStagingFs();
+    await installPluginPackage({
+      runtime: createRuntime(),
+      fs,
+      inspection: await inspectPluginPackage({ zipBytes: zip, sidecar: await sidecarFor(zip), hostApiVersion: newerHost }),
+      origin: ORIGIN,
+      hostApiVersion: newerHost,
+      createWorker: () => createFakeWorker({ apiVersion: "^0.2.0" }).handle
+    });
+
+    const clearHandoffConsents = vi.fn(async () => {});
+    const runtime = createPluginRuntime({
+      getActiveDocument: () => undefined,
+      getSelection: () => ({ objectIds: [], molecules: [] }),
+      appHandoffConsents: { clearPlugin: clearHandoffConsents } as never
+    });
+    let deactivations = 0;
+    let activations = 0;
+    const bundled = {
+      ...bundledCopy(),
+      deactivate: () => { deactivations += 1; },
+      activate: () => { activations += 1; }
+    };
+    runtime.registerPlugin(bundled.manifest, bundled.options);
+    const live = runtime.host.getPlugin(PLUGIN_ID);
+    const { failures } = await loadInstalledPlugins({
+      runtime,
+      fs,
+      origin: ORIGIN,
+      replacements: [bundled as never],
+      createWorker: () => createFakeWorker({ apiVersion: "^0.2.0" }).handle
+    });
+    expect(failures).toHaveLength(1);
+    expect(runtime.host.getPlugin(PLUGIN_ID)).toBe(live);
+
+    const unregister = vi.spyOn(runtime, "unregisterPlugin");
+    const register = vi.spyOn(runtime, "registerPlugin");
+    const cancelTools = vi.spyOn(runtime.externalTools, "cancelAllForPlugin");
+    const clearToolConsent = vi.spyOn(runtime.externalTools, "consentClearPlugin").mockResolvedValue();
+    storageInvoke.mockClear();
+    const cancelSetup = vi.spyOn(runtime.host, "cancelPluginSetup");
+    const forgetSetup = vi.spyOn(runtime.host, "forgetPluginSetup");
+
+    await uninstallPlugin({
+      runtime,
+      fs,
+      pluginId: PLUGIN_ID,
+      record: failures[0].record,
+      // Even a caller that still names the bundled copy must not have it torn down and re-registered.
+      restores: bundled as never,
+      bundledPlugins: [bundled as never],
+      neverRegistered: true
+    });
+
+    // The stale record and its files are gone.
+    expect(await loadInstalledPluginRecords(fs)).toEqual([]);
+    expect(fs.pathsUnder(`${failures[0].record.stagedPath}/`)).toEqual([]);
+    // The bundled copy is the same live registration, untouched.
+    expect(runtime.host.getPlugin(PLUGIN_ID)).toBe(live);
+    await expect(runtime.host.invokeCommand(COMMAND_ID)).resolves.toMatchObject({ from: "bundled" });
+    expect(unregister).not.toHaveBeenCalled();
+    expect(register).not.toHaveBeenCalled();
+    expect(deactivations).toBe(0);
+    expect(activations).toBe(0);
+    expect(cancelTools).not.toHaveBeenCalled();
+    expect(cancelSetup).not.toHaveBeenCalled();
+    // Its consents and setup receipt are its own.
+    expect(clearToolConsent).not.toHaveBeenCalled();
+    expect(clearHandoffConsents).not.toHaveBeenCalled();
+    expect(forgetSetup).not.toHaveBeenCalled();
+    expect(storageInvoke.mock.calls.some(([command]) => command === "plugin_storage_delete")).toBe(false);
   });
 
   it("treats a corrupt or absent records file as 'nothing installed' rather than failing to start", async () => {

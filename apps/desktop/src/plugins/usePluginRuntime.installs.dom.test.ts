@@ -57,6 +57,7 @@ vi.mock("./installPluginPackage", async (importOriginal) => {
 });
 
 import { PluginInstallError, PluginInstallErrorCodes, type InstalledPluginCatalogEntry } from "./installPluginPackage";
+import { massFragmentPluginId } from "@chemdraft/plugin-mass-fragment";
 import { createPluginRuntime } from "./createPluginRuntime";
 import { loadInstalledPluginRecords } from "./installedPluginStore";
 import type { PluginStagingFs } from "./pluginStagingFs";
@@ -680,11 +681,11 @@ describe("usePluginRuntime installed catalog readiness", () => {
       } as unknown as PluginWorkerHandle;
     }
 
-    async function packageInspection(apiVersion: string, hostApiVersion?: string) {
+    async function packageInspection(apiVersion: string, hostApiVersion?: string, id = failedId) {
       const actual = await vi.importActual<typeof import("./installPluginPackage")>("./installPluginPackage");
       const zip = await createZipFixture([
         { path: "manifest.json", content: JSON.stringify({
-          id: failedId, name: "Newer API Plugin", version: "3.0.0", apiVersion, entry: "entry.js",
+          id, name: "Newer API Plugin", version: "3.0.0", apiVersion, entry: "entry.js",
           permissions: ["ui.menu"],
           contributes: {
             commands: [{ id: commandId, title: "Run Newer API", requiredPermissions: [], enabled: true }],
@@ -702,6 +703,98 @@ describe("usePluginRuntime installed catalog readiness", () => {
       ]);
       return actual.inspectPluginPackage({ zipBytes: zip, sidecar: await sidecarFor(zip), hostApiVersion });
     }
+
+    it.each([false, true])(
+      "removes only the record when it shares its id with a bundled plugin (bundled disabled: %s)",
+      async (bundledDisabled) => {
+        const actual = await vi.importActual<typeof import("./installPluginPackage")>("./installPluginPackage");
+        const origin = "tauri://localhost";
+        const fs = new MemoryStagingFs();
+        (hookMocks as { stagingFs: unknown }).stagingFs = fs;
+
+        // A package of the bundled mass analyzer, recorded by a ChemDraft with a newer plugin API.
+        const newerHost = "0.2.5";
+        const { record } = await actual.installPluginPackage({
+          runtime: createPluginRuntime({ getActiveDocument: () => undefined }),
+          fs,
+          inspection: await packageInspection("^0.2.0", newerHost, massFragmentPluginId),
+          origin,
+          hostApiVersion: newerHost,
+          createWorker: () => fakeWorker("^0.2.0")
+        });
+        if (bundledDisabled) {
+          // A disabled install is never handshaken, so make this one unloadable another way: its staged
+          // manifest is gone.
+          for (const key of [...fs.files.keys()]) {
+            if (key === `${record.stagedPath}/manifest.json`) fs.files.delete(key);
+          }
+        }
+        const disabledBefore = bundledDisabled ? [massFragmentPluginId, "org.chemdraft.other"] : ["org.chemdraft.other"];
+        saveDisabledPluginIds(new Set(disabledBefore));
+
+        hookMocks.loadInstalledPlugins.mockImplementation((options: Parameters<typeof actual.loadInstalledPlugins>[0]) =>
+          actual.loadInstalledPlugins({ ...options, origin, createWorker: () => fakeWorker("^0.2.0") }));
+        hookMocks.uninstallPlugin.mockImplementation(actual.uninstallPlugin);
+
+        let view: PluginRuntimeView | undefined;
+        function Probe() {
+          view = usePluginRuntime({
+            getActiveDocument: () => undefined,
+            getSelection: () => ({ objectIds: [], molecules: [] })
+          });
+          return createElement(PluginManagerDialog, {
+            runtime: view.runtime,
+            bundledPlugins: view.bundledPlugins,
+            installedPlugins: view.installedPlugins,
+            installedPluginCatalogReady: view.installedPluginCatalogReady,
+            onUninstallPlugin: view.uninstallInstalledPlugin,
+            onClose: () => {}
+          });
+        }
+        container = document.createElement("div");
+        document.body.appendChild(container);
+        root = createRoot(container);
+        await act(async () => root!.render(createElement(Probe)));
+        for (let attempt = 0; attempt < 20 && !view!.installedPluginCatalogReady; attempt += 1) {
+          await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+        }
+        expect(view!.installedPluginCatalogReady).toBe(true);
+
+        const runtime = view!.runtime;
+        const live = runtime.host.getPlugin(massFragmentPluginId);
+        expect(live === undefined).toBe(bundledDisabled);
+        const failedRow = () =>
+          document.querySelector<HTMLElement>(`li[data-plugin-id="${massFragmentPluginId}"][data-load-failed="true"]`);
+        expect(failedRow()).not.toBeNull();
+
+        const unregister = vi.spyOn(runtime, "unregisterPlugin");
+        const register = vi.spyOn(runtime, "registerPlugin");
+        const cancelTools = vi.spyOn(runtime.externalTools, "cancelAllForPlugin");
+        const clearToolConsent = vi.spyOn(runtime.externalTools, "consentClearPlugin").mockResolvedValue();
+        const clearHandoffConsents = vi.spyOn(runtime.appHandoffConsents!, "clearPlugin").mockResolvedValue();
+        const forgetSetup = vi.spyOn(runtime.host, "forgetPluginSetup");
+
+        await act(async () =>
+          failedRow()!.querySelector<HTMLButtonElement>('[data-action="uninstall-plugin"]')!.click());
+
+        // The stale record and its staged files are gone, and so is its row.
+        expect(failedRow()).toBeNull();
+        expect(await loadInstalledPluginRecords(fs)).toEqual([]);
+        expect([...fs.files.keys()].some((key) => key.startsWith(`${record.stagedPath}/`))).toBe(false);
+        expect(document.querySelector(".plugin-manager-error")).toBeNull();
+        expect(view!.installedPlugins).toEqual([]);
+        // The bundled plugin is exactly as it was: same registration (or still off), same preference.
+        expect(runtime.host.getPlugin(massFragmentPluginId)).toBe(live);
+        expect(document.querySelector(`li[data-plugin-id="${massFragmentPluginId}"]`)).not.toBeNull();
+        expect(unregister).not.toHaveBeenCalled();
+        expect(register).not.toHaveBeenCalled();
+        expect(cancelTools).not.toHaveBeenCalled();
+        expect(clearToolConsent).not.toHaveBeenCalled();
+        expect(clearHandoffConsents).not.toHaveBeenCalled();
+        expect(forgetSetup).not.toHaveBeenCalled();
+        expect([...loadDisabledPluginIds()].sort()).toEqual([...disabledBefore].sort());
+      }
+    );
 
     it("lists it with its reason and Uninstall, never registers it, and lets the same id install afterwards", async () => {
       const actual = await vi.importActual<typeof import("./installPluginPackage")>("./installPluginPackage");

@@ -696,6 +696,31 @@ function OfficialCatalogHarness({
 }
 
 describe("PluginManagerDialog", () => {
+  it("lists an unloadable install whose staged manifest could not be read by its record name and raw message", async () => {
+    const message =
+      `The staged files for "${installedPluginId}" are missing or incomplete (no manifest.json). Uninstall and reinstall it.`;
+    const record = { ...installedEntry().record, name: "Name From The Record", version: "4.5.6" };
+    const onUninstallPlugin = vi.fn(async () => {});
+    mount(createElement(PluginManagerDialog, {
+      runtime: createRuntime(),
+      bundledPlugins: [],
+      installedPlugins: [{ record, manifest: undefined, descriptor: undefined, loadError: message }],
+      onUninstallPlugin,
+      onClose: () => {}
+    }));
+
+    const row = document.querySelector<HTMLElement>(`li[data-plugin-id="${installedPluginId}"]`);
+    expect(row?.dataset.loadFailed).toBe("true");
+    expect(row?.querySelector(".plugin-manager-name")?.textContent).toContain("Name From The Record");
+    expect(row?.querySelector(".plugin-manager-name")?.textContent).toContain("v4.5.6");
+    const error = row?.querySelector<HTMLElement>(`[data-load-error="${installedPluginId}"]`);
+    expect(error?.textContent).toBe(`Could not load: ${message}`);
+    expect(error?.className).toBe("plugin-manager-load-error");
+    expect(row?.querySelector('input[type="checkbox"]')).toBeNull();
+    const uninstall = row?.querySelector<HTMLButtonElement>('[data-action="uninstall-plugin"]');
+    expect(uninstall?.disabled).toBe(false);
+  });
+
   it("reports completion when explicit setup reuses a saved app without opening a chooser", async () => {
     const entry = installedEntry({
       ...installedManifest, id: "org.chemdraft.handoff.crystalBuilder", apiVersion: "^0.1.29", setup: true,
