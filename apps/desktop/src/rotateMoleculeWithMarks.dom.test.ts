@@ -1193,6 +1193,8 @@ describe.each(reportPlatforms)("cancel-normalizes-legacy-charge-marks: mounted c
           capturedBeforeCancel?: boolean; capturedAfterCancel?: boolean;
           cancelEvent?: { defaultPrevented: boolean }; cancelStatus?: string; afterCancel?: ChemDraftDocument;
           historyAfterCancel?: { canUndo: string | null; canRedo: string | null };
+          // Escape only: the pointer's release after the cancellation, before Undo and saving.
+          afterRelease?: ChemDraftDocument; historyAfterRelease?: { canUndo: string | null; canRedo: string | null };
           undo?: Awaited<ReturnType<typeof observeUndo>>; saved?: string; reopened?: AgentSnapshot;
         } = {};
         // Read back outside the expected failures: a missing atom or an unreadable molfile throws here.
@@ -1219,8 +1221,11 @@ describe.each(reportPlatforms)("cancel-normalizes-legacy-charge-marks: mounted c
             const captured = app.capturedTarget(7);
             record.capturedClass = captured?.className;
             if (variant === "Escape") {
+              record.capturedBeforeCancel = captured?.hasPointerCapture(7) ?? false;
               const event = await app.key({ key: "Escape", code: "Escape" });
               record.cancelEvent = { defaultPrevented: event.defaultPrevented };
+              // Sampled at once, before any pointerup: only the app's own release can clear the capture here.
+              record.capturedAfterCancel = app.capturedTarget(7) !== undefined;
             } else {
               if (!captured) throw new Error("The held placement captured no element for pointer 7");
               record.capturedBeforeCancel = captured.hasPointerCapture(7);
@@ -1231,6 +1236,12 @@ describe.each(reportPlatforms)("cancel-normalizes-legacy-charge-marks: mounted c
             record.cancelStatus = app.status();
             record.afterCancel = app.document();
             record.historyAfterCancel = app.history();
+            if (variant === "Escape") {
+              // The mouse button comes up after Escape, for the same pointer: it must not place the canceled bond.
+              await app.pointer("pointerup", { x: 104, y: 80 }, { pointerId: 7, target: captured });
+              record.afterRelease = app.document();
+              record.historyAfterRelease = app.history();
+            }
             record.undo = await observeUndo(app);
             record.saved = await app.save();
             record.reopened = await app.openNativeEnvelope(record.saved, reopenedPath.path, reopenedPath.displayName);
@@ -1281,8 +1292,6 @@ describe.each(reportPlatforms)("cancel-normalizes-legacy-charge-marks: mounted c
           if (variant === "Escape") {
             expect(record.cancelEvent).toStrictEqual({ defaultPrevented: true });
             expect(record.cancelStatus).toBe("Single bond molecule canceled");
-          } else {
-            expect([record.capturedBeforeCancel, record.capturedAfterCancel]).toStrictEqual([true, false]);
           }
           expect(objectIdsIn(after)).toStrictEqual(objectIdsIn(record.installed!.snapshot.document));
           expect(after.pages[0]!.objects.some(object => object.id === record.provisionalId)).toBe(false);
@@ -1295,6 +1304,29 @@ describe.each(reportPlatforms)("cancel-normalizes-legacy-charge-marks: mounted c
           expect(record.undo!.objectsUnchanged).toBe(true);
           expect(record.undo!.historyAfter).toStrictEqual({ canUndo: "false", canRedo: "false" });
         });
+
+        if (variant === "Escape") {
+          it("Escape itself releases the held placement's pointer capture", () => {
+            // Sampled before any pointerup, so the test double's implicit release cannot stand in for the app's.
+            expect([record.capturedBeforeCancel, record.capturedAfterCancel]).toStrictEqual([true, false]);
+          });
+
+          it("releasing the mouse after Escape places no bond and leaves no Undo step", () => {
+            const installedIds = objectIdsIn(record.installed!.snapshot.document);
+            expect(objectIdsIn(record.afterCancel!)).toStrictEqual(installedIds);
+            expect(objectIdsIn(record.afterRelease!)).toStrictEqual(installedIds);
+            const bondCount = (document: ChemDraftDocument) => moleculesIn(document).reduce((sum, molecule) => sum + molecule.bonds.length, 0);
+            expect(bondCount(record.afterRelease!)).toBe(bondCount(record.installed!.snapshot.document));
+            expect(record.afterRelease!.pages[0]!.objects.some(object => object.id === record.provisionalId)).toBe(false);
+            expect(record.historyAfterRelease).toStrictEqual({ canUndo: "false", canRedo: "false" });
+          });
+        } else {
+          it("pointercancel's implicit cleanup leaves the held placement's pointer uncaptured", () => {
+            // The browser (and the test double) clears capture after pointercancel, so this checks implicit
+            // cleanup, not an application release.
+            expect([record.capturedBeforeCancel, record.capturedAfterCancel]).toStrictEqual([true, false]);
+          });
+        }
 
         it("the stored, installed, live and reopened graphs agree, and ethane's identity is unchanged on both sides", () => {
           const { stored, installed, live, reopened } = views.graphs!;
@@ -2476,6 +2508,14 @@ const OLD_FILE_OWNER: Record<ElectronMarkAngle, { objectId: string; atomId: stri
 };
 
 /**
+ * Per-atom [formalCharge, markCharge] after the unrelated text commit in the rotated omitted-flag rows today,
+ * read from the mounted window: a free sign (37°, 90°) leaves O and C neutral; at 180° the −1 sits on C.
+ */
+const OLD_FILE_CHARGES_AFTER_EDIT: Record<ElectronMarkAngle, { o: [number, number]; c: [number, number] } | undefined> = {
+  0: undefined, 37: { o: [0, 0], c: [0, 0] }, 90: { o: [0, 0], c: [0, 0] }, 180: { o: [0, 0], c: [-1, -1] }
+};
+
+/**
  * What the unrelated text commit writes for the rotated omitted-flag rows today: the committed owner
  * (with map membership) and the literal anchor reconciliation stores. Free marks get a point anchor at
  * their own center; at 180° the anchor moves to C. The sign itself is not moved.
@@ -2579,6 +2619,14 @@ describe.each(reportPlatforms)("unanchored-mark-rotated-molecule: the rotated ol
         } else {
           it("the unrelated text commit leaves the sign's center where the file stored it", () => {
             expect(record.observed!.center).toStrictEqual(record.installedView!.center);
+          });
+
+          it("the text commit's per-atom charges follow today's committed owner", () => {
+            // Pinned apart from the ownership defect pin, so a charge-accounting change cannot hide behind it.
+            const { oxygen, carbon } = record.observed!;
+            expect({
+              o: [oxygen.formalCharge, oxygen.markCharge], c: [carbon.formalCharge, carbon.markCharge]
+            }).toStrictEqual(OLD_FILE_CHARGES_AFTER_EDIT[angle]);
           });
 
           // The stage 5 flip removes this temporary defect pin.
