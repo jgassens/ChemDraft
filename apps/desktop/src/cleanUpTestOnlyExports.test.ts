@@ -10,14 +10,17 @@ import { describe, expect, it } from "vitest";
 const TEST_ONLY = new Set(["cleanUpNativeMolecules2d", "cleanUpSelectedNativeMolecule2d"]);
 const src = fileURLToPath(new URL(".", import.meta.url));
 
-/** Every non-test .ts/.tsx file under src, outside testSupport/, as a path relative to src. */
+const isAppSource = (name: string) =>
+  /\.([cm]?[jt]s|[jt]sx)$/.test(name) && !/\.d\.[cm]?ts$/.test(name) && !/\.test\.([cm]?[jt]s|[jt]sx)$/.test(name);
+
+/** Every non-test .ts/.tsx/.js/.jsx/.mjs/.cjs (and .mts/.cts) file under src, outside testSupport/, as a path relative to src. */
 function appFiles(dir = src): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
     const path = join(dir, entry.name);
     if (entry.isDirectory()) {
       return entry.name === "testSupport" || entry.name === "node_modules" ? [] : appFiles(path);
     }
-    if (!/\.tsx?$/.test(entry.name) || /\.d\.ts$/.test(entry.name) || /\.test\.tsx?$/.test(entry.name)) return [];
+    if (!isAppSource(entry.name)) return [];
     return [relative(src, path)];
   });
 }
@@ -26,7 +29,7 @@ function appFiles(dir = src): string[] {
 function testOnlyReferences(file: string): string[] {
   const text = readFileSync(join(src, file), "utf8");
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, false,
-    file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+    /\.[jt]sx$/.test(file) ? ts.ScriptKind.TSX : /\.[cm]?js$/.test(file) ? ts.ScriptKind.JS : ts.ScriptKind.TS);
   const found: string[] = [];
   const visit = (node: ts.Node) => {
     if ((ts.isIdentifier(node) || ts.isStringLiteralLike(node)) && TEST_ONLY.has(node.text)) {
@@ -47,6 +50,8 @@ describe("unguarded Clean Up layouts stay test-only", () => {
     expect(files).toContain("documentWorkflow.ts");
     expect(files.some(file => file.startsWith("testSupport"))).toBe(false);
     expect(files.some(file => /\.test\./.test(file))).toBe(false);
+    for (const name of ["a.ts", "a.tsx", "a.js", "a.jsx", "a.mjs", "a.cjs", "a.mts", "a.cts"]) expect(isAppSource(name), name).toBe(true);
+    for (const name of ["a.d.ts", "a.test.ts", "a.test.tsx", "a.test.js", "a.test.mjs", "a.css", "a.json"]) expect(isAppSource(name), name).toBe(false);
     const defined = testOnlyReferences("documentWorkflow.ts").map(reference => reference.split(" ")[1]);
     expect(new Set(defined)).toEqual(TEST_ONLY);
   });

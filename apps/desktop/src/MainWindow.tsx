@@ -3647,7 +3647,8 @@ export function MainWindow({
     update: ChemDraftDocument | ((current: ChemDraftDocument) => ChemDraftDocument), label?: string,
     onCommit?: NonNullable<Parameters<typeof commitWithPageFit>[3]>["onCommit"],
     assertFinalDocument?: (document: ChemDraftDocument) => ChemDraftDocument | void,
-    chemistry: CommitChemistryPolicy = PRESERVE_CHEMISTRY
+    chemistry: CommitChemistryPolicy = PRESERVE_CHEMISTRY,
+    stillCurrent?: () => boolean // false once the caller is superseded: no commit and no status
   ): boolean => {
     if (pageFitPendingRef.current) { setStatus("Finish the page size question before editing."); return false; }
     // The chemistry check runs BEFORE the typing checkpoint below, which records an "Edit Text" undo
@@ -3685,11 +3686,11 @@ export function MainWindow({
         onCommit,
         consent: new PageEnlargementConsent(shortcutPlatform),
         isCurrent: () => mountedRef.current && !quitMutationFrozenRef.current && activeDocumentTabIdRef.current === tabId &&
-          assistantDocumentContentUnchanged(before, documentRef.current)
+          assistantDocumentContentUnchanged(before, documentRef.current) && stillCurrent?.() !== false
       });
       if (pending) {
         pageFitPendingRef.current += 1;
-        void pending.catch(error => setStatus(String(error))).finally(() => { pageFitPendingRef.current -= 1; });
+        void pending.catch(error => { if (stillCurrent?.() !== false) setStatus(String(error)); }).finally(() => { pageFitPendingRef.current -= 1; });
       }
       return true;
     } finally { resumeTextEdit?.(); }
@@ -5297,7 +5298,7 @@ export function MainWindow({
                 }
               }
             }
-          } : assertMembership);
+          } : assertMembership, PRESERVE_CHEMISTRY, () => cleanUpRunsRef.current.get(tabId) === run);
         reportStatus(cleanedStatus(changed, warnings, stereoGuard.skipped, loadError));
       } catch (error) {
         if (cleanUpRunsRef.current.get(tabId) === run) reportCleanupFailure(error);
@@ -10414,6 +10415,7 @@ export function MainWindow({
     void dialogCoordinatorRef.current?.closeTab(id);
     importedPageFitGateRef.current.dismiss(id);
     documentTabSnapshotsRef.current.delete(id);
+    cleanUpRunsRef.current.delete(id);
     savedDocumentsRef.current.delete(id);
     savedOnceTabsRef.current.delete(id);
     nonPristineTabsRef.current.delete(id);

@@ -5,8 +5,8 @@
 import { act, createElement, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { createEmptyDocument, moleculeToMolfileV2000, type ChemDraftDocument, type MoleculeObject } from "@chemdraft/chem-core";
-import { createSmilesMolecule, moleculeSmiles, pastedStructureDepictionFromMolfile } from "@chemdraft/document-workflow-core";
+import { applyPatch, createEmptyDocument, moleculeToMolfileV2000, type ChemDraftDocument, type MoleculeObject } from "@chemdraft/chem-core";
+import { createSmilesMolecule, moleculeSmiles, normalizeNativeMoleculeGeometry, pastedStructureDepictionFromMolfile } from "@chemdraft/document-workflow-core";
 import * as ocl from "@chemdraft/ocl-adapter";
 import { generateSmiles2DMolfile } from "@chemdraft/rdkit-adapter";
 import { computeStructureIdentifiers } from "@chemdraft/rdkit-adapter/identifiers";
@@ -17,6 +17,7 @@ import { CLEAN_UP_STEREO_LOAD_TIMEOUT_MS, cleanUpSkipStatus, loadCleanUpStereoRe
 import * as cleanupStereo from "./cleanUpStereoGuard";
 import { getAssistantHistoryPort } from "./assistant/historyPort";
 import { deferred } from "./testSupport/deferred";
+import { setNativePromptProvider } from "./nativePrompt";
 import { MemoryStorage } from "./testSupport/memoryStorage";
 import { DOM_COMMAND_EVENT } from "./window-manager";
 import { installDomRdkitLoader } from "./testSupport/rdkitIdentity";
@@ -369,6 +370,43 @@ describe("Clean Up 2D stereo guard in the window", () => {
       expect(current()).toBe(edited);
     } finally {
       held.release();
+    }
+  }, 20_000);
+
+  it("keeps a Clean Up superseded while its page-size question is open from committing when the question is answered", async () => {
+    // A 20 px page and a shrunken ring: the cleaned ring needs the page enlarged, so Clean Up asks first.
+    let document = workflow.insertNativeTemplateMolecule(workflow.setDocumentCustomPageSize(createEmptyDocument(),
+      { width: 20, height: 20, unit: "css-px" }), { x: 10, y: 10 }, "cyclohexane");
+    const ring = document.pages[0]!.objects[0] as MoleculeObject;
+    document = applyPatch(document, { op: "updateObject", objectId: ring.id, changes: normalizeNativeMoleculeGeometry({ ...ring,
+      atoms: ring.atoms.map(atom => ({ ...atom, x: 100 + atom.x * 0.2, y: 100 + atom.y * 0.2 })) }) });
+    document = { ...document, selection: { pageId: document.pages[0]!.id, objectIds: [ring.id] } };
+    const answer = deferred<string>();
+    const prompt = vi.fn(() => answer.promise);
+    const restorePrompt = setNativePromptProvider(prompt);
+    try {
+      await render(document);
+      const before = current();
+      await cleanUp();
+      await vi.waitFor(() => expect(prompt).toHaveBeenCalledOnce(), { timeout: 10_000 });
+      expect(current()).toBe(before);
+      await cleanUp();
+      await vi.waitFor(() => expect(status()).not.toBe("Cleaning up selected structure…"), { timeout: 10_000 });
+      await act(async () => {});
+      const newerStatus = status();
+      const statuses = recordStatuses();
+      try {
+        await act(async () => answer.resolve("enlarge"));
+        await act(async () => {});
+        await act(async () => {});
+        expect(current()).toBe(before);
+        expect(current().pages[0]!.width).toBe(20);
+        expect(canUndo()).toBe("false");
+        expect(statuses.seen).toEqual([newerStatus]);
+      } finally { statuses.stop(); }
+    } finally {
+      answer.resolve("keep");
+      restorePrompt();
     }
   }, 20_000);
 
