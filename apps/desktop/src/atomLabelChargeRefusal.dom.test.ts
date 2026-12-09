@@ -223,7 +223,7 @@ describe.each(["macos", "windows"] as const)("refused charged atom labels (%s)",
     expect(container.querySelector("[data-can-undo]")?.getAttribute("data-can-undo")).toBe("false");
   }
 
-  it.each(["N+", "N-", "Zn2+"])("refuses %s over an atom carrying a charge mark, element, charge and mark unchanged", async label => {
+  it.each(["N+", "N-", "Zn2+", "NH3+"])("refuses %s over an atom carrying a charge mark, element, charge and mark unchanged", async label => {
     const before = molecule(1);
     const marks = chargeMarks();
     await openEditor(1);

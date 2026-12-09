@@ -1,4 +1,4 @@
-import { nativeElementWithChargeLabel, nativeRelabelElementAndCharge } from "@chemdraft/layout-engine";
+import { nativeRelabelElementAndCharge, nativeTypedLabelSetsCharge } from "@chemdraft/layout-engine";
 import type { ChemDraftDocument, MoleculeAtom, MoleculeObject } from "@chemdraft/chem-core";
 import {
   type AtomLabelDraftState, atomLabelDraftChargeChangedOutside, atomLabelDraftChargeChangedStatus, atomLabelDraftWriteCharge,
@@ -110,11 +110,12 @@ export function finishedAtomLabelDraft(current: ChemDraftDocument, state: AtomLa
   }
   // Ordinary labels still go through the typed relabel decision (C/N can become literal).
   const unchanged = !state.draft.trim();
-  // A charged draft ("Zn2+") never writes its charge over one another edit set on the atom since the
-  // draft last wrote it: the close is refused and the atom left as Cancel leaves it, its label as
-  // before the edit and the other edit's charge kept. Uncharged drafts keep that charge anyway
-  // (`atomLabelDraftWriteCharge`), and the typed relabel below keeps the baseline's charge.
-  if (!unchanged && (nativeElementWithChargeLabel(state.draft.trim())?.charge ?? 0) !== 0 &&
+  // A draft that sets the charge (a typed charge, "Zn2+" or "NH3+", or a spelled group with no charge,
+  // "OH", which makes the atom neutral) never writes it over a charge another edit set on the atom since
+  // the draft last wrote it: the close is refused and the atom left as Cancel leaves it, its label as
+  // before the edit and the other edit's charge kept. Drafts that set no charge ("N", "O", "OMe") keep
+  // that charge anyway (`atomLabelDraftWriteCharge`).
+  if (!unchanged && nativeTypedLabelSetsCharge(state.draft) &&
     atomLabelDraftChargeChangedOutside(current, state)) {
     return {
       baseline, document: baseline, target,
