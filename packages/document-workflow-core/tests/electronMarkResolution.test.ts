@@ -1,0 +1,165 @@
+import { describe, expect, it } from "vitest";
+import type { DocumentPage, MoleculeObject } from "@chemdraft/chem-core";
+import { nativeRadicalPlacementPointForAtom } from "@chemdraft/layout-engine";
+import {
+  ELECTRON_MARK_ADDED_CODE,
+  ELECTRON_MARK_UNATTACHED_CODE,
+  resolveElectronMarkOwners,
+  resolveElectronMarkOwnersInDocument
+} from "../src";
+import {
+  electronMarkResolutionCases,
+  electronMarkResolutionUndrawnCases,
+  electronMarkResolutionUndrawnChargeRadicalCases,
+  quietResolutionDocument,
+  resolutionDocumentOf,
+  type ElectronMarkResolutionCase
+} from "../test/electronMarkResolutionFixtures";
+
+const molecules = (page: DocumentPage) =>
+  page.objects.filter((object): object is MoleculeObject => object.type === "molecule");
+
+const storedAtomFields = (page: DocumentPage) => molecules(page).map(molecule => ({
+  id: molecule.id,
+  atoms: molecule.atoms.map(atom => ({
+    id: atom.id, formalCharge: atom.formalCharge, markCharge: atom.markCharge, markRadicals: atom.markRadicals
+  }))
+}));
+
+describe("resolveElectronMarkOwners", () => {
+  it("names its warning codes", () => {
+    expect(ELECTRON_MARK_UNATTACHED_CODE).toBe("document.electron_mark_unattached");
+    expect(ELECTRON_MARK_ADDED_CODE).toBe("document.electron_mark_added");
+  });
+
+  /** Every per-case assertion but the second resolution's warnings; returns both resolutions. */
+  const resolveAndCheck = (fixture: ElectronMarkResolutionCase) => {
+    const { page, options, expected } = fixture;
+    const atomsBefore = structuredClone(storedAtomFields(page));
+    const moleculesBefore = molecules(page);
+    const objectsBefore = [...page.objects];
+
+    const result = resolveElectronMarkOwners(page, options);
+
+    expect(result.marks).toEqual(expected.marks.map(({ installed: _installed, ...entry }) => entry));
+    expect(result.warnings).toEqual(expected.warnings);
+    expect(result.warnings.map(warning => warning.message)).toEqual(expected.warnings.map(warning => warning.message));
+
+    for (const entry of expected.marks) {
+      const input = objectsBefore.find(object => object.id === entry.markId);
+      const output = result.page.objects.find(object => object.id === entry.markId);
+      if (entry.installed === "same") {
+        expect(output).toBe(input);
+      } else {
+        expect(output).toEqual(entry.installed);
+        expect(output).not.toBe(input);
+      }
+      if (entry.outcome === "added") expect(input).toBeUndefined();
+    }
+    // Objects the result does not list are kept by reference.
+    const listed = new Set(expected.marks.map(entry => entry.markId));
+    for (const object of objectsBefore) {
+      if (!listed.has(object.id)) expect(result.page.objects).toContain(object);
+    }
+
+    // Resolution changes records, never chemistry.
+    expect(page.objects).toEqual(objectsBefore);
+    const moleculesAfter = molecules(result.page);
+    expect(moleculesAfter).toHaveLength(moleculesBefore.length);
+    moleculesAfter.forEach((molecule, index) => expect(molecule).toBe(moleculesBefore[index]));
+    expect(storedAtomFields(result.page)).toEqual(atomsBefore);
+
+    // A resolved page is its own resolution.
+    const again = resolveElectronMarkOwners(result.page, options);
+    expect(again.page).toBe(result.page);
+    return { result, again };
+  };
+
+  for (const fixture of electronMarkResolutionCases()) {
+    it(`resolves ${fixture.id}`, () => {
+      const { again } = resolveAndCheck(fixture);
+      expect(again.warnings).toEqual([]);
+    });
+  }
+
+  // The stored charge stays unshown, so a second resolution reports it again and draws nothing.
+  for (const fixture of electronMarkResolutionUndrawnCases()) {
+    it(`resolves ${fixture.id}`, () => {
+      const { result, again } = resolveAndCheck(fixture);
+      expect(result.page.objects.map(object => object.id)).toEqual(fixture.page.objects.map(object => object.id));
+      expect(again.warnings).toEqual(fixture.expected.warnings);
+    });
+  }
+
+  // The stored charge stays unshown but the stored radical is drawn: a second resolution reports
+  // only the charge, and the radical dot is on the page.
+  for (const fixture of electronMarkResolutionUndrawnChargeRadicalCases()) {
+    it(`resolves ${fixture.id}`, () => {
+      const { result, again } = resolveAndCheck(fixture);
+      const radical = result.page.objects.find(object => object.id === "A_o_radical_1");
+      expect(radical).toMatchObject({ type: "electron-mark", markKind: "radical-dot" });
+      expect(result.warnings.map(warning => warning.message)).toContain(
+        "ChemDraft document: a radical dot was drawn on O (atom \"o\" of molecule \"A\"): " +
+        "the saved chemistry gives it an unpaired electron that no mark showed. The molecule keeps its saved chemistry."
+      );
+      expect(again.warnings).toEqual(fixture.expected.warnings.filter(warning => warning.code === ELECTRON_MARK_UNATTACHED_CODE));
+    });
+  }
+
+  it("places a drawn mark on its atom when no slot is free", () => {
+    const fixture = electronMarkResolutionCases().find(candidate => candidate.id === "placement-fallback")!;
+    const { page } = fixture;
+    const host = molecules(page)[0]!;
+    // The case reaches the fallback: placement finds no slot on this page.
+    expect(nativeRadicalPlacementPointForAtom(host, "r", page.objects, page.width, page.height)).toBeUndefined();
+    const drawn = resolveElectronMarkOwners(page).page.objects.find(object => object.id === "R_r_radical_1");
+    expect(drawn && { x: drawn.x + drawn.width / 2, y: drawn.y + drawn.height / 2 }).toEqual({ x: 20, y: 20 });
+  });
+
+  it("leaves an all-unsupported page by reference", () => {
+    const fixture = electronMarkResolutionCases().find(candidate => candidate.id === "unsupported")!;
+    expect(resolveElectronMarkOwners(fixture.page).page).toBe(fixture.page);
+  });
+
+  it("draws nothing and resolves only the listed marks when asked", () => {
+    const fixture = electronMarkResolutionCases().find(candidate => candidate.id === "listed-only")!;
+    const result = resolveElectronMarkOwners(fixture.page, fixture.options);
+    expect(result.page.objects.map(object => object.id)).toEqual(fixture.page.objects.map(object => object.id));
+    expect(result.marks.map(entry => entry.markId)).toEqual(["q"]);
+  });
+
+  it("returns a quiet page and its document by reference", () => {
+    const document = quietResolutionDocument();
+    const page = document.pages[0]!;
+    expect(resolveElectronMarkOwners(page).page).toBe(page);
+    const resolved = resolveElectronMarkOwnersInDocument(document);
+    expect(resolved.document).toBe(document);
+    expect(resolved.warnings).toEqual([]);
+  });
+
+  it("resolves every page of a document and prefixes its source", () => {
+    const fixture = electronMarkResolutionCases().find(candidate => candidate.id === "unattached-charge")!;
+    const document = resolutionDocumentOf([...fixture.page.objects]);
+    const resolved = resolveElectronMarkOwnersInDocument(document, "Clipboard");
+    expect(resolved.document).not.toBe(document);
+    expect(resolved.document.pages[0]!.objects).toEqual(resolveElectronMarkOwners(document.pages[0]!).page.objects);
+    expect(resolved.warnings.map(warning => warning.message)).toEqual([
+      "Clipboard: the + charge next to O (atom \"o\" of molecule \"A\") was left unattached: " +
+        "the saved charges do not count it. The molecule keeps its saved chemistry."
+    ]);
+    expect(resolveElectronMarkOwnersInDocument(resolved.document).document).toBe(resolved.document);
+  });
+
+  it("keeps no state between documents", () => {
+    const cases = electronMarkResolutionCases();
+    const first = cases.find(candidate => candidate.id === "rebound")!.page;
+    const second = cases.find(candidate => candidate.id === "unattached-second-charge")!.page;
+    const D1 = resolutionDocumentOf([...first.objects], "d1");
+    const D2 = resolutionDocumentOf([...second.objects], "d2");
+    const alone = resolveElectronMarkOwnersInDocument(D1);
+    resolveElectronMarkOwnersInDocument(D2);
+    const interleaved = resolveElectronMarkOwnersInDocument(D1);
+    expect(interleaved).toEqual(alone);
+    expect(resolveElectronMarkOwnersInDocument(D2)).toEqual(resolveElectronMarkOwnersInDocument(D2));
+  });
+});
