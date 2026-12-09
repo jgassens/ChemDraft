@@ -1,10 +1,12 @@
+import { DOCUMENT_OPEN_EXTENSIONS } from "../documentWindow/files/documentOpenTypes";
 import { DOCUMENT_SAVE_EXTENSIONS } from "../repeatedSaveExtension";
 
 /**
  * Which dropped files are pictures. The extension only decides which files are read as pictures;
- * what a picture actually is comes from its bytes (export-engine `svgSafety/imageSniff.ts`). A
- * document ChemDraft opens (.chemdraft, .cdxml, .cdx, a file without an extension) keeps the
- * document-open path exactly as before; any other type is refused by name, saying what a drop takes.
+ * what a picture actually is comes from its bytes (export-engine `svgSafety/imageSniff.ts`). Everything else keeps the
+ * document-open path exactly as before, so a dropped .cdxml, .chemdraft or .cdx still opens, and so
+ * does any file whose contents are a document. Only when that open fails for a type ChemDraft does
+ * not open (notes.txt) is the opener's wording replaced by what a drop takes (`unsupportedDropStatus`).
  */
 
 /** Per file, checked from metadata before reading and again while reading. */
@@ -16,8 +18,7 @@ export const MAX_DROPPED_IMAGE_TOTAL_BYTES = 200 * 1024 * 1024;
 
 export type DroppedFileRole =
   | { kind: "image" }
-  /** `unsupportedType`: worded by `unsupportedDropStatus` rather than `Couldn't drop "name": reason`. */
-  | { kind: "refused"; reason: string; unsupportedType?: true }
+  | { kind: "refused"; reason: string }
   | { kind: "document" };
 
 /** The picture types a drop inserts, each by the name a status line gives it. */
@@ -31,24 +32,18 @@ const DROPPED_PICTURE_TYPES: ReadonlyArray<{ label: string; extensions: readonly
 
 const IMAGE_EXTENSIONS = new Set(DROPPED_PICTURE_TYPES.flatMap(type => type.extensions));
 
-/**
- * The document types a drop opens: those a document is saved as, plus the legacy ChemDraft JSON
- * and XML the Open picker also accepts (not named in a status line), and a name without an
- * extension, which the opener reads by its contents.
- */
-const DOCUMENT_EXTENSIONS = new Set(["", ...DOCUMENT_SAVE_EXTENSIONS, "json", "xml"]);
-
 function listWithAnd(items: readonly string[]): string {
   return items.length > 1 ? `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}` : items[0] ?? "";
 }
 
-/** What a drop takes, from the two tables above. */
+/** What a drop takes: the types a document is saved as, and the picture types above. */
 export const DROP_ACCEPTS = `ChemDraft opens ${listWithAnd(DOCUMENT_SAVE_EXTENSIONS.map(extension => `.${extension}`))} documents`
   + ` and inserts ${listWithAnd(DROPPED_PICTURE_TYPES.map(type => type.label))} pictures.`;
 
 /**
- * The whole status part for dropped files of a type ChemDraft neither opens nor inserts, every one
- * by name: `notes.txt can't be opened: ChemDraft opens …`, `a.txt and b.doc can't be opened: …`.
+ * The whole status part for dropped files of a type ChemDraft neither opens nor inserts that failed
+ * to open, every one by name: `notes.txt can't be opened: ChemDraft opens …`,
+ * `a.txt and b.doc can't be opened: …`.
  */
 export function unsupportedDropStatus(names: readonly string[]): string {
   return `${listWithAnd(names.map(droppedFileBaseName))} can't be opened: ${DROP_ACCEPTS}`;
@@ -95,9 +90,17 @@ export function classifyDroppedFile(name: string): DroppedFileRole {
   const extension = droppedFileExtension(name);
   if (IMAGE_EXTENSIONS.has(extension)) return { kind: "image" };
   const reason = REFUSED_EXTENSIONS[extension];
-  if (reason) return { kind: "refused", reason };
-  if (DOCUMENT_EXTENSIONS.has(extension)) return { kind: "document" };
-  return { kind: "refused", reason: `its type can't be opened. ${DROP_ACCEPTS}`, unsupportedType: true };
+  return reason ? { kind: "refused", reason } : { kind: "document" };
+}
+
+/**
+ * A document type ChemDraft opens (the Open picker's table), or a name without an extension, which
+ * the opener reads by its contents. A failed open of any other type says what a drop takes instead
+ * of the parser's wording; a failed open of one of these keeps its specific error.
+ */
+export function isDocumentOpenName(name: string): boolean {
+  const extension = droppedFileExtension(name);
+  return extension === "" || DOCUMENT_OPEN_EXTENSIONS.includes(extension);
 }
 
 export function formatDropBytes(bytes: number): string {

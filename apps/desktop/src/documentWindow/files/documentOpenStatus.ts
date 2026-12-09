@@ -3,6 +3,9 @@ import { warningCountLabel } from "../../openWarnings";
 import type { openNativeDocument } from "../../documentWorkflow";
 import type { ResolvedOpenDocument } from "./nativeFiles";
 
+// The opener's types live apart from this module (which asks native prompts), so a drop can read them.
+export { DOCUMENT_OPEN_EXTENSIONS, DOCUMENT_OPEN_PICKER_ACCEPT } from "./documentOpenTypes";
+
 export async function resolveOpenResultDocument(result: ReturnType<typeof openNativeDocument>): Promise<ResolvedOpenDocument | undefined> {
   if (result.document) {
     return { document: result.document, source: result.source };

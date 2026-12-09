@@ -77,7 +77,7 @@ import { collapseRepeatedFileExtension, DOCUMENT_SAVE_EXTENSIONS, type RepeatedE
 import { resolveNativeAppendedExtensionPath, resolveNativeSavePanelPath, resolveNativeSavePanelTarget, writeNativeSavePanelGrant } from "./nativeSavePanelPath";
 import { notifyNativeDocumentCompatibility } from "./nativeDocumentNotice";
 import {
-  formatDocumentOpenBatchStatus, formatDocumentOpenDropOutcome, formatDocumentOpenFailure, listenAndDrainNativeOpenQueue, type DocumentOpenResult
+  formatDocumentOpenBatchStatus, formatDocumentOpenFailure, listenAndDrainNativeOpenQueue, type DocumentOpenResult
 } from "./nativeOpenQueue";
 import { useInAppModalUtilitySuspension } from "./useInAppModalUtilitySuspension";
 import { Icon } from "./icons";
@@ -1069,7 +1069,7 @@ import { applySpinFragmentArrangement, computeSpinFragmentArrangement, type Spin
 import { getConformerWorkerClient } from "./conformerClient";
 import { buildSpin3dFlattenStereoOptions } from "./spin3dFlattenStereoPolicy";
 import { hasSpin3dStereoCandidates, Spin3dStereoReference } from "./interaction/spin3dStereo";
-import { outOfPageTurnRefusal } from "./interaction/pictureTurn";
+import { outOfPageEntryRefusal, outOfPageTurnRefusal, pictureTiltChangeRefusal } from "./interaction/pictureTurn";
 import { loadRdkitWithAppLoader } from "./plugins/rdkitAppLoader";
 import {
   buildRuntimeBuildStatus,
@@ -1206,7 +1206,7 @@ import {
   formatExportStatus
 } from "./documentWindow/export/exportDialogResult";
 import {
-  formatAlreadyOpenStatus, formatOpenFailure, formatOpenStatus, formatSaveStatus, openSourceLabel, resolveOpenResultDocument
+  DOCUMENT_OPEN_PICKER_ACCEPT, formatAlreadyOpenStatus, formatOpenFailure, formatOpenStatus, formatSaveStatus, openSourceLabel, resolveOpenResultDocument
 } from "./documentWindow/files/documentOpenStatus";
 import {
   type DocumentOpenRequest, NATIVE_OPEN_DEDUPE_WINDOW_MS, type NativeOpenDocumentPayload, type OpenDocumentContentsOptions,
@@ -10577,10 +10577,8 @@ export function MainWindow({
     return run;
   }, []);
 
-  // Every open shows the batch summary in status. It also resolves to a drop's outcome: each opened
-  // document's own status line, then, if any failed, the count opened and each failure with its own
-  // reason. Only a drop with pictures shows that text; every other open ignores it.
-  const openDocumentBatch = useCallback((requests: readonly DocumentOpenRequest[]): Promise<string | undefined> => {
+  // Every open shows the batch summary in status, and resolves to each file's result (only a drop reads it).
+  const openDocumentBatch = useCallback((requests: readonly DocumentOpenRequest[]): Promise<readonly DocumentOpenResult[]> => {
     const results = requests.map(({ contents, displayName, path, receipt }) => {
       // Confirm at tab installation, before optional page-fit and compatibility dialogs.
       // A rejected parse or an early return (e.g. unfinished table edit) fails the receipt.
@@ -10612,7 +10610,7 @@ export function MainWindow({
         setStatus(summary);
         if (!documentSessionHydratedRef.current) shellOpenFailureRef.current = summary;
       }
-      return formatDocumentOpenDropOutcome(settled);
+      return settled;
     });
     documentOpenQueueRef.current = finished.catch(() => undefined);
     return finished;
@@ -11013,7 +11011,7 @@ export function MainWindow({
   const runFileDrop = useCallback(<T,>(files: readonly T[], client: DropClientPoint | undefined, route: {
     nameOf(file: T): string;
     imageSource(file: T): DroppedImageSource;
-    openDocuments(files: T[]): Promise<string | undefined>;
+    openDocuments(files: T[]): Promise<readonly DocumentOpenResult[]>;
   }) => {
     const tabId = activeDocumentTabIdRef.current;
     // "Reading…", the result and any failure belong to the tab the drop landed on, wherever the user
@@ -18443,7 +18441,7 @@ export function MainWindow({
         ),
         tiltXRad: degreesToRadians(tiltXDegrees),
         tiltYRad: degreesToRadians(tiltYDegrees),
-        clamped: wrappedTilt.clamped
+        clamped: wrappedTilt.clamped, rotationRefusal: pictureTiltChangeRefusal(object, tiltXDegrees, tiltYDegrees)
       };
     }
 
@@ -21791,7 +21789,7 @@ export function MainWindow({
     const selectedFragmentBounds = object?.type === "molecule" && selectedFragmentTarget
       ? nativeMoleculePartBounds(object, selectedFragmentTarget)
       : undefined;
-    if (outOfPageTurnRefusal(object)) { setStatus(outOfPageTurnRefusal(object)!); return false; }
+    if (outOfPageEntryRefusal(object)) { setStatus(outOfPageEntryRefusal(object)!); return false; }
     const canOpenTiltEntry = object && (
       object.type !== "molecule"
         ? documentObjectSupportsArtTransform(object, directElectronMarkEditing) && currentDocument.selection.objectIds.includes(objectId)
@@ -23906,7 +23904,7 @@ export function MainWindow({
       <input
         ref={fileInputRef}
         type="file"
-        accept=".chemdraft,.cdx,.cdxml,.xml,.json,chemical/x-cdx,chemical/x-cdxml,application/xml,text/xml,application/json,application/vnd.chemdraft+json"
+        accept={DOCUMENT_OPEN_PICKER_ACCEPT}
         className="native-file-input"
         aria-label="Open native ChemDraft document"
         onChange={handleOpenFile}

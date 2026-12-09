@@ -1,8 +1,9 @@
 import { documentTooLargeReason, fitPicturesInDocument, pictureBudgetBytes, savedPictureBytes } from "./dropDocumentBudget";
 import {
   MAX_DROPPED_IMAGES, MAX_DROPPED_IMAGE_BYTES, MAX_DROPPED_IMAGE_TOTAL_BYTES, classifyDroppedFile,
-  droppedFileBaseName, droppedImageSizeError, dropRefusal, formatDropBytes, unsupportedDropStatus
+  droppedFileBaseName, droppedImageSizeError, dropRefusal, formatDropBytes, isDocumentOpenName, unsupportedDropStatus
 } from "./dropFiles";
+import { formatDocumentOpenDropOutcome, formatDocumentOpenFailure, type DocumentOpenResult } from "../nativeOpenQueue";
 import { prepareDroppedImage, type PrepareDroppedImageResult, type PreparedDroppedImage } from "./prepareDroppedImage";
 import { untilAborted, type DecodeOptions, type DroppedImageDecoders } from "./rasterDecode";
 
@@ -33,11 +34,6 @@ export interface DropRefusalEntry {
    * cap): every file refused for the same one shares one status part, which still names each file.
    */
   wholeDrop?: "count" | "totalBytes";
-  /**
-   * A type ChemDraft neither opens nor inserts: every such file of the drop shares one part, worded
-   * by `unsupportedDropStatus`, where the first of them would have been.
-   */
-  unsupportedType?: true;
 }
 
 export interface SplitDrop<T> {
@@ -46,18 +42,14 @@ export interface SplitDrop<T> {
   refusals: DropRefusalEntry[];
 }
 
-/**
- * Pictures by extension; picture types that cannot be dropped, and types ChemDraft neither opens nor
- * inserts, are refused by name; documents open.
- */
+/** Pictures by extension; picture types that cannot be dropped are refused by name; the rest open. */
 export function splitDrop<T>(files: readonly T[], nameOf: (file: T) => string): SplitDrop<T> {
   const split: SplitDrop<T> = { images: [], documents: [], refusals: [] };
   for (const file of files) {
     const role = classifyDroppedFile(nameOf(file));
     if (role.kind === "image") split.images.push(file);
-    else if (role.kind === "refused") {
-      split.refusals.push({ name: nameOf(file), reason: role.reason, ...(role.unsupportedType ? { unsupportedType: true } : {}) });
-    } else split.documents.push(file);
+    else if (role.kind === "refused") split.refusals.push({ name: nameOf(file), reason: role.reason });
+    else split.documents.push(file);
   }
   return split;
 }
@@ -180,27 +172,48 @@ function quotedNames(names: readonly string[]): string {
 /**
  * One part per refusal, in order. Refusals for the same whole-drop reason share one part, where the
  * first of them would have been, naming every file: `Couldn't drop "a.png", "b.png" and "c.png": …`.
- * Files of a type ChemDraft neither opens nor inserts share one part the same way:
- * `notes.txt and data.csv can't be opened: ChemDraft opens …`.
  */
 function refusalParts(refusals: readonly DropRefusalEntry[]): string[] {
   const groups = new Map<string, DropRefusalEntry[]>();
   const parts: Array<DropRefusalEntry | DropRefusalEntry[]> = [];
   for (const refusal of refusals) {
-    const key = refusal.wholeDrop ?? (refusal.unsupportedType ? "unsupportedType" : undefined);
-    if (!key) { parts.push(refusal); continue; }
-    const group = groups.get(key);
+    if (!refusal.wholeDrop) { parts.push(refusal); continue; }
+    const group = groups.get(refusal.wholeDrop);
     if (group) { group.push(refusal); continue; }
     const created = [refusal];
-    groups.set(key, created);
+    groups.set(refusal.wholeDrop, created);
     parts.push(created);
   }
   return parts.map(part => {
     if (!Array.isArray(part)) return dropRefusal(part.name, part.reason);
-    if (part[0]!.unsupportedType) return unsupportedDropStatus(part.map(refusal => refusal.name));
     if (part.length === 1) return dropRefusal(part[0]!.name, part[0]!.reason);
     return `Couldn't drop ${quotedNames(part.map(refusal => refusal.name))}: ${part[0]!.reason}`;
   });
+}
+
+/**
+ * A dropped file that the opener read and could not open, of a type ChemDraft does not open
+ * (notes.txt, drawing.bak): it gets the plain wording. A refused open (a string: an edit to finish)
+ * and a failed open of a document type (a corrupt .cdxml) keep their own words.
+ */
+function isUnsupportedOpenFailure(result: DocumentOpenResult): boolean {
+  return "error" in result && result.error instanceof Error && !isDocumentOpenName(result.displayName);
+}
+
+/**
+ * What a drop's outcome says of its documents, as `formatDocumentOpenDropOutcome` says it, except
+ * that the files of a type ChemDraft does not open that failed share one plain part where the first
+ * of them would have been: `notes.txt can't be opened: ChemDraft opens …`.
+ */
+export function formatDroppedDocumentsOutcome(results: readonly DocumentOpenResult[] | undefined): string | undefined {
+  if (!results?.some(isUnsupportedOpenFailure)) return results && formatDocumentOpenDropOutcome(results);
+  const opened = results.flatMap(result => "error" in result ? [] : [result.status ?? `Opened ${droppedFileBaseName(result.displayName)}`]);
+  const unsupported = results.filter(isUnsupportedOpenFailure);
+  const failures = results.flatMap(result => !("error" in result) ? []
+    : !isUnsupportedOpenFailure(result) ? [formatDocumentOpenFailure(result.displayName, result.error)]
+      : result === unsupported[0] ? [unsupportedDropStatus(unsupported.map(failure => failure.displayName))] : []);
+  if (results.length > 1) failures[0] = `Opened ${opened.length} of ${results.length} files. ${failures[0]}`;
+  return joinStatusParts([...opened, ...failures]);
 }
 
 /** Pictures that were ready but not inserted, every one by name, and why. */
@@ -251,10 +264,11 @@ export interface DroppedFilesHandler<T> {
   nameOf(file: T): string;
   imageSource(file: T): DroppedImageSource;
   /**
-   * The existing document-open path, unchanged; resolves to what the outcome says of the documents
-   * (each by name, then any failures), if anything. Ignored for a drop of documents alone.
+   * The existing document-open path, unchanged; resolves to each file's result, which the drop words
+   * (`formatDroppedDocumentsOutcome`). For a drop of documents alone the opener's own status stands,
+   * unless a file of a type ChemDraft does not open failed.
    */
-  openDocuments(files: T[]): Promise<string | undefined>;
+  openDocuments(files: T[]): Promise<readonly DocumentOpenResult[] | undefined>;
   /** Why the drop's target cannot take pictures now (the edit guards), asked at drop time. */
   insertRefusal?(): string | undefined;
   /** Saved bytes of the drop's target document, asked at drop time and again at commit. */
@@ -276,19 +290,25 @@ export interface DroppedFilesHandler<T> {
    * never shown only on a tab out of sight. `setStatus` when absent.
    */
   showOutcome?(status: string): void;
-  /** Runs the picture work after any earlier drop's, so two drops never interleave their commits. */
+  /**
+   * Runs the picture work after any earlier drop's, so two drops never interleave their commits.
+   * Only a drop with pictures joins it: one without never waits for another drop's read.
+   */
   serialize?: <R>(task: () => Promise<R>) => Promise<R>;
 }
 
 /**
  * One handler for both drop routes. A drop with no pictures goes to the document-open path exactly
- * as before. Otherwise pictures are prepared and inserted first, into the tab under the drop, and any
- * documents open afterwards (opening one switches tabs).
+ * as before (only a failed file of a type ChemDraft does not open is worded plainly). Otherwise
+ * pictures are prepared and inserted first, into the tab under the drop, and any documents open
+ * afterwards (opening one switches tabs).
  */
 export async function handleDroppedFiles<T>(files: readonly T[], handler: DroppedFilesHandler<T>): Promise<void> {
   const split = splitDrop(files, handler.nameOf);
   if (!split.images.length && !split.refusals.length) {
-    if (split.documents.length) await handler.openDocuments(split.documents);
+    const results = split.documents.length ? await handler.openDocuments(split.documents) : undefined;
+    // The opener has shown its own summary; only a failed file of a type ChemDraft does not open replaces it.
+    if (results?.some(isUnsupportedOpenFailure)) (handler.showOutcome ?? handler.setStatus)(formatDroppedDocumentsOutcome(results)!);
     return;
   }
   // Told at once, before anything is read; asked again at commit, after the read.
@@ -325,9 +345,9 @@ export async function handleDroppedFiles<T>(files: readonly T[], handler: Droppe
     // Not queued behind an earlier drop still being read: the refusal shows now, naming the dropped picture files.
     ? formatImageDropStatus({ inserted: [], refusals: split.refusals,
       notInserted: { names: split.images.map(handler.nameOf), reason: refusedNow } })
-    : await (handler.serialize ? handler.serialize(pictures) : pictures());
+    : await (handler.serialize && split.images.length ? handler.serialize(pictures) : pictures());
   // The pictures' result replaces "Reading…" on their own tab before any document opens a new one.
   handler.setStatus(status);
-  const documentStatus = split.documents.length ? await handler.openDocuments(split.documents) : undefined;
+  const documentStatus = split.documents.length ? formatDroppedDocumentsOutcome(await handler.openDocuments(split.documents)) : undefined;
   (handler.showOutcome ?? handler.setStatus)(joinStatusParts([status, documentStatus]));
 }

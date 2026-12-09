@@ -420,19 +420,6 @@ describe("dropping picture files on the document window", { timeout: 3 * DROP_WA
     expect(pictures()).toHaveLength(1);
   });
 
-  it("says plainly that a text file can't be opened, naming what a drop takes, without reading it", async () => {
-    await mount();
-    const before = snapshot();
-    const notes = dropFile("notes.txt", new TextEncoder().encode("CCO\n"));
-    const event = await browserDrop([notes], { x: 100, y: 100 });
-    expect(event.defaultPrevented).toBe(true);
-    await eventually(() => expect(status()).toBe(
-      "notes.txt can't be opened: ChemDraft opens .chemdraft, .cdxml and .cdx documents and inserts PNG, JPEG, GIF, WebP and SVG pictures."));
-    expect(notes.reads()).toBe(0);
-    expect(tabs()).toHaveLength(1);
-    expect(snapshot()).toEqual(before);
-  });
-
   it("prevents navigation for a file dropped outside the canvas and shows copy over the canvas", async () => {
     await mount();
     const over = new Event("dragover", { bubbles: true, cancelable: true });
@@ -565,6 +552,28 @@ describe("dropping picture files on the document window", { timeout: 3 * DROP_WA
       await browserDrop([dropFile("q.png", pngBytes()), cdxmlFile("good.cdxml"), cdxmlFile("broken.cdxml", "not a document")], { x: 100, y: 100 });
       await eventually(() => expect(status()).toMatch(
         new RegExp(`^Inserted picture q\\.png; ${opened("good.cdxml").replaceAll(".", "\\.")}; Opened 1 of 2 files\\. Could not open broken\\.cdxml: .`)));
+    });
+
+    it("reads every dropped file as before, and says plainly only that a failed file of another type can't be opened", async () => {
+      await mount();
+      // A drawing under a name outside the Open picker's types still opens, by its contents.
+      await browserDrop([cdxmlFile("drawing.cdxml.bak")]);
+      await eventually(() => expect(front()).toBe("drawing.cdxml.bak"));
+      await eventually(() => expect(status()).toBe(opened("drawing.cdxml.bak")));
+      // A text file is read too; only its failure is worded plainly.
+      const before = snapshot();
+      const notes = dropFile("notes.txt", new TextEncoder().encode("CCO\n"));
+      const event = await browserDrop([notes], { x: 100, y: 100 });
+      expect(event.defaultPrevented).toBe(true);
+      await eventually(() => expect(status()).toBe(
+        "notes.txt can't be opened: ChemDraft opens .chemdraft, .cdxml and .cdx documents and inserts PNG, JPEG, GIF, WebP and SVG pictures."));
+      expect(notes.reads()).toBe(1);
+      expect(snapshot()).toEqual(before);
+      // A corrupt document of a type ChemDraft opens keeps its specific parse error.
+      await browserDrop([cdxmlFile("broken.cdxml", "not a document")]);
+      await eventually(() => expect(status()).toMatch(/^Could not open broken\.cdxml: ./));
+      expect(status()).not.toContain("ChemDraft opens");
+      expect(snapshot()).toEqual(before);
     });
 
     it("leaves a drop of documents alone showing what it showed before", async () => {
@@ -881,5 +890,63 @@ describe("the out-of-page turn of a picture", () => {
       z.dispatchEvent(new Event("input", { bubbles: true }));
     });
     expect((snapshot().pages[0]!.objects[0] as GraphicObject).rotation).toBeCloseTo(30);
+  });
+
+  it("lets the X/Y entry take a picture saved with a tilt back toward flat, and refuses any entry that adds tilt", async () => {
+    const base = createPhase4Document("Turn");
+    const flat = createImageGraphicObject({ mimeType: "image/png", dataBase64: picturePngBase64, center: { x: 300, y: 300 }, id: "image-1" });
+    // As an earlier build saved it.
+    const picture = { ...flat, style: { ...flat.style, tiltXDegrees: 30, tiltYDegrees: -20 } } as GraphicObject;
+    const drawing = { ...base, pages: [{ ...base.pages[0]!, objects: [picture] }], selection: { ...base.selection, objectIds: ["image-1"] } };
+    await act(async () => root.render(<MainWindow initialDocument={drawing} initialActiveToolCommandId="tool.select"
+      initialPaletteMode="hidden" initialRulersVisible={false} initialCrosshairsVisible={false} nativePalette={false} shortcutPlatform="macos" />));
+    await vi.waitFor(() => expect(window.__CHEMDRAFT_AGENT__).toBeDefined());
+    const before = snapshot();
+    const tilt = () => (snapshot().pages[0]!.objects[0] as GraphicObject).style;
+    await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Shift", shiftKey: true })));
+    const handle = container.querySelector("[data-selection-tilt3d-handle]")!;
+    expect(handle).not.toBeNull();
+    const openEntry = async () => {
+      await act(async () => handle.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true })));
+      const form = container.querySelector<HTMLFormElement>('[data-rotation-input-kind="xy"]')!;
+      expect(form).not.toBeNull();
+      return form;
+    };
+    const enter = async (form: HTMLFormElement, axis: "X" | "Y", value: string) => {
+      const input = form.querySelector<HTMLInputElement>(`input[aria-label="${axis} rotation degrees"]`)!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    };
+    const submit = (form: HTMLFormElement) => act(async () => { form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+
+    // More tilt, or a tilt on the other side, is refused: kept, it leaves the picture as it was.
+    let form = await openEntry();
+    await enter(form, "X", "45");
+    expect(status()).toBe("Pictures can only be turned in the page.");
+    expect(snapshot()).toEqual(before);
+    await enter(form, "X", "-10");
+    expect(status()).toBe("Pictures can only be turned in the page.");
+    await submit(form);
+    expect(status()).toBe("Pictures can only be turned in the page.");
+    expect(snapshot()).toEqual(before);
+    expect(canUndo()).toBe("false");
+
+    // Toward flat is taken, one axis at a time, and then both set to 0.
+    form = await openEntry();
+    await enter(form, "X", "10");
+    expect(tilt()).toMatchObject({ tiltXDegrees: 10, tiltYDegrees: -20 });
+    await enter(form, "Y", "0");
+    await enter(form, "X", "0");
+    await submit(form);
+    expect(status()).not.toBe("Pictures can only be turned in the page.");
+    expect(tilt()).toMatchObject({ tiltXDegrees: 0, tiltYDegrees: 0 });
+    expect(canUndo()).toBe("true");
+
+    // Flat now: the entry no longer opens.
+    await act(async () => handle.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true })));
+    expect(status()).toBe("Pictures can only be turned in the page.");
+    expect(container.querySelector('[data-rotation-input-kind="xy"]')).toBeNull();
   });
 });
