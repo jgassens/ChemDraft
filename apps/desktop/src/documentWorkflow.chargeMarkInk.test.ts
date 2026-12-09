@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { objectFrameBoundsForPageFit, planPageSvgRender, sansSerifAdvanceEm, type PageSvgFragment } from "@chemdraft/layout-engine";
-import { applyPatches, type ElectronMarkObject } from "@chemdraft/chem-core";
+import { applyPatches, type ElectronMarkObject, type MoleculeObject } from "@chemdraft/chem-core";
 import { copyAsScopedDocument, createPhase4Document, moveDocumentObject } from "./documentWorkflow";
 
 function radicalMark(size: number, strokeWidth: number | undefined, x: number, y: number): ElectronMarkObject {
@@ -115,6 +115,63 @@ describe("a charge mark's ink in Copy As and keep-on-page", () => {
         radical: false, anchor: { kind: "point", point: { x: 300 + width / 2, y: 300 + height / 2 } } };
       const scoped = copyAsScopedDocument(documentWith(mark).document).pages[0]!;
       expect({ width: scoped.width, height: scoped.height }).toEqual({ width: width + 32, height: height + 32 });
+    }
+  });
+});
+
+/** A one-carbon molecule with an 18 px, 2- radical anion attached to its atom, drawn left of it. */
+function moleculeWithAttachedAnion(rotation: number | undefined) {
+  const molecule: MoleculeObject = {
+    id: "mol", type: "molecule", x: 300, y: 300, width: 20, height: 20, rotation: 0, style: {},
+    structureFormat: "smiles", structure: "C", superatoms: [], rGroups: [],
+    atoms: [{ id: "c", element: "C", x: 310, y: 310, formalCharge: 0 }], bonds: []
+  };
+  const document = createPhase4Document("Attached charge ink");
+  const page = document.pages[0]!;
+  const objects: (MoleculeObject | ElectronMarkObject)[] = [molecule];
+  if (rotation !== undefined) {
+    objects.push({ ...radicalMark(18, undefined, 280, 301), charge: -2, rotation,
+      anchor: { kind: "atom", objectId: "mol", atomId: "c" }, atomAssociation: "explicit" });
+  }
+  return { page, document: applyPatches(document, [
+    ...objects.map(object => ({ op: "addObject" as const, pageId: page.id, object })),
+    { op: "setSelection", pageId: page.id, objectIds: [] }
+  ]) };
+}
+
+describe("dragging a molecule alone to the page edge with its attached charge mark", () => {
+  it.each([90, 0])("keeps every drawn part of an attached %s° 2- radical anion on the page at the left edge", rotation => {
+    const { page, document } = moleculeWithAttachedAnion(rotation);
+    const before = document.pages[0]!.objects.find((object): object is ElectronMarkObject => object.id === "mark")!;
+    const moved = moveDocumentObject(document, "mol", { x: -500, y: 300 });
+    const movedPage = moved.pages[0]!;
+    const molecule = movedPage.objects.find((object): object is MoleculeObject => object.id === "mol")!;
+    const mark = movedPage.objects.find((object): object is ElectronMarkObject => object.id === "mark")!;
+    // The mark rides along by the molecule's own delta.
+    expect(mark.x - before.x).toBeCloseTo(molecule.x - 300, 9);
+    expect(mark.y).toBeCloseTo(before.y, 9);
+    // The clamp stops where the mark's page-fit bound (upright frame joined with ink) meets the edge.
+    expect(objectFrameBoundsForPageFit(mark).x).toBeCloseTo(0, 6);
+    const boxes = drawnPartBoxes(movedPage, "mark");
+    expect(boxes.some(box => box.dot)).toBe(true);
+    for (const box of boxes) {
+      expect(box.left).toBeGreaterThanOrEqual(-1e-3);
+      expect(box.top).toBeGreaterThanOrEqual(-1e-3);
+      expect(box.right).toBeLessThanOrEqual(page.width + 1e-3);
+      expect(box.bottom).toBeLessThanOrEqual(page.height + 1e-3);
+    }
+  });
+
+  it("clamps a molecule with no attached mark to its own frame, as before", () => {
+    const { page, document } = moleculeWithAttachedAnion(undefined);
+    for (const [target, expected] of [
+      [{ x: -500, y: 300 }, { x: 0, y: 300 }],
+      [{ x: page.width + 500, y: -500 }, { x: page.width - 20, y: 0 }]
+    ] as const) {
+      const molecule = moveDocumentObject(document, "mol", target).pages[0]!.objects
+        .find((object): object is MoleculeObject => object.id === "mol")!;
+      expect({ x: molecule.x, y: molecule.y }).toEqual(expected);
+      expect(molecule.atoms[0]!.x - 10).toBe(molecule.x);
     }
   });
 });

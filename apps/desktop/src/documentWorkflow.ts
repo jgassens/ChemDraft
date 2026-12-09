@@ -13672,7 +13672,9 @@ function moveDocumentObjectPatches(
 ): DocumentPatch[] {
   const objectId = object.id;
   const clampToPage = options.clampToPage ?? true;
-  const { x: nextX, y: nextY } = clampToPage ? clampedObjectMovePosition(page, object, position) : position;
+  const { x: nextX, y: nextY } = clampToPage
+    ? clampedObjectMovePosition(page, object, position, options.cascadeAnchoredMarks ?? true)
+    : position;
   const dx = nextX - object.x;
   const dy = nextY - object.y;
   if (dx === 0 && dy === 0) {
@@ -15917,11 +15919,17 @@ function pageLimitUsesRotatedFrame(object: DocumentObject): boolean {
     (object.type === "electron-mark" && object.markKind === "charge");
 }
 
-function clampedObjectMovePosition(page: DocumentPage, object: DocumentObject, position: PagePoint): PagePoint {
+function clampedObjectMovePosition(
+  page: DocumentPage,
+  object: DocumentObject,
+  position: PagePoint,
+  carriesAnchoredMarks = true
+): PagePoint {
   const attachedIds = withArrowAttachmentIds(page.objects, [object.id]);
-  const bounds = attachedIds.length > 1
+  const ownBounds = attachedIds.length > 1
     ? selectionBounds(page.objects, attachedIds, documentObjectPageLimitBounds)
     : pageLimitUsesRotatedFrame(object) ? documentObjectPageLimitBounds(object, page.objects) : undefined;
+  const bounds = carriesAnchoredMarks ? withCarriedChargeMarkPageFitBounds(page, object, ownBounds) : ownBounds;
   if (bounds) {
     const delta = clampedSelectionMoveDelta(page, bounds, position.x - object.x, position.y - object.y);
     return { x: object.x + delta.x, y: object.y + delta.y };
@@ -15930,6 +15938,34 @@ function clampedObjectMovePosition(page: DocumentPage, object: DocumentObject, p
     x: clamp(position.x, 0, Math.max(0, page.width - object.width)),
     y: clamp(position.y, 0, Math.max(0, page.height - object.height))
   };
+}
+
+/**
+ * A molecule moved on its own carries its atom-owned charge marks along (the move cascade), and a
+ * radical ion's dot reaches past its mark's frame: join each carried charge mark's page-fit bounds
+ * (objectFrameBoundsForPageFit, through documentObjectPageLimitBounds) with the molecule's own
+ * limit box, so the clamp keeps the whole drawn dot on the page. Anything else, or a molecule with
+ * no carried charge mark, keeps `ownBounds` unchanged.
+ */
+function withCarriedChargeMarkPageFitBounds(
+  page: DocumentPage,
+  object: DocumentObject,
+  ownBounds: ObjectBounds | undefined
+): ObjectBounds | undefined {
+  if (object.type !== "molecule") return ownBounds;
+  const marks = anchoredElectronMarksForTransform(page.objects, object.id, new Set(object.atoms.map((atom) => atom.id)))
+    .filter((mark) => mark.markKind === "charge");
+  if (marks.length === 0) return ownBounds;
+  const base = ownBounds ?? { x: object.x, y: object.y, width: object.width, height: object.height };
+  let minX = base.x, minY = base.y, maxX = base.x + base.width, maxY = base.y + base.height;
+  for (const mark of marks) {
+    const markBounds = documentObjectPageLimitBounds(mark, page.objects);
+    minX = Math.min(minX, markBounds.x);
+    minY = Math.min(minY, markBounds.y);
+    maxX = Math.max(maxX, markBounds.x + markBounds.width);
+    maxY = Math.max(maxY, markBounds.y + markBounds.height);
+  }
+  return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
 }
 
 function clampedSelectionMoveDelta(page: DocumentPage, bounds: ObjectBounds, dx: number, dy: number): PagePoint {
