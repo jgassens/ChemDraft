@@ -15910,8 +15910,10 @@ function documentObjectPageLimitBounds(object: DocumentObject, objects: readonly
 }
 
 function pageLimitUsesRotatedFrame(object: DocumentObject): boolean {
-  return object.type !== "molecule" && object.type !== "table" && object.type !== "mechanism-arrow" &&
-    Number.isFinite(object.rotation) && object.rotation % 360 !== 0;
+  // A charge mark's ink (a radical ion's dot) reaches past its frame even unrotated.
+  return (object.type !== "molecule" && object.type !== "table" && object.type !== "mechanism-arrow" &&
+    Number.isFinite(object.rotation) && object.rotation % 360 !== 0) ||
+    (object.type === "electron-mark" && object.markKind === "charge");
 }
 
 function clampedObjectMovePosition(page: DocumentPage, object: DocumentObject, position: PagePoint): PagePoint {
@@ -23574,6 +23576,8 @@ export function copyAsScopedDocument(document: ChemDraftDocument): ChemDraftDocu
     // Preserve the exact legacy crop for unrotated objects, including stored frames
     // that differ from their ink bounds (labels, table overflow and art effects).
     if (object.type === "bracket") return bracketVisualBounds(object);
+    // A charge mark's ink (a radical ion's dot) reaches past its stored frame.
+    if (object.type === "electron-mark") return objectFrameBoundsForPageFit(object);
     if (object.rotation === 0) return object;
     if (object.type === "graphic") return documentObjectVisualBounds(object, page.objects);
     if (object.type === "text") return textVisualBoundsForArrangement(object);
