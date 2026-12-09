@@ -618,7 +618,6 @@ export function moleculeToMolfileV2000(mol: MoleculeObject, options: MolfileWrit
     throw new Error("MOL coordinate scale must be finite and positive.");
   }
   const atoms = mol.atoms;
-  const bonds = mol.bonds;
 
   const atomIndex = new Map(atoms.map((atom, index) => [atom.id, index + 1] as const)); // 1-based
 
