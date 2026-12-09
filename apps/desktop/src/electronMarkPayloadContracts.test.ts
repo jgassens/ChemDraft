@@ -1059,7 +1059,11 @@ describe("copy-whole / copy-parts", () => {
     });
 
     it(`copy-parts | ${angle}° | the serialized payload decodes to E and its pair, the pair still linked to E/eo`, () => {
-      const decoded = workflow.parseSelectionClipboardPayload(payloadAt("copy-parts", angle).payload);
+      const payload = payloadAt("copy-parts", angle).payload;
+      if (typeof payload !== "string" || payload === "") {
+        throw new TypeError(`copy-parts at ${angle}°: the serialized payload was not a nonempty string`);
+      }
+      const decoded = workflow.parseSelectionClipboardPayload(payload);
       if (!decoded) throw new TypeError(`copy-parts at ${angle}°: the serialized payload did not decode`);
       expect(decoded.objects.map(object => object.id)).toStrictEqual(["E", "pair"]);
       expect(markAtomLink(markIn(decoded.objects, "pair"))).toStrictEqual({ objectId: "E", atomId: "eo" });
