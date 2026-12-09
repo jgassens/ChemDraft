@@ -10770,7 +10770,8 @@ function chargeMarkInkDiscs(object: ElectronMarkObject): { x: number; y: number;
 
 /**
  * How far an electron mark's ink reaches from its centre, as the page renderer draws it (it turns a
- * mark about that centre, so the reach is the same at any angle). A charge is measured on the ink of
+ * lone pair or radical dot about that centre and draws a charge upright, so the reach is the same at
+ * any stored rotation). A charge is measured on the ink of
  * `chargeMarkInkDiscs`. A lone pair or radical dot keeps the footprint `carriedElectronMarkInkRadius`
  * gives its size.
  */
@@ -10783,14 +10784,16 @@ export function electronMarkInkRadius(mark: ElectronMarkInkShape): number {
 }
 
 /**
- * Page-axis box of an electron mark's drawn ink, turned about the frame centre as the renderer
- * turns it. A charge is measured on `chargeMarkInkDiscs` (a radical ion's dot beside a 2+ or 3− is
- * drawn past the mark's frame; this box reaches it); a lone pair or radical dot on the footprint
- * `electronMarkInkRadius` gives it.
+ * Page-axis box of an electron mark's drawn ink, as the renderer draws it. A charge glyph, sign and
+ * radical-ion dot alike, is always drawn upright (`chargeMarkFragment` sets no turn), so a charge is
+ * measured on `chargeMarkInkDiscs` unturned, whatever its stored rotation (a radical ion's dot beside
+ * a 2+ or 3− is drawn past the mark's frame; this box reaches it). A lone pair or radical dot is
+ * turned about the frame centre, and measured on the footprint `electronMarkInkRadius` gives it.
  */
 export function electronMarkInkBounds(mark: ElectronMarkInkShape & { rotation?: number }): LayoutBounds {
-  const frame = { x: mark.x, y: mark.y, width: mark.width, height: mark.height, rotation: mark.rotation ?? 0 };
-  // The fragment's parts are drawn unturned inside the mark's group; the group's turn is applied here.
+  const rotation = mark.markKind === "charge" ? 0 : mark.rotation ?? 0;
+  const frame = { x: mark.x, y: mark.y, width: mark.width, height: mark.height, rotation };
+  // Other marks' parts are drawn unturned inside the mark's group; the group's turn is applied here.
   const discs = (mark.markKind === "charge" ? chargeMarkInkDiscs(chargeMarkInkObject(mark))
     : [{ ...objectRotationCenter(frame), r: carriedElectronMarkInkRadius(mark) }])
     .map(disc => ({ ...transformPointForObject(frame, disc), r: disc.r }));

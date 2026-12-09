@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { objectFrameBoundsForPageFit } from "@chemdraft/layout-engine";
+import { objectFrameBoundsForPageFit, planPageSvgRender, sansSerifAdvanceEm, type PageSvgFragment } from "@chemdraft/layout-engine";
 import { applyPatches, type ElectronMarkObject } from "@chemdraft/chem-core";
 import { copyAsScopedDocument, createPhase4Document, moveDocumentObject } from "./documentWorkflow";
 
@@ -7,6 +7,35 @@ function radicalMark(size: number, strokeWidth: number | undefined, x: number, y
   return { id: "mark", type: "electron-mark", x, y, width: size, height: size, rotation: 0,
     style: strokeWidth === undefined ? {} : { strokeWidth }, markKind: "charge", charge: 2, radical: true,
     anchor: { kind: "point", point: { x: x + size / 2, y: y + size / 2 } } };
+}
+
+/** The page-axis box of each drawn part of the mark on the page, read off the render plan. */
+function drawnPartBoxes(page: ReturnType<typeof copyAsScopedDocument>["pages"][number], id: string) {
+  const parts = planPageSvgRender(page).fragments.filter((fragment): fragment is PageSvgFragment & { kind: "element" } =>
+    fragment.kind === "element" && fragment.attrs["data-object-id"] === id);
+  return parts.flatMap(part => {
+    const a = part.attrs;
+    // A charge glyph is drawn upright: no part carries a turn.
+    expect(a.transform).toBeUndefined();
+    const half = a.stroke !== undefined && a.stroke !== "none" ? Number(a["stroke-width"]) / 2 : 0;
+    const box = (left: number, top: number, right: number, bottom: number) =>
+      ({ dot: part.key.startsWith("charge-radical-"), left: left - half, top: top - half, right: right + half, bottom: bottom + half });
+    if (part.tag === "circle") {
+      const r = Number(a.r);
+      return [box(Number(a.cx) - r, Number(a.cy) - r, Number(a.cx) + r, Number(a.cy) + r)];
+    }
+    if (part.tag === "line") {
+      return [box(Math.min(Number(a.x1), Number(a.x2)), Math.min(Number(a.y1), Number(a.y2)),
+        Math.max(Number(a.x1), Number(a.x2)), Math.max(Number(a.y1), Number(a.y2)))];
+    }
+    if (part.tag === "text") {
+      const text = part.children.map(child => child.kind === "text" ? child.text : "").join("");
+      const size = Number(a["font-size"]);
+      const width = [...text].reduce((sum, character) => sum + (sansSerifAdvanceEm[character] ?? 0.62), 0) * size;
+      return [box(Number(a.x) - width / 2, Number(a.y) - size / 2, Number(a.x) + width / 2, Number(a.y) + size / 2)];
+    }
+    return [];
+  });
 }
 
 function documentWith(mark: ElectronMarkObject) {
@@ -55,5 +84,37 @@ describe("a charge mark's ink in Copy As and keep-on-page", () => {
     const leftMark = left.pages[0]!.objects.find((object): object is ElectronMarkObject => object.id === "mark")!;
     expect(objectFrameBoundsForPageFit(leftMark).x).toBeCloseTo(0, 6);
     expect(leftMark.x).toBeGreaterThan(0);
+  });
+
+  it.each([0, 37, 90, 135])("crops a radical anion turned %s° to hold its upright sign and its dot", rotation => {
+    for (const [charge, width, height] of [[-1, 18, 18], [-2, 18, 18], [-1, 54, 18], [-2, 54, 18]] as const) {
+      const mark: ElectronMarkObject = { ...radicalMark(18, undefined, 300, 300), width, height, charge, rotation,
+        anchor: { kind: "point", point: { x: 300 + width / 2, y: 300 + height / 2 } } };
+      const scoped = copyAsScopedDocument(documentWith(mark).document).pages[0]!;
+      // The crop is the page-fit bound (upright frame joined with ink) plus the 16 px margin, as at 0°.
+      const fit = objectFrameBoundsForPageFit(mark);
+      expect(fit).toEqual(objectFrameBoundsForPageFit({ ...mark, rotation: 0 }));
+      expect(scoped.width).toBeCloseTo(fit.width + 32, 6);
+      expect(scoped.height).toBeCloseTo(fit.height + 32, 6);
+      const boxes = drawnPartBoxes(scoped, "mark");
+      expect(boxes.some(box => box.dot)).toBe(true);
+      expect(boxes.some(box => !box.dot)).toBe(true);
+      // Every drawn part, the sign and the dot, lies inside the copied page's margin.
+      for (const box of boxes) {
+        expect(box.left).toBeGreaterThanOrEqual(16 - 1e-3);
+        expect(box.top).toBeGreaterThanOrEqual(16 - 1e-3);
+        expect(box.right).toBeLessThanOrEqual(scoped.width - 16 + 1e-3);
+        expect(box.bottom).toBeLessThanOrEqual(scoped.height - 16 + 1e-3);
+      }
+    }
+  });
+
+  it.each([0, 37, 90, 135])("crops a plain charge turned %s° to its upright frame", rotation => {
+    for (const [charge, width, height] of [[1, 18, 18], [-3, 18, 18], [2, 54, 18], [-1, 54, 18]] as const) {
+      const mark: ElectronMarkObject = { ...radicalMark(18, undefined, 300, 300), width, height, charge, rotation,
+        radical: false, anchor: { kind: "point", point: { x: 300 + width / 2, y: 300 + height / 2 } } };
+      const scoped = copyAsScopedDocument(documentWith(mark).document).pages[0]!;
+      expect({ width: scoped.width, height: scoped.height }).toEqual({ width: width + 32, height: height + 32 });
+    }
   });
 });

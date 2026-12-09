@@ -38,9 +38,10 @@ function rotateBy(transform: unknown): (point: LayoutPoint) => LayoutPoint {
 }
 
 /** Points on the outline of every drawn part, read off the render plan and turned by its group. */
-function drawnInkPoints(object: ElectronMarkObject): LayoutPoint[] {
+function drawnInkPoints(object: ElectronMarkObject,
+  keep: (part: PageSvgFragment & { kind: "element" }) => boolean = () => true): LayoutPoint[] {
   const points: LayoutPoint[] = [];
-  for (const part of renderedParts(object)) {
+  for (const part of renderedParts(object).filter(keep)) {
     const turn = rotateBy(part.attrs.transform);
     const around = (x: number, y: number, r: number) => {
       for (let step = 0; step < 720; step++) {
@@ -71,8 +72,9 @@ const holds = (bounds: LayoutBounds, point: LayoutPoint, slack = 1e-4) =>
   point.x >= bounds.x - slack && point.x <= bounds.x + bounds.width + slack &&
   point.y >= bounds.y - slack && point.y <= bounds.y + bounds.height + slack;
 
+/** The page-axis box of the frame as drawn: a charge glyph is drawn upright, other marks turned. */
 function frameBox(object: ElectronMarkObject): LayoutBounds {
-  const turn = rotateBy(object.rotation === 0 ? undefined :
+  const turn = rotateBy(object.rotation === 0 || object.markKind === "charge" ? undefined :
     `rotate(${object.rotation} ${object.x + object.width / 2} ${object.y + object.height / 2})`);
   const corners = [[0, 0], [1, 0], [1, 1], [0, 1]]
     .map(([u, v]) => turn({ x: object.x + u * object.width, y: object.y + v * object.height }));
@@ -93,9 +95,8 @@ describe("charge-mark ink bounds", () => {
       const bounds = objectFrameBoundsForPageFit(object);
       const ink = drawnInkPoints(object);
       expect(ink.every(point => holds(bounds, point))).toBe(true);
-      // At a quarter turn the dot really is drawn past the frame, so the frame alone would cut it
-      // (at 37° the turned frame's wider box happens to cover a default-size dot).
-      if (rotation % 90 === 0 || size === 72) expect(ink.some(point => !holds(frameBox(object), point, 0.5))).toBe(true);
+      // The dot really is drawn past the upright frame at every rotation, so the frame alone would cut it.
+      expect(ink.some(point => !holds(frameBox(object), point, 0.5))).toBe(true);
       // The box is tight to that ink where the ink leaves the frame.
       const left = Math.min(...ink.map(p => p.x)), right = Math.max(...ink.map(p => p.x));
       const top = Math.min(...ink.map(p => p.y)), bottom = Math.max(...ink.map(p => p.y));
@@ -161,6 +162,55 @@ describe("charge-mark ink bounds", () => {
     const box = electronMarkInkBounds(pair);
     expect(box.x).toBeCloseTo(209 - reach, 9);
     expect(box.width).toBeCloseTo(2 * reach, 9);
+  });
+});
+
+describe("a charge mark's page-fit bound with its upright glyph", () => {
+  const turns = [0, 37, 90, 135];
+  const frames = [{ width: 18, height: 18 }, { width: 54, height: 18 }];
+  const withFrame = (object: ElectronMarkObject, frame: { width: number; height: number }): ElectronMarkObject =>
+    ({ ...object, ...frame, anchor: { kind: "point", point: { x: object.x + frame.width / 2, y: object.y + frame.height / 2 } } });
+  const parts = (object: ElectronMarkObject) => renderedParts(object);
+
+  it.each(turns.flatMap(rotation => [-1, -2].map(charge => ({ rotation, charge }))))(
+    "holds the upright sign and the dot of a radical anion $charge turned $rotation°", ({ rotation, charge }) => {
+      for (const frame of frames) {
+        const object = withFrame(chargeMark(charge, 18, undefined, rotation), frame);
+        const bounds = objectFrameBoundsForPageFit(object);
+        // The sign and the dot are drawn with no turn, exactly as at 0°.
+        for (const part of parts(object)) expect(part.attrs.transform).toBeUndefined();
+        const isDot = (part: PageSvgFragment & { kind: "element" }) => part.key.startsWith("charge-radical-");
+        expect(parts(object).filter(isDot)).toHaveLength(1);
+        const sign = drawnInkPoints(object, part => !isDot(part));
+        const dotInk = drawnInkPoints(object, isDot);
+        expect(sign.length).toBeGreaterThan(0);
+        expect(dotInk.length).toBeGreaterThan(0);
+        expect(sign.every(point => holds(bounds, point))).toBe(true);
+        expect(dotInk.every(point => holds(bounds, point))).toBe(true);
+        // The bound is the upright frame joined with that ink: the same at every stored rotation.
+        expect(bounds).toEqual(objectFrameBoundsForPageFit({ ...object, rotation: 0 }));
+        expect(bounds.x).toBeLessThanOrEqual(object.x);
+        expect(bounds.y).toBeLessThanOrEqual(object.y);
+        expect(bounds.x + bounds.width).toBeGreaterThanOrEqual(object.x + object.width);
+        expect(bounds.y + bounds.height).toBeGreaterThanOrEqual(object.y + object.height);
+      }
+    });
+
+  it.each(turns)("gives a plain charge its upright frame exactly at %s°", rotation => {
+    for (const charge of [1, -1, 2, -3]) {
+      for (const frame of frames) {
+        const object = withFrame(chargeMark(charge, 18, undefined, rotation, false), frame);
+        expect(objectFrameBoundsForPageFit(object)).toEqual({ x: 200, y: 150, ...frame });
+      }
+    }
+  });
+
+  it("still turns a lone pair's frame and ink", () => {
+    const pair: ElectronMarkObject = { ...withFrame(chargeMark(0, 18, undefined, 90, false), { width: 54, height: 18 }),
+      markKind: "lone-pair" };
+    const bounds = objectFrameBoundsForPageFit(pair);
+    expect(bounds.width).toBeCloseTo(18, 9);
+    expect(bounds.height).toBeCloseTo(54, 9);
   });
 });
 

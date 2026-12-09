@@ -15910,7 +15910,8 @@ function documentObjectPageLimitBounds(object: DocumentObject, objects: readonly
 }
 
 function pageLimitUsesRotatedFrame(object: DocumentObject): boolean {
-  // A charge mark's ink (a radical ion's dot) reaches past its frame even unrotated.
+  // A charge mark is drawn upright at any rotation, but its ink (a radical ion's dot) reaches past
+  // its frame, so it is always limited by objectFrameBoundsForPageFit (upright frame joined with ink).
   return (object.type !== "molecule" && object.type !== "table" && object.type !== "mechanism-arrow" &&
     Number.isFinite(object.rotation) && object.rotation % 360 !== 0) ||
     (object.type === "electron-mark" && object.markKind === "charge");
@@ -23576,11 +23577,11 @@ export function copyAsScopedDocument(document: ChemDraftDocument): ChemDraftDocu
     // Preserve the exact legacy crop for unrotated objects, including stored frames
     // that differ from their ink bounds (labels, table overflow and art effects).
     if (object.type === "bracket") return bracketVisualBounds(object);
-    // A charge mark's ink (a radical ion's dot) reaches past its stored frame.
+    // A charge mark is always drawn upright, so its frame is not turned about the stored rotation,
+    // and its ink (a radical ion's dot) reaches past that frame: objectFrameBoundsForPageFit holds
+    // both. Lone pairs and radical dots get their turned frame from it.
     if (object.type === "electron-mark") return objectFrameBoundsForPageFit(object);
     if (object.rotation === 0) return object;
-    // A charge mark is always drawn upright, so its frame is not turned about the stored rotation.
-    if (object.type === "electron-mark" && object.markKind === "charge") return object;
     if (object.type === "graphic") return documentObjectVisualBounds(object, page.objects);
     if (object.type === "text") return textVisualBoundsForArrangement(object);
     if (object.type === "molecule") return moleculeVisualBoundsForArrangement(object);
