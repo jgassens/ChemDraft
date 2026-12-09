@@ -986,7 +986,7 @@ import { browserDroppedImageSource, nativeDroppedImageSource } from "./imageDrop
 import { createDocumentFileSave, exportDocumentCdx } from "./documentFileFormats";
 import { getDesktopExportFormatDescriptor as getExportFormatDescriptor } from "./desktopExportFormats";
 import { exportDefaultPath, stripExportFileExtension } from "./exportFilename";
-import { boundedHistoryPast } from "./documentHistoryBudget";
+import { recordHistoryEntry } from "./documentHistoryBudget";
 import { ExportForm, rasterExportFormatForDialogFormat } from "./dialogs/ExportForm";
 import type { ExportDialogState, ExportOptions, ExportPreviewResult, ExportFrame } from "./dialogs/exportOptions";
 import "./dialogs/exportOptions";
@@ -3621,11 +3621,7 @@ export function MainWindow({
         checkpoint?.complete();
         resumeTextEdit = checkpoint?.resume ?? resumeTextEdit;
         changed = true;
-        return {
-          past: boundedHistoryPast([...currentHistory.past, atomLabelHistorySnapshot(currentHistory.present)], present),
-          present,
-          future: []
-        };
+        return recordHistoryEntry(currentHistory, atomLabelHistorySnapshot(currentHistory.present), present);
       });
     } finally { resumeTextEdit?.(); }
     if (refusal) {
@@ -3723,11 +3719,7 @@ export function MainWindow({
     try {
       installDocumentHistory((history) => {
         if (!present) return history;
-        return {
-          past: boundedHistoryPast([...history.past, atomLabelHistorySnapshot(session.startDocument)], present),
-          present,
-          future: []
-        };
+        return recordHistoryEntry(history, atomLabelHistorySnapshot(session.startDocument), present);
       });
     } finally { resumeTextEdit?.(); }
     // Close/quit guards read the ref immediately, before React processes state updates.
@@ -3828,7 +3820,7 @@ export function MainWindow({
           if (beforeLabel) documentUndoLabelsRef.current.set(before, beforeLabel);
           const recorded = assistantRecordedAfterRef.current.get(history.present);
           if (recorded) assistantRecordedAfterRef.current.set(before, recorded);
-          return { past: boundedHistoryPast([...history.past, before], present), present, future: [] };
+          return recordHistoryEntry(history, before, present);
         });
       },
       amend: (tabId, after, label, assertFinalDocument) => {
@@ -3839,7 +3831,7 @@ export function MainWindow({
         install(tabId, history => {
           const present = labelled(after, label, guard);
           return amend ? { ...history, present } :
-            { past: boundedHistoryPast([...history.past, history.present], present), present, future: [] };
+            recordHistoryEntry(history, history.present, present);
         }, true);
       },
       select: (tabId, objectIds, label) => {
@@ -3903,11 +3895,7 @@ export function MainWindow({
       // Exclude live preview geometry from the text checkpoint, then resume on the final frame.
       const resumeTextEdit = checkpointTextEditBeforeCommitRef.current(startDocument);
       try {
-        installDocumentHistory((currentHistory) => ({
-          past: boundedHistoryPast([...currentHistory.past, atomLabelHistorySnapshot(startDocument)], present),
-          present,
-          future: []
-        }));
+        installDocumentHistory((currentHistory) => recordHistoryEntry(currentHistory, atomLabelHistorySnapshot(startDocument), present));
       } finally { resumeTextEdit?.(); }
     } finally { historyCommitStartRef.current = outerCommitStart; }
     setFileState((current) => {
@@ -4025,11 +4013,7 @@ export function MainWindow({
       withNumericInputWrite(() => installDocumentHistory((currentHistory) => {
         if (previewDocument === startDocument) return currentHistory;
         changed = true;
-        return {
-          past: boundedHistoryPast([...currentHistory.past, atomLabelHistorySnapshot(startDocument)], previewDocument),
-          present: previewDocument,
-          future: []
-        };
+        return recordHistoryEntry(currentHistory, atomLabelHistorySnapshot(startDocument), previewDocument);
       }));
     } finally { resumeTextEdit?.(); }
     if (!changed) return false;
@@ -8428,10 +8412,7 @@ export function MainWindow({
     if (snapshot?.objectId === objectId && snapshot.documentIdentity === documentIdentity &&
       !assistantDocumentContentUnchanged(snapshot.document, history.present)) {
       const present = prepareDocumentCommit(history.present, "Edit Text");
-      checkpointHistory = {
-        past: boundedHistoryPast([...history.past, atomLabelHistorySnapshot(snapshot.document)], present),
-        present, future: []
-      };
+      checkpointHistory = recordHistoryEntry(history, atomLabelHistorySnapshot(snapshot.document), present);
     }
     return {
       history: checkpointHistory,
@@ -10712,7 +10693,7 @@ export function MainWindow({
         const present = prepareDocumentCommit(document, label);
         for (const listener of assistantUserEditListenersRef.current) listener(tabId);
         documentTabSnapshotsRef.current.set(tabId, { ...snapshot,
-          history: { past: boundedHistoryPast([...snapshot.history.past, source], present), present, future: [] },
+          history: recordHistoryEntry(snapshot.history, source, present),
           parts: [], file: { ...snapshot.file, dirty: true }, status });
         nonPristineTabsRef.current.add(tabId);
         setDocumentTabs([...documentTabsRef.current]);
@@ -10787,7 +10768,7 @@ export function MainWindow({
     claimDocumentUndoLabel(present, "Set Custom Page Size");
     for (const listener of assistantUserEditListenersRef.current) listener(tabId);
     documentTabSnapshotsRef.current.set(tabId, { ...snapshot,
-      history: { past: boundedHistoryPast([...snapshot.history.past, snapshot.history.present], present), present, future: [] },
+      history: recordHistoryEntry(snapshot.history, snapshot.history.present, present),
       file: { ...snapshot.file, dirty: true },
       status: `Page size: custom ${formatPageSizeFieldValue(size.width)} × ${formatPageSizeFieldValue(size.height)} ${pageSizeUnitShortLabel(size.unit)}`
     });
@@ -10827,7 +10808,7 @@ export function MainWindow({
     claimDocumentUndoLabel(present, chargeAssociationUndoLabel(source, present, "Adjust arrangement spacing"));
     for (const listener of assistantUserEditListenersRef.current) listener(tabId);
     documentTabSnapshotsRef.current.set(tabId, { ...snapshot,
-      history: { past: boundedHistoryPast([...snapshot.history.past, source], present), present, future: [] },
+      history: recordHistoryEntry(snapshot.history, source, present),
       file: { ...snapshot.file, dirty: true }, status: result.status });
     nonPristineTabsRef.current.add(tabId);
     setDocumentTabs([...documentTabsRef.current]);
@@ -10879,7 +10860,7 @@ export function MainWindow({
       claimDocumentUndoLabel(present, result.label);
       for (const listener of assistantUserEditListenersRef.current) listener(tabId);
       documentTabSnapshotsRef.current.set(tabId, { ...snapshot,
-        history: { past: boundedHistoryPast([...snapshot.history.past, source], present), present, future: [] },
+        history: recordHistoryEntry(snapshot.history, source, present),
         parts: [{ kind: "atom", ...target.target }],
         file: { ...snapshot.file, dirty: true }, status: result.status });
       nonPristineTabsRef.current.add(tabId);
@@ -10908,7 +10889,7 @@ export function MainWindow({
     claimDocumentUndoLabel(present, "Edit reaction conditions");
     for (const listener of assistantUserEditListenersRef.current) listener(tabId);
     documentTabSnapshotsRef.current.set(tabId, { ...snapshot,
-      history: { past: boundedHistoryPast([...snapshot.history.past, current], present), present, future: [] },
+      history: recordHistoryEntry(snapshot.history, current, present),
       file: { ...snapshot.file, dirty: true }, status: "Reaction conditions saved" });
     nonPristineTabsRef.current.add(tabId); setDocumentTabs([...documentTabsRef.current]);
   };

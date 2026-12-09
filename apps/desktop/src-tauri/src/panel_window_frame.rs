@@ -1,6 +1,6 @@
 //! Panel positions are logical offsets from an identified monitor's physical origin.
 
-use super::ScreenRect;
+use super::{logical_toolset_position_from_physical, ScreenRect, ToolsetWindowPosition};
 
 pub(super) const MIN_WIDTH: f64 = 280.0;
 pub(super) const MIN_HEIGHT: f64 = 200.0;
@@ -309,6 +309,76 @@ impl Frame {
             return None;
         }
         sample().filter(Self::valid)
+    }
+}
+
+/// The logical size a fixed palette is given: its measured width on every platform, even one wider
+/// than the work area (owner decision, 1.2.3), and its height capped at the work area's. On Linux
+/// the Main toolbar is not narrowed to the screen or given a sideways scrollbar; it may run off the
+/// screen's edge, and the user drags it.
+pub(super) fn toolset_logical_size(size: (f64, f64), area: ScreenRect) -> (f64, f64) {
+    (size.0, size.1.min(area.height))
+}
+
+/// Where and how large a fixed palette's content fit puts it on a monitor, from its physical outer
+/// origin and its measured content size.
+pub(super) fn toolset_content_placement(
+    position: (i32, i32),
+    size: (f64, f64),
+    scale: f64,
+    area: ScreenRect,
+    physical_size: Option<tauri::PhysicalSize<u32>>,
+) -> Placement {
+    let position =
+        logical_toolset_position_from_physical(f64::from(position.0), f64::from(position.1), scale);
+    let (width, height, size) = if let Some(physical) = physical_size {
+        // Windows content arrives in device pixels at the webview's ratio. The monitor scale
+        // is still the conversion for placement. Cap against the current monitor in case it
+        // changed since the page measured the work area.
+        let height = physical.height.min((area.height * scale).round() as u32);
+        (
+            f64::from(physical.width) / scale,
+            f64::from(height) / scale,
+            (physical.width, height),
+        )
+    } else {
+        let (width, height) = toolset_logical_size(size, area);
+        // Linux: round the physical size up, never to nearest. At a fractional scale rounding could
+        // leave the window a fraction of a CSS pixel smaller than the content it was asked to fit,
+        // and WebKitGTK then shows a scrollbar (GitHub #304, 150%).
+        #[cfg(target_os = "linux")]
+        let physical = super::palette_fit_math::physical_size_covering((width, height), scale);
+        #[cfg(not(target_os = "linux"))]
+        let physical = {
+            let size = tauri::LogicalSize::new(width, height).to_physical::<u32>(scale);
+            (size.width, size.height)
+        };
+        (width, height, physical)
+    };
+    let position = toolset_position_in_work_area(position, width, height, area);
+    let position = tauri::LogicalPosition::new(position.x, position.y).to_physical::<i32>(scale);
+    Placement {
+        position: (position.x, position.y),
+        size,
+        scale,
+    }
+}
+
+pub(super) fn toolset_position_in_work_area(
+    position: ToolsetWindowPosition,
+    width: f64,
+    height: f64,
+    area: ScreenRect,
+) -> ToolsetWindowPosition {
+    // A palette the user left partly off-screen keeps its place while its grip rail (and the
+    // close control at its top) can still be grabbed.
+    if area.contains_grip_rail(position.x, position.y) {
+        return position;
+    }
+    // Pin oversized palettes to the top-left of the work area.
+    ToolsetWindowPosition {
+        x: position.x.min(area.x + area.width - width).max(area.x),
+        y: position.y.min(area.y + area.height - height).max(area.y),
     }
 }
 
