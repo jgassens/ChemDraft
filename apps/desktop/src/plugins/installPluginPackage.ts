@@ -890,9 +890,11 @@ export async function uninstallPlugin(options: {
   /**
    * True for a record that could not load, so it never registered and never replaced anything. Uninstall
    * then leaves the host alone: whatever is registered under this id (a bundled copy of the same id) is
-   * not this install, so it is neither torn down nor re-registered. When a bundled plugin shares the id,
-   * that plugin also owns the id's consents, setup receipt and stored settings, so only the record and
-   * its staged files are removed; with no such plugin those are cleared as usual.
+   * not this install, so it is neither torn down nor re-registered. The id's external-tool and app
+   * handoff permissions are cleared as for any uninstall, so whatever next runs under this id asks to be
+   * allowed again. When a bundled plugin shares the id, that plugin keeps its setup receipt and stored
+   * settings (the receipt only records that setup saved those settings); with no such plugin those are
+   * cleared as usual.
    */
   neverRegistered?: boolean;
 }): Promise<void> {
@@ -943,13 +945,12 @@ export async function uninstallPlugin(options: {
     }
   }
   const remainingInstalls = await removeInstalledPluginRecord(fs, pluginId);
-  if (bundledOwner) {
-    // The bundled copy is the live plugin for this id; its consents, receipt and settings are its own.
-    return;
-  }
 
-  // Clear consent after the host and catalog stop exposing the plugin. A later install has a
-  // different handoff install ID even if deleting its previous rows fails.
+  // Clear consent after the host and catalog stop exposing the plugin, for every install record —
+  // including one that never loaded beside a bundled plugin of the same id. Permissions are kept per
+  // plugin id, so keeping them would let a later package with this id start already allowed; the
+  // bundled copy simply asks again the next time it needs one. A later install has a different
+  // handoff install ID even if deleting its previous rows fails.
   try {
     await runtime.externalTools.consentClearPlugin(pluginId);
   } catch (error) {
@@ -963,6 +964,11 @@ export async function uninstallPlugin(options: {
       PluginInstallErrorCodes.UninstallHandoffConsentClearFailed,
       `Plugin "${pluginId}" was uninstalled, but its app handoff consents could not be deleted: ${error instanceof Error ? error.message : String(error)}`
     );
+  }
+  if (bundledOwner) {
+    // The bundled copy is still the live plugin for this id; its setup receipt and settings are its own.
+    if (handoffCleanupError) throw handoffCleanupError;
+    return;
   }
 
   // Hand the id back to the bundled copy the install had taken it from, so uninstalling a package

@@ -705,7 +705,7 @@ describe("usePluginRuntime installed catalog readiness", () => {
     }
 
     it.each([false, true])(
-      "removes only the record when it shares its id with a bundled plugin (bundled disabled: %s)",
+      "removes the record and the id's permissions, leaving a bundled plugin with that id registered (bundled disabled: %s)",
       async (bundledDisabled) => {
         const actual = await vi.importActual<typeof import("./installPluginPackage")>("./installPluginPackage");
         const origin = "tauri://localhost";
@@ -789,8 +789,10 @@ describe("usePluginRuntime installed catalog readiness", () => {
         expect(unregister).not.toHaveBeenCalled();
         expect(register).not.toHaveBeenCalled();
         expect(cancelTools).not.toHaveBeenCalled();
-        expect(clearToolConsent).not.toHaveBeenCalled();
-        expect(clearHandoffConsents).not.toHaveBeenCalled();
+        // Permissions are kept per plugin id, so they go with the record; the bundled plugin asks again.
+        expect(clearToolConsent).toHaveBeenCalledExactlyOnceWith(massFragmentPluginId);
+        expect(clearHandoffConsents).toHaveBeenCalledExactlyOnceWith(massFragmentPluginId);
+        // Its setup receipt and settings stay.
         expect(forgetSetup).not.toHaveBeenCalled();
         expect([...loadDisabledPluginIds()].sort()).toEqual([...disabledBefore].sort());
       }
