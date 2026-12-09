@@ -269,6 +269,12 @@ other.
    window stays usable. These cancel checks need the older app, so do them before the uninstall.
 4. For the all-users scope only: open the offer again, choose "Install and Restart", and cancel the
    administrator prompt. The ChemDraft window must stay open and usable, with the drawing intact.
+   The updater that runs here belongs to the older, installed release, not to the newer installer,
+   so this step tests the older release's code. Count it as a check of the cancel behaviour only
+   when the older release already contains it (1.2.5 or later, for example 1.2.5-RC1 updating to
+   RC2, or a CI pre-release with a higher version). An update from the release before the fix shows
+   that earlier release's behaviour; to test the fix in its first release, install that release and
+   offer it a higher version.
 5. Open the offer again and run the real update. Check these:
    - choosing "Install and Restart" downloads the update, saves the session, and shows the passive
      installer;
