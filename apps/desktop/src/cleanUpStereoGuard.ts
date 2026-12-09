@@ -140,10 +140,18 @@ async function readCleanUpStereo(
       // The SMILES fallback may hide a V2000 writer failure before RDKit receives a molblock.
       if (!molblock && !readError) {
         const expanded = expandNativeMoleculeLabelGroups(molecule).molecule;
-        const over = (what: "atoms" | "bonds", count: number) =>
-          `the structure checker reads at most 999 ${what}, and this molecule has ${count.toLocaleString("en-US")}`;
-        if (expanded.atoms.length > 999) return unreadable(undefined, over("atoms", expanded.atoms.length));
-        if (expanded.bonds.length > 999) return unreadable(undefined, over("bonds", expanded.bonds.length));
+        // The bonds the V2000 writer counts: those whose two endpoints are both in the atom list
+        // (moleculeToMolfileV2000's `writableBonds`; a bond with a missing endpoint is dropped).
+        const writableBonds = (m: MoleculeObject) => {
+          const ids = new Set(m.atoms.map(atom => atom.id));
+          return m.bonds.filter(bond => ids.has(bond.fromAtomId) && ids.has(bond.toAtomId)).length;
+        };
+        const over = (what: "atoms" | "bonds", count: number, drawnCount: number) =>
+          `the structure checker reads at most 999 ${what}, and this molecule has ${count.toLocaleString("en-US")}` +
+          (count !== drawnCount ? " with its abbreviations expanded" : "");
+        const bondCount = writableBonds(expanded);
+        if (expanded.atoms.length > 999) return unreadable(undefined, over("atoms", expanded.atoms.length, molecule.atoms.length));
+        if (bondCount > 999) return unreadable(undefined, over("bonds", bondCount, writableBonds(molecule)));
       }
       return unreadable();
     }
@@ -400,7 +408,7 @@ export function cleanUpSkipStatus(skipped: readonly CleanUpSkip[], molecules: re
   if (unique.every(entry => entry.detail === CLEAN_UP_STEREO_READER_UNAVAILABLE)) {
     return unique.length === 1
       ? `Clean Up skipped this structure: ${loadFailure}.`
-      : `Clean Up skipped all ${unique.length} structures: ${loadFailure}.`;
+      : `Clean Up skipped ${unique.length} structures: ${loadFailure}.`;
   }
   const names = cleanUpStructureNames(molecules);
   const sentences = unique.slice(0, CLEAN_UP_SKIPS_NAMED)
