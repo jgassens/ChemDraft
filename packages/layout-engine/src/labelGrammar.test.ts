@@ -18,6 +18,7 @@ import {
   nativeSingleHeavyElementLabelValence,
   nativeStatedLabelCharge,
   nativeTypedChargedLabel,
+  nativeTypedLabelSetsCharge,
   parseCondensedLabelFormula
 } from "./index";
 import { nativeElementSymbols } from "./valence";
@@ -250,10 +251,42 @@ describe("what relabelling an atom with typed text sets (nativeRelabelElementAnd
 
   it.each([
     ["Zn", "Zn"], ["N", "N"], ["n", "N"], ["cl", "Cl"], ["Xx", "Xx"], ["Xx2+", "Xx2+"], ["OMe", "OMe"],
-    ["NH4+", "NH4+"], ["OH-", "OH-"], ["zn2+", "zn2+"], ["Zn++", "Zn++"], ["C5+", "C5+"], ["Zn2", "Zn2"]
+    ["zn2+", "zn2+"], ["Zn++", "Zn++"], ["C5+", "C5+"], ["Zn2", "Zn2"], ["OMe-", "OMe-"]
   ] as const)("keeps today's relabel for '%s' (%s) and the starting charge", (label, element) => {
     expect(nativeRelabelElementAndCharge(label, 0)).toEqual({ element, formalCharge: 0 });
     expect(nativeRelabelElementAndCharge(label, 1)).toEqual({ element, formalCharge: 1 });
+  });
+
+  it.each([
+    ["NH3+", "NH3", 1], ["NH4+", "NH4", 1], ["OH-", "OH", -1], ["OH\u2212", "OH", -1],
+    ["NH3\u207A", "NH3", 1], ["H3N+", "H3N", 1], [" NH3+ ", "NH3", 1]
+  ] as const)("relabels the spelled group '%s' as %s with exactly charge %d, whatever the atom had", (label, element, charge) => {
+    for (const start of [0, 1, -2]) {
+      for (const mark of [0, 2]) {
+        expect(nativeRelabelElementAndCharge(label, start, mark)).toEqual({ element, formalCharge: charge });
+      }
+    }
+  });
+
+  it.each([["OH", "OH"], ["NH3", "NH3"], [" OH ", "OH"], ["H3N", "H3N"], ["NH4", "NH4"]] as const)(
+    "relabels the uncharged spelled group '%s' as neutral, keeping only a charge mark's share", (label, element) => {
+      for (const start of [0, 1, -1, 2]) {
+        expect(nativeRelabelElementAndCharge(label, start)).toEqual({ element, formalCharge: 0 });
+        expect(nativeRelabelElementAndCharge(label, start, 2)).toEqual({ element, formalCharge: 2 });
+      }
+    });
+
+  it("keeps the starting charge for an element or a table group, whatever the mark's share", () => {
+    expect(nativeRelabelElementAndCharge("O", 1, 0)).toEqual({ element: "O", formalCharge: 1 });
+    expect(nativeRelabelElementAndCharge("OMe", -1, 0)).toEqual({ element: "OMe", formalCharge: -1 });
+    expect(nativeRelabelElementAndCharge("N", 2, 2)).toEqual({ element: "N", formalCharge: 2 });
+  });
+
+  it.each([
+    ["NH3+", true], [" OH", true], ["Zn2+", true], ["OH", true], ["NH3", true], ["OH-", true],
+    ["N", false], ["OMe", false], ["OMe-", false], ["", false], ["Xx2+", false], ["n", false]
+  ] as const)("says whether '%s' sets the atom's own charge (nativeTypedLabelSetsCharge): %s", (label, sets) => {
+    expect(nativeTypedLabelSetsCharge(label)).toBe(sets);
   });
 
   it("reads every charged label the free text box reads, to the same element and charge", () => {

@@ -323,22 +323,44 @@ function typedChargedLabelReading(
 
 /**
  * What relabelling an existing atom with typed label text sets: its element text and formal charge.
- * Text that is one element symbol with a nonzero charge (`nativeElementWithChargeLabel`: "Zn2+",
- * "Zn+2", "Fe3+", "Cl-", "Na+", "N+", plain or superscript) sets that element and exactly that charge,
- * so the atom is the one the same text makes as a free text box. Any other text keeps today's relabel:
- * the label normalized as before (`normalizeNativeAtomElementLabel`: "n" is N, "Xx" and "OMe" stay as
- * typed) and the charge the atom had when the edit began (`startCharge`), so "O" typed over an N+
- * gives O+ as it always has, and a label draft that drops its charge again ("Zn2+" back to "Zn")
- * returns to that starting charge rather than keep a charge no longer in the text.
+ * 1. Text with a charge of its own (`nativeTypedChargedLabel`: "Zn2+", "Zn+2", "Fe3+", "Cl-", "Na+",
+ *    "N+", "NH3+", "NH4+", "OH-", "H3N+", plain or superscript) sets that label and exactly that
+ *    charge, whatever the atom had: the typed charge wins (owner, 2026-11-28). For an element symbol
+ *    that is the atom the same text makes as a free text box.
+ * 2. One heavy atom spelled with at least one hydrogen and no charge ("OH", "NH3") states the whole
+ *    group, so its own charge is 0: it takes `markCharge`, the share of the atom's charge its charge
+ *    marks hold, which stays with the marks (owner, 2026-12-08: OH typed over O- is neutral).
+ * 3. Any other text keeps today's relabel: the label normalized as before
+ *    (`normalizeNativeAtomElementLabel`: "n" is N, "Xx" and "OMe" stay as typed) and the charge the
+ *    atom had when the edit began (`startCharge`), so "O" typed over an N+ gives O+ as it always has,
+ *    and a label draft that drops its charge again ("Zn2+" back to "Zn") returns to that starting
+ *    charge rather than keep a charge no longer in the text.
  */
 export function nativeRelabelElementAndCharge(
   label: string,
-  startCharge: number
+  startCharge: number,
+  markCharge = 0
 ): { element: string; formalCharge: number } {
-  const charged = nativeElementWithChargeLabel(label.trim());
-  return charged && charged.charge !== 0
-    ? { element: charged.element, formalCharge: charged.charge }
-    : { element: normalizeNativeAtomElementLabel(label), formalCharge: startCharge };
+  const charged = nativeTypedChargedLabel(label.trim());
+  if (charged) return { element: charged.label, formalCharge: charged.charge };
+  const element = normalizeNativeAtomElementLabel(label);
+  return { element, formalCharge: spelledUnchargedLabel(element) ? markCharge : startCharge };
+}
+
+/**
+ * Whether relabeling with this text sets the atom's own charge rather than keeping it: text with a
+ * typed charge, or a spelled group with no charge (rules 1 and 2 of `nativeRelabelElementAndCharge`).
+ * `label` is trimmed first, so an untrimmed draft reads the same.
+ */
+export function nativeTypedLabelSetsCharge(label: string): boolean {
+  const trimmed = label.trim();
+  return nativeTypedChargedLabel(trimmed) !== undefined ||
+    spelledUnchargedLabel(normalizeNativeAtomElementLabel(trimmed));
+}
+
+/** A normalized label that is one heavy atom spelled with at least one hydrogen ("OH", "NH3"). */
+function spelledUnchargedLabel(label: string): boolean {
+  return label.length > 0 && typedChargedLabelReading(label)?.kind === "spelled";
 }
 
 /** One-letter halogens, never split off a two-letter symbol to head a composite. */

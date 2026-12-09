@@ -74,7 +74,7 @@ export function documentHasAtomLabelDraft(document: ChemDraftDocument, state: At
   // An isotope refusal, or a refused charged label (`chargedAtomRelabelRefusal`), keeps the original
   // atom as the preview while the editor still owns it; its close still reports the refusal.
   const refusedDraft = atom?.isotope !== undefined ||
-    (atom !== undefined && object?.type === "molecule" && chargedAtomRelabelRefusal(atom, object, state.draft) !== undefined);
+    (atom !== undefined && object?.type === "molecule" && chargedAtomRelabelRefusal(atom, object, state.draft, document.pages[0]) !== undefined);
   return (atom?.labelLiteral === true && (!state.draft.trim() || atom.element === normalizeNativeAtomElementLabel(state.draft) ||
     atom.element === nativeRelabelElementAndCharge(state.draft, state.initialFormalCharge).element)) ||
     (refusedDraft && documentOwnsAtomLabelDraft(document, state));

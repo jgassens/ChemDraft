@@ -168,6 +168,7 @@ export {
   type NativeLabelGroupAttachment,
   nativeLabelReadingDependsOnBondSide,
   nativeRelabelElementAndCharge,
+  nativeTypedLabelSetsCharge,
   nativeSingleHeavyElementLabelValence,
   parseCondensedLabelFormula
 } from "./labelGrammar";

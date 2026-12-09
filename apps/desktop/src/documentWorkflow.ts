@@ -253,6 +253,8 @@ import {
   nativeElementWithChargeLabel,
   nativeGroupLabelDisplay,
   nativeRelabelElementAndCharge,
+  nativeTypedChargedLabel,
+  nativeTypedLabelSetsCharge,
   representativeMoleculeBondLength,
   resolvePageAnchorPoint,
   countLayoutDefects,
@@ -5030,7 +5032,8 @@ function nativeTextObjectToAtomLabelTarget(
   };
 }
 
-function nativeTextObjectToAtomLabelDisabledReason(
+/** Why a text box cannot even be offered to the commit: no box, no atom in reach, an empty label or a locked molecule. */
+function nativeTextObjectToAtomLabelPrecheck(
   candidate: ReturnType<typeof nativeTextObjectToAtomLabelTarget>
 ): string | undefined {
   if (!candidate) {
@@ -5044,29 +5047,35 @@ function nativeTextObjectToAtomLabelDisabledReason(
       ? "Atom labels cannot be empty"
       : "This molecule cannot be edited with the atom-label editor";
   }
-  const target = candidate.target;
-  const atom = target.kind === "atom" ? candidate.molecule.atoms.find(a => a.id === target.atomId) : undefined;
-  const label = normalizeNativeAtomElementLabel(candidate.text.text);
-  // A charged element ("Zn2+") always relabels its atom (`commitNativeAtomLabelTarget`), unless
-  // that atom cannot hold it faithfully (`chargedAtomRelabelRefusal`).
-  const charged = nativeElementWithChargeLabel(candidate.text.text.trim());
-  if (atom && charged && charged.charge !== 0) {
-    return chargedAtomRelabelRefusal(atom, candidate.molecule, candidate.text.text) ??
-      atomLabelIsotopeRefusal(atom, charged.element, candidate.molecule, true);
-  }
-  if (atom && labelOnBondedAtom(label, atom, candidate.molecule).kind !== "substituent") {
-    return atomLabelIsotopeRefusal(atom, label, candidate.molecule, true);
-  }
   return undefined;
 }
 
-/** Cheap command availability check: it shares conversion's target and validation rules but applies no patches. */
+/**
+ * Why converting a text box to its atom's label is unavailable, or undefined. Past the prechecks the
+ * answer is the commit's own refusal (`commitNativeAtomLabelTarget`, with the options the conversion
+ * passes): a charged label on an atom with a charge mark or read as a group on its bond, an isotope
+ * the stored label cannot keep, a stated ring hydrogen count it would break. One decision, never a
+ * second copy of it, so the menu is never enabled for a text the commit refuses, nor the other way round.
+ */
+function nativeTextObjectToAtomLabelDisabledReason(
+  document: ChemDraftDocument,
+  candidate: ReturnType<typeof nativeTextObjectToAtomLabelTarget>
+): string | undefined {
+  const precheck = nativeTextObjectToAtomLabelPrecheck(candidate);
+  if (precheck !== undefined || !candidate?.target) return precheck;
+  return commitNativeAtomLabelTarget(document, candidate.target, candidate.text.text, { literal: true }).refusal;
+}
+
+/**
+ * Command availability: conversion's target and prechecks, then the commit's own refusal
+ * (`nativeTextObjectToAtomLabelDisabledReason`), read from a result that is never committed.
+ */
 export function selectedTextToAtomLabelDisabledReason(document: ChemDraftDocument): string | undefined {
   if (document.selection.objectIds.length !== 1) {
     return "Select one text box";
   }
   const reason = nativeTextObjectToAtomLabelDisabledReason(
-    nativeTextObjectToAtomLabelTarget(document, document.selection.objectIds[0]!, nativeBondLengthPx)
+    document, nativeTextObjectToAtomLabelTarget(document, document.selection.objectIds[0]!, nativeBondLengthPx)
   );
   return reason === "No atom within reach of the text anchor"
     ? "No atom within one bond length of the text anchor"
@@ -5088,9 +5097,10 @@ export function convertNativeTextObjectToAtomLabel(
   if (!target || !molecule) {
     return { document, disabledReason: "No atom within reach of the text anchor" };
   }
-  // These are the same guards used by applyNativeAtomElementTarget. An already identical label
-  // is still accepted: the conversion removes the redundant text box.
-  const disabledReason = nativeTextObjectToAtomLabelDisabledReason(candidate);
+  // The menu's prechecks; the commit below gives every other refusal, as the menu reads it
+  // (`nativeTextObjectToAtomLabelDisabledReason`). An already identical label is still accepted:
+  // the conversion removes the redundant text box.
+  const disabledReason = nativeTextObjectToAtomLabelPrecheck(candidate);
   if (disabledReason) {
     return { document, target, disabledReason, message: `Text kept: ${disabledReason}` };
   }
@@ -5196,7 +5206,8 @@ export function nativeTextObjectElementWithCharge(
 
 /**
  * Exact elements (optionally charged) and case-sensitive groups may auto-convert; groups need an
- * atom target. `baselineStyle` is the style the box was created with
+ * atom target. A spelled group (`nativeTextObjectSpelledLabelOnAtom`: "NH3+", "OH-", "OH") is
+ * admitted only on an atom. `baselineStyle` is the style the box was created with
  * (`nativeTextObjectElementWithCharge`).
  */
 export function canAutoConvertNativeTextObjectToAtom(
@@ -5207,7 +5218,46 @@ export function canAutoConvertNativeTextObjectToAtom(
   const object = firstPage(document).objects.find((candidate) => candidate.id === objectId);
   if (object?.type !== "text" || object.text.length === 0 || object.text !== object.text.trim()) return false;
   return nativeTextObjectElementWithCharge(object, document, baselineStyle) !== undefined ||
-    nativeAtomLabelReading(object.text, { bonded: true }).kind === "group";
+    nativeAtomLabelReading(object.text, { bonded: true }).kind === "group" ||
+    nativeTextObjectSpelledLabelOnAtom(document, object, baselineStyle);
+}
+
+/**
+ * Whether a finished box is one heavy atom spelled with its hydrogens, with a typed charge
+ * ("NH3+", "NH4+", "OH-", "H3N+"; `nativeTypedChargedLabel`) or with none ("OH", "NH3"), whose
+ * anchor is within the atom hit radius (`nativeAtomHitRadiusPx`) of an atom: the target lookup the
+ * conversion uses (`nativeTextObjectToAtomLabelTarget`), at the radius the finish converts with
+ * (`convertNativeTextObjectToAtomLabel`'s default), so a box this admits is one the finish converts
+ * or refuses. Such a box goes to that atom's label commit
+ * (`convertNativeTextObjectToAtomLabel`), which relabels the atom or, on an atom with a charge mark
+ * or an isotope, keeps the box as text and says why. With no atom in reach the box stays text. The
+ * text must be plain as an element's is (`nativeTextObjectElementWithCharge`): the box in the
+ * formatting it was created with, no run styling, the label on the baseline, the charge on the
+ * baseline or superscript, no subscripts.
+ */
+function nativeTextObjectSpelledLabelOnAtom(
+  document: ChemDraftDocument,
+  object: TextObject,
+  baselineStyle?: Partial<NativeTextStyle>
+): boolean {
+  const typed = nativeTypedChargedLabel(object.text);
+  const reading = typed ? typed.reading : nativeAtomLabelReading(object.text);
+  if (reading.kind !== "spelled" || reading.hydrogens <= 0) return false;
+  if (!nativeTextObjectHasDefaultStyle(object.style, document, baselineStyle)) return false;
+  const spans = object.spans ?? [];
+  if (spans.length > 0) {
+    if (spans.map(span => span.text).join("") !== object.text) return false;
+    const labelLength = typed?.chargeStart ?? object.text.length;
+    let offset = 0;
+    for (const span of spans) {
+      if (Object.keys(span.style ?? {}).length > 0) return false;
+      const script = span.script ?? "normal";
+      const touchesLabel = span.text.length > 0 && offset < labelLength;
+      if (script === "subscript" || (touchesLabel && script !== "normal")) return false;
+      offset += span.text.length;
+    }
+  }
+  return nativeTextObjectToAtomLabelTarget(document, object.id, nativeAtomHitRadiusPx)?.target !== undefined;
 }
 
 /**
@@ -10871,10 +10921,12 @@ export function applyNativeAtomElementTarget(
   }
 
   const atom = molecule.atoms.find((candidate) => candidate.id === target.atomId);
-  // A typed element with its charge ("Zn2+", "N+") sets that element and exactly that charge, the
-  // atom a free text box of the same text becomes; any other text keeps the charge (AGENTS.md §7).
-  const { element: normalizedElement, formalCharge } =
-    nativeRelabelElementAndCharge(element, options.formalCharge ?? atom?.formalCharge ?? 0);
+  // A typed label with its own charge ("Zn2+", "N+", "NH3+", "OH-") sets that label and exactly that
+  // charge, whatever the atom had. A spelled group with no charge ("OH", "NH3") is neutral apart from
+  // the share the atom's charge marks hold (`markCharge`), which stays with the marks; any other text
+  // keeps the charge (AGENTS.md §7).
+  const { element: normalizedElement, formalCharge } = nativeRelabelElementAndCharge(
+    element, options.formalCharge ?? atom?.formalCharge ?? 0, atom?.markCharge ?? 0);
   const labelVisible = normalizedElement === "C";
   // Only the text tool passes literal: a typed label means exactly what it says. A hotkey
   // relabel omits it and thereby CLEARS the flag — pressing an element key over any atom
@@ -10883,7 +10935,7 @@ export function applyNativeAtomElementTarget(
   if (!atom || normalizedElement.length === 0) {
     return document;
   }
-  if (chargedAtomRelabelRefusal(atom, molecule, element)) return document;
+  if (chargedAtomRelabelRefusal(atom, molecule, element, page)) return document;
   if (atomLabelIsotopeRefusal(atom, normalizedElement, molecule, literal)) return document;
 
   const restoredSide = options.labelBondSide;
@@ -10915,32 +10967,55 @@ export function applyNativeAtomElementTarget(
 export const chargedLabelOnChargeMarkRefusal = "Remove the charge mark before typing a charged label.";
 
 /**
- * Why typed label text that is an element with its own charge ("N+", "Zn2+", "Ac+") must not relabel
- * this atom, or undefined. Text with no charge of its own is never refused here: today's relabel
- * applies to it unchanged. Two cases are refused, and change nothing, because the atom could not
+ * Why typed label text with its own charge (`nativeTypedChargedLabel`: an element, "N+", "Zn2+",
+ * "Ac+", or a spelled group, "NH3+", "OH-") must not relabel this atom, or undefined. Text with no
+ * charge of its own is never refused here: today's relabel applies to it unchanged. Two cases are refused, and change nothing, because the atom could not
  * hold the typed charge faithfully (AGENTS.md §7):
- * - The atom carries a charge mark (`markCharge` not 0). Its formal charge is the mark's share plus
- *   its own, so writing the typed total would leave a hidden remainder once the mark is removed:
- *   "N+" over an atom whose +2 is all mark is a hidden -1 after the mark goes.
- * - The atom has a bond and the typed symbol is one a typed label on a bonded atom reads as a group,
- *   not that element (`bondedElementLabelMeaning`, the same list validation and the file writers
+ * - The atom carries a charge mark. Its formal charge is the mark's share plus its own, so writing
+ *   the typed total would leave a hidden remainder once the mark is removed: "N+" over an atom whose
+ *   +2 is all mark is a hidden -1 after the mark goes. A mark is read from its stored share
+ *   (`markCharge` not 0, which older data may carry alone) and, given the atom's `page`, from the
+ *   marks the atom owns (`committedElectronMarkAssignments`, the ownership reconciliation uses): any
+ *   owned mark with a nonzero charge of its own counts, so a +1 and a -1 mark whose shares cancel
+ *   (no `markCharge` stored) are still refused.
+ * - The atom has a bond and the typed text is an element symbol that a typed label on a bonded atom
+ *   reads as a group, not that element (`bondedElementLabelMeaning`, the same list validation and the file writers
  *   read: "Ac" acetyl, "Pr" n-propyl, "Ts" tosyl, "Ar" aryl). Stored as the element with a charge,
  *   it would be read back as the group. Unbonded, the symbol is the element and is not refused.
  */
 export function chargedAtomRelabelRefusal(
   atom: MoleculeAtom,
   molecule: MoleculeObject,
-  label: string
+  label: string,
+  page?: DocumentPage
 ): string | undefined {
   const typed = label.trim();
-  const charged = nativeElementWithChargeLabel(typed);
-  if (!charged || charged.charge === 0) return undefined;
-  if ((atom.markCharge ?? 0) !== 0) return chargedLabelOnChargeMarkRefusal;
-  const groupName = bondedElementLabelMeaning(charged.element);
+  const charged = nativeTypedChargedLabel(typed);
+  if (!charged) return undefined;
+  if ((atom.markCharge ?? 0) !== 0 || (page !== undefined && atomOwnsChargeMark(page, molecule.id, atom.id))) {
+    return chargedLabelOnChargeMarkRefusal;
+  }
+  if (charged.reading.kind !== "element") return undefined;
+  const groupName = bondedElementLabelMeaning(charged.reading.element);
   if (groupName !== undefined && molecule.bonds.some(bond => bond.fromAtomId === atom.id || bond.toAtomId === atom.id)) {
     return `${typed} on a bonded atom reads as the ${groupName} group; draw the ion unbonded or set the charge separately.`;
   }
   return undefined;
+}
+
+/**
+ * Whether the atom owns a charge mark with a nonzero charge of its own, by the ownership commit
+ * reconciliation uses (`committedElectronMarkAssignments`); marks that cancel still count.
+ */
+function atomOwnsChargeMark(page: DocumentPage, objectId: string, atomId: string): boolean {
+  const charged = page.objects.filter((object): object is ElectronMarkObject =>
+    object.type === "electron-mark" && electronMarkAtomContribution(object).charge !== 0);
+  if (charged.length === 0) return false;
+  const owners = committedElectronMarkAssignments(page).anchorByMarkId;
+  return charged.some(mark => {
+    const owner = owners.get(mark.id);
+    return owner?.objectId === objectId && owner.atomId === atomId;
+  });
 }
 
 /** Two recorded bond sides are the same record: the same side, read against the same neighbour. */
@@ -11041,27 +11116,34 @@ export function commitNativeAtomLabelTarget(
   const beforeAtom = options.beforeAtom ?? atom;
   const beforeMolecule = options.beforeMolecule ?? molecule;
   const normalized = normalizeNativeAtomElementLabel(label);
-  // A typed element with its charge ("Zn2+", "Cl-", "N+") is that one atom, charge included: it
-  // relabels this atom with both (`applyNativeAtomElementTarget`) and is never placed as a neutral
-  // substituent, nor read as the drawn label typed back.
-  const charged = nativeElementWithChargeLabel(label.trim());
-  const chargedElement = charged && charged.charge !== 0 ? charged.element : undefined;
+  // A typed label with its own charge ("Zn2+", "Cl-", "N+", "NH3+", "OH-") is that one atom, charge
+  // included: it relabels this atom with the label it stores ("NH3") and exactly that charge
+  // (`applyNativeAtomElementTarget`) and is never placed as a neutral substituent, nor read as the
+  // drawn label typed back.
+  const charged = nativeTypedChargedLabel(label.trim());
+  const stored = charged?.label ?? normalized;
   // An atom that cannot hold the typed charge faithfully refuses it and changes nothing: one with a
   // charge mark, or a bonded one whose symbol reads as a group there (`chargedAtomRelabelRefusal`).
-  const chargedRefusal = chargedElement ? chargedAtomRelabelRefusal(atom, molecule, label) : undefined;
+  const chargedRefusal = charged ? chargedAtomRelabelRefusal(atom, molecule, label, page) : undefined;
   if (chargedRefusal) return { document, target, message: chargedRefusal, refusal: chargedRefusal };
-  if (options.literal === true && !chargedElement && typedLabelIsDrawnLabel(normalized, beforeAtom, beforeMolecule)) return { document, target };
-  const decision: LabelOnBondedAtomDecision | undefined = chargedElement
+  if (options.literal === true && !charged && typedLabelIsDrawnLabel(normalized, beforeAtom, beforeMolecule)) return { document, target };
+  const decision: LabelOnBondedAtomDecision | undefined = charged
     ? undefined : labelOnBondedAtom(normalized, beforeAtom, beforeMolecule, options.replaceElement);
   const relabel = (reason?: string) => {
-    const refusal = atomLabelIsotopeRefusal(beforeAtom, chargedElement ?? normalized, beforeMolecule, options.literal === true);
+    const refusal = atomLabelIsotopeRefusal(beforeAtom, stored, beforeMolecule, options.literal === true);
     if (refusal) return { document, target, message: refusal, refusal };
     const relabeled = applyNativeAtomElementTarget(document, target, label, options);
-    const ringRefusal = typedLabelRingRefusal(normalized, relabeled, document, target, beforeAtom, beforeMolecule, options);
+    const ringRefusal = typedLabelRingRefusal(stored, relabeled, document, target, beforeAtom, beforeMolecule, options);
     if (ringRefusal) return { document, target, message: ringRefusal, refusal: ringRefusal };
+    // A spelled group typed with no charge ("OH" over O-) is neutral apart from a charge mark's
+    // share (`nativeRelabelElementAndCharge`, rule 2): say which charge of the atom's own it removed.
+    const ownCharge = atom.formalCharge - (atom.markCharge ?? 0);
+    const removed = !charged && ownCharge !== 0 && relabeled !== document && nativeTypedLabelSetsCharge(label)
+      ? `charge ${ownCharge > 0 ? "+" : ""}${ownCharge} removed` : undefined;
+    const said = [reason, removed].filter((part): part is string => part !== undefined).join("; ");
     return {
       document: relabeled, target,
-      ...(reason ? { message: `Relabeled ${normalized}: ${reason}` } : {})
+      ...(said ? { message: `Relabeled ${stored}: ${said}` } : {})
     };
   };
   if (!decision) return relabel();
