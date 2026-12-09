@@ -272,9 +272,9 @@ other.
    The updater that runs here belongs to the older, installed release, not to the newer installer,
    so this step tests the older release's code. Count it as a check of the cancel behaviour only
    when the older release already contains it (1.2.5 or later, for example 1.2.5-RC1 updating to
-   RC2, or a CI pre-release with a higher version). The first release that carries a change to the
-   updater cannot be checked this way: an update from the release before it shows that release's
-   behaviour.
+   RC2, or a CI pre-release with a higher version). An update from the release before the fix shows
+   that earlier release's behaviour; to test the fix in its first release, install that release and
+   offer it a higher version.
 5. Open the offer again and run the real update. Check these:
    - choosing "Install and Restart" downloads the update, saves the session, and shows the passive
      installer;
