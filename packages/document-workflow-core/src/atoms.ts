@@ -71,7 +71,9 @@ export {
   type NativeAtomLabelReading,
   nativeAtomValence,
   nativeLabelReadingDependsOnBondSide,
-  nativeSingleHeavyElementLabelValence
+  nativeSingleHeavyElementLabelValence,
+  nativeTypedChargedLabel,
+  type NativeTypedChargedLabel
 } from "@chemdraft/layout-engine";
 
 

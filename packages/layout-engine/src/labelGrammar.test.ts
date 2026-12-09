@@ -17,6 +17,7 @@ import {
   nativeRelabelElementAndCharge,
   nativeSingleHeavyElementLabelValence,
   nativeStatedLabelCharge,
+  nativeTypedChargedLabel,
   parseCondensedLabelFormula
 } from "./index";
 import { nativeElementSymbols } from "./valence";
@@ -159,6 +160,53 @@ describe("an element symbol with a typed charge (nativeElementWithChargeLabel)",
       expect(nativeElementWithChargeLabel(symbol), symbol)
         .toEqual(reading.kind === "element" && reading.element === symbol ? { element: symbol, charge: 0 } : undefined);
     }
+  });
+});
+
+describe("a typed label with its own charge (nativeTypedChargedLabel)", () => {
+  const spelled = (element: string, hydrogens: number) => ({ kind: "spelled", element, hydrogens });
+  const element = (symbol: string) => ({ kind: "element", element: symbol });
+
+  it.each([
+    ["NH3+", "NH3", 1, 3, spelled("N", 3)],
+    ["NH4+", "NH4", 1, 3, spelled("N", 4)],
+    ["OH-", "OH", -1, 2, spelled("O", 1)],
+    ["OH\u2212", "OH", -1, 2, spelled("O", 1)],
+    ["OH\u207B", "OH", -1, 2, spelled("O", 1)],
+    ["NH3\u207A", "NH3", 1, 3, spelled("N", 3)],
+    ["H3N+", "H3N", 1, 3, spelled("N", 3)],
+    ["HO-", "HO", -1, 2, spelled("O", 1)],
+    ["OH2+", "OH2", 1, 3, spelled("O", 2)],
+    ["H3O+", "H3O", 1, 3, spelled("O", 3)],
+    ["NH2-", "NH2", -1, 3, spelled("N", 2)],
+    ["CH3+", "CH3", 1, 3, spelled("C", 3)],
+    ["Zn2+", "Zn", 2, 2, element("Zn")],
+    ["Zn+2", "Zn", 2, 2, element("Zn")],
+    ["Fe\u207A\u00B3", "Fe", 3, 2, element("Fe")],
+    ["Cl-", "Cl", -1, 2, element("Cl")],
+    ["N+", "N", 1, 1, element("N")],
+    ["O2-", "O", -2, 1, element("O")],
+    ["Ac+", "Ac", 1, 2, element("Ac")]
+  ] as const)("reads '%s' as the label %s with charge %d starting at %d", (text, label, charge, chargeStart, reading) => {
+    expect(nativeTypedChargedLabel(text)).toEqual({ label, charge, chargeStart, reading });
+  });
+
+  it.each([
+    "NH3", "OH", "Zn", "N",
+    "OMe-", "NMe3+", "COO-", "Ph-",
+    "nh3+", "NH3 +", " NH3+", "NH3++", "NH3+-", "+NH3", "N+H3", "NH\u2084\u207A", "NH3+0", "H2+", "XxH3+",
+    "C5+", "N6-", "Zn0+", "Zn10+", "NH9007199254740993+", "2+", "+", "-", ""
+  ])("refuses '%s'", text => {
+    expect(nativeTypedChargedLabel(text)).toBeUndefined();
+  });
+
+  it.each([
+    ["Zn2+", "Zn", 2], ["Zn+2", "Zn", 2], ["Fe3+", "Fe", 3], ["Fe+3", "Fe", 3], ["Cl-", "Cl", -1], ["Na+", "Na", 1],
+    ["O2-", "O", -2], ["O-2", "O", -2], ["S2-", "S", -2], ["Cu+", "Cu", 1], ["H+", "H", 1], ["H-", "H", -1],
+    ["Zn\u00B2\u207A", "Zn", 2], ["Cl\u207B", "Cl", -1], ["Cl\u2212", "Cl", -1], ["Fe\u207A\u00B3", "Fe", 3]
+  ] as const)("reads '%s' as an element with charge, as nativeElementWithChargeLabel does", (text, symbol, charge) => {
+    expect(nativeElementWithChargeLabel(text)).toEqual({ element: symbol, charge });
+    expect(nativeTypedChargedLabel(text)).toMatchObject({ charge, reading: { kind: "element", element: symbol } });
   });
 });
 

@@ -30,6 +30,7 @@ import {
   nativeMoleculeUnspellableLabels,
   nativeSingleBondGraphMetadata,
   nativeSingleBondGraphSmiles,
+  nativeTypedChargedLabel,
   withNativeLabelBondSides
 } from "../src/index";
 
@@ -610,5 +611,52 @@ describe("expansion", () => {
     const smiles = await moleculeSmiles(stale, 0, warnings, undefined);
     expect(canonical(smiles)).toBe(canonical("COC"));
     expect(warnings).toEqual([expect.objectContaining({ code: "export.smiles_abbreviation_expanded", severity: "info" })]);
+  });
+});
+
+describe("a typed charged label stored as its label and the atom's own charge", () => {
+  it("reads a typed NH3+ as the label NH3 with charge +1", () => {
+    expect(nativeTypedChargedLabel("NH3+")).toMatchObject({ label: "NH3", charge: 1 });
+  });
+
+  it("accepts NH3 with +1 on one bond: methylammonium, no badge", () => {
+    const graph = methylWith("NH3", { labelLiteral: true, formalCharge: 1 });
+    expect(stateOf(graph, "g1").valid).toBe(true);
+    const metadata = nativeSingleBondGraphMetadata(graph.atoms, graph.bonds);
+    expect(metadata.formula).toBe("CH6N");
+    expect(metadata.totalCharge).toBe(1);
+    expect(canonical(nativeSingleBondGraphSmiles(graph.atoms, graph.bonds))).toBe(canonical("C[NH3+]"));
+  });
+
+  it("says NH3 with +1 between two carbons puts five bonds on N", () => {
+    const graph = {
+      atoms: [atom("c1", "C", 0, 0), atom("g1", "NH3", bondLength, 0, { labelLiteral: true, formalCharge: 1 }),
+        atom("c2", "C", 2 * bondLength, 0)],
+      bonds: [bond("b1", "c1", "g1"), bond("b2", "g1", "c2")]
+    };
+    expect(stateOf(graph, "g1").invalidReason)
+      .toBe("NH3 puts 5 bonds on N (2 from bonds to other atoms + 3 H); N with charge +1 normally makes 4.");
+  });
+
+  it("says NH4 with +1 on one bond puts five bonds on N", () => {
+    expect(stateOf(methylWith("NH4", { labelLiteral: true, formalCharge: 1 }), "g1").invalidReason)
+      .toBe("NH4 puts 5 bonds on N (1 from bonds to other atoms + 4 H); N with charge +1 normally makes 4.");
+  });
+
+  it.each([
+    ["NH4", 1, "H4N", "[NH4+]"],
+    ["OH", -1, "HO", "[OH-]"]
+  ] as const)("accepts a lone %s with charge %d", (label, formalCharge, formula, smiles) => {
+    const graph = { atoms: [atom("g1", label, 0, 0, { labelLiteral: true, formalCharge })], bonds: [] };
+    expect(stateOf(graph, "g1").valid).toBe(true);
+    expect(nativeSingleBondGraphMetadata(graph.atoms, graph.bonds).formula).toBe(formula);
+    expect(canonical(nativeSingleBondGraphSmiles(graph.atoms, graph.bonds))).toBe(canonical(smiles));
+  });
+
+  it("keeps the badge on a typed OMe- and on an older drawing's stored NH3+ text", () => {
+    expect(stateOf(methylWith("OMe-", { labelLiteral: true }), "g1").invalidReason)
+      .toBe("OMe- isn't an element or a known group.");
+    expect(stateOf(methylWith("NH3+", { labelLiteral: true, formalCharge: -1 }), "g1").invalidReason)
+      .toBe("NH3+ isn't an element or a known group.");
   });
 });

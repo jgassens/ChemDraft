@@ -242,27 +242,83 @@ const plainChargeCharacters: Readonly<Record<string, string>> = {
  *
  * The element part is the same exact-case test a finished text box has always passed to become an
  * atom (`nativeElementFromAtomLabel(label) === label`), so a lone "Zn" reads the same with or
- * without this. As in the drawn label's charge split, a digit after "H" is a hydrogen count, never
- * a charge, so "H2+" is not hydrogen with charge 2+.
+ * without this. The charge is split by `nativeTypedChargedLabel`, so a digit after "H" is a
+ * hydrogen count, never a charge: "H2+" is not hydrogen with charge 2+.
  */
 export function nativeElementWithChargeLabel(
   label: string
 ): { element: NativeElementSymbol; charge: number } | undefined {
   if (label.length === 0 || /\s/.test(label)) return undefined;
+  const element = nativeElementFromAtomLabel(label);
+  if (element && element === label) return { element, charge: 0 };
+  const typed = nativeTypedChargedLabel(label);
+  return typed?.reading.kind === "element" ? { element: typed.reading.element, charge: typed.charge } : undefined;
+}
+
+/** Typed label text split into the label an atom stores and the formal charge written after it. */
+export interface NativeTypedChargedLabel {
+  /** The text the atom stores: the element symbol ("Zn") or the spelled label ("NH3"). */
+  label: string;
+  /** The atom's own formal charge; never 0. */
+  charge: number;
+  /** The index in the text read where the charge begins: the index text-box runs use. */
+  chargeStart: number;
+  /** How `label` reads. Never "group" yet: a later change reads one charged group (a typed "Ac+"). */
+  reading: Extract<NativeAtomLabelReading, { kind: "element" | "spelled" | "group" }>;
+}
+
+/**
+ * Typed atom-label text that writes its own nonzero formal charge after the label, or undefined.
+ * The label is one element symbol in its exact case ("Zn2+", "Zn+2", "Cl-", "N+") or one heavy
+ * atom spelled with at least one hydrogen ("NH3+", "NH4+", "OH-", "H3N+", "H3O+"); superscript
+ * digits and signs and the minus sign read as the plain characters they show ("NH3⁺", "OH−").
+ * The charge is a sign with at most one digit, 1 to 9, on either side of it; a missing digit
+ * means 1. A digit straight after "H" or after another digit is a count that belongs to the label,
+ * so "NH3+" is NH3 with charge +1 and "OH2+" is OH2 with +1, never NH with +3. Everything else is
+ * refused: whitespace anywhere, groups ("OMe-", "NMe3+": the owner keeps the OMe- badge), lower
+ * case ("nh3+"), a doubled or zero charge, and a charge the element's octet cannot hold ("C5+";
+ * `nativeAtomChargeIsExpressible`). The charge is the atom's own formal charge, never a charge mark.
+ *
+ * For 1.3: typed group shortcuts and the valence badge call this to split a typed charge.
+ */
+export function nativeTypedChargedLabel(label: string): NativeTypedChargedLabel | undefined {
+  if (label.length === 0 || /\s/.test(label)) return undefined;
+  // Each character maps to exactly one, so an index in `plain` is the same index in `label`.
   const plain = Array.from(label, character => plainChargeCharacters[character] ?? character).join("");
-  const charge = /^(.*?)(?:([1-9])([+-])|([+-])([1-9])?)$/.exec(plain);
-  let body = plain;
-  let formalCharge = 0;
-  if (charge) {
-    const digitFirst = charge[2] !== undefined;
-    const sign = (digitFirst ? charge[3] : charge[4]) === "-" ? -1 : 1;
-    formalCharge = sign * Number((digitFirst ? charge[2] : charge[5]) ?? 1);
-    body = charge[1]!;
-    if (digitFirst && body.endsWith("H")) return undefined;
+  const suffix = /(?:([1-9])([+-])|([+-])([1-9])?)$/.exec(plain);
+  if (!suffix) return undefined;
+  let chargeStart = suffix.index;
+  let charge: number;
+  if (suffix[1] !== undefined) {
+    const sign = suffix[2] === "-" ? -1 : 1;
+    const before = plain[chargeStart - 1];
+    if (before !== undefined && /[H0-9]/.test(before)) {
+      // "NH3+", "OH2+": the digit counts hydrogens, so the charge is the bare sign.
+      chargeStart += 1;
+      charge = sign;
+    } else {
+      charge = sign * Number(suffix[1]);
+    }
+  } else {
+    charge = (suffix[3] === "-" ? -1 : 1) * Number(suffix[4] ?? 1);
   }
-  const element = nativeElementFromAtomLabel(body);
-  if (!element || element !== body) return undefined;
-  return nativeAtomChargeIsExpressible(element, formalCharge) ? { element, charge: formalCharge } : undefined;
+  const stored = label.slice(0, chargeStart);
+  const reading = typedChargedLabelReading(stored);
+  return reading && nativeAtomChargeIsExpressible(reading.element, charge)
+    ? { label: stored, charge, chargeStart, reading }
+    : undefined;
+}
+
+/** An element symbol in its exact case, or one heavy atom spelled with at least one hydrogen. */
+function typedChargedLabelReading(
+  label: string
+): Extract<NativeAtomLabelReading, { kind: "element" | "spelled" }> | undefined {
+  const element = nativeElementFromAtomLabel(label);
+  if (element && element === label) return { kind: "element", element };
+  const spelled = nativeSingleHeavyElementLabelValence(label);
+  return spelled && spelled.hydrogens > 0 && Number.isSafeInteger(spelled.hydrogens)
+    ? { kind: "spelled", ...spelled }
+    : undefined;
 }
 
 /**
