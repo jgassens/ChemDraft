@@ -4936,11 +4936,16 @@ function placeElectronMarkForAtom(
   return undefined;
 }
 
-/** The direct-edit catcher shares the symbol's frame and rotation, including its blank corners. */
+/**
+ * The direct-edit catcher shares the symbol's frame and rotation, including its blank corners.
+ * A charge glyph is always drawn upright (see `chargeMarkFragment`), so its catcher is upright
+ * too, whatever the frame's shape: a rotated box around a non-square frame would no longer
+ * cover the glyph the user sees.
+ */
 export function electronMarkHitCatcherAttributes(object: ElectronMarkObject) {
   return {
     x: object.x, y: object.y, width: object.width, height: object.height,
-    transform: rotationTransform(object)
+    transform: object.markKind === "charge" ? undefined : rotationTransform(object)
   };
 }
 
@@ -5053,7 +5058,15 @@ function chargeMarkFragment(object: ElectronMarkObject, layerIndex: number, scal
     "data-charge": sign * magnitude,
     "data-charge-style": circled ? "circled" : "plain",
     ...(object.radical === true ? { "data-charge-radical": "true" } : {}),
-    transform: rotationTransform(object)
+    // The stored rotation stays on the object (lone pairs need it), but a charge glyph is text-like:
+    // turned about 90 degrees a circled minus reads as a slashed circle. Keep it, and the dot beside
+    // a radical-ion sign, upright. The click area (electronMarkHitCatcherAttributes), the page-fit
+    // frame (objectFrameBoundsForPageFit), the Copy As crop, and the selection outline and handles
+    // stay upright too. Placement clearance and keep-out code still use the frame turned by the
+    // stored rotation: the drop/tool placement clearance and page clamp (electronMarkFrameHalfExtents),
+    // the style-preset label clearance (electronMarkCentreClearOfAtomLabel) and the valence-badge
+    // keep-out box (atomProblemBadgeCentre). For a square frame their turned box only grows around the
+    // upright one; for a non-square frame (imported or resized) it can leave out part of the upright frame.
   }), children);
 }
 
@@ -7479,13 +7492,14 @@ export function textAutoSizePageLimits(
 }
 
 /** Exact rotated frame, without a circumscribed-circle overestimate near page edges. A charge
- * mark also holds its drawn ink (`electronMarkInkBounds`): a radical ion's dot beside a 2+ or 3−
- * is drawn past the frame. */
+ * glyph is always drawn upright (`chargeMarkFragment`), so a charge mark is measured by its
+ * unturned frame, which also holds its drawn ink (`electronMarkInkBounds`): a radical ion's dot
+ * beside a 2+ or 3− is drawn past the frame. */
 export function objectFrameBoundsForPageFit(object: DocumentObject): LayoutBounds {
-  const frame = rotatedObjectFrameBounds(object);
-  if (object.type !== "electron-mark" || object.markKind !== "charge") return frame;
+  if (object.type !== "electron-mark" || object.markKind !== "charge") return rotatedObjectFrameBounds(object);
+  const frame = { x: object.x, y: object.y, width: object.width, height: object.height };
   const ink = electronMarkInkBounds(object);
-  // A mark whose ink fits its frame keeps the frame box exactly, bit for bit.
+  // A mark whose ink fits its frame keeps the upright frame box exactly, bit for bit.
   if (ink.x >= frame.x && ink.y >= frame.y && ink.x + ink.width <= frame.x + frame.width &&
     ink.y + ink.height <= frame.y + frame.height) return frame;
   return unionLayoutBounds([frame, ink]) ?? frame;

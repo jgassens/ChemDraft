@@ -23579,6 +23579,8 @@ export function copyAsScopedDocument(document: ChemDraftDocument): ChemDraftDocu
     // A charge mark's ink (a radical ion's dot) reaches past its stored frame.
     if (object.type === "electron-mark") return objectFrameBoundsForPageFit(object);
     if (object.rotation === 0) return object;
+    // A charge mark is always drawn upright, so its frame is not turned about the stored rotation.
+    if (object.type === "electron-mark" && object.markKind === "charge") return object;
     if (object.type === "graphic") return documentObjectVisualBounds(object, page.objects);
     if (object.type === "text") return textVisualBoundsForArrangement(object);
     if (object.type === "molecule") return moleculeVisualBoundsForArrangement(object);
