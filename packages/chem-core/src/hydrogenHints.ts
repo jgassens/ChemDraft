@@ -134,8 +134,8 @@ function statedHydrogenCountUse(
  *   on an atom with bonds (acetyl, n-propyl, tosyl: `readsAsTypedGroupLabel`): its label, formula and
  *   SMILES read the hydrogens of what it stands for, never a count stated on the atom;
  * - a typed "Ac" carrying `labelAsGroup`, bonded or not (the acylium ion: `readsAsTypedGroupLabel`).
- *   This check reads it as an abbreviation whose stated count is not counted. The label grammar does
- *   not read the marker yet, so with no bond its label, formula and SMILES still read actinium.
+ *   This check reads it as an abbreviation whose stated count is not counted. The label grammar reads
+ *   the marker too (L-03b), so with no bond its label, formula and SMILES also read the group.
  *
  * `bonds` are the molecule's bonds (or at least the atom's own): they decide whether an unflagged
  * typed "Ac", "Pr" or "Ts" is the group or the element. Left out, the atom is read as unbonded, so

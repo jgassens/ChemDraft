@@ -145,6 +145,8 @@ export interface NativeAtomLabelContext {
    * atom pass its `labelLiteral`; omitted, it counts as typed (a label someone is typing now).
    */
   typed?: boolean;
+  /** A stored atom's `labelAsGroup`: a typed bonded spelling so marked is its table group even with no bond. */
+  labelAsGroup?: boolean;
   /**
    * The side of the label its bonds reach: "right" when every bonded neighbour lies to the label's
    * right, the same test that draws a hydroxyl as "HO". A cyano label reads from its left end, so
@@ -166,18 +168,26 @@ export function nativeLabelReadingDependsOnBondSide(label: string): boolean {
     nativeAtomLabelReading(label, { bondSide: "right" }).kind !== "group";
 }
 
+export const TypedAcyliumLabel = "Ac";
+
+/** Whether a typed label's own charge makes it the acylium ion whose atom stores `labelAsGroup`. */
+export function nativeTypedLabelIsAcylium(label: string, ownCharge: number): boolean {
+  return label.trim() === TypedAcyliumLabel && ownCharge === 1;
+}
+
 /**
- * What an atom label means to the chemistry. Elements win over everything (so "Ac" is actinium,
- * never acetyl); then the abbreviation table, then one heavy element with its hydrogens, then an
- * element carrying abbreviations, then deliberate placeholders, then a bare condensed formula.
- * Abbreviation matching is case-sensitive (owner decision, 2026-10-10): "OMe" is methoxy, "Ome"
- * is unrecognized text — the suggestion names "OMe" so the message can say so.
+ * What an atom label means to the chemistry. Elements win over everything (so an unmarked "Ac" is
+ * actinium, never acetyl); then the abbreviation table, then one heavy element with its hydrogens,
+ * then an element carrying abbreviations, then deliberate placeholders, then a bare condensed
+ * formula. Abbreviation matching is case-sensitive (owner decision, 2026-10-10): "OMe" is methoxy,
+ * "Ome" is unrecognized text — the suggestion names "OMe" so the message can say so.
  *
  * The exceptions to "elements first" are labels chemists write on bonds that are also element
  * symbols. Typed on an atom with bonds, "Ar" is aryl (a generic placeholder), and "Ac", "Pr" and
- * "Ts" are acetyl, n-propyl and tosyl (the table's `bondedSpellings`). An unbonded one, or one that
- * came from a structure rather than typed text (`context.typed: false`), is the element: argon,
- * actinium, praseodymium, tennessine. Exact case only.
+ * "Ts" are acetyl, n-propyl and tosyl (the table's `bondedSpellings`). A stored `labelAsGroup`
+ * keeps that group reading with no bond. Otherwise an unbonded one, or one that came from a
+ * structure rather than typed text (`context.typed: false`), is the element: argon, actinium,
+ * praseodymium, tennessine. Exact case only.
  */
 export function nativeAtomLabelReading(label: string, context: NativeAtomLabelContext = {}): NativeAtomLabelReading {
   const trimmed = label.trim();
@@ -189,10 +199,16 @@ export function nativeAtomLabelReading(label: string, context: NativeAtomLabelCo
       return { kind: "generic" };
     }
     // "Ac", "Pr", "Ts" on a bond are acetyl, n-propyl and tosyl, never actinium, praseodymium or
-    // tennessine; unbonded, they fall through to their elements below.
+    // tennessine; without a bond or stored group marker, they fall through to their elements below.
     const bondedGroup = abbreviationForBondedElementLabel(trimmed);
     if (bondedGroup) {
       return { kind: "group", group: { kind: "abbreviation", label: trimmed, definition: bondedGroup } };
+    }
+  }
+  if (context.labelAsGroup === true && context.typed !== false) {
+    const storedGroup = abbreviationForBondedElementLabel(trimmed);
+    if (storedGroup) {
+      return { kind: "group", group: { kind: "abbreviation", label: trimmed, definition: storedGroup } };
     }
   }
   const element = nativeElementFromAtomLabel(trimmed);

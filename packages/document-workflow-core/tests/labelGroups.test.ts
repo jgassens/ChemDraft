@@ -9,7 +9,7 @@ import {
 } from "@chemdraft/chem-core";
 import type { ExportWarning } from "@chemdraft/export-engine";
 import { parseMolfileGraph } from "@chemdraft/clipboard-adapter";
-import { nativeBondOrderResolution } from "@chemdraft/layout-engine";
+import { nativeAtomLabelReading, nativeBondOrderResolution } from "@chemdraft/layout-engine";
 import { ensureRdkit } from "../../rdkit-adapter/src/conformer";
 import { compositionFromRdkitJson, type RdkitJson } from "../../rdkit-adapter/src/composition";
 import { computeStructureIdentifiers } from "@chemdraft/rdkit-adapter/identifiers";
@@ -17,13 +17,14 @@ import { installNodeRdkitModuleLoader } from "@chemdraft/rdkit-adapter/node";
 import { abbreviationDefinitions } from "@chemdraft/template-library";
 
 import {
+  atomProblem,
   chemicalIdentityMolfile,
   layoutReactionScheme,
   expandNativeLabelGroups,
   expandNativeMoleculeLabelGroups,
   moleculeSmiles,
-  nativeAtomLabelReading,
   nativeAtomValidationState,
+  nativeElementLabelPlaceholders,
   nativeLabelBondSide,
   nativeLabelBondSideFromGeometry,
   nativeLabelReadingDependsOnBondSide,
@@ -562,6 +563,111 @@ describe("typed, bonded Ac, Pr and Ts are groups", () => {
     expect(stateOf(graph, "ac").valid).toBe(true);
     expect(expandNativeLabelGroups(graph.atoms, graph.bonds).expansions).toEqual([]);
     expect(nativeSingleBondGraphSmiles(graph.atoms, graph.bonds)).toBe("[Ac]Cl");
+  });
+});
+
+describe("a typed Ac stored with labelAsGroup is the acetyl group; alone at +1 the acylium ion", () => {
+  it("expands a lone flagged Ac at +1 to C[C+]=O and writes a labeled SUP group", async () => {
+    const lone = [atom("ac", "Ac", 0, 0, { labelLiteral: true, formalCharge: 1, labelAsGroup: true })];
+    expect(stateOf({ atoms: lone, bonds: [] }, "ac").valid).toBe(true);
+    const metadata = nativeSingleBondGraphMetadata(lone, []);
+    expect(metadata.formula).toBe("C2H3O");
+    expect(metadata.totalCharge).toBe(1);
+    expect(canonical(nativeSingleBondGraphSmiles(lone, []))).toBe(canonical("C[C+]=O"));
+
+    const { molecule: expanded, expansions } = expandNativeMoleculeLabelGroups(molecule(lone, []));
+    expect(expansions).toHaveLength(1);
+    expect(expanded.atoms.find((candidate) => candidate.id === "ac")).toMatchObject({
+      element: "C", formalCharge: 1
+    });
+    expect(expanded.atoms.find((candidate) => candidate.id === "ac")).not.toHaveProperty("labelAsGroup");
+    const kekuleBondOrders = nativeBondOrderResolution(expanded.atoms, expanded.bonds).kekuleOrders;
+    const v2000 = moleculeToMolfileV2000(expanded, { fromDocFrame: true, kekuleBondOrders, superatomGroups: expansions }).contents;
+    const v3000 = moleculeToMolfileV3000(expanded, { fromDocFrame: true, kekuleBondOrders, superatomGroups: expansions }).contents;
+    expect(v2000).toContain("M  SMT   1 Ac");
+    expect(v3000).toContain("LABEL=Ac");
+    for (const file of [v2000, v3000]) {
+      expect((await computeStructureIdentifiers(file))?.smiles).toBe(canonical("C[C+]=O"));
+    }
+  });
+
+  it("keeps a bonded typed Ac at +1 badged and exported as a placeholder, with or without the marker", () => {
+    for (const labelAsGroup of [false, true]) {
+      const graph = methylWith("Ac", {
+        labelLiteral: true, formalCharge: 1, ...(labelAsGroup ? { labelAsGroup: true } : {})
+      });
+      expect(stateOf(graph, "g1").invalidReason).toBe("Ac takes no bonds; this atom has 1.");
+      expect(nativeSingleBondGraphMetadata(graph.atoms, graph.bonds).formula).toBe("CH3");
+      expect(nativeSingleBondGraphSmiles(graph.atoms, graph.bonds)).toBe("C[*+]");
+    }
+  });
+
+  it("leaves unflagged and untyped Ac readings unchanged", () => {
+    const typedNeutral = [atom("ac", "Ac", 0, 0, { labelLiteral: true })];
+    expect(nativeSingleBondGraphMetadata(typedNeutral, []).formula).toBe("Ac");
+    const untyped = [atom("ac", "Ac", 0, 0, { formalCharge: 1 })];
+    expect(nativeSingleBondGraphSmiles(untyped, [])).toBe("[Ac+]");
+    const typedTriple = [atom("ac", "Ac", 0, 0, { labelLiteral: true, formalCharge: 3 })];
+    expect(nativeSingleBondGraphSmiles(typedTriple, [])).toBe("[Ac+3]");
+    const chargeMarked = [atom("ac", "Ac", 0, 0, { labelLiteral: true, formalCharge: 1, markCharge: 1 })];
+    expect(nativeSingleBondGraphMetadata(chargeMarked, []).formula).toBe("Ac");
+
+    const olderFile = [atom("ac", "Ac", 0, 0, { labelLiteral: true, formalCharge: 1 })];
+    expect(stateOf({ atoms: olderFile, bonds: [] }, "ac").valid).toBe(true);
+    const metadata = nativeSingleBondGraphMetadata(olderFile, []);
+    expect(metadata.formula).toBe("Ac");
+    expect(metadata.totalCharge).toBe(1);
+    expect(nativeSingleBondGraphSmiles(olderFile, [])).toBe("[Ac+]");
+  });
+
+  it.each([
+    [{ labelLiteral: true, labelAsGroup: true, formalCharge: 1, markRadicals: 1 }, "[*+]"],
+    [{ labelLiteral: true, labelAsGroup: true, formalCharge: 2, markCharge: 1 }, "[*+2]"]
+  ])("lists a flagged lone Ac that cannot be expanded as a group placeholder, never actinium", (extra, smiles) => {
+    const atoms = [atom("ac", "Ac", 0, 0, extra)];
+    expect(stateOf({ atoms, bonds: [] }, "ac").valid).not.toBe(true);
+    expect(nativeElementLabelPlaceholders(atoms, [])).toEqual(new Map([
+      ["ac", '"Ac" stored as a group label is acetyl, not the element Ac']
+    ]));
+    expect(nativeSingleBondGraphSmiles(atoms, [])).toBe(smiles);
+    expect(nativeSingleBondGraphMetadata(atoms, []).formula).not.toContain("Ac");
+  });
+
+  it("reads the stored marker through the label grammar", () => {
+    for (const bonded of [false, true]) {
+      expect(nativeAtomLabelReading("Ac", { typed: true, labelAsGroup: true, bonded })).toMatchObject({
+        kind: "group", group: { kind: "abbreviation", label: "Ac", definition: { name: "acetyl" } }
+      });
+    }
+    expect(nativeAtomLabelReading("Ac", { typed: false, labelAsGroup: true })).toEqual({ kind: "element", element: "Ac" });
+  });
+
+  it("drops the marker when the badge's charge fix makes the atom acetyl", () => {
+    const graph = methylWith("Ac", { labelLiteral: true, formalCharge: 1, labelAsGroup: true });
+    const problem = atomProblem(molecule(graph.atoms, graph.bonds), "g1");
+    const fix = problem?.fixes.find((candidate) => candidate.action === "charge");
+    expect(fix?.label).toBe("Set formal charge to 0");
+    expect(fix?.atom.formalCharge).toBe(0);
+    expect(fix?.atom).not.toHaveProperty("labelAsGroup");
+    const fixed = fix!.atom;
+    expect(nativeAtomLabelReading(fixed.element, {
+      bonded: true, typed: fixed.labelLiteral, labelAsGroup: fixed.labelAsGroup
+    })).toMatchObject({ kind: "group", group: { kind: "abbreviation", definition: { name: "acetyl" } } });
+  });
+
+  it("keeps the marker when an unbonded atom's charge fix leaves it reading as acetyl", () => {
+    const atoms = [atom("ac", "Ac", 0, 0, {
+      labelLiteral: true, formalCharge: 1, labelAsGroup: true, markRadicals: 1
+    })];
+    const problem = atomProblem(molecule(atoms, []), "ac");
+    const fix = problem?.fixes.find((candidate) => candidate.action === "charge");
+    expect(fix?.label).toBe("Set formal charge to 0");
+    expect(fix?.atom.formalCharge).toBe(0);
+    expect(fix?.atom.labelAsGroup).toBe(true);
+    const fixed = fix!.atom;
+    expect(nativeAtomLabelReading(fixed.element, {
+      bonded: false, typed: fixed.labelLiteral, labelAsGroup: fixed.labelAsGroup
+    })).toMatchObject({ kind: "group", group: { kind: "abbreviation", definition: { name: "acetyl" } } });
   });
 });
 

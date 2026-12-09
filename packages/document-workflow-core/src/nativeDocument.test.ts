@@ -2,6 +2,7 @@ import { applyPatch, createEmptyDocument, DocumentObjectSchema, type DocumentPat
 import { describe, expect, it } from "vitest";
 
 import { nativeAtomValidationState } from "./atoms";
+import { nativeSingleBondGraphMetadata, nativeSingleBondGraphSmiles } from "./index";
 import { nativeHydrogenCountNotCountedWarnings, proposedHydrogenCountNotCountedWarnings, readNativeDocumentContents } from "./nativeDocument";
 
 // The proposal warning is read from the document the proposal produces, not from its raw patch.
@@ -100,5 +101,37 @@ describe("a stated count on a typed Ac, Pr or Ts", () => {
     const document = documentWith(molecule("m", [carbon, group], bonded ? [bond] : []));
     expect(open(document)).toEqual([]);
     expect(nativeHydrogenCountNotCountedWarnings(document)).toEqual([]);
+  });
+
+  describe("a lone typed Ac at +1 without the acylium marker", () => {
+    it("opens as actinium(+1), unchanged, and names the atom in the open report", () => {
+      const subject = molecule("m", [
+        { id: "ac", element: "Ac", x: 0, y: 0, formalCharge: 1, labelLiteral: true }
+      ], []);
+      const document = documentWith(subject);
+      expect(open(document)).toEqual([{
+        code: "document.typed_ac_read_as_actinium",
+        message: "ChemDraft document: atom ac (Ac+, no bond) is read as actinium(+1), as the file stores it; if it is the acylium ion, type Ac+ on it again.",
+        sourceObjectId: "m", atomIds: ["ac"]
+      }]);
+      const opened = readNativeDocumentContents("", () => ({ document, warnings: [] })).document!;
+      const openedMolecule = opened.pages[0]!.objects.find((object): object is MoleculeObject => object.type === "molecule")!;
+      const openedAtom = openedMolecule.atoms.find((candidate) => candidate.id === "ac")!;
+      expect(openedAtom).not.toHaveProperty("labelAsGroup");
+      const metadata = nativeSingleBondGraphMetadata(openedMolecule.atoms, openedMolecule.bonds);
+      expect(metadata.formula).toBe("Ac");
+      expect(metadata.totalCharge).toBe(1);
+      expect(nativeSingleBondGraphSmiles(openedMolecule.atoms, openedMolecule.bonds)).toBe("[Ac+]");
+    });
+
+    it.each([
+      ["flagged", [{ id: "ac", element: "Ac", x: 0, y: 0, formalCharge: 1, labelLiteral: true, labelAsGroup: true }], []],
+      ["bonded", [carbon, { id: "ac", element: "Ac", x: 20, y: 0, formalCharge: 1, labelLiteral: true }], [{ id: "b", fromAtomId: "c", toAtomId: "ac", order: "single" }]],
+      ["untyped", [{ id: "ac", element: "Ac", x: 0, y: 0, formalCharge: 1 }], []],
+      ["uncharged", [{ id: "ac", element: "Ac", x: 0, y: 0, formalCharge: 0, labelLiteral: true }], []],
+      ["charge marked", [{ id: "ac", element: "Ac", x: 0, y: 0, formalCharge: 1, markCharge: 1, labelLiteral: true }], []]
+    ])("reports nothing for the %s atom", (_name, atoms, bonds) => {
+      expect(open(documentWith(molecule("m", atoms, bonds)))).toEqual([]);
+    });
   });
 });

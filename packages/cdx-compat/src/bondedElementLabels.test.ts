@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { applyPatches, createEmptyDocument, type MoleculeObject } from "@chemdraft/chem-core";
 
 import { nativeSingleBondGraphMetadata } from "../../document-workflow-core/src/index";
+import { cdxmlAtomChemistry } from "./abbreviations";
 import { exportDocumentToCdxml, openChemDraftPayload } from "./index";
 
 // A bonded "Ar" is aryl and a bonded "Ts" tosyl — never argon or tennessine. The formula and every
@@ -86,6 +87,65 @@ describe("CDXML export of element symbols that mean a group on a bond", () => {
     for (const label of ["Ar", "Ts"]) {
       expect(atoms.find((atom) => atom.element === label && atom.labelLiteral === true), label).toBeDefined();
     }
+  });
+});
+
+describe("CDXML export of a stored acylium label", () => {
+  const acylium = { id: "ac", element: "Ac", x: 0, y: 0, formalCharge: 1, labelLiteral: true, labelAsGroup: true };
+
+  it("writes a lone flagged Ac at +1 as its label and charge, with a warning, and reads the marker back", () => {
+    const exported = exportDocumentToCdxml(documentWith([acylium], []));
+    const counts = elementCounts(exported.contents);
+    expect(counts.get("Ac")).toBe(1);
+    expect(counts.get("89")).toBeUndefined();
+    expect(exported.contents).toContain('Charge="1"');
+    expect(exported.warnings).toContainEqual(expect.objectContaining({
+      code: "cdxml.typed_group_label_exported",
+      message: 'Atom "Ac" with charge +1 is the acylium ion, not the element Ac; it was exported as the label "Ac" rather than an atomic number.'
+    }));
+
+    const visibleOnly = exported.contents.replace(/<objecttag Name="org\.chemdraft\/[^>]*\/>/g, "");
+    for (const contents of [visibleOnly, exported.contents]) {
+      const reopened = openChemDraftPayload(contents);
+      const atom = reopened.document!.pages[0]!.objects
+        .filter((object): object is MoleculeObject => object.type === "molecule")
+        .flatMap((molecule) => molecule.atoms)
+        .find((candidate) => candidate.id === "ac" || candidate.element === "Ac")!;
+      expect(atom).toMatchObject({ element: "Ac", formalCharge: 1, labelLiteral: true, labelAsGroup: true });
+    }
+  });
+
+  it.each([
+    [
+      { formalCharge: 2, markCharge: 1 },
+      'Atom "Ac" with charge +2 is the acylium ion, not the element Ac; it was exported as the label "Ac" rather than an atomic number.'
+    ],
+    [
+      { formalCharge: 2, markCharge: 0 },
+      'Atom "Ac" with charge +2 is acetyl, not the element Ac; it was exported as the label "Ac" rather than an atomic number.'
+    ]
+  ])("words the warning from a marked label's actual total charge", (charge, message) => {
+    const exported = exportDocumentToCdxml(documentWith([{ ...acylium, ...charge }], []));
+    expect(exported.warnings).toContainEqual(expect.objectContaining({
+      code: "cdxml.typed_group_label_exported",
+      message
+    }));
+  });
+
+  it.each([
+    ["without the marker", { id: "ac", element: "Ac", x: 0, y: 0, formalCharge: 1, labelLiteral: true }],
+    ["without a typed label", { id: "ac", element: "Ac", x: 0, y: 0, formalCharge: 1 }]
+  ])("still writes actinium by atomic number %s", (_name, atom) => {
+    const exported = exportDocumentToCdxml(documentWith([atom], []));
+    expect(elementCounts(exported.contents).get("89")).toBe(1);
+    expect(exported.warnings.some((warning) => warning.code === "cdxml.typed_group_label_exported")).toBe(false);
+  });
+
+  it("marks a charged text Ac on import, but never an atom with a separate literal label", () => {
+    expect(cdxmlAtomChemistry({ Element: "Ac", Charge: "1" })).toMatchObject({
+      element: "Ac", formalCharge: 1, labelLiteral: true, labelAsGroup: true
+    });
+    expect(cdxmlAtomChemistry({ Element: "Ac", Charge: "1" }, "AcO").labelAsGroup).toBeUndefined();
   });
 });
 

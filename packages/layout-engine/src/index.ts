@@ -168,9 +168,11 @@ export {
   type NativeLabelGroupAttachment,
   nativeLabelReadingDependsOnBondSide,
   nativeRelabelElementAndCharge,
+  nativeTypedLabelIsAcylium,
   nativeTypedLabelSetsCharge,
   nativeSingleHeavyElementLabelValence,
-  parseCondensedLabelFormula
+  parseCondensedLabelFormula,
+  TypedAcyliumLabel
 } from "./labelGrammar";
 
 export type LayoutCommandId =

@@ -51,7 +51,7 @@ import { importedRingDoubleBondPlacements, measureTextRun, offsetDoubleBondSideT
   textObjectSpansForRendering, transformPointForObject } from "@chemdraft/layout-engine";
 import { bondedElementLabelMeaning, isGenericAtomLabel } from "@chemdraft/template-library";
 import { planMoleculeAtomLabels } from "@chemdraft/layout-engine";
-import { atomDerivedHydrogenCount, nativeBondOrderResolution, nativeElementFromAtomLabel } from "@chemdraft/layout-engine";
+import { atomDerivedHydrogenCount, nativeBondOrderResolution, nativeElementFromAtomLabel, nativeTypedLabelIsAcylium } from "@chemdraft/layout-engine";
 import { sha256Hex, utf8Bytes, utf8String } from "./sha256";
 import { PROPS } from "./cdxTags";
 import { canonicalReactionStepAtomMap, reactionStepAtomMapAttributes, resolveReactionStepAtomMaps } from "./reactionAtomMaps";
@@ -2314,11 +2314,14 @@ function exportMoleculeObject(
     const sourceAtomId = sourceAtomIds[atom.id];
     if (sourceAtomId) context.sourceIds.set(sourceAtomId, nodeId);
     // An element symbol chemists write on bonds — "Ar" (aryl), "Ac", "Pr", "Ts" — typed as a label is
-    // not that element on a bonded atom. Writing its atomic number would hand every CDXML reader
-    // argon or tennessine, so it goes out as its label, the same way any other non-element label
-    // does, with a warning. An element that came from a structure (no `labelLiteral`) stays the
-    // element and keeps its atomic number: a real Ac–Cl bond is actinium.
-    const bondedMeaning = bondedAtomIds.has(atom.id) && atom.labelLiteral === true
+    // not that element on a bonded atom, nor an unbonded one carrying the stored group marker.
+    // Writing its atomic number would hand every CDXML reader argon or tennessine, so it goes out as
+    // its label, the same way any other non-element label does, with a warning. An element that came
+    // from a structure (no `labelLiteral`) stays the element and keeps its atomic number: a real
+    // Ac–Cl bond is actinium.
+    const typedGroupLabel = !bondedAtomIds.has(atom.id) && atom.labelLiteral === true && atom.labelAsGroup === true &&
+      bondedElementLabelMeaning(atom.element) !== undefined;
+    const bondedMeaning = (bondedAtomIds.has(atom.id) || typedGroupLabel) && atom.labelLiteral === true
       ? bondedElementLabelMeaning(atom.element)
       : undefined;
     const heavyHydrogen = atom.element === "D" || atom.element === "T";
@@ -2353,11 +2356,17 @@ function exportMoleculeObject(
             message: `Atom element "${atom.element}" was exported as a CDXML element label because no atomic number mapping exists.`,
             sourceObjectId: molecule.id, atomIds: [atom.id]
           }
-        : {
-            code: "cdxml.bonded_element_label_exported",
-            message: `Atom "${atom.element}" on a bond is ${bondedMeaning}, not the element ${atom.element}; it was exported as the label "${atom.element}" rather than an atomic number.`,
-            sourceObjectId: molecule.id, atomIds: [atom.id]
-          });
+        : typedGroupLabel
+          ? {
+              code: "cdxml.typed_group_label_exported",
+              message: `Atom "${atom.element}" with charge ${atom.formalCharge > 0 ? "+" : ""}${atom.formalCharge} is ${nativeTypedLabelIsAcylium(atom.element, atom.formalCharge - (atom.markCharge ?? 0)) ? "the acylium ion" : bondedMeaning}, not the element ${atom.element}; it was exported as the label "${atom.element}" rather than an atomic number.`,
+              sourceObjectId: molecule.id, atomIds: [atom.id]
+            }
+          : {
+              code: "cdxml.bonded_element_label_exported",
+              message: `Atom "${atom.element}" on a bond is ${bondedMeaning}, not the element ${atom.element}; it was exported as the label "${atom.element}" rather than an atomic number.`,
+              sourceObjectId: molecule.id, atomIds: [atom.id]
+            });
     }
     // A side-dependent label ("SCN") has its recorded reading from the side its bond came from
     // (`labelBondSide`). The visible CDXML has only the drawing, so a reader without ChemDraft's

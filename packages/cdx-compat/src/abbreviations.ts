@@ -1,5 +1,6 @@
 import { atomicNumberForElementSymbol, ChemDraftSyntheticStylePreset, elementSymbolForAtomicNumber, normalizeAtomIsotope, type MoleculeAtom, type MoleculeObject } from "@chemdraft/chem-core";
 import { bondedElementLabelMeaning, schemeSodiumHydroxideAbbreviation } from "@chemdraft/template-library";
+import { nativeTypedLabelIsAcylium } from "@chemdraft/layout-engine";
 import type { CompatibilityConversionWarning } from "./index";
 import { cdxElementFromOrderedTree, type CdxElement } from "./cdxBinary";
 import { formatPoint } from "./coordinates";
@@ -81,7 +82,9 @@ export function cdxmlAtomChemistry(attributes: Record<string, string>, literalLa
     formalCharge: Number.isInteger(charge) ? charge : 0,
     ...(["Doublet", "2"].includes(attributes.Radical) ? { markRadicals: 1 }
       : ["Triplet", "3"].includes(attributes.Radical) ? { markRadicals: 2 } : {}),
-    ...(literalLabel || textLabel ? { labelLiteral: true } : {})
+    ...(literalLabel || textLabel ? { labelLiteral: true } : {}),
+    ...(textLabel && !literalLabel && nativeTypedLabelIsAcylium(element, Number.isInteger(charge) ? charge : 0)
+      ? { labelAsGroup: true } : {})
   });
 }
 
