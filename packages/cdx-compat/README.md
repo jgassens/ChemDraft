@@ -295,6 +295,16 @@ all native geometry exactly; no native schema fields were added.
 Curves receive the same styling limitation warnings as other native graphics, including non-oval
 gloss and reflection; those effects survive exactly only in embedded saves.
 
+An `<embeddedobject>` (CDX 0x8009) whose `PNG` or `JPEG` data is valid opens as a ChemDraft picture at
+its BoundingBox (`embeddedPictures.ts`); the whole source element is kept with it, byte for byte, in
+`compatibility.unknown.cdxmlEmbeddedObject`, the element a placeholder keeps in `raw`. A JPEG is read by
+chem-core's `readKeepableJpeg`, the reader a dropped JPEG goes through, and stored in the same SVG form.
+Every other embedded object, and PNG or JPEG data that cannot be shown (damaged, cut short, over a
+picture limit, rotated, or a BoundingBox under 1 page unit on a side), stays the unknown-object placeholder box,
+the latter with a `cdxml.embedded_picture_not_shown` warning. Export is unchanged: the visible CDX and
+CDXML layers are byte for byte what they were when these objects were placeholders, and no
+`<embeddedobject>` is written; the picture travels in ChemDraft data only, like any picture.
+
 CDXML text and attributes decode decimal and hexadecimal numeric character references and the five
 XML entities once. Named HTML entities remain literal. Text CR and attribute CR/TAB/LF export as
 numeric references so XML whitespace normalization cannot change them on reopen.

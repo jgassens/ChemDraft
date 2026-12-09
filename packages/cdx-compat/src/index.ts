@@ -62,6 +62,8 @@ export {
   type ReactionStepAtomMapResolution, type ReactionStepAtomRef
 } from "./reactionAtomMaps";
 import { cdxmlLimits } from "./cdxmlLimits";
+import { readEmbeddedPicture, type EmbeddedPicture } from "./embeddedPictures";
+export { MAX_EMBEDDED_JPEG_PICTURE_CHARS } from "./embeddedPictures";
 import { addImportedRadicalMarks } from "./importedRadicalMarks";
 import { isStandardAtomRadicalMark, standardRadicalMarkPageIndex, type StandardRadicalMarkPageIndex } from "./standardRadicalMarks";
 import { equalPrintMargins, fitPageSetup, importPageSetup, pagePrintMargins, type VisiblePageSetup } from "./pageSetup";
@@ -4349,11 +4351,20 @@ function importPageObjects(
     if (element.name === "objecttag") {
       return { objects: [], rootIds: [] };
     }
+    const embedded = element.name === "embeddedobject" ? readEmbeddedPicture(element.attributes) : undefined;
+    if (embedded && "picture" in embedded) {
+      return single(importEmbeddedPicture(element, embedded.picture, pageIndex, objectIndex));
+    }
     warnings.push({
       code: "cdxml.object_import_unsupported",
       message: `Imported unsupported ${sourceFormat} object "${element.name}" as an unknown compatibility object.`
     });
-    return single(importUnknownCompatibilityObject(element, pageIndex, objectIndex, sourceFormat));
+    const unknown = importUnknownCompatibilityObject(element, pageIndex, objectIndex, sourceFormat);
+    if (embedded) {
+      warnings.push({ code: "cdxml.embedded_picture_not_shown", sourceObjectId: unknown.id,
+        message: `${sourceFormat} embedded object ${element.attributes.id ?? "(no id)"} is kept as a placeholder box: ${embedded.reason}.` });
+    }
+    return single(unknown);
   };
 
   const importGroup = (groupElement: XmlElementView): { objects: DocumentObject[]; rootIds: string[] } => {
@@ -6613,6 +6624,37 @@ function unknownCompatibilityObjectFrame(element: XmlElementView): { x: number; 
   if (box) return box;
   const point = parseCdxmlXyPoint(element.attributes.p);
   return point ? { ...point, width: 1, height: 1 } : { x: 0, y: 0, width: 1, height: 1 };
+}
+
+/**
+ * A ChemDraft picture for an embedded object whose PNG or JPEG `readEmbeddedPicture` accepted, at the
+ * frame the object's placeholder box would have had. The whole source element is kept in
+ * `compatibility.unknown.cdxmlEmbeddedObject`, the same element a placeholder keeps in `raw`, so
+ * ChemDraft data holds everything the file had (its other picture formats, attributes and children)
+ * byte for byte. Export writes nothing new for it: it is a picture like any other, kept in ChemDraft
+ * data only (`exportGraphicObject`), with the same source id the placeholder had.
+ */
+function importEmbeddedPicture(
+  element: XmlElementView,
+  picture: EmbeddedPicture,
+  pageIndex: number,
+  objectIndex: number
+): GraphicObject {
+  return {
+    id: `cdxml_picture_${pageIndex + 1}_${objectIndex}`,
+    type: "graphic",
+    graphicKind: "image",
+    ...unknownCompatibilityObjectFrame(element),
+    rotation: 0,
+    style: {},
+    data: { image: picture.image },
+    compatibility: {
+      sourceFormat: "cdxml",
+      originalId: element.attributes.id,
+      warnings: [],
+      unknown: { cdxmlEmbeddedObject: element }
+    }
+  };
 }
 
 function importUnknownCompatibilityObject(
