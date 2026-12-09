@@ -25,6 +25,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const storageInvoke = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke: storageInvoke }));
 
+import type { ExternalToolsPresenter } from "../externalTools/ExternalToolsController";
+import type { ExternalToolStatus, ExternalToolsEngine } from "../externalTools/externalToolsEngine";
 import { createZipFixture, sidecarFor, tamperByte } from "../testSupport/zipFixture";
 import { deferred } from "../testSupport/deferred";
 import { createPluginRuntime, type DesktopPluginRuntime } from "./createPluginRuntime";
@@ -1745,7 +1747,7 @@ describe("loadInstalledPlugins (persistence across restart)", () => {
     expect(restarted.host.getPlugin(PLUGIN_ID)).toBeUndefined();
   });
 
-  it("uninstalling a record that never loaded leaves a bundled plugin with the same id alone", async () => {
+  it("uninstalling a record that never loaded leaves a bundled plugin with the same id registered, but clears the id's permissions", async () => {
     // Recorded by a build with a newer plugin API; this build bundles a plugin with the same id.
     const newerHost = "0.2.5";
     const zip = await createPackage({ manifest: manifestDocument({ apiVersion: "^0.2.0" }) });
@@ -1815,11 +1817,114 @@ describe("loadInstalledPlugins (persistence across restart)", () => {
     expect(activations).toBe(0);
     expect(cancelTools).not.toHaveBeenCalled();
     expect(cancelSetup).not.toHaveBeenCalled();
-    // Its consents and setup receipt are its own.
-    expect(clearToolConsent).not.toHaveBeenCalled();
-    expect(clearHandoffConsents).not.toHaveBeenCalled();
+    // Permissions are kept per plugin id, so they go with the record: the bundled copy asks again.
+    expect(clearToolConsent).toHaveBeenCalledExactlyOnceWith(PLUGIN_ID);
+    expect(clearHandoffConsents).toHaveBeenCalledExactlyOnceWith(PLUGIN_ID);
+    // Its setup receipt and stored settings are its own.
     expect(forgetSetup).not.toHaveBeenCalled();
     expect(storageInvoke.mock.calls.some(([command]) => command === "plugin_storage_delete")).toBe(false);
+  });
+
+  it("after removing a record that never loaded, the bundled copy and a later package with that id must be allowed again", async () => {
+    const newerHost = "0.2.5";
+    const zip = await createPackage({ manifest: manifestDocument({ apiVersion: "^0.2.0" }) });
+    const fs = new MemoryStagingFs();
+    await installPluginPackage({
+      runtime: createRuntime(),
+      fs,
+      inspection: await inspectPluginPackage({ zipBytes: zip, sidecar: await sidecarFor(zip), hostApiVersion: newerHost }),
+      origin: ORIGIN,
+      hostApiVersion: newerHost,
+      createWorker: () => createFakeWorker({ apiVersion: "^0.2.0" }).handle
+    });
+
+    // Grants stored the way the native store keeps them: by (tool, plugin id) and nothing else.
+    const toolGrants = new Set<string>([`claude\0${PLUGIN_ID}`, "claude\0org.chemdraft.other"]);
+    const handoffRows = new Set<string>([PLUGIN_ID, "org.chemdraft.other"]);
+    const status = (tool: "claude" | "codex", pluginId = ""): ExternalToolStatus => ({
+      tool,
+      publisher: "Anthropic",
+      state: "installed",
+      pinnedVersion: "1.0.0",
+      pinnedDownloadBytes: 0,
+      freeDiskBytes: null,
+      canInstall: false,
+      consented: toolGrants.has(`${tool}\0${pluginId}`),
+      probedAt: new Date(0).toISOString()
+    });
+    const engine = {
+      status: vi.fn(async (tool: "claude" | "codex", _refresh?: boolean, pluginId?: string) => status(tool, pluginId)),
+      consentSet: vi.fn(async (tool: string, pluginId: string, granted: boolean) => {
+        if (granted) toolGrants.add(`${tool}\0${pluginId}`);
+      }),
+      consentClearPlugin: vi.fn(async (pluginId: string) => {
+        for (const tool of ["claude", "codex"]) toolGrants.delete(`${tool}\0${pluginId}`);
+      })
+    } as unknown as ExternalToolsEngine;
+    const runtime = createPluginRuntime({
+      getActiveDocument: () => undefined,
+      getSelection: () => ({ objectIds: [], molecules: [] }),
+      externalToolsEngine: engine,
+      appHandoffConsents: {
+        clearPlugin: async (pluginId: string) => { handoffRows.delete(pluginId); },
+        list: async () => [],
+        revoke: async () => []
+      } as never
+    });
+    // The Allow dialog: declines, so a reached dialog ends the call before anything is installed.
+    const presenter: ExternalToolsPresenter = {
+      consent: vi.fn(async () => "declined" as const),
+      install: vi.fn(async (_plugin, current) => current)
+    };
+    runtime.externalTools.attachPresenter(presenter);
+    const plugin = { id: PLUGIN_ID, name: "Installable Test Plugin" };
+    const useTool = () =>
+      runtime.externalTools.install(plugin, { tool: "claude" }, new AbortController().signal);
+
+    const bundled = bundledCopy();
+    runtime.registerPlugin(bundled.manifest, bundled.options);
+    const live = runtime.host.getPlugin(PLUGIN_ID);
+    const { failures } = await loadInstalledPlugins({
+      runtime,
+      fs,
+      origin: ORIGIN,
+      replacements: [bundled as never],
+      createWorker: () => createFakeWorker({ apiVersion: "^0.2.0" }).handle
+    });
+    expect(failures).toHaveLength(1);
+
+    // Before: the id is already allowed, so the bundled copy goes straight through.
+    await expect(useTool()).resolves.toMatchObject({ consented: true });
+    expect(presenter.consent).not.toHaveBeenCalled();
+
+    await uninstallPlugin({
+      runtime,
+      fs,
+      pluginId: PLUGIN_ID,
+      record: failures[0].record,
+      bundledPlugins: [bundled as never],
+      neverRegistered: true
+    });
+
+    // The bundled copy stays registered, and now asks for Allow again.
+    expect(runtime.host.getPlugin(PLUGIN_ID)).toBe(live);
+    expect((await engine.status("claude", true, PLUGIN_ID)).consented).toBe(false);
+    expect(handoffRows.has(PLUGIN_ID)).toBe(false);
+    // Another plugin's grants are untouched.
+    expect(toolGrants.has("claude\0org.chemdraft.other")).toBe(true);
+    expect(handoffRows.has("org.chemdraft.other")).toBe(true);
+    await expect(useTool()).rejects.toMatchObject({ code: "declined" });
+    expect(presenter.consent).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(presenter.consent).mock.calls[0][0]).toMatchObject({ id: PLUGIN_ID });
+
+    // A later compatible package with the same id does not inherit a grant either.
+    const { result } = await installFixture({ fs, runtime, replaces: bundled });
+    expect(result.record.id).toBe(PLUGIN_ID);
+    expect((await engine.status("claude", true, PLUGIN_ID)).consented).toBe(false);
+    await expect(useTool()).rejects.toMatchObject({ code: "declined" });
+    expect(presenter.consent).toHaveBeenCalledTimes(2);
+    // Only the call made before the uninstall got past the Allow step.
+    expect(presenter.install).toHaveBeenCalledTimes(1);
   });
 
   it("treats a corrupt or absent records file as 'nothing installed' rather than failing to start", async () => {
