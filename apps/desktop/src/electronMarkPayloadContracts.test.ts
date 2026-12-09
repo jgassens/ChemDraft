@@ -49,6 +49,7 @@ import {
   ELECTRON_MARK_PAYLOAD_IDS,
   ELECTRON_MARK_PRODUCERS,
   commitModelEdit,
+  drawnAtom,
   drawnAtoms,
   editGuardRefusals,
   editOf,
@@ -67,6 +68,7 @@ import {
   moleculesOf,
   ownerTriple,
   ownerTriples,
+  pointDistance,
   pageObjects,
   regeneratedIdentity,
   runElectronMarkProducer,
@@ -535,18 +537,22 @@ const ADMISSION_CALLBACKS: { readonly [Id in "mol-import" | "cdxml-import"]: Ele
   "mol-import": async ({ angle, fixture }) => {
     const action = "admit the MOL paste";
     const { result } = molPaste(fixture, angle);
+    // The reader's document as it was before the commit, so a normalization that moves a record in
+    // place shows as a difference between drawingBefore and drawingAfter (as the CDXML row does).
+    const before = structuredClone(result.document);
     const { value: commit, returned } = atAdmissionBoundary(() =>
       commitModelEdit("commit the MOL paste", fixture, result.document, preserveChemistry("paste")));
     admissionCaptures.set(captureKey("mol-import admission", angle), { fixture, returned });
-    const installed = lastReturned(returned, action);
-    // The state the commit installs, read from the commit itself (prepareDocumentCommit's `present`,
-    // which MainWindow guards before installing it), not from the boundary's return.
+    const normalized = lastReturned(returned, action);
+    // A model normalization check: the model commit (commitModelEdit, prepareDocumentCommit's carry
+    // then normalize) keeps the document the normalization boundary returned. This row calls the
+    // commit directly; it does not observe MainWindow's paste placement or its installation of the tab.
     const accepted = commit.after;
-    if (accepted !== installed) throw new TypeError(`${action}: the commit installs another document than the boundary returned`);
+    if (accepted !== normalized) throw new TypeError(`${action}: the model commit kept another document than the normalization boundary returned`);
     const refusals = editGuardRefusals(commit);
     const admission: ElectronMarkAdmissionResult = { kind: "admission", harness: "model", action, sessionCalls: returned.length,
       sessionState: refusals.length === 0 ? `committed ${installedState(accepted)}` : `refused: ${refusals.join("; ")}`,
-      drawingBefore: result.document, drawingAfter: accepted };
+      drawingBefore: before, drawingAfter: accepted };
     return admission;
   },
   "cdxml-import": async ({ angle, fixture }) => {
@@ -950,6 +956,33 @@ function expectBaseChargesOf(document: ChemDraftDocument, source: ChemDraftDocum
 // Whole copy and fragment copy: payloads, the drawing unchanged
 // =============================================================================================
 
+// ---------------------------------------------------------------------------------------------
+// Ledger entry fragment-copy-leaves-pair-behind-on-rotated-molecule (stage to be assigned): a fragment
+// Copy of a turned molecule rebuilds the fragment's frame, which moves the drawn O, while the pair
+// keeps its stored page position. The copied pair's offset from the drawn O is compared in page
+// coordinates before and after Copy; 0° is the control.
+// ---------------------------------------------------------------------------------------------
+
+const FRAGMENT_PAIR_DEFECT = "fragment-copy-leaves-pair-behind-on-rotated-molecule";
+/** Today's measured change (px) of the copied pair's offset from the drawn O, at the angles where the defect shows. */
+const FRAGMENT_PAIR_PINS: Readonly<Partial<Record<ElectronMarkAngle, number>>> = { 37: 10.153749004962958, 90: 22.627416997969522, 180: 32 };
+
+const offsetOf = (point: Point, origin: Point): Point => ({ x: point.x - origin.x, y: point.y - origin.y });
+
+/**
+ * The pair's page offset from the drawn E/eo in the source drawing and in the fragment payload, and
+ * how far (px) the pair and the drawn O each moved on the page.
+ */
+function fragmentPairOffsets(capture: ClipboardCapture) {
+  const copied = payloadDocument(capture.payload);
+  const pairBefore = markCenter(markOf(capture.before, "pair")), pairCopied = markCenter(markOf(copied, "pair"));
+  const oBefore = drawnAtom(capture.before, "E", "eo"), oCopied = drawnAtom(copied, "E", "eo");
+  return {
+    before: offsetOf(pairBefore, oBefore), copied: offsetOf(pairCopied, oCopied),
+    pairMoved: pointDistance(pairCopied, pairBefore), oMoved: pointDistance(oCopied, oBefore)
+  };
+}
+
 describe("copy-whole / copy-parts", () => {
   for (const angle of ELECTRON_MARK_ANGLES) {
     registers("copy-whole", "payload-source", "owners", "live-links", "literal-sums", "base-charge", "identity");
@@ -1024,6 +1057,35 @@ describe("copy-whole / copy-parts", () => {
       const { before, payload } = parts();
       expect(markIn(payload.objects, "pair")).toStrictEqual(markOf(before, "pair"));
     });
+
+    it(`copy-parts | ${angle}° | the serialized payload decodes to E and its pair, the pair still linked to E/eo`, () => {
+      const decoded = workflow.parseSelectionClipboardPayload(payloadAt("copy-parts", angle).payload);
+      if (!decoded) throw new TypeError(`copy-parts at ${angle}°: the serialized payload did not decode`);
+      expect(decoded.objects.map(object => object.id)).toStrictEqual(["E", "pair"]);
+      expect(markAtomLink(markIn(decoded.objects, "pair"))).toStrictEqual({ objectId: "E", atomId: "eo" });
+    });
+
+    let pairOffsets: ReturnType<typeof fragmentPairOffsets> | undefined;
+    beforeAll(() => { pairOffsets = fragmentPairOffsets(clipboardAt("copy-parts", angle)); });
+    const offsets = () => {
+      if (!pairOffsets) throw new TypeError(`copy-parts at ${angle}°: the pair offset observation was not built`);
+      return pairOffsets;
+    };
+    if (!FRAGMENT_PAIR_PINS[angle]) {
+      it(`copy-parts | ${angle}° | the copied pair keeps its page offset from the drawn O`, () => {
+        expect(pointDistance(offsets().copied, offsets().before)).toBeLessThanOrEqual(EXACT);
+      });
+    } else {
+      it.fails(`${FRAGMENT_PAIR_DEFECT} | copy-parts | ${angle}° | (${STAGE_TO_BE_ASSIGNED}) | the copied pair keeps its page offset from the drawn O`, () => {
+        expect(pointDistance(offsets().copied, offsets().before)).toBeLessThanOrEqual(EXACT);
+      });
+      // Ledger fragment-copy-leaves-pair-behind-on-rotated-molecule: today's measured drift at this angle. This pin is removed when the defect is fixed.
+      it(`${FRAGMENT_PAIR_DEFECT} | copy-parts | ${angle}° | (${STAGE_TO_BE_ASSIGNED}) | the drawn O moves ${FRAGMENT_PAIR_PINS[angle]} px and the pair stays behind | defect, pinned`, () => {
+        expect(pointDistance(offsets().copied, offsets().before), "the pair's offset from O").toBeCloseTo(FRAGMENT_PAIR_PINS[angle]!, 6);
+        expect(offsets().oMoved, "the drawn O").toBeCloseTo(FRAGMENT_PAIR_PINS[angle]!, 6);
+        expect(offsets().pairMoved, "the pair").toBeLessThanOrEqual(EXACT);
+      });
+    }
 
     it(`copy-parts | ${angle}° | the payload's owners, literal links and sums, base charges and identity (CO)`, () => {
       const { before, payload } = parts();
@@ -1662,7 +1724,10 @@ describe("mol-import / cdxml-import", () => {
       /** lp of A, where the ledger judges it, is left to its own tests. */
       const judged = lonePairPinned(name, "lp", angle) ? ["lp"] : [];
 
-      it(`${label} | ${STAGE_4_REGISTRATION[id]}: one call at the admission boundary, and its returned document is the one installed`, () => {
+      const boundaryCheck = id === "mol-import"
+        ? "its returned document is the one the model commit keeps (a model normalization check, not the desktop's installation)"
+        : "its returned document is the one installed";
+      it(`${label} | ${STAGE_4_REGISTRATION[id]}: one call at the admission boundary, and ${boundaryCheck}`, () => {
         const { admission, capture, imported } = admitted();
         expect(admission.sessionCalls).toBe(1);
         expect(capture.returned[0]).toBe(admission.drawingAfter);
@@ -1708,6 +1773,29 @@ describe("mol-import / cdxml-import", () => {
 // =============================================================================================
 // The suite's own table: exactly the 18 delegated rows, with this suite's callbacks
 // =============================================================================================
+
+describe("literalLinkFailures", () => {
+  /** One page holding E and its pair with the pair's anchor replaced, and a free point mark beside them. */
+  function withPairAnchor(anchor: ElectronMarkObject["anchor"]): ChemDraftDocument {
+    const { molecule, pair } = ethanolWithPair(0);
+    const free = markAt("free", { x: 40, y: 40 }, { markKind: "lone-pair", anchor: { kind: "point", point: { x: 40, y: 40 } } });
+    const document = createEmptyDocument({ pageId: PAGE, now: NOW });
+    document.pages[0]!.objects = [molecule, { ...pair, anchor }, free];
+    return document;
+  }
+
+  it("accepts a lone pair linked to a live atom beside a free point mark", () => {
+    expect(literalLinkFailures(withPairAnchor({ kind: "atom", objectId: "E", atomId: "eo" }))).toStrictEqual([]);
+  });
+
+  it("reports an atom anchor without an atomId, even on a lone pair that adds nothing to the sums", () => {
+    expect(literalLinkFailures(withPairAnchor({ kind: "atom", objectId: "E" }))).toStrictEqual([`${PAGE}/pair has an atom anchor without an atomId`]);
+  });
+
+  it("reports an atom anchor without an objectId", () => {
+    expect(literalLinkFailures(withPairAnchor({ kind: "atom", atomId: "eo" }))).toStrictEqual([`${PAGE}/pair has an atom anchor without an objectId`]);
+  });
+});
 
 describe("the payload suite and ELECTRON_MARK_PRODUCERS", () => {
   it("runs exactly the 18 delegated payload entries at 0°, 37°, 90° and 180°, each of the payload family on the model harness", () => {

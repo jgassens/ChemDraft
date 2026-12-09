@@ -471,6 +471,13 @@ export function literalLinkFailures(document: ChemDraftDocument): string[] {
     const sums = new Map<string, { charge: number; radicals: number }>();
     for (const object of page.objects) {
       if (object.type !== "electron-mark") continue;
+      const anchor = object.anchor;
+      // An atom anchor must name both its molecule and its atom: one without either links nothing,
+      // and a lone pair (which adds nothing to the sums) would otherwise slip through unchecked.
+      if (anchor.kind === "atom" && (anchor.objectId === undefined || anchor.atomId === undefined)) {
+        failures.push(`${page.id}/${object.id} has an atom anchor without ${anchor.objectId === undefined ? "an objectId" : "an atomId"}`);
+        continue;
+      }
       const link = markAtomLink(object);
       if (!link) continue;
       const host = molecules.get(link.objectId);
