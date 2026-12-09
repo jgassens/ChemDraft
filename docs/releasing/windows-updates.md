@@ -20,6 +20,15 @@ The save must come first, because on Windows the updater ends the process itself
 skips the normal quit path. If the save fails, the update stops and the app stays open. See
 `apps/desktop/src/appUpdates.ts`.
 
+If the installer never starts (its UAC prompt is cancelled, or Windows refuses to run it), ChemDraft
+reports that the update could not be installed and keeps running with its window and document as they
+were. The next check, File > Check for Updates… or the next daily one, offers the update again. The
+plugin's own `check` installs a hook that hides every window and drops every native handle *before*
+it launches the installer, which left ChemDraft running with no window when the launch failed
+(1.2.3 to 1.2.4, all-users, UAC cancelled: os error 1223). ChemDraft therefore answers `check`
+itself with a hook that does nothing before the launch (`apps/desktop/src-tauri/src/app_update_install.rs`),
+and the webview also shows and focuses its window after any failed install.
+
 ## Which builds update
 
 - **Only the released app.** It is built from `main`, or with `CHEMDRAFT_STABLE_BUILD=1`, and has
@@ -50,6 +59,8 @@ for installation, uninstallation, and **every update**, including updates accept
 On a normal unelevated launch it requests UAC elevation; a standard user sees an **admin-credentials
 UAC prompt** and needs an administrator to supply credentials. Passive mode does not suppress UAC.
 If credentials are unavailable, choose Later and ask the machine administrator to deploy the update.
+Cancelling the UAC prompt is safe too: ChemDraft reports `The operation was canceled by the user.
+(os error 1223)`, stays open with the document, and offers the update again at the next check.
 
 For silent deployment, run this from an **elevated prompt**:
 
