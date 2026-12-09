@@ -506,6 +506,8 @@ produce logs without alerts or status errors, do not advance the successful-chec
 manual Check still reports failures. Also launch without official plugins and use the web preview:
 neither makes an automatic request. Include a long-running session across the daily interval.
 
+- **Plugin Manager, plugin that cannot load (macOS and Windows):** launch with an installed plugin that cannot load (for example one that needs a newer plugin API): Plugin Manager lists it with **Could not load:** and the reason, and no toggle; **Uninstall** removes it, a bundled plugin with the same id stays enabled, and the same id then installs again.
+
 ## Plugin 3D chemistry (macOS and Windows)
 
 With a plugin that declares `chemistry.compute`, embed a two-component complex, arrange and minimize
