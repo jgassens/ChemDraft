@@ -42,6 +42,10 @@ function ruleIndex(selector: string): number {
   return css.search(new RegExp(`(?:^|\\n)${escaped}\\s*\\{`));
 }
 
+/** The rule that keeps the status to one line while a panel sits over the row's upper lines. */
+const PANEL_OPEN_STATUS = ".app-shell:has(> .recognition-progress, > .workspace > .open-warnings-list, "
+  + "> .workspace > .patch-review-tray, > .workspace > .analyzer-notice) .status-message";
+
 const LONG_REFUSAL = "Cannot build the crystal: the allene's axial stereo is drawn with wedges on both ends, "
   + "which leaves its configuration undefined. Redraw the wedges on one end only, or clear them with "
   + "Clean Up Stereo, then run Crystal Builder again; the structure has not been changed.";
@@ -78,8 +82,10 @@ describe("a long status in the status row", () => {
     expect(status).toContain("-webkit-line-clamp: 3;");
     // A long word (a path, an identifier) breaks rather than running past the chip.
     expect(status).toContain("overflow-wrap: anywhere;");
-    // A wrapped status reads as a paragraph, not a strip across a wide window.
-    expect(status).toMatch(/max-width: 100ch;/);
+    // It wraps only at the row's own width: a cap of its own (100ch once) wrapped a medium status
+    // needlessly in a wide window, and the 3D workspace status always to two lines.
+    expect(status).not.toMatch(/(^|[ ;])max-width:/);
+    expect(css).not.toMatch(/100ch/);
     // The wrap overrides the nowrap the status shares with the modifier hint: same specificity, so it
     // has to come later in the file.
     expect(ruleIndex(".status-message")).toBeGreaterThan(ruleIndex(".status-message,\n.status-modifier-hint"));
@@ -104,9 +110,42 @@ describe("a long status in the status row", () => {
     const handoff = cssRule(".status-message:has(> .status-message-line)");
     expect(handoff).toContain("display: block;");
     expect(handoff).toContain("-webkit-line-clamp: none;");
-    expect(handoff).toContain("max-width: none;");
+    expect(handoff).not.toMatch(/(^|[ ;])max-width:/);
     expect(handoff).toContain("white-space: nowrap;");
     expect(cssRule(".status-message-line")).toMatch(/display: block;.*overflow: hidden;.*text-overflow: ellipsis;/);
+  });
+
+  // The open warnings list, the proposals tray (and the pending-proposals badge, same class), an
+  // analyzer's refusal notice and the recognition progress card sit at bottom: 28px, drawn over the
+  // row. A status wrapped up under one of them lost its start, and in a narrow window carried the
+  // warnings count up into the open list; the build stamp went under the progress card.
+  it.each([
+    ["the open warnings list", "> .workspace > .open-warnings-list"],
+    ["the plugin proposals tray or badge", "> .workspace > .patch-review-tray"],
+    ["an analyzer notice", "> .workspace > .analyzer-notice"],
+    ["the recognition progress card", "> .recognition-progress"]
+  ])("keeps the status to one line while %s is open", (_panel, relative) => {
+    expect(PANEL_OPEN_STATUS).toContain(relative);
+    const oneLine = cssRule(PANEL_OPEN_STATUS);
+    expect(oneLine).toContain("display: block;");
+    expect(oneLine).toContain("-webkit-line-clamp: none;");
+    expect(oneLine).toContain("white-space: nowrap;");
+    expect(oneLine).not.toMatch(/(^|[ ;])(max-width|height|max-height|line-height|font(-size)?|padding):/);
+    // More specific than the wrap, so it wins wherever it sits; the shared rule still truncates it.
+    expect(ruleIndex(PANEL_OPEN_STATUS)).toBeGreaterThan(ruleIndex(".status-message"));
+    expect(cssRule(".status-message,\n.status-modifier-hint")).toMatch(/overflow: hidden;.*text-overflow: ellipsis;/);
+  });
+
+  it("puts each bottom panel's own rule at the offset the one-line status leaves clear", () => {
+    expect(cssRule(".open-warnings-list")).toContain("bottom: 28px;");
+    expect(cssRule(".patch-review-tray")).toContain("bottom: 28px;");
+    expect(cssRule(".analyzer-notice")).toContain("bottom: 28px;");
+    expect(cssRule(".recognition-progress")).toContain("bottom: 28px;");
+  });
+
+  it("nests the status row where the one-line rule looks for it", () => {
+    const status = container.querySelector<HTMLElement>("[data-status-message]")!;
+    expect(status.closest(".app-shell > .workspace > .status-row")).not.toBeNull();
   });
 
   it("grows upward from the bottom of the workspace without moving the canvas", () => {

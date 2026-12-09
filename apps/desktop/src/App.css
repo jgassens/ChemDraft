@@ -6374,16 +6374,29 @@ textarea:focus-visible,
    and their end has to be readable. It shows in full up to three lines, then ends in an ellipsis; the
    full text stays in its title tooltip. The row is anchored to the bottom of the workspace, over the
    canvas, so a wrapped status grows upward and moves nothing. A short status is still one line, the
-   same chip. The width is capped near 100 characters, so a wrapped status reads as a paragraph rather
-   than a strip across a wide window. Overrides the shared rule's nowrap above. */
+   same chip. It wraps only at the row's own width, with no cap of its own, so a status that fits the
+   row stays one line. Overrides the shared rule's nowrap above. */
 .status-message {
   pointer-events: auto;
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
-  max-width: 100ch;
   white-space: normal;
   overflow-wrap: anywhere;
+}
+
+/* The panels that sit just above the status row, at bottom: 28px and drawn over it: the open warnings
+   list, the plugin proposals tray (or the pending-proposals badge, same class), an analyzer's refusal
+   notice, and the recognition progress card (fixed to the window's bottom right, a direct child of the
+   shell). While any of them shows, a wrapped status would run up under it, hiding the start of the
+   message, and in a narrow window carry the warnings count up into the open list. So the status keeps
+   to one line, truncating with an ellipsis as it did before the wrap, and the count, the hint and the
+   build stamp stay where they were; the full text is still in the tooltip. A handoff status's own
+   layout (below) sets the same values, so it is unchanged. */
+.app-shell:has(> .recognition-progress, > .workspace > .open-warnings-list, > .workspace > .patch-review-tray, > .workspace > .analyzer-notice) .status-message {
+  display: block;
+  -webkit-line-clamp: none;
+  white-space: nowrap;
 }
 
 /* A handoff status comes as separate lines (MainWindow): those keep their own layout, every line shown,
@@ -6391,7 +6404,6 @@ textarea:focus-visible,
 .status-message:has(> .status-message-line) {
   display: block;
   -webkit-line-clamp: none;
-  max-width: none;
   white-space: nowrap;
 }
 

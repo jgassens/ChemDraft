@@ -108,6 +108,28 @@ describe("status row", () => {
     expect(cssRule(".open-warnings-button")).toMatch(/flex: 0 0 auto;/);
   });
 
+  // The open warnings list sits at bottom: 28px over the row. A status wrapped up under it lost its
+  // start, and in a narrow window carried the warnings count up into the list. While it is open the
+  // status keeps to one line (App.css); that rule finds the list as a child of the workspace, which
+  // is the status row's own parent, under the app shell.
+  it("keeps the status to one line while the warnings list is open, nothing under the list", async () => {
+    const button = container.querySelector<HTMLButtonElement>("[data-open-warnings-button]")!;
+    await act(async () => {
+      button.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
+    });
+    const list = container.querySelector<HTMLElement>("[data-open-warnings-list]");
+    expect(list).not.toBeNull();
+    expect(list!.matches(".app-shell > .workspace > .open-warnings-list")).toBe(true);
+    const row = container.querySelector<HTMLElement>("[data-status-row]")!;
+    expect(row.matches(".app-shell > .workspace > .status-row")).toBe(true);
+    expect(row.parentElement).toBe(list!.parentElement);
+    const oneLine = cssRule(".app-shell:has(> .recognition-progress, > .workspace > .open-warnings-list, "
+      + "> .workspace > .patch-review-tray, > .workspace > .analyzer-notice) .status-message");
+    expect(oneLine).toMatch(/display: block;.*-webkit-line-clamp: none;.*white-space: nowrap;/);
+    // No width cap on the status: it wraps, when it may, only at the row's own width.
+    expect(cssRule(".status-message")).not.toMatch(/(^|[ ;])max-width:/);
+  });
+
   it("lets clicks through the row to the canvas, except on the warnings count and the stamp", () => {
     // The row spans the bottom of the workspace above the canvas; only the count (a button) and the
     // stamp (for its tooltip) take the pointer.

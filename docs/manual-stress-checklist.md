@@ -2371,6 +2371,8 @@ status, no empty chip shows. Check on Windows and both macOS builds, at 100% and
 
 Long status (macOS and Windows, 1.2.5): a long plugin refusal in the status bar (Mark Connection Points on a carboxylic-acid carbon; Crystal Builder's allene stereo refusal) is readable in full up to three lines, wrapping upward without moving the canvas, then ends in an ellipsis with the full text in its tooltip; a short status is still one line.
 
+Long status with a panel open (macOS and Windows, 1.2.5): with that long status showing, open the warnings list (open a file with warnings, click the count): the status stays one line, ending in an ellipsis, and nothing overlaps — the list does not cover the status, and the warnings count, the modifier hint and the build stamp stay in the row, not under the list. The same with the proposals badge, an analyzer notice or the recognition progress card showing. Close the list: the status wraps again. In a wide window a medium status that fits the row is one line, and the 3D workspace status is one line.
+
 ## Typed element symbols become atoms (macOS and Windows, 1.2.3)
 
 Beside a drawn ligand, take the Text tool, click empty canvas, type `Zn`, click away: it becomes a
