@@ -162,10 +162,8 @@ function pointerRow(driverId: string, kind: "object" | "page", proveOpen: (host:
       expectReleased(host, held.gesture!.pointerId, "any");
       const absent = held.previewSelector ? [held.previewSelector] : [];
       if (!readout) expectQuiet(host, { absent });
-      else {
-        expect(host.container.querySelector(readout.selector)?.getAttribute("aria-label")).toBe(readout.label);
-        expectQuiet(host, { readouts: "ignore", absent: [...absent, '[data-object-resize-readout="true"]'] });
-      }
+      // The readout's own presence is not asserted: a real timer removes it after release.
+      else expectQuiet(host, { readouts: "ignore", absent: [...absent, '[data-object-resize-readout="true"]'] });
     }
   };
 }
@@ -300,7 +298,10 @@ describe.each(SESSION_PLATFORMS)("assistant request write during an open session
       async close(host) {
         await palette(PALETTE_COMMAND_COMMIT_EVENT, "#0000ff");
         expect(bondColor(host.document())).toBe("#0000ff");
-        expect(host.status()).toBe("Updated bond color for 1 molecule");
+        // The queued write may land before this read, so the status is not read here: the commit is proved
+        // by the bond color and the Undo now available; the walk pins its label under the request's, and
+        // the final status is read after the write has landed.
+        expect(host.canUndo()).toBe(true);
       },
       checkSession(sessionOnly, doc0) {
         expect(bondColor(sessionOnly)).toBe("#0000ff");
