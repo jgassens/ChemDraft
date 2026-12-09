@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { wheelDeltaToZoomFactor } from "@chemdraft/viewport-engine";
 import { documentZoomCenterAnchor } from "./documentZoom";
-import { applyDocumentZoomAnchorLayout, documentZoomAnchorLayout } from "./zoomAnchor";
+import { applyDocumentZoomAnchorLayout, documentZoomAnchorLayout, documentZoomFitTranslate } from "./zoomAnchor";
 
 // `.page-stage` in App.css: the page centred horizontally and at the top, inside 44px/68px/76px
 // padding (76px top and 100px left with rulers), with a 900x1180 minimum. The board's translate
@@ -276,30 +276,6 @@ describe("zoom about the visible centre (buttons, menu, typed values)", () => {
     expect(pointAtCenter(state).y).toBeCloseTo(PAGE.height / 2, 6);
   });
 
-  it("typing 25% then 400% from 100% keeps the page point that was at the centre", () => {
-    let state: State = { scale: 1, scroll: { x: 0, y: 0 }, translate: { x: 0, y: 0 } };
-    const before = pointAtCenter(state);
-    for (const scale of [0.25, 4]) {
-      state = zoom(view, state, scale, "center", documentZoomCenterAnchor(visible, pageRect(view, state)));
-      expect(pointAtCenter(state).x).toBeCloseTo(before.x, 6);
-      expect(pointAtCenter(state).y).toBeCloseTo(before.y, 6);
-    }
-  });
-
-  it("keeps the visible centre's page point at the centre for typed values from a scrolled view", () => {
-    for (const percent of [25, 50, 75, 100, 200, 400]) {
-      let state: State = { scale: 2, scroll: { x: 700, y: 1200 }, translate: { x: 0, y: 0 } };
-      const page = pageRect(view, state);
-      const anchor = documentZoomCenterAnchor(visible, page);
-      expect(anchor).toEqual(center);
-      const point = { x: (center.x - page.left) / 2, y: (center.y - page.top) / 2 };
-      state = zoom(view, state, percent / 100, "center", anchor);
-      const at = clientOf(view, state, point);
-      expect(Math.abs(at.x - center.x), `${percent}%`).toBeLessThanOrEqual(0.5);
-      expect(Math.abs(at.y - center.y), `${percent}%`).toBeLessThanOrEqual(0.5);
-    }
-  });
-
   it("uses the page's middle on an axis where none of the page is visible", () => {
     // Off to the right of the view horizontally; vertically the centre is on the page and stays.
     const page = { left: CANVAS.left + 2000, top: CANVAS.top + 100, width: 204, height: 264 };
@@ -308,7 +284,83 @@ describe("zoom about the visible centre (buttons, menu, typed values)", () => {
     const above = { left: CANVAS.left + 300, top: CANVAS.top - 100, width: 204, height: 264 };
     expect(documentZoomCenterAnchor(visible, above)).toEqual({ x: center.x, y: CANVAS.top + 82 });
   });
+
+  it("typing 25% from 100% puts the page back at its resting place, then 400% lands on its middle", () => {
+    let state: State = { scale: 1, scroll: { x: 0, y: 0 }, translate: { x: 0, y: 0 } };
+    state = zoom(view, state, 0.25, "center", documentZoomCenterAnchor(visible, pageRect(view, state)));
+    // Scroll only, as before the pointer anchoring: a page that fits sits centred, at the top.
+    expect(state).toEqual({ scale: 0.25, scroll: { x: 0, y: 0 }, translate: { x: 0, y: 0 } });
+    const resting = pageRect(view, state);
+    expect(resting.left + resting.width / 2).toBeCloseTo(center.x, 6);
+    state = zoom(view, state, 4, "center", documentZoomCenterAnchor(visible, resting));
+    expect(state.translate).toEqual({ x: 0, y: 0 });
+    expect(pointAtCenter(state).x).toBeCloseTo(PAGE.width / 2, 6);
+    expect(pointAtCenter(state).y).toBeCloseTo(PAGE.height / 2, 6);
+  });
+
+  it("keeps the visible centre's page point at the centre for typed values from a scrolled view, wherever scrolling can", () => {
+    for (const percent of [25, 50, 75, 100, 200, 400]) {
+      let state: State = { scale: 2, scroll: { x: 700, y: 1200 }, translate: { x: 0, y: 0 } };
+      const page = pageRect(view, state);
+      const anchor = documentZoomCenterAnchor(visible, page);
+      expect(anchor).toEqual(center);
+      const point = { x: (center.x - page.left) / 2, y: (center.y - page.top) / 2 };
+      state = zoom(view, state, percent / 100, "center", anchor);
+      expect(state.translate, `${percent}%`).toEqual({ x: 0, y: 0 });
+      const at = clientOf(view, state, point), after = pageRect(view, state);
+      // A page wider/taller than the view scrolls the point back to the centre; a page that fits
+      // horizontally rests centred, and one that fits vertically keeps its middle in view.
+      if (after.width > view.width) expect(Math.abs(at.x - center.x), `${percent}%`).toBeLessThanOrEqual(0.5);
+      else expect(after.left + after.width / 2, `${percent}%`).toBeCloseTo(center.x, 6);
+      if (after.height > view.height) expect(Math.abs(at.y - center.y), `${percent}%`).toBeLessThanOrEqual(0.5);
+      else {
+        expect(after.top + after.height / 2, `${percent}%`).toBeGreaterThanOrEqual(CANVAS.top);
+        expect(after.top + after.height / 2, `${percent}%`).toBeLessThanOrEqual(CANVAS.top + view.height);
+      }
+    }
+  });
+
+  for (const rulers of [false, true]) {
+    it(`takes a pointer zoom's translate back to 0 and re-centres a page that fits${rulers ? ", rulers shown" : ""}`, () => {
+      const wide = { width: 1600, height: 1000, rulers };
+      const wideVisible = rulers
+        ? { left: CANVAS.left + 32, top: CANVAS.top + 32, width: wide.width - 32, height: wide.height - 32 }
+        : { ...CANVAS, width: wide.width, height: wide.height };
+      const corner = { x: CANVAS.left + 120, y: CANVAS.top + 110 };
+      // Each centre command from an off-centre page: Zoom In, Zoom Out, a typed value, Actual Size
+      // at the scale already shown.
+      for (const [from, to] of [[0.25, 0.5], [0.5, 0.25], [0.25, 0.75], [1, 1]] as const) {
+        let state: State = { scale: from * 1.6, scroll: { x: 0, y: 0 }, translate: { x: 0, y: 0 } };
+        state = zoom(wide, state, from, { point: corner }, corner);
+        expect(state.translate.x).not.toBe(0);
+        state = zoom(wide, state, to, "center", documentZoomCenterAnchor(wideVisible, pageRect(wide, state)));
+        const label = `${from} → ${to}`;
+        expect(state.translate, label).toEqual({ x: 0, y: 0 });
+        const page = pageRect(wide, state);
+        expect(page.left + page.width / 2, label).toBeCloseTo(wideVisible.left + wideVisible.width / 2, 6);
+        // Back at rest: no reach shift, so no scrollbar while the whole page is in view.
+        expect(stage(wide, to, state.translate), label).toMatchObject({ reachX: 0, reachY: 0 });
+        expect(maxScroll(wide, state).x, label).toBe(0);
+      }
+    });
+  }
 });
+
+describe("documentZoomFitTranslate (window resize)", () => {
+  const translate = { translateX: -240, translateY: 75 };
+  it("sets the translate back to 0 on each axis where the page fits the visible area", () => {
+    expect(documentZoomFitTranslate({ width: 400, height: 500 }, { width: 1000, height: 700 }, translate))
+      .toEqual({ translateX: 0, translateY: 0 });
+    expect(documentZoomFitTranslate({ width: 400, height: 900 }, { width: 1000, height: 700 }, translate))
+      .toEqual({ translateX: 0, translateY: 75 });
+    expect(documentZoomFitTranslate({ width: 1400, height: 500 }, { width: 1000, height: 700 }, translate))
+      .toEqual({ translateX: -240, translateY: 0 });
+  });
+  it("keeps it where the page is larger than the visible area", () => {
+    expect(documentZoomFitTranslate({ width: 1400, height: 900 }, { width: 1000, height: 700 }, translate)).toEqual(translate);
+  });
+});
+
 
 describe("documentZoomAnchorLayout without layout", () => {
   it("scrolls by the whole shift when nothing has a laid-out size", () => {

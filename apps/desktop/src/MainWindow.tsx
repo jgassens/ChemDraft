@@ -66,7 +66,7 @@ import { onPerfStarted, perfCanvasReady, perfHook, perfProbe, startPerfProbe, na
 import { assistantDocumentContentUnchanged, registerAssistantHistoryPort, type AssistantHistoryPort } from "./assistant/historyPort";
 import { getAssistantTransactions } from "./assistant/assistantTransaction";
 import { documentZoomCenterAnchor, documentZoomScaleForCommand, documentZoomStepScale, documentZoomVisibleRect, normalizeDocumentZoomRange } from "./documentZoom";
-import { applyDocumentZoomAnchorLayout, documentZoomAnchorLayout } from "./zoomAnchor";
+import { applyDocumentZoomAnchorLayout, documentZoomAnchorLayout, useDocumentZoomFitReset } from "./zoomAnchor";
 import { broadcastToolsetZoom, listenForToolsetZoomRequests } from "./window-manager";
 import { acquireNativeUtilitySuspension } from "./nativeUtilitySuspension";
 import { onFileDialogRefused } from "./fileDialogGuard";
@@ -211,6 +211,7 @@ import {
   createRulerRenderState,
   createViewportState,
   inchRulerUnit,
+  restingViewport,
   setViewportScale,
   viewportCssVars,
   wheelDeltaToZoomFactor,
@@ -4336,6 +4337,7 @@ export function MainWindow({
       : { x: 0, y: 0 };
     zoomCanvasAtClientPoint(nextScale, center, rulersVisible ? RULER_THICKNESS : 0);
   }, [rulersVisible, zoomCanvasAtClientPoint]);
+  useDocumentZoomFitReset(canvasRegionRef, pageRef, rulersVisible ? RULER_THICKNESS : 0, viewportRef, setViewport);
 
   const zoomCanvasFromWheelEvent = useCallback((event: Pick<globalThis.WheelEvent, "clientX" | "clientY" | "ctrlKey" | "deltaY" | "metaKey">) => {
     if (!shouldUseViewportWheelZoom(event)) {
@@ -11325,7 +11327,7 @@ export function MainWindow({
             documentTabSnapshotsRef.current.set(id, {
               history, file: openedDocumentRenumberedObjectIds(opened, resolved.document)
                 ? { ...restoredDocumentFileState(session), dirty: true } : restoredDocumentFileState(session),
-              viewport: session.view?.viewport ?? createViewportState(),
+              viewport: session.view ? restingViewport(session.view.viewport) : createViewportState(),
               scrollLeft: session.view?.scrollLeft ?? 0, scrollTop: session.view?.scrollTop ?? 0, parts: [],
               warnings: reports.warnings,
               saveWarnings: reports.saveWarnings,
@@ -11427,7 +11429,7 @@ export function MainWindow({
         return {
           ...buildDocumentSessionEnvelope(createDocumentSessionSource(tabDocument), file, displayName, documentIsBlank(tabDocument)),
           pristine: !nonPristineTabsRef.current.has(tab.id),
-          view: { viewport: snapshot.viewport, scrollLeft: snapshot.scrollLeft, scrollTop: snapshot.scrollTop },
+          view: { viewport: restingViewport(snapshot.viewport), scrollLeft: snapshot.scrollLeft, scrollTop: snapshot.scrollTop },
           openWarnings,
           saveWarnings: snapshot.saveWarnings,
           nativeDocumentVersions: tabDocument.formatVersion || tabDocument.minAppVersion ? {

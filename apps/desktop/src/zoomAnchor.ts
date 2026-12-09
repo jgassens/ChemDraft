@@ -1,5 +1,6 @@
+import { useEffect, type Dispatch, type SetStateAction } from "react";
 import { resolveZoomAnchor, type Point } from "@chemdraft/viewport-engine";
-import { documentZoomCenterScroll, type DocumentZoomClientRect } from "./documentZoom";
+import { documentZoomCenterScroll, documentZoomVisibleRect, type DocumentZoomClientRect } from "./documentZoom";
 
 /** What the zoom fix-up reads from the scrolling canvas (`.canvas-region`). */
 export interface DocumentZoomScrollBox {
@@ -11,7 +12,10 @@ export interface DocumentZoomScrollBox {
   clientHeight: number;
 }
 
-/** Wheel/pinch: keep the point under the pointer. Buttons, menu, keys: bring it to the visible centre. */
+/**
+ * Wheel/pinch: keep the point under the pointer (scroll, then the translate). Buttons, menu, keys:
+ * bring it to the visible centre by scrolling only, with the translate back at 0.
+ */
 export type DocumentZoomAnchorTarget = { point: Point } | { visible: DocumentZoomClientRect };
 
 /**
@@ -33,6 +37,11 @@ export interface DocumentZoomStage {
  * element (the canvas's scroll size bounds the scroll when there is no stage). See
  * resolveZoomAnchorAxis for why a translate is needed at all.
  *
+ * Only a pointer zoom (wheel, pinch) uses the translate: the point under the pointer has to stay
+ * there even where scrolling cannot carry it. A zoom about the visible centre (buttons, menu, typed
+ * values, keys) scrolls only, as it always did, and sets the translate back to 0, so the page
+ * returns to its resting place (centred while it fits) after any earlier pointer zoom.
+ *
  * The scroll returned is measured from the stage's own origin, not the canvas's: the stage moves by
  * its reach shift (App.css, `.page-stage`), which depends on the translate, so the canvas scroll is
  * only known once the new translate is laid out. applyDocumentZoomAnchorLayout does that.
@@ -45,24 +54,76 @@ export function documentZoomAnchorLayout(
   target: DocumentZoomAnchorTarget,
   translate: { translateX: number; translateY: number }
 ): { scrollLeft: number; scrollTop: number; translateX: number; translateY: number } {
-  let to: Point;
-  if ("point" in target) {
-    to = target.point;
-  } else {
-    const shift = documentZoomCenterScroll(page, focal, target.visible);
-    to = { x: focal.x - shift.x, y: focal.y - shift.y };
+  const scroll = { x: canvas.scrollLeft - (stage?.offsetLeft ?? 0), y: canvas.scrollTop - (stage?.offsetTop ?? 0) };
+  const maxScroll = {
+    x: scrollRange(stage?.offsetWidth || canvas.scrollWidth, canvas.clientWidth),
+    y: scrollRange(stage?.offsetHeight || canvas.scrollHeight, canvas.clientHeight)
+  };
+  if ("visible" in target) {
+    // Where the page and the anchored point sit with the translate taken off at the same scroll:
+    // the translate moves the page by +translate, independent of the scroll.
+    const resting = { ...page, left: page.left - translate.translateX, top: page.top - translate.translateY };
+    const shift = documentZoomCenterScroll(resting,
+      { x: focal.x - translate.translateX, y: focal.y - translate.translateY }, target.visible);
+    // Scroll only: the browser would clamp to the same range.
+    return {
+      scrollLeft: Math.min(Math.max(scroll.x + shift.x, 0), Math.max(0, maxScroll.x)),
+      scrollTop: Math.min(Math.max(scroll.y + shift.y, 0), Math.max(0, maxScroll.y)),
+      translateX: 0,
+      translateY: 0
+    };
   }
   const next = resolveZoomAnchor({
-    focal,
-    target: to,
-    scroll: { x: canvas.scrollLeft - (stage?.offsetLeft ?? 0), y: canvas.scrollTop - (stage?.offsetTop ?? 0) },
-    maxScroll: {
-      x: scrollRange(stage?.offsetWidth || canvas.scrollWidth, canvas.clientWidth),
-      y: scrollRange(stage?.offsetHeight || canvas.scrollHeight, canvas.clientHeight)
-    },
-    translate: { x: translate.translateX, y: translate.translateY }
+    focal, target: target.point, scroll, maxScroll, translate: { x: translate.translateX, y: translate.translateY }
   });
   return { scrollLeft: next.scroll.x, scrollTop: next.scroll.y, translateX: next.translate.x, translateY: next.translate.y };
+}
+
+/**
+ * The translate with each axis on which the page fits the visible area set back to 0, so the page
+ * returns to its resting place there (centred horizontally). Used when the window is resized: a
+ * pointer zoom that ended with the page fitting keeps its translate (the anchor must hold), but it
+ * should not outlive the next change of window size. Axes where the page does not fit keep theirs.
+ */
+export function documentZoomFitTranslate(
+  page: { width: number; height: number },
+  visible: { width: number; height: number },
+  translate: { translateX: number; translateY: number }
+): { translateX: number; translateY: number } {
+  return {
+    translateX: page.width <= visible.width ? 0 : translate.translateX,
+    translateY: page.height <= visible.height ? 0 : translate.translateY
+  };
+}
+
+/**
+ * On a window resize, set the page translate back to 0 on each axis where the page now fits the
+ * visible area (documentZoomFitTranslate). Window resizes only, not canvas resizes: a scrollbar the
+ * reach shift adds or removes after a pointer zoom resizes the canvas and must not undo the anchor.
+ */
+export function useDocumentZoomFitReset<V extends { translateX: number; translateY: number }>(
+  canvasRef: { readonly current: HTMLElement | null },
+  pageRef: { readonly current: HTMLElement | null },
+  rulerInset: number,
+  viewportRef: { current: V },
+  setViewport: Dispatch<SetStateAction<V>>
+): void {
+  useEffect(() => {
+    const reset = () => {
+      const canvas = canvasRef.current, page = pageRef.current, current = viewportRef.current;
+      if (!canvas || !page || (current.translateX === 0 && current.translateY === 0)) return;
+      const pageRect = page.getBoundingClientRect();
+      const visible = documentZoomVisibleRect(canvas.getBoundingClientRect(), canvas, rulerInset);
+      const next = documentZoomFitTranslate(pageRect, visible, current);
+      if (next.translateX === current.translateX && next.translateY === current.translateY) return;
+      setViewport((latest) => {
+        viewportRef.current = { ...latest, ...documentZoomFitTranslate(pageRect, visible, latest) };
+        return viewportRef.current;
+      });
+    };
+    window.addEventListener("resize", reset);
+    return () => window.removeEventListener("resize", reset);
+  }, [canvasRef, pageRef, rulerInset, viewportRef, setViewport]);
 }
 
 /**

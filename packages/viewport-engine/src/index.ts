@@ -223,6 +223,16 @@ export function resolveZoomAnchor(input: ZoomAnchorInput): { scroll: Point; tran
   return { scroll: { x: x.scroll, y: y.scroll }, translate: { x: x.translate, y: y.translate } };
 }
 
+/**
+ * The viewport with its page translate back at 0: the page's resting place (centred horizontally
+ * while it fits the window). The translate only holds a pointer zoom's anchor for the moment; it is
+ * not a view setting, so the session file stores and restores this, never an off-centre page.
+ * Returns the same object when the translate is already 0.
+ */
+export function restingViewport<V extends { translateX: number; translateY: number }>(viewport: V): V {
+  return viewport.translateX === 0 && viewport.translateY === 0 ? viewport : { ...viewport, translateX: 0, translateY: 0 };
+}
+
 export function wheelDeltaToZoomFactor(deltaY: number, sensitivity = 0.002): number {
   return Math.exp(-deltaY * sensitivity);
 }
