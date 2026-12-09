@@ -1,4 +1,5 @@
 mod app_handoff;
+mod app_update_install;
 #[cfg(target_os = "linux")]
 mod appimage_dialogs;
 #[cfg(target_os = "linux")]
@@ -1537,9 +1538,9 @@ pub fn run() {
 
     // Windows app updates: a signed manifest on main (`plugins.updater` in tauri.windows.conf.json)
     // and a signed NSIS installer. The webview drives the flow, and only a stable build ever checks;
-    // see docs/releasing/windows-updates.md.
+    // see docs/releasing/windows-updates.md. Wrapped so a cancelled UAC prompt leaves the window.
     #[cfg(windows)]
-    let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+    let builder = builder.plugin(app_update_install::updater_plugin());
 
     // Only macOS has an app-wide menu bar. Elsewhere an app-wide Tauri menu is attached to EVERY
     // window, which subclasses each palette/popover with muda's menu proc; see `install_app_menu`
