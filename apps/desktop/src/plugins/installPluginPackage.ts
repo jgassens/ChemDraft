@@ -708,12 +708,41 @@ export async function loadInstalledPlugins(options: {
       installed.push({ record, manifest, descriptor });
     } catch (cause: unknown) {
       descriptor?.deactivate?.();
-      // One broken install must not stop the others, or the app, from starting.
-      failures.push({ record, message: cause instanceof Error ? cause.message : String(cause) });
+      // One broken install must not stop the others, or the app, from starting. The failure keeps the
+      // manifest when one was read, so the manager can list the record by name, say why it did not load,
+      // and offer Uninstall; nothing about it was registered.
+      const message = cause instanceof Error ? cause.message : String(cause);
+      failures.push({
+        record,
+        message,
+        manifest,
+        reason: unloadableInstallReason(manifest, hostApiVersion) ?? message
+      });
     }
   }
 
   return { installed, failures };
+}
+
+/**
+ * The short reason the manager shows for an install whose manifest names a plugin API this build does
+ * not provide. The worker handshake is what actually refused it; this only words it for a person.
+ */
+function unloadableInstallReason(manifest: PluginManifest | undefined, hostApiVersion: string): string | undefined {
+  if (!manifest || isPluginApiVersionCompatible(manifest.apiVersion, hostApiVersion)) return undefined;
+  const declared = manifest.apiVersion.trim().replace(/^[\^~=]/, "");
+  let newer: boolean | undefined;
+  try {
+    newer = comparePluginVersions(declared, hostApiVersion) > 0;
+  } catch {
+    // Not a version this build can read; name it as declared.
+  }
+  if (newer === undefined) {
+    return `Declares plugin API "${manifest.apiVersion}"; this ChemDraft supports ${hostApiVersion}.`;
+  }
+  return newer
+    ? `Needs plugin API ${declared}; this ChemDraft supports ${hostApiVersion}.`
+    : `Built for plugin API ${declared}; this ChemDraft supports ${hostApiVersion}.`;
 }
 
 /**
@@ -807,9 +836,34 @@ export interface InstalledPluginCatalogEntry {
   descriptor: PackagedPluginDescriptor | undefined;
 }
 
+/**
+ * An installed record that did not load (a newer `apiVersion`, a failed handshake, missing files). It
+ * is listed so it can be uninstalled; it never has a descriptor, so it has nothing to enable or update.
+ */
+export interface UnloadableInstalledPluginEntry {
+  record: InstalledPluginRecord;
+  /** Absent when the staged manifest itself could not be read. */
+  manifest: PluginManifest | undefined;
+  descriptor: undefined;
+  /** Short, specific reason shown in the manager. */
+  loadError: string;
+}
+
+/** Every installed record the manager lists: loaded (enabled or not) or unloadable. */
+export type InstalledPluginListEntry = InstalledPluginCatalogEntry | UnloadableInstalledPluginEntry;
+
+export function isUnloadableInstalledPlugin(entry: InstalledPluginListEntry): entry is UnloadableInstalledPluginEntry {
+  return "loadError" in entry && typeof entry.loadError === "string";
+}
+
 export interface InstalledPluginFailure {
   record: InstalledPluginRecord;
+  /** Full message for diagnostics. */
   message: string;
+  /** The staged manifest, when it was read before the failure. */
+  manifest?: PluginManifest;
+  /** Short reason for the manager row. */
+  reason?: string;
 }
 
 /**

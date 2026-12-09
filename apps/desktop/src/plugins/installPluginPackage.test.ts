@@ -1676,6 +1676,51 @@ describe("loadInstalledPlugins (persistence across restart)", () => {
     expect(failures[0].message).toMatch(/missing or incomplete/i);
   });
 
+  it("reports a newer-apiVersion install with a short reason, registers nothing, and can be uninstalled and replaced", async () => {
+    // Recorded by a build with a newer plugin API (the user then went back to this one).
+    const newerHost = "0.2.5";
+    const zip = await createPackage({ manifest: manifestDocument({ apiVersion: "^0.2.0" }) });
+    const fs = new MemoryStagingFs();
+    await installPluginPackage({
+      runtime: createRuntime(),
+      fs,
+      inspection: await inspectPluginPackage({ zipBytes: zip, sidecar: await sidecarFor(zip), hostApiVersion: newerHost }),
+      origin: ORIGIN,
+      hostApiVersion: newerHost,
+      createWorker: () => createFakeWorker({ apiVersion: "^0.2.0" }).handle
+    });
+
+    const restarted = createRuntime();
+    const { installed, failures } = await loadInstalledPlugins({
+      runtime: restarted,
+      fs,
+      origin: ORIGIN,
+      createWorker: () => createFakeWorker({ apiVersion: "^0.2.0" }).handle
+    });
+
+    expect(installed).toEqual([]);
+    expect(failures).toHaveLength(1);
+    expect(failures[0].reason).toBe(`Needs plugin API 0.2.0; this ChemDraft supports ${PluginApiVersion}.`);
+    expect(failures[0].manifest?.name).toBe("Installable Test Plugin");
+    expect(failures[0].message).toMatch(/incompatible with host API version/);
+    // Fail-closed: nothing registered, no command, no menu.
+    expect(restarted.host.getPlugin(PLUGIN_ID)).toBeUndefined();
+    expect(restarted.host.commands.has(COMMAND_ID)).toBe(false);
+
+    // The record blocks a reinstall until it is uninstalled.
+    await expect(installFixture({ fs, runtime: restarted })).rejects.toMatchObject({
+      code: PluginInstallErrorCodes.DuplicateId
+    });
+
+    await uninstallPlugin({ runtime: restarted, fs, pluginId: PLUGIN_ID, record: failures[0].record });
+    expect(await loadInstalledPluginRecords(fs)).toEqual([]);
+    expect(fs.pathsUnder(failures[0].record.stagedPath)).toEqual([]);
+
+    const { result } = await installFixture({ fs, runtime: restarted });
+    expect(result.record.id).toBe(PLUGIN_ID);
+    expect(restarted.host.commands.has(COMMAND_ID)).toBe(true);
+  });
+
   it("treats a corrupt or absent records file as 'nothing installed' rather than failing to start", async () => {
     const fs = new MemoryStagingFs();
     expect(await loadInstalledPluginRecords(fs)).toEqual([]);

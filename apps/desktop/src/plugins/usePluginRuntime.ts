@@ -22,13 +22,16 @@ import {
 } from "./pluginUpdateAutoCheck";
 import { appHandoffFeedbackMessages, createPluginRuntime, type AppHandoffMenuFeedback, type DesktopPluginRuntime, type DesktopPluginRuntimeOptions, type ProposalDocumentTab } from "./createPluginRuntime";
 import {
-  type PluginInstallError,
+  PluginInstallError,
+  PluginInstallErrorCodes,
   isCommittedUninstallError,
+  isUnloadableInstalledPlugin,
   installPluginPackage,
   loadInstalledPlugins,
   uninstallPlugin,
   updateInstalledPluginPackage,
   type InstalledPluginCatalogEntry,
+  type InstalledPluginListEntry,
   type PluginPackageInspection
 } from "./installPluginPackage";
 import { pickPluginPackage, type PickedPluginPackage } from "./pickPluginPackage";
@@ -119,9 +122,10 @@ export interface PluginRuntimeProviders {
 export interface PluginRuntimeView {
   runtime: DesktopPluginRuntime;
   bundledPlugins: readonly BundledPluginDescriptor[];
-  /** Plugins installed from a package (M36). Empty until the startup reload resolves, and always empty
-   *  where installing is unsupported (no Tauri host). */
-  installedPlugins: readonly InstalledPluginCatalogEntry[];
+  /** Plugins installed from a package (M36), including records that could not load (each with its
+   *  `loadError`, never registered). Empty until the startup reload resolves, and always empty where
+   *  installing is unsupported (no Tauri host). */
+  installedPlugins: readonly InstalledPluginListEntry[];
   /** True once the desktop's on-disk install catalog has finished its startup reload. Non-Tauri builds
    *  have no on-disk catalog and are ready immediately. */
   installedPluginCatalogReady: boolean;
@@ -325,7 +329,13 @@ export function usePluginRuntime(providers: PluginRuntimeProviders): PluginRunti
   // Installed plugins (M36). Staging is only reachable inside the Tauri webview, so a non-Tauri host
   // (the browser build, tests) simply has no staging filesystem and no install actions — which is what
   // leaves the manager's package control honestly disabled rather than failing when pressed.
-  const [installedPlugins, setInstalledPlugins] = useState<readonly InstalledPluginCatalogEntry[]>([]);
+  const [installedPlugins, setInstalledPlugins] = useState<readonly InstalledPluginListEntry[]>([]);
+  /** The installs that loaded. Update checks and updates only ever see these: an unloadable record has
+   *  no descriptor to replace, and before it was listed at all it was never offered an update. */
+  const loadedPlugins = useStableValue(
+    installedPlugins.filter((entry): entry is InstalledPluginCatalogEntry => !isUnloadableInstalledPlugin(entry)),
+    sameElements
+  );
   const [installedPluginCatalogReady, setInstalledPluginCatalogReady] = useState(stagingFs === undefined);
   /** Which effect invocation currently owns the installed-plugin registrations in the shared host.
    *  The host and runtime are created once and outlive every invocation, so under StrictMode two
@@ -373,7 +383,21 @@ export function usePluginRuntime(providers: PluginRuntimeProviders): PluginRunti
             `Installed plugin "${failure.record.id}" could not be loaded: ${failure.message}`
           );
         }
-        setInstalledPlugins(installed);
+        // Records that failed to load stay listed, with their reason, so the manager can uninstall them.
+        // Nothing of theirs was registered: the loader only registers after a passing handshake.
+        // (A record refused for an unavailable permission is already in `installed`.)
+        const listedIds = new Set(installed.map((entry) => entry.record.id));
+        setInstalledPlugins([
+          ...installed,
+          ...failures
+            .filter((failure) => !listedIds.has(failure.record.id))
+            .map((failure): InstalledPluginListEntry => ({
+              record: failure.record,
+              manifest: failure.manifest,
+              descriptor: undefined,
+              loadError: failure.reason ?? failure.message
+            }))
+        ]);
       } catch (cause: unknown) {
         if (cancelled) return;
         runtime.panels.reportDiagnostic(
@@ -405,13 +429,29 @@ export function usePluginRuntime(providers: PluginRuntimeProviders): PluginRunti
   const installPackage = useCallback(
     async (inspection: PluginPackageInspection): Promise<void> => {
       if (!stagingFs) return;
-      const { record, descriptor } = await installPluginPackage({
-        runtime,
-        fs: stagingFs,
-        inspection,
-        provenance: installedPackageProvenance(inspection),
-        replaces: bundledPlugins.find((candidate) => candidate.manifest.id === inspection.manifest.id)
-      });
+      let installed;
+      try {
+        installed = await installPluginPackage({
+          runtime,
+          fs: stagingFs,
+          inspection,
+          provenance: installedPackageProvenance(inspection),
+          replaces: bundledPlugins.find((candidate) => candidate.manifest.id === inspection.manifest.id)
+        });
+      } catch (error) {
+        const unloadable = installedPlugins.find(
+          (entry) => entry.record.id === inspection.manifest.id && isUnloadableInstalledPlugin(entry)
+        );
+        if (error instanceof PluginInstallError && error.code === PluginInstallErrorCodes.DuplicateId && unloadable) {
+          throw new PluginInstallError(
+            PluginInstallErrorCodes.DuplicateId,
+            `"${unloadable.record.id}" is already installed (version ${unloadable.record.version}) but could ` +
+              "not load. Uninstall it in Plugin Manager, then install this package."
+          );
+        }
+        throw error;
+      }
+      const { record, descriptor } = installed;
       // A fresh install (from the catalog or a package) is the user asking for this plugin, so it must
       // not inherit a disabled preference left by something that once had its id — the removed bundled
       // MolScribe canary shared org.chemdraft.ocsr.molscribe with the catalog plugin, and a user who had
@@ -428,7 +468,7 @@ export function usePluginRuntime(providers: PluginRuntimeProviders): PluginRunti
       ]);
       void runInstalledPluginSetup(runtime, descriptor);
     },
-    [bundledPlugins, runtime, stagingFs]
+    [bundledPlugins, installedPlugins, runtime, stagingFs]
   );
 
   const uninstallInstalledPlugin = useCallback(
@@ -480,10 +520,10 @@ export function usePluginRuntime(providers: PluginRuntimeProviders): PluginRunti
   }
   const updateChecker = updateCheckerRef.current;
   useEffect(() => {
-    if (installedPluginCatalogReady) updateChecker.restore(installedPlugins);
-  }, [installedPluginCatalogReady, installedPlugins, updateChecker]);
-  const automaticUpdateContextRef = useRef({ automaticUpdates, installedPluginCatalogReady, installedPlugins, stagingFs });
-  automaticUpdateContextRef.current = { automaticUpdates, installedPluginCatalogReady, installedPlugins, stagingFs };
+    if (installedPluginCatalogReady) updateChecker.restore(loadedPlugins);
+  }, [installedPluginCatalogReady, loadedPlugins, updateChecker]);
+  const automaticUpdateContextRef = useRef({ automaticUpdates, installedPluginCatalogReady, loadedPlugins, stagingFs });
+  automaticUpdateContextRef.current = { automaticUpdates, installedPluginCatalogReady, loadedPlugins, stagingFs };
   useEffect(() => {
     let stopped = false;
     let unlisten: (() => void) | undefined;
@@ -498,28 +538,28 @@ export function usePluginRuntime(providers: PluginRuntimeProviders): PluginRunti
 
   useEffect(() => {
     if (!isTauriHost() || !stagingFs || !installedPluginCatalogReady || !automaticUpdates ||
-        !hasOfficialInstalledPlugin(installedPlugins)) return;
+        !hasOfficialInstalledPlugin(loadedPlugins)) return;
     return schedulePluginUpdateAutoCheck(() => updateChecker.automatic({
       isDesktop: isTauriHost(),
       // Read again at the request boundary, including when the preference event is still in transit.
       enabled: automaticUpdates && loadAutomaticPluginUpdates(),
       catalogReady: installedPluginCatalogReady,
-      installed: installedPlugins
+      installed: loadedPlugins
     }, () => {
       const current = automaticUpdateContextRef.current;
       return isTauriHost() && !!current.stagingFs && current.automaticUpdates && loadAutomaticPluginUpdates() &&
         current.installedPluginCatalogReady &&
-        installedPluginCatalogKey(current.installedPlugins) === installedPluginCatalogKey(installedPlugins);
-    }), () => updateChecker.nextAutomaticCheckDelay(installedPlugins));
-  }, [automaticUpdates, installedPluginCatalogReady, installedPlugins, stagingFs, updateChecker]);
+        installedPluginCatalogKey(current.loadedPlugins) === installedPluginCatalogKey(loadedPlugins);
+    }), () => updateChecker.nextAutomaticCheckDelay(loadedPlugins));
+  }, [automaticUpdates, installedPluginCatalogReady, loadedPlugins, stagingFs, updateChecker]);
 
   const cachedPluginUpdateResults = useMemo(() =>
-    updateCache?.catalogKey === installedPluginCatalogKey(installedPlugins)
+    updateCache?.catalogKey === installedPluginCatalogKey(loadedPlugins)
       ? updateCache.results.map(result => ({ ...result, checkedAt: updateCache.checkedAt })) : [],
-    [installedPlugins, updateCache]);
+    [loadedPlugins, updateCache]);
   const checkInstalledPluginUpdates = useCallback(
-    (): Promise<readonly PluginUpdateCheckResult[]> => updateChecker.check(installedPlugins),
-    [installedPlugins, updateChecker]
+    (): Promise<readonly PluginUpdateCheckResult[]> => updateChecker.check(loadedPlugins),
+    [loadedPlugins, updateChecker]
   );
 
   const prepareInstalledPluginUpdate = useCallback(
@@ -535,7 +575,7 @@ export function usePluginRuntime(providers: PluginRuntimeProviders): PluginRunti
   const updateInstalledPlugin = useCallback(
     async (prepared: PreparedPluginUpdate): Promise<void> => {
       if (!stagingFs) return;
-      const current = installedPlugins.find((entry) => entry.record.id === prepared.offer.pluginId);
+      const current = loadedPlugins.find((entry) => entry.record.id === prepared.offer.pluginId);
       if (!current) {
         throw new Error(`Plugin "${prepared.offer.pluginId}" is no longer installed. Check for updates again.`);
       }
@@ -561,7 +601,7 @@ export function usePluginRuntime(providers: PluginRuntimeProviders): PluginRunti
       ]);
       if (!disabled) void runInstalledPluginSetup(runtime, descriptor);
     },
-    [bundledPlugins, installedPlugins, runtime, stagingFs]
+    [bundledPlugins, loadedPlugins, runtime, stagingFs]
   );
 
   // These three keep their identity until their content changes: MainWindow re-syncs the native menu
