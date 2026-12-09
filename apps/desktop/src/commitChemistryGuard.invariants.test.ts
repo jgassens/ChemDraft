@@ -129,6 +129,42 @@ describe("a preserving commit refuses every AGENTS.md section 7 invariant change
     expect(exact(before, after)).toEqual([`${prefix}its atom "c4" would become a literal label (no implicit hydrogens).`]);
   });
 
+  const GROUP_MARKER = expect.arrayContaining([expect.stringContaining("label as a group")]);
+  const acylium = (marker?: boolean) => editAtom(fixture(), "c4", (atom) => ({
+    ...atom, element: "Ac", formalCharge: 1, labelLiteral: true, ...(marker === undefined ? {} : { labelAsGroup: marker })
+  }));
+
+  it("refuses gaining the group-label marker", () => {
+    const before = fixture();
+    const after = editAtom(before, "c4", (atom) => ({ ...atom, labelAsGroup: true }));
+    expect(exact(before, after)).toEqual([`${prefix}its atom "c4" would read its label as a group (the acylium ion).`]);
+    expect(funnel(before, after)).toEqual(GROUP_MARKER);
+  });
+
+  it("refuses losing the group-label marker", () => {
+    const marked = editAtom(fixture(), "c4", (atom) => ({ ...atom, labelAsGroup: true }));
+    expect(exact(marked, fixture())).toEqual([`${prefix}its atom "c4" would stop reading its label as a group (an acylium would become actinium).`]);
+    expect(funnel(marked, fixture())).toEqual(GROUP_MARKER);
+  });
+
+  it("refuses an Ac+ becoming the acylium ion", () => {
+    const before = acylium();
+    const after = acylium(true);
+    expect(exact(before, after)).toEqual([`${prefix}its atom "c4" would read its label as a group (the acylium ion).`]);
+    expect(funnel(before, after)).toEqual(GROUP_MARKER);
+  });
+
+  it("refuses an acylium ion becoming actinium", () => {
+    const before = acylium(true);
+    const after = acylium();
+    expect(exact(before, after)).toEqual([`${prefix}its atom "c4" would stop reading its label as a group (an acylium would become actinium).`]);
+    expect(funnel(before, after)).toEqual(GROUP_MARKER);
+  });
+
+  it("treats a missing group-label marker and false as the same", () => {
+    expect(exact(fixture(), editAtom(fixture(), "c4", (atom) => ({ ...atom, labelAsGroup: false })))).toEqual([]);
+  });
+
   it("refuses a radical", () => {
     const before = fixture();
     const after = editAtom(before, "c4", (atom) => ({ ...atom, markRadicals: 1 }));
