@@ -65,7 +65,8 @@ import { useExportPreviewEnabled } from "./dialogs/useExportPreviewEnabled";
 import { onPerfStarted, perfCanvasReady, perfHook, perfProbe, startPerfProbe, nativeWindowOpening, nativeWindowShown, perfToggleResolved } from "./perf/runtime";
 import { assistantDocumentContentUnchanged, registerAssistantHistoryPort, type AssistantHistoryPort } from "./assistant/historyPort";
 import { getAssistantTransactions } from "./assistant/assistantTransaction";
-import { documentZoomCenterScroll, documentZoomClientCenter, documentZoomScaleForCommand, documentZoomStepScale, documentZoomVisibleRect, normalizeDocumentZoomRange } from "./documentZoom";
+import { documentZoomCenterAnchor, documentZoomScaleForCommand, documentZoomStepScale, documentZoomVisibleRect, normalizeDocumentZoomRange } from "./documentZoom";
+import { documentZoomAnchorLayout } from "./zoomAnchor";
 import { broadcastToolsetZoom, listenForToolsetZoomRequests } from "./window-manager";
 import { acquireNativeUtilitySuspension } from "./nativeUtilitySuspension";
 import { onFileDialogRefused } from "./fileDialogGuard";
@@ -4316,24 +4317,22 @@ export function MainWindow({
     if (!anchor || !canvas || !page || documentIdentityRef.current !== anchor.documentIdentity) return;
     const pageRect = page.getBoundingClientRect();
     const focal = pageToClient(anchor.focalPagePoint, { pageRect, scale: viewport.scale });
-    if (anchor.centerRulerInset === undefined) {
-      // Wheel/pinch keeps the point under the pointer.
-      canvas.scrollLeft += focal.x - anchor.clientPoint.x;
-      canvas.scrollTop += focal.y - anchor.clientPoint.y;
-      return;
+    // Wheel/pinch keeps the point under the pointer; toolbar, menu and key zoom bring it back to the
+    // *new* visible center (a scrollbar may have appeared or gone), keeping the page in view.
+    const next = documentZoomAnchorLayout(canvas, page.closest<HTMLElement>(".page-stage"), pageRect, focal,
+      anchor.centerRulerInset === undefined ? { point: anchor.clientPoint }
+        : { visible: documentZoomVisibleRect(canvas.getBoundingClientRect(), canvas, anchor.centerRulerInset) }, viewport);
+    canvas.scrollLeft = next.scrollLeft;
+    canvas.scrollTop = next.scrollTop;
+    if (next.translateX !== viewport.translateX || next.translateY !== viewport.translateY) {
+      setViewport((current) => { viewportRef.current = { ...current, translateX: next.translateX, translateY: next.translateY }; return viewportRef.current; });
     }
-    // Toolbar, menu and key zoom: back to the *new* visible center (a scrollbar may have appeared
-    // or gone), keeping the page in view.
-    const scroll = documentZoomCenterScroll(pageRect, focal,
-      documentZoomVisibleRect(canvas.getBoundingClientRect(), canvas, anchor.centerRulerInset));
-    canvas.scrollLeft += scroll.x;
-    canvas.scrollTop += scroll.y;
   }, [viewport]);
 
   const zoomCanvasAtVisibleCenter = useCallback((nextScale: number) => {
     const canvas = canvasRegionRef.current;
     const center = canvas
-      ? documentZoomClientCenter(canvas.getBoundingClientRect(), canvas, rulersVisible ? RULER_THICKNESS : 0)
+      ? documentZoomCenterAnchor(documentZoomVisibleRect(canvas.getBoundingClientRect(), canvas, rulersVisible ? RULER_THICKNESS : 0), pageRef.current?.getBoundingClientRect())
       : { x: 0, y: 0 };
     zoomCanvasAtClientPoint(nextScale, center, rulersVisible ? RULER_THICKNESS : 0);
   }, [rulersVisible, zoomCanvasAtClientPoint]);
