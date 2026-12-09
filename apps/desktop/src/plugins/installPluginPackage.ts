@@ -708,12 +708,41 @@ export async function loadInstalledPlugins(options: {
       installed.push({ record, manifest, descriptor });
     } catch (cause: unknown) {
       descriptor?.deactivate?.();
-      // One broken install must not stop the others, or the app, from starting.
-      failures.push({ record, message: cause instanceof Error ? cause.message : String(cause) });
+      // One broken install must not stop the others, or the app, from starting. The failure keeps the
+      // manifest when one was read, so the manager can list the record by name, say why it did not load,
+      // and offer Uninstall; nothing about it was registered.
+      const message = cause instanceof Error ? cause.message : String(cause);
+      failures.push({
+        record,
+        message,
+        manifest,
+        reason: unloadableInstallReason(manifest, hostApiVersion) ?? message
+      });
     }
   }
 
   return { installed, failures };
+}
+
+/**
+ * The short reason the manager shows for an install whose manifest names a plugin API this build does
+ * not provide. The worker handshake is what actually refused it; this only words it for a person.
+ */
+function unloadableInstallReason(manifest: PluginManifest | undefined, hostApiVersion: string): string | undefined {
+  if (!manifest || isPluginApiVersionCompatible(manifest.apiVersion, hostApiVersion)) return undefined;
+  const declared = manifest.apiVersion.trim().replace(/^[\^~=]/, "");
+  let newer: boolean | undefined;
+  try {
+    newer = comparePluginVersions(declared, hostApiVersion) > 0;
+  } catch {
+    // Not a version this build can read; name it as declared.
+  }
+  if (newer === undefined) {
+    return `Declares plugin API "${manifest.apiVersion}"; this ChemDraft supports ${hostApiVersion}.`;
+  }
+  return newer
+    ? `Needs plugin API ${declared}; this ChemDraft supports ${hostApiVersion}.`
+    : `Built for plugin API ${declared}; this ChemDraft supports ${hostApiVersion}.`;
 }
 
 /**
@@ -807,9 +836,34 @@ export interface InstalledPluginCatalogEntry {
   descriptor: PackagedPluginDescriptor | undefined;
 }
 
+/**
+ * An installed record that did not load (a newer `apiVersion`, a failed handshake, missing files). It
+ * is listed so it can be uninstalled; it never has a descriptor, so it has nothing to enable or update.
+ */
+export interface UnloadableInstalledPluginEntry {
+  record: InstalledPluginRecord;
+  /** Absent when the staged manifest itself could not be read. */
+  manifest: PluginManifest | undefined;
+  descriptor: undefined;
+  /** Short, specific reason shown in the manager. */
+  loadError: string;
+}
+
+/** Every installed record the manager lists: loaded (enabled or not) or unloadable. */
+export type InstalledPluginListEntry = InstalledPluginCatalogEntry | UnloadableInstalledPluginEntry;
+
+export function isUnloadableInstalledPlugin(entry: InstalledPluginListEntry): entry is UnloadableInstalledPluginEntry {
+  return "loadError" in entry && typeof entry.loadError === "string";
+}
+
 export interface InstalledPluginFailure {
   record: InstalledPluginRecord;
+  /** Full message for diagnostics. */
   message: string;
+  /** The staged manifest, when it was read before the failure. */
+  manifest?: PluginManifest;
+  /** Short reason for the manager row. */
+  reason?: string;
 }
 
 /**
@@ -833,8 +887,23 @@ export async function uninstallPlugin(options: {
   bundledPlugins?: readonly BundledPluginDescriptor[];
   /** Honored when restoring: a bundled plugin the user disabled must not come back enabled. */
   disabledIds?: ReadonlySet<string>;
+  /**
+   * True for a record that could not load, so it never registered and never replaced anything. Uninstall
+   * then leaves the host alone: whatever is registered under this id (a bundled copy of the same id) is
+   * not this install, so it is neither torn down nor re-registered. The id's external-tool and app
+   * handoff permissions are cleared as for any uninstall, so whatever next runs under this id asks to be
+   * allowed again. When a bundled plugin shares the id, that plugin keeps its setup receipt and stored
+   * settings (the receipt only records that setup saved those settings); with no such plugin those are
+   * cleared as usual.
+   */
+  neverRegistered?: boolean;
 }): Promise<void> {
-  const { runtime, fs, pluginId, descriptor, restores, disabledIds } = options;
+  const { runtime, fs, pluginId, descriptor, disabledIds, neverRegistered = false } = options;
+  // A record that never registered took nothing from a bundled plugin, so there is nothing to hand back.
+  const restores = neverRegistered ? undefined : options.restores;
+  const bundledOwner = neverRegistered
+    ? options.restores ?? options.bundledPlugins?.find((plugin) => plugin.manifest.id === pluginId)
+    : undefined;
 
   // Validate before touching runtime state, but do not let a rejected path abort the uninstall. A
   // path this validator refuses — an id like "packages" that an older build was able to install —
@@ -855,14 +924,16 @@ export async function uninstallPlugin(options: {
     );
   }
 
-  const registered = runtime.host.getPlugin(pluginId);
-  runtime.host.cancelPluginSetup(pluginId);
+  if (!neverRegistered) {
+    const registered = runtime.host.getPlugin(pluginId);
+    runtime.host.cancelPluginSetup(pluginId);
 
-  closePluginPanels(runtime, pluginId);
-  descriptor?.deactivate?.();
-  runtime.externalTools.cancelAllForPlugin(pluginId);
-  if (registered) {
-    runtime.unregisterPlugin(pluginId);
+    closePluginPanels(runtime, pluginId);
+    descriptor?.deactivate?.();
+    runtime.externalTools.cancelAllForPlugin(pluginId);
+    if (registered) {
+      runtime.unregisterPlugin(pluginId);
+    }
   }
   if (stagedPath !== undefined) {
     try {
@@ -875,8 +946,11 @@ export async function uninstallPlugin(options: {
   }
   const remainingInstalls = await removeInstalledPluginRecord(fs, pluginId);
 
-  // Clear consent after the host and catalog stop exposing the plugin. A later install has a
-  // different handoff install ID even if deleting its previous rows fails.
+  // Clear consent after the host and catalog stop exposing the plugin, for every install record —
+  // including one that never loaded beside a bundled plugin of the same id. Permissions are kept per
+  // plugin id, so keeping them would let a later package with this id start already allowed; the
+  // bundled copy simply asks again the next time it needs one. A later install has a different
+  // handoff install ID even if deleting its previous rows fails.
   try {
     await runtime.externalTools.consentClearPlugin(pluginId);
   } catch (error) {
@@ -890,6 +964,11 @@ export async function uninstallPlugin(options: {
       PluginInstallErrorCodes.UninstallHandoffConsentClearFailed,
       `Plugin "${pluginId}" was uninstalled, but its app handoff consents could not be deleted: ${error instanceof Error ? error.message : String(error)}`
     );
+  }
+  if (bundledOwner) {
+    // The bundled copy is still the live plugin for this id; its setup receipt and settings are its own.
+    if (handoffCleanupError) throw handoffCleanupError;
+    return;
   }
 
   // Hand the id back to the bundled copy the install had taken it from, so uninstalling a package

@@ -28,6 +28,8 @@ export { preflightRequestPatch, RequestWriteError, type BoundRequestWrite, type 
 export { assertAuthoredBracketReferences, assertPreviewReferences, objectAnchors } from "./requestReferences";
 import { rebasePluginPatch } from "./rebasePluginPatch";
 export { rebasePluginPatch } from "./rebasePluginPatch";
+import { pluginUndoLabel } from "./undoLabel";
+export { pluginUndoLabel } from "./undoLabel";
 import { Chemistry3dQueue } from "./chemistry3dQueue";
 import { chemistry3dTimeoutMs } from "./chemistry3dDeadline";
 import { chemistry3dResultError } from "./chemistry3dResult";
@@ -3060,7 +3062,7 @@ export class PluginHost {
       // Pins, even none, put every scope check in pinned mode: an id without a pin grants nothing.
       ...(scopePages ? { writeScopePages: new Map(scopePages) } : {}),
       repeatUnitCleanup: requestScope ? undefined : invocation.repeatUnitCleanup,
-      undoLabel: undoLabel ?? `${plugin.name}: ${invocation.commandTitle}`,
+      undoLabel: undoLabel ?? pluginUndoLabel(plugin.name, invocation.commandTitle),
       onCommitted: document => { committed = document; },
       signal,
       ...(connectionPointEdit && { connectionPointEdit })
