@@ -32,10 +32,25 @@ use tauri::{
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) const OVERRIDDEN_COMMAND: &str = "check";
 
-/// Whether an IPC command addressed to the wrapped plugin is answered by the override.
+/// Who answers an IPC command addressed to the wrapped plugin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(not(windows), allow(dead_code))]
-pub(crate) fn answered_by_override(command: &str, overridden: &str) -> bool {
-    command == overridden
+pub(crate) enum Route {
+    /// The wrapper's own handler.
+    Override,
+    /// The wrapped plugin's `extend_api`, with the invoke unchanged.
+    Plugin,
+}
+
+/// The routing decision [`CommandOverride::extend_api`] acts on: only the exact overridden command
+/// name goes to the override.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn route(command: &str, overridden: &str) -> Route {
+    if command == overridden {
+        Route::Override
+    } else {
+        Route::Plugin
+    }
 }
 
 type CommandHandler<R> = Box<dyn Fn(Invoke<R>) -> bool + Send + Sync>;
@@ -105,10 +120,9 @@ impl<R: Runtime> Plugin<R> for CommandOverride<R> {
     }
 
     fn extend_api(&mut self, invoke: Invoke<R>) -> bool {
-        if answered_by_override(invoke.message.command(), self.command) {
-            (self.handler)(invoke)
-        } else {
-            self.inner.extend_api(invoke)
+        match route(invoke.message.command(), self.command) {
+            Route::Override => (self.handler)(invoke),
+            Route::Plugin => self.inner.extend_api(invoke),
         }
     }
 }
@@ -210,14 +224,58 @@ async fn check<R: Runtime>(
 mod tests {
     use super::*;
 
+    use std::sync::{Arc, Mutex};
+
     #[test]
-    fn only_check_is_answered_by_the_override() {
-        assert!(answered_by_override("check", OVERRIDDEN_COMMAND));
-        for command in ["download", "install", "download_and_install", "", "Check"] {
-            assert!(
-                !answered_by_override(command, OVERRIDDEN_COMMAND),
+    fn the_wrapper_answers_only_check_itself() {
+        assert_eq!(OVERRIDDEN_COMMAND, "check");
+        assert_eq!(route("check", OVERRIDDEN_COMMAND), Route::Override);
+    }
+
+    #[test]
+    fn every_other_command_goes_to_the_plugin() {
+        // The rest of tauri-plugin-updater 2.12.0's commands, plus near misses: the match is exact.
+        for command in [
+            "download",
+            "install",
+            "download_and_install",
+            "close",
+            "",
+            "Check",
+            "check ",
+            " check",
+            "checks",
+            "plugin:updater|check",
+        ] {
+            assert_eq!(
+                route(command, OVERRIDDEN_COMMAND),
+                Route::Plugin,
                 "{command:?} must reach the plugin itself"
             );
+        }
+    }
+
+    #[test]
+    fn routing_follows_the_command_the_wrapper_was_built_with() {
+        assert_eq!(route("download", "download"), Route::Override);
+        assert_eq!(route("check", "download"), Route::Plugin);
+    }
+
+    /// A stand-in for the wrapped plugin that records which of its hooks were called and returns
+    /// values the wrapper could not produce itself.
+    struct RecordingPlugin {
+        calls: Arc<Mutex<Vec<&'static str>>>,
+    }
+
+    impl<R: Runtime> Plugin<R> for RecordingPlugin {
+        fn name(&self) -> &'static str {
+            self.calls.lock().unwrap().push("name");
+            "updater"
+        }
+
+        fn initialization_script(&self) -> Option<String> {
+            self.calls.lock().unwrap().push("initialization_script");
+            Some("window.__wrappedPluginScript = true;".to_owned())
         }
     }
 
@@ -226,17 +284,41 @@ mod tests {
         Ok(None)
     }
 
-    #[test]
-    fn the_wrapper_keeps_the_wrapped_plugin_name() {
-        // Built the way `updater_plugin` builds it on Windows. Tauri resolves the ACL and the
-        // `plugins.<name>` config by this name, so it must stay the wrapped plugin's.
-        let wrapped: CommandOverride<tauri::Wry> = CommandOverride::new(
-            tauri::plugin::Builder::<tauri::Wry>::new("updater").build(),
+    fn wrapped(calls: &Arc<Mutex<Vec<&'static str>>>) -> CommandOverride<tauri::Wry> {
+        // Built the way `updater_plugin` builds it on Windows.
+        CommandOverride::new(
+            RecordingPlugin {
+                calls: Arc::clone(calls),
+            },
             OVERRIDDEN_COMMAND,
             tauri::generate_handler![#![plugin(updater)] stand_in_check],
+        )
+    }
+
+    #[test]
+    fn the_wrapper_is_built_to_override_check() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        assert_eq!(wrapped(&calls).command, "check");
+        assert!(calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_wrapper_passes_the_plugin_name_through() {
+        // Tauri resolves the ACL and the `plugins.<name>` config by this name, so it must stay the
+        // wrapped plugin's.
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        assert_eq!(wrapped(&calls).name(), "updater");
+        assert_eq!(*calls.lock().unwrap(), ["name"]);
+    }
+
+    #[test]
+    fn the_wrapper_passes_the_initialization_script_through_unchanged() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        assert_eq!(
+            wrapped(&calls).initialization_script().as_deref(),
+            Some("window.__wrappedPluginScript = true;")
         );
-        assert_eq!(wrapped.name(), "updater");
-        assert_eq!(wrapped.initialization_script(), None);
+        assert_eq!(*calls.lock().unwrap(), ["initialization_script"]);
     }
 
     #[test]
@@ -273,12 +355,5 @@ mod tests {
             announced_pub_date(&serde_json::json!({ "pub_date": 5 })),
             None
         );
-    }
-
-    #[test]
-    fn the_install_hook_leaves_the_app_untouched() {
-        // The hook takes no app handle, so it cannot hide windows or clear resource tables; calling
-        // it is all there is to check on a host without the updater.
-        before_installer_launch();
     }
 }

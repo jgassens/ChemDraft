@@ -238,7 +238,7 @@ describe("runUpdateFlow", () => {
     expect(flow.message).toHaveBeenCalledWith(expect.stringContaining("signature verification failed"), expect.anything());
   });
 
-  it("brings the window back, then reports a cancelled UAC prompt, and lets the next check offer the update again", async () => {
+  it("after a cancelled UAC prompt, shows the window, reports the error, closes the update handle and returns install-failed", async () => {
     const order: string[] = [];
     const cancelled = "The operation was canceled by the user. (os error 1223)";
     const update = fakeUpdate({
@@ -263,12 +263,10 @@ describe("runUpdateFlow", () => {
       expect.objectContaining({ kind: "error" })
     );
     expect(flow.setStatus).toHaveBeenLastCalledWith("ChemDraft 0.3.6 was not installed");
-
-    // Nothing remembers the failed version, so the next check asks again.
-    const retry = fakeUpdate();
-    const again = deps({ check: vi.fn(async () => retry), confirm: vi.fn(async () => false) });
-    expect(await runUpdateFlow("manual", again)).toBe("declined");
-    expect(again.confirm).toHaveBeenCalledWith(expect.stringContaining("ChemDraft 0.3.6 is available"), expect.anything());
+    // The native handle is released once, after the error was reported; the plugin's own check
+    // decides whether the next check offers the version again.
+    expect(update.install).toHaveBeenCalledTimes(1);
+    expect(update.close).toHaveBeenCalledTimes(1);
   });
 
   it("still reports the failed install when the window cannot be shown", async () => {
