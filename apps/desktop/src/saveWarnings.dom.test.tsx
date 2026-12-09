@@ -177,7 +177,8 @@ describe("save warnings in the existing file warnings list", () => {
     expect(getComputedStyle(status().parentElement!).pointerEvents).toBe("none");
     expect(getComputedStyle(status()).pointerEvents).toBe("auto");
     expect(getComputedStyle(status()).flexGrow).toBe("0");
-    expect(getComputedStyle(status()).whiteSpace).toBe("normal");
+    // The status is one line while the warnings list is open, and wraps otherwise.
+    expect(getComputedStyle(status()).whiteSpace).toBe(list() ? "nowrap" : "normal");
     expect(getComputedStyle(status()).textOverflow).toBe("ellipsis");
   }
 
