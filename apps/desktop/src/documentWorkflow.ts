@@ -21489,9 +21489,17 @@ export function assertSpin3dDocumentIdentity(
       const next = nextObjects.get(mark.id);
       const owner = spin3dElectronMarkOwner(mark, originalLookups);
       const nextOwner = next?.type === "electron-mark" ? spin3dElectronMarkOwner(next, nextLookups) : undefined;
-      if (next?.type !== "electron-mark" || owner?.objectId !== nextOwner?.objectId || owner?.atomId !== nextOwner?.atomId ||
-          (owner && (next.anchor.kind !== "atom" || next.anchor.objectId !== owner.objectId || next.anchor.atomId !== owner.atomId))) {
+      if (next?.type !== "electron-mark" || owner?.objectId !== nextOwner?.objectId || owner?.atomId !== nextOwner?.atomId) {
         throw new Error(`the atom association of the ${mark.markKind} mark ${mark.id} would change`);
+      }
+      // Only a mark the operation carries is committed with an atom anchor naming its owner; an
+      // older bond- or object-anchored mark the operation does not touch keeps its stored anchor.
+      if (owner && page === sourcePage) {
+        carried ??= target ? carriedElectronMarkPlacements(page, stereo.source, target) : new Map();
+        if (carried.has(mark.id) &&
+            (next.anchor.kind !== "atom" || next.anchor.objectId !== owner.objectId || next.anchor.atomId !== owner.atomId)) {
+          throw new Error(`the atom association of the ${mark.markKind} mark ${mark.id} would change`);
+        }
       }
       if (page !== sourcePage || owner?.objectId !== stereo.source.id) continue;
       // The mark must sit where the shared carry rule puts it for the committed atoms: its offset
