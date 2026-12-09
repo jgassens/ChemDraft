@@ -7,11 +7,11 @@ import {
   atomProblem, nativeAtomProblemDisplayState, readNativeDocumentContents, formulaSpansFromText,
   nativeElectronMarkAtomKey, nativeElectronMarkAssignments, electronMarkAtomContribution, isEditableNativeMoleculeGraph,
   nativeChargeValue, nativeChargeMarkCenter, nativeChargeAssociationRadiusPx, nativeChargeMarkMaxMagnitude,
-  type NativeElectronMarkAssignmentOptions
+  committedElectronMarkAssignments, type NativeElectronMarkAssignmentOptions
 } from "@chemdraft/document-workflow-core";
 export {
   isEditableNativeMoleculeGraph, nativeChargeMarkCenter, nativeChargeAssociationRadiusPx, nativeChargeMarkMaxMagnitude,
-  electronMarkAtomContribution
+  electronMarkAtomContribution, committedElectronMarkAssignments
 } from "@chemdraft/document-workflow-core";
 import { loadDirectElectronMarkEditing } from "./electronMarkEditingSettings";
 import { identifiersWithMolfileStereo, sourceCoordinateWarnings } from "./documentWorkflow.molfileStereo";
@@ -9515,69 +9515,6 @@ export function reconcileNativeChargeMarks(
   // so the next edit would deep-copy all of it and every per-object cache (undo sharing, render
   // plans, memoized views) would miss at once. Charge-mark edits are ordinary edits.
   return changed ? adoptDerivedDocument(document, { ...document, pages }) : document;
-}
-
-export function committedElectronMarkAssignments(page: DocumentPage, options: NativeElectronMarkAssignmentOptions = {}) {
-  const assignments = nativeElectronMarkAssignments(page, options);
-  const legacyMarks = page.objects.filter((object): object is ElectronMarkObject =>
-    object.type === "electron-mark" && (object.anchor.kind === "bond" || object.anchor.kind === "object"));
-  if (!legacyMarks.length) return assignments;
-
-  const objects = objectByIdIndex(page.objects);
-  // What each atom's stored contribution leaves for its legacy marks: `markCharge`/`markRadicals`
-  // less what the atom's other (atom- or point-anchored) assigned marks contribute. Only that
-  // remainder can be a legacy mark's own stored contribution; an explicit + on the same atom is
-  // not evidence that a different, legacy + was ever attributed to it.
-  const legacyMarkIds = new Set(legacyMarks.map(mark => mark.id));
-  const storedForLegacy = new Map<string, { charge: number; radicals: number }>();
-  const storedRemainder = (objectId: string, atom: MoleculeAtom) => {
-    const key = nativeElectronMarkAtomKey(objectId, atom.id);
-    let remainder = storedForLegacy.get(key);
-    if (!remainder) {
-      remainder = { charge: atom.markCharge ?? 0, radicals: atom.markRadicals ?? 0 };
-      for (const [markId, other] of assignments.anchorByMarkId) {
-        if (legacyMarkIds.has(markId) || other?.objectId !== objectId || other.atomId !== atom.id) continue;
-        const otherMark = objects.get(markId);
-        if (otherMark?.type !== "electron-mark") continue;
-        const contribution = electronMarkAtomContribution(otherMark);
-        remainder.charge -= contribution.charge;
-        remainder.radicals -= contribution.radicals;
-      }
-      storedForLegacy.set(key, remainder);
-    }
-    return remainder;
-  };
-  for (const mark of legacyMarks) {
-    const owner = assignments.anchorByMarkId.get(mark.id);
-    const molecule = owner && objects.get(owner.objectId);
-    if (!owner || molecule?.type !== "molecule" || !molecule.rotation) continue;
-    const atom = molecule.atoms.find(candidate => candidate.id === owner.atomId);
-    if (!atom) continue;
-    const { charge, radicals } = electronMarkAtomContribution(mark);
-    // Honor stored contributions attributed by the legacy raw-coordinate matcher, each legacy mark
-    // consuming its own share of what the atom stores for them. Every nonzero component is proven on
-    // its own: a radical-ion mark (+1 and a radical) is kept only when the atom stores both its
-    // charge and its radical, so a stored radical never admits an unproven charge, nor the reverse.
-    // An unproven mark has to reach the drawn atom, including after a rotated part drag.
-    const remainder = storedRemainder(owner.objectId, atom);
-    const chargeProven = charge === 0 || (Math.sign(remainder.charge) === Math.sign(charge) &&
-      Math.abs(remainder.charge) >= Math.abs(charge));
-    const radicalsProven = radicals === 0 || remainder.radicals >= radicals;
-    if ((charge !== 0 || radicals !== 0) && chargeProven && radicalsProven) {
-      remainder.charge -= charge;
-      remainder.radicals -= radicals;
-      continue;
-    }
-    const radius = Math.max(nativeChargeAssociationRadiusPx,
-      nativeDrawingStyleFromObjectStyle(molecule.style).bondLengthPx * 1.15);
-    if (distance(nativeChargeMarkCenter(mark), transformPointForObject(molecule, atom)) <= radius) continue;
-
-    assignments.anchorByMarkId.set(mark.id, undefined);
-    const key = nativeElectronMarkAtomKey(owner.objectId, owner.atomId);
-    assignments.assignedChargeByAtomKey.set(key, (assignments.assignedChargeByAtomKey.get(key) ?? 0) - charge);
-    assignments.assignedRadicalsByAtomKey.set(key, (assignments.assignedRadicalsByAtomKey.get(key) ?? 0) - radicals);
-  }
-  return assignments;
 }
 
 const committedMarkAssignmentsByPage = new WeakMap<DocumentPage, ReturnType<typeof committedElectronMarkAssignments>["anchorByMarkId"]>();
