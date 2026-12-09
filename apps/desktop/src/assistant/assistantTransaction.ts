@@ -1,13 +1,16 @@
-import { RequestWriteError } from "@chemdraft/plugin-host";
+import { pluginUndoLabel, RequestWriteError } from "@chemdraft/plugin-host";
 import { adoptDerivedDocument, isEngineDocument, type ChemDraftDocument } from "@chemdraft/chem-core";
 import { getAssistantHistoryPort, type AssistantHistoryPort } from "./historyPort";
 import type { ShortcutPlatform } from "@chemdraft/shortcut-engine";
 import { PageEnlargementConsent } from "../pageEnlargement";
 
+/** Every legacy assistant transaction is labelled with this name, once. */
+export const ASSISTANT_UNDO_NAME = "ChemDraft Assistant";
+
 export interface BeginAssistantTransaction {
   pluginId: string;
   runId: string;
-  /** The user's request, before the host adds its label prefix. */
+  /** The user's request. The host adds its label prefix unless the request already starts with it. */
   label: string;
   tabId: string;
   sendSelection: { objectIds: readonly string[]; pageId?: string };
@@ -72,7 +75,7 @@ export class AssistantTransactions {
     const txId = crypto.randomUUID();
     this.transactions.set(txId, {
       ...input, sendSelection: structuredClone(input.sendSelection), snapshot,
-      label: `ChemDraft Assistant: ${input.label.slice(0, 60)}`,
+      label: pluginUndoLabel(ASSISTANT_UNDO_NAME, input.label, 60),
       touched: new Set(), openEntry: false, writes: 0, split: false, ended: false, interrupted: false
     });
     this.watchEdits();
