@@ -302,53 +302,6 @@ describe.each(["macos", "windows"] as const)("delete commits scoped to what they
       await expectOneUndoRestores();
     });
 
-    it("B selected on page 2, Delete, both +s with id \"plus\": page 1 keeps A's charge and its +, page 2's + stays", async () => {
-      // Isolated N+ molecules: A (with its +) on page 1 and B on page 2, B's + reusing the id "plus".
-      const first = drawing().document;
-      const pageOne = first.pages[0]!;
-      const bN = { id: "n", element: "N", x: 200, y: 200, formalCharge: 1, markCharge: 1 } as const;
-      const pageTwo = { ...pageOne, id: "page-2", objects: [
-        molecule("NB", [bN], []), { ...plus, anchor: { kind: "atom", objectId: "NB", atomId: "n" } } as ElectronMarkObject
-      ] };
-      const initial = actual.workflow.selectDocumentObjects(
-        actual.workflow.normalizeCommittedDocument({ ...first, pages: [{ ...pageOne, objects: pageOne.objects.filter(object => object.id === "A" || object.id === "plus") }, pageTwo] }),
-        "page-2", ["NB"]);
-      await mount(initial);
-      const before = doc();
-      const nOn = (document: ChemDraftDocument, pageIndex: number, id: string) =>
-        (document.pages[pageIndex]!.objects.find(object => object.id === id && object.type === "molecule") as MoleculeObject | undefined)?.atoms[0];
-      const marksOn = (document: ChemDraftDocument, pageIndex: number) => document.pages[pageIndex]!.objects
-        .filter((object): object is ElectronMarkObject => object.type === "electron-mark")
-        .map(mark => ({ id: mark.id, anchor: mark.anchor, x: mark.x, y: mark.y }));
-      const smilesOn = (document: ChemDraftDocument, pageIndex: number, id: string) => {
-        const found = document.pages[pageIndex]!.objects.find(object => object.id === id && object.type === "molecule") as MoleculeObject | undefined;
-        return found && nativeSingleBondGraphSmiles(found.atoms, found.bonds);
-      };
-      expect(before.selection).toMatchObject({ pageId: "page-2", objectIds: ["NB"] });
-      expect(nOn(before, 0, "A")).toMatchObject({ formalCharge: 1, markCharge: 1 });
-      expect(nOn(before, 1, "NB")).toMatchObject({ formalCharge: 1, markCharge: 1 });
-      expect(smilesOn(before, 0, "A")).toBe("[NH4+]");
-      expect(smilesOn(before, 1, "NB")).toBe("[NH4+]");
-      const pageOneMarks = marksOn(before, 0);
-      expect(pageOneMarks).toStrictEqual([{ id: "plus", anchor: { kind: "atom", objectId: "A", atomId: "n" }, x: plus.x, y: plus.y }]);
-
-      await remove();
-
-      // The delete completes: B goes, page 2's + is left where it was, page 1 is as it was.
-      expect(status()).toBe("Deleted selected object");
-      expect(doc().pages[0]).toStrictEqual(before.pages[0]);
-      expect(nOn(doc(), 0, "A")).toMatchObject({ formalCharge: 1, markCharge: 1 });
-      expect(smilesOn(doc(), 0, "A")).toBe("[NH4+]");
-      expect(marksOn(doc(), 0)).toStrictEqual(pageOneMarks);
-      expect(nOn(doc(), 1, "NB")).toBeUndefined();
-      // Its atom gone, the commit leaves page 2's + where it was as a free mark (a point anchor at its center).
-      expect(marksOn(doc(), 1)).toStrictEqual([{ id: "plus", anchor: { kind: "point", point: PLUS_CENTER }, x: plus.x, y: plus.y }]);
-      expect(canUndo()).toBe("true");
-      await command("edit.undo");
-      expect(objectsOf(doc())).toStrictEqual(objectsOf(before));
-      expect(canUndo()).toBe("false");
-    });
-
     it("a hovered arrow, Delete under the arrow tool: the arrow goes, the chemistry stays", async () => {
       const { document, arrows } = drawing([], { arrows: true });
       await mount(document, "tool.art.reactionArrow");
@@ -373,6 +326,74 @@ describe.each(["macos", "windows"] as const)("delete commits scoped to what they
       expect(status()).toBe("Erased 1 object");
       expect(chemistry()).toStrictEqual({ n: { formalCharge: 0, markCharge: 0 }, plus: false, ...neutralB });
       await expectOneUndoRestores();
+    });
+  });
+
+  describe("two pages", () => {
+    // Isolated N+ molecules: A (with its + "plus") on page 1 and NB on page 2, NB's + with id `plusId`;
+    // with `withO`, page 2 also holds an O- (OM) whose - ("minus") is near NB's +.
+    function twoPages(plusId: string, selected: readonly string[], withO = false) {
+      const first = drawing().document;
+      const pageOne = first.pages[0]!;
+      const oMinus = molecule("OM", [{ id: "o", element: "O", x: 228, y: 186, formalCharge: -1, markCharge: -1 }], []);
+      const minus: ElectronMarkObject = { ...plus, id: "minus", charge: -1, anchor: { kind: "atom", objectId: "OM", atomId: "o" },
+        x: 234, y: 170 };
+      const pageTwo = { ...pageOne, id: "page-2", objects: [
+        molecule("NB", [{ id: "n", element: "N", x: 200, y: 200, formalCharge: 1, markCharge: 1 }], []),
+        { ...plus, id: plusId, anchor: { kind: "atom", objectId: "NB", atomId: "n" } } as ElectronMarkObject,
+        ...(withO ? [oMinus, minus] : [])
+      ] };
+      return actual.workflow.selectDocumentObjects(
+        actual.workflow.normalizeCommittedDocument({ ...first, pages: [{ ...pageOne, objects: pageOne.objects.filter(object => object.id === "A" || object.id === "plus") }, pageTwo] }),
+        "page-2", [...selected]);
+    }
+    const atomOn = (document: ChemDraftDocument, pageIndex: number, id: string) =>
+      (document.pages[pageIndex]!.objects.find(object => object.id === id && object.type === "molecule") as MoleculeObject | undefined)?.atoms[0];
+    const marksOn = (document: ChemDraftDocument, pageIndex: number) => document.pages[pageIndex]!.objects
+      .filter((object): object is ElectronMarkObject => object.type === "electron-mark")
+      .map(mark => ({ id: mark.id, anchor: mark.anchor, x: mark.x, y: mark.y }));
+    const REUSED = 'Cannot delete without changing chemistry: charge mark "plus" shares its id with an object on another page';
+
+    /** Delete, then: refused with `REUSED`, both pages, the selection and history exactly as they were. */
+    async function expectReusedRefusal() {
+      const before = doc();
+      const history = { canUndo: canUndo(), canRedo: container.querySelector("main")?.getAttribute("data-can-redo") };
+      await remove();
+      expect(status()).toBe(REUSED);
+      expect(doc().pages).toStrictEqual(before.pages);
+      expect(doc().selection).toStrictEqual(before.selection);
+      expect({ canUndo: canUndo(), canRedo: container.querySelector("main")?.getAttribute("data-can-redo") }).toStrictEqual(history);
+      expect(atomOn(doc(), 0, "A")).toMatchObject({ formalCharge: 1, markCharge: 1 });
+      expect(marksOn(doc(), 0)).toStrictEqual([{ id: "plus", anchor: { kind: "atom", objectId: "A", atomId: "n" }, x: plus.x, y: plus.y }]);
+    }
+
+    it("NB and the - of O selected on page 2, NB's + with the id \"plus\": refused, O stays -1, A stays +1", async () => {
+      await mount(twoPages("plus", ["NB", "minus"], true));
+      expect(doc().selection).toMatchObject({ pageId: "page-2", objectIds: ["NB", "minus"] });
+      expect(atomOn(doc(), 1, "OM")).toMatchObject({ formalCharge: -1, markCharge: -1 });
+      await expectReusedRefusal();
+      expect(atomOn(doc(), 1, "OM")).toMatchObject({ formalCharge: -1, markCharge: -1 });
+      expect(atomOn(doc(), 1, "NB")).toMatchObject({ formalCharge: 1, markCharge: 1 });
+    });
+
+    it("NB selected on page 2 alone, its + with the id \"plus\": refused, both pages unchanged", async () => {
+      await mount(twoPages("plus", ["NB"]));
+      await expectReusedRefusal();
+      expect(atomOn(doc(), 1, "NB")).toMatchObject({ formalCharge: 1, markCharge: 1 });
+    });
+
+    it("NB selected on page 2, its + with a unique id: NB and its + go, page 1 unchanged, one Undo restores both", async () => {
+      await mount(twoPages("plusB", ["NB"]));
+      const before = doc();
+      await remove();
+      expect(status()).toBe("Deleted selected object");
+      expect(doc().pages[0]).toStrictEqual(before.pages[0]);
+      expect(atomOn(doc(), 1, "NB")).toBeUndefined();
+      expect(marksOn(doc(), 1)).toStrictEqual([]);
+      expect(canUndo()).toBe("true");
+      await command("edit.undo");
+      expect(objectsOf(doc())).toStrictEqual(objectsOf(before));
+      expect(canUndo()).toBe("false");
     });
   });
 

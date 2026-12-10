@@ -29,7 +29,7 @@ import { applyNativeAtomProblemFix } from "./documentWorkflow";
 import { dropElectronMark, dropElectronMarksInSelection, electronMarkDropTarget, electronMarkName,
   resolveElectronMarksAfterMoleculePartMove, resolveElectronMarksInSelectionTransform } from "./electronMarkDrop";
 import { chargeAssociationUndoLabel, electronMarkUndoLabel } from "./electronMarkUndoLabel";
-import { chemistryEditRefusalText, deleteCommitChemistry } from "./electronMarkDeleteScope";
+import { chemistryEditRefusalText, deleteCommitChemistry, keptReusedIdMarkRefusal } from "./electronMarkDeleteScope";
 import {
   CHEMISTRY_EDIT, PLUGIN_WRITE, PRESERVE_CHEMISTRY, TEXT_EDIT, chemistryEditOf, chemistryRefusalStatus, policyChemistryRefusals,
   flipChemistry, loadCommitStereoEngine, pendingCommitStereoCheck, preserveChemistry, selectionTransformChemistry, structureEditChemistry, structureEditorChemistry, withIndependentlyMovedMarks,
@@ -3701,7 +3701,11 @@ export function MainWindow({
   // A delete, erase or sweep is checked under its scope (`deleteCommitChemistry`) BEFORE the funnel,
   // which records pending typing before its own check: a refused delete returns with the document,
   // history, selection, editors and hover as they were, and the refusal on the status line.
+  // A delete that keeps an owned mark whose id is reused on another page is refused first
+  // (`keptReusedIdMarkRefusal`): the kept mark would be orphaned and could charge a neighbour.
   const scopedCommitRefusal = useCallback((before: ChemDraftDocument, next: ChemDraftDocument, policy: CommitChemistryPolicy) => {
+    const reusedIdRefusal = keptReusedIdMarkRefusal((policy.kind === "preserve" ? policy.operation : undefined) ?? "delete", before, next);
+    if (reusedIdRefusal !== undefined) return reusedIdRefusal;
     const refusal = commitChemistryRefusal(before, next, prepareDocumentCommit(next, undefined, undefined, before, policy), policy);
     return refusal === undefined ? undefined : chemistryEditRefusalText(refusal);
   }, [prepareDocumentCommit]);

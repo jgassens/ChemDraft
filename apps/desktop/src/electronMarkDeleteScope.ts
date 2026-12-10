@@ -117,7 +117,47 @@ export function deleteCommitChemistry(
   return structureEditChemistry(operation, moleculeIds);
 }
 
-const GUARD_REFUSAL = /^Cannot (.+?) without changing the chemistry of molecule "(.*?)": ([\s\S]*)$/;
+/**
+ * Why a delete must be refused because it keeps an owned mark whose id is reused, or undefined.
+ * `withOwnedElectronMarksRemoved` leaves in place a mark whose id is also an object on another page
+ * (removing it by id could remove that other object; object ids reused across pages are a known
+ * limit, 1.3). When such a mark's owner on its page of `before`, by the commit's owner rule
+ * (`committedElectronMarkAssignments`), is an atom gone from the same molecule on the same page of
+ * `next`, the kept mark is orphaned, and commit normalization could hand it to a neighbouring atom:
+ * refusing is the only outcome that changes no chemistry silently (AGENTS.md section 7). Every other
+ * delete returns undefined. Pure; only pages holding an electron mark with a reused id are read.
+ */
+export function keptReusedIdMarkRefusal(operation: string, before: ChemDraftDocument, next: ChemDraftDocument): string | undefined {
+  if (before === next || before.pages.length < 2) return undefined;
+  const pagesById = new Map<string, Set<string>>();
+  for (const page of before.pages) {
+    for (const object of page.objects) {
+      const pages = pagesById.get(object.id);
+      if (pages) pages.add(page.id);
+      else pagesById.set(object.id, new Set([page.id]));
+    }
+  }
+  const reused = (id: string) => (pagesById.get(id)?.size ?? 0) > 1;
+  const nextPages = new Map(next.pages.map(page => [page.id, page]));
+  for (const page of before.pages) {
+    if (!page.objects.some(object => object.type === "electron-mark" && reused(object.id))) continue;
+    const nextPage = nextPages.get(page.id);
+    if (!nextPage || nextPage.objects === page.objects) continue;
+    const owners = committedElectronMarkAssignments(page).anchorByMarkId;
+    for (const object of page.objects) {
+      if (object.type !== "electron-mark" || !reused(object.id)) continue;
+      if (!nextPage.objects.some(candidate => candidate.type === "electron-mark" && candidate.id === object.id)) continue;
+      const owner = owners.get(object.id);
+      if (!owner) continue;
+      const survivor = nextPage.objects.find(candidate => candidate.type === "molecule" && candidate.id === owner.objectId);
+      if (survivor?.type === "molecule" && survivor.atoms.some(atom => atom.id === owner.atomId)) continue;
+      return `Cannot ${operation} without changing chemistry: charge mark "${object.id}" shares its id with an object on another page`;
+    }
+  }
+  return undefined;
+}
+
+const GUARD_REFUSAL =/^Cannot (.+?) without changing the chemistry of molecule "(.*?)": ([\s\S]*)$/;
 
 /**
  * The status line for a refused delete: the guard's `Cannot <op> without changing the chemistry of

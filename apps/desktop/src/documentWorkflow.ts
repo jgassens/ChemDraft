@@ -8522,7 +8522,8 @@ export function deleteSelectedDocumentObjects(
  * Removal is by id, as every delete removes (`removeObject` resolves an id in document order), so a
  * mark whose id is also the id of any object on another page of `before` is left where it is: removing
  * it by id could remove that other page's object instead (object ids reused across pages are a known
- * limit, 1.3). A delete on one page never changes another page here. An arrow drawn to a removed mark
+ * limit, 1.3); the delete commits refuse a delete that keeps such a mark while removing its owner
+ * (`keptReusedIdMarkRefusal`). A delete on one page never changes another page here. An arrow drawn to a removed mark
  * is left as a delete of the mark alone leaves it.
  */
 export function withOwnedElectronMarksRemoved(

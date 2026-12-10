@@ -11,7 +11,7 @@ import {
   selectDocumentObjects
 } from "./documentWorkflow";
 import { applyEraserSweep } from "./documentWindow/selection/regionSelection";
-import { electronMarkOwnerKeys, removedElectronMarks } from "./electronMarkDeleteScope";
+import { electronMarkOwnerKeys, keptReusedIdMarkRefusal, removedElectronMarks } from "./electronMarkDeleteScope";
 
 const now = "2026-12-10T00:00:00.000Z";
 
@@ -111,6 +111,9 @@ describe("electronMarkOwnerKeys", () => {
   });
 });
 
+const PLUS_REFUSAL = (operation: "delete" | "erase") =>
+  `Cannot ${operation} without changing chemistry: charge mark "plus" shares its id with an object on another page`;
+
 describe("a delete on one page never changes another page", () => {
   // Isolated N+ molecules: A on page 1 and B on page 2, each with an attached + whose id is "plus".
   const nOf = (moleculeId: string): MoleculeObject => molecule(moleculeId, [{ id: "n", element: "N", x: 200, y: 200, formalCharge: 1, markCharge: 1 }], []);
@@ -140,6 +143,42 @@ describe("a delete on one page never changes another page", () => {
     expect(a.atoms[0]).toMatchObject({ formalCharge: 1, markCharge: 1 });
     expect(nativeSingleBondGraphSmiles(a.atoms, a.bonds)).toBe("[NH4+]");
     expect(marksOn(committed, 0).map(object => object.anchor)).toStrictEqual([{ kind: "atom", objectId: "A", atomId: "n" }]);
+    // The kept + is page 2's, owned by the deleted N: the delete is refused (round 7).
+    expect(keptReusedIdMarkRefusal("delete", before, after)).toBe(PLUS_REFUSAL("delete"));
+  });
+
+  it("B and the - of O selected on page 2: the kept reused-id + would charge O, so the delete is refused", () => {
+    // Sol's round 6 input: page 2 also holds an O- (OM) whose - has a unique id, O within capture
+    // distance of B's +. Deleting B and the - keeps the + (its id is reused on page 1); without the
+    // refusal, the next save gives that + to O and O goes from -1 to +1 silently.
+    const first = page([nOf("A"), plusOn("A")]);
+    const oMinus = molecule("OM", [{ id: "o", element: "O", x: 228, y: 186, formalCharge: -1, markCharge: -1 }], []);
+    const minus = mark("minus", { x: 240, y: 176 }, { charge: -1, anchor: { kind: "atom", objectId: "OM", atomId: "o" } });
+    const second = page([nOf("B"), plusOn("B"), oMinus, minus]).pages[0]!;
+    const before = selectDocumentObjects(normalizeCommittedDocument({ ...first, pages: [first.pages[0]!, { ...second, id: "page-2" }] }),
+      "page-2", ["B", "minus"]);
+    expect(moleculeOn(before, 1, "OM")!.atoms[0]).toMatchObject({ formalCharge: -1, markCharge: -1 });
+    const after = deleteSelectedDocumentObjects(before);
+    expect(after.pages[0]).toStrictEqual(before.pages[0]);
+    expect(marksOn(after, 1).map(object => object.id)).toStrictEqual(["plus"]);
+    expect(keptReusedIdMarkRefusal("delete", before, after)).toBe(PLUS_REFUSAL("delete"));
+    expect(keptReusedIdMarkRefusal("erase", before, after)).toBe(PLUS_REFUSAL("erase"));
+    // What committing it would have done: O's charge changed by a mark the delete never touched.
+    expect(moleculeOn(normalizeCommittedDocument(after), 1, "OM")!.atoms[0]!.formalCharge).not.toBe(-1);
+    // The refusal is about the + alone: the same delete with a unique id on B's + is not refused.
+    const unique = selectDocumentObjects(normalizeCommittedDocument({ ...first, pages: [first.pages[0]!, { ...page([nOf("B"),
+      mark("plusB", { x: 212, y: 190 }, { anchor: { kind: "atom", objectId: "B", atomId: "n" } }), oMinus, minus]).pages[0]!, id: "page-2" }] }),
+    "page-2", ["B", "minus"]);
+    const uniqueAfter = deleteSelectedDocumentObjects(unique);
+    expect(marksOn(uniqueAfter, 1)).toStrictEqual([]);
+    expect(keptReusedIdMarkRefusal("delete", unique, uniqueAfter)).toBeUndefined();
+  });
+
+  it("a delete that keeps a reused-id mark's owner, or a mark-only delete, is not refused", () => {
+    const before = twoPages();
+    const markOnly = deleteSelectedDocumentObjects(selectDocumentObjects(before, "page-2", ["plus"]));
+    expect(keptReusedIdMarkRefusal("delete", before, markOnly)).toBeUndefined();
+    expect(keptReusedIdMarkRefusal("delete", before, before)).toBeUndefined();
   });
 
   it("a page-1 mark removed by a page-2 delete would never exempt A: owner keys name nothing for a delete that changed two pages", () => {
