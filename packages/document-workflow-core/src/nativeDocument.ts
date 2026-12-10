@@ -46,13 +46,13 @@ export function nativeHydrogenCountNotCountedWarnings(
 
 export const NativeTypedAcReadAsActiniumCode = "document.typed_ac_read_as_actinium";
 
-/** An older file's lone typed Ac at +1 has no acylium marker, so opening keeps its actinium reading. */
+/** A lone Ac at +1 without the acylium marker opens as actinium; an isotope and charge stay as stored. */
 export function nativeTypedAcReadAsActiniumWarnings(
   document: ChemDraftDocument, source = "ChemDraft document"
 ): NativeDocumentOpenWarning[] {
   return document.pages.flatMap((page) => page.objects.flatMap((object) => {
     if (object.type !== "molecule") return [];
-    return object.atoms.filter((atom) => atom.labelLiteral === true && atom.labelAsGroup !== true &&
+    return object.atoms.filter((atom) => (atom.labelLiteral === true || atom.isotope !== undefined) && atom.labelAsGroup !== true &&
       !object.bonds.some((bond) => bond.fromAtomId === atom.id || bond.toAtomId === atom.id) &&
       nativeTypedLabelIsAcylium(atom.element, atom.formalCharge - (atom.markCharge ?? 0)))
       .map((atom) => {
@@ -60,9 +60,11 @@ export function nativeTypedAcReadAsActiniumWarnings(
         const totalCharge = `${atom.formalCharge > 0 ? "+" : ""}${atom.formalCharge}`;
         return {
           code: NativeTypedAcReadAsActiniumCode,
-          message: marked
-            ? `${source}: atom ${atom.id} (Ac, atom's own charge +1, total charge ${totalCharge}, no bond) is read as actinium with the atom's own charge +1, as the file stores it; if it is the acylium ion, remove the charge mark and type Ac+ on it again, then add the charge mark back if you want it.`
-            : `${source}: atom ${atom.id} (Ac+, no bond) is read as actinium(+1), as the file stores it; if it is the acylium ion, type Ac+ on it again.`,
+          message: atom.isotope !== undefined
+            ? `${source}: atom ${atom.id} (${atom.isotope}Ac+, no bond) is read as the element actinium with isotope ${atom.isotope} and charge ${totalCharge}, as the file stores it; the atom keeps its isotope and charge.`
+            : marked
+              ? `${source}: atom ${atom.id} (Ac, atom's own charge +1, total charge ${totalCharge}, no bond) is read as actinium with the atom's own charge +1, as the file stores it; if it is the acylium ion, remove the charge mark and type Ac+ on it again, then add the charge mark back if you want it.`
+              : `${source}: atom ${atom.id} (Ac+, no bond) is read as actinium(+1), as the file stores it; if it is the acylium ion, type Ac+ on it again.`,
           sourceObjectId: object.id,
           atomIds: [atom.id]
         };

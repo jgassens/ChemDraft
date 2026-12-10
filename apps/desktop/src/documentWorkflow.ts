@@ -5413,8 +5413,16 @@ export function convertNativeTextObjectToAtom(
   objectId: string,
   options: { skipAtomLabel?: boolean; placementPoint?: PagePoint; baselineStyle?: Partial<NativeTextStyle> } = {}
 ): ChemDraftDocument {
+  return convertNativeTextObjectToAtomResult(document, objectId, options).document;
+}
+
+export function convertNativeTextObjectToAtomResult(
+  document: ChemDraftDocument,
+  objectId: string,
+  options: { skipAtomLabel?: boolean; placementPoint?: PagePoint; baselineStyle?: Partial<NativeTextStyle> } = {}
+): TextToAtomLabelResult {
   if (!canAutoConvertNativeTextObjectToAtom(document, objectId, options.baselineStyle)) {
-    return document;
+    return { document };
   }
   const page = firstPage(document);
   const object = page.objects.find((candidate): candidate is TextObject =>
@@ -5424,20 +5432,21 @@ export function convertNativeTextObjectToAtom(
   // Callers that skip the label path have already performed this hit-test themselves.
   if (!options.skipAtomLabel) {
     const labelResult = convertNativeTextObjectToAtomLabel(document, objectId, undefined, options.placementPoint);
-    if (labelResult.target) {
-      return labelResult.document;
+    if (labelResult.target || labelResult.message) {
+      return labelResult;
     }
   }
   // A group belongs on an existing atom; only an exact element can become a naked atom.
   if (!object || !typedAtom) {
-    return document;
+    return { document };
   }
 
   const converted = convertNativeTextObjectToSingleAtom(document, object, typedAtom.element, typedAtom.formalCharge);
-  if (typedAtom.formalCharge !== 0 && convertedIonNearbyMarkRefusal(converted.document, converted.target)) {
-    return document;
-  }
-  return converted.document;
+  const reason = typedAtom.formalCharge !== 0
+    ? convertedIonNearbyMarkRefusal(converted.document, converted.target)
+    : undefined;
+  if (reason) return { document, disabledReason: reason, message: `Text kept: ${reason}` };
+  return converted;
 }
 
 const bracketKindByToolCommandId: ReadonlyMap<string, BracketObject["bracketKind"]> = new Map([

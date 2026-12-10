@@ -103,7 +103,7 @@ describe("a stated count on a typed Ac, Pr or Ts", () => {
     expect(nativeHydrogenCountNotCountedWarnings(document)).toEqual([]);
   });
 
-  describe("a lone typed Ac at +1 without the acylium marker", () => {
+  describe("a lone Ac at +1 without the acylium marker", () => {
     it("opens as actinium(+1), unchanged, and names the atom in the open report", () => {
       const subject = molecule("m", [
         { id: "ac", element: "Ac", x: 0, y: 0, formalCharge: 1, labelLiteral: true }
@@ -122,6 +122,22 @@ describe("a stated count on a typed Ac, Pr or Ts", () => {
       expect(metadata.formula).toBe("Ac");
       expect(metadata.totalCharge).toBe(1);
       expect(nativeSingleBondGraphSmiles(openedMolecule.atoms, openedMolecule.bonds)).toBe("[Ac+]");
+    });
+
+    it("says an isotopic Ac opens as the element with its isotope and charge, without suggesting a refused retype", () => {
+      const document = documentWith(molecule("m", [
+        { id: "ac", element: "Ac", x: 0, y: 0, formalCharge: 1, isotope: 227 }
+      ], []));
+      const warnings = open(document);
+      expect(warnings).toEqual([{
+        code: "document.typed_ac_read_as_actinium",
+        message: "ChemDraft document: atom ac (227Ac+, no bond) is read as the element actinium with isotope 227 and charge +1, as the file stores it; the atom keeps its isotope and charge.",
+        sourceObjectId: "m", atomIds: ["ac"]
+      }]);
+      const opened = readNativeDocumentContents("", () => ({ document, warnings: [] })).document!;
+      const openedMolecule = opened.pages[0]!.objects.find((object): object is MoleculeObject => object.type === "molecule")!;
+      expect(openedMolecule.atoms[0]).toMatchObject({ element: "Ac", isotope: 227, formalCharge: 1 });
+      expect(nativeSingleBondGraphMetadata(openedMolecule.atoms, openedMolecule.bonds)).toMatchObject({ formula: "[227Ac]", totalCharge: 1 });
     });
 
     it("distinguishes the atom's own charge from its total and explains how to restore its charge mark after retyping", () => {
@@ -153,10 +169,11 @@ describe("a stated count on a typed Ac, Pr or Ts", () => {
         { id: "visible-ac", element: "Ac", x: 0, y: 0, formalCharge: 1, labelLiteral: true }
       ], []));
       const result = readNativeDocumentContents("", () => ({
-        document: undefined, warnings: [], conflict: { embeddedDocument, visibleDocument }
+        warnings: [], conflict: { embeddedDocument, visibleDocument }
       }));
       if (!result.conflict) throw new Error("Expected a visible-layer conflict");
-      expect(result.document).toBeUndefined();
+      expect(result.conflict).toEqual({ embeddedDocument, visibleDocument });
+      expect(result).not.toHaveProperty("document");
       expect(result.warnings).toEqual([
         {
           code: "document.typed_ac_read_as_actinium",

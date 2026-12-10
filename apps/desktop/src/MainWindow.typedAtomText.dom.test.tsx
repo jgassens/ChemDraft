@@ -6,14 +6,16 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DocumentObjectSchema, type ChemDraftDocument, type MoleculeObject } from "@chemdraft/chem-core";
+import { applyPatch, DocumentObjectSchema, type ChemDraftDocument, type ElectronMarkObject, type MoleculeObject } from "@chemdraft/chem-core";
 import type { PluginCommandContext } from "@chemdraft/plugin-api";
 import { MainWindow } from "./MainWindow";
 import {
   applyNativeAtomElementTarget,
+  createNativeSavePayload,
   createPhase4Document,
   insertNativeSingleBondMolecule,
   insertNativeTextObject,
+  openNativeDocument,
   selectDocumentObjects
 } from "./documentWorkflow";
 import { DOM_COMMAND_EVENT } from "./window-manager";
@@ -71,6 +73,21 @@ function documentWithLigandNitrogen(): { document: ChemDraftDocument; nitrogenId
     objectId: molecule.id, kind: "atom", atomId: nitrogen.id, distanceToPointer: 0
   }, "N");
   return { document: selectDocumentObjects(withNitrogen, withNitrogen.pages[0].id, []), nitrogenId: nitrogen.id };
+}
+
+function documentWithOlderFloatingPlus(): ChemDraftDocument {
+  const typed = insertNativeTextObject(createPhase4Document("Older floating plus"), { x: 200, y: 300 }, "Na+");
+  const text = typed.pages[0].objects[0]!;
+  if (text.type !== "text") throw new Error("Expected text");
+  const center = { x: text.x + text.width / 2 + 8, y: text.y + text.height / 2 };
+  const mark: ElectronMarkObject = {
+    id: "legacy-plus", type: "electron-mark", markKind: "charge", charge: 1,
+    x: center.x - 5, y: center.y - 5, width: 10, height: 10, rotation: 0, style: {},
+    anchor: { kind: "point", point: center }
+  };
+  const withMark = applyPatch(typed, { op: "addObject", pageId: typed.pages[0].id, object: mark });
+  const opened = openNativeDocument(createNativeSavePayload(withMark).contents).document!;
+  return applyPatch(opened, { op: "removeObject", objectId: text.id });
 }
 
 describe.each(["macos", "windows"] as const)("typed element symbols become atoms (%s)", platform => {
@@ -286,6 +303,18 @@ describe.each(["macos", "windows"] as const)("typed element symbols become atoms
       expect(molecules().map(molecule => molecule.atoms)).toEqual([[expect.objectContaining({ element, formalCharge: charge })]]);
     }
   );
+
+  it("keeps Na+ as text and shows the refusal when an older floating plus would attach to it", async () => {
+    await mount(documentWithOlderFloatingPlus());
+    const marksBefore = objects().filter(object => object.type === "electron-mark");
+    expect(marksBefore).toHaveLength(1);
+    await typeOnEmptyCanvas("Na+");
+    expect(molecules()).toHaveLength(0);
+    expect(texts()).toEqual([expect.objectContaining({ text: "Na+" })]);
+    expect(objects().filter(object => object.type === "electron-mark")).toEqual(marksBefore);
+    expect(container.querySelector('[role="status"]')?.textContent)
+      .toBe('Text kept: Nearby +1 charge mark "legacy-plus" would attach to this ion; move or remove it first.');
+  });
 
   it("draws a bond from the typed zinc atom to a ligand nitrogen and back from the nitrogen", async () => {
     const { document: initial, nitrogenId } = documentWithLigandNitrogen();

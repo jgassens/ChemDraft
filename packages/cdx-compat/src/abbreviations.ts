@@ -82,7 +82,7 @@ export function cdxmlAtomChemistry(attributes: Record<string, string>, literalLa
     formalCharge: Number.isInteger(charge) ? charge : 0,
     ...(["Doublet", "2"].includes(attributes.Radical) ? { markRadicals: 1 }
       : ["Triplet", "3"].includes(attributes.Radical) ? { markRadicals: 2 } : {}),
-    ...(literalLabel || textLabel ? { labelLiteral: true } : {}),
+    ...(literalLabel || (textLabel && attributes.Isotope === undefined) ? { labelLiteral: true } : {}),
     ...(textLabel && !literalLabel && attributes.Isotope === undefined &&
       nativeTypedLabelIsAcylium(element, Number.isInteger(charge) ? charge : 0)
       ? { labelAsGroup: true } : {})

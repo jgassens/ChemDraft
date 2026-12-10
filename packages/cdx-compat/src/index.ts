@@ -2354,7 +2354,8 @@ function exportMoleculeObject(
       : undefined;
     const typedGroupMeaning = typedGroupLabel &&
       (nativeTypedLabelIsAcylium(atom.element, atom.formalCharge - (atom.markCharge ?? 0)) ? "the acylium ion" : bondedMeaning);
-    const typedGroupVisibleReadsActinium = typedGroupLabel && !nativeTypedLabelIsAcylium(atom.element, atom.formalCharge);
+    const typedGroupVisibleReadsActinium = typedGroupLabel && atom.element === "Ac" &&
+      !nativeTypedLabelIsAcylium(atom.element, atom.formalCharge);
     const heavyHydrogen = atom.element === "D" || atom.element === "T";
     const rGroupLabel = atom.element.startsWith("R") && isGenericAtomLabel(atom.element);
     const isotope = atom.element === "D" ? 2 : atom.element === "T" ? 3 : atom.isotope;

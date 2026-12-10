@@ -163,9 +163,42 @@ describe("CDXML export of a stored acylium label", () => {
       .find((object): object is MoleculeObject => object.type === "molecule")!;
     expect(molecule.atoms).toHaveLength(2);
     const actinium = molecule.atoms.find((atom) => atom.element === "Ac")!;
-    expect(actinium).toMatchObject({ isotope: 227, formalCharge: 1, labelLiteral: true });
+    expect(actinium).toMatchObject({ isotope: 227, formalCharge: 1 });
+    expect(actinium.labelLiteral).toBeUndefined();
     expect(actinium.labelAsGroup).toBeUndefined();
     expect(molecule.atoms.find((atom) => atom.element === "C")).toBeDefined();
+    expect(nativeSingleBondGraphMetadata(molecule.atoms, molecule.bonds)).toMatchObject({ formula: "CH4[227Ac]", totalCharge: 1 });
+  });
+
+  it("imports bonded isotopic charged text Ac as actinium, keeping the bond and the other atom", () => {
+    const result = openChemDraftPayload(`<CDXML><page id="1"><fragment id="2">
+      <n id="a" p="0 0" Element="Ac" Charge="1" Isotope="227"/><n id="b" p="30 0" Element="17"/><b id="c" B="a" E="b"/>
+    </fragment></page></CDXML>`);
+    expect(result.document, JSON.stringify(result.warnings)).toBeDefined();
+    const molecule = result.document!.pages[0]!.objects
+      .find((object): object is MoleculeObject => object.type === "molecule")!;
+    const actinium = molecule.atoms.find((atom) => atom.element === "Ac")!;
+    const chlorine = molecule.atoms.find((atom) => atom.element === "Cl")!;
+    expect(molecule.atoms).toHaveLength(2);
+    expect(actinium).toMatchObject({ isotope: 227, formalCharge: 1 });
+    expect(actinium.labelLiteral).toBeUndefined();
+    expect(actinium.labelAsGroup).toBeUndefined();
+    expect(molecule.bonds).toEqual([expect.objectContaining({ fromAtomId: actinium.id, toAtomId: chlorine.id, order: "single" })]);
+    expect(nativeSingleBondGraphMetadata(molecule.atoms, molecule.bonds)).toMatchObject({ formula: "Cl[227Ac]", totalCharge: 1 });
+  });
+
+  it("does not warn that an unbonded Pr stored as a group reads as actinium", () => {
+    const exported = exportDocumentToCdxml(documentWith([
+      { id: "pr", element: "Pr", x: 0, y: 0, formalCharge: 0, labelLiteral: true, labelAsGroup: true }
+    ], []));
+    expect(exported.warnings).toContainEqual({
+      code: "cdxml.typed_group_label_exported",
+      message: 'Atom "Pr" with charge 0 is n-propyl, not the element Pr; it was exported as the label "Pr" rather than an atomic number.',
+      sourceObjectId: "mol_1", atomIds: ["pr"]
+    });
+    expect(exported.warnings.filter((warning) => warning.code === "cdxml.typed_group_label_exported"))
+      .toHaveLength(1);
+    expect(exported.warnings[0]!.message).not.toContain("actinium");
   });
 });
 
