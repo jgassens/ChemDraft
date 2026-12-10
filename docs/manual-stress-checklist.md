@@ -506,6 +506,8 @@ produce logs without alerts or status errors, do not advance the successful-chec
 manual Check still reports failures. Also launch without official plugins and use the web preview:
 neither makes an automatic request. Include a long-running session across the daily interval.
 
+- **Plugin Manager, plugin that cannot load (macOS and Windows):** launch with an installed plugin that cannot load (for example one that needs a newer plugin API): Plugin Manager lists it with **Could not load:** and the reason, and no toggle; **Uninstall** removes it, a bundled plugin with the same id stays enabled, and the same id then installs again.
+
 ## Plugin 3D chemistry (macOS and Windows)
 
 With a plugin that declares `chemistry.compute`, embed a two-component complex, arrange and minimize
@@ -2368,6 +2370,10 @@ each sits on a panel-coloured background that reads over the page. Turn rulers o
 back to the window's left margin with no gap. Shrink the window to its narrowest: a long status ends
 in an ellipsis inside the window, still right of the ruler and never over the top ruler. With no
 status, no empty chip shows. Check on Windows and both macOS builds, at 100% and 150% display scale.
+
+Long status (macOS and Windows, 1.2.5): a long plugin refusal in the status bar (Mark Connection Points on a carboxylic-acid carbon; Crystal Builder's allene stereo refusal) is readable in full up to three lines, wrapping upward without moving the canvas, then ends in an ellipsis with the full text in its tooltip; a short status is still one line.
+
+Long status with a panel open (macOS and Windows, 1.2.5): with that long status showing, open the warnings list (open a file with warnings, click the count): the status stays one line, ending in an ellipsis, and nothing overlaps — the list does not cover the status, and the warnings count, the modifier hint and the build stamp stay in the row, not under the list. The same with the proposals badge, an analyzer notice or the recognition progress card showing. Close the list: the status wraps again. In a wide window a medium status that fits the row is one line, and the 3D workspace status is one line.
 
 ## Typed element symbols become atoms (macOS and Windows, 1.2.3)
 
