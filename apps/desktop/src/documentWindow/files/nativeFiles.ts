@@ -29,6 +29,8 @@ export type OpenDocumentContentsOptions = {
    * or that the file was already open.
    */
   onStatus?: (status: string) => void;
+  /** The open found its file already open and switched to that tab; the status line it said so with. */
+  onAlreadyOpen?: (status: string) => void;
 };
 
 const nativeOpenDocumentEvent = "chemdraft://open-document";

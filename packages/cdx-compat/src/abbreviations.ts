@@ -1,5 +1,6 @@
 import { atomicNumberForElementSymbol, ChemDraftSyntheticStylePreset, elementSymbolForAtomicNumber, normalizeAtomIsotope, type MoleculeAtom, type MoleculeObject } from "@chemdraft/chem-core";
 import { bondedElementLabelMeaning, schemeSodiumHydroxideAbbreviation } from "@chemdraft/template-library";
+import { nativeTypedLabelIsAcylium } from "@chemdraft/layout-engine";
 import type { CompatibilityConversionWarning } from "./index";
 import { cdxElementFromOrderedTree, type CdxElement } from "./cdxBinary";
 import { formatPoint } from "./coordinates";
@@ -68,12 +69,33 @@ export function elementFromCdxmlAtom(element: string | undefined): string | unde
   return trimmed;
 }
 
+/** Node kinds whose text is a label (an abbreviation or formula), not an element symbol. */
+export const cdxmlLabelNodeTypes: readonly (string | undefined)[] =
+  ["Nickname", "Fragment", "Formula", "GenericNickname", "Monomer", "4", "5", "6", "7", "14"];
+
+/**
+ * The one rule for an isotope: a node stating both an Element that names a real element and an
+ * Isotope is that element, whatever its NodeType (a plain node, a Nickname or any other) and whatever its
+ * text. An isotope belongs to an atom, never to a label or a group, so a "227Ac" is actinium-227 and
+ * never acetyl, a "141Pr" praseodymium-141 and never n-propyl (AGENTS.md §7). Such a node never
+ * takes a literal label or the group marker and is never expanded as an abbreviation: the import
+ * reads it here, in `cdxmlAtomChemistry`, and the abbreviation pass reads it before any label or
+ * expansion handling.
+ */
+export function cdxmlNodeIsIsotopicElement(attributes: Record<string, string>): boolean {
+  if (attributes.Isotope === undefined || attributes.Element === undefined) return false;
+  const element = elementFromCdxmlAtom(attributes.Element);
+  return element !== undefined && atomicNumberForElementSymbol(element) !== undefined;
+}
+
 /** Use the same source interpretation on import and before restoring a literal source node. */
-export function cdxmlAtomChemistry(attributes: Record<string, string>, literalLabel?: string) {
+export function cdxmlAtomChemistry(attributes: Record<string, string>, sourceLabel?: string) {
+  const isotopicElement = cdxmlNodeIsIsotopicElement(attributes);
+  const literalLabel = isotopicElement ? undefined : sourceLabel;
   const element = elementFromCdxmlAtom(attributes.Element) ?? "*";
   const rawElement = attributes.Element?.trim();
-  const textLabel = rawElement !== undefined && rawElement.length > 0 && !Number.isInteger(Number(rawElement)) &&
-    bondedElementLabelMeaning(element) !== undefined;
+  const textLabel = !isotopicElement && rawElement !== undefined && rawElement.length > 0 &&
+    !Number.isInteger(Number(rawElement)) && bondedElementLabelMeaning(element) !== undefined;
   const charge = Number(attributes.Charge);
   return normalizeAtomIsotope({
     element: literalLabel ?? element,
@@ -81,7 +103,9 @@ export function cdxmlAtomChemistry(attributes: Record<string, string>, literalLa
     formalCharge: Number.isInteger(charge) ? charge : 0,
     ...(["Doublet", "2"].includes(attributes.Radical) ? { markRadicals: 1 }
       : ["Triplet", "3"].includes(attributes.Radical) ? { markRadicals: 2 } : {}),
-    ...(literalLabel || textLabel ? { labelLiteral: true } : {})
+    ...(literalLabel || textLabel ? { labelLiteral: true } : {}),
+    ...(textLabel && !literalLabel && nativeTypedLabelIsAcylium(element, Number.isInteger(charge) ? charge : 0)
+      ? { labelAsGroup: true } : {})
   });
 }
 
@@ -130,6 +154,13 @@ function mergeLabel(source: CdxElement, label: string, warn: (reason: string) =>
   text.kids = [replacement, ...text.kids.filter(child => child.name !== "s" && child.name !== "#text")];
 }
 
+function warnNestedFragmentNotWritten(record: SourceAbbreviation, atom: MoleculeAtom,
+  warnings: CompatibilityConversionWarning[]): void {
+  warnings.push({ code: "cdxml.abbreviation_expansion_not_written",
+    sourceObjectId: record.source.attrs.id, atomIds: [atom.id],
+    message: `Source atom node ${record.source.attrs.id ?? atom.id}: the retained nested fragment is NOT written because it would replace the live atom after edits. The source expansion remains in the native document.` });
+}
+
 function mergeSourceAtom(copy: CdxElement, generated: CdxElement, atom: MoleculeAtom,
   record: SourceAbbreviation, molecule: MoleculeObject, warnings: CompatibilityConversionWarning[]): void {
   const original = record.nativeState ?? legacyNativeState(record.source, atom, molecule);
@@ -145,6 +176,18 @@ function mergeSourceAtom(copy: CdxElement, generated: CdxElement, atom: Molecule
   if (current.hydrogenCount !== original.hydrogenCount) set("NumHydrogens", generated.attrs.NumHydrogens);
   const isotope = (state: typeof current) => state.element === "D" ? 2 : state.element === "T" ? 3 : state.isotope;
   if (isotope(current) !== isotope(original)) set("Isotope", generated.attrs.Isotope);
+  const nestedSource = record.source.kids.some(child => child.name === "fragment");
+  if (cdxmlNodeIsIsotopicElement(record.source.attrs) && !cdxmlNodeIsIsotopicElement(copy.attrs) &&
+    (nestedSource || cdxmlLabelNodeTypes.includes(record.source.attrs.NodeType))) {
+    // The source node was read as an element only because it stated an isotope. Without that
+    // isotope its kept label kind, text or nested group would reopen as a literal label or an
+    // expansion, so write the live node. A plain element node reads the same either way and keeps
+    // its source kind, text and label position.
+    for (const key of ["NodeType", "GenericNickname", "Element"]) set(key, generated.attrs[key]);
+    if (copy.kids.some(child => child.name === "fragment")) warnNestedFragmentNotWritten(record, atom, warnings);
+    copy.kids = [...copy.kids.filter(child => child.name !== "t" && child.name !== "fragment"),
+      ...generated.kids.filter(child => child.name === "t")];
+  }
   if (current.element !== original.element) {
     // A literal's element field IS its label. Its source Element is independent wrapper data.
     if (!current.labelLiteral) set("Element", generated.attrs.Element ?? "6");
@@ -238,9 +281,7 @@ export function restoreCdxmlAbbreviations(
         const value = fragment.kids[index].attrs[key];
         if (value === undefined) delete copy.attrs[key]; else copy.attrs[key] = value;
       }
-      warnings.push({ code: "cdxml.abbreviation_expansion_not_written",
-        sourceObjectId: record.source.attrs.id, atomIds: [nativeAtom.id],
-        message: `Source atom node ${record.source.attrs.id ?? nativeAtom.id}: the retained nested fragment is NOT written because it would replace the live atom after edits. The source expansion remains in the native document.` });
+      warnNestedFragmentNotWritten(record, nativeAtom, warnings);
     }
     fragment.kids[index] = copy;
     restoredAtoms.add(nativeAtom.id);

@@ -259,7 +259,7 @@ export function cleanUpNativeIdentityRefusal(before: MoleculeObject, after: Mole
     if (atom.id !== next.id || atom.element !== next.element || atom.formalCharge !== next.formalCharge ||
       atom.isotope !== next.isotope || (atom.markRadicals ?? 0) !== (next.markRadicals ?? 0) ||
       atom.hydrogenCount !== next.hydrogenCount || atom.labelLiteral !== next.labelLiteral ||
-      atom.schemeAbbreviation !== next.schemeAbbreviation || atom.labelBondSide?.side !== next.labelBondSide?.side ||
+      (atom.labelAsGroup ?? false) !== (next.labelAsGroup ?? false) || atom.schemeAbbreviation !== next.schemeAbbreviation || atom.labelBondSide?.side !== next.labelBondSide?.side ||
       atom.labelBondSide?.atomId !== next.labelBondSide?.atomId) {
       return `it would change atom ${atom.element}${i + 1} (${atom.id}) in the unreadable drawing`;
     }

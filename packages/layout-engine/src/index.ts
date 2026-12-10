@@ -160,14 +160,19 @@ export {
   nativeAtomMaxValence,
   nativeAtomValence,
   nativeElementWithChargeLabel,
+  nativeTypedChargedLabel,
+  type NativeTypedChargedLabel,
   nativeGroupLabelDisplay,
   nativeLabelGroupAttachment,
   type NativeLabelGroup,
   type NativeLabelGroupAttachment,
   nativeLabelReadingDependsOnBondSide,
   nativeRelabelElementAndCharge,
+  nativeTypedLabelIsAcylium,
+  nativeTypedLabelSetsCharge,
   nativeSingleHeavyElementLabelValence,
-  parseCondensedLabelFormula
+  parseCondensedLabelFormula,
+  TypedAcyliumLabel
 } from "./labelGrammar";
 
 export type LayoutCommandId =
