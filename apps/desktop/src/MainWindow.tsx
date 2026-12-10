@@ -10069,8 +10069,7 @@ export function MainWindow({
     // while any drag is held, Undo and Redo (menu, shortcut and panel alike) leave the document,
     // both stacks, the preview and the gesture exactly as they are (C-00 review, round 2). A marquee
     // or lasso counts once it drags; a bare press on the page previews nothing and commits nothing.
-    const heldGestures = [...snapshotDragRefs, nativeBondDragRef, tapeMeasureDragRef, mechanismArrowDragRef,
-      bezierArtNodeDragRef, spin3dTugDragRef];
+    const heldGestures = interactionSessions.historyNavigationSlots();
     if (heldGestures.some(ref => ref.current) || selectionMarqueeRef.current?.dragging || selectionLassoRef.current?.dragging) {
       setStatus("Finish or cancel the current drag first");
       return;
@@ -15861,9 +15860,8 @@ export function MainWindow({
       // pointercancel or Escape, as before. A lasso or marquee region previews nothing in the document
       // and does not count. Held means that pointer still has its capture: a gesture whose pointer
       // already lost it (its release then went elsewhere) holds nothing and does not count.
-      const heldElsewhere = [...snapshotDragRefs, nativeBondDragRef, tapeMeasureDragRef, mechanismArrowDragRef,
-        bezierArtNodeDragRef, spin3dTugDragRef].some(ref => ref.current && ref.current.pointerId !== pointerId &&
-        stillCaptured(ref.current.pointerId));
+      const heldElsewhere = interactionSessions.historyNavigationSlots().some(ref => ref.current &&
+        ref.current.pointerId !== pointerId && stillCaptured(ref.current.pointerId));
       const rotatePointerId = spinRotatePointerIdRef.current;
       const lastQueuedPress = deferredSpinGesturesRef.current.at(-1);
       if (heldElsewhere || (spin3dStateRef.current?.dragging && rotatePointerId !== undefined &&
@@ -15970,8 +15968,7 @@ export function MainWindow({
       // Check before dispatch too: a command may itself end an editor or cancel a gesture.
       const canRehit = () => !activeAtomLabelEditRef.current && !activeTextEditObjectIdRef.current &&
         !isSnapshotSessionActive() && disarmedGesturePointerIdsRef.current.size === 0 &&
-        !selectionMarqueeRef.current && !selectionLassoRef.current &&
-        !tapeMeasureDragRef.current && !spin3dTugDragRef.current;
+        !interactionSessions.holdsHover();
       const rehit = rehitAfterEdit && canRehit();
       invokeCommandRef.current(commandId);
       // Native hover edits and document undo/redo commit synchronously. Re-hit after their
@@ -17417,8 +17414,7 @@ export function MainWindow({
     // Menu history navigation shares the keyboard path's editor and gesture guards.
     if (activeAtomLabelEditRef.current || activeTextEditObjectIdRef.current ||
         isSnapshotSessionActive() || disarmedGesturePointerIdsRef.current.size > 0 ||
-        selectionMarqueeRef.current || selectionLassoRef.current ||
-        tapeMeasureDragRef.current || spin3dTugDragRef.current) return;
+        interactionSessions.holdsHover()) return;
     let clientPoint = pointerInsideCanvasRef.current ? lastCanvasPointerClientPointRef.current : undefined;
     const canvas = canvasRegionRef.current;
     // Layout can move the canvas without a pointer event. History and charge keys must never
