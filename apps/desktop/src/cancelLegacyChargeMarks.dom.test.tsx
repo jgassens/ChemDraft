@@ -269,6 +269,42 @@ describe.each(["macos", "windows"] as const)("cancel-normalizes-legacy-charge-ma
     }
   });
 
+  // The drag above leaves the present document in place. A resize or part drag replaces it during the
+  // preview, so a cancel must reinstall the restored tab's own opened snapshot.
+  it.each(["resize-molecule", "part-drag"] as const)(
+    "a restored session tab keeps its chemistry, Undo stack and dirty flag when a %s that replaces the document is canceled with Escape",
+    async driverId => {
+      const file = legacyFile();
+      const displayName = `restored-${driverId}-${platform}.chemdraft`;
+      native.desktop = true;
+      native.session = buildDocumentSessionEnvelope(createDocumentSessionSource(file.document), {
+        path: filePath(platform, displayName), dirty: false
+      }, displayName, false);
+      const host = await mountSessionHost({
+        document: workflow.createPhase4Document("Start"), platform, nativePalette: false
+      });
+      try {
+        await waitUntil(() => host.document().pages[0]!.objects.some(object => object.id === file.moleculeId),
+          "the restored session tab");
+        const driver = sessionDriver(driverId);
+        await driver.prepare?.(host);
+        const before = await baseline(host, file);
+        expect(before.dirty).toBe(false);
+        expect(before.chemistry.formalCharges[file.oxygenId]).toBe(0);
+        const gesture = await driver.begin(host);
+        expect(gesture.ownerAtStart).toBeDefined();
+        expect(host.document()).not.toBe(before.document);
+        await host.key("Escape", { code: "Escape" });
+        await host.flushFrames();
+        expect(host.captures.owner(gesture.pointerId)).toBeUndefined();
+        expect(chemistry(host.document(), file).formalCharges[file.oxygenId]).toBe(0);
+        await expectCancelUnchanged(host, file, before);
+      } finally {
+        await host.dispose();
+      }
+    }
+  );
+
   it.each(["resize-molecule", "part-drag", "path-edit"] as const)(
     "%s cancellation keeps the older file's charges, canonical SMILES and history",
     async driverId => {
@@ -358,6 +394,41 @@ describe.each(["macos", "windows"] as const)("cancel-normalizes-legacy-charge-ma
       });
       await host.key("Escape", { code: "Escape" });
       expect(host.container.querySelector('[data-atom-label-editor="true"]')).toBeNull();
+      const after = chemistry(host.document(), file);
+      expect(after.formalCharges).toEqual({ ...before.chemistry.formalCharges, [file.oxygenId]: 1 });
+      expect(after.canonicalSmiles).not.toBe(before.chemistry.canonicalSmiles);
+      expect({ canUndo: host.canUndo(), canRedo: host.canRedo(), dirty: host.dirty() }).toEqual({
+        canUndo: before.canUndo, canRedo: before.canRedo, dirty: before.dirty
+      });
+      expect(await host.historyStacks({ past: before.stacks.past.length, future: before.stacks.future.length }))
+        .toEqual(before.stacks);
+    });
+  });
+
+  // Pre-existing: pointer A holds a Bond placement (its preview bond is in the present document), the tool
+  // switches to Pencil, and pointer B starts a stroke whose start document is that preview. Canceling A drops
+  // the preview, then canceling B restores its own start document, which holds the preview and the normalized
+  // (charged) legacy marks, with no Undo entry and no dirty flag. Pinned so a fix to it shows up here.
+  it("two-pointer Bond then Pencil pointercancel charges oxygen | known limit (1.3)", async () => {
+    await withOpenedFile(platform, {}, async (host, file) => {
+      const before = await baseline(host, file);
+      host.separatePresses();
+      await host.command("tool.bond");
+      await host.pointer(host.page(), "pointerdown", { x: 600, y: 480 }, 81);
+      await host.pointerToOwner("pointermove", { x: 640, y: 480 }, 81);
+      await host.flushFrames();
+      expect(host.document().pages[0]!.objects).toHaveLength(before.document.pages[0]!.objects.length + 1);
+      await host.command("tool.art.pencil");
+      await host.pointer(host.page(), "pointerdown", { x: 150, y: 500 }, 82);
+      await host.pointerToOwner("pointermove", { x: 200, y: 520 }, 82);
+      await host.pointerToOwner("pointermove", { x: 260, y: 540 }, 82);
+      await host.flushFrames();
+
+      await host.pointerToOwner("pointercancel", { x: 640, y: 480 }, 81);
+      await host.flushFrames();
+      await host.pointerToOwner("pointercancel", { x: 260, y: 540 }, 82);
+      await host.flushFrames();
+
       const after = chemistry(host.document(), file);
       expect(after.formalCharges).toEqual({ ...before.chemistry.formalCharges, [file.oxygenId]: 1 });
       expect(after.canonicalSmiles).not.toBe(before.chemistry.canonicalSmiles);
