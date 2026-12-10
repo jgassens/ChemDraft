@@ -9,6 +9,10 @@
 </p>
 
 <p align="center">
+  <a href="https://coderabbit.ai"><img src="https://img.shields.io/coderabbit/prs/github/jgassens/ChemDraft?utm_source=oss&utm_medium=github&utm_campaign=jgassens%2FChemDraft&labelColor=171717&color=FF570A&link=https%3A%2F%2Fcoderabbit.ai&label=CodeRabbit+Reviews" alt="CodeRabbit Pull Request Reviews"></a>
+</p>
+
+<p align="center">
   <a href="https://github.com/jgassens/ChemDraft/releases/latest">Download</a> ·
   <a href="https://chemdraft.ai">Website</a> ·
   <a href="#plugins">Plugins</a> ·
