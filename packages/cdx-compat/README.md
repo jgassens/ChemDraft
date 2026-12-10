@@ -295,6 +295,77 @@ all native geometry exactly; no native schema fields were added.
 Curves receive the same styling limitation warnings as other native graphics, including non-oval
 gloss and reflection; those effects survive exactly only in embedded saves.
 
+An `<embeddedobject>` (CDX 0x8009) whose `PNG` or `JPEG` data is valid opens as a ChemDraft picture at
+its BoundingBox (`embeddedPictures.ts`). Its source element, the element a placeholder keeps in `raw`, is
+kept in `compatibility.unknown.cdxmlEmbeddedObject` with its picture text replaced by
+`EMBEDDED_PICTURE_DATA_MARKER`: the picture's bytes are stored once, as the picture, and
+`compatibility.unknown.cdxmlEmbeddedPictureSource` records what rebuilds the text from them byte for byte
+(its hex case, its white space, the SHA-256 of the source bytes, the length and SHA-256 of the attribute
+text itself, and a JPEG's removed segments). `embeddedObjectSourceElement` returns the element as the importer parsed it, the
+one a placeholder keeps in `raw` (its attributes, the picture text among them byte for byte, and its
+children), not the file's original serialization; its rebuilt text is checked against the recorded lengths
+and both SHA-256s, so a record whose bytes, hex case or white space has changed is damaged and gives none.
+The recorded text length must be the one the byte count and white space give, and at most 64 Mi characters
+(the largest file ChemDraft opens), before any text is built.
+An object whose hex text would not rebuild exactly (digits of both cases, or white space too irregular to
+record) is not shown: it stays the placeholder release keeps, its text unchanged, so its picture is never
+stored twice and its saves are release's. A JPEG is read by chem-core's `readKeepableJpegSource`, the reader
+a dropped JPEG goes through, and stored in the same SVG form.
+
+Before a picture is shown its image data is checked without a webview (`embeddedPictureChecks.ts`): a PNG's
+chunk types (an unknown critical chunk is refused, an unknown ancillary one skipped), critical CRCs, IHDR
+depth and colour type, a PLTE chunk the colour type allows (none in greyscale; whole entries, at most 256,
+and in an indexed PNG no more than its bit depth can index), and its image data inflated (fflate's
+streaming `Inflate`; each stored block's NLEN is checked as well, which fflate does not do) to the size IHDR
+implies, with at most 64 KiB of surplus (some encoders write it, and the drop path accepts it), valid
+filter bytes, a zlib header PNG allows and the Adler-32 found where the deflate stream ends (bytes after it
+are accepted, as libpng accepts them). The image data goes to the inflater 1 KiB at a time, and inflating
+stops after the first 1 KiB that takes it past that size. One 1 KiB slice can inflate to about 1 MiB, so a
+picture may inflate up to `MAX_INFLATE_OVERSHOOT_BYTES` (1 KiB × 1044, plus one stored block of at most
+65,535 bytes) more than that size before it is stopped.
+
+Known limitation: fflate may accept some incomplete Huffman codes (code lengths that do not fill the code
+space) that zlib refuses. zlib itself accepts a few incomplete codes, such as a single one-bit code. No
+check is added for this. Such data is still refused when its size, a filter byte or its Adler-32 is wrong,
+but a PNG like that whose rows, filter bytes and Adler-32 are all intact is shown, even though zlib-based
+viewers may refuse it.
+
+PNG pixel data is not decoded: an indexed PNG whose pixels name a palette entry its PLTE chunk does not
+have is not detected. A
+JPEG's quantization and Huffman tables (code counts a decoder can build, no all-ones code; DC values up to
+15, or 16 in a lossless frame), frame and scan headers (in a progressive frame, a DC scan codes no AC
+coefficients and an AC scan has one component), DRI segments of exactly a two-byte restart interval, and a
+first scan holding at least the bits its blocks take with the shortest codes of the Huffman tables in
+force when it starts (a lower bound: each block's DC code and, in a sequential scan, at least one AC code,
+with their extra bits). JPEG scan data is not decoded: a JPEG whose compressed data is damaged may display
+partly.
+
+One budget per import (`EMBEDDED_PICTURE_CHECK_BUDGET_BYTES`, 256 MiB) limits the work of checking all of
+a document's pictures, and that work never exceeds 256 MiB. It counts two things: the bytes PNG image data
+inflates to, and each JPEG's declared width × height × components (a JPEG is not decoded; its declared size
+is charged instead). Before each 1 KiB slice of PNG data is inflated, the most it can inflate to (at most
+`MAX_INFLATE_OVERSHOOT_BYTES`, about 1.1 MiB) is reserved from the budget, and the unused part is given back
+afterwards unless inflating the slice failed. A slice whose reservation does not fit in what is left is not
+inflated, and its picture stays a placeholder, as a picture over the budget does. A PNG is charged what
+its slices took, or the size its IHDR gives its image data when that is more; a picture whose IHDR size is
+more than is left is not checked. A PNG is also refused once it inflates past the size its IHDR gives plus
+the 64 KiB surplus. The budget does not count reading the compressed data: walking PNG chunks and checking their CRCs, setting up Huffman
+tables, and walking a JPEG's markers and scan data. That work grows with the size of the file, not of the
+picture, and the 64 MB limit on the files ChemDraft opens bounds it.
+
+Every other embedded object, and PNG or JPEG data that cannot be shown (damaged, cut short, over a
+picture limit, a PNG whose image data is split into more than `MAX_PNG_IDAT_CHUNKS` (65,536) IDAT chunks, a CMYK JPEG, a JPEG of more than `MAX_JPEG_SEGMENTS` marker segments, a JPEG whose SVG form
+exceeds the 20 MiB picture-source limit, hex text that would not rebuild exactly, which is kept but not
+shown because its data layout is unusual, a picture past the import's check budget, rotated, or a
+BoundingBox under 1 page unit on a side), stays the unknown-object placeholder box, the latter with a
+`cdxml.embedded_picture_not_shown` warning that says why (and, for pictures past the budget, one
+`cdxml.embedded_pictures_over_check_budget` warning that counts them). These warnings are in the open
+result for the user, and are not stored in the document's compatibility warnings, so a document of
+placeholders saves (.chemdraft and CDX alike) byte for byte as release saves it. Export is unchanged: the
+visible CDX and CDXML layers are byte for byte what they were when these objects were placeholders, and no
+`<embeddedobject>` is written; the picture travels in ChemDraft data only, like any picture, so a CDX or
+CDXML export without ChemDraft data has no picture where the embedded object was.
+
 CDXML text and attributes decode decimal and hexadecimal numeric character references and the five
 XML entities once. Named HTML entities remain literal. Text CR and attribute CR/TAB/LF export as
 numeric references so XML whitespace normalization cannot change them on reopen.
