@@ -1642,7 +1642,10 @@ function DocumentObjectViewContent({
             className="graphic-glyph-shell"
             data-art-vector-hidden={artTransformProxy ? "true" : undefined}
           >
-            {artTransformProxy ? null : <GraphicGlyph object={object} />}
+            {/* This copy is invisible edit chrome (App.css: opacity 0, no pointer events); the ordered
+                SVG run in PageSvgSurface paints and hits the object. A picture here carries no pixels,
+                so it never decodes a picture the display memory limit turned away. */}
+            {artTransformProxy ? null : <GraphicGlyph object={object} pictureDisplay="none" />}
           </div>
           {artTransformProxy ? <ArtTransformDragPreviewProxy proxy={artTransformProxy} /> : null}
         </div>

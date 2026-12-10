@@ -325,15 +325,6 @@ function machineResetLoop(body: ts.Block, label: string): string[] {
   return asSet(array(loop.expression, label).elements.map(element => refName(element, label)), label);
 }
 
-function spreadThenRefs(list: ts.ArrayLiteralExpression, label: string): string[] {
-  const elements = list.elements;
-  if (elements.some(ts.isOmittedExpression)) trailing(label);
-  const spreads = elements.filter(item => ts.isSpreadElement(item) && named(item.expression, "snapshotDragRefs"));
-  if (spreads.length !== 1) throw new Error(`${label}: history spread count`);
-  if (elements[0] !== spreads[0]) throw new Error(`${label}: history spread position`);
-  return elements.slice(1).map(element => refName(element, label));
-}
-
 /** Mutate just the statement declaring the anchor, including the callback dependencies. */
 function replaceOnce(text: string, anchor: string, oldText: string, newText: string): string {
   const tree = sourceTree(text, "mutation");
@@ -415,6 +406,9 @@ function registryWritePredicate(text: string, label: string): void {
   }
 }
 
+/** The refs that hold a family's slot; a hover guard may name none of them by hand. */
+const familyRefNames: ReadonlySet<string> = new Set(Object.values(SESSION_FAMILY_REFS));
+
 type RegistrySlots = Parameters<typeof createInteractionSessionRegistry>[0];
 type RegistryMachines = Parameters<typeof createInteractionSessionRegistry>[1];
 
@@ -473,8 +467,13 @@ function somePredicate(node: ts.Expression, label: string) {
   return { receiver: node.expression.expression, condition: arrow.body };
 }
 
+/**
+ * The Undo / Redo guard: `heldGestures` must be `interactionSessions.historyNavigationSlots()`, used once
+ * as the receiver of the `.some(ref => ref.current)` that opens the `if` after it; the region terms follow.
+ */
 function historyGuard(body: ts.Block, label: string) {
   const declaration = variable(body, "heldGestures", label);
+  if (!registryCall(value(declaration, label), "historyNavigationSlots")) missing(label);
   const use = onlyUse(references(body, declaration), label);
   const method = use.parent;
   if (!ts.isPropertyAccessExpression(method) || method.expression !== use || method.questionDotToken ||
@@ -486,7 +485,7 @@ function historyGuard(body: ts.Block, label: string) {
   if (held !== method.parent) trailing(label);
   const { condition } = somePredicate(held, label);
   if (currentName(condition) !== "ref") trailing(label);
-  return { list: array(value(declaration, label), label), regions };
+  return { regions };
 }
 
 function lostCaptureEffect(text: string, label: string) {
@@ -494,13 +493,13 @@ function lostCaptureEffect(text: string, label: string) {
   const body = arrowBlock(value(owner, label), label);
   const declaration = variable(body, "heldElsewhere", label);
   const { receiver, condition } = somePredicate(value(declaration, label), label);
-  if (ts.isCallExpression(receiver)) trailing(label);
+  if (!registryCall(receiver, "historyNavigationSlots")) missing(label);
   const use = onlyUse(references(body, declaration), label);
   const guard = body.statements.filter(ts.isIfStatement).find(stmt =>
     stmt.pos >= declaration.end && chain(stmt.expression, ts.SyntaxKind.BarBarToken)[0] === use);
   if (!guard) trailing(label);
   if (!ts.isReturnStatement(guard.thenStatement) || guard.thenStatement.expression) missing(label);
-  return { guard, list: array(receiver, label), conjuncts: chain(condition, ts.SyntaxKind.AmpersandAmpersandToken) };
+  return { guard, conjuncts: chain(condition, ts.SyntaxKind.AmpersandAmpersandToken) };
 }
 
 function identityCase(node: ts.BinaryExpression): string | undefined {
@@ -721,12 +720,15 @@ const extract = {
   },
 
   /**
-   * The conditions that stop a hover re-hit: `canRehit` (its `&&` of negations, up to the semicolon
-   * that stands directly before `const rehit`) and the second guard in
-   * `rederiveNativeCanvasHoverFromLastPointer` (its `||` of conditions, up to its matched `) return;`).
-   * Scaffolding: replaced by S2-04 with a registry comparison. MainWindow.hoverRehit.dom.test.tsx covers hover.
+   * The conditions that stop a hover re-hit, as a registry comparison (S2-04): `canRehit` (its `&&` of
+   * negations, directly before `const rehit`) and the first guard of
+   * `rederiveNativeCanvasHoverFromLastPointer` (its `||` of conditions, then a bare `return;`) must each
+   * end in the one registry term `interactionSessions.holdsHover()` (negated in `canRehit`) and name no
+   * family's slot by hand. The other terms are the call-site terms; `hoverFamilies` is the registry's
+   * `hoverOnlySlots()`, built from the main window's binding, each as `<ref>.current`.
+   * MainWindow.hoverRehit.dom.test.tsx covers hover.
    */
-  hoverRehitBlockers(text: string): { canRehit: string[]; rederive: string[] } {
+  hoverRehitBlockers(text: string): { canRehit: string[]; rederive: string[]; hoverFamilies: string[] } {
     const label = "EXPECTED_HOVER_REHIT_BLOCKERS";
     const owner = variable(sourceTree(text, label), "invokeCanvasKeyCommand", label);
     const body = arrowBlock(value(owner, label), label);
@@ -737,9 +739,24 @@ const extract = {
         nextStatement(body, declaration, label) !== statementOf(rehit)) missing(label);
     const guard = callback(text, "rederiveNativeCanvasHoverFromLastPointer", label).statements[0];
     if (!guard || !ts.isIfStatement(guard) || !ts.isReturnStatement(guard.thenStatement) || guard.thenStatement.expression) missing(label);
+    const callSiteTerms = (terms: ts.Expression[], isRegistryTerm: (term: ts.Expression) => boolean): ts.Expression[] => {
+      const registryTerms = terms.filter(isRegistryTerm);
+      if (registryTerms.length !== 1 || terms.at(-1) !== registryTerms[0]) throw new Error(`${label}: registry term`);
+      const others = terms.slice(0, -1);
+      if (others.some(term => nodes(term, ts.isPropertyAccessExpression).some(access => {
+        const name = currentName(access);
+        return name !== undefined && familyRefNames.has(name);
+      }))) throw new Error(`${label}: hand-written slot`);
+      return others;
+    };
+    const canRehit = callSiteTerms(chain(arrow.body, ts.SyntaxKind.AmpersandAmpersandToken), term =>
+      ts.isPrefixUnaryExpression(term) && term.operator === ts.SyntaxKind.ExclamationToken && registryCall(term.operand, "holdsHover"));
+    const rederive = callSiteTerms(chain(guard.expression, ts.SyntaxKind.BarBarToken), term => registryCall(term, "holdsHover"));
+    const { registry, names } = boundRegistry(text);
     return {
-      canRehit: chain(arrow.body, ts.SyntaxKind.AmpersandAmpersandToken).map(term => blockerTerm(term, label)),
-      rederive: chain(guard.expression, ts.SyntaxKind.BarBarToken).map(nodeText)
+      canRehit: canRehit.map(term => blockerTerm(term, label)),
+      rederive: rederive.map(nodeText),
+      hoverFamilies: names(registry.hoverOnlySlots()).map(name => `${name}.current`)
     };
   },
 
@@ -794,8 +811,8 @@ const extract = {
   /**
    * The `??` chain that picks the gesture whose `startDocument` `documentForFlush` writes, from
    * `const gesture =` to the `if (gesture?.dragging)` that follows.
-   * Scaffolding: S2-04 adds a registry comparison beside this extractor; F-save-during-preview later
-   * replaces it with Save, session-flush, and quit behavior pins.
+   * Scaffolding: its row compares the registry's `flushBaseSlots()` beside this extractor (S2-04);
+   * F-save-during-preview later replaces both with Save, session-flush, and quit behavior pins.
    */
   flushBaseSlots(text: string): string[] {
     const label = "EXPECTED_FLUSH_BASE_SLOTS";
@@ -814,8 +831,8 @@ const extract = {
   /**
    * The initializer of `const current` in `lockCommittedQuit`: the slots whose `startDocument` it
    * prefers, then `documentRef.current`.
-   * Scaffolding: S2-04 adds a registry comparison beside this extractor; F-save-during-preview later
-   * replaces it with Save, session-flush, and quit behavior pins.
+   * Scaffolding: its row compares the registry's `quitUnsavedBaselineSlots()` beside this extractor
+   * (S2-04); F-save-during-preview later replaces both with Save, session-flush, and quit behavior pins.
    */
   quitUnsavedBaselineSlots(text: string): string[] {
     const label = "EXPECTED_QUIT_UNSAVED_BASELINE_SLOTS";
@@ -837,7 +854,8 @@ const extract = {
    * without type parameters named `*State` whose type literal has, among its own members (not nested
    * ones), a property signature named `startDocument` (an identifier or a string literal), and a
    * `const *Ref = useRef<ThatState | null>(...)` declaration, in source order.
-   * Scaffolding: replaced by S2-04 with a registry comparison.
+   * Scaffolding, kept: no registry value says which slot types carry a start document;
+   * F-path-draw-after-undo replaces it with its path-after-Undo behavior test.
    */
   snapshotSlotsNotDisarmed(text: string): string[] {
     const tree = sourceTree(text, "EXPECTED_SNAPSHOT_SLOTS_NOT_DISARMED");
@@ -932,15 +950,15 @@ const extract = {
   },
 
   /**
-   * `heldGestures` in `restoreDocumentHistory`: `...snapshotDragRefs` once and first, expanded, then the
-   * refs written out.
-   * Scaffolding: replaced by S2-04 with a registry comparison.
+   * `heldGestures` in `restoreDocumentHistory`, as a registry comparison (S2-04): it must be
+   * `interactionSessions.historyNavigationSlots()`, and the registry built from the main window's
+   * binding gives the list, as the names of the refs it returns.
    */
   historyHeldGestures(text: string): string[] {
     const label = "EXPECTED_HISTORY_HELD_GESTURES";
-    const body = callback(text, "restoreDocumentHistory", label);
-    const { list } = historyGuard(body, label);
-    return [...extract.snapshotDrags(text), ...spreadThenRefs(list, label)];
+    historyGuard(callback(text, "restoreDocumentHistory", label), label);
+    const { registry, names } = boundRegistry(text);
+    return names(registry.historyNavigationSlots());
   },
 
   /**
@@ -956,15 +974,16 @@ const extract = {
   },
 
   /**
-   * `heldElsewhere` in the lost-capture effect: `...snapshotDragRefs` once and first, expanded, then
-   * the refs written out.
-   * Scaffolding: replaced by S2-04 with a registry comparison. Kept when the 20-slot comparison moves to
-   * the registry: the other-pointer and still-captured conditions (see `lostCaptureConditions`).
+   * `heldElsewhere` in the lost-capture effect, as a registry comparison (S2-04): its `.some` must read
+   * `interactionSessions.historyNavigationSlots()`, and the registry built from the main window's
+   * binding gives the list. The other-pointer and still-captured conditions stay call-site terms
+   * (see `lostCaptureConditions`).
    */
   lostCaptureHeldGestures(text: string): string[] {
     const label = "EXPECTED_LOST_CAPTURE_HELD_GESTURES";
-    const { list } = lostCaptureEffect(text, label);
-    return [...extract.snapshotDrags(text), ...spreadThenRefs(list, label)];
+    lostCaptureEffect(text, label);
+    const { registry, names } = boundRegistry(text);
+    return names(registry.historyNavigationSlots());
   },
 
   /**
@@ -987,6 +1006,15 @@ const extract = {
     };
   }
 };
+
+/**
+ * EXPECTED_HOVER_REHIT_BLOCKERS split as sessionRegistry.test.ts splits it: a family term names a
+ * family's ref (`<ref>.current`); the other four are the call-site terms both guards keep.
+ */
+const isHoverFamilyTerm = (term: string): boolean =>
+  term.endsWith(".current") && familyRefNames.has(term.slice(0, -".current".length));
+const HOVER_FAMILY_TERMS: readonly string[] = EXPECTED_HOVER_REHIT_BLOCKERS.filter(isHoverFamilyTerm);
+const HOVER_CALL_SITE_TERMS: string[] = EXPECTED_HOVER_REHIT_BLOCKERS.filter(term => !isHoverFamilyTerm(term));
 
 // ── Frozen lists ───────────────────────────────────────────────────────────────────────────────────
 
@@ -1046,8 +1074,9 @@ describe("interaction session lists", () => {
 
   it("both hover re-hit guards block on the same eight conditions", () => {
     const blockers = extract.hoverRehitBlockers(corpus);
-    expect(blockers.canRehit).toEqual([...EXPECTED_HOVER_REHIT_BLOCKERS]);
-    expect(blockers.rederive).toEqual([...EXPECTED_HOVER_REHIT_BLOCKERS]);
+    expect(blockers.canRehit).toEqual(HOVER_CALL_SITE_TERMS);
+    expect(blockers.rederive).toEqual(HOVER_CALL_SITE_TERMS);
+    expect(asSet(blockers.hoverFamilies, "hover families")).toEqual(asSet([...HOVER_FAMILY_TERMS], "hover families"));
   });
 
   it("Escape rolls back eleven sessions, each with its label", () => {
@@ -1085,13 +1114,17 @@ describe("interaction session lists", () => {
 
   describe("Save, session flush, or quit can persist a live drag preview, defect, pinned", () => {
     it("flush document selection", () => {
-      // S2-04 adds registry comparisons beside these extractors; F-save-during-preview later replaces them with Save, session-flush, and quit behavior pins.
+      // Registry comparison beside the source extractor (S2-04). F-save-during-preview later replaces both with Save, session-flush, and quit behavior pins.
       expect(extract.flushBaseSlots(corpus)).toEqual([...EXPECTED_FLUSH_BASE_SLOTS]);
+      const { registry, names } = boundRegistry(corpus);
+      expect(names(registry.flushBaseSlots())).toEqual([...EXPECTED_FLUSH_BASE_SLOTS]);
     });
 
     it("quit unsaved-comparison baseline", () => {
-      // S2-04 adds registry comparisons beside these extractors; F-save-during-preview later replaces them with Save, session-flush, and quit behavior pins.
+      // Registry comparison beside the source extractor (S2-04). F-save-during-preview later replaces both with Save, session-flush, and quit behavior pins.
       expect(extract.quitUnsavedBaselineSlots(corpus)).toEqual([...EXPECTED_QUIT_UNSAVED_BASELINE_SLOTS]);
+      const { registry, names } = boundRegistry(corpus);
+      expect(names(registry.quitUnsavedBaselineSlots())).toEqual([...EXPECTED_QUIT_UNSAVED_BASELINE_SLOTS]);
     });
   });
 
@@ -1130,7 +1163,9 @@ describe("interaction session list extractors on mutated source", () => {
   const INSTALL = "const installDocumentHistory = useCallback(";
   const WRITE = "const isSnapshotSessionActive = useCallback(";
   const HISTORY = "const restoreDocumentHistory = useCallback(";
-  const HELD_ELSEWHERE = "const heldElsewhere = [";
+  const HELD_ELSEWHERE = "const heldElsewhere = ";
+  const CAN_REHIT = "const canRehit = () =>";
+  const REDERIVE = "const rederiveNativeCanvasHoverFromLastPointer = useCallback(";
 
   it("notices two families bound to each other's refs", () => {
     const mutated = replaceOnce(corpus, REGISTRY,
@@ -1216,18 +1251,43 @@ describe("interaction session list extractors on mutated source", () => {
   });
 
   it("notices a different canRehit condition", () => {
-    const mutated = replaceOnce(corpus, "const canRehit = () =>", "!tapeMeasureDragRef.current", "!otherHoverRef.current");
+    const mutated = replaceOnce(corpus, CAN_REHIT, "!activeTextEditObjectIdRef.current &&", "!otherEditRef.current &&");
     const blockers = extract.hoverRehitBlockers(mutated);
-    expect(blockers.canRehit).toEqual(EXPECTED_HOVER_REHIT_BLOCKERS.map(term => term === "tapeMeasureDragRef.current" ? "otherHoverRef.current" : term));
-    expect(blockers.rederive).toEqual([...EXPECTED_HOVER_REHIT_BLOCKERS]);
+    expect(blockers.canRehit).toEqual(HOVER_CALL_SITE_TERMS.map(term =>
+      term === "activeTextEditObjectIdRef.current" ? "otherEditRef.current" : term));
+    expect(blockers.canRehit[1]).toBe("otherEditRef.current");
+    expect(blockers.rederive).toEqual(HOVER_CALL_SITE_TERMS);
   });
 
-  it("notices a hover guard that stops blocking on the Spin tug", () => {
-    const mutated = replaceOnce(corpus, "const rederiveNativeCanvasHoverFromLastPointer = useCallback(",
-      "tapeMeasureDragRef.current || spin3dTugDragRef.current) return;", "tapeMeasureDragRef.current) return;");
+  it("rejects a hover guard without the registry hover term", () => {
+    const mutated = replaceOnce(corpus, REDERIVE, "interactionSessions.holdsHover()) return;", "spin3dTugDragRef.current) return;");
+    expect(rejection(() => extract.hoverRehitBlockers(mutated))).toBe("EXPECTED_HOVER_REHIT_BLOCKERS: registry term");
+  });
+
+  it("rejects a hover guard that asks the registry another question", () => {
+    const mutated = replaceOnce(corpus, CAN_REHIT, "!interactionSessions.holdsHover();", "!interactionSessions.blocksForeignWrites();");
+    expect(rejection(() => extract.hoverRehitBlockers(mutated))).toBe("EXPECTED_HOVER_REHIT_BLOCKERS: registry term");
+  });
+
+  it("rejects a hand-written hover slot beside the registry term", () => {
+    const mutated = replaceOnce(corpus, CAN_REHIT, "!interactionSessions.holdsHover();",
+      "!tapeMeasureDragRef.current && !interactionSessions.holdsHover();");
+    expect(rejection(() => extract.hoverRehitBlockers(mutated))).toBe("EXPECTED_HOVER_REHIT_BLOCKERS: hand-written slot");
+  });
+
+  it("notices the tape measure bound to another ref in the hover, Undo and Redo, and lost-capture lists", () => {
+    const mutated = replaceOnce(corpus, REGISTRY, "\"tape-measure\": tapeMeasureDragRef,", "\"tape-measure\": otherTapeRef,");
+    const retaped = (list: readonly string[], suffix = "") =>
+      list.map(item => item === `tapeMeasureDragRef${suffix}` ? `otherTapeRef${suffix}` : item);
     const blockers = extract.hoverRehitBlockers(mutated);
-    expect(blockers.canRehit).toEqual([...EXPECTED_HOVER_REHIT_BLOCKERS]);
-    expect(blockers.rederive).toEqual(EXPECTED_HOVER_REHIT_BLOCKERS.filter(term => term !== "spin3dTugDragRef.current"));
+    expect(blockers.canRehit).toEqual(HOVER_CALL_SITE_TERMS);
+    expect(blockers.rederive).toEqual(HOVER_CALL_SITE_TERMS);
+    expect(asSet(blockers.hoverFamilies, "hover families"))
+      .toEqual(asSet(retaped(HOVER_FAMILY_TERMS, ".current"), "hover families"));
+    expect(blockers.hoverFamilies).toContain("otherTapeRef.current");
+    expect(extract.historyHeldGestures(mutated)).toEqual(retaped(EXPECTED_HISTORY_HELD_GESTURES));
+    expect(extract.lostCaptureHeldGestures(mutated)).toEqual(retaped(EXPECTED_LOST_CAPTURE_HELD_GESTURES));
+    expect(extract.historyHeldGestures(mutated)).toContain("otherTapeRef");
   });
 
   it("reorders Escape's first two sessions", () => {
@@ -1347,28 +1407,29 @@ describe("interaction session list extractors on mutated source", () => {
     expect(rejection(() => extract.handlerNamesSlot(mutated))).toBe("EXPECTED_HANDLER_NAMES_SLOT: missing closing");
   });
 
-  it("reorders the Undo and Redo held gestures", () => {
-    const mutated = replaceOnce(corpus, HISTORY,
-      "nativeBondDragRef, tapeMeasureDragRef,", "tapeMeasureDragRef, nativeBondDragRef,");
-    expect(extract.historyHeldGestures(mutated)).toEqual(swapped(EXPECTED_HISTORY_HELD_GESTURES, 15, 16));
+  it("rejects an Undo and Redo guard that reads another registry list", () => {
+    const mutated = replaceOnce(corpus, HISTORY, "historyNavigationSlots()", "pointerSlots()");
+    expect(rejection(() => extract.historyHeldGestures(mutated))).toBe("EXPECTED_HISTORY_HELD_GESTURES: missing closing");
   });
 
-  it("reorders the lost-capture held gestures", () => {
-    const mutated = replaceOnce(corpus, HELD_ELSEWHERE,
-      "nativeBondDragRef, tapeMeasureDragRef,", "tapeMeasureDragRef, nativeBondDragRef,");
-    expect(extract.lostCaptureHeldGestures(mutated)).toEqual(swapped(EXPECTED_LOST_CAPTURE_HELD_GESTURES, 15, 16));
+  it("rejects a lost-capture check that reads another registry list", () => {
+    const mutated = replaceOnce(corpus, HELD_ELSEWHERE, "historyNavigationSlots()", "snapshotDrags()");
+    expect(rejection(() => extract.lostCaptureHeldGestures(mutated))).toBe("EXPECTED_LOST_CAPTURE_HELD_GESTURES: missing closing");
   });
 
-  it("rejects the Undo and Redo spread moved after a ref", () => {
-    const mutated = replaceOnce(corpus, HISTORY,
-      "[...snapshotDragRefs, nativeBondDragRef,", "[nativeBondDragRef, ...snapshotDragRefs,");
-    expect(rejection(() => extract.historyHeldGestures(mutated))).toBe("EXPECTED_HISTORY_HELD_GESTURES: history spread position");
+  it("rejects a hand-written ref beside the Undo and Redo registry list", () => {
+    const mutated = replaceOnce(corpus, HISTORY, "interactionSessions.historyNavigationSlots()",
+      "[...interactionSessions.historyNavigationSlots(), nativeBondDragRef]");
+    expect(rejection(() => extract.historyHeldGestures(mutated))).toBe("EXPECTED_HISTORY_HELD_GESTURES: missing closing");
   });
 
-  it("rejects the lost-capture spread written twice", () => {
-    const mutated = replaceOnce(corpus, HELD_ELSEWHERE,
-      "[...snapshotDragRefs, nativeBondDragRef,", "[...snapshotDragRefs, ...snapshotDragRefs, nativeBondDragRef,");
-    expect(rejection(() => extract.lostCaptureHeldGestures(mutated))).toBe("EXPECTED_LOST_CAPTURE_HELD_GESTURES: history spread count");
+  it("notices the resize bound to another ref in the flush and quit comparisons", () => {
+    const mutated = replaceOnce(corpus, REGISTRY, "\"resize\": objectResizeDragRef,", "\"resize\": otherResizeRef,");
+    const { registry, names } = boundRegistry(mutated);
+    expect(names(registry.flushBaseSlots())).toEqual(["otherResizeRef", "nativePartDragRef"]);
+    expect(names(registry.quitUnsavedBaselineSlots())).toEqual(["otherResizeRef"]);
+    expect(extract.flushBaseSlots(mutated)).toEqual([...EXPECTED_FLUSH_BASE_SLOTS]);
+    expect(extract.quitUnsavedBaselineSlots(mutated)).toEqual([...EXPECTED_QUIT_UNSAVED_BASELINE_SLOTS]);
   });
 
   it("reorders the Undo and Redo region terms", () => {

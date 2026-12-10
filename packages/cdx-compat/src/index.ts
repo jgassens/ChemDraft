@@ -62,6 +62,13 @@ export {
   type ReactionStepAtomMapResolution, type ReactionStepAtomRef
 } from "./reactionAtomMaps";
 import { cdxmlLimits } from "./cdxmlLimits";
+import {
+  EMBEDDED_PICTURE_DATA_MARKER, embeddedPictureCheckBudget, embeddedPictureSourceText, readEmbeddedPicture, type EmbeddedPicture,
+  type EmbeddedPictureCheckBudget, type EmbeddedPictureSource
+} from "./embeddedPictures";
+export {
+  EMBEDDED_PICTURE_CHECK_BUDGET_BYTES, EMBEDDED_PICTURE_DATA_MARKER, MAX_EMBEDDED_JPEG_PICTURE_CHARS, type EmbeddedPictureSource
+} from "./embeddedPictures";
 import { addImportedRadicalMarks } from "./importedRadicalMarks";
 import { isStandardAtomRadicalMark, standardRadicalMarkPageIndex, type StandardRadicalMarkPageIndex } from "./standardRadicalMarks";
 import { equalPrintMargins, fitPageSetup, importPageSetup, pagePrintMargins, type VisiblePageSetup } from "./pageSetup";
@@ -4120,12 +4127,14 @@ function importVisibleCdxmlFromTree(tree: OrderedXmlTree, sourceFormat: "CDXML" 
   let importedPages: DocumentPage[];
   // One budget for the root page setup every page stores (cdxmlLimits.rootPageAttributeCopyChars).
   const rootPageBudget = { chars: 0 };
+  // One budget for the work of checking every embedded picture of this import, on every page.
+  const pictureBudget = embeddedPictureCheckBudget();
   try {
     importedPages = pageElements.map((pageElement, pageIndex) => {
       const pageTemplate = importPageSetup(base.pages[0], pageElement.attributes, root?.attributes ?? {}, rootPageBudget);
       restorePageOffset(pageElement, warnings, sourceFormat);
       const importedPage = applyImportTransformToPageObjects(
-        importPageObjects(pageElement, pageIndex, warnings, colorTable, fonts, curveLineDefaults, sourceFormat, isChemDraftSource),
+        importPageObjects(pageElement, pageIndex, warnings, colorTable, fonts, curveLineDefaults, sourceFormat, isChemDraftSource, pictureBudget),
         importTransform
       );
       // Preserve page-local tags on their owning page; document-level tags use the first page.
@@ -4150,6 +4159,12 @@ function importVisibleCdxmlFromTree(tree: OrderedXmlTree, sourceFormat: "CDXML" 
       warnings: [warning("cdxml.values_out_of_range", `${sourceFormat} import failed: ${errorMessage(error)}`)]
     };
   }
+  if (pictureBudget.skipped) {
+    const many = pictureBudget.skipped > 1;
+    warnings.push({ code: "cdxml.embedded_pictures_over_check_budget",
+      message: `${pictureBudget.skipped} picture${many ? "s are" : " is"} kept but not shown: `
+        + `together ${many ? "they are" : "with this document's other pictures, it is"} too large to check when opening this document.` });
+  }
   attachDocumentColorTable(importedPages, colorTable);
   const objectCount = importedPages.reduce((count, page) => count + page.objects.length, 0);
   if (objectCount === 0) {
@@ -4166,7 +4181,9 @@ function importVisibleCdxmlFromTree(tree: OrderedXmlTree, sourceFormat: "CDXML" 
     pages: importedPages,
     selection: { objectIds: [] },
     compatibility: {
-      warnings: warnings.map((item) => ({
+      // What this import says about embedded pictures it did not show goes to the user, but not into the
+      // document: a placeholder box saves exactly as release saves it.
+      warnings: warnings.filter((item) => !EMBEDDED_PICTURE_DIAGNOSTIC_CODES.has(item.code)).map((item) => ({
         code: item.code,
         message: item.message,
         objectId: item.sourceObjectId
@@ -4187,6 +4204,14 @@ function importVisibleCdxmlFromTree(tree: OrderedXmlTree, sourceFormat: "CDXML" 
   }
   return { document: withBracketChemistryWarnings(parsed.data), warnings };
 }
+
+/**
+ * The warnings an import gives about embedded pictures it keeps as placeholder boxes (each one's reason,
+ * an unusual data layout among them, and the check budget's count). They are in the open result's
+ * warnings, which the user sees, and not stored in the document's compatibility warnings, so the
+ * document a placeholder is saved in is byte for byte the one release saves.
+ */
+const EMBEDDED_PICTURE_DIAGNOSTIC_CODES: ReadonlySet<string> = new Set(["cdxml.embedded_picture_not_shown", "cdxml.embedded_pictures_over_check_budget"]);
 
 // Symbol endpoints are directional, unlike the normalized corners used for ordinary graphics.
 function importLonePair(
@@ -4220,7 +4245,8 @@ function importPageObjects(
   fonts: CdxmlImportFonts,
   curveLineDefaults: Record<string, string>,
   sourceFormat: "CDXML" | "CDX",
-  isChemDraftSource: boolean
+  isChemDraftSource: boolean,
+  pictureBudget: EmbeddedPictureCheckBudget
 ): { objects: DocumentObject[]; crossings: CrossingOverride[] } {
   const objects: DocumentObject[] = [];
   const bracketGroups: XmlElementView[] = [];
@@ -4364,11 +4390,20 @@ function importPageObjects(
     if (element.name === "objecttag") {
       return { objects: [], rootIds: [] };
     }
+    const embedded = element.name === "embeddedobject" ? readEmbeddedPicture(element.attributes, pictureBudget) : undefined;
+    if (embedded && "picture" in embedded) {
+      return single(importEmbeddedPicture(element, embedded.picture, pageIndex, objectIndex));
+    }
     warnings.push({
       code: "cdxml.object_import_unsupported",
       message: `Imported unsupported ${sourceFormat} object "${element.name}" as an unknown compatibility object.`
     });
-    return single(importUnknownCompatibilityObject(element, pageIndex, objectIndex, sourceFormat));
+    const unknown = importUnknownCompatibilityObject(element, pageIndex, objectIndex, sourceFormat);
+    if (embedded) {
+      warnings.push({ code: "cdxml.embedded_picture_not_shown", sourceObjectId: unknown.id,
+        message: `${sourceFormat} embedded object ${element.attributes.id ?? "(no id)"} is kept as a placeholder box: ${embedded.reason}.` });
+    }
+    return single(unknown);
   };
 
   const importGroup = (groupElement: XmlElementView): { objects: DocumentObject[]; rootIds: string[] } => {
@@ -6660,6 +6695,69 @@ function unknownCompatibilityObjectFrame(element: XmlElementView): { x: number; 
   if (box) return box;
   const point = parseCdxmlXyPoint(element.attributes.p);
   return point ? { ...point, width: 1, height: 1 } : { x: 0, y: 0, width: 1, height: 1 };
+}
+
+/**
+ * A ChemDraft picture for an embedded object whose PNG or JPEG `readEmbeddedPicture` accepted, at the
+ * frame the object's placeholder box would have had. The source element is kept in
+ * `compatibility.unknown.cdxmlEmbeddedObject`, the element a placeholder keeps in `raw`, with one
+ * change: its picture text (the PNG or JPEG attribute) is `EMBEDDED_PICTURE_DATA_MARKER`, because the
+ * picture's bytes are already the picture's own data, and `cdxmlEmbeddedPictureSource` holds what
+ * rebuilds that text exactly from them (`embeddedObjectSourceElement`). So the picture's bytes are
+ * stored once, and ChemDraft data still holds everything the file had (its other picture formats,
+ * attributes and children); an object whose text would not rebuild exactly is never shown
+ * (`readEmbeddedPicture` gives a reason) and stays release's placeholder. Export writes nothing new for
+ * a shown picture: it is a picture like any other, kept in ChemDraft data only (`exportGraphicObject`),
+ * with the same source id the placeholder had.
+ */
+function importEmbeddedPicture(
+  element: XmlElementView,
+  picture: EmbeddedPicture,
+  pageIndex: number,
+  objectIndex: number
+): GraphicObject {
+  return {
+    id: `cdxml_picture_${pageIndex + 1}_${objectIndex}`,
+    type: "graphic",
+    graphicKind: "image",
+    ...unknownCompatibilityObjectFrame(element),
+    rotation: 0,
+    style: {},
+    data: { image: picture.image },
+    compatibility: {
+      sourceFormat: "cdxml",
+      originalId: element.attributes.id,
+      warnings: [],
+      unknown: {
+        cdxmlEmbeddedObject: { ...element, attributes: { ...element.attributes, [picture.source.attribute]: EMBEDDED_PICTURE_DATA_MARKER } },
+        cdxmlEmbeddedPictureSource: picture.source
+      }
+    }
+  };
+}
+
+/**
+ * The source element of a picture opened from a CDX or CDXML embedded object, exactly as the file
+ * held it (the element release keeps in a placeholder's `raw`): the kept element with its picture
+ * text rebuilt from the picture's bytes and checked against the recorded length and SHA-256
+ * (`embeddedPictureSourceText`). Undefined for any other object, and for a picture whose data is no
+ * longer the bytes the file held (replaced since) or whose kept record is damaged. Never throws.
+ */
+export function embeddedObjectSourceElement(object: DocumentObject): XmlElementView | undefined {
+  if (object.type !== "graphic" || object.graphicKind !== "image" || !object.data.image) return undefined;
+  const kept = object.compatibility?.unknown.cdxmlEmbeddedObject;
+  const source = object.compatibility?.unknown.cdxmlEmbeddedPictureSource;
+  if (!isRecord(kept) || typeof kept.name !== "string" || !Array.isArray(kept.children) || !isRecord(kept.attributes)) return undefined;
+  if (!isRecord(source) || (source.attribute !== "PNG" && source.attribute !== "JPEG")) return undefined;
+  const attributes = kept.attributes as Record<string, unknown>;
+  if (attributes[source.attribute] !== EMBEDDED_PICTURE_DATA_MARKER) return undefined;
+  const text = embeddedPictureSourceText(object.data.image, source as unknown as EmbeddedPictureSource);
+  if (text === undefined) return undefined;
+  return {
+    name: kept.name,
+    children: kept.children as OrderedXmlTree,
+    attributes: { ...(attributes as Record<string, string>), [source.attribute]: text }
+  };
 }
 
 function importUnknownCompatibilityObject(

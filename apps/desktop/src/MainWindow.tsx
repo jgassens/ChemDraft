@@ -557,7 +557,6 @@ import {
   finishNativeAtomLabelEdit,
   applyChargeToolAtPoint,
   applyChargeToolAtNativeAtom,
-  applyMechanismArrowControlPoint,
   copyAsMolfile as serializeCopyAsMolfile,
   copyAsScopedDocument,
   copyAsSmiles,
@@ -868,6 +867,8 @@ import { copyAsMolfileForExport as copyAsMolfile, exportStructureListSdf, export
 import { KetcherEditorHost } from "./KetcherEditorHost";
 import { DRAG_THRESHOLDS, initialInteractionState, interactionReducer, type InteractionState } from "./interaction/machine";
 import { createInteractionSessionRegistry } from "./interaction/sessions/sessionRegistry";
+import { mechanismHandleBindingAtPress, mechanismHandleDragEnd, mechanismHandleDragMove, mechanismHandleDragStart } from "./interaction/sessions/mechanismHandleSession";
+import type { InteractionSessionBinding } from "./interaction/sessions/types";
 import { APPENDABLE_TOOLBAR_WIDGETS, TOOLBAR_WIDGET_TITLES, ToolPalette } from "./ToolPalette";
 import {
   DEFAULT_TOOLSET_ID,
@@ -1897,6 +1898,7 @@ export function MainWindow({
     controlIndex: number;
     startDocument: ChemDraftDocument;
   } | null>(null);
+  const mechanismHandleBindingsRef = useRef(new Map<number, InteractionSessionBinding>());
   const pathArtDrawRef = useRef<PathArtDrawState | null>(null);
   const bezierArtNodeDragRef = useRef<BezierArtNodeDragState | null>(null);
   const pendingObjectTransformPreviewRef = useRef<ObjectTransformPreviewState | undefined>(undefined);
@@ -3501,6 +3503,7 @@ export function MainWindow({
         disarmedGesturePointerIdsRef.current.add(active.pointerId);
         clearObjectTransformPreview(active.pointerId);
         releaseGesturePointer(active.pointerId);
+        if (mechanismHandleDragRef.current?.pointerId !== active.pointerId) mechanismHandleBindingsRef.current.delete(active.pointerId);
         for (const target of [pageRef.current, canvasRegionRef.current]) {
           if (target?.hasPointerCapture?.(active.pointerId)) target.releasePointerCapture(active.pointerId);
         }
@@ -10078,8 +10081,7 @@ export function MainWindow({
     // while any drag is held, Undo and Redo (menu, shortcut and panel alike) leave the document,
     // both stacks, the preview and the gesture exactly as they are (C-00 review, round 2). A marquee
     // or lasso counts once it drags; a bare press on the page previews nothing and commits nothing.
-    const heldGestures = [...snapshotDragRefs, nativeBondDragRef, tapeMeasureDragRef, mechanismArrowDragRef,
-      bezierArtNodeDragRef, spin3dTugDragRef];
+    const heldGestures = interactionSessions.historyNavigationSlots();
     if (heldGestures.some(ref => ref.current) || selectionMarqueeRef.current?.dragging || selectionLassoRef.current?.dragging) {
       setStatus("Finish or cancel the current drag first");
       return;
@@ -10198,6 +10200,7 @@ export function MainWindow({
       }
       ref.current = null;
     }
+    mechanismHandleBindingsRef.current.clear();
     pathArtDrawRef.current = null;
     for (const ref of interactionSessions.machines("tab-cleanup")) {
       ref.current = initialInteractionState();
@@ -15739,6 +15742,7 @@ export function MainWindow({
         if (ref === nativeBondEditDragRef) setNativeDoubleBondSidePreview(undefined);
       }
       releaseGesturePointer(drag.pointerId);
+      if (mechanismHandleDragRef.current?.pointerId !== drag.pointerId) mechanismHandleBindingsRef.current.delete(drag.pointerId);
       setHoveredNativeAtom(undefined);
       assignHoveredNativeDeleteTarget(undefined);
       setShiftHoveredArrowId(undefined);
@@ -15875,9 +15879,8 @@ export function MainWindow({
       // pointercancel or Escape, as before. A lasso or marquee region previews nothing in the document
       // and does not count. Held means that pointer still has its capture: a gesture whose pointer
       // already lost it (its release then went elsewhere) holds nothing and does not count.
-      const heldElsewhere = [...snapshotDragRefs, nativeBondDragRef, tapeMeasureDragRef, mechanismArrowDragRef,
-        bezierArtNodeDragRef, spin3dTugDragRef].some(ref => ref.current && ref.current.pointerId !== pointerId &&
-        stillCaptured(ref.current.pointerId));
+      const heldElsewhere = interactionSessions.historyNavigationSlots().some(ref => ref.current &&
+        ref.current.pointerId !== pointerId && stillCaptured(ref.current.pointerId));
       const rotatePointerId = spinRotatePointerIdRef.current;
       const lastQueuedPress = deferredSpinGesturesRef.current.at(-1);
       if (heldElsewhere || (spin3dStateRef.current?.dragging && rotatePointerId !== undefined &&
@@ -15984,8 +15987,7 @@ export function MainWindow({
       // Check before dispatch too: a command may itself end an editor or cancel a gesture.
       const canRehit = () => !activeAtomLabelEditRef.current && !activeTextEditObjectIdRef.current &&
         !isSnapshotSessionActive() && disarmedGesturePointerIdsRef.current.size === 0 &&
-        !selectionMarqueeRef.current && !selectionLassoRef.current &&
-        !tapeMeasureDragRef.current && !spin3dTugDragRef.current;
+        !interactionSessions.holdsHover();
       const rehit = rehitAfterEdit && canRehit();
       invokeCommandRef.current(commandId);
       // Native hover edits and document undo/redo commit synchronously. Re-hit after their
@@ -17431,8 +17433,7 @@ export function MainWindow({
     // Menu history navigation shares the keyboard path's editor and gesture guards.
     if (activeAtomLabelEditRef.current || activeTextEditObjectIdRef.current ||
         isSnapshotSessionActive() || disarmedGesturePointerIdsRef.current.size > 0 ||
-        selectionMarqueeRef.current || selectionLassoRef.current ||
-        tapeMeasureDragRef.current || spin3dTugDragRef.current) return;
+        interactionSessions.holdsHover()) return;
     let clientPoint = pointerInsideCanvasRef.current ? lastCanvasPointerClientPointRef.current : undefined;
     const canvas = canvasRegionRef.current;
     // Layout can move the canvas without a pointer event. History and charge keys must never
@@ -19253,44 +19254,24 @@ export function MainWindow({
     controlIndex: number,
     event: PointerEvent<HTMLButtonElement>
   ) => {
-    if (event.button !== 0) {
-      return;
+    const binding = mechanismHandleBindingAtPress(activeDocumentTabIdRef.current, event.currentTarget);
+    const armedBefore = mechanismHandleDragRef.current;
+    mechanismHandleDragStart({ mechanismHandleDragRef, documentRef, captureGesturePointer }, binding, objectId, controlIndex, event);
+    if (mechanismHandleDragRef.current !== armedBefore) {
+      mechanismHandleBindingsRef.current.clear();
+      mechanismHandleBindingsRef.current.set(event.pointerId, binding);
     }
-    event.preventDefault();
-    event.stopPropagation();
-    mechanismHandleDragRef.current = {
-      pointerId: event.pointerId,
-      objectId,
-      controlIndex,
-      startDocument: documentRef.current
-    };
-    captureGesturePointer(event.currentTarget, event.pointerId);
   }, []);
 
   const moveMechanismHandleDrag = useCallback((event: PointerEvent<HTMLButtonElement>) => {
-    const drag = mechanismHandleDragRef.current;
-    if (!drag || drag.pointerId !== event.pointerId) {
-      return;
-    }
-    event.stopPropagation();
-    const point = pagePointFromPointerEvent(event);
-    if (!point) {
-      return;
-    }
-    replacePresentDocument((current) => applyMechanismArrowControlPoint(current, drag.objectId, drag.controlIndex, point));
+    mechanismHandleDragMove({ mechanismHandleDragRef, pagePointFromPointerEvent, replacePresentDocument },
+      mechanismHandleBindingsRef.current.get(event.pointerId), event);
   }, [pagePointFromPointerEvent, replacePresentDocument]);
 
   const endMechanismHandleDrag = useCallback((event: PointerEvent<HTMLButtonElement>) => {
-    const drag = mechanismHandleDragRef.current;
-    if (!drag || drag.pointerId !== event.pointerId) {
-      return;
-    }
-    event.stopPropagation();
-    mechanismHandleDragRef.current = null;
-    if (documentRef.current !== drag.startDocument) {
-      commitDocumentHistoryFrom(drag.startDocument, documentRef.current);
-      setStatus("Adjusted electron push arrow");
-    }
+    mechanismHandleDragEnd({ mechanismHandleDragRef, documentRef, commitDocumentHistoryFrom, setStatus },
+      mechanismHandleBindingsRef.current.get(event.pointerId), event);
+    if (mechanismHandleDragRef.current?.pointerId !== event.pointerId) mechanismHandleBindingsRef.current.delete(event.pointerId);
   }, [commitDocumentHistoryFrom]);
 
   const startSelectionLasso = useCallback((event: ObjectPointerEvent, point: ClientPoint) => {
@@ -24389,6 +24370,7 @@ export function MainWindow({
                   pageWidth={activePage.width}
                   plan={pageSvgRenderPlan}
                   page={plannedDisplayPage}
+                  documentPages={document.pages}
                   objectOverlayFragments={objectOverlayFragments}
                   objectTransformPreview={objectTransformPreview}
                   spinningObjectId={activeSpin3dState?.objectId}
