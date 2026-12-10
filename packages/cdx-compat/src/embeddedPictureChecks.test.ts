@@ -1,10 +1,12 @@
 import { readFileSync } from "node:fs";
 import { deflateSync, inflateSync } from "node:zlib";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { readKeepableJpegSource } from "@chemdraft/chem-core";
-import { jpegFirstScanReason, jpegTablesReason, pngImageDataReason } from "./embeddedPictureChecks";
+import { MAX_PNG_IDAT_CHUNKS, jpegFirstScanReason, jpegTablesReason, pngImageDataReason } from "./embeddedPictureChecks";
 import { readEmbeddedPicture } from "./embeddedPictures";
-import { DQT, EOI, JFIF, SOF0, SOS, hexUpper, pngChunk, segment } from "./testSupport/embeddedPictureCases";
+import { CDX_NATIVE_ENVELOPE_ATTRIBUTE, readCdx, writeCdx } from "./cdxBinary";
+import { exportDocumentToCdx, exportDocumentToCdxml, importCdx, openChemDraftPayload } from "./index";
+import { DQT, EOI, JFIF, SOF0, SOS, hexUpper, pngChunk, resultOf, segment, type ReleaseFixture } from "./testSupport/embeddedPictureCases";
 
 const u32 = (value: number) => [value >>> 24 & 255, value >>> 16 & 255, value >>> 8 & 255, value & 255];
 const concat = (parts: ReadonlyArray<Uint8Array | readonly number[]>) => Uint8Array.from(parts.flatMap(part => [...part]));
@@ -353,5 +355,83 @@ describe("JPEG checks refuse tables a decoder cannot build and a first scan too 
       ...segment(0xc4, huffman(0x00, [0, 1], [16])), ...segment(0xda, [1, 1, 0x00, 1, 0, 0]), 0x12, 0x34, ...EOI]);
     expect(checksOf(lossless)).toBeUndefined();
     expect(reasonOf("JPEG", lossless)).toMatch(/it is not an 8-bit greyscale or colour baseline or progressive JPEG/);
+  });
+});
+
+describe("a PNG whose image data is split into more IDAT chunks than ChemDraft reads", () => {
+  /** A small PNG whose image data (its zlib stream, then filler bytes) is split into `chunks` IDAT chunks of one byte, the last taking the rest. */
+  const splitInto = (chunks: number) => pngOf({ width: 8, height: 8, colourType: 2, bitDepth: 8, idatSplits: Array(chunks - 1).fill(1), trailing: Array(chunks).fill(9) });
+  const limitReason = "it is split into more than 65,536 parts (IDAT chunks), the most ChemDraft reads in a PNG";
+
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it("the limit is 65,536 chunks", () => {
+    expect(MAX_PNG_IDAT_CHUNKS).toBe(65536);
+  });
+
+  it("70,000 one-byte IDAT chunks: refused, naming the limit, with at most the limit's views kept and nothing joined", () => {
+    const bytes = splitInto(70_000);
+    const original = Uint8Array.prototype.subarray;
+    let dataViews = 0;
+    vi.spyOn(Uint8Array.prototype, "subarray").mockImplementation(function (this: Uint8Array, start?: number, end?: number) {
+      const view = original.call(this, start, end);
+      // One-byte views of the file are the IDAT data kept for joining (chunk types and CRC ranges are 4 bytes or more).
+      if (this === bytes && view.length === 1) dataViews += 1;
+      return view;
+    });
+    const originalSet = Uint8Array.prototype.set;
+    let joinedBytes = 0;
+    vi.spyOn(Uint8Array.prototype, "set").mockImplementation(function (this: Uint8Array, array: ArrayLike<number>, offset?: number) {
+      joinedBytes += array.length;
+      originalSet.call(this, array, offset);
+    });
+    const reason = pngImageDataReason(bytes);
+    vi.restoreAllMocks();
+    expect(reason).toBe(limitReason);
+    expect(dataViews).toBeLessThanOrEqual(MAX_PNG_IDAT_CHUNKS);
+    expect(joinedBytes).toBe(0);
+    expect(reasonOf("PNG", bytes)).toBe(`its PNG data cannot be shown (${limitReason})`);
+  });
+
+  it("exactly 65,536 IDAT chunks are still shown, and one more is refused", () => {
+    expect(pngImageDataReason(splitInto(MAX_PNG_IDAT_CHUNKS))).toBeUndefined();
+    expect(pngImageDataReason(splitInto(MAX_PNG_IDAT_CHUNKS + 1))).toBe(limitReason);
+  });
+
+  it("1,000 IDAT chunks are shown", () => {
+    const bytes = splitInto(1000);
+    expect(pngImageDataReason(bytes)).toBeUndefined();
+    expect(shown("PNG", bytes)).toHaveProperty("picture");
+  });
+
+  it("in a document, the picture stays release's placeholder: the same pages, warnings and exports, one warning added", () => {
+    // Release never read inside the PNG data: what it made of a damaged PNG it makes of this one, its hex text in place of the other.
+    const fixture = JSON.parse(readFileSync(new URL("./testSupport/embeddedPictureRelease.json", import.meta.url), "utf8")) as ReleaseFixture;
+    const entry = fixture.cases.find(found => found.name === "not shown: PNG with a bad IDAT CRC")!;
+    const releaseText = /PNG="([0-9A-F]+)"/.exec(entry.source)![1]!;
+    const text = hexUpper(splitInto(70_000));
+    const api = { openChemDraftPayload, importCdx, exportDocumentToCdxml, exportDocumentToCdx, readCdx, writeCdx, CDX_NATIVE_ENVELOPE_ATTRIBUTE } as never;
+    const now = resultOf(api, { ...entry, source: entry.source.replace(releaseText, text) });
+    const release = entry.result;
+    expect(now.pages).toBe(release.pages!.replace(releaseText, text));
+    expect(now.cdxml).toBe(release.cdxml);
+    expect(now.cdxmlVisible).toBe(release.cdxmlVisible);
+    expect(now.cdx).toBe(release.cdx);
+    expect(now.cdxVisible).toBe(release.cdxVisible);
+    const added = now.warnings.filter(warning => !release.warnings.some(old => JSON.stringify(old) === JSON.stringify(warning)));
+    expect(now.warnings.filter(warning => !added.includes(warning))).toEqual(release.warnings);
+    expect(added).toEqual([expect.objectContaining({
+      code: "cdxml.embedded_picture_not_shown",
+      message: `CDXML embedded object 70 is kept as a placeholder box: its PNG data cannot be shown (${limitReason}).`
+    })]);
+    // Its saves keep the text as the file held it: each reopens to the same placeholder.
+    const document = openChemDraftPayload(entry.source.replace(releaseText, text)).document!;
+    for (const reopened of [
+      openChemDraftPayload(exportDocumentToCdxml(document).contents),
+      importCdx(exportDocumentToCdx(document, { embedNativePayload: true }).bytes)
+    ]) {
+      expect(reopened.source).toBe("native-payload");
+      expect(JSON.stringify(reopened.document!.pages)).toBe(JSON.stringify(document.pages));
+    }
   });
 });
