@@ -8,11 +8,15 @@
  * any unknown object (`importEmbeddedPicture` in index.ts), but without its picture text: the picture's
  * bytes are stored once, as the picture, and the text is rebuilt from them byte for byte
  * (`embeddedPictureSourceText`, from an `EmbeddedPictureSource`: hex case, white space, a JPEG's removed
- * segments). Text that would not rebuild exactly is not shown. Nothing is written back on export,
+ * segments). Text that would not rebuild exactly (hex digits of both cases, white space too irregular
+ * to record) is kept in the element as it is, for that object only, and the picture is still shown
+ * (`EmbeddedPictureSource.textKept`). Nothing is written back on export,
  * and every other embedded object stays the placeholder box it always was. Nothing but PNG and JPEG
  * data is read; no other format, compressed form or child is decoded or inspected. The image data
  * itself is checked (`embeddedPictureChecks.ts`): a PNG is inflated and its size, filter bytes and
- * checksums checked; a JPEG's tables, frame and scan headers must fit together.
+ * checksums checked; a JPEG's tables, frame and scan headers must fit together and its first scan hold
+ * at least the data its blocks take. JPEG scan data is not decoded: a JPEG whose compressed data is
+ * damaged may display partly.
  *
  * This reads files from outside, so every check runs before anything is drawn, and every failure is a
  * reason (the object stays a placeholder box with a warning), never a throw. The only sizes checked are
@@ -26,7 +30,7 @@ import {
   pdfEmbeddableJpegFrame, readKeepableJpegSource, validatePngImage, validateSvgImage, type ImageObjectData
 } from "@chemdraft/chem-core";
 import { cdxmlToCssPx } from "./coordinates";
-import { jpegTablesReason, pngImageDataReason } from "./embeddedPictureChecks";
+import { jpegFirstScanReason, jpegTablesReason, pngImageDataReason } from "./embeddedPictureChecks";
 import { sha256Hex } from "./sha256";
 
 /**
@@ -66,14 +70,25 @@ export type EmbeddedPictureWhitespace =
  * held it, the source bytes' length and SHA-256 (the picture must still be the one the file held),
  * the case of its hex digits, its white space, and, for a JPEG, the source bytes the picture leaves
  * out (`readKeepableJpegSource`'s removed ranges) at their offset in the source, as base64.
+ *
+ * Or, when the text would not rebuild exactly from those (`textKept`), the same minus `hexCase` and
+ * `whitespace`: the kept element then holds the text itself, as the file had it, and nothing is
+ * rebuilt; the length and SHA-256 still say whether the picture is the one the file held.
  */
 export interface EmbeddedPictureSource {
   attribute: "PNG" | "JPEG";
   byteLength: number;
   sha256: string;
-  hexCase: "upper" | "lower";
+  /** Absent exactly when `textKept`. */
+  hexCase?: "upper" | "lower";
   whitespace?: EmbeddedPictureWhitespace;
   omitted?: Array<[number, string]>;
+  /**
+   * The source's hex text mixes upper- and lower-case digits, or its white space is too irregular to
+   * record (`MAX_WHITESPACE_RUNS`), so the kept element holds the text as it is in its picture
+   * attribute (the text is stored a second time, beside the picture, for this object only).
+   */
+  textKept?: true;
 }
 
 /** A picture ready to become a ChemDraft image object. */
@@ -119,23 +134,24 @@ export function readEmbeddedPicture(attributes: Readonly<Record<string, string>>
     if (!bytes) return { reason: `its ${format} data is not valid hexadecimal text` };
     const read = format === "PNG" ? pngPicture(bytes) : jpegPicture(bytes);
     if ("reason" in read) return read;
-    const hexCase = /[a-f]/.test(text) ? /[A-F]/.test(text) ? undefined : "lower" : "upper";
-    if (!hexCase) return { reason: `its ${format} hex text mixes upper- and lower-case digits, which ChemDraft cannot keep exactly beside a picture` };
-    const whitespace = whitespaceOf(original, text.length);
-    if (whitespace === UNKEPT) {
-      return { reason: `its ${format} hex text is broken by white space in a way ChemDraft cannot keep exactly beside a picture` };
-    }
-    const source: EmbeddedPictureSource = {
-      attribute: format, byteLength: bytes.length, sha256: sha256Hex(bytes), hexCase,
-      ...(whitespace ? { whitespace } : {}), ...(read.omitted ? { omitted: read.omitted } : {})
+    const kept: EmbeddedPictureSource = {
+      attribute: format, byteLength: bytes.length, sha256: sha256Hex(bytes), ...(read.omitted ? { omitted: read.omitted } : {})
     };
-    // The text is kept only as what it is rebuilt from, so it must rebuild to exactly what the file held:
-    // the picture's own data gives back these bytes (`sha256` was just taken of them), and they give the text.
-    const rebuilt = sourceBytes(read.image, source);
-    if (!rebuilt || !sameBytes(rebuilt, bytes) || textOf(bytes, source) !== original) {
-      return { reason: `its ${format} hex text cannot be rebuilt exactly from the picture, so it is not shown` };
+    // The picture's own data must give back the file's bytes (`sha256` was just taken of them), whatever
+    // happens to the text: that is how a later reader knows the picture is still the one the file held.
+    const rebuilt = sourceBytes(read.image, kept);
+    if (!rebuilt || !sameBytes(rebuilt, bytes)) {
+      return { reason: `its ${format} data cannot be given back exactly from the picture, so it is not shown` };
     }
-    return { picture: { format, image: read.image, source } };
+    const hexCase = /[a-f]/.test(text) ? /[A-F]/.test(text) ? undefined : "lower" : "upper";
+    const whitespace = hexCase ? whitespaceOf(original, text.length) : UNKEPT;
+    if (hexCase && whitespace !== UNKEPT) {
+      const source: EmbeddedPictureSource = { ...kept, hexCase, ...(whitespace ? { whitespace } : {}) };
+      // The text is kept only as what it is rebuilt from, so it must rebuild to exactly what the file held.
+      if (textOf(bytes, source) === original) return { picture: { format, image: read.image, source } };
+    }
+    // Text that would not rebuild exactly stays in the element as it is: shown, and nothing lost.
+    return { picture: { format, image: read.image, source: { ...kept, textKept: true } } };
   } catch (error) {
     // Nothing above is expected to throw; a picture that makes it throw stays a placeholder box.
     return { reason: `its ${format} data could not be read (${error instanceof Error ? error.message : String(error)})` };
@@ -184,18 +200,21 @@ interface ReadPicture {
  * The JPEG kept as a dropped JPEG is kept (`readKeepableJpeg`, chem-core: the same reader, so the same
  * segments are removed and the same EXIF orientation applied), inside the same SVG form
  * (`jpegPictureSvg`). A dropped JPEG is also decoded by the webview first, which an import cannot do,
- * so instead a JPEG is shown only when, besides being complete to its end-of-image marker: its first
- * scan holds image data; its frame is one every export embeds as it is (`pdfEmbeddableJpegFrame`, the
+ * so instead a JPEG is shown only when, besides being complete to its end-of-image marker and passing
+ * `jpegTablesReason`: its first scan holds at least the image data its blocks take
+ * (`jpegFirstScanReason`); its frame is one every export embeds as it is (`pdfEmbeddableJpegFrame`, the
  * check a dropped JPEG passes to be kept rather than converted to PNG); its size is within the
  * document's picture limits; and the SVG it becomes is within what the document and export store.
+ * JPEG scan data is not decoded: a JPEG whose compressed data is damaged may display partly.
  */
 function jpegPicture(bytes: Uint8Array): ReadPicture | { reason: string } {
   const read = readKeepableJpegSource(bytes);
   if (!read) return { reason: "its JPEG data cannot be shown (it is damaged, cut short or not a complete JPEG)" };
   const tables = jpegTablesReason(bytes, read.segments);
   if (tables) return { reason: `its JPEG data cannot be shown (${tables})` };
+  const scan = jpegFirstScanReason(bytes, read.segments);
+  if (scan) return { reason: `its JPEG data cannot be shown (${scan})` };
   const jpeg = read.jpeg;
-  if (!firstScanHasData(jpeg.bytes)) return { reason: "its JPEG data cannot be shown (its first scan holds no image data)" };
   // A CMYK (or YCCK) JPEG is drawn right only once the webview converts it, as a dropped one is; an import cannot.
   if (read.segments.some(segment => SOF_MARKERS.has(segment.marker) && bytes[segment.start + 5] === 4)) {
     return { reason: "CMYK JPEG pictures are kept but not shown" };
@@ -236,16 +255,35 @@ const JPEG_HREF = /href="data:image\/jpeg;base64,([A-Za-z0-9+/]*={0,2})"/;
  * The source's picture text, rebuilt from the picture's bytes and `source`: exactly the attribute
  * value the file held (hex digits in its case, its white space, a JPEG's removed segments back in
  * place). Undefined when the picture is no longer the one the file held (its bytes do not match the
- * recorded length and SHA-256) or `source` is not one `readEmbeddedPicture` writes. Never throws.
+ * recorded length and SHA-256), when the text was kept as it is instead (`textKept`), or when `source`
+ * is not one `readEmbeddedPicture` writes. Never throws.
  */
 export function embeddedPictureSourceText(image: ImageObjectData, source: EmbeddedPictureSource): string | undefined {
   try {
-    const bytes = sourceBytes(image, source);
-    if (!bytes || bytes.length !== source.byteLength || sha256Hex(bytes) !== source.sha256) return undefined;
-    return textOf(bytes, source);
+    if (source.textKept !== undefined || (source.hexCase !== "upper" && source.hexCase !== "lower")) return undefined;
+    const bytes = matchingSourceBytes(image, source);
+    return bytes ? textOf(bytes, source) : undefined;
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Whether the picture is still the one the file held: the source bytes it gives back (a JPEG's removed
+ * segments put back) have the recorded length and SHA-256. What a `textKept` source is checked by
+ * before its kept text is given out. Never throws.
+ */
+export function embeddedPictureMatchesSource(image: ImageObjectData, source: EmbeddedPictureSource): boolean {
+  try {
+    return matchingSourceBytes(image, source) !== undefined;
+  } catch {
+    return false;
+  }
+}
+
+function matchingSourceBytes(image: ImageObjectData, source: EmbeddedPictureSource): Uint8Array | undefined {
+  const bytes = sourceBytes(image, source);
+  return bytes && bytes.length === source.byteLength && sha256Hex(bytes) === source.sha256 ? bytes : undefined;
 }
 
 function textOf(bytes: Uint8Array, source: EmbeddedPictureSource): string {
@@ -315,7 +353,7 @@ function hexText(bytes: Uint8Array, lower: boolean): string {
   return new TextDecoder().decode(out);
 }
 
-/** `readEmbeddedPicture`'s answer for hex text whose white space cannot be recorded compactly. */
+/** `whitespaceOf`'s answer for white space that cannot be recorded compactly: the text is then kept as it is. */
 const UNKEPT = "unkept";
 /** The most white space runs kept one by one, when they do not fall every so many digits. */
 const MAX_WHITESPACE_RUNS = 4096;
@@ -375,32 +413,6 @@ function withWhitespace(digits: string, whitespace: EmbeddedPictureWhitespace | 
   const lines: string[] = [];
   for (let at = 0; at < digits.length; at += every) lines.push(digits.slice(at, at + every));
   return lead + lines.join(separator) + trail;
-}
-
-/**
- * Whether the entropy-coded data after the first scan header is not empty: the byte after the header
- * is data, not the marker that ends the scan (an end-of-image marker straight after it, say). Runs on
- * a JPEG `readKeepableJpeg` accepted, so every segment before the first scan lies inside it.
- */
-function firstScanHasData(bytes: Uint8Array): boolean {
-  let offset = 2;
-  while (offset + 1 < bytes.length) {
-    while (offset < bytes.length && bytes[offset] === 0xff) offset += 1;
-    if (offset + 2 >= bytes.length) return false;
-    const marker = bytes[offset]!;
-    // TEM and restart markers have no length (the reader passes over them before the first scan too).
-    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
-      offset += 1;
-      continue;
-    }
-    const end = offset + 1 + ((bytes[offset + 1]! << 8) | bytes[offset + 2]!);
-    if (marker === 0xda) {
-      if (end >= bytes.length) return false;
-      return bytes[end] !== 0xff || bytes[end + 1] === 0x00;
-    }
-    offset = end;
-  }
-  return false;
 }
 
 const nibble = (code: number) => (code >= 48 && code <= 57 ? code - 48 : code >= 65 && code <= 70 ? code - 55 : code >= 97 && code <= 102 ? code - 87 : -1);

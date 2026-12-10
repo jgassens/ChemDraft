@@ -301,14 +301,22 @@ kept in `compatibility.unknown.cdxmlEmbeddedObject` with its picture text replac
 `EMBEDDED_PICTURE_DATA_MARKER`: the picture's bytes are stored once, as the picture, and
 `compatibility.unknown.cdxmlEmbeddedPictureSource` records what rebuilds the text from them byte for byte
 (its hex case, its white space, the source bytes' SHA-256, and a JPEG's removed segments);
-`embeddedObjectSourceElement` returns the element exactly as the file held it. A JPEG is read by
+`embeddedObjectSourceElement` returns the element exactly as the file held it. Hex text that would not
+rebuild exactly (digits of both cases, or white space too irregular to record) is kept in the element as
+it is, for that object only (`textKept`): the picture is still shown and nothing is lost, but that
+picture's bytes are then stored twice, so its saves are larger than release's (a 17 MiB PNG: a 76.0 MiB
+`.chemdraft`, release 45.3, and its CDX save passes the 64 MB CDX limit). A JPEG is read by
 chem-core's `readKeepableJpegSource`, the reader a dropped JPEG goes through, and stored in the same SVG form.
 Before a picture is shown its image data is checked without a webview (`embeddedPictureChecks.ts`): a PNG's
-critical CRCs, IHDR depth and colour type, and its image data inflated (fflate) to the size IHDR implies,
-with valid filter bytes and Adler-32; a JPEG's quantization and Huffman tables, frame and scan headers.
+chunk types (an unknown critical chunk is refused, an unknown ancillary one skipped), critical CRCs, IHDR
+depth and colour type, and its image data inflated (fflate) to the size IHDR implies, with valid filter
+bytes, a zlib header PNG allows and the Adler-32 found where the deflate stream ends (bytes after it are
+accepted, as libpng accepts them); a JPEG's quantization and Huffman tables (code counts a decoder can
+build, no all-ones code), frame and scan headers, and a first scan holding at least the bytes its blocks
+take. JPEG scan data is not decoded: a JPEG whose compressed data is damaged may display partly.
 Every other embedded object, and PNG or JPEG data that cannot be shown (damaged, cut short, over a
-picture limit, a CMYK JPEG, a JPEG whose SVG form passes the 20 MiB picture-source limit, hex text that
-would not rebuild exactly, rotated, or a BoundingBox under 1 page unit on a side), stays the
+picture limit, a CMYK JPEG, a JPEG whose SVG form passes the 20 MiB picture-source limit, rotated, or a
+BoundingBox under 1 page unit on a side), stays the
 unknown-object placeholder box, the latter with a `cdxml.embedded_picture_not_shown` warning that says why. Export is unchanged: the visible CDX and
 CDXML layers are byte for byte what they were when these objects were placeholders, and no
 `<embeddedobject>` is written; the picture travels in ChemDraft data only, like any picture.

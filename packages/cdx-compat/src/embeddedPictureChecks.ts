@@ -6,20 +6,28 @@
  * shown (a clause that completes "its PNG/JPEG data cannot be shown (…)"), or undefined when it can.
  *
  * PNG: the same rules as the drop path's `apps/desktop/src/imageDrop/pngIntegrity.ts` — the chunk
- * order, the critical chunks' CRCs, an IHDR whose bit depth the colour type allows, then the image
- * data inflated once (fflate, already in the dependency tree), without keeping it, to check that it
- * is a whole zlib stream whose Adler-32 matches, that every row starts with a filter byte of 0-4, and
- * that it is the size IHDR implies (width, height, bit depth, colour type and interlace), with no more
- * than the 64 KiB of surplus some encoders write and the drop path accepts.
+ * order, the critical chunks' CRCs, an IHDR whose bit depth the colour type allows — and more: every
+ * chunk type is four ASCII letters, and no critical chunk (a type whose first letter is upper case) is
+ * one PNG does not define, since a decoder must refuse what it cannot read there. Then the image data
+ * is inflated once (fflate, already in the dependency tree), without keeping it, to check that it is a
+ * whole zlib stream (header, deflate data to its final block, then an Adler-32 that matches what it
+ * inflated to), that every row starts with a filter byte of 0-4, and that it is the size IHDR implies
+ * (width, height, bit depth, colour type and interlace), with no more than the 64 KiB of surplus some
+ * encoders write and the drop path accepts. The stream's end is found by inflating it, not taken from
+ * the last four bytes of the data; bytes after the Adler-32 are accepted, as libpng accepts them.
  *
  * JPEG: over the segments release's reader walks (`readKeepableJpegSource`): one frame header whose
- * length matches its component count; quantization and Huffman table segments that parse whole;
- * and every scan header with a length that matches its component count, using only components the
- * frame has, each with its quantization table and (unless the frame is arithmetic-coded) the Huffman
- * tables the scan reads already defined; and every frame component in some scan.
+ * length matches its component count; quantization and Huffman table segments that parse whole, each
+ * Huffman table's code counts ones a decoder can build (the codes fit their lengths, leaving the
+ * all-ones code of each length unused, as JPEG requires) with DC values no larger than 15; every
+ * scan header with a length that matches its component count, using only components the frame has,
+ * each with its quantization table and (unless the frame is arithmetic-coded) the Huffman tables the
+ * scan reads already defined; and every frame component in some scan. The first scan's entropy-coded
+ * data must hold at least as many bytes as its blocks need at the very least (`jpegFirstScanReason`).
+ * JPEG scan data is not decoded: a JPEG whose compressed data is damaged may display partly.
  */
 
-import { Unzlib } from "fflate";
+import { Inflate } from "fflate";
 import type { JpegSegment } from "@chemdraft/chem-core";
 
 /** Some encoders write a little more image data than the picture uses; decoders, and the drop path, accept it. */
@@ -74,10 +82,14 @@ export function pngImageDataReason(bytes: Uint8Array): string | undefined {
     const type = view.getUint32(offset + 4);
     const body = offset + 8;
     const end = body + length;
+    if (!bytes.subarray(offset + 4, offset + 8).every(isAsciiLetter)) return "a chunk's type is not four ASCII letters";
     const name = String.fromCharCode(...bytes.subarray(offset + 4, offset + 8));
+    const known = type === TYPE_IHDR || type === TYPE_PLTE || type === TYPE_IDAT || type === TYPE_IEND;
+    // A critical chunk (bit 5 of its first letter clear: upper case) must be understood to draw the
+    // picture, so a decoder refuses one it does not know; an unknown ancillary chunk is skipped.
+    if (!known && !(bytes[offset + 4]! & 0x20)) return `its ${name} chunk is critical (its type starts with an upper-case letter) and PNG does not define it`;
     // Decoders ignore a bad CRC on an ancillary chunk, so only the critical ones are checked.
-    const critical = type === TYPE_IHDR || type === TYPE_PLTE || type === TYPE_IDAT || type === TYPE_IEND;
-    if (critical && crc32(bytes.subarray(offset + 4, end)) !== view.getUint32(end)) return `its ${name} chunk's CRC does not match its contents`;
+    if (known && crc32(bytes.subarray(offset + 4, end)) !== view.getUint32(end)) return `its ${name} chunk's CRC does not match its contents`;
     if ((offset === 8) !== (type === TYPE_IHDR)) return "IHDR is not its first chunk, or not its only one";
     if (type !== TYPE_IDAT && inData) { inData = false; afterData = true; }
     if (type === TYPE_IHDR) {
@@ -120,8 +132,34 @@ export function pngImageDataReason(bytes: Uint8Array): string | undefined {
   return imageDataReason(data, passes, expected);
 }
 
-/** Inflates the IDAT data once, keeping none of it, and checks its size, filter bytes and Adler-32. */
+const isAsciiLetter = (code: number) => (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+
+/**
+ * The parts of fflate's (0.8) streaming `Inflate` this reads after the last push: the input it has not
+ * consumed (`p`, from the byte holding the next unread bit), the bit offset in that byte (`s.p`), and
+ * whether the last block read was the final one (`s.f`, 1) and is finished (`s.l`, no code table).
+ * fflate has no API that says where a deflate stream ended; these are checked before use, and the PNG
+ * tests (trailing bytes, multi-IDAT, stored blocks) fail if a later fflate moves them.
+ */
+interface InflateState {
+  p?: unknown;
+  s?: { p?: unknown; f?: unknown; l?: unknown };
+}
+
+/**
+ * Inflates the IDAT data once, keeping none of it, and checks its zlib header, its size, its filter
+ * bytes and the Adler-32 that follows the deflate stream. The stream's end is where inflating it ends
+ * (its final block), wherever that falls in the data; the Adler-32 is the four bytes after it, and
+ * any bytes after those are accepted (libpng reads past them too).
+ */
 function imageDataReason(data: readonly Uint8Array[], passes: ReadonlyArray<{ rows: number; stride: number }>, expected: number): string | undefined {
+  const head = firstBytes(data, 2);
+  if (head.length < 2) return "its image data is cut short (it has no zlib header)";
+  const [cmf, flg] = head as [number, number];
+  // Deflate with a window of at most 32 KiB, a valid header check, and no preset dictionary (PNG has none).
+  if ((cmf & 15) !== 8 || cmf >> 4 > 7 || ((cmf << 8) | flg) % 31 !== 0 || flg & 0x20) {
+    return "its image data is damaged (it does not start with a zlib header PNG allows)";
+  }
   const maxOutput = expected + PNG_SURPLUS_IMAGE_DATA_BYTES;
   let total = 0;
   let adlerA = 1;
@@ -129,7 +167,7 @@ function imageDataReason(data: readonly Uint8Array[], passes: ReadonlyArray<{ ro
   let pass = 0;
   let rowsLeft = passes[0]?.rows ?? 0;
   let rowStart = 0;
-  const inflater = new Unzlib((chunk: Uint8Array) => {
+  const inflater = new Inflate((chunk: Uint8Array) => {
     const offset = total;
     total += chunk.length;
     if (total > maxOutput) throw new TooLong();
@@ -152,9 +190,27 @@ function imageDataReason(data: readonly Uint8Array[], passes: ReadonlyArray<{ ro
       adlerB %= 65521;
     }
   });
+  const state = inflater as unknown as InflateState;
+  // What was never handed to the inflater: once its unread input passes this, the deflate stream has
+  // ended (a stored block, the longest wait for input, is under 64 KiB), so the rest is not pushed
+  // piece by piece onto a buffer it copies each time.
+  const unpushed: Uint8Array[] = [];
   try {
+    let skipping = false;
+    // The two header bytes, read above, are not deflate data.
+    let header = 2;
     for (const body of data) {
-      for (let at = 0; at < body.length; at += INFLATE_PIECE) inflater.push(body.subarray(at, Math.min(body.length, at + INFLATE_PIECE)), false);
+      const piece = body.subarray(Math.min(header, body.length));
+      header -= body.length - piece.length;
+      for (let at = 0; at < piece.length; at += INFLATE_PIECE) {
+        const part = piece.subarray(at, Math.min(piece.length, at + INFLATE_PIECE));
+        if (skipping) {
+          unpushed.push(part);
+          continue;
+        }
+        inflater.push(part, false);
+        if (state.p instanceof Uint8Array && state.p.length > 4 * INFLATE_PIECE + 0x10000) skipping = true;
+      }
     }
     inflater.push(new Uint8Array(0), true);
   } catch (error) {
@@ -163,17 +219,22 @@ function imageDataReason(data: readonly Uint8Array[], passes: ReadonlyArray<{ ro
     return `its image data is damaged (${error instanceof Error ? error.message : String(error)})`;
   }
   if (total < expected) return `its image data inflates to ${total} bytes, not the ${expected} its header gives`;
-  const trailer = lastBytes(data, 4);
+  if (!(state.p instanceof Uint8Array) || typeof state.s?.p !== "number") return "its image data could not be checked (the inflater gave no end for it)";
+  if (state.s.f !== 1 || state.s.l) return "its image data is cut short (its deflate stream has no final block)";
+  // The deflate stream ends in the first unread byte, or before it when on a byte boundary.
+  const after = state.p.subarray(state.s.p & 7 ? 1 : 0);
+  const trailer = firstBytes([after, ...unpushed], 4);
+  if (trailer.length < 4) return "its image data is cut short (its zlib stream has no Adler-32 checksum)";
   const stored = ((trailer[0]! << 24) | (trailer[1]! << 16) | (trailer[2]! << 8) | trailer[3]!) >>> 0;
   if ((((adlerB << 16) | adlerA) >>> 0) !== stored) return "its image data is damaged (its Adler-32 checksum does not match)";
   return undefined;
 }
 
-function lastBytes(chunks: readonly Uint8Array[], count: number): number[] {
+function firstBytes(chunks: readonly Uint8Array[], count: number): number[] {
   const out: number[] = [];
-  for (let chunk = chunks.length - 1; chunk >= 0 && out.length < count; chunk -= 1) {
-    const bytes = chunks[chunk]!;
-    for (let index = bytes.length - 1; index >= 0 && out.length < count; index -= 1) out.unshift(bytes[index]!);
+  for (const bytes of chunks) {
+    for (let index = 0; index < bytes.length && out.length < count; index += 1) out.push(bytes[index]!);
+    if (out.length === count) break;
   }
   return out;
 }
@@ -235,9 +296,16 @@ export function jpegTablesReason(bytes: Uint8Array, segments: readonly JpegSegme
         const table = payload[at]! & 15;
         if (tableClass > 1 || table > 3) return "its Huffman table segment is damaged";
         if (at + 17 > payload.length) return "its Huffman table segment is cut short";
-        let codes = 0;
-        for (let length = 1; length <= 16; length += 1) codes += payload[at + length]!;
+        const counts = payload.subarray(at + 1, at + 17);
+        const codes = counts.reduce((total, count) => total + count, 0);
         if (codes > 256 || at + 17 + codes > payload.length) return "its Huffman table segment is damaged";
+        if (!huffmanCountsFit(counts)) {
+          return `its Huffman ${tableClass === 0 ? "DC" : "AC"} table ${table} has more codes than its code lengths hold`;
+        }
+        // A DC value is the bit length of a difference, at most 15 in an 8- or 12-bit frame (libjpeg refuses more).
+        if (tableClass === 0 && payload.subarray(at + 17, at + 17 + codes).some(value => value > 15)) {
+          return `its Huffman DC table ${table} has a value above 15`;
+        }
         (tableClass === 0 ? dcTables : acTables).add(table);
         at += 17 + codes;
       }
@@ -280,4 +348,85 @@ export function jpegTablesReason(bytes: Uint8Array, segments: readonly JpegSegme
     if (!scanned.has(id)) return `its component ${id} is in no scan`;
   }
   return undefined;
+}
+
+/**
+ * Whether Huffman code counts by length (1 to 16 bits) give a table a decoder can build: assigning the
+ * codes in order (JPEG annex C), the codes of each length fit in that many bits without the code of all
+ * one bits, which JPEG reserves (libjpeg's `jpeg_make_d_derived_tbl` refuses a table that uses it). So
+ * one 1-bit code at most, and the Kraft sum of the lengths stays below 1.
+ */
+function huffmanCountsFit(counts: Uint8Array): boolean {
+  let code = 0;
+  for (let length = 1; length <= 16; length += 1) {
+    code = (code << 1) + counts[length - 1]!;
+    if (code >= 1 << length) return false;
+  }
+  return true;
+}
+
+/**
+ * Why the first scan's entropy-coded data is too short to be the picture's, or undefined. The data
+ * runs from the end of the first scan header to the first marker that is not a restart marker; a
+ * stuffed 0xFF00 counts as one byte, restart markers as none. It must hold at least one byte, and at
+ * least the bits the scan's blocks take at the very least: with Huffman coding, one bit per block for
+ * each code every block must carry (a DC code, and in a sequential scan an AC code too: end of block).
+ * The data itself is not decoded: this catches data cut away or never written, not damaged data.
+ * `segments` are the ones `readKeepableJpegSource` walked in `bytes`, so the first scan header lies
+ * inside it.
+ */
+export function jpegFirstScanReason(bytes: Uint8Array, segments: readonly JpegSegment[]): string | undefined {
+  const scan = segments.find(segment => segment.marker === SOS);
+  const frameSegment = segments.find(segment => SOF.has(segment.marker));
+  if (!scan || !frameSegment) return "it has no scan";
+  let dataBytes = 0;
+  for (let at = scan.end; at < bytes.length; at += 1) {
+    if (bytes[at] !== 0xff) {
+      dataBytes += 1;
+      continue;
+    }
+    let next = at + 1;
+    while (next < bytes.length && bytes[next] === 0xff) next += 1;
+    const code = bytes[next];
+    if (code === 0x00) dataBytes += 1;
+    else if (code === undefined || code < 0xd0 || code > 0xd7) break;
+    at = next;
+  }
+  if (!dataBytes) return "its first scan holds no image data";
+  const needed = Math.ceil(minimumFirstScanBits(bytes, frameSegment, scan) / 8);
+  if (dataBytes < needed) {
+    return `its first scan holds ${dataBytes} bytes of image data, fewer than the ${needed} its blocks take at the least, so it has been cut short`;
+  }
+  return undefined;
+}
+
+/** The fewest bits a Huffman-coded first scan of this frame can take (`jpegFirstScanReason`); 0 when there is no such bound. */
+function minimumFirstScanBits(bytes: Uint8Array, frameSegment: JpegSegment, scan: JpegSegment): number {
+  const marker = frameSegment.marker;
+  // Arithmetic coding can take less than a bit a block; a lossless frame has no blocks.
+  if (ARITHMETIC.has(marker) || LOSSLESS.has(marker)) return 0;
+  const frame = bytes.subarray(frameSegment.start, frameSegment.end);
+  const header = bytes.subarray(scan.start, scan.end);
+  const height = (frame[1]! << 8) | frame[2]!;
+  const width = (frame[3]! << 8) | frame[4]!;
+  const count = frame[5]!;
+  const sampling = new Map<number, [number, number]>();
+  for (let index = 0; index < count; index += 1) {
+    const factors = frame[7 + 3 * index]!;
+    sampling.set(frame[6 + 3 * index]!, [factors >> 4, factors & 15]);
+  }
+  const maxH = Math.max(...[...sampling.values()].map(([h]) => h));
+  const maxV = Math.max(...[...sampling.values()].map(([, v]) => v));
+  const scanComponents = Array.from({ length: header[0]! }, (_, index) => sampling.get(header[1 + 2 * index]!)!);
+  let blocks: number;
+  if (scanComponents.length === 1) {
+    const [h, v] = scanComponents[0]!;
+    blocks = Math.ceil(Math.ceil(width * h / maxH) / 8) * Math.ceil(Math.ceil(height * v / maxV) / 8);
+  } else {
+    const units = scanComponents.reduce((total, [h, v]) => total + h * v, 0);
+    blocks = Math.ceil(width / (8 * maxH)) * Math.ceil(height / (8 * maxV)) * units;
+  }
+  const spectralStart = header[1 + 2 * header[0]!]!;
+  if (PROGRESSIVE.has(marker)) return spectralStart === 0 ? blocks : 0;
+  return 2 * blocks;
 }

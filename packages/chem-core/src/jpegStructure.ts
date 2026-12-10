@@ -30,9 +30,10 @@ export interface KeepableJpeg {
 export interface JpegStructure extends KeepableJpeg {
   /**
    * Whether every scan's entropy-coded data runs to a marker (restart markers in order), every
-   * segment after it lies inside the file, and the file ends with EOI. A truncated or damaged file
-   * fails this even when a lenient decoder draws something from it (grey or smeared rows): its bytes
-   * must not be kept as they are.
+   * segment after it lies inside the file, and the file ends with EOI. A truncated file, or one whose
+   * markers are damaged, fails this even when a lenient decoder draws something from it (grey or
+   * smeared rows): its bytes must not be kept as they are. The entropy-coded data itself is not
+   * decoded, so damage inside it that leaves the markers whole is not found here.
    */
   complete: boolean;
 }

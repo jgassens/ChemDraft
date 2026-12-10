@@ -224,7 +224,9 @@ export function fixtureCases(): FixtureCase[] {
     // The 2 x 1 "PNG" of index.test.ts: its IDAT CRC and its Adler-32 are both wrong.
     failure("PNG with a bad IDAT CRC", `BoundingBox="0 0 20 10" PNG="${hexUpper(Buffer.from(
       "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAEklEQVR4nGP8z8Dwn4GBgYEBAA8GAgGDGUQvAAAAAElFTkSuQmCC", "base64"))}"`),
-    failure("PNG in mixed-case hex", `BoundingBox="0 0 20 10" PNG="${hexUpper(PNG).replace(/A/g, "a")}"`),
+    // Shown, its hex text kept as it is (`textKept`). Captured as "not shown: PNG in mixed-case hex"; only
+    // the name has changed since.
+    xml("png in mixed-case hex", cdxml(embedded("70", `BoundingBox="0 0 20 10" PNG="${hexUpper(PNG).replace(/A/g, "a")}"`))),
     failure("JPEG cut short", `BoundingBox="0 0 20 10" JPEG="${hexUpper(JPEG.subarray(0, JPEG.length - 3))}"`),
     failure("JPEG without its end-of-image marker", `BoundingBox="0 0 20 10" JPEG="${hexUpper(JPEG.subarray(0, JPEG.length - 2))}"`),
     failure("JPEG whose scan holds no data", `BoundingBox="0 0 20 10" JPEG="${hexUpper([0xff, 0xd8, ...JFIF, ...DQT, ...SOF0, ...DHT, ...SOS, ...EOI])}"`),

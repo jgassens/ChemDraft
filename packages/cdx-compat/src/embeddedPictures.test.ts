@@ -189,7 +189,6 @@ describe("PNG or JPEG data that cannot be shown stays a placeholder with a warni
     "PNG whose data holds more rows than its IHDR gives": /its PNG data cannot be shown \(its image data inflates to more than the 1575 bytes its header gives\)/,
     "PNG whose IHDR gives a depth its colour type does not allow": /its PNG data cannot be shown \(its IHDR gives bit depth 4, which colour type 2 does not allow\)/,
     "PNG with a bad IDAT CRC": /its PNG data cannot be shown \(its IDAT chunk's CRC does not match its contents\)/,
-    "PNG in mixed-case hex": /its PNG hex text mixes upper- and lower-case digits/,
     "JPEG cut short": /its JPEG data cannot be shown \(it is damaged, cut short/,
     "JPEG without its end-of-image marker": /its JPEG data cannot be shown \(it is damaged, cut short/,
     "JPEG whose scan holds no data": /its JPEG data cannot be shown \(its first scan holds no image data\)/,
@@ -239,18 +238,6 @@ describe("PNG or JPEG data that cannot be shown stays a placeholder with a warni
     expect(JSON.parse(JSON.stringify(now.warnings))).toEqual(entry.result.warnings);
   });
 
-  it("hex text with too many uneven white space runs stays a placeholder", () => {
-    const digits = hexUpper(png({ filler: 20_000 }));
-    let text = "";
-    for (let at = 0, step = 1; at < digits.length; at += step, step = step % 3 + 1) text += digits.slice(at, at + step) + " ";
-    expect(text.split(" ").length).toBeGreaterThan(4096);
-    expect(readEmbeddedPicture({ BoundingBox: "0 0 20 10", PNG: text })).toEqual({
-      reason: "its PNG hex text is broken by white space in a way ChemDraft cannot keep exactly beside a picture"
-    });
-    // Evenly broken text, however many lines, is kept.
-    expect(readEmbeddedPicture({ BoundingBox: "0 0 20 10", PNG: digits.replace(/(.{2})/g, "$1\n") })).toHaveProperty("picture");
-  });
-
   it("a JPEG whose SVG form would pass the 20 MiB picture-source limit stays a placeholder that names the limit", { timeout: 60_000 }, () => {
     // About 15.8 MiB of scan data: its SVG form (base64, 4 characters per 3 bytes) passes 20 MiB.
     const scan = new Uint8Array(Math.ceil(MAX_EMBEDDED_JPEG_PICTURE_CHARS * 3 / 4) + 256 * 1024).fill(0x55);
@@ -289,6 +276,77 @@ describe("PNG or JPEG data that cannot be shown stays a placeholder with a warni
 function pngOfSize(bytes: number): Uint8Array {
   return png({ width: 2, height: 1, filler: bytes - png().length - 12 });
 }
+
+describe("hex text that would not rebuild exactly is shown, its text kept as it is for that object only (textKept)", () => {
+  const sourceOf = (picture: GraphicObject) => picture.compatibility?.unknown.cdxmlEmbeddedPictureSource as Record<string, unknown>;
+  const keptText = (picture: GraphicObject) => (picture.compatibility?.unknown.cdxmlEmbeddedObject as { attributes: Record<string, string> }).attributes.PNG;
+
+  it("mixed-case hex: shown at release's frame, the element kept unchanged, byte for byte release's raw, and after a save", () => {
+    const name = "png in mixed-case hex";
+    const result = open(releaseCase(name));
+    const document = requireDocument(result);
+    const picture = pictureOf(document, "70");
+    const kept = releasePlaceholder(name, "70");
+    const text = (kept.raw as { attributes: Record<string, string> }).attributes.PNG!;
+    expect(/[a-f]/.test(text) && /[A-F]/.test(text)).toBe(true);
+    expect(frameOf(picture)).toEqual(frameOf(kept));
+    expect(codes(result.warnings)).not.toContain("cdxml.embedded_picture_not_shown");
+    expect(picture.data.image?.dataBase64).toBe(Buffer.from(text, "hex").toString("base64"));
+    expect(sourceOf(picture)).toMatchObject({ attribute: "PNG", textKept: true });
+    expect(sourceOf(picture)).not.toHaveProperty("hexCase");
+    expect(keptText(picture)).toBe(text);
+    expect(JSON.stringify(embeddedObjectSourceElement(picture))).toBe(JSON.stringify(kept.raw));
+    for (const reopened of reopenedWithChemDraftData(document)) {
+      expect(JSON.stringify(embeddedObjectSourceElement(pictureOf(reopened, "70")))).toBe(JSON.stringify(kept.raw));
+    }
+    // A replaced picture gives no source element, as for rebuilt text.
+    const replaced = { ...picture, data: { image: { ...picture.data.image!, dataBase64: Buffer.from(png({ width: 3, height: 3 })).toString("base64") } } };
+    expect(embeddedObjectSourceElement(replaced)).toBeUndefined();
+  });
+
+  it("hex text with too many uneven white space runs is shown, its text kept", () => {
+    const digits = hexUpper(png({ filler: 20_000 }));
+    let text = "";
+    for (let at = 0, step = 1; at < digits.length; at += step, step = step % 3 + 1) text += digits.slice(at, at + step) + " ";
+    expect(text.split(" ").length).toBeGreaterThan(4096);
+    const result = readEmbeddedPicture({ BoundingBox: "0 0 20 10", PNG: text });
+    expect(result && "picture" in result && result.picture.source).toMatchObject({ textKept: true });
+    // Evenly broken text, however many lines, is rebuilt instead.
+    const even = readEmbeddedPicture({ BoundingBox: "0 0 20 10", PNG: digits.replace(/(.{2})/g, "$1\n") });
+    expect(even && "picture" in even && even.picture.source).toMatchObject({ hexCase: "upper", whitespace: { every: 2, separator: "\n" } });
+  });
+
+  it("a 17 MiB PNG wrapped at alternating 256 and 128 digits: shown, rebuilt exactly; its save sizes", { timeout: 300_000 }, () => {
+    const n = 17 * 1024 * 1024;
+    const digits = hexUpper(pngOfSize(n));
+    const lines: string[] = [];
+    for (let at = 0, wide = true; at < digits.length; wide = !wide) {
+      const step = wide ? 256 : 128;
+      lines.push(digits.slice(at, at + step));
+      at += step;
+    }
+    const text = lines.join("\n");
+    const document = requireDocument(openChemDraftPayload(cdxml(embedded("80", `BoundingBox="0 0 20 10" PNG="${text}"`))));
+    const picture = pictureOf(document, "80");
+    expect(picture.data.image?.dataBase64.length).toBe(Math.ceil(n / 3) * 4);
+    expect(sourceOf(picture)).toMatchObject({ textKept: true, byteLength: n });
+    expect(embeddedObjectSourceElement(picture)?.attributes.PNG).toBe(text);
+    const chemdraft = exportDocumentToCdxml(document).contents;
+    const reopened = requireDocument(openChemDraftPayload(chemdraft));
+    expect(embeddedObjectSourceElement(pictureOf(reopened, "80"))?.attributes.PNG).toBe(text);
+    // The text is stored beside the picture, so this save is larger than release's (4/3 of the 2N-character
+    // text) by the picture's base64: 4/3 of (2N + 4N/3).
+    const mib = (length: number) => (length / (1024 * 1024)).toFixed(1);
+    let cdx: string;
+    try {
+      cdx = `${mib(exportDocumentToCdx(document, { embedNativePayload: true }).bytes.length)} MiB`;
+    } catch (error) {
+      cdx = `not saved (${error instanceof Error ? error.message : String(error)})`;
+    }
+    console.info(`17 MiB PNG, irregular hex text kept: .chemdraft ${mib(chemdraft.length)} MiB (release 45.3), CDX ${cdx}`);
+    expect(chemdraft.length).toBeLessThan(4 / 3 * (2 * n + 4 / 3 * n) + 1024 * 1024);
+  });
+});
 
 describe("a shown picture's bytes are stored once, so saves are smaller than release's (scope 3)", () => {
   it("an N-byte PNG: ChemDraft data holds it once, as base64; the .chemdraft and CDX saves stay below release's", { timeout: 120_000 }, () => {
