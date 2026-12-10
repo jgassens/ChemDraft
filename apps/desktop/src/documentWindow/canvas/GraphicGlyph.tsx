@@ -691,17 +691,22 @@ export const GraphicGlyph = memo(function GraphicGlyph({ object, definitionPrefi
 /**
  * A picture over the display memory limit: the placeholder box drawn for objects that cannot be shown
  * (layout-engine's `fallbackObjectFragment`: white, 4 px corners, a grey 1 px edge and an 11 px grey
- * label), at the picture's own frame. It takes the picture's hits, as the picture would.
+ * label), at the picture's own frame. The box and its label are only drawn: they take no pointer
+ * events, so its rounded corners and its edge (half a pixel outside the frame) change nothing. The
+ * picture's hits go to a transparent, unstroked rectangle exactly at the frame, which is where the
+ * picture itself would take them.
  */
 function PicturePlaceholderBox({ width, height }: { width: number; height: number }) {
   return (
     <>
       <rect className="graphic-glyph-picture-placeholder" x={0} y={0} width={width} height={height} rx={4}
-        fill="#ffffff" stroke="#69757d" strokeWidth={1} pointerEvents="all" />
+        fill="#ffffff" stroke="#69757d" strokeWidth={1} pointerEvents="none" />
       {/* A nested SVG clips the label to the frame, so a small picture's label never spills out. */}
       <svg x={0} y={0} width={width} height={height} overflow="hidden" pointerEvents="none">
         <text x={8} y={20} fontFamily="Arial, sans-serif" fontSize={11} fill="#52616b">Picture not shown (memory limit)</text>
       </svg>
+      <rect className="graphic-glyph-picture-placeholder-hit" x={0} y={0} width={width} height={height}
+        fill="transparent" stroke="none" strokeWidth={0} pointerEvents="fill" />
     </>
   );
 }

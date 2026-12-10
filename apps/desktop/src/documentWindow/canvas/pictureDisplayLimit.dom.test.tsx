@@ -12,6 +12,7 @@ import { createImageGraphicObject, serializeDocument, type ChemDraftDocument, ty
 import { MainWindow } from "../../MainWindow";
 import { createPhase4Document, exportPhase4Svg } from "../../documentWorkflow";
 import { createArtTransformDragPreviewProxies } from "./artTransformPreviewSvg";
+import { documentPictureDisplayStatus, planCanvasPictureDisplay } from "./pictureDisplayLimit";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -36,16 +37,30 @@ function png(width: number, height: number, bitDepth: number, colorType: number,
   return Buffer.from(bytes).toString("base64");
 }
 
-function picture(id: string, index: number, width: number, height: number, bitDepth: number, colorType: number, pixelsPerMeter?: number): GraphicObject {
+function picture(id: string, index: number, width: number, height: number, bitDepth: number, colorType: number, pixelsPerMeter?: number,
+  stored?: { pixelWidth: number; pixelHeight: number }): GraphicObject {
   return createImageGraphicObject({ id, mimeType: "image/png", dataBase64: png(width, height, bitDepth, colorType, pixelsPerMeter),
-    center: { x: 80 + (index % 6) * 110, y: 120 + Math.floor(index / 6) * 120 } });
+    center: { x: 80 + (index % 6) * 110, y: 120 + Math.floor(index / 6) * 120 }, ...stored });
 }
 
-/** Seven 8192 × 8192 pictures (1-bit and palette PNGs, 256 MiB each on screen): six fill 1.5 GiB exactly. */
-function largePictureDocument(): ChemDraftDocument {
+/**
+ * Seven 8192 × 8192 pictures (1-bit and palette PNGs, 256 MiB each on screen): six fill 1.5 GiB exactly.
+ * With `stored`, each picture's stored pixel size says something else than its PNG header.
+ */
+function largePictureDocument(stored?: { pixelWidth: number; pixelHeight: number }): ChemDraftDocument {
   const document = createPhase4Document("Many large pictures");
-  document.pages[0]!.objects = Array.from({ length: 7 }, (_, index) =>
-    picture(`big-${index}`, index, 8192, 8192, index % 2 ? 8 : 1, index % 2 ? 3 : 0, 3_000_000));
+  document.pages[0]!.objects = largePictures(7, stored);
+  return document;
+}
+
+function largePictures(count: number, stored?: { pixelWidth: number; pixelHeight: number }, prefix = "big"): GraphicObject[] {
+  return Array.from({ length: count }, (_, index) =>
+    picture(`${prefix}-${index}`, index, 8192, 8192, index % 2 ? 8 : 1, index % 2 ? 3 : 0, 3_000_000, stored));
+}
+
+/** A second page holding `objects`. */
+function withSecondPage(document: ChemDraftDocument, objects: GraphicObject[]): ChemDraftDocument {
+  document.pages.push({ ...structuredClone(document.pages[0]!), id: "page-two", objects });
   return document;
 }
 
@@ -124,9 +139,25 @@ describe("display memory limit on the canvas", { timeout: 30_000 }, () => {
     const frame = placeholder.closest("svg")!.parentElement!.closest("svg")!;
     expect([frame.getAttribute("x"), frame.getAttribute("y")]).toEqual([String(skipped.x), String(skipped.y)]);
     expect(visual(skipped.id).textContent).toContain("Picture not shown (memory limit)");
+    // The rounded, stroked box is only drawn; the hit target is a transparent, unstroked rectangle exactly at the frame.
+    expect(placeholder.getAttribute("pointer-events")).toBe("none");
+    const hit = visual(skipped.id).querySelector(".graphic-glyph-picture-placeholder-hit")!;
+    expect(["x", "y", "width", "height"].map(name => Number(hit.getAttribute(name)))).toEqual([0, 0, skipped.width, skipped.height]);
+    expect(hit.getAttribute("rx")).toBeNull();
+    expect([hit.getAttribute("fill"), hit.getAttribute("stroke"), hit.getAttribute("stroke-width"), hit.getAttribute("pointer-events")])
+      .toEqual(["transparent", "none", "0", "fill"]);
+    // The glyph maps its local frame onto the object frame one to one, so the hit rectangle is the frame on the page.
+    const glyph = placeholder.closest("svg")!;
+    expect(glyph.getAttribute("viewBox")).toBe(`0 0 ${skipped.width} ${skipped.height}`);
+    expect(glyph.getAttribute("width")).toBeNull();
+    expect([frame.getAttribute("width"), frame.getAttribute("height")]).toEqual([String(skipped.width), String(skipped.height)]);
 
     expect(notices()).toHaveLength(1);
     expect(notices()[0]!.textContent).toMatch(/^1 picture is not shown because of the display memory limit/);
+    // A status notice pinned to the canvas viewport, outside the scrolled and zoomed page.
+    expect(notices()[0]!.getAttribute("role")).toBe("status");
+    expect(notices()[0]!.parentElement).toBe(container.querySelector(".canvas-region")!.parentElement);
+    expect(notices()[0]!.closest(".canvas-region, .page")).toBeNull();
 
     // Only the painted copy can show a picture: the invisible edit-chrome copy carries no pixels at all.
     expect(container.querySelectorAll(".graphic-glyph-image")).toHaveLength(6);
@@ -138,7 +169,7 @@ describe("display memory limit on the canvas", { timeout: 30_000 }, () => {
 
     // A placeholder still takes the picture's hits: clicking it selects the picture.
     await act(async () => {
-      pointer(placeholder, "pointerdown", skipped.x + 5, skipped.y + 5);
+      pointer(hit, "pointerdown", skipped.x + 5, skipped.y + 5);
       pointer(container.querySelector(".page")!, "pointerup", skipped.x + 5, skipped.y + 5);
     });
     expect(snapshot().selection.objectIds).toEqual([skipped.id]);
@@ -147,10 +178,18 @@ describe("display memory limit on the canvas", { timeout: 30_000 }, () => {
 
   it("exports every picture, the ones the canvas does not show included", async () => {
     const document = largePictureDocument();
-    const svg = (await exportPhase4Svg(document)).contents;
-    for (const object of document.pages[0]!.objects as GraphicObject[]) {
-      expect(svg).toContain(object.data.image!.dataBase64);
+    const svg = new DOMParser().parseFromString((await exportPhase4Svg(document)).contents, "image/svg+xml");
+    const objects = document.pages[0]!.objects as GraphicObject[];
+    // One exported picture under each picture object's own id, so a dropped picture fails here even when
+    // another picture carries the same data.
+    for (const object of objects) {
+      const groups = svg.querySelectorAll(`[data-object-id="${object.id}"]`);
+      expect(groups).toHaveLength(1);
+      const images = groups[0]!.querySelectorAll("image");
+      expect(images).toHaveLength(1);
+      expect(images[0]!.getAttribute("href")).toBe(`data:image/png;base64,${object.data.image!.dataBase64}`);
     }
+    expect(svg.querySelectorAll("image")).toHaveLength(objects.length);
   });
 
   it("drags a picture the canvas does not show as its bounds, and a shown one as its picture", () => {
@@ -159,6 +198,48 @@ describe("display memory limit on the canvas", { timeout: 30_000 }, () => {
     expect(proxies["big-6"]).toMatchObject({ kind: "bounds" });
     expect(proxies["big-6"]!.imageUrl).toBeUndefined();
     expect(proxies["big-0"]).toMatchObject({ kind: "svg-image" });
+  });
+
+  it("knows a picture by its page and id: the same id on a second page past the limit drags as its bounds", () => {
+    // Page one: six pictures that fill the limit. Page two: a picture with the id of page one's first one.
+    const document = withSecondPage(createPhase4Document("Two pages"), largePictures(1));
+    document.pages[0]!.objects = largePictures(6);
+    expect(createArtTransformDragPreviewProxies(document, ["big-0"], 1, "page-two")!["big-0"]).toMatchObject({ kind: "bounds" });
+    expect(createArtTransformDragPreviewProxies(document, ["big-0"], 1, document.pages[0]!.id)!["big-0"]).toMatchObject({ kind: "svg-image" });
+    // Without a page, the first page holding the id, as the editor finds it.
+    expect(createArtTransformDragPreviewProxies(document, ["big-0"], 1)!["big-0"]).toMatchObject({ kind: "svg-image" });
+
+    const plan = planCanvasPictureDisplay(document.pages[0]!, document.pages);
+    expect(plan.skipped).toEqual([{ pageId: "page-two", objectId: "big-0" }]);
+  });
+
+  it("counts the pictures not shown on every page of the document", () => {
+    // Page one: seven pictures, one past the limit. Page two: two more, both past it.
+    const document = withSecondPage(largePictureDocument(), largePictures(2, undefined, "later"));
+    const status = documentPictureDisplayStatus(document);
+    expect(status.skippedCount).toBe(3);
+    expect(status.notice).toMatch(/^3 pictures are not shown because of the display memory limit/);
+    expect(planCanvasPictureDisplay(document.pages[0]!, document.pages).skippedCount).toBe(3);
+    // The displayed page's copy stands in for its document page, and decides nothing else.
+    const displayed = { ...document.pages[0]!, objects: document.pages[0]!.objects.slice(0, 6) };
+    expect(planCanvasPictureDisplay(displayed, document.pages).skipped)
+      .toEqual([{ pageId: "page-two", objectId: "later-0" }, { pageId: "page-two", objectId: "later-1" }]);
+    expect(documentPictureDisplayStatus(createPhase4Document("Empty"))).toEqual({ skippedCount: 0 });
+  });
+
+  it("charges pictures stored smaller than their data by the data's own size", async () => {
+    // Seven 8192 × 8192 PNGs whose stored size says 1 × 1: the seventh is still a placeholder.
+    const document = largePictureDocument({ pixelWidth: 1, pixelHeight: 1 });
+    const pictures = document.pages[0]!.objects as GraphicObject[];
+    expect(pictures.every(object => object.data.image!.pixelWidth === 1 && object.data.image!.pixelHeight === 1)).toBe(true);
+    const before = structuredClone(document);
+    await render(document);
+    for (const object of pictures.slice(0, 6)) expect(visual(object.id).querySelector(".graphic-glyph-image")).not.toBeNull();
+    expect(visual("big-6").querySelector('[data-picture-display="memory-limit"]')).not.toBeNull();
+    expect(visual("big-6").querySelector(".graphic-glyph-image")).toBeNull();
+    expect(notices()).toHaveLength(1);
+    // The stored size is left as it is.
+    expect(snapshot()).toEqual(before);
   });
 
   it("shows every picture of an ordinary multi-picture figure, with no notice", async () => {

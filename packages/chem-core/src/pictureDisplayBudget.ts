@@ -14,14 +14,20 @@
  * Display only. The document is not changed: the pictures, their data, selection, hit testing,
  * undo, saving and every export (which writes every picture, as before) never consult this.
  *
- * The cost is the picture's stored pixel size (`pixelWidth` × `pixelHeight`, the size the per-picture
- * limit checks) × 4. SVG pictures are charged the same way: the canvas draws every picture through an
- * SVG `<image>`, and the webview rasterises an SVG picture for display, at about its stored size at
- * 100% zoom; a JPEG, which ChemDraft keeps as an SVG holding the JPEG at its own pixel size, decodes
- * the JPEG at exactly that size. So no picture is left out of the total.
+ * The cost is the larger of the picture's stored pixel size (`pixelWidth` × `pixelHeight`, the size
+ * the per-picture limit checks) and the size its own data decodes to (`pictureIntrinsicPixelCount`:
+ * a PNG's IHDR, the rasters embedded in an SVG picture, a kept JPEG's frame among them), × 4. The
+ * stored size alone can understate a picture: it and the data's header are checked apart, and the
+ * picture builder takes size overrides, while the webview decodes the data at its header's size. A
+ * picture whose header cannot be read is charged by its stored size. An SVG picture's own vector
+ * drawing is rasterised at about its stored size at 100% zoom, so it is charged by that too.
+ *
+ * Object ids are unique on a page, not in the document, so each picture is known by its page id and
+ * object id together (`pictureDisplayKey`, `isPictureShown`).
  */
 import type { DocumentObject, ImageObjectData } from "./schemas";
 import { MAX_IMAGE_DECODED_BYTES } from "./imageInfo";
+import { pictureIntrinsicPixelCount } from "./pictureDisplayIntrinsicSize";
 
 /** The most decoded picture surface one document shows on the canvas: 1.5 GiB. Ordinary figures stay far below it. */
 export const PICTURE_DISPLAY_MEMORY_LIMIT_BYTES = 1.5 * 1024 * 1024 * 1024;
@@ -30,44 +36,74 @@ export const PICTURE_DISPLAY_MEMORY_LIMIT_BYTES = 1.5 * 1024 * 1024 * 1024;
 const DISPLAY_BYTES_PER_PIXEL = 4;
 
 export interface PictureDisplayCandidate {
+  /** The id of the page the picture is on: object ids are unique on a page, not in the document. */
+  pageId: string;
+  /** The picture object's id. */
   id: string;
   mimeType: ImageObjectData["mimeType"];
+  /** The stored pixel size (`ImageObjectData.pixelWidth` × `pixelHeight`). */
   pixelWidth: number;
   pixelHeight: number;
+  /** The pixel count the picture's data decodes to, from its headers; undefined when they cannot be read. */
+  intrinsicPixels?: number;
+}
+
+/** A picture's place in the document: its page and its object id. */
+export interface PictureDisplayRef {
+  pageId: string;
+  objectId: string;
 }
 
 export interface PictureDisplayPlan {
-  /** Ids of the pictures the canvas shows. */
-  shownIds: ReadonlySet<string>;
-  /** Ids of the pictures drawn as placeholder boxes because of the limit, in document order. */
-  skippedIds: readonly string[];
-  /** How many pictures are not shown because of the limit (`skippedIds.length`). */
+  /** The pictures the canvas shows, by `pictureDisplayKey(pageId, objectId)`; ask with `isPictureShown`. */
+  shownKeys: ReadonlySet<string>;
+  /** The pictures drawn as placeholder boxes because of the limit, in document order. */
+  skipped: readonly PictureDisplayRef[];
+  /** How many pictures in the document are not shown because of the limit (`skipped.length`). */
   skippedCount: number;
   /** Decoded bytes the shown pictures take together. */
   shownBytes: number;
 }
 
-/**
- * The decoded surface one picture takes on the canvas: stored pixel width × height × 4 bytes. A size
- * that is not a positive finite number (a document the schema did not check) is charged the most one
- * picture may take, so it can never slip through uncounted.
- */
-export function pictureDisplayCostBytes(picture: Pick<PictureDisplayCandidate, "pixelWidth" | "pixelHeight">): number {
-  const { pixelWidth, pixelHeight } = picture;
-  if (!Number.isFinite(pixelWidth) || !Number.isFinite(pixelHeight) || pixelWidth <= 0 || pixelHeight <= 0) {
-    return MAX_IMAGE_DECODED_BYTES;
-  }
-  return pixelWidth * pixelHeight * DISPLAY_BYTES_PER_PIXEL;
+/** The key one picture has in `PictureDisplayPlan.shownKeys`: its page id and object id, unambiguously joined. */
+export function pictureDisplayKey(pageId: string, objectId: string): string {
+  return JSON.stringify([pageId, objectId]);
 }
 
-/** The pictures on `pages`, in page order and then drawing order (each page's object order). */
-export function pictureDisplayCandidates(pages: ReadonlyArray<{ objects: readonly DocumentObject[] }>): PictureDisplayCandidate[] {
+/** Whether the canvas shows the picture `objectId` on page `pageId`. */
+export function isPictureShown(plan: PictureDisplayPlan, pageId: string, objectId: string): boolean {
+  return plan.shownKeys.has(pictureDisplayKey(pageId, objectId));
+}
+
+/**
+ * The decoded surface one picture takes on the canvas: the larger of its stored pixel count and the
+ * pixel count its data decodes to (`intrinsicPixels`, when known), × 4 bytes. A stored size that is
+ * not a positive finite number (a document the schema did not check) counts as the most one picture
+ * may take, so it can never slip through uncounted.
+ */
+export function pictureDisplayCostBytes(picture: Pick<PictureDisplayCandidate, "pixelWidth" | "pixelHeight" | "intrinsicPixels">): number {
+  const { pixelWidth, pixelHeight, intrinsicPixels } = picture;
+  const stored = !Number.isFinite(pixelWidth) || !Number.isFinite(pixelHeight) || pixelWidth <= 0 || pixelHeight <= 0
+    ? MAX_IMAGE_DECODED_BYTES
+    : pixelWidth * pixelHeight * DISPLAY_BYTES_PER_PIXEL;
+  const intrinsic = intrinsicPixels !== undefined && Number.isFinite(intrinsicPixels) && intrinsicPixels > 0
+    ? intrinsicPixels * DISPLAY_BYTES_PER_PIXEL : 0;
+  return Math.max(stored, intrinsic);
+}
+
+/**
+ * The pictures on `pages`, in page order and then drawing order (each page's object order), each with
+ * the pixel count its data decodes to (read once per picture data and cached).
+ */
+export function pictureDisplayCandidates(pages: ReadonlyArray<{ id: string; objects: readonly DocumentObject[] }>): PictureDisplayCandidate[] {
   const candidates: PictureDisplayCandidate[] = [];
   for (const page of pages) {
     for (const object of page.objects) {
       if (object.type !== "graphic" || object.graphicKind !== "image" || !object.data.image) continue;
-      const { mimeType, pixelWidth, pixelHeight } = object.data.image;
-      candidates.push({ id: object.id, mimeType, pixelWidth, pixelHeight });
+      const image = object.data.image;
+      const intrinsicPixels = pictureIntrinsicPixelCount(image);
+      candidates.push({ pageId: page.id, id: object.id, mimeType: image.mimeType, pixelWidth: image.pixelWidth, pixelHeight: image.pixelHeight,
+        ...(intrinsicPixels === undefined ? {} : { intrinsicPixels }) });
     }
   }
   return candidates;
@@ -82,24 +118,24 @@ export function planPictureDisplay(
   pictures: readonly PictureDisplayCandidate[],
   limitBytes: number = PICTURE_DISPLAY_MEMORY_LIMIT_BYTES
 ): PictureDisplayPlan {
-  const shownIds = new Set<string>();
-  const skippedIds: string[] = [];
+  const shownKeys = new Set<string>();
+  const skipped: PictureDisplayRef[] = [];
   let shownBytes = 0;
   for (const picture of pictures) {
     const cost = pictureDisplayCostBytes(picture);
     if (shownBytes + cost <= limitBytes) {
-      shownIds.add(picture.id);
+      shownKeys.add(pictureDisplayKey(picture.pageId, picture.id));
       shownBytes += cost;
     } else {
-      skippedIds.push(picture.id);
+      skipped.push({ pageId: picture.pageId, objectId: picture.id });
     }
   }
-  return { shownIds, skippedIds, skippedCount: skippedIds.length, shownBytes };
+  return { shownKeys, skipped, skippedCount: skipped.length, shownBytes };
 }
 
-/** `planPictureDisplay` for the pictures on `pages`, in document order. */
+/** `planPictureDisplay` for the pictures on `pages` (a document's pages, all of them), in document order. */
 export function planDocumentPictureDisplay(
-  pages: ReadonlyArray<{ objects: readonly DocumentObject[] }>,
+  pages: ReadonlyArray<{ id: string; objects: readonly DocumentObject[] }>,
   limitBytes: number = PICTURE_DISPLAY_MEMORY_LIMIT_BYTES
 ): PictureDisplayPlan {
   return planPictureDisplay(pictureDisplayCandidates(pages), limitBytes);

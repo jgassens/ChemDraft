@@ -8,8 +8,10 @@ export { rotatePointAboutCenter } from "./pointRotation";
 export { hasObjectIdentity, objectIdentity, retainObjectIdentity, type ObjectIdentity } from "./objectIdentity";
 export { MAX_IMAGE_OBJECT_BYTES, decodeBase64Bytes, imageBase64Error } from "./imageBytes";
 export { MAX_IMAGE_SIDE, MAX_IMAGE_DECODED_BYTES, imagePixelLimitError, validatePngImage, validateSvgImage, isSvgImageSource, createImageGraphicObject, readPngInfo, readSvgInfo, type CreateImageGraphicObjectOptions, type ImagePixelInfo } from "./image";
-export { PICTURE_DISPLAY_MEMORY_LIMIT_BYTES, pictureDisplayCandidates, pictureDisplayCostBytes, pictureDisplayLimitNotice,
-  planDocumentPictureDisplay, planPictureDisplay, type PictureDisplayCandidate, type PictureDisplayPlan } from "./pictureDisplayBudget";
+export { PICTURE_DISPLAY_MEMORY_LIMIT_BYTES, isPictureShown, pictureDisplayCandidates, pictureDisplayCostBytes, pictureDisplayKey,
+  pictureDisplayLimitNotice, planDocumentPictureDisplay, planPictureDisplay, type PictureDisplayCandidate, type PictureDisplayPlan,
+  type PictureDisplayRef } from "./pictureDisplayBudget";
+export { pictureIntrinsicPixelCount } from "./pictureDisplayIntrinsicSize";
 export {
   jpegOrientationMatrix, jpegPictureSvg, jpegPictureSvgLength, orientedJpegSize, pdfEmbeddableJpegFrame, type JpegOrientation
 } from "./jpegPicture";
