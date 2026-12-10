@@ -13,13 +13,17 @@ function storedTilt(object: DocumentObject): [number, number] {
   return [degrees(object.style.tiltXDegrees), degrees(object.style.tiltYDegrees)];
 }
 
-/** The document keeps a tilt to 0.001°; anything closer than that is the same angle. */
-const SAME_DEGREES = 0.0005;
+/** The document keeps a tilt to 0.001°, so every decision here compares tilts rounded to that. */
+function keptDegrees(value: number): number {
+  const rounded = Number(value.toFixed(3));
+  return Math.abs(rounded) < 0.001 ? 0 : rounded;
+}
 
 /** `next` lies between 0 and `current`: the same tilt, a smaller one on the same side, or none. */
 function towardFlat(current: number, next: number): boolean {
-  if (Math.abs(next) < SAME_DEGREES) return true;
-  return Math.sign(next) === Math.sign(current) && Math.abs(next) <= Math.abs(current) + SAME_DEGREES;
+  const kept = keptDegrees(next);
+  const stored = keptDegrees(current);
+  return kept === 0 || (Math.sign(kept) === Math.sign(stored) && Math.abs(kept) <= Math.abs(stored));
 }
 
 /**
@@ -36,7 +40,7 @@ export function outOfPageTurnRefusal(object: DocumentObject | undefined): string
  * an earlier build saved with an X/Y tilt still opens it, so that tilt can be set back to 0.
  */
 export function outOfPageEntryRefusal(object: DocumentObject | undefined): string | undefined {
-  return isPictureObject(object) && storedTilt(object!).some(degrees => Math.abs(degrees) >= SAME_DEGREES)
+  return isPictureObject(object) && storedTilt(object!).some(degrees => keptDegrees(degrees) !== 0)
     ? undefined
     : outOfPageTurnRefusal(object);
 }

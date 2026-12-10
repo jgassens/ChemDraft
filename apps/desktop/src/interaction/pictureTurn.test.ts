@@ -60,4 +60,20 @@ describe("the out-of-page turn of a picture", () => {
     const flat = applyDocumentObjectProjectedPlaneTilt(withObject(tiltedPicture), "image-1", 0, 0);
     expect(flat.pages[0]!.objects[0]!.style).toMatchObject({ tiltXDegrees: 0, tiltYDegrees: 0 });
   });
+
+  it("decides refusal from the rounded angle the update stores", () => {
+    const tilted = { ...picture(), style: { tiltXDegrees: 30.0006, tiltYDegrees: 0 } } as DocumentObject;
+    const document = withObject(tilted);
+    expect(pictureTiltChangeRefusal(tilted, 30.0012, 0)).toBeUndefined();
+    expect(applyDocumentObjectProjectedPlaneTilt(document, "image-1", 30.0012, 0)).not.toBe(document);
+    expect(pictureTiltChangeRefusal(tilted, 30.0016, 0)).toBe(PICTURE_OUT_OF_PAGE_TURN_STATUS);
+    expect(applyDocumentObjectProjectedPlaneTilt(document, "image-1", 30.0016, 0)).toBe(document);
+  });
+
+  it("allows a decrease with no refusal", () => {
+    const tilted = { ...picture(), style: { tiltXDegrees: 30, tiltYDegrees: 0 } } as DocumentObject;
+    expect(pictureTiltChangeRefusal(tilted, 29.5, 0)).toBeUndefined();
+    expect(applyDocumentObjectProjectedPlaneTilt(withObject(tilted), "image-1", 29.5, 0).pages[0]!.objects[0]!.style)
+      .toMatchObject({ tiltXDegrees: 29.5 });
+  });
 });
