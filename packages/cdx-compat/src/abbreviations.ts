@@ -5,6 +5,23 @@ import type { CompatibilityConversionWarning } from "./index";
 import { cdxElementFromOrderedTree, type CdxElement } from "./cdxBinary";
 import { formatPoint } from "./coordinates";
 
+export function isCdxmlConnectionPoint(attributes: Record<string, string>): boolean {
+  return ["ExternalConnectionPoint", "12"].includes(attributes.NodeType);
+}
+
+/** Whether filtering a connection point would discard explicitly declared chemistry. */
+export function cdxmlConnectionPointDeclaresAtom(attributes: Record<string, string>): boolean {
+  if (attributes.Isotope !== undefined && attributes.Isotope.trim() !== "") return true;
+  const charge = Number(attributes.Charge);
+  if (Number.isFinite(charge) && charge !== 0) return true;
+  if (attributes.Radical !== undefined && !["None", "0"].includes(attributes.Radical)) return true;
+  const symbol = attributes.Element?.trim();
+  if (symbol === "D" || symbol === "T") return true;
+  if (attributes.Element === undefined) return false;
+  const element = elementFromCdxmlAtom(attributes.Element);
+  return element !== undefined && atomicNumberForElementSymbol(element) !== undefined;
+}
+
 /** Shared structural gate for import and source measurements. No chemistry is inferred here. */
 export function abbreviationExpansionIssue(
   attributes: Record<string, string>,
@@ -13,8 +30,8 @@ export function abbreviationExpansionIssue(
   depth: number
 ): string | undefined {
   const { atoms = [], bonds = [] } = fragments[0] ?? {};
-  const connectionPoints = new Set(atoms.filter(atom => ["ExternalConnectionPoint", "12"].includes(atom.NodeType)).map(atom => atom.id ?? ""));
-  const body = atoms.filter(atom => !["ExternalConnectionPoint", "12"].includes(atom.NodeType));
+  const connectionPoints = new Set(atoms.filter(isCdxmlConnectionPoint).map(atom => atom.id ?? ""));
+  const body = atoms.filter(atom => !isCdxmlConnectionPoint(atom));
   const connections = bonds.filter(bond => connectionPoints.has(bond.B ?? "") || connectionPoints.has(bond.E ?? ""));
   const attachment = connections.map(bond => connectionPoints.has(bond.B ?? "") ? bond.E : bond.B).find(id => id !== undefined);
   const chargeValue = Number(attributes.Charge);
