@@ -4,6 +4,7 @@ import { nativeRadicalPlacementPointForAtom } from "@chemdraft/layout-engine";
 import {
   ELECTRON_MARK_ADDED_CODE,
   ELECTRON_MARK_UNATTACHED_CODE,
+  MAX_DRAWN_RADICAL_MARKS_PER_ATOM,
   resolveElectronMarkOwners,
   resolveElectronMarkOwnersInDocument
 } from "../src";
@@ -114,6 +115,98 @@ describe("resolveElectronMarkOwners", () => {
     expect(nativeRadicalPlacementPointForAtom(host, "r", page.objects, page.width, page.height)).toBeUndefined();
     const drawn = resolveElectronMarkOwners(page).page.objects.find(object => object.id === "R_r_radical_1");
     expect(drawn && { x: drawn.x + drawn.width / 2, y: drawn.y + drawn.height / 2 }).toEqual({ x: 20, y: 20 });
+  });
+
+  const withRadicals = (markRadicals: number): DocumentPage => {
+    const { page } = electronMarkResolutionCases().find(candidate => candidate.id === "added-radical")!;
+    return {
+      ...page,
+      objects: page.objects.map(object => object.type === "molecule"
+        ? { ...object, atoms: object.atoms.map(atom => atom.id === "c" ? { ...atom, markRadicals } : atom) }
+        : object)
+    };
+  };
+  const radicalMarks = (page: DocumentPage) =>
+    page.objects.filter(object => object.type === "electron-mark" && object.markKind === "radical-dot");
+
+  it("draws at most four radical marks per atom and reports the rest once", () => {
+    const page = withRadicals(1_000_000_000);
+    const result = resolveElectronMarkOwners(page);
+    expect(radicalMarks(result.page)).toHaveLength(MAX_DRAWN_RADICAL_MARKS_PER_ATOM);
+    const skipped = result.warnings.filter(warning => warning.code === ELECTRON_MARK_UNATTACHED_CODE);
+    expect(skipped).toHaveLength(1);
+    expect(skipped[0]!.message).toContain("atom \"c\" of molecule \"A\"");
+    expect(skipped[0]!.message).toContain("has 1000000000 unpaired electrons saved but only 4 radical marks: the other 999999996 are not drawn");
+    expect(skipped[0]!.message).toContain("The molecule keeps its saved chemistry.");
+    expect(storedAtomFields(result.page)).toEqual(storedAtomFields(page));
+  });
+
+  it("resolving a capped page again adds no mark and changes nothing", () => {
+    for (const count of [5, 1_000_000_000]) {
+      const first = resolveElectronMarkOwners(withRadicals(count));
+      const marksBefore = radicalMarks(first.page);
+      const objectsBefore = [...first.page.objects];
+      const again = resolveElectronMarkOwners(first.page);
+      expect(marksBefore).toHaveLength(MAX_DRAWN_RADICAL_MARKS_PER_ATOM);
+      expect(radicalMarks(again.page)).toEqual(marksBefore);
+      expect(again.page.objects).toEqual(objectsBefore);
+      expect(storedAtomFields(again.page)).toEqual(storedAtomFields(first.page));
+      expect(again.warnings.filter(warning => warning.code === ELECTRON_MARK_UNATTACHED_CODE)).toHaveLength(1);
+    }
+  });
+
+  it("counts existing radical marks toward the cap", () => {
+    const two = resolveElectronMarkOwners(withRadicals(2)).page;
+    const page: DocumentPage = {
+      ...two,
+      objects: two.objects.map(object => object.type === "molecule"
+        ? { ...object, atoms: object.atoms.map(atom => atom.id === "c" ? { ...atom, markRadicals: 6 } : atom) }
+        : object)
+    };
+    const result = resolveElectronMarkOwners(page);
+    expect(radicalMarks(result.page)).toHaveLength(MAX_DRAWN_RADICAL_MARKS_PER_ATOM);
+    const skipped = result.warnings.filter(warning => warning.code === ELECTRON_MARK_UNATTACHED_CODE);
+    expect(skipped).toHaveLength(1);
+    expect(skipped[0]!.message).toContain("has 6 unpaired electrons saved but only 4 radical marks: the other 2 are not drawn");
+  });
+
+  it("holds the cap on a second pass for huge, negative and fractional saved values", () => {
+    for (const count of [2 ** 54, Number.MAX_SAFE_INTEGER + 2, -3, 2.5, 0.5]) {
+      const first = resolveElectronMarkOwners(withRadicals(count));
+      const again = resolveElectronMarkOwners(first.page);
+      expect(radicalMarks(again.page)).toEqual(radicalMarks(first.page));
+      expect(radicalMarks(again.page).length).toBeLessThanOrEqual(MAX_DRAWN_RADICAL_MARKS_PER_ATOM);
+      expect(again.page.objects).toEqual(first.page.objects);
+      expect(storedAtomFields(again.page)).toEqual(storedAtomFields(withRadicals(count)));
+      expect(again.warnings.filter(warning => warning.code === ELECTRON_MARK_ADDED_CODE)).toHaveLength(0);
+    }
+    expect(radicalMarks(resolveElectronMarkOwners(withRadicals(2 ** 54)).page)).toHaveLength(4);
+    expect(resolveElectronMarkOwners(withRadicals(-3)).warnings).toEqual([]);
+  });
+
+  it("states the marks an atom has when 8 are saved and 6 already exist", () => {
+    const four = resolveElectronMarkOwners(withRadicals(4)).page;
+    const extra = radicalMarks(four).slice(0, 2).map((mark, index) => ({ ...mark, id: `extra_${index}` }));
+    const page: DocumentPage = {
+      ...four,
+      objects: [...four.objects.map(object => object.type === "molecule"
+        ? { ...object, atoms: object.atoms.map(atom => atom.id === "c" ? { ...atom, markRadicals: 8 } : atom) }
+        : object), ...extra]
+    };
+    expect(radicalMarks(page)).toHaveLength(6);
+    const result = resolveElectronMarkOwners(page);
+    expect(radicalMarks(result.page)).toHaveLength(6);
+    expect(result.warnings.map(warning => warning.message)).toEqual([
+      expect.stringContaining("has 8 unpaired electrons saved but only 6 radical marks: the other 2 are not drawn")
+    ]);
+  });
+
+  it("leaves small radical counts unchanged", () => {
+    for (const count of [1, 2, 3, 4]) {
+      const result = resolveElectronMarkOwners(withRadicals(count));
+      expect(radicalMarks(result.page)).toHaveLength(count);
+      expect(result.warnings.filter(warning => warning.code === ELECTRON_MARK_UNATTACHED_CODE)).toHaveLength(0);
+    }
   });
 
   it("leaves an all-unsupported page by reference", () => {
