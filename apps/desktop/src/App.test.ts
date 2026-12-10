@@ -5889,10 +5889,9 @@ describe("ChemDraft desktop shell", () => {
   });
 
   it("routes Delete through EVERY selected native molecule part before whole-object deletion", () => {
-    // Phase 7: Delete removes all selected parts across molecules, not just the primary slot,
-    // by folding the part-delete over every selected target.
-    expect(mainWindowSource).toContain("for (const deleteTarget of selectedDeleteTargets)");
-    expect(mainWindowSource).toContain("applyNativeMoleculePartDeleteTarget(nextDocument, deleteTarget)");
+    // Phase 7: Delete removes all selected parts across molecules, not just the primary slot, in one
+    // builder call over every selected target (which marks go is decided once, on the starting page).
+    expect(mainWindowSource).toContain("applyNativeMoleculePartDeleteTargets(currentDocument, selectedDeleteTargets)");
     // A lasso fragment or a genuine multi-molecule selection takes precedence over a hovered
     // atom/bond; a lone atom/bond part still defers to the hovered target.
     expect(mainWindowSource.indexOf("const selectionTakesPrecedence = selectedDeleteTargets.length > 1"))
