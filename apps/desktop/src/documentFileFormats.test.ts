@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { applyPatch, createImageGraphicObject } from "@chemdraft/chem-core";
 import { exportDocumentToCdx, importCdx } from "@chemdraft/cdx-compat";
 import { createDialogExportResult } from "./MainWindow";
@@ -9,6 +9,13 @@ import { desktopExportFormatDescriptors, getDesktopExportFormatDescriptor } from
 import { updateExportDialogFormat } from "./dialogs/ExportForm";
 import { exportFixture } from "./dialogs/exportTestFixtures";
 import { picturePngBase64 } from "./testSupport/imageFixture";
+import { MAX_OPEN_DOCUMENT_BYTES } from "./documentText";
+
+// Passes through to the real writer; one test makes it hit its own 64 MB limit.
+vi.mock("@chemdraft/cdx-compat", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@chemdraft/cdx-compat")>();
+  return { ...actual, exportDocumentToCdx: vi.fn(actual.exportDocumentToCdx) };
+});
 
 describe("desktop CDX save and export", () => {
   const document = applyNativeChainTool(createPhase4Document("Binary saving"), { x: 100, y: 100 }, { x: 180, y: 100 });
@@ -73,5 +80,30 @@ describe("picture notes on Save, Save As and Export", () => {
       const result = await createDialogExportResult(document, state);
       expect(pictureNotes(result.warnings), format).toHaveLength(1);
     }
+  });
+});
+
+describe("document saves are marked for the reopen size check", () => {
+  const document = applyNativeChainTool(createPhase4Document("Size limit"), { x: 100, y: 100 }, { x: 180, y: 100 });
+
+  it("marks every Save and Save As destination, and never an Export", async () => {
+    for (const path of [undefined, "a.chemdraft", "a.cdxml", "a.cdx"]) {
+      expect(createDocumentFileSave(document, path).reopenLimitBytes, String(path)).toBe(MAX_OPEN_DOCUMENT_BYTES);
+    }
+    for (const format of ["cdxml", "cdx", "svg"] as const) {
+      const result = await createDialogExportResult(document, updateExportDialogFormat({ ...exportFixture(), busy: false }, format));
+      expect("reopenLimitBytes" in result, format).toBe(false);
+    }
+  });
+
+  it("reports the CDX writer's own 64 MB refusal in the save's words", () => {
+    vi.mocked(exportDocumentToCdx).mockImplementationOnce(() => {
+      throw new Error("CDX export failed: file exceeds the 64 MB size limit");
+    });
+    expect(() => createDocumentFileSave(document, "/d/big.cdx")).toThrow(
+      "This drawing would save as more than 64 MB, over the 64 MB limit ChemDraft can open. " +
+      "Remove or shrink a large picture or object, then save again.");
+    vi.mocked(exportDocumentToCdx).mockImplementationOnce(() => { throw new Error("CDX export failed: something else"); });
+    expect(() => createDocumentFileSave(document, "/d/other.cdx")).toThrow("CDX export failed: something else");
   });
 });
