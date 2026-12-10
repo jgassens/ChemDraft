@@ -10153,16 +10153,11 @@ export function MainWindow({
     settlePalettePreviewRef.current("tab cleanup");
     smilesListPasteAbortRef.current?.abort();
     clearObjectTransformPreview();
-    // Roll back snapshot-based previews while their source document is still installed.
-    const preview = rotationInputRef.current ?? objectResizeInputRef.current ??
-      artStylePreviewRef.current ?? moleculeInspectorPreviewRef.current ??
-      nativePlacementDragRef.current ?? nativeBondEditDragRef.current ?? nativePartDragRef.current ??
-      objectDragRef.current ?? graphicCornerRadiusDragRef.current ?? graphicPathEditDragRef.current ??
-      graphicMarkerDragRef.current ?? graphicGradientDragRef.current ?? freehandArtDragRef.current ??
-      mechanismHandleDragRef.current ?? objectRotateDragRef.current ?? projectedPlaneTiltDragRef.current ??
-      objectResizeDragRef.current ?? groupTransformDragRef.current ?? textResizeRef.current;
-    if (preview) {
-      withNumericInputWrite(() => replacePresentDocument(preview.startDocument));
+    // Roll back snapshot-based previews while their source document is still installed: the first
+    // active slot in the registry's rollback order (typed entries and palette previews first).
+    const rollbackDocument = interactionSessions.firstRollbackDocument();
+    if (rollbackDocument) {
+      withNumericInputWrite(() => replacePresentDocument(rollbackDocument));
       // Still the outgoing tab here (both callers run before the switch), so this settles the flag
       // its snapshot records: a Save at a live preview recorded the preview, not this start document.
       reconcileSavedDocumentDirtyState();
@@ -10173,12 +10168,7 @@ export function MainWindow({
     cancelMoleculeInspectorPreview();
     cancelSpin3dSession(undefined, { clearModelCache: true });
     // Releasing captures before clearing refs makes late pointer-up/cancel events harmless.
-    const pointerSessions = [nativeBondDragRef, nativePlacementDragRef, nativeBondEditDragRef,
-      nativePartDragRef, objectDragRef, graphicCornerRadiusDragRef, graphicPathEditDragRef,
-      graphicMarkerDragRef, graphicGradientDragRef, freehandArtDragRef, tapeMeasureDragRef,
-      mechanismArrowDragRef, mechanismHandleDragRef, bezierArtNodeDragRef, objectRotateDragRef,
-      projectedPlaneTiltDragRef, objectResizeDragRef, groupTransformDragRef, textResizeRef,
-      selectionMarqueeRef, selectionLassoRef];
+    const pointerSessions = interactionSessions.pointerSlots();
     for (const ref of pointerSessions) {
       const pointerId = ref.current?.pointerId;
       if (pointerId !== undefined) {
@@ -10190,8 +10180,7 @@ export function MainWindow({
       ref.current = null;
     }
     pathArtDrawRef.current = null;
-    for (const ref of [marqueeMachineRef, lassoMachineRef, placementMachineRef, objectRotateMachineRef,
-      projectedPlaneTiltMachineRef, objectDragMachineRef, groupTransformMachineRef]) {
+    for (const ref of interactionSessions.machines("tab-cleanup")) {
       ref.current = initialInteractionState();
     }
     for (const ref of [freehandArtPreviewFrameRef, objectTransformPreviewRafRef]) {

@@ -303,7 +303,8 @@ function callNamed(node: ts.Node, name: string): node is ts.CallExpression {
   return ts.isCallExpression(node) && named(node.expression, name) && !node.questionDotToken;
 }
 
-function machineResetLoop(body: ts.Block, label: string): string[] {
+/** The one `for (const ref of ...)` in `body` whose block is the single `ref.current = initialInteractionState()`. */
+function machineResetLoopStatement(body: ts.Block, label: string): ts.ForOfStatement {
   const loops = nodes(body, ts.isForOfStatement).filter(loop => {
     if (!loopOverRef(loop) || !ts.isBlock(loop.statement)) return false;
     return loop.statement.statements.some(stmt => {
@@ -313,8 +314,14 @@ function machineResetLoop(body: ts.Block, label: string): string[] {
     });
   });
   const loop = unique(loops, label);
-  if (ts.isCallExpression(loop.expression)) trailing(label);
   if (!ts.isBlock(loop.statement) || loop.statement.statements.length !== 1) trailing(label);
+  return loop;
+}
+
+/** The machines a hand-written reset loop names in its array literal, as a set. A call operand is rejected. */
+function machineResetLoop(body: ts.Block, label: string): string[] {
+  const loop = machineResetLoopStatement(body, label);
+  if (ts.isCallExpression(loop.expression)) trailing(label);
   return asSet(array(loop.expression, label).elements.map(element => refName(element, label)), label);
 }
 
@@ -576,27 +583,35 @@ const extract = {
   },
 
   /**
-   * The `??` chain of `const preview` in `cancelDocumentTabSessions`.
-   * Scaffolding: replaced by S2-03 with a registry comparison.
+   * The rollback order of `cancelDocumentTabSessions`: `const rollbackDocument` must be
+   * `interactionSessions.firstRollbackDocument()`, guarded by the next statement
+   * `if (rollbackDocument) { ... }`; the registry built from the main window's binding gives the
+   * order, as the names of the refs its rollback list returns.
    */
   tabRollbackChain(text: string): string[] {
     const label = "EXPECTED_TAB_ROLLBACK_CHAIN";
     const body = callback(text, "cancelDocumentTabSessions", label);
-    const preview = variable(body, "preview", label);
-    const guard = nextStatement(body, preview, label);
-    if (!ts.isIfStatement(guard) || !named(guard.expression, "preview") || !ts.isBlock(guard.thenStatement)) missing(label);
-    return chain(value(preview, label), ts.SyntaxKind.QuestionQuestionToken).map(term => currentSlot(term, label));
+    const rollbackDocument = variable(body, "rollbackDocument", label);
+    if (!registryCall(value(rollbackDocument, label), "firstRollbackDocument")) missing(label);
+    const guard = nextStatement(body, rollbackDocument, label);
+    if (!ts.isIfStatement(guard) || !named(guard.expression, "rollbackDocument") || !ts.isBlock(guard.thenStatement)) {
+      missing(label);
+    }
+    const { registry, names } = boundRegistry(text);
+    return names(registry.rollbackSlots());
   },
 
   /**
-   * `pointerSessions` in `cancelDocumentTabSessions`.
-   * Scaffolding: replaced by S2-03 with a registry comparison.
+   * `pointerSessions` in `cancelDocumentTabSessions`, which must be `interactionSessions.pointerSlots()`
+   * iterated once: the registry built from the main window's binding, as the names of the refs it returns.
    */
   tabPointerSessions(text: string): string[] {
     const label = "EXPECTED_TAB_POINTER_SESSIONS";
     const body = callback(text, "cancelDocumentTabSessions", label);
     const list = iteratedList(body, "pointerSessions", label);
-    return array(list, label).elements.map(element => refName(element, label));
+    if (!registryCall(list, "pointerSlots")) missing(label);
+    const { registry, names } = boundRegistry(text);
+    return names(registry.pointerSlots());
   },
 
   /**
@@ -616,14 +631,17 @@ const extract = {
   },
 
   /**
-   * The interaction machines `cancelDocumentTabSessions` resets, as a set.
-   * Scaffolding: replaced by S2-03 with a registry comparison. Kept: this code stays handwritten in the
-   * stage 2 design for the four installer resets and corner-radius readout clear after S2-03 adds its
-   * registry comparison. MainWindow.tabs.dom.test.tsx covers the related tab cleanup.
+   * The interaction machines `cancelDocumentTabSessions` resets, as a set: its reset loop must iterate
+   * `interactionSessions.machines("tab-cleanup")`, and the registry built from the main window's binding
+   * gives the machines. The installer's four resets and corner-radius readout clear stay handwritten
+   * (`disarmMachines`, `disarmIdentityCases`). MainWindow.tabs.dom.test.tsx covers the related tab cleanup.
    */
   tabCleanupMachines(text: string): string[] {
     const label = "EXPECTED_TAB_CLEANUP_MACHINES";
-    return machineResetLoop(callback(text, "cancelDocumentTabSessions", label), label);
+    const loop = machineResetLoopStatement(callback(text, "cancelDocumentTabSessions", label), label);
+    if (!registryCall(loop.expression, "machines", "tab-cleanup")) missing(label);
+    const { registry, names } = boundRegistry(text);
+    return asSet(names(registry.machines("tab-cleanup")), label);
   },
 
   /**
@@ -1005,6 +1023,9 @@ describe("interaction session lists", () => {
 
   it("a disarm resets the four transform machines", () => {
     expect(extract.disarmMachines(corpus)).toEqual(asSet([...EXPECTED_DISARM_MACHINES], "EXPECTED_DISARM_MACHINES"));
+    const { registry, names } = boundRegistry(corpus);
+    expect(asSet(names(registry.machines("disarm")), "EXPECTED_DISARM_MACHINES"))
+      .toEqual(asSet([...EXPECTED_DISARM_MACHINES], "EXPECTED_DISARM_MACHINES"));
   });
 
   it("a disarm treats the freehand stroke and the corner-radius drag by identity", () => {
@@ -1117,6 +1138,8 @@ describe("interaction session list extractors on mutated source", () => {
       "    \"placement\": nativeBondEditDragRef,\n    \"bond-edit\": nativePlacementDragRef,\n");
     expect(extract.snapshotDrags(mutated)).toEqual(swapped(EXPECTED_SNAPSHOT_DRAGS, 0, 1));
     expect(extract.writeBlockingSlots(mutated)).toEqual(swapped(EXPECTED_WRITE_BLOCKING_SLOTS, 1, 2));
+    expect(extract.tabRollbackChain(mutated)).toEqual(swapped(EXPECTED_TAB_ROLLBACK_CHAIN, 4, 5));
+    expect(extract.tabPointerSessions(mutated)).toEqual(swapped(EXPECTED_TAB_POINTER_SESSIONS, 1, 2));
   });
 
   it("rejects a registry memo with dependencies", () => {
@@ -1129,16 +1152,15 @@ describe("interaction session list extractors on mutated source", () => {
     expect(rejection(() => extract.snapshotDrags(mutated))).toBe("EXPECTED_SNAPSHOT_DRAGS: missing closing");
   });
 
-  it("reorders the tab rollback chain", () => {
+  it("rejects a tab rollback that reads another registry list", () => {
     const mutated = replaceOnce(corpus, TAB,
-      "rotationInputRef.current ?? objectResizeInputRef.current", "objectResizeInputRef.current ?? rotationInputRef.current");
-    expect(extract.tabRollbackChain(mutated)).toEqual(swapped(EXPECTED_TAB_ROLLBACK_CHAIN, 0, 1));
+      "interactionSessions.firstRollbackDocument()", "interactionSessions.flushBaseDocument()");
+    expect(rejection(() => extract.tabRollbackChain(mutated))).toBe("EXPECTED_TAB_ROLLBACK_CHAIN: missing closing");
   });
 
-  it("reorders the tab pointer sessions", () => {
-    const mutated = replaceOnce(corpus, TAB,
-      "[nativeBondDragRef, nativePlacementDragRef,", "[nativePlacementDragRef, nativeBondDragRef,");
-    expect(extract.tabPointerSessions(mutated)).toEqual(swapped(EXPECTED_TAB_POINTER_SESSIONS, 0, 1));
+  it("rejects a pointer-session loop over another registry list", () => {
+    const mutated = replaceOnce(corpus, TAB, "interactionSessions.pointerSlots()", "interactionSessions.snapshotDrags()");
+    expect(rejection(() => extract.tabPointerSessions(mutated))).toBe("EXPECTED_TAB_POINTER_SESSIONS: missing closing");
   });
 
   it("finds no direct clear once the path draw's assignment is removed", () => {
@@ -1147,16 +1169,15 @@ describe("interaction session list extractors on mutated source", () => {
   });
 
   it("notices a different tab cleanup machine", () => {
-    const mutated = replaceOnce(corpus, TAB,
-      "[marqueeMachineRef, lassoMachineRef,", "[otherMachineRef, lassoMachineRef,");
+    const mutated = replaceOnce(corpus, REGISTRY, "\"marquee\": marqueeMachineRef,", "\"marquee\": otherMachineRef,");
     expect(extract.tabCleanupMachines(mutated)).toEqual(
       [...EXPECTED_TAB_CLEANUP_MACHINES.filter(machine => machine !== "marqueeMachineRef"), "otherMachineRef"].sort());
   });
 
-  it("rejects a duplicated tab cleanup machine", () => {
+  it("rejects a tab cleanup that resets the disarm machines", () => {
     const mutated = replaceOnce(corpus, TAB,
-      "[marqueeMachineRef, lassoMachineRef,", "[marqueeMachineRef, marqueeMachineRef, lassoMachineRef,");
-    expect(rejection(() => extract.tabCleanupMachines(mutated))).toBe("EXPECTED_TAB_CLEANUP_MACHINES: duplicate set member");
+      "interactionSessions.machines(\"tab-cleanup\")", "interactionSessions.machines(\"disarm\")");
+    expect(rejection(() => extract.tabCleanupMachines(mutated))).toBe("EXPECTED_TAB_CLEANUP_MACHINES: missing closing");
   });
 
   it("notices a different disarm machine", () => {
