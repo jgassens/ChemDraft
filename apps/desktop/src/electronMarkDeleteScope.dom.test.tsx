@@ -354,18 +354,41 @@ describe.each(["macos", "windows"] as const)("delete commits scoped to what they
       .map(mark => ({ id: mark.id, anchor: mark.anchor, x: mark.x, y: mark.y }));
     const REUSED = 'Cannot delete without changing chemistry: charge mark "plus" shares its id with an object on another page';
 
-    /** Delete, then: refused with `REUSED`, both pages, the selection and history exactly as they were. */
-    async function expectReusedRefusal() {
+    const TARGET_REUSED = (operation: "delete" | "erase") =>
+      `Cannot ${operation} without changing chemistry: object "plus" shares its id with an object on another page`;
+
+    /** `gesture` (Delete by default), then: refused with `message`, both pages, the selection and history exactly as they were. */
+    async function expectReusedRefusal(message = REUSED, gesture: () => Promise<void> = remove) {
       const before = doc();
       const history = { canUndo: canUndo(), canRedo: container.querySelector("main")?.getAttribute("data-can-redo") };
-      await remove();
-      expect(status()).toBe(REUSED);
+      await gesture();
+      expect(status()).toBe(message);
       expect(doc().pages).toStrictEqual(before.pages);
       expect(doc().selection).toStrictEqual(before.selection);
       expect({ canUndo: canUndo(), canRedo: container.querySelector("main")?.getAttribute("data-can-redo") }).toStrictEqual(history);
       expect(atomOn(doc(), 0, "A")).toMatchObject({ formalCharge: 1, markCharge: 1 });
       expect(marksOn(doc(), 0)).toStrictEqual([{ id: "plus", anchor: { kind: "atom", objectId: "A", atomId: "n" }, x: plus.x, y: plus.y }]);
     }
+
+    it("page 2's + selected, its id \"plus\" also page 1's +: Delete is refused, A and NB stay +1", async () => {
+      await mount(twoPages("plus", ["plus"]));
+      expect(doc().selection).toMatchObject({ pageId: "page-2", objectIds: ["plus"] });
+      expect(atomOn(doc(), 1, "NB")).toMatchObject({ formalCharge: 1, markCharge: 1 });
+      const pageTwoMarks = marksOn(doc(), 1);
+      await expectReusedRefusal(TARGET_REUSED("delete"));
+      expect(atomOn(doc(), 1, "NB")).toMatchObject({ formalCharge: 1, markCharge: 1 });
+      expect(marksOn(doc(), 1)).toStrictEqual(pageTwoMarks);
+    });
+
+    it("the eraser pressed on a + whose id \"plus\" is held on both pages: refused, A and NB stay +1", async () => {
+      // The window draws the first page, so the press lands on the + drawn there; its id is also page 2's +.
+      await mount(twoPages("plus", []), "tool.eraser");
+      expect(atomOn(doc(), 1, "NB")).toMatchObject({ formalCharge: 1, markCharge: 1 });
+      const pageTwoMarks = marksOn(doc(), 1);
+      await expectReusedRefusal(TARGET_REUSED("erase"), () => click("plus", PLUS_CENTER, 22));
+      expect(atomOn(doc(), 1, "NB")).toMatchObject({ formalCharge: 1, markCharge: 1 });
+      expect(marksOn(doc(), 1)).toStrictEqual(pageTwoMarks);
+    });
 
     it("NB and the - of O selected on page 2, NB's + with the id \"plus\": refused, O stays -1, A stays +1", async () => {
       await mount(twoPages("plus", ["NB", "minus"], true));

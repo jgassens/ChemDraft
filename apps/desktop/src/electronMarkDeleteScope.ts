@@ -117,6 +117,48 @@ export function deleteCommitChemistry(
   return structureEditChemistry(operation, moleculeIds);
 }
 
+/** The ids of `before` held by an object on more than one page. */
+function reusedObjectIds(before: ChemDraftDocument): (id: string) => boolean {
+  const pagesById = new Map<string, Set<string>>();
+  for (const page of before.pages) {
+    for (const object of page.objects) {
+      const pages = pagesById.get(object.id);
+      if (pages) pages.add(page.id);
+      else pagesById.set(object.id, new Set([page.id]));
+    }
+  }
+  return id => (pagesById.get(id)?.size ?? 0) > 1;
+}
+
+/**
+ * Why a delete must be refused because it targets an object whose id is reused, or undefined.
+ * Every delete removes or edits by id, and `removeObject` resolves an id in document order, so a
+ * delete of an object whose id is also an object on another page can remove or edit that other
+ * page's object instead, and silently change the charge of its owner there (object ids reused across
+ * pages are a known limit, 1.3; AGENTS.md section 7). The delete's targets are read from the drawing:
+ * every object of `before` whose id is held on more than one page and which is gone from, or differs
+ * on, its page of `next` (compared by content: the patch engine copies every page of a document it
+ * did not produce). The marks a delete removes with their atoms never have a reused id
+ * (`withOwnedElectronMarksRemoved` keeps those), so only the objects the delete itself targeted are
+ * named. A delete whose ids are all held on one page each returns undefined without comparing.
+ */
+export function reusedTargetIdRefusal(operation: string, before: ChemDraftDocument, next: ChemDraftDocument): string | undefined {
+  if (before === next || before.pages.length < 2) return undefined;
+  const reused = reusedObjectIds(before);
+  const nextPages = new Map(next.pages.map(page => [page.id, page]));
+  for (const page of before.pages) {
+    const nextObjects = nextPages.get(page.id)?.objects;
+    if (nextObjects === page.objects) continue;
+    for (const object of page.objects) {
+      if (!reused(object.id)) continue;
+      const kept = nextObjects?.find(candidate => candidate.id === object.id);
+      if (kept !== undefined && sameValue(object, kept)) continue;
+      return `Cannot ${operation} without changing chemistry: object "${object.id}" shares its id with an object on another page`;
+    }
+  }
+  return undefined;
+}
+
 /**
  * Why a delete must be refused because it keeps an owned mark whose id is reused, or undefined.
  * `withOwnedElectronMarksRemoved` leaves in place a mark whose id is also an object on another page
@@ -129,15 +171,7 @@ export function deleteCommitChemistry(
  */
 export function keptReusedIdMarkRefusal(operation: string, before: ChemDraftDocument, next: ChemDraftDocument): string | undefined {
   if (before === next || before.pages.length < 2) return undefined;
-  const pagesById = new Map<string, Set<string>>();
-  for (const page of before.pages) {
-    for (const object of page.objects) {
-      const pages = pagesById.get(object.id);
-      if (pages) pages.add(page.id);
-      else pagesById.set(object.id, new Set([page.id]));
-    }
-  }
-  const reused = (id: string) => (pagesById.get(id)?.size ?? 0) > 1;
+  const reused = reusedObjectIds(before);
   const nextPages = new Map(next.pages.map(page => [page.id, page]));
   for (const page of before.pages) {
     if (!page.objects.some(object => object.type === "electron-mark" && reused(object.id))) continue;

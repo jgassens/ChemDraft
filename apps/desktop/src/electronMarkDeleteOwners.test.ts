@@ -11,7 +11,7 @@ import {
   selectDocumentObjects
 } from "./documentWorkflow";
 import { applyEraserSweep } from "./documentWindow/selection/regionSelection";
-import { electronMarkOwnerKeys, keptReusedIdMarkRefusal, removedElectronMarks } from "./electronMarkDeleteScope";
+import { electronMarkOwnerKeys, keptReusedIdMarkRefusal, removedElectronMarks, reusedTargetIdRefusal } from "./electronMarkDeleteScope";
 
 const now = "2026-12-10T00:00:00.000Z";
 
@@ -179,6 +179,46 @@ describe("a delete on one page never changes another page", () => {
     const markOnly = deleteSelectedDocumentObjects(selectDocumentObjects(before, "page-2", ["plus"]));
     expect(keptReusedIdMarkRefusal("delete", before, markOnly)).toBeUndefined();
     expect(keptReusedIdMarkRefusal("delete", before, before)).toBeUndefined();
+  });
+
+  const TARGET_REFUSAL = (operation: "delete" | "erase", id: string) =>
+    `Cannot ${operation} without changing chemistry: object "${id}" shares its id with an object on another page`;
+
+  it("page 2's + selected and deleted, its id \"plus\" also page 1's +: refused for delete and erase", () => {
+    const before = selectDocumentObjects(twoPages(), "page-2", ["plus"]);
+    const after = deleteSelectedDocumentObjects(before);
+    expect(after).not.toBe(before);
+    // Removal by id resolves "plus" in document order: page 1's + is the one that would go.
+    expect(marksOn(after, 0)).toStrictEqual([]);
+    expect(marksOn(after, 1).map(object => object.id)).toStrictEqual(["plus"]);
+    expect(reusedTargetIdRefusal("delete", before, after)).toBe(TARGET_REFUSAL("delete", "plus"));
+    expect(reusedTargetIdRefusal("erase", before, after)).toBe(TARGET_REFUSAL("erase", "plus"));
+    // Refused just the same had the removal taken page 2's + instead.
+    const ownPage = { ...before, pages: [before.pages[0]!, { ...before.pages[1]!, objects: before.pages[1]!.objects.filter(object => object.id !== "plus") }] };
+    expect(reusedTargetIdRefusal("delete", before, ownPage)).toBe(TARGET_REFUSAL("delete", "plus"));
+  });
+
+  it("a delete whose targets have unique ids is not refused by the reused-id target check", () => {
+    // B (unique) selected on page 2: its kept + is round 7's case, not this one.
+    const reusedMark = twoPages();
+    const reusedMarkAfter = deleteSelectedDocumentObjects(reusedMark);
+    expect(reusedTargetIdRefusal("delete", reusedMark, reusedMarkAfter)).toBeUndefined();
+    expect(keptReusedIdMarkRefusal("delete", reusedMark, reusedMarkAfter)).toBe(PLUS_REFUSAL("delete"));
+    expect(reusedTargetIdRefusal("delete", reusedMark, reusedMark)).toBeUndefined();
+    // Two pages with every id unique: B and its + go, and so does a mark-only delete.
+    const first = page([nOf("A"), plusOn("A")]);
+    const second = page([nOf("B"), mark("plusB", { x: 212, y: 190 }, { anchor: { kind: "atom", objectId: "B", atomId: "n" } })]).pages[0]!;
+    const unique = normalizeCommittedDocument({ ...first, pages: [first.pages[0]!, { ...second, id: "page-2" }] });
+    for (const selected of [["B"], ["plusB"]]) {
+      const before = selectDocumentObjects(unique, "page-2", selected);
+      const after = deleteSelectedDocumentObjects(before);
+      expect(after.pages[0]).toStrictEqual(before.pages[0]);
+      expect(marksOn(after, 1)).toStrictEqual([]);
+      expect(reusedTargetIdRefusal("delete", before, after)).toBeUndefined();
+    }
+    // A single page is never refused.
+    const single = page([nOf("A"), plusOn("A")]);
+    expect(reusedTargetIdRefusal("delete", single, deleteSelectedDocumentObjects(selectDocumentObjects(single, single.pages[0]!.id, ["plus"])))).toBeUndefined();
   });
 
   it("a page-1 mark removed by a page-2 delete would never exempt A: owner keys name nothing for a delete that changed two pages", () => {
