@@ -83,7 +83,7 @@ import {
   writeCdx,
   type CdxElement
 } from "./cdxBinary";
-import { abbreviationExpansionIssue, cdxmlAtomChemistry, cdxmlAtomNativeState, cdxmlLabelNodeTypes, cdxmlNodeIsIsotopicElement, elementFromCdxmlAtom, restoreCdxmlAbbreviations } from "./abbreviations";
+import { abbreviationExpansionIssue, cdxmlAtomChemistry, cdxmlAtomNativeState, cdxmlConnectionPointDeclaresAtom, cdxmlLabelNodeTypes, cdxmlNodeIsIsotopicElement, elementFromCdxmlAtom, isCdxmlConnectionPoint, restoreCdxmlAbbreviations } from "./abbreviations";
 import { cdxmlToCssPx, cssPxToCdxml, formatNumber, formatPoint } from "./coordinates";
 import {
   CDXML_FONT_NAME_LIMIT, CDXML_FONT_ENTRY_LIMIT, cdxmlFontEntryChars, cdxmlFontEntryTooLong,
@@ -4838,11 +4838,9 @@ function expandCdxmlAbbreviationNodes(
     const label = cdxmlAtomLabelText(atomElement);
     const nestedAtoms = childElements(nested, "n");
     const nestedBonds = childElements(nested, "b");
-    const connectionPointIds = new Set(nestedAtoms
-      .filter((nestedAtom) => ["ExternalConnectionPoint", "12"].includes(nestedAtom.attributes.NodeType))
-      .map((nestedAtom) => nestedAtom.attributes.id ?? ""));
-    const bodyAtoms = nestedAtoms.filter((nestedAtom) =>
-      !["ExternalConnectionPoint", "12"].includes(nestedAtom.attributes.NodeType));
+    const connectionPoints = nestedAtoms.filter((nestedAtom) => isCdxmlConnectionPoint(nestedAtom.attributes));
+    const connectionPointIds = new Set(connectionPoints.map((nestedAtom) => nestedAtom.attributes.id ?? ""));
+    const bodyAtoms = nestedAtoms.filter((nestedAtom) => !isCdxmlConnectionPoint(nestedAtom.attributes));
     const touchesConnectionPoint = (bondElement: XmlElementView) =>
       connectionPointIds.has(bondElement.attributes.B ?? "") ||
       connectionPointIds.has(bondElement.attributes.E ?? "");
@@ -4871,6 +4869,22 @@ function expandCdxmlAbbreviationNodes(
         literalLabelByNode.set(atomElement, label);
       }
       continue;
+    }
+
+    for (const connectionPoint of connectionPoints) {
+      if (!cdxmlConnectionPointDeclaresAtom(connectionPoint.attributes)) continue;
+      const attributes = connectionPoint.attributes;
+      const charge = Number(attributes.Charge);
+      const chargeDeclaration = Number.isFinite(charge) && charge !== 0 ? ` and Charge="${attributes.Charge}"` : "";
+      const radicalDeclaration = attributes.Radical !== undefined && !["None", "0"].includes(attributes.Radical)
+        ? ` and Radical="${attributes.Radical}"` : "";
+      warnings.push({
+        code: "cdxml.connection_point_atom_not_drawn",
+        sourceObjectId: attributes.id,
+        message: `Connection point node ${attributes.id ?? "<unnamed>"} declares Element="${attributes.Element ?? "<unset>"}" ` +
+          `and Isotope="${attributes.Isotope ?? "<unset>"}"${chargeDeclaration}${radicalDeclaration}; ` +
+          "the declared atom was not drawn because the node is a connection point."
+      });
     }
 
     // The nested fragment may itself hold an abbreviation.
