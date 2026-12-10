@@ -4,6 +4,7 @@ import { CHARSETS, OBJECTS, PROPS } from "./cdxTags";
 import { atomicNumberForElementSymbol } from "@chemdraft/chem-core";
 import { bondedElementLabelMeaning } from "@chemdraft/template-library";
 import { sha256Hex } from "./sha256";
+import { isCdxmlConnectionPoint } from "./abbreviations";
 export interface CdxElement {
   /** `#text` children hold character data interleaved with element children. */
   name: string;
@@ -214,7 +215,7 @@ function prepareCdxTree(root: CdxElement, warn: (warning: CdxWarning) => void): 
     const label = x.name === "n" ? attrs.Element?.trim() : undefined;
     // Numeric Element attributes already encode atomic numbers; leave validation to the codec.
     // All other values need a symbol lookup, including labels beginning with digits or punctuation.
-    if (label && !NUMBER.test(label)) {
+    if (label && !NUMBER.test(label) && !isCdxmlConnectionPoint(attrs)) {
       const number = atomicNumberForElementSymbol(label);
       if (number !== undefined && bondedElementLabelMeaning(label) === undefined) {
         attrs.Element = String(number);
