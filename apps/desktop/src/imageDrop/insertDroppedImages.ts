@@ -135,13 +135,11 @@ export interface ArrangementWork { trials: number }
 /** Directions a coincident picture steps in, in order: down and right first, as the cascade does. */
 const SEPARATION_DIRECTIONS = [[1, 1], [1, 0], [0, 1], [-1, -1], [-1, 0], [0, -1], [1, -1], [-1, 1]] as const;
 
-/** How far `place` is from where `frame` was put. */
-const distanceFrom = (frame: StackFrame, place: { x: number; y: number }) => Math.hypot(place.x - frame.x, place.y - frame.y);
-
 /**
- * Places where `frame` could go instead, each within its own corner ranges, in search order. First a step of the
- * cascade's size in every direction, then of a half, a quarter and an eighth of it, so the edge it
- * shows is as wide as its room allows; then, nearest first, every other place that can change what
+ * Places where `frame` could go instead, each within its own corner ranges, in the order they are
+ * tried. First a step of the cascade's size in every direction, then of a half, a quarter and an
+ * eighth of it, so the edge it shows is as wide as its room allows; then, nearest first among
+ * themselves, every other place that can change what
  * shows: the ends of its ranges, each position where an edge of `frame` meets an edge of another
  * frame, and the middle of each stretch between two such positions.
  */
@@ -160,7 +158,8 @@ function separationCandidates(
   };
   const xs = axis(frame.width, xRange, others.map(other => other.x), others.map(other => other.width));
   const ys = axis(frame.height, yRange, others.map(other => other.y), others.map(other => other.height));
-  const places = xs.flatMap(x => ys.map(y => ({ x, y }))).sort((a, b) => distanceFrom(frame, a) - distanceFrom(frame, b));
+  const distance = ({ x, y }: { x: number; y: number }) => Math.hypot(x - frame.x, y - frame.y);
+  const places = xs.flatMap(x => ys.map(y => ({ x, y }))).sort((a, b) => distance(a) - distance(b));
   const seen = new Set<string>();
   return [...steps, ...places].filter(({ x, y }) => {
     const key = `${x},${y}`;
@@ -171,11 +170,13 @@ function separationCandidates(
 }
 
 /**
- * Moves each picture whose frame is the same as an earlier picture's to the nearest place in its room
- * where every picture still keeps visible area (the first of them stays where it was put). The search
- * looks at the first `SEPARATION_TRIES` places in search order and takes the valid one nearest to where
- * the picture was put; places the same distance away are taken in search order, so the result is the
- * same every time. A picture no place frees, such as a second copy of one that fills the margin box, stays stacked.
+ * Moves each picture whose frame is the same as an earlier picture's to the first place in its room
+ * where every picture still keeps visible area (the first of them stays where it was put). Places are
+ * tried in the order `separationCandidates` gives, at most `SEPARATION_TRIES` of them: whole cascade
+ * steps first, then smaller steps, then the other places nearest first. The first place that leaves
+ * every picture visible is taken, so a copy moves a full step when one works, not the least distance
+ * that passes the tolerance. A picture no place frees, such as a second copy of one that fills the
+ * margin box, stays stacked.
  */
 function separateCoincidentFrames(
   placement: Placement, arrangement: Omit<DropArrangement, "stacked">, cascade: number, work?: ArrangementWork
@@ -187,10 +188,7 @@ function separateCoincidentFrames(
     if (!frames.slice(0, index).some(other => sameFrame(other, frame))) continue;
     const others = frames.filter((_, other) => other !== index);
     const candidates = separationCandidates(frame, others, placement.xRanges[index]!, placement.yRanges[index]!, cascade);
-    // Nearest first. The sort is stable, so equal distances keep search order, and the first valid
-    // place in this order is the nearest valid one.
-    const nearestFirst = candidates.slice(0, SEPARATION_TRIES).sort((a, b) => distanceFrom(frame, a) - distanceFrom(frame, b));
-    for (const { x, y } of nearestFirst) {
+    for (const { x, y } of candidates.slice(0, SEPARATION_TRIES)) {
       const moved = { ...frame, x, y };
       if (others.some(other => sameFrame(other, moved))) continue;
       const trial = frames.map((other, at) => at === index ? moved : other);

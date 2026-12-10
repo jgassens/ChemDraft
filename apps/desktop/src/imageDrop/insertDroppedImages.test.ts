@@ -279,22 +279,38 @@ describe("every picture of a drop keeps visible area", () => {
     expect(result.document.selection.objectIds).toEqual(result.objectIds);
   });
 
-  it("moves a copy that would share its twin's frame to the nearest place where it shows an edge, keeping the rest visible", () => {
+  it("moves a copy that would share its twin's frame by a whole cascade step, keeping the rest visible", () => {
     // No paint order of the cascade works, so every picture takes one corner: the two 20 wide copies
-    // would share a frame. The later copy moves the shortest way that leaves every picture visible:
-    // an eighth of a cascade step, though the search looks at the whole step first.
+    // would share a frame. Places are tried in step order, whole cascade steps first, and the first
+    // one that leaves every picture visible is taken: here, one whole step to the right.
     const sizes = [{ width: 40, height: 960 }, { width: 1240, height: 960 }, { width: 1600, height: 1200 }, { width: 40, height: 960 }];
     expect(visiblePaintOrder(placeDroppedImages(page, { x: 85, y: 300 }, sizes))).toBeUndefined();
     const arranged = arrangeDroppedImages(page, { x: 85, y: 300 }, sizes);
     expect(arranged.stacked).toEqual([]);
-    expect(arranged.frames.map(({ x, y }) => [x, y])).toEqual([[80, 60], [80, 60], [80, 60], [80 + DROP_CASCADE_OFFSET / 8, 60]]);
-    // The whole step, the first place the search finds, is also valid but farther: the nearest wins.
-    const wholeStep = arranged.frames.map((frame, index) => index === 3 ? { ...frame, x: 80 + DROP_CASCADE_OFFSET } : frame);
-    expect(visiblePaintOrder(wholeStep)).toBeDefined();
+    expect(arranged.frames.map(({ x, y }) => [x, y])).toEqual([[80, 60], [80, 60], [80, 60], [80 + DROP_CASCADE_OFFSET, 60]]);
     const result = insertDroppedImages(onPage(800, 600), sizes.map(({ width, height }, index) => image(`${index}.png`, width, height)), { x: 85, y: 300 });
     const painted = pictures(result.document);
     for (const width of visibleStripWidths(painted)) expect(width).toBeGreaterThan(STACK_TOLERANCE);
     expect(result.document.selection.objectIds).toEqual(result.objectIds);
+  });
+
+  it("takes the first place in step order, not the smallest move that passes the tolerance", () => {
+    // The 40.4 wide picture shrinks to 20.2, so the second 20 wide copy (picture 4) must move. A move
+    // of 0.1 point would pass the tolerance (it would leave picture 0 visible only as a 0.1 wide
+    // strip), but the search takes the first place in step order: a whole cascade step of 24 points,
+    // which leaves picture 0 fully visible.
+    const sizes = [{ width: 40, height: 960 }, { width: 1240, height: 960 }, { width: 1600, height: 1200 }, { width: 40.4, height: 960 }, { width: 40, height: 960 }];
+    const arranged = arrangeDroppedImages(page, { x: 85, y: 300 }, sizes);
+    expect(arranged.stacked).toEqual([]);
+    const moved = arranged.frames[4]!;
+    expect(Math.hypot(moved.x - arranged.frames[0]!.x, moved.y - arranged.frames[0]!.y)).toBeCloseTo(DROP_CASCADE_OFFSET, 9);
+    expect(moved.x - arranged.frames[0]!.x).toBeCloseTo(DROP_CASCADE_OFFSET, 9);
+    const result = insertDroppedImages(onPage(800, 600), sizes.map(({ width, height }, index) => image(`${index}.png`, width, height)), { x: 85, y: 300 });
+    const painted = pictures(result.document);
+    const picture0 = painted.find(object => object.id === result.objectIds[0])!;
+    const widths = visibleStripWidths(painted);
+    expect(widths[painted.indexOf(picture0)]).toBeCloseTo(picture0.width, 9);
+    for (const width of widths) expect(width).toBeGreaterThan(STACK_TOLERANCE);
   });
 
   it("bounds the search's work at the most pictures one drop can hold", () => {
@@ -326,6 +342,22 @@ describe("every picture of a drop keeps visible area", () => {
       // The bound is not met by doing nothing: the crowds that search really did.
       if (searches) expect(work.trials, name).toBeGreaterThanOrEqual(MAX_DROPPED_IMAGES / 2);
     }
+  });
+
+  it("stops a search that finds no place after exactly SEPARATION_TRIES paint-order checks", () => {
+    // A picture 100 wide and 1e-7 high can never keep visible area (a strip must be taller than
+    // `STACK_TOLERANCE`), so no paint order exists for any place a copy could take: every check fails.
+    // The eight pictures of distinct sizes give the copy far more than `SEPARATION_TRIES` places to
+    // try (every edge of theirs is a place), so only the cap ends its search. Without the cap it
+    // would make a check for every place and the count would be larger.
+    const distinct = Array.from({ length: 8 }, (_, index) => ({ width: 30 + 7 * index, height: 40 + 3 * index }));
+    const sizes = [{ width: 100, height: 1e-7 }, ...distinct, distinct[5]!];
+    const work: ArrangementWork = { trials: 0 };
+    const arranged = arrangeDroppedImages(page, { x: 400, y: 300 }, sizes, DROP_CASCADE_OFFSET, work);
+    expect(work.trials).toBe(SEPARATION_TRIES);
+    // The copy (picture 9) found no place, so it stays stacked with the picture it copies (picture 6).
+    expect(arranged.stacked).toEqual([[6, 9]]);
+    expect(arranged.frames).toHaveLength(sizes.length);
   });
 
   it("keeps pictures as large as the page stacked in the margin box", () => {
