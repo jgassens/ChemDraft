@@ -401,15 +401,18 @@ export function resolveElectronMarkOwners(
         const storedCharge = atom.markCharge ?? 0;
         const chargeUndrawable = left.charge !== 0 && (Math.sign(left.charge) !== Math.sign(storedCharge) ||
           Math.abs(left.charge) > Math.abs(storedCharge) || nativeChargeValue(left.charge) === undefined);
-        const radicalCount = Math.min(left.radicals, MAX_DRAWN_RADICAL_MARKS_PER_ATOM);
+        // The cap is on the radical marks the atom has after resolution, so the radicals marks
+        // already represent count toward it and resolving the result again draws nothing more.
+        const represented = Math.max(0, (atom.markRadicals ?? 0) - left.radicals);
+        const radicalCount = Math.max(0, Math.min(left.radicals, MAX_DRAWN_RADICAL_MARKS_PER_ATOM - represented));
         for (let index = 1; index <= radicalCount; index += 1) {
           const mark = place(molecule, atom, freshId(`${molecule.id}_${atom.id}_radical_${index}`), { markKind: "radical-dot" });
           added(mark, owner, atom.element, "an unpaired electron");
         }
-        if (left.radicals > MAX_DRAWN_RADICAL_MARKS_PER_ATOM) {
+        if (left.radicals > radicalCount) {
           warnings.push({
             code: ELECTRON_MARK_UNATTACHED_CODE,
-            message: `${source}: ${atomPhrase(atom.element, owner)} has ${left.radicals - MAX_DRAWN_RADICAL_MARKS_PER_ATOM} ` +
+            message: `${source}: ${atomPhrase(atom.element, owner)} has ${left.radicals - radicalCount} ` +
               `unpaired electrons beyond the ${MAX_DRAWN_RADICAL_MARKS_PER_ATOM} drawn: they were not drawn. ` +
               "The molecule keeps its saved chemistry.",
             sourceObjectId: owner.objectId,
