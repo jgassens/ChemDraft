@@ -882,12 +882,16 @@ function labelBondSideChanges(before: MoleculeObject, after: MoleculeObject,
     return found !== undefined && found.element === atom.element && recordable(atom);
   });
   if (labels.length === 0) return [];
+  const ids = new Set(labels.map((atom) => atom.id));
   const bondsOf = (molecule: MoleculeObject) => {
-    const ids = new Set(labels.map((atom) => atom.id));
     const bonds = new Map<string, MoleculeBond[]>();
     for (const bond of molecule.bonds) {
       for (const atomId of [bond.fromAtomId, bond.toAtomId]) {
-        if (ids.has(atomId)) bonds.set(atomId, [...(bonds.get(atomId) ?? []), bond]);
+        if (ids.has(atomId)) {
+          const list = bonds.get(atomId);
+          if (list) list.push(bond);
+          else bonds.set(atomId, [bond]);
+        }
       }
     }
     return bonds;

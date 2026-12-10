@@ -281,6 +281,34 @@ describe("a preserving commit refuses a change of the side a side-dependent labe
     expect(sideOf(labelDocument((drawn) => ({ side: drawn, atomId: "lc" })))).toBe("left");
   });
 
+  it("reads a label with 500 bonds from all of them: it has no side, so a mirror or a recorded side changes nothing", () => {
+    const label: MoleculeAtom = { id: "ls", element: "SCN", x: 1000, y: 100, formalCharge: 0 };
+    const carbons: MoleculeAtom[] = Array.from({ length: 500 }, (_, i) =>
+      ({ id: `lc${i}`, element: "C", x: 978 - i, y: 100 + i, formalCharge: 0 }));
+    const bonds: MoleculeBond[] = Array.from({ length: 500 }, (_, i) =>
+      ({ id: `lb${i}`, fromAtomId: `lc${i}`, toAtomId: "ls", order: "single" }));
+    const atoms = [label, ...carbons];
+    const molecule = { id: L, type: "molecule", x: 100, y: 100, width: 22, height: 0, rotation: 0, style: {},
+      atoms, bonds, structureFormat: "smiles", structure: "", superatoms: [], rGroups: [] } as MoleculeObject;
+    const empty = createEmptyDocument();
+    const before = applyPatch(empty, { op: "addObject", pageId: empty.pages[0].id, object: molecule }, { now: phase4Timestamp });
+    expect(nativeLabelBondSide(label, bonds, atoms)).toBeUndefined();
+    expect(moleculeById(before, L).atoms).toHaveLength(501);
+    expect(moleculeById(before, L).bonds).toHaveLength(500);
+
+    const mirrored = editMolecule(before, L, (current) => ({ atoms: current.atoms.map((atom) => ({ ...atom, x: 2000 - atom.x })) }));
+    const mirroredMolecule = moleculeById(mirrored, L);
+    expect(nativeLabelBondSide(mirroredMolecule.atoms.find((atom) => atom.id === "ls")!, mirroredMolecule.bonds,
+      mirroredMolecule.atoms)).toBeUndefined();
+    expect(exact(before, mirrored)).toEqual([]);
+    expect(mirroredMolecule.atoms.find((atom) => atom.id === "lc0")!.x).toBe(1022);
+    expect(mirroredMolecule.atoms.find((atom) => atom.id === "ls")!.x).toBe(1000);
+
+    const recorded = editAtom(before, "ls", (atom) => ({ ...atom, labelBondSide: { side: "right", atomId: "lc0" } }), L);
+    expect(exact(before, recorded)).toEqual([]);
+    expect(moleculeById(recorded, L).atoms.find((atom) => atom.id === "ls")!.labelBondSide).toEqual({ side: "right", atomId: "lc0" });
+  });
+
   it("refuses a flipped record", () => {
     const before = labelDocument((drawn) => ({ side: drawn, atomId: "lc" }));
     const after = editAtom(before, "ls", (atom) => ({ ...atom, labelBondSide: { side: opposite(atom.labelBondSide!.side), atomId: "lc" } }), L);
