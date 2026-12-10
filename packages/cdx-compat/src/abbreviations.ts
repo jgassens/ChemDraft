@@ -69,6 +69,10 @@ export function elementFromCdxmlAtom(element: string | undefined): string | unde
   return trimmed;
 }
 
+/** Node kinds whose text is a label (an abbreviation or formula), not an element symbol. */
+export const cdxmlLabelNodeTypes: readonly (string | undefined)[] =
+  ["Nickname", "Fragment", "Formula", "GenericNickname", "Monomer", "4", "5", "6", "7", "14"];
+
 /**
  * The one rule for an isotope: a node stating both an Element that names a real element and an
  * Isotope is that element, whatever its NodeType (a plain node, a Nickname or any other) and whatever its
@@ -150,6 +154,13 @@ function mergeLabel(source: CdxElement, label: string, warn: (reason: string) =>
   text.kids = [replacement, ...text.kids.filter(child => child.name !== "s" && child.name !== "#text")];
 }
 
+function warnNestedFragmentNotWritten(record: SourceAbbreviation, atom: MoleculeAtom,
+  warnings: CompatibilityConversionWarning[]): void {
+  warnings.push({ code: "cdxml.abbreviation_expansion_not_written",
+    sourceObjectId: record.source.attrs.id, atomIds: [atom.id],
+    message: `Source atom node ${record.source.attrs.id ?? atom.id}: the retained nested fragment is NOT written because it would replace the live atom after edits. The source expansion remains in the native document.` });
+}
+
 function mergeSourceAtom(copy: CdxElement, generated: CdxElement, atom: MoleculeAtom,
   record: SourceAbbreviation, molecule: MoleculeObject, warnings: CompatibilityConversionWarning[]): void {
   const original = record.nativeState ?? legacyNativeState(record.source, atom, molecule);
@@ -165,10 +176,15 @@ function mergeSourceAtom(copy: CdxElement, generated: CdxElement, atom: Molecule
   if (current.hydrogenCount !== original.hydrogenCount) set("NumHydrogens", generated.attrs.NumHydrogens);
   const isotope = (state: typeof current) => state.element === "D" ? 2 : state.element === "T" ? 3 : state.isotope;
   if (isotope(current) !== isotope(original)) set("Isotope", generated.attrs.Isotope);
-  if (cdxmlNodeIsIsotopicElement(record.source.attrs) && !cdxmlNodeIsIsotopicElement(copy.attrs)) {
+  const nestedSource = record.source.kids.some(child => child.name === "fragment");
+  if (cdxmlNodeIsIsotopicElement(record.source.attrs) && !cdxmlNodeIsIsotopicElement(copy.attrs) &&
+    (nestedSource || cdxmlLabelNodeTypes.includes(record.source.attrs.NodeType))) {
     // The source node was read as an element only because it stated an isotope. Without that
-    // isotope its kept Nickname kind and text would reopen as a literal label, so write the live node.
+    // isotope its kept label kind, text or nested group would reopen as a literal label or an
+    // expansion, so write the live node. A plain element node reads the same either way and keeps
+    // its source kind, text and label position.
     for (const key of ["NodeType", "GenericNickname", "Element"]) set(key, generated.attrs[key]);
+    if (copy.kids.some(child => child.name === "fragment")) warnNestedFragmentNotWritten(record, atom, warnings);
     copy.kids = [...copy.kids.filter(child => child.name !== "t" && child.name !== "fragment"),
       ...generated.kids.filter(child => child.name === "t")];
   }
@@ -265,9 +281,7 @@ export function restoreCdxmlAbbreviations(
         const value = fragment.kids[index].attrs[key];
         if (value === undefined) delete copy.attrs[key]; else copy.attrs[key] = value;
       }
-      warnings.push({ code: "cdxml.abbreviation_expansion_not_written",
-        sourceObjectId: record.source.attrs.id, atomIds: [nativeAtom.id],
-        message: `Source atom node ${record.source.attrs.id ?? nativeAtom.id}: the retained nested fragment is NOT written because it would replace the live atom after edits. The source expansion remains in the native document.` });
+      warnNestedFragmentNotWritten(record, nativeAtom, warnings);
     }
     fragment.kids[index] = copy;
     restoredAtoms.add(nativeAtom.id);

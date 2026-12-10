@@ -76,7 +76,7 @@ import {
   writeCdx,
   type CdxElement
 } from "./cdxBinary";
-import { abbreviationExpansionIssue, cdxmlAtomChemistry, cdxmlAtomNativeState, cdxmlNodeIsIsotopicElement, elementFromCdxmlAtom, restoreCdxmlAbbreviations } from "./abbreviations";
+import { abbreviationExpansionIssue, cdxmlAtomChemistry, cdxmlAtomNativeState, cdxmlLabelNodeTypes, cdxmlNodeIsIsotopicElement, elementFromCdxmlAtom, restoreCdxmlAbbreviations } from "./abbreviations";
 import { cdxmlToCssPx, cssPxToCdxml, formatNumber, formatPoint } from "./coordinates";
 import {
   CDXML_FONT_NAME_LIMIT, CDXML_FONT_ENTRY_LIMIT, cdxmlFontEntryChars, cdxmlFontEntryTooLong,
@@ -4722,10 +4722,6 @@ interface ExpandedCdxmlNodes {
     depth: number;
   }[];
 }
-
-/** Node kinds whose text is a label (an abbreviation or formula), not an element symbol. */
-const cdxmlLabelNodeTypes: readonly (string | undefined)[] =
-  ["Nickname", "Fragment", "Formula", "GenericNickname", "Monomer", "4", "5", "6", "7", "14"];
 
 function expandCdxmlAbbreviationNodes(
   atomElements: readonly XmlElementView[],

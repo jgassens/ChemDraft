@@ -302,6 +302,75 @@ describe("CDXML import reads a node stating an Element and an Isotope as that el
     expect(atom.labelLiteral).toBeUndefined();
     expect(atom.labelAsGroup).toBeUndefined();
   });
+
+  it("keeps a plain element node's kind, label text and label position when its isotope is cleared", () => {
+    // A plain numeric-element node reads as the same element with or without its isotope, so
+    // nothing about its kept source node needs rewriting beyond the Isotope attribute itself.
+    const label = `<t p="-3.5 3.9" LabelJustification="Left" LabelAlignment="Left"><s font="3" size="10" face="96">Pr</s></t>`;
+    const first = openChemDraftPayload(`<CDXML><page id="1"><fragment id="2">
+      <n id="g" p="0 0" NodeType="Nickname"><t><s>G</s></t>
+        <fragment id="f"><n id="x1" p="0 0" NodeType="Element" Element="59" Isotope="141">${label}</n>
+          <n id="xp" p="10 0" NodeType="ExternalConnectionPoint"/><b id="y1" B="x1" E="xp"/></fragment></n>
+      <n id="b" p="30 0" Element="17"/><b id="c" B="g" E="b"/>
+    </fragment></page></CDXML>`);
+    const moleculeOf = (document: NonNullable<typeof first.document>) => document.pages[0]!.objects
+      .find((object): object is MoleculeObject => object.type === "molecule")!;
+    const atomOf = (document: NonNullable<typeof first.document>) =>
+      moleculeOf(document).atoms.find((atom) => atom.element === "Pr")!;
+    expect(atomOf(first.document!)).toMatchObject({ element: "Pr", isotope: 141 });
+
+    const edited = structuredClone(first.document!);
+    delete atomOf(edited).isotope;
+    const exported = exportDocumentToCdxml(edited);
+    const plain = exported.contents.replace(/<objecttag\b[^>]*\/>/g, "");
+    const node = plain.match(/<n\b[^>]*Element="59"[^>]*>[\s\S]*?<\/n>/)?.[0];
+    expect(node, plain).toBeDefined();
+    expect(node).toContain(`NodeType="Element"`);
+    expect(node).not.toContain("Isotope=");
+    // Export moves the whole drawing; the label keeps its place relative to its atom, and its format.
+    const [atomX, atomY] = node!.match(/^<n\b[^>]*\bp="([^"]*)"/)![1]!.split(" ").map(Number);
+    const [labelX, labelY] = node!.match(/<t\b[^>]*\bp="([^"]*)"/)![1]!.split(" ").map(Number);
+    expect(labelX! - atomX!).toBeCloseTo(-3.5, 6);
+    expect(labelY! - atomY!).toBeCloseTo(3.9, 6);
+    expect(node).toContain(`LabelJustification="Left" LabelAlignment="Left"><s font="3" size="10" face="96">Pr</s></t>`);
+    expect(exported.warnings.map((warning) => warning.code)).not.toContain("cdxml.abbreviation_expansion_not_written");
+
+    const atom = atomOf(openChemDraftPayload(plain).document!);
+    expect(atom).toBeDefined();
+    expect(atom.isotope).toBeUndefined();
+    expect(atom.labelLiteral).toBeUndefined();
+    expect(atom.labelAsGroup).toBeUndefined();
+  });
+
+  it("warns that a kept nickname's nested group is not written when its isotope is cleared", () => {
+    // Written without its isotope, the nested group would be expanded on the next open and replace
+    // the live atom, so it is dropped from the visible file, and export must say so.
+    const first = openChemDraftPayload(`<CDXML><page id="1"><fragment id="2">
+      <n id="g" p="0 0" NodeType="Nickname"><t><s>G</s></t>
+        <fragment id="f"><n id="x1" p="0 0" NodeType="Nickname" Element="59" Isotope="141"><t><s>Pr</s></t>
+            <fragment id="h"><n id="h1" p="0 0"/><n id="h2" p="10 0"/><n id="h3" p="20 0"/>
+              <n id="hp" p="-10 0" NodeType="ExternalConnectionPoint"/>
+              <b id="hb1" B="h1" E="h2"/><b id="hb2" B="h2" E="h3"/><b id="hb3" B="hp" E="h1"/></fragment></n>
+          <n id="xp" p="10 0" NodeType="ExternalConnectionPoint"/><b id="y1" B="x1" E="xp"/></fragment></n>
+      <n id="b" p="30 0" Element="17"/><b id="c" B="g" E="b"/>
+    </fragment></page></CDXML>`);
+    const moleculeOf = (document: NonNullable<typeof first.document>) => document.pages[0]!.objects
+      .find((object): object is MoleculeObject => object.type === "molecule")!;
+    const atomOf = (document: NonNullable<typeof first.document>) =>
+      moleculeOf(document).atoms.find((atom) => atom.element === "Pr")!;
+    expect(atomOf(first.document!)).toMatchObject({ element: "Pr", isotope: 141 });
+
+    const edited = structuredClone(first.document!);
+    delete atomOf(edited).isotope;
+    const exported = exportDocumentToCdxml(edited);
+    expect(exported.warnings.filter((warning) => warning.code === "cdxml.abbreviation_expansion_not_written"))
+      .toHaveLength(1);
+    const reopened = openChemDraftPayload(exported.contents.replace(/<objecttag\b[^>]*\/>/g, ""));
+    const atom = atomOf(reopened.document!);
+    expect(atom).toBeDefined();
+    expect(atom.isotope).toBeUndefined();
+    expect(atom.labelLiteral).toBeUndefined();
+  });
 });
 
 describe("CDXML import keeps a numeric element an element, and a text label a label", () => {
