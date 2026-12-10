@@ -564,6 +564,7 @@ import {
   createMechanismArrowBetween,
   type MechanismArrowEndpoint,
   normalizeCommittedDocument,
+  documentContentMatchesExceptSelection,
   committedElectronMarkAtoms,
   committedNormalForm,
   applyDocumentObjectProjectedPlaneTilt,
@@ -3565,7 +3566,12 @@ export function MainWindow({
         : nextDocumentOrUpdate;
       if (nextDocument === currentHistory.present) return currentHistory;
 
-      const present = preservedOpenDocumentsRef.current.get(activeDocumentTabIdRef.current) === nextDocument
+      const tabId = activeDocumentTabIdRef.current;
+      const preserved = preservedOpenDocumentsRef.current.get(tabId);
+      const selectionOnly = preserved === currentHistory.present &&
+        documentContentMatchesExceptSelection(preserved, nextDocument);
+      if (selectionOnly) preservedOpenDocumentsRef.current.set(tabId, nextDocument);
+      const present = preserved === nextDocument || selectionOnly
         ? nextDocument : normalizeCommittedDocument(nextDocument);
       // Still the same entry: it keeps the present's label, marked as carried over unless replaced.
       const replacement = labelReplacement?.(present);
@@ -11321,7 +11327,6 @@ export function MainWindow({
               const installedDocument = normalizeCommittedDocument(
                 admitParsedDocument(resolved.document), { preserveElectronMarks: true }
               );
-              preservedOpenDocumentsRef.current.set(id, installedDocument);
               const history = createDocumentHistory(installedDocument);
               const reports = restoreSessionWarningReports(session, {
                 displayName: session.displayName,
@@ -11364,10 +11369,12 @@ export function MainWindow({
           } else {
             pluginRuntimeRef.current?.assistant.cancelForReplacedDocument(activeDocumentTabIdRef.current);
             invalidateRequestDocument(activeDocumentTabIdRef.current);
+            preservedOpenDocumentsRef.current.delete(activeDocumentTabIdRef.current);
             documentTabSnapshotsRef.current.clear();
             nonPristineTabsRef.current.clear();
           }
           for (const { id, session, opened, resolved, history, reports } of restored) {
+            preservedOpenDocumentsRef.current.set(id, history.present);
             if (session.pristine !== true || session.path || session.dirty || !session.blank) nonPristineTabsRef.current.add(id);
             const savePathNotice = restoredSavePathNotice(session);
             documentTabSnapshotsRef.current.set(id, {

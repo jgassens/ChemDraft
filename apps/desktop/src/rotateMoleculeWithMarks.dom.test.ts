@@ -1442,7 +1442,7 @@ describe.each(reportPlatforms)("cancel-normalizes-legacy-charge-marks: mounted c
         expect(legacyChemistryView(record.afterText!, file).oxygen).toStrictEqual({ formalCharge: 1, markCharge: 1, hydrogens: 1 });
       });
 
-      it.fails(`cancel-normalizes-legacy-charge-marks | text commit | ${angle}° | known limit (1.3)`, () => {
+      it.fails(`cancel-normalizes-legacy-charge-marks | text commit flip | ${angle}° | known limit (1.3)`, () => {
         expect(views.flipActual).toStrictEqual(views.flipExpected);
       });
     });

@@ -7,11 +7,13 @@ import {
   moleculeToMolfileV2000,
   type ChemDraftDocument,
   type ElectronMarkObject,
+  type GraphicObject,
   type MoleculeObject
 } from "@chemdraft/chem-core";
 import { phase4Timestamp } from "@chemdraft/document-workflow-core";
 import * as workflow from "./documentWorkflow";
 import { buildDocumentSessionEnvelope, createDocumentSessionSource } from "./documentSession";
+import { setNativePromptProvider } from "./nativePrompt";
 import { dropMark, dropMolecule, electronMarkDropFixture } from "./testSupport/electronMarkDropFixture";
 import { mountSessionHost, sessionDriver, type SessionHost, type SessionPlatform } from "./testSupport/sessionDrivers";
 
@@ -31,7 +33,7 @@ vi.mock("./window-manager", async original => ({
 
 const SIGN_CENTER = { x: 272, y: 208 };
 
-type LegacyOptions = { graphic?: boolean; selection?: "molecule" | "graphic" };
+type LegacyOptions = { graphic?: "line" | "arrow"; selection?: "molecule" | "graphic" | "none"; smallPage?: boolean };
 
 function legacyFile(options: LegacyOptions = {}) {
   const fixture = electronMarkDropFixture({ kind: "charge", charge: 1 });
@@ -41,20 +43,24 @@ function legacyFile(options: LegacyOptions = {}) {
   );
   const molecule = dropMolecule(detached);
   const withGraphic = options.graphic
-    ? workflow.insertNativeArtGraphicObject(detached, { x: 440, y: 390 }, "tool.art.line")
+    ? workflow.insertNativeArtGraphicObject(detached, options.graphic === "arrow" ? { x: 250, y: 240 } : { x: 440, y: 390 },
+      options.graphic === "arrow" ? "tool.art.reactionArrow" : "tool.art.line")
     : detached;
-  const graphic = withGraphic.pages[0]!.objects.find(object => object.type === "graphic");
-  const sign = dropMark(withGraphic);
-  const selectedId = options.selection === "graphic" ? graphic?.id : molecule.id;
+  const sized = options.smallPage
+    ? workflow.setDocumentCustomPageSize(withGraphic, { width: 420, height: 340, unit: "css-px" })
+    : withGraphic;
+  const graphic = sized.pages[0]!.objects.find(object => object.type === "graphic");
+  const sign = dropMark(sized);
+  const selectedId = options.selection === "none" ? undefined : options.selection === "graphic" ? graphic?.id : molecule.id;
   const changes: Partial<ElectronMarkObject> = {
     x: SIGN_CENTER.x - sign.width / 2,
     y: SIGN_CENTER.y - sign.height / 2,
     anchor: { kind: "point", point: SIGN_CENTER },
     atomAssociation: undefined
   };
-  const document = applyPatches(withGraphic, [
+  const document = applyPatches(sized, [
     { op: "updateObject", objectId: plus.id, changes },
-    { op: "setSelection", pageId: withGraphic.pages[0]!.id, objectIds: selectedId ? [selectedId] : [] }
+    { op: "setSelection", pageId: sized.pages[0]!.id, objectIds: selectedId ? [selectedId] : [] }
   ], { now: phase4Timestamp });
   return {
     document,
@@ -85,24 +91,44 @@ function chemistry(document: ChemDraftDocument, file: LegacyFile) {
   };
 }
 
-function baseline(host: SessionHost, file: LegacyFile) {
+async function baseline(host: SessionHost, file: LegacyFile) {
+  const stacks = await host.historyStacks();
   return {
     document: host.document(),
     chemistry: chemistry(host.document(), file),
     canUndo: host.canUndo(),
     canRedo: host.canRedo(),
-    dirty: host.dirty()
+    dirty: host.dirty(),
+    stacks
   };
 }
 
-type Baseline = ReturnType<typeof baseline>;
+type Baseline = Awaited<ReturnType<typeof baseline>>;
 
-function expectCancelUnchanged(host: SessionHost, file: LegacyFile, before: Baseline) {
-  expect(host.document()).toBe(before.document);
+function expectCurrentChemistryAndHistory(host: SessionHost, file: LegacyFile, before: Baseline) {
   expect(chemistry(host.document(), file)).toEqual(before.chemistry);
   expect({ canUndo: host.canUndo(), canRedo: host.canRedo(), dirty: host.dirty() }).toEqual({
     canUndo: before.canUndo, canRedo: before.canRedo, dirty: before.dirty
   });
+}
+
+async function expectHistoryAndChemistryUnchanged(host: SessionHost, file: LegacyFile, before: Baseline) {
+  expectCurrentChemistryAndHistory(host, file, before);
+  expect(await host.historyStacks({ past: before.stacks.past.length, future: before.stacks.future.length }))
+    .toEqual(before.stacks);
+  expectCurrentChemistryAndHistory(host, file, before);
+}
+
+async function expectCancelUnchanged(host: SessionHost, file: LegacyFile, before: Baseline) {
+  expect(host.document()).toBe(before.document);
+  await expectHistoryAndChemistryUnchanged(host, file, before);
+  expect(host.document()).toBe(before.document);
+}
+
+async function expectSelectionGestureUnchanged(host: SessionHost, file: LegacyFile, before: Baseline) {
+  expect(workflow.documentContentMatchesExceptSelection(before.document, host.document())).toBe(true);
+  await expectHistoryAndChemistryUnchanged(host, file, before);
+  expect(workflow.documentContentMatchesExceptSelection(before.document, host.document())).toBe(true);
 }
 
 async function waitUntil(condition: () => boolean, label: string) {
@@ -161,6 +187,20 @@ async function commitTextNote(host: SessionHost) {
   "the text commit");
 }
 
+function graphic(document: ChemDraftDocument): GraphicObject {
+  const found = document.pages[0]!.objects.find((object): object is GraphicObject => object.type === "graphic");
+  if (!found) throw new Error("Missing graphic");
+  return found;
+}
+
+async function pressAndRelease(host: SessionHost, target: EventTarget, point: { x: number; y: number }, pointerId: number,
+  before: Baseline, file: LegacyFile) {
+  host.separatePresses();
+  await host.pointer(target, "pointerdown", point, pointerId);
+  expectCurrentChemistryAndHistory(host, file, before);
+  await host.pointerToOwner("pointerup", point, pointerId);
+}
+
 describe.each(["macos", "windows"] as const)("cancel-normalizes-legacy-charge-marks (%s)", platform => {
   afterEach(() => {
     native.desktop = false;
@@ -177,11 +217,11 @@ describe.each(["macos", "windows"] as const)("cancel-normalizes-legacy-charge-ma
       expect(host.canUndo()).toBe(false);
       expect(host.canRedo()).toBe(true);
 
-      const before = baseline(host, file);
+      const before = await baseline(host, file);
       const gesture = await sessionDriver("object-drag-molecule").begin(host);
       expect(gesture.ownerAtStart).toBeDefined();
       await gesture.cancel();
-      expectCancelUnchanged(host, file, before);
+      await expectCancelUnchanged(host, file, before);
     });
   });
 
@@ -198,12 +238,12 @@ describe.each(["macos", "windows"] as const)("cancel-normalizes-legacy-charge-ma
     try {
       await waitUntil(() => host.document().pages[0]!.objects.some(object => object.id === file.moleculeId),
         "the restored session tab");
-      const before = baseline(host, file);
+      const before = await baseline(host, file);
       expect(before.dirty).toBe(false);
       const gesture = await sessionDriver("object-drag-molecule").begin(host);
       expect(gesture.ownerAtStart).toBeDefined();
       await gesture.cancel();
-      expectCancelUnchanged(host, file, before);
+      await expectCancelUnchanged(host, file, before);
     } finally {
       await host.dispose();
     }
@@ -213,34 +253,34 @@ describe.each(["macos", "windows"] as const)("cancel-normalizes-legacy-charge-ma
     "%s cancellation keeps the older file's charges, canonical SMILES and history",
     async driverId => {
       await withOpenedFile(platform, driverId === "path-edit"
-        ? { graphic: true, selection: "graphic" }
+        ? { graphic: "line", selection: "graphic" }
         : {}, async (host, file) => {
         const driver = sessionDriver(driverId);
         await driver.prepare?.(host);
-        const before = baseline(host, file);
+        const before = await baseline(host, file);
         const gesture = await driver.begin(host);
         expect(gesture.ownerAtStart).toBeDefined();
         expect(host.document()).not.toBe(before.document);
         await gesture.cancel();
-        expectCancelUnchanged(host, file, before);
+        await expectCancelUnchanged(host, file, before);
       });
     }
   );
 
   it("lost pointer capture restores the opened document without charging an atom or writing history", async () => {
     await withOpenedFile(platform, {}, async (host, file) => {
-      const before = baseline(host, file);
+      const before = await baseline(host, file);
       const gesture = await sessionDriver("object-drag-molecule").begin(host);
       expect(gesture.captureOwner()).toBeDefined();
       await host.loseCapture(gesture.pointerId);
       await host.flushFrames();
-      expectCancelUnchanged(host, file, before);
+      await expectCancelUnchanged(host, file, before);
     });
   });
 
-  it("label-editor Escape on the older file charges the carbonyl oxygen without an Undo step | known limit (1.3)", async () => {
+  it("label-editor Escape on the older file keeps its charges, canonical SMILES and history", async () => {
     await withOpenedFile(platform, {}, async (host, file) => {
-      const before = baseline(host, file);
+      const before = await baseline(host, file);
       const object = molecule(host.document(), file.moleculeId);
       await host.command("tool.text");
       await host.pointer(host.objectElement(object.id), "pointerdown", object.atoms[0]!, 41);
@@ -248,22 +288,130 @@ describe.each(["macos", "windows"] as const)("cancel-normalizes-legacy-charge-ma
       expect(editor).not.toBeNull();
       await host.key("Escape", { code: "Escape" });
       expect(host.container.querySelector('[data-atom-label-editor="true"]')).toBeNull();
+      await expectSelectionGestureUnchanged(host, file, before);
+    });
+  });
 
-      const after = chemistry(host.document(), file);
-      expect(after.formalCharges[file.oxygenId]).toBe(1);
-      expect(after.canonicalSmiles).not.toBe(before.chemistry.canonicalSmiles);
-      expect({ canUndo: host.canUndo(), canRedo: host.canRedo(), dirty: host.dirty() }).toEqual({
-        canUndo: before.canUndo, canRedo: before.canRedo, dirty: before.dirty
+  it("pressing an unselected molecule keeps oxygen neutral and writes neither history nor a dirty flag", async () => {
+    await withOpenedFile(platform, { selection: "none" }, async (host, file) => {
+      const before = await baseline(host, file);
+      const object = molecule(host.document(), file.moleculeId);
+      await pressAndRelease(host, host.objectElement(object.id), object.atoms[0]!, 51, before, file);
+      expect(host.document().selection.objectIds).toEqual([object.id]);
+      expect(host.document()).not.toBe(before.document);
+      await expectSelectionGestureUnchanged(host, file, before);
+    });
+  });
+
+  it("clicking empty canvas to deselect keeps the opened chemistry and history", async () => {
+    await withOpenedFile(platform, {}, async (host, file) => {
+      const before = await baseline(host, file);
+      await pressAndRelease(host, host.page(), { x: 740, y: 570 }, 52, before, file);
+      expect(host.document().selection.objectIds).toEqual([]);
+      await expectSelectionGestureUnchanged(host, file, before);
+    });
+  });
+
+  it.each(["Escape", "pointercancel", "lost capture"] as const)(
+    "press-dragging an unselected atom then %s keeps the opened chemistry and history",
+    async cancellation => {
+      await withOpenedFile(platform, { selection: "none" }, async (host, file) => {
+        const before = await baseline(host, file);
+        const gesture = await sessionDriver("object-drag-molecule").begin(host);
+        expect(gesture.ownerAtStart).toBeDefined();
+        if (cancellation === "Escape") {
+          await host.key("Escape", { code: "Escape" });
+          await host.flushFrames();
+        } else if (cancellation === "pointercancel") {
+          await gesture.cancel();
+        } else {
+          await host.loseCapture(gesture.pointerId);
+          await host.flushFrames();
+        }
+        await expectSelectionGestureUnchanged(host, file, before);
       });
+    }
+  );
+
+  it("part-drag cancellation from an unselected atom keeps the opened chemistry and history", async () => {
+    await withOpenedFile(platform, { selection: "none" }, async (host, file) => {
+      const before = await baseline(host, file);
+      const driver = sessionDriver("part-drag");
+      await driver.prepare?.(host);
+      await expectSelectionGestureUnchanged(host, file, before);
+      const gesture = await driver.begin(host);
+      expect(host.document()).not.toBe(before.document);
+      await gesture.cancel();
+      await expectSelectionGestureUnchanged(host, file, before);
+    });
+  });
+
+  it("resize cancellation after selecting an unselected molecule keeps the opened chemistry and history", async () => {
+    await withOpenedFile(platform, { selection: "none" }, async (host, file) => {
+      const before = await baseline(host, file);
+      const object = molecule(host.document(), file.moleculeId);
+      await pressAndRelease(host, host.objectElement(object.id), object.atoms[0]!, 53, before, file);
+      await expectSelectionGestureUnchanged(host, file, before);
+      const gesture = await sessionDriver("resize-molecule").begin(host);
+      expect(host.document()).not.toBe(before.document);
+      await gesture.cancel();
+      await expectSelectionGestureUnchanged(host, file, before);
+    });
+  });
+
+  it("path-edit cancellation after selecting an unselected line keeps the opened chemistry and history", async () => {
+    await withOpenedFile(platform, { graphic: "line", selection: "none" }, async (host, file) => {
+      const before = await baseline(host, file);
+      const object = graphic(host.document());
+      await pressAndRelease(host, host.objectElement(object.id),
+        { x: object.x + object.width / 2, y: object.y + object.height / 2 }, 54, before, file);
+      expect(host.document().selection.objectIds).toEqual([object.id]);
+      await expectSelectionGestureUnchanged(host, file, before);
+      const gesture = await sessionDriver("path-edit").begin(host);
+      expect(host.document()).not.toBe(before.document);
+      await gesture.cancel();
+      await expectSelectionGestureUnchanged(host, file, before);
+    });
+  });
+
+  it("an unselected arrow's Shift-hover resize restores the opened marks at page-fit rollback", async () => {
+    await withOpenedFile(platform, { graphic: "arrow", selection: "none", smallPage: true }, async (host, file) => {
+      let answer: ((choice: string) => void) | undefined;
+      const prompt = vi.fn(() => new Promise<string>(resolve => { answer = resolve; }));
+      const restorePrompt = setNativePromptProvider(prompt);
+      try {
+        const before = await baseline(host, file);
+        const object = graphic(host.document());
+        await host.pointer(host.objectElement(object.id), "pointermove",
+          { x: object.x + 20, y: object.y + object.height / 2 }, 61, { buttons: 0, shiftKey: true });
+        const handle = host.container.querySelector<HTMLElement>('[data-object-resize-corner="bottom-right"]');
+        expect(handle).not.toBeNull();
+        const start = { x: object.x + object.width, y: object.y + object.height };
+        const end = { x: start.x + 300, y: start.y + 180 };
+        await host.pointer(handle!, "pointerdown", start, 62, { shiftKey: true });
+        await host.pointerToOwner("pointermove", end, 62, { shiftKey: true });
+        await host.flushFrames();
+        await host.pointerToOwner("pointerup", end, 62, { shiftKey: true });
+        await host.flushFrames();
+        await waitUntil(() => answer !== undefined, "the page-fit question");
+        expect(prompt).toHaveBeenCalledOnce();
+        await expectSelectionGestureUnchanged(host, file, before);
+        const respond = answer;
+        answer = undefined;
+        await act(async () => { respond?.("keep"); await Promise.resolve(); });
+      } finally {
+        answer?.("keep");
+        restorePrompt();
+      }
     });
   });
 
   it("an ordinary edit after a cancel still commits normally on the older file", async () => {
     await withOpenedFile(platform, {}, async (host, file) => {
-      const before = baseline(host, file);
+      const before = await baseline(host, file);
       const gesture = await sessionDriver("object-drag-molecule").begin(host);
       await gesture.cancel();
-      expectCancelUnchanged(host, file, before);
+      await expectCancelUnchanged(host, file, before);
 
       await commitTextNote(host);
       expect(host.document().pages[0]!.objects.filter(object => object.type === "text" && object.text === "note"))
