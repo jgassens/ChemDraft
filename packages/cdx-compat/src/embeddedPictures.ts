@@ -4,10 +4,15 @@
  * CDX property as the same hex text) and its frame in BoundingBox.
  *
  * Import only. An embedded object whose PNG or JPEG data passes the checks below is shown as a
- * ChemDraft picture at its BoundingBox; the importer keeps the whole source element beside it, as it
- * keeps any unknown object (`importEmbeddedPicture` in index.ts). Nothing is written back on export,
+ * ChemDraft picture at its BoundingBox; the importer keeps the source element beside it, as it keeps
+ * any unknown object (`importEmbeddedPicture` in index.ts), but without its picture text: the picture's
+ * bytes are stored once, as the picture, and the text is rebuilt from them byte for byte
+ * (`embeddedPictureSourceText`, from an `EmbeddedPictureSource`: hex case, white space, a JPEG's removed
+ * segments). Text that would not rebuild exactly is not shown. Nothing is written back on export,
  * and every other embedded object stays the placeholder box it always was. Nothing but PNG and JPEG
- * data is read; no other format, compressed form or child is decoded or inspected.
+ * data is read; no other format, compressed form or child is decoded or inspected. The image data
+ * itself is checked (`embeddedPictureChecks.ts`): a PNG is inflated and its size, filter bytes and
+ * checksums checked; a JPEG's tables, frame and scan headers must fit together.
  *
  * This reads files from outside, so every check runs before anything is drawn, and every failure is a
  * reason (the object stays a placeholder box with a warning), never a throw. The only sizes checked are
@@ -17,10 +22,12 @@
  */
 
 import {
-  MAX_IMAGE_OBJECT_BYTES, imagePixelLimitError, jpegPictureSvg, jpegPictureSvgLength, pdfEmbeddableJpegFrame, readKeepableJpeg,
-  validatePngImage, validateSvgImage, type ImageObjectData
+  MAX_IMAGE_OBJECT_BYTES, decodeBase64Bytes, imageBase64Error, imagePixelLimitError, jpegPictureSvg, jpegPictureSvgLength,
+  pdfEmbeddableJpegFrame, readKeepableJpegSource, validatePngImage, validateSvgImage, type ImageObjectData
 } from "@chemdraft/chem-core";
 import { cdxmlToCssPx } from "./coordinates";
+import { jpegTablesReason, pngImageDataReason } from "./embeddedPictureChecks";
+import { sha256Hex } from "./sha256";
 
 /**
  * The most characters the SVG a shown embedded JPEG is stored as may take: the most SVG text export
@@ -37,11 +44,45 @@ export const MAX_EMBEDDED_JPEG_PICTURE_CHARS = 20 * 1024 * 1024;
  */
 const MIN_PICTURE_SIDE = 1;
 
+/**
+ * What a shown picture's source element holds in place of its picture text: the text itself is not
+ * kept a second time beside the picture, but rebuilt from the picture's own bytes and its
+ * `EmbeddedPictureSource` (`embeddedPictureSourceText`).
+ */
+export const EMBEDDED_PICTURE_DATA_MARKER = "org.chemdraft/embedded-picture-data: the bytes of this object's picture";
+
+/**
+ * The white space of the source's hex text, which reading it removed: either a run before the first
+ * digit (`lead`), one after the last (`trail`) and the same `separator` after every `every` digits
+ * (`every` 0 when there is none), the form a file broken into lines of one length takes; or each run
+ * with the count of digits before it.
+ */
+export type EmbeddedPictureWhitespace =
+  | { lead: string; every: number; separator: string; trail: string }
+  | Array<[number, string]>;
+
+/**
+ * Everything beyond the picture's bytes needed to rebuild its source text exactly: which attribute
+ * held it, the source bytes' length and SHA-256 (the picture must still be the one the file held),
+ * the case of its hex digits, its white space, and, for a JPEG, the source bytes the picture leaves
+ * out (`readKeepableJpegSource`'s removed ranges) at their offset in the source, as base64.
+ */
+export interface EmbeddedPictureSource {
+  attribute: "PNG" | "JPEG";
+  byteLength: number;
+  sha256: string;
+  hexCase: "upper" | "lower";
+  whitespace?: EmbeddedPictureWhitespace;
+  omitted?: Array<[number, string]>;
+}
+
 /** A picture ready to become a ChemDraft image object. */
 export interface EmbeddedPicture {
   format: "PNG" | "JPEG";
   /** As the document stores it: the PNG itself, or the JPEG (`readKeepableJpeg`) inside its SVG form. */
   image: ImageObjectData;
+  /** How to rebuild the source's picture text from `image`, byte for byte. */
+  source: EmbeddedPictureSource;
 }
 
 /**
@@ -69,14 +110,32 @@ export function readEmbeddedPicture(attributes: Readonly<Record<string, string>>
     if (rotation !== undefined && Number(rotation.trim()) !== 0) {
       return { reason: `it is rotated (RotationAngle "${rotation.slice(0, 40)}"), which ChemDraft cannot read` };
     }
-    const text = attributes[format]!.replace(/\s+/g, "");
+    const original = attributes[format]!;
+    const text = original.replace(/\s+/g, "");
     if (text.length > 2 * MAX_IMAGE_OBJECT_BYTES) {
       return { reason: `its ${format} data is over the ${MAX_IMAGE_OBJECT_BYTES / (1024 * 1024)} MB picture size limit` };
     }
     const bytes = unhexPicture(text);
     if (!bytes) return { reason: `its ${format} data is not valid hexadecimal text` };
-    const image = format === "PNG" ? pngPicture(bytes) : jpegPicture(bytes);
-    return "reason" in image ? image : { picture: { format, image } };
+    const read = format === "PNG" ? pngPicture(bytes) : jpegPicture(bytes);
+    if ("reason" in read) return read;
+    const hexCase = /[a-f]/.test(text) ? /[A-F]/.test(text) ? undefined : "lower" : "upper";
+    if (!hexCase) return { reason: `its ${format} hex text mixes upper- and lower-case digits, which ChemDraft cannot keep exactly beside a picture` };
+    const whitespace = whitespaceOf(original, text.length);
+    if (whitespace === UNKEPT) {
+      return { reason: `its ${format} hex text is broken by white space in a way ChemDraft cannot keep exactly beside a picture` };
+    }
+    const source: EmbeddedPictureSource = {
+      attribute: format, byteLength: bytes.length, sha256: sha256Hex(bytes), hexCase,
+      ...(whitespace ? { whitespace } : {}), ...(read.omitted ? { omitted: read.omitted } : {})
+    };
+    // The text is kept only as what it is rebuilt from, so it must rebuild to exactly what the file held:
+    // the picture's own data gives back these bytes (`sha256` was just taken of them), and they give the text.
+    const rebuilt = sourceBytes(read.image, source);
+    if (!rebuilt || !sameBytes(rebuilt, bytes) || textOf(bytes, source) !== original) {
+      return { reason: `its ${format} hex text cannot be rebuilt exactly from the picture, so it is not shown` };
+    }
+    return { picture: { format, image: read.image, source } };
   } catch (error) {
     // Nothing above is expected to throw; a picture that makes it throw stays a placeholder box.
     return { reason: `its ${format} data could not be read (${error instanceof Error ? error.message : String(error)})` };
@@ -100,14 +159,25 @@ function boundingBoxReason(box: string | undefined): string | undefined {
 }
 
 /** The PNG as it is, when `validatePngImage` passes it (chunk structure, MAX_IMAGE_SIDE, MAX_IMAGE_DECODED_BYTES). */
-function pngPicture(bytes: Uint8Array): ImageObjectData | { reason: string } {
+function pngPicture(bytes: Uint8Array): ReadPicture | { reason: string } {
   const result = validatePngImage(bytes);
   if (result.error || !result.info) return { reason: `its PNG data cannot be shown (${pictureErrorText(result.error ?? "it is not a PNG")})` };
+  // Only after the picture limits: the image data is inflated, up to the size its header gives.
+  const damage = pngImageDataReason(bytes);
+  if (damage) return { reason: `its PNG data cannot be shown (${damage})` };
   const info = result.info;
   return {
-    mimeType: "image/png", dataBase64: base64(bytes), pixelWidth: info.pixelWidth, pixelHeight: info.pixelHeight,
-    ...(info.pixelsPerMeter ? { pixelsPerMeter: info.pixelsPerMeter } : {})
+    image: {
+      mimeType: "image/png", dataBase64: base64(bytes), pixelWidth: info.pixelWidth, pixelHeight: info.pixelHeight,
+      ...(info.pixelsPerMeter ? { pixelsPerMeter: info.pixelsPerMeter } : {})
+    }
   };
+}
+
+/** A picture as the document stores it, and the source bytes it leaves out (a JPEG's removed segments). */
+interface ReadPicture {
+  image: ImageObjectData;
+  omitted?: Array<[number, string]>;
 }
 
 /**
@@ -119,10 +189,17 @@ function pngPicture(bytes: Uint8Array): ImageObjectData | { reason: string } {
  * check a dropped JPEG passes to be kept rather than converted to PNG); its size is within the
  * document's picture limits; and the SVG it becomes is within what the document and export store.
  */
-function jpegPicture(bytes: Uint8Array): ImageObjectData | { reason: string } {
-  const jpeg = readKeepableJpeg(bytes);
-  if (!jpeg) return { reason: "its JPEG data cannot be shown (it is damaged, cut short or not a complete JPEG)" };
+function jpegPicture(bytes: Uint8Array): ReadPicture | { reason: string } {
+  const read = readKeepableJpegSource(bytes);
+  if (!read) return { reason: "its JPEG data cannot be shown (it is damaged, cut short or not a complete JPEG)" };
+  const tables = jpegTablesReason(bytes, read.segments);
+  if (tables) return { reason: `its JPEG data cannot be shown (${tables})` };
+  const jpeg = read.jpeg;
   if (!firstScanHasData(jpeg.bytes)) return { reason: "its JPEG data cannot be shown (its first scan holds no image data)" };
+  // A CMYK (or YCCK) JPEG is drawn right only once the webview converts it, as a dropped one is; an import cannot.
+  if (read.segments.some(segment => SOF_MARKERS.has(segment.marker) && bytes[segment.start + 5] === 4)) {
+    return { reason: "CMYK JPEG pictures are kept but not shown" };
+  }
   const frame = pdfEmbeddableJpegFrame(jpeg.bytes);
   if (!frame) {
     return { reason: "its JPEG data cannot be shown (it is not an 8-bit greyscale or colour baseline or progressive JPEG, "
@@ -133,17 +210,171 @@ function jpegPicture(bytes: Uint8Array): ImageObjectData | { reason: string } {
   const svgLength = jpegPictureSvgLength(jpeg.bytes.length, frame.width, frame.height, jpeg.orientation);
   const maxChars = Math.min(MAX_EMBEDDED_JPEG_PICTURE_CHARS, MAX_IMAGE_OBJECT_BYTES);
   if (svgLength > maxChars) {
-    return { reason: `its JPEG data is over the ${maxChars / (1024 * 1024)} MB limit for a JPEG picture as ChemDraft stores it` };
+    return { reason: `its JPEG data is over the ${maxChars / (1024 * 1024)} MiB picture-source limit `
+      + `(ChemDraft stores a JPEG picture as SVG text of at most ${maxChars / (1024 * 1024)} MiB; this one would take ${(svgLength / (1024 * 1024)).toFixed(1)} MiB)` };
   }
   const svg = jpegPictureSvg(base64(jpeg.bytes), frame.width, frame.height, jpeg.orientation);
   const validated = validateSvgImage(svg);
   if (validated.error || !validated.info) return { reason: `its JPEG data cannot be shown (${pictureErrorText(validated.error ?? "its picture is incomplete")})` };
   const info = validated.info;
   return {
-    // The SVG is ASCII (markup and base64), so it is its own UTF-8 and btoa takes it whole.
-    mimeType: "image/svg+xml", dataBase64: btoa(svg), pixelWidth: info.pixelWidth, pixelHeight: info.pixelHeight,
-    ...(info.pixelsPerMeter ? { pixelsPerMeter: info.pixelsPerMeter } : {})
+    image: {
+      // The SVG is ASCII (markup and base64), so it is its own UTF-8 and btoa takes it whole.
+      mimeType: "image/svg+xml", dataBase64: btoa(svg), pixelWidth: info.pixelWidth, pixelHeight: info.pixelHeight,
+      ...(info.pixelsPerMeter ? { pixelsPerMeter: info.pixelsPerMeter } : {})
+    },
+    ...(read.removed.length ? { omitted: read.removed.map(([start, end]): [number, string] => [start, base64(bytes.subarray(start, end))]) } : {})
   };
+}
+
+const SOF_MARKERS = new Set([0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf]);
+
+/** A JPEG picture's own JPEG bytes: the base64 in its SVG form's `href`. */
+const JPEG_HREF = /href="data:image\/jpeg;base64,([A-Za-z0-9+/]*={0,2})"/;
+
+/**
+ * The source's picture text, rebuilt from the picture's bytes and `source`: exactly the attribute
+ * value the file held (hex digits in its case, its white space, a JPEG's removed segments back in
+ * place). Undefined when the picture is no longer the one the file held (its bytes do not match the
+ * recorded length and SHA-256) or `source` is not one `readEmbeddedPicture` writes. Never throws.
+ */
+export function embeddedPictureSourceText(image: ImageObjectData, source: EmbeddedPictureSource): string | undefined {
+  try {
+    const bytes = sourceBytes(image, source);
+    if (!bytes || bytes.length !== source.byteLength || sha256Hex(bytes) !== source.sha256) return undefined;
+    return textOf(bytes, source);
+  } catch {
+    return undefined;
+  }
+}
+
+function textOf(bytes: Uint8Array, source: EmbeddedPictureSource): string {
+  return withWhitespace(hexText(bytes, source.hexCase === "lower"), source.whitespace);
+}
+
+function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  for (let index = 0; index < a.length; index += 1) if (a[index] !== b[index]) return false;
+  return true;
+}
+
+function sourceBytes(image: ImageObjectData, source: EmbeddedPictureSource): Uint8Array | undefined {
+  if (imageBase64Error(image.dataBase64, "embedded picture")) return undefined;
+  const stored = decodeBase64Bytes(image.dataBase64);
+  if (source.attribute === "PNG") return image.mimeType === "image/png" && !source.omitted ? stored : undefined;
+  if (source.attribute !== "JPEG" || image.mimeType !== "image/svg+xml") return undefined;
+  // The SVG is ASCII, so its bytes are its characters.
+  const href = JPEG_HREF.exec(latin1(stored));
+  if (!href || imageBase64Error(href[1]!, "embedded picture")) return undefined;
+  const kept = decodeBase64Bytes(href[1]!);
+  const omitted = source.omitted ?? [];
+  if (!Array.isArray(omitted) || !Number.isSafeInteger(source.byteLength) || source.byteLength < kept.length) return undefined;
+  const out = new Uint8Array(source.byteLength);
+  let written = 0;
+  let from = 0;
+  for (const entry of omitted) {
+    if (!Array.isArray(entry) || !Number.isSafeInteger(entry[0]) || typeof entry[1] !== "string") return undefined;
+    const [at, data] = entry as [number, string];
+    if (at < written || imageBase64Error(data, "embedded picture")) return undefined;
+    const run = at - written;
+    if (from + run > kept.length) return undefined;
+    out.set(kept.subarray(from, from + run), written);
+    from += run;
+    written = at;
+    const removed = decodeBase64Bytes(data);
+    if (written + removed.length > out.length) return undefined;
+    out.set(removed, written);
+    written += removed.length;
+  }
+  if (written + kept.length - from !== out.length) return undefined;
+  out.set(kept.subarray(from), written);
+  return out;
+}
+
+function latin1(bytes: Uint8Array): string {
+  const chunks: string[] = [];
+  for (let offset = 0; offset < bytes.length; offset += 0x8000) chunks.push(String.fromCharCode(...bytes.subarray(offset, offset + 0x8000)));
+  return chunks.join("");
+}
+
+/** Each byte's two hex digits as ASCII codes, high digit first: upper case, then lower case. */
+const HEX_CODES = [false, true].map(lower => Uint8Array.from({ length: 512 }, (_, index) => {
+  const digit = (index & 1 ? index >> 1 & 15 : index >> 5) as number;
+  return (digit < 10 ? 48 : lower ? 87 : 55) + digit;
+}));
+
+/** Bytes as hex text. Written into a byte array and decoded once: joining millions of short strings took seconds. */
+function hexText(bytes: Uint8Array, lower: boolean): string {
+  const codes = HEX_CODES[lower ? 1 : 0]!;
+  const out = new Uint8Array(bytes.length * 2);
+  for (let index = 0; index < bytes.length; index += 1) {
+    const byte = bytes[index]! << 1;
+    out[2 * index] = codes[byte]!;
+    out[2 * index + 1] = codes[byte + 1]!;
+  }
+  return new TextDecoder().decode(out);
+}
+
+/** `readEmbeddedPicture`'s answer for hex text whose white space cannot be recorded compactly. */
+const UNKEPT = "unkept";
+/** The most white space runs kept one by one, when they do not fall every so many digits. */
+const MAX_WHITESPACE_RUNS = 4096;
+
+/**
+ * The white space of `original` (whose digits number `digits`), in the compact form when it is one,
+ * undefined when there is none, or `UNKEPT` when it would take more than `MAX_WHITESPACE_RUNS` runs.
+ */
+function whitespaceOf(original: string, digits: number): EmbeddedPictureWhitespace | undefined | typeof UNKEPT {
+  if (original.length === digits) return undefined;
+  const runs: Array<[number, string]> = [];
+  let lead = "";
+  let trail = "";
+  let every = 0;
+  let separator = "";
+  let periodic = true;
+  let interior = 0;
+  let removed = 0;
+  for (const match of original.matchAll(/\s+/g)) {
+    const at = match.index! - removed;
+    removed += match[0].length;
+    if (runs.length <= MAX_WHITESPACE_RUNS) runs.push([at, match[0]]);
+    if (at === 0) lead = match[0];
+    else if (at === digits) trail = match[0];
+    else {
+      interior += 1;
+      if (interior === 1) {
+        every = at;
+        separator = match[0];
+      }
+      if (at !== every * interior || match[0] !== separator) periodic = false;
+    }
+    if (!periodic && runs.length > MAX_WHITESPACE_RUNS) return UNKEPT;
+  }
+  if (periodic && (every === 0 || interior === Math.ceil(digits / every) - 1)) return { lead, every, separator, trail };
+  return runs.length > MAX_WHITESPACE_RUNS ? UNKEPT : runs;
+}
+
+function withWhitespace(digits: string, whitespace: EmbeddedPictureWhitespace | undefined): string {
+  if (!whitespace) return digits;
+  if (Array.isArray(whitespace)) {
+    const pieces: string[] = [];
+    let from = 0;
+    for (const [at, run] of whitespace) {
+      if (!Number.isSafeInteger(at) || at < from || at > digits.length || typeof run !== "string" || !/^\s+$/.test(run)) throw new Error("invalid white space");
+      pieces.push(digits.slice(from, at), run);
+      from = at;
+    }
+    pieces.push(digits.slice(from));
+    return pieces.join("");
+  }
+  const { lead, every, separator, trail } = whitespace;
+  if (![lead, separator, trail].every(run => typeof run === "string" && /^\s*$/.test(run)) || !Number.isSafeInteger(every) || every < 0) {
+    throw new Error("invalid white space");
+  }
+  if (every === 0) return lead + digits + trail;
+  const lines: string[] = [];
+  for (let at = 0; at < digits.length; at += every) lines.push(digits.slice(at, at + every));
+  return lead + lines.join(separator) + trail;
 }
 
 /**
@@ -187,13 +418,32 @@ function unhexPicture(text: string): Uint8Array | undefined {
   return bytes;
 }
 
-/** Padded standard base64 (what `ImageObjectData.dataBase64` holds), in chunks: btoa over spread bytes hits argument limits. */
+const BASE64_CODES = Uint8Array.from("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/", character => character.charCodeAt(0));
+
+/**
+ * Padded standard base64 (what `ImageObjectData.dataBase64` holds), written into a byte array and
+ * decoded once: btoa over a string built from spread chunks took about a second for 17 MB.
+ */
 function base64(bytes: Uint8Array): string {
-  const chunks: string[] = [];
-  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
-    chunks.push(String.fromCharCode(...bytes.subarray(offset, offset + 0x8000)));
+  const out = new Uint8Array(Math.ceil(bytes.length / 3) * 4);
+  let at = 0;
+  let index = 0;
+  for (; index + 2 < bytes.length; index += 3) {
+    const triple = (bytes[index]! << 16) | (bytes[index + 1]! << 8) | bytes[index + 2]!;
+    out[at++] = BASE64_CODES[triple >> 18]!;
+    out[at++] = BASE64_CODES[triple >> 12 & 63]!;
+    out[at++] = BASE64_CODES[triple >> 6 & 63]!;
+    out[at++] = BASE64_CODES[triple & 63]!;
   }
-  return btoa(chunks.join(""));
+  if (index < bytes.length) {
+    const second = index + 1 < bytes.length;
+    const triple = (bytes[index]! << 16) | (second ? bytes[index + 1]! << 8 : 0);
+    out[at++] = BASE64_CODES[triple >> 18]!;
+    out[at++] = BASE64_CODES[triple >> 12 & 63]!;
+    out[at++] = second ? BASE64_CODES[triple >> 6 & 63]! : 61;
+    out[at++] = 61;
+  }
+  return new TextDecoder().decode(out);
 }
 
 /** A chem-core picture error without its "Couldn't paste the picture: " lead and its final period. */

@@ -138,8 +138,44 @@ export function readKeepableJpeg(bytes: Uint8Array): KeepableJpeg | undefined {
  * anything after EOI go: the entropy-coded data and every other segment stay byte for byte.
  */
 export function readJpegStructure(bytes: Uint8Array): JpegStructure | undefined {
+  return walkJpeg(bytes, new SegmentWalk())?.structure;
+}
+
+/** A marker segment the reader walked: its marker and where its payload (after the length) lies. */
+export interface JpegSegment {
+  marker: number;
+  start: number;
+  end: number;
+}
+
+/**
+ * What `readKeepableJpeg` keeps, read by the very same walk, with what it walked: the byte ranges of
+ * the file it leaves out, in order (the removed segments, fill bytes included, then anything after
+ * EOI), so the file can be put back together from the kept bytes; and every marker segment with a
+ * length it passed, in order, from the first after SOI to the last scan header. Undefined exactly
+ * when `readKeepableJpeg` is.
+ */
+export interface KeepableJpegSource {
+  jpeg: KeepableJpeg;
+  removed: Array<[number, number]>;
+  segments: JpegSegment[];
+}
+
+export function readKeepableJpegSource(bytes: Uint8Array): KeepableJpegSource | undefined {
+  const walk = new SegmentWalk([]);
+  const result = walkJpeg(bytes, walk);
+  if (!result?.structure.complete) return undefined;
+  const { structure, end } = result;
+  const removed = walk.removed.map(([start, stop]): [number, number] => [start, stop]);
+  if (end < bytes.length) removed.push([end, bytes.length]);
+  return {
+    jpeg: { bytes: structure.bytes, orientation: structure.orientation, strippedMetadata: structure.strippedMetadata },
+    removed, segments: walk.segments!
+  };
+}
+
+function walkJpeg(bytes: Uint8Array, walk: SegmentWalk): { structure: JpegStructure; end: number } | undefined {
   if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== SOI) return undefined;
-  const walk = new SegmentWalk();
   let orientation: JpegOrientation | undefined;
   let frame = false;
   let offset = 2;
@@ -159,15 +195,19 @@ export function readJpegStructure(bytes: Uint8Array): JpegStructure | undefined 
     if (length < 2 || segmentEnd > bytes.length) return undefined;
     if (!walk.count()) return undefined;
     if (SOF.has(marker)) frame = true;
+    walk.record(marker, offset + 2, segmentEnd);
     if (marker === SOS) {
       if (!frame) return undefined;
       const end = imageDataEnd(bytes, segmentEnd, walk);
       if (end === TOO_MANY_SEGMENTS) return undefined;
       const kept = end === undefined || end === bytes.length ? bytes : bytes.subarray(0, end);
       return {
-        bytes: withoutRanges(kept, walk.removed), orientation: orientation ?? 1,
-        strippedMetadata: walk.removed.length > 0 || kept.length < bytes.length,
-        complete: end !== undefined
+        structure: {
+          bytes: withoutRanges(kept, walk.removed), orientation: orientation ?? 1,
+          strippedMetadata: walk.removed.length > 0 || kept.length < bytes.length,
+          complete: end !== undefined
+        },
+        end: end ?? bytes.length
       };
     }
     const payload = bytes.subarray(offset + 2, segmentEnd);
@@ -215,6 +255,7 @@ function imageDataEnd(bytes: Uint8Array, offset: number, walk: SegmentWalk): num
       const length = (bytes[offset]! << 8) | bytes[offset + 1]!;
       if (length < 2 || offset + length > bytes.length) return undefined;
       if (!walk.count()) return TOO_MANY_SEGMENTS;
+      walk.record(marker, offset + 2, offset + length);
       if (isRemovedSegment(marker, bytes.subarray(offset + 2, offset + length))) walk.remove(segmentStart, offset + length);
       offset += length;
       if (marker === SOS) break;
@@ -238,12 +279,19 @@ const TOO_MANY_SEGMENTS = "too many segments";
  */
 class SegmentWalk {
   readonly removed: Array<[number, number]> = [];
-  private segments = 0;
+  private counted = 0;
+
+  /** `segments`, when given, receives every segment `record` is told of (`readKeepableJpegSource`). */
+  constructor(readonly segments?: JpegSegment[]) {}
 
   /** Counts one more segment; false once the count passes `MAX_JPEG_SEGMENTS`. */
   count(): boolean {
-    this.segments += 1;
-    return this.segments <= MAX_JPEG_SEGMENTS;
+    this.counted += 1;
+    return this.counted <= MAX_JPEG_SEGMENTS;
+  }
+
+  record(marker: number, start: number, end: number): void {
+    this.segments?.push({ marker, start, end });
   }
 
   remove(start: number, end: number): void {

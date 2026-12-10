@@ -6,12 +6,15 @@ export { bracketPairs, sameBracketIdentity, retainBracketIdentity, withoutBracke
 export { isRepeatUnitBoundaryBond, remapImportedRepeatUnitAfterMoleculeMerge, resolveRepeatUnitAtomMembership, type RepeatUnitAtomMembership, type RepeatUnitMembershipOptions } from "./repeatUnitMembership";
 export { rotatePointAboutCenter } from "./pointRotation";
 export { hasObjectIdentity, objectIdentity, retainObjectIdentity, type ObjectIdentity } from "./objectIdentity";
-export { MAX_IMAGE_OBJECT_BYTES, decodeBase64Bytes } from "./imageBytes";
+export { MAX_IMAGE_OBJECT_BYTES, decodeBase64Bytes, imageBase64Error } from "./imageBytes";
 export { MAX_IMAGE_SIDE, MAX_IMAGE_DECODED_BYTES, imagePixelLimitError, validatePngImage, validateSvgImage, isSvgImageSource, createImageGraphicObject, readPngInfo, readSvgInfo, type CreateImageGraphicObjectOptions, type ImagePixelInfo } from "./image";
 export {
   jpegOrientationMatrix, jpegPictureSvg, jpegPictureSvgLength, orientedJpegSize, pdfEmbeddableJpegFrame, type JpegOrientation
 } from "./jpegPicture";
-export { MAX_JPEG_SEGMENTS, readJpegStructure, readKeepableJpeg, type JpegStructure, type KeepableJpeg } from "./jpegStructure";
+export {
+  MAX_JPEG_SEGMENTS, readJpegStructure, readKeepableJpeg, readKeepableJpegSource,
+  type JpegSegment, type JpegStructure, type KeepableJpeg, type KeepableJpegSource
+} from "./jpegStructure";
 
 export {
   AnchorSchema,

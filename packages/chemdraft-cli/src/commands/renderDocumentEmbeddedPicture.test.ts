@@ -9,8 +9,8 @@ import type { CliIo } from "../output";
 // A picture embedded in a CDXML file, opened and saved as a ChemDraft file, is drawn by render-document
 // (which the MCP render_document tool runs) from its own picture data, as the canvas draws it.
 
-// The 2 x 1 PNG of cdx-compat's index.test.ts.
-const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAEklEQVR4nGP8z8Dwn4GBgYEBAA8GAgGDGUQvAAAAAElFTkSuQmCC";
+// A real 2 x 1 RGB PNG (every CRC and its zlib stream correct: the importer inflates and checks it).
+const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADUlEQVR42mP4zwAE/wEHAAH/PX2MSQAAAABJRU5ErkJggg==";
 
 const segment = (marker: number, payload: readonly number[]) => [0xff, marker, (payload.length + 2) >> 8, (payload.length + 2) & 0xff, ...payload];
 /** A structurally complete 3 x 2 baseline JPEG (render-document embeds it; it does not decode it). */
@@ -18,7 +18,8 @@ const JPEG = Buffer.from([0xff, 0xd8,
   ...segment(0xe0, [0x4a, 0x46, 0x49, 0x46, 0, 1, 1, 0, 0, 0x48, 0, 0x48, 0, 0]),
   ...segment(0xdb, [0x00, ...Array.from({ length: 64 }, () => 1)]),
   ...segment(0xc0, [8, 0, 2, 0, 3, 3, 1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0]),
-  ...segment(0xc4, [0x00, 0, 1, ...Array.from({ length: 14 }, () => 0), 0]),
+  // A DC and an AC Huffman table: the importer checks the tables each scan reads are there.
+  ...segment(0xc4, [0x00, 0, 1, ...Array.from({ length: 14 }, () => 0), 0, 0x10, 0, 1, ...Array.from({ length: 14 }, () => 0), 0]),
   ...segment(0xda, [3, 1, 0, 2, 0, 3, 0, 0, 0x3f, 0]),
   0x12, 0x34, 0x56, 0x78, 0xff, 0xd9]);
 

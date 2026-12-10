@@ -296,12 +296,20 @@ Curves receive the same styling limitation warnings as other native graphics, in
 gloss and reflection; those effects survive exactly only in embedded saves.
 
 An `<embeddedobject>` (CDX 0x8009) whose `PNG` or `JPEG` data is valid opens as a ChemDraft picture at
-its BoundingBox (`embeddedPictures.ts`); the whole source element is kept with it, byte for byte, in
-`compatibility.unknown.cdxmlEmbeddedObject`, the element a placeholder keeps in `raw`. A JPEG is read by
-chem-core's `readKeepableJpeg`, the reader a dropped JPEG goes through, and stored in the same SVG form.
+its BoundingBox (`embeddedPictures.ts`). Its source element, the element a placeholder keeps in `raw`, is
+kept in `compatibility.unknown.cdxmlEmbeddedObject` with its picture text replaced by
+`EMBEDDED_PICTURE_DATA_MARKER`: the picture's bytes are stored once, as the picture, and
+`compatibility.unknown.cdxmlEmbeddedPictureSource` records what rebuilds the text from them byte for byte
+(its hex case, its white space, the source bytes' SHA-256, and a JPEG's removed segments);
+`embeddedObjectSourceElement` returns the element exactly as the file held it. A JPEG is read by
+chem-core's `readKeepableJpegSource`, the reader a dropped JPEG goes through, and stored in the same SVG form.
+Before a picture is shown its image data is checked without a webview (`embeddedPictureChecks.ts`): a PNG's
+critical CRCs, IHDR depth and colour type, and its image data inflated (fflate) to the size IHDR implies,
+with valid filter bytes and Adler-32; a JPEG's quantization and Huffman tables, frame and scan headers.
 Every other embedded object, and PNG or JPEG data that cannot be shown (damaged, cut short, over a
-picture limit, rotated, or a BoundingBox under 1 page unit on a side), stays the unknown-object placeholder box,
-the latter with a `cdxml.embedded_picture_not_shown` warning. Export is unchanged: the visible CDX and
+picture limit, a CMYK JPEG, a JPEG whose SVG form passes the 20 MiB picture-source limit, hex text that
+would not rebuild exactly, rotated, or a BoundingBox under 1 page unit on a side), stays the
+unknown-object placeholder box, the latter with a `cdxml.embedded_picture_not_shown` warning that says why. Export is unchanged: the visible CDX and
 CDXML layers are byte for byte what they were when these objects were placeholders, and no
 `<embeddedobject>` is written; the picture travels in ChemDraft data only, like any picture.
 

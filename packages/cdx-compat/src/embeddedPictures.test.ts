@@ -1,83 +1,64 @@
-import { describe, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
 import {
-  jpegPictureSvg, readKeepableJpeg, type ChemDraftDocument, type DocumentObject, type GraphicObject, type UnknownCompatibilityObject
+  jpegPictureSvg, readKeepableJpeg, serializeDocument, type ChemDraftDocument, type DocumentObject, type GraphicObject,
+  type UnknownCompatibilityObject
 } from "@chemdraft/chem-core";
 import { CDX_NATIVE_ENVELOPE_ATTRIBUTE, readCdx, writeCdx } from "./cdxBinary";
 import { cdxmlToCssPx } from "./coordinates";
+import { MAX_EMBEDDED_JPEG_PICTURE_CHARS, readEmbeddedPicture } from "./embeddedPictures";
 import {
-  exportDocumentToCdx, exportDocumentToCdxml, importCdx, openChemDraftPayload, type ChemDraftOpenResult, type CompatibilityConversionWarning
+  EMBEDDED_PICTURE_DATA_MARKER, embeddedObjectSourceElement, exportDocumentToCdx, exportDocumentToCdxml, importCdx, openChemDraftPayload,
+  type ChemDraftOpenResult, type CompatibilityConversionWarning
 } from "./index";
+import {
+  DHT, DQT, EOI, JFIF, SCAN, SOF0, SOS, cdxml, embedded, exif, hexLower, hexUpper, jpeg, jpegOf, png, resultOf, segment,
+  type FixtureCase, type ReleaseFixture
+} from "./testSupport/embeddedPictureCases";
 
-// "Release" below is release/1.2.5 before embedded pictures were shown: with `readEmbeddedPicture`
-// switched off, the importer takes exactly the path it took then (every embedded object becomes an
-// unknown compatibility object with release's one warning), so the same input can be imported both ways.
-const release = vi.hoisted(() => ({ on: false }));
-vi.mock("./embeddedPictures", async (importOriginal) => {
-  const original = await importOriginal<typeof import("./embeddedPictures")>();
-  return { ...original, readEmbeddedPicture: (attributes: Readonly<Record<string, string>>) => release.on ? undefined : original.readEmbeddedPicture(attributes) };
-});
+// "Release" below is release/1.2.5 before embedded pictures were shown (a64e7dbb): what it made of each
+// case was captured from that build and is checked in (testSupport/embeddedPictureRelease.json).
+const fixture = JSON.parse(readFileSync(new URL("./testSupport/embeddedPictureRelease.json", import.meta.url), "utf8")) as ReleaseFixture;
+const releaseCase = (name: string) => {
+  const found = fixture.cases.find(entry => entry.name === name);
+  if (!found) throw new Error(`no fixture case "${name}"`);
+  return found;
+};
+const api = { openChemDraftPayload, importCdx, exportDocumentToCdxml, exportDocumentToCdx, readCdx, writeCdx, CDX_NATIVE_ENVELOPE_ATTRIBUTE } as never;
 
-function asRelease<T>(run: () => T): T {
-  release.on = true;
-  try {
-    return run();
-  } finally {
-    release.on = false;
-  }
+function open(entry: FixtureCase): ChemDraftOpenResult {
+  return entry.kind === "cdx" ? importCdx(Uint8Array.from(Buffer.from(entry.source, "base64"))) : openChemDraftPayload(entry.source);
 }
-
-/** The 2 x 1 PNG of index.test.ts. */
-const PNG_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAEklEQVR4nGP8z8Dwn4GBgYEBAA8GAgGDGUQvAAAAAElFTkSuQmCC";
-const PNG = Uint8Array.from(Buffer.from(PNG_BASE64, "base64"));
-
-const hex = (bytes: Uint8Array | readonly number[]) => Buffer.from(bytes as Uint8Array).toString("hex").toUpperCase();
-const segment = (marker: number, payload: readonly number[]) => [0xff, marker, (payload.length + 2) >> 8, (payload.length + 2) & 0xff, ...payload];
-const ascii = (text: string) => Array.from(text, character => character.charCodeAt(0));
-const JFIF = segment(0xe0, [...ascii("JFIF\0"), 1, 1, 0, 0, 0x48, 0, 0x48, 0, 0]);
-const DQT = segment(0xdb, [0x00, ...Array.from({ length: 64 }, () => 1)]);
-const SOF0 = segment(0xc0, [8, 0, 2, 0, 3, 3, 1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0]);
-const DHT = segment(0xc4, [0x00, 0, 1, ...Array.from({ length: 14 }, () => 0), 0]);
-const SOS = segment(0xda, [3, 1, 0, 2, 0, 3, 0, 0, 0x3f, 0]);
-const SCAN = [0x12, 0x34, 0x56, 0x78];
-const EOI = [0xff, 0xd9];
-/** Exif APP1 holding only an orientation tag (little-endian TIFF). */
-function exif(orientation: number): number[] {
-  return segment(0xe1, [...ascii("Exif\0\0"), 0x49, 0x49, 42, 0, 8, 0, 0, 0, 1, 0, 0x12, 0x01, 3, 0, 1, 0, 0, 0, orientation, 0, 0, 0, 0, 0, 0, 0]);
-}
-/** A structurally complete 3 x 2 baseline JPEG (nothing here decodes it). */
-function jpeg(...extra: number[][]): Uint8Array {
-  return Uint8Array.from([0xff, 0xd8, ...JFIF, ...extra.flat(), ...DQT, ...SOF0, ...DHT, ...SOS, ...SCAN, ...EOI]);
-}
-const JPEG = jpeg();
 
 function requireDocument(result: ChemDraftOpenResult): ChemDraftDocument {
   expect(result.document, JSON.stringify(result.warnings)).toBeDefined();
   return result.document!;
 }
 
-function cdxml(...objects: string[]): string {
-  return `<?xml version="1.0" encoding="UTF-8" ?>\n<CDXML><page id="1" BoundingBox="0 0 612 792">${objects.join("")}</page></CDXML>`;
-}
-
-function embedded(id: string, attributes: string, children = ""): string {
-  return `<embeddedobject id="${id}" ${attributes}>${children}</embeddedobject>`;
-}
-
-const bySourceId = (document: ChemDraftDocument, id: string): DocumentObject => {
-  const found = document.pages.flatMap(page => page.objects).find(object => object.compatibility?.originalId === id);
+const allObjects = (pages: ReadonlyArray<{ objects: readonly DocumentObject[] }>) => pages.flatMap(page => page.objects);
+const bySourceId = (objects: readonly DocumentObject[], id: string): DocumentObject => {
+  const found = objects.find(object => object.compatibility?.originalId === id);
   expect(found, `object for source id ${id}`).toBeDefined();
   return found!;
 };
 
 function pictureOf(document: ChemDraftDocument, id: string): GraphicObject {
-  const object = bySourceId(document, id);
+  const object = bySourceId(allObjects(document.pages), id);
   expect(object.type === "graphic" && object.graphicKind, `object ${id} is a picture`).toBe("image");
   return object as GraphicObject;
 }
 
 function placeholderOf(document: ChemDraftDocument, id: string): UnknownCompatibilityObject {
-  const object = bySourceId(document, id);
+  const object = bySourceId(allObjects(document.pages), id);
   expect(object.type, `object ${id} is a placeholder box`).toBe("unknown-compatibility-object");
+  return object as UnknownCompatibilityObject;
+}
+
+/** The placeholder release made of source id `id` in a case. */
+function releasePlaceholder(name: string, id: string): UnknownCompatibilityObject {
+  const pages = JSON.parse(releaseCase(name).result.pages!) as ChemDraftDocument["pages"];
+  const object = bySourceId(allObjects(pages), id);
+  expect(object.type).toBe("unknown-compatibility-object");
   return object as UnknownCompatibilityObject;
 }
 
@@ -86,153 +67,164 @@ const frame = (left: number, top: number, right: number, bottom: number) =>
   ({ x: cdxmlToCssPx(left), y: cdxmlToCssPx(top), width: cdxmlToCssPx(right - left), height: cdxmlToCssPx(bottom - top) });
 const codes = (warnings: readonly CompatibilityConversionWarning[]) => warnings.map(warning => warning.code);
 
-describe("PNG and JPEG embedded objects are shown as pictures (scope 1)", () => {
-  it("shows a CDXML embedded PNG at its BoundingBox, keeping its source element as release keeps it", () => {
-    const source = cdxml(embedded("40", `BoundingBox="100 120 160 150" Z="3" PNG="${hex(PNG)}" EnhancedMetafile="0102"`,
-      '<objecttag id="41" Name="note" Value="kept"/>'));
-    const result = openChemDraftPayload(source);
-    const picture = pictureOf(requireDocument(result), "40");
-    expect(picture.data.image).toEqual({ mimeType: "image/png", dataBase64: PNG_BASE64, pixelWidth: 2, pixelHeight: 1 });
-    expect(frameOf(picture)).toEqual(frame(100, 120, 160, 150));
+/** The CDXML with ChemDraft data, and the CDX with it, each opened again. */
+function reopenedWithChemDraftData(document: ChemDraftDocument): ChemDraftDocument[] {
+  return [
+    openChemDraftPayload(exportDocumentToCdxml(document).contents),
+    importCdx(exportDocumentToCdx(document, { embedNativePayload: true }).bytes)
+  ].map(result => {
+    expect(result.source).toBe("native-payload");
+    return requireDocument(result);
+  });
+}
+
+describe("PNG and JPEG embedded objects are shown as pictures, their source kept once (scope 1)", () => {
+  const shown: Array<[string, string]> = [
+    ["png upper hex", "40"], ["png lower hex", "40"], ["png hex in lines", "40"], ["png hex with uneven white space", "40"],
+    ["png and jpeg", "40"], ["jpeg upper hex", "50"], ["jpeg lower hex", "50"], ["png binary cdx", "12"], ["jpeg binary cdx", "13"]
+  ];
+
+  it.each(shown)("%s: shown at release's placeholder frame; the source element rebuilds byte for byte as release kept it", (name, id) => {
+    const entry = releaseCase(name);
+    const result = open(entry);
+    const document = requireDocument(result);
+    const picture = pictureOf(document, id);
+    const kept = releasePlaceholder(name, id);
+    expect(frameOf(picture)).toEqual(frameOf(kept));
     expect(picture.rotation).toBe(0);
-    expect(codes(result.warnings)).not.toContain("cdxml.object_import_unsupported");
     expect(codes(result.warnings)).not.toContain("cdxml.embedded_picture_not_shown");
 
-    // Byte for byte the element release keeps in the placeholder's `raw`: every attribute (the hex
-    // text, the other formats, Z) and every child.
-    const kept = placeholderOf(requireDocument(asRelease(() => openChemDraftPayload(source))), "40");
-    expect(JSON.stringify(picture.compatibility?.unknown.cdxmlEmbeddedObject)).toBe(JSON.stringify(kept.raw));
-    expect(frameOf(picture)).toEqual(frameOf(kept));
+    const element = picture.compatibility?.unknown.cdxmlEmbeddedObject as { attributes: Record<string, string> };
+    const attribute = (picture.compatibility?.unknown.cdxmlEmbeddedPictureSource as { attribute: string }).attribute;
+    // The picture text is stored once: as the picture's data, not again in the kept element.
+    expect(element.attributes[attribute]).toBe(EMBEDDED_PICTURE_DATA_MARKER);
+    expect(JSON.stringify(picture.compatibility)).not.toContain((kept.raw as { attributes: Record<string, string> }).attributes[attribute]!.slice(0, 64));
+
+    // Byte for byte release's `raw`: every attribute (the hex text in its case and white space, the
+    // other formats, Z) and every child, in order.
+    expect(JSON.stringify(embeddedObjectSourceElement(picture))).toBe(JSON.stringify(kept.raw));
+    // And still after a save and reopen with ChemDraft data, as CDXML (a .chemdraft file) and as CDX.
+    for (const reopened of reopenedWithChemDraftData(document)) {
+      const after = pictureOf(reopened, id);
+      expect(after.data.image).toEqual(picture.data.image);
+      expect(frameOf(after)).toEqual(frameOf(picture));
+      expect(JSON.stringify(embeddedObjectSourceElement(after))).toBe(JSON.stringify(kept.raw));
+    }
   });
 
-  it("shows a PNG from a binary CDX embedded object (0x8009, PNG property 0x0A70)", () => {
-    const u16 = (value: number) => [value & 255, value >>> 8 & 255];
-    const u32 = (value: number) => [...u16(value), ...u16(value >>> 16)];
-    const header = [...ascii("VjCD0100"), 4, 3, 2, 1, ...Array(10).fill(0)];
-    const property = (tag: number, bytes: readonly number[] | Uint8Array) => [...u16(tag), ...u16(bytes.length), ...bytes];
-    const object = (tag: number, id: number, ...inner: number[][]) => [...u16(tag), ...u32(id), ...inner.flat(), 0, 0];
-    const coord = (value: number) => u32(Math.round(value * 65536));
-    // Binary rectangles are top/left/bottom/right.
-    const rectangle = (top: number, left: number, bottom: number, right: number) => property(0x0204, [top, left, bottom, right].flatMap(coord));
-    const bytes = new Uint8Array([...header, ...object(0x8000, 0,
-      object(0x8001, 1, rectangle(0, 0, 612, 792),
-        object(0x8009, 12, rectangle(150, 220, 170, 400), property(0x0a70, PNG))))]);
-    const result = importCdx(bytes);
-    const picture = pictureOf(requireDocument(result), "12");
-    expect(picture.data.image?.dataBase64).toBe(PNG_BASE64);
-    expect(frameOf(picture)).toEqual(frame(220, 150, 400, 170));
-    const kept = placeholderOf(requireDocument(asRelease(() => importCdx(bytes))), "12");
-    expect(JSON.stringify(picture.compatibility?.unknown.cdxmlEmbeddedObject)).toBe(JSON.stringify(kept.raw));
-  });
-
-  it("reads hex text in either case and with white space, as CDXML may hold it", () => {
-    const text = Buffer.from(PNG).toString("hex").replace(/(.{16})/g, "$1\n   ");
-    const document = requireDocument(openChemDraftPayload(cdxml(embedded("40", `BoundingBox="0 0 20 10" PNG="${text}"`))));
-    expect(pictureOf(document, "40").data.image?.dataBase64).toBe(PNG_BASE64);
-  });
-
-  it("prefers the PNG when an object holds both a PNG and a JPEG", () => {
-    const document = requireDocument(openChemDraftPayload(cdxml(embedded("40", `BoundingBox="0 0 20 10" JPEG="${hex(JPEG)}" PNG="${hex(PNG)}"`))));
-    expect(pictureOf(document, "40").data.image?.mimeType).toBe("image/png");
-  });
-
-  it("shows a JPEG in the SVG form a dropped JPEG is stored in, read by the same reader", () => {
+  it("a PNG is its own bytes; a JPEG is the SVG form a dropped JPEG is stored in, read by the same reader", () => {
+    const pngPicture = pictureOf(requireDocument(open(releaseCase("png lower hex"))), "40");
+    expect(pngPicture.data.image).toEqual({
+      mimeType: "image/png", dataBase64: Buffer.from(png({ width: 5, height: 4 })).toString("base64"), pixelWidth: 5, pixelHeight: 4
+    });
     // An Exif orientation of 6 (turned a quarter): stored 3 x 2, upright 2 x 3. A comment segment too.
-    const bytes = jpeg(exif(6), segment(0xfe, ascii("camera note")));
-    const result = openChemDraftPayload(cdxml(embedded("50", `BoundingBox="10 20 40 65" JPEG="${hex(bytes)}"`)));
-    const picture = pictureOf(requireDocument(result), "50");
-    const kept = readKeepableJpeg(bytes)!;
-    expect(kept.orientation).toBe(6);
-    expect(kept.strippedMetadata).toBe(true);
-    const svg = jpegPictureSvg(Buffer.from(kept.bytes).toString("base64"), 3, 2, 6);
+    const bytes = jpeg(exif(6), segment(0xfe, Array.from("camera note", character => character.charCodeAt(0))));
+    const picture = pictureOf(requireDocument(open(releaseCase("jpeg upper hex"))), "50");
+    const keptJpeg = readKeepableJpeg(bytes)!;
+    expect(keptJpeg.orientation).toBe(6);
+    expect(keptJpeg.strippedMetadata).toBe(true);
+    const svg = jpegPictureSvg(Buffer.from(keptJpeg.bytes).toString("base64"), 3, 2, 6);
     expect(picture.data.image).toEqual({ mimeType: "image/svg+xml", dataBase64: btoa(svg), pixelWidth: 2, pixelHeight: 3 });
     expect(frameOf(picture)).toEqual(frame(10, 20, 40, 65));
-    // The picture holds no Exif or comment; the kept source element still has the file's own bytes.
+    // The picture holds no Exif or comment; the rebuilt source element has the file's own bytes.
     expect(atob(picture.data.image!.dataBase64)).not.toContain("Exif");
-    const element = picture.compatibility?.unknown.cdxmlEmbeddedObject as { attributes: Record<string, string> };
-    expect(element.attributes.JPEG).toBe(hex(bytes));
-    expect(codes(result.warnings)).not.toContain("cdxml.embedded_picture_not_shown");
+    expect(embeddedObjectSourceElement(picture)?.attributes.JPEG).toBe(hexUpper(bytes));
   });
 
-  it("shows a picture nested in groups where release finds the object, and nowhere new", () => {
-    const source = cdxml(`<group id="1"><group id="2">${embedded("40", `BoundingBox="100 120 160 150" PNG="${hex(PNG)}"`)}`
-      + `${embedded("41", `BoundingBox="200 120 260 150" JPEG="${hex(JPEG)}"`)}</group>${embedded("42", 'BoundingBox="0 0 20 10" GIF="00"')}</group>`);
-    const document = requireDocument(openChemDraftPayload(source));
+  it("prefers the PNG when an object holds both, and keeps the JPEG text in the element as it is", () => {
+    const picture = pictureOf(requireDocument(open(releaseCase("png and jpeg"))), "40");
+    expect(picture.data.image?.mimeType).toBe("image/png");
+    expect((picture.compatibility?.unknown.cdxmlEmbeddedObject as { attributes: Record<string, string> }).attributes.JPEG).toBe(hexUpper(jpeg()));
+  });
+
+  it("rebuilds no source element once the picture is no longer the one the file held", () => {
+    const picture = pictureOf(requireDocument(open(releaseCase("png upper hex"))), "40");
+    const replaced = { ...picture, data: { image: { ...picture.data.image!, dataBase64: Buffer.from(png({ width: 3, height: 3 })).toString("base64") } } };
+    expect(embeddedObjectSourceElement(replaced)).toBeUndefined();
+    const damaged = { ...picture, compatibility: { ...picture.compatibility!, unknown: { ...picture.compatibility!.unknown, cdxmlEmbeddedPictureSource: { attribute: "PNG" } } } };
+    expect(embeddedObjectSourceElement(damaged)).toBeUndefined();
+    expect(embeddedObjectSourceElement(releasePlaceholder("other: a GIF", "60"))).toBeUndefined();
+  });
+
+  it("shows pictures nested in groups where release finds the object, and nowhere new", () => {
+    const document = requireDocument(open(releaseCase("nested groups")));
     const pictures = [pictureOf(document, "40"), pictureOf(document, "41")];
-    const inner = document.pages[0].objects.find(object => object.type === "group" && object.compatibility?.originalId === "2");
+    const inner = document.pages[0]!.objects.find(object => object.type === "group" && object.compatibility?.originalId === "2");
     expect(inner?.type === "group" && inner.childObjectIds).toEqual(pictures.map(picture => picture.id));
-    const outer = document.pages[0].objects.find(object => object.type === "group" && object.compatibility?.originalId === "1");
+    const outer = document.pages[0]!.objects.find(object => object.type === "group" && object.compatibility?.originalId === "1");
     expect(outer?.type === "group" && outer.childObjectIds).toEqual([inner!.id, placeholderOf(document, "42").id]);
     // An embedded object inside a fragment is not imported by release, and is not now either.
-    const inFragment = requireDocument(openChemDraftPayload(cdxml(
-      `<fragment id="5"><n id="6" p="100 100"/><n id="7" p="114 100"/><b id="8" B="6" E="7"/>${embedded("9", `BoundingBox="0 0 20 10" PNG="${hex(PNG)}"`)}</fragment>`)));
-    expect(inFragment.pages[0].objects.some(object => object.compatibility?.originalId === "9")).toBe(false);
+    const inFragment = requireDocument(open(releaseCase("in a fragment")));
+    expect(JSON.stringify(inFragment.pages)).toBe(releaseCase("in a fragment").result.pages);
   });
 
-  it("keeps a shown picture and its source element through a save and reopen with ChemDraft data", () => {
-    const document = requireDocument(openChemDraftPayload(cdxml(embedded("40", `BoundingBox="100 120 160 150" PNG="${hex(PNG)}"`))));
-    const picture = pictureOf(document, "40");
-    for (const reopened of [
-      openChemDraftPayload(exportDocumentToCdxml(document).contents),
-      importCdx(exportDocumentToCdx(document, { embedNativePayload: true }).bytes)
-    ]) {
-      expect(reopened.source).toBe("native-payload");
-      const after = pictureOf(requireDocument(reopened), "40");
-      expect(after.data.image).toEqual(picture.data.image);
-      expect(after.compatibility?.unknown.cdxmlEmbeddedObject).toEqual(picture.compatibility?.unknown.cdxmlEmbeddedObject);
-      expect(frameOf(after)).toEqual(frameOf(picture));
-    }
+  it("shows a RotationAngle of 0 and a box at least one page unit wide and high", () => {
+    expect(pictureOf(requireDocument(open(releaseCase("rotation angle 0"))), "70").rotation).toBe(0);
+    expect(frameOf(pictureOf(requireDocument(open(releaseCase("box at least one unit"))), "70"))).toEqual(frame(100, 100, 100.75, 100.75));
   });
 });
 
 describe("every other embedded object stays exactly as release keeps it (scope 1)", () => {
-  it.each([
-    ["no picture data", ""],
-    ["an enhanced metafile", 'EnhancedMetafile="01000000"'],
-    ["a GIF", 'GIF="474946383961"'],
-    ["a compressed OLE object", 'CompressedOLEObject="0011" UncompressedOLEObjectSize="4"']
-  ])("%s: the same placeholder and the same warnings as release", (_name, attributes) => {
-    const source = cdxml(embedded("60", `BoundingBox="100 120 160 150" ${attributes}`));
-    const now = openChemDraftPayload(source);
-    const before = asRelease(() => openChemDraftPayload(source));
-    expect(JSON.stringify(requireDocument(now).pages)).toBe(JSON.stringify(requireDocument(before).pages));
-    expect(now.warnings).toEqual(before.warnings);
-  });
+  it.each(fixture.cases.filter(entry => entry.name.startsWith("other: ")).map(entry => [entry.name] as const))(
+    "%s: release's placeholder and release's warnings", (name) => {
+      const entry = releaseCase(name);
+      const now = open(entry);
+      expect(JSON.stringify(requireDocument(now).pages)).toBe(entry.result.pages);
+      expect(JSON.parse(JSON.stringify(now.warnings))).toEqual(entry.result.warnings);
+    });
 });
 
 describe("PNG or JPEG data that cannot be shown stays a placeholder with a warning, never a throw (scopes 4 and 5)", () => {
-  const cases: Array<[string, string, RegExp]> = [
-    ["PNG that is not hex", `BoundingBox="0 0 20 10" PNG="89504EZZ"`, /its PNG data is not valid hexadecimal text/],
-    ["PNG of an odd number of hex digits", `BoundingBox="0 0 20 10" PNG="89504"`, /its PNG data is not valid hexadecimal text/],
-    ["empty PNG", `BoundingBox="0 0 20 10" PNG=""`, /its PNG data is not valid hexadecimal text/],
-    ["PNG cut short", `BoundingBox="0 0 20 10" PNG="${hex(PNG.subarray(0, 40))}"`, /its PNG data cannot be shown \(/],
-    ["JPEG bytes in the PNG property", `BoundingBox="0 0 20 10" PNG="${hex(JPEG)}"`, /its PNG data cannot be shown \(/],
-    ["JPEG cut short", `BoundingBox="0 0 20 10" JPEG="${hex(JPEG.subarray(0, JPEG.length - 3))}"`, /its JPEG data cannot be shown \(it is damaged, cut short/],
-    ["JPEG without its end-of-image marker", `BoundingBox="0 0 20 10" JPEG="${hex(JPEG.subarray(0, JPEG.length - 2))}"`, /its JPEG data cannot be shown \(it is damaged, cut short/],
-    ["JPEG whose scan holds no data", `BoundingBox="0 0 20 10" JPEG="${hex([0xff, 0xd8, ...JFIF, ...DQT, ...SOF0, ...DHT, ...SOS, ...EOI])}"`,
-      /its JPEG data cannot be shown \(its first scan holds no image data\)/],
-    ["JPEG with a 12-bit frame", `BoundingBox="0 0 20 10" JPEG="${hex(Uint8Array.from([0xff, 0xd8, ...JFIF, ...DQT,
-      ...segment(0xc1, [12, 0, 2, 0, 3, 3, 1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0]), ...DHT, ...SOS, ...SCAN, ...EOI]))}"`,
-    /its JPEG data cannot be shown \(it is not an 8-bit greyscale or colour baseline or progressive JPEG/],
-    ["PNG bytes in the JPEG property", `BoundingBox="0 0 20 10" JPEG="${hex(PNG)}"`, /its JPEG data cannot be shown/],
-    ["no BoundingBox", `PNG="${hex(PNG)}"`, /it has no BoundingBox/],
-    ["a rotated object", `BoundingBox="0 0 20 10" RotationAngle="1966080" PNG="${hex(PNG)}"`, /it is rotated \(RotationAngle "1966080"\), which ChemDraft cannot read/],
-    ["a BoundingBox of three numbers", `BoundingBox="0 0 20" PNG="${hex(PNG)}"`, /its BoundingBox "0 0 20" is not four numbers/],
-    ["a zero-width BoundingBox", `BoundingBox="100 100 100 150" PNG="${hex(PNG)}"`, /its BoundingBox is too small to show a picture in \(0 × 66.7 page units/],
-    ["a zero-height BoundingBox", `BoundingBox="100 100 150 100" JPEG="${hex(JPEG)}"`, /its BoundingBox is too small to show a picture in \(66.7 × 0 page units/],
-    ["a near-zero-width BoundingBox", `BoundingBox="100 100 100.5 150" PNG="${hex(PNG)}"`, /its BoundingBox is too small to show a picture in \(0.667 × 66.7 page units/]
-  ];
+  const reasons: Record<string, RegExp> = {
+    "PNG that is not hex": /its PNG data is not valid hexadecimal text/,
+    "PNG of an odd number of hex digits": /its PNG data is not valid hexadecimal text/,
+    "empty PNG": /its PNG data is not valid hexadecimal text/,
+    "PNG cut short": /its PNG data cannot be shown \(/,
+    "JPEG bytes in the PNG property": /its PNG data cannot be shown \(/,
+    "PNG whose IDAT is destroyed but whose CRCs are valid": /its PNG data cannot be shown \(its image data is damaged \(/,
+    "PNG whose Adler-32 is wrong": /its PNG data cannot be shown \(its image data is damaged \(its Adler-32 checksum does not match\)\)/,
+    // Its rows are read 49 bytes long where they are 25: the second row's filter byte is a pixel byte.
+    "PNG whose IHDR gives the wrong bit depth": /its PNG data cannot be shown \(its image data is damaged \(a row has no valid filter byte\)\)/,
+    "PNG whose IHDR gives more rows than its data holds": /its PNG data cannot be shown \(its image data inflates to 200 bytes, not the 225 its header gives\)/,
+    "PNG whose data holds more rows than its IHDR gives": /its PNG data cannot be shown \(its image data inflates to more than the 1575 bytes its header gives\)/,
+    "PNG whose IHDR gives a depth its colour type does not allow": /its PNG data cannot be shown \(its IHDR gives bit depth 4, which colour type 2 does not allow\)/,
+    "PNG with a bad IDAT CRC": /its PNG data cannot be shown \(its IDAT chunk's CRC does not match its contents\)/,
+    "PNG in mixed-case hex": /its PNG hex text mixes upper- and lower-case digits/,
+    "JPEG cut short": /its JPEG data cannot be shown \(it is damaged, cut short/,
+    "JPEG without its end-of-image marker": /its JPEG data cannot be shown \(it is damaged, cut short/,
+    "JPEG whose scan holds no data": /its JPEG data cannot be shown \(its first scan holds no image data\)/,
+    "JPEG with a 12-bit frame": /its JPEG data cannot be shown \(it is not an 8-bit greyscale or colour baseline or progressive JPEG/,
+    "JPEG without quantization tables": /its JPEG data cannot be shown \(it has no quantization table \(DQT\)\)/,
+    "JPEG without Huffman tables": /its JPEG data cannot be shown \(it has no Huffman table \(DHT\)\)/,
+    "JPEG without an AC Huffman table": /its JPEG data cannot be shown \(it has no Huffman AC table 0 for component 1\)/,
+    "JPEG whose scan has more components than its frame": /its JPEG data cannot be shown \(its scan header gives 3 components for a frame of 1\)/,
+    "JPEG whose scan uses a component its frame lacks": /its JPEG data cannot be shown \(its scan uses component 9, which its frame does not have\)/,
+    "CMYK JPEG": /: CMYK JPEG pictures are kept but not shown\.$/,
+    "PNG bytes in the JPEG property": /its JPEG data cannot be shown/,
+    "no BoundingBox": /it has no BoundingBox/,
+    "a rotated object": /it is rotated \(RotationAngle "1966080"\), which ChemDraft cannot read/,
+    "a BoundingBox of three numbers": /its BoundingBox "0 0 20" is not four numbers/,
+    "a zero-width BoundingBox": /its BoundingBox is too small to show a picture in \(0 × 66.7 page units/,
+    "a zero-height BoundingBox": /its BoundingBox is too small to show a picture in \(66.7 × 0 page units/,
+    "a near-zero-width BoundingBox": /its BoundingBox is too small to show a picture in \(0.667 × 66.7 page units/
+  };
 
-  it.each(cases)("%s", (_name, attributes, reason) => {
-    const source = cdxml(embedded("70", attributes));
+  it("covers every failure case in the fixture", () => {
+    expect(fixture.cases.filter(entry => entry.name.startsWith("not shown: ")).map(entry => entry.name.slice(11)).sort())
+      .toEqual([...Object.keys(reasons), "a BoundingBox past the number range"].sort());
+  });
+
+  it.each(Object.entries(reasons))("%s", (name, reason) => {
+    const entry = releaseCase(`not shown: ${name}`);
     let result: ChemDraftOpenResult | undefined;
-    expect(() => { result = openChemDraftPayload(source); }).not.toThrow();
+    expect(() => { result = open(entry); }).not.toThrow();
     const document = requireDocument(result!);
     const placeholder = placeholderOf(document, "70");
     // Release's placeholder, unchanged, and release's warnings, with one more that says why.
-    const before = asRelease(() => openChemDraftPayload(source));
-    expect(JSON.stringify(document.pages)).toBe(JSON.stringify(requireDocument(before).pages));
-    const added = result!.warnings.filter(warning => !before.warnings.some(old => JSON.stringify(old) === JSON.stringify(warning)));
+    expect(JSON.stringify(document.pages)).toBe(entry.result.pages);
+    const now = JSON.parse(JSON.stringify(result!.warnings)) as CompatibilityConversionWarning[];
+    const added = now.filter(warning => !entry.result.warnings.some(old => JSON.stringify(old) === JSON.stringify(warning)));
+    expect(now.filter(warning => !added.includes(warning))).toEqual(entry.result.warnings);
     expect(added).toHaveLength(1);
     expect(added[0]).toMatchObject({ code: "cdxml.embedded_picture_not_shown", sourceObjectId: placeholder.id });
     expect(added[0]!.message).toMatch(/^CDXML embedded object 70 is kept as a placeholder box: /);
@@ -240,105 +232,109 @@ describe("PNG or JPEG data that cannot be shown stays a placeholder with a warni
   });
 
   it("a BoundingBox past the number range is refused as release refuses it", () => {
-    const source = cdxml(embedded("70", `BoundingBox="-1e308 0 1e308 10" PNG="${hex(PNG)}"`));
-    const now = openChemDraftPayload(source);
-    const before = asRelease(() => openChemDraftPayload(source));
+    const entry = releaseCase("not shown: a BoundingBox past the number range");
+    const now = open(entry);
     expect(now.document).toBeUndefined();
-    expect(codes(now.warnings)).toContain("cdxml.values_out_of_range");
-    expect(now.warnings.filter(warning => warning.code === "cdxml.values_out_of_range"))
-      .toEqual(before.warnings.filter(warning => warning.code === "cdxml.values_out_of_range"));
+    expect(entry.result.pages).toBeUndefined();
+    expect(JSON.parse(JSON.stringify(now.warnings))).toEqual(entry.result.warnings);
   });
 
-  it("a RotationAngle of 0 is shown", () => {
-    const document = requireDocument(openChemDraftPayload(cdxml(embedded("70", `BoundingBox="0 0 20 10" RotationAngle="0" PNG="${hex(PNG)}"`))));
-    expect(pictureOf(document, "70").rotation).toBe(0);
-  });
-
-  it("a box at least one page unit wide and high is shown", () => {
-    const document = requireDocument(openChemDraftPayload(cdxml(embedded("70", `BoundingBox="100 100 100.75 100.75" PNG="${hex(PNG)}"`))));
-    expect(frameOf(pictureOf(document, "70"))).toEqual(frame(100, 100, 100.75, 100.75));
-  });
-});
-
-/** A valid PNG of about `bytes` bytes: the 2 x 1 PNG with an ancillary chunk of filler before IEND. */
-function largePng(bytes: number): Uint8Array {
-  const iend = PNG.length - 12;
-  const filler = bytes - PNG.length - 12;
-  const out = new Uint8Array(PNG.length + 12 + filler);
-  out.set(PNG.subarray(0, iend), 0);
-  const view = new DataView(out.buffer);
-  view.setUint32(iend, filler);
-  out.set(ascii("zzZz"), iend + 4);
-  for (let index = 0; index < filler; index += 1) out[iend + 8 + index] = (index * 131) & 0xff;
-  out.set(PNG.subarray(iend), iend + 12 + filler);
-  return out;
-}
-
-describe("no import-time size budget (scope 3)", () => {
-  it("shows every picture of a document whatever their total, each carrying its data once", { timeout: 120_000 }, () => {
-    const pictures = [largePng(7 * 1024 * 1024), largePng(7 * 1024 * 1024 + 3)];
-    const source = cdxml(...pictures.map((png, index) => embedded(String(80 + index), `BoundingBox="0 0 20 10" PNG="${hex(png)}"`)));
-    const now = requireDocument(openChemDraftPayload(source));
-    const before = requireDocument(asRelease(() => openChemDraftPayload(source)));
-    pictures.forEach((png, index) => {
-      expect(pictureOf(now, String(80 + index)).data.image?.dataBase64).toBe(Buffer.from(png).toString("base64"));
+  it("hex text with too many uneven white space runs stays a placeholder", () => {
+    const digits = hexUpper(png({ filler: 20_000 }));
+    let text = "";
+    for (let at = 0, step = 1; at < digits.length; at += step, step = step % 3 + 1) text += digits.slice(at, at + step) + " ";
+    expect(text.split(" ").length).toBeGreaterThan(4096);
+    expect(readEmbeddedPicture({ BoundingBox: "0 0 20 10", PNG: text })).toEqual({
+      reason: "its PNG hex text is broken by white space in a way ChemDraft cannot keep exactly beside a picture"
     });
-    // ChemDraft data: release's (each object's source element, hex text included) plus each
-    // picture's data once, as base64, and nothing else of size.
-    const extra = exportDocumentToCdxml(now).contents.length - exportDocumentToCdxml(before).contents.length;
-    const once = pictures.reduce((total, png) => total + Math.ceil(png.length / 3) * 4, 0);
-    // The native document is stored base64url-encoded in the file: 4 characters per 3.
-    expect(extra).toBeGreaterThan(once * 4 / 3 - 4096);
-    expect(extra).toBeLessThan(once * 4 / 3 + 4096);
+    // Evenly broken text, however many lines, is kept.
+    expect(readEmbeddedPicture({ BoundingBox: "0 0 20 10", PNG: digits.replace(/(.{2})/g, "$1\n") })).toHaveProperty("picture");
+  });
+
+  it("a JPEG whose SVG form would pass the 20 MiB picture-source limit stays a placeholder that names the limit", { timeout: 60_000 }, () => {
+    // About 15.8 MiB of scan data: its SVG form (base64, 4 characters per 3 bytes) passes 20 MiB.
+    const scan = new Uint8Array(Math.ceil(MAX_EMBEDDED_JPEG_PICTURE_CHARS * 3 / 4) + 256 * 1024).fill(0x55);
+    const bytes = Uint8Array.from([0xff, 0xd8, ...JFIF, ...DQT, ...SOF0, ...DHT, ...SOS]);
+    const large = new Uint8Array(bytes.length + scan.length + EOI.length);
+    large.set(bytes);
+    large.set(scan, bytes.length);
+    large.set(EOI, bytes.length + scan.length);
+    const result = readEmbeddedPicture({ BoundingBox: "0 0 20 10", JPEG: Buffer.from(large).toString("hex") });
+    expect(result && "reason" in result && result.reason).toMatch(/^its JPEG data is over the 20 MiB picture-source limit \(ChemDraft stores a JPEG picture as SVG text of at most 20 MiB; this one would take 20\.3 MiB\)$/);
+    // Just under it is shown.
+    const under = new Uint8Array(Math.floor(MAX_EMBEDDED_JPEG_PICTURE_CHARS * 3 / 4) - 4096).fill(0x55);
+    const small = Uint8Array.from([...bytes, ...under, ...EOI]);
+    expect(readEmbeddedPicture({ BoundingBox: "0 0 20 10", JPEG: hexLower(small) })).toHaveProperty("picture");
+  });
+
+  it("reports the CMYK warning through the importer in the words asked for", () => {
+    const result = open(releaseCase("not shown: CMYK JPEG"));
+    expect(result.warnings.find(warning => warning.code === "cdxml.embedded_picture_not_shown")?.message)
+      .toBe("CDXML embedded object 70 is kept as a placeholder box: CMYK JPEG pictures are kept but not shown.");
+  });
+
+  it("accepts a progressive JPEG whose AC tables come between its scans, and an arithmetic-coded frame needs no Huffman tables", () => {
+    const progressive = jpegOf(JFIF, DQT, segment(0xc2, [8, 0, 2, 0, 3, 1, 1, 0x11, 0]),
+      segment(0xc4, [0x00, 0, 1, ...Array.from({ length: 14 }, () => 0), 0]), segment(0xda, [1, 1, 0x00, 0, 0, 0]),
+      SCAN, segment(0xc4, [0x10, 0, 1, ...Array.from({ length: 14 }, () => 0), 0]), segment(0xda, [1, 1, 0x00, 1, 63, 0]));
+    expect(readEmbeddedPicture({ BoundingBox: "0 0 20 10", JPEG: hexUpper(progressive) })).toHaveProperty("picture");
+    // Arithmetic coding: past the table checks, refused as a frame export cannot embed.
+    const arithmetic = jpegOf(JFIF, DQT, segment(0xc9, [8, 0, 2, 0, 3, 1, 1, 0x11, 0]), segment(0xda, [1, 1, 0x00, 0, 63, 0]));
+    const result = readEmbeddedPicture({ BoundingBox: "0 0 20 10", JPEG: hexUpper(arithmetic) });
+    expect(result && "reason" in result && result.reason).toMatch(/it is not an 8-bit greyscale or colour baseline or progressive JPEG/);
   });
 });
 
-/** The CDXML of every ChemDraft data tag blanked: what is left is the visible layer, byte for byte. */
-function visibleCdxml(contents: string): string {
-  return contents.replace(/(<objecttag Name="org\.chemdraft\/[^"]*" Persistent="yes" TagType="String" Value=")[^"]*"/g, '$1"');
+/** A valid PNG of exactly `bytes` bytes: a small one with an ancillary chunk of filler before IEND. */
+function pngOfSize(bytes: number): Uint8Array {
+  return png({ width: 2, height: 1, filler: bytes - png().length - 12 });
 }
 
-/** The CDX without its ChemDraft data envelope, written again: its visible layer. */
-function visibleCdx(bytes: Uint8Array): Uint8Array {
-  const root = readCdx(bytes);
-  expect(root.attrs[CDX_NATIVE_ENVELOPE_ATTRIBUTE]).toBeDefined();
-  delete root.attrs[CDX_NATIVE_ENVELOPE_ATTRIBUTE];
-  return writeCdx(root);
-}
+describe("a shown picture's bytes are stored once, so saves are smaller than release's (scope 3)", () => {
+  it("an N-byte PNG: ChemDraft data holds it once, as base64; the .chemdraft and CDX saves stay below release's", { timeout: 120_000 }, () => {
+    const n = 3 * 1024 * 1024;
+    const bytes = pngOfSize(n);
+    expect(bytes.length).toBe(n);
+    const document = requireDocument(openChemDraftPayload(cdxml(embedded("80", `BoundingBox="0 0 20 10" PNG="${hexUpper(bytes)}"`))));
+    expect(pictureOf(document, "80").data.image?.dataBase64).toBe(Buffer.from(bytes).toString("base64"));
+    // The native document: the picture once (4 characters per 3 bytes) and the small rest.
+    const nativeDocument = serializeDocument(document).length;
+    expect(nativeDocument).toBeLessThanOrEqual(1.4 * n + 64 * 1024);
+    // Release kept the hex text (2 characters a byte) in the placeholder's raw, in both.
+    expect(nativeDocument).toBeLessThan(2 * n);
+    // A .chemdraft file is CDXML whose ChemDraft data is the native document as base64url (4 per 3):
+    // release's formula is 4/3 of 2N; this is 4/3 of the 4/3 N above.
+    const chemdraft = exportDocumentToCdxml(document).contents.length;
+    expect(chemdraft).toBeLessThanOrEqual(4 / 3 * (1.4 * n + 64 * 1024));
+    expect(chemdraft).toBeLessThan(4 / 3 * 2 * n);
+    const cdx = exportDocumentToCdx(document, { embedNativePayload: true }).bytes.length;
+    expect(cdx).toBeLessThan(4 / 3 * 2 * n);
+  });
+
+  it("shows every picture of a document whatever their total, each stored once", { timeout: 120_000 }, () => {
+    const pictures = [pngOfSize(7 * 1024 * 1024), pngOfSize(7 * 1024 * 1024 + 3)];
+    const source = cdxml(...pictures.map((bytes, index) => embedded(String(80 + index), `BoundingBox="0 0 20 10" PNG="${hexUpper(bytes)}"`)));
+    const document = requireDocument(openChemDraftPayload(source));
+    pictures.forEach((bytes, index) => {
+      expect(pictureOf(document, String(80 + index)).data.image?.dataBase64).toBe(Buffer.from(bytes).toString("base64"));
+    });
+    const once = pictures.reduce((total, bytes) => total + Math.ceil(bytes.length / 3) * 4, 0);
+    expect(serializeDocument(document).length).toBeLessThan(once + 64 * 1024);
+  });
+});
 
 describe("visible CDX and CDXML export is byte-for-byte release's (scope 2)", () => {
-  const png = `PNG="${hex(PNG)}"`;
-  const caption = (id: string, x: number, text: string) =>
-    `<t id="${id}" p="${x} 300" BoundingBox="${x} 290 ${x + 40} 302"><s font="3" size="10" face="0">${text}</s></t>`;
-  const fixtures: Record<string, string> = {
-    png: cdxml(embedded("40", `BoundingBox="100 120 160 150" ${png}`)),
-    jpeg: cdxml(embedded("50", `BoundingBox="10 20 40 65" JPEG="${hex(jpeg(exif(6)))}"`)),
-    unknown: cdxml(embedded("60", 'BoundingBox="100 120 160 150" EnhancedMetafile="01000000"')),
-    "nested group": cdxml(`<group id="1"><group id="2">${embedded("40", `BoundingBox="100 120 160 150" ${png}`)}${caption("3", 100, "Fig. 1")}</group>`
-      + `${embedded("41", `BoundingBox="200 120 260 150" JPEG="${hex(JPEG)}"`)}</group>`),
-    caption: cdxml(caption("10", 50, "Caption"), embedded("11", `BoundingBox="50 310 110 340" ${png}`)),
-    "everything at once": cdxml(
-      `<fragment id="5"><n id="6" p="300 100"/><n id="7" p="314 100"/><b id="8" B="6" E="7"/></fragment>`,
-      embedded("40", `BoundingBox="100 120 160 150" ${png}`),
-      embedded("50", `BoundingBox="10 20 40 65" JPEG="${hex(jpeg(exif(3)))}"`),
-      embedded("60", 'BoundingBox="400 400 460 450" EnhancedMetafile="01000000"'),
-      embedded("61", `BoundingBox="400 500 400 550" ${png}`),
-      embedded("62", 'BoundingBox="400 600 460 650" PNG="00"'),
-      `<group id="20">${embedded("21", `BoundingBox="500 120 560 150" ${png}`)}${caption("22", 500, "In a group")}</group>`,
-      caption("30", 50, "Caption"))
-  };
+  it.each(fixture.cases.filter(entry => entry.result.pages !== undefined).map(entry => [entry.name] as const))("%s", (name) => {
+    const entry = releaseCase(name);
+    const now = resultOf(api, entry);
+    expect(now.cdxml).toBe(entry.result.cdxml);
+    expect(now.cdxmlVisible).toBe(entry.result.cdxmlVisible);
+    expect(now.cdx).toBe(entry.result.cdx);
+    expect(now.cdxVisible).toBe(entry.result.cdxVisible);
+  });
 
-  it.each(Object.entries(fixtures))("%s", (_name, source) => {
-    const now = requireDocument(openChemDraftPayload(source));
-    const before = requireDocument(asRelease(() => openChemDraftPayload(source)));
-    // The import is not a no-op: at least one object differs between the two (except the unknown object alone).
-    if (_name !== "unknown") expect(JSON.stringify(now.pages)).not.toBe(JSON.stringify(before.pages));
-
-    expect(exportDocumentToCdxml(now, { embedNativePayload: false }).contents)
-      .toBe(exportDocumentToCdxml(before, { embedNativePayload: false }).contents);
-    expect(visibleCdxml(exportDocumentToCdxml(now).contents)).toBe(visibleCdxml(exportDocumentToCdxml(before).contents));
-    expect(Buffer.from(exportDocumentToCdx(now).bytes).equals(Buffer.from(exportDocumentToCdx(before).bytes))).toBe(true);
-    expect(Buffer.from(visibleCdx(exportDocumentToCdx(now, { embedNativePayload: true }).bytes))
-      .equals(Buffer.from(visibleCdx(exportDocumentToCdx(before, { embedNativePayload: true }).bytes)))).toBe(true);
+  it("the cases include shown pictures, so the comparison is not of identical imports", () => {
+    const shownNow = fixture.cases.filter(entry => entry.result.pages !== undefined && JSON.stringify(requireDocument(open(entry)).pages) !== entry.result.pages);
+    expect(shownNow.length).toBeGreaterThanOrEqual(10);
   });
 });

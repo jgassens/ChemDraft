@@ -62,8 +62,10 @@ export {
   type ReactionStepAtomMapResolution, type ReactionStepAtomRef
 } from "./reactionAtomMaps";
 import { cdxmlLimits } from "./cdxmlLimits";
-import { readEmbeddedPicture, type EmbeddedPicture } from "./embeddedPictures";
-export { MAX_EMBEDDED_JPEG_PICTURE_CHARS } from "./embeddedPictures";
+import {
+  EMBEDDED_PICTURE_DATA_MARKER, embeddedPictureSourceText, readEmbeddedPicture, type EmbeddedPicture, type EmbeddedPictureSource
+} from "./embeddedPictures";
+export { EMBEDDED_PICTURE_DATA_MARKER, MAX_EMBEDDED_JPEG_PICTURE_CHARS, type EmbeddedPictureSource } from "./embeddedPictures";
 import { addImportedRadicalMarks } from "./importedRadicalMarks";
 import { isStandardAtomRadicalMark, standardRadicalMarkPageIndex, type StandardRadicalMarkPageIndex } from "./standardRadicalMarks";
 import { equalPrintMargins, fitPageSetup, importPageSetup, pagePrintMargins, type VisiblePageSetup } from "./pageSetup";
@@ -6628,11 +6630,14 @@ function unknownCompatibilityObjectFrame(element: XmlElementView): { x: number; 
 
 /**
  * A ChemDraft picture for an embedded object whose PNG or JPEG `readEmbeddedPicture` accepted, at the
- * frame the object's placeholder box would have had. The whole source element is kept in
- * `compatibility.unknown.cdxmlEmbeddedObject`, the same element a placeholder keeps in `raw`, so
- * ChemDraft data holds everything the file had (its other picture formats, attributes and children)
- * byte for byte. Export writes nothing new for it: it is a picture like any other, kept in ChemDraft
- * data only (`exportGraphicObject`), with the same source id the placeholder had.
+ * frame the object's placeholder box would have had. The source element is kept in
+ * `compatibility.unknown.cdxmlEmbeddedObject`, the element a placeholder keeps in `raw`, with one
+ * change: its picture text (the PNG or JPEG attribute) is `EMBEDDED_PICTURE_DATA_MARKER`, because the
+ * picture's bytes are already the picture's own data, and `cdxmlEmbeddedPictureSource` holds what
+ * rebuilds that text exactly from them (`embeddedObjectSourceElement`). So the picture's bytes are
+ * stored once, and ChemDraft data still holds everything the file had (its other picture formats,
+ * attributes and children). Export writes nothing new for it: it is a picture like any other, kept in
+ * ChemDraft data only (`exportGraphicObject`), with the same source id the placeholder had.
  */
 function importEmbeddedPicture(
   element: XmlElementView,
@@ -6652,8 +6657,34 @@ function importEmbeddedPicture(
       sourceFormat: "cdxml",
       originalId: element.attributes.id,
       warnings: [],
-      unknown: { cdxmlEmbeddedObject: element }
+      unknown: {
+        cdxmlEmbeddedObject: { ...element, attributes: { ...element.attributes, [picture.source.attribute]: EMBEDDED_PICTURE_DATA_MARKER } },
+        cdxmlEmbeddedPictureSource: picture.source
+      }
     }
+  };
+}
+
+/**
+ * The source element of a picture opened from a CDX or CDXML embedded object, exactly as the file
+ * held it (the element release keeps in a placeholder's `raw`): the kept element with its picture
+ * text rebuilt from the picture's bytes. Undefined for any other object, and for a picture whose data
+ * is no longer the bytes the file held (replaced since) or whose kept record is damaged. Never throws.
+ */
+export function embeddedObjectSourceElement(object: DocumentObject): XmlElementView | undefined {
+  if (object.type !== "graphic" || object.graphicKind !== "image" || !object.data.image) return undefined;
+  const kept = object.compatibility?.unknown.cdxmlEmbeddedObject;
+  const source = object.compatibility?.unknown.cdxmlEmbeddedPictureSource;
+  if (!isRecord(kept) || typeof kept.name !== "string" || !Array.isArray(kept.children) || !isRecord(kept.attributes)) return undefined;
+  if (!isRecord(source) || (source.attribute !== "PNG" && source.attribute !== "JPEG")) return undefined;
+  const attributes = kept.attributes as Record<string, unknown>;
+  if (attributes[source.attribute] !== EMBEDDED_PICTURE_DATA_MARKER) return undefined;
+  const text = embeddedPictureSourceText(object.data.image, source as unknown as EmbeddedPictureSource);
+  if (text === undefined) return undefined;
+  return {
+    name: kept.name,
+    children: kept.children as OrderedXmlTree,
+    attributes: { ...(attributes as Record<string, string>), [source.attribute]: text }
   };
 }
 
