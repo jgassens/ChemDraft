@@ -21,11 +21,13 @@ import { SESSION_FAMILY_MACHINE_REFS, SESSION_FAMILY_REFS } from "./families";
  * declaration `MainWindow` whose slot type has a field `pointerId` or `startDocument`. The slot type is
  * the type argument; else, when the one argument is the first name of `const [x, ...] = useState<T>(...)`
  * in that body, `T`; else none. Fields are those of the value type as instantiated: a type literal's own
- * property names; a union's, intersection's or parenthesized type's members together; `Pick<T, K>`:
- * `K`'s string literals; `Omit<T, K>`: `T`'s less those; `Partial`, `Required`, `Readonly` or
+ * property names (literal-valued computed names included); a union's, intersection's or parenthesized
+ * type's members together; `Pick<T, K>`: `K`'s string literals; `Omit<T, K>`: `T`'s less those (a key
+ * alias resolves where it is declared, its parameters bound); `Partial`, `Required`, `Readonly` or
  * `NonNullable` of `T`: `T`'s; another reference: its declaration's, type parameters bound to the
  * arguments, found in the joined source (interfaces: members and identifier heritage) or, for a name
- * imported from a relative path, in that module. Other library or package types, and anything else,
+ * imported from a relative path (`./x.js` is `x.ts` or `x.tsx`; named or default), through that module's
+ * exports (merged interfaces there count together). Other library or package types, and anything else,
  * have none. This covers these declaration forms, not every type.
  */
 
@@ -79,23 +81,29 @@ const named = (node: ts.Node | undefined, name: string): boolean =>
 const callNamed = (node: ts.Node | undefined, name: string): node is ts.CallExpression =>
   !!node && ts.isCallExpression(node) && named(node.expression, name) && !node.questionDotToken;
 
+type TypeDeclaration = ts.TypeAliasDeclaration | ts.InterfaceDeclaration;
+
 /** One parsed file a type is looked up in: the joined source, or a relatively imported module. */
 interface ModuleScope {
   tree: ts.SourceFile;
+  /** Its absolute path; a placeholder for the joined source. */
+  file: string;
   /** The folder its relative imports resolve against. */
   folder: string;
-  declarations: Map<string, (ts.TypeAliasDeclaration | ts.InterfaceDeclaration)[]>;
+  /** The joined main-window source, where a name declared twice is an error. */
+  joined: boolean;
+  declarations: Map<string, TypeDeclaration[]>;
 }
 
-function moduleScope(tree: ts.SourceFile, folder: string): ModuleScope {
-  const declarations = new Map<string, (ts.TypeAliasDeclaration | ts.InterfaceDeclaration)[]>();
-  for (const declaration of nodes(tree, (node): node is ts.TypeAliasDeclaration | ts.InterfaceDeclaration =>
+function moduleScope(tree: ts.SourceFile, file: string, folder: string, joined: boolean): ModuleScope {
+  const declarations = new Map<string, TypeDeclaration[]>();
+  for (const declaration of nodes(tree, (node): node is TypeDeclaration =>
     ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node))) {
     const list = declarations.get(declaration.name.text);
     if (list) list.push(declaration);
     else declarations.set(declaration.name.text, [declaration]);
   }
-  return { tree, folder, declarations };
+  return { tree, file, folder, joined, declarations };
 }
 
 /** A type argument bound to a type parameter, resolved where it was written. */
@@ -111,24 +119,52 @@ interface Context {
   visiting: ReadonlySet<ts.Node>;
   /** Modules read for this resolution, by absolute path. */
   modules: Map<string, ModuleScope | undefined>;
+  /** A module's text by absolute path, or undefined when there is no such file. */
+  read: (file: string) => string | undefined;
+}
+
+/** A type name's declarations (one, or the parts of a merged interface) and the module they are in. */
+interface Resolved {
+  declarations: readonly TypeDeclaration[];
+  scope: ModuleScope;
 }
 
 const UNWRAPPING = new Set(["Partial", "Required", "Readonly", "NonNullable"]);
 
-function memberNames(members: ts.NodeArray<ts.TypeElement>): string[] {
-  return members.flatMap(member => (ts.isPropertySignature(member) || ts.isMethodSignature(member)) &&
-    (ts.isIdentifier(member.name) || ts.isStringLiteral(member.name) || ts.isNumericLiteral(member.name))
-    ? [member.name.text] : []);
+/** A member's name: an identifier, a string or numeric literal, or a computed name holding one. */
+function memberName(name: ts.PropertyName): string | undefined {
+  if (ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isNumericLiteral(name)) return name.text;
+  if (ts.isComputedPropertyName(name) && (ts.isStringLiteralLike(name.expression) || ts.isNumericLiteral(name.expression))) {
+    return name.expression.text;
+  }
+  return undefined;
 }
 
-/** The string literals of a key type: a literal, a union of them, or a type parameter bound to one. */
+function memberNames(members: ts.NodeArray<ts.TypeElement>): string[] {
+  return members.flatMap(member => {
+    const name = (ts.isPropertySignature(member) || ts.isMethodSignature(member)) ? memberName(member.name) : undefined;
+    return name === undefined ? [] : [name];
+  });
+}
+
+/**
+ * The string literals of a key type: a literal, a union of them, a type parameter bound to one, or a
+ * type alias of one, resolved where it is declared with its own parameters bound.
+ */
 function stringLiterals(type: ts.TypeNode, context: Context): string[] {
   if (ts.isParenthesizedTypeNode(type)) return stringLiterals(type.type, context);
   if (ts.isLiteralTypeNode(type) && ts.isStringLiteral(type.literal)) return [type.literal.text];
   if (ts.isUnionTypeNode(type)) return type.types.flatMap(member => stringLiterals(member, context));
-  if (ts.isTypeReferenceNode(type) && ts.isIdentifier(type.typeName) && context.env.has(type.typeName.text)) {
-    const binding = context.env.get(type.typeName.text);
-    return binding ? stringLiterals(binding.node, binding.context) : [];
+  if (ts.isTypeReferenceNode(type) && ts.isIdentifier(type.typeName)) {
+    const name = type.typeName.text;
+    if (context.env.has(name)) {
+      const binding = context.env.get(name);
+      return binding ? stringLiterals(binding.node, binding.context) : [];
+    }
+    const resolved = resolveName(name, context);
+    const alias = resolved?.declarations.length === 1 ? resolved.declarations[0] : undefined;
+    if (!resolved || !alias || !ts.isTypeAliasDeclaration(alias) || context.visiting.has(alias)) return [];
+    return stringLiterals(alias.type, bound(resolved, alias, type.typeArguments ?? [], context));
   }
   return [];
 }
@@ -156,39 +192,56 @@ function referenceFields(name: string, args: readonly ts.TypeNode[], context: Co
     return new Set([...fieldsOf(args[0]!, context)].filter(field => !omitted.has(field)));
   }
   if (UNWRAPPING.has(name) && args.length === 1) return fieldsOf(args[0]!, context);
-  const found = declarationIn(context.scope, name);
-  if (found) return declarationFields(found, args, context, context.scope);
-  const imported = importedDeclaration(context.scope, name, context);
-  if (imported) return declarationFields(imported.declaration, args, context, imported.scope);
-  return new Set();
+  const resolved = resolveName(name, context);
+  return resolved ? declarationFields(resolved, args, context) : new Set();
 }
 
-function declarationIn(scope: ModuleScope, name: string): ts.TypeAliasDeclaration | ts.InterfaceDeclaration | undefined {
-  const found = scope.declarations.get(name) ?? [];
-  if (found.length > 1) throw new Error(`slot type ${name} is declared ${found.length} times`);
-  return found[0];
+/** A name as seen from `context`: declared in its module, else imported there from a relative path. */
+function resolveName(name: string, context: Context): Resolved | undefined {
+  const local = context.scope.declarations.get(name);
+  if (local) return { declarations: checked(context.scope, name, local), scope: context.scope };
+  return importedDeclaration(context.scope, name, context);
 }
 
-function declarationFields(
-  declaration: ts.TypeAliasDeclaration | ts.InterfaceDeclaration,
-  args: readonly ts.TypeNode[],
-  argContext: Context,
-  scope: ModuleScope
-): Set<string> {
-  if (argContext.visiting.has(declaration)) return new Set();
+/**
+ * Two or more declarations of a name: an error in the joined source; in an imported module, the parts
+ * of a merged interface, which TypeScript allows.
+ */
+function checked(scope: ModuleScope, name: string, found: readonly TypeDeclaration[]): readonly TypeDeclaration[] {
+  if (found.length > 1 && (scope.joined || !found.every(ts.isInterfaceDeclaration))) {
+    throw new Error(`slot type ${name} is declared ${found.length} times`);
+  }
+  return found;
+}
+
+/** The context a declaration's body is read in: its own module, its type parameters bound to `args`. */
+function bound(resolved: Resolved, declaration: TypeDeclaration, args: readonly ts.TypeNode[], argContext: Context): Context {
   const env = new Map<string, Binding | undefined>();
-  const context: Context = { scope, env, visiting: new Set([...argContext.visiting, declaration]), modules: argContext.modules };
+  const context: Context = { ...argContext, scope: resolved.scope, env,
+    visiting: new Set([...argContext.visiting, ...resolved.declarations]) };
   (declaration.typeParameters ?? []).forEach((parameter, index) => {
     const arg = args[index];
     env.set(parameter.name.text, arg ? { node: arg, context: argContext }
       : parameter.default ? { node: parameter.default, context } : undefined);
   });
-  if (ts.isTypeAliasDeclaration(declaration)) return fieldsOf(declaration.type, context);
-  const fields = new Set(memberNames(declaration.members));
-  for (const clause of declaration.heritageClauses ?? []) {
-    for (const heritage of clause.types) {
-      if (!ts.isIdentifier(heritage.expression)) continue;
-      for (const field of referenceFields(heritage.expression.text, heritage.typeArguments ?? [], context)) fields.add(field);
+  return context;
+}
+
+function declarationFields(resolved: Resolved, args: readonly ts.TypeNode[], argContext: Context): Set<string> {
+  if (resolved.declarations.some(declaration => argContext.visiting.has(declaration))) return new Set();
+  const fields = new Set<string>();
+  for (const declaration of resolved.declarations) {
+    const context = bound(resolved, declaration, args, argContext);
+    if (ts.isTypeAliasDeclaration(declaration)) {
+      for (const field of fieldsOf(declaration.type, context)) fields.add(field);
+      continue;
+    }
+    for (const field of memberNames(declaration.members)) fields.add(field);
+    for (const clause of declaration.heritageClauses ?? []) {
+      for (const heritage of clause.types) {
+        if (!ts.isIdentifier(heritage.expression)) continue;
+        for (const field of referenceFields(heritage.expression.text, heritage.typeArguments ?? [], context)) fields.add(field);
+      }
     }
   }
   return fields;
@@ -196,48 +249,82 @@ function declarationFields(
 
 const isRelative = (specifier: string) => specifier.startsWith("./") || specifier.startsWith("../");
 
+const hasModifier = (node: ts.Node, kind: ts.SyntaxKind): boolean =>
+  ts.canHaveModifiers(node) && (ts.getModifiers(node) ?? []).some(modifier => modifier.kind === kind);
+
+/** A relative specifier's module: `./x.js` is `x.ts` or `x.tsx`, as TypeScript resolves it. */
 function readModule(folder: string, specifier: string, context: Context): ModuleScope | undefined {
   const base = path.resolve(folder, ...specifier.split("/"));
-  const candidates = /\.tsx?$/.test(base) ? [base] : [`${base}.ts`, `${base}.tsx`,
-    path.join(base, "index.ts"), path.join(base, "index.tsx")];
-  const file = candidates.find(candidate => existsSync(candidate) && statSync(candidate).isFile());
+  const candidates = /\.js$/.test(base) ? [base.replace(/\.js$/, ".ts"), base.replace(/\.js$/, ".tsx")]
+    : /\.tsx?$/.test(base) ? [base]
+      : [`${base}.ts`, `${base}.tsx`, path.join(base, "index.ts"), path.join(base, "index.tsx")];
+  const file = candidates.find(candidate => context.read(candidate) !== undefined);
   if (!file) return undefined;
   if (!context.modules.has(file)) {
     const kind = file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
-    context.modules.set(file, moduleScope(parse(path.basename(file), readFileSync(file, "utf8"), kind), path.dirname(file)));
+    context.modules.set(file, moduleScope(parse(path.basename(file), context.read(file)!, kind), file, path.dirname(file), false));
   }
   return context.modules.get(file);
 }
 
-/** The declaration a relative import names, read from that module (following its re-exports). */
-function importedDeclaration(scope: ModuleScope, name: string, context: Context, seen = new Set<ModuleScope>()):
-  { declaration: ts.TypeAliasDeclaration | ts.InterfaceDeclaration; scope: ModuleScope } | undefined {
+/** The declaration a relative import names (a named or a default import), read through that module's exports. */
+function importedDeclaration(scope: ModuleScope, name: string, context: Context, seen = new Set<string>()): Resolved | undefined {
   for (const statement of scope.tree.statements) {
     if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) continue;
-    const bindings = statement.importClause?.namedBindings;
-    if (!bindings || !ts.isNamedImports(bindings)) continue;
-    const element = bindings.elements.find(item => item.name.text === name);
-    if (!element || !isRelative(statement.moduleSpecifier.text)) continue;
+    const clause = statement.importClause;
+    let exported: string | undefined;
+    if (clause?.name?.text === name) exported = "default";
+    else if (clause?.namedBindings && ts.isNamedImports(clause.namedBindings)) {
+      const element = clause.namedBindings.elements.find(item => item.name.text === name);
+      if (element) exported = (element.propertyName ?? element.name).text;
+    }
+    if (exported === undefined || !isRelative(statement.moduleSpecifier.text)) continue;
     const target = readModule(scope.folder, statement.moduleSpecifier.text, context);
-    return target ? exportedDeclaration(target, (element.propertyName ?? element.name).text, context, seen) : undefined;
+    return target ? exportedDeclaration(target, exported, context, seen) : undefined;
   }
   return undefined;
 }
 
-function exportedDeclaration(scope: ModuleScope, name: string, context: Context, seen: Set<ModuleScope>):
-  { declaration: ts.TypeAliasDeclaration | ts.InterfaceDeclaration; scope: ModuleScope } | undefined {
-  if (seen.has(scope)) return undefined;
-  seen.add(scope);
-  const declaration = declarationIn(scope, name);
-  if (declaration) return { declaration, scope };
-  const local = importedDeclaration(scope, name, context, seen);
-  if (local) return local;
+/** A module-level name of `scope`: a top-level declaration, else a name it imports. */
+function topLevelDeclaration(scope: ModuleScope, name: string, context: Context, seen: Set<string>): Resolved | undefined {
+  const own = (scope.declarations.get(name) ?? []).filter(declaration => declaration.parent === scope.tree);
+  if (own.length) return { declarations: checked(scope, name, own), scope };
+  return importedDeclaration(scope, name, context, seen);
+}
+
+/**
+ * What a module exports as `name` ("default" for its default export): an exported declaration, a
+ * local export list (`export { State as DragState }`, `export default State`), or a relative re-export.
+ */
+function exportedDeclaration(scope: ModuleScope, name: string, context: Context, seen: Set<string>): Resolved | undefined {
+  const key = `${scope.file}\n${name}`;
+  if (seen.has(key)) return undefined;
+  seen.add(key);
+  const own = name === "default"
+    ? scope.tree.statements.filter((statement): statement is TypeDeclaration =>
+      (ts.isInterfaceDeclaration(statement) || ts.isTypeAliasDeclaration(statement)) &&
+      hasModifier(statement, ts.SyntaxKind.ExportKeyword) && hasModifier(statement, ts.SyntaxKind.DefaultKeyword))
+    : (scope.declarations.get(name) ?? []).filter(declaration => declaration.parent === scope.tree &&
+      hasModifier(declaration, ts.SyntaxKind.ExportKeyword) && !hasModifier(declaration, ts.SyntaxKind.DefaultKeyword));
+  if (own.length) return { declarations: checked(scope, name, own), scope };
+  for (const statement of scope.tree.statements) {
+    let local: string | undefined;
+    if (ts.isExportDeclaration(statement) && !statement.moduleSpecifier && statement.exportClause &&
+        ts.isNamedExports(statement.exportClause)) {
+      const element = statement.exportClause.elements.find(item => item.name.text === name);
+      if (element) local = (element.propertyName ?? element.name).text;
+    } else if (name === "default" && ts.isExportAssignment(statement) && !statement.isExportEquals &&
+        ts.isIdentifier(statement.expression)) {
+      local = statement.expression.text;
+    }
+    if (local !== undefined) return topLevelDeclaration(scope, local, context, seen);
+  }
   for (const statement of scope.tree.statements) {
     if (!ts.isExportDeclaration(statement) || !statement.moduleSpecifier || !ts.isStringLiteral(statement.moduleSpecifier) ||
         !isRelative(statement.moduleSpecifier.text)) continue;
     const clause = statement.exportClause;
     let original: string | undefined;
-    if (!clause) original = name;
+    if (!clause) original = name === "default" ? undefined : name;
     else if (ts.isNamedExports(clause)) {
       const element = clause.elements.find(item => item.name.text === name);
       original = element ? (element.propertyName ?? element.name).text : undefined;
@@ -250,8 +337,15 @@ function exportedDeclaration(scope: ModuleScope, name: string, context: Context,
   return undefined;
 }
 
-/** Each gesture-shaped `useRef` directly in the body of `MainWindow`, in source order. */
-function gestureShapedRefs(text: string): string[] {
+/** A file's text from disk, or undefined when it is not a file. */
+const readFromDisk = (file: string): string | undefined =>
+  existsSync(file) && statSync(file).isFile() ? readFileSync(file, "utf8") : undefined;
+
+/**
+ * Each gesture-shaped `useRef` directly in the body of `MainWindow`, in source order. `extraModules`
+ * adds modules a mutation row imports, by path relative to apps/desktop/src with "/", ahead of the disk.
+ */
+function gestureShapedRefs(text: string, extraModules: Readonly<Record<string, string>> = {}): string[] {
   const tree = parse("main-window-sources.tsx", text, ts.ScriptKind.TSX);
   const owners = nodes(tree, ts.isFunctionDeclaration).filter(fn => named(fn.name, "MainWindow"));
   if (owners.length !== 1 || !owners[0]!.body) throw new Error(`MainWindow is declared ${owners.length} times`);
@@ -266,11 +360,16 @@ function gestureShapedRefs(text: string): string[] {
     if (first && ts.isBindingElement(first) && ts.isIdentifier(first.name) && callNamed(init, "useState") &&
         init.typeArguments?.length === 1) stateTypes.set(first.name.text, init.typeArguments[0]!);
   }
+  const folder = sourceFolder();
   const context: Context = {
-    scope: moduleScope(tree, sourceFolder()),
+    scope: moduleScope(tree, "<main window sources>", folder, true),
     env: new Map(),
     visiting: new Set(),
-    modules: new Map()
+    modules: new Map(),
+    read: file => {
+      const relative = path.relative(folder, file).split(path.sep).join("/");
+      return Object.hasOwn(extraModules, relative) ? extraModules[relative] : readFromDisk(file);
+    }
   };
   return declarations.flatMap(declaration => {
     const init = declaration.initializer;
@@ -284,8 +383,12 @@ function gestureShapedRefs(text: string): string[] {
   });
 }
 
-function unknownRefs(text: string, exceptions: Readonly<Record<string, string>> = NOT_A_SESSION_SLOT): string[] {
-  return gestureShapedRefs(text).filter(name =>
+function unknownRefs(
+  text: string,
+  exceptions: Readonly<Record<string, string>> = NOT_A_SESSION_SLOT,
+  extraModules: Readonly<Record<string, string>> = {}
+): string[] {
+  return gestureShapedRefs(text, extraModules).filter(name =>
     !FAMILY_REFS.includes(name) && !MACHINE_REFS.includes(name) && !Object.keys(exceptions).includes(name));
 }
 
@@ -316,6 +419,8 @@ const insertBefore = (text: string, anchor: string, line: string): string => rep
 
 const PATH_DRAW = "  const pathArtDrawRef = useRef<PathArtDrawState | null>(null);";
 const PALETTE_MODE = "type PaletteMode = \"floating\" | \"hidden\";";
+const MACHINE_IMPORT = "import { DRAG_THRESHOLDS, initialInteractionState, interactionReducer, type InteractionState } " +
+  "from \"./interaction/machine\";";
 
 const UNKNOWN_SLOT_MESSAGE = "Add the slot's family to SessionFamilyId and SESSION_FAMILY_ORDER, its ref to " +
   "SESSION_FAMILY_REFS, its traits to SESSION_FAMILY_TRAITS and its ref to the interactionSessions binding, " +
@@ -347,6 +452,8 @@ describe("session slot coverage on mutated source", () => {
   it("fails for a new inline-typed pointer slot", () => {
     const mutated = insertBefore(corpus, PATH_DRAW, "  const extraGestureDragRef = useRef<{ pointerId: number } | null>(null);");
     expect(unknownRefs(mutated)).toEqual(["extraGestureDragRef"]);
+    const computed = insertBefore(mutated, PATH_DRAW, "  const extraComputedDragRef = useRef<{ [\"pointerId\"]: number } | null>(null);");
+    expect(unknownRefs(computed)).toEqual(["extraGestureDragRef", "extraComputedDragRef"]);
   });
 
   it("fails for a new slot typed by a named state", () => {
@@ -365,11 +472,22 @@ describe("session slot coverage on mutated source", () => {
     const tape = insertBefore(corpus, PATH_DRAW, "  const extraTapeRef = useRef<Pick<TapeMeasureDragState, \"pointerId\"> | null>(null);");
     const mutated = insertBefore(tape, PATH_DRAW, "  const extraObjectIdRef = useRef<Pick<ObjectDragState, \"objectId\"> | null>(null);");
     expect(unknownRefs(mutated)).toEqual(["extraTapeRef"]);
+    const aliased = insertBefore(mutated, PALETTE_MODE, "type PointerKey = \"pointerId\";");
+    const picked = insertBefore(aliased, PATH_DRAW, "  const extraKeyRef = useRef<Pick<TapeMeasureDragState, PointerKey> | null>(null);");
+    const omitted = insertBefore(picked, PATH_DRAW, "  const extraOmitRef = useRef<Omit<{ pointerId: number }, PointerKey> | null>(null);");
+    expect(unknownRefs(omitted)).toEqual(["extraTapeRef", "extraKeyRef"]);
   });
 
   it("fails for a new slot typed by an imported type", () => {
     const mutated = insertBefore(corpus, PATH_DRAW, "  const extraMachineRef = useRef<InteractionState>(initialInteractionState());");
     expect(unknownRefs(mutated)).toEqual(["extraMachineRef"]);
+  });
+
+  it("fails for a new slot typed by a renamed export imported through a .js specifier", () => {
+    const extraModule = "type State = { pointerId: number };\nexport type { State as ExtraDragState };\n";
+    const imported = insertBefore(corpus, MACHINE_IMPORT, "import type { ExtraDragState } from \"./interaction/extraDragState.js\";");
+    const mutated = insertBefore(imported, PATH_DRAW, "  const extraRenamedRef = useRef<ExtraDragState | null>(null);");
+    expect(unknownRefs(mutated, NOT_A_SESSION_SLOT, { "interaction/extraDragState.ts": extraModule })).toEqual(["extraRenamedRef"]);
   });
 
   it("fails when a family's ref stops looking like a slot", () => {
@@ -390,7 +508,7 @@ describe("session slot coverage on mutated source", () => {
 
   it("throws for a slot type declared twice", () => {
     const mutated = insertBefore(corpus, PALETTE_MODE, "type TapeMeasureDragState = { pointerId: number };");
-    expect(() => gestureShapedRefs(mutated)).toThrow("slot type TapeMeasureDragState is declared 2 times");
+    expect(() => gestureShapedRefs(mutated)).toThrow(/^slot type TapeMeasureDragState is declared 2 times$/);
   });
 
   it("fails for an exception that is a session family", () => {
@@ -412,5 +530,8 @@ describe("session slot coverage on mutated source", () => {
 describe("session slot coverage control", () => {
   it("does not count a pointer id one level down", () => {
     expect(gestureShapedRefs(corpus)).not.toContain("objectDragSaveStatusRef");
+    const promoted = replaceOnce(corpus, "objectDragSaveStatusRef = useRef<{ drag: ObjectDragState; status: string } | undefined>",
+      "objectDragSaveStatusRef = useRef<{ drag: ObjectDragState; status: string; pointerId: number } | undefined>");
+    expect(gestureShapedRefs(promoted)).toContain("objectDragSaveStatusRef");
   });
 });
