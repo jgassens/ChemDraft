@@ -47,6 +47,7 @@ import { validTableDimensions, type TableInsertDimensions } from "./dialogs/inse
 import { doubleBondStereoState, perceivedSpecifiedDoubleBondIds } from "./interaction/doubleBondStereo";
 import { separateProjectedStereoLigands, serializeSpin3dMolfile, type Spin3dStereoIssue, type Spin3dStereoReference } from "./interaction/spin3dStereo";
 import { projectPoint } from "./interaction/rotation3d";
+import { pictureTiltChangeRefusal } from "./interaction/pictureTurn";
 import { loadDrawingSettings } from "./drawingSettings";
 import { marksFollowAtoms, moleculeAtomChemistryChanges, type CommitChemistryPolicy } from "./commitChemistryGuard";
 import type { storedCoordinatesMatchStereo } from "@chemdraft/ocl-adapter";
@@ -3145,6 +3146,8 @@ export function applyDocumentObjectProjectedPlaneTilt(
 
   const nextTiltX = normalizeDocumentObjectProjectedPlaneTiltDegrees(tiltXDegrees) ?? 0;
   const nextTiltY = normalizeDocumentObjectProjectedPlaneTiltDegrees(tiltYDegrees) ?? 0;
+  // A picture is flat: its X/Y tilt only moves toward none (one saved by an earlier build).
+  if (pictureTiltChangeRefusal(object, nextTiltX, nextTiltY)) return document;
   if (
     object.style.tiltXDegrees === nextTiltX &&
     object.style.tiltYDegrees === nextTiltY
