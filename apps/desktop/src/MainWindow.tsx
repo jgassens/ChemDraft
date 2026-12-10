@@ -991,6 +991,7 @@ import { createDocumentFileSave, exportDocumentCdx } from "./documentFileFormats
 import { getDesktopExportFormatDescriptor as getExportFormatDescriptor } from "./desktopExportFormats";
 import { exportDefaultPath, stripExportFileExtension } from "./exportFilename";
 import { recordHistoryEntry } from "./documentHistoryBudget";
+import { ASSISTANT_PARKED_WRITE, DIALOG_PARKED_WRITE, requireParkedTabWrite, writeParkedTabHistory } from "./workspace/parkedTabWrite";
 import { ExportForm, rasterExportFormatForDialogFormat } from "./dialogs/ExportForm";
 import type { ExportDialogState, ExportOptions, ExportPreviewResult, ExportFrame } from "./dialogs/exportOptions";
 import "./dialogs/exportOptions";
@@ -3781,6 +3782,18 @@ export function MainWindow({
     const session = artStylePreviewRef.current ?? moleculeInspectorPreviewRef.current;
     if (session && session.commandKey !== palettePreviewCommandKey(commandId)) settlePalettePreviewRef.current("other command");
   }, []);
+  // For writeParkedTabHistory. Built once: each member reads the refs when called.
+  const parkedTabStore = useMemo(() => ({
+    isShowing: (tabId: string) => tabId === activeDocumentTabIdRef.current,
+    read: (tabId: string) => documentTabSnapshotsRef.current.get(tabId),
+    write: (tabId: string, snapshot: Parameters<typeof documentTabSnapshotsRef.current.set>[1]) => {
+      documentTabSnapshotsRef.current.set(tabId, snapshot);
+    },
+    notifyUserEdit: (tabId: string) => { for (const listener of assistantUserEditListenersRef.current) listener(tabId); },
+    markNonPristine: (tabId: string) => { nonPristineTabsRef.current.add(tabId); },
+    // Trigger the existing autosave of all tabs, without switching the visible drawing.
+    requestAutosave: () => { setDocumentTabs([...documentTabsRef.current]); }
+  }), []);
   const assistantHistoryPort = useMemo<AssistantHistoryPort>(() => {
     const readHistory = (tabId: string): DocumentHistory | undefined => {
       if (!assistantHistoryMountedRef.current || !documentTabsRef.current.some(tab => tab.id === tabId)) return undefined;
@@ -3821,10 +3834,7 @@ export function MainWindow({
         setFileState(fileStateRef.current);
         setSelectedNativeMoleculePart(undefined);
       } else {
-        const snapshot = documentTabSnapshotsRef.current.get(tabId)!;
-        const history = update(snapshot.history);
-        if (history === snapshot.history) return;
-        documentTabSnapshotsRef.current.set(tabId, { ...snapshot, history, parts: [], file: { ...snapshot.file, dirty: true } });
+        requireParkedTabWrite(writeParkedTabHistory(parkedTabStore, tabId, { update }, { parts: [] }, ASSISTANT_PARKED_WRITE));
       }
     };
     const labelled = (document: ChemDraftDocument, label: string, assertFinalDocument?: (document: ChemDraftDocument) => ChemDraftDocument | void) => {
@@ -10745,14 +10755,8 @@ export function MainWindow({
         setSelectedNativeMoleculePart(undefined);
         setStatus(status);
       } else {
-        const snapshot = documentTabSnapshotsRef.current.get(tabId)!;
         const present = prepareDocumentCommit(document, label);
-        for (const listener of assistantUserEditListenersRef.current) listener(tabId);
-        documentTabSnapshotsRef.current.set(tabId, { ...snapshot,
-          history: recordHistoryEntry(snapshot.history, source, present),
-          parts: [], file: { ...snapshot.file, dirty: true }, status });
-        nonPristineTabsRef.current.add(tabId);
-        setDocumentTabs([...documentTabsRef.current]);
+        requireParkedTabWrite(writeParkedTabHistory(parkedTabStore, tabId, { entry: source, present }, { parts: [], status }, DIALOG_PARKED_WRITE));
       }
     }, { consent: new PageEnlargementConsent(shortcutPlatform), isCurrent: () => {
       const latest = assistantHistoryPort.read(tabId);
@@ -10822,15 +10826,9 @@ export function MainWindow({
     if (!snapshot) throw new Error("The originating drawing is unavailable.");
     const present = normalizeCommittedDocument(setDocumentCustomPageSize(snapshot.history.present, size));
     claimDocumentUndoLabel(present, "Set Custom Page Size");
-    for (const listener of assistantUserEditListenersRef.current) listener(tabId);
-    documentTabSnapshotsRef.current.set(tabId, { ...snapshot,
-      history: recordHistoryEntry(snapshot.history, snapshot.history.present, present),
-      file: { ...snapshot.file, dirty: true },
+    requireParkedTabWrite(writeParkedTabHistory(parkedTabStore, tabId, { entry: snapshot.history.present, present }, {
       status: `Page size: custom ${formatPageSizeFieldValue(size.width)} × ${formatPageSizeFieldValue(size.height)} ${pageSizeUnitShortLabel(size.unit)}`
-    });
-    nonPristineTabsRef.current.add(tabId);
-    // Trigger the existing autosave of all tabs, without switching the visible drawing.
-    setDocumentTabs([...documentTabsRef.current]);
+    }, DIALOG_PARKED_WRITE));
   };
   const spacingSourceForTab = (tabId: string): ChemDraftDocument => {
     if (!compoundLayoutsEnabledRef.current) throw new Error("Enable Compound layout tools in Settings");
@@ -10854,7 +10852,6 @@ export function MainWindow({
       setStatus(result.status);
       return;
     }
-    const snapshot = documentTabSnapshotsRef.current.get(tabId)!;
     if (result.document === source) return;
     const present = normalizeCommittedDocument(result.document);
     // The same commit-time chemistry guard as the active tab's funnel; the dialog shows the refusal.
@@ -10862,12 +10859,7 @@ export function MainWindow({
       selectionTransformChemistry("adjust arrangement spacing", result.independentlyMovedMarkIds));
     if (refusal) throw new Error(refusal);
     claimDocumentUndoLabel(present, chargeAssociationUndoLabel(source, present, "Adjust arrangement spacing"));
-    for (const listener of assistantUserEditListenersRef.current) listener(tabId);
-    documentTabSnapshotsRef.current.set(tabId, { ...snapshot,
-      history: recordHistoryEntry(snapshot.history, source, present),
-      file: { ...snapshot.file, dirty: true }, status: result.status });
-    nonPristineTabsRef.current.add(tabId);
-    setDocumentTabs([...documentTabsRef.current]);
+    requireParkedTabWrite(writeParkedTabHistory(parkedTabStore, tabId, { entry: source, present }, { status: result.status }, DIALOG_PARKED_WRITE));
   };
   openArrangementSpacingRef.current = () => {
     if (!isDesktopRuntime()) { setSpacingSource(documentRef.current); return; }
@@ -10914,13 +10906,9 @@ export function MainWindow({
     } else if (snapshot) {
       const present = normalizeCommittedDocument(result.document);
       claimDocumentUndoLabel(present, result.label);
-      for (const listener of assistantUserEditListenersRef.current) listener(tabId);
-      documentTabSnapshotsRef.current.set(tabId, { ...snapshot,
-        history: recordHistoryEntry(snapshot.history, source, present),
-        parts: [{ kind: "atom", ...target.target }],
-        file: { ...snapshot.file, dirty: true }, status: result.status });
-      nonPristineTabsRef.current.add(tabId);
-      setDocumentTabs([...documentTabsRef.current]);
+      requireParkedTabWrite(writeParkedTabHistory(parkedTabStore, tabId, { entry: source, present }, {
+        parts: [{ kind: "atom", ...target.target }], status: result.status
+      }, DIALOG_PARKED_WRITE));
     }
     refreshAtomProblemRef.current(action === "ignore");
   };
@@ -10940,14 +10928,9 @@ export function MainWindow({
       commitDocumentChange(next, "Edit reaction conditions"); setStatus("Reaction conditions saved"); return;
     }
     if (next === current) return;
-    const snapshot = documentTabSnapshotsRef.current.get(tabId)!;
     const present = normalizeCommittedDocument(next);
     claimDocumentUndoLabel(present, "Edit reaction conditions");
-    for (const listener of assistantUserEditListenersRef.current) listener(tabId);
-    documentTabSnapshotsRef.current.set(tabId, { ...snapshot,
-      history: recordHistoryEntry(snapshot.history, current, present),
-      file: { ...snapshot.file, dirty: true }, status: "Reaction conditions saved" });
-    nonPristineTabsRef.current.add(tabId); setDocumentTabs([...documentTabsRef.current]);
+    requireParkedTabWrite(writeParkedTabHistory(parkedTabStore, tabId, { entry: current, present }, { status: "Reaction conditions saved" }, DIALOG_PARKED_WRITE));
   };
   openReactionConditionsRef.current = arrowId => {
     if (!isDesktopRuntime()) return;
