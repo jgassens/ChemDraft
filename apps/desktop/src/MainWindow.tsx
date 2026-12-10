@@ -3568,9 +3568,8 @@ export function MainWindow({
 
       const tabId = activeDocumentTabIdRef.current;
       const preserved = preservedOpenDocumentsRef.current.get(tabId);
-      const selectionOnly = preserved === currentHistory.present &&
+      const selectionOnly = preserved !== undefined &&
         documentContentMatchesExceptSelection(preserved, nextDocument);
-      if (selectionOnly) preservedOpenDocumentsRef.current.set(tabId, nextDocument);
       const present = preserved === nextDocument || selectionOnly
         ? nextDocument : normalizeCommittedDocument(nextDocument);
       // Still the same entry: it keeps the present's label, marked as carried over unless replaced.

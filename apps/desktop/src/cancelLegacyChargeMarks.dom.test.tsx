@@ -33,7 +33,7 @@ vi.mock("./window-manager", async original => ({
 
 const SIGN_CENTER = { x: 272, y: 208 };
 
-type LegacyOptions = { graphic?: "line" | "arrow"; selection?: "molecule" | "graphic" | "none"; smallPage?: boolean };
+type LegacyOptions = { graphic?: "line" | "arrow" | "rectangle"; selection?: "molecule" | "graphic" | "none"; smallPage?: boolean };
 
 function legacyFile(options: LegacyOptions = {}) {
   const fixture = electronMarkDropFixture({ kind: "charge", charge: 1 });
@@ -44,7 +44,7 @@ function legacyFile(options: LegacyOptions = {}) {
   const molecule = dropMolecule(detached);
   const withGraphic = options.graphic
     ? workflow.insertNativeArtGraphicObject(detached, options.graphic === "arrow" ? { x: 250, y: 240 } : { x: 440, y: 390 },
-      options.graphic === "arrow" ? "tool.art.reactionArrow" : "tool.art.line")
+      options.graphic === "arrow" ? "tool.art.reactionArrow" : options.graphic === "rectangle" ? "tool.art.rect" : "tool.art.line")
     : detached;
   const sized = options.smallPage
     ? workflow.setDocumentCustomPageSize(withGraphic, { width: 420, height: 340, unit: "css-px" })
@@ -193,6 +193,26 @@ function graphic(document: ChemDraftDocument): GraphicObject {
   return found;
 }
 
+async function beginRectangleResizeWithSelectAll(host: SessionHost) {
+  host.separatePresses();
+  const object = graphic(host.document());
+  const handle = host.container.querySelector<HTMLElement>('[data-object-resize-corner="bottom-right"]');
+  expect(handle).not.toBeNull();
+  const start = { x: object.x + object.width, y: object.y + object.height };
+  const middle = { x: start.x + 40, y: start.y + 25 };
+  const end = { x: start.x + 80, y: start.y + 50 };
+  const pointerId = 71;
+  await host.pointer(handle!, "pointerdown", start, pointerId);
+  expect(host.captures.owner(pointerId)).toBeDefined();
+  await host.command("edit.selectAll");
+  expect(host.document().selection.objectIds).toHaveLength(host.document().pages[0]!.objects.length);
+  await host.pointerToOwner("pointermove", middle, pointerId);
+  await host.flushFrames();
+  await host.pointerToOwner("pointermove", end, pointerId);
+  await host.flushFrames();
+  return { pointerId, end };
+}
+
 async function pressAndRelease(host: SessionHost, target: EventTarget, point: { x: number; y: number }, pointerId: number,
   before: Baseline, file: LegacyFile) {
   host.separatePresses();
@@ -278,7 +298,39 @@ describe.each(["macos", "windows"] as const)("cancel-normalizes-legacy-charge-ma
     });
   });
 
-  it("label-editor Escape on the older file keeps its charges, canonical SMILES and history", async () => {
+  it("Select All during a held rectangle resize keeps the opened chemistry and history on Escape", async () => {
+    await withOpenedFile(platform, { graphic: "rectangle", selection: "graphic" }, async (host, file) => {
+      const before = await baseline(host, file);
+      const gesture = await beginRectangleResizeWithSelectAll(host);
+      expect(chemistry(host.document(), file).formalCharges[file.oxygenId]).toBe(1);
+      await host.key("Escape", { code: "Escape" });
+      await host.flushFrames();
+      expect(host.captures.owner(gesture.pointerId)).toBeUndefined();
+      await expectCancelUnchanged(host, file, before);
+    });
+  });
+
+  it("release-commit, Undo, then deselect after Select All during a rectangle resize keeps the opened chemistry and history", async () => {
+    await withOpenedFile(platform, { graphic: "rectangle", selection: "graphic" }, async (host, file) => {
+      const opened = await baseline(host, file);
+      const gesture = await beginRectangleResizeWithSelectAll(host);
+      expect(chemistry(host.document(), file).formalCharges[file.oxygenId]).toBe(1);
+      await host.pointerToOwner("pointerup", gesture.end, gesture.pointerId);
+      await host.flushFrames();
+      expect(host.canUndo()).toBe(true);
+      expect(host.dirty()).toBe(true);
+
+      await host.command("edit.undo");
+      expect(host.document()).toBe(opened.document);
+      const before = await baseline(host, file);
+      expect(before.chemistry).toEqual(opened.chemistry);
+      await pressAndRelease(host, host.page(), { x: 740, y: 570 }, 72, before, file);
+      expect(host.document().selection.objectIds).toEqual([]);
+      await expectSelectionGestureUnchanged(host, file, before);
+    });
+  });
+
+  it("label-editor Escape before typing on the older file keeps its charges, canonical SMILES and history", async () => {
     await withOpenedFile(platform, {}, async (host, file) => {
       const before = await baseline(host, file);
       const object = molecule(host.document(), file.moleculeId);
@@ -289,6 +341,31 @@ describe.each(["macos", "windows"] as const)("cancel-normalizes-legacy-charge-ma
       await host.key("Escape", { code: "Escape" });
       expect(host.container.querySelector('[data-atom-label-editor="true"]')).toBeNull();
       await expectSelectionGestureUnchanged(host, file, before);
+    });
+  });
+
+  it("label-editor Escape after typing N charges oxygen without an Undo step | known limit (1.3)", async () => {
+    await withOpenedFile(platform, {}, async (host, file) => {
+      const before = await baseline(host, file);
+      const object = molecule(host.document(), file.moleculeId);
+      await host.command("tool.text");
+      await host.pointer(host.objectElement(object.id), "pointerdown", object.atoms[0]!, 42);
+      const editor = host.container.querySelector<HTMLInputElement>('[data-atom-label-editor="true"]');
+      expect(editor).not.toBeNull();
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(editor!, "N");
+        editor!.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await host.key("Escape", { code: "Escape" });
+      expect(host.container.querySelector('[data-atom-label-editor="true"]')).toBeNull();
+      const after = chemistry(host.document(), file);
+      expect(after.formalCharges).toEqual({ ...before.chemistry.formalCharges, [file.oxygenId]: 1 });
+      expect(after.canonicalSmiles).not.toBe(before.chemistry.canonicalSmiles);
+      expect({ canUndo: host.canUndo(), canRedo: host.canRedo(), dirty: host.dirty() }).toEqual({
+        canUndo: before.canUndo, canRedo: before.canRedo, dirty: before.dirty
+      });
+      expect(await host.historyStacks({ past: before.stacks.past.length, future: before.stacks.future.length }))
+        .toEqual(before.stacks);
     });
   });
 
@@ -374,7 +451,7 @@ describe.each(["macos", "windows"] as const)("cancel-normalizes-legacy-charge-ma
     });
   });
 
-  it("an unselected arrow's Shift-hover resize restores the opened marks at page-fit rollback", async () => {
+  it("an unselected arrow's Shift-hover resize restores the opened marks at page-fit rollback, then commits on keep", async () => {
     await withOpenedFile(platform, { graphic: "arrow", selection: "none", smallPage: true }, async (host, file) => {
       let answer: ((choice: string) => void) | undefined;
       const prompt = vi.fn(() => new Promise<string>(resolve => { answer = resolve; }));
@@ -396,9 +473,23 @@ describe.each(["macos", "windows"] as const)("cancel-normalizes-legacy-charge-ma
         await waitUntil(() => answer !== undefined, "the page-fit question");
         expect(prompt).toHaveBeenCalledOnce();
         await expectSelectionGestureUnchanged(host, file, before);
+        const rolledBack = host.document();
         const respond = answer;
         answer = undefined;
         await act(async () => { respond?.("keep"); await Promise.resolve(); });
+        await host.flushFrames();
+        const afterKeep = host.document();
+        const resized = graphic(afterKeep);
+        expect(resized.width).toBeGreaterThan(object.width);
+        expect(resized.height).toBeGreaterThan(object.height);
+        expect(afterKeep.pages[0]!.layout).toEqual(before.document.pages[0]!.layout);
+        const afterChemistry = chemistry(afterKeep, file);
+        expect(afterChemistry.formalCharges).toEqual({ ...before.chemistry.formalCharges, [file.oxygenId]: 1 });
+        expect(afterChemistry.canonicalSmiles).not.toBe(before.chemistry.canonicalSmiles);
+        expect({ canUndo: host.canUndo(), canRedo: host.canRedo(), dirty: host.dirty() }).toEqual({
+          canUndo: true, canRedo: false, dirty: true
+        });
+        expect(await host.historyStacks({ past: 1, future: 0 })).toEqual({ past: [rolledBack], future: [] });
       } finally {
         answer?.("keep");
         restorePrompt();

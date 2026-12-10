@@ -11,6 +11,7 @@ import {
   setDocumentCustomPageSize,
   toggleDocumentObjectSelection
 } from "./documentWorkflow";
+import { dropMark, dropMolecule, electronMarkDropFixture } from "./testSupport/electronMarkDropFixture";
 
 function drawing() {
   let document = createPhase4Document("Selection-only changes");
@@ -26,11 +27,12 @@ describe("documentContentMatchesExceptSelection", () => {
   it.each(["select", "deselect", "shift-select", "clear"] as const)("accepts %s without comparing the timestamp", operation => {
     const { document, moleculeId, graphicId, pageId } = drawing();
     const selected = selectDocumentObject(document, moleculeId);
+    const shiftSelected = toggleDocumentObjectSelection(selected, pageId, graphicId);
+    const before = operation === "select" ? document : operation === "clear" ? shiftSelected : selected;
     const next = operation === "select" ? selected
-      : operation === "deselect" ? selectDocumentObjects(document, pageId, [])
-        : operation === "shift-select" ? toggleDocumentObjectSelection(selected, pageId, graphicId)
-          : selectDocumentObjects(selected, pageId, []);
-    expect(documentContentMatchesExceptSelection(document, next)).toBe(true);
+      : operation === "shift-select" ? shiftSelected
+        : selectDocumentObjects(before, pageId, []);
+    expect(documentContentMatchesExceptSelection(before, next)).toBe(true);
   });
 
   it("accepts a deep-equal copy whose selection differs", () => {
@@ -43,6 +45,22 @@ describe("documentContentMatchesExceptSelection", () => {
     const { document, moleculeId } = drawing();
     const next = applyPatch(document, { op: "updateObject", objectId: moleculeId, changes: { x: 201 } }, { now: phase4Timestamp });
     expect(documentContentMatchesExceptSelection(document, next)).toBe(false);
+  });
+
+  it.each(["mark", "atom"] as const)("rejects a selection change combined with a %s change", changed => {
+    const fixture = electronMarkDropFixture();
+    const pageId = fixture.document.pages[0]!.id;
+    const before = selectDocumentObjects(fixture.document, pageId, []);
+    const molecule = dropMolecule(before);
+    const contentChanged = applyPatch(before, {
+      op: "updateObject",
+      objectId: changed === "mark" ? dropMark(before).id : molecule.id,
+      changes: changed === "mark" ? { x: dropMark(before).x + 1 } : {
+        atoms: molecule.atoms.map((atom, index) => index === 0 ? { ...atom, x: atom.x + 1 } : atom)
+      }
+    }, { now: phase4Timestamp });
+    const next = selectDocumentObject(contentChanged, molecule.id);
+    expect(documentContentMatchesExceptSelection(before, next)).toBe(false);
   });
 
   it("rejects an object-order change", () => {
