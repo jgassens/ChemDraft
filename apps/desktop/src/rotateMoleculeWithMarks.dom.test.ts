@@ -13,7 +13,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { Molecule } from "openchemlib";
 import {
-  applyPatch, applyPatches, moleculeToMolfileV3000, type ChemDraftDocument, type DocumentObject, type ElectronMarkObject,
+  applyPatch, applyPatches, moleculeToMolfileV3000, serializeDocument, type ChemDraftDocument, type DocumentObject, type ElectronMarkObject,
   type MoleculeAtom, type MoleculeBond, type MoleculeObject, type Point, type TextObject
 } from "@chemdraft/chem-core";
 import { ChemDraftObjectTags, decodeBase64UrlUtf8 } from "@chemdraft/cdx-compat";
@@ -46,6 +46,7 @@ import {
   distantAttachedElectronMarkFixture, dropMark, dropMolecule, electronMarkDropFixture
 } from "./testSupport/electronMarkDropFixture";
 import { installDomRdkitLoader } from "./testSupport/rdkitIdentity";
+import { farFromEveryAtom, nearBenzeneAtom, staleAnchorDrawing } from "./testSupport/staleAnchorDrawing";
 import { PRESERVE_CHEMISTRY, policyChemistryRefusals, preserveChemistry } from "./commitChemistryGuard";
 import { relayoutMolfile2D } from "@chemdraft/ocl-adapter";
 import {
@@ -105,38 +106,6 @@ const rotateAction = (document: ChemDraftDocument) =>
   createLayerActions(document).find(action => action.id === "layout.rotateMolecule")!;
 const REFUSED = { enabled: false, disabledReason: "Select one whole molecule with editable atoms" };
 const ADMITTED = { enabled: true, disabledReason: undefined };
-
-/**
- * Glycine A (its N's mark) and benzene B, with the mark edited the way an opened file can keep it:
- * still anchored to A's N, but not explicitly, and sitting where `place` puts it. The open path keeps
- * stored marks as they are (`preserveElectronMarks`), so the stale anchor survives; the committed
- * assignment resolver, which the rotation cascade follows, decides the mark's real owner.
- */
-function staleAnchorDrawing(spec: NativeElectronMarkSpec, place: (benzene: MoleculeObject) => { x: number; y: number },
-  association: ElectronMarkObject["atomAssociation"] = undefined) {
-  const { document: marked, moleculeId, markId } = markedDrawing(spec, "none");
-  const pageId = marked.pages[0].id;
-  const benzene = workflow.createNativeTemplateMolecule(marked, { x: 500, y: 450 }, "benzene");
-  const withBenzene = applyPatches(marked, [{ op: "addObject", pageId, object: benzene }], { now: phase4Timestamp });
-  const mark = withBenzene.pages[0].objects.find(object => object.id === markId) as ElectronMarkObject;
-  const center = place(withBenzene.pages[0].objects.find(object => object.id === benzene.id) as MoleculeObject);
-  const opened = workflow.normalizeCommittedDocument(applyPatch(withBenzene, { op: "updateObject", objectId: markId,
-    changes: { atomAssociation: association, x: center.x - mark.width / 2, y: center.y - mark.height / 2 } },
-    { now: phase4Timestamp }), { preserveElectronMarks: true });
-  const stored = opened.pages[0].objects.find(object => object.id === markId) as ElectronMarkObject;
-  expect(stored.anchor).toMatchObject({ kind: "atom", objectId: moleculeId });
-  expect(stored.atomAssociation).toBe(association);
-  const select = (ids: string[]) => workflow.selectDocumentObjects(opened, pageId, ids);
-  const owner = workflow.committedElectronMarkAssignments(opened.pages[0]).anchorByMarkId.get(markId);
-  return { document: opened, select, moleculeId, markId, benzeneId: benzene.id, owner };
-}
-
-/** A point 12 below the first benzene atom: inside that atom's association radius, far from A. */
-const nearBenzeneAtom = (benzene: MoleculeObject) => {
-  const atom = transformPointForObject(benzene, benzene.atoms[0]);
-  return { x: atom.x, y: atom.y + 12 };
-};
-const farFromEveryAtom = () => ({ x: 720, y: 60 });
 
 describe.each(["macos", "windows"] as const)("Rotate molecule with the molecule's own marks (%s)", platform => {
   const originalPlatform = Object.getOwnPropertyDescriptor(navigator, "platform");
@@ -450,6 +419,62 @@ describe.each(["macos", "windows"] as const)("Rotate molecule with the molecule'
     expect([alone.style.left, alone.style.top, alone.style.width, alone.style.height])
       .toEqual([layers[0].style.left, layers[0].style.top, layers[0].style.width, layers[0].style.height]);
   });
+
+  /** Opens `drawing` through the window's file input, the real open route (it keeps stored marks). */
+  async function openFile(drawing: ChemDraftDocument) {
+    const input = container.querySelector<HTMLInputElement>('input[aria-label="Open native ChemDraft document"]')!;
+    expect(input).not.toBeNull();
+    const file = new File([serializeDocument(drawing)], "stale-anchor.chemdraft", { type: "application/json" });
+    Object.defineProperty(input, "files", { configurable: true, value: [file] });
+    await act(async () => { input.dispatchEvent(new Event("change", { bubbles: true })); await file.text(); });
+    await act(async () => { await Promise.resolve(); });
+  }
+  const canUndo = () => container.querySelector("main")?.getAttribute("data-can-undo");
+  /** The consistent near stale-anchor drawing: the mark is a plain link to A's N that benzene's first atom owns. */
+  function consistentNearDrawing() {
+    const stale = staleAnchorDrawing({ kind: "charge", charge: 1 }, nearBenzeneAtom, undefined, { consistent: true });
+    const glycine = stale.document.pages[0].objects.find(object => object.id === stale.moleculeId) as MoleculeObject;
+    return { ...stale, nitrogenId: glycine.atoms[7].id };
+  }
+
+  it("refuses Spin 3D of A with the stale-anchored mark it does not carry, opened from a file, and changes nothing", async () => {
+    const { select, moleculeId, markId, nitrogenId } = consistentNearDrawing();
+    await mount(workflow.createPhase4Document("Empty"));
+    await openFile(select([moleculeId, markId]));
+    expect(new Set(snapshot().selection.objectIds)).toEqual(new Set([moleculeId, markId]));
+    const opened = objectById<ElectronMarkObject>(markId);
+    expect(opened.anchor).toEqual({ kind: "atom", objectId: moleculeId, atomId: nitrogenId });
+    expect(opened.atomAssociation).toBeUndefined();
+    const before = window.__CHEMDRAFT_AGENT__!.snapshot();
+    const undoBefore = canUndo();
+
+    await command("structure.spin3d");
+    expect(status()).toBe("Spin 3D cannot keep the selected mark on an atom of this molecule. " +
+      "Deselect the mark, or move it onto one of the molecule's atoms.");
+    expect(container.querySelector("[data-spin3d-overlay]")).toBeNull();
+    const after = window.__CHEMDRAFT_AGENT__!.snapshot();
+    expect(after.document).toEqual(before.document);
+    expect(after.file.dirty).toBe(before.file.dirty);
+    expect(canUndo()).toBe(undoBefore);
+  });
+
+  it("rotates A alone in the same drawing opened from a file, leaves the mark, and undoes it", async () => {
+    const { select, moleculeId, markId } = consistentNearDrawing();
+    await mount(workflow.createPhase4Document("Empty"));
+    await openFile(select([moleculeId]));
+    expect(snapshot().selection.objectIds).toEqual([moleculeId]);
+    const glycineBefore = objectById<MoleculeObject>(moleculeId), markBefore = objectById<ElectronMarkObject>(markId);
+    await command("layout.rotateMolecule");
+    await angle("31");
+    await keep();
+    expect(objectById<MoleculeObject>(moleculeId).atoms).not.toEqual(glycineBefore.atoms);
+    const markAfter = objectById<ElectronMarkObject>(markId);
+    expect([markAfter.x, markAfter.y]).toEqual([markBefore.x, markBefore.y]);
+    expect(canUndo()).toBe("true");
+    await command("edit.undo");
+    expect(objectById<MoleculeObject>(moleculeId).atoms).toEqual(glycineBefore.atoms);
+    expect(status()).toBe("Undid Rotate molecule");
+  });
 });
 
 // 3D clean-up (and the engine pass of 2D Clean Up) carries the cleaned molecule's marks with its
@@ -489,11 +514,11 @@ describe("clean-up of A with a stale-anchored mark that B owns", () => {
 
 // Review claim (1.2.3): a mark lying outside its stored anchor's association radius is moved onto the
 // stored atom by the carry, a silent charge move. Clean-up carries only owned marks (above), so the
-// floating mark is not touched; the Spin 3D rule (`spin3dCarriedElectronMarks`, flatten and its
-// overlay) still prefers the stored anchor, so this checks what the carry does with it and whether
-// the commit funnel's chemistry guard refuses the edit when it does.
-describe("a floating mark still anchored to A, outside every association radius", () => {
-  it.each(markCases.slice(0, 2))("%s: clean-up leaves it; a Spin 3D carry of it is caught by the chemistry guard", (_name, spec) => {
+// floating mark is not touched. Since 1.2.5 (lane M, stage 2) the Spin 3D rule
+// (`spin3dCarriedElectronMarks`, flatten and its overlay) reads such a plain link by its commit owner
+// too, so Spin leaves it where Rotate and clean-up leave it.
+describe("Spin 3D leaves a far plain link where Rotate and clean-up leave it", () => {
+  it.each(markCases.slice(0, 2))("%s: clean-up and the Spin 3D carry both leave it", (_name, spec) => {
     const stale = staleAnchorDrawing(spec, farFromEveryAtom);
     expect(stale.owner).toBeUndefined();
     const before = stale.document;
@@ -509,16 +534,11 @@ describe("a floating mark still anchored to A, outside every association radius"
     expect(cleaned.pages[0].objects.find(object => object.id === stale.markId)).toEqual(markBefore);
     expect(guard(cleaned)).toEqual([]);
 
-    // The Spin 3D rule carries it by its stored anchor: redraw A shifted and see where it goes.
+    // The Spin 3D rule follows the commit owner, which is no atom: redraw A shifted and the carry
+    // has no patch for the mark.
     const redrawn = { ...glycine, atoms: glycine.atoms.map(atom => ({ ...atom, x: atom.x + 15, y: atom.y + 10 })) };
     const patches = workflow.carriedElectronMarkPatches(page, glycine, redrawn);
-    expect(patches.map(patch => patch.op === "updateObject" && patch.objectId)).toEqual([stale.markId]);
-    const next = applyPatches(before, [{ op: "updateObject", objectId: glycine.id, changes: { atoms: redrawn.atoms } }, ...patches],
-      { now: phase4Timestamp });
-    const carried = next.pages[0].objects.find(object => object.id === stale.markId) as ElectronMarkObject;
-    // It is made explicit on A's atom, so it would put its charge or radical there: the guard refuses.
-    expect(carried.atomAssociation).toBe("explicit");
-    expect(guard(next).length).toBeGreaterThan(0);
+    expect(patches.filter(patch => patch.op === "updateObject" && patch.objectId === stale.markId)).toEqual([]);
   });
 });
 

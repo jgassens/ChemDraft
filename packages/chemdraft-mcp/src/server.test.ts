@@ -27,20 +27,39 @@ import { compositionFromRdkitJson, type RdkitJson } from "../../rdkit-adapter/sr
 import { ensureRdkit, resetRdkitForTesting } from "../../rdkit-adapter/src/conformer";
 import { resetIsoSpecForTesting } from "../../isospec-adapter/src/index";
 import type { CliIo } from "../../chemdraft-cli/src/output";
-import { openChemDraftPayload } from "@chemdraft/cdx-compat";
+import { exportDocumentToCdxml, openChemDraftPayload } from "@chemdraft/cdx-compat";
+import { committedElectronMarkAssignments, nativeElectronMarkAssignments } from "@chemdraft/document-workflow-core";
 import { runRenderDocumentCommand } from "../../chemdraft-cli/src/commands/renderDocument";
+import { loadAgentDocument } from "../../chemdraft-cli/src/documentInput";
 import { NMR_PLUGIN_DIR_ENV, NMR_PLUGIN_ID, runNmrCommand } from "../../chemdraft-cli/src/commands/nmr";
 import { CDXML_STYLE_REFERENCE_ENV, MAX_STYLE_REFERENCE_BYTES } from "../../chemdraft-cli/src/styleReference";
 import { molfileCoordinateScale, nativeBondOrderResolution } from "@chemdraft/layout-engine";
 import { parseMolfileGraph } from "@chemdraft/clipboard-adapter";
 import { metalHydrogenLossCases, preservedRadicalExportCases, radicalExportCases, readAtomStates } from "../../document-workflow-core/test/radicalExportFixtures";
 import { chargeSeparationCases } from "../../document-workflow-core/test/chargeSeparationFixtures";
+import {
+  electronMarkSurfaceAtomFields,
+  electronMarkSurfaceAtomFieldsOf,
+  electronMarkSurfaceCommittedOwners,
+  electronMarkSurfaceDocument,
+  electronMarkSurfacePageIds,
+  electronMarkSurfaceRawOwners,
+  electronMarkSurfaceSmiles
+} from "../../document-workflow-core/test/electronMarkSurfaceFixture";
 
 import {
   createChemDraftMcpServer,
   type ChemDraftMcpDependencies,
   type CliCommand
 } from "./server";
+
+// A pass-through spy on the real exporter: the CLI's import of it resolves to this one module
+// (vitest.config.ts), so the owner cases can see the options it receives, and every other case of
+// this file still gets the real function's result.
+vi.mock("@chemdraft/cdx-compat", async importOriginal => {
+  const actual = await importOriginal<typeof import("@chemdraft/cdx-compat")>();
+  return { ...actual, exportDocumentToCdxml: vi.fn(actual.exportDocumentToCdxml) };
+});
 
 const connections: Array<{ client: Client; server: ReturnType<typeof createChemDraftMcpServer> }> = [];
 
@@ -1129,5 +1148,110 @@ describe("ChemDraft MCP server", () => {
     });
     expect(result.isError).toBe(true);
     expect(JSON.stringify(result.content)).toContain("not a smiles");
+  });
+});
+
+describe("desktop, CLI and MCP agree on electron-mark owners", () => {
+  // apps/desktop/src/electronMarkSurfaceOwner.test.ts pins the desktop answer for the same drawing.
+  type OwnerBatch = typeof committedElectronMarkAssignments;
+
+  /** The batch's pages and maps, and the maps at the codec boundary. */
+  function expectOwnersHandedToCodec(spy: ReturnType<typeof vi.fn<OwnerBatch>>) {
+    expect(spy.mock.calls.map(([page]) => page.id)).toStrictEqual([...electronMarkSurfacePageIds]);
+    const maps = spy.mock.results.map(result => {
+      if (result.type !== "return") throw new Error("The owner batch threw.");
+      return result.value.anchorByMarkId;
+    });
+    expect(maps[0]).toStrictEqual(new Map(electronMarkSurfaceCommittedOwners));
+    // The raw pass on the same page argument still gives `m` to oxygen: the commit rule floats it.
+    expect(nativeElectronMarkAssignments(spy.mock.calls[0]![0]).anchorByMarkId.get("m"))
+      .toStrictEqual(electronMarkSurfaceRawOwners.get("m"));
+    const exports = vi.mocked(exportDocumentToCdxml).mock.calls;
+    expect(exports).toHaveLength(1);
+    const owners = exports[0]![1]?.electronMarkOwners;
+    expect(owners).toHaveLength(2);
+    expect(owners![0]).toBe(maps[0]);
+    expect(owners![1]).toBe(maps[1]);
+  }
+
+  /** One lone-pair graphic whose `<represent>` names oxygen's node: the file's only `Element="8"` node,
+   * which is also the end (`E`) of the one bond in that node's fragment. */
+  function expectLonePairOnOxygen(contents: string) {
+    const descendants = (node: CdxElement): CdxElement[] => [node, ...node.kids.flatMap(descendants)];
+    const all = descendants(cdxElementFromOrderedTree(new XMLParser({ preserveOrder: true,
+      ignoreAttributes: false, attributeNamePrefix: "", trimValues: false }).parse(contents)));
+    const oxygens = all.filter(node => node.name === "n" && node.attrs.Element === "8");
+    expect(oxygens).toHaveLength(1);
+    const oxygenId = oxygens[0]!.attrs.id;
+    expect(oxygenId).toBeTruthy();
+    const fragments = all.filter(node => node.name === "fragment" && node.kids.includes(oxygens[0]!));
+    expect(fragments).toHaveLength(1);
+    const bonds = fragments[0]!.kids.filter(node => node.name === "b");
+    expect(bonds).toHaveLength(1);
+    expect(bonds[0]!.attrs.E).toBe(oxygenId);
+    const graphics = all.filter(node => node.name === "graphic" && node.attrs.SymbolType === "LonePair");
+    expect(graphics).toHaveLength(1);
+    const represents = graphics[0]!.kids.filter(node => node.name === "represent");
+    expect(represents).toHaveLength(1);
+    expect(represents[0]!.attrs.object).toBe(oxygenId);
+  }
+
+  /** The file is the plain exporter's bytes, links the lone pair to oxygen and keeps the atom fields. */
+  async function expectSavedFile(file: string, input: string) {
+    const contents = await readFile(file, "utf8");
+    const loaded = (await loadAgentDocument(input)).document;
+    if (!loaded) throw new Error("The input did not load.");
+    expect(contents).toBe(exportDocumentToCdxml(loaded).contents);
+    expectLonePairOnOxygen(contents);
+    const reopened = openChemDraftPayload(contents).document;
+    if (!reopened) throw new Error("The saved envelope has no native document.");
+    expect(electronMarkSurfaceAtomFieldsOf(reopened)).toStrictEqual(electronMarkSurfaceAtomFields);
+  }
+
+  const smilesOf = (molecules: unknown) => {
+    if (!Array.isArray(molecules)) throw new Error("Expected molecule results.");
+    return Object.fromEntries(molecules.map((row: { objectId: string; canonicalSmiles: string | null }) =>
+      [row.objectId, row.canonicalSmiles]));
+  };
+
+  it("the CLI native save hands each page's commit owners to the codec without changing a byte", async () => {
+    const spy = vi.fn<OwnerBatch>(committedElectronMarkAssignments);
+    vi.mocked(exportDocumentToCdxml).mockClear();
+    const directory = await mkdtemp(join(tmpdir(), "chemdraft-mark-owners-"));
+    temporaryDirectories.push(directory);
+    const input = join(directory, "input.json");
+    await writeFile(input, serializeDocument(electronMarkSurfaceDocument()));
+    const out = join(directory, "owners.chemdraft");
+    const lines: string[] = [];
+    const io: CliIo = { stdout: line => lines.push(line), stderr: () => {} };
+    expect(await runRenderDocumentCommand(["--document", input, "--out", out, "--format", "chemdraft"], io,
+      { committedOwners: spy })).toBe(0);
+    const result = JSON.parse(lines.at(-1)!) as Record<string, unknown>;
+    expect(result.ok).toBe(true);
+    expectOwnersHandedToCodec(spy);
+    await expectSavedFile(out, input);
+    expect(smilesOf(result.molecules)).toStrictEqual(electronMarkSurfaceSmiles);
+  });
+
+  it("the MCP native save hands each page's commit owners to the codec without changing a byte", async () => {
+    const spy = vi.fn<OwnerBatch>(committedElectronMarkAssignments);
+    vi.mocked(exportDocumentToCdxml).mockClear();
+    const outDir = await mkdtemp(join(tmpdir(), "chemdraft-mark-owners-mcp-"));
+    temporaryDirectories.push(outDir);
+    const client = await connect({ commands: {
+      renderDocument: (argv, io) => runRenderDocumentCommand(argv, io, { committedOwners: spy })
+    } });
+    const result = await client.callTool({ name: "render_document", arguments: {
+      documentJson: serializeDocument(electronMarkSurfaceDocument()), format: "chemdraft", outDir } });
+    expect(result.isError, JSON.stringify(result)).not.toBe(true);
+    const payload = jsonPayload(result.content);
+    expect(payload.files).toStrictEqual([expect.any(String)]);
+    const file = (payload.files as string[])[0]!;
+    expectOwnersHandedToCodec(spy);
+    // The server writes the inline document beside its output, in a per-call folder under outDir.
+    const callFolder = relative(outDir, dirname(file));
+    expect(callFolder !== "" && !callFolder.startsWith("..") && !isAbsolute(callFolder), callFolder).toBe(true);
+    await expectSavedFile(file, join(dirname(file), "input.json"));
+    expect(smilesOf(payload.molecules)).toStrictEqual(electronMarkSurfaceSmiles);
   });
 });

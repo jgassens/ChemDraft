@@ -52,7 +52,7 @@ import { importedRingDoubleBondPlacements, measureTextRun, offsetDoubleBondSideT
   textObjectSpansForRendering, transformPointForObject } from "@chemdraft/layout-engine";
 import { bondedElementLabelMeaning, isGenericAtomLabel } from "@chemdraft/template-library";
 import { planMoleculeAtomLabels } from "@chemdraft/layout-engine";
-import { atomDerivedHydrogenCount, nativeBondOrderResolution, nativeElementFromAtomLabel } from "@chemdraft/layout-engine";
+import { atomDerivedHydrogenCount, nativeBondOrderResolution, nativeElementFromAtomLabel, nativeTypedLabelIsAcylium } from "@chemdraft/layout-engine";
 import { sha256Hex, utf8Bytes, utf8String } from "./sha256";
 import { PROPS } from "./cdxTags";
 import { canonicalReactionStepAtomMap, reactionStepAtomMapAttributes, resolveReactionStepAtomMaps } from "./reactionAtomMaps";
@@ -62,6 +62,13 @@ export {
   type ReactionStepAtomMapResolution, type ReactionStepAtomRef
 } from "./reactionAtomMaps";
 import { cdxmlLimits } from "./cdxmlLimits";
+import {
+  EMBEDDED_PICTURE_DATA_MARKER, embeddedPictureCheckBudget, embeddedPictureSourceText, readEmbeddedPicture, type EmbeddedPicture,
+  type EmbeddedPictureCheckBudget, type EmbeddedPictureSource
+} from "./embeddedPictures";
+export {
+  EMBEDDED_PICTURE_CHECK_BUDGET_BYTES, EMBEDDED_PICTURE_DATA_MARKER, MAX_EMBEDDED_JPEG_PICTURE_CHARS, type EmbeddedPictureSource
+} from "./embeddedPictures";
 import { addImportedRadicalMarks } from "./importedRadicalMarks";
 import { isStandardAtomRadicalMark, standardRadicalMarkPageIndex, type StandardRadicalMarkPageIndex } from "./standardRadicalMarks";
 import { equalPrintMargins, fitPageSetup, importPageSetup, pagePrintMargins, type VisiblePageSetup } from "./pageSetup";
@@ -76,7 +83,7 @@ import {
   writeCdx,
   type CdxElement
 } from "./cdxBinary";
-import { abbreviationExpansionIssue, cdxmlAtomChemistry, cdxmlAtomNativeState, elementFromCdxmlAtom, restoreCdxmlAbbreviations } from "./abbreviations";
+import { abbreviationExpansionIssue, cdxmlAtomChemistry, cdxmlAtomNativeState, cdxmlConnectionPointDeclaresAtom, cdxmlLabelNodeTypes, cdxmlNodeIsIsotopicElement, elementFromCdxmlAtom, isCdxmlConnectionPoint, restoreCdxmlAbbreviations } from "./abbreviations";
 import { cdxmlToCssPx, cssPxToCdxml, formatNumber, formatPoint } from "./coordinates";
 import {
   CDXML_FONT_NAME_LIMIT, CDXML_FONT_ENTRY_LIMIT, cdxmlFontEntryChars, cdxmlFontEntryTooLong,
@@ -114,10 +121,18 @@ export interface CdxmlExportOptions {
   creationProgram?: string;
   /** CDXML saves embed by default; interchange CDX explicitly disables this. */
   embedNativePayload?: boolean;
+  /** The commit owner of each electron mark, one mark-id map per page in exported page order. The codec
+   * cannot run the commit rule (document-workflow-core depends on this package), so callers hand it in.
+   * A lone pair's explicit atom link is written for its owner only when the two agree; in every other
+   * case, and without a map, the link is written as stored. */
+  electronMarkOwners?: ReadonlyArray<ElectronMarkOwners>;
   /** Document-level drawing settings to declare on the root element. They describe the drawing
    *  for a reader; they do not restyle it, so the caller styles the molecules to match. */
   documentStyle?: CdxmlDocumentStyle;
 }
+
+/** One page's commit owners by mark id; `undefined` means the mark has no owner. */
+export type ElectronMarkOwners = ReadonlyMap<string, { objectId: string; atomId: string } | undefined>;
 
 export interface CdxmlExportResult {
   contents: string;
@@ -353,6 +368,8 @@ interface VisibleExportContext {
   radicalMarks?: StandardRadicalMarkPageIndex;
   /** Atom ids of each molecule, built on a molecule's first lone-pair check (moleculeHasAtom). */
   atomIdSets?: Map<MoleculeObject, Set<string>>;
+  /** This page's commit owners, when the caller supplied them (CdxmlExportOptions.electronMarkOwners). */
+  electronMarkOwners?: ElectronMarkOwners;
 }
 
 interface UnknownObjectExportDiagnostics {
@@ -710,7 +727,8 @@ function exportCdxml(
     const pageBackgroundColor = normalizeRectangleColor(page.compatibility?.unknown.backgroundColor) ?? documentBackgroundColor;
     const fitted = fitVisiblePage(page,
       buildVisiblePageChildren(page, pageBackgroundColor, warnings, fonts, colors,
-        preserveReferenceIds ? reactionAllocator : createIdAllocator(pageIndex), unknownObjects), warnings,
+        preserveReferenceIds ? reactionAllocator : createIdAllocator(pageIndex), unknownObjects,
+        options.electronMarkOwners?.[pageIndex]), warnings,
       parsedDocument.pages.length === 1, sharedPrintMargins);
     // Retain an equivalent source root spelling, and use its exact numbers for later grids.
     if (pageIndex === 0 && equalPrintMargins(fitted.setup.rootAttributes.PrintMargins, sharedPrintMargins)) {
@@ -1365,8 +1383,8 @@ function restorePageOffset(page: XmlElementView, warnings: CompatibilityConversi
   }
 }
 
-function buildVisiblePageChildren(page: DocumentPage, pageBackgroundColor: string, warnings: CompatibilityConversionWarning[], fonts: CdxmlExportFonts, colors: ExportColorTable, allocator: IdAllocator, unknownObjects: UnknownObjectExportDiagnostics): string {
-  const context = createVisibleExportContext(page, pageBackgroundColor, colors, unknownObjects.format === "cdx" ? "CDX" : "CDXML", unknownObjects.embedNativePayload);
+function buildVisiblePageChildren(page: DocumentPage, pageBackgroundColor: string, warnings: CompatibilityConversionWarning[], fonts: CdxmlExportFonts, colors: ExportColorTable, allocator: IdAllocator, unknownObjects: UnknownObjectExportDiagnostics, electronMarkOwners?: ElectronMarkOwners): string {
+  const context = createVisibleExportContext(page, pageBackgroundColor, colors, unknownObjects.format === "cdx" ? "CDX" : "CDXML", unknownObjects.embedNativePayload, electronMarkOwners);
   const objectsById = new Map(page.objects.map((object) => [object.id, object]));
   const preserveSourceIds = page.objects.some(needsSourceGraphicIds);
   for (const object of page.objects) {
@@ -1767,7 +1785,12 @@ function exportLonePair(
       (mark.style.color !== undefined && !normalizeHexColorValue(mark.style.color))) return undefined;
   let attachment = "";
   if (mark.anchor.kind === "atom") {
-    const { objectId, atomId } = mark.anchor;
+    // An explicit link is written for its commit owner when the caller's owner confirms it. Every other
+    // case (no map, no owner, a different atom) keeps the stored link: today the commit owner of an
+    // explicit link to a live atom is that atom, so the bytes are the same either way.
+    const owner = mark.atomAssociation === "explicit" ? context.electronMarkOwners?.get(mark.id) : undefined;
+    const confirmed = owner && owner.objectId === mark.anchor.objectId && owner.atomId === mark.anchor.atomId;
+    const { objectId, atomId } = confirmed ? owner : mark.anchor;
     const molecule = objectId && objects.get(objectId);
     if (!atomId || !molecule || molecule.type !== "molecule" || !moleculeHasAtom(molecule, atomId, context)) return undefined;
     const nodeId = idFor(atomIdsForMolecule(molecule, context, allocator), atomId, allocator);
@@ -2265,7 +2288,7 @@ function exportBracketPairs(page: DocumentPage, context: VisibleExportContext, a
   return groups;
 }
 
-function createVisibleExportContext(page: DocumentPage, pageBackgroundColor: string, colors: ExportColorTable, format: VisibleExportContext["format"], embedNativePayload: boolean): VisibleExportContext {
+function createVisibleExportContext(page: DocumentPage, pageBackgroundColor: string, colors: ExportColorTable, format: VisibleExportContext["format"], embedNativePayload: boolean, electronMarkOwners?: ElectronMarkOwners): VisibleExportContext {
   const crossingPartnerKeysByRefKey = new Map<string, Set<string>>();
   const crossingFrontKeysByRefKey = new Map<string, { front: number; back: number }>();
 
@@ -2291,7 +2314,8 @@ function createVisibleExportContext(page: DocumentPage, pageBackgroundColor: str
     atomIdsByObjectId: new Map(),
     sourceIds: new Map(),
     crossingPartnerKeysByRefKey,
-    crossingFrontKeysByRefKey
+    crossingFrontKeysByRefKey,
+    ...(electronMarkOwners ? { electronMarkOwners } : {})
   };
 }
 
@@ -2342,13 +2366,20 @@ function exportMoleculeObject(
     const sourceAtomId = sourceAtomIds[atom.id];
     if (sourceAtomId) context.sourceIds.set(sourceAtomId, nodeId);
     // An element symbol chemists write on bonds — "Ar" (aryl), "Ac", "Pr", "Ts" — typed as a label is
-    // not that element on a bonded atom. Writing its atomic number would hand every CDXML reader
-    // argon or tennessine, so it goes out as its label, the same way any other non-element label
-    // does, with a warning. An element that came from a structure (no `labelLiteral`) stays the
-    // element and keeps its atomic number: a real Ac–Cl bond is actinium.
-    const bondedMeaning = bondedAtomIds.has(atom.id) && atom.labelLiteral === true
+    // not that element on a bonded atom, nor an unbonded one carrying the stored group marker.
+    // Writing its atomic number would hand every CDXML reader argon or tennessine, so it goes out as
+    // its label, the same way any other non-element label does, with a warning. An element that came
+    // from a structure (no `labelLiteral`) stays the element and keeps its atomic number: a real
+    // Ac–Cl bond is actinium.
+    const typedGroupLabel = !bondedAtomIds.has(atom.id) && atom.labelLiteral === true && atom.labelAsGroup === true &&
+      bondedElementLabelMeaning(atom.element) !== undefined;
+    const bondedMeaning = (bondedAtomIds.has(atom.id) || typedGroupLabel) && atom.labelLiteral === true
       ? bondedElementLabelMeaning(atom.element)
       : undefined;
+    const typedGroupMeaning = typedGroupLabel &&
+      (nativeTypedLabelIsAcylium(atom.element, atom.formalCharge - (atom.markCharge ?? 0)) ? "the acylium ion" : bondedMeaning);
+    const typedGroupVisibleReadsActinium = typedGroupLabel && atom.element === "Ac" &&
+      !nativeTypedLabelIsAcylium(atom.element, atom.formalCharge);
     const heavyHydrogen = atom.element === "D" || atom.element === "T";
     const rGroupLabel = atom.element.startsWith("R") && isGenericAtomLabel(atom.element);
     const isotope = atom.element === "D" ? 2 : atom.element === "T" ? 3 : atom.isotope;
@@ -2381,11 +2412,19 @@ function exportMoleculeObject(
             message: `Atom element "${atom.element}" was exported as a CDXML element label because no atomic number mapping exists.`,
             sourceObjectId: molecule.id, atomIds: [atom.id]
           }
-        : {
-            code: "cdxml.bonded_element_label_exported",
-            message: `Atom "${atom.element}" on a bond is ${bondedMeaning}, not the element ${atom.element}; it was exported as the label "${atom.element}" rather than an atomic number.`,
-            sourceObjectId: molecule.id, atomIds: [atom.id]
-          });
+        : typedGroupLabel
+          ? {
+              code: "cdxml.typed_group_label_exported",
+              message: typedGroupVisibleReadsActinium
+                ? `Atom "${atom.element}" with charge ${atom.formalCharge > 0 ? "+" : ""}${atom.formalCharge} is ${typedGroupMeaning}, not the element ${atom.element}; a reader without the embedded payload reads the exported label "${atom.element}" with total charge ${atom.formalCharge > 0 ? "+" : ""}${atom.formalCharge} as actinium.`
+                : `Atom "${atom.element}" with charge ${atom.formalCharge > 0 ? "+" : ""}${atom.formalCharge} is ${typedGroupMeaning}, not the element ${atom.element}; it was exported as the label "${atom.element}" rather than an atomic number.`,
+              sourceObjectId: molecule.id, atomIds: [atom.id]
+            }
+          : {
+              code: "cdxml.bonded_element_label_exported",
+              message: `Atom "${atom.element}" on a bond is ${bondedMeaning}, not the element ${atom.element}; it was exported as the label "${atom.element}" rather than an atomic number.`,
+              sourceObjectId: molecule.id, atomIds: [atom.id]
+            });
     }
     // A side-dependent label ("SCN") has its recorded reading from the side its bond came from
     // (`labelBondSide`). The visible CDXML has only the drawing, so a reader without ChemDraft's
@@ -4088,12 +4127,14 @@ function importVisibleCdxmlFromTree(tree: OrderedXmlTree, sourceFormat: "CDXML" 
   let importedPages: DocumentPage[];
   // One budget for the root page setup every page stores (cdxmlLimits.rootPageAttributeCopyChars).
   const rootPageBudget = { chars: 0 };
+  // One budget for the work of checking every embedded picture of this import, on every page.
+  const pictureBudget = embeddedPictureCheckBudget();
   try {
     importedPages = pageElements.map((pageElement, pageIndex) => {
       const pageTemplate = importPageSetup(base.pages[0], pageElement.attributes, root?.attributes ?? {}, rootPageBudget);
       restorePageOffset(pageElement, warnings, sourceFormat);
       const importedPage = applyImportTransformToPageObjects(
-        importPageObjects(pageElement, pageIndex, warnings, colorTable, fonts, curveLineDefaults, sourceFormat, isChemDraftSource),
+        importPageObjects(pageElement, pageIndex, warnings, colorTable, fonts, curveLineDefaults, sourceFormat, isChemDraftSource, pictureBudget),
         importTransform
       );
       // Preserve page-local tags on their owning page; document-level tags use the first page.
@@ -4118,6 +4159,12 @@ function importVisibleCdxmlFromTree(tree: OrderedXmlTree, sourceFormat: "CDXML" 
       warnings: [warning("cdxml.values_out_of_range", `${sourceFormat} import failed: ${errorMessage(error)}`)]
     };
   }
+  if (pictureBudget.skipped) {
+    const many = pictureBudget.skipped > 1;
+    warnings.push({ code: "cdxml.embedded_pictures_over_check_budget",
+      message: `${pictureBudget.skipped} picture${many ? "s are" : " is"} kept but not shown: `
+        + `together ${many ? "they are" : "with this document's other pictures, it is"} too large to check when opening this document.` });
+  }
   attachDocumentColorTable(importedPages, colorTable);
   const objectCount = importedPages.reduce((count, page) => count + page.objects.length, 0);
   if (objectCount === 0) {
@@ -4134,7 +4181,9 @@ function importVisibleCdxmlFromTree(tree: OrderedXmlTree, sourceFormat: "CDXML" 
     pages: importedPages,
     selection: { objectIds: [] },
     compatibility: {
-      warnings: warnings.map((item) => ({
+      // What this import says about embedded pictures it did not show goes to the user, but not into the
+      // document: a placeholder box saves exactly as release saves it.
+      warnings: warnings.filter((item) => !EMBEDDED_PICTURE_DIAGNOSTIC_CODES.has(item.code)).map((item) => ({
         code: item.code,
         message: item.message,
         objectId: item.sourceObjectId
@@ -4155,6 +4204,14 @@ function importVisibleCdxmlFromTree(tree: OrderedXmlTree, sourceFormat: "CDXML" 
   }
   return { document: withBracketChemistryWarnings(parsed.data), warnings };
 }
+
+/**
+ * The warnings an import gives about embedded pictures it keeps as placeholder boxes (each one's reason,
+ * an unusual data layout among them, and the check budget's count). They are in the open result's
+ * warnings, which the user sees, and not stored in the document's compatibility warnings, so the
+ * document a placeholder is saved in is byte for byte the one release saves.
+ */
+const EMBEDDED_PICTURE_DIAGNOSTIC_CODES: ReadonlySet<string> = new Set(["cdxml.embedded_picture_not_shown", "cdxml.embedded_pictures_over_check_budget"]);
 
 // Symbol endpoints are directional, unlike the normalized corners used for ordinary graphics.
 function importLonePair(
@@ -4188,7 +4245,8 @@ function importPageObjects(
   fonts: CdxmlImportFonts,
   curveLineDefaults: Record<string, string>,
   sourceFormat: "CDXML" | "CDX",
-  isChemDraftSource: boolean
+  isChemDraftSource: boolean,
+  pictureBudget: EmbeddedPictureCheckBudget
 ): { objects: DocumentObject[]; crossings: CrossingOverride[] } {
   const objects: DocumentObject[] = [];
   const bracketGroups: XmlElementView[] = [];
@@ -4332,11 +4390,20 @@ function importPageObjects(
     if (element.name === "objecttag") {
       return { objects: [], rootIds: [] };
     }
+    const embedded = element.name === "embeddedobject" ? readEmbeddedPicture(element.attributes, pictureBudget) : undefined;
+    if (embedded && "picture" in embedded) {
+      return single(importEmbeddedPicture(element, embedded.picture, pageIndex, objectIndex));
+    }
     warnings.push({
       code: "cdxml.object_import_unsupported",
       message: `Imported unsupported ${sourceFormat} object "${element.name}" as an unknown compatibility object.`
     });
-    return single(importUnknownCompatibilityObject(element, pageIndex, objectIndex, sourceFormat));
+    const unknown = importUnknownCompatibilityObject(element, pageIndex, objectIndex, sourceFormat);
+    if (embedded) {
+      warnings.push({ code: "cdxml.embedded_picture_not_shown", sourceObjectId: unknown.id,
+        message: `${sourceFormat} embedded object ${element.attributes.id ?? "(no id)"} is kept as a placeholder box: ${embedded.reason}.` });
+    }
+    return single(unknown);
   };
 
   const importGroup = (groupElement: XmlElementView): { objects: DocumentObject[]; rootIds: string[] } => {
@@ -4723,6 +4790,24 @@ function expandCdxmlAbbreviationNodes(
   for (const atomElement of atomElements) {
     const nested = childElements(atomElement, "fragment")[0];
     const nodeId = atomElement.attributes.id ?? "";
+    // Every node passes here before any label or abbreviation handling. One that states an Element
+    // and an Isotope is that element (`cdxmlNodeIsIsotopicElement`): no literal label, never expanded.
+    if (cdxmlNodeIsIsotopicElement(atomElement.attributes)) {
+      expandedAtoms.push(atomElement);
+      if (depth > 0) abbreviations.push({ source: atomElement, atomNodes: [atomElement], expanded: false, depth });
+      if (nested || cdxmlLabelNodeTypes.includes(atomElement.attributes.NodeType)) {
+        const label = cdxmlAtomLabelText(atomElement);
+        const element = elementFromCdxmlAtom(atomElement.attributes.Element);
+        warnings.push({
+          code: "cdxml.isotopic_node_read_as_element",
+          sourceObjectId: nodeId,
+          message: `Node ${nodeId}${label ? ` ("${label}")` : ""} states the element ${element} with isotope ` +
+            `${atomElement.attributes.Isotope}, so it was imported as that element` +
+            (nested ? "; the group drawn inside it was not expanded." : ", not as a label or an abbreviation.")
+        });
+      }
+      continue;
+    }
     if (!nested) {
       expandedAtoms.push(atomElement);
       // A standard nickname/formula node need not carry an expansion. Its text belongs to this
@@ -4731,7 +4816,7 @@ function expandCdxmlAbbreviationNodes(
       const statedElement = atomElement.attributes.Element === undefined ? undefined : elementFromCdxmlAtom(atomElement.attributes.Element);
       const unspecifiedLabel = ["Unspecified", "0"].includes(atomElement.attributes.NodeType) &&
         (statedElement === undefined || atomicNumberForElementSymbol(statedElement) === undefined) && cdxmlAtomLabelText(atomElement);
-      if (["Nickname", "Fragment", "Formula", "GenericNickname", "Monomer", "4", "5", "6", "7", "14"].includes(atomElement.attributes.NodeType) || unspecifiedLabel) {
+      if (cdxmlLabelNodeTypes.includes(atomElement.attributes.NodeType) || unspecifiedLabel) {
         const label = cdxmlAtomLabelText(atomElement);
         literalLabelByNode.set(atomElement, label ?? "*");
         // Keep the source kind, charge, annotations and label runs for visible interchange.
@@ -4753,11 +4838,9 @@ function expandCdxmlAbbreviationNodes(
     const label = cdxmlAtomLabelText(atomElement);
     const nestedAtoms = childElements(nested, "n");
     const nestedBonds = childElements(nested, "b");
-    const connectionPointIds = new Set(nestedAtoms
-      .filter((nestedAtom) => ["ExternalConnectionPoint", "12"].includes(nestedAtom.attributes.NodeType))
-      .map((nestedAtom) => nestedAtom.attributes.id ?? ""));
-    const bodyAtoms = nestedAtoms.filter((nestedAtom) =>
-      !["ExternalConnectionPoint", "12"].includes(nestedAtom.attributes.NodeType));
+    const connectionPoints = nestedAtoms.filter((nestedAtom) => isCdxmlConnectionPoint(nestedAtom.attributes));
+    const connectionPointIds = new Set(connectionPoints.map((nestedAtom) => nestedAtom.attributes.id ?? ""));
+    const bodyAtoms = nestedAtoms.filter((nestedAtom) => !isCdxmlConnectionPoint(nestedAtom.attributes));
     const touchesConnectionPoint = (bondElement: XmlElementView) =>
       connectionPointIds.has(bondElement.attributes.B ?? "") ||
       connectionPointIds.has(bondElement.attributes.E ?? "");
@@ -4786,6 +4869,22 @@ function expandCdxmlAbbreviationNodes(
         literalLabelByNode.set(atomElement, label);
       }
       continue;
+    }
+
+    for (const connectionPoint of connectionPoints) {
+      if (!cdxmlConnectionPointDeclaresAtom(connectionPoint.attributes)) continue;
+      const attributes = connectionPoint.attributes;
+      const charge = Number(attributes.Charge);
+      const chargeDeclaration = Number.isFinite(charge) && charge !== 0 ? ` and Charge="${attributes.Charge}"` : "";
+      const radicalDeclaration = attributes.Radical !== undefined && !["None", "0"].includes(attributes.Radical)
+        ? ` and Radical="${attributes.Radical}"` : "";
+      warnings.push({
+        code: "cdxml.connection_point_atom_not_drawn",
+        sourceObjectId: attributes.id,
+        message: `Connection point node ${attributes.id ?? "<unnamed>"} declares Element="${attributes.Element ?? "<unset>"}" ` +
+          `and Isotope="${attributes.Isotope ?? "<unset>"}"${chargeDeclaration}${radicalDeclaration}; ` +
+          "the declared atom was not drawn because the node is a connection point."
+      });
     }
 
     // The nested fragment may itself hold an abbreviation.
@@ -6596,6 +6695,69 @@ function unknownCompatibilityObjectFrame(element: XmlElementView): { x: number; 
   if (box) return box;
   const point = parseCdxmlXyPoint(element.attributes.p);
   return point ? { ...point, width: 1, height: 1 } : { x: 0, y: 0, width: 1, height: 1 };
+}
+
+/**
+ * A ChemDraft picture for an embedded object whose PNG or JPEG `readEmbeddedPicture` accepted, at the
+ * frame the object's placeholder box would have had. The source element is kept in
+ * `compatibility.unknown.cdxmlEmbeddedObject`, the element a placeholder keeps in `raw`, with one
+ * change: its picture text (the PNG or JPEG attribute) is `EMBEDDED_PICTURE_DATA_MARKER`, because the
+ * picture's bytes are already the picture's own data, and `cdxmlEmbeddedPictureSource` holds what
+ * rebuilds that text exactly from them (`embeddedObjectSourceElement`). So the picture's bytes are
+ * stored once, and ChemDraft data still holds everything the file had (its other picture formats,
+ * attributes and children); an object whose text would not rebuild exactly is never shown
+ * (`readEmbeddedPicture` gives a reason) and stays release's placeholder. Export writes nothing new for
+ * a shown picture: it is a picture like any other, kept in ChemDraft data only (`exportGraphicObject`),
+ * with the same source id the placeholder had.
+ */
+function importEmbeddedPicture(
+  element: XmlElementView,
+  picture: EmbeddedPicture,
+  pageIndex: number,
+  objectIndex: number
+): GraphicObject {
+  return {
+    id: `cdxml_picture_${pageIndex + 1}_${objectIndex}`,
+    type: "graphic",
+    graphicKind: "image",
+    ...unknownCompatibilityObjectFrame(element),
+    rotation: 0,
+    style: {},
+    data: { image: picture.image },
+    compatibility: {
+      sourceFormat: "cdxml",
+      originalId: element.attributes.id,
+      warnings: [],
+      unknown: {
+        cdxmlEmbeddedObject: { ...element, attributes: { ...element.attributes, [picture.source.attribute]: EMBEDDED_PICTURE_DATA_MARKER } },
+        cdxmlEmbeddedPictureSource: picture.source
+      }
+    }
+  };
+}
+
+/**
+ * The source element of a picture opened from a CDX or CDXML embedded object, exactly as the file
+ * held it (the element release keeps in a placeholder's `raw`): the kept element with its picture
+ * text rebuilt from the picture's bytes and checked against the recorded length and SHA-256
+ * (`embeddedPictureSourceText`). Undefined for any other object, and for a picture whose data is no
+ * longer the bytes the file held (replaced since) or whose kept record is damaged. Never throws.
+ */
+export function embeddedObjectSourceElement(object: DocumentObject): XmlElementView | undefined {
+  if (object.type !== "graphic" || object.graphicKind !== "image" || !object.data.image) return undefined;
+  const kept = object.compatibility?.unknown.cdxmlEmbeddedObject;
+  const source = object.compatibility?.unknown.cdxmlEmbeddedPictureSource;
+  if (!isRecord(kept) || typeof kept.name !== "string" || !Array.isArray(kept.children) || !isRecord(kept.attributes)) return undefined;
+  if (!isRecord(source) || (source.attribute !== "PNG" && source.attribute !== "JPEG")) return undefined;
+  const attributes = kept.attributes as Record<string, unknown>;
+  if (attributes[source.attribute] !== EMBEDDED_PICTURE_DATA_MARKER) return undefined;
+  const text = embeddedPictureSourceText(object.data.image, source as unknown as EmbeddedPictureSource);
+  if (text === undefined) return undefined;
+  return {
+    name: kept.name,
+    children: kept.children as OrderedXmlTree,
+    attributes: { ...(attributes as Record<string, string>), [source.attribute]: text }
+  };
 }
 
 function importUnknownCompatibilityObject(

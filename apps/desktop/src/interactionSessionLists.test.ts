@@ -26,6 +26,8 @@ import {
   EXPECTED_WRITE_BLOCKING_OTHER_TERMS,
   EXPECTED_WRITE_BLOCKING_SLOTS
 } from "./interactionSessionLists.expected";
+import { SESSION_FAMILY_MACHINE_REFS, SESSION_FAMILY_ORDER, SESSION_FAMILY_REFS } from "./interaction/sessions/families";
+import { createInteractionSessionRegistry } from "./interaction/sessions/sessionRegistry";
 import { readMainWindowSources } from "./testSupport/mainWindowSources";
 
 /**
@@ -301,7 +303,8 @@ function callNamed(node: ts.Node, name: string): node is ts.CallExpression {
   return ts.isCallExpression(node) && named(node.expression, name) && !node.questionDotToken;
 }
 
-function machineResetLoop(body: ts.Block, label: string): string[] {
+/** The one `for (const ref of ...)` in `body` whose block is the single `ref.current = initialInteractionState()`. */
+function machineResetLoopStatement(body: ts.Block, label: string): ts.ForOfStatement {
   const loops = nodes(body, ts.isForOfStatement).filter(loop => {
     if (!loopOverRef(loop) || !ts.isBlock(loop.statement)) return false;
     return loop.statement.statements.some(stmt => {
@@ -311,18 +314,15 @@ function machineResetLoop(body: ts.Block, label: string): string[] {
     });
   });
   const loop = unique(loops, label);
-  if (ts.isCallExpression(loop.expression)) trailing(label);
   if (!ts.isBlock(loop.statement) || loop.statement.statements.length !== 1) trailing(label);
-  return asSet(array(loop.expression, label).elements.map(element => refName(element, label)), label);
+  return loop;
 }
 
-function spreadThenRefs(list: ts.ArrayLiteralExpression, label: string): string[] {
-  const elements = list.elements;
-  if (elements.some(ts.isOmittedExpression)) trailing(label);
-  const spreads = elements.filter(item => ts.isSpreadElement(item) && named(item.expression, "snapshotDragRefs"));
-  if (spreads.length !== 1) throw new Error(`${label}: history spread count`);
-  if (elements[0] !== spreads[0]) throw new Error(`${label}: history spread position`);
-  return elements.slice(1).map(element => refName(element, label));
+/** The machines a hand-written reset loop names in its array literal, as a set. A call operand is rejected. */
+function machineResetLoop(body: ts.Block, label: string): string[] {
+  const loop = machineResetLoopStatement(body, label);
+  if (ts.isCallExpression(loop.expression)) trailing(label);
+  return asSet(array(loop.expression, label).elements.map(element => refName(element, label)), label);
 }
 
 /** Mutate just the statement declaring the anchor, including the callback dependencies. */
@@ -380,6 +380,74 @@ function writeSlot(term: ts.Expression) {
   if (named(term.right, "undefined")) return { name, idle: "undefined" };
 }
 
+/** A call `interactionSessions.<method>()`, or with exactly the one string literal `argument`. No `?.`. */
+function registryCall(node: ts.Node, method: string, argument?: string): boolean {
+  if (!ts.isCallExpression(node) || node.questionDotToken) return false;
+  const callee = node.expression;
+  if (!ts.isPropertyAccessExpression(callee) || callee.questionDotToken || !named(callee.expression, "interactionSessions") ||
+      callee.name.text !== method) return false;
+  if (argument === undefined) return node.arguments.length === 0;
+  const [only] = node.arguments;
+  return node.arguments.length === 1 && !!only && ts.isStringLiteral(only) && only.text === argument;
+}
+
+/**
+ * The write predicate's terms, checked against the registry design: the one registry term stands
+ * last, and the only hand-written slot is the bond draw, idle at `null`, first.
+ */
+function registryWritePredicate(text: string, label: string): void {
+  const terms = writePredicateTerms(text, label);
+  const registryTerms = terms.filter(term => registryCall(term, "blocksForeignWrites"));
+  if (registryTerms.length !== 1 || terms.at(-1) !== registryTerms[0]) throw new Error(`${label}: registry term`);
+  const slots = terms.filter(term => writeSlot(term));
+  const first = writeSlot(terms[0]!);
+  if (slots.length !== 1 || slots[0] !== terms[0] || first?.name !== "nativeBondDragRef" || first.idle !== "null") {
+    throw new Error(`${label}: hand-written slot`);
+  }
+}
+
+/** The refs that hold a family's slot; a hover guard may name none of them by hand. */
+const familyRefNames: ReadonlySet<string> = new Set(Object.values(SESSION_FAMILY_REFS));
+
+type RegistrySlots = Parameters<typeof createInteractionSessionRegistry>[0];
+type RegistryMachines = Parameters<typeof createInteractionSessionRegistry>[1];
+
+/**
+ * A registry built over stubs from the main window's binding: one `{ current: null }` per family and
+ * one per distinct machine name, shared by the keys naming it. `names` maps the objects a list returns
+ * back to the refs the main window binds.
+ */
+function boundRegistry(text: string) {
+  const label = "interactionSessions";
+  const { slots, machines } = extract.registryBinding(text);
+  const keys = Object.keys(slots);
+  if (keys.length !== SESSION_FAMILY_ORDER.length || SESSION_FAMILY_ORDER.some(id => !(id in slots))) {
+    throw new Error(`${label}: missing key`);
+  }
+  const bound = new Map<object, string>();
+  const slotStubs: Record<string, { current: null }> = {};
+  for (const id of SESSION_FAMILY_ORDER) {
+    const stub = { current: null };
+    bound.set(stub, slots[id]!);
+    slotStubs[id] = stub;
+  }
+  const machineStubsByName = new Map<string, { current: null }>();
+  const machineStubs: Record<string, { current: null }> = {};
+  for (const [id, name] of Object.entries(machines)) {
+    let stub = machineStubsByName.get(name);
+    if (!stub) {
+      stub = { current: null };
+      machineStubsByName.set(name, stub);
+      bound.set(stub, name);
+    }
+    machineStubs[id] = stub;
+  }
+  const registry = createInteractionSessionRegistry(
+    slotStubs as unknown as RegistrySlots, machineStubs as unknown as RegistryMachines);
+  const names = (list: readonly object[]): string[] => list.map(item => bound.get(item) ?? trailing(label));
+  return { registry, names };
+}
+
 function blockerTerm(term: ts.Expression, label: string): string {
   if (ts.isPrefixUnaryExpression(term) && term.operator === ts.SyntaxKind.ExclamationToken) return nodeText(term.operand);
   if (ts.isBinaryExpression(term) && term.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken &&
@@ -399,8 +467,13 @@ function somePredicate(node: ts.Expression, label: string) {
   return { receiver: node.expression.expression, condition: arrow.body };
 }
 
+/**
+ * The Undo / Redo guard: `heldGestures` must be `interactionSessions.historyNavigationSlots()`, used once
+ * as the receiver of the `.some(ref => ref.current)` that opens the `if` after it; the region terms follow.
+ */
 function historyGuard(body: ts.Block, label: string) {
   const declaration = variable(body, "heldGestures", label);
+  if (!registryCall(value(declaration, label), "historyNavigationSlots")) missing(label);
   const use = onlyUse(references(body, declaration), label);
   const method = use.parent;
   if (!ts.isPropertyAccessExpression(method) || method.expression !== use || method.questionDotToken ||
@@ -412,7 +485,7 @@ function historyGuard(body: ts.Block, label: string) {
   if (held !== method.parent) trailing(label);
   const { condition } = somePredicate(held, label);
   if (currentName(condition) !== "ref") trailing(label);
-  return { list: array(value(declaration, label), label), regions };
+  return { regions };
 }
 
 function lostCaptureEffect(text: string, label: string) {
@@ -420,13 +493,13 @@ function lostCaptureEffect(text: string, label: string) {
   const body = arrowBlock(value(owner, label), label);
   const declaration = variable(body, "heldElsewhere", label);
   const { receiver, condition } = somePredicate(value(declaration, label), label);
-  if (ts.isCallExpression(receiver)) trailing(label);
+  if (!registryCall(receiver, "historyNavigationSlots")) missing(label);
   const use = onlyUse(references(body, declaration), label);
   const guard = body.statements.filter(ts.isIfStatement).find(stmt =>
     stmt.pos >= declaration.end && chain(stmt.expression, ts.SyntaxKind.BarBarToken)[0] === use);
   if (!guard) trailing(label);
   if (!ts.isReturnStatement(guard.thenStatement) || guard.thenStatement.expression) missing(label);
-  return { guard, list: array(receiver, label), conjuncts: chain(condition, ts.SyntaxKind.AmpersandAmpersandToken) };
+  return { guard, conjuncts: chain(condition, ts.SyntaxKind.AmpersandAmpersandToken) };
 }
 
 function identityCase(node: ts.BinaryExpression): string | undefined {
@@ -465,37 +538,79 @@ function foreignDragLoop(body: ts.Block, label: string): ts.ForOfStatement {
  */
 const extract = {
   /**
-   * `snapshotDragRefs`, through its `], []);`.
-   * Scaffolding: replaced by S2-02 with a registry comparison.
+   * The main window's one registry memo, `interactionSessions`: `useMemo` with empty dependencies over
+   * `createInteractionSessionRegistry(slots, machines, binding)`, three object literals. The slot and
+   * machine records as key → ref name, the binding as key → source text. A repeated key is rejected.
    */
-  snapshotDrags(text: string): string[] {
-    const label = "EXPECTED_SNAPSHOT_DRAGS";
-    const arrow = hookArrow(sourceTree(text, label), "snapshotDragRefs", "useMemo", label, true);
-    return array(arrow.body, label).elements.map(element => refName(element, label));
+  registryBinding(text: string): { slots: Record<string, string>; machines: Record<string, string>; binding: Record<string, string> } {
+    const label = "interactionSessions";
+    const arrow = hookArrow(sourceTree(text, label), "interactionSessions", "useMemo", label, true);
+    const call = arrow.body;
+    if (!callNamed(call, "createInteractionSessionRegistry")) missing(label);
+    if (call.arguments.length !== 3 || !call.arguments.every(ts.isObjectLiteralExpression)) trailing(label);
+    const [slots, machines, binding] = call.arguments.map(record => {
+      const entries = new Map<string, ts.Expression>();
+      for (const property of (record as ts.ObjectLiteralExpression).properties) {
+        if (!ts.isPropertyAssignment(property) || !(ts.isIdentifier(property.name) || ts.isStringLiteral(property.name))) {
+          trailing(label);
+        }
+        const key = property.name.text;
+        if (entries.has(key)) throw new Error(`${label}: duplicate key`);
+        entries.set(key, property.initializer);
+      }
+      return entries;
+    }) as [Map<string, ts.Expression>, Map<string, ts.Expression>, Map<string, ts.Expression>];
+    const refs = (entries: Map<string, ts.Expression>) =>
+      Object.fromEntries([...entries].map(([key, ref]) => [key, refName(ref, label)]));
+    return {
+      slots: refs(slots),
+      machines: refs(machines),
+      binding: Object.fromEntries([...binding].map(([key, expression]) => [key, nodeText(expression)]))
+    };
   },
 
   /**
-   * The `??` chain of `const preview` in `cancelDocumentTabSessions`.
-   * Scaffolding: replaced by S2-03 with a registry comparison.
+   * `snapshotDragRefs`, which must be `interactionSessions.snapshotDrags()` itself: the registry built
+   * from the main window's binding, as the names of the refs it returns.
+   */
+  snapshotDrags(text: string): string[] {
+    const label = "EXPECTED_SNAPSHOT_DRAGS";
+    const init = value(variable(sourceTree(text, label), "snapshotDragRefs", label), label);
+    if (!registryCall(init, "snapshotDrags")) missing(label);
+    const { registry, names } = boundRegistry(text);
+    return names(registry.snapshotDrags());
+  },
+
+  /**
+   * The rollback order of `cancelDocumentTabSessions`: `const rollbackDocument` must be
+   * `interactionSessions.firstRollbackDocument()`, guarded by the next statement
+   * `if (rollbackDocument) { ... }`; the registry built from the main window's binding gives the
+   * order, as the names of the refs its rollback list returns.
    */
   tabRollbackChain(text: string): string[] {
     const label = "EXPECTED_TAB_ROLLBACK_CHAIN";
     const body = callback(text, "cancelDocumentTabSessions", label);
-    const preview = variable(body, "preview", label);
-    const guard = nextStatement(body, preview, label);
-    if (!ts.isIfStatement(guard) || !named(guard.expression, "preview") || !ts.isBlock(guard.thenStatement)) missing(label);
-    return chain(value(preview, label), ts.SyntaxKind.QuestionQuestionToken).map(term => currentSlot(term, label));
+    const rollbackDocument = variable(body, "rollbackDocument", label);
+    if (!registryCall(value(rollbackDocument, label), "firstRollbackDocument")) missing(label);
+    const guard = nextStatement(body, rollbackDocument, label);
+    if (!ts.isIfStatement(guard) || !named(guard.expression, "rollbackDocument") || !ts.isBlock(guard.thenStatement)) {
+      missing(label);
+    }
+    const { registry, names } = boundRegistry(text);
+    return names(registry.rollbackSlots());
   },
 
   /**
-   * `pointerSessions` in `cancelDocumentTabSessions`.
-   * Scaffolding: replaced by S2-03 with a registry comparison.
+   * `pointerSessions` in `cancelDocumentTabSessions`, which must be `interactionSessions.pointerSlots()`
+   * iterated once: the registry built from the main window's binding, as the names of the refs it returns.
    */
   tabPointerSessions(text: string): string[] {
     const label = "EXPECTED_TAB_POINTER_SESSIONS";
     const body = callback(text, "cancelDocumentTabSessions", label);
     const list = iteratedList(body, "pointerSessions", label);
-    return array(list, label).elements.map(element => refName(element, label));
+    if (!registryCall(list, "pointerSlots")) missing(label);
+    const { registry, names } = boundRegistry(text);
+    return names(registry.pointerSlots());
   },
 
   /**
@@ -515,14 +630,17 @@ const extract = {
   },
 
   /**
-   * The interaction machines `cancelDocumentTabSessions` resets, as a set.
-   * Scaffolding: replaced by S2-03 with a registry comparison. Kept: this code stays handwritten in the
-   * stage 2 design for the four installer resets and corner-radius readout clear after S2-03 adds its
-   * registry comparison. MainWindow.tabs.dom.test.tsx covers the related tab cleanup.
+   * The interaction machines `cancelDocumentTabSessions` resets, as a set: its reset loop must iterate
+   * `interactionSessions.machines("tab-cleanup")`, and the registry built from the main window's binding
+   * gives the machines. The installer's four resets and corner-radius readout clear stay handwritten
+   * (`disarmMachines`, `disarmIdentityCases`). MainWindow.tabs.dom.test.tsx covers the related tab cleanup.
    */
   tabCleanupMachines(text: string): string[] {
     const label = "EXPECTED_TAB_CLEANUP_MACHINES";
-    return machineResetLoop(callback(text, "cancelDocumentTabSessions", label), label);
+    const loop = machineResetLoopStatement(callback(text, "cancelDocumentTabSessions", label), label);
+    if (!registryCall(loop.expression, "machines", "tab-cleanup")) missing(label);
+    const { registry, names } = boundRegistry(text);
+    return asSet(names(registry.machines("tab-cleanup")), label);
   },
 
   /**
@@ -557,32 +675,32 @@ const extract = {
   },
 
   /**
-   * The slot tests of the write predicate, in source order.
-   * Scaffolding: replaced by S2-02 with a registry comparison.
+   * The slots the write predicate blocks on, in order: the predicate must end in the one registry term
+   * `interactionSessions.blocksForeignWrites()` beside the hand-written bond draw, and the list is the
+   * registry's `foreignWriteBlockingSlots()` built from the main window's binding.
    */
   writeBlockingSlots(text: string): string[] {
     const label = "EXPECTED_WRITE_BLOCKING_SLOTS";
-    return writePredicateTerms(text, label).flatMap(term => {
-      const slot = writeSlot(term);
-      return slot ? [slot.name] : [];
-    });
+    registryWritePredicate(text, label);
+    const { registry, names } = boundRegistry(text);
+    return names(registry.foreignWriteBlockingSlots());
   },
 
   /**
-   * The slots whose idle value is `undefined` (`!== undefined`) rather than `null`.
-   * Scaffolding: replaced by S2-02 with a registry comparison.
+   * The write-blocking slots whose idle value is `undefined` rather than `null`: the registry's
+   * `foreignWriteBlockingIdleUndefinedSlots()`, after the same predicate check as `writeBlockingSlots`.
    */
   writeBlockingIdleUndefined(text: string): string[] {
     const label = "EXPECTED_WRITE_BLOCKING_IDLE_UNDEFINED";
-    return writePredicateTerms(text, label).flatMap(term => {
-      const slot = writeSlot(term);
-      return slot?.idle === "undefined" ? [slot.name] : [];
-    });
+    registryWritePredicate(text, label);
+    const { registry, names } = boundRegistry(text);
+    return names(registry.foreignWriteBlockingIdleUndefinedSlots());
   },
 
   /**
    * The terms of the write predicate that are not a slot test. The page-fit term may stand only
-   * directly after the bond-draw term, which is where the registry cannot place it.
+   * directly after the bond-draw term, which is where the registry cannot place it. The registry term
+   * `interactionSessions.blocksForeignWrites()` is not counted here.
    * Scaffolding, kept: this code stays handwritten in the stage 2 design. S2-02 keeps this source
    * assertion beside its registry comparison. No behavior suite is named.
    */
@@ -591,7 +709,7 @@ const extract = {
     const terms = writePredicateTerms(text, label);
     const first = writeSlot(terms[0]!);
     return terms.flatMap((term, index) => {
-      if (writeSlot(term)) return [];
+      if (writeSlot(term) || registryCall(term, "blocksForeignWrites")) return [];
       const pageFit = ts.isBinaryExpression(term) && term.operatorToken.kind === ts.SyntaxKind.GreaterThanToken &&
         currentName(term.left) === "pageFitPendingRef" && ts.isNumericLiteral(term.right) && term.right.text === "0";
       if (pageFit && !(index === 1 && first?.name === "nativeBondDragRef" && first.idle === "null")) {
@@ -602,12 +720,15 @@ const extract = {
   },
 
   /**
-   * The conditions that stop a hover re-hit: `canRehit` (its `&&` of negations, up to the semicolon
-   * that stands directly before `const rehit`) and the second guard in
-   * `rederiveNativeCanvasHoverFromLastPointer` (its `||` of conditions, up to its matched `) return;`).
-   * Scaffolding: replaced by S2-04 with a registry comparison. MainWindow.hoverRehit.dom.test.tsx covers hover.
+   * The conditions that stop a hover re-hit, as a registry comparison (S2-04): `canRehit` (its `&&` of
+   * negations, directly before `const rehit`) and the first guard of
+   * `rederiveNativeCanvasHoverFromLastPointer` (its `||` of conditions, then a bare `return;`) must each
+   * end in the one registry term `interactionSessions.holdsHover()` (negated in `canRehit`) and name no
+   * family's slot by hand. The other terms are the call-site terms; `hoverFamilies` is the registry's
+   * `hoverOnlySlots()`, built from the main window's binding, each as `<ref>.current`.
+   * MainWindow.hoverRehit.dom.test.tsx covers hover.
    */
-  hoverRehitBlockers(text: string): { canRehit: string[]; rederive: string[] } {
+  hoverRehitBlockers(text: string): { canRehit: string[]; rederive: string[]; hoverFamilies: string[] } {
     const label = "EXPECTED_HOVER_REHIT_BLOCKERS";
     const owner = variable(sourceTree(text, label), "invokeCanvasKeyCommand", label);
     const body = arrowBlock(value(owner, label), label);
@@ -618,9 +739,24 @@ const extract = {
         nextStatement(body, declaration, label) !== statementOf(rehit)) missing(label);
     const guard = callback(text, "rederiveNativeCanvasHoverFromLastPointer", label).statements[0];
     if (!guard || !ts.isIfStatement(guard) || !ts.isReturnStatement(guard.thenStatement) || guard.thenStatement.expression) missing(label);
+    const callSiteTerms = (terms: ts.Expression[], isRegistryTerm: (term: ts.Expression) => boolean): ts.Expression[] => {
+      const registryTerms = terms.filter(isRegistryTerm);
+      if (registryTerms.length !== 1 || terms.at(-1) !== registryTerms[0]) throw new Error(`${label}: registry term`);
+      const others = terms.slice(0, -1);
+      if (others.some(term => nodes(term, ts.isPropertyAccessExpression).some(access => {
+        const name = currentName(access);
+        return name !== undefined && familyRefNames.has(name);
+      }))) throw new Error(`${label}: hand-written slot`);
+      return others;
+    };
+    const canRehit = callSiteTerms(chain(arrow.body, ts.SyntaxKind.AmpersandAmpersandToken), term =>
+      ts.isPrefixUnaryExpression(term) && term.operator === ts.SyntaxKind.ExclamationToken && registryCall(term.operand, "holdsHover"));
+    const rederive = callSiteTerms(chain(guard.expression, ts.SyntaxKind.BarBarToken), term => registryCall(term, "holdsHover"));
+    const { registry, names } = boundRegistry(text);
     return {
-      canRehit: chain(arrow.body, ts.SyntaxKind.AmpersandAmpersandToken).map(term => blockerTerm(term, label)),
-      rederive: chain(guard.expression, ts.SyntaxKind.BarBarToken).map(nodeText)
+      canRehit: canRehit.map(term => blockerTerm(term, label)),
+      rederive: rederive.map(nodeText),
+      hoverFamilies: names(registry.hoverOnlySlots()).map(name => `${name}.current`)
     };
   },
 
@@ -675,8 +811,8 @@ const extract = {
   /**
    * The `??` chain that picks the gesture whose `startDocument` `documentForFlush` writes, from
    * `const gesture =` to the `if (gesture?.dragging)` that follows.
-   * Scaffolding: S2-04 adds a registry comparison beside this extractor; F-save-during-preview later
-   * replaces it with Save, session-flush, and quit behavior pins.
+   * Scaffolding: its row compares the registry's `flushBaseSlots()` beside this extractor (S2-04);
+   * F-save-during-preview later replaces both with Save, session-flush, and quit behavior pins.
    */
   flushBaseSlots(text: string): string[] {
     const label = "EXPECTED_FLUSH_BASE_SLOTS";
@@ -695,8 +831,8 @@ const extract = {
   /**
    * The initializer of `const current` in `lockCommittedQuit`: the slots whose `startDocument` it
    * prefers, then `documentRef.current`.
-   * Scaffolding: S2-04 adds a registry comparison beside this extractor; F-save-during-preview later
-   * replaces it with Save, session-flush, and quit behavior pins.
+   * Scaffolding: its row compares the registry's `quitUnsavedBaselineSlots()` beside this extractor
+   * (S2-04); F-save-during-preview later replaces both with Save, session-flush, and quit behavior pins.
    */
   quitUnsavedBaselineSlots(text: string): string[] {
     const label = "EXPECTED_QUIT_UNSAVED_BASELINE_SLOTS";
@@ -714,20 +850,34 @@ const extract = {
    * The refs that capture a start document (the pointerCancelCoverage scan: a `*State` type with a
    * `startDocument` field, held in a `useRef<...State | null>`) minus the snapshot drags. The one left
    * is the path draw, which has no pointerId, so a disarm could not release it.
-   * This scans the whole joined text to reproduce pointerCancelCoverage; the lexer cannot balance that
-   * text because it deliberately rejects template literals and `/` outside the named bodies.
-   * Scaffolding: replaced by S2-04 with a registry comparison.
+   * This reads the whole joined source's syntax tree to reproduce pointerCancelCoverage: a type alias
+   * without type parameters named `*State` whose type literal has, among its own members (not nested
+   * ones), a property signature named `startDocument` (an identifier or a string literal), and a
+   * `const *Ref = useRef<ThatState | null>(...)` declaration, in source order.
+   * Scaffolding, kept: no registry value says which slot types carry a start document;
+   * F-path-draw-after-undo replaces it with its path-after-Undo behavior test.
    */
   snapshotSlotsNotDisarmed(text: string): string[] {
-    sourceTree(text, "EXPECTED_SNAPSHOT_SLOTS_NOT_DISARMED");
-    const withStartDocument = new Set(
-      [...text.matchAll(/type (\w+State) = \{(.*?)\n\};/gs)]
-        .filter(([, , body]) => body.includes("startDocument"))
-        .map(([, name]) => name)
-    );
-    const refs = [...text.matchAll(/const (\w+Ref) = useRef<(\w+State) \| null>/g)]
-      .filter(([, , stateType]) => withStartDocument.has(stateType))
-      .map(([, ref]) => ref);
+    const tree = sourceTree(text, "EXPECTED_SNAPSHOT_SLOTS_NOT_DISARMED");
+    const withStartDocument = new Set(nodes(tree, ts.isTypeAliasDeclaration)
+      .filter(alias => !alias.typeParameters && alias.name.text.endsWith("State") && ts.isTypeLiteralNode(alias.type) &&
+        alias.type.members.some(member => ts.isPropertySignature(member) &&
+          (ts.isIdentifier(member.name) || ts.isStringLiteral(member.name)) && member.name.text === "startDocument"))
+      .map(alias => alias.name.text));
+    const isNull = (type: ts.TypeNode) => type.kind === ts.SyntaxKind.NullKeyword ||
+      (ts.isLiteralTypeNode(type) && type.literal.kind === ts.SyntaxKind.NullKeyword);
+    const refs = nodes(tree, ts.isVariableDeclaration).flatMap(declaration => {
+      const list = declaration.parent;
+      const init = declaration.initializer;
+      if (!ts.isIdentifier(declaration.name) || !declaration.name.text.endsWith("Ref") ||
+          !ts.isVariableDeclarationList(list) || !(list.flags & ts.NodeFlags.Const) ||
+          !init || !callNamed(init, "useRef") || init.typeArguments?.length !== 1) return [];
+      const union = init.typeArguments[0]!;
+      if (!ts.isUnionTypeNode(union) || union.types.length !== 2) return [];
+      const [state, idle] = union.types as unknown as [ts.TypeNode, ts.TypeNode];
+      return ts.isTypeReferenceNode(state) && ts.isIdentifier(state.typeName) && !state.typeArguments &&
+        withStartDocument.has(state.typeName.text) && isNull(idle) ? [declaration.name.text] : [];
+    });
     const drags = extract.snapshotDrags(text);
     return refs.filter(ref => !drags.includes(ref));
   },
@@ -800,15 +950,15 @@ const extract = {
   },
 
   /**
-   * `heldGestures` in `restoreDocumentHistory`: `...snapshotDragRefs` once and first, expanded, then the
-   * refs written out.
-   * Scaffolding: replaced by S2-04 with a registry comparison.
+   * `heldGestures` in `restoreDocumentHistory`, as a registry comparison (S2-04): it must be
+   * `interactionSessions.historyNavigationSlots()`, and the registry built from the main window's
+   * binding gives the list, as the names of the refs it returns.
    */
   historyHeldGestures(text: string): string[] {
     const label = "EXPECTED_HISTORY_HELD_GESTURES";
-    const body = callback(text, "restoreDocumentHistory", label);
-    const { list } = historyGuard(body, label);
-    return [...extract.snapshotDrags(text), ...spreadThenRefs(list, label)];
+    historyGuard(callback(text, "restoreDocumentHistory", label), label);
+    const { registry, names } = boundRegistry(text);
+    return names(registry.historyNavigationSlots());
   },
 
   /**
@@ -824,15 +974,16 @@ const extract = {
   },
 
   /**
-   * `heldElsewhere` in the lost-capture effect: `...snapshotDragRefs` once and first, expanded, then
-   * the refs written out.
-   * Scaffolding: replaced by S2-04 with a registry comparison. Kept when the 20-slot comparison moves to
-   * the registry: the other-pointer and still-captured conditions (see `lostCaptureConditions`).
+   * `heldElsewhere` in the lost-capture effect, as a registry comparison (S2-04): its `.some` must read
+   * `interactionSessions.historyNavigationSlots()`, and the registry built from the main window's
+   * binding gives the list. The other-pointer and still-captured conditions stay call-site terms
+   * (see `lostCaptureConditions`).
    */
   lostCaptureHeldGestures(text: string): string[] {
     const label = "EXPECTED_LOST_CAPTURE_HELD_GESTURES";
-    const { list } = lostCaptureEffect(text, label);
-    return [...extract.snapshotDrags(text), ...spreadThenRefs(list, label)];
+    lostCaptureEffect(text, label);
+    const { registry, names } = boundRegistry(text);
+    return names(registry.historyNavigationSlots());
   },
 
   /**
@@ -856,11 +1007,30 @@ const extract = {
   }
 };
 
+/**
+ * EXPECTED_HOVER_REHIT_BLOCKERS split as sessionRegistry.test.ts splits it: a family term names a
+ * family's ref (`<ref>.current`); the other four are the call-site terms both guards keep.
+ */
+const isHoverFamilyTerm = (term: string): boolean =>
+  term.endsWith(".current") && familyRefNames.has(term.slice(0, -".current".length));
+const HOVER_FAMILY_TERMS: readonly string[] = EXPECTED_HOVER_REHIT_BLOCKERS.filter(isHoverFamilyTerm);
+const HOVER_CALL_SITE_TERMS: string[] = EXPECTED_HOVER_REHIT_BLOCKERS.filter(term => !isHoverFamilyTerm(term));
+
 // ── Frozen lists ───────────────────────────────────────────────────────────────────────────────────
 
 describe("interaction session lists", () => {
   it("snapshotDragRefs is the fifteen snapshot drags", () => {
     expect(extract.snapshotDrags(corpus)).toEqual([...EXPECTED_SNAPSHOT_DRAGS]);
+  });
+
+  it("the main window binds every family's slot and machine once", () => {
+    const binding = extract.registryBinding(corpus);
+    expect(binding.slots).toEqual(SESSION_FAMILY_REFS);
+    expect(binding.machines).toEqual(SESSION_FAMILY_MACHINE_REFS);
+    expect(binding.binding).toEqual({
+      documentKey: "() => activeDocumentTabIdRef.current",
+      ownerAtGestureStart: "pointerId => pointerCaptureOwnersRef.current.get(pointerId)"
+    });
   });
 
   it("the tab rollback chain tries the four previews, then the snapshot drags", () => {
@@ -881,6 +1051,9 @@ describe("interaction session lists", () => {
 
   it("a disarm resets the four transform machines", () => {
     expect(extract.disarmMachines(corpus)).toEqual(asSet([...EXPECTED_DISARM_MACHINES], "EXPECTED_DISARM_MACHINES"));
+    const { registry, names } = boundRegistry(corpus);
+    expect(asSet(names(registry.machines("disarm")), "EXPECTED_DISARM_MACHINES"))
+      .toEqual(asSet([...EXPECTED_DISARM_MACHINES], "EXPECTED_DISARM_MACHINES"));
   });
 
   it("a disarm treats the freehand stroke and the corner-radius drag by identity", () => {
@@ -901,8 +1074,9 @@ describe("interaction session lists", () => {
 
   it("both hover re-hit guards block on the same eight conditions", () => {
     const blockers = extract.hoverRehitBlockers(corpus);
-    expect(blockers.canRehit).toEqual([...EXPECTED_HOVER_REHIT_BLOCKERS]);
-    expect(blockers.rederive).toEqual([...EXPECTED_HOVER_REHIT_BLOCKERS]);
+    expect(blockers.canRehit).toEqual(HOVER_CALL_SITE_TERMS);
+    expect(blockers.rederive).toEqual(HOVER_CALL_SITE_TERMS);
+    expect(asSet(blockers.hoverFamilies, "hover families")).toEqual(asSet([...HOVER_FAMILY_TERMS], "hover families"));
   });
 
   it("Escape rolls back eleven sessions, each with its label", () => {
@@ -940,13 +1114,17 @@ describe("interaction session lists", () => {
 
   describe("Save, session flush, or quit can persist a live drag preview, defect, pinned", () => {
     it("flush document selection", () => {
-      // S2-04 adds registry comparisons beside these extractors; F-save-during-preview later replaces them with Save, session-flush, and quit behavior pins.
+      // Registry comparison beside the source extractor (S2-04). F-save-during-preview later replaces both with Save, session-flush, and quit behavior pins.
       expect(extract.flushBaseSlots(corpus)).toEqual([...EXPECTED_FLUSH_BASE_SLOTS]);
+      const { registry, names } = boundRegistry(corpus);
+      expect(names(registry.flushBaseSlots())).toEqual([...EXPECTED_FLUSH_BASE_SLOTS]);
     });
 
     it("quit unsaved-comparison baseline", () => {
-      // S2-04 adds registry comparisons beside these extractors; F-save-during-preview later replaces them with Save, session-flush, and quit behavior pins.
+      // Registry comparison beside the source extractor (S2-04). F-save-during-preview later replaces both with Save, session-flush, and quit behavior pins.
       expect(extract.quitUnsavedBaselineSlots(corpus)).toEqual([...EXPECTED_QUIT_UNSAVED_BASELINE_SLOTS]);
+      const { registry, names } = boundRegistry(corpus);
+      expect(names(registry.quitUnsavedBaselineSlots())).toEqual([...EXPECTED_QUIT_UNSAVED_BASELINE_SLOTS]);
     });
   });
 
@@ -979,29 +1157,45 @@ describe("interaction session lists", () => {
 // ── Mutations of copied source text ────────────────────────────────────────────────────────────────
 
 describe("interaction session list extractors on mutated source", () => {
-  const SNAPSHOT = "const snapshotDragRefs = useMemo(";
+  const SNAPSHOT = "const snapshotDragRefs = ";
+  const REGISTRY = "const interactionSessions = useMemo(";
   const TAB = "const cancelDocumentTabSessions = useCallback(";
   const INSTALL = "const installDocumentHistory = useCallback(";
   const WRITE = "const isSnapshotSessionActive = useCallback(";
   const HISTORY = "const restoreDocumentHistory = useCallback(";
-  const HELD_ELSEWHERE = "const heldElsewhere = [";
+  const HELD_ELSEWHERE = "const heldElsewhere = ";
+  const CAN_REHIT = "const canRehit = () =>";
+  const REDERIVE = "const rederiveNativeCanvasHoverFromLastPointer = useCallback(";
 
-  it("reorders the snapshot drags", () => {
-    const mutated = replaceOnce(corpus, SNAPSHOT,
-      "nativePlacementDragRef, nativeBondEditDragRef,", "nativeBondEditDragRef, nativePlacementDragRef,");
+  it("notices two families bound to each other's refs", () => {
+    const mutated = replaceOnce(corpus, REGISTRY,
+      "    \"placement\": nativePlacementDragRef,\n    \"bond-edit\": nativeBondEditDragRef,\n",
+      "    \"placement\": nativeBondEditDragRef,\n    \"bond-edit\": nativePlacementDragRef,\n");
     expect(extract.snapshotDrags(mutated)).toEqual(swapped(EXPECTED_SNAPSHOT_DRAGS, 0, 1));
+    expect(extract.writeBlockingSlots(mutated)).toEqual(swapped(EXPECTED_WRITE_BLOCKING_SLOTS, 1, 2));
+    expect(extract.tabRollbackChain(mutated)).toEqual(swapped(EXPECTED_TAB_ROLLBACK_CHAIN, 4, 5));
+    expect(extract.tabPointerSessions(mutated)).toEqual(swapped(EXPECTED_TAB_POINTER_SESSIONS, 1, 2));
   });
 
-  it("reorders the tab rollback chain", () => {
-    const mutated = replaceOnce(corpus, TAB,
-      "rotationInputRef.current ?? objectResizeInputRef.current", "objectResizeInputRef.current ?? rotationInputRef.current");
-    expect(extract.tabRollbackChain(mutated)).toEqual(swapped(EXPECTED_TAB_ROLLBACK_CHAIN, 0, 1));
+  it("rejects a registry memo with dependencies", () => {
+    const mutated = replaceOnce(corpus, REGISTRY, "}), []);", "}), [document]);");
+    expect(rejection(() => extract.registryBinding(mutated))).toBe("interactionSessions: trailing content");
   });
 
-  it("reorders the tab pointer sessions", () => {
+  it("rejects snapshotDragRefs that is not the registry's list", () => {
+    const mutated = replaceOnce(corpus, SNAPSHOT, "interactionSessions.snapshotDrags()", "interactionSessions.pointerSlots()");
+    expect(rejection(() => extract.snapshotDrags(mutated))).toBe("EXPECTED_SNAPSHOT_DRAGS: missing closing");
+  });
+
+  it("rejects a tab rollback that reads another registry list", () => {
     const mutated = replaceOnce(corpus, TAB,
-      "[nativeBondDragRef, nativePlacementDragRef,", "[nativePlacementDragRef, nativeBondDragRef,");
-    expect(extract.tabPointerSessions(mutated)).toEqual(swapped(EXPECTED_TAB_POINTER_SESSIONS, 0, 1));
+      "interactionSessions.firstRollbackDocument()", "interactionSessions.flushBaseDocument()");
+    expect(rejection(() => extract.tabRollbackChain(mutated))).toBe("EXPECTED_TAB_ROLLBACK_CHAIN: missing closing");
+  });
+
+  it("rejects a pointer-session loop over another registry list", () => {
+    const mutated = replaceOnce(corpus, TAB, "interactionSessions.pointerSlots()", "interactionSessions.snapshotDrags()");
+    expect(rejection(() => extract.tabPointerSessions(mutated))).toBe("EXPECTED_TAB_POINTER_SESSIONS: missing closing");
   });
 
   it("finds no direct clear once the path draw's assignment is removed", () => {
@@ -1010,16 +1204,15 @@ describe("interaction session list extractors on mutated source", () => {
   });
 
   it("notices a different tab cleanup machine", () => {
-    const mutated = replaceOnce(corpus, TAB,
-      "[marqueeMachineRef, lassoMachineRef,", "[otherMachineRef, lassoMachineRef,");
+    const mutated = replaceOnce(corpus, REGISTRY, "\"marquee\": marqueeMachineRef,", "\"marquee\": otherMachineRef,");
     expect(extract.tabCleanupMachines(mutated)).toEqual(
       [...EXPECTED_TAB_CLEANUP_MACHINES.filter(machine => machine !== "marqueeMachineRef"), "otherMachineRef"].sort());
   });
 
-  it("rejects a duplicated tab cleanup machine", () => {
+  it("rejects a tab cleanup that resets the disarm machines", () => {
     const mutated = replaceOnce(corpus, TAB,
-      "[marqueeMachineRef, lassoMachineRef,", "[marqueeMachineRef, marqueeMachineRef, lassoMachineRef,");
-    expect(rejection(() => extract.tabCleanupMachines(mutated))).toBe("EXPECTED_TAB_CLEANUP_MACHINES: duplicate set member");
+      "interactionSessions.machines(\"tab-cleanup\")", "interactionSessions.machines(\"disarm\")");
+    expect(rejection(() => extract.tabCleanupMachines(mutated))).toBe("EXPECTED_TAB_CLEANUP_MACHINES: missing closing");
   });
 
   it("notices a different disarm machine", () => {
@@ -1034,23 +1227,15 @@ describe("interaction session list extractors on mutated source", () => {
     expect(extract.disarmIdentityCases(mutated)).toEqual(["pathArtDrawRef", "graphicCornerRadiusDragRef"]);
   });
 
-  it("reorders the write-blocking slots", () => {
-    const mutated = replaceOnce(corpus, WRITE,
-      "      nativePlacementDragRef.current !== null ||\n      nativeBondEditDragRef.current !== null ||\n",
-      "      nativeBondEditDragRef.current !== null ||\n      nativePlacementDragRef.current !== null ||\n");
-    expect(extract.writeBlockingSlots(mutated)).toEqual(swapped(EXPECTED_WRITE_BLOCKING_SLOTS, 1, 2));
+  it("rejects a second hand-written slot in the write predicate", () => {
+    const mutated = replaceOnce(corpus, WRITE, "      interactionSessions.blocksForeignWrites(),\n",
+      "      textResizeRef.current !== null ||\n      interactionSessions.blocksForeignWrites(),\n");
+    expect(rejection(() => extract.writeBlockingSlots(mutated))).toBe("EXPECTED_WRITE_BLOCKING_SLOTS: hand-written slot");
   });
 
-  it("drops rotationInputRef from the undefined-idle slots", () => {
-    const mutated = replaceOnce(corpus, WRITE, "rotationInputRef.current !== undefined", "rotationInputRef.current !== null");
-    expect(extract.writeBlockingIdleUndefined(mutated)).toEqual(
-      EXPECTED_WRITE_BLOCKING_IDLE_UNDEFINED.filter(slot => slot !== "rotationInputRef"));
-  });
-
-  it("adds textResizeRef to the undefined-idle slots", () => {
-    const mutated = replaceOnce(corpus, WRITE, "textResizeRef.current !== null", "textResizeRef.current !== undefined");
-    expect(extract.writeBlockingIdleUndefined(mutated)).toEqual(
-      EXPECTED_WRITE_BLOCKING_SLOTS.filter(slot => slot === "textResizeRef" || (EXPECTED_WRITE_BLOCKING_IDLE_UNDEFINED as readonly string[]).includes(slot)));
+  it("rejects a write predicate without the registry term", () => {
+    const mutated = replaceOnce(corpus, WRITE, " ||\n      interactionSessions.blocksForeignWrites(),\n", ",\n");
+    expect(rejection(() => extract.writeBlockingSlots(mutated))).toBe("EXPECTED_WRITE_BLOCKING_SLOTS: registry term");
   });
 
   it("finds no other term once the page-fit line is deleted", () => {
@@ -1060,24 +1245,49 @@ describe("interaction session list extractors on mutated source", () => {
 
   it("rejects a page-fit term moved one term later", () => {
     const mutated = replaceOnce(corpus, WRITE,
-      "      pageFitPendingRef.current > 0 ||\n      nativePlacementDragRef.current !== null ||\n",
-      "      nativePlacementDragRef.current !== null ||\n      pageFitPendingRef.current > 0 ||\n");
+      "      pageFitPendingRef.current > 0 ||\n      interactionSessions.blocksForeignWrites(),\n",
+      "      interactionSessions.blocksForeignWrites() ||\n      pageFitPendingRef.current > 0,\n");
     expect(rejection(() => extract.writeBlockingOtherTerms(mutated))).toBe("EXPECTED_WRITE_BLOCKING_OTHER_TERMS: page-fit position");
   });
 
   it("notices a different canRehit condition", () => {
-    const mutated = replaceOnce(corpus, "const canRehit = () =>", "!tapeMeasureDragRef.current", "!otherHoverRef.current");
+    const mutated = replaceOnce(corpus, CAN_REHIT, "!activeTextEditObjectIdRef.current &&", "!otherEditRef.current &&");
     const blockers = extract.hoverRehitBlockers(mutated);
-    expect(blockers.canRehit).toEqual(EXPECTED_HOVER_REHIT_BLOCKERS.map(term => term === "tapeMeasureDragRef.current" ? "otherHoverRef.current" : term));
-    expect(blockers.rederive).toEqual([...EXPECTED_HOVER_REHIT_BLOCKERS]);
+    expect(blockers.canRehit).toEqual(HOVER_CALL_SITE_TERMS.map(term =>
+      term === "activeTextEditObjectIdRef.current" ? "otherEditRef.current" : term));
+    expect(blockers.canRehit[1]).toBe("otherEditRef.current");
+    expect(blockers.rederive).toEqual(HOVER_CALL_SITE_TERMS);
   });
 
-  it("notices a hover guard that stops blocking on the Spin tug", () => {
-    const mutated = replaceOnce(corpus, "const rederiveNativeCanvasHoverFromLastPointer = useCallback(",
-      "tapeMeasureDragRef.current || spin3dTugDragRef.current) return;", "tapeMeasureDragRef.current) return;");
+  it("rejects a hover guard without the registry hover term", () => {
+    const mutated = replaceOnce(corpus, REDERIVE, "interactionSessions.holdsHover()) return;", "spin3dTugDragRef.current) return;");
+    expect(rejection(() => extract.hoverRehitBlockers(mutated))).toBe("EXPECTED_HOVER_REHIT_BLOCKERS: registry term");
+  });
+
+  it("rejects a hover guard that asks the registry another question", () => {
+    const mutated = replaceOnce(corpus, CAN_REHIT, "!interactionSessions.holdsHover();", "!interactionSessions.blocksForeignWrites();");
+    expect(rejection(() => extract.hoverRehitBlockers(mutated))).toBe("EXPECTED_HOVER_REHIT_BLOCKERS: registry term");
+  });
+
+  it("rejects a hand-written hover slot beside the registry term", () => {
+    const mutated = replaceOnce(corpus, CAN_REHIT, "!interactionSessions.holdsHover();",
+      "!tapeMeasureDragRef.current && !interactionSessions.holdsHover();");
+    expect(rejection(() => extract.hoverRehitBlockers(mutated))).toBe("EXPECTED_HOVER_REHIT_BLOCKERS: hand-written slot");
+  });
+
+  it("notices the tape measure bound to another ref in the hover, Undo and Redo, and lost-capture lists", () => {
+    const mutated = replaceOnce(corpus, REGISTRY, "\"tape-measure\": tapeMeasureDragRef,", "\"tape-measure\": otherTapeRef,");
+    const retaped = (list: readonly string[], suffix = "") =>
+      list.map(item => item === `tapeMeasureDragRef${suffix}` ? `otherTapeRef${suffix}` : item);
     const blockers = extract.hoverRehitBlockers(mutated);
-    expect(blockers.canRehit).toEqual([...EXPECTED_HOVER_REHIT_BLOCKERS]);
-    expect(blockers.rederive).toEqual(EXPECTED_HOVER_REHIT_BLOCKERS.filter(term => term !== "spin3dTugDragRef.current"));
+    expect(blockers.canRehit).toEqual(HOVER_CALL_SITE_TERMS);
+    expect(blockers.rederive).toEqual(HOVER_CALL_SITE_TERMS);
+    expect(asSet(blockers.hoverFamilies, "hover families"))
+      .toEqual(asSet(retaped(HOVER_FAMILY_TERMS, ".current"), "hover families"));
+    expect(blockers.hoverFamilies).toContain("otherTapeRef.current");
+    expect(extract.historyHeldGestures(mutated)).toEqual(retaped(EXPECTED_HISTORY_HELD_GESTURES));
+    expect(extract.lostCaptureHeldGestures(mutated)).toEqual(retaped(EXPECTED_LOST_CAPTURE_HELD_GESTURES));
+    expect(extract.historyHeldGestures(mutated)).toContain("otherTapeRef");
   });
 
   it("reorders Escape's first two sessions", () => {
@@ -1118,9 +1328,24 @@ describe("interaction session list extractors on mutated source", () => {
     expect(extract.quitUnsavedBaselineSlots(mutated)).toEqual([]);
   });
 
-  it("finds no uncovered snapshot slot once the path draw joins the snapshot drags", () => {
-    const mutated = replaceOnce(corpus, SNAPSHOT, "groupTransformDragRef, textResizeRef", "groupTransformDragRef, textResizeRef, pathArtDrawRef");
+  it("finds no uncovered snapshot slot when the path draw is bound in place of the arrow-edit handle", () => {
+    const mutated = replaceOnce(corpus, REGISTRY,
+      "\"mechanism-handle\": mechanismHandleDragRef,", "\"mechanism-handle\": pathArtDrawRef,");
     expect(extract.snapshotSlotsNotDisarmed(mutated)).toEqual([]);
+  });
+
+  it("finds no uncovered snapshot slot when the path draw's state holds startDocument one level down", () => {
+    const mutated = replaceOnce(corpus, "const pathArtDrawRef = ",
+      "useRef<PathArtDrawState | null>(null);",
+      "useRef<NestedPathArtDrawState | null>(null);\n  type NestedPathArtDrawState = { preview: { startDocument: ChemDraftDocument } };");
+    expect(extract.snapshotSlotsNotDisarmed(mutated)).toEqual([]);
+  });
+
+  it("finds the path draw uncovered when its state quotes the startDocument field", () => {
+    const mutated = replaceOnce(corpus, "const pathArtDrawRef = ",
+      "useRef<PathArtDrawState | null>(null);",
+      "useRef<QuotedPathArtDrawState | null>(null);\n  type QuotedPathArtDrawState = { \"startDocument\": ChemDraftDocument };");
+    expect(extract.snapshotSlotsNotDisarmed(mutated)).toEqual(["pathArtDrawRef"]);
   });
 
   it("notices a bezier commit that builds from the live document", () => {
@@ -1182,28 +1407,29 @@ describe("interaction session list extractors on mutated source", () => {
     expect(rejection(() => extract.handlerNamesSlot(mutated))).toBe("EXPECTED_HANDLER_NAMES_SLOT: missing closing");
   });
 
-  it("reorders the Undo and Redo held gestures", () => {
-    const mutated = replaceOnce(corpus, HISTORY,
-      "nativeBondDragRef, tapeMeasureDragRef,", "tapeMeasureDragRef, nativeBondDragRef,");
-    expect(extract.historyHeldGestures(mutated)).toEqual(swapped(EXPECTED_HISTORY_HELD_GESTURES, 15, 16));
+  it("rejects an Undo and Redo guard that reads another registry list", () => {
+    const mutated = replaceOnce(corpus, HISTORY, "historyNavigationSlots()", "pointerSlots()");
+    expect(rejection(() => extract.historyHeldGestures(mutated))).toBe("EXPECTED_HISTORY_HELD_GESTURES: missing closing");
   });
 
-  it("reorders the lost-capture held gestures", () => {
-    const mutated = replaceOnce(corpus, HELD_ELSEWHERE,
-      "nativeBondDragRef, tapeMeasureDragRef,", "tapeMeasureDragRef, nativeBondDragRef,");
-    expect(extract.lostCaptureHeldGestures(mutated)).toEqual(swapped(EXPECTED_LOST_CAPTURE_HELD_GESTURES, 15, 16));
+  it("rejects a lost-capture check that reads another registry list", () => {
+    const mutated = replaceOnce(corpus, HELD_ELSEWHERE, "historyNavigationSlots()", "snapshotDrags()");
+    expect(rejection(() => extract.lostCaptureHeldGestures(mutated))).toBe("EXPECTED_LOST_CAPTURE_HELD_GESTURES: missing closing");
   });
 
-  it("rejects the Undo and Redo spread moved after a ref", () => {
-    const mutated = replaceOnce(corpus, HISTORY,
-      "[...snapshotDragRefs, nativeBondDragRef,", "[nativeBondDragRef, ...snapshotDragRefs,");
-    expect(rejection(() => extract.historyHeldGestures(mutated))).toBe("EXPECTED_HISTORY_HELD_GESTURES: history spread position");
+  it("rejects a hand-written ref beside the Undo and Redo registry list", () => {
+    const mutated = replaceOnce(corpus, HISTORY, "interactionSessions.historyNavigationSlots()",
+      "[...interactionSessions.historyNavigationSlots(), nativeBondDragRef]");
+    expect(rejection(() => extract.historyHeldGestures(mutated))).toBe("EXPECTED_HISTORY_HELD_GESTURES: missing closing");
   });
 
-  it("rejects the lost-capture spread written twice", () => {
-    const mutated = replaceOnce(corpus, HELD_ELSEWHERE,
-      "[...snapshotDragRefs, nativeBondDragRef,", "[...snapshotDragRefs, ...snapshotDragRefs, nativeBondDragRef,");
-    expect(rejection(() => extract.lostCaptureHeldGestures(mutated))).toBe("EXPECTED_LOST_CAPTURE_HELD_GESTURES: history spread count");
+  it("notices the resize bound to another ref in the flush and quit comparisons", () => {
+    const mutated = replaceOnce(corpus, REGISTRY, "\"resize\": objectResizeDragRef,", "\"resize\": otherResizeRef,");
+    const { registry, names } = boundRegistry(mutated);
+    expect(names(registry.flushBaseSlots())).toEqual(["otherResizeRef", "nativePartDragRef"]);
+    expect(names(registry.quitUnsavedBaselineSlots())).toEqual(["otherResizeRef"]);
+    expect(extract.flushBaseSlots(mutated)).toEqual([...EXPECTED_FLUSH_BASE_SLOTS]);
+    expect(extract.quitUnsavedBaselineSlots(mutated)).toEqual([...EXPECTED_QUIT_UNSAVED_BASELINE_SLOTS]);
   });
 
   it("reorders the Undo and Redo region terms", () => {

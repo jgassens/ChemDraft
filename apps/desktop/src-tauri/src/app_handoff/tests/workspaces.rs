@@ -1,4 +1,5 @@
 use super::super::wire::{Candidate, CandidateResult, OpenRequest, OpenResult};
+use super::super::{command_line::RenderedStep, companion_path::companion_path_text};
 use super::*;
 
 fn workspace_pipeline() -> Pipeline {
@@ -113,10 +114,13 @@ fn workspace_placeholder_renders_a_single_argument_and_workspace_survives_cache_
             Some(&workspace),
         )
         .unwrap();
+    // `prepare` canonicalizes, which on Windows yields a verbatim path; the companion gets the
+    // ordinary form of the same folder.
+    let text = companion_path_text(&workspace);
     let mut prefixed = OsString::from("workspace=");
-    prefixed.push(&workspace);
+    prefixed.push(&text);
     assert_eq!(rendered.args[1], prefixed);
-    assert_eq!(rendered.args[2], workspace.as_os_str());
+    assert_eq!(rendered.args[2], text);
     drop(files);
     temp_files::clean(&cache, SystemTime::now() + Duration::from_secs(100_000));
     assert_eq!(
@@ -124,6 +128,159 @@ fn workspace_placeholder_renders_a_single_argument_and_workspace_survives_cache_
         workspace
     );
     assert_eq!(fs::read_to_string(marker).unwrap(), "{}");
+}
+
+/// Each path placeholder bare and after a prefix: the run folder, the workspace, the declared
+/// output, and (in the next step) the previous output.
+fn path_pipeline() -> Pipeline {
+    let mut manifest = template();
+    manifest["steps"][1]["args"] = json!([
+        "{inputDir}",
+        "bb_dir={inputDir}",
+        "{workspaceDir}",
+        "workspace={workspaceDir}",
+        "{outputFile:cif}",
+        "out={outputFile:cif}"
+    ]);
+    manifest["steps"][2]["args"] = json!(["convert", "{previousOutput}", "from={previousOutput}"]);
+    let pipeline: Pipeline = serde_json::from_value(manifest).unwrap();
+    pipeline.validate().unwrap();
+    pipeline
+}
+
+/// Renders the build step and the step after it, as the runner does, and returns both.
+fn render_paths(
+    pipeline: &Pipeline,
+    directory: &Path,
+    workspace: &Path,
+) -> (RenderedStep, RenderedStep) {
+    let render = |index: usize, previous: Option<&Path>| {
+        pipeline
+            .render_with(
+                &pipeline.steps[index],
+                Values {
+                    combination: "small",
+                    parameters: None,
+                },
+                directory,
+                "cdx_example",
+                previous,
+                Some(workspace),
+            )
+            .unwrap()
+    };
+    let build = render(1, None);
+    let next = render(2, build.output.as_deref());
+    (build, next)
+}
+
+#[cfg(windows)]
+fn texts(rendered: &RenderedStep) -> Vec<&str> {
+    rendered
+        .args
+        .iter()
+        .map(|arg| arg.to_str().unwrap())
+        .collect()
+}
+
+#[cfg(windows)]
+#[test]
+fn verbatim_run_folders_reach_the_companion_in_their_ordinary_form() {
+    let pipeline = path_pipeline();
+    for (directory, workspace, ordinary_directory, ordinary_workspace) in [
+        (
+            r"\\?\C:\Users\test\run",
+            r"\\?\C:\Users\test\workspace",
+            r"C:\Users\test\run",
+            r"C:\Users\test\workspace",
+        ),
+        (
+            r"\\?\UNC\srv\share\run",
+            r"\\?\UNC\srv\share\workspace",
+            r"\\srv\share\run",
+            r"\\srv\share\workspace",
+        ),
+    ] {
+        let (build, next) = render_paths(&pipeline, Path::new(directory), Path::new(workspace));
+        let output = format!(r"{ordinary_directory}\output-build.cif");
+        assert_eq!(
+            texts(&build),
+            [
+                ordinary_directory.to_owned(),
+                format!("bb_dir={ordinary_directory}"),
+                ordinary_workspace.to_owned(),
+                format!("workspace={ordinary_workspace}"),
+                output.clone(),
+                format!("out={output}"),
+            ],
+            "{directory}"
+        );
+        // ChemDraft keeps the verbatim path for its own checks of the declared output.
+        let verbatim_output = format!(r"{directory}\output-build.cif");
+        assert_eq!(
+            build.output.as_deref(),
+            Some(Path::new(&verbatim_output)),
+            "{directory}"
+        );
+        assert_eq!(
+            texts(&next),
+            [
+                "convert".to_owned(),
+                output.clone(),
+                format!("from={output}")
+            ],
+            "{directory}"
+        );
+        assert!(next.reads_previous);
+        assert_eq!(next.output, None);
+    }
+    // A verbatim path whose ordinary form would name another file reaches the companion as is.
+    let kept = r"\\?\C:\Users\test\run.";
+    let (build, _) = render_paths(&pipeline, Path::new(kept), Path::new(kept));
+    assert_eq!(
+        texts(&build)[..2],
+        [kept.to_owned(), format!("bb_dir={kept}")]
+    );
+}
+
+#[test]
+fn ordinary_run_folders_reach_the_companion_unchanged() {
+    let pipeline = path_pipeline();
+    for (directory, workspace) in [
+        (Path::new("/tmp/A β/run"), Path::new("/tmp/A β/workspace")),
+        (
+            Path::new(r"C:\Users\DEVNAM~1\A β\run"),
+            Path::new(r"C:\Users\DEVNAM~1\A β\workspace"),
+        ),
+    ] {
+        let (build, next) = render_paths(&pipeline, directory, workspace);
+        let output = directory.join("output-build.cif");
+        let prefixed = |prefix: &str, path: &Path| {
+            let mut arg = OsString::from(prefix);
+            arg.push(path);
+            arg
+        };
+        assert_eq!(
+            build.args,
+            [
+                directory.as_os_str().to_owned(),
+                prefixed("bb_dir=", directory),
+                workspace.as_os_str().to_owned(),
+                prefixed("workspace=", workspace),
+                output.as_os_str().to_owned(),
+                prefixed("out=", &output),
+            ]
+        );
+        assert_eq!(build.output.as_deref(), Some(output.as_path()));
+        assert_eq!(
+            next.args,
+            [
+                "convert".into(),
+                output.as_os_str().to_owned(),
+                prefixed("from=", &output),
+            ]
+        );
+    }
 }
 
 #[test]

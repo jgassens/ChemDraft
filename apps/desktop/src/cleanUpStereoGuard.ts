@@ -1,4 +1,4 @@
-import type { MoleculeObject } from "@chemdraft/chem-core";
+import { molfileWritableBonds, type MoleculeObject } from "@chemdraft/chem-core";
 import {
   expandNativeMoleculeLabelGroups, moleculeSmiles, nativeMoleculeUnspellableLabels, nativeSingleBondGraphMetadata,
   type ComputeStructureIdentifiers
@@ -110,7 +110,7 @@ async function readCleanUpStereo(
   const warnings: Parameters<typeof moleculeSmiles>[2] = [];
   let readError: string | undefined;
   const unreadable = (reason = readError ?? warnings.find(warning => warning.code === "export.invalid_structure")?.message
-    ?? "RDKit returned no usable structure"): CleanUpStereoReadResult => {
+    ?? "RDKit returned no usable structure", overflow?: string): CleanUpStereoReadResult => {
     const bond = molecule.bonds.find(bond => bond.order === "unknown");
     if (bond) {
       const name = (id: string) => {
@@ -119,6 +119,7 @@ async function readCleanUpStereo(
       };
       reason = `unknown-order bond ${name(bond.fromAtomId)}-${name(bond.toAtomId)}`;
     }
+    if (overflow && !bond) return { ok: false, detail: overflow };
     return { ok: false, detail: `the structure checker couldn't read this molecule (${reason.replace(/\.$/, "")})` };
   };
   try {
@@ -139,8 +140,14 @@ async function readCleanUpStereo(
       // The SMILES fallback may hide a V2000 writer failure before RDKit receives a molblock.
       if (!molblock && !readError) {
         const expanded = expandNativeMoleculeLabelGroups(molecule).molecule;
-        if (expanded.atoms.length > 999) return unreadable("more than 999 atoms in the V2000 export");
-        if (expanded.bonds.length > 999) return unreadable("more than 999 bonds in the V2000 export");
+        // The bonds the V2000 writer counts: the writer's own rule, shared through chem-core.
+        const writableBonds = (m: MoleculeObject) => molfileWritableBonds(m).length;
+        const over = (what: "atoms" | "bonds", count: number, drawnCount: number) =>
+          `the structure checker reads at most 999 ${what}, and this molecule has ${count.toLocaleString("en-US")}` +
+          (count !== drawnCount ? " with its abbreviations expanded" : "");
+        const bondCount = writableBonds(expanded);
+        if (expanded.atoms.length > 999) return unreadable(undefined, over("atoms", expanded.atoms.length, molecule.atoms.length));
+        if (bondCount > 999) return unreadable(undefined, over("bonds", bondCount, writableBonds(molecule)));
       }
       return unreadable();
     }
@@ -252,7 +259,7 @@ export function cleanUpNativeIdentityRefusal(before: MoleculeObject, after: Mole
     if (atom.id !== next.id || atom.element !== next.element || atom.formalCharge !== next.formalCharge ||
       atom.isotope !== next.isotope || (atom.markRadicals ?? 0) !== (next.markRadicals ?? 0) ||
       atom.hydrogenCount !== next.hydrogenCount || atom.labelLiteral !== next.labelLiteral ||
-      atom.schemeAbbreviation !== next.schemeAbbreviation || atom.labelBondSide?.side !== next.labelBondSide?.side ||
+      (atom.labelAsGroup ?? false) !== (next.labelAsGroup ?? false) || atom.schemeAbbreviation !== next.schemeAbbreviation || atom.labelBondSide?.side !== next.labelBondSide?.side ||
       atom.labelBondSide?.atomId !== next.labelBondSide?.atomId) {
       return `it would change atom ${atom.element}${i + 1} (${atom.id}) in the unreadable drawing`;
     }
@@ -395,7 +402,9 @@ export function cleanUpSkipStatus(skipped: readonly CleanUpSkip[], molecules: re
   if (unique.length === 0) return undefined;
   const loadFailure = loadError ? `the structure checker couldn't load (${loadError})` : CLEAN_UP_STEREO_READER_UNAVAILABLE;
   if (unique.every(entry => entry.detail === CLEAN_UP_STEREO_READER_UNAVAILABLE)) {
-    return `Clean Up skipped the selected structures: ${loadFailure}.`;
+    return unique.length === 1
+      ? `Clean Up skipped this structure: ${loadFailure}.`
+      : `Clean Up skipped ${unique.length} structures: ${loadFailure}.`;
   }
   const names = cleanUpStructureNames(molecules);
   const sentences = unique.slice(0, CLEAN_UP_SKIPS_NAMED)

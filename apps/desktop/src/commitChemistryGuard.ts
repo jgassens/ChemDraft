@@ -731,6 +731,11 @@ function atomInvariantChanges(before: MoleculeAtom, after: MoleculeAtom): string
       ? `its atom "${id}" would become a literal label (no implicit hydrogens)`
       : `its atom "${id}" would stop being a literal label and gain implicit hydrogens`);
   }
+  if ((before.labelAsGroup ?? false) !== (after.labelAsGroup ?? false)) {
+    details.push(after.labelAsGroup
+      ? `its atom "${id}" would read its label as a group (the acylium ion)`
+      : `its atom "${id}" would stop reading its label as a group (an acylium would become actinium)`);
+  }
   return details;
 }
 
@@ -779,7 +784,7 @@ function stereoMarksChanged(before: MoleculeObject, after: MoleculeObject): bool
  * Every AGENTS.md section 7 invariant of `before` that `after` (the same molecule after the
  * operation) does not keep, other than charge and radical marks (`moleculeAtomChemistryChanges`)
  * and removed atoms, which that comparison reports: element, isotope, stated hydrogen count,
- * literal flag, added atoms, added, removed or rejoined bonds, bond order, E/Z "either", and the
+ * literal flag, group-label marker, added atoms, added, removed or rejoined bonds, bond order, E/Z "either", and the
  * stereochemistry the result reads back as (`stereoReadBackChanges`): what the wedges mean, not
  * which bonds carry them. Atoms and bonds are paired by id. Empty when nothing changed.
  * `mirrorIsTheOperation`: see `CommitChemistryCheck.mirrorIsTheOperation`.

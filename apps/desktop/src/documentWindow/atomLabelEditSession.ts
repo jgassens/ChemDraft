@@ -1,4 +1,4 @@
-import { nativeElementWithChargeLabel, nativeRelabelElementAndCharge } from "@chemdraft/layout-engine";
+import { nativeRelabelElementAndCharge, nativeTypedLabelSetsCharge } from "@chemdraft/layout-engine";
 import type { ChemDraftDocument, MoleculeAtom, MoleculeObject } from "@chemdraft/chem-core";
 import {
   type AtomLabelDraftState, atomLabelDraftChargeChangedOutside, atomLabelDraftChargeChangedStatus, atomLabelDraftWriteCharge,
@@ -74,7 +74,7 @@ export function documentHasAtomLabelDraft(document: ChemDraftDocument, state: At
   // An isotope refusal, or a refused charged label (`chargedAtomRelabelRefusal`), keeps the original
   // atom as the preview while the editor still owns it; its close still reports the refusal.
   const refusedDraft = atom?.isotope !== undefined ||
-    (atom !== undefined && object?.type === "molecule" && chargedAtomRelabelRefusal(atom, object, state.draft) !== undefined);
+    (atom !== undefined && object?.type === "molecule" && chargedAtomRelabelRefusal(atom, object, state.draft, document.pages[0]) !== undefined);
   return (atom?.labelLiteral === true && (!state.draft.trim() || atom.element === normalizeNativeAtomElementLabel(state.draft) ||
     atom.element === nativeRelabelElementAndCharge(state.draft, state.initialFormalCharge).element)) ||
     (refusedDraft && documentOwnsAtomLabelDraft(document, state));
@@ -110,11 +110,12 @@ export function finishedAtomLabelDraft(current: ChemDraftDocument, state: AtomLa
   }
   // Ordinary labels still go through the typed relabel decision (C/N can become literal).
   const unchanged = !state.draft.trim();
-  // A charged draft ("Zn2+") never writes its charge over one another edit set on the atom since the
-  // draft last wrote it: the close is refused and the atom left as Cancel leaves it, its label as
-  // before the edit and the other edit's charge kept. Uncharged drafts keep that charge anyway
-  // (`atomLabelDraftWriteCharge`), and the typed relabel below keeps the baseline's charge.
-  if (!unchanged && (nativeElementWithChargeLabel(state.draft.trim())?.charge ?? 0) !== 0 &&
+  // A draft that sets the charge (a typed charge, "Zn2+" or "NH3+", or a spelled group with no charge,
+  // "OH", which makes the atom neutral) never writes it over a charge another edit set on the atom since
+  // the draft last wrote it: the close is refused and the atom left as Cancel leaves it, its label as
+  // before the edit and the other edit's charge kept. Drafts that set no charge ("N", "O", "OMe") keep
+  // that charge anyway (`atomLabelDraftWriteCharge`).
+  if (!unchanged && nativeTypedLabelSetsCharge(state.draft) &&
     atomLabelDraftChargeChangedOutside(current, state)) {
     return {
       baseline, document: baseline, target,
@@ -131,6 +132,8 @@ export function inlineEditorBlurEndsEdit(editor: HTMLElement): boolean {
   return editor.ownerDocument.hasFocus();
 }
 
+export const textToIonUndoLabel = "Convert Text to Ion";
+
 export function atomLabelUndoLabel(
   sourceDocument: ChemDraftDocument,
   resultTarget: NativeMoleculeDeleteTarget | undefined,
@@ -140,6 +143,7 @@ export function atomLabelUndoLabel(
   const sourceObject = resultTarget?.kind === "atom"
     ? findDocumentObject(sourceDocument, resultTarget.objectId)
     : undefined;
+  if (resultTarget?.kind === "atom" && !sourceObject) return textToIonUndoLabel;
   const attachedSubstituent = sourceObject?.type === "molecule" && resultTarget?.kind === "atom" &&
     !sourceObject.atoms.some((atom) => atom.id === resultTarget.atomId);
   return attachedSubstituent

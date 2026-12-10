@@ -71,7 +71,8 @@ class TestResizeObserver {
 
 // A charged label ("N+", "Ac+") typed in the atom label editor is refused, with a status naming why
 // and nothing changed, where the atom could not hold it faithfully: an atom carrying a charge mark,
-// a bonded atom whose symbol reads as a group there, or an atom whose charge another edit changed
+// a bonded atom whose symbol reads as a group there, a bonded Ac+ (the acylium ion takes no bonds),
+// or an atom whose charge another edit changed
 // while the label was being typed. Ordinary charged relabels still apply and undo in one step.
 describe.each(["macos", "windows"] as const)("refused charged atom labels (%s)", platform => {
   let container: HTMLDivElement;
@@ -223,7 +224,7 @@ describe.each(["macos", "windows"] as const)("refused charged atom labels (%s)",
     expect(container.querySelector("[data-can-undo]")?.getAttribute("data-can-undo")).toBe("false");
   }
 
-  it.each(["N+", "N-", "Zn2+"])("refuses %s over an atom carrying a charge mark, element, charge and mark unchanged", async label => {
+  it.each(["N+", "N-", "Zn2+", "NH3+"])("refuses %s over an atom carrying a charge mark, element, charge and mark unchanged", async label => {
     const before = molecule(1);
     const marks = chargeMarks();
     await openEditor(1);
@@ -244,8 +245,20 @@ describe.each(["macos", "windows"] as const)("refused charged atom labels (%s)",
     expect(molecule(1).atoms[0]).toMatchObject({ element: "N", formalCharge: 1, markCharge: 1 });
   });
 
+  it("refuses Ac+ on a bonded atom with a status naming the acylium ion", async () => {
+    const before = molecule(0);
+    await openEditor(0);
+    await typeLabel("Ac+");
+    await press("Enter");
+    expect(editor()).toBeNull();
+    expect(status()).toBe("Ac+ is the acylium ion, which takes no bonds; type Ac for an acetyl group, or draw the ion unbonded.");
+    expect(molecule(0)).toEqual(before);
+    expect(molecule(0).atoms[0]).toMatchObject({ element: "C", formalCharge: 0 });
+    expectNoUndo();
+  });
+
   it.each([
-    ["Ac+", "acetyl"], ["Pr3+", "n-propyl"], ["Ts-", "p-toluenesulfonyl (tosyl)"]
+    ["Pr3+", "n-propyl"], ["Ts-", "p-toluenesulfonyl (tosyl)"]
   ] as const)("refuses %s on a bonded atom with a status naming the %s group", async (label, group) => {
     const before = molecule(0);
     await openEditor(0);
@@ -269,12 +282,33 @@ describe.each(["macos", "windows"] as const)("refused charged atom labels (%s)",
     });
   });
 
-  it("relabels an unbonded atom typed Ac+ as actinium with charge +1", async () => {
+  const acyliumAtom = { element: "Ac", formalCharge: 1, labelLiteral: true, labelAsGroup: true } as const;
+
+  it("relabels an unbonded atom typed Ac+ as the acylium ion", async () => {
     await openEditor(2);
     await typeLabel("Ac+");
     await press("Enter");
     expect(editor()).toBeNull();
-    expect(molecule(2).atoms).toEqual([expect.objectContaining({ element: "Ac", formalCharge: 1, labelLiteral: true })]);
+    expect(molecule(2).atoms).toEqual([expect.objectContaining(acyliumAtom)]);
+    const atom = molecule(2).atoms[0]!;
+    expect(atom.labelAsGroup).toBe(true);
+    expect(nativeAtomLabelReading(atom.element, { typed: true, labelAsGroup: atom.labelAsGroup }).kind).toBe("group");
+  });
+
+  it("keeps the acylium marker when an edit on the acylium is cancelled", async () => {
+    await openEditor(2);
+    await typeLabel("Ac+");
+    await press("Enter");
+    expect(molecule(2).atoms).toEqual([expect.objectContaining(acyliumAtom)]);
+    await openEditor(2);
+    await typeLabel("N");
+    // The N draft has landed, unmarked, before the edit is cancelled.
+    const draft = molecule(2).atoms[0]!;
+    expect(draft).toMatchObject({ element: "N", formalCharge: 1 });
+    expect(draft.labelAsGroup).toBeUndefined();
+    await press("Escape");
+    expect(editor()).toBeNull();
+    expect(molecule(2).atoms[0]).toMatchObject(acyliumAtom);
   });
 
   it("applies an ordinary charged relabel on a bonded atom and undoes it in one step", async () => {
