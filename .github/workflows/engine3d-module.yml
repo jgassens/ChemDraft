@@ -1,0 +1,193 @@
+name: Interactive 3D engine module
+
+# Proves that the Interactive 3D helper built from the changed native source prints what the
+# committed helpers print. native-parity rebuilds the x86_64 Linux helper from the pinned sources
+# (as linux-sidecar-build.yml does), replays the 18 contract transcripts against the committed
+# x86_64 Linux goldens (scripts/engine3d-conformance.mjs), and checks that createSession's first
+# lines still reach stdout before the initial relaxation. It builds nothing that ships: the
+# committed helpers under apps/desktop/src-tauri/binaries/ are unchanged. It reads only public
+# sources, so it runs on pull requests from forks too.
+
+on:
+  pull_request:
+    paths:
+      - native/avogadro3d-sidecar/**
+      - .github/workflows/engine3d-module.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: engine3d-module-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native-parity:
+    # Ubuntu 22.04 and the linux-x86_64 preset: the toolchain that built the committed x86_64
+    # Linux helper and its goldens.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      NEEDRESTART_MODE: a
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      # The conformance scripts import only node: modules, so no pnpm and no install.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+
+      - name: Install the sidecar build tools
+        run: |
+          sudo apt-get update
+          sudo -E apt-get install -y --no-install-recommends build-essential file
+          cmake --version
+
+      - name: Fetch the pinned 3D sidecar sources
+        id: sources
+        working-directory: native/avogadro3d-sidecar
+        run: |
+          set -euo pipefail
+          commit=$(grep -oE '[0-9a-f]{40}' CMakeLists.txt | sort -u)
+          [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || { echo '::error::CMakeLists.txt must pin exactly one avogadrolibs commit.'; exit 1; }
+          rm -rf _deps
+          git init -q _deps/avogadrolibs
+          git -C _deps/avogadrolibs remote add origin https://github.com/OpenChemistry/avogadrolibs.git
+          git -C _deps/avogadrolibs fetch --no-tags --depth 1 origin "$commit"
+          git -C _deps/avogadrolibs -c advice.detachedHead=false checkout FETCH_HEAD
+          # Eigen 3.4.0 by its commit, not by the tag name, which upstream could move.
+          eigen=3147391d946bb4b6c68edd901f2add6ac1f31f8c
+          git init -q _deps/eigen
+          git -C _deps/eigen remote add origin https://gitlab.com/libeigen/eigen.git
+          git -C _deps/eigen fetch --no-tags --depth 1 origin "$eigen"
+          git -C _deps/eigen -c advice.detachedHead=false checkout FETCH_HEAD
+          [ "$(git -C _deps/avogadrolibs rev-parse HEAD)" = "$commit" ] || { echo "::error::avogadrolibs is not at $commit."; exit 1; }
+          [ -z "$(git -C _deps/avogadrolibs tag)" ] || { echo '::error::The avogadrolibs checkout has tags; git describe must not see any.'; exit 1; }
+          [ "$(git -C _deps/eigen rev-parse HEAD)" = "$eigen" ] || { echo "::error::Eigen is not at $eigen (3.4.0)."; exit 1; }
+          test -f _deps/eigen/Eigen/Core || { echo '::error::Eigen 3.4.0 checkout has no Eigen/Core.'; exit 1; }
+          echo "avogadrolibs $commit; Eigen 3.4.0 $(git -C _deps/eigen rev-parse HEAD)"
+          echo "avogadrolibs=$commit" >> "$GITHUB_OUTPUT"
+          echo "eigen=$eigen" >> "$GITHUB_OUTPUT"
+
+      - name: Build the x86_64 Linux 3D helper
+        working-directory: native/avogadro3d-sidecar
+        run: |
+          set -euo pipefail
+          cmake --preset linux-x86_64
+          cmake --build --preset linux-x86_64 --parallel "$(nproc)"
+
+      - name: Check the helper (ELF, glibc 2.35, handshake)
+        run: node scripts/check-engine3d-sidecar.mjs native/avogadro3d-sidecar/build/linux-x86_64/avogadro3d-sidecar
+
+      - name: Replay the contract transcripts against the x86_64 Linux goldens
+        run: >-
+          node scripts/engine3d-conformance.mjs --replay --platform x86_64-unknown-linux-gnu
+          --helper native/avogadro3d-sidecar/build/linux-x86_64/avogadro3d-sidecar
+          --out engine3d-parity
+
+      # The native helper must write each line the moment it is emitted: createSession's response,
+      # ready and embed lines reach the app before the initial relaxation runs. A byte comparison
+      # after exit cannot see that, so time the lines of one large createSession as they arrive.
+      # A 900-carbon zigzag chain (1.5 Å single bonds) makes the relaxation long enough to see.
+      - name: Native helper streams createSession's first lines
+        env:
+          HELPER: native/avogadro3d-sidecar/build/linux-x86_64/avogadro3d-sidecar
+        run: |
+          node --input-type=module -e '
+            import { spawn } from "node:child_process";
+            import { performance } from "node:perf_hooks";
+            const helper = process.env.HELPER;
+            const count = 900;
+            const ids = [];
+            const coords = {};
+            const atomLines = [];
+            const bondLines = [];
+            const pad = (value, width) => String(value).padStart(width);
+            for (let index = 0; index < count; index += 1) {
+              const x = index * 1.299038;
+              const y = index % 2 === 0 ? 0 : 0.75;
+              ids.push(`a${index + 1}`);
+              coords[`a${index + 1}`] = { x, y, z: 0 };
+              atomLines.push(`${pad(x.toFixed(4), 10)}${pad(y.toFixed(4), 10)}${pad((0).toFixed(4), 10)} C   0  0  0  0  0  0  0  0  0  0  0  0`);
+              if (index > 0) bondLines.push(`${pad(index, 3)}${pad(index + 1, 3)}  1  0`);
+            }
+            const molfile = ["chain900", "  ChemDraft", "", `${pad(count, 3)}${pad(count - 1, 3)}  0  0  0  0  0  0  0  0999 V2000`, ...atomLines, ...bondLines, "M  END"].join("\n");
+            const request = {
+              protocolVersion: 2,
+              type: "createSession",
+              requestId: "req_1",
+              input: {
+                molfile,
+                format: "molfile-v2000",
+                atomIdByMolfileIndex: ids,
+                graphSignature: "graph:chain900",
+                bondSignature: "bond:chain900",
+                selectedAtomIds: ["a1"],
+                coords3dByAtomId: coords
+              }
+            };
+            const child = spawn(helper, ["--stdio"], { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, CHEMDRAFT_ENGINE3D_TIMING: "1" } });
+            const arrivals = [];
+            let buffer = "";
+            let stderr = "";
+            let closed = false;
+            const finish = () => {
+              if (!closed) {
+                closed = true;
+                child.stdin.end();
+              }
+            };
+            const timer = setTimeout(() => {
+              console.error("::error::The helper did not finish createSession within 120 s.");
+              child.kill("SIGKILL");
+            }, 120_000);
+            child.stdout.on("data", (chunk) => {
+              const now = performance.now();
+              buffer += chunk.toString("utf8");
+              let newline;
+              while ((newline = buffer.indexOf("\n")) >= 0) {
+                const line = buffer.slice(0, newline);
+                buffer = buffer.slice(newline + 1);
+                const message = JSON.parse(line);
+                arrivals.push({ at: now, eventType: message.eventType ?? (message.ok ? "ok" : "error"), reason: message.reason });
+                if (message.eventType === "energyChanged") finish();
+              }
+            });
+            child.stderr.on("data", (chunk) => { stderr += chunk.toString("utf8"); });
+            child.stdin.on("error", () => {});
+            child.stdin.write(`${JSON.stringify(request)}\n`);
+            child.on("close", (code) => {
+              clearTimeout(timer);
+              const t0 = arrivals[0]?.at ?? 0;
+              for (const entry of arrivals) console.log(`${(entry.at - t0).toFixed(1)} ms  ${entry.eventType}${entry.reason ? ` (${entry.reason})` : ""}`);
+              process.stderr.write(stderr);
+              const timing = /\[engine3d-timing\] phase=initial-relax ms=([0-9.]+)/.exec(stderr);
+              const ready = arrivals.find((entry) => entry.eventType === "ready");
+              const relaxed = arrivals.find((entry) => entry.eventType === "coordinatesChanged" && entry.reason === "initial-relax");
+              const failures = [];
+              if (code !== 0) failures.push(`the helper exited with ${code}`);
+              if (!timing) failures.push("stderr has no initial-relax timing line");
+              if (!ready) failures.push("stdout has no ready event");
+              if (!relaxed) failures.push("stdout has no initial-relax coordinatesChanged event");
+              if (timing && ready && relaxed) {
+                const relaxMs = Number(timing[1]);
+                const gap = relaxed.at - ready.at;
+                console.log(`initial-relax took ${relaxMs} ms; ready arrived ${gap.toFixed(1)} ms before the initial-relax line`);
+                if (relaxMs < 50) failures.push(`initial-relax took ${relaxMs} ms, under 50 ms: enlarge the molecule`);
+                if (gap < relaxMs / 2) failures.push(`ready arrived only ${gap.toFixed(1)} ms before the initial-relax line, under half of ${relaxMs} ms`);
+              }
+              for (const failure of failures) console.error(`::error::${failure}`);
+              process.exit(failures.length ? 1 : 0);
+            });
+          '
+
+      - name: Upload the rebuilt helper's output
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: engine3d-parity-x86_64-unknown-linux-gnu
+          path: engine3d-parity
+          if-no-files-found: ignore

@@ -553,25 +553,26 @@ MolfileGeometry parseMolfileGeometry(
   return geometry;
 }
 
-void emitOk(const std::string& id, const std::string& session, const std::string& result = "") {
-  std::cout << responsePrefix(id, session) << ",\"ok\":true";
+void emitOk(std::ostream& out, const std::string& id, const std::string& session, const std::string& result = "") {
+  out << responsePrefix(id, session) << ",\"ok\":true";
   if (!result.empty()) {
-    std::cout << ",\"result\":" << result;
+    out << ",\"result\":" << result;
   }
-  std::cout << "}" << std::endl;
+  out << "}" << std::endl;
 }
 
-void emitError(const std::string& id, const std::string& session, const std::string& message) {
-  std::cout << responsePrefix(id, session)
+void emitError(std::ostream& out, const std::string& id, const std::string& session, const std::string& message) {
+  out << responsePrefix(id, session)
             << ",\"ok\":false,\"error\":\"" << message << "\"}" << std::endl;
 }
 
 void emitReadyEvent(
+    std::ostream& out,
     const std::string& id,
     const std::string& session,
     const std::vector<std::string>& atomIds,
     const std::vector<Coordinate>& coordinates) {
-  std::cout << "{\"protocolVersion\":" << kProtocolVersion
+  out << "{\"protocolVersion\":" << kProtocolVersion
             << ",\"requestId\":\"" << id << ".event\",\"sessionId\":\"" << session
             << "\",\"type\":\"event\",\"eventType\":\"ready\","
             << "\"capabilities\":{\"headlessPhysics\":true,"
@@ -582,17 +583,18 @@ void emitReadyEvent(
             << std::endl;
 }
 
-void emitEvent(const std::string& id, const std::string& session, const std::string& eventType) {
-  std::cout << "{\"protocolVersion\":" << kProtocolVersion << ",\"requestId\":\"" << id
+void emitEvent(std::ostream& out, const std::string& id, const std::string& session, const std::string& eventType) {
+  out << "{\"protocolVersion\":" << kProtocolVersion << ",\"requestId\":\"" << id
             << ".event\",\"sessionId\":\"" << session
             << "\",\"type\":\"event\",\"eventType\":\"" << eventType << "\"}" << std::endl;
 }
 
 void emitEnergyChanged(
+    std::ostream& out,
     const std::string& id,
     const std::string& session,
     const ForceFieldReport& report) {
-  std::cout << "{\"protocolVersion\":" << kProtocolVersion << ",\"requestId\":\"" << id
+  out << "{\"protocolVersion\":" << kProtocolVersion << ",\"requestId\":\"" << id
             << ".event\",\"sessionId\":\"" << session
             << "\",\"type\":\"event\",\"eventType\":\"energyChanged\","
             << "\"energy\":" << jsonNumber(report.energy)
@@ -600,13 +602,14 @@ void emitEnergyChanged(
 }
 
 void emitCoordinatesChanged(
+    std::ostream& out,
     const std::string& id,
     const std::string& session,
     unsigned int coordinateRevision,
     const std::vector<std::string>& atomIds,
     const std::vector<Coordinate>& coordinates,
     const std::string& reason) {
-  std::cout << "{\"protocolVersion\":" << kProtocolVersion << ",\"requestId\":\"" << id
+  out << "{\"protocolVersion\":" << kProtocolVersion << ",\"requestId\":\"" << id
             << ".event\",\"sessionId\":\"" << session
             << "\",\"type\":\"event\",\"eventType\":\"coordinatesChanged\","
             << "\"coordinateRevision\":" << coordinateRevision
@@ -615,6 +618,7 @@ void emitCoordinatesChanged(
 }
 
 void emitCommit(
+    std::ostream& out,
     const std::string& id,
     const std::string& session,
     unsigned int coordinateRevision,
@@ -623,7 +627,7 @@ void emitCommit(
     const std::vector<std::string>& atomIds,
     const std::vector<Coordinate>& coordinates,
     const ForceFieldReport& report) {
-  std::cout << responsePrefix(id, session)
+  out << responsePrefix(id, session)
             << ",\"ok\":true,\"result\":{\"sessionId\":\"" << session
             << "\",\"coords3dByAtomId\":" << coordinatesByAtomJson(atomIds, coordinates) << ","
             << "\"coordinateRevision\":" << coordinateRevision
@@ -1171,6 +1175,7 @@ bool engine3dEnvFlagEnabled(const char* name, bool defaultWhenUnset = false) {
 }
 
 void emitEngine3dTiming(
+    std::ostream& diagnostics,
     bool enabled,
     const std::string& phase,
     double elapsedMs,
@@ -1186,7 +1191,7 @@ void emitEngine3dTiming(
   if (!extra.empty()) {
     out << " " << extra;
   }
-  std::cerr << out.str() << std::endl;
+  diagnostics << out.str() << std::endl;
 }
 
 class AvogadroMechanics {
@@ -1759,33 +1764,30 @@ ForceFieldReport annealedSettle(
   return bestReport;
 }
 
-int runStdio() {
-  std::string activeSession = "engine3d-session-1";
-  std::string graphSignature;
-  std::string bondSignature;
-  unsigned int coordinateRevision = 0;
-  std::vector<std::string> atomIds;
-  std::vector<std::string> elements;
-  std::vector<Coordinate> coordinates;
-  std::vector<Bond> bonds;
-  std::vector<int> formalCharges;
-  std::vector<double> restBondLengths;
-  AvogadroMechanics mechanics;
-  const bool timingEnabled = engine3dEnvFlagEnabled("CHEMDRAFT_ENGINE3D_TIMING");
-  const bool annealSettleEnabled = engine3dEnvFlagEnabled("CHEMDRAFT_ENGINE3D_ANNEAL_SETTLE");
-  // Continuous constrained drag is the product default: preserving FIRE optimizer state across
-  // updateDrag frames gives the buttery Avogadro-like elastic motion. CHEMDRAFT_ENGINE3D_CONTINUOUS_DRAG=0
-  // restores the legacy per-frame cold-reset for debugging/benchmarking. Annealed settle stays
-  // opt-in (default off) pending the visual release-jump acceptance.
-  const bool continuousDragEnabled = engine3dEnvFlagEnabled("CHEMDRAFT_ENGINE3D_CONTINUOUS_DRAG", true);
-  mechanics.setForceFieldReuseEnabled(!engine3dEnvFlagEnabled("CHEMDRAFT_ENGINE3D_NO_REUSE"));
-  ForceFieldReport forceField = mechanics.lastReport();
-  int draggedAtomIndex = -1;
-  std::vector<Coordinate> dragReferenceCoordinates;
-  Coordinate draggedAtomTarget{0.0, 0.0, 0.0};
+// One Interactive 3D session: the state the stdin loop used to keep in local variables. The
+// stream handle() writes every line the moment it is emitted (the native helper passes
+// std::cout and std::cerr, so ready and embed still reach the app before the initial
+// relaxation); the string handle() returns one request's whole output for callers with no
+// stream, and takeDiagnostics() hands them the timing text.
+class Engine3dSession {
+public:
+  Engine3dSession() {
+    timingEnabled = engine3dEnvFlagEnabled("CHEMDRAFT_ENGINE3D_TIMING");
+    annealSettleEnabled = engine3dEnvFlagEnabled("CHEMDRAFT_ENGINE3D_ANNEAL_SETTLE");
+    // Continuous constrained drag is the product default: preserving FIRE optimizer state across
+    // updateDrag frames gives the buttery Avogadro-like elastic motion. CHEMDRAFT_ENGINE3D_CONTINUOUS_DRAG=0
+    // restores the legacy per-frame cold-reset for debugging/benchmarking. Annealed settle stays
+    // opt-in (default off) pending the visual release-jump acceptance.
+    continuousDragEnabled = engine3dEnvFlagEnabled("CHEMDRAFT_ENGINE3D_CONTINUOUS_DRAG", true);
+    mechanics.setForceFieldReuseEnabled(!engine3dEnvFlagEnabled("CHEMDRAFT_ENGINE3D_NO_REUSE"));
+    forceField = mechanics.lastReport();
+    draggedAtomIndex = -1;
+    activeSession = "engine3d-session-1";
+  }
 
-  std::string line;
-  while (std::getline(std::cin, line)) {
+  // Handles one request line, writing each output line to `out` (and each timing line to
+  // `diagnostics`) as soon as it is emitted.
+  void handle(const std::string& line, std::ostream& out, std::ostream& diagnostics) {
     const std::string id = requestId(line);
     const std::string type = jsonStringValue(line, "type");
     const std::string explicitSession = jsonStringValue(line, "sessionId");
@@ -1795,8 +1797,8 @@ int runStdio() {
     // contract). Without this, a stale or malformed updateDrag with no sessionId would silently
     // fall back to activeSession and mutate the live session instead of being rejected.
     if (type != "createSession" && explicitSession.empty()) {
-      emitError(id, session, "Interactive 3D request is missing sessionId.");
-      continue;
+      emitError(out, id, session, "Interactive 3D request is missing sessionId.");
+      return;
     }
 
     if (type == "createSession") {
@@ -1804,8 +1806,8 @@ int runStdio() {
       // V2000 only: parseMolfileGeometry reads V2000 fixed columns. Reject V3000 up front rather
       // than silently seeding default geometry (which would drop real connectivity/atom types).
       if (jsonStringValue(line, "format") == "molfile-v3000") {
-        emitError(id, session, "Interactive 3D sidecar supports molfile-v2000 only; molfile-v3000 is not parsed.");
-        continue;
+        emitError(out, id, session, "Interactive 3D sidecar supports molfile-v2000 only; molfile-v3000 is not parsed.");
+        return;
       }
       graphSignature = jsonStringValue(line, "graphSignature");
       bondSignature = jsonStringValue(line, "bondSignature");
@@ -1835,13 +1837,14 @@ int runStdio() {
       mechanics.reset();
       forceField = mechanics.lastReport();
       activeSession = session;
-      emitOk(id, activeSession, "{\"sessionId\":\"" + activeSession + "\"}");
-      emitReadyEvent(id, activeSession, atomIds, coordinates);
-      emitCoordinatesChanged(id, activeSession, coordinateRevision, atomIds, coordinates, "embed");
+      emitOk(out, id, activeSession, "{\"sessionId\":\"" + activeSession + "\"}");
+      emitReadyEvent(out, id, activeSession, atomIds, coordinates);
+      emitCoordinatesChanged(out, id, activeSession, coordinateRevision, atomIds, coordinates, "embed");
       if (mechanics.usesAvogadro()) {
         const auto relaxStart = std::chrono::steady_clock::now();
         forceField = mechanics.optimize(elements, bonds, formalCharges, coordinates, -1, 18);
         emitEngine3dTiming(
+            diagnostics,
             timingEnabled,
             "initial-relax",
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - relaxStart).count(),
@@ -1854,25 +1857,25 @@ int runStdio() {
           forceField = notRunForceFieldReport();
         } else {
           ++coordinateRevision;
-          emitCoordinatesChanged(id, activeSession, coordinateRevision, atomIds, coordinates, "initial-relax");
+          emitCoordinatesChanged(out, id, activeSession, coordinateRevision, atomIds, coordinates, "initial-relax");
         }
       }
-      emitEnergyChanged(id, activeSession, forceField);
+      emitEnergyChanged(out, id, activeSession, forceField);
     } else if (type == "ping") {
-      emitOk(id, session);
-      emitEvent(id, session, "heartbeat");
+      emitOk(out, id, session);
+      emitEvent(out, id, session, "heartbeat");
     } else if (type == "beginDrag") {
       const std::string atomId = jsonStringValue(line, "atomId");
       draggedAtomIndex = atomIndexForId(atomIds, atomId);
       if (draggedAtomIndex < 0) {
-        emitError(id, session, "Unknown dragged atom id.");
-        continue;
+        emitError(out, id, session, "Unknown dragged atom id.");
+        return;
       }
       draggedAtomTarget = coordinates[static_cast<std::size_t>(draggedAtomIndex)];
       mechanics.resetOptimizer();
       dragReferenceCoordinates = coordinates;
-      emitOk(id, session, "{\"draggedAtomId\":\"" + jsonEscape(atomId) + "\"}");
-      std::cout << "{\"protocolVersion\":" << kProtocolVersion
+      emitOk(out, id, session, "{\"draggedAtomId\":\"" + jsonEscape(atomId) + "\"}");
+      out << "{\"protocolVersion\":" << kProtocolVersion
                 << ",\"requestId\":\"" << id << ".event\",\"sessionId\":\"" << session
                 << "\",\"type\":\"event\",\"eventType\":\"selectionChanged\","
                 << "\"selectedAtomIds\":" << selectedAtomIdsJson(atomIds, draggedAtomIndex) << "}" << std::endl;
@@ -1880,8 +1883,8 @@ int runStdio() {
       const std::string atomId = jsonStringValue(line, "atomId");
       const int requestedDragIndex = atomIndexForId(atomIds, atomId);
       if (requestedDragIndex < 0) {
-        emitError(id, session, "Unknown dragged atom id.");
-        continue;
+        emitError(out, id, session, "Unknown dragged atom id.");
+        return;
       }
       draggedAtomIndex = requestedDragIndex;
       const Coordinate target = targetCoordinateFromRequest(
@@ -1928,6 +1931,7 @@ int runStdio() {
             3,
             mobileAtoms);
         emitEngine3dTiming(
+            diagnostics,
             timingEnabled,
             "updateDrag",
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - dragStart).count(),
@@ -1943,15 +1947,15 @@ int runStdio() {
         coordinates[static_cast<std::size_t>(draggedAtomIndex)] = constrainedTarget;
         forceField = mechanics.lastReport();
       }
-      emitOk(id, session);
-      emitCoordinatesChanged(id, session, coordinateRevision, atomIds, coordinates, "drag");
-      emitEnergyChanged(id, session, forceField);
+      emitOk(out, id, session);
+      emitCoordinatesChanged(out, id, session, coordinateRevision, atomIds, coordinates, "drag");
+      emitEnergyChanged(out, id, session, forceField);
     } else if (type == "endDrag") {
       const std::string atomId = jsonStringValue(line, "atomId");
       const int requestedDragIndex = atomIndexForId(atomIds, atomId);
       if (requestedDragIndex < 0) {
-        emitError(id, session, "Unknown dragged atom id.");
-        continue;
+        emitError(out, id, session, "Unknown dragged atom id.");
+        return;
       }
       draggedAtomIndex = requestedDragIndex;
       clampDraggedAtomToBondReach(
@@ -1986,6 +1990,7 @@ int runStdio() {
             8,
             12);
         emitEngine3dTiming(
+            diagnostics,
             timingEnabled,
             "endDrag-settle",
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - settleStart).count(),
@@ -2021,6 +2026,7 @@ int runStdio() {
               mobileAtoms,
               annealTrials);
           emitEngine3dTiming(
+              diagnostics,
               timingEnabled,
               "endDrag-anneal",
               std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - annealStart).count(),
@@ -2043,21 +2049,67 @@ int runStdio() {
         }
       }
       ++coordinateRevision;
-      emitOk(id, session);
-      emitCoordinatesChanged(id, session, coordinateRevision, atomIds, coordinates, "settle");
-      emitEnergyChanged(id, session, forceField);
+      emitOk(out, id, session);
+      emitCoordinatesChanged(out, id, session, coordinateRevision, atomIds, coordinates, "settle");
+      emitEnergyChanged(out, id, session, forceField);
       dragReferenceCoordinates.clear();
     } else if (type == "commit") {
-      emitCommit(id, session, coordinateRevision, graphSignature, bondSignature, atomIds, coordinates, forceField);
+      emitCommit(out, id, session, coordinateRevision, graphSignature, bondSignature, atomIds, coordinates, forceField);
     } else if (type == "dispose") {
-      emitOk(id, session);
-      emitEvent(id, session, "closed");
+      emitOk(out, id, session);
+      emitEvent(out, id, session, "closed");
       dragReferenceCoordinates.clear();
     } else {
-      emitError(id, session, "Unknown interactive 3D request type.");
+      emitError(out, id, session, "Unknown interactive 3D request type.");
     }
   }
 
+  // Handles one request line and returns the complete lines it printed, each ending in "\n"
+  // (empty when it printed none). Timing lines collect for takeDiagnostics().
+  std::string handle(const std::string& line) {
+    output_.str(std::string());
+    output_.clear();
+    handle(line, output_, diagnostics_);
+    return output_.str();
+  }
+
+  // Returns the timing text written since the last call and clears it.
+  std::string takeDiagnostics() {
+    std::string diagnostics = diagnostics_.str();
+    diagnostics_.str(std::string());
+    diagnostics_.clear();
+    return diagnostics;
+  }
+
+private:
+  std::string activeSession;
+  std::string graphSignature;
+  std::string bondSignature;
+  unsigned int coordinateRevision = 0;
+  std::vector<std::string> atomIds;
+  std::vector<std::string> elements;
+  std::vector<Coordinate> coordinates;
+  std::vector<Bond> bonds;
+  std::vector<int> formalCharges;
+  std::vector<double> restBondLengths;
+  AvogadroMechanics mechanics;
+  bool timingEnabled = false;
+  bool annealSettleEnabled = false;
+  bool continuousDragEnabled = true;
+  ForceFieldReport forceField;
+  int draggedAtomIndex = -1;
+  std::vector<Coordinate> dragReferenceCoordinates;
+  Coordinate draggedAtomTarget{0.0, 0.0, 0.0};
+  std::ostringstream output_;
+  std::ostringstream diagnostics_;
+};
+
+int runStdio() {
+  Engine3dSession session;
+  std::string line;
+  while (std::getline(std::cin, line)) {
+    session.handle(line, std::cout, std::cerr);
+  }
   return 0;
 }
 
