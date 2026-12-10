@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BinaryExportResult, TextExportResult } from "@chemdraft/export-engine";
 import { MAX_OPEN_DOCUMENT_BYTES } from "../../documentText";
 import {
-  assertDocumentSaveReopenable, documentSaveTooLargeMessage, exportResultByteLength, formatSaveMegabytes, utf8ByteLength
+  assertDocumentSaveReopenable, documentSaveTooLargeMessage, exportResultByteLength, formatSaveMegabytes, isDocumentSaveSizeError,
+  utf8ByteLength
 } from "../../documentSaveSize";
 import { downloadExportResult, writeNativeExportResult, writeNativeTextFile } from "./nativeFiles";
 
@@ -83,6 +84,28 @@ describe("writers refuse an oversized document save before writing", () => {
     expect(fs.writeFile).not.toHaveBeenCalled();
   });
 
+  it("refuses a save marked too large to serialize, before writing, in the refusal's own words", async () => {
+    const message = documentSaveTooLargeMessage(undefined);
+    await expect(writeNativeExportResult("/d/huge.chemdraft", { ...textSave("", MAX_OPEN_DOCUMENT_BYTES), reopenRefusal: message }))
+      .rejects.toThrow(message);
+    await expect(writeNativeExportResult("/d/huge.cdx", { ...binarySave(0, MAX_OPEN_DOCUMENT_BYTES), reopenRefusal: message }, true))
+      .rejects.toThrow(message);
+    expect(fs.writeTextFile).not.toHaveBeenCalled();
+    expect(fs.writeFile).not.toHaveBeenCalled();
+  });
+
+  it("tells a size failure from any other serialization failure", () => {
+    for (const message of ["Invalid string length", "Invalid array length", "Invalid typed array length: 9", "Array buffer allocation failed", "Out of memory"]) {
+      expect(isDocumentSaveSizeError(new RangeError(message)), message).toBe(true);
+    }
+    expect(isDocumentSaveSizeError(Object.assign(new Error("allocation size overflow"), { name: "InternalError" }))).toBe(true);
+    expect(isDocumentSaveSizeError(new Error("CDX export failed: file exceeds the 64 MB size limit"))).toBe(true);
+    for (const error of [new RangeError("Maximum call stack size exceeded"), new Error("Invalid string length"), new TypeError("Out of memory"),
+      new Error("CDX export failed: something else"), "Invalid string length", undefined]) {
+      expect(isDocumentSaveSizeError(error), String(error)).toBe(false);
+    }
+  });
+
   it("writes a document save at the limit, and ordinary exports of any size", async () => {
     await writeNativeExportResult("/d/ok.chemdraft", textSave("a".repeat(100), 100));
     await writeNativeExportResult("/d/ok.cdx", binarySave(100, 100));
@@ -141,6 +164,14 @@ describe("writers refuse an oversized document save before writing", () => {
     it("downloads nothing for an oversized document save", () => {
       expect(() => downloadExportResult("big.chemdraft", textSave("€".repeat(40), 100))).toThrow(/ChemDraft can open/);
       expect(() => downloadExportResult("big.cdx", binarySave(101, 100))).toThrow(/ChemDraft can open/);
+      expect(createObjectURL).not.toHaveBeenCalled();
+      expect(click).not.toHaveBeenCalled();
+    });
+
+    it("downloads nothing for a save marked too large to serialize", () => {
+      const message = documentSaveTooLargeMessage(undefined);
+      expect(() => downloadExportResult("huge.chemdraft", { ...textSave("", MAX_OPEN_DOCUMENT_BYTES), reopenRefusal: message })).toThrow(message);
+      expect(() => downloadExportResult("huge.cdx", { ...binarySave(0, MAX_OPEN_DOCUMENT_BYTES), reopenRefusal: message })).toThrow(message);
       expect(createObjectURL).not.toHaveBeenCalled();
       expect(click).not.toHaveBeenCalled();
     });

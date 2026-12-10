@@ -57,8 +57,9 @@ export interface DocumentOpenRequest {
 }
 
 /**
- * A document save (`createDocumentFileSave`) over the size File ▸ Open accepts throws here, before
- * anything is written or downloaded; an ordinary export is never size-checked.
+ * A document save (`createDocumentFileSave`) over the size File ▸ Open accepts, or marked too large
+ * to serialize (`reopenRefusal`), throws here before anything is written or downloaded; an ordinary
+ * export is never size-checked.
  */
 export function downloadExportResult(filename: string, result: WritableExportResult): void {
   assertDocumentSaveReopenable(result);
