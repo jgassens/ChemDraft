@@ -1300,8 +1300,7 @@ describe.each(reportPlatforms)("cancel-normalizes-legacy-charge-marks: mounted c
           expect(objectIdsIn(record.preview!)).toStrictEqual([...objectIdsIn(record.installed!.snapshot.document), record.provisionalId]);
         });
 
-        // The stage 5 flip removes this temporary defect pin.
-        it(`cancel-normalizes-legacy-charge-marks | ${variant} preview | ${angle}° | stage 5 defect, pinned`, () => {
+        it(`cancel-normalizes-legacy-charge-marks | ${variant} preview | ${angle}° | known limit (1.3)`, () => {
           expect({ press: views.pressOxygen, held: views.previewOxygen }).toStrictEqual({
             press: { formalCharge: 1, markCharge: 1, hydrogens: 1 }, held: { formalCharge: 1, markCharge: 1, hydrogens: 1 }
           });
@@ -1366,12 +1365,7 @@ describe.each(reportPlatforms)("cancel-normalizes-legacy-charge-marks: mounted c
           expect(markCenterOf(markById(reopened, file.markId))).toStrictEqual(LEGACY_SIGN_CENTER);
         });
 
-        // The stage 5 flip removes this temporary defect pin.
-        it(`cancel-normalizes-legacy-charge-marks | ${variant} | ${angle}° | stage 5 defect, pinned`, () => {
-          expect(legacyChemistryView(record.afterCancel!, file).oxygen).toStrictEqual({ formalCharge: 1, markCharge: 1, hydrogens: 1 });
-        });
-
-        it.fails(`cancel-normalizes-legacy-charge-marks | ${variant} | flip stage 5 | ${angle}°`, () => {
+        it(`cancel-normalizes-legacy-charge-marks | ${variant} | flip stage 5 | ${angle}°`, () => {
           expect(views.flipActual).toStrictEqual(views.flipExpected);
         });
       });
@@ -1444,12 +1438,11 @@ describe.each(reportPlatforms)("cancel-normalizes-legacy-charge-marks: mounted c
         expect(afterUndo.glycine.identity).toStrictEqual(installed.glycine.identity);
       });
 
-      // The stage 5 flip removes this temporary defect pin.
-      it(`cancel-normalizes-legacy-charge-marks | text commit | ${angle}° | stage 5 defect, pinned`, () => {
+      it(`cancel-normalizes-legacy-charge-marks | text commit | ${angle}° | known limit (1.3)`, () => {
         expect(legacyChemistryView(record.afterText!, file).oxygen).toStrictEqual({ formalCharge: 1, markCharge: 1, hydrogens: 1 });
       });
 
-      it.fails(`cancel-normalizes-legacy-charge-marks | text commit | flip stage 5 | ${angle}°`, () => {
+      it.fails(`cancel-normalizes-legacy-charge-marks | text commit | ${angle}° | known limit (1.3)`, () => {
         expect(views.flipActual).toStrictEqual(views.flipExpected);
       });
     });
@@ -2649,13 +2642,12 @@ describe.each(reportPlatforms)("unanchored-mark-rotated-molecule: the rotated ol
             }).toStrictEqual(OLD_FILE_CHARGES_AFTER_EDIT[angle]);
           });
 
-          // The stage 5 flip removes this temporary defect pin.
-          it(`cancel-normalizes-legacy-charge-marks | rotated old file committed owner | ${angle}° | stage 5 defect, pinned`, () => {
+          it(`cancel-normalizes-legacy-charge-marks | rotated old file committed owner | ${angle}° | known limit (1.3)`, () => {
             expect({ installed: record.owner, afterEdit: { owner: record.observed!.owner, anchor: record.observed!.anchor } })
               .toStrictEqual({ installed: { known: true, owner: OLD_FILE_OWNER[angle] }, afterEdit: oldFileAfterEdit(angle, record.installedView!.center) });
           });
 
-          it.fails(`cancel-normalizes-legacy-charge-marks | unanchored-mark-rotated-molecule old file text commit | flip stage 5 | ${angle}°`, () => {
+          it.fails(`cancel-normalizes-legacy-charge-marks | unanchored-mark-rotated-molecule old file text commit | ${angle}° | known limit (1.3)`, () => {
             expect(record.observed).toStrictEqual(record.expected);
           });
         }

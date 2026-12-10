@@ -1,0 +1,276 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { Molecule } from "openchemlib";
+import {
+  applyPatches,
+  moleculeToMolfileV2000,
+  type ChemDraftDocument,
+  type ElectronMarkObject,
+  type MoleculeObject
+} from "@chemdraft/chem-core";
+import { phase4Timestamp } from "@chemdraft/document-workflow-core";
+import * as workflow from "./documentWorkflow";
+import { buildDocumentSessionEnvelope, createDocumentSessionSource } from "./documentSession";
+import { dropMark, dropMolecule, electronMarkDropFixture } from "./testSupport/electronMarkDropFixture";
+import { mountSessionHost, sessionDriver, type SessionHost, type SessionPlatform } from "./testSupport/sessionDrivers";
+
+const native = vi.hoisted(() => ({ desktop: false, session: undefined as unknown }));
+vi.mock("@scena/react-ruler", () => ({ default: () => <canvas /> }));
+vi.mock("./window-manager", async original => ({
+  ...await original<typeof import("./window-manager")>(),
+  isDesktopRuntime: () => native.desktop,
+  loadDocumentSession: async () => native.session,
+  saveDocumentSession: async () => {},
+  loadToolsetLayoutState: async () => undefined,
+  listToolsetWindowStates: async () => [],
+  setToolbarsMenu: async () => {}
+}));
+
+(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const SIGN_CENTER = { x: 272, y: 208 };
+
+type LegacyOptions = { graphic?: boolean; selection?: "molecule" | "graphic" };
+
+function legacyFile(options: LegacyOptions = {}) {
+  const fixture = electronMarkDropFixture({ kind: "charge", charge: 1 });
+  const plus = dropMark(fixture.document);
+  const detached = workflow.normalizeCommittedDocument(
+    workflow.moveDocumentObject(fixture.document, plus.id, { x: 560, y: 110 })
+  );
+  const molecule = dropMolecule(detached);
+  const withGraphic = options.graphic
+    ? workflow.insertNativeArtGraphicObject(detached, { x: 440, y: 390 }, "tool.art.line")
+    : detached;
+  const graphic = withGraphic.pages[0]!.objects.find(object => object.type === "graphic");
+  const sign = dropMark(withGraphic);
+  const selectedId = options.selection === "graphic" ? graphic?.id : molecule.id;
+  const changes: Partial<ElectronMarkObject> = {
+    x: SIGN_CENTER.x - sign.width / 2,
+    y: SIGN_CENTER.y - sign.height / 2,
+    anchor: { kind: "point", point: SIGN_CENTER },
+    atomAssociation: undefined
+  };
+  const document = applyPatches(withGraphic, [
+    { op: "updateObject", objectId: plus.id, changes },
+    { op: "setSelection", pageId: withGraphic.pages[0]!.id, objectIds: selectedId ? [selectedId] : [] }
+  ], { now: phase4Timestamp });
+  return {
+    document,
+    moleculeId: molecule.id,
+    oxygenId: fixture.carbonylOxygen.id,
+    contents: workflow.createNativeSavePayload(document).contents
+  };
+}
+
+type LegacyFile = ReturnType<typeof legacyFile>;
+
+function molecule(document: ChemDraftDocument, id: string): MoleculeObject {
+  const found = document.pages[0]!.objects.find((object): object is MoleculeObject => object.type === "molecule" && object.id === id);
+  if (!found) throw new Error(`Missing molecule ${id}`);
+  return found;
+}
+
+function canonicalSmiles(object: MoleculeObject): string {
+  const molfile = moleculeToMolfileV2000(object, { kekuleBondOrders: new Map() }).contents;
+  return Molecule.fromMolfile(molfile).toIsomericSmiles();
+}
+
+function chemistry(document: ChemDraftDocument, file: LegacyFile) {
+  const object = molecule(document, file.moleculeId);
+  return {
+    formalCharges: Object.fromEntries(object.atoms.map(atom => [atom.id, atom.formalCharge])),
+    canonicalSmiles: canonicalSmiles(object)
+  };
+}
+
+function baseline(host: SessionHost, file: LegacyFile) {
+  return {
+    document: host.document(),
+    chemistry: chemistry(host.document(), file),
+    canUndo: host.canUndo(),
+    canRedo: host.canRedo(),
+    dirty: host.dirty()
+  };
+}
+
+type Baseline = ReturnType<typeof baseline>;
+
+function expectCancelUnchanged(host: SessionHost, file: LegacyFile, before: Baseline) {
+  expect(host.document()).toBe(before.document);
+  expect(chemistry(host.document(), file)).toEqual(before.chemistry);
+  expect({ canUndo: host.canUndo(), canRedo: host.canRedo(), dirty: host.dirty() }).toEqual({
+    canUndo: before.canUndo, canRedo: before.canRedo, dirty: before.dirty
+  });
+}
+
+async function waitUntil(condition: () => boolean, label: string) {
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    if (condition()) return;
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
+  }
+  throw new Error(`Timed out waiting for ${label}`);
+}
+
+function filePath(platform: SessionPlatform, displayName: string) {
+  return platform === "windows" ? `C:\\Users\\tester\\${displayName}` : `/Users/tester/${displayName}`;
+}
+
+async function openFile(host: SessionHost, platform: SessionPlatform, file: LegacyFile, displayName: string) {
+  const path = filePath(platform, displayName);
+  const params = new URLSearchParams({ openDocumentText: file.contents, path, displayName });
+  window.history.replaceState(null, "", `/?agentBridge=1#${params.toString()}`);
+  await act(async () => { window.dispatchEvent(new HashChangeEvent("hashchange")); });
+  await waitUntil(() => host.snapshot().file.path === path
+    && host.document().pages[0]!.objects.some(object => object.id === file.moleculeId), `open ${displayName}`);
+}
+
+async function withOpenedFile<T>(
+  platform: SessionPlatform,
+  options: LegacyOptions,
+  body: (host: SessionHost, file: LegacyFile) => Promise<T>
+): Promise<T> {
+  native.desktop = false;
+  native.session = undefined;
+  const file = legacyFile(options);
+  const host = await mountSessionHost({
+    document: workflow.createPhase4Document("Start"), platform, nativePalette: false
+  });
+  try {
+    await openFile(host, platform, file, `legacy-${platform}.chemdraft`);
+    return await body(host, file);
+  } finally {
+    await host.dispose();
+  }
+}
+
+async function commitTextNote(host: SessionHost) {
+  const editor = () => host.container.querySelector<HTMLTextAreaElement>(".text-object-editor");
+  await host.command("tool.text");
+  await host.pointer(host.page(), "pointerdown", { x: 60, y: 60 }, 31);
+  await host.pointerToOwner("pointerup", { x: 60, y: 60 }, 31);
+  await waitUntil(() => editor() !== null, "the text editor");
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(editor()!, "note");
+    editor()!.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await host.key("Escape", { code: "Escape" });
+  await waitUntil(() => editor() === null
+    && host.document().pages[0]!.objects.some(object => object.type === "text" && object.text === "note"),
+  "the text commit");
+}
+
+describe.each(["macos", "windows"] as const)("cancel-normalizes-legacy-charge-marks (%s)", platform => {
+  afterEach(() => {
+    native.desktop = false;
+    native.session = undefined;
+  });
+
+  it("undo back to the opened file, then drag and cancel, keeps the opened chemistry and history", async () => {
+    await withOpenedFile(platform, {}, async (host, file) => {
+      const opened = chemistry(host.document(), file);
+      await commitTextNote(host);
+      expect(host.canUndo()).toBe(true);
+      await host.command("edit.undo");
+      expect(chemistry(host.document(), file)).toEqual(opened);
+      expect(host.canUndo()).toBe(false);
+      expect(host.canRedo()).toBe(true);
+
+      const before = baseline(host, file);
+      const gesture = await sessionDriver("object-drag-molecule").begin(host);
+      expect(gesture.ownerAtStart).toBeDefined();
+      await gesture.cancel();
+      expectCancelUnchanged(host, file, before);
+    });
+  });
+
+  it("a restored session tab keeps its chemistry, Undo stack and dirty flag when a drag is canceled", async () => {
+    const file = legacyFile();
+    const displayName = `restored-${platform}.chemdraft`;
+    native.desktop = true;
+    native.session = buildDocumentSessionEnvelope(createDocumentSessionSource(file.document), {
+      path: filePath(platform, displayName), dirty: false
+    }, displayName, false);
+    const host = await mountSessionHost({
+      document: workflow.createPhase4Document("Start"), platform, nativePalette: false
+    });
+    try {
+      await waitUntil(() => host.document().pages[0]!.objects.some(object => object.id === file.moleculeId),
+        "the restored session tab");
+      const before = baseline(host, file);
+      expect(before.dirty).toBe(false);
+      const gesture = await sessionDriver("object-drag-molecule").begin(host);
+      expect(gesture.ownerAtStart).toBeDefined();
+      await gesture.cancel();
+      expectCancelUnchanged(host, file, before);
+    } finally {
+      await host.dispose();
+    }
+  });
+
+  it.each(["resize-molecule", "part-drag", "path-edit"] as const)(
+    "%s cancellation keeps the older file's charges, canonical SMILES and history",
+    async driverId => {
+      await withOpenedFile(platform, driverId === "path-edit"
+        ? { graphic: true, selection: "graphic" }
+        : {}, async (host, file) => {
+        const driver = sessionDriver(driverId);
+        await driver.prepare?.(host);
+        const before = baseline(host, file);
+        const gesture = await driver.begin(host);
+        expect(gesture.ownerAtStart).toBeDefined();
+        expect(host.document()).not.toBe(before.document);
+        await gesture.cancel();
+        expectCancelUnchanged(host, file, before);
+      });
+    }
+  );
+
+  it("lost pointer capture restores the opened document without charging an atom or writing history", async () => {
+    await withOpenedFile(platform, {}, async (host, file) => {
+      const before = baseline(host, file);
+      const gesture = await sessionDriver("object-drag-molecule").begin(host);
+      expect(gesture.captureOwner()).toBeDefined();
+      await host.loseCapture(gesture.pointerId);
+      await host.flushFrames();
+      expectCancelUnchanged(host, file, before);
+    });
+  });
+
+  it("label-editor Escape on the older file charges the carbonyl oxygen without an Undo step | known limit (1.3)", async () => {
+    await withOpenedFile(platform, {}, async (host, file) => {
+      const before = baseline(host, file);
+      const object = molecule(host.document(), file.moleculeId);
+      await host.command("tool.text");
+      await host.pointer(host.objectElement(object.id), "pointerdown", object.atoms[0]!, 41);
+      const editor = host.container.querySelector<HTMLInputElement>('[data-atom-label-editor="true"]');
+      expect(editor).not.toBeNull();
+      await host.key("Escape", { code: "Escape" });
+      expect(host.container.querySelector('[data-atom-label-editor="true"]')).toBeNull();
+
+      const after = chemistry(host.document(), file);
+      expect(after.formalCharges[file.oxygenId]).toBe(1);
+      expect(after.canonicalSmiles).not.toBe(before.chemistry.canonicalSmiles);
+      expect({ canUndo: host.canUndo(), canRedo: host.canRedo(), dirty: host.dirty() }).toEqual({
+        canUndo: before.canUndo, canRedo: before.canRedo, dirty: before.dirty
+      });
+    });
+  });
+
+  it("an ordinary edit after a cancel still commits normally on the older file", async () => {
+    await withOpenedFile(platform, {}, async (host, file) => {
+      const before = baseline(host, file);
+      const gesture = await sessionDriver("object-drag-molecule").begin(host);
+      await gesture.cancel();
+      expectCancelUnchanged(host, file, before);
+
+      await commitTextNote(host);
+      expect(host.document().pages[0]!.objects.filter(object => object.type === "text" && object.text === "note"))
+        .toHaveLength(1);
+      expect(host.canUndo()).toBe(true);
+      expect(host.dirty()).toBe(true);
+      expect(host.status()).not.toMatch(/refused|cannot preserve/i);
+    });
+  });
+});
