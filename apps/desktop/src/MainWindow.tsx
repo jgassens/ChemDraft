@@ -802,7 +802,7 @@ import {
   textObjectFormattingRuns,
   updateNativeTextObjectStyle,
   updateNativeTextObjectStyleRange,
-  convertNativeTextObjectToAtom,
+  convertNativeTextObjectToAtomResult,
   canAutoConvertNativeTextObjectToAtom,
   atomChargeLabelSuffix,
   convertNativeTextObjectToAtomLabel,
@@ -8352,9 +8352,15 @@ export function MainWindow({
         if (labelResult.message) setStatus(labelResult.message);
         return;
       }
-      // The path above already performed the atom hit-test. Only its no-target path reaches
-      // the open-space element conversion, so do not repeat that hit-test here.
-      const converted = convertNativeTextObjectToAtom(currentDocument, objectId, { skipAtomLabel: true, baselineStyle });
+      if (labelResult.message) {
+        setStatus(labelResult.message);
+        return;
+      }
+      // The path above already performed the atom hit-test. Only its no-target path without a
+      // refusal reaches the open-space element conversion, so do not repeat that hit-test here.
+      const conversion = convertNativeTextObjectToAtomResult(currentDocument, objectId, { skipAtomLabel: true, baselineStyle });
+      if (conversion.message) setStatus(conversion.message);
+      const converted = conversion.document;
       if (converted !== currentDocument) {
         const placedFrom = documentHistoryRef.current.past.at(-1);
         if (!commitDocumentChange(converted, undefined, false, undefined, CHEMISTRY_EDIT)) return;

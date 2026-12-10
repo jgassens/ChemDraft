@@ -52,7 +52,7 @@ import { importedRingDoubleBondPlacements, measureTextRun, offsetDoubleBondSideT
   textObjectSpansForRendering, transformPointForObject } from "@chemdraft/layout-engine";
 import { bondedElementLabelMeaning, isGenericAtomLabel } from "@chemdraft/template-library";
 import { planMoleculeAtomLabels } from "@chemdraft/layout-engine";
-import { atomDerivedHydrogenCount, nativeBondOrderResolution, nativeElementFromAtomLabel } from "@chemdraft/layout-engine";
+import { atomDerivedHydrogenCount, nativeBondOrderResolution, nativeElementFromAtomLabel, nativeTypedLabelIsAcylium } from "@chemdraft/layout-engine";
 import { sha256Hex, utf8Bytes, utf8String } from "./sha256";
 import { PROPS } from "./cdxTags";
 import { canonicalReactionStepAtomMap, reactionStepAtomMapAttributes, resolveReactionStepAtomMaps } from "./reactionAtomMaps";
@@ -76,7 +76,7 @@ import {
   writeCdx,
   type CdxElement
 } from "./cdxBinary";
-import { abbreviationExpansionIssue, cdxmlAtomChemistry, cdxmlAtomNativeState, elementFromCdxmlAtom, restoreCdxmlAbbreviations } from "./abbreviations";
+import { abbreviationExpansionIssue, cdxmlAtomChemistry, cdxmlAtomNativeState, cdxmlLabelNodeTypes, cdxmlNodeIsIsotopicElement, elementFromCdxmlAtom, restoreCdxmlAbbreviations } from "./abbreviations";
 import { cdxmlToCssPx, cssPxToCdxml, formatNumber, formatPoint } from "./coordinates";
 import {
   CDXML_FONT_NAME_LIMIT, CDXML_FONT_ENTRY_LIMIT, cdxmlFontEntryChars, cdxmlFontEntryTooLong,
@@ -2359,13 +2359,20 @@ function exportMoleculeObject(
     const sourceAtomId = sourceAtomIds[atom.id];
     if (sourceAtomId) context.sourceIds.set(sourceAtomId, nodeId);
     // An element symbol chemists write on bonds — "Ar" (aryl), "Ac", "Pr", "Ts" — typed as a label is
-    // not that element on a bonded atom. Writing its atomic number would hand every CDXML reader
-    // argon or tennessine, so it goes out as its label, the same way any other non-element label
-    // does, with a warning. An element that came from a structure (no `labelLiteral`) stays the
-    // element and keeps its atomic number: a real Ac–Cl bond is actinium.
-    const bondedMeaning = bondedAtomIds.has(atom.id) && atom.labelLiteral === true
+    // not that element on a bonded atom, nor an unbonded one carrying the stored group marker.
+    // Writing its atomic number would hand every CDXML reader argon or tennessine, so it goes out as
+    // its label, the same way any other non-element label does, with a warning. An element that came
+    // from a structure (no `labelLiteral`) stays the element and keeps its atomic number: a real
+    // Ac–Cl bond is actinium.
+    const typedGroupLabel = !bondedAtomIds.has(atom.id) && atom.labelLiteral === true && atom.labelAsGroup === true &&
+      bondedElementLabelMeaning(atom.element) !== undefined;
+    const bondedMeaning = (bondedAtomIds.has(atom.id) || typedGroupLabel) && atom.labelLiteral === true
       ? bondedElementLabelMeaning(atom.element)
       : undefined;
+    const typedGroupMeaning = typedGroupLabel &&
+      (nativeTypedLabelIsAcylium(atom.element, atom.formalCharge - (atom.markCharge ?? 0)) ? "the acylium ion" : bondedMeaning);
+    const typedGroupVisibleReadsActinium = typedGroupLabel && atom.element === "Ac" &&
+      !nativeTypedLabelIsAcylium(atom.element, atom.formalCharge);
     const heavyHydrogen = atom.element === "D" || atom.element === "T";
     const rGroupLabel = atom.element.startsWith("R") && isGenericAtomLabel(atom.element);
     const isotope = atom.element === "D" ? 2 : atom.element === "T" ? 3 : atom.isotope;
@@ -2398,11 +2405,19 @@ function exportMoleculeObject(
             message: `Atom element "${atom.element}" was exported as a CDXML element label because no atomic number mapping exists.`,
             sourceObjectId: molecule.id, atomIds: [atom.id]
           }
-        : {
-            code: "cdxml.bonded_element_label_exported",
-            message: `Atom "${atom.element}" on a bond is ${bondedMeaning}, not the element ${atom.element}; it was exported as the label "${atom.element}" rather than an atomic number.`,
-            sourceObjectId: molecule.id, atomIds: [atom.id]
-          });
+        : typedGroupLabel
+          ? {
+              code: "cdxml.typed_group_label_exported",
+              message: typedGroupVisibleReadsActinium
+                ? `Atom "${atom.element}" with charge ${atom.formalCharge > 0 ? "+" : ""}${atom.formalCharge} is ${typedGroupMeaning}, not the element ${atom.element}; a reader without the embedded payload reads the exported label "${atom.element}" with total charge ${atom.formalCharge > 0 ? "+" : ""}${atom.formalCharge} as actinium.`
+                : `Atom "${atom.element}" with charge ${atom.formalCharge > 0 ? "+" : ""}${atom.formalCharge} is ${typedGroupMeaning}, not the element ${atom.element}; it was exported as the label "${atom.element}" rather than an atomic number.`,
+              sourceObjectId: molecule.id, atomIds: [atom.id]
+            }
+          : {
+              code: "cdxml.bonded_element_label_exported",
+              message: `Atom "${atom.element}" on a bond is ${bondedMeaning}, not the element ${atom.element}; it was exported as the label "${atom.element}" rather than an atomic number.`,
+              sourceObjectId: molecule.id, atomIds: [atom.id]
+            });
     }
     // A side-dependent label ("SCN") has its recorded reading from the side its bond came from
     // (`labelBondSide`). The visible CDXML has only the drawing, so a reader without ChemDraft's
@@ -4740,6 +4755,24 @@ function expandCdxmlAbbreviationNodes(
   for (const atomElement of atomElements) {
     const nested = childElements(atomElement, "fragment")[0];
     const nodeId = atomElement.attributes.id ?? "";
+    // Every node passes here before any label or abbreviation handling. One that states an Element
+    // and an Isotope is that element (`cdxmlNodeIsIsotopicElement`): no literal label, never expanded.
+    if (cdxmlNodeIsIsotopicElement(atomElement.attributes)) {
+      expandedAtoms.push(atomElement);
+      if (depth > 0) abbreviations.push({ source: atomElement, atomNodes: [atomElement], expanded: false, depth });
+      if (nested || cdxmlLabelNodeTypes.includes(atomElement.attributes.NodeType)) {
+        const label = cdxmlAtomLabelText(atomElement);
+        const element = elementFromCdxmlAtom(atomElement.attributes.Element);
+        warnings.push({
+          code: "cdxml.isotopic_node_read_as_element",
+          sourceObjectId: nodeId,
+          message: `Node ${nodeId}${label ? ` ("${label}")` : ""} states the element ${element} with isotope ` +
+            `${atomElement.attributes.Isotope}, so it was imported as that element` +
+            (nested ? "; the group drawn inside it was not expanded." : ", not as a label or an abbreviation.")
+        });
+      }
+      continue;
+    }
     if (!nested) {
       expandedAtoms.push(atomElement);
       // A standard nickname/formula node need not carry an expansion. Its text belongs to this
@@ -4748,7 +4781,7 @@ function expandCdxmlAbbreviationNodes(
       const statedElement = atomElement.attributes.Element === undefined ? undefined : elementFromCdxmlAtom(atomElement.attributes.Element);
       const unspecifiedLabel = ["Unspecified", "0"].includes(atomElement.attributes.NodeType) &&
         (statedElement === undefined || atomicNumberForElementSymbol(statedElement) === undefined) && cdxmlAtomLabelText(atomElement);
-      if (["Nickname", "Fragment", "Formula", "GenericNickname", "Monomer", "4", "5", "6", "7", "14"].includes(atomElement.attributes.NodeType) || unspecifiedLabel) {
+      if (cdxmlLabelNodeTypes.includes(atomElement.attributes.NodeType) || unspecifiedLabel) {
         const label = cdxmlAtomLabelText(atomElement);
         literalLabelByNode.set(atomElement, label ?? "*");
         // Keep the source kind, charge, annotations and label runs for visible interchange.
