@@ -866,6 +866,7 @@ import {
 import { copyAsMolfileForExport as copyAsMolfile, exportStructureListSdf, exportStructureListSmi } from "./structureListExport";
 import { KetcherEditorHost } from "./KetcherEditorHost";
 import { DRAG_THRESHOLDS, initialInteractionState, interactionReducer, type InteractionState } from "./interaction/machine";
+import { createInteractionSessionRegistry } from "./interaction/sessions/sessionRegistry";
 import { APPENDABLE_TOOLBAR_WIDGETS, TOOLBAR_WIDGET_TITLES, ToolPalette } from "./ToolPalette";
 import {
   DEFAULT_TOOLSET_ID,
@@ -1910,15 +1911,6 @@ export function MainWindow({
   const objectResizeReadoutTimeoutRef = useRef<number | undefined>(undefined);
   const groupTransformDragRef = useRef<GroupTransformDragState | null>(null);
   const textResizeRef = useRef<TextResizeState | null>(null);
-  // Pointer drags that preview from `startDocument` and record `startDocument → result` on release
-  // (the same list the tab cleanup rolls back). While one is active no numeric entry may open, and
-  // any other write that moves history disarms it (`installDocumentHistory`), so its release can
-  // never overwrite an edit made after it started.
-  const snapshotDragRefs = useMemo((): ReadonlyArray<{ current: { pointerId: number; startDocument: ChemDraftDocument } | null }> => [
-    nativePlacementDragRef, nativeBondEditDragRef, nativePartDragRef, objectDragRef, graphicCornerRadiusDragRef,
-    graphicPathEditDragRef, graphicMarkerDragRef, graphicGradientDragRef, freehandArtDragRef, mechanismHandleDragRef,
-    objectRotateDragRef, projectedPlaneTiltDragRef, objectResizeDragRef, groupTransformDragRef, textResizeRef
-  ], []);
   // The start document of the outermost `commitDocumentHistoryFrom` in progress: a drag's own commit
   // records from its `startDocument` and must not disarm that drag.
   const historyCommitStartRef = useRef<ChemDraftDocument | undefined>(undefined);
@@ -2667,6 +2659,56 @@ export function MainWindow({
     startPageY: number;
     startModel: Vec3;
   } | undefined>(undefined);
+  // One registry per document window over the slots and machines above. Empty dependencies:
+  // the registry and its lists keep one identity for the window's life.
+  const interactionSessions = useMemo(() => createInteractionSessionRegistry({
+    "bond-draw": nativeBondDragRef,
+    "placement": nativePlacementDragRef,
+    "bond-edit": nativeBondEditDragRef,
+    "part-drag": nativePartDragRef,
+    "object-drag": objectDragRef,
+    "corner-radius": graphicCornerRadiusDragRef,
+    "path-edit": graphicPathEditDragRef,
+    "marker": graphicMarkerDragRef,
+    "gradient": graphicGradientDragRef,
+    "freehand": freehandArtDragRef,
+    "tape-measure": tapeMeasureDragRef,
+    "mechanism-arrow": mechanismArrowDragRef,
+    "mechanism-handle": mechanismHandleDragRef,
+    "bezier-node": bezierArtNodeDragRef,
+    "rotate": objectRotateDragRef,
+    "tilt": projectedPlaneTiltDragRef,
+    "resize": objectResizeDragRef,
+    "group-transform": groupTransformDragRef,
+    "text-resize": textResizeRef,
+    "marquee": selectionMarqueeRef,
+    "lasso": selectionLassoRef,
+    "path-art": pathArtDrawRef,
+    "rotation-entry": rotationInputRef,
+    "resize-entry": objectResizeInputRef,
+    "art-style-preview": artStylePreviewRef,
+    "inspector-preview": moleculeInspectorPreviewRef,
+    "style-override-prompt": moleculeStyleOverridePromptRef,
+    "spin-tug": spin3dTugDragRef
+  }, {
+    "marquee": marqueeMachineRef,
+    "lasso": lassoMachineRef,
+    "placement": placementMachineRef,
+    "rotate": objectRotateMachineRef,
+    "tilt": projectedPlaneTiltMachineRef,
+    "object-drag": objectDragMachineRef,
+    "part-drag": objectDragMachineRef,
+    "group-transform": groupTransformMachineRef
+  }, {
+    documentKey: () => activeDocumentTabIdRef.current,
+    ownerAtGestureStart: pointerId => pointerCaptureOwnersRef.current.get(pointerId)
+  }), []);
+  // Pointer drags that preview from `startDocument` and record `startDocument → result` on release
+  // (the same list the tab cleanup rolls back). While one is active no numeric entry may open, and
+  // any other write that moves history disarms it (`installDocumentHistory`), so its release can
+  // never overwrite an edit made after it started.
+  const snapshotDragRefs: ReadonlyArray<{ current: { pointerId: number; startDocument: ChemDraftDocument } | null }> =
+    interactionSessions.snapshotDrags();
   // Forward reference to the drag-command dispatcher (defined below the spin pointer handlers),
   // so those handlers stay stable and free of a temporal-dead-zone dependency.
   const sendInteractive3dDragCommandRef = useRef<
@@ -12398,33 +12440,12 @@ export function MainWindow({
   // multi-click path tool, hover previews of a style, typed rotate/resize entries, and the ring-override
   // prompt. A document write committed in the middle of one is overwritten by the next preview frame and
   // dropped from history by the commit. Listed generously: waiting a moment longer is harmless.
+  // The slots come from the registry; bond draw and page-fit stay first because page-fit is not a slot.
   const isSnapshotSessionActive = useCallback(
     (): boolean =>
       nativeBondDragRef.current !== null ||
       pageFitPendingRef.current > 0 ||
-      nativePlacementDragRef.current !== null ||
-      nativeBondEditDragRef.current !== null ||
-      nativePartDragRef.current !== null ||
-      objectDragRef.current !== null ||
-      graphicCornerRadiusDragRef.current !== null ||
-      graphicPathEditDragRef.current !== null ||
-      graphicMarkerDragRef.current !== null ||
-      graphicGradientDragRef.current !== null ||
-      freehandArtDragRef.current !== null ||
-      mechanismArrowDragRef.current !== null ||
-      mechanismHandleDragRef.current !== null ||
-      pathArtDrawRef.current !== null ||
-      bezierArtNodeDragRef.current !== null ||
-      objectRotateDragRef.current !== null ||
-      projectedPlaneTiltDragRef.current !== null ||
-      objectResizeDragRef.current !== null ||
-      groupTransformDragRef.current !== null ||
-      textResizeRef.current !== null ||
-      artStylePreviewRef.current !== null ||
-      moleculeInspectorPreviewRef.current !== null ||
-      rotationInputRef.current !== undefined ||
-      objectResizeInputRef.current !== undefined ||
-      moleculeStyleOverridePromptRef.current !== undefined,
+      interactionSessions.blocksForeignWrites(),
     []
   );
 
