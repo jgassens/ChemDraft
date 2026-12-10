@@ -69,6 +69,11 @@ export function pictureIntrinsicPixelCount(image: PictureData): number | undefin
   return answer.pixels;
 }
 
+/**
+ * Keeps an answer, letting the least recently used go past either bound. After eviction a picture is
+ * read again once: the next picture object built around that data misses both caches, reads its header
+ * (or parses its SVG root) and is remembered again.
+ */
 function remember(dataBase64: string, answer: Answer): void {
   if (byData.has(dataBase64)) {
     byData.delete(dataBase64);
@@ -94,17 +99,31 @@ function readIntrinsicPixelCount(image: PictureData): number | undefined {
   return root ? root.pixelWidth * root.pixelHeight : undefined;
 }
 
+const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
+/**
+ * The namespaces a browser's XML parser writes its own `parsererror` report in: XHTML (Chromium,
+ * WebKit) and Mozilla's (Firefox, jsdom). A `parsererror` element in any other namespace, the SVG one
+ * included, is the author's own content.
+ */
+const PARSER_ERROR_NAMESPACES: ReadonlySet<string | null> = new Set([
+  "http://www.w3.org/1999/xhtml", "http://www.mozilla.org/newlayout/xml/parsererror.xml"
+]);
+
 /**
  * An SVG source's root size, parsed as the importer parses it (`DOMParser`, "image/svg+xml").
- * Undefined when it is not well-formed XML or its root is not an `svg` element.
+ * Undefined when it is not well-formed XML or its root is not an SVG-namespace `svg` element.
  */
 function readSvgRoot(source: string): ImagePixelInfo | undefined {
   const Parser = globalThis.DOMParser;
   if (typeof Parser !== "function") return readSvgInfo(source);
-  const parsed = new Parser().parseFromString(source, "image/svg+xml");
-  if (parsed.getElementsByTagName("parsererror").length > 0) return undefined;
-  const root = parsed.documentElement;
-  if (!root || root.localName !== "svg") return undefined;
+  const root = new Parser().parseFromString(source, "image/svg+xml").documentElement;
+  // A failed parse shows as the browsers report it: Firefox (and jsdom) replace the whole document
+  // with their `parsererror` element, so the root is not `svg`; Chromium and WebKit insert theirs
+  // into the root element, as a child of it, or wrap the content in an XHTML document.
+  if (!root || root.namespaceURI !== SVG_NAMESPACE || root.localName !== "svg") return undefined;
+  for (const child of Array.from(root.children)) {
+    if (child.localName === "parsererror" && PARSER_ERROR_NAMESPACES.has(child.namespaceURI)) return undefined;
+  }
   return svgRootPixelInfo(name => root.getAttribute(name) ?? undefined);
 }
 
