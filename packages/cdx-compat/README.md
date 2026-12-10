@@ -354,7 +354,7 @@ tables, and walking a JPEG's markers and scan data. That work grows with the siz
 picture, and the 64 MB limit on the files ChemDraft opens bounds it.
 
 Every other embedded object, and PNG or JPEG data that cannot be shown (damaged, cut short, over a
-picture limit, a CMYK JPEG, a JPEG of more than `MAX_JPEG_SEGMENTS` marker segments, a JPEG whose SVG form
+picture limit, a PNG whose image data is split into more than `MAX_PNG_IDAT_CHUNKS` (65,536) IDAT chunks, a CMYK JPEG, a JPEG of more than `MAX_JPEG_SEGMENTS` marker segments, a JPEG whose SVG form
 exceeds the 20 MiB picture-source limit, hex text that would not rebuild exactly, which is kept but not
 shown because its data layout is unusual, a picture past the import's check budget, rotated, or a
 BoundingBox under 1 page unit on a side), stays the unknown-object placeholder box, the latter with a
