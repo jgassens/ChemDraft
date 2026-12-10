@@ -4840,7 +4840,7 @@ function expandCdxmlAbbreviationNodes(
       if (!cdxmlConnectionPointDeclaresAtom(connectionPoint.attributes)) continue;
       const attributes = connectionPoint.attributes;
       const charge = Number(attributes.Charge);
-      const chargeDeclaration = Number.isInteger(charge) && charge !== 0 ? ` and Charge="${attributes.Charge}"` : "";
+      const chargeDeclaration = Number.isFinite(charge) && charge !== 0 ? ` and Charge="${attributes.Charge}"` : "";
       const radicalDeclaration = attributes.Radical !== undefined && !["None", "0"].includes(attributes.Radical)
         ? ` and Radical="${attributes.Radical}"` : "";
       warnings.push({

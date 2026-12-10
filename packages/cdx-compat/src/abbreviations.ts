@@ -13,7 +13,7 @@ export function isCdxmlConnectionPoint(attributes: Record<string, string>): bool
 export function cdxmlConnectionPointDeclaresAtom(attributes: Record<string, string>): boolean {
   if (attributes.Isotope !== undefined && attributes.Isotope.trim() !== "") return true;
   const charge = Number(attributes.Charge);
-  if (Number.isInteger(charge) && charge !== 0) return true;
+  if (Number.isFinite(charge) && charge !== 0) return true;
   if (attributes.Radical !== undefined && !["None", "0"].includes(attributes.Radical)) return true;
   const symbol = attributes.Element?.trim();
   if (symbol === "D" || symbol === "T") return true;

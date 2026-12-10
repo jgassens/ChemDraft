@@ -215,7 +215,7 @@ function prepareCdxTree(root: CdxElement, warn: (warning: CdxWarning) => void): 
     const label = x.name === "n" ? attrs.Element?.trim() : undefined;
     // Numeric Element attributes already encode atomic numbers; leave validation to the codec.
     // All other values need a symbol lookup, including labels beginning with digits or punctuation.
-    if (label && !NUMBER.test(label) && !isCdxmlConnectionPoint(attrs)) {
+    if (label && !NUMBER.test(label) && !(isCdxmlConnectionPoint(attrs) && ["D", "T"].includes(label))) {
       const number = atomicNumberForElementSymbol(label);
       if (number !== undefined && bondedElementLabelMeaning(label) === undefined) {
         attrs.Element = String(number);

@@ -120,6 +120,12 @@ describe("a connection point that declares an atom", () => {
     expect(declaredAtomWarnings(result)).toEqual([expectedWarning("<unset>", "<unset>", ' and Charge="1"')]);
   });
 
+  it("warns about a fractional charge and names it as written", () => {
+    const result = openChemDraftPayload(fixture(' Charge="-1.5"'));
+    expect(chemistry(result)).toEqual(clO);
+    expect(declaredAtomWarnings(result)).toEqual([expectedWarning("<unset>", "<unset>", ' and Charge="-1.5"')]);
+  });
+
   it("warns about a radical that the filtered connection point carried", () => {
     const result = openChemDraftPayload(fixture(' Radical="Doublet"'));
     expect(chemistry(result)).toEqual(clO);
@@ -193,19 +199,36 @@ describe("an abbreviation whose expansion is refused", () => {
     expect(results[0].warnings).toEqual(results[1].warnings);
   });
 
-  it("gives only the structural warning for a two-attachment connection point", () => {
+  it("gives only the structural warning for one point with two attachments", () => {
     const result = openChemDraftPayload(abbreviation(`<n id="20" Element="8"/>
+      <n id="21" Element="6"/>
       <n id="25" NodeType="ExternalConnectionPoint" Element="6" Isotope="13"/>
-      <n id="27" NodeType="ExternalConnectionPoint"/>
-      <b id="26" B="25" E="20"/><b id="28" B="27" E="20"/>`));
+      <b id="26" B="25" E="20"/><b id="28" B="25" E="21"/>`));
     expect(result.warnings.filter((warning) => [warningCode, "cdxml.abbreviation_not_expanded"].includes(warning.code))).toEqual([
       expect.objectContaining({
         code: "cdxml.abbreviation_not_expanded",
         sourceObjectId: "9",
-        message: expect.stringContaining("attaches at 2 points")
+        message: expect.stringContaining("external connection point does not have exactly one attachment bond")
       })
     ]);
     expect(declaredAtomWarnings(result)).toEqual([]);
+  });
+
+  it("writes an ordinary element symbol as an atomic number on a retained connection point", () => {
+    const first = openChemDraftPayload(fixture(' Element="C" Isotope="13"', "ExternalConnectionPoint", ' Charge="1"'));
+    expect(declaredAtomWarnings(first)).toEqual([]);
+
+    const binary = exportDocumentToCdx(first.document!, { embedNativePayload: false });
+    expect(binary.warnings.filter((warning) => warning.code === "cdx.unencodable_data")).toEqual([]);
+    expect(connectionPointInTree(readCdx(binary.bytes)).attrs).toMatchObject({ Element: "6", Isotope: "13" });
+
+    const reopened = importCdx(binary.bytes);
+    const restoredXml = exportDocumentToCdxml(reopened.document!, { embedNativePayload: false });
+    expect(connectionPointInCdxml(restoredXml.contents).attrs).toMatchObject({
+      NodeType: "ExternalConnectionPoint",
+      Element: "6",
+      Isotope: "13"
+    });
   });
 
   it("keeps a retained D/Isotope 3 connection point unchanged through CDXML and CDX", () => {
@@ -220,9 +243,14 @@ describe("an abbreviation whose expansion is refused", () => {
     });
 
     const binary = exportDocumentToCdx(first.document!, { embedNativePayload: false });
+    expect(binary.warnings.filter((warning) => warning.code === "cdx.unencodable_data")).toEqual([{
+      code: "cdx.unencodable_data",
+      sourceObjectId: "7",
+      message: 'CDX export: unencodable attribute Element="D" in n object 7 was omitted'
+    }]);
     const visiblePoint = connectionPointInTree(readCdx(binary.bytes));
     expect(visiblePoint.attrs.Isotope).toBe("3");
-    expect(visiblePoint.attrs).not.toMatchObject({ Element: "1", Isotope: "2" });
+    expect(visiblePoint.attrs.Element).toBeUndefined();
 
     const saved = exportDocumentToCdx(first.document!, { embedNativePayload: true });
     const reopened = importCdx(saved.bytes);
