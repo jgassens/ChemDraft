@@ -1668,7 +1668,7 @@ describe.each(PLATFORMS)("file, history and restore rows (%s)", platform => {
             observed.after = storedLonePairAtomId(result.after);
             observed.before = storedLonePairAtomId(result.before);
           });
-          it.fails(`${LONE_PAIR_DEFECT} | cancel | stage to be assigned | ${angle}°`, () => {
+          it(`${LONE_PAIR_DEFECT} | cancel | fixed by cancel-legacy | ${angle}°`, () => {
             expect(observed.after).toBe(observed.before);
           });
         }
@@ -1921,7 +1921,7 @@ describe.each(PLATFORMS)("file, history and restore rows (%s)", platform => {
           it.fails(`${LONE_PAIR_DEFECT} | live-preview frame | stage to be assigned | ${angle}°`, () => {
             expect(observed.frame).toBe(observed.opened);
           });
-          it.fails(`${LONE_PAIR_DEFECT} | live-preview cancel | stage to be assigned | ${angle}°`, () => {
+          it(`${LONE_PAIR_DEFECT} | live-preview cancel | fixed by cancel-legacy | ${angle}°`, () => {
             expect(observed.afterCancel).toBe(observed.opened);
           });
         }
