@@ -13,8 +13,7 @@
     "@chemdraft/chem-core": "workspace:*",
     "@chemdraft/layout-engine": "workspace:*",
     "@chemdraft/template-library": "workspace:*",
-    "fast-xml-parser": "^5.8.0",
-    "fflate": "^0.8.3"
+    "fast-xml-parser": "^5.8.0"
   },
   "devDependencies": {
     "@chemdraft/fixtures": "workspace:*"

@@ -300,29 +300,47 @@ its BoundingBox (`embeddedPictures.ts`). Its source element, the element a place
 kept in `compatibility.unknown.cdxmlEmbeddedObject` with its picture text replaced by
 `EMBEDDED_PICTURE_DATA_MARKER`: the picture's bytes are stored once, as the picture, and
 `compatibility.unknown.cdxmlEmbeddedPictureSource` records what rebuilds the text from them byte for byte
-(its hex case, its white space, the source bytes' SHA-256, and a JPEG's removed segments);
-`embeddedObjectSourceElement` returns the element exactly as the file held it, its rebuilt text checked
-against the recorded length and SHA-256 (a record that fails is damaged and gives none). An object whose
-hex text would not rebuild exactly (digits of both cases, or white space too irregular to record) is not
-shown: it stays the placeholder release keeps, its text unchanged, so its picture is never stored twice
-and its saves are release's. A JPEG is read by
-chem-core's `readKeepableJpegSource`, the reader a dropped JPEG goes through, and stored in the same SVG form.
+(its hex case, its white space, the SHA-256 of the source bytes and of the attribute text itself, and a
+JPEG's removed segments). `embeddedObjectSourceElement` returns the element as the importer parsed it, the
+one a placeholder keeps in `raw` (its attributes, the picture text among them byte for byte, and its
+children), not the file's original serialization; its rebuilt text is checked against the recorded length
+and both SHA-256s, so a record whose bytes, hex case or white space has changed is damaged and gives none.
+An object whose hex text would not rebuild exactly (digits of both cases, or white space too irregular to
+record) is not shown: it stays the placeholder release keeps, its text unchanged, so its picture is never
+stored twice and its saves are release's. A JPEG is read by chem-core's `readKeepableJpegSource`, the reader
+a dropped JPEG goes through, and stored in the same SVG form.
+
 Before a picture is shown its image data is checked without a webview (`embeddedPictureChecks.ts`): a PNG's
 chunk types (an unknown critical chunk is refused, an unknown ancillary one skipped), critical CRCs, IHDR
-depth and colour type, and its image data inflated (fflate) to the size IHDR implies, with valid filter
-bytes, a zlib header PNG allows and the Adler-32 found where the deflate stream ends (bytes after it are
-accepted, as libpng accepts them); a JPEG's quantization and Huffman tables (code counts a decoder can
-build, no all-ones code; DC values up to 15, or 16 in a lossless frame), frame and scan headers, and a
+depth and colour type, a PLTE chunk the colour type allows (none in greyscale; whole entries, at most 256,
+and in an indexed PNG no more than its bit depth can index), and its image data inflated (`deflateData.ts`,
+which checks each stored block's NLEN and refuses what zlib refuses) to the size IHDR implies, with at most
+64 KiB of surplus (some encoders write it, and the drop path accepts it), valid filter bytes, a zlib header
+PNG allows and the Adler-32 found where the deflate stream ends (bytes after it are accepted, as libpng
+accepts them). Inflating stops before it would produce a byte past that size. PNG pixel data is not
+decoded: an indexed PNG whose pixels name a palette entry its PLTE chunk does not have is not detected. A
+JPEG's quantization and Huffman tables (code counts a decoder can build, no all-ones code; DC values up to
+15, or 16 in a lossless frame), frame and scan headers (in a progressive frame, a DC scan codes no AC
+coefficients and an AC scan has one component), DRI segments of exactly a two-byte restart interval, and a
 first scan holding at least the bits its blocks take with the shortest codes of the Huffman tables in
 force when it starts (a lower bound: each block's DC code and, in a sequential scan, at least one AC code,
-with their extra bits). JPEG scan data is not decoded: a JPEG whose compressed data is damaged may display partly.
+with their extra bits). JPEG scan data is not decoded: a JPEG whose compressed data is damaged may display
+partly. One budget per import (`EMBEDDED_PICTURE_CHECK_BUDGET_BYTES`, 256 MiB) bounds the work of checking
+all of a document's pictures: each PNG takes the size its IHDR gives its image data, each JPEG its declared
+width × height × components, and a picture that would take more than is left is not checked.
+
 Every other embedded object, and PNG or JPEG data that cannot be shown (damaged, cut short, over a
-picture limit, a CMYK JPEG, a JPEG whose SVG form passes the 20 MiB picture-source limit, hex text that
-would not rebuild exactly, which is kept but not shown because its data layout is unusual, rotated, or a
-BoundingBox under 1 page unit on a side), stays the
-unknown-object placeholder box, the latter with a `cdxml.embedded_picture_not_shown` warning that says why. Export is unchanged: the visible CDX and
-CDXML layers are byte for byte what they were when these objects were placeholders, and no
-`<embeddedobject>` is written; the picture travels in ChemDraft data only, like any picture.
+picture limit, a CMYK JPEG, a JPEG of more than `MAX_JPEG_SEGMENTS` marker segments, a JPEG whose SVG form
+exceeds the 20 MiB picture-source limit, hex text that would not rebuild exactly, which is kept but not
+shown because its data layout is unusual, a picture past the import's check budget, rotated, or a
+BoundingBox under 1 page unit on a side), stays the unknown-object placeholder box, the latter with a
+`cdxml.embedded_picture_not_shown` warning that says why (and, for pictures past the budget, one
+`cdxml.embedded_pictures_over_check_budget` warning that counts them). These warnings are in the open
+result for the user, and are not stored in the document's compatibility warnings, so a document of
+placeholders saves (.chemdraft and CDX alike) byte for byte as release saves it. Export is unchanged: the
+visible CDX and CDXML layers are byte for byte what they were when these objects were placeholders, and no
+`<embeddedobject>` is written; the picture travels in ChemDraft data only, like any picture, so a CDX or
+CDXML export without ChemDraft data has no picture where the embedded object was.
 
 CDXML text and attributes decode decimal and hexadecimal numeric character references and the five
 XML entities once. Named HTML entities remain literal. Text CR and attribute CR/TAB/LF export as

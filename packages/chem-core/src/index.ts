@@ -12,7 +12,7 @@ export {
   jpegOrientationMatrix, jpegPictureSvg, jpegPictureSvgLength, orientedJpegSize, pdfEmbeddableJpegFrame, type JpegOrientation
 } from "./jpegPicture";
 export {
-  MAX_JPEG_SEGMENTS, readJpegStructure, readKeepableJpeg, readKeepableJpegSource,
+  MAX_JPEG_SEGMENTS, jpegHasTooManySegments, readJpegStructure, readKeepableJpeg, readKeepableJpegSource,
   type JpegSegment, type JpegStructure, type KeepableJpeg, type KeepableJpegSource
 } from "./jpegStructure";
 

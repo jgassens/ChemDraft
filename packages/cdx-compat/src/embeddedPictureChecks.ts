@@ -7,16 +7,19 @@
  *
  * PNG: the same rules as the drop path's `apps/desktop/src/imageDrop/pngIntegrity.ts` — the chunk
  * order, the critical chunks' CRCs, an IHDR whose bit depth the colour type allows — and more: every
- * chunk type is four ASCII letters, and no critical chunk (a type whose first letter is upper case) is
- * one PNG does not define, since a decoder must refuse what it cannot read there. Then the image data
- * is inflated once (fflate, already in the dependency tree), without keeping it, to check that it is a
- * whole zlib stream (header, deflate data to its final block, then an Adler-32 that matches what it
- * inflated to), that every row starts with a filter byte of 0-4, and that it is the size IHDR implies
- * (width, height, bit depth, colour type and interlace), with no more than the 64 KiB of surplus some
- * encoders write and the drop path accepts. The stream's end is found by inflating it, not taken from
- * the last four bytes of the data; bytes after the Adler-32 are accepted, as libpng accepts them.
- * `pngExpectedImageDataBytes` gives that size from the header alone, so a caller can bound the work
- * before any inflating, and an `InflateAllowance` stops inflating at a given number of bytes.
+ * chunk type is four ASCII letters, no critical chunk (a type whose first letter is upper case) is
+ * one PNG does not define, since a decoder must refuse what it cannot read there, and a PLTE chunk is
+ * one the colour type allows (`paletteReason`). Then the image data is inflated once
+ * (`inflateDeflateData`), without keeping it, to check that it is a whole zlib stream (header, deflate
+ * data to its final block, then an Adler-32 that matches what it inflated to), that every row starts
+ * with a filter byte of 0-4, and that it is the size IHDR implies (width, height, bit depth, colour
+ * type and interlace), with no more than the 64 KiB of surplus some encoders write and the drop path
+ * accepts. Inflating stops before it would produce more than that (`MAX_INFLATE_OVERSHOOT_BYTES`).
+ * The stream's end is found by inflating it, not taken from the last four bytes of the data; bytes
+ * after the Adler-32 are accepted, as libpng accepts them. `pngExpectedImageDataBytes` gives that size
+ * from the header alone, so a caller can bound the work before any inflating, and an
+ * `InflateAllowance` stops inflating at a given number of bytes. Pixel data is not decoded: an indexed
+ * PNG whose pixels name a palette entry the PLTE chunk does not have is not detected.
  *
  * JPEG: over the segments release's reader walks (`readKeepableJpegSource`): one frame header whose
  * length matches its component count; quantization and Huffman table segments that parse whole, each
@@ -24,18 +27,25 @@
  * all-ones code of each length unused, as JPEG requires) with DC values no larger than 15; every
  * scan header with a length that matches its component count, using only components the frame has,
  * each with its quantization table and (unless the frame is arithmetic-coded) the Huffman tables the
- * scan reads already defined; and every frame component in some scan. The first scan's entropy-coded
+ * scan reads already defined; in a progressive frame, a DC scan (spectral selection starting at 0)
+ * that ends there too, and an AC scan of exactly one component; and every frame component in some scan. The first scan's entropy-coded
  * data must hold at least as many bytes as its blocks need at the very least (`jpegFirstScanReason`).
  * JPEG scan data is not decoded: a JPEG whose compressed data is damaged may display partly.
  */
 
-import { Inflate } from "fflate";
 import type { JpegSegment } from "@chemdraft/chem-core";
+import { inflateDeflateData, type InflateOutcome } from "./deflateData";
 
 /** Some encoders write a little more image data than the picture uses; decoders, and the drop path, accept it. */
-const PNG_SURPLUS_IMAGE_DATA_BYTES = 64 * 1024;
-/** Image data is handed to the inflater in pieces this long, so no one call makes a huge output buffer. */
-const INFLATE_PIECE = 16 * 1024;
+export const PNG_SURPLUS_IMAGE_DATA_BYTES = 64 * 1024;
+/**
+ * The most bytes inflating a PNG's image data may produce past its allowance (the size its IHDR gives
+ * plus `PNG_SURPLUS_IMAGE_DATA_BYTES`, or what an `InflateAllowance` leaves, whichever is less): none.
+ * `inflateDeflateData` checks the allowance before it writes each literal, each match (at most 258
+ * bytes) and each stored block, and stops before the one that would pass it, so however the data is
+ * split into IDAT chunks and however far it would inflate, it never produces more than the allowance.
+ */
+export const MAX_INFLATE_OVERSHOOT_BYTES = 0;
 
 const PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
 /** Bit depths each colour type allows (PNG specification, table 11.1). */
@@ -65,13 +75,11 @@ function crc32(bytes: Uint8Array): number {
   return (crc ^ 0xffffffff) >>> 0;
 }
 
-class TooLong extends Error {}
 class BadFilter extends Error {}
-class OverAllowance extends Error {}
 
 /**
  * Why a PNG's image data cannot be drawn as it stands, or undefined when it is whole. Never throws.
- * With an `allowance`, inflating stops once it would pass `allowance.limit` bytes.
+ * With an `allowance`, inflating stops before it would pass `allowance.limit` bytes.
  */
 export function pngImageDataReason(bytes: Uint8Array, allowance?: InflateAllowance): string | undefined {
   if (bytes.length < 8 || !PNG_SIGNATURE.every((value, index) => bytes[index] === value)) return "it is not a PNG";
@@ -105,7 +113,8 @@ export function pngImageDataReason(bytes: Uint8Array, allowance?: InflateAllowan
       header = read;
     } else if (type === TYPE_PLTE) {
       if (palette || inData || afterData) return "its PLTE chunk is repeated or comes after the image data";
-      if (header?.colourType === 3 && (length === 0 || length % 3 !== 0 || length > 3 * 256)) return "its PLTE chunk is not a whole palette";
+      const paletteProblem = paletteReason(header!, length);
+      if (paletteProblem) return paletteProblem;
       palette = true;
     } else if (type === TYPE_IDAT) {
       if (afterData) return "its IDAT chunks are not consecutive";
@@ -121,6 +130,22 @@ export function pngImageDataReason(bytes: Uint8Array, allowance?: InflateAllowan
   if (!data.length) return "it has no image data";
   const passes = imagePasses(header);
   return imageDataReason(data, passes, passesBytes(passes), allowance);
+}
+
+/**
+ * Why a PLTE chunk of `length` bytes does not suit the colour type, or undefined (PNG specification,
+ * section 11.2.3): a palette is 1 to 256 entries of 3 bytes; an indexed PNG's (colour type 3) has no
+ * more entries than its bit depth can index; a greyscale PNG (0, 4) may have none; a truecolour PNG's
+ * (2, 6) is optional, a suggested palette, but must still be whole.
+ */
+function paletteReason(header: PngHeader, length: number): string | undefined {
+  const { colourType, bitDepth } = header;
+  if (colourType === 0 || colourType === 4) return `its PLTE chunk is in a greyscale PNG (colour type ${colourType}), which has no palette`;
+  if (length === 0 || length % 3 !== 0 || length > 3 * 256) return "its PLTE chunk is not a whole palette";
+  if (colourType === 3 && length / 3 > 2 ** bitDepth) {
+    return `its PLTE chunk has ${length / 3} entries, more than its ${bitDepth}-bit pixels can index (${2 ** bitDepth})`;
+  }
+  return undefined;
 }
 
 /** What a PNG's IHDR gives: the facts the size of its image data follows from. */
@@ -189,114 +214,92 @@ export interface InflateAllowance {
 const isAsciiLetter = (code: number) => (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
 
 /**
- * The parts of fflate's (0.8) streaming `Inflate` this reads after the last push: the input it has not
- * consumed (`p`, from the byte holding the next unread bit), the bit offset in that byte (`s.p`), and
- * whether the last block read was the final one (`s.f`, 1) and is finished (`s.l`, no code table).
- * fflate has no API that says where a deflate stream ended; these are checked before use, and the PNG
- * tests (trailing bytes, multi-IDAT, stored blocks) fail if a later fflate moves them.
- */
-interface InflateState {
-  p?: unknown;
-  s?: { p?: unknown; f?: unknown; l?: unknown };
-}
-
-/**
  * Inflates the IDAT data once, keeping none of it, and checks its zlib header, its size, its filter
  * bytes and the Adler-32 that follows the deflate stream. The stream's end is where inflating it ends
  * (its final block), wherever that falls in the data; the Adler-32 is the four bytes after it, and
- * any bytes after those are accepted (libpng reads past them too).
+ * any bytes after those are accepted (libpng reads past them too). The IDAT chunks' data is inflated
+ * as one run of bytes, however many chunks it is split into.
  */
 function imageDataReason(
   data: readonly Uint8Array[], passes: ReadonlyArray<{ rows: number; stride: number }>, expected: number, allowance: InflateAllowance | undefined
 ): string | undefined {
-  const head = firstBytes(data, 2);
-  if (head.length < 2) return "its image data is cut short (it has no zlib header)";
-  const [cmf, flg] = head as [number, number];
+  const joined = data.length === 1 ? data[0]! : joinBytes(data);
+  if (joined.length < 2) return "its image data is cut short (it has no zlib header)";
+  const cmf = joined[0]!;
+  const flg = joined[1]!;
   // Deflate with a window of at most 32 KiB, a valid header check, and no preset dictionary (PNG has none).
   if ((cmf & 15) !== 8 || cmf >> 4 > 7 || ((cmf << 8) | flg) % 31 !== 0 || flg & 0x20) {
     return "its image data is damaged (it does not start with a zlib header PNG allows)";
   }
   const maxOutput = expected + PNG_SURPLUS_IMAGE_DATA_BYTES;
-  let total = 0;
   let adlerA = 1;
   let adlerB = 0;
   let pass = 0;
   let rowsLeft = passes[0]?.rows ?? 0;
   let rowStart = 0;
-  const inflater = new Inflate((chunk: Uint8Array) => {
+  let total = 0;
+  const check = (piece: Uint8Array) => {
     const offset = total;
-    total += chunk.length;
-    if (allowance) allowance.inflated = total;
-    if (total > maxOutput) throw new TooLong();
-    if (allowance && total > allowance.limit) throw new OverAllowance();
-    const chunkEnd = offset + chunk.length;
-    while (pass < passes.length && rowStart < chunkEnd) {
-      if (chunk[rowStart - offset]! > 4) throw new BadFilter();
+    total += piece.length;
+    while (pass < passes.length && rowStart < total) {
+      if (piece[rowStart - offset]! > 4) throw new BadFilter();
       rowStart += passes[pass]!.stride;
       if (--rowsLeft === 0) {
         pass += 1;
         rowsLeft = passes[pass]?.rows ?? 0;
       }
     }
-    for (let index = 0; index < chunk.length;) {
-      const blockEnd = Math.min(chunk.length, index + 3800);
+    for (let index = 0; index < piece.length;) {
+      const blockEnd = Math.min(piece.length, index + 3800);
       for (; index < blockEnd; index += 1) {
-        adlerA += chunk[index]!;
+        adlerA += piece[index]!;
         adlerB += adlerA;
       }
       adlerA %= 65521;
       adlerB %= 65521;
     }
-  });
-  const state = inflater as unknown as InflateState;
-  // What was never handed to the inflater: once its unread input passes this, the deflate stream has
-  // ended (a stored block, the longest wait for input, is under 64 KiB), so the rest is not pushed
-  // piece by piece onto a buffer it copies each time.
-  const unpushed: Uint8Array[] = [];
+  };
+  // The two header bytes, read above, are not deflate data.
+  const deflate = joined.subarray(2);
+  let outcome: InflateOutcome;
   try {
-    let skipping = false;
-    // The two header bytes, read above, are not deflate data.
-    let header = 2;
-    for (const body of data) {
-      const piece = body.subarray(Math.min(header, body.length));
-      header -= body.length - piece.length;
-      for (let at = 0; at < piece.length; at += INFLATE_PIECE) {
-        const part = piece.subarray(at, Math.min(piece.length, at + INFLATE_PIECE));
-        if (skipping) {
-          unpushed.push(part);
-          continue;
-        }
-        inflater.push(part, false);
-        if (state.p instanceof Uint8Array && state.p.length > 4 * INFLATE_PIECE + 0x10000) skipping = true;
-      }
-    }
-    inflater.push(new Uint8Array(0), true);
+    outcome = inflateDeflateData(deflate, Math.min(maxOutput, allowance?.limit ?? Infinity), check);
   } catch (error) {
-    if (error instanceof TooLong) return `its image data inflates to more than the ${expected} bytes its header gives`;
+    if (allowance) allowance.inflated = total;
     if (error instanceof BadFilter) return "its image data is damaged (a row has no valid filter byte)";
-    if (error instanceof OverAllowance) {
+    throw error;
+  }
+  if (allowance) allowance.inflated = outcome.produced;
+  switch (outcome.status) {
+    case "limit":
+      if (outcome.wanted > maxOutput) return `its image data inflates to more than the ${expected} bytes its header gives`;
       allowance!.stopped = true;
       return `its image data inflates to more than the ${allowance!.limit} bytes left to check it with`;
-    }
-    return `its image data is damaged (${error instanceof Error ? error.message : String(error)})`;
+    case "damaged":
+      return `its image data is damaged (its deflate data has ${outcome.detail})`;
+    case "cut-short":
+      return "its image data is damaged (its deflate data ends inside a block)";
+    case "no-final-block":
+      return outcome.produced < expected
+        ? `its image data inflates to ${outcome.produced} bytes, not the ${expected} its header gives`
+        : "its image data is cut short (its deflate stream has no final block)";
+    case "end":
+      break;
   }
-  if (total < expected) return `its image data inflates to ${total} bytes, not the ${expected} its header gives`;
-  if (!(state.p instanceof Uint8Array) || typeof state.s?.p !== "number") return "its image data could not be checked (the inflater gave no end for it)";
-  if (state.s.f !== 1 || state.s.l) return "its image data is cut short (its deflate stream has no final block)";
-  // The deflate stream ends in the first unread byte, or before it when on a byte boundary.
-  const after = state.p.subarray(state.s.p & 7 ? 1 : 0);
-  const trailer = firstBytes([after, ...unpushed], 4);
+  if (outcome.produced < expected) return `its image data inflates to ${outcome.produced} bytes, not the ${expected} its header gives`;
+  const trailer = deflate.subarray(outcome.end, outcome.end + 4);
   if (trailer.length < 4) return "its image data is cut short (its zlib stream has no Adler-32 checksum)";
   const stored = ((trailer[0]! << 24) | (trailer[1]! << 16) | (trailer[2]! << 8) | trailer[3]!) >>> 0;
   if ((((adlerB << 16) | adlerA) >>> 0) !== stored) return "its image data is damaged (its Adler-32 checksum does not match)";
   return undefined;
 }
 
-function firstBytes(chunks: readonly Uint8Array[], count: number): number[] {
-  const out: number[] = [];
-  for (const bytes of chunks) {
-    for (let index = 0; index < bytes.length && out.length < count; index += 1) out.push(bytes[index]!);
-    if (out.length === count) break;
+function joinBytes(chunks: readonly Uint8Array[]): Uint8Array {
+  const out = new Uint8Array(chunks.reduce((total, chunk) => total + chunk.length, 0));
+  let at = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, at);
+    at += chunk.length;
   }
   return out;
 }
@@ -383,6 +386,10 @@ export function jpegTablesReason(bytes: Uint8Array, segments: readonly JpegSegme
       const start = payload[1 + 2 * count]!;
       const end = payload[2 + 2 * count]!;
       const high = payload[3 + 2 * count]! >> 4;
+      // A progressive scan codes either the DC coefficients (and only them) or a band of one component's
+      // AC coefficients (JPEG annex G.1.1.1.1); decoders refuse any other.
+      if (PROGRESSIVE.has(frame.marker) && start === 0 && end !== 0) return "its progressive scan codes DC and AC coefficients together";
+      if (PROGRESSIVE.has(frame.marker) && start > 0 && count !== 1) return `its progressive AC scan has ${count} components, not one`;
       const inScan = new Set<number>();
       for (let index = 0; index < count; index += 1) {
         const id = payload[1 + 2 * index]!;

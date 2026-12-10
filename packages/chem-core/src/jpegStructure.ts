@@ -10,6 +10,8 @@
  * a decoder needs to read YCCK or CMYK data). Every other application segment is removed, and so are
  * comment segments and anything after the end-of-image marker. Every other byte (the tables, the
  * frame, the scans and their entropy-coded data, restart markers, DRI and DNL) is kept byte for byte.
+ * A DRI segment whose payload is not exactly the two-byte restart interval makes the file damaged,
+ * wherever it appears: decoders refuse it.
  */
 
 import type { JpegOrientation } from "./jpegPicture";
@@ -48,6 +50,9 @@ const APP2 = 0xe2;
 const APP14 = 0xee;
 const APP15 = 0xef;
 const TEM = 0x01;
+const DRI = 0xdd;
+/** A DRI segment's length field: itself and the two-byte restart interval. */
+const DRI_LENGTH = 4;
 /** Start-of-frame markers, as `readJpegHeaderSize` reads them. */
 const SOF = new Set([0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf]);
 
@@ -139,7 +144,17 @@ export function readKeepableJpeg(bytes: Uint8Array): KeepableJpeg | undefined {
  * anything after EOI go: the entropy-coded data and every other segment stay byte for byte.
  */
 export function readJpegStructure(bytes: Uint8Array): JpegStructure | undefined {
-  return walkJpeg(bytes, new SegmentWalk())?.structure;
+  const result = walkJpeg(bytes, new SegmentWalk());
+  return typeof result === "object" ? result.structure : undefined;
+}
+
+/**
+ * Whether reading the JPEG stopped because it holds more than `MAX_JPEG_SEGMENTS` segments: then
+ * `readJpegStructure`, `readKeepableJpeg` and `readKeepableJpegSource` are undefined for that reason,
+ * not because the file is damaged. Walks the file again, up to that many segments.
+ */
+export function jpegHasTooManySegments(bytes: Uint8Array): boolean {
+  return walkJpeg(bytes, new SegmentWalk()) === TOO_MANY_SEGMENTS;
 }
 
 /** A marker segment the reader walked: its marker and where its payload (after the length) lies. */
@@ -165,7 +180,7 @@ export interface KeepableJpegSource {
 export function readKeepableJpegSource(bytes: Uint8Array): KeepableJpegSource | undefined {
   const walk = new SegmentWalk([]);
   const result = walkJpeg(bytes, walk);
-  if (!result?.structure.complete) return undefined;
+  if (typeof result !== "object" || !result.structure.complete) return undefined;
   const { structure, end } = result;
   const removed = walk.removed.map(([start, stop]): [number, number] => [start, stop]);
   if (end < bytes.length) removed.push([end, bytes.length]);
@@ -175,7 +190,7 @@ export function readKeepableJpegSource(bytes: Uint8Array): KeepableJpegSource | 
   };
 }
 
-function walkJpeg(bytes: Uint8Array, walk: SegmentWalk): { structure: JpegStructure; end: number } | undefined {
+function walkJpeg(bytes: Uint8Array, walk: SegmentWalk): { structure: JpegStructure; end: number } | typeof TOO_MANY_SEGMENTS | undefined {
   if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== SOI) return undefined;
   let orientation: JpegOrientation | undefined;
   let frame = false;
@@ -194,13 +209,14 @@ function walkJpeg(bytes: Uint8Array, walk: SegmentWalk): { structure: JpegStruct
     const length = (bytes[offset]! << 8) | bytes[offset + 1]!;
     const segmentEnd = offset + length;
     if (length < 2 || segmentEnd > bytes.length) return undefined;
-    if (!walk.count()) return undefined;
+    if (marker === DRI && length !== DRI_LENGTH) return undefined;
+    if (!walk.count()) return TOO_MANY_SEGMENTS;
     if (SOF.has(marker)) frame = true;
     walk.record(marker, offset + 2, segmentEnd);
     if (marker === SOS) {
       if (!frame) return undefined;
       const end = imageDataEnd(bytes, segmentEnd, walk);
-      if (end === TOO_MANY_SEGMENTS) return undefined;
+      if (end === TOO_MANY_SEGMENTS) return TOO_MANY_SEGMENTS;
       const kept = end === undefined || end === bytes.length ? bytes : bytes.subarray(0, end);
       return {
         structure: {
@@ -255,6 +271,7 @@ function imageDataEnd(bytes: Uint8Array, offset: number, walk: SegmentWalk): num
       if (offset + 2 > bytes.length) return undefined;
       const length = (bytes[offset]! << 8) | bytes[offset + 1]!;
       if (length < 2 || offset + length > bytes.length) return undefined;
+      if (marker === DRI && length !== DRI_LENGTH) return undefined;
       if (!walk.count()) return TOO_MANY_SEGMENTS;
       walk.record(marker, offset + 2, offset + length);
       if (isRemovedSegment(marker, bytes.subarray(offset + 2, offset + length))) walk.remove(segmentStart, offset + length);

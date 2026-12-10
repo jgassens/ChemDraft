@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readJpegStructure, readKeepableJpeg, readKeepableJpegSource } from "./jpegStructure";
+import { MAX_JPEG_SEGMENTS, jpegHasTooManySegments, readJpegStructure, readKeepableJpeg, readKeepableJpegSource } from "./jpegStructure";
 
 const segment = (marker: number, payload: readonly number[]) => [0xff, marker, (payload.length + 2) >> 8, (payload.length + 2) & 0xff, ...payload];
 const ascii = (text: string) => Array.from(text, character => character.charCodeAt(0));
@@ -52,5 +52,43 @@ describe("readKeepableJpegSource", () => {
       expect(readKeepableJpeg(bytes)).toBeUndefined();
       expect(readKeepableJpegSource(bytes)).toBeUndefined();
     }
+  });
+});
+
+describe("DRI segments", () => {
+  const withDri = (payload: readonly number[], betweenScans: boolean) => Uint8Array.from(betweenScans
+    ? [0xff, 0xd8, ...JFIF, ...DQT, ...SOF2, ...DHT, ...SOS_DC, 0x12, 0x34, ...segment(0xdd, payload), ...SOS_AC, 0x56, 0x78, 0xff, 0xd9]
+    : [0xff, 0xd8, ...JFIF, ...DQT, ...SOF2, ...DHT, ...segment(0xdd, payload), ...SOS_DC, 0x12, 0x34, ...SOS_AC, 0x56, 0x78, 0xff, 0xd9]);
+
+  it.each([false, true])("a restart interval of exactly two bytes is kept; any other length is damage (between scans: %s)", (betweenScans) => {
+    expect(readKeepableJpeg(withDri([0, 8], betweenScans))).toBeDefined();
+    for (const payload of [[], [8], [0, 0, 8], [0, 8, 0, 0]]) {
+      expect(readKeepableJpeg(withDri(payload, betweenScans)), JSON.stringify(payload)).toBeUndefined();
+      expect(readKeepableJpegSource(withDri(payload, betweenScans))).toBeUndefined();
+      // Before the first scan the structure itself is damaged; after it, the image data is not complete.
+      expect(readJpegStructure(withDri(payload, betweenScans))?.complete ?? false).toBe(false);
+      expect(jpegHasTooManySegments(withDri(payload, betweenScans))).toBe(false);
+    }
+  });
+});
+
+describe("jpegHasTooManySegments", () => {
+  it("says whether reading stopped at MAX_JPEG_SEGMENTS, before the first scan or between scans", () => {
+    // SOURCE walks nine segments; each comment added is one more.
+    const withComments = (count: number, betweenScans: boolean) => {
+      const comments = Array.from({ length: count }, () => COMMENT).flat();
+      const scan = SOURCE.indexOf(0xda, SOURCE.indexOf(0xda) + 1) - 1;
+      return betweenScans
+        ? Uint8Array.from([...SOURCE.subarray(0, scan), ...comments, ...SOURCE.subarray(scan)])
+        : Uint8Array.from([0xff, 0xd8, ...comments, ...SOURCE.subarray(2)]);
+    };
+    for (const betweenScans of [false, true]) {
+      expect(readKeepableJpeg(withComments(MAX_JPEG_SEGMENTS - 9, betweenScans))).toBeDefined();
+      expect(jpegHasTooManySegments(withComments(MAX_JPEG_SEGMENTS - 9, betweenScans))).toBe(false);
+      expect(readKeepableJpeg(withComments(MAX_JPEG_SEGMENTS - 8, betweenScans))).toBeUndefined();
+      expect(jpegHasTooManySegments(withComments(MAX_JPEG_SEGMENTS - 8, betweenScans))).toBe(true);
+    }
+    // Damage is not the limit.
+    expect(jpegHasTooManySegments(SOURCE.subarray(0, 40))).toBe(false);
   });
 });

@@ -28,12 +28,12 @@
  */
 
 import {
-  MAX_IMAGE_OBJECT_BYTES, decodeBase64Bytes, imageBase64Error, imagePixelLimitError, jpegPictureSvg, jpegPictureSvgLength,
-  pdfEmbeddableJpegFrame, readKeepableJpegSource, validatePngImage, validateSvgImage, type ImageObjectData, type JpegSegment
+  MAX_IMAGE_OBJECT_BYTES, MAX_JPEG_SEGMENTS, decodeBase64Bytes, imageBase64Error, imagePixelLimitError, jpegHasTooManySegments, jpegPictureSvg,
+  jpegPictureSvgLength, pdfEmbeddableJpegFrame, readKeepableJpegSource, validatePngImage, validateSvgImage, type ImageObjectData, type JpegSegment
 } from "@chemdraft/chem-core";
 import { cdxmlToCssPx } from "./coordinates";
 import { jpegFirstScanReason, jpegTablesReason, pngExpectedImageDataBytes, pngImageDataReason, type InflateAllowance } from "./embeddedPictureChecks";
-import { sha256Hex } from "./sha256";
+import { sha256Hex, utf8Bytes } from "./sha256";
 
 /**
  * The most characters the SVG a shown embedded JPEG is stored as may take: the most SVG text export
@@ -45,7 +45,8 @@ export const MAX_EMBEDDED_JPEG_PICTURE_CHARS = 20 * 1024 * 1024;
 
 /**
  * The most bytes the pictures of one import may take, together, to check: the PNG image data inflated
- * (each PNG's share is the size its IHDR gives, or what it actually inflated to when that is more) and,
+ * (each PNG's share is the size its IHDR gives, or what it actually inflated to when that is more;
+ * inflating never produces more than is left, and a PNG it stops for that takes all that was left) and,
  * for each JPEG, its declared pixels (width × height × components; a JPEG is not decoded, but its share
  * is counted the same way). This bounds the work done when opening documents with many large pictures:
  * the document's limits bound each picture, not their total. A picture whose share would pass what is
@@ -92,13 +93,16 @@ export type EmbeddedPictureWhitespace =
 /**
  * Everything beyond the picture's bytes needed to rebuild its source text exactly: which attribute
  * held it, the source bytes' length and SHA-256 (the picture must still be the one the file held),
- * the case of its hex digits, its white space, and, for a JPEG, the source bytes the picture leaves
- * out (`readKeepableJpegSource`'s removed ranges) at their offset in the source, as base64.
+ * the SHA-256 of the attribute's text itself (UTF-8; the text rebuilt must be the one the file held,
+ * whatever else in this record has changed), the case of its hex digits, its white space, and, for a
+ * JPEG, the source bytes the picture leaves out (`readKeepableJpegSource`'s removed ranges) at their
+ * offset in the source, as base64.
  */
 export interface EmbeddedPictureSource {
   attribute: "PNG" | "JPEG";
   byteLength: number;
   sha256: string;
+  textSha256: string;
   hexCase: "upper" | "lower";
   whitespace?: EmbeddedPictureWhitespace;
   omitted?: Array<[number, string]>;
@@ -157,11 +161,12 @@ export function readEmbeddedPicture(
     const whitespace = whitespaceOf(original, text.length);
     if (whitespace === UNKEPT) return { reason: unusualLayout(format, "its hex text is broken by white space at irregular places") };
     const source: EmbeddedPictureSource = {
-      attribute: format, byteLength: bytes.length, sha256: sha256Hex(bytes), hexCase,
+      attribute: format, byteLength: bytes.length, sha256: sha256Hex(bytes), textSha256: sha256Hex(utf8Bytes(original)), hexCase,
       ...(whitespace ? { whitespace } : {}), ...(read.omitted ? { omitted: read.omitted } : {})
     };
     // The text is kept only as what it is rebuilt from, so it must rebuild to exactly what the file held:
-    // the picture's own data gives back these bytes (`sha256` was just taken of them), and they give the text.
+    // the picture's own data gives back these bytes (`sha256` was just taken of them), and they give the
+    // text (`textSha256` was just taken of it).
     const rebuilt = sourceBytes(read.image, source);
     if (!rebuilt || !sameBytes(rebuilt, bytes) || textOf(bytes, source) !== original) {
       return { reason: unusualLayout(format, "its hex text cannot be rebuilt exactly from the picture") };
@@ -204,7 +209,7 @@ function overBudget(format: "PNG" | "JPEG", budget: EmbeddedPictureCheckBudget):
  * The PNG as it is, when `validatePngImage` passes it (chunk structure, MAX_IMAGE_SIDE, MAX_IMAGE_DECODED_BYTES)
  * and its image data is whole. Its share of `budget` is the size its IHDR gives its image data: when that
  * is more than is left, nothing is inflated; otherwise it is charged, whether the data then passes or not,
- * and inflating stops at what was left (data that inflates past its header's size takes what it inflated).
+ * and inflating stops before it would pass what was left: such a picture takes all that was left.
  */
 function pngPicture(bytes: Uint8Array, budget: EmbeddedPictureCheckBudget): ReadPicture | { reason: string } {
   const result = validatePngImage(bytes);
@@ -215,7 +220,7 @@ function pngPicture(bytes: Uint8Array, budget: EmbeddedPictureCheckBudget): Read
   // Only after the picture limits: the image data is inflated, up to the size its header gives.
   const allowance: InflateAllowance = { limit: budget.remaining, inflated: 0, stopped: false };
   const damage = pngImageDataReason(bytes, allowance);
-  budget.remaining = Math.max(0, budget.remaining - Math.max(expected, allowance.inflated));
+  budget.remaining = allowance.stopped ? 0 : Math.max(0, budget.remaining - Math.max(expected, allowance.inflated));
   if (allowance.stopped) return overBudget("PNG", budget);
   if (damage) return { reason: `its PNG data cannot be shown (${damage})` };
   const info = result.info;
@@ -248,6 +253,9 @@ interface ReadPicture {
  */
 function jpegPicture(bytes: Uint8Array, budget: EmbeddedPictureCheckBudget): ReadPicture | { reason: string } {
   const read = readKeepableJpegSource(bytes);
+  if (!read && jpegHasTooManySegments(bytes)) {
+    return { reason: `its JPEG data cannot be shown (it has more than ${MAX_JPEG_SEGMENTS} marker segments, the most ChemDraft reads in a JPEG)` };
+  }
   if (!read) return { reason: "its JPEG data cannot be shown (it is damaged, cut short or not a complete JPEG)" };
   const declared = jpegDeclaredPixelBytes(bytes, read.segments);
   if (declared > budget.remaining) return overBudget("JPEG", budget);
@@ -312,19 +320,18 @@ const JPEG_HREF = /href="data:image\/jpeg;base64,([A-Za-z0-9+/]*={0,2})"/;
  * value the file held (hex digits in its case, its white space, a JPEG's removed segments back in
  * place). Undefined when the picture is no longer the one the file held (its bytes do not match the
  * recorded length and SHA-256), when `source` is not one `readEmbeddedPicture` writes, or when the text
- * it rebuilds does not itself read back (white space removed) as bytes of the recorded length and
- * SHA-256: the text given out is checked against the record, not only the bytes it was built from, and
- * a record that fails is damaged. Never throws.
+ * it rebuilds is not the text the file held (its SHA-256 is not the recorded `textSha256`, as when the
+ * recorded hex case or white space has been changed): a record that fails is damaged. Never throws.
  */
 export function embeddedPictureSourceText(image: ImageObjectData, source: EmbeddedPictureSource): string | undefined {
   try {
     if (source.hexCase !== "upper" && source.hexCase !== "lower") return undefined;
+    if (typeof source.textSha256 !== "string") return undefined;
     const bytes = matchingSourceBytes(image, source);
     if (!bytes) return undefined;
     const text = textOf(bytes, source);
-    // The text given out is checked against the record itself, not only the bytes it was built from.
-    const given = unhexPicture(text.replace(/\s+/g, ""));
-    return given && given.length === source.byteLength && sha256Hex(given) === source.sha256 ? text : undefined;
+    // The text given out is checked against the record of the text itself, not only the bytes it was built from.
+    return sha256Hex(utf8Bytes(text)) === source.textSha256 ? text : undefined;
   } catch {
     return undefined;
   }
@@ -458,10 +465,24 @@ function withWhitespace(digits: string, whitespace: EmbeddedPictureWhitespace | 
   if (![lead, separator, trail].every(run => typeof run === "string" && /^\s*$/.test(run)) || !Number.isSafeInteger(every) || every < 0) {
     throw new Error("invalid white space");
   }
-  if (every === 0) return lead + digits + trail;
-  const lines: string[] = [];
-  for (let at = 0; at < digits.length; at += every) lines.push(digits.slice(at, at + every));
-  return lead + lines.join(separator) + trail;
+  if (every === 0 || every >= digits.length) return lead + digits + trail;
+  // Written as UTF-16 code units into one array and turned into text 32 Ki units at a time, rather than
+  // as one string per line: a file broken after every digit or two would otherwise make millions of them.
+  const lines = Math.ceil(digits.length / every);
+  const units = new Uint16Array(lead.length + digits.length + separator.length * (lines - 1) + trail.length);
+  let at = 0;
+  const put = (text: string, from = 0, to = text.length) => {
+    for (let index = from; index < to; index += 1) units[at++] = text.charCodeAt(index);
+  };
+  put(lead);
+  for (let from = 0; from < digits.length; from += every) {
+    if (from) put(separator);
+    put(digits, from, Math.min(digits.length, from + every));
+  }
+  put(trail);
+  const pieces: string[] = [];
+  for (let from = 0; from < units.length; from += 0x8000) pieces.push(String.fromCharCode(...units.subarray(from, from + 0x8000)));
+  return pieces.join("");
 }
 
 const nibble = (code: number) => (code >= 48 && code <= 57 ? code - 48 : code >= 65 && code <= 70 ? code - 55 : code >= 97 && code <= 102 ? code - 87 : -1);

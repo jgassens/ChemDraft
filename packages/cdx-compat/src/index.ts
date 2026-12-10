@@ -4181,7 +4181,9 @@ function importVisibleCdxmlFromTree(tree: OrderedXmlTree, sourceFormat: "CDXML" 
     pages: importedPages,
     selection: { objectIds: [] },
     compatibility: {
-      warnings: warnings.map((item) => ({
+      // What this import says about embedded pictures it did not show goes to the user, but not into the
+      // document: a placeholder box saves exactly as release saves it.
+      warnings: warnings.filter((item) => !EMBEDDED_PICTURE_DIAGNOSTIC_CODES.has(item.code)).map((item) => ({
         code: item.code,
         message: item.message,
         objectId: item.sourceObjectId
@@ -4202,6 +4204,14 @@ function importVisibleCdxmlFromTree(tree: OrderedXmlTree, sourceFormat: "CDXML" 
   }
   return { document: withBracketChemistryWarnings(parsed.data), warnings };
 }
+
+/**
+ * The warnings an import gives about embedded pictures it keeps as placeholder boxes (each one's reason,
+ * an unusual data layout among them, and the check budget's count). They are in the open result's
+ * warnings, which the user sees, and not stored in the document's compatibility warnings, so the
+ * document a placeholder is saved in is byte for byte the one release saves.
+ */
+const EMBEDDED_PICTURE_DIAGNOSTIC_CODES: ReadonlySet<string> = new Set(["cdxml.embedded_picture_not_shown", "cdxml.embedded_pictures_over_check_budget"]);
 
 // Symbol endpoints are directional, unlike the normalized corners used for ordinary graphics.
 function importLonePair(

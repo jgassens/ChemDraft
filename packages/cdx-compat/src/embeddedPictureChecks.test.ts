@@ -19,6 +19,8 @@ interface PngSpec {
   interlaced?: boolean;
   /** Entries of the PLTE chunk (written before the image data). */
   palette?: number;
+  /** A PLTE chunk of exactly this many bytes, whole entries or not (written before the image data). */
+  paletteBytes?: number;
   /** zlib compression level; 0 writes stored blocks. */
   level?: number;
   /** Lengths of the IDAT chunks the zlib stream (and `trailing`) is split into, the last taking the rest. */
@@ -69,6 +71,7 @@ function pngOf(spec: PngSpec): Uint8Array {
     [137, 80, 78, 71, 13, 10, 26, 10],
     pngChunk("IHDR", [...u32(spec.width), ...u32(spec.height), spec.bitDepth, spec.colourType, 0, 0, spec.interlaced ? 1 : 0]),
     ...(spec.palette ? [pngChunk("PLTE", Array.from({ length: 3 * spec.palette }, (_, index) => (index * 53) & 0xff))] : []),
+    ...(spec.paletteBytes !== undefined ? [pngChunk("PLTE", Array.from({ length: spec.paletteBytes }, (_, index) => (index * 53) & 0xff))] : []),
     ...idats,
     ...(spec.extra ?? []),
     pngChunk("IEND", [])
@@ -92,6 +95,22 @@ function paeth(left: number, up: number, upLeft: number): number {
   const toUp = Math.abs(estimate - up);
   const toUpLeft = Math.abs(estimate - upLeft);
   return toLeft <= toUp && toLeft <= toUpLeft ? left : toUp <= toUpLeft ? up : upLeft;
+}
+
+/** `bytes` with the byte at `index` changed (its lowest bit flipped). */
+const flip = (bytes: Uint8Array, index: number) => Uint8Array.from(bytes, (byte, at) => at === index ? byte ^ 1 : byte);
+
+/** Where the NLEN of each stored block of a zlib stream of nothing but stored blocks (level 0) is. */
+function storedBlockNlenOffsets(zlib: Uint8Array): number[] {
+  const offsets: number[] = [];
+  for (let at = 2; ;) {
+    // Each block's three header bits take its first byte; LEN and NLEN follow on the byte boundary.
+    expect(zlib[at]! & 6, "a stored block").toBe(0);
+    offsets.push(at + 3);
+    const length = zlib[at + 1]! | (zlib[at + 2]! << 8);
+    if (zlib[at]! & 1) return offsets;
+    at += 5 + length;
+  }
 }
 
 const shown = (attribute: "PNG" | "JPEG", bytes: Uint8Array) => readEmbeddedPicture({ BoundingBox: "0 0 20 10", [attribute]: hexUpper(bytes) });
@@ -118,7 +137,14 @@ describe("PNG image data checks accept every valid layout", () => {
     ["stored (uncompressed) deflate blocks over several IDAT chunks", { width: 300, height: 200, colourType: 2, bitDepth: 8, level: 0, idatSplits: [2, 70_000, 5] }],
     ["bytes after the zlib stream (libpng reads past them)", { width: 8, height: 8, colourType: 2, bitDepth: 8, trailing: [1, 2, 3, 4, 5, 6, 7] }],
     ["many kilobytes after the zlib stream, over later IDAT chunks", { width: 8, height: 8, colourType: 2, bitDepth: 8, idatSplits: [60, 100_000], trailing: Array(300_000).fill(9) }],
-    ["an unknown ancillary chunk (lower-case first letter)", { width: 4, height: 4, colourType: 2, bitDepth: 8, extra: [pngChunk("prVt", [1, 2, 3])] }]
+    ["an unknown ancillary chunk (lower-case first letter)", { width: 4, height: 4, colourType: 2, bitDepth: 8, extra: [pngChunk("prVt", [1, 2, 3])] }],
+    ["a 4-bit palette of all 16 entries", { width: 7, height: 4, colourType: 3, bitDepth: 4, palette: 16 }],
+    ["a 1-bit palette of both its 2 entries", { width: 7, height: 4, colourType: 3, bitDepth: 1, palette: 2 }],
+    ["an 8-bit palette of 256 entries", { width: 7, height: 4, colourType: 3, bitDepth: 8, palette: 256 }],
+    ["a truecolour PNG with a suggested palette", { width: 7, height: 4, colourType: 2, bitDepth: 8, palette: 5 }],
+    ["a truecolour PNG with alpha and a suggested palette of 256 entries", { width: 7, height: 4, colourType: 6, bitDepth: 16, palette: 256 }],
+    ["image data in one IDAT chunk per byte", { width: 40, height: 30, colourType: 2, bitDepth: 8, idatSplits: Array(400).fill(1) }],
+    ["stored blocks in one IDAT chunk per byte", { width: 30, height: 10, colourType: 2, bitDepth: 8, level: 0, idatSplits: Array(1000).fill(1) }]
   ];
 
   it.each(valid)("%s", (_name, spec) => {
@@ -152,7 +178,26 @@ describe("PNG image data checks refuse what a decoder cannot draw whole", () => 
     ["a zlib header asking for a preset dictionary", { ...base, damage: zlib => Uint8Array.from([0x78, 0xbb, ...zlib.subarray(2)]) },
       /^its image data is damaged \(it does not start with a zlib header PNG allows\)$/],
     ["a zlib header of another compression method", { ...base, damage: zlib => Uint8Array.from([0x79, zlib[1]!, ...zlib.subarray(2)]) },
-      /^its image data is damaged \(it does not start with a zlib header PNG allows\)$/]
+      /^its image data is damaged \(it does not start with a zlib header PNG allows\)$/],
+    ["a palette of more entries than 1-bit pixels can index", { width: 7, height: 4, colourType: 3, bitDepth: 1, palette: 3 },
+      /^its PLTE chunk has 3 entries, more than its 1-bit pixels can index \(2\)$/],
+    ["a palette of more entries than 4-bit pixels can index", { width: 7, height: 4, colourType: 3, bitDepth: 4, palette: 17 },
+      /^its PLTE chunk has 17 entries, more than its 4-bit pixels can index \(16\)$/],
+    ["a palette in a greyscale PNG", { width: 7, height: 4, colourType: 0, bitDepth: 8, palette: 2 },
+      /^its PLTE chunk is in a greyscale PNG \(colour type 0\), which has no palette$/],
+    ["a palette in a greyscale PNG with alpha", { width: 7, height: 4, colourType: 4, bitDepth: 8, palette: 2 },
+      /^its PLTE chunk is in a greyscale PNG \(colour type 4\), which has no palette$/],
+    ["a truecolour PNG's palette that is not whole entries", { width: 7, height: 4, colourType: 2, bitDepth: 8, paletteBytes: 7 },
+      /^its PLTE chunk is not a whole palette$/],
+    ["a truecolour PNG's palette of more than 256 entries", { width: 7, height: 4, colourType: 6, bitDepth: 8, paletteBytes: 3 * 257 },
+      /^its PLTE chunk is not a whole palette$/],
+    ["an empty palette", { width: 7, height: 4, colourType: 2, bitDepth: 8, paletteBytes: 0 }, /^its PLTE chunk is not a whole palette$/],
+    ["a stored block whose NLEN is not the complement of its LEN", { ...base, level: 0, damage: zlib => flip(zlib, 5) },
+      /^its image data is damaged \(its deflate data has a stored block's length and its check \(NLEN\) do not match\)$/],
+    // 300 x 200 RGB is 180,200 bytes, in several stored blocks; the second one's NLEN is damaged.
+    ["a later stored block whose NLEN is not the complement of its LEN", { width: 300, height: 200, colourType: 2, bitDepth: 8, level: 0,
+      damage: zlib => flip(zlib, storedBlockNlenOffsets(zlib)[1]!) },
+    /^its image data is damaged \(its deflate data has a stored block's length and its check \(NLEN\) do not match\)$/]
   ];
 
   it.each(refused)("%s", (_name, spec, reason) => {
@@ -286,6 +331,21 @@ describe("JPEG checks refuse tables a decoder cannot build and a first scan too 
     expect(checksOf(jpegWith([GOOD_DHT], [0x00]))).toBe(
       "its first scan holds 1 byte of image data, fewer than the 2 its blocks take at the least, so it has been cut short");
     expect(checksOf(jpegWith([GOOD_DHT], MINIMAL_MCU))).toBeUndefined();
+  });
+
+  it("a progressive scan codes the DC coefficients alone, or one component's AC band", () => {
+    const sof = segment(0xc2, [8, 0, 8, 0, 8, 3, 1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0]);
+    const progressive = (...scans: number[][]) =>
+      Uint8Array.from([0xff, 0xd8, ...JFIF, ...DQT, ...sof, ...GOOD_DHT, ...scans.flatMap(scan => [...scan, 0x55, 0x55, 0x55])].concat(EOI));
+    const dcScan = segment(0xda, [3, 1, 0, 2, 0, 3, 0, 0, 0, 0]);
+    const acScan = (id: number) => segment(0xda, [1, id, 0, 1, 63, 0]);
+    expect(checksOf(progressive(dcScan, acScan(1), acScan(2), acScan(3)))).toBeUndefined();
+    // A DC scan (Ss 0) that runs into the AC coefficients (Se 63).
+    expect(checksOf(progressive(segment(0xda, [3, 1, 0, 2, 0, 3, 0, 0, 63, 0])))).toBe("its progressive scan codes DC and AC coefficients together");
+    // An AC scan (Ss 1) of all three components.
+    const interleavedAc = segment(0xda, [3, 1, 0, 2, 0, 3, 0, 1, 63, 0]);
+    expect(checksOf(progressive(dcScan, interleavedAc))).toBe("its progressive AC scan has 3 components, not one");
+    expect(reasonOf("JPEG", progressive(dcScan, interleavedAc))).toBe("its JPEG data cannot be shown (its progressive AC scan has 3 components, not one)");
   });
 
   it("a lossless frame (SOF3) may use DC value 16, and is then refused as a frame ChemDraft does not keep", () => {

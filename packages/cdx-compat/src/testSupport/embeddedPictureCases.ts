@@ -10,14 +10,19 @@
  *   git archive a64e7dbb packages vitest.config.ts vitest.setup.ts tsconfig.base.json | tar -x -C <dir>
  *   ln -s "$PWD/node_modules" <dir>/node_modules
  *   # <dir>/packages/cdx-compat/src/capture.test.ts:
+ *   #   import { writeFileSync } from "node:fs"; import { it } from "vitest";
  *   #   import * as release from "./index"; import { readCdx, writeCdx, CDX_NATIVE_ENVELOPE_ATTRIBUTE } from "./cdxBinary";
- *   #   import { captureReleaseFixture } from "<this repo>/packages/cdx-compat/src/testSupport/embeddedPictureCases";
+ *   #   import { captureReleaseFixture, captureReleaseSaves } from "<this repo>/packages/cdx-compat/src/testSupport/embeddedPictureCases";
  *   #   it("capture", () => { writeFileSync("<this repo>/…/embeddedPictureRelease.json",
  *   #     JSON.stringify(captureReleaseFixture({ ...release, readCdx, writeCdx, CDX_NATIVE_ENVELOPE_ATTRIBUTE }), null, 1) + "\n"); });
+ *   #   it("capture saves", () => { writeFileSync("<this repo>/…/embeddedPictureReleaseSaves.json",
+ *   #     JSON.stringify(captureReleaseSaves({ ...release, readCdx, writeCdx, CDX_NATIVE_ENVELOPE_ATTRIBUTE }), null, 1) + "\n"); });
  *   (cd <dir> && npx vitest run packages/cdx-compat/src/capture.test.ts)
  *
  * The sources are built here once and stored in the JSON with the results, so a change to this file
  * (or to zlib) cannot drift from what release was given: the test reads the sources from the JSON.
+ * `embeddedPictureReleaseSaves.json` holds, the same way, whole saves (a .chemdraft file and a CDX
+ * file with ChemDraft data) of documents whose pictures are not shown.
  */
 
 import { deflateSync } from "node:zlib";
@@ -312,4 +317,72 @@ export function resultOf(api: CdxCompatApi, fixture: FixtureCase): ReleaseResult
 /** Run once, with release's cdx-compat (see the top of this file). */
 export function captureReleaseFixture(api: CdxCompatApi): ReleaseFixture {
   return { release: "a64e7dbb (release/1.2.5, before embedded pictures were shown)", cases: fixtureCases().map(fixture => ({ ...fixture, result: resultOf(api, fixture) })) };
+}
+
+/**
+ * Documents whose PNG and JPEG pictures are all kept as placeholder boxes: damaged ones, and ones the
+ * import's check budget turns away (three 8192 × 8192 PNGs that are charged and refused leave too
+ * little for a fourth and for a JPEG of 8000 × 3000 pixels). Their saves must be release's, byte for byte.
+ */
+export function savedPlaceholderCases(): FixtureCase[] {
+  const PNG = png();
+  const big = (() => {
+    // 8192 × 8192 greyscale, about 64 MiB of image data by its IHDR, holding 100 bytes of it.
+    const parts = [
+      Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]),
+      pngChunk("IHDR", [...u32(8192), ...u32(8192), 8, 0, 0, 0, 0]),
+      pngChunk("IDAT", Uint8Array.from(deflateSync(new Uint8Array(100)))),
+      pngChunk("IEND", [])
+    ];
+    return concat(parts);
+  })();
+  const bigJpeg = jpegOf(JFIF, DQT, segment(0xc0, [8, 3000 >> 8, 3000 & 255, 8000 >> 8, 8000 & 255, 3, 1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0]), DHT, SOS);
+  return [
+    { name: "a damaged PNG and a damaged JPEG", kind: "cdxml", source: cdxml(
+      embedded("70", `BoundingBox="0 0 20 10" PNG="${hexUpper(PNG.subarray(0, 40))}"`),
+      embedded("71", `BoundingBox="30 0 50 10" JPEG="${hexUpper(jpeg().subarray(0, jpeg().length - 3))}"`)) },
+    { name: "a PNG and a JPEG over the check budget", kind: "cdxml", source: cdxml(
+      ...["80", "81", "82", "83"].map((id, index) => embedded(id, `BoundingBox="${30 * index} 0 ${30 * index + 20} 10" PNG="${hexUpper(big)}"`)),
+      embedded("84", `BoundingBox="0 30 20 40" JPEG="${hexUpper(bigJpeg)}"`)) },
+    { name: "a damaged PNG in a binary CDX", kind: "cdx", source: Buffer.from(cdxWithEmbeddedObject(12, [[0x0a70, PNG.subarray(0, 40)]])).toString("base64") },
+    // Whole pictures whose hex text would not rebuild exactly: kept because their data layout is unusual.
+    { name: "a PNG in mixed-case hex", kind: "cdxml", source: cdxml(embedded("70", `BoundingBox="0 0 20 10" PNG="${hexUpper(PNG).replace(/A/g, "a")}"`)) },
+    { name: "a PNG broken by white space at irregular places", kind: "cdxml", source: cdxml(embedded("70", `BoundingBox="0 0 20 10" PNG="${(() => {
+      const digits = hexUpper(png({ filler: 20_000 }));
+      let text = "";
+      for (let at = 0, step = 1; at < digits.length; at += step, step = step % 3 + 1) text += digits.slice(at, at + step) + " ";
+      return text;
+    })()}"`)) }
+  ];
+}
+
+/** Release's whole saves of one `savedPlaceholderCases` case. */
+export interface ReleaseSave {
+  /** The .chemdraft file: CDXML with ChemDraft data. */
+  chemdraft: string;
+  /** CDX with ChemDraft data, base64. */
+  cdx: string;
+}
+
+export interface ReleaseSaves {
+  release: string;
+  cases: Array<FixtureCase & { save: ReleaseSave }>;
+}
+
+/** What `api` saves of one case: undefined when it does not open. */
+export function saveOf(api: CdxCompatApi, fixture: FixtureCase): ReleaseSave | undefined {
+  const opened = fixture.kind === "cdx" ? api.importCdx(Uint8Array.from(Buffer.from(fixture.source, "base64"))) : api.openChemDraftPayload(fixture.source);
+  if (!opened.document) return undefined;
+  return {
+    chemdraft: api.exportDocumentToCdxml(opened.document as never).contents,
+    cdx: Buffer.from(api.exportDocumentToCdx(opened.document as never, { embedNativePayload: true }).bytes).toString("base64")
+  };
+}
+
+/** Run once, with release's cdx-compat (see the top of this file). */
+export function captureReleaseSaves(api: CdxCompatApi): ReleaseSaves {
+  return {
+    release: "a64e7dbb (release/1.2.5, before embedded pictures were shown)",
+    cases: savedPlaceholderCases().map(fixture => ({ ...fixture, save: saveOf(api, fixture)! }))
+  };
 }
