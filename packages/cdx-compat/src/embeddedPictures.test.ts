@@ -146,6 +146,19 @@ describe("PNG and JPEG embedded objects are shown as pictures, their source kept
     expect(embeddedObjectSourceElement(releasePlaceholder("other: a GIF", "60"))).toBeUndefined();
   });
 
+  it("gives a damaged record's result (no source element) when the record does not match the text it would rebuild", () => {
+    const picture = pictureOf(requireDocument(open(releaseCase("png hex with uneven white space"))), "40");
+    const source = picture.compatibility!.unknown.cdxmlEmbeddedPictureSource as Record<string, unknown>;
+    const withSource = (changed: Record<string, unknown>) =>
+      ({ ...picture, compatibility: { ...picture.compatibility!, unknown: { ...picture.compatibility!.unknown, cdxmlEmbeddedPictureSource: { ...source, ...changed } } } });
+    expect(embeddedObjectSourceElement(withSource({}))).toBeDefined();
+    expect(embeddedObjectSourceElement(withSource({ sha256: "0".repeat(64) }))).toBeUndefined();
+    expect(embeddedObjectSourceElement(withSource({ byteLength: (source.byteLength as number) + 1 }))).toBeUndefined();
+    expect(embeddedObjectSourceElement(withSource({ hexCase: undefined }))).toBeUndefined();
+    expect(embeddedObjectSourceElement(withSource({ whitespace: [[0, "ZZ"]] }))).toBeUndefined();
+    expect(embeddedObjectSourceElement(withSource({ whitespace: [[3, " "], [1, " "]] }))).toBeUndefined();
+  });
+
   it("shows pictures nested in groups where release finds the object, and nowhere new", () => {
     const document = requireDocument(open(releaseCase("nested groups")));
     const pictures = [pictureOf(document, "40"), pictureOf(document, "41")];
@@ -189,6 +202,7 @@ describe("PNG or JPEG data that cannot be shown stays a placeholder with a warni
     "PNG whose data holds more rows than its IHDR gives": /its PNG data cannot be shown \(its image data inflates to more than the 1575 bytes its header gives\)/,
     "PNG whose IHDR gives a depth its colour type does not allow": /its PNG data cannot be shown \(its IHDR gives bit depth 4, which colour type 2 does not allow\)/,
     "PNG with a bad IDAT CRC": /its PNG data cannot be shown \(its IDAT chunk's CRC does not match its contents\)/,
+    "PNG in mixed-case hex": /: its PNG data is kept but not shown because its data layout is unusual \(its hex digits mix upper and lower case\)\.$/,
     "JPEG cut short": /its JPEG data cannot be shown \(it is damaged, cut short/,
     "JPEG without its end-of-image marker": /its JPEG data cannot be shown \(it is damaged, cut short/,
     "JPEG whose scan holds no data": /its JPEG data cannot be shown \(its first scan holds no image data\)/,
@@ -277,46 +291,51 @@ function pngOfSize(bytes: number): Uint8Array {
   return png({ width: 2, height: 1, filler: bytes - png().length - 12 });
 }
 
-describe("hex text that would not rebuild exactly is shown, its text kept as it is for that object only (textKept)", () => {
-  const sourceOf = (picture: GraphicObject) => picture.compatibility?.unknown.cdxmlEmbeddedPictureSource as Record<string, unknown>;
-  const keptText = (picture: GraphicObject) => (picture.compatibility?.unknown.cdxmlEmbeddedObject as { attributes: Record<string, string> }).attributes.PNG;
+describe("hex text that would not rebuild exactly stays release's placeholder, its text stored once", () => {
+  const unusual = /^CDXML embedded object (\d+) is kept as a placeholder box: its PNG data is kept but not shown because its data layout is unusual \(/;
+  const addedWarnings = (result: ChemDraftOpenResult) => result.warnings.filter(warning => warning.code === "cdxml.embedded_picture_not_shown");
+  /** A .chemdraft file of `document`, and of the same document with release's pages in place of its own. */
+  const chemdraftSizes = (document: ChemDraftDocument, releasePages: string) => [
+    exportDocumentToCdxml(document).contents.length,
+    exportDocumentToCdxml({ ...document, pages: JSON.parse(releasePages) as ChemDraftDocument["pages"] }).contents.length
+  ];
 
-  it("mixed-case hex: shown at release's frame, the element kept unchanged, byte for byte release's raw, and after a save", () => {
-    const name = "png in mixed-case hex";
-    const result = open(releaseCase(name));
+  it("mixed-case hex: release's placeholder and raw, a warning that says why, and a .chemdraft no larger than release's", () => {
+    const name = "not shown: PNG in mixed-case hex";
+    const entry = releaseCase(name);
+    const result = open(entry);
     const document = requireDocument(result);
-    const picture = pictureOf(document, "70");
-    const kept = releasePlaceholder(name, "70");
-    const text = (kept.raw as { attributes: Record<string, string> }).attributes.PNG!;
+    const placeholder = placeholderOf(document, "70");
+    const text = (placeholder.raw as { attributes: Record<string, string> }).attributes.PNG!;
     expect(/[a-f]/.test(text) && /[A-F]/.test(text)).toBe(true);
-    expect(frameOf(picture)).toEqual(frameOf(kept));
-    expect(codes(result.warnings)).not.toContain("cdxml.embedded_picture_not_shown");
-    expect(picture.data.image?.dataBase64).toBe(Buffer.from(text, "hex").toString("base64"));
-    expect(sourceOf(picture)).toMatchObject({ attribute: "PNG", textKept: true });
-    expect(sourceOf(picture)).not.toHaveProperty("hexCase");
-    expect(keptText(picture)).toBe(text);
-    expect(JSON.stringify(embeddedObjectSourceElement(picture))).toBe(JSON.stringify(kept.raw));
-    for (const reopened of reopenedWithChemDraftData(document)) {
-      expect(JSON.stringify(embeddedObjectSourceElement(pictureOf(reopened, "70")))).toBe(JSON.stringify(kept.raw));
-    }
-    // A replaced picture gives no source element, as for rebuilt text.
-    const replaced = { ...picture, data: { image: { ...picture.data.image!, dataBase64: Buffer.from(png({ width: 3, height: 3 })).toString("base64") } } };
-    expect(embeddedObjectSourceElement(replaced)).toBeUndefined();
+    expect(JSON.stringify(placeholder.raw)).toBe(JSON.stringify(releasePlaceholder(name, "70").raw));
+    expect(JSON.stringify(document.pages)).toBe(entry.result.pages);
+    expect(addedWarnings(result).map(warning => warning.message)).toEqual([
+      "CDXML embedded object 70 is kept as a placeholder box: its PNG data is kept but not shown because its data layout is unusual "
+        + "(its hex digits mix upper and lower case)."
+    ]);
+    // Release's pages, so release's ChemDraft data: the import warning is not stored in the document.
+    const [now, release] = chemdraftSizes(document, entry.result.pages!);
+    expect(now).toBeLessThanOrEqual(release!);
   });
 
-  it("hex text with too many uneven white space runs is shown, its text kept", () => {
+  it("hex text with too many uneven white space runs stays a placeholder with its text as it is", () => {
     const digits = hexUpper(png({ filler: 20_000 }));
     let text = "";
     for (let at = 0, step = 1; at < digits.length; at += step, step = step % 3 + 1) text += digits.slice(at, at + step) + " ";
     expect(text.split(" ").length).toBeGreaterThan(4096);
-    const result = readEmbeddedPicture({ BoundingBox: "0 0 20 10", PNG: text });
-    expect(result && "picture" in result && result.picture.source).toMatchObject({ textKept: true });
-    // Evenly broken text, however many lines, is rebuilt instead.
+    expect(readEmbeddedPicture({ BoundingBox: "0 0 20 10", PNG: text })).toEqual({
+      reason: "its PNG data is kept but not shown because its data layout is unusual (its hex text is broken by white space at irregular places)"
+    });
+    const result = openChemDraftPayload(cdxml(embedded("80", `BoundingBox="0 0 20 10" PNG="${text}"`)));
+    expect((placeholderOf(requireDocument(result), "80").raw as { attributes: Record<string, string> }).attributes.PNG).toBe(text);
+    expect(addedWarnings(result).map(warning => warning.message)).toEqual([expect.stringMatching(unusual)]);
+    // Evenly broken text, however many lines, is rebuilt and shown instead.
     const even = readEmbeddedPicture({ BoundingBox: "0 0 20 10", PNG: digits.replace(/(.{2})/g, "$1\n") });
     expect(even && "picture" in even && even.picture.source).toMatchObject({ hexCase: "upper", whitespace: { every: 2, separator: "\n" } });
   });
 
-  it("a 17 MiB PNG wrapped at alternating 256 and 128 digits: shown, rebuilt exactly; its save sizes", { timeout: 300_000 }, () => {
+  it("a 17 MiB PNG wrapped at alternating 256 and 128 digits: release's placeholder; .chemdraft and CDX saves as release's", { timeout: 300_000 }, () => {
     const n = 17 * 1024 * 1024;
     const digits = hexUpper(pngOfSize(n));
     const lines: string[] = [];
@@ -326,25 +345,22 @@ describe("hex text that would not rebuild exactly is shown, its text kept as it 
       at += step;
     }
     const text = lines.join("\n");
-    const document = requireDocument(openChemDraftPayload(cdxml(embedded("80", `BoundingBox="0 0 20 10" PNG="${text}"`))));
-    const picture = pictureOf(document, "80");
-    expect(picture.data.image?.dataBase64.length).toBe(Math.ceil(n / 3) * 4);
-    expect(sourceOf(picture)).toMatchObject({ textKept: true, byteLength: n });
-    expect(embeddedObjectSourceElement(picture)?.attributes.PNG).toBe(text);
-    const chemdraft = exportDocumentToCdxml(document).contents;
-    const reopened = requireDocument(openChemDraftPayload(chemdraft));
-    expect(embeddedObjectSourceElement(pictureOf(reopened, "80"))?.attributes.PNG).toBe(text);
-    // The text is stored beside the picture, so this save is larger than release's (4/3 of the 2N-character
-    // text) by the picture's base64: 4/3 of (2N + 4N/3).
+    const source = cdxml(embedded("80", `BoundingBox="0 0 20 10" PNG="${text}"`));
+    const result = openChemDraftPayload(source);
+    const document = requireDocument(result);
+    const placeholder = placeholderOf(document, "80");
+    // Release's raw: the element as the file held it, and nothing else kept beside it.
+    expect(placeholder.raw).toEqual({ name: "embeddedobject", attributes: { id: "80", BoundingBox: "0 0 20 10", PNG: text }, children: [] });
+    expect(placeholder.compatibility?.unknown).toEqual({});
+    expect(addedWarnings(result).map(warning => warning.message)).toEqual([expect.stringMatching(unusual)]);
+    // Release's .chemdraft for this file (45.8 MiB) is 4/3 of its text as JSON (2N digits and each line
+    // break escaped) and a small rest, and release saved its CDX: this text is stored once, as release stores it.
     const mib = (length: number) => (length / (1024 * 1024)).toFixed(1);
-    let cdx: string;
-    try {
-      cdx = `${mib(exportDocumentToCdx(document, { embedNativePayload: true }).bytes.length)} MiB`;
-    } catch (error) {
-      cdx = `not saved (${error instanceof Error ? error.message : String(error)})`;
-    }
-    console.info(`17 MiB PNG, irregular hex text kept: .chemdraft ${mib(chemdraft.length)} MiB (release 45.3), CDX ${cdx}`);
-    expect(chemdraft.length).toBeLessThan(4 / 3 * (2 * n + 4 / 3 * n) + 1024 * 1024);
+    const chemdraft = exportDocumentToCdxml(document).contents.length;
+    const cdx = exportDocumentToCdx(document, { embedNativePayload: true }).bytes.length;
+    console.info(`17 MiB PNG, irregular hex text: .chemdraft ${mib(chemdraft)} MiB (release 45.8), CDX ${mib(cdx)} MiB`);
+    expect(chemdraft).toBeLessThan(4 / 3 * JSON.stringify(text).length + 64 * 1024);
+    expect(chemdraft).toBeLessThan(45.9 * 1024 * 1024);
   });
 });
 

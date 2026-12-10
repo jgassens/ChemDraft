@@ -744,7 +744,7 @@
    }
   },
   {
-   "name": "png in mixed-case hex",
+   "name": "not shown: PNG in mixed-case hex",
    "kind": "cdxml",
    "source": "<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n<CDXML><page id=\"1\" BoundingBox=\"0 0 612 792\"><embeddedobject id=\"70\" BoundingBox=\"0 0 20 10\" PNG=\"89504E470D0a1a0a0000000D49484452000000020000000108020000007B40E8DD0000000F49444154789C636050F5Ca9FB213000516022CEBC501E70000000049454E44aE426082\"></embeddedobject></page></CDXML>",
    "result": {

@@ -8,14 +8,15 @@
  * any unknown object (`importEmbeddedPicture` in index.ts), but without its picture text: the picture's
  * bytes are stored once, as the picture, and the text is rebuilt from them byte for byte
  * (`embeddedPictureSourceText`, from an `EmbeddedPictureSource`: hex case, white space, a JPEG's removed
- * segments). Text that would not rebuild exactly (hex digits of both cases, white space too irregular
- * to record) is kept in the element as it is, for that object only, and the picture is still shown
- * (`EmbeddedPictureSource.textKept`). Nothing is written back on export,
- * and every other embedded object stays the placeholder box it always was. Nothing but PNG and JPEG
- * data is read; no other format, compressed form or child is decoded or inspected. The image data
- * itself is checked (`embeddedPictureChecks.ts`): a PNG is inflated and its size, filter bytes and
- * checksums checked; a JPEG's tables, frame and scan headers must fit together and its first scan hold
- * at least the data its blocks take. JPEG scan data is not decoded: a JPEG whose compressed data is
+ * segments). An object whose text would not rebuild exactly (hex digits of both cases, white space too
+ * irregular to record) is not shown: it stays the placeholder box release keeps, its text unchanged, with
+ * a warning that it is kept but not shown because its data layout is unusual, so its picture is never
+ * stored twice. Nothing is written back on export, and every other embedded object stays the
+ * placeholder box it always was. Nothing but PNG and JPEG data is read; no other format, compressed
+ * form or child is decoded or inspected. The image data itself is checked (`embeddedPictureChecks.ts`):
+ * a PNG is inflated and its size, filter bytes and checksums checked; a JPEG's tables, frame and scan
+ * headers must fit together and its first scan hold at least the bits its blocks take with the shortest
+ * codes of its Huffman tables. JPEG scan data is not decoded: a JPEG whose compressed data is
  * damaged may display partly.
  *
  * This reads files from outside, so every check runs before anything is drawn, and every failure is a
@@ -70,25 +71,14 @@ export type EmbeddedPictureWhitespace =
  * held it, the source bytes' length and SHA-256 (the picture must still be the one the file held),
  * the case of its hex digits, its white space, and, for a JPEG, the source bytes the picture leaves
  * out (`readKeepableJpegSource`'s removed ranges) at their offset in the source, as base64.
- *
- * Or, when the text would not rebuild exactly from those (`textKept`), the same minus `hexCase` and
- * `whitespace`: the kept element then holds the text itself, as the file had it, and nothing is
- * rebuilt; the length and SHA-256 still say whether the picture is the one the file held.
  */
 export interface EmbeddedPictureSource {
   attribute: "PNG" | "JPEG";
   byteLength: number;
   sha256: string;
-  /** Absent exactly when `textKept`. */
-  hexCase?: "upper" | "lower";
+  hexCase: "upper" | "lower";
   whitespace?: EmbeddedPictureWhitespace;
   omitted?: Array<[number, string]>;
-  /**
-   * The source's hex text mixes upper- and lower-case digits, or its white space is too irregular to
-   * record (`MAX_WHITESPACE_RUNS`), so the kept element holds the text as it is in its picture
-   * attribute (the text is stored a second time, beside the picture, for this object only).
-   */
-  textKept?: true;
 }
 
 /** A picture ready to become a ChemDraft image object. */
@@ -134,28 +124,32 @@ export function readEmbeddedPicture(attributes: Readonly<Record<string, string>>
     if (!bytes) return { reason: `its ${format} data is not valid hexadecimal text` };
     const read = format === "PNG" ? pngPicture(bytes) : jpegPicture(bytes);
     if ("reason" in read) return read;
-    const kept: EmbeddedPictureSource = {
-      attribute: format, byteLength: bytes.length, sha256: sha256Hex(bytes), ...(read.omitted ? { omitted: read.omitted } : {})
-    };
-    // The picture's own data must give back the file's bytes (`sha256` was just taken of them), whatever
-    // happens to the text: that is how a later reader knows the picture is still the one the file held.
-    const rebuilt = sourceBytes(read.image, kept);
-    if (!rebuilt || !sameBytes(rebuilt, bytes)) {
-      return { reason: `its ${format} data cannot be given back exactly from the picture, so it is not shown` };
-    }
+    // Text that would not rebuild exactly from the picture's bytes stays the placeholder release keeps,
+    // its text unchanged: keeping the text beside the picture would store the picture twice.
     const hexCase = /[a-f]/.test(text) ? /[A-F]/.test(text) ? undefined : "lower" : "upper";
-    const whitespace = hexCase ? whitespaceOf(original, text.length) : UNKEPT;
-    if (hexCase && whitespace !== UNKEPT) {
-      const source: EmbeddedPictureSource = { ...kept, hexCase, ...(whitespace ? { whitespace } : {}) };
-      // The text is kept only as what it is rebuilt from, so it must rebuild to exactly what the file held.
-      if (textOf(bytes, source) === original) return { picture: { format, image: read.image, source } };
+    if (!hexCase) return { reason: unusualLayout(format, "its hex digits mix upper and lower case") };
+    const whitespace = whitespaceOf(original, text.length);
+    if (whitespace === UNKEPT) return { reason: unusualLayout(format, "its hex text is broken by white space at irregular places") };
+    const source: EmbeddedPictureSource = {
+      attribute: format, byteLength: bytes.length, sha256: sha256Hex(bytes), hexCase,
+      ...(whitespace ? { whitespace } : {}), ...(read.omitted ? { omitted: read.omitted } : {})
+    };
+    // The text is kept only as what it is rebuilt from, so it must rebuild to exactly what the file held:
+    // the picture's own data gives back these bytes (`sha256` was just taken of them), and they give the text.
+    const rebuilt = sourceBytes(read.image, source);
+    if (!rebuilt || !sameBytes(rebuilt, bytes) || textOf(bytes, source) !== original) {
+      return { reason: unusualLayout(format, "its hex text cannot be rebuilt exactly from the picture") };
     }
-    // Text that would not rebuild exactly stays in the element as it is: shown, and nothing lost.
-    return { picture: { format, image: read.image, source: { ...kept, textKept: true } } };
+    return { picture: { format, image: read.image, source } };
   } catch (error) {
     // Nothing above is expected to throw; a picture that makes it throw stays a placeholder box.
     return { reason: `its ${format} data could not be read (${error instanceof Error ? error.message : String(error)})` };
   }
+}
+
+/** The reason an object whose picture text would not rebuild exactly stays a placeholder box. */
+function unusualLayout(format: "PNG" | "JPEG", detail: string): string {
+  return `its ${format} data is kept but not shown because its data layout is unusual (${detail})`;
 }
 
 /** Why a BoundingBox cannot frame a picture, or undefined when it can. */
@@ -255,29 +249,22 @@ const JPEG_HREF = /href="data:image\/jpeg;base64,([A-Za-z0-9+/]*={0,2})"/;
  * The source's picture text, rebuilt from the picture's bytes and `source`: exactly the attribute
  * value the file held (hex digits in its case, its white space, a JPEG's removed segments back in
  * place). Undefined when the picture is no longer the one the file held (its bytes do not match the
- * recorded length and SHA-256), when the text was kept as it is instead (`textKept`), or when `source`
- * is not one `readEmbeddedPicture` writes. Never throws.
+ * recorded length and SHA-256), when `source` is not one `readEmbeddedPicture` writes, or when the text
+ * it rebuilds does not itself read back (white space removed) as bytes of the recorded length and
+ * SHA-256: the text given out is checked against the record, not only the bytes it was built from, and
+ * a record that fails is damaged. Never throws.
  */
 export function embeddedPictureSourceText(image: ImageObjectData, source: EmbeddedPictureSource): string | undefined {
   try {
-    if (source.textKept !== undefined || (source.hexCase !== "upper" && source.hexCase !== "lower")) return undefined;
+    if (source.hexCase !== "upper" && source.hexCase !== "lower") return undefined;
     const bytes = matchingSourceBytes(image, source);
-    return bytes ? textOf(bytes, source) : undefined;
+    if (!bytes) return undefined;
+    const text = textOf(bytes, source);
+    // The text given out is checked against the record itself, not only the bytes it was built from.
+    const given = unhexPicture(text.replace(/\s+/g, ""));
+    return given && given.length === source.byteLength && sha256Hex(given) === source.sha256 ? text : undefined;
   } catch {
     return undefined;
-  }
-}
-
-/**
- * Whether the picture is still the one the file held: the source bytes it gives back (a JPEG's removed
- * segments put back) have the recorded length and SHA-256. What a `textKept` source is checked by
- * before its kept text is given out. Never throws.
- */
-export function embeddedPictureMatchesSource(image: ImageObjectData, source: EmbeddedPictureSource): boolean {
-  try {
-    return matchingSourceBytes(image, source) !== undefined;
-  } catch {
-    return false;
   }
 }
 
@@ -353,7 +340,7 @@ function hexText(bytes: Uint8Array, lower: boolean): string {
   return new TextDecoder().decode(out);
 }
 
-/** `whitespaceOf`'s answer for white space that cannot be recorded compactly: the text is then kept as it is. */
+/** `whitespaceOf`'s answer for white space that cannot be recorded compactly: the object then stays a placeholder box. */
 const UNKEPT = "unkept";
 /** The most white space runs kept one by one, when they do not fall every so many digits. */
 const MAX_WHITESPACE_RUNS = 4096;

@@ -254,7 +254,8 @@ const SOS = 0xda;
 export function jpegTablesReason(bytes: Uint8Array, segments: readonly JpegSegment[]): string | undefined {
   let frame: { marker: number; components: Map<number, number> } | undefined;
   const quantization = new Set<number>();
-  const dcTables = new Set<number>();
+  /** Each DC table defined so far, by id, with the largest value its current definition holds. */
+  const dcTables = new Map<number, number>();
   const acTables = new Set<number>();
   const scanned = new Set<number>();
   for (const segment of segments) {
@@ -302,11 +303,12 @@ export function jpegTablesReason(bytes: Uint8Array, segments: readonly JpegSegme
         if (!huffmanCountsFit(counts)) {
           return `its Huffman ${tableClass === 0 ? "DC" : "AC"} table ${table} has more codes than its code lengths hold`;
         }
-        // A DC value is the bit length of a difference, at most 15 in an 8- or 12-bit frame (libjpeg refuses more).
-        if (tableClass === 0 && payload.subarray(at + 17, at + 17 + codes).some(value => value > 15)) {
-          return `its Huffman DC table ${table} has a value above 15`;
-        }
-        (tableClass === 0 ? dcTables : acTables).add(table);
+        // A DC value is the bit length of a difference: at most 16 in a lossless frame, 15 in any other
+        // (libjpeg refuses more), checked once a scan uses the table and the frame is known.
+        const largest = payload.subarray(at + 17, at + 17 + codes).reduce((most, value) => Math.max(most, value), 0);
+        if (tableClass === 0 && largest > 16) return `its Huffman DC table ${table} has a value above 16`;
+        if (tableClass === 0) dcTables.set(table, largest);
+        else acTables.add(table);
         at += 17 + codes;
       }
     } else if (marker === SOS) {
@@ -338,6 +340,7 @@ export function jpegTablesReason(bytes: Uint8Array, segments: readonly JpegSegme
         const needsAc = PROGRESSIVE.has(frame.marker) ? start > 0 : !LOSSLESS.has(frame.marker);
         if ((needsDc || needsAc) && !dcTables.size && !acTables.size) return "it has no Huffman table (DHT)";
         if (needsDc && !dcTables.has(dc)) return `it has no Huffman DC table ${dc} for component ${id}`;
+        if (needsDc && !LOSSLESS.has(frame.marker) && dcTables.get(dc)! > 15) return `its Huffman DC table ${dc} has a value above 15`;
         if (needsAc && !acTables.has(ac)) return `it has no Huffman AC table ${ac} for component ${id}`;
       }
       if (!LOSSLESS.has(frame.marker) && (end > 63 || start > end)) return "its scan header gives an invalid spectral selection";
@@ -369,14 +372,14 @@ function huffmanCountsFit(counts: Uint8Array): boolean {
  * Why the first scan's entropy-coded data is too short to be the picture's, or undefined. The data
  * runs from the end of the first scan header to the first marker that is not a restart marker; a
  * stuffed 0xFF00 counts as one byte, restart markers as none. It must hold at least one byte, and at
- * least the bits the scan's blocks take at the very least: with Huffman coding, one bit per block for
- * each code every block must carry (a DC code, and in a sequential scan an AC code too: end of block).
- * The data itself is not decoded: this catches data cut away or never written, not damaged data.
- * `segments` are the ones `readKeepableJpegSource` walked in `bytes`, so the first scan header lies
- * inside it.
+ * least the bits the scan's blocks take at the very least (`minimumFirstScanBits`). This is a lower
+ * bound on what any valid file holds, never more: the data itself is not decoded, so this catches data
+ * cut away or never written, not damaged data. `segments` are the ones `readKeepableJpegSource` walked
+ * in `bytes`, so the first scan header lies inside it, and `jpegTablesReason` has passed them.
  */
 export function jpegFirstScanReason(bytes: Uint8Array, segments: readonly JpegSegment[]): string | undefined {
-  const scan = segments.find(segment => segment.marker === SOS);
+  const scanIndex = segments.findIndex(segment => segment.marker === SOS);
+  const scan = segments[scanIndex];
   const frameSegment = segments.find(segment => SOF.has(segment.marker));
   if (!scan || !frameSegment) return "it has no scan";
   let dataBytes = 0;
@@ -393,17 +396,28 @@ export function jpegFirstScanReason(bytes: Uint8Array, segments: readonly JpegSe
     at = next;
   }
   if (!dataBytes) return "its first scan holds no image data";
-  const needed = Math.ceil(minimumFirstScanBits(bytes, frameSegment, scan) / 8);
+  const needed = Math.ceil(minimumFirstScanBits(bytes, frameSegment, scan, segments.slice(0, scanIndex)) / 8);
   if (dataBytes < needed) {
-    return `its first scan holds ${dataBytes} bytes of image data, fewer than the ${needed} its blocks take at the least, so it has been cut short`;
+    return `its first scan holds ${dataBytes} byte${dataBytes === 1 ? "" : "s"} of image data, fewer than the ${needed} its blocks take at the least, so it has been cut short`;
   }
   return undefined;
 }
 
-/** The fewest bits a Huffman-coded first scan of this frame can take (`jpegFirstScanReason`); 0 when there is no such bound. */
-function minimumFirstScanBits(bytes: Uint8Array, frameSegment: JpegSegment, scan: JpegSegment): number {
+/**
+ * The fewest bits a Huffman-coded first scan of this frame can take; 0 when there is no such bound.
+ * Every block of a sequential scan carries one DC code and its extra bits (as many as the code's value)
+ * and at least one AC code and its extra bits (the value's low four bits): an end-of-block code, or the
+ * last coefficient's. A progressive DC-first scan carries the DC part of every block; a DC refinement,
+ * one bit a block. So each block takes at least, of each table it uses, the fewest bits any of its codes
+ * take with their extra bits (`shortestCodeBits`), from the tables the segments before the scan
+ * (`beforeScan`) define, as they stand when the scan starts. A progressive AC scan has no bound (one
+ * end-of-band code can stand for thousands of blocks), nor has an arithmetic-coded one (it can take less
+ * than a bit a block) or a lossless one (no blocks). Blocks are counted as JPEG counts them (annex A.2):
+ * a scan of one component covers its own blocks; an interleaved scan covers whole MCUs, each holding
+ * every component's horizontal times vertical sampling blocks.
+ */
+function minimumFirstScanBits(bytes: Uint8Array, frameSegment: JpegSegment, scan: JpegSegment, beforeScan: readonly JpegSegment[]): number {
   const marker = frameSegment.marker;
-  // Arithmetic coding can take less than a bit a block; a lossless frame has no blocks.
   if (ARITHMETIC.has(marker) || LOSSLESS.has(marker)) return 0;
   const frame = bytes.subarray(frameSegment.start, frameSegment.end);
   const header = bytes.subarray(scan.start, scan.end);
@@ -417,16 +431,64 @@ function minimumFirstScanBits(bytes: Uint8Array, frameSegment: JpegSegment, scan
   }
   const maxH = Math.max(...[...sampling.values()].map(([h]) => h));
   const maxV = Math.max(...[...sampling.values()].map(([, v]) => v));
-  const scanComponents = Array.from({ length: header[0]! }, (_, index) => sampling.get(header[1 + 2 * index]!)!);
-  let blocks: number;
-  if (scanComponents.length === 1) {
-    const [h, v] = scanComponents[0]!;
-    blocks = Math.ceil(Math.ceil(width * h / maxH) / 8) * Math.ceil(Math.ceil(height * v / maxV) / 8);
-  } else {
-    const units = scanComponents.reduce((total, [h, v]) => total + h * v, 0);
-    blocks = Math.ceil(width / (8 * maxH)) * Math.ceil(height / (8 * maxV)) * units;
+  const scanCount = header[0]!;
+  const spectralStart = header[1 + 2 * scanCount]!;
+  const refining = header[3 + 2 * scanCount]! >> 4 !== 0;
+  const progressive = PROGRESSIVE.has(marker);
+  if (progressive && spectralStart !== 0) return 0;
+  const tables = activeHuffmanTables(bytes, beforeScan);
+  // The fewest bits one block of a component takes: its DC part, and in a sequential scan its AC part.
+  const perBlock = (selectors: number): number => {
+    if (progressive && refining) return 1;
+    const dc = tables.get(selectors >> 4) ?? 1;
+    return progressive ? dc : dc + (tables.get(0x10 | (selectors & 15)) ?? 1);
+  };
+  const components = Array.from({ length: scanCount }, (_, index) => ({
+    factors: sampling.get(header[1 + 2 * index]!)!, bits: perBlock(header[2 + 2 * index]!)
+  }));
+  if (components.length === 1) {
+    const { factors: [h, v], bits } = components[0]!;
+    return Math.ceil(Math.ceil(width * h / maxH) / 8) * Math.ceil(Math.ceil(height * v / maxV) / 8) * bits;
   }
-  const spectralStart = header[1 + 2 * header[0]!]!;
-  if (PROGRESSIVE.has(marker)) return spectralStart === 0 ? blocks : 0;
-  return 2 * blocks;
+  const mcus = Math.ceil(width / (8 * maxH)) * Math.ceil(height / (8 * maxV));
+  return mcus * components.reduce((total, { factors: [h, v], bits }) => total + h * v * bits, 0);
+}
+
+/**
+ * The Huffman tables `segments` leave defined, each as the fewest bits one of its codes takes with its
+ * extra bits, keyed by class and id (0x00 to 0x03 DC, 0x10 to 0x13 AC). A later definition of a table
+ * replaces the earlier one, as it does for a decoder.
+ */
+function activeHuffmanTables(bytes: Uint8Array, segments: readonly JpegSegment[]): Map<number, number> {
+  const tables = new Map<number, number>();
+  for (const segment of segments) {
+    if (segment.marker !== DHT) continue;
+    const payload = bytes.subarray(segment.start, segment.end);
+    for (let at = 0; at + 17 <= payload.length;) {
+      const key = payload[at]!;
+      const counts = payload.subarray(at + 1, at + 17);
+      const values = payload.subarray(at + 17, at + 17 + counts.reduce((total, count) => total + count, 0));
+      const fewest = shortestCodeBits(counts, values, key >> 4 === 0);
+      if (fewest !== undefined) tables.set(key, fewest);
+      at += 17 + values.length;
+    }
+  }
+  return tables;
+}
+
+/**
+ * The fewest bits any code of a Huffman table takes with the extra bits that follow it: a DC value is
+ * that many extra bits (16 in a lossless frame takes none, but a lossless frame has no bound here), an
+ * AC value its low four bits. Undefined for a table with no codes.
+ */
+function shortestCodeBits(counts: Uint8Array, values: Uint8Array, dc: boolean): number | undefined {
+  let fewest: number | undefined;
+  let index = 0;
+  for (let length = 1; length <= 16; length += 1) {
+    for (let code = 0; code < counts[length - 1]! && index < values.length; code += 1, index += 1) {
+      const bits = length + (dc ? values[index]! : values[index]! & 15);
+      if (fewest === undefined || bits < fewest) fewest = bits;
+    }
+  }
+  return fewest;
 }

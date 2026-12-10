@@ -63,8 +63,7 @@ export {
 } from "./reactionAtomMaps";
 import { cdxmlLimits } from "./cdxmlLimits";
 import {
-  EMBEDDED_PICTURE_DATA_MARKER, embeddedPictureMatchesSource, embeddedPictureSourceText, readEmbeddedPicture, type EmbeddedPicture,
-  type EmbeddedPictureSource
+  EMBEDDED_PICTURE_DATA_MARKER, embeddedPictureSourceText, readEmbeddedPicture, type EmbeddedPicture, type EmbeddedPictureSource
 } from "./embeddedPictures";
 export { EMBEDDED_PICTURE_DATA_MARKER, MAX_EMBEDDED_JPEG_PICTURE_CHARS, type EmbeddedPictureSource } from "./embeddedPictures";
 import { addImportedRadicalMarks } from "./importedRadicalMarks";
@@ -6637,11 +6636,10 @@ function unknownCompatibilityObjectFrame(element: XmlElementView): { x: number; 
  * picture's bytes are already the picture's own data, and `cdxmlEmbeddedPictureSource` holds what
  * rebuilds that text exactly from them (`embeddedObjectSourceElement`). So the picture's bytes are
  * stored once, and ChemDraft data still holds everything the file had (its other picture formats,
- * attributes and children). When the text would not rebuild exactly (`EmbeddedPictureSource.textKept`:
- * hex digits of both cases, or white space too irregular to record), the element is kept unchanged,
- * its text and all, so that one object's picture bytes are stored twice and nothing is lost. Export
- * writes nothing new for it: it is a picture like any other, kept in ChemDraft data only
- * (`exportGraphicObject`), with the same source id the placeholder had.
+ * attributes and children); an object whose text would not rebuild exactly is never shown
+ * (`readEmbeddedPicture` gives a reason) and stays release's placeholder. Export writes nothing new for
+ * a shown picture: it is a picture like any other, kept in ChemDraft data only (`exportGraphicObject`),
+ * with the same source id the placeholder had.
  */
 function importEmbeddedPicture(
   element: XmlElementView,
@@ -6662,9 +6660,7 @@ function importEmbeddedPicture(
       originalId: element.attributes.id,
       warnings: [],
       unknown: {
-        cdxmlEmbeddedObject: picture.source.textKept
-          ? element
-          : { ...element, attributes: { ...element.attributes, [picture.source.attribute]: EMBEDDED_PICTURE_DATA_MARKER } },
+        cdxmlEmbeddedObject: { ...element, attributes: { ...element.attributes, [picture.source.attribute]: EMBEDDED_PICTURE_DATA_MARKER } },
         cdxmlEmbeddedPictureSource: picture.source
       }
     }
@@ -6674,9 +6670,9 @@ function importEmbeddedPicture(
 /**
  * The source element of a picture opened from a CDX or CDXML embedded object, exactly as the file
  * held it (the element release keeps in a placeholder's `raw`): the kept element with its picture
- * text rebuilt from the picture's bytes, or, when that text was kept as it is (`textKept`), the kept
- * element itself. Undefined for any other object, and for a picture whose data is no longer the bytes
- * the file held (replaced since) or whose kept record is damaged. Never throws.
+ * text rebuilt from the picture's bytes and checked against the recorded length and SHA-256
+ * (`embeddedPictureSourceText`). Undefined for any other object, and for a picture whose data is no
+ * longer the bytes the file held (replaced since) or whose kept record is damaged. Never throws.
  */
 export function embeddedObjectSourceElement(object: DocumentObject): XmlElementView | undefined {
   if (object.type !== "graphic" || object.graphicKind !== "image" || !object.data.image) return undefined;
@@ -6685,12 +6681,6 @@ export function embeddedObjectSourceElement(object: DocumentObject): XmlElementV
   if (!isRecord(kept) || typeof kept.name !== "string" || !Array.isArray(kept.children) || !isRecord(kept.attributes)) return undefined;
   if (!isRecord(source) || (source.attribute !== "PNG" && source.attribute !== "JPEG")) return undefined;
   const attributes = kept.attributes as Record<string, unknown>;
-  if (source.textKept === true) {
-    const text = attributes[source.attribute];
-    if (typeof text !== "string" || text === EMBEDDED_PICTURE_DATA_MARKER) return undefined;
-    if (!embeddedPictureMatchesSource(object.data.image, source as unknown as EmbeddedPictureSource)) return undefined;
-    return { name: kept.name, children: kept.children as OrderedXmlTree, attributes: { ...(attributes as Record<string, string>) } };
-  }
   if (attributes[source.attribute] !== EMBEDDED_PICTURE_DATA_MARKER) return undefined;
   const text = embeddedPictureSourceText(object.data.image, source as unknown as EmbeddedPictureSource);
   if (text === undefined) return undefined;

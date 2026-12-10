@@ -32,11 +32,13 @@ interface PngSpec {
 }
 
 /**
- * A PNG of any colour type, bit depth and interlace, its rows filtered with each filter type in turn
- * over patterned bytes (a decoder unfilters any bytes, so the picture is a valid one).
+ * A PNG of any colour type, bit depth and interlace: patterned pixel bytes (palette indices below the
+ * palette's size), each row filtered with each filter type in turn, as an encoder filters them, so a
+ * decoder unfilters them back to exactly those pixels.
  */
 function pngOf(spec: PngSpec): Uint8Array {
   const bitsPerPixel = CHANNELS[spec.colourType]! * spec.bitDepth;
+  const step = Math.max(1, bitsPerPixel / 8);
   const passes = spec.interlaced
     ? ADAM7.map(([x, y, stepX, stepY]) => [Math.ceil((spec.width - x) / stepX), Math.ceil((spec.height - y) / stepY)] as const)
       .filter(([columns, rows]) => columns > 0 && rows > 0)
@@ -44,11 +46,13 @@ function pngOf(spec: PngSpec): Uint8Array {
   const rows: number[] = [];
   let row = 0;
   for (const [columns, count] of passes) {
+    const length = Math.ceil(columns * bitsPerPixel / 8);
+    // Each pass starts with a prior row of zeros (PNG section 9.2).
+    let prior = new Uint8Array(length);
     for (let y = 0; y < count; y += 1, row += 1) {
-      rows.push(row % 5);
-      const length = Math.ceil(columns * bitsPerPixel / 8);
-      // Palette indices stay below the palette's size.
-      for (let x = 0; x < length; x += 1) rows.push(spec.colourType === 3 ? (x + row) % 2 : (x * 37 + row * 11) & 0xff);
+      const pixels = Uint8Array.from({ length }, (_, x) => spec.colourType === 3 ? (x + row) % 2 : (x * 37 + row * 11) & 0xff);
+      rows.push(row % 5, ...filterRow(row % 5, pixels, prior, step));
+      prior = pixels;
     }
   }
   let zlib: Uint8Array = Uint8Array.from(deflateSync(Uint8Array.from(rows), { level: spec.level ?? 6 }));
@@ -69,6 +73,25 @@ function pngOf(spec: PngSpec): Uint8Array {
     ...(spec.extra ?? []),
     pngChunk("IEND", [])
   ]);
+}
+
+/** A row's bytes filtered with `type` (0 None to 4 Paeth), `step` bytes a pixel (at least 1). */
+function filterRow(type: number, pixels: Uint8Array, prior: Uint8Array, step: number): number[] {
+  return Array.from(pixels, (value, x) => {
+    const left = x >= step ? pixels[x - step]! : 0;
+    const up = prior[x]!;
+    const upLeft = x >= step ? prior[x - step]! : 0;
+    const predicted = type === 0 ? 0 : type === 1 ? left : type === 2 ? up : type === 3 ? (left + up) >> 1 : paeth(left, up, upLeft);
+    return (value - predicted) & 0xff;
+  });
+}
+
+function paeth(left: number, up: number, upLeft: number): number {
+  const estimate = left + up - upLeft;
+  const toLeft = Math.abs(estimate - left);
+  const toUp = Math.abs(estimate - up);
+  const toUpLeft = Math.abs(estimate - upLeft);
+  return toLeft <= toUp && toLeft <= toUpLeft ? left : toUp <= toUpLeft ? up : upLeft;
 }
 
 const shown = (attribute: "PNG" | "JPEG", bytes: Uint8Array) => readEmbeddedPicture({ BoundingBox: "0 0 20 10", [attribute]: hexUpper(bytes) });
@@ -170,6 +193,11 @@ const huffman = (classAndId: number, counts: readonly number[], values: readonly
 const GOOD_DHT = segment(0xc4, [...huffman(0x00, [0, 1], [0]), ...huffman(0x10, [0, 1], [0])]);
 /** A synthetic 3 x 2 JPEG (nothing here decodes it) with the given segments before its scan, and scan data. */
 const jpegWith = (before: number[][], scan: readonly number[]) => Uint8Array.from([0xff, 0xd8, ...JFIF, ...DQT, ...SOF0, ...before.flat(), ...SOS, ...scan, ...EOI]);
+/** One MCU of a three-component 8 x 8 frame coded with `GOOD_DHT`: three blocks of 00 (DC 0) 00 (EOB), padded. */
+const MINIMAL_MCU = [0x00, 0x0f];
+/** A valid 24 x 8 baseline JPEG of three MCUs with a restart marker after each but the last. */
+const RESTART_JPEG = Uint8Array.from([0xff, 0xd8, ...JFIF, ...DQT, ...segment(0xc0, [8, 0, 8, 0, 24, 3, 1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0]),
+  ...GOOD_DHT, ...segment(0xdd, [0, 1]), ...SOS, ...MINIMAL_MCU, 0xff, 0xd0, ...MINIMAL_MCU, 0xff, 0xd1, ...MINIMAL_MCU, ...EOI]);
 const checksOf = (bytes: Uint8Array) => {
   const read = readKeepableJpegSource(bytes);
   expect(read, "the release reader accepts its structure").toBeDefined();
@@ -184,12 +212,18 @@ describe("JPEG checks accept valid files", () => {
     }
   });
 
-  it("restart markers: a DRI segment and RSTn markers in order through the scan data", () => {
-    const dri = segment(0xdd, [0, 1]);
-    const scan = [0x12, 0x34, 0xff, 0xd0, 0x56, 0xff, 0x00, 0xff, 0xd1, 0x78, 0x9a, 0xff, 0xd2, 0xbc];
-    const bytes = jpegWith([GOOD_DHT, dri], scan);
+  it("a minimal valid JPEG: 3 x 2, three components, one MCU of three blocks in 12 bits (2 bytes)", () => {
+    // Each block is a DC difference of 0 (code 00) and an end of block (code 00): a uniform grey picture
+    // any decoder reads. The last byte is padded with one bits.
+    const bytes = jpegWith([GOOD_DHT], MINIMAL_MCU);
     expect(checksOf(bytes)).toBeUndefined();
     expect(shown("JPEG", bytes)).toHaveProperty("picture");
+  });
+
+  it("restart markers: a DRI segment and RSTn markers in order through the scan data", () => {
+    // 24 x 8: three MCUs, a restart interval of one MCU, so RST0 and RST1 between them.
+    expect(checksOf(RESTART_JPEG)).toBeUndefined();
+    expect(shown("JPEG", RESTART_JPEG)).toHaveProperty("picture");
   });
 
   it("a Huffman table that fills its lengths up to, not including, the all-ones code; and 1-bit codes", () => {
@@ -207,8 +241,10 @@ describe("JPEG checks refuse tables a decoder cannot build and a first scan too 
       "its Huffman AC table 0 has more codes than its code lengths hold"],
     ["more codes than the lengths hold (Kraft sum above 1)", jpegWith([segment(0xc4, [...huffman(0x00, [0, 5], [0, 1, 2, 3, 4]), ...huffman(0x10, [0, 1], [0])])], [1, 2]),
       "its Huffman DC table 0 has more codes than its code lengths hold"],
-    ["a DC value above 15", jpegWith([segment(0xc4, [...huffman(0x00, [0, 1], [16]), ...huffman(0x10, [0, 1], [0])])], [1, 2]),
-      "its Huffman DC table 0 has a value above 15"]
+    ["a DC value above 15 in a baseline frame", jpegWith([segment(0xc4, [...huffman(0x00, [0, 1], [16]), ...huffman(0x10, [0, 1], [0])])], [1, 2]),
+      "its Huffman DC table 0 has a value above 15"],
+    ["a DC value above 16", jpegWith([segment(0xc4, [...huffman(0x00, [0, 1], [17]), ...huffman(0x10, [0, 1], [0])])], [1, 2]),
+      "its Huffman DC table 0 has a value above 16"]
   ];
 
   it.each(refused)("%s", (_name, bytes, reason) => {
@@ -218,20 +254,44 @@ describe("JPEG checks refuse tables a decoder cannot build and a first scan too 
 
   it("a first scan with no data, or fewer bytes than its blocks take at the least", () => {
     expect(checksOf(jpegWith([GOOD_DHT], []))).toBe("its first scan holds no image data");
-    // 64 x 64, three components, no subsampling: 3 x 64 blocks, each at least a DC and an AC code: 48 bytes.
+    // 64 x 64, three components, no subsampling: 3 x 64 blocks, each at least a 2-bit DC code and a 2-bit
+    // AC code (GOOD_DHT's shortest, with no extra bits): 768 bits, 96 bytes.
     const sof = segment(0xc0, [8, 0, 64, 0, 64, 3, 1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0]);
-    const large = (scan: readonly number[]) => Uint8Array.from([0xff, 0xd8, ...JFIF, ...DQT, ...sof, ...GOOD_DHT, ...SOS, ...scan, ...EOI]);
-    expect(checksOf(large(Array(47).fill(0x55)))).toBe("its first scan holds 47 bytes of image data, fewer than the 48 its blocks take at the least, so it has been cut short");
-    expect(reasonOf("JPEG", large(Array(47).fill(0x55)))).toMatch(/^its JPEG data cannot be shown \(its first scan holds 47 bytes/);
-    expect(checksOf(large(Array(48).fill(0x55)))).toBeUndefined();
+    const large = (scan: readonly number[], dht = GOOD_DHT) => Uint8Array.from([0xff, 0xd8, ...JFIF, ...DQT, ...sof, ...dht, ...SOS, ...scan, ...EOI]);
+    expect(checksOf(large(Array(95).fill(0x55)))).toBe("its first scan holds 95 bytes of image data, fewer than the 96 its blocks take at the least, so it has been cut short");
+    expect(reasonOf("JPEG", large(Array(95).fill(0x55)))).toMatch(/^its JPEG data cannot be shown \(its first scan holds 95 bytes/);
+    expect(checksOf(large(Array(96).fill(0x55)))).toBeUndefined();
     // Restart markers are not data; a stuffed 0xFF00 is one byte.
-    expect(checksOf(large([...Array(46).fill(0x55), 0xff, 0xd0]))).toMatch(/holds 46 bytes/);
-    expect(checksOf(large([...Array(47).fill(0x55), 0xff, 0x00]))).toBeUndefined();
-    // A progressive first scan (DC only) takes a bit a block: 24 bytes.
+    expect(checksOf(large([...Array(94).fill(0x55), 0xff, 0xd0]))).toMatch(/holds 94 bytes/);
+    expect(checksOf(large([...Array(95).fill(0x55), 0xff, 0x00]))).toBeUndefined();
+    // A code's extra bits count: a DC table whose only code (2 bits) has value 3 takes 5 bits a block,
+    // with the 2-bit AC code 7 bits: 192 x 7 = 1344 bits, 168 bytes.
+    const extraBits = segment(0xc4, [...huffman(0x00, [0, 1], [3]), ...huffman(0x10, [0, 1], [0])]);
+    expect(checksOf(large(Array(167).fill(0x55), extraBits))).toMatch(/holds 167 bytes of image data, fewer than the 168/);
+    expect(checksOf(large(Array(168).fill(0x55), extraBits))).toBeUndefined();
+    // The tables in force when the scan starts: one redefined before it counts as redefined.
+    const redefined = [...GOOD_DHT, ...segment(0xc4, [...huffman(0x00, [1], [0]), ...huffman(0x10, [1], [0])])];
+    expect(checksOf(large(Array(48).fill(0x55), redefined))).toBeUndefined();
+    expect(checksOf(large(Array(47).fill(0x55), redefined))).toMatch(/fewer than the 48/);
+    // A progressive first scan (DC only) takes a DC code a block: 192 x 2 bits, 48 bytes.
     const progressiveSof = segment(0xc2, [8, 0, 64, 0, 64, 3, 1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0]);
     const dcScan = segment(0xda, [3, 1, 0, 2, 0, 3, 0, 0, 0, 0]);
     const progressive = (scan: readonly number[]) => Uint8Array.from([0xff, 0xd8, ...JFIF, ...DQT, ...progressiveSof, ...GOOD_DHT, ...dcScan, ...scan, ...EOI]);
-    expect(checksOf(progressive(Array(23).fill(0x55)))).toMatch(/holds 23 bytes of image data, fewer than the 24/);
-    expect(checksOf(progressive(Array(24).fill(0x55)))).toBeUndefined();
+    expect(checksOf(progressive(Array(47).fill(0x55)))).toMatch(/holds 47 bytes of image data, fewer than the 48/);
+    expect(checksOf(progressive(Array(48).fill(0x55)))).toBeUndefined();
+  });
+
+  it("three blocks in one byte of entropy data: refused (each block takes at least 4 bits with these tables)", () => {
+    // One bit a code would allow 6 bits, one byte; the tables' shortest codes take 12 bits, two bytes.
+    expect(checksOf(jpegWith([GOOD_DHT], [0x00]))).toBe(
+      "its first scan holds 1 byte of image data, fewer than the 2 its blocks take at the least, so it has been cut short");
+    expect(checksOf(jpegWith([GOOD_DHT], MINIMAL_MCU))).toBeUndefined();
+  });
+
+  it("a lossless frame (SOF3) may use DC value 16, and is then refused as a frame ChemDraft does not keep", () => {
+    const lossless = Uint8Array.from([0xff, 0xd8, ...JFIF, ...segment(0xc3, [8, 0, 2, 0, 3, 1, 1, 0x11, 0]),
+      ...segment(0xc4, huffman(0x00, [0, 1], [16])), ...segment(0xda, [1, 1, 0x00, 1, 0, 0]), 0x12, 0x34, ...EOI]);
+    expect(checksOf(lossless)).toBeUndefined();
+    expect(reasonOf("JPEG", lossless)).toMatch(/it is not an 8-bit greyscale or colour baseline or progressive JPEG/);
   });
 });
