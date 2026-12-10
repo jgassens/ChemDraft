@@ -69,12 +69,29 @@ export function elementFromCdxmlAtom(element: string | undefined): string | unde
   return trimmed;
 }
 
+/**
+ * The one rule for an isotope: a node stating both an Element that names a real element and an
+ * Isotope is that element, whatever its NodeType (a plain node, a Nickname or any other) and whatever its
+ * text. An isotope belongs to an atom, never to a label or a group, so a "227Ac" is actinium-227 and
+ * never acetyl, a "141Pr" praseodymium-141 and never n-propyl (AGENTS.md §7). Such a node never
+ * takes a literal label or the group marker and is never expanded as an abbreviation: the import
+ * reads it here, in `cdxmlAtomChemistry`, and the abbreviation pass reads it before any label or
+ * expansion handling.
+ */
+export function cdxmlNodeIsIsotopicElement(attributes: Record<string, string>): boolean {
+  if (attributes.Isotope === undefined || attributes.Element === undefined) return false;
+  const element = elementFromCdxmlAtom(attributes.Element);
+  return element !== undefined && atomicNumberForElementSymbol(element) !== undefined;
+}
+
 /** Use the same source interpretation on import and before restoring a literal source node. */
-export function cdxmlAtomChemistry(attributes: Record<string, string>, literalLabel?: string) {
+export function cdxmlAtomChemistry(attributes: Record<string, string>, sourceLabel?: string) {
+  const isotopicElement = cdxmlNodeIsIsotopicElement(attributes);
+  const literalLabel = isotopicElement ? undefined : sourceLabel;
   const element = elementFromCdxmlAtom(attributes.Element) ?? "*";
   const rawElement = attributes.Element?.trim();
-  const textLabel = rawElement !== undefined && rawElement.length > 0 && !Number.isInteger(Number(rawElement)) &&
-    bondedElementLabelMeaning(element) !== undefined;
+  const textLabel = !isotopicElement && rawElement !== undefined && rawElement.length > 0 &&
+    !Number.isInteger(Number(rawElement)) && bondedElementLabelMeaning(element) !== undefined;
   const charge = Number(attributes.Charge);
   return normalizeAtomIsotope({
     element: literalLabel ?? element,
@@ -82,9 +99,8 @@ export function cdxmlAtomChemistry(attributes: Record<string, string>, literalLa
     formalCharge: Number.isInteger(charge) ? charge : 0,
     ...(["Doublet", "2"].includes(attributes.Radical) ? { markRadicals: 1 }
       : ["Triplet", "3"].includes(attributes.Radical) ? { markRadicals: 2 } : {}),
-    ...(literalLabel || (textLabel && attributes.Isotope === undefined) ? { labelLiteral: true } : {}),
-    ...(textLabel && !literalLabel && attributes.Isotope === undefined &&
-      nativeTypedLabelIsAcylium(element, Number.isInteger(charge) ? charge : 0)
+    ...(literalLabel || textLabel ? { labelLiteral: true } : {}),
+    ...(textLabel && !literalLabel && nativeTypedLabelIsAcylium(element, Number.isInteger(charge) ? charge : 0)
       ? { labelAsGroup: true } : {})
   });
 }

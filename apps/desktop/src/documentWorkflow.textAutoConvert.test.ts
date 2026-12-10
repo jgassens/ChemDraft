@@ -346,8 +346,9 @@ describe("typed ions in open space", () => {
       .find((object): object is MoleculeObject => object.type === "molecule")!;
     expect(normalizedMolecule.atoms[0]!.formalCharge).toBe(0);
 
-    const reason = 'Nearby +1 charge mark "legacy-plus" would attach to this ion; move or remove it first.';
+    const reason = 'The nearby + charge mark would attach to this ion; move or remove it first.';
     expect(selectedTextToAtomLabelDisabledReason(opened)).toBe(reason);
+    expect(reason).not.toContain(mark.id);
     const result = convertNativeTextObjectToAtomLabel(opened, text.id);
     expect(result).toEqual({ document: opened, disabledReason: reason, message: `Text kept: ${reason}` });
     expect(result.document).toBe(opened);
@@ -358,8 +359,9 @@ describe("typed ions in open space", () => {
 
   it("keeps an OH- box as text when an older floating radical dot would attach", () => {
     const { opened, text, mark } = textWithOlderFloatingMark("OH-", "radical-dot");
-    const reason = 'Nearby radical mark "legacy-radical" would attach to this ion; move or remove it first.';
+    const reason = 'The nearby radical mark would attach to this ion; move or remove it first.';
     expect(selectedTextToAtomLabelDisabledReason(opened)).toBe(reason);
+    expect(reason).not.toContain(mark.id);
     const result = convertNativeTextObjectToAtomLabel(opened, text.id);
     expect(result).toEqual({ document: opened, disabledReason: reason, message: `Text kept: ${reason}` });
     expect(result.document).toBe(opened);

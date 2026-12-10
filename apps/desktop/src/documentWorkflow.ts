@@ -5167,8 +5167,11 @@ function convertedIonNearbyMarkRefusal(
   });
   if (!mark) return undefined;
   const { charge } = electronMarkAtomContribution(mark);
-  const markDescription = charge !== 0 ? `${charge > 0 ? "+" : ""}${charge} charge mark` : "radical mark";
-  return `Nearby ${markDescription} "${mark.id}" would attach to this ion; move or remove it first.`;
+  // Described in plain words; the mark's internal id means nothing to the person drawing.
+  const sign = charge > 0 ? "+" : "-";
+  const markDescription = charge === 0 ? "radical mark"
+    : `${Math.abs(charge) === 1 ? sign : `${Math.abs(charge)}${sign}`} charge mark`;
+  return `The nearby ${markDescription} would attach to this ion; move or remove it first.`;
 }
 
 function convertNativeTextObjectToIon(

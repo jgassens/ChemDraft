@@ -57,11 +57,15 @@ export function nativeTypedAcReadAsActiniumWarnings(
       nativeTypedLabelIsAcylium(atom.element, atom.formalCharge - (atom.markCharge ?? 0)))
       .map((atom) => {
         const marked = (atom.markCharge ?? 0) !== 0;
-        const totalCharge = `${atom.formalCharge > 0 ? "+" : ""}${atom.formalCharge}`;
+        const signed = (charge: number) => `${charge > 0 ? "+" : ""}${charge}`;
+        const totalCharge = signed(atom.formalCharge);
+        const isotopeCharge = marked
+          ? `the atom's own charge ${signed(atom.formalCharge - (atom.markCharge ?? 0))} (total charge ${totalCharge})`
+          : `charge ${totalCharge}`;
         return {
           code: NativeTypedAcReadAsActiniumCode,
           message: atom.isotope !== undefined
-            ? `${source}: atom ${atom.id} (${atom.isotope}Ac+, no bond) is read as the element actinium with isotope ${atom.isotope} and charge ${totalCharge}, as the file stores it; the atom keeps its isotope and charge.`
+            ? `${source}: atom ${atom.id} (no bond) is read as the element actinium with isotope ${atom.isotope} and ${isotopeCharge}, as the file stores it; the atom keeps its isotope and charge.`
             : marked
               ? `${source}: atom ${atom.id} (Ac, atom's own charge +1, total charge ${totalCharge}, no bond) is read as actinium with the atom's own charge +1, as the file stores it; if it is the acylium ion, remove the charge mark and type Ac+ on it again, then add the charge mark back if you want it.`
               : `${source}: atom ${atom.id} (Ac+, no bond) is read as actinium(+1), as the file stores it; if it is the acylium ion, type Ac+ on it again.`,

@@ -202,6 +202,73 @@ describe("CDXML export of a stored acylium label", () => {
   });
 });
 
+describe("CDXML import reads a node stating an Element and an Isotope as that element", () => {
+  // One rule for every node kind: an isotope belongs to an atom, so "227Ac" is actinium-227 and never
+  // acetyl, "141Pr" praseodymium-141 and never n-propyl, whether the node is plain or a nickname.
+  const node = (form: "text" | "nickname", element: string, isotope: number) => form === "text"
+    ? `<n id="a" p="0 0" Element="${element}" Charge="1" Isotope="${isotope}"/>`
+    : `<n id="a" p="0 0" NodeType="Nickname" Element="${element}" Charge="1" Isotope="${isotope}"><t><s>${element}</s></t></n>`;
+
+  it.each([
+    ["text", "Ac", 227, "Cl[227Ac]"],
+    ["nickname", "Ac", 227, "Cl[227Ac]"],
+    ["text", "Pr", 141, "Cl[141Pr]"],
+    ["nickname", "Pr", 141, "Cl[141Pr]"]
+  ] as const)("imports a bonded %s %s with isotope %i as the element, keeping its charge, the bond and the chlorine", (form, element, isotope, formula) => {
+    const result = openChemDraftPayload(`<CDXML><page id="1"><fragment id="2">
+      ${node(form, element, isotope)}<n id="b" p="30 0" Element="17"/><b id="c" B="a" E="b"/>
+    </fragment></page></CDXML>`);
+    expect(result.document, JSON.stringify(result.warnings)).toBeDefined();
+    const molecule = result.document!.pages[0]!.objects
+      .find((object): object is MoleculeObject => object.type === "molecule")!;
+    expect(molecule.atoms).toHaveLength(2);
+    const atom = molecule.atoms.find((candidate) => candidate.element === element)!;
+    const chlorine = molecule.atoms.find((candidate) => candidate.element === "Cl")!;
+    expect(atom).toMatchObject({ element, isotope, formalCharge: 1 });
+    expect(atom.labelLiteral).toBeUndefined();
+    expect(atom.labelAsGroup).toBeUndefined();
+    expect(chlorine).toMatchObject({ element: "Cl", formalCharge: 0 });
+    expect(molecule.bonds).toEqual([expect.objectContaining({ fromAtomId: atom.id, toAtomId: chlorine.id, order: "single" })]);
+    expect(nativeSingleBondGraphMetadata(molecule.atoms, molecule.bonds)).toMatchObject({ formula, totalCharge: 1 });
+    expect(result.warnings.some((warning) => warning.code === "cdxml.abbreviation_not_expanded")).toBe(false);
+    if (form === "nickname") {
+      expect(result.warnings).toContainEqual({
+        code: "cdxml.isotopic_node_read_as_element", sourceObjectId: "a",
+        message: `Node a ("${element}") states the element ${element} with isotope ${isotope}, so it was imported as that element, not as a label or an abbreviation.`
+      });
+    } else {
+      expect(result.warnings.some((warning) => warning.code === "cdxml.isotopic_node_read_as_element")).toBe(false);
+    }
+  });
+
+  it("does not expand a nickname that states an isotope, and says its drawn group was not expanded", () => {
+    const result = openChemDraftPayload(`<CDXML><page id="1"><fragment id="2">
+      <n id="a" p="0 0" NodeType="Nickname" Element="Pr" Isotope="141"><t><s>Pr</s></t>
+        <fragment id="f"><n id="x1" p="0 0"/><n id="x2" p="10 0"/><n id="x3" p="20 0"/><n id="xp" p="30 0" NodeType="ExternalConnectionPoint"/>
+          <b id="y1" B="x1" E="x2"/><b id="y2" B="x2" E="x3"/><b id="y3" B="x3" E="xp"/></fragment></n>
+      <n id="b" p="30 0" Element="17"/><b id="c" B="a" E="b"/>
+    </fragment></page></CDXML>`);
+    const molecule = result.document!.pages[0]!.objects
+      .find((object): object is MoleculeObject => object.type === "molecule")!;
+    expect(molecule.atoms.map((atom) => atom.element).sort()).toEqual(["Cl", "Pr"]);
+    expect(molecule.atoms.find((atom) => atom.element === "Pr")).toMatchObject({ isotope: 141 });
+    expect(nativeSingleBondGraphMetadata(molecule.atoms, molecule.bonds)).toMatchObject({ formula: "Cl[141Pr]" });
+    expect(result.warnings).toContainEqual({
+      code: "cdxml.isotopic_node_read_as_element", sourceObjectId: "a",
+      message: 'Node a ("Pr") states the element Pr with isotope 141, so it was imported as that element; the group drawn inside it was not expanded.'
+    });
+  });
+
+  it("keeps a bonded nickname Pr without an isotope as the n-propyl label", () => {
+    const result = openChemDraftPayload(`<CDXML><page id="1"><fragment id="2">
+      <n id="a" p="0 0" NodeType="Nickname" Element="Pr"><t><s>Pr</s></t></n><n id="b" p="30 0" Element="17"/><b id="c" B="a" E="b"/>
+    </fragment></page></CDXML>`);
+    const molecule = result.document!.pages[0]!.objects
+      .find((object): object is MoleculeObject => object.type === "molecule")!;
+    expect(molecule.atoms.find((atom) => atom.element === "Pr")).toMatchObject({ labelLiteral: true });
+  });
+});
+
 describe("CDXML import keeps a numeric element an element, and a text label a label", () => {
   const moleculeOf = (contents: string) =>
     openChemDraftPayload(contents).document!.pages[0]!.objects.find((object): object is MoleculeObject => object.type === "molecule")!;

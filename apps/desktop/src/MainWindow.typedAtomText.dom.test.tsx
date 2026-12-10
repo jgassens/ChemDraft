@@ -313,7 +313,7 @@ describe.each(["macos", "windows"] as const)("typed element symbols become atoms
     expect(texts()).toEqual([expect.objectContaining({ text: "Na+" })]);
     expect(objects().filter(object => object.type === "electron-mark")).toEqual(marksBefore);
     expect(container.querySelector('[role="status"]')?.textContent)
-      .toBe('Text kept: Nearby +1 charge mark "legacy-plus" would attach to this ion; move or remove it first.');
+      .toBe('Text kept: The nearby + charge mark would attach to this ion; move or remove it first.');
   });
 
   it("draws a bond from the typed zinc atom to a ligand nitrogen and back from the nitrogen", async () => {

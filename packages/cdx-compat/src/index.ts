@@ -76,7 +76,7 @@ import {
   writeCdx,
   type CdxElement
 } from "./cdxBinary";
-import { abbreviationExpansionIssue, cdxmlAtomChemistry, cdxmlAtomNativeState, elementFromCdxmlAtom, restoreCdxmlAbbreviations } from "./abbreviations";
+import { abbreviationExpansionIssue, cdxmlAtomChemistry, cdxmlAtomNativeState, cdxmlNodeIsIsotopicElement, elementFromCdxmlAtom, restoreCdxmlAbbreviations } from "./abbreviations";
 import { cdxmlToCssPx, cssPxToCdxml, formatNumber, formatPoint } from "./coordinates";
 import {
   CDXML_FONT_NAME_LIMIT, CDXML_FONT_ENTRY_LIMIT, cdxmlFontEntryChars, cdxmlFontEntryTooLong,
@@ -4723,6 +4723,10 @@ interface ExpandedCdxmlNodes {
   }[];
 }
 
+/** Node kinds whose text is a label (an abbreviation or formula), not an element symbol. */
+const cdxmlLabelNodeTypes: readonly (string | undefined)[] =
+  ["Nickname", "Fragment", "Formula", "GenericNickname", "Monomer", "4", "5", "6", "7", "14"];
+
 function expandCdxmlAbbreviationNodes(
   atomElements: readonly XmlElementView[],
   bondElements: readonly XmlElementView[],
@@ -4738,6 +4742,24 @@ function expandCdxmlAbbreviationNodes(
   for (const atomElement of atomElements) {
     const nested = childElements(atomElement, "fragment")[0];
     const nodeId = atomElement.attributes.id ?? "";
+    // Every node passes here before any label or abbreviation handling. One that states an Element
+    // and an Isotope is that element (`cdxmlNodeIsIsotopicElement`): no literal label, never expanded.
+    if (cdxmlNodeIsIsotopicElement(atomElement.attributes)) {
+      expandedAtoms.push(atomElement);
+      if (depth > 0) abbreviations.push({ source: atomElement, atomNodes: [atomElement], expanded: false, depth });
+      if (nested || cdxmlLabelNodeTypes.includes(atomElement.attributes.NodeType)) {
+        const label = cdxmlAtomLabelText(atomElement);
+        const element = elementFromCdxmlAtom(atomElement.attributes.Element);
+        warnings.push({
+          code: "cdxml.isotopic_node_read_as_element",
+          sourceObjectId: nodeId,
+          message: `Node ${nodeId}${label ? ` ("${label}")` : ""} states the element ${element} with isotope ` +
+            `${atomElement.attributes.Isotope}, so it was imported as that element` +
+            (nested ? "; the group drawn inside it was not expanded." : ", not as a label or an abbreviation.")
+        });
+      }
+      continue;
+    }
     if (!nested) {
       expandedAtoms.push(atomElement);
       // A standard nickname/formula node need not carry an expansion. Its text belongs to this
@@ -4746,7 +4768,7 @@ function expandCdxmlAbbreviationNodes(
       const statedElement = atomElement.attributes.Element === undefined ? undefined : elementFromCdxmlAtom(atomElement.attributes.Element);
       const unspecifiedLabel = ["Unspecified", "0"].includes(atomElement.attributes.NodeType) &&
         (statedElement === undefined || atomicNumberForElementSymbol(statedElement) === undefined) && cdxmlAtomLabelText(atomElement);
-      if (["Nickname", "Fragment", "Formula", "GenericNickname", "Monomer", "4", "5", "6", "7", "14"].includes(atomElement.attributes.NodeType) || unspecifiedLabel) {
+      if (cdxmlLabelNodeTypes.includes(atomElement.attributes.NodeType) || unspecifiedLabel) {
         const label = cdxmlAtomLabelText(atomElement);
         literalLabelByNode.set(atomElement, label ?? "*");
         // Keep the source kind, charge, annotations and label runs for visible interchange.
