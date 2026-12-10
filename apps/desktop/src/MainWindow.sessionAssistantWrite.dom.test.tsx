@@ -459,7 +459,7 @@ describe.each(SESSION_PLATFORMS)("assistant request write during an open session
     }, [second]);
   });
 
-  it("a label that already names the assistant is prefixed again (assistant-undo-label-name-twice, defect, pinned)", async () => {
+  it("a label that already names the assistant is not prefixed again (assistant-undo-label-name-twice, fixed in 3ec1ed4fe)", async () => {
     const fixture = sessionDriver("object-drag-molecule").document();
     await mountRow({ document: fixture, platform, tool: "tool.select" }, async (host, runs, clone) => {
       await registerAssistant({ "plugin.assistant.submit":
@@ -473,10 +473,10 @@ describe.each(SESSION_PLATFORMS)("assistant request write during an open session
       expect(written.document.pages.flatMap(page => page.objects).filter(object => object.type === "text").map(object => object.id))
         .toEqual([CAPTION]);
       expectSameChemistry(host.document(), clone);
-      // PINS BUG assistant-undo-label-name-twice: the label repeats the name; fixing package not yet assigned
+      // assistant-undo-label-name-twice: fixed by 3ec1ed4fe; the plugin name appears once
       const { stacks } = await expectHistory(host, { past: 1, future: 0,
-        undo: ["Undid ChemDraft Assistant: ChemDraft Assistant: draw caffeine"],
-        redo: ["Redid ChemDraft Assistant: ChemDraft Assistant: draw caffeine"] });
+        undo: ["Undid ChemDraft Assistant: draw caffeine"],
+        redo: ["Redid ChemDraft Assistant: draw caffeine"] });
       expect(host.document()).toEqual(written.document);
       expect(stacks.past[0]).toEqual(doc0);
       expectSameChemistry(stacks.past[0]!, clone);
