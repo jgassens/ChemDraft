@@ -157,6 +157,11 @@ export function resolveElectronMarkOwners(
   // What each atom stores for the resolved marks: its stored mark fields less the shares of the
   // marks left as stored, by their commit owner.
   const remainder = new Map<string, Contribution>();
+  // The radical marks credited to each atom, counted directly each time one is consumed for it.
+  const credited = new Map<string, number>();
+  const credit = (key: string, contribution: Contribution) => {
+    if (contribution.radicals > 0) credited.set(key, (credited.get(key) ?? 0) + Math.ceil(contribution.radicals));
+  };
   for (const molecule of editable) {
     for (const atom of molecule.atoms) {
       const key = nativeElectronMarkAtomKey(molecule.id, atom.id);
@@ -167,7 +172,11 @@ export function resolveElectronMarkOwners(
     if (listed(mark)) continue;
     const owner = batch.get(mark.id);
     const stored = owner && remainder.get(atomKey(owner));
-    if (stored) consume(stored, electronMarkAtomContribution(mark));
+    if (owner && stored) {
+      const contribution = electronMarkAtomContribution(mark);
+      consume(stored, contribution);
+      credit(atomKey(owner), contribution);
+    }
   }
 
   // Classify, in page order.
@@ -232,7 +241,10 @@ export function resolveElectronMarkOwners(
     if (entry.unsupportedReason !== "molecule") continue;
     const owner = batch.get(entry.mark.id);
     const stored = owner && remainder.get(atomKey(owner));
-    if (stored) consume(stored, entry.contribution);
+    if (owner && stored) {
+      consume(stored, entry.contribution);
+      credit(atomKey(owner), entry.contribution);
+    }
   }
 
   // Lone pairs carry nothing: their first candidate, or none.
@@ -271,6 +283,7 @@ export function resolveElectronMarkOwners(
         entry.owner = entry.candidates[0];
       }
       consume(stored, sum);
+      credit(key, sum);
       continue;
     }
     // Stable: page order inside each rank.
@@ -279,6 +292,7 @@ export function resolveElectronMarkOwners(
     for (const { entry } of ordered) {
       if (!covers(stored, entry.contribution)) continue;
       consume(stored, entry.contribution);
+      credit(key, entry.contribution);
       entry.outcome = "agree";
       entry.owner = entry.candidates[0];
     }
@@ -291,6 +305,7 @@ export function resolveElectronMarkOwners(
       const stored = remainder.get(atomKey(candidate))!;
       if (!covers(stored, entry.contribution)) continue;
       consume(stored, entry.contribution);
+      credit(atomKey(candidate), entry.contribution);
       entry.outcome = "rebound";
       entry.owner = candidate;
       break;
@@ -401,20 +416,26 @@ export function resolveElectronMarkOwners(
         const storedCharge = atom.markCharge ?? 0;
         const chargeUndrawable = left.charge !== 0 && (Math.sign(left.charge) !== Math.sign(storedCharge) ||
           Math.abs(left.charge) > Math.abs(storedCharge) || nativeChargeValue(left.charge) === undefined);
-        // The cap is on the radical marks the atom has after resolution, so the radicals marks
-        // already represent count toward it and resolving the result again draws nothing more.
-        const represented = Math.max(0, (atom.markRadicals ?? 0) - left.radicals);
-        const radicalCount = Math.max(0, Math.min(left.radicals, MAX_DRAWN_RADICAL_MARKS_PER_ATOM - represented));
+        // The cap is on the radical marks the atom has after resolution. The marks already credited
+        // to it (counted directly, never inferred by subtraction) count toward it, so resolving the
+        // result again draws nothing more, whatever value is saved.
+        const existing = credited.get(key) ?? 0;
+        const room = Math.max(0, MAX_DRAWN_RADICAL_MARKS_PER_ATOM - existing);
+        const wanted = Math.floor(Math.min(left.radicals, room));
+        const radicalCount = Number.isFinite(wanted) ? Math.max(0, wanted) : 0;
         for (let index = 1; index <= radicalCount; index += 1) {
           const mark = place(molecule, atom, freshId(`${molecule.id}_${atom.id}_radical_${index}`), { markKind: "radical-dot" });
           added(mark, owner, atom.element, "an unpaired electron");
         }
-        if (left.radicals > radicalCount) {
+        const shown = existing + radicalCount;
+        const saved = atom.markRadicals ?? 0;
+        const usable = Number.isSafeInteger(saved) && saved >= 0;
+        if (usable ? saved > shown : saved > shown && !Number.isNaN(saved)) {
+          const rest = usable ? `the other ${saved - shown} are` : `more than those ${shown} are`;
           warnings.push({
             code: ELECTRON_MARK_UNATTACHED_CODE,
-            message: `${source}: ${atomPhrase(atom.element, owner)} has ${left.radicals - radicalCount} ` +
-              `unpaired electrons beyond the ${MAX_DRAWN_RADICAL_MARKS_PER_ATOM} drawn: they were not drawn. ` +
-              "The molecule keeps its saved chemistry.",
+            message: `${source}: ${atomPhrase(atom.element, owner)} has ${saved} unpaired electrons saved ` +
+              `but only ${shown} radical marks: ${rest} not drawn. The molecule keeps its saved chemistry.`,
             sourceObjectId: owner.objectId,
             atomIds: [owner.atomId]
           });
