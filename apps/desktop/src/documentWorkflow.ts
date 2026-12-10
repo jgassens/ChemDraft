@@ -17824,6 +17824,7 @@ function flipPointAroundAxis(
     : { x: point.x, y: center.y - (point.y - center.y) };
 }
 
+/** @internal Test-only: no stereo guard. App code must use the guarded cleanUpNativeMolecules2dGuarded with the selection's object ids (cleanUpTestOnlyExports.test.ts). */
 export function cleanUpSelectedNativeMolecule2d(document: ChemDraftDocument): ChemDraftDocument {
   return cleanUpNativeMolecules2d(document, document.selection.objectIds);
 }
@@ -17951,7 +17952,7 @@ function applyNativeCleanUps(document: ChemDraftDocument, accepted: readonly { m
   return replaceCleanupPage(document, local, prepared);
 }
 
-/** Polygon-and-tree geometry for layout tests. The command uses cleanUpNativeMolecules2dGuarded. */
+/** @internal Test-only: no stereo guard. App code must use the guarded cleanUpNativeMolecules2dGuarded (cleanUpTestOnlyExports.test.ts). */
 export function cleanUpNativeMolecules2d(
   document: ChemDraftDocument,
   objectIds: readonly string[]

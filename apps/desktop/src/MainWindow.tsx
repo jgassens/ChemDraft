@@ -3648,7 +3648,8 @@ export function MainWindow({
     update: ChemDraftDocument | ((current: ChemDraftDocument) => ChemDraftDocument), label?: string,
     onCommit?: NonNullable<Parameters<typeof commitWithPageFit>[3]>["onCommit"],
     assertFinalDocument?: (document: ChemDraftDocument) => ChemDraftDocument | void,
-    chemistry: CommitChemistryPolicy = PRESERVE_CHEMISTRY
+    chemistry: CommitChemistryPolicy = PRESERVE_CHEMISTRY,
+    stillCurrent?: () => boolean // false once the caller is superseded: no commit and no status
   ): boolean => {
     if (pageFitPendingRef.current) { setStatus("Finish the page size question before editing."); return false; }
     // The chemistry check runs BEFORE the typing checkpoint below, which records an "Edit Text" undo
@@ -3686,11 +3687,11 @@ export function MainWindow({
         onCommit,
         consent: new PageEnlargementConsent(shortcutPlatform),
         isCurrent: () => mountedRef.current && !quitMutationFrozenRef.current && activeDocumentTabIdRef.current === tabId &&
-          assistantDocumentContentUnchanged(before, documentRef.current)
+          assistantDocumentContentUnchanged(before, documentRef.current) && stillCurrent?.() !== false
       });
       if (pending) {
         pageFitPendingRef.current += 1;
-        void pending.catch(error => setStatus(String(error))).finally(() => { pageFitPendingRef.current -= 1; });
+        void pending.catch(error => { if (stillCurrent?.() !== false) setStatus(String(error)); }).finally(() => { pageFitPendingRef.current -= 1; });
       }
       return true;
     } finally { resumeTextEdit?.(); }
@@ -5116,9 +5117,14 @@ export function MainWindow({
       : placementStatus);
   }, [commitDocumentChange, selectedNativeMoleculePart]);
 
+  // The newest Clean Up per document tab: a run a newer Clean Up superseded stops without a status.
+  const cleanUpRunsRef = useRef(new Map<string, number>());
   const cleanUpSelectedStructure = useCallback((setTabStatus: (tabId: string, message: string) => void) => {
     const tabId = activeDocumentTabIdRef.current;
     const reportStatus = (message: string) => setTabStatus(tabId, message);
+    if (pageFitPendingRef.current) { reportStatus("Finish the page size question before editing."); return; } // its run stays current
+    const run = (cleanUpRunsRef.current.get(tabId) ?? 0) + 1;
+    cleanUpRunsRef.current.set(tabId, run);
     const currentDocument = documentRef.current;
     const selectedParts = selectedNativeMoleculePartsRef.current;
     const selectedPage = currentDocument.pages.find(page => page.id === currentDocument.selection.pageId) ?? currentDocument.pages[0];
@@ -5245,6 +5251,7 @@ export function MainWindow({
         }
         // Never replace edits made while preparing the layout or waiting for the stereo check.
         const cleanupIsCurrent = () => {
+          if (cleanUpRunsRef.current.get(tabId) !== run) return false;
           if (activeDocumentTabIdRef.current === tabId && documentRef.current === currentDocument &&
               selectedNativeMoleculePartsRef.current === selectedParts) return true;
           reportStatus("Clean up canceled because the document changed");
@@ -5293,10 +5300,10 @@ export function MainWindow({
                 }
               }
             }
-          } : assertMembership);
+          } : assertMembership, PRESERVE_CHEMISTRY, () => cleanUpRunsRef.current.get(tabId) === run);
         reportStatus(cleanedStatus(changed, warnings, stereoGuard.skipped, loadError));
       } catch (error) {
-        reportCleanupFailure(error);
+        if (cleanUpRunsRef.current.get(tabId) === run) reportCleanupFailure(error);
       }
     })();
   }, [assignHoveredNativeDeleteTarget, commitDocumentChangeWithPageFit, prepareDocumentCommit]);
@@ -10410,6 +10417,7 @@ export function MainWindow({
     void dialogCoordinatorRef.current?.closeTab(id);
     importedPageFitGateRef.current.dismiss(id);
     documentTabSnapshotsRef.current.delete(id);
+    cleanUpRunsRef.current.delete(id);
     savedDocumentsRef.current.delete(id);
     savedOnceTabsRef.current.delete(id);
     nonPristineTabsRef.current.delete(id);
