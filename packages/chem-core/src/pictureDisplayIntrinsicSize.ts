@@ -7,92 +7,105 @@
  * the display memory limit (`pictureDisplayBudget.ts`) charges the larger of the two.
  *
  * - A PNG: its IHDR chunk. A JPEG (or GIF, WebP) found in the data: its frame header.
- * - An SVG picture: the larger of its drawing area and the rasters it embeds. The drawing area is the
- *   root's width × height in CSS pixels, read as the importer reads it (`readSvgInfo`: px, unitless,
- *   pt, in, cm, mm; a percentage or missing value from the viewBox). The rasters are the base64
- *   bitmaps its rendered `<image>` elements draw, found as the SVG picture sanitizer finds them
- *   (`svgPictureEmbeddedRasters`), a kept JPEG's included; each use is counted, as each may be decoded.
+ * - An SVG picture: its root's drawing size, width × height in CSS pixels. The root is read with the
+ *   XML parser the SVG picture importer uses (the webview's `DOMParser`), so character references,
+ *   entities and units resolve as they do on import; the size rules are `readSvgInfo`'s
+ *   (`svgRootPixelInfo`: px, unitless, pt, in, cm, mm; a percentage or missing length from the
+ *   viewBox). A kept JPEG's root is written at its frame size, so it is charged that size. Where no
+ *   `DOMParser` exists (Node, without a DOM), `readSvgInfo` reads the root text itself.
  *
- * Each picture's data is read once. The answer is kept against the data's content (its type, length
- * and a hash of its text), not against the object holding it, so an edit that rebuilds the picture
- * object without changing its data (a nudge, a resize) reads nothing again. The hash is itself kept
- * against the object holding the data, so planning on every render costs a lookup. Undefined when
- * nothing can be read (damaged or unknown data): such a picture is charged by its stored size alone.
+ *   Bitmaps embedded inside an SVG picture are not counted yet: an SVG picture is charged by its
+ *   drawing size alone.
+ *
+ * Each picture's data is read once. The answer is kept in a bounded `Map` keyed by the data string
+ * itself, so an edit that rebuilds the picture object around the same data (a nudge, a resize) reads
+ * nothing again. A JavaScript engine keeps a string's hash once it has computed it, and two keys that
+ * are the same string compare equal at once, so looking up the same data string again does not scan
+ * it. A `WeakMap` against the object holding the data answers repeat renders without touching the
+ * `Map`, and keeps answering when the `Map` has let an entry go. Undefined when nothing can be read
+ * (damaged or unknown data): such a picture is charged by its stored size alone.
  */
 import { decodeBase64Bytes } from "./imageBytes";
-import { readGifHeaderSize, readPngHeaderSize, readSvgInfo, readWebpHeaderSize, type RasterHeaderSize } from "./imageInfo";
+import {
+  readGifHeaderSize, readPngHeaderSize, readSvgInfo, readWebpHeaderSize, svgRootPixelInfo, type ImagePixelInfo, type RasterHeaderSize
+} from "./imageInfo";
 import { readJpegFrameSize } from "./jpegStructure";
 import type { ImageObjectData } from "./schemas";
-import { svgPictureEmbeddedRasters } from "./svgPictureEmbeddedRasters";
 
 /** Bytes decoded first when looking for a header; a JPEG frame after large metadata reads the whole file. */
 const HEADER_PREFIX_BYTES = 64 * 1024;
-/** Content answers kept; the oldest goes first past this. Each entry is a short key and a number. */
-const MAX_CACHED_CONTENTS = 4096;
+/** The most data strings the `Map` keeps; the least recently used goes first. */
+const MAX_CACHED_DATA = 1024;
+/**
+ * The most characters of data the `Map` keeps alive between them (128 Mi, about five of the largest
+ * pictures). Data longer than this is answered by the `WeakMap` alone.
+ */
+const MAX_CACHED_DATA_CHARS = 128 * 1024 * 1024;
 
 type PictureData = Pick<ImageObjectData, "mimeType" | "dataBase64">;
+interface Answer { mimeType: string; pixels: number | undefined }
 
-/** Per object holding picture data: the data it was read with, its content key and the answer. */
-const byHolder = new WeakMap<object, { mimeType: string; dataBase64: string; key: string; pixels: number | undefined }>();
-/** Per data content (`contentKey`): the answer. Insertion order is age; a hit is moved to the end. */
-const byContent = new Map<string, number | undefined>();
+/** Per object holding picture data: the data it was read with and the answer. */
+const byHolder = new WeakMap<object, Answer & { dataBase64: string }>();
+/** Per data string: the answer. Insertion order is recency; a hit moves to the end. */
+const byData = new Map<string, Answer>();
+let cachedDataChars = 0;
 
-/** The pixel count the picture's data decodes to (width × height; for an SVG, see above), cached by the data's content. */
+/** The pixel count the picture's data decodes to (width × height; for an SVG, its drawing size), cached by the data string. */
 export function pictureIntrinsicPixelCount(image: PictureData): number | undefined {
+  const { mimeType, dataBase64 } = image;
+  if (typeof dataBase64 !== "string") return undefined;
   const held = byHolder.get(image);
-  if (held && held.dataBase64 === image.dataBase64 && held.mimeType === image.mimeType) return held.pixels;
-  if (typeof image.dataBase64 !== "string") return readIntrinsicPixelCount(image);
-  const key = contentKey(image.mimeType, image.dataBase64);
-  let pixels: number | undefined;
-  if (byContent.has(key)) {
-    pixels = byContent.get(key);
-    byContent.delete(key);
+  if (held && held.dataBase64 === dataBase64 && held.mimeType === mimeType) return held.pixels;
+  let answer = byData.get(dataBase64);
+  if (answer && answer.mimeType === mimeType) {
+    byData.delete(dataBase64);
+    byData.set(dataBase64, answer);
   } else {
-    pixels = readIntrinsicPixelCount(image);
-    if (byContent.size >= MAX_CACHED_CONTENTS) byContent.delete(byContent.keys().next().value!);
+    answer = { mimeType, pixels: readIntrinsicPixelCount(image) };
+    remember(dataBase64, answer);
   }
-  byContent.set(key, pixels);
-  byHolder.set(image, { mimeType: image.mimeType, dataBase64: image.dataBase64, key, pixels });
-  return pixels;
+  byHolder.set(image, { ...answer, dataBase64 });
+  return answer.pixels;
 }
 
-/** The data's type, length and two independent 32-bit hashes of its text: equal only for equal data, in practice. */
-function contentKey(mimeType: string, data: string): string {
-  let first = 0x811c9dc5;
-  let second = 0x9747b28c;
-  for (let index = 0; index < data.length; index += 1) {
-    const code = data.charCodeAt(index);
-    first = Math.imul(first ^ code, 0x01000193);
-    second = Math.imul(second ^ code, 0x5bd1e995);
-    second ^= second >>> 15;
+function remember(dataBase64: string, answer: Answer): void {
+  if (byData.has(dataBase64)) {
+    byData.delete(dataBase64);
+    cachedDataChars -= dataBase64.length;
   }
-  return `${mimeType}:${data.length}:${(first >>> 0).toString(36)}:${(second >>> 0).toString(36)}`;
+  if (dataBase64.length > MAX_CACHED_DATA_CHARS) return;
+  while (byData.size > 0 && (byData.size >= MAX_CACHED_DATA || cachedDataChars + dataBase64.length > MAX_CACHED_DATA_CHARS)) {
+    const oldest = byData.keys().next().value!;
+    byData.delete(oldest);
+    cachedDataChars -= oldest.length;
+  }
+  byData.set(dataBase64, answer);
+  cachedDataChars += dataBase64.length;
 }
 
 function readIntrinsicPixelCount(image: PictureData): number | undefined {
-  if (typeof image.dataBase64 !== "string") return undefined;
   const raster = rasterSizeFromBase64(image.dataBase64);
   if (raster) return raster.width * raster.height;
   if (image.mimeType !== "image/svg+xml") return undefined;
   const bytes = decodeBase64OrUndefined(image.dataBase64);
   if (!bytes) return undefined;
-  return svgPixelCount(new TextDecoder().decode(bytes));
+  const root = readSvgRoot(new TextDecoder().decode(bytes));
+  return root ? root.pixelWidth * root.pixelHeight : undefined;
 }
 
 /**
- * An SVG source's decoded size: the larger of its root's drawing area and the sum of the pixel counts
- * of the rasters its rendered `<image>` elements embed. Undefined when neither can be read.
+ * An SVG source's root size, parsed as the importer parses it (`DOMParser`, "image/svg+xml").
+ * Undefined when it is not well-formed XML or its root is not an `svg` element.
  */
-function svgPixelCount(source: string): number | undefined {
-  const root = readSvgInfo(source);
-  const area = root ? root.pixelWidth * root.pixelHeight : undefined;
-  let rasters: number | undefined;
-  for (const raster of svgPictureEmbeddedRasters(source)) {
-    const size = rasterSizeFromBase64(raster.base64.replace(/[\t\n\f\r ]+/g, ""));
-    if (size) rasters = (rasters ?? 0) + size.width * size.height;
-  }
-  if (area === undefined) return rasters;
-  return rasters === undefined ? area : Math.max(area, rasters);
+function readSvgRoot(source: string): ImagePixelInfo | undefined {
+  const Parser = globalThis.DOMParser;
+  if (typeof Parser !== "function") return readSvgInfo(source);
+  const parsed = new Parser().parseFromString(source, "image/svg+xml");
+  if (parsed.getElementsByTagName("parsererror").length > 0) return undefined;
+  const root = parsed.documentElement;
+  if (!root || root.localName !== "svg") return undefined;
+  return svgRootPixelInfo(name => root.getAttribute(name) ?? undefined);
 }
 
 /** A PNG, JPEG, GIF or WebP size from base64 data, decoding only a prefix where the header lies in it. */

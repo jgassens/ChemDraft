@@ -157,16 +157,17 @@ describe("picture display memory limit", () => {
     expect(pictureDisplayCostBytes({ pixelWidth: 10, pixelHeight: 10 })).toBe(400);
   });
 
-  it("charges an SVG picture by the rasters it embeds, a kept JPEG among them", () => {
+  it("charges an SVG picture by its drawing size, not the bitmaps it embeds", () => {
     // SOI, an APP0, then a baseline frame of 0x2000 × 0x1000 (width × height): read without decoding anything.
     const jpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 4, 0, 0, 0xff, 0xc0, 0, 11, 8, 0x10, 0x00, 0x20, 0x00, 1, 1, 0x11, 0, 0xff, 0xda]);
-    const jpegSvg = { mimeType: "image/svg+xml" as const, dataBase64: base64(new TextEncoder().encode(jpegPictureSvg(base64(jpegBytes), 1, 1, 1))) };
+    // A kept JPEG's SVG is written at the frame size, so its drawing size is the frame's.
+    const jpegSvg = { mimeType: "image/svg+xml" as const,
+      dataBase64: base64(new TextEncoder().encode(jpegPictureSvg(base64(jpegBytes), 0x2000, 0x1000, 1))) };
     expect(pictureIntrinsicPixelCount(jpegSvg)).toBe(0x2000 * 0x1000);
+    // Embedded bitmaps are not counted yet: two PNGs in a 10 × 10 SVG are charged 10 × 10.
     const twoPngs = `<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">`
       + `<image href="data:image/png;base64,${base64(png(300, 200, 8, 6))}"/><image href="data:image/png;base64,\n${base64(png(100, 100, 8, 6))}"/></svg>`;
-    expect(pictureIntrinsicPixelCount({ mimeType: "image/svg+xml", dataBase64: base64(new TextEncoder().encode(twoPngs)) }))
-      .toBe(300 * 200 + 100 * 100);
-    // An SVG with no embedded raster is charged by its own drawing area.
+    expect(pictureIntrinsicPixelCount({ mimeType: "image/svg+xml", dataBase64: base64(new TextEncoder().encode(twoPngs)) })).toBe(100);
     expect(pictureIntrinsicPixelCount({ mimeType: "image/svg+xml",
       dataBase64: base64(new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>')) })).toBe(100);
   });

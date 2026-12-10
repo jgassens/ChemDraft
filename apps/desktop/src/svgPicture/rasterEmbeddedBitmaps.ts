@@ -1,4 +1,3 @@
-import { svgPictureEmbedsRaster } from "@chemdraft/chem-core";
 import { parseSvgLength } from "@chemdraft/export-engine";
 import type { SvgPictureRasterRequest } from "@chemdraft/export-engine/pdf";
 import { bytesToBase64, RasterPictureMaxSidePx, type RasterPicturePreStep } from "../rasterPictureDecode";
@@ -36,6 +35,8 @@ export interface RasterizeEmbeddedBitmapsOptions {
 const SvgNamespace = "http://www.w3.org/2000/svg";
 const XlinkNamespace = "http://www.w3.org/1999/xlink";
 const SvgDataUri = /^data:image\/svg\+xml(;[^,]*)?,/i;
+/** A bitmap embedded in the picture's own markup; anything else it references is not decoded either way. */
+const EmbeddedBitmap = /data:\s*image\/(?:png|jpe?g|gif|webp)\b/i;
 /** `DEFAULT_MAX_DIMENSION_PX` in `export.rs`. */
 const DefaultMaxDimensionPx = 8192;
 /** A picture the remaining budget would shrink below this longest side is not worth drawing; as in the PDF export. */
@@ -52,9 +53,7 @@ export function embeddedBitmapPictureStep(options: RasterizeEmbeddedBitmapsOptio
     const href = singleHref(image);
     if (!href || !SvgDataUri.test(href.value)) return;
     const text = decodeSvgDataUri(href.value);
-    // Only a bitmap a rendered <image> draws from the picture's own data, found as the SVG picture
-    // sanitizer finds it (chem-core's svgPictureEmbeddedRasters.ts); anything else is not decoded either way.
-    if (text === undefined || !svgPictureEmbedsRaster(text)) return;
+    if (text === undefined || !EmbeddedBitmap.test(text)) return;
     const root = image.ownerDocument.documentElement;
     scales ??= { user: userUnitScale(root), export: effectiveExportScale(root, options) };
     const frame = { width: Number(image.getAttribute("width")), height: Number(image.getAttribute("height")) };

@@ -116,6 +116,15 @@ export function readSvgInfo(source: string): ImagePixelInfo | undefined {
   if (!root) return undefined;
   const attributes = new Map([...root[2].matchAll(/([^\s=]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)]
     .map((match) => [match[1], match[2] ?? match[3]]));
+  return svgRootPixelInfo((name) => attributes.get(name));
+}
+
+/**
+ * An SVG root's size from its `width`, `height` and `viewBox` attribute values, by the rules
+ * `readSvgInfo` applies: px, unitless, pt, in, cm and mm lengths; a percentage or missing length
+ * from the viewBox (keeping its aspect ratio when the other length is given); 300 × 150 otherwise.
+ */
+export function svgRootPixelInfo(attribute: (name: "width" | "height" | "viewBox") => string | undefined): ImagePixelInfo {
   const length = (value: string | undefined): number | undefined => {
     const match = value?.trim().match(/^([+]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)\s*(px|pt|in|mm|cm)?$/i);
     if (!match) return undefined;
@@ -126,11 +135,11 @@ export function readSvgInfo(source: string): ImagePixelInfo | undefined {
     const result = Number(match[1]) * scale[(match[2] ?? "px").toLowerCase()];
     return Number.isFinite(result) && result > 0 ? result : undefined;
   };
-  const viewBox = attributes.get("viewBox")?.trim().split(/[\s,]+/).map(Number);
+  const viewBox = attribute("viewBox")?.trim().split(/[\s,]+/).map(Number);
   const box = viewBox?.length === 4 && viewBox.every(Number.isFinite) && viewBox[2] > 0 && viewBox[3] > 0
     ? { width: viewBox[2], height: viewBox[3] } : undefined;
-  let width = length(attributes.get("width"));
-  let height = length(attributes.get("height"));
+  let width = length(attribute("width"));
+  let height = length(attribute("height"));
   if (box) {
     if (width === undefined && height !== undefined) width = height * box.width / box.height;
     if (height === undefined && width !== undefined) height = width * box.height / box.width;
