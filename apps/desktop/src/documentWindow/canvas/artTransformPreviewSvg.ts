@@ -1,4 +1,4 @@
-import type { ChemDraftDocument, GraphicObject } from "@chemdraft/chem-core";
+import { type ChemDraftDocument, type GraphicObject, type PictureDisplayPlan, planDocumentPictureDisplay } from "@chemdraft/chem-core";
 import { type NativeArtPaintPlan, type NativeArtVisualPlan, planNativeArtVisual } from "@chemdraft/layout-engine";
 import { formatSvgNumber } from "../canvasPrimitives";
 import { findDocumentObject, graphicObjectIsFreehandPath } from "../documentLookup";
@@ -17,10 +17,20 @@ export function createArtTransformDragPreviewProxies(
   }
 
   const proxies: Record<string, ArtTransformDragPreviewProxy> = {};
+  let pictureDisplay: PictureDisplayPlan | undefined;
   for (const objectId of objectIds) {
     const object = findDocumentObject(document, objectId);
     if (object?.type !== "graphic") {
       return undefined;
+    }
+    if (object.graphicKind === "image" && object.data.image) {
+      // A picture the display memory limit draws as a placeholder box drags as its bounds: the drag
+      // must not decode the pixels the canvas turned away.
+      pictureDisplay ??= planDocumentPictureDisplay(document.pages);
+      if (!pictureDisplay.shownIds.has(object.id)) {
+        proxies[objectId] = { kind: "bounds", width: Math.max(1, object.width), height: Math.max(1, object.height), rasterScale: Math.max(0.25, viewportScale) };
+        continue;
+      }
     }
     proxies[objectId] = createGraphicArtTransformDragPreviewProxy(object, viewportScale);
   }

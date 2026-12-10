@@ -1,8 +1,8 @@
 import { electronMarkInteractionFrames } from "../../electronMarkInteraction";
 import type { ActiveTableCell } from "../../tableCommands";
 import { tableCellElementId } from "@chemdraft/layout-engine";
-import { Fragment, memo, useMemo } from "react";
-import type { DocumentObject, DocumentPage } from "@chemdraft/chem-core";
+import { type CSSProperties, Fragment, memo, useMemo } from "react";
+import { type DocumentObject, type DocumentPage, pictureDisplayLimitNotice, planDocumentPictureDisplay } from "@chemdraft/chem-core";
 import {
   type PageSvgElementFragment, type PageSvgRenderPlan, electronMarkHitCatcherAttributes, planTableLayout,
   projectedPlaneSvgTransformForObject
@@ -76,6 +76,13 @@ function PageSvgSurfaceContent({
     return layers;
   }, [page, objectOverlayFragments]);
   const previewIds = useMemo(() => new Set(objectTransformPreview?.objectIds ?? []), [objectTransformPreview?.objectIds]);
+  // The display memory limit (chem-core's pictureDisplayBudget.ts): pictures are shown in drawing order
+  // while their decoded surfaces fit in 1.5 GiB; the rest are drawn as placeholder boxes. The editor
+  // shows the document's first page only (MainWindow's `activePage`), which comes first in document
+  // order, so planning this page alone gives the same pictures as planning the whole document. Display
+  // only: the document, selection, hits, undo, saving and exports never see this.
+  const pictureDisplay = useMemo(() => planDocumentPictureDisplay([page]), [page]);
+  const pictureNotice = pictureDisplayLimitNotice(pictureDisplay.skippedCount);
 
   return (
     <>
@@ -129,7 +136,8 @@ function PageSvgSurfaceContent({
                       <g transform={`rotate(${object.rotation} ${object.width / 2} ${object.height / 2})`}>
                         {preview?.artPreviewProxies?.[object.id]
                           ? <ArtTransformDragPreviewProxy proxy={preview.artPreviewProxies[object.id]!} asSvg />
-                          : <GraphicGlyph object={object} definitionPrefix="canvas-" />}
+                          : <GraphicGlyph object={object} definitionPrefix="canvas-"
+                            pictureDisplay={object.graphicKind === "image" && !pictureDisplay.shownIds.has(object.id) ? "memory-limit" : "shown"} />}
                       </g>
                     </svg>
                   ) : (
@@ -170,9 +178,25 @@ function PageSvgSurfaceContent({
           })}
         </svg>
       ))}
+      {pictureNotice ? (
+        // One notice per document, over the page's top left corner, in screen pixels at any zoom.
+        // It takes no pointer events, so the drawing under it stays reachable.
+        <div className="picture-display-limit-notice" role="note" data-picture-display-limit-notice={pictureDisplay.skippedCount}
+          style={PICTURE_NOTICE_STYLE}>
+          {pictureNotice}
+        </div>
+      ) : null}
     </>
   );
 }
+
+const PICTURE_NOTICE_STYLE: CSSProperties = {
+  position: "absolute", left: 8, top: 8, maxWidth: "calc(100% - 16px)", boxSizing: "border-box",
+  // Above every object layer (each takes zIndex layerIndex + DOCUMENT_OBJECT_LAYER_OFFSET).
+  zIndex: 2_147_483_000, padding: "6px 10px", border: "1px solid #69757d", borderRadius: 4,
+  background: "rgb(255 255 255 / 94%)", color: "#52616b", font: "12px/1.35 -apple-system, BlinkMacSystemFont, sans-serif",
+  pointerEvents: "none", userSelect: "none"
+};
 
 function objectTransformPreviewSvgTransform(preview: ObjectTransformPreviewState): string {
   const { origin, translateX, translateY, rotationDegrees, scaleX, scaleY } = preview;
