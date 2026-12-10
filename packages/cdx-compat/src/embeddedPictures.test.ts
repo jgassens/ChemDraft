@@ -385,7 +385,7 @@ describe("a shown picture's bytes are stored once, so saves are smaller than rel
     expect(cdx).toBeLessThan(4 / 3 * 2 * n);
   });
 
-  it("shows every picture of a document whatever their total, each stored once", { timeout: 120_000 }, () => {
+  it("shows every picture of a document whatever their total file size, each stored once", { timeout: 120_000 }, () => {
     const pictures = [pngOfSize(7 * 1024 * 1024), pngOfSize(7 * 1024 * 1024 + 3)];
     const source = cdxml(...pictures.map((bytes, index) => embedded(String(80 + index), `BoundingBox="0 0 20 10" PNG="${hexUpper(bytes)}"`)));
     const document = requireDocument(openChemDraftPayload(source));

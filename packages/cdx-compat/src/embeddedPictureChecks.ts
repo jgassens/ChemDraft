@@ -15,6 +15,8 @@
  * (width, height, bit depth, colour type and interlace), with no more than the 64 KiB of surplus some
  * encoders write and the drop path accepts. The stream's end is found by inflating it, not taken from
  * the last four bytes of the data; bytes after the Adler-32 are accepted, as libpng accepts them.
+ * `pngExpectedImageDataBytes` gives that size from the header alone, so a caller can bound the work
+ * before any inflating, and an `InflateAllowance` stops inflating at a given number of bytes.
  *
  * JPEG: over the segments release's reader walks (`readKeepableJpegSource`): one frame header whose
  * length matches its component count; quantization and Huffman table segments that parse whole, each
@@ -65,9 +67,13 @@ function crc32(bytes: Uint8Array): number {
 
 class TooLong extends Error {}
 class BadFilter extends Error {}
+class OverAllowance extends Error {}
 
-/** Why a PNG's image data cannot be drawn as it stands, or undefined when it is whole. Never throws. */
-export function pngImageDataReason(bytes: Uint8Array): string | undefined {
+/**
+ * Why a PNG's image data cannot be drawn as it stands, or undefined when it is whole. Never throws.
+ * With an `allowance`, inflating stops once it would pass `allowance.limit` bytes.
+ */
+export function pngImageDataReason(bytes: Uint8Array, allowance?: InflateAllowance): string | undefined {
   if (bytes.length < 8 || !PNG_SIGNATURE.every((value, index) => bytes[index] === value)) return "it is not a PNG";
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let header: { width: number; height: number; colourType: number; bitDepth: number; interlaced: boolean } | undefined;
@@ -94,16 +100,9 @@ export function pngImageDataReason(bytes: Uint8Array): string | undefined {
     if (type !== TYPE_IDAT && inData) { inData = false; afterData = true; }
     if (type === TYPE_IHDR) {
       if (length !== 13) return "its IHDR chunk is not 13 bytes long";
-      const width = view.getUint32(body);
-      const height = view.getUint32(body + 4);
-      const bitDepth = bytes[body + 8]!;
-      const colourType = bytes[body + 9]!;
-      if (!width || !height || width > 0x7fffffff || height > 0x7fffffff) return "its IHDR gives no valid width and height";
-      if (!BIT_DEPTHS[colourType]) return `its IHDR gives colour type ${colourType}, which PNG does not have`;
-      if (!BIT_DEPTHS[colourType]!.includes(bitDepth)) return `its IHDR gives bit depth ${bitDepth}, which colour type ${colourType} does not allow`;
-      if (bytes[body + 10] !== 0 || bytes[body + 11] !== 0) return "its IHDR gives a compression or filter method PNG does not have";
-      if (bytes[body + 12]! > 1) return "its IHDR gives an interlace method PNG does not have";
-      header = { width, height, colourType, bitDepth, interlaced: bytes[body + 12] === 1 };
+      const read = readIhdr(bytes, body);
+      if (typeof read === "string") return read;
+      header = read;
     } else if (type === TYPE_PLTE) {
       if (palette || inData || afterData) return "its PLTE chunk is repeated or comes after the image data";
       if (header?.colourType === 3 && (length === 0 || length % 3 !== 0 || length > 3 * 256)) return "its PLTE chunk is not a whole palette";
@@ -120,16 +119,71 @@ export function pngImageDataReason(bytes: Uint8Array): string | undefined {
   if (!header) return "it has no IHDR chunk";
   if (header.colourType === 3 && !palette) return "it is a palette PNG without a PLTE chunk";
   if (!data.length) return "it has no image data";
+  const passes = imagePasses(header);
+  return imageDataReason(data, passes, passesBytes(passes), allowance);
+}
+
+/** What a PNG's IHDR gives: the facts the size of its image data follows from. */
+interface PngHeader {
+  width: number;
+  height: number;
+  colourType: number;
+  bitDepth: number;
+  interlaced: boolean;
+}
+
+/** The 13-byte IHDR body at `body`, or why PNG does not allow it. */
+function readIhdr(bytes: Uint8Array, body: number): PngHeader | string {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const width = view.getUint32(body);
+  const height = view.getUint32(body + 4);
+  const bitDepth = bytes[body + 8]!;
+  const colourType = bytes[body + 9]!;
+  if (!width || !height || width > 0x7fffffff || height > 0x7fffffff) return "its IHDR gives no valid width and height";
+  if (!BIT_DEPTHS[colourType]) return `its IHDR gives colour type ${colourType}, which PNG does not have`;
+  if (!BIT_DEPTHS[colourType]!.includes(bitDepth)) return `its IHDR gives bit depth ${bitDepth}, which colour type ${colourType} does not allow`;
+  if (bytes[body + 10] !== 0 || bytes[body + 11] !== 0) return "its IHDR gives a compression or filter method PNG does not have";
+  if (bytes[body + 12]! > 1) return "its IHDR gives an interlace method PNG does not have";
+  return { width, height, colourType, bitDepth, interlaced: bytes[body + 12] === 1 };
+}
+
+/** The rows of each pass of the image data (one pass, or Adam7's seven) and their length, filter byte included. */
+function imagePasses(header: PngHeader): Array<{ rows: number; stride: number }> {
   const bitsPerPixel = CHANNELS[header.colourType]! * header.bitDepth;
   const stride = (columns: number) => 1 + Math.ceil(columns * bitsPerPixel / 8);
-  const passes = header.interlaced
-    ? ADAM7.map(([x, y, stepX, stepY]) => ({ columns: Math.ceil((header!.width - x) / stepX), rows: Math.ceil((header!.height - y) / stepY) }))
+  return header.interlaced
+    ? ADAM7.map(([x, y, stepX, stepY]) => ({ columns: Math.ceil((header.width - x) / stepX), rows: Math.ceil((header.height - y) / stepY) }))
       // A pass with no pixels has no rows at all, not even filter bytes.
       .filter(pass => pass.columns > 0 && pass.rows > 0)
       .map(pass => ({ rows: pass.rows, stride: stride(pass.columns) }))
     : [{ rows: header.height, stride: stride(header.width) }];
-  const expected = passes.reduce((total, pass) => total + pass.rows * pass.stride, 0);
-  return imageDataReason(data, passes, expected);
+}
+
+const passesBytes = (passes: ReadonlyArray<{ rows: number; stride: number }>) => passes.reduce((total, pass) => total + pass.rows * pass.stride, 0);
+
+/**
+ * How many bytes a PNG's image data inflates to, as its IHDR gives it (width, height, bit depth, colour
+ * type and interlace: the size `pngImageDataReason` checks the data against), read from the header
+ * alone, without inflating anything. Undefined when the bytes do not start with the PNG signature and an
+ * IHDR PNG allows: `pngImageDataReason` refuses those before it inflates anything.
+ */
+export function pngExpectedImageDataBytes(bytes: Uint8Array): number | undefined {
+  if (bytes.length < 33 || !PNG_SIGNATURE.every((value, index) => bytes[index] === value)) return undefined;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (view.getUint32(8) !== 13 || view.getUint32(12) !== TYPE_IHDR) return undefined;
+  const header = readIhdr(bytes, 16);
+  return typeof header === "string" ? undefined : passesBytes(imagePasses(header));
+}
+
+/**
+ * The most a PNG's image data may inflate to while it is checked, and what checking it did: `inflated`
+ * is set to the bytes it inflated, and `stopped` to true when inflating stopped because it would have
+ * passed `limit` (the reason then says so).
+ */
+export interface InflateAllowance {
+  limit: number;
+  inflated: number;
+  stopped: boolean;
 }
 
 const isAsciiLetter = (code: number) => (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
@@ -152,7 +206,9 @@ interface InflateState {
  * (its final block), wherever that falls in the data; the Adler-32 is the four bytes after it, and
  * any bytes after those are accepted (libpng reads past them too).
  */
-function imageDataReason(data: readonly Uint8Array[], passes: ReadonlyArray<{ rows: number; stride: number }>, expected: number): string | undefined {
+function imageDataReason(
+  data: readonly Uint8Array[], passes: ReadonlyArray<{ rows: number; stride: number }>, expected: number, allowance: InflateAllowance | undefined
+): string | undefined {
   const head = firstBytes(data, 2);
   if (head.length < 2) return "its image data is cut short (it has no zlib header)";
   const [cmf, flg] = head as [number, number];
@@ -170,7 +226,9 @@ function imageDataReason(data: readonly Uint8Array[], passes: ReadonlyArray<{ ro
   const inflater = new Inflate((chunk: Uint8Array) => {
     const offset = total;
     total += chunk.length;
+    if (allowance) allowance.inflated = total;
     if (total > maxOutput) throw new TooLong();
+    if (allowance && total > allowance.limit) throw new OverAllowance();
     const chunkEnd = offset + chunk.length;
     while (pass < passes.length && rowStart < chunkEnd) {
       if (chunk[rowStart - offset]! > 4) throw new BadFilter();
@@ -216,6 +274,10 @@ function imageDataReason(data: readonly Uint8Array[], passes: ReadonlyArray<{ ro
   } catch (error) {
     if (error instanceof TooLong) return `its image data inflates to more than the ${expected} bytes its header gives`;
     if (error instanceof BadFilter) return "its image data is damaged (a row has no valid filter byte)";
+    if (error instanceof OverAllowance) {
+      allowance!.stopped = true;
+      return `its image data inflates to more than the ${allowance!.limit} bytes left to check it with`;
+    }
     return `its image data is damaged (${error instanceof Error ? error.message : String(error)})`;
   }
   if (total < expected) return `its image data inflates to ${total} bytes, not the ${expected} its header gives`;

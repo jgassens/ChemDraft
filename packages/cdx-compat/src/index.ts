@@ -63,9 +63,12 @@ export {
 } from "./reactionAtomMaps";
 import { cdxmlLimits } from "./cdxmlLimits";
 import {
-  EMBEDDED_PICTURE_DATA_MARKER, embeddedPictureSourceText, readEmbeddedPicture, type EmbeddedPicture, type EmbeddedPictureSource
+  EMBEDDED_PICTURE_DATA_MARKER, embeddedPictureCheckBudget, embeddedPictureSourceText, readEmbeddedPicture, type EmbeddedPicture,
+  type EmbeddedPictureCheckBudget, type EmbeddedPictureSource
 } from "./embeddedPictures";
-export { EMBEDDED_PICTURE_DATA_MARKER, MAX_EMBEDDED_JPEG_PICTURE_CHARS, type EmbeddedPictureSource } from "./embeddedPictures";
+export {
+  EMBEDDED_PICTURE_CHECK_BUDGET_BYTES, EMBEDDED_PICTURE_DATA_MARKER, MAX_EMBEDDED_JPEG_PICTURE_CHARS, type EmbeddedPictureSource
+} from "./embeddedPictures";
 import { addImportedRadicalMarks } from "./importedRadicalMarks";
 import { isStandardAtomRadicalMark, standardRadicalMarkPageIndex, type StandardRadicalMarkPageIndex } from "./standardRadicalMarks";
 import { equalPrintMargins, fitPageSetup, importPageSetup, pagePrintMargins, type VisiblePageSetup } from "./pageSetup";
@@ -4124,12 +4127,14 @@ function importVisibleCdxmlFromTree(tree: OrderedXmlTree, sourceFormat: "CDXML" 
   let importedPages: DocumentPage[];
   // One budget for the root page setup every page stores (cdxmlLimits.rootPageAttributeCopyChars).
   const rootPageBudget = { chars: 0 };
+  // One budget for the work of checking every embedded picture of this import, on every page.
+  const pictureBudget = embeddedPictureCheckBudget();
   try {
     importedPages = pageElements.map((pageElement, pageIndex) => {
       const pageTemplate = importPageSetup(base.pages[0], pageElement.attributes, root?.attributes ?? {}, rootPageBudget);
       restorePageOffset(pageElement, warnings, sourceFormat);
       const importedPage = applyImportTransformToPageObjects(
-        importPageObjects(pageElement, pageIndex, warnings, colorTable, fonts, curveLineDefaults, sourceFormat, isChemDraftSource),
+        importPageObjects(pageElement, pageIndex, warnings, colorTable, fonts, curveLineDefaults, sourceFormat, isChemDraftSource, pictureBudget),
         importTransform
       );
       // Preserve page-local tags on their owning page; document-level tags use the first page.
@@ -4153,6 +4158,12 @@ function importVisibleCdxmlFromTree(tree: OrderedXmlTree, sourceFormat: "CDXML" 
     return {
       warnings: [warning("cdxml.values_out_of_range", `${sourceFormat} import failed: ${errorMessage(error)}`)]
     };
+  }
+  if (pictureBudget.skipped) {
+    const many = pictureBudget.skipped > 1;
+    warnings.push({ code: "cdxml.embedded_pictures_over_check_budget",
+      message: `${pictureBudget.skipped} picture${many ? "s are" : " is"} kept but not shown: `
+        + `together ${many ? "they are" : "with this document's other pictures, it is"} too large to check when opening this document.` });
   }
   attachDocumentColorTable(importedPages, colorTable);
   const objectCount = importedPages.reduce((count, page) => count + page.objects.length, 0);
@@ -4224,7 +4235,8 @@ function importPageObjects(
   fonts: CdxmlImportFonts,
   curveLineDefaults: Record<string, string>,
   sourceFormat: "CDXML" | "CDX",
-  isChemDraftSource: boolean
+  isChemDraftSource: boolean,
+  pictureBudget: EmbeddedPictureCheckBudget
 ): { objects: DocumentObject[]; crossings: CrossingOverride[] } {
   const objects: DocumentObject[] = [];
   const bracketGroups: XmlElementView[] = [];
@@ -4368,7 +4380,7 @@ function importPageObjects(
     if (element.name === "objecttag") {
       return { objects: [], rootIds: [] };
     }
-    const embedded = element.name === "embeddedobject" ? readEmbeddedPicture(element.attributes) : undefined;
+    const embedded = element.name === "embeddedobject" ? readEmbeddedPicture(element.attributes, pictureBudget) : undefined;
     if (embedded && "picture" in embedded) {
       return single(importEmbeddedPicture(element, embedded.picture, pageIndex, objectIndex));
     }

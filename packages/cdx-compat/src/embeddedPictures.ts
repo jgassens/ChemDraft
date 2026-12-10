@@ -20,18 +20,19 @@
  * damaged may display partly.
  *
  * This reads files from outside, so every check runs before anything is drawn, and every failure is a
- * reason (the object stays a placeholder box with a warning), never a throw. The only sizes checked are
- * the ones a single picture must meet to be a valid picture at all: the document's own picture limits
- * (`MAX_IMAGE_OBJECT_BYTES`, `MAX_IMAGE_SIDE`, `MAX_IMAGE_DECODED_BYTES`) and, for a JPEG, the most
- * SVG text export reads. There is no budget across pictures.
+ * reason (the object stays a placeholder box with a warning), never a throw. Each picture must meet the
+ * document's own picture limits (`MAX_IMAGE_OBJECT_BYTES`, `MAX_IMAGE_SIDE`, `MAX_IMAGE_DECODED_BYTES`)
+ * and, for a JPEG, the most SVG text export reads. Those do not bound the work of opening a document of
+ * many pictures, so one budget does (`EMBEDDED_PICTURE_CHECK_BUDGET_BYTES`, `EmbeddedPictureCheckBudget`):
+ * a picture that would take more than is left of it is not checked, and stays the placeholder box.
  */
 
 import {
   MAX_IMAGE_OBJECT_BYTES, decodeBase64Bytes, imageBase64Error, imagePixelLimitError, jpegPictureSvg, jpegPictureSvgLength,
-  pdfEmbeddableJpegFrame, readKeepableJpegSource, validatePngImage, validateSvgImage, type ImageObjectData
+  pdfEmbeddableJpegFrame, readKeepableJpegSource, validatePngImage, validateSvgImage, type ImageObjectData, type JpegSegment
 } from "@chemdraft/chem-core";
 import { cdxmlToCssPx } from "./coordinates";
-import { jpegFirstScanReason, jpegTablesReason, pngImageDataReason } from "./embeddedPictureChecks";
+import { jpegFirstScanReason, jpegTablesReason, pngExpectedImageDataBytes, pngImageDataReason, type InflateAllowance } from "./embeddedPictureChecks";
 import { sha256Hex } from "./sha256";
 
 /**
@@ -41,6 +42,28 @@ import { sha256Hex } from "./sha256";
  * `embeddedPictureLimits.test.ts` pins the two equal.
  */
 export const MAX_EMBEDDED_JPEG_PICTURE_CHARS = 20 * 1024 * 1024;
+
+/**
+ * The most bytes the pictures of one import may take, together, to check: the PNG image data inflated
+ * (each PNG's share is the size its IHDR gives, or what it actually inflated to when that is more) and,
+ * for each JPEG, its declared pixels (width × height × components; a JPEG is not decoded, but its share
+ * is counted the same way). This bounds the work done when opening documents with many large pictures:
+ * the document's limits bound each picture, not their total. A picture whose share would pass what is
+ * left is not checked; it stays the placeholder box release keeps, and the import says how many did.
+ * Ordinary figures stay far below it: a 4000 × 3000 RGB PNG takes about 34 MiB.
+ */
+export const EMBEDDED_PICTURE_CHECK_BUDGET_BYTES = 256 * 1024 * 1024;
+
+/** What is left of `EMBEDDED_PICTURE_CHECK_BUDGET_BYTES` in one import, and how many pictures it has turned away. */
+export interface EmbeddedPictureCheckBudget {
+  remaining: number;
+  skipped: number;
+}
+
+/** A fresh budget: one for each import. */
+export function embeddedPictureCheckBudget(): EmbeddedPictureCheckBudget {
+  return { remaining: EMBEDDED_PICTURE_CHECK_BUDGET_BYTES, skipped: 0 };
+}
 
 /**
  * The smallest width and height, in page units (CSS px), a BoundingBox must have for its picture to be
@@ -102,9 +125,12 @@ export type EmbeddedPictureResult = { picture: EmbeddedPicture } | { reason: str
  * BoundingBox of four finite numbers at least `MIN_PICTURE_SIDE` wide and high; no RotationAngle
  * other than 0; the hex text, white
  * space removed, no longer than `MAX_IMAGE_OBJECT_BYTES` bytes (checked before decoding); valid hex;
- * then the format's own checks (`pngPicture`, `jpegPicture`). Never throws.
+ * then the format's own checks (`pngPicture`, `jpegPicture`), each charged to `budget`, the import's
+ * (a fresh one by default: a picture read alone is checked as a document of one). Never throws.
  */
-export function readEmbeddedPicture(attributes: Readonly<Record<string, string>>): EmbeddedPictureResult {
+export function readEmbeddedPicture(
+  attributes: Readonly<Record<string, string>>, budget: EmbeddedPictureCheckBudget = embeddedPictureCheckBudget()
+): EmbeddedPictureResult {
   const format = attributes.PNG !== undefined ? "PNG" : attributes.JPEG !== undefined ? "JPEG" : undefined;
   if (!format) return undefined;
   try {
@@ -122,7 +148,7 @@ export function readEmbeddedPicture(attributes: Readonly<Record<string, string>>
     }
     const bytes = unhexPicture(text);
     if (!bytes) return { reason: `its ${format} data is not valid hexadecimal text` };
-    const read = format === "PNG" ? pngPicture(bytes) : jpegPicture(bytes);
+    const read = format === "PNG" ? pngPicture(bytes, budget) : jpegPicture(bytes, budget);
     if ("reason" in read) return read;
     // Text that would not rebuild exactly from the picture's bytes stays the placeholder release keeps,
     // its text unchanged: keeping the text beside the picture would store the picture twice.
@@ -168,12 +194,29 @@ function boundingBoxReason(box: string | undefined): string | undefined {
   return undefined;
 }
 
-/** The PNG as it is, when `validatePngImage` passes it (chunk structure, MAX_IMAGE_SIDE, MAX_IMAGE_DECODED_BYTES). */
-function pngPicture(bytes: Uint8Array): ReadPicture | { reason: string } {
+/** The reason a picture the import's check budget has no room for stays a placeholder box. */
+function overBudget(format: "PNG" | "JPEG", budget: EmbeddedPictureCheckBudget): { reason: string } {
+  budget.skipped += 1;
+  return { reason: `its ${format} data is kept but not shown because this document's pictures together are too large to check when opening it` };
+}
+
+/**
+ * The PNG as it is, when `validatePngImage` passes it (chunk structure, MAX_IMAGE_SIDE, MAX_IMAGE_DECODED_BYTES)
+ * and its image data is whole. Its share of `budget` is the size its IHDR gives its image data: when that
+ * is more than is left, nothing is inflated; otherwise it is charged, whether the data then passes or not,
+ * and inflating stops at what was left (data that inflates past its header's size takes what it inflated).
+ */
+function pngPicture(bytes: Uint8Array, budget: EmbeddedPictureCheckBudget): ReadPicture | { reason: string } {
   const result = validatePngImage(bytes);
   if (result.error || !result.info) return { reason: `its PNG data cannot be shown (${pictureErrorText(result.error ?? "it is not a PNG")})` };
+  // Undefined only for an IHDR `pngImageDataReason` refuses before it inflates anything.
+  const expected = pngExpectedImageDataBytes(bytes) ?? 0;
+  if (expected > budget.remaining) return overBudget("PNG", budget);
   // Only after the picture limits: the image data is inflated, up to the size its header gives.
-  const damage = pngImageDataReason(bytes);
+  const allowance: InflateAllowance = { limit: budget.remaining, inflated: 0, stopped: false };
+  const damage = pngImageDataReason(bytes, allowance);
+  budget.remaining = Math.max(0, budget.remaining - Math.max(expected, allowance.inflated));
+  if (allowance.stopped) return overBudget("PNG", budget);
   if (damage) return { reason: `its PNG data cannot be shown (${damage})` };
   const info = result.info;
   return {
@@ -199,11 +242,16 @@ interface ReadPicture {
  * (`jpegFirstScanReason`); its frame is one every export embeds as it is (`pdfEmbeddableJpegFrame`, the
  * check a dropped JPEG passes to be kept rather than converted to PNG); its size is within the
  * document's picture limits; and the SVG it becomes is within what the document and export store.
- * JPEG scan data is not decoded: a JPEG whose compressed data is damaged may display partly.
+ * JPEG scan data is not decoded: a JPEG whose compressed data is damaged may display partly. Before the
+ * checks, its declared pixels (`jpegDeclaredPixelBytes`) are charged to `budget`, as a PNG's image data is;
+ * when they are more than is left, it is not checked.
  */
-function jpegPicture(bytes: Uint8Array): ReadPicture | { reason: string } {
+function jpegPicture(bytes: Uint8Array, budget: EmbeddedPictureCheckBudget): ReadPicture | { reason: string } {
   const read = readKeepableJpegSource(bytes);
   if (!read) return { reason: "its JPEG data cannot be shown (it is damaged, cut short or not a complete JPEG)" };
+  const declared = jpegDeclaredPixelBytes(bytes, read.segments);
+  if (declared > budget.remaining) return overBudget("JPEG", budget);
+  budget.remaining -= declared;
   const tables = jpegTablesReason(bytes, read.segments);
   if (tables) return { reason: `its JPEG data cannot be shown (${tables})` };
   const scan = jpegFirstScanReason(bytes, read.segments);
@@ -241,6 +289,20 @@ function jpegPicture(bytes: Uint8Array): ReadPicture | { reason: string } {
 }
 
 const SOF_MARKERS = new Set([0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf]);
+
+/**
+ * A JPEG's share of the check budget: width × height × components, as its first frame header gives
+ * them. 0 when it has no whole frame header, or one the picture limits refuse (`imagePixelLimitError`):
+ * the checks then refuse it whatever is left of the budget, without decoding anything.
+ */
+function jpegDeclaredPixelBytes(bytes: Uint8Array, segments: readonly JpegSegment[]): number {
+  const frame = segments.find(segment => SOF_MARKERS.has(segment.marker));
+  if (!frame || frame.end - frame.start < 6) return 0;
+  const height = (bytes[frame.start + 1]! << 8) | bytes[frame.start + 2]!;
+  const width = (bytes[frame.start + 3]! << 8) | bytes[frame.start + 4]!;
+  if (imagePixelLimitError(width, height)) return 0;
+  return width * height * bytes[frame.start + 5]!;
+}
 
 /** A JPEG picture's own JPEG bytes: the base64 in its SVG form's `href`. */
 const JPEG_HREF = /href="data:image\/jpeg;base64,([A-Za-z0-9+/]*={0,2})"/;
