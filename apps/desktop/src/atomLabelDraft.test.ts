@@ -4,6 +4,7 @@ import { atomDisplayLabel } from "@chemdraft/layout-engine";
 import { testMoleculeFromSmiles } from "@chemdraft/layout-engine/testing";
 import { nativeBondOrderResolution, nativeSingleBondGraphMetadata, normalizeNativeMoleculeGeometry, tryNativeSingleBondGraphSmiles } from "@chemdraft/document-workflow-core";
 import { atomLabelDraftChargeChangedOutside, atomLabelDraftDocumentUnchanged, atomLabelDraftWriteCharge, createAtomLabelDraftRollback, recordAtomLabelDraftRollback, restoreAtomLabelDraft, type AtomLabelDraftState } from "./atomLabelDraft";
+import { finishedAtomLabelDraft, type AtomLabelEditState } from "./documentWindow/atomLabelEditSession";
 import { applyColorToNativeMoleculePart, applyNativeAtomElementTarget, applyNativeAtomLabelDraft, atomLabelEditKeepsStartingLabel, commitNativeAtomLabelTarget, finishNativeAtomLabelEdit, insertNativeSingleBondMolecule, type NativeAtomLabelEditStart, convertNativeTextObjectToAtomLabel, createPhase4Document, insertNativeTemplateMolecule, insertNativeTextObject, moveNativeMoleculeParts, nativeMoleculeInvalidAtomStates } from "./documentWorkflow";
 
 function molecule(document: ChemDraftDocument): MoleculeObject {
@@ -593,5 +594,112 @@ describe("a charge another edit sets while a label draft is open", () => {
     expect(chargeOf(present, atomId)).toEqual(["Zn2", 1]);
     present = key(session, present, "N-");
     expect(chargeOf(present, atomId)).toEqual(["N", -1]);
+  });
+});
+
+// A plugin proposal cannot set a charge on an NH3+ or OH preview (it fails the graph check).
+// The Zn2+ case in atomLabelChargeRefusal.dom.test.ts covers the editor's Enter and status wiring.
+describe("closing a spelled or charged draft over a charge another edit set", () => {
+  // `finishedAtomLabelDraft` decides the close: a draft that sets the charge (NH3+ sets +1, a spelled
+  // OH makes the atom neutral) never overwrites a charge another edit set after the draft last wrote
+  // it. Built directly from the documents, with no plugin proposal.
+  const changedStatus = "The charge changed while you were typing; type the label again.";
+
+  function session(kind: "ring" | "ethane", label: string, from?: ChemDraftDocument) {
+    const document = from ?? (kind === "ring"
+      ? insertNativeTemplateMolecule(createPhase4Document("Close decision"), { x: 300, y: 300 }, "cyclohexane")
+      : insertNativeSingleBondMolecule(createPhase4Document("Close decision"), { x: 300, y: 300 }));
+    const before = molecule(document);
+    const atom = before.atoms[0]!;
+    const target = { objectId: before.id, kind: "atom" as const, atomId: atom.id, distanceToPointer: 0 };
+    const state: AtomLabelEditState = {
+      objectId: before.id, atomId: atom.id, draftBeforeAtom: atom, draftBeforeMolecule: before,
+      draftRollback: createAtomLabelDraftRollback(before),
+      beforeAtom: atom, beforeMolecule: before, continuesHotkey: false, cancellation: {}, saveRevision: 0,
+      initialElement: atom.element, initialLiteral: atom.labelLiteral === true, initialFormalCharge: atom.formalCharge,
+      documentIdentity: 0, historyNavigation: 0, draft: label,
+      selectionBefore: { objectIds: [], nativeParts: [] }
+    };
+    // The draft's last key: the label written with the charge it sets.
+    const drafted = applyNativeAtomLabelDraft(document, target, label,
+      { element: atom.element, literal: state.initialLiteral, formalCharge: atom.formalCharge });
+    recordAtomLabelDraftRollback(state, before, molecule(drafted));
+    return { state, drafted, atomId: atom.id, atomCount: before.atoms.length };
+  }
+
+  function withCharge(document: ChemDraftDocument, atomId: string, formalCharge: number): ChemDraftDocument {
+    const current = molecule(document);
+    return replaceMolecule(document, { ...current, atoms: current.atoms.map(atom => atom.id === atomId ? { ...atom, formalCharge } : atom) });
+  }
+
+  function atomOf(document: ChemDraftDocument, atomId: string) {
+    return molecule(document).atoms.find(atom => atom.id === atomId)!;
+  }
+
+  it("refuses an NH3+ draft over a ring carbon whose charge another edit changed, leaving the other edit's atom", () => {
+    const { state, drafted, atomId } = session("ring", "NH3+");
+    expect(atomOf(drafted, atomId)).toMatchObject({ element: "NH3", formalCharge: 1 });
+    const current = withCharge(drafted, atomId, -1);
+    const result = finishedAtomLabelDraft(current, state);
+    expect(result.document).toEqual(result.baseline);
+    expect((result as { refusal?: string }).refusal).toBe(changedStatus);
+    expect((result as { message?: string }).message).toBe(changedStatus);
+    const atom = atomOf(result.baseline, atomId);
+    expect(atom).toMatchObject({ element: "C", formalCharge: -1 });
+    expect(atom.labelLiteral).toBeUndefined();
+    expect(atom.markCharge).toBeUndefined();
+  });
+
+  it("closes an NH3+ draft typed again over the carbon the refusal left at -1: NH3 at +1, six atoms", () => {
+    const first = session("ring", "NH3+");
+    const refused = finishedAtomLabelDraft(withCharge(first.drafted, first.atomId, -1), first.state);
+    expect((refused as { refusal?: string }).refusal).toBe(changedStatus);
+    expect(atomOf(refused.baseline, first.atomId)).toMatchObject({ element: "C", formalCharge: -1 });
+    const { state, drafted, atomId } = session("ring", "NH3+", refused.baseline);
+    expect(state.initialFormalCharge).toBe(-1);
+    expect(atomOf(drafted, atomId)).toMatchObject({ element: "NH3", formalCharge: 1 });
+    const result = finishedAtomLabelDraft(drafted, state);
+    expect((result as { refusal?: string }).refusal).toBeUndefined();
+    expect(result.document).not.toBe(drafted);
+    expect(atomOf(result.document, atomId)).toMatchObject({ element: "NH3", formalCharge: 1, labelLiteral: true });
+    expect(molecule(result.document).atoms).toHaveLength(6);
+  });
+
+  it("refuses an OH draft over a terminal carbon whose charge another edit changed", () => {
+    const { state, drafted, atomId } = session("ethane", "OH");
+    expect(atomOf(drafted, atomId)).toMatchObject({ element: "OH", formalCharge: 0 });
+    const current = withCharge(drafted, atomId, -1);
+    const result = finishedAtomLabelDraft(current, state);
+    expect(result.document).toEqual(result.baseline);
+    expect((result as { refusal?: string }).refusal).toBe(changedStatus);
+    expect((result as { message?: string }).message).toBe(changedStatus);
+    const atom = atomOf(result.baseline, atomId);
+    expect(atom).toMatchObject({ element: "C", formalCharge: -1 });
+    expect(atom.labelLiteral).toBeUndefined();
+    expect(atom.markCharge).toBeUndefined();
+  });
+
+  it("closes an OH draft typed again over the carbon the refusal left at -1: OH at 0, the -1 removed", () => {
+    const first = session("ethane", "OH");
+    const refused = finishedAtomLabelDraft(withCharge(first.drafted, first.atomId, -1), first.state);
+    expect((refused as { refusal?: string }).refusal).toBe(changedStatus);
+    expect(atomOf(refused.baseline, first.atomId)).toMatchObject({ element: "C", formalCharge: -1 });
+    const { state, drafted, atomId } = session("ethane", "OH", refused.baseline);
+    expect(state.initialFormalCharge).toBe(-1);
+    expect(atomOf(drafted, atomId)).toMatchObject({ element: "OH", formalCharge: 0 });
+    const result = finishedAtomLabelDraft(drafted, state);
+    expect((result as { refusal?: string }).refusal).toBeUndefined();
+    expect(atomOf(result.document, atomId)).toMatchObject({ element: "OH", formalCharge: 0, labelLiteral: true });
+    expect(molecule(result.document).atoms).toHaveLength(2);
+    expect((result as { message?: string }).message).toBe("Relabeled OH: charge -1 removed");
+  });
+
+  it("closes an N draft (no charge set) over another edit's -1 without refusing, keeping that charge", () => {
+    const { state, drafted, atomId } = session("ring", "N");
+    expect(atomOf(drafted, atomId)).toMatchObject({ element: "N", formalCharge: 0 });
+    const current = withCharge(drafted, atomId, -1);
+    const result = finishedAtomLabelDraft(current, state);
+    expect((result as { refusal?: string }).refusal).toBeUndefined();
+    expect(atomOf(result.document, atomId)).toMatchObject({ element: "N", formalCharge: -1 });
   });
 });

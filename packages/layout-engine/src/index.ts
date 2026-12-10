@@ -160,14 +160,19 @@ export {
   nativeAtomMaxValence,
   nativeAtomValence,
   nativeElementWithChargeLabel,
+  nativeTypedChargedLabel,
+  type NativeTypedChargedLabel,
   nativeGroupLabelDisplay,
   nativeLabelGroupAttachment,
   type NativeLabelGroup,
   type NativeLabelGroupAttachment,
   nativeLabelReadingDependsOnBondSide,
   nativeRelabelElementAndCharge,
+  nativeTypedLabelIsAcylium,
+  nativeTypedLabelSetsCharge,
   nativeSingleHeavyElementLabelValence,
-  parseCondensedLabelFormula
+  parseCondensedLabelFormula,
+  TypedAcyliumLabel
 } from "./labelGrammar";
 
 export type LayoutCommandId =
@@ -4936,11 +4941,16 @@ function placeElectronMarkForAtom(
   return undefined;
 }
 
-/** The direct-edit catcher shares the symbol's frame and rotation, including its blank corners. */
+/**
+ * The direct-edit catcher shares the symbol's frame and rotation, including its blank corners.
+ * A charge glyph is always drawn upright (see `chargeMarkFragment`), so its catcher is upright
+ * too, whatever the frame's shape: a rotated box around a non-square frame would no longer
+ * cover the glyph the user sees.
+ */
 export function electronMarkHitCatcherAttributes(object: ElectronMarkObject) {
   return {
     x: object.x, y: object.y, width: object.width, height: object.height,
-    transform: rotationTransform(object)
+    transform: object.markKind === "charge" ? undefined : rotationTransform(object)
   };
 }
 
@@ -5053,7 +5063,15 @@ function chargeMarkFragment(object: ElectronMarkObject, layerIndex: number, scal
     "data-charge": sign * magnitude,
     "data-charge-style": circled ? "circled" : "plain",
     ...(object.radical === true ? { "data-charge-radical": "true" } : {}),
-    transform: rotationTransform(object)
+    // The stored rotation stays on the object (lone pairs need it), but a charge glyph is text-like:
+    // turned about 90 degrees a circled minus reads as a slashed circle. Keep it, and the dot beside
+    // a radical-ion sign, upright. The click area (electronMarkHitCatcherAttributes), the page-fit
+    // frame (objectFrameBoundsForPageFit), the Copy As crop, and the selection outline and handles
+    // stay upright too. Placement clearance and keep-out code still use the frame turned by the
+    // stored rotation: the drop/tool placement clearance and page clamp (electronMarkFrameHalfExtents),
+    // the style-preset label clearance (electronMarkCentreClearOfAtomLabel) and the valence-badge
+    // keep-out box (atomProblemBadgeCentre). For a square frame their turned box only grows around the
+    // upright one; for a non-square frame (imported or resized) it can leave out part of the upright frame.
   }), children);
 }
 
@@ -7478,8 +7496,21 @@ export function textAutoSizePageLimits(
   };
 }
 
-/** Exact rotated frame, without a circumscribed-circle overestimate near page edges. */
+/** Exact rotated frame, without a circumscribed-circle overestimate near page edges. A charge
+ * glyph is always drawn upright (`chargeMarkFragment`), so a charge mark is measured by its
+ * unturned frame, which also holds its drawn ink (`electronMarkInkBounds`): a radical ion's dot
+ * beside a 2+ or 3− is drawn past the frame. */
 export function objectFrameBoundsForPageFit(object: DocumentObject): LayoutBounds {
+  if (object.type !== "electron-mark" || object.markKind !== "charge") return rotatedObjectFrameBounds(object);
+  const frame = { x: object.x, y: object.y, width: object.width, height: object.height };
+  const ink = electronMarkInkBounds(object);
+  // A mark whose ink fits its frame keeps the upright frame box exactly, bit for bit.
+  if (ink.x >= frame.x && ink.y >= frame.y && ink.x + ink.width <= frame.x + frame.width &&
+    ink.y + ink.height <= frame.y + frame.height) return frame;
+  return unionLayoutBounds([frame, ink]) ?? frame;
+}
+
+function rotatedObjectFrameBounds(object: DocumentObject): LayoutBounds {
   const corners = [
     { x: object.x, y: object.y },
     { x: object.x + object.width, y: object.y },
@@ -10701,46 +10732,81 @@ export function electronMarkCarryMolecule(molecule: MoleculeObject): ElectronMar
 export type ElectronMarkInkShape = Pick<ElectronMarkObject, "id" | "markKind" | "x" | "y" | "width" | "height"> &
   Partial<Pick<ElectronMarkObject, "charge" | "chargeStyle" | "radical" | "style">>;
 
+/** The rendered charge mark a stored or partial mark draws, unturned. */
+function chargeMarkInkObject(mark: ElectronMarkInkShape): ElectronMarkObject {
+  return { type: "electron-mark", rotation: 0, style: {}, anchor: { kind: "point", point: { x: 0, y: 0 } }, ...mark } as ElectronMarkObject;
+}
+
 /**
- * How far an electron mark's ink reaches from its centre, as the page renderer draws it (it turns a
- * mark about that centre, so the reach is the same at any angle). A charge is measured on the very
- * fragments `chargeMarkFragment` builds for it: its circle to the circle's radius plus half its
- * stroke (a 2+ or 3− is drawn in a larger circle than a single charge), each round-capped bar to its
- * ends plus half its stroke, a radical ion's dot to its edge, and a numeral to the corner of its
- * sans-serif box (`sansSerifAdvanceEm`). A lone pair or radical dot keeps the footprint
- * `carriedElectronMarkInkRadius` gives its size.
+ * THE ink measure of a charge mark: every part `chargeMarkFragment` draws for it, read off those very
+ * fragments in the mark's own unturned frame, as discs whose union's every turned image holds the
+ * drawn ink. A circle is one disc of its radius plus half its stroke (a 2+ or 3− is drawn in a larger
+ * circle than a single charge); a round-capped bar is a disc of half its stroke at each end (the bar
+ * is the hull of those two); a radical ion's dot is its own disc; a numeral is its sans-serif box
+ * (`sansSerifAdvanceEm`, one em tall about its central baseline), as a disc of half its stroke at
+ * each corner. Every shape is convex and is the hull of its discs, so the reach from the centre and
+ * the page-axis box at any angle both come from the discs alone (`electronMarkInkRadius`,
+ * `electronMarkInkBounds`).
  */
-export function electronMarkInkRadius(mark: ElectronMarkInkShape): number {
-  if (mark.markKind !== "charge") return carriedElectronMarkInkRadius(mark);
-  const object = {
-    type: "electron-mark", rotation: 0, style: {}, anchor: { kind: "point", point: { x: 0, y: 0 } }, ...mark
-  } as ElectronMarkObject;
-  const centerX = mark.x + mark.width / 2;
-  const centerY = mark.y + mark.height / 2;
+function chargeMarkInkDiscs(object: ElectronMarkObject): { x: number; y: number; r: number }[] {
   const number = (value: PageSvgAttributeValue | undefined) => typeof value === "number" ? value : Number(value ?? 0);
-  let reach = 0;
+  const discs: { x: number; y: number; r: number }[] = [];
   const measure = (fragment: PageSvgFragment) => {
     if (fragment.kind !== "element") return;
     const attrs = fragment.attrs;
     const halfStroke = attrs.stroke !== undefined && attrs.stroke !== "none" ? number(attrs["stroke-width"]) / 2 : 0;
     if (fragment.tag === "circle") {
-      reach = Math.max(reach, Math.hypot(number(attrs.cx) - centerX, number(attrs.cy) - centerY) + number(attrs.r) + halfStroke);
+      discs.push({ x: number(attrs.cx), y: number(attrs.cy), r: number(attrs.r) + halfStroke });
     } else if (fragment.tag === "line") {
-      reach = Math.max(reach,
-        Math.hypot(number(attrs.x1) - centerX, number(attrs.y1) - centerY) + halfStroke,
-        Math.hypot(number(attrs.x2) - centerX, number(attrs.y2) - centerY) + halfStroke);
+      discs.push({ x: number(attrs.x1), y: number(attrs.y1), r: halfStroke }, { x: number(attrs.x2), y: number(attrs.y2), r: halfStroke });
     } else if (fragment.tag === "text") {
       const text = fragment.children.map(child => child.kind === "text" ? child.text : "").join("");
       const size = number(attrs["font-size"]);
       const width = [...text].reduce((sum, character) => sum + (sansSerifAdvanceEm[character] ?? 0.62), 0) * size;
-      const left = attrs["text-anchor"] === "middle" ? width / 2 : attrs["text-anchor"] === "end" ? width : 0;
-      const dx = Math.max(Math.abs(number(attrs.x) - left - centerX), Math.abs(number(attrs.x) - left + width - centerX));
-      reach = Math.max(reach, Math.hypot(dx, Math.abs(number(attrs.y) - centerY) + size / 2) + halfStroke);
+      const left = number(attrs.x) - (attrs["text-anchor"] === "middle" ? width / 2 : attrs["text-anchor"] === "end" ? width : 0);
+      const top = number(attrs.y) - size / 2;
+      for (const x of [left, left + width]) for (const y of [top, top + size]) discs.push({ x, y, r: halfStroke });
     }
     fragment.children.forEach(measure);
   };
   measure(chargeMarkFragment(object, 0, electronMarkUsesScaledGeometry(object)));
-  return reach;
+  return discs;
+}
+
+/**
+ * How far an electron mark's ink reaches from its centre, as the page renderer draws it (it turns a
+ * lone pair or radical dot about that centre and draws a charge upright, so the reach is the same at
+ * any stored rotation). A charge is measured on the ink of
+ * `chargeMarkInkDiscs`. A lone pair or radical dot keeps the footprint `carriedElectronMarkInkRadius`
+ * gives its size.
+ */
+export function electronMarkInkRadius(mark: ElectronMarkInkShape): number {
+  if (mark.markKind !== "charge") return carriedElectronMarkInkRadius(mark);
+  const centerX = mark.x + mark.width / 2;
+  const centerY = mark.y + mark.height / 2;
+  return chargeMarkInkDiscs(chargeMarkInkObject(mark))
+    .reduce((reach, disc) => Math.max(reach, Math.hypot(disc.x - centerX, disc.y - centerY) + disc.r), 0);
+}
+
+/**
+ * Page-axis box of an electron mark's drawn ink, as the renderer draws it. A charge glyph, sign and
+ * radical-ion dot alike, is always drawn upright (`chargeMarkFragment` sets no turn), so a charge is
+ * measured on `chargeMarkInkDiscs` unturned, whatever its stored rotation (a radical ion's dot beside
+ * a 2+ or 3− is drawn past the mark's frame; this box reaches it). A lone pair or radical dot is
+ * turned about the frame centre, and measured on the footprint `electronMarkInkRadius` gives it.
+ */
+export function electronMarkInkBounds(mark: ElectronMarkInkShape & { rotation?: number }): LayoutBounds {
+  const rotation = mark.markKind === "charge" ? 0 : mark.rotation ?? 0;
+  const frame = { x: mark.x, y: mark.y, width: mark.width, height: mark.height, rotation };
+  // Other marks' parts are drawn unturned inside the mark's group; the group's turn is applied here.
+  const discs = (mark.markKind === "charge" ? chargeMarkInkDiscs(chargeMarkInkObject(mark))
+    : [{ ...objectRotationCenter(frame), r: carriedElectronMarkInkRadius(mark) }])
+    .map(disc => ({ ...transformPointForObject(frame, disc), r: disc.r }));
+  const x = Math.min(...discs.map(disc => disc.x - disc.r));
+  const y = Math.min(...discs.map(disc => disc.y - disc.r));
+  return { x, y,
+    width: Math.max(...discs.map(disc => disc.x + disc.r)) - x,
+    height: Math.max(...discs.map(disc => disc.y + disc.r)) - y };
 }
 
 /** One mark a redrawn molecule carries: the stored mark (page frame) and the atom it follows. */

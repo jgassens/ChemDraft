@@ -300,7 +300,7 @@ export {
   elementSymbols,
   isMetalSymbol
 } from "./elements";
-export { isDativeBond, moleculeToMolfileV2000, moleculeToMolfileV3000, UnknownBondOrderError, type MolfileWriteOptions, type MolfileWriteResult } from "./molfile";
+export { isDativeBond, molfileWritableBonds, moleculeToMolfileV2000, moleculeToMolfileV3000, UnknownBondOrderError, type MolfileWriteOptions, type MolfileWriteResult } from "./molfile";
 
 export { bridgeBondIndices } from "./bondGraph";
 export { atomIgnoresStatedHydrogenCount, atomImpliedRadicalCount, moleculeRadicalCount, atomStatedHydrogenCount, atomWithIgnoredHydrogenCount, clearChangedAtomHydrogenHints,
