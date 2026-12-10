@@ -45,16 +45,15 @@ export const MAX_EMBEDDED_JPEG_PICTURE_CHARS = 20 * 1024 * 1024;
 
 /**
  * The most bytes the pictures of one import may take, together, to check: the PNG image data inflated
- * (each PNG's share is the size its IHDR gives, or what it actually inflated to when that is more;
- * inflating stops after the first 1 KiB slice of data that takes it past what is left, so it passes that
- * by at most `MAX_INFLATE_OVERSHOOT_BYTES`, and a PNG it stops for that is charged all it inflated; a PNG
- * whose inflating fails part way is charged its whole allowance, the size its IHDR gives plus the surplus
- * or what is left when that is less) and,
+ * (before each 1 KiB slice of a PNG's data is inflated, the most it can inflate to is reserved from what
+ * is left, and the slice is not inflated when that does not fit; after it, what it did not write is given
+ * back, unless inflating it failed; each PNG is charged at least the size its IHDR gives) and,
  * for each JPEG, its declared pixels (width × height × components; a JPEG is not decoded, but its share
  * is counted the same way). This bounds the work done when opening documents with many large pictures:
  * the document's limits bound each picture, not their total. A picture whose share would pass what is
  * left is not checked; it stays the placeholder box release keeps, and the import says how many did.
- * Ordinary figures stay far below it: a 4000 × 3000 RGB PNG takes about 34 MiB.
+ * The total never passes this budget. Ordinary figures stay far below it: a 4000 × 3000 RGB PNG takes
+ * about 34 MiB.
  */
 export const EMBEDDED_PICTURE_CHECK_BUDGET_BYTES = 256 * 1024 * 1024;
 
@@ -222,11 +221,11 @@ function overBudget(format: "PNG" | "JPEG", budget: EmbeddedPictureCheckBudget):
 /**
  * The PNG as it is, when `validatePngImage` passes it (chunk structure, MAX_IMAGE_SIDE, MAX_IMAGE_DECODED_BYTES)
  * and its image data is whole. Its share of `budget` is the size its IHDR gives its image data: when that
- * is more than is left, nothing is inflated; otherwise it is charged, whether the data then passes or not,
- * and inflating stops after the first slice that passes what was left: such a picture is charged what it
- * inflated, which is more than was left. When inflating fails part way (damaged deflate data, a bad filter
- * byte, a stored block whose NLEN does not match), it is charged its whole allowance: the size its IHDR
- * gives plus the surplus, or all that was left when that is less.
+ * is more than is left, nothing is inflated; otherwise it is charged, whether the data then passes or not.
+ * Inflating reserves each slice's most output from `budget` first and stops before a slice whose
+ * reservation does not fit (the picture then stays a placeholder box, as one over the budget); a slice
+ * whose inflating fails keeps its whole reservation (`InflateAllowance`). The picture is charged what the
+ * slices took, or the size its IHDR gives when that is more.
  */
 function pngPicture(bytes: Uint8Array, budget: EmbeddedPictureCheckBudget): ReadPicture | { reason: string } {
   const result = validatePngImage(bytes);
@@ -234,10 +233,13 @@ function pngPicture(bytes: Uint8Array, budget: EmbeddedPictureCheckBudget): Read
   // Undefined only for an IHDR `pngImageDataReason` refuses before it inflates anything.
   const expected = pngExpectedImageDataBytes(bytes) ?? 0;
   if (expected > budget.remaining) return overBudget("PNG", budget);
-  // Only after the picture limits: the image data is inflated, up to the size its header gives.
-  const allowance: InflateAllowance = { limit: budget.remaining, inflated: 0, stopped: false };
+  // Only after the picture limits: the image data is inflated, up to the size its header gives, each
+  // slice reserved from `budget` before it is inflated.
+  const before = budget.remaining;
+  const allowance: InflateAllowance = { budget, inflated: 0, stopped: false };
   const damage = pngImageDataReason(bytes, allowance);
-  budget.remaining = Math.max(0, budget.remaining - Math.max(expected, allowance.inflated));
+  // At least the size its header gives, which was left before it was checked: never below zero.
+  budget.remaining = Math.min(budget.remaining, before - expected);
   if (allowance.stopped) return overBudget("PNG", budget);
   if (damage) return { reason: `its PNG data cannot be shown (${damage})` };
   const info = result.info;

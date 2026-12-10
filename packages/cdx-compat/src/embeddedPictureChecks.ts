@@ -16,15 +16,16 @@
  * implies (width, height, bit depth, colour type and interlace), with no more than the 64 KiB of surplus
  * some encoders write and the drop path accepts. The data goes to the inflater `INFLATE_SLICE_BYTES` at
  * a time and inflating stops at the first slice that takes it past that size, so it produces at most
- * `MAX_INFLATE_OVERSHOOT_BYTES` more. The stream's end is found by inflating it, not taken from the last
- * four bytes of the data; bytes after the Adler-32 are accepted, as libpng accepts them.
- * `pngExpectedImageDataBytes` gives that size from the header alone, so a caller can bound the work
- * before any inflating, and an `InflateAllowance` stops inflating the same way at a given number of
- * bytes. Pixel data is not decoded: an indexed PNG whose pixels name a palette entry the PLTE chunk does
- * not have is not detected. fflate does not refuse everything zlib refuses (an incomplete or
- * over-subscribed Huffman code, say); such data is still refused when its Adler-32, size or a filter byte
- * is wrong, but a PNG like that whose rows, filter bytes and Adler-32 are all intact is shown (a known
- * limitation; no check is added for it).
+ * `MAX_INFLATE_OVERSHOOT_BYTES` more. With an `InflateAllowance`, each slice first reserves the most it
+ * can inflate to (`sliceReservation`) from a budget, and is not inflated when that does not fit. The
+ * stream's end is found by inflating it, not taken from the last four bytes of the data; bytes after the
+ * Adler-32 are accepted, as libpng accepts them. `pngExpectedImageDataBytes` gives that size from the
+ * header alone, so a caller can bound the work before any inflating. Pixel data is not decoded: an
+ * indexed PNG whose pixels name a palette entry the PLTE chunk does not have is not detected. fflate may
+ * accept some data zlib refuses (some incomplete Huffman codes, say; zlib itself accepts a few, such as a
+ * single one-bit code); such data is still refused when its Adler-32, size or a filter byte is wrong, but
+ * a PNG like that whose rows, filter bytes and Adler-32 are all intact is shown (a known limitation; no
+ * check is added for it).
  *
  * JPEG: over the segments release's reader walks (`readKeepableJpegSource`): one frame header whose
  * length matches its component count; quantization and Huffman table segments that parse whole, each
@@ -43,7 +44,7 @@ import { Inflate } from "fflate";
 
 /** Some encoders write a little more image data than the picture uses; decoders, and the drop path, accept it. */
 export const PNG_SURPLUS_IMAGE_DATA_BYTES = 64 * 1024;
-/** A PNG's image data goes to the inflater this many bytes at a time; inflating stops after the first slice that passes the allowance. */
+/** A PNG's image data goes to the inflater this many bytes at a time; inflating stops after the first slice that passes the size its IHDR gives and the surplus. */
 export const INFLATE_SLICE_BYTES = 1024;
 /**
  * The most bytes one byte of deflate data can inflate to with fflate: a copy of 261 bytes coded in two
@@ -55,14 +56,22 @@ export const MAX_DEFLATE_EXPANSION = 4 * 261;
 /** The longest stored (uncompressed) deflate block. fflate waits for a stored block whole, then writes it in one go. */
 const MAX_STORED_BLOCK_BYTES = 0xffff;
 /**
- * The most bytes inflating a PNG's image data may produce past its allowance (the size its IHDR gives
- * plus `PNG_SURPLUS_IMAGE_DATA_BYTES`, or what an `InflateAllowance` leaves, whichever is less): what one
- * slice can inflate to, `INFLATE_SLICE_BYTES` × `MAX_DEFLATE_EXPANSION` (about 1 MiB), and the one stored
- * block a slice can complete. Inflating is checked after each slice, so the slice that passes the
- * allowance is the last; what the input held back from earlier slices is either part of a stored block
- * (at most 65,535 bytes) or less than one code (at most 261 bytes), never both.
+ * The most bytes one push of `length` bytes of deflate data can make fflate write: each byte at most
+ * `MAX_DEFLATE_EXPANSION`, and the one stored block the push can complete. What the input held back from
+ * earlier pushes is either part of a stored block (at most 65,535 bytes, which fflate writes only once it
+ * has it whole) or less than one code (at most 261 bytes), never both. This is what each push reserves
+ * from an `InflateAllowance`'s budget.
  */
-export const MAX_INFLATE_OVERSHOOT_BYTES = INFLATE_SLICE_BYTES * MAX_DEFLATE_EXPANSION + MAX_STORED_BLOCK_BYTES;
+export function sliceReservation(length: number): number {
+  return length * MAX_DEFLATE_EXPANSION + MAX_STORED_BLOCK_BYTES;
+}
+
+/**
+ * The most bytes inflating a PNG's image data may produce past the size its IHDR gives plus
+ * `PNG_SURPLUS_IMAGE_DATA_BYTES`: what one whole slice can make fflate write (`sliceReservation`), about
+ * 1.1 MiB. Inflating is checked after each slice, so the slice that passes that size is the last.
+ */
+export const MAX_INFLATE_OVERSHOOT_BYTES = sliceReservation(INFLATE_SLICE_BYTES);
 
 const PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
 /** Bit depths each colour type allows (PNG specification, table 11.1). */
@@ -99,7 +108,8 @@ class UnknownInflater extends Error {}
 
 /**
  * Why a PNG's image data cannot be drawn as it stands, or undefined when it is whole. Never throws.
- * With an `allowance`, inflating stops after the first slice that takes it past `allowance.limit` bytes.
+ * With an `allowance`, each slice of image data is reserved from its budget before it is inflated, and
+ * inflating stops before a slice whose reservation does not fit (see `InflateAllowance`).
  */
 export function pngImageDataReason(bytes: Uint8Array, allowance?: InflateAllowance): string | undefined {
   if (bytes.length < 8 || !PNG_SIGNATURE.every((value, index) => bytes[index] === value)) return "it is not a PNG";
@@ -221,16 +231,16 @@ export function pngExpectedImageDataBytes(bytes: Uint8Array): number | undefined
 }
 
 /**
- * The most a PNG's image data may inflate to while it is checked, and what checking it did: `inflated`
- * is set to the bytes it inflated, and `stopped` to true when inflating stopped because it passed `limit`
- * (the reason then says so; `inflated` is then more than `limit`, by at most `MAX_INFLATE_OVERSHOOT_BYTES`).
- * When inflating fails (damaged deflate data, a bad filter byte or a stored block whose NLEN does not
- * match), `inflated` is set to the whole allowance: the size IHDR gives plus `PNG_SURPLUS_IMAGE_DATA_BYTES`,
- * or `limit` when that is less (or what was inflated, when that is more): part of the work a failure did
- * may not have been counted, so it is charged the most it was allowed.
+ * The budget a PNG's image data is inflated against, and what checking it did. Before each slice is handed
+ * to the inflater, the most it can inflate to (`sliceReservation`) is taken from `budget.remaining`; when
+ * that does not fit, the slice is not inflated and `stopped` is set to true (the reason then says so).
+ * After the push, what it did not write is given back; a push that throws keeps its whole reservation, so
+ * output written and never handed over (a stored block is copied before its NLEN is checked) is still
+ * paid for. `budget.remaining` therefore never goes below zero, and the work done never passes what was
+ * taken from it. `inflated` is set to the bytes handed over.
  */
 export interface InflateAllowance {
-  limit: number;
+  budget: { remaining: number };
   inflated: number;
   stopped: boolean;
 }
@@ -257,11 +267,11 @@ interface InflateState {
  * Inflates the IDAT data once, keeping none of it, and checks its zlib header, its size, its filter
  * bytes, the NLEN of each stored block and the Adler-32 that follows the deflate stream. The IDAT
  * chunks' data is inflated as one run of bytes, however many chunks it is split into, handed to the
- * inflater `INFLATE_SLICE_BYTES` at a time; after each slice what it inflated to is added up, and
- * inflating stops at the first slice that takes it past what is allowed (the size IHDR gives and the
- * surplus, or the allowance when that is less). The stream's end is where inflating it ends (its final
- * block), wherever that falls in the data; the Adler-32 is the four bytes after it, and any bytes after
- * those are accepted (libpng reads past them too).
+ * inflater `INFLATE_SLICE_BYTES` at a time, each slice reserved from the allowance's budget first (see
+ * `InflateAllowance`); after each slice what it inflated to is added up, and inflating stops at the first
+ * slice that takes it past the size IHDR gives and the surplus. The stream's end is where inflating it
+ * ends (its final block), wherever that falls in the data; the Adler-32 is the four bytes after it, and
+ * any bytes after those are accepted (libpng reads past them too).
  */
 function imageDataReason(
   data: readonly Uint8Array[], passes: ReadonlyArray<{ rows: number; stride: number }>, expected: number, allowance: InflateAllowance | undefined
@@ -275,23 +285,27 @@ function imageDataReason(
     return "its image data is damaged (it does not start with a zlib header PNG allows)";
   }
   const maxOutput = expected + PNG_SURPLUS_IMAGE_DATA_BYTES;
-  // The allowance, when it is less than the header's size and the surplus, is what stops inflating.
-  const budgetBinds = allowance !== undefined && allowance.limit < maxOutput;
-  const limit = budgetBinds ? allowance.limit : maxOutput;
   let adlerA = 1;
   let adlerB = 0;
   let pass = 0;
   let rowsLeft = passes[0]?.rows ?? 0;
   let rowStart = 0;
   let total = 0;
+  /** What is left of the reservation made for the push under way. */
+  let reserved = 0;
   /** Whether fflate is inflating (rather than tidying up after it): only then do its state writes say where blocks end. */
   let inflating = false;
   const inflater = new Inflate((piece: Uint8Array) => {
     inflating = false;
+    if (allowance) {
+      // A push never writes more than it reserved, unless fflate is not the inflater this was written for.
+      if (piece.length > reserved) throw new UnknownInflater();
+      reserved -= piece.length;
+    }
     const offset = total;
     total += piece.length;
     if (allowance) allowance.inflated = total;
-    if (total > limit) throw new OverAllowance();
+    if (total > maxOutput) throw new OverAllowance();
     while (pass < passes.length && rowStart < total) {
       if (piece[rowStart - offset]! > 4) throw new BadFilter();
       rowStart += passes[pass]!.stride;
@@ -337,20 +351,23 @@ function imageDataReason(
   try {
     while (pushed < deflate.length && !ended()) {
       const slice = deflate.subarray(pushed, Math.min(deflate.length, pushed + INFLATE_SLICE_BYTES));
+      if (allowance) {
+        const reservation = sliceReservation(slice.length);
+        if (reservation > allowance.budget.remaining) {
+          allowance.stopped = true;
+          return `its image data could inflate to more than the ${allowance.budget.remaining} bytes left to check it with`;
+        }
+        allowance.budget.remaining -= reservation;
+        reserved = reservation;
+      }
       pushed += slice.length;
       inflater.push(slice, false);
+      // Give back what the push did not write. A push that throws keeps its whole reservation.
+      if (allowance) allowance.budget.remaining += reserved;
+      reserved = 0;
     }
   } catch (error) {
-    // Only output handed to the callback above is counted, and a push can write output and then throw
-    // (a stored block is copied before its NLEN is checked), so a throw charges the whole allowance: what
-    // was inflated, or the limit when that is more. The push that threw produced at most one slice's
-    // worth past what was counted, so the work done stays within the limit plus `MAX_INFLATE_OVERSHOOT_BYTES`.
-    if (allowance) allowance.inflated = Math.max(total, limit);
-    if (error instanceof OverAllowance) {
-      if (!budgetBinds) return `its image data inflates to more than the ${expected} bytes its header gives`;
-      allowance!.stopped = true;
-      return `its image data inflates to more than the ${allowance!.limit} bytes left to check it with`;
-    }
+    if (error instanceof OverAllowance) return `its image data inflates to more than the ${expected} bytes its header gives`;
     if (error instanceof BadFilter) return "its image data is damaged (a row has no valid filter byte)";
     if (error instanceof BadStoredLength) return "its image data is damaged (its deflate data has a stored block's length and its check (NLEN) do not match)";
     if (error instanceof UnknownInflater) return "its image data could not be checked (the inflater is not the one this was written for)";

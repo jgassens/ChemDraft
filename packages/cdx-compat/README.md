@@ -322,13 +322,13 @@ filter bytes, a zlib header PNG allows and the Adler-32 found where the deflate 
 are accepted, as libpng accepts them). The image data goes to the inflater 1 KiB at a time, and inflating
 stops after the first 1 KiB that takes it past that size. One 1 KiB slice can inflate to about 1 MiB, so a
 picture may inflate up to `MAX_INFLATE_OVERSHOOT_BYTES` (1 KiB × 1044, plus one stored block of at most
-65,535 bytes) more than it is allowed before it is stopped.
+65,535 bytes) more than that size before it is stopped.
 
-Known limitation: fflate does not refuse everything zlib refuses. It can accept a dynamic block whose
-Huffman code is incomplete (its code lengths do not fill the code space), which zlib refuses. No check is
-added for this. Such data is still refused when its size, a filter byte or its Adler-32 is wrong, but a PNG
-like that whose rows, filter bytes and Adler-32 are all intact is shown, even though zlib-based viewers
-may refuse it.
+Known limitation: fflate may accept some incomplete Huffman codes (code lengths that do not fill the code
+space) that zlib refuses. zlib itself accepts a few incomplete codes, such as a single one-bit code. No
+check is added for this. Such data is still refused when its size, a filter byte or its Adler-32 is wrong,
+but a PNG like that whose rows, filter bytes and Adler-32 are all intact is shown, even though zlib-based
+viewers may refuse it.
 
 PNG pixel data is not decoded: an indexed PNG whose pixels name a palette entry its PLTE chunk does not
 have is not detected. A
@@ -341,19 +341,15 @@ with their extra bits). JPEG scan data is not decoded: a JPEG whose compressed d
 partly.
 
 One budget per import (`EMBEDDED_PICTURE_CHECK_BUDGET_BYTES`, 256 MiB) limits the work of checking all of
-a document's pictures. It counts two things: the bytes PNG image data inflates to, and each JPEG's declared
-width × height × components (a JPEG is not decoded; its declared size is charged instead). A PNG is charged
-the size its IHDR gives its image data, or what it actually inflated to when that is more. A picture whose
-charge would pass what is left is not checked. Each PNG has its own allowance: the size its IHDR gives plus
-the 64 KiB surplus, or what is left of the budget when that is less. Inflating a PNG stops after the first
-1 KiB slice that takes it past its allowance, so it can pass its allowance only by that one slice's output
-(at most `MAX_INFLATE_OVERSHOOT_BYTES`). A picture that passes its allowance is refused and charged what it
-inflated. A picture whose inflating fails part way (damaged deflate data, a bad filter byte, a stored block
-whose NLEN does not match) is refused and charged its whole allowance, since part of the work it did may
-not have been counted. Either way, later pictures can still use what is left of the budget. Only a picture
-that uses up the whole budget leaves nothing for later pictures, and then the total inflated can pass
-256 MiB by at most that one slice's output. The budget
-does not count reading the compressed data: walking PNG chunks and checking their CRCs, setting up Huffman
+a document's pictures, and that work never exceeds 256 MiB. It counts two things: the bytes PNG image data
+inflates to, and each JPEG's declared width × height × components (a JPEG is not decoded; its declared size
+is charged instead). Before each 1 KiB slice of PNG data is inflated, the most it can inflate to (at most
+`MAX_INFLATE_OVERSHOOT_BYTES`, about 1.1 MiB) is reserved from the budget, and the unused part is given back
+afterwards unless inflating the slice failed. A slice whose reservation does not fit in what is left is not
+inflated, and its picture stays a placeholder, as a picture over the budget does. A PNG is charged what
+its slices took, or the size its IHDR gives its image data when that is more; a picture whose IHDR size is
+more than is left is not checked. A PNG is also refused once it inflates past the size its IHDR gives plus
+the 64 KiB surplus. The budget does not count reading the compressed data: walking PNG chunks and checking their CRCs, setting up Huffman
 tables, and walking a JPEG's markers and scan data. That work grows with the size of the file, not of the
 picture, and the 64 MB limit on the files ChemDraft opens bounds it.
 
