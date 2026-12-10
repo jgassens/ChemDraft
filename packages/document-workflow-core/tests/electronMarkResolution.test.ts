@@ -4,6 +4,7 @@ import { nativeRadicalPlacementPointForAtom } from "@chemdraft/layout-engine";
 import {
   ELECTRON_MARK_ADDED_CODE,
   ELECTRON_MARK_UNATTACHED_CODE,
+  MAX_DRAWN_RADICAL_MARKS_PER_ATOM,
   resolveElectronMarkOwners,
   resolveElectronMarkOwnersInDocument
 } from "../src";
@@ -114,6 +115,38 @@ describe("resolveElectronMarkOwners", () => {
     expect(nativeRadicalPlacementPointForAtom(host, "r", page.objects, page.width, page.height)).toBeUndefined();
     const drawn = resolveElectronMarkOwners(page).page.objects.find(object => object.id === "R_r_radical_1");
     expect(drawn && { x: drawn.x + drawn.width / 2, y: drawn.y + drawn.height / 2 }).toEqual({ x: 20, y: 20 });
+  });
+
+  const withRadicals = (markRadicals: number): DocumentPage => {
+    const { page } = electronMarkResolutionCases().find(candidate => candidate.id === "added-radical")!;
+    return {
+      ...page,
+      objects: page.objects.map(object => object.type === "molecule"
+        ? { ...object, atoms: object.atoms.map(atom => atom.id === "c" ? { ...atom, markRadicals } : atom) }
+        : object)
+    };
+  };
+  const radicalMarks = (page: DocumentPage) =>
+    page.objects.filter(object => object.type === "electron-mark" && object.markKind === "radical-dot");
+
+  it("draws at most four radical marks per atom and reports the rest once", () => {
+    const page = withRadicals(1_000_000_000);
+    const result = resolveElectronMarkOwners(page);
+    expect(radicalMarks(result.page)).toHaveLength(MAX_DRAWN_RADICAL_MARKS_PER_ATOM);
+    const skipped = result.warnings.filter(warning => warning.code === ELECTRON_MARK_UNATTACHED_CODE);
+    expect(skipped).toHaveLength(1);
+    expect(skipped[0]!.message).toContain("atom \"c\" of molecule \"A\"");
+    expect(skipped[0]!.message).toContain("999999996 unpaired electrons");
+    expect(skipped[0]!.message).toContain("The molecule keeps its saved chemistry.");
+    expect(storedAtomFields(result.page)).toEqual(storedAtomFields(page));
+  });
+
+  it("leaves small radical counts unchanged", () => {
+    for (const count of [1, 2, 3, 4]) {
+      const result = resolveElectronMarkOwners(withRadicals(count));
+      expect(radicalMarks(result.page)).toHaveLength(count);
+      expect(result.warnings.filter(warning => warning.code === ELECTRON_MARK_UNATTACHED_CODE)).toHaveLength(0);
+    }
   });
 
   it("leaves an all-unsupported page by reference", () => {
