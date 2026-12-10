@@ -93,6 +93,29 @@ function controls(document: ChemDraftDocument, arrowId: string) {
   return arrow.controlPoints;
 }
 
+function chemistrySnapshot(document: ChemDraftDocument) {
+  const objects = document.pages.flatMap(page => page.objects);
+  const molecules = objects.filter((object): object is MoleculeObject => object.type === "molecule");
+  return {
+    objectIds: objects.map(object => object.id).sort(),
+    molecules: molecules.sort((a, b) => a.id.localeCompare(b.id)).map(molecule => ({
+      id: molecule.id,
+      atomCount: molecule.atoms.length,
+      bondCount: molecule.bonds.length,
+      atoms: [...molecule.atoms].sort((a, b) => a.id.localeCompare(b.id)).map(atom => ({
+        id: atom.id,
+        element: atom.element,
+        formalCharge: atom.formalCharge,
+        markRadicals: atom.markRadicals ?? 0
+      })),
+      bonds: [...molecule.bonds].sort((a, b) => a.id.localeCompare(b.id)).map(bond => ({
+        id: bond.id,
+        order: bond.order
+      }))
+    }))
+  };
+}
+
 describe("mechanismHandleSession", () => {
   it("start ignores a press of another button", () => {
     const fixture = arrowFixture();
@@ -151,6 +174,7 @@ describe("mechanismHandleSession", () => {
 
   it("move installs the moved control point without recording", () => {
     const fixture = arrowFixture();
+    const before = structuredClone(fixture.document);
     const host = stubHost(fixture.document);
     const binding = stubBinding();
     arm(host, fixture);
@@ -162,6 +186,7 @@ describe("mechanismHandleSession", () => {
     const moved = update(fixture.document);
     expect(moved).not.toBe(fixture.document);
     expect(controls(moved, fixture.arrowId)).toEqual([fixture.P0, { x: 300, y: 90 }]);
+    expect(chemistrySnapshot(moved)).toEqual(chemistrySnapshot(before));
     expect(moved).toEqual(applyMechanismArrowControlPoint(fixture.document, fixture.arrowId, 1, { x: 300, y: 90 }));
     expect(host.commitDocumentHistoryFrom).not.toHaveBeenCalled();
     expectBindingUnused(binding);
@@ -169,18 +194,23 @@ describe("mechanismHandleSession", () => {
 
   it("end commits a changed drawing once with the status Adjusted electron push arrow", () => {
     const fixture = arrowFixture();
+    const before = structuredClone(fixture.document);
     const host = stubHost(fixture.document);
     const binding = stubBinding();
     arm(host, fixture);
     const moved = applyMechanismArrowControlPoint(fixture.document, fixture.arrowId, 1, { x: 300, y: 90 });
     expect(moved).not.toBe(fixture.document);
     expect(controls(moved, fixture.arrowId)).toEqual([fixture.P0, { x: 300, y: 90 }]);
+    expect(chemistrySnapshot(moved)).toEqual(chemistrySnapshot(before));
     host.documentRef.current = moved;
 
     mechanismHandleDragEnd(host, binding, stubEvent());
 
     expect(host.commitDocumentHistoryFrom).toHaveBeenCalledOnce();
     expect(host.commitDocumentHistoryFrom).toHaveBeenCalledWith(fixture.document, host.documentRef.current);
+    const [startDocument, presentDocument] = host.commitDocumentHistoryFrom.mock.calls[0]!;
+    expect(startDocument).toBe(fixture.document);
+    expect(presentDocument).toBe(host.documentRef.current);
     expect(host.setStatus).toHaveBeenCalledOnce();
     expect(host.setStatus).toHaveBeenCalledWith("Adjusted electron push arrow");
     expect(host.commitDocumentHistoryFrom.mock.invocationCallOrder[0]!).toBeLessThan(host.setStatus.mock.invocationCallOrder[0]!);
