@@ -508,6 +508,27 @@ describe("dropping picture files on the document window", { timeout: 3 * DROP_WA
       expect(tabs()).toHaveLength(2);
     });
 
+    it("reports a browser file's name whole when it is already open, backslash included", async () => {
+      await mount();
+      const backslashed = () => dropFile("a\\b.chemdraft", new TextEncoder().encode(serializeDocument(createPhase4Document("Slashed"))));
+      await browserDrop([backslashed()]);
+      await eventually(() => expect(snapshot().title).toBe("Slashed"));
+      await command("document.new");
+      await eventually(() => expect(tabs()).toHaveLength(2));
+      await browserDrop([backslashed()]);
+      await eventually(() => expect(status()).toBe("a\\b.chemdraft is already open"));
+    });
+
+    it("keeps an already-open document's status beside a failed file's summary", async () => {
+      await mount();
+      await browserDrop([documentFile("Kept")]);
+      await eventually(() => expect(snapshot().title).toBe("Kept"));
+      await command("document.new");
+      await eventually(() => expect(tabs()).toHaveLength(2));
+      await browserDrop([documentFile("Kept"), dropFile("broken.chemdraft", new TextEncoder().encode("not a document"))]);
+      await eventually(() => expect(status()).toMatch(/^Kept\.chemdraft is already open; Opened 1 of 2 files\. Could not open broken\.chemdraft: /));
+    });
+
     it("switches to a dropped document that is already open and says so", async () => {
       await mount();
       await browserDrop([documentFile("Kept")]);
