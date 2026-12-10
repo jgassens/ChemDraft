@@ -4,7 +4,7 @@ import { MAX_OPEN_DOCUMENT_BYTES } from "../../documentText";
 import {
   assertDocumentSaveReopenable, documentSaveTooLargeMessage, exportResultByteLength, formatSaveMegabytes, utf8ByteLength
 } from "../../documentSaveSize";
-import { downloadExportResult, writeNativeExportResult } from "./nativeFiles";
+import { downloadExportResult, writeNativeExportResult, writeNativeTextFile } from "./nativeFiles";
 
 const fs = vi.hoisted(() => ({ writeTextFile: vi.fn(async () => {}), writeFile: vi.fn(async () => {}) }));
 vi.mock("@tauri-apps/plugin-fs", () => fs);
@@ -91,6 +91,35 @@ describe("writers refuse an oversized document save before writing", () => {
     expect(fs.writeTextFile).toHaveBeenCalledTimes(2);
     expect(fs.writeFile).toHaveBeenCalledTimes(2);
     expect(fs.writeFile).toHaveBeenLastCalledWith("/d/export.png", expect.any(Uint8Array), { createNew: true });
+  });
+
+  describe("at the real 64 MB limit, only the mark decides", () => {
+    const overText = () => "a".repeat(MAX_OPEN_DOCUMENT_BYTES + 1);
+
+    it("writes an unmarked text result over the limit", async () => {
+      await writeNativeExportResult("/d/export.svg", textSave(overText()));
+      // Compared by length and path only: a failing matcher would print 64 MB of text.
+      const [path, contents] = fs.writeTextFile.mock.calls[0] as unknown as [string, string];
+      expect(fs.writeTextFile).toHaveBeenCalledTimes(1);
+      expect(path).toBe("/d/export.svg");
+      expect(contents.length).toBe(MAX_OPEN_DOCUMENT_BYTES + 1);
+    });
+
+    it("refuses the same text when it carries the mark, before writing", async () => {
+      await expect(writeNativeExportResult("/d/big.chemdraft", textSave(overText(), MAX_OPEN_DOCUMENT_BYTES)))
+        .rejects.toThrow(/^This drawing would save as 64\.1 MB, over the 64 MB limit ChemDraft can open/);
+      expect(fs.writeTextFile).not.toHaveBeenCalled();
+    });
+
+    it("writes an unmarked binary export over the limit", async () => {
+      await writeNativeExportResult("/d/export.png", binarySave(MAX_OPEN_DOCUMENT_BYTES + 1));
+      expect(fs.writeFile).toHaveBeenCalledTimes(1);
+    });
+
+    it("writes kept session drawings (writeNativeTextFile) of any size", async () => {
+      await writeNativeTextFile("/d/Kept drawing 1.chemdraft", overText());
+      expect(fs.writeTextFile).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe("web download", () => {
