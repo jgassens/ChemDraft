@@ -165,6 +165,13 @@ function mergeSourceAtom(copy: CdxElement, generated: CdxElement, atom: Molecule
   if (current.hydrogenCount !== original.hydrogenCount) set("NumHydrogens", generated.attrs.NumHydrogens);
   const isotope = (state: typeof current) => state.element === "D" ? 2 : state.element === "T" ? 3 : state.isotope;
   if (isotope(current) !== isotope(original)) set("Isotope", generated.attrs.Isotope);
+  if (cdxmlNodeIsIsotopicElement(record.source.attrs) && !cdxmlNodeIsIsotopicElement(copy.attrs)) {
+    // The source node was read as an element only because it stated an isotope. Without that
+    // isotope its kept Nickname kind and text would reopen as a literal label, so write the live node.
+    for (const key of ["NodeType", "GenericNickname", "Element"]) set(key, generated.attrs[key]);
+    copy.kids = [...copy.kids.filter(child => child.name !== "t" && child.name !== "fragment"),
+      ...generated.kids.filter(child => child.name === "t")];
+  }
   if (current.element !== original.element) {
     // A literal's element field IS its label. Its source Element is independent wrapper data.
     if (!current.labelLiteral) set("Element", generated.attrs.Element ?? "6");
