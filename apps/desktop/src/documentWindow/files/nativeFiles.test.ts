@@ -104,6 +104,13 @@ describe("writers refuse an oversized document save before writing", () => {
       new Error("CDX export failed: something else"), "Invalid string length", undefined]) {
       expect(isDocumentSaveSizeError(error), String(error)).toBe(false);
     }
+    // Unrelated errors that only contain one of the engines' phrases are not size failures.
+    for (const message of ["Unexpected invalid array length in plugin metadata", "Invalid string length in field x", "Invalid typed array length: abc",
+      "invalid string length", "Array buffer allocation failed for preview", "Out of memory in worker"]) {
+      expect(isDocumentSaveSizeError(new RangeError(message)), message).toBe(false);
+    }
+    expect(isDocumentSaveSizeError(Object.assign(new Error("allocation size overflow in parser"), { name: "InternalError" }))).toBe(false);
+    expect(isDocumentSaveSizeError(new Error("CDX export failed: file exceeds the 64 MB size limit (detail)"))).toBe(false);
   });
 
   it("writes a document save at the limit, and ordinary exports of any size", async () => {

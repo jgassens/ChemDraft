@@ -69,11 +69,14 @@ export function documentSaveTooLargeMessage(bytes: number | undefined, limitByte
  */
 export function isDocumentSaveSizeError(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
-  if (/^CDX export failed: file exceeds the 64 MB size limit/.test(error.message)) return true;
-  if (error instanceof RangeError || error.name === "InternalError") {
-    return /invalid (string|array|typed array) length|array buffer allocation failed|out of memory|allocation size overflow/i
+  // Whole-message matches only: an unrelated error that merely mentions one of these phrases is not
+  // a size failure.
+  if (error.message === "CDX export failed: file exceeds the 64 MB size limit") return true;
+  if (error instanceof RangeError) {
+    return /^(Invalid (string|array) length|Invalid typed array length(: \d+)?|Array buffer allocation failed|Out of memory)$/
       .test(error.message);
   }
+  if (error.name === "InternalError") return error.message === "allocation size overflow";
   return false;
 }
 
