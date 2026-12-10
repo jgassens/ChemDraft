@@ -7,7 +7,8 @@ import {
 } from "@chemdraft/chem-core";
 import { nativeSingleBondGraphMetadata, nativeSingleBondGraphSmiles } from "@chemdraft/document-workflow-core";
 import {
-  applyNativeMoleculeDeleteTarget, applyNativeMoleculePartDeleteTargets, deleteSelectedDocumentObjects, normalizeCommittedDocument
+  applyNativeMoleculeDeleteTarget, applyNativeMoleculePartDeleteTargets, deleteSelectedDocumentObjects, normalizeCommittedDocument,
+  selectDocumentObjects
 } from "./documentWorkflow";
 import { applyEraserSweep } from "./documentWindow/selection/regionSelection";
 import { electronMarkOwnerKeys, removedElectronMarks } from "./electronMarkDeleteScope";
@@ -107,5 +108,61 @@ describe("electronMarkOwnerKeys", () => {
     expect(electronMarkOwnerKeys(before, markOnly)).toStrictEqual([{ pageId: before.pages[0]!.id, moleculeId: "A" }]);
     expect(electronMarkOwnerKeys(before, deleteSelectedDocumentObjects(before, ["A"]))).toStrictEqual([]);
     expect(electronMarkOwnerKeys(before, deleteSelectedDocumentObjects(before, ["free"]))).toStrictEqual([]);
+  });
+});
+
+describe("a delete on one page never changes another page", () => {
+  // Isolated N+ molecules: A on page 1 and B on page 2, each with an attached + whose id is "plus".
+  const nOf = (moleculeId: string): MoleculeObject => molecule(moleculeId, [{ id: "n", element: "N", x: 200, y: 200, formalCharge: 1, markCharge: 1 }], []);
+  const plusOn = (moleculeId: string) => mark("plus", { x: 212, y: 190 }, { anchor: { kind: "atom", objectId: moleculeId, atomId: "n" } });
+  function twoPages(): ChemDraftDocument {
+    const first = page([nOf("A"), plusOn("A")]);
+    const second = page([nOf("B"), plusOn("B")]).pages[0]!;
+    const document = { ...first, pages: [first.pages[0]!, { ...second, id: "page-2" }] };
+    return selectDocumentObjects(normalizeCommittedDocument(document), "page-2", ["B"]);
+  }
+  const moleculeOn = (document: ChemDraftDocument, pageIndex: number, id: string) =>
+    document.pages[pageIndex]!.objects.find(object => object.id === id && object.type === "molecule") as MoleculeObject | undefined;
+  const marksOn = (document: ChemDraftDocument, pageIndex: number) =>
+    document.pages[pageIndex]!.objects.filter((object): object is ElectronMarkObject => object.type === "electron-mark");
+
+  it("selecting B on page 2 and deleting it leaves page 1 as it was and page 2's + in place", () => {
+    const before = twoPages();
+    expect(moleculeOn(before, 0, "A")!.atoms[0]).toMatchObject({ formalCharge: 1, markCharge: 1 });
+    expect(moleculeOn(before, 1, "B")!.atoms[0]).toMatchObject({ formalCharge: 1, markCharge: 1 });
+    const after = deleteSelectedDocumentObjects(before);
+    expect(after.pages[0]).toStrictEqual(before.pages[0]);
+    expect(moleculeOn(after, 1, "B")).toBeUndefined();
+    expect(marksOn(after, 1).map(object => object.anchor)).toStrictEqual([{ kind: "atom", objectId: "B", atomId: "n" }]);
+    expect(electronMarkOwnerKeys(before, after)).toStrictEqual([]);
+    const committed = normalizeCommittedDocument(after);
+    const a = moleculeOn(committed, 0, "A")!;
+    expect(a.atoms[0]).toMatchObject({ formalCharge: 1, markCharge: 1 });
+    expect(nativeSingleBondGraphSmiles(a.atoms, a.bonds)).toBe("[NH4+]");
+    expect(marksOn(committed, 0).map(object => object.anchor)).toStrictEqual([{ kind: "atom", objectId: "A", atomId: "n" }]);
+  });
+
+  it("a page-1 mark removed by a page-2 delete would never exempt A: owner keys name nothing for a delete that changed two pages", () => {
+    const before = twoPages();
+    // What round 5 produced: B gone from page 2 and page 1's "plus" removed by id.
+    const after = applyPatches(deleteSelectedDocumentObjects(before), [{ op: "removeObject", objectId: "plus" }], { now });
+    expect(marksOn(after, 0)).toStrictEqual([]);
+    expect(electronMarkOwnerKeys(before, after)).toStrictEqual([]);
+  });
+
+  it("a mark-only delete on page 2 names only page 2's owner, and none when the owner's id is also a molecule on page 1", () => {
+    const pageTwo = (moleculeId: string): ChemDraftDocument => {
+      const first = page([nOf("A"), plusOn("A")]);
+      const second = page([nOf(moleculeId), mark("other", { x: 212, y: 190 }, { anchor: { kind: "atom", objectId: moleculeId, atomId: "n" } })]).pages[0]!;
+      return selectDocumentObjects(normalizeCommittedDocument({ ...first, pages: [first.pages[0]!, { ...second, id: "page-2" }] }), "page-2", ["other"]);
+    };
+    const before = pageTwo("B");
+    const markOnly = deleteSelectedDocumentObjects(before);
+    expect(markOnly.pages[0]).toStrictEqual(before.pages[0]);
+    expect(electronMarkOwnerKeys(before, markOnly)).toStrictEqual([{ pageId: "page-2", moleculeId: "B" }]);
+    const shared = pageTwo("A");
+    const sharedAfter = deleteSelectedDocumentObjects(shared);
+    expect(marksOn(sharedAfter, 1)).toStrictEqual([]);
+    expect(electronMarkOwnerKeys(shared, sharedAfter)).toStrictEqual([]);
   });
 });

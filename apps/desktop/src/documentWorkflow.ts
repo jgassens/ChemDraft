@@ -8519,8 +8519,11 @@ export function deleteSelectedDocumentObjects(
  * never on an intermediate page: a mark that was free before the gesture is never removed. An atom
  * is removed when it is missing from the same molecule id on `after` (part and bond deletes keep the
  * surviving fragments in the same object); only the molecules `touchedObjectIds` names are compared.
- * Removal is by id, as every delete removes (`removeObject` resolves an id in document order). An
- * arrow drawn to a removed mark is left as a delete of the mark alone leaves it.
+ * Removal is by id, as every delete removes (`removeObject` resolves an id in document order), so a
+ * mark whose id is also the id of any object on another page of `before` is left where it is: removing
+ * it by id could remove that other page's object instead (object ids reused across pages are a known
+ * limit, 1.3). A delete on one page never changes another page here. An arrow drawn to a removed mark
+ * is left as a delete of the mark alone leaves it.
  */
 export function withOwnedElectronMarksRemoved(
   before: ChemDraftDocument,
@@ -8545,9 +8548,12 @@ export function withOwnedElectronMarksRemoved(
   }
   if (!removedAtomIdsByMolecule.size) return after;
   const removals: DocumentPatch[] = [];
+  let otherPagesObjectIds: Set<string> | undefined;
   for (const [markId, owner] of committedElectronMarkAssignments(beforePage).anchorByMarkId) {
     if (owner && removedAtomIdsByMolecule.get(owner.objectId)?.has(owner.atomId) && afterById.get(markId)?.type === "electron-mark") {
-      removals.push({ op: "removeObject", objectId: markId });
+      otherPagesObjectIds ??= new Set(before.pages.flatMap(candidate =>
+        candidate.id === pageId ? [] : candidate.objects.map(object => object.id)));
+      if (!otherPagesObjectIds.has(markId)) removals.push({ op: "removeObject", objectId: markId });
     }
   }
   return removals.length ? applyPatches(after, removals, { now: phase4Timestamp }) : after;

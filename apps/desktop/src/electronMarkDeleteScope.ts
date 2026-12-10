@@ -38,33 +38,62 @@ export function removedElectronMarks(before: ChemDraftDocument, next: ChemDraftD
   return removed;
 }
 
+/** Structural equality of two JSON-like values; an own key whose value is undefined counts as absent. */
+function sameValue(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null || Array.isArray(a) !== Array.isArray(b)) return false;
+  if (Array.isArray(a)) return a.length === (b as unknown[]).length && a.every((value, index) => sameValue(value, (b as unknown[])[index]));
+  const record = (value: object) => Object.entries(value).filter(([, entry]) => entry !== undefined);
+  const left = record(a), right = new Map(record(b));
+  return left.length === right.size && left.every(([key, value]) => right.has(key) && sameValue(value, right.get(key)));
+}
+
 /**
- * The surviving owners of the marks the delete removed: for each mark of `removedElectronMarks` whose
- * owner on its page in `before`, by the commit's owner rule (`committedElectronMarkAssignments`), is
- * an atom still present in the same molecule on the same page of `next`, that owner's page and
- * molecule, each pair once, in order. A mark whose owner the delete removed needs no scope of its own:
- * its molecule was structurally edited.
+ * Whether `pageId` is the only page of `before` the delete changed in `next`. Compared by content,
+ * not identity: the patch engine copies every page of a document it did not produce.
+ */
+function changedOnlyPage(before: ChemDraftDocument, next: ChemDraftDocument, pageId: string): boolean {
+  if (before.pages.length !== next.pages.length) return false;
+  const nextPages = new Map(next.pages.map(page => [page.id, page]));
+  return before.pages.every(page => {
+    if (page.id === pageId) return true;
+    const objects = nextPages.get(page.id)?.objects;
+    return objects !== undefined && (objects === page.objects ||
+      (objects.length === page.objects.length && page.objects.every((object, index) => sameValue(object, objects[index]))));
+  });
+}
+
+/**
+ * The surviving owners of the marks the delete removed, on the delete's own page only: the delete's
+ * own page is the page of every mark of `removedElectronMarks`, provided no other page changed. A
+ * delete that removed marks from several pages, or changed another page as well, did so by resolving
+ * a reused id on a page it was not on (object ids reused across pages are a known limit, 1.3), and
+ * names none, so every molecule on every other page is checked. On that page, for each removed mark
+ * whose owner in `before`, by the commit's owner rule (`committedElectronMarkAssignments`), is an atom
+ * still present in the same molecule on the same page of `next`, that owner's page and molecule, each
+ * once, in order. A mark whose owner the delete removed needs no scope of its own: its molecule was
+ * structurally edited. The guard resolves a named molecule on the first page holding its id, so an
+ * owner whose id is also a molecule on an earlier page is not named: that earlier page's molecule,
+ * on a page the delete did not change, would be exempted in its place. Its own molecule is then
+ * checked, and such a delete refused.
  */
 export function electronMarkOwnerKeys(before: ChemDraftDocument, next: ChemDraftDocument): ElectronMarkOwnerKey[] {
   const removed = removedElectronMarks(before, next);
   if (!removed.length) return [];
+  const pageId = removed[0]!.pageId;
+  if (removed.some(entry => entry.pageId !== pageId) || !changedOnlyPage(before, next, pageId)) return [];
   const keys: ElectronMarkOwnerKey[] = [];
   const seen = new Set<string>();
-  const ownersByPage = new Map<string, ReturnType<typeof committedElectronMarkAssignments>["anchorByMarkId"]>();
-  for (const { pageId, mark } of removed) {
-    let owners = ownersByPage.get(pageId);
-    if (!owners) {
-      owners = committedElectronMarkAssignments(before.pages.find(page => page.id === pageId)!).anchorByMarkId;
-      ownersByPage.set(pageId, owners);
-    }
+  const owners = committedElectronMarkAssignments(before.pages.find(page => page.id === pageId)!).anchorByMarkId;
+  const nextObjects = next.pages.find(page => page.id === pageId)?.objects ?? [];
+  for (const { mark } of removed) {
     const owner = owners.get(mark.id);
-    if (!owner) continue;
-    const survivor = next.pages.find(page => page.id === pageId)?.objects
-      .find(object => object.type === "molecule" && object.id === owner.objectId);
+    if (!owner || seen.has(owner.objectId)) continue;
+    const survivor = nextObjects.find(object => object.type === "molecule" && object.id === owner.objectId);
     if (survivor?.type !== "molecule" || !survivor.atoms.some(atom => atom.id === owner.atomId)) continue;
-    const key = JSON.stringify([pageId, owner.objectId]);
-    if (seen.has(key)) continue;
-    seen.add(key);
+    const firstHolder = before.pages.find(page => page.objects.some(object => object.type === "molecule" && object.id === owner.objectId));
+    if (firstHolder?.id !== pageId) continue;
+    seen.add(owner.objectId);
     keys.push({ pageId, moleculeId: owner.objectId });
   }
   return keys;
@@ -74,10 +103,10 @@ export function electronMarkOwnerKeys(before: ChemDraftDocument, next: ChemDraft
  * The commit policy of a delete (`"delete"`), an eraser click or sweep (`"erase"`) or a Cut
  * (`"cut"`): `structureEditChemistry`, so every molecule the delete removed or structurally edited
  * may change, plus the surviving owners of the marks it removed (`electronMarkOwnerKeys`), so a
- * mark-only delete is always accepted. Every other molecule is checked. The owners are named by id,
- * which the guard resolves on the first page holding that id: a delete of a mark whose owner shares
- * its id with a molecule on an earlier page is refused (object ids reused across pages are a known
- * limit, 1.3).
+ * mark-only delete is always accepted. Every other molecule, every molecule on another page included,
+ * is checked. The owners are named by id, which the guard resolves on the first page holding that id:
+ * an owner sharing its id with a molecule on an earlier page is not named, and a delete of its mark is
+ * refused (object ids reused across pages are a known limit, 1.3).
  */
 export function deleteCommitChemistry(
   operation: "delete" | "erase" | "cut",

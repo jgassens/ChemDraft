@@ -168,12 +168,14 @@ describe.each(["macos", "windows"] as const)("delete commits scoped to what they
     vi.unstubAllGlobals();
   });
 
+  let mounted: ChemDraftDocument;
   async function mount(initialDocument: ChemDraftDocument, tool = "tool.select") {
     await act(async () => root.render(createElement(MainWindow, { initialDocument, initialActiveToolCommandId: tool,
       initialPaletteMode: "hidden", nativePalette: true, initialRulersVisible: false, initialCrosshairsVisible: false,
       shortcutPlatform: platform })));
     for (const element of container.querySelectorAll<HTMLElement>(".page, .canvas-region")) element.getBoundingClientRect = () => pageRect;
     await act(async () => { await Promise.resolve(); });
+    mounted = doc();
   }
   const agent = () => window.__CHEMDRAFT_AGENT__!.snapshot();
   const doc = () => agent().document;
@@ -233,10 +235,22 @@ describe.each(["macos", "windows"] as const)("delete commits scoped to what they
   const neutralB = { bCharges: [0, 0], bSmiles: "CC", bFormula: "C2H6" };
   const original = { n: { formalCharge: 1, markCharge: 1 }, plus: true, ...neutralB };
 
+  /** N as drawn and the + as placed: the atom, and the mark's anchor (its link to N) and position. */
+  function placement(document = doc()) {
+    const n = moleculeIn(document, "A")?.atoms.find(atom => atom.id === "n");
+    const mark = document.pages[0]!.objects.find(object => object.id === "plus") as ElectronMarkObject | undefined;
+    return { n, plus: mark && { anchor: mark.anchor, x: mark.x, y: mark.y, width: mark.width, height: mark.height } };
+  }
+
+  /** The delete added exactly one history entry, and one Undo puts N, its charge and its + back exactly. */
   async function expectOneUndoRestores() {
     expect(canUndo()).toBe("true");
     await command("edit.undo");
     expect(chemistry()).toStrictEqual(original);
+    expect(placement()).toStrictEqual(placement(mounted));
+    expect(placement(mounted).plus?.anchor).toStrictEqual({ kind: "atom", objectId: "A", atomId: "n" });
+    expect(canUndo()).toBe("false");
+    expect(container.querySelector("main")?.getAttribute("data-can-redo")).toBe("true");
   }
 
   describe("accepted", () => {
@@ -286,6 +300,53 @@ describe.each(["macos", "windows"] as const)("delete commits scoped to what they
       expect(status()).toBe("Deleted N atom");
       expect(chemistry()).toStrictEqual({ n: undefined, plus: false, ...neutralB });
       await expectOneUndoRestores();
+    });
+
+    it("B selected on page 2, Delete, both +s with id \"plus\": page 1 keeps A's charge and its +, page 2's + stays", async () => {
+      // Isolated N+ molecules: A (with its +) on page 1 and B on page 2, B's + reusing the id "plus".
+      const first = drawing().document;
+      const pageOne = first.pages[0]!;
+      const bN = { id: "n", element: "N", x: 200, y: 200, formalCharge: 1, markCharge: 1 } as const;
+      const pageTwo = { ...pageOne, id: "page-2", objects: [
+        molecule("NB", [bN], []), { ...plus, anchor: { kind: "atom", objectId: "NB", atomId: "n" } } as ElectronMarkObject
+      ] };
+      const initial = actual.workflow.selectDocumentObjects(
+        actual.workflow.normalizeCommittedDocument({ ...first, pages: [{ ...pageOne, objects: pageOne.objects.filter(object => object.id === "A" || object.id === "plus") }, pageTwo] }),
+        "page-2", ["NB"]);
+      await mount(initial);
+      const before = doc();
+      const nOn = (document: ChemDraftDocument, pageIndex: number, id: string) =>
+        (document.pages[pageIndex]!.objects.find(object => object.id === id && object.type === "molecule") as MoleculeObject | undefined)?.atoms[0];
+      const marksOn = (document: ChemDraftDocument, pageIndex: number) => document.pages[pageIndex]!.objects
+        .filter((object): object is ElectronMarkObject => object.type === "electron-mark")
+        .map(mark => ({ id: mark.id, anchor: mark.anchor, x: mark.x, y: mark.y }));
+      const smilesOn = (document: ChemDraftDocument, pageIndex: number, id: string) => {
+        const found = document.pages[pageIndex]!.objects.find(object => object.id === id && object.type === "molecule") as MoleculeObject | undefined;
+        return found && nativeSingleBondGraphSmiles(found.atoms, found.bonds);
+      };
+      expect(before.selection).toMatchObject({ pageId: "page-2", objectIds: ["NB"] });
+      expect(nOn(before, 0, "A")).toMatchObject({ formalCharge: 1, markCharge: 1 });
+      expect(nOn(before, 1, "NB")).toMatchObject({ formalCharge: 1, markCharge: 1 });
+      expect(smilesOn(before, 0, "A")).toBe("[NH4+]");
+      expect(smilesOn(before, 1, "NB")).toBe("[NH4+]");
+      const pageOneMarks = marksOn(before, 0);
+      expect(pageOneMarks).toStrictEqual([{ id: "plus", anchor: { kind: "atom", objectId: "A", atomId: "n" }, x: plus.x, y: plus.y }]);
+
+      await remove();
+
+      // The delete completes: B goes, page 2's + is left where it was, page 1 is as it was.
+      expect(status()).toBe("Deleted selected object");
+      expect(doc().pages[0]).toStrictEqual(before.pages[0]);
+      expect(nOn(doc(), 0, "A")).toMatchObject({ formalCharge: 1, markCharge: 1 });
+      expect(smilesOn(doc(), 0, "A")).toBe("[NH4+]");
+      expect(marksOn(doc(), 0)).toStrictEqual(pageOneMarks);
+      expect(nOn(doc(), 1, "NB")).toBeUndefined();
+      // Its atom gone, the commit leaves page 2's + where it was as a free mark (a point anchor at its center).
+      expect(marksOn(doc(), 1)).toStrictEqual([{ id: "plus", anchor: { kind: "point", point: PLUS_CENTER }, x: plus.x, y: plus.y }]);
+      expect(canUndo()).toBe("true");
+      await command("edit.undo");
+      expect(objectsOf(doc())).toStrictEqual(objectsOf(before));
+      expect(canUndo()).toBe("false");
     });
 
     it("a hovered arrow, Delete under the arrow tool: the arrow goes, the chemistry stays", async () => {
