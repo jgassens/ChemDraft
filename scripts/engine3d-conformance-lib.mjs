@@ -1,0 +1,558 @@
+// Interactive 3D conformance: committed request transcripts, replayed against the committed
+// avogadro3d-sidecar helpers, with each platform's stdout committed as a golden.
+//
+// Only `node:` modules are imported at top level. A later job replays a freshly built helper on a
+// runner with no `pnpm install`, so --replay, --record and --bounds must never need a package.
+// `writeInputs()` is the one function that loads OpenChemLib (and the smoke library that loads it),
+// lazily, and it runs once by hand: OpenChemLib's coordinate inventor is unseeded, so requests are
+// generated once and committed, and a replay never rebuilds them.
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+export const ROOT_DIR = dirname(dirname(fileURLToPath(import.meta.url)));
+export const FIXTURES_DIR = join(ROOT_DIR, "scripts", "fixtures", "engine3d-conformance");
+export const INPUTS_DIR = join(FIXTURES_DIR, "inputs");
+export const BOUNDS_PATH = join(FIXTURES_DIR, "bounds.json");
+
+/** The four switches the helper reads once at start (engine3dEnvFlagEnabled in main.cpp). */
+export const SWITCHES = Object.freeze([
+  "CHEMDRAFT_ENGINE3D_TIMING",
+  "CHEMDRAFT_ENGINE3D_ANNEAL_SETTLE",
+  "CHEMDRAFT_ENGINE3D_NO_REUSE",
+  "CHEMDRAFT_ENGINE3D_CONTINUOUS_DRAG"
+]);
+
+export const INPUTS = Object.freeze(["structure43", "hold200", "octane-fold", "handshake", "reseed", "refusals", "stereo"]);
+
+/** The four platforms with a real committed helper (the aarch64 Linux file is a placeholder). */
+export const PLATFORMS = Object.freeze([
+  "aarch64-apple-darwin",
+  "x86_64-apple-darwin",
+  "x86_64-pc-windows-msvc",
+  "x86_64-unknown-linux-gnu"
+]);
+
+/** The three helpers ChemDraft ships; B and Be are measured between these only. */
+export const RELEASE_NATIVES = Object.freeze(["aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-pc-windows-msvc"]);
+
+const transcript = (name, input, env = {}) => Object.freeze({ name, input, env: Object.freeze(env) });
+
+/**
+ * Eighteen transcripts over seven input files. Each runs with all four switches deleted from the
+ * environment, then the listed ones set.
+ */
+export const TRANSCRIPTS = Object.freeze([
+  transcript("structure43", "structure43"),
+  transcript("structure43.continuous-drag-0", "structure43", { CHEMDRAFT_ENGINE3D_CONTINUOUS_DRAG: "0" }),
+  transcript("structure43.anneal-settle-1", "structure43", { CHEMDRAFT_ENGINE3D_ANNEAL_SETTLE: "1" }),
+  transcript("structure43.no-reuse-1", "structure43", { CHEMDRAFT_ENGINE3D_NO_REUSE: "1" }),
+  transcript("structure43.timing-1", "structure43", { CHEMDRAFT_ENGINE3D_TIMING: "1" }),
+  transcript("hold200.continuous", "hold200", { CHEMDRAFT_ENGINE3D_CONTINUOUS_DRAG: "1" }),
+  transcript("hold200.deterministic", "hold200", { CHEMDRAFT_ENGINE3D_CONTINUOUS_DRAG: "0" }),
+  transcript("octane-fold", "octane-fold"),
+  transcript("octane-fold.continuous-drag-0", "octane-fold", { CHEMDRAFT_ENGINE3D_CONTINUOUS_DRAG: "0" }),
+  transcript("octane-fold.anneal-settle-1", "octane-fold", { CHEMDRAFT_ENGINE3D_ANNEAL_SETTLE: "1" }),
+  transcript("octane-fold.no-reuse-1", "octane-fold", { CHEMDRAFT_ENGINE3D_NO_REUSE: "1" }),
+  transcript("octane-fold.timing-1", "octane-fold", { CHEMDRAFT_ENGINE3D_TIMING: "1" }),
+  transcript("octane-anneal-off", "octane-fold", { CHEMDRAFT_ENGINE3D_CONTINUOUS_DRAG: "0", CHEMDRAFT_ENGINE3D_TIMING: "1" }),
+  transcript("octane-anneal-on", "octane-fold", {
+    CHEMDRAFT_ENGINE3D_CONTINUOUS_DRAG: "0", CHEMDRAFT_ENGINE3D_TIMING: "1", CHEMDRAFT_ENGINE3D_ANNEAL_SETTLE: "1"
+  }),
+  transcript("handshake", "handshake"),
+  transcript("reseed", "reseed"),
+  transcript("refusals", "refusals"),
+  transcript("stereo", "stereo")
+]);
+
+// ---------------------------------------------------------------------------------------------
+// Helpers and paths
+
+/** The committed helper's target triple for a platform and architecture (both always passed in). */
+export function helperFor(platform, arch) {
+  const triple = {
+    "darwin/arm64": "aarch64-apple-darwin",
+    "darwin/x64": "x86_64-apple-darwin",
+    "win32/x64": "x86_64-pc-windows-msvc",
+    "linux/x64": "x86_64-unknown-linux-gnu"
+  }[`${platform}/${arch}`];
+  if (!triple) throw new Error(`No committed 3D helper for ${platform}/${arch}.`);
+  return triple;
+}
+
+/** The committed helper for a triple; the file name follows the triple, not the host. */
+export function defaultHelperPath(triple, rootDir = ROOT_DIR) {
+  const suffix = triple.includes("-windows-") ? ".exe" : "";
+  return join(rootDir, "apps", "desktop", "src-tauri", "binaries", `avogadro3d-sidecar-${triple}${suffix}`);
+}
+
+export function inputPath(input, inputsDir = INPUTS_DIR) {
+  return join(inputsDir, `${input}.jsonl`);
+}
+
+export function goldenPath(triple, name, fixturesDir = FIXTURES_DIR) {
+  return join(fixturesDir, triple, `${name}.jsonl`);
+}
+
+/** The request lines of a committed input file, without their newlines, exactly as sent. */
+export function readInputLines(input, inputsDir = INPUTS_DIR) {
+  const text = readFileSync(inputPath(input, inputsDir), "utf8");
+  if (text.length > 0 && !text.endsWith("\n")) throw new Error(`${inputPath(input, inputsDir)} does not end with a newline.`);
+  return text.length === 0 ? [] : text.slice(0, -1).split("\n");
+}
+
+export function sha256File(path) {
+  return createHash("sha256").update(readFileSync(path)).digest("hex");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Goldens
+
+/** A golden is a header line, then the helper's stdout verbatim. */
+export function formatGolden({ transcript: name, platform, helperSha256, env, exitCode }, stdout) {
+  return `${JSON.stringify({ transcript: name, platform, helperSha256, env, exitCode })}\n${stdout}`;
+}
+
+export function parseGolden(text) {
+  const newline = text.indexOf("\n");
+  if (newline === -1) throw new Error("A golden needs a header line.");
+  return { header: JSON.parse(text.slice(0, newline)), stdout: text.slice(newline + 1) };
+}
+
+export function readGolden(triple, name, fixturesDir = FIXTURES_DIR) {
+  const path = goldenPath(triple, name, fixturesDir);
+  return existsSync(path) ? parseGolden(readFileSync(path, "utf8")) : undefined;
+}
+
+/** stdout split into its lines; every line the helper prints ends with a newline. */
+export function stdoutLines(stdout) {
+  if (stdout === "") return [];
+  const lines = stdout.split("\n");
+  if (lines.at(-1) === "") lines.pop();
+  return lines;
+}
+
+/** The first 1-based stdout line where two outputs differ, or undefined when they are identical. */
+export function firstDifferingLine(expected, actual) {
+  if (expected === actual) return undefined;
+  const left = expected.split("\n");
+  const right = actual.split("\n");
+  for (let index = 0; index < Math.max(left.length, right.length); index += 1) {
+    if (left[index] !== right[index]) return index + 1;
+  }
+  return Math.max(left.length, right.length);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Running a helper
+
+/** The child's environment: the caller's, all four switches deleted, then the listed ones set. */
+export function transcriptEnv(env, baseEnv = process.env) {
+  const result = { ...baseEnv };
+  for (const name of Object.keys(result)) {
+    if (SWITCHES.includes(name.toUpperCase())) delete result[name];
+  }
+  return { ...result, ...env };
+}
+
+/**
+ * Spawn `<helper> --stdio`, write every request line, close stdin, and collect stdout and stderr.
+ * Never reads CHEMDRAFT_ENGINE3D_SIDECAR: the helper is always passed in.
+ */
+export function runTranscript(helper, inputLines, env, { timeoutMs = 15 * 60_000 } = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(helper, ["--stdio"], { stdio: ["pipe", "pipe", "pipe"], env: transcriptEnv(env) });
+    const stdout = [];
+    const stderr = [];
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill("SIGKILL");
+    }, timeoutMs);
+    child.stdout.on("data", (chunk) => stdout.push(chunk));
+    child.stderr.on("data", (chunk) => stderr.push(chunk));
+    // A helper that exits early closes its stdin; the exit code reports that, not an EPIPE.
+    child.stdin.on("error", () => {});
+    child.on("error", (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.on("close", (code, signal) => {
+      clearTimeout(timer);
+      resolve({
+        stdout: Buffer.concat(stdout).toString("utf8"),
+        stderr: Buffer.concat(stderr).toString("utf8"),
+        exitCode: timedOut ? `timeout after ${timeoutMs} ms` : code ?? `signal ${signal}`
+      });
+    });
+    child.stdin.end(inputLines.map((line) => `${line}\n`).join(""));
+  });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Comparing transcripts
+
+const isRecord = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+const show = (value) => JSON.stringify(value);
+const join_ = (path, key) => (path ? `${path}.${key}` : key);
+
+function parsedLines(transcriptValue) {
+  if (typeof transcriptValue !== "string") return transcriptValue.map((message) => ({ message }));
+  return stdoutLines(transcriptValue).map((line) => {
+    try {
+      return { message: JSON.parse(line) };
+    } catch {
+      return { invalid: line };
+    }
+  });
+}
+
+function deepEqual(left, right) {
+  if (left === right) return true;
+  if (Array.isArray(left) || Array.isArray(right)) {
+    return Array.isArray(left) && Array.isArray(right) && left.length === right.length &&
+      left.every((value, index) => deepEqual(value, right[index]));
+  }
+  if (!isRecord(left) || !isRecord(right)) return false;
+  const keys = Object.keys(left);
+  return keys.length === Object.keys(right).length &&
+    keys.every((key) => Object.hasOwn(right, key) && deepEqual(left[key], right[key]));
+}
+
+export function distance(a, b) {
+  const dx = a.x - b.x;
+  const dy = a.y - b.y;
+  const dz = a.z - b.z;
+  return Math.sqrt(dx * dx + dy * dy + dz * dz);
+}
+
+const isCoordinate = (value) => isRecord(value) && ["x", "y", "z"].every((axis) => typeof value[axis] === "number");
+
+/**
+ * Compare two transcripts (stdout strings or arrays of parsed messages) line by line. Every line
+ * must have exactly the reference line's keys at every level, and every value must be equal, with
+ * three exceptions: each atom of a `coords3dByAtomId` may move up to `b` (Euclidean), each `energy`
+ * may differ by up to `be`, and `engine`, when `options.engine` is given, must equal
+ * `options.engine.reference` on the reference side and `options.engine.candidate` on the other.
+ * Returns the problems found, each `{ line, path, message }`; none means the transcripts conform.
+ */
+export function compareTranscripts(reference, candidate, { b, be, engine } = {}) {
+  if (!(b >= 0) || !(be >= 0)) throw new Error("compareTranscripts needs non-negative b and be.");
+  const left = parsedLines(reference);
+  const right = parsedLines(candidate);
+  const problems = [];
+  for (let index = 0; index < Math.max(left.length, right.length); index += 1) {
+    const line = index + 1;
+    const report = (path, message) => problems.push({ line, path, message: `line ${line}: ${path ? `${path}: ` : ""}${message}` });
+    if (index >= right.length) {
+      report("", "missing from the candidate");
+      continue;
+    }
+    if (index >= left.length) {
+      report("", "extra in the candidate");
+      continue;
+    }
+    if (left[index].invalid !== undefined || right[index].invalid !== undefined) {
+      if (left[index].invalid !== right[index].invalid) report("", "is not a JSON line on one side");
+      continue;
+    }
+    compareValues(left[index].message, right[index].message, "", { b, be, engine }, report);
+  }
+  return problems;
+}
+
+function compareValues(left, right, path, options, report) {
+  if (isRecord(left) && isRecord(right)) {
+    for (const key of Object.keys(left)) {
+      if (!Object.hasOwn(right, key)) report(join_(path, key), "missing from the candidate");
+    }
+    for (const key of Object.keys(right)) {
+      if (!Object.hasOwn(left, key)) report(join_(path, key), "extra in the candidate");
+    }
+    for (const key of Object.keys(left)) {
+      if (!Object.hasOwn(right, key)) continue;
+      const childPath = join_(path, key);
+      if (key === "coords3dByAtomId" && isRecord(left[key]) && isRecord(right[key])) {
+        compareCoordinates(left[key], right[key], childPath, options, report);
+      } else if (key === "energy" && typeof left[key] === "number" && typeof right[key] === "number") {
+        const difference = Math.abs(left[key] - right[key]);
+        if (difference > options.be) report(childPath, `energy differs by ${difference} (more than be ${options.be})`);
+      } else if (key === "engine" && options.engine) {
+        if (!deepEqual(left[key], options.engine.reference)) report(childPath, `reference engine ${show(left[key])} is not ${show(options.engine.reference)}`);
+        if (!deepEqual(right[key], options.engine.candidate)) report(childPath, `candidate engine ${show(right[key])} is not ${show(options.engine.candidate)}`);
+      } else {
+        compareValues(left[key], right[key], childPath, options, report);
+      }
+    }
+    return;
+  }
+  if (Array.isArray(left) && Array.isArray(right)) {
+    if (left.length !== right.length) {
+      report(path, `${show(left)} != ${show(right)}`);
+      return;
+    }
+    left.forEach((value, index) => compareValues(value, right[index], `${path}[${index}]`, options, report));
+    return;
+  }
+  if (!Object.is(left, right) && !(left === 0 && right === 0)) report(path, `${show(left)} != ${show(right)}`);
+}
+
+function compareCoordinates(left, right, path, options, report) {
+  for (const atomId of Object.keys(left)) {
+    if (!Object.hasOwn(right, atomId)) report(join_(path, atomId), `atom ${atomId} is missing from the candidate`);
+  }
+  for (const atomId of Object.keys(right)) {
+    if (!Object.hasOwn(left, atomId)) report(join_(path, atomId), `atom ${atomId} is extra in the candidate`);
+  }
+  for (const atomId of Object.keys(left)) {
+    if (!Object.hasOwn(right, atomId)) continue;
+    const atomPath = join_(path, atomId);
+    const [from, to] = [left[atomId], right[atomId]];
+    if (!isCoordinate(from) || !isCoordinate(to) || Object.keys(from).length !== 3 || Object.keys(to).length !== 3) {
+      compareValues(from, to, atomPath, options, report);
+      continue;
+    }
+    const moved = distance(from, to);
+    if (moved > options.b) report(atomPath, `atom ${atomId} moved ${moved} (more than b ${options.b})`);
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Measuring how far the release natives differ
+
+/**
+ * The largest per-atom distance and energy difference between two transcripts, line by line,
+ * wherever both carry the same atom (any `coords3dByAtomId`) or the same `energy`.
+ */
+export function largestDifferences(reference, candidate) {
+  const left = parsedLines(reference);
+  const right = parsedLines(candidate);
+  let largestDistance = 0;
+  let largestEnergy = 0;
+  const walk = (a, c) => {
+    if (Array.isArray(a) && Array.isArray(c)) {
+      a.forEach((value, index) => walk(value, c[index]));
+      return;
+    }
+    if (!isRecord(a) || !isRecord(c)) return;
+    for (const key of Object.keys(a)) {
+      if (!Object.hasOwn(c, key)) continue;
+      if (key === "coords3dByAtomId" && isRecord(a[key]) && isRecord(c[key])) {
+        for (const atomId of Object.keys(a[key])) {
+          if (isCoordinate(a[key][atomId]) && isCoordinate(c[key][atomId])) {
+            largestDistance = Math.max(largestDistance, distance(a[key][atomId], c[key][atomId]));
+          }
+        }
+      } else if (key === "energy" && typeof a[key] === "number" && typeof c[key] === "number") {
+        largestEnergy = Math.max(largestEnergy, Math.abs(a[key] - c[key]));
+      } else {
+        walk(a[key], c[key]);
+      }
+    }
+  };
+  for (let index = 0; index < Math.min(left.length, right.length); index += 1) {
+    walk(left[index].message, right[index].message);
+  }
+  return { distance: largestDistance, energy: largestEnergy };
+}
+
+/**
+ * B and Be: the largest per-atom distance and the largest energy difference between any two of
+ * the three release natives, over every line of every transcript.
+ * `goldensByPlatform` is `{ [triple]: { [transcript]: stdout } }`.
+ */
+export function measureBounds(goldensByPlatform, { natives = RELEASE_NATIVES, transcripts = TRANSCRIPTS.map((t) => t.name) } = {}) {
+  let b = 0;
+  let be = 0;
+  for (const name of transcripts) {
+    for (let i = 0; i < natives.length; i += 1) {
+      for (let j = i + 1; j < natives.length; j += 1) {
+        const reference = goldensByPlatform[natives[i]]?.[name];
+        const candidate = goldensByPlatform[natives[j]]?.[name];
+        if (reference === undefined || candidate === undefined) {
+          throw new Error(`No golden for ${reference === undefined ? natives[i] : natives[j]}/${name}.`);
+        }
+        const largest = largestDifferences(reference, candidate);
+        b = Math.max(b, largest.distance);
+        be = Math.max(be, largest.energy);
+      }
+    }
+  }
+  return { b, be, natives: [...natives], transcripts: [...transcripts] };
+}
+
+/** Every committed golden's stdout for the given platforms, `{ [triple]: { [transcript]: stdout } }`. */
+export function readGoldensByPlatform(platforms = PLATFORMS, fixturesDir = FIXTURES_DIR) {
+  return Object.fromEntries(platforms.map((triple) => [triple, Object.fromEntries(TRANSCRIPTS.flatMap(({ name }) => {
+    const golden = readGolden(triple, name, fixturesDir);
+    return golden ? [[name, golden.stdout]] : [];
+  }))]));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Writing the inputs (once, by hand; loads OpenChemLib lazily)
+
+export const STRUCTURE43_SMILES = String.raw`CCN1/C(=C\C=C\C=C\C=C\C2=[N+](C3=C(C2)C=C(C=C3)S(=O)(=O)[O-])CCCCCC(=O)O)/CC4=C1C=CC(=C4)S(=O)(=O)O`;
+export const STEREO_SMILES = String.raw`C[C@@H](O)[C@H](Cl)/C=C/C`;
+export const STEREO_PULL_FRAMES = 8;
+// How far the oxygen's pull runs, as a multiple of the way from its seed to its mirror image.
+// 1 ends at the mirror image. If a release native's stereo golden then fails no frame of the app's
+// stereo check, lengthen the pull here, rewrite the inputs and re-record every golden.
+export const STEREO_PULL_REACH = 1;
+const SESSION = "engine3d-session-1";
+
+/** Write the seven input files under scripts/fixtures/engine3d-conformance/inputs/. */
+export async function writeInputs(inputsDir = INPUTS_DIR) {
+  const smoke = await import("./engine3d-smoke-lib.mjs");
+  const { handshakeRequests } = await import("./check-engine3d-sidecar.mjs");
+  const OCL = createRequire(new URL("../apps/desktop/package.json", import.meta.url))("openchemlib");
+  // The conformer generator needs OpenChemLib's torsion tables, registered once (as the adapter does).
+  OCL.Resources.registerFromNodejs();
+
+  // The real-structure and hold-steady smokes' parameters.
+  const structureFixture = smoke.createFixtureFromSmiles(STRUCTURE43_SMILES, 2);
+  const structureTarget = smoke.outwardDragTarget(structureFixture, 1.7, 0.85);
+  const structure43 = smoke.createTranscript(structureFixture, structureTarget, { approachFrames: 5, holdFrames: 0 });
+  const hold200 = smoke.createTranscript(structureFixture, structureTarget, { approachFrames: 5, holdFrames: 200 });
+
+  // The anneal smoke's parameters.
+  const octaneFixture = smoke.createFixtureFromSmiles("CCCCCCCC", 1);
+  const octaneTarget = smoke.foldDragTarget(octaneFixture, 6, 0.8, 0.6);
+  const octaneFold = smoke.createTranscript(octaneFixture, octaneTarget, { approachFrames: 5, holdFrames: 0 });
+
+  const handshake = handshakeRequests().split("\n").filter((line) => line.length > 0);
+
+  const lines = {
+    structure43: structure43.map((request) => JSON.stringify(request)),
+    hold200: hold200.map((request) => JSON.stringify(request)),
+    "octane-fold": octaneFold.map((request) => JSON.stringify(request)),
+    handshake,
+    reseed: reseedRequests(structure43).map((request) => JSON.stringify(request)),
+    refusals: refusalLines(handshake[0]),
+    stereo: stereoRequests(smoke, OCL).map((request) => JSON.stringify(request))
+  };
+  mkdirSync(inputsDir, { recursive: true });
+  for (const input of INPUTS) {
+    writeFileSync(inputPath(input, inputsDir), lines[input].map((line) => `${line}\n`).join(""));
+  }
+  return lines;
+}
+
+function reseedRequests(structure43) {
+  const [create, begin, drag1, drag2, drag3, drag4] = structure43;
+  const atomId = begin.atomId;
+  const protocolVersion = create.protocolVersion;
+  return [
+    create, begin, drag1, drag2, drag3,
+    { protocolVersion, type: "createSession", requestId: "req_reseed", sessionId: SESSION, input: create.input },
+    { protocolVersion, type: "beginDrag", requestId: "req_begin_2", sessionId: SESSION, atomId },
+    { protocolVersion, type: "updateDrag", requestId: "req_drag_reseed", sessionId: SESSION, atomId, target: drag4.target },
+    { protocolVersion, type: "endDrag", requestId: "req_end_2", sessionId: SESSION, atomId },
+    { protocolVersion, type: "commit", requestId: "req_commit", sessionId: SESSION },
+    { protocolVersion, type: "dispose", requestId: "req_dispose", sessionId: SESSION }
+  ];
+}
+
+function refusalLines(handshakeCreateLine) {
+  const create = JSON.parse(handshakeCreateLine);
+  const { protocolVersion, sessionId } = create;
+  const request = (requestId, type, extra = {}) => JSON.stringify({ protocolVersion, requestId, sessionId, type, ...extra });
+  const target = { x: 1, y: 1, z: 1 };
+  // The oxygen's molfile atom line, symbol column only: UFF has no type for "Xx".
+  const molfileLines = create.input.molfile.split("\n");
+  const oxygenLines = molfileLines.flatMap((line, index) => (line.length >= 34 && line.slice(31, 34) === "O  " ? [index] : []));
+  if (oxygenLines.length !== 1) throw new Error(`Expected one oxygen atom line in the handshake molfile, found ${oxygenLines.length}.`);
+  const unsupported = [...molfileLines];
+  unsupported[oxygenLines[0]] = `${unsupported[oxygenLines[0]].slice(0, 31)}Xx ${unsupported[oxygenLines[0]].slice(34)}`;
+  return [
+    handshakeCreateLine,
+    request("refuse-begin-missing", "beginDrag", { atomId: "missing" }),
+    request("refuse-update-missing", "updateDrag", { atomId: "missing", target }),
+    request("refuse-end-missing", "endDrag", { atomId: "missing" }),
+    JSON.stringify({ protocolVersion, requestId: "refuse-no-session", type: "updateDrag", atomId: "a1", target }),
+    request("refuse-v3000", "createSession", { input: { ...create.input, format: "molfile-v3000" } }),
+    request("refuse-teleport", "teleport"),
+    request("refuse-unsupported-element", "createSession", { input: { ...create.input, molfile: unsupported.join("\n") } }),
+    request("refuse-dispose", "dispose")
+  ];
+}
+
+function stereoRequests(smoke, OCL) {
+  const oxygenNumber = 3; // C[C@@H](O)...: the oxygen is the third atom.
+  const fixture = smoke.createFixtureFromSmiles(STEREO_SMILES, oxygenNumber);
+
+  // The same molecule again (same SMILES, so the same atom order and the same stereo), tagged and
+  // embedded; positions are read back by map number, never by index.
+  const molecule = OCL.Molecule.fromSmiles(STEREO_SMILES);
+  molecule.inventCoordinates();
+  const atomCount = molecule.getAllAtoms();
+  const sameGraph = atomCount === fixture.atomIds.length &&
+    fixture.atoms.every((atom, index) => molecule.getAtomLabel(index) === atom.element) &&
+    molecule.getAllBonds() === fixture.bonds.length &&
+    fixture.bonds.every((bond, index) => bond.fromAtomId === fixture.atomIds[molecule.getBondAtom(0, index)] &&
+      bond.toAtomId === fixture.atomIds[molecule.getBondAtom(1, index)]);
+  if (!sameGraph) throw new Error("The stereo molecule read twice from its SMILES did not give the same atoms and bonds.");
+  const copy = new OCL.Molecule(0, 0);
+  molecule.copyMolecule(copy);
+  for (let index = 0; index < atomCount; index += 1) copy.setAtomMapNo(index, index + 1, false);
+  const conformer = new OCL.ConformerGenerator(42).getOneConformerAsMolecule(copy);
+  if (!conformer) throw new Error("The conformer generator gave no conformer for the stereo molecule.");
+  const seed = new Array(atomCount);
+  for (let engineIndex = 0; engineIndex < conformer.getAllAtoms(); engineIndex += 1) {
+    const mapNo = conformer.getAtomMapNo(engineIndex);
+    if (mapNo === 0) continue;
+    if (mapNo > atomCount || seed[mapNo - 1]) throw new Error(`Conformer map number ${mapNo} is out of range or repeated.`);
+    seed[mapNo - 1] = { x: conformer.getAtomX(engineIndex), y: conformer.getAtomY(engineIndex), z: conformer.getAtomZ(engineIndex) };
+  }
+  const missing = fixture.atomIds.filter((_, index) => !seed[index]);
+  if (missing.length > 0) throw new Error(`The conformer lost map numbers for ${missing.join(", ")}.`);
+  fixture.coords3dByAtomId = Object.fromEntries(fixture.atomIds.map((atomId, index) => [atomId, seed[index]]));
+
+  // The oxygen's mirror image through the plane of its carbon and that carbon's two other heavy neighbors.
+  const oxygenId = fixture.selectedAtomId;
+  if (fixture.atoms.find((atom) => atom.id === oxygenId)?.element !== "O") throw new Error("The stereo pull must select the oxygen.");
+  const neighbors = (atomId) => fixture.bonds.flatMap((bond) =>
+    bond.fromAtomId === atomId ? [bond.toAtomId] : bond.toAtomId === atomId ? [bond.fromAtomId] : []);
+  const [carbonId, ...others] = neighbors(oxygenId);
+  if (!carbonId || others.length > 0) throw new Error("The oxygen must have exactly one heavy neighbor.");
+  const planeIds = neighbors(carbonId).filter((atomId) => atomId !== oxygenId);
+  if (planeIds.length !== 2) throw new Error(`The oxygen's carbon must have two other heavy neighbors, found ${planeIds.length}.`);
+  const at = (atomId) => fixture.coords3dByAtomId[atomId];
+  const sub = (a, c) => ({ x: a.x - c.x, y: a.y - c.y, z: a.z - c.z });
+  const u = sub(at(planeIds[0]), at(carbonId));
+  const v = sub(at(planeIds[1]), at(carbonId));
+  const normal = { x: u.y * v.z - u.z * v.y, y: u.z * v.x - u.x * v.z, z: u.x * v.y - u.y * v.x };
+  const length = Math.hypot(normal.x, normal.y, normal.z);
+  if (!(length > 1e-6)) throw new Error("The oxygen's carbon and its two other neighbors are collinear.");
+  const n = { x: normal.x / length, y: normal.y / length, z: normal.z / length };
+  const oxygen = at(oxygenId);
+  const offset = sub(oxygen, at(carbonId));
+  const side = offset.x * n.x + offset.y * n.y + offset.z * n.z;
+  const reach = 2 * side * STEREO_PULL_REACH;
+  const mirror = { x: oxygen.x - reach * n.x, y: oxygen.y - reach * n.y, z: oxygen.z - reach * n.z };
+
+  const pull = smoke.createTranscript(fixture, mirror, { approachFrames: STEREO_PULL_FRAMES, holdFrames: 0 });
+  const endIndex = pull.findIndex((request) => request.type === "endDrag");
+  const [create] = pull;
+  const protocolVersion = create.protocolVersion;
+  return [
+    ...pull.slice(0, endIndex + 1),
+    { protocolVersion, type: "createSession", requestId: "req_reseed", sessionId: SESSION, input: create.input },
+    { protocolVersion, type: "beginDrag", requestId: "req_begin_2", sessionId: SESSION, atomId: oxygenId },
+    { protocolVersion, type: "updateDrag", requestId: "req_drag_reseed", sessionId: SESSION, atomId: oxygenId, target: { ...oxygen } },
+    { protocolVersion, type: "endDrag", requestId: "req_end_2", sessionId: SESSION, atomId: oxygenId },
+    ...pull.slice(endIndex + 1)
+  ];
+}
+
+// ---------------------------------------------------------------------------------------------
+// Recording
+
+export function writeRecording(dir, triple, name, header, run) {
+  mkdirSync(join(dir, triple), { recursive: true });
+  writeFileSync(join(dir, triple, `${name}.jsonl`), formatGolden(header, run.stdout));
+  writeFileSync(join(dir, triple, `${name}.stderr.txt`), run.stderr);
+}

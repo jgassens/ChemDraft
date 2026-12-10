@@ -34,6 +34,19 @@ jobs:
       # here rather than resolving to something nobody reviewed.
       - run: pnpm install --frozen-lockfile
 
+      # Interactive 3D conformance: the committed helper must print each committed transcript's golden byte
+      # for byte. A missing or differing golden is recorded under engine3d-recorded and uploaded below.
+      - name: Replay the committed 3D helper's transcripts
+        run: node scripts/engine3d-conformance.mjs --replay --platform x86_64-unknown-linux-gnu --out engine3d-recorded
+
+      - name: Upload what the 3D helper printed
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: engine3d-goldens-x86_64-unknown-linux-gnu
+          path: engine3d-recorded
+          if-no-files-found: ignore
+
       # `pnpm lint` is `tsc -p tsconfig.json --noEmit`. It is the only thing that typechecks tests —
       # vitest does not — and it has already caught an invalid option in a test that ran green.
       - run: pnpm lint
@@ -71,6 +84,19 @@ jobs:
           cache: pnpm
 
       - run: pnpm install --frozen-lockfile
+
+      # Interactive 3D conformance: the committed helper must print each committed transcript's golden byte
+      # for byte. A missing or differing golden is recorded under engine3d-recorded and uploaded below.
+      - name: Replay the committed 3D helper's transcripts
+        run: node scripts/engine3d-conformance.mjs --replay --platform aarch64-apple-darwin --out engine3d-recorded
+
+      - name: Upload what the 3D helper printed
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: engine3d-goldens-aarch64-apple-darwin
+          path: engine3d-recorded
+          if-no-files-found: ignore
 
       # build.rs -> tauri_build::try_build validates the configured frontendDist (`../dist`), which
       # is gitignored, so cargo cannot even compile without this.
@@ -121,6 +147,19 @@ jobs:
           cache: pnpm
 
       - run: pnpm install --frozen-lockfile
+
+      # Interactive 3D conformance: the committed helper must print each committed transcript's golden byte
+      # for byte. A missing or differing golden is recorded under engine3d-recorded and uploaded below.
+      - name: Replay the committed 3D helper's transcripts
+        run: node scripts/engine3d-conformance.mjs --replay --platform x86_64-pc-windows-msvc --out engine3d-recorded
+
+      - name: Upload what the 3D helper printed
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: engine3d-goldens-x86_64-pc-windows-msvc
+          path: engine3d-recorded
+          if-no-files-found: ignore
 
       - run: pnpm lint
 
