@@ -157,6 +157,38 @@ export function jpegHasTooManySegments(bytes: Uint8Array): boolean {
   return walkJpeg(bytes, new SegmentWalk()) === TOO_MANY_SEGMENTS;
 }
 
+/**
+ * The size in a JPEG's first start-of-frame segment: the size a decoder allocates for it. Only the
+ * segments before the frame are walked (no scan, no entropy-coded data), and nothing is decoded.
+ * Undefined when there is no frame before the first scan, a segment runs past the end of `bytes`,
+ * or the frame's height is 0 (left to a DNL marker after the scan).
+ */
+export function readJpegFrameSize(bytes: Uint8Array): { width: number; height: number } | undefined {
+  if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== SOI) return undefined;
+  let offset = 2;
+  while (offset + 4 <= bytes.length) {
+    if (bytes[offset] !== 0xff) return undefined;
+    // Fill bytes may pad any marker.
+    while (offset < bytes.length && bytes[offset] === 0xff) offset += 1;
+    if (offset >= bytes.length) return undefined;
+    const marker = bytes[offset]!;
+    offset += 1;
+    if (marker === TEM || (marker >= 0xd0 && marker <= 0xd7)) continue;
+    if (marker === EOI || marker === SOS) return undefined;
+    if (offset + 2 > bytes.length) return undefined;
+    const length = (bytes[offset]! << 8) | bytes[offset + 1]!;
+    if (length < 2 || offset + length > bytes.length) return undefined;
+    if (SOF.has(marker)) {
+      if (length < 7) return undefined;
+      const height = (bytes[offset + 3]! << 8) | bytes[offset + 4]!;
+      const width = (bytes[offset + 5]! << 8) | bytes[offset + 6]!;
+      return width > 0 && height > 0 ? { width, height } : undefined;
+    }
+    offset += length;
+  }
+  return undefined;
+}
+
 /** A marker segment the reader walked: its marker and where its payload (after the length) lies. */
 export interface JpegSegment {
   marker: number;

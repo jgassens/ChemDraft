@@ -3,7 +3,9 @@ import { deflateSync } from "node:zlib";
 import type { FlateStreamHandler } from "fflate";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChemDraftDocument, DocumentObject, UnknownCompatibilityObject } from "@chemdraft/chem-core";
-import { INFLATE_SLICE_BYTES, MAX_DEFLATE_EXPANSION, MAX_INFLATE_OVERSHOOT_BYTES, PNG_SURPLUS_IMAGE_DATA_BYTES, sliceReservation } from "./embeddedPictureChecks";
+import {
+  INFLATE_SLICE_BYTES, MAX_DEFLATE_EXPANSION, MAX_INFLATE_OVERSHOOT_BYTES, MAX_PNG_IDAT_CHUNKS, PNG_SURPLUS_IMAGE_DATA_BYTES, sliceReservation
+} from "./embeddedPictureChecks";
 import { embeddedPictureCheckBudget, readEmbeddedPicture, type EmbeddedPictureCheckBudget } from "./embeddedPictures";
 import {
   EMBEDDED_PICTURE_CHECK_BUDGET_BYTES, importCdx, openChemDraftPayload, type ChemDraftOpenResult
@@ -346,13 +348,18 @@ describe("each picture's share of the budget", () => {
     });
   });
 
-  /** A PNG whose IHDR gives one 2-pixel RGB row (7 bytes) and whose image data is `zlib`, in one IDAT or one IDAT per byte. */
+  /**
+   * A PNG whose IHDR gives one 2-pixel RGB row (7 bytes) and whose image data is `zlib`, in one IDAT or in
+   * IDATs of as few bytes as keep their number within `MAX_PNG_IDAT_CHUNKS` (one byte each when that fits).
+   */
   const oneRowPngs = (zlib: Uint8Array): Array<[string, Uint8Array]> => {
     const header = [...u32(2), ...u32(1), 8, 2, 0, 0, 0];
     const start = [Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]), pngChunk("IHDR", header)];
+    const size = Math.max(1, Math.ceil(zlib.length / MAX_PNG_IDAT_CHUNKS));
+    const small = Array.from({ length: Math.ceil(zlib.length / size) }, (_, index) => pngChunk("IDAT", zlib.subarray(index * size, (index + 1) * size)));
     return [
       ["one IDAT", concat([...start, pngChunk("IDAT", zlib), pngChunk("IEND", [])])],
-      ["one-byte IDATs", concat([...start, ...Array.from(zlib, byte => pngChunk("IDAT", [byte])), pngChunk("IEND", [])])]
+      [`${size}-byte IDATs`, concat([...start, ...small, pngChunk("IEND", [])])]
     ];
   };
 

@@ -14,8 +14,10 @@
  * to its final block, every stored block's length matching its check NLEN, then an Adler-32 that matches
  * what it inflated to), that every row starts with a filter byte of 0-4, and that it is the size IHDR
  * implies (width, height, bit depth, colour type and interlace), with no more than the 64 KiB of surplus
- * some encoders write and the drop path accepts. The data goes to the inflater `INFLATE_SLICE_BYTES` at
- * a time and inflating stops at the first slice that takes it past that size, so it produces at most
+ * some encoders write and the drop path accepts. The image data may be split into at most
+ * `MAX_PNG_IDAT_CHUNKS` IDAT chunks; the chunks are counted as they are walked, and the walk stops at
+ * the first one past that, before its data is kept or any of it is joined. The data goes to the
+ * inflater `INFLATE_SLICE_BYTES` at a time and inflating stops at the first slice that takes it past that size, so it produces at most
  * `MAX_INFLATE_OVERSHOOT_BYTES` more. With an `InflateAllowance`, each slice first reserves the most it
  * can inflate to (`sliceReservation`) from a budget, and is not inflated when that does not fit. The
  * stream's end is found by inflating it, not taken from the last four bytes of the data; bytes after the
@@ -42,6 +44,12 @@
 import type { JpegSegment } from "@chemdraft/chem-core";
 import { Inflate } from "fflate";
 
+/**
+ * The most IDAT chunks a PNG's image data may be split into. Each one's data is kept as a view until
+ * the chunks are joined into one run of bytes, so the count is limited; encoders write far fewer
+ * (one chunk every 8 to 64 KiB or so is usual).
+ */
+export const MAX_PNG_IDAT_CHUNKS = 65536;
 /** Some encoders write a little more image data than the picture uses; decoders, and the drop path, accept it. */
 export const PNG_SURPLUS_IMAGE_DATA_BYTES = 64 * 1024;
 /** A PNG's image data goes to the inflater this many bytes at a time; inflating stops after the first slice that passes the size its IHDR gives and the surplus. */
@@ -119,6 +127,7 @@ export function pngImageDataReason(bytes: Uint8Array, allowance?: InflateAllowan
   let inData = false;
   let afterData = false;
   const data: Uint8Array[] = [];
+  let idatChunks = 0;
   for (let offset = 8; ;) {
     if (offset + 12 > bytes.length) return "its chunks are cut short before IEND";
     const length = view.getUint32(offset);
@@ -149,6 +158,10 @@ export function pngImageDataReason(bytes: Uint8Array, allowance?: InflateAllowan
     } else if (type === TYPE_IDAT) {
       if (afterData) return "its IDAT chunks are not consecutive";
       inData = true;
+      idatChunks += 1;
+      if (idatChunks > MAX_PNG_IDAT_CHUNKS) {
+        return `it is split into more than ${MAX_PNG_IDAT_CHUNKS.toLocaleString("en-US")} parts (IDAT chunks), the most ChemDraft reads in a PNG`;
+      }
       if (length) data.push(bytes.subarray(body, end));
     } else if (type === TYPE_IEND) {
       break;
