@@ -6,7 +6,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createImageGraphicObject, serializeDocument, type ChemDraftDocument, type GraphicObject } from "@chemdraft/chem-core";
 import { MainWindow, objectResizeStretches } from "./MainWindow";
 import { createPhase4Document } from "./documentWorkflow";
-import { MAX_OPEN_DOCUMENT_BYTES } from "./documentText";
 import { DOCUMENT_FILE_DROP_EVENT, DOCUMENT_FILE_DROP_MISSED_EVENT } from "./imageDrop/dropPosition";
 import { browserDecodeCheck, browserRasterToPng } from "./imageDrop/rasterDecode";
 import { damagedDropFixture } from "./imageDrop/pngTestImages";
@@ -553,34 +552,6 @@ describe("dropping picture files on the document window", { timeout: 3 * DROP_WA
       await browserDrop([dropFile("q.png", pngBytes()), cdxmlFile("good.cdxml"), cdxmlFile("broken.cdxml", "not a document")], { x: 100, y: 100 });
       await eventually(() => expect(status()).toMatch(
         new RegExp(`^Inserted picture q\\.png; ${opened("good.cdxml").replaceAll(".", "\\.")}; Opened 1 of 2 files\\. Could not open broken\\.cdxml: .`)));
-    });
-
-    it("reads every dropped file as before, and says plainly only that a failed file of another type can't be opened", async () => {
-      await mount();
-      // A drawing under a name outside the Open picker's types still opens, by its contents.
-      await browserDrop([cdxmlFile("drawing.cdxml.bak")]);
-      await eventually(() => expect(front()).toBe("drawing.cdxml.bak"));
-      await eventually(() => expect(status()).toBe(opened("drawing.cdxml.bak")));
-      // A text file is read too; only its failure is worded plainly.
-      const before = snapshot();
-      const notes = dropFile("notes.txt", new TextEncoder().encode("CCO\n"));
-      const event = await browserDrop([notes], { x: 100, y: 100 });
-      expect(event.defaultPrevented).toBe(true);
-      await eventually(() => expect(status()).toBe(
-        "notes.txt can't be opened: ChemDraft opens .chemdraft, .cdxml and .cdx documents and inserts PNG, JPEG, GIF, WebP and SVG pictures."));
-      expect(notes.reads()).toBe(1);
-      expect(snapshot()).toEqual(before);
-      // A file over the size limit is never read, whatever its name, and says so.
-      const huge = dropFile("drawing.cdxml.bak", new Uint8Array(0), MAX_OPEN_DOCUMENT_BYTES + 1);
-      await browserDrop([huge]);
-      await eventually(() => expect(status()).toBe("Could not open drawing.cdxml.bak: Document exceeds the 64 MB size limit"));
-      expect(huge.reads()).toBe(0);
-      expect(snapshot()).toEqual(before);
-      // A corrupt document of a type ChemDraft opens keeps its specific parse error.
-      await browserDrop([cdxmlFile("broken.cdxml", "not a document")]);
-      await eventually(() => expect(status()).toMatch(/^Could not open broken\.cdxml: ./));
-      expect(status()).not.toContain("ChemDraft opens");
-      expect(snapshot()).toEqual(before);
     });
 
     it("leaves a drop of documents alone showing what it showed before", async () => {

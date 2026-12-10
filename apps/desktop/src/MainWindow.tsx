@@ -77,7 +77,7 @@ import { collapseRepeatedFileExtension, DOCUMENT_SAVE_EXTENSIONS, type RepeatedE
 import { resolveNativeAppendedExtensionPath, resolveNativeSavePanelPath, resolveNativeSavePanelTarget, writeNativeSavePanelGrant } from "./nativeSavePanelPath";
 import { notifyNativeDocumentCompatibility } from "./nativeDocumentNotice";
 import {
-  formatDocumentOpenBatchStatus, formatDocumentOpenFailure, listenAndDrainNativeOpenQueue, type DocumentOpenResult
+  formatDocumentOpenBatchStatus, formatDocumentOpenDropOutcome, formatDocumentOpenFailure, listenAndDrainNativeOpenQueue, type DocumentOpenResult
 } from "./nativeOpenQueue";
 import { useInAppModalUtilitySuspension } from "./useInAppModalUtilitySuspension";
 import { Icon } from "./icons";
@@ -1206,7 +1206,7 @@ import {
   formatExportStatus
 } from "./documentWindow/export/exportDialogResult";
 import {
-  DOCUMENT_OPEN_PICKER_ACCEPT, formatAlreadyOpenStatus, formatOpenFailure, formatOpenStatus, formatSaveStatus, openFailureError, openSourceLabel, resolveOpenResultDocument
+  formatAlreadyOpenStatus, formatOpenFailure, formatOpenStatus, formatSaveStatus, openSourceLabel, resolveOpenResultDocument
 } from "./documentWindow/files/documentOpenStatus";
 import {
   type DocumentOpenRequest, NATIVE_OPEN_DEDUPE_WINDOW_MS, type NativeOpenDocumentPayload, type OpenDocumentContentsOptions,
@@ -10483,7 +10483,7 @@ export function MainWindow({
     if (existing) {
       activateDocumentTab(existing.id, options?.onRefused);
       if (activeDocumentTabIdRef.current === existing.id) {
-        setStatus(formatAlreadyOpenStatus(displayName));
+        setStatus(formatAlreadyOpenStatus(displayName)); // a documents-only drop shows no outcome of its own
         options?.onStatus?.(formatAlreadyOpenStatus(displayName));
         options?.onOpened?.();
       }
@@ -10494,7 +10494,7 @@ export function MainWindow({
     const resolvedOpen = await resolveOpenResultDocument(opened);
     await waitUntilReady();
     if (!resolvedOpen) {
-      throw openFailureError(opened);
+      throw new Error(formatOpenFailure(opened.warnings));
     }
     const fitRecommendation = resolvedOpen.source === "external-cdxml"
       ? recommendImportedPageFit(resolvedOpen.document)
@@ -10577,8 +10577,10 @@ export function MainWindow({
     return run;
   }, []);
 
-  // Every open shows the batch summary in status, and resolves to each file's result (only a drop reads it).
-  const openDocumentBatch = useCallback((requests: readonly DocumentOpenRequest[]): Promise<readonly DocumentOpenResult[]> => {
+  // Every open shows the batch summary in status. It also resolves to a drop's outcome: each opened
+  // document's own status line, then, if any failed, the count opened and each failure with its own
+  // reason. Only a drop with pictures shows that text; every other open ignores it.
+  const openDocumentBatch = useCallback((requests: readonly DocumentOpenRequest[]): Promise<string | undefined> => {
     const results = requests.map(({ contents, displayName, path, receipt }) => {
       // Confirm at tab installation, before optional page-fit and compatibility dialogs.
       // A rejected parse or an early return (e.g. unfinished table edit) fails the receipt.
@@ -10610,7 +10612,7 @@ export function MainWindow({
         setStatus(summary);
         if (!documentSessionHydratedRef.current) shellOpenFailureRef.current = summary;
       }
-      return settled;
+      return formatDocumentOpenDropOutcome(settled);
     });
     documentOpenQueueRef.current = finished.catch(() => undefined);
     return finished;
@@ -11011,7 +11013,7 @@ export function MainWindow({
   const runFileDrop = useCallback(<T,>(files: readonly T[], client: DropClientPoint | undefined, route: {
     nameOf(file: T): string;
     imageSource(file: T): DroppedImageSource;
-    openDocuments(files: T[]): Promise<readonly DocumentOpenResult[]>;
+    openDocuments(files: T[]): Promise<string | undefined>;
   }) => {
     const tabId = activeDocumentTabIdRef.current;
     // "Reading…", the result and any failure belong to the tab the drop landed on, wherever the user
@@ -23904,7 +23906,7 @@ export function MainWindow({
       <input
         ref={fileInputRef}
         type="file"
-        accept={DOCUMENT_OPEN_PICKER_ACCEPT}
+        accept=".chemdraft,.cdx,.cdxml,.xml,.json,chemical/x-cdx,chemical/x-cdxml,application/xml,text/xml,application/json,application/vnd.chemdraft+json"
         className="native-file-input"
         aria-label="Open native ChemDraft document"
         onChange={handleOpenFile}
