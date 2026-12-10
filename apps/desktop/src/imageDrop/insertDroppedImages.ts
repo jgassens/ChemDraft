@@ -122,14 +122,24 @@ export interface DropArrangement {
   stacked: number[][];
 }
 
-/** How many places a coincident picture tries before it stays stacked: a bound on a drop's work. */
-const SEPARATION_TRIES = 256;
+/**
+ * How many places a coincident picture tries before it stays stacked: a bound on a drop's work. A
+ * drop holds at most `MAX_DROPPED_IMAGES` (50) pictures, so at most 49 of them are coincident and
+ * the search makes at most 49 * 256 paint-order checks (`visiblePaintOrder`), whatever the page holds.
+ */
+export const SEPARATION_TRIES = 256;
+
+/** Counts the work of one arrangement, for tests: `trials` is the paint-order checks the search made. */
+export interface ArrangementWork { trials: number }
 
 /** Directions a coincident picture steps in, in order: down and right first, as the cascade does. */
 const SEPARATION_DIRECTIONS = [[1, 1], [1, 0], [0, 1], [-1, -1], [-1, 0], [0, -1], [1, -1], [-1, 1]] as const;
 
+/** How far `place` is from where `frame` was put. */
+const distanceFrom = (frame: StackFrame, place: { x: number; y: number }) => Math.hypot(place.x - frame.x, place.y - frame.y);
+
 /**
- * Places where `frame` could go instead, each within its own corner ranges. First a step of the
+ * Places where `frame` could go instead, each within its own corner ranges, in search order. First a step of the
  * cascade's size in every direction, then of a half, a quarter and an eighth of it, so the edge it
  * shows is as wide as its room allows; then, nearest first, every other place that can change what
  * shows: the ends of its ranges, each position where an edge of `frame` meets an edge of another
@@ -150,8 +160,7 @@ function separationCandidates(
   };
   const xs = axis(frame.width, xRange, others.map(other => other.x), others.map(other => other.width));
   const ys = axis(frame.height, yRange, others.map(other => other.y), others.map(other => other.height));
-  const distance = ({ x, y }: { x: number; y: number }) => Math.hypot(x - frame.x, y - frame.y);
-  const places = xs.flatMap(x => ys.map(y => ({ x, y }))).sort((a, b) => distance(a) - distance(b));
+  const places = xs.flatMap(x => ys.map(y => ({ x, y }))).sort((a, b) => distanceFrom(frame, a) - distanceFrom(frame, b));
   const seen = new Set<string>();
   return [...steps, ...places].filter(({ x, y }) => {
     const key = `${x},${y}`;
@@ -163,11 +172,13 @@ function separationCandidates(
 
 /**
  * Moves each picture whose frame is the same as an earlier picture's to the nearest place in its room
- * where every picture still keeps visible area (the first of them stays where it was put). A picture
- * no place frees, such as a second copy of one that fills the margin box, stays stacked.
+ * where every picture still keeps visible area (the first of them stays where it was put). The search
+ * looks at the first `SEPARATION_TRIES` places in search order and takes the valid one nearest to where
+ * the picture was put; places the same distance away are taken in search order, so the result is the
+ * same every time. A picture no place frees, such as a second copy of one that fills the margin box, stays stacked.
  */
 function separateCoincidentFrames(
-  placement: Placement, arrangement: Omit<DropArrangement, "stacked">, cascade: number
+  placement: Placement, arrangement: Omit<DropArrangement, "stacked">, cascade: number, work?: ArrangementWork
 ): DropArrangement {
   const frames = [...arrangement.frames];
   let paintOrder = arrangement.paintOrder;
@@ -176,10 +187,14 @@ function separateCoincidentFrames(
     if (!frames.slice(0, index).some(other => sameFrame(other, frame))) continue;
     const others = frames.filter((_, other) => other !== index);
     const candidates = separationCandidates(frame, others, placement.xRanges[index]!, placement.yRanges[index]!, cascade);
-    for (const { x, y } of candidates.slice(0, SEPARATION_TRIES)) {
+    // Nearest first. The sort is stable, so equal distances keep search order, and the first valid
+    // place in this order is the nearest valid one.
+    const nearestFirst = candidates.slice(0, SEPARATION_TRIES).sort((a, b) => distanceFrom(frame, a) - distanceFrom(frame, b));
+    for (const { x, y } of nearestFirst) {
       const moved = { ...frame, x, y };
       if (others.some(other => sameFrame(other, moved))) continue;
       const trial = frames.map((other, at) => at === index ? moved : other);
+      if (work) work.trials++;
       const order = visiblePaintOrder(trial);
       if (!order) continue;
       frames[index] = moved;
@@ -217,13 +232,14 @@ export function arrangeDroppedImages(
   page: { width: number; height: number },
   point: PagePointLike,
   sizes: readonly { width: number; height: number }[],
-  cascade = DROP_CASCADE_OFFSET
+  cascade = DROP_CASCADE_OFFSET,
+  work?: ArrangementWork
 ): DropArrangement {
   const placement = placeWithRanges(page, point, sizes, cascade);
   const { frames } = placement;
   if (!frames.length) return { frames: [], paintOrder: [], stacked: [] };
   const paintOrder = visiblePaintOrder(frames);
-  if (paintOrder) return separateCoincidentFrames(placement, { frames, paintOrder }, cascade);
+  if (paintOrder) return separateCoincidentFrames(placement, { frames, paintOrder }, cascade, work);
   const common = (value: number, ranges: readonly CornerRange[]) => {
     const lo = Math.max(...ranges.map(range => range.lo));
     const hi = Math.max(lo, Math.min(...ranges.map(range => range.hi)));
@@ -234,7 +250,7 @@ export function arrangeDroppedImages(
   const shared = frames.map(frame => ({ ...frame, x, y }));
   const largestFirst = shared.map((_, index) => index)
     .sort((a, b) => shared[b]!.width * shared[b]!.height - shared[a]!.width * shared[a]!.height || a - b);
-  return separateCoincidentFrames(placement, { frames: shared, paintOrder: visiblePaintOrder(shared) ?? largestFirst }, cascade);
+  return separateCoincidentFrames(placement, { frames: shared, paintOrder: visiblePaintOrder(shared) ?? largestFirst }, cascade, work);
 }
 
 export interface InsertDroppedImagesResult {

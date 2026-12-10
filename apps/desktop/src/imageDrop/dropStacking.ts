@@ -28,6 +28,11 @@ export function sameFrame(a: StackFrame, b: StackFrame): boolean {
  * edges cut `frame` into vertical strips no cover edge crosses, so within one strip each cover spans
  * the whole width or none of it; a strip is visible where the covers' vertical spans leave a gap.
  * A strip or gap must be wider than `STACK_TOLERANCE` to count.
+ *
+ * Cost: with c covers there are at most 2c + 1 strips, each sorting at most c spans, so one call does
+ * O(c^2 log c) work. A drop holds at most 50 pictures (`MAX_DROPPED_IMAGES`), so c is at most 49. The
+ * number of calls a drop makes is bounded by `SEPARATION_TRIES` in insertDroppedImages.ts, and the
+ * test "bounds the search's work" counts it.
  */
 export function hasUncoveredArea(frame: StackFrame, covers: readonly StackFrame[]): boolean {
   const left = frame.x;
