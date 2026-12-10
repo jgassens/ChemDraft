@@ -95,13 +95,39 @@ function collect(files: readonly SourceEntry[], visit: (node: ts.Node, ctx: Ctx)
 const isCallOf = (node: ts.Node, name: string): node is ts.CallExpression =>
   ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === name;
 
+/** The static name of a property key: `past`, `"past"` and `["past"]` all name `past`. */
+const staticPropertyName = (name: ts.PropertyName): string | undefined => {
+  if (ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isNoSubstitutionTemplateLiteral(name)) return name.text;
+  if (ts.isComputedPropertyName(name)) {
+    const inner = name.expression;
+    return ts.isStringLiteral(inner) || ts.isNoSubstitutionTemplateLiteral(inner) ? inner.text : undefined;
+  }
+  return undefined;
+};
+
 const hasPropertyNamed = (properties: ts.NodeArray<ts.ObjectLiteralElementLike>, name: string): boolean =>
   properties.some(
     property =>
       (ts.isPropertyAssignment(property) || ts.isShorthandPropertyAssignment(property)) &&
-      ts.isIdentifier(property.name) &&
-      property.name.text === name
+      staticPropertyName(property.name) === name
   );
+
+const stripWrappers = (expression: ts.Expression): ts.Expression => {
+  let current = expression;
+  while (ts.isParenthesizedExpression(current) || ts.isNonNullExpression(current)) current = current.expression;
+  return current;
+};
+
+/** The snapshot map's receiver by shape: a property access `.current` on the identifier `documentTabSnapshotsRef`. */
+const isSnapshotMapReceiver = (node: ts.Node): boolean => {
+  const receiver = ts.isExpression(node) ? stripWrappers(node) : node;
+  return (
+    ts.isPropertyAccessExpression(receiver) &&
+    receiver.name.text === "current" &&
+    ts.isIdentifier(receiver.expression) &&
+    receiver.expression.text === "documentTabSnapshotsRef"
+  );
+};
 
 // ---------------------------------------------------------------------------------------------
 // Extractors
@@ -137,15 +163,13 @@ const handBuiltHistories = (files: readonly SourceEntry[]): string[] =>
     return hasPast && hasPresentOrSpread ? ownerChain(node, ctx) : undefined;
   });
 
-const SNAPSHOT_MAP = "documentTabSnapshotsRef.current";
-
 const snapshotMapWrites = (files: readonly SourceEntry[]): string[] =>
   collect(files, (node, ctx) => {
     if (
       !ts.isCallExpression(node) ||
       !ts.isPropertyAccessExpression(node.expression) ||
       node.expression.name.text !== "set" ||
-      node.expression.expression.getText(ctx.sf) !== SNAPSHOT_MAP
+      !isSnapshotMapReceiver(node.expression.expression)
     ) {
       return undefined;
     }
@@ -188,7 +212,15 @@ const references = (files: readonly SourceEntry[], name: string): string[] =>
     return `${ownerChain(node, ctx)}: ${form}`;
   });
 
-const MAP_METHODS_ALLOWED = new Set(["get", "set", "delete", "clear"]);
+/** Every binding whose initializer is the recorder itself (`const record = recordHistoryEntry;`) → owner chain. */
+const recorderAliases = (files: readonly SourceEntry[]): string[] =>
+  collect(files, (node, ctx) => {
+    if (!ts.isVariableDeclaration(node) || node.initializer === undefined) return undefined;
+    const initializer = stripWrappers(node.initializer);
+    return ts.isIdentifier(initializer) && initializer.text === "recordHistoryEntry" ? ownerChain(node, ctx) : undefined;
+  });
+
+const MAP_METHODS_ALLOWED =new Set(["get", "set", "delete", "clear"]);
 
 const snapshotMapEscapes = (files: readonly SourceEntry[]): string[] =>
   collect(files, (node, ctx) => {
@@ -198,7 +230,7 @@ const snapshotMapEscapes = (files: readonly SourceEntry[]): string[] =>
     for (let ancestor: ts.Node | undefined = parent; ancestor; ancestor = ancestor.parent) {
       if (ancestor.kind === ts.SyntaxKind.TypeQuery) return undefined;
     }
-    if (ts.isPropertyAccessExpression(parent) && parent.expression === node && parent.name.text === "current") {
+    if (ts.isPropertyAccessExpression(parent) && parent.expression === node && isSnapshotMapReceiver(parent)) {
       const use = parent.parent;
       if (
         ts.isPropertyAccessExpression(use) &&
@@ -216,17 +248,11 @@ const snapshotMapEscapes = (files: readonly SourceEntry[]): string[] =>
 
 // --- snapshot mutations: a snapshot read from the map, changed in place ---
 
-const stripWrappers = (expression: ts.Expression): ts.Expression => {
-  let current = expression;
-  while (ts.isParenthesizedExpression(current) || ts.isNonNullExpression(current)) current = current.expression;
-  return current;
-};
-
-const isMapGet = (node: ts.Node, sf: ts.SourceFile): boolean =>
+const isMapGet = (node: ts.Node): boolean =>
   ts.isCallExpression(node) &&
   ts.isPropertyAccessExpression(node.expression) &&
   node.expression.name.text === "get" &&
-  node.expression.expression.getText(sf) === SNAPSHOT_MAP;
+  isSnapshotMapReceiver(node.expression.expression);
 
 type Declaration = { node: ts.Node; scope: ts.Node | undefined; initializer: ts.Expression | undefined };
 
@@ -249,7 +275,11 @@ const collectBoundNames = (name: ts.BindingName, into: string[]): void => {
   }
 };
 
-/** Every variable declaration with an identifier name, and every name bound by a for...of over the map, by name. */
+/**
+ * Every name a variable declaration binds, and every name bound by a for...of over the map, by name. A destructured
+ * name is indexed with the declaration's initializer: `const { history } = snapshot` reads `snapshot.history`, so it is
+ * map-rooted exactly when `snapshot` is, as `const history = snapshot.history` is.
+ */
 function declarationIndex(sf: ts.SourceFile): Map<string, Declaration[]> {
   let index = declarationIndexes.get(sf);
   if (index) return index;
@@ -260,13 +290,15 @@ function declarationIndex(sf: ts.SourceFile): Map<string, Declaration[]> {
     else index!.set(name, [declaration]);
   };
   const walk = (node: ts.Node): void => {
-    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer !== undefined) {
-      add(node.name.text, { node, scope: nearestFunction(node), initializer: node.initializer });
+    if (ts.isVariableDeclaration(node) && node.initializer !== undefined) {
+      const names: string[] = [];
+      collectBoundNames(node.name, names);
+      for (const name of names) add(name, { node, scope: nearestFunction(node), initializer: node.initializer });
     }
     if (
       ts.isForOfStatement(node) &&
       ts.isVariableDeclarationList(node.initializer) &&
-      node.expression.getText(sf) === SNAPSHOT_MAP
+      isSnapshotMapReceiver(node.expression)
     ) {
       const names: string[] = [];
       for (const declaration of node.initializer.declarations) collectBoundNames(declaration.name, names);
@@ -312,7 +344,7 @@ function identifierIsMapRooted(identifier: ts.Identifier, sf: ts.SourceFile, see
 
 function isMapRooted(expression: ts.Expression, sf: ts.SourceFile, seen: Set<ts.Node> = new Set()): boolean {
   const node = stripWrappers(expression);
-  if (isMapGet(node, sf)) return true;
+  if (isMapGet(node)) return true;
   if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
     return isMapRooted(node.expression, sf, seen);
   }
@@ -370,6 +402,40 @@ function mutate(path: string, anchor: string, replacement: string): SourceEntry[
     }
     return { path: file.path, text: file.text.slice(0, first) + replacement + file.text.slice(first + anchor.length) };
   });
+}
+
+/**
+ * The offset just after the `{` of the body of the function declared as `name` (a function declaration, or a variable
+ * initialized with a function or with a hook call whose first argument is one), found through the syntax tree, so that
+ * formatting of the declaration cannot move or break the anchor.
+ */
+function functionBodyStart(path: string, name: string): number {
+  const file = FILES.find(candidate => candidate.path === path);
+  if (!file) throw new Error(`no source file ${path}`);
+  const sf = parse(file);
+  const bodies: ts.Node[] = [];
+  const walk = (node: ts.Node): void => {
+    if (ts.isFunctionDeclaration(node) && node.name?.text === name && node.body) bodies.push(node.body);
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === name && node.initializer) {
+      const initializer = node.initializer;
+      const candidate = ts.isCallExpression(initializer) ? initializer.arguments[0] : initializer;
+      if (candidate !== undefined && isFunctionValue(candidate)) {
+        const body = (candidate as ts.ArrowFunction | ts.FunctionExpression).body;
+        if (ts.isBlock(body)) bodies.push(body);
+      }
+    }
+    ts.forEachChild(node, walk);
+  };
+  walk(sf);
+  if (bodies.length !== 1) throw new Error(`function body must be found once in ${path}`);
+  return bodies[0].getStart(sf) + 1;
+}
+
+/** A copy of the files with `insertion` placed at `offset` of one file's text. */
+function insertAt(path: string, offset: number, insertion: string): SourceEntry[] {
+  return FILES.map(file =>
+    file.path === path ? { path: file.path, text: file.text.slice(0, offset) + insertion + file.text.slice(offset) } : file
+  );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -431,9 +497,7 @@ const A6_STORES = [
 const TILT_ROW = "documentWindow/gestures/transformInputMath.ts: projectedPlaneTiltCommitHistory";
 const REFRESH_ROW = "MainWindow.tsx: MainWindow > refreshAtomProblemRef.current";
 
-// Anchors (each occurs once in the main window's file)
-const RESET_ANCHOR =
-  "const resetDocumentHistory = useCallback((nextDocument: ChemDraftDocument, nextFileState: NativeFileState = { dirty: false }) => {";
+// Anchors (each occurs once in the main window's file); the reset function's body is found through the syntax tree
 const REFRESH_ANCHOR = "refreshAtomProblemRef.current = (afterIgnore = false) => {";
 
 // ---------------------------------------------------------------------------------------------
@@ -483,6 +547,10 @@ describe("one commit path in the main window's source", () => {
     expect(callers(FILES, "recordHistoryEntry")).toEqual(A3);
   });
 
+  it("A3b: no alias of the recorder", () => {
+    expect(recorderAliases(FILES)).toEqual([]);
+  });
+
   it("A4: no new hand-built history", () => {
     expect(handBuiltHistories(FILES)).toEqual(A4);
   });
@@ -516,7 +584,11 @@ describe("each assertion fails on a planted bypass", () => {
   const main = FILES[0].path;
 
   it("M1: a second caller of the history setter", () => {
-    const files = mutate(main, RESET_ANCHOR, `${RESET_ANCHOR}\n    setDocumentHistory(documentHistoryRef.current);`);
+    const files = insertAt(
+      main,
+      functionBodyStart(main, "resetDocumentHistory"),
+      "\n    setDocumentHistory(documentHistoryRef.current);"
+    );
     expect(callers(files, "setDocumentHistory")).toEqual([
       "MainWindow.tsx: MainWindow > installDocumentHistory",
       "MainWindow.tsx: MainWindow > resetDocumentHistory"
@@ -624,10 +696,10 @@ describe("each assertion fails on a planted bypass", () => {
   }, SLOW);
 
   it("M8: an alias of the history setter", () => {
-    const files = mutate(
+    const files = insertAt(
       main,
-      RESET_ANCHOR,
-      `${RESET_ANCHOR}\n    const installAlias = setDocumentHistory;\n    installAlias(documentHistoryRef.current);`
+      functionBodyStart(main, "resetDocumentHistory"),
+      "\n    const installAlias = setDocumentHistory;\n    installAlias(documentHistoryRef.current);"
     );
     expect(callers(files, "setDocumentHistory")).toEqual(A1);
     expect(references(files, "setDocumentHistory")).toEqual([
@@ -674,5 +746,54 @@ describe("each assertion fails on a planted bypass", () => {
       "MainWindow.tsx: MainWindow > fixAtomProblemRef.current: parkedTabStore",
       "MainWindow.tsx: MainWindow > applyConditionsRef.current: parkedTabStore"
     ]);
+  }, SLOW);
+
+  it("M12: a history built by hand with a quoted key", () => {
+    const files = mutate(
+      "documentWindow/gestures/transformInputMath.ts",
+      "return recordHistoryEntry(currentHistory, startDocument, nextDocument);",
+      'const stripped = { ...currentHistory, "past": [] };\n  return recordHistoryEntry(stripped, startDocument, nextDocument);'
+    );
+    expect(callers(files, "recordHistoryEntry")).toEqual(A3);
+    expect(handBuiltHistories(files)).toEqual([...A4, TILT_ROW]);
+  }, SLOW);
+
+  it("M13: a history write into the snapshot map through a receiver with whitespace", () => {
+    const files = mutate(
+      main,
+      REFRESH_ANCHOR,
+      `${REFRESH_ANCHOR}\n    documentTabSnapshotsRef .current.set("x", { ...documentTabSnapshotsRef.current.get("x")!, history: documentHistoryRef.current });`
+    );
+    expect(snapshotMapWrites(files)).toEqual([
+      "MainWindow.tsx: MainWindow > parkedTabStore > write: whole snapshot",
+      "MainWindow.tsx: MainWindow > snapshotDocumentTab: history",
+      "MainWindow.tsx: MainWindow > refreshAtomProblemRef.current: history",
+      "MainWindow.tsx: MainWindow > setTabStatus: fields",
+      "MainWindow.tsx: MainWindow > restore: history",
+      "MainWindow.tsx: MainWindow > updateUnrestoredTabNotices: fields",
+      "MainWindow.tsx: MainWindow > saveDocumentTabById > finishSave: fields"
+    ]);
+    expect(snapshotMapEscapes(files)).toEqual([]);
+  }, SLOW);
+
+  it("M14: a snapshot destructured from the map and changed in place", () => {
+    const files = mutate(
+      main,
+      REFRESH_ANCHOR,
+      `${REFRESH_ANCHOR}\n    const { history } = documentTabSnapshotsRef.current.get("x")!;\n    history.past.push(history.present);`
+    );
+    expect(snapshotMapWrites(files)).toEqual(A5);
+    expect(snapshotMapEscapes(files)).toEqual([]);
+    expect(snapshotMutations(files)).toEqual([REFRESH_ROW]);
+  }, SLOW);
+
+  it("M15: an alias of the recorder", () => {
+    const files = mutate(
+      "documentWindow/gestures/transformInputMath.ts",
+      "return recordHistoryEntry(currentHistory, startDocument, nextDocument);",
+      "const record = recordHistoryEntry;\n  const extra = record(currentHistory, startDocument, startDocument);\n  void extra;\n  return recordHistoryEntry(currentHistory, startDocument, nextDocument);"
+    );
+    expect(callers(files, "recordHistoryEntry")).toEqual(A3);
+    expect(recorderAliases(files)).toEqual([TILT_ROW]);
   }, SLOW);
 });
