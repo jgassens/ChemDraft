@@ -6,6 +6,7 @@ export { bracketPairs, sameBracketIdentity, retainBracketIdentity, withoutBracke
 export { isRepeatUnitBoundaryBond, remapImportedRepeatUnitAfterMoleculeMerge, resolveRepeatUnitAtomMembership, type RepeatUnitAtomMembership, type RepeatUnitMembershipOptions } from "./repeatUnitMembership";
 export { rotatePointAboutCenter } from "./pointRotation";
 export { hasObjectIdentity, objectIdentity, retainObjectIdentity, type ObjectIdentity } from "./objectIdentity";
+export { electronMarkDerivedChanges, type DerivedMarkChange, type ElectronMarkDerivedChanges } from "./electronMarkReferences";
 export { MAX_IMAGE_OBJECT_BYTES, decodeBase64Bytes, imageBase64Error } from "./imageBytes";
 export { MAX_IMAGE_SIDE, MAX_IMAGE_DECODED_BYTES, imagePixelLimitError, validatePngImage, validateSvgImage, isSvgImageSource, createImageGraphicObject, readPngInfo, readSvgInfo, type CreateImageGraphicObjectOptions, type ImagePixelInfo } from "./image";
 export { PICTURE_DISPLAY_MEMORY_LIMIT_BYTES, isPictureShown, pictureDisplayCandidates, pictureDisplayCostBytes, pictureDisplayKey,
