@@ -4,6 +4,7 @@ import {
   droppedFileBaseName, droppedImageSizeError, dropRefusal, formatDropBytes, isDocumentOpenName, unsupportedDropStatus
 } from "./dropFiles";
 import { formatDocumentOpenDropOutcome, formatDocumentOpenFailure, type DocumentOpenResult } from "../nativeOpenQueue";
+import { DocumentNotRecognizedError } from "../documentWindow/files/documentOpenTypes";
 import { prepareDroppedImage, type PrepareDroppedImageResult, type PreparedDroppedImage } from "./prepareDroppedImage";
 import { untilAborted, type DecodeOptions, type DroppedImageDecoders } from "./rasterDecode";
 
@@ -192,12 +193,13 @@ function refusalParts(refusals: readonly DropRefusalEntry[]): string[] {
 }
 
 /**
- * A dropped file that the opener read and could not open, of a type ChemDraft does not open
- * (notes.txt, drawing.bak): it gets the plain wording. A refused open (a string: an edit to finish)
- * and a failed open of a document type (a corrupt .cdxml) keep their own words.
+ * A dropped file that the opener read and found no supported format in, of a type ChemDraft does not
+ * open (notes.txt, drawing.bak): it gets the plain wording. Every other failure keeps its own words:
+ * a refused open (an edit to finish), the size limit or a failed read (the file was never parsed),
+ * and a failed open of a document type (a corrupt .cdxml).
  */
 function isUnsupportedOpenFailure(result: DocumentOpenResult): boolean {
-  return "error" in result && result.error instanceof Error && !isDocumentOpenName(result.displayName);
+  return result.error instanceof DocumentNotRecognizedError && !isDocumentOpenName(result.displayName);
 }
 
 /**

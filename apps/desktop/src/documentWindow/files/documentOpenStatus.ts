@@ -4,6 +4,7 @@ import type { openNativeDocument } from "../../documentWorkflow";
 import type { ResolvedOpenDocument } from "./nativeFiles";
 
 // The opener's types live apart from this module (which asks native prompts), so a drop can read them.
+import { DocumentNotRecognizedError } from "./documentOpenTypes";
 export { DOCUMENT_OPEN_EXTENSIONS, DOCUMENT_OPEN_PICKER_ACCEPT } from "./documentOpenTypes";
 
 export async function resolveOpenResultDocument(result: ReturnType<typeof openNativeDocument>): Promise<ResolvedOpenDocument | undefined> {
@@ -81,6 +82,15 @@ export function formatOpenFailure(warnings: readonly { code: string; message: st
     return "Open failed without a compatibility warning.";
   }
   return warnings.map((warning) => warning.message).join(" ");
+}
+
+/**
+ * The error for an open that installed nothing: `DocumentNotRecognizedError` when the parser found
+ * no document in the contents (no conflict either), a plain `Error` when a conflict prompt was declined.
+ */
+export function openFailureError(opened: Pick<ReturnType<typeof openNativeDocument>, "document" | "conflict" | "warnings">): Error {
+  const message = formatOpenFailure(opened.warnings);
+  return !opened.document && !opened.conflict ? new DocumentNotRecognizedError(message) : new Error(message);
 }
 
 /**

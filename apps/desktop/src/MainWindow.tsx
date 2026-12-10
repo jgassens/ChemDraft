@@ -1206,7 +1206,7 @@ import {
   formatExportStatus
 } from "./documentWindow/export/exportDialogResult";
 import {
-  DOCUMENT_OPEN_PICKER_ACCEPT, formatAlreadyOpenStatus, formatOpenFailure, formatOpenStatus, formatSaveStatus, openSourceLabel, resolveOpenResultDocument
+  DOCUMENT_OPEN_PICKER_ACCEPT, formatAlreadyOpenStatus, formatOpenFailure, formatOpenStatus, formatSaveStatus, openFailureError, openSourceLabel, resolveOpenResultDocument
 } from "./documentWindow/files/documentOpenStatus";
 import {
   type DocumentOpenRequest, NATIVE_OPEN_DEDUPE_WINDOW_MS, type NativeOpenDocumentPayload, type OpenDocumentContentsOptions,
@@ -10494,7 +10494,7 @@ export function MainWindow({
     const resolvedOpen = await resolveOpenResultDocument(opened);
     await waitUntilReady();
     if (!resolvedOpen) {
-      throw new Error(formatOpenFailure(opened.warnings));
+      throw openFailureError(opened);
     }
     const fitRecommendation = resolvedOpen.source === "external-cdxml"
       ? recommendImportedPageFit(resolvedOpen.document)

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createImageGraphicObject, serializeDocument, type ChemDraftDocument, type GraphicObject } from "@chemdraft/chem-core";
 import { MainWindow, objectResizeStretches } from "./MainWindow";
 import { createPhase4Document } from "./documentWorkflow";
+import { MAX_OPEN_DOCUMENT_BYTES } from "./documentText";
 import { DOCUMENT_FILE_DROP_EVENT, DOCUMENT_FILE_DROP_MISSED_EVENT } from "./imageDrop/dropPosition";
 import { browserDecodeCheck, browserRasterToPng } from "./imageDrop/rasterDecode";
 import { damagedDropFixture } from "./imageDrop/pngTestImages";
@@ -568,6 +569,12 @@ describe("dropping picture files on the document window", { timeout: 3 * DROP_WA
       await eventually(() => expect(status()).toBe(
         "notes.txt can't be opened: ChemDraft opens .chemdraft, .cdxml and .cdx documents and inserts PNG, JPEG, GIF, WebP and SVG pictures."));
       expect(notes.reads()).toBe(1);
+      expect(snapshot()).toEqual(before);
+      // A file over the size limit is never read, whatever its name, and says so.
+      const huge = dropFile("drawing.cdxml.bak", new Uint8Array(0), MAX_OPEN_DOCUMENT_BYTES + 1);
+      await browserDrop([huge]);
+      await eventually(() => expect(status()).toBe("Could not open drawing.cdxml.bak: Document exceeds the 64 MB size limit"));
+      expect(huge.reads()).toBe(0);
       expect(snapshot()).toEqual(before);
       // A corrupt document of a type ChemDraft opens keeps its specific parse error.
       await browserDrop([cdxmlFile("broken.cdxml", "not a document")]);

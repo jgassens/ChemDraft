@@ -13,6 +13,7 @@ import { DROP_DOCUMENT_MARGIN_BYTES, savedPictureBytes } from "./dropDocumentBud
 import { CONVERTED_PICTURE_MAX_SIDE, prepareDroppedImage } from "./prepareDroppedImage";
 import type { DecodeCheck, DroppedImageDecoders, RasterToPng } from "./rasterDecode";
 import { MAX_OPEN_DOCUMENT_BYTES } from "../documentText";
+import { DocumentNotRecognizedError } from "../documentWindow/files/documentOpenTypes";
 import { browserDroppedImageSource, nativeDroppedImageSource } from "./readDroppedFile";
 import { gifHeader, jpegHeader, pngBytes, pngWithSize, svgBytes, webpVp8Header } from "./testFixtures";
 
@@ -429,7 +430,7 @@ describe("handleDroppedFiles", () => {
   });
 
   it("reads every dropped file that is not a picture, and words only a failed one of a type ChemDraft does not open", async () => {
-    const parserError = new Error("This file is not a ChemDraft, CDXML or CDX document (no root element).");
+    const parserError = new DocumentNotRecognizedError("This file is not a ChemDraft, CDXML or CDX document (no root element).");
     const plain = "notes.txt can't be opened: ChemDraft opens .chemdraft, .cdxml and .cdx documents and inserts PNG, JPEG, GIF, WebP and SVG pictures.";
     // notes.txt is read as release reads it; its failure says what a drop takes.
     const notes = harness("ok", { "/in/notes.txt": parserError });
@@ -445,6 +446,14 @@ describe("handleDroppedFiles", () => {
     const corrupt = harness("ok", { "broken.cdxml": parserError });
     await handleDroppedFiles([file("broken.cdxml")], corrupt.handler);
     expect(corrupt.calls.status).toEqual([]);
+    // A file that was never parsed keeps its own words under any name: the size limit, a failed read.
+    for (const error of [new Error("Document exceeds the 64 MB size limit"), new Error("Permission denied")]) {
+      const unread = harness("ok", { "drawing.cdxml.bak": error });
+      await handleDroppedFiles([file("drawing.cdxml.bak")], unread.handler);
+      expect(formatDroppedDocumentsOutcome([{ displayName: "drawing.cdxml.bak", error }]))
+        .toBe(`Could not open drawing.cdxml.bak: ${error.message}`);
+      expect(unread.calls.status).toEqual([]);
+    }
     // A refused open (an edit to finish) keeps its words even for notes.txt.
     expect(formatDroppedDocumentsOutcome([{ displayName: "notes.txt", error: "Finish or cancel the current edit and try again." }]))
       .toBe("Could not open notes.txt: Finish or cancel the current edit and try again.");
@@ -635,7 +644,7 @@ describe("handleDroppedFiles", () => {
     }).then(() => { firstDone = true; });
     // Documents alone (one of an unread type), then a refused picture type beside a document: both
     // finish while the first drop is still reading.
-    const documents = harness("ok", { "notes.txt": new Error("not a document") });
+    const documents = harness("ok", { "notes.txt": new DocumentNotRecognizedError("not a document") });
     await handleDroppedFiles([file("a.cdxml"), file("notes.txt")], { ...documents.handler, serialize });
     expect(documents.calls.opened).toEqual([["a.cdxml", "notes.txt"]]);
     expect(documents.calls.status.at(-1)).toBe(`Opened a.cdxml; Opened 1 of 2 files. notes.txt can't be opened: ${DROP_ACCEPTS}`);
