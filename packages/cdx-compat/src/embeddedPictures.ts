@@ -46,7 +46,8 @@ export const MAX_EMBEDDED_JPEG_PICTURE_CHARS = 20 * 1024 * 1024;
 /**
  * The most bytes the pictures of one import may take, together, to check: the PNG image data inflated
  * (each PNG's share is the size its IHDR gives, or what it actually inflated to when that is more;
- * inflating never produces more than is left, and a PNG it stops for that takes all that was left) and,
+ * inflating stops after the first 1 KiB slice of data that takes it past what is left, so it passes that
+ * by at most `MAX_INFLATE_OVERSHOOT_BYTES`, and a PNG it stops for that is charged all it inflated) and,
  * for each JPEG, its declared pixels (width × height × components; a JPEG is not decoded, but its share
  * is counted the same way). This bounds the work done when opening documents with many large pictures:
  * the document's limits bound each picture, not their total. A picture whose share would pass what is
@@ -93,8 +94,9 @@ export type EmbeddedPictureWhitespace =
 /**
  * Everything beyond the picture's bytes needed to rebuild its source text exactly: which attribute
  * held it, the source bytes' length and SHA-256 (the picture must still be the one the file held),
- * the SHA-256 of the attribute's text itself (UTF-8; the text rebuilt must be the one the file held,
- * whatever else in this record has changed), the case of its hex digits, its white space, and, for a
+ * the attribute text's length (UTF-16 code units, as a JavaScript string counts them) and SHA-256 (UTF-8;
+ * the text rebuilt must be the one the file held, whatever else in this record has changed), the case of
+ * its hex digits, its white space, and, for a
  * JPEG, the source bytes the picture leaves out (`readKeepableJpegSource`'s removed ranges) at their
  * offset in the source, as base64.
  */
@@ -102,11 +104,20 @@ export interface EmbeddedPictureSource {
   attribute: "PNG" | "JPEG";
   byteLength: number;
   sha256: string;
+  textLength: number;
   textSha256: string;
   hexCase: "upper" | "lower";
   whitespace?: EmbeddedPictureWhitespace;
   omitted?: Array<[number, string]>;
 }
+
+/**
+ * The longest picture text a source record may give: the largest file ChemDraft opens (64 MB, the binary
+ * reader's limit and the desktop app's). A CDX picture's text is its hex digits alone, at most twice
+ * `MAX_IMAGE_OBJECT_BYTES`; a CDXML attribute is no longer than its file. A record whose text would be
+ * longer is damaged, and is refused before any of the text is built.
+ */
+export const MAX_EMBEDDED_PICTURE_TEXT_CHARS = 64 * 1024 * 1024;
 
 /** A picture ready to become a ChemDraft image object. */
 export interface EmbeddedPicture {
@@ -160,8 +171,9 @@ export function readEmbeddedPicture(
     if (!hexCase) return { reason: unusualLayout(format, "its hex digits mix upper and lower case") };
     const whitespace = whitespaceOf(original, text.length);
     if (whitespace === UNKEPT) return { reason: unusualLayout(format, "its hex text is broken by white space at irregular places") };
+    if (original.length > MAX_EMBEDDED_PICTURE_TEXT_CHARS) return { reason: unusualLayout(format, "its hex text holds too much white space") };
     const source: EmbeddedPictureSource = {
-      attribute: format, byteLength: bytes.length, sha256: sha256Hex(bytes), textSha256: sha256Hex(utf8Bytes(original)), hexCase,
+      attribute: format, byteLength: bytes.length, sha256: sha256Hex(bytes), textLength: original.length, textSha256: sha256Hex(utf8Bytes(original)), hexCase,
       ...(whitespace ? { whitespace } : {}), ...(read.omitted ? { omitted: read.omitted } : {})
     };
     // The text is kept only as what it is rebuilt from, so it must rebuild to exactly what the file held:
@@ -209,7 +221,8 @@ function overBudget(format: "PNG" | "JPEG", budget: EmbeddedPictureCheckBudget):
  * The PNG as it is, when `validatePngImage` passes it (chunk structure, MAX_IMAGE_SIDE, MAX_IMAGE_DECODED_BYTES)
  * and its image data is whole. Its share of `budget` is the size its IHDR gives its image data: when that
  * is more than is left, nothing is inflated; otherwise it is charged, whether the data then passes or not,
- * and inflating stops before it would pass what was left: such a picture takes all that was left.
+ * and inflating stops after the first slice that passes what was left: such a picture is charged what it
+ * inflated, which is more than was left.
  */
 function pngPicture(bytes: Uint8Array, budget: EmbeddedPictureCheckBudget): ReadPicture | { reason: string } {
   const result = validatePngImage(bytes);
@@ -220,7 +233,7 @@ function pngPicture(bytes: Uint8Array, budget: EmbeddedPictureCheckBudget): Read
   // Only after the picture limits: the image data is inflated, up to the size its header gives.
   const allowance: InflateAllowance = { limit: budget.remaining, inflated: 0, stopped: false };
   const damage = pngImageDataReason(bytes, allowance);
-  budget.remaining = allowance.stopped ? 0 : Math.max(0, budget.remaining - Math.max(expected, allowance.inflated));
+  budget.remaining = Math.max(0, budget.remaining - Math.max(expected, allowance.inflated));
   if (allowance.stopped) return overBudget("PNG", budget);
   if (damage) return { reason: `its PNG data cannot be shown (${damage})` };
   const info = result.info;
@@ -321,12 +334,17 @@ const JPEG_HREF = /href="data:image\/jpeg;base64,([A-Za-z0-9+/]*={0,2})"/;
  * place). Undefined when the picture is no longer the one the file held (its bytes do not match the
  * recorded length and SHA-256), when `source` is not one `readEmbeddedPicture` writes, or when the text
  * it rebuilds is not the text the file held (its SHA-256 is not the recorded `textSha256`, as when the
- * recorded hex case or white space has been changed): a record that fails is damaged. Never throws.
+ * recorded hex case or white space has been changed): a record that fails is damaged. The recorded text
+ * length must be the one its byte count and white space give, and no more than
+ * `MAX_EMBEDDED_PICTURE_TEXT_CHARS`, before anything is built: white space recorded as a separator after
+ * every digit would otherwise build text of any size. Never throws.
  */
 export function embeddedPictureSourceText(image: ImageObjectData, source: EmbeddedPictureSource): string | undefined {
   try {
     if (source.hexCase !== "upper" && source.hexCase !== "lower") return undefined;
     if (typeof source.textSha256 !== "string") return undefined;
+    const length = sourceTextLength(source);
+    if (length === undefined || length !== source.textLength || length > MAX_EMBEDDED_PICTURE_TEXT_CHARS) return undefined;
     const bytes = matchingSourceBytes(image, source);
     if (!bytes) return undefined;
     const text = textOf(bytes, source);
@@ -335,6 +353,31 @@ export function embeddedPictureSourceText(image: ImageObjectData, source: Embedd
   } catch {
     return undefined;
   }
+}
+
+/**
+ * The length of the text a source record rebuilds, from its byte count (two hex digits each) and its
+ * white space, without building it; undefined when the record's byte count or white space is not one
+ * `readEmbeddedPicture` writes.
+ */
+function sourceTextLength(source: EmbeddedPictureSource): number | undefined {
+  if (!Number.isSafeInteger(source.byteLength) || source.byteLength < 0) return undefined;
+  const digits = 2 * source.byteLength;
+  const whitespace = source.whitespace;
+  if (whitespace === undefined) return digits;
+  if (Array.isArray(whitespace)) {
+    let length = digits;
+    for (const entry of whitespace) {
+      if (!Array.isArray(entry) || typeof entry[1] !== "string") return undefined;
+      length += entry[1].length;
+    }
+    return length;
+  }
+  if (typeof whitespace !== "object" || whitespace === null) return undefined;
+  const { lead, every, separator, trail } = whitespace;
+  if (typeof lead !== "string" || typeof separator !== "string" || typeof trail !== "string" || !Number.isSafeInteger(every) || every < 0) return undefined;
+  const separators = every === 0 || every >= digits ? 0 : Math.ceil(digits / every) - 1;
+  return lead.length + digits + separator.length * separators + trail.length;
 }
 
 function matchingSourceBytes(image: ImageObjectData, source: EmbeddedPictureSource): Uint8Array | undefined {

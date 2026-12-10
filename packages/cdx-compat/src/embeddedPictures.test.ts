@@ -6,7 +6,7 @@ import {
 } from "@chemdraft/chem-core";
 import { CDX_NATIVE_ENVELOPE_ATTRIBUTE, readCdx, writeCdx } from "./cdxBinary";
 import { cdxmlToCssPx } from "./coordinates";
-import { MAX_EMBEDDED_JPEG_PICTURE_CHARS, embeddedPictureSourceText, readEmbeddedPicture } from "./embeddedPictures";
+import { MAX_EMBEDDED_JPEG_PICTURE_CHARS, MAX_EMBEDDED_PICTURE_TEXT_CHARS, embeddedPictureSourceText, readEmbeddedPicture } from "./embeddedPictures";
 import {
   EMBEDDED_PICTURE_DATA_MARKER, embeddedObjectSourceElement, exportDocumentToCdx, exportDocumentToCdxml, importCdx, openChemDraftPayload,
   type ChemDraftOpenResult, type CompatibilityConversionWarning
@@ -185,6 +185,36 @@ describe("PNG and JPEG embedded objects are shown as pictures, their source kept
     const source = lines.compatibility!.unknown.cdxmlEmbeddedPictureSource as { whitespace: Record<string, unknown> };
     const changed = { ...source, whitespace: { ...source.whitespace, separator: "\n" } };
     expect(embeddedPictureSourceText(lines.data.image!, changed as never)).toBeUndefined();
+  });
+
+  it("checks the recorded text length against its byte count and white space before building any text", () => {
+    for (const name of ["png hex in lines", "png hex with uneven white space", "png upper hex"]) {
+      const picture = pictureOf(requireDocument(open(releaseCase(name))), "40");
+      const source = picture.compatibility!.unknown.cdxmlEmbeddedPictureSource as Record<string, unknown>;
+      const raw = (releasePlaceholder(name, "40").raw as { attributes: Record<string, string> }).attributes.PNG!;
+      expect(source.textLength, name).toBe(raw.length);
+      const textOf = (changed: Record<string, unknown>) => embeddedPictureSourceText(picture.data.image!, { ...source, ...changed } as never);
+      expect(textOf({}), name).toBe(raw);
+      // A length the byte count and white space do not give, or none at all, is a damaged record.
+      expect(textOf({ textLength: raw.length + 1 }), name).toBeUndefined();
+      expect(textOf({ textLength: undefined }), name).toBeUndefined();
+    }
+    // A separator after every digit as long as the record likes would build text of any size: a record
+    // whose length passes the limit is refused before anything is built, whatever length it records.
+    const lines = pictureOf(requireDocument(open(releaseCase("png hex in lines"))), "40");
+    const source = lines.compatibility!.unknown.cdxmlEmbeddedPictureSource as Record<string, unknown>;
+    const digits = 2 * (source.byteLength as number);
+    const separator = " ".repeat(Math.ceil(MAX_EMBEDDED_PICTURE_TEXT_CHARS / (digits - 1)));
+    const huge = { lead: "", every: 1, separator, trail: "" };
+    const length = separator.length * (digits - 1) + digits;
+    expect(length).toBeGreaterThan(MAX_EMBEDDED_PICTURE_TEXT_CHARS);
+    const started = performance.now();
+    expect(embeddedPictureSourceText(lines.data.image!, { ...source, whitespace: huge, textLength: length } as never)).toBeUndefined();
+    expect(embeddedPictureSourceText(lines.data.image!, { ...source, whitespace: huge } as never)).toBeUndefined();
+    expect(performance.now() - started).toBeLessThan(500);
+    // White space that is not what `readEmbeddedPicture` writes gives no length, and no text.
+    expect(embeddedPictureSourceText(lines.data.image!, { ...source, whitespace: { lead: "", every: 1.5, separator: " ", trail: "" } } as never)).toBeUndefined();
+    expect(embeddedPictureSourceText(lines.data.image!, { ...source, whitespace: [[0, 7]] } as never)).toBeUndefined();
   });
 
   it("rebuilds hex text broken after every digit, of a large picture, exactly", { timeout: 60_000 }, () => {

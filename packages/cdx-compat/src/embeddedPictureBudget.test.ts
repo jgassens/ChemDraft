@@ -1,26 +1,29 @@
 import { readFileSync } from "node:fs";
 import { deflateSync } from "node:zlib";
+import type { FlateStreamHandler } from "fflate";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChemDraftDocument, DocumentObject, UnknownCompatibilityObject } from "@chemdraft/chem-core";
-import { MAX_INFLATE_OVERSHOOT_BYTES, PNG_SURPLUS_IMAGE_DATA_BYTES } from "./embeddedPictureChecks";
+import { INFLATE_SLICE_BYTES, MAX_DEFLATE_EXPANSION, MAX_INFLATE_OVERSHOOT_BYTES, PNG_SURPLUS_IMAGE_DATA_BYTES } from "./embeddedPictureChecks";
 import { embeddedPictureCheckBudget, readEmbeddedPicture, type EmbeddedPictureCheckBudget } from "./embeddedPictures";
 import {
   EMBEDDED_PICTURE_CHECK_BUDGET_BYTES, importCdx, openChemDraftPayload, type ChemDraftOpenResult
 } from "./index";
 import { DHT, DQT, JFIF, SCAN, SOS, cdxml, embedded, hexUpper, jpeg, jpegOf, png, pngChunk, segment, type ReleaseFixture } from "./testSupport/embeddedPictureCases";
 
-// The bound is checked by counting what is inflated, not by timing: every inflating the checks do
+// The bound is checked by counting what is inflated, not by timing: every Inflate the checks make
 // reports each piece of output here before the checks see it.
 const inflated = vi.hoisted(() => ({ bytes: 0 }));
-vi.mock("./deflateData", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./deflateData")>();
-  return {
-    ...actual,
-    inflateDeflateData: (input: Uint8Array, limit: number, onData: (piece: Uint8Array) => void) => actual.inflateDeflateData(input, limit, piece => {
-      inflated.bytes += piece.length;
-      onData(piece);
-    })
-  };
+vi.mock("fflate", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("fflate")>();
+  class CountingInflate extends actual.Inflate {
+    constructor(ondata?: FlateStreamHandler) {
+      super((chunk, final) => {
+        inflated.bytes += chunk.length;
+        ondata?.(chunk, final);
+      });
+    }
+  }
+  return { ...actual, Inflate: CountingInflate };
 });
 
 beforeEach(() => {
@@ -234,7 +237,7 @@ describe("each picture's share of the budget", () => {
     expect(inflated.bytes).toBe(0);
   });
 
-  it("inflating stops before it would pass what is left: data past its header's size is not shown, and takes all that was left", () => {
+  it("inflating stops at the first slice that passes what is left: data past its header's size is not shown, and takes all that was left", () => {
     // IHDR gives one row (7 bytes); the data holds ten, within the surplus a PNG is otherwise allowed.
     const surplus = png({ width: 2, height: 10, ihdrHeight: 1 });
     expect(read({ PNG: hexUpper(surplus) }, budget(1000))).toHaveProperty("picture");
@@ -242,32 +245,59 @@ describe("each picture's share of the budget", () => {
     const tight = budget(20);
     expect(read({ PNG: hexUpper(surplus) }, tight)).toEqual({ reason: overBudget("PNG") });
     expect(tight).toEqual({ remaining: 0, skipped: 1 });
-    // Its data is one stored block of 70 bytes: refused before any of it is written.
+    // Its data is one stored block of 70 bytes, written whole: charged all of it, past the 20 left.
+    expect(inflated.bytes).toBe(70);
     expect(inflated.bytes).toBeLessThanOrEqual(20 + MAX_INFLATE_OVERSHOOT_BYTES);
   });
 
-  it("never inflates past its allowance, however far the data would inflate: at most the stated overshoot, none", () => {
-    expect(MAX_INFLATE_OVERSHOOT_BYTES).toBe(0);
-    // IHDR gives one 2-pixel row (7 bytes); the data is 64 MiB of zeros, compressed about a thousand to one
-    // (DEFLATE's most): one IDAT of about 64 KB, and the same data split into IDATs of one byte each.
-    const rows = new Uint8Array(64 * 1024 * 1024);
-    const zlib = deflateSync(rows, { level: 9 });
+  /** A PNG whose IHDR gives one 2-pixel RGB row (7 bytes) and whose image data is `zlib`, in one IDAT or one IDAT per byte. */
+  const oneRowPngs = (zlib: Uint8Array): Array<[string, Uint8Array]> => {
     const header = [...u32(2), ...u32(1), 8, 2, 0, 0, 0];
-    const whole = concat([Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]), pngChunk("IHDR", header), pngChunk("IDAT", zlib), pngChunk("IEND", [])]);
-    const split = concat([Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]), pngChunk("IHDR", header),
-      ...Array.from(zlib, byte => pngChunk("IDAT", [byte])), pngChunk("IEND", [])]);
-    for (const bytes of [whole, split]) {
+    const start = [Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]), pngChunk("IHDR", header)];
+    return [
+      ["one IDAT", concat([...start, pngChunk("IDAT", zlib), pngChunk("IEND", [])])],
+      ["one-byte IDATs", concat([...start, ...Array.from(zlib, byte => pngChunk("IDAT", [byte])), pngChunk("IEND", [])])]
+    ];
+  };
+
+  it("names its worst overshoot: one slice at the most any deflate data expands, and the one stored block a slice can complete", () => {
+    expect(INFLATE_SLICE_BYTES).toBe(1024);
+    expect(MAX_DEFLATE_EXPANSION).toBe(1044);
+    expect(MAX_INFLATE_OVERSHOOT_BYTES).toBe(1024 * 1044 + 65_535);
+  });
+
+  it("a worst-case stream (long runs of zeros) overshoots its allowance by at most one slice's output", () => {
+    // 64 MiB of zeros compressed about a thousand to one, near DEFLATE's most: about 64 KB of data.
+    const zlib = deflateSync(new Uint8Array(64 * 1024 * 1024), { level: 9 });
+    expect(64 * 1024 * 1024 / zlib.length).toBeGreaterThan(1000);
+    for (const [name, bytes] of oneRowPngs(zlib)) {
       for (const remaining of [20, 1000, 100_000, EMBEDDED_PICTURE_CHECK_BUDGET_BYTES]) {
         inflated.bytes = 0;
         const of = budget(remaining);
         const result = read({ PNG: hexUpper(bytes) }, of);
         // The picture's own allowance is its 7 bytes and the surplus; the budget's is what is left.
         const allowance = Math.min(7 + PNG_SURPLUS_IMAGE_DATA_BYTES, remaining);
-        expect(inflated.bytes, `${bytes === whole ? "one IDAT" : "one-byte IDATs"}, ${remaining} left`).toBeLessThanOrEqual(allowance + MAX_INFLATE_OVERSHOOT_BYTES);
-        expect(inflated.bytes).toBeGreaterThan(allowance - 258);
+        expect(inflated.bytes, `${name}, ${remaining} left`).toBeGreaterThan(allowance);
+        expect(inflated.bytes - allowance, `${name}, ${remaining} left`).toBeLessThanOrEqual(INFLATE_SLICE_BYTES * MAX_DEFLATE_EXPANSION);
         expect(result).toEqual(remaining < 7 + PNG_SURPLUS_IMAGE_DATA_BYTES
           ? { reason: overBudget("PNG") }
           : { reason: "its PNG data cannot be shown (its image data inflates to more than the 7 bytes its header gives)" });
+        // Charged what was inflated, which is more than was allowed.
+        expect(of.remaining, `${name}, ${remaining} left`).toBe(Math.max(0, remaining - inflated.bytes));
+      }
+    }
+  });
+
+  it("stored blocks overshoot by at most the stated bound: a whole stored block is written at once", () => {
+    // 256 KiB of zeros, uncompressed: stored blocks of 65,535 bytes, each written whole once it is all in.
+    const zlib = deflateSync(new Uint8Array(256 * 1024), { level: 0 });
+    for (const [name, bytes] of oneRowPngs(zlib)) {
+      for (const remaining of [20, 70_000, EMBEDDED_PICTURE_CHECK_BUDGET_BYTES]) {
+        inflated.bytes = 0;
+        read({ PNG: hexUpper(bytes) }, budget(remaining));
+        const allowance = Math.min(7 + PNG_SURPLUS_IMAGE_DATA_BYTES, remaining);
+        expect(inflated.bytes, `${name}, ${remaining} left`).toBeGreaterThan(allowance);
+        expect(inflated.bytes - allowance, `${name}, ${remaining} left`).toBeLessThanOrEqual(MAX_INFLATE_OVERSHOOT_BYTES);
       }
     }
   });

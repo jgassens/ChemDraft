@@ -300,11 +300,13 @@ its BoundingBox (`embeddedPictures.ts`). Its source element, the element a place
 kept in `compatibility.unknown.cdxmlEmbeddedObject` with its picture text replaced by
 `EMBEDDED_PICTURE_DATA_MARKER`: the picture's bytes are stored once, as the picture, and
 `compatibility.unknown.cdxmlEmbeddedPictureSource` records what rebuilds the text from them byte for byte
-(its hex case, its white space, the SHA-256 of the source bytes and of the attribute text itself, and a
-JPEG's removed segments). `embeddedObjectSourceElement` returns the element as the importer parsed it, the
+(its hex case, its white space, the SHA-256 of the source bytes, the length and SHA-256 of the attribute
+text itself, and a JPEG's removed segments). `embeddedObjectSourceElement` returns the element as the importer parsed it, the
 one a placeholder keeps in `raw` (its attributes, the picture text among them byte for byte, and its
-children), not the file's original serialization; its rebuilt text is checked against the recorded length
+children), not the file's original serialization; its rebuilt text is checked against the recorded lengths
 and both SHA-256s, so a record whose bytes, hex case or white space has changed is damaged and gives none.
+The recorded text length must be the one the byte count and white space give, and at most 64 Mi characters
+(the largest file ChemDraft opens), before any text is built.
 An object whose hex text would not rebuild exactly (digits of both cases, or white space too irregular to
 record) is not shown: it stays the placeholder release keeps, its text unchanged, so its picture is never
 stored twice and its saves are release's. A JPEG is read by chem-core's `readKeepableJpegSource`, the reader
@@ -313,21 +315,36 @@ a dropped JPEG goes through, and stored in the same SVG form.
 Before a picture is shown its image data is checked without a webview (`embeddedPictureChecks.ts`): a PNG's
 chunk types (an unknown critical chunk is refused, an unknown ancillary one skipped), critical CRCs, IHDR
 depth and colour type, a PLTE chunk the colour type allows (none in greyscale; whole entries, at most 256,
-and in an indexed PNG no more than its bit depth can index), and its image data inflated (`deflateData.ts`,
-which checks each stored block's NLEN and refuses what zlib refuses) to the size IHDR implies, with at most
-64 KiB of surplus (some encoders write it, and the drop path accepts it), valid filter bytes, a zlib header
-PNG allows and the Adler-32 found where the deflate stream ends (bytes after it are accepted, as libpng
-accepts them). Inflating stops before it would produce a byte past that size. PNG pixel data is not
-decoded: an indexed PNG whose pixels name a palette entry its PLTE chunk does not have is not detected. A
+and in an indexed PNG no more than its bit depth can index), and its image data inflated (fflate's
+streaming `Inflate`; each stored block's NLEN is checked as well, which fflate does not do) to the size IHDR
+implies, with at most 64 KiB of surplus (some encoders write it, and the drop path accepts it), valid
+filter bytes, a zlib header PNG allows and the Adler-32 found where the deflate stream ends (bytes after it
+are accepted, as libpng accepts them). The image data goes to the inflater 1 KiB at a time, and inflating
+stops after the first 1 KiB that takes it past that size. One 1 KiB slice can inflate to about 1 MiB, so a
+picture may inflate up to `MAX_INFLATE_OVERSHOOT_BYTES` (1 KiB × 1044, plus one stored block of at most
+65,535 bytes) more than it is allowed before it is stopped. fflate does not refuse everything zlib refuses
+(an incomplete Huffman code, for example); such data is still refused when its size or Adler-32 is wrong.
+PNG pixel data is not decoded: an indexed PNG whose pixels name a palette entry its PLTE chunk does not
+have is not detected. A
 JPEG's quantization and Huffman tables (code counts a decoder can build, no all-ones code; DC values up to
 15, or 16 in a lossless frame), frame and scan headers (in a progressive frame, a DC scan codes no AC
 coefficients and an AC scan has one component), DRI segments of exactly a two-byte restart interval, and a
 first scan holding at least the bits its blocks take with the shortest codes of the Huffman tables in
 force when it starts (a lower bound: each block's DC code and, in a sequential scan, at least one AC code,
 with their extra bits). JPEG scan data is not decoded: a JPEG whose compressed data is damaged may display
-partly. One budget per import (`EMBEDDED_PICTURE_CHECK_BUDGET_BYTES`, 256 MiB) bounds the work of checking
-all of a document's pictures: each PNG takes the size its IHDR gives its image data, each JPEG its declared
-width × height × components, and a picture that would take more than is left is not checked.
+partly.
+
+One budget per import (`EMBEDDED_PICTURE_CHECK_BUDGET_BYTES`, 256 MiB) limits the work of checking all of
+a document's pictures. It counts two things: the bytes PNG image data inflates to, and each JPEG's declared
+width × height × components (a JPEG is not decoded; its declared size is charged instead). A PNG is charged
+the size its IHDR gives its image data, or what it actually inflated to when that is more. A picture whose
+charge would pass what is left is not checked. Inflating a PNG stops after the first 1 KiB slice that takes
+it past what is left (or past its own size and surplus), so the total inflated can pass 256 MiB only by
+that one slice's output (at most `MAX_INFLATE_OVERSHOOT_BYTES`); the picture is then refused and charged
+what it inflated, and nothing is left for later pictures. The budget
+does not count reading the compressed data: walking PNG chunks and checking their CRCs, setting up Huffman
+tables, and walking a JPEG's markers and scan data. That work grows with the size of the file, not of the
+picture, and the 64 MB limit on the files ChemDraft opens bounds it.
 
 Every other embedded object, and PNG or JPEG data that cannot be shown (damaged, cut short, over a
 picture limit, a CMYK JPEG, a JPEG of more than `MAX_JPEG_SEGMENTS` marker segments, a JPEG whose SVG form
