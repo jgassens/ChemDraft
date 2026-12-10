@@ -12,6 +12,9 @@
  *
  * Nothing here is module state: every log, queue, clock offset and saved descriptor lives in the
  * host `mountSessionHost` returns, and a gesture carries the id of the tab it started in.
+ *
+ * Desktop mode is opt-in: the test file that passes `desktop` declares the module mocks itself
+ * (`./window-manager`, `./dialogs/dialogTransport`), because vitest hoists `vi.mock` per file.
  */
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -32,7 +35,9 @@ import {
   selectDocumentObjects
 } from "../documentWorkflow";
 import { DOCUMENT_HISTORY_LIMIT } from "../documentHistoryBudget";
-import { DOM_COMMAND_EVENT } from "../window-manager";
+import { DOM_COMMAND_EVENT, isDesktopRuntime } from "../window-manager";
+import type { DialogMessage } from "../dialogs/dialogProtocol";
+import type { DialogDelivery } from "../dialogs/dialogTransport";
 import { DEFAULT_KEYBINDING_SETTINGS, KEYBINDING_STORAGE_KEY } from "../keybindingSettings";
 import { MemoryStorage } from "./memoryStorage";
 import { textSelectionFrame } from "../documentWindow/canvas/objectProjection";
@@ -154,6 +159,29 @@ export type SessionPointerType = "pointerdown" | "pointermove" | "pointerup" | "
 
 export interface SessionHistoryStacks { past: ChemDraftDocument[]; future: ChemDraftDocument[] }
 
+/** A recorded mock: its calls' argument tuples, oldest first. */
+export interface SessionRecordedCalls { readonly mock: { readonly calls: ReadonlyArray<ReadonlyArray<unknown>> } }
+/** The dialog record a test file's own transport mock keeps, read through accessors. */
+export interface SessionDesktopDialogs {
+  snapshot(): DialogMessage | undefined;
+  listener(): ((delivery: DialogDelivery) => void) | undefined;
+  windowLabel(): string | undefined;
+  readonly publish: SessionRecordedCalls;
+  readonly close: SessionRecordedCalls;
+}
+/** Sends to the open dialog of one tab and reads what the coordinator published and closed. */
+export interface SessionDialogHost {
+  snapshot(): DialogMessage | undefined;
+  /** Delivers one message to the open dialog of `tabId` and returns its fresh request id; it does not await the result. */
+  send(tabId: string, type: "ready" | "action", data: unknown): Promise<string>;
+  /** The `data` of every result published for the request id, oldest first. */
+  results(requestId: string): unknown[];
+  /** A copy of each close call's arguments, oldest first. */
+  closes(): unknown[][];
+  /** Lets unawaited deliveries run, without timers, until `done` holds. */
+  drain(done: () => boolean): Promise<void>;
+}
+
 export interface SessionHost {
   readonly container: HTMLDivElement;
   readonly platform: SessionPlatform;
@@ -186,6 +214,8 @@ export interface SessionHost {
   /** Calls of the app's window capture-phase `lostpointercapture` listeners, oldest first. */
   lostCaptureDeliveries(): readonly LostCaptureDelivery[];
   readonly captures: CaptureLog;
+  /** The dialog helper of a host mounted in desktop mode; throws without it. */
+  dialogs(): SessionDialogHost;
   dispose(): Promise<void>;
 }
 
@@ -195,6 +225,8 @@ export interface MountSessionHostOptions {
   tool?: string;
   nativePalette?: boolean;
   props?: Omit<MainWindowProps, "initialDocument" | "initialActiveToolCommandId" | "shortcutPlatform">;
+  /** Opt-in desktop mode: the test file mocks `./window-manager` (desktop runtime) and the dialog transport. */
+  desktop?: SessionDesktopDialogs;
 }
 
 interface SavedProperty { target: object; key: PropertyKey; descriptor: PropertyDescriptor | undefined }
@@ -227,6 +259,44 @@ function cssEscape(value: string): string {
   return String(value).replace(/[^\w-]/g, character => `\\${character}`);
 }
 
+function createSessionDialogHost(desktop: SessionDesktopDialogs): SessionDialogHost {
+  return {
+    snapshot: () => desktop.snapshot(),
+    async send(tabId, type, data) {
+      const snapshot = desktop.snapshot();
+      const listener = desktop.listener();
+      const label = desktop.windowLabel();
+      if (!snapshot || !listener || !label) throw new Error("No dialog is open in the session host");
+      if (snapshot.documentTabId !== tabId) {
+        throw new Error(`The open dialog belongs to tab ${snapshot.documentTabId}, not ${tabId}`);
+      }
+      const requestId = crypto.randomUUID();
+      await act(async () => {
+        listener({ senderWindowId: label, windowLabel: label, message: { ...snapshot, type, data, requestId } });
+      });
+      return requestId;
+    },
+    results(requestId) {
+      const data: unknown[] = [];
+      for (const call of desktop.publish.mock.calls) {
+        const message = call[1];
+        if (typeof message === "object" && message !== null && "requestId" in message && "data" in message
+          && message.requestId === requestId) {
+          data.push(message.data);
+        }
+      }
+      return data;
+    },
+    closes: () => desktop.close.mock.calls.map(call => [...call]),
+    async drain(done) {
+      for (let round = 0; round < 50 && !done(); round += 1) {
+        await act(async () => { await Promise.resolve(); });
+      }
+      expect(done()).toBe(true);
+    }
+  };
+}
+
 function listenerUsesCapture(options: boolean | AddEventListenerOptions | EventListenerOptions | undefined): boolean {
   return typeof options === "boolean" ? options : options?.capture === true;
 }
@@ -241,11 +311,21 @@ export async function mountSessionHost({
   platform,
   tool = "tool.select",
   nativePalette = true,
-  props
+  props,
+  desktop
 }: MountSessionHostOptions): Promise<SessionHost> {
   if (CAPTURE_METHODS.some(method => isMarkedStub(Object.getOwnPropertyDescriptor(Element.prototype, method)?.value))) {
     throw new Error("A session host is already mounted");
   }
+  if (desktop) {
+    if (!isDesktopRuntime()) {
+      throw new Error("Desktop mode needs the test file to mock ./window-manager with isDesktopRuntime returning true");
+    }
+    if (desktop.snapshot() !== undefined || desktop.listener() !== undefined) {
+      throw new Error("Desktop mode needs a fresh dialog record: reset it before mounting");
+    }
+  }
+  const dialogHost = desktop ? createSessionDialogHost(desktop) : undefined;
 
   const actGlobal = globalThis as ActGlobal;
   const globalTargets = [...new Set<object>([globalThis, window])];
@@ -530,6 +610,10 @@ export async function mountSessionHost({
     },
     lostCaptureDeliveries: () => deliveries,
     captures: capturesLog,
+    dialogs() {
+      if (!dialogHost) throw new Error("The session host was mounted without desktop mode");
+      return dialogHost;
+    },
     dispose: teardown
   };
 
@@ -1740,6 +1824,9 @@ export interface SessionContractResult {
   redoStatus?: string;
 }
 
+/** How the contract mounts and begins: desktop mode, a document cloned before mount, a tab by id, a hook on the mounted host. */
+export interface SessionContractMode { desktop?: SessionDesktopDialogs; document?: ChemDraftDocument; tabId?: string; mounted?(host: SessionHost): void }
+
 function describeElement(host: SessionHost, element: Element | undefined): string {
   if (!element) return "none";
   if (element === host.page()) return "page";
@@ -1775,9 +1862,11 @@ function expectOwnerKind(host: SessionHost, driver: SessionDriver, gesture: Sess
  * held-drag Undo refusal, the release's drawing, status, unsaved flag and capture, a late lost
  * capture that changes nothing, and the history the release leaves.
  */
-export async function runSessionDriverContract(driver: SessionDriver, platform: SessionPlatform): Promise<SessionContractResult> {
-  const host = await mountSessionHost({ document: driver.document(), platform, tool: driver.tool });
+export async function runSessionDriverContract(driver: SessionDriver, platform: SessionPlatform,
+  mode: SessionContractMode = {}): Promise<SessionContractResult> {
+  const host = await mountSessionHost({ document: mode.document ?? driver.document(), platform, tool: driver.tool, desktop: mode.desktop });
   try {
+    mode.mounted?.(host);
     await driver.prepare?.(host);
     const doc0 = host.document();
     const dirty0 = host.dirty();
@@ -1788,7 +1877,7 @@ export async function runSessionDriverContract(driver: SessionDriver, platform: 
     expect(stacks0).toEqual({ past: [], future: [] });
     host.captures.reset();
 
-    const gesture = await driver.begin(host);
+    const gesture = mode.tabId === undefined ? await driver.begin(host) : await driver.begin(host, { tabId: mode.tabId });
     expect(host.activeTabId()).toBe(gesture.tabId);
     expectOwnerKind(host, driver, gesture, gesture.ownerAtStart, "owner at start");
     expectOwnerKind(host, driver, gesture, gesture.captureOwner(), "owner while held");
