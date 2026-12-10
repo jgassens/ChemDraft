@@ -13444,6 +13444,23 @@ export function getSelectedMolecules(document: ChemDraftDocument): MoleculeObjec
     .filter((molecule): molecule is MoleculeObject => molecule !== undefined);
 }
 
+export function documentContentMatchesExceptSelection(before: ChemDraftDocument, after: ChemDraftDocument): boolean {
+  const content = ({ selection: _selection, updatedAt: _updatedAt, ...document }: ChemDraftDocument) => document;
+  const equal = (left: unknown, right: unknown): boolean => {
+    if (left === right) return true;
+    if (typeof left !== "object" || left === null || typeof right !== "object" || right === null) return false;
+    if (Array.isArray(left) || Array.isArray(right)) {
+      return Array.isArray(left) && Array.isArray(right) && left.length === right.length &&
+        left.every((value, index) => equal(value, right[index]));
+    }
+    const leftRecord = left as Record<string, unknown>, rightRecord = right as Record<string, unknown>;
+    const leftKeys = Object.keys(leftRecord), rightKeys = Object.keys(rightRecord);
+    return leftKeys.length === rightKeys.length && leftKeys.every(key =>
+      Object.hasOwn(rightRecord, key) && equal(leftRecord[key], rightRecord[key]));
+  };
+  return equal(content(before), content(after));
+}
+
 export function selectDocumentObject(document: ChemDraftDocument, objectId: string): ChemDraftDocument {
   const page = pageContainingObject(document, objectId);
   if (!page) {

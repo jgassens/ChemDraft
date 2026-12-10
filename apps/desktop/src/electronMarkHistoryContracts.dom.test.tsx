@@ -1660,16 +1660,12 @@ describe.each(PLATFORMS)("file, history and restore rows (%s)", platform => {
             expect(record().held.afterUndo.pages).toStrictEqual(result.before.pages);
           });
         } else {
-          // Every other field, and lp's link to a live atom, is checked above; only lp's original atom id is the defect.
-          const observed: { after?: unknown; before?: unknown } = {};
-          beforeAll(() => {
+          // Fixed: the cancel restores the opened lone-pair atom. Every other field, and lp's link to a live atom, is checked above.
+          // The strict helper fails inside the test, so a missing id fails this test alone.
+          it(`${LONE_PAIR_DEFECT} | cancel | Escape restores the opened lone-pair atom after a held bond preview | ${angle}°`, () => {
             const result = refusal();
             if (!result.after) throw new TypeError("The cancel returned no drawing");
-            observed.after = storedLonePairAtomId(result.after);
-            observed.before = storedLonePairAtomId(result.before);
-          });
-          it.fails(`${LONE_PAIR_DEFECT} | cancel | stage to be assigned | ${angle}°`, () => {
-            expect(observed.after).toBe(observed.before);
+            expect(lonePairAtomId(result.after)).toBe(lonePairAtomId(result.before));
           });
         }
       });
@@ -1911,18 +1907,17 @@ describe.each(PLATFORMS)("file, history and restore rows (%s)", platform => {
             expect(record().held.afterCancel.pages).toStrictEqual(record().installed.document.pages);
           });
         } else {
-          // Every other field, and lp's link to a live atom, is checked above; only lp's original atom id is the defect.
-          const observed: { frame?: unknown; opened?: unknown; afterCancel?: unknown } = {};
+          // The held frame (the preview itself) keeps its own expected failure; the restored link after cancel is fixed.
+          const observed: { frame?: unknown; opened?: unknown } = {};
           beforeAll(() => {
             observed.frame = storedLonePairAtomId(preview().frames[0]!);
             observed.opened = storedLonePairAtomId(record().installed.document);
-            observed.afterCancel = storedLonePairAtomId(record().held.afterCancel);
           });
           it.fails(`${LONE_PAIR_DEFECT} | live-preview frame | stage to be assigned | ${angle}°`, () => {
             expect(observed.frame).toBe(observed.opened);
           });
-          it.fails(`${LONE_PAIR_DEFECT} | live-preview cancel | stage to be assigned | ${angle}°`, () => {
-            expect(observed.afterCancel).toBe(observed.opened);
+          it(`${LONE_PAIR_DEFECT} | live-preview cancel | Escape restores the opened lone-pair atom after a live bond preview | ${angle}°`, () => {
+            expect(lonePairAtomId(record().held.afterCancel)).toBe(lonePairAtomId(record().installed.document));
           });
         }
       });
