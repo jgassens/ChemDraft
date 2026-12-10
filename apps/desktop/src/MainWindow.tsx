@@ -1069,6 +1069,7 @@ import { applySpinFragmentArrangement, computeSpinFragmentArrangement, type Spin
 import { getConformerWorkerClient } from "./conformerClient";
 import { buildSpin3dFlattenStereoOptions } from "./spin3dFlattenStereoPolicy";
 import { hasSpin3dStereoCandidates, Spin3dStereoReference } from "./interaction/spin3dStereo";
+import { outOfPageEntryRefusal, outOfPageTurnRefusal, pictureTiltChangeRefusal } from "./interaction/pictureTurn";
 import { loadRdkitWithAppLoader } from "./plugins/rdkitAppLoader";
 import {
   buildRuntimeBuildStatus,
@@ -1205,7 +1206,7 @@ import {
   formatExportStatus
 } from "./documentWindow/export/exportDialogResult";
 import {
-  formatOpenFailure, formatOpenStatus, formatSaveStatus, openSourceLabel, resolveOpenResultDocument
+  formatAlreadyOpenStatus, formatOpenFailure, formatOpenStatus, formatSaveStatus, openSourceLabel, resolveOpenResultDocument, withAlreadyOpenStatuses
 } from "./documentWindow/files/documentOpenStatus";
 import {
   type DocumentOpenRequest, NATIVE_OPEN_DEDUPE_WINDOW_MS, type NativeOpenDocumentPayload, type OpenDocumentContentsOptions,
@@ -10496,7 +10497,10 @@ export function MainWindow({
     if (existing) {
       activateDocumentTab(existing.id, options?.onRefused);
       if (activeDocumentTabIdRef.current === existing.id) {
-        options?.onStatus?.(`${displayName} was already open`);
+        const alreadyOpen = formatAlreadyOpenStatus(displayName, { bareName: !path }); // a browser File.name is never a path
+        setStatus(alreadyOpen); // a documents-only drop shows no outcome of its own
+        options?.onStatus?.(alreadyOpen);
+        options?.onAlreadyOpen?.(alreadyOpen);
         options?.onOpened?.();
       }
       perfHook(() => reportOutcome?.("already-open"));
@@ -10593,6 +10597,7 @@ export function MainWindow({
   // document's own status line, then, if any failed, the count opened and each failure with its own
   // reason. Only a drop with pictures shows that text; every other open ignores it.
   const openDocumentBatch = useCallback((requests: readonly DocumentOpenRequest[]): Promise<string | undefined> => {
+    const alreadyOpen: string[] = [];
     const results = requests.map(({ contents, displayName, path, receipt }) => {
       // Confirm at tab installation, before optional page-fit and compatibility dialogs.
       // A rejected parse or an early return (e.g. unfinished table edit) fails the receipt.
@@ -10607,7 +10612,8 @@ export function MainWindow({
       const options: OpenDocumentContentsOptions = {
         onOpened: () => { opened = true; confirm(true); },
         onRefused: message => { refusal = message; },
-        onStatus: message => { status = message; }
+        onStatus: message => { status = message; },
+        onAlreadyOpen: message => { alreadyOpen.push(message); }
       };
       return openDocumentContents(contents, displayName, path, options).then(
         (): DocumentOpenResult => opened ? { displayName, ...(status ? { status } : {}) }
@@ -10619,7 +10625,7 @@ export function MainWindow({
     // compatibility prompts, so keeping an imported page finishes successfully before we count it.
     const finished = documentOpenQueueRef.current.then(async () => {
       const settled = await Promise.all(results);
-      const summary = formatDocumentOpenBatchStatus(settled);
+      const summary = withAlreadyOpenStatuses(formatDocumentOpenBatchStatus(settled), alreadyOpen);
       if (summary) {
         setStatus(summary);
         if (!documentSessionHydratedRef.current) shellOpenFailureRef.current = summary;
@@ -18455,7 +18461,7 @@ export function MainWindow({
         ),
         tiltXRad: degreesToRadians(tiltXDegrees),
         tiltYRad: degreesToRadians(tiltYDegrees),
-        clamped: wrappedTilt.clamped
+        clamped: wrappedTilt.clamped, rotationRefusal: pictureTiltChangeRefusal(object, tiltXDegrees, tiltYDegrees)
       };
     }
 
@@ -21803,6 +21809,7 @@ export function MainWindow({
     const selectedFragmentBounds = object?.type === "molecule" && selectedFragmentTarget
       ? nativeMoleculePartBounds(object, selectedFragmentTarget)
       : undefined;
+    if (outOfPageEntryRefusal(object)) { setStatus(outOfPageEntryRefusal(object)!); return false; }
     const canOpenTiltEntry = object && (
       object.type !== "molecule"
         ? documentObjectSupportsArtTransform(object, directElectronMarkEditing) && currentDocument.selection.objectIds.includes(objectId)
@@ -21874,6 +21881,7 @@ export function MainWindow({
       setStatus("X/Y rotate is disabled for freehand art while transform previews are optimized");
       return;
     }
+    if (outOfPageTurnRefusal(object)) { setStatus(outOfPageTurnRefusal(object)!); return; }
     if (object && isTransformHandleSecondPress(objectId, "rotate-xy", event)) {
       openProjectedPlaneTiltInput(objectId);
       return;
