@@ -2388,6 +2388,16 @@ finished with Esc stays text. Open a saved document holding a text `Zn`, paste a
 import a CDXML with a `Zn` caption: none of them turns into an atom, even after opening it for
 editing and clicking away unchanged. Check on Windows and both macOS builds.
 
+Take the Text tool, click empty canvas, type `OH-`, click away: an OH− ion appears, selected, and the
+status reads "Made OH- ion; Undo restores the text". One Undo ("Undid Convert Text to Ion") brings
+back the text box `OH-` in the same place and size; Redo makes the ion again. Repeat with `NH4+`,
+then with the 4 made subscript and the + superscript from the Text toolbar: an NH4+ ion each time.
+`OH- ion`, `OH NH4+`, `OH` and `Me` stay text, and `Zn2+` still becomes a naked atom that one Undo
+removes entirely. Paste the text `OH-` and open a saved document holding a text `OH-`: both stay
+text. Check on Windows and both macOS builds.
+
+Known limitation: an ion typed in a box made with a non-default Text tool style stays text.
+
 ## Relabelling an atom with an element and its charge (macOS and Windows, 1.2.3)
 
 Draw a short chain. With the Text tool, click its end carbon and type `Zn2+` key by key, then
@@ -2398,11 +2408,17 @@ carbon with no charge; Redo brings the zinc back. Repeat with `Zn+2`, `Fe3+`, `C
 text gives typed in empty canvas. Relabel an N to `N+`: nitrogen with charge +1. Type `Zn2+` on a
 carbon and press Esc: the carbon and its zero charge come back, with nothing to undo. Type `Zn2+`,
 delete back to `Zn`, Enter: zinc with no charge. On an N+ (from `C[N+](C)(C)C`), type `O`: O keeps
-the +1, as before. `NH4+`, `OH-`, `Xx2+` and lower-case `zn2+` behave as they did before this change.
+the +1, as before. `Xx2+` and lower-case `zn2+` behave as they did before this change.
 Finish a Text-tool box reading `Zn2+` on an existing atom: that atom becomes Zn2+, and the box goes.
 A document saved before this change with an atom whose element reads `Zn2+` opens unchanged, and
 clicking that atom with the Text tool, then Esc or Enter with nothing typed, leaves it unchanged;
 typing `Zn2+` there makes it zinc with charge +2. Check on Windows and both macOS builds.
+
+On an O− (paste `CC[O-]` as SMILES), type `NH3+` with the Text tool and press Enter: the label reads
+`NH3+` (`H3N+` when the bond comes from the right, N on the atom, the + clear of the bond), with no −
+and no badge; one Undo gives the O− back. Type `NH4+` and `OH-` on a chain end: that group with that
+charge. Type `OH` on the O−: a neutral OH, and the status line reads "Relabeled OH: charge -1
+removed". `OMe-` stays text with its badge. Check on Windows and both macOS builds.
 
 ## Held gestures and previews (macOS, Windows and Linux, 1.2.4)
 
