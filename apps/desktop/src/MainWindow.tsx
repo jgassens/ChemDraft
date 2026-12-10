@@ -24382,6 +24382,7 @@ export function MainWindow({
                   pageWidth={activePage.width}
                   plan={pageSvgRenderPlan}
                   page={plannedDisplayPage}
+                  documentPages={document.pages}
                   objectOverlayFragments={objectOverlayFragments}
                   objectTransformPreview={objectTransformPreview}
                   spinningObjectId={activeSpin3dState?.objectId}

@@ -13,6 +13,9 @@ export { PICTURE_DISPLAY_MEMORY_LIMIT_BYTES, isPictureShown, pictureDisplayCandi
   type PictureDisplayRef } from "./pictureDisplayBudget";
 export { pictureIntrinsicPixelCount } from "./pictureDisplayIntrinsicSize";
 export {
+  parseSvgPictureRasterDataUrl, svgPictureEmbeddedRasters, svgPictureEmbedsRaster, type SvgPictureEmbeddedRaster
+} from "./svgPictureEmbeddedRasters";
+export {
   jpegOrientationMatrix, jpegPictureSvg, jpegPictureSvgLength, orientedJpegSize, pdfEmbeddableJpegFrame, type JpegOrientation
 } from "./jpegPicture";
 export {

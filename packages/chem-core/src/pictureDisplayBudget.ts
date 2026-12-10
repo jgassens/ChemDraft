@@ -16,11 +16,11 @@
  *
  * The cost is the larger of the picture's stored pixel size (`pixelWidth` × `pixelHeight`, the size
  * the per-picture limit checks) and the size its own data decodes to (`pictureIntrinsicPixelCount`:
- * a PNG's IHDR, the rasters embedded in an SVG picture, a kept JPEG's frame among them), × 4. The
- * stored size alone can understate a picture: it and the data's header are checked apart, and the
- * picture builder takes size overrides, while the webview decodes the data at its header's size. A
- * picture whose header cannot be read is charged by its stored size. An SVG picture's own vector
- * drawing is rasterised at about its stored size at 100% zoom, so it is charged by that too.
+ * a PNG's IHDR; for an SVG picture, the larger of its root's drawing area and the rasters its rendered
+ * `<image>` elements embed, a kept JPEG's frame among them), × 4. The stored size alone can understate
+ * a picture: it and the data's header are checked apart, and the picture builder takes size
+ * overrides, while the webview decodes the data at its header's size. A picture whose data cannot be
+ * read is charged by its stored size.
  *
  * Object ids are unique on a page, not in the document, so each picture is known by its page id and
  * object id together (`pictureDisplayKey`, `isPictureShown`).

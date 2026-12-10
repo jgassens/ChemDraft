@@ -166,9 +166,9 @@ describe("picture display memory limit", () => {
       + `<image href="data:image/png;base64,${base64(png(300, 200, 8, 6))}"/><image href="data:image/png;base64,\n${base64(png(100, 100, 8, 6))}"/></svg>`;
     expect(pictureIntrinsicPixelCount({ mimeType: "image/svg+xml", dataBase64: base64(new TextEncoder().encode(twoPngs)) }))
       .toBe(300 * 200 + 100 * 100);
-    // An SVG with no embedded raster has no decoded size of its own: it is charged by its stored size.
+    // An SVG with no embedded raster is charged by its own drawing area.
     expect(pictureIntrinsicPixelCount({ mimeType: "image/svg+xml",
-      dataBase64: base64(new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>')) })).toBeUndefined();
+      dataBase64: base64(new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>')) })).toBe(100);
   });
 
   it("charges a picture whose header cannot be read by its stored size", () => {

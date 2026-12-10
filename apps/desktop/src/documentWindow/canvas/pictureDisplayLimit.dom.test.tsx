@@ -10,7 +10,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createImageGraphicObject, serializeDocument, type ChemDraftDocument, type GraphicObject } from "@chemdraft/chem-core";
 import { MainWindow } from "../../MainWindow";
-import { createPhase4Document, exportPhase4Svg } from "../../documentWorkflow";
+import { createPhase4Document, exportPhase4Svg, selectDocumentObjects } from "../../documentWorkflow";
 import { createArtTransformDragPreviewProxies } from "./artTransformPreviewSvg";
 import { documentPictureDisplayStatus, planCanvasPictureDisplay } from "./pictureDisplayLimit";
 
@@ -225,6 +225,46 @@ describe("display memory limit on the canvas", { timeout: 30_000 }, () => {
     expect(planCanvasPictureDisplay(displayed, document.pages).skipped)
       .toEqual([{ pageId: "page-two", objectId: "later-0" }, { pageId: "page-two", objectId: "later-1" }]);
     expect(documentPictureDisplayStatus(createPhase4Document("Empty"))).toEqual({ skippedCount: 0 });
+  });
+
+  it("gives the document-wide count in the canvas notice, as MainWindow mounts the canvas", async () => {
+    // Page one: seven pictures, one past the limit. Page two (not the page shown): two more, both past it.
+    await render(withSecondPage(largePictureDocument(), largePictures(2, undefined, "later")));
+    expect(notices()).toHaveLength(1);
+    expect(notices()[0]!.getAttribute("data-picture-display-limit-notice")).toBe("3");
+    expect(notices()[0]!.textContent).toMatch(/^3 pictures are not shown because of the display memory limit/);
+    expect(container.querySelectorAll('[data-picture-display="memory-limit"]').length).toBeGreaterThan(0);
+  });
+
+  it("shows the notice on the first page when every picture not shown is on a later page", async () => {
+    // Page one: six pictures that fill the limit exactly, all shown. Page two: two more, neither shown.
+    const document = withSecondPage(createPhase4Document("Two pages"), largePictures(2, undefined, "later"));
+    document.pages[0]!.objects = largePictures(6);
+    await render(document);
+    for (const object of document.pages[0]!.objects) expect(visual(object.id).querySelector(".graphic-glyph-image")).not.toBeNull();
+    expect(container.querySelector('.page [data-picture-display="memory-limit"]')).toBeNull();
+    expect(notices()).toHaveLength(1);
+    expect(notices()[0]!.textContent).toMatch(/^2 pictures are not shown because of the display memory limit/);
+  });
+
+  it("reads no picture data again when a picture is nudged", async () => {
+    const original = largePictureDocument();
+    const document = selectDocumentObjects(original, original.pages[0]!.id, ["big-0"]);
+    await render(document);
+    const before = snapshot().pages[0]!.objects.find(object => object.id === "big-0")!;
+    const atob = vi.spyOn(globalThis, "atob");
+    const engine = Uint8Array as unknown as { fromBase64?: (value: string) => Uint8Array };
+    const fromBase64 = engine.fromBase64 ? vi.spyOn(engine as { fromBase64: (value: string) => Uint8Array }, "fromBase64") : undefined;
+    const canvas = container.querySelector<HTMLElement>(".canvas-region")!;
+    await act(async () => canvas.focus());
+    await act(async () => { canvas.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true })); });
+    const after = snapshot().pages[0]!.objects.find(object => object.id === "big-0")!;
+    expect(after.x).toBe(before.x + 1);
+    expect(atob).not.toHaveBeenCalled();
+    expect(fromBase64?.mock.calls.length ?? 0).toBe(0);
+    // The same pictures are shown after the nudge, and the same one is a placeholder.
+    expect(visual("big-6").querySelector('[data-picture-display="memory-limit"]')).not.toBeNull();
+    expect(container.querySelectorAll(".graphic-glyph-image")).toHaveLength(6);
   });
 
   it("charges pictures stored smaller than their data by the data's own size", async () => {
