@@ -47,7 +47,9 @@ export const MAX_EMBEDDED_JPEG_PICTURE_CHARS = 20 * 1024 * 1024;
  * The most bytes the pictures of one import may take, together, to check: the PNG image data inflated
  * (each PNG's share is the size its IHDR gives, or what it actually inflated to when that is more;
  * inflating stops after the first 1 KiB slice of data that takes it past what is left, so it passes that
- * by at most `MAX_INFLATE_OVERSHOOT_BYTES`, and a PNG it stops for that is charged all it inflated) and,
+ * by at most `MAX_INFLATE_OVERSHOOT_BYTES`, and a PNG it stops for that is charged all it inflated; a PNG
+ * whose inflating fails part way is charged its whole allowance, the size its IHDR gives plus the surplus
+ * or what is left when that is less) and,
  * for each JPEG, its declared pixels (width × height × components; a JPEG is not decoded, but its share
  * is counted the same way). This bounds the work done when opening documents with many large pictures:
  * the document's limits bound each picture, not their total. A picture whose share would pass what is
@@ -222,7 +224,9 @@ function overBudget(format: "PNG" | "JPEG", budget: EmbeddedPictureCheckBudget):
  * and its image data is whole. Its share of `budget` is the size its IHDR gives its image data: when that
  * is more than is left, nothing is inflated; otherwise it is charged, whether the data then passes or not,
  * and inflating stops after the first slice that passes what was left: such a picture is charged what it
- * inflated, which is more than was left.
+ * inflated, which is more than was left. When inflating fails part way (damaged deflate data, a bad filter
+ * byte, a stored block whose NLEN does not match), it is charged its whole allowance: the size its IHDR
+ * gives plus the surplus, or all that was left when that is less.
  */
 function pngPicture(bytes: Uint8Array, budget: EmbeddedPictureCheckBudget): ReadPicture | { reason: string } {
   const result = validatePngImage(bytes);

@@ -11,16 +11,31 @@ import {
 import { DHT, DQT, JFIF, SCAN, SOS, cdxml, embedded, hexUpper, jpeg, jpegOf, png, pngChunk, segment, type ReleaseFixture } from "./testSupport/embeddedPictureCases";
 
 // The bound is checked by counting what is inflated, not by timing: every Inflate the checks make
-// reports each piece of output here before the checks see it.
-const inflated = vi.hoisted(() => ({ bytes: 0 }));
+// reports each piece of output here before the checks see it. `unreported` counts output a push wrote
+// and never handed over because it threw first (a stored block is copied before its NLEN is checked):
+// fflate's `s.b` is the output written so far, so it is read before and after the push.
+const inflated = vi.hoisted(() => ({ bytes: 0, unreported: 0 }));
 vi.mock("fflate", async (importOriginal) => {
   const actual = await importOriginal<typeof import("fflate")>();
   class CountingInflate extends actual.Inflate {
+    private handedOver = false;
     constructor(ondata?: FlateStreamHandler) {
       super((chunk, final) => {
+        this.handedOver = true;
         inflated.bytes += chunk.length;
         ondata?.(chunk, final);
       });
+    }
+    override push(chunk: Uint8Array, final?: boolean): void {
+      const written = () => Number((this as unknown as { s: { b: number } }).s.b);
+      const before = written();
+      this.handedOver = false;
+      try {
+        super.push(chunk, final);
+      } catch (error) {
+        if (!this.handedOver) inflated.unreported += written() - before;
+        throw error;
+      }
     }
   }
   return { ...actual, Inflate: CountingInflate };
@@ -28,6 +43,7 @@ vi.mock("fflate", async (importOriginal) => {
 
 beforeEach(() => {
   inflated.bytes = 0;
+  inflated.unreported = 0;
 });
 
 const u32 = (value: number) => [value >>> 24 & 255, value >>> 16 & 255, value >>> 8 & 255, value & 255];
@@ -300,6 +316,64 @@ describe("each picture's share of the budget", () => {
         expect(inflated.bytes - allowance, `${name}, ${remaining} left`).toBeLessThanOrEqual(MAX_INFLATE_OVERSHOOT_BYTES);
       }
     }
+  });
+
+  describe("a PNG whose inflating fails part way is charged its whole allowance", () => {
+    // IHDR gives one 2-pixel RGB row (7 bytes); the data starts with a stored block of about 64 KiB of
+    // zeros whose NLEN is wrong. fflate copies the block before its NLEN is checked, so that copy is never
+    // handed over.
+    const zlib = Uint8Array.from(deflateSync(new Uint8Array(65_535), { level: 0 }));
+    expect(zlib[2]! & 6, "a stored block").toBe(0);
+    const block = zlib[3]! | (zlib[4]! << 8);
+    expect(block).toBeGreaterThan(65_000);
+    zlib[5] ^= 1;
+    const header = [...u32(2), ...u32(1), 8, 2, 0, 0, 0];
+    const badNlen = concat([
+      Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]), pngChunk("IHDR", header), pngChunk("IDAT", zlib), pngChunk("IEND", [])
+    ]);
+    const nlenReason = "its PNG data cannot be shown (its image data is damaged (its deflate data has a stored block's length and its check (NLEN) do not match))";
+    const allowance = 7 + PNG_SURPLUS_IMAGE_DATA_BYTES;
+
+    it("a stored block with a wrong NLEN is refused and charged the size its IHDR gives plus the surplus", () => {
+      const of = budget(1_000_000);
+      expect(read({ PNG: hexUpper(badNlen) }, of)).toEqual({ reason: nlenReason });
+      // The block was written but never handed over: work the checks could not count.
+      expect(inflated.bytes).toBe(0);
+      expect(inflated.unreported).toBe(block);
+      expect(of).toEqual({ remaining: 1_000_000 - allowance, skipped: 0 });
+    });
+
+    it("with less left than its allowance, it is charged all that was left", () => {
+      const of = budget(100);
+      expect(read({ PNG: hexUpper(badNlen) }, of)).toEqual({ reason: nlenReason });
+      expect(of).toEqual({ remaining: 0, skipped: 0 });
+    });
+
+    it("several in one document cannot push the work done past the budget plus one slice", () => {
+      // Room for ten such pictures and a little; forty are read against the one budget, as an import does.
+      const total = 10 * allowance + 100;
+      const of = budget(total);
+      const results = Array.from({ length: 40 }, () => read({ PNG: hexUpper(badNlen) }, of));
+      // Ten fit whole, the eleventh takes the 100 bytes left, and the rest are not inflated at all.
+      expect(results.slice(0, 11)).toEqual(Array(11).fill({ reason: nlenReason }));
+      expect(results.slice(11)).toEqual(Array(29).fill({ reason: overBudget("PNG") }));
+      expect(of).toEqual({ remaining: 0, skipped: 29 });
+      const work = inflated.bytes + inflated.unreported;
+      expect(work).toBe(11 * block);
+      expect(work).toBeLessThanOrEqual(total + MAX_INFLATE_OVERSHOOT_BYTES);
+    });
+
+    it("in a document the pictures stay release's placeholders with their reason, and opening it does not throw", () => {
+      const text = hexUpper(badNlen);
+      const result = openChemDraftPayload(cdxml(...["90", "91", "92"].map(id => embedded(id, `BoundingBox="0 0 20 10" PNG="${text}"`))));
+      for (const id of ["90", "91", "92"]) {
+        const object = bySourceId(result.document!, id);
+        expect(object).toEqual(releasePlaceholder(id, object.id, "PNG", text));
+      }
+      expect(result.warnings.filter(warning => warning.code === "cdxml.embedded_picture_not_shown").map(warning => warning.message))
+        .toEqual(["90", "91", "92"].map(id => `CDXML embedded object ${id} is kept as a placeholder box: ${nlenReason}.`));
+      expect(budgetWarnings(result)).toEqual([]);
+    });
   });
 
   it("a JPEG takes width × height × components, before its other checks, whether it then passes or not", () => {

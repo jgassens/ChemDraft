@@ -22,7 +22,9 @@
  * before any inflating, and an `InflateAllowance` stops inflating the same way at a given number of
  * bytes. Pixel data is not decoded: an indexed PNG whose pixels name a palette entry the PLTE chunk does
  * not have is not detected. fflate does not refuse everything zlib refuses (an incomplete or
- * over-subscribed Huffman code, say); such data is still refused when its Adler-32 or size is wrong.
+ * over-subscribed Huffman code, say); such data is still refused when its Adler-32, size or a filter byte
+ * is wrong, but a PNG like that whose rows, filter bytes and Adler-32 are all intact is shown (a known
+ * limitation; no check is added for it).
  *
  * JPEG: over the segments release's reader walks (`readKeepableJpegSource`): one frame header whose
  * length matches its component count; quantization and Huffman table segments that parse whole, each
@@ -222,6 +224,10 @@ export function pngExpectedImageDataBytes(bytes: Uint8Array): number | undefined
  * The most a PNG's image data may inflate to while it is checked, and what checking it did: `inflated`
  * is set to the bytes it inflated, and `stopped` to true when inflating stopped because it passed `limit`
  * (the reason then says so; `inflated` is then more than `limit`, by at most `MAX_INFLATE_OVERSHOOT_BYTES`).
+ * When inflating fails (damaged deflate data, a bad filter byte or a stored block whose NLEN does not
+ * match), `inflated` is set to the whole allowance: the size IHDR gives plus `PNG_SURPLUS_IMAGE_DATA_BYTES`,
+ * or `limit` when that is less (or what was inflated, when that is more): part of the work a failure did
+ * may not have been counted, so it is charged the most it was allowed.
  */
 export interface InflateAllowance {
   limit: number;
@@ -335,6 +341,11 @@ function imageDataReason(
       inflater.push(slice, false);
     }
   } catch (error) {
+    // Only output handed to the callback above is counted, and a push can write output and then throw
+    // (a stored block is copied before its NLEN is checked), so a throw charges the whole allowance: what
+    // was inflated, or the limit when that is more. The push that threw produced at most one slice's
+    // worth past what was counted, so the work done stays within the limit plus `MAX_INFLATE_OVERSHOOT_BYTES`.
+    if (allowance) allowance.inflated = Math.max(total, limit);
     if (error instanceof OverAllowance) {
       if (!budgetBinds) return `its image data inflates to more than the ${expected} bytes its header gives`;
       allowance!.stopped = true;
