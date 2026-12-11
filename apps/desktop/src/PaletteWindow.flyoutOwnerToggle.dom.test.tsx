@@ -10,25 +10,45 @@ import { PalettePopoverWindow } from "./PalettePopoverWindow";
 import { ToolPalette, TOOLBAR_FLYOUT_HOLD_MS } from "./ToolPalette";
 import { getToolsetCommandGroups, getToolsetItemGroups } from "./toolsets";
 import { MemoryStorage } from "./testSupport/memoryStorage";
+import { allShellCommands, type CommandSpec } from "./commands";
+import { createPhase4Document } from "./documentWorkflow";
+import { desktopToolsetRegistry } from "./toolsets";
 import {
-  sendPaletteCommand, setToolsetPopoverContent,
+  closeToolsetPopoverWindow, dismissToolsetPopovers, sendPaletteCommand, setToolsetPopoverContent,
   type AcceptedToolsetPopoverOpening, type ToolsetFlyoutSession, type ToolsetPopoverContentPayload,
   type ToolsetPopoverDismissPayload
 } from "./window-manager";
 
-// Only the cross-window transport and the native reveal are mocked. Broadcasts travel through native
-// IPC, so they are delivered on a later task, never inside the press that sent them.
+// Only the cross-window transport and the native window are mocked. Broadcasts travel through native
+// IPC, so they are delivered on a later task, never inside the press that sent them. The popover's
+// native close events (OS close, destruction) reach only listenForToolsetPopoverNativeClose, never
+// the broadcasts. As on the desktop, the flyout window never has keyboard focus: Escape is pressed
+// in the toolbar window, whose router (popoverEscape.ts) reads the OS and dismisses the flyout.
 const native = vi.hoisted(() => ({
   content: new Set<(payload: ToolsetPopoverContentPayload) => void>(),
+  contentRequests: new Set<(toolsetId: string) => void>(),
   accepted: new Set<(opening: AcceptedToolsetPopoverOpening) => void>(),
+  flyoutOpening: new Set<(opening: ToolsetFlyoutSession) => void>(),
   flyoutClosed: new Set<(payload: ToolsetFlyoutSession) => void>(),
   popoverClosed: new Set<(payload: { toolsetId: string; openedAt: number; generation?: number }) => void>(),
   dismiss: new Set<(payload?: ToolsetPopoverDismissPayload) => void>(),
+  nativeClose: new Set<() => void>(),
+  commandSpecs: new Set<(commands: CommandSpec[]) => void>(),
+  /** Whether the popover window has been built at all (a suspended cold open never builds it). */
+  built: true,
   visible: false,
   show: vi.fn(async () => { native.visible = true; return true; }),
   hide: vi.fn(async () => { native.visible = false; })
 }));
-vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ hide: native.hide, setFocus: vi.fn(async () => {}) }) }));
+vi.mock("@tauri-apps/api/window", () => {
+  class Window {
+    constructor(readonly label: string) {}
+    static async getByLabel(label: string) { return native.built ? new Window(label) : null; }
+    async isVisible() { return native.visible; }
+    async listen() { return () => {}; }
+  }
+  return { Window, getCurrentWindow: () => ({ label: "toolset-core-main", hide: native.hide, setFocus: vi.fn(async () => {}) }) };
+});
 vi.mock("@tauri-apps/api/webview", () => ({ getCurrentWebview: () => ({ setFocus: vi.fn(async () => {}) }) }));
 vi.mock("./plugins/pluginPanelInputFocus", async importOriginal => ({
   ...await importOriginal<typeof import("./plugins/pluginPanelInputFocus")>(),
@@ -46,6 +66,16 @@ vi.mock("./window-manager", async importOriginal => {
     ...actual,
     isDesktopRuntime: () => true,
     listenForToolsetPopoverContent: (handler: (payload: ToolsetPopoverContentPayload) => void) => subscribe(native.content, handler),
+    listenForToolsetPopoverContentRequests: (handler: (toolsetId: string) => void) => subscribe(native.contentRequests, handler),
+    requestToolsetPopoverContent: (toolsetId: string) => later(native.contentRequests, toolsetId),
+    listenForToolsetFlyoutOpening: (handler: (opening: ToolsetFlyoutSession) => void) => subscribe(native.flyoutOpening, handler),
+    notifyToolsetFlyoutOpening: (opening: ToolsetFlyoutSession) => later(native.flyoutOpening, opening),
+    listenForToolsetCommandSpecs: (handler: (commands: CommandSpec[]) => void) => subscribe(native.commandSpecs, handler),
+    listenForToolsetPopoverNativeClose: async (_toolsetId: string, closed: () => void) => {
+      if (!native.built) { closed(); return () => {}; }
+      native.nativeClose.add(closed);
+      return () => { native.nativeClose.delete(closed); };
+    },
     listenForAcceptedToolsetPopoverContent: (handler: (opening: AcceptedToolsetPopoverOpening) => void) => subscribe(native.accepted, handler),
     notifyToolsetPopoverContentAccepted: (opening: AcceptedToolsetPopoverOpening) => later(native.accepted, opening),
     listenForToolsetFlyoutKeys: vi.fn(async () => () => {}),
@@ -64,10 +94,9 @@ vi.mock("./window-manager", async importOriginal => {
     listenForBondStereoPopoverActions: vi.fn(async () => () => {}),
     listenForToolsetTextStyle: vi.fn(async () => () => {}),
     requestToolsetTextStyle: vi.fn(async () => {}),
-    requestToolsetPopoverContent: vi.fn(async () => {}),
     setToolsetPopoverContent: vi.fn((toolsetId: string, content: object, anchor?: object) =>
       later(native.content, { toolsetId, ...content, anchor } as ToolsetPopoverContentPayload)),
-    isToolsetPopoverVisible: async () => native.visible,
+    isToolsetPopoverVisible: async () => native.built && native.visible,
     isToolsetPopoverWindowVisible: vi.fn(async () => native.visible),
     sendPaletteCommand: vi.fn(async () => {}),
     currentWindowLogicalPosition: vi.fn(async () => ({ x: 100, y: 100 })),
@@ -95,17 +124,31 @@ async function press(target: HTMLElement, holdMs: number) {
 }
 const LONG_PRESS = TOOLBAR_FLYOUT_HOLD_MS + 100;
 const CLICK = 20;
+const flyoutPushes = (flyoutId: string) => vi.mocked(setToolsetPopoverContent).mock.calls
+  .filter(([, content]) => content.kind === "flyout" && content.flyout.flyoutId === flyoutId).length;
+/** The native closes one press asked for. */
+async function closesDuring(action: () => Promise<void>) {
+  const before = vi.mocked(closeToolsetPopoverWindow).mock.calls.length;
+  await action();
+  return vi.mocked(closeToolsetPopoverWindow).mock.calls.length - before;
+}
+const ownerListeners = () => native.content.size + native.contentRequests.size + native.accepted.size +
+  native.flyoutOpening.size + native.flyoutClosed.size + native.popoverClosed.size + native.dismiss.size + native.nativeClose.size;
+function resetNative() {
+  vi.clearAllMocks();
+  native.visible = false;
+  native.built = true;
+  vi.stubGlobal("localStorage", new MemoryStorage());
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+}
 
 describe.each(["macos", "windows", "linux"] as const)("native flyout owner toggle (%s)", platform => {
   let root: Root, host: HTMLDivElement, bond: HTMLButtonElement;
-  const flyoutPushes = () => vi.mocked(setToolsetPopoverContent).mock.calls
-    .filter(([, content]) => content.kind === "flyout" && content.flyout.flyoutId === "bond-tools").length;
+  const owner = (flyoutId: string) =>
+    host.querySelector<HTMLButtonElement>(`[data-test-owner] [data-command-flyout-button="${flyoutId}"]`)!;
 
   beforeEach(async () => {
-    vi.clearAllMocks();
-    native.visible = false;
-    vi.stubGlobal("localStorage", new MemoryStorage());
-    vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+    resetNative();
     host = document.createElement("div"); document.body.append(host); root = createRoot(host);
     await act(async () => root.render(<>
       <div data-test-owner><PaletteWindow toolsetId="core.main" platform={platform} /></div>
@@ -116,24 +159,24 @@ describe.each(["macos", "windows", "linux"] as const)("native flyout owner toggl
   });
   afterEach(async () => {
     await act(async () => root.unmount()); host.remove();
-    expect(native.content.size + native.accepted.size + native.flyoutClosed.size + native.popoverClosed.size +
-      native.dismiss.size).toBe(0);
+    expect(ownerListeners()).toBe(0);
     vi.restoreAllMocks(); vi.unstubAllGlobals();
   });
 
   it("a click on the owning button closes its open flyout, and a second long-press reopens it", async () => {
     await press(bond, LONG_PRESS);
-    expect(flyoutPushes()).toBe(1);
+    expect(flyoutPushes("bond-tools")).toBe(1);
     expect(native.visible).toBe(true);
 
-    await press(bond, CLICK);
+    // The palette closes it once, through its own popover lifecycle.
+    expect(await closesDuring(() => press(bond, CLICK))).toBe(1);
     expect(native.visible).toBe(false);
     // The closing click is only a toggle: it neither reopens the flyout nor runs the button's tool.
-    expect(flyoutPushes()).toBe(1);
+    expect(flyoutPushes("bond-tools")).toBe(1);
     expect(sendPaletteCommand).not.toHaveBeenCalled();
 
     await press(bond, LONG_PRESS);
-    expect(flyoutPushes()).toBe(2);
+    expect(flyoutPushes("bond-tools")).toBe(2);
     expect(native.visible).toBe(true);
   });
 
@@ -143,7 +186,7 @@ describe.each(["macos", "windows", "linux"] as const)("native flyout owner toggl
     // A release delivered late (a busy main thread) must not turn the closing press into a new hold.
     await press(bond, LONG_PRESS);
     expect(native.visible).toBe(false);
-    expect(flyoutPushes()).toBe(1);
+    expect(flyoutPushes("bond-tools")).toBe(1);
     expect(sendPaletteCommand).not.toHaveBeenCalled();
   });
 
@@ -153,9 +196,12 @@ describe.each(["macos", "windows", "linux"] as const)("native flyout owner toggl
     await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
     await wait(10);
     expect(native.visible).toBe(false);
+    // The toolbar window's router read the OS and dismissed exactly the open flyout.
+    expect(dismissToolsetPopovers).toHaveBeenCalledWith(expect.any(Number), "escape",
+      [expect.objectContaining({ toolsetId: "core.main" })]);
 
     await press(bond, LONG_PRESS);
-    expect(flyoutPushes()).toBe(2);
+    expect(flyoutPushes("bond-tools")).toBe(2);
     expect(native.visible).toBe(true);
     await press(bond, CLICK);
     expect(native.visible).toBe(false);
@@ -165,7 +211,157 @@ describe.each(["macos", "windows", "linux"] as const)("native flyout owner toggl
   it("a click with no flyout open still runs the button's tool once", async () => {
     await press(bond, CLICK);
     expect(sendPaletteCommand).toHaveBeenCalledExactlyOnceWith("tool.bond", { toolChoice: { itemId: "tool.bond" } });
-    expect(flyoutPushes()).toBe(0);
+    expect(flyoutPushes("bond-tools")).toBe(0);
+  });
+
+  it("switching between two flyouts: only the open flyout's own button closes it", async () => {
+    const rings = owner("ring-templates");
+    await press(bond, LONG_PRESS);
+    await press(rings, LONG_PRESS);
+    expect(flyoutPushes("ring-templates")).toBe(1);
+    expect(native.visible).toBe(true);
+
+    // The bond button no longer owns the open flyout: its click dismisses the rings and selects its tool.
+    await press(bond, CLICK);
+    expect(native.visible).toBe(false);
+    expect(sendPaletteCommand).toHaveBeenCalledExactlyOnceWith("tool.bond", { toolChoice: { itemId: "tool.bond" } });
+
+    await press(rings, LONG_PRESS);
+    expect(flyoutPushes("ring-templates")).toBe(2);
+    expect(await closesDuring(() => press(rings, CLICK))).toBe(1);
+    expect(native.visible).toBe(false);
+    expect(sendPaletteCommand).toHaveBeenCalledTimes(1);
+    expect(flyoutPushes("bond-tools")).toBe(1);
+  });
+
+  it("after the OS closes the flyout without a broadcast, a click on its button selects the tool", async () => {
+    await press(bond, LONG_PRESS);
+    expect(native.visible).toBe(true);
+    // Alt+F4 or the window menu: the native window closes, and no renderer notice is sent.
+    await act(async () => { native.visible = false; native.nativeClose.forEach(closed => closed()); });
+
+    await press(bond, CLICK);
+    expect(sendPaletteCommand).toHaveBeenCalledExactlyOnceWith("tool.bond", { toolChoice: { itemId: "tool.bond" } });
+    await press(bond, LONG_PRESS);
+    expect(flyoutPushes("bond-tools")).toBe(2);
+    expect(native.visible).toBe(true);
+  });
+
+  it("after app deactivation hides the flyout silently, a click on its button selects the tool", async () => {
+    await press(bond, LONG_PRESS);
+    expect(native.visible).toBe(true);
+    // hidesOnDeactivate: the window is hidden with no event; the toolbar window loses and regains focus.
+    native.visible = false;
+    await act(async () => { window.dispatchEvent(new Event("blur")); window.dispatchEvent(new Event("focus")); });
+    await wait(10);
+
+    await press(bond, CLICK);
+    expect(sendPaletteCommand).toHaveBeenCalledExactlyOnceWith("tool.bond", { toolChoice: { itemId: "tool.bond" } });
+  });
+
+  it("a cold open whose window was never built does not make the next click a closing press", async () => {
+    // Utility windows suspended: the open reports success and its content is broadcast, but no popover
+    // window exists, so the OS reports none on screen.
+    native.built = false;
+    await press(bond, LONG_PRESS);
+    expect(flyoutPushes("bond-tools")).toBe(1);
+
+    await press(bond, CLICK);
+    expect(sendPaletteCommand).toHaveBeenCalledExactlyOnceWith("tool.bond", { toolChoice: { itemId: "tool.bond" } });
+  });
+
+  it("a cancelled closing press does not swallow the button's next click", async () => {
+    await press(bond, LONG_PRESS);
+    await pointer(bond, "pointerdown");
+    expect(native.visible).toBe(false);
+    await act(async () => { bond.dispatchEvent(new PointerEvent("pointercancel", { bubbles: true })); });
+    await wait(TOOLBAR_FLYOUT_HOLD_MS + 50);
+    // A click with no pointer press of its own (assistive technology) still selects the tool.
+    await act(async () => { bond.click(); });
+    expect(sendPaletteCommand).toHaveBeenCalledExactlyOnceWith("tool.bond", { toolChoice: { itemId: "tool.bond" } });
+  });
+
+  it("a button whose own tool is disabled still closes its open flyout with a click", async () => {
+    // The document enables every alignment but the one the align button presents.
+    const primary = owner("align").dataset.commandId!;
+    const submenu = new Set(owner("align").dataset.commandFlyoutIds!.split(" "));
+    const commands = allShellCommands(createPhase4Document(), undefined, { registry: desktopToolsetRegistry })
+      .map(command => submenu.has(command.id) ? { ...command, enabled: command.id !== primary } : command);
+    await act(async () => { native.commandSpecs.forEach(handler => handler(commands)); });
+    const align = owner("align");
+    expect(align.disabled).toBe(false);
+    expect(align.dataset.disabled).toBe("true");
+    await press(align, LONG_PRESS);
+    expect(flyoutPushes("align")).toBe(1);
+    expect(native.visible).toBe(true);
+
+    expect(await closesDuring(() => press(align, CLICK))).toBe(1);
+    expect(native.visible).toBe(false);
+    expect(flyoutPushes("align")).toBe(1);
+    expect(sendPaletteCommand).not.toHaveBeenCalled();
+
+    await press(align, LONG_PRESS);
+    expect(flyoutPushes("align")).toBe(2);
+    expect(native.visible).toBe(true);
+  });
+});
+
+describe.each(["macos", "windows", "linux"] as const)("distribute mode chooser owner toggle (%s)", platform => {
+  let host: HTMLDivElement, ownerRoot: Root, popoverRoot: Root | undefined;
+  const flyoutId = "distribute.layout.distributeHorizontal";
+  const distribute = () => host.querySelector<HTMLButtonElement>('.distribute-mode-button[data-command-id="layout.distributeHorizontal"]')!;
+  const mountPopover = async (prewarm: boolean) => {
+    const element = document.createElement("div"); host.append(element);
+    popoverRoot = createRoot(element);
+    await act(async () => popoverRoot!.render(
+      <PalettePopoverWindow toolsetId="core.main" kind="flyout" prewarm={prewarm} platform={platform} />
+    ));
+  };
+  const unmountPopover = async () => {
+    await act(async () => popoverRoot?.unmount());
+    popoverRoot = undefined;
+  };
+
+  beforeEach(async () => {
+    resetNative();
+    host = document.createElement("div"); document.body.append(host);
+    const element = document.createElement("div"); host.append(element);
+    ownerRoot = createRoot(element);
+    // No popover window yet: the first open builds it cold.
+    await act(async () => ownerRoot.render(<PaletteWindow toolsetId="core.main" platform={platform} />));
+    expect(distribute()).not.toBeNull();
+  });
+  afterEach(async () => {
+    await unmountPopover();
+    await act(async () => ownerRoot.unmount()); host.remove();
+    expect(ownerListeners()).toBe(0);
+    vi.restoreAllMocks(); vi.unstubAllGlobals();
+  });
+
+  it("a click on the distribute button closes its cold-opened chooser, and a late popover mount cannot reopen it", async () => {
+    await press(distribute(), LONG_PRESS);
+    expect(flyoutPushes(flyoutId)).toBe(1);
+    // The cold window mounts after the push went out, so it learns its content from the replay.
+    await mountPopover(false);
+    // Its first reveal sizes and places the window before showing it, over several renders.
+    for (let step = 0; step < 6; step++) await wait(50);
+    expect(flyoutPushes(flyoutId)).toBe(2);
+    expect(native.visible).toBe(true);
+
+    expect(await closesDuring(() => press(distribute(), CLICK))).toBe(1);
+    expect(native.visible).toBe(false);
+    expect(sendPaletteCommand).not.toHaveBeenCalled();
+
+    // The popover webview mounts again (a reload, or a late cold build): nothing is replayed to it.
+    await unmountPopover();
+    await mountPopover(true);
+    await wait(LONG_PRESS);
+    expect(flyoutPushes(flyoutId)).toBe(2);
+    expect(native.visible).toBe(false);
+
+    await press(distribute(), LONG_PRESS);
+    expect(flyoutPushes(flyoutId)).toBe(3);
+    expect(native.visible).toBe(true);
   });
 });
 

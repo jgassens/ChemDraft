@@ -185,21 +185,27 @@ describe.each(["macos", "windows"] as const)("standalone palette flyout keyboard
     expect(sendPaletteCommand).toHaveBeenCalledExactlyOnceWith("tool.bond", { toolChoice: { itemId: "tool.bond" } });
   });
 
-  it("dismisses an open flyout and invokes primary once when short-clicking the same primary button", async () => {
+  it("a short click on the open flyout's own button only closes it; the next click invokes primary once", async () => {
     expect((await key("ArrowDown")).defaultPrevented).toBe(true);
     expect(setToolsetPopoverContent).toHaveBeenCalledTimes(1);
     expect(native.show).toHaveBeenCalledTimes(1);
     expect(native.hide).not.toHaveBeenCalled();
 
-    await act(async () => {
-      button.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0 }));
-    });
+    const click = async () => {
+      await act(async () => {
+        button.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0 }));
+      });
+      await act(async () => {
+        button.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, button: 0 }));
+        button.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+      });
+    };
+    // Ledger bond-flyout-stays-open-on-second-click: the click on the owner is a toggle.
+    await click();
     expect(native.hide).toHaveBeenCalledTimes(1);
+    expect(sendPaletteCommand).not.toHaveBeenCalled();
 
-    await act(async () => {
-      button.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, button: 0 }));
-      button.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-    });
+    await click();
     expect(sendPaletteCommand).toHaveBeenCalledExactlyOnceWith("tool.benzene", { toolChoice: { itemId: "tool.benzene" } });
   });
 
