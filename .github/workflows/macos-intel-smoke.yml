@@ -67,6 +67,16 @@ jobs:
             import { assertMachOArchitecture } from "./tools/release/macos-mach-o.mjs";
             assertMachOArchitecture(readFileSync(process.env.CHEMDRAFT_ENGINE3D_SIDECAR), "x86_64");
           '
+      # Interactive 3D conformance on the committed Intel helper (the replay ignores CHEMDRAFT_ENGINE3D_SIDECAR).
+      - name: Replay the committed 3D helper's transcripts
+        run: node scripts/engine3d-conformance.mjs --replay --platform x86_64-apple-darwin --out engine3d-recorded
+      - name: Upload what the 3D helper printed
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: engine3d-goldens-x86_64-apple-darwin
+          path: engine3d-recorded
+          if-no-files-found: ignore
       - name: Smoke committed Intel sidecar (never rebuild it here)
         run: |
           pnpm smoke:engine3d-real-structure
