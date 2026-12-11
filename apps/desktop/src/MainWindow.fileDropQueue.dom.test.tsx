@@ -4,8 +4,10 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { serializeDocument, type ChemDraftDocument, type GraphicObject } from "@chemdraft/chem-core";
 import { MainWindow } from "./MainWindow";
-import { createPhase4Document } from "./documentWorkflow";
+import { toggleBracketRepeatUnit } from "./bracketCommands";
+import { createPhase4Document, insertNativeBracket } from "./documentWorkflow";
 import { DOCUMENT_FILE_DROP_EVENT } from "./imageDrop/dropPosition";
+import { browserDecodeCheck } from "./imageDrop/rasterDecode";
 import { pngBytes } from "./imageDrop/testFixtures";
 import { MemoryStorage } from "./testSupport/memoryStorage";
 
@@ -368,5 +370,290 @@ describe.each(["macos", "windows", "linux"] as const)("the file-drop queue of th
     const dropListen = `listen ${DOCUMENT_FILE_DROP_EVENT}`;
     expect(listens.filter(entry => entry === dropListen)).toHaveLength(1);
     expect(listens.indexOf(dropListen)).toBeLessThan(listens.indexOf(openDocument));
+  });
+
+  // Part 2: a drop that goes stale or meets another edit while its pictures are read.
+
+  const canRedo = () => container.querySelector("main")!.dataset.canRedo;
+  const page = () => container.querySelector<HTMLElement>(".page")!;
+  const resizeHandle = () => container.querySelector('[data-object-resize-corner="bottom-right"]');
+  const rectangle = () => snapshot().pages[0]!.objects.find(object => object.id === "rect-a") as GraphicObject | undefined;
+
+  /** One selected rectangle, 80 by 50 at (100, 100), with a resize handle at its bottom-right corner. */
+  function rectangleDocument() {
+    const drawing = createPhase4Document("Gesture");
+    drawing.pages[0]!.objects = [{
+      id: "rect-a", type: "graphic", graphicKind: "rect", x: 100, y: 100, width: 80, height: 50, rotation: 0, style: {}, data: {}
+    }];
+    drawing.selection.objectIds = ["rect-a"];
+    return drawing;
+  }
+
+  /**
+   * Replaces the beforeEach capture stubs with a tracker of who holds each pointer; the afterEach
+   * removes these the same way, as they are defined on Element.prototype.
+   */
+  function trackPointerCapture() {
+    const captures = new Map<number, Element>();
+    const define = (name: string, value: (this: Element, pointerId: number) => unknown) =>
+      Object.defineProperty(Element.prototype, name, { configurable: true, value });
+    define("setPointerCapture", function(pointerId) { captures.set(pointerId, this); });
+    define("releasePointerCapture", function(pointerId) {
+      expect(captures.get(pointerId)).toBe(this);
+      captures.delete(pointerId);
+    });
+    define("hasPointerCapture", function(pointerId) { return captures.get(pointerId) === this; });
+    return captures;
+  }
+
+  async function pointer(target: Element, type: string, x: number, y: number) {
+    const event = new MouseEvent(type, { button: 0, buttons: type === "pointerup" ? 0 : 1, clientX: x, clientY: y, bubbles: true, cancelable: true });
+    Object.defineProperty(event, "pointerId", { value: 7 });
+    await act(async () => target.dispatchEvent(event));
+  }
+
+  /** The decode check is the drop's last asynchronous step: once it has run, the commit is queued at the write gate. */
+  function watchDecode() {
+    const seen = { decoded: false };
+    vi.mocked(browserDecodeCheck).mockImplementationOnce(async () => { seen.decoded = true; return { width: 1, height: 1 }; });
+    return seen;
+  }
+
+  it("names both pictures and the refused file of a stale drop of several files, on both tabs", async () => {
+    const slow = slowPicture();
+    try {
+      await twoTabs(platform);
+      expect(activeTabId()).toBe("initial");
+      const second = tabIds()[1]!;
+      const fake = dropFile("fake.jpg", new TextEncoder().encode("not a picture"));
+      await browserDrop([slow.file, dropFile("b.png", pngBytes()), fake], { x: 100, y: 100 });
+      await clickTab(second);
+      await eventually(() => expect(activeTabId()).toBe(second));
+      slow.release();
+      const stale = "\"slow.png\" and \"b.png\" were not inserted: the document of the drop is no longer the active tab; try the drop again; "
+        + "Couldn't drop \"fake.jpg\": its contents are not a PNG, JPEG, GIF, WebP or SVG picture.";
+      await eventually(() => expect(status()).not.toMatch(/^Reading/));
+      expect(status()).toBe(stale);
+      expect(activeTabId()).toBe(second);
+      expect(pictures()).toHaveLength(0);
+      expect(dirty(second)).toBe(false);
+
+      await clickTab("initial");
+      await eventually(() => expect(snapshot().title).toBe("First"));
+      expect(activeTabId()).toBe("initial");
+      expect(status()).toBe(stale);
+      expect(pictures()).toHaveLength(0);
+      expect(dirty("initial")).toBe(false);
+    } finally {
+      slow.release();
+    }
+  });
+
+  it("inserts a later drop on the tab in front after a stale mixed drop", async () => {
+    const slow = slowPicture();
+    try {
+      await twoTabs(platform);
+      expect(activeTabId()).toBe("initial");
+      const second = tabIds()[1]!;
+      await browserDrop([slow.file, documentFile("Arrived")], { x: 100, y: 100 });
+      await clickTab(second);
+      await eventually(() => expect(snapshot().title).not.toBe("First"));
+      slow.release();
+      await eventually(() => expect(status()).toBe(`${leftTab.replace(/\.$/, "")}; Opened Arrived.chemdraft as legacy ChemDraft JSON`));
+
+      const front = activeTabId()!;
+      expect(front).not.toBe("initial");
+      expect(snapshot().title).toBe("Arrived");
+      await browserDrop([dropFile("next.png", pngBytes())], { x: 200, y: 200 });
+      await eventually(() => expect(status()).toBe("Inserted picture next.png"));
+      expect(activeTabId()).toBe(front);
+      expect(pictures()).toHaveLength(1);
+      expect(dirty(front)).toBe(true);
+
+      await clickTab("initial");
+      await eventually(() => expect(snapshot().title).toBe("First"));
+      expect(pictures()).toHaveLength(0);
+      expect(status()).toBe(leftTab);
+    } finally {
+      slow.release();
+    }
+  });
+
+  it("refuses a drop parked at the write gate behind a held resize once the tab is switched", async () => {
+    const slow = slowPicture();
+    const captures = trackPointerCapture();
+    let pressed = false;
+    try {
+      await mount(rectangleDocument(), platform);
+      await command("document.new");
+      await clickTab("initial");
+      await eventually(() => expect(resizeHandle()).not.toBeNull());
+      expect(activeTabId()).toBe("initial");
+      const second = tabIds().find(id => id !== "initial")!;
+      expect(second).toBeDefined();
+
+      const decode = watchDecode();
+      await browserDrop([slow.file], { x: 400, y: 400 });
+      await pointer(resizeHandle()!, "pointerdown", 180, 150);
+      pressed = true;
+      await pointer(page(), "pointermove", 220, 175);
+      expect(captures.has(7)).toBe(true);
+      // The picture is read and decoded while the resize is live: its commit waits at the gate.
+      slow.release();
+      await eventually(() => expect(decode.decoded).toBe(true));
+      await settle();
+      expect(pictures()).toHaveLength(0);
+
+      // The button is still down when the tab is switched.
+      await clickTab(second);
+      await eventually(() => expect(activeTabId()).toBe(second));
+      expect(captures.has(7)).toBe(false);
+      await eventually(() => expect(status()).toBe(leftTab));
+      expect(pictures()).toHaveLength(0);
+
+      const before = snapshot();
+      const undoBefore = canUndo();
+      await pointer(page(), "pointerup", 260, 200);
+      pressed = false;
+      await settle();
+      expect(snapshot()).toEqual(before);
+      expect(canUndo()).toBe(undoBefore);
+
+      await browserDrop([dropFile("next.png", pngBytes())], { x: 300, y: 300 });
+      await eventually(() => expect(status()).toBe("Inserted picture next.png"));
+      expect(pictures()).toHaveLength(1);
+
+      await clickTab("initial");
+      await eventually(() => expect(snapshot().title).toBe("Gesture"));
+      expect(pictures()).toHaveLength(0);
+      expect(status()).toBe(leftTab);
+    } finally {
+      slow.release();
+      if (pressed) await pointer(page(), "pointerup", 260, 200);
+    }
+  });
+
+  it("inserts a drop that waited behind a resize once Escape cancels the resize", async () => {
+    const slow = slowPicture();
+    const captures = trackPointerCapture();
+    let pressed = false;
+    try {
+      await mount(rectangleDocument(), platform);
+      expect(resizeHandle()).not.toBeNull();
+      const decode = watchDecode();
+      await browserDrop([slow.file], { x: 400, y: 400 });
+      await pointer(resizeHandle()!, "pointerdown", 180, 150);
+      pressed = true;
+      await pointer(page(), "pointermove", 220, 175);
+      expect(captures.has(7)).toBe(true);
+      slow.release();
+      await eventually(() => expect(decode.decoded).toBe(true));
+      await settle();
+      expect(pictures()).toHaveLength(0);
+
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Escape" }));
+      });
+      expect(status()).toBe("Resize canceled");
+      expect(captures.has(7)).toBe(false);
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keyup", { bubbles: true, cancelable: true, key: "Escape" }));
+      });
+
+      await eventually(() => expect(status()).toMatch(/^Inserted picture slow\.png/));
+      expect(pictures()).toHaveLength(1);
+      expect(rectangle()!.width).toBe(80);
+
+      const before = snapshot();
+      await pointer(page(), "pointermove", 260, 200);
+      await pointer(page(), "pointerup", 260, 200);
+      pressed = false;
+      await settle();
+      expect(snapshot()).toEqual(before);
+
+      await command("edit.undo");
+      expect(status()).toBe("Undid Insert Image");
+      expect(pictures()).toHaveLength(0);
+      expect(rectangle()!.width).toBe(80);
+      expect(canUndo()).toBe("false");
+      await command("edit.undo");
+      expect(status()).toBe("Nothing to undo");
+      expect(canUndo()).toBe("false");
+    } finally {
+      slow.release();
+      if (pressed) await pointer(page(), "pointerup", 260, 200);
+    }
+  });
+
+  it("inserts a drop released after an Undo and empties Redo (QP-04 (7), undo-during-picture-read, suspected defect, pinned)", async () => {
+    const slow = slowPicture();
+    try {
+      await mount(undefined, platform);
+      await browserDrop([dropFile("first.png", pngBytes())], { x: 100, y: 100 });
+      await eventually(() => expect(status()).toBe("Inserted picture first.png"));
+      expect(pictures()).toHaveLength(1);
+
+      await browserDrop([slow.file], { x: 200, y: 200 });
+      expect(status()).toBe("Reading the dropped picture…");
+      await command("edit.undo");
+      expect(status()).toBe("Undid Insert Image");
+      expect(pictures()).toHaveLength(0);
+      expect(canRedo()).toBe("true");
+
+      slow.release();
+      // PINS BUG (plan question QP-04 (7), proposed id undo-during-picture-read): the drop lands on top of the undo and empties Redo
+      await eventually(() => expect(status()).toBe("Inserted picture slow.png"));
+      expect(pictures()).toHaveLength(1);
+      expect(canRedo()).toBe("false");
+      await command("edit.redo");
+      expect(status()).toBe("Nothing to redo");
+      expect(pictures()).toHaveLength(1);
+    } finally {
+      slow.release();
+    }
+  });
+
+  it("accepts a drop while the bracket-label editor is open (QP-04 (6), drop-bracket-label-edit, suspected defect, pinned)", async () => {
+    const mounted = toggleBracketRepeatUnit(insertNativeBracket(createPhase4Document("Label"), { x: 100, y: 100 }, "round", { x: 260, y: 200 }));
+    const closingId = mounted.pages[0]!.objects.find(object => object.type === "bracket" && object.side === "close")!.id;
+    const closingLabel = () => (snapshot().pages[0]!.objects.find(object => object.id === closingId) as { label?: string } | undefined)?.label;
+    const editor = () => container.querySelector<HTMLInputElement>("[data-bracket-label-editor]");
+    await mount(mounted, platform);
+    const atMount = snapshot().pages[0]!.objects;
+    expect(closingLabel()).toBe("n");
+    await command("bracket.label.edit");
+    expect(editor()).not.toBeNull();
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(editor(), "m");
+      editor()!.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: "m" }));
+    });
+    // Typing alone does not write the label to the document.
+    expect(closingLabel()).toBe("n");
+    expect(canUndo()).toBe("false");
+
+    const k = dropFile("k.png", pngBytes());
+    await browserDrop([k], { x: 500, y: 500 });
+    // PINS BUG (plan question QP-04 (6), proposed id drop-bracket-label-edit): the bracket-label editor is missing from the drop refusal list
+    await eventually(() => expect(status()).toBe("Inserted picture k.png"));
+    expect(k.reads()).toBe(1);
+    expect(pictures()).toHaveLength(1);
+    // The editor is closed by the insert, and the typed label is committed.
+    expect(editor()).toBeNull();
+    expect(closingLabel()).toBe("m");
+    expect(canUndo()).toBe("true");
+
+    // Two undo steps return to the mounted document: the label commit lands on top of the picture.
+    await command("edit.undo");
+    expect(status()).toBe("Undid Edit repeat-unit label");
+    expect(closingLabel()).toBe("n");
+    expect(pictures()).toHaveLength(1);
+    expect(canUndo()).toBe("true");
+    await command("edit.undo");
+    expect(status()).toBe("Undid Insert Image");
+    expect(pictures()).toHaveLength(0);
+    expect(canUndo()).toBe("false");
+    expect(snapshot().pages[0]!.objects).toEqual(atMount);
+    await command("edit.undo");
+    expect(status()).toBe("Nothing to undo");
   });
 });
