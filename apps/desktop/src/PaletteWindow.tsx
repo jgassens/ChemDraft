@@ -358,12 +358,15 @@ export function PaletteWindow({
       })().catch(() => undefined);
     };
     measure();
+    // A taskbar or Dock change can shrink the work area with no window event: poll for it too.
+    const stopAreaPoll = pollWorkAreaChanges(measure, currentWindowLogicalWorkArea);
     void listenForCurrentWindowWorkAreaChanges(measure, true).then((cleanup) => {
       if (active) stopListening = cleanup;
       else cleanup();
     });
     return () => {
       active = false;
+      stopAreaPoll();
       stopListening?.();
     };
   }, [customizeThisPalette, platform]);
