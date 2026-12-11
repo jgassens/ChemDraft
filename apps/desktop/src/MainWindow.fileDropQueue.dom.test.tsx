@@ -432,8 +432,7 @@ describe.each(["macos", "windows", "linux"] as const)("the file-drop queue of th
       slow.release();
       const stale = "\"slow.png\" and \"b.png\" were not inserted: the document of the drop is no longer the active tab; try the drop again; "
         + "Couldn't drop \"fake.jpg\": its contents are not a PNG, JPEG, GIF, WebP or SVG picture.";
-      await eventually(() => expect(status()).not.toMatch(/^Reading/));
-      expect(status()).toBe(stale);
+      await eventually(() => expect(status()).toBe(stale));
       expect(activeTabId()).toBe(second);
       expect(pictures()).toHaveLength(0);
       expect(dirty(second)).toBe(false);
@@ -539,6 +538,7 @@ describe.each(["macos", "windows", "linux"] as const)("the file-drop queue of th
     let pressed = false;
     try {
       await mount(rectangleDocument(), platform);
+      const objectsAtMount = snapshot().pages[0]!.objects.map(({ id, type, x, y, width, height }) => ({ id, type, x, y, width, height }));
       expect(resizeHandle()).not.toBeNull();
       const decode = watchDecode();
       await browserDrop([slow.file], { x: 400, y: 400 });
@@ -575,6 +575,7 @@ describe.each(["macos", "windows", "linux"] as const)("the file-drop queue of th
       expect(status()).toBe("Undid Insert Image");
       expect(pictures()).toHaveLength(0);
       expect(rectangle()!.width).toBe(80);
+      expect(snapshot().pages[0]!.objects.map(({ id, type, x, y, width, height }) => ({ id, type, x, y, width, height }))).toEqual(objectsAtMount);
       expect(canUndo()).toBe("false");
       await command("edit.undo");
       expect(status()).toBe("Nothing to undo");
@@ -592,6 +593,8 @@ describe.each(["macos", "windows", "linux"] as const)("the file-drop queue of th
       await browserDrop([dropFile("first.png", pngBytes())], { x: 100, y: 100 });
       await eventually(() => expect(status()).toBe("Inserted picture first.png"));
       expect(pictures()).toHaveLength(1);
+      const firstCentre = centre(pictures()[0]!);
+      const slowCentre = { x: firstCentre.x + 100, y: firstCentre.y + 100 };
 
       await browserDrop([slow.file], { x: 200, y: 200 });
       expect(status()).toBe("Reading the dropped picture…");
@@ -604,6 +607,8 @@ describe.each(["macos", "windows", "linux"] as const)("the file-drop queue of th
       // PINS BUG (plan question QP-04 (7), proposed id undo-during-picture-read): the drop lands on top of the undo and empties Redo
       await eventually(() => expect(status()).toBe("Inserted picture slow.png"));
       expect(pictures()).toHaveLength(1);
+      // slow.png was dropped at (200, 200) and first.png at (100, 100): the centre tells them apart
+      expect(centre(pictures()[0]!)).toEqual(slowCentre);
       expect(canRedo()).toBe("false");
       await command("edit.redo");
       expect(status()).toBe("Nothing to redo");
