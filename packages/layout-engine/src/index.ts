@@ -6947,6 +6947,10 @@ export function planMoleculeAtomLabels(
   let depthWeights: ReadonlyMap<string, number | undefined> | undefined;
   const depthWeightOf = (atomId: string) =>
     (depthWeights ??= moleculeLabelDepthWeights(object, object.atoms.map((candidate) => candidate.id))).get(atomId);
+  // The graph lookups a terminal ammonium's bond strokes read, built on the first one and shared by every
+  // other: not one atom map, bond scan and ring-side pass per label.
+  let strokeGraph: TerminalAmmoniumGraph | undefined;
+  const strokeGraphOf = () => (strokeGraph ??= terminalAmmoniumGraph(object));
   return object.atoms.flatMap((atom) => {
     if (atomIds && !atomIds.has(atom.id)) return [];
     const atomLabelStyle = nativeMoleculeAtomLabelStyle(object, atom.id, drawingStyle);
@@ -6960,7 +6964,7 @@ export function planMoleculeAtomLabels(
     );
     if (!plan) return [];
     const clearOf = plan.labelAnchor?.chargeClearOfBond;
-    const strokes = clearOf ? terminalAmmoniumBondStrokes(object, atom, drawingStyle) : undefined;
+    const strokes = clearOf ? terminalAmmoniumBondStrokes(object, atom, drawingStyle, strokeGraphOf()) : undefined;
     // A terminal ammonium's sign clears every stroke its bond draws. `labelAnchor` stays what
     // `nonElementAtomLabelPlacement` gave, as the live Spin 3D overlay sees it.
     const planned = strokes?.length
@@ -7068,20 +7072,45 @@ export function nativeAtomLabelChargeHitBoxes(object: MoleculeObject): readonly 
   return boxes;
 }
 
+interface TerminalAmmoniumGraph {
+  readonly atomById: ReadonlyMap<string, MoleculeAtom>;
+  readonly bondsByAtom: ReadonlyMap<string, readonly CoreMoleculeBond[]>;
+  readonly ringSideByBondId: ReadonlyMap<string, DoubleBondSide>;
+}
+
+/** The lookups `terminalAmmoniumBondStrokes` needs, for one molecule: built once per layout. */
+function terminalAmmoniumGraph(object: MoleculeObject): TerminalAmmoniumGraph {
+  const bondsByAtom = new Map<string, CoreMoleculeBond[]>();
+  for (const bond of object.bonds) {
+    for (const atomId of [bond.fromAtomId, bond.toAtomId]) {
+      const incident = bondsByAtom.get(atomId);
+      if (incident) incident.push(bond);
+      else bondsByAtom.set(atomId, [bond]);
+    }
+  }
+  return {
+    atomById: new Map(object.atoms.map((candidate) => [candidate.id, candidate])),
+    bondsByAtom,
+    ringSideByBondId: ringInteriorBondSides(object)
+  };
+}
+
 /**
  * The strokes a terminal ammonium's one heavy bond draws, relative to the atom (`AtomLabelAnchor.
  * chargeClearOfBond.strokes`): the renderer's own lines (`bondLineSegments`, unclipped, which encloses
  * every clipped stroke the label leaves), at the renderer's resolved per-bond style
  * (`nativeMoleculeBondDrawingStyle`): each line at its own width, a bold band between its own edge
- * offsets (`boldBondEdgeOffsets`), and a wedge, hashed or wavy bond at its full bold width.
+ * offsets (`boldBondEdgeOffsets`), and a wedge, hashed or wavy bond at its full bold width, or the wedge's own
+ * width where that is wider and it widens toward this atom. `graph` is the molecule's lookups, built once.
  */
 function terminalAmmoniumBondStrokes(
   object: MoleculeObject,
   atom: MoleculeAtom,
-  drawingStyle: NativeDrawingStyle
+  drawingStyle: NativeDrawingStyle,
+  graph: TerminalAmmoniumGraph
 ): NonNullable<NonNullable<AtomLabelAnchor["chargeClearOfBond"]>["strokes"]> | undefined {
-  const atoms = new Map(object.atoms.map((candidate) => [candidate.id, candidate]));
-  const heavy = object.bonds.filter((bond) => {
+  const { atomById: atoms } = graph;
+  const heavy = (graph.bondsByAtom.get(atom.id) ?? []).filter((bond) => {
     const otherId = bond.fromAtomId === atom.id ? bond.toAtomId : bond.toAtomId === atom.id ? bond.fromAtomId : undefined;
     const other = otherId ? atoms.get(otherId) : undefined;
     return other !== undefined && nativeElementFromAtomLabel(other.element) !== "H";
@@ -7095,7 +7124,8 @@ function terminalAmmoniumBondStrokes(
   const bondStyle = nativeBondDisplayStyle(bond);
   const bold = bond.order !== "unknown" && bondStyle === "bold";
   const banded = bond.order !== "unknown" && (bondStyle === "wedge" || bondStyle === "hashed" || bondStyle === "wavy");
-  return bondLineSegments(from, to, object, bond, style, undefined, undefined, undefined, undefined, ringInteriorBondSides(object).get(bond.id))
+  const widens = bond.order !== "unknown" && (bondStyle === "wedge" || bondStyle === "hashed");
+  return bondLineSegments(from, to, object, bond, style, undefined, undefined, undefined, undefined, graph.ringSideByBondId.get(bond.id))
     .flatMap((line) => {
       const length = Math.hypot(line.x2 - line.x1, line.y2 - line.y1);
       if (length === 0) return [];
@@ -7107,8 +7137,13 @@ function terminalAmmoniumBondStrokes(
         [low, high] = boldBondEdgeOffsets(nativeBondStrokeWidth(bond, style),
           depthCuedBondStrokeWidth(style.bondStrokeWidthPx, bond.display?.depthWeight), line.boldSide, boldBondPiSeparation(segment, style));
       } else {
-        const half = Math.max(nativeBondSegmentStrokeWidth(segment, style),
+        let half = Math.max(nativeBondSegmentStrokeWidth(segment, style),
           banded && line.segment === "primary" ? style.bondBoldWidthPx : 0) / 2;
+        if (widens && line.segment === "primary" && Math.hypot(line.x2 - atom.x, line.y2 - atom.y) < Math.hypot(line.x1 - atom.x, line.y1 - atom.y)) {
+          // A wedge or hashed wedge widening toward this atom: its wide end, at the width the renderer draws
+          // it (`nativeWedgeWidth`, capped by the bond's own length), is what the sign must clear.
+          half = Math.max(half, nativeWedgeWidth(style, nativeStereoBondProfileLength(length, object, bond)) / 2);
+        }
         [low, high] = [-half, half];
       }
       const shift = (low + high) / 2;
@@ -8302,12 +8337,15 @@ function terminalAmmoniumChargePosition(
   const sign = extent(chargeRun.text);
   const gap = fontSize * 0.06;
   const reach = fontSize * 10;
+  // The label's halo knocks the bond out half its stroke width beyond the glyph (`atomLabelHaloWidthPx`),
+  // so the glyph must keep that much further from every stroke's ink.
+  const haloReach = atomLabelHaloWidthPx(drawingStyle) / 2;
   // Each stroke as a centre line and the distance the sign's ink must keep from it.
   const strokes = [
     { a: { x: 0, y: 0 }, b: { x: bond.x * reach, y: bond.y * reach },
-      clearance: Math.max(drawingStyle.bondStrokeWidthPx, drawingStyle.bondBoldWidthPx) / 2 + gap },
+      clearance: Math.max(drawingStyle.bondStrokeWidthPx, drawingStyle.bondBoldWidthPx) / 2 + gap + haloReach },
     ...(bond.strokes ?? []).map((stroke) => ({ a: { x: stroke.x1, y: stroke.y1 }, b: { x: stroke.x2, y: stroke.y2 },
-      clearance: stroke.halfWidth + gap }))
+      clearance: stroke.halfWidth + gap + haloReach }))
   ];
   const clear = (at: LayoutPoint) => {
     const box = { x: at.x, y: at.y + size * (0.35 - sign.ascent), width: advance, height: size * (sign.ascent + sign.descent) };
