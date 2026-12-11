@@ -146,8 +146,8 @@ The job then checks, uploads, and fails on any of these:
    engine plus `"protocolVersion":2`.
 3. **Exception instructions.** binaryen's `wasm-dis` (from the image) disassembles the module,
    `packages/rdkit-adapter/vendor/RDKit_minimal.wasm` and `packages/isospec-adapter/vendor/IsoSpec.wasm`.
-   A file is `exnref` if it has `try_table`, `legacy` if it has `try` blocks, else `none`. All
-   three must be the same kind.
+   A file is `exnref` if an instruction line starts with `try_table`, `legacy` if one starts
+   with `try` (names and strings do not count), else `none`. All three must be the same kind.
 4. **Artifact.** `_wasm/artifact/` holds `avogadro3d.js`, `avogadro3d.wasm`, their `.sha256`
    files, `link-map.txt` (wasm-ld's `--trace` lines from the first link, then a line naming the
    glue) and `build-manifest.json` (sources, image, tool versions, flags, exception kind,
