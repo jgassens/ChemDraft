@@ -25,6 +25,22 @@ export function queuedWriteTargetIds(patch: DocumentPatch): string[] {
   return [...ids];
 }
 
+/**
+ * The existing objects a commit from `before` to `after` acts on: every object of `before` that `after`
+ * changes, moves to another page or removes. For a write whose patch the host does not see (a request or
+ * shared-assistant commit), this is its target set; insertions are not targets.
+ */
+export function queuedWriteChangedTargetIds(before: ChemDraftDocument, after: ChemDraftDocument): string[] {
+  const ids: string[] = [];
+  for (const page of before.pages) {
+    for (const object of page.objects) {
+      const now = locate(after, object.id);
+      if (now?.pageId !== page.id || (now.object !== object && !sameDocumentValue(now.object, object))) ids.push(object.id);
+    }
+  }
+  return ids;
+}
+
 function locate(document: ChemDraftDocument | undefined, objectId: string): { pageId: string; object: DocumentObject } | undefined {
   for (const page of document?.pages ?? []) {
     const object = page.objects.find(candidate => candidate.id === objectId);

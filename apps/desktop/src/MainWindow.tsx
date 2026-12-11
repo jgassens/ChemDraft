@@ -222,7 +222,7 @@ import {
 } from "@chemdraft/viewport-engine";
 import "@scena/react-ruler";
 import { assertPluginDocumentWriteScope, assertPluginPatchWriteScope, CommandRegistry, finishScopedRepeatUnitCleanup,
-  isLabelEditWriteRefusal, LabelEditWriteRefusal, queuedWriteTargetChangedMessage, queuedWriteTargetIds, rebasePluginPatch,
+  isLabelEditWriteRefusal, LabelEditWriteRefusal, queuedWriteChangedTargetIds, queuedWriteTargetChangedMessage, queuedWriteTargetIds, rebasePluginPatch,
   snapshotQueuedWriteTargets } from "@chemdraft/plugin-host";
 import { PluginCommandInputSchema, type PluginCommandInput, type PluginPanelReport } from "@chemdraft/plugin-api";
 import { createCoreCommandRegistrar } from "./commands/coreCommandRegistrar";
@@ -3409,6 +3409,13 @@ export function MainWindow({
   const assistantHistoryMountedRef = useRef(true);
   const assistantRecordedAfterRef = useRef(new WeakMap<ChemDraftDocument, ChemDraftDocument>());
   const assistantUserEditListenersRef = useRef(new Set<(tabId: string) => void>());
+  // While a gesture holds the write gate: the documents a write queued now may have been built from (the
+  // live document and each held gesture's start document); undefined otherwise. Assigned once the gesture
+  // predicate exists, below the plugin write gate.
+  const queuedWriteSourcesRef = useRef<() => readonly (ChemDraftDocument | undefined)[] | undefined>(() => undefined);
+  // The queue-time sources of the request or shared-assistant write `runWrite` is running right now. Both
+  // commit synchronously inside the gated call, so the history port checks their commit against these.
+  const runningQueuedWriteRef = useRef<{ tabId: string; sources: readonly (ChemDraftDocument | undefined)[] } | undefined>(undefined);
   const installDocumentHistory = useCallback((
     update: DocumentHistory | ((current: DocumentHistory) => DocumentHistory),
     switchingTabs = false,
@@ -3858,6 +3865,18 @@ export function MainWindow({
         requireParkedTabWrite(writeParkedTabHistory(parkedTabStore, tabId, { update }, { parts: [] }, ASSISTANT_PARKED_WRITE));
       }
     };
+    // A request or shared-assistant write that waited behind a held gesture carries a patch the plugin built
+    // from what it read before that gesture committed: refused whole, naming the object, when it would
+    // change an object the gesture changed (the plugin write path's check, for writes whose patch the
+    // window does not see). Runs at the commit, after the host's write admission at the commit point.
+    const refuseQueuedWriteOverGesture = (tabId: string, after: ChemDraftDocument) => {
+      const queued = runningQueuedWriteRef.current;
+      if (!queued || queued.tabId !== tabId || tabId !== activeDocumentTabIdRef.current) return;
+      const present = readHistory(tabId)?.present;
+      if (!present) return;
+      const changed = snapshotQueuedWriteTargets(queued.sources, queuedWriteChangedTargetIds(present, after))(present);
+      if (changed !== undefined) throw new RequestWriteError("stale", queuedWriteTargetChangedMessage(changed, present));
+    };
     const labelled = (document: ChemDraftDocument, label: string, assertFinalDocument?: (document: ChemDraftDocument) => ChemDraftDocument | void) => {
       const present = prepareDocumentCommit(document, label, assertFinalDocument);
       assistantRecordedAfterRef.current.set(present, present);
@@ -3869,9 +3888,13 @@ export function MainWindow({
         if (quitInteractionRef.current) throw new Error("Quit is waiting for a choice; the assistant edit was refused.");
         const gate = pluginWriteGateRef.current;
         if (!gate) throw new Error("The document window is closing; the assistant edit was refused.");
+        const sources = queuedWriteSourcesRef.current();
+        const queued = sources && { tabId: activeDocumentTabIdRef.current, sources };
         return gate.run(() => {
           if (quitInteractionRef.current) throw new Error("Quit is waiting for a choice; the assistant edit was refused.");
-          return apply();
+          const outer = runningQueuedWriteRef.current;
+          runningQueuedWriteRef.current = queued;
+          try { return apply(); } finally { runningQueuedWriteRef.current = outer; }
         });
       },
       getViewportRect: tabId => {
@@ -3893,6 +3916,7 @@ export function MainWindow({
           width: (right - left) / scale, height: (bottom - top) / scale };
       },
       push: (tabId, before, after, label, assertFinalDocument) => {
+        refuseQueuedWriteOverGesture(tabId, after);
         // A refused write must not checkpoint typing and notify the transaction of a user edit.
         const present = labelled(after, label, assertFinalDocument);
         install(tabId, (history) => {
@@ -3904,10 +3928,12 @@ export function MainWindow({
         });
       },
       amend: (tabId, after, label, assertFinalDocument) => {
+        refuseQueuedWriteOverGesture(tabId, after);
         const present = labelled(after, label, assertFinalDocument);
         install(tabId, history => ({ ...history, present }));
       },
       commitRequest: (tabId, after, label, amend, guard) => {
+        refuseQueuedWriteOverGesture(tabId, after);
         install(tabId, history => {
           const present = labelled(after, label, guard);
           return amend ? { ...history, present } :
@@ -13546,6 +13572,9 @@ export function MainWindow({
   // to the session's snapshot as well was the alternative, but every session keeps its snapshot in a
   // different shape; one predicate is easier to keep true than two dozen snapshot rewrites.
   const pluginWriteGateRef = useRef<PluginWriteGate | undefined>(undefined);
+  queuedWriteSourcesRef.current = () => isSnapshotSessionActive()
+    ? [documentRef.current, ...interactionSessions.foreignWriteBlockingSlots().map(slot => slot.current?.startDocument)]
+    : undefined;
   const pluginChemistryPendingRef = useRef(false);
   useEffect(() => {
     const gate = createPluginWriteGate({ isGestureActive: () => pluginChemistryPendingRef.current || isSnapshotSessionActive() });
@@ -13621,8 +13650,23 @@ export function MainWindow({
       const tabId = [...requestDocumentKeysRef.current].find(([, key]) => key === document.key)?.[0];
       if (!tabId) throw new RequestWriteError("stale", "The request document was closed or replaced.");
       const release = assistantTransactions.reserveRequestHistory(tabId);
+      // A request write reads its baseline and starts verifying at once (`verify` below), then waits for
+      // the gate. One that began while a gesture was held read the gesture's preview, so its own target
+      // check cannot see the gesture even when verification outlasts it and the write reaches the gate
+      // only after the release: its commit is checked against the documents it may have been built from
+      // as it began, as well as against those of a gate wait (`runWrite`). One write runs per request.
+      let writeStartSources: readonly (ChemDraftDocument | undefined)[] | undefined;
       const history = createRequestHistory(document, {
-        run: apply => assistantHistoryPort.runWrite!(apply),
+        run: apply => {
+          const started = writeStartSources;
+          writeStartSources = undefined;
+          return assistantHistoryPort.runWrite!(() => {
+            if (!started) return apply();
+            const outer = runningQueuedWriteRef.current;
+            runningQueuedWriteRef.current = { tabId, sources: [...started, ...(outer?.tabId === tabId ? outer.sources : [])] };
+            try { return apply(); } finally { runningQueuedWriteRef.current = outer; }
+          });
+        },
         revision: () => {
           const present = document.read();
           return present && (assistantRecordedAfterRef.current.get(present) ?? present);
@@ -13630,7 +13674,12 @@ export function MainWindow({
         onEdit: listener => assistantHistoryPort.onUserEdit(id => { if (id === tabId) listener(); }),
         commit: (after, label, amend, guard) => assistantHistoryPort.commitRequest!(tabId, after, label, amend, guard)
       }, label);
-      return { ...history, close: () => { history.close?.(); release(); } };
+      return { ...history,
+        verify: (...args) => {
+          writeStartSources = activeDocumentTabIdRef.current === tabId ? queuedWriteSourcesRef.current() : undefined;
+          return history.verify(...args);
+        },
+        close: () => { history.close?.(); release(); } };
     },
     getActiveDocumentTab: () => ({ id: activeDocumentTabIdRef.current }),
     getDocumentForTab: (tabId) => assistantHistoryPort.read(tabId),
@@ -13664,9 +13713,9 @@ export function MainWindow({
       // unchanged). A write whose targets changed is refused whole and names the object; one whose targets
       // the gesture left alone still lands as its own Undo entry.
       let targetsChanged: ((current: ChemDraftDocument) => string | undefined) | undefined;
-      if (isSnapshotSessionActive()) {
-        const gestureStarts = interactionSessions.foreignWriteBlockingSlots().map(slot => slot.current?.startDocument);
-        targetsChanged = snapshotQueuedWriteTargets([documentRef.current, ...gestureStarts], queuedWriteTargetIds(patch.patch));
+      const queuedSources = queuedWriteSourcesRef.current();
+      if (queuedSources) {
+        targetsChanged = snapshotQueuedWriteTargets(queuedSources, queuedWriteTargetIds(patch.patch));
         setStatus(`${plugin.name}: finish the current edit to insert the result`);
       }
       return gate.run(async () => {

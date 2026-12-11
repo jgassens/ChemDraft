@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { applyPatch, createEmptyDocument, type ChemDraftDocument, type TextObject } from "@chemdraft/chem-core";
-import { queuedWriteTargetChangedMessage, queuedWriteTargetIds, snapshotQueuedWriteTargets } from "./queuedWriteTargets";
+import { queuedWriteChangedTargetIds, queuedWriteTargetChangedMessage, queuedWriteTargetIds, snapshotQueuedWriteTargets } from "./queuedWriteTargets";
 
 const text = (id: string, x: number): TextObject => ({ id, type: "text", x, y: 10, width: 40, height: 12, rotation: 0,
   style: {}, text: id, spans: [] });
@@ -70,5 +70,16 @@ describe("queuedWriteTargetChangedMessage", () => {
     expect(queuedWriteTargetChangedMessage("a", document)).toBe(
       "The text object \"a\" changed while this write waited for the current edit to finish; nothing was written. Run the command again.");
     expect(queuedWriteTargetChangedMessage("gone", document)).toContain("The object \"gone\" changed");
+  });
+});
+
+describe("queuedWriteChangedTargetIds", () => {
+  it("lists the existing objects a commit changes or removes, not its insertions or equal copies", () => {
+    const before = documentWith(text("a", 0), text("b", 50), text("c", 90));
+    let after = applyPatch(structuredClone(before), { op: "moveObject", objectId: "a", x: 5, y: 10 });
+    after = applyPatch(after, { op: "removeObject", objectId: "c" });
+    after = applyPatch(after, { op: "addObject", pageId: after.pages[0]!.id, object: text("d", 120) });
+    expect(queuedWriteChangedTargetIds(before, after)).toEqual(["a", "c"]);
+    expect(queuedWriteChangedTargetIds(before, structuredClone(before))).toEqual([]);
   });
 });

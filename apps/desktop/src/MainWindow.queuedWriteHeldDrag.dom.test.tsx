@@ -4,6 +4,7 @@
 import { act } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { applyPatches, type ChemDraftDocument, type DocumentObject, type DocumentPatch, type TextObject } from "@chemdraft/chem-core";
+import { PluginApiVersion, type PluginRequestResult } from "@chemdraft/plugin-api";
 import type { DesktopPluginRuntime } from "./plugins/createPluginRuntime";
 import { sessionDriver, type SessionHost } from "./testSupport/sessionDrivers";
 import { withSessionHost, expectHeld, expectHistory, readState } from "./testSupport/sessionAssertions";
@@ -242,6 +243,168 @@ describe("plugin writes queued during other held gestures", () => {
           if (write && !write.settled) await act(async () => { await write!.invocation.catch(() => undefined); });
         }
       });
+    });
+  });
+});
+
+// A request-bound write (documents.applyRequestPatch) waits behind a held gesture in the same gate, but its
+// patch is authored by the plugin from whatever it read earlier. Its own staleness rule compares the
+// targets with the document it read when the write began, which during a previewing drag is already the
+// preview the release commits unchanged, so only the queued-write target check stops it undoing the drag.
+const REQUEST_PLUGIN = "Held Drag Request";
+const REQUEST_COMMAND = "plugin.heldDragRequest.write";
+const REQUEST_LABEL = "Request write";
+
+interface RequestWriter {
+  /** Resolves once the request is open and waiting for the patch. */
+  ready: () => boolean;
+  write: (patch: DocumentPatch) => void;
+  result: () => PluginRequestResult<unknown> | undefined;
+  invocation: Promise<unknown>;
+}
+
+async function startRequest(): Promise<RequestWriter> {
+  let supply: ((patch: DocumentPatch) => void) | undefined;
+  let result: PluginRequestResult<unknown> | undefined;
+  act(() => {
+    captured.runtime!.registerPlugin({
+      id: "org.chemdraft.test.heldDragRequest", name: REQUEST_PLUGIN, version: "0.0.1",
+      apiVersion: `^${PluginApiVersion}`, entry: "test:held-drag-request",
+      permissions: ["document.read", "selection.read", "document.write", "chemistry.compute"],
+      contributes: { commands: [{ id: REQUEST_COMMAND, title: "Write through a request" }] }
+    }, { commandHandlers: {
+      [REQUEST_COMMAND]: async context => {
+        const begun = await context.requests!.begin({ label: REQUEST_LABEL });
+        if (!begun.ok) throw new Error(begun.error.message);
+        const { requestId } = begun.value;
+        const patch = await new Promise<DocumentPatch>(resolve => { supply = resolve; });
+        result = await context.documents.applyRequestPatch!({ requestId, patch: patch as never });
+        await context.requests!.end({ requestId });
+      }
+    } });
+  });
+  let invocation!: Promise<unknown>;
+  await act(async () => { invocation = captured.runtime!.host.invokeCommand(REQUEST_COMMAND); });
+  const writer: RequestWriter = { ready: () => supply !== undefined, write: patch => supply!(patch), result: () => result, invocation };
+  await drain(writer.ready);
+  return writer;
+}
+
+async function settleRequest(writer: RequestWriter): Promise<void> {
+  await act(async () => { await writer.invocation.catch(() => undefined); });
+  await drain(() => writer.result() !== undefined);
+}
+
+describe("request-bound writes queued during a held gesture", () => {
+  it("curved-arrow handle drag: refuses a request write that would restore the arrow; the drag stays one Undo step", async () => {
+    const driver = sessionDriver("mechanism-handle");
+    await withSessionHost({ document: arrowWithNote(), platform: "macos", tool: driver.tool }, async host => {
+      const doc0 = readState(host).document;
+      const original = objectIn(doc0, "mechanism-arrow");
+      // The request opens, and the plugin reads the arrow, before the drag starts.
+      const request = await startRequest();
+      const gesture = await driver.begin(host, { tabId: "initial" });
+      let released = false;
+      try {
+        expect(objectIn(host.document(), "mechanism-arrow").controlPoints[0]).toEqual({ x: 316, y: 310 });
+        await act(async () => { request.write({ op: "updateObject", objectId: original.id, changes: { controlPoints: original.controlPoints } }); });
+        for (let round = 0; round < 10; round += 1) await act(async () => { await Promise.resolve(); });
+        // It waits behind the held drag.
+        expect(request.result()).toBeUndefined();
+        await gesture.release();
+        released = true;
+        await host.keyUp("Shift");
+        await settleRequest(request);
+      } finally {
+        if (!released) {
+          try { await gesture.release(); } catch { await gesture.cancel(); }
+        }
+      }
+      const result = request.result()!;
+      expect(result.ok).toBe(false);
+      const error = (result as Extract<PluginRequestResult<unknown>, { ok: false }>).error;
+      expect(error.code).toBe("stale");
+      expect(error.message).toContain(`"${original.id}"`);
+      expect(error.message).toContain("changed while this write waited");
+
+      const kept = host.document();
+      expect(objectIn(kept, "mechanism-arrow").controlPoints[0]).toEqual({ x: 316, y: 310 });
+      const { stacks } = await expectHistory(host, { past: 1, future: 0,
+        undo: ["Undid last document change"], redo: ["Redid document change"] });
+      expect(stacks.past).toEqual([doc0]);
+      expect(host.document()).toEqual(kept);
+    });
+  });
+
+  it("molecule rotate: refuses a request write that would restore the molecule; the rotate stays one Undo step", async () => {
+    const driver = sessionDriver("rotate-molecule");
+    const base = driver.document();
+    const molecule = objectIn(base, "molecule");
+    const fixture = applyPatches(base, [{ op: "setSelection", pageId: base.pages[0]!.id, objectIds: [molecule.id] }]);
+    await withSessionHost({ document: fixture, platform: "windows", tool: driver.tool }, async host => {
+      await driver.prepare?.(host);
+      const doc0 = readState(host).document;
+      const request = await startRequest();
+      const gesture = await driver.begin(host, { tabId: "initial" });
+      let released = false;
+      try {
+        const { id: _id, type: _type, ...fields } = objectIn(doc0, "molecule");
+        await act(async () => { request.write({ op: "updateObject", objectId: molecule.id, changes: fields }); });
+        for (let round = 0; round < 10; round += 1) await act(async () => { await Promise.resolve(); });
+        expect(request.result()).toBeUndefined();
+        await gesture.release();
+        released = true;
+        await host.keyUp("Shift");
+        await settleRequest(request);
+      } finally {
+        if (!released) {
+          try { await gesture.release(); } catch { await gesture.cancel(); }
+        }
+      }
+      const result = request.result()!;
+      expect(result.ok).toBe(false);
+      const error = (result as Extract<PluginRequestResult<unknown>, { ok: false }>).error;
+      expect(error.code).toBe("stale");
+      expect(error.message).toContain(`"${molecule.id}"`);
+      expect(error.message).toContain("changed while this write waited");
+      const kept = host.document();
+      expect(objectIn(kept, "molecule").transform?.rotationDegrees).toBeCloseTo(90, 6);
+      const { stacks } = await expectHistory(host, { past: 1, future: 0,
+        undo: ["Undid last document change"], redo: ["Redid document change"] });
+      expect(stacks.past).toEqual([doc0]);
+      expect(host.document()).toEqual(kept);
+    });
+  });
+
+  it("curved-arrow handle drag: a request write on an object the drag did not touch lands after the release as its own Undo entry", async () => {
+    const driver = sessionDriver("mechanism-handle");
+    await withSessionHost({ document: arrowWithNote(), platform: "macos", tool: driver.tool }, async host => {
+      const doc0 = readState(host).document;
+      const request = await startRequest();
+      const gesture = await driver.begin(host, { tabId: "initial" });
+      let released = false;
+      try {
+        await act(async () => { request.write({ op: "moveObject", objectId: NOTE.id, x: 640, y: 920 }); });
+        for (let round = 0; round < 10; round += 1) await act(async () => { await Promise.resolve(); });
+        expect(request.result()).toBeUndefined();
+        expect(noteIn(host.document())).toMatchObject({ x: 600, y: 900 });
+        await gesture.release();
+        released = true;
+        await host.keyUp("Shift");
+        await settleRequest(request);
+      } finally {
+        if (!released) {
+          try { await gesture.release(); } catch { await gesture.cancel(); }
+        }
+      }
+      expect(request.result()).toMatchObject({ ok: true });
+      const written = host.document();
+      expect(noteIn(written)).toMatchObject({ x: 640, y: 920 });
+      expect(objectIn(written, "mechanism-arrow").controlPoints[0]).toEqual({ x: 316, y: 310 });
+      const { stacks } = await expectHistory(host, { past: 2, future: 0 });
+      expect(stacks.past[1]).toEqual(doc0);
+      expect(objectIn(stacks.past[0]!, "mechanism-arrow").controlPoints[0]).toEqual({ x: 316, y: 310 });
+      expect(noteIn(stacks.past[0]!)).toMatchObject({ x: 600, y: 900 });
     });
   });
 });
