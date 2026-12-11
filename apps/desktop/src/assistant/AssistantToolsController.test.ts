@@ -740,6 +740,30 @@ describe("an assistant write while the user types an atom label", () => {
     } finally { await s.finish(); }
   });
 
+  it("passes a chemistry refusal raised during verification through unchanged, even while a label is typed", async () => {
+    const s = setup();
+    try {
+      await s.controller.beginRequest(s.plugin, { prompt: "replace selection" });
+      const chemistry = "refused: placing mol_1 there would change its canonical isomeric SMILES or atom count during desktop normalization; choose another position.";
+      const verify = vi.mocked(verifyNormalizedAssistantWrite);
+      // Start from the real verification alone: an earlier test may leave a one-time implementation queued.
+      const verifyForReal = verify.getMockImplementation()!;
+      verify.mockReset();
+      verify.mockImplementation(verifyForReal);
+      verify.mockImplementationOnce(async () => {
+        s.labelEdit.open = true;
+        throw new Error(chemistry);
+      });
+      const before = s.context.getDocument();
+      const result = await s.controller.callTool(s.plugin, { ...edit, input: { ...edit.input, objectId: s.molecule.id } });
+      expect(verify).toHaveBeenCalledOnce();
+      expect(result).toEqual({ isError: true, content: [{ type: "text", text: chemistry }] });
+      expect(s.refused).not.toHaveBeenCalled();
+      expect(s.history).toHaveLength(0);
+      expect(s.context.getDocument()).toBe(before);
+    } finally { await s.finish(); }
+  });
+
   it("ends a request without selecting what it touched while a label is typed", async () => {
     const s = setup();
     try {

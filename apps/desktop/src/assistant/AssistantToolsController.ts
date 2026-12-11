@@ -310,11 +310,11 @@ export class AssistantToolsController implements PluginHostAssistant {
             if (abort.signal.aborted || signal?.aborted) throw new Error("Assistant tool call was canceled.");
             checkPreconditions?.(request.context.getDocument()!);
             if (approvedGrowth && !assistantDocumentContentUnchanged(approvedGrowth.document, request.context.getDocument()!)) {
-              throw new Error("The document changed while the page confirmation was open; read it again and retry.");
+              throw new RequestWriteError("stale", "The document changed while the page confirmation was open; read it again and retry.");
             }
             // The gate may have waited for a gesture to commit. Never overwrite its new geometry.
             if (JSON.stringify(dependencyContent(request.context.getDocument()!)) !== plannedContent) {
-              throw new Error("The document changed while the assistant prepared this write; read it again and retry.");
+              throw new RequestWriteError("stale", "The document changed while the assistant prepared this write; read it again and retry.");
             }
             return this.options.host().applyPatchForPlugin(plugin.id, undefined,
               { patch, reason: `Assistant: ${input.name}`, warnings: [], requiresUserApproval: true }, {

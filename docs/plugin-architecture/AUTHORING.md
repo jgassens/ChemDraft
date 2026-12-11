@@ -1398,14 +1398,22 @@ the same undo entry. The host checks again against the commit-time document afte
 canvas gesture wait. Writes are refused when no active document is available to validate the scope.
 
 A write never waits for an atom label the user is typing. While the atom-label editor is open,
-`applyPatch`, `insertTable`, `addConnectionPoints`, request writes, writing assistant tools and the
-acceptance of a proposal are refused at once, before the host reads, plans or verifies anything:
-the label's half-typed draft is in the document. Nothing is queued and nothing changes. The
-refusal has code `busy`, reason `atom_label_edit_open`, and the message "<plugin name>: finish or
-cancel the label you are typing, then try again." A write that was admitted before the user began
-typing the label is refused the same way at its final check before it commits, whatever stopped it.
-Retry the write after the user presses Enter or Escape; tell the refusal apart by its `reason`,
-never by its message.
+every document write from code the user is not typing into is refused: plugin writes (`applyPatch`,
+`insertTable`, `addConnectionPoints`), request-bound writes, accepted proposals, assistant writes
+and tool sessions. The refusal comes at once, before the host reads, plans or verifies anything
+(the label's half-typed draft is in the document), and again at the final check before a write
+commits, for a write admitted before the user began typing. Nothing is queued and nothing changes.
+
+The refusal has code `busy`, reason `atom_label_edit_open`, and the message "<plugin name>: finish
+or cancel the label you are typing, then try again." ("Assistant: ..." for an assistant write).
+That typed message reaches plugin commands, accepted proposals and the legacy assistant route; there
+a write admitted before the label edit began and then ended by a stale-document or verification
+failure while the label is still being typed is reported as the same refusal. Any other failure (a
+chemistry or permission refusal, a timeout, a cancellation, the plugin's own error) keeps its own
+message and code. On request-bound writes, the shared assistant route, plugin-defined MCP tools and
+some worker tool failures, the write is still refused, but the user may see a generic message
+instead. Retry the write after the user presses Enter or Escape; tell the refusal apart by its
+`reason`, never by its message.
 
 ### Refusal reasons and details
 

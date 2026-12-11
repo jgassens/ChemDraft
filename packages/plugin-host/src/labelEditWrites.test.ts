@@ -1,13 +1,14 @@
 import { applyPatch, createEmptyDocument, type ChemDraftDocument, type TextObject } from "@chemdraft/chem-core";
 import { PluginApiVersion, type PluginCommandContext, type ProposedDocumentPatch } from "@chemdraft/plugin-api";
 import { describe, expect, it, vi } from "vitest";
-import { isLabelEditWriteRefusal, LABEL_EDIT_WRITE_REFUSAL_REASON, LabelEditWriteRefusal, PluginHost, RequestWriteError,
-  type PluginPatchApplicationRequest, type RequestHistory } from "./index";
+import { isLabelEditWriteRefusal, isStaleWriteFailure, LABEL_EDIT_WRITE_REFUSAL_REASON, LabelEditWriteRefusal, PluginHost,
+  PluginHostError, PluginPermissionError, RequestWriteError, type PluginPatchApplicationRequest, type RequestHistory } from "./index";
 
 // While the user types an atom label, every document write from code the user is not typing into is
 // refused at once by the host's one admission check (`admitDocumentWrite`), before it reads, plans or
 // verifies anything, and nothing is queued. Each path checks again where it commits, and a write that a
-// late label edit ended is reported as the typed refusal (`labelEditWriteFailure`), whatever ended it.
+// late label edit ended with a stale-document or verification failure is reported as the typed refusal
+// (`labelEditWriteFailure`); every other failure keeps its own message and type.
 
 const timestamp = "2026-12-11T07:15:00.000Z";
 const REFUSAL = "Label Writer: finish or cancel the label you are typing, then try again.";
@@ -175,7 +176,7 @@ describe("document writes while an atom label is being typed", () => {
     f.applyDocumentPatch.mockImplementationOnce(async () => {
       await Promise.resolve();
       f.labelEdit.open = true;
-      throw new Error(stale);
+      throw new RequestWriteError("stale", stale);
     });
     const before = f.document();
     const failure = await f.host.invokeCommand("plugin.labelWriter.direct").catch((error: unknown) => error);
@@ -187,11 +188,79 @@ describe("document writes while an atom label is being typed", () => {
     // With no label edit open, the same failure is reported as it is.
     f.labelEdit.open = false;
     f.refused.mockClear();
-    f.applyDocumentPatch.mockImplementationOnce(async () => { throw new Error(stale); });
+    f.applyDocumentPatch.mockImplementationOnce(async () => { throw new RequestWriteError("stale", stale); });
     const generic = await f.host.invokeCommand("plugin.labelWriter.direct").catch((error: unknown) => error);
     expect(generic).not.toBeInstanceOf(LabelEditWriteRefusal);
     expect((generic as Error).message).toBe(stale);
     expect(f.refused).not.toHaveBeenCalled();
+  });
+
+  it("reports a direct write ended by a verification recheck after a label edit opened as the label refusal", async () => {
+    const f = fixture();
+    f.handlers.direct = context => context.documents.applyPatch!(f.insertion("note"));
+    f.applyDocumentPatch.mockImplementationOnce(async () => {
+      await Promise.resolve();
+      f.labelEdit.open = true;
+      throw new RequestWriteError("stale", 'Molecule "m1" changed during verification.');
+    });
+    const failure = await f.host.invokeCommand("plugin.labelWriter.direct").catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(LabelEditWriteRefusal);
+    expect((failure as Error).message).toBe(REFUSAL);
+  });
+
+  it("passes every failure that is not stale through unchanged, even while a label edit is open", async () => {
+    class ChemistryRefusal extends Error {
+      readonly reason = "the hydrogen count cannot be represented";
+      constructor() { super("Plugin write refused: the hydrogen count cannot be represented."); this.name = "ChemistryRefusal"; }
+    }
+    const timeout = new Error("Assistant tool add_text timed out after 10 ms.");
+    timeout.name = "TimeoutError";
+    const failures: unknown[] = [
+      new ChemistryRefusal(),
+      new RequestWriteError("chemistry", "The structure changed its canonical SMILES.", { reason: "hydrogen_count_unrepresentable" }),
+      new PluginHostError("Refused: unrepresentable hydrogen count.", { reason: "hydrogen_count_unrepresentable" }),
+      new PluginPermissionError('Plugin "org.test.labelWriter" lacks "document.write".'),
+      new RequestWriteError("permission", 'The request requires "document.write".'),
+      timeout,
+      new RequestWriteError("limit", "The write timed out."),
+      new RequestWriteError("cancelled", "The write was canceled."),
+      Object.assign(new Error("The operation was aborted."), { name: "AbortError" }),
+      new RequestWriteError("busy", "Another write is in progress."),
+      new Error("The plugin's own failure."),
+      // Stale-shaped text without the typed code is not a stale failure.
+      new Error("The drawing changed while refreshing stored chemistry. Try the plugin command again.")
+    ];
+    for (const error of failures) {
+      const f = fixture();
+      f.handlers.direct = context => context.documents.applyPatch!(f.insertion("note"));
+      f.applyDocumentPatch.mockImplementationOnce(async () => {
+        await Promise.resolve();
+        f.labelEdit.open = true;
+        throw error;
+      });
+      const failure = await f.host.invokeCommand("plugin.labelWriter.direct").catch((caught: unknown) => caught);
+      // The same error: its message, type, code and reason.
+      expect(failure).toBe(error);
+      expect(f.refused).not.toHaveBeenCalled();
+      // The mapping itself, called by the legacy assistant and the accepted proposal.
+      expect(f.host.labelEditWriteFailure("Label Writer", error)).toBe(error);
+      expect(isStaleWriteFailure(error)).toBe(false);
+    }
+  });
+
+  it("maps a stale failure only while the label edit is open; the final check's own refusal stays itself", () => {
+    const f = fixture();
+    const stale = new RequestWriteError("stale", "The drawing changed or is busy; accept the proposal again.");
+    expect(isStaleWriteFailure(stale)).toBe(true);
+    expect(f.host.labelEditWriteFailure("Label Writer", stale)).toBe(stale);
+    expect(f.refused).not.toHaveBeenCalled();
+    f.labelEdit.open = true;
+    const mapped = f.host.labelEditWriteFailure("Label Writer", stale);
+    expect(mapped).toBeInstanceOf(LabelEditWriteRefusal);
+    expect(mapped).toMatchObject({ code: "busy", reason: LABEL_EDIT_WRITE_REFUSAL_REASON, message: REFUSAL });
+    const refusal = new LabelEditWriteRefusal("Label Writer");
+    expect(isStaleWriteFailure(refusal)).toBe(false);
+    expect(f.host.labelEditWriteFailure("Label Writer", refusal)).toBe(refusal);
   });
 
   it("tells a plugin calling applyPatch outside its own command so, even while a label is typed", async () => {
@@ -225,6 +294,65 @@ describe("document writes while an atom label is being typed", () => {
     const other = await f.host.invokeCommand("plugin.labelWriter.direct").catch((error: unknown) => error);
     expect(other).not.toBeInstanceOf(LabelEditWriteRefusal);
     expect(isLabelEditWriteRefusal(other)).toBe(false);
+  });
+
+  it("maps a command's failure only to the refusal of the write that was refused, and forgets it when the command ends", async () => {
+    const f = fixture();
+    const busy = (message: string) => Object.assign(new Error(message), { code: "busy" });
+    // Same command: the refused write is caught, a later write fails another way, and the command fails with that.
+    f.handlers.direct = async context => {
+      f.labelEdit.open = true;
+      await context.documents.applyPatch!(f.insertion("first")).catch(() => undefined);
+      f.labelEdit.open = false;
+      f.applyDocumentPatch.mockImplementationOnce(async () => { throw new RequestWriteError("busy", "The drawing is being edited."); });
+      try { await context.documents.applyPatch!(f.insertion("second")); } catch (error) {
+        throw busy((error as Error).message);
+      }
+    };
+    const later = await f.host.invokeCommand("plugin.labelWriter.direct").catch((error: unknown) => error);
+    expect(later).not.toBeInstanceOf(LabelEditWriteRefusal);
+    expect((later as Error).message).toBe("The drawing is being edited.");
+
+    // Same command: the refused write is caught, then the command fails with its own "busy" error.
+    f.handlers.direct = async context => {
+      f.labelEdit.open = true;
+      await context.documents.applyPatch!(f.insertion("first")).catch(() => undefined);
+      f.labelEdit.open = false;
+      throw busy("Busy elsewhere.");
+    };
+    const own = await f.host.invokeCommand("plugin.labelWriter.direct").catch((error: unknown) => error);
+    expect(own).not.toBeInstanceOf(LabelEditWriteRefusal);
+    expect((own as Error).message).toBe("Busy elsewhere.");
+
+    // A refused command, then a new command failing with an unrelated "busy" error, even one with the refusal's text.
+    f.handlers.direct = async context => {
+      f.labelEdit.open = true;
+      try { await context.documents.applyPatch!(f.insertion("first")); } catch (error) {
+        throw busy((error as Error).message);
+      }
+    };
+    expect(await f.host.invokeCommand("plugin.labelWriter.direct").catch((error: unknown) => error)).toBeInstanceOf(LabelEditWriteRefusal);
+    f.labelEdit.open = false;
+    for (const message of ["Busy elsewhere.", REFUSAL]) {
+      f.handlers.direct = () => { throw busy(message); };
+      const unrelated = await f.host.invokeCommand("plugin.labelWriter.direct").catch((error: unknown) => error);
+      expect(unrelated).not.toBeInstanceOf(LabelEditWriteRefusal);
+      expect(isLabelEditWriteRefusal(unrelated)).toBe(false);
+    }
+
+    // Canceled after its write was refused: the next command's "busy" failure is its own.
+    const abort = new AbortController();
+    f.handlers.direct = async context => {
+      f.labelEdit.open = true;
+      await context.documents.applyPatch!(f.insertion("first")).catch(() => undefined);
+      abort.abort();
+      throw busy(REFUSAL);
+    };
+    await f.host.invokeCommand("plugin.labelWriter.direct", { signal: abort.signal }).catch(() => undefined);
+    f.labelEdit.open = false;
+    f.handlers.direct = () => { throw busy(REFUSAL); };
+    const next = await f.host.invokeCommand("plugin.labelWriter.direct").catch((error: unknown) => error);
+    expect(next).not.toBeInstanceOf(LabelEditWriteRefusal);
   });
 
   it("tells a label refusal apart by its typed fields, never by its text", () => {

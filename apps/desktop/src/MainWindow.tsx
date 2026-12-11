@@ -13830,7 +13830,7 @@ export function MainWindow({
         signal?.throwIfAborted();
         if (quitInteractionRef.current) throw new Error("Quit is waiting for a choice; nothing was inserted.");
         if (documentIdentityRef.current !== documentIdentity) {
-          throw new Error("The document changed while the plugin was running; nothing was inserted.");
+          throw new RequestWriteError("stale", "The document changed while the plugin was running; nothing was inserted.");
         }
         const before = documentRef.current;
         if (connectionPointEdit) assertConnectionPointSource(before, connectionPointEdit);
@@ -13873,7 +13873,7 @@ export function MainWindow({
           try { prepared = await refreshed; } finally { pluginChemistryPendingRef.current = false; }
           signal?.throwIfAborted();
           if (!isCurrent() || isSnapshotSessionActive()) {
-            throw new Error("The drawing changed while refreshing stored chemistry. Try the plugin command again.");
+            throw new RequestWriteError("stale", "The drawing changed while refreshing stored chemistry. Try the plugin command again.");
           }
         }
         // Admitted again before the page-size question: never ask to resize the page for a write a label
@@ -14281,7 +14281,7 @@ export function MainWindow({
         const geometry = recognized ? await readCanvasOcclusion() : undefined;
         if (activeDocumentTabIdRef.current !== tab.id || documentIdentityRef.current !== identityBeforeSampling ||
           quitInteractionRef.current || isSnapshotSessionActive()) {
-          throw new Error("The drawing changed or is busy; accept the proposal again.");
+          throw new RequestWriteError("stale", "The drawing changed or is busy; accept the proposal again.");
         }
         const before = documentRef.current;
         const documentIdentity = documentIdentityRef.current;
@@ -14308,7 +14308,7 @@ export function MainWindow({
         if (refreshed) {
           prepared = await refreshed;
           if (!isCurrent() || isSnapshotSessionActive()) {
-            throw new Error("The drawing changed or is busy; accept the proposal again.");
+            throw new RequestWriteError("stale", "The drawing changed or is busy; accept the proposal again.");
           }
         }
         // Admitted again before the page-size question (`acceptProposedPatch` checks once more where it

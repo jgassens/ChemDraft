@@ -60,6 +60,16 @@ export function isLabelEditWriteRefusal(value: unknown): boolean {
     (reason === LABEL_EDIT_WRITE_REFUSAL_REASON || refusal?.reason === LABEL_EDIT_WRITE_REFUSAL_REASON);
 }
 
+/**
+ * Whether a write failed because the document changed under it: a stale-document check, or a
+ * verification recheck that found the draft it verified had changed (`RequestWriteError` code "stale").
+ * Only such a failure can be a late label edit's doing (`PluginHost.labelEditWriteFailure`); every other
+ * failure (a chemistry or permission refusal, a timeout, a cancellation, a plugin's own error) is its own.
+ */
+export function isStaleWriteFailure(error: unknown): boolean {
+  return error instanceof RequestWriteError && error.code === "stale";
+}
+
 export interface RequestObjectRef { pageId: string; objectId: string }
 export interface RequestViewport { x: number; y: number; width: number; height: number }
 export type RequestPageChoice = "keep" | "enlarge" | "unanswered";

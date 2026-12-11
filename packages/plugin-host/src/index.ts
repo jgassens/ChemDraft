@@ -14,7 +14,7 @@ import { applyPatch, atomicNumberForElementSymbol, atomIgnoresStatedHydrogenCoun
 // Bundle the grammar from source in the SDK without a published layout-engine dependency.
 import { parseCondensedLabelFormula } from "../../layout-engine/src/labelGrammar";
 import {
-  commitRequestPatch, containsBounds, isLabelEditWriteRefusal, LabelEditWriteRefusal, pageContainsBounds, RequestWriteError, type BoundRequestWrite, type RequestDocument, type RequestHistory,
+  commitRequestPatch, containsBounds, isStaleWriteFailure, LabelEditWriteRefusal, pageContainsBounds, RequestWriteError, type BoundRequestWrite, type RequestDocument, type RequestHistory,
   type RequestWriteCommit, type RequestObjectRef, type RequestViewport, type RequestPageSpaceProvider
 } from "./requestWrites";
 import { createRequestState, readRequestPage, requestContext, captureRequestSelection, type RequestPageAnswer, type RequestState } from "./requestState";
@@ -23,7 +23,7 @@ export type { RequestDepictionBinding, RequestDepictionProviders, RequestFigureP
 import { assertRequestSnapshotSize, createRequestSnapshotBudget, type RequestSnapshotBudget } from "./requestSnapshotSize";
 export type { RequestSnapshotBudget } from "./requestSnapshotSize";
 export { retainedCtabCompatibility, storedCtabReference, clearStoredCtabReference } from "./storedCtabGeometry";
-export { isLabelEditWriteRefusal, LABEL_EDIT_WRITE_REFUSAL_FIELDS, LABEL_EDIT_WRITE_REFUSAL_REASON, LabelEditWriteRefusal, labelEditWriteRefusalMessage, preflightRequestPatch, RequestWriteError, type BoundRequestWrite, type RequestDocument, type RequestHistory,
+export { isLabelEditWriteRefusal, isStaleWriteFailure, LABEL_EDIT_WRITE_REFUSAL_FIELDS, LABEL_EDIT_WRITE_REFUSAL_REASON, LabelEditWriteRefusal, labelEditWriteRefusalMessage, preflightRequestPatch, RequestWriteError, type BoundRequestWrite, type RequestDocument, type RequestHistory,
   type RequestWriteCommit, type RequestPageSpaceProvider } from "./requestWrites";
 export { assertAuthoredBracketReferences, assertPreviewReferences, objectAnchors } from "./requestReferences";
 import { rebasePluginPatch } from "./rebasePluginPatch";
@@ -1701,14 +1701,15 @@ export class PluginHost {
 
   /**
    * The one place a late label edit is reported. A write admitted before the user began typing an atom
-   * label can still read, plan or verify that label's draft before its final check refuses it. Whatever
-   * then ends the write (the final check, a stale-document check, a verification failure), while the
-   * label edit is open it is reported as the typed `LabelEditWriteRefusal`, never as a generic error.
-   * Returns the error to throw: `error` itself when it already is that refusal, when no label edit is
-   * open, or when the write was canceled. It changes nothing: the write has already failed whole.
+   * label can still read, plan or verify that label's draft, so the label's keystrokes change the document
+   * under it and a stale-document check or a verification recheck ends it (`isStaleWriteFailure`). Only
+   * such a failure, and only while the label edit is still open, is reported as the typed
+   * `LabelEditWriteRefusal`. Every other failure keeps its own message and type, label edit or not: a
+   * chemistry or permission refusal, a timeout, a cancellation, a plugin's own error, and the final
+   * check's own refusal (already typed). It changes nothing: the write has already failed whole.
    */
   labelEditWriteFailure(source: string, error: unknown): unknown {
-    if (isLabelEditWriteRefusal(error) || isCancellation(error) || !this.atomLabelEditBlocksWrite?.()) return error;
+    if (!isStaleWriteFailure(error) || !this.atomLabelEditBlocksWrite?.()) return error;
     return this.refuseForLabelEdit(source);
   }
 
@@ -1718,19 +1719,22 @@ export class PluginHost {
     return refusal;
   }
 
-  /** Keeps a command's label refusal, so the command's failure is reported as it even after a worker
-   * boundary dropped the refusal's reason (`commandFailure`). */
-  private noteLabelEditRefusal(token: symbol | undefined, error: unknown): void {
+  /** Records how a command's latest write settled: its label refusal, or none (it landed or failed
+   * otherwise). Only the refusal of the write that settled last can explain the command's failure
+   * (`commandFailure`); the record is dropped when the command finishes (`finishCommandInvocation`). */
+  private noteWriteOutcome(token: symbol | undefined, error?: unknown): void {
     const invocation = token && this.#activeCommandInvocations.get(token);
-    if (invocation && error instanceof LabelEditWriteRefusal) invocation.labelEditRefusal = error;
+    if (invocation) invocation.labelEditRefusal = error instanceof LabelEditWriteRefusal ? error : undefined;
   }
 
-  /** A command that failed with its own write's label refusal (the same `code`, the field a worker
-   * payload keeps) fails with that refusal, typed; any other failure is returned as it is. */
+  /** A command whose latest write was refused for a label edit, and that failed with that refusal (the
+   * same instance, or a copy with its `code` and `message`, the fields a worker boundary keeps when it
+   * drops the reason), fails with the refusal, typed. Any other failure is returned as it is. */
   private commandFailure(token: symbol, error: unknown): unknown {
     const refusal = this.#activeCommandInvocations.get(token)?.labelEditRefusal;
-    return refusal && typeof error === "object" && error !== null && (error as { code?: unknown }).code === refusal.code
-      ? refusal : error;
+    if (!refusal || error === refusal || typeof error !== "object" || error === null) return error;
+    const { code, message } = error as { code?: unknown; message?: unknown };
+    return code === refusal.code && message === refusal.message ? refusal : error;
   }
 
   /** The writer `admitDocumentWrite` names: "Assistant" for an assistant write, else the plugin's name. */
@@ -2240,7 +2244,8 @@ export class PluginHost {
     const withCapabilitySlot = <T>(run: () => Promise<T>): Promise<T> =>
       requestTool ? this.runRequestToolCapability(pluginId, run) : run();
     const noteRefusal = <T>(write: Promise<T>): Promise<T> =>
-      write.catch(error => { this.noteLabelEditRefusal(invocationToken, error); throw error; });
+      write.then(result => { this.noteWriteOutcome(invocationToken); return result; },
+        error => { this.noteWriteOutcome(invocationToken, error); throw error; });
     const has = (permission: PluginPermission) => this.hasPermission(pluginId, permission) &&
       !(contextInvocation && contextInvocation.readOnly && (permission === "document.write" || permission === "document.proposePatch"));
     const requestMethods = <N extends PluginRequestNamespace>(namespace: N) =>
@@ -4015,6 +4020,9 @@ export class PluginHost {
   }
 
   private finishCommandInvocation(invocationToken: symbol): void {
+    // A command's remembered label refusal ends with it, however it ended (`commandFailure`).
+    const finished = this.#activeCommandInvocations.get(invocationToken);
+    if (finished) finished.labelEditRefusal = undefined;
     this.#activeCommandInvocations.get(invocationToken)?.ordinaryStop?.abort();
     this.#activeCommandInvocations.get(invocationToken)?.writeStop.abort();
     const pluginId = this.#activeCommandInvocations.get(invocationToken)?.pluginId;
@@ -4098,15 +4106,9 @@ export class PluginHost {
   }
 }
 
-/** A write ended by its own cancellation, reported as that, never as a label refusal. */
-function isCancellation(error: unknown): boolean {
-  return (error instanceof RequestWriteError && error.code === "cancelled") ||
-    (typeof error === "object" && error !== null && (error as { name?: unknown }).name === "AbortError");
-}
-
 interface ActiveCommandInvocation {
   execution?: RequestToolExecution;
-  /** This command's write refused because the user was typing an atom label (`noteLabelEditRefusal`). */
+  /** This command's latest write, refused because the user was typing an atom label (`noteWriteOutcome`). */
   labelEditRefusal?: LabelEditWriteRefusal;
   writeStop: AbortController;
   menuInvocation?: AppHandoffMenuInvocation;
