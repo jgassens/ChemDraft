@@ -263,8 +263,15 @@ function prepareCdxTree(root: CdxElement, warn: (warning: CdxWarning) => void): 
       const hasExpansion = kids.some((kid) => kid.name === "fragment");
       const ownLabelRead = cdxmlNodeLabelRead(attrs, { text: labelRun ? cdxText(labelRun) : undefined, hasFragment: hasExpansion });
       const ownText = cdxmlNodeOwnLabelText(attrs, labelRun ? cdxText(labelRun) : undefined);
-      const elementLabel = reading.kind === "label" ? reading.text : "*";
+      // An Element the import reads as naming no element ("1x") is the unknown atom "*" there, never
+      // a label: a node holding a fragment ignores the label kind's "*" (`cdxmlNodeLabelRead`), so
+      // writing the Element text would reopen as a label the import never showed.
+      const elementNamesNothing = reading.kind === "number" || elementFromCdxmlAtom(reading.text) === undefined;
+      const elementLabel = elementNamesNothing ? "*" : reading.text;
       const label = ownLabelRead ?? elementLabel;
+      // The Element spelling left out of the file: a number the import reads as no element, or text
+      // naming no element on a node that reads no label of its own (its own label otherwise says what was kept).
+      const unwrittenElement = unreadNumber ?? (elementNamesNothing && ownLabelRead === undefined ? reading.text : undefined);
       const acyliumLost = ownLabelRead === undefined && cdxmlElementLabelIsAcylium(attrs, insideNode);
       // The node carries text the import does not read (a plain node with Element="Ar" and the text
       // "Ph" is aryl). Write the label the import reads in its place, or the CDX reopens as the text.
@@ -272,7 +279,9 @@ function prepareCdxTree(root: CdxElement, warn: (warning: CdxWarning) => void): 
       delete attrs.Element;
       attrs.NodeType = hasExpansion ? attrs.NodeType ?? "Nickname" : "GenericNickname";
       if (!hasExpansion && (unreadText !== undefined || !attrs.GenericNickname?.trim())) attrs.GenericNickname = label;
-      if (unreadText !== undefined && labelRun) {
+      // An empty label object (<t/>, or runs holding only whitespace) would reopen from CDX with no
+      // label, which a reader takes as carbon: write the label chosen above into it, as for unread text.
+      if (labelRun && (unreadText !== undefined || !cdxText(labelRun).trim())) {
         // Keep the label object and its first run's style; only the text changes.
         const firstRun = labelRun.kids.find((kid) => kid.name === "s");
         const index = kids.indexOf(labelRun);
@@ -291,7 +300,7 @@ function prepareCdxTree(root: CdxElement, warn: (warning: CdxWarning) => void): 
         ? ` Its own text "${unreadText}" is not read by ChemDraft, which ` + (elementFromCdxmlAtom(reading.text) === undefined
           ? `imports the node as the unknown atom "*" because its Element "${reading.text}" names no element; "${label}" was written in place of the text.`
           : `reads its Element "${reading.text}" as the label, so "${label}" was written in its place.`)
-        : ownLabelRead === undefined || label === elementLabel ? ""
+        : ownLabelRead === undefined || label === (reading.kind === "label" ? reading.text : "*") ? ""
           : ownText === undefined
             ? ` Its Element "${reading.text}" is not read on this node kind, which carries no label text, so it was written as the unknown atom "${label}" it imports as.`
             : ` Its Element "${reading.text}" ${reading.kind === "label" ? "is read as a label, not an element," : "names no element"} and was not written; the node's own label "${label}" was kept.`;
@@ -302,12 +311,17 @@ function prepareCdxTree(root: CdxElement, warn: (warning: CdxWarning) => void): 
       });
       // The codec would have written "+6" as carbon, and dropped "6.0" or "-6" (carbon to a reader):
       // say that the spelling was left out and what was written in its place (AGENTS.md §7).
-      if (unreadNumber !== undefined) warn({
+      if (unwrittenElement !== undefined) warn({
         code: "cdx.element_spelling_not_written",
-        message: `CDX export: Element="${unreadNumber}" on node ${attrs.id ?? "0"} names no element as the CDXML import reads it, so it was not written; ` +
-          (ownLabelRead === undefined
-            ? `the node was written as the unknown atom "*" it imports as.`
-            : `the node's own label "${label}", which the import reads, was kept.`),
+        message: `CDX export: Element="${unwrittenElement}" on node ${attrs.id ?? "0"} names no element as the CDXML import reads it, so it was not written; ` +
+          (ownLabelRead !== undefined
+            ? `the node's own label "${label}", which the import reads, was kept.`
+            // A node holding a fragment imports as "*" only where the fragment is kept unexpanded;
+            // an expanded one imports as its atoms with no label, and reopens from CDX labelled "*".
+            : hasExpansion
+              ? `the node holds a fragment and no label of its own, so it was written with the label "*": ChemDraft imports it as the unknown atom "*" ` +
+                `when the fragment is not expanded, and otherwise as the fragment's atoms with no label, which reopen from CDX as an abbreviation labelled "*".`
+              : `the node was written as the unknown atom "*" it imports as.`),
         sourceObjectId: attrs.id
       });
       // Where it reads no label of the node's own, the CDXML import reads an Element "Ac" with
