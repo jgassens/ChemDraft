@@ -142,11 +142,7 @@ const routes = [
 
 describe("desktop delete and clear routes", () => {
   for (const route of routes) {
-    it(`delete-leaves-charge-mark | ${route.name} | MK-09 defect, pinned`, () => {
-      expect(route.observation).toEqual(currentRemoval);
-    });
-
-    it.fails(`delete-leaves-charge-mark | ${route.name} | flip MK-09`, () => {
+    it(`delete-leaves-charge-mark | ${route.name} | removes the deleted atom's mark, ethane stays neutral`, () => {
       expect(route.observation).toEqual(futureRemoval);
     });
   }
