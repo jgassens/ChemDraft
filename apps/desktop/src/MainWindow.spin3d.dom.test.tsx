@@ -9,9 +9,11 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { MainWindow } from "./MainWindow";
 import { writeClipboardText } from "./clipboard";
+import { activateDocumentTabCommandId, closeDocumentTabCommandId } from "./commands";
 import { analysisFacingStructure, assertSpin3dDocumentIdentity, attachSpin3dModelFromConformer, createPhase4Document, getSelectedMolecule,
   insertNativeMolfileMolecule, normalizeCommittedDocument, spin3dModelCoordsForMolecule, validSpin3dModelFor } from "./documentWorkflow";
-import type { Engine3dSidecarSessionOutput } from "./engine3dSidecar";
+import { setEngine3dTransportForTesting } from "./engine3dSidecar";
+import { createEngine3dTestTransport, type Engine3dTestReply, type Engine3dTestTransportOptions } from "./engine3dTestTransport";
 import { interactive3dPhaseLabel } from "./interactive3dStatus";
 import { serializeSpin3dMolfile, Spin3dStereoReference } from "./interaction/spin3dStereo";
 import { quatFromAxisAngle, quatToViewMatrix } from "./interaction/rotation3d";
@@ -30,7 +32,7 @@ vi.mock("./sessionUnavailableCommands", async original => ({
   useSessionUnavailableCommandIds: () => new Set<string>()
 }));
 
-(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+type ActGlobal = typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
 class TestResizeObserver { observe() {} unobserve() {} disconnect() {} }
 
 const cis = String.raw`C/C=C\C`;
@@ -69,6 +71,21 @@ function pointerAs(pointerId: number, target: Element, type: string, x: number, 
   target.dispatchEvent(event);
 }
 
+/**
+ * The desktop shell: its status stays on the mocked invoke (status and diagnostics are not session
+ * commands), and its helper's session commands go to a test transport answering with `handler`.
+ */
+function fakeShell(
+  status: object,
+  handler: (request?: Engine3DRequest) => Engine3dTestReply | Promise<Engine3dTestReply>,
+  options?: Engine3dTestTransportOptions
+) {
+  vi.mocked(invoke).mockImplementation(async name => name === "engine3d_sidecar_status" ? status : undefined);
+  const transport = createEngine3dTestTransport(request => handler(request), options);
+  setEngine3dTransportForTesting(transport);
+  return transport;
+}
+
 function rectFor(document: ChemDraftDocument): DOMRect {
   const { width, height } = document.pages[0];
   return { x: 0, y: 0, left: 0, top: 0, width, height, right: width, bottom: height, toJSON: () => ({}) };
@@ -81,7 +98,10 @@ describe("Spin 3D on the canvas", () => {
     set: Element.prototype.setPointerCapture, release: Element.prototype.releasePointerCapture,
     has: Element.prototype.hasPointerCapture
   };
+  let actEnvironment: { had: boolean; value?: boolean };
   beforeEach(() => {
+    actEnvironment = { had: "IS_REACT_ACT_ENVIRONMENT" in globalThis, value: (globalThis as ActGlobal).IS_REACT_ACT_ENVIRONMENT };
+    (globalThis as ActGlobal).IS_REACT_ACT_ENVIRONMENT = true;
     vi.stubGlobal("ResizeObserver", TestResizeObserver);
     vi.stubGlobal("CSS", { escape: (value: string) => value });
     Element.prototype.setPointerCapture = () => {};
@@ -103,6 +123,9 @@ describe("Spin 3D on the canvas", () => {
     Element.prototype.releasePointerCapture = captureMethods.release;
     Element.prototype.hasPointerCapture = captureMethods.has;
     vi.unstubAllGlobals();
+    setEngine3dTransportForTesting();
+    if (actEnvironment.had) (globalThis as ActGlobal).IS_REACT_ACT_ENVIRONMENT = actEnvironment.value;
+    else delete (globalThis as ActGlobal).IS_REACT_ACT_ENVIRONMENT;
   });
 
   const page = () => container.querySelector<HTMLElement>(".page")!;
@@ -229,13 +252,9 @@ describe("Spin 3D on the canvas", () => {
       scale: orientedOverlayScale(molecule.atoms, seed, pairs, quatToViewMatrix(orientation))
     };
     const requests: Engine3DRequest[] = [];
-    vi.mocked(invoke).mockImplementation(async (name, args) => {
-      if (name === "engine3d_sidecar_status") return { available: true, source: "bundled", logEnabled: true };
-      if (!name.startsWith("engine3d_sidecar_")) return undefined;
-      const line = (args as { lines?: string[] })?.lines?.[0];
-      const request = line ? JSON.parse(line) as Engine3DRequest : undefined;
+    fakeShell({ available: true, source: "bundled", logEnabled: true }, async request => {
       if (request) requests.push(request);
-      const output: Engine3dSidecarSessionOutput = { processSessionId: "process", stdoutLines: [], stderr: "", exited: false };
+      const output = { stdoutLines: [] as string[] };
       if (request?.type !== "createSession") return output;
       const envelope = { protocolVersion: Engine3DProtocolVersion, sessionId: "session", requestId: request.requestId };
       output.stdoutLines.push(
@@ -301,13 +320,9 @@ describe("Spin 3D on the canvas", () => {
     Element.prototype.hasPointerCapture = (pointerId: number) => captured.has(pointerId);
     const requests: Engine3DRequest[] = [];
     let revision = 0;
-    vi.mocked(invoke).mockImplementation(async (name, args) => {
-      if (name === "engine3d_sidecar_status") return { available: true, source: "bundled", logEnabled: true };
-      if (!name.startsWith("engine3d_sidecar_")) return undefined;
-      const line = (args as { lines?: string[] })?.lines?.[0];
-      const request = line ? JSON.parse(line) as Engine3DRequest : undefined;
+    fakeShell({ available: true, source: "bundled", logEnabled: true }, async request => {
       if (request) requests.push(request);
-      const output: Engine3dSidecarSessionOutput = { processSessionId: "process", stdoutLines: [], stderr: "", exited: false };
+      const output = { stdoutLines: [] as string[] };
       if (!request) return output;
       const envelope = { protocolVersion: Engine3DProtocolVersion, sessionId: "session", requestId: request.requestId };
       output.stdoutLines.push(JSON.stringify({ ...envelope, type: "response", ok: true, result: { sessionId: "session" } }));
@@ -427,12 +442,8 @@ describe("Spin 3D on the canvas", () => {
     // Linux 1.2.2 retest: Esc in Interactive 3D left the drawing unchanged but said "Spin canceled".
     const initial = modeledDrawing();
     const ids = getSelectedMolecule(initial)!.atoms.map(atom => atom.id);
-    vi.mocked(invoke).mockImplementation(async (name, args) => {
-      if (name === "engine3d_sidecar_status") return { available: true, source: "bundled", logEnabled: false };
-      if (!name.startsWith("engine3d_sidecar_")) return undefined;
-      const line = (args as { lines?: string[] })?.lines?.[0];
-      const request = line ? JSON.parse(line) as Engine3DRequest : undefined;
-      const output: Engine3dSidecarSessionOutput = { processSessionId: "process", stdoutLines: [], stderr: "", exited: false };
+    fakeShell({ available: true, source: "bundled", logEnabled: false }, async request => {
+      const output = { stdoutLines: [] as string[] };
       if (request?.type !== "createSession") return output;
       const envelope = { protocolVersion: Engine3DProtocolVersion, sessionId: "session", requestId: request.requestId };
       output.stdoutLines.push(
@@ -511,13 +522,9 @@ describe("Spin 3D on the canvas", () => {
     let delayedOnce = false;
     let updates = 0;
     const requests: Engine3DRequest[] = [];
-    vi.mocked(invoke).mockImplementation(async (name, args) => {
-      if (name === "engine3d_sidecar_status") return { available: true, source: "bundled" };
-      if (!name.startsWith("engine3d_sidecar_")) return undefined;
-      const line = (args as { lines?: string[] })?.lines?.[0];
-      const request = line ? JSON.parse(line) as Engine3DRequest : undefined;
+    fakeShell({ available: true, source: "bundled" }, async request => {
       if (request) requests.push(request);
-      const output: Engine3dSidecarSessionOutput = { processSessionId: "process", stdoutLines: [], stderr: "", exited: false };
+      const output = { stdoutLines: [] as string[] };
       if (!request) return output;
       const envelope = { protocolVersion: Engine3DProtocolVersion, sessionId: "session", requestId: request.requestId };
       output.stdoutLines.push(JSON.stringify({ ...envelope, type: "response", ok: true, result: { sessionId: "session" } }));
@@ -668,13 +675,9 @@ describe("Spin 3D on the canvas", () => {
     let revision = 0;
     let delayedOnce = false;
     const requests: Engine3DRequest[] = [];
-    vi.mocked(invoke).mockImplementation(async (name, args) => {
-      if (name === "engine3d_sidecar_status") return { available: true, source: "bundled", logEnabled: true };
-      if (!name.startsWith("engine3d_sidecar_")) return undefined;
-      const line = (args as { lines?: string[] })?.lines?.[0];
-      const request = line ? JSON.parse(line) as Engine3DRequest : undefined;
+    fakeShell({ available: true, source: "bundled", logEnabled: true }, async request => {
       if (request) requests.push(request);
-      const output: Engine3dSidecarSessionOutput = { processSessionId: "process", stdoutLines: [], stderr: "", exited: false };
+      const output = { stdoutLines: [] as string[] };
       if (!request) return output;
       const envelope = { protocolVersion: Engine3DProtocolVersion, sessionId: "session", requestId: request.requestId };
       output.stdoutLines.push(JSON.stringify({ ...envelope, type: "response", ok: true, result: { sessionId: "session" } }));
@@ -834,5 +837,127 @@ describe("Spin 3D on the canvas", () => {
       expect(diagnostics().filter(line => line.startsWith("lost capture "))).toEqual(["lost capture 3: queued press released"]);
     }
     await finishUndo();
+  });
+
+  describe("Interactive 3D sessions today", () => {
+    // What each way of leaving Interactive 3D does to its helper session now, recorded per session as
+    // `start`, `send <type>` and `stop` (polls left out). Any later transport must give the same.
+    const activeTabId = () => container.querySelector('.document-tab[data-active="true"]')?.getAttribute("data-document-tab-id");
+    const escape = () => act(async () => {
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    /**
+     * Wait until the transport has answered every call made, then let every promise job queued behind
+     * those replies run (a zero-delay task runs only after all of them): a second close chained
+     * behind the first would have made its first call by then. No fixed time passes.
+     */
+    async function drained(transport: ReturnType<typeof helper>) {
+      await vi.waitFor(() => expect(transport.pendingCalls()).toBe(0));
+      await act(async () => new Promise(resolve => setTimeout(resolve, 0)));
+      expect(transport.pendingCalls()).toBe(0);
+    }
+
+    /** The session's log reaches `log`, and nothing more is sent once the transport has drained. */
+    async function sessionEnds(transport: ReturnType<typeof helper>, session: string, log: string[]) {
+      await vi.waitFor(() => expect(transport.sessionLog(session)).toEqual(log));
+      await drained(transport);
+      expect(transport.sessionLog(session)).toEqual(log);
+    }
+
+    function helper(options?: Engine3dTestTransportOptions) {
+      const ids = getSelectedMolecule(modeledDrawing())!.atoms.map(atom => atom.id);
+      return fakeShell({ available: true, source: "bundled", logEnabled: false }, request => {
+        if (!request) return [];
+        const envelope = { protocolVersion: Engine3DProtocolVersion, sessionId: "session", requestId: request.requestId };
+        const lines = [JSON.stringify({ ...envelope, type: "response", ok: true, result: { sessionId: "session" } })];
+        if (request.type === "createSession") lines.push(JSON.stringify({ ...envelope, type: "event",
+          eventType: "coordinatesChanged", reason: "embed", coordinateRevision: 1, coords3dByAtomId: positionMap(ids, seed) }));
+        return lines;
+      }, options);
+    }
+
+    async function openInteractive3d(transport: ReturnType<typeof helper>) {
+      const started = transport.sessionIds().length;
+      await command("structure.openInteractive3d");
+      await vi.waitFor(() => expect(status()).toContain(`${interactive3dPhaseLabel("ready")} · `));
+      expect(overlay()).toBeTruthy();
+      const ids = transport.sessionIds();
+      expect(ids).toHaveLength(started + 1);
+      return ids.at(-1)!;
+    }
+
+    it("a tab switch disposes and stops the session of the tab it leaves", async () => {
+      const transport = helper();
+      await mount(modeledDrawing());
+      expect(activeTabId()).toBe("initial");
+      const session = await openInteractive3d(transport);
+      expect(transport.sessionLog(session)).toEqual(["start"]);
+      await command("document.new");
+      expect(activeTabId()).not.toBe("initial");
+      await sessionEnds(transport, session, ["start", "send dispose", "stop"]);
+      expect(transport.sessionIds()).toEqual([session]);
+    });
+
+    it("closing the tab of a live session disposes and stops it exactly once", async () => {
+      const transport = helper();
+      await mount(modeledDrawing());
+      // The spare tab comes first: opening before it would let that first tab switch end the session.
+      await command("document.new");
+      const spare = activeTabId();
+      expect(spare).not.toBe("initial");
+      await command(activateDocumentTabCommandId("initial"));
+      expect(activeTabId()).toBe("initial");
+      const session = await openInteractive3d(transport);
+      expect(transport.sessionLog(session)).toEqual(["start"]);
+      await command(closeDocumentTabCommandId("initial"));
+      expect(container.querySelector('.document-tab[data-document-tab-id="initial"]')).toBeNull();
+      expect(activeTabId()).toBe(spare);
+      await sessionEnds(transport, session, ["start", "send dispose", "stop"]);
+      expect(transport.sessionIds()).toEqual([session]);
+    });
+
+    it("unmounting the window disposes and stops its open session", async () => {
+      const transport = helper();
+      await mount(modeledDrawing());
+      const session = await openInteractive3d(transport);
+      await act(async () => root.unmount());
+      await sessionEnds(transport, session, ["start", "send dispose", "stop"]);
+    });
+
+    it("a second open on the same molecule starts nothing and stops nothing", async () => {
+      const transport = helper();
+      await mount(modeledDrawing());
+      const session = await openInteractive3d(transport);
+      const svg = overlay();
+      const statusReads = () => vi.mocked(invoke).mock.calls.filter(([name]) => name === "engine3d_sidecar_status").length;
+      const reads = statusReads();
+      await command("structure.openInteractive3d");
+      // The second open has read the shell's status and armed the attach, which finds the session open.
+      await vi.waitFor(() => expect(statusReads()).toBe(reads + 1));
+      await drained(transport);
+      expect(transport.sessionIds()).toEqual([session]);
+      expect(transport.sessionLog(session)).toEqual(["start"]);
+      expect(overlay()).toBe(svg);
+    });
+
+    it("Esc while the start is unanswered closes the view, and the session is disposed and stopped once it answers", async () => {
+      const transport = helper({ holdStart: true });
+      const initial = modeledDrawing();
+      await mount(initial);
+      const before = snapshot();
+      await command("structure.openInteractive3d");
+      await vi.waitFor(() => expect(transport.heldStarts()).toBe(1));
+      expect(overlay()).toBeTruthy();
+      const [session] = transport.sessionIds();
+      await escape();
+      expect(overlay()).toBeNull();
+      expect(status()).toContain("Interactive 3D canceled");
+      expect(transport.sessionLog(session)).toEqual(["start"]);
+      await act(async () => transport.releaseStart());
+      await sessionEnds(transport, session, ["start", "send dispose", "stop"]);
+      expect(status()).toContain("Interactive 3D canceled");
+      expect(overlay()).toBeNull();
+      expect(snapshot()).toEqual(before);
+    });
   });
 });
