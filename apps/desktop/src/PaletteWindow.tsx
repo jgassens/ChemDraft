@@ -1166,7 +1166,8 @@ export function PaletteWindow({
   // A primary press on the button whose flyout this palette opened, and which is still on screen,
   // closes that flyout. It goes through the same serialized close as any click-away, which also
   // clears the mount replay, so a cold popover that mounts late cannot reopen it. When in doubt the
-  // press is not a closing press: it dismisses the flyout and behaves as a normal press.
+  // press is not a closing press: the pointer-down listener below dismisses every open flyout, and
+  // the press behaves as a normal one.
   const closeFlyoutForOwnerPress = (flyoutId: string) => {
     const watcher = openFlyoutsRef.current;
     const opening = watcher?.openFlyout(flyoutId);
@@ -1322,12 +1323,12 @@ export function PaletteWindow({
   // popover ("click elsewhere closes it"). A primary press on the button that owns the open flyout
   // (a command flyout button or a distribute mode button) is a closing press: it closes that flyout
   // through the same dismissal and is recorded, so the button's own handler, which runs after this
-  // capture listener, arms no hold and invokes nothing. Otherwise the colour swatch and distribute
-  // mode buttons are excluded so clicking them toggles/swaps their popovers directly. Command flyout
-  // buttons are NOT excluded: a short click executes their primary command, so clicking them must
-  // dismiss any open stale flyout. If a user long-holds, the new popover's later opening timestamp
-  // and fresh generation protect it from this dismissal. The popover lives in its own window, so its
-  // own clicks never reach this listener.
+  // capture listener, arms no hold and invokes nothing. Only the colour swatch is excluded, so clicking
+  // it toggles/swaps its popover directly. Every flyout owner, distribute mode buttons included, is NOT
+  // excluded: a short click executes its primary command, so a press that is not a confirmed closing
+  // press must dismiss any open flyout, its own included, and never leave a chooser open. If a user
+  // long-holds, the new popover's later opening timestamp and fresh generation protect it from this
+  // dismissal. The popover lives in its own window, so its own clicks never reach this listener.
   useEffect(() => {
     const handlePointerDown = (event: globalThis.PointerEvent) => {
       flyoutClosingPressRef.current = undefined;
@@ -1341,7 +1342,7 @@ export function PaletteWindow({
         flyoutClosingPressRef.current = { press: event, flyoutId };
         return;
       }
-      if (target instanceof Element && target.closest(".toolbar-color-trigger, .distribute-mode-button")) {
+      if (target instanceof Element && target.closest(".toolbar-color-trigger")) {
         return;
       }
       dismissPaletteFlyouts();

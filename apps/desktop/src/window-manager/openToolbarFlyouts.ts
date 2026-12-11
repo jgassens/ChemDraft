@@ -1,6 +1,6 @@
 import {
-  isToolsetPopoverVisible, listenForAcceptedToolsetPopoverContent, listenForToolsetFlyoutClosed, listenForToolsetPopoverClosed,
-  listenForToolsetPopoverContent, listenForToolsetPopoverDismiss, listenForToolsetPopoverNativeClose
+  isToolsetPopoverVisible, listenForAcceptedToolsetPopoverContent, listenForPalettePointerLeave, listenForToolsetFlyoutClosed,
+  listenForToolsetPopoverClosed, listenForToolsetPopoverContent, listenForToolsetPopoverDismiss, listenForToolsetPopoverNativeClose
 } from "./index";
 import {
   acceptFlyoutOpening, closeFlyoutMenu, closeFlyoutOpening, currentFlyoutOpening, dismissFlyoutOpenings,
@@ -17,9 +17,19 @@ import {
  * (a native close, hidesOnDeactivate), and a cold open while utility windows are suspended announces
  * content for a window that was never built. So, like the Escape router (popoverEscape.ts), the watcher
  * attaches to the popover's native close events, and it reports a flyout as open only while the OS has
- * confirmed that its window is visible. Every doubt (a failed read, a read still in flight, a window
- * focus change or the pointer re-entering this window since the last read) reports it closed, so the
- * press on its button behaves normally rather than being swallowed.
+ * confirmed that its window is visible. Every doubt (a failed read, a read still in flight, or this
+ * window having been left since the last read) reports it closed, so the press on its button behaves
+ * normally rather than being swallowed.
+ *
+ * App deactivation hides the popover with no event (hidesOnDeactivate), and this toolbar window is
+ * never focused by a mouse press (a non-activating panel on macOS, a no-activate window on Windows),
+ * so its focus events cannot announce that. What can: the pointer leaving this window (the native
+ * leave of the macOS pointer poll and Linux, or a mouse pointerout to nowhere on Windows), the window
+ * hiding, or its keyboard focus going. Each marks the window as left, and nothing reads open until the
+ * pointer is back: a mouse hovering over this window again (on macOS the hover PaletteWindow
+ * synthesizes), or a touch or pen contact that has just ended in it. Neither of those arrives in the
+ * instant before a press: a tap's or an unhovered click's own pointerover precedes its pointerdown,
+ * which is why a pointerover with a contact, or from touch or pen, never triggers a read.
  *
  * A press is judged before its own dismissal arrives: the palette's click-away dismissal of that same
  * press travels through native IPC and lands later, so the flyout still reads as open here.
@@ -81,6 +91,8 @@ export function watchOpenToolbarFlyouts(toolsetId: string): OpenToolbarFlyouts {
     openings = next;
     sync();
   }
+  /** This window was left since the last read (see above); no flyout reads open until it is back. */
+  let away = false;
   // Ask the OS whether the popover window is on screen. Until it answers, the flyout reads closed.
   const verify = () => {
     const entry = tracked;
@@ -93,11 +105,28 @@ export function watchOpenToolbarFlyouts(toolsetId: string): OpenToolbarFlyouts {
       .catch(() => false)
       .then(visible => { if (current()) entry.visible = visible; });
   };
-  const doubt = () => {
-    if (tracked) verify();
+  const left = () => {
+    away = true;
+    if (tracked) {
+      tracked.visible = false;
+      tracked.revision++;
+    }
   };
-  const reentered = (event: PointerEvent) => {
-    if (!event.relatedTarget) doubt();
+  const back = () => {
+    away = false;
+    verify();
+  };
+  const pointerOver = (event: PointerEvent) => {
+    if (away && event.pointerType === "mouse" && event.buttons === 0) back();
+  };
+  const pointerOut = (event: PointerEvent) => {
+    // A relatedTarget means the pointer is still in this window.
+    if (event.relatedTarget) return;
+    if (event.pointerType === "mouse") left();
+    else back();
+  };
+  const hidden = () => {
+    if (document.visibilityState === "hidden") left();
   };
 
   subscribe(listenForToolsetPopoverContent(payload => {
@@ -119,16 +148,15 @@ export function watchOpenToolbarFlyouts(toolsetId: string): OpenToolbarFlyouts {
   subscribe(listenForToolsetFlyoutClosed(payload => {
     if (payload.toolsetId === toolsetId) update(closeFlyoutMenu(openings, payload));
   }));
-  // App deactivation can hide the popover with no event at all (hidesOnDeactivate). Re-read the OS
-  // whenever this window's focus changes or the pointer comes back into it, as it must before a press.
-  window.addEventListener("focus", doubt);
-  window.addEventListener("blur", doubt);
-  document.addEventListener("visibilitychange", doubt);
-  document.addEventListener("pointerover", reentered, true);
+  subscribe(listenForPalettePointerLeave(toolsetId, left));
+  window.addEventListener("blur", left);
+  document.addEventListener("visibilitychange", hidden);
+  document.addEventListener("pointerover", pointerOver, true);
+  document.addEventListener("pointerout", pointerOut, true);
   return {
     openFlyout(flyoutId) {
       const opening = currentFlyoutOpening(openings, toolsetId);
-      return opening?.flyoutId === flyoutId && tracked?.visible && matchesToolsetPopoverOpening(tracked.opening, opening)
+      return !away && opening?.flyoutId === flyoutId && tracked?.visible && matchesToolsetPopoverOpening(tracked.opening, opening)
         ? opening
         : undefined;
     },
@@ -139,10 +167,10 @@ export function watchOpenToolbarFlyouts(toolsetId: string): OpenToolbarFlyouts {
       disposed = true;
       untrack();
       cleanups.splice(0).forEach(stop => stop());
-      window.removeEventListener("focus", doubt);
-      window.removeEventListener("blur", doubt);
-      document.removeEventListener("visibilitychange", doubt);
-      document.removeEventListener("pointerover", reentered, true);
+      window.removeEventListener("blur", left);
+      document.removeEventListener("visibilitychange", hidden);
+      document.removeEventListener("pointerover", pointerOver, true);
+      document.removeEventListener("pointerout", pointerOut, true);
     }
   };
 }

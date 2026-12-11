@@ -30,7 +30,16 @@ const native = vi.hoisted(() => ({
   hide: vi.fn(async () => { native.visible = false; }),
   focus: vi.fn(async () => {})
 }));
-vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ hide: native.hide, setFocus: native.focus }) }));
+vi.mock("@tauri-apps/api/window", () => {
+  // The popover window, as the open-flyout watcher's native close listener finds it.
+  class Window {
+    constructor(readonly label: string) {}
+    static async getByLabel(label: string) { return new Window(label); }
+    async isVisible() { return native.visible; }
+    async listen() { return () => {}; }
+  }
+  return { Window, getCurrentWindow: () => ({ hide: native.hide, setFocus: native.focus }) };
+});
 vi.mock("@tauri-apps/api/webview", () => ({ getCurrentWebview: () => ({ setFocus: native.focus }) }));
 vi.mock("./window-manager", async importOriginal => {
   const actual = await importOriginal<typeof import("./window-manager")>();
@@ -43,6 +52,9 @@ vi.mock("./window-manager", async importOriginal => {
     isDesktopRuntime: () => true,
     listenForToolsetPopoverContent: (handler: (payload: ToolsetPopoverContentPayload) => void) => subscribe(native.content, handler),
     listenForAcceptedToolsetPopoverContent: (handler: (opening: AcceptedToolsetPopoverOpening) => void) => subscribe(native.accepted, handler),
+    listenForToolsetPopoverNativeClose: vi.fn(async () => () => {}),
+    listenForPalettePointer: vi.fn(async () => () => {}),
+    listenForPalettePointerLeave: vi.fn(async () => () => {}),
     notifyToolsetPopoverContentAccepted: async (opening: AcceptedToolsetPopoverOpening) => native.accepted.forEach(handler => handler(opening)),
     listenForToolsetFlyoutKeys: (handler: (payload: ToolsetFlyoutKey) => void) => subscribe(native.keys, handler),
     listenForToolsetFlyoutClosed: (handler: (payload: ToolsetFlyoutSession) => void) => subscribe(native.closed, handler),

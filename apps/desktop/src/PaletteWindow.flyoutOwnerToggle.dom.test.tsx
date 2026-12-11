@@ -33,6 +33,9 @@ const native = vi.hoisted(() => ({
   popoverClosed: new Set<(payload: { toolsetId: string; openedAt: number; generation?: number }) => void>(),
   dismiss: new Set<(payload?: ToolsetPopoverDismissPayload) => void>(),
   nativeClose: new Set<() => void>(),
+  /** The macOS pointer poll's window-local positions, and its (and Linux's) native leave. */
+  pointerMove: new Set<(payload: { toolsetId: string; x: number; y: number }) => void>(),
+  pointerLeave: new Set<() => void>(),
   commandSpecs: new Set<(commands: CommandSpec[]) => void>(),
   /** Whether the popover window has been built at all (a suspended cold open never builds it). */
   built: true,
@@ -76,6 +79,9 @@ vi.mock("./window-manager", async importOriginal => {
       native.nativeClose.add(closed);
       return () => { native.nativeClose.delete(closed); };
     },
+    listenForPalettePointer: (_toolsetId: string, handler: (payload: { toolsetId: string; x: number; y: number }) => void) =>
+      subscribe(native.pointerMove, handler),
+    listenForPalettePointerLeave: (_toolsetId: string, handler: () => void) => subscribe(native.pointerLeave, handler),
     listenForAcceptedToolsetPopoverContent: (handler: (opening: AcceptedToolsetPopoverOpening) => void) => subscribe(native.accepted, handler),
     notifyToolsetPopoverContentAccepted: (opening: AcceptedToolsetPopoverOpening) => later(native.accepted, opening),
     listenForToolsetFlyoutKeys: vi.fn(async () => () => {}),
@@ -122,6 +128,43 @@ async function press(target: HTMLElement, holdMs: number) {
   await act(async () => { target.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })); });
   await wait(TOOLBAR_FLYOUT_HOLD_MS + 50);
 }
+/** A touch or pen tap (or long-press): as in a webview, its pointerover lands right before its
+ *  pointerdown, and its pointerout to nowhere follows the lift. */
+async function tap(target: HTMLElement, pointerType: "touch" | "pen", holdMs: number) {
+  const init = { bubbles: true, cancelable: true, pointerType, isPrimary: true };
+  await act(async () => {
+    target.dispatchEvent(new PointerEvent("pointerover", { ...init, buttons: 1 }));
+    target.dispatchEvent(new PointerEvent("pointerdown", { ...init, button: 0, buttons: 1 }));
+  });
+  await wait(holdMs);
+  await act(async () => {
+    target.dispatchEvent(new PointerEvent("pointerup", { ...init, button: 0 }));
+    target.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    target.dispatchEvent(new PointerEvent("pointerout", init));
+  });
+  await wait(TOOLBAR_FLYOUT_HOLD_MS + 50);
+}
+type Platform = "macos" | "windows" | "linux";
+/** The mouse leaves the toolbar window, as each OS reports it: the native leave of the macOS pointer
+ *  poll and of Linux; on Windows the webview's own pointerout to nowhere. */
+const leaveWindow = (platform: Platform) => act(async () => {
+  if (platform === "windows") document.body.dispatchEvent(new PointerEvent("pointerout", { bubbles: true, pointerType: "mouse" }));
+  else native.pointerLeave.forEach(left => left());
+});
+/** The mouse hovers back over `target`, with no button down: on macOS the pointer poll reports it and
+ *  PaletteWindow synthesizes the pointerover (its relatedTarget is never null); elsewhere the webview
+ *  fires its own. Then the OS read completes. */
+async function hoverBack(platform: Platform, target: Element) {
+  await act(async () => {
+    if (platform === "macos") {
+      Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => target });
+      native.pointerMove.forEach(moved => moved({ toolsetId: "core.main", x: 5, y: 5 }));
+    } else {
+      target.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse", buttons: 0 }));
+    }
+  });
+  await wait(10);
+}
 const LONG_PRESS = TOOLBAR_FLYOUT_HOLD_MS + 100;
 const CLICK = 20;
 const flyoutPushes = (flyoutId: string) => vi.mocked(setToolsetPopoverContent).mock.calls
@@ -133,13 +176,15 @@ async function closesDuring(action: () => Promise<void>) {
   return vi.mocked(closeToolsetPopoverWindow).mock.calls.length - before;
 }
 const ownerListeners = () => native.content.size + native.contentRequests.size + native.accepted.size +
-  native.flyoutOpening.size + native.flyoutClosed.size + native.popoverClosed.size + native.dismiss.size + native.nativeClose.size;
+  native.flyoutOpening.size + native.flyoutClosed.size + native.popoverClosed.size + native.dismiss.size + native.nativeClose.size +
+  native.pointerMove.size + native.pointerLeave.size;
 function resetNative() {
   vi.clearAllMocks();
   native.visible = false;
   native.built = true;
   vi.stubGlobal("localStorage", new MemoryStorage());
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  delete (document as { elementFromPoint?: unknown }).elementFromPoint;
 }
 
 describe.each(["macos", "windows", "linux"] as const)("native flyout owner toggle (%s)", platform => {
@@ -247,16 +292,81 @@ describe.each(["macos", "windows", "linux"] as const)("native flyout owner toggl
     expect(native.visible).toBe(true);
   });
 
-  it("after app deactivation hides the flyout silently, a click on its button selects the tool", async () => {
+  it("after the mouse leaves and app deactivation hides the flyout silently, a click on its button selects the tool", async () => {
     await press(bond, LONG_PRESS);
     expect(native.visible).toBe(true);
-    // hidesOnDeactivate: the window is hidden with no event; the toolbar window loses and regains focus.
+    // The mouse leaves to activate another app. hidesOnDeactivate hides the flyout with no event, and
+    // the non-activating toolbar window, which never had focus, hears no focus change either.
+    await leaveWindow(platform);
     native.visible = false;
-    await act(async () => { window.dispatchEvent(new Event("blur")); window.dispatchEvent(new Event("focus")); });
-    await wait(10);
+    await hoverBack(platform, bond);
 
     await press(bond, CLICK);
     expect(sendPaletteCommand).toHaveBeenCalledExactlyOnceWith("tool.bond", { toolChoice: { itemId: "tool.bond" } });
+  });
+
+  it("after the mouse leaves and hovers back, a click on the owning button still closes its open flyout", async () => {
+    await press(bond, LONG_PRESS);
+    await leaveWindow(platform);
+    await hoverBack(platform, bond);
+
+    expect(await closesDuring(() => press(bond, CLICK))).toBe(1);
+    expect(native.visible).toBe(false);
+    expect(flyoutPushes("bond-tools")).toBe(1);
+    expect(sendPaletteCommand).not.toHaveBeenCalled();
+  });
+
+  it("a click that comes back without a hover dismisses the open flyout and selects the tool once", async () => {
+    await press(bond, LONG_PRESS);
+    await leaveWindow(platform);
+    // A click into the window before any hover was seen: its pointerover carries the pressed button,
+    // so whether the flyout is still on screen is unknown at the press. It is dismissed, never kept.
+    await act(async () => { bond.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse", buttons: 1 })); });
+    await press(bond, CLICK);
+    expect(native.visible).toBe(false);
+    expect(flyoutPushes("bond-tools")).toBe(1);
+    expect(sendPaletteCommand).toHaveBeenCalledExactlyOnceWith("tool.bond", { toolChoice: { itemId: "tool.bond" } });
+  });
+
+  it("after a keyboard-focused toolbar window loses focus and the flyout hides, a click selects the tool", async () => {
+    await press(bond, LONG_PRESS);
+    await act(async () => { window.dispatchEvent(new Event("blur")); });
+    native.visible = false;
+
+    await press(bond, CLICK);
+    expect(sendPaletteCommand).toHaveBeenCalledExactlyOnceWith("tool.bond", { toolChoice: { itemId: "tool.bond" } });
+  });
+
+  it.each(["touch", "pen"] as const)("a %s tap whose pointerover arrives right before its press closes the flyout", async pointerType => {
+    await tap(bond, pointerType, LONG_PRESS);
+    expect(flyoutPushes("bond-tools")).toBe(1);
+    expect(native.visible).toBe(true);
+
+    expect(await closesDuring(() => tap(bond, pointerType, CLICK))).toBe(1);
+    expect(native.visible).toBe(false);
+    expect(flyoutPushes("bond-tools")).toBe(1);
+    expect(sendPaletteCommand).not.toHaveBeenCalled();
+
+    // With nothing open, the next tap selects the tool once.
+    await tap(bond, pointerType, CLICK);
+    expect(sendPaletteCommand).toHaveBeenCalledExactlyOnceWith("tool.bond", { toolChoice: { itemId: "tool.bond" } });
+  });
+
+  it("after the toolbar window was hidden, a touch tap that cannot confirm the flyout dismisses it and selects the tool", async () => {
+    await tap(bond, "touch", LONG_PRESS);
+    expect(native.visible).toBe(true);
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    visibility.mockRestore();
+
+    await tap(bond, "touch", CLICK);
+    expect(native.visible).toBe(false);
+    expect(sendPaletteCommand).toHaveBeenCalledExactlyOnceWith("tool.bond", { toolChoice: { itemId: "tool.bond" } });
+    // That tap's lift re-reads the OS: the next long-press and tap toggle again.
+    await tap(bond, "touch", LONG_PRESS);
+    expect(native.visible).toBe(true);
+    expect(await closesDuring(() => tap(bond, "touch", CLICK))).toBe(1);
+    expect(sendPaletteCommand).toHaveBeenCalledTimes(1);
   });
 
   it("a cold open whose window was never built does not make the next click a closing press", async () => {
@@ -362,6 +472,25 @@ describe.each(["macos", "windows", "linux"] as const)("distribute mode chooser o
     await press(distribute(), LONG_PRESS);
     expect(flyoutPushes(flyoutId)).toBe(3);
     expect(native.visible).toBe(true);
+  });
+
+  it("when its open chooser cannot be confirmed, a click on the distribute button closes it and distributes once", async () => {
+    // A selection that can be distributed.
+    const commands = allShellCommands(createPhase4Document(), undefined, { registry: desktopToolsetRegistry })
+      .map(command => command.id.startsWith("layout.distribute") ? { ...command, enabled: true } : command);
+    await act(async () => { native.commandSpecs.forEach(handler => handler(commands)); });
+    expect(distribute().dataset.disabled).toBeUndefined();
+    await mountPopover(true);
+    await press(distribute(), LONG_PRESS);
+    expect(native.visible).toBe(true);
+    // The mouse left the window, and the click comes back before any hover is seen.
+    await leaveWindow(platform);
+
+    expect(await closesDuring(() => press(distribute(), CLICK))).toBeGreaterThanOrEqual(1);
+    expect(native.visible).toBe(false);
+    expect(flyoutPushes(flyoutId)).toBe(1);
+    expect(sendPaletteCommand).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(sendPaletteCommand).mock.calls[0]![0]).toBe("layout.distributeHorizontal");
   });
 });
 

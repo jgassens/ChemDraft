@@ -5198,7 +5198,13 @@ function DistributeCommandIconButton({
           event.stopPropagation();
           clearHoldTimer();
           event.currentTarget.releasePointerCapture?.(event.pointerId);
-          if (closingPressRef.current || disabled || holdOpenedRef.current || menuOpen) {
+          // The release ends a closing press: this button's click invokes nothing, so nothing later
+          // would consume the mark.
+          if (closingPressRef.current) {
+            closingPressRef.current = false;
+            return;
+          }
+          if (disabled || holdOpenedRef.current || menuOpen) {
             return;
           }
           onInvoke(command.id);
