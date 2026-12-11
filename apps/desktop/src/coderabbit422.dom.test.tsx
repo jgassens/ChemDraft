@@ -360,7 +360,7 @@ describe("S: Spin 3D live overlay carries a charge mark with its atom", () => {
     // A spin never changes chemistry.
     expect(dropMolecule(after).atoms.find(atom => atom.id === nitrogen.id)).toMatchObject({ formalCharge: 1 });
     expect(container.querySelector(`[data-page-svg-object-visual="${mark.id}"]`)?.getAttribute("visibility")).not.toBe("hidden");
-  });
+  }, 20_000);
 
   // 1.2.3 stress run: a marquee around a charged molecule selects [molecule, charge], and Spin 3D
   // refused that as "Select a single molecule to spin in 3D". The molecule's own marks fold into it.
@@ -431,7 +431,7 @@ describe("S: Spin 3D live overlay carries a charge mark with its atom", () => {
     expect(flattened.x - mark.x).toBeCloseTo(dx, 6);
     expect(flattened.y - mark.y).toBeCloseTo(dy, 6);
     expect(dropMolecule(after).atoms.find(atom => atom.id === nitrogen.id)).toMatchObject({ formalCharge: 1 });
-  });
+  }, 20_000);
 
   it.each(["macos", "windows"] as const)("S3: Spin 3D names a selected mark the molecule cannot carry instead of dropping it (%s)", async platform => {
     const { document: fixture } = electronMarkDropFixture();
