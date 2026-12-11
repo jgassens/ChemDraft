@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { MoleculeObject } from "@chemdraft/chem-core";
 import { Engine3DProtocolVersion, type Engine3DCoordinate, type Engine3DRequest } from "@chemdraft/engine3d-api";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   beginEngine3dWorkspaceDrag,
   createEngine3dSessionInputFromMolecule,
@@ -10,8 +10,10 @@ import {
   logEngine3dDiagnostic,
   openEngine3dWorkspaceSession,
   readEngine3dSidecarStatus,
+  setEngine3dTransportForTesting,
   updateEngine3dWorkspaceDrag
 } from "./engine3dSidecar";
+import { createEngine3dTestTransport } from "./engine3dTestTransport";
 import { interactive3dPhaseLabel, interactive3dSessionStatus, spin3dViewCanceledStatus } from "./interactive3dStatus";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -51,10 +53,11 @@ const settled: Record<string, Engine3DCoordinate> = { ...relaxed, o3: { x: 1.15,
 function fakeSidecar(failDrag = false) {
   const requests: Engine3DRequest[] = [];
   let revision = 0;
-  vi.mocked(invoke).mockImplementation(async (name, args) => {
+  vi.mocked(invoke).mockImplementation(async (name) => {
     if (name === "engine3d_sidecar_status") return { available: true, source: "bundled", logEnabled: false };
-    const line = (args as { lines?: string[] } | undefined)?.lines?.[0];
-    const request = line ? JSON.parse(line) as Engine3DRequest : undefined;
+    throw new Error(`${name} is a session command: the test transport answers it`);
+  });
+  setEngine3dTransportForTesting(createEngine3dTestTransport(request => {
     if (request) requests.push(request);
     const reply = (message: object) => JSON.stringify({
       protocolVersion: Engine3DProtocolVersion, sessionId: "session", requestId: request?.requestId ?? "poll", ...message
@@ -78,8 +81,8 @@ function fakeSidecar(failDrag = false) {
     } else if (request?.type === "endDrag") {
       stdoutLines.push(reply({ type: "response", ok: true }), coordinates("settle", settled));
     }
-    return { processSessionId: "process", stdoutLines, stderr: "", exited: false };
-  });
+    return stdoutLines;
+  }, { processSessionId: () => "process" }));
   return requests;
 }
 
@@ -96,6 +99,9 @@ const rawStatus = /tug-ready|attaching|coord rev|beginDrag|updateDrag|endDrag/;
 describe("Interactive 3D status line", () => {
   beforeEach(() => {
     vi.mocked(invoke).mockReset();
+  });
+  afterEach(() => {
+    setEngine3dTransportForTesting();
   });
 
   it("reads as instructions once the fake sidecar session is ready, during a pull and after it settles", async () => {

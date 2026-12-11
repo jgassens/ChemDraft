@@ -5,15 +5,17 @@ import { Engine3DProtocolVersion, type Engine3DCoordinate, type Engine3DCoordina
 import { depictSmiles2D, perceiveDoubleBondStereoFromMolfile, perceiveStereoCentersFromMolfile } from "@chemdraft/ocl-adapter";
 import { ensureRdkit, rdkitConformerGenerator, resetRdkitForTesting } from "@chemdraft/rdkit-adapter";
 import { installRealRdkitModuleLoader } from "@chemdraft/rdkit-adapter/testing";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   assertSpin3dDocumentIdentity, attachSpin3dModelFromConformer, createPhase4Document, flattenSpunMolecule,
   getSelectedMolecule, insertNativeMolfileMolecule, normalizeCommittedDocument
 } from "./documentWorkflow";
 import {
   beginEngine3dWorkspaceDrag, createEngine3dSessionInputFromMolecule, endEngine3dWorkspaceDrag,
-  engine3dCoordsInAtomOrder, engine3dDragStereoBlocked, openEngine3dWorkspaceSession, updateEngine3dWorkspaceDrag
+  engine3dCoordsInAtomOrder, engine3dDragStereoBlocked, openEngine3dWorkspaceSession, setEngine3dTransportForTesting,
+  updateEngine3dWorkspaceDrag
 } from "./engine3dSidecar";
+import { createEngine3dTestTransport } from "./engine3dTestTransport";
 import { quatFromAxisAngle, quatToViewMatrix, rotateVectorByQuat, type Vec3 } from "./interaction/rotation3d";
 import { hasSpin3dStereoCandidates, serializeSpin3dMolfile, Spin3dStereoReference } from "./interaction/spin3dStereo";
 import { modelMolblock } from "./chemistry3d/model";
@@ -22,6 +24,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
 beforeAll(() => installRealRdkitModuleLoader());
 afterAll(() => resetRdkitForTesting());
+afterEach(() => setEngine3dTransportForTesting());
 
 const cis = String.raw`C/C=C\C`;
 const trans = "C/C=C/C";
@@ -46,21 +49,21 @@ function mockSidecar(
 ) {
   const requests: Engine3DRequest[] = [];
   let revision = 0;
-  vi.mocked(invoke).mockImplementation(async (_name, args) => {
-    const line = (args as { lines?: string[] }).lines?.[0];
-    const request = line ? JSON.parse(line) as Engine3DRequest : undefined;
+  // Status and diagnostics are not session commands: they stay on the mocked invoke.
+  vi.mocked(invoke).mockImplementation(async name => {
+    if (name === "engine3d_sidecar_status") return { available: true, source: "bundled", logEnabled: false };
+    throw new Error(`${name} is a session command: the test transport answers it`);
+  });
+  setEngine3dTransportForTesting(createEngine3dTestTransport(request => {
     if (request) requests.push(request);
     const envelope = { protocolVersion: Engine3DProtocolVersion, requestId: requests.at(-1)?.requestId ?? "poll", sessionId: "stereo" };
-    return {
-      processSessionId: "stereo-process", stderr: "", exited: false,
-      stdoutLines: [
-        { ...envelope, type: "response", ok: true, result: { sessionId: "stereo" } },
-        ...responses(request).map(([reason, coords3dByAtomId]) => ({
-          ...envelope, type: "event", eventType: "coordinatesChanged", reason, coords3dByAtomId, coordinateRevision: ++revision
-        }))
-      ].map(line => JSON.stringify(line))
-    };
-  });
+    return [
+      { ...envelope, type: "response", ok: true, result: { sessionId: "stereo" } },
+      ...responses(request).map(([reason, coords3dByAtomId]) => ({
+        ...envelope, type: "event", eventType: "coordinatesChanged", reason, coords3dByAtomId, coordinateRevision: ++revision
+      }))
+    ].map(line => JSON.stringify(line));
+  }, { processSessionId: () => "stereo-process" }));
   return requests;
 }
 
