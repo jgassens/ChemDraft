@@ -684,7 +684,7 @@
     "name": "set_current_window_global_position",
     "async": false,
     "generics": "",
-    "parameters": "window: tauri::WebviewWindow, x: f64, y: f64,",
+    "parameters": "window: tauri::WebviewWindow, x: f64, y: f64, toolset_id: Option<String>,",
     "returnType": "Result<(), String>"
   },
   {

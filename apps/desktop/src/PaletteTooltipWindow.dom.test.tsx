@@ -122,3 +122,9 @@ it("on Linux sizes each tooltip in the show command, shrinking after a larger on
     ["show_toolset_tooltip_window", { x: 148, y: 100, width: 105, height: 22 }]
   ]);
 });
+
+it("asks for the work area of its palette's monitor, naming the palette", async () => {
+  // Where mixed-DPI monitors overlap, the palette's scale picks the monitor, as it does for the move.
+  await act(async () => native.show!({ ...payload("A"), sourceToolsetId: "core.art" }));
+  expect(native.bounds).toHaveBeenCalledExactlyOnceWith(200, 80, "core.art");
+});
