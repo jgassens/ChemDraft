@@ -1,13 +1,16 @@
 import { describe, expect, it } from "vitest";
 import { createEmptyDocument, moleculeToMolfileV2000, type ElectronMarkObject, type MoleculeObject } from "@chemdraft/chem-core";
 import { testMoleculeFromSmiles } from "@chemdraft/layout-engine/testing";
+import { transformPointForObject } from "@chemdraft/layout-engine";
 import {
   applyMoleculeTargetBondLength,
   assertEngineAtomStates,
   createSmilesMolecule,
   insertSmilesMolecule,
   isRadicalRepresentationRefusal,
+  molfileDescribesRadical,
   pastedStructureDepictionFromMolfile,
+  placeRadicalDotsForMolecule,
   radicalAtomStatesFromEngineJson,
   radicalDotMarksForMolecule,
   refuseUnrepresentableRadicals,
@@ -186,12 +189,12 @@ describe("radical representation", () => {
     expect(molecule.atoms.every(atom => !("markRadicals" in atom))).toBe(true);
   });
 
-  it("fills the deficit left by existing radical marks and avoids their ids", () => {
+  it("fills the deficit left by existing radical marks, numbering on from them", () => {
     const page = createEmptyDocument().pages[0]!;
     const { marks: [first] } = radicalDotMarksForMolecule(page, carbene);
     const charge = { ...first!, markKind: "charge" as const, charge: -1, radical: true };
     const { marks, warnings } = radicalDotMarksForMolecule({ ...page, objects: [charge] }, carbene);
-    expect(marks.map(mark => mark.id)).toEqual(["carbene_a1_radical_1_"]);
+    expect(marks.map(mark => mark.id)).toEqual(["carbene_a1_radical_2"]);
     expect([marks[0]!.x, marks[0]!.y]).not.toEqual([charge.x, charge.y]);
     expect(warnings).toEqual([]);
     expect(() => verifyRadicalMarks(carbene, [charge, ...marks])).not.toThrow();
@@ -230,28 +233,20 @@ describe("radical representation", () => {
     });
   });
 
-  it("reads engine atom defaults and includes explicit bonded hydrogens", () => {
+  it("reads each engine atom's radical count, including atoms that take the defaults and hydrogen atoms", () => {
     const graph = {
       defaults: { atom: { z: 6, impHs: 0, chg: 0, nRad: 0, isotope: 0 } },
-      molecules: [{ atoms: [{ impHs: 3 }, { z: 8, nRad: 1 }], bonds: [{ atoms: [0, 1] }] }]
+      molecules: [{ atoms: [{ impHs: 3 }, { z: 8, nRad: 1 }, { z: 1 }], bonds: [{ atoms: [0, 1] }, { atoms: [0, 2] }] }]
     };
-    const states = [
-      { radicals: 0, hydrogens: 3, charge: 0, isotope: 0 },
-      { radicals: 1, hydrogens: 0, charge: 0, isotope: 0 }
-    ];
-    expect(radicalAtomStatesFromEngineJson(JSON.stringify(graph))).toEqual(states);
-    graph.molecules[0]!.atoms.push({ z: 1 });
-    graph.molecules[0]!.bonds.push({ atoms: [0, 2] });
-    expect(radicalAtomStatesFromEngineJson(JSON.stringify(graph))).toEqual([
-      { ...states[0], hydrogens: 4 }, states[1], { ...states[0], hydrogens: 0 }
-    ]);
+    expect(radicalAtomStatesFromEngineJson(JSON.stringify(graph))).toEqual([{ radicals: 0 }, { radicals: 1 }, { radicals: 0 }]);
+    expect(radicalAtomStatesFromEngineJson('{"defaults":{"atom":{"nRad":2}},"molecules":[{"atoms":[{}]}]}'))
+      .toEqual([{ radicals: 2 }]);
     expect(radicalAtomStatesFromEngineJson('{"molecules":[]}')).toEqual([]);
-    expect(radicalAtomStatesFromEngineJson('{"molecules":[{"atoms":[{"chg":1,"isotope":15}]}]}'))
-      .toEqual([{ radicals: 0, hydrogens: 0, charge: 1, isotope: 15 }]);
+    expect(radicalAtomStatesFromEngineJson('{"molecules":[{"atoms":[{"chg":1,"isotope":15}]}]}')).toEqual([{ radicals: 0 }]);
   });
 
   it("refuses counts beyond two and identifies the refusal by its flag", () => {
-    const states = (counts: number[]) => counts.map(radicals => ({ radicals, hydrogens: 0, charge: 0, isotope: 0 }));
+    const states = (counts: number[]) => counts.map(radicals => ({ radicals }));
     expect(() => refuseUnrepresentableRadicals(states([0, 1, 2]))).not.toThrow();
     expect(() => refuseUnrepresentableRadicals(states([0, 0, 3]))).toThrow(expect.objectContaining(refusal(
       "Atom 3 carries 3 radical electrons; ChemDraft can draw at most two unpaired electrons on one atom."
@@ -292,5 +287,89 @@ describe("radical representation", () => {
     }))).rejects.toMatchObject(refusal(
       "Cannot verify chemical identity: Atom o (O) is drawn with 1 radical electron; SMILES reparses with 0 radical electrons."
     ));
+  });
+
+  it("reports a non-radical identity loss as an ordinary identity failure, not a radical refusal", async () => {
+    const carbon = { element: "C", nRad: 0, hydrogenCount: 3, formalCharge: 0, isotope: 0 };
+    const oxygen = { element: "O", nRad: 1, hydrogenCount: 0, formalCharge: 0, isotope: 0 };
+    const chargeLoss = assertEngineAtomStates(methoxyl, async () => ({
+      smiles: "C[O]", smilesAtomOrder: [0, 1], smilesAtomStates: [carbon, { ...oxygen, formalCharge: 1 }]
+    }));
+    await expect(chargeLoss).rejects.toThrow(/^Cannot verify chemical identity: /);
+    expect(isRadicalRepresentationRefusal(await chargeLoss.catch(error => error))).toBe(false);
+    const ethane: MoleculeObject = { ...methoxyl, atoms: [methoxyl.atoms[0]!, { ...methoxyl.atoms[1]!, element: "C", markRadicals: undefined }] };
+    const unverified = await assertEngineAtomStates(ethane, async () => undefined).catch(error => error);
+    expect(unverified).toBeInstanceOf(Error);
+    expect(unverified.message).toMatch(/^Cannot verify chemical identity: /);
+    expect(isRadicalRepresentationRefusal(unverified)).toBe(false);
+  });
+
+  it("promotes a lone neutral hydrogen's implied radical only by opt-in, with chemistry read afterwards", () => {
+    const lone = (element: string, charge = 0): PastedStructureDepiction =>
+      ({ atoms: [{ element, x: 0, y: 0, charge }], bonds: [] });
+    for (const element of ["H", "D", "T"]) {
+      const document = createEmptyDocument();
+      const promoted = createSmilesMolecule(document, { x: 200, y: 200 }, lone(element), `[${element}]`, undefined, { radicals: true });
+      expect(promoted.atoms[0]).toMatchObject({ element, markRadicals: 1, hydrogenCount: 0 });
+      expect(promoted.chemistry?.radicalCount).toBe(1);
+      const plain = createSmilesMolecule(document, { x: 200, y: 200 }, lone(element), `[${element}]`);
+      expect(plain.atoms[0]).not.toHaveProperty("markRadicals");
+      expect(plain.atoms[0]).not.toHaveProperty("hydrogenCount");
+    }
+    const proton = createSmilesMolecule(createEmptyDocument(), { x: 200, y: 200 }, lone("H", 1), "[H+]", undefined, { radicals: true });
+    expect(proton.atoms[0]).not.toHaveProperty("markRadicals");
+    const inserted = insertSmilesMolecule(createEmptyDocument(), { x: 200, y: 200 }, lone("H"), "[H]", { radicals: true });
+    const [molecule, ...dots] = inserted.pages[0]!.objects as [MoleculeObject, ...ElectronMarkObject[]];
+    expect(dots).toMatchObject([{ id: `${molecule.id}_a0_radical_1`, markKind: "radical-dot" }]);
+    expect(() => verifyRadicalMarks(molecule, inserted.pages[0]!.objects)).not.toThrow();
+  });
+
+  it("defers the dots for a caller that resizes first, then places them once and records any warning once", () => {
+    const document = createEmptyDocument();
+    const page = document.pages[0]!;
+    const input = pastedStructureDepictionFromMolfile(carbeneMolfile, { radicals: true });
+    const deferred = insertSmilesMolecule(document, { x: 200, y: 200 }, input, "C[C]C", { deferRadicalDots: true });
+    const molecule = deferred.pages[0]!.objects[0] as MoleculeObject;
+    expect(deferred.pages[0]!.objects).toEqual([molecule]);
+    expect(molecule.compatibility?.warnings.map(warning => warning.code)).not.toContain("smiles.radical_mark_default_placement");
+    const resized = applyMoleculeTargetBondLength(deferred, [molecule.id], 60);
+    const placed = placeRadicalDotsForMolecule(resized, molecule.id);
+    expect(placed.warnings).toEqual([]);
+    const [resizedMolecule, ...dots] = placed.document.pages[0]!.objects as [MoleculeObject, ...ElectronMarkObject[]];
+    expect(dots.map(dot => dot.id)).toEqual([1, 2].map(i => `${molecule.id}_a1_radical_${i}`));
+    expect(() => verifyRadicalMarks(resizedMolecule, placed.document.pages[0]!.objects)).not.toThrow();
+    // Beside the resized atom, no farther than its open bond-growth slot one 60 px bond away.
+    const centre = transformPointForObject(resizedMolecule, resizedMolecule.atoms[1]!);
+    for (const dot of dots) expect(Math.hypot(dot.x + 9 - centre.x, dot.y + 9 - centre.y)).toBeLessThanOrEqual(60 + 1e-6);
+    // Placing again adds nothing: every electron is carried.
+    expect(placeRadicalDotsForMolecule(placed.document, molecule.id).document).toBe(placed.document);
+
+    // A page too small for a free spot: each default placement is recorded on the molecule and returned, once.
+    const tiny = { ...page, width: 18, height: 18, layout: { ...page.layout, presetId: "custom" as const, widthPx: 18, heightPx: 18 } };
+    const small = insertSmilesMolecule({ ...document, pages: [tiny] }, { x: 9, y: 9 }, input, "C[C]C",
+      { constrainToPage: false, deferRadicalDots: true });
+    const smallPlaced = placeRadicalDotsForMolecule(small, molecule.id);
+    const recorded = (smallPlaced.document.pages[0]!.objects[0] as MoleculeObject).compatibility!.warnings
+      .filter(warning => warning.code === "smiles.radical_mark_default_placement").map(warning => warning.message);
+    expect(smallPlaced.warnings.length).toBeGreaterThan(0);
+    expect(recorded).toEqual(smallPlaced.warnings);
+  });
+
+  it("finds a radical in every form a molfile can state one", () => {
+    expect(molfileDescribesRadical(methoxylMolfile)).toBe(true);
+    expect(molfileDescribesRadical(carbeneMolfile)).toBe(true);
+    const closed = moleculeToMolfileV2000({ ...methoxyl, atoms: methoxyl.atoms.map(atom => ({ ...atom, markRadicals: undefined })) },
+      { kekuleBondOrders: new Map() }).contents;
+    expect(molfileDescribesRadical(closed)).toBe(false);
+    // V2000 atom-block charge code 4 is a doublet radical, with no M  RAD line.
+    const atomBlock = closed.replace(/^(\s+[-\d.]+\s+[-\d.]+\s+[-\d.]+ O   0)  0/m, "$1  4");
+    expect(atomBlock).not.toBe(closed);
+    expect(molfileDescribesRadical(atomBlock)).toBe(true);
+    expect(molfileDescribesRadical(methoxylMolfile.replace(/^M  RAD.*$/m, "M  RAD  1   2   1"))).toBe(true);
+    const lone = (element: string, charge = 0) => moleculeToMolfileV2000({ ...methoxyl, bonds: [],
+      atoms: [{ id: "h", element, x: 0, y: 0, formalCharge: charge }] }, { kekuleBondOrders: new Map() }).contents;
+    for (const element of ["H", "D", "T"]) expect(molfileDescribesRadical(lone(element)), element).toBe(true);
+    expect(molfileDescribesRadical(lone("H", 1))).toBe(false);
+    expect(molfileDescribesRadical(lone("C"))).toBe(false);
   });
 });

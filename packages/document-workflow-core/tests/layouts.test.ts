@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DocumentTextStyle, moleculeToMolfileV2000, nativeTextStyleFromObjectStyle, type MoleculeObject } from "@chemdraft/chem-core";
-import { moleculeInkBounds, reactionArrowHeadLengthPx,
+import { electronMarkInkBounds, moleculeInkBounds, reactionArrowHeadLengthPx,
   reactionArrowInkBounds, reactionSchemeDrawingMetrics } from "@chemdraft/layout-engine";
 
 import { estimateNativeTextLineWidth, layoutGrid, layoutReactionScheme, layoutReactionSchemeAsync, nativeTextObjectSizeForText,
@@ -61,6 +61,25 @@ describe("reaction radical dots", () => {
     ["forward", [1, 2]], ["retrosynthesis", [2, 1]]
   ] as const)("keeps dots with the %s components in visual order", (arrowKind, counts) => {
     expectDots(layoutReactionScheme({ ...options, arrowKind }), [...counts]);
+  });
+
+  it("spaces components by the dots' drawn ink, not their 18 px frames", () => {
+    // A lone dot on the right of the reactant would push the arrow out by its whole frame.
+    const layout = layoutReactionScheme(options);
+    const reactant = layout.molecules[0]!;
+    const reactantDots = layout.radicalDots.filter(mark => mark.anchor.objectId === reactant.id);
+    const ink = moleculeInkBounds(reactant);
+    const inkRight = Math.max(ink.x + ink.width, ...reactantDots.map(mark => {
+      const bounds = electronMarkInkBounds(mark);
+      return bounds.x + bounds.width;
+    }));
+    const frameRight = Math.max(ink.x + ink.width, ...reactantDots.map(mark => mark.x + mark.width));
+    const start = layout.arrow.start.point!.x;
+    const arrowInk = reactionArrowInkBounds(layout.arrow.arrowKind, layout.arrow.end.point!.x - start,
+      layout.arrow.style.strokeWidth as number);
+    expect(frameRight).toBeGreaterThan(inkRight);
+    // Equal 1.25-bond-length ink gaps, measured from the dot's ink.
+    expect(start + arrowInk.x - inkRight).toBeCloseTo(1.25 * 22, 6);
   });
 
   it("shifts the dots along with the scheme to fit the page", () => {

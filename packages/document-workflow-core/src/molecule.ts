@@ -28,7 +28,7 @@ import {
 
 import { documentDrawingDefaults, type DocumentDrawingDefaults } from "./drawingDefaults";
 import { pageConstrainedShift } from "./pageConstraint";
-import { RadicalRepresentationError, radicalDotMarksForMolecule } from "./radicalRepresentation";
+import { placeRadicalDotsForMolecule, promoteImpliedHydrogenRadicals, RadicalRepresentationError } from "./radicalRepresentation";
 
 export type NativeDoubleBondSide = NonNullable<MoleculeBond["display"]>["doubleBondSide"];
 
@@ -148,6 +148,17 @@ export interface SmilesMoleculeOptions {
   constrainToPage?: boolean;
   /** Retain perceived, unassigned E/Z from the depiction. Desktop SMILES input enables this. */
   openUnspecifiedDoubleBonds?: boolean;
+  /**
+   * The depiction carries its radicals (`pastedStructureDepictionFromMolfile(..., { radicals: true })`).
+   * A lone, neutral H, D or T then carries its implied unpaired electron as an explicit radical mark
+   * too (`promoteImpliedHydrogenRadicals`), so every radical becomes an editable dot.
+   */
+  radicals?: boolean;
+  /**
+   * `insertSmilesMolecule` only: leave the radical dots out, for a caller that resizes the molecule
+   * first and then places them once with `placeRadicalDotsForMolecule`.
+   */
+  deferRadicalDots?: boolean;
 }
 
 /**
@@ -200,7 +211,7 @@ export function createSmilesMolecule(
     warnings: []
   };
 
-  const atoms: MoleculeAtom[] = scaleParsedMolfileAtoms(
+  const scaledAtoms: MoleculeAtom[] = scaleParsedMolfileAtoms(
     pseudoGraph,
     point,
     page,
@@ -215,7 +226,7 @@ export function createSmilesMolecule(
     y: atom.y,
     formalCharge: atom.formalCharge
   }));
-  const atomIds = new Set(atoms.map((atom) => atom.id));
+  const atomIds = new Set(scaledAtoms.map((atom) => atom.id));
   const baseBonds: MoleculeBond[] = depiction.bonds
     .map((bond, index): MoleculeBond => {
       const base: MoleculeBond = {
@@ -228,6 +239,8 @@ export function createSmilesMolecule(
       return bond.wedge ? { ...base, display: { bondStyle: bond.wedge } } : base;
     })
     .filter((bond) => atomIds.has(bond.fromAtomId) && atomIds.has(bond.toAtomId));
+  // Before anything reads the atoms (stored structure, cached chemistry), so both see the final marks.
+  const atoms = options.radicals ? promoteImpliedHydrogenRadicals(scaledAtoms, baseBonds) : scaledAtoms;
 
   // Recompute each double bond's drawn side from the placed 2D geometry.
   const geometry = moleculeGeometryFromAtoms(atoms);
@@ -309,18 +322,16 @@ export function insertSmilesMolecule(
 ): ChemDraftDocument {
   const object = createSmilesMolecule(document, point, depiction, smilesText, SMILES_PASTE_SOURCE, options);
   const page = firstPage(document);
-  const { marks, warnings } = radicalDotMarksForMolecule(page, object);
-  object.compatibility?.warnings.push(...warnings.map(message => ({ code: "smiles.radical_mark_default_placement", message })));
 
-  return applyPatches(
+  const inserted = applyPatches(
     document,
     [
       { op: "addObject", pageId: page.id, object },
-      ...marks.map(mark => ({ op: "addObject" as const, pageId: page.id, object: mark })),
       { op: "setSelection", pageId: page.id, objectIds: [object.id] }
     ],
     { now: phase4Timestamp }
   );
+  return options.deferRadicalDots ? inserted : placeRadicalDotsForMolecule(inserted, object.id).document;
 }
 
 export function applyMoleculeTargetBondLength(

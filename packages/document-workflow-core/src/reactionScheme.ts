@@ -13,7 +13,7 @@ import {
   type TextObject,
   textStyleToObjectStyle
 } from "@chemdraft/chem-core";
-import { moleculeInkBounds, nativeBondOrderResolution, reactionArrowInkBounds, reactionSchemeDrawingMetrics, representativeMoleculeBondLength,
+import { electronMarkInkBounds, moleculeInkBounds, nativeBondOrderResolution, reactionArrowInkBounds, reactionSchemeDrawingMetrics, representativeMoleculeBondLength,
   type FigureStyle } from "@chemdraft/layout-engine";
 import type { ReactionAlignmentBudget, ReactionProductAligner } from "@chemdraft/rdkit-adapter/depiction";
 import { createNativeReactionArrow } from "./reactionArrows";
@@ -218,7 +218,9 @@ export function layoutReactionScheme(options: Omit<ReactionSchemeLayoutOptions, 
       ? radicalDotMarksForMolecule(page, molecule, { unbounded: true })
       : { marks: [], warnings: [] };
     warnings.push(...markWarnings);
-    return { molecule, marks, bounds: objectBounds([moleculeInkBounds(molecule), ...marks]) };
+    // Space components by the dots' drawn ink, as the molecule's own ink is measured; the 18 px
+    // frames around the dots still bound the page fit below.
+    return { molecule, marks, bounds: objectBounds([moleculeInkBounds(molecule), ...marks.map(electronMarkInkBounds)]) };
   };
   const reactants = options.reactants.map(measure);
   const measuredProducts = options.products.map(measure);
