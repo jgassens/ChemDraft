@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // A plugin write queued while a drag is held lands after the release, and must never undo the drag.
 // Ledger: queued-write-undoes-mechanism-handle-drag (owner rule 2026-12-04, decision 3).
-import { readFileSync } from "node:fs";
+
 import { act } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { applyPatch, applyPatches, type ChemDraftDocument, type DocumentObject, type DocumentPatch, type TextObject } from "@chemdraft/chem-core";
@@ -12,6 +12,7 @@ import { commitUserEditForTests } from "./testing/userEditCommit";
 import type { AssistantMcpEngine, McpBridgeRequest, McpBridgeResponse } from "./assistant/assistantMcpEngine";
 import type { DesktopPluginRuntime } from "./plugins/createPluginRuntime";
 import { deferred } from "./testSupport/deferred";
+import { readMainWindowSources } from "./testSupport/mainWindowSources";
 import { sessionDriver, type SessionHost } from "./testSupport/sessionDrivers";
 import { withSessionHost, expectHeld, expectHistory, readState } from "./testSupport/sessionAssertions";
 
@@ -1634,7 +1635,7 @@ describe("the user-edit commit for tests", () => {
   it("is not exported by the document window, and is offered only in a test build", async () => {
     const windowModule = await import("./MainWindow");
     expect(Object.keys(windowModule)).not.toContain("commitUserEditForTests");
-    const source = readFileSync("apps/desktop/src/MainWindow.tsx", "utf8");
+    const source = readMainWindowSources();
     expect(source).toMatch(/if \(import\.meta\.env\.MODE !== "test"\) return undefined;\s*return offerUserEditCommitForTests\(/);
     expect(source.match(/offerUserEditCommitForTests\(/g)).toHaveLength(1);
   });
