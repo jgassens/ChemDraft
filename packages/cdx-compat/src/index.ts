@@ -71,6 +71,7 @@ export {
 } from "./embeddedPictures";
 import { addImportedRadicalMarks } from "./importedRadicalMarks";
 import { atomObjectTagTextWarnings } from "./cdxmlAtomObjectTags";
+import { cdataContent, ChemDraftObjectTagPrefix, textContent } from "./cdxmlText";
 import { isStandardAtomRadicalMark, standardRadicalMarkPageIndex, type StandardRadicalMarkPageIndex } from "./standardRadicalMarks";
 import { equalPrintMargins, fitPageSetup, importPageSetup, pagePrintMargins, type VisiblePageSetup } from "./pageSetup";
 import {
@@ -282,7 +283,7 @@ const SupportedCdxmlEnvelopeCodecVersions: ReadonlySet<string> = new Set([
   CdxmlEnvelopeCodecVersionV1,
   CdxmlEnvelopeCodecVersion
 ]);
-export const ChemDraftObjectTagPrefix = "org.chemdraft/";
+export { ChemDraftObjectTagPrefix };
 export const ChemDraftObjectTags = {
   codecVersion: "org.chemdraft/codec-version",
   schemaVersion: "org.chemdraft/schema-version",
@@ -6890,38 +6891,6 @@ function findElements(tree: OrderedXmlTree, name: string): XmlElementView[] {
 
 function isChemDraftObjectTag(element: XmlElementView): boolean {
   return element.name === "objecttag" && element.attributes.Name?.startsWith(ChemDraftObjectTagPrefix) === true;
-}
-
-export function textContent(children: OrderedXmlTree): string {
-  return children.map((child) => {
-    const text = child["#text"];
-    // The XML parser coerces standalone numeric/boolean runs. Subscripts such as the 3 in
-    // SO3 are still text, both in atom labels and in the standalone importText path.
-    if (typeof text === "string" || typeof text === "number" || typeof text === "boolean") {
-      return String(text);
-    }
-    const cdata = cdataContent(child["#cdata"]);
-    if (cdata !== undefined) {
-      return cdata;
-    }
-    const element = elementView(child);
-    return element ? textContent(element.children) : "";
-  }).join("");
-}
-
-function cdataContent(value: unknown): string | undefined {
-  if (typeof value === "string") {
-    return value;
-  }
-  if (Array.isArray(value)) {
-    return value.map((item) => {
-      if (isRecord(item) && typeof item["#text"] === "string") {
-        return item["#text"];
-      }
-      return "";
-    }).join("");
-  }
-  return undefined;
 }
 
 // The native payload is megabytes of base64url on a large drawing, so both directions work on

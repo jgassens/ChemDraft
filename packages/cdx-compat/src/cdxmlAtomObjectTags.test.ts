@@ -26,7 +26,7 @@ function open(source: string) {
   const molecule = result.document?.pages[0]!.objects.find((object): object is MoleculeObject =>
     (object as MoleculeObject).type === "molecule");
   if (!molecule) throw new Error("no molecule imported");
-  return { warnings: result.warnings.filter((warning) => warning.code === "cdxml.atom_objecttag_text_dropped"), molecule };
+  return { warnings: result.warnings.filter((warning) => warning.code.startsWith("cdxml.atom_objecttag_text_")), molecule };
 }
 
 describe("CDXML atom object-tag text", () => {
@@ -94,17 +94,32 @@ describe("CDXML atom object-tag text", () => {
     expect(warnings[0]!.message).toContain('("II", "3+")');
   });
 
-  it("does not warn for a stereo or CIP tag on an atom whose AS the reader takes", () => {
-    const stereo = (name: string) => `<objecttag TagType="String" Name="${name}"><t><s>(R)</s></t></objecttag>`;
-    const source = `<CDXML><page id="1"><fragment id="2">
-      <n id="5" p="0 0" Element="6" AS="R">${stereo("stereo")}</n>
-      <n id="7" p="14 8" Element="6" AS="S">${stereo("CIP")}</n>
+  describe("stereo and CIP tags", () => {
+    const stereo = (name: string, label = "(R)") => `<objecttag TagType="String" Name="${name}"><t><s>${label}</s></t></objecttag>`;
+    const stereoSource = (first: string, second: string, firstAs = "R", secondAs = "S") => `<CDXML><page id="1"><fragment id="2">
+      <n id="5" p="0 0" Element="6" AS="${firstAs}">${first}</n>
+      <n id="7" p="14 8" Element="6" AS="${secondAs}">${second}</n>
       <n id="9" p="28 0" Element="8"/>
       <b id="20" B="5" E="7"/><b id="21" B="7" E="9"/>
     </fragment></page></CDXML>`;
-    expect(open(source).warnings).toEqual([]);
-    // Without an AS the tag's text is not read from anywhere else, so it is reported.
-    expect(open(cdxml(stereo("stereo"))).warnings).toHaveLength(1);
+
+    it("skips a tag whose text is the stereo label the reader regenerates from AS", () => {
+      expect(open(stereoSource(stereo("stereo", "(R)"), stereo("CIP", "(S)"))).warnings).toEqual([]);
+      expect(open(stereoSource(stereo("stereo", "R"), stereo("cip", " ( S ) "))).warnings).toEqual([]);
+    });
+
+    it("warns when the tag's text is not that label", () => {
+      const { warnings } = open(stereoSource(stereo("stereo", "(S)"), stereo("stereo", "(R)")));
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]!.message).toContain('("(S)", "(R)")');
+      const other = open(stereoSource(stereo("stereo", "unassigned, 2R,3S"), stereo("cip", "(S)")));
+      expect(other.warnings).toHaveLength(1);
+      expect(other.warnings[0]!.message).toContain('("unassigned, 2R,3S")');
+    });
+
+    it("warns when the atom has no AS to regenerate the label from", () => {
+      expect(open(cdxml(stereo("stereo"))).warnings).toHaveLength(1);
+    });
   });
 
   it("does not warn for ChemDraft's own envelope tags", () => {
@@ -120,13 +135,29 @@ describe("CDXML atom object-tag text", () => {
         <b id="22" B="21" E="20"/><b id="26" B="25" E="21"/></fragment><t><s>OMe</s></t></n>
       <b id="4" B="3" E="9"/></fragment></page></CDXML>`;
 
-    it("checks an expanded abbreviation's own node and says its source is kept", () => {
+    it("checks an expanded abbreviation's own node and says its source is kept, under its own code", () => {
       const { warnings, molecule } = open(expanded(text("III")));
       expect(warnings).toHaveLength(1);
       expect(warnings[0]).toMatchObject({ sourceObjectId: molecule.id });
       expect(warnings[0]!.atomIds ?? []).not.toEqual([]);
-      expect(warnings[0]!.message).toBe('CDXML atom 9 carries object-tag text ("III") that ChemDraft does not show; the source node is kept and written back on export.');
+      expect(warnings[0]!.code).toBe("cdxml.atom_objecttag_text_not_shown");
+      expect(warnings[0]!.message).toBe('CDXML atom 9 carries object-tag text ("III") that ChemDraft does not show; the source node is kept in the ChemDraft document.');
       expect(warnings[0]!.message).not.toContain("dropped");
+      expect(warnings[0]!.message).not.toContain("written back");
+    });
+
+    it("says the same for an expanded abbreviation without label text, whose source is never restored", () => {
+      const { warnings } = open(expanded(text("III")).replace("<t><s>OMe</s></t>", ""));
+      expect(warnings.map((warning) => [warning.code, warning.message])).toEqual([
+        ["cdxml.atom_objecttag_text_not_shown", 'CDXML atom 9 carries object-tag text ("III") that ChemDraft does not show; the source node is kept in the ChemDraft document.']
+      ]);
+    });
+
+    it("words several kept source nodes in the plural", () => {
+      const second = '<n id="30" p="130 140" NodeType="Fragment">' + text("II") + '<fragment id="39"><n id="41" p="150 140"/><n id="40" p="170 140" Element="8"/><n id="45" p="120 140" NodeType="ExternalConnectionPoint"/><b id="42" B="41" E="40"/><b id="46" B="45" E="41"/></fragment><t><s>OMe</s></t></n><b id="31" B="3" E="30"/>';
+      const { warnings } = open(expanded(text("III")).replace("</fragment></page>", `${second}</fragment></page>`));
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]!.message).toBe('CDXML atoms 9, 30 carry object-tag text ("III", "II") that ChemDraft does not show; the source nodes are kept in the ChemDraft document.');
     });
 
     it("keeps dropped and kept text in separate warnings", () => {
@@ -134,8 +165,9 @@ describe("CDXML atom object-tag text", () => {
       const { warnings } = open(source);
       expect(warnings.map((warning) => warning.message)).toEqual([
         'CDXML atom 3 carries object-tag text ("II") that ChemDraft does not import; it was dropped.',
-        'CDXML atom 9 carries object-tag text ("III") that ChemDraft does not show; the source node is kept and written back on export.'
+        'CDXML atom 9 carries object-tag text ("III") that ChemDraft does not show; the source node is kept in the ChemDraft document.'
       ]);
+      expect(warnings.map((warning) => warning.code)).toEqual(["cdxml.atom_objecttag_text_dropped", "cdxml.atom_objecttag_text_not_shown"]);
     });
   });
 });
