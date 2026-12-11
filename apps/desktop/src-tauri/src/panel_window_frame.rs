@@ -175,14 +175,16 @@ impl Frame {
     }
 
     fn clamped(&self, area: ScreenRect) -> Self {
-        let width = self.width.clamp(MIN_WIDTH, area.width);
-        let height = self.height.clamp(MIN_HEIGHT, area.height);
-        Self {
-            x: self.x.clamp(area.x, area.x + (area.width - width)),
-            y: self.y.clamp(area.y, area.y + (area.height - height)),
-            width,
-            height,
-            ..self.clone()
+        let frame = ScreenRect::new(self.x, self.y, self.width, self.height);
+        match fit_frame_in_work_area(frame, area, (MIN_WIDTH, MIN_HEIGHT)) {
+            Some(fitted) => Self {
+                x: fitted.x,
+                y: fitted.y,
+                width: fitted.width,
+                height: fitted.height,
+                ..self.clone()
+            },
+            None => self.clone(),
         }
     }
 
@@ -375,11 +377,115 @@ pub(super) fn toolset_position_in_work_area(
     if area.contains_grip_rail(position.x, position.y) {
         return position;
     }
-    // Pin oversized palettes to the top-left of the work area.
-    ToolsetWindowPosition {
-        x: position.x.min(area.x + area.width - width).max(area.x),
-        y: position.y.min(area.y + area.height - height).max(area.y),
+    // Pin oversized palettes to the top-left of the work area. A fixed palette keeps its natural
+    // size (owner decision, 1.2.3), so its own size is the minimum.
+    let frame = ScreenRect::new(position.x, position.y, width, height);
+    match fit_frame_in_work_area(frame, area, (width, height)) {
+        Some(fitted) => ToolsetWindowPosition {
+            x: fitted.x,
+            y: fitted.y,
+        },
+        None => position,
     }
+}
+
+/// Keep a window frame inside its monitor's work area (the screen without the taskbar, Dock and
+/// menu bar), the one rule panels, toolbars, inspectors, dialogs and the document window share.
+///
+/// Size first, then position, on each axis: the size is capped at the work area's extent and then
+/// raised to `min_size`. A frame that now fits is moved just far enough to lie inside the work area;
+/// one still larger than it starts at the work area's start edge (left, top), so its title bar, grip
+/// rail and close control stay on screen while its far end runs past.
+///
+/// `frame`, `area` and `min_size` are all in one monitor's logical units; convert the result to
+/// physical pixels afterwards with that same monitor's scale. `None` when an input is not finite, a
+/// minimum is negative, or the work area has no width or height.
+pub(super) fn fit_frame_in_work_area(
+    frame: ScreenRect,
+    area: ScreenRect,
+    min_size: (f64, f64),
+) -> Option<ScreenRect> {
+    let finite = [
+        frame.x,
+        frame.y,
+        frame.width,
+        frame.height,
+        area.x,
+        area.y,
+        area.width,
+        area.height,
+        min_size.0,
+        min_size.1,
+    ]
+    .iter()
+    .all(|n| n.is_finite());
+    if !finite || min_size.0 < 0.0 || min_size.1 < 0.0 || area.width <= 0.0 || area.height <= 0.0 {
+        return None;
+    }
+    let (x, width) = fit_axis(frame.x, frame.width, area.x, area.width, min_size.0);
+    let (y, height) = fit_axis(frame.y, frame.height, area.y, area.height, min_size.1);
+    Some(ScreenRect::new(x, y, width, height))
+}
+
+/// One axis of [`fit_frame_in_work_area`]: the fitted start and size.
+fn fit_axis(start: f64, size: f64, area_start: f64, area_size: f64, minimum: f64) -> (f64, f64) {
+    let size = size.min(area_size).max(minimum);
+    let start = if size <= area_size {
+        start.clamp(area_start, area_start + (area_size - size))
+    } else {
+        area_start
+    };
+    (start, size)
+}
+
+/// The document window's normal frame on `area` (its monitor's logical work area): the `saved`
+/// frame, or without one the `default_content` size centered on the work area, fitted with
+/// [`fit_frame_in_work_area`] so the window, title bar included, starts inside the work area.
+///
+/// Frames in and out are the outer top-left plus the content size, in logical points, the form
+/// `set_position`/`set_size` take and the saved frame keeps. `insets` are the window's visible-frame
+/// insets (left, top, right, bottom; `VisibleFrameInsets` in monitor_query.rs): placed at (x, y)
+/// with content (w, h), the visible frame spans `x + left .. x + left + w + right` and
+/// `y + top .. y + top + h + bottom`. It is the visible frame that is fitted, with `min_content`
+/// plus the insets as its minimum. `None` when an input cannot be fitted.
+#[cfg(any(not(target_os = "linux"), test))]
+pub(super) fn document_window_frame(
+    saved: Option<ScreenRect>,
+    default_content: (f64, f64),
+    min_content: (f64, f64),
+    insets: (f64, f64, f64, f64),
+    area: ScreenRect,
+) -> Option<ScreenRect> {
+    let (left, top, right, bottom) = insets;
+    if ![left, top, right, bottom].iter().all(|n| n.is_finite()) {
+        return None;
+    }
+    let visible = match saved {
+        Some(frame) => ScreenRect::new(
+            frame.x + left,
+            frame.y + top,
+            frame.width + right,
+            frame.height + bottom,
+        ),
+        None => {
+            let width = default_content.0 + right;
+            let height = default_content.1 + bottom;
+            ScreenRect::new(
+                area.x + (area.width - width) / 2.0,
+                area.y + (area.height - height) / 2.0,
+                width,
+                height,
+            )
+        }
+    };
+    let minimum = (min_content.0 + right, min_content.1 + bottom);
+    let fitted = fit_frame_in_work_area(visible, area, minimum)?;
+    Some(ScreenRect::new(
+        fitted.x - left,
+        fitted.y - top,
+        fitted.width - right,
+        fitted.height - bottom,
+    ))
 }
 
 #[cfg(test)]
@@ -822,5 +928,189 @@ mod tests {
             serde_json::from_str(&serde_json::to_string(&layout).unwrap()).unwrap();
         assert_eq!(decoded.plugin_panels["panel.nmr.carbon"], frame(&m));
         assert_eq!(decoded.plugin_panels["panel.nmr.proton"], other);
+    }
+
+    fn rect(x: f64, y: f64, width: f64, height: f64) -> ScreenRect {
+        ScreenRect::new(x, y, width, height)
+    }
+
+    #[test]
+    fn work_area_fit_moves_a_frame_above_a_bottom_taskbar() {
+        assert_eq!(
+            fit_frame_in_work_area(
+                rect(100.0, 900.0, 800.0, 600.0),
+                rect(0.0, 0.0, 1920.0, 1032.0),
+                (280.0, 200.0),
+            ),
+            Some(rect(100.0, 432.0, 800.0, 600.0))
+        );
+    }
+
+    #[test]
+    fn work_area_fit_moves_a_frame_right_of_a_left_taskbar() {
+        assert_eq!(
+            fit_frame_in_work_area(
+                rect(0.0, 100.0, 800.0, 600.0),
+                rect(48.0, 0.0, 1872.0, 1080.0),
+                (280.0, 200.0),
+            ),
+            Some(rect(48.0, 100.0, 800.0, 600.0))
+        );
+    }
+
+    #[test]
+    fn work_area_fit_moves_a_frame_below_a_top_taskbar() {
+        assert_eq!(
+            fit_frame_in_work_area(
+                rect(100.0, 0.0, 800.0, 600.0),
+                rect(0.0, 48.0, 1920.0, 1032.0),
+                (280.0, 200.0),
+            ),
+            Some(rect(100.0, 48.0, 800.0, 600.0))
+        );
+    }
+
+    #[test]
+    fn work_area_fit_shrinks_a_frame_larger_than_the_work_area() {
+        assert_eq!(
+            fit_frame_in_work_area(
+                rect(-11.0, -37.0, 2000.0, 1100.0),
+                rect(0.0, 0.0, 1920.0, 1032.0),
+                (900.0, 640.0),
+            ),
+            Some(rect(0.0, 0.0, 1920.0, 1032.0))
+        );
+    }
+
+    #[test]
+    fn work_area_fit_pins_the_top_left_when_the_minimum_does_not_fit() {
+        // The minimum height (640) is taller than the work area (613): the frame keeps its
+        // minimum and starts at the work area's top, so its title bar stays on screen.
+        assert_eq!(
+            fit_frame_in_work_area(
+                rect(-11.0, -37.0, 1462.0, 675.0),
+                rect(0.0, 0.0, 1440.0, 613.0),
+                (900.0, 640.0),
+            ),
+            Some(rect(0.0, 0.0, 1440.0, 640.0))
+        );
+    }
+
+    #[test]
+    fn work_area_fit_never_shrinks_a_toolbar_below_its_natural_size() {
+        // Display 200%: the Main toolbar at Text 100, 125 and 150%. A fixed toolbar keeps its
+        // natural width (owner decision, 1.2.3); one wider than the work area starts at its left.
+        let area = rect(0.0, 0.0, 1652.0, 989.0);
+        for (width, x) in [(1307.0, 200.0), (1634.0, 18.0), (1961.0, 0.0)] {
+            assert_eq!(
+                fit_frame_in_work_area(rect(200.0, 900.0, width, 47.0), area, (width, 47.0)),
+                Some(rect(x, 900.0, width, 47.0)),
+                "toolbar width {width}"
+            );
+        }
+    }
+
+    #[test]
+    fn work_area_fit_handles_a_monitor_left_of_the_primary() {
+        assert_eq!(
+            fit_frame_in_work_area(
+                rect(-2000.0, 500.0, 800.0, 600.0),
+                rect(-1920.0, 0.0, 1920.0, 1040.0),
+                (280.0, 200.0),
+            ),
+            Some(rect(-1920.0, 440.0, 800.0, 600.0))
+        );
+    }
+
+    #[test]
+    fn work_area_fit_refuses_non_finite_input() {
+        let frame = rect(100.0, 100.0, 800.0, 600.0);
+        let area = rect(0.0, 0.0, 1920.0, 1032.0);
+        let min = (280.0, 200.0);
+        assert_eq!(fit_frame_in_work_area(frame, area, min), Some(frame));
+        assert_eq!(
+            fit_frame_in_work_area(rect(f64::NAN, 100.0, 800.0, 600.0), area, min),
+            None
+        );
+        assert_eq!(
+            fit_frame_in_work_area(frame, rect(0.0, f64::NAN, 1920.0, 1032.0), min),
+            None
+        );
+        assert_eq!(fit_frame_in_work_area(frame, area, (f64::NAN, 200.0)), None);
+        assert_eq!(
+            fit_frame_in_work_area(frame, area, (280.0, f64::INFINITY)),
+            None
+        );
+        assert_eq!(fit_frame_in_work_area(frame, area, (-1.0, 200.0)), None);
+        assert_eq!(
+            fit_frame_in_work_area(frame, rect(0.0, 0.0, 0.0, 1032.0), min),
+            None
+        );
+        assert_eq!(
+            fit_frame_in_work_area(frame, rect(0.0, 0.0, 1920.0, -1.0), min),
+            None
+        );
+    }
+
+    // Windows document window insets: left, top, right, bottom of the visible frame.
+    const DOCUMENT_INSETS: (f64, f64, f64, f64) = (7.0, 0.0, 2.0, 32.0);
+    const DOCUMENT_DEFAULT: (f64, f64) = (1280.0, 820.0);
+    const DOCUMENT_MIN: (f64, f64) = (900.0, 640.0);
+
+    #[test]
+    fn document_window_frame_centers_the_default_size_in_the_work_area() {
+        assert_eq!(
+            document_window_frame(
+                None,
+                DOCUMENT_DEFAULT,
+                DOCUMENT_MIN,
+                DOCUMENT_INSETS,
+                rect(0.0, 0.0, 1440.0, 613.0),
+            ),
+            Some(rect(72.0, 0.0, 1280.0, 640.0))
+        );
+    }
+
+    #[test]
+    fn document_window_frame_shrinks_a_saved_frame_larger_than_the_screen() {
+        assert_eq!(
+            document_window_frame(
+                Some(rect(-11.0, -37.0, 1448.0, 640.0)),
+                DOCUMENT_DEFAULT,
+                DOCUMENT_MIN,
+                DOCUMENT_INSETS,
+                rect(0.0, 0.0, 1440.0, 613.0),
+            ),
+            Some(rect(-7.0, 0.0, 1438.0, 640.0))
+        );
+    }
+
+    #[test]
+    fn document_window_frame_keeps_a_saved_frame_that_fits() {
+        let saved = rect(100.0, 100.0, 1280.0, 820.0);
+        assert_eq!(
+            document_window_frame(
+                Some(saved),
+                DOCUMENT_DEFAULT,
+                DOCUMENT_MIN,
+                DOCUMENT_INSETS,
+                rect(0.0, 0.0, 1920.0, 1032.0),
+            ),
+            Some(saved)
+        );
+    }
+
+    #[test]
+    fn document_window_frame_moves_below_a_top_taskbar() {
+        assert_eq!(
+            document_window_frame(
+                Some(rect(100.0, 0.0, 1280.0, 820.0)),
+                DOCUMENT_DEFAULT,
+                DOCUMENT_MIN,
+                DOCUMENT_INSETS,
+                rect(0.0, 48.0, 1920.0, 1032.0),
+            ),
+            Some(rect(100.0, 48.0, 1280.0, 820.0))
+        );
     }
 }

@@ -3342,13 +3342,14 @@ impl WorkArea {
     }
     fn clamp(&self, x: f64, y: f64, width: f64, height: f64) -> (f64, f64) {
         // Keep the entire title bar reachable; also keep the whole dialog in the work area if it fits.
-        (
-            x.clamp(self.x, self.x + (self.width - width).max(0.0)),
-            y.clamp(
-                self.y,
-                self.y + (self.height - height.min(self.height)).max(0.0),
-            ),
-        )
+        match super::panel_window_frame::fit_frame_in_work_area(
+            super::ScreenRect::new(x, y, width, height),
+            super::ScreenRect::new(self.x, self.y, self.width, self.height),
+            (width, height),
+        ) {
+            Some(fitted) => (fitted.x, fitted.y),
+            None => (x, y),
+        }
     }
 }
 fn restorable_position<'a>(

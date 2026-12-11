@@ -399,6 +399,14 @@ pub(crate) struct VisibleFrameInsets {
     bottom: f64,
 }
 
+impl VisibleFrameInsets {
+    /// The four insets as (left, top, right, bottom), the order `document_window_frame` takes.
+    #[cfg(not(target_os = "linux"))]
+    pub(crate) fn sides(self) -> (f64, f64, f64, f64) {
+        (self.left, self.top, self.right, self.bottom)
+    }
+}
+
 /// A rectangle in physical desktop pixels, right and bottom exclusive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct PhysicalRect {

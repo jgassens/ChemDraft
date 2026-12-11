@@ -1428,6 +1428,11 @@ struct MainWindowGeometry {
 /// Logical points of title bar that must remain on a monitor for the window to stay grabbable.
 const MAIN_WINDOW_TITLE_GRAB_PT: f64 = 22.0;
 
+/// The document window's content size on first launch, in logical points (also tauri.conf.json).
+const DOCUMENT_WINDOW_DEFAULT_CONTENT: (f64, f64) = (1280.0, 820.0);
+/// The document window's minimum content size, in logical points (also tauri.conf.json).
+const DOCUMENT_WINDOW_MIN_CONTENT: (f64, f64) = (900.0, 640.0);
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(target_os = "linux")]
@@ -2450,7 +2455,7 @@ fn ensure_main_window_visible<R: Runtime>(app: &tauri::AppHandle<R>) -> Result<(
                     errors,
                 ),
                 MainWindowFrameAction::Center => {
-                    errors.record("center", window.center());
+                    center_main_window(&window, None, errors, "center");
                     false
                 }
             }
@@ -2945,8 +2950,11 @@ fn create_main_window<R: Runtime>(
 
     let window = WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::App("/".into()))
         .title(&title)
-        .inner_size(1280.0, 820.0)
-        .min_inner_size(900.0, 640.0)
+        .inner_size(
+            DOCUMENT_WINDOW_DEFAULT_CONTENT.0,
+            DOCUMENT_WINDOW_DEFAULT_CONTENT.1,
+        )
+        .min_inner_size(DOCUMENT_WINDOW_MIN_CONTENT.0, DOCUMENT_WINDOW_MIN_CONTENT.1)
         .resizable(true)
         .accept_first_mouse(true)
         // Match the config window: ensure_main_window_visible places it before revealing it.
@@ -12977,13 +12985,18 @@ fn inspector_frame_in_work_area(
     size: (f64, f64),
     area: ScreenRect,
 ) -> (ToolsetWindowPosition, f64, f64) {
-    let width = size.0.min(area.width);
-    let height = size.1.min(area.height);
-    let position = ToolsetWindowPosition {
-        x: position.x.clamp(area.x, area.x + (area.width - width)),
-        y: position.y.clamp(area.y, area.y + (area.height - height)),
-    };
-    (position, width, height)
+    let frame = ScreenRect::new(position.x, position.y, size.0, size.1);
+    match panel_window_frame::fit_frame_in_work_area(frame, area, (0.0, 0.0)) {
+        Some(fitted) => (
+            ToolsetWindowPosition {
+                x: fitted.x,
+                y: fitted.y,
+            },
+            fitted.width,
+            fitted.height,
+        ),
+        None => (position, size.0, size.1),
+    }
 }
 
 /// Pull a palette back onto an attached monitor. Scrolling inspectors need the full viewport
@@ -14351,20 +14364,31 @@ fn restore_main_window_geometry<R: Runtime>(
     for step in main_window_restore_steps(reachable, geometry.maximized) {
         match step {
             MainWindowRestoreStep::Frame => {
+                // The saved frame fitted to its monitor's work area (macOS and Windows); as saved
+                // when it cannot be fitted.
+                let frame =
+                    fitted_main_window_frame(window, Some(geometry), Some(geometry)).unwrap_or(
+                        ScreenRect::new(geometry.x, geometry.y, geometry.width, geometry.height),
+                    );
                 let positioned = errors.record(
                     "restore position",
-                    window.set_position(tauri::LogicalPosition::new(geometry.x, geometry.y)),
+                    window.set_position(tauri::LogicalPosition::new(frame.x, frame.y)),
                 );
                 let sized = errors.record(
                     "restore size",
-                    window.set_size(tauri::LogicalSize::new(geometry.width, geometry.height)),
+                    window.set_size(tauri::LogicalSize::new(frame.width, frame.height)),
                 );
                 if positioned.is_none() || sized.is_none() {
-                    errors.record("center after restore failure", window.center());
+                    center_main_window(
+                        window,
+                        Some(geometry),
+                        errors,
+                        "center after restore failure",
+                    );
                 }
             }
             MainWindowRestoreStep::Center => {
-                errors.record("center saved frame", window.center());
+                center_main_window(window, Some(geometry), errors, "center saved frame");
             }
             MainWindowRestoreStep::Maximize => return true,
         }
@@ -14386,25 +14410,112 @@ fn main_window_geometry_reachable<R: Runtime>(
     if monitors.is_empty() {
         return true;
     }
-    monitors.iter().any(|monitor| {
-        let scale_factor = monitor.scale_factor();
-        let scale_factor = if scale_factor.is_finite() && scale_factor > 0.0 {
-            scale_factor
-        } else {
-            1.0
-        };
-        let position = monitor.position();
-        let size = monitor.size();
-        let min_x = position.x as f64 / scale_factor;
-        let min_y = position.y as f64 / scale_factor;
-        title_bar_reachable_in_monitor(
-            geometry,
-            min_x,
-            min_y,
-            min_x + size.width as f64 / scale_factor,
-            min_y + size.height as f64 / scale_factor,
-        )
-    })
+    monitors
+        .iter()
+        .any(|monitor| main_window_title_on_monitor(monitor, geometry))
+}
+
+/// Whether the saved frame's title-bar strip lies on `monitor`'s whole bounds, in that monitor's
+/// own logical space.
+fn main_window_title_on_monitor(monitor: &tauri::Monitor, geometry: &MainWindowGeometry) -> bool {
+    let scale_factor = monitor.scale_factor();
+    let scale_factor = if scale_factor.is_finite() && scale_factor > 0.0 {
+        scale_factor
+    } else {
+        1.0
+    };
+    let position = monitor.position();
+    let size = monitor.size();
+    let min_x = position.x as f64 / scale_factor;
+    let min_y = position.y as f64 / scale_factor;
+    title_bar_reachable_in_monitor(
+        geometry,
+        min_x,
+        min_y,
+        min_x + size.width as f64 / scale_factor,
+        min_y + size.height as f64 / scale_factor,
+    )
+}
+
+/// The monitor the document window is placed on: the one whose whole bounds hold the saved title
+/// bar (the sibling of [`main_window_geometry_reachable`]), else the window's current monitor, else
+/// the primary. Never chosen by the window's own current scale.
+#[cfg(not(target_os = "linux"))]
+fn main_window_target_monitor<R: Runtime>(
+    window: &tauri::WebviewWindow<R>,
+    geometry: Option<&MainWindowGeometry>,
+) -> Option<tauri::Monitor> {
+    let saved = geometry.and_then(|geometry| {
+        monitor_query::available_monitors(window.app_handle())
+            .ok()?
+            .into_iter()
+            .find(|monitor| main_window_title_on_monitor(monitor, geometry))
+    });
+    saved
+        .or_else(|| monitor_query::current_monitor(window).ok().flatten())
+        .or_else(|| {
+            monitor_query::primary_monitor(window.app_handle())
+                .ok()
+                .flatten()
+        })
+}
+
+/// The document window's normal frame (outer top-left and content size, logical points) fitted to
+/// its monitor's work area by `panel_window_frame::document_window_frame`: `frame`, or the default
+/// size centered when `None`. `monitor_hint` is the saved frame that picks the monitor. `None` when
+/// no monitor can be read or the frame cannot be fitted; the caller then places it as before.
+#[cfg(not(target_os = "linux"))]
+fn fitted_main_window_frame<R: Runtime>(
+    window: &tauri::WebviewWindow<R>,
+    frame: Option<&MainWindowGeometry>,
+    monitor_hint: Option<&MainWindowGeometry>,
+) -> Option<ScreenRect> {
+    let monitor = main_window_target_monitor(window, monitor_hint)?;
+    let insets = monitor_query::window_visible_frame(window)
+        .map(monitor_query::VisibleFrameInsets::sides)
+        .unwrap_or((0.0, 0.0, 0.0, 0.0));
+    panel_window_frame::document_window_frame(
+        frame.map(|frame| ScreenRect::new(frame.x, frame.y, frame.width, frame.height)),
+        DOCUMENT_WINDOW_DEFAULT_CONTENT,
+        DOCUMENT_WINDOW_MIN_CONTENT,
+        insets,
+        monitor_logical_work_area(&monitor),
+    )
+}
+
+/// Linux keeps the frame as saved and the window manager's centering.
+#[cfg(target_os = "linux")]
+fn fitted_main_window_frame<R: Runtime>(
+    _window: &tauri::WebviewWindow<R>,
+    _frame: Option<&MainWindowGeometry>,
+    _monitor_hint: Option<&MainWindowGeometry>,
+) -> Option<ScreenRect> {
+    None
+}
+
+/// Center the document window: on macOS and Windows the default size fitted to the work area of
+/// the monitor `monitor_hint` (a saved frame) picks; `window.center()` on Linux, without a readable
+/// monitor, or when placing the fitted frame fails. `step` names it in the setup errors.
+fn center_main_window<R: Runtime>(
+    window: &tauri::WebviewWindow<R>,
+    monitor_hint: Option<&MainWindowGeometry>,
+    errors: &mut main_window_placement::SetupErrors,
+    step: &str,
+) {
+    if let Some(frame) = fitted_main_window_frame(window, None, monitor_hint) {
+        let positioned = errors.record(
+            step,
+            window.set_position(tauri::LogicalPosition::new(frame.x, frame.y)),
+        );
+        let sized = errors.record(
+            step,
+            window.set_size(tauri::LogicalSize::new(frame.width, frame.height)),
+        );
+        if positioned.is_some() && sized.is_some() {
+            return;
+        }
+    }
+    errors.record(step, window.center());
 }
 
 fn title_bar_reachable_in_monitor(
