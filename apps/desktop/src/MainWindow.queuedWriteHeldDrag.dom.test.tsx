@@ -4,10 +4,11 @@
 import { readFileSync } from "node:fs";
 import { act } from "react";
 import { describe, expect, it, vi } from "vitest";
-import { applyPatches, type ChemDraftDocument, type DocumentObject, type DocumentPatch, type TextObject } from "@chemdraft/chem-core";
+import { applyPatch, applyPatches, type ChemDraftDocument, type DocumentObject, type DocumentPatch, type TextObject } from "@chemdraft/chem-core";
 import { AssistantCapabilityPermissions, PluginApiVersion, SharedAssistantToolPermission, type PluginAssistantToolResult,
   type PluginCommandContext, type PluginRequestResult } from "@chemdraft/plugin-api";
 import { queuedWriteTargetChangedMessage } from "@chemdraft/plugin-host";
+import { commitUserEditForTests } from "./testing/userEditCommit";
 import type { AssistantMcpEngine, McpBridgeRequest, McpBridgeResponse } from "./assistant/assistantMcpEngine";
 import type { DesktopPluginRuntime } from "./plugins/createPluginRuntime";
 import { deferred } from "./testSupport/deferred";
@@ -1503,6 +1504,38 @@ describe("typing in an open text editor is the user's edit as each key lands", (
       // Nothing was written: the keystrokes stay, in the document and in the open editor.
       expect(noteIn(host.document())!.text).toBe("note 12");
       expect(editor()?.value).toBe("note 12");
+    });
+  });
+});
+
+// Round 6, item 5: stacking order. A user's restack (Bring to Front) logs the object it moved, and a plugin's
+// setObjectOrder acts on every object it names, so a setObjectOrder restoring the order the plugin read is refused.
+describe("a restack after the plugin read the page", () => {
+  it("refuses a setObjectOrder that would put back the order the plugin read", async () => {
+    const driver = sessionDriver("mechanism-handle");
+    const start = arrowWithNote();
+    const pageId = start.pages[0]!.id;
+    const document = applyPatches(start, [{ op: "setSelection", pageId, objectIds: start.pages[0]!.objects.map(object => object.id) }]);
+    await withSessionHost({ document, platform: "macos", tool: driver.tool }, async host => {
+      const doc0 = readState(host).document;
+      const molecule = objectIn(doc0, "molecule");
+      const reader = await startReader();
+      const readOrder = reader.read.pages[0]!.objects.map(object => object.id);
+      expect(readOrder[0]).toBe(molecule.id);
+      // The user brings the molecule to the front (its own Undo entry).
+      await act(async () => {
+        expect(commitUserEditForTests(applyPatch(doc0, { op: "reorderObject", objectId: molecule.id, placement: "front" }),
+          "Bring to Front")).toBe(true);
+      });
+      const restacked = host.document();
+      expect(restacked.pages[0]!.objects.map(object => object.id).at(-1)).toBe(molecule.id);
+
+      await reader.write(() => ({ op: "setObjectOrder", pageId, objectIds: readOrder }));
+      expect(reader.pending.failure).toBeInstanceOf(Error);
+      expect(failureText(reader.pending)).toBe(queuedWriteTargetChangedMessage(molecule.id, restacked));
+      expect(host.document()).toEqual(restacked);
+      const { stacks } = await expectHistory(host, { past: 1, future: 0 });
+      expect(stacks.past).toEqual([doc0]);
     });
   });
 });
