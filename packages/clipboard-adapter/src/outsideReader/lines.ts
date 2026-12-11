@@ -7,9 +7,18 @@ export function splitOutsideLines(text: string): string[] {
   return text.split("\n");
 }
 
-/** A line as messages quote it: trailing whitespace removed, leading whitespace kept. */
+/** The most characters of a line a message quotes. */
+export const QUOTE_LIMIT = 80;
+
+/**
+ * A line as messages quote it: trailing whitespace removed, leading whitespace kept; a line longer
+ * than QUOTE_LIMIT is cut there, with an ellipsis and its length. Linear in the line's length.
+ */
 export function quoteLine(raw: string): string {
-  return raw.replace(/\s+$/, "");
+  let end = raw.length;
+  while (end > 0 && /\s/.test(raw[end - 1]!)) end -= 1;
+  if (end <= QUOTE_LIMIT) return raw.slice(0, end);
+  return `${raw.slice(0, QUOTE_LIMIT)}… (${end} characters)`;
 }
 
 /** `M  V30` at column 1, followed by a space, a tab or the end of the line. */
