@@ -13594,7 +13594,9 @@ fn toolset_frame_state_is_transient(palette_minimized: bool, document_minimized:
 fn visible_toolset_physical_position<R: Runtime>(
     window: &tauri::Window<R>,
 ) -> Option<tauri::PhysicalPosition<i32>> {
-    if !toolset_frame_is_shown(window) {
+    if !window.is_visible().unwrap_or(false)
+        || toolset_frame_is_transient(window.app_handle(), window)
+    {
         return None;
     }
     window.outer_position().ok()
