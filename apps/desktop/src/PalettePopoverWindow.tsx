@@ -426,7 +426,7 @@ export function PalettePopoverWindow({
         const placed = await area;
         if (!holdsPlacement()) return;
         const position = await popoverPosition(anchor, size, pageRatio, placed);
-        if (holdsPlacement()) await setCurrentWindowLogicalPosition(position);
+        if (holdsPlacement()) await setCurrentWindowLogicalPosition(position, toolsetId);
       })().catch(() => undefined).finally(() => { if (isCurrent()) resetScroll(); });
       // Published at once: a reveal this placement superseded waits for it before showing.
       resizePlacementRef.current = { generation: placement, content: opening, done };
@@ -567,7 +567,7 @@ export function PalettePopoverWindow({
           const position = await popoverPosition(anchor, cssSize, pageRatio, placed)
             .catch(() => ({ x: anchor.x, y: anchor.y }));
           if (placing()) {
-            await setCurrentWindowLogicalPosition(position).catch(() => undefined);
+            await setCurrentWindowLogicalPosition(position, toolsetId).catch(() => undefined);
           }
         }
       }
