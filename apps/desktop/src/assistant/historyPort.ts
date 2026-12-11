@@ -34,6 +34,9 @@ export interface AssistantHistoryPort {
   commitRequest?(tabId: string, after: ChemDraftDocument, label: string, amend: boolean,
     assertFinalDocument: (document: ChemDraftDocument) => void): void;
   select(tabId: string, objectIds: readonly string[], label: string): void;
+  /** True while the user types an atom label in the document window: the request's end leaves the
+   *  selection to the label editor instead of selecting what the request touched. */
+  atomLabelEditOpen?(): boolean;
   onUserEdit(listener: (tabId: string) => void): () => void;
   undo(tabId: string, expected: ChemDraftDocument): boolean;
 }

@@ -326,56 +326,77 @@ describe.each(["macos", "windows"] as const)("refused charged atom labels (%s)",
     expect(molecule(0)).toEqual(after);
   });
 
-  /** Another edit sets the edited atom's charge while its label editor stays open: an accepted plugin proposal. */
-  async function setChargeOutside(index: number, formalCharge: number) {
+  const LABEL_EDIT_REFUSAL = "Outside Charge Test: finish or cancel the label you are typing, then try again.";
+
+  /** Another edit's charge on an atom: a plugin proposal, made from the document as it is now. */
+  async function proposeChargeOutside(index: number, formalCharge: number) {
     // The proposal's chemistry is verified on a worker, on real time.
     vi.useRealTimers();
     const object = molecule(index);
     Object.assign(outsideCharge, { objectId: object.id, atomId: object.atoms[0]!.id, formalCharge, proposalId: "" });
     await act(async () => { await window.__CHEMDRAFT_AGENT__!.command("plugin.outsideCharge.set"); });
     await act(async () => { await vi.waitFor(() => expect(outsideCharge.proposalId).not.toBe(""), { timeout: 5000 }); });
+    return outsideCharge.proposalId;
+  }
+
+  /** The user accepts the proposal, as the review window does. */
+  async function acceptOutside(proposalId: string) {
     await act(async () => { window.dispatchEvent(new CustomEvent(ANALYSIS_WINDOW_ACTION_EVENT, {
-      detail: { kind: "acceptPluginProposal", proposalId: outsideCharge.proposalId }
+      detail: { kind: "acceptPluginProposal", proposalId }
     })); });
+  }
+
+  /** Accepting while the label editor is open is refused at once: the draft, the editor and history stay. */
+  async function expectAcceptRefused(index: number, proposalId: string) {
+    const draft = snapshot().document;
+    const undoable = container.querySelector("[data-can-undo]")?.getAttribute("data-can-undo");
+    await acceptOutside(proposalId);
+    await act(async () => { await vi.waitFor(() => expect(status()).toBe(LABEL_EDIT_REFUSAL), { timeout: 5000, interval: 20 }); });
+    expect(snapshot().document).toEqual(draft);
+    expect(container.querySelector("[data-can-undo]")?.getAttribute("data-can-undo")).toBe(undoable);
+    expect(editor()?.getAttribute("data-atom-id")).toBe(molecule(index).atoms[0]!.id);
+  }
+
+  /** Accepted once the edit has ended, another edit's charge lands on the committed label. */
+  async function acceptChargeAfterEdit(index: number, formalCharge: number) {
+    const proposalId = await proposeChargeOutside(index, formalCharge);
+    await acceptOutside(proposalId);
     await act(async () => {
       await vi.waitFor(() => expect(molecule(index).atoms[0]!.formalCharge).toBe(formalCharge), { timeout: 20000, interval: 20 });
     });
-    expect(editor()?.getAttribute("data-atom-id")).toBe(object.atoms[0]!.id);
     return molecule(index).atoms[0]!;
   }
 
-  it("refuses to close a charged draft over a charge another edit changed while typing", async () => {
+  // Another edit can no longer change the charge under an open label editor: an accepted proposal is
+  // refused while the label is typed. Its charge lands once the edit has ended. (The refusal of a
+  // charged draft closed over a charge another edit changed is covered in atomLabelDraft.test.ts.)
+  it("refuses accepting another edit's charge while a charged draft is open; accepted after Enter, it lands on the label", async () => {
+    const stale = await proposeChargeOutside(3, -1);
     await openEditor(3);
     await typeLabel("Zn2+");
     expect(molecule(3).atoms[0]).toMatchObject({ element: "Zn", formalCharge: 2 });
-    const changed = await setChargeOutside(3, -1);
-    const marks = chargeMarks();
+    await expectAcceptRefused(3, stale);
+    expect(molecule(3).atoms[0]).toMatchObject({ element: "Zn", formalCharge: 2 });
     await press("Enter");
     expect(editor()).toBeNull();
-    expect(status()).toBe("The charge changed while you were typing; type the label again.");
-    // The typed label is not written over the other edit: the atom keeps its element and the charge
-    // that edit set.
-    const atom = molecule(3).atoms[0]!;
-    expect(changed.formalCharge).toBe(-1);
-    expect(atom).toMatchObject({ element: "C", formalCharge: -1 });
-    expect(atom.markCharge).toBeUndefined();
-    expect(atom.labelLiteral).toBeUndefined();
-    expect(chargeMarks()).toEqual(marks);
-    // Typed again, with no other edit meanwhile, the label applies.
-    await openEditor(3);
-    await typeLabel("Zn2+");
-    await press("Enter");
-    expect(editor()).toBeNull();
+    const label = molecule(3).atoms[0]!;
+    expect(label).toMatchObject({ element: "Zn", formalCharge: 2, labelLiteral: true });
+    // The charge another edit sets after Enter lands on the committed label, as its own undo entry.
+    const charged = await acceptChargeAfterEdit(3, -1);
+    expect(charged).toMatchObject({ element: "Zn", formalCharge: -1, labelLiteral: true });
+    await history();
     expect(molecule(3).atoms[0]).toMatchObject({ element: "Zn", formalCharge: 2, labelLiteral: true });
   }, 60000);
 
-  it("closes an uncharged draft over another edit's charge as before, keeping that charge", async () => {
+  it("refuses accepting another edit's charge while an uncharged draft is open; accepted after Enter, the charge is kept", async () => {
+    const stale = await proposeChargeOutside(3, -1);
     await openEditor(3);
     await typeLabel("N");
-    const changed = await setChargeOutside(3, -1);
+    await expectAcceptRefused(3, stale);
     await press("Enter");
     expect(editor()).toBeNull();
-    expect(changed.formalCharge).toBe(-1);
-    expect(molecule(3).atoms[0]).toMatchObject({ element: "N", formalCharge: -1 });
+    expect(molecule(3).atoms[0]).toMatchObject({ element: "N", formalCharge: 0 });
+    const charged = await acceptChargeAfterEdit(3, -1);
+    expect(charged).toMatchObject({ element: "N", formalCharge: -1 });
   }, 60000);
 });

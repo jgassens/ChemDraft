@@ -3,7 +3,8 @@ import {
   PluginAssistantToolResultSchema, PluginAssistantToolSessionRequestSchema, AssistantCapabilityPermissions,
   type PluginAssistantToolDescriptor, type PluginAssistantAPI, type PluginAssistantToolResult, type PluginManifest
 } from "@chemdraft/plugin-api";
-import { assertLegacyWritePages, beginScopedRepeatUnitCleanup, finishScopedRepeatUnitCleanup, insertionPins, legacyWriteScopePages, withPins,
+import { assertLegacyWritePages, beginScopedRepeatUnitCleanup, finishScopedRepeatUnitCleanup, insertionPins, isLabelEditWriteRefusal,
+  LABEL_EDIT_WRITE_REFUSAL_FIELDS, legacyWriteScopePages, withPins,
   pinObject, RequestWriteError, untilAborted, writePatchOps, type PagePin, type PluginHost, type PluginHostAssistant, type PluginHostOptions,
   type PluginWriteScopePages, type ScopedRepeatUnitCleanup, type SharedAssistantRequestBinding, type AssistantSendCapture } from "@chemdraft/plugin-host";
 import { PluginWriteGateTimeoutError, type PluginWriteGate } from "../plugins/applyPluginDocumentPatch";
@@ -235,6 +236,8 @@ export class AssistantToolsController implements PluginHostAssistant {
         plugin: this.plugin(plugin),
         signal: abort.signal,
         getDocument: () => request.ended || abort.signal.aborted ? undefined : request.context.getDocument(),
+        admitWrite: () => this.options.host().admitDocumentWrite("Assistant"),
+        labelEditWriteFailure: error => this.options.host().labelEditWriteFailure("Assistant", error),
         confirmPageGrowth: async (growth, signal) => {
           this.running(plugin, requestId);
           abort.signal.throwIfAborted();
@@ -307,11 +310,11 @@ export class AssistantToolsController implements PluginHostAssistant {
             if (abort.signal.aborted || signal?.aborted) throw new Error("Assistant tool call was canceled.");
             checkPreconditions?.(request.context.getDocument()!);
             if (approvedGrowth && !assistantDocumentContentUnchanged(approvedGrowth.document, request.context.getDocument()!)) {
-              throw new Error("The document changed while the page confirmation was open; read it again and retry.");
+              throw new RequestWriteError("stale", "The document changed while the page confirmation was open; read it again and retry.");
             }
             // The gate may have waited for a gesture to commit. Never overwrite its new geometry.
             if (JSON.stringify(dependencyContent(request.context.getDocument()!)) !== plannedContent) {
-              throw new Error("The document changed while the assistant prepared this write; read it again and retry.");
+              throw new RequestWriteError("stale", "The document changed while the assistant prepared this write; read it again and retry.");
             }
             return this.options.host().applyPatchForPlugin(plugin.id, undefined,
               { patch, reason: `Assistant: ${input.name}`, warnings: [], requiresUserApproval: true }, {
@@ -321,6 +324,7 @@ export class AssistantToolsController implements PluginHostAssistant {
                 apply: application => {
                   this.running(plugin, requestId);
                   if (abort.signal.aborted || signal?.aborted) throw new Error("Assistant tool call was canceled.");
+                  application.admit?.(); // The commit point: nothing awaits from here to the history write.
                   const before = request.context.getDocument()!;
                   const touched = writePatchOps(application.patch.patch).flatMap(op => op.op === "addObject" ? [op.object.id] :
                     op.op === "addAnnotation" ? [op.annotation.id] : "objectId" in op ? [op.objectId] : op.op === "setObjectOrder" ? op.objectIds : []);
@@ -523,7 +527,9 @@ export class AssistantToolsController implements PluginHostAssistant {
         throw new Error("Plugin assistant tool result is invalid or exceeds 8 MiB.");
       return PluginAssistantToolResultSchema.parse(result);
     } catch (error) {
-      return { isError: true, content: [{ type: "text", text: (error instanceof Error ? error.message : String(error)).slice(0, 4_000) }] };
+      return { isError: true, content: [{ type: "text", text: (error instanceof Error ? error.message : String(error)).slice(0, 4_000) }],
+        // A label refusal keeps its typed fields, so the caller branches on them, never on the text.
+        ...(isLabelEditWriteRefusal(error) ? { structuredContent: { ...LABEL_EDIT_WRITE_REFUSAL_FIELDS } } : {}) };
     } finally {
       if (deadline) clearTimeout(deadline);
       abort.abort();
