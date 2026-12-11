@@ -14,6 +14,10 @@
 #include <string>
 #include <vector>
 
+#ifdef __EMSCRIPTEN__
+#include <emscripten/bind.h>
+#endif
+
 #ifdef CHEMDRAFT_AVOGADRO3D_USE_AVOGADRO_CALC
 #include <Eigen/Core>
 #include <Eigen/Dense>
@@ -27,6 +31,16 @@
 namespace {
 
 constexpr int kProtocolVersion = 2;
+
+// The engine identity emitCommit reports. The WebAssembly module and the native helper run the same
+// session code, so only this name and version tell their results apart.
+#ifdef __EMSCRIPTEN__
+constexpr const char kEngineName[] = "avogadro3d-wasm";
+constexpr const char kEngineVersion[] = "engine3d-module-1";
+#else
+constexpr const char kEngineName[] = "avogadro3d-sidecar";
+constexpr const char kEngineVersion[] = "protocol-scout";
+#endif
 
 struct Coordinate {
   double x;
@@ -612,7 +626,7 @@ void emitCommit(
             << "\"coordinateRevision\":" << coordinateRevision
             << ",\"graphSignature\":\"" << jsonEscape(graphSignature)
             << "\",\"bondSignature\":\"" << jsonEscape(bondSignature)
-            << "\",\"engine\":{\"name\":\"avogadro3d-sidecar\",\"version\":\"protocol-scout\","
+            << "\",\"engine\":{\"name\":\"" << kEngineName << "\",\"version\":\"" << kEngineVersion << "\","
             << "\"sourceCommit\":\"" << CHEMDRAFT_AVOGADRO3D_AVOGADRO_COMMIT << "\"},"
             << "\"forceField\":" << forceFieldJson(report) << ","
             << "\"warnings\":" << warningsJson(report) << "}}"
@@ -2075,6 +2089,16 @@ private:
   std::ostringstream diagnostics_;
 };
 
+#ifdef __EMSCRIPTEN__
+// The module's identity, the same engine object a commit reports, plus the protocol version.
+std::string buildInfo() {
+  return std::string("{\"name\":\"") + kEngineName + "\",\"version\":\"" + kEngineVersion +
+         "\",\"sourceCommit\":\"" + CHEMDRAFT_AVOGADRO3D_AVOGADRO_COMMIT +
+         "\",\"protocolVersion\":" + std::to_string(kProtocolVersion) + "}";
+}
+#endif
+
+#ifndef __EMSCRIPTEN__
 int runStdio() {
   Engine3dSession session;
   std::string line;
@@ -2083,9 +2107,22 @@ int runStdio() {
   }
   return 0;
 }
+#endif
 
 }  // namespace
 
+#ifdef __EMSCRIPTEN__
+// The WebAssembly module's surface: one session per Engine3dSession, fed one request line at a time.
+EMSCRIPTEN_BINDINGS(avogadro3d_module) {
+  emscripten::class_<Engine3dSession>("Engine3dSession")
+      .constructor<>()
+      .function("handle", emscripten::select_overload<std::string(const std::string&)>(&Engine3dSession::handle))
+      .function("takeDiagnostics", &Engine3dSession::takeDiagnostics);
+  emscripten::function("buildInfo", &buildInfo);
+}
+#endif
+
+#ifndef __EMSCRIPTEN__
 int main(int argc, char** argv) {
 #ifdef _WIN32
   // The protocol is newline-delimited JSON; text-mode stdio on Windows would turn every "\n" into
@@ -2100,3 +2137,4 @@ int main(int argc, char** argv) {
   std::cerr << "Usage: avogadro3d-sidecar --stdio" << std::endl;
   return 2;
 }
+#endif
