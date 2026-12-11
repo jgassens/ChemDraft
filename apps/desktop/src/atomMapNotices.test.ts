@@ -89,6 +89,7 @@ describe("RXN paste", () => {
   it("reports the generic atom-map notice for a mapped RXN paste", () => {
     const result = paste(rxn([1, 2, 1, 2]));
     expect(result.status).toContain(notice);
+    expect(result.status.startsWith("Pasted 2 editable RXN molecule blocks")).toBe(true);
   });
 
   it("names a mapped RXN paste in its status", { fails: releaseReaderRun }, () => {
