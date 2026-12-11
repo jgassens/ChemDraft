@@ -2545,3 +2545,31 @@ export type {
   ClipboardTableSpan,
   ClipboardTableSpec
 } from "./tables";
+
+export {
+  mdlDefaultMass,
+  applyRadicalCode,
+  readStatedHydrogens,
+  invalidValenceWarning,
+  atomId,
+  bondId,
+  bondOrderFromMolfile,
+  chargeFromV2000AtomCode,
+  bondStyleFromV2000Stereo
+};
+export type { StatedValence };
+export { readOutsideMolText, readOutsideMolfileGraph, detectOutsideMolfileFormat } from "./outsideReader/api";
+export { OutsideReaderError } from "./outsideReader/issues";
+export type {
+  FrameFacts,
+  OutsideCtab,
+  OutsideDepthAtomRow,
+  OutsideDepthBondRow,
+  OutsideDepthTable,
+  OutsideMetadata,
+  OutsideMolRecord,
+  OutsideReadResult,
+  OutsideRxnBlock,
+  OutsideSdRecord,
+  ReaderIssue
+} from "./outsideReader/result";
