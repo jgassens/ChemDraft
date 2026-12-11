@@ -29,6 +29,7 @@ import { applyNativeAtomProblemFix } from "./documentWorkflow";
 import { dropElectronMark, dropElectronMarksInSelection, electronMarkDropTarget, electronMarkName,
   resolveElectronMarksAfterMoleculePartMove, resolveElectronMarksInSelectionTransform } from "./electronMarkDrop";
 import { chargeAssociationUndoLabel, electronMarkUndoLabel } from "./electronMarkUndoLabel";
+import { chemistryEditRefusalText, deleteCommitChemistry, keptReusedIdMarkRefusal, reusedTargetIdRefusal } from "./electronMarkDeleteScope";
 import {
   CHEMISTRY_EDIT, PLUGIN_WRITE, PRESERVE_CHEMISTRY, TEXT_EDIT, chemistryEditOf, chemistryRefusalStatus, policyChemistryRefusals,
   flipChemistry, loadCommitStereoEngine, pendingCommitStereoCheck, preserveChemistry, selectionTransformChemistry, structureEditChemistry, structureEditorChemistry, withIndependentlyMovedMarks,
@@ -563,6 +564,7 @@ import {
   createMechanismArrowBetween,
   type MechanismArrowEndpoint,
   normalizeCommittedDocument,
+  documentContentMatchesExceptSelection,
   committedElectronMarkAtoms,
   committedNormalForm,
   applyDocumentObjectProjectedPlaneTilt,
@@ -582,7 +584,7 @@ import {
   nativeBondCanBeMadePlain,
   applyNativeMoleculeDeleteTarget,
   nativeAtomHasExplicitLabel,
-  applyNativeMoleculePartDeleteTarget,
+  applyNativeMoleculePartDeleteTargets,
   nativeMoleculePartDeletePatch,
   deleteClipboardSelection,
   applyEditorSaveResultWithLabelWarnings,
@@ -2116,6 +2118,7 @@ export function MainWindow({
   const documentTabListRef = useRef<DocumentTabListHandle>(null);
   const documentTabsRef = useRef(documentTabs);
   documentTabsRef.current = documentTabs;
+  const preservedOpenDocumentsRef = useRef(new Map<string, ChemDraftDocument>());
   const pluginRuntimeRef = useRef<DesktopPluginRuntime | undefined>(undefined);
   const dialogCoordinatorRef = useRef<DialogCoordinator | undefined>(undefined);
   const tourActionRef = useRef<(action: TourAction) => Promise<void>>(async () => {});
@@ -3539,9 +3542,11 @@ export function MainWindow({
     // Legacy assistant requests are bound to the tab's document too: cancel them, never retarget them.
     pluginRuntimeRef.current?.assistant.cancelForReplacedDocument(tabId);
     invalidateRequestDocument(tabId);
-    installDocumentHistory(createDocumentHistory(normalizeCommittedDocument(
+    const installedDocument = normalizeCommittedDocument(
       admitParsedDocument(nextDocument), { preserveElectronMarks: true }
-    )));
+    );
+    preservedOpenDocumentsRef.current.set(tabId, installedDocument);
+    installDocumentHistory(createDocumentHistory(installedDocument));
     fileStateRef.current = nextFileState;
     setFileState(nextFileState);
     tabWarningsRef.current = undefined;
@@ -3565,7 +3570,12 @@ export function MainWindow({
         : nextDocumentOrUpdate;
       if (nextDocument === currentHistory.present) return currentHistory;
 
-      const present = normalizeCommittedDocument(nextDocument);
+      const tabId = activeDocumentTabIdRef.current;
+      const preserved = preservedOpenDocumentsRef.current.get(tabId);
+      const selectionOnly = preserved !== undefined &&
+        documentContentMatchesExceptSelection(preserved, nextDocument);
+      const present = preserved === nextDocument || selectionOnly
+        ? nextDocument : normalizeCommittedDocument(nextDocument);
       // Still the same entry: it keeps the present's label, marked as carried over unless replaced.
       const replacement = labelReplacement?.(present);
       const undoLabel = replacement ?? documentUndoLabelsRef.current.get(currentHistory.present);
@@ -3688,6 +3698,20 @@ export function MainWindow({
     });
     return true;
   }, [atomLabelHistorySnapshot, claimDocumentUndoLabel, installDocumentHistory, prepareDocumentCommit, reportChemistryRefusal]);
+  // A delete, erase or sweep is checked under its scope (`deleteCommitChemistry`) BEFORE the funnel,
+  // which records pending typing before its own check: a refused delete returns with the document,
+  // history, selection, editors and hover as they were, and the refusal on the status line.
+  // A delete that targets an object whose id is reused on another page is refused first
+  // (`reusedTargetIdRefusal`): removal by id could take the other page's object. Then a delete that
+  // keeps an owned mark whose id is reused (`keptReusedIdMarkRefusal`): the kept mark would be
+  // orphaned and could charge a neighbour.
+  const scopedCommitRefusal = useCallback((before: ChemDraftDocument, next: ChemDraftDocument, policy: CommitChemistryPolicy) => {
+    const operation = (policy.kind === "preserve" ? policy.operation : undefined) ?? "delete";
+    const reusedIdRefusal = reusedTargetIdRefusal(operation, before, next) ?? keptReusedIdMarkRefusal(operation, before, next);
+    if (reusedIdRefusal !== undefined) return reusedIdRefusal;
+    const refusal = commitChemistryRefusal(before, next, prepareDocumentCommit(next, undefined, undefined, before, policy), policy);
+    return refusal === undefined ? undefined : chemistryEditRefusalText(refusal);
+  }, [prepareDocumentCommit]);
   // Only insertion and automatic re-layout callers opt into the pre-commit page question.
   // Hand gestures, typing, styling and arrange commands use the synchronous commit above.
   const commitDocumentChangeWithPageFit = useCallback((
@@ -4619,7 +4643,10 @@ export function MainWindow({
         selectDocumentObject(currentDocument, hoveredArrowId)
       );
       if (nextDocument !== currentDocument) {
-        commitDocumentChange(nextDocument, undefined, false, undefined, CHEMISTRY_EDIT);
+        const policy = deleteCommitChemistry("delete", currentDocument, nextDocument);
+        const refusal = scopedCommitRefusal(currentDocument, nextDocument, policy);
+        if (refusal) { reportChemistryRefusal(refusal); return; }
+        if (!commitDocumentChange(nextDocument, undefined, false, undefined, policy)) return;
         toolbarStyleTargetRef.current = undefined;
         setArrowEditTargetId(undefined);
         setActiveEditorObjectId(undefined);
@@ -4667,17 +4694,18 @@ export function MainWindow({
     }
 
     if (!target && selectedDeleteTargets.length > 0) {
-      let nextDocument = currentDocument;
-      for (const deleteTarget of selectedDeleteTargets) {
-        nextDocument = applyNativeMoleculePartDeleteTarget(nextDocument, deleteTarget);
-      }
+      // One gesture: which marks go with the deleted atoms is decided once, on the starting page.
+      const nextDocument = applyNativeMoleculePartDeleteTargets(currentDocument, selectedDeleteTargets);
       if (nextDocument === currentDocument) {
         setStatus("No selected atom, bond, or fragment");
         return;
       }
 
       const deletedObjectIds = new Set(selectedDeleteTargets.map((part) => part.objectId));
-      commitDocumentChange(nextDocument, undefined, false, undefined, CHEMISTRY_EDIT);
+      const policy = deleteCommitChemistry("delete", currentDocument, nextDocument);
+      const refusal = scopedCommitRefusal(currentDocument, nextDocument, policy);
+      if (refusal) { reportChemistryRefusal(refusal); return; }
+      if (!commitDocumentChange(nextDocument, undefined, false, undefined, policy)) return;
       toolbarStyleTargetRef.current = undefined;
       setActiveEditorObjectId((current) => current && deletedObjectIds.has(current) ? undefined : current);
       setActiveTextEditObjectId(undefined);
@@ -4704,7 +4732,10 @@ export function MainWindow({
       }
 
       const deletedCount = currentDocument.selection.objectIds.length;
-      commitDocumentChange(nextDocument, undefined, false, undefined, CHEMISTRY_EDIT);
+      const policy = deleteCommitChemistry("delete", currentDocument, nextDocument);
+      const refusal = scopedCommitRefusal(currentDocument, nextDocument, policy);
+      if (refusal) { reportChemistryRefusal(refusal); return; }
+      if (!commitDocumentChange(nextDocument, undefined, false, undefined, policy)) return;
       toolbarStyleTargetRef.current = undefined;
       setActiveEditorObjectId(undefined);
       setActiveTextEditObjectId(undefined);
@@ -4733,7 +4764,10 @@ export function MainWindow({
       return;
     }
 
-    commitDocumentChange(nextDocument, undefined, false, undefined, CHEMISTRY_EDIT);
+    const policy = deleteCommitChemistry("delete", currentDocument, nextDocument);
+    const refusal = scopedCommitRefusal(currentDocument, nextDocument, policy);
+    if (refusal) { reportChemistryRefusal(refusal); return; }
+    if (!commitDocumentChange(nextDocument, undefined, false, undefined, policy)) return;
     toolbarStyleTargetRef.current = undefined;
     setActiveEditorObjectId((current) => current === target.objectId ? undefined : current);
     setActiveTextEditObjectId(undefined);
@@ -4747,7 +4781,7 @@ export function MainWindow({
     setStatus(target.kind === "atom"
       ? `Deleted ${deletedAtomName} atom`
       : target.terminalAtomId ? "Deleted terminal carbon" : "Deleted carbon bond");
-  }, [assignHoveredNativeDeleteTarget, commitDocumentChange, selectedNativeMoleculePart]);
+  }, [assignHoveredNativeDeleteTarget, commitDocumentChange, reportChemistryRefusal, scopedCommitRefusal, selectedNativeMoleculePart]);
 
   const eraseDocumentObjectTarget = useCallback((
     object: DocumentObject | undefined,
@@ -4767,7 +4801,10 @@ export function MainWindow({
       return false;
     }
 
-    commitDocumentChange(nextDocument, undefined, false, undefined, CHEMISTRY_EDIT);
+    const policy = deleteCommitChemistry("erase", currentDocument, nextDocument);
+    const refusal = scopedCommitRefusal(currentDocument, nextDocument, policy);
+    if (refusal) { reportChemistryRefusal(refusal); return false; }
+    if (!commitDocumentChange(nextDocument, undefined, false, undefined, policy)) return false;
     toolbarStyleTargetRef.current = undefined;
     setActiveEditorObjectId(undefined);
     setActiveTextEditObjectId(undefined);
@@ -4782,7 +4819,7 @@ export function MainWindow({
       ? nativeTarget.kind === "atom" ? "Erased atom" : "Erased bond"
       : "Erased object");
     return true;
-  }, [assignHoveredNativeDeleteTarget, commitDocumentChange]);
+  }, [assignHoveredNativeDeleteTarget, commitDocumentChange, reportChemistryRefusal, scopedCommitRefusal]);
 
   const cycleNativeBondOrder = useCallback((target: NativeBondOrderTarget) => {
     const currentDocument = documentRef.current;
@@ -10467,6 +10504,7 @@ export function MainWindow({
     void dialogCoordinatorRef.current?.closeTab(id);
     importedPageFitGateRef.current.dismiss(id);
     documentTabSnapshotsRef.current.delete(id);
+    preservedOpenDocumentsRef.current.delete(id);
     cleanUpRunsRef.current.delete(id);
     savedDocumentsRef.current.delete(id);
     savedOnceTabsRef.current.delete(id);
@@ -11315,16 +11353,18 @@ export function MainWindow({
               if (session.nativeDocumentVersions && resolved.source !== "external-cdxml") {
                 resolved.document = { ...resolved.document, ...session.nativeDocumentVersions };
               }
-              const history = createDocumentHistory(normalizeCommittedDocument(
+              const id = crypto.randomUUID();
+              const installedDocument = normalizeCommittedDocument(
                 admitParsedDocument(resolved.document), { preserveElectronMarks: true }
-              ));
+              );
+              const history = createDocumentHistory(installedDocument);
               const reports = restoreSessionWarningReports(session, {
                 displayName: session.displayName,
                 sourceLabel: restoredSessionTabSourceLabel(resolved.source, resolved.statusSourceLabel) ??
                   openSourceLabel(resolved.source, resolved.statusSourceLabel),
                 warnings: installedWarnings
               });
-              restored.push({ session, opened, resolved, history, reports, candidateIndex, id: crypto.randomUUID() });
+              restored.push({ session, opened, resolved, history, reports, candidateIndex, id });
             } catch {
               skipped.push(rawTab);
             }
@@ -11359,10 +11399,12 @@ export function MainWindow({
           } else {
             pluginRuntimeRef.current?.assistant.cancelForReplacedDocument(activeDocumentTabIdRef.current);
             invalidateRequestDocument(activeDocumentTabIdRef.current);
+            preservedOpenDocumentsRef.current.delete(activeDocumentTabIdRef.current);
             documentTabSnapshotsRef.current.clear();
             nonPristineTabsRef.current.clear();
           }
           for (const { id, session, opened, resolved, history, reports } of restored) {
+            preservedOpenDocumentsRef.current.set(id, history.present);
             if (session.pristine !== true || session.path || session.dirty || !session.blank) nonPristineTabsRef.current.add(id);
             const savePathNotice = restoredSavePathNotice(session);
             documentTabSnapshotsRef.current.set(id, {
@@ -20333,8 +20375,16 @@ export function MainWindow({
         ? eraserSweepInSelectionRect(document.pages[0].objects, marquee.startPoint, point)
         : { objectIds: [], moleculeParts: [] };
       const nextDocument = applyEraserSweep(document, sweep);
-      if (nextDocument !== document) {
-        commitDocumentChange(nextDocument, undefined, false, undefined, CHEMISTRY_EDIT);
+      const policy = deleteCommitChemistry("erase", document, nextDocument);
+      const refusal = nextDocument === document ? undefined : scopedCommitRefusal(document, nextDocument, policy);
+      if (refusal) {
+        reportChemistryRefusal(refusal);
+        // The gesture still ends, with the native parts its press set aside put back.
+        setSelectedNativeMoleculeParts(marquee.startNativeSelections);
+      }
+      const committed = !refusal && nextDocument !== document &&
+        commitDocumentChange(nextDocument, undefined, false, undefined, policy);
+      if (committed) {
         toolbarStyleTargetRef.current = undefined;
         setSelectedNativeMoleculePart(undefined);
         setActiveGraphicTransformObjectId(undefined);
@@ -20344,7 +20394,8 @@ export function MainWindow({
       setEraserSweepPreview(undefined);
       selectionMarqueeRef.current = null;
       marqueeMachineRef.current = initialInteractionState();
-      setStatus(nextDocument === document ? "Nothing erased" : eraserSweepStatus(sweep));
+      if (nextDocument === document) setStatus("Nothing erased");
+      else if (committed) setStatus(eraserSweepStatus(sweep));
       if (event.currentTarget.hasPointerCapture(event.pointerId)) {
         event.currentTarget.releasePointerCapture(event.pointerId);
       }
@@ -20421,7 +20472,9 @@ export function MainWindow({
     commitDocumentHistoryFrom,
     pageRulerUnit,
     pagePointFromPointerEvent,
-    replacePresentDocument
+    replacePresentDocument,
+    reportChemistryRefusal,
+    scopedCommitRefusal
   ]);
 
   const handlePagePointerCancel = useCallback((event: ObjectPointerEvent) => {

@@ -280,11 +280,9 @@ describe("delete-leaves-charge-mark: command observation and stage 3 contract", 
     }))
   );
   let neutralDeletion: ReturnType<typeof deletionObservation>;
-  let currentDeletion: ReturnType<typeof deletionObservation>;
   beforeAll(() => {
     for (const item of deletionCases) item.observation = deletionObservation(item.result);
     neutralDeletion = expectedDeletionObservation("C.C.C", false);
-    currentDeletion = expectedDeletionObservation("C.C.[CH3+]", true);
   });
 
   for (const item of deletionCases) {
@@ -306,12 +304,7 @@ describe("delete-leaves-charge-mark: command observation and stage 3 contract", 
       expect(result.refusals).toStrictEqual([]);
     });
 
-    // The stage 3 flip removes this temporary defect pin.
-    it(`delete-leaves-charge-mark | ${operation} | ${angle}° | stage 3 defect, pinned`, () => {
-      expect(item.observation!).toStrictEqual(currentDeletion);
-    });
-
-    it.fails(`delete-leaves-charge-mark | ${operation} | flip stage 3 | ${angle}°`, () => {
+    it(`delete-leaves-charge-mark | ${operation} | ${angle}° | removes N's mark, the fragment stays neutral`, () => {
       expect(item.observation!).toStrictEqual(neutralDeletion);
     });
   }
@@ -346,15 +339,9 @@ describe("delete-leaves-charge-mark: command observation and stage 3 contract", 
     expect(isolatedNa.refusals).toStrictEqual([]);
   });
 
-  // The stage 3 flip removes this temporary defect pin.
-  it("delete-leaves-charge-mark | isolated Na click delete | stage 3 defect, pinned", () => {
-    expect(isolatedNaObservation.markSurvives).toBe(true);
-    expect(isolatedNaObservation.markOwnerPresent).toBe(true);
-    expect(isolatedNaObservation.markOwner).toBeUndefined();
-  });
-
-  it.fails("delete-leaves-charge-mark | isolated Na click delete | flip stage 3", () => {
+  it("delete-leaves-charge-mark | isolated Na click delete | removes Na's mark", () => {
     expect(isolatedNaObservation.markSurvives).toBe(false);
+    expect(isolatedNaObservation.markOwnerPresent).toBe(false);
   });
 });
 

@@ -2206,7 +2206,7 @@ lossy and a lossless WebP, an SVG with gradients and `<use href="#id">`, a BMP, 
 - Mixed sizes: drop a page-sized picture together with two small ones. The large one shrinks into
   the margin box, keeping its margin on every side, and the small ones sit at their own cascaded
   positions above it, starting from its top-left corner. Then, on an 800 × 600 page, drop three
-  pictures 160 × 960, 320 × 960 and 1200 × 960 together near the right edge: they shrink to 80, 160
+  pictures 160 × 960, 320 × 960 and 1200 × 960 together at (660, 300), near the right edge: they shrink to 80, 160
   and 600 wide, 480 high, and each can be clicked on its own (the 600 wide one is painted at the
   back, the 160 above it, the 80 on top). Drop the same three near the bottom-right corner: each
   can still be clicked on its own. After every drop all the pictures are selected, in the order
