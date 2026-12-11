@@ -2,10 +2,11 @@
 // reader. Every family not yet landed refuses with clipboard.outside_reader_incomplete.
 import type { ClipboardMolfileFormat } from "../index";
 import { OutsideReaderError, outsideReaderIncomplete, readerIssue } from "./issues";
-import { isV3000RecordLine, splitOutsideLines } from "./lines";
+import { splitOutsideLines } from "./lines";
 import { normalizeOutsideText } from "./normalize";
 import { checkAfterTerminator, chooseMolTable, frameV3000, terminatorRefusal } from "./record";
 import type { OutsideDepthTable, OutsideMolRecord, OutsideReadResult, ReaderIssue } from "./result";
+import { locateOutsideV2000Counts, readV2000Table, type V2000PropertyReading } from "./v2000Table";
 
 export type OutsideReadOptions = {
   /** The caller's depth rule: whether a record's atoms are read as 3D. */
@@ -31,18 +32,22 @@ function isSdDelimiter(line: string): boolean {
   return line.trim() === "$$$$";
 }
 
-/** The first line, not an `M  V30` line, that ends in the word V2000. */
-export function findV2000TableStart(lines: readonly string[]): number | undefined {
-  const index = lines.findIndex((line) => !isV3000RecordLine(line) && /\bV2000$/.test(line.trimEnd()));
-  return index === -1 ? undefined : index;
+/** The index of the V2000 counts line the strict locator picks, if any. */
+function findV2000CountsIndex(lines: readonly string[]): number | undefined {
+  return locateOutsideV2000Counts(lines)?.index;
+}
+
+/** The property hook until the V2000 property reader lands: every property block refuses. */
+function readV2000PropertiesPending(): V2000PropertyReading {
+  return { issue: outsideReaderIncomplete("V2000 properties") };
 }
 
 function refuse(issue: ReaderIssue): OutsideReadResult {
   return { kind: "refusal", issue };
 }
 
-function readMolLines(lines: readonly string[], _hasDepth: NonNullable<OutsideReadOptions["hasDepth"]>): OutsideReadResult {
-  const format = chooseMolTable(lines, findV2000TableStart);
+function readMolLines(lines: readonly string[], hasDepth: NonNullable<OutsideReadOptions["hasDepth"]>): OutsideReadResult {
+  const format = chooseMolTable(lines, findV2000CountsIndex);
   if (format === "molfile-v3000") {
     const framed = frameV3000(lines);
     if (!framed) return refuse(notMolfileIssue());
@@ -58,7 +63,7 @@ function readMolLines(lines: readonly string[], _hasDepth: NonNullable<OutsideRe
     }
     return refuse({ ...outsideReaderIncomplete("V3000 tables"), frame });
   }
-  if (format === "molfile-v2000") return refuse(outsideReaderIncomplete("V2000 tables"));
+  if (format === "molfile-v2000") return readV2000Table(lines, { hasDepth, readProperties: readV2000PropertiesPending });
   return refuse(notMolfileIssue());
 }
 
@@ -82,7 +87,7 @@ export function outsideRecordFormat(text: string): ClipboardMolfileFormat | unde
   const lines = splitOutsideLines(normalized.text);
   if (startsAsRxnText(lines)) return undefined;
   const delimiter = lines.findIndex(isSdDelimiter);
-  return chooseMolTable(delimiter === -1 ? lines : lines.slice(0, delimiter), findV2000TableStart);
+  return chooseMolTable(delimiter === -1 ? lines : lines.slice(0, delimiter), findV2000CountsIndex);
 }
 
 /** The depth table until the composed table lands: no rows, and a stereo witness that refuses. */

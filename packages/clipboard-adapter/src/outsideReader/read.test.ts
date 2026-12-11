@@ -121,24 +121,26 @@ describe("readOutsideMolText", () => {
     expectWellFormed(result);
   });
 
-  // Transitional: no table reader lands in this package, so both calls refuse the V2000 table.
-  // P-04 (the V2000 table reader) replaces this with a methanol read as kind "mol", flat and
-  // with depth.
+  it("reads a V2000 methanol table as a MOL record", () => {
+    const result = readOutsideMolText(METHANOL.join("\n"));
+    if (result.kind !== "mol") throw new Error(`expected a MOL record, got ${result.kind}`);
+    expect(result.record.format).toBe("molfile-v2000");
+    expect(result.record.graph.atoms.map((atom) => atom.element)).toEqual(["C", "O"]);
+    expect(result.record.graph.bonds).toHaveLength(1);
+    expect(result.record.graph.warnings).toEqual([]);
+  });
+
   it("reads without options, and with a depth rule", () => {
-    for (const result of [
-      readOutsideMolText(METHANOL.join("\n")),
-      readOutsideMolText(METHANOL.join("\n"), { hasDepth: () => true })
-    ]) {
-      const issue = refusal(result);
-      expect(issue.code).toBe("clipboard.outside_reader_incomplete");
-      expect(issue.detail).toBe("the strict MOL reader cannot read V2000 tables yet.");
-      expectWellFormed(result);
-    }
-    for (const includeZ of [false, true]) {
-      const error = thrown(() => readOutsideMolfileGraph(METHANOL.join("\n"), { includeZ }));
-      expect(error).toBeInstanceOf(OutsideReaderError);
-      expect((error as OutsideReaderError).issue.code).toBe("clipboard.outside_reader_incomplete");
-    }
+    const flat = readOutsideMolText(METHANOL.join("\n"));
+    if (flat.kind !== "mol") throw new Error(`expected a MOL record, got ${flat.kind}`);
+    expect(flat.record.depth).toBe(false);
+    expect(flat.record.depthGraph).toBeUndefined();
+    const deep = readOutsideMolText(METHANOL.join("\n"), { hasDepth: () => true });
+    if (deep.kind !== "mol") throw new Error(`expected a MOL record, got ${deep.kind}`);
+    expect(deep.record.depth).toBe(true);
+    expect(deep.record.depthGraph?.atoms.map((atom) => atom.z)).toEqual([0, 0]);
+    expect(readOutsideMolfileGraph(METHANOL.join("\n")).atoms.map((atom) => atom.z)).toEqual([undefined, undefined]);
+    expect(readOutsideMolfileGraph(METHANOL.join("\n"), { includeZ: true }).atoms.map((atom) => atom.z)).toEqual([0, 0]);
   });
 });
 
