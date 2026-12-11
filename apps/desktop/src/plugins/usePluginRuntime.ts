@@ -89,6 +89,9 @@ export interface PluginRuntimeProviders {
    *  `DesktopPluginRuntimeOptions.getActiveDocumentKey`). Without one, two documents created by
    *  File > New in one session are indistinguishable to the write-binding check. */
   getActiveDocumentKey?: () => string | undefined;
+  /** See `DesktopPluginRuntimeOptions.atomLabelEditBlocksWrite`. */
+  atomLabelEditBlocksWrite?: () => boolean;
+  onWriteRefused?: (message: string) => void;
   captureRequestDocument?: PluginHostOptions["captureRequestDocument"];
   openRequestHistory?: PluginHostOptions["openRequestHistory"];
   requestPageSpace?: PluginHostOptions["requestPageSpace"];
@@ -209,6 +212,8 @@ export function usePluginRuntime(providers: PluginRuntimeProviders): PluginRunti
       getActiveDocumentTab: providers.getActiveDocumentTab
         ? () => providersRef.current.getActiveDocumentTab!()
         : undefined,
+      atomLabelEditBlocksWrite: () => providersRef.current.atomLabelEditBlocksWrite?.() ?? false,
+      onWriteRefused: message => providersRef.current.onWriteRefused?.(message),
       captureRequestDocument: providers.captureRequestDocument && (() => providersRef.current.captureRequestDocument?.()),
       openRequestHistory: providers.openRequestHistory && ((document, label) => providersRef.current.openRequestHistory!(document, label)),
       requestPageSpace: providers.requestPageSpace && {
