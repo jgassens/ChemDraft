@@ -161,7 +161,7 @@ describe("CDXML atom object-tag text", () => {
       ]);
     });
 
-    it("words several kept source nodes" in the plural", () => {
+    it("words several kept source nodes in the plural", () => {
       const second = '<n id="30" p="130 140" NodeType="Fragment">' + text("II") + '<fragment id="39"><n id="41" p="150 140"/><n id="40" p="170 140" Element="8"/><n id="45" p="120 140" NodeType="ExternalConnectionPoint"/><b id="42" B="41" E="40"/><b id="46" B="45" E="41"/></fragment><t><s>OMe</s></t></n><b id="31" B="3" E="30"/>';
       const { warnings } = open(expanded(text("III")).replace("</fragment></page>", `${second}</fragment></page>`));
       expect(warnings).toHaveLength(1);
