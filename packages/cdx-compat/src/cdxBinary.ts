@@ -279,7 +279,9 @@ function prepareCdxTree(root: CdxElement, warn: (warning: CdxWarning) => void): 
       delete attrs.Element;
       attrs.NodeType = hasExpansion ? attrs.NodeType ?? "Nickname" : "GenericNickname";
       if (!hasExpansion && (unreadText !== undefined || !attrs.GenericNickname?.trim())) attrs.GenericNickname = label;
-      if (unreadText !== undefined && labelRun) {
+      // An empty label object (<t/>, or runs holding only whitespace) would reopen from CDX with no
+      // label, which a reader takes as carbon: write the label chosen above into it, as for unread text.
+      if (labelRun && (unreadText !== undefined || !cdxText(labelRun).trim())) {
         // Keep the label object and its first run's style; only the text changes.
         const firstRun = labelRun.kids.find((kid) => kid.name === "s");
         const index = kids.indexOf(labelRun);

@@ -130,6 +130,54 @@ describe("a typed node whose Element is text naming no element", () => {
     expect(elements(importCdx(bytes))).toEqual(["Cl", "Foo"]);
     expect(warnings.map((warning) => warning.code)).not.toContain("cdx.element_spelling_not_written");
   });
+
+  // An empty label object (<t/>, or runs holding only whitespace) must not reopen from CDX as
+  // carbon: the label the writer chose ("*") is written into it, as the warning says.
+  describe.each([
+    ["<t/>", '<t id="30"/>'],
+    ["an empty run", '<t id="30"><s font="3" size="10"></s></t>'],
+    ["a whitespace run", '<t id="30"><s font="3" size="10">  </s></t>']
+  ])("a kept nested fragment and %s", (_shape, labelObject) => {
+    describe.each([["with", ' Charge="1"'], ["without", ""]])("%s a charge", (_has, charge) => {
+      it.each(["Nickname", "Fragment", "Unspecified"])("NodeType %s reopens from CDX as the unknown atom, as the warning says", (nodeType) => {
+        const source = keptNode(nodeType).replace('Element="1x">', `Element="1x"${charge}>${labelObject}`);
+        const imported = openChemDraftPayload(source);
+        expect(elements(imported)).toEqual(["*", "Cl"]);
+        const warnings: CdxWarning[] = [];
+        const bytes = writeCdx(tree(source), warnings);
+        expect(labels(readCdx(bytes))).toEqual(["*"]);
+        const reopened = importCdx(bytes);
+        expect(elements(reopened)).toEqual(["*", "Cl"]);
+        const charges = (result: Opened | { document?: unknown }) => moleculeOf(result).atoms.map((atom) => `${atom.element}(${atom.formalCharge ?? 0})`).sort();
+        expect(charges(reopened)).toEqual(charges(imported));
+        expect(charges(reopened)).toContain(charge ? "*(1)" : "*(0)");
+        expect(warnings).toContainEqual(expect.objectContaining({
+          code: "cdx.element_spelling_not_written",
+          message: expect.stringContaining('Element="1x" on node 3 names no element as the CDXML import reads it, so it was not written; ' +
+            'the node holds a fragment and no label of its own, so it was written with the label "*"')
+        }));
+      });
+    });
+  });
+
+  it("writes the unknown atom into a plain node's empty <t/>", () => {
+    const source = page('<n id="3" p="0 0" Element="1x"><t id="30"/></n><n id="4" p="30 0" Element="17"/><b id="5" B="3" E="4"/>');
+    expect(elements(openChemDraftPayload(source))).toEqual(["*", "Cl"]);
+    const warnings: CdxWarning[] = [];
+    const bytes = writeCdx(tree(source), warnings);
+    expect(labels(readCdx(bytes))).toEqual(["*"]);
+    expect(elements(importCdx(bytes))).toEqual(["*", "Cl"]);
+    expect(warnings.map((warning) => warning.code)).toContain("cdx.element_spelling_not_written");
+  });
+
+  it("writes an Element read as a label into an empty <t/> (\"Foo\" with a kept fragment)", () => {
+    const source = keptNode("Nickname").replace('Element="1x">', 'Element="Foo"><t id="30"/>');
+    const warnings: CdxWarning[] = [];
+    const bytes = writeCdx(tree(source), warnings);
+    expect(labels(readCdx(bytes))).toEqual(["Foo"]);
+    expect(elements(importCdx(bytes))).toEqual(elements(openChemDraftPayload(source)));
+    expect(elements(importCdx(bytes))).toEqual(["Cl", "Foo"]);
+  });
 });
 
 describe("an unbonded typed group node with a nested fragment, once an edit makes it expandable", () => {
