@@ -13,13 +13,14 @@ import {
   type MoleculeAtom, type MoleculeBond, type MoleculeObject
 } from "@chemdraft/chem-core";
 import {
-  createNativeTextObject, nativeSingleBondGraphMetadata, nativeSingleBondGraphSmiles, phase4Timestamp
+  createNativeTextObject, nativeChargeAssociationRadiusPx, nativeChargeMarkCenter, nativeSingleBondGraphMetadata,
+  nativeSingleBondGraphSmiles, phase4Timestamp
 } from "@chemdraft/document-workflow-core";
 import * as workflow from "./documentWorkflow";
 import { resolveElectronMarksInSelectionTransform } from "./electronMarkDrop";
 import {
-  CHEMISTRY_EDIT, PRESERVE_CHEMISTRY, commitChemistryRefusals, flipChemistry, policyChemistryRefusals,
-  selectionTransformChemistry, type CommitChemistryPolicy
+  CHEMISTRY_EDIT, PRESERVE_CHEMISTRY, commitChemistryRefusals, flipChemistry, policyChemistryRefusals, preserveChemistry,
+  selectionTransformChemistry, structureEditorChemistry, type CommitChemistryPolicy
 } from "./commitChemistryGuard";
 import { electronMarkDrawing } from "../../../packages/document-workflow-core/test/electronMarkContractFixtures";
 
@@ -283,4 +284,296 @@ describe("rot-pin: the chemistry guard compares lone-pair counts", () => {
       expect(chemistryOf(removal.after, "A", "o")).toStrictEqual({ q: -1, lp: 0 });
     }
   });
+});
+
+// Round 3 of job rot-pin. The lone-pair comparison accounts for the operation's own pairs pair by
+// pair, compares molecules that moved to another page, and the charge-follows rule pins lone pairs.
+// Every expected value is written by hand from the copy policy and from "the stored link wins; the
+// stored charge, radical and lone-pair values are the truth".
+
+/** A lone pair at `center` (8 x 8, as the contract fixture draws one). */
+const pairAt = (id: string, center: { x: number; y: number }, fields: Partial<ElectronMarkObject> = {}): ElectronMarkObject => ({
+  id, type: "electron-mark", x: center.x - 4, y: center.y - 4, width: 8, height: 8, rotation: 0, style: {},
+  markKind: "lone-pair", anchor: { kind: "atom", objectId: "A", atomId: "o" }, ...fields
+});
+const withObjects = (document: Doc, objects: (objects: DocumentObject[]) => DocumentObject[]): Doc =>
+  ({ ...document, pages: [{ ...page(document), objects: objects(page(document).objects) }] });
+const distanceTo = (point: { x: number; y: number }, target: { x: number; y: number }) => Math.hypot(point.x - target.x, point.y - target.y);
+/** Every atom of A and B with its stored lone-pair count, as one record. */
+const pairCounts = (document: Doc) => ({
+  c: lonePairs(document, "A", "c"), o: lonePairs(document, "A", "o"), b0: lonePairs(document, "B", "b0"), b1: lonePairs(document, "B", "b1")
+});
+
+describe("rot-pin round 3: paste and Duplicate of a lone pair land as on release", () => {
+  it("paste of a lone pair beside C: the copy is the copy policy's, and lands on C", () => {
+    // Unturned CH3-O(-), lp explicitly on O.
+    const before = applyPatch(workflow.normalizeCommittedDocument(electronMarkDrawing(0)), { op: "updateObject", objectId: "lp",
+      changes: { anchor: { kind: "atom", objectId: "A", atomId: "o" }, atomAssociation: "explicit" } }, { now: phase4Timestamp });
+    const payload = workflow.createSelectionClipboardPayload(select(before, ["lp"]));
+    if (!payload) throw new Error("No clipboard payload for lp");
+    const pasted = workflow.pasteSelectionClipboardPayload(before, payload, { x: 180, y: 215 });
+    const copy = marks(pasted).find(candidate => candidate.markKind === "lone-pair" && candidate.id !== "lp")!;
+    // The copy lands 15 px below C (180,200), within C's association radius and beyond O's (220,200).
+    const center = nativeChargeMarkCenter(copy);
+    expect(distanceTo(center, { x: 180, y: 200 })).toBeLessThan(nativeChargeAssociationRadiusPx);
+    expect(distanceTo(center, { x: 220, y: 200 })).toBeGreaterThan(nativeChargeAssociationRadiusPx);
+    const result = funnel(before, pasted, preserveChemistry("paste"));
+    // Release: paste resets a pasted pair to a non-explicit point at its new center
+    // (electronMarkMoveAssociation, operation "paste"), so commit associates it with the nearest atom
+    // in radius, C. The commit lands; O keeps its pair and its -1.
+    expect(result.refusals).toStrictEqual([]);
+    expect(mark(result.after, copy.id).anchor).toStrictEqual({ kind: "atom", objectId: "A", atomId: "c" });
+    expect(pairCounts(result.after)).toStrictEqual({ c: 1, o: 1, b0: 0, b1: 0 });
+    expect(chemistryOf(result.after, "A", "o")).toStrictEqual({ q: -1, lp: 1 });
+  });
+
+  it("Duplicate of a lone pair on an unturned molecule: the copy keeps its link to O, within radius, and lands", () => {
+    // lp explicitly on O, 21.2 px up and left of it; the copy lands 24 px right and down: 12.7 px from O.
+    const before = withObjects(workflow.normalizeCommittedDocument(electronMarkDrawing(0)), objects => objects.map(object =>
+      object.id === "lp" ? pairAt("lp", { x: 205, y: 185 }, { atomAssociation: "explicit" }) : object));
+    const duplicated = workflow.duplicateSelectedDocumentObjects(select(before, ["lp"]));
+    const copy = marks(duplicated).find(candidate => candidate.markKind === "lone-pair" && candidate.id !== "lp")!;
+    expect(distanceTo(nativeChargeMarkCenter(copy), { x: 220, y: 200 })).toBeLessThan(nativeChargeAssociationRadiusPx);
+    const result = funnel(select(before, ["lp"]), duplicated, preserveChemistry("duplicate"));
+    // Release: a standalone copied pair keeps its source's atom link without the explicit flag
+    // (remapCopiedElectronMarkAssociations, standalone policy); it is in O's radius, so it stays on O.
+    expect(result.refusals).toStrictEqual([]);
+    expect(mark(result.after, copy.id).anchor).toStrictEqual({ kind: "atom", objectId: "A", atomId: "o" });
+    expect(pairCounts(result.after)).toStrictEqual({ c: 0, o: 2, b0: 0, b1: 0 });
+    expect(atom(result.after, "A", "o").formalCharge).toBe(-1);
+  });
+
+  for (const angle of [90, 180] as const) {
+    it(`Duplicate of a lone pair on a molecule at stored rotation ${angle}: the copy keeps its stored link to O and lands`, () => {
+      const before = electronMarkDrawing(angle);
+      const duplicated = workflow.duplicateSelectedDocumentObjects(select(before, ["lp"]));
+      const copy = marks(duplicated).find(candidate => candidate.markKind === "lone-pair" && candidate.id !== "lp")!;
+      expect(copy.anchor).toStrictEqual({ kind: "atom", objectId: "A", atomId: "o" });
+      const result = funnel(select(before, ["lp"]), duplicated, preserveChemistry("duplicate"));
+      // Release accepted the commit. The copy policy keeps the copy's stored link to O (standalone
+      // copy, flag dropped); on a turned molecule the stored link wins, so it stays on O.
+      expect(result.refusals).toStrictEqual([]);
+      expect(mark(result.after, copy.id).anchor).toStrictEqual({ kind: "atom", objectId: "A", atomId: "o" });
+      expect(mark(result.after, "lp").anchor).toStrictEqual({ kind: "atom", objectId: "A", atomId: "o" });
+      expect(pairCounts(result.after)).toStrictEqual({ c: 0, o: 2, b0: 0, b1: 0 });
+      expect(atom(result.after, "A", "o").formalCharge).toBe(-1);
+    });
+  }
+});
+
+describe("rot-pin round 3: a molecule moved beside a floating lone pair does not take it", () => {
+  /** The unturned contract drawing with a floating, non-explicit lone pair fp at `center`. */
+  function withFloatingPair(center: { x: number; y: number }): Doc {
+    const document = workflow.normalizeCommittedDocument(withObjects(electronMarkDrawing(0), objects =>
+      [...objects, pairAt("fp", center, { anchor: { kind: "point", point: center } })]));
+    expect(mark(document, "fp").anchor.kind).toBe("point");
+    expect(pairCounts(document)).toStrictEqual({ c: 0, o: 1, b0: 0, b1: 0 });
+    return document;
+  }
+  /** Some atom of B within the association radius of fp in `document`. */
+  const bReachesPair = (document: Doc) => molecule(document, "B").atoms.some(item =>
+    distanceTo(item, nativeChargeMarkCenter(mark(document, "fp"))) <= nativeChargeAssociationRadiusPx);
+  function expectLanded(result: ReturnType<typeof funnel>) {
+    expect(result.refusals).toStrictEqual([]);
+    expect(mark(result.after, "fp").anchor.kind).toBe("point");
+    expect(pairCounts(result.after)).toStrictEqual({ c: 0, o: 1, b0: 0, b1: 0 });
+    expect(atom(result.after, "A", "o").formalCharge).toBe(-1);
+  }
+
+  it("move: B moved 10 px right, b1 within reach of fp", () => {
+    // fp 28 px right of b1 (422,380): beyond its radius until B moves right.
+    const before = select(withFloatingPair({ x: 450, y: 380 }), ["B"]);
+    expect(bReachesPair(before)).toBe(false);
+    const moved = workflow.moveCanvasSelectionWithPositions(before, [], { x: 10, y: 0 }).document;
+    expect(bReachesPair(moved)).toBe(true);
+    const resolved = resolveElectronMarksInSelectionTransform(before, moved);
+    expectLanded(funnel(before, resolved.document, selectionTransformChemistry("move", resolved.independentlyMovedMarkIds)));
+  });
+
+  it("nudge: one 1 px press of B to the right", () => {
+    // fp 25.8 px right of b1: one pixel beyond its radius.
+    const before = select(withFloatingPair({ x: 447.8, y: 380 }), ["B"]);
+    expect(bReachesPair(before)).toBe(false);
+    const moved = workflow.moveCanvasSelectionWithPositions(before, [], { x: 1, y: 0 }).document;
+    expect(bReachesPair(moved)).toBe(true);
+    const resolved = resolveElectronMarksInSelectionTransform(before, moved);
+    expectLanded(funnel(before, resolved.document, selectionTransformChemistry("move", resolved.independentlyMovedMarkIds)));
+  });
+
+  it("align top: B rises to A's top, beside fp", () => {
+    const before = select(withFloatingPair({ x: 411, y: 205 }), ["A", "B"]);
+    expect(bReachesPair(before)).toBe(false);
+    const aligned = workflow.alignSelectedDocumentObjects(before, "top", null);
+    expect(bReachesPair(aligned)).toBe(true);
+    const resolved = resolveElectronMarksInSelectionTransform(before, aligned);
+    expectLanded(funnel(before, resolved.document, selectionTransformChemistry("align", resolved.independentlyMovedMarkIds)));
+  });
+});
+
+describe("rot-pin round 3: the lone-pair guard accounts pair by pair", () => {
+  const identity = (document: Doc) => document;
+  const markAtoms = workflow.committedElectronMarkAtoms;
+  /** Unturned CH3-O(-) with two explicit lone pairs on O, none on C. */
+  function twoPairsOnO(): Doc {
+    const document = workflow.normalizeCommittedDocument(withObjects(electronMarkDrawing(0), objects => [
+      ...objects.filter(object => object.id !== "lp"),
+      pairAt("lp1", { x: 217, y: 207 }, { atomAssociation: "explicit" }),
+      pairAt("lp2", { x: 217, y: 193 }, { atomAssociation: "explicit" })
+    ]));
+    expect(pairCounts(document)).toStrictEqual({ c: 0, o: 2, b0: 0, b1: 0 });
+    return document;
+  }
+  /** lp1 dropped on C, explicitly, as the mark-move policy places it. */
+  const lp1OnC = { op: "updateObject" as const, objectId: "lp1",
+    changes: { x: 176, y: 207, anchor: { kind: "atom" as const, objectId: "A", atomId: "c" }, atomAssociation: "explicit" as const } };
+
+  it("refuses a declared move of lp1 from O to C that also removes or unlinks lp2 undeclared", () => {
+    const before = twoPairsOnO();
+    for (const lp2 of [
+      { op: "removeObject" as const, objectId: "lp2" },
+      { op: "updateObject" as const, objectId: "lp2", changes: { anchor: { kind: "point" as const, point: { x: 217, y: 193 } } } }
+    ]) {
+      const after = applyPatches(before, [lp1OnC, lp2], { now: phase4Timestamp });
+      expect(pairCounts(after)).toStrictEqual({ c: 1, o: 0, b0: 0, b1: 0 });
+      // lp1 accounts for C's +1 and one of O's -1; nothing accounts for O's other -1.
+      expect(commitChemistryRefusals({ before, next: after, after, normalize: identity, markAtoms, operation: "move",
+        independentlyMovedMarkIds: new Set(["lp1"]) })).toStrictEqual([
+        'Cannot move without changing the chemistry of molecule "A": its atom "o" would have 0 lone pairs instead of 2.'
+      ]);
+    }
+  });
+
+  it("a declared move of lp1 alone from O to C still lands", () => {
+    const before = twoPairsOnO();
+    const after = applyPatches(before, [lp1OnC], { now: phase4Timestamp });
+    expect(pairCounts(after)).toStrictEqual({ c: 1, o: 1, b0: 0, b1: 0 });
+    expect(commitChemistryRefusals({ before, next: after, after, normalize: identity, markAtoms, operation: "move",
+      independentlyMovedMarkIds: new Set(["lp1"]) })).toStrictEqual([]);
+  });
+});
+
+describe("rot-pin round 3: the lone-pair guard compares molecules moved to another page", () => {
+  const identity = (document: Doc) => document;
+  const markAtoms = workflow.committedElectronMarkAtoms;
+  /** p1 holds A (unturned CH3-O(-)) and lp explicitly on O; p2 is empty. */
+  function twoPages(): Doc {
+    const one = applyPatch(workflow.normalizeCommittedDocument(electronMarkDrawing(0)), { op: "updateObject", objectId: "lp",
+      changes: { anchor: { kind: "atom", objectId: "A", atomId: "o" }, atomAssociation: "explicit" } }, { now: phase4Timestamp });
+    const p1 = { ...page(one), id: "p1", objects: page(one).objects.filter(object => object.id === "A" || object.id === "lp") };
+    return { ...one, pages: [p1, { ...p1, id: "p2", objects: [] }] };
+  }
+  /** A, unchanged, and lp moved from p1 to p2; lp linked to `atomId`. */
+  function movedToP2(before: Doc, atomId: string): Doc {
+    const [p1, p2] = before.pages as [Doc["pages"][number], Doc["pages"][number]];
+    const A = p1.objects.find(object => object.id === "A")!;
+    const lp = p1.objects.find((object): object is ElectronMarkObject => object.id === "lp" && object.type === "electron-mark")!;
+    return { ...before, pages: [{ ...p1, objects: [] },
+      { ...p2, objects: [A, { ...lp, anchor: { kind: "atom", objectId: "A", atomId } }] }] };
+  }
+
+  it("refuses A moved unchanged to p2 with its lone pair relinked from O to C", () => {
+    const before = twoPages();
+    const after = movedToP2(before, "c");
+    expect(commitChemistryRefusals({ before, next: after, after, normalize: identity, markAtoms, operation: "move to page" })).toStrictEqual([
+      'Cannot move to page without changing the chemistry of molecule "A": its atom "c" would have 1 lone pair instead of 0.',
+      'Cannot move to page without changing the chemistry of molecule "A": its atom "o" would have 0 lone pairs instead of 1.'
+    ]);
+  });
+
+  it("A moved to p2 with its lone pair still on O lands", () => {
+    const before = twoPages();
+    const after = movedToP2(before, "o");
+    expect(commitChemistryRefusals({ before, next: after, after, normalize: identity, markAtoms, operation: "move to page" })).toStrictEqual([]);
+  });
+});
+
+describe.each([90, 180] as const)("rot-pin round 3: radical dot on a molecule at stored rotation %i", angle => {
+  /** The contract drawing as CH3-O(radical): no charge mark, O neutral with markRadicals 1, a non-explicit dot linked to O. */
+  function methoxyl(): Doc {
+    const radians = angle * Math.PI / 180;
+    // The dot at (226,195) in the unturned frame, turned about the drawing's pivot (200,200).
+    const center = { x: 200 + 26 * Math.cos(radians) + 5 * Math.sin(radians), y: 200 + 26 * Math.sin(radians) - 5 * Math.cos(radians) };
+    return withObjects(electronMarkDrawing(angle), objects => [
+      ...objects.filter(object => object.id !== "m").map(object => object.id === "A" && object.type === "molecule"
+        ? { ...object, atoms: object.atoms.map(item => item.id === "o" ? { ...item, formalCharge: 0, markCharge: undefined, markRadicals: 1 } : item) }
+        : object),
+      { ...pairAt("dot", center), markKind: "radical-dot" }
+    ]);
+  }
+
+  it("an unrelated text commit keeps the dot on O and O's radical; C gains none", () => {
+    const text = addText(methoxyl());
+    expect(text.refusals).toStrictEqual([]);
+    expect(mark(text.after, "dot").anchor).toStrictEqual({ kind: "atom", objectId: "A", atomId: "o" });
+    expect(atom(text.after, "A", "o").markRadicals).toBe(1);
+    expect(atom(text.after, "A", "o").formalCharge).toBe(0);
+    expect(atom(text.after, "A", "c").markRadicals ?? 0).toBe(0);
+    expect(atom(text.after, "A", "c").formalCharge).toBe(0);
+  });
+});
+
+describe("rot-pin round 3: a structure-editor save that reorders the atoms of a molecule holding only lone pairs", () => {
+  const order: Record<string, string> = { single: "1", double: "2" };
+  /** The molecule as the structure editor saves it: a V3000 of these atoms and bonds in order, y up. */
+  function editorV3000(atoms: readonly MoleculeAtom[], bonds: readonly MoleculeBond[]): string {
+    return ["-INDIGO-", "", "  0  0  0  0  0  0  0  0  0  0  0 V3000", "M  V30 BEGIN CTAB",
+      `M  V30 COUNTS ${atoms.length} ${bonds.length} 0 0 0`, "M  V30 BEGIN ATOM",
+      ...atoms.map((item, index) => `M  V30 ${index + 1} ${item.element} ${(item.x / 30).toFixed(4)} ${(-item.y / 30).toFixed(4)} 0.0 0`),
+      "M  V30 END ATOM", "M  V30 BEGIN BOND",
+      ...bonds.map((bond, index) => `M  V30 ${index + 1} ${order[bond.order] ?? "1"} ` +
+        `${atoms.findIndex(item => item.id === bond.fromAtomId) + 1} ${atoms.findIndex(item => item.id === bond.toAtomId) + 1}`),
+      "M  V30 END BOND", "M  V30 END CTAB", "M  END"].join("\n");
+  }
+  /** Methanol C-O (O neutral, no charge or radical mark) with two non-explicit lone pairs linked to O, drawn beside it. */
+  function methanolWithPairs(rotation: number): Doc {
+    const atoms: MoleculeAtom[] = [
+      { id: "c", element: "C", x: 180, y: 200, formalCharge: 0 }, { id: "o", element: "O", x: 220, y: 200, formalCharge: 0 }
+    ];
+    const bonds: MoleculeBond[] = [{ id: "co", fromAtomId: "c", toAtomId: "o", order: "single" }];
+    const A: MoleculeObject = { id: "A", type: "molecule", x: 180, y: 200, width: 40, height: 0, rotation, style: {}, atoms, bonds,
+      structureFormat: "smiles", structure: nativeSingleBondGraphSmiles(atoms, bonds),
+      chemistry: nativeSingleBondGraphMetadata(atoms, bonds), superatoms: [], rGroups: [] };
+    const radians = rotation * Math.PI / 180;
+    const turned = (point: { x: number; y: number }) => ({
+      x: 200 + (point.x - 200) * Math.cos(radians) - (point.y - 200) * Math.sin(radians),
+      y: 200 + (point.x - 200) * Math.sin(radians) + (point.y - 200) * Math.cos(radians)
+    });
+    const document = createEmptyDocument({ pageId: "p", now: new Date("2026-01-01T00:00:00.000Z") });
+    page(document).objects = [A as DocumentObject, pairAt("lp1", turned({ x: 226, y: 193 })), pairAt("lp2", turned({ x: 226, y: 207 }))];
+    return workflow.normalizeCommittedDocument(document);
+  }
+  /** Save A with its atoms listed O first: the save reuses ids by index, so O takes id "c" and C takes id "o". */
+  function reorderSave(rotation: number) {
+    const before = select(methanolWithPairs(rotation), ["A"]);
+    const host = molecule(before, "A");
+    const [carbon, oxygen] = host.atoms as [MoleculeAtom, MoleculeAtom];
+    const applied = workflow.applyEditorSaveResultWithLabelWarnings(before, {
+      object: { ...host, structureFormat: "molfile-v3000", structure: editorV3000([oxygen, carbon], host.bonds) }, warnings: []
+    });
+    expect(applied.refusal).toBeUndefined();
+    const result = funnel(before, applied.document, structureEditorChemistry("A"));
+    expect(result.refusals).toStrictEqual([]);
+    const saved = molecule(result.after, "A");
+    expect(saved.rotation).toBe(rotation);
+    const idOf = (element: string) => saved.atoms.find(item => item.element === element)!.id;
+    expect([idOf("O"), idOf("C")]).toStrictEqual(["c", "o"]);
+    return { after: result.after, oxygen: idOf("O"), carbon: idOf("C") };
+  }
+
+  it("unturned: both lone pairs stay with the oxygen, now atom c", () => {
+    const { after, oxygen, carbon } = reorderSave(0);
+    expect(lonePairs(after, "A", oxygen)).toBe(2);
+    expect(lonePairs(after, "A", carbon)).toBe(0);
+  });
+
+  for (const rotation of [90, 180]) {
+    // rot-pin 1.3: structure-editor save reuses atom ids by index. On a turned molecule the pinned pairs
+    // keep their stored link "o", which the save gave to the carbon, so both pairs end on C. Not a small
+    // fix: the save would have to map each old atom to its new one before the stored link can win.
+    it.fails(`at stored rotation ${rotation}: both lone pairs stay with the oxygen, now atom c`, () => {
+      const { after, oxygen, carbon } = reorderSave(rotation);
+      expect(lonePairs(after, "A", oxygen)).toBe(2);
+      expect(lonePairs(after, "A", carbon)).toBe(0);
+    });
+  }
 });

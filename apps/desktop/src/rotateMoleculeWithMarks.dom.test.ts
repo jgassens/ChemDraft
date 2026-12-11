@@ -2637,14 +2637,16 @@ describe.each(reportPlatforms)("unanchored-mark-rotated-molecule: the rotated ol
           });
 
           // Used to pin non-explicit charge re-matching on turned molecules (rot-pin 2026-12-11); the stored link O wins.
-          it(`cancel-normalizes-legacy-charge-marks | rotated old file committed owner | ${angle}° | stored link kept`, () => {
+          // The 180° rows keep their known-limit (1.3) label: a charge click near an atom at 180° is still open.
+          const knownLimit = angle === 180 ? " | known limit (1.3)" : "";
+          it(`cancel-normalizes-legacy-charge-marks | rotated old file committed owner | ${angle}° | stored link kept${knownLimit}`, () => {
             expect({ installed: record.owner, afterEdit: { owner: record.observed!.owner, anchor: record.observed!.anchor } })
               .toStrictEqual({ installed: { known: true, owner: OLD_FILE_OWNER[angle] }, afterEdit: oldFileAfterEdit(angle, record.installedView!.center) });
           });
 
           // Used to be the expected failure of the 1.3 known limit (non-explicit charge re-matching on turned molecules,
           // rot-pin 2026-12-11): the text commit keeps O −1, C neutral, C[O-] and the stored O link.
-          it(`cancel-normalizes-legacy-charge-marks | unanchored-mark-rotated-molecule old file text commit | ${angle}° | keeps the stored O link`, () => {
+          it(`cancel-normalizes-legacy-charge-marks | unanchored-mark-rotated-molecule old file text commit | ${angle}° | keeps the stored O link${knownLimit}`, () => {
             expect(record.observed).toStrictEqual(record.expected);
           });
         }

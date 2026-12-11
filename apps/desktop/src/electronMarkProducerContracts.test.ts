@@ -669,21 +669,27 @@ function sharedEditTests(shared: SharedEdit) {
   if (refusal) {
     // Used to expect this commit to pass the guard while it dropped O's lone pair
     // (rotate-rotated-molecule-atoms-leave-marks); the lone-pair guard now refuses it and nothing lands.
-    it(`${ROTATE_DEFECT} | ${label} | the commit guard refuses the loss of O's lone pair and the document stays as it was`, () => {
-      const result = edit();
+    it(`${ROTATE_DEFECT} | ${label} | the commit guard refuses the loss of O's lone pair and the document stays as it was`, async () => {
+      // A fresh rotate of the row's fixture, with a snapshot of that fixture taken BEFORE the rotate runs.
+      const fixture = modelProducer(id).fixture(angle);
+      const snapshot = structuredClone(fixture);
+      const result = editOf(await runElectronMarkProducer(id, { angle, fixture }));
+      expect(result.before).toStrictEqual(snapshot);
       const refusals = editGuardRefusals(result);
       expect(refusals).toStrictEqual(refusal);
       expect(chemistryRefusalStatus(refusals)).toBe(LONE_PAIR_LOSS_ON_O);
       // What was refused: the proposed document holds no lone pair on A/o, the one the drawing holds.
-      expect(lonePairsOnO(result.before)).toBe(1);
+      expect(lonePairsOnO(snapshot)).toBe(1);
       expect(lonePairsOnO(result.after)).toBe(0);
-      // The commit boundary (MainWindow commitChemistryRefusal) keeps the document a refused commit started from:
-      // A/o keeps its stored -1, the explicit -1 mark m and its lone pair lp.
+      // The commit boundary (MainWindow commitChemistryRefusal) keeps the document a refused commit started from,
+      // compared with the snapshot: A/o keeps its stored -1, the explicit -1 mark m and its lone pair lp.
       const committed = refusals.length > 0 ? result.before : result.after;
-      expect(committed).toBe(result.before);
+      expect(committed).toStrictEqual(snapshot);
       expect(moleculeOf(committed, "A").atoms.find(atom => atom.id === "o")?.formalCharge).toBe(-1);
       expect(markAtomLink(markOf(committed, "m"))).toStrictEqual({ objectId: "A", atomId: "o" });
       expect(markAtomLink(markOf(committed, "lp"))).toStrictEqual({ objectId: "A", atomId: "o" });
+      // The row's chemistry checks on what stays committed, against the snapshot.
+      expectEditChemistry({ ...result, before: snapshot, after: committed }, rdkit, expectation());
     });
   } else {
     it(`${label} | commit guard, literal links, base charges and chemistry`, () => {
