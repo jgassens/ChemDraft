@@ -1,0 +1,108 @@
+name: Interactive 3D engine module
+
+# Proves that the Interactive 3D helper built from the changed native source prints what the
+# committed helpers print. native-parity rebuilds the x86_64 Linux helper from the pinned sources
+# (as linux-sidecar-build.yml does), replays the 18 contract transcripts against the committed
+# x86_64 Linux goldens (scripts/engine3d-conformance.mjs), and checks that createSession's first
+# lines still reach stdout before the initial relaxation. It builds nothing that ships: the
+# committed helpers under apps/desktop/src-tauri/binaries/ are unchanged. It reads only public
+# sources, so it runs on pull requests from forks too.
+
+on:
+  pull_request:
+    paths:
+      - native/avogadro3d-sidecar/**
+      - .github/workflows/engine3d-module.yml
+      - scripts/check-engine3d-streaming.mjs
+      - scripts/check-engine3d-sidecar.mjs
+      - scripts/engine3d-conformance.mjs
+      - scripts/engine3d-conformance-lib.mjs
+      - scripts/fixtures/engine3d-conformance/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: engine3d-module-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native-parity:
+    # Ubuntu 22.04 and the linux-x86_64 preset: the toolchain that built the committed x86_64
+    # Linux helper and its goldens.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      NEEDRESTART_MODE: a
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      # The conformance scripts import only node: modules, so no pnpm and no install.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+
+      - name: Install the sidecar build tools
+        run: |
+          sudo apt-get update
+          sudo -E apt-get install -y --no-install-recommends build-essential file
+          cmake --version
+
+      - name: Fetch the pinned 3D sidecar sources
+        working-directory: native/avogadro3d-sidecar
+        run: |
+          set -euo pipefail
+          commit=$(grep -oE '[0-9a-f]{40}' CMakeLists.txt | sort -u)
+          [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || { echo '::error::CMakeLists.txt must pin exactly one avogadrolibs commit.'; exit 1; }
+          rm -rf _deps
+          git init -q _deps/avogadrolibs
+          git -C _deps/avogadrolibs remote add origin https://github.com/OpenChemistry/avogadrolibs.git
+          git -C _deps/avogadrolibs fetch --no-tags --depth 1 origin "$commit"
+          git -C _deps/avogadrolibs -c advice.detachedHead=false checkout FETCH_HEAD
+          # Eigen 3.4.0 by its commit, not by the tag name, which upstream could move.
+          eigen=3147391d946bb4b6c68edd901f2add6ac1f31f8c
+          git init -q _deps/eigen
+          git -C _deps/eigen remote add origin https://gitlab.com/libeigen/eigen.git
+          git -C _deps/eigen fetch --no-tags --depth 1 origin "$eigen"
+          git -C _deps/eigen -c advice.detachedHead=false checkout FETCH_HEAD
+          [ "$(git -C _deps/avogadrolibs rev-parse HEAD)" = "$commit" ] || { echo "::error::avogadrolibs is not at $commit."; exit 1; }
+          [ -z "$(git -C _deps/avogadrolibs tag)" ] || { echo '::error::The avogadrolibs checkout has tags; git describe must not see any.'; exit 1; }
+          [ "$(git -C _deps/eigen rev-parse HEAD)" = "$eigen" ] || { echo "::error::Eigen is not at $eigen (3.4.0)."; exit 1; }
+          test -f _deps/eigen/Eigen/Core || { echo '::error::Eigen 3.4.0 checkout has no Eigen/Core.'; exit 1; }
+          echo "avogadrolibs $commit; Eigen 3.4.0 $(git -C _deps/eigen rev-parse HEAD)"
+
+      - name: Build the x86_64 Linux 3D helper
+        working-directory: native/avogadro3d-sidecar
+        run: |
+          set -euo pipefail
+          cmake --preset linux-x86_64
+          cmake --build --preset linux-x86_64 --parallel "$(nproc)"
+
+      - name: Check the helper (ELF, glibc 2.35, handshake)
+        run: node scripts/check-engine3d-sidecar.mjs native/avogadro3d-sidecar/build/linux-x86_64/avogadro3d-sidecar
+
+      - name: Replay the contract transcripts against the x86_64 Linux goldens
+        run: >-
+          node scripts/engine3d-conformance.mjs --replay --platform x86_64-unknown-linux-gnu
+          --helper native/avogadro3d-sidecar/build/linux-x86_64/avogadro3d-sidecar
+          --out engine3d-parity
+
+      # The native helper must write each line the moment it is emitted: createSession's response,
+      # ready and embed lines reach the app before the initial relaxation runs. A byte comparison
+      # after exit cannot see that, so time the lines of one large createSession as they arrive.
+      # A 900-carbon zigzag chain (1.5 Å single bonds) makes the relaxation long enough to see.
+      - name: Native helper streams createSession's first lines
+        env:
+          HELPER: native/avogadro3d-sidecar/build/linux-x86_64/avogadro3d-sidecar
+        run: node scripts/check-engine3d-streaming.mjs
+
+      - name: Upload the rebuilt helper's output
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: engine3d-parity-x86_64-unknown-linux-gnu
+          path: engine3d-parity
+          if-no-files-found: ignore

@@ -3051,13 +3051,19 @@ textarea:focus-visible,
   font-size: 11px;
 }
 
+/* When the bar is capped at the on-screen width (CustomizeBar maxWidth), the hint gives way with an
+   ellipsis and the actions keep their size, so Done stays inside the capped row at its end. */
 .customize-main-toolbar-hint {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--cd-text-secondary, #666);
   white-space: nowrap;
 }
 
 .customize-main-toolbar-actions {
   display: flex;
+  flex: none;
   gap: 6px;
 }
 
