@@ -991,6 +991,7 @@ import { createDocumentFileSave, exportDocumentCdx } from "./documentFileFormats
 import { getDesktopExportFormatDescriptor as getExportFormatDescriptor } from "./desktopExportFormats";
 import { exportDefaultPath, stripExportFileExtension } from "./exportFilename";
 import { recordHistoryEntry } from "./documentHistoryBudget";
+import { firstEntryRecordedOnTop, recordEntriesOnto } from "./interaction/heldDragWrite";
 import { ASSISTANT_PARKED_WRITE, DIALOG_PARKED_WRITE, requireParkedTabWrite, writeParkedTabHistory } from "./workspace/parkedTabWrite";
 import { ExportForm, rasterExportFormatForDialogFormat } from "./dialogs/ExportForm";
 import type { ExportDialogState, ExportOptions, ExportPreviewResult, ExportFrame } from "./dialogs/exportOptions";
@@ -1379,6 +1380,25 @@ type MoleculeStyleOverridePromptState = {
 
 type SpinOverlayPointer = Pick<PointerEvent<SVGSVGElement>, "pointerId" | "clientX" | "clientY" | "currentTarget">;
 type DeferredSpinGesture = { down: SpinOverlayPointer; tugOpenId?: number; move?: SpinOverlayPointer; up?: SpinOverlayPointer };
+
+/** The status of every edit refused while a gesture is held: Undo and Redo (#553) and owner decision 2. */
+const HELD_GESTURE_EDIT_STATUS = "Finish or cancel the current drag first";
+/** Owner decision 3 (2026-12-04): a write that still lands during a held drag keeps the drag as its own Undo step. */
+const DRAG_STOPPED_BY_EDIT_STATUS = "Drag stopped by another edit. Undo steps back through it";
+
+/**
+ * The commands that still run while a gesture is held (owner decision 2, 2026-12-04). Every other
+ * command may change the drawing or the selection and is refused. Kept: the file and tab commands
+ * (Save, Save As, Open, New, Close, the tab switch), the view commands (zoom, rulers, crosshairs, the
+ * toolbars, Preferences), Export, whose held behaviour other packages own; Undo and Redo, which reach
+ * their own refusal in `restoreDocumentHistory` (or a focused field's text history); and a tool chosen
+ * from the palette or a menu, which changes neither (a tool *key* is refused in the keydown handler).
+ */
+function commandRunsDuringHeldGesture(commandId: string): boolean {
+  const id = isForcedDocumentHistoryCommandId(commandId) ? stripForcedDocumentHistorySuffix(commandId) : commandId;
+  return id.startsWith("document.") || id.startsWith("view.") || id === "export.open" ||
+    id === "edit.undo" || id === "edit.redo" || id.startsWith("tool.");
+}
 
 function snapshotSpinOverlayPointer({ pointerId, clientX, clientY, currentTarget }: SpinOverlayPointer): SpinOverlayPointer {
   return { pointerId, clientX, clientY, currentTarget };
@@ -2269,6 +2289,8 @@ export function MainWindow({
   const tableCellEditRef = useRef(tableCellEdit); tableCellEditRef.current = tableCellEdit;
   const tableCellEditorRef = useRef<TableCellEditorHandle>(null);
   const [tableResizePreview, setTableResizePreview] = useState<TableObject>();
+  // A column edge being dragged shows its preview table here; read by the held-gesture edit guard.
+  const tableResizePreviewRef = useRef(tableResizePreview); tableResizePreviewRef.current = tableResizePreview;
   const activeTableCell = resolveActiveTableCell(selectedTable(document), activeTableCellState);
   // Context-menu commands can arrive before React renders the right-click's state update.
   // Both native command dispatch and inline menu clicks read this synchronous target.
@@ -2712,6 +2734,14 @@ export function MainWindow({
   // never overwrite an edit made after it started.
   const snapshotDragRefs: ReadonlyArray<{ current: { pointerId: number; startDocument: ChemDraftDocument } | null }> =
     interactionSessions.snapshotDrags();
+  // Owner decision 2 (2026-12-04): while a gesture is held (#553's Undo guard: a held drag, or a marquee or
+  // lasso that drags) or a table column edge is being dragged, a key or menu command that changes the
+  // drawing or the selection is refused with HELD_GESTURE_EDIT_STATUS and changes nothing: the command
+  // dispatcher (`invokeUnmeasured`), arrow-key nudges, and the canvas Cut, Copy and Paste events all ask
+  // this. A press that previews nothing yet (a marquee before it moves) is not held.
+  const heldGestureRefusesEdits = useCallback((): boolean =>
+    interactionSessions.undoRedoIsBlockedBySession() || tableResizePreviewRef.current !== undefined,
+  [interactionSessions]);
   // Forward reference to the drag-command dispatcher (defined below the spin pointer handlers),
   // so those handlers stay stable and free of a temporal-dead-zone dependency.
   const sendInteractive3dDragCommandRef = useRef<
@@ -3416,6 +3446,65 @@ export function MainWindow({
   // every write (plugin, request, assistant, undo and redo, paste) carries the log version it was based on,
   // and its commit is refused when an edit logged since changed an object it acts on.
   const userEditsRef = useRef(createUserEditLog());
+  // Owner decision 3 and 3b (2026-12-04), for `installDocumentHistory`: `history` is a write about to land
+  // on `previous` while a snapshot drag that is not committing holds its preview in the present. Only a
+  // write that records new Undo entries on top of this history counts (a navigation, a reset and an
+  // install that records nothing pass unchanged).
+  // - A placement (a press on the page or an atom that adds a bond, ring, chain, arrow, shape or mark) was
+  //   never released, so it never becomes chemistry (3b): every document the write records is put back on
+  //   the drawing from before the press (the objects the press added are removed, those it changed restored),
+  //   and the press is dropped.
+  // - Any other drag is kept as its own Undo step, from its start document to the preview showing, under
+  //   the write's own entries (3), so nothing the user did is lost and Undo steps back to before the drag.
+  // The drag itself is then disarmed by the foreign-write rule below; its release adds nothing.
+  const endHeldDragBeforeForeignWrite = useCallback((previous: DocumentHistory, history: DocumentHistory): DocumentHistory => {
+    const first = firstEntryRecordedOnTop(previous, history);
+    if (first === undefined) return history;
+    const preview = previous.present;
+    const held = snapshotDragRefs.find(ref => ref.current && ref.current.startDocument !== historyCommitStartRef.current &&
+      ref.current.startDocument !== preview);
+    const drag = held?.current;
+    if (!held || !drag) return history;
+    const start = drag.startDocument;
+    if (held === nativePlacementDragRef) {
+      const placement = nativePlacementDragRef.current;
+      const label = placement ? nativePlacementStatusLabel(placement) : "drag";
+      const objectsOf = (document: ChemDraftDocument) => new Map(document.pages.flatMap(page => page.objects).map(object => [object.id, object]));
+      const startObjects = objectsOf(start);
+      const added = new Set<string>();
+      const changed = new Map<string, DocumentObject>();
+      for (const [id, object] of objectsOf(preview)) {
+        const before = startObjects.get(id);
+        if (!before) added.add(id);
+        else if (before !== object && JSON.stringify(before) !== JSON.stringify(object)) changed.set(id, before);
+      }
+      const withoutPress = (document: ChemDraftDocument): ChemDraftDocument => {
+        if (document === preview) return start;
+        let next = document;
+        if (changed.size > 0) {
+          next = { ...next, pages: next.pages.map(page => page.objects.some(object => changed.has(object.id))
+            ? { ...page, objects: page.objects.map(object => changed.get(object.id) ?? object) } : page) };
+        }
+        const present = new Set(next.pages.flatMap(page => page.objects).map(object => object.id));
+        const removals = [...added].filter(id => present.has(id));
+        if (removals.length > 0) next = deleteSelectedDocumentObjects(next, removals);
+        const selected = next.selection.objectIds.filter(id => !added.has(id));
+        if (selected.length !== next.selection.objectIds.length) next = { ...next, selection: { ...next.selection, objectIds: selected } };
+        return next;
+      };
+      placementMachineRef.current = initialInteractionState();
+      const status = `${capitalizeLabel(label)} canceled by another edit`;
+      setStatus(status);
+      queueMicrotask(() => setStatus(status));
+      return recordEntriesOnto(previous, history.past.slice(first).map(withoutPress), withoutPress(history.present));
+    }
+    // The drag's step ends on a preview frame, whose label was only carried over from the entry before
+    // the drag: Undo must not name that earlier action for it.
+    claimDocumentUndoLabel(history.past[first]!, undefined);
+    setStatus(DRAG_STOPPED_BY_EDIT_STATUS);
+    queueMicrotask(() => setStatus(DRAG_STOPPED_BY_EDIT_STATUS));
+    return recordEntriesOnto(previous, [start, ...history.past.slice(first)], history.present);
+  }, [claimDocumentUndoLabel, snapshotDragRefs]);
   // `write`: a write the user-edit log checks (see above) installs this history. Its entry is not one of
   // the user's edits, so it is not logged: a later write to the same object still lands.
   const installDocumentHistory = useCallback((
@@ -3440,8 +3529,12 @@ export function MainWindow({
       try { settlePalettePreviewRef.current("history edit"); } finally { assistantHistoryWritingRef.current = assistantWriting; }
     }
     const previous = documentHistoryRef.current;
-    const history = typeof update === "function" ? update(previous) : update;
+    let history = typeof update === "function" ? update(previous) : update;
     if (history === previous) return;
+    // Owner decision 3 (2026-12-04): a write that still lands while a drag whose preview is in the document
+    // is held (the keys and commands are refused before this, decision 2) ends that drag first. Its own
+    // release or cancel, and a tab switch, never come here.
+    if (!switchingTabs) history = endHeldDragBeforeForeignWrite(previous, history);
     if (selectionClipboardPasteStateRef.current?.document && history.present !== previous.present) {
       selectionClipboardPasteStateRef.current = undefined;
     }
@@ -3542,7 +3635,7 @@ export function MainWindow({
     if (!switchingTabs) updateToolbarStyleTargetSnapshot(history.present);
     setDocumentHistory(history);
     if (perfProbe) perfHook(() => perfProbe?.signal("document-commit"));
-  }, [clearObjectTransformPreview, releaseGesturePointer, snapshotDragRefs, updateToolbarStyleTargetSnapshot]);
+  }, [clearObjectTransformPreview, endHeldDragBeforeForeignWrite, releaseGesturePointer, snapshotDragRefs, updateToolbarStyleTargetSnapshot]);
   // `nextDocument` is handed over, not lent: both callers pass a schema-parse result nothing else
   // holds (an opened file's parse, or a newly created document), so the engine admits it without the
   // copy-and-reparse `toEngineDocument` would make — 150–200 ms per open of a 5,000-molecule file.
@@ -10223,7 +10316,7 @@ export function MainWindow({
     // or lasso counts once it drags; a bare press on the page previews nothing and commits nothing.
     const heldGestures = interactionSessions.historyNavigationSlots();
     if (heldGestures.some(ref => ref.current) || selectionMarqueeRef.current?.dragging || selectionLassoRef.current?.dragging) {
-      setStatus("Finish or cancel the current drag first");
+      setStatus(HELD_GESTURE_EDIT_STATUS);
       return;
     }
     if (cancelSpin3dSession(openSpin3dViewCanceledStatus())) {
@@ -14564,6 +14657,18 @@ export function MainWindow({
     if (featureDisabled) { arrowCommandTargetRef.current = undefined; setStatus(featureDisabled); return; }
     if (keptDrawingsPromptRef.current || quitInteractionRef.current) return;
     if (closeTabPromptRef.current && commandId.startsWith("document.")) return;
+    // Owner decision 2 (2026-12-04): while a gesture is held, every command that may change the drawing or
+    // the selection (menu, shortcut, toolbar, hover key, tool key, nudge, Select All, Copy and Copy As
+    // included, so a preview never reaches the clipboard) is refused and changes nothing; the release then
+    // commits exactly the gesture. A focused text field's own Select All, Cut, Copy and Paste are its own.
+    if (heldGestureRefusesEdits() && !commandRunsDuringHeldGesture(commandId) &&
+        !((commandId === "edit.selectAll" || shouldLetSystemClipboardHandleCommand(commandId)) &&
+          isEditableTarget(globalThis.document.activeElement))) {
+      if (isSelectionNudgeCommand(commandId)) arrowNudgeBurstRef.current = undefined;
+      arrowCommandTargetRef.current = undefined;
+      setStatus(HELD_GESTURE_EDIT_STATUS);
+      return;
+    }
     const tableDimensions = parseTableInsertCommandId(commandId);
     if (tableDimensions) {
       await insertTableFromDialogRef.current(activeDocumentTabIdRef.current, { ...tableDimensions, preset: "three-line" });
@@ -14816,6 +14921,7 @@ export function MainWindow({
     applyObjectStyleCommand,
     applyTextStyleCommand,
     clearAnalyzerNoticeFor,
+    heldGestureRefusesEdits,
     exportMoleculeInspectorTemplate,
     importMoleculeInspectorTemplate,
     invokePluginCommand,
@@ -15305,6 +15411,12 @@ export function MainWindow({
       if (!targetsCanvasClipboard(event, mode === "copy" ? "c" : "x")) {
         return false;
       }
+      // Owner decision 2: a held gesture's preview never reaches the clipboard, and Cut changes nothing.
+      if (heldGestureRefusesEdits()) {
+        event.preventDefault();
+        setStatus(HELD_GESTURE_EDIT_STATUS);
+        return false;
+      }
 
       const wholeObjectIds = [...documentRef.current.selection.objectIds];
       const payload = createSelectionClipboardPayload(
@@ -15370,6 +15482,12 @@ export function MainWindow({
       if (!targetsCanvasClipboard(event, "v")) {
         return;
       }
+      // Owner decision 2: nothing is pasted while a gesture is held.
+      if (heldGestureRefusesEdits()) {
+        event.preventDefault();
+        setStatus(HELD_GESTURE_EDIT_STATUS);
+        return;
+      }
 
       const anchor = captureClipboardPasteAnchor();
       if (!event.clipboardData) {
@@ -15428,7 +15546,7 @@ export function MainWindow({
       window.removeEventListener("cut", handleCut);
       window.removeEventListener("paste", handlePaste);
     };
-  }, [applyDetectedClipboardPayload, applySelectionClipboardPayload, applyTableClipboardResult, captureClipboardPasteAnchor, copySelectionToClipboard, deleteSelectionAfterClipboardCut, pasteClipboard, shortcutPlatform]);
+  }, [applyDetectedClipboardPayload, applySelectionClipboardPayload, applyTableClipboardResult, captureClipboardPasteAnchor, copySelectionToClipboard, deleteSelectionAfterClipboardCut, heldGestureRefusesEdits, pasteClipboard, shortcutPlatform]);
 
   const clearFreehandArtPreview = useCallback(() => {
     if (freehandArtPreviewFrameRef.current !== undefined) {
@@ -16273,7 +16391,24 @@ export function MainWindow({
       if (clipboard && shortcutOverrides?.commands?.[clipboard] && commandId !== clipboard) {
         event.preventDefault();
       }
-      if (!commandId) return;
+      if (!commandId) {
+        // Owner decision 2: during a held gesture every other typing key does nothing and says so, a hover
+        // key with nothing hovered included (one with a hovered target is refused by the dispatcher above).
+        if (event.key.length === 1 && !event.metaKey && !event.ctrlKey && !event.altKey && heldGestureRefusesEdits()) {
+          event.preventDefault();
+          setStatus(HELD_GESTURE_EDIT_STATUS);
+        }
+        return;
+      }
+      // Owner decision 2: an arrow key during any held gesture (a marquee, lasso, tape measure, Spin 3D
+      // tug or column drag included, not only the snapshot drags) is refused and nudges nothing.
+      // A tool key (a letter, Space) too: the palette's and the menu's tool choices still run.
+      if ((isSelectionNudgeCommand(commandId) || commandId.startsWith("tool.")) && heldGestureRefusesEdits()) {
+        event.preventDefault();
+        arrowNudgeBurstRef.current = undefined;
+        setStatus(HELD_GESTURE_EDIT_STATUS);
+        return;
+      }
       if (isSelectionNudgeCommand(commandId) &&
         ((!documentRef.current.selection.objectIds.length && !selectedNativeMoleculePartsRef.current.length) ||
           isArrowNudgeEditorTarget(event.target) || isArrowNudgeEditorTarget(globalThis.document.activeElement) ||
@@ -16316,6 +16451,7 @@ export function MainWindow({
     clearProjectedPlaneTiltDrag,
     clearTapeMeasureDrag,
     finishNativePathArtDraw,
+    heldGestureRefusesEdits,
     isSnapshotSessionActive,
     replacePresentDocument,
     restoreToolAfterEyedropper,
