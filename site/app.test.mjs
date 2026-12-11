@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { findMacAsset } from "./app.js";
+import { findMacAsset, findLinuxAppImage, findLinuxDeb } from "./app.js";
 
 test("Mac assets match only their architecture", () => {
   const arm = { name: "ChemDraft_1.0_AARCH64.dmg" };
@@ -78,4 +78,55 @@ test("selects the three 1.2 release installers and displays the version", async 
     delete globalThis.HTMLElement;
     delete globalThis.HTMLAnchorElement;
   }
+});
+
+const linuxRelease = [
+  "ChemDraft_1.2.4-beta_amd64.AppImage", "ChemDraft_1.2.4-beta_amd64.deb", "ChemDraft_1.2.4-beta_amd64.build.json",
+  "SHA256SUMS-linux.txt", "SHA256SUMS.txt", "ChemDraft_1.2.4_x64-setup.exe",
+].map((name) => ({ name, browser_download_url: `https://example.test/${name}` }));
+
+test("finds the Linux AppImage and .deb in a 1.2.4-like release", () => {
+  assert.equal(findLinuxAppImage(linuxRelease)?.name, "ChemDraft_1.2.4-beta_amd64.AppImage");
+  assert.equal(findLinuxDeb(linuxRelease)?.name, "ChemDraft_1.2.4-beta_amd64.deb");
+});
+
+test("Linux finders return nothing without Linux files and ignore metadata files", () => {
+  const without = linuxRelease.filter(({ name }) => !/AppImage$|\.deb$/.test(name));
+  assert.equal(findLinuxAppImage(without), undefined);
+  assert.equal(findLinuxDeb(without), undefined);
+  assert.equal(findLinuxAppImage([{ name: "x_amd64.build.json" }, { name: "SHA256SUMS-linux.txt" }, {}]), undefined);
+  assert.equal(findLinuxDeb([{ name: "x_amd64.build.json" }, { name: "SHA256SUMS-linux.txt" }, {}]), undefined);
+});
+
+async function runLinuxPage(assets, tag) {
+  class Element { hidden = false; textContent = ""; }
+  class Anchor extends Element { href = "fallback"; option = new Element(); closest() { return this.option; } }
+  globalThis.HTMLElement = Element;
+  globalThis.HTMLAnchorElement = Anchor;
+  const elements = {
+    "#download-linux": new Anchor(), "#release-meta-linux": new Element(), "#download-linux-deb": new Anchor(),
+  };
+  globalThis.document = { querySelector: (selector) => elements[selector] };
+  globalThis.fetch = async () => ({ ok: true, json: async () => ({ tag_name: "v1.2.4", assets }) });
+  try {
+    await import(`./app.js?${tag}`);
+    await new Promise((resolve) => setImmediate(resolve));
+    return elements;
+  } finally {
+    delete globalThis.document;
+    delete globalThis.fetch;
+    delete globalThis.HTMLElement;
+    delete globalThis.HTMLAnchorElement;
+  }
+}
+
+test("Linux option shows both links, and hides when the release has no Linux files", async () => {
+  const shown = await runLinuxPage(linuxRelease, "linux-present");
+  assert.equal(shown["#download-linux"].href, "https://example.test/ChemDraft_1.2.4-beta_amd64.AppImage");
+  assert.equal(shown["#download-linux-deb"].href, "https://example.test/ChemDraft_1.2.4-beta_amd64.deb");
+  assert.equal(shown["#download-linux"].option.hidden, false);
+  assert.match(shown["#release-meta-linux"].textContent, /v1\.2\.4/);
+
+  const hidden = await runLinuxPage([{ name: "SHA256SUMS-linux.txt", browser_download_url: "x" }], "linux-absent");
+  assert.equal(hidden["#download-linux"].option.hidden, true);
 });

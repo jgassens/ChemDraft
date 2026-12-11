@@ -96,6 +96,7 @@ h2 { margin-bottom: 0; font-family: var(--font-display); font-size: clamp(1.8rem
 .download-option[hidden] { display: none; }
 .download-sub { margin: 0; color: var(--muted); font-family: var(--font-ui); font-size: 0.85rem; }
 .download-option .release-meta { margin: 0; }
+.download-sub a[hidden] { display: none; }
 .report-bugs { max-width: 680px; margin: 0; color: var(--text); font-size: 0.92rem; }
 .download-box:hover { box-shadow: 5px 5px 0 var(--line-dark); transform: translate(2px, 2px); }
 .download-box:focus-visible, a:focus-visible { outline: 3px solid var(--signal); outline-offset: 4px; }

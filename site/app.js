@@ -3,6 +3,10 @@ export const findMacAsset = (assets, architecture) => {
   return assets.find(({ name }) => typeof name === "string" && /\.dmg$/i.test(name) && pattern.test(name));
 };
 
+export const findLinuxAppImage = (assets) => assets.find(({ name }) => typeof name === "string" && name.endsWith("_amd64.AppImage"));
+
+export const findLinuxDeb = (assets) => assets.find(({ name }) => typeof name === "string" && name.endsWith("_amd64.deb"));
+
 if (typeof document !== "undefined") (() => {
   const targets = [
     {
@@ -24,6 +28,13 @@ if (typeof document !== "undefined") (() => {
         const setups = assets.filter(({ name }) => typeof name === "string" && name.endsWith("-setup.exe"));
         return setups.find(({ name }) => name.includes("x64")) || setups[0];
       },
+    },
+    {
+      link: document.querySelector("#download-linux"),
+      meta: document.querySelector("#release-meta-linux"),
+      find: findLinuxAppImage,
+      hideWhenMissing: true,
+      extras: [{ link: document.querySelector("#download-linux-deb"), find: findLinuxDeb }],
     },
   ].filter(({ link, meta }) => link instanceof HTMLAnchorElement && meta instanceof HTMLElement);
 
@@ -67,7 +78,7 @@ if (typeof document !== "undefined") (() => {
     })
     .then((release) => {
       const assets = Array.isArray(release.assets) ? release.assets : [];
-      for (const { link, meta, find, hideWhenMissing } of targets) {
+      for (const { link, meta, find, hideWhenMissing, extras = [] } of targets) {
         const asset = find(assets);
         if (!asset?.browser_download_url) {
           if (hideWhenMissing) link.closest(".download-option").hidden = true;
@@ -75,6 +86,15 @@ if (typeof document !== "undefined") (() => {
         }
 
         link.href = asset.browser_download_url;
+        for (const extra of extras) {
+          if (!(extra.link instanceof HTMLAnchorElement)) continue;
+          const extraAsset = extra.find(assets);
+          if (extraAsset?.browser_download_url) {
+            extra.link.href = extraAsset.browser_download_url;
+          } else {
+            extra.link.hidden = true;
+          }
+        }
         const details = [release.tag_name || release.name, formatPublishedDate(release.published_at), formatFileSize(asset.size)].filter(Boolean);
         if (details.length > 0) {
           meta.textContent = details.join(" · ");
