@@ -3918,14 +3918,20 @@ fn close_toolset_window(
         // A palette closed this way and reopened starts from that pin too, not from the clamp
         // its hidden window may still sit at (palette_map_pin::MapPins::take_closed_pin).
         let native = webview.window();
-        let position = match visible_toolset_physical_position(&native) {
-            Some(live) => palette_position_to_keep_at(&native, Some((live.x, live.y)), pinned, now),
-            // A shown palette holding a late clamp whose position cannot be read keeps its saved
-            // overhang, and a reopen starts from it: the unread frame may well be the clamp.
-            None if late_clamp && toolset_frame_is_shown(&native) => {
-                palette_position_to_keep_at(&native, None, pinned, now)
+        // Visibility and transient state are read once: only a shown palette reads its position.
+        let position = if toolset_frame_is_shown(&native) {
+            match native.outer_position() {
+                Ok(live) => {
+                    palette_position_to_keep_at(&native, Some((live.x, live.y)), pinned, now)
+                }
+                // A shown palette holding a late clamp whose position cannot be read keeps its
+                // saved overhang, and a reopen starts from it: the unread frame may well be the
+                // clamp.
+                Err(_) if late_clamp => palette_position_to_keep_at(&native, None, pinned, now),
+                Err(_) => None,
             }
-            None => None,
+        } else {
+            None
         };
         closed_at = position;
         if let Some((x, y)) = position {
