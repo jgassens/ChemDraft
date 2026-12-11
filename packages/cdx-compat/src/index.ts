@@ -5121,8 +5121,9 @@ function importFragment(
       ...(labelPoint ? { labelOffset: { x: labelPoint.x - point.x, y: labelPoint.y - point.y } } : {})
     };
   });
-  // A node whose source element is kept (an abbreviation record) is written back on export; any
-  // other atom's object-tag text is not. An expanded abbreviation's own <n> is checked too.
+  // A node whose source element is kept (an abbreviation record) stays in the ChemDraft document,
+  // so its object-tag text is kept but not shown; any other atom's object-tag text is dropped.
+  // An expanded abbreviation's own <n> is checked too.
   const keptSources = new Set(expansion.abbreviations.map((item) => item.source));
   warnings.push(...atomObjectTagTextWarnings([
     ...atomElements.map((element, atomIndex) => ({ element, cdxmlId: nodeSourceIds[atomIndex], atomIds: [atomIdAt(atomIndex)], kept: keptSources.has(element) })),
