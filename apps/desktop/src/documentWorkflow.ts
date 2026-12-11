@@ -5809,6 +5809,8 @@ export function createNativeMolfileMolecule(
 
 /** Single and grid paste must verify the same open-E/Z graph they commit. */
 export const SMILES_PASTE_OPTIONS = { openUnspecifiedDoubleBonds: true } as const;
+/** Single SMILES paste only (depicted with radicals: "verified"): radicals become editable dots; list and grid refuse them. */
+export const SMILES_PASTE_RADICAL_OPTIONS = { ...SMILES_PASTE_OPTIONS, radicals: true } as const;
 
 export function insertSmilesMoleculeGrid(
   document: ChemDraftDocument,

@@ -1,9 +1,10 @@
 import { ensureRdkit, generateSmiles2DMolfile, type DepictionReply } from "@chemdraft/rdkit-adapter";
 import { loadDepictionEngines, type DepictionEngineAvailability } from "@chemdraft/rdkit-adapter/depiction";
+import { isRadicalRepresentationRefusal } from "@chemdraft/document-workflow-core";
 import { registerRdkitWasmLoader } from "../rdkitWasmLoader";
 import { depictInWorker, type PasteDepiction } from "./depict";
 
-type DepictionRequest = { id: number; smiles: string; standardOnly?: boolean };
+type DepictionRequest = { id: number; smiles: string; standardOnly?: boolean; radicals?: "verified" };
 
 /** Install the listener during entry evaluation, before any asynchronous engine loading. */
 export function startDepictionWorker(): void {
@@ -21,15 +22,16 @@ export function startDepictionWorker(): void {
     try {
       let request: DepictionRequest | undefined;
       while ((request = queue.shift())) {
-        const { id, smiles, standardOnly } = request;
+        const { id, smiles, standardOnly, radicals } = request;
         try {
           const result = await depictInWorker(smiles, generateSmiles2DMolfile,
-            (standard) => scope.postMessage({ id, stage: "standard", result: standard }), { standardOnly, ...engines });
+            (standard) => scope.postMessage({ id, stage: "standard", result: standard }), { standardOnly, ...(radicals === "verified" ? { radicals } : {}), ...engines });
           scope.postMessage({ id, stage: "result", result });
         } catch (error) {
           scope.postMessage({ id, stage: "error", message: error instanceof Error ? error.message : String(error),
             smilesChemistryRefusal: (error as { smilesChemistryRefusal?: boolean })?.smilesChemistryRefusal === true,
-            notSmiles: (error as { notSmiles?: boolean })?.notSmiles === true });
+            notSmiles: (error as { notSmiles?: boolean })?.notSmiles === true,
+            ...(isRadicalRepresentationRefusal(error) ? { radicalRepresentationRefusal: true } : {}) });
         }
       }
     } finally { processing = false; }

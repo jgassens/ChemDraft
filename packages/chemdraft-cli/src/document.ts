@@ -4,7 +4,6 @@ import {
   applyPatches,
   atomicNumberForElementSymbol,
   createEmptyDocument,
-  elementSymbolForAtomicNumber,
   stylePresetToObjectStyle,
   DocumentStylePreset,
   isDativeBond,
@@ -46,10 +45,10 @@ import {
   applyMoleculeDrawingStyle,
   assertEngineAtomStates,
   assertMolfileHasKnownBondOrders,
+  compareRadicalAtomCounts,
   expandNativeMoleculeLabelGroups,
   isRadicalRepresentationRefusal,
   molfileDescribesRadical,
-  RadicalRepresentationError,
   type RadicalAtomState,
   nativeSingleHeavyElementLabelValence,
   placeRadicalDotsForMolecule,
@@ -65,6 +64,9 @@ import {
 
 import { installNodeEngines } from "./engine";
 import { depictSmilesWithDeadline } from "./depictionClient";
+
+// The comparison lives in the shared core so desktop paste applies the same guard; re-exported for the CLI tests.
+export { compareRadicalAtomCounts } from "@chemdraft/document-workflow-core";
 
 // CLI figures retain their established fit-style size independently of canvas defaults.
 const CLI_DEFAULT_BOND_LENGTH_PX = 28;
@@ -304,10 +306,6 @@ function depictionWithInputRadicals(
   return changed ? { ...depiction, atoms } : depiction;
 }
 
-function radicalElectrons(count: number): string {
-  return `${count} radical electron${count === 1 ? "" : "s"}`;
-}
-
 /**
  * Compare RDKit's per-atom radical counts on the input SMILES with those it reads back from the final
  * molfile, whether or not either side carries a radical. Canonical SMILES cannot be relied on for this:
@@ -323,53 +321,6 @@ async function assertRadicalCountsPreserved(
   // used for input with no "[" and no "|" anywhere (refuseUnverifiableFallbackRadical).
   if (!input) return;
   compareRadicalAtomCounts(smiles, input, await engineRadicalAtoms(outputMolfile), molecule.atoms.map(atom => atom.element));
-}
-
-/**
- * The comparison `assertRadicalCountsPreserved` makes, given RDKit's reading of both sides (`output`
- * undefined when RDKit could not read the drawing back). Radicals are compared atom by atom, so the
- * drawing's atoms must correspond one to one, in order and element, with the input's. When they do
- * not (a different atom count or order), a radical-bearing input is refused, because a radical moved
- * to another atom of the same element would otherwise pass; closed-shell input passes only if the
- * drawing carries no radical either. Exported for its tests.
- */
-export function compareRadicalAtomCounts(
-  smiles: string,
-  input: readonly Pick<EngineRadicalAtom, "atomicNumber" | "radicals">[],
-  output: readonly Pick<EngineRadicalAtom, "atomicNumber" | "radicals">[] | undefined,
-  drawnElements: readonly string[] = []
-): void {
-  const inputRadical = input.findIndex(atom => atom.radicals > 0);
-  const symbol = (atomicNumber: number) => elementSymbolForAtomicNumber(atomicNumber) ?? String(atomicNumber);
-  if (!output) {
-    if (inputRadical === -1) return;
-    throw new RadicalRepresentationError(
-      `SMILES "${smiles}": atom ${inputRadical + 1} carries ${radicalElectrons(input[inputRadical]!.radicals)}, ` +
-      "but RDKit could not read the drawn structure back to verify it."
-    );
-  }
-  if (input.length === output.length && input.every((atom, index) => atom.atomicNumber === output[index]!.atomicNumber)) {
-    const index = input.findIndex((atom, position) => atom.radicals !== output[position]!.radicals);
-    if (index === -1) return;
-    throw new RadicalRepresentationError(
-      `SMILES "${smiles}": atom ${index + 1} (${drawnElements[index] ?? symbol(output[index]!.atomicNumber)}) carries ` +
-      `${radicalElectrons(input[index]!.radicals)}, but the drawing would carry ${output[index]!.radicals}; ` +
-      "ChemDraft refuses rather than change the radical."
-    );
-  }
-  if (inputRadical !== -1) {
-    throw new RadicalRepresentationError(
-      `SMILES "${smiles}": atom ${inputRadical + 1} (${symbol(input[inputRadical]!.atomicNumber)}) carries ` +
-      `${radicalElectrons(input[inputRadical]!.radicals)}, but the drawing's atoms (${output.length}) cannot be matched ` +
-      `one to one with the input's (${input.length}), so ChemDraft cannot verify that each radical stays on its atom and refuses.`
-    );
-  }
-  const outputRadical = output.findIndex(atom => atom.radicals > 0);
-  if (outputRadical === -1) return;
-  throw new RadicalRepresentationError(
-    `SMILES "${smiles}" carries no radical, but the drawing would carry ${radicalElectrons(output[outputRadical]!.radicals)} ` +
-    `on its atom ${outputRadical + 1} (${symbol(output[outputRadical]!.atomicNumber)}); ChemDraft refuses rather than add a radical.`
-  );
 }
 
 /**

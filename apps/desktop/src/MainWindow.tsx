@@ -364,7 +364,7 @@ import { createRdkitAdapter } from "@chemdraft/rdkit-adapter/adapter";
 import { buildAnalysisReport, type AnalysisReport, type AnalysisRun } from "@chemdraft/analysis-core";
 import { analysisClient } from "./analysisClient";
 import { clipboardChemistrySizeRefusal, guardClipboardPayload, inspectClipboardPayload, isVectorArtworkType, looksLikeSmiles, smilesListCandidates, type ClipboardDetectedPayload } from "@chemdraft/clipboard-adapter";
-import { atomMapStereoLossStatus, verifySmilesPaste, verifySmilesPasteInput, verifySmilesGridEntries } from "./smilesPasteIdentity";
+import { atomMapStereoLossStatus, pastedRadicalWarnings, verifySmilesPaste, verifySmilesPasteInput, verifySmilesGridEntries } from "./smilesPasteIdentity";
 import {
   SmilesListPasteError, depictSmilesForPaste, depictSmilesListForPaste, smilesListAtomMapNotes, smilesListFailureStatus
 } from "./smilesListPaste";
@@ -702,7 +702,7 @@ import {
   insertSmilesMoleculeGridStatus,
   visibleSkippedItems,
   insertSmilesMolecule,
-  SMILES_PASTE_OPTIONS,
+  SMILES_PASTE_RADICAL_OPTIONS,
   insertSmilesMoleculeGrid,
   documentObjectProjectedPlaneTilt,
   nativeBondStyleForToolCommand,
@@ -7773,7 +7773,7 @@ export function MainWindow({
       if (terminal) return terminal;
       const layoutDocument = documentRef.current;
       const point = anchor.point;
-      const parsed = await depictSmilesForPaste(pasteSmiles, { signal }, {
+      const parsed = await depictSmilesForPaste(pasteSmiles, { signal, radicals: "verified" }, {
         document: layoutDocument, centre: point, reservedObjectIds: new Set<string>()
       });
       terminal = terminalResult();
@@ -7804,7 +7804,7 @@ export function MainWindow({
         point,
         depiction,
         pasteSmiles,
-        SMILES_PASTE_OPTIONS
+        SMILES_PASTE_RADICAL_OPTIONS
       ), status: undefined };
       const nextDocument = inserted.document;
       let stereoStatus = "";
@@ -7832,7 +7832,7 @@ export function MainWindow({
       resetPasteUiState();
       setPageFitPrompt(undefined);
       const pasteStatus = `Pasted SMILES structure — ${depiction.atoms.length} atoms${stereoStatus}`;
-      setStatus([pasteStatus, ...(inserted.status ? [inserted.status] : []), ...(parsed.warnings ?? []), ...stereoWarnings, ...atomMapNotes].join("; "));
+      setStatus([pasteStatus, ...(inserted.status ? [inserted.status] : []), ...(parsed.warnings ?? []), ...stereoWarnings, ...pastedRadicalWarnings(nextDocument), ...atomMapNotes].join("; "));
       return { outcome: "success" };
     } catch (error) {
       const terminal = terminalResult();
