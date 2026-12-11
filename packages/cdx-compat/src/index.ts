@@ -85,7 +85,8 @@ import {
   writeCdx,
   type CdxElement
 } from "./cdxBinary";
-import { abbreviationExpansionIssue, cdxmlAtomChemistry, cdxmlAtomNativeState, cdxmlConnectionPointDeclaresAtom, cdxmlLabelNodeTypes, cdxmlNodeIsIsotopicElement, elementFromCdxmlAtom, isCdxmlConnectionPoint, restoreCdxmlAbbreviations } from "./abbreviations";
+import { abbreviationExpansionIssue, cdxmlAtomChemistry, cdxmlAtomNativeState, cdxmlConnectionPointDeclaresAtom, cdxmlNodeIsIsotopicElement, restoreCdxmlAbbreviations } from "./abbreviations";
+import { CdxmlNodeType, cdxmlNodeTypeIs, cdxmlNodeTypeIsLabel, elementFromCdxmlAtom, isCdxmlConnectionPoint } from "./cdxmlNodeReading";
 import { cdxmlToCssPx, cssPxToCdxml, formatNumber, formatPoint } from "./coordinates";
 import {
   CDXML_FONT_NAME_LIMIT, CDXML_FONT_ENTRY_LIMIT, cdxmlFontEntryChars, cdxmlFontEntryTooLong,
@@ -4797,7 +4798,7 @@ function expandCdxmlAbbreviationNodes(
     if (cdxmlNodeIsIsotopicElement(atomElement.attributes)) {
       expandedAtoms.push(atomElement);
       if (depth > 0) abbreviations.push({ source: atomElement, atomNodes: [atomElement], expanded: false, depth });
-      if (nested || cdxmlLabelNodeTypes.includes(atomElement.attributes.NodeType)) {
+      if (nested || cdxmlNodeTypeIsLabel(atomElement.attributes)) {
         const label = cdxmlAtomLabelText(atomElement);
         const element = elementFromCdxmlAtom(atomElement.attributes.Element);
         warnings.push({
@@ -4816,9 +4817,9 @@ function expandCdxmlAbbreviationNodes(
       // atom, not to another carbon or a standalone text object. Never infer an element from the
       // absent Element attribute (whose default would otherwise be carbon).
       const statedElement = atomElement.attributes.Element === undefined ? undefined : elementFromCdxmlAtom(atomElement.attributes.Element);
-      const unspecifiedLabel = ["Unspecified", "0"].includes(atomElement.attributes.NodeType) &&
+      const unspecifiedLabel = cdxmlNodeTypeIs(atomElement.attributes, CdxmlNodeType.Unspecified) &&
         (statedElement === undefined || atomicNumberForElementSymbol(statedElement) === undefined) && cdxmlAtomLabelText(atomElement);
-      if (cdxmlLabelNodeTypes.includes(atomElement.attributes.NodeType) || unspecifiedLabel) {
+      if (cdxmlNodeTypeIsLabel(atomElement.attributes) || unspecifiedLabel) {
         const label = cdxmlAtomLabelText(atomElement);
         literalLabelByNode.set(atomElement, label ?? "*");
         // Keep the source kind, charge, annotations and label runs for visible interchange.

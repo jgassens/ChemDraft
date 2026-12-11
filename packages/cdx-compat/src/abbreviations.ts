@@ -1,13 +1,10 @@
-import { atomicNumberForElementSymbol, ChemDraftSyntheticStylePreset, elementSymbolForAtomicNumber, normalizeAtomIsotope, type MoleculeAtom, type MoleculeObject } from "@chemdraft/chem-core";
-import { bondedElementLabelMeaning, schemeSodiumHydroxideAbbreviation } from "@chemdraft/template-library";
+import { atomicNumberForElementSymbol, ChemDraftSyntheticStylePreset, normalizeAtomIsotope, type MoleculeAtom, type MoleculeObject } from "@chemdraft/chem-core";
+import { schemeSodiumHydroxideAbbreviation } from "@chemdraft/template-library";
 import { nativeTypedLabelIsAcylium } from "@chemdraft/layout-engine";
 import type { CompatibilityConversionWarning } from "./index";
 import { cdxElementFromOrderedTree, type CdxElement } from "./cdxBinary";
 import { formatPoint } from "./coordinates";
-
-export function isCdxmlConnectionPoint(attributes: Record<string, string>): boolean {
-  return ["ExternalConnectionPoint", "12"].includes(attributes.NodeType);
-}
+import { CdxmlNodeType, cdxmlElementReading, cdxmlElementReadingIsElement, cdxmlNodeTypeIs, cdxmlNodeTypeIsLabel, elementFromCdxmlAtom, isCdxmlConnectionPoint } from "./cdxmlNodeReading";
 
 /** Whether filtering a connection point would discard explicitly declared chemistry. */
 export function cdxmlConnectionPointDeclaresAtom(attributes: Record<string, string>): boolean {
@@ -15,11 +12,8 @@ export function cdxmlConnectionPointDeclaresAtom(attributes: Record<string, stri
   const charge = Number(attributes.Charge);
   if (Number.isFinite(charge) && charge !== 0) return true;
   if (attributes.Radical !== undefined && !["None", "0"].includes(attributes.Radical)) return true;
-  const symbol = attributes.Element?.trim();
-  if (symbol === "D" || symbol === "T") return true;
-  if (attributes.Element === undefined) return false;
-  const element = elementFromCdxmlAtom(attributes.Element);
-  return element !== undefined && atomicNumberForElementSymbol(element) !== undefined;
+  const reading = cdxmlElementReading(attributes, true);
+  return reading.kind === "hydrogenIsotope" || cdxmlElementReadingIsElement(reading);
 }
 
 /** Shared structural gate for import and source measurements. No chemistry is inferred here. */
@@ -38,7 +32,7 @@ export function abbreviationExpansionIssue(
   const charge = Number.isInteger(chargeValue) ? chargeValue : 0;
   if (fragments.length !== 1) return "it carries more than one expanded fragment.";
   if (depth > 4) return "its nesting exceeds the supported abbreviation depth.";
-  if (["AnonymousAlternativeGroup", "NamedAlternativeGroup", "8", "9"].includes(attributes.NodeType)) {
+  if (cdxmlNodeTypeIs(attributes, CdxmlNodeType.AnonymousAlternativeGroup, CdxmlNodeType.NamedAlternativeGroup)) {
     return `NodeType="${attributes.NodeType}" carries alternative-group semantics that cannot be represented as a native superatom.`;
   }
   if (charge !== 0) return `its charge ${charge} cannot be assigned to a nested atom without guessing.`;
@@ -77,19 +71,6 @@ const abbreviationLabel = (source: CdxElement): string | undefined => {
   return (label ? elementText(label).trim() : "") || source.attrs.GenericNickname?.trim() || undefined;
 };
 
-/** Missing Element defaults to carbon; numeric-looking invalid values never do. */
-export function elementFromCdxmlAtom(element: string | undefined): string | undefined {
-  if (element === undefined) return "C";
-  const trimmed = element.trim();
-  if (/^\d+$/.test(trimmed)) return elementSymbolForAtomicNumber(Number(trimmed));
-  if (trimmed === "" || /^[+-]?\.?\d/.test(trimmed)) return undefined;
-  return trimmed;
-}
-
-/** Node kinds whose text is a label (an abbreviation or formula), not an element symbol. */
-export const cdxmlLabelNodeTypes: readonly (string | undefined)[] =
-  ["Nickname", "Fragment", "Formula", "GenericNickname", "Monomer", "4", "5", "6", "7", "14"];
-
 /**
  * The one rule for an isotope: a node stating both an Element that names a real element and an
  * Isotope is that element, whatever its NodeType (a plain node, a Nickname or any other) and whatever its
@@ -100,9 +81,8 @@ export const cdxmlLabelNodeTypes: readonly (string | undefined)[] =
  * expansion handling.
  */
 export function cdxmlNodeIsIsotopicElement(attributes: Record<string, string>): boolean {
-  if (attributes.Isotope === undefined || attributes.Element === undefined) return false;
-  const element = elementFromCdxmlAtom(attributes.Element);
-  return element !== undefined && atomicNumberForElementSymbol(element) !== undefined;
+  if (attributes.Isotope === undefined) return false;
+  return cdxmlElementReadingIsElement(cdxmlElementReading(attributes));
 }
 
 /** Use the same source interpretation on import and before restoring a literal source node. */
@@ -110,9 +90,8 @@ export function cdxmlAtomChemistry(attributes: Record<string, string>, sourceLab
   const isotopicElement = cdxmlNodeIsIsotopicElement(attributes);
   const literalLabel = isotopicElement ? undefined : sourceLabel;
   const element = elementFromCdxmlAtom(attributes.Element) ?? "*";
-  const rawElement = attributes.Element?.trim();
-  const textLabel = !isotopicElement && rawElement !== undefined && rawElement.length > 0 &&
-    !Number.isInteger(Number(rawElement)) && bondedElementLabelMeaning(element) !== undefined;
+  const reading = cdxmlElementReading(attributes);
+  const textLabel = reading.kind === "label" && reading.groupMeaning !== undefined;
   const charge = Number(attributes.Charge);
   return normalizeAtomIsotope({
     element: literalLabel ?? element,
@@ -195,7 +174,7 @@ function mergeSourceAtom(copy: CdxElement, generated: CdxElement, atom: Molecule
   if (isotope(current) !== isotope(original)) set("Isotope", generated.attrs.Isotope);
   const nestedSource = record.source.kids.some(child => child.name === "fragment");
   if (cdxmlNodeIsIsotopicElement(record.source.attrs) && !cdxmlNodeIsIsotopicElement(copy.attrs) &&
-    (nestedSource || cdxmlLabelNodeTypes.includes(record.source.attrs.NodeType))) {
+    (nestedSource || cdxmlNodeTypeIsLabel(record.source.attrs))) {
     // The source node was read as an element only because it stated an isotope. Without that
     // isotope its kept label kind, text or nested group would reopen as a literal label or an
     // expansion, so write the live node. A plain element node reads the same either way and keeps
