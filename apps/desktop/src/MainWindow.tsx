@@ -86,7 +86,7 @@ import { snapRotationDegrees } from "./rotationSnap";
 import { createRotationSweep } from "./interaction/rotationSweep";
 import { planDisplayPage } from "./plannedDisplayPage";
 import { snapPlacementDegrees } from "./placementSnap";
-import { listenCurrentWindowEvent, listenTauriEvent } from "./window-manager/tauriEvents";
+import { listenTauriEvent } from "./window-manager/tauriEvents";
 import { reactionConditionsDraft, setReactionArrowConditions, type ReactionConditionsDraft } from "@chemdraft/document-workflow-core";
 import { arrowAttachmentFrame, atomProblemBadgeCentre, atomProblemBadgePlacementZoom, moleculeLayoutLabelBoxes, type AtomProblemBadgeMark } from "@chemdraft/layout-engine";
 import "./OpenWarningsList";
@@ -221,7 +221,8 @@ import {
   type ViewportState
 } from "@chemdraft/viewport-engine";
 import "@scena/react-ruler";
-import { assertPluginDocumentWriteScope, assertPluginPatchWriteScope, CommandRegistry, finishScopedRepeatUnitCleanup, rebasePluginPatch } from "@chemdraft/plugin-host";
+import { assertPluginDocumentWriteScope, assertPluginPatchWriteScope, CommandRegistry, finishScopedRepeatUnitCleanup,
+  isLabelEditWriteRefusal, LabelEditWriteRefusal, rebasePluginPatch } from "@chemdraft/plugin-host";
 import { PluginCommandInputSchema, type PluginCommandInput, type PluginPanelReport } from "@chemdraft/plugin-api";
 import { createCoreCommandRegistrar } from "./commands/coreCommandRegistrar";
 import { createFixturePluginOptions, fixturePluginManifest, FIXTURE_PLUGIN_ID } from "./plugins/fixturePlugin";
@@ -261,7 +262,6 @@ import {
   placeInsertedObjectsInFreeSpace,
   createPluginWriteGate,
   describePatchFailure,
-  PluginWriteGateTimeoutError,
   type PluginWriteGate
 } from "./plugins/applyPluginDocumentPatch";
 import { AnalyzerNoticeBanner, type AnalyzerNotice } from "./plugins/AnalyzerNotice";
@@ -983,13 +983,7 @@ import {
 } from "./keyboardShortcuts";
 import { installBrowserReloadGuard, wasBrowserReloadPrevented } from "./browserReloadGuard";
 import { assertDocumentSize, decodeNativeDocumentContents, documentContentsKey, readBrowserDocumentFile, readNativeDocumentFile, type DocumentContents } from "./documentText";
-import { handleDroppedFiles, type DroppedImageInsertion, type DroppedImageSource } from "./imageDrop/dropHandler";
-import { DOCUMENT_FILE_DROP_EVENT, DOCUMENT_FILE_DROP_MISSED_EVENT, DOCUMENT_FILE_DROP_MISSED_STATUS, browserDropClientPoint, drawableCanvasRect, dropPagePoint, nativeDropClientPoint, type DocumentFileDropPayload, type DropClientPoint } from "./imageDrop/dropPosition";
-import { insertDroppedImages, type PagePointLike } from "./imageDrop/insertDroppedImages";
-import type { PreparedDroppedImage } from "./imageDrop/prepareDroppedImage";
-import { savedDocumentBytes } from "./imageDrop/dropDocumentBudget";
-import { browserImageDecoders } from "./imageDrop/rasterDecode";
-import { browserDroppedImageSource, nativeDroppedImageSource } from "./imageDrop/readDroppedFile";
+import { useFileDrops } from "./imageDrop/useFileDrops";
 import { createDocumentFileSave, exportDocumentCdx } from "./documentFileFormats";
 import { getDesktopExportFormatDescriptor as getExportFormatDescriptor } from "./desktopExportFormats";
 import { exportDefaultPath, stripExportFileExtension } from "./exportFilename";
@@ -3114,16 +3108,15 @@ export function MainWindow({
   const activeArtLineDrawToolActive = activeNativeArtTool !== undefined &&
     nativeArtToolSupportsArrowHoverEdit(activeNativeArtTool.commandId);
   const activePage = document.pages[0];
-  // Drafts stay on the original atom in history. Render the same pure plan the close uses,
-  // so an eligible label previews its attachment without adding atoms on each keystroke.
+  // Drafts stay on the original atom in history. Render the plan Enter commits (`finishedAtomLabelDraft`),
+  // so an eligible label previews its attachment without adding atoms on each keystroke. It is the
+  // same function on the same inputs: the draft baseline restored first, then the attachment judged at
+  // the charge Enter keeps (`atomWithPresentCharge`). Planning from the live draft instead judged it at
+  // the draft's charge ("OH" neutral on a ring N- previewed an attachment that Enter makes a relabel).
   const atomLabelPreview = useMemo(() => {
-    if (!activeAtomLabelEdit || !activeAtomLabelEdit.draft.trim() || atomLabelEditKeepsStartingText(activeAtomLabelEdit)) return undefined;
-    return commitNativeAtomLabelTarget(document, {
-      objectId: activeAtomLabelEdit.objectId, atomId: activeAtomLabelEdit.atomId, kind: "atom", distanceToPointer: 0
-    }, activeAtomLabelEdit.draft, {
-      literal: true, beforeAtom: activeAtomLabelEdit.beforeAtom, beforeMolecule: activeAtomLabelEdit.beforeMolecule,
-      replaceElement: true
-    });
+    if (!activeAtomLabelEdit || !activeAtomLabelEdit.draft.trim() || atomLabelEditKeepsStartingText(activeAtomLabelEdit) ||
+      !documentHasAtomLabelDraft(document, activeAtomLabelEdit)) return undefined;
+    return finishedAtomLabelDraft(document, activeAtomLabelEdit);
   }, [document, activeAtomLabelEdit]);
   const labelDisplayPage = useMemo(() => {
     const page = planDisplayPage(gesturePagePreview?.source === document ? gesturePagePreview.page : activePage, atomLabelPreview);
@@ -3920,6 +3913,8 @@ export function MainWindow({
             recordHistoryEntry(history, history.present, present);
         }, true);
       },
+      // The same predicate the plugin host's write admission reads (`atomLabelEditBlocksWrite`).
+      atomLabelEditOpen: () => activeAtomLabelEditRef.current !== undefined,
       select: (tabId, objectIds, label) => {
         install(tabId, (history) => {
           const present = history.present;
@@ -11071,179 +11066,18 @@ export function MainWindow({
     })));
   }, [openDocumentBatch]);
 
-  // Dropped pictures: prepared one drop at a time, so two drops never interleave their commits.
-  const imageDropQueueRef = useRef<Promise<unknown>>(Promise.resolve());
-  // Why the open document cannot take a dropped picture now; the same guards as Paste Picture.
-  const imageDropRefusal = useCallback((): string | undefined => {
-    if (quitInteractionRef.current) return "ChemDraft is quitting.";
-    if (closeTabPromptRef.current) return "answer the close-tab question first.";
-    if (!documentSessionHydratedRef.current) return "the restored documents are still loading; try the drop again in a moment.";
-    if (isBlockedByModalDialog(null)) return "close the open dialog first.";
-    if (pageFitPendingRef.current) return "answer the page size question first.";
-    if (tableCellEditorRef.current) return "finish editing the table cell first.";
-    if (activeAtomLabelEditRef.current) return "finish editing the atom label first.";
-    if (activeTextEditObjectIdRef.current) return "finish editing the text first.";
-    return undefined;
-  }, []);
-  /**
-   * The drop point in page units, read when the drop happens. A drop outside the drawable canvas
-   * (toolbar, tab strip, rulers, scrollbars) lands at the nearest point of the visible page; a drop without a
-   * position (a synthetic event) at the visible centre, as Paste Picture does.
-   */
-  const droppedImagePagePoint = useCallback((client: DropClientPoint | undefined): PagePointLike => {
-    const canvas = canvasRegionRef.current;
-    const page = pageRef.current;
-    if (!client || !canvas || !page) return viewportCentrePagePoint();
-    // The drawable area, as `isCanvasDrawingPress` reads it: no rulers, no scrollbars.
-    const drawable = drawableCanvasRect(canvas, canvas.classList.contains("rulers-visible") ? RULER_THICKNESS : 0);
-    return dropPagePoint(client, drawable, page.getBoundingClientRect(), viewportRef.current.scale, documentRef.current.pages[0]!);
-  }, [viewportCentrePagePoint]);
-  /**
-   * One drop, either route. The target tab, its document and the point are fixed at drop time; the
-   * pictures are committed only into that same document, as one "Insert Image" undo entry, after the
-   * asynchronous read and decode. A document that changed tab (or was replaced in its tab) is never
-   * written to: the status says so instead. The edit guards are checked at drop time, so a refusal is
-   * reported at once, and again at commit. The commit waits, as a plugin's write does, for any live
-   * canvas gesture to end (a resize, move or drawing commits from its own starting snapshot and would
-   * wipe the pictures), and is refused if the canvas stays busy.
-   */
-  const runFileDrop = useCallback(<T,>(files: readonly T[], client: DropClientPoint | undefined, route: {
-    nameOf(file: T): string;
-    imageSource(file: T): DroppedImageSource;
-    openDocuments(files: T[]): Promise<string | undefined>;
-  }) => {
-    const tabId = activeDocumentTabIdRef.current;
-    // "Reading…", the result and any failure belong to the tab the drop landed on, wherever the user
-    // has gone since (a tab that has closed meanwhile: the active one). The whole outcome is also
-    // shown on the tab active at the end, so a refusal is never only on a tab out of sight.
-    const setDropStatus = (message: string) => {
-      if (!setTabStatus(tabId, message)) setTabStatus(activeDocumentTabIdRef.current, message);
-    };
-    const showOutcome = (message: string) => { setTabStatus(activeDocumentTabIdRef.current, message); };
-    // Bumped whenever the active document is replaced or another tab is installed (as for plugin
-    // writes): a picture is only ever inserted into the document it was dropped on.
-    const documentIdentity = documentIdentityRef.current;
-    const point = droppedImagePagePoint(client);
-    const insertImages = (images: PreparedDroppedImage[]): DroppedImageInsertion => {
-      if (!mountedRef.current || activeDocumentTabIdRef.current !== tabId || documentIdentityRef.current !== documentIdentity) {
-        return { ok: false, reason: "the document of the drop is no longer the active tab; try the drop again." };
-      }
-      const refusal = imageDropRefusal();
-      if (refusal) return { ok: false, reason: refusal };
-      let scaledToPage: readonly string[] = [];
-      let failure: string | undefined;
-      const committed = commitDocumentChangeWithPageFit(document => {
-        try {
-          const inserted = insertDroppedImages(document, images, point);
-          scaledToPage = inserted.scaledToPage;
-          return inserted.document;
-        } catch (error) {
-          failure = error instanceof Error ? error.message : String(error);
-          return document;
-        }
-      }, "Insert Image", undefined, undefined, preserveChemistry("paste"));
-      if (!committed) return { ok: false, reason: failure ?? "the document did not accept the insertion." };
-      // Like Paste Picture: the pictures stay selected and the canvas has focus, so the first Undo
-      // undoes the drop rather than a field's text history.
-      resetPasteUiState();
-      canvasRegionRef.current?.focus({ preventScroll: true });
-      return { ok: true, scaledToPage };
-    };
-    return handleDroppedFiles(files, {
-      ...route, insertImages, decoders: browserImageDecoders, setStatus: setDropStatus, showOutcome,
-      insertRefusal: imageDropRefusal,
-      documentBytes: () => {
-        // What File > Save would write for this very document (the session keeps its native JSON instead).
-        const current = documentRef.current;
-        let payload = savePayloadCacheRef.current.get(current);
-        if (!payload) {
-          payload = createNativeSavePayload(current);
-          savePayloadCacheRef.current.set(current, payload);
-        }
-        return savedDocumentBytes(payload.contents);
-      },
-      whenIdle: <R,>(commit: () => R): Promise<R> => {
-        const gate = pluginWriteGateRef.current;
-        if (!gate) return Promise.resolve().then(commit);
-        return gate.run(commit).catch((error: unknown) => {
-          throw new Error(error instanceof PluginWriteGateTimeoutError
-            ? "the canvas stayed busy with another edit; try the drop again."
-            : error instanceof Error ? error.message : String(error));
-        });
-      },
-      serialize: task => {
-        const run = imageDropQueueRef.current.then(task);
-        imageDropQueueRef.current = run.catch(() => undefined);
-        return run;
-      }
-    }).catch((error: unknown) => {
-      const message = `Couldn't finish the drop: ${error instanceof Error ? error.message : String(error)}`;
-      setDropStatus(message);
-      showOutcome(message);
-    });
-  }, [commitDocumentChangeWithPageFit, droppedImagePagePoint, imageDropRefusal, resetPasteUiState, setTabStatus]);
+  // The write gate a dropped picture's commit waits at. A function: the gate's ref is declared further down.
+  const canvasWriteGate = () => pluginWriteGateRef.current;
 
-  const dropNativePaths = useCallback((paths: readonly string[], client: DropClientPoint | undefined) =>
-    runFileDrop(paths, client, { nameOf: nativePathBasename, imageSource: nativeDroppedImageSource,
-      openDocuments: openDroppedDocumentPaths }), [openDroppedDocumentPaths, runFileDrop]);
-  // The native drop listener below is registered once per mount and calls the latest handler, so a
-  // re-created `dropNativePaths` (after a page-size change, say) never leaves a gap with no listener.
-  const dropNativePathsRef = useRef(dropNativePaths);
-  dropNativePathsRef.current = dropNativePaths;
-
-  const dropBrowserFiles = useCallback((files: readonly File[], client: DropClientPoint | undefined) =>
-    runFileDrop(files, client, { nameOf: file => file.name, imageSource: browserDroppedImageSource,
-      // The document path exactly as before the picture drop existed.
-      openDocuments: entries => openDocumentBatch(entries.map(file => ({ contents: () => readBrowserDocumentFile(file), displayName: file.name }))) }),
-  [openDocumentBatch, runFileDrop]);
-
-  useEffect(() => {
-    if (!isDesktopRuntime()) return undefined;
-    let disposed = false;
-    let unlisten: (() => void) | undefined;
-    // Not `tauri://drag-drop`: its macOS position is measured from under the title bar. Rust sends
-    // this one, once per drop, with the position made relative to the page (`file_drop.rs`).
-    void listenCurrentWindowEvent<DocumentFileDropPayload>(DOCUMENT_FILE_DROP_EVENT, (event) => {
-      if (disposed || closeTabPromptRef.current || quitInteractionRef.current) return;
-      // Pixels per CSS pixel right now, including any webview zoom, for Windows' physical position.
-      const client = nativeDropClientPoint(event.payload, window.devicePixelRatio);
-      void dropNativePathsRef.current(event.payload.paths, client);
-    }).then((stop) => {
-      if (disposed) stop();
-      else unlisten = stop;
-    }).catch(() => undefined);
-    // Linux (linux_file_drop.rs): a file drag ended over this window without a drop. Say so.
-    let unlistenMissed: (() => void) | undefined;
-    void listenCurrentWindowEvent<null>(DOCUMENT_FILE_DROP_MISSED_EVENT, () => {
-      if (disposed || closeTabPromptRef.current || quitInteractionRef.current) return;
-      setStatus(DOCUMENT_FILE_DROP_MISSED_STATUS);
-    }).then((stop) => {
-      if (disposed) stop();
-      else unlistenMissed = stop;
-    }).catch(() => undefined);
-    return () => { disposed = true; unlisten?.(); unlistenMissed?.(); };
-  }, []);
-
-  // The web build: a file dropped anywhere in the document window (the canvas, a toolbar, the tab
-  // strip) is taken here. `main.tsx` keeps every other drop from navigating. The desktop webviews
-  // hand file drops to the native event above instead (WebView2 has external drops switched off,
-  // WKWebView and WebKitGTK give them to the native handler), so this stays as the canvas handler
-  // always was: registered in every runtime.
-  useEffect(() => {
-    const onDrop = (event: DragEvent) => {
-      const files = event.dataTransfer?.files;
-      if (!files?.length) return;
-      event.preventDefault();
-      if (closeTabPromptRef.current) return;
-      if (isBlockedByModalDialog(event.target)) {
-        setStatus("Close the open dialog, then drop the files again.");
-        return;
-      }
-      void dropBrowserFiles(Array.from(files), browserDropClientPoint(event));
-    };
-    window.addEventListener("drop", onDrop);
-    return () => window.removeEventListener("drop", onDrop);
-  }, [dropBrowserFiles]);
+  // File and picture drops (imageDrop/useFileDrops.ts), called where their text stood so the hooks and effects keep their order.
+  useFileDrops({
+    activeDocumentTabIdRef, documentIdentityRef, mountedRef, quitInteractionRef, closeTabPromptRef,
+    documentSessionHydratedRef, pageFitPendingRef, tableCellEditorRef, activeAtomLabelEditRef,
+    activeTextEditObjectIdRef, canvasRegionRef, pageRef, viewportRef, documentRef, savePayloadCacheRef,
+    RULER_THICKNESS, nativePathBasename, setStatus, setTabStatus, viewportCentrePagePoint,
+    commitDocumentChangeWithPageFit, resetPasteUiState, canvasWriteGate, openDocumentBatch,
+    openDroppedDocumentPaths
+  });
 
   const openDocumentFromNativePicker = useCallback(async () => {
     if (!isDesktopRuntime()) {
@@ -13732,7 +13566,14 @@ export function MainWindow({
   // storage is disk-backed, and the proposed-patch queue feeds the review tray. Document/selection
   // reach the host through refs, so it is never rebuilt when they change (see usePluginRuntime).
   const nameResolutionStatusRef = useRef<string | undefined>(undefined);
+  // The one predicate the plugin host's write admission reads (`PluginHost.admitDocumentWrite`): while
+  // the user types an atom label in this window, its half-typed draft is in the document, so every
+  // plugin, request, assistant and proposal write is refused at once instead of being read, verified or
+  // queued against that draft. The user finishes or cancels the label and tries again.
+  const atomLabelEditBlocksWrite = useCallback(() => activeAtomLabelEditRef.current !== undefined, []);
   const pluginRuntime = usePluginRuntime({
+    atomLabelEditBlocksWrite,
+    onWriteRefused: setStatus,
     listenForAppHandoff,
     onPluginUpdateStatus: setStatus,
     onAppHandoffStatus: (message, feedback, replaceOwnStatus) => {
@@ -13807,7 +13648,7 @@ export function MainWindow({
     createStorage: createPersistentPluginStorage,
     onProposedPatchesChanged: () => setPatchQueueVersion((version) => version + 1),
     applyDocumentPatch: async ({ plugin, command, patch, undoLabel, signal, writeScopeObjectIds, writeScopePages, repeatUnitCleanup, connectionPointEdit,
-      onCommitted }) => {
+      onCommitted, admit }) => {
       if (quitInteractionRef.current) throw new Error("Quit is waiting for a choice; nothing was inserted.");
       const gate = pluginWriteGateRef.current;
       if (!gate) throw new Error("The document window is closing; nothing was inserted.");
@@ -13821,7 +13662,7 @@ export function MainWindow({
         signal?.throwIfAborted();
         if (quitInteractionRef.current) throw new Error("Quit is waiting for a choice; nothing was inserted.");
         if (documentIdentityRef.current !== documentIdentity) {
-          throw new Error("The document changed while the plugin was running; nothing was inserted.");
+          throw new RequestWriteError("stale", "The document changed while the plugin was running; nothing was inserted.");
         }
         const before = documentRef.current;
         if (connectionPointEdit) assertConnectionPointSource(before, connectionPointEdit);
@@ -13864,14 +13705,19 @@ export function MainWindow({
           try { prepared = await refreshed; } finally { pluginChemistryPendingRef.current = false; }
           signal?.throwIfAborted();
           if (!isCurrent() || isSnapshotSessionActive()) {
-            throw new Error("The drawing changed while refreshing stored chemistry. Try the plugin command again.");
+            throw new RequestWriteError("stale", "The drawing changed while refreshing stored chemistry. Try the plugin command again.");
           }
         }
+        // Admitted again before the page-size question: never ask to resize the page for a write a label
+        // edit, opened while it was prepared, will refuse. The commit point below checks once more.
+        admit?.();
         let committed = prepared;
         const markedAtoms = connectionPointEdit && fromSelectionItems(connectionPointEdit.atomIds.map(atomId => ({
           kind: "atom", objectId: connectionPointEdit.source.id, atomId
         }))).nativeMoleculeParts;
         const pending = commitWithPageFit(before, prepared, (document, fitBaseline) => {
+          // The commit point: refused whole if a label edit opened while the write was prepared.
+          admit?.();
           // Compare the fitted commit against the original pages plus their consented deltas.
           const baseline = fitBaseline(before);
           let cleanup: ReturnType<typeof finishScopedRepeatUnitCleanup>;
@@ -14228,6 +14074,14 @@ export function MainWindow({
       const host = pluginRuntime.runtime.host;
       const pluginName = host.getPlugin(proposal.pluginId)?.manifest.name ?? proposal.pluginId;
       const recognized = proposal.proposal.recognition !== undefined;
+      // Refused at once while the user types an atom label, before the tab switch or any preparation;
+      // the proposal stays pending. `acceptProposedPatch` checks again where it commits.
+      try {
+        host.admitDocumentWrite(pluginName);
+      } catch (error) {
+        if (!(error instanceof LabelEditWriteRefusal)) throw error;
+        return { ok: false, message: error.message };
+      }
       const tab = pluginRuntime.runtime.proposalDocumentTab(proposal.id);
       if (!tab || !documentTabsRef.current.some((candidate) => candidate.id === tab.id)) {
         const message = tab
@@ -14259,7 +14113,7 @@ export function MainWindow({
         const geometry = recognized ? await readCanvasOcclusion() : undefined;
         if (activeDocumentTabIdRef.current !== tab.id || documentIdentityRef.current !== identityBeforeSampling ||
           quitInteractionRef.current || isSnapshotSessionActive()) {
-          throw new Error("The drawing changed or is busy; accept the proposal again.");
+          throw new RequestWriteError("stale", "The drawing changed or is busy; accept the proposal again.");
         }
         const before = documentRef.current;
         const documentIdentity = documentIdentityRef.current;
@@ -14286,9 +14140,12 @@ export function MainWindow({
         if (refreshed) {
           prepared = await refreshed;
           if (!isCurrent() || isSnapshotSessionActive()) {
-            throw new Error("The drawing changed or is busy; accept the proposal again.");
+            throw new RequestWriteError("stale", "The drawing changed or is busy; accept the proposal again.");
           }
         }
+        // Admitted again before the page-size question (`acceptProposedPatch` checks once more where it
+        // commits), so the user is never asked to resize the page for an accept that will be refused.
+        host.admitDocumentWrite(pluginName);
         // Keep the proposal pending until the page question and stale-document check succeed.
         let committed = prepared;
         const pending = commitWithPageFit(before, prepared, document => {
@@ -14305,10 +14162,14 @@ export function MainWindow({
           { recognized, screenCapture: Boolean(screenCapture), before, committed, warnings: applyWarnings });
         setStatus(message);
         return { ok: true, message };
-      } catch (error) {
+      } catch (caught) {
+        // A label edit that opened while the accept was prepared is reported as the label refusal only for a
+        // stale or verification failure while the label editor is open; every other error keeps its own
+        // message: the host's one mapping.
+        const error = host.labelEditWriteFailure(pluginName, caught);
         const refusal = chemistryRefusalOf(error);
         if (refusal) console.warn(refusal.detail);
-        const message = refusal
+        const message = error instanceof LabelEditWriteRefusal ? error.message : refusal
           ? refusalSentence(recognized ? RECOGNITION_REFUSED : PLUGIN_CHANGE_REFUSED, refusal.reason)
           : `Could not insert the proposal: ${describePatchFailure(error)}`;
         setStatus(message);
@@ -14725,7 +14586,10 @@ export function MainWindow({
       // The last pending run reports warnings from all committed writes in this queue.
       const writeWarningStatuses = queued?.writeWarningStatuses ?? [];
       const superseded = () => !mountedRef.current || pending.size > 1;
-      const failedStatus = (message: string) => [...writeWarningStatuses, `Plugin command failed: ${message}`].join(" ");
+      // A write refused because the user is typing an atom label names its plugin and what to do already.
+      // It is told apart by its typed fields (`isLabelEditWriteRefusal`), never by its text.
+      const failedStatus = (message: string, labelRefusal: boolean) => [...writeWarningStatuses,
+        labelRefusal ? message : `Plugin command failed: ${message}`].join(" ");
       const run = previous
         .catch(() => undefined)
         .then(async () => {
@@ -14750,7 +14614,7 @@ export function MainWindow({
           if (superseded() || signal?.aborted) return;
           const failure = pluginCommandFailure(result);
           if (failure) {
-            setStatus(failedStatus(failure));
+            setStatus(failedStatus(failure, isLabelEditWriteRefusal((result as { error?: unknown }).error)));
             if (analyzerOwned && owner) showAnalyzerNotice(owner.id, owner.name, failure);
           } else {
             // A run that went through supersedes whatever this analyzer refused earlier.
@@ -14765,7 +14629,7 @@ export function MainWindow({
         .catch((error: unknown) => {
           if (superseded() || signal?.aborted) return;
           const message = error instanceof Error ? error.message : String(error);
-          setStatus(failedStatus(message));
+          setStatus(failedStatus(message, isLabelEditWriteRefusal(error)));
           if (analyzerOwned && owner) showAnalyzerNotice(owner.id, owner.name, message);
         });
       let tracked: Promise<void>;

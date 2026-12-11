@@ -173,6 +173,11 @@ export interface DesktopPluginRuntimeOptions {
    * pushing onto it. Without one, the runtime falls back to {@link documentIdentityKey}.
    */
   getActiveDocumentKey?: () => string | undefined;
+  /** True while the user types an atom label in this window: every plugin, request, assistant and
+   *  proposal write is refused at once (`PluginHostOptions.atomLabelEditBlocksWrite`). */
+  atomLabelEditBlocksWrite?: PluginHostOptions["atomLabelEditBlocksWrite"];
+  /** Shows such a refusal on the status line. */
+  onWriteRefused?: PluginHostOptions["onWriteRefused"];
   captureRequestDocument?: PluginHostOptions["captureRequestDocument"];
   openRequestHistory?: PluginHostOptions["openRequestHistory"];
   requestPageSpace?: PluginHostOptions["requestPageSpace"];
@@ -700,6 +705,8 @@ export function createPluginRuntime(options: DesktopPluginRuntimeOptions): Deskt
       ? options.getDocumentForTab?.(proposingTabId) : options.getActiveDocument(),
     getActiveDocumentKey:
       options.getActiveDocumentKey ?? (() => documentIdentityKey(options.getActiveDocument())),
+    atomLabelEditBlocksWrite: options.atomLabelEditBlocksWrite,
+    onWriteRefused: options.onWriteRefused,
     toolSessions,
     requestDepiction: { ...createStructureInspection(), measure, renderRegion: createRenderRegion(), ...createFigurePlanProviders() },
     captureRequestDocument: options.captureRequestDocument,
