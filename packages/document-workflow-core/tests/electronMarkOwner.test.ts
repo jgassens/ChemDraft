@@ -19,7 +19,6 @@ type Owner = { objectId: string; atomId: string } | undefined;
 type Stored = { charge: number; radicals: number };
 
 const o = { objectId: "A", atomId: "o" };
-const c = { objectId: "A", atomId: "c" };
 const oKey = nativeElectronMarkAtomKey("A", "o");
 const nothing: Stored = { charge: 0, radicals: 0 };
 
@@ -197,9 +196,11 @@ describe("commit owner of a mark beside a turned molecule", () => {
   it.each([
     { name: "explicit point", mark: markAt("m", 240, 200, { atomAssociation: "explicit" }), owner: undefined },
     { name: "plain point", mark: markAt("m", 240, 190, {}), owner: o },
-    { name: "plain link to O at C", mark: markAt("m", 160, 200, { anchor: oLink }), owner: c },
+    // Used to pin non-explicit charge re-matching on turned molecules (owner C; rot-pin 2026-12-11): the stored link to O wins.
+    { name: "plain link to O at C", mark: markAt("m", 160, 200, { anchor: oLink }), owner: o },
     { name: "explicit far link to O", mark: markAt("m", 700, 100, { anchor: oLink, atomAssociation: "explicit" }), owner: o },
-    { name: "plain far link to O", mark: markAt("m", 700, 100, { anchor: oLink }), owner: undefined },
+    // Used to pin non-explicit charge re-matching on turned molecules (no owner; rot-pin 2026-12-11): the stored link to O wins.
+    { name: "plain far link to O", mark: markAt("m", 700, 100, { anchor: oLink }), owner: o },
     {
       name: "explicit link to a missing atom",
       mark: markAt("m", 240, 190, { anchor: { kind: "atom", objectId: "A", atomId: "zz" }, atomAssociation: "explicit" }),

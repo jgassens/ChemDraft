@@ -19,6 +19,7 @@ import {
   CHEMISTRY_EDIT,
   PRESERVE_CHEMISTRY,
   chemistryEditOf,
+  chemistryRefusalStatus,
   flipChemistry,
   preserveChemistry,
   selectionTransformChemistry,
@@ -161,9 +162,9 @@ const LONE_PAIR_ROWS: ReadonlySet<ElectronMarkModelProducerId> = new Set<Electro
 ]);
 
 /**
- * Ledger entry lone-pair-link-moves-on-rotated-molecule: at 90° and 180° a commit moves the stored
- * atom link of the lone pair lp. These are the rows (and the accepted variants of a row, by name) and
- * the angles where this run's commit moved it.
+ * Ledger entry lone-pair-link-moves-on-rotated-molecule (fixed by job rot-pin, 2026-12-11): at 90° and
+ * 180° a commit used to move the stored atom link of the lone pair lp. These are the rows (and the
+ * accepted variants of a row, by name) and the angles where the ledger tests judge lp.
  */
 const LONE_PAIR_LINK_MOVES: Readonly<Record<string, readonly ElectronMarkAngle[]>> = {
   "place-atom": [90, 180], "place-point": [90, 180], "drop-mark": [90, 180], "nudge-mark": [90, 180],
@@ -174,37 +175,43 @@ const LONE_PAIR_LINK_MOVES: Readonly<Record<string, readonly ElectronMarkAngle[]
   "nudge-selection with m": [90, 180]
 };
 
-const AC = ownerTriple("p", "A", "c");
 const UNOWNED: ElectronMarkOwnerRecord = { owner: null, link: null };
 const ownedBy = (triple: string): ElectronMarkOwnerRecord => ({ owner: triple, link: triple });
 
 /**
- * Ledger entry lone-pair-link-moves-on-rotated-molecule: today's committed owner and stored link of lp
- * where the commit moves it, keyed by "name | angle°". Each pin is removed when that defect is fixed.
+ * lp's committed owner and stored link where the ledger tests judge it, keyed by "name | angle°". The
+ * stored link wins: lp stays linked to and owned by A/o. Each entry but rotate's used to pin the moved
+ * record (lone-pair-link-moves-on-rotated-molecule): ownedBy(A/c), at align 90° ownedBy(C/c1), at
+ * move-parts 90° UNOWNED.
  */
 const LONE_PAIR_RECORDS: Readonly<Record<string, ElectronMarkOwnerRecord>> = {
-  "place-atom | 90°": ownedBy(AC), "place-atom | 180°": ownedBy(AC),
-  "place-point | 90°": ownedBy(AC), "place-point | 180°": ownedBy(AC),
-  "drop-mark | 90°": ownedBy(AC), "drop-mark | 180°": ownedBy(AC),
-  "nudge-mark | 90°": ownedBy(AC), "nudge-mark | 180°": ownedBy(AC),
-  "move-object | 90°": ownedBy(AC), "move-object | 180°": ownedBy(AC),
-  "move-selection | 90°": ownedBy(AC), "move-selection | 180°": ownedBy(AC),
-  "move-group | 90°": ownedBy(AC), "move-group | 180°": ownedBy(AC),
-  "move-parts | 90°": UNOWNED,
-  "nudge-selection | 90°": ownedBy(AC), "nudge-selection | 180°": ownedBy(AC),
-  "translate-inserted | 90°": ownedBy(AC), "translate-inserted | 180°": ownedBy(AC),
-  "translate-page | 90°": ownedBy(AC), "translate-page | 180°": ownedBy(AC),
+  "place-atom | 90°": ownedBy(AO), "place-atom | 180°": ownedBy(AO),
+  "place-point | 90°": ownedBy(AO), "place-point | 180°": ownedBy(AO),
+  "drop-mark | 90°": ownedBy(AO), "drop-mark | 180°": ownedBy(AO),
+  "nudge-mark | 90°": ownedBy(AO), "nudge-mark | 180°": ownedBy(AO),
+  "move-object | 90°": ownedBy(AO), "move-object | 180°": ownedBy(AO),
+  "move-selection | 90°": ownedBy(AO), "move-selection | 180°": ownedBy(AO),
+  "move-group | 90°": ownedBy(AO), "move-group | 180°": ownedBy(AO),
+  "move-parts | 90°": ownedBy(AO),
+  "nudge-selection | 90°": ownedBy(AO), "nudge-selection | 180°": ownedBy(AO),
+  "translate-inserted | 90°": ownedBy(AO), "translate-inserted | 180°": ownedBy(AO),
+  "translate-page | 90°": ownedBy(AO), "translate-page | 180°": ownedBy(AO),
+  // Not the fixed defect: rotate-rotated-molecule-atoms-leave-marks still drops lp's link in the proposed
+  // commit, which the commit guard now refuses (GUARD_REFUSALS). This pins that refused proposal.
   "rotate | 90°": UNOWNED, "rotate | 180°": UNOWNED,
-  "flip | 90°": ownedBy(AC), "flip | 180°": ownedBy(AC),
-  "align | 90°": ownedBy(ownerTriple("p", "C", "c1")), "align | 180°": ownedBy(AC),
-  "distribute | 90°": ownedBy(AC), "distribute | 180°": ownedBy(AC),
-  "arrange | 90°": ownedBy(AC), "arrange | 180°": ownedBy(AC),
-  "spacing | 90°": ownedBy(AC), "spacing | 180°": ownedBy(AC),
-  "place-atom lone pair | 90°": ownedBy(AC), "place-atom lone pair | 180°": ownedBy(AC),
-  "place-atom dot | 90°": ownedBy(AC), "place-atom dot | 180°": ownedBy(AC),
-  "drop-mark at 13.2 px | 90°": ownedBy(AC), "drop-mark at 13.2 px | 180°": ownedBy(AC),
-  "nudge-selection with m | 90°": ownedBy(AC), "nudge-selection with m | 180°": ownedBy(AC)
+  "flip | 90°": ownedBy(AO), "flip | 180°": ownedBy(AO),
+  "align | 90°": ownedBy(AO), "align | 180°": ownedBy(AO),
+  "distribute | 90°": ownedBy(AO), "distribute | 180°": ownedBy(AO),
+  "arrange | 90°": ownedBy(AO), "arrange | 180°": ownedBy(AO),
+  "spacing | 90°": ownedBy(AO), "spacing | 180°": ownedBy(AO),
+  "place-atom lone pair | 90°": ownedBy(AO), "place-atom lone pair | 180°": ownedBy(AO),
+  "place-atom dot | 90°": ownedBy(AO), "place-atom dot | 180°": ownedBy(AO),
+  "drop-mark at 13.2 px | 90°": ownedBy(AO), "drop-mark at 13.2 px | 180°": ownedBy(AO),
+  "nudge-selection with m | 90°": ownedBy(AO), "nudge-selection with m | 180°": ownedBy(AO)
 };
+
+/** The rows of LONE_PAIR_RECORDS whose proposed commit still loses lp (rotate-rotated-molecule-atoms-leave-marks). */
+const LONE_PAIR_STILL_LOST: ReadonlySet<string> = new Set(["rotate | 90°", "rotate | 180°"]);
 
 /** At 90° and 180° the lone pair's owner and link are judged by the lone-pair ledger tests, not the row's owner check. */
 const lonePairJudgedElsewhere = (id: ElectronMarkModelProducerId, angle: ElectronMarkAngle) =>
@@ -351,6 +358,21 @@ const OWNER_DEFECTS: Readonly<Record<string, { ledger: string; owners: ReadonlyM
   ]) }
 };
 
+/**
+ * The refusal the commit guard gives where a row's proposed commit would change chemistry, keyed by
+ * "row | angle°". Rotating the turned molecule A 31° about the outside pivot (130,140) sets its stored
+ * rotation to 0 and leaves its atoms about 50 px from their marks (rotate-rotated-molecule-atoms-leave-marks),
+ * so the proposed commit drops lp's link to A/o: O, which holds one lone pair (lp), would hold none. The
+ * lone-pair guard refuses that, so the commit boundary keeps the document it started from.
+ */
+const LONE_PAIR_LOSS_ON_O = 'Cannot rotate without changing the chemistry of molecule "A": its atom "o" would have 0 lone pairs instead of 1.';
+const GUARD_REFUSALS: Readonly<Record<string, readonly string[]>> = {
+  "rotate | 37°": [LONE_PAIR_LOSS_ON_O], "rotate | 90°": [LONE_PAIR_LOSS_ON_O], "rotate | 180°": [LONE_PAIR_LOSS_ON_O]
+};
+/** Lone pairs whose stored link is A/o. */
+const lonePairsOnO = (document: ChemDraftDocument) => marksOf(document).filter(mark =>
+  mark.markKind === "lone-pair" && markAtomLink(mark)?.objectId === "A" && markAtomLink(mark)?.atomId === "o").length;
+
 /** The round trip every accepted persisted edit takes, built in a hook. */
 type RoundTrip = ReturnType<typeof saveReopenAndInsertText>;
 
@@ -483,13 +505,22 @@ function lonePairTests(id: ElectronMarkModelProducerId, name: string, angle: Ele
     expect(seen().fieldsAfter).toStrictEqual(seen().fieldsBefore);
   });
 
-  if (moves && pinned) {
-    // Ledger lone-pair-link-moves-on-rotated-molecule: today's committed owner and stored link of lp.
-    // This pin is removed when that defect is fixed.
+  if (moves && pinned && LONE_PAIR_STILL_LOST.has(label)) {
+    // Ledger rotate-rotated-molecule-atoms-leave-marks: the committed owner and stored link of lp in the
+    // proposed commit, which the commit guard refuses (GUARD_REFUSALS).
     it(`${LONE_PAIR_DEFECT} | ${label} | lp owner and link | ${STAGE_TO_BE_ASSIGNED} defect, pinned`, () => {
       expect(seen().record).toStrictEqual(pinned);
     });
     it.fails(`${LONE_PAIR_DEFECT} | ${name} | stage to be assigned | ${angle}°`, () => {
+      expect(seen().record.link).toBe(AO);
+    });
+  } else if (moves && pinned) {
+    // Used to pin ledger lone-pair-link-moves-on-rotated-molecule (lp's moved record); the stored link A/o wins.
+    it(`${LONE_PAIR_DEFECT} (fixed) | ${label} | lp owner and link | keeps the lone pair on O`, () => {
+      expect(seen().record).toStrictEqual(pinned);
+    });
+    // Used to be the expected failure of lone-pair-link-moves-on-rotated-molecule.
+    it(`${LONE_PAIR_DEFECT} (fixed) | ${name} | ${angle}° | lp keeps its stored link to A/o`, () => {
       expect(seen().record.link).toBe(AO);
     });
   } else {
@@ -634,9 +665,31 @@ function sharedEditTests(shared: SharedEdit) {
     if (NO_INDEPENDENT_IDS.has(id)) expect("independentlyMovedMarkIds" in result.policy).toBe(false);
   });
 
-  it(`${label} | commit guard, literal links, base charges and chemistry`, () => {
-    expectEditChemistry(edit(), rdkit, expectation());
-  });
+  const refusal = GUARD_REFUSALS[label];
+  if (refusal) {
+    // Used to expect this commit to pass the guard while it dropped O's lone pair
+    // (rotate-rotated-molecule-atoms-leave-marks); the lone-pair guard now refuses it and nothing lands.
+    it(`${ROTATE_DEFECT} | ${label} | the commit guard refuses the loss of O's lone pair and the document stays as it was`, () => {
+      const result = edit();
+      const refusals = editGuardRefusals(result);
+      expect(refusals).toStrictEqual(refusal);
+      expect(chemistryRefusalStatus(refusals)).toBe(LONE_PAIR_LOSS_ON_O);
+      // What was refused: the proposed document holds no lone pair on A/o, the one the drawing holds.
+      expect(lonePairsOnO(result.before)).toBe(1);
+      expect(lonePairsOnO(result.after)).toBe(0);
+      // The commit boundary (MainWindow commitChemistryRefusal) keeps the document a refused commit started from:
+      // A/o keeps its stored -1, the explicit -1 mark m and its lone pair lp.
+      const committed = refusals.length > 0 ? result.before : result.after;
+      expect(committed).toBe(result.before);
+      expect(moleculeOf(committed, "A").atoms.find(atom => atom.id === "o")?.formalCharge).toBe(-1);
+      expect(markAtomLink(markOf(committed, "m"))).toStrictEqual({ objectId: "A", atomId: "o" });
+      expect(markAtomLink(markOf(committed, "lp"))).toStrictEqual({ objectId: "A", atomId: "o" });
+    });
+  } else {
+    it(`${label} | commit guard, literal links, base charges and chemistry`, () => {
+      expectEditChemistry(edit(), rdkit, expectation());
+    });
+  }
 
   const ownerDefect = OWNER_DEFECTS[label];
   if (ownerDefect) {

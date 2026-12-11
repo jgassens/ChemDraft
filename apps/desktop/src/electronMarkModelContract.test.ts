@@ -775,11 +775,13 @@ describe("explicit native save/open/edit and independent chemistry read-back", (
     });
   }
 
-  // Ledger entry lone-pair-link-moves-on-rotated-molecule: at 90° and 180° this commit moves the lone pair's stored atom link.
+  // Used to pin ledger entry lone-pair-link-moves-on-rotated-molecule (at 90° and 180° this commit moved the lone pair's
+  // stored atom link from O to C). The stored link wins: the commit keeps lp on O.
   for (const observation of roundTrips.filter(candidate => candidate.angle === 90 || candidate.angle === 180)) {
     const editedAtomId: unknown = storedMarkAnchor(observation.result.after, "lp").atomId;
     const openedAtomId: unknown = storedMarkAnchor(observation.opened, "lp").atomId;
-    it.fails(`lone-pair-link-moves-on-rotated-molecule | distant text commit | stage to be assigned | ${observation.angle}°`, () => {
+    it(`lone-pair-link-moves-on-rotated-molecule (fixed) | distant text commit keeps the lone pair on O | ${observation.angle}°`, () => {
+      expect(openedAtomId).toStrictEqual("o");
       expect(editedAtomId).toStrictEqual(openedAtomId);
     });
   }
