@@ -70,6 +70,7 @@ export {
   EMBEDDED_PICTURE_CHECK_BUDGET_BYTES, EMBEDDED_PICTURE_DATA_MARKER, MAX_EMBEDDED_JPEG_PICTURE_CHARS, type EmbeddedPictureSource
 } from "./embeddedPictures";
 import { addImportedRadicalMarks } from "./importedRadicalMarks";
+import { atomObjectTagTextWarning } from "./cdxmlAtomObjectTags";
 import { isStandardAtomRadicalMark, standardRadicalMarkPageIndex, type StandardRadicalMarkPageIndex } from "./standardRadicalMarks";
 import { equalPrintMargins, fitPageSetup, importPageSetup, pagePrintMargins, type VisiblePageSetup } from "./pageSetup";
 import {
@@ -5119,6 +5120,10 @@ function importFragment(
       ...(labelPoint ? { labelOffset: { x: labelPoint.x - point.x, y: labelPoint.y - point.y } } : {})
     };
   });
+  const objectTagWarning = atomObjectTagTextWarning(
+    atomElements.map((element, atomIndex) => ({ element, cdxmlId: nodeSourceIds[atomIndex], atomId: atomIdAt(atomIndex) })),
+    objectId, context.sourceFormat);
+  if (objectTagWarning) warnings.push(objectTagWarning);
   // How warnings name an atom: its own source id, or the abbreviation id that stands for it.
   const cdxmlIdByAtomId = new Map(atoms.map((atom, atomIndex) => [atom.id, nodeSourceIds[atomIndex]]));
   // A bond drawn to an expanded abbreviation lands on the atom its connection point marked: the
