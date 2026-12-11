@@ -7103,7 +7103,8 @@ async fn open_toolset_popover(
         window
             .set_title(toolset_popover_title(&label, &kind))
             .map_err(|error| error.to_string())?;
-        set_window_global_logical_position(&window, x, y)?;
+        let owner_scale = monitor_query::popover_owner_scale(&app, &toolset_id);
+        set_window_global_logical_position(&window, x, y, owner_scale)?;
         return Ok(());
     }
 
@@ -7232,7 +7233,8 @@ fn build_toolset_popover_window(
     // can nudge the frame, and builder-time positioning has proven less trustworthy than an
     // explicit post-build LogicalPosition set (first opens landed away from the anchor).
     // Prewarm builds pass (0, 0), where this is harmless — the warm open repositions.
-    set_window_global_logical_position(&window, position.0, position.1)?;
+    let owner_scale = monitor_query::popover_owner_scale(app, toolset_id);
+    set_window_global_logical_position(&window, position.0, position.1, owner_scale)?;
     Ok(())
 }
 
@@ -7490,7 +7492,12 @@ fn show_toolset_tooltip_window(
     // Placing and showing in one command halves the tooltip's IPC round trips (it used to be
     // monitor query → set size → set position → show, all strictly sequential).
     if let (Some(x), Some(y)) = (x, y) {
-        set_window_global_logical_position(&window, x, y)?;
+        // The anchor was measured in the source palette: its scale picks the monitor, as in the
+        // tooltip's work-area query, not the monitor the tooltip was last shown on.
+        let owner_scale = source_toolset_id
+            .as_deref()
+            .and_then(|id| monitor_query::popover_owner_scale(&app, id));
+        set_window_global_logical_position(&window, x, y, owner_scale)?;
     }
     #[cfg(windows)]
     {
@@ -7815,87 +7822,30 @@ fn hide_toolset_tooltip<R: Runtime>(app: &tauri::AppHandle<R>) -> Result<(), Str
     window.hide().map_err(|error| error.to_string())
 }
 
-/// A monitor's frame in physical pixels plus its scale factor.
-#[derive(Clone, Copy, Debug)]
-struct MonitorFrame {
-    x: f64,
-    y: f64,
-    width: f64,
-    height: f64,
-    scale: f64,
-}
-
-/// Convert a point in ChemDraft's "global logical" space — each monitor's logical frame is its
-/// physical frame divided by ITS scale factor, the space `window_logical_position` and
-/// `monitorLogicalBoundsAt` report in — to physical pixels, using the scale of the monitor that
-/// contains the point. Tauri's `set_position(LogicalPosition)` converts with the moving window's
-/// OWN current scale instead, so on mixed-DPI setups (e.g. a 150% display beside a 100% one) a
-/// popover or tooltip anchored to a palette on one monitor landed hundreds of pixels away on the
-/// other. On a single scale factor both conversions agree.
+/// Move `window` to the point (x, y) in ChemDraft's global logical space, converted to physical
+/// pixels with the monitor that contains it (`monitor_query::global_logical_to_physical`).
+/// Tauri's `set_position(LogicalPosition)` converts with the moving window's OWN current scale, so
+/// on mixed-DPI setups (e.g. a 150% display beside a 100% one) a popover or tooltip anchored to a
+/// palette on one monitor landed hundreds of pixels away on the other. On a single scale factor
+/// every conversion agrees.
 ///
-/// This space is not one-to-one: a higher-scale display to the right of (or below) a lower-scale
-/// one has a logical frame that starts inside its neighbour's (a 200% display at physical x = 1920
-/// spans logical 960..2880 beside a 100% primary's 0..1920). When several monitors contain the
-/// point, the one at `current_scale` (the moving window's own) wins, so a palette dragged within
-/// the overlap stays on its display instead of jumping; otherwise the first match. A point on no
-/// monitor uses `current_scale`.
-fn global_logical_to_physical(
-    monitors: &[MonitorFrame],
-    x: f64,
-    y: f64,
-    current_scale: f64,
-) -> (f64, f64) {
-    let effective_scale = |monitor: &MonitorFrame| {
-        if monitor.scale > 0.0 {
-            monitor.scale
-        } else {
-            1.0
-        }
-    };
-    let containing = monitors
-        .iter()
-        .filter(|monitor| {
-            let scale = effective_scale(monitor);
-            let left = monitor.x / scale;
-            let top = monitor.y / scale;
-            x >= left
-                && x < left + monitor.width / scale
-                && y >= top
-                && y < top + monitor.height / scale
-        })
-        .map(effective_scale)
-        .collect::<Vec<_>>();
-    let scale = containing
-        .iter()
-        .copied()
-        .find(|scale| (scale - current_scale).abs() < f64::EPSILON)
-        .or_else(|| containing.first().copied())
-        .unwrap_or(current_scale);
-    (x * scale, y * scale)
-}
-
+/// Where mixed-scale monitors overlap in that space, `measuring_scale` picks the monitor: the
+/// scale of the window the point was measured in (a popover's or tooltip's owner, the same scale
+/// its work-area query used). Without one, the moving window's own scale, for windows that
+/// measure their own position.
 fn set_window_global_logical_position<R: Runtime>(
     window: &tauri::WebviewWindow<R>,
     x: f64,
     y: f64,
+    measuring_scale: Option<f64>,
 ) -> Result<(), String> {
     // On native Wayland the compositor positions transient toplevels.
     if utility_window::uses_native_wayland(window.app_handle())? {
         return Ok(());
     }
-    let monitors = monitor_query::available_monitors(window.app_handle())
-        .unwrap_or_default()
-        .iter()
-        .map(|monitor| MonitorFrame {
-            x: monitor.position().x as f64,
-            y: monitor.position().y as f64,
-            width: monitor.size().width as f64,
-            height: monitor.size().height as f64,
-            scale: monitor.scale_factor(),
-        })
-        .collect::<Vec<_>>();
-    let current_scale = window.scale_factor().unwrap_or(1.0);
-    let (physical_x, physical_y) = global_logical_to_physical(&monitors, x, y, current_scale);
+    let measuring_scale = measuring_scale.unwrap_or_else(|| window.scale_factor().unwrap_or(1.0));
+    let (physical_x, physical_y) =
+        monitor_query::global_logical_to_physical(window.app_handle(), x, y, measuring_scale);
     let position =
         tauri::PhysicalPosition::new(physical_x.round() as i32, physical_y.round() as i32);
     if is_plugin_panel_window_label(window.label()) || window.label().starts_with("toolset-") {
@@ -7912,15 +7862,23 @@ fn set_window_global_logical_position<R: Runtime>(
 }
 
 /// Move the calling window to a point in global logical coordinates (see
-/// [`global_logical_to_physical`]). Replaces the JS `setPosition(new LogicalPosition(...))`, which
-/// converted with the window's own scale factor.
+/// [`set_window_global_logical_position`]). Replaces the JS `setPosition(new LogicalPosition(...))`,
+/// which converted with the window's own scale factor. A toolset popover passes its `toolset_id`:
+/// its position was measured in its owner window, whose scale picks the monitor, as in its
+/// work-area query. The id counts only from that toolset's own popover window; any other caller
+/// converts with its own scale.
 #[tauri::command]
 fn set_current_window_global_position(
     window: tauri::WebviewWindow,
     x: f64,
     y: f64,
+    toolset_id: Option<String>,
 ) -> Result<(), String> {
-    set_window_global_logical_position(&window, x, y)
+    let measuring_scale = toolset_id
+        .as_deref()
+        .filter(|id| window.label() == toolset_popover_window_label(id))
+        .and_then(|id| monitor_query::popover_owner_scale(window.app_handle(), id));
+    set_window_global_logical_position(&window, x, y, measuring_scale)
 }
 
 /// Constrain the live frame after the inspector webview observes a move or work-area change.
@@ -16067,81 +16025,6 @@ mod tests {
         assert!(rects_overlap((0, 0, 100, 100), (50, 50, 150, 150)));
         assert!(!rects_overlap((0, 0, 100, 100), (100, 0, 200, 100)));
         assert!(!rects_overlap((0, 0, 100, 100), (200, 200, 300, 300)));
-    }
-
-    #[test]
-    fn global_logical_points_convert_with_their_monitors_scale() {
-        // 150% laptop at the origin (logical 0..1920); 100% display to its right from physical
-        // x = 2880 (logical 2880..4800). The logical frames do not overlap.
-        let disjoint = [
-            MonitorFrame {
-                x: 0.0,
-                y: 0.0,
-                width: 2880.0,
-                height: 1800.0,
-                scale: 1.5,
-            },
-            MonitorFrame {
-                x: 2880.0,
-                y: 0.0,
-                width: 1920.0,
-                height: 1080.0,
-                scale: 1.0,
-            },
-        ];
-        // The window's own scale does not matter once only one monitor contains the point.
-        assert_eq!(
-            global_logical_to_physical(&disjoint, 1000.0, 100.0, 1.0),
-            (1500.0, 150.0)
-        );
-        assert_eq!(
-            global_logical_to_physical(&disjoint, 3000.0, 100.0, 1.5),
-            (3000.0, 100.0)
-        );
-
-        // 100% primary at the origin; 200% display to its right from physical x = 1920, whose
-        // logical frame (960..2880) overlaps the primary's (0..1920).
-        let monitors = [
-            MonitorFrame {
-                x: 0.0,
-                y: 0.0,
-                width: 1920.0,
-                height: 1080.0,
-                scale: 1.0,
-            },
-            MonitorFrame {
-                x: 1920.0,
-                y: 0.0,
-                width: 3840.0,
-                height: 2160.0,
-                scale: 2.0,
-            },
-        ];
-        // Inside the overlap the moving window's own display wins: a palette at physical
-        // x = 2400 on the 200% display reports logical 1200 and must stay there...
-        assert_eq!(
-            global_logical_to_physical(&monitors, 1200.0, 100.0, 2.0),
-            (2400.0, 200.0)
-        );
-        // ...while a window on the primary at logical 1200 stays on the primary.
-        assert_eq!(
-            global_logical_to_physical(&monitors, 1200.0, 100.0, 1.0),
-            (1200.0, 100.0)
-        );
-        // Outside the overlap only one monitor contains the point, whatever the window's scale.
-        assert_eq!(
-            global_logical_to_physical(&monitors, 500.0, 100.0, 2.0),
-            (500.0, 100.0)
-        );
-        assert_eq!(
-            global_logical_to_physical(&monitors, 2400.0, 100.0, 1.0),
-            (4800.0, 200.0)
-        );
-        // Off every monitor: the fallback scale.
-        assert_eq!(
-            global_logical_to_physical(&monitors, -50.0, -50.0, 1.5),
-            (-75.0, -75.0)
-        );
     }
 
     #[test]

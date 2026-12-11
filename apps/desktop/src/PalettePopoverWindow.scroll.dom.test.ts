@@ -146,7 +146,7 @@ it.each(["windows", "macos", "linux"] as const)("fits the measured shell before 
     native.show.mockClear();
     await act(async () => pushContent({ ...rings, generation, anchor }));
     expect(setter).toHaveBeenCalledExactlyOnceWith(expectedSize);
-    expect(native.position).toHaveBeenLastCalledWith(anchor);
+    expect(native.position).toHaveBeenLastCalledWith(anchor, "core.main");
     expect(setter.mock.invocationCallOrder[0]).toBeLessThan(native.position.mock.invocationCallOrder.at(-1)!);
     expect(native.position.mock.invocationCallOrder.at(-1)!).toBeLessThan(native.show.mock.invocationCallOrder[0]);
   }
@@ -229,7 +229,7 @@ it("re-places a revealed Windows popover inside the work area when the page rati
     // Anchored by the opener at Text 100 (factor 1): badge 351-358 CSS fits below at 362-591 of 605.
     const anchor = { x: 600, y: 362, flipY: 347 };
     await act(async () => pushContent(ezContent(anchor)));
-    expect(native.position).toHaveBeenLastCalledWith({ x: 600, y: 362 });
+    expect(native.position).toHaveBeenLastCalledWith({ x: 600, y: 362 }, "core.bondStereo");
     // Text size goes to 150%: the window refits to 687 px tall and no longer fits below.
     vi.stubGlobal("devicePixelRatio", 3);
     await act(async () => {
@@ -249,7 +249,7 @@ it("places at the anchor when the native side reports no monitor", async () => {
   vi.stubGlobal("devicePixelRatio", 2.5);
   await act(async () => root.render(createElement(PalettePopoverWindow, { toolsetId: "core.bondStereo", kind: "flyout", prewarm: true, platform: "windows" })));
   await act(async () => pushContent(ezContent({ x: 750, y: 452.5, flipY: 433.75 })));
-  expect(native.position).toHaveBeenLastCalledWith({ x: 750, y: 452.5 });
+  expect(native.position).toHaveBeenLastCalledWith({ x: 750, y: 452.5 }, "core.bondStereo");
 });
 
 // No monitor under the anchor, but the calling window's own work area answers: its page ratio is only
@@ -271,7 +271,7 @@ it.each([
     await act(async () => pushContent(payload));
     expect(native.invoke).toHaveBeenCalledWith("monitor_logical_bounds_at", expect.objectContaining({ toolsetId: payload.toolsetId }));
     expect(native.invoke).toHaveBeenCalledWith("current_window_logical_work_area");
-    expect(native.position).toHaveBeenLastCalledWith(placed);
+    expect(native.position).toHaveBeenLastCalledWith(placed, payload.toolsetId);
     expect(native.position.mock.invocationCallOrder.at(-1)!).toBeLessThan(native.show.mock.invocationCallOrder[0]);
   } finally {
     native.invoke.mockReset();
@@ -326,7 +326,7 @@ it.each(["replaced", "dismissed"])("keeps a Windows popover %s during sizing fro
   expect(native.show).not.toHaveBeenCalled();
   await act(async () => finishSizing());
   if (action === "replaced") {
-    expect(native.position).toHaveBeenCalledExactlyOnceWith(newAnchor);
+    expect(native.position).toHaveBeenCalledExactlyOnceWith(newAnchor, "core.main");
     expect(native.show).toHaveBeenCalledExactlyOnceWith("preserve", "flyout", { ...ringSession, generation: 2 });
   } else {
     expect(native.position).not.toHaveBeenCalled();

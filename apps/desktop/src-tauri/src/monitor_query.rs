@@ -179,7 +179,9 @@ const DESKTOP_IN_POINTS: bool = false;
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum PointSpace {
     /// ChemDraft's global logical space: each monitor divided by its own scale. One-to-one on
-    /// macOS; on Windows mixed scales overlap (see `global_logical_to_physical` in lib.rs).
+    /// macOS; on Windows mixed scales overlap or leave gaps, so a point is unambiguous only with
+    /// the scale of the window it was measured in (see [`physical_point_for_global`], which
+    /// converts it back to physical pixels with the same monitor choice as the work-area query).
     Global,
     /// The calling window's own logical space, the one `window_logical_position` reports in and
     /// its client coordinates add to: its physical position divided by its scale. On Windows that
@@ -300,6 +302,49 @@ fn area_containing_at_scale(
     Some(containing.find(at_scale).unwrap_or(first))
 }
 
+/// The physical pixel of the global logical point (x, y) measured in a window at
+/// `measuring_scale`: the point times the scale of the monitor that contains it, choosing among
+/// overlapping monitors the one at the measuring scale exactly as the work-area query does
+/// ([`area_containing_at_scale`]), so a window moved to a clamped point lands on the monitor whose
+/// work area clamped it. A point on no monitor (a gap between mixed-scale displays, or off every
+/// display) converts with the measuring scale itself when it is finite and positive, else 1.
+///
+/// On one monitor, or with every monitor at one scale, the containing monitor is unique and this
+/// is (x * scale, y * scale), as before; on macOS global bounds never overlap.
+fn physical_point_for_global(
+    monitors: &[MonitorGeometry],
+    x: f64,
+    y: f64,
+    measuring_scale: f64,
+) -> (f64, f64) {
+    let scale = area_containing_at_scale(monitors, x, y, PointSpace::Global, Some(measuring_scale))
+        .map(|area| area.scale)
+        .unwrap_or(if measuring_scale.is_finite() && measuring_scale > 0.0 {
+            measuring_scale
+        } else {
+            1.0
+        });
+    (x * scale, y * scale)
+}
+
+/// Convert a point in ChemDraft's global logical space (see [`PointSpace::Global`]) to physical
+/// pixels with the attached monitors (see [`physical_point_for_global`]). `measuring_scale` is the
+/// scale of the window the point was measured in: a popover's or tooltip's owner, not the window
+/// being moved, whose own scale is that of the monitor it was last shown on.
+pub(crate) fn global_logical_to_physical<R: Runtime>(
+    app: &AppHandle<R>,
+    x: f64,
+    y: f64,
+    measuring_scale: f64,
+) -> (f64, f64) {
+    let geometry: Vec<MonitorGeometry> = available_monitors(app)
+        .unwrap_or_default()
+        .iter()
+        .map(MonitorGeometry::of)
+        .collect();
+    physical_point_for_global(&geometry, x, y, measuring_scale)
+}
+
 #[cfg(test)]
 fn logical_area_containing(
     monitors: &[MonitorGeometry],
@@ -334,7 +379,7 @@ pub(crate) fn current_window_logical_work_area(
 /// (`toolset_popover_owner_label` in lib.rs), the palette that owns `toolset_id` (every palette
 /// opens its popovers under its own toolset id), else the document window (the canvas's
 /// bond-stereo popover has no palette).
-fn popover_owner_scale<R: Runtime>(app: &AppHandle<R>, toolset_id: &str) -> Option<f64> {
+pub(crate) fn popover_owner_scale<R: Runtime>(app: &AppHandle<R>, toolset_id: &str) -> Option<f64> {
     let owner = crate::toolset_popover_owner_label(toolset_id, |label| {
         app.get_webview_window(label).is_some()
     });
@@ -1046,6 +1091,153 @@ mod tests {
         assert_eq!(
             resolve_frame_insets(hidden, (930, 930), Some(hidden), 2.5, &mut known).left,
             0
+        );
+    }
+
+    #[test]
+    fn mixed_dpi_move_uses_the_owners_monitor_where_a_150_percent_display_overlaps_from_the_right()
+    {
+        // 100% primary at the origin; 150% display to its right from physical x = 1920, whose
+        // global logical frame (1280..3200) overlaps the primary's (0..1920).
+        let monitors = [
+            monitor(1.0, 0.0, 0.0, 1920.0, 1080.0),
+            monitor(1.5, 1920.0, 0.0, 2880.0, 1620.0),
+        ];
+        // Measured in a window on the 150% display, the point is that display's pixel...
+        assert_eq!(
+            physical_point_for_global(&monitors, 1600.0, 100.0, 1.5),
+            (2400.0, 150.0)
+        );
+        // ...and measured on the primary, the primary's.
+        assert_eq!(
+            physical_point_for_global(&monitors, 1600.0, 100.0, 1.0),
+            (1600.0, 100.0)
+        );
+        // The Effect picker clamped above the 150% display's taskbar lands there, whatever scale
+        // the popover window itself was last shown at: its 187-point frame ends at that
+        // display's work-area bottom.
+        assert_eq!(
+            physical_point_for_global(&monitors, 1600.0, 853.0, 1.5),
+            (2400.0, 1279.5)
+        );
+        let work = monitors[1];
+        assert_eq!(
+            physical_point_for_global(&monitors, 1600.0, 853.0 + 187.0, 1.5).1,
+            work.work_position.1 + work.work_size.1
+        );
+        assert_eq!(work.work_position.1 + work.work_size.1, 1560.0);
+    }
+
+    #[test]
+    fn mixed_dpi_move_with_the_150_percent_display_first_has_a_gap_not_an_overlap() {
+        // 150% display at the origin (logical 0..1920); 100% display from physical x = 2880
+        // (logical 2880..4800): the logical frames leave a gap.
+        let monitors = [
+            monitor(1.5, 0.0, 0.0, 2880.0, 1620.0),
+            monitor(1.0, 2880.0, 0.0, 1920.0, 1080.0),
+        ];
+        assert_eq!(
+            physical_point_for_global(&monitors, 1000.0, 100.0, 1.0),
+            (1500.0, 150.0)
+        );
+        assert_eq!(
+            physical_point_for_global(&monitors, 3000.0, 100.0, 1.5),
+            (3000.0, 100.0)
+        );
+        // In the gap no monitor contains the point: the measuring scale converts it.
+        assert_eq!(
+            physical_point_for_global(&monitors, 2000.0, 100.0, 1.5),
+            (3000.0, 150.0)
+        );
+    }
+
+    #[test]
+    fn mixed_dpi_move_uses_the_owners_monitor_where_a_150_percent_display_overlaps_from_below() {
+        // 150% display below a 100% primary from physical y = 1080: logical 720..1800 overlaps
+        // the primary's 0..1080.
+        let monitors = [
+            monitor(1.0, 0.0, 0.0, 1920.0, 1080.0),
+            monitor(1.5, 0.0, 1080.0, 2880.0, 1620.0),
+        ];
+        assert_eq!(
+            physical_point_for_global(&monitors, 100.0, 900.0, 1.5),
+            (150.0, 1350.0)
+        );
+        assert_eq!(
+            physical_point_for_global(&monitors, 100.0, 900.0, 1.0),
+            (100.0, 900.0)
+        );
+    }
+
+    #[test]
+    fn mixed_dpi_move_keeps_the_200_percent_cases() {
+        // 150% laptop at the origin (logical 0..1920); 100% display to its right from physical
+        // x = 2880 (logical 2880..4800). The logical frames do not overlap.
+        let disjoint = [
+            monitor(1.5, 0.0, 0.0, 2880.0, 1800.0),
+            monitor(1.0, 2880.0, 0.0, 1920.0, 1080.0),
+        ];
+        // The measuring scale does not matter once only one monitor contains the point.
+        assert_eq!(
+            physical_point_for_global(&disjoint, 1000.0, 100.0, 1.0),
+            (1500.0, 150.0)
+        );
+        assert_eq!(
+            physical_point_for_global(&disjoint, 3000.0, 100.0, 1.5),
+            (3000.0, 100.0)
+        );
+
+        // 100% primary at the origin; 200% display to its right from physical x = 1920, whose
+        // logical frame (960..2880) overlaps the primary's (0..1920).
+        let monitors = [
+            monitor(1.0, 0.0, 0.0, 1920.0, 1080.0),
+            monitor(2.0, 1920.0, 0.0, 3840.0, 2160.0),
+        ];
+        // Inside the overlap the measuring window's display wins: a palette at physical
+        // x = 2400 on the 200% display reports logical 1200 and must stay there...
+        assert_eq!(
+            physical_point_for_global(&monitors, 1200.0, 100.0, 2.0),
+            (2400.0, 200.0)
+        );
+        // ...while a window on the primary at logical 1200 stays on the primary.
+        assert_eq!(
+            physical_point_for_global(&monitors, 1200.0, 100.0, 1.0),
+            (1200.0, 100.0)
+        );
+        // Outside the overlap only one monitor contains the point, whatever the measuring scale.
+        assert_eq!(
+            physical_point_for_global(&monitors, 500.0, 100.0, 2.0),
+            (500.0, 100.0)
+        );
+        assert_eq!(
+            physical_point_for_global(&monitors, 2400.0, 100.0, 1.0),
+            (4800.0, 200.0)
+        );
+        // Off every monitor: the measuring scale.
+        assert_eq!(
+            physical_point_for_global(&monitors, -50.0, -50.0, 1.5),
+            (-75.0, -75.0)
+        );
+    }
+
+    #[test]
+    fn mixed_dpi_move_off_every_monitor_uses_the_measuring_scale() {
+        let monitors = [
+            monitor(1.0, 0.0, 0.0, 1920.0, 1080.0),
+            monitor(1.5, 1920.0, 0.0, 2880.0, 1620.0),
+        ];
+        assert_eq!(
+            physical_point_for_global(&monitors, -50.0, -50.0, 1.5),
+            (-75.0, -75.0)
+        );
+        // A measuring scale that is not finite and positive counts as 1.
+        assert_eq!(
+            physical_point_for_global(&monitors, -50.0, -50.0, 0.0),
+            (-50.0, -50.0)
+        );
+        assert_eq!(
+            physical_point_for_global(&monitors, -50.0, -50.0, f64::NAN),
+            (-50.0, -50.0)
         );
     }
 }
