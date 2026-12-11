@@ -1,25 +1,25 @@
 // The read entry of the strict reader: normalize, frame, and hand each table family to its
 // reader. Every family not yet landed refuses with clipboard.outside_reader_incomplete.
 import type { ClipboardMolfileFormat } from "../index";
-import { OutsideReaderError, outsideReaderIncomplete, readerIssue } from "./issues";
-import { isV3000RecordLine, splitOutsideLines } from "./lines";
+import { outsideReaderIncomplete } from "./issues";
+import { splitOutsideLines, terminatorKind } from "./lines";
 import { normalizeOutsideText } from "./normalize";
-import { checkAfterTerminator, chooseMolTable, frameV3000, terminatorRefusal } from "./record";
-import type { OutsideDepthTable, OutsideMolRecord, OutsideReadResult, ReaderIssue } from "./result";
+import { checkAfterTerminator, chooseMolTable, frameV3000, notMolfileIssue, terminatorRefusal } from "./record";
+import type { OutsideReadResult, ReaderIssue } from "./result";
+import {
+  isAtomShaped,
+  locateOutsideV2000Counts,
+  readV2000Table,
+  type OutsideV2000Counts,
+  type V2000PropertyReading
+} from "./v2000Table";
+
+export { buildOutsideMolRecord, notMolfileIssue, placeholderDepthTable, type OutsideMolRecordParts } from "./record";
 
 export type OutsideReadOptions = {
   /** The caller's depth rule: whether a record's atoms are read as 3D. */
   hasDepth?: (atoms: readonly { z?: number }[]) => boolean;
 };
-
-/** The release reader's refusal of text that is no molfile. */
-export function notMolfileIssue(): ReaderIssue {
-  return readerIssue({
-    code: "clipboard.not_molfile",
-    prefix: "",
-    detail: "Clipboard text is not a supported V2000 or V3000 molfile."
-  });
-}
 
 /** Whether the first nonblank line starts, after spaces, with `$RXN`. */
 export function startsAsRxnText(lines: readonly string[]): boolean {
@@ -31,18 +31,36 @@ function isSdDelimiter(line: string): boolean {
   return line.trim() === "$$$$";
 }
 
-/** The first line, not an `M  V30` line, that ends in the word V2000. */
-export function findV2000TableStart(lines: readonly string[]): number | undefined {
-  const index = lines.findIndex((line) => !isV3000RecordLine(line) && /\bV2000$/.test(line.trimEnd()));
-  return index === -1 ? undefined : index;
+/**
+ * The index of the V2000 counts line at its fixed place, given the locator's answer for it. An
+ * untagged candidate counts only with other MOL evidence: a terminator-like line, or an atom row
+ * after it. Text such as `title / program / comment /   1  0` alone is no molfile.
+ */
+function v2000CountsIndex(lines: readonly string[], located: OutsideV2000Counts | undefined): number | undefined {
+  if (!located) return undefined;
+  const candidate = lines[located.index] ?? "";
+  const evidence = /\bV2000\b/i.test(candidate) || isAtomShaped(lines[located.index + 1]) ||
+    lines.some((raw) => terminatorKind(raw) !== undefined);
+  return evidence ? located.index : undefined;
+}
+
+function findV2000CountsIndex(lines: readonly string[]): number | undefined {
+  return v2000CountsIndex(lines, locateOutsideV2000Counts(lines));
+}
+
+/** The property hook until the V2000 property reader lands: every property block refuses. */
+function readV2000PropertiesPending(): V2000PropertyReading {
+  return { issue: outsideReaderIncomplete("V2000 properties") };
 }
 
 function refuse(issue: ReaderIssue): OutsideReadResult {
   return { kind: "refusal", issue };
 }
 
-function readMolLines(lines: readonly string[], _hasDepth: NonNullable<OutsideReadOptions["hasDepth"]>): OutsideReadResult {
-  const format = chooseMolTable(lines, findV2000TableStart);
+function readMolLines(lines: readonly string[], hasDepth: NonNullable<OutsideReadOptions["hasDepth"]>): OutsideReadResult {
+  // The counts line is located once: the table choice and the V2000 reader share the answer.
+  const located = locateOutsideV2000Counts(lines);
+  const format = chooseMolTable(lines, () => v2000CountsIndex(lines, located));
   if (format === "molfile-v3000") {
     const framed = frameV3000(lines);
     if (!framed) return refuse(notMolfileIssue());
@@ -58,7 +76,9 @@ function readMolLines(lines: readonly string[], _hasDepth: NonNullable<OutsideRe
     }
     return refuse({ ...outsideReaderIncomplete("V3000 tables"), frame });
   }
-  if (format === "molfile-v2000") return refuse(outsideReaderIncomplete("V2000 tables"));
+  if (format === "molfile-v2000") {
+    return readV2000Table(lines, { hasDepth, readProperties: readV2000PropertiesPending, located: { counts: located } });
+  }
   return refuse(notMolfileIssue());
 }
 
@@ -82,31 +102,5 @@ export function outsideRecordFormat(text: string): ClipboardMolfileFormat | unde
   const lines = splitOutsideLines(normalized.text);
   if (startsAsRxnText(lines)) return undefined;
   const delimiter = lines.findIndex(isSdDelimiter);
-  return chooseMolTable(delimiter === -1 ? lines : lines.slice(0, delimiter), findV2000TableStart);
-}
-
-/** The depth table until the composed table lands: no rows, and a stereo witness that refuses. */
-export function placeholderDepthTable(format: ClipboardMolfileFormat): OutsideDepthTable {
-  return {
-    source: undefined,
-    format,
-    atoms: [],
-    bonds: [],
-    unexpectedAtoms: [],
-    groupTypes: [],
-    enhancedStereo: false,
-    atomLists: false,
-    countMismatch: false,
-    unreadRecords: true,
-    stereoWitness(): string {
-      throw new OutsideReaderError(outsideReaderIncomplete("checked 3D paste"));
-    }
-  };
-}
-
-export type OutsideMolRecordParts = Omit<OutsideMolRecord, "lineOffset" | "table"> & { lineOffset?: number };
-
-/** A record from a table reader's parts, with its line offset (default 0) and depth table. */
-export function buildOutsideMolRecord(parts: OutsideMolRecordParts): OutsideMolRecord {
-  return { ...parts, lineOffset: parts.lineOffset ?? 0, table: placeholderDepthTable(parts.format) };
+  return chooseMolTable(delimiter === -1 ? lines : lines.slice(0, delimiter), findV2000CountsIndex);
 }
