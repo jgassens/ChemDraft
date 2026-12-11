@@ -6,10 +6,15 @@
 //   node scripts/engine3d-conformance.mjs --record --platform <triple> [--helper <path>]
 //   node scripts/engine3d-conformance.mjs --replay [--platform <triple>] [--helper <path>] [--out <dir>]
 //   node scripts/engine3d-conformance.mjs --bounds
+//   node scripts/engine3d-conformance.mjs --stereo-scan [--platform <triple>] [--helper <path>] [--out <dir>]
+//
+// --stereo-scan runs the stereo transcript at pull reaches 1 to 4 and writes <out>/stereo-scan.json:
+// for each reach, each drag frame's handedness at the stereocenter against frame 0, read from the
+// helper's JSON output, and the first inverted frame. It exits 0 whatever it finds.
 //
 // --replay, --record and --bounds read requests only from the committed input files and import
 // only node: modules (through the library), so they run on a runner with no `pnpm install`.
-import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
@@ -28,6 +33,8 @@ import {
   readInputLines,
   runTranscript,
   sha256File,
+  stereoLinesWithReach,
+  stereoScanFrames,
   writeInputs,
   writeRecording
 } from "./engine3d-conformance-lib.mjs";
@@ -108,6 +115,36 @@ async function replay() {
   console.log(`All ${TRANSCRIPTS.length} ${triple} transcripts match their goldens.`);
 }
 
+const STEREO_SCAN_REACHES = [1, 2, 3, 4];
+
+async function stereoScan() {
+  const { triple, helper, helperSha256 } = target();
+  const out = resolve(option("--out") ?? mkdtempSync(join(tmpdir(), "engine3d-stereo-scan-")));
+  const entry = TRANSCRIPTS.find(({ name }) => name === "stereo");
+  const committed = readInputLines(entry.input);
+  const raw = join(out, "stereo-scan", triple);
+  mkdirSync(raw, { recursive: true });
+  const results = [];
+  for (const reach of STEREO_SCAN_REACHES) {
+    const { lines, centerId, neighborIds } = stereoLinesWithReach(committed, reach);
+    const result = await runTranscript(helper, lines, entry.env);
+    writeFileSync(join(raw, `stereo.reach-${reach}.jsonl`), result.stdout);
+    writeFileSync(join(raw, `stereo.reach-${reach}.stderr.txt`), result.stderr);
+    let judged;
+    try {
+      judged = stereoScanFrames(result.stdout, centerId, neighborIds);
+    } catch (error) {
+      judged = { frames: [], settle: null, firstInvertedFrame: null, error: String(error?.message ?? error) };
+    }
+    results.push({ reach, centerId, neighborIds, exitCode: result.exitCode, ...judged });
+    console.log(`${triple} stereo reach ${reach}: first inverted frame ${judged.firstInvertedFrame ?? "none"}` +
+      `${judged.settle ? `, settle ${judged.settle.inverted ? "inverted" : "not inverted"}` : ""}, exit ${result.exitCode}` +
+      `${judged.error ? ` (${judged.error})` : ""}.`);
+  }
+  writeFileSync(join(out, "stereo-scan.json"), `${JSON.stringify({ platform: triple, helperSha256, results }, null, 2)}\n`);
+  console.log(`Wrote ${join(out, "stereo-scan.json")}.`);
+}
+
 function bounds() {
   const goldens = readGoldensByPlatform();
   const measured = measureBounds(goldens);
@@ -135,6 +172,8 @@ if (args.includes("--write-inputs")) {
   await replay();
 } else if (args.includes("--bounds")) {
   bounds();
+} else if (args.includes("--stereo-scan")) {
+  await stereoScan();
 } else {
-  fail("Usage: engine3d-conformance.mjs --write-inputs | --record --platform <triple> [--helper <path>] | --replay [--platform <triple>] [--helper <path>] [--out <dir>] | --bounds");
+  fail("Usage: engine3d-conformance.mjs --write-inputs | --record --platform <triple> [--helper <path>] | --replay [--platform <triple>] [--helper <path>] [--out <dir>] | --bounds | --stereo-scan [--platform <triple>] [--helper <path>] [--out <dir>]");
 }
