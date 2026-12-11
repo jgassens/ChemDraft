@@ -226,17 +226,85 @@ const ISOTOPE_DIGITS = "[0-9⁰¹²³⁴-⁹]*";
 const COUNT_DIGITS = "[0-9₀-₉]*";
 const CHARGE = "(?:[0-9⁰¹²³⁴-⁹]*[+\\-−–⁺⁻•]|[+\\-−–⁺⁻][0-9⁰¹²³⁴-⁹]*)?";
 
+/** What an element label's text states about its atom (`cdxmlElementTextReading`). */
+export interface CdxmlElementText {
+  /** The mass number the text draws, or a hydrogen isotope's own (D is 2, T is 3); undefined when none. */
+  isotope: number | undefined;
+  /** The hydrogens drawn beside the symbol ("CH3" is 3, "O" is 0). */
+  hydrogens: number;
+  /** The charge drawn ("NH3+" is 1, "O –" is -1); a radical dot alone is 0. */
+  charge: number;
+  /** Whether the text draws a radical dot ("CH3•"). */
+  radical: boolean;
+}
+
+/** The atom a node imports as, as the import reads it, for `cdxmlTextShowsElement`. */
+export interface CdxmlImportedElementAtom {
+  /** The imported element symbol; hydrogen's isotopes are "D" and "T". */
+  element: string;
+  isotope?: number;
+  formalCharge: number;
+  /** The hydrogen count the import gives the atom: the kept NumHydrogens, else the derived count. */
+  hydrogens: number;
+  markRadicals?: number;
+}
+
+const SUPERSCRIPT_DIGITS = "⁰¹²³⁴⁵⁶⁷⁸⁹";
+const SUBSCRIPT_DIGITS = "₀₁₂₃₄₅₆₇₈₉";
+const asciiDigits = (digits: string) => [...digits].map((digit) => {
+  const superscript = SUPERSCRIPT_DIGITS.indexOf(digit);
+  if (superscript >= 0) return String(superscript);
+  const subscript = SUBSCRIPT_DIGITS.indexOf(digit);
+  return subscript >= 0 ? String(subscript) : digit;
+}).join("");
+
 /**
- * Whether a node's text is only what an element label draws: an optional mass number, the element's
- * symbol with or without its hydrogens on either side, and an optional charge ("OH", "H2N", "NH3+",
- * "141Pr", "CH3"; whitespace ignored). Such text says nothing the element does not, so the import
- * loses nothing by not reading it. Any other text ("Ph" on oxygen, "nPr" on praseodymium) is lost.
- * Hydrogen's isotopes count as hydrogen: "D" on Element="1" Isotope="2" is that atom.
+ * Reads a node's text as an element label for `symbol`: an optional mass number, the element's
+ * symbol with or without its hydrogens on either side, and an optional charge or radical dot ("OH",
+ * "H2N", "NH3+", "141Pr", "CH3"; whitespace ignored). Returns undefined for any other text ("Ph" on
+ * oxygen, "nPr" on praseodymium). Hydrogen's isotopes count as hydrogen: "D" and "2H" read alike.
  */
-export function cdxmlTextShowsElement(text: string, symbol: string): boolean {
-  const compact = text.replace(/\s+/g, "");
-  const symbols = ["H", "D", "T"].includes(symbol) ? ["H", "D", "T"] : [symbol];
-  const atom = `(?:${symbols.map((name) => name.replace(/[^A-Za-z]/g, "\\$&")).join("|")})`;
-  const hydrogens = `(?:H${COUNT_DIGITS})?`;
-  return new RegExp(`^${ISOTOPE_DIGITS}(?:${atom}${hydrogens}|${hydrogens}${atom})${CHARGE}$`, "u").test(compact);
+export function cdxmlElementTextReading(text: string, symbol: string): CdxmlElementText | undefined {
+  const hydrogenAtom = ["H", "D", "T"].includes(symbol);
+  const symbols = hydrogenAtom ? ["H", "D", "T"] : [symbol];
+  const names = symbols.map((name) => name.replace(/[^A-Za-z]/g, "\\$&")).join("|");
+  const hydrogens = `H${COUNT_DIGITS}`;
+  const match = new RegExp(`^(?<mass>${ISOTOPE_DIGITS})` +
+    `(?:(?<symbol>${names})(?<after>${hydrogens})?|(?<before>${hydrogens})?(?<lateSymbol>${names}))(?<charge>${CHARGE})$`, "u")
+    .exec(text.replace(/\s+/g, ""));
+  if (!match?.groups) return undefined;
+  const { mass: massText, symbol: earlySymbol, after, before, lateSymbol, charge: chargeText } = match.groups;
+  const drawnSymbol = earlySymbol ?? lateSymbol;
+  const hydrogenText = after ?? before;
+  const hydrogenDigits = hydrogenText === undefined ? "" : asciiDigits(hydrogenText.slice(1));
+  const ownMass = drawnSymbol === "D" ? 2 : drawnSymbol === "T" ? 3 : undefined;
+  const mass = massText === "" ? ownMass : Number(asciiDigits(massText));
+  // "3D" draws a mass its own symbol contradicts: no element label draws that.
+  if (ownMass !== undefined && mass !== ownMass) return undefined;
+  const radical = chargeText.includes("•");
+  const chargeDigits = asciiDigits(chargeText.replace(/[+\-−–⁺⁻•]/gu, ""));
+  if (radical && chargeDigits !== "") return undefined;
+  const sign = radical || chargeText === "" ? 0 : /[+⁺]/u.test(chargeText) ? 1 : -1;
+  return {
+    isotope: mass,
+    hydrogens: hydrogenText === undefined ? 0 : hydrogenDigits === "" ? 1 : Number(hydrogenDigits),
+    charge: sign * (chargeDigits === "" ? 1 : Number(chargeDigits)),
+    radical
+  };
+}
+
+/**
+ * Whether a node's text only draws the atom the node imports as, so the import loses nothing by not
+ * reading it: the text reads as that element's label (`cdxmlElementTextReading`) and its isotope,
+ * hydrogen count and charge all agree with the imported atom's, and a radical dot it draws is the
+ * atom's ("13CH3" on a carbon-13 with three hydrogens; "Na+" on sodium with Charge="1"). Text that
+ * disagrees ("13CH3" on an ordinary carbon, "Na+" on a neutral sodium) is lost. The atom is read as
+ * the import reads it, its hydrogen count included; nothing here decides valence.
+ */
+export function cdxmlTextShowsElement(text: string, atom: CdxmlImportedElementAtom): boolean {
+  const reading = cdxmlElementTextReading(text, atom.element);
+  if (!reading) return false;
+  const atomMass = atom.element === "D" ? 2 : atom.element === "T" ? 3 : atom.isotope;
+  return reading.isotope === atomMass && reading.hydrogens === atom.hydrogens &&
+    reading.charge === atom.formalCharge && (!reading.radical || atom.markRadicals === 1);
 }

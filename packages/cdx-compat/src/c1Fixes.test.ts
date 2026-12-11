@@ -7,7 +7,9 @@ import { exportDocumentToCdxml, exportDocumentToCdx, importCdx, openChemDraftPay
 const parser = new XMLParser({ preserveOrder: true, ignoreAttributes: false, attributeNamePrefix: "", parseAttributeValue: false, trimValues: false });
 const binaryFromXml = (xml: string) => writeCdx(cdxElementFromOrderedTree(parser.parse(xml)));
 const page = (contents: string) => `<CDXML><page id="1">${contents}</page></CDXML>`;
-const fragment = (contents: string) => `<fragment id="2"><n id="3" p="30 30" Element="7"><t id="4"><s>N</s></t></n>${contents}</fragment>`;
+// The nitrogen's text draws the atom it imports as (three hydrogens when alone), so it is not named
+// as unread text.
+const fragment = (contents: string) => `<fragment id="2"><n id="3" p="30 30" Element="7"><t id="4"><s>NH3</s></t></n>${contents}</fragment>`;
 
 const styledCaption = '<t id="7" p="30.000 60.000" BoundingBox="25 45 95 65" Justification="Center" LineHeight="14" Z="9" InterpretChemically="no" attrib4a10="|x|010203"><s font="3" size="12.00" face="1" color="4">Styled </s><s font="4" size="14" face="2" color="5">caption</s></t>';
 const styledSource = (placement: "direct" | "grouped" | "page") => `<CDXML>
