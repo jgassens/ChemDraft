@@ -1,5 +1,6 @@
 import { atomicNumberForElementSymbol, elementSymbolForAtomicNumber } from "@chemdraft/chem-core";
 import { bondedElementLabelMeaning } from "@chemdraft/template-library";
+import { nativeTypedLabelIsAcylium } from "@chemdraft/layout-engine";
 import { PROPS } from "./cdxTags";
 
 /**
@@ -149,4 +150,16 @@ export function cdxmlElementReadingIsElement(reading: CdxmlElementReading): bool
   if (reading.kind !== "number") return false;
   const symbol = elementFromCdxmlAtom(reading.text);
   return symbol !== undefined && atomicNumberForElementSymbol(symbol) !== undefined;
+}
+
+/**
+ * Whether a node's Element reads as the acylium ion: the group label "Ac" with charge +1. The CDXML
+ * import marks such a node as a group (`labelAsGroup`) when it has no label of its own; the CDX
+ * writer, which cannot write a textual Element, warns that the reading is lost.
+ */
+export function cdxmlElementLabelIsAcylium(attributes: Record<string, string>, insideAbbreviation = false): boolean {
+  const reading = cdxmlElementReading(attributes, insideAbbreviation);
+  const charge = Number(attributes.Charge);
+  return reading.kind === "label" && reading.groupMeaning !== undefined &&
+    nativeTypedLabelIsAcylium(reading.text, Number.isInteger(charge) ? charge : 0);
 }

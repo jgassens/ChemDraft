@@ -2,7 +2,8 @@
 
 import { CHARSETS, OBJECTS, PROPS } from "./cdxTags";
 import { sha256Hex } from "./sha256";
-import { cdxmlElementReading, cdxmlNodeTypeValue, isCdxmlConnectionPoint } from "./cdxmlNodeReading";
+import { CdxmlNodeType, cdxmlElementLabelIsAcylium, cdxmlElementReading, cdxmlNodeTypeIs, cdxmlNodeTypeIsLabel, cdxmlNodeTypeValue, isCdxmlConnectionPoint } from "./cdxmlNodeReading";
+import { cdataContent } from "./cdxmlText";
 export interface CdxElement {
   /** `#text` children hold character data interleaved with element children. */
   name: string;
@@ -236,9 +237,16 @@ function prepareCdxTree(root: CdxElement, warn: (warning: CdxWarning) => void): 
       // The label the CDXML import reads (cdxmlAtomLabelText): the node's text, else its
       // GenericNickname, and only then the Element read as a label.
       const labelRun = kids.find((kid) => kid.name === "t");
-      const label = (labelRun ? cdxText(labelRun).trim() : "") || attrs.GenericNickname?.trim() || reading.text;
-      delete attrs.Element;
+      const ownLabel = (labelRun ? cdxText(labelRun).trim() : "") || attrs.GenericNickname?.trim() || "";
+      const label = ownLabel || reading.text;
       const hasExpansion = kids.some((kid) => kid.name === "fragment");
+      // The import marks an acylium Element as a group unless it reads the node's own text or
+      // GenericNickname as its label instead: on a label kind, an Unspecified node, or a node
+      // holding a fragment (expandCdxmlAbbreviationNodes in index.ts).
+      const ownLabelRead = ownLabel !== "" && (hasExpansion || cdxmlNodeTypeIsLabel(attrs) ||
+        cdxmlNodeTypeIs(attrs, CdxmlNodeType.Unspecified));
+      const acyliumLost = !ownLabelRead && cdxmlElementLabelIsAcylium(attrs, insideNode);
+      delete attrs.Element;
       attrs.NodeType = hasExpansion ? attrs.NodeType ?? "Nickname" : "GenericNickname";
       if (!hasExpansion && !attrs.GenericNickname?.trim()) attrs.GenericNickname = label;
       if (!kids.some((kid) => kid.name === "t")) {
@@ -252,6 +260,17 @@ function prepareCdxTree(root: CdxElement, warn: (warning: CdxWarning) => void): 
         code: "cdx.atom_label_unexpanded",
         message: `CDX export: label "${label}" on node ${attrs.id ?? "0"} was preserved as a generic nickname with its existing bonds; no expanded atom graph is encoded for this label.` +
           (label === reading.text ? "" : ` Its Element "${reading.text}" is read as a label, not an element, and was not written; the node's own label "${label}" was kept.`),
+        sourceObjectId: attrs.id
+      });
+      // Where it reads no label of the node's own, the CDXML import reads an Element "Ac" with
+      // charge +1 as the acylium ion (a group, not actinium). CDX holds only an atomic number in
+      // Element, so that reading cannot be written: the node reopens as a text label that is not
+      // marked as a group. Say so rather than change the chemistry quietly (AGENTS.md §7).
+      if (acyliumLost) warn({
+        code: "cdx.acylium_label_not_preserved",
+        message: `CDX export: node ${attrs.id ?? "0"} has Element "${reading.text}" with charge +1, which ChemDraft reads as the acylium ion. ` +
+          `CDX can hold only an atomic number in Element, so the acylium reading was not written: the node was written as the nickname "${label}" with charge +1, ` +
+          `which reopens without the acylium reading (unbonded, as actinium). Save as CDXML to keep it.`,
         sourceObjectId: attrs.id
       });
     }
@@ -281,8 +300,11 @@ export function cdxElementFromOrderedTree(nodes: Record<string, unknown>[]): Cdx
       attrs: Object.fromEntries(Object.entries((node[":@"] ?? {}) as Record<string, unknown>).map(([k, v]) => [k, String(v)])),
       kids: [], text: "" };
     for (const child of children) {
-      if (child["#text"] !== undefined) {
-        const text = String(child["#text"]);
+      // CDATA is character data too: the CDXML import reads it as text (cdxmlText.ts), so a label
+      // held in <![CDATA[...]]> must reach the writer, or the two pick different labels.
+      const cdata = cdataContent(child["#cdata"]);
+      if (child["#text"] !== undefined || cdata !== undefined) {
+        const text = cdata ?? String(child["#text"]);
         if (!result.kids.length) result.text += text;
         else result.kids.push({ name: "#text", attrs: {}, kids: [], text });
       } else result.kids.push(...elements([child]));

@@ -143,17 +143,21 @@ describe("a connection point that declares an atom", () => {
     expect(declaredAtomWarnings(result)).toEqual([expectedWarning("6", "13")]);
   });
 
-  it("exports a plain connection point and re-imports the same chemistry without a new warning", () => {
+  // The rebuilt connection point carries the source point's declarations, so a reader of the
+  // visible CDXML gets the same report the first import gave, not a silently plain point.
+  it("exports the connection point with its declared atom and re-imports the same chemistry and report", () => {
     const first = openChemDraftPayload(fixture(' Element="6" Isotope="13"'));
     const exported = exportDocumentToCdxml(first.document!, { embedNativePayload: false });
     const connectionPoints = exported.contents.match(/<n\b[^>]*NodeType="ExternalConnectionPoint"[^>]*\/>/g) ?? [];
     expect(connectionPoints).toHaveLength(1);
-    expect(connectionPoints[0]).not.toMatch(/\b(?:Element|Isotope)=/);
+    expect(connectionPoints[0]).toMatch(/\bElement="6"/);
+    expect(connectionPoints[0]).toMatch(/\bIsotope="13"/);
     expect(exported.warnings.filter((warning) => warning.code === warningCode)).toEqual([]);
 
     const second = openChemDraftPayload(exported.contents);
     expect(chemistry(second)).toEqual(chemistry(first));
-    expect(declaredAtomWarnings(second)).toEqual([]);
+    expect(declaredAtomWarnings(second).map((warning) => warning.message.replace(/node \S+/, "node <id>")))
+      .toEqual(declaredAtomWarnings(first).map((warning) => warning.message.replace(/node \S+/, "node <id>")));
   });
 
   it("compares bond orders as well as endpoints through export", () => {

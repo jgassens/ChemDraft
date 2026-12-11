@@ -1,10 +1,9 @@
 import { atomicNumberForElementSymbol, ChemDraftSyntheticStylePreset, normalizeAtomIsotope, type MoleculeAtom, type MoleculeObject } from "@chemdraft/chem-core";
 import { schemeSodiumHydroxideAbbreviation } from "@chemdraft/template-library";
-import { nativeTypedLabelIsAcylium } from "@chemdraft/layout-engine";
 import type { CompatibilityConversionWarning } from "./index";
 import { cdxElementFromOrderedTree, type CdxElement } from "./cdxBinary";
 import { formatPoint } from "./coordinates";
-import { CdxmlNodeType, cdxmlConnectionPointElementReading, cdxmlElementReading, cdxmlElementReadingIsElement, cdxmlNodeTypeIs, cdxmlNodeTypeIsLabel, elementFromCdxmlAtom, isCdxmlConnectionPoint } from "./cdxmlNodeReading";
+import { CdxmlNodeType, cdxmlConnectionPointElementReading, cdxmlElementLabelIsAcylium, cdxmlElementReading, cdxmlElementReadingIsElement, cdxmlNodeTypeIs, cdxmlNodeTypeIsLabel, elementFromCdxmlAtom, isCdxmlConnectionPoint } from "./cdxmlNodeReading";
 
 /**
  * Whether filtering a connection point would discard explicitly declared chemistry. The caller has
@@ -105,8 +104,7 @@ export function cdxmlAtomChemistry(attributes: Record<string, string>, sourceLab
     ...(["Doublet", "2"].includes(attributes.Radical) ? { markRadicals: 1 }
       : ["Triplet", "3"].includes(attributes.Radical) ? { markRadicals: 2 } : {}),
     ...(literalLabel || textLabel ? { labelLiteral: true } : {}),
-    ...(textLabel && !literalLabel && nativeTypedLabelIsAcylium(element, Number.isInteger(charge) ? charge : 0)
-      ? { labelAsGroup: true } : {})
+    ...(!literalLabel && cdxmlElementLabelIsAcylium(attributes) ? { labelAsGroup: true } : {})
   });
 }
 
@@ -178,8 +176,8 @@ function mergeSourceAtom(copy: CdxElement, generated: CdxElement, atom: Molecule
   const isotope = (state: typeof current) => state.element === "D" ? 2 : state.element === "T" ? 3 : state.isotope;
   if (isotope(current) !== isotope(original)) set("Isotope", generated.attrs.Isotope);
   const nestedSource = record.source.kids.some(child => child.name === "fragment");
-  if (cdxmlNodeIsIsotopicElement(record.source.attrs) && !cdxmlNodeIsIsotopicElement(copy.attrs) &&
-    (nestedSource || cdxmlNodeTypeIsLabel(record.source.attrs))) {
+  const isotopeCleared = cdxmlNodeIsIsotopicElement(record.source.attrs) && !cdxmlNodeIsIsotopicElement(copy.attrs);
+  if (isotopeCleared && (nestedSource || cdxmlNodeTypeIsLabel(record.source.attrs))) {
     // The source node was read as an element only because it stated an isotope. Without that
     // isotope its kept label kind, text or nested group would reopen as a literal label or an
     // expansion, so write the live node. A plain element node reads the same either way and keeps
@@ -188,6 +186,11 @@ function mergeSourceAtom(copy: CdxElement, generated: CdxElement, atom: Molecule
     if (copy.kids.some(child => child.name === "fragment")) warnNestedFragmentNotWritten(record, atom, warnings);
     copy.kids = [...copy.kids.filter(child => child.name !== "t" && child.name !== "fragment"),
       ...generated.kids.filter(child => child.name === "t")];
+  } else if (isotopeCleared && !current.labelLiteral && !cdxmlElementReadingIsElement(cdxmlElementReading(copy.attrs))) {
+    // A plain node whose Element is also a group label ("Pr", "Ac", "Ar", "Ts") was that element
+    // only because it stated an isotope. Without it, the symbol would reopen as the group (n-propyl
+    // for "Pr"), so write the live element's atomic number.
+    set("Element", generated.attrs.Element ?? "6");
   }
   if (current.element !== original.element) {
     // A literal's element field IS its label. Its source Element is independent wrapper data.
@@ -337,7 +340,13 @@ export function restoreCdxmlAbbreviations(
       ...(sourceBody?.kids.filter(child => child.name !== "n" && child.name !== "b") ?? [])]);
     if (anchorId) {
       const connectionId = nextId();
-      body.kids.push(element("n", { id: connectionId, NodeType: "ExternalConnectionPoint" }),
+      // The drawing never held the source connection point, so the rebuilt one would lose an atom
+      // it declares (Element="Ar", an isotope, a charge or a radical), and with it the import's
+      // report that the declared atom is not drawn. Carry those declarations from the source.
+      const sourcePoints = sourceBody?.kids.filter(child => child.name === "n" && isCdxmlConnectionPoint(child.attrs)) ?? [];
+      const declared = sourcePoints.length === 1 ? Object.fromEntries(["Element", "Isotope", "Charge", "Radical"]
+        .flatMap(key => sourcePoints[0].attrs[key] === undefined ? [] : [[key, sourcePoints[0].attrs[key]]])) : {};
+      body.kids.push(element("n", { id: connectionId, ...declared, NodeType: "ExternalConnectionPoint" }),
         element("b", { id: nextId(), B: connectionId, E: displayIds.get(anchorId)!, Order: "1" }));
     }
     const wrapper = sourceCopy ?? element("n", attributes);
