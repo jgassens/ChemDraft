@@ -149,28 +149,50 @@ describe("createUserEditLog", () => {
     expect(log.refusal("A", base, [])).toBe(queuedWriteUnbasedMessage());
   });
 
-  it("stays bounded: past its limit the oldest edits merge, so an early base is still refused, never passed", () => {
+  /** Moves `id` to x = `x` and logs it as the user's edit. */
+  const userMove = (log: ReturnType<typeof createUserEditLog>, document: ChemDraftDocument, id: string, x: number) => {
+    const next = applyPatch(document, { op: "moveObject", objectId: id, x, y: 10 });
+    log.record("tab", document, next);
+    return next;
+  };
+
+  it("a long run of edits to one object (a held arrow key) never refuses a write to an object edited before the write's base", () => {
     const log = createUserEditLog();
-    let document = documentWith(text("a", 0), ...Array.from({ length: 100 }, (_, index) => text(`n${index}`, index)));
+    let document = documentWith(text("a", 0), text("b", 50));
+    document = userMove(log, document, "a", 80);
+    const base = log.base("tab");
+    for (let press = 1; press <= 100; press += 1) document = userMove(log, document, "b", 50 + press);
+    expect(log.refusal("tab", base, ["a"], document)).toBeUndefined();
+    // The presses after the base still refuse a write to the object they moved.
+    expect(log.refusal("tab", base, ["a", "b"], document)).toBe(queuedWriteTargetChangedMessage("b", document));
+  });
+
+  it("many edits to different objects never refuse a write to an object last changed before its base, and still refuse every one after it", () => {
+    const log = createUserEditLog();
+    let document = documentWith(text("a", 0), ...Array.from({ length: 200 }, (_, index) => text(`n${index}`, index)));
     const early = log.base("tab");
-    document = (() => {
-      const next = applyPatch(document, { op: "moveObject", objectId: "a", x: 80, y: 10 });
-      log.record("tab", document, next);
-      return next;
-    })();
-    const afterFirst = log.base("tab");
-    for (let index = 0; index < 100; index += 1) {
-      const next = applyPatch(document, { op: "moveObject", objectId: `n${index}`, x: 500, y: 10 });
-      log.record("tab", document, next);
-      document = next;
-    }
-    expect(log.refusal("tab", early, ["a"])).toBe(queuedWriteTargetChangedMessage("a"));
-    expect(log.refusal("tab", early, ["n99"])).toBe(queuedWriteTargetChangedMessage("n99"));
-    expect(log.refusal("tab", log.base("tab"), ["a", "n0", "n99"])).toBeUndefined();
-    expect(log.refusal("tab", afterFirst, ["n0"])).toBe(queuedWriteTargetChangedMessage("n0"));
-    // The first edit merged with later ones: a base taken after it is now also checked against it (a
-    // refusal more, never a write landing over an edit).
-    expect(log.refusal("tab", afterFirst, ["a"])).toBe(queuedWriteTargetChangedMessage("a"));
+    document = userMove(log, document, "a", 80);
+    for (let index = 0; index < 100; index += 1) document = userMove(log, document, `n${index}`, 500);
+    const middle = log.base("tab");
+    for (let index = 100; index < 200; index += 1) document = userMove(log, document, `n${index}`, 500);
+
+    // Based after "a" and n0..n99 were last changed: none of them refuses, however many edits followed.
+    expect(log.refusal("tab", middle, ["a", "n0", "n50", "n99"])).toBeUndefined();
+    // Every object changed after the base refuses.
+    for (const id of ["n100", "n150", "n199"]) expect(log.refusal("tab", middle, ["a", id])).toBe(queuedWriteTargetChangedMessage(id));
+    // An early base is refused for all of them, the first edit included.
+    for (const id of ["a", "n0", "n99", "n199"]) expect(log.refusal("tab", early, [id])).toBe(queuedWriteTargetChangedMessage(id));
+    expect(log.refusal("tab", log.base("tab"), ["a", "n0", "n199"])).toBeUndefined();
+  });
+
+  it("an object changed before the base and again after it is refused", () => {
+    const log = createUserEditLog();
+    let document = documentWith(text("a", 0), text("b", 50));
+    document = userMove(log, document, "a", 10);
+    const base = log.base("tab");
+    for (let index = 0; index < 100; index += 1) document = userMove(log, document, "b", 60 + index);
+    document = userMove(log, document, "a", 20);
+    expect(log.refusal("tab", base, ["a"], document)).toBe(queuedWriteTargetChangedMessage("a", document));
   });
 });
 

@@ -1508,6 +1508,93 @@ describe("typing in an open text editor is the user's edit as each key lands", (
   });
 });
 
+// Formatting in an open text editor amends the typing's entry (`replacePresentDocument(..., userEdit)`), as a
+// keystroke does: it is the user's edit as it lands.
+describe("formatting in an open text editor is the user's edit as it lands", () => {
+  it.each([
+    ["bold", "text.bold", { fontWeight: 700 }],
+    ["red", "text.color.red", { color: "#b3261e" }]
+  ] as const)("a plugin reads the note while it is open, the user makes it %s; its update of the note is refused, the formatting kept", async (_label, commandId, style) => {
+    const driver = sessionDriver("mechanism-handle");
+    await withSessionHost({ document: arrowWithNote(), platform: "macos", tool: driver.tool }, async host => {
+      await host.command("tool.text");
+      const glyph = host.container.querySelector(`[data-page-svg-object-visual="${NOTE.id}"] text`);
+      expect(glyph).not.toBeNull();
+      await act(async () => glyph!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true, detail: 2 })));
+      const editor = () => host.container.querySelector<HTMLTextAreaElement>(".text-object-editor");
+      expect(editor()).not.toBeNull();
+      const reader = await startReader();
+      expect(noteIn(reader.read)!.style).not.toMatchObject(style);
+      await host.command(commandId);
+      const formatted = host.document();
+      expect(noteIn(formatted)!.style).toMatchObject(style);
+      expect(editor()).not.toBeNull();
+
+      await reader.write(read => ({ op: "updateObject", objectId: NOTE.id, changes: { style: noteIn(read)!.style } }));
+      expect(reader.pending.failure).toBeInstanceOf(Error);
+      expect(failureText(reader.pending)).toBe(queuedWriteTargetChangedMessage(NOTE.id, formatted));
+      expect(noteIn(host.document())!.style).toMatchObject(style);
+    });
+  });
+});
+
+// Converting a finished text box to an atom folds the typing's Undo entry into the placement's (the past shrinks
+// by one); the log must record only that conversion, never the entries the past kept, as new user edits.
+describe("text typed and converted to an atom after the plugin read", () => {
+  it("a write to the note, edited before the read, lands as its own labelled Undo entry", async () => {
+    const driver = sessionDriver("mechanism-handle");
+    await withSessionHost({ document: arrowWithNote(), platform: "macos", tool: driver.tool }, async host => {
+      const doc0 = readState(host).document;
+      // A user edit to the note before the plugin reads.
+      await act(async () => {
+        expect(commitUserEditForTests(applyPatch(doc0, { op: "moveObject", objectId: NOTE.id, x: 620, y: 900 }), "Move")).toBe(true);
+      });
+      const moved = host.document();
+      const reader = await startReader();
+      expect(noteIn(reader.read)).toMatchObject({ x: 620, y: 900 });
+
+      // The user places a text box on empty canvas, types an element symbol and clicks away: it becomes an atom.
+      await host.command("tool.text");
+      const molecules = (document: ChemDraftDocument) => document.pages.flatMap(page => page.objects).filter(object => object.type === "molecule");
+      const before = molecules(host.document()).length;
+      const click = async (x: number, y: number) => {
+        await host.pointer(host.page(), "pointerdown", { x, y }, 1, { buttons: 1 });
+        await host.pointer(host.page(), "pointerup", { x, y }, 1);
+        await host.flushFrames();
+      };
+      await click(700, 80);
+      const editor = () => host.container.querySelector<HTMLTextAreaElement>(".text-object-editor");
+      expect(editor()).not.toBeNull();
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(editor(), "Zn");
+        editor()!.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      host.separatePresses();
+      await host.pointer(host.page(), "pointerdown", { x: 740, y: 560 }, 1, { buttons: 1 });
+      // jsdom omits pointerdown's native focus default; the blur a browser performs.
+      await act(async () => editor()?.blur());
+      await host.pointer(host.page(), "pointerup", { x: 740, y: 560 }, 1);
+      await host.flushFrames();
+      expect(editor()).toBeNull();
+      const converted = host.document();
+      expect(molecules(converted)).toHaveLength(before + 1);
+      // Not walked here: Undo and Redo steps are user edits too, and would move the note.
+      expect(host.canUndo()).toBe(true);
+
+      await reader.write(read => ({ op: "moveObject", objectId: NOTE.id, x: noteIn(read)!.x + 20, y: noteIn(read)!.y }));
+      expect(failureText(reader.pending)).not.toContain("was changed while the plugin was working");
+      expect(reader.pending.failure).toBeUndefined();
+      expect(reader.pending.result).toMatchObject({ applied: true });
+      expect(noteIn(host.document())).toMatchObject({ x: 640, y: 900 });
+      const { stacks } = await expectHistory(host, { past: 3, future: 0 });
+      expect(stacks.past[0]).toEqual(converted);
+      expect(stacks.past[2]).toEqual(doc0);
+      // The placement and its conversion are one Undo entry, after the note's move.
+      expect(stacks.past[1]).toEqual(moved);
+    });
+  });
+});
+
 // Round 6, item 5: stacking order. A user's restack (Bring to Front) logs the object it moved, and a plugin's
 // setObjectOrder acts on every object it names, so a setObjectOrder restoring the order the plugin read is refused.
 describe("a restack after the plugin read the page", () => {

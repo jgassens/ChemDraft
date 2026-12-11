@@ -131,15 +131,18 @@ export interface UserEditLog {
   forget(tabId: string): void;
 }
 
-/** Past this many logged edits per tab, the two oldest merge into one: a write based between them is then
- *  checked against both (refused more often, never less), and the log stays bounded by the tab's ids. */
-const USER_EDIT_LOG_LIMIT = 64;
-
+/**
+ * Each tab keeps, per object, the version of the last logged edit that changed it: a write based at `v` is
+ * refused for an object exactly when an edit logged after `v` changed it, and only the object's latest change
+ * can be after a base its earlier changes were. So a run of edits to one set of objects (a held arrow key, a
+ * burst of keystrokes, Undo steps) costs nothing for the other objects, and the log needs no cap and no merge
+ * that would date an object's change later than it happened: it stays bounded by the ids the tab has held.
+ */
 export function createUserEditLog(): UserEditLog {
-  const tabs = new Map<string, { version: number; edits: { version: number; changed: ReadonlySet<string> }[] }>();
+  const tabs = new Map<string, { version: number; changedAt: Map<string, number> }>();
   const log = (tabId: string) => {
     let entry = tabs.get(tabId);
-    if (!entry) tabs.set(tabId, entry = { version: 0, edits: [] });
+    if (!entry) tabs.set(tabId, entry = { version: 0, changedAt: new Map() });
     return entry;
   };
   return {
@@ -148,19 +151,13 @@ export function createUserEditLog(): UserEditLog {
       const changed = changedObjectIds(before, after, true);
       const entry = log(tabId);
       entry.version += 1;
-      if (changed.size === 0) return;
-      entry.edits.push({ version: entry.version, changed });
-      if (entry.edits.length > USER_EDIT_LOG_LIMIT) {
-        const [oldest, next] = entry.edits.splice(0, 2) as [typeof entry.edits[number], typeof entry.edits[number]];
-        entry.edits.unshift({ version: next.version, changed: new Set([...oldest.changed, ...next.changed]) });
-      }
+      for (const id of changed) entry.changedAt.set(id, entry.version);
     },
     refusal(tabId, base, targets, current) {
       const entry = tabs.get(tabId);
       if (!base || base.tabId !== tabId || base.version > (entry?.version ?? 0)) return queuedWriteUnbasedMessage();
-      const later = entry?.edits.filter(edit => edit.version > base.version) ?? [];
-      if (later.length === 0) return undefined;
-      const changed = (typeof targets === "function" ? targets() : targets).find(id => later.some(edit => edit.changed.has(id)));
+      if (!entry || entry.version === base.version) return undefined;
+      const changed = (typeof targets === "function" ? targets() : targets).find(id => (entry.changedAt.get(id) ?? 0) > base.version);
       return changed === undefined ? undefined : queuedWriteTargetChangedMessage(changed, current);
     },
     forget: tabId => { tabs.delete(tabId); }
