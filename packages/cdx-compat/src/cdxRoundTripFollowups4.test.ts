@@ -134,9 +134,16 @@ describe("cdxml.atom_label_text_not_read names discarded text whatever the Eleme
     expect(cdxmlTextShowsElement("Ph", atom("O"))).toBe(false);
     expect(cdxmlTextShowsElement("Cl", atom("C"))).toBe(false);
     expect(cdxmlTextShowsElement("OMe", atom("O"))).toBe(false);
-    // Text that draws no hydrogens agrees with implicit hydrogens, never with a stated count.
+    // Text that says less than the atom is silent; text that says more (or otherwise) warns.
     expect(cdxmlTextShowsElement("N", atom("N", { hydrogens: 3, hydrogensImplicit: true }))).toBe(true);
-    expect(cdxmlTextShowsElement("N", atom("N", { hydrogens: 3 }))).toBe(false);
+    expect(cdxmlTextShowsElement("N", atom("N", { hydrogens: 3 }))).toBe(true);
+    expect(cdxmlTextShowsElement("CH3", atom("C", { isotope: 13, hydrogens: 3 }))).toBe(true);
+    expect(cdxmlTextShowsElement("C", atom("C", { hydrogens: 3 }))).toBe(true);
+    expect(cdxmlTextShowsElement("C", atom("C", { formalCharge: 1 }))).toBe(true);
+    expect(cdxmlTextShowsElement("13CH3", atom("C", { hydrogens: 3 }))).toBe(false);
+    expect(cdxmlTextShowsElement("CH2", atom("C", { hydrogens: 3 }))).toBe(false);
+    expect(cdxmlTextShowsElement("Na+", atom("Na"))).toBe(false);
+    expect(cdxmlTextShowsElement("C+", atom("C"))).toBe(false);
     expect(cdxmlTextShowsElement("NH", atom("N", { hydrogens: 3, hydrogensImplicit: true }))).toBe(false);
   });
 

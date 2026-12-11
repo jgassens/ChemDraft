@@ -305,10 +305,10 @@ export function cdxmlElementTextReading(text: string, symbol: string): CdxmlElem
 /**
  * Whether a node's text only draws the atom the node imports as, so the import loses nothing by not
  * reading it: the text reads as that element's label (`cdxmlElementTextReading`) and its isotope,
- * hydrogen count and charge all agree with the imported atom's, and a radical dot it draws is the
- * atom's ("13CH3" on a carbon-13 with three hydrogens; "Na+" on sodium with Charge="1"). Text that
- * draws no hydrogens agrees with an atom whose hydrogens are implicit ("N" on a nitrogen whose three
- * hydrogens the import derived), as ChemDraw draws such atoms. Text that disagrees ("13CH3" on an
+ * hydrogen count and charge, where it draws them, agree with the imported atom's, and a radical dot it
+ * draws is the atom's ("13CH3" on a carbon-13 with three hydrogens; "Na+" on sodium with Charge="1").
+ * Text that leaves a property out says less, which loses nothing: "CH3" on a carbon-13, "C" on a
+ * carbon with any hydrogen count, "C" on a charged carbon. Text that disagrees ("13CH3" on an
  * ordinary carbon, "Na+" on a neutral sodium, "NH" on a nitrogen with three hydrogens) is lost. The
  * atom is read as the import reads it, its hydrogen count included; nothing here decides valence.
  */
@@ -316,8 +316,9 @@ export function cdxmlTextShowsElement(text: string, atom: CdxmlImportedElementAt
   const reading = cdxmlElementTextReading(text, atom.element);
   if (!reading) return false;
   const atomMass = atom.element === "D" ? 2 : atom.element === "T" ? 3 : atom.isotope;
-  const hydrogensAgree = reading.hydrogens === atom.hydrogens || (!reading.hydrogensShown && atom.hydrogensImplicit === true);
   // Rule: warn only when the text says something the atom does not; text saying less (dotless "CH3" on a radical C, whose radical survives in its attributes) is no loss.
-  return reading.isotope === atomMass && hydrogensAgree &&
-    reading.charge === atom.formalCharge && (!reading.radical || atom.markRadicals === 1);
+  const isotopeAgrees = reading.isotope === undefined || reading.isotope === atomMass;
+  const hydrogensAgree = !reading.hydrogensShown || reading.hydrogens === atom.hydrogens;
+  const chargeAgrees = reading.charge === 0 || reading.charge === atom.formalCharge;
+  return isotopeAgrees && hydrogensAgree && chargeAgrees && (!reading.radical || atom.markRadicals === 1);
 }
