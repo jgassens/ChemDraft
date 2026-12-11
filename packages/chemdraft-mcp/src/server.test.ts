@@ -30,6 +30,7 @@ import type { CliIo } from "../../chemdraft-cli/src/output";
 import { exportDocumentToCdxml, openChemDraftPayload } from "@chemdraft/cdx-compat";
 import { committedElectronMarkAssignments, nativeElectronMarkAssignments } from "@chemdraft/document-workflow-core";
 import { runRenderDocumentCommand } from "../../chemdraft-cli/src/commands/renderDocument";
+import { canonicalSmiles } from "../../chemdraft-cli/src/document";
 import { loadAgentDocument } from "../../chemdraft-cli/src/documentInput";
 import { NMR_PLUGIN_DIR_ENV, NMR_PLUGIN_ID, runNmrCommand } from "../../chemdraft-cli/src/commands/nmr";
 import { CDXML_STYLE_REFERENCE_ENV, MAX_STYLE_REFERENCE_BYTES } from "../../chemdraft-cli/src/styleReference";
@@ -505,6 +506,79 @@ describe("ChemDraft MCP server", () => {
       .toContain("not-requested");
     expect(result.tools.find((tool) => tool.name === "check_stereo")!.description)
       .toContain("E/Z");
+    const radicalRule = "Radicals with one or two unpaired electrons on an atom are drawn with editable radical dots and exported only when their identity is verified; any other radical is refused rather than silently changed.";
+    const description = (name: string) => result.tools.find((tool) => tool.name === name)!.description!;
+    for (const name of ["build_document", "render_structure", "render_grid", "render_reaction", "name_to_structure", "export_structure"]) {
+      expect(description(name), name).toContain(radicalRule);
+    }
+    expect(description("check_stereo")).toContain("Radicals are refused rather than silently changed");
+    expect(description("render_reaction")).toContain(
+      "Agent labels are formulas; a radical agent is refused, so give a radical as a reactant or product or name it in the conditions."
+    );
+    expect(description("render_reaction")).not.toContain("SMILES fallback");
+  });
+
+  describe("radicals", () => {
+    const TEMPO = "CC1(C)CCCC(C)(C)N1[O]";
+    const freshOutDir = async () => {
+      const outDir = await mkdtemp(join(tmpdir(), "chemdraft-mcp-radical-"));
+      temporaryDirectories.push(outDir);
+      return outDir;
+    };
+    const listing = async (outDir: string) => (await readdir(outDir, { recursive: true })).map(String);
+
+    it("refuses a radical reaction agent with one text block that says what to do, and draws nothing", async () => {
+      const client = await connect();
+      const outDir = await freshOutDir();
+      const result = await client.callTool({ name: "render_reaction",
+        arguments: { reactants: ["CCO"], agents: [TEMPO], products: ["CC=O"], outDir } });
+      expect(result.isError).toBe(true);
+      expect(result.content).toHaveLength(1);
+      expect(textBlocks(result.content)).toEqual([
+        `Reaction agent "${TEMPO}" is a radical. ChemDraft cannot yet show a radical above the reaction arrow; give it as a reactant or product, or name it in the conditions text.`
+      ]);
+      expect((await listing(outDir)).filter((file) => /\.(?:png|svg)$/.test(file))).toEqual([]);
+    });
+
+    it("builds TEMPO as a native document with one dot anchored to its oxygen", async () => {
+      const client = await connect();
+      const result = await client.callTool({ name: "build_document", arguments: { smiles: TEMPO } });
+      expect(result.isError).not.toBe(true);
+      const page = openChemDraftPayload(textBlocks(result.content)[1]!).document!.pages[0]!;
+      const molecule = page.objects.find((object): object is MoleculeObject => object.type === "molecule")!;
+      const oxygen = molecule.atoms.find((atom) => atom.element === "O")!;
+      expect(oxygen.markRadicals).toBe(1);
+      const marks = page.objects.filter((object): object is ElectronMarkObject => object.type === "electron-mark");
+      expect(marks).toHaveLength(1);
+      expect(marks[0]!.anchor).toEqual({ kind: "atom", objectId: molecule.id, atomId: oxygen.id });
+    });
+
+    it("renders TEMPO's radical dot in SVG", async () => {
+      const client = await connect();
+      const result = await client.callTool({ name: "render_structure", arguments: { smiles: TEMPO, format: "svg" } });
+      expect(result.isError).not.toBe(true);
+      expect(textBlocks(result.content)[1]).toContain('data-mark-kind="radical-dot"');
+    });
+
+    it("exports TEMPO to SDF with its identity", async () => {
+      const client = await connect();
+      const result = await client.callTool({ name: "export_structure", arguments: { smiles: TEMPO, format: "sdf" } });
+      expect(result.isError).not.toBe(true);
+      const sdf = textBlocks(result.content)[1]!;
+      expect(await canonicalSmiles(sdf.split("> <")[0]!, "export")).toBe(await canonicalSmiles(TEMPO, "input"));
+    });
+
+    it("refuses [C] in build_document with one text block naming it, and writes no file", async () => {
+      const client = await connect();
+      const outDir = await freshOutDir();
+      const result = await client.callTool({ name: "build_document", arguments: { smiles: "[C]", outDir } });
+      expect(result.isError).toBe(true);
+      expect(result.content).toHaveLength(1);
+      expect(textBlocks(result.content)).toEqual([
+        'Unable to build a document from SMILES "[C]": Atom 1 carries 4 radical electrons; ChemDraft can draw at most two unpaired electrons on one atom.'
+      ]);
+      expect((await listing(outDir)).filter((file) => file.endsWith(".json"))).toEqual([]);
+    });
   });
 
   it.each([

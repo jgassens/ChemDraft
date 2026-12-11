@@ -4826,6 +4826,255 @@ export function nativeRadicalPlacementPointForAtom(
   return localPoint && transformPointForObject(molecule, localPoint);
 }
 
+/** The top-left corner of a native radical dot's frame centred on `point`, kept on the page. */
+export function nativeRadicalDotFrameAtPoint(point: LayoutPoint, pageWidth: number, pageHeight: number): LayoutPoint {
+  const size = nativeChargeMarkSizePx;
+  return {
+    x: Math.max(0, Math.min(point.x - size / 2, pageWidth - size)),
+    y: Math.max(0, Math.min(point.y - size / 2, pageHeight - size))
+  };
+}
+
+/** Where the `ordinal`-th radical dot on an atom goes when no free spot is found beside it (page frame centre). */
+export function nativeRadicalDotFallbackPoint(molecule: MoleculeObject, atom: LayoutPoint, ordinal: number): LayoutPoint {
+  const size = nativeChargeMarkSizePx;
+  const center = transformPointForObject(molecule, atom);
+  return { x: center.x + size * ordinal, y: center.y - size };
+}
+
+/** One radical dot an atom still needs, as `planNativeRadicalDots` places it. */
+export interface NativeRadicalDotPlacement {
+  atomId: string;
+  /** The atom's 0-based index in the molecule. */
+  atomIndex: number;
+  /** 1-based position among the atom's radical marks, counting the ones the page already carries. */
+  ordinal: number;
+  /** The dot frame's top-left corner, in page coordinates. */
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  /** No free spot was found beside the atom, so the dot sits at the default offset. */
+  defaulted: boolean;
+  /**
+   * The dot's centre is farther from its atom than `nativeRadicalDotNearDistancePx`: the page edge
+   * (an atom at or past it) or other marks kept it away. A caller must warn about such a dot.
+   */
+  distant: boolean;
+  /** Distance from the atom to the dot frame's centre, in page units. */
+  distancePx: number;
+  /** No spot on the page clears the marks already placed, so this dot overlaps one. A caller must warn. */
+  crowded: boolean;
+  /**
+   * The dot frame rests against a page edge: the page clamp moved it from where it was planned, by
+   * any distance. A caller must warn about every such dot.
+   */
+  clamped: boolean;
+}
+
+/**
+ * How far from its atom a radical dot's centre may sit and still read as that atom's dot: one and a
+ * half bonds, and never less than the second placement ring (a second dot on the same atom).
+ */
+export function nativeRadicalDotNearDistancePx(molecule: MoleculeObject): number {
+  return Math.max(1.5 * nativeDrawingStyleFromObjectStyle(molecule.style).bondLengthPx, 18 * 1.35 + 2 * 20);
+}
+
+type MarkFrame = Pick<ElectronMarkObject, "x" | "y" | "width" | "height">;
+
+function markFramesOverlap(left: MarkFrame, right: MarkFrame, clearance = 2): boolean {
+  return Math.abs(left.x + left.width / 2 - (right.x + right.width / 2)) < (left.width + right.width) / 2 + clearance &&
+    Math.abs(left.y + left.height / 2 - (right.y + right.height / 2)) < (left.height + right.height) / 2 + clearance;
+}
+
+/**
+ * The free dot frame nearest `center`, kept on the page, clear of every frame in `occupied`. Rings
+ * of 20 px reach across the page, capped at `electronMarkMaxSearchRings`; undefined when none is free.
+ */
+function nearestFreeRadicalDotFrame(
+  center: LayoutPoint,
+  occupied: readonly MarkFrame[],
+  pageWidth: number,
+  pageHeight: number
+): { x: number; y: number } | undefined {
+  const size = nativeChargeMarkSizePx;
+  const step = size + 2;
+  const rings = electronMarkSearchRingCount(pageWidth, pageHeight, step);
+  for (let ring = 0; ring < rings; ring++) {
+    const radius = ring * step;
+    const count = ring === 0 ? 1 : Math.min(256, Math.max(16, Math.ceil(2 * Math.PI * radius / step)));
+    for (let index = 0; index < count; index++) {
+      const angle = -Math.PI + index * 2 * Math.PI / count;
+      const frame = nativeRadicalDotFrameAtPoint({ x: center.x + Math.cos(angle) * radius, y: center.y + Math.sin(angle) * radius },
+        pageWidth, pageHeight);
+      const candidate = { ...frame, width: size, height: size };
+      if (!occupied.some(other => markFramesOverlap(candidate, other))) return frame;
+    }
+  }
+  return undefined;
+}
+
+/** The atom a radical dot belongs to: the molecule's id and the atom's id. */
+export interface RadicalDotOwner {
+  moleculeId: string;
+  atomId: string;
+}
+
+/**
+ * Whether a radical dot (its 18 px frame, page coordinates) may be read with text or with another atom
+ * of any of `molecules`: the frame holds an atom's point (its own atom's included), or another atom's
+ * point or drawn label glyph box is nearer the dot's centre than the dot's own atom's point is. The dot's
+ * own atom's label (its charge or hydrogen text, say) does not count: a dot beside its own label reads as
+ * that atom's. Checked once, after placement, so a caller can warn; it moves nothing.
+ */
+export function radicalDotOverlapsAtomText(
+  frame: Pick<ElectronMarkObject, "x" | "y" | "width" | "height">,
+  molecules: readonly MoleculeObject[],
+  owner: RadicalDotOwner
+): boolean {
+  const inside = (x: number, y: number) => x > frame.x && x < frame.x + frame.width && y > frame.y && y < frame.y + frame.height;
+  const center = { x: frame.x + frame.width / 2, y: frame.y + frame.height / 2 };
+  const ownMolecule = molecules.find(molecule => molecule.id === owner.moleculeId);
+  const ownAtom = ownMolecule?.atoms.find(atom => atom.id === owner.atomId);
+  if (!ownMolecule || !ownAtom) {
+    throw new Error(`Radical dot owner atom "${owner.atomId}" of molecule "${owner.moleculeId}" is not among the molecules checked.`);
+  }
+  const ownPoint = transformPointForObject(ownMolecule, ownAtom);
+  const ownDistance = Math.hypot(center.x - ownPoint.x, center.y - ownPoint.y);
+  const isOwn = (molecule: MoleculeObject, atomId: string) => molecule.id === owner.moleculeId && atomId === owner.atomId;
+  for (const molecule of molecules) {
+    for (const atom of molecule.atoms) {
+      const point = transformPointForObject(molecule, atom);
+      if (inside(point.x, point.y)) return true;
+      if (!isOwn(molecule, atom.id) && Math.hypot(center.x - point.x, center.y - point.y) < ownDistance) return true;
+    }
+    for (const plan of planMoleculeAtomLabels(molecule)) {
+      if (isOwn(molecule, plan.atom.id)) continue;
+      const glyph = atomLabelGlyphBounds(plan);
+      if (!glyph || ![glyph.x, glyph.y, glyph.width, glyph.height].every(Number.isFinite)) continue;
+      const corners = [[0, 0], [1, 0], [0, 1], [1, 1]].map(([u, v]) => transformPointForObject(molecule,
+        { x: plan.anchor.x + glyph.x + u! * glyph.width, y: plan.anchor.y + glyph.y + v! * glyph.height }));
+      const xs = corners.map(corner => corner.x);
+      const ys = corners.map(corner => corner.y);
+      // Distance from the dot's centre to the label's page-aligned box; zero when the centre is inside it.
+      const gapX = Math.max(Math.min(...xs) - center.x, 0, center.x - Math.max(...xs));
+      const gapY = Math.max(Math.min(...ys) - center.y, 0, center.y - Math.max(...ys));
+      if (Math.hypot(gapX, gapY) < ownDistance) return true;
+    }
+  }
+  return false;
+}
+
+function carriesRadicalElectron(mark: ElectronMarkObject): boolean {
+  return mark.markKind === "radical-dot" || (mark.markKind === "charge" && mark.radical === true);
+}
+
+/**
+ * Place a native radical dot for each unpaired electron (`markRadicals`) the page does not carry yet
+ * on each of the molecule's atoms. Dots are placed one after another, each clearing the marks placed
+ * before it. On a page (`{ width, height }`) every frame stays on the page. `"unbounded"` places the
+ * dots for a molecule that is laid out later (a reaction component): nothing is clamped to a page
+ * edge, and the search reaches a fixed margin around the molecule, so it always ends.
+ *
+ * Every dot clears the frames of all marks already on the page and all dots placed before it, of any
+ * atom, also after it is clamped to the page edge. A dot that cannot sit near its atom (an atom at or
+ * past the page edge) is marked `distant`, so the caller can warn about it.
+ */
+export function planNativeRadicalDots(
+  molecule: MoleculeObject,
+  objects: readonly DocumentObject[],
+  page: { width: number; height: number } | "unbounded"
+): NativeRadicalDotPlacement[] {
+  const plans: NativeRadicalDotPlacement[] = [];
+  if (!molecule.atoms.some(atom => (atom.markRadicals ?? 0) > 0)) return plans;
+  const size = nativeChargeMarkSizePx;
+  let placementMolecule = molecule;
+  let placementObjects = objects;
+  let dx = 0;
+  let dy = 0;
+  let width: number;
+  let height: number;
+  if (page === "unbounded") {
+    // Placement clamps candidates to the page. Move the molecule a margin away from the page's
+    // top-left corner and give the page that same margin past the molecule, then move the dots back.
+    const margin = 3 * Math.max(size, nativeDrawingStyleFromObjectStyle(molecule.style).bondLengthPx);
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const atom of molecule.atoms) {
+      const placed = transformPointForObject(molecule, atom);
+      minX = Math.min(minX, atom.x, placed.x);
+      minY = Math.min(minY, atom.y, placed.y);
+      maxX = Math.max(maxX, atom.x, placed.x);
+      maxY = Math.max(maxY, atom.y, placed.y);
+    }
+    if (![minX, minY, maxX, maxY].every(Number.isFinite)) {
+      throw new Error(`Molecule "${molecule.id}" has an atom without finite coordinates, so its radical dots cannot be placed.`);
+    }
+    dx = margin - minX;
+    dy = margin - minY;
+    width = maxX + dx + margin;
+    height = maxY + dy + margin;
+    const shift = <T extends { x: number; y: number }>(item: T): T => ({ ...item, x: item.x + dx, y: item.y + dy });
+    placementMolecule = { ...shift(molecule), atoms: molecule.atoms.map(shift) };
+    placementObjects = objects.map(object => object.type === "electron-mark" ? shift(object) : object);
+  } else {
+    ({ width, height } = page);
+  }
+  const placement = ElectronMarkPlacementIndex.of(placementObjects);
+  // Frames every new dot must clear: each mark already on the page, then each dot placed here.
+  const occupied: MarkFrame[] = placementObjects.flatMap(object => object.type === "electron-mark"
+    ? [{ x: object.x, y: object.y, width: object.width, height: object.height }] : []);
+  const nearDistance = nativeRadicalDotNearDistancePx(molecule);
+  for (const [atomIndex, atom] of placementMolecule.atoms.entries()) {
+    const radicals = atom.markRadicals ?? 0;
+    if (radicals <= 0) continue;
+    const carried = placement.marksOnAtom(molecule.id, atom.id).filter(carriesRadicalElectron).length;
+    const anchor = transformPointForObject(placementMolecule, atom);
+    const frameAt = (point: LayoutPoint) => page === "unbounded" ? { x: point.x - size / 2, y: point.y - size / 2 }
+      : nativeRadicalDotFrameAtPoint(point, width, height);
+    const distanceOf = (frame: { x: number; y: number }) => Math.hypot(frame.x + size / 2 - anchor.x, frame.y + size / 2 - anchor.y);
+    const clear = (frame: { x: number; y: number }) =>
+      !occupied.some(other => markFramesOverlap({ ...frame, width: size, height: size }, other));
+    for (let ordinal = carried + 1; ordinal <= radicals; ordinal++) {
+      const found = nativeRadicalPlacementPointForAtom(placementMolecule, atom.id, placement, width, height);
+      let frame = frameAt(found ?? nativeRadicalDotFallbackPoint(placementMolecule, atom, ordinal));
+      let defaulted = found === undefined;
+      if (defaulted || !clear(frame) || distanceOf(frame) > nearDistance) {
+        // The atom-local search clears only this atom's marks, and a clamp to the page edge can stack
+        // dots of different atoms on one point. Search again clear of every placed frame.
+        const retry = placeElectronMarkForAtom(placementMolecule, atom.id,
+          () => electronMarkChargeScorer(placement, placementMolecule, true), width, height,
+          { avoidLabelOverlap: false, occupiedMarks: occupied.map(other => ({ ...other, rotation: 0 })) });
+        const retried = retry && frameAt(transformPointForObject(placementMolecule, retry));
+        if (retried && clear(retried) && (!clear(frame) || distanceOf(retried) < distanceOf(frame))) {
+          frame = retried;
+          defaulted = false;
+        }
+        if (!clear(frame)) {
+          const free = nearestFreeRadicalDotFrame(anchor, occupied, width, height);
+          if (free) frame = free;
+        }
+      }
+      const crowded = !clear(frame);
+      const distancePx = distanceOf(frame);
+      const edge = 1e-6;
+      const clamped = frame.x <= edge || frame.y <= edge || frame.x >= width - size - edge || frame.y >= height - size - edge;
+      occupied.push({ ...frame, width: size, height: size });
+      const mark: ElectronMarkObject = {
+        id: `${molecule.id}_${atom.id}_radical_${ordinal}`, type: "electron-mark", markKind: "radical-dot",
+        x: frame.x, y: frame.y, width: size, height: size, rotation: 0, style: { source: "chemdraft-native-charge" },
+        anchor: { kind: "atom", objectId: molecule.id, atomId: atom.id }, atomAssociation: "explicit"
+      };
+      placement.add(mark);
+      plans.push({ atomId: atom.id, atomIndex, ordinal, x: frame.x - dx, y: frame.y - dy,
+        width: size, height: size, defaulted: defaulted || crowded, distant: distancePx > nearDistance, distancePx, crowded, clamped });
+    }
+  }
+  return plans;
+}
+
 /**
  * Shared charge-tool/drop placement. Candidates, including any growth slot supplied by the
  * caller, use the molecule's frame. Existing marks have page coordinates.
@@ -4842,6 +5091,23 @@ export function electronMarkPlacementPointForAtom(
   options: ElectronMarkPlacementOptions = {}
 ): LayoutPoint | undefined {
   return placeElectronMarkForAtom(molecule, atomId, () => electronMarkChargeScorer(objects, molecule, false), pageWidth, pageHeight, options);
+}
+
+/** How far the placement rings reach when the page has no finite size: 64 rings of 20 px. */
+const electronMarkUnboundedSearchReachPx = 64 * 20;
+/** The most placement rings any search runs, whatever the page size: 256 rings reach about 5000 px. */
+export const electronMarkMaxSearchRings = 256;
+
+/**
+ * How many placement rings of `ringStep` reach across a page: one more than the page diagonal needs,
+ * a fixed reach for a page with no finite size, and never more than `electronMarkMaxSearchRings`, so a
+ * very large finite page cannot make a search that finds no free spot run for an impractical time.
+ */
+export function electronMarkSearchRingCount(pageWidth: number, pageHeight: number, ringStep: number): number {
+  const pageReach = Math.hypot(pageWidth, pageHeight);
+  const searchReach = Number.isFinite(pageReach) ? pageReach : electronMarkUnboundedSearchReachPx;
+  const rings = 1 + Math.ceil(searchReach / ringStep);
+  return Number.isFinite(rings) ? Math.min(electronMarkMaxSearchRings, Math.max(1, rings)) : electronMarkMaxSearchRings;
 }
 
 interface ElectronMarkPlacementOptions {
@@ -4862,6 +5128,8 @@ function placeElectronMarkForAtom(
 ): LayoutPoint | undefined {
   const atom = molecule.atoms.find(candidate => candidate.id === atomId);
   if (!atom) return undefined;
+  // A page size that is not a number cannot bound or clamp a candidate.
+  if (Number.isNaN(pageWidth) || Number.isNaN(pageHeight)) return undefined;
   const avoidLabelOverlap = options.avoidLabelOverlap !== false;
   // Charge/radical tools retain the growth slot unless another mark occupies it.
   if (!avoidLabelOverlap && options.growthPoint && !options.occupiedMarks?.length) return options.growthPoint;
@@ -4919,7 +5187,9 @@ function placeElectronMarkForAtom(
   const otherAtoms = molecule.atoms.filter(candidate => candidate.id !== atomId);
   const chargeDistanceScore = chargeScorer();
   const ringStep = Math.max(mark.width, mark.height) + clearance;
-  const ringCount = occupiedFrames.length ? 1 + Math.ceil(Math.hypot(pageWidth, pageHeight) / ringStep) : 1;
+  // The rings reach across the page. A page with no finite size (an unbounded caller) gets a
+  // finite reach instead, and the count is capped, so a search that finds no free spot ends.
+  const ringCount = occupiedFrames.length ? electronMarkSearchRingCount(pageWidth, pageHeight, ringStep) : 1;
   for (let ring = 0; ring < ringCount; ring++) {
     const radius = placementRadius + ring * ringStep;
     const candidates = Array.from({ length: 16 }, (_, index) => {
