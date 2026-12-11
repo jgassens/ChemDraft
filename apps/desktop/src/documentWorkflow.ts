@@ -53,6 +53,7 @@ import { marksFollowAtoms, moleculeAtomChemistryChanges, type CommitChemistryPol
 import type { storedCoordinatesMatchStereo } from "@chemdraft/ocl-adapter";
 import type { DoubleBondStereoReader } from "./interaction/doubleBondStereo";
 import { CLEAN_UP_STEREO_READER_UNAVAILABLE, CleanUpStereoEngineTimeoutError, cleanUpDrawingMayCarryStereo, cleanUpStereoVerdict, type CleanUpSkip, type CleanUpStereoReader, type CleanUpStereoVerdict } from "./cleanUpStereoGuard";
+import { pasteOutsideMolText, type OutsideMolPasteKit } from "./outsideMolPaste";
 import { nativeDocumentExportWarnings, nativeMoleculeExportWarnings } from "@chemdraft/document-workflow-core";
 import {
   ATOM_MAPS_NOT_KEPT_NOTICE, ATOM_MAPS_NOT_KEPT_OPEN_CODE, atomMapsDroppedMessage, atomMapsNotKeptOpenWarnings, molfileAtomMapNumbers,
@@ -6412,11 +6413,16 @@ function sdfRecordsLeftOutMessage(count: number): string {
     : `left out ${count} other records that are not readable MOL structures`;
 }
 
+export type ClipboardMolReader = "release" | "strict";
+
+const outsideMolPasteKit: OutsideMolPasteKit = { createNativeMolfileMolecule, createVerified3dMolPaste, insertCreatedMolfileMolecule, getSelectedMolecule, molfileRadicalAndValenceStatus };
+
 export function applyClipboardPastePayload(
   document: ChemDraftDocument,
   payload: ClipboardDetectedPayload,
   point: PagePoint,
-  textStyle: Partial<NativeTextStyle> = {}
+  textStyle: Partial<NativeTextStyle> = {},
+  molReader: ClipboardMolReader = "release"
 ): ClipboardPasteResult {
   if (payload.kind === "image-refused") {
     return { document, kind: payload.kind, status: payload.message, warnings: payload.warnings };
@@ -6457,6 +6463,8 @@ export function applyClipboardPastePayload(
       warnings: payload.warnings
     };
   }
+
+  if (molReader === "strict" && (payload.kind === "molfile" || payload.kind === "rxnfile")) return pasteOutsideMolText(document, payload, point, outsideMolPasteKit);
 
   if (payload.kind === "molfile") {
     // Detection is a heuristic over clipboard text, so it can hand this branch something that is
