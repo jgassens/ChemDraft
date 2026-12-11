@@ -2,6 +2,7 @@ import type { ChemDraftDocument, DocumentPage, ElectronMarkObject, MoleculeAtom,
 import { isDativeBond } from "@chemdraft/chem-core";
 import { electronMarkAtomContribution, nativeElementFromAtomLabel, nativeLabelBondSide, nativeLabelReadingDependsOnBondSide,
   stereoPerceptionMolfile } from "@chemdraft/document-workflow-core";
+import { moleculeGroupChanges } from "./commitChemistryGroups";
 import { loadStereoEngine, type StereoEngine } from "./stereoReadout";
 
 /**
@@ -731,6 +732,11 @@ function atomInvariantChanges(before: MoleculeAtom, after: MoleculeAtom): string
       ? `its atom "${id}" would become a literal label (no implicit hydrogens)`
       : `its atom "${id}" would stop being a literal label and gain implicit hydrogens`);
   }
+  // A scheme abbreviation makes the label grammar read "NaOH" as the group sodium hydroxide; without
+  // it the label is a bare formula.
+  if (before.schemeAbbreviation !== after.schemeAbbreviation) {
+    details.push(`its atom "${id}" would have scheme abbreviation ${quoted(after.schemeAbbreviation, "none")} instead of ${quoted(before.schemeAbbreviation, "none")}`);
+  }
   if ((before.labelAsGroup ?? false) !== (after.labelAsGroup ?? false)) {
     details.push(after.labelAsGroup
       ? `its atom "${id}" would read its label as a group (the acylium ion)`
@@ -755,6 +761,10 @@ function bondInvariantChanges(before: MoleculeBond, after: MoleculeBond): string
     details.push(isDativeBond(after)
       ? `its bond "${id}" would be a dative bond instead of a covalent single bond`
       : `its bond "${id}" would be a covalent single bond instead of a dative bond`);
+  } else if (isDativeBond(before) && before.fromAtomId !== after.fromAtomId) {
+    // Same ends, same order, both dative: another stored `fromAtomId` swaps the donor (the stored
+    // `fromAtomId`) and the acceptor (the stored `toAtomId`).
+    details.push(`its dative bond "${id}" would point from atom "${after.fromAtomId}" to atom "${after.toAtomId}" instead of from atom "${before.fromAtomId}" to atom "${before.toAtomId}"`);
   }
   if (before.stereo !== after.stereo) {
     details.push(after.stereo === "either"
@@ -784,9 +794,11 @@ function stereoMarksChanged(before: MoleculeObject, after: MoleculeObject): bool
  * Every AGENTS.md section 7 invariant of `before` that `after` (the same molecule after the
  * operation) does not keep, other than charge and radical marks (`moleculeAtomChemistryChanges`)
  * and removed atoms, which that comparison reports: element, isotope, stated hydrogen count,
- * literal flag, group-label marker, added atoms, added, removed or rejoined bonds, bond order, E/Z "either", and the
- * stereochemistry the result reads back as (`stereoReadBackChanges`): what the wedges mean, not
- * which bonds carry them. Atoms and bonds are paired by id. Empty when nothing changed.
+ * literal flag, group-label marker, scheme abbreviation, added atoms, added, removed or rejoined bonds, bond order,
+ * a dative bond's direction (donor and acceptor), E/Z "either", the superatom and R-group records
+ * (`moleculeGroupChanges`: expansion, atoms, attachment points and query meaning, never positions or
+ * warnings), and the stereochemistry the result reads back as (`stereoReadBackChanges`): what the
+ * wedges mean, not which bonds carry them. Atoms and bonds are paired by id. Empty when nothing changed.
  * `mirrorIsTheOperation`: see `CommitChemistryCheck.mirrorIsTheOperation`.
  */
 export function moleculeInvariantChanges(
@@ -795,7 +807,8 @@ export function moleculeInvariantChanges(
   stereoEngine?: CommitStereoEngineOption,
   mirrorIsTheOperation = false
 ): MoleculeInvariantChange[] {
-  if (before === after || (before.atoms === after.atoms && before.bonds === after.bonds)) return [];
+  if (before === after || (before.atoms === after.atoms && before.bonds === after.bonds &&
+    before.superatoms === after.superatoms && before.rGroups === after.rGroups)) return [];
   const changes: MoleculeInvariantChange[] = [];
   const beforeAtoms = new Map(before.atoms.map((atom) => [atom.id, atom]));
   const afterAtoms = new Map(after.atoms.map((atom) => [atom.id, atom]));
@@ -832,6 +845,7 @@ export function moleculeInvariantChanges(
     }
   }
   changes.push(...labelBondSideChanges(before, after, afterAtoms));
+  for (const detail of moleculeGroupChanges(before, after)) changes.push({ detail });
   // Stereo is compared only on an unchanged graph: any other change is already refused, and a
   // read-back of a different graph would only repeat it less precisely.
   if (changes.length > 0 || !sameAtoms) return changes;
