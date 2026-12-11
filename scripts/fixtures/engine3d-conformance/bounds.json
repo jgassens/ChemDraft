@@ -1,0 +1,29 @@
+{
+  "b": 0.018880942773071126,
+  "be": 0.15776499999992666,
+  "natives": [
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "x86_64-pc-windows-msvc"
+  ],
+  "transcripts": [
+    "structure43",
+    "structure43.continuous-drag-0",
+    "structure43.anneal-settle-1",
+    "structure43.no-reuse-1",
+    "structure43.timing-1",
+    "hold200.continuous",
+    "hold200.deterministic",
+    "octane-fold",
+    "octane-fold.continuous-drag-0",
+    "octane-fold.anneal-settle-1",
+    "octane-fold.no-reuse-1",
+    "octane-fold.timing-1",
+    "octane-anneal-off",
+    "octane-anneal-on",
+    "handshake",
+    "reseed",
+    "refusals",
+    "stereo"
+  ]
+}

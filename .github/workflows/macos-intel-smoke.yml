@@ -67,10 +67,6 @@ jobs:
             import { assertMachOArchitecture } from "./tools/release/macos-mach-o.mjs";
             assertMachOArchitecture(readFileSync(process.env.CHEMDRAFT_ENGINE3D_SIDECAR), "x86_64");
           '
-      # Measures the stereo pull at reaches 1 to 4 into engine3d-recorded/stereo-scan.json, which the
-      # failure-only upload below carries while the goldens are missing. The scan exits 0 on its own.
-      - name: Scan the 3D helper's stereo pull reach
-        run: node scripts/engine3d-conformance.mjs --stereo-scan --platform x86_64-apple-darwin --out engine3d-recorded
       # Interactive 3D conformance on the committed Intel helper (the replay ignores CHEMDRAFT_ENGINE3D_SIDECAR).
       - name: Replay the committed 3D helper's transcripts
         run: node scripts/engine3d-conformance.mjs --replay --platform x86_64-apple-darwin --out engine3d-recorded
