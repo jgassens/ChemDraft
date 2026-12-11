@@ -248,7 +248,7 @@ const ATOM_B0: workflow.NativeMoleculeDeleteTarget = { objectId: "B", kind: "ato
  * itself only on a turned molecule (documentWorkflow.ts, `explicit: molecule.rotation !== 0`), so the
  * dot is made explicit here at every angle, as a direct drop records it. B and its dot are normalized on
  * a page of their own, so commit normalization touches nothing else of the drawing (at 90° and 180° it
- * would move lp's link: ledger lone-pair-link-moves-on-rotated-molecule). Selection is cleared.
+ * used to move lp's link: ledger lone-pair-link-moves-on-rotated-molecule, fixed). Selection is cleared.
  */
 function withExplicitDotOnB(document: ChemDraftDocument): ChemDraftDocument {
   const alone = withSelection(withObjects(document, [moleculeOf(document, "B")]), []);
@@ -770,29 +770,31 @@ function roundTripTests(id: ElectronMarkPayloadProducerId, label: string, accept
 
 
 // ---------------------------------------------------------------------------------------------
-// Ledger entry lone-pair-link-moves-on-rotated-molecule (stage to be assigned): at 90° and 180° a
-// commit moves the stored atom link of the shared drawing's lone pair lp, and a whole copy's payload
-// reads lp as owned by A/c while its link still names A/o. Where this run saw it, a "defect, pinned"
-// test pins today's owner record and an expected failure holds the record the ledger requires; every
-// other check of the row stays ordinary. The copies of lp a paste or Duplicate inserts keep their link.
+// Ledger entry lone-pair-link-moves-on-rotated-molecule, fixed by job rot-pin (2026-12-11): at 90° and
+// 180° a commit used to move the stored atom link of the shared drawing's lone pair lp to A/c, and a
+// whole copy's payload read lp as owned by A/c while its link still named A/o. The stored link wins: lp
+// stays linked to and owned by A/o. The rows where the defect showed keep their two ledger tests, now of
+// the fixed record; every other check of the row stays ordinary. The copies of lp a paste or Duplicate
+// inserts keep their link.
 // ---------------------------------------------------------------------------------------------
 
-const AC = ownerTriple(PAGE, "A", "c");
-
-/** The committed rows whose commit moves lp's link to A/c at 90° and 180°. */
+/** The committed rows whose commit used to move lp's link to A/c at 90° and 180°. */
 const LONE_PAIR_COMMIT_ROWS = ["paste", "duplicate", "delete", "erase", "sweep", "delete-parts", "label-edit", "label-clear",
   "label-edit + marked N to C", "bond", "chain", "template", "merge", "editor-save", "mol-import admission"] as const;
 
 /**
- * Today's owner and stored link of lp where the defect shows, keyed by "row | lone pair | angle°".
- * At 90° Duplicate's commit gives lp to the copy's C. Each pin goes when that defect is fixed.
+ * lp's owner and stored link where the defect used to show, keyed by "row | lone pair | angle°": its
+ * stored link A/o, owned by A/o (the stored link wins).
  */
 const LONE_PAIR_PINS: Readonly<Record<string, ElectronMarkOwnerRecord>> = {
+  // Used to pin ownedBy(A/c) (lone-pair-link-moves-on-rotated-molecule).
   ...Object.fromEntries(LONE_PAIR_COMMIT_ROWS.flatMap(name => ([90, 180] as const)
-    .map((angle): [string, ElectronMarkOwnerRecord] => [`${name} | lp | ${angle}°`, ownedBy(AC)]))),
-  "duplicate | lp | 90°": ownedBy(ownerTriple(PAGE, "mol_copy_006", "c")),
-  "copy-whole | lp | 90°": { owner: AC, link: AO },
-  "copy-whole | lp | 180°": { owner: AC, link: AO }
+    .map((angle): [string, ElectronMarkOwnerRecord] => [`${name} | lp | ${angle}°`, ownedBy(AO)]))),
+  // Used to pin ownedBy(mol_copy_006/c), Duplicate's commit giving lp to the copy's C (lone-pair-link-moves-on-rotated-molecule).
+  "duplicate | lp | 90°": ownedBy(AO),
+  // Used to pin owner A/c with link A/o (lone-pair-link-moves-on-rotated-molecule).
+  "copy-whole | lp | 90°": ownedBy(AO),
+  "copy-whole | lp | 180°": ownedBy(AO)
 };
 
 const lonePairPinned = (name: string, slotLabel: string, angle: ElectronMarkAngle) => `${name} | ${slotLabel} | ${angle}°` in LONE_PAIR_PINS;
@@ -834,11 +836,12 @@ function lonePairTests(name: string, angle: ElectronMarkAngle, slotLabel: string
   };
   const pinned = LONE_PAIR_PINS[label];
   if (pinned) {
-    // Ledger lone-pair-link-moves-on-rotated-molecule: today's owner record. This pin goes when that defect is fixed.
-    it(`${LONE_PAIR_DEFECT} | ${label} | owner and link | ${STAGE_TO_BE_ASSIGNED} | defect, pinned`, () => {
+    // Used to pin ledger lone-pair-link-moves-on-rotated-molecule (lp moved to A/c); now the fixed record, stored link A/o.
+    it(`${LONE_PAIR_DEFECT} (fixed) | ${label} | owner and link | keeps the lone pair on O`, () => {
       expect(observed().record).toStrictEqual(pinned);
     });
-    it.fails(`${LONE_PAIR_DEFECT} | ${name} | ${slotLabel} | ${STAGE_TO_BE_ASSIGNED} | ${angle}° | stays linked to and owned by its atom`, () => {
+    // Used to be the expected failure of lone-pair-link-moves-on-rotated-molecule.
+    it(`${LONE_PAIR_DEFECT} (fixed) | ${name} | ${slotLabel} | ${angle}° | stays linked to and owned by its atom`, () => {
       expect(observed().record).toStrictEqual(ownedBy(observed().expected));
     });
   } else {
@@ -1657,10 +1660,11 @@ function literalRecords(document: ChemDraftDocument, ids: readonly string[]) {
 }
 
 /**
- * lp's anchor after a MOL admission where the ledger pins its moved link (lone-pair-link-moves-on-rotated-molecule:
- * today's link A/c). The source record with only this anchor changed is what the admission is held to.
+ * lp's anchor after a MOL admission at 90° and 180°: its stored link A/o (the stored link wins). Used to pin
+ * the moved link A/c (lone-pair-link-moves-on-rotated-molecule). The source record with this anchor is what
+ * the admission is held to.
  */
-const LP_PINNED_ANCHOR: ElectronMarkObject["anchor"] = { kind: "atom", objectId: "A", atomId: "c" };
+const LP_PINNED_ANCHOR: ElectronMarkObject["anchor"] = { kind: "atom", objectId: "A", atomId: "o" };
 
 // The MOL admission's lone pair lp of A, judged by the ledger tests like a commit's.
 for (const angle of ELECTRON_MARK_ANGLES) {
@@ -1747,7 +1751,7 @@ describe("mol-import / cdxml-import", () => {
         if (id === "mol-import") {
           const sourceIds = idsOf(capture.fixture);
           expect(sourceIds.length).toBeGreaterThan(0);
-          // lp, where the ledger pins its moved link, is held whole except for that one anchor change.
+          // lp, where the ledger judges it, is held whole with its stored anchor A/o.
           const expected = literalRecords(capture.fixture, sourceIds).flat().map(record =>
             judged.includes(record.id) && record.type === "electron-mark" ? { ...record, anchor: LP_PINNED_ANCHOR } : record);
           expect(literalRecords(admission.drawingAfter, sourceIds).flat()).toStrictEqual(expected);

@@ -161,9 +161,9 @@ const LONE_PAIR_ROWS: ReadonlySet<ElectronMarkModelProducerId> = new Set<Electro
 ]);
 
 /**
- * Ledger entry lone-pair-link-moves-on-rotated-molecule: at 90° and 180° a commit moves the stored
- * atom link of the lone pair lp. These are the rows (and the accepted variants of a row, by name) and
- * the angles where this run's commit moved it.
+ * Ledger entry lone-pair-link-moves-on-rotated-molecule (fixed by job rot-pin, 2026-12-11): at 90° and
+ * 180° a commit used to move the stored atom link of the lone pair lp. These are the rows (and the
+ * accepted variants of a row, by name) and the angles where the ledger tests judge lp.
  */
 const LONE_PAIR_LINK_MOVES: Readonly<Record<string, readonly ElectronMarkAngle[]>> = {
   "place-atom": [90, 180], "place-point": [90, 180], "drop-mark": [90, 180], "nudge-mark": [90, 180],
@@ -174,37 +174,46 @@ const LONE_PAIR_LINK_MOVES: Readonly<Record<string, readonly ElectronMarkAngle[]
   "nudge-selection with m": [90, 180]
 };
 
-const AC = ownerTriple("p", "A", "c");
 const UNOWNED: ElectronMarkOwnerRecord = { owner: null, link: null };
 const ownedBy = (triple: string): ElectronMarkOwnerRecord => ({ owner: triple, link: triple });
 
 /**
- * Ledger entry lone-pair-link-moves-on-rotated-molecule: today's committed owner and stored link of lp
- * where the commit moves it, keyed by "name | angle°". Each pin is removed when that defect is fixed.
+ * lp's committed owner and stored link where the ledger tests judge it, keyed by "name | angle°". The
+ * stored link wins: lp stays linked to and owned by A/o. Each entry but rotate's used to pin the moved
+ * record (lone-pair-link-moves-on-rotated-molecule): ownedBy(A/c), at align 90° ownedBy(C/c1), at
+ * move-parts 90° UNOWNED.
  */
 const LONE_PAIR_RECORDS: Readonly<Record<string, ElectronMarkOwnerRecord>> = {
-  "place-atom | 90°": ownedBy(AC), "place-atom | 180°": ownedBy(AC),
-  "place-point | 90°": ownedBy(AC), "place-point | 180°": ownedBy(AC),
-  "drop-mark | 90°": ownedBy(AC), "drop-mark | 180°": ownedBy(AC),
-  "nudge-mark | 90°": ownedBy(AC), "nudge-mark | 180°": ownedBy(AC),
-  "move-object | 90°": ownedBy(AC), "move-object | 180°": ownedBy(AC),
-  "move-selection | 90°": ownedBy(AC), "move-selection | 180°": ownedBy(AC),
-  "move-group | 90°": ownedBy(AC), "move-group | 180°": ownedBy(AC),
-  "move-parts | 90°": UNOWNED,
-  "nudge-selection | 90°": ownedBy(AC), "nudge-selection | 180°": ownedBy(AC),
-  "translate-inserted | 90°": ownedBy(AC), "translate-inserted | 180°": ownedBy(AC),
-  "translate-page | 90°": ownedBy(AC), "translate-page | 180°": ownedBy(AC),
-  "rotate | 90°": UNOWNED, "rotate | 180°": UNOWNED,
-  "flip | 90°": ownedBy(AC), "flip | 180°": ownedBy(AC),
-  "align | 90°": ownedBy(ownerTriple("p", "C", "c1")), "align | 180°": ownedBy(AC),
-  "distribute | 90°": ownedBy(AC), "distribute | 180°": ownedBy(AC),
-  "arrange | 90°": ownedBy(AC), "arrange | 180°": ownedBy(AC),
-  "spacing | 90°": ownedBy(AC), "spacing | 180°": ownedBy(AC),
-  "place-atom lone pair | 90°": ownedBy(AC), "place-atom lone pair | 180°": ownedBy(AC),
-  "place-atom dot | 90°": ownedBy(AC), "place-atom dot | 180°": ownedBy(AC),
-  "drop-mark at 13.2 px | 90°": ownedBy(AC), "drop-mark at 13.2 px | 180°": ownedBy(AC),
-  "nudge-selection with m | 90°": ownedBy(AC), "nudge-selection with m | 180°": ownedBy(AC)
+  "place-atom | 90°": ownedBy(AO), "place-atom | 180°": ownedBy(AO),
+  "place-point | 90°": ownedBy(AO), "place-point | 180°": ownedBy(AO),
+  "drop-mark | 90°": ownedBy(AO), "drop-mark | 180°": ownedBy(AO),
+  "nudge-mark | 90°": ownedBy(AO), "nudge-mark | 180°": ownedBy(AO),
+  "move-object | 90°": ownedBy(AO), "move-object | 180°": ownedBy(AO),
+  "move-selection | 90°": ownedBy(AO), "move-selection | 180°": ownedBy(AO),
+  "move-group | 90°": ownedBy(AO), "move-group | 180°": ownedBy(AO),
+  "move-parts | 90°": ownedBy(AO),
+  "nudge-selection | 90°": ownedBy(AO), "nudge-selection | 180°": ownedBy(AO),
+  "translate-inserted | 90°": ownedBy(AO), "translate-inserted | 180°": ownedBy(AO),
+  "translate-page | 90°": ownedBy(AO), "translate-page | 180°": ownedBy(AO),
+  // Used to pin rotate-rotated-molecule-atoms-leave-marks dropping lp's link (UNOWNED, refused by the guard);
+  // the move step now pins lp, so the rotate lands with lp owned by and linked to A/o.
+  "rotate | 90°": ownedBy(AO), "rotate | 180°": ownedBy(AO),
+  "flip | 90°": ownedBy(AO), "flip | 180°": ownedBy(AO),
+  "align | 90°": ownedBy(AO), "align | 180°": ownedBy(AO),
+  "distribute | 90°": ownedBy(AO), "distribute | 180°": ownedBy(AO),
+  "arrange | 90°": ownedBy(AO), "arrange | 180°": ownedBy(AO),
+  "spacing | 90°": ownedBy(AO), "spacing | 180°": ownedBy(AO),
+  "place-atom lone pair | 90°": ownedBy(AO), "place-atom lone pair | 180°": ownedBy(AO),
+  "place-atom dot | 90°": ownedBy(AO), "place-atom dot | 180°": ownedBy(AO),
+  "drop-mark at 13.2 px | 90°": ownedBy(AO), "drop-mark at 13.2 px | 180°": ownedBy(AO),
+  "nudge-selection with m | 90°": ownedBy(AO), "nudge-selection with m | 180°": ownedBy(AO)
 };
+
+/**
+ * The rows of LONE_PAIR_RECORDS whose commit used to lose lp (rotate-rotated-molecule-atoms-leave-marks).
+ * The move step now pins lp to its stored link: it keeps A/o, made explicit, and may be drawn off O.
+ */
+const LONE_PAIR_PINNED_BY_ROTATE: ReadonlySet<string> = new Set(["rotate | 90°", "rotate | 180°"]);
 
 /** At 90° and 180° the lone pair's owner and link are judged by the lone-pair ledger tests, not the row's owner check. */
 const lonePairJudgedElsewhere = (id: ElectronMarkModelProducerId, angle: ElectronMarkAngle) =>
@@ -339,17 +348,56 @@ const DISTANCE_DEFECTS: Readonly<Record<string, { ledger: string; distances: Rea
 
 type AtomLink = { objectId: string; atomId: string };
 
-/** Today's stored link of each carried mark where a ledger entry says one is lost, keyed by "row | angle°". */
-const LINK_DEFECTS: Readonly<Record<string, { ledger: string; links: Readonly<Record<string, AtomLink | null>> }>> = {
-  "rotate | 37°": { ledger: ROTATE_DEFECT, links: { m: { objectId: "A", atomId: "o" }, lp: null } }
+/**
+ * The stored link of each carried mark where a ledger entry used to say one is lost, keyed by "row | angle°".
+ * rotate-rotated-molecule-atoms-leave-marks used to drop lp's link at 37° (lp: null); the move step now pins
+ * lp, so both m and lp keep their stored link A/o, as they held it before the rotate.
+ */
+const LINK_PINNED: Readonly<Record<string, { ledger: string; links: Readonly<Record<string, AtomLink | null>> }>> = {
+  "rotate | 37°": { ledger: ROTATE_DEFECT, links: { m: { objectId: "A", atomId: "o" }, lp: { objectId: "A", atomId: "o" } } }
 };
 
-/** Today's committed owner and stored link of every mark where a ledger entry says one is lost, keyed by "row | angle°". */
-const OWNER_DEFECTS: Readonly<Record<string, { ledger: string; owners: ReadonlyMap<string, ElectronMarkOwnerRecord> }>> = {
+/**
+ * The committed owner and stored link of every mark where a ledger entry used to say one is lost, keyed by
+ * "row | angle°". rotate-rotated-molecule-atoms-leave-marks used to leave lp UNOWNED at 37°; the move step
+ * now pins lp, so m and lp stay owned by and linked to A/o and the free mark stays free, as before the rotate.
+ */
+const OWNER_PINNED: Readonly<Record<string, { ledger: string; owners: ReadonlyMap<string, ElectronMarkOwnerRecord> }>> = {
   "rotate | 37°": { ledger: ROTATE_DEFECT, owners: new Map([
-    [markKey("p", "m"), ownedBy(AO)], [markKey("p", "lp"), UNOWNED], [markKey("p", "free"), UNOWNED]
+    [markKey("p", "m"), ownedBy(AO)], [markKey("p", "lp"), ownedBy(AO)], [markKey("p", "free"), UNOWNED]
   ]) }
 };
+
+/**
+ * Rows whose commit used to be refused for dropping O's lone pair (rotate-rotated-molecule-atoms-leave-marks):
+ * rotating the turned molecule A 31° about the outside pivot (130,140) sets its stored rotation to 0 and
+ * leaves its atoms about 50 px from their marks. The move step now pins lp to its stored link A/o, so the
+ * rotate lands: O keeps its lone pair, and lp may be drawn off O, as m already is.
+ */
+const ROTATE_LANDS_WITH_LONE_PAIR: ReadonlySet<string> = new Set(["rotate | 37°", "rotate | 90°", "rotate | 180°"]);
+/** Lone pairs whose stored link is A/o. */
+const lonePairsOnO = (document: ChemDraftDocument) => marksOf(document).filter(mark =>
+  mark.markKind === "lone-pair" && markAtomLink(mark)?.objectId === "A" && markAtomLink(mark)?.atomId === "o").length;
+
+/**
+ * Every atom's stored charge, mark charge and mark radicals, and the number of lone pairs whose stored link
+ * names it, keyed by "molecule/atom". A lone pair linked to an atom that does not exist throws.
+ */
+function atomElectronCounts(document: ChemDraftDocument): Record<string, { formalCharge: number; markCharge: number; markRadicals: number; lonePairs: number }> {
+  const counts: Record<string, { formalCharge: number; markCharge: number; markRadicals: number; lonePairs: number }> = {};
+  for (const molecule of moleculesOf(document)) {
+    for (const [atomId, shares] of Object.entries(atomShares(molecule))) counts[`${molecule.id}/${atomId}`] = { ...shares, lonePairs: 0 };
+  }
+  for (const mark of marksOf(document)) {
+    if (mark.markKind !== "lone-pair") continue;
+    const link = markAtomLink(mark);
+    if (!link) continue;
+    const entry = counts[`${link.objectId}/${link.atomId}`];
+    if (!entry) throw new TypeError(`Lone pair ${mark.id} links to a missing atom ${link.objectId}/${link.atomId}`);
+    entry.lonePairs += 1;
+  }
+  return counts;
+}
 
 /** The round trip every accepted persisted edit takes, built in a hook. */
 type RoundTrip = ReturnType<typeof saveReopenAndInsertText>;
@@ -479,17 +527,37 @@ function lonePairTests(id: ElectronMarkModelProducerId, name: string, angle: Ele
     return observed;
   };
 
-  it(`${label} | lp keeps its own fields (all but placement, anchor${rewritten.length ? ` and the ${rewritten.join(" and ")} this row rewrites on every mark` : ""})`, () => {
-    expect(seen().fieldsAfter).toStrictEqual(seen().fieldsBefore);
-  });
+  if (LONE_PAIR_PINNED_BY_ROTATE.has(label)) {
+    // rotate-rotated-molecule-atoms-leave-marks: the move step pins lp to its stored link A/o, which makes
+    // that link explicit (the fixture's lp leaves atomAssociation out). Every other field stays as it was.
+    it(`${label} | lp keeps its own fields (all but placement, anchor; atomAssociation becomes explicit, pinning A/o)`, () => {
+      expect("atomAssociation" in seen().fieldsBefore).toBe(false);
+      expect(seen().fieldsAfter).toStrictEqual({ ...seen().fieldsBefore, atomAssociation: "explicit" });
+    });
+  } else {
+    it(`${label} | lp keeps its own fields (all but placement, anchor${rewritten.length ? ` and the ${rewritten.join(" and ")} this row rewrites on every mark` : ""})`, () => {
+      expect(seen().fieldsAfter).toStrictEqual(seen().fieldsBefore);
+    });
+  }
 
-  if (moves && pinned) {
-    // Ledger lone-pair-link-moves-on-rotated-molecule: today's committed owner and stored link of lp.
-    // This pin is removed when that defect is fixed.
-    it(`${LONE_PAIR_DEFECT} | ${label} | lp owner and link | ${STAGE_TO_BE_ASSIGNED} defect, pinned`, () => {
+  if (moves && pinned && LONE_PAIR_PINNED_BY_ROTATE.has(label)) {
+    // Used to pin rotate-rotated-molecule-atoms-leave-marks dropping lp's link (UNOWNED) in a proposal the
+    // guard refused; the rotate now lands and lp stays owned by and linked to A/o.
+    it(`${ROTATE_DEFECT} (lone pair pinned) | ${label} | lp owner and link | keeps the lone pair on O`, () => {
+      expect(seen().record).toStrictEqual(pinned);
+      expect(pinned).toStrictEqual({ owner: AO, link: AO });
+    });
+    // Used to be the expected failure (it.fails) of lone-pair-link-moves-on-rotated-molecule for rotate.
+    it(`${ROTATE_DEFECT} (lone pair pinned) | ${name} | ${angle}° | lp keeps its stored link to A/o`, () => {
+      expect(seen().record.link).toBe(AO);
+    });
+  } else if (moves && pinned) {
+    // Used to pin ledger lone-pair-link-moves-on-rotated-molecule (lp's moved record); the stored link A/o wins.
+    it(`${LONE_PAIR_DEFECT} (fixed) | ${label} | lp owner and link | keeps the lone pair on O`, () => {
       expect(seen().record).toStrictEqual(pinned);
     });
-    it.fails(`${LONE_PAIR_DEFECT} | ${name} | stage to be assigned | ${angle}°`, () => {
+    // Used to be the expected failure of lone-pair-link-moves-on-rotated-molecule.
+    it(`${LONE_PAIR_DEFECT} (fixed) | ${name} | ${angle}° | lp keeps its stored link to A/o`, () => {
       expect(seen().record.link).toBe(AO);
     });
   } else {
@@ -572,14 +640,15 @@ function carriedMarkTests(shared: SharedEdit, skip: readonly string[]) {
   };
   const links = (side: "linkBefore" | "linkAfter") => Object.fromEntries(seen().map(mark => [mark.markId, mark[side]]));
 
-  const linkDefect = LINK_DEFECTS[label];
-  if (linkDefect) {
-    // Ledger rotate-rotated-molecule-atoms-leave-marks (LINK_DEFECTS): today's stored links of the
-    // carried marks. This pin is removed when that defect is fixed.
-    it(`${linkDefect.ledger} | ${label} | carried mark links | ${STAGE_TO_BE_ASSIGNED} defect, pinned`, () => {
-      expect(links("linkAfter")).toStrictEqual(linkDefect.links);
+  const linkPinned = LINK_PINNED[label];
+  if (linkPinned) {
+    // Used to pin rotate-rotated-molecule-atoms-leave-marks dropping lp's link (LINK_PINNED); the move step
+    // now pins lp, so every carried mark keeps the stored link it held before the rotate.
+    it(`${linkPinned.ledger} (lone pair pinned) | ${label} | carried mark links | m and lp keep A/o`, () => {
+      expect(links("linkAfter")).toStrictEqual(linkPinned.links);
     });
-    it.fails(`${linkDefect.ledger} | ${name} | ${STAGE_TO_BE_ASSIGNED} | ${angle}° | surviving atom-linked marks keep their stored links`, () => {
+    // Used to be an expected failure (it.fails) of rotate-rotated-molecule-atoms-leave-marks.
+    it(`${linkPinned.ledger} (lone pair pinned) | ${name} | ${angle}° | surviving atom-linked marks keep their stored links`, () => {
       expect(links("linkAfter")).toStrictEqual(links("linkBefore"));
     });
   } else {
@@ -634,12 +703,40 @@ function sharedEditTests(shared: SharedEdit) {
     if (NO_INDEPENDENT_IDS.has(id)) expect("independentlyMovedMarkIds" in result.policy).toBe(false);
   });
 
-  it(`${label} | commit guard, literal links, base charges and chemistry`, () => {
-    expectEditChemistry(edit(), rdkit, expectation());
-  });
+  if (ROTATE_LANDS_WITH_LONE_PAIR.has(label)) {
+    // Used to expect the commit guard to refuse this rotate for dropping O's lone pair
+    // (rotate-rotated-molecule-atoms-leave-marks); the move step now pins lp to A/o and the rotate lands.
+    it(`${ROTATE_DEFECT} (lone pair pinned) | ${label} | the rotate lands: O keeps its lone pair and every atom keeps its charge, radicals and lone pairs`, async () => {
+      // A fresh rotate of the row's fixture, with a snapshot of that fixture taken BEFORE the rotate runs.
+      const fixture = modelProducer(id).fixture(angle);
+      const snapshot = structuredClone(fixture);
+      const result = editOf(await runElectronMarkProducer(id, { angle, fixture }));
+      expect(result.before).toStrictEqual(snapshot);
+      // No refusal: the commit lands, and what lands is the proposed document.
+      expect(editGuardRefusals(result)).toStrictEqual([]);
+      const committed = result.after;
+      expect(committed).not.toStrictEqual(snapshot);
+      // O holds one lone pair (lp) before and after; A/o keeps its stored -1, m and lp keep their stored link A/o.
+      expect(lonePairsOnO(snapshot)).toBe(1);
+      expect(lonePairsOnO(committed)).toBe(1);
+      expect(moleculeOf(committed, "A").atoms.find(atom => atom.id === "o")?.formalCharge).toBe(-1);
+      expect(markAtomLink(markOf(committed, "m"))).toStrictEqual({ objectId: "A", atomId: "o" });
+      expect(markAtomLink(markOf(committed, "lp"))).toStrictEqual({ objectId: "A", atomId: "o" });
+      // Every atom's stored charge, mark charge, mark radicals and lone-pair count is the snapshot's.
+      // Where lp is drawn is not judged here: it may sit off O, as m does (the known 1.3 geometry defect).
+      expect(atomElectronCounts(snapshot)["A/o"]).toMatchObject({ formalCharge: -1, lonePairs: 1 });
+      expect(atomElectronCounts(committed)).toStrictEqual(atomElectronCounts(snapshot));
+      // The row's chemistry checks on what lands, against the snapshot.
+      expectEditChemistry({ ...result, before: snapshot }, rdkit, expectation());
+    });
+  } else {
+    it(`${label} | commit guard, literal links, base charges and chemistry`, () => {
+      expectEditChemistry(edit(), rdkit, expectation());
+    });
+  }
 
-  const ownerDefect = OWNER_DEFECTS[label];
-  if (ownerDefect) {
+  const ownerPinned = OWNER_PINNED[label];
+  if (ownerPinned) {
     let owners: { actual: ReadonlyMap<string, ElectronMarkOwnerRecord>; expected: ReadonlyMap<string, ElectronMarkOwnerRecord> } | undefined;
     beforeAll(() => {
       const result = edit();
@@ -649,12 +746,13 @@ function sharedEditTests(shared: SharedEdit) {
       if (!owners) throw new TypeError(`${label}: the owner observation was not built`);
       return owners;
     };
-    // Ledger rotate-rotated-molecule-atoms-leave-marks (OWNER_DEFECTS): today's committed owners and
-    // stored links of every mark. This pin is removed when that defect is fixed.
-    it(`${ownerDefect.ledger} | ${label} | owners and stored links | ${STAGE_TO_BE_ASSIGNED} defect, pinned`, () => {
-      expect(seen().actual).toStrictEqual(ownerDefect.owners);
+    // Used to pin rotate-rotated-molecule-atoms-leave-marks leaving lp UNOWNED (OWNER_PINNED); the move step
+    // now pins lp, so every mark keeps the owner and stored link it had before the rotate.
+    it(`${ownerPinned.ledger} (lone pair pinned) | ${label} | owners and stored links | m and lp stay on A/o`, () => {
+      expect(seen().actual).toStrictEqual(ownerPinned.owners);
     });
-    it.fails(`${ownerDefect.ledger} | ${name} | ${STAGE_TO_BE_ASSIGNED} | ${angle}° | owners and stored links`, () => {
+    // Used to be an expected failure (it.fails) of rotate-rotated-molecule-atoms-leave-marks.
+    it(`${ownerPinned.ledger} (lone pair pinned) | ${name} | ${angle}° | owners and stored links match the drawing before the rotate`, () => {
       expect(seen().actual).toStrictEqual(seen().expected);
     });
   } else {

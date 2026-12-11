@@ -1573,7 +1573,9 @@ describe.each(PLATFORMS)("file, history and restore rows (%s)", platform => {
             observed.after = lonePairAtomId(result.after);
             observed.before = lonePairAtomId(result.before);
           });
-          it.fails(`${LONE_PAIR_DEFECT} | first-commit | stage to be assigned | ${angle}°`, () => {
+          // Used to pin LONE_PAIR_DEFECT (the commit moved lp's stored link from O to C); the stored link wins.
+          it(`${LONE_PAIR_DEFECT} (fixed) | first-commit keeps the lone pair on O | ${angle}°`, () => {
+            expect(observed.before).toBe("o");
             expect(observed.after).toBe(observed.before);
           });
         }
@@ -1907,13 +1909,15 @@ describe.each(PLATFORMS)("file, history and restore rows (%s)", platform => {
             expect(record().held.afterCancel.pages).toStrictEqual(record().installed.document.pages);
           });
         } else {
-          // The held frame (the preview itself) keeps its own expected failure; the restored link after cancel is fixed.
+          // The held frame (the preview itself) and the restored link after cancel both keep lp on O.
           const observed: { frame?: unknown; opened?: unknown } = {};
           beforeAll(() => {
             observed.frame = storedLonePairAtomId(preview().frames[0]!);
             observed.opened = storedLonePairAtomId(record().installed.document);
           });
-          it.fails(`${LONE_PAIR_DEFECT} | live-preview frame | stage to be assigned | ${angle}°`, () => {
+          // Used to pin LONE_PAIR_DEFECT (the held frame moved lp's stored link from O to C); the stored link wins.
+          it(`${LONE_PAIR_DEFECT} (fixed) | live-preview frame keeps the lone pair on O | ${angle}°`, () => {
+            expect(observed.opened).toBe("o");
             expect(observed.frame).toBe(observed.opened);
           });
           it(`${LONE_PAIR_DEFECT} | live-preview cancel | Escape restores the opened lone-pair atom after a live bond preview | ${angle}°`, () => {
@@ -1965,7 +1969,9 @@ describe.each(PLATFORMS)("file, history and restore rows (%s)", platform => {
             observed.after = lonePairAtomId(result.drawingAfter);
             observed.before = lonePairAtomId(result.drawingBefore);
           });
-          it.fails(`${LONE_PAIR_DEFECT} | initial-document | stage to be assigned | ${angle}°`, () => {
+          // Used to pin LONE_PAIR_DEFECT (admission moved lp's stored link from O to C); the stored link wins.
+          it(`${LONE_PAIR_DEFECT} (fixed) | initial-document keeps the lone pair on O | ${angle}°`, () => {
+            expect(observed.before).toBe("o");
             expect(observed.after).toBe(observed.before);
           });
         }
