@@ -1,7 +1,8 @@
 // The framing pass of the strict reader: where a connection table starts and ends, and what may
-// follow it. Line numbers in messages are 1-based and count lines of the record.
+// follow it; and the record a table reader builds. Line numbers in messages are 1-based and count
+// lines of the record.
 import type { ClipboardMolfileFormat } from "../index";
-import { readerIssue } from "./issues";
+import { OutsideReaderError, outsideReaderIncomplete, readerIssue } from "./issues";
 import {
   isIndentedV3000Line,
   isV3000RecordLine,
@@ -11,7 +12,42 @@ import {
   v3000LineText,
   type V3000Record
 } from "./lines";
-import { emptyFrameFacts, type FrameFacts, type ReaderIssue } from "./result";
+import { emptyFrameFacts, type FrameFacts, type OutsideDepthTable, type OutsideMolRecord, type ReaderIssue } from "./result";
+
+/** The release reader's refusal of text that is no molfile. */
+export function notMolfileIssue(): ReaderIssue {
+  return readerIssue({
+    code: "clipboard.not_molfile",
+    prefix: "",
+    detail: "Clipboard text is not a supported V2000 or V3000 molfile."
+  });
+}
+
+/** The depth table until the composed table lands: no rows, and a stereo witness that refuses. */
+export function placeholderDepthTable(format: ClipboardMolfileFormat): OutsideDepthTable {
+  return {
+    source: undefined,
+    format,
+    atoms: [],
+    bonds: [],
+    unexpectedAtoms: [],
+    groupTypes: [],
+    enhancedStereo: false,
+    atomLists: false,
+    countMismatch: false,
+    unreadRecords: true,
+    stereoWitness(): string {
+      throw new OutsideReaderError(outsideReaderIncomplete("checked 3D paste"));
+    }
+  };
+}
+
+export type OutsideMolRecordParts = Omit<OutsideMolRecord, "lineOffset" | "table"> & { lineOffset?: number };
+
+/** A record from a table reader's parts, with its line offset (default 0) and depth table. */
+export function buildOutsideMolRecord(parts: OutsideMolRecordParts): OutsideMolRecord {
+  return { ...parts, lineOffset: parts.lineOffset ?? 0, table: placeholderDepthTable(parts.format) };
+}
 
 export type CtabTerminator = "exact" | "malformed" | "missing";
 

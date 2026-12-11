@@ -3,6 +3,7 @@ import {
   isIndentedV3000Line,
   isV3000RecordLine,
   joinV3000Records,
+  QUOTE_LIMIT,
   quoteLine,
   splitOutsideLines,
   terminatorKind
@@ -16,6 +17,23 @@ describe("lines", () => {
   it("quotes a line with trailing whitespace removed and leading whitespace kept", () => {
     expect(quoteLine(" M END ")).toBe(" M END");
     expect(quoteLine("\tM  V30 \t")).toBe("\tM  V30");
+  });
+
+  it("quotes a long line cut at QUOTE_LIMIT, with an ellipsis and its length", () => {
+    const long = "x".repeat(QUOTE_LIMIT + 20);
+    expect(quoteLine(long)).toBe(`${"x".repeat(QUOTE_LIMIT)}… (${QUOTE_LIMIT + 20} characters)`);
+    expect(quoteLine("y".repeat(QUOTE_LIMIT) + "   ")).toBe("y".repeat(QUOTE_LIMIT));
+  });
+
+  it("quotes a 200,000-character row with a long inner whitespace run in linear time, with a bounded result", () => {
+    const row = `  1  2${" ".repeat(200_000)}x  \t`;
+    const started = performance.now();
+    const quoted = quoteLine(row);
+    expect(performance.now() - started).toBeLessThan(200);
+    expect(quoted.length).toBeLessThan(QUOTE_LIMIT + 40);
+    expect(quoted).toBe(`  1  2${" ".repeat(QUOTE_LIMIT - 6)}… (200007 characters)`);
+    // The same run with no text after it is all trailing whitespace.
+    expect(quoteLine(`  1  2${" \t\u00a0".repeat(70_000)}`)).toBe("  1  2");
   });
 
   it("recognizes column-1 and indented V3000 record lines", () => {
