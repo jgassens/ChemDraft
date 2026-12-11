@@ -167,7 +167,7 @@ export function PaletteTooltipWindow({
       // and Windows apply the size in the show command (paletteTooltipShowArgs).
       const anchorProbeY = (payload.aboveY + payload.belowY) / 2;
       const [bounds, measurementWindow] = await Promise.all([
-        monitorLogicalWorkAreaAt(payload.anchorCenterX, anchorProbeY),
+        monitorLogicalWorkAreaAt(payload.anchorCenterX, anchorProbeY, payload.sourceToolsetId),
         platform === "windows"
           ? currentWindowLogicalPosition("outer", { includeScale: true }).catch(() => undefined) : undefined,
         platform === "macos" ? setCurrentWindowLogicalSize(logicalSize) : undefined
