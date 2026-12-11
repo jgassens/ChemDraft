@@ -67,10 +67,20 @@ in native `rGroups`; visible CDXML and CDX exports write the full label on a `Ge
 node. Bare `R`, `R'`, and `R''` keep their text without acquiring a numeric index.
 `cdx.atom_label_unexpanded` names each label exported without an expanded atom graph: the text and
 drawn attachments are preserved, but the file does not supply an explicit chemical expansion to
-other readers. Whether a node's own text (else its `GenericNickname`) or its `Element` is its label is
-one rule, `cdxmlNodeLabelRead`, shared by the import, the CDX writer's label choice and the acylium
-warning below: a plain node (no `NodeType`) with `Element="Ar"` and the text `Ph` is aryl, so CDX
-writes `Ar` and the warning names the text that was not read. On import,
+other readers. Whether a node reads its own label or its `Element` decides it is one rule,
+`cdxmlNodeLabelRead`, shared by the import, the CDX writer's label choice and the acylium warning
+below. A node's own label is its text, or its `GenericNickname` when the text is blank. The first
+case that applies decides:
+1. a node stating both an `Element` that names an element and an `Isotope` reads no label of its own;
+2. a node holding a fragment reads its own label, or none when it has none;
+3. a label kind (`Nickname`, `Fragment`, `Formula`, `GenericNickname`, `Monomer`) reads its own label,
+   or the unknown atom `*` when it has none;
+4. an `Unspecified` node whose `Element` names no element reads its own label when it has one;
+5. every other node, a plain node (no `NodeType`) included, reads no label of its own.
+
+Where a node reads no label of its own, its `Element` decides what it is: a plain node with
+`Element="Ar"` and the text `Ph` is aryl, so CDX writes `Ar` and the warning names the text that was
+not read. On import,
 `cdxml.atom_label_text_not_read` names such a node and the text it did not import, whatever its
 `Element`: `Ph` on `Element="8"` (oxygen), on an isotopic node (`Element="Pr" Isotope="141"`), or on
 a node whose `Element` names no element (`1x`, `+6`), which imports as the unknown atom `*`. Text that
@@ -81,7 +91,9 @@ included (`OH` on an oxygen with one hydrogen, `141Pr` on praseodymium-141, `Na+
 is named. Text that says less than the atom loses nothing and is not named: text with no isotope on
 an isotopic atom (`CH3` on carbon-13), text with no hydrogens whatever the atom's count, stated or
 derived (`C` on a carbon with `NumHydrogens="3"`), and text with no charge or radical on an atom that
-has one (`C` on a carbon with `Charge="1"`). A different element is always named. An unknown atom `*`
+has one (`C` on a carbon with `Charge="1"`). A charge the text draws, a drawn zero included, must be
+the atom's: `C0+` or `C-0` on a carbon with `Charge="1"` is named, on a neutral carbon it is not. A
+different element is always named. An unknown atom `*`
 read from CDXML reopens from binary CDX as a literal `*` label, because CDX cannot hold a non-literal
 unknown atom. The warning names the format the node was read from
 (CDX or CDXML). A node inside an
