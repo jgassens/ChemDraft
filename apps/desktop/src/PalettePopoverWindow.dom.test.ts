@@ -136,6 +136,11 @@ describe("native palette color targets", () => {
       // With its toolset id, so Rust reads the point at the owning palette's scale: where a
       // mixed-DPI pair's logical bounds overlap, the first match is the wrong monitor.
       expect(popoverWorkAreaAt).toHaveBeenCalledWith(1511, 1193, "core.art");
+      // Every move names it too, so the move converts at that same scale and lands on the monitor
+      // whose work area clamped it.
+      for (const call of vi.mocked(setCurrentWindowLogicalPosition).mock.calls) {
+        expect(call[1]).toBe("core.art");
+      }
     } finally {
       measured.mockRestore();
       vi.unstubAllGlobals();

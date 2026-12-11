@@ -1215,14 +1215,21 @@ export function cssToNativeLogicalFactor(platform: ShortcutPlatform, pageRatio: 
  *  `currentWindowLogicalPosition` and `monitorLogicalBoundsAt` report in). Converted natively with
  *  the scale of the monitor containing the point: `setPosition(new LogicalPosition(...))` converts
  *  with the moving window's own scale, which on mixed-DPI setups put popovers and tooltips on the
- *  wrong monitor. */
-export async function setCurrentWindowLogicalPosition(position: ToolsetWindowPosition): Promise<void> {
+ *  wrong monitor. A popover passes its `toolsetId`: its position was measured in its owner window,
+ *  whose scale picks the monitor where mixed-DPI monitors' logical bounds overlap, as in its
+ *  work-area query (`popoverWorkAreaAt`). The native side honors it only from that toolset's own
+ *  popover window. */
+export async function setCurrentWindowLogicalPosition(
+  position: ToolsetWindowPosition,
+  toolsetId?: string
+): Promise<void> {
   if (!isDesktopRuntime()) {
     return;
   }
 
   const { invoke } = await import("@tauri-apps/api/core");
-  await invoke("set_current_window_global_position", { x: position.x, y: position.y });
+  const { x, y } = position;
+  await invoke("set_current_window_global_position", toolsetId === undefined ? { x, y } : { x, y, toolsetId });
 }
 
 export async function setCurrentWindowLogicalSize(size: ToolsetWindowSize): Promise<void> {
@@ -1814,15 +1821,19 @@ export async function monitorLogicalBoundsAt(
 
 /** The work area (Dock, menu bar and taskbar excluded) of the attached monitor containing the
  *  given global-logical point, or undefined when no monitor contains it (or outside the desktop
- *  runtime). The monitor is found by its whole bounds, so a point over the Dock still has one. */
+ *  runtime). The monitor is found by its whole bounds, so a point over the Dock still has one.
+ *  `toolsetId` names the palette the point was measured in (the tooltip's source palette), whose
+ *  scale picks the monitor where mixed-DPI monitors' logical bounds overlap, as in
+ *  `monitorPlacementAreaAt`. */
 export async function monitorLogicalWorkAreaAt(
   x: number,
-  y: number
+  y: number,
+  toolsetId?: string
 ): Promise<MonitorLogicalBounds | undefined> {
   if (!isDesktopRuntime()) {
     return undefined;
   }
-  return (await monitorPlacementAreaAt(x, y))?.workArea;
+  return (await monitorPlacementAreaAt(x, y, toolsetId))?.workArea;
 }
 
 /** The work area of the monitor under a global logical point, as `monitorLogicalWorkAreaAt`, with
