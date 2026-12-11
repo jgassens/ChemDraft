@@ -695,25 +695,22 @@ describe("clipboard-adapter", () => {
     expect(withChg.atoms[1].formalCharge).toBe(-1);
   });
 
-  it("refuses malformed charges with the atom and value instead of guessing", { fails: releaseReaderRun }, () => {
+  it.each<[string, (() => string), string]>([
+    ["atom-row charge code 8", () => cyclopropaneV2000.replace("N   0  0", `N   0${"8".padStart(3)}`),
+      'MOL paste refused: V2000 atom 3 (N) has atom-row charge code "8"; the code must be between 0 and 7.'],
+    ["atom-row charge code -1", () => cyclopropaneV2000.replace("N   0  0", `N   0${"-1".padStart(3)}`),
+      'MOL paste refused: V2000 atom 3 (N) has atom-row charge code "-1"; the code must be between 0 and 7.'],
+    ["M  CHG count nope", () => cyclopropaneV2000.replace("M  CHG  1   3   1", "M  CHG  nope   3   1"),
+      'MOL paste refused: V2000 M  CHG entry count "nope" is invalid; atom charges cannot be read.'],
+    ["M  CHG charge 1.5", () => cyclopropaneV2000.replace("M  CHG  1   3   1", "M  CHG  1   3 1.5"),
+      'MOL paste refused: V2000 atom 3 has M  CHG charge "1.5"; the charge must be an integer.'],
+    ["atom-row charge 1.5", () => cyclopropaneV2000.replace("N   0  0", "N   01.5"),
+      'MOL paste refused: V2000 atom 3 (N) has atom-row charge "1.5"; the charge must be an integer.'],
+    ["V3000 CHG=1.5", () => etheneV3000.replace("CHG=-1", "CHG=1.5"),
+      "MOL paste refused: V3000 atom 2 (C) has CHG=1.5; the charge must be an integer."]
+  ])("refuses a malformed charge with the atom and value instead of guessing: %s", { fails: releaseReaderRun }, (_label, input, message) => {
     const { parseMolfileGraph } = outsideReaderUnderTest;
-    for (const code of ["8", "-1"]) {
-      expect(() => parseMolfileGraph(cyclopropaneV2000.replace("N   0  0", `N   0${code.padStart(3)}`))).toThrow(
-        `MOL paste refused: V2000 atom 3 (N) has atom-row charge code "${code}"; the code must be between 0 and 7.`
-      );
-    }
-    expect(() => parseMolfileGraph(cyclopropaneV2000.replace("M  CHG  1   3   1", "M  CHG  nope   3   1"))).toThrow(
-      'MOL paste refused: V2000 M  CHG entry count "nope" is invalid; atom charges cannot be read.'
-    );
-    expect(() => parseMolfileGraph(cyclopropaneV2000.replace("M  CHG  1   3   1", "M  CHG  1   3 1.5"))).toThrow(
-      'MOL paste refused: V2000 atom 3 has M  CHG charge "1.5"; the charge must be an integer.'
-    );
-    expect(() => parseMolfileGraph(cyclopropaneV2000.replace("N   0  0", "N   01.5"))).toThrow(
-      'MOL paste refused: V2000 atom 3 (N) has atom-row charge "1.5"; the charge must be an integer.'
-    );
-    expect(() => parseMolfileGraph(etheneV3000.replace("CHG=-1", "CHG=1.5"))).toThrow(
-      "MOL paste refused: V3000 atom 2 (C) has CHG=1.5; the charge must be an integer."
-    );
+    expect(() => parseMolfileGraph(input())).toThrow(message);
   });
 
   it("keeps valid integer charges and the declared graph unchanged", () => {
@@ -1492,12 +1489,15 @@ describe("MOL connection table: one record list, read fail-closed", () => {
   const indented = "is an M  V30 record indented with whitespace inside the connection table; it is neither read nor skipped.";
   const singleSpaceEnd = 'is not the M  END terminator (written "M  END", with two spaces); the connection table is not read past it.';
 
-  it("refuses a second BEGIN CTAB and an SD separator before M  END", { fails: releaseReaderRun }, () => {
+  it("refuses a second BEGIN CTAB before M  END", { fails: releaseReaderRun }, () => {
     const rgroup = [...X(["M  V30 1 Cl 0 0 0 0"]).slice(0, -1), "M  V30 BEGIN RGROUP 1", "M  V30 BEGIN CTAB",
       "M  V30 COUNTS 1 0 0 0 0", "M  V30 BEGIN ATOM", "M  V30 1 F 0 0 0 0", "M  V30 END ATOM", "M  V30 END CTAB",
       "M  V30 END RGROUP", "M  END"].join(LF);
     expect(() => parseMolfileGraph(rgroup))
       .toThrow(refusal(12, "M  V30 BEGIN CTAB", "starts a second connection table before the first one's M  END."));
+  });
+
+  it("refuses an SD separator before M  END", { fails: releaseReaderRun }, () => {
     const unterminated = [...X(["M  V30 1 Cl 0 0 0 0"]).slice(0, -1), "$$$$", ...CO, "$$$$"].join(LF);
     expect(() => parseMolfileGraph(unterminated)).toThrow('MOL paste refused: the SD record separator on line 11 ("$$$$") ' +
       "ends the record before its connection table reaches M  END.");

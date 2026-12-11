@@ -86,6 +86,11 @@ describe("RXN paste", () => {
   const paste = (text: string) => applyClipboardPastePayload(createPhase4Document(),
     inspectClipboardPayload({ types: ["text/plain"], textItems: [{ type: "text/plain", text }] }), { x: 260, y: 260 });
 
+  it("reports the generic atom-map notice for a mapped RXN paste", () => {
+    const result = paste(rxn([1, 2, 1, 2]));
+    expect(result.status).toContain(notice);
+  });
+
   it("names a mapped RXN paste in its status", { fails: releaseReaderRun }, () => {
     const result = paste(rxn([1, 2, 1, 2]));
     // The notice names the mapped blocks.
