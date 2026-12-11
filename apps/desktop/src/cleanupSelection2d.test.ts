@@ -334,10 +334,12 @@ describe("constrained 2D cleanup", () => {
     const cleanUp = (document: ReturnType<typeof fixture>["document"], turned: MoleculeObject) =>
       cleanUpMoleculeSelections2d(document, [{ objectId: turned.id, ...selected(turned, [8, 9]) }], engines);
 
-    it("refuses a plain link on a moved atom even when the commit gives the mark no owner", () => {
+    it("refuses a plain link on a moved atom that the commit keeps on its stored atom at any distance", () => {
       const { document, turned } = turnedWithMark("far",
         molecule => ({ kind: "atom", objectId: molecule.id, atomId: molecule.atoms[9]!.id }), 60);
-      expect(committedElectronMarkAssignments(document.pages[0]!).anchorByMarkId.get("far")).toBeUndefined();
+      // rot-pin: stored link wins on turned molecules
+      expect(committedElectronMarkAssignments(document.pages[0]!).anchorByMarkId.get("far"))
+        .toEqual({ objectId: turned.id, atomId: turned.atoms[9]!.id });
       const before = structuredClone(document);
       expect(() => cleanUp(document, turned)).toThrow("Clean Up Selection: can't move atoms with electron marks in a " +
         "rotated or transformed structure yet. Clean up the whole structure, or remove the transform first.");
