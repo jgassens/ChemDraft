@@ -232,6 +232,8 @@ export interface CdxmlElementText {
   isotope: number | undefined;
   /** The hydrogens drawn beside the symbol ("CH3" is 3, "O" is 0). */
   hydrogens: number;
+  /** Whether the text draws any hydrogens at all ("CH3" and "CH0" do, "C" does not). */
+  hydrogensShown: boolean;
   /** The charge drawn ("NH3+" is 1, "O –" is -1); a radical dot alone is 0. */
   charge: number;
   /** Whether the text draws a radical dot ("CH3•"). */
@@ -246,6 +248,12 @@ export interface CdxmlImportedElementAtom {
   formalCharge: number;
   /** The hydrogen count the import gives the atom: the kept NumHydrogens, else the derived count. */
   hydrogens: number;
+  /**
+   * Whether `hydrogens` is implicit: the source states no hydrogen count for the atom and the import
+   * keeps none, so the count is the one the import derived. Text that draws no hydrogens ("N")
+   * then agrees with any count.
+   */
+  hydrogensImplicit?: boolean;
   markRadicals?: number;
 }
 
@@ -288,6 +296,7 @@ export function cdxmlElementTextReading(text: string, symbol: string): CdxmlElem
   return {
     isotope: mass,
     hydrogens: hydrogenText === undefined ? 0 : hydrogenDigits === "" ? 1 : Number(hydrogenDigits),
+    hydrogensShown: hydrogenText !== undefined,
     charge: sign * (chargeDigits === "" ? 1 : Number(chargeDigits)),
     radical
   };
@@ -298,13 +307,16 @@ export function cdxmlElementTextReading(text: string, symbol: string): CdxmlElem
  * reading it: the text reads as that element's label (`cdxmlElementTextReading`) and its isotope,
  * hydrogen count and charge all agree with the imported atom's, and a radical dot it draws is the
  * atom's ("13CH3" on a carbon-13 with three hydrogens; "Na+" on sodium with Charge="1"). Text that
- * disagrees ("13CH3" on an ordinary carbon, "Na+" on a neutral sodium) is lost. The atom is read as
- * the import reads it, its hydrogen count included; nothing here decides valence.
+ * draws no hydrogens agrees with an atom whose hydrogens are implicit ("N" on a nitrogen whose three
+ * hydrogens the import derived), as ChemDraw draws such atoms. Text that disagrees ("13CH3" on an
+ * ordinary carbon, "Na+" on a neutral sodium, "NH" on a nitrogen with three hydrogens) is lost. The
+ * atom is read as the import reads it, its hydrogen count included; nothing here decides valence.
  */
 export function cdxmlTextShowsElement(text: string, atom: CdxmlImportedElementAtom): boolean {
   const reading = cdxmlElementTextReading(text, atom.element);
   if (!reading) return false;
   const atomMass = atom.element === "D" ? 2 : atom.element === "T" ? 3 : atom.isotope;
-  return reading.isotope === atomMass && reading.hydrogens === atom.hydrogens &&
+  const hydrogensAgree = reading.hydrogens === atom.hydrogens || (!reading.hydrogensShown && atom.hydrogensImplicit === true);
+  return reading.isotope === atomMass && hydrogensAgree &&
     reading.charge === atom.formalCharge && (!reading.radical || atom.markRadicals === 1);
 }
