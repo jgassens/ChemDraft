@@ -1208,8 +1208,10 @@ export async function buildSmilesDocument(
     }
     if (!options.deferRadicalDots) {
       // Place the dots once, at their native size beside the final atom coordinates after scaling;
-      // any default-placement warning is recorded on the molecule and reported here alike.
-      const placed = placeRadicalDotsForMolecule(document, molecule.id);
+      // any default-placement warning is recorded on the molecule and reported here alike. As in a
+      // reaction scheme, no dot is held on the page: each stays beside its own atom, even past the
+      // page edge, as its atom does; the output is cropped to the content.
+      const placed = placeRadicalDotsForMolecule(document, molecule.id, { unbounded: true });
       document = placed.document;
       molecule = moleculeFromDocument(document);
       warnings.push(...placed.warnings);

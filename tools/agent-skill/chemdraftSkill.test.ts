@@ -17,9 +17,9 @@ import { depictSmiles, depictSmilesInWorker } from "../../packages/chemdraft-cli
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 /** The radical refusal every surface states for input RDKit did not read. */
-const rdkitOutageRule = "When RDKit cannot read a SMILES (it is unavailable, failed to load, or cannot parse it), a SMILES with a " +
-  "bracket atom or a CXSMILES extension is refused, naming the first bracket atom or the extension, because its radicals " +
-  "cannot be checked; only plain organic-subset SMILES may then use the OpenChemLib fallback.";
+const rdkitOutageRule = "When RDKit has not read a SMILES (it is unavailable, failed to load, or cannot parse it), any '[' or '|' " +
+  "anywhere in the SMILES is refused, naming the first one and its character position, because its radicals cannot be " +
+  "checked; only SMILES with neither may then use the OpenChemLib fallback.";
 const skillRoot = join(root, "skills", "chemdraft");
 const read = (path: string) => readFileSync(path, "utf8").replace(/\r\n?/g, "\n");
 

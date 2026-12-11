@@ -4914,34 +4914,52 @@ function nearestFreeRadicalDotFrame(
   return undefined;
 }
 
+/** The atom a radical dot belongs to: the molecule's id and the atom's id. */
+export interface RadicalDotOwner {
+  moleculeId: string;
+  atomId: string;
+}
+
 /**
- * Whether a radical dot (its 18 px frame, page coordinates) may be read with text of any of
- * `molecules`: the frame holds an atom's point (a dot on or beside a vertex), or the dot's drawn disc,
- * with 2 px of clearance, touches an atom's drawn label glyph box. Every atom counts, the dot's own
- * included. Checked once, after placement, so a caller can warn; it moves nothing.
+ * Whether a radical dot (its 18 px frame, page coordinates) may be read with text or with another atom
+ * of any of `molecules`: the frame holds an atom's point (its own atom's included), or another atom's
+ * point or drawn label glyph box is nearer the dot's centre than the dot's own atom's point is. The dot's
+ * own atom's label (its charge or hydrogen text, say) does not count: a dot beside its own label reads as
+ * that atom's. Checked once, after placement, so a caller can warn; it moves nothing.
  */
 export function radicalDotOverlapsAtomText(
   frame: Pick<ElectronMarkObject, "x" | "y" | "width" | "height">,
-  molecules: readonly MoleculeObject[]
+  molecules: readonly MoleculeObject[],
+  owner: RadicalDotOwner
 ): boolean {
   const inside = (x: number, y: number) => x > frame.x && x < frame.x + frame.width && y > frame.y && y < frame.y + frame.height;
-  // The disc a planned dot draws (`electronDotFragments` with the default 1.5 px stroke), centred in its frame.
-  const reach = (1.35 + 1.5 * 0.5) * Math.min(frame.width, frame.height) / 18 + 2;
-  const ink = { x: frame.x + frame.width / 2 - reach, y: frame.y + frame.height / 2 - reach, width: 2 * reach, height: 2 * reach };
+  const center = { x: frame.x + frame.width / 2, y: frame.y + frame.height / 2 };
+  const ownMolecule = molecules.find(molecule => molecule.id === owner.moleculeId);
+  const ownAtom = ownMolecule?.atoms.find(atom => atom.id === owner.atomId);
+  if (!ownMolecule || !ownAtom) {
+    throw new Error(`Radical dot owner atom "${owner.atomId}" of molecule "${owner.moleculeId}" is not among the molecules checked.`);
+  }
+  const ownPoint = transformPointForObject(ownMolecule, ownAtom);
+  const ownDistance = Math.hypot(center.x - ownPoint.x, center.y - ownPoint.y);
+  const isOwn = (molecule: MoleculeObject, atomId: string) => molecule.id === owner.moleculeId && atomId === owner.atomId;
   for (const molecule of molecules) {
     for (const atom of molecule.atoms) {
       const point = transformPointForObject(molecule, atom);
       if (inside(point.x, point.y)) return true;
+      if (!isOwn(molecule, atom.id) && Math.hypot(center.x - point.x, center.y - point.y) < ownDistance) return true;
     }
     for (const plan of planMoleculeAtomLabels(molecule)) {
+      if (isOwn(molecule, plan.atom.id)) continue;
       const glyph = atomLabelGlyphBounds(plan);
       if (!glyph || ![glyph.x, glyph.y, glyph.width, glyph.height].every(Number.isFinite)) continue;
       const corners = [[0, 0], [1, 0], [0, 1], [1, 1]].map(([u, v]) => transformPointForObject(molecule,
         { x: plan.anchor.x + glyph.x + u! * glyph.width, y: plan.anchor.y + glyph.y + v! * glyph.height }));
       const xs = corners.map(corner => corner.x);
       const ys = corners.map(corner => corner.y);
-      if (Math.min(...xs) < ink.x + ink.width && Math.max(...xs) > ink.x &&
-        Math.min(...ys) < ink.y + ink.height && Math.max(...ys) > ink.y) return true;
+      // Distance from the dot's centre to the label's page-aligned box; zero when the centre is inside it.
+      const gapX = Math.max(Math.min(...xs) - center.x, 0, center.x - Math.max(...xs));
+      const gapY = Math.max(Math.min(...ys) - center.y, 0, center.y - Math.max(...ys));
+      if (Math.hypot(gapX, gapY) < ownDistance) return true;
     }
   }
   return false;

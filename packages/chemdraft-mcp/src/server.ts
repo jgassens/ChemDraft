@@ -344,8 +344,8 @@ function exportFiles(result: Record<string, unknown>, format: string): OutputFil
   return [{ path, kind: format === "pdf" ? "resource" : "text" }];
 }
 
-/** Without RDKit's reading nothing can check a radical, so input outside the organic subset is refused. */
-const rdkitOutageRule = "When RDKit cannot read a SMILES (it is unavailable, failed to load, or cannot parse it), a SMILES with a bracket atom or a CXSMILES extension is refused, naming the first bracket atom or the extension, because its radicals cannot be checked; only plain organic-subset SMILES may then use the OpenChemLib fallback.";
+/** Without RDKit's reading nothing can check a radical, so any '[' or '|' in the SMILES is refused. */
+const rdkitOutageRule = "When RDKit has not read a SMILES (it is unavailable, failed to load, or cannot parse it), any '[' or '|' anywhere in the SMILES is refused, naming the first one and its character position, because its radicals cannot be checked; only SMILES with neither may then use the OpenChemLib fallback.";
 const chemistryHonesty = `Radicals with one or two unpaired electrons on an atom are drawn with editable radical dots and exported only when their identity is verified; any other radical is refused rather than silently changed. ${rdkitOutageRule} Isotope labels and their positions are preserved.`;
 /** check_stereo still refuses every radical. */
 const stereoChemistryHonesty = `Radicals are refused rather than silently changed, naming the atom that carries one. ${rdkitOutageRule} Isotope labels and their positions are preserved.`;

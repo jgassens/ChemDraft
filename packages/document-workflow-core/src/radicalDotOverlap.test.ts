@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { createEmptyDocument, type MoleculeObject } from "@chemdraft/chem-core";
-import { placeRadicalDotsForMolecule, RADICAL_MARK_DEFAULT_PLACEMENT_CODE, radicalDotOverlapWarning, verifyRadicalMarks } from "./index";
+import { nativeChargePlacementPointForAtom } from "@chemdraft/layout-engine";
+import {
+  placeRadicalDotsForMolecule, possibleRadicalDotOverlapWarnings, RADICAL_MARK_DEFAULT_PLACEMENT_CODE, radicalDotOverlapWarning,
+  radicalDotOverlapWarnings, verifyRadicalMarks
+} from "./index";
 
 /** A methyl radical carbon bonded to an oxygen, the carbon at (`x`, `y`). */
 function methoxyRadical(id: string, x: number, y: number, radical: boolean): MoleculeObject {
@@ -14,8 +18,9 @@ function methoxyRadical(id: string, x: number, y: number, radical: boolean): Mol
 
 describe("radical dot overlap warning", () => {
   it("names the atom", () => {
-    expect(radicalDotOverlapWarning("S", 0, 1)).toBe("Radical dot on S1 may overlap nearby text (dot 1 of that atom covers an atom " +
-      "or an atom label on the page); the dot was not moved, the radical is kept and the dot stays anchored to that atom.");
+    expect(radicalDotOverlapWarning("S", 0, 1)).toBe("Radical dot on S1 may overlap nearby text (dot 1 of that atom covers an atom, " +
+      "or lies nearer another atom or another atom's label than its own atom); the dot was not moved, the radical is kept and the " +
+      "dot stays anchored to that atom.");
   });
 
   it("warns, keeps the dot and refuses nothing when two molecules share a position on an 18x18 page", () => {
@@ -30,7 +35,12 @@ describe("radical dot overlap warning", () => {
     expect(dots).toHaveLength(1);
     expect(dots[0]).toMatchObject({ x: 0, y: 0, width: 18, height: 18, anchor: { objectId: "second", atomId: "second_c" } });
     verifyRadicalMarks(page.objects.find(object => object.id === "second") as MoleculeObject, page.objects);
-    expect(placed.warnings).toContain(radicalDotOverlapWarning("C", 0, 1));
+    // Two warnings apply: the page holds the dot at its edge, and the dot covers the other molecule's carbon.
+    expect(placed.warnings).toEqual([
+      "Radical dot 1 of atom 1 (C) is held at the page edge (the atom is at or near the page edge), 4 px from the atom; " +
+        "the radical is kept and the dot stays anchored to that atom.",
+      radicalDotOverlapWarning("C", 0, 1)
+    ]);
     const recorded = page.objects.find(object => object.id === "second") as MoleculeObject;
     expect(recorded.compatibility?.warnings.filter(warning => warning.code === RADICAL_MARK_DEFAULT_PLACEMENT_CODE)
       .map(warning => warning.message)).toEqual(placed.warnings);
@@ -43,10 +53,43 @@ describe("radical dot overlap warning", () => {
     const alone = placeRadicalDotsForMolecule({ ...empty, pages: [{ ...empty.pages[0]!, objects: [radical] }] }, "radical");
     expect(alone.warnings).toEqual([]);
     const dot = alone.document.pages[0]!.objects.find(object => object.type === "electron-mark")!;
+    // The default spot: the open slot a charge on the carbon would take.
+    const spot = nativeChargePlacementPointForAtom(radical, "radical_c", [radical], Infinity, Infinity)!;
+    expect(dot.x).toBeCloseTo(spot.x - 9, 9);
+    expect(dot.y).toBeCloseTo(spot.y - 9, 9);
     const neighbour = methoxyRadical("neighbour", dot.x + 9, dot.y + 9, false);
     const crowded = placeRadicalDotsForMolecule({ ...empty, pages: [{ ...empty.pages[0]!, objects: [radical, neighbour] }] }, "radical");
     const moved = crowded.document.pages[0]!.objects.find(object => object.type === "electron-mark")!;
     expect({ x: moved.x, y: moved.y }).toEqual({ x: dot.x, y: dot.y });
     expect(crowded.warnings).toEqual([radicalDotOverlapWarning("C", 0, 1)]);
+  });
+
+  it("keeps the dot beside an atom past the page edge when placed unbounded, and warns about nothing", () => {
+    const empty = createEmptyDocument({ title: "edge", now: new Date(0) });
+    const radical = methoxyRadical("radical", 300, 300, true);
+    const inside = placeRadicalDotsForMolecule({ ...empty, pages: [{ ...empty.pages[0]!, objects: [radical] }] }, "radical");
+    const insideDot = inside.document.pages[0]!.objects.find(object => object.type === "electron-mark")!;
+    // The same molecule moved past the page's right edge keeps its dot at the same spot beside the carbon.
+    const shift = empty.pages[0]!.width + 100;
+    const past = methoxyRadical("radical", 300 + shift, 300, true);
+    const placed = placeRadicalDotsForMolecule({ ...empty, pages: [{ ...empty.pages[0]!, objects: [past] }] }, "radical", { unbounded: true });
+    const dot = placed.document.pages[0]!.objects.find(object => object.type === "electron-mark")!;
+    expect(dot.x).toBeCloseTo(insideDot.x + shift, 9);
+    expect(dot.y).toBeCloseTo(insideDot.y, 9);
+    expect(placed.warnings).toEqual([]);
+  });
+
+  it("checks placed dots again where they stand now, numbering each atom's dots", () => {
+    const empty = createEmptyDocument({ title: "moved", now: new Date(0) });
+    const radical = methoxyRadical("radical", 300, 300, true);
+    const placed = placeRadicalDotsForMolecule({ ...empty, pages: [{ ...empty.pages[0]!, objects: [radical] }] }, "radical");
+    const objects = placed.document.pages[0]!.objects;
+    const recorded = objects.find(object => object.id === "radical") as MoleculeObject;
+    expect(radicalDotOverlapWarnings(objects, recorded)).toEqual([]);
+    const dot = objects.find(object => object.type === "electron-mark")!;
+    // Another molecule moved under the dot afterwards: the check on the final page warns.
+    const neighbour = methoxyRadical("neighbour", dot.x + 9, dot.y + 9, false);
+    expect(radicalDotOverlapWarnings([...objects, neighbour], recorded)).toEqual([radicalDotOverlapWarning("C", 0, 1)]);
+    expect(possibleRadicalDotOverlapWarnings(recorded)).toEqual([radicalDotOverlapWarning("C", 0, 1)]);
   });
 });

@@ -4,7 +4,9 @@ import { dirname, extname } from "node:path";
 import { createEmptyDocument } from "@chemdraft/chem-core";
 import { ensureSvgFontsLoaded, exportDocumentToSvg } from "@chemdraft/export-engine";
 import {
-  layoutGrid
+  layoutGrid,
+  possibleRadicalDotOverlapWarnings,
+  radicalDotOverlapWarnings
 } from "@chemdraft/document-workflow-core";
 
 import { integerOption, numericOption, parseOptions, stringOption } from "../args";
@@ -245,6 +247,19 @@ export async function renderGrid(
     const row = Math.floor(index / layout.columns);
     return { name: entry.name, smiles: entry.smiles, label: entry.label, column, row, layout: entry.built.layout };
   });
+  // Each entry's radical dots were checked against text on the entry's own page; the grid moves them,
+  // so check them again on the final page, and name the cell in every warning of its entry.
+  const finalObjects = document.pages[0]!.objects;
+  const entryWarnings = entries.flatMap((entry, index) => {
+    const cell = cells[index]!;
+    const prefix = `Grid cell ${index + 1} "${entry.name}" (row ${cell.row + 1}, column ${cell.column + 1}` +
+      `${entry.label !== null && entry.label !== entry.name ? `, label ${entry.label}` : ""}): `;
+    const earlierOverlaps = new Set(possibleRadicalDotOverlapWarnings(entry.built.molecule));
+    return [
+      ...entry.built.warnings.filter(warning => !earlierOverlaps.has(warning)),
+      ...radicalDotOverlapWarnings(finalObjects, layout.molecules[index]!)
+    ].map(warning => prefix + warning);
+  });
 
   await ensureSvgFontsLoaded(document);
   const exported = exportDocumentToSvg(document, {
@@ -266,7 +281,7 @@ export async function renderGrid(
     columns: layout.columns,
     rows: layout.rows,
     cells,
-    warnings: [...entries.flatMap((entry) => entry.built.warnings), ...exported.warnings.map((warning) => warning.message)]
+    warnings: [...entryWarnings, ...exported.warnings.map((warning) => warning.message)]
   };
 }
 

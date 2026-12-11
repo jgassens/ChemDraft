@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { canonicalVisibleCdxml, openChemDraftPayload } from "@chemdraft/cdx-compat";
 import { createEmptyDocument, moleculeToMolfileV2000, nativeDrawingStyleFromObjectStyle, serializeDocument, type DocumentPage } from "@chemdraft/chem-core";
-import { nativeBondOrderResolution, nativeRadicalDotNearDistancePx, radicalDotOverlapsAtomText } from "@chemdraft/layout-engine";
+import { nativeBondOrderResolution, nativeChargePlacementPointForAtom, nativeRadicalDotNearDistancePx, radicalDotOverlapsAtomText } from "@chemdraft/layout-engine";
 import { nativeSingleHeavyElementLabelValence, RADICAL_MARK_DEFAULT_PLACEMENT_CODE, radicalDotOverlapWarning, verifyRadicalMarks } from "@chemdraft/document-workflow-core";
 import { metalHydrogenLossCases, preservedRadicalExportCases, radicalExportCases, readAtomStates } from "../../../document-workflow-core/test/radicalExportFixtures";
 import { assertCanonicalIdentity, buildSmilesDocument, canonicalSmiles, compareRadicalAtomCounts, currentMoleculeIdentityMolfile, depictSmilesInWorker, renderSmilesToAssets, type BuiltSmilesDocument } from "../document";
@@ -58,13 +58,15 @@ function radicalDots(page: DocumentPage) {
   return page.objects.flatMap(object => object.type === "electron-mark" && object.markKind === "radical-dot" ? [object] : []);
 }
 
-/** Every radical dot whose frame holds an atom's centre (its own atom's included) carries the overlap warning naming its atom. */
-function expectDotsOnAtomCentresWarned(built: Pick<BuiltSmilesDocument, "document" | "molecule" | "warnings">) {
-  for (const dot of radicalDots(built.document.pages[0]!)) {
-    const index = built.molecule.atoms.findIndex(atom => atom.id === dot.anchor.atomId);
-    const onCentre = built.molecule.atoms.some(atom => atom.x > dot.x && atom.x < dot.x + dot.width && atom.y > dot.y && atom.y < dot.y + dot.height);
-    if (onCentre) expect(built.warnings, dot.id).toContain(radicalDotOverlapWarning(built.molecule.atoms[index]!.element, index, 1));
-  }
+/** The frame of the dot at its default spot beside `atomId`: the open slot a charge would take, with no page edge. */
+function defaultDotFrame(molecule: BuiltSmilesDocument["molecule"], atomId: string) {
+  const point = nativeChargePlacementPointForAtom(molecule, atomId, [molecule], Infinity, Infinity)!;
+  return { x: point.x - 9, y: point.y - 9 };
+}
+
+function expectFrame(dot: { x: number; y: number }, frame: { x: number; y: number }) {
+  expect(dot.x).toBeCloseTo(frame.x, 9);
+  expect(dot.y).toBeCloseTo(frame.y, 9);
 }
 
 describe("CLI refuses radical loss before making a canonical source", () => {
@@ -241,6 +243,19 @@ describe("CLI verified radical SMILES", () => {
     expect(result.svg.match(/data-mark-kind="radical-dot"/g)).toHaveLength(2);
   });
 
+  it("checks each grid entry's dots again on the final grid page and names the cell in the warning", async () => {
+    const result = await renderGrid([{ name: "ethane", smiles: "CC" }, { name: "sf5", smiles: "F[S](F)(F)(F)F" }],
+      { columns: 2, labels: "letters", width: 600, gutter: 32, padding: 24, background: "white" }, collectIo());
+    const overlap = radicalDotOverlapWarning("S", 1, 1);
+    // The dot beside S lies nearer an F label than S, on the entry's page and on the grid page alike: one warning, naming the cell.
+    expect(result.warnings).toEqual([`Grid cell 2 "sf5" (row 1, column 2, label B): ${overlap}`]);
+    const page = result.document.pages[0]!;
+    const [dot, ...rest] = radicalDots(page);
+    expect(rest).toEqual([]);
+    const molecules = page.objects.filter(object => object.type === "molecule");
+    expect(radicalDotOverlapsAtomText(dot!, molecules, { moleculeId: "mol_grid_002", atomId: dot!.anchor.atomId! })).toBe(true);
+  });
+
   it.each([["[C]", 4], ["[CH]", 3]] as const)("names the SMILES when a grid refuses %s", async (smiles, electrons) => {
     const batch = join(directory, `grid-${electrons}.json`);
     const out = join(directory, `grid-${electrons}.svg`);
@@ -407,8 +422,8 @@ describe("CLI verified radical SMILES", () => {
     it.each([
       { smiles: "[Cu]", element: "Cu", charge: 0, electrons: 1, overlap: false },
       { smiles: "[Ga+]", element: "Ga", charge: 1, electrons: 2, overlap: false },
-      // The default spot beside Cu falls on the label's "2+": the dot stays there, with the overlap warning.
-      { smiles: "[Cu+2]", element: "Cu", charge: 2, electrons: 1, overlap: true },
+      // The default spot beside Cu falls on its own label's "2+": that text is the dot's own atom's, so nothing warns.
+      { smiles: "[Cu+2]", element: "Cu", charge: 2, electrons: 1, overlap: false },
       { smiles: "[Na]", element: "Na", charge: 0, electrons: 1, overlap: false }
     ])("draws $smiles with $electrons dot(s) on the metal and keeps them in every export", async ({ smiles, element, charge, electrons, overlap }) => {
       const built = await buildSmilesDocument(smiles);
@@ -424,6 +439,17 @@ describe("CLI verified radical SMILES", () => {
       const io = collectIo();
       expect(await runExportCommand(["--smiles", smiles, "--out", out], io), io.lines.join("\n")).toBe(0);
       expect(await readAtomStates((await readFile(out, "utf8")).split("> <")[0]!)).toMatchObject([{ radicals: electrons }]);
+    });
+
+    it.each([["[Cu+2]", 0], ["[NH3+]", 0], ["[Fe+3]", 0]] as const)("does not warn about %s's own label and charge text", async (smiles, atomIndex) => {
+      const built = await buildSmilesDocument(smiles);
+      const [dot, ...rest] = radicalDots(built.document.pages[0]!);
+      expect(rest).toEqual([]);
+      const atom = built.molecule.atoms[atomIndex]!;
+      expect(dot!.anchor.atomId).toBe(atom.id);
+      expectFrame(dot!, defaultDotFrame(built.molecule, atom.id));
+      expect(radicalDotOverlapsAtomText(dot!, [built.molecule], { moleculeId: built.molecule.id, atomId: atom.id })).toBe(false);
+      expect(built.warnings).toEqual([]);
     });
 
     it.each([
@@ -455,37 +481,32 @@ describe("CLI verified radical SMILES", () => {
     await expect(depictSmilesInWorker(smiles, () => undefined, { standardOnly: true })).resolves.toMatchObject({ engine: "rdkit" });
   });
 
-  it("keeps clamped radical dots of a molecule wider than the page distinct and warns about each distant one", async () => {
+  it("keeps the radical dots of a molecule wider than the page beside their own atoms, off the page, unwarned", async () => {
     const smiles = "C".repeat(70) + "[CH]C[CH]C[CH]C[CH]C";
     const built = await buildSmilesDocument(smiles);
     const page = built.document.pages[0]!;
     const dots = radicalDots(page);
     expect(dots).toHaveLength(4);
     verifyRadicalMarks(built.molecule, page.objects);
+    for (const dot of dots) {
+      const atom = built.molecule.atoms.find(candidate => candidate.id === dot.anchor.atomId)!;
+      // Each radical carbon lies past the page's right edge; its dot stays at its default spot beside it, not clamped onto the page.
+      expect(atom.x).toBeGreaterThan(page.width);
+      expect(dot.x).toBeGreaterThan(page.width);
+      expectFrame(dot, defaultDotFrame(built.molecule, atom.id));
+    }
+    // Neighbouring dots are 48 px apart, so they stay distinct.
     for (const [index, dot] of dots.entries()) {
-      expect(dot.x).toBeGreaterThanOrEqual(0);
-      expect(dot.x + dot.width).toBeLessThanOrEqual(page.width);
       for (const other of dots.slice(index + 1)) {
         expect(Math.abs(dot.x - other.x) >= 18 || Math.abs(dot.y - other.y) >= 18, `${dot.id} / ${other.id}`).toBe(true);
       }
     }
-    const nearDistance = nativeRadicalDotNearDistancePx(built.molecule);
-    for (const dot of dots) {
-      const index = built.molecule.atoms.findIndex(atom => atom.id === dot.anchor.atomId);
-      const atom = built.molecule.atoms[index]!;
-      const distance = Math.hypot(dot.x + 9 - atom.x, dot.y + 9 - atom.y);
-      const warned = built.warnings.some(warning => warning.startsWith(`Radical dot 1 of atom ${index + 1} (C) was moved to keep it on the page`));
-      // Each of these atoms lies past the page's right edge, so its dot can only be drawn away from it, with a warning.
-      expect(atom.x).toBeGreaterThan(page.width);
-      expect(distance).toBeGreaterThan(nearDistance);
-      expect(warned, `warning for atom ${index + 1}`).toBe(true);
-    }
-    expect(built.molecule.compatibility?.warnings.filter(warning => warning.code === RADICAL_MARK_DEFAULT_PLACEMENT_CODE)
-      .map(warning => warning.message)).toEqual(built.warnings);
+    expect(built.warnings).toEqual([]);
+    expect(built.molecule.compatibility?.warnings.filter(warning => warning.code === RADICAL_MARK_DEFAULT_PLACEMENT_CODE)).toEqual([]);
   });
 
-  it("warns when the page clamp moves a dot even a short way, and warns if it then covers text", async () => {
-    // The radical carbon lies just past the page's right edge; the clamp once put its dot beside atom 34, unwarned.
+  it("keeps the dot of an atom just past the page edge beside that atom, not beside its neighbour", async () => {
+    // The radical carbon lies just past the page's right edge; a page clamp once put its dot 1 px from atom 34.
     const built = await buildSmilesDocument("C".repeat(34) + "[CH2]");
     const page = built.document.pages[0]!;
     const [dot, ...rest] = radicalDots(page);
@@ -493,32 +514,35 @@ describe("CLI verified radical SMILES", () => {
     const own = built.molecule.atoms[34]!;
     expect(dot!.anchor).toMatchObject({ kind: "atom", atomId: own.id });
     expect(own.x).toBeGreaterThan(page.width);
+    expectFrame(dot!, defaultDotFrame(built.molecule, own.id));
     const centre = { x: dot!.x + 9, y: dot!.y + 9 };
-    const distance = Math.hypot(centre.x - own.x, centre.y - own.y);
-    expect(distance).toBeLessThan(nativeRadicalDotNearDistancePx(built.molecule));
-    expect(built.warnings).toContain(`Radical dot 1 of atom 35 (C) was moved to keep it on the page (the atom is at or near the page edge), ` +
-      `so it sits ${Math.round(distance)} px from the atom; the radical is kept and the dot stays anchored to that atom.`);
-    expectDotsOnAtomCentresWarned(built);
+    const neighbour = built.molecule.atoms[33]!;
+    expect(Math.hypot(centre.x - neighbour.x, centre.y - neighbour.y)).toBeGreaterThan(Math.hypot(centre.x - own.x, centre.y - own.y));
+    expect(built.warnings).toEqual([]);
   });
 
   it.each([
-    ["SF5", "F[S](F)(F)(F)F"],
-    ["P(OH)4", "O[P](O)(O)O"],
-    ["(CF3)3C", "FC(F)(F)[C](C(F)(F)F)C(F)(F)F"]
-  ])("keeps the %s radical dot off every atom centre, or warns naming the atom", async (_name, smiles) => {
+    // The dot is 9-10 px from a neighbour's F or O label and 28 px from its own atom.
+    ["SF5", "F[S](F)(F)(F)F", 1],
+    ["P(OH)4", "O[P](O)(O)O", 1],
+    ["(CF3)3C", "FC(F)(F)[C](C(F)(F)F)C(F)(F)F", 4]
+  ])("keeps the %s radical dot at its default spot and warns that it lies nearer another atom", async (_name, smiles, atomIndex) => {
     const built = await buildSmilesDocument(smiles);
     const page = built.document.pages[0]!;
     const dots = radicalDots(page);
     expect(dots).toHaveLength(1);
     verifyRadicalMarks(built.molecule, page.objects);
-    const atomIndex = built.molecule.atoms.findIndex(atom => atom.id === dots[0]!.anchor.atomId);
     const atom = built.molecule.atoms[atomIndex]!;
-    // The dot sits at its default spot beside its own atom, never moved across the page.
-    expect(Math.hypot(dots[0]!.x + 9 - atom.x, dots[0]!.y + 9 - atom.y)).toBeLessThan(nativeRadicalDotNearDistancePx(built.molecule));
-    expectDotsOnAtomCentresWarned(built);
-    // The warning is given exactly when the dot overlaps an atom point or label on the page.
-    const overlapping = radicalDotOverlapsAtomText(dots[0]!, [built.molecule]);
-    expect(built.warnings.includes(radicalDotOverlapWarning(atom.element, atomIndex, 1))).toBe(overlapping);
+    expect(dots[0]!.anchor.atomId).toBe(atom.id);
+    // The dot sits exactly at its default spot beside its own atom, never moved.
+    expectFrame(dots[0]!, defaultDotFrame(built.molecule, atom.id));
+    // A neighbour's label (and point) lies nearer the dot than its own atom does.
+    const centre = { x: dots[0]!.x + 9, y: dots[0]!.y + 9 };
+    const ownDistance = Math.hypot(centre.x - atom.x, centre.y - atom.y);
+    expect(Math.min(...built.molecule.atoms.filter(other => other !== atom)
+      .map(other => Math.hypot(centre.x - other.x, centre.y - other.y)))).toBeLessThan(ownDistance);
+    expect(radicalDotOverlapsAtomText(dots[0]!, [built.molecule], { moleculeId: built.molecule.id, atomId: atom.id })).toBe(true);
+    expect(built.warnings).toEqual([radicalDotOverlapWarning(atom.element, atomIndex, 1)]);
   });
 
   it("places reaction component dots once, by the scheme, and reports only that placement", async () => {
