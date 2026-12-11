@@ -167,16 +167,26 @@ describe("pasted MOL keeps its radicals and stated hydrogens (bug mol-paste-drop
 });
 
 describe("pasted MOL says what it could not keep", () => {
-  it.each(flavors)("%s: a singlet radical is named in the paste status and warnings", { fails: releaseReaderRun }, (_flavor, write) => {
+  // The same singlet radical pasted alone and as the product of an RXN.
+  const pasteSinglet = (write: (spec: Spec) => string) => {
     const block = write({ atoms: [C(), C({ rad: 1 })], bonds: [[1, 2, 1]] });
     const { result, document } = paste(block);
+    const rxn = ["$RXN", "", "", "", "  1  1", "$MOL", write({ atoms: [C()], bonds: [] }), "$MOL", block].join("\n");
+    const reaction = applyClipboardPastePayload(createPhase4Document(), { kind: "rxnfile", text: rxn, warnings: [] }, point);
+    return { result, document, reaction };
+  };
+
+  it.each(flavors)("%s: a singlet radical is named in the paste status and warnings", (_flavor, write) => {
+    const { result, document, reaction } = pasteSinglet(write);
     expect(moleculeOf(document)).toBeTruthy();
     expect(result.status).toMatch(/^Pasted editable MOL V[23]000 structure; /);
     expect(result.status).toMatch(/Atom 2 \(C\) is marked as a singlet radical/);
     expect(result.warnings.map((warning) => warning.code)).toContain("clipboard.radical_singlet_unsupported");
-    const rxn = ["$RXN", "", "", "", "  1  1", "$MOL", write({ atoms: [C()], bonds: [] }), "$MOL", block].join("\n");
-    const reaction = applyClipboardPastePayload(createPhase4Document(), { kind: "rxnfile", text: rxn, warnings: [] }, point);
     expect(reaction.status).toContain("product 1: Atom 2 (C) is marked as a singlet radical");
+  });
+
+  it.each(flavors)("%s: a singlet radical is named in the paste status and warnings (release reader gap): RXN product warnings", { fails: releaseReaderRun }, (_flavor, write) => {
+    const { result, reaction } = pasteSinglet(write);
     for (const { code, message } of result.warnings) {
       expect(reaction.warnings).toContainEqual({ code, message: `product 1: ${message}` });
     }
@@ -315,16 +325,30 @@ describe("an RXN status labels each block by its place in the file (review of mo
       "RXN paste refused: product 1 and agent 1 could not be read as MOL blocks; pasting only 1 of the 3 molecules would change the reaction.");
   });
 
-  it("names the block when none can be extracted", { fails: releaseReaderRun }, () => {
-    expectRefusedRxn(["$RXN", "", "  test", "", "  1  0", "$MOL", "junk", "M  END"].join("\n"),
+  const noBlockRxn = ["$RXN", "", "  test", "", "  1  0", "$MOL", "junk", "M  END"].join("\n");
+
+  it("names the block when none can be extracted", () => {
+    const { document, result } = rxnPaste(noBlockRxn);
+    expect(result.document).toBe(document);
+    expect(result.selectedObjectId).toBeUndefined();
+  });
+
+  it("names the block when none can be extracted (release reader gap): the refusal names reactant 1", { fails: releaseReaderRun }, () => {
+    expectRefusedRxn(noBlockRxn,
       "RXN paste refused: reactant 1 could not be read as a MOL block; pasting only 0 of the 1 molecules would change the reaction.");
   });
 
-  it("names a detected block when its MOL reader throws, preserving the reader's reason", { fails: releaseReaderRun }, () => {
-    const invalid = plain.replace(/\n\s*1\s+2\s+1\s+0[^\n]*\nM  END/, "\n  1  9  1  0\nM  END");
+  const invalid = plain.replace(/\n\s*1\s+2\s+1\s+0[^\n]*\nM  END/, "\n  1  9  1  0\nM  END");
+  const invalidProductRxn = ["$RXN", "", "  test", "", "  1  1", "$MOL", plain, "$MOL", invalid].join("\n");
+
+  it("names a detected block when its MOL reader throws, preserving the reader's reason", () => {
     expect(invalid).not.toBe(plain);
-    const { document, result } = rxnPaste(["$RXN", "", "  test", "", "  1  1", "$MOL", plain, "$MOL", invalid].join("\n"));
+    const { document, result } = rxnPaste(invalidProductRxn);
     expect(result.document).toBe(document);
+  });
+
+  it("names a detected block when its MOL reader throws, preserving the reader's reason (release reader gap): the refusal names product 1", { fails: releaseReaderRun }, () => {
+    const { result } = rxnPaste(invalidProductRxn);
     expect(result.status).toMatch(
       /^RXN paste refused: product 1 could not be read as a MOL block: V2000 bond 1 refers to atom 9, but the molfile has \d+ atoms\./);
     expect(result.warnings).toContainEqual({ code: "clipboard.rxn_block_unreadable", message: result.status });

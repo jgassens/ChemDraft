@@ -108,6 +108,15 @@ function refuse(text: string, code: string, message: string) {
   expectRefusal(document, paste(text, document), code, message);
 }
 
+// Sources the release reader already refuses, under its own wording, without changing anything:
+// the document and selection checks pass there, and only the wording is the gap.
+function refusedWithoutChange(text: string) {
+  const document = createPhase4Document();
+  const result = paste(text, document);
+  expect(result.document).toBe(document);
+  expect(result.selectedObjectId).toBeUndefined();
+}
+
 function selected(result: ReturnType<typeof paste>): MoleculeObject {
   const molecule = getSelectedMolecule(result.document);
   expect(molecule).toBeDefined();
@@ -305,7 +314,7 @@ describe("RXN block boundaries and per-block warnings", () => {
   const header = RXN.slice(0, 5);
   const br = CL.map(line => line.replace("chlorine", "bromine").replace("Cl ", "Br "));
 
-  it.each([
+  const unreadableRxn = [
     ["a blank line before a second CTAB in the reactant", [...RXN.slice(0, 4), "  1  0", "$MOL",
       ...F.slice(0, -1), ...X.slice(0, 4), "", ...X.slice(4, -1), " M END "], /reactant 1.*unterminated/],
     ["a flat V3000 product whose inner counts disagree", [...header, "$MOL", ...F, "$MOL",
@@ -326,9 +335,29 @@ describe("RXN block boundaries and per-block warnings", () => {
     ["extra block", [...RXN, "$MOL", ...F], /after the 2 molecule blocks/],
     ["invalid agent count", [...header.slice(0, 4), "  1  1 -1", ...RXN.slice(5)], /header.*counts/],
     ["missing agent", [...header.slice(0, 4), "  1  1  1", ...RXN.slice(5)], /agent 1.*missing.*\$MOL/]
-  ] as const)("refuses %s without changing the document or selection", { fails: releaseReaderRun }, (_name, lines, reason) => {
+  ] as const;
+  // The release reader already refuses this one, under its own wording, without changing anything;
+  // the others it pastes.
+  const refusedByRelease = (name: string) => name === "two junk lines before the product";
+  const reactOnF = (lines: readonly string[]) => {
     const document = paste(F.join(LF)).document;
-    const result = react([...lines], document);
+    return { document, result: react([...lines], document) };
+  };
+
+  it.each(unreadableRxn.filter(([name]) => refusedByRelease(name)))("refuses %s without changing the document or selection", (_name, lines) => {
+    const { document, result } = reactOnF(lines);
+    expect(result.document).toBe(document);
+    expect(result.selectedObjectId).toBeUndefined();
+  });
+
+  it.each(unreadableRxn.filter(([name]) => refusedByRelease(name)))("refuses %s without changing the document or selection (release reader gap): the refusal names the block", { fails: releaseReaderRun }, (_name, lines, reason) => {
+    const { result } = reactOnF(lines);
+    expect(result.status).toMatch(reason);
+    expect(result.warnings).toContainEqual({ code: "clipboard.rxn_block_unreadable", message: result.status });
+  });
+
+  it.each(unreadableRxn.filter(([name]) => !refusedByRelease(name)))("refuses %s without changing the document or selection", { fails: releaseReaderRun }, (_name, lines, reason) => {
+    const { document, result } = reactOnF(lines);
     expect(result.status).toMatch(reason);
     expect(result.warnings).toContainEqual({ code: "clipboard.rxn_block_unreadable", message: result.status });
     expect(result.document).toBe(document);
@@ -359,9 +388,24 @@ describe("RXN block boundaries and per-block warnings", () => {
     expect(result.status).toContain(`reactant 1, product 1: ${mapSuffix}`);
   });
 
-  it.each([[RAD, singlet.message], [MAP, mapSuffix]] as const)("labels each product's standalone notices", { fails: releaseReaderRun }, (block, notice) => {
-    const alone = paste(block.join(LF));
-    const result = react([...header, "$MOL", ...F, "$MOL", ...block]);
+  // The release reader labels the radical notice in the status, but not the map notice, and labels no warning.
+  const labelled = (block: readonly string[]) => ({
+    alone: paste(block.join(LF)), result: react([...header, "$MOL", ...F, "$MOL", ...block])
+  });
+
+  it.each([[RAD, singlet.message]] as const)("labels each product's standalone notices", (block, notice) => {
+    expect(labelled(block).result.status).toContain(`product 1: ${notice}`);
+  });
+
+  it.each([[RAD, singlet.message]] as const)("labels each product's standalone notices (release reader gap): the product's warnings", { fails: releaseReaderRun }, (block) => {
+    const { alone, result } = labelled(block);
+    for (const { code, message } of alone.warnings) {
+      expect(result.warnings).toContainEqual({ code, message: `product 1: ${message}` });
+    }
+  });
+
+  it.each([[MAP, mapSuffix]] as const)("labels each product's standalone notices", { fails: releaseReaderRun }, (block, notice) => {
+    const { alone, result } = labelled(block);
     expect(result.status).toContain(`product 1: ${notice}`);
     for (const { code, message } of alone.warnings) {
       expect(result.warnings).toContainEqual({ code, message: `product 1: ${message}` });
@@ -400,15 +444,23 @@ describe("paste checks the source against the molecule the reader returned", () 
     refuse(source, "clipboard.molfile_parse_failed", parseFailed + "The MOL block contains multiple connection tables before its terminator.");
   });
 
-  it("reports a truncated V2000 atom and bond table", { fails: releaseReaderRun }, () => {
-    const source = F.join(LF).replace("  1  0  0", "  2  1  0");
-    refuse(source, "clipboard.molfile_parse_failed",
+  const truncatedV2000 = F.join(LF).replace("  1  0  0", "  2  1  0");
+  it("reports a truncated V2000 atom and bond table", () => {
+    refusedWithoutChange(truncatedV2000);
+  });
+
+  it("reports a truncated V2000 atom and bond table (release reader gap): the refusal names the counts", { fails: releaseReaderRun }, () => {
+    refuse(truncatedV2000, "clipboard.molfile_parse_failed",
       parseFailed + "The V2000 counts line declares 2 atoms and 1 bond, but the paste produced 1 atom and 0 bonds.");
   });
 
-  it("names an unreadable lone V3000 atom and reports that zero were produced", { fails: releaseReaderRun }, () => {
-    const source = X.join(LF).replace("1 Cl 0", '1 "" 0');
-    refuse(source, "clipboard.molfile_parse_failed", parseFailed +
+  const blankLoneV3000 = X.join(LF).replace("1 Cl 0", '1 "" 0');
+  it("names an unreadable lone V3000 atom and reports that zero were produced", () => {
+    refusedWithoutChange(blankLoneV3000);
+  });
+
+  it("names an unreadable lone V3000 atom and reports that zero were produced (release reader gap): the refusal names the atom and counts", { fails: releaseReaderRun }, () => {
+    refuse(blankLoneV3000, "clipboard.molfile_parse_failed", parseFailed +
       "The V3000 counts line declares 1 atom and 0 bonds, but the paste produced 0 atoms and 0 bonds. " +
       "Atom 1 could not be read: its atom type is blank.");
   });
@@ -420,15 +472,24 @@ describe("paste checks the source against the molecule the reader returned", () 
   ])("names the atom when a source field cannot be read (%s)", (source, reason) => {
     refuse(source!, "clipboard.molfile_parse_failed", parseFailed + reason);
   });
+  const fieldsRefusedUnderOtherWording = [
+    [[...F.slice(0, -1), "M  ISO  1   1   ?", F[5]].join(LF), "V2000 atom 1 has an invalid M ISO mass."],
+    [X.join(LF).replace("Cl 0 0 0 0", "Cl 0 0 0 0 MASS=37x"), "V3000 atom 1 has an invalid MASS field."]
+  ];
+  it.each(fieldsRefusedUnderOtherWording)("names the atom when a source field cannot be read (%s)", (source) => {
+    refusedWithoutChange(source!);
+  });
+  it.each(fieldsRefusedUnderOtherWording)("names the atom when a source field cannot be read (%s) (release reader gap): the refusal names the atom", { fails: releaseReaderRun }, (source, reason) => {
+    refuse(source!, "clipboard.molfile_parse_failed", parseFailed + reason);
+  });
   it.each([
     [replaceField(31, 34, "   "), "V2000 atom 1 has an unreadable atom label."],
     [replaceField(36, 39, "  8"), "V2000 atom 1 has an invalid charge code."],
     [replaceField(60, 63, "  x"), "V2000 atom 1 has an invalid atom-map number."],
     [[...F.slice(0, -1), "M  CHG  1   1   ?", F[5]].join(LF), "V2000 atom 1 has an invalid M CHG charge."],
-    [[...F.slice(0, -1), "M  ISO  1   1   ?", F[5]].join(LF), "V2000 atom 1 has an invalid M ISO mass."],
     [X.join(LF).replace("1 Cl 0", "1 42 0"), "V3000 atom 1 has an unreadable atom label."],
     [X.join(LF).replace("Cl 0 0 0 0", "Cl 0 0 0 bad"), "V3000 atom 1 has an invalid atom-map number."],
-    ...["CHG=+x", "CHG=-1.5", "MASS=", "MASS=37x", "AAMAP=3x"].map(field => [
+    ...["CHG=+x", "CHG=-1.5", "MASS=", "AAMAP=3x"].map(field => [
       X.join(LF).replace("Cl 0 0 0 0", `Cl 0 0 0 0 ${field}`), `V3000 atom 1 has an invalid ${field.split("=")[0]} field.`
     ])
   ])("names the atom when a source field cannot be read (%s)", { fails: releaseReaderRun }, (source, reason) => {
@@ -464,10 +525,15 @@ describe("the paste reads one connection table and refuses lines it could misrea
       'a V3000 record, but the next line, line 7 ("plain text"), is not an M  V30 line.');
   });
 
-  it.each(["1 0", "2 0"])("refuses an indented M  V30 atom record inside the CTAB (COUNTS %s), naming the line", { fails: releaseReaderRun }, counts => {
-    const text = X.join(LF).replace("COUNTS 1 0", `COUNTS ${counts}`)
-      .replace("M  V30 END ATOM", "  M  V30 2 F 1.5 0 0 0\nM  V30 END ATOM");
-    refuse(text, "clipboard.molfile_parse_failed", failed(9, "  M  V30 2 F 1.5 0 0 0", indented));
+  const indentedAtomRecord = (counts: string) => X.join(LF).replace("COUNTS 1 0", `COUNTS ${counts}`)
+    .replace("M  V30 END ATOM", "  M  V30 2 F 1.5 0 0 0\nM  V30 END ATOM");
+
+  it.each(["1 0", "2 0"])("refuses an indented M  V30 atom record inside the CTAB (COUNTS %s), naming the line", counts => {
+    refusedWithoutChange(indentedAtomRecord(counts));
+  });
+
+  it.each(["1 0", "2 0"])("refuses an indented M  V30 atom record inside the CTAB (COUNTS %s), naming the line (release reader gap): the refusal names the line", { fails: releaseReaderRun }, counts => {
+    refuse(indentedAtomRecord(counts), "clipboard.molfile_parse_failed", failed(9, "  M  V30 2 F 1.5 0 0 0", indented));
   });
 
   it.each([["V2000", CL], ["V3000", X]] as const)("refuses a %s table after a single-space M END", { fails: releaseReaderRun }, (_name, second) => {
@@ -485,14 +551,19 @@ describe("the paste reads one connection table and refuses lines it could misrea
     await expectIdentity(molecule, CO.join(LF), methanol);
   });
 
-  it.each(["M  V30", "M  V30  "])("never counts an empty %j record as a declared atom", { fails: releaseReaderRun }, async empty => {
-    const declaredTwo = X.join(LF).replace("COUNTS 1 0", "COUNTS 2 0").replace("M  V30 END ATOM", `${empty}\nM  V30 END ATOM`);
+  const withEmptyRecord = (empty: string) => X.join(LF).replace("M  V30 END ATOM", `${empty}\nM  V30 END ATOM`);
+
+  it.each(["M  V30", "M  V30  "])("never counts an empty %j record as a declared atom", async empty => {
+    await expectIdentity(selected(paste(withEmptyRecord(empty))), CL.join(LF), chlorine);
+  });
+
+  it.each(["M  V30", "M  V30  "])("never counts an empty %j record as a declared atom (release reader gap): the count refusal and a clean paste", { fails: releaseReaderRun }, empty => {
+    const declaredTwo = withEmptyRecord(empty).replace("COUNTS 1 0", "COUNTS 2 0");
     refuse(declaredTwo, "clipboard.molfile_parse_failed",
       parseFailed + "The V3000 counts line declares 2 atoms and 0 bonds, but the paste produced 1 atom and 0 bonds.");
-    const result = paste(X.join(LF).replace("M  V30 END ATOM", `${empty}\nM  V30 END ATOM`));
+    const result = paste(withEmptyRecord(empty));
     expect(result.status).toBe(V3000);
     expect(result.warnings).toEqual([flatImport]);
-    await expectIdentity(selected(result), CL.join(LF), chlorine);
   });
 
   it.each(["  M  V30", "\tM  V30"])("refuses an indented empty %j record", { fails: releaseReaderRun }, empty => {

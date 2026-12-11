@@ -223,11 +223,18 @@ describe("MOL paste, round 7: blank V3000 lines and short flat rows", () => {
     expect(result.status).not.toContain("Skipped unsupported V3000 bond line");
   });
 
-  it("pastes a table whose counts match, ignoring a blank line without a skipped-line warning", { fails: releaseReaderRun }, () => {
-    const { result } = paste(v3000Declared("2 1", ["M  V30 1 C 0 0 0 0", "", "M  V30 2 O 1 0 0 0"], ["", "M  V30 1 1 1 2"]));
-    expect(result.status).toBe("Pasted editable MOL V3000 structure");
+  const blankLineTable = () =>
+    paste(v3000Declared("2 1", ["M  V30 1 C 0 0 0 0", "", "M  V30 2 O 1 0 0 0"], ["", "M  V30 1 1 1 2"]));
+
+  it("pastes a table whose counts match, ignoring a blank line without a skipped-line warning", () => {
+    const { result } = blankLineTable();
     const [molecule] = molecules(result);
     expect(elementBonds(molecule!)).toEqual([["C", "O", "single"]]);
+  });
+
+  it("pastes a table whose counts match, ignoring a blank line without a skipped-line warning (release reader gap): no skipped-line warning", { fails: releaseReaderRun }, () => {
+    const { result } = blankLineTable();
+    expect(result.status).toBe("Pasted editable MOL V3000 structure");
     expect(result.warnings.map((warning) => warning.code)).not.toContain("clipboard.v3000_atom_skipped");
     expect(result.warnings.map((warning) => warning.code)).not.toContain("clipboard.v3000_bond_skipped");
   });
@@ -241,15 +248,26 @@ describe("MOL paste, round 7: blank V3000 lines and short flat rows", () => {
     }
   });
 
-  it("reads properties that start before the aamap field of a short row, as base did", { fails: releaseReaderRun }, () => {
-    for (const row of ["M  V30 1 O 0 0 0 CHG=-1", "M  V30 1 O 0 0 CHG=-1", "M  V30 1 O 0 0 CHG = -1", "M  V30 1 O 0 0 0 CHG =-1"]) {
+  // The release reader reads the charge from the first two rows but not from the two with spaced equals signs.
+  const shortRows = ["M  V30 1 O 0 0 0 CHG=-1", "M  V30 1 O 0 0 CHG=-1", "M  V30 1 O 0 0 CHG = -1", "M  V30 1 O 0 0 0 CHG =-1"];
+  const spacedEqualsRows = shortRows.slice(2);
+  const chargeOf = (result: ReturnType<typeof paste>["result"]) => {
+    const [molecule] = molecules(result);
+    return molecule!.atoms.map((atom) => [atom.element, atom.formalCharge]);
+  };
+
+  it("reads properties that start before the aamap field of a short row, as base did", () => {
+    for (const row of shortRows) {
       const { result } = paste(v3000Declared("1 0", [row], []));
       expect(result.status).toBe("Pasted editable MOL V3000 structure");
-      const [molecule] = molecules(result);
-      expect(molecule!.atoms.map((atom) => [atom.element, atom.formalCharge])).toEqual([["O", -1]]);
+      if (!spacedEqualsRows.includes(row)) expect(chargeOf(result)).toEqual([["O", -1]]);
     }
     const { result } = paste(v3000Declared("1 0", ["M  V30 1 O 0 0 0 AAMAP=4"], []));
     expect(result.status).toContain("Pasted editable MOL V3000 structure; atom-map numbers are not kept yet");
+  });
+
+  it.each(spacedEqualsRows)("reads properties that start before the aamap field of a short row, as base did (release reader gap): %j", { fails: releaseReaderRun }, (row) => {
+    expect(chargeOf(paste(v3000Declared("1 0", [row], [])).result)).toEqual([["O", -1]]);
   });
 
   it("still refuses a positional aamap that is not an integer", { fails: releaseReaderRun }, () => {

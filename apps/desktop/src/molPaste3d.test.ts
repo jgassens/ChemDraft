@@ -201,9 +201,13 @@ const oxygenRow = atomLine([1.5, 0, 2, "O"]);
 const replaceOxygenRow = (row: string) =>
   v2000("Blank z", [[0, 0, 2, "C"], [1.5, 0, 2, "O"]], [[1, 2, 1, 0]]).replace(oxygenRow, row);
 
-it("pastes oxygen from a loose atom row with only x and y", { fails: releaseReaderRun }, () => {
+it("pastes oxygen from a loose atom row with only x and y", () => {
   const result = paste(replaceOxygenRow("1.5 0 O"));
   expect(result.status).toBe("Pasted editable MOL V2000 structure");
+});
+
+it("pastes oxygen from a loose atom row with only x and y (release reader gap): the second atom is oxygen", { fails: releaseReaderRun }, () => {
+  const result = paste(replaceOxygenRow("1.5 0 O"));
   expect(getSelectedMolecule(result.document)?.atoms.map(atom => atom.element)).toEqual(["C", "O"]);
 });
 
@@ -216,11 +220,16 @@ it.each(["1.5 0", "1.5 0 2", "1.5 0 2 0 0", oxygenRow.slice(0, 31) + "   " + oxy
   }
 );
 
-it("reports the oxygen map in a flat V2000 paste with a blank depth column", { fails: releaseReaderRun }, () => {
-  const row = oxygenRow.slice(0, 20) + " ".repeat(10) + oxygenRow.slice(30, 60) + "  7" + oxygenRow.slice(63);
-  const result = paste(replaceOxygenRow(row));
-  expect(result.status).toContain("atom-map numbers are not kept yet");
+const blankDepthMappedRow = oxygenRow.slice(0, 20) + " ".repeat(10) + oxygenRow.slice(30, 60) + "  7" + oxygenRow.slice(63);
+
+it("reports the oxygen map in a flat V2000 paste with a blank depth column", () => {
+  const result = paste(replaceOxygenRow(blankDepthMappedRow));
   expect(getSelectedMolecule(result.document)?.atoms.map(atom => atom.element)).toEqual(["C", "O"]);
+});
+
+it("reports the oxygen map in a flat V2000 paste with a blank depth column (release reader gap): the map notice", { fails: releaseReaderRun }, () => {
+  const result = paste(replaceOxygenRow(blankDepthMappedRow));
+  expect(result.status).toContain("atom-map numbers are not kept yet");
 });
 
 it.each([
@@ -256,8 +265,15 @@ it.each([
   expect(result.status).toContain(reason);
 });
 
-it("reads charge and mass with spaced equals signs and the map after a padded quoted label", { fails: releaseReaderRun }, () => {
-  const text = flatV3000.replace("2 O 1.5 0 0 0", '2 " O " 1.5 0 0 7 CHG = -1 MASS = 18');
+const paddedOxygenText = flatV3000.replace("2 O 1.5 0 0 0", '2 " O " 1.5 0 0 7 CHG = -1 MASS = 18');
+
+it("reads charge and mass with spaced equals signs and the map after a padded quoted label", () => {
+  const result = paste(paddedOxygenText);
+  expect(getSelectedMolecule(result.document)?.atoms[1]).toMatchObject({ element: "O" });
+});
+
+it("reads charge and mass with spaced equals signs and the map after a padded quoted label (release reader gap): the charge, isotope and map", { fails: releaseReaderRun }, () => {
+  const text = paddedOxygenText;
   const result = paste(text);
   expect(getSelectedMolecule(result.document)?.atoms[1]).toMatchObject({ element: "O", formalCharge: -1, isotope: 18 });
   expect(molfileAtomMapNumbers(text)).toEqual([7]);
@@ -299,7 +315,7 @@ it("accepts an RXN with all three declared roles present", () => {
   expect(result.document.pages[0]?.objects.filter(object => object.type === "molecule")).toHaveLength(3);
 });
 
-it.each([
+const incompleteRxn: [counts: string, blocks: string[], reason: RegExp][] = [
   ["  1  1  1", [flatV3000, flatV3000], /agent 1 is missing.*declares 1.*0 were found/],
   ["  1100", [flatV3000, flatV3000], /product 2 is missing.*declares 100.*1 were found/],
   ["1 1", ["junk\nM  END", flatV3000], /reactant 1 could not be read.*only 1 of the 2 molecules/],
@@ -309,21 +325,45 @@ it.each([
   ["1 0", [flatV3000, "junk\nM  END"], /block 2 starts after the 1 molecule blocks declared/],
   ["1 1", [flatV3000, flatV3000.replace("COUNTS 2 1", "COUNTS 2 3")],
     /product 1.*declares 2 atoms and 3 bonds.*produced 2 atoms and 1 bond/]
-])("refuses the whole RXN when a block or its contents are missing or extra", { fails: releaseReaderRun }, (counts, blocks, reason) => {
+];
+// The release reader already leaves the document alone for the RXN with no blocks, but pastes the others.
+const noBlockRxn = incompleteRxn.filter(([, blocks]) => blocks.length === 0);
+const pasteIncompleteRxn = (counts: string, blocks: string[]) => {
   const document = createPhase4Document();
-  const result = applyClipboardPastePayload(document, rxnPayload(counts, blocks), point);
+  return { document, result: applyClipboardPastePayload(document, rxnPayload(counts, blocks), point) };
+};
+
+it.each(noBlockRxn)("refuses the whole RXN when a block or its contents are missing or extra", (counts, blocks) => {
+  const { document, result } = pasteIncompleteRxn(counts, blocks);
+  expect(result.document).toBe(document);
+  expect(result.selectedObjectId).toBeUndefined();
+});
+
+it.each(noBlockRxn)("refuses the whole RXN when a block or its contents are missing or extra (release reader gap): the refusal names the missing block", { fails: releaseReaderRun }, (counts, blocks, reason) => {
+  const { result } = pasteIncompleteRxn(counts, blocks);
+  expect(result.status).toMatch(reason);
+});
+
+it.each(incompleteRxn.filter(([, blocks]) => blocks.length > 0))("refuses the whole RXN when a block or its contents are missing or extra", { fails: releaseReaderRun }, (counts, blocks, reason) => {
+  const { document, result } = pasteIncompleteRxn(counts, blocks);
   expect(result.document).toBe(document);
   expect(result.selectedObjectId).toBeUndefined();
   expect(result.status).toMatch(reason);
 });
 
-it.each([
+const preflightCounts = [
   [v3000.replace("COUNTS 5 4", "COUNTS 5 5"), /declares 5 atoms and 5 bonds.*contains 5 atoms and 4 bonds/],
   [depth.replace("\n  5  4 ", "\n  6  4 "), /declares 6 atoms and 4 bonds.*contains 5 atoms and 4 bonds/]
-])("includes the source and observed counts in a 3D preflight refusal", { fails: releaseReaderRun }, (block, counts) => {
+] as const;
+
+it.each(preflightCounts)("includes the source and observed counts in a 3D preflight refusal", (block) => {
   const document = createPhase4Document();
   const result = paste(block, document);
   expect(result.document).toBe(document);
+});
+
+it.each(preflightCounts)("includes the source and observed counts in a 3D preflight refusal (release reader gap): the counts in the warning", { fails: releaseReaderRun }, (block, counts) => {
+  const result = paste(block);
   expect(result.warnings.map(warning => warning.message).join(" ")).toMatch(counts);
 });
 
@@ -493,24 +533,41 @@ describe("with RDKit available", () => {
 
   const rxnAccepted = ["Depth", "Mirror", "explicit deuterium", "Agree", "No stereocenters", "E alkene", "Two fragments", "Naphthalene"];
 
-  it.each(accepted.filter(fixture => rxnAccepted.includes(fixture.name)))(
-    "verifies $name inside RXN text exactly as when pasted alone", { fails: releaseReaderRun }, ({
+  // The release reader pastes these RXN products as they are, without the 3D path that flattens them.
+  const rxnFixtures = accepted.filter(fixture => rxnAccepted.includes(fixture.name));
+  const pasteAloneAndInRxn = (block: string) => {
+    const alone = getSelectedMolecule(normalizeCommittedDocument(paste(block).document))!;
+    const result = pasteRxn(rxnText([flatBlock, block]));
+    const molecules = moleculesOf(normalizeCommittedDocument(result.document));
+    return { alone, result, molecules, product: molecules[1]! };
+  };
+
+  it.each(rxnFixtures)(
+    "verifies $name inside RXN text exactly as when pasted alone", ({
+      name, block, smiles, formula = "CBrClFI", charge = 0, atoms = 5, bonds = 4
+    }) => {
+      const expected = { smiles: identity(smiles).smiles, formula, formalCharge: charge, atomCount: atoms, bondCount: bonds };
+      const { alone, result, molecules, product } = pasteAloneAndInRxn(block);
+      expect(identity(alone.structure)).toEqual(expected);
+      expect(result.status).toBe("Pasted 2 editable RXN molecule blocks");
+      expect(molecules).toHaveLength(2);
+      expect(molecules[0]!.atoms.map(atom => atom.element)).toEqual(["C", "O"]);
+      expect(product.structureFormat).toBe("molfile-v2000");
+      const warnings: string[] = [];
+      chemicalIdentitySource(product, warnings, "v2000");
+      expect(warnings).toEqual([]);
+      expect(identity(product.structure)).toEqual(expected);
+      // The release RXN path draws this four-carbon chain with single bonds, so its drawn identity matches.
+      if (name === "No stereocenters") expect(identity(chemicalIdentitySource(product, [], "v2000").molfile)).toEqual(expected);
+    });
+
+  it.each(rxnFixtures)(
+    "verifies $name inside RXN text exactly as when pasted alone (release reader gap): the product is drawn flat as when pasted alone", { fails: releaseReaderRun }, ({
       block, smiles, wedge = false, formula = "CBrClFI", charge = 0, atoms = 5, bonds = 4
     }) => {
       const expected = { smiles: identity(smiles).smiles, formula, formalCharge: charge, atomCount: atoms, bondCount: bonds };
-      const alone = getSelectedMolecule(normalizeCommittedDocument(paste(block).document))!;
-      expect(identity(alone.structure)).toEqual(expected);
-      const result = pasteRxn(rxnText([flatBlock, block]));
-      expect(result.status).toBe("Pasted 2 editable RXN molecule blocks");
-      const molecules = moleculesOf(normalizeCommittedDocument(result.document));
-      expect(molecules).toHaveLength(2);
-      expect(molecules[0]!.atoms.map(atom => atom.element)).toEqual(["C", "O"]);
-      const product = molecules[1]!;
-      expect(product.structureFormat).toBe("molfile-v2000");
-      const warnings: string[] = [];
-      expect(identity(chemicalIdentitySource(product, warnings, "v2000").molfile)).toEqual(expected);
-      expect(warnings).toEqual([]);
-      expect(identity(product.structure)).toEqual(expected);
+      const { alone, product } = pasteAloneAndInRxn(block);
+      expect(identity(chemicalIdentitySource(product, [], "v2000").molfile)).toEqual(expected);
       expect(parseMolfileGraph(product.structure, { includeZ: true }).atoms.every(atom => atom.z === 0)).toBe(true);
       const drawnBonds = (molecule: MoleculeObject) =>
         molecule.bonds.map(bond => [bond.fromAtomId, bond.toAtomId, bond.order, bond.display?.bondStyle ?? ""]);
@@ -523,21 +580,41 @@ describe("with RDKit available", () => {
   const mappedAtom = atomLine(depthAtoms[0]!);
   const mappedDepth = depth.replace(mappedAtom, mappedAtom.slice(0, 60) + "  7" + mappedAtom.slice(63));
 
-  it.each([
+  const refusedInRxn: [name: string, block: string][] = [
     ["Disagree", disagree],
     ["Second conflict", secondConflict],
     ["allene", allene],
     ["mapped V2000", mappedDepth],
     ["unknown property", depth.replace("M  END", "M  UNS  1\nM  END")],
     ["V2000 count mismatch", depth.replace("\n  5  4 ", "\n  6  4 ")]
-  ])("refuses %s inside RXN text as when pasted alone, naming its place", { fails: releaseReaderRun }, (_name, block) => {
+  ];
+  // The standalone refusal passes on the release reader; the refusal inside RXN text is the gap.
+  const refuseAlone = (block: string) => {
     const document = paste(depth).document;
-    expect(document.selection.objectIds).toHaveLength(1);
     const alone = paste(block, document);
+    return { document, alone, reason: alone.status.slice("3D MOL paste refused: ".length) };
+  };
+
+  it.each(refusedInRxn)("refuses %s inside RXN text as when pasted alone, naming its place", (_name, block) => {
+    const { document, alone, reason } = refuseAlone(block);
+    expect(document.selection.objectIds).toHaveLength(1);
     expect(alone.document).toBe(document);
     expect(alone.status.startsWith("3D MOL paste refused: ")).toBe(true);
-    const reason = alone.status.slice("3D MOL paste refused: ".length);
     if (_name === "mapped V2000") expect(reason).toContain("atom map numbers");
+    // The release reader still keeps the document and the selection when a V2000 count mismatch sits inside RXN text.
+    if (_name === "V2000 count mismatch") {
+      rxnPositions.forEach((_label, slot) => {
+        const blocks = rxnPositions.map((_position, index) => index === slot ? block : flatBlock);
+        const result = pasteRxn(rxnText(blocks, "  1  1  1"), document);
+        expect(result.document).toBe(document);
+        expect(result.document.selection).toBe(document.selection);
+        expect(result.selectedObjectId).toBeUndefined();
+      });
+    }
+  });
+
+  it.each(refusedInRxn)("refuses %s inside RXN text as when pasted alone, naming its place (release reader gap): the RXN refusal", { fails: releaseReaderRun }, (_name, block) => {
+    const { document, alone, reason } = refuseAlone(block);
     rxnPositions.forEach((label, slot) => {
       const blocks = rxnPositions.map((_position, index) => index === slot ? block : flatBlock);
       const result = pasteRxn(rxnText(blocks, "  1  1  1"), document);
@@ -669,15 +746,21 @@ describe("with RDKit available", () => {
     refuse(skippedAtom, "3D MOL paste refused: the source contains a record the MOL reader skipped.", document);
   });
 
-  it.each([
+  const depthCharges = [
     [depth.replace("M  END", "M  CHG  1   2 1.5\nM  END"), 'V2000 atom 2 has M  CHG charge "1.5"'],
     [v3000.replace("2 F 1 0 0 0", "2 F 1 0 0 0 CHG=1.5"), "V3000 atom 2 (F) has CHG=1.5"]
-  ])("shows the specific charge refusal for a depth-bearing paste", { fails: releaseReaderRun }, (block, message) => {
+  ] as const;
+  // The release reader refuses these too, with a generic 3D message; the specific charge refusal is the gap.
+  it.each(depthCharges)("shows the specific charge refusal for a depth-bearing paste", (block) => {
     const document = paste(depth).document;
     const result = paste(block, document);
-    expect(result.status).toContain(`MOL paste refused: ${message}; the charge must be an integer.`);
     expect(result.document).toBe(document);
     expect(result.selectedObjectId).toBeUndefined();
+  });
+
+  it.each(depthCharges)("shows the specific charge refusal for a depth-bearing paste (release reader gap): the charge refusal message", { fails: releaseReaderRun }, (block, message) => {
+    const result = paste(block, paste(depth).document);
+    expect(result.status).toContain(`MOL paste refused: ${message}; the charge must be an integer.`);
   });
 
   it("refuses a final read-back with the opposite handedness", () => {
