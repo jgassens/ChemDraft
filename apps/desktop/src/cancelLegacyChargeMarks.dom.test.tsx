@@ -380,7 +380,7 @@ describe.each(["macos", "windows"] as const)("cancel-normalizes-legacy-charge-ma
     });
   });
 
-  it("label-editor Escape after typing N charges oxygen without an Undo step | known limit (1.3)", async () => {
+  it("label-editor Escape after typing N restores the opened document: oxygen keeps its charge, marks and anchors, and history is unchanged", async () => {
     await withOpenedFile(platform, {}, async (host, file) => {
       const before = await baseline(host, file);
       const object = molecule(host.document(), file.moleculeId);
@@ -395,8 +395,10 @@ describe.each(["macos", "windows"] as const)("cancel-normalizes-legacy-charge-ma
       await host.key("Escape", { code: "Escape" });
       expect(host.container.querySelector('[data-atom-label-editor="true"]')).toBeNull();
       const after = chemistry(host.document(), file);
-      expect(after.formalCharges).toEqual({ ...before.chemistry.formalCharges, [file.oxygenId]: 1 });
-      expect(after.canonicalSmiles).not.toBe(before.chemistry.canonicalSmiles);
+      expect(after).toEqual(before.chemistry);
+      const marks = (document: ChemDraftDocument) =>
+        document.pages[0]!.objects.filter(object => object.type === "electron-mark");
+      expect(marks(host.document())).toEqual(marks(before.document));
       expect({ canUndo: host.canUndo(), canRedo: host.canRedo(), dirty: host.dirty() }).toEqual({
         canUndo: before.canUndo, canRedo: before.canRedo, dirty: before.dirty
       });
