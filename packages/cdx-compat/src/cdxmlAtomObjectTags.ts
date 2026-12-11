@@ -26,6 +26,8 @@ export interface ObjectTagNode {
   atomIds: string[];
   /** The source <n> is kept in the ChemDraft document (an abbreviation record), though not shown. */
   kept: boolean;
+  /** The reader imports this node's AS assignment (true for atom elements, false for expanded abbreviation wrappers). */
+  stereoImported: boolean;
 }
 
 /**
@@ -36,7 +38,8 @@ export interface ObjectTagNode {
 const STEREO_TAG_NAMES = new Set(["stereo", "cip"]);
 const STEREO_LABEL = /^\(?\s*([RS])\s*\)?$/;
 
-function isRegeneratedStereoTag(tag: XmlElementView, atom: XmlElementView, text: string): boolean {
+function isRegeneratedStereoTag(tag: XmlElementView, atom: XmlElementView, text: string, stereoImported: boolean): boolean {
+  if (!stereoImported) return false;
   const assignment = atom.attributes.AS?.trim().toUpperCase();
   if (assignment !== "R" && assignment !== "S") return false;
   if (!STEREO_TAG_NAMES.has((tag.attributes.Name ?? "").trim().toLowerCase())) return false;
@@ -47,21 +50,21 @@ function collapse(text: string): string {
   return text.replace(/\s+/g, " ").trim();
 }
 
-function collectTagTexts(parent: XmlElementView, atom: XmlElementView, texts: string[]): void {
+function collectTagTexts(parent: XmlElementView, atom: XmlElementView, texts: string[], stereoImported: boolean): void {
   for (const tag of childElements(parent, "objecttag")) {
     // ChemDraft's own tags are the file envelope, rebuilt on export.
     if (tag.attributes.Name?.startsWith(ChemDraftObjectTagPrefix) !== true) {
       const text = collapse(childElements(tag, "t").map((run) => textContent(run.children)).join(""));
-      if (text && !isRegeneratedStereoTag(tag, atom, text)) texts.push(text);
+      if (text && !isRegeneratedStereoTag(tag, atom, text, stereoImported)) texts.push(text);
     }
-    collectTagTexts(tag, atom, texts);
+    collectTagTexts(tag, atom, texts, stereoImported);
   }
 }
 
 /** The text of each <t> inside the atom's <objecttag> children (nested ones too), one string per tag. */
-export function atomObjectTagTexts(atomElement: XmlElementView): string[] {
+export function atomObjectTagTexts(atomElement: XmlElementView, stereoImported = true): string[] {
   const texts: string[] = [];
-  collectTagTexts(atomElement, atomElement, texts);
+  collectTagTexts(atomElement, atomElement, texts, stereoImported);
   return texts;
 }
 
@@ -93,7 +96,7 @@ function warningFor(
 /** Up to two warnings for the fragment: one for dropped text, one for text kept only in a retained source node. */
 export function atomObjectTagTextWarnings(nodes: readonly ObjectTagNode[], sourceObjectId: string, sourceFormat: string): AtomObjectTagWarning[] {
   const withText = nodes.flatMap((node) => {
-    const texts = atomObjectTagTexts(node.element);
+    const texts = atomObjectTagTexts(node.element, node.stereoImported);
     return texts.length ? [{ ...node, texts }] : [];
   });
   return [false, true].flatMap((kept) => {

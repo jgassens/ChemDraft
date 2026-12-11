@@ -5126,9 +5126,9 @@ function importFragment(
   // An expanded abbreviation's own <n> is checked too.
   const keptSources = new Set(expansion.abbreviations.map((item) => item.source));
   warnings.push(...atomObjectTagTextWarnings([
-    ...atomElements.map((element, atomIndex) => ({ element, cdxmlId: nodeSourceIds[atomIndex], atomIds: [atomIdAt(atomIndex)], kept: keptSources.has(element) })),
+    ...atomElements.map((element, atomIndex) => ({ element, cdxmlId: nodeSourceIds[atomIndex], atomIds: [atomIdAt(atomIndex)], kept: keptSources.has(element), stereoImported: true })),
     ...expansion.abbreviations.filter((item) => item.expanded).map((item) => ({ element: item.source, cdxmlId: item.source.attributes.id ?? "(no id)",
-      atomIds: item.atomNodes.map((node) => atomIdAt(atomElements.indexOf(node))), kept: true }))
+      atomIds: item.atomNodes.map((node) => atomIdAt(atomElements.indexOf(node))), kept: true, stereoImported: false }))
   ], objectId, context.sourceFormat));
   // How warnings name an atom: its own source id, or the abbreviation id that stands for it.
   const cdxmlIdByAtomId = new Map(atoms.map((atom, atomIndex) => [atom.id, nodeSourceIds[atomIndex]]));
