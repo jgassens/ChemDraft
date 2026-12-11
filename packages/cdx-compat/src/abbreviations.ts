@@ -227,11 +227,14 @@ function mergeSourceAtom(copy: CdxElement, generated: CdxElement, atom: Molecule
 function connectionPointDeclarations(sourcePoints: readonly CdxElement[], attached: boolean, label: string,
   warn: (point: CdxElement, reason: string) => void): Record<string, string> {
   const declaring = sourcePoints.filter(point => cdxmlConnectionPointDeclaresAtom(point.attrs));
+  // Only points that have an id can share one; points without an id are not said to.
+  const ids = sourcePoints.flatMap(point => point.attrs.id === undefined ? [] : [point.attrs.id]);
+  const sharedId = new Set(ids).size < ids.length;
   for (const point of declaring) {
     const reason = !attached
-      ? `abbreviation "${label}" no longer attaches to the drawing, so no connection point is written for it.`
+      ? `abbreviation "${label}" does not attach to the drawing, so no connection point is written for it.`
       : sourcePoints.length > 1
-        ? `abbreviation "${label}" has ${sourcePoints.length} source connection points${new Set(sourcePoints.map(p => p.attrs.id)).size < sourcePoints.length ? " sharing an id" : ""}, ` +
+        ? `abbreviation "${label}" has ${sourcePoints.length} source connection points${sharedId ? " sharing an id" : ""}, ` +
           "so which one the written connection point stands for cannot be told."
         : !cdxmlConnectionPointElementNamesAtom(point.attrs)
           ? `its Element "${point.attrs.Element}" names no element, so the declared atom cannot be written on a connection point.`
@@ -361,7 +364,10 @@ export function restoreCdxmlAbbreviations(
     const sourceBody = sourceCopy?.kids.find(child => child.name === "fragment");
     const body = element("fragment", { ...sourceBody?.attrs, id: nextId() }, [...nodes.map(([node]) => node), ...bodyBonds,
       ...(sourceBody?.kids.filter(child => child.name !== "n" && child.name !== "b") ?? [])]);
-    const sourcePoints = sourceBody?.kids.filter(child => child.name === "n" && isCdxmlConnectionPoint(child.attrs)) ?? [];
+    // Read from the source itself, not the clone, so a warning names the id the source file uses
+    // (the clone's ids are freshly generated and appear in neither file).
+    const sourcePoints = source?.source.kids.find(child => child.name === "fragment")?.kids
+      .filter(child => child.name === "n" && isCdxmlConnectionPoint(child.attrs)) ?? [];
     const declared = connectionPointDeclarations(sourcePoints, anchorId !== undefined, group.label, (point, reason) => warnings.push({
       code: "cdxml.connection_point_declaration_not_written", sourceObjectId: point.attrs.id,
       message: `Connection point node ${point.attrs.id ?? "<unnamed>"} declares an atom ` +

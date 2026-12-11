@@ -196,17 +196,17 @@ export function cdxmlNodeOwnLabelText(attributes: Record<string, string>, text: 
  * Everywhere else, a plain node (no NodeType) included, its text is not read: a plain node with
  * Element="Ar" and the text "Ph" is aryl.
  *
- * `text` is the node's <t> text; `insideAbbreviation` is true for a node nested in another node's
- * fragment.
+ * `text` is the node's <t> text. Where a node sits does not matter: only an Unspecified node's
+ * Element is consulted, and an Unspecified node is never a connection point.
  */
 export function cdxmlNodeLabelRead(attributes: Record<string, string>,
-  node: { text: string | undefined; hasFragment: boolean; insideAbbreviation?: boolean }): string | undefined {
+  node: { text: string | undefined; hasFragment: boolean }): string | undefined {
   if (cdxmlNodeIsIsotopicElement(attributes)) return undefined;
   const own = cdxmlNodeOwnLabelText(attributes, node.text);
   if (node.hasFragment) return own;
   if (cdxmlNodeTypeIsLabel(attributes)) return own ?? "*";
   if (own !== undefined && cdxmlNodeTypeIs(attributes, CdxmlNodeType.Unspecified) &&
-    !cdxmlElementReadingIsElement(cdxmlElementReading(attributes, node.insideAbbreviation))) return own;
+    !cdxmlElementReadingIsElement(cdxmlElementReading(attributes))) return own;
   return undefined;
 }
 

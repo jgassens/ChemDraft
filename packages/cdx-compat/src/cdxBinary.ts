@@ -2,7 +2,7 @@
 
 import { CHARSETS, OBJECTS, PROPS } from "./cdxTags";
 import { sha256Hex } from "./sha256";
-import { cdxmlElementLabelIsAcylium, cdxmlElementReading, cdxmlNodeLabelRead, cdxmlNodeOwnLabelText, cdxmlNodeTypeValue, isCdxmlConnectionPoint } from "./cdxmlNodeReading";
+import { cdxmlElementLabelIsAcylium, cdxmlElementReading, cdxmlNodeLabelRead, elementFromCdxmlAtom, cdxmlNodeOwnLabelText, cdxmlNodeTypeValue, isCdxmlConnectionPoint } from "./cdxmlNodeReading";
 import { cdataContent } from "./cdxmlText";
 export interface CdxElement {
   /** `#text` children hold character data interleaved with element children. */
@@ -241,7 +241,7 @@ function prepareCdxTree(root: CdxElement, warn: (warning: CdxWarning) => void): 
       // import reads it, else the Element read as a label. The same rule decides the acylium warning.
       const labelRun = kids.find((kid) => kid.name === "t");
       const hasExpansion = kids.some((kid) => kid.name === "fragment");
-      const ownLabelRead = cdxmlNodeLabelRead(attrs, { text: labelRun ? cdxText(labelRun) : undefined, hasFragment: hasExpansion, insideAbbreviation: insideNode });
+      const ownLabelRead = cdxmlNodeLabelRead(attrs, { text: labelRun ? cdxText(labelRun) : undefined, hasFragment: hasExpansion });
       const ownText = cdxmlNodeOwnLabelText(attrs, labelRun ? cdxText(labelRun) : undefined);
       const label = ownLabelRead ?? reading.text;
       const acyliumLost = ownLabelRead === undefined && cdxmlElementLabelIsAcylium(attrs, insideNode);
@@ -264,8 +264,12 @@ function prepareCdxTree(root: CdxElement, warn: (warning: CdxWarning) => void): 
         used.add(next++);
         kids.push({ name: "t", attrs: { id }, text: "", kids: [{ name: "s", attrs: {}, kids: [], text: label }] });
       }
+      // What the import shows for such a node: the Element as its label, or, where the Element names
+      // no element ("1x"), the unknown atom "*" (`elementFromCdxmlAtom`, as the import reads it).
       const readAs = unreadText !== undefined
-        ? ` Its own text "${unreadText}" is not read by ChemDraft, which reads its Element "${reading.text}" as the label, so "${label}" was written in its place.`
+        ? ` Its own text "${unreadText}" is not read by ChemDraft, which ` + (elementFromCdxmlAtom(reading.text) === undefined
+          ? `imports the node as the unknown atom "*" because its Element "${reading.text}" names no element; "${label}" was written in place of the text.`
+          : `reads its Element "${reading.text}" as the label, so "${label}" was written in its place.`)
         : ownLabelRead === undefined || label === reading.text ? ""
           : ownText === undefined
             ? ` Its Element "${reading.text}" is not read on this node kind, which carries no label text, so it was written as the unknown atom "${label}" it imports as.`
@@ -283,7 +287,7 @@ function prepareCdxTree(root: CdxElement, warn: (warning: CdxWarning) => void): 
         code: "cdx.acylium_label_not_preserved",
         message: `CDX export: node ${attrs.id ?? "0"} has Element "${reading.text}" with charge +1, which ChemDraft reads as the acylium ion. ` +
           `CDX can hold only an atomic number in Element, so the visible CDX layer holds the nickname "${label}" with charge +1, without the acylium reading. ` +
-          `Where the file embeds the ChemDraft document, ChemDraft reopens the acylium ion intact; other readers see actinium, ` +
+          `Where the file embeds the ChemDraft document, ChemDraft reopens the acylium ion intact; other readers receive only that nickname with charge +1 and no atomic number, ` +
           `and ChemDraft opening the file without the embedded document reads a text label "${label}" that is not marked as a group. ` +
           `A CDXML save keeps the acylium reading for ChemDraft without the embedded document.`,
         sourceObjectId: attrs.id

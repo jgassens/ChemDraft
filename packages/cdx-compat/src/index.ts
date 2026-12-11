@@ -86,7 +86,7 @@ import {
   type CdxElement
 } from "./cdxBinary";
 import { abbreviationExpansionIssue, cdxmlAtomChemistry, cdxmlAtomNativeState, cdxmlConnectionPointDeclaresAtom, cdxmlNodeIsIsotopicElement, restoreCdxmlAbbreviations } from "./abbreviations";
-import { cdxmlNodeLabelRead, cdxmlNodeOwnLabelText, cdxmlNodeTypeIsLabel, elementFromCdxmlAtom, isCdxmlConnectionPoint } from "./cdxmlNodeReading";
+import { cdxmlElementReading, cdxmlNodeLabelRead, cdxmlNodeOwnLabelText, cdxmlNodeTypeIsLabel, elementFromCdxmlAtom, isCdxmlConnectionPoint } from "./cdxmlNodeReading";
 import { cdxmlToCssPx, cssPxToCdxml, formatNumber, formatPoint } from "./coordinates";
 import {
   CDXML_FONT_NAME_LIMIT, CDXML_FONT_ENTRY_LIMIT, cdxmlFontEntryChars, cdxmlFontEntryTooLong,
@@ -4820,7 +4820,7 @@ function expandCdxmlAbbreviationNodes(
       // Unspecified node with Element="Ar" keeps its text label, and a plain node with Element="Ar"
       // stays aryl, through a CDX save.
       const literalLabel = cdxmlNodeLabelRead(atomElement.attributes,
-        { text: cdxmlAtomOwnText(atomElement), hasFragment: false, insideAbbreviation: depth > 0 });
+        { text: cdxmlAtomOwnText(atomElement), hasFragment: false });
       if (literalLabel !== undefined) {
         const label = cdxmlAtomLabelText(atomElement);
         literalLabelByNode.set(atomElement, literalLabel);
@@ -4836,12 +4836,27 @@ function expandCdxmlAbbreviationNodes(
       } else if (depth > 0) {
         // Live atoms inside rebuilt superatoms need the same attribute merge as literal nodes.
         abbreviations.push({ source: atomElement, atomNodes: [atomElement], expanded: false, depth });
+      } else {
+        // `cdxmlNodeLabelRead` reads no label of the node's own, so where its Element reads as a label
+        // ("Ar" is aryl) any text of its own ("Ph") is not imported. Say so rather than drop it
+        // quietly (AGENTS.md §7); the CDX writer names the same text under the same rule.
+        const reading = cdxmlElementReading(atomElement.attributes);
+        const ownText = cdxmlAtomLabelText(atomElement);
+        if (reading.kind === "label" && ownText !== undefined && ownText !== reading.text) {
+          warnings.push({
+            code: "cdxml.atom_label_text_not_read",
+            sourceObjectId: nodeId,
+            message: `Node ${nodeId}'s own text "${ownText}" was not imported: ` + (elementFromCdxmlAtom(reading.text) === undefined
+              ? `its Element "${reading.text}" names no element, so the node was imported as the unknown atom (*).`
+              : `the node was imported with its Element "${reading.text}" as the label.`)
+          });
+        }
       }
       continue;
     }
 
     const label = cdxmlNodeLabelRead(atomElement.attributes,
-      { text: cdxmlAtomOwnText(atomElement), hasFragment: true, insideAbbreviation: depth > 0 });
+      { text: cdxmlAtomOwnText(atomElement), hasFragment: true });
     const nestedAtoms = childElements(nested, "n");
     const nestedBonds = childElements(nested, "b");
     const connectionPoints = nestedAtoms.filter((nestedAtom) => isCdxmlConnectionPoint(nestedAtom.attributes));

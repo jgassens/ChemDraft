@@ -121,7 +121,7 @@ describe("connection-point declarations the export cannot carry", () => {
     expect(pointsOf(tree(saved.contents)).map((point) => point.attrs.Isotope)).toEqual([undefined]);
   });
 
-  it("warns when the group no longer attaches to the drawing", () => {
+  it("warns when the group does not attach to the drawing", () => {
     const source = page(`
       <n id="9" p="0 0" NodeType="Nickname"><t><s>OMe</s></t><fragment id="19">
         <n id="20" p="0 0" Element="8"/><n id="21" p="10 0"/>
@@ -133,7 +133,7 @@ describe("connection-point declarations the export cannot carry", () => {
     expect(codes(opened)).toContain("cdxml.connection_point_atom_not_drawn");
     const saved = exportDocumentToCdxml(opened.document!, { embedNativePayload: false });
     expect(notWritten(saved)).toEqual([expect.objectContaining({
-      message: expect.stringContaining('abbreviation "OMe" no longer attaches to the drawing')
+      message: expect.stringContaining('abbreviation "OMe" does not attach to the drawing')
     })]);
     expect(pointsOf(tree(saved.contents))).toEqual([]);
   });
@@ -220,7 +220,8 @@ describe("cdx.acylium_label_not_preserved wording", () => {
     const saved = exportDocumentToCdx(openChemDraftPayload(source).document!, { embedNativePayload: true });
     const message = saved.warnings.find((warning) => warning.code === "cdx.acylium_label_not_preserved")?.message;
     expect(message).toContain("Where the file embeds the ChemDraft document, ChemDraft reopens the acylium ion intact");
-    expect(message).toContain("other readers see actinium");
+    expect(message).toContain("other readers receive only that nickname with charge +1 and no atomic number");
+    expect(message).not.toContain("actinium");
     expect(message).not.toContain("Save as CDXML to keep it");
     expect(chemistry(importCdx(saved.bytes)).atoms).toEqual(["Ac(1){literal}{group}"]);
   });

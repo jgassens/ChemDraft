@@ -70,16 +70,18 @@ drawn attachments are preserved, but the file does not supply an explicit chemic
 other readers. Whether a node's own text (else its `GenericNickname`) or its `Element` is its label is
 one rule, `cdxmlNodeLabelRead`, shared by the import, the CDX writer's label choice and the acylium
 warning below: a plain node (no `NodeType`) with `Element="Ar"` and the text `Ph` is aryl, so CDX
-writes `Ar` and the warning names the text that was not read.
+writes `Ar` and the warning names the text that was not read. On import,
+`cdxml.atom_label_text_not_read` names such a node and the text it did not import (a node whose
+`Element` names no element, such as `1x`, imports as the unknown atom `*`).
 `cdx.acylium_label_not_preserved` names a node whose `Element="Ac"` with charge +1 ChemDraft reads as
 the acylium ion. CDX holds only an atomic number in `Element`, so the visible CDX layer holds the
 nickname `Ac` with charge +1: where the file embeds the ChemDraft document, ChemDraft reopens the
-acylium ion intact; other readers see actinium, and ChemDraft opening the file without the embedded
-document reads an ungrouped text label. A CDXML save keeps the reading for ChemDraft.
+acylium ion intact; other readers receive only that nickname with charge +1 and no atomic number,
+and ChemDraft opening the file without the embedded document reads an ungrouped text label. A CDXML save keeps the reading for ChemDraft.
 A rebuilt expanded abbreviation carries its source connection point's declared atom (`Element`,
 `Isotope`, `Charge`, `Radical`) only from its one source connection point, when the `Element` names an
 atom; otherwise (an `Element` naming no element, several connection points or a shared id, or a group
-that no longer attaches) `cdxml.connection_point_declaration_not_written` names the declaration that
+that does not attach) `cdxml.connection_point_declaration_not_written` names the declaration that
 was not written. A connection point inside a node is never written to CDX as a nickname. A nameless unexpanded node imports as an unknown atom with a warning, never carbon.
 Text-only `Unspecified` nodes also retain their literal label, charge and source annotations on
 visible export, without creating superatom records. Nested `AnonymousAlternativeGroup` and
