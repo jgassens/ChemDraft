@@ -399,9 +399,12 @@ export const STRUCTURE43_SMILES = String.raw`CCN1/C(=C\C=C\C=C\C=C\C2=[N+](C3=C(
 export const STEREO_SMILES = String.raw`C[C@@H](O)[C@H](Cl)/C=C/C`;
 export const STEREO_PULL_FRAMES = 8;
 // How far the oxygen's pull runs, as a multiple of the way from its seed to its mirror image.
-// 1 ends at the mirror image. If a release native's stereo golden then fails no frame of the app's
+// 1 ends at the mirror image. Measured with the stereo scan on all four CI hosts (Linux x86_64,
+// Apple-silicon macOS, Intel macOS, Windows): reach 1 never inverts the stereocenter; reach 2 first
+// inverts at drag frame 5; reach 3 at frame 3; reach 4 at frame 1. Reach 2 is the smallest that
+// inverts on every host. If a release native's stereo golden then fails no frame of the app's
 // stereo check, lengthen the pull here, rewrite the inputs and re-record every golden.
-export const STEREO_PULL_REACH = 1;
+export const STEREO_PULL_REACH = 2;
 const SESSION = "engine3d-session-1";
 
 /** Write the seven input files under scripts/fixtures/engine3d-conformance/inputs/. */
