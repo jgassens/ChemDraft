@@ -230,27 +230,6 @@ std::vector<std::string> jsonStringArrayValue(const std::string& json, const std
   return values;
 }
 
-unsigned int jsonUIntValue(const std::string& json, const std::string& key, unsigned int fallback) {
-  const std::string needle = "\"" + key + "\"";
-  const std::size_t keyPos = json.find(needle);
-  if (keyPos == std::string::npos) {
-    return fallback;
-  }
-  const std::size_t colon = json.find(':', keyPos + needle.size());
-  if (colon == std::string::npos) {
-    return fallback;
-  }
-  const std::size_t start = json.find_first_of("0123456789", colon + 1);
-  if (start == std::string::npos) {
-    return fallback;
-  }
-  const std::size_t end = json.find_first_not_of("0123456789", start);
-  const std::string raw = json.substr(start, end == std::string::npos ? std::string::npos : end - start);
-  char* parsedEnd = nullptr;
-  const unsigned long value = std::strtoul(raw.c_str(), &parsedEnd, 10);
-  return parsedEnd == raw.c_str() ? fallback : static_cast<unsigned int>(value);
-}
-
 double jsonDoubleValue(const std::string& json, const std::string& key, double fallback) {
   const std::string needle = "\"" + key + "\"";
   const std::size_t keyPos = json.find(needle);
@@ -1771,18 +1750,17 @@ ForceFieldReport annealedSettle(
 // stream, and takeDiagnostics() hands them the timing text.
 class Engine3dSession {
 public:
-  Engine3dSession() {
-    timingEnabled = engine3dEnvFlagEnabled("CHEMDRAFT_ENGINE3D_TIMING");
-    annealSettleEnabled = engine3dEnvFlagEnabled("CHEMDRAFT_ENGINE3D_ANNEAL_SETTLE");
-    // Continuous constrained drag is the product default: preserving FIRE optimizer state across
-    // updateDrag frames gives the buttery Avogadro-like elastic motion. CHEMDRAFT_ENGINE3D_CONTINUOUS_DRAG=0
-    // restores the legacy per-frame cold-reset for debugging/benchmarking. Annealed settle stays
-    // opt-in (default off) pending the visual release-jump acceptance.
-    continuousDragEnabled = engine3dEnvFlagEnabled("CHEMDRAFT_ENGINE3D_CONTINUOUS_DRAG", true);
+  // Continuous constrained drag is the product default: preserving FIRE optimizer state across
+  // updateDrag frames gives the buttery Avogadro-like elastic motion. CHEMDRAFT_ENGINE3D_CONTINUOUS_DRAG=0
+  // restores the legacy per-frame cold-reset for debugging/benchmarking. Annealed settle stays
+  // opt-in (default off) pending the visual release-jump acceptance.
+  Engine3dSession()
+      : activeSession("engine3d-session-1"),
+        timingEnabled(engine3dEnvFlagEnabled("CHEMDRAFT_ENGINE3D_TIMING")),
+        annealSettleEnabled(engine3dEnvFlagEnabled("CHEMDRAFT_ENGINE3D_ANNEAL_SETTLE")),
+        continuousDragEnabled(engine3dEnvFlagEnabled("CHEMDRAFT_ENGINE3D_CONTINUOUS_DRAG", true)),
+        forceField(mechanics.lastReport()) {
     mechanics.setForceFieldReuseEnabled(!engine3dEnvFlagEnabled("CHEMDRAFT_ENGINE3D_NO_REUSE"));
-    forceField = mechanics.lastReport();
-    draggedAtomIndex = -1;
-    activeSession = "engine3d-session-1";
   }
 
   // Handles one request line, writing each output line to `out` (and each timing line to
@@ -1833,7 +1811,6 @@ public:
       addDeterministicDepthJitter(coordinates);
       restBondLengths = bondLengths(coordinates, bonds);
       dragReferenceCoordinates.clear();
-      draggedAtomIndex = atomIds.empty() ? -1 : 0;
       mechanics.reset();
       forceField = mechanics.lastReport();
       activeSession = session;
@@ -1866,12 +1843,11 @@ public:
       emitEvent(out, id, session, "heartbeat");
     } else if (type == "beginDrag") {
       const std::string atomId = jsonStringValue(line, "atomId");
-      draggedAtomIndex = atomIndexForId(atomIds, atomId);
+      const int draggedAtomIndex = atomIndexForId(atomIds, atomId);
       if (draggedAtomIndex < 0) {
         emitError(out, id, session, "Unknown dragged atom id.");
         return;
       }
-      draggedAtomTarget = coordinates[static_cast<std::size_t>(draggedAtomIndex)];
       mechanics.resetOptimizer();
       dragReferenceCoordinates = coordinates;
       emitOk(out, id, session, "{\"draggedAtomId\":\"" + jsonEscape(atomId) + "\"}");
@@ -1886,7 +1862,7 @@ public:
         emitError(out, id, session, "Unknown dragged atom id.");
         return;
       }
-      draggedAtomIndex = requestedDragIndex;
+      const int draggedAtomIndex = requestedDragIndex;
       const Coordinate target = targetCoordinateFromRequest(
           line,
           coordinates[static_cast<std::size_t>(draggedAtomIndex)]);
@@ -1903,7 +1879,6 @@ public:
           2.05,
           2.55);
       const Coordinate constrainedTarget = coordinates[static_cast<std::size_t>(draggedAtomIndex)];
-      draggedAtomTarget = constrainedTarget;
       ++coordinateRevision;
       if (mechanics.usesAvogadro()) {
         // Continuous mode: preserve optimizer state (FIRE momentum) across updates so the
@@ -1957,7 +1932,7 @@ public:
         emitError(out, id, session, "Unknown dragged atom id.");
         return;
       }
-      draggedAtomIndex = requestedDragIndex;
+      const int draggedAtomIndex = requestedDragIndex;
       clampDraggedAtomToBondReach(
           coordinates,
           bonds,
@@ -2067,10 +2042,9 @@ public:
   // Handles one request line and returns the complete lines it printed, each ending in "\n"
   // (empty when it printed none). Timing lines collect for takeDiagnostics().
   std::string handle(const std::string& line) {
-    output_.str(std::string());
-    output_.clear();
-    handle(line, output_, diagnostics_);
-    return output_.str();
+    std::ostringstream output;
+    handle(line, output, diagnostics_);
+    return output.str();
   }
 
   // Returns the timing text written since the last call and clears it.
@@ -2093,14 +2067,11 @@ private:
   std::vector<int> formalCharges;
   std::vector<double> restBondLengths;
   AvogadroMechanics mechanics;
-  bool timingEnabled = false;
-  bool annealSettleEnabled = false;
-  bool continuousDragEnabled = true;
+  const bool timingEnabled;
+  const bool annealSettleEnabled;
+  const bool continuousDragEnabled;
   ForceFieldReport forceField;
-  int draggedAtomIndex = -1;
   std::vector<Coordinate> dragReferenceCoordinates;
-  Coordinate draggedAtomTarget{0.0, 0.0, 0.0};
-  std::ostringstream output_;
   std::ostringstream diagnostics_;
 };
 

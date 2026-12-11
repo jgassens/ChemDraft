@@ -47,7 +47,6 @@ jobs:
           cmake --version
 
       - name: Fetch the pinned 3D sidecar sources
-        id: sources
         working-directory: native/avogadro3d-sidecar
         run: |
           set -euo pipefail
@@ -69,8 +68,6 @@ jobs:
           [ "$(git -C _deps/eigen rev-parse HEAD)" = "$eigen" ] || { echo "::error::Eigen is not at $eigen (3.4.0)."; exit 1; }
           test -f _deps/eigen/Eigen/Core || { echo '::error::Eigen 3.4.0 checkout has no Eigen/Core.'; exit 1; }
           echo "avogadrolibs $commit; Eigen 3.4.0 $(git -C _deps/eigen rev-parse HEAD)"
-          echo "avogadrolibs=$commit" >> "$GITHUB_OUTPUT"
-          echo "eigen=$eigen" >> "$GITHUB_OUTPUT"
 
       - name: Build the x86_64 Linux 3D helper
         working-directory: native/avogadro3d-sidecar
@@ -165,19 +162,36 @@ jobs:
               for (const entry of arrivals) console.log(`${(entry.at - t0).toFixed(1)} ms  ${entry.eventType}${entry.reason ? ` (${entry.reason})` : ""}`);
               process.stderr.write(stderr);
               const timing = /\[engine3d-timing\] phase=initial-relax ms=([0-9.]+)/.exec(stderr);
-              const ready = arrivals.find((entry) => entry.eventType === "ready");
+              // Each of createSession's first three lines must arrive, in this order, and each must
+              // lead the initial-relax line by at least half the relaxation: a helper that buffers
+              // any of them until the relaxation ends fails here.
+              const early = [
+                { label: "the createSession response", entry: arrivals.find((entry) => entry.eventType === "ok") },
+                { label: "ready", entry: arrivals.find((entry) => entry.eventType === "ready") },
+                { label: "embed", entry: arrivals.find((entry) => entry.eventType === "coordinatesChanged" && entry.reason === "embed") }
+              ];
               const relaxed = arrivals.find((entry) => entry.eventType === "coordinatesChanged" && entry.reason === "initial-relax");
               const failures = [];
               if (code !== 0) failures.push(`the helper exited with ${code}`);
               if (!timing) failures.push("stderr has no initial-relax timing line");
-              if (!ready) failures.push("stdout has no ready event");
+              for (const { label, entry } of early) if (!entry) failures.push(`stdout has no ${label} line`);
               if (!relaxed) failures.push("stdout has no initial-relax coordinatesChanged event");
-              if (timing && ready && relaxed) {
+              if (relaxed && early.every(({ entry }) => entry)) {
+                const order = [...early.map(({ entry }) => entry), relaxed].map((entry) => arrivals.indexOf(entry));
+                if (!order.every((index, position) => position === 0 || order[position - 1] < index)) {
+                  failures.push(`createSession lines arrived out of order (response, ready, embed, initial-relax at positions ${order.join(", ")})`);
+                }
+              }
+              if (timing && relaxed) {
                 const relaxMs = Number(timing[1]);
-                const gap = relaxed.at - ready.at;
-                console.log(`initial-relax took ${relaxMs} ms; ready arrived ${gap.toFixed(1)} ms before the initial-relax line`);
+                console.log(`initial-relax took ${relaxMs} ms`);
                 if (relaxMs < 50) failures.push(`initial-relax took ${relaxMs} ms, under 50 ms: enlarge the molecule`);
-                if (gap < relaxMs / 2) failures.push(`ready arrived only ${gap.toFixed(1)} ms before the initial-relax line, under half of ${relaxMs} ms`);
+                for (const { label, entry } of early) {
+                  if (!entry) continue;
+                  const gap = relaxed.at - entry.at;
+                  console.log(`${label} arrived ${gap.toFixed(1)} ms before the initial-relax line`);
+                  if (gap < relaxMs / 2) failures.push(`${label} arrived only ${gap.toFixed(1)} ms before the initial-relax line, under half of ${relaxMs} ms`);
+                }
               }
               for (const failure of failures) console.error(`::error::${failure}`);
               process.exit(failures.length ? 1 : 0);
