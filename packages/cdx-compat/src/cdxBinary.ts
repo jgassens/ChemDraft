@@ -172,6 +172,9 @@ function validProperty(p: Prop | undefined, b: Uint8Array, little: boolean, attr
   }
 }
 
+/** The text an element holds, its own and its descendants', as the CDXML import's textContent reads it. */
+const cdxText = (x: CdxElement): string => x.text + x.kids.map(cdxText).join("");
+
 // CDXML permits symbolic IDs and this package's textual Element labels. CDX needs numeric IDs
 // and an atomic number in Element; a label belongs on a nickname node, with its existing bonds.
 // NodeType and Element are read by `cdxmlNodeReading`, the same functions the CDXML import uses,
@@ -230,11 +233,14 @@ function prepareCdxTree(root: CdxElement, warn: (warning: CdxWarning) => void): 
       attrs.Element = "1";
       attrs.Isotope = String(reading.isotope);
     } else if (reading?.kind === "label") {
-      const label = reading.text;
+      // The label the CDXML import reads (cdxmlAtomLabelText): the node's text, else its
+      // GenericNickname, and only then the Element read as a label.
+      const labelRun = kids.find((kid) => kid.name === "t");
+      const label = (labelRun ? cdxText(labelRun).trim() : "") || attrs.GenericNickname?.trim() || reading.text;
       delete attrs.Element;
       const hasExpansion = kids.some((kid) => kid.name === "fragment");
       attrs.NodeType = hasExpansion ? attrs.NodeType ?? "Nickname" : "GenericNickname";
-      if (!hasExpansion) attrs.GenericNickname = label;
+      if (!hasExpansion && !attrs.GenericNickname?.trim()) attrs.GenericNickname = label;
       if (!kids.some((kid) => kid.name === "t")) {
         if (++count > MAX_OBJECTS) throw new Error(`CDX export failed: object count exceeds ${MAX_OBJECTS}`);
         while (used.has(next)) next++;
@@ -244,7 +250,8 @@ function prepareCdxTree(root: CdxElement, warn: (warning: CdxWarning) => void): 
       }
       if (!hasExpansion) warn({
         code: "cdx.atom_label_unexpanded",
-        message: `CDX export: label "${label}" on node ${attrs.id ?? "0"} was preserved as a generic nickname with its existing bonds; no expanded atom graph is encoded for this label.`,
+        message: `CDX export: label "${label}" on node ${attrs.id ?? "0"} was preserved as a generic nickname with its existing bonds; no expanded atom graph is encoded for this label.` +
+          (label === reading.text ? "" : ` Its Element "${reading.text}" is read as a label, not an element, and was not written; the node's own label "${label}" was kept.`),
         sourceObjectId: attrs.id
       });
     }

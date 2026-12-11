@@ -236,6 +236,35 @@ describe("an Unspecified node whose Element is also a group label", () => {
     expect(await chemistry(reopened)).toEqual(await chemistry(openChemDraftPayload(unspecified(element))));
   });
 
+  // No <t>: the import reads the label from GenericNickname, so the writer must keep it.
+  const nicknamed = (element: string) => page(
+    `<n id="5" p="0 0" NodeType="Unspecified" Element="${element}" GenericNickname="Ph"/><n id="6" p="10 0" Element="17"/><b id="7" B="5" E="6" Order="1"/>`);
+
+  it.each(["Ar", "Ac", "Pr", "Ts"])("imports Element=\"%s\" with GenericNickname Ph and no text as the label Ph", async (element) => {
+    expect((await chemistry(openChemDraftPayload(nicknamed(element)))).atoms).toEqual(["Cl", "Ph{literal}"]);
+  });
+
+  it.each(["Ar", "Ac", "Pr", "Ts"])("writes Element=\"%s\" with GenericNickname Ph and no text to CDX as the import reads it", async (element) => {
+    const warnings: CdxWarning[] = [];
+    const bytes = writeCdx(tree(nicknamed(element)), warnings);
+    const written = nodes(readCdx(bytes)).find((node) => node.attrs.id === "5");
+    expect(written?.attrs).toMatchObject({ NodeType: "GenericNickname", GenericNickname: "Ph" });
+    expect(written?.attrs.Element).toBeUndefined();
+    const message = warnings.find((warning) => warning.code === "cdx.atom_label_unexpanded")?.message;
+    expect(message).toContain('label "Ph" on node 5');
+    expect(message).toContain(`Its Element "${element}" is read as a label, not an element, and was not written; the node's own label "Ph" was kept.`);
+    expect(message).not.toContain(`label "${element}"`);
+    expect(await chemistry(importCdx(bytes))).toEqual(await chemistry(openChemDraftPayload(nicknamed(element))));
+  });
+
+  it("names only the Element label when the node has no label of its own", () => {
+    const warnings: CdxWarning[] = [];
+    writeCdx(tree(page('<n id="5" p="0 0" Element="Ar"/><n id="6" p="10 0" Element="17"/><b id="7" B="5" E="6" Order="1"/>')), warnings);
+    const message = warnings.find((warning) => warning.code === "cdx.atom_label_unexpanded")?.message;
+    expect(message).toContain('label "Ar" on node 5');
+    expect(message).not.toContain("was not written");
+  });
+
   it("still imports an Unspecified node that names an element as that element", async () => {
     const imported = await chemistry(openChemDraftPayload(unspecified("8")));
     expect(imported.atoms).toEqual(["Cl", "O"]);
