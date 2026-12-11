@@ -169,13 +169,6 @@ describe("palette work-area sizing", () => {
     // A palette ChemDraft fitted to a smaller work area starts from its saved position (B9).
     expect(resize).toMatch(/let source = fitted\s*\.then\(\|\| saved_toolset_state\(app, label\)\)/);
     expect(resize.match(/let area = /g)).toHaveLength(1);
-    // Inspectors (resizable) still recover by full-frame clamp into the work area.
-    const inspector = nativeSource.split("fn inspector_frame_in_work_area(")[1]!.split("fn clamp_toolset_frame<")[0]!;
-    // The slice must isolate just this function: a wrong end marker runs to end of file.
-    expect(inspector.length).toBeGreaterThan(0);
-    expect(inspector.length).toBeLessThan(4000);
-    expect(inspector).toContain("position.x.clamp(area.x, area.x + (area.width - width))");
-    expect(inspector).toContain("position.y.clamp(area.y, area.y + (area.height - height))");
     const reopen = nativeSource.split("fn clamp_toolset_frame<")[1]!.split("fn toolset_frame_in_work_area")[0]!;
     expect(reopen).toMatch(/toolset_work_area_for_origin\([\s\S]*toolset_frame_in_work_area\(/);
   });

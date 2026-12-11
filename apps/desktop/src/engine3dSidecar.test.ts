@@ -25,10 +25,12 @@ import {
   initialEngine3dCoordsFromMolecule2d,
   openEngine3dWorkspaceSession,
   reduceEngine3dSidecarOutput,
+  setEngine3dTransportForTesting,
   type Engine3dSidecarSessionOutput,
   type Engine3dSidecarStatus,
   type Engine3dWorkspaceSessionState
 } from "./engine3dSidecar";
+import { createEngine3dTestTransport, type Engine3dTestTransport } from "./engine3dTestTransport";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("./rdkitWasmLoader", () => ({ registerRdkitWasmLoader: vi.fn() }));
@@ -351,7 +353,7 @@ describe("3D Workspace seeding", () => {
       Object.assign(workerPort, { postMessage }) as unknown as Worker
     )!;
     const refineSeed = vi.spyOn(conformerClient, "refineWorkspaceSeed").mockImplementation(worker.refineWorkspaceSeed);
-    const received = mockWorkspaceSeedEcho();
+    const { received, transport } = mockWorkspaceSeedEcho();
     try {
       const input = createEngine3dSessionInputFromMolecule({
         ...molecule,
@@ -366,6 +368,7 @@ describe("3D Workspace seeding", () => {
       expect(request.kind).toBe("refine-workspace-seed");
       if (failure === "timeout") {
         await vi.advanceTimersByTimeAsync(2_999);
+        expect(transport.calls).toEqual([]);
         expect(invoke).not.toHaveBeenCalled();
         await vi.advanceTimersByTimeAsync(1);
         expect(postMessage).toHaveBeenLastCalledWith({ kind: "cancel", id: request.id });
@@ -385,6 +388,7 @@ describe("3D Workspace seeding", () => {
       expect(vi.getTimerCount()).toBe(0);
     } finally {
       refineSeed.mockRestore();
+      setEngine3dTransportForTesting();
       vi.mocked(invoke).mockReset();
       vi.useRealTimers();
     }
@@ -424,7 +428,7 @@ describe("3D Workspace seeding", () => {
         });
       });
 
-      const received = mockWorkspaceSeedEcho();
+      const { received } = mockWorkspaceSeedEcho();
       const open = (coords: Float64Array) => openEngine3dWorkspaceSession({
         input: createEngine3dSessionInputFromMolecule(molecule, {
           coords3dByAtomId: Object.fromEntries(ids.map((id, i) => [id, {
@@ -449,6 +453,7 @@ describe("3D Workspace seeding", () => {
     } finally {
       vi.unstubAllGlobals();
       refineSeed.mockRestore();
+      setEngine3dTransportForTesting();
       vi.mocked(invoke).mockReset();
       resetRdkitForTesting();
     }
@@ -456,11 +461,11 @@ describe("3D Workspace seeding", () => {
 });
 
 /** Echo the startup request through the protocol without a platform-specific binary. */
-function mockWorkspaceSeedEcho(): Engine3DSessionInput[] {
+function mockWorkspaceSeedEcho(): { received: Engine3DSessionInput[]; transport: Engine3dTestTransport } {
   const received: Engine3DSessionInput[] = [];
-  vi.mocked(invoke).mockImplementation(async (command, args) => {
-    expect(command).toBe("engine3d_sidecar_start_session");
-    const request = JSON.parse((args as { lines: string[] }).lines[0]) as Engine3DCreateSessionRequest;
+  const transport = createEngine3dTestTransport((createSession, call) => {
+    expect(call.kind).toBe("start");
+    const request = createSession as Engine3DCreateSessionRequest;
     received.push(request.input);
     const frame: Engine3DEvent = {
       protocolVersion: Engine3DProtocolVersion,
@@ -471,9 +476,10 @@ function mockWorkspaceSeedEcho(): Engine3DSessionInput[] {
       reason: "initial-relax",
       coords3dByAtomId: request.input.coords3dByAtomId
     };
-    return output([formatEngine3DMessage(frame)]);
-  });
-  return received;
+    return [formatEngine3DMessage(frame)];
+  }, { processSessionId: () => "process_1" });
+  setEngine3dTransportForTesting(transport);
+  return { received, transport };
 }
 
 const PORPHINE = "C1=CC2=NC1=CC3=CC=C(N3)C=C4C=CC(=N4)C=C5C=CC(=C2)N5";

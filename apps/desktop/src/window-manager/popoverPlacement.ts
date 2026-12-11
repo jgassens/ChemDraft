@@ -125,6 +125,25 @@ export function popoverLogicalSize(
 }
 
 /**
+ * How many whole CSS pixels of a row that starts at the window's content left are on screen: from
+ * the content's left to the work area's right edge. `windowLeft` is the window's outer left and
+ * `workArea` its monitor's work area, both in the same native logical space; `contentLeft` is the
+ * row's CSS offset from the outer left; `factor` is native logical units per CSS pixel
+ * (`cssToNativeLogicalFactor`). Never negative; `undefined` when an input is not a finite number or
+ * the factor is not positive. A fixed toolbar keeps its natural width past the edge (owner decision,
+ * 1.2.3); this caps only a row inside it, such as the customize bar, so its far end stays reachable.
+ */
+export function onScreenRowWidth(
+  windowLeft: number,
+  contentLeft: number,
+  workArea: PlacementBounds,
+  factor: number
+): number | undefined {
+  if (![windowLeft, contentLeft, workArea.right].every(Number.isFinite) || !finitePositive(factor)) return undefined;
+  return Math.max(0, Math.floor((workArea.right - windowLeft) / factor - contentLeft));
+}
+
+/**
  * One axis: keep the preferred start when the whole visible extent fits; past the far edge, flip to
  * the other side of the anchor when that fits; otherwise clamp into the area. A visible extent at
  * least as large as the area is pinned to its start edge (the content keeps its own scrolling),
