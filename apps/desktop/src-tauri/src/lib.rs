@@ -1428,6 +1428,11 @@ struct MainWindowGeometry {
 /// Logical points of title bar that must remain on a monitor for the window to stay grabbable.
 const MAIN_WINDOW_TITLE_GRAB_PT: f64 = 22.0;
 
+/// The document window's content size on first launch, in logical points (also tauri.conf.json).
+const DOCUMENT_WINDOW_DEFAULT_CONTENT: (f64, f64) = (1280.0, 820.0);
+/// The document window's minimum content size, in logical points (also tauri.conf.json).
+const DOCUMENT_WINDOW_MIN_CONTENT: (f64, f64) = (900.0, 640.0);
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(target_os = "linux")]
@@ -2450,7 +2455,7 @@ fn ensure_main_window_visible<R: Runtime>(app: &tauri::AppHandle<R>) -> Result<(
                     errors,
                 ),
                 MainWindowFrameAction::Center => {
-                    errors.record("center", window.center());
+                    center_main_window(&window, None, errors, "center");
                     false
                 }
             }
@@ -2945,8 +2950,11 @@ fn create_main_window<R: Runtime>(
 
     let window = WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::App("/".into()))
         .title(&title)
-        .inner_size(1280.0, 820.0)
-        .min_inner_size(900.0, 640.0)
+        .inner_size(
+            DOCUMENT_WINDOW_DEFAULT_CONTENT.0,
+            DOCUMENT_WINDOW_DEFAULT_CONTENT.1,
+        )
+        .min_inner_size(DOCUMENT_WINDOW_MIN_CONTENT.0, DOCUMENT_WINDOW_MIN_CONTENT.1)
         .resizable(true)
         .accept_first_mouse(true)
         // Match the config window: ensure_main_window_visible places it before revealing it.
@@ -3903,8 +3911,12 @@ fn close_toolset_window(
     // decides both the position saved and whether a reopen starts from it, even if the pin
     // expires while the close runs.
     let now = std::time::Instant::now();
-    let pinned = window.as_ref().is_some_and(|window| {
-        palette_map_pin::with_pins(|pins| pins.target(window.label(), now)).is_some()
+    // `late_clamp`: no live pin, but a held late clamp (palette_map_pin::MovedDecision::LateClamp).
+    let (pinned, late_clamp) = window.as_ref().map_or((false, false), |window| {
+        palette_map_pin::with_pins(|pins| {
+            let pinned = pins.keeps_position(window.label(), now);
+            (pinned, pinned && pins.target(window.label(), now).is_none())
+        })
     });
     let mut closed_at = None;
     if let Some(window) = window.as_ref().filter(|_| !fitted) {
@@ -3914,9 +3926,21 @@ fn close_toolset_window(
         // A palette closed this way and reopened starts from that pin too, not from the clamp
         // its hidden window may still sit at (palette_map_pin::MapPins::take_closed_pin).
         let native = webview.window();
-        let position = visible_toolset_physical_position(&native).and_then(|live| {
-            palette_position_to_keep_at(&native, Some((live.x, live.y)), pinned, now)
-        });
+        // Visibility and transient state are read once: only a shown palette reads its position.
+        let position = if toolset_frame_is_shown(&native) {
+            match native.outer_position() {
+                Ok(live) => {
+                    palette_position_to_keep_at(&native, Some((live.x, live.y)), pinned, now)
+                }
+                // A shown palette holding a late clamp whose position cannot be read keeps its
+                // saved overhang, and a reopen starts from it: the unread frame may well be the
+                // clamp.
+                Err(_) if late_clamp => palette_position_to_keep_at(&native, None, pinned, now),
+                Err(_) => None,
+            }
+        } else {
+            None
+        };
         closed_at = position;
         if let Some((x, y)) = position {
             let position = tauri::PhysicalPosition::new(x, y);
@@ -7079,7 +7103,8 @@ async fn open_toolset_popover(
         window
             .set_title(toolset_popover_title(&label, &kind))
             .map_err(|error| error.to_string())?;
-        set_window_global_logical_position(&window, x, y)?;
+        let owner_scale = monitor_query::popover_owner_scale(&app, &toolset_id);
+        set_window_global_logical_position(&window, x, y, owner_scale)?;
         return Ok(());
     }
 
@@ -7208,7 +7233,8 @@ fn build_toolset_popover_window(
     // can nudge the frame, and builder-time positioning has proven less trustworthy than an
     // explicit post-build LogicalPosition set (first opens landed away from the anchor).
     // Prewarm builds pass (0, 0), where this is harmless — the warm open repositions.
-    set_window_global_logical_position(&window, position.0, position.1)?;
+    let owner_scale = monitor_query::popover_owner_scale(app, toolset_id);
+    set_window_global_logical_position(&window, position.0, position.1, owner_scale)?;
     Ok(())
 }
 
@@ -7466,7 +7492,12 @@ fn show_toolset_tooltip_window(
     // Placing and showing in one command halves the tooltip's IPC round trips (it used to be
     // monitor query → set size → set position → show, all strictly sequential).
     if let (Some(x), Some(y)) = (x, y) {
-        set_window_global_logical_position(&window, x, y)?;
+        // The anchor was measured in the source palette: its scale picks the monitor, as in the
+        // tooltip's work-area query, not the monitor the tooltip was last shown on.
+        let owner_scale = source_toolset_id
+            .as_deref()
+            .and_then(|id| monitor_query::popover_owner_scale(&app, id));
+        set_window_global_logical_position(&window, x, y, owner_scale)?;
     }
     #[cfg(windows)]
     {
@@ -7791,87 +7822,30 @@ fn hide_toolset_tooltip<R: Runtime>(app: &tauri::AppHandle<R>) -> Result<(), Str
     window.hide().map_err(|error| error.to_string())
 }
 
-/// A monitor's frame in physical pixels plus its scale factor.
-#[derive(Clone, Copy, Debug)]
-struct MonitorFrame {
-    x: f64,
-    y: f64,
-    width: f64,
-    height: f64,
-    scale: f64,
-}
-
-/// Convert a point in ChemDraft's "global logical" space — each monitor's logical frame is its
-/// physical frame divided by ITS scale factor, the space `window_logical_position` and
-/// `monitorLogicalBoundsAt` report in — to physical pixels, using the scale of the monitor that
-/// contains the point. Tauri's `set_position(LogicalPosition)` converts with the moving window's
-/// OWN current scale instead, so on mixed-DPI setups (e.g. a 150% display beside a 100% one) a
-/// popover or tooltip anchored to a palette on one monitor landed hundreds of pixels away on the
-/// other. On a single scale factor both conversions agree.
+/// Move `window` to the point (x, y) in ChemDraft's global logical space, converted to physical
+/// pixels with the monitor that contains it (`monitor_query::global_logical_to_physical`).
+/// Tauri's `set_position(LogicalPosition)` converts with the moving window's OWN current scale, so
+/// on mixed-DPI setups (e.g. a 150% display beside a 100% one) a popover or tooltip anchored to a
+/// palette on one monitor landed hundreds of pixels away on the other. On a single scale factor
+/// every conversion agrees.
 ///
-/// This space is not one-to-one: a higher-scale display to the right of (or below) a lower-scale
-/// one has a logical frame that starts inside its neighbour's (a 200% display at physical x = 1920
-/// spans logical 960..2880 beside a 100% primary's 0..1920). When several monitors contain the
-/// point, the one at `current_scale` (the moving window's own) wins, so a palette dragged within
-/// the overlap stays on its display instead of jumping; otherwise the first match. A point on no
-/// monitor uses `current_scale`.
-fn global_logical_to_physical(
-    monitors: &[MonitorFrame],
-    x: f64,
-    y: f64,
-    current_scale: f64,
-) -> (f64, f64) {
-    let effective_scale = |monitor: &MonitorFrame| {
-        if monitor.scale > 0.0 {
-            monitor.scale
-        } else {
-            1.0
-        }
-    };
-    let containing = monitors
-        .iter()
-        .filter(|monitor| {
-            let scale = effective_scale(monitor);
-            let left = monitor.x / scale;
-            let top = monitor.y / scale;
-            x >= left
-                && x < left + monitor.width / scale
-                && y >= top
-                && y < top + monitor.height / scale
-        })
-        .map(effective_scale)
-        .collect::<Vec<_>>();
-    let scale = containing
-        .iter()
-        .copied()
-        .find(|scale| (scale - current_scale).abs() < f64::EPSILON)
-        .or_else(|| containing.first().copied())
-        .unwrap_or(current_scale);
-    (x * scale, y * scale)
-}
-
+/// Where mixed-scale monitors overlap in that space, `measuring_scale` picks the monitor: the
+/// scale of the window the point was measured in (a popover's or tooltip's owner, the same scale
+/// its work-area query used). Without one, the moving window's own scale, for windows that
+/// measure their own position.
 fn set_window_global_logical_position<R: Runtime>(
     window: &tauri::WebviewWindow<R>,
     x: f64,
     y: f64,
+    measuring_scale: Option<f64>,
 ) -> Result<(), String> {
     // On native Wayland the compositor positions transient toplevels.
     if utility_window::uses_native_wayland(window.app_handle())? {
         return Ok(());
     }
-    let monitors = monitor_query::available_monitors(window.app_handle())
-        .unwrap_or_default()
-        .iter()
-        .map(|monitor| MonitorFrame {
-            x: monitor.position().x as f64,
-            y: monitor.position().y as f64,
-            width: monitor.size().width as f64,
-            height: monitor.size().height as f64,
-            scale: monitor.scale_factor(),
-        })
-        .collect::<Vec<_>>();
-    let current_scale = window.scale_factor().unwrap_or(1.0);
-    let (physical_x, physical_y) = global_logical_to_physical(&monitors, x, y, current_scale);
+    let measuring_scale = measuring_scale.unwrap_or_else(|| window.scale_factor().unwrap_or(1.0));
+    let (physical_x, physical_y) =
+        monitor_query::global_logical_to_physical(window.app_handle(), x, y, measuring_scale);
     let position =
         tauri::PhysicalPosition::new(physical_x.round() as i32, physical_y.round() as i32);
     if is_plugin_panel_window_label(window.label()) || window.label().starts_with("toolset-") {
@@ -7888,15 +7862,23 @@ fn set_window_global_logical_position<R: Runtime>(
 }
 
 /// Move the calling window to a point in global logical coordinates (see
-/// [`global_logical_to_physical`]). Replaces the JS `setPosition(new LogicalPosition(...))`, which
-/// converted with the window's own scale factor.
+/// [`set_window_global_logical_position`]). Replaces the JS `setPosition(new LogicalPosition(...))`,
+/// which converted with the window's own scale factor. A toolset popover passes its `toolset_id`:
+/// its position was measured in its owner window, whose scale picks the monitor, as in its
+/// work-area query. The id counts only from that toolset's own popover window; any other caller
+/// converts with its own scale.
 #[tauri::command]
 fn set_current_window_global_position(
     window: tauri::WebviewWindow,
     x: f64,
     y: f64,
+    toolset_id: Option<String>,
 ) -> Result<(), String> {
-    set_window_global_logical_position(&window, x, y)
+    let measuring_scale = toolset_id
+        .as_deref()
+        .filter(|id| window.label() == toolset_popover_window_label(id))
+        .and_then(|id| monitor_query::popover_owner_scale(window.app_handle(), id));
+    set_window_global_logical_position(&window, x, y, measuring_scale)
 }
 
 /// Constrain the live frame after the inspector webview observes a move or work-area change.
@@ -12961,13 +12943,18 @@ fn inspector_frame_in_work_area(
     size: (f64, f64),
     area: ScreenRect,
 ) -> (ToolsetWindowPosition, f64, f64) {
-    let width = size.0.min(area.width);
-    let height = size.1.min(area.height);
-    let position = ToolsetWindowPosition {
-        x: position.x.clamp(area.x, area.x + (area.width - width)),
-        y: position.y.clamp(area.y, area.y + (area.height - height)),
-    };
-    (position, width, height)
+    let frame = ScreenRect::new(position.x, position.y, size.0, size.1);
+    match panel_window_frame::fit_frame_in_work_area(frame, area, (0.0, 0.0)) {
+        Some(fitted) => (
+            ToolsetWindowPosition {
+                x: fitted.x,
+                y: fitted.y,
+            },
+            fitted.width,
+            fitted.height,
+        ),
+        None => (position, size.0, size.1),
+    }
 }
 
 /// Pull a palette back onto an attached monitor. Scrolling inspectors need the full viewport
@@ -13586,6 +13573,12 @@ fn visible_toolset_physical_position<R: Runtime>(
     window.outer_position().ok()
 }
 
+/// Whether a toolset's frame is visible and not transient ([`toolset_frame_is_transient`]): the
+/// frame [`visible_toolset_physical_position`] reads, whether or not the read then succeeds.
+fn toolset_frame_is_shown<R: Runtime>(window: &tauri::Window<R>) -> bool {
+    window.is_visible().unwrap_or(false) && !toolset_frame_is_transient(window.app_handle(), window)
+}
+
 /// Whether restoring utilities after a dialog runs the full-frame fit on a toolset window.
 /// Resizable inspectors always do, as they did before palettes got the grip-rail-only test; a
 /// palette does only when ChemDraft fitted its frame earlier or its grip rail can no longer be
@@ -13702,7 +13695,7 @@ fn palette_position_to_keep<R: Runtime>(
     live: Option<(i32, i32)>,
 ) -> Option<(i32, i32)> {
     let now = std::time::Instant::now();
-    let pinned = palette_map_pin::with_pins(|pins| pins.target(window.label(), now)).is_some();
+    let pinned = palette_map_pin::with_pins(|pins| pins.keeps_position(window.label(), now));
     palette_position_to_keep_at(window, live, pinned, now)
 }
 
@@ -13883,40 +13876,59 @@ fn pin_palette_for_map<R: Runtime>(
 /// map's (palette_map_pin::MapPins::mark_dialog_restore); a grip-rail drag ends it first. A pin whose title strip can no longer be grabbed on the current
 /// monitors is dropped rather than restored, so the usual handling keeps the palette reachable.
 /// Unpinned palettes, and every palette off Linux X11, report false.
+///
+/// After the hold, a Moved event at the predicted clamp of a pin that expired by itself is a late
+/// clamp (palette_map_pin::MovedDecision::LateClamp): it reports true, so the position is not
+/// saved, but the palette is not moved back; later reports of that same clamp are not saved
+/// either. Any other Moved event after the expiry is handled as usual, and logged.
 fn palette_moved_by_map<R: Runtime>(window: &tauri::Window<R>) -> bool {
     let label = window.label();
     let now = std::time::Instant::now();
-    if palette_map_pin::with_pins(|pins| pins.target(label, now)).is_none() {
-        // A Moved event just after a pin expired by itself is handled as usual and may be saved:
-        // log it, so a window manager placement that came too late shows in the log. Only Linux
-        // X11 pins palettes.
-        let expired = if cfg!(target_os = "linux") && palette_frame_log_enabled() {
-            palette_map_pin::with_pins(|pins| pins.expired_pin(label, now))
-        } else {
-            None
-        };
-        if let Some((pin, ago)) = expired {
-            let moved =
-                visible_toolset_physical_position(window).map(|position| (position.x, position.y));
-            palette_frame_log(format_args!(
-                "map label={label} path=after-pin-expired moved={moved:?} pin={pin:?} \
-                 expired-ago={ago:?} handled-as-usual"
-            ));
-        }
+    let pinned = palette_map_pin::with_pins(|pins| pins.target(label, now)).is_some();
+    // With no live pin, a pin that expired by itself (or a late clamp it holds) is the only reason
+    // to judge the event. Only Linux X11 pins palettes, so elsewhere this is `None`.
+    let expired = if pinned {
+        None
+    } else {
+        palette_map_pin::with_pins(|pins| pins.expired_pin(label, now))
+    };
+    if !pinned && expired.is_none() {
         return false;
     }
     let Some(position) = visible_toolset_physical_position(window) else {
         return false;
     };
     let position = (position.x, position.y);
-    let Some(frame) = PalettePinFrame::read(window) else {
-        return false;
+    let decision = match PalettePinFrame::read(window) {
+        Some(frame) => frame.judge(|layout| {
+            palette_map_pin::with_pins(|pins| pins.moved(label, position, layout, now))
+        }),
+        None if pinned => return false,
+        // Only a late clamp already held is judged without a frame, by its coordinates alone.
+        None => palette_map_pin::with_pins(|pins| pins.moved_without_frame(label, position, now)),
     };
-    let decision = frame.judge(|layout| {
-        palette_map_pin::with_pins(|pins| pins.moved(label, position, layout, now))
-    });
     match decision {
-        palette_map_pin::MovedDecision::Unpinned => false,
+        palette_map_pin::MovedDecision::Unpinned => {
+            // A Moved event just after a pin expired by itself that is not its late clamp is
+            // handled as usual and may be saved: log it, so a window manager placement that was
+            // not recognized shows in the log.
+            if let Some((pin, ago)) = expired {
+                palette_frame_log(format_args!(
+                    "map label={label} path=after-pin-expired moved={position:?} pin={pin:?} \
+                     expired-ago={ago:?} handled-as-usual"
+                ));
+            }
+            false
+        }
+        palette_map_pin::MovedDecision::LateClamp(pin) => {
+            if let Some((_, ago)) = expired {
+                palette_frame_log(format_args!(
+                    "map label={label} path=after-pin-expired moved={position:?} pin={pin:?} \
+                     expired-ago={ago:?} not-saved late-clamp"
+                ));
+            }
+            true
+        }
         palette_map_pin::MovedDecision::AtPin => {
             palette_frame_log(format_args!(
                 "map label={label} path=window-manager at={position:?} at-pin"
@@ -14310,20 +14322,31 @@ fn restore_main_window_geometry<R: Runtime>(
     for step in main_window_restore_steps(reachable, geometry.maximized) {
         match step {
             MainWindowRestoreStep::Frame => {
+                // The saved frame fitted to its monitor's work area (macOS and Windows); as saved
+                // when it cannot be fitted.
+                let frame =
+                    fitted_main_window_frame(window, Some(geometry), Some(geometry)).unwrap_or(
+                        ScreenRect::new(geometry.x, geometry.y, geometry.width, geometry.height),
+                    );
                 let positioned = errors.record(
                     "restore position",
-                    window.set_position(tauri::LogicalPosition::new(geometry.x, geometry.y)),
+                    window.set_position(tauri::LogicalPosition::new(frame.x, frame.y)),
                 );
                 let sized = errors.record(
                     "restore size",
-                    window.set_size(tauri::LogicalSize::new(geometry.width, geometry.height)),
+                    window.set_size(tauri::LogicalSize::new(frame.width, frame.height)),
                 );
                 if positioned.is_none() || sized.is_none() {
-                    errors.record("center after restore failure", window.center());
+                    center_main_window(
+                        window,
+                        Some(geometry),
+                        errors,
+                        "center after restore failure",
+                    );
                 }
             }
             MainWindowRestoreStep::Center => {
-                errors.record("center saved frame", window.center());
+                center_main_window(window, Some(geometry), errors, "center saved frame");
             }
             MainWindowRestoreStep::Maximize => return true,
         }
@@ -14345,25 +14368,112 @@ fn main_window_geometry_reachable<R: Runtime>(
     if monitors.is_empty() {
         return true;
     }
-    monitors.iter().any(|monitor| {
-        let scale_factor = monitor.scale_factor();
-        let scale_factor = if scale_factor.is_finite() && scale_factor > 0.0 {
-            scale_factor
-        } else {
-            1.0
-        };
-        let position = monitor.position();
-        let size = monitor.size();
-        let min_x = position.x as f64 / scale_factor;
-        let min_y = position.y as f64 / scale_factor;
-        title_bar_reachable_in_monitor(
-            geometry,
-            min_x,
-            min_y,
-            min_x + size.width as f64 / scale_factor,
-            min_y + size.height as f64 / scale_factor,
-        )
-    })
+    monitors
+        .iter()
+        .any(|monitor| main_window_title_on_monitor(monitor, geometry))
+}
+
+/// Whether the saved frame's title-bar strip lies on `monitor`'s whole bounds, in that monitor's
+/// own logical space.
+fn main_window_title_on_monitor(monitor: &tauri::Monitor, geometry: &MainWindowGeometry) -> bool {
+    let scale_factor = monitor.scale_factor();
+    let scale_factor = if scale_factor.is_finite() && scale_factor > 0.0 {
+        scale_factor
+    } else {
+        1.0
+    };
+    let position = monitor.position();
+    let size = monitor.size();
+    let min_x = position.x as f64 / scale_factor;
+    let min_y = position.y as f64 / scale_factor;
+    title_bar_reachable_in_monitor(
+        geometry,
+        min_x,
+        min_y,
+        min_x + size.width as f64 / scale_factor,
+        min_y + size.height as f64 / scale_factor,
+    )
+}
+
+/// The monitor the document window is placed on: the one whose whole bounds hold the saved title
+/// bar (the sibling of [`main_window_geometry_reachable`]), else the window's current monitor, else
+/// the primary. Never chosen by the window's own current scale.
+#[cfg(not(target_os = "linux"))]
+fn main_window_target_monitor<R: Runtime>(
+    window: &tauri::WebviewWindow<R>,
+    geometry: Option<&MainWindowGeometry>,
+) -> Option<tauri::Monitor> {
+    let saved = geometry.and_then(|geometry| {
+        monitor_query::available_monitors(window.app_handle())
+            .ok()?
+            .into_iter()
+            .find(|monitor| main_window_title_on_monitor(monitor, geometry))
+    });
+    saved
+        .or_else(|| monitor_query::current_monitor(window).ok().flatten())
+        .or_else(|| {
+            monitor_query::primary_monitor(window.app_handle())
+                .ok()
+                .flatten()
+        })
+}
+
+/// The document window's normal frame (outer top-left and content size, logical points) fitted to
+/// its monitor's work area by `panel_window_frame::document_window_frame`: `frame`, or the default
+/// size centered when `None`. `monitor_hint` is the saved frame that picks the monitor. `None` when
+/// no monitor can be read or the frame cannot be fitted; the caller then places it as before.
+#[cfg(not(target_os = "linux"))]
+fn fitted_main_window_frame<R: Runtime>(
+    window: &tauri::WebviewWindow<R>,
+    frame: Option<&MainWindowGeometry>,
+    monitor_hint: Option<&MainWindowGeometry>,
+) -> Option<ScreenRect> {
+    let monitor = main_window_target_monitor(window, monitor_hint)?;
+    let insets = monitor_query::window_visible_frame(window)
+        .map(monitor_query::VisibleFrameInsets::sides)
+        .unwrap_or((0.0, 0.0, 0.0, 0.0));
+    panel_window_frame::document_window_frame(
+        frame.map(|frame| ScreenRect::new(frame.x, frame.y, frame.width, frame.height)),
+        DOCUMENT_WINDOW_DEFAULT_CONTENT,
+        DOCUMENT_WINDOW_MIN_CONTENT,
+        insets,
+        monitor_logical_work_area(&monitor),
+    )
+}
+
+/// Linux keeps the frame as saved and the window manager's centering.
+#[cfg(target_os = "linux")]
+fn fitted_main_window_frame<R: Runtime>(
+    _window: &tauri::WebviewWindow<R>,
+    _frame: Option<&MainWindowGeometry>,
+    _monitor_hint: Option<&MainWindowGeometry>,
+) -> Option<ScreenRect> {
+    None
+}
+
+/// Center the document window: on macOS and Windows the default size fitted to the work area of
+/// the monitor `monitor_hint` (a saved frame) picks; `window.center()` on Linux, without a readable
+/// monitor, or when placing the fitted frame fails. `step` names it in the setup errors.
+fn center_main_window<R: Runtime>(
+    window: &tauri::WebviewWindow<R>,
+    monitor_hint: Option<&MainWindowGeometry>,
+    errors: &mut main_window_placement::SetupErrors,
+    step: &str,
+) {
+    if let Some(frame) = fitted_main_window_frame(window, None, monitor_hint) {
+        let positioned = errors.record(
+            step,
+            window.set_position(tauri::LogicalPosition::new(frame.x, frame.y)),
+        );
+        let sized = errors.record(
+            step,
+            window.set_size(tauri::LogicalSize::new(frame.width, frame.height)),
+        );
+        if positioned.is_some() && sized.is_some() {
+            return;
+        }
+    }
+    errors.record(step, window.center());
 }
 
 fn title_bar_reachable_in_monitor(
@@ -15915,81 +16025,6 @@ mod tests {
         assert!(rects_overlap((0, 0, 100, 100), (50, 50, 150, 150)));
         assert!(!rects_overlap((0, 0, 100, 100), (100, 0, 200, 100)));
         assert!(!rects_overlap((0, 0, 100, 100), (200, 200, 300, 300)));
-    }
-
-    #[test]
-    fn global_logical_points_convert_with_their_monitors_scale() {
-        // 150% laptop at the origin (logical 0..1920); 100% display to its right from physical
-        // x = 2880 (logical 2880..4800). The logical frames do not overlap.
-        let disjoint = [
-            MonitorFrame {
-                x: 0.0,
-                y: 0.0,
-                width: 2880.0,
-                height: 1800.0,
-                scale: 1.5,
-            },
-            MonitorFrame {
-                x: 2880.0,
-                y: 0.0,
-                width: 1920.0,
-                height: 1080.0,
-                scale: 1.0,
-            },
-        ];
-        // The window's own scale does not matter once only one monitor contains the point.
-        assert_eq!(
-            global_logical_to_physical(&disjoint, 1000.0, 100.0, 1.0),
-            (1500.0, 150.0)
-        );
-        assert_eq!(
-            global_logical_to_physical(&disjoint, 3000.0, 100.0, 1.5),
-            (3000.0, 100.0)
-        );
-
-        // 100% primary at the origin; 200% display to its right from physical x = 1920, whose
-        // logical frame (960..2880) overlaps the primary's (0..1920).
-        let monitors = [
-            MonitorFrame {
-                x: 0.0,
-                y: 0.0,
-                width: 1920.0,
-                height: 1080.0,
-                scale: 1.0,
-            },
-            MonitorFrame {
-                x: 1920.0,
-                y: 0.0,
-                width: 3840.0,
-                height: 2160.0,
-                scale: 2.0,
-            },
-        ];
-        // Inside the overlap the moving window's own display wins: a palette at physical
-        // x = 2400 on the 200% display reports logical 1200 and must stay there...
-        assert_eq!(
-            global_logical_to_physical(&monitors, 1200.0, 100.0, 2.0),
-            (2400.0, 200.0)
-        );
-        // ...while a window on the primary at logical 1200 stays on the primary.
-        assert_eq!(
-            global_logical_to_physical(&monitors, 1200.0, 100.0, 1.0),
-            (1200.0, 100.0)
-        );
-        // Outside the overlap only one monitor contains the point, whatever the window's scale.
-        assert_eq!(
-            global_logical_to_physical(&monitors, 500.0, 100.0, 2.0),
-            (500.0, 100.0)
-        );
-        assert_eq!(
-            global_logical_to_physical(&monitors, 2400.0, 100.0, 1.0),
-            (4800.0, 200.0)
-        );
-        // Off every monitor: the fallback scale.
-        assert_eq!(
-            global_logical_to_physical(&monitors, -50.0, -50.0, 1.5),
-            (-75.0, -75.0)
-        );
     }
 
     #[test]
