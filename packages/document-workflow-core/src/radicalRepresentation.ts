@@ -11,7 +11,7 @@ import {
 } from "@chemdraft/chem-core";
 import { parseMolfileGraph } from "@chemdraft/clipboard-adapter";
 import type { ExportWarning } from "@chemdraft/export-engine";
-import { planNativeRadicalDots } from "@chemdraft/layout-engine";
+import { planNativeRadicalDots, radicalDotOverlapsAtomText } from "@chemdraft/layout-engine";
 import { moleculeSmiles, type ComputeStructureIdentifiers } from "./moleculeSmiles";
 import { phase4Timestamp } from "./shared";
 
@@ -87,7 +87,13 @@ export function promoteImpliedHydrogenRadicals(atoms: readonly MoleculeAtom[], b
   });
 }
 
-/** Supply editable marks for the part of each atom's radical count the page does not carry yet. */
+/**
+ * Supply editable marks for the part of each atom's radical count the page does not carry yet. Each
+ * dot sits at its default spot beside its own atom and is never moved to avoid text. After placement,
+ * every dot is checked once against the point and drawn label box of every atom of every molecule on
+ * the page (this molecule at its current coordinates included); a dot that overlaps one stays where it
+ * is and gets a warning naming its atom. Crowding never refuses a valid structure.
+ */
 export function radicalDotMarksForMolecule(
   page: DocumentPage,
   molecule: MoleculeObject,
@@ -99,16 +105,11 @@ export function radicalDotMarksForMolecule(
   if (plans.length === 0) return { marks, warnings };
   const ids = new Set(page.objects.map(object => object.id));
   ids.add(molecule.id);
+  // Every molecule on the page, with this one at the coordinates its dots were planned for.
+  const pageMolecules = [molecule, ...page.objects.filter((object): object is MoleculeObject =>
+    object.type === "molecule" && object.id !== molecule.id)];
   for (const plan of plans) {
     const atom = molecule.atoms[plan.atomIndex]!;
-    if (plan.coversAtomIndex !== undefined) {
-      const other = molecule.atoms[plan.coversAtomIndex];
-      throw new RadicalRepresentationError(
-        `Radical dot ${plan.ordinal} of atom ${plan.atomIndex + 1} (${atom.element}) cannot be placed without covering ` +
-        `atom ${plan.coversAtomIndex + 1} (${other?.element ?? "?"}) or its label, where it would read as that atom's radical; ` +
-        "ChemDraft refuses rather than draw it on the wrong atom."
-      );
-    }
     if (plan.crowded) {
       warnings.push(`No spot on the page clears the other marks for radical dot ${plan.ordinal} of atom ${plan.atomIndex + 1} (${atom.element}), ` +
         "so the dot overlaps another mark near the atom; the radical is kept and the dot stays anchored to that atom.");
@@ -124,6 +125,9 @@ export function radicalDotMarksForMolecule(
       warnings.push(`No free spot was found beside atom ${plan.atomIndex + 1} (${atom.element}) for its radical dot, ` +
         "so the dot was placed at a default position next to the atom and may overlap its label or bonds; the radical is kept.");
     }
+    if (radicalDotOverlapsAtomText(plan, pageMolecules)) {
+      warnings.push(radicalDotOverlapWarning(atom.element, plan.atomIndex, plan.ordinal));
+    }
     let id = `${molecule.id}_${atom.id}_radical_${plan.ordinal}`;
     while (ids.has(id)) id += "_";
     ids.add(id);
@@ -136,6 +140,12 @@ export function radicalDotMarksForMolecule(
     });
   }
   return { marks, warnings };
+}
+
+/** The warning for a radical dot that overlaps an atom point or atom label on the page, naming its atom (S1). */
+export function radicalDotOverlapWarning(element: string, atomIndex: number, ordinal: number): string {
+  return `Radical dot on ${element}${atomIndex + 1} may overlap nearby text (dot ${ordinal} of that atom covers an atom or ` +
+    "an atom label on the page); the dot was not moved, the radical is kept and the dot stays anchored to that atom.";
 }
 
 /** The compatibility code a radical dot placed at its default position records on its molecule. */

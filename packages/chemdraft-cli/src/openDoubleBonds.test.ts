@@ -19,7 +19,7 @@ describe.each(["rdkit", "ocl"] as const)("%s SMILES/native storage", (engine) =>
     const smiles = engine === "rdkit" ? "CC=CC/C=C/C[C@H](F)Cl" : "CC=CC/C=C/CC(F)Cl";
     if (engine === "ocl") {
       await expect(depictSmilesInWorker("CC=CC/C=C/C[C@H](F)Cl", () => undefined, { standardOnly: true, rdkitLoadFailure: "test fallback" }))
-        .rejects.toThrow("cannot check bracket atom 8 ([C@H]) for radicals");
+        .rejects.toThrow('cannot check the bracket "[C@H]" at character 12 for radicals');
     }
     const depicted = await depictSmilesInWorker(smiles, () => undefined, {
       standardOnly: true,
