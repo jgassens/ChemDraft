@@ -5,7 +5,7 @@ import { applyPatches } from "@chemdraft/chem-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createNativeArtLineGraphicObject, createNativeSingleBondMolecule, createPhase4Document, groupSelectedDocumentObjects, selectDocumentObjects } from "./documentWorkflow";
 import { CommandRegistry } from "@chemdraft/plugin-host";
-import { getAssistantHistoryPort } from "./assistant/historyPort";
+import { getAssistantHistoryPort, guardWithWriteBase } from "./assistant/historyPort";
 import { setReactionArrowConditions } from "@chemdraft/document-workflow-core";
 import { MainWindow } from "./MainWindow";
 import { saveCompoundLayoutSettings } from "./compoundLayoutSettings";
@@ -132,7 +132,7 @@ it("keeps existing conditions painted and attached with browser authoring remove
   const port = getAssistantHistoryPort();
   const { moveDocumentObjects, normalizeCommittedDocument } = await import("./documentWorkflow");
   await act(async () => port.push("initial", port.read("initial")!, normalizeCommittedDocument(
-    moveDocumentObjects(port.read("initial")!, [id], 20, 30)), "Move arrow"));
+    moveDocumentObjects(port.read("initial")!, [id], 20, 30)), "Move arrow", guardWithWriteBase(port.writeBase!("initial"))));
   const after = snapshot().pages[0].objects.find(object => object.id === label.id)!;
   expect(after.x).toBeCloseTo(label.x + 20);
   expect(after.y).toBeCloseTo(label.y + 30);

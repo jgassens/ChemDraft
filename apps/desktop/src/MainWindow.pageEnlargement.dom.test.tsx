@@ -8,7 +8,7 @@ import { depictSmiles2D } from "@chemdraft/ocl-adapter";
 import { AssistantCapabilityPermissions } from "@chemdraft/plugin-api";
 import { MainWindow } from "./MainWindow";
 import { toggleBracketRepeatUnit } from "./bracketCommands";
-import { getAssistantHistoryPort } from "./assistant/historyPort";
+import { getAssistantHistoryPort, guardWithWriteBase } from "./assistant/historyPort";
 import { getAssistantTransactions } from "./assistant/assistantTransaction";
 import { createSelectionClipboardPayload, insertNativeTemplateMolecule, serializeSelectionClipboardPayload, setDocumentCustomPageSize, insertNativeTextObject, insertTableIntoDocument } from "./documentWorkflow";
 import { setNativePromptProvider, type NativePromptOptions } from "./nativePrompt";
@@ -345,7 +345,10 @@ describe.each(["macos", "windows"] as const)("mounted page commits on %s", platf
     const replacement = replaced.pages[0].objects.filter(object => object.type === "bracket");
     expect(replacement.map(({ id, pairId, side }) => ({ id, pairId, side })))
       .toEqual(originals.map(({ id, pairId, side }) => ({ id, pairId, side })));
-    await act(async () => { getAssistantHistoryPort().push("initial", before, replaced, "Replace brackets"); });
+    await act(async () => {
+      const port = getAssistantHistoryPort();
+      port.push("initial", before, replaced, "Replace brackets", guardWithWriteBase(port.writeBase!("initial")));
+    });
     await act(async () => {
       if (pageFit) {
         answer("keep");
@@ -401,7 +404,10 @@ describe.each(["macos", "windows"] as const)("mounted page commits on %s", platf
         const replacement = applyPatches(redrawn, originals.map(glyph => ({ op: "updateObject", objectId: glyph.id,
           changes: { containedObjectIds: glyph.containedObjectIds, crossingBondIds: glyph.crossingBondIds } })));
         expect(replacement.pages[0].objects).toEqual(before.pages[0].objects);
-        await act(async () => getAssistantHistoryPort().push("initial", before, replacement, "Redraw repeat unit"));
+        await act(async () => {
+          const port = getAssistantHistoryPort();
+          port.push("initial", before, replacement, "Redraw repeat unit", guardWithWriteBase(port.writeBase!("initial")));
+        });
       }
       const beforeAccept = current();
       if (needsFit) {
@@ -825,7 +831,10 @@ describe.each(["macos", "windows"] as const)("mounted page commits on %s", platf
     expect(current()).toEqual(before);
     expect(runtime.host.listProposedPatches("pending")).toHaveLength(1);
     const external = setDocumentCustomPageSize(before, { width: 80, height: 80, unit: "css-px" });
-    await act(async () => { getAssistantHistoryPort().push("initial", before, external, "External edit"); });
+    await act(async () => {
+      const port = getAssistantHistoryPort();
+      port.push("initial", before, external, "External edit", guardWithWriteBase(port.writeBase!("initial")));
+    });
     await act(async () => { answer("enlarge"); });
     expect(current()).toEqual(external);
     expect(runtime.host.listProposedPatches("pending")).toHaveLength(1);

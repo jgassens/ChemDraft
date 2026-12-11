@@ -13,7 +13,7 @@ import { ensureRdkit, generateSmiles2DMolfile, setRdkitModuleLoader } from "../.
 import { depictSmiles2D } from "@chemdraft/ocl-adapter";
 import { applyChargeToolAtPoint, createNativeArtLineGraphicObject, normalizeCommittedDocument } from "./documentWorkflow";
 import * as workflow from "./documentWorkflow";
-import { getAssistantHistoryPort } from "./assistant/historyPort";
+import { getAssistantHistoryPort, guardWithWriteBase } from "./assistant/historyPort";
 import { getAssistantTransactions } from "./assistant/assistantTransaction";
 import { buildMoveObjects, inspectMolecule } from "./assistant/writeBuilder";
 import { testContext } from "./assistant/tools/testContext";
@@ -743,7 +743,7 @@ describe("plugin direct writes through mounted desktop normalization", () => {
     await act(async () => {
       const pending = invoke();
       await Promise.race([started.promise, pending]);
-      port.push("initial", before, moved, "Move molecule");
+      port.push("initial", before, moved, "Move molecule", guardWithWriteBase(port.writeBase!("initial")));
       resume.resolve();
       await expect(pending).rejects.toThrow(/drawing changed while refreshing stored chemistry/i);
     });
@@ -940,7 +940,8 @@ describe("plugin direct writes through mounted desktop normalization", () => {
             // entry, so command routing would otherwise choose push before reaching this guard.
             await act(async () => {
               expect(() => port.amend("initial", applyPatch(before, patch.patch), "Insert charge",
-                final => assertPluginDocumentWriteScope(before, final, ProposedDocumentPatchSchema.parse(patch), [])))
+                guardWithWriteBase(port.writeBase!("initial"),
+                  final => assertPluginDocumentWriteScope(before, final, ProposedDocumentPatchSchema.parse(patch), []))))
                 .toThrow(/Plugin write refused:.*formal charge/);
             });
           } else {
@@ -1943,7 +1944,8 @@ describe("MainWindow canvas overlays", () => {
         const initial = port.read("initial")!;
         const text = testContext().text;
         await act(async () => {
-          port.push("initial", initial, applyPatch(initial, { op: "addObject", pageId: initial.pages[0]!.id, object: text }), "Test text");
+          port.push("initial", initial, applyPatch(initial, { op: "addObject", pageId: initial.pages[0]!.id, object: text }), "Test text",
+            guardWithWriteBase(port.writeBase!("initial")));
           window.dispatchEvent(new CustomEvent(DOM_COMMAND_EVENT, { detail: { commandId } }));
         });
         expect(container.querySelector("[data-active-tool]")?.getAttribute("data-active-tool")).toBe(commandId);
@@ -2143,7 +2145,8 @@ describe("MainWindow canvas overlays", () => {
       submit.mockImplementationOnce(async () => {
         port.push("initial", before, applyPatch(before, { op: "addObject", pageId: before.pages[0]!.id,
           object: { id: "assistant_caption", type: "text", x: 50, y: 50, width: 100, height: 20,
-            rotation: 0, style: {}, text: "Assistant result", spans: [] } }), "Assistant result");
+            rotation: 0, style: {}, text: "Assistant result", spans: [] } }), "Assistant result",
+          guardWithWriteBase(port.writeBase!("initial")));
       });
       await typeAtFocus("Draw");
       await send();
