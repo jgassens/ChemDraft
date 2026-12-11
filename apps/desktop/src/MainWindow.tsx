@@ -14331,8 +14331,9 @@ export function MainWindow({
         setStatus(message);
         return { ok: true, message };
       } catch (caught) {
-        // A label edit that opened while the accept was prepared is reported as the label refusal, whatever
-        // ended it (the final check, the stale-document check, verification): the host's one mapping.
+        // A label edit that opened while the accept was prepared is reported as the label refusal only for a
+        // stale or verification failure while the label editor is open; every other error keeps its own
+        // message: the host's one mapping.
         const error = host.labelEditWriteFailure(pluginName, caught);
         const refusal = chemistryRefusalOf(error);
         if (refusal) console.warn(refusal.detail);

@@ -3154,7 +3154,8 @@ export class PluginHost {
     const plugin = this.requireRegisteredPlugin(pluginId).manifest;
     let committed: ChemDraftDocument | undefined;
     // The host's write path may wait, read, plan, verify and ask about page space before its final check
-    // (`admit`). A label edit that opened meanwhile is reported as the label refusal, whatever ended it.
+    // (`admit`). A label edit that opened meanwhile is reported as the label refusal only when the failure
+    // is a stale or verification failure while the label editor is open; every other error keeps its own message.
     let receipt: Awaited<ReturnType<typeof apply>>;
     try {
       receipt = await apply({
