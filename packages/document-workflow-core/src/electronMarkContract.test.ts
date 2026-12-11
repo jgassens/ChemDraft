@@ -141,6 +141,9 @@ describe("portable electron-mark fixture", () => {
 describe("raw anchor and contribution contract", () => {
   it.each(angles)("keeps raw-coordinate cases fixed at %s°", angle => {
     const { A, B } = rawHost(angle);
+    // A stored frame rotation pins every atom-linked mark to its stored link (the stored link wins).
+    // Used to pin non-explicit charge re-matching on turned molecules (rot-pin 2026-12-11).
+    const turned = angle !== 0;
     const cases: { id: string; mark: ElectronMarkObject; owner: typeof o | typeof c | undefined }[] = [
       { id: "explicit-point", mark: mark("explicit-point", { x: 240, y: 200 }, { atomAssociation: "explicit" }), owner: undefined },
       { id: "explicit-live-o", mark: mark("explicit-live-o", { x: 160, y: 200 }, {
@@ -148,10 +151,10 @@ describe("raw anchor and contribution contract", () => {
       { id: "plain-o-near-o", mark: mark("plain-o-near-o", { x: 230, y: 201 }, {
         anchor: { kind: "atom", objectId: "A", atomId: "o" } }), owner: o },
       { id: "plain-o-at-c", mark: mark("plain-o-at-c", { x: 160, y: 200 }, {
-        anchor: { kind: "atom", objectId: "A", atomId: "o" } }), owner: c },
+        anchor: { kind: "atom", objectId: "A", atomId: "o" } }), owner: turned ? o : c },
       { id: "plain-point-at-c", mark: mark("plain-point-at-c", { x: 160, y: 200 }), owner: c },
       { id: "far", mark: mark("far", { x: 600, y: 500 }, {
-        anchor: { kind: "atom", objectId: "A", atomId: "o" } }), owner: undefined },
+        anchor: { kind: "atom", objectId: "A", atomId: "o" } }), owner: turned ? o : undefined },
       { id: "dangling", mark: mark("dangling", { x: 160, y: 200 }, {
         anchor: { kind: "atom", objectId: "A", atomId: "missing" }, atomAssociation: "explicit" }), owner: c }
     ];
@@ -161,7 +164,9 @@ describe("raw anchor and contribution contract", () => {
       expect(result.anchorByMarkId.has(item.id), item.id).toBe(true);
       expect(result.anchorByMarkId.get(item.id), item.id).toEqual(item.owner);
     }
-    expect(result.assignedChargeByAtomKey).toStrictEqual(new Map([[oKey, -2], [cKey, -3]]));
+    // Unturned: O holds explicit-live-o and plain-o-near-o; C holds plain-o-at-c, plain-point-at-c and dangling.
+    // Turned: plain-o-at-c and far stay on their stored link O, so O holds four and C two.
+    expect(result.assignedChargeByAtomKey).toStrictEqual(new Map(turned ? [[oKey, -4], [cKey, -2]] : [[oKey, -2], [cKey, -3]]));
     expect(result.assignedRadicalsByAtomKey).toStrictEqual(new Map([[oKey, 0], [cKey, 0]]));
   });
 

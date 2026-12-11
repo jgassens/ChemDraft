@@ -2502,22 +2502,29 @@ const OLD_FILE_DISTANCES: Record<ElectronMarkAngle, { o: number; c: number }> = 
   0: { o: 4.472136, c: 84.023806 }, 37: { o: 28.724439, c: 79.087967 },
   90: { o: 60.827625, c: 58.137767 }, 180: { o: 84.023806, c: 4.472136 }
 };
+/**
+ * The committed owner of the omitted-flag sign: its stored link O at every frame (the stored link wins on a
+ * turned molecule). Used to pin non-explicit charge re-matching on turned molecules (rot-pin 2026-12-11):
+ * no owner at 37° and 90°, C at 180°.
+ */
 const OLD_FILE_OWNER: Record<ElectronMarkAngle, { objectId: string; atomId: string } | undefined> = {
-  0: { objectId: "A", atomId: "o" }, 37: undefined, 90: undefined, 180: { objectId: "A", atomId: "c" }
+  0: { objectId: "A", atomId: "o" }, 37: { objectId: "A", atomId: "o" }, 90: { objectId: "A", atomId: "o" },
+  180: { objectId: "A", atomId: "o" }
 };
 
 /**
- * Per-atom [formalCharge, markCharge] after the unrelated text commit in the rotated omitted-flag rows today,
- * read from the mounted window: a free sign (37°, 90°) leaves O and C neutral; at 180° the −1 sits on C.
+ * Per-atom [formalCharge, markCharge] after the unrelated text commit in the rotated omitted-flag rows: the
+ * stored values are the truth, so O keeps −1 (markCharge −1) and C stays neutral. Used to pin non-explicit
+ * charge re-matching on turned molecules (rot-pin 2026-12-11): O and C neutral at 37° and 90°, the −1 on C at 180°.
  */
 const OLD_FILE_CHARGES_AFTER_EDIT: Record<ElectronMarkAngle, { o: [number, number]; c: [number, number] } | undefined> = {
-  0: undefined, 37: { o: [0, 0], c: [0, 0] }, 90: { o: [0, 0], c: [0, 0] }, 180: { o: [0, 0], c: [-1, -1] }
+  0: undefined, 37: { o: [-1, -1], c: [0, 0] }, 90: { o: [-1, -1], c: [0, 0] }, 180: { o: [-1, -1], c: [0, 0] }
 };
 
 /**
- * What the unrelated text commit writes for the rotated omitted-flag rows today: the committed owner
- * (with map membership) and the literal anchor reconciliation stores. Free marks get a point anchor at
- * their own center; at 180° the anchor moves to C. The sign itself is not moved.
+ * What the unrelated text commit writes for the rotated omitted-flag rows: the committed owner (with map
+ * membership) and the literal anchor reconciliation stores, the stored link to O. (Before rot-pin a free
+ * mark got a point anchor at its own center and at 180° the anchor moved to C.) The sign itself is not moved.
  */
 const oldFileAfterEdit = (angle: ElectronMarkAngle, center: Point) => {
   const owner = OLD_FILE_OWNER[angle];
@@ -2620,7 +2627,8 @@ describe.each(reportPlatforms)("unanchored-mark-rotated-molecule: the rotated ol
             expect(record.observed!.center).toStrictEqual(record.installedView!.center);
           });
 
-          it("the text commit's per-atom charges follow today's committed owner", () => {
+          // Used to pin non-explicit charge re-matching on turned molecules (rot-pin 2026-12-11); now the stored values.
+          it("the text commit's per-atom charges follow the committed owner, the stored link O", () => {
             // Pinned apart from the ownership defect pin, so a charge-accounting change cannot hide behind it.
             const { oxygen, carbon } = record.observed!;
             expect({
@@ -2628,12 +2636,17 @@ describe.each(reportPlatforms)("unanchored-mark-rotated-molecule: the rotated ol
             }).toStrictEqual(OLD_FILE_CHARGES_AFTER_EDIT[angle]);
           });
 
-          it(`cancel-normalizes-legacy-charge-marks | rotated old file committed owner | ${angle}° | known limit (1.3)`, () => {
+          // Used to pin non-explicit charge re-matching on turned molecules (rot-pin 2026-12-11); the stored link O wins.
+          // The 180° rows keep their known-limit (1.3) label: a charge click near an atom at 180° is still open.
+          const knownLimit = angle === 180 ? " | known limit (1.3)" : "";
+          it(`cancel-normalizes-legacy-charge-marks | rotated old file committed owner | ${angle}° | stored link kept${knownLimit}`, () => {
             expect({ installed: record.owner, afterEdit: { owner: record.observed!.owner, anchor: record.observed!.anchor } })
               .toStrictEqual({ installed: { known: true, owner: OLD_FILE_OWNER[angle] }, afterEdit: oldFileAfterEdit(angle, record.installedView!.center) });
           });
 
-          it.fails(`cancel-normalizes-legacy-charge-marks | unanchored-mark-rotated-molecule old file text commit | ${angle}° | known limit (1.3)`, () => {
+          // Used to be the expected failure of the 1.3 known limit (non-explicit charge re-matching on turned molecules,
+          // rot-pin 2026-12-11): the text commit keeps O −1, C neutral, C[O-] and the stored O link.
+          it(`cancel-normalizes-legacy-charge-marks | unanchored-mark-rotated-molecule old file text commit | ${angle}° | keeps the stored O link${knownLimit}`, () => {
             expect(record.observed).toStrictEqual(record.expected);
           });
         }
