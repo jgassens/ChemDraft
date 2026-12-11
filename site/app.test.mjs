@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { findMacAsset, findLinuxAppImage, findLinuxDeb } from "./app.js";
+import { findMacAsset, findLinuxAppImage, findLinuxDeb, appleGlyphFor } from "./app.js";
 
 test("Mac assets match only their architecture", () => {
   const arm = { name: "ChemDraft_1.0_AARCH64.dmg" };
@@ -129,4 +129,9 @@ test("Linux option shows both links, and hides when the release has no Linux fil
 
   const hidden = await runLinuxPage([{ name: "SHA256SUMS-linux.txt", browser_download_url: "x" }], "linux-absent");
   assert.equal(hidden["#download-linux"].option.hidden, true);
+});
+
+test("Apple glyph falls back to the emoji off Apple platforms", () => {
+  for (const p of ["MacIntel", "macOS", "iPhone", "iPad"]) assert.equal(appleGlyphFor(p), "\uF8FF");
+  for (const p of ["Win32", "Windows", "Linux x86_64", "Android", ""]) assert.equal(appleGlyphFor(p), "\u{1F34E}");
 });
