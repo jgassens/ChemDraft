@@ -59,7 +59,7 @@ export function isAtomShaped(raw: string | undefined): boolean {
 }
 
 /** A bond row by its leading columns: atom numbers above 0 in columns 1-3 and 4-6. */
-function isBondShaped(raw: string | undefined): boolean {
+export function isBondShaped(raw: string | undefined): boolean {
   if (raw === undefined) return false;
   const check = validateColumns(BOND_LAYOUT, raw, 2);
   return !("fault" in check) && (check.values["first atom"] ?? 0) > 0 && (check.values["second atom"] ?? 0) > 0;
@@ -378,6 +378,14 @@ function locateAt(lines: readonly string[], index: number): OutsideV2000Counts |
   const bonds = check.values.bbb!;
   if (atoms < 0) return { index, issue: countsUnreadable(lines, index, "aaa") };
   if (bonds < 0) return { index, issue: countsUnreadable(lines, index, "bbb") };
+  if ((check.values.sss ?? 0) < 0) {
+    return {
+      index,
+      issue: fieldInvalid(HEADER_BLOCK, COUNTS_RECORD, "sss", check.text.sss, "it counts the Stext entries after the bond rows, so it cannot be negative", {
+        line: index + 1
+      })
+    };
+  }
   const stop = stopAfter(lines, index);
   const atomSpanEnd = index + 1 + atoms;
   const next = atomSpanEnd + bonds;
@@ -395,7 +403,9 @@ function locateAt(lines: readonly string[], index: number): OutsideV2000Counts |
     atomRun = false;
     if (isBondRowAt(lines, line)) return { index, issue: bondInAtomSpanIssue(lines, index, line, atoms) };
   }
-  if (next < stop) {
+  // A nonzero sss puts its Stext entries (two lines each) right after the bond rows: the table
+  // checks each entry's coordinate line and what follows the entries.
+  if (next < stop && (check.values.sss ?? 0) === 0) {
     const kind = undeclaredKind(lines, next, atoms);
     if (kind !== undefined) return { index, issue: undeclaredIssue(lines, index, atoms, bonds, kind, next) };
   }
@@ -476,6 +486,8 @@ export type V2000PropertyValues = {
   isotopes: Map<number, number>;
   chargeLines: boolean;
   radicalLines: boolean;
+  /** Whether any M  ISO line stands: it supersedes every atom-row mass difference. */
+  isotopeLines: boolean;
   rGroups: { atom: number; values: number[] }[];
   aliases: { atom: number; text: string }[];
 };
@@ -487,17 +499,34 @@ export function emptyV2000PropertyValues(): V2000PropertyValues {
     isotopes: new Map(),
     chargeLines: false,
     radicalLines: false,
+    isotopeLines: false,
     rGroups: [],
     aliases: []
   };
 }
 
-/** `start`: 0-based index of the first property line; `end`: index of the terminator. */
-export type V2000PropertyBlock = { start: number; end: number; atoms: number; bonds: number };
+/**
+ * `start`: 0-based index of the first property line; `end`: index of the terminator; `stext`: how
+ * many lines from `start` are the Stext lines: two per entry the counts line's sss declares (a
+ * coordinate line the table has checked, then a text line), 0 when absent.
+ */
+export type V2000PropertyBlock = { start: number; end: number; atoms: number; bonds: number; stext?: number };
 
+/** The property block's values, warnings and frame facts, or its refusal with the frame facts learned before it. */
 export type V2000PropertyReading =
   | { values: V2000PropertyValues; warnings: ClipboardTransferWarning[]; frame: Partial<FrameFacts> }
-  | { issue: ReaderIssue };
+  | { issue: ReaderIssue; frame?: Partial<FrameFacts> };
+
+/** The table's frame facts with the property block's merged in: S-group types appended, queries if either says so. */
+function mergeFrame(frame: FrameFacts, facts: Partial<FrameFacts> | undefined): FrameFacts {
+  if (!facts) return { ...frame };
+  return {
+    ...frame,
+    ...facts,
+    groupTypes: [...frame.groupTypes, ...(facts.groupTypes ?? [])],
+    queries: frame.queries || facts.queries === true
+  };
+}
 
 export type V2000PropertyReader = (lines: readonly string[], block: V2000PropertyBlock) => V2000PropertyReading;
 
@@ -540,6 +569,7 @@ function checkCountsFields(
   index: number,
   fields: ColumnReading<CountsFieldName>,
   hasPropertyBlock: boolean,
+  stextRoom: number,
   warnings: ClipboardTransferWarning[]
 ): ReaderIssue | undefined {
   const at: Located = { line: index + 1 };
@@ -555,7 +585,19 @@ function checkCountsFields(
       continue;
     }
     if (value === 0) continue;
-    if (name === "lll" || name === "sss") {
+    if (name === "sss") {
+      // The Stext entries follow the bond rows, two lines each: a coordinate line, then text.
+      if (value * 2 <= stextRoom) continue;
+      return withField(readerIssue({
+        code: "clipboard.count_entries",
+        prefix: "",
+        detail: `V2000 header: counts line field sss declares ${countNoun(value, "Stext entry", "Stext entries")} ` +
+          `(${countNoun(value * 2, "line", "lines")}, two per entry) ` +
+          `but only ${stextRoom} ${stextRoom === 1 ? "line remains" : "lines remain"} before M  END; the counts must agree.`,
+        ...at
+      }), name);
+    }
+    if (name === "lll") {
       // With a property block the entries cannot be counted here: a nonzero count is refused by
       // name rather than skipped.
       return withField(readerIssue({
@@ -892,8 +934,20 @@ function v2000Graph(rows: V2000GraphRows, properties: V2000PropertyValues, depth
       });
     }
     let mass = properties.isotopes.get(i);
-    const fromRow = mass === undefined;
-    if (mass === undefined && row.massDifference !== 0) {
+    const fromRow = mass === undefined && !properties.isotopeLines;
+    if (properties.isotopeLines && row.massDifference !== 0) {
+      // Any M  ISO line supersedes every atom-row mass difference, as M  CHG does charge codes.
+      const reference = mdlDefaultMass[atom.element];
+      const rowMass = reference === undefined ? undefined : reference + row.massDifference;
+      if (mass !== rowMass) {
+        warnings.push({
+          code: "clipboard.mass_difference_superseded",
+          message: `Atom ${i} (${atom.element}) has atom-block mass difference ${row.massDifference}, but an M  ISO line supersedes ` +
+            `the atom block's mass differences (as the CTfile format states), so it was read ${mass === undefined ? "with no isotope" : `as mass ${mass}`}.`
+        });
+      }
+    }
+    if (fromRow && row.massDifference !== 0) {
       const reference = mdlDefaultMass[atom.element];
       if (reference === undefined) {
         warnings.push({
@@ -909,10 +963,11 @@ function v2000Graph(rows: V2000GraphRows, properties: V2000PropertyValues, depth
       try {
         normalized = normalizeAtomIsotope({ ...atom, isotope: mass });
       } catch (error) {
+        // D and T fix their mass: any other is a label inconsistent with its isotope, never read.
         const issue = readerIssue({
-          code: "clipboard.isotope_invalid",
+          code: atom.element === "D" || atom.element === "T" ? "clipboard.isotope_inconsistent" : "clipboard.isotope_invalid",
           prefix: "",
-          detail: `V2000 atom ${i}: ${(error as Error).message}`,
+          detail: `V2000 atom ${i} on line ${row.line}: ${(error as Error).message}`,
           line: row.line,
           atom: i
         });
@@ -1002,6 +1057,51 @@ function inexactTerminatorIssue(lines: readonly string[], end: number): ReaderIs
   });
 }
 
+/** The width of an Stext coordinate line: x in columns 1-10, y in 11-20, as fixed decimals. */
+const STEXT_COORDINATES_WIDTH = 20;
+
+/**
+ * The refusal of an Stext entry's first line that is not exactly its x and y: a row standing there
+ * is refused as the undeclared row it is (as without Stext), anything else naming its line and field.
+ */
+function stextCoordinateIssue(
+  lines: readonly string[],
+  counts: { index: number; atoms: number; bonds: number; fields: ColumnReading<CountsFieldName> },
+  index: number,
+  entry: number
+): ReaderIssue | undefined {
+  const raw = lines[index] ?? "";
+  const check = validateColumns(ATOM_LAYOUT, raw, 2);
+  const length = raw.replace(/ +$/, "").length;
+  if (!("fault" in check) && length <= STEXT_COORDINATES_WIDTH) return undefined;
+  const kind = undeclaredKind(lines, index, counts.atoms);
+  if (kind !== undefined) return undeclaredIssue(lines, counts.index, counts.atoms, counts.bonds, kind, index);
+  if (isOddWhitespaceLine(raw)) return whitespaceLineIssue(lines, index);
+  let fault: ColumnFault;
+  if ("fault" in check) {
+    fault = check.fault;
+  } else {
+    let start = STEXT_COORDINATES_WIDTH;
+    while (start < length && raw.charCodeAt(start) === 0x20) start += 1;
+    fault = {
+      kind: "extra",
+      field: `after column ${STEXT_COORDINATES_WIDTH}`,
+      columns: [start + 1, length],
+      text: raw.slice(start, length)
+    };
+  }
+  const n = index + 1;
+  const entries = counts.fields.values.sss ?? 0;
+  return withField(readerIssue({
+    code: "clipboard.v2000_stext_coordinates_invalid",
+    prefix: "MOL paste refused: ",
+    detail: `line ${n} ("${quoteLine(raw)}") is not the coordinate line of Stext entry ${entry} of ${entries}: ` +
+      `it is out of place at ${faultPlace(fault)}${fault.reason ? ` (${fault.reason})` : ""}; ` +
+      "an Stext entry's first line holds only x and y, as fixed decimals in columns 1-10 and 11-20.",
+    line: n
+  }), fault.field);
+}
+
 function isV3000TableLine(raw: string): boolean {
   return (isV3000RecordLine(raw) && raw.trim() === "M  V30 BEGIN CTAB") || versionColumns(raw) === "V3000";
 }
@@ -1036,10 +1136,20 @@ export function readV2000Table(lines: readonly string[], { hasDepth, readPropert
   const scan = scanCtab(lines, counts.index + 1, { joinV3000: false });
   if ("issue" in scan) return framed(scan.issue);
 
-  // What follows the declared rows: a property block, else nothing but blank lines.
+  // What follows the declared rows: the Stext lines a nonzero sss declares (opaque, read by the
+  // property reader), then a property block, else nothing but blank lines.
+  const entries = counts.fields.values.sss ?? 0;
+  const stext = entries * 2;
+  // Each entry's coordinate line, when the declared lines fit (checkCountsFields refuses them otherwise).
+  if (entries > 0 && rows.end + stext <= scan.end) {
+    for (let entry = 0; entry < entries; entry += 1) {
+      const issue = stextCoordinateIssue(lines, counts, rows.end + entry * 2, entry + 1);
+      if (issue) return framed(issue);
+    }
+  }
   let propertyStart: number | undefined;
   let unknownIssue: ReaderIssue | undefined;
-  let first = rows.end;
+  let first = Math.min(rows.end + stext, scan.end);
   while (first < scan.end && isBlank(lines[first])) first += 1;
   if (first < scan.end) {
     const raw = lines[first] ?? "";
@@ -1089,7 +1199,13 @@ export function readV2000Table(lines: readonly string[], { hasDepth, readPropert
   }
 
   const warnings: ClipboardTransferWarning[] = [];
-  const countsIssue = checkCountsFields(counts.index, counts.fields, propertyStart !== undefined, warnings);
+  const countsIssue = checkCountsFields(
+    counts.index,
+    counts.fields,
+    lines.slice(rows.end, scan.end).some((raw) => !isBlank(raw)),
+    scan.end - rows.end,
+    warnings
+  );
   if (countsIssue) return framed(countsIssue);
 
   const checkedRows = checkRows(lines, rows, depth, warnings);
@@ -1098,12 +1214,17 @@ export function readV2000Table(lines: readonly string[], { hasDepth, readPropert
 
   let properties = emptyV2000PropertyValues();
   const propertyWarnings: ClipboardTransferWarning[] = [];
-  if (propertyStart !== undefined) {
-    const reading = readProperties(lines, { start: propertyStart, end: scan.end, atoms: atoms.length, bonds: bonds.length });
-    if ("issue" in reading) return framed(reading.issue);
+  if (propertyStart !== undefined || stext > 0) {
+    const block = stext > 0
+      ? { start: rows.end, end: scan.end, atoms: atoms.length, bonds: bonds.length, stext }
+      : { start: propertyStart!, end: scan.end, atoms: atoms.length, bonds: bonds.length };
+    const reading = readProperties(lines, block);
+    // The property reader's frame facts (its S-group types, a query atom list) join the table's,
+    // on its refusal too.
+    if ("issue" in reading) return refuse({ ...reading.issue, frame: mergeFrame(frame, reading.frame) });
     properties = reading.values;
     propertyWarnings.push(...reading.warnings);
-    Object.assign(frame, reading.frame);
+    Object.assign(frame, mergeFrame(frame, reading.frame));
   }
 
   // Parity is never read as stereo, and on placed atoms its loss is warned by name: next to a
