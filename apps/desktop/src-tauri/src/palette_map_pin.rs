@@ -40,6 +40,15 @@
 //! treated the same way, since it carries no sign that the user asked for it; a drag from
 //! ChemDraft's grip rail ends the pin first. Ordinary pins (a reopen, a creation) keep the rule
 //! above.
+//!
+//! A window manager can still report its clamp after the hold has ended. A pin of any kind that
+//! expired by itself is remembered, with the frame sizes its target had: a Moved event at its
+//! predicted clamp within [`EXPIRED_PIN_MEMORY`] of the expiry is a late clamp
+//! ([`MovedDecision::LateClamp`]). It is neither saved nor moved back (the palette stays at the
+//! clamp until it is next hidden and shown), and that one position stays held, with no time limit,
+//! so later reports of it are not saved either, and a hide or close keeps the target. A grip drag,
+//! a report anywhere else, a close, a new pin or an unreachable target title ends the memory; the
+//! owner accepted that a window-manager move made for the user to exactly that clamp is not saved.
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
@@ -49,8 +58,9 @@ use std::time::{Duration, Instant};
 /// sees the palette mapped ([`MapPins::mapped_look`]), or from the pin while no look has. A busy
 /// main thread can hand ChemDraft the window manager's Moved event over a second after the map.
 const PIN_DURATION: Duration = Duration::from_secs(5);
-/// How long a pin that expired by itself is remembered, only to log a Moved event that arrives
-/// just after it ([`MapPins::expired_pin`]).
+/// How long a pin that expired by itself is remembered for a Moved event at its predicted clamp
+/// ([`MovedDecision::LateClamp`]), and to log a Moved event that arrives just after it
+/// ([`MapPins::expired_pin`]). Once a late clamp is held the record stays until something ends it.
 const EXPIRED_PIN_MEMORY: Duration = Duration::from_secs(10);
 /// How many times a pin moves the palette back before it leaves the window manager's position.
 const MAX_CORRECTIONS: u8 = 2;
@@ -74,14 +84,17 @@ struct SupersededTarget {
     sizes: Vec<Pixels>,
 }
 
-/// A palette closed while pinned: the position saved for it, and every outer frame size its pin
-/// target had (empty when the saved position was not the target). A reopen of the same hidden
-/// window that still sits at the clamp of any of those frames starts from `position`: a content
-/// fit in place may have shrunk the frame after the window manager clamped the one it mapped.
+/// A palette closed while pinned, or while it held a late clamp: the position saved for it, and
+/// every outer frame size its pin target had (empty when the saved position was not the target).
+/// A reopen of the same hidden window that still sits at the clamp of any of those frames, or at
+/// the late clamp it held (`held`), starts from `position`: a content fit in place may have shrunk
+/// the frame after the window manager clamped the one it mapped.
 #[derive(Debug, Clone)]
 pub(crate) struct ClosedPin {
     pub(crate) position: Pixels,
     sizes: Vec<Pixels>,
+    /// The late clamp held when the palette was closed ([`MovedDecision::LateClamp`]), if any.
+    held: Option<Pixels>,
 }
 
 impl From<Pixels> for ClosedPin {
@@ -89,6 +102,7 @@ impl From<Pixels> for ClosedPin {
         Self {
             position,
             sizes: Vec::new(),
+            held: None,
         }
     }
 }
@@ -126,6 +140,9 @@ pub(crate) enum MovedDecision {
     /// A move to a target ChemDraft has since replaced (a correction or clamp still on its way):
     /// do not save it and do not move it; ChemDraft's newer move follows.
     Superseded,
+    /// The predicted clamp of a pin that expired by itself, reported after the hold, or a later
+    /// report of the clamp so held: do not save it, and do not move it. Carries the expired target.
+    LateClamp((i32, i32)),
     /// Not where the window manager's clamp would put it, so the user moved it: the pin is gone,
     /// handle the move as usual. Never for a dialog-restore pin, which treats any such position as
     /// the window manager's placement.
@@ -162,11 +179,15 @@ struct Pin {
     restore: bool,
 }
 
-/// A pin that expired by itself: its target and when it expired.
-#[derive(Debug, Clone, Copy)]
+/// A pin that expired by itself: its target, when it expired, every outer frame size the target
+/// had (the pin's `sizes`, which predict its clamp), and the late clamp it holds, once a Moved event
+/// was judged one ([`MovedDecision::LateClamp`]).
+#[derive(Debug, Clone)]
 struct ExpiredPin {
     position: Pixels,
     at: Instant,
+    sizes: Vec<Pixels>,
+    held: Option<Pixels>,
 }
 
 /// Where a reported position lies relative to a pin.
@@ -190,7 +211,8 @@ pub(crate) struct MapPins {
     /// target had: a reopen of the same hidden window pins that position, not the clamp the hidden
     /// window may still sit at.
     closed: HashMap<String, ClosedPin>,
-    /// Pins that expired by themselves in the last [`EXPIRED_PIN_MEMORY`], for the diagnostic.
+    /// Pins that expired by themselves in the last [`EXPIRED_PIN_MEMORY`], or that hold a late
+    /// clamp, for the late clamp and the diagnostic.
     expired: HashMap<String, ExpiredPin>,
 }
 
@@ -322,13 +344,16 @@ impl MapPins {
                     ExpiredPin {
                         position: pin.position,
                         at: pin.until,
+                        sizes: pin.sizes.clone(),
+                        held: None,
                     },
                 );
             }
             live
         });
-        self.expired
-            .retain(|_, record| now.saturating_duration_since(record.at) < EXPIRED_PIN_MEMORY);
+        self.expired.retain(|_, record| {
+            record.held.is_some() || now.saturating_duration_since(record.at) < EXPIRED_PIN_MEMORY
+        });
     }
 
     /// Hold `label` at `target` through the map that is about to happen. `size` is its outer
@@ -343,7 +368,9 @@ impl MapPins {
         self.prune(now);
         self.closed.remove(label);
         self.expired.remove(label);
-        let ClosedPin { position, sizes } = target.into();
+        let ClosedPin {
+            position, sizes, ..
+        } = target.into();
         let mut pin = Pin {
             position,
             size: None,
@@ -439,10 +466,30 @@ impl MapPins {
     /// changes nothing); a reopen of the same hidden window then starts from `kept`
     /// ([`Self::reopen_position`]). `None` leaves no record. When `kept` is the pin's target, the
     /// record keeps every frame size the target had, so the clamp of the frame it was mapped with
-    /// is still recognised after a content fit has resized it.
+    /// is still recognized after a content fit has resized it. With no live pin but a held late
+    /// clamp, a record is kept only when `kept` is exactly the expired target (what
+    /// [`Self::position_to_keep`] returns when it keeps it), with the held clamp and the frame sizes
+    /// that predicted it; any other `kept` leaves no record.
     pub(crate) fn close(&mut self, label: &str, kept: Option<(i32, i32)>) {
-        self.expired.remove(label);
+        let expired = self.expired.remove(label);
         let pin = self.pins.remove(label);
+        if pin.is_none() {
+            if let Some(record) = expired.filter(|record| record.held.is_some()) {
+                if kept == Some(record.position) {
+                    self.closed.insert(
+                        label.to_string(),
+                        ClosedPin {
+                            position: record.position,
+                            sizes: record.sizes,
+                            held: record.held,
+                        },
+                    );
+                } else {
+                    self.closed.remove(label);
+                }
+                return;
+            }
+        }
         match kept {
             Some(kept) => {
                 let sizes = pin
@@ -454,6 +501,7 @@ impl MapPins {
                     ClosedPin {
                         position: kept,
                         sizes,
+                        held: None,
                     },
                 );
             }
@@ -465,8 +513,9 @@ impl MapPins {
 
     /// Where to pin a palette closed while pinned as it is shown again: the position saved at the
     /// close, as long as its hidden window (`live`) is still there or at that position's clamp,
-    /// where a close before the move back landed left it. The clamp is predicted with the frame
-    /// the window has now and with every frame the pin target had before the close. Anything else
+    /// where a close before the move back landed left it, or at the late clamp it held. The clamp
+    /// is predicted with the frame the window has now and with every frame the pin target had
+    /// before the close. Anything else
     /// moved it since, and `None` leaves the caller to its live frame. Consumes the record.
     pub(crate) fn take_closed_pin(
         &mut self,
@@ -477,6 +526,7 @@ impl MapPins {
         let closed = self.closed.remove(label)?;
         let still_at_pin = live.is_none_or(|live| {
             near(live, closed.position)
+                || closed.held.is_some_and(|held| near(live, held))
                 || std::iter::once(layout.size)
                     .chain(closed.sizes.iter().copied())
                     .any(|size| is_clamp_of(closed.position, size, live, layout.work_areas))
@@ -501,6 +551,11 @@ impl MapPins {
     /// whose Moved event has yet to run (judged against `layout` when the caller has one): it wins.
     /// For a dialog-restore pin such a frame is the window manager's placement, so the target wins,
     /// unless the target's title can no longer be grabbed: then the live frame does.
+    ///
+    /// With no live pin but a held late clamp ([`MovedDecision::LateClamp`]), the expired target
+    /// wins when `live` is unknown, or within the rounding slack of the held clamp and (given a
+    /// `layout`) the target's title is reachable; with no `layout`, the coordinates alone decide.
+    /// Anything else keeps `live`. The record is not changed.
     pub(crate) fn position_to_keep(
         &mut self,
         label: &str,
@@ -510,7 +565,17 @@ impl MapPins {
     ) -> Option<(i32, i32)> {
         self.prune(now);
         let Some(pin) = self.pins.get(label) else {
-            return live;
+            let Some((target, held)) = self
+                .expired
+                .get(label)
+                .and_then(|record| record.held.map(|held| (record.position, held)))
+            else {
+                return live;
+            };
+            let keep_target = live.is_none_or(|live| {
+                near(live, held) && layout.is_none_or(|layout| (layout.title_reachable)(target))
+            });
+            return if keep_target { Some(target) } else { live };
         };
         match (live, layout) {
             (Some(live), Some(layout)) => {
@@ -600,8 +665,10 @@ impl MapPins {
     }
 
     /// The target of `label`'s pin and how long ago it expired, when it expired by itself within
-    /// the last [`EXPIRED_PIN_MEMORY`] and no newer pin, close or drag has replaced it. Only for
-    /// the diagnostic: a Moved event this late is handled as usual.
+    /// the last [`EXPIRED_PIN_MEMORY`] and no newer pin, close or drag has replaced it, or when it
+    /// holds a late clamp, however long ago its pin expired. `Some` also tells the caller to judge
+    /// a Moved event with [`Self::moved`] (or [`Self::moved_without_frame`]): it may be a late
+    /// clamp ([`MovedDecision::LateClamp`]). Any other Moved event is handled as usual.
     pub(crate) fn expired_pin(
         &mut self,
         label: &str,
@@ -613,6 +680,19 @@ impl MapPins {
             .map(|record| (record.position, now.saturating_duration_since(record.at)))
     }
 
+    /// Whether a hide or close of `label` must judge its live frame with [`Self::position_to_keep`]:
+    /// it has a live pin, or it holds a late clamp ([`MovedDecision::LateClamp`]).
+    pub(crate) fn keeps_position(&mut self, label: &str, now: Instant) -> bool {
+        self.prune(now);
+        self.pins.contains_key(label)
+            || self
+                .expired
+                .get(label)
+                .is_some_and(|record| record.held.is_some())
+    }
+
+    /// A Moved event of `label` at `position`, judged against its live pin, or with none against
+    /// the pin that expired by itself ([`MovedDecision::LateClamp`]).
     pub(crate) fn moved(
         &mut self,
         label: &str,
@@ -622,7 +702,7 @@ impl MapPins {
     ) -> MovedDecision {
         self.prune(now);
         let Some(pin) = self.pins.get_mut(label) else {
-            return MovedDecision::Unpinned;
+            return self.moved_after_expiry(label, position, layout);
         };
         let target = pin.position;
         match pin.spot(position, layout) {
@@ -670,6 +750,77 @@ impl MapPins {
                 MovedDecision::Reassert(target)
             }
         }
+    }
+
+    /// [`Self::moved`] with no live pin. A held late clamp is judged by its coordinates: the same
+    /// position again (with the target's title reachable) stays held, with no drift and no time
+    /// limit; anything else ends the memory, another remembered size's clamp included. Not held
+    /// yet, a report at the predicted clamp of the expired target, for the current frame or any
+    /// frame the target had, is held when the target's title is reachable; anything else keeps
+    /// the record only at the target.
+    fn moved_after_expiry(
+        &mut self,
+        label: &str,
+        position: (i32, i32),
+        layout: &Layout<'_>,
+    ) -> MovedDecision {
+        let Some(record) = self.expired.get_mut(label) else {
+            return MovedDecision::Unpinned;
+        };
+        let target = record.position;
+        if let Some(held) = record.held {
+            if near(position, held) && (layout.title_reachable)(target) {
+                return MovedDecision::LateClamp(target);
+            }
+            self.expired.remove(label);
+            return MovedDecision::Unpinned;
+        }
+        let clamp = std::iter::once(layout.size)
+            .chain(record.sizes.iter().copied())
+            .any(|size| is_clamp_of(target, size, position, layout.work_areas));
+        if clamp {
+            if (layout.title_reachable)(target) {
+                record.held = Some(position);
+                if !record.sizes.contains(&layout.size) {
+                    // A reopen after a resize still predicts this clamp.
+                    record.sizes.push(layout.size);
+                }
+                return MovedDecision::LateClamp(target);
+            }
+            self.expired.remove(label);
+        } else if !near(position, target) {
+            self.expired.remove(label);
+        }
+        MovedDecision::Unpinned
+    }
+
+    /// A Moved event of `label` whose frame could not be read: only a held late clamp is judged,
+    /// by its coordinates alone. The held position again gives [`MovedDecision::LateClamp`] and
+    /// leaves the record as it is; anything else ends the memory. With a live pin or no held late
+    /// clamp, [`MovedDecision::Unpinned`] and nothing changes: a first late clamp needs a frame and
+    /// a reachable title.
+    pub(crate) fn moved_without_frame(
+        &mut self,
+        label: &str,
+        position: (i32, i32),
+        now: Instant,
+    ) -> MovedDecision {
+        self.prune(now);
+        if self.pins.contains_key(label) {
+            return MovedDecision::Unpinned;
+        }
+        let Some((target, held)) = self
+            .expired
+            .get(label)
+            .and_then(|record| record.held.map(|held| (record.position, held)))
+        else {
+            return MovedDecision::Unpinned;
+        };
+        if near(position, held) {
+            return MovedDecision::LateClamp(target);
+        }
+        self.expired.remove(label);
+        MovedDecision::Unpinned
     }
 }
 
@@ -889,14 +1040,15 @@ mod tests {
                 MovedDecision::Reassert((450, 315))
             );
         }
-        // No endless fight: the position is neither saved nor moved again until the pin expires.
+        // No endless fight: the position is neither saved nor moved again during the pin or after
+        // it.
         assert_eq!(
             pins.moved(MAIN, (369, 315), &vm(), now),
             MovedDecision::Hold((450, 315))
         );
         assert_eq!(
             pins.moved(MAIN, (369, 315), &vm(), now + PIN_DURATION),
-            MovedDecision::Unpinned
+            MovedDecision::LateClamp((450, 315))
         );
         assert_eq!(pins.target(MAIN, now), None);
     }
@@ -927,10 +1079,14 @@ mod tests {
             MovedDecision::AtPin
         );
         assert_eq!(pins.target(MAIN, now), Some((450, 315)));
-        // A later move is the user's.
+        // After expiry the clamp is still not saved; a move elsewhere is the user's.
         let later = now + PIN_DURATION + Duration::from_millis(1);
         assert_eq!(
             pins.moved(MAIN, (369, 315), &vm(), later),
+            MovedDecision::LateClamp((450, 315))
+        );
+        assert_eq!(
+            pins.moved(MAIN, (300, 400), &vm(), later),
             MovedDecision::Unpinned
         );
         assert_eq!(pins.target(MAIN, later), None);
@@ -1645,11 +1801,10 @@ mod tests {
         // Later looks do not start the clock again: the pin still ends PIN_DURATION after the map.
         assert!(!pins.mapped_look(MAIN, OVERHANG, &mut looks, late));
         assert_eq!(pins.target(MAIN, mapped + PIN_DURATION), None);
-        // This pins today's behavior. A move matching the predicted clamp after the hold is meant
-        // not to overwrite the saved position; this expectation changes with that fix.
+        // The clamp reported after the hold is a late clamp: neither saved nor moved.
         assert_eq!(
             pins.moved(MAIN, (0, 159), &natural_main(), mapped + PIN_DURATION),
-            MovedDecision::Unpinned
+            MovedDecision::LateClamp(OVERHANG)
         );
     }
 
@@ -1722,7 +1877,7 @@ mod tests {
         assert_eq!(pins.expired_pin(MAIN, now), None);
         let late = now + PIN_DURATION + Duration::from_millis(250);
         assert_eq!(
-            pins.moved(MAIN, (0, 159), &natural_main(), late),
+            pins.moved(MAIN, OVERHANG, &natural_main(), late),
             MovedDecision::Unpinned
         );
         assert_eq!(
@@ -1745,6 +1900,456 @@ mod tests {
             MovedDecision::Moved
         );
         assert_eq!(pins.expired_pin(MAIN, late), None);
+    }
+
+    /// A dialog-restore pin of Main at its overhang whose palette a look saw mapped 50 ms after the
+    /// pin, left to expire by itself: returns when it expired.
+    fn expired_after_a_dialog(pins: &mut MapPins, now: Instant) -> Instant {
+        pins.pin(MAIN, OVERHANG, Some(NATURAL_MAIN), now);
+        assert!(pins.mark_dialog_restore(MAIN, now));
+        let mapped = now + Duration::from_millis(50);
+        pins.mapped_look(MAIN, OVERHANG, &mut AfterMapLooks::default(), mapped);
+        mapped + PIN_DURATION
+    }
+
+    /// [`expired_after_a_dialog`], then the late clamp (0, 159) one second after the expiry, held:
+    /// returns that time.
+    fn held_after_a_dialog(pins: &mut MapPins, now: Instant) -> Instant {
+        let t = expired_after_a_dialog(pins, now) + Duration::from_secs(1);
+        assert_eq!(
+            pins.moved(MAIN, (0, 159), &natural_main(), t),
+            MovedDecision::LateClamp(OVERHANG)
+        );
+        t
+    }
+
+    /// The late-clamp memory of Main is gone: nothing is kept and nothing is remembered.
+    fn assert_ended(pins: &mut MapPins, now: Instant) {
+        assert!(!pins.keeps_position(MAIN, now));
+        assert_eq!(pins.expired_pin(MAIN, now), None);
+    }
+
+    #[test]
+    fn a_late_clamp_after_the_hold_is_neither_saved_nor_moved() {
+        let now = Instant::now();
+        let mut pins = MapPins::default();
+        let end = expired_after_a_dialog(&mut pins, now);
+        let t = end + Duration::from_secs(1);
+        assert_eq!(
+            pins.moved(MAIN, (0, 159), &natural_main(), t),
+            MovedDecision::LateClamp(OVERHANG)
+        );
+        // No pin comes back, and no move back is sent.
+        assert_eq!(pins.target(MAIN, t), None);
+        assert_eq!(
+            pins.correction_due(MAIN, (0, 159), &natural_main(), t),
+            None
+        );
+        // A hide or close keeps the overhang while the frame is at the clamp or unknown.
+        assert!(pins.keeps_position(MAIN, t));
+        assert_eq!(
+            pins.position_to_keep(MAIN, Some((0, 159)), Some(&natural_main()), t),
+            Some(OVERHANG)
+        );
+        assert_eq!(
+            pins.position_to_keep(MAIN, None, Some(&natural_main()), t),
+            Some(OVERHANG)
+        );
+        assert_eq!(
+            pins.position_to_keep(MAIN, Some((300, 400)), Some(&natural_main()), t),
+            Some((300, 400))
+        );
+    }
+
+    #[test]
+    fn a_second_late_clamp_is_not_saved_either() {
+        let now = Instant::now();
+        let mut pins = MapPins::default();
+        let t = held_after_a_dialog(&mut pins, now);
+        // A minute later the same clamp is still held, with no time limit.
+        let minute = t + Duration::from_secs(60);
+        assert_eq!(
+            pins.moved(MAIN, (0, 159), &natural_main(), minute),
+            MovedDecision::LateClamp(OVERHANG)
+        );
+        assert_eq!(
+            pins.position_to_keep(MAIN, Some((0, 159)), Some(&natural_main()), minute),
+            Some(OVERHANG)
+        );
+        // Within the rounding slack of the held position, but never drifting with it.
+        let after = t + Duration::from_secs(61);
+        assert_eq!(
+            pins.moved(MAIN, (2, 161), &natural_main(), after),
+            MovedDecision::LateClamp(OVERHANG)
+        );
+        assert_eq!(
+            pins.moved(MAIN, (4, 159), &natural_main(), after),
+            MovedDecision::Unpinned
+        );
+        assert_ended(&mut pins, after);
+    }
+
+    #[test]
+    fn a_grip_drag_after_the_hold_is_saved_even_at_the_clamp() {
+        let now = Instant::now();
+        let mut pins = MapPins::default();
+        let end = expired_after_a_dialog(&mut pins, now);
+        assert_eq!(pins.target(MAIN, end), None);
+        assert_eq!(
+            pins.expired_pin(MAIN, end),
+            Some((OVERHANG, Duration::ZERO))
+        );
+        // The user drags Main by its grip (window_drag::start) onto the clamp.
+        pins.forget(MAIN);
+        assert_eq!(
+            pins.moved(
+                MAIN,
+                (0, 159),
+                &natural_main(),
+                end + Duration::from_secs(1)
+            ),
+            MovedDecision::Unpinned
+        );
+        // The same once the clamp is held.
+        let mut pins = MapPins::default();
+        let t = held_after_a_dialog(&mut pins, now);
+        pins.forget(MAIN);
+        assert_eq!(
+            pins.moved(MAIN, (0, 159), &natural_main(), t),
+            MovedDecision::Unpinned
+        );
+        assert!(!pins.keeps_position(MAIN, t));
+        assert_eq!(
+            pins.position_to_keep(MAIN, Some((0, 159)), Some(&natural_main()), t),
+            Some((0, 159))
+        );
+    }
+
+    #[test]
+    fn a_move_elsewhere_after_the_hold_is_saved_and_ends_the_memory() {
+        let now = Instant::now();
+        let mut pins = MapPins::default();
+        let t = held_after_a_dialog(&mut pins, now);
+        assert_eq!(
+            pins.moved(MAIN, LATE, &natural_main(), t),
+            MovedDecision::Unpinned
+        );
+        // Back at the clamp afterwards is a move like any other.
+        assert_eq!(
+            pins.moved(MAIN, (0, 159), &natural_main(), t),
+            MovedDecision::Unpinned
+        );
+        assert_ended(&mut pins, t);
+        // Elsewhere before any clamp was held ends the memory too.
+        let mut pins = MapPins::default();
+        let end = expired_after_a_dialog(&mut pins, now);
+        let t = end + Duration::from_secs(1);
+        assert_eq!(
+            pins.moved(MAIN, LATE, &natural_main(), t),
+            MovedDecision::Unpinned
+        );
+        assert_eq!(pins.expired_pin(MAIN, t), None);
+        assert_eq!(
+            pins.moved(MAIN, (0, 159), &natural_main(), t),
+            MovedDecision::Unpinned
+        );
+    }
+
+    #[test]
+    fn a_move_to_the_saved_position_after_the_hold_is_saved_as_usual() {
+        let now = Instant::now();
+        let mut pins = MapPins::default();
+        let end = expired_after_a_dialog(&mut pins, now);
+        let at = |s: u64| end + Duration::from_secs(s);
+        // At the target: handled as usual, and the memory stays.
+        assert_eq!(
+            pins.moved(MAIN, OVERHANG, &natural_main(), at(1)),
+            MovedDecision::Unpinned
+        );
+        assert_eq!(
+            pins.moved(MAIN, (0, 159), &natural_main(), at(2)),
+            MovedDecision::LateClamp(OVERHANG)
+        );
+        // Once a clamp is held, the target is a move away from it: saved, and the memory ends.
+        assert_eq!(
+            pins.moved(MAIN, OVERHANG, &natural_main(), at(3)),
+            MovedDecision::Unpinned
+        );
+        assert_ended(&mut pins, at(3));
+        assert_eq!(
+            pins.moved(MAIN, (0, 159), &natural_main(), at(4)),
+            MovedDecision::Unpinned
+        );
+    }
+
+    #[test]
+    fn the_late_clamp_memory_ends_ten_seconds_after_the_pin_expired() {
+        let now = Instant::now();
+        let mut pins = MapPins::default();
+        let end = expired_after_a_dialog(&mut pins, now);
+        assert_eq!(
+            pins.moved(
+                MAIN,
+                (0, 159),
+                &natural_main(),
+                end + EXPIRED_PIN_MEMORY - Duration::from_millis(1)
+            ),
+            MovedDecision::LateClamp(OVERHANG)
+        );
+        let mut pins = MapPins::default();
+        let end = expired_after_a_dialog(&mut pins, now);
+        let t = end + EXPIRED_PIN_MEMORY;
+        assert_eq!(
+            pins.moved(MAIN, (0, 159), &natural_main(), t),
+            MovedDecision::Unpinned
+        );
+        assert_eq!(pins.expired_pin(MAIN, t), None);
+    }
+
+    #[test]
+    fn the_late_clamp_memory_ends_at_a_new_pin_a_close_or_an_unreachable_title() {
+        let now = Instant::now();
+        let fitted = Layout {
+            size: (1200, 80),
+            ..vm()
+        };
+        let blocked = Layout {
+            title_reachable: &unreachable,
+            ..natural_main()
+        };
+        // A new pin.
+        let mut pins = MapPins::default();
+        let t = held_after_a_dialog(&mut pins, now);
+        pins.pin(MAIN, (-100, 159), Some(NATURAL_MAIN), t);
+        assert_eq!(pins.expired_pin(MAIN, t), None);
+        assert_eq!(
+            pins.moved(MAIN, (0, 159), &natural_main(), t),
+            MovedDecision::Reassert((-100, 159))
+        );
+        // A close at the held clamp records the target, with the clamp and the frame that
+        // predicted it, so a reopen after a content fit still moves the clamp back.
+        let mut pins = MapPins::default();
+        pins.pin(MAIN, (450, 315), None, now);
+        let t = now + PIN_DURATION + Duration::from_secs(1);
+        assert_eq!(
+            pins.moved(MAIN, (369, 315), &vm(), t),
+            MovedDecision::LateClamp((450, 315))
+        );
+        let kept = pins.position_to_keep(MAIN, Some((369, 315)), Some(&fitted), t);
+        assert_eq!(kept, Some((450, 315)));
+        pins.close(MAIN, kept);
+        assert_ended(&mut pins, t);
+        let closed = pins
+            .take_closed_pin(MAIN, Some((369, 315)), &fitted)
+            .unwrap();
+        assert_eq!(closed.position, (450, 315));
+        pins.pin(MAIN, closed, Some((1200, 80)), t);
+        assert_eq!(
+            pins.moved(MAIN, (369, 315), &fitted, t),
+            MovedDecision::Reassert((450, 315))
+        );
+        // A target whose title can no longer be grabbed, held or not.
+        let mut pins = MapPins::default();
+        let t = held_after_a_dialog(&mut pins, now);
+        assert_eq!(
+            pins.moved(MAIN, (0, 159), &blocked, t),
+            MovedDecision::Unpinned
+        );
+        assert_ended(&mut pins, t);
+        let mut pins = MapPins::default();
+        let t = expired_after_a_dialog(&mut pins, now) + Duration::from_secs(1);
+        assert_eq!(
+            pins.moved(MAIN, (0, 159), &blocked, t),
+            MovedDecision::Unpinned
+        );
+        assert_ended(&mut pins, t);
+    }
+
+    #[test]
+    fn a_palette_closed_at_a_held_clamp_reopens_at_its_target_in_a_changed_work_area() {
+        let now = Instant::now();
+        let fitted = Layout {
+            size: (1200, 80),
+            ..vm()
+        };
+        // The work area grew 10 px: (369, 315) is no longer the target, nor the clamp of the
+        // 1311-px frame (379, 315), and the 1200-px frame fits. Only the held clamp recognizes it.
+        let wider = [WorkArea {
+            width: 1690,
+            ..SCREEN[0]
+        }];
+        let wider_fitted = Layout {
+            work_areas: &wider,
+            ..fitted
+        };
+        let mut pins = MapPins::default();
+        pins.pin(MAIN, (450, 315), None, now);
+        let t = now + PIN_DURATION + Duration::from_secs(1);
+        assert_eq!(
+            pins.moved(MAIN, (369, 315), &vm(), t),
+            MovedDecision::LateClamp((450, 315))
+        );
+        let kept = pins.position_to_keep(MAIN, Some((369, 315)), Some(&fitted), t);
+        assert_eq!(kept, Some((450, 315)));
+        pins.close(MAIN, kept);
+        let closed = pins
+            .take_closed_pin(MAIN, Some((369, 315)), &wider_fitted)
+            .unwrap();
+        assert_eq!(closed.position, (450, 315));
+    }
+
+    #[test]
+    fn a_held_clamp_closed_while_its_frame_cannot_be_read_reopens_at_its_target() {
+        let now = Instant::now();
+        let mut pins = MapPins::default();
+        let t = held_after_a_dialog(&mut pins, now);
+        // The close could not read the live position: the target is kept, with or without a frame.
+        assert!(pins.keeps_position(MAIN, t));
+        assert_eq!(pins.position_to_keep(MAIN, None, None, t), Some(OVERHANG));
+        let kept = pins.position_to_keep(MAIN, None, Some(&natural_main()), t);
+        assert_eq!(kept, Some(OVERHANG));
+        pins.close(MAIN, kept);
+        assert!(pins.was_closed_while_pinned(MAIN));
+        assert_ended(&mut pins, t);
+        // The reopen of the hidden window, still at the clamp, starts from the target.
+        let closed = pins
+            .take_closed_pin(MAIN, Some((0, 159)), &natural_main())
+            .unwrap();
+        assert_eq!(closed.position, OVERHANG);
+    }
+
+    #[test]
+    fn a_move_to_the_clamp_of_another_remembered_size_ends_the_hold() {
+        let now = Instant::now();
+        let fitted = Layout {
+            size: (1200, 80),
+            ..vm()
+        };
+        let t = now + PIN_DURATION + Duration::from_secs(1);
+        // The 1311-px frame pinned at 450, fitted in place to 1250 px: clamps 369 and 430.
+        let resized = |pins: &mut MapPins| {
+            pins.pin(MAIN, (450, 315), Some(MAIN_SIZE), now);
+            pins.resized_by_chemdraft(MAIN, (1250, 80), now);
+        };
+        let mut pins = MapPins::default();
+        resized(&mut pins);
+        assert_eq!(
+            pins.moved(MAIN, (369, 315), &fitted, t),
+            MovedDecision::LateClamp((450, 315))
+        );
+        let minute = t + Duration::from_secs(60);
+        assert_eq!(
+            pins.moved(MAIN, (430, 315), &fitted, minute),
+            MovedDecision::Unpinned
+        );
+        assert_ended(&mut pins, minute);
+        // Either remembered frame predicts a first late clamp.
+        let mut pins = MapPins::default();
+        resized(&mut pins);
+        assert_eq!(
+            pins.moved(MAIN, (430, 315), &fitted, t),
+            MovedDecision::LateClamp((450, 315))
+        );
+        // A size only carried over from an earlier target predicts nothing.
+        let mut pins = MapPins::default();
+        pins.pin(MAIN, (100, 315), Some(MAIN_SIZE), now);
+        pins.moved_by_chemdraft(MAIN, (450, 315), None, now);
+        assert_eq!(
+            pins.moved(MAIN, (369, 315), &fitted, t),
+            MovedDecision::Unpinned
+        );
+    }
+
+    #[test]
+    fn a_held_clamp_is_judged_by_its_coordinates_without_a_frame_and_at_close() {
+        let now = Instant::now();
+        let blocked = Layout {
+            title_reachable: &unreachable,
+            ..natural_main()
+        };
+        // No frame to judge by: the coordinates alone.
+        let mut pins = MapPins::default();
+        let t = held_after_a_dialog(&mut pins, now);
+        assert_eq!(
+            pins.position_to_keep(MAIN, Some((1, 158)), None, t),
+            Some(OVERHANG)
+        );
+        assert_eq!(
+            pins.position_to_keep(MAIN, Some((300, 400)), None, t),
+            Some((300, 400))
+        );
+        assert_eq!(
+            pins.position_to_keep(MAIN, Some((0, 159)), Some(&blocked), t),
+            Some((0, 159))
+        );
+        assert_eq!(
+            pins.moved_without_frame(MAIN, (1, 158), t),
+            MovedDecision::LateClamp(OVERHANG)
+        );
+        assert!(pins.keeps_position(MAIN, t));
+        assert_eq!(
+            pins.moved_without_frame(MAIN, (300, 400), t),
+            MovedDecision::Unpinned
+        );
+        assert_ended(&mut pins, t);
+        // A first late clamp needs a frame.
+        let mut pins = MapPins::default();
+        let end = expired_after_a_dialog(&mut pins, now);
+        let t = end + Duration::from_secs(1);
+        assert_eq!(
+            pins.moved_without_frame(MAIN, (0, 159), t),
+            MovedDecision::Unpinned
+        );
+        assert!(pins.expired_pin(MAIN, t).is_some());
+        // A real move still queued at the close wins, and leaves no reopen position.
+        let mut pins = MapPins::default();
+        let t = held_after_a_dialog(&mut pins, now);
+        let kept = pins.position_to_keep(MAIN, Some((300, 400)), Some(&natural_main()), t);
+        assert_eq!(kept, Some((300, 400)));
+        assert!(pins.keeps_position(MAIN, t));
+        pins.close(MAIN, kept);
+        assert!(!pins.was_closed_while_pinned(MAIN));
+        assert_ended(&mut pins, t);
+        // A tiny overhang: a frame 1 px from the target but 3 px from the held clamp is kept.
+        let mut pins = MapPins::default();
+        pins.pin(MAIN, (-2, 159), Some(NATURAL_MAIN), now);
+        let t = now + PIN_DURATION + Duration::from_secs(1);
+        assert_eq!(
+            pins.moved(MAIN, (0, 159), &natural_main(), t),
+            MovedDecision::LateClamp((-2, 159))
+        );
+        let kept = pins.position_to_keep(MAIN, Some((-3, 159)), Some(&natural_main()), t);
+        assert_eq!(kept, Some((-3, 159)));
+        pins.close(MAIN, kept);
+        assert!(!pins.was_closed_while_pinned(MAIN));
+    }
+
+    #[test]
+    fn a_chemdraft_move_leaves_the_held_clamp_to_the_moved_event() {
+        let now = Instant::now();
+        let mut pins = MapPins::default();
+        let t = held_after_a_dialog(&mut pins, now);
+        pins.moved_by_chemdraft(MAIN, LATE, Some(NATURAL_MAIN), t);
+        assert!(pins.keeps_position(MAIN, t));
+        assert_eq!(
+            pins.position_to_keep(MAIN, Some((1, 158)), None, t),
+            Some(OVERHANG)
+        );
+        pins.resized_by_chemdraft(MAIN, (1200, 86), t);
+        assert!(pins.keeps_position(MAIN, t));
+        assert_eq!(
+            pins.position_to_keep(MAIN, Some((1, 158)), None, t),
+            Some(OVERHANG)
+        );
+        assert_eq!(
+            pins.moved(MAIN, (0, 159), &natural_main(), t),
+            MovedDecision::LateClamp(OVERHANG)
+        );
+        assert_eq!(
+            pins.moved(MAIN, LATE, &natural_main(), t),
+            MovedDecision::Unpinned
+        );
+        assert_ended(&mut pins, t);
     }
 
     #[test]
