@@ -111,7 +111,13 @@ describe("readOutsideMolText", () => {
 
   it.each([
     ["V2000", METHANOL.join("\n")],
-    ["V2000 with CRLF", METHANOL.join("\r\n")],
+    ["V2000 with CRLF", METHANOL.join("\r\n")]
+  ])("reads %s text as a MOL record", (_name, text) => {
+    const result = readOutsideMolText(text);
+    expect(result.kind === "refusal" ? result.issue.message : result.kind).toBe("mol");
+  });
+
+  it.each([
     ["V3000", X.join("\n")],
     ["RXN", RXN],
     ["SD", SDF]
@@ -121,24 +127,89 @@ describe("readOutsideMolText", () => {
     expectWellFormed(result);
   });
 
-  // Transitional: no table reader lands in this package, so both calls refuse the V2000 table.
-  // P-04 (the V2000 table reader) replaces this with a methanol read as kind "mol", flat and
-  // with depth.
+  it("reads V2000 with CRLF line ends as the same record as with LF", () => {
+    const crlf = readOutsideMolText(METHANOL.join("\r\n"));
+    const lf = readOutsideMolText(METHANOL.join("\n"));
+    if (crlf.kind !== "mol" || lf.kind !== "mol") throw new Error(`expected MOL records, got ${crlf.kind} and ${lf.kind}`);
+    expect(crlf.record.graph).toEqual(lf.record.graph);
+    expect(crlf.record.graph.atoms).toEqual([
+      { id: "atom_001", element: "C", x: 0, y: 0, formalCharge: 0 },
+      { id: "atom_002", element: "O", x: 1.5, y: 0, formalCharge: 0 }
+    ]);
+    expect(crlf.record.graph.bonds).toEqual([{ id: "bond_001", fromAtomId: "atom_001", toAtomId: "atom_002", order: "single" }]);
+    expect(crlf.record.graph.warnings).toEqual([]);
+  });
+
+  it("reads a V3000 molfile titled '123 V2000' as V3000, never refusing its line 1", () => {
+    const text = ["123 V2000", ...X.slice(1)].join("\n");
+    expect(outsideRecordFormat(text)).toBe("molfile-v3000");
+    const issue = refusal(readOutsideMolText(text));
+    expect(issue.code).toBe("clipboard.outside_reader_incomplete");
+    expect(issue.detail).toBe("the strict MOL reader cannot read V3000 tables yet.");
+    expect(issue.line).toBeUndefined();
+  });
+
+  it("takes a title that is a standard V2000 counts line as the counts line, so a V3000 record under it is refused as V2000", () => {
+    // The counts line is found by position only: line 1, being the standard tagged counts line, is
+    // a headerless table's counts line, and its version columns say V2000.
+    const text = ["  2  1  0  0  0  0  0  0  0  0999 V2000", ...X.slice(1)].join("\n");
+    expect(outsideRecordFormat(text)).toBe("molfile-v2000");
+    const issue = refusal(readOutsideMolText(text));
+    expect(issue.code).toBe("clipboard.v2000_blank_declared_row");
+    expect(issue.message).toBe("MOL paste refused: the counts line declares 2 atoms but only 1 atom rows were read.");
+    expect(issue.line).toBe(3);
+  });
+
+  it.each([
+    ["a blank line 4", ["123 V2000", "  ChemDraft", "", "", "M  END"]],
+    ["an M  END line 4", ["123 V2000", "  ChemDraft", "", "M  END"]]
+  ])("refuses the title '123 V2000' over %s as a missing counts line, naming line 4", (_name, lines) => {
+    const issue = refusal(readOutsideMolText(lines.join("\n")));
+    expect(issue.code).toBe("clipboard.v2000_counts_missing");
+    expect(issue.message).toBe("V2000 molfile is missing its atom/bond counts line.");
+    expect(issue.line).toBe(4);
+  });
+
+  it("refuses prose whose line 4 starts with two fixed-column counts as no molfile", () => {
+    const text = "Notes\n2026\n\n  2  1 apples and oranges were bought";
+    expect(outsideRecordFormat(text)).toBeUndefined();
+    const issue = refusal(readOutsideMolText(text));
+    expect(issue.code).toBe("clipboard.not_molfile");
+    expect(issue.message).toBe("Clipboard text is not a supported V2000 or V3000 molfile.");
+  });
+
+  it("refuses an untagged counts line with no other MOL evidence as no molfile", () => {
+    const text = "title\nprogram\ncomment\n  1  0\n";
+    expect(outsideRecordFormat(text)).toBeUndefined();
+    const issue = refusal(readOutsideMolText(text));
+    expect(issue.code).toBe("clipboard.not_molfile");
+    expect(issue.message).toBe("Clipboard text is not a supported V2000 or V3000 molfile.");
+    // A complete untagged fixed-column table is still read.
+    const untagged = ["methanol", "  ChemDraft", "", "  2  1", ...METHANOL.slice(4)].join("\n");
+    expect(outsideRecordFormat(untagged)).toBe("molfile-v2000");
+    expect(readOutsideMolText(untagged).kind).toBe("mol");
+  });
+
+  it("reads a V2000 methanol table as a MOL record", () => {
+    const result = readOutsideMolText(METHANOL.join("\n"));
+    if (result.kind !== "mol") throw new Error(`expected a MOL record, got ${result.kind}`);
+    expect(result.record.format).toBe("molfile-v2000");
+    expect(result.record.graph.atoms.map((atom) => atom.element)).toEqual(["C", "O"]);
+    expect(result.record.graph.bonds).toHaveLength(1);
+    expect(result.record.graph.warnings).toEqual([]);
+  });
+
   it("reads without options, and with a depth rule", () => {
-    for (const result of [
-      readOutsideMolText(METHANOL.join("\n")),
-      readOutsideMolText(METHANOL.join("\n"), { hasDepth: () => true })
-    ]) {
-      const issue = refusal(result);
-      expect(issue.code).toBe("clipboard.outside_reader_incomplete");
-      expect(issue.detail).toBe("the strict MOL reader cannot read V2000 tables yet.");
-      expectWellFormed(result);
-    }
-    for (const includeZ of [false, true]) {
-      const error = thrown(() => readOutsideMolfileGraph(METHANOL.join("\n"), { includeZ }));
-      expect(error).toBeInstanceOf(OutsideReaderError);
-      expect((error as OutsideReaderError).issue.code).toBe("clipboard.outside_reader_incomplete");
-    }
+    const flat = readOutsideMolText(METHANOL.join("\n"));
+    if (flat.kind !== "mol") throw new Error(`expected a MOL record, got ${flat.kind}`);
+    expect(flat.record.depth).toBe(false);
+    expect(flat.record.depthGraph).toBeUndefined();
+    const deep = readOutsideMolText(METHANOL.join("\n"), { hasDepth: () => true });
+    if (deep.kind !== "mol") throw new Error(`expected a MOL record, got ${deep.kind}`);
+    expect(deep.record.depth).toBe(true);
+    expect(deep.record.depthGraph?.atoms.map((atom) => atom.z)).toEqual([0, 0]);
+    expect(readOutsideMolfileGraph(METHANOL.join("\n")).atoms.map((atom) => atom.z)).toEqual([undefined, undefined]);
+    expect(readOutsideMolfileGraph(METHANOL.join("\n"), { includeZ: true }).atoms.map((atom) => atom.z)).toEqual([0, 0]);
   });
 });
 
