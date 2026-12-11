@@ -1,13 +1,27 @@
 // The kept reader tests take the reader for text from outside the app from here. In the ordinary
-// run it is the release reader; a later package makes the strict run (`--mode strict-mol`) use
-// the strict reader.
+// run it is the release reader; in the strict run (`--mode strict-mol`) each function refuses
+// until the strict reader reads that text.
 import { detectMolfileFormat, extractRxnMolfileBlocks, parseMolfileGraph } from "../index";
 
 export const strictRun = import.meta.env.MODE === "strict-mol";
 export const releaseReaderRun = !strictRun;
 
-export const outsideReaderUnderTest: {
+type OutsideReader = {
   parseMolfileGraph: typeof parseMolfileGraph;
   detectMolfileFormat: typeof detectMolfileFormat;
   extractRxnMolfileBlocks: typeof extractRxnMolfileBlocks;
-} = { parseMolfileGraph, detectMolfileFormat, extractRxnMolfileBlocks };
+};
+
+function strictReaderRefusal(): never {
+  throw new Error("MOL paste refused: the strict MOL reader cannot read MOL text yet.");
+}
+
+const strictReader: OutsideReader = {
+  parseMolfileGraph: (..._args: Parameters<typeof parseMolfileGraph>): ReturnType<typeof parseMolfileGraph> => strictReaderRefusal(),
+  detectMolfileFormat: (..._args: Parameters<typeof detectMolfileFormat>): ReturnType<typeof detectMolfileFormat> => strictReaderRefusal(),
+  extractRxnMolfileBlocks: (..._args: Parameters<typeof extractRxnMolfileBlocks>): ReturnType<typeof extractRxnMolfileBlocks> => strictReaderRefusal()
+};
+
+export const outsideReaderUnderTest: OutsideReader = strictRun
+  ? strictReader
+  : { parseMolfileGraph, detectMolfileFormat, extractRxnMolfileBlocks };
