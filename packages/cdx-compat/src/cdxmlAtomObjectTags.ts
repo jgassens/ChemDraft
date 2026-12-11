@@ -1,20 +1,15 @@
-import { childElements, elementView, type OrderedXmlTree, type XmlElementView } from "./cdxmlXml";
+import { childElements, type XmlElementView } from "./cdxmlXml";
+import { ChemDraftObjectTagPrefix, textContent } from "./index";
 
 /**
  * Text that a CDXML atom carries inside an <objecttag> (Crystal Builder writes its oxidation-state
  * numerals this way: a superscript <t> run inside the atom's own <n>). ChemDraft reads an atom's
- * label from the atom's direct <t> child only, so this text is not imported. It is never dropped
+ * label from the atom's direct <t> child only, so this text is not shown. It is never lost
  * silently (AGENTS.md §7): the importer reports it with `cdxml.atom_objecttag_text_dropped`.
  */
 
-/** Longest stretch of one atom's dropped text quoted in the warning. */
+/** Longest stretch of one object tag's text quoted in the warning. */
 export const OBJECT_TAG_TEXT_QUOTE_LIMIT = 40;
-
-export interface AtomObjectTagText {
-  cdxmlId: string;
-  atomId: string;
-  text: string;
-}
 
 export interface AtomObjectTagWarning {
   code: "cdxml.atom_objecttag_text_dropped";
@@ -23,25 +18,47 @@ export interface AtomObjectTagWarning {
   message: string;
 }
 
-function collectText(nodes: OrderedXmlTree, parts: string[]): void {
-  for (const node of nodes) {
-    const text = node["#text"];
-    if (typeof text === "string") {
-      parts.push(text);
-      continue;
+/** A node to check: its element, its source id, the atoms it stands for, and whether its source is kept. */
+export interface ObjectTagNode {
+  element: XmlElementView;
+  cdxmlId: string;
+  atomIds: string[];
+  /** The source <n> is kept in the document (an abbreviation record) and written back on export. */
+  kept: boolean;
+}
+
+/**
+ * Atom stereo labels ("(R)", "(S)") that other programs also store as an object tag. The reader takes
+ * the assignment from the atom's AS attribute and ChemDraft draws its own label, so such a tag
+ * adds no text of its own when AS names R or S.
+ */
+const STEREO_TAG_NAMES = new Set(["stereo", "cip"]);
+
+function isRegeneratedStereoTag(tag: XmlElementView, atom: XmlElementView): boolean {
+  const assignment = atom.attributes.AS?.trim().toUpperCase();
+  return (assignment === "R" || assignment === "S") && STEREO_TAG_NAMES.has((tag.attributes.Name ?? "").trim().toLowerCase());
+}
+
+function collapse(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+function collectTagTexts(parent: XmlElementView, atom: XmlElementView, texts: string[]): void {
+  for (const tag of childElements(parent, "objecttag")) {
+    // ChemDraft's own tags are the file envelope, rebuilt on export.
+    if (tag.attributes.Name?.startsWith(ChemDraftObjectTagPrefix) !== true && !isRegeneratedStereoTag(tag, atom)) {
+      const text = collapse(childElements(tag, "t").map((run) => textContent(run.children)).join(""));
+      if (text) texts.push(text);
     }
-    const element = elementView(node);
-    if (element) collectText(element.children, parts);
+    collectTagTexts(tag, atom, texts);
   }
 }
 
-/** The text of every <t> inside the atom's <objecttag> children, whitespace collapsed and trimmed. */
-export function atomObjectTagText(atomElement: XmlElementView): string {
-  const parts: string[] = [];
-  for (const tag of childElements(atomElement, "objecttag")) {
-    for (const text of childElements(tag, "t")) collectText(text.children, parts);
-  }
-  return parts.join("").replace(/\s+/g, " ").trim();
+/** The text of each <t> inside the atom's <objecttag> children (nested ones too), one string per tag. */
+export function atomObjectTagTexts(atomElement: XmlElementView): string[] {
+  const texts: string[] = [];
+  collectTagTexts(atomElement, atomElement, texts);
+  return texts;
 }
 
 function quoted(text: string): string {
@@ -49,24 +66,34 @@ function quoted(text: string): string {
   return `"${shown}"`;
 }
 
-/** One warning for the fragment, or undefined when no atom carries object-tag text. */
-export function atomObjectTagTextWarning(
-  atoms: readonly { element: XmlElementView; cdxmlId: string; atomId: string }[],
+function warningFor(
+  nodes: readonly { cdxmlId: string; atomIds: string[]; texts: string[] }[],
   sourceObjectId: string,
-  sourceFormat: string
+  sourceFormat: string,
+  kept: boolean
 ): AtomObjectTagWarning | undefined {
-  const affected: AtomObjectTagText[] = atoms.flatMap(({ element, cdxmlId, atomId }) => {
-    const text = atomObjectTagText(element);
-    return text ? [{ cdxmlId, atomId, text }] : [];
-  });
-  if (affected.length === 0) return undefined;
-  const single = affected.length === 1;
+  if (nodes.length === 0) return undefined;
+  const single = nodes.length === 1;
   return {
     code: "cdxml.atom_objecttag_text_dropped",
     sourceObjectId,
-    atomIds: affected.map(({ atomId }) => atomId),
-    message: `${sourceFormat} ${single ? "atom" : "atoms"} ${affected.map(({ cdxmlId }) => cdxmlId).join(", ")} ` +
-      `${single ? "carries" : "carry"} object-tag text (${affected.map(({ text }) => quoted(text)).join(", ")}) ` +
-      "that ChemDraft does not import; it was dropped."
+    atomIds: [...new Set(nodes.flatMap(({ atomIds }) => atomIds))],
+    message: `${sourceFormat} ${single ? "atom" : "atoms"} ${nodes.map(({ cdxmlId }) => cdxmlId).join(", ")} ` +
+      `${single ? "carries" : "carry"} object-tag text (${nodes.flatMap(({ texts }) => texts.map(quoted)).join(", ")}) ` +
+      (kept
+        ? "that ChemDraft does not show; the source node is kept and written back on export."
+        : "that ChemDraft does not import; it was dropped.")
   };
+}
+
+/** Up to two warnings for the fragment: one for dropped text, one for text kept only in a retained source node. */
+export function atomObjectTagTextWarnings(nodes: readonly ObjectTagNode[], sourceObjectId: string, sourceFormat: string): AtomObjectTagWarning[] {
+  const withText = nodes.flatMap((node) => {
+    const texts = atomObjectTagTexts(node.element);
+    return texts.length ? [{ ...node, texts }] : [];
+  });
+  return [false, true].flatMap((kept) => {
+    const warning = warningFor(withText.filter((node) => node.kept === kept), sourceObjectId, sourceFormat, kept);
+    return warning ? [warning] : [];
+  });
 }
