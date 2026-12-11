@@ -61,7 +61,7 @@ const TEXT = {
   stextNotKept: (entries: number) =>
     `V2000 Stext block: counts line field sss=${entries} (${countNoun(entries, "Stext entry", "Stext entries")}) is not kept in the editable molecule.`,
   textKept: (line: number, text: string, owner: string, shape: string) =>
-    `V2000 properties: line ${line} ("${text}"), the text line of ${owner}, looks like ${shape}; it was kept as text and not applied.`,
+    `V2000 properties: line ${line} ("${text}"), the text line of ${owner}, looks like ${shape}; it was read as text and not applied.`,
   skipCount: (n: number, m: number) =>
     `S  SKP declares ${countNoun(n, "line", "lines")} but ${m} remain before M  END; the skip payload cannot be read safely.`,
   skipStructural: (line: number, record: string, payloadLine: number) =>
@@ -83,7 +83,8 @@ type Rec = { index: number; line: number; raw: string; text: string; fields: str
 /** Fields split on runs of ASCII spaces; any other whitespace stays in its field and fails its check. */
 function recordOf(raw: string, index: number): Rec {
   const fields = raw.replace(/ +$/, "").split(/ +/).filter((field) => field !== "");
-  const record = fields.length >= 2 && fields[0]!.length === 1 ? `${fields[0]}  ${fields[1]}` : fields[0] ?? "";
+  // Messages quote the record name, so a long field standing in it (A, V and G name an atom there) is capped.
+  const record = fields.length >= 2 && fields[0]!.length === 1 ? `${fields[0]}  ${q(fields[1]!)}` : q(fields[0] ?? "");
   return { index, line: index + 1, raw, text: quoteLine(raw), fields, record };
 }
 
@@ -502,7 +503,7 @@ function readGroupAbbreviation(state: State, rec: Rec): Step {
  * and G text lines.
  */
 function shapeOf(raw: string): { label: string; record: boolean } | undefined {
-  if (/^(?:M {2}|A {2}|V {2}|G {2}|S {2}SKP)/.test(raw)) return { label: recordOf(raw, 0).fields.slice(0, 2).join("  "), record: true };
+  if (/^(?:M {2}|A {2}|V {2}|G {2}|S {2}SKP)/.test(raw)) return { label: q(recordOf(raw, 0).fields.slice(0, 2).join("  ")), record: true };
   if (versionColumns(raw) !== undefined) return { label: "a counts line", record: false };
   if (raw.trim() === "$$$$") return { label: "an SD delimiter", record: false };
   if (isAtomShaped(raw)) return { label: "an atom row", record: false };

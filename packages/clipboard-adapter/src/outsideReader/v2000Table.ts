@@ -936,10 +936,12 @@ function v2000Graph(rows: V2000GraphRows, properties: V2000PropertyValues, depth
     let mass = properties.isotopes.get(i);
     const fromRow = mass === undefined && !properties.isotopeLines;
     if (properties.isotopeLines && row.massDifference !== 0) {
-      // Any M  ISO line supersedes every atom-row mass difference, as M  CHG does charge codes.
+      // Any M  ISO line supersedes every atom-row mass difference, as M  CHG does charge codes. A
+      // row value discarded unread (no M  ISO mass for this atom) warns even where the element has
+      // no MDL default mass to turn it into a mass.
       const reference = mdlDefaultMass[atom.element];
       const rowMass = reference === undefined ? undefined : reference + row.massDifference;
-      if (mass !== rowMass) {
+      if (mass === undefined || mass !== rowMass) {
         warnings.push({
           code: "clipboard.mass_difference_superseded",
           message: `Atom ${i} (${atom.element}) has atom-block mass difference ${row.massDifference}, but an M  ISO line supersedes ` +
@@ -1133,13 +1135,23 @@ export function readV2000Table(lines: readonly string[], { hasDepth, readPropert
   frame.unknownOrder = bondReadings.some((reading) => bondType(reading) === 0);
   const framed = (issue: ReaderIssue): OutsideReadResult => refuse({ ...issue, frame: { ...frame } });
 
-  const scan = scanCtab(lines, counts.index + 1, { joinV3000: false });
-  if ("issue" in scan) return framed(scan.issue);
-
   // What follows the declared rows: the Stext lines a nonzero sss declares (opaque, read by the
   // property reader), then a property block, else nothing but blank lines.
   const entries = counts.fields.values.sss ?? 0;
   const stext = entries * 2;
+  let scanned = scanCtab(lines, counts.index + 1, { joinV3000: false });
+  if ("issue" in scanned) return framed(scanned.issue);
+  // An Stext entry's second line is text whatever it says: a terminator standing there (an odd
+  // offset into the declared Stext lines) does not end the table, and the scan resumes after it.
+  while (scanned.terminator !== "missing" && scanned.end >= rows.end && scanned.end < rows.end + stext &&
+    (scanned.end - rows.end) % 2 === 1) {
+    // With no terminator after it, the table ends there after all, and the Stext count is refused.
+    const resumed = scanCtab(lines, scanned.end + 1, { joinV3000: false });
+    if ("issue" in resumed) return framed(resumed.issue);
+    if (resumed.terminator === "missing") break;
+    scanned = resumed;
+  }
+  const scan = scanned;
   // Each entry's coordinate line, when the declared lines fit (checkCountsFields refuses them otherwise).
   if (entries > 0 && rows.end + stext <= scan.end) {
     for (let entry = 0; entry < entries; entry += 1) {

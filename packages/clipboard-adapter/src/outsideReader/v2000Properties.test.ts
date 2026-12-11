@@ -195,6 +195,30 @@ describe("M  ISO", () => {
     }]);
   });
 
+  // C and a second atom: the second atom's row has mass difference -3, and M  ISO names only C.
+  const isoPair = (element: string) => recordOf(readOutsideMolText([
+    "iso", "  ChemDraft", "", "  2  1  0  0  0  0            999 V2000",
+    "    0.0000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0",
+    `    1.5000    0.0000    0.0000 ${element.padEnd(3)}-3  0  0  0  0  0  0  0  0  0  0  0`,
+    "  1  2  1  0  0  0  0", "M  ISO  1   1  13", "M  END"].join("\n")));
+  const discarded = (element: string) => ({
+    code: "clipboard.mass_difference_superseded",
+    message: `Atom 2 (${element}) has atom-block mass difference -3, but an M  ISO line supersedes the atom block's mass differences ` +
+      "(as the CTfile format states), so it was read with no isotope."
+  });
+
+  it("warns on a discarded row mass difference of an element with no MDL default mass (U)", () => {
+    const record = isoPair("U");
+    expect(chemistry(record).atoms).toEqual(atoms({ element: "C", isotope: 13 }, { element: "U" }));
+    expect(record.graph.warnings).toEqual([discarded("U")]);
+  });
+
+  it("warns alike on a discarded row mass difference of an element with an MDL default mass (O)", () => {
+    const record = isoPair("O");
+    expect(chemistry(record).atoms).toEqual(atoms({ element: "C", isotope: 13 }, { element: "O" }));
+    expect(record.graph.warnings).toEqual([discarded("O")]);
+  });
+
   it("does not warn when M  ISO states the mass the row's mass difference gives", () => {
     const record = read(["M  ISO  1   1  13"], { c: withMass(C_ROW, 1) });
     expect(chemistry(record)).toEqual({ atoms: atoms({ element: "C", isotope: 13 }, { element: "O" }, { element: "N" }), bonds: 3, warnings: [] });
@@ -471,7 +495,7 @@ describe("aliases, atom values and group abbreviations", () => {
     expect(record.graph.warnings).toEqual([{
       code: "clipboard.text_line_not_applied",
       message: 'V2000 properties: line 12 ("M  CHG  1   1   1"), the text line of the A record on line 11, looks like the M  CHG record; ' +
-        "it was kept as text and not applied."
+        "it was read as text and not applied."
     }]);
     expect(read(["A    2", "M  V30 BEGIN CTAB"]).metadata.aliases).toEqual([{ atom: 2, text: "M  V30 BEGIN CTAB" }]);
   });
@@ -479,11 +503,31 @@ describe("aliases, atom values and group abbreviations", () => {
   it.each([
     [N_ROW, "an atom row"],
     ["  1  3  1  0  0  0  0", "a bond row"]
-  ])("warns that an alias text line shaped as %j (%s) was kept as text", (line, shape) => {
+  ])("warns that an alias text line shaped as %j (%s) was read as text, not applied", (line, shape) => {
     const record = read(["A    1", line]);
     expect(chemistry(record)).toEqual({ atoms: PLAIN, bonds: 3, warnings: ["clipboard.text_line_not_applied"] });
     expect(record.graph.warnings[0]!.message).toBe(
-      `V2000 properties: line 12 ("${line}"), the text line of the A record on line 11, looks like ${shape}; it was kept as text and not applied.`);
+      `V2000 properties: line 12 ("${line}"), the text line of the A record on line 11, looks like ${shape}; it was read as text and not applied.`);
+  });
+
+  it("caps a long record field or shape label where V, G, text-line and skip messages quote it", () => {
+    const capped = `${"9".repeat(80)}… (100 characters)`;
+    const long = "9".repeat(100);
+    // V and G name their atom in the record's second field, which the record name quotes.
+    expect(refused([`V  ${long} note`]).message).toBe(
+      `${P}V2000 properties: V  ${capped} field "aaa" has invalid value "${capped}"; it must be an atom number from 1 to 3.`);
+    expect(refused([`G  ${long}  2`, "Ph"]).message).toBe(
+      `${P}V2000 properties: G  ${capped} field "aaa" has invalid value "${capped}"; it must be an atom number from 1 to 3.`);
+    // A text line, or a skip span line, shaped as a record with a long name: the label is capped too.
+    const shaped = `M  ${"X".repeat(100)}`;
+    const label = `M  ${"X".repeat(77)}… (103 characters)`;
+    expect(read(["A    1", shaped]).graph.warnings).toEqual([{
+      code: "clipboard.text_line_not_applied",
+      message: `V2000 properties: line 12 ("${label}"), the text line of the A record on line 11, looks like the ${label} record; ` +
+        "it was read as text and not applied."
+    }]);
+    expect(refused(["S  SKP  1", shaped]).message)
+      .toBe(`${P}S  SKP at line 11 claims a span containing ${label} on line 12; a structural record cannot be hidden in a skip span.`);
   });
 
   it("(control) gives a plain alias text line no warning", () => {
@@ -518,7 +562,7 @@ describe("aliases, atom values and group abbreviations", () => {
       {
         code: "clipboard.text_line_not_applied",
         message: 'V2000 properties: line 12 ("M  CHG  1   1   1"), the text line of the G record on line 11, looks like the M  CHG record; ' +
-          "it was kept as text and not applied."
+          "it was read as text and not applied."
       }
     ]);
     expect(refused(["G    1  5", "OMe"]).code).toBe("clipboard.field_invalid");
@@ -578,7 +622,7 @@ describe("Stext", () => {
   });
   const textWarning = (line: number, text: string, entry: number, shape: string) => ({
     code: "clipboard.text_line_not_applied",
-    message: `V2000 properties: line ${line} ("${text}"), the text line of Stext entry ${entry}, looks like ${shape}; it was kept as text and not applied.`
+    message: `V2000 properties: line ${line} ("${text}"), the text line of Stext entry ${entry}, looks like ${shape}; it was read as text and not applied.`
   });
   const coordinates = (line: number, text: string, entry: number, entries: number, place: string) =>
     `${P}line ${line} ("${text}") is not the coordinate line of Stext entry ${entry} of ${entries}: it is out of place at ${place}; ` +

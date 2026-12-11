@@ -794,6 +794,52 @@ describe("the property hook", () => {
     expect(issueField(issue)).toBe("x");
   });
 
+  it("refuses text past column 20 on an Stext coordinate line that is no undeclared row, naming the extra columns", () => {
+    // x and y read, but the V3000 tag in columns 35-39 keeps the line from being an atom row, so
+    // only the extra text past the coordinates is at fault.
+    const coordinates = "    1.0000    2.0000              V3000";
+    const lines = mol([counts(2, 1, { sss: 1 }), atom(0, 0, "C"), atom(1.5, 0, "O"), bond(1, 2), coordinates, "a note", "M  END"]);
+    const issue = refusal(readOutsideMolText(lines));
+    expect(issue.code).toBe("clipboard.v2000_stext_coordinates_invalid");
+    expect(issue.line).toBe(8);
+    expect(issueField(issue)).toBe("after column 20");
+    expect(issue.message).toBe(`MOL paste refused: line 8 ("${coordinates}") is not the coordinate line of Stext entry 1 of 1: ` +
+      "it is out of place at column 35, past the last column (20); an Stext entry's first line holds only x and y, " +
+      "as fixed decimals in columns 1-10 and 11-20.");
+  });
+
+  it("reads an Stext text line that says M  END as text: the record continues to the real M  END", () => {
+    const text = mol([counts(2, 1, { sss: 1 }), atom(0, 0, "C"), atom(1.5, 0, "O"), bond(1, 2), "    1.0000    2.0000", "M  END",
+      "M  CHG  1   1   1", "M  END"]);
+    const result = record(readOutsideMolText(text));
+    expect(result.graph.atoms.map((item) => [item.element, item.formalCharge])).toEqual([["C", 1], ["O", 0]]);
+    expect(result.graph.warnings).toEqual([
+      {
+        code: "clipboard.presentation_field_not_kept",
+        message: "V2000 Stext block: counts line field sss=1 (1 Stext entry) is not kept in the editable molecule."
+      },
+      {
+        code: "clipboard.text_line_not_applied",
+        message: 'V2000 properties: line 9 ("M  END"), the text line of Stext entry 1, looks like the M  END record; ' +
+          "it was read as text and not applied."
+      }
+    ]);
+    // The second entry's text line too; the M  END after both entries ends the record.
+    const two = mol([counts(2, 1, { sss: 2 }), atom(0, 0, "C"), atom(1.5, 0, "O"), bond(1, 2), "    1.0000    2.0000", "M  END",
+      "    3.0000    4.0000", "M  END", "M  END"]);
+    expect(record(readOutsideMolText(two)).graph.warnings.map((warning) => warning.code)).toEqual([
+      "clipboard.presentation_field_not_kept", "clipboard.text_line_not_applied", "clipboard.text_line_not_applied"
+    ]);
+  });
+
+  it("refuses the Stext count when an Stext text line says M  END and no M  END follows it", () => {
+    const text = mol([counts(2, 1, { sss: 1 }), atom(0, 0, "C"), atom(1.5, 0, "O"), bond(1, 2), "    1.0000    2.0000", "M  END"]);
+    const issue = refusal(readOutsideMolText(text));
+    expect(issue.code).toBe("clipboard.count_entries");
+    expect(issue.message).toBe("V2000 header: counts line field sss declares 1 Stext entry (2 lines, two per entry) but only 1 line remains " +
+      "before M  END; the counts must agree.");
+  });
+
   it("applies hook charges and supersession before stated hydrogens", () => {
     const values = { ...emptyV2000PropertyValues(), charges: new Map([[1, 1]]), chargeLines: true, aliases: [{ atom: 2, text: "Nx" }] };
     const result = record(readV2000Table(lines, {
