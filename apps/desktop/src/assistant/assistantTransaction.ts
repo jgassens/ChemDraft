@@ -132,8 +132,9 @@ export class AssistantTransactions {
     const current = this.document(tx.tabId);
     for (const id of touchedIds) tx.touched.add(id);
     const selected = withTouchedSelection(current, tx.touched).selection.objectIds;
-    // A user's edit after our last write owns the current entry and selection.
-    if (tx.openEntry) {
+    // A user's edit after our last write owns the current entry and selection. So does an atom label being
+    // typed: its editor owns the selection, and this write would land in the label's draft.
+    if (tx.openEntry && !this.port.atomLabelEditOpen?.()) {
       this.port.select(tx.tabId, selected, tx.label);
       tx.after = new WeakRef(this.document(tx.tabId));
     }

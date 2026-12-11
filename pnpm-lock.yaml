@@ -236,6 +236,8 @@ importers:
         specifier: 2.2.1
         version: 2.2.1
 
+  packages/avogadro3d-adapter: {}
+
   packages/cdx-compat:
     dependencies:
       '@chemdraft/chem-core':
