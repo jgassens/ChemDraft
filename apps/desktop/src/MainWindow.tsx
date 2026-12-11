@@ -1034,6 +1034,7 @@ import {
   tauriUpdateFlowDeps,
   writeLastAutoCheck
 } from "./appUpdates";
+import { showWhatsNewIfUpdated, tauriWhatsNewDeps } from "./whatsNew";
 import { applyKeybindingSchemeToCommands, createHoverShortcutTables, defaultHoverShortcuts, type HoverShortcutTables } from "./keybindingScheme";
 import { isCompoundLayoutCommandHidden, compoundLayoutCommandDisabledReason, isCompoundLayoutCommand } from "./compoundLayoutSettings";
 import { useStructureSearchEnabled } from "./structureSearchSettings";
@@ -11739,6 +11740,13 @@ export function MainWindow({
       }
     }, AUTO_CHECK_DELAY_MS);
     return () => window.clearTimeout(handle);
+  }, []);
+
+  // "What's new" on the first launch of a newer version, on macOS and Windows alike (whatsNew.ts).
+  useEffect(() => {
+    const stop = new AbortController();
+    void showWhatsNewIfUpdated(tauriWhatsNewDeps(isDesktopRuntime(), detectDesktopShortcutPlatform(), stop.signal));
+    return () => stop.abort();
   }, []);
 
   // Bug and crash reports (problemReports.ts): an email draft the user reviews and sends themselves.

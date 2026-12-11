@@ -836,6 +836,16 @@ it and turning as the bond swings to its other side (the overlay opens on the co
 not the drawing's layout); SVG and PDF export matching the canvas; the label editor still opening
 centered on the atom.
 
+## What's new after an update (macOS and Windows)
+
+On macOS (Apple silicon and Intel), update a released build through Sparkle; on Windows, through File ▸
+Check for Updates… (per-user and all-users installers). After the new version relaunches, **What's New
+in ChemDraft** appears once, about two seconds after the document window, naming the new and old
+versions and the release page. Quit and relaunch: it does not appear again. Repeat from a release
+candidate to its release (for example 1.2.3-rc.9 to 1.2.3): it appears. A fresh install on a machine
+that never ran ChemDraft shows the guided tour and no What's new; a downgrade and a branch build or
+`pnpm dev` session show nothing (`apps/desktop/src/whatsNew.ts`).
+
 ## External tools (macOS and Windows)
 
 Install Claude Code and Codex from the dialog: confirm download progress, cancel part way through,
