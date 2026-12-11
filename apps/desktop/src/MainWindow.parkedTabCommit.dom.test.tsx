@@ -963,6 +963,7 @@ describe.each(["macos", "windows", "linux"] as const)("parked tab commits (%s)",
       for (const id of ["caption_one", "caption_two"]) {
         const object: TextObject = { id, type: "text", x: 100, y: 100, width: 100, height: 20,
           rotation: 0, style: {}, text: id, spans: [] };
+        // Each assistant write read nothing: based on the document as its call starts, as the tool route takes it.
         const base = getAssistantHistoryPort().writeBase!("initial");
         writeAssistantTransaction(tx, applyPatch(read("initial"), { op: "addObject", pageId: read("initial").pages[0]!.id, object }),
           undefined, base);

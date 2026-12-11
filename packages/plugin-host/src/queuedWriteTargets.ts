@@ -10,10 +10,11 @@ import { sameDocumentValue } from "./documentValue";
  *
  * So every tab keeps a log of the user's own committed edits (each finished gesture or direct edit that
  * records an Undo entry), each with the objects it changed, and every write carries the version of that log
- * it was based on: the log as it stood when the write read the document it was built from. At its commit, a
- * write is refused whole when an edit logged after its base changed an object the write acts on. Writes are
- * not logged, so two writes to one object both land; a drag cancelled back to its start commits no entry, so
- * it refuses nothing. A write with no base is refused: it cannot be checked.
+ * it was based on: the log as it stood when the plugin (or the model) first read the document its patch was
+ * built from, since its command or request began, or as the write was issued when it read nothing. At its
+ * commit, a write is refused whole when an edit logged after its base changed an object the write acts on.
+ * Writes are not logged, so two writes to one object both land; a drag cancelled back to its start commits no
+ * entry, so it refuses nothing. A write with no base is refused: it cannot be checked.
  */
 
 /** The existing objects `patch` acts on: every update, move, reorder and removal. Insertions are not targets. */
@@ -69,6 +70,17 @@ export function queuedWriteChangedTargetIds(before: ChemDraftDocument, after: Ch
 export interface DocumentWriteBase {
   readonly tabId: string;
   readonly version: number;
+}
+
+/** The earliest of `bases` taken on `tabId` (the fewest of its edits logged), or `undefined` when none was: a
+ *  write based on several reads is based on the first. A base taken on another tab says nothing about this
+ *  tab's document, so it is left out. */
+export function earliestWriteBase(tabId: string, ...bases: readonly (DocumentWriteBase | undefined)[]): DocumentWriteBase | undefined {
+  let earliest: DocumentWriteBase | undefined;
+  for (const base of bases) {
+    if (base?.tabId === tabId && (!earliest || base.version < earliest.version)) earliest = base;
+  }
+  return earliest;
 }
 
 /** Each tab's log of the user's own committed edits, and the one check every write meets at its commit. */
@@ -131,14 +143,15 @@ function objectType(document: ChemDraftDocument | undefined, objectId: string): 
   return undefined;
 }
 
-/** The refusal a write gets when an object it targets changed while it waited. Names the object. */
+/** The refusal a write gets when the user changed an object it targets after the plugin (or the model) read the
+ *  document. Names the object and says what to do; the same words on every write route. */
 export function queuedWriteTargetChangedMessage(objectId: string, current?: ChemDraftDocument): string {
   const type = objectType(current, objectId);
   const subject = type ? `The ${type} object "${objectId}"` : `The object "${objectId}"`;
-  return `${subject} changed while this write waited for the current edit to finish; nothing was written. Run the command again.`;
+  return `${subject} was changed while the plugin was working; nothing was written. Run it again.`;
 }
 
 /** The refusal a write gets when it reaches its commit without the document version it was based on. */
 export function queuedWriteUnbasedMessage(): string {
-  return "This write did not say which version of the drawing it was based on, so it could not be checked; nothing was written.";
+  return "The drawing could not be checked for changes made while the plugin was working; nothing was written. Run it again.";
 }

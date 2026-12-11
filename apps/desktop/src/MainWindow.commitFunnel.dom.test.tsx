@@ -514,6 +514,7 @@ describe.each(["macos", "windows", "linux"] as const)("commit funnel routes on %
       const tx = beginAssistantTransaction({ pluginId: "org.chemdraft.assistant", runId: "run", tabId: "initial",
         label: "Add two captions", sendSelection: read().selection });
       for (const id of ["caption_one", "caption_two"]) {
+        // Each assistant write read nothing: based on the document as its call starts, as the tool route takes it.
         const base = getAssistantHistoryPort().writeBase!("initial");
         writeAssistantTransaction(tx, applyPatch(read(), { op: "addObject", pageId: read().pages[0].id, object: textObject(id, id) }),
           undefined, base);

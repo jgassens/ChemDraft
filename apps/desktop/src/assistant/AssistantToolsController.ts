@@ -3,8 +3,8 @@ import {
   PluginAssistantToolResultSchema, PluginAssistantToolSessionRequestSchema, AssistantCapabilityPermissions,
   type PluginAssistantToolDescriptor, type PluginAssistantAPI, type PluginAssistantToolResult, type PluginManifest
 } from "@chemdraft/plugin-api";
-import { assertLegacyWritePages, beginScopedRepeatUnitCleanup, finishScopedRepeatUnitCleanup, insertionPins, isLabelEditWriteRefusal,
-  LABEL_EDIT_WRITE_REFUSAL_FIELDS, legacyWriteScopePages, withPins,
+import { assertLegacyWritePages, beginScopedRepeatUnitCleanup, earliestWriteBase, finishScopedRepeatUnitCleanup, insertionPins,
+  isLabelEditWriteRefusal, LABEL_EDIT_WRITE_REFUSAL_FIELDS, legacyWriteScopePages, withPins,
   pinObject, RequestWriteError, untilAborted, writePatchOps, type DocumentWriteBase, type PagePin, type PluginHost, type PluginHostAssistant,
   type PluginHostOptions, type PluginWriteScopePages, type ScopedRepeatUnitCleanup, type SharedAssistantRequestBinding,
   type AssistantSendCapture } from "@chemdraft/plugin-host";
@@ -13,7 +13,7 @@ import { runThumbnail } from "./runThumbnail";
 import { PAGE_GROWTH_UNANSWERED, type AssistantToolContext, type AssistantPageGrowth } from "./AssistantToolContext";
 import type { ShortcutPlatform } from "@chemdraft/shortcut-engine";
 import { applyPageFitDecision, planDocumentPageFit, planRequestPageFit } from "../pageEnlargement";
-import { callAssistantTool, listAssistantTools } from "./assistantTools";
+import { ASSISTANT_TOOLS, callAssistantTool, listAssistantTools } from "./assistantTools";
 import { getAssistantTransactions, type AssistantTransactions } from "./assistantTransaction";
 import { assistantDocumentContentUnchanged, getAssistantHistoryPort, guardWithWriteBase } from "./historyPort";
 import type { AssistantMcpEngine, McpBridgeRequest, McpBridgeResponse } from "./assistantMcpEngine";
@@ -24,7 +24,8 @@ import { compatibilityDeadline, placementDependencies } from "./compatibilityToo
 import { normalizeCommittedDocument } from "../documentWorkflow";
 import { assertNormalizedWriteScope, verifyDesktopRequestWrite } from "../plugins/requestWrites/normalizedWrite";
 
-type Plugin = { id: string; name: string; requestOwner?: AbortSignal; send?: AssistantSendCapture };
+type Plugin = { id: string; name: string; requestOwner?: AbortSignal; send?: AssistantSendCapture;
+  readBase?: () => DocumentWriteBase | undefined };
 /** The refusal for a request whose Send tab can no longer be identified when its Worker begins it. */
 export const ASSISTANT_SEND_TAB_CHANGED = "Assistant request canceled: the document tab changed before the request began. Send again from that tab.";
 /** The specific refusal for a legacy request whose tab's document was replaced (File > Open, New, restore). */
@@ -68,7 +69,18 @@ interface Request {
   releaseOwner?: () => void;
   cancellations: Map<string, AbortController>;
   opening: number;
+  /** The request's first read of its document: the first call of a tool that hands the model document
+   * content (`readsDocument`). With the initiating command's own first read (`commandReadBase`), the base of
+   * every tool write the model issues after it. */
+  readBase?: DocumentWriteBase;
+  /** The base taken at the initiating command's first read of its document, when it read one. */
+  commandReadBase?: () => DocumentWriteBase | undefined;
 }
+
+/** Host tools whose result hands the model content of the document (a summary, the selection, a structure,
+ *  a rendering, a molecule's name): their first call is the request's first read of the document. */
+const DOCUMENT_READ_TOOLS: ReadonlySet<string> = new Set(ASSISTANT_TOOLS.filter(tool => tool.readOnly &&
+  tool.permissions.some(permission => permission === "document.read" || permission === "selection.read")).map(tool => tool.name));
 export interface HandoffArming {
   armAssistantToolHandoff(input: { pluginId: string; requestId: string; invocationId: string; timeoutMs: number }): Promise<void>;
   disarmAssistantToolHandoff(input: { pluginId: string; invocationId: string }): Promise<void>;
@@ -112,13 +124,19 @@ export class AssistantToolsController implements PluginHostAssistant {
     this.calls = options.calls ?? new DesktopToolCalls();
   }
 
-  /** The version of the tab's document a tool call's write is based on, taken as the call starts: the tool
-   *  reads and plans from the document from then on. The history commit refuses the write when the user
-   *  committed an edit since that changed an object it acts on, and refuses a write with no base. */
+  /** The version of the tab's document a write built from it now is based on (`AssistantHistoryPort.writeBase`). */
   private writeBase(tabId: string): DocumentWriteBase | undefined {
     if (this.options.writeBase) return this.options.writeBase(tabId);
     // No window: the write is refused at its commit, if it gets that far.
     try { return getAssistantHistoryPort().writeBase?.(tabId); } catch { return undefined; }
+  }
+
+  /** The base of the writes of a tool call starting now: the request's first read of the document (the model's
+   *  read tools, or the Send command's own read), or, when nothing was read yet, the document as the call
+   *  starts. The history commit refuses the write, naming the object, when the user committed an edit after
+   *  it to an object the write acts on, and refuses a write with no base. */
+  private callWriteBase(request: Request): DocumentWriteBase | undefined {
+    return earliestWriteBase(request.tabId, request.readBase, request.commandReadBase?.()) ?? this.writeBase(request.tabId);
   }
 
   private plugin(plugin: Plugin): PluginManifest {
@@ -196,7 +214,7 @@ export class AssistantToolsController implements PluginHostAssistant {
     const requestId = transactions.beginAssistantTransaction({ pluginId: plugin.id, runId: crypto.randomUUID(), tabId,
       label: input.label ?? input.prompt, sendSelection: { objectIds: selection } });
     const request: Request = { pluginId: plugin.id, tabId, selection, selectionPages, capturedSelection, binding, repeatUnitCleanup, inserted: new Set(), touched: new Set(), transactions,
-      ended: false, cancellations: new Map(), opening: 0,
+      ended: false, cancellations: new Map(), opening: 0, ...(plugin.readBase ? { commandReadBase: plugin.readBase } : {}),
       context: { ...services, plugin: manifest, tabId, getDocument, getSelectionAtSend: () => selection,
         getSelectionPagesAtSend: () => request.selectionPages,
         chemistry: { ...services.chemistry, reactionProductAligner: async () => {
@@ -230,7 +248,9 @@ export class AssistantToolsController implements PluginHostAssistant {
 
   private async call(plugin: Plugin, requestId: string, input: { name: string; input: unknown }, callId: string = crypto.randomUUID()): Promise<PluginAssistantToolResult> {
     const request = this.running(plugin, requestId);
-    const base = this.writeBase(request.tabId);
+    // Taken as the call starts, so a read the model makes while this call runs never moves its base.
+    const base = this.callWriteBase(request);
+    const readsDocument = typeof input?.name === "string" && DOCUMENT_READ_TOOLS.has(input.name);
     if (!this.calls.acquire()) throw new Error("At most four assistant tool calls may run concurrently.");
     if (typeof input?.name !== "string") {
       this.calls.release();
@@ -248,7 +268,12 @@ export class AssistantToolsController implements PluginHostAssistant {
       const response = callAssistantTool({ ...request.context,
         plugin: this.plugin(plugin),
         signal: abort.signal,
-        getDocument: () => request.ended || abort.signal.aborted ? undefined : request.context.getDocument(),
+        getDocument: () => {
+          if (request.ended || abort.signal.aborted) return undefined;
+          // A read tool hands the model the document: its first read is the base of the request's later writes.
+          if (readsDocument) request.readBase ??= this.writeBase(request.tabId);
+          return request.context.getDocument();
+        },
         admitWrite: () => this.options.host().admitDocumentWrite("Assistant"),
         labelEditWriteFailure: error => this.options.host().labelEditWriteFailure("Assistant", error),
         confirmPageGrowth: async (growth, signal) => {
@@ -559,7 +584,9 @@ export class AssistantToolsController implements PluginHostAssistant {
     const host = this.options.host();
     const pluginId = owner.manifest.id;
     const read = request.context.getDocument;
-    const base = this.writeBase(request.tabId);
+    // The request's first read, or the document as this call starts (`callWriteBase`); the host's own base for
+    // the write (the tool's first read, or as the write is issued) is never earlier.
+    const callBase = this.callWriteBase(request);
     const check = () => {
       signal.throwIfAborted();
       this.running(requester, requestId);
@@ -567,7 +594,8 @@ export class AssistantToolsController implements PluginHostAssistant {
     };
     let pageApprovalDocument: ChemDraftDocument | undefined;
     const binding: SharedAssistantRequestBinding = {
-      document: { key: request.binding?.key ?? request.tabId, read, viewport: () => request.context.getViewportRect?.(request.tabId) },
+      document: { key: request.binding?.key ?? request.tabId, read, viewport: () => request.context.getViewportRect?.(request.tabId),
+        writeBase: () => this.writeBase(request.tabId) },
       selection: request.capturedSelection,
       writeScope: () => ({ objectIds: [...request.selection, ...request.inserted], pins: request.selectionPages }),
       withWrite: async run => {
@@ -581,8 +609,9 @@ export class AssistantToolsController implements PluginHostAssistant {
         verify: verifyDesktopRequestWrite,
         normalize: normalizeCommittedDocument,
         checkFinal: assertNormalizedWriteScope,
-        write: (document, touched, guard) =>
-          request.transactions.writeAssistantTransaction(requestId, document, touched, read(), guardWithWriteBase(base, guard), true)
+        write: (document, touched, guard, base) =>
+          request.transactions.writeAssistantTransaction(requestId, document, touched, read(),
+            guardWithWriteBase(earliestWriteBase(request.tabId, callBase, base), guard), true)
       },
       pageSpace: {
         plan: planRequestPageFit,

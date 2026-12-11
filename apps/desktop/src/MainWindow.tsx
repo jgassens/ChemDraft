@@ -1567,6 +1567,18 @@ export function flattenWarningMessages(warnings: readonly FlattenWarning[]): str
 /** Persisted per-tool "draw new arrows like this" defaults (documentWorkflow's session registry). */
 const ARROW_STYLE_DEFAULTS_STORAGE_KEY = "chemdraft.arrowStyleDefaults.v1";
 
+let mountedUserEditCommit: ((document: ChemDraftDocument, label: string) => boolean) | undefined;
+/**
+ * Test support, never called by the app: commits `document` to the showing tab as the user's own edit, through
+ * the same funnel a gesture or direct edit uses (`commitDocumentChange`, not a write), so the tab's log of the
+ * user's edits records it and writes based before it are checked against it. Exempt from the funnel's chemistry
+ * check, as drawing and deleting are. For mounted tests that stand in for an edit no gesture driver reaches.
+ */
+export function commitUserEditForTests(document: ChemDraftDocument, label: string): boolean {
+  if (!mountedUserEditCommit) throw new Error("No document window is mounted.");
+  return mountedUserEditCommit(document, label);
+}
+
 export interface MainWindowProps {
   listenForAppHandoff?: ListenForAppHandoff;
   initialPaletteMode?: PaletteMode;
@@ -3716,6 +3728,11 @@ export function MainWindow({
     });
     return true;
   }, [atomLabelHistorySnapshot, claimDocumentUndoLabel, installDocumentHistory, prepareDocumentCommit, reportChemistryRefusal]);
+  useEffect(() => {
+    const commit = (document: ChemDraftDocument, label: string) => commitDocumentChange(document, label, false, undefined, CHEMISTRY_EDIT);
+    mountedUserEditCommit = commit;
+    return () => { if (mountedUserEditCommit === commit) mountedUserEditCommit = undefined; };
+  }, [commitDocumentChange]);
   // A delete, erase or sweep is checked under its scope (`deleteCommitChemistry`) BEFORE the funnel,
   // which records pending typing before its own check: a refused delete returns with the document,
   // history, selection, editors and hover as they were, and the refusal on the status line.
@@ -13664,11 +13681,14 @@ export function MainWindow({
       const tabId = activeDocumentTabIdRef.current;
       const key = requestDocumentKey(tabId);
       // The tab lets a legacy assistant request begun later by the Worker stay on this Send's tab.
+      const current = () => requestDocumentKeysRef.current.get(tabId) === key;
       const document: RequestDocument & AssistantDocumentBinding = {
         key,
         tabId,
-        read: () => requestDocumentKeysRef.current.get(tabId) === key ? assistantHistoryPort.read(tabId) : undefined,
-        viewport: () => assistantHistoryPort.getViewportRect?.(tabId)
+        read: () => current() ? assistantHistoryPort.read(tabId) : undefined,
+        viewport: () => assistantHistoryPort.getViewportRect?.(tabId),
+        // The tab's log of the user's own edits (`userEditsRef`), as the host hands this document to a plugin.
+        writeBase: () => current() ? assistantHistoryPort.writeBase?.(tabId) : undefined
       };
       return document;
     },
@@ -13690,9 +13710,11 @@ export function MainWindow({
       const tabId = [...requestDocumentKeysRef.current].find(([, key]) => key === document.key)?.[0];
       if (!tabId) throw new RequestWriteError("stale", "The request document was closed or replaced.");
       const release = assistantTransactions.reserveRequestHistory(tabId);
-      // A request write reads the document it is based on as it begins verifying (`verify` below), and one
-      // write of a request runs at a time. Its commit is refused when an edit the user committed since (a
-      // drag the write waited behind or verified across) changed an object the commit changes.
+      // Each request write carries its base (`RequestHistory.write`): the request's first read of the
+      // document, or the document as the write was issued when it read nothing (the plugin host takes it).
+      // One write of a request runs at a time. Its commit is refused when an edit the user committed after
+      // that base (a drag committed between the plugin's read and the write, or one the write waited behind
+      // or verified across) changed an object the commit changes.
       let base: DocumentWriteBase | undefined;
       const history = createRequestHistory(document, {
         run: apply => assistantHistoryPort.runWrite!(apply),
@@ -13708,9 +13730,9 @@ export function MainWindow({
         }
       }, label);
       return { ...history,
-        verify: (...args) => {
-          base = userEditsRef.current.base(tabId);
-          return history.verify(...args);
+        write: (after, touched, guard, writeBase) => {
+          base = writeBase;
+          try { history.write(after, touched, guard); } finally { base = undefined; }
         },
         close: () => { history.close?.(); release(); } };
     },
@@ -13731,21 +13753,22 @@ export function MainWindow({
     createStorage: createPersistentPluginStorage,
     onProposedPatchesChanged: () => setPatchQueueVersion((version) => version + 1),
     applyDocumentPatch: async ({ plugin, command, patch, undoLabel, signal, writeScopeObjectIds, writeScopePages, repeatUnitCleanup, connectionPointEdit,
-      onCommitted, admit }) => {
+      onCommitted, admit, base }) => {
       if (quitInteractionRef.current) throw new Error("Quit is waiting for a choice; nothing was inserted.");
       const gate = pluginWriteGateRef.current;
       if (!gate) throw new Error("The document window is closing; nothing was inserted.");
       // The host checked the document key before calling; a write that waits for a gesture checks again
       // when it runs, so it can never land in a document opened meanwhile.
       const documentIdentity = documentIdentityRef.current;
-      // The patch was built from what the plugin read before now, and an update carries whole fields (an
-      // arrow's control points, a molecule's atoms). A write that waits for a held gesture runs after the
-      // gesture commits: landing it over the gesture would silently undo it. The write is based on the tab's
-      // document as it is now (`userEditsRef`); at its commit it is refused whole, naming the object, if an
-      // edit the user committed since (the gesture's release) changed an object the patch acts on. One whose
-      // targets the user's edits left alone, or only an earlier queued write changed, lands as its own entry.
+      // The patch was built from what the plugin read, and an update carries whole fields (an arrow's control
+      // points, a molecule's atoms): landing it over an edit the user committed after that read (a drag
+      // released while the plugin worked, or one the write waits behind) would silently undo the edit. The
+      // host passes the write's base (`userEditsRef`): the command's first read of the document, or the
+      // document as the write was issued when it read nothing. At its commit the write is refused whole,
+      // naming the object and recording nothing, if a later edit of the user's changed an object the patch
+      // acts on. One whose targets the user's edits left alone, or only an earlier write changed, lands as its
+      // own entry.
       const tabId = activeDocumentTabIdRef.current;
-      const base = userEditsRef.current.base(tabId);
       if (isSnapshotSessionActive()) setStatus(`${plugin.name}: finish the current edit to insert the result`);
       // The commit check: after the host's write admission, before anything is recorded.
       const refuseStaleWrite = () => {

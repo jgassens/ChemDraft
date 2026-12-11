@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { applyPatch, createEmptyDocument, type ChemDraftDocument, type TextObject } from "@chemdraft/chem-core";
-import { createUserEditLog, queuedWriteChangedTargetIds, queuedWriteTargetChangedMessage, queuedWriteTargetIds, queuedWriteUnbasedMessage }
-  from "./queuedWriteTargets";
+import { createUserEditLog, earliestWriteBase, queuedWriteChangedTargetIds, queuedWriteTargetChangedMessage, queuedWriteTargetIds,
+  queuedWriteUnbasedMessage } from "./queuedWriteTargets";
 
 const text = (id: string, x: number): TextObject => ({ id, type: "text", x, y: 10, width: 40, height: 12, rotation: 0,
   style: {}, text: id, spans: [] });
@@ -53,10 +53,10 @@ describe("createUserEditLog", () => {
     const log = createUserEditLog();
     const first = log.base("tab");
     log.record("tab", start, removed);
-    expect(log.refusal("tab", first, ["a"], removed)).toContain("\"a\" changed");
+    expect(log.refusal("tab", first, ["a"], removed)).toContain("\"a\" was changed");
     const second = log.base("tab");
     log.record("tab", removed, start);
-    expect(log.refusal("tab", second, ["a"], start)).toContain("\"a\" changed");
+    expect(log.refusal("tab", second, ["a"], start)).toContain("\"a\" was changed");
   });
 
   it("names an object an edit moved to another page under the same id", () => {
@@ -141,11 +141,21 @@ describe("createUserEditLog", () => {
 });
 
 describe("queuedWriteTargetChangedMessage", () => {
-  it("names the changed object and its type, and says nothing was written", () => {
+  it("names the changed object and its type, says nothing was written and to run it again", () => {
     const document = documentWith(text("a", 0));
     expect(queuedWriteTargetChangedMessage("a", document)).toBe(
-      "The text object \"a\" changed while this write waited for the current edit to finish; nothing was written. Run the command again.");
-    expect(queuedWriteTargetChangedMessage("gone", document)).toContain("The object \"gone\" changed");
+      "The text object \"a\" was changed while the plugin was working; nothing was written. Run it again.");
+    expect(queuedWriteTargetChangedMessage("gone", document)).toContain("The object \"gone\" was changed while the plugin was working");
+    expect(queuedWriteUnbasedMessage()).toMatch(/nothing was written\. Run it again\.$/);
+  });
+});
+
+describe("earliestWriteBase", () => {
+  it("picks the base with the fewest logged edits on the tab, leaving out bases from other tabs", () => {
+    expect(earliestWriteBase("tab", { tabId: "tab", version: 3 }, undefined, { tabId: "tab", version: 1 }))
+      .toEqual({ tabId: "tab", version: 1 });
+    expect(earliestWriteBase("tab", { tabId: "other", version: 0 }, { tabId: "tab", version: 2 })).toEqual({ tabId: "tab", version: 2 });
+    expect(earliestWriteBase("tab", { tabId: "other", version: 0 }, undefined)).toBeUndefined();
   });
 });
 

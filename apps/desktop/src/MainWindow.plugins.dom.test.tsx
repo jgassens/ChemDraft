@@ -19,7 +19,7 @@ import { buildMoveObjects, inspectMolecule } from "./assistant/writeBuilder";
 import { testContext } from "./assistant/tools/testContext";
 import type { AssistantToolContext } from "./assistant/AssistantToolContext";
 import { pluginPanelWindowId, requestPluginPanelAction } from "./plugins/panelBridge";
-import { MainWindow } from "./MainWindow";
+import { commitUserEditForTests, MainWindow } from "./MainWindow";
 import type { DesktopPluginRuntime } from "./plugins/createPluginRuntime";
 import { MemoryStorage } from "./testSupport/memoryStorage";
 import { DOM_COMMAND_EVENT } from "./window-manager";
@@ -728,7 +728,6 @@ describe("plugin direct writes through mounted desktop normalization", () => {
       { op: "addObject", pageId, object: molecule }, { op: "setSelection", pageId, objectIds: [molecule.id] }
     ] }));
     const before = port.read("initial")!;
-    const moved = applyPatch(before, { op: "moveObject", objectId: molecule.id, x: molecule.x + 25, y: molecule.y });
     const inspect = identityClient.inspectStructureOffThread;
     const started = deferred<void>();
     const resume = deferred<void>();
@@ -740,10 +739,17 @@ describe("plugin direct writes through mounted desktop normalization", () => {
     const invoke = registerWrite(context => context.documents.applyPatch!({ reason: "Edit element", patch: {
       op: "updateObject", objectId: molecule.id, changes: graphEditChanges(molecule, edit)
     } }));
+    let pending!: Promise<unknown>;
     await act(async () => {
-      const pending = invoke();
+      pending = invoke();
       await Promise.race([started.promise, pending]);
-      port.push("initial", before, moved, "Move molecule", guardWithWriteBase(port.writeBase!("initial")));
+    });
+    // The user nudges the selected molecule (a real canvas edit, recorded as the user's own) while the
+    // plugin's write awaits inspection.
+    await act(async () => { window.dispatchEvent(new CustomEvent(DOM_COMMAND_EVENT, { detail: { commandId: "selection.nudge.right.large" } })); });
+    const moved = port.read("initial")!;
+    expect(moved.pages[0]!.objects[0]).not.toEqual(before.pages[0]!.objects[0]);
+    await act(async () => {
       resume.resolve();
       await expect(pending).rejects.toThrow(/drawing changed while refreshing stored chemistry/i);
     });
@@ -937,7 +943,8 @@ describe("plugin direct writes through mounted desktop normalization", () => {
             pageId: before.pages[0]!.id, object: chargeMark(fixture.molecule) } };
           if (mode === "assistant amend") {
             // Exercise the amend boundary directly: actual typing interrupts an open assistant
-            // entry, so command routing would otherwise choose push before reaching this guard.
+            // entry, so command routing would otherwise choose push before reaching this guard. An assistant
+            // write that read nothing is based on the document as its call starts, as the tool route takes it.
             await act(async () => {
               expect(() => port.amend("initial", applyPatch(before, patch.patch), "Insert charge",
                 guardWithWriteBase(port.writeBase!("initial"),
@@ -1944,8 +1951,8 @@ describe("MainWindow canvas overlays", () => {
         const initial = port.read("initial")!;
         const text = testContext().text;
         await act(async () => {
-          port.push("initial", initial, applyPatch(initial, { op: "addObject", pageId: initial.pages[0]!.id, object: text }), "Test text",
-            guardWithWriteBase(port.writeBase!("initial")));
+          // The user's own text, through the window's user-edit commit.
+          commitUserEditForTests(applyPatch(initial, { op: "addObject", pageId: initial.pages[0]!.id, object: text }), "Test text");
           window.dispatchEvent(new CustomEvent(DOM_COMMAND_EVENT, { detail: { commandId } }));
         });
         expect(container.querySelector("[data-active-tool]")?.getAttribute("data-active-tool")).toBe(commandId);
@@ -2143,6 +2150,7 @@ describe("MainWindow canvas overlays", () => {
       const port = getAssistantHistoryPort();
       const before = port.read("initial")!;
       submit.mockImplementationOnce(async () => {
+        // The assistant's write: based on the document as its call starts (it read nothing), as the tool route takes it.
         port.push("initial", before, applyPatch(before, { op: "addObject", pageId: before.pages[0]!.id,
           object: { id: "assistant_caption", type: "text", x: 50, y: 50, width: 100, height: 20,
             rotation: 0, style: {}, text: "Assistant result", spans: [] } }), "Assistant result",
