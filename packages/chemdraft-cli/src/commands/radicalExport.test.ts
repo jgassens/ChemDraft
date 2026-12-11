@@ -11,9 +11,14 @@ import { assertCanonicalIdentity, buildSmilesDocument, canonicalSmiles, currentM
 import { installNodeEngines } from "../engine";
 import { runDocumentCommand } from "./document";
 import { runExportCommand } from "./export";
-import { renderGrid } from "./grid";
+import { renderGrid, runGridCommand } from "./grid";
+import { renderReactionScheme } from "./reaction";
+import { runRenderCommand } from "./render";
 import { runRenderDocumentCommand } from "./renderDocument";
 import { runStereoCommand } from "./stereo";
+
+// Each verified-radical case runs several real exports; match the sibling CLI suites' budget.
+vi.setConfig({ testTimeout: 60_000 });
 
 vi.mock("../document", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../document")>();
@@ -123,7 +128,7 @@ describe("CLI refuses radical loss before making a canonical source", () => {
       expect(io.lines).toHaveLength(1);
       expect(JSON.parse(io.lines[0]!)).toMatchObject({
         ok: false,
-        error: format === "json" ? error : `Unable to export SMILES "${smiles}": ${error}`
+        error: format === "json" ? `Unable to build a document from SMILES "${smiles}": ${error}` : `Unable to export SMILES "${smiles}": ${error}`
       });
       await expect(readFile(out)).rejects.toMatchObject({ code: "ENOENT" });
     }
@@ -173,7 +178,7 @@ describe("CLI verified radical SMILES", () => {
         await verify(structure, "export");
       }
     }
-  }, 30_000);
+  });
 
   it.each(radicalSmiles)("renders one SVG radical dot per electron for $smiles", async ({ smiles, electrons }) => {
     const rendered = await renderSmilesToAssets(smiles);
@@ -193,10 +198,22 @@ describe("CLI verified radical SMILES", () => {
 
   it("requires RDKit to verify a radical but still allows the closed-shell fallback", async () => {
     const options = { standardOnly: true, rdkitLoadFailure: "test fallback" };
-    await expect(depictSmilesInWorker(TEMPO, () => undefined, options)).rejects.toMatchObject({
-      message: `Unable to render SMILES "${TEMPO}": it contains a radical, which ChemDraft draws only from a verified RDKit depiction, and RDKit failed: RDKit failed to load: test fallback`
+    await expect(depictSmilesInWorker(TEMPO, () => undefined, { ...options, radicals: "verified" })).rejects.toMatchObject({
+      message: `SMILES "${TEMPO}" contains a radical, which ChemDraft accepts only from a verified RDKit depiction, and RDKit failed: RDKit failed to load: test fallback`
     });
     await expect(depictSmilesInWorker("CCO", () => undefined, options)).resolves.toMatchObject({ engine: "ocl" });
+  });
+
+  it.each([TEMPO, "[H]", "[2H]", "[3H]", "C[C]C"])("refuses %s in the depiction worker unless the caller opts in to radicals", async smiles => {
+    const refused = `SMILES "${smiles}" contains a radical; this command does not accept radicals.`;
+    // The OpenChemLib fallback alone: a lone H, D or T states its radical by zero valence, not M  RAD.
+    await expect(depictSmilesInWorker(smiles, () => undefined, { standardOnly: true, rdkitLoadFailure: "test fallback" }))
+      .rejects.toThrow(refused);
+    // The RDKit path refuses before any layout.
+    await expect(depictSmilesInWorker(smiles, () => undefined, { standardOnly: true }))
+      .rejects.toThrow(/^Atom 1 carries 1 radical electron(?: and isotope \d)?; this command does not accept radicals\.$|^Atom \d+ carries \d radical electrons?; this command does not accept radicals\.$/);
+    await expect(depictSmilesInWorker(smiles, () => undefined, { standardOnly: true, radicals: "verified" }))
+      .resolves.toMatchObject({ engine: "rdkit" });
   });
 
   it("keeps each repeated grid entry's dot anchored to its own molecule", async () => {
@@ -207,6 +224,84 @@ describe("CLI verified radical SMILES", () => {
       id: `${objectId}_a10_radical_1`, anchor: { kind: "atom", objectId, atomId: "a10" }
     })));
     expect(result.svg.match(/data-mark-kind="radical-dot"/g)).toHaveLength(2);
+  });
+
+  it.each([["[C]", 4], ["[CH]", 3]] as const)("names the SMILES when a grid refuses %s", async (smiles, electrons) => {
+    const batch = join(directory, `grid-${electrons}.json`);
+    const out = join(directory, `grid-${electrons}.svg`);
+    await writeFile(batch, JSON.stringify([{ name: "ok", smiles: "CCO" }, { name: "refused", smiles }]));
+    const io = collectIo();
+    expect(await runGridCommand(["--batch", batch, "--out", out], io)).toBe(1);
+    expect(io.lines).toHaveLength(1);
+    expect(JSON.parse(io.lines[0]!)).toMatchObject({
+      name: "grid", ok: false, smiles,
+      error: `Unable to render SMILES "${smiles}": Atom 1 carries ${electrons} radical electrons; ChemDraft can draw at most two unpaired electrons on one atom.`
+    });
+    await expect(readFile(out)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it.each([
+    { name: "a lone hydrogen atom", smiles: "[H]", dots: [["H", 0, 1]] },
+    { name: "a charged radical", smiles: "[NH3+]", dots: [["N", 1, 1]] },
+    { name: "a two-site diradical", smiles: "[CH2]CC[CH2]", dots: [["C", 0, 1], ["C", 0, 1]] },
+    { name: "a radical beside a stereocentre", smiles: "C[C@H](O)[CH2]", dots: [["C", 0, 1]] },
+    { name: "a radical beside a stereo double bond", smiles: "C/C=C/[CH2]", dots: [["C", 0, 1]] }
+  ])("draws and exports $name ($smiles) with its identity verified", async ({ smiles, dots }) => {
+    const canonical = await canonicalSmiles(smiles, "input");
+    const built = await buildSmilesDocument(smiles);
+    const page = built.document.pages[0]!;
+    expect(built.molecule.atoms.filter(atom => (atom.markRadicals ?? 0) > 0)
+      .map(atom => [atom.element, atom.formalCharge, atom.markRadicals])).toEqual(dots);
+    verifyRadicalMarks(built.molecule, page.objects);
+    const marks = radicalDots(page);
+    expect(marks).toHaveLength(dots.length);
+    for (const [index, mark] of marks.entries()) for (const other of marks.slice(index + 1)) {
+      expect(Math.abs(mark.x - other.x) >= 18 || Math.abs(mark.y - other.y) >= 18).toBe(true);
+    }
+    expect(await canonicalSmiles((await currentMoleculeIdentityMolfile(built.molecule)).contents, "drawn")).toBe(canonical);
+    for (const format of ["sdf", "smi"]) {
+      const out = join(directory, `behaviour-${dots.length}-${smiles.replaceAll(/[^a-z0-9]/gi, "")}.${format}`);
+      const io = collectIo();
+      expect(await runExportCommand(["--smiles", smiles, "--out", out], io), io.lines.join("\n")).toBe(0);
+      const contents = await readFile(out, "utf8");
+      const structure = format === "smi" ? contents.split(/\s/)[0]! : contents.split("> <")[0]!;
+      expect(await canonicalSmiles(structure, "export")).toBe(canonical);
+    }
+  });
+
+  it("refuses [PH4] by name instead of drawing a changed structure", async () => {
+    for (const command of [runRenderCommand, runExportCommand, runDocumentCommand]) {
+      const format = command === runRenderCommand ? "svg" : command === runExportCommand ? "sdf" : "json";
+      const out = join(directory, `phosphoranyl-${format}.${format}`);
+      const io = collectIo();
+      expect(await command(["--smiles", "[PH4]", "--out", out], io)).toBe(1);
+      const result = JSON.parse(io.lines[0]!) as { ok: boolean; error: string };
+      expect(result.ok).toBe(false);
+      // The refusal names the input and the structure it would have become.
+      expect(result.error).toMatch(/^(?:Unable to build a document from SMILES "\[PH4\]": )?identity changed: \[PH4\] -> \[PH2\]$/);
+      await expect(readFile(out)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+  });
+
+  it("draws a carbene reactant's two electrons as two distinct dots in a document-style scheme", async () => {
+    const rendered = await renderReactionScheme("C[C]C>>CC=C", { style: "document" });
+    const page = rendered.document.pages[0]!;
+    const carbene = page.objects.find(object => object.type === "molecule" && object.atoms.some(atom => atom.markRadicals === 2));
+    expect(carbene?.type).toBe("molecule");
+    const dots = radicalDots(page);
+    expect(dots).toHaveLength(2);
+    expect(new Set(dots.map(dot => dot.id)).size).toBe(2);
+    for (const dot of dots) expect(dot.anchor).toMatchObject({ kind: "atom", objectId: carbene!.id });
+    expect(Math.abs(dots[0]!.x - dots[1]!.x) >= 18 || Math.abs(dots[0]!.y - dots[1]!.y) >= 18).toBe(true);
+    verifyRadicalMarks(carbene as Extract<typeof carbene, { type: "molecule" }>, page.objects);
+    expect(rendered.svg.match(/data-mark-kind="radical-dot"/g)).toHaveLength(2);
+  });
+
+  it.each(["[H]", "C[C]C"])("refuses %s in the stereo command", async smiles => {
+    const io = collectIo();
+    expect(await runStereoCommand(["--smiles", smiles], io)).toBe(1);
+    expect(io.lines).toHaveLength(1);
+    expect(JSON.parse(io.lines[0]!)).toMatchObject({ ok: false, smiles, error: expect.stringMatching(/this command does not accept radicals\.$/) });
   });
 
   it("still refuses TEMPO in the stereo command", async () => {

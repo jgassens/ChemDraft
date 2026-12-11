@@ -182,11 +182,16 @@ async function prepareEntries(jobs: readonly GridJob[], labels: GridLabels, io: 
   for (let index = 0; index < jobs.length; index += 1) {
     const job = jobs[index]!;
     writeProgress(io, `Preparing ${job.name}…`);
-    const built = await buildSmilesDocument(job.smiles.trim(), {
-      name: job.name,
-      style,
-      bondLength: renderDefaults.bondLength
-    });
+    const smiles = job.smiles.trim();
+    let built: BuiltSmilesDocument;
+    try {
+      built = await buildSmilesDocument(smiles, { name: job.name, style, bondLength: renderDefaults.bondLength });
+    } catch (error) {
+      // A refusal (a radical ChemDraft cannot draw exactly, say) names the atom, not the input: name the
+      // SMILES in quotes, as render does, so the failed line reports which entry it was.
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(message.includes(`"${smiles}"`) ? message : `Unable to render SMILES "${smiles}": ${message}`);
+    }
     const bounds = documentVisualBounds(built.document);
     entries.push({
       ...job,

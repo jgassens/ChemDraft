@@ -2,7 +2,6 @@ import { Resvg } from "@resvg/resvg-js";
 
 import {
   applyPatches,
-  atomImpliedRadicalCount,
   createEmptyDocument,
   stylePresetToObjectStyle,
   DocumentStylePreset,
@@ -47,9 +46,10 @@ import {
   assertMolfileHasKnownBondOrders,
   expandNativeMoleculeLabelGroups,
   isRadicalRepresentationRefusal,
+  molfileDescribesRadical,
   nativeSingleHeavyElementLabelValence,
-  radicalAtomStatesFromEngineJson,
-  radicalDotMarksForMolecule,
+  placeRadicalDotsForMolecule,
+  radicalAtomStatesFromEngineGraph,
   refuseUnrepresentableRadicals,
   structureTemplateForSmiles,
   structureTemplateMolecule,
@@ -208,9 +208,8 @@ async function rejectOversizedSmiles(smiles: string, admitRadicals = false): Pro
   try {
     let heavyAtoms: number | undefined;
     if (molecule.get_json) {
-      const json = molecule.get_json();
-      const parsed = JSON.parse(json) as RdkitCountJson;
-      if (admitRadicals) refuseUnrepresentableRadicals(radicalAtomStatesFromEngineJson(json));
+      const parsed = JSON.parse(molecule.get_json()) as RdkitCountJson;
+      if (admitRadicals) refuseUnrepresentableRadicals(radicalAtomStatesFromEngineGraph(parsed));
       else rejectUnsupportedInputAtomLabels(parsed);
       const defaultAtomicNumber = parsed.defaults?.atom?.z ?? 6;
       const atoms = parsed.molecules?.[0]?.atoms;
@@ -480,27 +479,36 @@ export function stereoCenterCounts(
  */
 export async function depictSmiles(
   smiles: string,
-  options?: DepictionRequestOptions & { radicals?: "verified" }
+  options?: DepictionRequestOptions
 ): Promise<SmilesDepictionResult> {
   const normalized = normalizedSmilesInput(smiles);
-  const { radicals, ...depictionOptions } = options ?? {};
   // Layout-free input admission remains cheap and preserves the existing typed error contract.
-  try { await rejectOversizedSmiles(normalized, radicals === "verified"); } catch (error) {
+  // The worker applies the same radicals opt-in again, so neither side can admit a radical alone.
+  try { await rejectOversizedSmiles(normalized, options?.radicals === "verified"); } catch (error) {
     if (error instanceof InputLimitError || error instanceof UnsupportedMolfileLabelError ||
       isRadicalRepresentationRefusal(error) || isRdkitNotConfiguredError(error)) throw error;
   }
-  return depictSmilesWithDeadline(normalized, depictionOptions);
+  return depictSmilesWithDeadline(normalized, options);
+}
+
+/** Refuse a depiction that carries a radical when the caller did not opt in to radicals. */
+function refuseUnrequestedRadical(molfile: string, smiles: string): void {
+  if (molfileDescribesRadical(molfile)) {
+    throw new UnsupportedMolfileLabelError(`SMILES "${smiles}" contains a radical; this command does not accept radicals.`);
+  }
 }
 
 /** Worker entry only. Publish a complete identity-checked fallback before trying CoordGen. */
 export async function depictSmilesInWorker(
   smiles: string,
   onStandard: (result: SmilesDepictionResult) => void,
-  options: { standardOnly?: boolean } & DepictionEngineAvailability = {}
+  options: { standardOnly?: boolean; radicals?: "verified" } & DepictionEngineAvailability = {}
 ): Promise<SmilesDepictionResult> {
   const normalizedSmiles = normalizedSmilesInput(smiles);
+  // Radicals are refused unless the caller opted in; stereo and nmr never do.
+  const admitRadicals = options.radicals === "verified";
   try {
-    if (options.rdkitLoadFailure === undefined) await rejectOversizedSmiles(normalizedSmiles, true);
+    if (options.rdkitLoadFailure === undefined) await rejectOversizedSmiles(normalizedSmiles, admitRadicals);
   } catch (error) {
     if (error instanceof UnsupportedMolfileLabelError || error instanceof InputLimitError ||
       isRadicalRepresentationRefusal(error) || isRdkitNotConfiguredError(error)) throw error;
@@ -523,7 +531,8 @@ export async function depictSmilesInWorker(
       ...options,
       onStandardMolfile: (standard) => {
         assertMolfileHasKnownBondOrders(standard);
-        const depiction = pastedStructureDepictionFromMolfile(standard, { radicals: true });
+        if (!admitRadicals) refuseUnrequestedRadical(standard, normalizedSmiles);
+        const depiction = pastedStructureDepictionFromMolfile(standard, { radicals: admitRadicals });
         rejectOversizedDepiction(depiction);
         onStandard({ depiction, molfile: standard, engine: "rdkit",
           ...countsFor(standard),
@@ -531,7 +540,8 @@ export async function depictSmilesInWorker(
           identityVerifiedByRdkit: true, warnings: [...warnings] });
       }
     });
-    const depiction = pastedStructureDepictionFromMolfile(molfile, { radicals: true });
+    if (!admitRadicals) refuseUnrequestedRadical(molfile, normalizedSmiles);
+    const depiction = pastedStructureDepictionFromMolfile(molfile, { radicals: admitRadicals });
     rejectOversizedDepiction(depiction);
     const counts = countsFor(molfile);
     const semantics = sourceBondSemantics(molfile);
@@ -560,9 +570,12 @@ export async function depictSmilesInWorker(
   if (!ocl) throw rdkitFailure;
   try {
     const fallback = ocl.depictSmiles2D(normalizedSmiles);
-    if (/^M  RAD\b/m.test(fallback.molfile)) {
+    // The fallback is never identity-verified for radicals: refuse any radical it describes, in every
+    // form a molfile states one (M  RAD, atom-block code 4, RAD=, a lone zero-valence H/D/T).
+    if (!admitRadicals) refuseUnrequestedRadical(fallback.molfile, normalizedSmiles);
+    else if (molfileDescribesRadical(fallback.molfile)) {
       throw new UnsupportedMolfileLabelError(
-        `Unable to render SMILES "${normalizedSmiles}": it contains a radical, which ChemDraft draws only from a verified RDKit depiction, and RDKit failed: ${errorMessage(rdkitFailure)}`
+        `SMILES "${normalizedSmiles}" contains a radical, which ChemDraft accepts only from a verified RDKit depiction, and RDKit failed: ${errorMessage(rdkitFailure)}`
       );
     }
     let depiction: PastedStructureDepiction;
@@ -886,7 +899,7 @@ export async function buildSmilesDocument(
   installNodeEngines();
   const template = await structureTemplateForSmiles(trimmedSmiles, templateCanonicalize).catch(() => undefined);
   if (template) {
-    await rejectOversizedSmiles(trimmedSmiles);
+    await rejectOversizedSmiles(trimmedSmiles, true);
     let document = createEmptyDocument({ title: name });
     const page = document.pages[0]!;
     let molecule = structureTemplateMolecule(template, {
@@ -932,19 +945,11 @@ export async function buildSmilesDocument(
         depicted.unspecifiedDoubleBondIndices.includes(index) ? { ...bond, stereo: "either" as const } : bond)
     },
     trimmedSmiles,
-    { openUnspecifiedDoubleBonds: true, bondLengthPx: CLI_DEFAULT_BOND_LENGTH_PX,
+    // Radical dots are placed once below, beside the final, resized atoms.
+    { openUnspecifiedDoubleBonds: true, bondLengthPx: CLI_DEFAULT_BOND_LENGTH_PX, radicals: true, deferRadicalDots: true,
       ...(options.style === "document" ? { objectStyle: stylePresetToObjectStyle(DocumentStylePreset) } : {}) }
   );
   let molecule = moleculeFromDocument(document);
-  if ((molecule.chemistry?.radicalCount ?? 0) > 0) {
-    // A lone H, D or T can arrive with its radical encoded by zero valence instead of M RAD.
-    // Carry that same electron as an editable mark and retain the zero valence in the writer.
-    const atoms = molecule.atoms.map(atom => {
-      const implied = atomImpliedRadicalCount(atom, molecule.bonds);
-      return implied > 0 ? { ...atom, markRadicals: implied, hydrogenCount: 0 } : atom;
-    });
-    molecule = { ...molecule, atoms };
-  }
   molecule = withDativeBondStyles(molecule, depicted.dativeBondIndices);
   document = replaceMolecule(document, molecule);
   // Retain the CLI's established mean-then-median scaling and rounding for identical output.
@@ -979,14 +984,12 @@ export async function buildSmilesDocument(
     if (depicted.engine !== "rdkit" || !depicted.identityVerifiedByRdkit || !depicted.sourceCanonicalSmiles) {
       throw new Error("Unable to verify a radical: RDKit did not verify the input's identity.");
     }
-    // Place the dots at their native size beside the final atom coordinates after scaling.
-    document = applyPatches(document, document.pages[0]!.objects.flatMap(object =>
-      object.type === "electron-mark" ? [{ op: "removeObject" as const, objectId: object.id }] : []
-    ));
-    const styledPage = document.pages[0]!;
-    const { marks, warnings: placementWarnings } = radicalDotMarksForMolecule(styledPage, molecule);
-    document = applyPatches(document, marks.map(object => ({ op: "addObject", pageId: styledPage.id, object })));
-    warnings.push(...placementWarnings);
+    // Place the dots once, at their native size beside the final atom coordinates after scaling;
+    // any default-placement warning is recorded on the molecule and reported here alike.
+    const placed = placeRadicalDotsForMolecule(document, molecule.id);
+    document = placed.document;
+    molecule = moleculeFromDocument(document);
+    warnings.push(...placed.warnings);
     verifyRadicalMarks(molecule, document.pages[0]!.objects);
     await assertEngineAtomStates(molecule, computeStructureIdentifiers, serialized.contents);
   }
