@@ -153,7 +153,7 @@ function fluoroallylAlcohol(rotation: number): Doc {
 describe("rot-pin case 1: ordinary UI route at stored rotation 37", () => {
   it("tool lone pair on O, two arrow nudges, a text commit, then rotate 31: O keeps lp 1 and charge -1", () => {
     let document = workflow.normalizeCommittedDocument(fluoroallylAlcohol(37));
-    const target = { kind: "atom" as const, objectId: "M", atomId: "o" };
+    const target = { kind: "atom" as const, objectId: "M", atomId: "o", distanceToPointer: 0 };
     document = funnel(document, workflow.applyChargeToolAtNativeAtom(document, -1, target), CHEMISTRY_EDIT).after;
     // The lone-pair tool dragged out to the east of O (page direction 0 rad).
     document = funnel(document, workflow.applyChargeToolAtNativeAtom(document, { kind: "lone-pair" }, target, 0), CHEMISTRY_EDIT).after;
@@ -238,7 +238,7 @@ describe("rot-pin case 3: contract fixture with a non-explicit charge mark", () 
 describe("rot-pin: the chemistry guard compares lone-pair counts", () => {
   const identity = (document: Doc) => document;
   const markAtoms = workflow.committedElectronMarkAtoms;
-  const target = { kind: "atom" as const, objectId: "A", atomId: "o" };
+  const target = { kind: "atom" as const, objectId: "A", atomId: "o", distanceToPointer: 0 };
   /** A committed CH3-O(-) (unturned) with one explicit lone pair on O. */
   function withPairOnO(): Doc {
     const document = applyPatch(workflow.normalizeCommittedDocument(electronMarkDrawing(0)), { op: "updateObject", objectId: "lp",
