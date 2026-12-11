@@ -15905,9 +15905,9 @@ export interface ElectronMarkFollowResult {
  * turn's pivot, an atom on a mirror line, a lone atom turned or scaled about itself) that the
  * operation's own transform patched is put back exactly as it was, position, size and angle.
  *
- * Then no stationary mark may change association because atoms moved: a charge or radical mark the
- * operation did not move keeps the atom commit normalization gave it before (or stays free), made
- * explicit where normalization of the moved geometry would decide otherwise.
+ * Then no stationary mark may change association because atoms moved: a charge, radical or
+ * lone-pair mark the operation did not move keeps the atom commit normalization gave it before (or
+ * stays free), made explicit where normalization of the moved geometry would decide otherwise.
  *
  * Marks the operation moved by itself, as the caller declares them
  * (`independentlyMovedMarkIds`: a mark dragged, or transformed in a selection without its
@@ -16028,14 +16028,16 @@ export function followElectronMarksWithMovedAtoms(
   }
   let document = patches.length ? applyPatches(after, patches, { now: phase4Timestamp }) : after;
   // Moved atoms must neither take a stationary mark nor lose one that followed: pin every
-  // association commit normalization would change in the moved geometry.
+  // association commit normalization would change in the moved geometry. Lone pairs too: the
+  // commit guard counts them per atom, so a molecule moved beside a floating pair must not take it.
   const pins: DocumentPatch[] = [];
   for (const { pageId, owners, stationary } of pinnedPages) {
     const page = document.pages.find((candidate) => candidate.id === pageId);
     if (!page) continue;
     const nextOwners = committedElectronMarkAssignments(page).anchorByMarkId;
     for (const mark of page.objects) {
-      if (mark.type !== "electron-mark" || (mark.markKind !== "charge" && mark.markKind !== "radical-dot")) continue;
+      if (mark.type !== "electron-mark" ||
+        (mark.markKind !== "charge" && mark.markKind !== "radical-dot" && mark.markKind !== "lone-pair")) continue;
       if (!stationary.has(mark.id) && !followedMarkIds.has(mark.id)) continue;
       const owner = owners.get(mark.id), nextOwner = nextOwners.get(mark.id);
       if (owner?.objectId === nextOwner?.objectId && owner?.atomId === nextOwner?.atomId) continue;
