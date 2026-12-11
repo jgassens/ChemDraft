@@ -1,0 +1,215 @@
+# Interactive 3D WebAssembly module — build provenance
+
+`avogadro3d.js` + `avogadro3d.wasm` are ChemDraft's Interactive 3D session code,
+`native/avogadro3d-sidecar/src/main.cpp`, compiled with Emscripten into a single-threaded
+WebAssembly module on avogadrolibs Core and Calc (UFF and its optimizer). The native helper runs
+the same file from stdin; the module exposes the same session as a class:
+
+```js
+const Module = await initAvogadro3dModule({ wasmBinary });
+const session = new Module.Engine3dSession();
+const lines = session.handle(requestLine); // every line one request prints, each ending in "\n"
+session.takeDiagnostics();                 // timing text since the last call
+session.delete();
+JSON.parse(Module.buildInfo());            // {"name":"avogadro3d-wasm","version":"engine3d-module-1","sourceCommit":"…","protocolVersion":2}
+```
+
+A commit from the module reports engine `avogadro3d-wasm` / `engine3d-module-1` with the pinned
+avogadrolibs commit; the native helper keeps reporting `avogadro3d-sidecar` / `protocol-scout`.
+Under `__EMSCRIPTEN__` only, `main.cpp` adds the bindings and `buildInfo()` and leaves out
+`runStdio`, `main` and the Windows `_setmode` calls; every native byte is unchanged (the
+`native-parity` job proves it).
+
+**The artifact is not vendored yet.** The `wasm-build` job in
+`.github/workflows/engine3d-module.yml` builds it and uploads it as the `avogadro3d-wasm`
+workflow artifact; a later package commits it with its pins and license rows (AGENTS.md
+section 4.7) and loads it lazily in a worker (section 13). Nothing in the app uses it yet.
+
+## Pins
+
+The same values as `src/pins.ts`, which the job reads:
+
+```text
+PINNED_AVOGADROLIBS_COMMIT = 5153158525a7752c309925001d7bf6ac63154c58
+PINNED_EMSCRIPTEN_VERSION = 4.0.7
+PINNED_EMSDK_IMAGE = emscripten/emsdk:4.0.7
+PINNED_EMSDK_IMAGE_DIGEST = sha256:8acec700a48dbff5250afc1e3ee545b7c002b689043ee82c277de6481a237fd7
+PINNED_EIGEN_VERSION = 5.0.1
+PINNED_EIGEN_TARBALL_SHA256 = e9c326dc8c05cd1e044c71f30f1b2e34a6161a3b6ecf445d56b53ff1669e3dec
+```
+
+- avogadrolibs `5153158` is the merge of pull request #3475 (2026-11-28), which allows an
+  Emscripten build with `USE_QT=OFF USE_OPENGL=OFF`. Emscripten 4.0.7 and Eigen 5.0.1 are what
+  upstream's own headless CI job (`.github/workflows/build_wasm.yml`, job `headless`) uses.
+- The image digest is the single linux/amd64 manifest of `emscripten/emsdk:4.0.7`. With the
+  digest set to `PENDING`, the job pulls by tag, builds and uploads, then fails naming the
+  digest to pin.
+- The emsdk 4.0.7 image is Ubuntu 22.04, whose CMake (3.22) is older than the 3.24 that
+  upstream's `tests/wasm` project and `cmake/CMakeLists.txt` require. The job therefore adds
+  Kitware's CMake release, set in the workflow (not a module pin, since it leaves nothing in the
+  output): `CMAKE_VERSION = 3.31.6`, `cmake-3.31.6-linux-x86_64.tar.gz` SHA-256
+  `5a1133ff103c71eb5120e2cc3de922733e7d8a26a98ae716397e8676adb367bf`. Ninja comes from the
+  image's apt (`ninja-build`) when the image has none.
+
+Nothing is patched, and nothing is fetched by tag or branch: avogadrolibs by commit with no tags
+(as `.github/workflows/linux-sidecar-build.yml` fetches the native helper's), Eigen and CMake as
+tarballs checked with `sha256sum -c`.
+
+## Recipe
+
+What the `wasm-build` job runs. `_wasm/` is inside the ChemDraft checkout, which is mounted at
+`/src` in the image.
+
+On the runner:
+
+```sh
+# The pins, from src/pins.ts; an empty value fails.
+sed -n 's/^export const PINNED_AVOGADROLIBS_COMMIT = "\(.*\)";$/\1/p' packages/avogadro3d-adapter/src/pins.ts
+# … and likewise for the other five.
+docker pull emscripten/emsdk@sha256:8acec700a48dbff5250afc1e3ee545b7c002b689043ee82c277de6481a237fd7
+
+git init -q _wasm/avogadrolibs
+git -C _wasm/avogadrolibs remote add origin https://github.com/OpenChemistry/avogadrolibs.git
+git -C _wasm/avogadrolibs fetch --no-tags --depth 1 origin 5153158525a7752c309925001d7bf6ac63154c58
+git -C _wasm/avogadrolibs -c advice.detachedHead=false checkout FETCH_HEAD
+# Fails unless rev-parse HEAD is the pin and `git tag` prints nothing.
+curl -fsSL --retry 3 -o _wasm/eigen-5.0.1.tar.gz https://gitlab.com/libeigen/eigen/-/archive/5.0.1/eigen-5.0.1.tar.gz
+(cd _wasm && echo "e9c326dc8c05cd1e044c71f30f1b2e34a6161a3b6ecf445d56b53ff1669e3dec  eigen-5.0.1.tar.gz" | sha256sum -c -)
+tar -xzf _wasm/eigen-5.0.1.tar.gz -C _wasm
+curl -fsSL --retry 3 -o _wasm/cmake-3.31.6-linux-x86_64.tar.gz https://github.com/Kitware/CMake/releases/download/v3.31.6/cmake-3.31.6-linux-x86_64.tar.gz
+(cd _wasm && echo "5a1133ff103c71eb5120e2cc3de922733e7d8a26a98ae716397e8676adb367bf  cmake-3.31.6-linux-x86_64.tar.gz" | sha256sum -c -)
+tar -xzf _wasm/cmake-3.31.6-linux-x86_64.tar.gz -C _wasm && mv _wasm/cmake-3.31.6-linux-x86_64 _wasm/cmake
+# The repository is "type": "module"; node must run the generated .js files as scripts.
+printf '{"type":"commonjs"}\n' > _wasm/package.json
+```
+
+In the image (`docker run --rm -v "$GITHUB_WORKSPACE:/src" -w /src <image> bash -euo pipefail -c …`,
+which hands `_wasm/` back to the runner user when it exits):
+
+```sh
+git config --global --add safe.directory '*'   # avogadrolibs' version reads its HEAD commit
+export PATH="/src/_wasm/cmake/bin:$PATH"
+command -v ninja || { apt-get -qq update && apt-get -qq install -y --no-install-recommends ninja-build; }
+cmake --version; ninja --version; emcc --version
+EIGEN=/src/_wasm/eigen
+STAGE=/src/_wasm/stage
+LIBRARY_FLAGS="-fwasm-exceptions -DEIGEN_MPL2_ONLY -ffile-prefix-map=/src=."
+
+cmake -S _wasm/eigen-5.0.1 -B _wasm/eigen-build -DCMAKE_INSTALL_PREFIX=$EIGEN \
+  -DEIGEN_BUILD_TESTING=OFF -DEIGEN_BUILD_BLAS=OFF -DEIGEN_BUILD_LAPACK=OFF \
+  -DEIGEN_BUILD_DEMOS=OFF -DEIGEN_BUILD_DOC=OFF -DEIGEN_BUILD_PKGCONFIG=OFF
+cmake --install _wasm/eigen-build
+
+emcmake cmake -S _wasm/avogadrolibs -B _wasm/build-avo -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_INSTALL_PREFIX=$STAGE -DCMAKE_FIND_ROOT_PATH=$EIGEN \
+  -DUSE_QT=OFF -DUSE_OPENGL=OFF -DBUILD_SHARED_LIBS=OFF -DENABLE_TESTING=OFF \
+  -DENABLE_CALC_BENCHMARKS=OFF -DUSE_HDF5=OFF -DUSE_LIBARCHIVE=OFF -DUSE_LIBMSYM=OFF \
+  -DUSE_MMTF=OFF -DUSE_PLOTTER=OFF -DUSE_PYTHON=OFF -DUSE_SPGLIB=OFF \
+  "-DCMAKE_C_FLAGS=$LIBRARY_FLAGS" "-DCMAKE_CXX_FLAGS=$LIBRARY_FLAGS"
+cmake --build _wasm/build-avo && cmake --install _wasm/build-avo
+
+# Upstream's downstream smoke test (UFF on a distorted water), under node.
+emcmake cmake -S _wasm/avogadrolibs/tests/wasm -B _wasm/build-smoke -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  "-DCMAKE_PREFIX_PATH=$STAGE;$EIGEN" "-DCMAKE_FIND_ROOT_PATH=$STAGE;$EIGEN" \
+  -DCMAKE_CXX_FLAGS=-fwasm-exceptions -DCMAKE_EXE_LINKER_FLAGS=-fwasm-exceptions
+cmake --build _wasm/build-smoke && node _wasm/build-smoke/smoke.js
+
+# The module, twice, from clean folders.
+for dir in build-module build-module-2; do
+  emcmake cmake -S packages/avogadro3d-adapter/vendor/cmake -B _wasm/$dir -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    "-DCMAKE_PREFIX_PATH=$STAGE;$EIGEN" "-DCMAKE_FIND_ROOT_PATH=$STAGE;$EIGEN" \
+    -DCHEMDRAFT_AVOGADRO3D_AVOGADRO_COMMIT=5153158525a7752c309925001d7bf6ac63154c58 \
+    -DCMAKE_EXE_LINKER_FLAGS=-Wl,--trace
+  cmake --build _wasm/$dir 2>&1 | tee _wasm/$dir.log
+done
+```
+
+`CMAKE_C_FLAGS` is the one addition to upstream's configure besides the exception and Eigen
+flags. Some of avogadrolibs' third-party code is C, and CMake appends the C compiler's implicit
+link libraries to every C++ link that uses it. Without `-fwasm-exceptions` in the C flags, CMake
+detects those as Emscripten's no-exception C++ runtime (`c++-noexcept`, `c++abi-debug-noexcept`),
+and the link fails with duplicate symbols against the exception-enabled runtime
+(`__cxa_uncaught_exceptions`, first seen linking upstream's `qube` tool).
+
+The job then checks, uploads, and fails on any of these:
+
+1. **Two links.** `avogadro3d.js` and `avogadro3d.wasm` from `_wasm/build-module` and
+   `_wasm/build-module-2` must have equal SHA-256 (`The two links of the module differ.`).
+2. **Handshake.** In the image's node, the glue is loaded with `createRequire`,
+   `await initAvogadro3dModule({ wasmBinary })` is called, and each line of
+   `scripts/fixtures/engine3d-conformance/inputs/handshake.jsonl` (the ethanol createSession,
+   ping, commit, dispose) goes to `Engine3dSession.handle`. Every output line must be JSON with
+   `protocolVersion` 2. All four responses must be `ok: true`, and createSession must send a
+   `ready` event. The commit's `result.engine` must be
+   `{"name":"avogadro3d-wasm","version":"engine3d-module-1","sourceCommit":"<pin>"}`, with
+   `result.forceField.name` `UFF` and `avogadroBacked` true. `buildInfo()` must give that
+   engine plus `"protocolVersion":2`.
+3. **Exception instructions.** binaryen's `wasm-dis` (from the image) disassembles the module,
+   `packages/rdkit-adapter/vendor/RDKit_minimal.wasm` and `packages/isospec-adapter/vendor/IsoSpec.wasm`.
+   A file is `exnref` if an instruction line starts with `try_table`, `legacy` if one starts
+   with `try` (names and strings do not count), else `none`. All three must be the same kind.
+4. **Artifact.** `_wasm/artifact/` holds `avogadro3d.js`, `avogadro3d.wasm`, their `.sha256`
+   files, `link-map.txt` (wasm-ld's `--trace` lines from the first link, then a line naming the
+   glue) and `build-manifest.json` (sources, image, tool versions, flags, exception kind,
+   hashes, run id). It is uploaded as `avogadro3d-wasm` on every run that gets as far as
+   linking, whatever the hashes.
+
+### The pin check in `cmake/CMakeLists.txt`
+
+`CHEMDRAFT_AVOGADRO3D_AVOGADRO_COMMIT` (the commit the module reports) must first be 40
+characters long (`string(LENGTH …)`), then match `^[0-9a-f]+$`; anything else is a
+`FATAL_ERROR`. CMake's regular expressions have no counted repetition, so a `{40}` pattern
+would refuse every valid pin.
+
+## Flags and why
+
+Compile (the module): `-O3 -DNDEBUG` (Release), `-std=c++17`, `-fwasm-exceptions`,
+`-ffile-prefix-map=<checkout>=.`, `-DCHEMDRAFT_AVOGADRO3D_USE_AVOGADRO_CALC=1`,
+`-DCHEMDRAFT_AVOGADRO3D_AVOGADRO_COMMIT="<pin>"`, `-DEIGEN_MPL2_ONLY`.
+Compile (avogadrolibs, C and C++): `-fwasm-exceptions -DEIGEN_MPL2_ONLY -ffile-prefix-map=/src=.`.
+
+Link: `-O3 -fwasm-exceptions --bind -sMODULARIZE=1 -sEXPORT_NAME=initAvogadro3dModule
+-sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=2GB -sSTACK_OVERFLOW_CHECK=1
+-sENVIRONMENT=web,worker,node -sFILESYSTEM=0 -sEXPORTED_RUNTIME_METHODS=ENV`.
+
+- **`-fwasm-exceptions` on every compile and link**, avogadrolibs, the smoke test and the
+  module alike. This gives real WebAssembly exceptions, as in the vendored RDKit and IsoSpec
+  modules. The session code catches C++ exceptions and avogadrolibs and the C++ library can
+  throw them; without exception support a throw would abort the instance instead of reaching
+  the catch.
+- **Exception kind: `legacy`** (`try`/`catch`, not `try_table`/exnref). RDKit_minimal.wasm and
+  IsoSpec.wasm are both legacy. Node's V8 rejects both with legacy exception handling switched
+  off and accepts both with exnref switched off. Emscripten 4.0.7 emits legacy instructions by
+  default, so no encoding setting (`-sWASM_LEGACY_EXCEPTIONS`) is needed or set, and the job's
+  check confirms the kind on every run.
+- **`EIGEN_MPL2_ONLY`.** Eigen is MPL-2.0 apart from a few LGPL modules. The define turns
+  including any of them into a compile error, so a module that builds contains only MPL-2.0
+  Eigen code, as in the native helper.
+- **Memory grows up to 2 GB**, like IsoSpec's.
+- **No file system** (`-sFILESYSTEM=0`). The module reads nothing from disk; requests and
+  answers are strings.
+- **No threads** (no `-pthread`). The module needs no `SharedArrayBuffer`, so the app needs no
+  cross-origin isolation to load it.
+- `MODULARIZE` + `EXPORT_NAME=initAvogadro3dModule` give it the same loader shape as
+  `initRDKitModule` and `initIsoSpecModule`. `ENVIRONMENT=web,worker,node` lets one artifact
+  serve the worker and node tests. `EXPORTED_RUNTIME_METHODS=ENV` lets a caller set
+  `CHEMDRAFT_ENGINE3D_*` switches before creating a session, as the native helper reads them
+  from its environment.
+- The link needed no `--no-entry`: Emscripten links a module without `main` as it is.
+- `-ffile-prefix-map` keeps checkout paths out of the output. Together with the pinned image
+  and sources, that lets two links from different folders give the same bytes.
+
+## Licenses
+
+- avogadrolibs (Core, Calc): BSD-3-Clause.
+- cppoptlib (the optimizer avogadrolibs Calc includes): MIT.
+- Eigen: MPL-2.0, restricted to its MPL-2.0 parts by `EIGEN_MPL2_ONLY`.
+- Emscripten's runtime (the JavaScript glue, libc++/libc++abi, musl, compiler-rt pieces linked
+  in): MIT or University of Illinois/NCSA.
+
+The license texts, `NOTICE` lines and inventory rows come with the package that vendors the
+artifact.
+
+## Credit
+
+Built on the Avogadro project's avogadrolibs. Geoff Hutchison, Avogadro's maintainer, added the headless WebAssembly build this module uses (avogadrolibs pull request #3475) and pointed ChemDraft to it. Thank you.
