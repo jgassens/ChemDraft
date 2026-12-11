@@ -14,7 +14,7 @@ import type { ShortcutPlatform } from "@chemdraft/shortcut-engine";
 import { applyPageFitDecision, planDocumentPageFit, planRequestPageFit } from "../pageEnlargement";
 import { callAssistantTool, listAssistantTools } from "./assistantTools";
 import { getAssistantTransactions, type AssistantTransactions } from "./assistantTransaction";
-import { assistantDocumentContentUnchanged, getAssistantHistoryPort } from "./historyPort";
+import { assistantDocumentContentUnchanged, getAssistantHistoryPort, type AssistantHistoryPort } from "./historyPort";
 import type { AssistantMcpEngine, McpBridgeRequest, McpBridgeResponse } from "./assistantMcpEngine";
 import { recheckNormalizedAssistantWrite, verifyNormalizedAssistantWrite } from "./normalizedWrite";
 import { loadRdkitWithAppLoader } from "../plugins/rdkitAppLoader";
@@ -34,6 +34,15 @@ export interface AssistantDocumentBinding {
   read(): ChemDraftDocument | undefined;
   /** The tab holding this document instance, when the host knows it. */
   tabId?: string;
+}
+/**
+ * The document window's history port also records, as a request-shaped write (request-bound or
+ * shared-assistant) begins verifying, the canvas gesture held then. The returned runner replaces
+ * `runWrite` for that write, so its commit is refused when it would change an object that gesture
+ * changed, also when the write reaches the gate only after the gesture ended.
+ */
+export interface RequestWriteStartPort {
+  startRequestWrite?(tabId: string): PluginWriteGate["run"];
 }
 const readComputeSeconds = 120;
 const assistantToolDeadlineMs = (name: string): number =>
@@ -90,6 +99,8 @@ export interface AssistantToolsControllerOptions {
   getSelectionIds(): readonly string[];
   captureSelection?(document: ChemDraftDocument): ReturnType<NonNullable<PluginHostOptions["captureSelection"]>>;
   runWrite: PluginWriteGate["run"];
+  /** As `RequestWriteStartPort.startRequestWrite`; the mounted document window's history port by default. */
+  startRequestWrite?(tabId: string): PluginWriteGate["run"] | undefined;
   readDocument?(tabId: string): ChemDraftDocument | undefined;
   /** Capture the active tab's current document identity; a request never follows its tab into a replacement. */
   captureDocument?(): AssistantDocumentBinding | undefined;
@@ -107,6 +118,14 @@ export class AssistantToolsController implements PluginHostAssistant {
   private readonly replacedRequests = new Map<string, string>();
   constructor(private readonly options: AssistantToolsControllerOptions) {
     this.calls = options.calls ?? new DesktopToolCalls();
+  }
+
+  private startRequestWrite(tabId: string): PluginWriteGate["run"] | undefined {
+    if (this.options.startRequestWrite) return this.options.startRequestWrite(tabId);
+    let port: AssistantHistoryPort & RequestWriteStartPort;
+    // No window: nothing is held, and `runWrite` refuses the write itself.
+    try { port = getAssistantHistoryPort(); } catch { return undefined; }
+    return port.startRequestWrite?.(tabId);
   }
 
   private plugin(plugin: Plugin): PluginManifest {
@@ -552,6 +571,9 @@ export class AssistantToolsController implements PluginHostAssistant {
       if (host.getPlugin(pluginId) !== owner) throw new Error("The shared assistant tool is no longer available.");
     };
     let pageApprovalDocument: ChemDraftDocument | undefined;
+    // The gate runner recorded as the current write began verifying (`RequestWriteStartPort`). One write
+    // runs at a time (`withWrite`), and it verifies before it runs.
+    let startedRun: PluginWriteGate["run"] | undefined;
     const binding: SharedAssistantRequestBinding = {
       document: { key: request.binding?.key ?? request.tabId, read, viewport: () => request.context.getViewportRect?.(request.tabId) },
       selection: request.capturedSelection,
@@ -563,8 +585,15 @@ export class AssistantToolsController implements PluginHostAssistant {
         finally { request.sharedWritePending = false; }
       },
       history: {
-        run: this.options.runWrite,
-        verify: verifyDesktopRequestWrite,
+        run: apply => {
+          const run = startedRun ?? this.options.runWrite;
+          startedRun = undefined;
+          return run(apply);
+        },
+        verify: (...args) => {
+          startedRun = this.startRequestWrite(request.tabId);
+          return verifyDesktopRequestWrite(...args);
+        },
         normalize: normalizeCommittedDocument,
         checkFinal: assertNormalizedWriteScope,
         write: (document, touched, guard) =>

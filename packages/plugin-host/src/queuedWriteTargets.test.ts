@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { applyPatch, createEmptyDocument, type ChemDraftDocument, type TextObject } from "@chemdraft/chem-core";
-import { queuedWriteChangedTargetIds, queuedWriteTargetChangedMessage, queuedWriteTargetIds, snapshotQueuedWriteTargets } from "./queuedWriteTargets";
+import { createHeldGestureLedger, queuedWriteChangedTargetIds, queuedWriteTargetChangedMessage, queuedWriteTargetIds } from "./queuedWriteTargets";
 
 const text = (id: string, x: number): TextObject => ({ id, type: "text", x, y: 10, width: 40, height: 12, rotation: 0,
   style: {}, text: id, spans: [] });
@@ -27,40 +27,82 @@ describe("queuedWriteTargetIds", () => {
   });
 });
 
-describe("snapshotQueuedWriteTargets", () => {
-  it("passes when the targets are unchanged, even as new object instances", () => {
-    const queued = documentWith(text("a", 0), text("b", 50));
-    const changed = snapshotQueuedWriteTargets([queued], ["a"]);
-    expect(changed(structuredClone(queued))).toBeUndefined();
+describe("createHeldGestureLedger", () => {
+  it("passes when the gesture left the targets unchanged, even as new object instances", () => {
+    const ledger = createHeldGestureLedger();
+    const start = documentWith(text("a", 0), text("b", 50));
+    const record = ledger.hold([start]);
+    ledger.release(structuredClone(start));
+    expect(ledger.changedTarget(record, start, ["a", "b"])).toBeUndefined();
   });
 
-  it("names a target whose content changed, and ignores changes to objects it does not target", () => {
-    const queued = documentWith(text("a", 0), text("b", 50));
-    const moved = applyPatch(queued, { op: "moveObject", objectId: "b", x: 90, y: 10 });
-    expect(snapshotQueuedWriteTargets([queued], ["a"])(moved)).toBeUndefined();
-    expect(snapshotQueuedWriteTargets([queued], ["a", "b"])(moved)).toBe("b");
+  it("names a target the gesture changed, and ignores changes to objects it does not target", () => {
+    const ledger = createHeldGestureLedger();
+    const start = documentWith(text("a", 0), text("b", 50));
+    const record = ledger.hold([start]);
+    ledger.release(applyPatch(start, { op: "moveObject", objectId: "b", x: 90, y: 10 }));
+    expect(ledger.changedTarget(record, undefined, ["a"])).toBeUndefined();
+    expect(ledger.changedTarget(record, undefined, ["a", "b"])).toBe("b");
   });
 
-  it("names a target that was removed or added while the write waited", () => {
-    const queued = documentWith(text("a", 0));
-    const removed = applyPatch(queued, { op: "removeObject", objectId: "a" });
-    expect(snapshotQueuedWriteTargets([queued], ["a"])(removed)).toBe("a");
-    expect(snapshotQueuedWriteTargets([removed], ["a"])(queued)).toBe("a");
-  });
-
-  it("refuses when the target differs from the gesture's start document although the queue-time preview matches", () => {
-    // A drag that previews into the live document: the queue-time document already holds the final preview,
-    // and the release commits that same object. Only the start document shows the change.
+  it("names a target the gesture removed or added", () => {
     const start = documentWith(text("a", 0));
-    const preview = applyPatch(start, { op: "moveObject", objectId: "a", x: 80, y: 10 });
-    const committed = structuredClone(preview);
-    expect(snapshotQueuedWriteTargets([preview], ["a"])(committed)).toBeUndefined();
-    expect(snapshotQueuedWriteTargets([preview, start], ["a"])(committed)).toBe("a");
+    const removed = applyPatch(start, { op: "removeObject", objectId: "a" });
+    const removing = createHeldGestureLedger();
+    const first = removing.hold([start]);
+    removing.release(removed);
+    expect(removing.changedTarget(first, removed, ["a"])).toBe("a");
+    const adding = createHeldGestureLedger();
+    const second = adding.hold([removed]);
+    adding.release(start);
+    expect(adding.changedTarget(second, start, ["a"])).toBe("a");
   });
 
-  it("treats an absent document as recording nothing", () => {
-    const queued = documentWith(text("a", 0));
-    expect(snapshotQueuedWriteTargets([queued, undefined, undefined], ["a"])(queued)).toBeUndefined();
+  it("refuses when the gesture changed the target although the preview the write saw matches the commit", () => {
+    // A drag that previews into the live document: a write queued now sees the final preview, and the
+    // release commits that same object. Only the gesture's start document shows the change.
+    const ledger = createHeldGestureLedger();
+    const start = documentWith(text("a", 0));
+    const committed = structuredClone(applyPatch(start, { op: "moveObject", objectId: "a", x: 80, y: 10 }));
+    const record = ledger.hold([start]);
+    ledger.release(committed);
+    expect(ledger.changedTarget(record, committed, ["a"])).toBe("a");
+  });
+
+  it("passes after a gesture cancelled back to its start", () => {
+    const ledger = createHeldGestureLedger();
+    const start = documentWith(text("a", 0));
+    const record = ledger.hold([start]);
+    ledger.release(start);
+    expect(ledger.changedTarget(record, start, ["a"])).toBeUndefined();
+  });
+
+  it("does not count a write that landed earlier through the queue as the gesture's change", () => {
+    const ledger = createHeldGestureLedger();
+    const start = documentWith(text("a", 0), text("note", 50));
+    const first = ledger.hold([start]);
+    const second = ledger.hold([start]);
+    expect(second).toBe(first);
+    const committed = applyPatch(start, { op: "moveObject", objectId: "a", x: 80, y: 10 });
+    ledger.release(committed);
+    const afterFirstWrite = applyPatch(committed, { op: "moveObject", objectId: "note", x: 90, y: 10 });
+    expect(ledger.changedTarget(first, committed, ["note"])).toBeUndefined();
+    expect(ledger.changedTarget(second, afterFirstWrite, ["note"])).toBeUndefined();
+    expect(ledger.changedTarget(second, afterFirstWrite, ["a"])).toBe("a");
+  });
+
+  it("ends a hold whose release was not seen where the write is checked, and starts a new hold after it", () => {
+    const ledger = createHeldGestureLedger();
+    const start = documentWith(text("a", 0));
+    const record = ledger.hold([start]);
+    const moved = applyPatch(start, { op: "moveObject", objectId: "a", x: 80, y: 10 });
+    expect(ledger.changedTarget(record, moved, ["a"])).toBe("a");
+    // The next gesture, even from the same start document, is a new hold with its own end.
+    const next = ledger.hold([start]);
+    expect(next).not.toBe(record);
+    ledger.release(start);
+    expect(ledger.changedTarget(next, start, ["a"])).toBeUndefined();
+    expect(ledger.changedTarget(record, start, ["a"])).toBe("a");
   });
 });
 
