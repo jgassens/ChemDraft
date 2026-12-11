@@ -11047,6 +11047,9 @@ export function MainWindow({
     })));
   }, [openDocumentBatch]);
 
+  // The write gate a dropped picture's commit waits at. A function: the gate's ref is declared further down.
+  const canvasWriteGate = () => pluginWriteGateRef.current;
+
   // Dropped pictures: prepared one drop at a time, so two drops never interleave their commits.
   const imageDropQueueRef = useRef<Promise<unknown>>(Promise.resolve());
   // Why the open document cannot take a dropped picture now; the same guards as Paste Picture.
@@ -11139,7 +11142,7 @@ export function MainWindow({
         return savedDocumentBytes(payload.contents);
       },
       whenIdle: <R,>(commit: () => R): Promise<R> => {
-        const gate = pluginWriteGateRef.current;
+        const gate = canvasWriteGate();
         if (!gate) return Promise.resolve().then(commit);
         return gate.run(commit).catch((error: unknown) => {
           throw new Error(error instanceof PluginWriteGateTimeoutError
