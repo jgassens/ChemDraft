@@ -7218,6 +7218,7 @@ export function MainWindow({
       continuesHotkey: continuing?.continuesHotkey ?? options.hotkeyChanged === true,
       hotkeyUndoDocument: continuing?.hotkeyUndoDocument ?? options.hotkeyUndoDocument,
       cancellation: continuing?.cancellation ?? {},
+      escapeRestore: continuing?.escapeRestore ?? { start: documentRef.current },
       saveRevision: continuing?.saveRevision ?? options.saveRevision ??
         documentSaveRevisionsRef.current.get(activeDocumentTabIdRef.current) ?? 0,
       initialElement: continuing?.initialElement ?? atom.element,
@@ -7252,7 +7253,9 @@ export function MainWindow({
       return;
     }
 
-    replacePresentDocument((current) => {
+    let base: ChemDraftDocument | undefined;
+    const installed = replacePresentDocument((current) => {
+      base = current;
       // Text-typed labels are literal: they draw exactly as typed, contribute no implicit
       // hydrogens, and are valence-checked without them. A side-dependent label typed back to its
       // starting text is written as it started (applyNativeAtomLabelDraft).
@@ -7269,6 +7272,10 @@ export function MainWindow({
       }
       return next;
     });
+    // Escape's exact restore holds only while every write since the start was one of this edit's keys.
+    const restore = state.escapeRestore;
+    if (restore && installed && (base === restore.start || base === restore.draft)) restore.draft = documentRef.current;
+    else if (restore && installed) restore.start = restore.draft = undefined;
   }, [replacePresentDocument]);
 
   const cancelAtomLabelEdit = useCallback((state: AtomLabelEditState) => {
@@ -7279,8 +7286,13 @@ export function MainWindow({
     if (!active || active.objectId !== state.objectId || active.atomId !== state.atomId) {
       return;
     }
-    // The first hover key is committed. Escape restores only the current editor's baseline.
-    const changed = replacePresentDocument((current) => {
+    // The first hover key is committed. Escape restores only the current editor's baseline: the
+    // start document itself, untouched, when nothing but this edit's keys wrote since (a cancelled
+    // drag's restore); else the draft is stripped from whatever is present now.
+    const { start, draft } = state.escapeRestore ?? {};
+    const exact = start !== undefined && draft !== undefined && documentRef.current === draft &&
+      state.documentIdentity === documentIdentityRef.current && state.historyNavigation === historyNavigationCountRef.current;
+    const changed = exact ? replacePresentDocument(start) : replacePresentDocument((current) => {
       if (!documentOwnsAtomLabelDraft(current, state)) {
         state.cancellation.superseded = true;
         return current;
