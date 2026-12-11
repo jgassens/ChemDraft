@@ -11242,6 +11242,25 @@ export function finishNativeAtomLabelEdit(
   });
 }
 
+/**
+ * `before` (the atom as a label edit began) with the charge fields `present` (the atom now) has:
+ * its formal charge and the charge-mark shares (`markCharge`, `markRadicals`). A charge another edit
+ * set while the label editor was open (a plugin write, the charge tool) is that edit's, and attaching
+ * a typed group as a substituent never undoes it. The same atom is returned when nothing differs.
+ */
+function atomWithPresentCharge(before: MoleculeAtom, present: MoleculeAtom): MoleculeAtom {
+  if (before.formalCharge === present.formalCharge && before.markCharge === present.markCharge &&
+    before.markRadicals === present.markRadicals) return before;
+  const atom: MoleculeAtom = { ...before, formalCharge: present.formalCharge };
+  delete atom.markCharge;
+  delete atom.markRadicals;
+  return {
+    ...atom,
+    ...(present.markCharge !== undefined ? { markCharge: present.markCharge } : {}),
+    ...(present.markRadicals !== undefined ? { markRadicals: present.markRadicals } : {})
+  };
+}
+
 /** One commit-time label operation. Drafts continue to use the ordinary relabel helper. */
 export function commitNativeAtomLabelTarget(
   document: ChemDraftDocument,
@@ -11267,8 +11286,15 @@ export function commitNativeAtomLabelTarget(
   const chargedRefusal = charged ? chargedAtomRelabelRefusal(atom, molecule, label, page) : undefined;
   if (chargedRefusal) return { document, target, message: chargedRefusal, refusal: chargedRefusal };
   if (options.literal === true && !charged && typedLabelIsDrawnLabel(normalized, beforeAtom, beforeMolecule)) return { document, target };
+  // The attachment decision reads the atom as the edit began (its element and label), with the
+  // charge it has now (`atomWithPresentCharge`): that is the charge the source keeps when a group is
+  // attached, so whether it can take another bond is judged at that charge (an N given -1 by another
+  // edit while the editor was open cannot; an O given +1 can).
+  const sourceBefore = atomWithPresentCharge(beforeAtom, atom);
+  const sourceMolecule = sourceBefore === beforeAtom ? beforeMolecule
+    : { ...beforeMolecule, atoms: beforeMolecule.atoms.map(a => a.id === sourceBefore.id ? sourceBefore : a) };
   const decision: LabelOnBondedAtomDecision | undefined = charged
-    ? undefined : labelOnBondedAtom(normalized, beforeAtom, beforeMolecule, options.replaceElement);
+    ? undefined : labelOnBondedAtom(normalized, sourceBefore, sourceMolecule, options.replaceElement);
   // The own charge the relabel would leave, read from the typed text and the atom it relabels: a
   // typed "Ac" left at an own +1 is the acylium ion, a group that cannot keep an isotope.
   const own = nativeRelabelElementAndCharge(label, atom.formalCharge, atom.markCharge ?? 0).formalCharge - (atom.markCharge ?? 0);
@@ -11293,7 +11319,7 @@ export function commitNativeAtomLabelTarget(
   if (!decision) return relabel();
   if (decision.kind !== "substituent") return relabel(decision.reason === "source-valence"
     ? `the original ${beforeAtom.element} atom cannot take another bond` : undefined);
-  const atoms = molecule.atoms.map(a => a.id === atom.id ? { ...beforeAtom, x: a.x, y: a.y } : a);
+  const atoms = molecule.atoms.map(a => a.id === atom.id ? { ...sourceBefore, x: a.x, y: a.y } : a);
   const source = atoms.find(a => a.id === atom.id)!;
   const style = nativeDrawingStyleFromObjectStyle(molecule.style);
   const placement = planBondExtension({
