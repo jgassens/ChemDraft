@@ -643,7 +643,12 @@ describe("counts-line fields", () => {
 
   it.each([
     [counts(2, 1, { lll: 1 }), "clipboard.count_entries", "V2000 header: counts line field lll declares 1 entries but contains 0; the counts must agree."],
-    [counts(2, 1, { sss: 2 }), "clipboard.count_entries", "V2000 header: counts line field sss declares 2 entries but contains 0; the counts must agree."],
+    [counts(2, 1, { sss: 2 }), "clipboard.count_entries",
+      "V2000 header: counts line field sss declares 2 Stext entries (4 lines, two per entry) but only 0 lines remain before M  END; " +
+      "the counts must agree."],
+    [counts(2, 1, { sss: -1 }), "clipboard.field_invalid",
+      'MOL paste refused: V2000 header: counts line field "sss" has invalid value "-1"; it counts the Stext entries after the bond rows, ' +
+      "so it cannot be negative."],
     [counts(2, 1, { ccc: 2 }), "clipboard.field_invalid",
       'MOL paste refused: V2000 header: counts line field "ccc" has invalid value "2"; it must be 0 or 1.'],
     [counts(2, 1, { mmm: "998" }), "clipboard.field_invalid",
@@ -737,6 +742,102 @@ describe("the property hook", () => {
     }));
     expect(issue.code).toBe("test.hook");
     expect(issue.frame?.header).toBe(true);
+  });
+
+  it("merges the frame facts of a hook refusal into the table's frame instead of replacing them", () => {
+    const issue = refusal(readV2000Table(lines, {
+      hasDepth: () => false,
+      readProperties: () => ({
+        issue: { code: "test.hook", prefix: "", detail: "hook", message: "hook", desktop: "hook" },
+        frame: { groupTypes: ["SRU", "MUL"], queries: true }
+      })
+    }));
+    expect(issue.code).toBe("test.hook");
+    expect(issue.frame).toMatchObject({ header: true, z: [0, 0, 0], groupTypes: ["SRU", "MUL"], queries: true });
+  });
+
+  it("keeps the table's query fact when the hook's frame says nothing of queries", () => {
+    const query = mol([counts(2, 1), atom(0, 0, "A"), atom(1.5, 0, "C"), bond(1, 2), "M  CHG  1   2   1", "M  END"]).split("\n");
+    const issue = refusal(readV2000Table(query, {
+      hasDepth: () => false,
+      readProperties: () => ({ issue: { code: "test.hook", prefix: "", detail: "hook", message: "hook", desktop: "hook" }, frame: { groupTypes: ["DAT"] } })
+    }));
+    expect(issue.frame).toMatchObject({ queries: true, groupTypes: ["DAT"] });
+  });
+
+  it("hands the hook the sss Stext entries, two lines each, after the bond rows with the property lines after them", () => {
+    const blocks: V2000PropertyBlock[] = [];
+    const hook: V2000PropertyReader = (_lines, block) => {
+      blocks.push(block);
+      return { values: emptyV2000PropertyValues(), warnings: [], frame: {} };
+    };
+    const stext = mol([counts(2, 1, { sss: 2 }), atom(0, 0, "C"), atom(1.5, 0, "O"), bond(1, 2), "    1.0000    2.0000", "a note",
+      "   -1.0000    0.5000", "M  CHG  1   1   1", "M  CHG  1   1   1", "M  END"]).split("\n");
+    record(readV2000Table(stext, { hasDepth: () => false, readProperties: hook }));
+    expect(blocks).toEqual([{ start: 7, end: 12, atoms: 2, bonds: 1, stext: 4 }]);
+    blocks.length = 0;
+    const only = mol([counts(2, 1, { sss: 1 }), atom(0, 0, "C"), atom(1.5, 0, "O"), bond(1, 2), "    1.0000    2.0000", "a note", "M  END"])
+      .split("\n");
+    record(readV2000Table(only, { hasDepth: () => false, readProperties: hook }));
+    expect(blocks).toEqual([{ start: 7, end: 9, atoms: 2, bonds: 1, stext: 2 }]);
+  });
+
+  it("refuses an Stext coordinate line that is not x and y alone before calling the hook", () => {
+    const hook: V2000PropertyReader = () => {
+      throw new Error("the hook must not be called");
+    };
+    const lines = mol([counts(2, 1, { sss: 1 }), atom(0, 0, "C"), atom(1.5, 0, "O"), bond(1, 2), "a note", "    1.0000    2.0000", "M  END"])
+      .split("\n");
+    const issue = refusal(readV2000Table(lines, { hasDepth: () => false, readProperties: hook }));
+    expect(issue.code).toBe("clipboard.v2000_stext_coordinates_invalid");
+    expect(issue.line).toBe(8);
+    expect(issueField(issue)).toBe("x");
+  });
+
+  it("refuses text past column 20 on an Stext coordinate line that is no undeclared row, naming the extra columns", () => {
+    // x and y read, but the V3000 tag in columns 35-39 keeps the line from being an atom row, so
+    // only the extra text past the coordinates is at fault.
+    const coordinates = "    1.0000    2.0000              V3000";
+    const lines = mol([counts(2, 1, { sss: 1 }), atom(0, 0, "C"), atom(1.5, 0, "O"), bond(1, 2), coordinates, "a note", "M  END"]);
+    const issue = refusal(readOutsideMolText(lines));
+    expect(issue.code).toBe("clipboard.v2000_stext_coordinates_invalid");
+    expect(issue.line).toBe(8);
+    expect(issueField(issue)).toBe("after column 20");
+    expect(issue.message).toBe(`MOL paste refused: line 8 ("${coordinates}") is not the coordinate line of Stext entry 1 of 1: ` +
+      "it is out of place at column 35, past the last column (20); an Stext entry's first line holds only x and y, " +
+      "as fixed decimals in columns 1-10 and 11-20.");
+  });
+
+  it("reads an Stext text line that says M  END as text: the record continues to the real M  END", () => {
+    const text = mol([counts(2, 1, { sss: 1 }), atom(0, 0, "C"), atom(1.5, 0, "O"), bond(1, 2), "    1.0000    2.0000", "M  END",
+      "M  CHG  1   1   1", "M  END"]);
+    const result = record(readOutsideMolText(text));
+    expect(result.graph.atoms.map((item) => [item.element, item.formalCharge])).toEqual([["C", 1], ["O", 0]]);
+    expect(result.graph.warnings).toEqual([
+      {
+        code: "clipboard.presentation_field_not_kept",
+        message: "V2000 Stext block: counts line field sss=1 (1 Stext entry) is not kept in the editable molecule."
+      },
+      {
+        code: "clipboard.text_line_not_applied",
+        message: 'V2000 properties: line 9 ("M  END"), the text line of Stext entry 1, looks like the M  END record; ' +
+          "it was read as text and not applied."
+      }
+    ]);
+    // The second entry's text line too; the M  END after both entries ends the record.
+    const two = mol([counts(2, 1, { sss: 2 }), atom(0, 0, "C"), atom(1.5, 0, "O"), bond(1, 2), "    1.0000    2.0000", "M  END",
+      "    3.0000    4.0000", "M  END", "M  END"]);
+    expect(record(readOutsideMolText(two)).graph.warnings.map((warning) => warning.code)).toEqual([
+      "clipboard.presentation_field_not_kept", "clipboard.text_line_not_applied", "clipboard.text_line_not_applied"
+    ]);
+  });
+
+  it("refuses the Stext count when an Stext text line says M  END and no M  END follows it", () => {
+    const text = mol([counts(2, 1, { sss: 1 }), atom(0, 0, "C"), atom(1.5, 0, "O"), bond(1, 2), "    1.0000    2.0000", "M  END"]);
+    const issue = refusal(readOutsideMolText(text));
+    expect(issue.code).toBe("clipboard.count_entries");
+    expect(issue.message).toBe("V2000 header: counts line field sss declares 1 Stext entry (2 lines, two per entry) but only 1 line remains " +
+      "before M  END; the counts must agree.");
   });
 
   it("applies hook charges and supersession before stated hydrogens", () => {
@@ -1170,7 +1271,6 @@ describe("review round 5 regressions (counts line at a fixed place, owner ruling
 });
 
 describe("review round 6 regressions (fixed columns only, owner ruling for 1.2.5)", () => {
-  const pending = "the strict MOL reader cannot read V2000 properties yet.";
   const emptyHook: V2000PropertyReader = () => ({ values: emptyV2000PropertyValues(), warnings: [], frame: {} });
 
   describe("a bond row whose tokens straddle a fixed column boundary is refused, naming its line and field", () => {
@@ -1225,13 +1325,14 @@ describe("review round 6 regressions (fixed columns only, owner ruling for 1.2.5
       expect(issue.line).toBe(4);
     });
 
-    it("refuses sss=2 by name", () => {
+    it("refuses sss=2 by name when fewer lines than that remain before M  END", () => {
       const lines = mol([counts(2, 1, { sss: 2 }), atom(0, 0, "C"), atom(1.5, 0, "O"), bond(1, 2), "M  CHG  1   1   1", "M  END"]).split("\n");
       const issue = refusal(readV2000Table(lines, { hasDepth: () => false, readProperties: emptyHook }));
       expect(issue.code).toBe("clipboard.count_entries");
-      expect(issue.message).toBe("V2000 header: counts line field sss declares 2 entries, which ChemDraft 1.2.5 cannot check " +
-        "against the property block; the paste was refused.");
+      expect(issue.message).toBe("V2000 header: counts line field sss declares 2 Stext entries (4 lines, two per entry) but only 1 line remains " +
+        "before M  END; the counts must agree.");
       expect(issue.line).toBe(4);
+      expect(issueField(issue)).toBe("sss");
     });
   });
 
@@ -1302,11 +1403,15 @@ describe("review round 6 regressions (fixed columns only, owner ruling for 1.2.5
       expect(issue.atom).toBe(1);
     });
 
-    it("still refuses a valid table with M  CHG as incomplete", () => {
-      const issue = refusedWith(mol([counts(2, 1), atom(0, 0, "C"), atom(1.5, 0, "O"), bond(1, 2), "M  CHG  1   1   1", "M  END"]));
-      expect(issue.code).toBe("clipboard.outside_reader_incomplete");
-      expect(issue.detail).toBe(pending);
-      expect(issue.line).toBeUndefined();
+    // Before step P-05 this test asserted that a valid table followed by M  CHG
+    // was refused as clipboard.outside_reader_incomplete. That refusal was the old
+    // strict reader's limit (it could not read V2000 property lines yet), not a
+    // rule of the format; P-05 reads M  CHG, so the charge is now read.
+    it("reads a valid table followed by M  CHG through the property hook", () => {
+      const graph = graphOf(mol([counts(2, 1), atom(0, 0, "C"), atom(1.5, 0, "O"), bond(1, 2), "M  CHG  1   1   1", "M  END"]));
+      expect(graph.atoms.map((entry) => [entry.element, entry.formalCharge])).toEqual([["C", 1], ["O", 0]]);
+      expect(graph.bonds).toHaveLength(1);
+      expect(graph.warnings).toEqual([]);
     });
   });
 
@@ -1411,14 +1516,20 @@ describe("Sol round-7 review inputs", () => {
       expectNotFixed(refusedWith("1 0\n0 0 0 C\nM  END"), 1, "counts aaa");
     });
 
-    it.each([
-      ["lll", "  2  1  1  0  0  0  0  0  0  0999 V2000", 1],
-      ["sss", "  2  1  0  0  0  2  0  0  0  0999 V2000", 2]
-    ])("refuses %s through the public reader by name before the property block", (name, line, value) => {
-      const text = [...METHANOL_LINES.slice(0, 3), line, ...METHANOL_ROWS.slice(1, 4), "M  CHG  1   1   1", "M  END"].join("\n");
-      expectRefusal(refusedWith(text), "clipboard.count_entries", 4, name,
-        `V2000 header: counts line field ${name} declares ${value} entries, which ChemDraft 1.2.5 cannot check against the property block; ` +
+    it("refuses lll through the public reader by name before the property block", () => {
+      const text = [...METHANOL_LINES.slice(0, 3), "  2  1  1  0  0  0  0  0  0  0999 V2000", ...METHANOL_ROWS.slice(1, 4), "M  CHG  1   1   1", "M  END"]
+        .join("\n");
+      expectRefusal(refusedWith(text), "clipboard.count_entries", 4, "lll",
+        "V2000 header: counts line field lll declares 1 entries, which ChemDraft 1.2.5 cannot check against the property block; " +
         "the paste was refused.");
+    });
+
+    it("refuses sss through the public reader by name when fewer lines than it declares remain before M  END", () => {
+      const text = [...METHANOL_LINES.slice(0, 3), "  2  1  0  0  0  2  0  0  0  0999 V2000", ...METHANOL_ROWS.slice(1, 4), "M  CHG  1   1   1", "M  END"]
+        .join("\n");
+      expectRefusal(refusedWith(text), "clipboard.count_entries", 4, "sss",
+        "V2000 header: counts line field sss declares 2 Stext entries (4 lines, two per entry) but only 1 line remains before M  END; " +
+        "the counts must agree.");
     });
   });
 
