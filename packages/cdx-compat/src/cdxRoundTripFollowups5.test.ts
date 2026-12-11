@@ -66,7 +66,8 @@ describe("a typed node whose Element is text naming no element", () => {
       expect(warnings).toContainEqual(expect.objectContaining({
         code: "cdx.element_spelling_not_written",
         message: expect.stringContaining('Element="1x" on node 3 names no element as the CDXML import reads it, so it was not written; ' +
-          'the node was written as the unknown atom "*" it imports as.')
+          'the node holds a fragment and no label of its own, so it was written with the label "*": ChemDraft imports it as the unknown atom "*" ' +
+          'when the fragment is not expanded')
       }));
     });
 
@@ -78,6 +79,28 @@ describe("a typed node whose Element is text naming no element", () => {
       const cdxml = exportDocumentToCdxml(document, { embedNativePayload: false });
       expect(elements(openChemDraftPayload(cdxml.contents))).toEqual(["*", "Cl"]);
     });
+  });
+
+  it("says an expanded abbreviation with no label imports as its atoms with no label, not as \"*\"", () => {
+    const source = page(`
+      <n id="3" p="0 0" NodeType="Nickname" Element="1x"><fragment id="19">
+        <n id="20" p="0 0" Element="8"/><n id="21" p="10 0"/><n id="22" p="20 0" NodeType="ExternalConnectionPoint"/>
+        <b id="27" B="20" E="21"/><b id="28" B="21" E="22"/>
+      </fragment></n>
+      <n id="4" p="30 0" Element="17"/><b id="5" B="3" E="4"/>`);
+    const imported = openChemDraftPayload(source);
+    expect(elements(imported)).toEqual(["C", "Cl", "O"]);
+    expect(moleculeOf(imported).superatoms ?? []).toEqual([]);
+    const warnings: CdxWarning[] = [];
+    const bytes = writeCdx(tree(source), warnings);
+    const reopened = importCdx(bytes);
+    expect(elements(reopened)).toEqual(["C", "Cl", "O"]);
+    expect(moleculeOf(reopened).superatoms?.map((superatom) => superatom.label)).toEqual(["*"]);
+    expect(warnings.filter((warning) => warning.code === "cdx.element_spelling_not_written").map((warning) => warning.message)).toEqual([
+      'CDX export: Element="1x" on node 3 names no element as the CDXML import reads it, so it was not written; ' +
+        'the node holds a fragment and no label of its own, so it was written with the label "*": ChemDraft imports it as the unknown atom "*" ' +
+        'when the fragment is not expanded, and otherwise as the fragment\'s atoms with no label, which reopen from CDX as an abbreviation labelled "*".'
+    ]);
   });
 
   it("writes a plain node's Element \"1x\" as the unknown atom it imports as, not as the label \"1x\"", () => {
@@ -226,7 +249,18 @@ describe("a kept label after its atom's isotope is edited", () => {
     expect(methylLabel(tree(saved.contents))).toEqual(["13Me"]);
     expect(saved.warnings).toContainEqual(expect.objectContaining({
       code: "cdxml.atom_snapshot_attribute_not_written",
-      message: expect.stringContaining('the isotope was changed to 14, but its label text "13Me" cannot be read as a label of C')
+      message: expect.stringContaining('the isotope was changed to 14, but its label text "13Me" cannot be read as a label of C, ' +
+        "so ChemDraft could not check or rewrite any mass number in it; it was written unchanged and may not show the atom's mass number 14.")
+    }));
+  });
+
+  it("says unreadable text may still show the old mass number once the isotope is cleared", () => {
+    const saved = exportDocumentToCdxml(methyl("<s>13Me</s>", undefined), { embedNativePayload: false });
+    expect(methylLabel(tree(saved.contents))).toEqual(["13Me"]);
+    expect(saved.warnings).toContainEqual(expect.objectContaining({
+      code: "cdxml.atom_snapshot_attribute_not_written",
+      message: expect.stringContaining('the isotope was cleared, but its label text "13Me" cannot be read as a label of C, ' +
+        "so ChemDraft could not check or rewrite any mass number in it; it was written unchanged and may still show a mass number the atom no longer has.")
     }));
   });
 });

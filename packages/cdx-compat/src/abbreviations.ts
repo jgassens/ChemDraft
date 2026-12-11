@@ -166,7 +166,10 @@ function rewriteLabelIsotope(source: CdxElement, symbol: string, isotope: number
   const edit = isotope === undefined ? "the isotope was cleared" : `the isotope was changed to ${isotope}`;
   const reading = cdxmlElementTextReading(text, symbol);
   if (!reading) {
-    warn(`${edit}, but its label text "${text.trim()}" cannot be read as a label of ${symbol}, so it was written unchanged and may show a mass number the atom no longer has.`);
+    // Unreadable text cannot be checked for a mass number, let alone rewritten: say what it may now disagree with.
+    const stale = isotope === undefined ? "may still show a mass number the atom no longer has" : `may not show the atom's mass number ${isotope}`;
+    warn(`${edit}, but its label text "${text.trim()}" cannot be read as a label of ${symbol}, so ChemDraft could not check or rewrite any mass number in it; ` +
+      `it was written unchanged and ${stale}.`);
     return;
   }
   if (reading.isotope === undefined || reading.isotope === isotope) return;

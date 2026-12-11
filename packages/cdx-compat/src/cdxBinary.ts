@@ -312,9 +312,14 @@ function prepareCdxTree(root: CdxElement, warn: (warning: CdxWarning) => void): 
       if (unwrittenElement !== undefined) warn({
         code: "cdx.element_spelling_not_written",
         message: `CDX export: Element="${unwrittenElement}" on node ${attrs.id ?? "0"} names no element as the CDXML import reads it, so it was not written; ` +
-          (ownLabelRead === undefined
-            ? `the node was written as the unknown atom "*" it imports as.`
-            : `the node's own label "${label}", which the import reads, was kept.`),
+          (ownLabelRead !== undefined
+            ? `the node's own label "${label}", which the import reads, was kept.`
+            // A node holding a fragment imports as "*" only where the fragment is kept unexpanded;
+            // an expanded one imports as its atoms with no label, and reopens from CDX labelled "*".
+            : hasExpansion
+              ? `the node holds a fragment and no label of its own, so it was written with the label "*": ChemDraft imports it as the unknown atom "*" ` +
+                `when the fragment is not expanded, and otherwise as the fragment's atoms with no label, which reopen from CDX as an abbreviation labelled "*".`
+              : `the node was written as the unknown atom "*" it imports as.`),
         sourceObjectId: attrs.id
       });
       // Where it reads no label of the node's own, the CDXML import reads an Element "Ac" with

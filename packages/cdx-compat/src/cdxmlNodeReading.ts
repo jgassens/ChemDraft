@@ -234,8 +234,13 @@ export interface CdxmlElementText {
   hydrogens: number;
   /** Whether the text draws any hydrogens at all ("CH3" and "CH0" do, "C" does not). */
   hydrogensShown: boolean;
-  /** The charge drawn ("NH3+" is 1, "O –" is -1); a radical dot alone is 0. */
+  /** The charge drawn ("NH3+" is 1, "O –" is -1, "C0+" is 0); 0 when none is drawn. */
   charge: number;
+  /**
+   * Whether the text draws a charge at all: a sign, with or without digits ("C+", "O2−", and a drawn
+   * zero such as "C0+" or "C-0"). A radical dot is not a charge.
+   */
+  chargeShown: boolean;
   /** Whether the text draws a radical dot ("CH3•"). */
   radical: boolean;
 }
@@ -248,12 +253,6 @@ export interface CdxmlImportedElementAtom {
   formalCharge: number;
   /** The hydrogen count the import gives the atom: the kept NumHydrogens, else the derived count. */
   hydrogens: number;
-  /**
-   * Whether `hydrogens` is implicit: the source states no hydrogen count for the atom and the import
-   * keeps none, so the count is the one the import derived. Text that draws no hydrogens ("N")
-   * then agrees with any count.
-   */
-  hydrogensImplicit?: boolean;
   markRadicals?: number;
 }
 
@@ -275,7 +274,9 @@ const asciiDigits = (digits: string) => [...digits].map((digit) => {
 export function cdxmlElementTextReading(text: string, symbol: string): CdxmlElementText | undefined {
   const hydrogenAtom = ["H", "D", "T"].includes(symbol);
   const symbols = hydrogenAtom ? ["H", "D", "T"] : [symbol];
-  const names = symbols.map((name) => name.replace(/[^A-Za-z]/g, "\\$&")).join("|");
+  // Escape only the characters a RegExp treats as syntax: under the "u" flag an escaped ordinary
+  // character ("\\-" in "t-Bu") is itself a SyntaxError.
+  const names = symbols.map((name) => name.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&")).join("|");
   const hydrogens = `H${COUNT_DIGITS}`;
   const match = new RegExp(`^(?<mass>${ISOTOPE_DIGITS})` +
     `(?:(?<symbol>${names})(?<after>${hydrogens})?|(?<before>${hydrogens})?(?<lateSymbol>${names}))(?<charge>${CHARGE})$`, "u")
@@ -292,12 +293,16 @@ export function cdxmlElementTextReading(text: string, symbol: string): CdxmlElem
   const radical = chargeText.includes("•");
   const chargeDigits = asciiDigits(chargeText.replace(/[+\-−–⁺⁻•]/gu, ""));
   if (radical && chargeDigits !== "") return undefined;
-  const sign = radical || chargeText === "" ? 0 : /[+⁺]/u.test(chargeText) ? 1 : -1;
+  const chargeShown = chargeText !== "" && !radical;
+  const sign = chargeShown ? /[+⁺]/u.test(chargeText) ? 1 : -1 : 0;
+  const magnitude = chargeDigits === "" ? 1 : Number(chargeDigits);
   return {
     isotope: mass,
     hydrogens: hydrogenText === undefined ? 0 : hydrogenDigits === "" ? 1 : Number(hydrogenDigits),
     hydrogensShown: hydrogenText !== undefined,
-    charge: sign * (chargeDigits === "" ? 1 : Number(chargeDigits)),
+    // A drawn zero ("C0+", "C-0") is charge 0, never -0.
+    charge: sign * magnitude || 0,
+    chargeShown,
     radical
   };
 }
@@ -309,8 +314,10 @@ export function cdxmlElementTextReading(text: string, symbol: string): CdxmlElem
  * draws is the atom's ("13CH3" on a carbon-13 with three hydrogens; "Na+" on sodium with Charge="1").
  * Text that leaves a property out says less, which loses nothing: "CH3" on a carbon-13, "C" on a
  * carbon with any hydrogen count, "C" on a charged carbon. Text that disagrees ("13CH3" on an
- * ordinary carbon, "Na+" on a neutral sodium, "NH" on a nitrogen with three hydrogens) is lost. The
- * atom is read as the import reads it, its hydrogen count included; nothing here decides valence.
+ * ordinary carbon, "Na+" on a neutral sodium, "NH" on a nitrogen with three hydrogens) is lost. A
+ * drawn zero charge is a charge the text draws: "C0+" agrees with a neutral carbon and not with a
+ * carbon with Charge="1". The atom is read as the import reads it, its hydrogen count included;
+ * nothing here decides valence.
  */
 export function cdxmlTextShowsElement(text: string, atom: CdxmlImportedElementAtom): boolean {
   const reading = cdxmlElementTextReading(text, atom.element);
@@ -319,6 +326,7 @@ export function cdxmlTextShowsElement(text: string, atom: CdxmlImportedElementAt
   // Rule: warn only when the text says something the atom does not; text saying less (dotless "CH3" on a radical C, whose radical survives in its attributes) is no loss.
   const isotopeAgrees = reading.isotope === undefined || reading.isotope === atomMass;
   const hydrogensAgree = !reading.hydrogensShown || reading.hydrogens === atom.hydrogens;
-  const chargeAgrees = reading.charge === 0 || reading.charge === atom.formalCharge;
+  // A drawn charge, a drawn zero ("C0+") included, must be the atom's; no sign drawn says less.
+  const chargeAgrees = !reading.chargeShown || reading.charge === atom.formalCharge;
   return isotopeAgrees && hydrogensAgree && chargeAgrees && (!reading.radical || atom.markRadicals === 1);
 }
