@@ -35,9 +35,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
 
       # Measures the stereo pull at reaches 1 to 4 into engine3d-recorded/stereo-scan.json, which the
-      # failure-only upload below carries while the goldens are missing. It never blocks the replay.
+      # failure-only upload below carries while the goldens are missing. The scan exits 0 on its own.
       - name: Scan the 3D helper's stereo pull reach
-        continue-on-error: true
         run: node scripts/engine3d-conformance.mjs --stereo-scan --platform x86_64-unknown-linux-gnu --out engine3d-recorded
 
       # Interactive 3D conformance: the committed helper must print each committed transcript's golden byte
@@ -92,9 +91,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
 
       # Measures the stereo pull at reaches 1 to 4 into engine3d-recorded/stereo-scan.json, which the
-      # failure-only upload below carries while the goldens are missing. It never blocks the replay.
+      # failure-only upload below carries while the goldens are missing. The scan exits 0 on its own.
       - name: Scan the 3D helper's stereo pull reach
-        continue-on-error: true
         run: node scripts/engine3d-conformance.mjs --stereo-scan --platform aarch64-apple-darwin --out engine3d-recorded
 
       # Interactive 3D conformance: the committed helper must print each committed transcript's golden byte
@@ -161,9 +159,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
 
       # Measures the stereo pull at reaches 1 to 4 into engine3d-recorded/stereo-scan.json, which the
-      # failure-only upload below carries while the goldens are missing. It never blocks the replay.
+      # failure-only upload below carries while the goldens are missing. The scan exits 0 on its own.
       - name: Scan the 3D helper's stereo pull reach
-        continue-on-error: true
         run: node scripts/engine3d-conformance.mjs --stereo-scan --platform x86_64-pc-windows-msvc --out engine3d-recorded
 
       # Interactive 3D conformance: the committed helper must print each committed transcript's golden byte
