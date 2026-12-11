@@ -111,7 +111,7 @@ describe("a plain node's own text the import does not read", () => {
     ]) expect(textNotRead(openChemDraftPayload(source))).toEqual([]);
   });
 
-  it("is not reported for a node inside an expanded abbreviation", () => {
+  it("is not reported for a node inside an expanded abbreviation, whose stored source keeps the text", () => {
     const source = page(`
       <n id="9" p="0 0" NodeType="Nickname"><t><s>OAr</s></t><fragment id="19">
         <n id="20" p="0 0" Element="8"/><n id="21" p="10 0" Element="Ar"><t><s>Ph</s></t></n>
@@ -119,7 +119,11 @@ describe("a plain node's own text the import does not read", () => {
         <b id="26" B="25" E="20" Order="1"/><b id="27" B="20" E="21" Order="1"/>
       </fragment></n>
       <n id="3" p="-30 0" Element="17"/><b id="4" B="9" E="3" Order="1"/>`);
-    expect(textNotRead(openChemDraftPayload(source))).toEqual([]);
+    const opened = openChemDraftPayload(source);
+    expect(textNotRead(opened)).toEqual([]);
+    // Nothing is discarded: a CDXML save writes the nested node's text back from the stored source.
+    const saved = exportDocumentToCdxml(opened.document!, { embedNativePayload: false }).contents;
+    expect(saved).toMatch(/<n [^>]*Element="Ar"[^>]*><t><s>Ph<\/s><\/t><\/n>/);
   });
 
   it("is listed in the package README", () => {
@@ -170,4 +174,3 @@ describe("cdx.acylium_label_not_preserved says what other readers receive", () =
     expect(readme).not.toContain("other readers see actinium");
   });
 });
-

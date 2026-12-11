@@ -8,10 +8,9 @@ import { PROPS } from "./cdxTags";
  * call these functions, so they agree on a node's NodeType and on whether its Element is an element
  * or a label (AGENTS.md §7, §11). Everything here is pure: callers decide what to warn about.
  *
- * One known gap: a numeric Element is passed to the CDX codec as written, and the codec reads a
- * spelling the import rejects ("+6") as that atomic number, so such a node reopens from CDX as
- * carbon where the CDXML import read no element ("*"). That mismatch predates this module and is
- * tracked separately.
+ * A numeric Element is read by `elementFromCdxmlAtom` on both sides: the CDX writer writes the
+ * atomic number the import reads, or, for a spelling the import reads as no element ("+6", "6.0",
+ * "-6"), the unknown atom "*" with a warning, never the number the codec would parse.
  */
 
 const nodeTypeEntry = PROPS.find(([, name]) => name === "NodeType");
@@ -221,4 +220,23 @@ export function cdxmlElementLabelIsAcylium(attributes: Record<string, string>, i
   const charge = Number(attributes.Charge);
   return reading.kind === "label" && reading.groupMeaning !== undefined &&
     nativeTypedLabelIsAcylium(reading.text, Number.isInteger(charge) ? charge : 0);
+}
+
+const ISOTOPE_DIGITS = "[0-9⁰¹²³⁴-⁹]*";
+const COUNT_DIGITS = "[0-9₀-₉]*";
+const CHARGE = "(?:[0-9⁰¹²³⁴-⁹]*[+\\-−–⁺⁻•]|[+\\-−–⁺⁻][0-9⁰¹²³⁴-⁹]*)?";
+
+/**
+ * Whether a node's text is only what an element label draws: an optional mass number, the element's
+ * symbol with or without its hydrogens on either side, and an optional charge ("OH", "H2N", "NH3+",
+ * "141Pr", "CH3"; whitespace ignored). Such text says nothing the element does not, so the import
+ * loses nothing by not reading it. Any other text ("Ph" on oxygen, "nPr" on praseodymium) is lost.
+ * Hydrogen's isotopes count as hydrogen: "D" on Element="1" Isotope="2" is that atom.
+ */
+export function cdxmlTextShowsElement(text: string, symbol: string): boolean {
+  const compact = text.replace(/\s+/g, "");
+  const symbols = ["H", "D", "T"].includes(symbol) ? ["H", "D", "T"] : [symbol];
+  const atom = `(?:${symbols.map((name) => name.replace(/[^A-Za-z]/g, "\\$&")).join("|")})`;
+  const hydrogens = `(?:H${COUNT_DIGITS})?`;
+  return new RegExp(`^${ISOTOPE_DIGITS}(?:${atom}${hydrogens}|${hydrogens}${atom})${CHARGE}$`, "u").test(compact);
 }
