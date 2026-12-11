@@ -320,7 +320,7 @@ async function assertRadicalCountsPreserved(
   molecule: MoleculeObject
 ): Promise<void> {
   // RDKit could not read the input: the depiction came from the OpenChemLib fallback, which is only
-  // used for input with no bracket atom and no CXSMILES extension (refuseUnverifiableFallbackRadical).
+  // used for input with no "[" and no "|" anywhere (refuseUnverifiableFallbackRadical).
   if (!input) return;
   compareRadicalAtomCounts(smiles, input, await engineRadicalAtoms(outputMolfile), molecule.atoms.map(atom => atom.element));
 }
@@ -373,57 +373,34 @@ export function compareRadicalAtomCounts(
 }
 
 /**
- * What RDKit must read before a SMILES may be drawn without it: the first bracket atom (by its lexical
- * position among the atoms) or the CXSMILES extension, or undefined for plain organic-subset SMILES.
- * This is a lexical reading only. It decides nothing about valence, hydrogens or radicals (AGENTS.md
+ * What RDKit must read before a SMILES may be drawn without it: the first "[" or "|" anywhere in the
+ * raw text, named with its 1-based character position, or undefined when the text has neither. This
+ * is a plain character check, not a tokenizer, so nothing (a ring-closure "%", whitespace, a name)
+ * can hide a bracket from it. It decides nothing about valence, hydrogens or radicals (AGENTS.md
  * section 8): anything outside the organic subset needs RDKit's reading, so without one it is refused.
  */
 function firstFeatureNeedingRdkit(smiles: string): string | undefined {
-  const extension = (text: string) => {
+  const index = smiles.search(/[[|]/);
+  if (index === -1) return undefined;
+  const position = `at character ${index + 1}`;
+  if (smiles[index] === "|") {
+    const text = smiles.slice(index).trim();
     const atoms = [...text.matchAll(/\^\d+:([\d,]+)/g)]
-      .flatMap(field => field[1]!.split(",").filter(Boolean).map(index => Number(index) + 1));
-    return `the CXSMILES extension "${text.trim()}"` +
-      (atoms.length ? ` (a radical field on atom${atoms.length === 1 ? "" : "s"} ${atoms.join(", ")})` : "");
-  };
-  let atoms = 0;
-  for (let index = 0; index < smiles.length; index++) {
-    const character = smiles[index]!;
-    if (character === "|") return extension(smiles.slice(index));
-    if (/\s/.test(character)) {
-      // A CXSMILES extension or a name follows the SMILES.
-      const rest = smiles.slice(index);
-      const bar = rest.indexOf("|");
-      if (bar !== -1) return extension(rest.slice(bar));
-      const bracket = rest.indexOf("[");
-      return bracket === -1 ? undefined : `the bracket "[" at character ${index + bracket + 1}`;
-    }
-    if (character === "[") {
-      const end = smiles.indexOf("]", index);
-      return `bracket atom ${atoms + 1} (${end === -1 ? smiles.slice(index) : smiles.slice(index, end + 1)})`;
-    }
-    if (character === "%") {
-      // A two-digit ring closure, or %(n) for a longer one; neither is an atom.
-      if (smiles[index + 1] === "(") { const close = smiles.indexOf(")", index); index = close === -1 ? smiles.length : close; }
-      else index += 2;
-      continue;
-    }
-    if ((character === "C" && smiles[index + 1] === "l") || (character === "B" && smiles[index + 1] === "r")) {
-      atoms += 1;
-      index += 1;
-      continue;
-    }
-    if ("BCNOPSFIbcnops*".includes(character)) atoms += 1;
+      .flatMap(field => field[1]!.split(",").filter(Boolean).map(atom => Number(atom) + 1));
+    return `the CXSMILES "|" ${position} ("${text}"` +
+      (atoms.length ? `, a radical field on atom${atoms.length === 1 ? "" : "s"} ${atoms.join(", ")})` : ")");
   }
-  return undefined;
+  const end = smiles.indexOf("]", index);
+  return `the bracket "${end === -1 ? smiles.slice(index) : smiles.slice(index, end + 1)}" ${position}`;
 }
 
 /**
  * The OpenChemLib fallback cannot verify radicals and silently drops many it does not perceive (a
  * CXSMILES radical field, [Cu], [N]). When RDKit read the input, its radical counts decide: any
  * radical is refused, naming the atom. When RDKit did not read the input (it is unavailable, failed
- * to load, or could not parse it), nothing can check a radical, so any input with a bracket atom or a
- * CXSMILES extension is refused, naming it; only plain organic-subset SMILES, whose atoms are
- * closed-shell by definition, may still be drawn by the fallback.
+ * to load, or could not parse it), nothing can check a radical, so any input whose raw text holds a
+ * "[" or a "|" anywhere is refused, naming the first one and its position; only text with neither
+ * (organic-subset atoms, closed-shell by definition) may still be drawn by the fallback.
  */
 function refuseUnverifiableFallbackRadical(
   smiles: string,
@@ -1231,8 +1208,10 @@ export async function buildSmilesDocument(
     }
     if (!options.deferRadicalDots) {
       // Place the dots once, at their native size beside the final atom coordinates after scaling;
-      // any default-placement warning is recorded on the molecule and reported here alike.
-      const placed = placeRadicalDotsForMolecule(document, molecule.id);
+      // any default-placement warning is recorded on the molecule and reported here alike. As in a
+      // reaction scheme, no dot is held on the page: each stays beside its own atom, even past the
+      // page edge, as its atom does; the output is cropped to the content.
+      const placed = placeRadicalDotsForMolecule(document, molecule.id, { unbounded: true });
       document = placed.document;
       molecule = moleculeFromDocument(document);
       warnings.push(...placed.warnings);

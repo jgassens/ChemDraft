@@ -1,9 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { DocumentObject, ElectronMarkObject, MoleculeObject } from "@chemdraft/chem-core";
 import {
-  atomLabelGlyphBounds, planMoleculeAtomLabels,
   electronMarkMaxSearchRings, electronMarkPlacementPointForAtom, electronMarkSearchRingCount, nativeRadicalDotNearDistancePx,
-  nativeRadicalPlacementPointForAtom, planNativeRadicalDots
+  nativeRadicalPlacementPointForAtom, planNativeRadicalDots, radicalDotOverlapsAtomText
 } from "./index";
 
 function carbene(x: number, y: number, markRadicals = 2): MoleculeObject {
@@ -97,38 +96,16 @@ describe("radical dots clamped to the page edge", () => {
       expect(plan.distancePx).toBeCloseTo(Math.hypot(plan.x + 9 - atom.x, plan.y + 9 - atom.y), 9);
       expect(plan.distant).toBe(true);
       expect(plan.clamped).toBe(true);
-      expect(plan.coversAtomIndex).toBeUndefined();
     }
   });
 
-  it("marks a dot the clamp moved only a short way, and keeps it off every other atom", () => {
-    // Atom 35 lies 16 px past the right edge; atom 34 sits just inside it, where the clamp once put the dot.
+  it("marks a dot the clamp moved only a short way", () => {
+    // Atom 35 lies 16 px past the right edge, so the clamp pulls its dot back onto the page.
     const molecule = chain(35, 16, 535, [34]);
     const [plan, ...rest] = planNativeRadicalDots(molecule, [], page);
     expect(rest).toEqual([]);
     expect(plan).toMatchObject({ atomIndex: 34, clamped: true, distant: false, crowded: false });
-    expect(plan!.coversAtomIndex).toBeUndefined();
     expect(plan!.x + plan!.width).toBe(page.width);
-    for (const atom of molecule.atoms.slice(0, 34)) {
-      expect(Math.abs(plan!.x + 9 - atom.x) >= 11 || Math.abs(plan!.y + 9 - atom.y) >= 11, atom.id).toBe(true);
-    }
-  });
-
-  it("keeps a dot off another atom's label", () => {
-    // An O beside the radical carbon at the page's right edge: the clamped dot must not land on the O label.
-    const molecule: MoleculeObject = { ...chain(2, 790, 535, [1]), atoms: [
-      { id: "a1", element: "O", formalCharge: 0, x: 798, y: 535 },
-      { id: "a2", element: "C", formalCharge: 0, x: 822, y: 547, markRadicals: 1 }
-    ] };
-    const [plan] = planNativeRadicalDots(molecule, [], page);
-    expect(plan).toMatchObject({ atomIndex: 1, clamped: true });
-    expect(plan!.coversAtomIndex).toBeUndefined();
-    const label = planMoleculeAtomLabels(molecule).find(candidate => candidate.atom.id === "a1")!;
-    const glyph = atomLabelGlyphBounds(label);
-    const box = { left: label.anchor.x + glyph.x, top: label.anchor.y + glyph.y, right: label.anchor.x + glyph.x + glyph.width,
-      bottom: label.anchor.y + glyph.y + glyph.height };
-    const apart = plan!.x >= box.right || plan!.x + 18 <= box.left || plan!.y >= box.bottom || plan!.y + 18 <= box.top;
-    expect(apart, JSON.stringify({ plan, box })).toBe(true);
   });
 
   it("clears marks already on the page when it clamps", () => {
@@ -146,9 +123,55 @@ describe("radical dots clamped to the page edge", () => {
     for (const plan of plans) {
       expect(plan.distant).toBe(false);
       expect(plan.clamped).toBe(false);
-      expect(plan.coversAtomIndex).toBeUndefined();
       expect(plan.distancePx).toBeLessThanOrEqual(nativeRadicalDotNearDistancePx(molecule));
     }
+  });
+});
+
+describe("radicalDotOverlapsAtomText", () => {
+  const frame = (x: number, y: number) => ({ x: x - 9, y: y - 9, width: 18, height: 18 });
+  const own = { moleculeId: "molecule", atomId: "atom" };
+  /** Methanol as O–C, the O at (`x`, `y`): the O draws the label "HO", whose glyph box spans x − 16.7 to x + 5.8. */
+  const methanol = (x: number, y: number): MoleculeObject => ({ ...carbene(x, y, 0), id: "other", atoms: [
+    { id: "o", element: "O", formalCharge: 0, x, y },
+    { id: "c", element: "C", formalCharge: 0, x: x + 24, y: y + 12 }
+  ], bonds: [{ id: "b", fromAtomId: "o", toAtomId: "c", order: "single" }] });
+
+  it("reports a frame over any atom's point, its own atom's included", () => {
+    const molecule = carbene(300, 300);
+    expect(radicalDotOverlapsAtomText(frame(300, 300), [molecule], own)).toBe(true);
+    expect(radicalDotOverlapsAtomText(frame(276, 312), [molecule], own)).toBe(true);
+    // 24 px above its own atom, 43 px from either neighbour: clear.
+    expect(radicalDotOverlapsAtomText(frame(300, 276), [molecule], own)).toBe(false);
+  });
+
+  it("reports a dot nearer another atom's point than its own atom's, even with that point outside the frame", () => {
+    const molecule = carbene(300, 300);
+    // 15.6 px from its own atom, 12.2 px from the left carbon, whose point lies 3 px outside the frame.
+    expect(radicalDotOverlapsAtomText(frame(288, 310), [molecule], own)).toBe(true);
+    // Owned by the left carbon, the same dot is nearer its own atom than any other: clear.
+    expect(radicalDotOverlapsAtomText(frame(288, 310), [molecule], { moleculeId: "molecule", atomId: "left" })).toBe(false);
+  });
+
+  it("reports a dot nearer another molecule's atom label than its own atom, with every atom point farther", () => {
+    const molecule = carbene(300, 300);
+    // The dot is 24 px from its own atom. The HO label's glyph box starts 18.3 px from it; the O point is 35 px away.
+    expect(radicalDotOverlapsAtomText(frame(300, 276), [molecule, methanol(335, 276)], own)).toBe(true);
+    // Moved 15 px farther, the label's box is 33.3 px away: clear.
+    expect(radicalDotOverlapsAtomText(frame(300, 276), [molecule, methanol(350, 276)], own)).toBe(false);
+  });
+
+  it("does not count the dot's own atom's label", () => {
+    const other = methanol(500, 300);
+    // 16 px above its O, 6 px above the HO glyph box. Owned by the O, the label is its own: clear.
+    expect(radicalDotOverlapsAtomText(frame(500, 284), [other], { moleculeId: "other", atomId: "o" })).toBe(false);
+    // The same frame owned by the C (36.9 px away) lies nearer the O's label: reported.
+    expect(radicalDotOverlapsAtomText(frame(500, 284), [other], { moleculeId: "other", atomId: "c" })).toBe(true);
+  });
+
+  it("refuses an owner that is not among the molecules checked", () => {
+    expect(() => radicalDotOverlapsAtomText(frame(300, 276), [carbene(300, 300)], { moleculeId: "molecule", atomId: "missing" }))
+      .toThrow('Radical dot owner atom "missing" of molecule "molecule" is not among the molecules checked.');
   });
 });
 

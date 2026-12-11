@@ -17,9 +17,9 @@ import { depictSmiles, depictSmilesInWorker } from "../../packages/chemdraft-cli
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 /** The radical refusal every surface states for input RDKit did not read. */
-const rdkitOutageRule = "When RDKit cannot read a SMILES (it is unavailable, failed to load, or cannot parse it), a SMILES with a " +
-  "bracket atom or a CXSMILES extension is refused, naming the first bracket atom or the extension, because its radicals " +
-  "cannot be checked; only plain organic-subset SMILES may then use the OpenChemLib fallback.";
+const rdkitOutageRule = "When RDKit has not read a SMILES (it is unavailable, failed to load, or cannot parse it), any '[' or '|' " +
+  "anywhere in the SMILES is refused, naming the first one and its character position, because its radicals cannot be " +
+  "checked; only SMILES with neither may then use the OpenChemLib fallback.";
 const skillRoot = join(root, "skills", "chemdraft");
 const read = (path: string) => readFileSync(path, "utf8").replace(/\r\n?/g, "\n");
 
@@ -609,13 +609,13 @@ describe("ChemDraft agent skill drift guard", () => {
     }
     // predict_nmr reads its structure through depictSmiles: its refusals name the atom, as the description says.
     await expect(depictSmiles("C[CH]C")).rejects.toThrow(/^Atom 2 carries 1 radical electron; this command does not accept radicals\.$/);
-    // Without RDKit's reading, the refusal names the first bracket atom or the CXSMILES extension.
+    // Without RDKit's reading, the refusal names the first "[" or "|" and its position.
     const outage = { standardOnly: true, rdkitLoadFailure: "skill test" };
     await expect(depictSmilesInWorker("CC[Cu]", () => undefined, outage)).rejects.toThrow(
-      'SMILES "CC[Cu]": RDKit did not read it (RDKit failed to load: skill test), so ChemDraft cannot check bracket atom 3 ([Cu]) ' +
+      'SMILES "CC[Cu]": RDKit did not read it (RDKit failed to load: skill test), so ChemDraft cannot check the bracket "[Cu]" at character 3 ' +
       "for radicals and refuses rather than draw it with the OpenChemLib fallback.");
     await expect(depictSmilesInWorker("CC |^1:1|", () => undefined, outage)).rejects.toThrow(
-      'cannot check the CXSMILES extension "|^1:1|" (a radical field on atom 2) for radicals');
+      'cannot check the CXSMILES "|" at character 4 ("|^1:1|", a radical field on atom 2) for radicals');
   }, 60_000);
 
   it("states the verified desktop-only structure-to-name path", () => {

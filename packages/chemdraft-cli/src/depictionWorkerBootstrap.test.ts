@@ -33,7 +33,7 @@ it("CLI depiction worker refuses radical input after an RDKit loader failure ins
   await import("./depictionWorker.mjs");
   const handle = boot.on.mock.calls.find(([event]) => event === "message")![1];
   let id = 1;
-  for (const [smiles, feature] of [["C |^1:0|", 'the CXSMILES extension "|^1:0|" (a radical field on atom 1)'], ["[Cu]", "bracket atom 1 ([Cu])"]]) {
+  for (const [smiles, feature] of [["C |^1:0|", 'the CXSMILES "|" at character 3 ("|^1:0|", a radical field on atom 1)'], ["[Cu]", 'the bracket "[Cu]" at character 1']]) {
     for (const radicals of [undefined, "verified"]) {
       await handle({ id, smiles, radicals });
       const message = `SMILES "${smiles}": RDKit did not read it (RDKit failed to load: stub RDKit WASM init failure), ` +

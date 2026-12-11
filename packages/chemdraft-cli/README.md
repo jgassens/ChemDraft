@@ -458,10 +458,10 @@ and MOL V2000/V3000, SDF, SMILES and CDXML exports. D/T represent hydrogen-2/3; 
 masses are stored per atom. Radicals with one or two unpaired electrons on an atom are drawn with
 editable radical dots and exported only when their identity is verified; any other radical is
 refused rather than silently changed. The stereo and nmr commands still refuse radical SMILES,
-naming the atom that carries the radical. When RDKit cannot read a SMILES (it is unavailable, failed
-to load, or cannot parse it), a SMILES with a bracket atom or a CXSMILES extension is refused, naming
-the first bracket atom or the extension, because its radicals cannot be checked; only plain
-organic-subset SMILES may then use the OpenChemLib fallback.
+naming the atom that carries the radical. When RDKit has not read a SMILES (it is unavailable, failed
+to load, or cannot parse it), any '[' or '|' anywhere in the SMILES is refused, naming the first one
+and its character position, because its radicals cannot be checked; only SMILES with neither may then
+use the OpenChemLib fallback.
 
 ### CDXML style reference
 

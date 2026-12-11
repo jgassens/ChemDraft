@@ -271,11 +271,10 @@ preserves unknown content and its source minimum version; unsupported chemistry 
   any other radical is refused rather than silently changed. Never remove
   radical notation to make a command succeed; report the refused atom.
   stereo/check_stereo and nmr/predict_nmr still refuse radicals. When RDKit
-  cannot read a SMILES (it is unavailable, failed to load, or cannot parse
-  it), a SMILES with a bracket atom or a CXSMILES extension is refused,
-  naming the first bracket atom or the extension, because its radicals
-  cannot be checked; only plain organic-subset SMILES may then use the
-  OpenChemLib fallback. Report that refusal; never strip brackets to pass
+  has not read a SMILES (it is unavailable, failed to load, or cannot parse
+  it), any '[' or '|' anywhere in the SMILES is refused, naming the first
+  one and its character position, because its radicals cannot be checked;
+  only SMILES with neither may then use the OpenChemLib fallback. Report that refusal; never strip brackets to pass
   it. A radical
   reaction agent is refused: give it as a reactant or product, or name it
   in the conditions.
