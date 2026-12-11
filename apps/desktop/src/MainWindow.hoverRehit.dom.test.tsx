@@ -5,7 +5,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MoleculeObject } from "@chemdraft/chem-core";
 import { MainWindow } from "./MainWindow";
-import { createPhase4Document, insertNativeSingleBondMolecule, selectDocumentObjects } from "./documentWorkflow";
+import { createPhase4Document, insertNativeSingleBondMolecule, rotateSelectedDocumentObjects90, selectDocumentObjects } from "./documentWorkflow";
+import { commitUserEditForTests } from "./testing/userEditCommit";
 import { saveKeybindingSettings } from "./keybindingSettings";
 import { coreDrawingToolDefinitions } from "./drawingTools";
 import { canonicalCommandId } from "./renamedCommands";
@@ -326,6 +327,20 @@ describe.each(["windows", "macos"] as const)("hover re-hit (%s shortcuts)", plat
   const command = async (commandId: string) => {
     await act(async () => { await window.__CHEMDRAFT_AGENT__!.command(commandId); });
   };
+  // A foreign history write during a hold. Owner decision 2 (F-undo-write-mid-drag) refuses a menu command
+  // while a gesture is held, so the write is Rotate 90° of `objectIds` (every object by default), computed
+  // from the live document as a write that read it would be, and committed from outside the gesture through
+  // the commit funnel. The refused menu Rotate 90° comes first and changes nothing.
+  const rotateFromOutside = async (objectIds?: string[]) => {
+    const live = snapshot().document;
+    await command("layout.rotate90");
+    expect(status()).toBe(BLOCKED);
+    expect(snapshot().document).toBe(live);
+    const page = live.pages[0]!;
+    const written = rotateSelectedDocumentObjects90(selectDocumentObjects(live, page.id, objectIds ?? page.objects.map(object => object.id)));
+    expect(written).not.toBe(live);
+    await act(async () => { expect(commitUserEditForTests(written, "Rotate 90° Clockwise")).toBe(true); });
+  };
   const bondMidpoint = (bondId: string) => {
     const current = molecule();
     const bond = current.bonds.find(candidate => candidate.id === bondId)!;
@@ -412,11 +427,11 @@ describe.each(["windows", "macos"] as const)("hover re-hit (%s shortcuts)", plat
   });
 
   // Starts a Bond-tool drag on empty canvas with pointer 7 after the "2" key made the bond double.
-  // Undo during the hold is blocked (C-00); a foreign history write (Rotate 90°) then disarms the
-  // drag, leaving pointer 7's button down. History afterwards: [..., "2", rotate]. The returned
-  // midpoint is the rotated bond's; the rotation moves the bond off the last hover position. The
-  // Bond tool's press previews a new bond at (500, 400), which the rotation records along with the
-  // turn (as before C-00 for any non-undo write), so hover checks name the original molecule.
+  // Undo during the hold is blocked (C-00); a foreign history write (Rotate 90° of everything, committed
+  // from outside the gesture) then disarms the drag, leaving pointer 7's button down. History afterwards:
+  // [..., "2", rotate]. The returned midpoint is the rotated bond's; the rotation moves the bond off the
+  // last hover position. The Bond tool's press previews a new bond at (500, 400), which was never
+  // released, so the write drops it (owner decision 3b) and keeps the turn of the original molecule.
   async function disarmHeldGesture() {
     await mount();
     const bond = await hoverBond();
@@ -427,9 +442,8 @@ describe.each(["windows", "macos"] as const)("hover re-hit (%s shortcuts)", plat
     expect(molecule()).toEqual(unrotated);
     expect(molecule().bonds.find(candidate => candidate.id === bond.id)!.order).toBe("double");
     expect(snapshot().hoveredNativeTarget).toBeUndefined();
-    // The press cleared the selection; Rotate 90° needs one.
-    await command("edit.selectAll");
-    await command("layout.rotate90");
+    await rotateFromOutside();
+    expect(snapshot().document.pages[0].objects).toHaveLength(1);
     const rotated = molecule();
     expect(rotated.atoms).not.toEqual(unrotated.atoms);
     expect(rotated.bonds.find(candidate => candidate.id === bond.id)!.order).toBe("double");
@@ -514,7 +528,8 @@ describe.each(["windows", "macos"] as const)("hover re-hit (%s shortcuts)", plat
 
   // 1.2.3 review: a foreign history write that stops a molecule MOVE drag holds that pointer's hover
   // off until its release, as for every other drag it stops. C-00: Undo itself is blocked while the
-  // move is held, so Rotate 90° stops it here.
+  // move is held, and so is the menu's Rotate 90° (decision 2), so a Rotate 90° committed from outside
+  // the gesture stops it here.
   it("holds hover off for the pointer of a molecule move that an undo stopped", async () => {
     await mount();
     const bond = await hoverBond();
@@ -531,7 +546,7 @@ describe.each(["windows", "macos"] as const)("hover re-hit (%s shortcuts)", plat
     await expectHistoryBlocked([{ shift: false }, { shift: true }]);
     expect(molecule().bonds.find(candidate => candidate.id === bond.id)!.order).toBe("double");
     expect(molecule().atoms).toEqual(atomsBefore);
-    await command("layout.rotate90");
+    await rotateFromOutside([molecule().id]);
     const rotated = molecule();
     expect(rotated.atoms).not.toEqual(atomsBefore);
     expect(rotated.bonds.find(candidate => candidate.id === bond.id)!.order).toBe("double");

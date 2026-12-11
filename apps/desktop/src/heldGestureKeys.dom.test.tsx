@@ -253,6 +253,27 @@ describe.each(PLATFORMS)("held gesture keys on %s", platform => {
       await held.gesture.cancel();
     }));
 
+
+  // Choosing a tool changes no chemistry, so the palette's choice still runs during a hold (only tool keys
+  // are refused); host.command is the palette's own route, the native command event. It must not change the
+  // document or commit the preview: the press stays held, and its own release commits exactly the bond.
+  it("a tool chosen from the palette during a held Bond press changes no document and commits no preview", () =>
+    mount("placement-bond-on-page", platform, async (host, doc0) => {
+      const held = await hold(host, "placement-bond-on-page");
+      for (const tool of ["tool.chain", "tool.select"]) {
+        await host.command(tool);
+        await host.flushFrames();
+        expect(activeTool(host), tool).toBe(tool);
+        expect(host.status(), tool).not.toBe(HELD);
+        expect(host.document(), tool).toBe(held.held);
+        expect(host.canUndo(), tool).toBe(false);
+        expect(host.canRedo(), tool).toBe(false);
+        expect(host.dirty(), tool).toBe(false);
+        expect(host.captures.owner(held.gesture.pointerId), tool).toBeDefined();
+      }
+      await expectReleaseIsOneStep(host, "placement-bond-on-page", doc0, held);
+    }));
+
   it("Shift during a held move is not refused", () =>
     mount("object-drag-molecule", platform, async (host, doc0) => {
       const held = await hold(host, "object-drag-molecule");

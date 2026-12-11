@@ -991,7 +991,7 @@ import { createDocumentFileSave, exportDocumentCdx } from "./documentFileFormats
 import { getDesktopExportFormatDescriptor as getExportFormatDescriptor } from "./desktopExportFormats";
 import { exportDefaultPath, stripExportFileExtension } from "./exportFilename";
 import { recordHistoryEntry } from "./documentHistoryBudget";
-import { firstEntryRecordedOnTop, recordEntriesOnto } from "./interaction/heldDragWrite";
+import { firstEntryRecordedOnTop, recordEntriesOnto, withoutPressChanges } from "./interaction/heldDragWrite";
 import { ASSISTANT_PARKED_WRITE, DIALOG_PARKED_WRITE, requireParkedTabWrite, writeParkedTabHistory } from "./workspace/parkedTabWrite";
 import { ExportForm, rasterExportFormatForDialogFormat } from "./dialogs/ExportForm";
 import type { ExportDialogState, ExportOptions, ExportPreviewResult, ExportFrame } from "./dialogs/exportOptions";
@@ -3451,9 +3451,9 @@ export function MainWindow({
   // write that records new Undo entries on top of this history counts (a navigation, a reset and an
   // install that records nothing pass unchanged).
   // - A placement (a press on the page or an atom that adds a bond, ring, chain, arrow, shape or mark) was
-  //   never released, so it never becomes chemistry (3b): every document the write records is put back on
-  //   the drawing from before the press (the objects the press added are removed, those it changed restored),
-  //   and the press is dropped.
+  //   never released, so it never becomes chemistry (3b): from every document the write records, only what
+  //   the press added or changed is taken out (`withoutPressChanges`), so all the write did stays, even on a
+  //   molecule the press grew; the preview itself becomes the drawing from before the press. The press is dropped.
   // - Any other drag is kept as its own Undo step, from its start document to the preview showing, under
   //   the write's own entries (3), so nothing the user did is lost and Undo steps back to before the drag.
   // The drag itself is then disarmed by the foreign-write rule below; its release adds nothing.
@@ -3469,28 +3469,16 @@ export function MainWindow({
     if (held === nativePlacementDragRef) {
       const placement = nativePlacementDragRef.current;
       const label = placement ? nativePlacementStatusLabel(placement) : "drag";
-      const objectsOf = (document: ChemDraftDocument) => new Map(document.pages.flatMap(page => page.objects).map(object => [object.id, object]));
-      const startObjects = objectsOf(start);
-      const added = new Set<string>();
-      const changed = new Map<string, DocumentObject>();
-      for (const [id, object] of objectsOf(preview)) {
-        const before = startObjects.get(id);
-        if (!before) added.add(id);
-        else if (before !== object && JSON.stringify(before) !== JSON.stringify(object)) changed.set(id, before);
-      }
+      // Only what the press itself added or changed comes out of each document the write records; all the
+      // write did stays, on the molecule the press grew too (a chain, a lone pair), so a write that lands
+      // is never undone. The preview itself goes back to exactly the drawing from before the press.
       const withoutPress = (document: ChemDraftDocument): ChemDraftDocument => {
         if (document === preview) return start;
-        let next = document;
-        if (changed.size > 0) {
-          next = { ...next, pages: next.pages.map(page => page.objects.some(object => changed.has(object.id))
-            ? { ...page, objects: page.objects.map(object => changed.get(object.id) ?? object) } : page) };
-        }
-        const present = new Set(next.pages.flatMap(page => page.objects).map(object => object.id));
-        const removals = [...added].filter(id => present.has(id));
-        if (removals.length > 0) next = deleteSelectedDocumentObjects(next, removals);
-        const selected = next.selection.objectIds.filter(id => !added.has(id));
-        if (selected.length !== next.selection.objectIds.length) next = { ...next, selection: { ...next.selection, objectIds: selected } };
-        return next;
+        const merged = withoutPressChanges(start, preview, document);
+        if (merged === start || merged === document) return merged;
+        const committed = normalizeCommittedDocument(adoptDerivedDocument(document, merged));
+        claimDocumentUndoLabel(committed, documentUndoLabelsRef.current.get(document));
+        return committed;
       };
       placementMachineRef.current = initialInteractionState();
       const status = `${capitalizeLabel(label)} canceled by another edit`;
