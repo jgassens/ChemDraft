@@ -84,7 +84,15 @@ the file states none (`N` on a lone nitrogen). The warning names the format the 
 expanded abbreviation is not named: the abbreviation's stored source keeps its text, and a CDXML save
 writes it back. A numeric `Element` is written to CDX as the import reads it: an atomic number, or,
 for a spelling the import reads as no element (`+6`, `6.0`, `-6`), the unknown atom `*`, which
-`cdx.element_spelling_not_written` names, so CDX never reopens such a node as carbon.
+`cdx.element_spelling_not_written` names, so CDX never reopens such a node as carbon. A textual
+`Element` the import reads as naming no element (`1x`) on a node that reads no label of its own (a
+plain node, or one holding a fragment) is written as `*` too, with the same warning, never as the
+label `1x`. When an edit makes an unexpanded group's kept fragment expandable, the fragment is not
+written (`cdxml.abbreviation_expansion_not_written`) and the node keeps its typed kind (`Nickname`,
+`Fragment`, `Unspecified`) when its text still reads as the live label; otherwise the live node's kind,
+`Element` and label are written. After an isotope edit, a kept label's mass number (`13CH3`) is
+rewritten in its own run, or dropped when the isotope is cleared; text that cannot be read as the
+element's label is written unchanged and named (`cdxml.atom_snapshot_attribute_not_written`).
 `cdx.acylium_label_not_preserved` names a node whose `Element="Ac"` with charge +1 ChemDraft reads as
 the acylium ion. CDX holds only an atomic number in `Element`, so the visible CDX layer holds the
 nickname `Ac` with charge +1: where the file embeds the ChemDraft document, ChemDraft reopens the

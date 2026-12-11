@@ -317,6 +317,7 @@ export function cdxmlTextShowsElement(text: string, atom: CdxmlImportedElementAt
   if (!reading) return false;
   const atomMass = atom.element === "D" ? 2 : atom.element === "T" ? 3 : atom.isotope;
   const hydrogensAgree = reading.hydrogens === atom.hydrogens || (!reading.hydrogensShown && atom.hydrogensImplicit === true);
+  // Rule: warn only when the text says something the atom does not; text saying less (dotless "CH3" on a radical C, whose radical survives in its attributes) is no loss.
   return reading.isotope === atomMass && hydrogensAgree &&
     reading.charge === atom.formalCharge && (!reading.radical || atom.markRadicals === 1);
 }

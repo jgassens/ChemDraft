@@ -3,7 +3,7 @@ import { schemeSodiumHydroxideAbbreviation } from "@chemdraft/template-library";
 import type { CompatibilityConversionWarning } from "./index";
 import { cdxElementFromOrderedTree, type CdxElement } from "./cdxBinary";
 import { formatPoint } from "./coordinates";
-import { CdxmlNodeType, cdxmlConnectionPointElementNamesAtom, cdxmlConnectionPointElementReading, cdxmlElementLabelIsAcylium, cdxmlElementReading, cdxmlElementReadingIsElement, cdxmlNodeIsIsotopicElement, cdxmlNodeLabelRead, cdxmlNodeOwnLabelText, cdxmlNodeTypeIs, cdxmlNodeTypeIsLabel, elementFromCdxmlAtom, isCdxmlConnectionPoint } from "./cdxmlNodeReading";
+import { CdxmlNodeType, cdxmlConnectionPointElementNamesAtom, cdxmlConnectionPointElementReading, cdxmlElementLabelIsAcylium, cdxmlElementReading, cdxmlElementReadingIsElement, cdxmlElementTextReading, cdxmlNodeIsIsotopicElement, cdxmlNodeLabelRead, cdxmlNodeOwnLabelText, cdxmlNodeTypeIs, cdxmlNodeTypeIsLabel, elementFromCdxmlAtom, isCdxmlConnectionPoint } from "./cdxmlNodeReading";
 
 export { cdxmlNodeIsIsotopicElement };
 
@@ -148,6 +148,60 @@ function mergeLabel(source: CdxElement, label: string, warn: (reason: string) =>
   text.kids = [replacement, ...text.kids.filter(child => child.name !== "s" && child.name !== "#text")];
 }
 
+const SUPERSCRIPT_DIGITS = "⁰¹²³⁴⁵⁶⁷⁸⁹";
+const isMassDigit = (char: string) => /[0-9]/.test(char) || SUPERSCRIPT_DIGITS.includes(char);
+
+/**
+ * After an isotope edit, a kept label that draws a mass number ("13CH3") must draw the atom's new one,
+ * or none once the isotope is cleared. The digits are rewritten where they stand, in their own run and
+ * script (ASCII or superscript), so every other run keeps its text and formatting. Text that draws no
+ * mass number ("CH3") says less than the atom and is left as written. Text that cannot be read as
+ * the element's label is written unchanged, and the warning says it may show a stale mass number.
+ */
+function rewriteLabelIsotope(source: CdxElement, symbol: string, isotope: number | undefined,
+  warn: (reason: string) => void): void {
+  const label = source.kids.find(child => child.name === "t");
+  const text = label ? elementText(label) : "";
+  if (!label || !text.trim()) return;
+  const edit = isotope === undefined ? "the isotope was cleared" : `the isotope was changed to ${isotope}`;
+  const reading = cdxmlElementTextReading(text, symbol);
+  if (!reading) {
+    warn(`${edit}, but its label text "${text.trim()}" cannot be read as a label of ${symbol}, so it was written unchanged and may show a mass number the atom no longer has.`);
+    return;
+  }
+  if (reading.isotope === undefined || reading.isotope === isotope) return;
+  // Text segments in the order `elementText` reads them: a node's own text, then its children's.
+  const segments: CdxElement[] = [];
+  const collect = (node: CdxElement) => { segments.push(node); node.kids.forEach(collect); };
+  collect(label);
+  let started = false;
+  let done = false;
+  for (const segment of segments) {
+    let kept = "";
+    for (const char of segment.text) {
+      if (!done && /\s/.test(char)) { kept += char; continue; }
+      if (!done && isMassDigit(char)) {
+        if (!started && isotope !== undefined) {
+          const digits = String(isotope);
+          kept += SUPERSCRIPT_DIGITS.includes(char) ? [...digits].map(digit => SUPERSCRIPT_DIGITS[Number(digit)]).join("") : digits;
+        }
+        started = true;
+        continue;
+      }
+      done = true;
+      kept += char;
+    }
+    segment.text = kept;
+    if (done) break;
+  }
+  // A run that held only the old mass number is now empty; drop it rather than write an empty run.
+  label.kids = label.kids.filter(child => child.name !== "s" || elementText(child) !== "" || child.kids.length > 0);
+  const written = elementText(label);
+  if (cdxmlElementTextReading(written, symbol)?.isotope !== isotope) {
+    warn(`${edit}, but its label text "${text.trim()}" could not be rewritten to match; it was written as "${written.trim()}", which does not show the atom's mass number.`);
+  }
+}
+
 function warnNestedFragmentNotWritten(record: SourceAbbreviation, atom: MoleculeAtom,
   warnings: CompatibilityConversionWarning[]): void {
   warnings.push({ code: "cdxml.abbreviation_expansion_not_written",
@@ -186,6 +240,9 @@ function mergeSourceAtom(copy: CdxElement, generated: CdxElement, atom: Molecule
     // only because it stated an isotope. Without it, the symbol would reopen as the group (n-propyl
     // for "Pr"), so write the live element's atomic number.
     set("Element", generated.attrs.Element ?? "6");
+  }
+  if (isotope(current) !== isotope(original) && current.element === original.element) {
+    rewriteLabelIsotope(copy, atom.element, isotope(current) ?? undefined, warn);
   }
   if (current.element !== original.element) {
     // A literal's element field IS its label. Its source Element is independent wrapper data.
@@ -307,9 +364,30 @@ export function restoreCdxmlAbbreviations(
       // isotope, radical or attachment constraint; restoring its now-expandable body would
       // replace the authoritative live atom with stale chemistry on the next open.
       copy.kids = copy.kids.filter(child => child.name !== "fragment");
-      for (const key of ["NodeType", "GenericNickname"]) {
-        const value = fragment.kids[index].attrs[key];
-        if (value === undefined) delete copy.attrs[key]; else copy.attrs[key] = value;
+      // Without its fragment the node must still reopen as the live atom. A typed group node
+      // (Nickname, Fragment, Unspecified) whose text is the live label keeps its kind: taking the
+      // generated node's kind alone would reopen the text "Ar" as carbon, or as its Element "Ac".
+      // Next try the generated kind with the source Element and text, as before; failing both, write
+      // the live node's kind, Element and label.
+      const generated = fragment.kids[index];
+      const readsAsLive = (attrs: Record<string, string>) => {
+        const read = cdxmlAtomChemistry(attrs, cdxmlNodeLabelRead(attrs, { text: labelText(copy), hasFragment: false }));
+        return read.element === nativeAtom.element && (read.labelLiteral === true) === (nativeAtom.labelLiteral === true);
+      };
+      const withGenerated = (attrs: Record<string, string>, keys: readonly string[]) => {
+        const result = { ...attrs };
+        for (const key of keys) {
+          if (generated.attrs[key] === undefined) delete result[key]; else result[key] = generated.attrs[key];
+        }
+        return result;
+      };
+      if (!readsAsLive(copy.attrs)) {
+        const generatedKind = withGenerated(copy.attrs, ["NodeType", "GenericNickname"]);
+        if (readsAsLive(generatedKind)) copy.attrs = generatedKind;
+        else {
+          copy.attrs = withGenerated(copy.attrs, ["NodeType", "GenericNickname", "Element"]);
+          copy.kids = [...copy.kids.filter(child => child.name !== "t"), ...generated.kids.filter(child => child.name === "t")];
+        }
       }
       warnNestedFragmentNotWritten(record, nativeAtom, warnings);
     }
