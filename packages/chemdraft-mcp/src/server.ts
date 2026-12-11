@@ -344,8 +344,9 @@ function exportFiles(result: Record<string, unknown>, format: string): OutputFil
   return [{ path, kind: format === "pdf" ? "resource" : "text" }];
 }
 
-const chemistryHonesty = "Radicals are refused rather than silently changed; " +
-  "isotope labels and their positions are preserved.";
+const chemistryHonesty = "Radicals with one or two unpaired electrons on an atom are drawn with editable radical dots and exported only when their identity is verified; any other radical is refused rather than silently changed. Isotope labels and their positions are preserved.";
+/** check_stereo still refuses every radical. */
+const stereoChemistryHonesty = "Radicals are refused rather than silently changed; isotope labels and their positions are preserved.";
 
 /** Create the reusable server instance used by stdio and in-memory MCP clients. */
 export function createChemDraftMcpServer(
@@ -370,7 +371,7 @@ export function createChemDraftMcpServer(
   server.registerTool("build_document", {
     description: "Build editable ChemDraft native JSON from SMILES, with atom/bond ids and ring keys, " +
       "sizes and centers. Use render_document after styling it. " +
-      "Isotope labels are preserved; radicals are refused. " +
+      `${chemistryHonesty} ` +
       "Exact canonical isomeric SMILES matches use built-in template layouts at default bond length " +
       "and report layout provenance.",
     inputSchema: {
@@ -501,7 +502,7 @@ export function createChemDraftMcpServer(
   }));
 
   server.registerTool("render_reaction", {
-    description: `Render a reaction as a PNG or SVG scheme. Exact canonical isomeric SMILES matches use built-in template layouts at default bond length and report layout provenance. reactionSmiles splits roles on '.', while component arrays preserve each entry—including a salt containing '.'—as one molecule object. Agent labels report the formula or the recorded SMILES fallback. ${chemistryHonesty}`,
+    description: `Render a reaction as a PNG or SVG scheme. Exact canonical isomeric SMILES matches use built-in template layouts at default bond length and report layout provenance. reactionSmiles splits roles on '.', while component arrays preserve each entry—including a salt containing '.'—as one molecule object. Agent labels are formulas; a radical agent is refused, so give a radical as a reactant or product or name it in the conditions. ${chemistryHonesty}`,
     inputSchema: {
       dpi: z.number().positive().optional(),
       style: z.enum(FigureStyles).optional(),
@@ -607,7 +608,7 @@ export function createChemDraftMcpServer(
   }));
 
   server.registerTool("check_stereo", {
-    description: `Inspect specified and unspecified tetrahedral stereocenters and E/Z double bonds. Atom and bond indices are 0-based. ${chemistryHonesty}`,
+    description: `Inspect specified and unspecified tetrahedral stereocenters and E/Z double bonds. Atom and bond indices are 0-based. ${stereoChemistryHonesty}`,
     inputSchema: { smiles: z.string().min(1) }
   }, async ({ smiles }) => runTool(async () => {
     await outputDirectory(runtime, undefined);

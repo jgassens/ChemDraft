@@ -552,6 +552,30 @@ describe("ChemDraft agent skill drift guard", () => {
     expect(mcp.match(/style: z\.enum\(FigureStyles\)\.optional\(\)/g)).toHaveLength(documentCommands.length);
   });
 
+  it("keeps the radical rule aligned with CLI, MCP and README", () => {
+    const collapse = (text: string) => text.replace(/\s+/g, " ");
+    const files = {
+      cliReadme: join(root, "packages", "chemdraft-cli", "README.md"),
+      mcpReadme: join(root, "packages", "chemdraft-mcp", "README.md"),
+      skill: join(skillRoot, "SKILL.md"),
+      files: join(skillRoot, "references", "files.md"),
+      drawing: join(skillRoot, "references", "drawing.md"),
+      server: join(root, "packages", "chemdraft-mcp", "src", "server.ts"),
+      reaction: join(root, "packages", "chemdraft-cli", "src", "commands", "reaction.ts")
+    };
+    const text = Object.fromEntries(Object.entries(files).map(([key, path]) => [key, collapse(read(path))])) as Record<keyof typeof files, string>;
+    const rule = "Radicals with one or two unpaired electrons on an atom are drawn with editable radical dots and exported only when their identity is verified; any other radical is refused rather than silently changed.";
+    const agents = "Agent labels are formulas; a radical agent is refused, so give a radical as a reactant or product or name it in the conditions.";
+    const help = "Agents are validated and shown above the arrow as composition formulas; an agent whose composition cannot be computed fails the job, and so does a radical agent: give a radical as a reactant or product, or name it in --conditions.";
+    for (const key of ["cliReadme", "mcpReadme", "skill", "files", "server"] as const) expect(text[key], key).toContain(rule);
+    for (const key of ["mcpReadme", "drawing", "server"] as const) expect(text[key], key).toContain(agents);
+    for (const key of ["cliReadme", "reaction"] as const) expect(text[key], key).toContain(help);
+    for (const [key, value] of Object.entries(text)) {
+      expect(value, key).not.toContain("Radical inputs remain refused");
+      expect(value, key).not.toContain("Refused radicals remain refusals");
+    }
+  });
+
   it("states the verified desktop-only structure-to-name path", () => {
     const plugins = read(join(skillRoot, "references", "plugins.md"));
     for (const text of [entrypoint, plugins]) {

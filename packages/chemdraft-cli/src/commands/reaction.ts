@@ -125,7 +125,8 @@ Usage:
 Reaction SMILES must contain exactly two \u003e separators. Each side is split on '.', so a
 '.'-joined salt is drawn as two species. Repeated --reactant/--agent/--product flags preserve each
 value as one molecule object, including any '.'-joined salt. Agents are validated and shown above
-the arrow as composition formulas; an agent whose composition cannot be computed fails the job.
+the arrow as composition formulas; an agent whose composition cannot be computed fails the job,
+and so does a radical agent: give a radical as a reactant or product, or name it in --conditions.
 --conditions appends additional text there. Agent formulas carry their net ionic charge as a
 superscript (HSO4⁻, SO4²⁻, Na⁺, NH4⁺); hydroxide is written OH⁻. Carbon-free formulas use the
 conventional written order rather than strict Hill order (H2SO4, HCl, NH3); each agent's exact
@@ -615,6 +616,9 @@ function reactionFormula(result: CompositionResult): string | undefined {
   return `${reactionFormulaBody(result, result.formula, charge)}${chargeSuperscript(charge)}`;
 }
 
+/** A radical reaction agent: no radical is ever shown above the arrow as SMILES text or a formula. */
+class RadicalAgentRefusal extends Error {}
+
 async function agentText(smiles: string, index: number): Promise<ReactionAgentText> {
   try {
     const detailed = await analyzeStructureDetailed({
@@ -633,7 +637,10 @@ async function agentText(smiles: string, index: number): Promise<ReactionAgentTe
       throw new Error("RDKit composition did not return a source result.");
     }
     if (composition.radicalElectronCount > 0) {
-      throw new Error(`SMILES contains a radical that ChemDraft cannot yet draw: ${smiles}`);
+      throw new RadicalAgentRefusal(
+        `Reaction agent "${smiles}" is a radical. ChemDraft cannot yet show a radical above the reaction arrow; ` +
+        "give it as a reactant or product, or name it in the conditions text."
+      );
     }
     const text = reactionFormula(composition);
     if (!text) {
@@ -647,8 +654,8 @@ async function agentText(smiles: string, index: number): Promise<ReactionAgentTe
       ...(composition.formula ? { hillFormula: composition.formula } : {})
     };
   } catch (error) {
+    if (error instanceof RadicalAgentRefusal) throw error;
     const message = error instanceof Error ? error.message : String(error);
-    if (message.startsWith("SMILES contains a radical")) throw error;
     throw new Error(`Unable to validate reaction agent SMILES "${smiles}": ${message}`);
   }
 }

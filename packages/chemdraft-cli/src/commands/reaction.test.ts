@@ -393,15 +393,25 @@ describe("chemdraft reaction", () => {
   });
 
   it("fails invalid and radical agents by naming the agent SMILES", async () => {
-    for (const agent of ["not-a-smiles", "[CH3]"]) {
+    const tempo = "CC1(C)CCCC(C)(C)N1[O]";
+    const outputs: Record<string, string> = { "not-a-smiles": "bad-agent.svg", "[CH3]": "radical-agent.svg", [tempo]: "tempo-agent.svg" };
+    for (const agent of ["not-a-smiles", "[CH3]", tempo]) {
+      const out = join(outputDirectory, outputs[agent]!);
       const stdout: string[] = [];
       const code = await runReactionCommand(
-        ["--reactant", "CCO", "--agent", agent, "--product", "CC=O", "--out", join(outputDirectory, `${agent === "[CH3]" ? "radical" : "bad"}-agent.svg`)],
+        ["--reactant", "CCO", "--agent", agent, "--product", "CC=O", "--out", out],
         { stdout: (line) => stdout.push(line), stderr: () => undefined }
       );
       expect(code).toBe(1);
       expect(stdout).toHaveLength(1);
-      expect(JSON.parse(stdout[0]!).error).toContain(agent);
+      const line = JSON.parse(stdout[0]!);
+      expect(line.ok).toBe(false);
+      if (agent === "not-a-smiles") expect(line.error).toContain(agent);
+      else {
+        expect(line.error).toBe(`Reaction agent "${agent}" is a radical. ChemDraft cannot yet show a radical above the reaction arrow; ` +
+          "give it as a reactant or product, or name it in the conditions text.");
+      }
+      if (agent === tempo) await expect(readFile(out)).rejects.toMatchObject({ code: "ENOENT" });
     }
   });
 

@@ -254,8 +254,9 @@ pnpm -s chemdraft reaction \
 Reaction SMILES must contain exactly two > separators. Each side is split on ., so a dot-joined
 salt is drawn as two species. Repeated --reactant/--agent/--product flags preserve each value as one
 molecule object, including dot-joined salts. Agents are validated and shown above the arrow as
-composition formulas, falling back to SMILES only when composition fails; --conditions appends text
-there. Agent formulas carry net ionic charge as a superscript; hydroxide is written OH⁻. Carbon-free
+composition formulas; an agent whose composition cannot be computed fails the job, and so does a
+radical agent: give a radical as a reactant or product, or name it in --conditions. --conditions
+appends text there. Agent formulas carry net ionic charge as a superscript; hydroxide is written OH⁻. Carbon-free
 formulas use conventional written order rather than strict Hill order (H2SO4, HCl, NH3); each
 exact Hill formula is kept in agentTexts[].hillFormula. Species, plus signs, and the arrow use
 equal gaps of 1.25 bond lengths, measured between drawn ink bounds.
@@ -454,7 +455,9 @@ every structure succeeds, 1 when any export fails, and 2 for bad arguments.
 
 Isotope labels and their positions are preserved in native documents, rendering, reaction schemes,
 and MOL V2000/V3000, SDF, SMILES and CDXML exports. D/T represent hydrogen-2/3; other isotope
-masses are stored per atom. Radical inputs remain refused by drawing and export commands.
+masses are stored per atom. Radicals with one or two unpaired electrons on an atom are drawn with
+editable radical dots and exported only when their identity is verified; any other radical is
+refused rather than silently changed. The stereo and nmr commands still refuse radical SMILES.
 
 ### CDXML style reference
 

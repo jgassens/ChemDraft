@@ -79,7 +79,7 @@ describe("CLI isotope preservation", () => {
   it("refuses a radical reaction agent with a radical-only message", async () => {
     await expect(renderReactionScheme({
       reactants: ["CCO"], agents: ["[15N]=O"], products: ["CC=O"]
-    })).rejects.toThrow("SMILES contains a radical that ChemDraft cannot yet draw: [15N]=O");
+    })).rejects.toThrow('Reaction agent "[15N]=O" is a radical. ChemDraft cannot yet show a radical above the reaction arrow; give it as a reactant or product, or name it in the conditions text.');
   });
   it.each([
     { name: "methyl", smiles: "[CH3]" },
