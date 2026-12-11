@@ -222,7 +222,7 @@ import {
 } from "@chemdraft/viewport-engine";
 import "@scena/react-ruler";
 import { assertPluginDocumentWriteScope, assertPluginPatchWriteScope, CommandRegistry, finishScopedRepeatUnitCleanup,
-  isLabelEditWriteRefusalMessage, LabelEditWriteRefusal, rebasePluginPatch } from "@chemdraft/plugin-host";
+  isLabelEditWriteRefusal, LabelEditWriteRefusal, rebasePluginPatch } from "@chemdraft/plugin-host";
 import { PluginCommandInputSchema, type PluginCommandInput, type PluginPanelReport } from "@chemdraft/plugin-api";
 import { createCoreCommandRegistrar } from "./commands/coreCommandRegistrar";
 import { createFixturePluginOptions, fixturePluginManifest, FIXTURE_PLUGIN_ID } from "./plugins/fixturePlugin";
@@ -3920,6 +3920,8 @@ export function MainWindow({
             recordHistoryEntry(history, history.present, present);
         }, true);
       },
+      // The same predicate the plugin host's write admission reads (`atomLabelEditBlocksWrite`).
+      atomLabelEditOpen: () => activeAtomLabelEditRef.current !== undefined,
       select: (tabId, objectIds, label) => {
         install(tabId, (history) => {
           const present = history.present;
@@ -13874,6 +13876,9 @@ export function MainWindow({
             throw new Error("The drawing changed while refreshing stored chemistry. Try the plugin command again.");
           }
         }
+        // Admitted again before the page-size question: never ask to resize the page for a write a label
+        // edit, opened while it was prepared, will refuse. The commit point below checks once more.
+        admit?.();
         let committed = prepared;
         const markedAtoms = connectionPointEdit && fromSelectionItems(connectionPointEdit.atomIds.map(atomId => ({
           kind: "atom", objectId: connectionPointEdit.source.id, atomId
@@ -14306,6 +14311,9 @@ export function MainWindow({
             throw new Error("The drawing changed or is busy; accept the proposal again.");
           }
         }
+        // Admitted again before the page-size question (`acceptProposedPatch` checks once more where it
+        // commits), so the user is never asked to resize the page for an accept that will be refused.
+        host.admitDocumentWrite(pluginName);
         // Keep the proposal pending until the page question and stale-document check succeed.
         let committed = prepared;
         const pending = commitWithPageFit(before, prepared, document => {
@@ -14322,7 +14330,10 @@ export function MainWindow({
           { recognized, screenCapture: Boolean(screenCapture), before, committed, warnings: applyWarnings });
         setStatus(message);
         return { ok: true, message };
-      } catch (error) {
+      } catch (caught) {
+        // A label edit that opened while the accept was prepared is reported as the label refusal, whatever
+        // ended it (the final check, the stale-document check, verification): the host's one mapping.
+        const error = host.labelEditWriteFailure(pluginName, caught);
         const refusal = chemistryRefusalOf(error);
         if (refusal) console.warn(refusal.detail);
         const message = error instanceof LabelEditWriteRefusal ? error.message : refusal
@@ -14743,8 +14754,9 @@ export function MainWindow({
       const writeWarningStatuses = queued?.writeWarningStatuses ?? [];
       const superseded = () => !mountedRef.current || pending.size > 1;
       // A write refused because the user is typing an atom label names its plugin and what to do already.
-      const failedStatus = (message: string) => [...writeWarningStatuses,
-        isLabelEditWriteRefusalMessage(message) ? message : `Plugin command failed: ${message}`].join(" ");
+      // It is told apart by its typed fields (`isLabelEditWriteRefusal`), never by its text.
+      const failedStatus = (message: string, labelRefusal: boolean) => [...writeWarningStatuses,
+        labelRefusal ? message : `Plugin command failed: ${message}`].join(" ");
       const run = previous
         .catch(() => undefined)
         .then(async () => {
@@ -14769,7 +14781,7 @@ export function MainWindow({
           if (superseded() || signal?.aborted) return;
           const failure = pluginCommandFailure(result);
           if (failure) {
-            setStatus(failedStatus(failure));
+            setStatus(failedStatus(failure, isLabelEditWriteRefusal((result as { error?: unknown }).error)));
             if (analyzerOwned && owner) showAnalyzerNotice(owner.id, owner.name, failure);
           } else {
             // A run that went through supersedes whatever this analyzer refused earlier.
@@ -14784,7 +14796,7 @@ export function MainWindow({
         .catch((error: unknown) => {
           if (superseded() || signal?.aborted) return;
           const message = error instanceof Error ? error.message : String(error);
-          setStatus(failedStatus(message));
+          setStatus(failedStatus(message, isLabelEditWriteRefusal(error)));
           if (analyzerOwned && owner) showAnalyzerNotice(owner.id, owner.name, message);
         });
       let tracked: Promise<void>;

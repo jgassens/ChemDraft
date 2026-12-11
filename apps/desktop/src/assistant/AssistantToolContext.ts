@@ -47,6 +47,9 @@ export interface AssistantToolContext {
   /** The host's write admission (`PluginHost.admitDocumentWrite`): throws while the user types an atom
    * label, so a writing tool is refused before it reads, plans or verifies anything. */
   admitWrite?(): void;
+  /** The host's one mapping for a late label edit (`PluginHost.labelEditWriteFailure`): a writing tool that
+   * failed while the user types an atom label is reported as the label refusal, whatever ended it. */
+  labelEditWriteFailure?(error: unknown): unknown;
   chemistry: {
     /** Host loads the existing chemistry adapter; tool builders remain engine-independent. */
     reactionProductAligner?(): Promise<NonNullable<ReactionSchemeLayoutOptions["alignProduct"]>>;

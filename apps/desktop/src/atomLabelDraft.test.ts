@@ -706,8 +706,8 @@ describe("closing a spelled or charged draft over a charge another edit set", ()
 
 // A group label typed on a bonded atom ("OMe" on a ring carbon) is attached as a substituent, the
 // source atom put back as the edit began. Its charge is the present one, never the one the editor
-// opened on: a charge another edit (a plugin write, the charge tool) set while the editor was open is
-// that edit's, and the attachment keeps it (lane L, 1.2.5).
+// opened on: a charge another edit (the charge tool, say; plugin and assistant writes are refused while
+// the editor is open) set while the editor was open is that edit's, and the attachment keeps it (lane L, 1.2.5).
 describe("attaching a group label over a charge another edit set while the editor was open", () => {
   // MainWindow's wiring: `updateAtomLabelDraft` writes each key with `atomLabelEditWriteStart` and
   // records the rollback; Enter closes with `finishedAtomLabelDraft`.

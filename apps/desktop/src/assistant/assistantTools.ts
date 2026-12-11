@@ -1,4 +1,5 @@
 import type { PluginPermission } from "@chemdraft/plugin-api";
+import { isLabelEditWriteRefusal, LABEL_EDIT_WRITE_REFUSAL_FIELDS } from "@chemdraft/plugin-host";
 import {
   assistantScope, recordAssistantInsertions, requireDocument, type AssistantToolContext
 } from "./AssistantToolContext";
@@ -68,13 +69,15 @@ export async function callAssistantTool(context: AssistantToolContext, name: str
   if (context.signal?.aborted) cancel();
   let waitForWrite: (() => void) | undefined;
   let resumePreparation: (() => void) | undefined;
+  let writing = false;
   try {
     abort.signal.throwIfAborted();
     const tool = ASSISTANT_TOOLS.find(tool => tool.name === name);
     if (!tool) throw new Error(`Unknown assistant tool "${name}".`);
     // A writing tool is refused whole while the user types an atom label: before it reads the draft,
     // builds or verifies a structure, or asks about page space. Nothing is queued.
-    if (!tool.readOnly) context.admitWrite?.();
+    writing = !tool.readOnly;
+    if (writing) context.admitWrite?.();
     requireDocument(context);
     for (const permission of tool.permissions) {
       if (!context.plugin.permissions.includes(permission)) throw new Error(`Assistant tool ${name} requires ${permission}.`);
@@ -115,8 +118,12 @@ export async function callAssistantTool(context: AssistantToolContext, name: str
       })
     ]);
     return toolResult(value);
-  } catch (error) {
-    return { content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }], isError: true };
+  } catch (caught) {
+    // A writing tool admitted before a label edit opened may have read, planned or verified its draft:
+    // reported as the label refusal, with its typed fields beside the text.
+    const error = writing && context.labelEditWriteFailure ? context.labelEditWriteFailure(caught) : caught;
+    return { content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }], isError: true,
+      ...(isLabelEditWriteRefusal(error) ? { structuredContent: { ...LABEL_EDIT_WRITE_REFUSAL_FIELDS } } : {}) };
   } finally {
     active = false; abort.abort(); if (timer) clearTimeout(timer);
     context.signal?.removeEventListener("abort", cancel);

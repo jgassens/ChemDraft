@@ -11245,8 +11245,9 @@ export function finishNativeAtomLabelEdit(
 /**
  * `before` (the atom as a label edit began) with the charge fields `present` (the atom now) has:
  * its formal charge and the charge-mark shares (`markCharge`, `markRadicals`). A charge another edit
- * set while the label editor was open (a plugin write, the charge tool) is that edit's, and attaching
- * a typed group as a substituent never undoes it. The same atom is returned when nothing differs.
+ * set while the label editor was open (the charge tool, say; a plugin, request, assistant or proposal
+ * write is refused while it is open) is that edit's, and attaching a typed group as a substituent never
+ * undoes it. The same atom is returned when nothing differs.
  */
 function atomWithPresentCharge(before: MoleculeAtom, present: MoleculeAtom): MoleculeAtom {
   if (before.formalCharge === present.formalCharge && before.markCharge === present.markCharge &&

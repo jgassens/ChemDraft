@@ -1,11 +1,13 @@
 import { applyPatch, createEmptyDocument, type ChemDraftDocument, type TextObject } from "@chemdraft/chem-core";
 import { PluginApiVersion, type PluginCommandContext, type ProposedDocumentPatch } from "@chemdraft/plugin-api";
 import { describe, expect, it, vi } from "vitest";
-import { LabelEditWriteRefusal, PluginHost, type PluginPatchApplicationRequest, type RequestHistory } from "./index";
+import { isLabelEditWriteRefusal, LABEL_EDIT_WRITE_REFUSAL_REASON, LabelEditWriteRefusal, PluginHost, RequestWriteError,
+  type PluginPatchApplicationRequest, type RequestHistory } from "./index";
 
 // While the user types an atom label, every document write from code the user is not typing into is
 // refused at once by the host's one admission check (`admitDocumentWrite`), before it reads, plans or
-// verifies anything, and nothing is queued. Each path checks again where it commits.
+// verifies anything, and nothing is queued. Each path checks again where it commits, and a write that a
+// late label edit ended is reported as the typed refusal (`labelEditWriteFailure`), whatever ended it.
 
 const timestamp = "2026-12-11T07:15:00.000Z";
 const REFUSAL = "Label Writer: finish or cancel the label you are typing, then try again.";
@@ -124,7 +126,7 @@ describe("document writes while an atom label is being typed", () => {
     };
     const before = f.document();
     await f.host.invokeCommand("plugin.labelWriter.request");
-    expect(results[0]).toEqual({ ok: false, error: expect.objectContaining({ code: "busy", message: REFUSAL }) });
+    expect(results[0]).toEqual({ ok: false, error: expect.objectContaining({ code: "busy", message: REFUSAL, reason: LABEL_EDIT_WRITE_REFUSAL_REASON }) });
     // No continuity check (the revision check runs right after it, on the same read), no verification,
     // no gate, no history write.
     expect(results[1]).toEqual({ check: 0, verify: 0, run: 0, write: 0 });
@@ -146,7 +148,7 @@ describe("document writes while an atom label is being typed", () => {
     };
     const before = f.document();
     await f.host.invokeCommand("plugin.labelWriter.request");
-    expect(result).toEqual({ ok: false, error: expect.objectContaining({ code: "busy", message: REFUSAL }) });
+    expect(result).toEqual({ ok: false, error: expect.objectContaining({ code: "busy", message: REFUSAL, reason: LABEL_EDIT_WRITE_REFUSAL_REASON }) });
     expect(f.history.write).not.toHaveBeenCalled();
     expect(f.document()).toBe(before);
   });
@@ -163,5 +165,79 @@ describe("document writes while an atom label is being typed", () => {
     const accepted = f.host.acceptProposedPatch(id, before);
     expect(accepted.pages[0]!.objects.map(object => object.id)).toEqual(["proposed"]);
     expect(f.host.listProposedPatches("pending")).toEqual([]);
+  });
+
+  it("reports a direct write ended by a stale-document error after a label edit opened as the label refusal", async () => {
+    const f = fixture();
+    f.handlers.direct = context => context.documents.applyPatch!(f.insertion("note"));
+    // The embedder found the drawing changed under its preparation (the label's draft), before its commit point.
+    const stale = "The drawing changed while refreshing stored chemistry. Try the plugin command again.";
+    f.applyDocumentPatch.mockImplementationOnce(async () => {
+      await Promise.resolve();
+      f.labelEdit.open = true;
+      throw new Error(stale);
+    });
+    const before = f.document();
+    const failure = await f.host.invokeCommand("plugin.labelWriter.direct").catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(LabelEditWriteRefusal);
+    expect((failure as Error).message).toBe(REFUSAL);
+    expect(f.refused).toHaveBeenCalledWith(REFUSAL);
+    expect(f.document()).toBe(before);
+
+    // With no label edit open, the same failure is reported as it is.
+    f.labelEdit.open = false;
+    f.refused.mockClear();
+    f.applyDocumentPatch.mockImplementationOnce(async () => { throw new Error(stale); });
+    const generic = await f.host.invokeCommand("plugin.labelWriter.direct").catch((error: unknown) => error);
+    expect(generic).not.toBeInstanceOf(LabelEditWriteRefusal);
+    expect((generic as Error).message).toBe(stale);
+    expect(f.refused).not.toHaveBeenCalled();
+  });
+
+  it("tells a plugin calling applyPatch outside its own command so, even while a label is typed", async () => {
+    const f = fixture();
+    let retained: PluginCommandContext["documents"]["applyPatch"];
+    f.handlers.direct = context => { retained = context.documents.applyPatch; };
+    await f.host.invokeCommand("plugin.labelWriter.direct");
+    f.labelEdit.open = true;
+    const failure = await retained!(f.insertion("late")).catch((error: unknown) => error);
+    expect((failure as Error).message).toMatch(/only while one of its own commands is executing/);
+    expect(failure).not.toBeInstanceOf(LabelEditWriteRefusal);
+    expect(f.refused).not.toHaveBeenCalled();
+  });
+
+  it("keeps a command's failure typed when the refusal crossed a boundary that kept only its code", async () => {
+    const f = fixture();
+    // A worker plugin's command failure carries the capability error's code ("busy"), not its reason.
+    f.handlers.direct = async context => {
+      try { await context.documents.applyPatch!(f.insertion("note")); } catch (error) {
+        throw Object.assign(new Error((error as Error).message), { code: (error as { code: string }).code });
+      }
+    };
+    f.labelEdit.open = true;
+    const failure = await f.host.invokeCommand("plugin.labelWriter.direct").catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(LabelEditWriteRefusal);
+    expect(isLabelEditWriteRefusal(failure)).toBe(true);
+
+    // A "busy" failure of a command whose write was never refused stays what it was.
+    f.labelEdit.open = false;
+    f.handlers.direct = () => { throw Object.assign(new Error("Busy elsewhere."), { code: "busy" }); };
+    const other = await f.host.invokeCommand("plugin.labelWriter.direct").catch((error: unknown) => error);
+    expect(other).not.toBeInstanceOf(LabelEditWriteRefusal);
+    expect(isLabelEditWriteRefusal(other)).toBe(false);
+  });
+
+  it("tells a label refusal apart by its typed fields, never by its text", () => {
+    const refusal = new LabelEditWriteRefusal("Label Writer");
+    expect(refusal).toMatchObject({ code: "busy", reason: LABEL_EDIT_WRITE_REFUSAL_REASON, message: REFUSAL });
+    expect(isLabelEditWriteRefusal(refusal)).toBe(true);
+    // A request result's error, a worker payload, a tool result's structured content.
+    expect(isLabelEditWriteRefusal({ code: "busy", message: "anything", reason: LABEL_EDIT_WRITE_REFUSAL_REASON })).toBe(true);
+    expect(isLabelEditWriteRefusal(new RequestWriteError("busy", "anything", { reason: LABEL_EDIT_WRITE_REFUSAL_REASON }))).toBe(true);
+    // The message alone, or the code alone, is not one.
+    expect(isLabelEditWriteRefusal(new RequestWriteError("busy", REFUSAL))).toBe(false);
+    expect(isLabelEditWriteRefusal(new Error(REFUSAL))).toBe(false);
+    expect(isLabelEditWriteRefusal({ code: "stale", reason: LABEL_EDIT_WRITE_REFUSAL_REASON })).toBe(false);
+    expect(isLabelEditWriteRefusal(undefined)).toBe(false);
   });
 });

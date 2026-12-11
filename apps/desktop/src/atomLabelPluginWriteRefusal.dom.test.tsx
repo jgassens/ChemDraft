@@ -5,7 +5,9 @@
  * request-bound write, an accepted proposal) is therefore refused at once, whole: nothing is queued,
  * read, verified or planned against the draft, the document and its history are untouched, and the
  * status line says "<plugin>: finish or cancel the label you are typing, then try again." The same write
- * issued again after Enter or Escape lands normally. (The assistant's two routes are covered in
+ * issued again after Enter or Escape lands normally. A write admitted before the label edit opened, and
+ * still being prepared when it did, is refused at its final check with the same message, never a
+ * generic "drawing changed" error. (The assistant's two routes are covered in
  * assistant/AssistantToolsController.test.ts and assistant/sharedAssistantTools.test.ts.)
  */
 import { act } from "react";
@@ -13,6 +15,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { ChemDraftDocument, MoleculeObject } from "@chemdraft/chem-core";
 import { applyPatches } from "@chemdraft/chem-core";
 import { PluginApiVersion, type PluginCommandContext, type PluginRequestResult } from "@chemdraft/plugin-api";
+import { LABEL_EDIT_WRITE_REFUSAL_REASON, LabelEditWriteRefusal } from "@chemdraft/plugin-host";
 import { createPhase4Document, insertNativeSingleBondMolecule, insertNativeTemplateMolecule, selectDocumentObjects } from "./documentWorkflow";
 import { refreshPluginPatchChemistry } from "./plugins/applyPluginDocumentPatch";
 import type { DesktopPluginRuntime } from "./plugins/createPluginRuntime";
@@ -155,6 +158,17 @@ function failureMessage(outcome: Outcome): string {
   return outcome.failure instanceof Error ? outcome.failure.message : String(outcome.failure);
 }
 
+/** Holds the next chemistry refresh (a plugin write's or an accepted proposal's) until released. */
+function holdChemistryRefresh(): () => void {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  vi.mocked(refreshPluginPatchChemistry).mockImplementationOnce(async (_before, prepared) => {
+    await held;
+    return prepared;
+  });
+  return release;
+}
+
 function resetSpies() {
   vi.mocked(refreshPluginPatchChemistry).mockClear();
   vi.mocked(verifyDesktopRequestWrite).mockClear();
@@ -183,6 +197,7 @@ describe.each(PLATFORMS)("a write while the atom-label editor is open (%s)", pla
 
       const refused = await run(DIRECT);
       await waitFor(() => refused.settled, "the refusal");
+      expect(refused.failure).toBeInstanceOf(LabelEditWriteRefusal);
       expect(failureMessage(refused)).toBe(REFUSED);
       expect(host.status()).toBe(REFUSED);
       expect(host.document()).toBe(drafted);
@@ -228,7 +243,8 @@ describe.each(PLATFORMS)("a write while the atom-label editor is open (%s)", pla
 
       await act(async () => { requestStep("remove"); });
       await waitFor(() => requestSteps.results.length === 1, "the refusal");
-      expect(requestSteps.results[0]).toEqual({ ok: false, error: expect.objectContaining({ code: "busy", message: REFUSED }) });
+      expect(requestSteps.results[0]).toEqual({ ok: false,
+        error: expect.objectContaining({ code: "busy", message: REFUSED, reason: LABEL_EDIT_WRITE_REFUSAL_REASON }) });
       expect(host.status()).toBe(REFUSED);
       expect(host.document()).toBe(drafted);
       expect(host.canUndo()).toBe(undoable);
@@ -291,6 +307,81 @@ describe.each(PLATFORMS)("a write while the atom-label editor is open (%s)", pla
       expect(pending()).toEqual([]);
     });
   }, 60000);
+
+  // The final check before apply. The write is admitted, then held where it refreshes stored chemistry
+  // (after it read and planned the document); the user opens the label editor meanwhile, and may type.
+  // Typed, the draft makes the write's stale-document check fail; opened only, the write reaches its
+  // admission before the page-size question. Either way it is refused with the label message.
+  it.each([["typed", "NH3"], ["opened", undefined]] as const)(
+    "refuses a plugin write admitted before a label edit %s, at its final check, with the label message",
+    async (_how, typed) => {
+      await withSessionHost({ document: ethane(), platform, nativePalette: false }, async host => {
+        registerWriter();
+        const [molecule] = molecules(host.document());
+        const [edited, other] = molecule!.atoms;
+        Object.assign(target, { moleculeId: molecule!.id, atomId: other!.id, formalCharge: -1 });
+        const undoableAtStart = host.canUndo();
+        resetSpies();
+        const release = holdChemistryRefresh();
+
+        const write = await run(DIRECT);
+        await waitFor(() => vi.mocked(refreshPluginPatchChemistry).mock.calls.length === 1, "the write to be admitted and prepared");
+        await openLabelEditor(host, molecule!, 56);
+        if (typed) await typeLabel(host, typed);
+        const drafted = host.document();
+        const undoable = host.canUndo();
+        await act(async () => { release(); });
+
+        await waitFor(() => write.settled, "the refusal");
+        expect(write.failure).toBeInstanceOf(LabelEditWriteRefusal);
+        expect(failureMessage(write)).toBe(REFUSED);
+        expect(host.status()).toBe(REFUSED);
+        expect(host.document()).toBe(drafted);
+        expect(host.canUndo()).toBe(undoable);
+        expect(editorElement(host)).not.toBeNull();
+        expect(atomOf(host.document(), molecule!.id, other!.id)?.formalCharge).toBe(0);
+
+        await host.key("Escape", { code: "Escape" });
+        expect(editorElement(host)).toBeNull();
+        expect(atomOf(host.document(), molecule!.id, edited!.id)).toMatchObject({ element: "C", formalCharge: 0 });
+        expect(atomOf(host.document(), molecule!.id, other!.id)?.formalCharge).toBe(0);
+        expect(host.canUndo()).toBe(undoableAtStart);
+      });
+    }, 60000);
+
+  it.each([["typed", "NH3"], ["opened", undefined]] as const)(
+    "refuses an accepted proposal admitted before a label edit %s, at its final check, and keeps it pending",
+    async (_how, typed) => {
+      await withSessionHost({ document: ethane(), platform, nativePalette: false }, async host => {
+        registerWriter();
+        const [molecule] = molecules(host.document());
+        const [, other] = molecule!.atoms;
+        Object.assign(target, { moleculeId: molecule!.id, atomId: other!.id, formalCharge: -1 });
+        const proposed = await run(PROPOSE);
+        await waitFor(() => proposed.settled, "the proposal");
+        const proposalId = (proposed.value as { id: string }).id;
+        const pending = () => captured.runtime!.host.listProposedPatches("pending").map(proposal => proposal.id);
+        resetSpies();
+        const release = holdChemistryRefresh();
+
+        await act(async () => {
+          window.dispatchEvent(new CustomEvent(ANALYSIS_WINDOW_ACTION_EVENT, { detail: { kind: "acceptPluginProposal", proposalId } }));
+        });
+        await waitFor(() => vi.mocked(refreshPluginPatchChemistry).mock.calls.length === 1, "the accept to be admitted and prepared");
+        await openLabelEditor(host, molecule!, 57);
+        if (typed) await typeLabel(host, typed);
+        const drafted = host.document();
+        const undoable = host.canUndo();
+        await act(async () => { release(); });
+
+        await waitFor(() => host.status() === REFUSED, "the refusal");
+        expect(host.document()).toBe(drafted);
+        expect(host.canUndo()).toBe(undoable);
+        expect(editorElement(host)).not.toBeNull();
+        expect(atomOf(host.document(), molecule!.id, other!.id)?.formalCharge).toBe(0);
+        expect(pending()).toEqual([proposalId]);
+      });
+    }, 60000);
 
   // The label preview plans exactly what Enter commits: on a ring N that is already -1, "OH" cannot be
   // attached as a third bond, so it relabels the N, in the preview as on Enter.

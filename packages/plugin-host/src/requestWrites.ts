@@ -17,27 +17,47 @@ export class RequestWriteError extends Error {
   constructor(readonly code: PluginRequestError["code"], message: string, readonly refusal?: PluginRefusalFields) { super(message); }
 }
 
+/** The refusal reason a `LabelEditWriteRefusal` carries beside its code ("busy"), on every route it crosses. */
+export const LABEL_EDIT_WRITE_REFUSAL_REASON = "atom_label_edit_open";
+
+/** The typed fields of a `LabelEditWriteRefusal`. A value that crosses a serialization boundary (a request
+ * result, a worker error payload, an assistant tool result, an MCP error) carries these, and a receiver
+ * branches on them with `isLabelEditWriteRefusal`, never on the message text. */
+export const LABEL_EDIT_WRITE_REFUSAL_FIELDS = { code: "busy", reason: LABEL_EDIT_WRITE_REFUSAL_REASON } as const;
+
 /**
  * A document write from code the user is not typing into (a plugin, the assistant, an accepted
  * proposal), refused at once because the user is typing an atom label in that document's window. The
  * label editor writes each half-typed key into the document ("NH3" on the way to "NH3+"), so nothing
  * may be read, planned or verified against it, and a write that waited would land over the label.
  * Nothing is queued: the caller tries again after Enter or Escape (`PluginHost.admitDocumentWrite`).
+ * Its `code` ("busy") and `reason` (`LABEL_EDIT_WRITE_REFUSAL_REASON`) identify it; the reason also
+ * rides as a refusal field, so request results and worker payloads keep it.
  */
 export class LabelEditWriteRefusal extends RequestWriteError {
-  constructor(source: string) { super("busy", labelEditWriteRefusalMessage(source)); }
+  readonly reason = LABEL_EDIT_WRITE_REFUSAL_REASON;
+  constructor(source: string) {
+    super(LABEL_EDIT_WRITE_REFUSAL_FIELDS.code, labelEditWriteRefusalMessage(source), { reason: LABEL_EDIT_WRITE_REFUSAL_REASON });
+    this.name = "LabelEditWriteRefusal";
+  }
 }
-
-const LABEL_EDIT_REFUSAL_ENDING = ": finish or cancel the label you are typing, then try again.";
 
 /** "<plugin or Assistant>: finish or cancel the label you are typing, then try again." */
 export function labelEditWriteRefusalMessage(source: string): string {
-  return `${source}${LABEL_EDIT_REFUSAL_ENDING}`;
+  return `${source}: finish or cancel the label you are typing, then try again.`;
 }
 
-/** Whether a failure message is a `LabelEditWriteRefusal`'s, for a host that shows it as it is. */
-export function isLabelEditWriteRefusalMessage(message: string): boolean {
-  return message.endsWith(LABEL_EDIT_REFUSAL_ENDING);
+/**
+ * Whether `value` is a label-edit write refusal, by its typed fields only: a `LabelEditWriteRefusal`, or
+ * any error, request error, worker payload or structured tool result carrying code "busy" and reason
+ * `LABEL_EDIT_WRITE_REFUSAL_REASON` (directly, or as a `RequestWriteError`'s refusal fields).
+ */
+export function isLabelEditWriteRefusal(value: unknown): boolean {
+  if (value instanceof LabelEditWriteRefusal) return true;
+  if (typeof value !== "object" || value === null) return false;
+  const { code, reason, refusal } = value as { code?: unknown; reason?: unknown; refusal?: { reason?: unknown } };
+  return code === LABEL_EDIT_WRITE_REFUSAL_FIELDS.code &&
+    (reason === LABEL_EDIT_WRITE_REFUSAL_REASON || refusal?.reason === LABEL_EDIT_WRITE_REFUSAL_REASON);
 }
 
 export interface RequestObjectRef { pageId: string; objectId: string }

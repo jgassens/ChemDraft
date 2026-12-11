@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { admitParsedDocument, applyPatch, createCustomPageLayout, createEmptyDocument, DocumentObjectSchema, hasObjectIdentity, objectIdentity, parseDocument, serializeDocument, nativeDrawingStyleFromObjectStyle, toEngineDocument, undo, redo, type ChemDraftDocument, type ReactionObject } from "@chemdraft/chem-core";
 import { AssistantCapabilityPermissions, ProposedDocumentPatchSchema, runPluginWorker, parsePluginManifest, type PluginWorkerHandle,
   type PluginCommandContext, type PluginAssistantToolHandler } from "@chemdraft/plugin-api";
-import { assertPluginDocumentWriteScope, assertPluginPatchWriteScope, PluginHost } from "@chemdraft/plugin-host";
+import { assertPluginDocumentWriteScope, assertPluginPatchWriteScope, LABEL_EDIT_WRITE_REFUSAL_REASON, PluginHost } from "@chemdraft/plugin-host";
 import legacyCatalog from "./legacyMcpCatalog.fixture.json";
 import { AssistantToolsController } from "./AssistantToolsController";
 import { AssistantTransactions } from "./assistantTransaction";
@@ -54,7 +54,8 @@ function setup(onAssistantToolCall?: PluginAssistantToolHandler, directWrites = 
     push: (_tab, before, after, label) => { history.push({ before, after, label }); replace(after); },
     amend: (_tab, after, label) => { Object.assign(history[history.length - 1]!, { after, label }); replace(after); },
     select: (_tab, ids) => replace({ ...context.getDocument()!, selection: { objectIds: [...ids] } }),
-    onUserEdit: listener => { userEdits.add(listener); return () => { userEdits.delete(listener); }; }, undo: () => false
+    onUserEdit: listener => { userEdits.add(listener); return () => { userEdits.delete(listener); }; }, undo: () => false,
+    atomLabelEditOpen: () => labelEdit.open
   };
   const transactions = new AssistantTransactions(port);
   const writeSignals: AbortSignal[] = [];
@@ -627,6 +628,9 @@ describe.each(["macos", "windows"] as const)("assistant host page enlargement on
 
 describe("an assistant write while the user types an atom label", () => {
   const REFUSAL = "Assistant: finish or cancel the label you are typing, then try again.";
+  // The text, and the typed fields a caller branches on.
+  const REFUSED = { isError: true, content: [{ type: "text", text: REFUSAL }],
+    structuredContent: { code: "busy", reason: LABEL_EDIT_WRITE_REFUSAL_REASON } };
   const edit = { name: "edit_structure", input: { objectId: "", smiles: "CC" } };
 
   it("is refused at once, before anything is built or verified, and lands when called again after the edit", async () => {
@@ -640,7 +644,7 @@ describe("an assistant write while the user types an atom label", () => {
       s.labelEdit.open = true;
       const before = s.context.getDocument();
       const refused = await s.controller.callTool(s.plugin, call);
-      expect(refused).toEqual({ isError: true, content: [{ type: "text", text: REFUSAL }] });
+      expect(refused).toEqual(REFUSED);
       expect(s.refused).toHaveBeenCalledWith(REFUSAL);
       expect(s.context.chemistry.inspectStructure).not.toHaveBeenCalled();
       expect(s.context.chemistry.structureFromSmiles).not.toHaveBeenCalled();
@@ -671,7 +675,7 @@ describe("an assistant write while the user types an atom label", () => {
       await s.controller.beginRequest(s.plugin, { prompt: "replace selection" });
       const before = s.context.getDocument();
       const result = await s.controller.callTool(s.plugin, { ...edit, input: { ...edit.input, objectId: s.molecule.id } });
-      expect(result).toEqual({ isError: true, content: [{ type: "text", text: REFUSAL }] });
+      expect(result).toEqual(REFUSED);
       expect(verify).not.toHaveBeenCalled();
       expect(apply).not.toHaveBeenCalled();
       expect(s.history).toHaveLength(0);
@@ -691,9 +695,64 @@ describe("an assistant write while the user types an atom label", () => {
       s.labelEdit.open = true;
       s.gesture.active = false;
       s.gate.flush();
-      expect(await pending).toEqual({ isError: true, content: [{ type: "text", text: REFUSAL }] });
+      expect(await pending).toEqual(REFUSED);
       expect(s.history).toHaveLength(0);
       expect(s.context.getDocument()).toBe(before);
+    } finally { await s.finish(); }
+  });
+
+  it("is reported as the label refusal, not a stale-document error, when the label draft landed during verification", async () => {
+    const s = setup();
+    try {
+      await s.controller.beginRequest(s.plugin, { prompt: "replace selection" });
+      const verify = vi.mocked(verifyNormalizedAssistantWrite);
+      const verifyForReal = verify.getMockImplementation()!;
+      let drafted: ChemDraftDocument | undefined;
+      // Admitted and planned; while it verifies, the user clicks the molecule's atom and types "NH3".
+      verify.mockImplementationOnce(async (...args) => {
+        s.labelEdit.open = true;
+        const document = s.context.getDocument()!;
+        drafted = toEngineDocument({ ...document, pages: document.pages.map(page => ({ ...page, objects: page.objects.map(object =>
+          object.id === s.molecule.id && object.type === "molecule"
+            ? { ...object, atoms: object.atoms.map((atom, index) => index === 0 ? { ...atom, element: "NH3" } : atom) } : object) })) });
+        s.replace(drafted);
+        return verifyForReal(...args);
+      });
+      const result = await s.controller.callTool(s.plugin, { ...edit, input: { ...edit.input, objectId: s.molecule.id } });
+      expect(result).toEqual(REFUSED);
+      expect(s.refused).toHaveBeenCalledWith(REFUSAL);
+      expect(s.history).toHaveLength(0);
+      expect(s.context.getDocument()).toBe(drafted);
+
+      // With the label finished, a document changed during verification is reported as it is.
+      s.labelEdit.open = false;
+      verify.mockImplementationOnce(async (...args) => {
+        const document = s.context.getDocument()!;
+        s.replace(toEngineDocument({ ...document, pages: document.pages.map(page => ({ ...page, objects: page.objects.map(object =>
+          object.id === s.molecule.id && object.type === "molecule"
+            ? { ...object, atoms: object.atoms.map(atom => ({ ...atom, x: atom.x + 5 })) } : object) })) }));
+        return verifyForReal(...args);
+      });
+      const stale = await s.controller.callTool(s.plugin, { ...edit, input: { ...edit.input, objectId: s.molecule.id } });
+      expect(stale.isError).toBe(true);
+      expect(stale.content).not.toEqual(REFUSED.content);
+      expect(stale.structuredContent).toBeUndefined();
+    } finally { await s.finish(); }
+  });
+
+  it("ends a request without selecting what it touched while a label is typed", async () => {
+    const s = setup();
+    try {
+      const { requestId } = await s.controller.beginRequest(s.plugin, { prompt: "Caption" });
+      const inserted = await s.controller.callTool(s.plugin, { name: "insert_text", input: { text: "Note" } });
+      expect(inserted.isError, JSON.stringify(inserted)).not.toBe(true);
+      const select = vi.spyOn(s.port, "select");
+      s.labelEdit.open = true;
+      const before = s.context.getDocument();
+      await s.controller.endRequest(s.plugin, { requestId });
+      expect(select).not.toHaveBeenCalled();
+      expect(s.context.getDocument()).toBe(before);
+      expect(s.history).toHaveLength(1);
     } finally { await s.finish(); }
   });
 });

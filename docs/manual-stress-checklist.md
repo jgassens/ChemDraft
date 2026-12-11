@@ -2568,9 +2568,11 @@ exactly once.
 A write that arrives while an editing gesture is held (the gestures the steps below use: a move,
 resize, rotate, a bond or freehand stroke being drawn), or while a typed rotate or stretch box is
 open, waits until it ends and then lands as its own Undo step on top. A held marquee or lasso does
-not block writes: the write may land before the release. Inline text and atom-label editors do not
-make it wait. If a provider replies before the gesture starts, retry the timing. If a required
-plugin or account is unavailable, record the affected steps as not run and give the reason.
+not block writes: the write may land before the release. An inline text editor does not make it
+wait. An open atom-label editor neither makes it wait nor lets it land: the write is refused at once
+and changes nothing (see the atom-label step below). If a provider replies before the gesture
+starts, retry the timing. If a required plugin or account is unavailable, record the affected steps
+as not run and give the reason.
 
 - ChemDraft Assistant (set up as in "ChemDraft Assistant tools" above): send "draw aspirin" and,
   before the reply draws, press on another molecule and hold the drag until the request has had
@@ -2585,10 +2587,18 @@ plugin or account is unavailable, record the affected steps as not run and give 
 - Typed entry: send the assistant request, then open Rotate molecule on another molecule and type
   30 before the reply draws. The drawing waits. Press Enter: the rotation is one Undo step and the
   drawing a second one on top. Repeat ending with Escape: only the drawing is in Undo.
-- Inline editor, **Record**: send the request, then double-click a text box and type three letters
-  (or type half an atom label) before the reply draws. Whatever the result, the typed letters are
-  never lost or doubled, the insertion is exactly one Undo step, and the editor either stays open
-  with its text or is committed once.
+- Inline text editor, **Record**: send the request, then double-click a text box and type three
+  letters before the reply draws. Whatever the result, the typed letters are never lost or doubled,
+  the insertion is exactly one Undo step, and the editor either stays open with its text or is
+  committed once.
+- Atom-label editor, **Record**: send the request, then click an atom with the Text tool and type
+  half a label (NH3 on the way to NH3+) before the reply draws. The write does not wait for the
+  label: it is refused, and the status line reads "Assistant: finish or cancel the label you are
+  typing, then try again." (for a plugin, its name in place of "Assistant"). The drawing, Undo and
+  the selection do not change, and the label editor stays open with its text. Also when the reply
+  had begun to draw before you clicked the atom: the same message, never "The drawing changed" or
+  a verification error, and no question about enlarging the page. Finish with Enter or Escape and
+  send the request again: it lands as one Undo step on top of the label.
 - Tab switch while a write waits, **Record**: send the request, hold a drag in tab A and press
   Ctrl+Tab before the reply. The held gesture ends as in "Tab switch during a held gesture". The
   drawing lands only in A, the tab the request started in, or nowhere; B never changes.
