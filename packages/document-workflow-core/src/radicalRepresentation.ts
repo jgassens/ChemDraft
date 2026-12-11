@@ -101,9 +101,21 @@ export function radicalDotMarksForMolecule(
   ids.add(molecule.id);
   for (const plan of plans) {
     const atom = molecule.atoms[plan.atomIndex]!;
+    if (plan.coversAtomIndex !== undefined) {
+      const other = molecule.atoms[plan.coversAtomIndex];
+      throw new RadicalRepresentationError(
+        `Radical dot ${plan.ordinal} of atom ${plan.atomIndex + 1} (${atom.element}) cannot be placed without covering ` +
+        `atom ${plan.coversAtomIndex + 1} (${other?.element ?? "?"}) or its label, where it would read as that atom's radical; ` +
+        "ChemDraft refuses rather than draw it on the wrong atom."
+      );
+    }
     if (plan.crowded) {
       warnings.push(`No spot on the page clears the other marks for radical dot ${plan.ordinal} of atom ${plan.atomIndex + 1} (${atom.element}), ` +
         "so the dot overlaps another mark near the atom; the radical is kept and the dot stays anchored to that atom.");
+    } else if (plan.clamped) {
+      warnings.push(`Radical dot ${plan.ordinal} of atom ${plan.atomIndex + 1} (${atom.element}) was moved to keep it on the page ` +
+        `(the atom is at or near the page edge), so it sits ${Math.round(plan.distancePx)} px from the atom; ` +
+        "the radical is kept and the dot stays anchored to that atom.");
     } else if (plan.distant) {
       warnings.push(`Radical dot ${plan.ordinal} of atom ${plan.atomIndex + 1} (${atom.element}) could not be placed beside its atom ` +
         `(the atom is at or past the page edge, or other marks are in the way), so it sits ${Math.round(plan.distancePx)} px from the atom; ` +

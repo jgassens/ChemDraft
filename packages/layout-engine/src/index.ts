@@ -4865,6 +4865,17 @@ export interface NativeRadicalDotPlacement {
   distancePx: number;
   /** No spot on the page clears the marks already placed, so this dot overlaps one. A caller must warn. */
   crowded: boolean;
+  /**
+   * The dot frame rests against a page edge: the page clamp moved it from where it was planned, by
+   * any distance. A caller must warn about every such dot.
+   */
+  clamped: boolean;
+  /**
+   * 0-based index of another atom the dot frame covers (the atom's point or its label), or undefined.
+   * Placement never chooses such a frame while any frame on the page avoids it; a caller must refuse
+   * a dot that still covers another atom, since it would read as that atom's radical.
+   */
+  coversAtomIndex?: number;
 }
 
 /**
@@ -4907,6 +4918,28 @@ function nearestFreeRadicalDotFrame(
     }
   }
   return undefined;
+}
+
+/**
+ * For each atom, in order, the page-coordinate frames a radical dot of another atom must not cover:
+ * the atom's point, and its drawn label's glyph box when the atom has a label.
+ */
+function radicalDotAtomObstacles(molecule: MoleculeObject): MarkFrame[][] {
+  const labels = new Map(planMoleculeAtomLabels(molecule).map(plan => [plan.atom.id, plan]));
+  return molecule.atoms.map(atom => {
+    const point = transformPointForObject(molecule, atom);
+    const frames: MarkFrame[] = [{ x: point.x, y: point.y, width: 0, height: 0 }];
+    const plan = labels.get(atom.id);
+    const glyph = plan && atomLabelGlyphBounds(plan);
+    if (plan && glyph && [glyph.x, glyph.y, glyph.width, glyph.height].every(Number.isFinite)) {
+      const corners = [[0, 0], [1, 0], [0, 1], [1, 1]].map(([u, v]) => transformPointForObject(molecule,
+        { x: plan.anchor.x + glyph.x + u! * glyph.width, y: plan.anchor.y + glyph.y + v! * glyph.height }));
+      const xs = corners.map(corner => corner.x);
+      const ys = corners.map(corner => corner.y);
+      frames.push({ x: Math.min(...xs), y: Math.min(...ys), width: Math.max(...xs) - Math.min(...xs), height: Math.max(...ys) - Math.min(...ys) });
+    }
+    return frames;
+  });
 }
 
 function carriesRadicalElectron(mark: ElectronMarkObject): boolean {
@@ -4971,6 +5004,10 @@ export function planNativeRadicalDots(
   const occupied: MarkFrame[] = placementObjects.flatMap(object => object.type === "electron-mark"
     ? [{ x: object.x, y: object.y, width: object.width, height: object.height }] : []);
   const nearDistance = nativeRadicalDotNearDistancePx(molecule);
+  // Every atom's point and drawn label, in page coordinates: a dot frame must cover none of another atom's.
+  const atomFrames = radicalDotAtomObstacles(placementMolecule);
+  const coveredAtom = (frame: { x: number; y: number }, ownIndex: number) => atomFrames.findIndex((frames, index) =>
+    index !== ownIndex && frames.some(other => markFramesOverlap({ ...frame, width: size, height: size }, other)));
   for (const [atomIndex, atom] of placementMolecule.atoms.entries()) {
     const radicals = atom.markRadicals ?? 0;
     if (radicals <= 0) continue;
@@ -4979,8 +5016,10 @@ export function planNativeRadicalDots(
     const frameAt = (point: LayoutPoint) => page === "unbounded" ? { x: point.x - size / 2, y: point.y - size / 2 }
       : nativeRadicalDotFrameAtPoint(point, width, height);
     const distanceOf = (frame: { x: number; y: number }) => Math.hypot(frame.x + size / 2 - anchor.x, frame.y + size / 2 - anchor.y);
-    const clear = (frame: { x: number; y: number }) =>
+    const clearOfMarks = (frame: { x: number; y: number }) =>
       !occupied.some(other => markFramesOverlap({ ...frame, width: size, height: size }, other));
+    const otherAtomFrames = atomFrames.flatMap((frames, index) => index === atomIndex ? [] : frames);
+    const clear = (frame: { x: number; y: number }) => clearOfMarks(frame) && coveredAtom(frame, atomIndex) === -1;
     for (let ordinal = carried + 1; ordinal <= radicals; ordinal++) {
       const found = nativeRadicalPlacementPointForAtom(placementMolecule, atom.id, placement, width, height);
       let frame = frameAt(found ?? nativeRadicalDotFallbackPoint(placementMolecule, atom, ordinal));
@@ -4997,12 +5036,16 @@ export function planNativeRadicalDots(
           defaulted = false;
         }
         if (!clear(frame)) {
-          const free = nearestFreeRadicalDotFrame(anchor, occupied, width, height);
+          const free = nearestFreeRadicalDotFrame(anchor, [...occupied, ...otherAtomFrames], width, height)
+            ?? (clearOfMarks(frame) ? undefined : nearestFreeRadicalDotFrame(anchor, occupied, width, height));
           if (free) frame = free;
         }
       }
-      const crowded = !clear(frame);
+      const crowded = !clearOfMarks(frame);
+      const covered = coveredAtom(frame, atomIndex);
       const distancePx = distanceOf(frame);
+      const edge = 1e-6;
+      const clamped = frame.x <= edge || frame.y <= edge || frame.x >= width - size - edge || frame.y >= height - size - edge;
       occupied.push({ ...frame, width: size, height: size });
       const mark: ElectronMarkObject = {
         id: `${molecule.id}_${atom.id}_radical_${ordinal}`, type: "electron-mark", markKind: "radical-dot",
@@ -5011,7 +5054,8 @@ export function planNativeRadicalDots(
       };
       placement.add(mark);
       plans.push({ atomId: atom.id, atomIndex, ordinal, x: frame.x - dx, y: frame.y - dy,
-        width: size, height: size, defaulted: defaulted || crowded, distant: distancePx > nearDistance, distancePx, crowded });
+        width: size, height: size, defaulted: defaulted || crowded, distant: distancePx > nearDistance, distancePx, crowded, clamped,
+        ...(covered === -1 ? {} : { coversAtomIndex: covered }) });
     }
   }
   return plans;

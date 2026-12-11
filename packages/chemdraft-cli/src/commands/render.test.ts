@@ -332,10 +332,10 @@ describe("headless ChemDraft rendering", () => {
     }
   );
 
-  it("refuses [NH2-]CC=O, which RDKit cannot read and whose nitrogen keeps an unpaired electron", async () => {
-    // Three bonds on N- leave an odd number of unbonded electrons; OpenChemLib would draw it closed-shell.
+  it("refuses [NH2-]CC=O, which RDKit cannot read, rather than let OpenChemLib draw its bracket atom unchecked", async () => {
+    // Without RDKit's reading nothing can check the bracket atom for radicals, so the fallback is not used.
     await expect(renderSmilesToAssets("[NH2-]CC=O")).rejects.toThrow(
-      /^SMILES "\[NH2-\]CC=O" contains a radical on atom 1 \(\[NH2-\]\), which ChemDraft accepts only from a verified RDKit depiction, and RDKit failed: /);
+      /^SMILES "\[NH2-\]CC=O": RDKit did not read it \(.+\), so ChemDraft cannot check bracket atom 1 \(\[NH2-\]\) for radicals and refuses rather than draw it with the OpenChemLib fallback\.$/);
   });
 
   it("preserves isotope labels and supported radicals while refusing four unpaired electrons", async () => {

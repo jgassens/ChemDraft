@@ -344,11 +344,13 @@ function exportFiles(result: Record<string, unknown>, format: string): OutputFil
   return [{ path, kind: format === "pdf" ? "resource" : "text" }];
 }
 
-const chemistryHonesty = "Radicals with one or two unpaired electrons on an atom are drawn with editable radical dots and exported only when their identity is verified; any other radical is refused rather than silently changed. Isotope labels and their positions are preserved.";
+/** Without RDKit's reading nothing can check a radical, so input outside the organic subset is refused. */
+const rdkitOutageRule = "When RDKit cannot read a SMILES (it is unavailable, failed to load, or cannot parse it), a SMILES with a bracket atom or a CXSMILES extension is refused, naming the first bracket atom or the extension, because its radicals cannot be checked; only plain organic-subset SMILES may then use the OpenChemLib fallback.";
+const chemistryHonesty = `Radicals with one or two unpaired electrons on an atom are drawn with editable radical dots and exported only when their identity is verified; any other radical is refused rather than silently changed. ${rdkitOutageRule} Isotope labels and their positions are preserved.`;
 /** check_stereo still refuses every radical. */
-const stereoChemistryHonesty = "Radicals are refused rather than silently changed; isotope labels and their positions are preserved.";
+const stereoChemistryHonesty = `Radicals are refused rather than silently changed, naming the atom that carries one. ${rdkitOutageRule} Isotope labels and their positions are preserved.`;
 /** predict_nmr refuses every radical too: its predictor has no radical model. */
-const nmrRadicalRefusal = "A radical SMILES is refused, naming the atom that carries it, rather than silently changed.";
+const nmrRadicalRefusal = `A radical SMILES is refused, naming the atom that carries it, rather than silently changed. ${rdkitOutageRule}`;
 
 /** Create the reusable server instance used by stdio and in-memory MCP clients. */
 export function createChemDraftMcpServer(

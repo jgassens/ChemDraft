@@ -10,8 +10,16 @@ import {
   moleculeToMolfileV3000, nativeDrawingStyleFromObjectStyle
 } from "@chemdraft/chem-core";
 import { createNameDictionary, resolveChemicalName } from "../../packages/document-workflow-core/src/nameDictionary";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { createChemDraftMcpServer } from "../../packages/chemdraft-mcp/src/server";
+import { depictSmiles, depictSmilesInWorker } from "../../packages/chemdraft-cli/src/document";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+/** The radical refusal every surface states for input RDKit did not read. */
+const rdkitOutageRule = "When RDKit cannot read a SMILES (it is unavailable, failed to load, or cannot parse it), a SMILES with a " +
+  "bracket atom or a CXSMILES extension is refused, naming the first bracket atom or the extension, because its radicals " +
+  "cannot be checked; only plain organic-subset SMILES may then use the OpenChemLib fallback.";
 const skillRoot = join(root, "skills", "chemdraft");
 const read = (path: string) => readFileSync(path, "utf8").replace(/\r\n?/g, "\n");
 
@@ -572,17 +580,43 @@ describe("ChemDraft agent skill drift guard", () => {
     for (const key of ["cliReadme", "reaction"] as const) expect(text[key], key).toContain(help);
     // stereo and nmr refuse every radical, and each surface says so for both tools.
     const nmrRefusal = "A radical SMILES is refused, naming the atom that carries it, rather than silently changed.";
-    const nmrDescription = /registerTool\("predict_nmr", \{\s*description: `([^`]*)`/.exec(read(files.server))?.[1]
-      ?.replace("${nmrRadicalRefusal}", /const nmrRadicalRefusal = "([^"]*)"/.exec(read(files.server))?.[1] ?? "");
-    expect(nmrDescription, "predict_nmr description").toContain(nmrRefusal);
+    for (const key of ["cliReadme", "mcpReadme", "skill", "files", "server"] as const) expect(text[key], key).toContain(rdkitOutageRule);
     expect(text.mcpReadme).toContain("check_stereo and predict_nmr still refuse radicals: a radical SMILES is refused, naming the atom that carries it, rather than silently changed.");
-    expect(text.cliReadme).toContain("The stereo and nmr commands still refuse radical SMILES.");
+    expect(text.cliReadme).toContain("The stereo and nmr commands still refuse radical SMILES, naming the atom that carries the radical.");
     expect(text.skill).toContain("stereo/check_stereo and nmr/predict_nmr still refuse radicals.");
     for (const [key, value] of Object.entries(text)) {
       expect(value, key).not.toContain("Radical inputs remain refused");
       expect(value, key).not.toContain("Refused radicals remain refusals");
     }
   });
+
+  it("states the radical refusals in the live MCP descriptions, worded as the CLI actually refuses", async () => {
+    const server = createChemDraftMcpServer();
+    const client = new Client({ name: "chemdraft-skill-test", version: "0.0.0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    try {
+      const { tools: listed } = await client.listTools();
+      const description = (name: string) => listed.find(tool => tool.name === name)?.description ?? "";
+      expect(description("predict_nmr")).toContain("A radical SMILES is refused, naming the atom that carries it, rather than silently changed.");
+      for (const name of ["predict_nmr", "check_stereo", "render_structure", "export_structure", "build_document"]) {
+        expect(description(name), name).toContain(rdkitOutageRule);
+      }
+    } finally {
+      await client.close();
+      await server.close();
+    }
+    // predict_nmr reads its structure through depictSmiles: its refusals name the atom, as the description says.
+    await expect(depictSmiles("C[CH]C")).rejects.toThrow(/^Atom 2 carries 1 radical electron; this command does not accept radicals\.$/);
+    // Without RDKit's reading, the refusal names the first bracket atom or the CXSMILES extension.
+    const outage = { standardOnly: true, rdkitLoadFailure: "skill test" };
+    await expect(depictSmilesInWorker("CC[Cu]", () => undefined, outage)).rejects.toThrow(
+      'SMILES "CC[Cu]": RDKit did not read it (RDKit failed to load: skill test), so ChemDraft cannot check bracket atom 3 ([Cu]) ' +
+      "for radicals and refuses rather than draw it with the OpenChemLib fallback.");
+    await expect(depictSmilesInWorker("CC |^1:1|", () => undefined, outage)).rejects.toThrow(
+      'cannot check the CXSMILES extension "|^1:1|" (a radical field on atom 2) for radicals');
+  }, 60_000);
 
   it("states the verified desktop-only structure-to-name path", () => {
     const plugins = read(join(skillRoot, "references", "plugins.md"));

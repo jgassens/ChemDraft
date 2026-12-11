@@ -139,8 +139,12 @@ identity validation, not a chemical file that can be parsed back from a
 picture. Never claim a PDF chemical round trip. Isotope labels and positions are preserved.
 Radicals with one or two unpaired electrons on an atom are drawn with
 editable radical dots and exported only when their identity is verified;
-any other radical is refused rather than silently changed. Never remove
-radical notation to force success. `analyze` accepts radicals and keeps
+any other radical is refused rather than silently changed. When RDKit
+cannot read a SMILES (it is unavailable, failed to load, or cannot parse
+it), a SMILES with a bracket atom or a CXSMILES extension is refused,
+naming the first bracket atom or the extension, because its radicals
+cannot be checked; only plain organic-subset SMILES may then use the
+OpenChemLib fallback. Never remove radical notation to force success. `analyze` accepts radicals and keeps
 them in its composition and masses; report an export refusal and the
 computed numbers separately.
 

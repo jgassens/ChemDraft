@@ -33,12 +33,11 @@ it("CLI depiction worker refuses radical input after an RDKit loader failure ins
   await import("./depictionWorker.mjs");
   const handle = boot.on.mock.calls.find(([event]) => event === "message")![1];
   let id = 1;
-  for (const [smiles, reason] of [["C |^1:0|", "contains a radical in its CXSMILES radical field"], ["[Cu]", "may contain a radical on atom 1 ([Cu])"]]) {
+  for (const [smiles, feature] of [["C |^1:0|", 'the CXSMILES extension "|^1:0|" (a radical field on atom 1)'], ["[Cu]", "bracket atom 1 ([Cu])"]]) {
     for (const radicals of [undefined, "verified"]) {
       await handle({ id, smiles, radicals });
-      const message = radicals
-        ? `SMILES "${smiles}" ${reason}, which ChemDraft accepts only from a verified RDKit depiction, and RDKit failed: RDKit failed to load: stub RDKit WASM init failure`
-        : `SMILES "${smiles}" ${reason}; this command does not accept radicals, and the OpenChemLib fallback cannot check radicals after RDKit failed: RDKit failed to load: stub RDKit WASM init failure`;
+      const message = `SMILES "${smiles}": RDKit did not read it (RDKit failed to load: stub RDKit WASM init failure), ` +
+        `so ChemDraft cannot check ${feature} for radicals and refuses rather than draw it with the OpenChemLib fallback.`;
       expect(boot.post.mock.lastCall?.[0]).toEqual(expect.objectContaining({ id, stage: "error", message }));
       id += 1;
     }

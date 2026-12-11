@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { DocumentObject, ElectronMarkObject, MoleculeObject } from "@chemdraft/chem-core";
 import {
+  atomLabelGlyphBounds, planMoleculeAtomLabels,
   electronMarkMaxSearchRings, electronMarkPlacementPointForAtom, electronMarkSearchRingCount, nativeRadicalDotNearDistancePx,
   nativeRadicalPlacementPointForAtom, planNativeRadicalDots
 } from "./index";
@@ -95,7 +96,39 @@ describe("radical dots clamped to the page edge", () => {
       const atom = molecule.atoms[plan.atomIndex]!;
       expect(plan.distancePx).toBeCloseTo(Math.hypot(plan.x + 9 - atom.x, plan.y + 9 - atom.y), 9);
       expect(plan.distant).toBe(true);
+      expect(plan.clamped).toBe(true);
+      expect(plan.coversAtomIndex).toBeUndefined();
     }
+  });
+
+  it("marks a dot the clamp moved only a short way, and keeps it off every other atom", () => {
+    // Atom 35 lies 16 px past the right edge; atom 34 sits just inside it, where the clamp once put the dot.
+    const molecule = chain(35, 16, 535, [34]);
+    const [plan, ...rest] = planNativeRadicalDots(molecule, [], page);
+    expect(rest).toEqual([]);
+    expect(plan).toMatchObject({ atomIndex: 34, clamped: true, distant: false, crowded: false });
+    expect(plan!.coversAtomIndex).toBeUndefined();
+    expect(plan!.x + plan!.width).toBe(page.width);
+    for (const atom of molecule.atoms.slice(0, 34)) {
+      expect(Math.abs(plan!.x + 9 - atom.x) >= 11 || Math.abs(plan!.y + 9 - atom.y) >= 11, atom.id).toBe(true);
+    }
+  });
+
+  it("keeps a dot off another atom's label", () => {
+    // An O beside the radical carbon at the page's right edge: the clamped dot must not land on the O label.
+    const molecule: MoleculeObject = { ...chain(2, 790, 535, [1]), atoms: [
+      { id: "a1", element: "O", formalCharge: 0, x: 798, y: 535 },
+      { id: "a2", element: "C", formalCharge: 0, x: 822, y: 547, markRadicals: 1 }
+    ] };
+    const [plan] = planNativeRadicalDots(molecule, [], page);
+    expect(plan).toMatchObject({ atomIndex: 1, clamped: true });
+    expect(plan!.coversAtomIndex).toBeUndefined();
+    const label = planMoleculeAtomLabels(molecule).find(candidate => candidate.atom.id === "a1")!;
+    const glyph = atomLabelGlyphBounds(label);
+    const box = { left: label.anchor.x + glyph.x, top: label.anchor.y + glyph.y, right: label.anchor.x + glyph.x + glyph.width,
+      bottom: label.anchor.y + glyph.y + glyph.height };
+    const apart = plan!.x >= box.right || plan!.x + 18 <= box.left || plan!.y >= box.bottom || plan!.y + 18 <= box.top;
+    expect(apart, JSON.stringify({ plan, box })).toBe(true);
   });
 
   it("clears marks already on the page when it clamps", () => {
@@ -112,6 +145,8 @@ describe("radical dots clamped to the page edge", () => {
     const molecule = carbene(300, 300);
     for (const plan of plans) {
       expect(plan.distant).toBe(false);
+      expect(plan.clamped).toBe(false);
+      expect(plan.coversAtomIndex).toBeUndefined();
       expect(plan.distancePx).toBeLessThanOrEqual(nativeRadicalDotNearDistancePx(molecule));
     }
   });
