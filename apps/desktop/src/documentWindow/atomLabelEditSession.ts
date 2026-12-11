@@ -18,6 +18,13 @@ export type AtomLabelEditState = AtomLabelDraftState & {
   hotkeyUndoDocument?: ChemDraftDocument;
   /** Shared between keys so a superseding external label also owns the close selection. */
   cancellation: { superseded?: boolean };
+  /**
+   * Shared between keys, like `cancellation`. `start` is the document present when the edit began;
+   * `draft` the one its last keystroke installed. While the present document is still `draft`,
+   * Escape puts `start` back exactly (an older file's stray marks stay unattached). Anything else
+   * writing the document meanwhile clears both, and Escape takes the ordinary draft restore.
+   */
+  escapeRestore?: { start?: ChemDraftDocument; draft?: ChemDraftDocument };
   saveRevision: number;
   /** Render-only attachment target; keyboard ownership remains on atomId. */
   previewAtomId?: string;
