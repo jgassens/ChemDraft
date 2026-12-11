@@ -1,5 +1,6 @@
 import { atomicNumberForElementSymbol, elementSymbolForAtomicNumber } from "@chemdraft/chem-core";
 import { bondedElementLabelMeaning } from "@chemdraft/template-library";
+import { nativeTypedLabelIsAcylium } from "@chemdraft/layout-engine";
 import { PROPS } from "./cdxTags";
 
 /**
@@ -7,10 +8,9 @@ import { PROPS } from "./cdxTags";
  * call these functions, so they agree on a node's NodeType and on whether its Element is an element
  * or a label (AGENTS.md §7, §11). Everything here is pure: callers decide what to warn about.
  *
- * One known gap: a numeric Element is passed to the CDX codec as written, and the codec reads a
- * spelling the import rejects ("+6") as that atomic number, so such a node reopens from CDX as
- * carbon where the CDXML import read no element ("*"). That mismatch predates this module and is
- * tracked separately.
+ * A numeric Element is read by `elementFromCdxmlAtom` on both sides: the CDX writer writes the
+ * atomic number the import reads, or, for a spelling the import reads as no element ("+6", "6.0",
+ * "-6"), the unknown atom "*" with a warning, never the number the codec would parse.
  */
 
 const nodeTypeEntry = PROPS.find(([, name]) => name === "NodeType");
@@ -149,4 +149,174 @@ export function cdxmlElementReadingIsElement(reading: CdxmlElementReading): bool
   if (reading.kind !== "number") return false;
   const symbol = elementFromCdxmlAtom(reading.text);
   return symbol !== undefined && atomicNumberForElementSymbol(symbol) !== undefined;
+}
+
+/**
+ * Whether a connection point's Element names an atom: no Element (carbon), an element symbol or an
+ * atomic number (a group label such as "Ar" is the element here), or D or T. Text that names no
+ * element ("Foo", "") does not. The visible export carries a connection point's declarations only
+ * when this holds, so the CDX writer never meets a connection point whose Element is a label.
+ */
+export function cdxmlConnectionPointElementNamesAtom(attributes: Record<string, string>): boolean {
+  const reading = cdxmlConnectionPointElementReading(attributes);
+  return reading.kind === "absent" || reading.kind === "hydrogenIsotope" || cdxmlElementReadingIsElement(reading);
+}
+
+/**
+ * The one rule for an isotope: a node stating both an Element that names a real element and an
+ * Isotope is that element, whatever its NodeType (a plain node, a Nickname or any other) and whatever its
+ * text. An isotope belongs to an atom, never to a label or a group, so a "227Ac" is actinium-227 and
+ * never acetyl, a "141Pr" praseodymium-141 and never n-propyl (AGENTS.md §7). Such a node never
+ * takes a literal label or the group marker and is never expanded as an abbreviation.
+ */
+export function cdxmlNodeIsIsotopicElement(attributes: Record<string, string>): boolean {
+  if (attributes.Isotope === undefined) return false;
+  return cdxmlElementReadingIsElement(cdxmlElementReading(attributes));
+}
+
+/** A node's own label text: its <t> text, else its GenericNickname; undefined when both are blank. */
+export function cdxmlNodeOwnLabelText(attributes: Record<string, string>, text: string | undefined): string | undefined {
+  return text?.trim() || attributes.GenericNickname?.trim() || undefined;
+}
+
+/**
+ * The one rule for when the CDXML import reads a node's own label (its <t> text, else its
+ * GenericNickname) rather than its Element. The import, the CDX writer's label choice and the CDX
+ * writer's acylium warning all call this, so they cannot drift apart (AGENTS.md §7, §11).
+ *
+ * Returns the label the import reads from the node itself, or undefined when it reads none and the
+ * node's Element decides what the node is (an element, or a label read from the Element: "Ar" is
+ * aryl, "Ac" with charge +1 the acylium ion). The node's own label is read:
+ *  - never on a node that states an element with an isotope (`cdxmlNodeIsIsotopicElement`);
+ *  - on a node holding a fragment, when it has one (the abbreviation's label, expanded or kept);
+ *  - on a label kind (Nickname, Fragment, Formula, GenericNickname, Monomer), always: a label kind
+ *    with no label text reads as the unknown atom "*";
+ *  - on an Unspecified node whose Element names no element, when it has one.
+ * Everywhere else, a plain node (no NodeType) included, its text is not read: a plain node with
+ * Element="Ar" and the text "Ph" is aryl.
+ *
+ * `text` is the node's <t> text. Where a node sits does not matter: only an Unspecified node's
+ * Element is consulted, and an Unspecified node is never a connection point.
+ */
+export function cdxmlNodeLabelRead(attributes: Record<string, string>,
+  node: { text: string | undefined; hasFragment: boolean }): string | undefined {
+  if (cdxmlNodeIsIsotopicElement(attributes)) return undefined;
+  const own = cdxmlNodeOwnLabelText(attributes, node.text);
+  if (node.hasFragment) return own;
+  if (cdxmlNodeTypeIsLabel(attributes)) return own ?? "*";
+  if (own !== undefined && cdxmlNodeTypeIs(attributes, CdxmlNodeType.Unspecified) &&
+    !cdxmlElementReadingIsElement(cdxmlElementReading(attributes))) return own;
+  return undefined;
+}
+
+/**
+ * Whether a node's Element reads as the acylium ion: the group label "Ac" with charge +1. The CDXML
+ * import marks such a node as a group (`labelAsGroup`) only when it reads no label of the node's own
+ * (`cdxmlNodeLabelRead` is undefined); the CDX writer, which cannot write a textual Element, warns
+ * under the same condition that the reading is lost from the visible layer.
+ */
+export function cdxmlElementLabelIsAcylium(attributes: Record<string, string>, insideAbbreviation = false): boolean {
+  const reading = cdxmlElementReading(attributes, insideAbbreviation);
+  const charge = Number(attributes.Charge);
+  return reading.kind === "label" && reading.groupMeaning !== undefined &&
+    nativeTypedLabelIsAcylium(reading.text, Number.isInteger(charge) ? charge : 0);
+}
+
+const ISOTOPE_DIGITS = "[0-9⁰¹²³⁴-⁹]*";
+const COUNT_DIGITS = "[0-9₀-₉]*";
+const CHARGE = "(?:[0-9⁰¹²³⁴-⁹]*[+\\-−–⁺⁻•]|[+\\-−–⁺⁻][0-9⁰¹²³⁴-⁹]*)?";
+
+/** What an element label's text states about its atom (`cdxmlElementTextReading`). */
+export interface CdxmlElementText {
+  /** The mass number the text draws, or a hydrogen isotope's own (D is 2, T is 3); undefined when none. */
+  isotope: number | undefined;
+  /** The hydrogens drawn beside the symbol ("CH3" is 3, "O" is 0). */
+  hydrogens: number;
+  /** Whether the text draws any hydrogens at all ("CH3" and "CH0" do, "C" does not). */
+  hydrogensShown: boolean;
+  /** The charge drawn ("NH3+" is 1, "O –" is -1); a radical dot alone is 0. */
+  charge: number;
+  /** Whether the text draws a radical dot ("CH3•"). */
+  radical: boolean;
+}
+
+/** The atom a node imports as, as the import reads it, for `cdxmlTextShowsElement`. */
+export interface CdxmlImportedElementAtom {
+  /** The imported element symbol; hydrogen's isotopes are "D" and "T". */
+  element: string;
+  isotope?: number;
+  formalCharge: number;
+  /** The hydrogen count the import gives the atom: the kept NumHydrogens, else the derived count. */
+  hydrogens: number;
+  /**
+   * Whether `hydrogens` is implicit: the source states no hydrogen count for the atom and the import
+   * keeps none, so the count is the one the import derived. Text that draws no hydrogens ("N")
+   * then agrees with any count.
+   */
+  hydrogensImplicit?: boolean;
+  markRadicals?: number;
+}
+
+const SUPERSCRIPT_DIGITS = "⁰¹²³⁴⁵⁶⁷⁸⁹";
+const SUBSCRIPT_DIGITS = "₀₁₂₃₄₅₆₇₈₉";
+const asciiDigits = (digits: string) => [...digits].map((digit) => {
+  const superscript = SUPERSCRIPT_DIGITS.indexOf(digit);
+  if (superscript >= 0) return String(superscript);
+  const subscript = SUBSCRIPT_DIGITS.indexOf(digit);
+  return subscript >= 0 ? String(subscript) : digit;
+}).join("");
+
+/**
+ * Reads a node's text as an element label for `symbol`: an optional mass number, the element's
+ * symbol with or without its hydrogens on either side, and an optional charge or radical dot ("OH",
+ * "H2N", "NH3+", "141Pr", "CH3"; whitespace ignored). Returns undefined for any other text ("Ph" on
+ * oxygen, "nPr" on praseodymium). Hydrogen's isotopes count as hydrogen: "D" and "2H" read alike.
+ */
+export function cdxmlElementTextReading(text: string, symbol: string): CdxmlElementText | undefined {
+  const hydrogenAtom = ["H", "D", "T"].includes(symbol);
+  const symbols = hydrogenAtom ? ["H", "D", "T"] : [symbol];
+  const names = symbols.map((name) => name.replace(/[^A-Za-z]/g, "\\$&")).join("|");
+  const hydrogens = `H${COUNT_DIGITS}`;
+  const match = new RegExp(`^(?<mass>${ISOTOPE_DIGITS})` +
+    `(?:(?<symbol>${names})(?<after>${hydrogens})?|(?<before>${hydrogens})?(?<lateSymbol>${names}))(?<charge>${CHARGE})$`, "u")
+    .exec(text.replace(/\s+/g, ""));
+  if (!match?.groups) return undefined;
+  const { mass: massText, symbol: earlySymbol, after, before, lateSymbol, charge: chargeText } = match.groups;
+  const drawnSymbol = earlySymbol ?? lateSymbol;
+  const hydrogenText = after ?? before;
+  const hydrogenDigits = hydrogenText === undefined ? "" : asciiDigits(hydrogenText.slice(1));
+  const ownMass = drawnSymbol === "D" ? 2 : drawnSymbol === "T" ? 3 : undefined;
+  const mass = massText === "" ? ownMass : Number(asciiDigits(massText));
+  // "3D" draws a mass its own symbol contradicts: no element label draws that.
+  if (ownMass !== undefined && mass !== ownMass) return undefined;
+  const radical = chargeText.includes("•");
+  const chargeDigits = asciiDigits(chargeText.replace(/[+\-−–⁺⁻•]/gu, ""));
+  if (radical && chargeDigits !== "") return undefined;
+  const sign = radical || chargeText === "" ? 0 : /[+⁺]/u.test(chargeText) ? 1 : -1;
+  return {
+    isotope: mass,
+    hydrogens: hydrogenText === undefined ? 0 : hydrogenDigits === "" ? 1 : Number(hydrogenDigits),
+    hydrogensShown: hydrogenText !== undefined,
+    charge: sign * (chargeDigits === "" ? 1 : Number(chargeDigits)),
+    radical
+  };
+}
+
+/**
+ * Whether a node's text only draws the atom the node imports as, so the import loses nothing by not
+ * reading it: the text reads as that element's label (`cdxmlElementTextReading`) and its isotope,
+ * hydrogen count and charge all agree with the imported atom's, and a radical dot it draws is the
+ * atom's ("13CH3" on a carbon-13 with three hydrogens; "Na+" on sodium with Charge="1"). Text that
+ * draws no hydrogens agrees with an atom whose hydrogens are implicit ("N" on a nitrogen whose three
+ * hydrogens the import derived), as ChemDraw draws such atoms. Text that disagrees ("13CH3" on an
+ * ordinary carbon, "Na+" on a neutral sodium, "NH" on a nitrogen with three hydrogens) is lost. The
+ * atom is read as the import reads it, its hydrogen count included; nothing here decides valence.
+ */
+export function cdxmlTextShowsElement(text: string, atom: CdxmlImportedElementAtom): boolean {
+  const reading = cdxmlElementTextReading(text, atom.element);
+  if (!reading) return false;
+  const atomMass = atom.element === "D" ? 2 : atom.element === "T" ? 3 : atom.isotope;
+  const hydrogensAgree = reading.hydrogens === atom.hydrogens || (!reading.hydrogensShown && atom.hydrogensImplicit === true);
+  return reading.isotope === atomMass && hydrogensAgree &&
+    reading.charge === atom.formalCharge && (!reading.radical || atom.markRadicals === 1);
 }

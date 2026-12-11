@@ -194,11 +194,12 @@ describe("an expandable abbreviation whose connection point declares Element=\"A
     expect(imported.smiles).toBe("COCl");
   });
 
-  // A document save rebuilds an expanded abbreviation from the drawing, whose connection point
-  // never held the undrawn argon, so only the expansion is compared on that path.
-  it("keeps the expansion through a CDX save of the document without the original payload and reopen", async () => {
+  // A document save rebuilds an expanded abbreviation from the drawing; the rebuilt connection
+  // point carries the source point's declared argon, so the report survives too.
+  it("keeps the expansion and the report through a CDX save of the document without the original payload and reopen", async () => {
     const first = openChemDraftPayload(source);
     const reopened = importCdx(exportDocumentToCdx(first.document!, { embedNativePayload: false }).bytes);
+    expect(codes(reopened)).toContain("cdxml.connection_point_atom_not_drawn");
     expect(codes(reopened)).not.toContain("cdxml.abbreviation_not_expanded");
     expect(await chemistry(reopened)).toEqual(await chemistry(first));
   });

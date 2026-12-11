@@ -86,7 +86,7 @@ import {
   type CdxElement
 } from "./cdxBinary";
 import { abbreviationExpansionIssue, cdxmlAtomChemistry, cdxmlAtomNativeState, cdxmlConnectionPointDeclaresAtom, cdxmlNodeIsIsotopicElement, restoreCdxmlAbbreviations } from "./abbreviations";
-import { CdxmlNodeType, cdxmlElementReading, cdxmlElementReadingIsElement, cdxmlNodeTypeIs, cdxmlNodeTypeIsLabel, elementFromCdxmlAtom, isCdxmlConnectionPoint } from "./cdxmlNodeReading";
+import { cdxmlElementReading, cdxmlElementTextReading, cdxmlNodeLabelRead, cdxmlNodeOwnLabelText, cdxmlNodeTypeIsLabel, cdxmlTextShowsElement, elementFromCdxmlAtom, isCdxmlConnectionPoint, type CdxmlImportedElementAtom } from "./cdxmlNodeReading";
 import { cdxmlToCssPx, cssPxToCdxml, formatNumber, formatPoint } from "./coordinates";
 import {
   CDXML_FONT_NAME_LIMIT, CDXML_FONT_ENTRY_LIMIT, cdxmlFontEntryChars, cdxmlFontEntryTooLong,
@@ -4767,6 +4767,11 @@ interface ExpandedCdxmlNodes {
   aliases: { aliasCdxmlId: string; attachmentCdxmlId?: string }[];
   /** Node -> the label it keeps as a literal one. Keyed by the node itself, never by its id. */
   literalLabelByNode: Map<XmlElementView, string>;
+  /**
+   * Top-level nodes that read no label of their own and keep no source, whose own text, if any, is
+   * checked against the atom each imports as (`cdxmlUnreadTextWarning`) once the atoms are built.
+   */
+  unreadTextNodes: XmlElementView[];
   abbreviations: {
     source: XmlElementView;
     /** The expanded nodes this abbreviation stands for, by element: membership never resolves an id. */
@@ -4788,6 +4793,7 @@ function expandCdxmlAbbreviationNodes(
   const expandedBonds: XmlElementView[] = [...bondElements];
   const aliases: ExpandedCdxmlNodes["aliases"] = [];
   const literalLabelByNode = new Map<XmlElementView, string>();
+  const unreadTextNodes: XmlElementView[] = [];
   const abbreviations: ExpandedCdxmlNodes["abbreviations"] = [];
 
   for (const atomElement of atomElements) {
@@ -4808,6 +4814,10 @@ function expandCdxmlAbbreviationNodes(
             `${atomElement.attributes.Isotope}, so it was imported as that element` +
             (nested ? "; the group drawn inside it was not expanded." : ", not as a label or an abbreviation.")
         });
+      } else if (depth === 0) {
+        // A plain isotopic node: its text ("nPr" on praseodymium-141) is not read either. The warning
+        // above already names the label of a label kind or an abbreviation.
+        unreadTextNodes.push(atomElement);
       }
       continue;
     }
@@ -4815,14 +4825,15 @@ function expandCdxmlAbbreviationNodes(
       expandedAtoms.push(atomElement);
       // A standard nickname/formula node need not carry an expansion. Its text belongs to this
       // atom, not to another carbon or a standalone text object. Never infer an element from the
-      // absent Element attribute (whose default would otherwise be carbon). Whether the Element
-      // names an element is the shared reading the CDX writer also uses, so an Unspecified node
-      // with Element="Ar" (a group label, not argon) keeps its text label through a CDX save.
-      const unspecifiedLabel = cdxmlNodeTypeIs(atomElement.attributes, CdxmlNodeType.Unspecified) &&
-        !cdxmlElementReadingIsElement(cdxmlElementReading(atomElement.attributes, depth > 0)) && cdxmlAtomLabelText(atomElement);
-      if (cdxmlNodeTypeIsLabel(atomElement.attributes) || unspecifiedLabel) {
+      // absent Element attribute (whose default would otherwise be carbon). Whether the node's own
+      // label is read is the one rule the CDX writer also uses (`cdxmlNodeLabelRead`), so an
+      // Unspecified node with Element="Ar" keeps its text label, and a plain node with Element="Ar"
+      // stays aryl, through a CDX save.
+      const literalLabel = cdxmlNodeLabelRead(atomElement.attributes,
+        { text: cdxmlAtomOwnText(atomElement), hasFragment: false });
+      if (literalLabel !== undefined) {
         const label = cdxmlAtomLabelText(atomElement);
-        literalLabelByNode.set(atomElement, label ?? "*");
+        literalLabelByNode.set(atomElement, literalLabel);
         // Keep the source kind, charge, annotations and label runs for visible interchange.
         abbreviations.push({ source: atomElement, atomNodes: [atomElement], expanded: false, depth });
         warnings.push({
@@ -4835,11 +4846,20 @@ function expandCdxmlAbbreviationNodes(
       } else if (depth > 0) {
         // Live atoms inside rebuilt superatoms need the same attribute merge as literal nodes.
         abbreviations.push({ source: atomElement, atomNodes: [atomElement], expanded: false, depth });
+      } else {
+        // `cdxmlNodeLabelRead` reads no label of the node's own, so any text of its own that says
+        // more than the node imports as ("Ph" on Element="Ar", "8" or "+6") is not imported. Say so
+        // rather than drop it quietly (AGENTS.md §7). A node nested in an expanded abbreviation
+        // (the branch above) is not warned about: its text is not read either, but the abbreviation's
+        // stored source keeps it, and a CDXML save writes it back unchanged. Whether the text says
+        // more is decided against the imported atom, once the fragment's atoms are built.
+        unreadTextNodes.push(atomElement);
       }
       continue;
     }
 
-    const label = cdxmlAtomLabelText(atomElement);
+    const label = cdxmlNodeLabelRead(atomElement.attributes,
+      { text: cdxmlAtomOwnText(atomElement), hasFragment: true });
     const nestedAtoms = childElements(nested, "n");
     const nestedBonds = childElements(nested, "b");
     const connectionPoints = nestedAtoms.filter((nestedAtom) => isCdxmlConnectionPoint(nestedAtom.attributes));
@@ -4920,15 +4940,74 @@ function expandCdxmlAbbreviationNodes(
     bondElements: expandedBonds,
     aliases,
     literalLabelByNode,
+    unreadTextNodes,
     abbreviations
   };
 }
 
+/**
+ * The `cdxml.atom_label_text_not_read` warning for a node the import reads no label of its own on
+ * (`cdxmlNodeLabelRead` is undefined) and keeps no source of, or undefined when its own text (its
+ * <t> text, else its GenericNickname) loses nothing: it is absent, it is the label the Element reads
+ * as ("Ar"), it is "*" on a node that imports as the unknown atom, or it only draws the element
+ * the node imports as (`cdxmlTextShowsElement`: "OH" on an oxygen with one hydrogen, "141Pr" on
+ * praseodymium-141). `importedAtom` is the atom the node was imported as, with the hydrogen count
+ * the import gives it; text that disagrees with it ("13CH3" on an ordinary carbon, "Na+" on a
+ * neutral sodium) is named. The message names `sourceFormat`, the format the node was read from.
+ */
+function cdxmlUnreadTextWarning(atomElement: XmlElementView, importedAtom: CdxmlImportedElementAtom,
+  sourceFormat: "CDXML" | "CDX"): CompatibilityConversionWarning | undefined {
+  const attributes = atomElement.attributes;
+  const nodeId = attributes.id ?? "";
+  const ownText = cdxmlAtomLabelText(atomElement);
+  if (ownText === undefined) return undefined;
+  const reading = cdxmlElementReading(attributes);
+  let importedAs: string;
+  if (reading.kind === "label") {
+    if (ownText === reading.text) return undefined;
+    importedAs = elementFromCdxmlAtom(reading.text) === undefined
+      ? `its Element "${reading.text}" names no element, so the node was imported as the unknown atom (*).`
+      : `the node was imported with its Element "${reading.text}" as the label.`;
+  } else {
+    const symbol = elementFromCdxmlAtom(attributes.Element);
+    if (symbol === undefined) {
+      if (ownText === "*") return undefined;
+      importedAs = `its Element "${attributes.Element}" names no element, so the node was imported as the unknown atom (*).`;
+    } else {
+      if (cdxmlTextShowsElement(ownText, importedAtom)) return undefined;
+      importedAs = cdxmlElementTextReading(ownText, importedAtom.element) !== undefined
+        ? `it draws the element, but not the atom the node was imported as: ${describeImportedElementAtom(importedAtom)}.`
+        : attributes.Element === undefined
+        ? `the node states no Element, so it was imported as carbon (C).`
+        : cdxmlNodeIsIsotopicElement(attributes)
+          ? `the node was imported as ${symbol} with isotope ${attributes.Isotope}, as its Element "${attributes.Element}" and Isotope state.`
+          : `the node was imported as ${symbol}, the element its Element "${attributes.Element}" names.`;
+    }
+  }
+  return {
+    code: "cdxml.atom_label_text_not_read",
+    sourceObjectId: nodeId,
+    message: `${sourceFormat} node ${nodeId}'s own text "${ownText}" was not imported: ${importedAs}`
+  };
+}
+
+/** The imported atom as a warning names it: "C with 3 hydrogens and charge 0", with any isotope. */
+function describeImportedElementAtom(atom: CdxmlImportedElementAtom): string {
+  const isotope = atom.isotope === undefined ? "" : `, isotope ${atom.isotope}`;
+  const radical = atom.markRadicals ? `, ${atom.markRadicals === 1 ? "a radical" : "a diradical"}` : "";
+  return `${atom.element}${isotope}, charge ${atom.formalCharge}, ` +
+    `${atom.hydrogens} hydrogen${atom.hydrogens === 1 ? "" : "s"}${radical}`;
+}
+
 /** The text ChemDraw draws in place of a node: "SO3", "OH", "Ph". */
 function cdxmlAtomLabelText(atomElement: XmlElementView): string | undefined {
+  return cdxmlNodeOwnLabelText(atomElement.attributes, cdxmlAtomOwnText(atomElement));
+}
+
+/** A node's <t> text, untrimmed; undefined when it has no <t>. */
+function cdxmlAtomOwnText(atomElement: XmlElementView): string | undefined {
   const labelElement = childElements(atomElement, "t")[0];
-  const text = labelElement ? textContent(labelElement.children).trim() : "";
-  return text || atomElement.attributes.GenericNickname?.trim() || undefined;
+  return labelElement ? textContent(labelElement.children) : undefined;
 }
 
 /**
@@ -5334,6 +5413,24 @@ function importFragment(
   warnings.push(...keepStatedHydrogens(ordinaryStatedAtoms, atoms, normalizedBonds,
     statedHydrogensByAtomId, cdxmlIdByAtomId, context.sourceFormat, objectId));
   warnings.push(...notCountedStatedHydrogens(atoms, normalizedBonds, cdxmlIdByAtomId, context.sourceFormat, objectId));
+  // A node's own unread text is named unless it draws the atom the node was imported as, hydrogens
+  // as the import counts them (the kept NumHydrogens, else the derived count) included.
+  if (expansion.unreadTextNodes.length > 0) {
+    const resolution = nativeBondOrderResolution(atoms, normalizedBonds);
+    for (const node of expansion.unreadTextNodes) {
+      const atom = atoms[atomElements.indexOf(node)];
+      if (!atom) continue;
+      const hydrogens = atom.hydrogenCount ??
+        (nativeElementFromAtomLabel(atom.element) ? atomDerivedHydrogenCount(atom, normalizedBonds, atoms, resolution) : undefined) ?? 0;
+      // Implicit: the import keeps no hydrogen count for the atom and the source states none, so
+      // the count above is the one the import derived.
+      const hydrogensImplicit = atom.hydrogenCount === undefined && !statedHydrogensByAtomId.has(atom.id);
+      const unread = cdxmlUnreadTextWarning(node, { element: atom.element, isotope: atom.isotope,
+        formalCharge: atom.formalCharge ?? 0, hydrogens, hydrogensImplicit, markRadicals: atom.markRadicals },
+        context.sourceFormat);
+      if (unread) warnings.push(unread);
+    }
+  }
   const atomStereochemistry = Object.entries(cdxmlAtomStereochemistryByAtomId).map(
     ([atomId, stereo]) => `${atomId}:${stereo.assignment}`
   );
