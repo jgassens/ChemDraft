@@ -7198,7 +7198,11 @@ export function MainWindow({
       objectIds: [...currentDocument.selection.objectIds],
       nativeParts: [...selectedNativeMoleculePartsRef.current]
     };
-    replacePresentDocument((current) => selectDocumentObject(current, target.objectId));
+    let selectBase: ChemDraftDocument | undefined;
+    const selectInstalled = replacePresentDocument((current) => {
+      selectBase = current;
+      return selectDocumentObject(current, target.objectId);
+    });
     setActiveEditorObjectId(undefined);
     setActiveTextEditObjectId(undefined);
     // Restarting an edit on the atom already being edited continues that session: it keeps the
@@ -7207,6 +7211,11 @@ export function MainWindow({
     const continuing = running && running.objectId === target.objectId && running.atomId === target.atomId
       ? running
       : undefined;
+    // The restart's own selection write is this edit's too: Escape keeps following it, as it does a key
+    // (updateAtomLabelDraft), so the exact restore of the start survives. Any other base clears it.
+    const restore = continuing?.escapeRestore;
+    if (restore && selectInstalled && (selectBase === restore.start || selectBase === restore.draft)) restore.draft = documentRef.current;
+    else if (restore && selectInstalled) restore.start = restore.draft = undefined;
     const edit: AtomLabelEditState = {
       objectId: target.objectId,
       atomId: target.atomId,
@@ -7300,7 +7309,10 @@ export function MainWindow({
       return restoreAtomLabelDraft(current, state);
     });
     const savedDuringEdit = (documentSaveRevisionsRef.current.get(activeDocumentTabIdRef.current) ?? 0) !== state.saveRevision;
-    if (changed && savedDuringEdit) {
+    if (changed && savedDuringEdit && exact && savedDocumentsRef.current.has(activeDocumentTabIdRef.current)) {
+      // The start document is back exactly: it is dirty only if it differs from what the save wrote.
+      reconcileSavedDocumentDirtyState();
+    } else if (changed && savedDuringEdit) {
       // A save wrote the draft; the restored baseline must be saved again.
       const file = { ...fileStateRef.current, dirty: true };
       fileStateRef.current = file;
@@ -7310,7 +7322,7 @@ export function MainWindow({
     cancelledAtomLabelEditRef.current = state;
     setActiveAtomLabelEdit(undefined);
     setStatus("Atom label unchanged");
-  }, [replacePresentDocument]);
+  }, [reconcileSavedDocumentDirtyState, replacePresentDocument]);
 
   const finishAtomLabelEdit = useCallback((state: AtomLabelEditState, reason: AtomLabelFinishReason) => {
     // Keystrokes only write a draft; the close applies the decision once. A late blur (the input

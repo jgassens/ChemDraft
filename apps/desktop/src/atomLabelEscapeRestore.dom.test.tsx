@@ -12,6 +12,7 @@ import {
   type ElectronMarkObject,
   type MoleculeObject
 } from "@chemdraft/chem-core";
+import { openChemDraftPayload } from "@chemdraft/cdx-compat";
 import { phase4Timestamp } from "@chemdraft/document-workflow-core";
 import * as workflow from "./documentWorkflow";
 import { dropMark, dropMolecule, electronMarkDropFixture } from "./testSupport/electronMarkDropFixture";
@@ -167,6 +168,10 @@ function marks(document: ChemDraftDocument) {
     .map(mark => ({ id: mark.id, x: mark.x, y: mark.y, anchor: mark.anchor, atomAssociation: mark.atomAssociation }));
 }
 
+function openChemDraftDocument(contents: string): ChemDraftDocument {
+  return openChemDraftPayload(contents).document!;
+}
+
 function saved(document: ChemDraftDocument) {
   return workflow.createNativeSavePayload(document).contents;
 }
@@ -269,6 +274,73 @@ describe.each(["macos", "windows"] as const)("atom-label Escape restores the sta
       expect(chemistry(after, file).formalCharges).toEqual({ ...before.chemistry.formalCharges, [file.oxygenId]: 1 });
       expect(host.canUndo()).toBe(true);
     });
+  });
+
+  // Restarting the editor on the same atom through its canvas hit target writes a fresh selection
+  // snapshot. That write is the same edit's own, so Escape still puts the start document back exactly.
+  it("a restart on the same atom through its hit target, then Escape, still restores the opened document", async () => {
+    await withOpenedFile(platform, {}, async (host, file) => {
+      const before = await baseline(host, file);
+      const atomId = await openLabelEditor(host, file, 46);
+      await typeLabel(host, "N");
+      expect(chemistry(host.document(), file).formalCharges[file.oxygenId]).toBe(1);
+      const drafted = host.document();
+      const object = molecule(host.document(), file.moleculeId);
+      const target = object.atoms.find(candidate => candidate.id === atomId)!;
+      await host.pointer(host.objectElement(object.id), "pointerdown", target, 47);
+      expect(editorElement(host)).not.toBeNull();
+      expect(host.document(), "the restart wrote its own selection snapshot").not.toBe(drafted);
+
+      await host.key("Escape", { code: "Escape" });
+      expect(editorElement(host)).toBeNull();
+      expect(host.status()).toBe("Atom label unchanged");
+      expect(atom(host.document(), file, atomId).element).toBe(atom(before.document, file, atomId).element);
+      expect(chemistry(host.document(), file)).toEqual(before.chemistry);
+      expect(chemistry(host.document(), file).formalCharges[file.oxygenId]).toBe(0);
+      expect(marks(host.document())).toEqual(marks(before.document));
+      expect(saved(host.document())).toBe(saved(before.document));
+      expect(before.dirty).toBe(false);
+      await expectHistoryAndChemistryUnchanged(host, file, before);
+      expect(marks(host.document())).toEqual(marks(before.document));
+    });
+  });
+
+  // A Save while the field is still empty writes the start document. Escape after typing puts that
+  // document back exactly, so the file is not dirty: no spurious save prompt.
+  it("Save with the field still empty, then typing and Escape: the restored document stays saved", async () => {
+    const downloads: Blob[] = [];
+    const createObjectURL = vi.fn((blob: Blob) => { downloads.push(blob); return "blob:saved"; });
+    const urlRestore = { createObjectURL: URL.createObjectURL, revokeObjectURL: URL.revokeObjectURL };
+    Object.assign(URL, { createObjectURL, revokeObjectURL: vi.fn() });
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    try {
+      await withOpenedFile(platform, {}, async (host, file) => {
+        const atomId = await openLabelEditor(host, file, 48);
+        expect(editorElement(host)!.value).toBe("");
+        await host.command("document.save");
+        await waitUntil(() => downloads.length === 1, "save");
+        expect(editorElement(host)).not.toBeNull();
+        expect(host.dirty()).toBe(false);
+        const before = await baseline(host, file);
+        expect(saved(before.document)).toBe(saved(openChemDraftDocument(await downloads[0]!.text())));
+        await typeLabel(host, "N");
+        expect(chemistry(host.document(), file).formalCharges[file.oxygenId]).toBe(1);
+
+        await host.key("Escape", { code: "Escape" });
+        expect(editorElement(host)).toBeNull();
+        expect(host.status()).toBe("Atom label unchanged");
+        expect(atom(host.document(), file, atomId).element).toBe(atom(before.document, file, atomId).element);
+        expect(chemistry(host.document(), file)).toEqual(before.chemistry);
+        expect(marks(host.document())).toEqual(marks(before.document));
+        expect(saved(host.document())).toBe(saved(before.document));
+        expect(host.dirty()).toBe(false);
+        await expectHistoryAndChemistryUnchanged(host, file, before);
+        expect(host.dirty()).toBe(false);
+      });
+    } finally {
+      click.mockRestore();
+      Object.assign(URL, urlRestore);
+    }
   });
 
   it("Enter still commits the typed label as one Undo step", async () => {
