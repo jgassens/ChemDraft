@@ -72,6 +72,9 @@ export async function callAssistantTool(context: AssistantToolContext, name: str
     abort.signal.throwIfAborted();
     const tool = ASSISTANT_TOOLS.find(tool => tool.name === name);
     if (!tool) throw new Error(`Unknown assistant tool "${name}".`);
+    // A writing tool is refused whole while the user types an atom label: before it reads the draft,
+    // builds or verifies a structure, or asks about page space. Nothing is queued.
+    if (!tool.readOnly) context.admitWrite?.();
     requireDocument(context);
     for (const permission of tool.permissions) {
       if (!context.plugin.permissions.includes(permission)) throw new Error(`Assistant tool ${name} requires ${permission}.`);
@@ -86,6 +89,8 @@ export async function callAssistantTool(context: AssistantToolContext, name: str
       },
       write: async (patch, _signal, checkPreconditions, expectedSmiles) => {
         if (!active) throw new Error(`Assistant tool ${name} timed out.`);
+        // Preparation awaited chemistry and page questions: refuse if a label edit opened meanwhile.
+        context.admitWrite?.();
         requireDocument(context);
         const beforeIds = new Set(context.getDocument()!.pages.flatMap(page => page.objects.map(object => object.id)));
         waitForWrite?.();

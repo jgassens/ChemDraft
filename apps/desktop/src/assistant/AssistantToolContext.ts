@@ -44,6 +44,9 @@ export interface AssistantToolContext {
    * The host verifies the fully normalized desktop document before committing. */
   write(patch: DocumentPatch, signal?: AbortSignal, checkPreconditions?: (document: ChemDraftDocument) => void,
     expectedSmiles?: ReadonlyMap<string, string>): Promise<{ objectIds: string[]; pageSpaceUnanswered?: true }>;
+  /** The host's write admission (`PluginHost.admitDocumentWrite`): throws while the user types an atom
+   * label, so a writing tool is refused before it reads, plans or verifies anything. */
+  admitWrite?(): void;
   chemistry: {
     /** Host loads the existing chemistry adapter; tool builders remain engine-independent. */
     reactionProductAligner?(): Promise<NonNullable<ReactionSchemeLayoutOptions["alignProduct"]>>;

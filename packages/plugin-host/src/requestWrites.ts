@@ -8,17 +8,36 @@ import {
   assertPluginDocumentWriteScope, assertPluginPatchWriteScope, DirectWritePatchOps, PluginHostError, writePatchOps
 } from "./index";
 import { sameDocumentValue } from "./documentValue";
-import { queuedWriteTargetIds, snapshotQueuedWriteTargets, type QueuedWriteTargets } from "./queuedWriteTargets";
 import { rebasePluginPatch } from "./rebasePluginPatch";
 import type { PluginWriteScopePages } from "./pageObjects";
 import { assertAuthoredBracketReferences, assertRequestReferences, requestReferenceScope } from "./requestReferences";
 
-/** A request write refused because an object it acts on changed while it waited for the write gate. */
-export const QUEUED_TARGET_CHANGED = "A patch target changed while the write waited for the current edit.";
-
 export class RequestWriteError extends Error {
   /** API 0.1.27 refusal fields, forwarded to plugins whose SDK accepts them. */
   constructor(readonly code: PluginRequestError["code"], message: string, readonly refusal?: PluginRefusalFields) { super(message); }
+}
+
+/**
+ * A document write from code the user is not typing into (a plugin, the assistant, an accepted
+ * proposal), refused at once because the user is typing an atom label in that document's window. The
+ * label editor writes each half-typed key into the document ("NH3" on the way to "NH3+"), so nothing
+ * may be read, planned or verified against it, and a write that waited would land over the label.
+ * Nothing is queued: the caller tries again after Enter or Escape (`PluginHost.admitDocumentWrite`).
+ */
+export class LabelEditWriteRefusal extends RequestWriteError {
+  constructor(source: string) { super("busy", labelEditWriteRefusalMessage(source)); }
+}
+
+const LABEL_EDIT_REFUSAL_ENDING = ": finish or cancel the label you are typing, then try again.";
+
+/** "<plugin or Assistant>: finish or cancel the label you are typing, then try again." */
+export function labelEditWriteRefusalMessage(source: string): string {
+  return `${source}${LABEL_EDIT_REFUSAL_ENDING}`;
+}
+
+/** Whether a failure message is a `LabelEditWriteRefusal`'s, for a host that shows it as it is. */
+export function isLabelEditWriteRefusalMessage(message: string): boolean {
+  return message.endsWith(LABEL_EDIT_REFUSAL_ENDING);
 }
 
 export interface RequestObjectRef { pageId: string; objectId: string }
@@ -70,9 +89,7 @@ export interface RequestHistory {
    * Hosts which commit the authored geometry directly can omit this hook. */
   normalize?(document: ChemDraftDocument): ChemDraftDocument;
   checkFinal?(before: ChemDraftDocument, draft: ChemDraftDocument, final: ChemDraftDocument, scope: ReadonlySet<string>): void;
-  /** The host's write gate. With `targets`, it refuses the write if any of them changed between this call
-   *  and the gate running `apply` (`QueuedWriteTargets`). */
-  run<T>(apply: () => T, targets?: QueuedWriteTargets): Promise<T>;
+  run<T>(apply: () => T): Promise<T>;
   /** Check history continuity before preparing and again inside the history guard. */
   check?(): void;
   write(after: ChemDraftDocument, touched: readonly string[],
@@ -90,6 +107,9 @@ export interface BoundRequestWrite {
   selectionPins?: PluginWriteScopePages;
   signal: AbortSignal;
   authorize(): void;
+  /** The host's write admission (`PluginHost.admitDocumentWrite`), checked again where the write
+   * commits: it throws `LabelEditWriteRefusal` if an atom-label edit opened while it was prepared. */
+  admit?(): void;
   enterGestureWait?(): (() => void) | undefined;
   pageSpace?: {
     plan: RequestPageSpaceProvider["plan"];
@@ -365,26 +385,7 @@ export async function commitRequestPatch(binding: BoundRequestWrite, proposal: N
     options.revisions?.check(document, options.preconditions ?? []);
     return document;
   }
-  // Lost authorization, cancellation and stale preconditions refuse before any wait.
-  const queued = read();
-  // Read and verify only once the write gate admits the write: while a drag or an atom-label edit is
-  // open, the document holds that edit's preview or half-typed draft ("NH3" on the way to "NH3+"), and
-  // the write is never verified against a draft. A write whose targets changed while it waited (the
-  // edit committed over them) is refused whole: it was built from them as they were. The host's gate
-  // gets the targets too, so it can also compare them with what the edit began from.
-  const targetIds = queuedWriteTargetIds(proposal.patch);
-  const targetsChanged = snapshotQueuedWriteTargets(queued, targetIds);
-  const finishAdmission = binding.enterGestureWait?.();
-  let before: ChemDraftDocument;
-  try {
-    before = await binding.history.run(() => {
-      const admitted = read();
-      if (targetsChanged(admitted)) throw new RequestWriteError("stale", QUEUED_TARGET_CHANGED);
-      return admitted;
-    }, { read: () => binding.document.read(), objectIds: targetIds });
-  } finally {
-    finishAdmission?.();
-  }
+  const before = read();
   const { prepare, planned, verified, inspectedFinal } = await preflightRequestPatch(before, proposal, binding.selection,
     (...args) => binding.history.verify(...args), binding.signal,
     binding.selectionPins ? { ...options, selectionPins: binding.selectionPins } : options).catch(error => {
@@ -404,6 +405,8 @@ export async function commitRequestPatch(binding: BoundRequestWrite, proposal: N
   const finishWait = binding.enterGestureWait?.();
   return binding.history.run(() => {
     finishWait?.();
+    // The commit point: everything from here to the history write is synchronous.
+    binding.admit?.();
     const live = read();
     const plan = prepare(live);
     if (!equal(planned.insertionRefs, plan.insertionRefs) || !equal([...planned.expected], [...plan.expected]) ||

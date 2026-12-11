@@ -5,9 +5,8 @@ import {
 } from "@chemdraft/plugin-api";
 import { assertLegacyWritePages, beginScopedRepeatUnitCleanup, finishScopedRepeatUnitCleanup, insertionPins, legacyWriteScopePages, withPins,
   pinObject, RequestWriteError, untilAborted, writePatchOps, type PagePin, type PluginHost, type PluginHostAssistant, type PluginHostOptions,
-  type PluginWriteScopePages, type QueuedWriteTargets, type ScopedRepeatUnitCleanup, type SharedAssistantRequestBinding,
-  type AssistantSendCapture } from "@chemdraft/plugin-host";
-import { PluginWriteGateTimeoutError } from "../plugins/applyPluginDocumentPatch";
+  type PluginWriteScopePages, type ScopedRepeatUnitCleanup, type SharedAssistantRequestBinding, type AssistantSendCapture } from "@chemdraft/plugin-host";
+import { PluginWriteGateTimeoutError, type PluginWriteGate } from "../plugins/applyPluginDocumentPatch";
 import { runThumbnail } from "./runThumbnail";
 import { PAGE_GROWTH_UNANSWERED, type AssistantToolContext, type AssistantPageGrowth } from "./AssistantToolContext";
 import type { ShortcutPlatform } from "@chemdraft/shortcut-engine";
@@ -89,8 +88,7 @@ export interface AssistantToolsControllerOptions {
   /** IDs only: capturing Send must not serialize selected molecules. */
   getSelectionIds(): readonly string[];
   captureSelection?(document: ChemDraftDocument): ReturnType<NonNullable<PluginHostOptions["captureSelection"]>>;
-  /** The document window's write gate (`AssistantHistoryPort.runWrite`). */
-  runWrite<T>(apply: () => T, targets?: QueuedWriteTargets): Promise<T>;
+  runWrite: PluginWriteGate["run"];
   readDocument?(tabId: string): ChemDraftDocument | undefined;
   /** Capture the active tab's current document identity; a request never follows its tab into a replacement. */
   captureDocument?(): AssistantDocumentBinding | undefined;
@@ -237,6 +235,7 @@ export class AssistantToolsController implements PluginHostAssistant {
         plugin: this.plugin(plugin),
         signal: abort.signal,
         getDocument: () => request.ended || abort.signal.aborted ? undefined : request.context.getDocument(),
+        admitWrite: () => this.options.host().admitDocumentWrite("Assistant"),
         confirmPageGrowth: async (growth, signal) => {
           this.running(plugin, requestId);
           abort.signal.throwIfAborted();
@@ -269,6 +268,7 @@ export class AssistantToolsController implements PluginHostAssistant {
         write: async (patch, signal, checkPreconditions, expectedSmiles) => {
           this.running(plugin, requestId);
           if (abort.signal.aborted || signal?.aborted) throw new Error("Assistant tool call was canceled.");
+          const plannedDocument = request.context.getDocument()!;
           const growth = approvedGrowth?.growth;
           // Verify the plugin's scoped patch before the host-owned page translation. Consent
           // never widens the assistant's write scope to unrelated page content.
@@ -298,29 +298,6 @@ export class AssistantToolsController implements PluginHostAssistant {
           for (const anchor of placementDependencies(input.input)) dependencies.add(anchor);
           const dependencyContent = (document: ChemDraftDocument) => document.pages.flatMap(page =>
             page.objects.filter(object => dependencies.has(object.id)).map(object => ({ pageId: page.id, object })));
-          // Read the document, and verify the write, only once the write gate admits it: while a drag or an
-          // atom-label edit is open the document holds that edit's preview or half-typed draft, and a write is
-          // never verified against a draft. The gate refuses the write if an object it depends on changed
-          // while it waited (the edit committed over it).
-          const queuedDocument = request.context.getDocument();
-          const queuedContent = queuedDocument && JSON.stringify(dependencyContent(queuedDocument));
-          let plannedDocument: ChemDraftDocument;
-          try {
-            plannedDocument = await this.options.runWrite(() => {
-              this.running(plugin, requestId);
-              if (abort.signal.aborted || signal?.aborted) throw new Error("Assistant tool call was canceled.");
-              const admitted = request.context.getDocument()!;
-              if (queuedContent !== undefined && JSON.stringify(dependencyContent(admitted)) !== queuedContent) {
-                throw new Error("The document changed while the assistant prepared this write; read it again and retry.");
-              }
-              return admitted;
-            }, { read: () => request.context.getDocument(), objectIds: [...dependencies] });
-          } catch (error) {
-            if (error instanceof PluginWriteGateTimeoutError) throw new Error("The drawing is being edited; try again");
-            throw error;
-          }
-          this.running(plugin, requestId);
-          if (abort.signal.aborted || signal?.aborted) throw new Error("Assistant tool call was canceled.");
           const plannedContent = JSON.stringify(dependencyContent(plannedDocument));
           // Send-time ids are bound to their selection page: never resolve one to a same-id object elsewhere.
           assertLegacyWritePages(plannedDocument, patch, request.selectionPages);
@@ -345,6 +322,7 @@ export class AssistantToolsController implements PluginHostAssistant {
                 apply: application => {
                   this.running(plugin, requestId);
                   if (abort.signal.aborted || signal?.aborted) throw new Error("Assistant tool call was canceled.");
+                  application.admit?.(); // The commit point: nothing awaits from here to the history write.
                   const before = request.context.getDocument()!;
                   const touched = writePatchOps(application.patch.patch).flatMap(op => op.op === "addObject" ? [op.object.id] :
                     op.op === "addAnnotation" ? [op.annotation.id] : "objectId" in op ? [op.objectId] : op.op === "setObjectOrder" ? op.objectIds : []);

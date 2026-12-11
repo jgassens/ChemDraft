@@ -1,5 +1,5 @@
 import { adoptDerivedDocument, type ChemDraftDocument } from "@chemdraft/chem-core";
-import { RequestWriteError, type QueuedWriteTargets, type RequestDocument, type RequestHistory } from "@chemdraft/plugin-host";
+import { RequestWriteError, type RequestDocument, type RequestHistory } from "@chemdraft/plugin-host";
 import { assertNormalizedWriteScope, verifyDesktopRequestWrite } from "./normalizedWrite";
 import { normalizeCommittedDocument } from "../../documentWorkflow";
 
@@ -12,7 +12,7 @@ export function selectRequestChanges(document: ChemDraftDocument, ids: ReadonlyS
 }
 
 export interface RequestHistoryPort {
-  run<T>(apply: () => T, targets?: QueuedWriteTargets): Promise<T>;
+  run<T>(apply: () => T): Promise<T>;
   revision?(): object | undefined;
   onEdit(listener: () => void): () => void;
   commit(after: ChemDraftDocument, label: string, amend: boolean,
@@ -32,7 +32,7 @@ export function createRequestHistory(document: RequestDocument, port: RequestHis
   return {
     check,
     checkFinal: assertNormalizedWriteScope,
-    run: (apply, targets) => port.run(apply, targets),
+    run: apply => port.run(apply),
     verify: verifyDesktopRequestWrite,
     normalize: normalizeCommittedDocument,
     write: (after, ids, guard) => {

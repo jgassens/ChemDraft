@@ -192,7 +192,7 @@ describe("request page fit", () => {
     { change: "an in-bounds move followed by Keep Page Size", move: true, keep: true, explicit: false },
     { change: "Keep Page Size at the same revision", move: false, keep: true, explicit: false },
     { change: "Keep Page Size supersedes an explicit decision ID", move: false, keep: true, explicit: true }
-  ])("never reuses an earlier growth approval for a write queued across $change", async ({ move, keep, explicit }) => {
+  ])("refuses queued growth with identical fit geometry after $change", async ({ move, keep, explicit }) => {
     const confirm = vi.fn(async (): Promise<"enlarge" | "keep"> => "keep").mockResolvedValueOnce("enlarge");
     const f = setup([], undefined, { confirm });
     try {
@@ -232,24 +232,10 @@ describe("request page fit", () => {
       const edited = f.pinned();
       f.gesture.active = false;
       f.gate.flush();
-      const result = await pending;
-      const page = () => f.pinned().pages[0]!;
-      if (explicit) {
-        // An explicit decision is bound to its page revision: refused.
-        expect(result).toMatchObject({ ok: false, error: { code: "stale" } });
-        expect(f.pinned()).toBe(edited);
-        expect(f.history).toHaveLength(0);
-        expect(confirm).toHaveBeenCalledTimes(2);
-      } else {
-        // The write is read and planned only once the gate admits it, on the page the edit left. The
-        // approval given before that edit is not reused: the question is asked again (Keep here), and
-        // the page is not enlarged.
-        expect(result).toMatchObject({ ok: true });
-        expect(confirm).toHaveBeenCalledTimes(keep ? 3 : 2);
-        expect(f.history).toHaveLength(1);
-        expect({ width: page().width, height: page().height })
-          .toEqual({ width: edited.pages[0]!.width, height: edited.pages[0]!.height });
-      }
+      expect(await pending).toMatchObject({ ok: false, error: { code: "stale" } });
+      expect(f.pinned()).toBe(edited);
+      expect(f.history).toHaveLength(0);
+      expect(confirm).toHaveBeenCalledTimes(keep ? 2 : 1);
     } finally { await f.finish(); }
   });
 
@@ -257,7 +243,7 @@ describe("request page fit", () => {
     { initialX: 900, editX: -500, addObject: true, change: "translation and size" },
     { initialX: -20, editX: 20, addObject: true, change: "set of moved objects" },
     { initialX: -20, editX: 1500, addObject: false, change: "width alone" }
-  ])("asks about an implicit fit only once a queued write is admitted, on the page an edit that changes the $change left", async ({ initialX, editX, addObject }) => {
+  ])("refuses an implicit fit when a page edit changes the $change", async ({ initialX, editX, addObject }) => {
     const confirm = vi.fn(async () => "enlarge" as const);
     const f = setup([], undefined, { confirm });
     try {
@@ -266,18 +252,16 @@ describe("request page fit", () => {
         op: "addObject", pageId: f.pageId, object: { ...note("overflow"), x: initialX }
       } });
       await vi.waitFor(() => expect(f.gate.pending()).toBe(1));
-      // Nothing is planned or asked while the write waits.
-      expect(confirm).not.toHaveBeenCalled();
+      expect(confirm).toHaveBeenCalledOnce();
       f.edit(doc => applyPatch(doc, addObject
         ? { op: "addObject", pageId: f.pageId, object: { ...note("user"), x: editX } }
         : { op: "updateObject", objectId: "anchor", changes: { x: editX } }));
       const edited = f.pinned();
       f.gesture.active = false;
       f.gate.flush();
-      expect(await pending).toMatchObject({ ok: true });
-      expect(confirm).toHaveBeenCalledOnce();
-      expect(f.history).toHaveLength(1);
-      expect(f.history[0]!.before).toBe(edited);
+      expect(await pending).toMatchObject({ ok: false, error: { code: "stale" } });
+      expect(f.pinned()).toBe(edited);
+      expect(f.history).toHaveLength(0);
     } finally { await f.finish(); }
   });
 

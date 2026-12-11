@@ -1,25 +1,28 @@
 // @vitest-environment jsdom
 /**
- * A plugin write that arrives while the atom-label editor is open waits for the edit to end. Each key
- * writes the half-typed draft into the document ("NH3" on the way to "NH3+"), so a write checked
- * against it was refused for the draft ("RDKit could not verify the structure"). The write now waits,
- * with the usual "finish the current edit" status, and lands after Enter or Escape on the document
- * the edit left, as its own undo entry. A write that updates or removes an object the edit changed is
- * refused whole instead: it was built from the molecule before the edit (or from a draft) and would undo
- * the committed label.
+ * While the atom-label editor is open, each key writes the half-typed draft into the document ("NH3" on
+ * the way to "NH3+"). A write from code the user is not typing into (a plugin's documents.applyPatch, a
+ * request-bound write, an accepted proposal) is therefore refused at once, whole: nothing is queued,
+ * read, verified or planned against the draft, the document and its history are untouched, and the
+ * status line says "<plugin>: finish or cancel the label you are typing, then try again." The same write
+ * issued again after Enter or Escape lands normally. (The assistant's two routes are covered in
+ * assistant/AssistantToolsController.test.ts and assistant/sharedAssistantTools.test.ts.)
  */
 import { act } from "react";
 import { describe, expect, it, vi } from "vitest";
-import type { ChemDraftDocument, MoleculeObject, TextObject } from "@chemdraft/chem-core";
+import type { ChemDraftDocument, MoleculeObject } from "@chemdraft/chem-core";
 import { applyPatches } from "@chemdraft/chem-core";
-import { createPhase4Document, insertNativeSingleBondMolecule, insertNativeTemplateMolecule } from "./documentWorkflow";
-import { PLUGIN_WRITE_TARGET_CHANGED } from "./plugins/applyPluginDocumentPatch";
+import { PluginApiVersion, type PluginCommandContext, type PluginRequestResult } from "@chemdraft/plugin-api";
+import { createPhase4Document, insertNativeSingleBondMolecule, insertNativeTemplateMolecule, selectDocumentObjects } from "./documentWorkflow";
+import { refreshPluginPatchChemistry } from "./plugins/applyPluginDocumentPatch";
 import type { DesktopPluginRuntime } from "./plugins/createPluginRuntime";
+import { ANALYSIS_WINDOW_ACTION_EVENT } from "./plugins/panelBridge";
+import { verifyDesktopRequestWrite } from "./plugins/requestWrites/normalizedWrite";
 import { withSessionHost } from "./testSupport/sessionAssertions";
 import type { SessionHost } from "./testSupport/sessionDrivers";
 
 vi.mock("./rdkitWasmLoader", () => ({ registerRdkitWasmLoader: vi.fn() }));
-const captured = vi.hoisted(() => ({ runtime: undefined as DesktopPluginRuntime | undefined }));
+const captured = vi.hoisted(() => ({ runtime: undefined as DesktopPluginRuntime | undefined, historyChecks: 0 }));
 vi.mock("./plugins/createPluginRuntime", async original => {
   const actual = await original<typeof import("./plugins/createPluginRuntime")>();
   return { ...actual, createPluginRuntime: (options: import("./plugins/createPluginRuntime").DesktopPluginRuntimeOptions) => {
@@ -27,82 +30,109 @@ vi.mock("./plugins/createPluginRuntime", async original => {
     return captured.runtime;
   } };
 });
+// Pass-through spies on the checks a refused write must never reach: the plugin write's and the
+// proposal's chemistry verification, the request write's verifier, and its continuity check (the
+// request's revision check runs right after it, on the same read).
+vi.mock("./plugins/applyPluginDocumentPatch", async original => {
+  const actual = await original<typeof import("./plugins/applyPluginDocumentPatch")>();
+  return { ...actual, refreshPluginPatchChemistry: vi.fn(actual.refreshPluginPatchChemistry) };
+});
+vi.mock("./plugins/requestWrites/normalizedWrite", async original => {
+  const actual = await original<typeof import("./plugins/requestWrites/normalizedWrite")>();
+  return { ...actual, verifyDesktopRequestWrite: vi.fn(actual.verifyDesktopRequestWrite) };
+});
+vi.mock("./plugins/requestWrites/requestHistory", async original => {
+  const actual = await original<typeof import("./plugins/requestWrites/requestHistory")>();
+  return { ...actual, createRequestHistory: (...args: Parameters<typeof actual.createRequestHistory>) => {
+    const history = actual.createRequestHistory(...args);
+    const check = history.check!;
+    return { ...history, check: () => { captured.historyChecks += 1; check(); } };
+  } };
+});
 
-const WRITE_COMMAND = "plugin.labelWaitFixture.charge";
-const WAIT = "Label Wait Fixture: finish the current edit to insert the result";
-const LANDED = "Label Wait Fixture: applied Set a charge";
-const INSERTED = "Label Wait Fixture: inserted text";
-const CAPTION: TextObject = { id: "label_wait_caption", type: "text", x: 600, y: 900, width: 100, height: 20,
-  rotation: 0, style: {}, text: "caption", spans: [] };
+const PLUGIN = "Label Write Fixture";
+const REFUSED = `${PLUGIN}: finish or cancel the label you are typing, then try again.`;
+const DIRECT = "plugin.labelWriteFixture.charge";
+const REQUEST = "plugin.labelWriteFixture.request";
+const PROPOSE = "plugin.labelWriteFixture.propose";
+const PLATFORMS = ["macos", "windows"] as const;
 
-/**
- * The write the plugin makes: one atom's formal charge, on the molecule as the plugin read it (a graph
- * change, checked against the molecule's chemistry), or with no molecule, a caption inserted.
- */
-const write = { molecule: undefined as MoleculeObject | undefined, atomId: "", formalCharge: 0 };
+/** The plugin's charge write: one atom of the molecule, as the plugin reads the document when it runs. */
+const target = { moleculeId: "", atomId: "", formalCharge: 0 };
 
-interface PendingWrite { settled: boolean; receipt: unknown; failure: unknown }
+interface Outcome { settled: boolean; value: unknown; failure: unknown }
 
 function molecules(document: ChemDraftDocument): MoleculeObject[] {
   return document.pages[0]!.objects.filter((object): object is MoleculeObject => object.type === "molecule");
 }
 
 function atomOf(document: ChemDraftDocument, moleculeId: string, atomId: string) {
-  return molecules(document).find(object => object.id === moleculeId)!.atoms.find(atom => atom.id === atomId)!;
+  return molecules(document).find(object => object.id === moleculeId)?.atoms.find(atom => atom.id === atomId);
+}
+
+async function chargePatch(context: PluginCommandContext) {
+  const document = (await context.documents.getActiveDocument())!;
+  const molecule = molecules(document).find(object => object.id === target.moleculeId)!;
+  return { reason: "Set a charge", patch: { op: "updateObject" as const, objectId: molecule.id, changes: {
+    atoms: molecule.atoms.map(atom => atom.id === target.atomId ? { ...atom, formalCharge: target.formalCharge } : atom) } } };
+}
+
+/** The request command's writes, issued one at a time by the test while the request stays open. */
+const requestSteps = { next: [] as ((step: "remove" | "end") => void)[], results: [] as PluginRequestResult<unknown>[] };
+function requestStep(step: "remove" | "end") {
+  const resolve = requestSteps.next.shift();
+  if (!resolve) throw new Error("The request command is not waiting for a step");
+  resolve(step);
 }
 
 function registerWriter(): void {
   act(() => {
     captured.runtime!.registerPlugin({
-      id: "org.chemdraft.test.labelWait", name: "Label Wait Fixture", version: "0.0.1",
-      apiVersion: "^0.1.6", entry: "test:label-wait", permissions: ["document.write"],
-      contributes: { commands: [{ id: WRITE_COMMAND, title: "Set a charge", requiredPermissions: ["document.write"] }] }
+      id: "org.chemdraft.test.labelWrite", name: PLUGIN, version: "0.0.1", apiVersion: `^${PluginApiVersion}`,
+      entry: "test:label-write",
+      permissions: ["document.read", "selection.read", "document.write", "document.proposePatch", "chemistry.compute"],
+      contributes: { commands: [
+        { id: DIRECT, title: "Set a charge" }, { id: REQUEST, title: "Remove the molecule" }, { id: PROPOSE, title: "Propose a charge" }
+      ] }
     }, { commandHandlers: {
-      [WRITE_COMMAND]: context => {
-        const molecule = write.molecule;
-        if (!molecule) {
-          return context.documents.applyPatch!({ reason: "Add a caption",
-            patch: { op: "addObject", pageId: "page_001", object: CAPTION } });
+      [DIRECT]: async context => context.documents.applyPatch!(await chargePatch(context)),
+      [PROPOSE]: async context => context.documents.proposePatch(await chargePatch(context)),
+      [REQUEST]: async context => {
+        const begun = await context.requests!.begin({ label: "Remove the molecule" });
+        if (!begun.ok) throw new Error(begun.error.message);
+        const { requestId } = begun.value;
+        for (;;) {
+          const step = await new Promise<"remove" | "end">(resolve => { requestSteps.next.push(resolve); });
+          if (step === "end") break;
+          requestSteps.results.push(await context.documents.applyRequestPatch!({ requestId,
+            patch: { op: "removeObject", objectId: target.moleculeId } }));
         }
-        return context.documents.applyPatch!({ reason: "Set a charge", patch: { op: "updateObject", objectId: molecule.id,
-          changes: { atoms: molecule.atoms.map(atom => atom.id === write.atomId ? { ...atom, formalCharge: write.formalCharge } : atom) } } });
+        await context.requests!.end({ requestId });
       }
     } });
   });
 }
 
-async function startWrite(): Promise<PendingWrite> {
-  const pending: PendingWrite = { settled: false, receipt: undefined, failure: undefined };
+async function run(commandId: string): Promise<Outcome> {
+  const outcome: Outcome = { settled: false, value: undefined, failure: undefined };
   await act(async () => {
-    void captured.runtime!.host.invokeCommand(WRITE_COMMAND).then(receipt => {
-      pending.receipt = receipt;
-      pending.settled = true;
+    void captured.runtime!.host.invokeCommand(commandId).then(value => {
+      outcome.value = value;
+      outcome.settled = true;
     }, error => {
-      pending.failure = error;
-      pending.settled = true;
+      outcome.failure = error;
+      outcome.settled = true;
     });
   });
-  return pending;
+  return outcome;
 }
 
-/** Waits on the condition itself, bounded, letting React and the gate's timers run in between. */
+/** Waits on the condition itself, bounded, letting React and the write's promises run in between. */
 async function waitFor(condition: () => boolean, label: string) {
   await vi.waitFor(async () => {
     await act(async () => { await Promise.resolve(); });
     if (!condition()) throw new Error(`Still waiting for ${label}`);
   }, { timeout: 20_000, interval: 10 });
-}
-
-/**
- * The write has reached the gate (its "finish the current edit" status is up) and is held there: a
- * release makes the gate check again, and with the editor still open it still waits.
- */
-async function expectHeld(host: SessionHost, pending: PendingWrite) {
-  await waitFor(() => host.status() === WAIT || pending.settled, "the write to reach the gate");
-  await act(async () => { window.dispatchEvent(new Event("keyup")); await Promise.resolve(); });
-  expect(pending.settled).toBe(false);
-  expect(host.status()).toBe(WAIT);
-  expect(editorElement(host)).not.toBeNull();
 }
 
 const editorElement = (host: SessionHost) => host.container.querySelector<HTMLInputElement>('[data-atom-label-editor="true"]');
@@ -121,127 +151,144 @@ async function typeLabel(host: SessionHost, text: string) {
   });
 }
 
-function failureMessage(pending: PendingWrite): string {
-  const failure = pending.failure ?? (pending.receipt as { error?: unknown } | undefined)?.error;
-  return failure instanceof Error ? failure.message : String((failure as { message?: string } | undefined)?.message ?? failure);
+function failureMessage(outcome: Outcome): string {
+  return outcome.failure instanceof Error ? outcome.failure.message : String(outcome.failure);
 }
 
-describe.each(["macos", "windows"] as const)("a plugin write while the atom-label editor is open (%s)", platform => {
+function resetSpies() {
+  vi.mocked(refreshPluginPatchChemistry).mockClear();
+  vi.mocked(verifyDesktopRequestWrite).mockClear();
+  captured.historyChecks = 0;
+}
 
-  it("waits while the editor is open, then lands after Escape when the molecule it updates is unchanged", async () => {
-    const document = insertNativeSingleBondMolecule(createPhase4Document("Label wait"), { x: 300, y: 300 });
-    await withSessionHost({ document, platform, nativePalette: false }, async host => {
+function ethane(selected = false): ChemDraftDocument {
+  const document = insertNativeSingleBondMolecule(createPhase4Document("Label write"), { x: 300, y: 300 });
+  const [molecule] = molecules(document);
+  return selected ? selectDocumentObjects(document, document.pages[0]!.id, [molecule!.id]) : document;
+}
+
+describe.each(PLATFORMS)("a write while the atom-label editor is open (%s)", platform => {
+
+  it.each(["Escape", "Enter"] as const)("refuses a plugin's documents.applyPatch at once; issued again after %s, it lands", async finish => {
+    await withSessionHost({ document: ethane(), platform, nativePalette: false }, async host => {
       registerWriter();
-      const [ethane] = molecules(host.document());
-      const [edited, other] = ethane!.atoms;
-      // The plugin read the molecule before the editor opened; its write charges the other carbon.
-      Object.assign(write, { molecule: ethane, atomId: other!.id, formalCharge: -1 });
-      await openLabelEditor(host, ethane!, 51);
-      const opened = host.document();
-
-      const pending = await startWrite();
-      await expectHeld(host, pending);
-      expect(host.document()).toBe(opened);
-
-      await host.key("Escape", { code: "Escape" });
-      expect(editorElement(host)).toBeNull();
-      await waitFor(() => pending.settled, "the plugin write");
-      expect(pending.failure).toBeUndefined();
-      expect(pending.receipt).toMatchObject({ applied: true });
-      expect(host.status()).toBe(LANDED);
-      expect(atomOf(host.document(), ethane!.id, edited!.id)).toMatchObject({ element: "C", formalCharge: 0 });
-      expect(atomOf(host.document(), ethane!.id, other!.id)).toMatchObject({ element: "C", formalCharge: -1 });
-      await host.command("edit.undo");
-      expect(atomOf(host.document(), ethane!.id, other!.id).formalCharge).toBe(0);
-    });
-  }, 60000);
-
-  it("waits until Enter commits the label, then lands on the committed document as its own undo entry", async () => {
-    const document = insertNativeSingleBondMolecule(createPhase4Document("Label wait"), { x: 300, y: 300 });
-    await withSessionHost({ document, platform, nativePalette: false }, async host => {
-      registerWriter();
-      const [labelled] = molecules(host.document());
-      expect(host.document().pages[0]!.id).toBe("page_001");
-      Object.assign(write, { molecule: undefined, atomId: "", formalCharge: 0 });
-      await openLabelEditor(host, labelled!, 52);
+      const [molecule] = molecules(host.document());
+      const [edited, other] = molecule!.atoms;
+      Object.assign(target, { moleculeId: molecule!.id, atomId: other!.id, formalCharge: -1 });
+      await openLabelEditor(host, molecule!, 51);
       await typeLabel(host, "NH3");
       const drafted = host.document();
+      const undoable = host.canUndo();
+      resetSpies();
 
-      const pending = await startWrite();
-      await expectHeld(host, pending);
+      const refused = await run(DIRECT);
+      await waitFor(() => refused.settled, "the refusal");
+      expect(failureMessage(refused)).toBe(REFUSED);
+      expect(host.status()).toBe(REFUSED);
       expect(host.document()).toBe(drafted);
+      expect(host.canUndo()).toBe(undoable);
+      expect(editorElement(host)).not.toBeNull();
+      expect(refreshPluginPatchChemistry).not.toHaveBeenCalled();
 
-      // The rest of the label, then Enter.
-      await typeLabel(host, "NH3+");
-      await host.key("Enter", { code: "Enter" });
+      if (finish === "Enter") await typeLabel(host, "NH3+");
+      await host.key(finish, { code: finish });
       expect(editorElement(host)).toBeNull();
-      await waitFor(() => pending.settled, "the plugin write");
-      expect(pending.failure).toBeUndefined();
-      expect(pending.receipt).toEqual({ applied: true, objectIds: [CAPTION.id] });
-      expect(host.status()).toBe(INSERTED);
-      const committedAtom = atomOf(host.document(), labelled!.id, labelled!.atoms[0]!.id);
-      expect(committedAtom).toMatchObject({ element: "NH3", formalCharge: 1, labelLiteral: true });
-      const caption = () => host.document().pages[0]!.objects.find(object => object.id === CAPTION.id);
-      expect(caption()).toBeDefined();
-      // Two entries: the write on top of the label.
+      const label = finish === "Enter" ? { element: "NH3", formalCharge: 1 } : { element: "C", formalCharge: 0 };
+      expect(atomOf(host.document(), molecule!.id, edited!.id)).toMatchObject(label);
+
+      const landed = await run(DIRECT);
+      await waitFor(() => landed.settled, "the plugin write");
+      expect(landed.failure).toBeUndefined();
+      expect(landed.value).toMatchObject({ applied: true });
+      expect(host.status()).toBe(`${PLUGIN}: applied Set a charge`);
+      expect(atomOf(host.document(), molecule!.id, other!.id)).toMatchObject({ element: "C", formalCharge: -1 });
+      expect(atomOf(host.document(), molecule!.id, edited!.id)).toMatchObject(label);
+      // Its own undo entry, on top of the label.
       await host.command("edit.undo");
-      expect(caption()).toBeUndefined();
-      expect(atomOf(host.document(), labelled!.id, labelled!.atoms[0]!.id)).toMatchObject({ element: "NH3", formalCharge: 1 });
-      await host.command("edit.undo");
-      expect(atomOf(host.document(), labelled!.id, labelled!.atoms[0]!.id)).toMatchObject({ element: "C", formalCharge: 0 });
+      expect(atomOf(host.document(), molecule!.id, other!.id)?.formalCharge).toBe(0);
+      expect(atomOf(host.document(), molecule!.id, edited!.id)).toMatchObject(label);
     });
   }, 60000);
 
-  // The plugin's update carries the molecule as it read it, before the edit: its `atoms` would put the
-  // committed NH3+ back to a neutral C. Queued at "NH3" or at the finished "NH3+" (whose commit can
-  // equal the last draft), the write is refused whole once Enter commits, and the label stays.
-  it.each(["NH3", "NH3+"])("refuses a queued update to the neighboring carbon once Enter commits NH3+ (queued at %s)", async queuedAt => {
-    const document = insertNativeSingleBondMolecule(createPhase4Document("Label wait"), { x: 300, y: 300 });
-    await withSessionHost({ document, platform, nativePalette: false }, async host => {
+  it("refuses a request removal issued at NH3+ before Enter, never verified; issued again after Enter, it lands", async () => {
+    await withSessionHost({ document: ethane(true), platform, nativePalette: false }, async host => {
       registerWriter();
-      const [ethane] = molecules(host.document());
-      const [edited, neighbor] = ethane!.atoms;
-      Object.assign(write, { molecule: ethane, atomId: neighbor!.id, formalCharge: -1 });
-      await openLabelEditor(host, ethane!, 53);
-      await typeLabel(host, queuedAt);
-
-      const pending = await startWrite();
-      await expectHeld(host, pending);
-
+      const [molecule] = molecules(host.document());
+      const edited = molecule!.atoms[0]!;
+      Object.assign(target, { moleculeId: molecule!.id, atomId: edited.id, formalCharge: 0 });
+      requestSteps.results = [];
+      // The request begins with the molecule selected (its Send scope), then the user types a label.
+      const command = await run(REQUEST);
+      await waitFor(() => requestSteps.next.length === 1, "the request to begin");
+      await openLabelEditor(host, molecule!, 52);
       await typeLabel(host, "NH3+");
+      const drafted = host.document();
+      const undoable = host.canUndo();
+      resetSpies();
+
+      await act(async () => { requestStep("remove"); });
+      await waitFor(() => requestSteps.results.length === 1, "the refusal");
+      expect(requestSteps.results[0]).toEqual({ ok: false, error: expect.objectContaining({ code: "busy", message: REFUSED }) });
+      expect(host.status()).toBe(REFUSED);
+      expect(host.document()).toBe(drafted);
+      expect(host.canUndo()).toBe(undoable);
+      expect(verifyDesktopRequestWrite).not.toHaveBeenCalled();
+      expect(captured.historyChecks).toBe(0);
+
+      // Enter commits the label; the refused removal was never queued, so the molecule stays.
       await host.key("Enter", { code: "Enter" });
       expect(editorElement(host)).toBeNull();
-      await waitFor(() => pending.settled, "the plugin write");
-      expect(failureMessage(pending)).toContain(PLUGIN_WRITE_TARGET_CHANGED);
-      expect(host.status()).toBe(`Label Wait Fixture: ${PLUGIN_WRITE_TARGET_CHANGED}`);
-      expect(atomOf(host.document(), ethane!.id, edited!.id)).toMatchObject({ element: "NH3", formalCharge: 1, labelLiteral: true });
-      expect(atomOf(host.document(), ethane!.id, neighbor!.id)).toMatchObject({ element: "C", formalCharge: 0 });
-      // Nothing was written: one undo entry, the label's.
+      expect(atomOf(host.document(), molecule!.id, edited.id)).toMatchObject({ element: "NH3", formalCharge: 1, labelLiteral: true });
+      await waitFor(() => requestSteps.next.length === 1, "the request to wait for its next step");
+      expect(atomOf(host.document(), molecule!.id, edited.id)).toMatchObject({ element: "NH3", formalCharge: 1 });
+
+      await act(async () => { requestStep("remove"); });
+      await waitFor(() => requestSteps.results.length === 2, "the removal");
+      expect(requestSteps.results[1]).toMatchObject({ ok: true });
+      expect(verifyDesktopRequestWrite).toHaveBeenCalledOnce();
+      expect(molecules(host.document())).toEqual([]);
+      await waitFor(() => requestSteps.next.length === 1, "the request to wait for its end");
+      await act(async () => { requestStep("end"); });
+      await waitFor(() => command.settled, "the request command");
+      expect(command.failure).toBeUndefined();
       await host.command("edit.undo");
-      expect(atomOf(host.document(), ethane!.id, edited!.id)).toMatchObject({ element: "C", formalCharge: 0 });
-      expect(host.canUndo()).toBe(false);
+      expect(atomOf(host.document(), molecule!.id, edited.id)).toMatchObject({ element: "NH3", formalCharge: 1 });
     });
   }, 60000);
 
-  // The write may have been built from the draft the plugin read while the editor was open, so it is
-  // refused over the restored molecule too, never landed with that draft's atoms.
-  it("refuses a queued update to the edited molecule after Escape restores it", async () => {
-    const document = insertNativeSingleBondMolecule(createPhase4Document("Label wait"), { x: 300, y: 300 });
-    await withSessionHost({ document, platform, nativePalette: false }, async host => {
+  it("refuses accepting a proposal while a label is typed and keeps it pending; accepted after Escape, it lands", async () => {
+    await withSessionHost({ document: ethane(), platform, nativePalette: false }, async host => {
       registerWriter();
-      const [ethane] = molecules(host.document());
-      const [edited, neighbor] = ethane!.atoms;
-      Object.assign(write, { molecule: ethane, atomId: neighbor!.id, formalCharge: -1 });
-      await openLabelEditor(host, ethane!, 54);
+      const [molecule] = molecules(host.document());
+      const [edited, other] = molecule!.atoms;
+      Object.assign(target, { moleculeId: molecule!.id, atomId: other!.id, formalCharge: -1 });
+      const proposed = await run(PROPOSE);
+      await waitFor(() => proposed.settled, "the proposal");
+      const proposalId = (proposed.value as { id: string }).id;
+      const accept = async () => act(async () => {
+        window.dispatchEvent(new CustomEvent(ANALYSIS_WINDOW_ACTION_EVENT, { detail: { kind: "acceptPluginProposal", proposalId } }));
+      });
+      const pending = () => captured.runtime!.host.listProposedPatches("pending").map(proposal => proposal.id);
+      await openLabelEditor(host, molecule!, 53);
       await typeLabel(host, "NH3");
-      const pending = await startWrite();
-      await expectHeld(host, pending);
+      const drafted = host.document();
+      const undoable = host.canUndo();
+      resetSpies();
+
+      await accept();
+      await waitFor(() => host.status() === REFUSED, "the refusal");
+      expect(host.document()).toBe(drafted);
+      expect(host.canUndo()).toBe(undoable);
+      expect(editorElement(host)).not.toBeNull();
+      expect(refreshPluginPatchChemistry).not.toHaveBeenCalled();
+      expect(pending()).toEqual([proposalId]);
 
       await host.key("Escape", { code: "Escape" });
-      await waitFor(() => pending.settled, "the plugin write");
-      expect(failureMessage(pending)).toContain(PLUGIN_WRITE_TARGET_CHANGED);
-      expect(atomOf(host.document(), ethane!.id, edited!.id)).toMatchObject({ element: "C", formalCharge: 0 });
-      expect(atomOf(host.document(), ethane!.id, neighbor!.id)).toMatchObject({ element: "C", formalCharge: 0 });
+      expect(editorElement(host)).toBeNull();
+      await accept();
+      await waitFor(() => atomOf(host.document(), molecule!.id, other!.id)?.formalCharge === -1, "the accepted proposal");
+      expect(atomOf(host.document(), molecule!.id, edited!.id)).toMatchObject({ element: "C", formalCharge: 0 });
+      expect(pending()).toEqual([]);
     });
   }, 60000);
 

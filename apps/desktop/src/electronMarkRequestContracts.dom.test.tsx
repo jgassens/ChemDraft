@@ -12,9 +12,8 @@
 //   session and calls, through that session's `tools/call` bridge, a tool a second plugin contributes
 //   with `document.write`; that handler applies the same text style patch to `t` through its bound
 //   document API.
-// Both pass the gesture gate once to be admitted (the write reads the document only then, never an
-// open edit's draft), then run `verifyDesktopRequestWrite`, then pass the gate again with
-// `assertNormalizedWriteScope` as `history.checkFinal` inside it, before the write is installed. Pass-through spies record both calls
+// Both run `verifyDesktopRequestWrite` before the gesture gate and `assertNormalizedWriteScope` as
+// `history.checkFinal` inside it, before the write is installed. Pass-through spies record both calls
 // and the gate's entry and exit; they change no behavior. jsdom has no native MCP session host, so the
 // window's plugin runtime is given an in-test engine that records each session's listener and answers.
 //
@@ -236,13 +235,10 @@ const NEUTRAL_ETHANE = {
 } as const;
 interface HistoryFlags { readonly canUndo: string | null; readonly canRedo: string | null }
 const NO_HISTORY: HistoryFlags = { canUndo: "false", canRedo: "false" };
-/**
- * The order of one accepted request write: the gate admits it (it reads the document only then), it is
- * verified, then the gate again, inside which the final re-check runs.
- */
-const ACCEPTED_EVENTS = ["gate:enter", "gate:exit", "verify:start", "verify:end", "gate:enter", "checkFinal", "gate:exit"] as const;
-/** A refusal by the shared verifier, after admission: it never reaches the commit gate or the final re-check. */
-const REFUSED_EVENTS = ["gate:enter", "gate:exit", "verify:start", "verify:refused"] as const;
+/** The order of one accepted request write: verify, then the gate, inside which the final re-check runs. */
+const ACCEPTED_EVENTS = ["verify:start", "verify:end", "gate:enter", "checkFinal", "gate:exit"] as const;
+/** A refusal by the shared verifier: it never reaches the gate or the final re-check. */
+const REFUSED_EVENTS = ["verify:start", "verify:refused"] as const;
 /** The checks this suite runs on these rows (the accepted rows and the refusal control). */
 const SUITE_CHECKS: readonly ElectronMarkCheck[] = ["commit-guard", "owners", "live-links", "literal-sums", "base-charge",
   "identity", "refusal-message", "unchanged-history"];
@@ -761,7 +757,7 @@ const ACCEPTED_CHECKS: readonly AcceptedCheck[] = [
     check: ({ result }) => { expect(result.kind).toBe("edit"); }
   },
   {
-    name: "the gate admits the write before the shared verification, and the final scope re-check runs inside the commit gate",
+    name: "the shared verification resolves before the gesture gate, and the final scope re-check runs inside it",
     check: ({ observation }) => { expect([...observation.events]).toStrictEqual([...ACCEPTED_EVENTS]); }
   },
   {
@@ -979,7 +975,7 @@ describe.each(PLATFORMS)("request-bound electron-mark producers, mounted (%s)", 
         expect(ownerTriples(normalized).get(markKey(pageId, "plus"))).toStrictEqual({ owner: ownerTriple(pageId, "B", "b0"), link: null });
       });
 
-      it(`${label} | shared verification ran once on the Send scope {t} and refused before the commit gate`, () => {
+      it(`${label} | shared verification ran once on the Send scope {t} and refused before the gesture gate`, () => {
         const { observation } = seen();
         expect(observation.verifyCalls).toHaveLength(1);
         expect([...observation.verifyCalls[0]!.scope]).toStrictEqual([TEXT_ID]);
