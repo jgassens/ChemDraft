@@ -74,7 +74,10 @@ writes `Ar` and the warning names the text that was not read. On import,
 `cdxml.atom_label_text_not_read` names such a node and the text it did not import, whatever its
 `Element`: `Ph` on `Element="8"` (oxygen), on an isotopic node (`Element="Pr" Isotope="141"`), or on
 a node whose `Element` names no element (`1x`, `+6`), which imports as the unknown atom `*`. Text that
-only draws the element (`OH` on oxygen, `141Pr`) loses nothing and is not named. A node inside an
+only draws the atom the node imports as, its isotope, charge and hydrogens as the import reads them
+included (`OH` on an oxygen with one hydrogen, `141Pr` on praseodymium-141, `Na+` on sodium with
+`Charge="1"`), loses nothing and is not named; element text that disagrees with the imported atom
+(`13CH3` on an ordinary carbon, `Na+` on a neutral sodium) is named. A node inside an
 expanded abbreviation is not named: the abbreviation's stored source keeps its text, and a CDXML save
 writes it back. A numeric `Element` is written to CDX as the import reads it: an atomic number, or,
 for a spelling the import reads as no element (`+6`, `6.0`, `-6`), the unknown atom `*`, which
