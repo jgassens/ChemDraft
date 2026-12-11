@@ -563,6 +563,7 @@ import {
   createMechanismArrowBetween,
   type MechanismArrowEndpoint,
   normalizeCommittedDocument,
+  documentContentMatchesExceptSelection,
   committedElectronMarkAtoms,
   committedNormalForm,
   applyDocumentObjectProjectedPlaneTilt,
@@ -2116,6 +2117,7 @@ export function MainWindow({
   const documentTabListRef = useRef<DocumentTabListHandle>(null);
   const documentTabsRef = useRef(documentTabs);
   documentTabsRef.current = documentTabs;
+  const preservedOpenDocumentsRef = useRef(new Map<string, ChemDraftDocument>());
   const pluginRuntimeRef = useRef<DesktopPluginRuntime | undefined>(undefined);
   const dialogCoordinatorRef = useRef<DialogCoordinator | undefined>(undefined);
   const tourActionRef = useRef<(action: TourAction) => Promise<void>>(async () => {});
@@ -3539,9 +3541,11 @@ export function MainWindow({
     // Legacy assistant requests are bound to the tab's document too: cancel them, never retarget them.
     pluginRuntimeRef.current?.assistant.cancelForReplacedDocument(tabId);
     invalidateRequestDocument(tabId);
-    installDocumentHistory(createDocumentHistory(normalizeCommittedDocument(
+    const installedDocument = normalizeCommittedDocument(
       admitParsedDocument(nextDocument), { preserveElectronMarks: true }
-    )));
+    );
+    preservedOpenDocumentsRef.current.set(tabId, installedDocument);
+    installDocumentHistory(createDocumentHistory(installedDocument));
     fileStateRef.current = nextFileState;
     setFileState(nextFileState);
     tabWarningsRef.current = undefined;
@@ -3565,7 +3569,12 @@ export function MainWindow({
         : nextDocumentOrUpdate;
       if (nextDocument === currentHistory.present) return currentHistory;
 
-      const present = normalizeCommittedDocument(nextDocument);
+      const tabId = activeDocumentTabIdRef.current;
+      const preserved = preservedOpenDocumentsRef.current.get(tabId);
+      const selectionOnly = preserved !== undefined &&
+        documentContentMatchesExceptSelection(preserved, nextDocument);
+      const present = preserved === nextDocument || selectionOnly
+        ? nextDocument : normalizeCommittedDocument(nextDocument);
       // Still the same entry: it keeps the present's label, marked as carried over unless replaced.
       const replacement = labelReplacement?.(present);
       const undoLabel = replacement ?? documentUndoLabelsRef.current.get(currentHistory.present);
@@ -10467,6 +10476,7 @@ export function MainWindow({
     void dialogCoordinatorRef.current?.closeTab(id);
     importedPageFitGateRef.current.dismiss(id);
     documentTabSnapshotsRef.current.delete(id);
+    preservedOpenDocumentsRef.current.delete(id);
     cleanUpRunsRef.current.delete(id);
     savedDocumentsRef.current.delete(id);
     savedOnceTabsRef.current.delete(id);
@@ -11315,16 +11325,18 @@ export function MainWindow({
               if (session.nativeDocumentVersions && resolved.source !== "external-cdxml") {
                 resolved.document = { ...resolved.document, ...session.nativeDocumentVersions };
               }
-              const history = createDocumentHistory(normalizeCommittedDocument(
+              const id = crypto.randomUUID();
+              const installedDocument = normalizeCommittedDocument(
                 admitParsedDocument(resolved.document), { preserveElectronMarks: true }
-              ));
+              );
+              const history = createDocumentHistory(installedDocument);
               const reports = restoreSessionWarningReports(session, {
                 displayName: session.displayName,
                 sourceLabel: restoredSessionTabSourceLabel(resolved.source, resolved.statusSourceLabel) ??
                   openSourceLabel(resolved.source, resolved.statusSourceLabel),
                 warnings: installedWarnings
               });
-              restored.push({ session, opened, resolved, history, reports, candidateIndex, id: crypto.randomUUID() });
+              restored.push({ session, opened, resolved, history, reports, candidateIndex, id });
             } catch {
               skipped.push(rawTab);
             }
@@ -11359,10 +11371,12 @@ export function MainWindow({
           } else {
             pluginRuntimeRef.current?.assistant.cancelForReplacedDocument(activeDocumentTabIdRef.current);
             invalidateRequestDocument(activeDocumentTabIdRef.current);
+            preservedOpenDocumentsRef.current.delete(activeDocumentTabIdRef.current);
             documentTabSnapshotsRef.current.clear();
             nonPristineTabsRef.current.clear();
           }
           for (const { id, session, opened, resolved, history, reports } of restored) {
+            preservedOpenDocumentsRef.current.set(id, history.present);
             if (session.pristine !== true || session.path || session.dirty || !session.blank) nonPristineTabsRef.current.add(id);
             const savePathNotice = restoredSavePathNotice(session);
             documentTabSnapshotsRef.current.set(id, {
