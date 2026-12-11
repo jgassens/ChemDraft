@@ -3903,8 +3903,12 @@ fn close_toolset_window(
     // decides both the position saved and whether a reopen starts from it, even if the pin
     // expires while the close runs.
     let now = std::time::Instant::now();
-    let pinned = window.as_ref().is_some_and(|window| {
-        palette_map_pin::with_pins(|pins| pins.target(window.label(), now)).is_some()
+    // `late_clamp`: no live pin, but a held late clamp (palette_map_pin::MovedDecision::LateClamp).
+    let (pinned, late_clamp) = window.as_ref().map_or((false, false), |window| {
+        palette_map_pin::with_pins(|pins| {
+            let pinned = pins.keeps_position(window.label(), now);
+            (pinned, pinned && pins.target(window.label(), now).is_none())
+        })
     });
     let mut closed_at = None;
     if let Some(window) = window.as_ref().filter(|_| !fitted) {
@@ -3914,9 +3918,21 @@ fn close_toolset_window(
         // A palette closed this way and reopened starts from that pin too, not from the clamp
         // its hidden window may still sit at (palette_map_pin::MapPins::take_closed_pin).
         let native = webview.window();
-        let position = visible_toolset_physical_position(&native).and_then(|live| {
-            palette_position_to_keep_at(&native, Some((live.x, live.y)), pinned, now)
-        });
+        // Visibility and transient state are read once: only a shown palette reads its position.
+        let position = if toolset_frame_is_shown(&native) {
+            match native.outer_position() {
+                Ok(live) => {
+                    palette_position_to_keep_at(&native, Some((live.x, live.y)), pinned, now)
+                }
+                // A shown palette holding a late clamp whose position cannot be read keeps its
+                // saved overhang, and a reopen starts from it: the unread frame may well be the
+                // clamp.
+                Err(_) if late_clamp => palette_position_to_keep_at(&native, None, pinned, now),
+                Err(_) => None,
+            }
+        } else {
+            None
+        };
         closed_at = position;
         if let Some((x, y)) = position {
             let position = tauri::PhysicalPosition::new(x, y);
@@ -13586,6 +13602,12 @@ fn visible_toolset_physical_position<R: Runtime>(
     window.outer_position().ok()
 }
 
+/// Whether a toolset's frame is visible and not transient ([`toolset_frame_is_transient`]): the
+/// frame [`visible_toolset_physical_position`] reads, whether or not the read then succeeds.
+fn toolset_frame_is_shown<R: Runtime>(window: &tauri::Window<R>) -> bool {
+    window.is_visible().unwrap_or(false) && !toolset_frame_is_transient(window.app_handle(), window)
+}
+
 /// Whether restoring utilities after a dialog runs the full-frame fit on a toolset window.
 /// Resizable inspectors always do, as they did before palettes got the grip-rail-only test; a
 /// palette does only when ChemDraft fitted its frame earlier or its grip rail can no longer be
@@ -13702,7 +13724,7 @@ fn palette_position_to_keep<R: Runtime>(
     live: Option<(i32, i32)>,
 ) -> Option<(i32, i32)> {
     let now = std::time::Instant::now();
-    let pinned = palette_map_pin::with_pins(|pins| pins.target(window.label(), now)).is_some();
+    let pinned = palette_map_pin::with_pins(|pins| pins.keeps_position(window.label(), now));
     palette_position_to_keep_at(window, live, pinned, now)
 }
 
@@ -13883,40 +13905,59 @@ fn pin_palette_for_map<R: Runtime>(
 /// map's (palette_map_pin::MapPins::mark_dialog_restore); a grip-rail drag ends it first. A pin whose title strip can no longer be grabbed on the current
 /// monitors is dropped rather than restored, so the usual handling keeps the palette reachable.
 /// Unpinned palettes, and every palette off Linux X11, report false.
+///
+/// After the hold, a Moved event at the predicted clamp of a pin that expired by itself is a late
+/// clamp (palette_map_pin::MovedDecision::LateClamp): it reports true, so the position is not
+/// saved, but the palette is not moved back; later reports of that same clamp are not saved
+/// either. Any other Moved event after the expiry is handled as usual, and logged.
 fn palette_moved_by_map<R: Runtime>(window: &tauri::Window<R>) -> bool {
     let label = window.label();
     let now = std::time::Instant::now();
-    if palette_map_pin::with_pins(|pins| pins.target(label, now)).is_none() {
-        // A Moved event just after a pin expired by itself is handled as usual and may be saved:
-        // log it, so a window manager placement that came too late shows in the log. Only Linux
-        // X11 pins palettes.
-        let expired = if cfg!(target_os = "linux") && palette_frame_log_enabled() {
-            palette_map_pin::with_pins(|pins| pins.expired_pin(label, now))
-        } else {
-            None
-        };
-        if let Some((pin, ago)) = expired {
-            let moved =
-                visible_toolset_physical_position(window).map(|position| (position.x, position.y));
-            palette_frame_log(format_args!(
-                "map label={label} path=after-pin-expired moved={moved:?} pin={pin:?} \
-                 expired-ago={ago:?} handled-as-usual"
-            ));
-        }
+    let pinned = palette_map_pin::with_pins(|pins| pins.target(label, now)).is_some();
+    // With no live pin, a pin that expired by itself (or a late clamp it holds) is the only reason
+    // to judge the event. Only Linux X11 pins palettes, so elsewhere this is `None`.
+    let expired = if pinned {
+        None
+    } else {
+        palette_map_pin::with_pins(|pins| pins.expired_pin(label, now))
+    };
+    if !pinned && expired.is_none() {
         return false;
     }
     let Some(position) = visible_toolset_physical_position(window) else {
         return false;
     };
     let position = (position.x, position.y);
-    let Some(frame) = PalettePinFrame::read(window) else {
-        return false;
+    let decision = match PalettePinFrame::read(window) {
+        Some(frame) => frame.judge(|layout| {
+            palette_map_pin::with_pins(|pins| pins.moved(label, position, layout, now))
+        }),
+        None if pinned => return false,
+        // Only a late clamp already held is judged without a frame, by its coordinates alone.
+        None => palette_map_pin::with_pins(|pins| pins.moved_without_frame(label, position, now)),
     };
-    let decision = frame.judge(|layout| {
-        palette_map_pin::with_pins(|pins| pins.moved(label, position, layout, now))
-    });
     match decision {
-        palette_map_pin::MovedDecision::Unpinned => false,
+        palette_map_pin::MovedDecision::Unpinned => {
+            // A Moved event just after a pin expired by itself that is not its late clamp is
+            // handled as usual and may be saved: log it, so a window manager placement that was
+            // not recognized shows in the log.
+            if let Some((pin, ago)) = expired {
+                palette_frame_log(format_args!(
+                    "map label={label} path=after-pin-expired moved={position:?} pin={pin:?} \
+                     expired-ago={ago:?} handled-as-usual"
+                ));
+            }
+            false
+        }
+        palette_map_pin::MovedDecision::LateClamp(pin) => {
+            if let Some((_, ago)) = expired {
+                palette_frame_log(format_args!(
+                    "map label={label} path=after-pin-expired moved={position:?} pin={pin:?} \
+                     expired-ago={ago:?} not-saved late-clamp"
+                ));
+            }
+            true
+        }
         palette_map_pin::MovedDecision::AtPin => {
             palette_frame_log(format_args!(
                 "map label={label} path=window-manager at={position:?} at-pin"
