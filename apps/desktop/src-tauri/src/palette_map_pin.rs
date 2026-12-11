@@ -466,7 +466,7 @@ impl MapPins {
     /// changes nothing); a reopen of the same hidden window then starts from `kept`
     /// ([`Self::reopen_position`]). `None` leaves no record. When `kept` is the pin's target, the
     /// record keeps every frame size the target had, so the clamp of the frame it was mapped with
-    /// is still recognised after a content fit has resized it. With no live pin but a held late
+    /// is still recognized after a content fit has resized it. With no live pin but a held late
     /// clamp, a record is kept only when `kept` is exactly the expired target (what
     /// [`Self::position_to_keep`] returns when it keeps it), with the held clamp and the frame sizes
     /// that predicted it; any other `kept` leaves no record.
@@ -2163,6 +2163,59 @@ mod tests {
             MovedDecision::Unpinned
         );
         assert_ended(&mut pins, t);
+    }
+
+    #[test]
+    fn a_palette_closed_at_a_held_clamp_reopens_at_its_target_in_a_changed_work_area() {
+        let now = Instant::now();
+        let fitted = Layout {
+            size: (1200, 80),
+            ..vm()
+        };
+        // The work area grew 10 px: (369, 315) is no longer the target, nor the clamp of the
+        // 1311-px frame (379, 315), and the 1200-px frame fits. Only the held clamp recognizes it.
+        let wider = [WorkArea {
+            width: 1690,
+            ..SCREEN[0]
+        }];
+        let wider_fitted = Layout {
+            work_areas: &wider,
+            ..fitted
+        };
+        let mut pins = MapPins::default();
+        pins.pin(MAIN, (450, 315), None, now);
+        let t = now + PIN_DURATION + Duration::from_secs(1);
+        assert_eq!(
+            pins.moved(MAIN, (369, 315), &vm(), t),
+            MovedDecision::LateClamp((450, 315))
+        );
+        let kept = pins.position_to_keep(MAIN, Some((369, 315)), Some(&fitted), t);
+        assert_eq!(kept, Some((450, 315)));
+        pins.close(MAIN, kept);
+        let closed = pins
+            .take_closed_pin(MAIN, Some((369, 315)), &wider_fitted)
+            .unwrap();
+        assert_eq!(closed.position, (450, 315));
+    }
+
+    #[test]
+    fn a_held_clamp_closed_while_its_frame_cannot_be_read_reopens_at_its_target() {
+        let now = Instant::now();
+        let mut pins = MapPins::default();
+        let t = held_after_a_dialog(&mut pins, now);
+        // The close could not read the live position: the target is kept, with or without a frame.
+        assert!(pins.keeps_position(MAIN, t));
+        assert_eq!(pins.position_to_keep(MAIN, None, None, t), Some(OVERHANG));
+        let kept = pins.position_to_keep(MAIN, None, Some(&natural_main()), t);
+        assert_eq!(kept, Some(OVERHANG));
+        pins.close(MAIN, kept);
+        assert!(pins.was_closed_while_pinned(MAIN));
+        assert_ended(&mut pins, t);
+        // The reopen of the hidden window, still at the clamp, starts from the target.
+        let closed = pins
+            .take_closed_pin(MAIN, Some((0, 159)), &natural_main())
+            .unwrap();
+        assert_eq!(closed.position, OVERHANG);
     }
 
     #[test]

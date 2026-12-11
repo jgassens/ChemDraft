@@ -3903,8 +3903,12 @@ fn close_toolset_window(
     // decides both the position saved and whether a reopen starts from it, even if the pin
     // expires while the close runs.
     let now = std::time::Instant::now();
-    let pinned = window.as_ref().is_some_and(|window| {
-        palette_map_pin::with_pins(|pins| pins.keeps_position(window.label(), now))
+    // `late_clamp`: no live pin, but a held late clamp (palette_map_pin::MovedDecision::LateClamp).
+    let (pinned, late_clamp) = window.as_ref().map_or((false, false), |window| {
+        palette_map_pin::with_pins(|pins| {
+            let pinned = pins.keeps_position(window.label(), now);
+            (pinned, pinned && pins.target(window.label(), now).is_none())
+        })
     });
     let mut closed_at = None;
     if let Some(window) = window.as_ref().filter(|_| !fitted) {
@@ -3914,9 +3918,15 @@ fn close_toolset_window(
         // A palette closed this way and reopened starts from that pin too, not from the clamp
         // its hidden window may still sit at (palette_map_pin::MapPins::take_closed_pin).
         let native = webview.window();
-        let position = visible_toolset_physical_position(&native).and_then(|live| {
-            palette_position_to_keep_at(&native, Some((live.x, live.y)), pinned, now)
-        });
+        let position = match visible_toolset_physical_position(&native) {
+            Some(live) => palette_position_to_keep_at(&native, Some((live.x, live.y)), pinned, now),
+            // A shown palette holding a late clamp whose position cannot be read keeps its saved
+            // overhang, and a reopen starts from it: the unread frame may well be the clamp.
+            None if late_clamp && toolset_frame_is_shown(&native) => {
+                palette_position_to_keep_at(&native, None, pinned, now)
+            }
+            None => None,
+        };
         closed_at = position;
         if let Some((x, y)) = position {
             let position = tauri::PhysicalPosition::new(x, y);
@@ -13578,12 +13588,16 @@ fn toolset_frame_state_is_transient(palette_minimized: bool, document_minimized:
 fn visible_toolset_physical_position<R: Runtime>(
     window: &tauri::Window<R>,
 ) -> Option<tauri::PhysicalPosition<i32>> {
-    if !window.is_visible().unwrap_or(false)
-        || toolset_frame_is_transient(window.app_handle(), window)
-    {
+    if !toolset_frame_is_shown(window) {
         return None;
     }
     window.outer_position().ok()
+}
+
+/// Whether a toolset's frame is visible and not transient ([`toolset_frame_is_transient`]): the
+/// frame [`visible_toolset_physical_position`] reads, whether or not the read then succeeds.
+fn toolset_frame_is_shown<R: Runtime>(window: &tauri::Window<R>) -> bool {
+    window.is_visible().unwrap_or(false) && !toolset_frame_is_transient(window.app_handle(), window)
 }
 
 /// Whether restoring utilities after a dialog runs the full-frame fit on a toolset window.
