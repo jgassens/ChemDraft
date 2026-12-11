@@ -1397,6 +1397,24 @@ accepted deletions. Cleanup drops references to the glyphs and the command's del
 the same undo entry. The host checks again against the commit-time document after any
 canvas gesture wait. Writes are refused when no active document is available to validate the scope.
 
+A write never waits for an atom label the user is typing. While the atom-label editor is open,
+every document write from code the user is not typing into is refused: plugin writes (`applyPatch`,
+`insertTable`, `addConnectionPoints`), request-bound writes, accepted proposals, assistant writes
+and tool sessions. The refusal comes at once, before the host reads, plans or verifies anything
+(the label's half-typed draft is in the document), and again at the final check before a write
+commits, for a write admitted before the user began typing. Nothing is queued and nothing changes.
+
+The refusal has code `busy`, reason `atom_label_edit_open`, and the message "<plugin name>: finish
+or cancel the label you are typing, then try again." ("Assistant: ..." for an assistant write).
+That typed message reaches plugin commands, accepted proposals and the legacy assistant route; there
+a write admitted before the label edit began and then ended by a stale-document or verification
+failure while the label is still being typed is reported as the same refusal. Any other failure (a
+chemistry or permission refusal, a timeout, a cancellation, the plugin's own error) keeps its own
+message and code. On request-bound writes, the shared assistant route, plugin-defined MCP tools and
+some worker tool failures, the write is still refused, but the user may see a generic message
+instead. Retry the write after the user presses Enter or Escape; tell the refusal apart by its
+`reason`, never by its message.
+
 ### Refusal reasons and details
 
 Beside its code and message, a refused `applyPatch`, `insertTable` or request write may carry two
@@ -1405,6 +1423,9 @@ of what was refused. On `applyPatch` and `insertTable` they appear on the reject
 `PluginWorkerCapabilityError` (`error.reason`, `error.details`); on `applyRequestPatch` on the
 failure's `error` object, sent only to a plugin declaring `^0.1.27` or later. Handle a refusal that
 carries neither, since most do not.
+
+The host uses `atom_label_edit_open` (code `busy`) when the user is typing an atom label, as
+described above; it has no details.
 
 The host uses `hydrogen_count_unrepresentable` when a plugin write or proposal acceptance cannot
 preserve a stated hydrogen count. Request writes report this reason with code `invalid`.

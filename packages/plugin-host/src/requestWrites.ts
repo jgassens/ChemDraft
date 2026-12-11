@@ -17,6 +17,59 @@ export class RequestWriteError extends Error {
   constructor(readonly code: PluginRequestError["code"], message: string, readonly refusal?: PluginRefusalFields) { super(message); }
 }
 
+/** The refusal reason a `LabelEditWriteRefusal` carries beside its code ("busy"), on every route it crosses. */
+export const LABEL_EDIT_WRITE_REFUSAL_REASON = "atom_label_edit_open";
+
+/** The typed fields of a `LabelEditWriteRefusal`. A value that crosses a serialization boundary (a request
+ * result, a worker error payload, an assistant tool result, an MCP error) carries these, and a receiver
+ * branches on them with `isLabelEditWriteRefusal`, never on the message text. */
+export const LABEL_EDIT_WRITE_REFUSAL_FIELDS = { code: "busy", reason: LABEL_EDIT_WRITE_REFUSAL_REASON } as const;
+
+/**
+ * A document write from code the user is not typing into (a plugin, the assistant, an accepted
+ * proposal), refused at once because the user is typing an atom label in that document's window. The
+ * label editor writes each half-typed key into the document ("NH3" on the way to "NH3+"), so nothing
+ * may be read, planned or verified against it, and a write that waited would land over the label.
+ * Nothing is queued: the caller tries again after Enter or Escape (`PluginHost.admitDocumentWrite`).
+ * Its `code` ("busy") and `reason` (`LABEL_EDIT_WRITE_REFUSAL_REASON`) identify it; the reason also
+ * rides as a refusal field, so request results and worker payloads keep it.
+ */
+export class LabelEditWriteRefusal extends RequestWriteError {
+  readonly reason = LABEL_EDIT_WRITE_REFUSAL_REASON;
+  constructor(source: string) {
+    super(LABEL_EDIT_WRITE_REFUSAL_FIELDS.code, labelEditWriteRefusalMessage(source), { reason: LABEL_EDIT_WRITE_REFUSAL_REASON });
+    this.name = "LabelEditWriteRefusal";
+  }
+}
+
+/** "<plugin or Assistant>: finish or cancel the label you are typing, then try again." */
+export function labelEditWriteRefusalMessage(source: string): string {
+  return `${source}: finish or cancel the label you are typing, then try again.`;
+}
+
+/**
+ * Whether `value` is a label-edit write refusal, by its typed fields only: a `LabelEditWriteRefusal`, or
+ * any error, request error, worker payload or structured tool result carrying code "busy" and reason
+ * `LABEL_EDIT_WRITE_REFUSAL_REASON` (directly, or as a `RequestWriteError`'s refusal fields).
+ */
+export function isLabelEditWriteRefusal(value: unknown): boolean {
+  if (value instanceof LabelEditWriteRefusal) return true;
+  if (typeof value !== "object" || value === null) return false;
+  const { code, reason, refusal } = value as { code?: unknown; reason?: unknown; refusal?: { reason?: unknown } };
+  return code === LABEL_EDIT_WRITE_REFUSAL_FIELDS.code &&
+    (reason === LABEL_EDIT_WRITE_REFUSAL_REASON || refusal?.reason === LABEL_EDIT_WRITE_REFUSAL_REASON);
+}
+
+/**
+ * Whether a write failed because the document changed under it: a stale-document check, or a
+ * verification recheck that found the draft it verified had changed (`RequestWriteError` code "stale").
+ * Only such a failure can be a late label edit's doing (`PluginHost.labelEditWriteFailure`); every other
+ * failure (a chemistry or permission refusal, a timeout, a cancellation, a plugin's own error) is its own.
+ */
+export function isStaleWriteFailure(error: unknown): boolean {
+  return error instanceof RequestWriteError && error.code === "stale";
+}
+
 export interface RequestObjectRef { pageId: string; objectId: string }
 export interface RequestViewport { x: number; y: number; width: number; height: number }
 export type RequestPageChoice = "keep" | "enlarge" | "unanswered";
@@ -84,6 +137,9 @@ export interface BoundRequestWrite {
   selectionPins?: PluginWriteScopePages;
   signal: AbortSignal;
   authorize(): void;
+  /** The host's write admission (`PluginHost.admitDocumentWrite`), checked again where the write
+   * commits: it throws `LabelEditWriteRefusal` if an atom-label edit opened while it was prepared. */
+  admit?(): void;
   enterGestureWait?(): (() => void) | undefined;
   pageSpace?: {
     plan: RequestPageSpaceProvider["plan"];
@@ -379,6 +435,8 @@ export async function commitRequestPatch(binding: BoundRequestWrite, proposal: N
   const finishWait = binding.enterGestureWait?.();
   return binding.history.run(() => {
     finishWait?.();
+    // The commit point: everything from here to the history write is synchronous.
+    binding.admit?.();
     const live = read();
     const plan = prepare(live);
     if (!equal(planned.insertionRefs, plan.insertionRefs) || !equal([...planned.expected], [...plan.expected]) ||
