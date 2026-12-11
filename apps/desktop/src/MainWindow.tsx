@@ -13712,8 +13712,16 @@ export function MainWindow({
   // different shape; one predicate is easier to keep true than two dozen snapshot rewrites.
   const pluginWriteGateRef = useRef<PluginWriteGate | undefined>(undefined);
   const pluginChemistryPendingRef = useRef(false);
+  // An open atom-label editor is such a session too: its half-typed draft ("NH", "OM") is in the
+  // document, so a write checked against it is refused for that draft ("RDKit could not verify the
+  // structure", an R-group placeholder) or loses the draft's rollback. The write waits for Enter or
+  // Escape and lands on the committed (or restored) document. The assistant's writes share this gate.
+  const pluginWriteWaitsForEdit = useCallback(
+    () => isSnapshotSessionActive() || activeAtomLabelEditRef.current !== undefined,
+    [isSnapshotSessionActive]
+  );
   useEffect(() => {
-    const gate = createPluginWriteGate({ isGestureActive: () => pluginChemistryPendingRef.current || isSnapshotSessionActive() });
+    const gate = createPluginWriteGate({ isGestureActive: () => pluginChemistryPendingRef.current || pluginWriteWaitsForEdit() });
     pluginWriteGateRef.current = gate;
     // Sessions end on a release; check right after the canvas handlers have committed (window listeners
     // run after React's). The gate's own timer covers endings that are not a release (a double-click).
@@ -13725,7 +13733,7 @@ export function MainWindow({
       gate.dispose();
       if (pluginWriteGateRef.current === gate) pluginWriteGateRef.current = undefined;
     };
-  }, [isSnapshotSessionActive]);
+  }, [pluginWriteWaitsForEdit]);
 
   // The persistent plugin runtime (host + panel controller + toolset stage), created exactly once on
   // main's stable registry: plugin commands register into the SAME CommandRegistry core commands use,
@@ -13814,7 +13822,7 @@ export function MainWindow({
       // The host checked the document key before calling; a write that waits for a gesture checks again
       // when it runs, so it can never land in a document opened meanwhile.
       const documentIdentity = documentIdentityRef.current;
-      if (isSnapshotSessionActive()) {
+      if (pluginWriteWaitsForEdit()) {
         setStatus(`${plugin.name}: finish the current edit to insert the result`);
       }
       return gate.run(async () => {
@@ -13863,7 +13871,7 @@ export function MainWindow({
           pluginChemistryPendingRef.current = true;
           try { prepared = await refreshed; } finally { pluginChemistryPendingRef.current = false; }
           signal?.throwIfAborted();
-          if (!isCurrent() || isSnapshotSessionActive()) {
+          if (!isCurrent() || pluginWriteWaitsForEdit()) {
             throw new Error("The drawing changed while refreshing stored chemistry. Try the plugin command again.");
           }
         }

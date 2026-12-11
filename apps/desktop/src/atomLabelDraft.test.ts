@@ -754,9 +754,11 @@ describe("attaching a group label over a charge another edit set while the edito
     const result = finishedAtomLabelDraft(present, state);
     expect((result as { refusal?: string }).refusal).toBeUndefined();
     expect(molecule(result.document).atoms).toHaveLength(7);
-    expect(result.target.atomId).not.toBe(atomId);
+    const attached = result.target.kind === "atom" ? result.target.atomId : undefined;
+    expect(attached).toBeDefined();
+    expect(attached).not.toBe(atomId);
     expect(atomOf(result.document, atomId)).toMatchObject({ element: "C", formalCharge: 1 });
-    expect(atomOf(result.document, result.target.atomId!)).toMatchObject({ element: "OMe", formalCharge: 0 });
+    expect(atomOf(result.document, attached!)).toMatchObject({ element: "OMe", formalCharge: 0 });
   });
 
   it("keeps a +1 set on the ring carbon after OMe was typed, when Enter attaches it", () => {
