@@ -86,7 +86,7 @@ import {
   type CdxElement
 } from "./cdxBinary";
 import { abbreviationExpansionIssue, cdxmlAtomChemistry, cdxmlAtomNativeState, cdxmlConnectionPointDeclaresAtom, cdxmlNodeIsIsotopicElement, restoreCdxmlAbbreviations } from "./abbreviations";
-import { CdxmlNodeType, cdxmlNodeTypeIs, cdxmlNodeTypeIsLabel, elementFromCdxmlAtom, isCdxmlConnectionPoint } from "./cdxmlNodeReading";
+import { CdxmlNodeType, cdxmlElementReading, cdxmlElementReadingIsElement, cdxmlNodeTypeIs, cdxmlNodeTypeIsLabel, elementFromCdxmlAtom, isCdxmlConnectionPoint } from "./cdxmlNodeReading";
 import { cdxmlToCssPx, cssPxToCdxml, formatNumber, formatPoint } from "./coordinates";
 import {
   CDXML_FONT_NAME_LIMIT, CDXML_FONT_ENTRY_LIMIT, cdxmlFontEntryChars, cdxmlFontEntryTooLong,
@@ -4815,10 +4815,11 @@ function expandCdxmlAbbreviationNodes(
       expandedAtoms.push(atomElement);
       // A standard nickname/formula node need not carry an expansion. Its text belongs to this
       // atom, not to another carbon or a standalone text object. Never infer an element from the
-      // absent Element attribute (whose default would otherwise be carbon).
-      const statedElement = atomElement.attributes.Element === undefined ? undefined : elementFromCdxmlAtom(atomElement.attributes.Element);
+      // absent Element attribute (whose default would otherwise be carbon). Whether the Element
+      // names an element is the shared reading the CDX writer also uses, so an Unspecified node
+      // with Element="Ar" (a group label, not argon) keeps its text label through a CDX save.
       const unspecifiedLabel = cdxmlNodeTypeIs(atomElement.attributes, CdxmlNodeType.Unspecified) &&
-        (statedElement === undefined || atomicNumberForElementSymbol(statedElement) === undefined) && cdxmlAtomLabelText(atomElement);
+        !cdxmlElementReadingIsElement(cdxmlElementReading(atomElement.attributes, depth > 0)) && cdxmlAtomLabelText(atomElement);
       if (cdxmlNodeTypeIsLabel(atomElement.attributes) || unspecifiedLabel) {
         const label = cdxmlAtomLabelText(atomElement);
         literalLabelByNode.set(atomElement, label ?? "*");

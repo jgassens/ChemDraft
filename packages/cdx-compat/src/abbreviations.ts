@@ -4,15 +4,20 @@ import { nativeTypedLabelIsAcylium } from "@chemdraft/layout-engine";
 import type { CompatibilityConversionWarning } from "./index";
 import { cdxElementFromOrderedTree, type CdxElement } from "./cdxBinary";
 import { formatPoint } from "./coordinates";
-import { CdxmlNodeType, cdxmlElementReading, cdxmlElementReadingIsElement, cdxmlNodeTypeIs, cdxmlNodeTypeIsLabel, elementFromCdxmlAtom, isCdxmlConnectionPoint } from "./cdxmlNodeReading";
+import { CdxmlNodeType, cdxmlConnectionPointElementReading, cdxmlElementReading, cdxmlElementReadingIsElement, cdxmlNodeTypeIs, cdxmlNodeTypeIsLabel, elementFromCdxmlAtom, isCdxmlConnectionPoint } from "./cdxmlNodeReading";
 
-/** Whether filtering a connection point would discard explicitly declared chemistry. */
+/**
+ * Whether filtering a connection point would discard explicitly declared chemistry. The caller has
+ * already decided the node is a connection point; its NodeType is not consulted, so an Element that
+ * is also a group label ("Ar", "Ac", "Pr", "Ts") is read as the element it names even when the
+ * attributes carry no NodeType.
+ */
 export function cdxmlConnectionPointDeclaresAtom(attributes: Record<string, string>): boolean {
   if (attributes.Isotope !== undefined && attributes.Isotope.trim() !== "") return true;
   const charge = Number(attributes.Charge);
   if (Number.isFinite(charge) && charge !== 0) return true;
   if (attributes.Radical !== undefined && !["None", "0"].includes(attributes.Radical)) return true;
-  const reading = cdxmlElementReading(attributes, true);
+  const reading = cdxmlConnectionPointElementReading(attributes);
   return reading.kind === "hydrogenIsotope" || cdxmlElementReadingIsElement(reading);
 }
 

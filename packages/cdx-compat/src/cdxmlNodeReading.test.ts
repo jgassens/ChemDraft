@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
-  CdxmlNodeType, cdxmlElementReading, cdxmlElementReadingIsElement, cdxmlNodeTypeIsLabel, cdxmlNodeTypeValue,
+  CdxmlNodeType, cdxmlConnectionPointElementReading, cdxmlElementReading, cdxmlElementReadingIsElement, cdxmlNodeTypeIsLabel, cdxmlNodeTypeValue,
   elementFromCdxmlAtom, isCdxmlConnectionPoint
 } from "./cdxmlNodeReading";
+import { cdxmlConnectionPointDeclaresAtom } from "./abbreviations";
 
 describe("cdxmlNodeTypeValue", () => {
   it.each([
@@ -91,5 +92,31 @@ describe("cdxmlElementReading", () => {
     expect(elementFromCdxmlAtom("8")).toBe("O");
     expect(elementFromCdxmlAtom("")).toBeUndefined();
     expect(elementFromCdxmlAtom("-1")).toBeUndefined();
+  });
+});
+
+describe("cdxmlConnectionPointElementReading and cdxmlConnectionPointDeclaresAtom", () => {
+  // Both take a node the caller already knows is a connection point; its NodeType is not consulted.
+  it.each([["Ar", 18], ["Ac", 89], ["Pr", 59], ["Ts", 117]])("read %s as the element whatever the NodeType", (symbol, atomicNumber) => {
+    const element = { kind: "element", symbol, atomicNumber };
+    for (const nodeType of [undefined, "ExternalConnectionPoint", "012"]) {
+      const attributes = { Element: symbol as string, ...(nodeType === undefined ? {} : { NodeType: nodeType }) };
+      expect(cdxmlConnectionPointElementReading(attributes)).toEqual(element);
+      expect(cdxmlConnectionPointDeclaresAtom(attributes)).toBe(true);
+    }
+  });
+
+  it("declare no atom for an absent Element, a label or a number that is not an atomic number", () => {
+    expect(cdxmlConnectionPointDeclaresAtom({})).toBe(false);
+    expect(cdxmlConnectionPointDeclaresAtom({ Element: "Ph" })).toBe(false);
+    expect(cdxmlConnectionPointDeclaresAtom({ Element: "0" })).toBe(false);
+  });
+
+  it("declare an atom for D, a numeric element, an isotope, a charge or a radical", () => {
+    expect(cdxmlConnectionPointDeclaresAtom({ Element: "D" })).toBe(true);
+    expect(cdxmlConnectionPointDeclaresAtom({ Element: "8" })).toBe(true);
+    expect(cdxmlConnectionPointDeclaresAtom({ Isotope: "13" })).toBe(true);
+    expect(cdxmlConnectionPointDeclaresAtom({ Charge: "-1" })).toBe(true);
+    expect(cdxmlConnectionPointDeclaresAtom({ Radical: "Doublet" })).toBe(true);
   });
 });

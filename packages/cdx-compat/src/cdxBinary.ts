@@ -175,7 +175,9 @@ function validProperty(p: Prop | undefined, b: Uint8Array, little: boolean, attr
 // CDXML permits symbolic IDs and this package's textual Element labels. CDX needs numeric IDs
 // and an atomic number in Element; a label belongs on a nickname node, with its existing bonds.
 // NodeType and Element are read by `cdxmlNodeReading`, the same functions the CDXML import uses,
-// so the CDX reopens as the node the CDXML import read.
+// so the CDX agrees with the CDXML import on a node's NodeType and on whether its Element is an
+// element or a label. A numeric Element is left to the codec, which does not always agree (see
+// below).
 function prepareCdxTree(root: CdxElement, warn: (warning: CdxWarning) => void): CdxElement {
   const ids = new Map<string, string>(), used = new Set<number>();
   let count = 0;
@@ -212,20 +214,16 @@ function prepareCdxTree(root: CdxElement, warn: (warning: CdxWarning) => void): 
         : isReference ? value.split(/\s+/).map((id) => ids.get(id) ?? id).join(" ") : value];
     }));
     const kids = x.kids.map((kid) => copy(kid, insideNode || x.name === "n"));
-    if (x.name === "n" && attrs.NodeType !== undefined && cdxmlNodeTypeValue(attrs.NodeType) === undefined) {
-      // The CDXML import reads this spelling ("012", " 12", "nickname") as no NodeType; the codec
-      // would parse it as a type number or name. Write the node as the import read it.
-      warn({
-        code: "cdx.node_type_not_written",
-        message: `CDX export: NodeType="${attrs.NodeType}" on node ${attrs.id ?? "0"} is not a node type spelling the CDXML import reads ` +
-          "(an exact type name or a plain number without leading zeros), so the node was written without a NodeType, as the ordinary node it imports as.",
-        sourceObjectId: attrs.id
-      });
-      delete attrs.NodeType;
-    }
+    // The CDXML import reads this spelling ("012", " 12", "nickname", "65536") as no NodeType; the
+    // codec would parse it as a type number or name. Write the node as the import read it.
+    const unreadNodeType = x.name === "n" && attrs.NodeType !== undefined && cdxmlNodeTypeValue(attrs.NodeType) === undefined
+      ? attrs.NodeType : undefined;
+    if (unreadNodeType !== undefined) delete attrs.NodeType;
     const reading = x.name === "n" ? cdxmlElementReading(attrs, insideNode) : undefined;
-    // Numeric Element attributes already encode atomic numbers; leave validation to the codec.
-    // D and T on a connection point stay as written. Everything else is an element or a label.
+    // A numeric Element is passed to the codec as written. The codec reads some spellings the
+    // import rejects ("+6" is carbon to the codec, no element to the import); that pre-existing
+    // mismatch is tracked separately. D and T on a connection point stay as written. Everything
+    // else is an element or a label.
     if (reading?.kind === "element") {
       attrs.Element = String(reading.atomicNumber);
     } else if (reading?.kind === "hydrogenIsotope" && !isCdxmlConnectionPoint(attrs)) {
@@ -247,6 +245,17 @@ function prepareCdxTree(root: CdxElement, warn: (warning: CdxWarning) => void): 
       if (!hasExpansion) warn({
         code: "cdx.atom_label_unexpanded",
         message: `CDX export: label "${label}" on node ${attrs.id ?? "0"} was preserved as a generic nickname with its existing bonds; no expanded atom graph is encoded for this label.`,
+        sourceObjectId: attrs.id
+      });
+    }
+    if (unreadNodeType !== undefined) {
+      const written = attrs.NodeType === undefined
+        ? "the node was written without a NodeType, as the ordinary node it imports as"
+        : `the node was written with NodeType ${attrs.NodeType}, because its Element "${reading?.kind === "label" ? reading.text : ""}" is read as a label, not an element`;
+      warn({
+        code: "cdx.node_type_not_written",
+        message: `CDX export: NodeType="${unreadNodeType}" on node ${attrs.id ?? "0"} is not a node type spelling the CDXML import reads ` +
+          `(an exact type name, or a plain number from 0 to 65535 without leading zeros), so ${written}.`,
         sourceObjectId: attrs.id
       });
     }

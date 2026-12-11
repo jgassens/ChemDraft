@@ -4,8 +4,13 @@ import { PROPS } from "./cdxTags";
 
 /**
  * How a CDXML node's NodeType and Element are read. The CDXML import and the binary CDX writer both
- * call these functions, so a node saved to CDX reopens as the node the CDXML import read
- * (AGENTS.md §7, §11). Everything here is pure: callers decide what to warn about.
+ * call these functions, so they agree on a node's NodeType and on whether its Element is an element
+ * or a label (AGENTS.md §7, §11). Everything here is pure: callers decide what to warn about.
+ *
+ * One known gap: a numeric Element is passed to the CDX codec as written, and the codec reads a
+ * spelling the import rejects ("+6") as that atomic number, so such a node reopens from CDX as
+ * carbon where the CDXML import read no element ("*"). That mismatch predates this module and is
+ * tracked separately.
  */
 
 const nodeTypeEntry = PROPS.find(([, name]) => name === "NodeType");
@@ -82,7 +87,7 @@ export function elementFromCdxmlAtom(element: string | undefined): string | unde
 }
 
 /** What a node's Element attribute says. */
-export type CdxmlElementReading =
+type CdxmlElementReading =
   /** No Element attribute: carbon. */
   | { kind: "absent" }
   /** Element="" or only whitespace: names nothing. */
@@ -111,6 +116,21 @@ const NUMERIC = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d{1,3})?$/;
  * `insideAbbreviation` is true for a node nested in another node's fragment.
  */
 export function cdxmlElementReading(attributes: Record<string, string>, insideAbbreviation = false): CdxmlElementReading {
+  return elementReading(attributes, attributes.Isotope !== undefined || (insideAbbreviation && isCdxmlConnectionPoint(attributes)));
+}
+
+/**
+ * How a connection point's Element is read, for a caller that already knows the node is a
+ * connection point: an element symbol that is also a group label ("Ar") is always the element,
+ * whatever the node's NodeType says. A connection point is never a label, so its Element can only
+ * name an atom.
+ */
+export function cdxmlConnectionPointElementReading(attributes: Record<string, string>): CdxmlElementReading {
+  return elementReading(attributes, true);
+}
+
+/** `atomOnly`: an element symbol that is also a group label is the element. */
+function elementReading(attributes: Record<string, string>, atomOnly: boolean): CdxmlElementReading {
   const raw = attributes.Element;
   if (raw === undefined) return { kind: "absent" };
   const text = raw.trim();
@@ -119,7 +139,6 @@ export function cdxmlElementReading(attributes: Record<string, string>, insideAb
   if (text === "D" || text === "T") return { kind: "hydrogenIsotope", symbol: text, isotope: text === "D" ? 2 : 3 };
   const atomicNumber = atomicNumberForElementSymbol(text);
   const groupMeaning = bondedElementLabelMeaning(text);
-  const atomOnly = attributes.Isotope !== undefined || (insideAbbreviation && isCdxmlConnectionPoint(attributes));
   if (atomicNumber !== undefined && (groupMeaning === undefined || atomOnly)) return { kind: "element", symbol: text, atomicNumber };
   return { kind: "label", text, ...(groupMeaning === undefined ? {} : { groupMeaning }) };
 }
