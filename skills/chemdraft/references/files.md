@@ -136,10 +136,16 @@ Chemical exports check that canonical SMILES equals the input's. CDXML
 is reopened and checked; MOL/SDF/SMILES representations are checked through
 the engine. A mismatch fails the job. PDF is a visual export after source
 identity validation, not a chemical file that can be parsed back from a
-picture. Never claim a PDF chemical round trip. Isotope labels and positions are preserved. Refused radicals
-must not be removed from the input to force success. `analyze` does accept
-radicals and keeps them in its composition and masses; report the export
-refusal and the computed numbers separately.
+picture. Never claim a PDF chemical round trip. Isotope labels and positions are preserved.
+Radicals with one or two unpaired electrons on an atom are drawn with
+editable radical dots and exported only when their identity is verified;
+any other radical is refused rather than silently changed. When RDKit
+has not read a SMILES (it is unavailable, failed to load, or cannot
+parse it), any '[' or '|' anywhere in the SMILES is refused, naming the
+first one and its character position, because its radicals cannot be
+checked; only SMILES with neither may then use the OpenChemLib fallback. Never remove radical notation to force success. `analyze` accepts radicals and keeps
+them in its composition and masses; report an export refusal and the
+computed numbers separately.
 
 PDF output currently misplaces atom labels and text: labels are drawn off
 their atoms (and sometimes twice), "HO" splits into separate letters, and
