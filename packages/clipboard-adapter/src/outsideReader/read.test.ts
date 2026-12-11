@@ -1,0 +1,196 @@
+import { describe, expect, it } from "vitest";
+import { readOutsideMolfileGraph } from "./api";
+import { OutsideReaderError } from "./issues";
+import { buildOutsideMolRecord, outsideRecordFormat, placeholderDepthTable, readOutsideMolText } from "./read";
+import { emptyFrameFacts, type OutsideReadResult, type ReaderIssue } from "./result";
+
+// Only lasting results are pinned here: these tests must still pass when the V2000, V3000, SD
+// and RXN table readers land. The exceptions are marked transitional and name the package that
+// replaces them.
+
+const X = [
+  "chlorine",
+  "  ChemDraft         2D",
+  "",
+  "  0  0  0     0  0            999 V3000",
+  "M  V30 BEGIN CTAB",
+  "M  V30 COUNTS 1 0 0 0 0",
+  "M  V30 BEGIN ATOM",
+  "M  V30 1 Cl 0 0 0 0",
+  "M  V30 END ATOM",
+  "M  V30 END CTAB",
+  "M  END"
+];
+
+const METHANOL = [
+  "methanol",
+  "  ChemDraft         2D",
+  "",
+  "  2  1  0  0  0  0  0  0  0  0999 V2000",
+  "    0.0000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0",
+  "    1.5000    0.0000    0.0000 O   0  0  0  0  0  0  0  0  0  0  0  0",
+  "  1  2  1  0  0  0  0",
+  "M  END"
+];
+
+const RXN = ["$RXN", "", "  ChemDraft", "", "  1  1", "$MOL", ...METHANOL, "$MOL", ...METHANOL].join("\n");
+const SDF = [...METHANOL, "> <NAME>", "methanol", "", "$$$$", ...METHANOL, "$$$$", ""].join("\n");
+
+function refusal(result: OutsideReadResult): ReaderIssue {
+  if (result.kind !== "refusal") throw new Error(`expected a refusal, got ${result.kind}`);
+  return result.issue;
+}
+
+/** What the call throws; fails the test when it returns. */
+function thrown(call: () => unknown): unknown {
+  try {
+    call();
+  } catch (error) {
+    return error;
+  }
+  throw new Error("expected the call to throw");
+}
+
+function expectWellFormed(result: OutsideReadResult): void {
+  if (result.kind === "refusal") expect(result.issue.message).toBe(result.issue.prefix + result.issue.detail);
+}
+
+describe("readOutsideMolText", () => {
+  it("refuses prose with the release text", () => {
+    const issue = refusal(readOutsideMolText("just some prose\nabout a V3000 spectrometer\n"));
+    expect(issue.code).toBe("clipboard.not_molfile");
+    expect(issue.prefix).toBe("");
+    expect(issue.message).toBe("Clipboard text is not a supported V2000 or V3000 molfile.");
+  });
+
+  it.each([
+    ["a continuation not followed by an M  V30 line", [...X.slice(0, 5), "M  V30 COUNTS 2 -", "plain text", ...X.slice(6)], "clipboard.v3000_continuation"],
+    ["an indented M  V30 line", [...X.slice(0, 8), "  M  V30 2 F 1.5 0 0 0", ...X.slice(8)], "clipboard.v3000_indented_record"],
+    ["trailing text after M  END", [...X, "chlorine"], "clipboard.record_unknown"]
+  ])("refuses %s", (_name, lines, code) => {
+    const result = readOutsideMolText(lines.join("\n"));
+    expect(refusal(result).code).toBe(code);
+    expectWellFormed(result);
+  });
+
+  it.each([
+    ["a malformed terminator", [...X.slice(0, 10), " M END "], 11, " M END"],
+    ["a missing terminator", X.slice(0, 10), 10, "M  V30 END CTAB"]
+  ])("refuses %s, naming its line", (_name, lines, n, quoted) => {
+    const result = readOutsideMolText(lines.join("\n"));
+    const issue = refusal(result);
+    expect(issue.code).toBe("clipboard.v2000_end_invalid");
+    expect(issue.detail).toBe(
+      `line ${n} ("${quoted}") is not the M  END terminator (written "M  END", with two spaces); the connection table is not read past it.`
+    );
+    expectWellFormed(result);
+  });
+
+  it("refuses a length-prefixed stream for its control characters, naming line 1", () => {
+    const stream = METHANOL.filter((line) => line !== "")
+      .map((line) => "\0" + String.fromCharCode(line.length) + line)
+      .join("");
+    const result = readOutsideMolText(stream);
+    const issue = refusal(result);
+    expect(issue.code).toBe("clipboard.outside_control_characters");
+    expect(issue.line).toBe(1);
+    expectWellFormed(result);
+  });
+
+  it("refuses a newline-delimited V2000 molfile with an interior control character, naming its line", () => {
+    const clean = METHANOL.join("\n");
+    const dirty = ["meth\u0005anol", ...METHANOL.slice(1)].join("\n");
+    const result = readOutsideMolText(dirty);
+    const issue = refusal(result);
+    expect(issue.code).toBe("clipboard.outside_control_characters");
+    expect(issue.line).toBe(1);
+    expectWellFormed(result);
+    expect(outsideRecordFormat(dirty)).toBeUndefined();
+    expect(outsideRecordFormat(clean)).toBe("molfile-v2000");
+  });
+
+  it.each([
+    ["V2000", METHANOL.join("\n")],
+    ["V2000 with CRLF", METHANOL.join("\r\n")],
+    ["V3000", X.join("\n")],
+    ["RXN", RXN],
+    ["SD", SDF]
+  ])("does not refuse %s text as not a molfile", (_name, text) => {
+    const result = readOutsideMolText(text);
+    expect(result.kind === "refusal" && result.issue.code).not.toBe("clipboard.not_molfile");
+    expectWellFormed(result);
+  });
+
+  // Transitional: no table reader lands in this package, so both calls refuse the V2000 table.
+  // P-04 (the V2000 table reader) replaces this with a methanol read as kind "mol", flat and
+  // with depth.
+  it("reads without options, and with a depth rule", () => {
+    for (const result of [
+      readOutsideMolText(METHANOL.join("\n")),
+      readOutsideMolText(METHANOL.join("\n"), { hasDepth: () => true })
+    ]) {
+      const issue = refusal(result);
+      expect(issue.code).toBe("clipboard.outside_reader_incomplete");
+      expect(issue.detail).toBe("the strict MOL reader cannot read V2000 tables yet.");
+      expectWellFormed(result);
+    }
+    for (const includeZ of [false, true]) {
+      const error = thrown(() => readOutsideMolfileGraph(METHANOL.join("\n"), { includeZ }));
+      expect(error).toBeInstanceOf(OutsideReaderError);
+      expect((error as OutsideReaderError).issue.code).toBe("clipboard.outside_reader_incomplete");
+    }
+  });
+});
+
+describe("outsideRecordFormat", () => {
+  it("gives the format the table choice picks", () => {
+    expect(outsideRecordFormat(X.join("\n"))).toBe("molfile-v3000");
+    expect(outsideRecordFormat(["0 0", ...X.slice(4)].join("\n"))).toBe("molfile-v3000");
+    expect(outsideRecordFormat(METHANOL.join("\n"))).toBe("molfile-v2000");
+    expect(outsideRecordFormat(SDF)).toBe("molfile-v2000");
+  });
+
+  it("gives undefined for prose and RXN text", () => {
+    expect(outsideRecordFormat("just some prose")).toBeUndefined();
+    expect(outsideRecordFormat(RXN)).toBeUndefined();
+    expect(outsideRecordFormat(`  ${RXN}`)).toBeUndefined();
+  });
+});
+
+// Transitional: the placeholder depth table lives until P-07 (V3000 blocks and depth) composes
+// the real one, and these two tests go with it.
+describe("buildOutsideMolRecord", () => {
+  it("adds the line offset and a placeholder depth table", () => {
+    const graph = { format: "molfile-v2000" as const, atoms: [], bonds: [], warnings: [] };
+    const record = buildOutsideMolRecord({
+      format: "molfile-v2000",
+      text: METHANOL.join("\n"),
+      graph,
+      depth: false,
+      atomMaps: [],
+      metadata: { rGroups: [], aliases: [] },
+      frame: emptyFrameFacts(),
+      ctab: { begin: 3, end: 7, records: [] }
+    });
+    expect(record.lineOffset).toBe(0);
+    expect(record.graph).toBe(graph);
+    expect(record.table).toMatchObject({
+      format: "molfile-v2000",
+      atoms: [],
+      bonds: [],
+      unreadRecords: true,
+      countMismatch: false,
+      source: undefined
+    });
+  });
+
+  it("refuses the stereo witness of the placeholder table", () => {
+    const table = placeholderDepthTable("molfile-v3000");
+    for (const call of [() => table.stereoWitness(), () => table.stereoWitness(1)]) {
+      const error = thrown(call);
+      expect(error).toBeInstanceOf(OutsideReaderError);
+      expect((error as OutsideReaderError).issue.code).toBe("clipboard.outside_reader_incomplete");
+      expect((error as OutsideReaderError).issue.detail).toBe("the strict MOL reader cannot read checked 3D paste yet.");
+    }
+  });
+});

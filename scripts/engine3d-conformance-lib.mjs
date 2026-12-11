@@ -399,9 +399,12 @@ export const STRUCTURE43_SMILES = String.raw`CCN1/C(=C\C=C\C=C\C=C\C2=[N+](C3=C(
 export const STEREO_SMILES = String.raw`C[C@@H](O)[C@H](Cl)/C=C/C`;
 export const STEREO_PULL_FRAMES = 8;
 // How far the oxygen's pull runs, as a multiple of the way from its seed to its mirror image.
-// 1 ends at the mirror image. If a release native's stereo golden then fails no frame of the app's
+// 1 ends at the mirror image. Measured with the stereo scan on all four CI hosts (Linux x86_64,
+// Apple-silicon macOS, Intel macOS, Windows): reach 1 never inverts the stereocenter; reach 2 first
+// inverts at drag frame 5; reach 3 at frame 3; reach 4 at frame 1. Reach 2 is the smallest that
+// inverts on every host. If a release native's stereo golden then fails no frame of the app's
 // stereo check, lengthen the pull here, rewrite the inputs and re-record every golden.
-export const STEREO_PULL_REACH = 1;
+export const STEREO_PULL_REACH = 2;
 const SESSION = "engine3d-session-1";
 
 /** Write the seven input files under scripts/fixtures/engine3d-conformance/inputs/. */
@@ -456,17 +459,18 @@ function reseedRequests(structure43) {
   ];
 }
 
+const HANDSHAKE_OXYGEN_LINE = "    2.0300    1.3500    0.1000 O   0  0  0  0  0  0  0  0  0  0  0  0";
+const UNSUPPORTED_OXYGEN_LINE = "    2.0300    1.3500    0.1000 Xx  0  0  0  0  0  0  0  0  0  0  0  0";
+
 function refusalLines(handshakeCreateLine) {
   const create = JSON.parse(handshakeCreateLine);
   const { protocolVersion, sessionId } = create;
   const request = (requestId, type, extra = {}) => JSON.stringify({ protocolVersion, requestId, sessionId, type, ...extra });
   const target = { x: 1, y: 1, z: 1 };
-  // The oxygen's molfile atom line, symbol column only: UFF has no type for "Xx".
-  const molfileLines = create.input.molfile.split("\n");
-  const oxygenLines = molfileLines.flatMap((line, index) => (line.length >= 34 && line.slice(31, 34) === "O  " ? [index] : []));
-  if (oxygenLines.length !== 1) throw new Error(`Expected one oxygen atom line in the handshake molfile, found ${oxygenLines.length}.`);
-  const unsupported = [...molfileLines];
-  unsupported[oxygenLines[0]] = `${unsupported[oxygenLines[0]].slice(0, 31)}Xx ${unsupported[oxygenLines[0]].slice(34)}`;
+  // One exact replacement of the handshake oxygen's whole atom line: UFF has no type for "Xx".
+  const occurrences = create.input.molfile.split(HANDSHAKE_OXYGEN_LINE).length - 1;
+  if (occurrences !== 1) throw new Error(`Expected the handshake oxygen atom line exactly once in the handshake molfile, found ${occurrences}.`);
+  const unsupported = create.input.molfile.replace(HANDSHAKE_OXYGEN_LINE, UNSUPPORTED_OXYGEN_LINE);
   return [
     handshakeCreateLine,
     request("refuse-begin-missing", "beginDrag", { atomId: "missing" }),
@@ -475,7 +479,7 @@ function refusalLines(handshakeCreateLine) {
     JSON.stringify({ protocolVersion, requestId: "refuse-no-session", type: "updateDrag", atomId: "a1", target }),
     request("refuse-v3000", "createSession", { input: { ...create.input, format: "molfile-v3000" } }),
     request("refuse-teleport", "teleport"),
-    request("refuse-unsupported-element", "createSession", { input: { ...create.input, molfile: unsupported.join("\n") } }),
+    request("refuse-unsupported-element", "createSession", { input: { ...create.input, molfile: unsupported } }),
     request("refuse-dispose", "dispose")
   ];
 }
@@ -514,25 +518,8 @@ function stereoRequests(smoke, OCL) {
   // The oxygen's mirror image through the plane of its carbon and that carbon's two other heavy neighbors.
   const oxygenId = fixture.selectedAtomId;
   if (fixture.atoms.find((atom) => atom.id === oxygenId)?.element !== "O") throw new Error("The stereo pull must select the oxygen.");
-  const neighbors = (atomId) => fixture.bonds.flatMap((bond) =>
-    bond.fromAtomId === atomId ? [bond.toAtomId] : bond.toAtomId === atomId ? [bond.fromAtomId] : []);
-  const [carbonId, ...others] = neighbors(oxygenId);
-  if (!carbonId || others.length > 0) throw new Error("The oxygen must have exactly one heavy neighbor.");
-  const planeIds = neighbors(carbonId).filter((atomId) => atomId !== oxygenId);
-  if (planeIds.length !== 2) throw new Error(`The oxygen's carbon must have two other heavy neighbors, found ${planeIds.length}.`);
-  const at = (atomId) => fixture.coords3dByAtomId[atomId];
-  const sub = (a, c) => ({ x: a.x - c.x, y: a.y - c.y, z: a.z - c.z });
-  const u = sub(at(planeIds[0]), at(carbonId));
-  const v = sub(at(planeIds[1]), at(carbonId));
-  const normal = { x: u.y * v.z - u.z * v.y, y: u.z * v.x - u.x * v.z, z: u.x * v.y - u.y * v.x };
-  const length = Math.hypot(normal.x, normal.y, normal.z);
-  if (!(length > 1e-6)) throw new Error("The oxygen's carbon and its two other neighbors are collinear.");
-  const n = { x: normal.x / length, y: normal.y / length, z: normal.z / length };
-  const oxygen = at(oxygenId);
-  const offset = sub(oxygen, at(carbonId));
-  const side = offset.x * n.x + offset.y * n.y + offset.z * n.z;
-  const reach = 2 * side * STEREO_PULL_REACH;
-  const mirror = { x: oxygen.x - reach * n.x, y: oxygen.y - reach * n.y, z: oxygen.z - reach * n.z };
+  const oxygen = fixture.coords3dByAtomId[oxygenId];
+  const { mirror } = stereoPullTarget(fixture.coords3dByAtomId, fixture.bonds, oxygenId, STEREO_PULL_REACH);
 
   const pull = smoke.createTranscript(fixture, mirror, { approachFrames: STEREO_PULL_FRAMES, holdFrames: 0 });
   const endIndex = pull.findIndex((request) => request.type === "endDrag");
@@ -546,6 +533,157 @@ function stereoRequests(smoke, OCL) {
     { protocolVersion, type: "endDrag", requestId: "req_end_2", sessionId: SESSION, atomId: oxygenId },
     ...pull.slice(endIndex + 1)
   ];
+}
+
+// ---------------------------------------------------------------------------------------------
+// The stereo pull's reach, and whether a frame has inverted the stereocenter
+
+/** The heavy neighbors of an atom, in bond order, from `{ fromAtomId, toAtomId }` bonds. */
+export function bondNeighbors(bonds, atomId) {
+  return bonds.flatMap((bond) =>
+    bond.fromAtomId === atomId ? [bond.toAtomId] : bond.toAtomId === atomId ? [bond.fromAtomId] : []);
+}
+
+/**
+ * The stereo pull's geometry: the oxygen's carbon (the stereocenter), that carbon's two other heavy
+ * neighbors (the mirror plane), and the oxygen's image `reach` times the way from its seed to its
+ * mirror image through that plane. `coordsByAtomId` holds the seed positions.
+ */
+export function stereoPullTarget(coordsByAtomId, bonds, oxygenId, reachFactor) {
+  const [carbonId, ...others] = bondNeighbors(bonds, oxygenId);
+  if (!carbonId || others.length > 0) throw new Error("The oxygen must have exactly one heavy neighbor.");
+  const planeIds = bondNeighbors(bonds, carbonId).filter((atomId) => atomId !== oxygenId);
+  if (planeIds.length !== 2) throw new Error(`The oxygen's carbon must have two other heavy neighbors, found ${planeIds.length}.`);
+  const at = (atomId) => coordsByAtomId[atomId];
+  const sub = (a, c) => ({ x: a.x - c.x, y: a.y - c.y, z: a.z - c.z });
+  const u = sub(at(planeIds[0]), at(carbonId));
+  const v = sub(at(planeIds[1]), at(carbonId));
+  const normal = { x: u.y * v.z - u.z * v.y, y: u.z * v.x - u.x * v.z, z: u.x * v.y - u.y * v.x };
+  const length = Math.hypot(normal.x, normal.y, normal.z);
+  if (!(length > 1e-6)) throw new Error("The oxygen's carbon and its two other neighbors are collinear.");
+  const n = { x: normal.x / length, y: normal.y / length, z: normal.z / length };
+  const oxygen = at(oxygenId);
+  const offset = sub(oxygen, at(carbonId));
+  const side = offset.x * n.x + offset.y * n.y + offset.z * n.z;
+  const reach = 2 * side * reachFactor;
+  const mirror = { x: oxygen.x - reach * n.x, y: oxygen.y - reach * n.y, z: oxygen.z - reach * n.z };
+  return { centerId: carbonId, neighborIds: bondNeighbors(bonds, carbonId), mirror };
+}
+
+/** The bonds of a request's `bondSignature` ("a-b:order|..."), read from its JSON, never from a molfile. */
+export function bondsFromSignature(bondSignature) {
+  if (bondSignature === "") return [];
+  return bondSignature.split("|").map((entry) => {
+    const ends = entry.slice(0, entry.lastIndexOf(":")).split("-");
+    if (ends.length !== 2 || !ends[0] || !ends[1]) throw new Error(`Cannot read the bond "${entry}".`);
+    return { fromAtomId: ends[0], toAtomId: ends[1] };
+  });
+}
+
+/**
+ * The committed stereo input's request lines with the first pull's targets rebuilt for another
+ * reach, from the committed createSession's JSON (its seed coordinates and bond signature); every
+ * other line is returned unchanged. At STEREO_PULL_REACH this gives back the committed lines.
+ * Also returns the stereocenter and its heavy neighbors.
+ */
+export function stereoLinesWithReach(lines, reachFactor) {
+  const requests = lines.map((line) => JSON.parse(line));
+  const [create] = requests;
+  if (create?.type !== "createSession") throw new Error("The stereo input must start with a createSession.");
+  const { coords3dByAtomId, bondSignature, selectedAtomIds } = create.input;
+  const [oxygenId] = selectedAtomIds;
+  const { centerId, neighborIds, mirror } = stereoPullTarget(coords3dByAtomId, bondsFromSignature(bondSignature), oxygenId, reachFactor);
+  const endIndex = requests.findIndex((request) => request.type === "endDrag");
+  const drags = requests.slice(0, endIndex).flatMap((request, index) => (request.type === "updateDrag" ? [index] : []));
+  const start = coords3dByAtomId[oxygenId];
+  const rebuilt = [...lines];
+  // The same interpolation as the smoke library's createTranscript.
+  drags.forEach((lineIndex, frame) => {
+    const t = (frame + 1) / drags.length;
+    const target = {
+      x: start.x + (mirror.x - start.x) * t,
+      y: start.y + (mirror.y - start.y) * t,
+      z: start.z + (mirror.z - start.z) * t
+    };
+    rebuilt[lineIndex] = JSON.stringify({ ...requests[lineIndex], target });
+  });
+  return { lines: rebuilt, centerId, neighborIds, oxygenId };
+}
+
+/** (a - c) . ((b - c) x (d - c)) for the first three neighbors: its sign is the center's handedness. */
+export function signedVolume(center, [a, b, d]) {
+  const u = { x: a.x - center.x, y: a.y - center.y, z: a.z - center.z };
+  const v = { x: b.x - center.x, y: b.y - center.y, z: b.z - center.z };
+  const w = { x: d.x - center.x, y: d.y - center.y, z: d.z - center.z };
+  return u.x * (v.y * w.z - v.z * w.y) + u.y * (v.z * w.x - v.x * w.z) + u.z * (v.x * w.y - v.y * w.x);
+}
+
+/** The signed volume of a center's neighbors around it in one frame's `coords3dByAtomId`. */
+export function centerVolume(coordsByAtomId, centerId, neighborIds) {
+  if (neighborIds.length < 3) throw new Error(`A stereocenter needs three neighbors with coordinates, ${centerId} has ${neighborIds.length}.`);
+  const missing = [centerId, ...neighborIds.slice(0, 3)].filter((atomId) => !isCoordinate(coordsByAtomId?.[atomId]));
+  if (missing.length > 0) throw new Error(`No coordinates for ${missing.join(", ")}.`);
+  return signedVolume(coordsByAtomId[centerId], neighborIds.slice(0, 3).map((atomId) => coordsByAtomId[atomId]));
+}
+
+// Copied from apps/desktop/src/interaction/spin3dStereo.ts (minSignedVolume, ~line 25): the app's own
+// stereo check treats a volume below this, on unit-normalized ligand vectors, as flat. Not imported:
+// this library imports only node: modules.
+const MIN_SIGNED_VOLUME = 0.06;
+
+function normalizedVolume(coordsByAtomId, centerId, neighborIds) {
+  centerVolume(coordsByAtomId, centerId, neighborIds); // throws on missing coordinates or too few neighbors
+  const center = coordsByAtomId[centerId];
+  const unit = (atomId) => {
+    const p = coordsByAtomId[atomId];
+    const v = { x: p.x - center.x, y: p.y - center.y, z: p.z - center.z };
+    const length = Math.hypot(v.x, v.y, v.z);
+    return length === 0 ? v : { x: v.x / length, y: v.y / length, z: v.z / length };
+  };
+  const [a, b, d] = neighborIds.slice(0, 3).map(unit);
+  return signedVolume({ x: 0, y: 0, z: 0 }, [a, b, d]);
+}
+
+/**
+ * Whether a frame has the opposite handedness at the center from a reference frame: the signed
+ * volumes of the unit-normalized ligand vectors are both beyond MIN_SIGNED_VOLUME and have opposite
+ * signs. A near-flat center (|volume| below the threshold) has no handedness and is not inverted.
+ */
+export function stereoInverted(referenceCoords, frameCoords, centerId, neighborIds) {
+  const reference = normalizedVolume(referenceCoords, centerId, neighborIds);
+  const frame = normalizedVolume(frameCoords, centerId, neighborIds);
+  return Math.abs(reference) >= MIN_SIGNED_VOLUME && Math.abs(frame) >= MIN_SIGNED_VOLUME && reference * frame < 0;
+}
+
+/**
+ * Judge each frame of the stereo transcript's first pull from the helper's stdout (its JSON lines
+ * only). Frame 0 is the embed coordinatesChanged event that follows the ready event (the seed, as
+ * embedded); frame k is the coordinates the helper printed for `req_drag_k`; `settle` is what it
+ * printed for `req_end`. Each frame carries the event's `reason`.
+ */
+export function stereoScanFrames(stdout, centerId, neighborIds) {
+  const messages = stdoutLines(stdout).map((line) => JSON.parse(line));
+  const reseed = messages.findIndex((message) => message.requestId === "req_reseed");
+  const firstPull = reseed === -1 ? messages : messages.slice(0, reseed);
+  const first = firstPull.filter((message) => isRecord(message.coords3dByAtomId));
+  const afterReady = firstPull.slice(firstPull.findIndex((message) => message.eventType === "ready") + 1);
+  const embed = afterReady.find((message) => message.eventType === "coordinatesChanged" && isRecord(message.coords3dByAtomId));
+  if (!embed) throw new Error("The helper printed no embed coordinatesChanged event for the stereo pull.");
+  const reference = embed.coords3dByAtomId;
+  const judge = (frame, message) => {
+    const volume = centerVolume(message.coords3dByAtomId, centerId, neighborIds);
+    return { frame, requestId: message.requestId, reason: message.reason, signedVolume: volume,
+      inverted: stereoInverted(reference, message.coords3dByAtomId, centerId, neighborIds) };
+  };
+  const frames = [judge(0, embed)];
+  for (const message of first) {
+    const match = /^req_drag_(\d+)\.event$/.exec(String(message.requestId));
+    if (match) frames.push(judge(Number(match[1]), message));
+  }
+  const settleMessage = first.findLast((message) => message.requestId === "req_end.event");
+  const settle = settleMessage ? judge("settle", settleMessage) : null;
+  const firstInverted = frames.find((frame) => frame.inverted);
+  return { frames, settle, firstInvertedFrame: firstInverted ? firstInverted.frame : null };
 }
 
 // ---------------------------------------------------------------------------------------------

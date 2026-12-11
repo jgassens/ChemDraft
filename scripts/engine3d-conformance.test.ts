@@ -7,6 +7,7 @@ import {
   INPUTS,
   PLATFORMS,
   RELEASE_NATIVES,
+  STEREO_PULL_REACH,
   TRANSCRIPTS,
   compareTranscripts,
   goldenPath,
@@ -17,7 +18,11 @@ import {
   readGolden,
   readGoldensByPlatform,
   readInputLines,
-  stdoutLines
+  signedVolume,
+  stdoutLines,
+  stereoInverted,
+  stereoLinesWithReach,
+  stereoScanFrames
 } from "./engine3d-conformance-lib.mjs";
 
 type Message = Record<string, unknown>;
@@ -277,8 +282,10 @@ describe("transcript inputs", () => {
     expect(refusals[4]).not.toHaveProperty("sessionId");
     expect(refusals[5].input.format).toBe("molfile-v3000");
     expect(refusals[6].type).toBe("teleport");
-    const symbols = (molfile: string) => molfile.split("\n").slice(4).filter(line => line.length >= 34).map(line => line.slice(31, 34).trim());
-    expect(symbols(refusals[7].input.molfile)).toEqual(symbols(refusals[0].input.molfile).map(symbol => (symbol === "O" ? "Xx" : symbol)));
+    const oxygenLine = "    2.0300    1.3500    0.1000 O   0  0  0  0  0  0  0  0  0  0  0  0";
+    const unknownLine = "    2.0300    1.3500    0.1000 Xx  0  0  0  0  0  0  0  0  0  0  0  0";
+    expect(refusals[7].input.molfile).toBe(refusals[0].input.molfile.replace(oxygenLine, unknownLine));
+    expect(refusals[7].input.molfile).not.toBe(refusals[0].input.molfile);
   });
 
   it("pulls the stereo input's oxygen in exactly 8 frames, then once after its reseed", () => {
@@ -289,6 +296,73 @@ describe("transcript inputs", () => {
     expect(stereo[reseed].requestId).toBe("req_reseed");
     expect(stereo.slice(reseed).filter(request => request.type === "updateDrag")).toHaveLength(1);
     expect(new Set(stereo.filter(request => request.atomId).map(request => request.atomId))).toEqual(new Set(["atom_3"]));
+  });
+
+  it("decides a stereocenter is inverted from the sign of its neighbors' signed volume", () => {
+    // A hand-made tetrahedron: c at the origin, three neighbors, and the same with n3 reflected through the n1-n2 plane.
+    const tetrahedron = {
+      c: { x: 0, y: 0, z: 0 }, n1: { x: 1, y: 1, z: 1 }, n2: { x: 1, y: -1, z: -1 }, n3: { x: -1, y: 1, z: -1 }
+    };
+    const mirrored = { ...tetrahedron, n3: { x: -1, y: -1, z: 1 } };
+    const turned = { c: { x: 5, y: 0, z: 0 }, n1: { x: 6, y: -1, z: -1 }, n2: { x: 6, y: 1, z: 1 }, n3: { x: 4, y: -1, z: 1 } };
+    const flat = { ...tetrahedron, n3: { x: 2, y: 0, z: 0 } };
+    const neighbors = ["n1", "n2", "n3"];
+    expect(signedVolume(tetrahedron.c, [tetrahedron.n1, tetrahedron.n2, tetrahedron.n3])).toBe(4);
+    expect(signedVolume(mirrored.c, [mirrored.n1, mirrored.n2, mirrored.n3])).toBe(-4);
+    expect(signedVolume(turned.c, [turned.n1, turned.n2, turned.n3])).toBe(4);
+    expect(stereoInverted(tetrahedron, tetrahedron, "c", neighbors)).toBe(false);
+    expect(stereoInverted(tetrahedron, mirrored, "c", neighbors)).toBe(true);
+    expect(stereoInverted(mirrored, tetrahedron, "c", neighbors)).toBe(true);
+    // Moved and rotated 180 degrees about x is the same handedness, so not inverted.
+    expect(stereoInverted(tetrahedron, turned, "c", neighbors)).toBe(false);
+    // A flat center has no handedness yet.
+    expect(signedVolume(flat.c, [flat.n1, flat.n2, flat.n3])).toBe(0);
+    expect(stereoInverted(tetrahedron, flat, "c", neighbors)).toBe(false);
+    // Near planar: a tiny opposite-sign volume (unit-normalized |volume| below 0.06) is flat, not inverted.
+    const nearPlanar = { ...tetrahedron, n3: { x: -1, y: 1, z: 1.05 } };
+    expect(Math.sign(signedVolume(nearPlanar.c, [nearPlanar.n1, nearPlanar.n2, nearPlanar.n3]))).toBe(-1);
+    expect(stereoInverted(tetrahedron, nearPlanar, "c", neighbors)).toBe(false);
+    expect(stereoInverted(nearPlanar, tetrahedron, "c", neighbors)).toBe(false);
+    // The same near-planar center against a clearly handed reference stays not inverted; a clear mirror is.
+    expect(stereoInverted(tetrahedron, { ...tetrahedron, n3: { x: -3, y: -3, z: 3 } }, "c", neighbors)).toBe(true);
+    expect(() => stereoInverted(tetrahedron, { c: tetrahedron.c }, "c", neighbors)).toThrow(/No coordinates for n1, n2, n3/);
+  });
+
+  it("rebuilds the committed stereo pull at its own reach, and lengthens only the first pull's targets", () => {
+    const committed = readInputLines("stereo");
+    const same = stereoLinesWithReach(committed, STEREO_PULL_REACH);
+    expect(same.lines).toEqual(committed);
+    expect(same).toMatchObject({ centerId: "atom_2", neighborIds: ["atom_1", "atom_3", "atom_4"], oxygenId: "atom_3" });
+    const longer = stereoLinesWithReach(committed, 2 * STEREO_PULL_REACH).lines;
+    const changed = longer.flatMap((line, index) => (line === committed[index] ? [] : [JSON.parse(committed[index]).requestId]));
+    expect(changed).toEqual(Array.from({ length: 8 }, (_, index) => `req_drag_${index + 1}`));
+    const target = (lines: string[], index: number) => JSON.parse(lines[index]).target as Coordinate;
+    const seed = JSON.parse(committed[0]).input.coords3dByAtomId.atom_3 as Coordinate;
+    const last = committed.findIndex(line => JSON.parse(line).requestId === "req_drag_8");
+    for (const axis of ["x", "y", "z"] as const) {
+      expect(target(longer, last)[axis] - seed[axis]).toBeCloseTo(2 * (target(committed, last)[axis] - seed[axis]), 12);
+    }
+  });
+
+  it("judges each drag frame of a stereo pull against frame 0 from the helper's JSON lines", () => {
+    const frame = (requestId: string, reason: string, n3: Coordinate) => JSON.stringify({
+      requestId, type: "event", eventType: "coordinatesChanged", reason,
+      coords3dByAtomId: { c: { x: 0, y: 0, z: 0 }, n1: { x: 1, y: 1, z: 1 }, n2: { x: 1, y: -1, z: -1 }, n3 }
+    });
+    const up = { x: -1, y: 1, z: -1 };
+    const down = { x: -1, y: -1, z: 1 };
+    const stdout = [
+      JSON.stringify({ requestId: "req_1", type: "response", ok: true }),
+      JSON.stringify({ type: "event", eventType: "ready" }),
+      frame("req_1.event", "embed", up), frame("req_drag_1.event", "drag", up), frame("req_drag_2.event", "drag", down),
+      frame("req_end.event", "settle", up), JSON.stringify({ requestId: "req_reseed", type: "response", ok: true }),
+      frame("req_drag_reseed.event", "drag", down)
+    ].map(line => `${line}\n`).join("");
+    const judged = stereoScanFrames(stdout, "c", ["n1", "n2", "n3"]);
+    expect(judged.frames.map(({ frame: index, inverted }) => [index, inverted])).toEqual([[0, false], [1, false], [2, true]]);
+    expect(judged.frames[0]).toMatchObject({ requestId: "req_1.event", reason: "embed" });
+    expect(judged.firstInvertedFrame).toBe(2);
+    expect(judged.settle).toMatchObject({ requestId: "req_end.event", inverted: false });
   });
 });
 

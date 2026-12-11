@@ -70,6 +70,8 @@ export {
   EMBEDDED_PICTURE_CHECK_BUDGET_BYTES, EMBEDDED_PICTURE_DATA_MARKER, MAX_EMBEDDED_JPEG_PICTURE_CHARS, type EmbeddedPictureSource
 } from "./embeddedPictures";
 import { addImportedRadicalMarks } from "./importedRadicalMarks";
+import { atomObjectTagTextWarnings } from "./cdxmlAtomObjectTags";
+import { cdataContent, ChemDraftObjectTagPrefix, textContent } from "./cdxmlText";
 import { isStandardAtomRadicalMark, standardRadicalMarkPageIndex, type StandardRadicalMarkPageIndex } from "./standardRadicalMarks";
 import { equalPrintMargins, fitPageSetup, importPageSetup, pagePrintMargins, type VisiblePageSetup } from "./pageSetup";
 import {
@@ -281,7 +283,7 @@ const SupportedCdxmlEnvelopeCodecVersions: ReadonlySet<string> = new Set([
   CdxmlEnvelopeCodecVersionV1,
   CdxmlEnvelopeCodecVersion
 ]);
-export const ChemDraftObjectTagPrefix = "org.chemdraft/";
+export { ChemDraftObjectTagPrefix };
 export const ChemDraftObjectTags = {
   codecVersion: "org.chemdraft/codec-version",
   schemaVersion: "org.chemdraft/schema-version",
@@ -5119,6 +5121,15 @@ function importFragment(
       ...(labelPoint ? { labelOffset: { x: labelPoint.x - point.x, y: labelPoint.y - point.y } } : {})
     };
   });
+  // A node whose source element is kept (an abbreviation record) stays in the ChemDraft document,
+  // so its object-tag text is kept but not shown; any other atom's object-tag text is dropped.
+  // An expanded abbreviation's own <n> is checked too.
+  const keptSources = new Set(expansion.abbreviations.map((item) => item.source));
+  warnings.push(...atomObjectTagTextWarnings([
+    ...atomElements.map((element, atomIndex) => ({ element, cdxmlId: nodeSourceIds[atomIndex], atomIds: [atomIdAt(atomIndex)], kept: keptSources.has(element), stereoImported: true })),
+    ...expansion.abbreviations.filter((item) => item.expanded).map((item) => ({ element: item.source, cdxmlId: item.source.attributes.id ?? "(no id)",
+      atomIds: item.atomNodes.map((node) => atomIdAt(atomElements.indexOf(node))), kept: true, stereoImported: false }))
+  ], objectId, context.sourceFormat));
   // How warnings name an atom: its own source id, or the abbreviation id that stands for it.
   const cdxmlIdByAtomId = new Map(atoms.map((atom, atomIndex) => [atom.id, nodeSourceIds[atomIndex]]));
   // A bond drawn to an expanded abbreviation lands on the atom its connection point marked: the
@@ -6881,38 +6892,6 @@ function findElements(tree: OrderedXmlTree, name: string): XmlElementView[] {
 
 function isChemDraftObjectTag(element: XmlElementView): boolean {
   return element.name === "objecttag" && element.attributes.Name?.startsWith(ChemDraftObjectTagPrefix) === true;
-}
-
-function textContent(children: OrderedXmlTree): string {
-  return children.map((child) => {
-    const text = child["#text"];
-    // The XML parser coerces standalone numeric/boolean runs. Subscripts such as the 3 in
-    // SO3 are still text, both in atom labels and in the standalone importText path.
-    if (typeof text === "string" || typeof text === "number" || typeof text === "boolean") {
-      return String(text);
-    }
-    const cdata = cdataContent(child["#cdata"]);
-    if (cdata !== undefined) {
-      return cdata;
-    }
-    const element = elementView(child);
-    return element ? textContent(element.children) : "";
-  }).join("");
-}
-
-function cdataContent(value: unknown): string | undefined {
-  if (typeof value === "string") {
-    return value;
-  }
-  if (Array.isArray(value)) {
-    return value.map((item) => {
-      if (isRecord(item) && typeof item["#text"] === "string") {
-        return item["#text"];
-      }
-      return "";
-    }).join("");
-  }
-  return undefined;
 }
 
 // The native payload is megabytes of base64url on a large drawing, so both directions work on
