@@ -1549,7 +1549,7 @@ describe.each(reportPlatforms)("delete-leaves-charge-mark: mounted Delete and Cu
       const opened = casePath(platform, `sodium-delete-${angle}`);
       const record: { before?: ReturnType<typeof preActionView>; deleteEvent?: boolean; after?: ChemDraftDocument;
         history?: { canUndo: string | null; canRedo: string | null }; status?: string } = {};
-      // Read back outside the expected failure: a missing witness or an unreadable molfile throws here.
+      // Read back outside the test: a missing witness or an unreadable molfile throws here.
       type DeleteFlip = { markPresent: boolean; witness: Record<string, unknown>; identity: GraphIdentity };
       const flip: { actual?: DeleteFlip; expected?: DeleteFlip } = {};
       beforeAll(async () => {
@@ -1585,16 +1585,7 @@ describe.each(reportPlatforms)("delete-leaves-charge-mark: mounted Delete and Cu
         expect(record.history).toStrictEqual({ canUndo: "true", canRedo: "false" });
       });
 
-      // The stage 3 flip removes this temporary defect pin.
-      it(`delete-leaves-charge-mark | mounted Delete | ${angle}° | stage 3 defect, pinned`, () => {
-        const witness = moleculeById(record.after!, "B");
-        expect({
-          markPresent: marksIn(record.after!).some(mark => mark.id === drawing.markId),
-          charges: witness.atoms.map(atom => atom.formalCharge), identity: graphIdentity(witness)
-        }).toStrictEqual({ markPresent: true, charges: [1, 0], identity: smilesIdentity("[CH2+]C") });
-      });
-
-      it.fails(`delete-leaves-charge-mark | mounted Delete | flip stage 3 | ${angle}°`, () => {
+      it(`delete-leaves-charge-mark | mounted Delete | ${angle}° | removes Na's mark, the ethane keeps its chemistry`, () => {
         expect(flip.actual).toStrictEqual(flip.expected);
       });
     });
@@ -1675,12 +1666,7 @@ describe.each(reportPlatforms)("delete-leaves-charge-mark: mounted Delete and Cu
       expect(storedMoleculeRecord(record.after!, "B")).toStrictEqual(record.before!.witness);
     });
 
-    // The stage 3 flip removes this temporary defect pin.
-    it("delete-leaves-charge-mark | mounted isolated Delete | stage 3 defect, pinned", () => {
-      expect(marksIn(record.after!).map(mark => mark.id)).toStrictEqual([drawing.markId]);
-    });
-
-    it.fails("delete-leaves-charge-mark | mounted isolated Delete | flip stage 3", () => {
+    it("delete-leaves-charge-mark | mounted isolated Delete | removes Na's mark", () => {
       expect(marksIn(record.after!).map(mark => mark.id)).toStrictEqual([]);
     });
   });
