@@ -4,6 +4,7 @@ import { watchOpenToolbarFlyouts, type OpenToolbarFlyouts } from "./window-manag
 import { matchesToolsetPopoverOpening } from "./window-manager/flyoutOpeningRule";
 import { isScrollOwnerPress } from "./window-manager/scrollOwnerPress";
 import { listenCurrentWindowEvent } from "./window-manager/tauriEvents";
+import { onScreenRowWidth } from "./window-manager/popoverPlacement";
 import type { ToolbarToolChoiceClaim } from "./window-manager/toolbarToolChoice";
 import type { AnalysisReport } from "@chemdraft/analysis-core";
 import type { DocumentZoomState } from "./documentZoom";
@@ -327,6 +328,45 @@ export function PaletteWindow({
   const customizeThisPalette = customizeActive && toolset.id === DEFAULT_TOOLSET_ID;
   const customizeThisPaletteRef = useRef(false);
   customizeThisPaletteRef.current = customizeThisPalette;
+  // The Main toolbar keeps its natural width even past the screen's edge (owner decision, 1.2.3),
+  // so while customizing, the Done / Restore Defaults row is capped at the part that is on screen.
+  const [customizeBarMaxWidth, setCustomizeBarMaxWidth] = useState<number | undefined>(undefined);
+
+  useEffect(() => {
+    if (!customizeThisPalette || !isDesktopRuntime()) {
+      setCustomizeBarMaxWidth(undefined);
+      return undefined;
+    }
+    let active = true;
+    let request = 0;
+    let stopListening: (() => void) | undefined;
+    const measure = () => {
+      request += 1;
+      const current = request;
+      void (async () => {
+        const [windowPosition, area] = await Promise.all([
+          currentWindowLogicalPosition("outer", { includeScale: true }).catch(() => undefined),
+          currentWindowLogicalWorkArea().catch(() => undefined)
+        ]);
+        const body = bodyRef.current;
+        if (!active || current !== request || !windowPosition || !area || !body) return;
+        const factor = windowPosition.scale === undefined
+          ? 1
+          : cssToNativeLogicalFactor(platform, window.devicePixelRatio, windowPosition.scale);
+        const onScreen = onScreenRowWidth(windowPosition.x, body.getBoundingClientRect().left, area, factor);
+        setCustomizeBarMaxWidth(onScreen !== undefined && onScreen < body.clientWidth ? onScreen : undefined);
+      })().catch(() => undefined);
+    };
+    measure();
+    void listenForCurrentWindowWorkAreaChanges(measure, true).then((cleanup) => {
+      if (active) stopListening = cleanup;
+      else cleanup();
+    });
+    return () => {
+      active = false;
+      stopListening?.();
+    };
+  }, [customizeThisPalette, platform]);
 
   useEffect(() => {
     document.documentElement.classList.add("palette-window-html");
@@ -1614,6 +1654,7 @@ export function PaletteWindow({
               <>
                 {renderPalette(effectiveGroups)}
                 <CustomizeBar
+                  maxWidth={customizeBarMaxWidth}
                   onDone={() => void sendToolsetLayoutEdit({ toolsetId: toolset.id, edit: { kind: "exitCustomize" } }).catch(() => undefined)}
                   onRestoreDefaults={() => void sendToolsetLayoutEdit({ toolsetId: toolset.id, edit: { kind: "resetToolset" } }).catch(() => undefined)}
                 />

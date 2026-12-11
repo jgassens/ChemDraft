@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { allShellCommands, type CommandSpec } from "./commands";
 import { createPhase4Document } from "./documentWorkflow";
 import { createPaletteRegistryFromLayoutState, PaletteWindow } from "./PaletteWindow";
+import { CustomizeBar } from "./toolbars/CustomizeMainToolbar/CustomizeBar";
 import {
   broadcastToolsetCommandSpecs,
   broadcastToolsetCustomizeMode,
@@ -182,5 +183,18 @@ describe("PaletteWindow customize mode bridge", () => {
     expect(button?.disabled).toBe(true);
     expect(button?.getAttribute("aria-label")).toBe("Toggle Final Quick Tools: Temporarily unavailable");
     expect(button?.querySelector(".title-glyph-icon")).toBeNull();
+  });
+
+  it("caps the customize bar's row at a given width and leaves it uncapped without one", async () => {
+    const noop = () => undefined;
+    await act(async () => {
+      root.render(createElement(CustomizeBar, { onDone: noop, onRestoreDefaults: noop, maxWidth: 1087 }));
+    });
+    expect(container.querySelector<HTMLElement>(".customize-main-toolbar-bar")!.style.maxWidth).toBe("1087px");
+
+    await act(async () => {
+      root.render(createElement(CustomizeBar, { onDone: noop, onRestoreDefaults: noop }));
+    });
+    expect(container.querySelector<HTMLElement>(".customize-main-toolbar-bar")!.style.maxWidth).toBe("");
   });
 });
