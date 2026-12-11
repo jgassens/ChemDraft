@@ -1,0 +1,285 @@
+import {
+  applyPatches,
+  atomImpliedRadicalCount,
+  type ChemDraftDocument,
+  type DocumentObject,
+  type DocumentPage,
+  type ElectronMarkObject,
+  type MoleculeAtom,
+  type MoleculeBond,
+  type MoleculeObject
+} from "@chemdraft/chem-core";
+import { parseMolfileGraph } from "@chemdraft/clipboard-adapter";
+import type { ExportWarning } from "@chemdraft/export-engine";
+import { planNativeRadicalDots, radicalDotOverlapsAtomText } from "@chemdraft/layout-engine";
+import { moleculeSmiles, type ComputeStructureIdentifiers } from "./moleculeSmiles";
+import { phase4Timestamp } from "./shared";
+
+export interface RadicalAtomState {
+  radicals: number;
+}
+
+type EngineAtom = Partial<Record<"nRad", number>>;
+
+/** Read RDKit's per-atom radical electron counts in input order, including hydrogen atoms kept in the graph. */
+export function radicalAtomStatesFromEngineJson(json: string): RadicalAtomState[] {
+  return radicalAtomStatesFromEngineGraph(JSON.parse(json) as Parameters<typeof radicalAtomStatesFromEngineGraph>[0]);
+}
+
+/** The same reading as `radicalAtomStatesFromEngineJson`, from an already parsed engine graph. */
+export function radicalAtomStatesFromEngineGraph(graph: {
+  defaults?: { atom?: EngineAtom };
+  molecules?: { atoms?: EngineAtom[] }[];
+}): RadicalAtomState[] {
+  const fallback = graph.defaults?.atom?.nRad ?? 0;
+  return (graph.molecules?.[0]?.atoms ?? []).map(atom => ({ radicals: atom.nRad ?? fallback }));
+}
+
+export class RadicalRepresentationError extends Error {
+  override readonly name = "RadicalRepresentationError";
+  readonly radicalRepresentationRefusal = true;
+}
+
+export function isRadicalRepresentationRefusal(error: unknown): error is RadicalRepresentationError {
+  return error instanceof Error && (error as Partial<RadicalRepresentationError>).radicalRepresentationRefusal === true;
+}
+
+export function refuseUnrepresentableRadicals(states: readonly RadicalAtomState[]): void {
+  const index = states.findIndex(atom => atom.radicals > 2);
+  if (index !== -1) {
+    throw new RadicalRepresentationError(
+      `Atom ${index + 1} carries ${states[index]!.radicals} radical electrons; ChemDraft can draw at most two unpaired electrons on one atom.`
+    );
+  }
+}
+
+/**
+ * Whether a molfile describes a radical anywhere ChemDraft reads one: an `M  RAD` entry, a V2000
+ * atom-block radical charge code (4), a V3000 `RAD=` field, a singlet radical code, or a lone,
+ * neutral H, D or T with no stated hydrogens, which carries one unpaired electron
+ * (`atomImpliedRadicalCount`). A molfile the parser cannot read is judged on its radical fields alone.
+ * `impliedHydrogenRadicals: false` leaves out the lone H, D or T, for a caller that knows from the
+ * input graph that it is H2, D2 or T2 ([HH], [2HH], [3HH]), which a molfile writes as a lone atom.
+ */
+export function molfileDescribesRadical(molfile: string, options: { impliedHydrogenRadicals?: boolean } = {}): boolean {
+  let graph: ReturnType<typeof parseMolfileGraph>;
+  try {
+    graph = parseMolfileGraph(molfile);
+  } catch {
+    return /^M {2}RAD\b|\bRAD=[1-9]/m.test(molfile);
+  }
+  if (graph.warnings.some(warning => warning.code === "clipboard.radical_singlet_unsupported")) return true;
+  const bonds = graph.bonds as unknown as readonly MoleculeBond[];
+  const implied = options.impliedHydrogenRadicals !== false;
+  return graph.atoms.some(atom => (atom.markRadicals ?? 0) > 0 ||
+    (implied && atomImpliedRadicalCount(atom as unknown as MoleculeAtom, bonds) > 0));
+}
+
+/**
+ * Carry a lone, neutral H, D or T's implied unpaired electron (zero valence, `atomImpliedRadicalCount`)
+ * as an explicit radical mark, as every other radical the depiction carries; its stated zero hydrogen
+ * count keeps the zero valence in the writers. Atoms without one are returned unchanged.
+ */
+export function promoteImpliedHydrogenRadicals(atoms: readonly MoleculeAtom[], bonds: readonly MoleculeBond[]): MoleculeAtom[] {
+  return atoms.map(atom => {
+    const implied = atomImpliedRadicalCount(atom, bonds);
+    return implied > 0 ? { ...atom, markRadicals: implied, hydrogenCount: 0 } : atom;
+  });
+}
+
+/**
+ * Supply editable marks for the part of each atom's radical count the page does not carry yet. Each
+ * dot sits at its default spot beside its own atom and is never moved to avoid text. With
+ * `unbounded`, nothing keeps a dot on the page: an atom at or past the page edge keeps its dot beside
+ * it, off the page. On a page, a dot that would leave it is held at the page edge instead. After
+ * placement, every dot is checked once against every atom of every molecule on the page (this
+ * molecule at its current coordinates included; `radicalDotOverlapsAtomText`); a dot that covers an
+ * atom, or lies nearer another atom or another atom's label than its own atom, stays where it is and
+ * gets a warning naming its atom. Crowding never refuses a valid structure.
+ */
+export function radicalDotMarksForMolecule(
+  page: DocumentPage,
+  molecule: MoleculeObject,
+  options?: { unbounded?: boolean }
+): { marks: ElectronMarkObject[]; warnings: string[] } {
+  const marks: ElectronMarkObject[] = [];
+  const warnings: string[] = [];
+  const plans = planNativeRadicalDots(molecule, page.objects, options?.unbounded === true ? "unbounded" : page);
+  if (plans.length === 0) return { marks, warnings };
+  const ids = new Set(page.objects.map(object => object.id));
+  ids.add(molecule.id);
+  // Every molecule on the page, with this one at the coordinates its dots were planned for.
+  const pageMolecules = [molecule, ...page.objects.filter((object): object is MoleculeObject =>
+    object.type === "molecule" && object.id !== molecule.id)];
+  for (const plan of plans) {
+    const atom = molecule.atoms[plan.atomIndex]!;
+    if (plan.crowded) {
+      warnings.push(`No spot on the page clears the other marks for radical dot ${plan.ordinal} of atom ${plan.atomIndex + 1} (${atom.element}), ` +
+        "so the dot overlaps another mark near the atom; the radical is kept and the dot stays anchored to that atom.");
+    } else if (plan.clamped) {
+      warnings.push(`Radical dot ${plan.ordinal} of atom ${plan.atomIndex + 1} (${atom.element}) is held at the page edge ` +
+        `(the atom is at or near the page edge), ${Math.round(plan.distancePx)} px from the atom; ` +
+        "the radical is kept and the dot stays anchored to that atom.");
+    } else if (plan.distant) {
+      warnings.push(`Radical dot ${plan.ordinal} of atom ${plan.atomIndex + 1} (${atom.element}) could not be placed beside its atom ` +
+        `(the atom is at or past the page edge, or other marks are in the way), so it sits ${Math.round(plan.distancePx)} px from the atom; ` +
+        "the radical is kept and the dot stays anchored to that atom.");
+    } else if (plan.defaulted) {
+      warnings.push(`No free spot was found beside atom ${plan.atomIndex + 1} (${atom.element}) for its radical dot, ` +
+        "so the dot was placed at a default position next to the atom and may overlap its label or bonds; the radical is kept.");
+    }
+    if (radicalDotOverlapsAtomText(plan, pageMolecules, { moleculeId: molecule.id, atomId: atom.id })) {
+      warnings.push(radicalDotOverlapWarning(atom.element, plan.atomIndex, plan.ordinal));
+    }
+    let id = `${molecule.id}_${atom.id}_radical_${plan.ordinal}`;
+    while (ids.has(id)) id += "_";
+    ids.add(id);
+    marks.push({
+      id, type: "electron-mark", markKind: "radical-dot",
+      x: plan.x, y: plan.y, width: plan.width, height: plan.height, rotation: 0,
+      style: { source: "chemdraft-native-charge" },
+      anchor: { kind: "atom", objectId: molecule.id, atomId: atom.id },
+      atomAssociation: "explicit"
+    });
+  }
+  return { marks, warnings };
+}
+
+/** The warning for a radical dot that may be read with an atom or atom label on the page, naming its atom (S1). */
+export function radicalDotOverlapWarning(element: string, atomIndex: number, ordinal: number): string {
+  return `Radical dot on ${element}${atomIndex + 1} may overlap nearby text (dot ${ordinal} of that atom covers an atom, or lies ` +
+    "nearer another atom or another atom's label than its own atom); the dot was not moved, the radical is kept and the dot " +
+    "stays anchored to that atom.";
+}
+
+/** Every overlap warning `molecule`'s radical dots could carry, one per radical electron. */
+export function possibleRadicalDotOverlapWarnings(molecule: MoleculeObject): string[] {
+  return molecule.atoms.flatMap((atom, index) => Array.from({ length: Math.max(0, atom.markRadicals ?? 0) },
+    (_, ordinal) => radicalDotOverlapWarning(atom.element, index, ordinal + 1)));
+}
+
+/**
+ * Check the radical dots anchored to `molecule` against every molecule among `objects`, where they
+ * stand now (`radicalDotOverlapsAtomText`), and return an overlap warning for each dot that needs
+ * one. Each atom's dots are numbered in page order. For a caller that moves placed dots, such as a
+ * grid that lays out molecules after their dots were placed.
+ */
+export function radicalDotOverlapWarnings(objects: readonly DocumentObject[], molecule: MoleculeObject): string[] {
+  const molecules = [molecule, ...objects.filter((object): object is MoleculeObject => object.type === "molecule" && object.id !== molecule.id)];
+  const counts = new Map<string, number>();
+  const warnings: string[] = [];
+  for (const object of objects) {
+    if (object.type !== "electron-mark" || object.markKind !== "radical-dot") continue;
+    const { anchor } = object;
+    if (anchor.kind !== "atom" || anchor.objectId !== molecule.id || anchor.atomId === undefined) continue;
+    const atomIndex = molecule.atoms.findIndex(atom => atom.id === anchor.atomId);
+    if (atomIndex === -1) continue;
+    const ordinal = (counts.get(anchor.atomId) ?? 0) + 1;
+    counts.set(anchor.atomId, ordinal);
+    if (radicalDotOverlapsAtomText(object, molecules, { moleculeId: molecule.id, atomId: anchor.atomId })) {
+      warnings.push(radicalDotOverlapWarning(molecule.atoms[atomIndex]!.element, atomIndex, ordinal));
+    }
+  }
+  return warnings;
+}
+
+/** The compatibility code a radical dot placed at its default position records on its molecule. */
+export const RADICAL_MARK_DEFAULT_PLACEMENT_CODE = "smiles.radical_mark_default_placement";
+
+/** Record radical-dot placement warnings on the molecule's compatibility record, as reported. */
+export function recordRadicalPlacementWarnings(molecule: MoleculeObject, warnings: readonly string[]): MoleculeObject {
+  if (warnings.length === 0) return molecule;
+  return {
+    ...molecule,
+    compatibility: {
+      ...molecule.compatibility,
+      unknown: molecule.compatibility?.unknown ?? {},
+      warnings: [...molecule.compatibility?.warnings ?? [],
+        ...warnings.map(message => ({ code: RADICAL_MARK_DEFAULT_PLACEMENT_CODE, message }))]
+    }
+  };
+}
+
+/**
+ * Add the radical dots a molecule on the document's page still needs, at the molecule's current
+ * coordinates (`unbounded`: not held on the page; see `radicalDotMarksForMolecule`), and record
+ * each default-placement warning on the molecule's compatibility record. The same warnings are returned, so a caller reporting them states exactly what the document records.
+ */
+export function placeRadicalDotsForMolecule(
+  document: ChemDraftDocument,
+  moleculeId: string,
+  options?: { unbounded?: boolean }
+): { document: ChemDraftDocument; warnings: string[] } {
+  const pageIndex = document.pages.findIndex(page => page.objects.some(object => object.id === moleculeId));
+  const page = document.pages[pageIndex];
+  const molecule = page?.objects.find((object): object is MoleculeObject => object.id === moleculeId && object.type === "molecule");
+  if (!page || !molecule) throw new Error(`Molecule "${moleculeId}" is not on any page.`);
+  const { marks, warnings } = radicalDotMarksForMolecule(page, molecule, options);
+  if (marks.length === 0) return { document, warnings };
+  const recorded = recordRadicalPlacementWarnings(molecule, warnings);
+  const pages = document.pages.map((candidate, index) => index !== pageIndex ? candidate : {
+    ...candidate, objects: candidate.objects.map(object => object === molecule ? recorded : object)
+  });
+  return {
+    document: applyPatches({ ...document, pages }, marks.map(object => ({ op: "addObject" as const, pageId: page.id, object })),
+      { now: phase4Timestamp }),
+    warnings
+  };
+}
+
+function carriesRadical(mark: ElectronMarkObject): boolean {
+  return mark.markKind === "radical-dot" || (mark.markKind === "charge" && mark.radical === true);
+}
+
+export function verifyRadicalMarks(molecule: MoleculeObject, objects: readonly DocumentObject[]): void {
+  const counts = new Map(molecule.atoms.map(atom => [atom.id, 0]));
+  for (const object of objects) {
+    if (object.type !== "electron-mark" || !carriesRadical(object)) continue;
+    const { anchor } = object;
+    if (anchor.kind !== "atom" || anchor.objectId !== molecule.id) continue;
+    const count = anchor.atomId === undefined ? undefined : counts.get(anchor.atomId);
+    if (count === undefined) {
+      throw new RadicalRepresentationError(
+        `Radical dot "${object.id}" is anchored to atom "${anchor.atomId}", which molecule "${molecule.id}" does not have.`
+      );
+    }
+    counts.set(anchor.atomId!, count + 1);
+  }
+  for (const [index, atom] of molecule.atoms.entries()) {
+    const radicals = atom.markRadicals ?? 0;
+    const dots = counts.get(atom.id)!;
+    if (radicals !== dots) {
+      throw new RadicalRepresentationError(
+        `Atom ${index + 1} (${atom.element}) has ${radicals} radical electron${radicals === 1 ? "" : "s"} ` +
+        `but ${dots} radical dot${dots === 1 ? "" : "s"}.`
+      );
+    }
+  }
+}
+
+const IDENTITY_LOSS_CODES = [
+  "export.smiles_radical_loss", "export.smiles_hydrogen_loss", "export.smiles_charge_loss",
+  "export.smiles_isotope_loss", "export.smiles_element_loss", "export.smiles_atom_state_unverified"
+];
+
+/**
+ * Require the engine to read back every drawn atom state. A lost radical, or atom states that could
+ * not be verified on a molecule that draws radicals, is a radical refusal; any other loss (hydrogens,
+ * charge, isotope, element) is an ordinary identity failure.
+ */
+export async function assertEngineAtomStates(
+  molecule: MoleculeObject,
+  computeStructureIdentifiers: ComputeStructureIdentifiers,
+  molfile?: string
+): Promise<ExportWarning[]> {
+  const warnings: ExportWarning[] = [];
+  await moleculeSmiles(molecule, 0, warnings, computeStructureIdentifiers, molfile, { requireEngineAtomStates: true });
+  const loss = warnings.find(warning => IDENTITY_LOSS_CODES.includes(warning.code));
+  if (loss) {
+    const message = `Cannot verify chemical identity: ${loss.message}`;
+    const radical = loss.code === "export.smiles_radical_loss" || (loss.code === "export.smiles_atom_state_unverified" &&
+      molecule.atoms.some(atom => (atom.markRadicals ?? 0) > 0));
+    throw radical ? new RadicalRepresentationError(message) : new Error(message);
+  }
+  return warnings;
+}

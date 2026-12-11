@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, join } from "node:path";
 
-import { openChemDraftPayload, type CdxmlDocumentStyle } from "@chemdraft/cdx-compat";
+import { canonicalVisibleCdxml, openChemDraftPayload, type CdxmlDocumentStyle } from "@chemdraft/cdx-compat";
 import {
   moleculeToMolfileV2000,
   moleculeToMolfileV3000,
@@ -10,7 +10,7 @@ import {
 import { exportDocumentToCdxml, repeatUnitExportWarnings, type ExportWarning } from "@chemdraft/export-engine";
 import { nativeBondOrderResolution } from "@chemdraft/layout-engine";
 import { computeStructureIdentifiers } from "@chemdraft/rdkit-adapter/identifiers";
-import { moleculeSmiles } from "@chemdraft/document-workflow-core";
+import { moleculeSmiles, verifyRadicalMarks } from "@chemdraft/document-workflow-core";
 
 import { parseOptions, stringOption } from "../args";
 import {
@@ -349,6 +349,21 @@ async function assertCdxmlRoundTripIdentity(
     ? moleculeToMolfileV3000(molecule, { fromDocFrame: true, kekuleBondOrders, warnings }).contents
     : moleculeToMolfileV2000(molecule, { fromDocFrame: true, kekuleBondOrders, warnings }).contents;
   await assertCanonicalIdentity(sourceCanonicalSmiles, molfile);
+  if (built.molecule.atoms.some(atom => (atom.markRadicals ?? 0) > 0)) {
+    try {
+      const visible = openChemDraftPayload(canonicalVisibleCdxml(contents));
+      const visibleMolecules = visible.document?.pages.flatMap(page => page.objects
+        .filter(object => object.type === "molecule").map(molecule => ({ page, molecule }))) ?? [];
+      if (visibleMolecules.length !== 1) {
+        throw new Error(`reopening the visible layer produced ${visibleMolecules.length} molecule objects.`);
+      }
+      const { page, molecule: visibleMolecule } = visibleMolecules[0]!;
+      verifyRadicalMarks(visibleMolecule, page.objects);
+      await assertCanonicalIdentity(sourceCanonicalSmiles, (await currentMoleculeIdentityMolfile(visibleMolecule)).contents);
+    } catch (error) {
+      throw new Error(`Unable to verify CDXML identity: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
   return warnings;
 }
 

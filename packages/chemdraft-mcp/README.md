@@ -56,7 +56,7 @@ details](../chemdraft-cli/README.md#fixed-scale-document-figures).
   are inline text, and PDFs are embedded resources. Inline input and files have a 5 MB input
   limit; the CLI's object/atom limits also apply.
 - `render_grid` — render named SMILES structures in a PNG or SVG grid.
-- `render_reaction` — render reaction SMILES, or role arrays that keep dot-joined salts together, as a PNG or SVG scheme; agent display text is recorded. Optional `above` and `below` string arrays place lines around the arrow, and `caption` adds a note under the scheme. `conditions` remains supported.
+- `render_reaction` — render reaction SMILES, or role arrays that keep dot-joined salts together, as a PNG or SVG scheme; agent display text is recorded. Optional `above` and `below` string arrays place lines around the arrow, and `caption` adds a note under the scheme. `conditions` remains supported. Agent labels are formulas; a radical agent is refused, so give a radical as a reactant or product or name it in the conditions.
 - `analyze_structure` — run the property and prediction suite with status-bearing summary values.
 - `name_to_structure` — check ChemDraft built-in structure templates before OPSIN, optionally rendering it (no Java needed for template names).
 - `check_stereo` — inspect tetrahedral R/S centres and E/Z double bonds with 0-based indices.
@@ -89,7 +89,10 @@ to the document's bond length. SMILES depictions, name-to-structure and template
 
 Reaction labels allow at most 6 `above` and 6 `below` entries, a non-empty `caption` of at most 300 characters, and 2000 characters combined across above, below, caption and legacy `conditions`.
 
-Radicals are refused rather than silently changed. Isotope labels and their positions are preserved.
+Radicals with one or two unpaired electrons on an atom are drawn with editable radical dots and exported only when their identity is verified; any other radical is refused rather than silently changed.
+When RDKit has not read a SMILES (it is unavailable, failed to load, or cannot parse it), any '[' or '|' anywhere in the SMILES is refused, naming the first one and its character position, because its radicals cannot be checked; only SMILES with neither may then use the OpenChemLib fallback.
+Isotope labels and their positions are preserved. check_stereo and predict_nmr still refuse radicals:
+a radical SMILES is refused, naming the atom that carries it, rather than silently changed.
 Analysis values retain their method contracts and reported pKa intervals; NMR J values and
 multiplicities are estimates.
 
