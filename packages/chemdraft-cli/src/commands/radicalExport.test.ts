@@ -4,8 +4,8 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { canonicalVisibleCdxml, openChemDraftPayload } from "@chemdraft/cdx-compat";
 import { createEmptyDocument, moleculeToMolfileV2000, nativeDrawingStyleFromObjectStyle, serializeDocument, type DocumentPage } from "@chemdraft/chem-core";
-import { nativeBondOrderResolution } from "@chemdraft/layout-engine";
-import { nativeSingleHeavyElementLabelValence, verifyRadicalMarks } from "@chemdraft/document-workflow-core";
+import { nativeBondOrderResolution, nativeRadicalDotNearDistancePx } from "@chemdraft/layout-engine";
+import { nativeSingleHeavyElementLabelValence, RADICAL_MARK_DEFAULT_PLACEMENT_CODE, verifyRadicalMarks } from "@chemdraft/document-workflow-core";
 import { metalHydrogenLossCases, preservedRadicalExportCases, radicalExportCases, readAtomStates } from "../../../document-workflow-core/test/radicalExportFixtures";
 import { assertCanonicalIdentity, buildSmilesDocument, canonicalSmiles, currentMoleculeIdentityMolfile, depictSmilesInWorker, renderSmilesToAssets, type BuiltSmilesDocument } from "../document";
 import { installNodeEngines } from "../engine";
@@ -199,16 +199,16 @@ describe("CLI verified radical SMILES", () => {
   it("requires RDKit to verify a radical but still allows the closed-shell fallback", async () => {
     const options = { standardOnly: true, rdkitLoadFailure: "test fallback" };
     await expect(depictSmilesInWorker(TEMPO, () => undefined, { ...options, radicals: "verified" })).rejects.toMatchObject({
-      message: `SMILES "${TEMPO}" contains a radical, which ChemDraft accepts only from a verified RDKit depiction, and RDKit failed: RDKit failed to load: test fallback`
+      message: `SMILES "${TEMPO}" contains a radical on atom 11 ([O]), which ChemDraft accepts only from a verified RDKit depiction, and RDKit failed: RDKit failed to load: test fallback`
     });
     await expect(depictSmilesInWorker("CCO", () => undefined, options)).resolves.toMatchObject({ engine: "ocl" });
   });
 
   it.each([TEMPO, "[H]", "[2H]", "[3H]", "C[C]C"])("refuses %s in the depiction worker unless the caller opts in to radicals", async smiles => {
-    const refused = `SMILES "${smiles}" contains a radical; this command does not accept radicals.`;
-    // The OpenChemLib fallback alone: a lone H, D or T states its radical by zero valence, not M  RAD.
+    // The OpenChemLib fallback alone: refused before OpenChemLib reads the input.
     await expect(depictSmilesInWorker(smiles, () => undefined, { standardOnly: true, rdkitLoadFailure: "test fallback" }))
-      .rejects.toThrow(refused);
+      .rejects.toThrow(new RegExp(`^SMILES "${smiles.replace(/[[\]()]/g, "\\$&")}" contains a radical on atom \\d+ \\(\\[[^\\]]+\\]\\); ` +
+        "this command does not accept radicals, and the OpenChemLib fallback cannot check radicals after RDKit failed: RDKit failed to load: test fallback$"));
     // The RDKit path refuses before any layout.
     await expect(depictSmilesInWorker(smiles, () => undefined, { standardOnly: true }))
       .rejects.toThrow(/^Atom 1 carries 1 radical electron(?: and isotope \d)?; this command does not accept radicals\.$|^Atom \d+ carries \d radical electrons?; this command does not accept radicals\.$/);
@@ -302,6 +302,158 @@ describe("CLI verified radical SMILES", () => {
     expect(await runStereoCommand(["--smiles", smiles], io)).toBe(1);
     expect(io.lines).toHaveLength(1);
     expect(JSON.parse(io.lines[0]!)).toMatchObject({ ok: false, smiles, error: expect.stringMatching(/this command does not accept radicals\.$/) });
+  });
+
+  describe("when RDKit fails to load (OpenChemLib fallback)", () => {
+    const failed = { standardOnly: true, rdkitLoadFailure: "forced loader failure" } as const;
+    it.each([
+      ["C |^1:0|", "contains a radical in its CXSMILES radical field"],
+      ["CC |^1:1|", "contains a radical in its CXSMILES radical field"],
+      ["[N]", "contains a radical on atom 1 ([N])"],
+      ["[C-]", "contains a radical on atom 1 ([C-])"],
+      ["[B]", "contains a radical on atom 1 ([B])"],
+      ["[Cu]", "may contain a radical on atom 1 ([Cu])"],
+      ["[Ga+]", "may contain a radical on atom 1 ([Ga+])"],
+      ["[Na]", "may contain a radical on atom 1 ([Na])"]
+    ])("refuses %s in both worker modes instead of drawing it closed-shell", async (smiles, reason) => {
+      await expect(depictSmilesInWorker(smiles, () => undefined, failed)).rejects.toThrow(
+        `SMILES "${smiles}" ${reason}; this command does not accept radicals, and the OpenChemLib fallback cannot check radicals after RDKit failed: RDKit failed to load: forced loader failure`);
+      await expect(depictSmilesInWorker(smiles, () => undefined, { ...failed, radicals: "verified" })).rejects.toThrow(
+        `SMILES "${smiles}" ${reason}, which ChemDraft accepts only from a verified RDKit depiction, and RDKit failed: RDKit failed to load: forced loader failure`);
+    });
+
+    it("does not refuse closed-shell [HH] as a radical", async () => {
+      // OpenChemLib declines H2 for its own hydrogen reason; the radical rule never names it.
+      await expect(depictSmilesInWorker("[HH]", () => undefined, failed)).rejects.toThrow(/would lose a hydrogen/);
+      await expect(depictSmilesInWorker("[HH]", () => undefined, failed)).rejects.not.toThrow(/radical/);
+    });
+
+    it.each(["CCO", "CC=CC/C=C/C[C@H](F)Cl", "[Na+].[Cl-]", "C[N+](C)(C)C", "CC(=O)[O-]"])(
+      "still draws closed-shell %s with OpenChemLib", async smiles => {
+        for (const radicals of [undefined, "verified"] as const) {
+          await expect(depictSmilesInWorker(smiles, () => undefined, { ...failed, ...(radicals ? { radicals } : {}) }))
+            .resolves.toMatchObject({ engine: "ocl", identityVerifiedByRdkit: false });
+        }
+      });
+
+    it("refuses a radical RDKit counted when only its depiction failed", async () => {
+      const depict = vi.spyOn(await import("@chemdraft/rdkit-adapter"), "generateSmiles2DMolfile")
+        .mockRejectedValue(new Error("forced RDKit depiction failure"));
+      try {
+        await expect(depictSmilesInWorker("[Cu]", () => undefined, { standardOnly: true, radicals: "verified" })).rejects.toThrow(
+          'SMILES "[Cu]" contains a radical on atom 1, which ChemDraft accepts only from a verified RDKit depiction, and RDKit failed: forced RDKit depiction failure');
+        await expect(depictSmilesInWorker("[Cu+]", () => undefined, { standardOnly: true, radicals: "verified" }))
+          .resolves.toMatchObject({ engine: "ocl" });
+      } finally {
+        depict.mockRestore();
+      }
+    });
+  });
+
+  describe("radicals RDKit's molblock omits (atoms with no default valence)", () => {
+    it.each([
+      { smiles: "[Cu]", element: "Cu", charge: 0, electrons: 1 },
+      { smiles: "[Ga+]", element: "Ga", charge: 1, electrons: 2 },
+      { smiles: "[Cu+2]", element: "Cu", charge: 2, electrons: 1 },
+      { smiles: "[Na]", element: "Na", charge: 0, electrons: 1 }
+    ])("draws $smiles with $electrons dot(s) on the metal and keeps them in every export", async ({ smiles, element, charge, electrons }) => {
+      const built = await buildSmilesDocument(smiles);
+      const page = built.document.pages[0]!;
+      expect(built.molecule.atoms.map(atom => [atom.element, atom.formalCharge, atom.markRadicals])).toEqual([[element, charge, electrons]]);
+      verifyRadicalMarks(built.molecule, page.objects);
+      expect(radicalDots(page)).toHaveLength(electrons);
+      expect(built.warnings).toEqual([]);
+      expect(await readAtomStates(built.identityMolfile)).toMatchObject([{ radicals: electrons }]);
+      const rendered = await renderSmilesToAssets(smiles);
+      expect(rendered.svg.match(/data-mark-kind="radical-dot"/g)).toHaveLength(electrons);
+      const out = join(directory, `metal-${smiles.replaceAll(/[^a-z0-9]/gi, "")}.sdf`);
+      const io = collectIo();
+      expect(await runExportCommand(["--smiles", smiles, "--out", out], io), io.lines.join("\n")).toBe(0);
+      expect(await readAtomStates((await readFile(out, "utf8")).split("> <")[0]!)).toMatchObject([{ radicals: electrons }]);
+    });
+
+    it.each([
+      { smiles: "[Fe]", atoms: [["Fe", 0]] },
+      { smiles: "[Cu+]", atoms: [["Cu", 1]] },
+      { smiles: "[Na+]", atoms: [["Na", 1]] },
+      { smiles: "Cl[Cu]Cl", atoms: [["Cl", 0], ["Cu", 0], ["Cl", 0]] }
+    ])("leaves closed-shell $smiles unchanged", async ({ smiles, atoms }) => {
+      const built = await buildSmilesDocument(smiles);
+      expect(built.molecule.atoms.map(atom => [atom.element, atom.formalCharge])).toEqual(atoms);
+      expect(built.molecule.atoms.every(atom => atom.markRadicals === undefined)).toBe(true);
+      expect(radicalDots(built.document.pages[0]!)).toEqual([]);
+      expect(built.warnings).toEqual([]);
+      expect(built.identityMolfile).not.toMatch(/^M {2}RAD/m);
+      expect(await canonicalSmiles(built.identityMolfile, "drawn")).toBe(await canonicalSmiles(smiles, "input"));
+    });
+
+    it.each(["[Cu]", "[Ga+]"])("refuses %s in the stereo command", async smiles => {
+      const io = collectIo();
+      expect(await runStereoCommand(["--smiles", smiles], io)).toBe(1);
+      expect(JSON.parse(io.lines[0]!)).toMatchObject({ ok: false, error: expect.stringMatching(/^Atom 1 carries \d radical electrons?; this command does not accept radicals\.$/) });
+    });
+  });
+
+  it.each(["[HH]", "[2HH]", "[3HH]", "[H][H]"])("does not mistake closed-shell %s for a radical in the stereo command", async smiles => {
+    const io = collectIo();
+    expect(await runStereoCommand(["--smiles", smiles], io)).toBe(0);
+    expect(JSON.parse(io.lines[0]!)).toMatchObject({ ok: true, smiles, stereoCenters: [], doubleBonds: [] });
+    await expect(depictSmilesInWorker(smiles, () => undefined, { standardOnly: true })).resolves.toMatchObject({ engine: "rdkit" });
+  });
+
+  it("keeps clamped radical dots of a molecule wider than the page distinct and warns about each distant one", async () => {
+    const smiles = "C".repeat(70) + "[CH]C[CH]C[CH]C[CH]C";
+    const built = await buildSmilesDocument(smiles);
+    const page = built.document.pages[0]!;
+    const dots = radicalDots(page);
+    expect(dots).toHaveLength(4);
+    verifyRadicalMarks(built.molecule, page.objects);
+    for (const [index, dot] of dots.entries()) {
+      expect(dot.x).toBeGreaterThanOrEqual(0);
+      expect(dot.x + dot.width).toBeLessThanOrEqual(page.width);
+      for (const other of dots.slice(index + 1)) {
+        expect(Math.abs(dot.x - other.x) >= 18 || Math.abs(dot.y - other.y) >= 18, `${dot.id} / ${other.id}`).toBe(true);
+      }
+    }
+    const nearDistance = nativeRadicalDotNearDistancePx(built.molecule);
+    for (const dot of dots) {
+      const index = built.molecule.atoms.findIndex(atom => atom.id === dot.anchor.atomId);
+      const atom = built.molecule.atoms[index]!;
+      const distance = Math.hypot(dot.x + 9 - atom.x, dot.y + 9 - atom.y);
+      const warned = built.warnings.some(warning => warning.startsWith(`Radical dot 1 of atom ${index + 1} (C) could not be placed beside its atom`));
+      // Each of these atoms lies past the page's right edge, so its dot can only be drawn away from it, with a warning.
+      expect(atom.x).toBeGreaterThan(page.width);
+      expect(distance).toBeGreaterThan(nearDistance);
+      expect(warned, `warning for atom ${index + 1}`).toBe(true);
+    }
+    expect(built.molecule.compatibility?.warnings.filter(warning => warning.code === RADICAL_MARK_DEFAULT_PLACEMENT_CODE)
+      .map(warning => warning.message)).toEqual(built.warnings);
+  });
+
+  it("places reaction component dots once, by the scheme, and reports only that placement", async () => {
+    const wide = "C".repeat(70) + "[CH]C[CH]C[CH]C[CH]C";
+    // Standalone, on a page, this component's dots are clamped and warned about (above).
+    const deferred = await buildSmilesDocument(wide, { deferRadicalDots: true });
+    expect(radicalDots(deferred.document.pages[0]!)).toEqual([]);
+    expect(deferred.warnings).toEqual([]);
+    const placementWarnings = (molecule: { compatibility?: { warnings: { code: string }[] } }) =>
+      (molecule.compatibility?.warnings ?? []).filter(warning => warning.code === RADICAL_MARK_DEFAULT_PLACEMENT_CODE);
+    expect(placementWarnings(deferred.molecule)).toEqual([]);
+    const rendered = await renderReactionScheme(`${wide}>>CC`);
+    const page = rendered.document.pages[0]!;
+    const molecule = page.objects.find(object => object.type === "molecule" && object.atoms.some(atom => atom.markRadicals === 1));
+    expect(molecule?.type).toBe("molecule");
+    const scheme = molecule as Extract<typeof molecule, { type: "molecule" }>;
+    verifyRadicalMarks(scheme, page.objects);
+    const dots = radicalDots(page);
+    expect(dots).toHaveLength(4);
+    // The scheme's page is sized to its content, so each dot sits beside its own atom and nothing warns.
+    for (const dot of dots) {
+      const atom = scheme.atoms.find(candidate => candidate.id === dot.anchor.atomId)!;
+      expect(Math.hypot(dot.x + 9 - atom.x, dot.y + 9 - atom.y)).toBeLessThan(nativeRadicalDotNearDistancePx(scheme));
+    }
+    expect(rendered.warnings.filter(warning => /radical dot/i.test(warning))).toEqual([]);
+    expect(placementWarnings(scheme)).toEqual([]);
   });
 
   it("still refuses TEMPO in the stereo command", async () => {

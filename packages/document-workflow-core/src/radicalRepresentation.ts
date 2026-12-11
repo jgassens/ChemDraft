@@ -58,8 +58,10 @@ export function refuseUnrepresentableRadicals(states: readonly RadicalAtomState[
  * atom-block radical charge code (4), a V3000 `RAD=` field, a singlet radical code, or a lone,
  * neutral H, D or T with no stated hydrogens, which carries one unpaired electron
  * (`atomImpliedRadicalCount`). A molfile the parser cannot read is judged on its radical fields alone.
+ * `impliedHydrogenRadicals: false` leaves out the lone H, D or T, for a caller that knows from the
+ * input graph that it is H2, D2 or T2 ([HH], [2HH], [3HH]), which a molfile writes as a lone atom.
  */
-export function molfileDescribesRadical(molfile: string): boolean {
+export function molfileDescribesRadical(molfile: string, options: { impliedHydrogenRadicals?: boolean } = {}): boolean {
   let graph: ReturnType<typeof parseMolfileGraph>;
   try {
     graph = parseMolfileGraph(molfile);
@@ -68,8 +70,9 @@ export function molfileDescribesRadical(molfile: string): boolean {
   }
   if (graph.warnings.some(warning => warning.code === "clipboard.radical_singlet_unsupported")) return true;
   const bonds = graph.bonds as unknown as readonly MoleculeBond[];
+  const implied = options.impliedHydrogenRadicals !== false;
   return graph.atoms.some(atom => (atom.markRadicals ?? 0) > 0 ||
-    atomImpliedRadicalCount(atom as unknown as MoleculeAtom, bonds) > 0);
+    (implied && atomImpliedRadicalCount(atom as unknown as MoleculeAtom, bonds) > 0));
 }
 
 /**
@@ -98,7 +101,14 @@ export function radicalDotMarksForMolecule(
   ids.add(molecule.id);
   for (const plan of plans) {
     const atom = molecule.atoms[plan.atomIndex]!;
-    if (plan.defaulted) {
+    if (plan.crowded) {
+      warnings.push(`No spot on the page clears the other marks for radical dot ${plan.ordinal} of atom ${plan.atomIndex + 1} (${atom.element}), ` +
+        "so the dot overlaps another mark near the atom; the radical is kept and the dot stays anchored to that atom.");
+    } else if (plan.distant) {
+      warnings.push(`Radical dot ${plan.ordinal} of atom ${plan.atomIndex + 1} (${atom.element}) could not be placed beside its atom ` +
+        `(the atom is at or past the page edge, or other marks are in the way), so it sits ${Math.round(plan.distancePx)} px from the atom; ` +
+        "the radical is kept and the dot stays anchored to that atom.");
+    } else if (plan.defaulted) {
       warnings.push(`No free spot was found beside atom ${plan.atomIndex + 1} (${atom.element}) for its radical dot, ` +
         "so the dot was placed at a default position next to the atom and may overlap its label or bonds; the radical is kept.");
     }
@@ -119,6 +129,20 @@ export function radicalDotMarksForMolecule(
 /** The compatibility code a radical dot placed at its default position records on its molecule. */
 export const RADICAL_MARK_DEFAULT_PLACEMENT_CODE = "smiles.radical_mark_default_placement";
 
+/** Record radical-dot placement warnings on the molecule's compatibility record, as reported. */
+export function recordRadicalPlacementWarnings(molecule: MoleculeObject, warnings: readonly string[]): MoleculeObject {
+  if (warnings.length === 0) return molecule;
+  return {
+    ...molecule,
+    compatibility: {
+      ...molecule.compatibility,
+      unknown: molecule.compatibility?.unknown ?? {},
+      warnings: [...molecule.compatibility?.warnings ?? [],
+        ...warnings.map(message => ({ code: RADICAL_MARK_DEFAULT_PLACEMENT_CODE, message }))]
+    }
+  };
+}
+
 /**
  * Add the radical dots a molecule on the document's page still needs, at the molecule's current
  * coordinates, and record each default-placement warning on the molecule's compatibility record.
@@ -134,15 +158,7 @@ export function placeRadicalDotsForMolecule(
   if (!page || !molecule) throw new Error(`Molecule "${moleculeId}" is not on any page.`);
   const { marks, warnings } = radicalDotMarksForMolecule(page, molecule);
   if (marks.length === 0) return { document, warnings };
-  const recorded: MoleculeObject = warnings.length === 0 ? molecule : {
-    ...molecule,
-    compatibility: {
-      ...molecule.compatibility,
-      unknown: molecule.compatibility?.unknown ?? {},
-      warnings: [...molecule.compatibility?.warnings ?? [],
-        ...warnings.map(message => ({ code: RADICAL_MARK_DEFAULT_PLACEMENT_CODE, message }))]
-    }
-  };
+  const recorded = recordRadicalPlacementWarnings(molecule, warnings);
   const pages = document.pages.map((candidate, index) => index !== pageIndex ? candidate : {
     ...candidate, objects: candidate.objects.map(object => object === molecule ? recorded : object)
   });

@@ -28,6 +28,23 @@ it("CLI depiction worker stays ready after RDKit init failure, uses OCL and neve
   expect(boot.init).toHaveBeenCalledOnce();
 });
 
+it("CLI depiction worker refuses radical input after an RDKit loader failure instead of drawing it closed-shell", async () => {
+  boot.init.mockRejectedValue(new Error("stub RDKit WASM init failure"));
+  await import("./depictionWorker.mjs");
+  const handle = boot.on.mock.calls.find(([event]) => event === "message")![1];
+  let id = 1;
+  for (const [smiles, reason] of [["C |^1:0|", "contains a radical in its CXSMILES radical field"], ["[Cu]", "may contain a radical on atom 1 ([Cu])"]]) {
+    for (const radicals of [undefined, "verified"]) {
+      await handle({ id, smiles, radicals });
+      const message = radicals
+        ? `SMILES "${smiles}" ${reason}, which ChemDraft accepts only from a verified RDKit depiction, and RDKit failed: RDKit failed to load: stub RDKit WASM init failure`
+        : `SMILES "${smiles}" ${reason}; this command does not accept radicals, and the OpenChemLib fallback cannot check radicals after RDKit failed: RDKit failed to load: stub RDKit WASM init failure`;
+      expect(boot.post.mock.lastCall?.[0]).toEqual(expect.objectContaining({ id, stage: "error", message }));
+      id += 1;
+    }
+  }
+});
+
 it("CLI depiction worker stays ready when only OCL fails and uses RDKit with a stereo-count warning", async () => {
   const { installRealRdkitModuleLoader } = await import("@chemdraft/rdkit-adapter/testing");
   installRealRdkitModuleLoader();

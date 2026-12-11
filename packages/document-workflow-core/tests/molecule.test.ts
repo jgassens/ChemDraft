@@ -216,7 +216,7 @@ describe("radical representation", () => {
     expect(warnings).toEqual([]);
   });
 
-  it("keeps a dot and records the fallback warning when no frame clears existing marks", () => {
+  it("keeps a dot and records that it overlaps another when no frame on the page clears existing marks", () => {
     const document = createEmptyDocument();
     const page = document.pages[0]!;
     document.pages[0] = { ...page, width: 18, height: 18,
@@ -226,10 +226,11 @@ describe("radical representation", () => {
       { constrainToPage: false }).pages[0]!.objects as [MoleculeObject, ...ElectronMarkObject[]];
     expect(marks).toHaveLength(2);
     for (const mark of marks) expect(mark).toMatchObject({ x: 0, y: 0, width: 18, height: 18 });
+    // The page holds only one dot frame, so the second dot cannot clear the first; it is kept and warned about.
     expect(molecule.compatibility?.warnings).toContainEqual({
       code: "smiles.radical_mark_default_placement",
-      message: "No free spot was found beside atom 2 (C) for its radical dot, so the dot was placed at a default " +
-        "position next to the atom and may overlap its label or bonds; the radical is kept."
+      message: "No spot on the page clears the other marks for radical dot 2 of atom 2 (C), so the dot overlaps another " +
+        "mark near the atom; the radical is kept and the dot stays anchored to that atom."
     });
   });
 
@@ -371,5 +372,11 @@ describe("radical representation", () => {
     for (const element of ["H", "D", "T"]) expect(molfileDescribesRadical(lone(element)), element).toBe(true);
     expect(molfileDescribesRadical(lone("H", 1))).toBe(false);
     expect(molfileDescribesRadical(lone("C"))).toBe(false);
+    // A caller whose input graph says H2, D2 or T2 ([HH], [2HH], [3HH]) leaves the lone atom out; stated radicals still count.
+    for (const element of ["H", "D", "T"]) {
+      expect(molfileDescribesRadical(lone(element), { impliedHydrogenRadicals: false }), element).toBe(false);
+    }
+    expect(molfileDescribesRadical(methoxylMolfile, { impliedHydrogenRadicals: false })).toBe(true);
+    expect(molfileDescribesRadical(atomBlock, { impliedHydrogenRadicals: false })).toBe(true);
   });
 });

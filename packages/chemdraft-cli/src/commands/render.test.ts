@@ -324,13 +324,19 @@ describe("headless ChemDraft rendering", () => {
     expectInkNearAtomLabel(rendered, png, "OH");
   });
 
-  it.each(["NCC(=O)[O-]", "[NH2-]CC=O"])(
+  it.each(["NCC(=O)[O-]", "[NH-]CC=O"])(
     "keeps every SVG text/path extent inside a zero-padding viewBox for %s",
     async (smiles) => {
       const rendered = await renderSmilesToAssets(smiles, { padding: 0 });
       expectSvgLabelExtentsInsideViewBox(rendered);
     }
   );
+
+  it("refuses [NH2-]CC=O, which RDKit cannot read and whose nitrogen keeps an unpaired electron", async () => {
+    // Three bonds on N- leave an odd number of unbonded electrons; OpenChemLib would draw it closed-shell.
+    await expect(renderSmilesToAssets("[NH2-]CC=O")).rejects.toThrow(
+      /^SMILES "\[NH2-\]CC=O" contains a radical on atom 1 \(\[NH2-\]\), which ChemDraft accepts only from a verified RDKit depiction, and RDKit failed: /);
+  });
 
   it("preserves isotope labels and supported radicals while refusing four unpaired electrons", async () => {
     const jobsPath = join(outputDirectory, "unsupported-labels.json");

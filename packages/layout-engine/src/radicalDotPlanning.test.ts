@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { DocumentObject, ElectronMarkObject, MoleculeObject } from "@chemdraft/chem-core";
-import { nativeRadicalPlacementPointForAtom, planNativeRadicalDots } from "./index";
+import {
+  electronMarkMaxSearchRings, electronMarkPlacementPointForAtom, electronMarkSearchRingCount, nativeRadicalDotNearDistancePx,
+  nativeRadicalPlacementPointForAtom, planNativeRadicalDots
+} from "./index";
 
 function carbene(x: number, y: number, markRadicals = 2): MoleculeObject {
   return { id: "molecule", type: "molecule", x: x - 24, y: y - 12, width: 48, height: 24,
@@ -60,6 +63,84 @@ describe("planNativeRadicalDots", () => {
 
   it("returns nothing for a closed-shell molecule", () => {
     expect(planNativeRadicalDots(carbene(300, 300, 0), [], "unbounded")).toEqual([]);
+  });
+});
+
+/** A straight chain of `count` carbons along y = `y`, starting at x = `x0`, with a radical on each listed index. */
+function chain(count: number, x0: number, y: number, radicalIndices: readonly number[]): MoleculeObject {
+  const atoms = Array.from({ length: count }, (_, index) => ({
+    id: `a${index + 1}`, element: "C", formalCharge: 0, x: x0 + index * 24, y: y + (index % 2 ? 12 : 0),
+    ...(radicalIndices.includes(index) ? { markRadicals: 1 } : {})
+  }));
+  return { id: "chain", type: "molecule", x: x0, y, width: count * 24, height: 12, rotation: 0, style: {},
+    structureFormat: "smiles", structure: "", atoms,
+    bonds: atoms.slice(1).map((atom, index) => ({ id: `b${index + 1}`, fromAtomId: atoms[index]!.id, toAtomId: atom.id, order: "single" as const })),
+    superatoms: [], rGroups: [] };
+}
+
+describe("radical dots clamped to the page edge", () => {
+  const page = { width: 816, height: 1056 };
+  const frameOverlaps = (a: { x: number; y: number }, b: { x: number; y: number }) =>
+    Math.abs(a.x - b.x) < 20 && Math.abs(a.y - b.y) < 20;
+
+  it("keeps the dots of atoms past the page edge distinct and marks each distant", () => {
+    // Atoms 71, 73, 75 and 77 lie far past the right edge, so their dots can only be clamped onto it.
+    const molecule = chain(78, 0, 535, [70, 72, 74, 76]);
+    const plans = planNativeRadicalDots(molecule, [], page);
+    expect(plans).toHaveLength(4);
+    for (const [index, plan] of plans.entries()) {
+      expect(plan.x).toBeGreaterThanOrEqual(0);
+      expect(plan.x + plan.width).toBeLessThanOrEqual(page.width);
+      for (const other of plans.slice(index + 1)) expect(frameOverlaps(plan, other), `${plan.atomId} / ${other.atomId}`).toBe(false);
+      const atom = molecule.atoms[plan.atomIndex]!;
+      expect(plan.distancePx).toBeCloseTo(Math.hypot(plan.x + 9 - atom.x, plan.y + 9 - atom.y), 9);
+      expect(plan.distant).toBe(true);
+    }
+  });
+
+  it("clears marks already on the page when it clamps", () => {
+    const molecule = chain(78, 0, 535, [76]);
+    const first = planNativeRadicalDots(molecule, [], page)[0]!;
+    const kept: ElectronMarkObject = { ...dot("kept", first.x, first.y), anchor: { kind: "atom", objectId: "other", atomId: "x" } };
+    const plans = planNativeRadicalDots(molecule, [kept], page);
+    expect(plans).toHaveLength(1);
+    expect(frameOverlaps(plans[0]!, kept)).toBe(false);
+  });
+
+  it("does not mark a dot beside an on-page atom as distant", () => {
+    const plans = planNativeRadicalDots(carbene(300, 300), [], page);
+    const molecule = carbene(300, 300);
+    for (const plan of plans) {
+      expect(plan.distant).toBe(false);
+      expect(plan.distancePx).toBeLessThanOrEqual(nativeRadicalDotNearDistancePx(molecule));
+    }
+  });
+});
+
+describe("placement ring count", () => {
+  it.each([
+    [816, 1056],
+    [1e6, 1e6],
+    [1e15, 1e15],
+    [Number.MAX_VALUE, Number.MAX_VALUE],
+    [Infinity, Infinity]
+  ])("stays finite and capped for a %s x %s page", (width, height) => {
+    const rings = electronMarkSearchRingCount(width, height, 20);
+    expect(Number.isInteger(rings)).toBe(true);
+    expect(rings).toBeGreaterThanOrEqual(1);
+    expect(rings).toBeLessThanOrEqual(electronMarkMaxSearchRings);
+  });
+
+  it("keeps the full reach of an ordinary page", () => {
+    expect(electronMarkSearchRingCount(816, 1056, 20)).toBe(1 + Math.ceil(Math.hypot(816, 1056) / 20));
+  });
+
+  it("ends a search with no free spot on a very large finite page", () => {
+    const molecule = carbene(300, 300);
+    const cover = { x: -1e16, y: -1e16, width: 2e16, height: 2e16, rotation: 0 };
+    const started = performance.now();
+    expect(electronMarkPlacementPointForAtom(molecule, "atom", [molecule], 1e15, 1e15, { occupiedMarks: [cover] })).toBeUndefined();
+    expect(performance.now() - started).toBeLessThan(5000);
   });
 });
 

@@ -347,6 +347,8 @@ function exportFiles(result: Record<string, unknown>, format: string): OutputFil
 const chemistryHonesty = "Radicals with one or two unpaired electrons on an atom are drawn with editable radical dots and exported only when their identity is verified; any other radical is refused rather than silently changed. Isotope labels and their positions are preserved.";
 /** check_stereo still refuses every radical. */
 const stereoChemistryHonesty = "Radicals are refused rather than silently changed; isotope labels and their positions are preserved.";
+/** predict_nmr refuses every radical too: its predictor has no radical model. */
+const nmrRadicalRefusal = "A radical SMILES is refused, naming the atom that carries it, rather than silently changed.";
 
 /** Create the reusable server instance used by stdio and in-memory MCP clients. */
 export function createChemDraftMcpServer(
@@ -616,7 +618,7 @@ export function createChemDraftMcpServer(
   }));
 
   server.registerTool("predict_nmr", {
-    description: "Predict 1H/13C NMR shifts. J values and multiplicities are estimates, not measured values; unmatched environments remain warnings rather than invented values.",
+    description: `Predict 1H/13C NMR shifts. J values and multiplicities are estimates, not measured values; unmatched environments remain warnings rather than invented values. ${nmrRadicalRefusal}`,
     inputSchema: {
       smiles: z.string().min(1),
       nuclei: z.array(z.enum(["1H", "13C"])).min(1).optional(),

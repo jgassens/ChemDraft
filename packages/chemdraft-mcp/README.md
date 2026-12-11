@@ -90,7 +90,8 @@ to the document's bond length. SMILES depictions, name-to-structure and template
 Reaction labels allow at most 6 `above` and 6 `below` entries, a non-empty `caption` of at most 300 characters, and 2000 characters combined across above, below, caption and legacy `conditions`.
 
 Radicals with one or two unpaired electrons on an atom are drawn with editable radical dots and exported only when their identity is verified; any other radical is refused rather than silently changed.
-Isotope labels and their positions are preserved. check_stereo still refuses radicals.
+Isotope labels and their positions are preserved. check_stereo and predict_nmr still refuse radicals:
+a radical SMILES is refused, naming the atom that carries it, rather than silently changed.
 Analysis values retain their method contracts and reported pKa intervals; NMR J values and
 multiplicities are estimates.
 

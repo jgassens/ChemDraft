@@ -2,7 +2,9 @@ import { Resvg } from "@resvg/resvg-js";
 
 import {
   applyPatches,
+  atomicNumberForElementSymbol,
   createEmptyDocument,
+  elementSymbolForAtomicNumber,
   stylePresetToObjectStyle,
   DocumentStylePreset,
   isDativeBond,
@@ -47,6 +49,8 @@ import {
   expandNativeMoleculeLabelGroups,
   isRadicalRepresentationRefusal,
   molfileDescribesRadical,
+  RadicalRepresentationError,
+  type RadicalAtomState,
   nativeSingleHeavyElementLabelValence,
   placeRadicalDotsForMolecule,
   radicalAtomStatesFromEngineGraph,
@@ -61,6 +65,7 @@ import {
 
 import { installNodeEngines } from "./engine";
 import { depictSmilesWithDeadline } from "./depictionClient";
+import { smilesRadicalCandidate } from "./smilesRadicalScan";
 
 // CLI figures retain their established fit-style size independently of canvas defaults.
 const CLI_DEFAULT_BOND_LENGTH_PX = 28;
@@ -196,20 +201,25 @@ function rejectUnsupportedInputAtomLabels(parsed: RdkitCountJson): void {
   }
 }
 
-/** Refuse oversized structures after a graph parse but before either engine performs 2D layout. */
-async function rejectOversizedSmiles(smiles: string, admitRadicals = false): Promise<void> {
+/**
+ * Refuse oversized structures after a graph parse but before either engine performs 2D layout.
+ * Returns RDKit's per-atom radical counts for the input, or undefined when RDKit could not read it.
+ */
+async function rejectOversizedSmiles(smiles: string, admitRadicals = false): Promise<RadicalAtomState[] | undefined> {
   installNodeEngines();
   const rdkit = await ensureRdkit();
   const molecule = rdkit.get_mol(smiles) as (RdkitCountMolecule & object) | null;
   // Preserve the existing OCL fallback for inputs RDKit cannot parse. A successful RDKit parse is
   // the common path and gives us a cheap, layout-free count from the engine's own atom graph.
-  if (!molecule) return;
+  if (!molecule) return undefined;
 
   try {
     let heavyAtoms: number | undefined;
+    let states: RadicalAtomState[] | undefined;
     if (molecule.get_json) {
       const parsed = JSON.parse(molecule.get_json()) as RdkitCountJson;
-      if (admitRadicals) refuseUnrepresentableRadicals(radicalAtomStatesFromEngineGraph(parsed));
+      states = radicalAtomStatesFromEngineGraph(parsed);
+      if (admitRadicals) refuseUnrepresentableRadicals(states);
       else rejectUnsupportedInputAtomLabels(parsed);
       const defaultAtomicNumber = parsed.defaults?.atom?.z ?? 6;
       const atoms = parsed.molecules?.[0]?.atoms;
@@ -225,9 +235,134 @@ async function rejectOversizedSmiles(smiles: string, admitRadicals = false): Pro
         `Unable to render SMILES: structure has ${heavyAtoms} heavy atoms; the limit is ${MAX_HEAVY_ATOMS}.`
       );
     }
+    return states;
   } finally {
     molecule.delete();
   }
+}
+
+interface EngineRadicalAtom {
+  atomicNumber: number;
+  radicals: number;
+}
+
+/** RDKit's atomic number and radical electron count for each atom of a SMILES or molfile, or undefined. */
+async function engineRadicalAtoms(structure: string): Promise<EngineRadicalAtom[] | undefined> {
+  installNodeEngines();
+  const rdkit = await ensureRdkit();
+  const molecule = rdkit.get_mol(structure) as (RdkitCountMolecule & object) | null;
+  if (!molecule) return undefined;
+  try {
+    if (!molecule.get_json) return undefined;
+    const parsed = JSON.parse(molecule.get_json()) as RdkitCountJson;
+    const defaults = parsed.defaults?.atom;
+    return (parsed.molecules?.[0]?.atoms ?? []).map(atom => ({
+      atomicNumber: atom.z ?? defaults?.z ?? 6,
+      radicals: atom.nRad ?? defaults?.nRad ?? 0
+    }));
+  } finally {
+    molecule.delete();
+  }
+}
+
+/**
+ * Carry each radical RDKit reads on the input onto the same depiction atom when the depiction lost it.
+ * RDKit's molblock omits the radical of an atom with no default valence ([Cu], [Ga+]) although its
+ * SMILES graph counts one; without this the atom would be drawn closed-shell and identity would still
+ * compare equal. Lone H, D and T are left to the core's own promotion. Atoms are matched by index and
+ * element only; any atom that cannot be matched is left for the final comparison to refuse.
+ */
+function depictionWithInputRadicals(
+  depiction: PastedStructureDepiction,
+  input: readonly EngineRadicalAtom[] | undefined
+): PastedStructureDepiction {
+  if (!input || input.length !== depiction.atoms.length || !input.some(atom => atom.radicals > 0)) return depiction;
+  let changed = false;
+  const atoms = depiction.atoms.map((atom, index) => {
+    const source = input[index]!;
+    if (source.radicals <= 0 || ["H", "D", "T"].includes(atom.element)) return atom;
+    if (atomicNumberForElementSymbol(atom.element) !== source.atomicNumber) return atom;
+    if ((atom.markRadicals ?? 0) >= source.radicals) return atom;
+    changed = true;
+    return { ...atom, markRadicals: source.radicals };
+  });
+  return changed ? { ...depiction, atoms } : depiction;
+}
+
+function radicalElectrons(count: number): string {
+  return `${count} radical electron${count === 1 ? "" : "s"}`;
+}
+
+/**
+ * Compare RDKit's per-atom radical counts on the input SMILES with those it reads back from the final
+ * molfile, whether or not either side carries a radical. Canonical SMILES cannot be relied on for this:
+ * [Cu] canonicalizes to [Cu] with or without its unpaired electron. A difference is refused, naming the atom.
+ */
+async function assertRadicalCountsPreserved(
+  smiles: string,
+  input: readonly EngineRadicalAtom[] | undefined,
+  outputMolfile: string,
+  molecule: MoleculeObject
+): Promise<void> {
+  // RDKit could not read the input: the depiction came from the OpenChemLib fallback, which is only
+  // used for input that cannot carry a radical (refuseUnverifiableFallbackRadical).
+  if (!input) return;
+  const output = await engineRadicalAtoms(outputMolfile);
+  const inputRadical = input.findIndex(atom => atom.radicals > 0);
+  if (!output) {
+    if (inputRadical === -1) return;
+    throw new RadicalRepresentationError(
+      `SMILES "${smiles}": atom ${inputRadical + 1} carries ${radicalElectrons(input[inputRadical]!.radicals)}, ` +
+      "but RDKit could not read the drawn structure back to verify it."
+    );
+  }
+  const element = (index: number) => molecule.atoms[index]?.element ?? elementSymbolForAtomicNumber(output[index]?.atomicNumber ?? 0) ?? "?";
+  if (input.length === output.length && input.every((atom, index) => atom.atomicNumber === output[index]!.atomicNumber)) {
+    const index = input.findIndex((atom, position) => atom.radicals !== output[position]!.radicals);
+    if (index === -1) return;
+    throw new RadicalRepresentationError(
+      `SMILES "${smiles}": atom ${index + 1} (${element(index)}) carries ${radicalElectrons(input[index]!.radicals)}, ` +
+      `but the drawing would carry ${output[index]!.radicals}; ChemDraft refuses rather than change the radical.`
+    );
+  }
+  // Atom order differs (an authored template layout): compare the radical-bearing atoms by element.
+  const radicalAtoms = (atoms: readonly EngineRadicalAtom[]) => atoms.filter(atom => atom.radicals > 0)
+    .map(atom => `${elementSymbolForAtomicNumber(atom.atomicNumber) ?? atom.atomicNumber}:${atom.radicals}`).sort();
+  const before = radicalAtoms(input);
+  const after = radicalAtoms(output);
+  if (before.join(",") === after.join(",")) return;
+  throw new RadicalRepresentationError(
+    `SMILES "${smiles}" carries radicals ${before.join(", ") || "none"} (element:electrons), ` +
+    `but the drawing would carry ${after.join(", ") || "none"}; ChemDraft refuses rather than change the radical.`
+  );
+}
+
+/**
+ * The OpenChemLib fallback cannot verify radicals and silently drops many it does not perceive (a
+ * CXSMILES radical field, [Cu], [N]). Refuse it for any input RDKit counts a radical on or, when RDKit
+ * could not read the input at all, for any input that carries or may carry one.
+ */
+function refuseUnverifiableFallbackRadical(
+  smiles: string,
+  states: readonly RadicalAtomState[] | undefined,
+  admitRadicals: boolean,
+  rdkitFailure: unknown
+): void {
+  let where: string;
+  let certain = true;
+  if (states) {
+    const index = states.findIndex(atom => atom.radicals > 0);
+    if (index === -1) return;
+    where = `on atom ${index + 1}`;
+  } else {
+    const candidate = smilesRadicalCandidate(smiles);
+    if (!candidate) return;
+    ({ where, certain } = candidate);
+  }
+  const verb = certain ? "contains" : "may contain";
+  throw new UnsupportedMolfileLabelError(admitRadicals
+    ? `SMILES "${smiles}" ${verb} a radical ${where}, which ChemDraft accepts only from a verified RDKit depiction, and RDKit failed: ${errorMessage(rdkitFailure)}`
+    : `SMILES "${smiles}" ${verb} a radical ${where}; this command does not accept radicals, and the OpenChemLib fallback cannot check radicals after RDKit failed: ${errorMessage(rdkitFailure)}`);
 }
 
 export async function canonicalSmiles(structure: string, label: string): Promise<string> {
@@ -491,9 +626,17 @@ export async function depictSmiles(
   return depictSmilesWithDeadline(normalized, options);
 }
 
-/** Refuse a depiction that carries a radical when the caller did not opt in to radicals. */
-function refuseUnrequestedRadical(molfile: string, smiles: string): void {
-  if (molfileDescribesRadical(molfile)) {
+/**
+ * Refuse a depiction that carries a radical when the caller did not opt in to radicals. When RDKit read
+ * the input graph, its radical counts decide (they were already refused if any), and only a radical the
+ * molfile states explicitly is refused: a lone H, D or T in the molfile is H2, D2 or T2 ([HH], [2HH])
+ * when the input graph says so. Without the input graph every form a molfile states a radical in counts.
+ */
+function refuseUnrequestedRadical(molfile: string, smiles: string, inputStates?: readonly RadicalAtomState[]): void {
+  const radical = inputStates
+    ? inputStates.some(atom => atom.radicals > 0) || molfileDescribesRadical(molfile, { impliedHydrogenRadicals: false })
+    : molfileDescribesRadical(molfile);
+  if (radical) {
     throw new UnsupportedMolfileLabelError(`SMILES "${smiles}" contains a radical; this command does not accept radicals.`);
   }
 }
@@ -507,8 +650,9 @@ export async function depictSmilesInWorker(
   const normalizedSmiles = normalizedSmilesInput(smiles);
   // Radicals are refused unless the caller opted in; stereo and nmr never do.
   const admitRadicals = options.radicals === "verified";
+  let inputStates: RadicalAtomState[] | undefined;
   try {
-    if (options.rdkitLoadFailure === undefined) await rejectOversizedSmiles(normalizedSmiles, admitRadicals);
+    if (options.rdkitLoadFailure === undefined) inputStates = await rejectOversizedSmiles(normalizedSmiles, admitRadicals);
   } catch (error) {
     if (error instanceof UnsupportedMolfileLabelError || error instanceof InputLimitError ||
       isRadicalRepresentationRefusal(error) || isRdkitNotConfiguredError(error)) throw error;
@@ -531,7 +675,7 @@ export async function depictSmilesInWorker(
       ...options,
       onStandardMolfile: (standard) => {
         assertMolfileHasKnownBondOrders(standard);
-        if (!admitRadicals) refuseUnrequestedRadical(standard, normalizedSmiles);
+        if (!admitRadicals) refuseUnrequestedRadical(standard, normalizedSmiles, inputStates);
         const depiction = pastedStructureDepictionFromMolfile(standard, { radicals: admitRadicals });
         rejectOversizedDepiction(depiction);
         onStandard({ depiction, molfile: standard, engine: "rdkit",
@@ -540,7 +684,7 @@ export async function depictSmilesInWorker(
           identityVerifiedByRdkit: true, warnings: [...warnings] });
       }
     });
-    if (!admitRadicals) refuseUnrequestedRadical(molfile, normalizedSmiles);
+    if (!admitRadicals) refuseUnrequestedRadical(molfile, normalizedSmiles, inputStates);
     const depiction = pastedStructureDepictionFromMolfile(molfile, { radicals: admitRadicals });
     rejectOversizedDepiction(depiction);
     const counts = countsFor(molfile);
@@ -568,11 +712,13 @@ export async function depictSmilesInWorker(
   }
 
   if (!ocl) throw rdkitFailure;
+  // Decided before OpenChemLib reads the input: it would drop a radical it does not perceive.
+  refuseUnverifiableFallbackRadical(normalizedSmiles, inputStates, admitRadicals, rdkitFailure);
   try {
     const fallback = ocl.depictSmiles2D(normalizedSmiles);
     // The fallback is never identity-verified for radicals: refuse any radical it describes, in every
     // form a molfile states one (M  RAD, atom-block code 4, RAD=, a lone zero-valence H/D/T).
-    if (!admitRadicals) refuseUnrequestedRadical(fallback.molfile, normalizedSmiles);
+    if (!admitRadicals) refuseUnrequestedRadical(fallback.molfile, normalizedSmiles, inputStates);
     else if (molfileDescribesRadical(fallback.molfile)) {
       throw new UnsupportedMolfileLabelError(
         `SMILES "${normalizedSmiles}" contains a radical, which ChemDraft accepts only from a verified RDKit depiction, and RDKit failed: ${errorMessage(rdkitFailure)}`
@@ -865,6 +1011,12 @@ export interface BuildSmilesDocumentOptions {
   bondLength?: number;
   /** A drawing style read from elsewhere (a CDXML style reference); its bond length wins. */
   drawingStyle?: Partial<NativeDrawingStyle>;
+  /**
+   * Leave the radical dots to a caller that lays the molecule out again (a reaction component), so
+   * they are placed once, where they are drawn, and only that placement is reported. The radicals
+   * themselves are still verified here.
+   */
+  deferRadicalDots?: boolean;
 }
 
 export interface BuiltSmilesDocument {
@@ -926,6 +1078,7 @@ export async function buildSmilesDocument(
     }
     const sourceCanonicalSmiles = await canonicalSmiles(trimmedSmiles, "input");
     await assertCanonicalIdentity(sourceCanonicalSmiles, molecule.structure);
+    await assertRadicalCountsPreserved(trimmedSmiles, await engineRadicalAtoms(trimmedSmiles), molecule.structure, molecule);
     const ocl = await import("@chemdraft/ocl-adapter");
     return { name, smiles: trimmedSmiles, document, molecule, layout: `template:${template.id}`,
       engine: "rdkit", ...stereoCenterCounts(ocl.perceiveStereoCentersFromMolfile(molecule.structure)),
@@ -933,6 +1086,13 @@ export async function buildSmilesDocument(
       identityVerifiedByRdkit: true, identityMolfile: molecule.structure, warnings: [] };
   }
   const depicted = await depictSmiles(trimmedSmiles, { radicals: "verified" });
+  // RDKit's own reading of the input's radicals, compared with the final drawing below in every case.
+  // A fallback depiction made because RDKit failed to load has no RDKit reading to compare with.
+  const inputRadicals = await engineRadicalAtoms(trimmedSmiles).catch((error: unknown) => {
+    if (isRdkitNotConfiguredError(error)) throw error;
+    return undefined;
+  });
+  const depiction = depictionWithInputRadicals(depicted.depiction, inputRadicals);
   let document = createEmptyDocument({ title: name });
   const page = document.pages[0];
   if (!page) throw new Error("The render document has no page.");
@@ -940,8 +1100,8 @@ export async function buildSmilesDocument(
     document,
     { x: page.width / 2, y: page.height / 2 },
     {
-      ...depicted.depiction,
-      bonds: depicted.depiction.bonds.map((bond, index) =>
+      ...depiction,
+      bonds: depiction.bonds.map((bond, index) =>
         depicted.unspecifiedDoubleBondIndices.includes(index) ? { ...bond, stereo: "either" as const } : bond)
     },
     trimmedSmiles,
@@ -980,17 +1140,20 @@ export async function buildSmilesDocument(
   }
 
   const warnings = [...depicted.warnings, ...writerWarnings];
+  await assertRadicalCountsPreserved(trimmedSmiles, inputRadicals, serialized.contents, molecule);
   if (molecule.atoms.some(atom => (atom.markRadicals ?? 0) > 0)) {
     if (depicted.engine !== "rdkit" || !depicted.identityVerifiedByRdkit || !depicted.sourceCanonicalSmiles) {
       throw new Error("Unable to verify a radical: RDKit did not verify the input's identity.");
     }
-    // Place the dots once, at their native size beside the final atom coordinates after scaling;
-    // any default-placement warning is recorded on the molecule and reported here alike.
-    const placed = placeRadicalDotsForMolecule(document, molecule.id);
-    document = placed.document;
-    molecule = moleculeFromDocument(document);
-    warnings.push(...placed.warnings);
-    verifyRadicalMarks(molecule, document.pages[0]!.objects);
+    if (!options.deferRadicalDots) {
+      // Place the dots once, at their native size beside the final atom coordinates after scaling;
+      // any default-placement warning is recorded on the molecule and reported here alike.
+      const placed = placeRadicalDotsForMolecule(document, molecule.id);
+      document = placed.document;
+      molecule = moleculeFromDocument(document);
+      warnings.push(...placed.warnings);
+      verifyRadicalMarks(molecule, document.pages[0]!.objects);
+    }
     await assertEngineAtomStates(molecule, computeStructureIdentifiers, serialized.contents);
   }
   if (depicted.unspecifiedDoubleBondIndices.length > 0) {

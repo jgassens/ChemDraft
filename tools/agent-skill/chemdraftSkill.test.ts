@@ -570,6 +570,14 @@ describe("ChemDraft agent skill drift guard", () => {
     for (const key of ["cliReadme", "mcpReadme", "skill", "files", "server"] as const) expect(text[key], key).toContain(rule);
     for (const key of ["mcpReadme", "drawing", "server"] as const) expect(text[key], key).toContain(agents);
     for (const key of ["cliReadme", "reaction"] as const) expect(text[key], key).toContain(help);
+    // stereo and nmr refuse every radical, and each surface says so for both tools.
+    const nmrRefusal = "A radical SMILES is refused, naming the atom that carries it, rather than silently changed.";
+    const nmrDescription = /registerTool\("predict_nmr", \{\s*description: `([^`]*)`/.exec(read(files.server))?.[1]
+      ?.replace("${nmrRadicalRefusal}", /const nmrRadicalRefusal = "([^"]*)"/.exec(read(files.server))?.[1] ?? "");
+    expect(nmrDescription, "predict_nmr description").toContain(nmrRefusal);
+    expect(text.mcpReadme).toContain("check_stereo and predict_nmr still refuse radicals: a radical SMILES is refused, naming the atom that carries it, rather than silently changed.");
+    expect(text.cliReadme).toContain("The stereo and nmr commands still refuse radical SMILES.");
+    expect(text.skill).toContain("stereo/check_stereo and nmr/predict_nmr still refuse radicals.");
     for (const [key, value] of Object.entries(text)) {
       expect(value, key).not.toContain("Radical inputs remain refused");
       expect(value, key).not.toContain("Refused radicals remain refusals");

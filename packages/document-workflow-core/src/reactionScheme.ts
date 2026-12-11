@@ -23,7 +23,7 @@ import { layoutReactionLabels, planReactionLabels } from "./reactionLabels";
 import { phase4Timestamp } from "./shared";
 import { nativeTextObjectSizeForText } from "./textObjects";
 import { nativeSingleBondGraphMetadata } from "./atoms";
-import { radicalDotMarksForMolecule } from "./radicalRepresentation";
+import { radicalDotMarksForMolecule, recordRadicalPlacementWarnings } from "./radicalRepresentation";
 
 export interface LayoutBounds {
   minX: number;
@@ -214,13 +214,16 @@ export function layoutReactionScheme(options: Omit<ReactionSchemeLayoutOptions, 
       const retained = labels.includes("NaOH") ? "keeps Na⁺ and OH⁻ separate" : "keeps its original atoms";
       warnings.push(`Pinned component "${molecule.id}" ${retained}. Native layout would use ${labels.join(", ")}, which can shift the reaction arrow.`);
     }
+    // The scheme places each component's dots once, here, where they are drawn; a caller passes
+    // components without dots and reports only these warnings, which the molecule also records.
     const { marks, warnings: markWarnings } = options.radicalDots
       ? radicalDotMarksForMolecule(page, molecule, { unbounded: true })
       : { marks: [], warnings: [] };
     warnings.push(...markWarnings);
+    const recorded = recordRadicalPlacementWarnings(molecule, markWarnings);
     // Space components by the dots' drawn ink, as the molecule's own ink is measured; the 18 px
     // frames around the dots still bound the page fit below.
-    return { molecule, marks, bounds: objectBounds([moleculeInkBounds(molecule), ...marks.map(electronMarkInkBounds)]) };
+    return { molecule: recorded, marks, bounds: objectBounds([moleculeInkBounds(molecule), ...marks.map(electronMarkInkBounds)]) };
   };
   const reactants = options.reactants.map(measure);
   const measuredProducts = options.products.map(measure);

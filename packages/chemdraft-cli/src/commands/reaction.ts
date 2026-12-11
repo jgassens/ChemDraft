@@ -5,7 +5,7 @@ import { type ArrowObject, type ChemDraftDocument } from "@chemdraft/chem-core";
 import { ensureSvgFontsLoaded, exportDocumentToSvg } from "@chemdraft/export-engine";
 import { type FigureStyle } from "@chemdraft/layout-engine";
 import { analyzeStructureDetailed, createReactionProductAligner } from "@chemdraft/rdkit-adapter";
-import { layoutReactionSchemeAsync, type ReactionAlignmentWarning } from "@chemdraft/document-workflow-core";
+import { layoutReactionSchemeAsync, verifyRadicalMarks, type ReactionAlignmentWarning } from "@chemdraft/document-workflow-core";
 
 import { numericOption, parseOptions, repeatedOption, stringOption } from "../args";
 import { figureStyleHelp, figureStyleOptions, figureStyleResult, parseFigureStyle, validateFigureDpi, type FigureStyleOptions } from "../figureStyle";
@@ -462,10 +462,12 @@ async function readReactionJobs(args: ParsedArguments): Promise<ReactionJob[]> {
 
 async function depictComponent(smiles: string, index: number, style?: FigureStyle): Promise<BuiltSmilesDocument> {
   try {
+    // The scheme layout places the radical dots once, where they are drawn, and reports that placement.
     return await buildSmilesDocument(smiles, {
       name: `reaction-component-${index + 1}`,
       style,
-      bondLength: renderDefaults.bondLength
+      bondLength: renderDefaults.bondLength,
+      deferRadicalDots: true
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -720,6 +722,10 @@ export async function renderReactionScheme(
     bondLength: renderDefaults.bondLength,
     pagePadding: renderDefaults.padding
   });
+  // Every component radical is drawn as exactly as many dots on its own atom.
+  for (const object of document.pages[0]!.objects) {
+    if (object.type === "molecule") verifyRadicalMarks(object, document.pages[0]!.objects);
+  }
 
   await ensureSvgFontsLoaded(document);
   const exported = exportDocumentToSvg(document, {
