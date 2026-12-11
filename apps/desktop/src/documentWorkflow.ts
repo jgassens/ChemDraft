@@ -22972,6 +22972,13 @@ export function applyEditorSaveResultWithLabelWarnings(
   if (page && editorSaveMayShiftElectronMarks(page, selectedMolecule, synced.molecule)) {
     return { document, labelWarnings: [], refusal: EDITOR_SAVE_MARK_SHIFT_REFUSAL };
   }
+  // rot-pin: on a molecule with a stored rotation a lone pair keeps its stored atom link at any distance
+  // (nativeElectronMarkAssignments), so a save that gives that atom id to another atom would move the
+  // pair with the id. The save carries no atom identity beyond the index: refuse, leaving the document.
+  if (page && selectedMolecule.rotation &&
+    editorSaveMayShiftElectronMarks(page, selectedMolecule, synced.molecule, LONE_PAIR_MARK_KINDS)) {
+    return { document, labelWarnings: [], refusal: EDITOR_SAVE_ROTATED_LONE_PAIR_REFUSAL };
+  }
   if (synced.molecule === result.object) {
     return { document: applyEditorSaveResultToSelectedObject(document, result), labelWarnings: synced.labelWarnings };
   }
@@ -23002,6 +23009,12 @@ export function moleculeHasElectronMarks(page: DocumentPage, molecule: MoleculeO
     isChargeOrRadical(object) && (object.anchor as { objectId?: string }).objectId === molecule.id);
 }
 
+export const EDITOR_SAVE_ROTATED_LONE_PAIR_REFUSAL =
+  "Structure editor: saving would move lone pairs to other atoms on a rotated molecule; rotate it upright first";
+
+const CHARGE_AND_RADICAL_MARK_KINDS: ReadonlySet<ElectronMarkObject["markKind"]> = new Set(["charge", "radical-dot"]);
+const LONE_PAIR_MARK_KINDS: ReadonlySet<ElectronMarkObject["markKind"]> = new Set(["lone-pair"]);
+
 export const EDITOR_SAVE_MARK_SHIFT_REFUSAL =
   "Ketcher can't keep this molecule's charge and radical marks on the right atoms when atoms are added or removed. Remove the marks first, or edit on the canvas.";
 
@@ -23023,23 +23036,25 @@ export function editorSaveChargeContradictsMarkRefusal(element: string, atomNumb
  * to the bond graph in id terms (the set of atom-id pairs the bonds join), a marked bond id joining
  * different atoms, or a different element on a marked atom (both ends of a marked bond included) or
  * on a direct neighbour of one counts. Bond-order changes, in-place moves, element changes away from
- * every mark and unmarked molecules pass.
+ * every mark and unmarked molecules pass. `markKinds` names the marks judged: charge and radical marks by
+ * default; lone pairs where a stored rotation pins them to their stored atom link.
  */
 function editorSaveMayShiftElectronMarks(
   page: DocumentPage,
   previous: MoleculeObject,
-  next: MoleculeObject
+  next: MoleculeObject,
+  markKinds: ReadonlySet<ElectronMarkObject["markKind"]> = CHARGE_AND_RADICAL_MARK_KINDS
 ): boolean {
-  const isChargeOrRadical = (object: DocumentObject | undefined): object is ElectronMarkObject =>
-    object?.type === "electron-mark" && (object.markKind === "charge" || object.markKind === "radical-dot");
+  const isTracked = (object: DocumentObject | undefined): object is ElectronMarkObject =>
+    object?.type === "electron-mark" && markKinds.has(object.markKind);
   const objectById = objectByIdIndex(page.objects);
   const markedAtomIds = new Set<string>();
   const markedBondIds = new Set<string>();
   for (const [markId, owner] of committedElectronMarkAssignments(page).anchorByMarkId) {
-    if (owner?.objectId === previous.id && isChargeOrRadical(objectById.get(markId))) markedAtomIds.add(owner.atomId);
+    if (owner?.objectId === previous.id && isTracked(objectById.get(markId))) markedAtomIds.add(owner.atomId);
   }
   for (const object of page.objects) {
-    if (!isChargeOrRadical(object)) continue;
+    if (!isTracked(object)) continue;
     if (object.anchor.kind === "atom" && object.anchor.objectId === previous.id && object.anchor.atomId) {
       markedAtomIds.add(object.anchor.atomId);
     }

@@ -566,14 +566,51 @@ describe("rot-pin round 3: a structure-editor save that reorders the atoms of a 
     expect(lonePairs(after, "A", carbon)).toBe(0);
   });
 
-  for (const rotation of [90, 180]) {
-    // rot-pin 1.3: structure-editor save reuses atom ids by index. On a turned molecule the pinned pairs
-    // keep their stored link "o", which the save gave to the carbon, so both pairs end on C. Not a small
-    // fix: the save would have to map each old atom to its new one before the stored link can win.
-    it.fails(`at stored rotation ${rotation}: both lone pairs stay with the oxygen, now atom c`, () => {
-      const { after, oxygen, carbon } = reorderSave(rotation);
-      expect(lonePairs(after, "A", oxygen)).toBe(2);
-      expect(lonePairs(after, "A", carbon)).toBe(0);
+  /** Save A through the structure editor with its atoms in `order` (element symbols), as listed in the V3000. */
+  function editorSave(rotation: number, order: readonly ("C" | "O")[]) {
+    const before = select(methanolWithPairs(rotation), ["A"]);
+    const snapshot = structuredClone(before);
+    const host = molecule(before, "A");
+    const atoms = order.map(element => host.atoms.find(item => item.element === element)!);
+    const applied = workflow.applyEditorSaveResultWithLabelWarnings(before, {
+      object: { ...host, structureFormat: "molfile-v3000", structure: editorV3000(atoms, host.bonds) }, warnings: []
+    });
+    return { before, snapshot, applied };
+  }
+
+  for (const rotation of [37, 90, 180]) {
+    // rot-pin 1.3: structure-editor save reuses atom ids by index. On a turned molecule the pinned pairs keep
+    // their stored link "o", which the reordered save gives to the carbon (release 7aaa1e8b4 kept them on O at
+    // 37°, so at 37° this was a regression). The save carries no atom identity to remap by, so it is refused.
+    // Used to be it.fails at 90° and 180° ("both lone pairs stay with the oxygen, now atom c").
+    it(`at stored rotation ${rotation}: the reordering save is refused and both lone pairs stay with the oxygen, atom o`, () => {
+      const { before, snapshot, applied } = editorSave(rotation, ["O", "C"]);
+      expect(applied.refusal).toBe(workflow.EDITOR_SAVE_ROTATED_LONE_PAIR_REFUSAL);
+      expect(applied.refusal)
+        .toBe("Structure editor: saving would move lone pairs to other atoms on a rotated molecule; rotate it upright first");
+      // The document is unchanged: the very same document comes back, equal to a snapshot taken before the save.
+      expect(applied.document).toBe(before);
+      expect(applied.document).toStrictEqual(snapshot);
+      expect(atom(applied.document, "A", "o").element).toBe("O");
+      expect(atom(applied.document, "A", "c").element).toBe("C");
+      expect(lonePairs(applied.document, "A", "o")).toBe(2);
+      expect(lonePairs(applied.document, "A", "c")).toBe(0);
+      expect(chemistryOf(applied.document, "A", "o")).toStrictEqual({ q: 0, lp: 2 });
+      expect(chemistryOf(applied.document, "A", "c")).toStrictEqual({ q: 0, lp: 0 });
+    });
+
+    // The refusal is only for a save that gives a lone pair's atom id to another atom: the same atoms in the
+    // same order land, and both pairs stay on the oxygen, atom o.
+    it(`at stored rotation ${rotation}: a save that keeps the atom order lands and both lone pairs stay on the oxygen, atom o`, () => {
+      const { before, applied } = editorSave(rotation, ["C", "O"]);
+      expect(applied.refusal).toBeUndefined();
+      const result = funnel(before, applied.document, structureEditorChemistry("A"));
+      expect(result.refusals).toStrictEqual([]);
+      expect(molecule(result.after, "A").rotation).toBe(rotation);
+      expect(atom(result.after, "A", "o").element).toBe("O");
+      expect(atom(result.after, "A", "c").element).toBe("C");
+      expect(chemistryOf(result.after, "A", "o")).toStrictEqual({ q: 0, lp: 2 });
+      expect(chemistryOf(result.after, "A", "c")).toStrictEqual({ q: 0, lp: 0 });
     });
   }
 });
