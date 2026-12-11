@@ -222,6 +222,8 @@ import {
 } from "@chemdraft/viewport-engine";
 import "@scena/react-ruler";
 import { assertPluginDocumentWriteScope, assertPluginPatchWriteScope, CommandRegistry, finishScopedRepeatUnitCleanup, rebasePluginPatch } from "@chemdraft/plugin-host";
+// Not yet re-exported by the package index (outside this change's files); imported by path like wkprofile does.
+import { queuedWriteTargetChangedMessage, queuedWriteTargetIds, snapshotQueuedWriteTargets } from "../../../packages/plugin-host/src/queuedWriteTargets";
 import { PluginCommandInputSchema, type PluginCommandInput, type PluginPanelReport } from "@chemdraft/plugin-api";
 import { createCoreCommandRegistrar } from "./commands/coreCommandRegistrar";
 import { createFixturePluginOptions, fixturePluginManifest, FIXTURE_PLUGIN_ID } from "./plugins/fixturePlugin";
@@ -13646,7 +13648,17 @@ export function MainWindow({
       // The host checked the document key before calling; a write that waits for a gesture checks again
       // when it runs, so it can never land in a document opened meanwhile.
       const documentIdentity = documentIdentityRef.current;
+      // A write that waits for a held gesture runs after the gesture commits, but its patch was built from
+      // what the plugin read before that commit, and an update carries whole fields (an arrow's control
+      // points, a molecule's atoms): landing it would silently undo the gesture. Record its targets now, as
+      // the queue-time document has them and, for a gesture that previews into the live document, as its
+      // start document has them (the queue-time document is already the preview, which the release commits
+      // unchanged). A write whose targets changed is refused whole and names the object; one whose targets
+      // the gesture left alone still lands as its own Undo entry.
+      let targetsChanged: ((current: ChemDraftDocument) => string | undefined) | undefined;
       if (isSnapshotSessionActive()) {
+        const gestureStarts = interactionSessions.foreignWriteBlockingSlots().map(slot => slot.current?.startDocument);
+        targetsChanged = snapshotQueuedWriteTargets([documentRef.current, ...gestureStarts], queuedWriteTargetIds(patch.patch));
         setStatus(`${plugin.name}: finish the current edit to insert the result`);
       }
       return gate.run(async () => {
@@ -13654,6 +13666,12 @@ export function MainWindow({
         if (quitInteractionRef.current) throw new Error("Quit is waiting for a choice; nothing was inserted.");
         if (documentIdentityRef.current !== documentIdentity) {
           throw new Error("The document changed while the plugin was running; nothing was inserted.");
+        }
+        const changedTarget = targetsChanged?.(documentRef.current);
+        if (changedTarget !== undefined) {
+          const message = queuedWriteTargetChangedMessage(changedTarget, documentRef.current);
+          setStatus(`${plugin.name}: ${message}`);
+          throw new Error(message);
         }
         const before = documentRef.current;
         if (connectionPointEdit) assertConnectionPointSource(before, connectionPointEdit);
