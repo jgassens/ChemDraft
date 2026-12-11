@@ -7,7 +7,14 @@ export const findLinuxAppImage = (assets) => assets.find(({ name }) => typeof na
 
 export const findLinuxDeb = (assets) => assets.find(({ name }) => typeof name === "string" && name.endsWith("_amd64.deb"));
 
+export const isApplePlatform = (platform) => /mac|iphone|ipad|ipod|ios/i.test(platform || "");
+
+export const appleGlyphFor = (platform) => (isApplePlatform(platform) ? "\uF8FF" : "\u{1F34E}");
+
 if (typeof document !== "undefined") (() => {
+  const glyph = document.querySelector("#download-mac-apple .apple-glyph");
+  if (glyph) glyph.textContent = appleGlyphFor(navigator.userAgentData?.platform || navigator.platform);
+
   const targets = [
     {
       link: document.querySelector("#download-mac-apple"),
