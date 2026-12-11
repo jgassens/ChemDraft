@@ -685,6 +685,11 @@ export const PLUGIN_WRITE_MAX_WAIT_MS = 60_000;
 
 export class PluginWriteGateTimeoutError extends Error {}
 
+/** A plugin write refused because an object it acts on changed while it waited in the gate. */
+export const PLUGIN_WRITE_TARGET_CHANGED = "The drawing changed while the plugin write waited for the current edit. Try the plugin command again.";
+/** The same refusal for a request-bound or assistant write. */
+export const QUEUED_WRITE_TARGET_CHANGED = "The drawing changed while the write waited for the current edit; nothing was written. Read the drawing again and retry.";
+
 export function createPluginWriteGate({
   isGestureActive,
   pollMs = 50,

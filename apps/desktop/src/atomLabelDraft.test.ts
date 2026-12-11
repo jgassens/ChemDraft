@@ -711,10 +711,8 @@ describe("closing a spelled or charged draft over a charge another edit set", ()
 describe("attaching a group label over a charge another edit set while the editor was open", () => {
   // MainWindow's wiring: `updateAtomLabelDraft` writes each key with `atomLabelEditWriteStart` and
   // records the rollback; Enter closes with `finishedAtomLabelDraft`.
-  function open(kind: "ring" | "ethane", from?: ChemDraftDocument) {
-    const document = from ?? (kind === "ring"
-      ? insertNativeTemplateMolecule(createPhase4Document("Substituent charge"), { x: 300, y: 300 }, "cyclohexane")
-      : insertNativeSingleBondMolecule(createPhase4Document("Substituent charge"), { x: 300, y: 300 }));
+  function open(from?: ChemDraftDocument) {
+    const document = from ?? insertNativeTemplateMolecule(createPhase4Document("Substituent charge"), { x: 300, y: 300 }, "cyclohexane");
     const before = molecule(document);
     const atom = before.atoms[0]!;
     const state: AtomLabelEditState = {
@@ -749,7 +747,7 @@ describe("attaching a group label over a charge another edit set while the edito
   }
 
   it("keeps a +1 set on the ring carbon after the editor opened, when OMe attaches: seven atoms", () => {
-    const { document, state, atomId } = open("ring");
+    const { document, state, atomId } = open();
     const present = type(withCharge(document, atomId, 1), state, "OMe");
     const result = finishedAtomLabelDraft(present, state);
     expect((result as { refusal?: string }).refusal).toBeUndefined();
@@ -762,7 +760,7 @@ describe("attaching a group label over a charge another edit set while the edito
   });
 
   it("keeps a +1 set on the ring carbon after OMe was typed, when Enter attaches it", () => {
-    const { document, state, atomId } = open("ring");
+    const { document, state, atomId } = open();
     const present = withCharge(type(document, state, "OMe"), atomId, 1);
     const result = finishedAtomLabelDraft(present, state);
     expect(molecule(result.document).atoms).toHaveLength(7);
@@ -770,14 +768,14 @@ describe("attaching a group label over a charge another edit set while the edito
   });
 
   it("with no other edit, the source carbon stays neutral", () => {
-    const { document, state, atomId } = open("ring");
+    const { document, state, atomId } = open();
     const result = finishedAtomLabelDraft(type(document, state, "OMe"), state);
     expect(molecule(result.document).atoms).toHaveLength(7);
     expect(atomOf(result.document, atomId).formalCharge).toBe(0);
   });
 
   it("control: an N relabel keeps the +1 too", () => {
-    const { document, state, atomId } = open("ring");
+    const { document, state, atomId } = open();
     const present = withCharge(type(document, state, "N"), atomId, 1);
     const result = finishedAtomLabelDraft(present, state);
     expect(molecule(result.document).atoms).toHaveLength(6);
@@ -785,7 +783,7 @@ describe("attaching a group label over a charge another edit set while the edito
   });
 
   it("control: a neighbor's -1 set during the OMe draft is kept", () => {
-    const { document, state } = open("ring");
+    const { document, state } = open();
     let present = type(document, state, "OMe");
     const neighbor = molecule(present).atoms[1]!.id;
     present = withCharge(present, neighbor, -1);
@@ -799,11 +797,11 @@ describe("attaching a group label over a charge another edit set while the edito
     const nitrogen = applyNativeAtomElementTarget(ring,
       { objectId: molecule(ring).id, kind: "atom", atomId: molecule(ring).atoms[0]!.id, distanceToPointer: 0 }, "N");
     // Neutral, the ring N takes OMe as a substituent.
-    const neutral = open("ring", nitrogen);
+    const neutral = open(nitrogen);
     const attached = finishedAtomLabelDraft(type(neutral.document, neutral.state, "OMe"), neutral.state);
     expect(molecule(attached.document).atoms).toHaveLength(7);
     // Given -1 while the editor was open, it has no bond to spare: OMe relabels it, the -1 kept.
-    const { document, state, atomId } = open("ring", nitrogen);
+    const { document, state, atomId } = open(nitrogen);
     const result = finishedAtomLabelDraft(type(withCharge(document, atomId, -1), state, "OMe"), state);
     expect(molecule(result.document).atoms).toHaveLength(6);
     expect(atomOf(result.document, atomId)).toMatchObject({ element: "OMe", formalCharge: -1 });

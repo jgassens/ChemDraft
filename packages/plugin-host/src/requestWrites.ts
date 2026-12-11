@@ -8,9 +8,13 @@ import {
   assertPluginDocumentWriteScope, assertPluginPatchWriteScope, DirectWritePatchOps, PluginHostError, writePatchOps
 } from "./index";
 import { sameDocumentValue } from "./documentValue";
+import { queuedWriteTargetIds, snapshotQueuedWriteTargets, type QueuedWriteTargets } from "./queuedWriteTargets";
 import { rebasePluginPatch } from "./rebasePluginPatch";
 import type { PluginWriteScopePages } from "./pageObjects";
 import { assertAuthoredBracketReferences, assertRequestReferences, requestReferenceScope } from "./requestReferences";
+
+/** A request write refused because an object it acts on changed while it waited for the write gate. */
+export const QUEUED_TARGET_CHANGED = "A patch target changed while the write waited for the current edit.";
 
 export class RequestWriteError extends Error {
   /** API 0.1.27 refusal fields, forwarded to plugins whose SDK accepts them. */
@@ -66,7 +70,9 @@ export interface RequestHistory {
    * Hosts which commit the authored geometry directly can omit this hook. */
   normalize?(document: ChemDraftDocument): ChemDraftDocument;
   checkFinal?(before: ChemDraftDocument, draft: ChemDraftDocument, final: ChemDraftDocument, scope: ReadonlySet<string>): void;
-  run<T>(apply: () => T): Promise<T>;
+  /** The host's write gate. With `targets`, it refuses the write if any of them changed between this call
+   *  and the gate running `apply` (`QueuedWriteTargets`). */
+  run<T>(apply: () => T, targets?: QueuedWriteTargets): Promise<T>;
   /** Check history continuity before preparing and again inside the history guard. */
   check?(): void;
   write(after: ChemDraftDocument, touched: readonly string[],
@@ -359,7 +365,26 @@ export async function commitRequestPatch(binding: BoundRequestWrite, proposal: N
     options.revisions?.check(document, options.preconditions ?? []);
     return document;
   }
-  const before = read();
+  // Lost authorization, cancellation and stale preconditions refuse before any wait.
+  const queued = read();
+  // Read and verify only once the write gate admits the write: while a drag or an atom-label edit is
+  // open, the document holds that edit's preview or half-typed draft ("NH3" on the way to "NH3+"), and
+  // the write is never verified against a draft. A write whose targets changed while it waited (the
+  // edit committed over them) is refused whole: it was built from them as they were. The host's gate
+  // gets the targets too, so it can also compare them with what the edit began from.
+  const targetIds = queuedWriteTargetIds(proposal.patch);
+  const targetsChanged = snapshotQueuedWriteTargets(queued, targetIds);
+  const finishAdmission = binding.enterGestureWait?.();
+  let before: ChemDraftDocument;
+  try {
+    before = await binding.history.run(() => {
+      const admitted = read();
+      if (targetsChanged(admitted)) throw new RequestWriteError("stale", QUEUED_TARGET_CHANGED);
+      return admitted;
+    }, { read: () => binding.document.read(), objectIds: targetIds });
+  } finally {
+    finishAdmission?.();
+  }
   const { prepare, planned, verified, inspectedFinal } = await preflightRequestPatch(before, proposal, binding.selection,
     (...args) => binding.history.verify(...args), binding.signal,
     binding.selectionPins ? { ...options, selectionPins: binding.selectionPins } : options).catch(error => {

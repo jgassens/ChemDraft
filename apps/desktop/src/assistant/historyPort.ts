@@ -1,5 +1,6 @@
 import type { AssistantRect } from "./AssistantToolContext";
 import { sameBracketIdentity, type ChemDraftDocument } from "@chemdraft/chem-core";
+import type { QueuedWriteTargets } from "@chemdraft/plugin-host";
 
 /** Selection patches rebuild page arrays too; array identity alone is not a document edit. */
 export function assistantDocumentContentUnchanged(before: ChemDraftDocument, after: ChemDraftDocument,
@@ -22,8 +23,9 @@ export function assistantDocumentContentUnchanged(before: ChemDraftDocument, aft
 
 /** The assistant owns no editor state. Every operation addresses the tab captured at Send. */
 export interface AssistantHistoryPort {
-  /** Desktop gesture gate and page-coordinate viewport, bound to the requested tab. */
-  runWrite?<T>(apply: () => T): Promise<T>;
+  /** Desktop gesture gate and page-coordinate viewport, bound to the requested tab. With `targets`, the
+   *  gate refuses the write if any of them changed while it waited (`QueuedWriteTargets`). */
+  runWrite?<T>(apply: () => T, targets?: QueuedWriteTargets): Promise<T>;
   getViewportRect?(tabId: string): AssistantRect | undefined;
   read(tabId: string): ChemDraftDocument | undefined;
   /** Run the optional guard on the final normalized state, before recording any history. */

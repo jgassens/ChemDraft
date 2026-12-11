@@ -426,10 +426,10 @@ export function createPluginRuntime(options: DesktopPluginRuntimeOptions): Deskt
     getActiveTabId: () => options.getActiveDocumentTab?.().id,
     getSelectionIds: () => options.getActiveDocument()?.selection.objectIds ?? [],
     captureSelection: options.captureSelection,
-    runWrite: options.runAssistantWrite ?? (apply => {
+    runWrite: options.runAssistantWrite ?? ((apply, targets) => {
       const port = getAssistantHistoryPort();
       if (!port.runWrite) throw new Error("The document window provides no assistant write gate.");
-      return port.runWrite(apply);
+      return port.runWrite(apply, targets);
     }),
     readDocument: options.getAssistantDocument ?? (tabId => getAssistantHistoryPort().read(tabId)),
     // The same per-tab document identity public requests use, so a legacy request never follows its

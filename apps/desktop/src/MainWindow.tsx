@@ -221,7 +221,8 @@ import {
   type ViewportState
 } from "@chemdraft/viewport-engine";
 import "@scena/react-ruler";
-import { assertPluginDocumentWriteScope, assertPluginPatchWriteScope, CommandRegistry, finishScopedRepeatUnitCleanup, rebasePluginPatch } from "@chemdraft/plugin-host";
+import { assertPluginDocumentWriteScope, assertPluginPatchWriteScope, CommandRegistry, finishScopedRepeatUnitCleanup, queuedWriteTargetIds,
+  rebasePluginPatch, snapshotQueuedWriteTargets } from "@chemdraft/plugin-host";
 import { PluginCommandInputSchema, type PluginCommandInput, type PluginPanelReport } from "@chemdraft/plugin-api";
 import { createCoreCommandRegistrar } from "./commands/coreCommandRegistrar";
 import { createFixturePluginOptions, fixturePluginManifest, FIXTURE_PLUGIN_ID } from "./plugins/fixturePlugin";
@@ -262,6 +263,8 @@ import {
   createPluginWriteGate,
   describePatchFailure,
   PluginWriteGateTimeoutError,
+  PLUGIN_WRITE_TARGET_CHANGED,
+  QUEUED_WRITE_TARGET_CHANGED,
   type PluginWriteGate
 } from "./plugins/applyPluginDocumentPatch";
 import { AnalyzerNoticeBanner, type AnalyzerNotice } from "./plugins/AnalyzerNotice";
@@ -2588,6 +2591,15 @@ export function MainWindow({
   // state it landed on (see the atom-label close effect).
   const historyNavigationCountRef = useRef(0);
   const documentHistoryRef = useRef<DocumentHistory>(documentHistory);
+  // A write queued while an atom-label edit is open may have been built from the molecule as that edit
+  // began, or from a draft; the edit's commit can equal its last draft exactly. So the write gate
+  // compares the write's targets with both (`snapshotQueuedWriteTargets`): the molecule here, the
+  // draft as the queued document has it. Only for the document the edit is in (the active one).
+  const labelEditWriteBaselines = (queued: ChemDraftDocument | undefined): MoleculeObject[] => {
+    const edit = activeAtomLabelEditRef.current;
+    return edit && queued && (queued === documentRef.current || queued === documentHistoryRef.current.present)
+      ? [edit.draftBeforeMolecule, edit.beforeMolecule] : [];
+  };
   const documentUndoLabelsRef = useRef(new WeakMap<ChemDraftDocument, string>());
   // Documents whose label was only carried over from the entry they replaced in place (a drag's
   // preview frames, a selection change). That label names the earlier action: a commit that records
@@ -3114,16 +3126,15 @@ export function MainWindow({
   const activeArtLineDrawToolActive = activeNativeArtTool !== undefined &&
     nativeArtToolSupportsArrowHoverEdit(activeNativeArtTool.commandId);
   const activePage = document.pages[0];
-  // Drafts stay on the original atom in history. Render the same pure plan the close uses,
-  // so an eligible label previews its attachment without adding atoms on each keystroke.
+  // Drafts stay on the original atom in history. Render the plan Enter commits (`finalizeAtomLabelDraft`),
+  // so an eligible label previews its attachment without adding atoms on each keystroke. It is the
+  // same function on the same inputs: the draft baseline restored first, then the attachment judged at
+  // the charge Enter keeps (`atomWithPresentCharge`). Planning from the live draft instead judged it at
+  // the draft's charge ("OH" neutral on a ring N- previewed an attachment that Enter makes a relabel).
   const atomLabelPreview = useMemo(() => {
-    if (!activeAtomLabelEdit || !activeAtomLabelEdit.draft.trim() || atomLabelEditKeepsStartingText(activeAtomLabelEdit)) return undefined;
-    return commitNativeAtomLabelTarget(document, {
-      objectId: activeAtomLabelEdit.objectId, atomId: activeAtomLabelEdit.atomId, kind: "atom", distanceToPointer: 0
-    }, activeAtomLabelEdit.draft, {
-      literal: true, beforeAtom: activeAtomLabelEdit.beforeAtom, beforeMolecule: activeAtomLabelEdit.beforeMolecule,
-      replaceElement: true
-    });
+    if (!activeAtomLabelEdit || !activeAtomLabelEdit.draft.trim() || atomLabelEditKeepsStartingText(activeAtomLabelEdit) ||
+      !documentHasAtomLabelDraft(document, activeAtomLabelEdit)) return undefined;
+    return finishedAtomLabelDraft(document, activeAtomLabelEdit);
   }, [document, activeAtomLabelEdit]);
   const labelDisplayPage = useMemo(() => {
     const page = planDisplayPage(gesturePagePreview?.source === document ? gesturePagePreview.page : activePage, atomLabelPreview);
@@ -3871,12 +3882,19 @@ export function MainWindow({
     };
     return {
       read: tabId => readHistory(tabId)?.present,
-      runWrite: apply => {
+      runWrite: (apply, targets) => {
         if (quitInteractionRef.current) throw new Error("Quit is waiting for a choice; the assistant edit was refused.");
         const gate = pluginWriteGateRef.current;
         if (!gate) throw new Error("The document window is closing; the assistant edit was refused.");
+        // A write that waits never lands over an object an edit changed meanwhile (see the plugin path).
+        const queued = targets?.read();
+        const targetsChanged = targets && snapshotQueuedWriteTargets(queued, targets.objectIds, labelEditWriteBaselines(queued));
         return gate.run(() => {
           if (quitInteractionRef.current) throw new Error("Quit is waiting for a choice; the assistant edit was refused.");
+          if (targetsChanged?.(targets!.read())) {
+            setStatus(QUEUED_WRITE_TARGET_CHANGED);
+            throw new RequestWriteError("stale", QUEUED_WRITE_TARGET_CHANGED);
+          }
           return apply();
         });
       },
@@ -13822,6 +13840,12 @@ export function MainWindow({
       // The host checked the document key before calling; a write that waits for a gesture checks again
       // when it runs, so it can never land in a document opened meanwhile.
       const documentIdentity = documentIdentityRef.current;
+      // The patch was built from the document the plugin read, before any edit the write now waits for
+      // committed: an update carries whole fields (a molecule's `atoms`), so landing it over that commit
+      // would undo it (a label typed as NH3+ put back to a neutral C). A write whose targets changed while
+      // it waited is refused whole, never merged; one whose targets did not change still lands.
+      const targetsChanged = snapshotQueuedWriteTargets(documentRef.current, queuedWriteTargetIds(patch.patch),
+        labelEditWriteBaselines(documentRef.current));
       if (pluginWriteWaitsForEdit()) {
         setStatus(`${plugin.name}: finish the current edit to insert the result`);
       }
@@ -13830,6 +13854,10 @@ export function MainWindow({
         if (quitInteractionRef.current) throw new Error("Quit is waiting for a choice; nothing was inserted.");
         if (documentIdentityRef.current !== documentIdentity) {
           throw new Error("The document changed while the plugin was running; nothing was inserted.");
+        }
+        if (targetsChanged(documentRef.current)) {
+          setStatus(`${plugin.name}: ${PLUGIN_WRITE_TARGET_CHANGED}`);
+          throw new Error(PLUGIN_WRITE_TARGET_CHANGED);
         }
         const before = documentRef.current;
         if (connectionPointEdit) assertConnectionPointSource(before, connectionPointEdit);

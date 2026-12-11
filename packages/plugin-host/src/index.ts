@@ -26,6 +26,7 @@ export { retainedCtabCompatibility, storedCtabReference, clearStoredCtabReferenc
 export { preflightRequestPatch, RequestWriteError, type BoundRequestWrite, type RequestDocument, type RequestHistory,
   type RequestWriteCommit, type RequestPageSpaceProvider } from "./requestWrites";
 export { assertAuthoredBracketReferences, assertPreviewReferences, objectAnchors } from "./requestReferences";
+export { queuedWriteTargetIds, snapshotQueuedWriteTargets, type QueuedWriteTargets } from "./queuedWriteTargets";
 import { rebasePluginPatch } from "./rebasePluginPatch";
 export { rebasePluginPatch } from "./rebasePluginPatch";
 import { pluginUndoLabel } from "./undoLabel";

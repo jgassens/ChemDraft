@@ -4,12 +4,16 @@
  * writes the half-typed draft into the document ("NH3" on the way to "NH3+"), so a write checked
  * against it was refused for the draft ("RDKit could not verify the structure"). The write now waits,
  * with the usual "finish the current edit" status, and lands after Enter or Escape on the document
- * the edit left, as its own undo entry.
+ * the edit left, as its own undo entry. A write that updates or removes an object the edit changed is
+ * refused whole instead: it was built from the molecule before the edit (or from a draft) and would undo
+ * the committed label.
  */
 import { act } from "react";
 import { describe, expect, it, vi } from "vitest";
 import type { ChemDraftDocument, MoleculeObject, TextObject } from "@chemdraft/chem-core";
-import { createPhase4Document, insertNativeSingleBondMolecule } from "./documentWorkflow";
+import { applyPatches } from "@chemdraft/chem-core";
+import { createPhase4Document, insertNativeSingleBondMolecule, insertNativeTemplateMolecule } from "./documentWorkflow";
+import { PLUGIN_WRITE_TARGET_CHANGED } from "./plugins/applyPluginDocumentPatch";
 import type { DesktopPluginRuntime } from "./plugins/createPluginRuntime";
 import { withSessionHost } from "./testSupport/sessionAssertions";
 import type { SessionHost } from "./testSupport/sessionDrivers";
@@ -81,19 +85,24 @@ async function startWrite(): Promise<PendingWrite> {
   return pending;
 }
 
-async function waitUntil(condition: () => boolean, label: string) {
-  for (let attempt = 0; attempt < 400; attempt += 1) {
-    if (condition()) return;
-    await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
-  }
-  throw new Error(`Timed out waiting for ${label}`);
+/** Waits on the condition itself, bounded, letting React and the gate's timers run in between. */
+async function waitFor(condition: () => boolean, label: string) {
+  await vi.waitFor(async () => {
+    await act(async () => { await Promise.resolve(); });
+    if (!condition()) throw new Error(`Still waiting for ${label}`);
+  }, { timeout: 20_000, interval: 10 });
 }
 
-/** Several of the gate's 50 ms polls, with the editor still open. */
-async function idle() {
-  for (let round = 0; round < 6; round += 1) {
-    await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
-  }
+/**
+ * The write has reached the gate (its "finish the current edit" status is up) and is held there: a
+ * release makes the gate check again, and with the editor still open it still waits.
+ */
+async function expectHeld(host: SessionHost, pending: PendingWrite) {
+  await waitFor(() => host.status() === WAIT || pending.settled, "the write to reach the gate");
+  await act(async () => { window.dispatchEvent(new Event("keyup")); await Promise.resolve(); });
+  expect(pending.settled).toBe(false);
+  expect(host.status()).toBe(WAIT);
+  expect(editorElement(host)).not.toBeNull();
 }
 
 const editorElement = (host: SessionHost) => host.container.querySelector<HTMLInputElement>('[data-atom-label-editor="true"]');
@@ -112,9 +121,14 @@ async function typeLabel(host: SessionHost, text: string) {
   });
 }
 
+function failureMessage(pending: PendingWrite): string {
+  const failure = pending.failure ?? (pending.receipt as { error?: unknown } | undefined)?.error;
+  return failure instanceof Error ? failure.message : String((failure as { message?: string } | undefined)?.message ?? failure);
+}
+
 describe.each(["macos", "windows"] as const)("a plugin write while the atom-label editor is open (%s)", platform => {
 
-  it("waits through a half-typed NH3 that would refuse it, then lands after Escape on the restored molecule", async () => {
+  it("waits while the editor is open, then lands after Escape when the molecule it updates is unchanged", async () => {
     const document = insertNativeSingleBondMolecule(createPhase4Document("Label wait"), { x: 300, y: 300 });
     await withSessionHost({ document, platform, nativePalette: false }, async host => {
       registerWriter();
@@ -123,20 +137,15 @@ describe.each(["macos", "windows"] as const)("a plugin write while the atom-labe
       // The plugin read the molecule before the editor opened; its write charges the other carbon.
       Object.assign(write, { molecule: ethane, atomId: other!.id, formalCharge: -1 });
       await openLabelEditor(host, ethane!, 51);
-      await typeLabel(host, "NH3");
-      expect(atomOf(host.document(), ethane!.id, edited!.id).element).toBe("NH3");
-      const drafted = host.document();
+      const opened = host.document();
 
       const pending = await startWrite();
-      await idle();
-      expect(pending.settled).toBe(false);
-      expect(host.status()).toBe(WAIT);
-      expect(editorElement(host)).not.toBeNull();
-      expect(host.document()).toBe(drafted);
+      await expectHeld(host, pending);
+      expect(host.document()).toBe(opened);
 
       await host.key("Escape", { code: "Escape" });
       expect(editorElement(host)).toBeNull();
-      await waitUntil(() => pending.settled, "the plugin write");
+      await waitFor(() => pending.settled, "the plugin write");
       expect(pending.failure).toBeUndefined();
       expect(pending.receipt).toMatchObject({ applied: true });
       expect(host.status()).toBe(LANDED);
@@ -159,16 +168,14 @@ describe.each(["macos", "windows"] as const)("a plugin write while the atom-labe
       const drafted = host.document();
 
       const pending = await startWrite();
-      await idle();
-      expect(pending.settled).toBe(false);
-      expect(host.status()).toBe(WAIT);
+      await expectHeld(host, pending);
       expect(host.document()).toBe(drafted);
 
       // The rest of the label, then Enter.
       await typeLabel(host, "NH3+");
       await host.key("Enter", { code: "Enter" });
       expect(editorElement(host)).toBeNull();
-      await waitUntil(() => pending.settled, "the plugin write");
+      await waitFor(() => pending.settled, "the plugin write");
       expect(pending.failure).toBeUndefined();
       expect(pending.receipt).toEqual({ applied: true, objectIds: [CAPTION.id] });
       expect(host.status()).toBe(INSERTED);
@@ -182,6 +189,81 @@ describe.each(["macos", "windows"] as const)("a plugin write while the atom-labe
       expect(atomOf(host.document(), labelled!.id, labelled!.atoms[0]!.id)).toMatchObject({ element: "NH3", formalCharge: 1 });
       await host.command("edit.undo");
       expect(atomOf(host.document(), labelled!.id, labelled!.atoms[0]!.id)).toMatchObject({ element: "C", formalCharge: 0 });
+    });
+  }, 60000);
+
+  // The plugin's update carries the molecule as it read it, before the edit: its `atoms` would put the
+  // committed NH3+ back to a neutral C. Queued at "NH3" or at the finished "NH3+" (whose commit can
+  // equal the last draft), the write is refused whole once Enter commits, and the label stays.
+  it.each(["NH3", "NH3+"])("refuses a queued update to the neighboring carbon once Enter commits NH3+ (queued at %s)", async queuedAt => {
+    const document = insertNativeSingleBondMolecule(createPhase4Document("Label wait"), { x: 300, y: 300 });
+    await withSessionHost({ document, platform, nativePalette: false }, async host => {
+      registerWriter();
+      const [ethane] = molecules(host.document());
+      const [edited, neighbor] = ethane!.atoms;
+      Object.assign(write, { molecule: ethane, atomId: neighbor!.id, formalCharge: -1 });
+      await openLabelEditor(host, ethane!, 53);
+      await typeLabel(host, queuedAt);
+
+      const pending = await startWrite();
+      await expectHeld(host, pending);
+
+      await typeLabel(host, "NH3+");
+      await host.key("Enter", { code: "Enter" });
+      expect(editorElement(host)).toBeNull();
+      await waitFor(() => pending.settled, "the plugin write");
+      expect(failureMessage(pending)).toContain(PLUGIN_WRITE_TARGET_CHANGED);
+      expect(host.status()).toBe(`Label Wait Fixture: ${PLUGIN_WRITE_TARGET_CHANGED}`);
+      expect(atomOf(host.document(), ethane!.id, edited!.id)).toMatchObject({ element: "NH3", formalCharge: 1, labelLiteral: true });
+      expect(atomOf(host.document(), ethane!.id, neighbor!.id)).toMatchObject({ element: "C", formalCharge: 0 });
+      // Nothing was written: one undo entry, the label's.
+      await host.command("edit.undo");
+      expect(atomOf(host.document(), ethane!.id, edited!.id)).toMatchObject({ element: "C", formalCharge: 0 });
+      expect(host.canUndo()).toBe(false);
+    });
+  }, 60000);
+
+  // The write may have been built from the draft the plugin read while the editor was open, so it is
+  // refused over the restored molecule too, never landed with that draft's atoms.
+  it("refuses a queued update to the edited molecule after Escape restores it", async () => {
+    const document = insertNativeSingleBondMolecule(createPhase4Document("Label wait"), { x: 300, y: 300 });
+    await withSessionHost({ document, platform, nativePalette: false }, async host => {
+      registerWriter();
+      const [ethane] = molecules(host.document());
+      const [edited, neighbor] = ethane!.atoms;
+      Object.assign(write, { molecule: ethane, atomId: neighbor!.id, formalCharge: -1 });
+      await openLabelEditor(host, ethane!, 54);
+      await typeLabel(host, "NH3");
+      const pending = await startWrite();
+      await expectHeld(host, pending);
+
+      await host.key("Escape", { code: "Escape" });
+      await waitFor(() => pending.settled, "the plugin write");
+      expect(failureMessage(pending)).toContain(PLUGIN_WRITE_TARGET_CHANGED);
+      expect(atomOf(host.document(), ethane!.id, edited!.id)).toMatchObject({ element: "C", formalCharge: 0 });
+      expect(atomOf(host.document(), ethane!.id, neighbor!.id)).toMatchObject({ element: "C", formalCharge: 0 });
+    });
+  }, 60000);
+
+  // The label preview plans exactly what Enter commits: on a ring N that is already -1, "OH" cannot be
+  // attached as a third bond, so it relabels the N, in the preview as on Enter.
+  it("previews the same graph Enter commits for OH typed on a negative ring nitrogen", async () => {
+    const ring = insertNativeTemplateMolecule(createPhase4Document("Label preview"), { x: 300, y: 300 }, "cyclohexane");
+    const original = molecules(ring)[0]!;
+    const nitrogen = applyPatches(ring, [{ op: "updateObject", objectId: original.id, changes: {
+      atoms: original.atoms.map((atom, index) => index === 0 ? { ...atom, element: "N", formalCharge: -1 } : atom)
+    } }]);
+    await withSessionHost({ document: nitrogen, platform, nativePalette: false }, async host => {
+      const [molecule] = molecules(host.document());
+      await openLabelEditor(host, molecule!, 55);
+      await typeLabel(host, "OH");
+      const view = host.objectElement(molecule!.id);
+      const preview = { atoms: Number(view.dataset.atomCount), bonds: Number(view.dataset.bondCount) };
+      await host.key("Enter", { code: "Enter" });
+      expect(editorElement(host)).toBeNull();
+      const committed = molecules(host.document()).find(object => object.id === molecule!.id)!;
+      expect(preview).toEqual({ atoms: committed.atoms.length, bonds: committed.bonds.length });
+      expect(committed.atoms).toHaveLength(6);
     });
   }, 60000);
 });

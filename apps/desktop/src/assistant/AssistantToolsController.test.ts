@@ -922,8 +922,8 @@ describe("assistant requests and MCP bridge", () => {
       s.gesture.active = true;
       const pending = s.controller.callTool(s.plugin, { name: "delete_objects", input: { objectIds: [s.text.id] } });
       await vi.waitFor(() => expect(s.gate.pending()).toBe(1));
-      // A reaction now references the text while the write waits for the drawing gesture.
-      // This reaches the host's removal check after preparation's normalization check.
+      // A reaction now references the text while the write waits for the drawing gesture. The write is
+      // prepared after the gesture, so preparation's normalization check sees that reference.
       s.replace(applyPatch(s.context.getDocument()!, {
         op: "updateObject", objectId: step.id, changes: { conditionsTextObjectIds: [s.text.id] }
       }));
@@ -933,8 +933,8 @@ describe("assistant requests and MCP bridge", () => {
       s.gesture.active = false;
       s.gate.flush();
       const result = await pending;
-      expect(scopedWrite).toHaveBeenCalledOnce();
       if (inScope) {
+        expect(scopedWrite).toHaveBeenCalledOnce();
         expect(result).toMatchObject({ structuredContent: { objectIds: [s.text.id] } });
         expect(s.history).toHaveLength(1);
         expect(s.history[0]!.before).toBe(before);
@@ -942,8 +942,11 @@ describe("assistant requests and MCP bridge", () => {
         expect(objects.some(object => object.id === s.text.id)).toBe(false);
         expect(objects.find(object => object.id === step.id)).toMatchObject({ conditionsTextObjectIds: [] });
       } else {
+        // The write is read and verified only once the gate admits it, so preparation's normalization
+        // check already sees the reaction's new reference and refuses before the host's removal check.
+        expect(scopedWrite).not.toHaveBeenCalled();
         expect(result).toMatchObject({ isError: true, content: [{ text:
-          `Plugin patch refused: removing ${s.text.id} would change reaction step, which this command may not modify.`
+          "refused: desktop normalization would change or remove unselected reaction step; choose another position."
         }] });
         expect(s.history).toHaveLength(0);
         expect(s.context.getDocument()).toBe(before);
