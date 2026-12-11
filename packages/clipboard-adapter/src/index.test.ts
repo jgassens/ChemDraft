@@ -20,6 +20,7 @@ import {
   smilesListDecision
 } from "./index";
 import type { ClipboardReadPayload, ClipboardInspectionOptions } from "./index";
+import { outsideReaderUnderTest, releaseReaderRun } from "./testSupport/readerUnderTest";
 
 describe("SVG XML well-formedness", () => {
   const window = new JSDOM("").window;
@@ -694,6 +695,36 @@ describe("clipboard-adapter", () => {
     expect(withChg.atoms[1].formalCharge).toBe(-1);
   });
 
+  it.each<[string, (() => string), string]>([
+    ["atom-row charge code 8", () => cyclopropaneV2000.replace("N   0  0", `N   0${"8".padStart(3)}`),
+      'MOL paste refused: V2000 atom 3 (N) has atom-row charge code "8"; the code must be between 0 and 7.'],
+    ["atom-row charge code -1", () => cyclopropaneV2000.replace("N   0  0", `N   0${"-1".padStart(3)}`),
+      'MOL paste refused: V2000 atom 3 (N) has atom-row charge code "-1"; the code must be between 0 and 7.'],
+    ["M  CHG count nope", () => cyclopropaneV2000.replace("M  CHG  1   3   1", "M  CHG  nope   3   1"),
+      'MOL paste refused: V2000 M  CHG entry count "nope" is invalid; atom charges cannot be read.'],
+    ["M  CHG charge 1.5", () => cyclopropaneV2000.replace("M  CHG  1   3   1", "M  CHG  1   3 1.5"),
+      'MOL paste refused: V2000 atom 3 has M  CHG charge "1.5"; the charge must be an integer.'],
+    ["atom-row charge 1.5", () => cyclopropaneV2000.replace("N   0  0", "N   01.5"),
+      'MOL paste refused: V2000 atom 3 (N) has atom-row charge "1.5"; the charge must be an integer.'],
+    ["V3000 CHG=1.5", () => etheneV3000.replace("CHG=-1", "CHG=1.5"),
+      "MOL paste refused: V3000 atom 2 (C) has CHG=1.5; the charge must be an integer."]
+  ])("refuses a malformed charge with the atom and value instead of guessing: %s", { fails: releaseReaderRun }, (_label, input, message) => {
+    const { parseMolfileGraph } = outsideReaderUnderTest;
+    expect(() => parseMolfileGraph(input())).toThrow(message);
+  });
+
+  it("keeps valid integer charges and the declared graph unchanged", () => {
+    const { parseMolfileGraph } = outsideReaderUnderTest;
+    const v2000 = parseMolfileGraph(cyclopropaneV2000);
+    expect(v2000.atoms.map((atom) => atom.formalCharge)).toEqual([0, 0, 1]);
+    expect(v2000.atoms).toHaveLength(3);
+    expect(v2000.bonds).toHaveLength(3);
+    const v3000 = parseMolfileGraph(etheneV3000);
+    expect(v3000.atoms.map((atom) => atom.formalCharge)).toEqual([0, -1]);
+    expect(v3000.atoms).toHaveLength(2);
+    expect(v3000.bonds).toHaveLength(1);
+  });
+
   it("parses V2000 columns even when coordinates abut (≥100 magnitude)", () => {
     // Two coordinates at magnitude ≥100 fill their 10-char columns with no separator
     // ("-123.4567-123.4567"); a whitespace split would read them as one token.
@@ -802,6 +833,7 @@ describe("clipboard-adapter", () => {
   });
 
   it("detects ChemDraw Mac RXN wrappers before MOL and extracts embedded MOL blocks", () => {
+    const { extractRxnMolfileBlocks } = outsideReaderUnderTest;
     expect(detectMolfileFormat(chemdrawMacClipboardRxnfile)).toBeUndefined();
 
     const detected = inspectClipboardPayload({
@@ -1426,5 +1458,53 @@ describe("findSingleReadableSdRecord", () => {
     const many = [">  <NOTE>", "$$$$".repeat(5000), ""];
     expect(findSingleReadableSdRecord([...D, S, ...CL, ...many].join(LF)))
       .toEqual({ text: [...CL, ...many].join(LF), format: "molfile-v2000", leftOut: 1 });
+  });
+});
+
+describe("MOL connection table: one record list, read fail-closed", () => {
+  const { parseMolfileGraph, detectMolfileFormat } = outsideReaderUnderTest;
+  const LF = "\n";
+  const CO = [
+    "methanol", "  ChemDraft         2D", "",
+    "  2  1  0  0  0  0  0  0  0  0999 V2000",
+    "    0.0000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0",
+    "    1.5000    0.0000    0.0000 O   0  0  0  0  0  0  0  0  0  0  0  0",
+    "  1  2  1  0  0  0  0",
+    "M  END"
+  ];
+  /** A V3000 N-F table (2 atoms, 1 bond: the same counts as C-O), every line prefixed by `indent`. */
+  const nf = (indent: string, atoms = ["M  V30 1 N 0 0 0 0", "M  V30 2 F 1.5 0 0 0"]) => [
+    "  0  0  0     0  0            999 V3000",
+    "M  V30 BEGIN CTAB", `M  V30 COUNTS ${atoms.length} 1 0 0 0`, "M  V30 BEGIN ATOM", ...atoms, "M  V30 END ATOM",
+    "M  V30 BEGIN BOND", "M  V30 1 1 1 2", "M  V30 END BOND", "M  V30 END CTAB", "M  END"
+  ].map(line => indent + line);
+  const X = (atoms: string[], counts = `${atoms.length} 0`) => [
+    "chlorine", "  ChemDraft         2D", "",
+    "  0  0  0     0  0            999 V3000",
+    "M  V30 BEGIN CTAB", `M  V30 COUNTS ${counts} 0 0 0`, "M  V30 BEGIN ATOM", ...atoms, "M  V30 END ATOM",
+    "M  V30 END CTAB", "M  END"
+  ];
+  const elements = (text: string) => parseMolfileGraph(text).atoms.map(atom => atom.element);
+  const refusal = (index: number, line: string, reason: string) => `MOL paste refused: line ${index} ("${line}") ${reason}`;
+  const indented = "is an M  V30 record indented with whitespace inside the connection table; it is neither read nor skipped.";
+  const singleSpaceEnd = 'is not the M  END terminator (written "M  END", with two spaces); the connection table is not read past it.';
+
+  it("refuses a second BEGIN CTAB before M  END", { fails: releaseReaderRun }, () => {
+    const rgroup = [...X(["M  V30 1 Cl 0 0 0 0"]).slice(0, -1), "M  V30 BEGIN RGROUP 1", "M  V30 BEGIN CTAB",
+      "M  V30 COUNTS 1 0 0 0 0", "M  V30 BEGIN ATOM", "M  V30 1 F 0 0 0 0", "M  V30 END ATOM", "M  V30 END CTAB",
+      "M  V30 END RGROUP", "M  END"].join(LF);
+    expect(() => parseMolfileGraph(rgroup))
+      .toThrow(refusal(12, "M  V30 BEGIN CTAB", "starts a second connection table before the first one's M  END."));
+  });
+
+  it("refuses an SD separator before M  END", { fails: releaseReaderRun }, () => {
+    const unterminated = [...X(["M  V30 1 Cl 0 0 0 0"]).slice(0, -1), "$$$$", ...CO, "$$$$"].join(LF);
+    expect(() => parseMolfileGraph(unterminated)).toThrow('MOL paste refused: the SD record separator on line 11 ("$$$$") ' +
+      "ends the record before its connection table reaches M  END.");
+  });
+
+  it.each(["  M  V30", "\tM  V30", " M  V30  "])("refuses an indented empty %j record instead of counting it", { fails: releaseReaderRun }, empty => {
+    const text = X(["M  V30 1 Cl 0 0 0 0", empty], "2 0").join(LF);
+    expect(() => parseMolfileGraph(text)).toThrow(refusal(9, empty.trimEnd(), indented));
   });
 });
