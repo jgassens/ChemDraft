@@ -12,7 +12,7 @@
 // for each reach, each drag frame's handedness at the stereocenter against frame 0, read from the
 // helper's JSON output, and the first inverted frame. It exits 0 whatever it finds.
 //
-// --replay, --record and --bounds read requests only from the committed input files and import
+// --replay, --record, --bounds and --stereo-scan read requests only from the committed input files and import
 // only node: modules (through the library), so they run on a runner with no `pnpm install`.
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

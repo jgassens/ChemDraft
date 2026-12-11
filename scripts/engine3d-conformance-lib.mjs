@@ -623,31 +623,56 @@ export function centerVolume(coordsByAtomId, centerId, neighborIds) {
   return signedVolume(coordsByAtomId[centerId], neighborIds.slice(0, 3).map((atomId) => coordsByAtomId[atomId]));
 }
 
+// Copied from apps/desktop/src/interaction/spin3dStereo.ts (minSignedVolume, ~line 25): the app's own
+// stereo check treats a volume below this, on unit-normalized ligand vectors, as flat. Not imported:
+// this library imports only node: modules.
+const MIN_SIGNED_VOLUME = 0.06;
+
+function normalizedVolume(coordsByAtomId, centerId, neighborIds) {
+  centerVolume(coordsByAtomId, centerId, neighborIds); // throws on missing coordinates or too few neighbors
+  const center = coordsByAtomId[centerId];
+  const unit = (atomId) => {
+    const p = coordsByAtomId[atomId];
+    const v = { x: p.x - center.x, y: p.y - center.y, z: p.z - center.z };
+    const length = Math.hypot(v.x, v.y, v.z);
+    return length === 0 ? v : { x: v.x / length, y: v.y / length, z: v.z / length };
+  };
+  const [a, b, d] = neighborIds.slice(0, 3).map(unit);
+  return signedVolume({ x: 0, y: 0, z: 0 }, [a, b, d]);
+}
+
 /**
  * Whether a frame has the opposite handedness at the center from a reference frame: the signed
- * volumes have strictly opposite signs. A flat center (volume 0) is not yet inverted.
+ * volumes of the unit-normalized ligand vectors are both beyond MIN_SIGNED_VOLUME and have opposite
+ * signs. A near-flat center (|volume| below the threshold) has no handedness and is not inverted.
  */
 export function stereoInverted(referenceCoords, frameCoords, centerId, neighborIds) {
-  return Math.sign(centerVolume(referenceCoords, centerId, neighborIds)) * Math.sign(centerVolume(frameCoords, centerId, neighborIds)) < 0;
+  const reference = normalizedVolume(referenceCoords, centerId, neighborIds);
+  const frame = normalizedVolume(frameCoords, centerId, neighborIds);
+  return Math.abs(reference) >= MIN_SIGNED_VOLUME && Math.abs(frame) >= MIN_SIGNED_VOLUME && reference * frame < 0;
 }
 
 /**
  * Judge each frame of the stereo transcript's first pull from the helper's stdout (its JSON lines
- * only). Frame 0 is the first session's first coordinates (the seed, as embedded); frame k is the
- * coordinates the helper printed for `req_drag_k`; `settle` is what it printed for `req_end`.
+ * only). Frame 0 is the embed coordinatesChanged event that follows the ready event (the seed, as
+ * embedded); frame k is the coordinates the helper printed for `req_drag_k`; `settle` is what it
+ * printed for `req_end`. Each frame carries the event's `reason`.
  */
 export function stereoScanFrames(stdout, centerId, neighborIds) {
   const messages = stdoutLines(stdout).map((line) => JSON.parse(line));
   const reseed = messages.findIndex((message) => message.requestId === "req_reseed");
-  const first = (reseed === -1 ? messages : messages.slice(0, reseed)).filter((message) => isRecord(message.coords3dByAtomId));
-  if (first.length === 0) throw new Error("The helper printed no coordinates for the stereo pull.");
-  const reference = first[0].coords3dByAtomId;
+  const firstPull = reseed === -1 ? messages : messages.slice(0, reseed);
+  const first = firstPull.filter((message) => isRecord(message.coords3dByAtomId));
+  const afterReady = firstPull.slice(firstPull.findIndex((message) => message.eventType === "ready") + 1);
+  const embed = afterReady.find((message) => message.eventType === "coordinatesChanged" && isRecord(message.coords3dByAtomId));
+  if (!embed) throw new Error("The helper printed no embed coordinatesChanged event for the stereo pull.");
+  const reference = embed.coords3dByAtomId;
   const judge = (frame, message) => {
     const volume = centerVolume(message.coords3dByAtomId, centerId, neighborIds);
     return { frame, requestId: message.requestId, reason: message.reason, signedVolume: volume,
       inverted: stereoInverted(reference, message.coords3dByAtomId, centerId, neighborIds) };
   };
-  const frames = [judge(0, first[0])];
+  const frames = [judge(0, embed)];
   for (const message of first) {
     const match = /^req_drag_(\d+)\.event$/.exec(String(message.requestId));
     if (match) frames.push(judge(Number(match[1]), message));

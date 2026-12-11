@@ -318,6 +318,13 @@ describe("transcript inputs", () => {
     // A flat center has no handedness yet.
     expect(signedVolume(flat.c, [flat.n1, flat.n2, flat.n3])).toBe(0);
     expect(stereoInverted(tetrahedron, flat, "c", neighbors)).toBe(false);
+    // Near planar: a tiny opposite-sign volume (unit-normalized |volume| below 0.06) is flat, not inverted.
+    const nearPlanar = { ...tetrahedron, n3: { x: -1, y: 1, z: 1.05 } };
+    expect(Math.sign(signedVolume(nearPlanar.c, [nearPlanar.n1, nearPlanar.n2, nearPlanar.n3]))).toBe(-1);
+    expect(stereoInverted(tetrahedron, nearPlanar, "c", neighbors)).toBe(false);
+    expect(stereoInverted(nearPlanar, tetrahedron, "c", neighbors)).toBe(false);
+    // The same near-planar center against a clearly handed reference stays not inverted; a clear mirror is.
+    expect(stereoInverted(tetrahedron, { ...tetrahedron, n3: { x: -3, y: -3, z: 3 } }, "c", neighbors)).toBe(true);
     expect(() => stereoInverted(tetrahedron, { c: tetrahedron.c }, "c", neighbors)).toThrow(/No coordinates for n1, n2, n3/);
   });
 
@@ -346,12 +353,14 @@ describe("transcript inputs", () => {
     const down = { x: -1, y: -1, z: 1 };
     const stdout = [
       JSON.stringify({ requestId: "req_1", type: "response", ok: true }),
+      JSON.stringify({ type: "event", eventType: "ready" }),
       frame("req_1.event", "embed", up), frame("req_drag_1.event", "drag", up), frame("req_drag_2.event", "drag", down),
       frame("req_end.event", "settle", up), JSON.stringify({ requestId: "req_reseed", type: "response", ok: true }),
       frame("req_drag_reseed.event", "drag", down)
     ].map(line => `${line}\n`).join("");
     const judged = stereoScanFrames(stdout, "c", ["n1", "n2", "n3"]);
     expect(judged.frames.map(({ frame: index, inverted }) => [index, inverted])).toEqual([[0, false], [1, false], [2, true]]);
+    expect(judged.frames[0]).toMatchObject({ requestId: "req_1.event", reason: "embed" });
     expect(judged.firstInvertedFrame).toBe(2);
     expect(judged.settle).toMatchObject({ requestId: "req_end.event", inverted: false });
   });
