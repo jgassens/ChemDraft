@@ -153,9 +153,68 @@ export function cdxmlElementReadingIsElement(reading: CdxmlElementReading): bool
 }
 
 /**
+ * Whether a connection point's Element names an atom: no Element (carbon), an element symbol or an
+ * atomic number (a group label such as "Ar" is the element here), or D or T. Text that names no
+ * element ("Foo", "") does not. The visible export carries a connection point's declarations only
+ * when this holds, so the CDX writer never meets a connection point whose Element is a label.
+ */
+export function cdxmlConnectionPointElementNamesAtom(attributes: Record<string, string>): boolean {
+  const reading = cdxmlConnectionPointElementReading(attributes);
+  return reading.kind === "absent" || reading.kind === "hydrogenIsotope" || cdxmlElementReadingIsElement(reading);
+}
+
+/**
+ * The one rule for an isotope: a node stating both an Element that names a real element and an
+ * Isotope is that element, whatever its NodeType (a plain node, a Nickname or any other) and whatever its
+ * text. An isotope belongs to an atom, never to a label or a group, so a "227Ac" is actinium-227 and
+ * never acetyl, a "141Pr" praseodymium-141 and never n-propyl (AGENTS.md §7). Such a node never
+ * takes a literal label or the group marker and is never expanded as an abbreviation.
+ */
+export function cdxmlNodeIsIsotopicElement(attributes: Record<string, string>): boolean {
+  if (attributes.Isotope === undefined) return false;
+  return cdxmlElementReadingIsElement(cdxmlElementReading(attributes));
+}
+
+/** A node's own label text: its <t> text, else its GenericNickname; undefined when both are blank. */
+export function cdxmlNodeOwnLabelText(attributes: Record<string, string>, text: string | undefined): string | undefined {
+  return text?.trim() || attributes.GenericNickname?.trim() || undefined;
+}
+
+/**
+ * The one rule for when the CDXML import reads a node's own label (its <t> text, else its
+ * GenericNickname) rather than its Element. The import, the CDX writer's label choice and the CDX
+ * writer's acylium warning all call this, so they cannot drift apart (AGENTS.md §7, §11).
+ *
+ * Returns the label the import reads from the node itself, or undefined when it reads none and the
+ * node's Element decides what the node is (an element, or a label read from the Element: "Ar" is
+ * aryl, "Ac" with charge +1 the acylium ion). The node's own label is read:
+ *  - never on a node that states an element with an isotope (`cdxmlNodeIsIsotopicElement`);
+ *  - on a node holding a fragment, when it has one (the abbreviation's label, expanded or kept);
+ *  - on a label kind (Nickname, Fragment, Formula, GenericNickname, Monomer), always: a label kind
+ *    with no label text reads as the unknown atom "*";
+ *  - on an Unspecified node whose Element names no element, when it has one.
+ * Everywhere else, a plain node (no NodeType) included, its text is not read: a plain node with
+ * Element="Ar" and the text "Ph" is aryl.
+ *
+ * `text` is the node's <t> text; `insideAbbreviation` is true for a node nested in another node's
+ * fragment.
+ */
+export function cdxmlNodeLabelRead(attributes: Record<string, string>,
+  node: { text: string | undefined; hasFragment: boolean; insideAbbreviation?: boolean }): string | undefined {
+  if (cdxmlNodeIsIsotopicElement(attributes)) return undefined;
+  const own = cdxmlNodeOwnLabelText(attributes, node.text);
+  if (node.hasFragment) return own;
+  if (cdxmlNodeTypeIsLabel(attributes)) return own ?? "*";
+  if (own !== undefined && cdxmlNodeTypeIs(attributes, CdxmlNodeType.Unspecified) &&
+    !cdxmlElementReadingIsElement(cdxmlElementReading(attributes, node.insideAbbreviation))) return own;
+  return undefined;
+}
+
+/**
  * Whether a node's Element reads as the acylium ion: the group label "Ac" with charge +1. The CDXML
- * import marks such a node as a group (`labelAsGroup`) when it has no label of its own; the CDX
- * writer, which cannot write a textual Element, warns that the reading is lost.
+ * import marks such a node as a group (`labelAsGroup`) only when it reads no label of the node's own
+ * (`cdxmlNodeLabelRead` is undefined); the CDX writer, which cannot write a textual Element, warns
+ * under the same condition that the reading is lost from the visible layer.
  */
 export function cdxmlElementLabelIsAcylium(attributes: Record<string, string>, insideAbbreviation = false): boolean {
   const reading = cdxmlElementReading(attributes, insideAbbreviation);

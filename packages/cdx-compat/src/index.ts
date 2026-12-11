@@ -86,7 +86,7 @@ import {
   type CdxElement
 } from "./cdxBinary";
 import { abbreviationExpansionIssue, cdxmlAtomChemistry, cdxmlAtomNativeState, cdxmlConnectionPointDeclaresAtom, cdxmlNodeIsIsotopicElement, restoreCdxmlAbbreviations } from "./abbreviations";
-import { CdxmlNodeType, cdxmlElementReading, cdxmlElementReadingIsElement, cdxmlNodeTypeIs, cdxmlNodeTypeIsLabel, elementFromCdxmlAtom, isCdxmlConnectionPoint } from "./cdxmlNodeReading";
+import { cdxmlNodeLabelRead, cdxmlNodeOwnLabelText, cdxmlNodeTypeIsLabel, elementFromCdxmlAtom, isCdxmlConnectionPoint } from "./cdxmlNodeReading";
 import { cdxmlToCssPx, cssPxToCdxml, formatNumber, formatPoint } from "./coordinates";
 import {
   CDXML_FONT_NAME_LIMIT, CDXML_FONT_ENTRY_LIMIT, cdxmlFontEntryChars, cdxmlFontEntryTooLong,
@@ -4815,14 +4815,15 @@ function expandCdxmlAbbreviationNodes(
       expandedAtoms.push(atomElement);
       // A standard nickname/formula node need not carry an expansion. Its text belongs to this
       // atom, not to another carbon or a standalone text object. Never infer an element from the
-      // absent Element attribute (whose default would otherwise be carbon). Whether the Element
-      // names an element is the shared reading the CDX writer also uses, so an Unspecified node
-      // with Element="Ar" (a group label, not argon) keeps its text label through a CDX save.
-      const unspecifiedLabel = cdxmlNodeTypeIs(atomElement.attributes, CdxmlNodeType.Unspecified) &&
-        !cdxmlElementReadingIsElement(cdxmlElementReading(atomElement.attributes, depth > 0)) && cdxmlAtomLabelText(atomElement);
-      if (cdxmlNodeTypeIsLabel(atomElement.attributes) || unspecifiedLabel) {
+      // absent Element attribute (whose default would otherwise be carbon). Whether the node's own
+      // label is read is the one rule the CDX writer also uses (`cdxmlNodeLabelRead`), so an
+      // Unspecified node with Element="Ar" keeps its text label, and a plain node with Element="Ar"
+      // stays aryl, through a CDX save.
+      const literalLabel = cdxmlNodeLabelRead(atomElement.attributes,
+        { text: cdxmlAtomOwnText(atomElement), hasFragment: false, insideAbbreviation: depth > 0 });
+      if (literalLabel !== undefined) {
         const label = cdxmlAtomLabelText(atomElement);
-        literalLabelByNode.set(atomElement, label ?? "*");
+        literalLabelByNode.set(atomElement, literalLabel);
         // Keep the source kind, charge, annotations and label runs for visible interchange.
         abbreviations.push({ source: atomElement, atomNodes: [atomElement], expanded: false, depth });
         warnings.push({
@@ -4839,7 +4840,8 @@ function expandCdxmlAbbreviationNodes(
       continue;
     }
 
-    const label = cdxmlAtomLabelText(atomElement);
+    const label = cdxmlNodeLabelRead(atomElement.attributes,
+      { text: cdxmlAtomOwnText(atomElement), hasFragment: true, insideAbbreviation: depth > 0 });
     const nestedAtoms = childElements(nested, "n");
     const nestedBonds = childElements(nested, "b");
     const connectionPoints = nestedAtoms.filter((nestedAtom) => isCdxmlConnectionPoint(nestedAtom.attributes));
@@ -4926,9 +4928,13 @@ function expandCdxmlAbbreviationNodes(
 
 /** The text ChemDraw draws in place of a node: "SO3", "OH", "Ph". */
 function cdxmlAtomLabelText(atomElement: XmlElementView): string | undefined {
+  return cdxmlNodeOwnLabelText(atomElement.attributes, cdxmlAtomOwnText(atomElement));
+}
+
+/** A node's <t> text, untrimmed; undefined when it has no <t>. */
+function cdxmlAtomOwnText(atomElement: XmlElementView): string | undefined {
   const labelElement = childElements(atomElement, "t")[0];
-  const text = labelElement ? textContent(labelElement.children).trim() : "";
-  return text || atomElement.attributes.GenericNickname?.trim() || undefined;
+  return labelElement ? textContent(labelElement.children) : undefined;
 }
 
 /**
