@@ -8504,7 +8504,60 @@ export function deleteSelectedDocumentObjects(
   document: ChemDraftDocument,
   selectedObjectIds: readonly string[] = document.selection.objectIds
 ): ChemDraftDocument {
-  return applyPatches(document, selectedObjectRemovalPatches(document, selectedObjectIds), { now: phase4Timestamp });
+  const removals = selectedObjectRemovalPatches(document, selectedObjectIds);
+  if (!removals.length) return document;
+  return withOwnedElectronMarksRemoved(document, applyPatches(document, removals, { now: phase4Timestamp }),
+    removals.map(patch => patch.objectId), selectionPage(document).id);
+}
+
+/**
+ * Finish a delete: `after` is `before` with the delete's own patches applied on page `pageId`
+ * (default: the first page, where the native part deletes work). Every electron mark whose owner on
+ * the STARTING page, by the commit's owner rule (`committedElectronMarkAssignments`, which commit
+ * normalization applies on every save), is an atom the delete removed goes too, in the same document
+ * change, so one Undo restores the atom and its mark together. Ownership is read once, on `before`,
+ * never on an intermediate page: a mark that was free before the gesture is never removed. An atom
+ * is removed when it is missing from the same molecule id on `after` (part and bond deletes keep the
+ * surviving fragments in the same object); only the molecules `touchedObjectIds` names are compared.
+ * Removal is by id, as every delete removes (`removeObject` resolves an id in document order), so a
+ * mark whose id is also the id of any object on another page of `before` is left where it is: removing
+ * it by id could remove that other page's object instead (object ids reused across pages are a known
+ * limit, 1.3); the delete commits refuse a delete that keeps such a mark while removing its owner
+ * (`keptReusedIdMarkRefusal`). A delete on one page never changes another page here. An arrow drawn to a removed mark
+ * is left as a delete of the mark alone leaves it.
+ */
+export function withOwnedElectronMarksRemoved(
+  before: ChemDraftDocument,
+  after: ChemDraftDocument,
+  touchedObjectIds: Iterable<string>,
+  pageId: string = firstPage(before).id
+): ChemDraftDocument {
+  if (after === before) return after;
+  const beforePage = before.pages.find(page => page.id === pageId);
+  const afterPage = after.pages.find(page => page.id === pageId);
+  if (!beforePage || !afterPage || !beforePage.objects.some(object => object.type === "electron-mark")) return after;
+  const beforeById = objectByIdIndex(beforePage.objects);
+  const afterById = objectByIdIndex(afterPage.objects);
+  const removedAtomIdsByMolecule = new Map<string, Set<string>>();
+  for (const objectId of new Set(touchedObjectIds)) {
+    const previous = beforeById.get(objectId);
+    if (previous?.type !== "molecule") continue;
+    const next = afterById.get(objectId);
+    const surviving = new Set(next?.type === "molecule" ? next.atoms.map(atom => atom.id) : []);
+    const removed = new Set(previous.atoms.filter(atom => !surviving.has(atom.id)).map(atom => atom.id));
+    if (removed.size) removedAtomIdsByMolecule.set(objectId, removed);
+  }
+  if (!removedAtomIdsByMolecule.size) return after;
+  const removals: DocumentPatch[] = [];
+  let otherPagesObjectIds: Set<string> | undefined;
+  for (const [markId, owner] of committedElectronMarkAssignments(beforePage).anchorByMarkId) {
+    if (owner && removedAtomIdsByMolecule.get(owner.objectId)?.has(owner.atomId) && afterById.get(markId)?.type === "electron-mark") {
+      otherPagesObjectIds ??= new Set(before.pages.flatMap(candidate =>
+        candidate.id === pageId ? [] : candidate.objects.map(object => object.id)));
+      if (!otherPagesObjectIds.has(markId)) removals.push({ op: "removeObject", objectId: markId });
+    }
+  }
+  return removals.length ? applyPatches(after, removals, { now: phase4Timestamp }) : after;
 }
 
 function selectedObjectRemovalPatches(
@@ -10310,20 +10363,11 @@ export function applyNativeMoleculeDeleteTarget(
     return document;
   }
   const prunedNextMolecule = moleculeWithPrunedRingStyles(nextMolecule);
-
-  if (prunedNextMolecule.atoms.length === 0) {
-    return applyPatch(
-      document,
-      { op: "removeObject", objectId: molecule.id },
-      { now: phase4Timestamp }
-    );
-  }
-
-  return applyPatch(
-    document,
-    { op: "updateObject", objectId: molecule.id, changes: prunedNextMolecule },
-    { now: phase4Timestamp }
-  );
+  const patch: DocumentPatch = prunedNextMolecule.atoms.length === 0
+    ? { op: "removeObject", objectId: molecule.id }
+    : { op: "updateObject", objectId: molecule.id, changes: prunedNextMolecule };
+  // The marks the removed atoms owned go in the same change (one Undo step restores both).
+  return withOwnedElectronMarksRemoved(document, applyPatch(document, patch, { now: phase4Timestamp }), [molecule.id], page.id);
 }
 
 /**
@@ -10344,8 +10388,29 @@ export function applyNativeMoleculePartDeleteTarget(
   document: ChemDraftDocument,
   target: NativeMoleculePartReorderTarget
 ): ChemDraftDocument {
-  const patch = nativeMoleculePartDeletePatch(document, target);
-  return patch ? applyPatch(document, patch, { now: phase4Timestamp }) : document;
+  return applyNativeMoleculePartDeleteTargets(document, [target]);
+}
+
+/**
+ * Delete every selected native part in one gesture (one document change, one Undo step). Each
+ * target's structural patch is built on the page the previous targets left, as successive deletes
+ * would; which marks go with the removed atoms is decided ONCE, against the page as the gesture found
+ * it (`withOwnedElectronMarksRemoved`), never per target on an intermediate page. A target the part
+ * delete refuses is skipped.
+ */
+export function applyNativeMoleculePartDeleteTargets(
+  document: ChemDraftDocument,
+  targets: readonly NativeMoleculePartReorderTarget[]
+): ChemDraftDocument {
+  let after = document;
+  const touched: string[] = [];
+  for (const target of targets) {
+    const patch = nativeMoleculePartDeletePatch(after, target);
+    if (!patch) continue;
+    after = applyPatch(after, patch, { now: phase4Timestamp });
+    touched.push(target.objectId);
+  }
+  return withOwnedElectronMarksRemoved(document, after, touched);
 }
 
 export function nativeMoleculePartDeletePatch(
