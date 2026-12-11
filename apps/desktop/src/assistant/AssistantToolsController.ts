@@ -555,7 +555,12 @@ export class AssistantToolsController implements PluginHostAssistant {
             // The host pinned each insertion by the identity of the object it committed: grant exactly that.
             for (const id of insertions.keys()) request.inserted.add(id);
             request.selectionPages = withPins(request.selectionPages, insertions);
-          }, request.repeatUnitCleanup, request.selectionPages);
+          }, request.repeatUnitCleanup, request.selectionPages, {
+            // The plugin's own tool writes from what the model read before calling it, as the host tools do
+            // (`callWriteBase`); its own first read is the request's first read when the model read nothing.
+            base: this.callWriteBase(request),
+            noteRead: base => { if (base.tabId === request.tabId) request.readBase ??= base; }
+          });
       // A timeout responds immediately, but an abort-ignoring handler still occupies its slot.
       void work.then(() => { this.calls.release(); }, () => { this.calls.release(); });
       const result = structuredClone(await Promise.race([work, cancelled]));

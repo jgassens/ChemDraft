@@ -67,6 +67,7 @@ import { onPerfStarted, perfCanvasReady, perfHook, perfProbe, startPerfProbe, na
 import { assistantDocumentContentUnchanged, guardWithWriteBase, registerAssistantHistoryPort, writeBaseOfGuard,
   type AssistantHistoryPort } from "./assistant/historyPort";
 import { getAssistantTransactions } from "./assistant/assistantTransaction";
+import { offerUserEditCommitForTests } from "./testing/userEditCommit";
 import { documentZoomCenterAnchor, documentZoomScaleForCommand, documentZoomStepScale, documentZoomVisibleRect, normalizeDocumentZoomRange } from "./documentZoom";
 import { applyDocumentZoomAnchorLayout, documentZoomAnchorLayout, documentZoomStageLayout, useDocumentZoomFitReset } from "./zoomAnchor";
 import { broadcastToolsetZoom, listenForToolsetZoomRequests } from "./window-manager";
@@ -1566,18 +1567,6 @@ export function flattenWarningMessages(warnings: readonly FlattenWarning[]): str
 
 /** Persisted per-tool "draw new arrows like this" defaults (documentWorkflow's session registry). */
 const ARROW_STYLE_DEFAULTS_STORAGE_KEY = "chemdraft.arrowStyleDefaults.v1";
-
-let mountedUserEditCommit: ((document: ChemDraftDocument, label: string) => boolean) | undefined;
-/**
- * Test support, never called by the app: commits `document` to the showing tab as the user's own edit, through
- * the same funnel a gesture or direct edit uses (`commitDocumentChange`, not a write), so the tab's log of the
- * user's edits records it and writes based before it are checked against it. Exempt from the funnel's chemistry
- * check, as drawing and deleting are. For mounted tests that stand in for an edit no gesture driver reaches.
- */
-export function commitUserEditForTests(document: ChemDraftDocument, label: string): boolean {
-  if (!mountedUserEditCommit) throw new Error("No document window is mounted.");
-  return mountedUserEditCommit(document, label);
-}
 
 export interface MainWindowProps {
   listenForAppHandoff?: ListenForAppHandoff;
@@ -3585,13 +3574,19 @@ export function MainWindow({
     setOpenWarningsListOpen(false);
     pluginRuntimeRef.current?.notifyActiveDocumentChanged(requestDocumentKey(tabId));
   }, [installDocumentHistory, invalidateRequestDocument, requestDocumentKey]);
+  // `userEdit`: the replacement is the user's own edit amending the present Undo entry instead of adding one (a
+  // later press of a nudge burst, a hotkey label coalesced into the hotkey's entry, typing and formatting in an
+  // open text editor). It is logged as the user's edit (`userEditsRef`) with the objects it changed, so a write
+  // based before it that acts on one of them is refused, as it would be after a new entry.
   const replacePresentDocument = useCallback((
     nextDocumentOrUpdate: ChemDraftDocument | ((current: ChemDraftDocument) => ChemDraftDocument),
     palettePreview = false,
-    labelReplacement?: (present: ChemDraftDocument) => string
+    labelReplacement?: (present: ChemDraftDocument) => string,
+    userEdit = false
   ): boolean => {
     if (quitMutationFrozenRef.current) throw new Error("Quit is completing; the pending edit was not applied.");
     let changed = false;
+    let amended: { before: ChemDraftDocument; after: ChemDraftDocument } | undefined;
     installDocumentHistory((currentHistory) => {
       const nextDocument = typeof nextDocumentOrUpdate === "function"
         ? nextDocumentOrUpdate(currentHistory.present)
@@ -3611,8 +3606,12 @@ export function MainWindow({
       if (undoLabel && !replacement) inheritedUndoLabelDocumentsRef.current.add(present);
       else inheritedUndoLabelDocumentsRef.current.delete(present);
       changed = true;
+      if (userEdit) amended = { before: currentHistory.present, after: present };
       return { ...currentHistory, present };
     }, false, palettePreview);
+    if (amended && documentRef.current === amended.after) {
+      userEditsRef.current.record(activeDocumentTabIdRef.current, amended.before, amended.after);
+    }
     return changed;
   }, [installDocumentHistory]);
   // Strip the live draft before normalization, then carry the name across both object changes.
@@ -3728,10 +3727,11 @@ export function MainWindow({
     });
     return true;
   }, [atomLabelHistorySnapshot, claimDocumentUndoLabel, installDocumentHistory, prepareDocumentCommit, reportChemistryRefusal]);
+  // Test builds only (`commitUserEditForTests`): the build replaces `import.meta.env.MODE`, so a production
+  // bundle contains no way to commit a document as the user's edit from outside the window.
   useEffect(() => {
-    const commit = (document: ChemDraftDocument, label: string) => commitDocumentChange(document, label, false, undefined, CHEMISTRY_EDIT);
-    mountedUserEditCommit = commit;
-    return () => { if (mountedUserEditCommit === commit) mountedUserEditCommit = undefined; };
+    if (import.meta.env.MODE !== "test") return undefined;
+    return offerUserEditCommitForTests((document, label) => commitDocumentChange(document, label, false, undefined, CHEMISTRY_EDIT));
   }, [commitDocumentChange]);
   // A delete, erase or sweep is checked under its scope (`deleteCommitChemistry`) BEFORE the funnel,
   // which records pending typing before its own check: a refused delete returns with the document,
@@ -3857,6 +3857,15 @@ export function MainWindow({
     // Trigger the existing autosave of all tabs, without switching the visible drawing.
     requestAutosave: () => { setDocumentTabs([...documentTabsRef.current]); }
   }), []);
+  // A dialog's edit to a parked tab (spacing, an atom fix, reaction conditions, page size, a template insert) is
+  // the user's own edit on that tab: logged for it (`userEditsRef`), as the showing tab's edits are, so a write
+  // to that tab based before it that acts on an object it changed is refused. Writes keep `parkedTabStore`.
+  const dialogParkedTabStore = useMemo(() => ({ ...parkedTabStore,
+    write: (tabId: string, snapshot: Parameters<typeof parkedTabStore.write>[1]) => {
+      const before = parkedTabStore.read(tabId)?.history.present;
+      parkedTabStore.write(tabId, snapshot);
+      if (before) userEditsRef.current.record(tabId, before, snapshot.history.present);
+    } }), [parkedTabStore]);
   const assistantHistoryPort = useMemo<AssistantHistoryPort>(() => {
     const readHistory = (tabId: string): DocumentHistory | undefined => {
       if (!assistantHistoryMountedRef.current || !documentTabsRef.current.some(tab => tab.id === tabId)) return undefined;
@@ -7407,7 +7416,7 @@ export function MainWindow({
     if (currentLabel) documentUndoLabelsRef.current.set(result.baseline, currentLabel);
     // Coalesce only with the first key's own entry; a later external commit stays separate.
     if (changed && state.continuesHotkey && documentHistoryRef.current.past.at(-1) === state.hotkeyUndoDocument) {
-      replacePresentDocument(result.document);
+      replacePresentDocument(result.document, false, undefined, true);
       claimDocumentUndoLabel(documentRef.current, atomLabelUndoLabel(result.baseline, result.target, state.draft));
     } else if (changed) {
       commitDocumentHistoryFrom(result.baseline, result.document, atomLabelUndoLabel(result.baseline, result.target, state.draft), undefined, CHEMISTRY_EDIT);
@@ -8480,7 +8489,7 @@ export function MainWindow({
       textEditFormattingRef.current = historyStep.timeline;
       setPendingTypedScript(historyStep.state.pending);
       if (replacePresentDocument((current) =>
-        updateNativeTextObjectText(current, objectId, text, originalFrame, undefined, historyStep.state.spans))) {
+        updateNativeTextObjectText(current, objectId, text, originalFrame, undefined, historyStep.state.spans), false, undefined, true)) {
         reconcileSavedDocumentDirtyState();
       }
       return;
@@ -8492,11 +8501,13 @@ export function MainWindow({
     setPendingTypedScript(insertion?.next);
     const typedScript = insertion ? { range: insertion.range, script: insertion.next.script } : undefined;
     const result: { edited?: DocumentObject } = {};
+    // Each keystroke is the user's edit as it lands (`userEdit`), not only once the typing is checkpointed as
+    // its Undo entry: a write based before it that acts on this text object is refused, the typing kept.
     if (replacePresentDocument((current) => {
       const next = updateNativeTextObjectText(current, objectId, text, originalFrame, typedScript);
       result.edited = findDocumentObject(next, objectId);
       return next;
-    })) {
+    }, false, undefined, true)) {
       reconcileSavedDocumentDirtyState();
     }
     const { edited } = result;
@@ -8841,7 +8852,9 @@ export function MainWindow({
     if (tableCellEditorRef.current?.applyCommand(commandId)) return true;
     const currentDocument = documentRef.current;
     // Formatting belongs to the open session, like typing. Outside an editor it is its own entry.
-    const changeText = activeTextEditObjectIdRef.current ? replacePresentDocument : commitDocumentChange;
+    // Formatting in an open text editor amends its typing, as a keystroke does (`userEdit`).
+    const changeText = activeTextEditObjectIdRef.current
+      ? (next: ChemDraftDocument) => replacePresentDocument(next, false, undefined, true) : commitDocumentChange;
     const toolbarStyleTarget = toolbarStyleTargetRef.current;
     const snapshotTextSelection = toolbarStyleTarget?.textRange;
     const activeTextObject = activeTextEditObjectId
@@ -8964,7 +8977,8 @@ export function MainWindow({
       const colorResult = applyToolbarColorToSelection(currentDocument, selectedColor, colorSelection);
 
       if (colorResult.targetedSelection) {
-        const changed = activeTextEditObjectIdRef.current ? replacePresentDocument(colorResult.document) : commitDocumentChange(colorResult.document, undoLabel);
+        const changed = activeTextEditObjectIdRef.current
+          ? replacePresentDocument(colorResult.document, false, undefined, true) : commitDocumentChange(colorResult.document, undoLabel);
         setActiveTextEditObjectId((current) => selected && current === selected.id ? current : undefined);
         setActiveEditorObjectId(undefined);
         setStatus(undoLabel && changed ? `Applied ${selectedColor.toUpperCase()} to selection` : changed ? "Updated selected color" : "Selected color unchanged");
@@ -10219,9 +10233,11 @@ export function MainWindow({
     // Undo and Redo are writes (`userEditsRef`) based on the history they step through, read as they
     // commit: after the install has settled a preview still open (a palette or flyout choice, a typed
     // entry), which records the user's own edit first. They never wait (refused above while a drag is
-    // held), so the commit check cannot refuse them.
+    // held), so the commit check cannot refuse them. Each step is also the user's own edit: it is logged with
+    // the objects it changed, so a write based before it that acts on one of them is refused.
     const tabId = activeDocumentTabIdRef.current;
     let refusal: string | undefined;
+    let steppedFrom: ChemDraftDocument | undefined;
     let nextHistory: DocumentHistory | undefined;
     let undoLabel: string | undefined;
     let markSelection: NativeMoleculeSelectionPart[] | undefined;
@@ -10243,6 +10259,7 @@ export function MainWindow({
       undoLabel = direction === "undo"
         ? documentUndoLabelsRef.current.get(currentHistory.present)
         : documentUndoLabelsRef.current.get(restored.present);
+      steppedFrom = history.present;
       nextHistory = restored;
       return restored;
     }, false, false, true);
@@ -10254,6 +10271,7 @@ export function MainWindow({
       setStatus(direction === "undo" ? "Nothing to undo" : "Nothing to redo");
       return;
     }
+    if (steppedFrom) userEditsRef.current.record(tabId, steppedFrom, nextHistory.present);
 
     const repeatUnitSelection = repeatUnitHistorySelectionsRef.current.get(nextHistory.present);
     if (markSelection) setSelectedNativeMoleculeParts(markSelection);
@@ -10903,7 +10921,7 @@ export function MainWindow({
         setStatus(status);
       } else {
         const present = prepareDocumentCommit(document, label);
-        requireParkedTabWrite(writeParkedTabHistory(parkedTabStore, tabId, { entry: source, present }, { parts: [], status }, DIALOG_PARKED_WRITE));
+        requireParkedTabWrite(writeParkedTabHistory(dialogParkedTabStore, tabId, { entry: source, present }, { parts: [], status }, DIALOG_PARKED_WRITE));
       }
     }, { consent: new PageEnlargementConsent(shortcutPlatform), isCurrent: () => {
       const latest = assistantHistoryPort.read(tabId);
@@ -10913,7 +10931,7 @@ export function MainWindow({
       pageFitPendingRef.current += 1;
       void pending.catch(error => setStatus(String(error))).finally(() => { pageFitPendingRef.current -= 1; });
     }
-  }, [assistantHistoryPort, commitDocumentChange, prepareDocumentCommit, reportChemistryRefusal, shortcutPlatform]);
+  }, [assistantHistoryPort, commitDocumentChange, dialogParkedTabStore, prepareDocumentCommit, reportChemistryRefusal, shortcutPlatform]);
 
   const insertTemplateToTab = useCallback(async (tabId: string, id: string) => {
     const geometry = await readCanvasOcclusion();
@@ -10973,7 +10991,7 @@ export function MainWindow({
     if (!snapshot) throw new Error("The originating drawing is unavailable.");
     const present = normalizeCommittedDocument(setDocumentCustomPageSize(snapshot.history.present, size));
     claimDocumentUndoLabel(present, "Set Custom Page Size");
-    requireParkedTabWrite(writeParkedTabHistory(parkedTabStore, tabId, { entry: snapshot.history.present, present }, {
+    requireParkedTabWrite(writeParkedTabHistory(dialogParkedTabStore, tabId, { entry: snapshot.history.present, present }, {
       status: `Page size: custom ${formatPageSizeFieldValue(size.width)} × ${formatPageSizeFieldValue(size.height)} ${pageSizeUnitShortLabel(size.unit)}`
     }, DIALOG_PARKED_WRITE));
   };
@@ -11006,7 +11024,7 @@ export function MainWindow({
       selectionTransformChemistry("adjust arrangement spacing", result.independentlyMovedMarkIds));
     if (refusal) throw new Error(refusal);
     claimDocumentUndoLabel(present, chargeAssociationUndoLabel(source, present, "Adjust arrangement spacing"));
-    requireParkedTabWrite(writeParkedTabHistory(parkedTabStore, tabId, { entry: source, present }, { status: result.status }, DIALOG_PARKED_WRITE));
+    requireParkedTabWrite(writeParkedTabHistory(dialogParkedTabStore, tabId, { entry: source, present }, { status: result.status }, DIALOG_PARKED_WRITE));
   };
   openArrangementSpacingRef.current = () => {
     if (!isDesktopRuntime()) { setSpacingSource(documentRef.current); return; }
@@ -11053,7 +11071,7 @@ export function MainWindow({
     } else if (snapshot) {
       const present = normalizeCommittedDocument(result.document);
       claimDocumentUndoLabel(present, result.label);
-      requireParkedTabWrite(writeParkedTabHistory(parkedTabStore, tabId, { entry: source, present }, {
+      requireParkedTabWrite(writeParkedTabHistory(dialogParkedTabStore, tabId, { entry: source, present }, {
         parts: [{ kind: "atom", ...target.target }], status: result.status
       }, DIALOG_PARKED_WRITE));
     }
@@ -11077,7 +11095,7 @@ export function MainWindow({
     if (next === current) return;
     const present = normalizeCommittedDocument(next);
     claimDocumentUndoLabel(present, "Edit reaction conditions");
-    requireParkedTabWrite(writeParkedTabHistory(parkedTabStore, tabId, { entry: current, present }, { status: "Reaction conditions saved" }, DIALOG_PARKED_WRITE));
+    requireParkedTabWrite(writeParkedTabHistory(dialogParkedTabStore, tabId, { entry: current, present }, { status: "Reaction conditions saved" }, DIALOG_PARKED_WRITE));
   };
   openReactionConditionsRef.current = arrowId => {
     if (!isDesktopRuntime()) return;
@@ -12482,7 +12500,7 @@ export function MainWindow({
           reportChemistryRefusal(refusal);
           return;
         }
-        replacePresentDocument(moved, false, present => chargeAssociationUndoLabel(before, present, "Move"));
+        replacePresentDocument(moved, false, present => chargeAssociationUndoLabel(before, present, "Move"), true);
       } else if (!commitDocumentChange(moved, (before, after) => chargeAssociationUndoLabel(before, after, "Move"), false, undefined, chemistry)) {
         // Refused (or unchanged): no entry was recorded, so the next press must not amend the previous one.
         arrowNudgeBurstRef.current = undefined;

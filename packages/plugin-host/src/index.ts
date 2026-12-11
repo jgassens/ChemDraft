@@ -19,7 +19,7 @@ import {
 } from "./requestWrites";
 import { createRequestState, readRequestDocument, readRequestPage, requestContext, captureRequestSelection, type RequestPageAnswer,
   type RequestState } from "./requestState";
-import type { DocumentWriteBase } from "./queuedWriteTargets";
+import { earliestWriteBase, type DocumentWriteBase } from "./queuedWriteTargets";
 import type { RequestDepictionBinding, RequestDepictionProviders } from "./requestDepiction";
 export type { RequestDepictionBinding, RequestDepictionProviders, RequestFigurePlanProviders } from "./requestDepiction";
 import { assertRequestSnapshotSize, createRequestSnapshotBudget, type RequestSnapshotBudget } from "./requestSnapshotSize";
@@ -1347,6 +1347,17 @@ export function isSharedAssistantHandoffContext(context: PluginCommandContext): 
   return sharedToolHandoffs.has(context);
 }
 
+/** The base of a legacy assistant request, handed to a call of the requesting plugin's own assistant tool
+ *  (`invokeAssistantTool`). The tool's writes are based on the earliest of `base` and the tool's own first read
+ *  of the document, so a write the model built from what the request read before the call (`get_document`, the
+ *  Send command's read, an earlier call's read) is refused when the user changed its target since. */
+export interface AssistantToolRequestBase {
+  /** The request's base as the call began: its first read of the document, or the call's start. */
+  readonly base: DocumentWriteBase | undefined;
+  /** Hears the tool's own first read of its document: the request's later calls are based on it too. */
+  noteRead(base: DocumentWriteBase): void;
+}
+
 export interface SharedAssistantRequestBinding {
   document: RequestDocument;
   selection: { pageId?: string; pins: PluginWriteScopePages; read?: ReturnType<NonNullable<PluginHostOptions["captureSelection"]>>["read"] };
@@ -1862,10 +1873,12 @@ export class PluginHost {
   }
 
   /** Trusted session-controller entry: the caller validates session ownership and tool definitions.
-   * Reuse command permissions/scope; report validated direct-write receipts to the owning request. */
+   * Reuse command permissions/scope; report validated direct-write receipts to the owning request.
+   * `requestBase`: the base of the legacy assistant request the call belongs to (`AssistantToolRequestBase`). */
   async invokeAssistantTool(pluginId: string, call: PluginAssistantToolCall, signal: AbortSignal,
     writeSelection: readonly string[], onAppliedPatch?: (receipt: AppliedPatchReceipt, insertions: ReadonlyMap<string, PagePin>) => void,
-    repeatUnitCleanup?: ScopedRepeatUnitCleanup, writeScopePages?: PluginWriteScopePages): Promise<PluginAssistantToolResult> {
+    repeatUnitCleanup?: ScopedRepeatUnitCleanup, writeScopePages?: PluginWriteScopePages,
+    requestBase?: AssistantToolRequestBase): Promise<PluginAssistantToolResult> {
     for (const permission of AssistantCapabilityPermissions) this.requirePermission(pluginId, permission);
     signal.throwIfAborted();
     const handler = this.toolAndDocumentHandlers.get(pluginId)?.onAssistantToolCall;
@@ -1878,7 +1891,7 @@ export class PluginHost {
       pluginId, commandId: call.name, commandTitle: call.name, documentKey,
       writeScope: new Set(writeSelection), writeScopePages: writeScopePages && new Map(writeScopePages),
       recognized: false, recognizedImages: [],
-      writeStop: new AbortController(), onAppliedPatch, repeatUnitCleanup, tool: true
+      writeStop: new AbortController(), onAppliedPatch, repeatUnitCleanup, tool: true, ...(requestBase && { requestBase })
     });
     const cancel = () => this.finishCommandInvocation(token);
     signal.addEventListener("abort", cancel, { once: true });
@@ -2022,8 +2035,10 @@ export class PluginHost {
       if (state) state.readBase ??= state.document.writeBase?.();
     } else if (invocation.sharedAssistant) {
       invocation.readBase ??= invocation.sharedAssistant.document.writeBase?.();
-    } else {
-      invocation.readBase ??= this.activeWriteBase(invocation);
+    } else if (!invocation.readBase) {
+      invocation.readBase = this.activeWriteBase(invocation);
+      // A legacy assistant request's own tool: the request's later calls may be built from this read too.
+      if (invocation.readBase) invocation.requestBase?.noteRead(invocation.readBase);
     }
   }
 
@@ -2038,7 +2053,18 @@ export class PluginHost {
     }
   }
 
-  protected commandRequestDocument(pluginId: string, token: symbol | undefined,
+  /**
+   * For a host subclass about to read the invocation's document for the plugin (the desktop's structure naming):
+   * the document the invocation is bound to, if any (else the plugin reads the active document), with the read
+   * noted as the base of the invocation's later writes (`noteDocumentRead`). Call it right before the read.
+   */
+  protected commandRequestDocument(pluginId: string, token: symbol | undefined): RequestDocument | undefined {
+    const bound = this.boundRequestDocument(pluginId, token);
+    this.noteDocumentRead(pluginId, token);
+    return bound;
+  }
+
+  private boundRequestDocument(pluginId: string, token: symbol | undefined,
     contextInvocation?: ActiveCommandInvocation): RequestDocument | undefined {
     const invocation = token && this.#activeCommandInvocations.get(token);
     if (!invocation || invocation.pluginId !== pluginId) {
@@ -2285,7 +2311,7 @@ export class PluginHost {
     const plugin = this.requireRegisteredPlugin(pluginId);
     const requestTools = supportsPluginRequestTools(plugin.manifest.apiVersion);
     const contextInvocation = invocationToken && this.#activeCommandInvocations.get(invocationToken);
-    const boundDocument = () => this.commandRequestDocument(pluginId, invocationToken, contextInvocation || undefined);
+    const boundDocument = () => this.boundRequestDocument(pluginId, invocationToken, contextInvocation || undefined);
     const shared = contextInvocation && contextInvocation.sharedAssistant;
     const requestTool = contextInvocation && contextInvocation.tool && (contextInvocation.requestId || shared);
     const withCapabilitySlot = <T>(run: () => Promise<T>): Promise<T> =>
@@ -2874,7 +2900,7 @@ export class PluginHost {
     this.admitDocumentWrite(this.writeSource(pluginId, !!invocation.sharedAssistant));
     if (!this.buildTablePatch) throw new PluginHostError(`This host provides no table builder for plugin "${pluginId}".`);
     const state = invocation.requestId ? this.ownedRequest(pluginId, invocationToken, invocation.requestId) : undefined;
-    const binding = this.commandRequestDocument(pluginId, invocationToken);
+    const binding = this.boundRequestDocument(pluginId, invocationToken);
     const document = binding ? binding.read() : await this.getActiveDocument?.();
     if (!document) throw new PluginHostError("No document is available for table insertion.");
     if (!state && invocation.requestId) throw new RequestWriteError("cancelled", "The command began a request during table placement.");
@@ -3144,8 +3170,11 @@ export class PluginHost {
     }
     admit();
     // What the patch was built from: the command's first read of its document, or the document as the write
-    // is issued now when it read nothing. A trusted caller's own write path (`requestScope`) keeps its own.
-    const base = requestScope ? undefined : invocation.readBase ?? this.activeWriteBase(invocation);
+    // is issued now when it read nothing. A trusted caller's own write path (`requestScope`) keeps its own. A
+    // legacy assistant request's own tool is also based on what its request read before the call
+    // (`requestBase`): the model may have built the call's input from that read.
+    const own = requestScope ? undefined : invocation.readBase ?? this.activeWriteBase(invocation);
+    const base = own && earliestWriteBase(own.tabId, own, invocation.requestBase?.base);
     const parsedPatch = ProposedDocumentPatchSchema.parse(patch);
     /** A connection-point edit writes only its source molecule, under the pin taken when the command started. */
     const markedSource = connectionPointEdit && {
@@ -4183,6 +4212,9 @@ interface ActiveCommandInvocation {
    * its document's content (`PluginHost.noteDocumentRead`). Unset while it read nothing: a write then takes
    * its base as it is issued. A request-bound invocation keeps its request's instead (`RequestState.readBase`). */
   readBase?: DocumentWriteBase;
+  /** A legacy assistant request's own tool (`invokeAssistantTool`): its request's base, and where its own first
+   * read goes. */
+  requestBase?: AssistantToolRequestBase;
   /** This command's latest write, refused because the user was typing an atom label (`noteWriteOutcome`). */
   labelEditRefusal?: LabelEditWriteRefusal;
   writeStop: AbortController;

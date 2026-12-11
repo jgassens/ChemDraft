@@ -17,7 +17,8 @@ import { sameDocumentValue } from "./documentValue";
  * entry, so it refuses nothing. A write with no base is refused: it cannot be checked.
  */
 
-/** The existing objects `patch` acts on: every update, move, reorder and removal. Insertions are not targets. */
+/** The existing objects `patch` acts on: every update, move, reorder and removal, and every object a
+ *  `setObjectOrder` names (it restacks them all). Insertions are not targets. */
 export function queuedWriteTargetIds(patch: DocumentPatch): string[] {
   const ids = new Set<string>();
   const visit = (op: DocumentPatch): void => {
@@ -27,39 +28,70 @@ export function queuedWriteTargetIds(patch: DocumentPatch): string[] {
     }
     if ("objectId" in op && typeof op.objectId === "string") ids.add(op.objectId);
     else if (op.op === "removeAnnotation" && typeof op.annotationId === "string") ids.add(op.annotationId);
+    else if (op.op === "setObjectOrder" && Array.isArray(op.objectIds)) {
+      for (const id of op.objectIds) if (typeof id === "string") ids.add(id);
+    }
   };
   visit(patch);
   return [...ids];
 }
 
-/** Objects by page and id; an id may be reused on another page. */
-function placedObjects(document: ChemDraftDocument): Map<string, DocumentObject> {
-  const placed = new Map<string, DocumentObject>();
-  for (const page of document.pages) for (const object of page.objects) placed.set(`${page.id}\n${object.id}`, object);
-  return placed;
+/** Ids of the objects that kept their page from `before` to `after` but changed their stacking order among
+ *  the objects both pages hold: every object outside one longest run that kept its relative order (Bring to
+ *  Front names the object brought forward, not the objects it passed). */
+function restackedObjectIds(before: readonly DocumentObject[], after: readonly DocumentObject[], ids: Set<string>): void {
+  const afterIndex = new Map<string, number>();
+  after.forEach((object, index) => { if (!afterIndex.has(object.id)) afterIndex.set(object.id, index); });
+  const kept = before.filter(object => afterIndex.has(object.id));
+  const positions = kept.map(object => afterIndex.get(object.id)!);
+  if (positions.every((position, index) => index === 0 || positions[index - 1]! < position)) return;
+  // Longest increasing run of `positions` (patience sorting): those objects kept their order.
+  const tails: number[] = [];
+  const previous: number[] = new Array(positions.length).fill(-1);
+  positions.forEach((position, index) => {
+    let low = 0, high = tails.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (positions[tails[middle]!]! < position) low = middle + 1; else high = middle;
+    }
+    if (low > 0) previous[index] = tails[low - 1]!;
+    tails[low] = index;
+  });
+  const inOrder = new Set<number>();
+  for (let index = tails.at(-1) ?? -1; index >= 0; index = previous[index]!) inOrder.add(index);
+  kept.forEach((object, index) => { if (!inOrder.has(index)) ids.add(object.id); });
 }
 
-/** Ids of the objects of `before` that `after` changes, moves to another page or removes, then (with
- *  `inserted`) of the objects `after` adds. */
+/** Ids of the objects of `before` that `after` changes, restacks, moves to another page or removes, then
+ *  (with `inserted`) of the objects `after` adds. Objects are matched by page and id; an id may be reused on
+ *  another page. */
 function changedObjectIds(before: ChemDraftDocument, after: ChemDraftDocument, inserted: boolean): Set<string> {
-  const remaining = placedObjects(after);
   const ids = new Set<string>();
+  const afterPages = new Map(after.pages.map(page => [page.id, page]));
+  const beforePages = new Set<string>();
   for (const page of before.pages) {
+    beforePages.add(page.id);
+    const next = afterPages.get(page.id);
+    if (next?.objects === page.objects) continue;
+    const remaining = new Map((next?.objects ?? []).map(object => [object.id, object]));
     for (const object of page.objects) {
-      const key = `${page.id}\n${object.id}`;
-      const now = remaining.get(key);
-      remaining.delete(key);
+      const now = remaining.get(object.id);
+      remaining.delete(object.id);
       if (!now || (now !== object && !sameDocumentValue(now, object))) ids.add(object.id);
     }
+    if (next) restackedObjectIds(page.objects, next.objects, ids);
+    if (inserted) for (const object of remaining.values()) ids.add(object.id);
   }
-  if (inserted) for (const object of remaining.values()) ids.add(object.id);
+  if (inserted) {
+    for (const page of after.pages) if (!beforePages.has(page.id)) for (const object of page.objects) ids.add(object.id);
+  }
   return ids;
 }
 
 /**
  * The existing objects a commit from `before` to `after` acts on: every object of `before` that `after`
- * changes, moves to another page or removes. For a write whose patch the host does not see (a request,
- * assistant, undo or paste commit), this is its target set; insertions are not targets.
+ * changes, restacks, moves to another page or removes. For a write whose patch the host does not see (a
+ * request, assistant, undo or paste commit), this is its target set; insertions are not targets.
  */
 export function queuedWriteChangedTargetIds(before: ChemDraftDocument, after: ChemDraftDocument): string[] {
   return [...changedObjectIds(before, after, false)];

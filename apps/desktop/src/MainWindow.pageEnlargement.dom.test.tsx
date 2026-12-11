@@ -6,7 +6,8 @@ import { applyPatch, applyPatches, createEmptyDocument, DocumentObjectSchema } f
 import { createSmilesMolecule, normalizeNativeMoleculeGeometry, resolveStructureTemplateName } from "@chemdraft/document-workflow-core";
 import { depictSmiles2D } from "@chemdraft/ocl-adapter";
 import { AssistantCapabilityPermissions } from "@chemdraft/plugin-api";
-import { commitUserEditForTests, MainWindow } from "./MainWindow";
+import { MainWindow } from "./MainWindow";
+import { commitUserEditForTests } from "./testing/userEditCommit";
 import { toggleBracketRepeatUnit } from "./bracketCommands";
 import { getAssistantHistoryPort } from "./assistant/historyPort";
 import { getAssistantTransactions } from "./assistant/assistantTransaction";

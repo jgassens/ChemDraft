@@ -657,6 +657,33 @@ describe.each(["macos", "windows", "linux"] as const)("parked tab commits (%s)",
     await undoUndoRedo(row, await parkedWrite(row, row.fixture()));
   });
 
+  // Round 6 (queued-write-undoes-mechanism-handle-drag): a dialog's edit to a parked tab is the user's own edit on
+  // that tab, logged as the showing tab's are. An assistant write to the tab based before it (as the tool route
+  // takes its base), putting back a molecule the dialog moved, is refused whole, naming the molecule.
+  it("spacing on a parked tab is the user's edit there: a write based before it that restores a moved molecule is refused", async () => {
+    const spacing = rows.find(row => row.name === "spacing")!;
+    let base: ReturnType<NonNullable<ReturnType<typeof getAssistantHistoryPort>["writeBase"]>>;
+    const written = await parkedWrite(spacing, spacing.fixture(), {
+      prepared: async () => { base = getAssistantHistoryPort().writeBase!("initial"); }
+    });
+    const moved = molecules(written.before).find(source => {
+      const now = moleculeById(written.parked, source.id);
+      return now.x !== source.x || now.y !== source.y;
+    })!;
+    const stale = applyPatch(read("initial"), { op: "moveObject", objectId: moved.id, x: moved.x, y: moved.y });
+    let refusal: unknown;
+    await act(async () => {
+      const tx = beginAssistantTransaction({ pluginId: "org.chemdraft.assistant", runId: "stale", tabId: "initial",
+        label: "Put it back", sendSelection: read("initial").selection });
+      try { writeAssistantTransaction(tx, stale, undefined, base); } catch (error) { refusal = error; }
+      finally { endAssistantTransaction(tx, { touchedIds: [] }); }
+    });
+    expect(refusal).toBeInstanceOf(Error);
+    expect((refusal as Error).message).toContain(`"${moved.id}" was changed while the plugin was working; nothing was written.`);
+    expect(read("initial")).toEqual(written.parked);
+    expect(status()).not.toContain("Put it back");
+  });
+
   it("page size on a blank parked tab marks it non-pristine", async () => {
     const pageSize = rows[0]!;
     const written = await parkedWrite(pageSize, createPhase4Document("Untitled"), {

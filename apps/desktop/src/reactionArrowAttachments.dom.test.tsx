@@ -7,7 +7,8 @@ import { createNativeArtLineGraphicObject, createNativeSingleBondMolecule, creat
 import { CommandRegistry } from "@chemdraft/plugin-host";
 import { getAssistantHistoryPort } from "./assistant/historyPort";
 import { setReactionArrowConditions } from "@chemdraft/document-workflow-core";
-import { commitUserEditForTests, MainWindow } from "./MainWindow";
+import { MainWindow } from "./MainWindow";
+import { commitUserEditForTests } from "./testing/userEditCommit";
 import { saveCompoundLayoutSettings } from "./compoundLayoutSettings";
 import { broadcastCompoundLayoutSettings, DOM_COMMAND_EVENT } from "./window-manager";
 import { MemoryStorage } from "./testSupport/memoryStorage";

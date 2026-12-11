@@ -22,6 +22,12 @@ describe("queuedWriteTargetIds", () => {
     ] })).toEqual(["a", "b", "c", "d"]);
   });
 
+  it("counts every object a setObjectOrder names: it restacks them all", () => {
+    expect(queuedWriteTargetIds({ op: "setObjectOrder", pageId: "page", objectIds: ["c", "a", "b"] })).toEqual(["c", "a", "b"]);
+    expect(queuedWriteTargetIds({ op: "batch", patches: [{ op: "setObjectOrder", pageId: "page", objectIds: ["b", "a"] },
+      { op: "updateObject", objectId: "c", changes: { x: 1 } }] })).toEqual(["b", "a", "c"]);
+  });
+
   it("does not count insertions or page-level changes as targets", () => {
     expect(queuedWriteTargetIds({ op: "addObject", pageId: "page", object: text("new", 0) })).toEqual([]);
     expect(queuedWriteTargetIds({ op: "setSelection", objectIds: ["a"] })).toEqual([]);
@@ -67,6 +73,34 @@ describe("createUserEditLog", () => {
     const base = log.base("tab");
     log.record("tab", twoPages, moved);
     expect(log.refusal("tab", base, ["a"])).toBe(queuedWriteTargetChangedMessage("a"));
+  });
+
+  // Round 6 (stacking order): a user's Bring to Front or Send to Back logs the object it restacked, so a
+  // setObjectOrder write based before it, which names every object on the page, is refused.
+  it("names the object a Bring to Front or Send to Back restacked, and refuses a setObjectOrder write based before it", () => {
+    const start = documentWith(text("a", 0), text("b", 50), text("c", 90), text("d", 130));
+    const pageId = start.pages[0]!.id;
+    const front = applyPatch(start, { op: "reorderObject", objectId: "b", placement: "front" });
+    expect(front.pages[0]!.objects.map(object => object.id)).toEqual(["a", "c", "d", "b"]);
+    const log = createUserEditLog();
+    const base = log.base("tab");
+    log.record("tab", start, front);
+    // The write restores the order it read: every object it names is a target, and "b" was restacked.
+    const restore = { op: "setObjectOrder" as const, pageId, objectIds: ["a", "b", "c", "d"] };
+    expect(log.refusal("tab", base, queuedWriteTargetIds(restore), front)).toBe(queuedWriteTargetChangedMessage("b", front));
+    // Only the restacked object counts as changed: an update to an object it passed still lands.
+    expect(log.refusal("tab", base, ["c", "d"], front)).toBeUndefined();
+    const back = applyPatch(start, { op: "reorderObject", objectId: "c", placement: "back" });
+    expect(back.pages[0]!.objects.map(object => object.id)).toEqual(["c", "a", "b", "d"]);
+    const afterBack = log.base("tab");
+    log.record("tab", start, back);
+    expect(log.refusal("tab", afterBack, ["a", "b", "c", "d"], back)).toBe(queuedWriteTargetChangedMessage("c", back));
+    expect(log.refusal("tab", afterBack, ["a", "b", "d"], back)).toBeUndefined();
+    // A user's own setObjectOrder (a full restack) is logged the same way.
+    const reversed = applyPatch(start, { op: "setObjectOrder", pageId, objectIds: ["d", "c", "b", "a"] });
+    const afterReverse = log.base("tab");
+    log.record("tab", start, reversed);
+    expect(log.refusal("tab", afterReverse, queuedWriteTargetIds(restore), reversed)).toContain("was changed while the plugin was working");
   });
 
   it("does not count edits logged before the base: a write that read the edited document lands", () => {
@@ -167,5 +201,14 @@ describe("queuedWriteChangedTargetIds", () => {
     after = applyPatch(after, { op: "addObject", pageId: after.pages[0]!.id, object: text("d", 120) });
     expect(queuedWriteChangedTargetIds(before, after)).toEqual(["a", "c"]);
     expect(queuedWriteChangedTargetIds(before, structuredClone(before))).toEqual([]);
+  });
+
+  it("lists an object a commit restacks, but not the objects it passed or an insertion that shifts the order", () => {
+    const before = documentWith(text("a", 0), text("b", 50), text("c", 90));
+    const pageId = before.pages[0]!.id;
+    expect(queuedWriteChangedTargetIds(before, applyPatch(before, { op: "setObjectOrder", pageId, objectIds: ["b", "c", "a"] })))
+      .toEqual(["a"]);
+    const inserted = { ...before, pages: [{ ...before.pages[0]!, objects: [text("new", 0), ...before.pages[0]!.objects] }] };
+    expect(queuedWriteChangedTargetIds(before, inserted)).toEqual([]);
   });
 });

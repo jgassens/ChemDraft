@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 // A plugin write queued while a drag is held lands after the release, and must never undo the drag.
 // Ledger: queued-write-undoes-mechanism-handle-drag (owner rule 2026-12-04, decision 3).
+import { readFileSync } from "node:fs";
 import { act } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { applyPatches, type ChemDraftDocument, type DocumentObject, type DocumentPatch, type TextObject } from "@chemdraft/chem-core";
@@ -38,8 +39,11 @@ const captured = vi.hoisted(() => {
 });
 vi.mock("./plugins/createPluginRuntime", async original => {
   const actual = await original<typeof import("./plugins/createPluginRuntime")>();
+  // A stand-in naming engine, so a plugin can name a structure (`chemistry.structureToName`) under jsdom.
+  const { fakeNamingEngine } = await import("./plugins/structureNamingTestFixtures");
   return { ...actual, createPluginRuntime: (options: import("./plugins/createPluginRuntime").DesktopPluginRuntimeOptions) => {
-    captured.runtime = actual.createPluginRuntime({ ...options, assistantMcpEngine: captured.engine });
+    captured.runtime = actual.createPluginRuntime({ ...options, assistantMcpEngine: captured.engine,
+      structureNamingEngine: fakeNamingEngine(), namingCanonicalizer: { canonicalize: async () => "c1ccccc1", version: "test" } });
     return captured.runtime;
   } };
 });
@@ -592,10 +596,13 @@ interface AssistantRun {
   outcome: () => unknown;
 }
 
+/** The requesting plugin's own assistant tool (`createToolSession` extra tools), called through its session. */
+type OwnToolHandler = (context: PluginCommandContext, call: { name: string; input: unknown }) => Promise<PluginAssistantToolResult>;
+
 /** `readsAtSend`: the Send command reads the document before it begins the request, as an assistant that
- *  hands the model the drawing in its prompt does. */
+ *  hands the model the drawing in its prompt does. `ownTool`: the assistant plugin's own tool handler. */
 async function startAssistant(step: (context: PluginCommandContext, requestId: string) => Promise<unknown>,
-  extra: () => void = () => {}, readsAtSend = false): Promise<AssistantRun> {
+  extra: () => void = () => {}, readsAtSend = false, ownTool?: OwnToolHandler): Promise<AssistantRun> {
   const gate = deferred<void>();
   let opened = false;
   let outcome: unknown;
@@ -615,7 +622,7 @@ async function startAssistant(step: (context: PluginCommandContext, requestId: s
         catch (error) { outcome = error instanceof Error ? error.message : String(error); }
         await context.assistant!.endRequest({ requestId });
       }
-    } });
+    }, ...(ownTool && { onAssistantToolCall: ownTool }) });
   });
   let invocation!: Promise<unknown>;
   await act(async () => { invocation = captured.runtime!.host.invokeCommand(SEND_COMMAND); });
@@ -1195,5 +1202,320 @@ describe("a write based on a read the user's drag made stale (read, drag and rel
         undo: ["Undid last document change"], redo: ["Redid document change"] });
       expect(stacks.past).toEqual([doc0]);
     });
+  });
+});
+
+// Round 6, item 1: a legacy assistant request's OWN registered tool (an extra tool of its session) is based on
+// what the request read before the call, as the host tools are. The model reads (get_document, or an earlier
+// call of the plugin's own tool), the user drags the arrow and releases, then the model calls the plugin's
+// tool, whose handler writes the arrow back as it was read: refused whole, naming the arrow.
+const OWN_TOOL = "own_restore_arrow";
+const OWN_READ_TOOL = "own_read_drawing";
+const OWN_TOOLS = [OWN_TOOL, OWN_READ_TOOL].map(name => ({ name, description: `Test tool ${name}.`, inputSchema: { type: "object" as const } }));
+
+describe("a legacy assistant request's own tool, after the request read and the user dragged", () => {
+  /** The plugin's own tools: one reads the drawing, the other writes the arrow back as `restoreFrom()` had it. */
+  function ownTools(restoreFrom: () => ChemDraftDocument, refusals: string[], reads: ChemDraftDocument[]): OwnToolHandler {
+    return async (context, call) => {
+      if (call.name === OWN_READ_TOOL) {
+        reads.push((await context.documents.getActiveDocument())!);
+        return { content: [{ type: "text", text: "Read" }] };
+      }
+      try {
+        await context.documents.applyPatch!({ reason: "Restore the arrow", patch: restoreArrow(restoreFrom()) });
+        return { content: [{ type: "text", text: "Restored" }] };
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        refusals.push(message);
+        return { isError: true, content: [{ type: "text", text: message }] };
+      }
+    };
+  }
+
+  it("after the model's get_document through the session, the own tool's write restoring the arrow is refused", async () => {
+    const driver = sessionDriver("mechanism-handle");
+    await withSessionHost({ document: arrowWithNote(), platform: "macos", tool: driver.tool }, async host => {
+      const doc0 = readState(host).document;
+      const original = objectIn(doc0, "mechanism-arrow");
+      const refusals: string[] = [];
+      let read: McpBridgeResponse | undefined;
+      const dragged = deferred<void>();
+      const run = await startAssistant(async (context, requestId) => {
+        const session = await context.assistant!.createToolSession({ requestId, extraTools: OWN_TOOLS });
+        try {
+          read = await bridgeCall(session.sessionId, "get_document", { includeSmiles: false });
+          await dragged.promise;
+          return await bridgeCall(session.sessionId, OWN_TOOL, {});
+        } finally {
+          await context.assistant!.closeToolSession({ sessionId: session.sessionId });
+        }
+      }, undefined, false, ownTools(() => doc0, refusals, []));
+      await act(async () => { run.go(); });
+      await waitUntil(() => read !== undefined, "the model's read");
+      expect(toolText((read as { result: unknown }).result)).toContain(original.id);
+      const afterDrag = await dragArrowAndRelease(host);
+
+      await act(async () => { dragged.resolve(); });
+      await act(async () => { await run.invocation.catch(() => undefined); });
+      expect(refusals).toEqual([queuedWriteTargetChangedMessage(original.id, afterDrag)]);
+      expect(JSON.stringify(run.outcome())).toContain(STALE);
+
+      expect(host.document()).toEqual(afterDrag);
+      const { stacks } = await expectHistory(host, { past: 1, future: 0,
+        undo: ["Undid last document change"], redo: ["Redid document change"] });
+      expect(stacks.past).toEqual([doc0]);
+    });
+  });
+
+  it("after an earlier call of the own tool read the drawing, a later call's write restoring the arrow is refused", async () => {
+    const driver = sessionDriver("mechanism-handle");
+    await withSessionHost({ document: arrowWithNote(), platform: "macos", tool: driver.tool }, async host => {
+      const doc0 = readState(host).document;
+      const original = objectIn(doc0, "mechanism-arrow");
+      const refusals: string[] = [];
+      const reads: ChemDraftDocument[] = [];
+      const dragged = deferred<void>();
+      const run = await startAssistant(async (context, requestId) => {
+        const session = await context.assistant!.createToolSession({ requestId, extraTools: OWN_TOOLS });
+        try {
+          await bridgeCall(session.sessionId, OWN_READ_TOOL, {});
+          await dragged.promise;
+          return await bridgeCall(session.sessionId, OWN_TOOL, {});
+        } finally {
+          await context.assistant!.closeToolSession({ sessionId: session.sessionId });
+        }
+      }, undefined, false, ownTools(() => reads[0]!, refusals, reads));
+      await act(async () => { run.go(); });
+      await waitUntil(() => reads.length === 1, "the own tool's read");
+      expect(objectIn(reads[0]!, "mechanism-arrow").controlPoints).toEqual(original.controlPoints);
+      const afterDrag = await dragArrowAndRelease(host);
+
+      await act(async () => { dragged.resolve(); });
+      await act(async () => { await run.invocation.catch(() => undefined); });
+      expect(refusals).toEqual([queuedWriteTargetChangedMessage(original.id, afterDrag)]);
+
+      expect(host.document()).toEqual(afterDrag);
+      const { stacks } = await expectHistory(host, { past: 1, future: 0,
+        undo: ["Undid last document change"], redo: ["Redid document change"] });
+      expect(stacks.past).toEqual([doc0]);
+    });
+  });
+
+  it("a write by the own tool to the note, which the drag did not touch, still lands", async () => {
+    const driver = sessionDriver("mechanism-handle");
+    await withSessionHost({ document: arrowWithNote(), platform: "macos", tool: driver.tool }, async host => {
+      const doc0 = readState(host).document;
+      let read: McpBridgeResponse | undefined;
+      let written: PluginAssistantToolResult | undefined;
+      const dragged = deferred<void>();
+      const run = await startAssistant(async (context, requestId) => {
+        const session = await context.assistant!.createToolSession({ requestId, extraTools: OWN_TOOLS });
+        try {
+          read = await bridgeCall(session.sessionId, "get_document", { includeSmiles: false });
+          await dragged.promise;
+          return await bridgeCall(session.sessionId, OWN_TOOL, {});
+        } finally {
+          await context.assistant!.closeToolSession({ sessionId: session.sessionId });
+        }
+      }, undefined, false, async context => {
+        await context.documents.applyPatch!({ reason: "Move the note", patch: { op: "moveObject", objectId: NOTE.id, x: 640, y: 920 } });
+        written = { content: [{ type: "text", text: "Moved" }] };
+        return written;
+      });
+      await act(async () => { run.go(); });
+      await waitUntil(() => read !== undefined, "the model's read");
+      const afterDrag = await dragArrowAndRelease(host);
+
+      await act(async () => { dragged.resolve(); });
+      await act(async () => { await run.invocation.catch(() => undefined); });
+      expect(written).toBeDefined();
+      expect(noteIn(host.document())).toMatchObject({ x: 640, y: 920 });
+      expect(objectIn(host.document(), "mechanism-arrow")).toEqual(objectIn(afterDrag, "mechanism-arrow"));
+      const { stacks } = await expectHistory(host, { past: 2, future: 0 });
+      expect(stacks.past[1]).toEqual(doc0);
+    });
+  });
+});
+
+// Round 6, item 6: naming a structure (`chemistry.structureToName`) hands the plugin the molecule it names, so it
+// is a read: the base of the command's later writes, as `getActiveDocument` is.
+describe("a write after the plugin named a structure, then the user dragged the arrow", () => {
+  it("is refused when it restores the arrow; the drag stays one Undo step", async () => {
+    const driver = sessionDriver("mechanism-handle");
+    const start = arrowWithNote();
+    const molecule = objectIn(start, "molecule");
+    const document = applyPatches(start, [{ op: "setSelection", pageId: start.pages[0]!.id,
+      objectIds: [...start.selection.objectIds, molecule.id] }]);
+    await withSessionHost({ document, platform: "macos", tool: driver.tool }, async host => {
+      const doc0 = readState(host).document;
+      const original = objectIn(doc0, "mechanism-arrow");
+      let named: unknown;
+      const dragged = deferred<void>();
+      act(() => {
+        captured.runtime!.registerPlugin({
+          id: "org.chemdraft.test.heldDragNamer", name: "Held Drag Namer", version: "0.0.1", apiVersion: `^${PluginApiVersion}`,
+          entry: "test:held-drag-namer", permissions: ["chemistry.compute", "native.execute", "selection.read", "document.write"],
+          contributes: { commands: [{ id: "plugin.heldDragNamer.write", title: "Name, then write" }] }
+        }, { commandHandlers: {
+          "plugin.heldDragNamer.write": async context => {
+            named = await context.chemistry!.structureToName!({ objectId: molecule.id });
+            await dragged.promise;
+            return context.documents.applyPatch!({ reason: "Restore the arrow", patch: restoreArrow(doc0) });
+          }
+        } });
+      });
+      const pending: PendingWrite = { invocation: undefined as unknown as Promise<unknown>, settled: false, result: undefined, failure: undefined };
+      await act(async () => {
+        pending.invocation = captured.runtime!.host.invokeCommand("plugin.heldDragNamer.write");
+        void pending.invocation.then(value => { pending.result = value; pending.settled = true; },
+          error => { pending.failure = error; pending.settled = true; });
+      });
+      await waitUntil(() => named !== undefined, "the naming read");
+      expect(named).toMatchObject({ status: "named" });
+      const afterDrag = await dragArrowAndRelease(host);
+
+      await act(async () => { dragged.resolve(); });
+      await act(async () => { await pending.invocation.catch(() => undefined); });
+      expect(pending.failure).toBeInstanceOf(Error);
+      expect(failureText(pending)).toBe(queuedWriteTargetChangedMessage(original.id, afterDrag));
+      expect(host.document()).toEqual(afterDrag);
+      const { stacks } = await expectHistory(host, { past: 1, future: 0 });
+      expect(stacks.past).toEqual([doc0]);
+    });
+  });
+});
+
+// Round 6, items 2 to 4: the user's edits that add no new Undo entry of their own are logged too. A step through
+// history (Undo, Redo), a press that amends a nudge burst's entry, and typing in an open text editor each change
+// objects; a write based before one of them that acts on an object it changed is refused, naming it.
+describe("the user's Undo and Redo steps are the user's edits", () => {
+  it("Undo: a plugin reads the dragged arrow, the user presses Undo, then its write restoring what it read is refused", async () => {
+    const driver = sessionDriver("mechanism-handle");
+    await withSessionHost({ document: arrowWithNote(), platform: "macos", tool: driver.tool }, async host => {
+      const doc0 = readState(host).document;
+      const original = objectIn(doc0, "mechanism-arrow");
+      const dragged = await dragArrowAndRelease(host);
+      const reader = await startReader();
+      expect(objectIn(reader.read, "mechanism-arrow").controlPoints[0]).toEqual({ x: 316, y: 310 });
+      await host.commandKey("z");
+      expect(host.document()).toEqual(doc0);
+
+      await reader.write(restoreArrow);
+      expect(reader.pending.failure).toBeInstanceOf(Error);
+      expect(failureText(reader.pending)).toBe(queuedWriteTargetChangedMessage(original.id, doc0));
+      expect(host.document()).toEqual(doc0);
+      const { stacks } = await expectHistory(host, { past: 0, future: 1 });
+      expect(stacks.future).toEqual([dragged]);
+    });
+  });
+
+  it("Redo: a plugin reads the arrow after an Undo, the user presses Redo, then its write restoring what it read is refused", async () => {
+    const driver = sessionDriver("mechanism-handle");
+    await withSessionHost({ document: arrowWithNote(), platform: "macos", tool: driver.tool }, async host => {
+      const doc0 = readState(host).document;
+      const original = objectIn(doc0, "mechanism-arrow");
+      const dragged = await dragArrowAndRelease(host);
+      await host.commandKey("z");
+      expect(host.document()).toEqual(doc0);
+      const reader = await startReader();
+      expect(objectIn(reader.read, "mechanism-arrow").controlPoints).toEqual(original.controlPoints);
+      await host.redoKey();
+      expect(host.document()).toEqual(dragged);
+
+      await reader.write(restoreArrow);
+      expect(reader.pending.failure).toBeInstanceOf(Error);
+      expect(failureText(reader.pending)).toBe(queuedWriteTargetChangedMessage(original.id, dragged));
+      expect(host.document()).toEqual(dragged);
+      const { stacks } = await expectHistory(host, { past: 1, future: 0 });
+      expect(stacks.past).toEqual([doc0]);
+    });
+  });
+
+  it("a write to the note, which the Undo did not change, still lands", async () => {
+    const driver = sessionDriver("mechanism-handle");
+    await withSessionHost({ document: arrowWithNote(), platform: "macos", tool: driver.tool }, async host => {
+      const doc0 = readState(host).document;
+      await dragArrowAndRelease(host);
+      const reader = await startReader();
+      await host.commandKey("z");
+      expect(host.document()).toEqual(doc0);
+
+      await reader.write(read => ({ op: "moveObject", objectId: noteIn(read)!.id, x: 640, y: 920 }));
+      expect(reader.pending.failure).toBeUndefined();
+      expect(noteIn(host.document())).toMatchObject({ x: 640, y: 920 });
+      expect(objectIn(host.document(), "mechanism-arrow")).toEqual(objectIn(doc0, "mechanism-arrow"));
+    });
+  });
+});
+
+describe("a later press of a nudge burst is the user's edit", () => {
+  it("a plugin reads between two arrow-key presses; its write putting the note back where it read it is refused", async () => {
+    const driver = sessionDriver("mechanism-handle");
+    const start = arrowWithNote();
+    const document = applyPatches(start, [{ op: "setSelection", pageId: start.pages[0]!.id, objectIds: [NOTE.id] }]);
+    await withSessionHost({ document, platform: "macos", tool: driver.tool }, async host => {
+      const doc0 = readState(host).document;
+      await host.key("ArrowRight");
+      const first = noteIn(host.document())!;
+      expect(first.x).toBeGreaterThan(NOTE.x);
+      const reader = await startReader();
+      expect(noteIn(reader.read)!.x).toBe(first.x);
+      await host.key("ArrowRight");
+      const second = host.document();
+      expect(noteIn(second)!.x).toBeGreaterThan(first.x);
+      // The second press amended the burst's one entry: still one Undo step.
+      await expectHistory(host, { past: 1, future: 0 });
+
+      await reader.write(read => ({ op: "moveObject", objectId: NOTE.id, x: noteIn(read)!.x, y: noteIn(read)!.y }));
+      expect(reader.pending.failure).toBeInstanceOf(Error);
+      expect(failureText(reader.pending)).toBe(queuedWriteTargetChangedMessage(NOTE.id, second));
+      expect(host.document()).toEqual(second);
+      const { stacks } = await expectHistory(host, { past: 1, future: 0 });
+      expect(stacks.past).toEqual([doc0]);
+    });
+  });
+});
+
+describe("typing in an open text editor is the user's edit as each key lands", () => {
+  it("a plugin reads the note while it is being typed, the user types more; its update of the note is refused, the typing kept", async () => {
+    const driver = sessionDriver("mechanism-handle");
+    await withSessionHost({ document: arrowWithNote(), platform: "macos", tool: driver.tool }, async host => {
+      await host.command("tool.text");
+      const glyph = host.container.querySelector(`[data-page-svg-object-visual="${NOTE.id}"] text`);
+      expect(glyph).not.toBeNull();
+      await act(async () => glyph!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true, detail: 2 })));
+      const editor = () => host.container.querySelector<HTMLTextAreaElement>(".text-object-editor");
+      expect(editor()).not.toBeNull();
+      const type = async (value: string) => act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(editor(), value);
+        editor()!.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await type("note 1");
+      const reader = await startReader();
+      expect(noteIn(reader.read)!.text).toBe("note 1");
+      await type("note 12");
+      const typed = host.document();
+      expect(noteIn(typed)!.text).toBe("note 12");
+
+      await reader.write(read => ({ op: "updateObject", objectId: NOTE.id, changes: { text: noteIn(read)!.text, spans: [] } }));
+      expect(reader.pending.failure).toBeInstanceOf(Error);
+      expect(failureText(reader.pending)).toBe(queuedWriteTargetChangedMessage(NOTE.id, typed));
+      // Nothing was written: the keystrokes stay, in the document and in the open editor.
+      expect(noteIn(host.document())!.text).toBe("note 12");
+      expect(editor()?.value).toBe("note 12");
+    });
+  });
+});
+
+// Round 6, item 6: the mounted tests' stand-in for a user edit (`commitUserEditForTests`) is no way in for a
+// production build (AGENTS.md section 5): the document window does not export it, and offers its commit funnel
+// to the test-only module only when the build's mode is "test".
+describe("the user-edit commit for tests", () => {
+  it("is not exported by the document window, and is offered only in a test build", async () => {
+    const windowModule = await import("./MainWindow");
+    expect(Object.keys(windowModule)).not.toContain("commitUserEditForTests");
+    const source = readFileSync("apps/desktop/src/MainWindow.tsx", "utf8");
+    expect(source).toMatch(/if \(import\.meta\.env\.MODE !== "test"\) return undefined;\s*return offerUserEditCommitForTests\(/);
+    expect(source.match(/offerUserEditCommitForTests\(/g)).toHaveLength(1);
   });
 });
