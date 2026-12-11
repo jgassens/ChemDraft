@@ -221,7 +221,8 @@ import {
   type ViewportState
 } from "@chemdraft/viewport-engine";
 import "@scena/react-ruler";
-import { assertPluginDocumentWriteScope, assertPluginPatchWriteScope, CommandRegistry, finishScopedRepeatUnitCleanup, rebasePluginPatch } from "@chemdraft/plugin-host";
+import { assertPluginDocumentWriteScope, assertPluginPatchWriteScope, CommandRegistry, finishScopedRepeatUnitCleanup,
+  isLabelEditWriteRefusal, LabelEditWriteRefusal, rebasePluginPatch } from "@chemdraft/plugin-host";
 import { PluginCommandInputSchema, type PluginCommandInput, type PluginPanelReport } from "@chemdraft/plugin-api";
 import { createCoreCommandRegistrar } from "./commands/coreCommandRegistrar";
 import { createFixturePluginOptions, fixturePluginManifest, FIXTURE_PLUGIN_ID } from "./plugins/fixturePlugin";
@@ -3107,16 +3108,15 @@ export function MainWindow({
   const activeArtLineDrawToolActive = activeNativeArtTool !== undefined &&
     nativeArtToolSupportsArrowHoverEdit(activeNativeArtTool.commandId);
   const activePage = document.pages[0];
-  // Drafts stay on the original atom in history. Render the same pure plan the close uses,
-  // so an eligible label previews its attachment without adding atoms on each keystroke.
+  // Drafts stay on the original atom in history. Render the plan Enter commits (`finishedAtomLabelDraft`),
+  // so an eligible label previews its attachment without adding atoms on each keystroke. It is the
+  // same function on the same inputs: the draft baseline restored first, then the attachment judged at
+  // the charge Enter keeps (`atomWithPresentCharge`). Planning from the live draft instead judged it at
+  // the draft's charge ("OH" neutral on a ring N- previewed an attachment that Enter makes a relabel).
   const atomLabelPreview = useMemo(() => {
-    if (!activeAtomLabelEdit || !activeAtomLabelEdit.draft.trim() || atomLabelEditKeepsStartingText(activeAtomLabelEdit)) return undefined;
-    return commitNativeAtomLabelTarget(document, {
-      objectId: activeAtomLabelEdit.objectId, atomId: activeAtomLabelEdit.atomId, kind: "atom", distanceToPointer: 0
-    }, activeAtomLabelEdit.draft, {
-      literal: true, beforeAtom: activeAtomLabelEdit.beforeAtom, beforeMolecule: activeAtomLabelEdit.beforeMolecule,
-      replaceElement: true
-    });
+    if (!activeAtomLabelEdit || !activeAtomLabelEdit.draft.trim() || atomLabelEditKeepsStartingText(activeAtomLabelEdit) ||
+      !documentHasAtomLabelDraft(document, activeAtomLabelEdit)) return undefined;
+    return finishedAtomLabelDraft(document, activeAtomLabelEdit);
   }, [document, activeAtomLabelEdit]);
   const labelDisplayPage = useMemo(() => {
     const page = planDisplayPage(gesturePagePreview?.source === document ? gesturePagePreview.page : activePage, atomLabelPreview);
@@ -3913,6 +3913,8 @@ export function MainWindow({
             recordHistoryEntry(history, history.present, present);
         }, true);
       },
+      // The same predicate the plugin host's write admission reads (`atomLabelEditBlocksWrite`).
+      atomLabelEditOpen: () => activeAtomLabelEditRef.current !== undefined,
       select: (tabId, objectIds, label) => {
         install(tabId, (history) => {
           const present = history.present;
@@ -13564,7 +13566,14 @@ export function MainWindow({
   // storage is disk-backed, and the proposed-patch queue feeds the review tray. Document/selection
   // reach the host through refs, so it is never rebuilt when they change (see usePluginRuntime).
   const nameResolutionStatusRef = useRef<string | undefined>(undefined);
+  // The one predicate the plugin host's write admission reads (`PluginHost.admitDocumentWrite`): while
+  // the user types an atom label in this window, its half-typed draft is in the document, so every
+  // plugin, request, assistant and proposal write is refused at once instead of being read, verified or
+  // queued against that draft. The user finishes or cancels the label and tries again.
+  const atomLabelEditBlocksWrite = useCallback(() => activeAtomLabelEditRef.current !== undefined, []);
   const pluginRuntime = usePluginRuntime({
+    atomLabelEditBlocksWrite,
+    onWriteRefused: setStatus,
     listenForAppHandoff,
     onPluginUpdateStatus: setStatus,
     onAppHandoffStatus: (message, feedback, replaceOwnStatus) => {
@@ -13639,7 +13648,7 @@ export function MainWindow({
     createStorage: createPersistentPluginStorage,
     onProposedPatchesChanged: () => setPatchQueueVersion((version) => version + 1),
     applyDocumentPatch: async ({ plugin, command, patch, undoLabel, signal, writeScopeObjectIds, writeScopePages, repeatUnitCleanup, connectionPointEdit,
-      onCommitted }) => {
+      onCommitted, admit }) => {
       if (quitInteractionRef.current) throw new Error("Quit is waiting for a choice; nothing was inserted.");
       const gate = pluginWriteGateRef.current;
       if (!gate) throw new Error("The document window is closing; nothing was inserted.");
@@ -13653,7 +13662,7 @@ export function MainWindow({
         signal?.throwIfAborted();
         if (quitInteractionRef.current) throw new Error("Quit is waiting for a choice; nothing was inserted.");
         if (documentIdentityRef.current !== documentIdentity) {
-          throw new Error("The document changed while the plugin was running; nothing was inserted.");
+          throw new RequestWriteError("stale", "The document changed while the plugin was running; nothing was inserted.");
         }
         const before = documentRef.current;
         if (connectionPointEdit) assertConnectionPointSource(before, connectionPointEdit);
@@ -13696,14 +13705,19 @@ export function MainWindow({
           try { prepared = await refreshed; } finally { pluginChemistryPendingRef.current = false; }
           signal?.throwIfAborted();
           if (!isCurrent() || isSnapshotSessionActive()) {
-            throw new Error("The drawing changed while refreshing stored chemistry. Try the plugin command again.");
+            throw new RequestWriteError("stale", "The drawing changed while refreshing stored chemistry. Try the plugin command again.");
           }
         }
+        // Admitted again before the page-size question: never ask to resize the page for a write a label
+        // edit, opened while it was prepared, will refuse. The commit point below checks once more.
+        admit?.();
         let committed = prepared;
         const markedAtoms = connectionPointEdit && fromSelectionItems(connectionPointEdit.atomIds.map(atomId => ({
           kind: "atom", objectId: connectionPointEdit.source.id, atomId
         }))).nativeMoleculeParts;
         const pending = commitWithPageFit(before, prepared, (document, fitBaseline) => {
+          // The commit point: refused whole if a label edit opened while the write was prepared.
+          admit?.();
           // Compare the fitted commit against the original pages plus their consented deltas.
           const baseline = fitBaseline(before);
           let cleanup: ReturnType<typeof finishScopedRepeatUnitCleanup>;
@@ -14060,6 +14074,14 @@ export function MainWindow({
       const host = pluginRuntime.runtime.host;
       const pluginName = host.getPlugin(proposal.pluginId)?.manifest.name ?? proposal.pluginId;
       const recognized = proposal.proposal.recognition !== undefined;
+      // Refused at once while the user types an atom label, before the tab switch or any preparation;
+      // the proposal stays pending. `acceptProposedPatch` checks again where it commits.
+      try {
+        host.admitDocumentWrite(pluginName);
+      } catch (error) {
+        if (!(error instanceof LabelEditWriteRefusal)) throw error;
+        return { ok: false, message: error.message };
+      }
       const tab = pluginRuntime.runtime.proposalDocumentTab(proposal.id);
       if (!tab || !documentTabsRef.current.some((candidate) => candidate.id === tab.id)) {
         const message = tab
@@ -14091,7 +14113,7 @@ export function MainWindow({
         const geometry = recognized ? await readCanvasOcclusion() : undefined;
         if (activeDocumentTabIdRef.current !== tab.id || documentIdentityRef.current !== identityBeforeSampling ||
           quitInteractionRef.current || isSnapshotSessionActive()) {
-          throw new Error("The drawing changed or is busy; accept the proposal again.");
+          throw new RequestWriteError("stale", "The drawing changed or is busy; accept the proposal again.");
         }
         const before = documentRef.current;
         const documentIdentity = documentIdentityRef.current;
@@ -14118,9 +14140,12 @@ export function MainWindow({
         if (refreshed) {
           prepared = await refreshed;
           if (!isCurrent() || isSnapshotSessionActive()) {
-            throw new Error("The drawing changed or is busy; accept the proposal again.");
+            throw new RequestWriteError("stale", "The drawing changed or is busy; accept the proposal again.");
           }
         }
+        // Admitted again before the page-size question (`acceptProposedPatch` checks once more where it
+        // commits), so the user is never asked to resize the page for an accept that will be refused.
+        host.admitDocumentWrite(pluginName);
         // Keep the proposal pending until the page question and stale-document check succeed.
         let committed = prepared;
         const pending = commitWithPageFit(before, prepared, document => {
@@ -14137,10 +14162,14 @@ export function MainWindow({
           { recognized, screenCapture: Boolean(screenCapture), before, committed, warnings: applyWarnings });
         setStatus(message);
         return { ok: true, message };
-      } catch (error) {
+      } catch (caught) {
+        // A label edit that opened while the accept was prepared is reported as the label refusal only for a
+        // stale or verification failure while the label editor is open; every other error keeps its own
+        // message: the host's one mapping.
+        const error = host.labelEditWriteFailure(pluginName, caught);
         const refusal = chemistryRefusalOf(error);
         if (refusal) console.warn(refusal.detail);
-        const message = refusal
+        const message = error instanceof LabelEditWriteRefusal ? error.message : refusal
           ? refusalSentence(recognized ? RECOGNITION_REFUSED : PLUGIN_CHANGE_REFUSED, refusal.reason)
           : `Could not insert the proposal: ${describePatchFailure(error)}`;
         setStatus(message);
@@ -14557,7 +14586,10 @@ export function MainWindow({
       // The last pending run reports warnings from all committed writes in this queue.
       const writeWarningStatuses = queued?.writeWarningStatuses ?? [];
       const superseded = () => !mountedRef.current || pending.size > 1;
-      const failedStatus = (message: string) => [...writeWarningStatuses, `Plugin command failed: ${message}`].join(" ");
+      // A write refused because the user is typing an atom label names its plugin and what to do already.
+      // It is told apart by its typed fields (`isLabelEditWriteRefusal`), never by its text.
+      const failedStatus = (message: string, labelRefusal: boolean) => [...writeWarningStatuses,
+        labelRefusal ? message : `Plugin command failed: ${message}`].join(" ");
       const run = previous
         .catch(() => undefined)
         .then(async () => {
@@ -14582,7 +14614,7 @@ export function MainWindow({
           if (superseded() || signal?.aborted) return;
           const failure = pluginCommandFailure(result);
           if (failure) {
-            setStatus(failedStatus(failure));
+            setStatus(failedStatus(failure, isLabelEditWriteRefusal((result as { error?: unknown }).error)));
             if (analyzerOwned && owner) showAnalyzerNotice(owner.id, owner.name, failure);
           } else {
             // A run that went through supersedes whatever this analyzer refused earlier.
@@ -14597,7 +14629,7 @@ export function MainWindow({
         .catch((error: unknown) => {
           if (superseded() || signal?.aborted) return;
           const message = error instanceof Error ? error.message : String(error);
-          setStatus(failedStatus(message));
+          setStatus(failedStatus(message, isLabelEditWriteRefusal(error)));
           if (analyzerOwned && owner) showAnalyzerNotice(owner.id, owner.name, message);
         });
       let tracked: Promise<void>;
