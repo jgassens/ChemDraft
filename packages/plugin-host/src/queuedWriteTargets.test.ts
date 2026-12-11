@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { applyPatch, createEmptyDocument, type ChemDraftDocument, type TextObject } from "@chemdraft/chem-core";
-import { createHeldGestureLedger, queuedWriteChangedTargetIds, queuedWriteTargetChangedMessage, queuedWriteTargetIds } from "./queuedWriteTargets";
+import { createUserEditLog, queuedWriteChangedTargetIds, queuedWriteTargetChangedMessage, queuedWriteTargetIds, queuedWriteUnbasedMessage }
+  from "./queuedWriteTargets";
 
 const text = (id: string, x: number): TextObject => ({ id, type: "text", x, y: 10, width: 40, height: 12, rotation: 0,
   style: {}, text: id, spans: [] });
@@ -27,82 +28,115 @@ describe("queuedWriteTargetIds", () => {
   });
 });
 
-describe("createHeldGestureLedger", () => {
-  it("passes when the gesture left the targets unchanged, even as new object instances", () => {
-    const ledger = createHeldGestureLedger();
+describe("createUserEditLog", () => {
+  it("passes a write when the user's edit left its targets unchanged, even as new object instances", () => {
+    const log = createUserEditLog();
     const start = documentWith(text("a", 0), text("b", 50));
-    const record = ledger.hold([start]);
-    ledger.release(structuredClone(start));
-    expect(ledger.changedTarget(record, start, ["a", "b"])).toBeUndefined();
+    const base = log.base("tab");
+    log.record("tab", start, structuredClone(start));
+    expect(log.refusal("tab", base, ["a", "b"], start)).toBeUndefined();
   });
 
-  it("names a target the gesture changed, and ignores changes to objects it does not target", () => {
-    const ledger = createHeldGestureLedger();
+  it("names a target an edit after the base changed, and ignores changes to objects the write does not target", () => {
+    const log = createUserEditLog();
     const start = documentWith(text("a", 0), text("b", 50));
-    const record = ledger.hold([start]);
-    ledger.release(applyPatch(start, { op: "moveObject", objectId: "b", x: 90, y: 10 }));
-    expect(ledger.changedTarget(record, undefined, ["a"])).toBeUndefined();
-    expect(ledger.changedTarget(record, undefined, ["a", "b"])).toBe("b");
+    const base = log.base("tab");
+    const moved = applyPatch(start, { op: "moveObject", objectId: "b", x: 90, y: 10 });
+    log.record("tab", start, moved);
+    expect(log.refusal("tab", base, ["a"], moved)).toBeUndefined();
+    expect(log.refusal("tab", base, ["a", "b"], moved)).toBe(queuedWriteTargetChangedMessage("b", moved));
   });
 
-  it("names a target the gesture removed or added", () => {
+  it("names a target an edit removed or added", () => {
     const start = documentWith(text("a", 0));
     const removed = applyPatch(start, { op: "removeObject", objectId: "a" });
-    const removing = createHeldGestureLedger();
-    const first = removing.hold([start]);
-    removing.release(removed);
-    expect(removing.changedTarget(first, removed, ["a"])).toBe("a");
-    const adding = createHeldGestureLedger();
-    const second = adding.hold([removed]);
-    adding.release(start);
-    expect(adding.changedTarget(second, start, ["a"])).toBe("a");
+    const log = createUserEditLog();
+    const first = log.base("tab");
+    log.record("tab", start, removed);
+    expect(log.refusal("tab", first, ["a"], removed)).toContain("\"a\" changed");
+    const second = log.base("tab");
+    log.record("tab", removed, start);
+    expect(log.refusal("tab", second, ["a"], start)).toContain("\"a\" changed");
   });
 
-  it("refuses when the gesture changed the target although the preview the write saw matches the commit", () => {
-    // A drag that previews into the live document: a write queued now sees the final preview, and the
-    // release commits that same object. Only the gesture's start document shows the change.
-    const ledger = createHeldGestureLedger();
+  it("names an object an edit moved to another page under the same id", () => {
     const start = documentWith(text("a", 0));
-    const committed = structuredClone(applyPatch(start, { op: "moveObject", objectId: "a", x: 80, y: 10 }));
-    const record = ledger.hold([start]);
-    ledger.release(committed);
-    expect(ledger.changedTarget(record, committed, ["a"])).toBe("a");
+    const twoPages = { ...start, pages: [...start.pages, { ...start.pages[0]!, id: "second", objects: [] }] };
+    const moved = { ...twoPages, pages: [{ ...twoPages.pages[0]!, objects: [] }, { ...twoPages.pages[1]!, objects: twoPages.pages[0]!.objects }] };
+    const log = createUserEditLog();
+    const base = log.base("tab");
+    log.record("tab", twoPages, moved);
+    expect(log.refusal("tab", base, ["a"])).toBe(queuedWriteTargetChangedMessage("a"));
   });
 
-  it("passes after a gesture cancelled back to its start", () => {
-    const ledger = createHeldGestureLedger();
+  it("does not count edits logged before the base: a write that read the edited document lands", () => {
+    const log = createUserEditLog();
     const start = documentWith(text("a", 0));
-    const record = ledger.hold([start]);
-    ledger.release(start);
-    expect(ledger.changedTarget(record, start, ["a"])).toBeUndefined();
-  });
-
-  it("does not count a write that landed earlier through the queue as the gesture's change", () => {
-    const ledger = createHeldGestureLedger();
-    const start = documentWith(text("a", 0), text("note", 50));
-    const first = ledger.hold([start]);
-    const second = ledger.hold([start]);
-    expect(second).toBe(first);
-    const committed = applyPatch(start, { op: "moveObject", objectId: "a", x: 80, y: 10 });
-    ledger.release(committed);
-    const afterFirstWrite = applyPatch(committed, { op: "moveObject", objectId: "note", x: 90, y: 10 });
-    expect(ledger.changedTarget(first, committed, ["note"])).toBeUndefined();
-    expect(ledger.changedTarget(second, afterFirstWrite, ["note"])).toBeUndefined();
-    expect(ledger.changedTarget(second, afterFirstWrite, ["a"])).toBe("a");
-  });
-
-  it("ends a hold whose release was not seen where the write is checked, and starts a new hold after it", () => {
-    const ledger = createHeldGestureLedger();
-    const start = documentWith(text("a", 0));
-    const record = ledger.hold([start]);
     const moved = applyPatch(start, { op: "moveObject", objectId: "a", x: 80, y: 10 });
-    expect(ledger.changedTarget(record, moved, ["a"])).toBe("a");
-    // The next gesture, even from the same start document, is a new hold with its own end.
-    const next = ledger.hold([start]);
-    expect(next).not.toBe(record);
-    ledger.release(start);
-    expect(ledger.changedTarget(next, start, ["a"])).toBeUndefined();
-    expect(ledger.changedTarget(record, start, ["a"])).toBe("a");
+    log.record("tab", start, moved);
+    expect(log.refusal("tab", log.base("tab"), ["a"], moved)).toBeUndefined();
+  });
+
+  it("refuses nothing when no edit was logged after the base (a drag cancelled back to its start records no entry)", () => {
+    const log = createUserEditLog();
+    const base = log.base("tab");
+    expect(log.refusal("tab", base, () => { throw new Error("targets are read only when an edit was logged since"); })).toBeUndefined();
+  });
+
+  it("does not log writes: two writes based before one edit both land on an object the edit left alone", () => {
+    const log = createUserEditLog();
+    const start = documentWith(text("a", 0), text("note", 50));
+    const first = log.base("tab");
+    const second = log.base("tab");
+    log.record("tab", start, applyPatch(start, { op: "moveObject", objectId: "a", x: 80, y: 10 }));
+    expect(log.refusal("tab", first, ["note"])).toBeUndefined();
+    expect(log.refusal("tab", second, ["note"])).toBeUndefined();
+    expect(log.refusal("tab", second, ["a"])).toBe(queuedWriteTargetChangedMessage("a"));
+  });
+
+  it("checks each tab against its own log only", () => {
+    const log = createUserEditLog();
+    const start = documentWith(text("a", 0));
+    const inA = log.base("A");
+    const inB = log.base("B");
+    log.record("A", start, applyPatch(start, { op: "moveObject", objectId: "a", x: 80, y: 10 }));
+    expect(log.refusal("B", inB, ["a"])).toBeUndefined();
+    expect(log.refusal("A", inA, ["a"])).toBe(queuedWriteTargetChangedMessage("a"));
+  });
+
+  it("refuses a write with no base, a base from another tab, or a base the tab's log never reached", () => {
+    const log = createUserEditLog();
+    const start = documentWith(text("a", 0));
+    expect(log.refusal("A", undefined, ["a"])).toBe(queuedWriteUnbasedMessage());
+    expect(log.refusal("A", log.base("B"), ["a"])).toBe(queuedWriteUnbasedMessage());
+    log.record("A", start, applyPatch(start, { op: "moveObject", objectId: "a", x: 80, y: 10 }));
+    const base = log.base("A");
+    log.forget("A");
+    expect(log.refusal("A", base, [])).toBe(queuedWriteUnbasedMessage());
+  });
+
+  it("stays bounded: past its limit the oldest edits merge, so an early base is still refused, never passed", () => {
+    const log = createUserEditLog();
+    let document = documentWith(text("a", 0), ...Array.from({ length: 100 }, (_, index) => text(`n${index}`, index)));
+    const early = log.base("tab");
+    document = (() => {
+      const next = applyPatch(document, { op: "moveObject", objectId: "a", x: 80, y: 10 });
+      log.record("tab", document, next);
+      return next;
+    })();
+    const afterFirst = log.base("tab");
+    for (let index = 0; index < 100; index += 1) {
+      const next = applyPatch(document, { op: "moveObject", objectId: `n${index}`, x: 500, y: 10 });
+      log.record("tab", document, next);
+      document = next;
+    }
+    expect(log.refusal("tab", early, ["a"])).toBe(queuedWriteTargetChangedMessage("a"));
+    expect(log.refusal("tab", early, ["n99"])).toBe(queuedWriteTargetChangedMessage("n99"));
+    expect(log.refusal("tab", log.base("tab"), ["a", "n0", "n99"])).toBeUndefined();
+    expect(log.refusal("tab", afterFirst, ["n0"])).toBe(queuedWriteTargetChangedMessage("n0"));
+    // The first edit merged with later ones: a base taken after it is now also checked against it (a
+    // refusal more, never a write landing over an edit).
+    expect(log.refusal("tab", afterFirst, ["a"])).toBe(queuedWriteTargetChangedMessage("a"));
   });
 });
 

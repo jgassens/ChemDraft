@@ -13,8 +13,9 @@ import { sessionDriver, type SessionHost } from "./testSupport/sessionDrivers";
 import { withSessionHost, expectHeld, expectHistory, readState } from "./testSupport/sessionAssertions";
 
 vi.mock("./rdkitWasmLoader", () => ({ registerRdkitWasmLoader: vi.fn() }));
-// The runtime, an in-test MCP engine for assistant tool sessions (jsdom has no native session host), and a
-// hold on the shared request verifier, so a test can keep a write verifying across a gesture.
+// The runtime, an in-test MCP engine for assistant tool sessions (jsdom has no native session host), and
+// holds on the request verifier and the legacy assistant verifier, so a test can keep a write verifying
+// across a gesture (and, for the legacy one, hold each call's verification on its own).
 const captured = vi.hoisted(() => {
   const listeners = new Map<string, (message: McpBridgeRequest) => void>();
   const responses = new Map<string, (response: McpBridgeResponse) => void>();
@@ -31,7 +32,8 @@ const captured = vi.hoisted(() => {
     status: async () => ({ listening: true, sessionCount: listeners.size })
   };
   return { runtime: undefined as DesktopPluginRuntime | undefined, engine, listeners, responses,
-    verify: { started: 0, hold: undefined as Promise<void> | undefined } };
+    verify: { started: 0, hold: undefined as Promise<void> | undefined },
+    legacyVerify: { started: 0, holds: [] as Promise<void>[] } };
 });
 vi.mock("./plugins/createPluginRuntime", async original => {
   const actual = await original<typeof import("./plugins/createPluginRuntime")>();
@@ -47,6 +49,15 @@ vi.mock("./plugins/requestWrites/normalizedWrite", async original => {
     await captured.verify.hold;
     return actual.verifyDesktopRequestWrite(...args);
   }) satisfies typeof actual.verifyDesktopRequestWrite };
+});
+vi.mock("./assistant/normalizedWrite", async original => {
+  const actual = await original<typeof import("./assistant/normalizedWrite")>();
+  return { ...actual, verifyNormalizedAssistantWrite: (async (...args) => {
+    const hold = captured.legacyVerify.holds.shift();
+    captured.legacyVerify.started += 1;
+    await hold;
+    return actual.verifyNormalizedAssistantWrite(...args);
+  }) satisfies typeof actual.verifyNormalizedAssistantWrite };
 });
 
 const PLUGIN_NAME = "Held Drag Writer";
@@ -507,6 +518,60 @@ describe("request-bound writes queued during a held gesture", () => {
       expect(noteIn(stacks.past[0]!)).toMatchObject({ x: 600, y: 900 });
     });
   });
+
+  // r3 finding 2: a commit to a parked tab is checked exactly as one to the showing tab.
+  it("curved-arrow handle drag on tab A, then a switch to tab B: the request write to A is refused in the parked tab", async () => {
+    const driver = sessionDriver("mechanism-handle");
+    await withSessionHost({ document: arrowWithNote(), platform: "macos", tool: driver.tool }, async host => {
+      const doc0 = readState(host).document;
+      const original = objectIn(doc0, "mechanism-arrow");
+      expect(host.activeTabId()).toBe("initial");
+      const request = await startRequest();
+      const gesture = await driver.begin(host, { tabId: "initial" });
+      let released = false;
+      const hold = deferred<void>();
+      const verified = captured.verify.started;
+      captured.verify.hold = hold.promise;
+      let tabB: ReturnType<typeof readState> | undefined;
+      try {
+        // Verification starts during the drag and is held until tab B shows.
+        await act(async () => { request.write({ op: "updateObject", objectId: original.id, changes: { controlPoints: original.controlPoints } }); });
+        await drain(() => captured.verify.started > verified);
+        await gesture.release();
+        released = true;
+        await host.keyUp("Shift");
+        await host.command("document.new");
+        expect(host.activeTabId()).not.toBe("initial");
+        tabB = readState(host);
+        expect(request.result()).toBeUndefined();
+        await act(async () => { hold.resolve(); });
+        await settleRequest(request);
+      } finally {
+        captured.verify.hold = undefined;
+        hold.resolve();
+        if (!released) {
+          try { await gesture.release(); } catch { await gesture.cancel(); }
+        }
+      }
+      const result = request.result()!;
+      expect(result.ok).toBe(false);
+      const error = (result as Extract<PluginRequestResult<unknown>, { ok: false }>).error;
+      expect(error.code).toBe("stale");
+      expect(error.message).toContain(`"${original.id}"`);
+      expect(error.message).toContain("changed while this write waited");
+      // Tab B is as it opened; tab A keeps the drag as its one Undo entry.
+      expect(readState(host).document).toEqual(tabB!.document);
+      await expectHistory(host, { past: 0, future: 0 });
+      await host.command("document.previousTab");
+      expect(host.activeTabId()).toBe("initial");
+      const kept = host.document();
+      expect(objectIn(kept, "mechanism-arrow").controlPoints[0]).toEqual({ x: 316, y: 310 });
+      const { stacks } = await expectHistory(host, { past: 1, future: 0,
+        undo: ["Undid last document change"], redo: ["Redid document change"] });
+      expect(stacks.past).toEqual([doc0]);
+      expect(host.document()).toEqual(kept);
+    });
+  });
 });
 
 // The ChemDraft assistant's own tools (`assistant.callTool`, the legacy assistant transaction). The write
@@ -591,6 +656,120 @@ describe("assistant tool writes queued during a held curved-arrow handle drag", 
       const { stacks } = await expectHistory(host, { past: 1, future: 0,
         undo: ["Undid last document change"], redo: ["Redid document change"] });
       expect(stacks.past).toEqual([doc0]);
+      expect(host.document()).toEqual(kept);
+    });
+  });
+
+  // r3 finding 1: the tool call began during the drag, and its verification outlasts it, so the write
+  // reaches the gate with no gesture held. It is based on the document as the call began.
+  it("legacy assistant tool whose verification outlasts the drag: refused at its commit; the drag stays one Undo step", async () => {
+    const driver = sessionDriver("mechanism-handle");
+    await withSessionHost({ document: arrowWithNote(), platform: "macos", tool: driver.tool }, async host => {
+      const doc0 = readState(host).document;
+      const original = objectIn(doc0, "mechanism-arrow");
+      const hold = deferred<void>();
+      const run = await startAssistant(context => context.assistant!.callTool({ name: "style_objects",
+        input: { objectIds: [original.id], style: { color: "#123456" } } }));
+      const gesture = await driver.begin(host, { tabId: "initial" });
+      let released = false;
+      const verified = captured.legacyVerify.started;
+      captured.legacyVerify.holds = [hold.promise];
+      try {
+        await act(async () => { run.go(); });
+        await drain(() => captured.legacyVerify.started > verified);
+        await gesture.release();
+        released = true;
+        await host.keyUp("Shift");
+        for (let round = 0; round < 10; round += 1) await act(async () => { await Promise.resolve(); });
+        // Still verifying: nothing reached the gate during the drag.
+        expect(run.outcome()).toBeUndefined();
+        await act(async () => { hold.resolve(); });
+        await act(async () => { await run.invocation.catch(() => undefined); });
+      } finally {
+        captured.legacyVerify.holds = [];
+        hold.resolve();
+        if (!released) {
+          try { await gesture.release(); } catch { await gesture.cancel(); }
+        }
+      }
+      const reported = JSON.stringify(run.outcome());
+      expect(reported).toContain(`\\"${original.id}\\"`);
+      expect(reported).toContain("changed while this write waited");
+
+      const kept = host.document();
+      const arrow = objectIn(kept, "mechanism-arrow");
+      expect(arrow.controlPoints[0]).toEqual({ x: 316, y: 310 });
+      expect(arrow.style).toEqual(original.style);
+      const { stacks } = await expectHistory(host, { past: 1, future: 0,
+        undo: ["Undid last document change"], redo: ["Redid document change"] });
+      expect(stacks.past).toEqual([doc0]);
+      expect(host.document()).toEqual(kept);
+    });
+  });
+
+  // r3 finding 3: writes in flight together on one tab are each judged by their own base, never by what
+  // another write was based on or waited behind.
+  it("overlapping tool calls on one tab: the one begun during the drag is refused, the one begun after it lands", async () => {
+    const driver = sessionDriver("mechanism-handle");
+    await withSessionHost({ document: arrowWithNote(), platform: "macos", tool: driver.tool }, async host => {
+      const doc0 = readState(host).document;
+      const original = objectIn(doc0, "mechanism-arrow");
+      const holds = [deferred<void>(), deferred<void>()] as const;
+      const afterRelease = deferred<void>();
+      const restyle = (context: PluginCommandContext, color: string) => context.assistant!.callTool({ name: "style_objects",
+        input: { objectIds: [original.id], style: { color } } }).then(result => ({ result }),
+        (error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }));
+      const run = await startAssistant(async context => {
+        const during = restyle(context, "#123456");
+        await afterRelease.promise;
+        const after = restyle(context, "#654321");
+        return { during: await during, after: await after };
+      });
+      const gesture = await driver.begin(host, { tabId: "initial" });
+      let released = false;
+      const verified = captured.legacyVerify.started;
+      captured.legacyVerify.holds = holds.map(hold => hold.promise);
+      try {
+        await act(async () => { run.go(); });
+        await drain(() => captured.legacyVerify.started > verified);
+        await gesture.release();
+        released = true;
+        await host.keyUp("Shift");
+        // The second call begins after the drag committed; both are now verifying on the same tab.
+        await act(async () => { afterRelease.resolve(); });
+        await drain(() => captured.legacyVerify.started > verified + 1);
+        expect(run.outcome()).toBeUndefined();
+        // The first commits while the second is still in flight, then the second.
+        await act(async () => { holds[0].resolve(); });
+        for (let round = 0; round < 10; round += 1) await act(async () => { await Promise.resolve(); });
+        expect(objectIn(host.document(), "mechanism-arrow").style).toEqual(original.style);
+        await act(async () => { holds[1].resolve(); });
+        await act(async () => { await run.invocation.catch(() => undefined); });
+      } finally {
+        captured.legacyVerify.holds = [];
+        for (const hold of holds) hold.resolve();
+        afterRelease.resolve();
+        if (!released) {
+          try { await gesture.release(); } catch { await gesture.cancel(); }
+        }
+      }
+      const outcome = run.outcome() as { during: unknown; after: unknown };
+      const during = JSON.stringify(outcome.during);
+      expect(during).toContain(`\\"${original.id}\\"`);
+      expect(during).toContain("changed while this write waited");
+      expect(JSON.stringify(outcome.after)).not.toContain("changed while");
+      expect(outcome.after).not.toHaveProperty("error");
+
+      const kept = host.document();
+      const arrow = objectIn(kept, "mechanism-arrow");
+      expect(arrow.controlPoints[0]).toEqual({ x: 316, y: 310 });
+      expect(arrow.style).toMatchObject({ color: "#654321" });
+      // The drag, then the assistant's entry with the second call's write.
+      const { stacks } = await expectHistory(host, { past: 2, future: 0 });
+      expect(stacks.past[1]).toEqual(doc0);
+      const afterDrag = objectIn(stacks.past[0]!, "mechanism-arrow");
+      expect(afterDrag.controlPoints[0]).toEqual({ x: 316, y: 310 });
+      expect(afterDrag.style).toEqual(original.style);
       expect(host.document()).toEqual(kept);
     });
   });

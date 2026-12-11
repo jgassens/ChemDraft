@@ -2,12 +2,18 @@ import type { ChemDraftDocument, DocumentObject, DocumentPatch } from "@chemdraf
 import { sameDocumentValue } from "./documentValue";
 
 /**
- * A plugin write that arrives while a canvas gesture is held waits in the host's write gate and runs
- * after the gesture commits. Its patch was built from a document the plugin read before that commit,
- * and an update carries whole replacement fields (an arrow's `controlPoints`, a molecule's `atoms`), so
- * landing it over the commit would silently undo what the user just did. The host records the held
- * gesture as the write is queued and refuses the write when an object it acts on is one the gesture
- * changed. Writes whose targets the gesture left alone still land.
+ * A write (a plugin patch, a request or assistant write, undo and redo, a paste) lands as its own change on
+ * top of what the user has done, but it was built from the document it read earlier, and an update carries
+ * whole replacement fields (an arrow's `controlPoints`, a molecule's `atoms`). Landing it over an edit the
+ * user committed since it read would silently undo that edit; a write that arrives while a drag is held
+ * waits for the drag to commit, so this is above all the drag.
+ *
+ * So every tab keeps a log of the user's own committed edits (each finished gesture or direct edit that
+ * records an Undo entry), each with the objects it changed, and every write carries the version of that log
+ * it was based on: the log as it stood when the write read the document it was built from. At its commit, a
+ * write is refused whole when an edit logged after its base changed an object the write acts on. Writes are
+ * not logged, so two writes to one object both land; a drag cancelled back to its start commits no entry, so
+ * it refuses nothing. A write with no base is refused: it cannot be checked.
  */
 
 /** The existing objects `patch` acts on: every update, move, reorder and removal. Insertions are not targets. */
@@ -25,92 +31,114 @@ export function queuedWriteTargetIds(patch: DocumentPatch): string[] {
   return [...ids];
 }
 
-/**
- * The existing objects a commit from `before` to `after` acts on: every object of `before` that `after`
- * changes, moves to another page or removes. For a write whose patch the host does not see (a request or
- * shared-assistant commit), this is its target set; insertions are not targets.
- */
-export function queuedWriteChangedTargetIds(before: ChemDraftDocument, after: ChemDraftDocument): string[] {
-  const ids: string[] = [];
+/** Objects by page and id; an id may be reused on another page. */
+function placedObjects(document: ChemDraftDocument): Map<string, DocumentObject> {
+  const placed = new Map<string, DocumentObject>();
+  for (const page of document.pages) for (const object of page.objects) placed.set(`${page.id}\n${object.id}`, object);
+  return placed;
+}
+
+/** Ids of the objects of `before` that `after` changes, moves to another page or removes, then (with
+ *  `inserted`) of the objects `after` adds. */
+function changedObjectIds(before: ChemDraftDocument, after: ChemDraftDocument, inserted: boolean): Set<string> {
+  const remaining = placedObjects(after);
+  const ids = new Set<string>();
   for (const page of before.pages) {
     for (const object of page.objects) {
-      const now = locate(after, object.id);
-      if (now?.pageId !== page.id || (now.object !== object && !sameDocumentValue(now.object, object))) ids.push(object.id);
+      const key = `${page.id}\n${object.id}`;
+      const now = remaining.get(key);
+      remaining.delete(key);
+      if (!now || (now !== object && !sameDocumentValue(now, object))) ids.add(object.id);
     }
   }
+  if (inserted) for (const object of remaining.values()) ids.add(object.id);
   return ids;
 }
 
-function locate(document: ChemDraftDocument | undefined, objectId: string): { pageId: string; object: DocumentObject } | undefined {
+/**
+ * The existing objects a commit from `before` to `after` acts on: every object of `before` that `after`
+ * changes, moves to another page or removes. For a write whose patch the host does not see (a request,
+ * assistant, undo or paste commit), this is its target set; insertions are not targets.
+ */
+export function queuedWriteChangedTargetIds(before: ChemDraftDocument, after: ChemDraftDocument): string[] {
+  return [...changedObjectIds(before, after, false)];
+}
+
+/** The version of one tab's document a write was based on: how many of the user's edits that tab had logged
+ *  when the write read the document it was built from. */
+export interface DocumentWriteBase {
+  readonly tabId: string;
+  readonly version: number;
+}
+
+/** Each tab's log of the user's own committed edits, and the one check every write meets at its commit. */
+export interface UserEditLog {
+  /** The base of a write that reads `tabId`'s document now. */
+  base(tabId: string): DocumentWriteBase;
+  /** The user committed an edit on `tabId` that recorded an Undo entry from `before` to `after`: logs the
+   *  objects it changed, moved, removed or added. */
+  record(tabId: string, before: ChemDraftDocument, after: ChemDraftDocument): void;
+  /** The commit check of a write to `tabId` based on `base` that acts on `targets` (read only when an edit
+   *  was logged after the base). Returns the refusal, naming the object, or `undefined` when the write may
+   *  land. A write with no base, or a base from another tab, is refused. `current` names the object's type. */
+  refusal(tabId: string, base: DocumentWriteBase | undefined, targets: readonly string[] | (() => readonly string[]),
+    current?: ChemDraftDocument): string | undefined;
+  /** The tab closed. */
+  forget(tabId: string): void;
+}
+
+/** Past this many logged edits per tab, the two oldest merge into one: a write based between them is then
+ *  checked against both (refused more often, never less), and the log stays bounded by the tab's ids. */
+const USER_EDIT_LOG_LIMIT = 64;
+
+export function createUserEditLog(): UserEditLog {
+  const tabs = new Map<string, { version: number; edits: { version: number; changed: ReadonlySet<string> }[] }>();
+  const log = (tabId: string) => {
+    let entry = tabs.get(tabId);
+    if (!entry) tabs.set(tabId, entry = { version: 0, edits: [] });
+    return entry;
+  };
+  return {
+    base: tabId => ({ tabId, version: log(tabId).version }),
+    record(tabId, before, after) {
+      const changed = changedObjectIds(before, after, true);
+      const entry = log(tabId);
+      entry.version += 1;
+      if (changed.size === 0) return;
+      entry.edits.push({ version: entry.version, changed });
+      if (entry.edits.length > USER_EDIT_LOG_LIMIT) {
+        const [oldest, next] = entry.edits.splice(0, 2) as [typeof entry.edits[number], typeof entry.edits[number]];
+        entry.edits.unshift({ version: next.version, changed: new Set([...oldest.changed, ...next.changed]) });
+      }
+    },
+    refusal(tabId, base, targets, current) {
+      const entry = tabs.get(tabId);
+      if (!base || base.tabId !== tabId || base.version > (entry?.version ?? 0)) return queuedWriteUnbasedMessage();
+      const later = entry?.edits.filter(edit => edit.version > base.version) ?? [];
+      if (later.length === 0) return undefined;
+      const changed = (typeof targets === "function" ? targets() : targets).find(id => later.some(edit => edit.changed.has(id)));
+      return changed === undefined ? undefined : queuedWriteTargetChangedMessage(changed, current);
+    },
+    forget: tabId => { tabs.delete(tabId); }
+  };
+}
+
+function objectType(document: ChemDraftDocument | undefined, objectId: string): string | undefined {
   for (const page of document?.pages ?? []) {
     const object = page.objects.find(candidate => candidate.id === objectId);
-    if (object) return { pageId: page.id, object };
+    if (object) return object.type;
   }
   return undefined;
 }
 
-/**
- * A held gesture that writes waited behind or were prepared during. `bases` are the documents such a
- * write may have been built from: each held gesture's start document (the last committed state; during a
- * gesture that previews into the live document, the live document is already the preview), or the live
- * document when no gesture keeps one. `ended` is the document the gesture left, recorded as it ended and
- * before any write queued behind it lands.
- */
-export interface HeldGestureRecord {
-  readonly bases: ChemDraftDocument[];
-  ended?: { readonly document: ChemDraftDocument | undefined };
-}
-
-/**
- * Tracks the held gesture. A write refused over a gesture is one that targets an object THE GESTURE
- * changed: the object differs between the gesture's start and the document the gesture left. A drag
- * cancelled back to its start changes nothing, and a write that landed earlier through the queue is not
- * the gesture's change, so neither refuses a later write.
- */
-export interface HeldGestureLedger {
-  /** While a gesture is held: the record of this hold, with `bases` added. Every write recorded during one
-   *  hold shares its record, so all of them compare against the same end. */
-  hold(bases: readonly ChemDraftDocument[]): HeldGestureRecord;
-  /** The hold ended; `current` is the document the gesture left. Nothing happens when nothing is held. */
-  release(current: ChemDraftDocument | undefined): void;
-  /** The first of `objectIds` the gesture of `record` changed (by content or page), or `undefined`. A
-   *  record whose end was not seen ends now, at `current`. */
-  changedTarget(record: HeldGestureRecord, current: ChemDraftDocument | undefined, objectIds: readonly string[]): string | undefined;
-}
-
-export function createHeldGestureLedger(): HeldGestureLedger {
-  let open: HeldGestureRecord | undefined;
-  const release = (current: ChemDraftDocument | undefined) => {
-    if (!open) return;
-    open.ended = { document: current };
-    open = undefined;
-  };
-  return {
-    hold(bases) {
-      open ??= { bases: [] };
-      for (const base of bases) if (!open.bases.includes(base)) open.bases.push(base);
-      return open;
-    },
-    release,
-    changedTarget(record, current, objectIds) {
-      if (!record.ended) {
-        if (record === open) release(current);
-        else record.ended = { document: current };
-      }
-      const after = record.ended!.document;
-      return objectIds.find(objectId => record.bases.some(base => {
-        const before = locate(base, objectId);
-        const now = locate(after, objectId);
-        return before?.pageId !== now?.pageId ||
-          (before !== undefined && now !== undefined && before.object !== now.object && !sameDocumentValue(before.object, now.object));
-      }));
-    }
-  };
-}
-
-/** The refusal a queued write gets when an object it targets changed while it waited. Names the object. */
+/** The refusal a write gets when an object it targets changed while it waited. Names the object. */
 export function queuedWriteTargetChangedMessage(objectId: string, current?: ChemDraftDocument): string {
-  const type = locate(current, objectId)?.object.type;
+  const type = objectType(current, objectId);
   const subject = type ? `The ${type} object "${objectId}"` : `The object "${objectId}"`;
   return `${subject} changed while this write waited for the current edit to finish; nothing was written. Run the command again.`;
+}
+
+/** The refusal a write gets when it reaches its commit without the document version it was based on. */
+export function queuedWriteUnbasedMessage(): string {
+  return "This write did not say which version of the drawing it was based on, so it could not be checked; nothing was written.";
 }
