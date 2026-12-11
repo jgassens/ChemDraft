@@ -4,6 +4,7 @@ import { readOutsideMolfileGraph } from "./api";
 import { OutsideReaderError } from "./issues";
 import { readOutsideMolText } from "./read";
 import type { OutsideMolRecord, OutsideReadResult, ReaderIssue } from "./result";
+import { issueField } from "./v2000Columns";
 import {
   emptyV2000PropertyValues,
   locateOutsideV2000Counts,
@@ -71,12 +72,37 @@ const read = (text: string, depth = false) => readOutsideMolText(text, { hasDept
 const refusedWith = (text: string, depth = false) => refusal(read(text, depth));
 const graphOf = (text: string): ParsedMolfileGraph => record(read(text)).graph;
 const codes = (graph: ParsedMolfileGraph) => graph.warnings.map((warning) => warning.code);
-const notFixed = (line: number) => `V2000 line ${line} is not in the fixed-column layout; ChemDraft 1.2.5 reads only that layout.`;
 
-function expectNotFixed(issue: ReaderIssue, line: number): void {
+/** Where each field stands, as refusals name it (1-based columns of the CTfile V2000 table). */
+const PLACES: Record<string, string> = {
+  ...Object.fromEntries([["aaa", 1], ["bbb", 4], ["lll", 7], ["fff", 10], ["ccc", 13], ["sss", 16], ["rrr", 22], ["mmm", 31]]
+    .map(([name, first]) => [`counts ${name}`, `field "${name}" (columns ${first}-${Number(first) + 2})`])),
+  "counts version": 'field "version" (columns 35-39)',
+  "atom x": 'field "x" (columns 1-10)',
+  "atom z": 'field "z" (columns 21-30)',
+  "atom column 31": "column 31",
+  "atom symbol": 'field "symbol" (columns 32-34)',
+  "atom charge": 'field "charge" (columns 37-39)',
+  "atom parity": 'field "parity" (columns 40-42)',
+  "atom nnn": 'field "nnn" (columns 64-66)',
+  ...Object.fromEntries([["first atom", 1], ["second atom", 4], ["type", 7], ["stereo", 10], ["xxx", 13], ["topology", 16], ["reacting center", 19]]
+    .map(([name, first]) => [`bond ${name}`, `field "${name}" (columns ${first}-${Number(first) + 2})`]))
+};
+
+const notFixed = (line: number, place: string) =>
+  `V2000 line ${line} is not in the fixed-column layout at ${place}; ChemDraft 1.2.5 reads only that layout.`;
+
+/**
+ * A refusal of the fixed-column layout naming `line` and the field: `"counts lll"`, `"atom symbol"`,
+ * `"atom column 31"` or `"bond type"`.
+ */
+function expectNotFixed(issue: ReaderIssue, line: number, where: string): void {
+  const place = PLACES[where];
+  if (place === undefined) throw new Error(`no place for ${where}`);
   expect(issue.code).toBe("clipboard.v2000_not_fixed_columns");
-  expect(issue.message).toBe(notFixed(line));
+  expect(issue.message).toBe(notFixed(line, place));
   expect(issue.line).toBe(line);
+  expect(issueField(issue)).toBe(where.replace(/^(?:counts|atom|bond) /, ""));
 }
 
 function ring(size: number): { atoms: string[]; bonds: string[] } {
@@ -91,10 +117,11 @@ describe("locateOutsideV2000Counts", () => {
     expect(locateOutsideV2000Counts(mol(METHANOL_ROWS).split("\n"))).toMatchObject({ index: 3, atoms: 2, bonds: 1, header: true });
   });
 
-  it("finds a standard tagged headerless counts line, and no short counts line after a leading blank", () => {
+  it("finds a standard tagged headerless counts line, and takes line 4 after a leading blank", () => {
+    // Line 1 is blank, so the counts line stands at line 4: the O row there is no counts line.
     const short = ["", "  2  1", atom(0, 0, "C"), atom(1, 0, "O"), bond(1, 2), "M  END"];
-    expect(locateOutsideV2000Counts(short)).toBeUndefined();
-    expectNotFixed(refusedWith(short.join("\n")), 4);
+    expect(locateOutsideV2000Counts(short)).toMatchObject({ index: 3, issue: { code: "clipboard.v2000_not_fixed_columns", line: 4 } });
+    expectNotFixed(refusedWith(short.join("\n")), 4, "counts aaa");
     const tagged = [counts(1, 0), atom(0, 0, "C"), "M  END"];
     expect(locateOutsideV2000Counts(tagged)).toMatchObject({ index: 0, atoms: 1, bonds: 0 });
   });
@@ -115,6 +142,7 @@ describe("locateOutsideV2000Counts", () => {
     expect(issue.code).toBe("clipboard.v2000_counts_unreadable");
     expect(issue.message).toBe('V2000 counts line (line 4, "  x  y  0  0  0  0  0  0  0  0999 V2000") has no readable atom and bond counts: ' +
       "they must be two integers of at most three digits each.");
+    expect(issueField(issue)).toBe("aaa");
   });
 
   it("refuses zero atoms followed by atom records, keeping leading whitespace in the quote", () => {
@@ -132,7 +160,7 @@ describe("locateOutsideV2000Counts", () => {
   it("refuses an undeclared atom and an undeclared bond after the declared rows", () => {
     const atomIssue = refusedWith(mol([counts(1, 0), atom(0, 0, "C"), atom(1.5, 0, "O"), "M  END"]));
     expect(atomIssue.code).toBe("clipboard.v2000_undeclared_atom");
-    expect(atomIssue.message).toBe(`V2000 counts line (line 4, "${counts(1, 0)}") declares 1 atoms and 0 bonds, ` +
+    expect(atomIssue.message).toBe(`V2000 counts line (line 4, "${counts(1, 0)}") declares 1 atom and 0 bonds, ` +
       "but an undeclared atom record follows them (line 6); refusing to drop it.");
     const bondIssue = refusedWith(mol([counts(2, 0), atom(0, 0, "C"), atom(1.5, 0, "O"), bond(1, 2), "M  END"]));
     expect(bondIssue.code).toBe("clipboard.v2000_undeclared_bond");
@@ -148,14 +176,14 @@ describe("locateOutsideV2000Counts", () => {
     expect(one.message).toBe("MOL paste refused: the counts line declares 1 atom but only 0 atom rows were read.");
   });
 
-  it("refuses a C row, a blank line and an O row under the headerless counts '  1  0', naming line 1", () => {
-    expectNotFixed(refusedWith(["  1  0", atom(0, 0, "C"), "", atom(1.5, 0, "O"), "M  END"].join("\n")), 1);
+  it("refuses a C row, a blank line and an O row under the headerless counts '  1  0', naming line 1 and its version", () => {
+    expectNotFixed(refusedWith(["  1  0", atom(0, 0, "C"), "", atom(1.5, 0, "O"), "M  END"].join("\n")), 1, "counts version");
   });
 
   it("refuses an undeclared O row after a blank line under the standard tagged headerless counts, naming line 4", () => {
     const issue = refusedWith([counts(1, 0), atom(0, 0, "C"), "", atom(1.5, 0, "O"), "M  END"].join("\n"));
     expect(issue.code).toBe("clipboard.v2000_undeclared_atom");
-    expect(issue.message).toBe(`V2000 counts line (line 1, "${counts(1, 0)}") declares 1 atoms and 0 bonds, ` +
+    expect(issue.message).toBe(`V2000 counts line (line 1, "${counts(1, 0)}") declares 1 atom and 0 bonds, ` +
       "but an undeclared atom record follows them (line 4); refusing to drop it.");
     expect(issue.line).toBe(4);
   });
@@ -175,12 +203,12 @@ describe("locateOutsideV2000Counts", () => {
       }
     );
 
-    it.each(["100 100  0  0  0  0", "100 100 V2000", "100 100"])("refuses token counts %j with 100 bonds, naming line 4", (line) => {
-      expectNotFixed(refusedWith(withCounts(line)), 4);
+    it.each(["100 100  0  0  0  0", "100 100 V2000", "100 100"])("refuses token counts %j with 100 bonds, naming line 4 and lll", (line) => {
+      expectNotFixed(refusedWith(withCounts(line)), 4, "counts lll");
     });
 
-    it.each(["100 100  0  0  0  0", "100 100 V2000", "100 100"])("refuses token counts %j with 55 bonds, naming line 4", (line) => {
-      expectNotFixed(refusedWith(withCounts(line, macrocycle.bonds.slice(0, 55))), 4);
+    it.each(["100 100  0  0  0  0", "100 100 V2000", "100 100"])("refuses token counts %j with 55 bonds, naming line 4 and lll", (line) => {
+      expectNotFixed(refusedWith(withCounts(line, macrocycle.bonds.slice(0, 55))), 4, "counts lll");
     });
 
     it("refuses '100100' with 55 bonds as a count mismatch", () => {
@@ -199,23 +227,32 @@ describe("locateOutsideV2000Counts", () => {
 });
 
 describe("readV2000Table framing", () => {
-  it("reads a headerless table with a tab at column 31", () => {
-    const row = "    0.0000".repeat(3) + "\tO    " + "  3  0" + " ".repeat(18) + "  7  0  0";
-    const result = read(["  1  0  0  0  0  0  0  0  0  0999 V2000", row, "M  END"].join("\n"));
-    const mol1 = record(result);
+  it("reads a headerless table with its atom-map number and charge code", () => {
+    const row = "    0.0000".repeat(3) + " O    " + "  3  0" + " ".repeat(18) + "  7  0  0";
+    const mol1 = record(read(["  1  0  0  0  0  0  0  0  0  0999 V2000", row, "M  END"].join("\n")));
     expect(mol1.graph.atoms).toEqual([{ id: "atom_001", element: "O", x: 0, y: 0, formalCharge: 1 }]);
     expect(mol1.atomMaps).toEqual([7]);
     expect(mol1.frame.maps).toBe(true);
   });
 
-  it("refuses a token counts line '1 0 V2000' before a fixed row, naming line 1", () => {
-    const row = atom(0, 0, "O");
-    expectNotFixed(refusedWith(["1 0 V2000", row, "M  END"].join("\n")), 1);
-    expectNotFixed(refusedWith(["1\t0 V2000", row, "M  END"].join("\n")), 1);
+  it("refuses a tab at column 31, naming line 2 and column 31 (it was read before the column validator)", () => {
+    const row = "    0.0000".repeat(3) + "\tO    " + "  3  0" + " ".repeat(18) + "  7  0  0";
+    const issue = refusedWith(["  1  0  0  0  0  0  0  0  0  0999 V2000", row, "M  END"].join("\n"));
+    expectNotFixed(issue, 2, "atom column 31");
+    expect(issue.atom).toBe(1);
   });
 
-  it("refuses a headerless table of loose atoms under a short tagged counts line, naming line 1", () => {
-    expectNotFixed(refusedWith(["  3  0  0  0  0  0  0  0  0999 V2000", "0 0 0 C 0 0 0", "1 0 0 O 0 0 0", "2 0 0 N 0 0 0", "M  END"].join("\n")), 1);
+  it("refuses a token counts line '1 0 V2000' before a fixed row, naming line 1 and aaa", () => {
+    const row = atom(0, 0, "O");
+    expectNotFixed(refusedWith(["1 0 V2000", row, "M  END"].join("\n")), 1, "counts aaa");
+    expectNotFixed(refusedWith(["1\t0 V2000", row, "M  END"].join("\n")), 1, "counts aaa");
+  });
+
+  it("refuses a headerless table of loose atoms under a short tagged counts line, naming line 4, the counts line's place", () => {
+    // Line 1 is not tagged in columns 34-39 and no fixed atom row follows it, so the counts line
+    // stands at line 4; that loose row is refused there.
+    const text = ["  3  0  0  0  0  0  0  0  0999 V2000", "0 0 0 C 0 0 0", "1 0 0 O 0 0 0", "2 0 0 N 0 0 0", "M  END"].join("\n");
+    expectNotFixed(refusedWith(text), 4, "counts aaa");
   });
 
   it("gives the count mismatch, not a locator refusal, for a table cut short by M  END", () => {
@@ -223,6 +260,8 @@ describe("readV2000Table framing", () => {
     const flat = refusedWith(text);
     expect(flat.code).toBe("clipboard.count_mismatch");
     expect(flat.message).toBe("The V2000 counts line declares 3 atoms and 2 bonds, but the paste produced 2 atoms and 0 bonds.");
+    expect(flat.line).toBe(4);
+    expect(issueField(flat)).toBe("aaa");
     expect(refusedWith(text, true).message).toBe(
       "The V2000 counts line declares 3 atoms and 2 bonds, but the connection table contains 2 atoms and 0 bonds."
     );
@@ -301,21 +340,48 @@ describe("depth", () => {
   const loose = (z: string) => mol([counts(1, 0), `    0.0000    0.0000${z} C   0  0  0  0  0  0  0  0  0  0  0  0`, "M  END"]);
 
   it.each([
-    ["missing", mol([counts(1, 0), "0.5 0 C", "M  END"])],
+    ["missing", mol([counts(1, 0), "    0.5000    0.0000", "M  END"])],
     ["blank", loose("          ")],
     ["nonfinite", loose("  Infinity")]
-  ])("refuses %s depth naming atom 1", (reason, text) => {
+  ])("refuses %s depth naming atom 1 and its z field", (reason, text) => {
     const issue = refusedWith(text, true);
     expect(issue.code).toBe("clipboard.atom_depth_invalid");
     expect(issue.prefix).toBe("3D MOL paste refused: ");
     expect(issue.message).toBe(`3D MOL paste refused: atom 1 has ${reason} depth.`);
     expect(issue.desktop).toBe(`atom 1 has ${reason} depth.`);
+    expect(issue.line).toBe(5);
+    expect(issueField(issue)).toBe("z");
+  });
+
+  it("refuses a missing or blank z without depth as invalid coordinates, naming the z field", () => {
+    for (const text of [mol([counts(1, 0), "    0.5000    0.0000", "M  END"]), loose("          ")]) {
+      const issue = refusedWith(text);
+      expect(issue.code).toBe("clipboard.atom_coordinate_invalid");
+      expect(issue.line).toBe(5);
+      expect(issueField(issue)).toBe("z");
+    }
+  });
+
+  it("refuses the loose row '0.5 0 C' by its x field, with or without depth", () => {
+    for (const depth of [false, true]) expectNotFixed(refusedWith(mol([counts(1, 0), "0.5 0 C", "M  END"]), depth), 5, "atom x");
   });
 
   it("refuses an unreadable z without depth", () => {
-    const issue = refusedWith(mol([counts(1, 0), "1.5 0 bad O", "M  END"]));
+    // x and y are readable, so only the z column can refuse the row.
+    const row = "    1.5000    0.0000" + "bad".padStart(10) + atom(1.5, 0, "O").slice(30);
+    const issue = refusedWith(mol([counts(1, 0), row, "M  END"]));
     expect(issue.code).toBe("clipboard.atom_coordinate_invalid");
     expect(issue.message).toBe("V2000 atom 1 has invalid coordinates.");
+    expect(issue.line).toBe(5);
+    expect(issue.atom).toBe(1);
+  });
+
+  it("refuses a z written with an exponent, as x and y are refused", () => {
+    const row = "    1.5000    0.0000" + "1.0e0".padStart(10) + atom(1.5, 0, "O").slice(30);
+    const issue = refusedWith(mol([counts(1, 0), row, "M  END"]));
+    expect(issue.code).toBe("clipboard.atom_coordinate_invalid");
+    expect(issue.line).toBe(5);
+    expect(refusedWith(mol([counts(1, 0), row, "M  END"]), true).code).toBe("clipboard.atom_depth_invalid");
   });
 
   it("asks the depth rule with the finite z values", () => {
@@ -375,12 +441,14 @@ describe("atom fields", () => {
       'MOL paste refused: V2000 atom block: atom 1 field "hhh" has invalid value "x"; it must be an integer.'],
     ["a negative map", replace(base, 60, " -1"), "clipboard.atom_map_invalid", "MOL paste refused: V2000 atom 1 has an invalid atom-map number."],
     ["a map that is no integer", replace(base, 60, "  m"), "clipboard.atom_map_invalid", "MOL paste refused: V2000 atom 1 has an invalid atom-map number."],
-    ["text in column 31", replace(base, 30, "x"), "clipboard.field_invalid",
-      'MOL paste refused: V2000 atom block: atom 1 field "column 31" has invalid value "x"; it must be blank.'],
+    ["text in column 31", replace(base, 30, "x"), "clipboard.v2000_not_fixed_columns", notFixed(5, "column 31")],
     ["an extra column", `${base}  0`, "clipboard.record_unknown",
-      `MOL paste refused: line 5 ("${base}  0") is not a listed V2000 record; the paste was refused rather than dropping it.`],
-    ["a loose row with an extra token, by its x column", "0 0 0 C 0 0 0 0 0 0 0 0 0 0 0 0 0", "clipboard.atom_coordinate_invalid",
-      "V2000 atom 1 has invalid coordinates."]
+      `MOL paste refused: line 5 ("${base}  0") has extra text "0" starting at column 72, past the last column (69) of its V2000 record; ` +
+      "the paste was refused rather than dropping it."],
+    ["a loose row with an extra token, by its x column", "0 0 0 C 0 0 0 0 0 0 0 0 0 0 0 0 0", "clipboard.v2000_not_fixed_columns",
+      notFixed(5, 'field "x" (columns 1-10)')],
+    ["a valence that is no integer", replace(base, 48, "  x"), "clipboard.field_invalid",
+      'MOL paste refused: V2000 atom block: atom 1 field "valence" has invalid value "x"; it must be an integer.']
   ])("refuses %s", (_name, row, code, message) => {
     const issue = refusedWith(one(row));
     expect(issue.code).toBe(code);
@@ -404,14 +472,32 @@ describe("atom fields", () => {
     ]);
   });
 
-  it("warns when parity is set with every coordinate zero, and only then", () => {
+  it("warns when parity is set with every coordinate zero, and names a wedge starting at a placed atom", () => {
     const zero = graphOf(mol([counts(2, 1), atom(0, 0, "C", { parity: 1 }), atom(0, 0, "O"), bond(1, 2), "M  END"]));
     expect(zero.warnings).toEqual([{
       code: "clipboard.atom_parity_ignored",
       message: "V2000 atom 1 has stereo parity 1 with every coordinate zero; parity is ignored on reading, so that stereo assertion is lost."
     }]);
     const wedged = graphOf(mol([counts(2, 1, { ccc: 1 }), atom(0, 0, "C", { parity: 1 }), atom(1.5, 0, "O"), bond(1, 2, 1, 1), "M  END"]));
-    expect(wedged.warnings).toEqual([]);
+    expect(wedged.warnings).toEqual([{
+      code: "clipboard.atom_parity_ignored",
+      message: "V2000 atom 1 has stereo parity 1 and a wedge or hash bond starts at it; parity is ignored on reading, " +
+        "so only the drawn wedge or hash is kept."
+    }]);
+    expect(wedged.bonds[0]!.bondStyle).toBe("wedge");
+  });
+
+  it("warns naming the atom when parity is dropped next to a wedge or hash starting at it", () => {
+    const hashed = graphOf(mol([counts(3, 2, { ccc: 1 }), atom(0, 0, "C"), atom(1.5, 0, "C", { parity: 2 }), atom(3, 0, "O"),
+      bond(1, 2), bond(2, 3, 1, 6), "M  END"]));
+    expect(hashed.warnings).toEqual([{
+      code: "clipboard.atom_parity_ignored",
+      message: "V2000 atom 2 has stereo parity 2 and a wedge or hash bond starts at it; parity is ignored on reading, " +
+        "so only the drawn wedge or hash is kept."
+    }]);
+    expect(hashed.bonds[1]!.bondStyle).toBe("hashed");
+    const quiet = graphOf(mol([counts(2, 1, { ccc: 1 }), atom(0, 0, "C"), atom(1.5, 0, "O"), bond(1, 2, 1, 1), "M  END"]));
+    expect(quiet.warnings).toEqual([]);
   });
 
   it("warns when parity is set on placed atoms with no wedge or hash starting at the atom", () => {
@@ -448,7 +534,11 @@ describe("atom fields", () => {
   });
 
   it("refuses an isotope mass that cannot be kept", () => {
-    expect(refusedWith(one(atom(0, 0, "H", { mass: -5 }))).code).toBe("clipboard.isotope_invalid");
+    // H with mass difference -1: mass 0, inside the field's range but no isotope.
+    const issue = refusedWith(one(atom(0, 0, "H", { mass: -1 })));
+    expect(issue.code).toBe("clipboard.isotope_invalid");
+    expect(issue.line).toBe(5);
+    expect(issue.atom).toBe(1);
   });
 
   it("warns for a mass difference on an element with no default mass", () => {
@@ -478,7 +568,8 @@ describe("bond fields", () => {
     ["  1  2  1  0  y  0  0", "clipboard.field_invalid",
       'MOL paste refused: V2000 bond block: bond 1 field "xxx" has invalid value "y"; it must be an integer.'],
     ["  1  2  1  0  0  0  0  5", "clipboard.record_unknown",
-      'MOL paste refused: line 7 ("  1  2  1  0  0  0  0  5") is not a listed V2000 record; the paste was refused rather than dropping it.']
+      'MOL paste refused: line 7 ("  1  2  1  0  0  0  0  5") has extra text "5" starting at column 24, past the last column (21) of its ' +
+      "V2000 record; the paste was refused rather than dropping it."]
   ])("refuses %j", (row, code, message) => {
     const issue = refusedWith(two(row));
     expect(issue.code).toBe(code);
@@ -556,7 +647,7 @@ describe("counts-line fields", () => {
     [counts(2, 1, { ccc: 2 }), "clipboard.field_invalid",
       'MOL paste refused: V2000 header: counts line field "ccc" has invalid value "2"; it must be 0 or 1.'],
     [counts(2, 1, { mmm: "998" }), "clipboard.field_invalid",
-      'MOL paste refused: V2000 header: counts line field "mmm" has invalid value "998"; it must be 999.'],
+      'MOL paste refused: V2000 header: counts line field "mmm" has invalid value "998"; the reader accepts only 0 or 999 there.'],
     ["  2  1  0  x  0  0  0  0  0  0999 V2000", "clipboard.field_invalid",
       'MOL paste refused: V2000 header: counts line field "fff" has invalid value "x"; it must be an integer.'],
     ["  2  1  0  0  0  0  0  0  0  0999 V2001", "clipboard.not_molfile", "Clipboard text is not a supported V2000 or V3000 molfile."]
@@ -577,15 +668,23 @@ describe("counts-line fields", () => {
     ]);
   });
 
-  it.each(["  2  1", "  2  1  0 V2000", "  2  1  0  0  0  0  0  0  0  0  0 V2000", "  2  1  0  0  0  0  0  0  0  0999 V2000"])(
+  it.each(["  2  1", "  2  1  0  0  0  0  0  0  0  0  0 V2000", "  2  1  0  0  0  0  0  0  0  0999 V2000"])(
     "reads the counts line %j without warnings",
     (line) => {
       expect(graphOf(withCounts(line)).warnings).toEqual([]);
     }
   );
 
-  it("refuses the token counts line '2 1 0 0 0 0 V2000', naming line 4", () => {
-    expectNotFixed(refusedWith(withCounts("2 1 0 0 0 0 V2000")), 4);
+  it("refuses the counts line '  2  1  0 V2000', its tag standing in fff (it was read before the column validator)", () => {
+    const issue = refusedWith(withCounts("  2  1  0 V2000"));
+    expect(issue.code).toBe("clipboard.field_invalid");
+    expect(issue.message).toBe('MOL paste refused: V2000 header: counts line field "fff" has invalid value "V2"; it must be an integer.');
+    expect(issue.line).toBe(4);
+    expect(issueField(issue)).toBe("fff");
+  });
+
+  it("refuses the token counts line '2 1 0 0 0 0 V2000', naming line 4 and aaa", () => {
+    expectNotFixed(refusedWith(withCounts("2 1 0 0 0 0 V2000")), 4, "counts aaa");
   });
 });
 
@@ -723,16 +822,16 @@ describe("parity with the release reader for valid tables without property lines
     expect(readOutsideMolfileGraph(text)).toEqual(parseMolfileGraph(text));
   });
 
-  it("refuses the loose atoms the release reader reads under a short tagged counts line, naming line 1", () => {
+  it("refuses the loose atoms the release reader reads under a short tagged counts line, naming line 4", () => {
     const text = ["  3  0  0  0  0  0  0  0  0999 V2000", "0 0 0 C 0 3 0", "1 0 0 O 0 0 0", "2 0 0 N 0 0 0 0 0 3", "M  END"].join("\n");
     expect(parseMolfileGraph(text).atoms).toHaveLength(3);
-    expectNotFixed(refusedWith(text), 1);
+    expectNotFixed(refusedWith(text), 4, "counts aaa");
   });
 
-  it("refuses the short headerless counts line the release reader reads, naming line 1", () => {
+  it("refuses the short headerless counts line the release reader reads, naming line 1 and its version", () => {
     const text = ["  2  1", atom(0, 0, "C"), atom(1, 0, "O"), bond(1, 2), "M  END"].join("\n");
     expect(parseMolfileGraph(text).atoms).toHaveLength(2);
-    expectNotFixed(refusedWith(text), 1);
+    expectNotFixed(refusedWith(text), 1, "counts version");
   });
 
   it("reads depth as parseMolfileGraph does", () => {
@@ -740,15 +839,28 @@ describe("parity with the release reader for valid tables without property lines
     expect(readOutsideMolfileGraph(text, { includeZ: true })).toEqual(parseMolfileGraph(text, { includeZ: true }));
   });
 
-  it("throws refusals as OutsideReaderError", () => {
-    expect(() => readOutsideMolfileGraph(mol([counts(1, 0), atom(0, 0, "Q"), "M  END"]))).toThrow(OutsideReaderError);
+  it("throws refusals as OutsideReaderError carrying the issue", () => {
+    let thrown: unknown;
+    try {
+      readOutsideMolfileGraph(mol([counts(1, 0), atom(0, 0, "Q"), "M  END"]));
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(OutsideReaderError);
+    const issue = (thrown as OutsideReaderError).issue;
+    expect(issue.code).toBe("clipboard.query_atom_label");
+    expect(issue.line).toBe(5);
+    expect(issue.atom).toBe(1);
+    expect(issueField(issue)).toBe("symbol");
   });
 });
 
 describe("review round 1 regressions", () => {
-  it("never skips a headerless first table for a tagged table at line 4", () => {
-    // Line 1 starts a headerless table that is not in the standard layout: refused, never a title.
-    expectNotFixed(refusedWith(["  1  0", atom(0, 0, "C"), "M END", counts(1, 0), atom(0, 0, "O"), "M  END"].join("\n")), 1);
+  it("refuses a counts-shaped line 1 directly over a labelled atom row, naming line 1 (a narrow guard, not a header proof)", () => {
+    // The guard catches only this shape: a counts-shaped line 1 with a whole labelled atom row under
+    // it. Any other line 1 is a title, as a CTfile-following reader takes it, so a headerless table
+    // that escapes this shape is read by its header, never searched for.
+    expectNotFixed(refusedWith(["  1  0", atom(0, 0, "C"), "M END", counts(1, 0), atom(0, 0, "O"), "M  END"].join("\n")), 1, "counts version");
   });
 
   it("reads a fixed bond slot by its columns even when an endpoint is 0", () => {
@@ -757,35 +869,26 @@ describe("review round 1 regressions", () => {
     expect(issue.message).toBe("V2000 bond 1 refers to atom 0, but atom numbers start at 1.");
   });
 
-  describe("counts-line fields by the reading's columns", () => {
+  describe("counts-line fields by their columns (an early version tag stands in a field and is refused there)", () => {
     const methanol = (line: string) => mol([line, atom(0, 0, "C"), atom(1.5, 0, "O"), bond(1, 2), "M  END"]);
+    const invalid = (name: string, text: string, reason: string) =>
+      `MOL paste refused: V2000 header: counts line field "${name}" has invalid value "${text}"; it must be ${reason}.`;
 
-    it("reads a short '999' in columns 7-9 as lll", () => {
-      const issue = refusedWith(mol(["  2  0999 V2000", atom(0, 0, "C"), atom(1.5, 0, "O"), "M  END"]));
-      expect(issue.code).toBe("clipboard.count_entries");
-      expect(issue.message).toBe("V2000 header: counts line field lll declares 999 entries but contains 0; the counts must agree.");
-    });
-
-    it("reads a short '999' in columns 13-15 as ccc", () => {
-      const issue = refusedWith(methanol("  2  1  0  0999 V2000"));
+    it.each([
+      ["  2  0999 V2000", "fff", "an integer"],
+      ["  2  1  0  0999 V2000", "sss", "an integer"],
+      ["  2  1  0999 V2000", "ccc", "0 or 1"]
+    ])("refuses the short line %j by the field its tag stands in, %s", (line, name, reason) => {
+      const issue = refusedWith(methanol(line));
       expect(issue.code).toBe("clipboard.field_invalid");
-      expect(issue.message).toBe('MOL paste refused: V2000 header: counts line field "ccc" has invalid value "999"; it must be 0 or 1.');
+      expect(issue.message).toBe(invalid(name, "V2", reason));
+      expect(issue.line).toBe(4);
+      expect(issueField(issue)).toBe(name);
     });
 
-    it("reads a short '999' in columns 10-12 as fff", () => {
-      expect(graphOf(methanol("  2  1  0999 V2000")).warnings).toEqual([{
-        code: "clipboard.obsolete_field_nonzero",
-        message: "V2000 header: counts line field fff=999 is obsolete; it is not kept in the editable molecule."
-      }]);
-    });
-
-    it("never shifts a later column into an earlier field", () => {
-      // lll is blank, so a token reading would take the left-aligned 1 as lll and refuse.
+    it("refuses a left-justified fff, never shifting it into another field", () => {
       const line = "  2  1" + "   " + "1  " + "  0".repeat(6) + "999 V2000";
-      expect(graphOf(methanol(line)).warnings).toEqual([{
-        code: "clipboard.obsolete_field_nonzero",
-        message: "V2000 header: counts line field fff=1 is obsolete; it is not kept in the editable molecule."
-      }]);
+      expectNotFixed(refusedWith(methanol(line)), 4, "counts fff");
     });
   });
 
@@ -801,31 +904,27 @@ describe("review round 1 regressions", () => {
       );
     });
 
-    it("gives a blank line inside the declared bond span the count mismatch", () => {
+    it("refuses a blank line inside the declared bond span, naming it, as in the atom span", () => {
       const text = mol([counts(3, 2), atom(0, 0, "C"), atom(1.5, 0, "O"), atom(3, 0, "N"), bond(1, 2), "", bond(2, 3), "M  END"]);
-      const flat = refusedWith(text);
-      expect(flat.code).toBe("clipboard.count_mismatch");
-      expect(flat.message).toBe("The V2000 counts line declares 3 atoms and 2 bonds, but the paste produced 3 atoms and 1 bond.");
-      expect(refusedWith(text, true).message).toBe(
-        "The V2000 counts line declares 3 atoms and 2 bonds, but the connection table contains 3 atoms and 1 bond."
-      );
+      for (const depth of [false, true]) {
+        const issue = refusedWith(text, depth);
+        expect(issue.code).toBe("clipboard.v2000_blank_declared_row");
+        expect(issue.message).toBe("MOL paste refused: the counts line declares 2 bonds but only 1 bond rows were read.");
+        expect(issue.line).toBe(9);
+      }
     });
   });
 
-  it("refuses a tab-separated row with an overflowing x coordinate, naming line 5", () => {
-    expectNotFixed(refusedWith(mol([counts(1, 0), "1" + "0".repeat(400) + "\t0\tC", "M  END"])), 5);
+  it("refuses a tab-separated row with an overflowing x coordinate, naming line 5 and x", () => {
+    expectNotFixed(refusedWith(mol([counts(1, 0), "1" + "0".repeat(400) + "\t0\tC", "M  END"])), 5, "atom x");
   });
 
   it("refuses a loose row with an overflowing y coordinate by its x column", () => {
-    const issue = refusedWith(mol([counts(1, 0), "0 1" + "0".repeat(400) + " C", "M  END"]));
-    expect(issue.code).toBe("clipboard.atom_coordinate_invalid");
-    expect(issue.message).toBe("V2000 atom 1 has invalid coordinates.");
+    expectNotFixed(refusedWith(mol([counts(1, 0), "0 1" + "0".repeat(400) + " C", "M  END"])), 5, "atom x");
   });
 
   it("refuses a loose row with a long atom-map number by its x column", () => {
-    const issue = refusedWith(mol([counts(1, 0), "0 0 0 C" + " 0".repeat(9) + " 9007199254740993", "M  END"]));
-    expect(issue.code).toBe("clipboard.atom_coordinate_invalid");
-    expect(issue.message).toBe("V2000 atom 1 has invalid coordinates.");
+    expectNotFixed(refusedWith(mol([counts(1, 0), "0 0 0 C" + " 0".repeat(9) + " 9007199254740993", "M  END"])), 5, "atom x");
   });
 
   it("refuses an undeclared fixed bond row that ends in V2000", () => {
@@ -859,14 +958,14 @@ describe("review round 2 regressions", () => {
       expect(issue.message).toBe("V2000 bond 1 has invalid atom references.");
     });
 
-    it("refuses a loose slot '1 2 1 0 0 0' by its columns", () => {
+    it("refuses a loose slot '1 2 1 0 0 0' by its first atom column", () => {
       const issue = refusedWith(two("1 2 1 0 0 0"));
-      expect(issue.code).toBe("clipboard.bond_references_invalid");
-      expect(issue.line).toBe(7);
+      expectNotFixed(issue, 7, "bond first atom");
+      expect(issue.bond).toBe(1);
     });
 
-    it("refuses a tab-separated slot, naming line 7", () => {
-      expectNotFixed(refusedWith(two("  1\t  2  1")), 7);
+    it("refuses a tab-separated slot, naming line 7 and the field holding the tab", () => {
+      expectNotFixed(refusedWith(two("  1\t  2  1")), 7, "bond second atom");
     });
 
     it("refuses a slot with a blank type column, never reading order 0", () => {
@@ -884,17 +983,13 @@ describe("review round 2 regressions", () => {
       expect(issue.message).toBe("V2000 atom 1 has invalid coordinates.");
     });
 
-    it("refuses a left-aligned fixed row with a blank y column", () => {
+    it("refuses a left-aligned fixed row with a blank y column by its x column", () => {
       const row = "1.5".padEnd(20) + "0.0".padEnd(10) + " C   0  0  0  0  0  0  0  0  0  0  0  0";
-      const issue = refusedWith(mol([counts(1, 0), row, "M  END"]));
-      expect(issue.code).toBe("clipboard.atom_coordinate_invalid");
-      expect(issue.message).toBe("V2000 atom 1 has invalid coordinates.");
+      expectNotFixed(refusedWith(mol([counts(1, 0), row, "M  END"])), 5, "atom x");
     });
 
     it("refuses a long loose row by its x column", () => {
-      const issue = refusedWith(mol([counts(1, 0), "1.5000 2.5000 0.0000 N" + " 0".repeat(12), "M  END"]));
-      expect(issue.code).toBe("clipboard.atom_coordinate_invalid");
-      expect(issue.line).toBe(5);
+      expectNotFixed(refusedWith(mol([counts(1, 0), "1.5000 2.5000 0.0000 N" + " 0".repeat(12), "M  END"])), 5, "atom x");
     });
   });
 
@@ -908,8 +1003,8 @@ describe("review round 2 regressions", () => {
 
     it("refuses an untagged headerless '  2  2' counts line whose one bond stands at line 4, naming line 1", () => {
       const text = ["  2  2", atom(0, 0, "C"), atom(1.5, 0, "O"), bond(1, 2), "M  END"].join("\n");
-      expectNotFixed(refusedWith(text), 1);
-      expectNotFixed(refusedWith(text, true), 1);
+      expectNotFixed(refusedWith(text), 1, "counts version");
+      expectNotFixed(refusedWith(text, true), 1, "counts version");
     });
   });
 
@@ -919,47 +1014,59 @@ describe("review round 2 regressions", () => {
       message: "V2000 counts line field iii=999 is not kept in the editable molecule; reaction-specific atom/count semantics are not imported."
     };
 
-    it.each(["  2  1  0  0  0  0  0  0  0999", "  2  1  0  0  0  0  0  0  0999 V2000"])(
-      "reads a headered %j with iii=999",
-      (line) => {
-        expect(graphOf(mol([line, atom(0, 0, "C"), atom(1.5, 0, "O"), bond(1, 2), "M  END"])).warnings).toEqual([iiiWarning]);
-      }
-    );
+    it("reads a headered '  2  1  0  0  0  0  0  0  0999' with iii=999", () => {
+      const line = "  2  1  0  0  0  0  0  0  0999";
+      expect(graphOf(mol([line, atom(0, 0, "C"), atom(1.5, 0, "O"), bond(1, 2), "M  END"])).warnings).toEqual([iiiWarning]);
+    });
 
-    it.each(["  2  1  0  0  0  0  0  0  0999", "  2  1  0  0  0  0  0  1  0999 V2000"])(
-      "refuses the headerless short line %j, naming line 1",
-      (line) => {
-        expectNotFixed(refusedWith([line, atom(0, 0, "C"), atom(1.5, 0, "O"), bond(1, 2), "M  END"].join("\n")), 1);
-      }
-    );
+    it("refuses a headered '  2  1  0  0  0  0  0  0  0999 V2000', its tag standing in mmm (read before the column validator)", () => {
+      const issue = refusedWith(mol(["  2  1  0  0  0  0  0  0  0999 V2000", atom(0, 0, "C"), atom(1.5, 0, "O"), bond(1, 2), "M  END"]));
+      expect(issue.code).toBe("clipboard.field_invalid");
+      expect(issue.message).toBe('MOL paste refused: V2000 header: counts line field "mmm" has invalid value "V2"; the reader accepts only 0 or 999 there.');
+      expect(issue.line).toBe(4);
+    });
+
+    it.each([
+      ["  2  1  0  0  0  0  0  0  0999", "counts version"],
+      ["  2  1  0  0  0  0  0  1  0999 V2000", "counts mmm"]
+    ])("refuses the headerless short line %j, naming line 1 and %s", (line, where) => {
+      expectNotFixed(refusedWith([line, atom(0, 0, "C"), atom(1.5, 0, "O"), bond(1, 2), "M  END"].join("\n")), 1, where);
+    });
   });
 
-  it("refuses the formerly kept headerless tagged '999' line, naming line 1", () => {
+  it("refuses the formerly kept headerless tagged '999' line, naming line 1 and mmm", () => {
     const text = ["  2  1  0  0  0  0  0  0  0999 V2000", atom(0, 0, "C"), atom(1.5, 0, "O"), bond(1, 2), "M  END"].join("\n");
-    expectNotFixed(refusedWith(text), 1);
+    expectNotFixed(refusedWith(text), 1, "counts mmm");
   });
 
-  it("gives the count mismatch for an atom-shaped row after a blank in the declared bond span", () => {
+  it("refuses the blank line in the declared bond span before a loose row after it, naming the blank line", () => {
     const text = mol([counts(3, 3), atom(0, 0, "C"), atom(1.5, 0, "O"), atom(3, 0, "N"), bond(1, 2), "", "1 3 1 bad", "M  END"]);
-    const flat = refusedWith(text);
-    expect(flat.code).toBe("clipboard.count_mismatch");
-    expect(flat.message).toBe("The V2000 counts line declares 3 atoms and 3 bonds, but the paste produced 3 atoms and 1 bond.");
-    const depth = refusedWith(text, true);
-    expect(depth.code).toBe("clipboard.count_mismatch");
-    expect(depth.message).toBe("The V2000 counts line declares 3 atoms and 3 bonds, but the connection table contains 3 atoms and 1 bond.");
+    for (const depth of [false, true]) {
+      const issue = refusedWith(text, depth);
+      expect(issue.code).toBe("clipboard.v2000_blank_declared_row");
+      expect(issue.message).toBe("MOL paste refused: the counts line declares 3 bonds but only 1 bond rows were read.");
+      expect(issue.line).toBe(9);
+    }
   });
 
-  it("refuses the token counts line '100 100 V2000' before a tagged last slot, naming line 4", () => {
+  it("refuses the token counts line '100 100 V2000' before a tagged last slot, naming line 4 and lll", () => {
     const macrocycle = ring(100);
-    expectNotFixed(refusedWith(mol(["100 100 V2000", ...macrocycle.atoms, ...macrocycle.bonds.slice(0, 99), "1 3 1 V2000", "M  END"])), 4);
+    expectNotFixed(refusedWith(mol(["100 100 V2000", ...macrocycle.atoms, ...macrocycle.bonds.slice(0, 99), "1 3 1 V2000", "M  END"])), 4, "counts lll");
   });
 
-  it("reads a tagged last slot by its columns under fixed counts", () => {
+  it("refuses the short tagged counts line '100100 V2000' by its lll column, its tag standing there", () => {
     const macrocycle = ring(100);
     const issue = refusedWith(mol(["100100 V2000", ...macrocycle.atoms, ...macrocycle.bonds.slice(0, 99), "1 3 1 V2000", "M  END"]));
-    expect(issue.code).toBe("clipboard.bond_references_invalid");
+    expect(issue.code).toBe("clipboard.field_invalid");
+    expect(issue.message).toBe('MOL paste refused: V2000 header: counts line field "lll" has invalid value "V2"; it must be an integer.');
+    expect(issue.line).toBe(4);
+  });
+
+  it("reads a tagged last slot '1 3 1 V2000' by its columns under standard counts", () => {
+    const macrocycle = ring(100);
+    const issue = refusedWith(mol([counts(100, 100), ...macrocycle.atoms, ...macrocycle.bonds.slice(0, 99), "1 3 1 V2000", "M  END"]));
+    expectNotFixed(issue, 204, "bond first atom");
     expect(issue.bond).toBe(100);
-    expect(issue.line).toBe(204);
   });
 
   it("derives a stated-zero hydrogen's count after the hook's radical", () => {
@@ -971,21 +1078,17 @@ describe("review round 2 regressions", () => {
 });
 
 describe("review round 3 regressions (fixed columns only, owner ruling for 1.2.5)", () => {
-  it("refuses '  1  21 2' in a 21-atom table as an invalid bond order, never a 1-21 double bond", () => {
+  it("refuses '  1  21 2' in a 21-atom table as not fixed-column, never a 1-21 double bond", () => {
+    // "21" ends in column 7, straddling the boundary of the second atom column.
     const issue = refusedWith(mol([counts(21, 1), ...ring(21).atoms, "  1  21 2", "M  END"]));
-    expect(issue.code).toBe("clipboard.bond_order_invalid");
-    expect(issue.message).toBe('MOL paste refused: V2000 bond 1 has an invalid bond order "1 2".');
-    expect(issue.line).toBe(26);
+    expectNotFixed(issue, 26, "bond type");
     expect(issue.bond).toBe(1);
   });
 
   it("refuses a fixed atom row with '0 C' in the z column and a blank symbol column, never reading carbon", () => {
     const row = "    0.0000    1.5000" + "0 C".padStart(10) + "    " + "  0".repeat(12).slice(1);
     expect(row.length).toBe(69);
-    const issue = refusedWith(mol([counts(1, 0), row, "M  END"]));
-    expect(issue.code).toBe("clipboard.atom_coordinate_invalid");
-    expect(issue.message).toBe("V2000 atom 1 has invalid coordinates.");
-    expect(issue.line).toBe(5);
+    expectNotFixed(refusedWith(mol([counts(1, 0), row, "M  END"])), 5, "atom z");
   });
 
   it.each(["1 2", "  1  2"])("keeps the valid counts line on line 4 after a %j title and an 'M END' comment line", (title) => {
@@ -1005,25 +1108,24 @@ describe("review round 3 regressions (fixed columns only, owner ruling for 1.2.5
 });
 
 describe("review round 4 regressions (counts line at a fixed place, owner ruling for 1.2.5)", () => {
-  it("refuses the token counts line '100 100 V2000' with 100 atoms and 10 bonds, naming line 4", () => {
+  it("refuses the token counts line '100 100 V2000' with 100 atoms and 10 bonds, naming line 4 and lll", () => {
     const macrocycle = ring(100);
-    expectNotFixed(refusedWith(mol(["100 100 V2000", ...macrocycle.atoms, ...macrocycle.bonds.slice(0, 10), "M  END"])), 4);
+    expectNotFixed(refusedWith(mol(["100 100 V2000", ...macrocycle.atoms, ...macrocycle.bonds.slice(0, 10), "M  END"])), 4, "counts lll");
   });
 
   it("refuses a malformed first table naming line 2, never importing the valid table after it", () => {
     const issue = refusedWith([counts(1, 0), "0 0 0 C 0 0 0", "M  END", ...METHANOL_ROWS].join("\n"));
-    expect(issue.code).toBe("clipboard.atom_coordinate_invalid");
-    expect(issue.message).toBe("V2000 atom 1 has invalid coordinates.");
-    expect(issue.line).toBe(2);
+    expectNotFixed(issue, 2, "atom x");
+    expect(issue.atom).toBe(1);
   });
 
-  it("refuses an untagged token counts line '1 0' on line 4 as not fixed-column, naming line 4", () => {
-    expectNotFixed(refusedWith(mol(["1 0", atom(0, 0, "C"), "M  END"])), 4);
+  it("refuses an untagged token counts line '1 0' on line 4 as not fixed-column, naming line 4 and aaa", () => {
+    expectNotFixed(refusedWith(mol(["1 0", atom(0, 0, "C"), "M  END"])), 4, "counts aaa");
   });
 
-  it("refuses a tagged last slot '  1  3  1 V2000' under fixed counts by its stereo column", () => {
+  it("refuses a tagged last slot '  1  3  1 V2000' under standard counts by its stereo column", () => {
     const macrocycle = ring(100);
-    const issue = refusedWith(mol(["100100 V2000", ...macrocycle.atoms, ...macrocycle.bonds.slice(0, 99), "  1  3  1 V2000", "M  END"]));
+    const issue = refusedWith(mol([counts(100, 100), ...macrocycle.atoms, ...macrocycle.bonds.slice(0, 99), "  1  3  1 V2000", "M  END"]));
     expect(issue.code).toBe("clipboard.field_invalid");
     expect(issue.message).toBe('MOL paste refused: V2000 bond block: bond 100 field "stereo" has invalid value "V2"; it must be an integer.');
     expect(issue.bond).toBe(100);
@@ -1040,7 +1142,7 @@ describe("review round 4 regressions (counts line at a fixed place, owner ruling
     expect(blank.message).toBe("V2000 molfile is missing its atom/bond counts line.");
     expect(blank.line).toBe(4);
     // A headerless table must start with the standard tagged counts line.
-    expectNotFixed(refusedWith(["  1  0  0  0  0  0  0  0  0  0999  V2000", atom(0, 0, "C"), "M  END"].join("\n")), 1);
+    expectNotFixed(refusedWith(["  1  0  0  0  0  0  0  0  0  0999  V2000", atom(0, 0, "C"), "M  END"].join("\n")), 1, "counts version");
   });
 });
 
@@ -1055,9 +1157,8 @@ describe("review round 5 regressions (counts line at a fixed place, owner ruling
 
   it("refuses the malformed atom on line 2 before a second table that starts without the first one's M  END", () => {
     const issue = refusedWith([counts(1, 0), "0 0 0 C 0 0 0", ...METHANOL_ROWS].join("\n"));
-    expect(issue.code).toBe("clipboard.atom_coordinate_invalid");
-    expect(issue.message).toBe("V2000 atom 1 has invalid coordinates.");
-    expect(issue.line).toBe(2);
+    expectNotFixed(issue, 2, "atom x");
+    expect(issue.atom).toBe(1);
   });
 
   it("refuses an M  END on line 4 as a missing counts line, naming line 4", () => {
@@ -1065,5 +1166,653 @@ describe("review round 5 regressions (counts line at a fixed place, owner ruling
     expect(issue.code).toBe("clipboard.v2000_counts_missing");
     expect(issue.message).toBe("V2000 molfile is missing its atom/bond counts line.");
     expect(issue.line).toBe(4);
+  });
+});
+
+describe("review round 6 regressions (fixed columns only, owner ruling for 1.2.5)", () => {
+  const pending = "the strict MOL reader cannot read V2000 properties yet.";
+  const emptyHook: V2000PropertyReader = () => ({ values: emptyV2000PropertyValues(), warnings: [], frame: {} });
+
+  describe("a bond row whose tokens straddle a fixed column boundary is refused, naming its line and field", () => {
+    it.each([
+      [101, "100 101  1  0  0  0", 106, "bond type"],
+      [102, "100 102  3  0  0  0", 107, "bond type"],
+      [102, "  102  1  0  0  0  0", 107, "bond second atom"],
+      [102, "  102  1  1  0  0  0", 107, "bond second atom"],
+      [12, "  12  1  1  0", 17, "bond second atom"],
+      [12, "  12  1  0  0  0  0", 17, "bond second atom"]
+    ])("in a %i-atom table, refuses %j naming line %i and %s", (size, row, line, where) => {
+      const issue = refusedWith(mol([counts(size, 1), ...ring(size).atoms, row, "M  END"]));
+      expectNotFixed(issue, line, where);
+      expect(issue.bond).toBe(1);
+    });
+
+    it("reads the fixed bond row '100101  1  0  0  0  0' as a single bond 100-101", () => {
+      const graph = graphOf(mol([counts(101, 1), ...ring(101).atoms, "100101  1  0  0  0  0", "M  END"]));
+      expect(graph.bonds).toEqual([{ id: "bond_001", fromAtomId: "atom_100", toAtomId: "atom_101", order: "single" }]);
+      expect(graph.warnings).toEqual([]);
+    });
+  });
+
+  it("refuses an atom row whose fields stand one column right, never reading the charge as 0 and parity 3", () => {
+    const base = atom(1.5, 0, "N", { charge: 3 });
+    const shifted = base.slice(0, 36) + " " + base.slice(36, 68);
+    expect(shifted.length).toBe(69);
+    const issue = refusedWith(mol([counts(2, 1), atom(0, 0, "C"), shifted, bond(1, 2), "M  END"]));
+    expectNotFixed(issue, 6, "atom parity");
+    expect(issue.atom).toBe(2);
+  });
+
+  describe("a counts line with a 4-digit token", () => {
+    it.each(["1000  0 V2000", "1000  0"])("refuses %j over 100 atoms, naming line 4 and bbb", (line) => {
+      expectNotFixed(refusedWith(mol([line, ...ring(100).atoms, "M  END"])), 4, "counts bbb");
+    });
+
+    it.each([" 10 1000 V2000", " 10 1000"])("refuses %j over 10 atoms and 10 bonds, naming line 4 and lll", (line) => {
+      const ten = ring(10);
+      expectNotFixed(refusedWith(mol([line, ...ten.atoms, ...ten.bonds, "M  END"])), 4, "counts lll");
+    });
+  });
+
+  describe("counts-line lll and sss with a property block", () => {
+    it("refuses lll=1 by name, never skipping it", () => {
+      const lines = mol(["  2  1  1  0  0  2  0  0  0  0999 V2000", atom(0, 0, "C"), atom(1.5, 0, "O"), bond(1, 2), "M  CHG  1   1   1", "M  END"])
+        .split("\n");
+      const issue = refusal(readV2000Table(lines, { hasDepth: () => false, readProperties: emptyHook }));
+      expect(issue.code).toBe("clipboard.count_entries");
+      expect(issue.message).toBe("V2000 header: counts line field lll declares 1 entries, which ChemDraft 1.2.5 cannot check " +
+        "against the property block; the paste was refused.");
+      expect(issue.line).toBe(4);
+    });
+
+    it("refuses sss=2 by name", () => {
+      const lines = mol([counts(2, 1, { sss: 2 }), atom(0, 0, "C"), atom(1.5, 0, "O"), bond(1, 2), "M  CHG  1   1   1", "M  END"]).split("\n");
+      const issue = refusal(readV2000Table(lines, { hasDepth: () => false, readProperties: emptyHook }));
+      expect(issue.code).toBe("clipboard.count_entries");
+      expect(issue.message).toBe("V2000 header: counts line field sss declares 2 entries, which ChemDraft 1.2.5 cannot check " +
+        "against the property block; the paste was refused.");
+      expect(issue.line).toBe(4);
+    });
+  });
+
+  describe("an atom row with its trailing spaces trimmed (32 or 33 characters)", () => {
+    const c32 = "    0.0000    0.0000    0.0000 C";
+    const o32 = "    1.5000    0.0000    0.0000 O";
+    const cl33 = "    0.0000    0.0000    0.0000 Cl";
+
+    it("refuses it under the headerless counts '  1  0', naming line 1 and its version", () => {
+      expectNotFixed(refusedWith(["  1  0", c32, "M  END"].join("\n")), 1, "counts version");
+    });
+
+    it("refuses it under zero counts as atoms under zero counts", () => {
+      const issue = refusedWith(mol(["  0  0  0  0  0  0  0  0  0  0999 V2000", c32, "M  END"]));
+      expect(issue.code).toBe("clipboard.v2000_counts_zero_with_atoms");
+      expect(issue.line).toBe(4);
+    });
+
+    it("refuses it after the declared rows as an undeclared atom, naming line 6", () => {
+      const issue = refusedWith(mol([counts(1, 0), atom(0, 0, "C"), o32, "M  END"]));
+      expect(issue.code).toBe("clipboard.v2000_undeclared_atom");
+      expect(issue.line).toBe(6);
+    });
+
+    it("refuses a second table starting with it as a second connection table, naming line 6", () => {
+      const issue = refusedWith(mol([counts(1, 0), atom(0, 0, "C"), counts(1, 0), cl33, "M  END"]));
+      expect(issue.code).toBe("clipboard.second_ctab");
+      expect(issue.message).toBe(`MOL paste refused: line 6 ("${counts(1, 0)}") starts a second connection table before the first one's M  END.`);
+      expect(issue.line).toBe(6);
+    });
+
+    it("reads it as a declared atom row", () => {
+      const graph = graphOf(mol([counts(2, 0), c32, cl33, "M  END"]));
+      expect(graph.atoms).toEqual([
+        { id: "atom_001", element: "C", x: 0, y: 0, formalCharge: 0 },
+        { id: "atom_002", element: "Cl", x: 0, y: 0, formalCharge: 0 }
+      ]);
+    });
+  });
+
+  it("reads counts on line 4 under the title '123 V2000' and an atom-shaped program line with no atom label", () => {
+    const program = "  12345678" + "1211261200" + "2D".padEnd(14);
+    const lines = ["123 V2000", program, "", ...METHANOL_ROWS];
+    expect(locateOutsideV2000Counts(lines)).toMatchObject({ index: 3, atoms: 2, bonds: 1, header: true });
+    const graph = graphOf(lines.join("\n"));
+    expect(graph.atoms.map((entry) => entry.element)).toEqual(["C", "O"]);
+    expect(graph.bonds).toHaveLength(1);
+    expect(graph.warnings).toEqual([]);
+  });
+
+  it("finds the version token of a counts line with a long field in one backward scan", () => {
+    const line = "  2  1 " + "A".repeat(50000) + " V2000";
+    const started = performance.now();
+    const issue = refusedWith(mol([line, atom(0, 0, "C"), atom(1.5, 0, "O"), bond(1, 2), "M  END"]));
+    expect(performance.now() - started).toBeLessThan(1000);
+    expect(issue.code).toBe("clipboard.field_invalid");
+    expect(issue.message).toBe('MOL paste refused: V2000 header: counts line field "lll" has invalid value "AA"; it must be an integer.');
+    expect(issue.line).toBe(4);
+  });
+
+  describe("declared rows are checked before the property block", () => {
+    it("refuses a blank x column before M  CHG by its row", () => {
+      const row = " ".repeat(10) + atom(0, 0, "C").slice(10);
+      const issue = refusedWith(mol([counts(2, 1), row, atom(1.5, 0, "O"), bond(1, 2), "M  CHG  1   1   1", "M  END"]));
+      expect(issue.code).toBe("clipboard.atom_coordinate_invalid");
+      expect(issue.message).toBe("V2000 atom 1 has invalid coordinates.");
+      expect(issue.line).toBe(5);
+      expect(issue.atom).toBe(1);
+    });
+
+    it("still refuses a valid table with M  CHG as incomplete", () => {
+      const issue = refusedWith(mol([counts(2, 1), atom(0, 0, "C"), atom(1.5, 0, "O"), bond(1, 2), "M  CHG  1   1   1", "M  END"]));
+      expect(issue.code).toBe("clipboard.outside_reader_incomplete");
+      expect(issue.detail).toBe(pending);
+      expect(issue.line).toBeUndefined();
+    });
+  });
+
+  it("sets no unknown-order frame fact for a refused blank-type bond", () => {
+    const issue = refusedWith(mol([counts(2, 1), atom(0, 0, "C"), atom(1.5, 0, "O"), "  1  2", "M  END"]));
+    expect(issue.code).toBe("clipboard.bond_order_invalid");
+    expect(issue.frame?.unknownOrder).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Every input of the round-7 reviews (Sol, Neon) and of the earlier Neon full review, with its
+// exact result under the column validator. Rows are quoted as the reviews wrote them; `\t` and
+// `\u00a0` are a tab and a nonbreaking space. Line numbers count the methanol record's lines.
+
+const METHANOL_LINES = mol(METHANOL_ROWS).split("\n");
+/** The methanol record with its line `n` (1-based) replaced. */
+const methanolWith = (n: number, line: string) => METHANOL_LINES.map((entry, index) => (index === n - 1 ? line : entry)).join("\n");
+/** A headerless methanol table under the counts line `line`. */
+const headerless = (line: string) => [line, ...METHANOL_ROWS.slice(1)].join("\n");
+const C_ROW = "    0.0000    0.0000    0.0000 C   ";
+
+function expectRefusal(issue: ReaderIssue, code: string, line: number, field: string | undefined, message?: string): void {
+  expect(issue.code).toBe(code);
+  expect(issue.line).toBe(line);
+  expect(issueField(issue)).toBe(field);
+  if (message !== undefined) expect(issue.message).toBe(message);
+}
+
+/** The refusal of a counts-line field; `reason` follows "it must be", or stands alone when it starts "the reader". */
+const countsInvalid = (name: string, text: string, reason: string) =>
+  `MOL paste refused: V2000 header: counts line field "${name}" has invalid value "${text}"; ` +
+  `${reason.startsWith("the reader") ? reason : `it must be ${reason}`}.`;
+const MMM_REASON = "the reader accepts only 0 or 999 there";
+
+describe("Sol round-7 review inputs", () => {
+  describe("HIGH: misaligned counts fields on line 4", () => {
+    it("refuses '  2  1 V2000', its tag standing in lll", () => {
+      expectRefusal(refusedWith(methanolWith(4, "  2  1 V2000")), "clipboard.field_invalid", 4, "lll", countsInvalid("lll", "V2", "an integer"));
+    });
+
+    it("refuses '  2  1  0  0  0  0  0  0  0  0999  V2000', its tag in columns 36-40", () => {
+      expectNotFixed(refusedWith(methanolWith(4, "  2  1  0  0  0  0  0  0  0  0999  V2000")), 4, "counts version");
+    });
+
+    it("refuses '  2  1  0  0 1   0  0  0  0  0999 V2000', never reading ccc=1", () => {
+      expectNotFixed(refusedWith(methanolWith(4, "  2  1  0  0 1   0  0  0  0  0999 V2000")), 4, "counts ccc");
+    });
+  });
+
+  describe("HIGH: shifted atom symbols and a tab on line 5", () => {
+    it.each(["    0.0000    0.0000    0.0000  Cl", "    0.0000    0.0000    0.0000   C"])("refuses %j by its symbol column", (row) => {
+      const issue = refusedWith(methanolWith(5, row));
+      expectNotFixed(issue, 5, "atom symbol");
+      expect(issue.atom).toBe(1);
+    });
+
+    it("refuses '    0.0000    0.0000    0.0000\\tC' by column 31", () => {
+      expectNotFixed(refusedWith(methanolWith(5, "    0.0000    0.0000    0.0000\tC")), 5, "atom column 31");
+    });
+  });
+
+  describe("HIGH: nonbreaking spaces hiding shifts", () => {
+    it.each([
+      [4, " 2\u00a0  1  0  0  0  0  0  0  0  0999 V2000", "counts aaa"],
+      [5, "   0.0000\u00a0    0.0000    0.0000 C", "atom x"],
+      [7, "  1  2 1\u00a0", "bond type"]
+    ])("refuses line %i %j, naming %s", (n, line, where) => {
+      expectNotFixed(refusedWith(methanolWith(n, line)), n, where);
+    });
+  });
+
+  it("HIGH: refuses a blank z '    0.0000    0.0000           C', with and without depth", () => {
+    const text = methanolWith(5, "    0.0000    0.0000           C");
+    expectRefusal(refusedWith(text), "clipboard.atom_coordinate_invalid", 5, "z", "V2000 atom 1 has invalid coordinates.");
+    expectRefusal(refusedWith(text, true), "clipboard.atom_depth_invalid", 5, "z", "3D MOL paste refused: atom 1 has blank depth.");
+  });
+
+  describe("MEDIUM: header text and the counts line's place", () => {
+    it("reads the counts line on line 4 under the title '123 V2000' and an atom-shaped program line with a label", () => {
+      const lines = ["123 V2000", "    0.0000    0.0000    0.0000 C", "", ...METHANOL_ROWS];
+      const graph = graphOf(lines.join("\n"));
+      expect(graph.atoms.map((entry) => entry.element)).toEqual(["C", "O"]);
+      expect(graph.bonds).toHaveLength(1);
+      expect(graph.warnings).toEqual([]);
+    });
+
+    it("refuses the untagged headerless counts line '  1  0  0  0  0  0  0  0  0  0999' naming line 1, and reads it under a header", () => {
+      const rows = ["  1  0  0  0  0  0  0  0  0  0999", atom(0, 0, "C"), "M  END"];
+      expectNotFixed(refusedWith(rows.join("\n")), 1, "counts version");
+      expect(graphOf(mol(rows)).atoms.map((entry) => entry.element)).toEqual(["C"]);
+    });
+  });
+
+  describe("MEDIUM: refusals name the offending row or field", () => {
+    it("refuses the methanol bond on line 7 replaced by a blank line, naming line 7", () => {
+      expectRefusal(refusedWith(methanolWith(7, "")), "clipboard.v2000_blank_declared_row", 7, undefined,
+        "MOL paste refused: the counts line declares 1 bond but only 0 bond rows were read.");
+    });
+
+    it("refuses the headerless '1 0\\n0 0 0 C\\nM  END' naming line 1 and aaa", () => {
+      expectNotFixed(refusedWith("1 0\n0 0 0 C\nM  END"), 1, "counts aaa");
+    });
+
+    it.each([
+      ["lll", "  2  1  1  0  0  0  0  0  0  0999 V2000", 1],
+      ["sss", "  2  1  0  0  0  2  0  0  0  0999 V2000", 2]
+    ])("refuses %s through the public reader by name before the property block", (name, line, value) => {
+      const text = [...METHANOL_LINES.slice(0, 3), line, ...METHANOL_ROWS.slice(1, 4), "M  CHG  1   1   1", "M  END"].join("\n");
+      expectRefusal(refusedWith(text), "clipboard.count_entries", 4, name,
+        `V2000 header: counts line field ${name} declares ${value} entries, which ChemDraft 1.2.5 cannot check against the property block; ` +
+        "the paste was refused.");
+    });
+  });
+
+  describe("coverage: boundary runs", () => {
+    it("reads '  1201  1  0' in a 201-atom table as bond 1-201: those bytes are the fixed columns of 1 and 201", () => {
+      const graph = graphOf(mol([counts(201, 1), ...ring(201).atoms, "  1201  1  0", "M  END"]));
+      expect(graph.bonds).toEqual([{ id: "bond_001", fromAtomId: "atom_001", toAtomId: "atom_201", order: "single" }]);
+    });
+
+    it("refuses '  2  1000  0  0  0  0  0  0  0999 V2000' by its lll column, never reading lll=000", () => {
+      expectNotFixed(refusedWith(methanolWith(4, "  2  1000  0  0  0  0  0  0  0999 V2000")), 4, "counts lll");
+    });
+  });
+});
+
+describe("Neon round-7 review inputs", () => {
+  describe("1: counts-line fields after column 6 and the version tag", () => {
+    it.each([
+      ["  2  1  0  0  10  0  0  0  0  999 V2000", "counts sss"],
+      ["  2  1  0  0  10  0  0  0  0  0 V2000", "counts sss"],
+      ["  2  1   0  0  0  0  0  0  0  999 V2000", "counts fff"],
+      ["  2  1  0  0 1   0  0  0  0  0999 V2000", "counts ccc"],
+      ["  2  1   1    0  0  0  0  0  0999 V2000", "counts fff"],
+      ["  2  1  0  0  0  0   1  0  0  999 V2000", "counts rrr"],
+      ["  2  1  0  0  0  0  0  0  0  0999  V2000", "counts version"],
+      ["  2  1  0  0  0  0  0  0  0  0999     V2000", "counts version"]
+    ])("refuses line 4 %j, naming %s", (line, where) => {
+      expectNotFixed(refusedWith(methanolWith(4, line)), 4, where);
+    });
+
+    it.each([
+      ["  2  1  0  0  10  0  0  0  0  999 V2000", "counts sss"],
+      ["  2  1   0  0  0  0  0  0  0  999 V2000", "counts fff"],
+      ["  2  1  0  0 1   0  0  0  0  0999 V2000", "counts ccc"]
+    ])("refuses the headerless line 1 %j, naming %s", (line, where) => {
+      expectNotFixed(refusedWith(headerless(line)), 1, where);
+    });
+
+    it.each([
+      ["  2  1 V2000", "lll", "an integer"],
+      ["  2  1  0 V2000", "fff", "an integer"],
+      ["  2  1  0  0  0  0  0  0  0999 V2000", "mmm", MMM_REASON]
+    ])("refuses line 4 %j by the field its tag stands in, %s", (line, name, reason) => {
+      expectRefusal(refusedWith(methanolWith(4, line)), "clipboard.field_invalid", 4, name, countsInvalid(name, "V2", reason));
+    });
+  });
+
+  describe("2: tokens of four or more digits ending on a column boundary", () => {
+    it.each([
+      ["  1000  0  0  0  0  0  0  0  0999 V2000", "counts bbb"],
+      ["  2001  0  0  0  0  0  0  0  0999 V2000", "counts bbb"],
+      ["  2  1000  0  0  0  0  0  0  0999 V2000", "counts lll"]
+    ])("refuses the counts line %j on line 4 and as headerless line 1, naming %s", (line, where) => {
+      expectNotFixed(refusedWith(methanolWith(4, line)), 4, where);
+      expectNotFixed(refusedWith(headerless(line)), 1, where);
+    });
+
+    it.each([
+      ["  1002  1  0  0  0  0", "bond second atom"],
+      ["  1002  1", "bond second atom"],
+      [" 10002  1  0  0  0  0", "bond second atom"],
+      ["  1  2  1001  0  0  0", "bond stereo"],
+      ["  1  2  1001", "bond stereo"],
+      ["  1  2  1006", "bond stereo"],
+      ["  1  2  1000", "bond stereo"],
+      ["  1  2  2003", "bond stereo"],
+      ["  1  2  1  0000  0  0", "bond xxx"],
+      ["  1  2  1  0  0001  0", "bond topology"],
+      ["  1  2  1  0  0  0000", "bond reacting center"]
+    ])("refuses the bond row %j, naming %s", (row, where) => {
+      const issue = refusedWith(methanolWith(7, row));
+      expectNotFixed(issue, 7, where);
+      expect(issue.bond).toBe(1);
+    });
+
+    it.each([
+      [C_ROW + "0003  0  0  0  0  0  0  0  0  0  0", "atom charge"],
+      [C_ROW + "1000  0  0  0  0  0  0  0  0  0  0", "atom charge"],
+      [C_ROW + "0  3000  0  0  0  0  0  0  0  0  0", "atom parity"],
+      [C_ROW + "0  0  0  0  0  0  0  0  0  1000  0", "atom nnn"]
+    ])("refuses the atom row %j, naming %s", (row, where) => {
+      const issue = refusedWith(methanolWith(5, row));
+      expectNotFixed(issue, 5, where);
+      expect(issue.atom).toBe(1);
+    });
+  });
+
+  it.each([
+    "    0.0000    0.0000    0.0000  C",
+    "    0.0000    0.0000    0.0000   C",
+    "    0.0000    0.0000    0.0000  C  0  0  0  0  0  0  0  0  0  0  0  0",
+    "    0.0000    0.0000    0.0000  Cl-1  0  0  0  0  0  0  0  0  0  0  0",
+    "    0.0000    0.0000    0.0000   C-1  0  0  0  0  0  0  0  0  0  0  0"
+  ])("3: refuses the right-shifted symbol %j by its symbol column", (row) => {
+    expectNotFixed(refusedWith(methanolWith(5, row)), 5, "atom symbol");
+  });
+
+  it("4: refuses a tab at column 31 of a full atom row", () => {
+    expectNotFixed(refusedWith(methanolWith(5, "    0.0000    0.0000    0.0000\tC   0  0  0  0  0  0  0  0  0  0  0  0")), 5, "atom column 31");
+  });
+
+  describe("5: an aligned untagged counts line with blank lll and fff", () => {
+    const macrocycle = ring(100);
+    const table = (line: string) => mol([line, ...macrocycle.atoms, ...macrocycle.bonds, "M  END"]);
+
+    it("reads '100100        1               999' as 100 atoms, 100 bonds and chiral flag 1", () => {
+      const graph = graphOf(table("100100        1               999"));
+      expect(graph.atoms).toHaveLength(100);
+      expect(graph.bonds).toHaveLength(100);
+      expect(graph.warnings).toEqual([]);
+    });
+
+    it("refuses '  1100        1               999' over the same rows: one declared atom, then an undeclared bond on line 106", () => {
+      expectRefusal(refusedWith(table("  1100        1               999")), "clipboard.v2000_undeclared_bond", 106, undefined);
+    });
+  });
+
+  describe("6: the structure is refused before the property block is read", () => {
+    const calls: V2000PropertyBlock[] = [];
+    const hook: V2000PropertyReader = (_lines, block) => {
+      calls.push(block);
+      return { values: emptyV2000PropertyValues(), warnings: [], frame: {} };
+    };
+    const both = (text: string) => {
+      calls.length = 0;
+      const direct = refusal(readV2000Table(text.split("\n"), { hasDepth: () => false, readProperties: hook }));
+      expect(calls).toEqual([]);
+      const pub = refusedWith(text);
+      expect(pub.code).toBe(direct.code);
+      return pub;
+    };
+    const lines = (counts4: string, rows: string[], terminator = "M  END") =>
+      [...METHANOL_LINES.slice(0, 3), counts4, ...rows, "M  CHG  1   1   1", terminator].join("\n");
+
+    it("refuses a truncated bond block with M  CHG as a count mismatch", () => {
+      expectRefusal(both(lines(counts(2, 1), METHANOL_ROWS.slice(1, 3))), "clipboard.count_mismatch", 4, "bbb",
+        "The V2000 counts line declares 2 atoms and 1 bond, but the paste produced 2 atoms and 0 bonds.");
+    });
+
+    it("refuses a malformed terminator after M  CHG naming it", () => {
+      expectRefusal(both(lines(counts(2, 1), METHANOL_ROWS.slice(1, 4), "M END")), "clipboard.v2000_end_invalid", 9, undefined);
+    });
+
+    it("refuses ccc=9 and lll=1 with M  CHG by name", () => {
+      expectRefusal(both(lines("  2  1  0  0  9  0  0  0  0  0999 V2000", METHANOL_ROWS.slice(1, 4))), "clipboard.field_invalid", 4, "ccc",
+        countsInvalid("ccc", "9", "0 or 1"));
+      expectRefusal(both(lines("  2  1  1  0  0  0  0  0  0  0999 V2000", METHANOL_ROWS.slice(1, 4))), "clipboard.count_entries", 4, "lll");
+    });
+
+    it("refuses a malformed row with M  CHG by that row", () => {
+      expectRefusal(both(lines(counts(2, 1), [atom(0, 0, "C", { parity: 4 }), ...METHANOL_ROWS.slice(2, 4)])), "clipboard.field_invalid", 5, "parity");
+    });
+  });
+
+  describe("7: non-integer fields are refused by name", () => {
+    it("refuses a valence 'x' instead of warning", () => {
+      const row = atom(0, 0, "C").slice(0, 48) + "  x" + atom(0, 0, "C").slice(51);
+      expectRefusal(refusedWith(methanolWith(5, row)), "clipboard.field_invalid", 5, "valence",
+        'MOL paste refused: V2000 atom block: atom 1 field "valence" has invalid value "x"; it must be an integer.');
+    });
+
+    it.each([
+      ["  2  1  0  0  0  x", "sss", "an integer"],
+      ["  2  1  0  0  0  0  0  0  0  0  x", "mmm", MMM_REASON]
+    ])("refuses the untagged counts line %j by its field %s, never as no molfile", (line, name, reason) => {
+      expectRefusal(refusedWith(methanolWith(4, line)), "clipboard.field_invalid", 4, name, countsInvalid(name, "x", reason));
+    });
+  });
+});
+
+describe("Neon full review inputs", () => {
+  // Findings 1-3, 5 and the shifted-bond part of 7 are the round 6 regressions above; finding 4 and 6
+  // are in read.test.ts.
+  it("7: refuses '1.5 0 bad O' by its x column, never by its z column", () => {
+    expectNotFixed(refusedWith(mol([counts(1, 0), "1.5 0 bad O", "M  END"])), 5, "atom x");
+  });
+
+  it("8: names the line of an isotope that cannot be kept", () => {
+    expectRefusal(refusedWith(mol([counts(1, 0), atom(0, 0, "H", { mass: -1 }), "M  END"])), "clipboard.isotope_invalid", 5, "mass difference");
+  });
+});
+
+describe("round 9 review inputs", () => {
+  const methanolRows = (rows: readonly string[]) => mol([counts(2, 1), ...rows, "M  END"]);
+
+  describe("1: a bond row inside the declared atom span is refused naming its own line and field", () => {
+    const bondAt = (line: number, atoms: number) =>
+      `MOL paste refused: V2000 line ${line} ("${bond(1, 2)}") is a bond row where the counts line (line 4) declares atom ${line - 4} ` +
+      `of ${atoms}; as an atom row it is not in the fixed-column layout at field "x" (columns 1-10).`;
+
+    it("names line 7, where atom 3 is declared, never the counts line", () => {
+      const issue = refusedWith(mol([counts(3, 1), atom(0, 0, "C"), atom(1.5, 0, "O"), bond(1, 2), "M  END"]));
+      expectRefusal(issue, "clipboard.v2000_bond_in_atom_span", 7, "x", bondAt(7, 3));
+      expect(issue.atom).toBe(3);
+    });
+
+    it("names line 7, never the valid bond row after it as undeclared", () => {
+      const issue = refusedWith(mol([counts(3, 0), atom(0, 0, "C"), atom(1.5, 0, "O"), bond(1, 2), bond(2, 3), "M  END"]));
+      expectRefusal(issue, "clipboard.v2000_bond_in_atom_span", 7, "x", bondAt(7, 3));
+    });
+
+    it("names the first bond row when the atom rows stop two atoms early", () => {
+      const issue = refusedWith(mol([counts(3, 1), atom(0, 0, "C"), bond(1, 2), bond(1, 3), "M  END"]));
+      expectRefusal(issue, "clipboard.v2000_bond_in_atom_span", 6, "x");
+      expect(issue.message).toContain("declares atom 2 of 3");
+    });
+  });
+
+  it("2: names the line and starting column of extra text after the last column", () => {
+    const atomRow = `${atom(0, 0, "C")}    7`;
+    const issue = refusedWith(methanolRows([atomRow, atom(1.5, 0, "O"), bond(1, 2)]));
+    expectRefusal(issue, "clipboard.record_unknown", 5, "after column 69",
+      `MOL paste refused: line 5 ("${atomRow}") has extra text "7" starting at column 74, past the last column (69) of its V2000 record; ` +
+      "the paste was refused rather than dropping it.");
+    const countsRow = `${counts(2, 1)}  x`;
+    expectRefusal(refusedWith(mol([countsRow, atom(0, 0, "C"), atom(1.5, 0, "O"), bond(1, 2), "M  END"])), "clipboard.record_unknown", 4,
+      "after column 39",
+      `MOL paste refused: line 4 ("${countsRow}") has extra text "x" starting at column 42, past the last column (39) of its V2000 record; ` +
+      "the paste was refused rather than dropping it.");
+  });
+
+  describe("5: refused number forms say why", () => {
+    it.each([
+      ["   00.0000", '"00.0000" has a leading zero, which the reader refuses because the digit can belong to a shifted neighbouring field; ' +
+        'the number is written "0.0000"'],
+      ["  -01.5000", '"-01.5000" has a leading zero, which the reader refuses because the digit can belong to a shifted neighbouring field; ' +
+        'the number is written "-1.5000"'],
+      ["     .5000", '".5000" has no digit before its decimal point, which the reader refuses; the number is written "0.5000"'],
+      ["    -.5000", '"-.5000" has no digit before its decimal point, which the reader refuses; the number is written "-0.5000"']
+    ])("refuses the x coordinate %j, naming line 5, x and the reason", (x, reason) => {
+      const row = x + atom(0, 0, "C").slice(10);
+      expectRefusal(refusedWith(methanolRows([row, atom(1.5, 0, "O"), bond(1, 2)])), "clipboard.v2000_not_fixed_columns", 5, "x",
+        `V2000 line 5 is not in the fixed-column layout at field "x" (columns 1-10): ${reason}; ChemDraft 1.2.5 reads only that layout.`);
+    });
+
+    it("refuses a leading-point y coordinate by its y field", () => {
+      const row = atom(0, 0, "C").slice(0, 10) + "     .5000" + atom(0, 0, "C").slice(20);
+      const issue = refusedWith(methanolRows([row, atom(1.5, 0, "O"), bond(1, 2)]));
+      expectRefusal(issue, "clipboard.v2000_not_fixed_columns", 5, "y");
+      expect(issue.message).toContain('".5000" has no digit before its decimal point');
+    });
+
+    it.each(["  1", "998", " 99"])("refuses mmm %j, saying the reader accepts only 0 or 999 there", (mmm) => {
+      expectRefusal(refusedWith(mol([counts(2, 1, { mmm }), atom(0, 0, "C"), atom(1.5, 0, "O"), bond(1, 2), "M  END"])),
+        "clipboard.field_invalid", 4, "mmm", countsInvalid("mmm", mmm.trim(), MMM_REASON));
+    });
+
+    it("reads mmm 0 and 999", () => {
+      for (const mmm of ["  0", "999"]) {
+        expect(graphOf(mol([counts(2, 1, { mmm }), atom(0, 0, "C"), atom(1.5, 0, "O"), bond(1, 2), "M  END"])).atoms).toHaveLength(2);
+      }
+    });
+  });
+
+  describe("6: a line of only non-space whitespace is refused as misaligned, naming it", () => {
+    const misaligned = (line: number, column: number, name: string) =>
+      `V2000 line ${line} is not in the fixed-column layout at column ${column}: the line holds only whitespace, and ${name} there is ` +
+      "not a plain space, so it is no blank line; ChemDraft 1.2.5 reads only that layout.";
+    const WHITESPACE: [string, string, number, string][] = [
+      ["a tab", "\t", 1, "a tab (U+0009)"],
+      ["a nonbreaking space", "\u00a0", 1, "a nonbreaking space (U+00A0)"],
+      ["U+2028", "\u2028", 1, "U+2028"],
+      ["a byte-order mark after two spaces", "  \ufeff", 3, "a byte-order mark (U+FEFF)"],
+      ["an em space after a tab", "\t\u2003", 1, "a tab (U+0009)"]
+    ];
+
+    it.each(WHITESPACE)("refuses %s in the counts line's place, naming line 4", (_name, text, column, name) => {
+      expectRefusal(refusedWith(mol([text, atom(0, 0, "C"), "M  END"])), "clipboard.v2000_not_fixed_columns", 4, `column ${column}`,
+        misaligned(4, column, name));
+    });
+
+    it.each(WHITESPACE)("refuses %s in an atom row's place, naming line 6", (_name, text, column, name) => {
+      const issue = refusedWith(methanolRows([atom(0, 0, "C"), text, bond(1, 2)]));
+      expectRefusal(issue, "clipboard.v2000_not_fixed_columns", 6, `column ${column}`, misaligned(6, column, name));
+      expect(issue.atom).toBe(2);
+    });
+
+    it.each(WHITESPACE)("refuses %s in a bond row's place, naming line 7", (_name, text, column, name) => {
+      const issue = refusedWith(methanolRows([atom(0, 0, "C"), atom(1.5, 0, "O"), text]));
+      expectRefusal(issue, "clipboard.v2000_not_fixed_columns", 7, `column ${column}`, misaligned(7, column, name));
+      expect(issue.bond).toBe(1);
+    });
+
+    it.each(WHITESPACE)("refuses %s between the rows and M  END, naming line 8", (_name, text, column, name) => {
+      expectRefusal(refusedWith(mol([...METHANOL_ROWS.slice(0, -1), text, "M  END"])), "clipboard.v2000_not_fixed_columns", 8,
+        `column ${column}`, misaligned(8, column, name));
+      expectRefusal(refusedWith(mol([...METHANOL_ROWS.slice(0, -1), "", "   ", text, "M  END"])), "clipboard.v2000_not_fixed_columns", 10,
+        `column ${column}`);
+    });
+
+    it("keeps plain-space lines blank and header lines 1-3 free text", () => {
+      expect(graphOf(mol([...METHANOL_ROWS.slice(0, -1), "   ", "M  END"])).atoms).toHaveLength(2);
+      for (const text of ["\t", "\u00a0", "\u2028", "\ufeff"]) {
+        for (const line of [0, 1, 2]) {
+          const header = [...HEADER];
+          header[line] = text;
+          expect(graphOf([...header, ...METHANOL_ROWS].join("\n")).atoms).toHaveLength(2);
+        }
+      }
+    });
+  });
+
+  describe("7: M  END is written from column 1, followed only by spaces", () => {
+    it.each([
+      [" M  END", "a space (U+0020)", 1],
+      ["   M  END", "a space (U+0020)", 1],
+      ["\tM  END", "a tab (U+0009)", 1],
+      ["\u00a0M  END", "a nonbreaking space (U+00A0)", 1],
+      ["M  END\t", "a tab (U+0009)", 7],
+      ["M  END  \u00a0", "a nonbreaking space (U+00A0)", 9],
+      ["M  END\u2028", "U+2028", 7]
+    ])("refuses %j, naming line 8", (terminator, name, column) => {
+      const issue = refusedWith(mol([...METHANOL_ROWS.slice(0, -1), terminator]));
+      expectRefusal(issue, "clipboard.v2000_end_invalid", 8, undefined,
+        `MOL paste refused: line 8 ("${terminator.replace(/\s+$/, "")}") is not the M  END terminator: it has ${name} at column ${column}, ` +
+        'but it must be written "M  END" from column 1, followed by nothing but spaces; the connection table is not read past it.');
+    });
+
+    it("reads M  END followed by trailing spaces", () => {
+      expect(graphOf(mol([...METHANOL_ROWS.slice(0, -1), "M  END   "])).atoms).toHaveLength(2);
+    });
+  });
+
+  describe("8: what follows M  END on the V2000 path (behaviour unchanged)", () => {
+    it("refuses non-blank text after M  END as an unknown record, naming its line", () => {
+      expectRefusal(refusedWith(mol([...METHANOL_ROWS, "", "trailing text"])), "clipboard.record_unknown", 10, undefined,
+        'MOL paste refused: line 10 ("trailing text") is not a listed MOL record; the paste was refused rather than dropping it.');
+      expectRefusal(refusedWith(mol([...METHANOL_ROWS, atom(0, 0, "N")])), "clipboard.record_unknown", 9, undefined);
+    });
+
+    it("refuses SD data after M  END as SD records the reader cannot read yet", () => {
+      expect(refusedWith(mol([...METHANOL_ROWS, "> <NAME>", "methanol"])).code).toBe("clipboard.outside_reader_incomplete");
+    });
+
+    it("reads blank and whitespace-only lines after M  END", () => {
+      expect(graphOf(mol([...METHANOL_ROWS, "", "   ", "\t"])).atoms).toHaveLength(2);
+    });
+  });
+
+  it("9: refuses a row with a 200,000-space run quickly, with a bounded message", () => {
+    const row = `${atom(0, 0, "C")}${" ".repeat(200_000)}x`;
+    const started = performance.now();
+    const issue = refusedWith(methanolRows([row, atom(1.5, 0, "O"), bond(1, 2)]));
+    expect(performance.now() - started).toBeLessThan(500);
+    expectRefusal(issue, "clipboard.record_unknown", 5, "after column 69");
+    expect(issue.message).toContain("starting at column 200070");
+    expect(issue.message.length).toBeLessThan(400);
+  });
+
+  describe("10: a molfile that lost a header line", () => {
+    const missing = (counts: string) =>
+      `MOL paste refused: line 3 ("${counts}") is a V2000 counts line one line early: a header line appears to be missing ` +
+      "(a molfile has three header lines before its counts line, the title line often blank), so line 4 holds no counts line.";
+
+    it("refuses methanol without its blank title line, naming line 3", () => {
+      expectRefusal(refusedWith(["  ChemDraft         2D", "", ...METHANOL_ROWS].join("\n")), "clipboard.v2000_header_line_missing", 3,
+        undefined, missing(counts(2, 1)));
+      expectRefusal(refusedWith(["title", "  ChemDraft         2D", ...METHANOL_ROWS].join("\n")), "clipboard.v2000_header_line_missing", 3, undefined);
+    });
+
+    it("keeps the counts-line refusal when line 3 is no standard tagged counts line", () => {
+      // Line 3 is untagged, so the atom row on line 4 is refused as the counts line it stands in for.
+      expectNotFixed(refusedWith(["  ChemDraft", "  2  1", ...METHANOL_ROWS.slice(1)].join("\n")), 4, "counts aaa");
+      // The counts line on line 2, two lines early, is not looked for: line 4 is refused by the counts columns.
+      expectNotFixed(refusedWith(["  ChemDraft", counts(2, 1), "", ...METHANOL_ROWS.slice(1)].join("\n")), 4, "counts aaa");
+    });
+  });
+
+  describe("11: message wording", () => {
+    it("writes '1 atom and 1 bond' in the undeclared-record refusal", () => {
+      const issue = refusedWith(mol([counts(1, 1), atom(0, 0, "C"), "  1  1  1", atom(1.5, 0, "O"), "M  END"]));
+      expect(issue.code).toBe("clipboard.v2000_undeclared_atom");
+      expect(issue.message).toContain("declares 1 atom and 1 bond, but");
+    });
+
+    it("places text past the last column at its first column, never 'at after column N'", () => {
+      const issue = refusedWith(methanolRows([atom(0, 0, "C"), atom(1.5, 0, "O"), `${bond(1, 2)}  \t`]));
+      expectRefusal(issue, "clipboard.v2000_not_fixed_columns", 7, "after column 21",
+        "V2000 line 7 is not in the fixed-column layout at column 24, past the last column (21); ChemDraft 1.2.5 reads only that layout.");
+      expect(issue.message).not.toContain("at after");
+    });
+  });
+
+  describe("12: a mass difference outside -3..+4 is refused, never applied", () => {
+    it.each([5, -4, 9, -9, 10])("refuses mass difference %d, naming line 5 and the field", (mass) => {
+      const row = atom(0, 0, "C").slice(0, 34) + String(mass).padStart(2) + atom(0, 0, "C").slice(36);
+      expectRefusal(refusedWith(methanolRows([row, atom(1.5, 0, "O"), bond(1, 2)])), "clipboard.v2000_mass_difference_invalid", 5,
+        "mass difference",
+        `MOL paste refused: V2000 atom 1 (C) on line 5 has mass difference ${mass} in field "mass difference" (columns 35-36); ` +
+        "the V2000 field allows -3 to +4.");
+    });
+
+    it.each([[-3, 9], [4, 16]])("reads mass difference %d on carbon as isotope %d", (mass, isotope) => {
+      expect(graphOf(methanolRows([atom(0, 0, "C", { mass }), atom(1.5, 0, "O"), bond(1, 2)])).atoms[0]).toMatchObject({ isotope });
+    });
   });
 });
