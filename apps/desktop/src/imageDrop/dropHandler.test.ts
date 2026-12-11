@@ -66,9 +66,13 @@ describe("classifyDroppedFile", () => {
     // Refusals describe a file by its extension, never by the program that writes it.
     expect(classifyDroppedFile("poster.ai")).toEqual({ kind: "refused",
       reason: ".ai files can't be placed as pictures; export it as PNG or SVG first." });
-    for (const name of ["benzene.mol", "BENZENE.MOL", "set.sdf", "set.sd", "C:\\data\\benzene.mol"]) {
+    for (const name of ["benzene.mol", "BENZENE.MOL", "C:\\data\\benzene.mol"]) {
       expect(classifyDroppedFile(name), name).toEqual({ kind: "refused",
-        reason: "MOL and SDF files can't be opened yet; open it in a text editor, copy all of it, and paste it onto the page." });
+        reason: "MOL files can't be opened yet; open it in a text editor, copy all of it, and paste it onto the page." });
+    }
+    for (const name of ["set.sdf", "set.sd", "SET.SDF"]) {
+      expect(classifyDroppedFile(name), name).toEqual({ kind: "refused",
+        reason: "SDF files can't be opened yet; open it in a text editor and paste one structure at a time onto the page." });
     }
     for (const name of ["drawing.cdxml", "drawing.chemdraft"]) expect(classifyDroppedFile(name), name).toEqual({ kind: "document" });
     for (const name of ["a.cdxml", "a.chemdraft", "a.cdx", "a.rxn", "a.smi", "noextension", ".png"]) {
@@ -632,6 +636,6 @@ describe("splitDrop", () => {
   it("keeps drop order within each group", () => {
     expect(splitDrop(["b.png", "a.cdx", "c.svg", "d.heic", "e.mol"], name => name))
       .toEqual({ images: ["b.png", "c.svg"], documents: ["a.cdx"], refusals: [{ name: "d.heic", reason: "HEIC/HEIF pictures can't be dropped yet; save it as PNG or JPEG first." },
-        { name: "e.mol", reason: "MOL and SDF files can't be opened yet; open it in a text editor, copy all of it, and paste it onto the page." }] });
+        { name: "e.mol", reason: "MOL files can't be opened yet; open it in a text editor, copy all of it, and paste it onto the page." }] });
   });
 });
