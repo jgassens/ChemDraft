@@ -87,19 +87,19 @@ describe("cdxml.atom_label_text_not_read names discarded text whatever the Eleme
     expect(elements(opened)).toEqual(["O", "O", "N"]);
     expect(textNotRead(opened)).toEqual([{
       code: "cdxml.atom_label_text_not_read", sourceObjectId: "6",
-      message: `Node 6's own text "Ph" was not imported: the node was imported as O, the element its Element "8" names.`
+      message: `CDXML node 6's own text "Ph" was not imported: the node was imported as O, the element its Element "8" names.`
     }]);
   });
 
   it("names text on a node with no Element, which imports as carbon", () => {
     expect(textNotRead(openChemDraftPayload(chain("", "Ph"))).map((warning) => warning.message)).toEqual([
-      `Node 6's own text "Ph" was not imported: the node states no Element, so it was imported as carbon (C).`
+      `CDXML node 6's own text "Ph" was not imported: the node states no Element, so it was imported as carbon (C).`
     ]);
   });
 
   it("names text on a node whose numeric Element names no element", () => {
     expect(textNotRead(openChemDraftPayload(chain(`Element="+6"`, "Ph"))).map((warning) => warning.message)).toEqual([
-      `Node 6's own text "Ph" was not imported: its Element "+6" names no element, so the node was imported as the unknown atom (*).`
+      `CDXML node 6's own text "Ph" was not imported: its Element "+6" names no element, so the node was imported as the unknown atom (*).`
     ]);
   });
 
@@ -107,7 +107,7 @@ describe("cdxml.atom_label_text_not_read names discarded text whatever the Eleme
     const opened = openChemDraftPayload(chain(`Element="Pr" Isotope="141"`, "nPr"));
     expect(elements(opened)).toEqual(["O", "Pr", "N"]);
     expect(textNotRead(opened).map((warning) => warning.message)).toEqual([
-      `Node 6's own text "nPr" was not imported: the node was imported as Pr with isotope 141, as its Element "Pr" and Isotope state.`
+      `CDXML node 6's own text "nPr" was not imported: the node was imported as Pr with isotope 141, as its Element "Pr" and Isotope state.`
     ]);
   });
 
@@ -134,14 +134,18 @@ describe("cdxml.atom_label_text_not_read names discarded text whatever the Eleme
     expect(cdxmlTextShowsElement("Ph", atom("O"))).toBe(false);
     expect(cdxmlTextShowsElement("Cl", atom("C"))).toBe(false);
     expect(cdxmlTextShowsElement("OMe", atom("O"))).toBe(false);
+    // Text that draws no hydrogens agrees with implicit hydrogens, never with a stated count.
+    expect(cdxmlTextShowsElement("N", atom("N", { hydrogens: 3, hydrogensImplicit: true }))).toBe(true);
+    expect(cdxmlTextShowsElement("N", atom("N", { hydrogens: 3 }))).toBe(false);
+    expect(cdxmlTextShowsElement("NH", atom("N", { hydrogens: 3, hydrogensImplicit: true }))).toBe(false);
   });
 
   it("reads what element text states", () => {
-    expect(cdxmlElementTextReading("¹³CH₃", "C")).toEqual({ isotope: 13, hydrogens: 3, charge: 0, radical: false });
-    expect(cdxmlElementTextReading("H2N", "N")).toEqual({ isotope: undefined, hydrogens: 2, charge: 0, radical: false });
-    expect(cdxmlElementTextReading("O2−", "O")).toEqual({ isotope: undefined, hydrogens: 0, charge: -2, radical: false });
-    expect(cdxmlElementTextReading("Na+", "Na")).toEqual({ isotope: undefined, hydrogens: 0, charge: 1, radical: false });
-    expect(cdxmlElementTextReading("T", "H")).toEqual({ isotope: 3, hydrogens: 0, charge: 0, radical: false });
+    expect(cdxmlElementTextReading("¹³CH₃", "C")).toEqual({ isotope: 13, hydrogens: 3, hydrogensShown: true, charge: 0, radical: false });
+    expect(cdxmlElementTextReading("H2N", "N")).toEqual({ isotope: undefined, hydrogens: 2, hydrogensShown: true, charge: 0, radical: false });
+    expect(cdxmlElementTextReading("O2−", "O")).toEqual({ isotope: undefined, hydrogens: 0, hydrogensShown: false, charge: -2, radical: false });
+    expect(cdxmlElementTextReading("Na+", "Na")).toEqual({ isotope: undefined, hydrogens: 0, hydrogensShown: false, charge: 1, radical: false });
+    expect(cdxmlElementTextReading("T", "H")).toEqual({ isotope: 3, hydrogens: 0, hydrogensShown: false, charge: 0, radical: false });
     expect(cdxmlElementTextReading("3D", "H")).toBeUndefined();
     expect(cdxmlElementTextReading("nPr", "Pr")).toBeUndefined();
   });
@@ -159,14 +163,14 @@ describe("cdxml.atom_label_text_not_read names element text that disagrees with 
     expect(elements(opened)).toEqual(["C", "Cl"]);
     expect(textNotRead(opened)).toEqual([{
       code: "cdxml.atom_label_text_not_read", sourceObjectId: "6",
-      message: `Node 6's own text "13CH3" was not imported: it draws the element, but not the atom the node was imported as: C, charge 0, 3 hydrogens.`
+      message: `CDXML node 6's own text "13CH3" was not imported: it draws the element, but not the atom the node was imported as: C, charge 0, 3 hydrogens.`
     }]);
   });
 
   it("names Na+ on a neutral sodium", () => {
     const opened = openChemDraftPayload(lone(`Element="11" NumHydrogens="0"`, "Na+"));
     expect(textNotRead(opened).map((warning) => warning.message)).toEqual([
-      `Node 6's own text "Na+" was not imported: it draws the element, but not the atom the node was imported as: Na, charge 0, 0 hydrogens.`
+      `CDXML node 6's own text "Na+" was not imported: it draws the element, but not the atom the node was imported as: Na, charge 0, 0 hydrogens.`
     ]);
   });
 
@@ -184,5 +188,32 @@ describe("cdxml.atom_label_text_not_read names element text that disagrees with 
       lone(`Element="11" Charge="1"`, "Na+"),
       lone(`Element="11" Charge="1" NumHydrogens="0"`, "Na⁺")
     ]) expect(textNotRead(openChemDraftPayload(source))).toEqual([]);
+  });
+
+  it("is silent on a bare N whose hydrogens the import derives", () => {
+    for (const source of [lone(`Element="7"`, "N"), terminal(`Element="7"`, "N")]) {
+      expect(textNotRead(openChemDraftPayload(source))).toEqual([]);
+      expect(textNotRead(importCdx(toCdx(source).bytes))).toEqual([]);
+    }
+  });
+
+  it("names NH on a nitrogen with three hydrogens", () => {
+    expect(textNotRead(openChemDraftPayload(lone(`Element="7"`, "NH")))).toEqual([{
+      code: "cdxml.atom_label_text_not_read", sourceObjectId: "6",
+      message: `CDXML node 6's own text "NH" was not imported: it draws the element, but not the atom the node was imported as: N, charge 0, 3 hydrogens.`
+    }]);
+    expect(textNotRead(openChemDraftPayload(lone(`Element="7" NumHydrogens="3"`, "NH")))).toHaveLength(1);
+  });
+
+  it("names the source format, CDXML or CDX, in the warning", () => {
+    const source = terminal(`Element="6"`, "13CH3");
+    const fromCdxml = textNotRead(openChemDraftPayload(source));
+    const fromCdx = textNotRead(importCdx(toCdx(source).bytes));
+    expect(fromCdxml.map((warning) => warning.message)).toEqual([
+      `CDXML node 6's own text "13CH3" was not imported: it draws the element, but not the atom the node was imported as: C, charge 0, 3 hydrogens.`
+    ]);
+    expect(fromCdx).toHaveLength(1);
+    expect(fromCdx[0]!.message).toMatch(/^CDX node \d+'s own text "13CH3" was not imported: /u);
+    expect(fromCdx[0]!.message).not.toContain("CDXML");
   });
 });

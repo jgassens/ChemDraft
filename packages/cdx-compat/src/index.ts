@@ -4953,10 +4953,10 @@ function expandCdxmlAbbreviationNodes(
  * the node imports as (`cdxmlTextShowsElement`: "OH" on an oxygen with one hydrogen, "141Pr" on
  * praseodymium-141). `importedAtom` is the atom the node was imported as, with the hydrogen count
  * the import gives it; text that disagrees with it ("13CH3" on an ordinary carbon, "Na+" on a
- * neutral sodium) is named.
+ * neutral sodium) is named. The message names `sourceFormat`, the format the node was read from.
  */
-function cdxmlUnreadTextWarning(atomElement: XmlElementView,
-  importedAtom: CdxmlImportedElementAtom): CompatibilityConversionWarning | undefined {
+function cdxmlUnreadTextWarning(atomElement: XmlElementView, importedAtom: CdxmlImportedElementAtom,
+  sourceFormat: "CDXML" | "CDX"): CompatibilityConversionWarning | undefined {
   const attributes = atomElement.attributes;
   const nodeId = attributes.id ?? "";
   const ownText = cdxmlAtomLabelText(atomElement);
@@ -4987,7 +4987,7 @@ function cdxmlUnreadTextWarning(atomElement: XmlElementView,
   return {
     code: "cdxml.atom_label_text_not_read",
     sourceObjectId: nodeId,
-    message: `Node ${nodeId}'s own text "${ownText}" was not imported: ${importedAs}`
+    message: `${sourceFormat} node ${nodeId}'s own text "${ownText}" was not imported: ${importedAs}`
   };
 }
 
@@ -5422,8 +5422,12 @@ function importFragment(
       if (!atom) continue;
       const hydrogens = atom.hydrogenCount ??
         (nativeElementFromAtomLabel(atom.element) ? atomDerivedHydrogenCount(atom, normalizedBonds, atoms, resolution) : undefined) ?? 0;
+      // Implicit: the import keeps no hydrogen count for the atom and the source states none, so
+      // the count above is the one the import derived.
+      const hydrogensImplicit = atom.hydrogenCount === undefined && !statedHydrogensByAtomId.has(atom.id);
       const unread = cdxmlUnreadTextWarning(node, { element: atom.element, isotope: atom.isotope,
-        formalCharge: atom.formalCharge ?? 0, hydrogens, markRadicals: atom.markRadicals });
+        formalCharge: atom.formalCharge ?? 0, hydrogens, hydrogensImplicit, markRadicals: atom.markRadicals },
+        context.sourceFormat);
       if (unread) warnings.push(unread);
     }
   }

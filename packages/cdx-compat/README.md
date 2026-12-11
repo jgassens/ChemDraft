@@ -77,7 +77,10 @@ a node whose `Element` names no element (`1x`, `+6`), which imports as the unkno
 only draws the atom the node imports as, its isotope, charge and hydrogens as the import reads them
 included (`OH` on an oxygen with one hydrogen, `141Pr` on praseodymium-141, `Na+` on sodium with
 `Charge="1"`), loses nothing and is not named; element text that disagrees with the imported atom
-(`13CH3` on an ordinary carbon, `Na+` on a neutral sodium) is named. A node inside an
+(`13CH3` on an ordinary carbon, `Na+` on a neutral sodium, `NH` on a nitrogen with three hydrogens)
+is named. Text that draws no hydrogens agrees with an atom whose hydrogens the import derived because
+the file states none (`N` on a lone nitrogen). The warning names the format the node was read from
+(CDX or CDXML). A node inside an
 expanded abbreviation is not named: the abbreviation's stored source keeps its text, and a CDXML save
 writes it back. A numeric `Element` is written to CDX as the import reads it: an atomic number, or,
 for a spelling the import reads as no element (`+6`, `6.0`, `-6`), the unknown atom `*`, which

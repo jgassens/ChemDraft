@@ -83,21 +83,21 @@ describe("a plain node's own text the import does not read", () => {
   it("is named, with the node, when the Element is read as the label", () => {
     expect(textNotRead(openChemDraftPayload(plain("Ar")))).toEqual([{
       code: "cdxml.atom_label_text_not_read", sourceObjectId: "5",
-      message: `Node 5's own text "Ph" was not imported: the node was imported with its Element "Ar" as the label.`
+      message: `CDXML node 5's own text "Ph" was not imported: the node was imported with its Element "Ar" as the label.`
     }]);
   });
 
   it("is named, and says the node is the unknown atom, when the Element names no element", () => {
     expect(textNotRead(openChemDraftPayload(plain("1x")))).toEqual([{
       code: "cdxml.atom_label_text_not_read", sourceObjectId: "5",
-      message: `Node 5's own text "Ph" was not imported: its Element "1x" names no element, so the node was imported as the unknown atom (*).`
+      message: `CDXML node 5's own text "Ph" was not imported: its Element "1x" names no element, so the node was imported as the unknown atom (*).`
     }]);
   });
 
   it("names a GenericNickname the import does not read", () => {
     const source = page('<n id="5" p="0 0" Element="Ar" GenericNickname="Me"/>');
     expect(textNotRead(openChemDraftPayload(source)).map((warning) => warning.message)).toEqual([
-      `Node 5's own text "Me" was not imported: the node was imported with its Element "Ar" as the label.`
+      `CDXML node 5's own text "Me" was not imported: the node was imported with its Element "Ar" as the label.`
     ]);
   });
 
