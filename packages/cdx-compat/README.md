@@ -67,7 +67,34 @@ in native `rGroups`; visible CDXML and CDX exports write the full label on a `Ge
 node. Bare `R`, `R'`, and `R''` keep their text without acquiring a numeric index.
 `cdx.atom_label_unexpanded` names each label exported without an expanded atom graph: the text and
 drawn attachments are preserved, but the file does not supply an explicit chemical expansion to
-other readers. A nameless unexpanded node imports as an unknown atom with a warning, never carbon.
+other readers. Whether a node's own text (else its `GenericNickname`) or its `Element` is its label is
+one rule, `cdxmlNodeLabelRead`, shared by the import, the CDX writer's label choice and the acylium
+warning below: a plain node (no `NodeType`) with `Element="Ar"` and the text `Ph` is aryl, so CDX
+writes `Ar` and the warning names the text that was not read. On import,
+`cdxml.atom_label_text_not_read` names such a node and the text it did not import, whatever its
+`Element`: `Ph` on `Element="8"` (oxygen), on an isotopic node (`Element="Pr" Isotope="141"`), or on
+a node whose `Element` names no element (`1x`, `+6`), which imports as the unknown atom `*`. Text that
+only draws the atom the node imports as, its isotope, charge and hydrogens as the import reads them
+included (`OH` on an oxygen with one hydrogen, `141Pr` on praseodymium-141, `Na+` on sodium with
+`Charge="1"`), loses nothing and is not named; element text that disagrees with the imported atom
+(`13CH3` on an ordinary carbon, `Na+` on a neutral sodium, `NH` on a nitrogen with three hydrogens)
+is named. Text that draws no hydrogens agrees with an atom whose hydrogens the import derived because
+the file states none (`N` on a lone nitrogen). The warning names the format the node was read from
+(CDX or CDXML). A node inside an
+expanded abbreviation is not named: the abbreviation's stored source keeps its text, and a CDXML save
+writes it back. A numeric `Element` is written to CDX as the import reads it: an atomic number, or,
+for a spelling the import reads as no element (`+6`, `6.0`, `-6`), the unknown atom `*`, which
+`cdx.element_spelling_not_written` names, so CDX never reopens such a node as carbon.
+`cdx.acylium_label_not_preserved` names a node whose `Element="Ac"` with charge +1 ChemDraft reads as
+the acylium ion. CDX holds only an atomic number in `Element`, so the visible CDX layer holds the
+nickname `Ac` with charge +1: where the file embeds the ChemDraft document, ChemDraft reopens the
+acylium ion intact; other readers receive only that nickname with charge +1 and no atomic number,
+and ChemDraft opening the file without the embedded document reads an ungrouped text label. A CDXML save keeps the reading for ChemDraft.
+A rebuilt expanded abbreviation carries its source connection point's declared atom (`Element`,
+`Isotope`, `Charge`, `Radical`) only from its one source connection point, when the `Element` names an
+atom; otherwise (an `Element` naming no element, several connection points or a shared id, or a group
+that does not attach) `cdxml.connection_point_declaration_not_written` names the declaration that
+was not written. A connection point inside a node is never written to CDX as a nickname. A nameless unexpanded node imports as an unknown atom with a warning, never carbon.
 Text-only `Unspecified` nodes also retain their literal label, charge and source annotations on
 visible export, without creating superatom records. Nested `AnonymousAlternativeGroup` and
 `NamedAlternativeGroup` nodes cannot be ordinary superatoms: `cdxml.abbreviation_not_expanded`

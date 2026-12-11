@@ -1166,7 +1166,9 @@ describe("plugin direct writes through mounted desktop normalization", () => {
       op: "updateObject", objectId: molecule.id, changes: { x: molecule.x + dx, y: molecule.y + dy,
         atoms: molecule.atoms.map(atom => ({ ...atom, x: atom.x + dx, y: atom.y + dy })) }
     } }));
-    await act(async () => { await expect(invoke()).rejects.toThrow(/Plugin write refused: electron-mark.*anchor/); });
+    // rot-pin: lone pairs are pinned at the move step, so the pair stays free and is refused for its pinned atomAssociation.
+    const refusal = kind === "lone-pair" ? /Plugin write refused: electron-mark.*atomAssociation/ : /Plugin write refused: electron-mark.*anchor/;
+    await act(async () => { await expect(invoke()).rejects.toThrow(refusal); });
     expect(port.read("initial")).toBe(before);
     await act(async () => { window.dispatchEvent(new CustomEvent(DOM_COMMAND_EVENT, { detail: { commandId: "edit.undo" } })); });
     expect(port.read("initial")).toBe(before);

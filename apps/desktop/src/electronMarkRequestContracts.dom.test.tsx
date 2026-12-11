@@ -743,8 +743,8 @@ function captionColor(document: ChemDraftDocument | undefined): unknown {
 
 /**
  * The checks of an accepted request write, one assertion each, read from the row's observation (built in
- * its hook). They run only where the write is accepted today (0° and 37°); under
- * `lone-pair-link-moves-on-rotated-molecule` a defect pin and one expected failure take their place.
+ * its hook). They run at every angle; at 90° and 180°, where `lone-pair-link-moves-on-rotated-molecule`
+ * used to refuse the write, the first is the ledger's own test of the fix and the rest run beside it.
  */
 interface AcceptedCheck {
   readonly name: string;
@@ -840,14 +840,14 @@ const ACCEPTED_CHECKS: readonly AcceptedCheck[] = [
 ];
 
 /**
- * Ledger entry lone-pair-link-moves-on-rotated-molecule: at 90° and 180° the write's own normalization
- * moves the stored atom link of the lone pair lp (A/o to A/c), so the shared verifier refuses the
- * text-only write ("Desktop normalization would change the atom associated with electron mark "lp".").
- * There a passing defect pin proves the refusal is the verifier's and for that reason, and one expected
- * failure states the acceptance the fix must bring; the accepted-write checks run only at 0° and 37°.
+ * Ledger entry lone-pair-link-moves-on-rotated-molecule, fixed by job rot-pin (2026-12-11): at 90° and
+ * 180° the write's own normalization used to move the stored atom link of the lone pair lp (A/o to A/c),
+ * so the shared verifier refused the text-only write ("Desktop normalization would change the atom
+ * associated with electron mark "lp"."). The stored link wins: normalization keeps lp on A/o and the
+ * write is accepted. There the former defect pin now proves why, the former expected failure is an
+ * ordinary test, and the remaining accepted-write checks run as at 0° and 37°.
  */
 const LONE_PAIR_DEFECT = "lone-pair-link-moves-on-rotated-molecule";
-const LP_REFUSAL = 'Desktop normalization would change the atom associated with electron mark "lp".';
 const LONE_PAIR_LINK_MOVES: ReadonlySet<ElectronMarkAngle> = new Set<ElectronMarkAngle>([90, 180]);
 
 describe.each(PLATFORMS)("request-bound electron-mark producers, mounted (%s)", platform => {
@@ -903,35 +903,34 @@ describe.each(PLATFORMS)("request-bound electron-mark producers, mounted (%s)", 
         }
 
         if (LONE_PAIR_LINK_MOVES.has(angle)) {
-          // Defect pin for ledger lone-pair-link-moves-on-rotated-molecule: remove this test when that defect is fixed.
-          it(`${LONE_PAIR_DEFECT} | ${label} | the shared verifier refuses the write because normalization moves lp's link from A/o to A/c, and the drawing, selection and history stay as opened | stage to be assigned | defect, pinned`, () => {
+          // Used to pin ledger lone-pair-link-moves-on-rotated-molecule (the verifier refused the write because
+          // normalization moved lp's link from A/o to A/c). The stored link wins: normalization keeps lp on A/o.
+          it(`${LONE_PAIR_DEFECT} (fixed) | ${label} | normalization keeps lp's link and owner on A/o, so the shared verifier accepts the write`, () => {
             const { result, observation } = seen();
-            const refusal = refusalOfResult(result);
-            expect(refusal.message).toContain(LP_REFUSAL);
-            expect([...observation.events]).toStrictEqual([...REFUSED_EVENTS]);
-            expect(observation.checkFinalCalls).toHaveLength(0);
-            expect(refusal.after).toStrictEqual(observation.opened);
-            expect(refusal.historyUnchanged).toBe(true);
-            expect(observation.historyAfter).toStrictEqual(NO_HISTORY);
+            expect(result.kind).toBe("edit");
+            expect([...observation.events]).toStrictEqual([...ACCEPTED_EVENTS]);
             const verified = observation.verifyCalls[0];
             if (!verified) throw new TypeError(`${label}: the shared verification never ran`);
             const pageId = firstPageOf(verified.draft).id;
-            expect(ownerTriples(verified.draft).get(markKey(pageId, "lp"))?.link).toBe(ownerTriple(pageId, "A", "o"));
+            const ao = ownerTriple(pageId, "A", "o");
+            expect(ownerTriples(verified.draft).get(markKey(pageId, "lp"))?.link).toBe(ao);
             const normalized = workflow.normalizeCommittedDocument(verified.draft);
-            const ac = ownerTriple(pageId, "A", "c");
-            expect(ownerTriples(normalized).get(markKey(pageId, "lp"))).toStrictEqual({ owner: ac, link: ac });
+            expect(ownerTriples(normalized).get(markKey(pageId, "lp"))).toStrictEqual({ owner: ao, link: ao });
             if (id === "assistant-write") {
               expect([...(observation.outcome.sessionTools ?? [])]).toContain(SHARED_TOOL);
               expect(bridgeToolResult(observation.outcome.toolResponse))
-                .toStrictEqual({ isError: true, content: [{ type: "text", text: expect.stringContaining(LP_REFUSAL) }] });
+                .toStrictEqual({ content: [{ type: "text", text: "Recolored" }] });
             }
           });
 
-          // Expected failure for ledger lone-pair-link-moves-on-rotated-molecule: when that defect is fixed,
-          // remove it (and the pin above) so the full accepted-write checks run at this angle.
-          it.fails(`${LONE_PAIR_DEFECT} | ${label} | the request write is accepted as an edit | stage to be assigned`, () => {
+          // Used to be the expected failure of ledger lone-pair-link-moves-on-rotated-molecule.
+          it(`${LONE_PAIR_DEFECT} (fixed) | ${label} | the request write is accepted as an edit`, () => {
             expect(seen().result.kind).toBe("edit");
           });
+          // The remaining accepted-write checks (the first is the test above).
+          for (const { name, check } of ACCEPTED_CHECKS.slice(1)) {
+            it(`${label} | ${name}`, () => { check(seen()); });
+          }
         } else {
           for (const { name, check } of ACCEPTED_CHECKS) {
             it(`${label} | ${name}`, () => { check(seen()); });

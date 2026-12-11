@@ -91,6 +91,10 @@ export function nativeElectronMarkAssignments(
   // earlier pass) keeps that atom while it stays in radius, or at any distance if explicit, so
   // dragging a mark between two nearby atoms doesn't flicker and a crowded placement can't be
   // stolen by whichever neighbor happens to sit marginally closer.
+  // A molecule with a stored frame rotation draws its atoms turned while their stored coordinates
+  // stay unturned, so a mark's distance to the stored atom says nothing about the drawing. Its
+  // atom-linked marks keep their stored link at any distance, explicit or not, and are never
+  // re-matched by geometry (AGENTS.md section 7). Rotation 0 or absent: unchanged.
   electronMarks.forEach((mark) => {
     if (anchorByMarkId.has(mark.id) || mark.anchor.kind !== "atom" || !mark.anchor.objectId || !mark.anchor.atomId) {
       return;
@@ -98,7 +102,8 @@ export function nativeElectronMarkAssignments(
 
     const contribution = electronMarkAtomContribution(mark);
     const center = nativeChargeMarkCenter(mark);
-    if (markCanAssociate(mark.anchor.objectId, mark.anchor.atomId, center, mark.atomAssociation === "explicit")) {
+    const pinnedByFrame = Boolean(moleculeById.get(mark.anchor.objectId)?.rotation);
+    if (markCanAssociate(mark.anchor.objectId, mark.anchor.atomId, center, mark.atomAssociation === "explicit" || pinnedByFrame)) {
       assign(mark.anchor.objectId, mark.anchor.atomId, contribution);
       anchorByMarkId.set(mark.id, { objectId: mark.anchor.objectId, atomId: mark.anchor.atomId });
     }

@@ -1,7 +1,7 @@
 import type { ChemDraftDocument, DocumentPage, ElectronMarkObject, MoleculeAtom, MoleculeBond, MoleculeObject } from "@chemdraft/chem-core";
 import { isDativeBond } from "@chemdraft/chem-core";
-import { electronMarkAtomContribution, nativeElementFromAtomLabel, nativeLabelBondSide, nativeLabelReadingDependsOnBondSide,
-  stereoPerceptionMolfile } from "@chemdraft/document-workflow-core";
+import { committedElectronMarkAssignments, electronMarkAtomContribution, nativeElementFromAtomLabel, nativeLabelBondSide,
+  nativeLabelReadingDependsOnBondSide, stereoPerceptionMolfile } from "@chemdraft/document-workflow-core";
 import { moleculeGroupChanges } from "./commitChemistryGroups";
 import { loadStereoEngine, type StereoEngine } from "./stereoReadout";
 
@@ -60,6 +60,12 @@ export interface MoleculeChemistryChange {
    * The commit is refused (fail closed), never passed with its stereo unchecked.
    */
   stereoUnreadable?: string;
+  /**
+   * Set when the atom's lone-pair count changes (`lonePairCountChanges`): its count before and
+   * after. Reported only when the pairs the operation moved by itself or added do not account for
+   * the change pair by pair (`operationAccountedLonePairKeys`); never exempt by atom.
+   */
+  lonePairs?: { before: number; after: number };
 }
 
 /**
@@ -262,20 +268,30 @@ const moleculesById = (page: DocumentPage | undefined) => new Map((page?.objects
  * other is gone); a destination left unpaired is an addition and matches nothing. Built lazily.
  */
 function movedPageMatcher(before: ChemDraftDocument, after: ChemDraftDocument): (pageId: string, id: string) => MoleculeObject | undefined {
-  let matched: Map<string, MoleculeObject> | undefined;
+  const locate = movedPageLocator(before, after);
+  return (pageId, id) => locate(pageId, id)?.molecule;
+}
+
+/** `movedPageMatcher`, with the page of `after` the molecule moved to. */
+function movedPageLocator(
+  before: ChemDraftDocument,
+  after: ChemDraftDocument
+): (pageId: string, id: string) => { pageId: string; molecule: MoleculeObject } | undefined {
+  let matched: Map<string, { pageId: string; molecule: MoleculeObject }> | undefined;
   return (pageId, id) => {
     if (!matched) {
-      const map = new Map<string, MoleculeObject>();
+      const map = new Map<string, { pageId: string; molecule: MoleculeObject }>();
       matched = map;
       const beforePages = new Map(before.pages.map((page) => [page.id, page]));
       const afterPages = new Map(after.pages.map((page) => [page.id, page]));
-      const destinations = new Map<string, MoleculeObject[]>();
+      const destinations = new Map<string, { pageId: string; molecule: MoleculeObject }[]>();
       for (const page of after.pages) {
         const heldBefore = moleculesById(beforePages.get(page.id));
         for (const object of page.objects) {
           if (object.type !== "molecule" || heldBefore.has(object.id)) continue;
           const list = destinations.get(object.id);
-          if (list) list.push(object); else destinations.set(object.id, [object]);
+          const entry = { pageId: page.id, molecule: object };
+          if (list) list.push(entry); else destinations.set(object.id, [entry]);
         }
       }
       const sources = new Map<string, { pageId: string; molecule: MoleculeObject }[]>();
@@ -301,7 +317,8 @@ function movedPageMatcher(before: ChemDraftDocument, after: ChemDraftDocument): 
         for (const pairs of tiers) {
           candidates.forEach((source, sourceIndex) => {
             if (sourcePaired[sourceIndex]) return;
-            const destinationIndex = arrived.findIndex((destination, index) => !destinationPaired[index] && pairs(source.molecule, destination));
+            const destinationIndex = arrived.findIndex((destination, index) =>
+              !destinationPaired[index] && pairs(source.molecule, destination.molecule));
             if (destinationIndex < 0) return;
             map.set(moleculeKey(source.pageId, moleculeId), arrived[destinationIndex]);
             sourcePaired[sourceIndex] = destinationPaired[destinationIndex] = true;
@@ -371,6 +388,10 @@ export function describeMoleculeChemistryChange(change: MoleculeChemistryChange,
   }
   const prefix = `Cannot ${operation} without changing the chemistry of molecule "${change.moleculeId}": `;
   if (change.detail !== undefined) return `${prefix}${change.detail}.`;
+  if (change.lonePairs) {
+    const { before, after } = change.lonePairs;
+    return `${prefix}its atom "${change.atomId}" would have ${after} lone ${after === 1 ? "pair" : "pairs"} instead of ${before}.`;
+  }
   if (change.atomId === undefined) return `${prefix}it would be removed.`;
   const { before, after } = change;
   if (!after || !before) return `${prefix}its atom "${change.atomId}" would be removed.`;
@@ -445,6 +466,8 @@ export interface CommitChemistryCheck {
  *   mark the charge-follows rule carried with its atom never does;
  * - for a scoped chemistry edit (`structureEdit`, `editedMoleculeIds`), every change, removal
  *   included, to the molecules it structurally edited or names.
+ * A lone-pair count is accounted for pair by pair instead (`lonePairCountChanges`): a pair the
+ * operation moved by itself or added explains its own -1 and +1, never another pair's.
  * Molecules the operation did not select and move, edit or name are never exempt: the legacy loose
  * "+" that normalization would hand from B to a molecule placed beside it is refused, whether a
  * paste or a standalone template placed it.
@@ -452,8 +475,12 @@ export interface CommitChemistryCheck {
 export function commitChemistryRefusals(check: CommitChemistryCheck): string[] {
   if (check.before === check.after) return [];
   const baseline = check.normalize(check.before);
-  let changes = preexistingMoleculeChemistryChanges(baseline, check.after,
-    { stereoEngine: check.stereoEngine, mirrorIsTheOperation: check.mirrorIsTheOperation });
+  let changes = [
+    ...preexistingMoleculeChemistryChanges(baseline, check.after,
+      { stereoEngine: check.stereoEngine, mirrorIsTheOperation: check.mirrorIsTheOperation }),
+    ...lonePairCountChanges(baseline, check.after,
+      operationAccountedLonePairKeys(check.before, check.next, check.independentlyMovedMarkIds))
+  ];
   if (changes.length === 0) return [];
   // A scoped edit: the molecules it edits are the operation's own, removal included (a bond that
   // joins B into A removes B); nothing else is.
@@ -466,9 +493,154 @@ export function commitChemistryRefusals(check: CommitChemistryCheck): string[] {
   const exempt = independentlyMovedMarkAtomKeys(check.before, check.next, [baseline, check.after],
     check.independentlyMovedMarkIds, check.markAtoms);
   return changes
-    .filter((change) => change.detail !== undefined || change.atomId === undefined || !change.after ||
-      !exempt.has(atomChemistryKey(change.pageId, change.moleculeId, change.atomId)))
+    .filter((change) => change.lonePairs !== undefined || change.detail !== undefined || change.atomId === undefined ||
+      !change.after || !exempt.has(atomChemistryKey(change.pageId, change.moleculeId, change.atomId)))
     .map((change) => describeMoleculeChemistryChange(change, check.operation));
+}
+
+/**
+ * The atom each lone pair on `page` belongs to, keyed by mark id: its stored atom link, or for a
+ * legacy bond- or object-anchored pair the commit's owner rule (`committedElectronMarkAssignments`).
+ * A point-anchored pair belongs to no atom. Compare committed (normalized) pages, where commit
+ * normalization has already written every association into the stored link.
+ */
+function lonePairOwners(page: DocumentPage): Map<string, { objectId: string; atomId: string }> {
+  const owners = new Map<string, { objectId: string; atomId: string }>();
+  let legacy: ReturnType<typeof committedElectronMarkAssignments>["anchorByMarkId"] | undefined;
+  for (const mark of page.objects) {
+    if (mark.type !== "electron-mark" || mark.markKind !== "lone-pair") continue;
+    const { anchor } = mark;
+    if (anchor.kind === "atom") {
+      if (anchor.objectId && anchor.atomId) owners.set(mark.id, { objectId: anchor.objectId, atomId: anchor.atomId });
+    } else if (anchor.kind === "bond" || anchor.kind === "object") {
+      legacy ??= committedElectronMarkAssignments(page).anchorByMarkId;
+      const owner = legacy.get(mark.id);
+      if (owner) owners.set(mark.id, owner);
+    }
+  }
+  return owners;
+}
+
+/** An atom of a molecule on one page: a JSON tuple, so no id can alias another pair. */
+const pageAtomKey = (moleculeId: string, atomId: string) => JSON.stringify([moleculeId, atomId]);
+
+/** A lone pair on a page (`operationAccountedLonePairKeys`): a JSON tuple, so no id can alias another pair. */
+const pageLonePairKey = (pageId: string, markId: string) => JSON.stringify([pageId, markId]);
+
+const pageHasLonePairs = (page: DocumentPage | undefined) =>
+  page?.objects.some((object) => object.type === "electron-mark" && object.markKind === "lone-pair") ?? false;
+
+/**
+ * Lone-pair counts per atom (`pageAtomKey`) of one page: `all` counts every pair; `unaccounted`
+ * leaves out the pairs the operation accounts for (`accounted`, `pageLonePairKey`).
+ */
+function lonePairCountsByAtom(page: DocumentPage | undefined, accounted: ReadonlySet<string>): { all: Map<string, number>; unaccounted: Map<string, number> } {
+  const all = new Map<string, number>(), unaccounted = new Map<string, number>();
+  if (!page) return { all, unaccounted };
+  for (const [markId, owner] of lonePairOwners(page)) {
+    const key = pageAtomKey(owner.objectId, owner.atomId);
+    all.set(key, (all.get(key) ?? 0) + 1);
+    if (!accounted.has(pageLonePairKey(page.id, markId))) unaccounted.set(key, (unaccounted.get(key) ?? 0) + 1);
+  }
+  return { all, unaccounted };
+}
+
+/**
+ * Every atom of a molecule of `before` whose lone-pair count differs in `after` (a lone pair is an
+ * electron-mark object, so the count is never an atom field the molecule comparison sees). A
+ * molecule is found on its own page, or on the page it moved to (`movedPageLocator`, as the molecule
+ * comparison finds it). Atoms or molecules that are gone are the molecule comparison's to report;
+ * atoms only `after` has are ignored. Compare committed (normalized) documents.
+ *
+ * `accounted` (`pageLonePairKey`, on the page of each document that holds the pair) are pairs the
+ * operation itself moved or added (`operationAccountedLonePairKeys`). Each explains exactly its own
+ * -1 on the atom it left and +1 on the atom it joined, nothing more: an atom's change is reported
+ * unless the count of every OTHER pair on it is unchanged, so a declared move of one pair never
+ * excuses another pair removed or relinked from the same atom.
+ */
+export function lonePairCountChanges(
+  before: ChemDraftDocument,
+  after: ChemDraftDocument,
+  accounted: ReadonlySet<string> = new Set()
+): MoleculeChemistryChange[] {
+  if (before === after || before.pages === after.pages) return [];
+  if (!before.pages.some(pageHasLonePairs) && !after.pages.some(pageHasLonePairs)) return [];
+  const afterPages = new Map(after.pages.map((page) => [page.id, page]));
+  const movedPages = movedPageLocator(before, after);
+  const countCache = new Map<DocumentPage, ReturnType<typeof lonePairCountsByAtom>>();
+  const countsOf = (page: DocumentPage) => {
+    let counts = countCache.get(page);
+    if (!counts) countCache.set(page, counts = lonePairCountsByAtom(page, accounted));
+    return counts;
+  };
+  const changes: MoleculeChemistryChange[] = [];
+  for (const page of before.pages) {
+    const afterPage = afterPages.get(page.id);
+    if (afterPage?.objects === page.objects) continue;
+    const samePage = moleculesById(afterPage);
+    for (const molecule of page.objects) {
+      if (molecule.type !== "molecule") continue;
+      const moved = samePage.has(molecule.id) ? undefined : movedPages(page.id, molecule.id);
+      const found = samePage.get(molecule.id) ?? moved?.molecule;
+      const foundPage = moved ? afterPages.get(moved.pageId) : afterPage;
+      if (!found || !foundPage) continue;
+      if (!pageHasLonePairs(page) && !pageHasLonePairs(foundPage)) continue;
+      const beforeCounts = countsOf(page), afterCounts = countsOf(foundPage);
+      const surviving = new Set(found.atoms.map((atom) => atom.id));
+      for (const atom of molecule.atoms) {
+        if (!surviving.has(atom.id)) continue;
+        const key = pageAtomKey(molecule.id, atom.id);
+        const countBefore = beforeCounts.all.get(key) ?? 0, countAfter = afterCounts.all.get(key) ?? 0;
+        if (countBefore === countAfter) continue;
+        if ((beforeCounts.unaccounted.get(key) ?? 0) === (afterCounts.unaccounted.get(key) ?? 0)) continue;
+        changes.push({ pageId: page.id, moleculeId: molecule.id, atomId: atom.id,
+          lonePairs: { before: countBefore, after: countAfter } });
+      }
+    }
+  }
+  return changes;
+}
+
+/**
+ * The lone pairs (`pageLonePairKey`) whose own count changes the operation explains, pair by pair:
+ * - a lone pair the operation declares it moved by itself (`independentlyMovedMarkIds`) and did
+ *   reposition, resize or give a new explicit anchor, on its page. Moving a lone pair onto another
+ *   atom is the mark-move policy's business, exactly as for a charge mark;
+ * - a lone pair the operation added (paste, Duplicate): in its own result `next` but on no page of
+ *   `before`, so a pair carried to another page with its molecule is never one. Where an added pair
+ *   lands is the copy policy's business, as before the lone-pair comparison existed.
+ * No other lone pair explains anything.
+ */
+function operationAccountedLonePairKeys(
+  before: ChemDraftDocument,
+  next: ChemDraftDocument,
+  markIds: IndependentMarkMoves | undefined
+): Set<string> {
+  const keys = new Set<string>();
+  if (before === next || before.pages === next.pages) return keys;
+  const beforePages = new Map(before.pages.map((page) => [page.id, page]));
+  let beforeIds: Set<string> | undefined;
+  for (const nextPage of next.pages) {
+    const page = beforePages.get(nextPage.id);
+    if (page?.objects === nextPage.objects || !pageHasLonePairs(nextPage)) continue;
+    const beforeMarks = new Map((page?.objects ?? [])
+      .flatMap((object) => object.type === "electron-mark" && object.markKind === "lone-pair" ? [[object.id, object] as const] : []));
+    for (const after of nextPage.objects) {
+      if (after.type !== "electron-mark" || after.markKind !== "lone-pair") continue;
+      const mark = beforeMarks.get(after.id);
+      if (!mark) {
+        beforeIds ??= new Set(before.pages.flatMap((candidate) => candidate.objects.map((object) => object.id)));
+        if (!beforeIds.has(after.id)) keys.add(pageLonePairKey(nextPage.id, after.id));
+        continue;
+      }
+      if (!markIds?.has(after.id) || after === mark) continue;
+      const repositioned = after.x !== mark.x || after.y !== mark.y || after.width !== mark.width || after.height !== mark.height;
+      const reanchored = after.atomAssociation === "explicit" &&
+        (mark.atomAssociation !== "explicit" || JSON.stringify(after.anchor) !== JSON.stringify(mark.anchor));
+      if (repositioned || reanchored) keys.add(pageLonePairKey(nextPage.id, after.id));
+    }
+  }
+  return keys;
 }
 
 /** A molecule on a page, as `structurallyEditedMoleculeKeys` keys it: a JSON tuple, so no id can alias another pair. */
