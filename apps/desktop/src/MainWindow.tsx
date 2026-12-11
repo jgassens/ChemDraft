@@ -222,9 +222,8 @@ import {
 } from "@chemdraft/viewport-engine";
 import "@scena/react-ruler";
 import { assertPluginDocumentWriteScope, assertPluginPatchWriteScope, CommandRegistry, finishScopedRepeatUnitCleanup,
-  isLabelEditWriteRefusal, LabelEditWriteRefusal, rebasePluginPatch } from "@chemdraft/plugin-host";
-// Not yet re-exported by the package index (outside this change's files); imported by path like wkprofile does.
-import { queuedWriteTargetChangedMessage, queuedWriteTargetIds, snapshotQueuedWriteTargets } from "../../../packages/plugin-host/src/queuedWriteTargets";
+  isLabelEditWriteRefusal, LabelEditWriteRefusal, queuedWriteTargetChangedMessage, queuedWriteTargetIds, rebasePluginPatch,
+  snapshotQueuedWriteTargets } from "@chemdraft/plugin-host";
 import { PluginCommandInputSchema, type PluginCommandInput, type PluginPanelReport } from "@chemdraft/plugin-api";
 import { createCoreCommandRegistrar } from "./commands/coreCommandRegistrar";
 import { createFixturePluginOptions, fixturePluginManifest, FIXTURE_PLUGIN_ID } from "./plugins/fixturePlugin";

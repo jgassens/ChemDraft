@@ -28,6 +28,7 @@ export { isLabelEditWriteRefusal, isStaleWriteFailure, LABEL_EDIT_WRITE_REFUSAL_
 export { assertAuthoredBracketReferences, assertPreviewReferences, objectAnchors } from "./requestReferences";
 import { rebasePluginPatch } from "./rebasePluginPatch";
 export { rebasePluginPatch } from "./rebasePluginPatch";
+export { queuedWriteTargetChangedMessage, queuedWriteTargetIds, snapshotQueuedWriteTargets } from "./queuedWriteTargets";
 import { pluginUndoLabel } from "./undoLabel";
 export { pluginUndoLabel } from "./undoLabel";
 import { Chemistry3dQueue } from "./chemistry3dQueue";
