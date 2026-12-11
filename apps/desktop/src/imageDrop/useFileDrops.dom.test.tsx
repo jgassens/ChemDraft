@@ -199,7 +199,7 @@ describe("useFileDrops through a fake host", { timeout: 30_000 }, () => {
     native.stat.mockImplementation(async file => ({ size: native.files.get(file)?.length ?? 0 }));
   }
 
-  const centre = (object: GraphicObject) => ({ x: object.x + object.width / 2, y: object.y + object.height / 2 });
+  const center = (object: GraphicObject) => ({ x: object.x + object.width / 2, y: object.y + object.height / 2 });
 
   it("commits a drop of two pictures once, as one Insert Image entry through the commit it is given", async () => {
     const { host } = fakeHost();
@@ -221,8 +221,8 @@ describe("useFileDrops through a fake host", { timeout: 30_000 }, () => {
     expect(objects.find(object => object.id === molecule.id)).toEqual(molecule);
     const pictures = objects.filter((object): object is GraphicObject => object.type === "graphic" && object.graphicKind === "image");
     expect(pictures).toHaveLength(2);
-    const first = pictures.find(picture => centre(picture).x === 300 && centre(picture).y === 200);
-    const second = pictures.find(picture => centre(picture).x === 324 && centre(picture).y === 224);
+    const first = pictures.find(picture => center(picture).x === 300 && center(picture).y === 200);
+    const second = pictures.find(picture => center(picture).x === 324 && center(picture).y === 224);
     expect(first).toBeDefined();
     expect(second).toBeDefined();
     expect(after.selection.objectIds).toEqual([first!.id, second!.id]);
