@@ -17,6 +17,16 @@ import { AssistantTransactions } from "./assistantTransaction";
 import type { McpBridgeRequest, McpBridgeResponse } from "./assistantMcpEngine";
 import type { AssistantHistoryPort } from "./historyPort";
 import { testContext } from "./tools/testContext";
+import { verifyDesktopRequestWrite } from "../plugins/requestWrites/normalizedWrite";
+
+// A pass-through spy, so a test can show a refused shared write was never verified.
+vi.mock("../plugins/requestWrites/normalizedWrite", async importOriginal => {
+  const actual = await importOriginal<typeof import("../plugins/requestWrites/normalizedWrite")>();
+  return { ...actual, verifyDesktopRequestWrite: vi.fn(actual.verifyDesktopRequestWrite) };
+});
+
+/** The desktop's atom-label editor: open, every write is refused at once (`PluginHost.admitDocumentWrite`). */
+const labelEdit = { open: false };
 
 const requester = { id: "org.test.requester", name: "Requester" };
 const crystalBuilder = { id: "org.chemdraft.handoff.crystalBuilder", name: "Crystal Builder" };
@@ -72,7 +82,7 @@ function setup(handoffArming?: HandoffArming, desktop = false, sendBinding?: { t
   });
   const host = runtime?.host ?? new PluginHost({
     assistant: controller, getActiveDocument: () => tabs.get(activeTab), captureRequestDocument: captureDocument,
-    appHandoffTransport: transport, appHandoffProvenance
+    appHandoffTransport: transport, appHandoffProvenance, atomLabelEditBlocksWrite: () => labelEdit.open
   });
   host.registerPlugin({ ...requester, version: "1", apiVersion: "^0.1.29", entry: "worker.js",
     permissions: AssistantCapabilityPermissions }, { onAssistantToolCall: async () => result });
@@ -123,9 +133,45 @@ function worker(manifest: PluginManifest, handler: PluginAssistantToolHandler) {
   } });
 }
 
-afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); labelEdit.open = false; });
 
 describe("shared assistant tools", () => {
+  it("refuses a shared tool's write at once while the user types an atom label, and lands it called again after", async () => {
+    const s = setup();
+    const pageId = s.tabs.get(s.tabId)!.pages[0]!.id;
+    const outcomes: string[] = [];
+    try {
+      register(s.host, { id: "org.test.writer", name: "Writer" }, [tool("write_shared")], () => ({
+        execution: "worker",
+        onAssistantToolCall: async context => {
+          const object = { ...s.text, id: "shared_caption" };
+          try {
+            await context.documents.applyPatch!({ patch: { op: "addObject", pageId, object }, reason: "Caption" });
+            outcomes.push("written");
+          } catch (error) { outcomes.push((error as Error).message); }
+          return result;
+        }
+      }), ["document.read", "selection.read", "document.write", "chemistry.compute"]);
+      const { sessionId } = await s.open();
+      const verify = vi.mocked(verifyDesktopRequestWrite);
+      verify.mockClear();
+      const before = s.tabs.get(s.tabId);
+      labelEdit.open = true;
+      await s.call(sessionId, "write_shared").response();
+      expect(outcomes).toEqual(["Assistant: finish or cancel the label you are typing, then try again."]);
+      expect(verify).not.toHaveBeenCalled();
+      expect(s.history).toEqual([]);
+      expect(s.tabs.get(s.tabId)).toBe(before);
+
+      labelEdit.open = false; // Enter or Escape
+      await s.call(sessionId, "write_shared").response();
+      expect(outcomes.at(-1)).toBe("written");
+      expect(verify).toHaveBeenCalledOnce();
+      expect(s.history).toHaveLength(1);
+      expect(s.tabs.get(s.tabId)!.pages[0]!.objects.map(object => object.id)).toContain("shared_caption");
+    } finally { s.finish(); }
+  });
+
   it("refuses unconfigured and mid-setup calls before arming, then allows the same session after setup", async () => {
     const arming = { armAssistantToolHandoff: vi.fn(async () => {}), disarmAssistantToolHandoff: vi.fn(async () => {}) };
     const s = setup(arming);
