@@ -1,7 +1,10 @@
 import { isDrawingToolCommand } from "./drawingTools";
 import { installPopoverEscapeRouting } from "./window-manager/popoverEscape";
+import { watchOpenToolbarFlyouts, type OpenToolbarFlyouts } from "./window-manager/openToolbarFlyouts";
+import { matchesToolsetPopoverOpening } from "./window-manager/flyoutOpeningRule";
 import { isScrollOwnerPress } from "./window-manager/scrollOwnerPress";
 import { listenCurrentWindowEvent } from "./window-manager/tauriEvents";
+import { onScreenRowWidth } from "./window-manager/popoverPlacement";
 import type { ToolbarToolChoiceClaim } from "./window-manager/toolbarToolChoice";
 import type { AnalysisReport } from "@chemdraft/analysis-core";
 import type { DocumentZoomState } from "./documentZoom";
@@ -325,6 +328,48 @@ export function PaletteWindow({
   const customizeThisPalette = customizeActive && toolset.id === DEFAULT_TOOLSET_ID;
   const customizeThisPaletteRef = useRef(false);
   customizeThisPaletteRef.current = customizeThisPalette;
+  // The Main toolbar keeps its natural width even past the screen's edge (owner decision, 1.2.3),
+  // so while customizing, the Done / Restore Defaults row is capped at the part that is on screen.
+  const [customizeBarMaxWidth, setCustomizeBarMaxWidth] = useState<number | undefined>(undefined);
+
+  useEffect(() => {
+    if (!customizeThisPalette || !isDesktopRuntime()) {
+      setCustomizeBarMaxWidth(undefined);
+      return undefined;
+    }
+    let active = true;
+    let request = 0;
+    let stopListening: (() => void) | undefined;
+    const measure = () => {
+      request += 1;
+      const current = request;
+      void (async () => {
+        const [windowPosition, area] = await Promise.all([
+          currentWindowLogicalPosition("outer", { includeScale: true }).catch(() => undefined),
+          currentWindowLogicalWorkArea().catch(() => undefined)
+        ]);
+        const body = bodyRef.current;
+        if (!active || current !== request || !windowPosition || !area || !body) return;
+        const factor = windowPosition.scale === undefined
+          ? 1
+          : cssToNativeLogicalFactor(platform, window.devicePixelRatio, windowPosition.scale);
+        const onScreen = onScreenRowWidth(windowPosition.x, body.getBoundingClientRect().left, area, factor);
+        setCustomizeBarMaxWidth(onScreen !== undefined && onScreen < body.clientWidth ? onScreen : undefined);
+      })().catch(() => undefined);
+    };
+    measure();
+    // A taskbar or Dock change can shrink the work area with no window event: poll for it too.
+    const stopAreaPoll = pollWorkAreaChanges(measure, currentWindowLogicalWorkArea);
+    void listenForCurrentWindowWorkAreaChanges(measure, true).then((cleanup) => {
+      if (active) stopListening = cleanup;
+      else cleanup();
+    });
+    return () => {
+      active = false;
+      stopAreaPoll();
+      stopListening?.();
+    };
+  }, [customizeThisPalette, platform]);
 
   useEffect(() => {
     document.documentElement.classList.add("palette-window-html");
@@ -1144,6 +1189,39 @@ export function PaletteWindow({
     void dismissToolsetPopovers(toolsetPopoverTimestamp()).catch(() => undefined);
   };
 
+  // Which of this palette's native flyouts is open, as far as the broadcasts and the OS confirm it.
+  const openFlyoutsRef = useRef<OpenToolbarFlyouts | undefined>(undefined);
+  useEffect(() => {
+    const watcher = watchOpenToolbarFlyouts(toolset.id);
+    openFlyoutsRef.current = watcher;
+    return () => {
+      watcher.dispose();
+      if (openFlyoutsRef.current === watcher) openFlyoutsRef.current = undefined;
+    };
+  }, [toolset.id]);
+  // The press this palette judged a closing press on a flyout's own button (see the pointer-down
+  // listener below). The button asks for it, so the press arms no hold and invokes nothing.
+  const flyoutClosingPressRef = useRef<{ press: Event; flyoutId: string } | undefined>(undefined);
+  const isFlyoutClosingPress = (flyoutId: string, press: Event) => {
+    const closing = flyoutClosingPressRef.current;
+    return closing !== undefined && closing.press === press && closing.flyoutId === flyoutId;
+  };
+  // A primary press on the button whose flyout this palette opened, and which is still on screen,
+  // closes that flyout. It goes through the same serialized close as any click-away, which also
+  // clears the mount replay, so a cold popover that mounts late cannot reopen it. When in doubt the
+  // press is not a closing press: the pointer-down listener below dismisses every open flyout, and
+  // the press behaves as a normal one.
+  const closeFlyoutForOwnerPress = (flyoutId: string) => {
+    const watcher = openFlyoutsRef.current;
+    const opening = watcher?.openFlyout(flyoutId);
+    const last = lastPopoverPayloadRef.current?.content;
+    if (!watcher || !opening || last?.kind !== "flyout" || last.flyout.flyoutId !== flyoutId ||
+        !matchesToolsetPopoverOpening(opening, last)) return false;
+    watcher.forget(opening);
+    dismissPaletteFlyouts();
+    return true;
+  };
+
   const openPopover = async (anchor: ToolbarPopoverAnchor, pageRatio: number, kind: string, content: ToolsetPopoverContent, request: number) => {
     const isCurrent = () => popoverRequestRef.current === request;
     if (!isCurrent()) return false;
@@ -1285,19 +1363,29 @@ export function PaletteWindow({
   }, [toolset.id]);
 
   // A pointer-down anywhere in this palette that isn't a direct popover toggle dismisses any open
-  // popover ("click elsewhere closes it"). The colour swatch and distribute mode buttons are excluded
-  // so clicking them toggles/swaps their popovers directly. Command flyout buttons are NOT excluded:
-  // a short click executes their primary command rather than toggling a popover, so clicking them
-  // must dismiss any open stale flyout. If a user long-holds, the new popover's later opening
-  // timestamp and fresh generation protect it from this dismissal. The popover lives in its own
-  // window, so its own clicks never reach this listener.
+  // popover ("click elsewhere closes it"). A primary press on the button that owns the open flyout
+  // (a command flyout button or a distribute mode button) is a closing press: it closes that flyout
+  // through the same dismissal and is recorded, so the button's own handler, which runs after this
+  // capture listener, arms no hold and invokes nothing. Only the colour swatch is excluded, so clicking
+  // it toggles/swaps its popover directly. Every flyout owner, distribute mode buttons included, is NOT
+  // excluded: a short click executes its primary command, so a press that is not a confirmed closing
+  // press must dismiss any open flyout, its own included, and never leave a chooser open. If a user
+  // long-holds, the new popover's later opening timestamp and fresh generation protect it from this
+  // dismissal. The popover lives in its own window, so its own clicks never reach this listener.
   useEffect(() => {
     const handlePointerDown = (event: globalThis.PointerEvent) => {
+      flyoutClosingPressRef.current = undefined;
       if (customizeThisPaletteRef.current) {
         return;
       }
       const target = event.target;
-      if (target instanceof Element && target.closest(".toolbar-color-trigger, .distribute-mode-button")) {
+      const owner = target instanceof Element ? target.closest<HTMLElement>("[data-toolbar-flyout-owner]") : null;
+      const flyoutId = owner?.dataset.toolbarFlyoutOwner;
+      if (event.button === 0 && flyoutId && closeFlyoutForOwnerPress(flyoutId)) {
+        flyoutClosingPressRef.current = { press: event, flyoutId };
+        return;
+      }
+      if (target instanceof Element && target.closest(".toolbar-color-trigger")) {
         return;
       }
       dismissPaletteFlyouts();
@@ -1435,6 +1523,7 @@ export function PaletteWindow({
         orientation={toolset.gridLayout?.orientation ?? "vertical"}
         title={toolset.title}
         onRequestFlyout={openFlyoutPopover}
+        isFlyoutClosingPress={isFlyoutClosingPress}
         onInvoke={invokeCommand}
         onInvokeToolChoice={invokeToolChoice}
         customize={customizeThisPalette ? { groupIds: renderGroups.map((group) => group.id) } : undefined}
@@ -1568,6 +1657,7 @@ export function PaletteWindow({
               <>
                 {renderPalette(effectiveGroups)}
                 <CustomizeBar
+                  maxWidth={customizeBarMaxWidth}
                   onDone={() => void sendToolsetLayoutEdit({ toolsetId: toolset.id, edit: { kind: "exitCustomize" } }).catch(() => undefined)}
                   onRestoreDefaults={() => void sendToolsetLayoutEdit({ toolsetId: toolset.id, edit: { kind: "resetToolset" } }).catch(() => undefined)}
                 />

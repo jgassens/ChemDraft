@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ShortcutPlatform } from "@chemdraft/shortcut-engine";
 import {
-  contentPhysicalSize, placeAnchoredPopover, placePopoverForOpening, placePopoverInWorkArea, placePopoverWindow,
-  popoverAnchorProbe, popoverAnchorRect, popoverLogicalSize, popoverScreenAnchor, resolveAnchoredPopoverPosition,
+  contentPhysicalSize, onScreenRowWidth, placeAnchoredPopover, placePopoverForOpening, placePopoverInWorkArea,
+  placePopoverWindow, popoverAnchorProbe, popoverAnchorRect, popoverLogicalSize, popoverScreenAnchor, resolveAnchoredPopoverPosition,
   type PlacementBounds, type PopoverFrameInsets, type PopoverPlacementAnchor, type PopoverWorkArea
 } from "./popoverPlacement";
 
@@ -546,5 +546,29 @@ describe("placePopoverForOpening", () => {
     expect(await placePopoverForOpening({ ...input, area: area(800, 500, { scale: 2.5 }) })).toEqual({ x: 710, y: 343.75 });
     // An older native side's monitor reply has bounds and neither scale field: it is still a monitor.
     expect(await placePopoverForOpening({ ...input, area: area(800, 500, {}) })).toEqual({ x: 710, y: 343.75 });
+  });
+});
+
+describe("onScreenRowWidth", () => {
+  // Display 200%: a 1652-point work area; the window's content starts 14 CSS px inside its outer left.
+  const area: PlacementBounds = { left: 0, top: 0, right: 1652, bottom: 989 };
+
+  it("caps a row at the CSS width left between the content's left and the work area's right", () => {
+    expect(onScreenRowWidth(0, 14, area, 1)).toBe(1638); // Text 100%
+    expect(onScreenRowWidth(0, 14, area, 1.25)).toBe(1307); // Text 125%
+    expect(onScreenRowWidth(0, 14, area, 1.5)).toBe(1087); // Text 150%
+  });
+
+  it("follows the window's outer left, down to nothing when the window starts past the edge", () => {
+    expect(onScreenRowWidth(-100, 14, area, 1)).toBe(1738);
+    expect(onScreenRowWidth(1652, 14, area, 1)).toBe(0);
+  });
+
+  it("gives no width for unusable input", () => {
+    expect(onScreenRowWidth(Number.NaN, 14, area, 1)).toBeUndefined();
+    expect(onScreenRowWidth(0, Number.NaN, area, 1)).toBeUndefined();
+    expect(onScreenRowWidth(0, 14, { ...area, right: Number.NaN }, 1)).toBeUndefined();
+    expect(onScreenRowWidth(0, 14, area, Number.NaN)).toBeUndefined();
+    expect(onScreenRowWidth(0, 14, area, 0)).toBeUndefined();
   });
 });

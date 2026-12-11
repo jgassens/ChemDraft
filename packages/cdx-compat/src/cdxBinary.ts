@@ -1,10 +1,8 @@
 // Portions adapted from Octet Draw (https://github.com/SamChemMan/Octet-Draw), Copyright 2026 Sam Ellis, licensed under the Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0). Modified for ChemDraft: adapted the binary codec to a local ordered element tree, warnings, and bounded ChemDraft import/export.
 
 import { CHARSETS, OBJECTS, PROPS } from "./cdxTags";
-import { atomicNumberForElementSymbol } from "@chemdraft/chem-core";
-import { bondedElementLabelMeaning } from "@chemdraft/template-library";
 import { sha256Hex } from "./sha256";
-import { isCdxmlConnectionPoint } from "./abbreviations";
+import { cdxmlElementReading, cdxmlNodeTypeValue, isCdxmlConnectionPoint } from "./cdxmlNodeReading";
 export interface CdxElement {
   /** `#text` children hold character data interleaved with element children. */
   name: string;
@@ -174,8 +172,15 @@ function validProperty(p: Prop | undefined, b: Uint8Array, little: boolean, attr
   }
 }
 
+/** The text an element holds, its own and its descendants', as the CDXML import's textContent reads it. */
+const cdxText = (x: CdxElement): string => x.text + x.kids.map(cdxText).join("");
+
 // CDXML permits symbolic IDs and this package's textual Element labels. CDX needs numeric IDs
 // and an atomic number in Element; a label belongs on a nickname node, with its existing bonds.
+// NodeType and Element are read by `cdxmlNodeReading`, the same functions the CDXML import uses,
+// so the CDX agrees with the CDXML import on a node's NodeType and on whether its Element is an
+// element or a label. A numeric Element is left to the codec, which does not always agree (see
+// below).
 function prepareCdxTree(root: CdxElement, warn: (warning: CdxWarning) => void): CdxElement {
   const ids = new Map<string, string>(), used = new Set<number>();
   let count = 0;
@@ -201,7 +206,7 @@ function prepareCdxTree(root: CdxElement, warn: (warning: CdxWarning) => void): 
       ids.set(id, String(next)); used.add(next++);
     }
   });
-  const copy = (x: CdxElement): CdxElement => {
+  const copy = (x: CdxElement, insideNode = false): CdxElement => {
     const attrs = Object.fromEntries(Object.entries(x.attrs).map(([key, value]) => {
       const property = byName.get(key);
       // Reference semantics live beside the binary tags; <represent object> is a CDXML child
@@ -211,35 +216,55 @@ function prepareCdxTree(root: CdxElement, warn: (warning: CdxWarning) => void): 
       return [key, key === "id" && objectTag.has(x.name) ? ids.get(value) ?? value
         : isReference ? value.split(/\s+/).map((id) => ids.get(id) ?? id).join(" ") : value];
     }));
-    const kids = x.kids.map(copy);
-    const label = x.name === "n" ? attrs.Element?.trim() : undefined;
-    // Numeric Element attributes already encode atomic numbers; leave validation to the codec.
-    // All other values need a symbol lookup, including labels beginning with digits or punctuation.
-    if (label && !NUMBER.test(label) && !(isCdxmlConnectionPoint(attrs) && ["D", "T"].includes(label))) {
-      const number = atomicNumberForElementSymbol(label);
-      if (number !== undefined && bondedElementLabelMeaning(label) === undefined) {
-        attrs.Element = String(number);
-      } else if (label === "D" || label === "T") {
-        attrs.Element = "1";
-        attrs.Isotope = label === "D" ? "2" : "3";
-      } else {
-        delete attrs.Element;
-        const hasExpansion = kids.some((kid) => kid.name === "fragment");
-        attrs.NodeType = hasExpansion ? attrs.NodeType ?? "Nickname" : "GenericNickname";
-        if (!hasExpansion) attrs.GenericNickname = label;
-        if (!kids.some((kid) => kid.name === "t")) {
-          if (++count > MAX_OBJECTS) throw new Error(`CDX export failed: object count exceeds ${MAX_OBJECTS}`);
-          while (used.has(next)) next++;
-          const id = String(next);
-          used.add(next++);
-          kids.push({ name: "t", attrs: { id }, text: "", kids: [{ name: "s", attrs: {}, kids: [], text: label }] });
-        }
-        if (!hasExpansion) warn({
-          code: "cdx.atom_label_unexpanded",
-          message: `CDX export: label "${label}" on node ${attrs.id ?? "0"} was preserved as a generic nickname with its existing bonds; no expanded atom graph is encoded for this label.`,
-          sourceObjectId: attrs.id
-        });
+    const kids = x.kids.map((kid) => copy(kid, insideNode || x.name === "n"));
+    // The CDXML import reads this spelling ("012", " 12", "nickname", "65536") as no NodeType; the
+    // codec would parse it as a type number or name. Write the node as the import read it.
+    const unreadNodeType = x.name === "n" && attrs.NodeType !== undefined && cdxmlNodeTypeValue(attrs.NodeType) === undefined
+      ? attrs.NodeType : undefined;
+    if (unreadNodeType !== undefined) delete attrs.NodeType;
+    const reading = x.name === "n" ? cdxmlElementReading(attrs, insideNode) : undefined;
+    // A numeric Element is passed to the codec as written. The codec reads some spellings the
+    // import rejects ("+6" is carbon to the codec, no element to the import); that pre-existing
+    // mismatch is tracked separately. D and T on a connection point stay as written. Everything
+    // else is an element or a label.
+    if (reading?.kind === "element") {
+      attrs.Element = String(reading.atomicNumber);
+    } else if (reading?.kind === "hydrogenIsotope" && !isCdxmlConnectionPoint(attrs)) {
+      attrs.Element = "1";
+      attrs.Isotope = String(reading.isotope);
+    } else if (reading?.kind === "label") {
+      // The label the CDXML import reads (cdxmlAtomLabelText): the node's text, else its
+      // GenericNickname, and only then the Element read as a label.
+      const labelRun = kids.find((kid) => kid.name === "t");
+      const label = (labelRun ? cdxText(labelRun).trim() : "") || attrs.GenericNickname?.trim() || reading.text;
+      delete attrs.Element;
+      const hasExpansion = kids.some((kid) => kid.name === "fragment");
+      attrs.NodeType = hasExpansion ? attrs.NodeType ?? "Nickname" : "GenericNickname";
+      if (!hasExpansion && !attrs.GenericNickname?.trim()) attrs.GenericNickname = label;
+      if (!kids.some((kid) => kid.name === "t")) {
+        if (++count > MAX_OBJECTS) throw new Error(`CDX export failed: object count exceeds ${MAX_OBJECTS}`);
+        while (used.has(next)) next++;
+        const id = String(next);
+        used.add(next++);
+        kids.push({ name: "t", attrs: { id }, text: "", kids: [{ name: "s", attrs: {}, kids: [], text: label }] });
       }
+      if (!hasExpansion) warn({
+        code: "cdx.atom_label_unexpanded",
+        message: `CDX export: label "${label}" on node ${attrs.id ?? "0"} was preserved as a generic nickname with its existing bonds; no expanded atom graph is encoded for this label.` +
+          (label === reading.text ? "" : ` Its Element "${reading.text}" is read as a label, not an element, and was not written; the node's own label "${label}" was kept.`),
+        sourceObjectId: attrs.id
+      });
+    }
+    if (unreadNodeType !== undefined) {
+      const written = attrs.NodeType === undefined
+        ? "the node was written without a NodeType, as the ordinary node it imports as"
+        : `the node was written with NodeType ${attrs.NodeType}, because its Element "${reading?.kind === "label" ? reading.text : ""}" is read as a label, not an element`;
+      warn({
+        code: "cdx.node_type_not_written",
+        message: `CDX export: NodeType="${unreadNodeType}" on node ${attrs.id ?? "0"} is not a node type spelling the CDXML import reads ` +
+          `(an exact type name, or a plain number from 0 to 65535 without leading zeros), so ${written}.`,
+        sourceObjectId: attrs.id
+      });
     }
     return { ...x, attrs, kids };
   };

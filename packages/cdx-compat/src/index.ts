@@ -70,6 +70,8 @@ export {
   EMBEDDED_PICTURE_CHECK_BUDGET_BYTES, EMBEDDED_PICTURE_DATA_MARKER, MAX_EMBEDDED_JPEG_PICTURE_CHARS, type EmbeddedPictureSource
 } from "./embeddedPictures";
 import { addImportedRadicalMarks } from "./importedRadicalMarks";
+import { atomObjectTagTextWarnings } from "./cdxmlAtomObjectTags";
+import { cdataContent, ChemDraftObjectTagPrefix, textContent } from "./cdxmlText";
 import { isStandardAtomRadicalMark, standardRadicalMarkPageIndex, type StandardRadicalMarkPageIndex } from "./standardRadicalMarks";
 import { equalPrintMargins, fitPageSetup, importPageSetup, pagePrintMargins, type VisiblePageSetup } from "./pageSetup";
 import {
@@ -83,7 +85,8 @@ import {
   writeCdx,
   type CdxElement
 } from "./cdxBinary";
-import { abbreviationExpansionIssue, cdxmlAtomChemistry, cdxmlAtomNativeState, cdxmlConnectionPointDeclaresAtom, cdxmlLabelNodeTypes, cdxmlNodeIsIsotopicElement, elementFromCdxmlAtom, isCdxmlConnectionPoint, restoreCdxmlAbbreviations } from "./abbreviations";
+import { abbreviationExpansionIssue, cdxmlAtomChemistry, cdxmlAtomNativeState, cdxmlConnectionPointDeclaresAtom, cdxmlNodeIsIsotopicElement, restoreCdxmlAbbreviations } from "./abbreviations";
+import { CdxmlNodeType, cdxmlElementReading, cdxmlElementReadingIsElement, cdxmlNodeTypeIs, cdxmlNodeTypeIsLabel, elementFromCdxmlAtom, isCdxmlConnectionPoint } from "./cdxmlNodeReading";
 import { cdxmlToCssPx, cssPxToCdxml, formatNumber, formatPoint } from "./coordinates";
 import {
   CDXML_FONT_NAME_LIMIT, CDXML_FONT_ENTRY_LIMIT, cdxmlFontEntryChars, cdxmlFontEntryTooLong,
@@ -281,7 +284,7 @@ const SupportedCdxmlEnvelopeCodecVersions: ReadonlySet<string> = new Set([
   CdxmlEnvelopeCodecVersionV1,
   CdxmlEnvelopeCodecVersion
 ]);
-export const ChemDraftObjectTagPrefix = "org.chemdraft/";
+export { ChemDraftObjectTagPrefix };
 export const ChemDraftObjectTags = {
   codecVersion: "org.chemdraft/codec-version",
   schemaVersion: "org.chemdraft/schema-version",
@@ -4795,7 +4798,7 @@ function expandCdxmlAbbreviationNodes(
     if (cdxmlNodeIsIsotopicElement(atomElement.attributes)) {
       expandedAtoms.push(atomElement);
       if (depth > 0) abbreviations.push({ source: atomElement, atomNodes: [atomElement], expanded: false, depth });
-      if (nested || cdxmlLabelNodeTypes.includes(atomElement.attributes.NodeType)) {
+      if (nested || cdxmlNodeTypeIsLabel(atomElement.attributes)) {
         const label = cdxmlAtomLabelText(atomElement);
         const element = elementFromCdxmlAtom(atomElement.attributes.Element);
         warnings.push({
@@ -4812,11 +4815,12 @@ function expandCdxmlAbbreviationNodes(
       expandedAtoms.push(atomElement);
       // A standard nickname/formula node need not carry an expansion. Its text belongs to this
       // atom, not to another carbon or a standalone text object. Never infer an element from the
-      // absent Element attribute (whose default would otherwise be carbon).
-      const statedElement = atomElement.attributes.Element === undefined ? undefined : elementFromCdxmlAtom(atomElement.attributes.Element);
-      const unspecifiedLabel = ["Unspecified", "0"].includes(atomElement.attributes.NodeType) &&
-        (statedElement === undefined || atomicNumberForElementSymbol(statedElement) === undefined) && cdxmlAtomLabelText(atomElement);
-      if (cdxmlLabelNodeTypes.includes(atomElement.attributes.NodeType) || unspecifiedLabel) {
+      // absent Element attribute (whose default would otherwise be carbon). Whether the Element
+      // names an element is the shared reading the CDX writer also uses, so an Unspecified node
+      // with Element="Ar" (a group label, not argon) keeps its text label through a CDX save.
+      const unspecifiedLabel = cdxmlNodeTypeIs(atomElement.attributes, CdxmlNodeType.Unspecified) &&
+        !cdxmlElementReadingIsElement(cdxmlElementReading(atomElement.attributes, depth > 0)) && cdxmlAtomLabelText(atomElement);
+      if (cdxmlNodeTypeIsLabel(atomElement.attributes) || unspecifiedLabel) {
         const label = cdxmlAtomLabelText(atomElement);
         literalLabelByNode.set(atomElement, label ?? "*");
         // Keep the source kind, charge, annotations and label runs for visible interchange.
@@ -5119,6 +5123,15 @@ function importFragment(
       ...(labelPoint ? { labelOffset: { x: labelPoint.x - point.x, y: labelPoint.y - point.y } } : {})
     };
   });
+  // A node whose source element is kept (an abbreviation record) stays in the ChemDraft document,
+  // so its object-tag text is kept but not shown; any other atom's object-tag text is dropped.
+  // An expanded abbreviation's own <n> is checked too.
+  const keptSources = new Set(expansion.abbreviations.map((item) => item.source));
+  warnings.push(...atomObjectTagTextWarnings([
+    ...atomElements.map((element, atomIndex) => ({ element, cdxmlId: nodeSourceIds[atomIndex], atomIds: [atomIdAt(atomIndex)], kept: keptSources.has(element), stereoImported: true })),
+    ...expansion.abbreviations.filter((item) => item.expanded).map((item) => ({ element: item.source, cdxmlId: item.source.attributes.id ?? "(no id)",
+      atomIds: item.atomNodes.map((node) => atomIdAt(atomElements.indexOf(node))), kept: true, stereoImported: false }))
+  ], objectId, context.sourceFormat));
   // How warnings name an atom: its own source id, or the abbreviation id that stands for it.
   const cdxmlIdByAtomId = new Map(atoms.map((atom, atomIndex) => [atom.id, nodeSourceIds[atomIndex]]));
   // A bond drawn to an expanded abbreviation lands on the atom its connection point marked: the
@@ -6881,38 +6894,6 @@ function findElements(tree: OrderedXmlTree, name: string): XmlElementView[] {
 
 function isChemDraftObjectTag(element: XmlElementView): boolean {
   return element.name === "objecttag" && element.attributes.Name?.startsWith(ChemDraftObjectTagPrefix) === true;
-}
-
-function textContent(children: OrderedXmlTree): string {
-  return children.map((child) => {
-    const text = child["#text"];
-    // The XML parser coerces standalone numeric/boolean runs. Subscripts such as the 3 in
-    // SO3 are still text, both in atom labels and in the standalone importText path.
-    if (typeof text === "string" || typeof text === "number" || typeof text === "boolean") {
-      return String(text);
-    }
-    const cdata = cdataContent(child["#cdata"]);
-    if (cdata !== undefined) {
-      return cdata;
-    }
-    const element = elementView(child);
-    return element ? textContent(element.children) : "";
-  }).join("");
-}
-
-function cdataContent(value: unknown): string | undefined {
-  if (typeof value === "string") {
-    return value;
-  }
-  if (Array.isArray(value)) {
-    return value.map((item) => {
-      if (isRecord(item) && typeof item["#text"] === "string") {
-        return item["#text"];
-      }
-      return "";
-    }).join("");
-  }
-  return undefined;
 }
 
 // The native payload is megabytes of base64url on a large drawing, so both directions work on
