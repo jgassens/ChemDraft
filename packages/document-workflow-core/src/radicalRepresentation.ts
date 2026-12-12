@@ -14,32 +14,14 @@ import {
 import { parseMolfileGraph } from "@chemdraft/clipboard-adapter";
 import type { ExportWarning } from "@chemdraft/export-engine";
 import { planNativeRadicalDots, radicalDotOverlapsAtomText } from "@chemdraft/layout-engine";
-import { moleculeSmiles, type ComputeStructureIdentifiers } from "./moleculeSmiles";
+import { moleculeSmiles, type ComputeStructureIdentifiers, type EngineAtomStateOptions } from "./moleculeSmiles";
+import { drawnRadicalCount, isDOrFBlockMetal } from "./radicalRepresentationRule";
 import { phase4Timestamp } from "./shared";
+
+export { drawnRadicalCount, isDOrFBlockMetal };
 
 export interface RadicalAtomState {
   radicals: number;
-}
-
-/**
- * Whether an atomic number is a d- or f-block metal: a transition metal (groups 3 to 12), a
- * lanthanide or an actinide.
- */
-export function isDOrFBlockMetal(atomicNumber: number): boolean {
-  return (atomicNumber >= 21 && atomicNumber <= 30) || (atomicNumber >= 39 && atomicNumber <= 48) ||
-    (atomicNumber >= 57 && atomicNumber <= 80) || (atomicNumber >= 89 && atomicNumber <= 112);
-}
-
-/**
- * The radical electrons ChemDraft draws on an atom RDKit reads with `radicals` unpaired electrons.
- * Owner ruling (2026-12-11): a d- or f-block metal atom or ion ([Cu], [Cu+2], [Fe+3], [Gd+3]) is never
- * a radical for drawing purposes. Its unpaired electrons are d or f electrons, on which chemists draw
- * no dots, so it is drawn closed-shell, with no dot, no refusal and no warning. Every SMILES path
- * (desktop paste, plugin structure building, the CLI and MCP) reads radicals through this rule, so
- * the radical guards apply only to main-group atoms.
- */
-export function drawnRadicalCount(atomicNumber: number, radicals: number): number {
-  return isDOrFBlockMetal(atomicNumber) ? 0 : radicals;
 }
 
 type EngineAtom = Partial<Record<"nRad" | "z", number>>;
@@ -432,15 +414,17 @@ const IDENTITY_LOSS_CODES = [
 /**
  * Require the engine to read back every drawn atom state. A lost radical, or atom states that could
  * not be verified on a molecule that draws radicals, is a radical refusal; any other loss (hydrogens,
- * charge, isotope, element) is an ordinary identity failure.
+ * charge, isotope, element) is an ordinary identity failure. A drawing built from SMILES input passes
+ * `closedShellDOrFMetals` (`EngineAtomStateOptions`).
  */
 export async function assertEngineAtomStates(
   molecule: MoleculeObject,
   computeStructureIdentifiers: ComputeStructureIdentifiers,
-  molfile?: string
+  molfile?: string,
+  options: EngineAtomStateOptions = {}
 ): Promise<ExportWarning[]> {
   const warnings: ExportWarning[] = [];
-  await moleculeSmiles(molecule, 0, warnings, computeStructureIdentifiers, molfile, { requireEngineAtomStates: true });
+  await moleculeSmiles(molecule, 0, warnings, computeStructureIdentifiers, molfile, { ...options, requireEngineAtomStates: true });
   const loss = warnings.find(warning => IDENTITY_LOSS_CODES.includes(warning.code));
   if (loss) {
     const message = `Cannot verify chemical identity: ${loss.message}`;

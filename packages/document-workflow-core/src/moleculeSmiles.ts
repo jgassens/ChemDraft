@@ -3,7 +3,7 @@
 // Callers own engine loading; this shared writer also serves headless exports.
 
 import { isAssignedStereochemistryLabel } from "@chemdraft/analysis-core";
-import { atomImpliedRadicalCount, atomStatedHydrogenCount, isDativeBond, moleculeToMolfileV2000, moleculeBracketWarningMessages, rGroupNumberFromLabel, type ChemDraftDocument, type MoleculeObject } from "@chemdraft/chem-core";
+import { atomicNumberForElementSymbol, atomImpliedRadicalCount, atomStatedHydrogenCount, isDativeBond, moleculeToMolfileV2000, moleculeBracketWarningMessages, rGroupNumberFromLabel, type ChemDraftDocument, type MoleculeObject } from "@chemdraft/chem-core";
 import type { ExportWarning } from "@chemdraft/export-engine";
 import {
   atomDrawnHydrogenCount,
@@ -16,9 +16,21 @@ import {
 
 import { expandNativeMoleculeLabelGroups, nativeImplicitHydrogenCount, nativeSingleHeavyElementLabelValence } from "./atoms";
 import { nativeMoleculeExportWarnings, type ExportProblemEvidence } from "./exportWarnings";
+import { drawnRadicalCount } from "./radicalRepresentationRule";
 import { nativeMoleculeUnspellableLabels, nativeSingleBondGraphSmiles, nativeSmilesBondOrderResolution } from "./smiles";
 
 export type ComputeStructureIdentifiers = typeof import("@chemdraft/rdkit-adapter/identifiers").computeStructureIdentifiers;
+
+export interface EngineAtomStateOptions {
+  /**
+   * The drawing was built from SMILES input whose radicals were already checked against RDKit's
+   * reading under the d/f-block rule (`compareRadicalAtomCounts`, `drawnRadicalCount`), so a d- or
+   * f-block metal drawn with no dot is closed-shell, whatever d or f electrons RDKit counts on the
+   * reparse ([Cu+2] reads one). Native drawings leave this off: a lone drawn Cu exported as [Cu]
+   * still reports the radical RDKit reads.
+   */
+  closedShellDOrFMetals?: boolean;
+}
 
 /** SMILES infers radicals from valence; compare that count with the drawn dots using the
  * same element, charge and hydrogen rules as the native labels and writer.
@@ -74,7 +86,7 @@ export async function moleculeSmiles(
   warnings: ExportWarning[],
   computeStructureIdentifiers: ComputeStructureIdentifiers | undefined,
   molfile?: string,
-  options: { requireEngineAtomStates?: boolean; document?: ChemDraftDocument } = {}
+  options: { requireEngineAtomStates?: boolean; document?: ChemDraftDocument } & EngineAtomStateOptions = {}
 ): Promise<string> {
   for (const message of moleculeBracketWarningMessages(molecule, options.document)) {
     if (!warnings.some(warning => warning.message.includes(message))) warnings.push({ code: "export.repeat_unit_not_represented", severity: "warning", objectId: molecule.id, message });
@@ -96,7 +108,7 @@ async function writeMoleculeSmiles(
   warnings: ExportWarning[],
   computeStructureIdentifiers: ComputeStructureIdentifiers | undefined,
   molfile: string | undefined,
-  options: { requireEngineAtomStates?: boolean },
+  options: { requireEngineAtomStates?: boolean } & EngineAtomStateOptions,
   evidence: ExportProblemEvidence
 ): Promise<string> {
   const warningStart = warnings.length;
@@ -178,7 +190,7 @@ async function writeMoleculeSmiles(
         // existing messages, but require evidence for strict exports and drawn radical marks.
         if (identifiers.smilesAtomStates !== undefined || identifiers.smilesAtomOrder !== undefined ||
             requireEngineAtomStates || hasDrawnRadicals) {
-          warnings.push(...engineSmilesAtomWarnings(molecule, identifiers, evidence));
+          warnings.push(...engineSmilesAtomWarnings(molecule, identifiers, evidence, options));
         }
         // Only report these losses when the engine's molfile route supplied the output.
         const deduplicatedMessages = new Set<string>();
@@ -257,7 +269,7 @@ async function writeMoleculeSmiles(
         warnings.push(...engineSmilesAtomWarnings(molecule, {
           ...identifiers,
           smilesAtomOrder: identifiers.smilesAtomOrder.map((outputIndex) => inputIndexById.get(atomOrder[outputIndex]!) ?? -1)
-        }, evidence));
+        }, evidence, options));
         return smiles;
       }
     } catch {
@@ -265,7 +277,7 @@ async function writeMoleculeSmiles(
     }
   }
   warnings.push(...(requireEngineAtomStates
-    ? engineSmilesAtomWarnings(molecule, undefined, evidence)
+    ? engineSmilesAtomWarnings(molecule, undefined, evidence, options)
     : nativeSmilesRadicalWarnings(molecule, evidence)));
   return smiles;
 }
@@ -279,7 +291,8 @@ async function writeMoleculeSmiles(
 export function engineSmilesAtomWarnings(
   molecule: MoleculeObject,
   identifiers: Awaited<ReturnType<ComputeStructureIdentifiers>>,
-  evidence?: ExportProblemEvidence
+  evidence?: ExportProblemEvidence,
+  options: EngineAtomStateOptions = {}
 ): ExportWarning[] {
   const { molecule: expanded, placeholderAtoms } = expandNativeMoleculeLabelGroups(molecule);
   const states = identifiers?.smilesAtomStates;
@@ -319,9 +332,18 @@ export function engineSmilesAtomWarnings(
         : 0));
     const prefix = `Atom ${atom.id} (${atom.element})`;
     const losses: ExportWarning[] = [];
-    if (radicals !== actual.nRad) evidence?.inferredRadicals?.set(atom.id, actual.nRad);
-    if (radicals !== actual.nRad) losses.push(warning("export.smiles_radical_loss",
-      `${prefix} is drawn with ${radicals} radical electron${radicals === 1 ? "" : "s"}; SMILES reparses with ${actual.nRad} radical electron${actual.nRad === 1 ? "" : "s"}.`));
+    // For SMILES input (`closedShellDOrFMetals`), a d- or f-block metal is never a radical for drawing
+    // purposes (`drawnRadicalCount`): drawn with no dot, it matches whatever d or f electrons RDKit
+    // counts on the reparse, so a metal ion beside an organic radical ([Cu+2].[CH3]) is not refused.
+    // A dot drawn on a metal must still survive exactly, and every main-group atom's radicals are
+    // compared exactly as drawn and as reparsed.
+    const closedShellMetal = options.closedShellDOrFMetals === true && radicals === 0 && expectedElement === actual.element &&
+      drawnRadicalCount(atomicNumberForElementSymbol(actual.element) ?? 0, actual.nRad) === 0;
+    if (radicals !== actual.nRad && !closedShellMetal) {
+      evidence?.inferredRadicals?.set(atom.id, actual.nRad);
+      losses.push(warning("export.smiles_radical_loss",
+        `${prefix} is drawn with ${radicals} radical electron${radicals === 1 ? "" : "s"}; SMILES reparses with ${actual.nRad} radical electron${actual.nRad === 1 ? "" : "s"}.`));
+    }
     if (hydrogens !== actual.hydrogenCount) losses.push(warning("export.smiles_hydrogen_loss",
       `${prefix} is drawn with ${hydrogens} total hydrogen${hydrogens === 1 ? "" : "s"}; SMILES reparses with ${actual.hydrogenCount} total hydrogen${actual.hydrogenCount === 1 ? "" : "s"}.`));
     if (atom.formalCharge !== actual.formalCharge) losses.push(warning("export.smiles_charge_loss",

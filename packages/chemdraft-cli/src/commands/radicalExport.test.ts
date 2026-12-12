@@ -495,6 +495,43 @@ describe("CLI verified radical SMILES", () => {
       expect(JSON.parse(io.lines[0]!)).toMatchObject({ ok: true, smiles });
     });
 
+    // The engine re-check of the drawing (`engineSmilesAtomWarnings`) reads a d/f-block metal closed-shell
+    // too, so a metal ion beside an organic radical draws one dot, on the organic atom only.
+    it.each([
+      { smiles: "[Cu+2].[CH3]", radicalAtom: 1 },
+      { smiles: `[Cu+2].${TEMPO}`, radicalAtom: 11 },
+      { smiles: "[Cu+2]", radicalAtom: undefined }
+    ])("renders and documents $smiles with a dot only on the main-group radical", async ({ smiles, radicalAtom }) => {
+      const built = await buildSmilesDocument(smiles);
+      const page = built.document.pages[0]!;
+      expect(built.molecule.atoms[0]).toMatchObject({ element: "Cu", formalCharge: 2 });
+      expect(built.molecule.atoms.map(atom => atom.markRadicals ?? 0))
+        .toEqual(built.molecule.atoms.map((_, index) => index === radicalAtom ? 1 : 0));
+      verifyRadicalMarks(built.molecule, page.objects);
+      const dots = radicalDots(page);
+      expect(dots.map(dot => dot.anchor.atomId)).toEqual(radicalAtom === undefined ? [] : [built.molecule.atoms[radicalAtom]!.id]);
+      const name = smiles.replaceAll(/[^a-z0-9]/gi, "");
+      const svg = join(directory, `metal-mixed-${name}.svg`);
+      const renderIo = collectIo();
+      expect(await runRenderCommand(["--smiles", smiles, "--out", svg], renderIo), renderIo.lines.join("\n")).toBe(0);
+      expect((await readFile(svg, "utf8")).match(/data-mark-kind="radical-dot"/g) ?? []).toHaveLength(radicalAtom === undefined ? 0 : 1);
+      const json = join(directory, `metal-mixed-${name}.json`);
+      const documentIo = collectIo();
+      expect(await runDocumentCommand(["--smiles", smiles, "--out", json], documentIo), documentIo.lines.join("\n")).toBe(0);
+      const saved = openChemDraftPayload(await readFile(json, "utf8")).document!.pages[0]!;
+      const molecule = saved.objects.find(object => object.type === "molecule")!;
+      verifyRadicalMarks(molecule, saved.objects);
+      expect(radicalDots(saved)).toHaveLength(radicalAtom === undefined ? 0 : 1);
+      expect(molecule.atoms[0]!.markRadicals ?? 0).toBe(0);
+    });
+
+    it("still refuses a main-group radical the drawing would change beside a d/f-block metal", () => {
+      // Cu is closed-shell on both sides; the carbon's lost electron is refused, naming the carbon.
+      expect(() => compareRadicalAtomCounts("[Cu+2].[CH3]",
+        [{ atomicNumber: 29, radicals: 1 }, { atomicNumber: 6, radicals: 1 }],
+        [{ atomicNumber: 29, radicals: 1 }, { atomicNumber: 6, radicals: 0 }])).toThrow(/atom 2 \(C\) carries 1 radical electron, but the drawing would carry 0/);
+    });
+
     it.each(["[Na]", "[Ga+]"])("refuses %s in the stereo command", async smiles => {
       const io = collectIo();
       expect(await runStereoCommand(["--smiles", smiles], io)).toBe(1);

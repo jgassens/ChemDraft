@@ -1175,7 +1175,8 @@ export async function buildSmilesDocument(
       warnings.push(...placed.warnings);
       verifyRadicalMarks(molecule, document.pages[0]!.objects);
     }
-    await assertEngineAtomStates(molecule, computeStructureIdentifiers, serialized.contents);
+    // SMILES input: its radicals were compared with RDKit's reading under the d/f-block rule above.
+    await assertEngineAtomStates(molecule, computeStructureIdentifiers, serialized.contents, { closedShellDOrFMetals: true });
   }
   if (depicted.unspecifiedDoubleBondIndices.length > 0) {
     warnings.push(
