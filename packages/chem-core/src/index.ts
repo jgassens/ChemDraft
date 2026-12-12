@@ -266,6 +266,41 @@ export {
 } from "./styles";
 
 export {
+  DefaultSavedSwatches,
+  PresetColorPalettes,
+  cdxmlFloatToRgbByte,
+  cmykToRgb,
+  contrastTextColor,
+  hslToRgb,
+  hsvToRgb,
+  parseHexColor,
+  rgbByteToCdxmlFloat,
+  rgbToCmyk,
+  rgbToHex,
+  rgbToHsl,
+  rgbToHsv,
+  type CmykColor,
+  type ColorPalette,
+  type HslColor,
+  type HsvColor,
+  type RgbColor
+} from "./color";
+
+export {
+  atomLabelColorFromStyle,
+  bondColorFromStyle,
+  ringFillStyleFromStyle,
+  withAtomLabelColor,
+  withAtomLabelColors,
+  withBondColor,
+  withBondColors,
+  withRingFillStyle,
+  withoutMoleculeColors,
+  type MoleculeStyleRecord,
+  type RingFillStyle
+} from "./colorStyles";
+
+export {
   diffChemicalIdentity,
   snapshotChemicalIdentity,
   type CanonicalChemicalIdentity,
