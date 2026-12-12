@@ -1,6 +1,5 @@
 import { ensureRdkit, generateSmiles2DMolfile, type DepictionReply } from "@chemdraft/rdkit-adapter";
 import { loadDepictionEngines, type DepictionEngineAvailability } from "@chemdraft/rdkit-adapter/depiction";
-import { isRadicalRepresentationRefusal } from "@chemdraft/document-workflow-core";
 import { registerRdkitWasmLoader } from "../rdkitWasmLoader";
 import { depictInWorker, type PasteDepiction } from "./depict";
 
@@ -30,8 +29,7 @@ export function startDepictionWorker(): void {
         } catch (error) {
           scope.postMessage({ id, stage: "error", message: error instanceof Error ? error.message : String(error),
             smilesChemistryRefusal: (error as { smilesChemistryRefusal?: boolean })?.smilesChemistryRefusal === true,
-            notSmiles: (error as { notSmiles?: boolean })?.notSmiles === true,
-            ...(isRadicalRepresentationRefusal(error) ? { radicalRepresentationRefusal: true } : {}) });
+            notSmiles: (error as { notSmiles?: boolean })?.notSmiles === true });
         }
       }
     } finally { processing = false; }

@@ -224,7 +224,7 @@ describe("radical placement on a page without a finite size", () => {
   });
 });
 
-describe("a radical dot on a labelled atom", () => {
+describe("a radical dot on a labelled atom (besideLabels: desktop single SMILES paste only)", () => {
   /** A nitroxide fragment C–N(–C)–O•, the O at (`x`, `y`), bond length 28: the O draws the label "O". */
   function nitroxide(x: number, y: number): MoleculeObject {
     const atoms = [
@@ -246,7 +246,7 @@ describe("a radical dot on a labelled atom", () => {
 
   it("sits just outside the label, at the mark distance, not a bond length out between its atom and a neighbour", () => {
     const molecule = nitroxide(300, 300);
-    const [plan, ...rest] = planNativeRadicalDots(molecule, [], { width: 792, height: 612 });
+    const [plan, ...rest] = planNativeRadicalDots(molecule, [], { width: 792, height: 612 }, { besideLabels: true });
     expect(rest).toEqual([]);
     const centre = { x: plan!.x + 9, y: plan!.y + 9 };
     const own = Math.hypot(centre.x - 300, centre.y - 300);
@@ -259,10 +259,18 @@ describe("a radical dot on a labelled atom", () => {
     expect(radicalDotOverlapsAtomText(plan!, [molecule], { moleculeId: "molecule", atomId: "o" })).toBe(false);
   });
 
+  it("places the dot exactly as release does without besideLabels", () => {
+    const molecule = nitroxide(300, 300);
+    const page = { width: 792, height: 612 };
+    expect(planNativeRadicalDots(molecule, [], page)).toEqual(planNativeRadicalDots(molecule, [], page, {}));
+    expect(planNativeRadicalDots(molecule, [], page)[0]).toEqual(expect.objectContaining({ atomId: "o" }));
+    expect(planNativeRadicalDots(molecule, [], page)).not.toEqual(planNativeRadicalDots(molecule, [], page, { besideLabels: true }));
+  });
+
   it("gives each of two unpaired electrons on a bare labelled atom its own dot beside the label", () => {
     const oxygen: MoleculeObject = { ...carbene(300, 300, 0), atoms: [{ id: "atom", element: "O", formalCharge: 0, x: 300, y: 300, markRadicals: 2 }],
       bonds: [] };
-    const plans = planNativeRadicalDots(oxygen, [], { width: 792, height: 612 });
+    const plans = planNativeRadicalDots(oxygen, [], { width: 792, height: 612 }, { besideLabels: true });
     expect(plans).toHaveLength(2);
     expect(overlaps(plans[0]!, plans[1]!)).toBe(false);
     for (const plan of plans) {

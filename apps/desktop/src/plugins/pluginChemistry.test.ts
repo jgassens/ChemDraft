@@ -10,7 +10,7 @@ import { createPhase4Document } from "../documentWorkflow";
 import { RESERVED_PLUGIN_OBJECT_IDS, structureFromSmilesForPlugin } from "./pluginChemistry";
 import { createPasteIdentityInspector, SmilesIdentityEngineUnavailableError } from "../smilesPasteIdentity";
 import { IdentityWorkerUnavailableError } from "../depiction2d/identityWorkerClient";
-import { ensureRdkit, generateSmiles2DMolfile as realGenerateSmiles2DMolfile } from "../../../../packages/rdkit-adapter/src/conformer";
+import { ensureRdkit } from "../../../../packages/rdkit-adapter/src/conformer";
 import { installRealRdkitModuleLoader } from "../../../../packages/rdkit-adapter/src/testing";
 
 vi.mock("../depiction2d/client", () => ({ depictSmilesOffThread: vi.fn() }));
@@ -186,28 +186,4 @@ it.each(defaultCases)("plugin structures use $bondLengthPx px document defaults 
   const next = applyPatch(document, { op: "addObject", pageId: document.pages[0]!.id, object: result.object });
   expect(next.pages[0]!.objects.slice(0, 2)).toEqual(existing);
   expect(document.pages[0]!.objects).toEqual(existing);
-});
-
-describe("plugin structures from radical and metal SMILES (shared radical rules)", () => {
-  // The real RDKit layout, as the plugin path runs it in the depiction worker (no radicals opt-in).
-  beforeEach(() => {
-    vi.mocked(depictSmilesOffThread).mockImplementation(smiles => depictInWorker(smiles, realGenerateSmiles2DMolfile, () => {}));
-  });
-
-  it.each(["[Cu]", "[Cu+2]", "[Fe+3]", "[Co+2]", "[Mn+2]", "[Cr+3]", "[Gd+3]", "[Cu+2].[O-]S(=O)(=O)[O-]", "[Fe+3].[Cl-].[Cl-].[Cl-]"])(
-    "builds the d/f-block metal %s closed-shell, with no refusal", async smiles => {
-      const result = await structureFromSmilesForPlugin({ smiles }, () => createPhase4Document());
-      expect(result).toMatchObject({ available: true, built: true });
-      if (!result.available || !result.built || result.object.type !== "molecule") throw new Error("Structure was not built");
-      expect(result.object.atoms.every(atom => atom.markRadicals === undefined)).toBe(true);
-      RESERVED_PLUGIN_OBJECT_IDS.delete(result.object.id);
-    }, 30_000);
-
-  it.each([["CC1(C)CCCC(C)(C)N1[O]", "atom 11 (O)"], ["[CH3]", "atom 1 (C)"], ["[Cl]", "atom 1 (Cl)"]])(
-    "refuses the main-group radical %s in plain words, naming %s", async (smiles, atom) => {
-      const result = await structureFromSmilesForPlugin({ smiles }, () => createPhase4Document());
-      expect(result).toEqual({ available: true, built: false, reason: `No 2D structure could be generated for "${smiles}": ` +
-        `Radicals can be pasted only as a single SMILES, on its own; ${atom} of "${smiles}" carries 1 radical electron. ` +
-        "ChemDraft refuses rather than draw it without its radical." });
-    }, 30_000);
 });

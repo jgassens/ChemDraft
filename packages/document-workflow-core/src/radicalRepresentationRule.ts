@@ -1,23 +1,46 @@
-// The d/f-block radical rule shared by every SMILES path, kept free of imports so that both
-// radicalRepresentation.ts and moleculeSmiles.ts (which radicalRepresentation.ts imports) can use it.
+// The drawn-radical element rule shared by every SMILES path, kept free of this package's own imports
+// so that radicalRepresentation.ts, moleculeSmiles.ts (which radicalRepresentation.ts imports) and
+// molecule.ts can all use it.
+import { atomicNumberForElementSymbol } from "@chemdraft/chem-core";
 
 /**
- * Whether an atomic number is a d- or f-block metal: a transition metal (groups 3 to 12), a
- * lanthanide or an actinide.
+ * The elements ChemDraft draws radical dots on: H, B, C, N, O, F, Si, P, S, Cl, As, Se, Br, Te, I and
+ * the noble gases (He, Ne, Ar, Kr, Xe, Rn, Og), by atomic number.
  */
-export function isDOrFBlockMetal(atomicNumber: number): boolean {
-  return (atomicNumber >= 21 && atomicNumber <= 30) || (atomicNumber >= 39 && atomicNumber <= 48) ||
-    (atomicNumber >= 57 && atomicNumber <= 80) || (atomicNumber >= 89 && atomicNumber <= 112);
+const RADICAL_DRAWING_ELEMENTS: ReadonlySet<number> = new Set([
+  1, 5, 6, 7, 8, 9, 14, 15, 16, 17, 33, 34, 35, 52, 53,
+  2, 10, 18, 36, 54, 86, 118
+]);
+
+/**
+ * Whether ChemDraft draws radical dots on an element: H, B, C, N, O, F, Si, P, S, Cl, As, Se, Br, Te,
+ * I or a noble gas. Every other element is a metal (s-block, p-block metals such as Ge and Sb, d-block
+ * and f-block), on which no radical is ever drawn.
+ */
+export function isRadicalDrawingElement(atomicNumber: number): boolean {
+  return RADICAL_DRAWING_ELEMENTS.has(atomicNumber);
+}
+
+/**
+ * Whether ChemDraft draws radical dots on an atom a molfile labels `element`: H, D and T are hydrogen,
+ * and a label that names no element (a query or pseudo atom) keeps whatever radical it states, so the
+ * radical guards still see it. Every metal is false (`isRadicalDrawingElement`).
+ */
+export function elementDrawsRadicals(element: string): boolean {
+  if (element === "D" || element === "T") return true;
+  const atomicNumber = atomicNumberForElementSymbol(element);
+  return atomicNumber === undefined || isRadicalDrawingElement(atomicNumber);
 }
 
 /**
  * The radical electrons ChemDraft draws on an atom RDKit reads with `radicals` unpaired electrons.
- * Owner ruling (2026-12-11): a d- or f-block metal atom or ion ([Cu], [Cu+2], [Fe+3], [Gd+3]) is never
- * a radical for drawing purposes. Its unpaired electrons are d or f electrons, on which chemists draw
- * no dots, so it is drawn closed-shell, with no dot, no refusal and no warning. Every SMILES path
- * (desktop paste, plugin structure building, the CLI and MCP) reads radicals through this rule, so
- * the radical guards apply only to main-group atoms.
+ * Owner ruling (2026-12-11): radical dots are drawn only on H, B, C, N, O, F, Si, P, S, Cl, As, Se, Br,
+ * Te, I and the noble gases (`isRadicalDrawingElement`). Every other element, every metal ([Na],
+ * [Pb+2], [Sn], [Bi+3], [Cu+2], [Gd+3]), is never a radical for drawing purposes: it is drawn
+ * closed-shell, with no dot, no refusal and no warning. Only desktop single SMILES paste applies this
+ * rule (narrowed 2026-12-12): the CLI, MCP, list and grid paste, plugins and render-document keep
+ * release 1.2.5's behaviour, and MOL, SDF and SMILES export keep the radicals RDKit reads.
  */
 export function drawnRadicalCount(atomicNumber: number, radicals: number): number {
-  return isDOrFBlockMetal(atomicNumber) ? 0 : radicals;
+  return isRadicalDrawingElement(atomicNumber) ? radicals : 0;
 }

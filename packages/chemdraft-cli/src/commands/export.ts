@@ -17,7 +17,6 @@ import {
   assertCanonicalIdentity,
   buildSmilesDocument,
   currentMoleculeIdentityMolfile,
-  DEPICTION_ATOM_STATES,
   externalIdentityMolfile,
   type BuiltSmilesDocument
 } from "../document";
@@ -317,10 +316,9 @@ async function verifiedSourceCanonicalSmiles(
 ): Promise<string> {
   // Check the drawn graph first: identifier computation deliberately declines query bonds,
   // but that refusal must retain the specific bond-order diagnosis rather than a generic
-  // canonicalization failure. Never accept a source made from an already lossy molfile. The
-  // chemistry is checked exactly, with each d/f-block metal's radical (`exportMolecule`).
+  // canonicalization failure. Never accept a source made from an already lossy molfile.
   const notes: ExportWarning[] = [];
-  await currentMoleculeIdentityMolfile(built.exportMolecule ?? built.molecule, writerWarnings, notes);
+  await currentMoleculeIdentityMolfile(built.molecule, writerWarnings, notes);
   if (!built.identityVerifiedByRdkit || built.sourceCanonicalSmiles === undefined) {
     throw new Error(
       "Unable to export safely: RDKit could not canonicalize the input, so chemical identity cannot be verified."
@@ -361,9 +359,7 @@ async function assertCdxmlRoundTripIdentity(
       }
       const { page, molecule: visibleMolecule } = visibleMolecules[0]!;
       verifyRadicalMarks(visibleMolecule, page.objects);
-      // CDXML is a drawing: a d/f-block metal in it has no dot, as on the canvas.
-      await assertCanonicalIdentity(sourceCanonicalSmiles,
-        (await currentMoleculeIdentityMolfile(visibleMolecule, [], [], DEPICTION_ATOM_STATES)).contents);
+      await assertCanonicalIdentity(sourceCanonicalSmiles, (await currentMoleculeIdentityMolfile(visibleMolecule)).contents);
     } catch (error) {
       throw new Error(`Unable to verify CDXML identity: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -467,16 +463,14 @@ async function combinedRecord(
 ): Promise<CombinedRecord> {
   const built = await buildSmilesDocument(job.smiles, { name: job.name });
   const warnings = [...built.warnings, ...repeatUnitExportWarnings(built.document, format === "sdf" ? "SDF" : "SMILES").map(warning => warning.message)];
-  // MOL, SDF and SMILES write the chemistry: each d/f-block metal keeps its radical, as in release 1.2.5.
-  const chemistry = built.exportMolecule ?? built.molecule;
-  const molfile = format === "sdf" ? externalIdentityMolfile(built) : built.exportMolecule?.structure ?? built.identityMolfile;
+  const molfile = format === "sdf" ? externalIdentityMolfile(built) : built.identityMolfile;
   const sourceCanonicalSmiles = await verifiedSourceCanonicalSmiles(built);
   if (format === "sdf") await assertFinalMolfileIdentity(sourceCanonicalSmiles, molfile);
   else await assertCanonicalIdentity(sourceCanonicalSmiles, molfile);
 
   const smilesWarnings: ExportWarning[] = [];
   const smiles = await moleculeSmiles(
-    chemistry,
+    built.molecule,
     index,
     smilesWarnings,
     computeStructureIdentifiers,

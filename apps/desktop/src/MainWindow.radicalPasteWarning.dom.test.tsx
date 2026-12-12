@@ -166,24 +166,29 @@ describe("MainWindow single SMILES paste of radicals", () => {
     expect(radicalDots()).toHaveLength(0);
   }, 30_000);
 
-  it.each(["[Cu]", "[Cu+2]", "[Fe+3].[Cl-].[Cl-].[Cl-]"])("pastes the d/f-block metal %s with no dot and no radical warning", async smiles => {
+  it.each(["[Cu]", "[Cu+2]", "[Fe+3].[Cl-].[Cl-].[Cl-]"])("pastes the metal %s with no dot and no radical warning", async smiles => {
     const text = await pasteStatus(smiles);
     expect(text).not.toContain("adical");
     expect(radicalDots()).toHaveLength(0);
     expect(molecules()[0]!.atoms.every(atom => atom.markRadicals === undefined)).toBe(true);
   }, 30_000);
 
-  it("detects a list holding a radical line and refuses only that line", async () => {
+  // List paste is release 1.2.5's: a radical line is drawn without its radical, and the identity check refuses it.
+  it("detects a list holding a radical line and refuses only that line, as release does", async () => {
     const text = await paste("CCO\n[CH3]", current => current.includes("failed"));
-    expect(text).toContain("1 item failed: [CH3]: Radicals can be pasted only as a single SMILES, on its own; atom 1 (C)");
+    expect(text).toContain("1 item failed: [CH3]: ");
+    expect(text).toContain("[CH3] -> C");
+    expect(text).not.toContain("Radicals can be pasted");
     expect(molecules()).toHaveLength(1);
     expect(snapshot().pages[0]!.objects.some(object => object.type === "text")).toBe(false);
   }, 30_000);
 
-  it("refuses a radical SMILES in list paste with the plain wording, pasting the rest", async () => {
+  it("refuses a radical SMILES in list paste as release does, pasting the rest", async () => {
     const text = await paste(`CCO\nCCN\n${TEMPO}`, current => current.includes("failed"));
     expect(vi.mocked(depictSmilesOffThread)).not.toHaveBeenCalledWith(TEMPO, expect.objectContaining({ radicals: "verified" }));
-    expect(text).toContain(`1 item failed: ${TEMPO}: Radicals can be pasted only as a single SMILES, on its own; atom 11 (O)`);
+    expect(text).toContain(`1 item failed: ${TEMPO}: `);
+    expect(text).toContain(`${TEMPO} -> CC1(C)CCCC(C)(C)N1O`);
+    expect(text).not.toContain("Radicals can be pasted");
     expect(molecules()).toHaveLength(2);
     expect(radicalDots()).toHaveLength(0);
   }, 30_000);

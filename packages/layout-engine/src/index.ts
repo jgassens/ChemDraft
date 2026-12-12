@@ -5049,11 +5049,15 @@ function radicalDotPointBesideLabel(
  * Every dot clears the frames of all marks already on the page and all dots placed before it, of any
  * atom, also after it is clamped to the page edge. A dot that cannot sit near its atom (an atom at or
  * past the page edge) is marked `distant`, so the caller can warn about it.
+ *
+ * `besideLabels` (desktop single SMILES paste only) puts a labelled atom's dot just outside its label
+ * (`radicalDotPointBesideLabel`); without it, every dot takes the ordinary placement.
  */
 export function planNativeRadicalDots(
   molecule: MoleculeObject,
   objects: readonly DocumentObject[],
-  page: { width: number; height: number } | "unbounded"
+  page: { width: number; height: number } | "unbounded",
+  options: { besideLabels?: boolean } = {}
 ): NativeRadicalDotPlacement[] {
   const plans: NativeRadicalDotPlacement[] = [];
   if (!molecule.atoms.some(atom => (atom.markRadicals ?? 0) > 0)) return plans;
@@ -5098,7 +5102,7 @@ export function planNativeRadicalDots(
     ? [{ x: object.x, y: object.y, width: object.width, height: object.height }] : []);
   const nearDistance = nativeRadicalDotNearDistancePx(molecule);
   // Every drawn label: a labelled radical atom's dot sits beside its own label and clear of the others.
-  const labelPlans = planMoleculeAtomLabels(placementMolecule);
+  const labelPlans = options.besideLabels === true ? planMoleculeAtomLabels(placementMolecule) : [];
   const labels = new Map(labelPlans.map(plan => [plan.atom.id, plan]));
   for (const [atomIndex, atom] of placementMolecule.atoms.entries()) {
     const radicals = atom.markRadicals ?? 0;

@@ -161,7 +161,7 @@ describe("the single-paste radicals opt-in across the worker boundary (runtime.t
     return scope;
   }
 
-  it("forwards radicals: 'verified', so the worker draws the radical it would otherwise refuse", async () => {
+  it("forwards radicals: 'verified', so the worker draws the radical release draws without it", async () => {
     const ocl = await vi.importActual<typeof import("@chemdraft/ocl-adapter")>("@chemdraft/ocl-adapter");
     boot.init.mockResolvedValue(methylReadingRdkit());
     boot.generate.mockResolvedValue(ocl.depictSmiles2D("[CH3]").molfile);
@@ -170,16 +170,18 @@ describe("the single-paste radicals opt-in across the worker boundary (runtime.t
     expect(scope.postMessage.mock.lastCall?.[0]).toMatchObject({ id: 1, stage: "result",
       result: { depiction: { atoms: [{ element: "C", markRadicals: 1 }] } } });
     await scope.onmessage({ data: { id: 2, smiles: "[CH3]", standardOnly: true } });
-    expect(scope.postMessage.mock.lastCall?.[0]).toMatchObject({ id: 2, stage: "error", smilesChemistryRefusal: true,
-      radicalRepresentationRefusal: true, message: expect.stringMatching(/^Radicals can be pasted only as a single SMILES, on its own; atom 1 \(C\)/) });
+    const plain = scope.postMessage.mock.lastCall?.[0];
+    expect(plain).toMatchObject({ id: 2, stage: "result", result: { depiction: { atoms: [{ element: "C" }] } } });
+    expect(plain.result.depiction.atoms[0].markRadicals).toBeUndefined();
   });
 
-  it("with RDKit unavailable, refuses TEMPO by name as a radical refusal and pastes [Cu+2] closed-shell", async () => {
+  it("with RDKit unavailable, draws TEMPO and [Cu+2] as release does, with no radical mark", async () => {
     boot.init.mockRejectedValue(new Error("stub RDKit WASM init failure"));
     const scope = await startedWorker();
     await scope.onmessage({ data: { id: 1, smiles: TEMPO, radicals: "verified" } });
-    expect(scope.postMessage.mock.lastCall?.[0]).toMatchObject({ id: 1, stage: "error", smilesChemistryRefusal: true,
-      radicalRepresentationRefusal: true, message: expect.stringContaining('atom 11 (O), the bracket "[O]" at character 19 can\'t be checked for unpaired electrons') });
+    const tempo = scope.postMessage.mock.lastCall?.[0];
+    expect(tempo).toMatchObject({ id: 1, stage: "result" });
+    expect(tempo.result.depiction.atoms.every((atom: { markRadicals?: number }) => atom.markRadicals === undefined)).toBe(true);
     await scope.onmessage({ data: { id: 2, smiles: "[Cu+2]", radicals: "verified" } });
     const reply = scope.postMessage.mock.lastCall?.[0];
     expect(reply).toMatchObject({ id: 2, stage: "result", result: { depiction: { atoms: [{ element: "Cu", charge: 2 }] } } });
