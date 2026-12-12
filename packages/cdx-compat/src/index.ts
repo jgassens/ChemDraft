@@ -5422,11 +5422,8 @@ function importFragment(
       if (!atom) continue;
       const hydrogens = atom.hydrogenCount ??
         (nativeElementFromAtomLabel(atom.element) ? atomDerivedHydrogenCount(atom, normalizedBonds, atoms, resolution) : undefined) ?? 0;
-      // Implicit: the import keeps no hydrogen count for the atom and the source states none, so
-      // the count above is the one the import derived.
-      const hydrogensImplicit = atom.hydrogenCount === undefined && !statedHydrogensByAtomId.has(atom.id);
       const unread = cdxmlUnreadTextWarning(node, { element: atom.element, isotope: atom.isotope,
-        formalCharge: atom.formalCharge ?? 0, hydrogens, hydrogensImplicit, markRadicals: atom.markRadicals },
+        formalCharge: atom.formalCharge ?? 0, hydrogens, markRadicals: atom.markRadicals },
         context.sourceFormat);
       if (unread) warnings.push(unread);
     }

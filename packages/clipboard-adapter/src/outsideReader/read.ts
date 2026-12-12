@@ -6,13 +6,8 @@ import { splitOutsideLines, terminatorKind } from "./lines";
 import { normalizeOutsideText } from "./normalize";
 import { checkAfterTerminator, chooseMolTable, frameV3000, notMolfileIssue, terminatorRefusal } from "./record";
 import type { OutsideReadResult, ReaderIssue } from "./result";
-import {
-  isAtomShaped,
-  locateOutsideV2000Counts,
-  readV2000Table,
-  type OutsideV2000Counts,
-  type V2000PropertyReading
-} from "./v2000Table";
+import { readV2000Properties } from "./v2000Properties";
+import { isAtomShaped, locateOutsideV2000Counts, readV2000Table, type OutsideV2000Counts } from "./v2000Table";
 
 export { buildOutsideMolRecord, notMolfileIssue, placeholderDepthTable, type OutsideMolRecordParts } from "./record";
 
@@ -48,13 +43,17 @@ function findV2000CountsIndex(lines: readonly string[]): number | undefined {
   return v2000CountsIndex(lines, locateOutsideV2000Counts(lines));
 }
 
-/** The property hook until the V2000 property reader lands: every property block refuses. */
-function readV2000PropertiesPending(): V2000PropertyReading {
-  return { issue: outsideReaderIncomplete("V2000 properties") };
-}
-
 function refuse(issue: ReaderIssue): OutsideReadResult {
   return { kind: "refusal", issue };
+}
+
+/** The V2000 table with its property block; the table merges the property reader's frame facts. */
+function readV2000Record(
+  lines: readonly string[],
+  hasDepth: NonNullable<OutsideReadOptions["hasDepth"]>,
+  located: OutsideV2000Counts | undefined
+): OutsideReadResult {
+  return readV2000Table(lines, { hasDepth, readProperties: readV2000Properties, located: { counts: located } });
 }
 
 function readMolLines(lines: readonly string[], hasDepth: NonNullable<OutsideReadOptions["hasDepth"]>): OutsideReadResult {
@@ -77,7 +76,7 @@ function readMolLines(lines: readonly string[], hasDepth: NonNullable<OutsideRea
     return refuse({ ...outsideReaderIncomplete("V3000 tables"), frame });
   }
   if (format === "molfile-v2000") {
-    return readV2000Table(lines, { hasDepth, readProperties: readV2000PropertiesPending, located: { counts: located } });
+    return readV2000Record(lines, hasDepth, located);
   }
   return refuse(notMolfileIssue());
 }
