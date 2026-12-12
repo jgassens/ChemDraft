@@ -80,7 +80,7 @@ const fail = (message) => {
 const timer = setTimeout(() => {
   fail(`The helper did not finish createSession within ${TIMEOUT_MS / 1000} s.`);
 }, TIMEOUT_MS);
-child.stdout.on("data", (chunk) => {
+const handleData = (chunk) => {
   if (fatal !== undefined) return;
   buffer += chunk.toString("utf8");
   let newline;
@@ -100,9 +100,20 @@ child.stdout.on("data", (chunk) => {
       return;
     }
     if (message.eventType === "energyChanged") {
-      energy = Number(message.energy);
+      if (typeof message.energy !== "number" || !Number.isFinite(message.energy)) {
+        fail("Protocol error: an energyChanged event has an energy that is not a finite JSON number.");
+        return;
+      }
+      energy = message.energy;
       finish();
     }
+  }
+};
+child.stdout.on("data", (chunk) => {
+  try {
+    handleData(chunk);
+  } catch (error) {
+    fail(`Unexpected error while reading the helper's output: ${error instanceof Error ? error.message : "unknown"}`);
   }
 });
 child.stderr.on("data", (chunk) => { stderr += chunk.toString("utf8"); });
@@ -132,6 +143,7 @@ child.on("close", (code) => {
       failures.push(`the first energyChanged energy ${energy} kJ/mol differs from the reference ${REFERENCE_ENERGY_KJ_MOL} kJ/mol by ${(difference * 100).toFixed(4)}%, over ${(TOLERANCE * 100).toFixed(2)}%`);
     }
   }
-  for (const failure of failures) console.error(`::error::${failure}`);
+  // One ::error:: line per run: the first failure wins.
+  if (failures.length) console.error(`::error::${failures[0]}`);
   process.exit(failures.length ? 1 : 0);
 });

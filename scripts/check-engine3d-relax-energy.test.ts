@@ -142,4 +142,26 @@ setInterval(() => {}, 1000);
     expect(result.status).toBe(1);
     expect(failures(result.stderr)).toEqual(["::error::the helper exited with 3"]);
   });
+
+  it("fails an energy given as an object through cleanup with one error", () => {
+    const result = checkRunning("object-energy", '{"eventType":"energyChanged","energy":{"toString":0}}\n');
+    expect(result.status).toBe(1);
+    expect(failures(result.stderr)).toHaveLength(1);
+    expect(failures(result.stderr)[0]).toContain("not a finite JSON number");
+    expect(result.alive).toBe(false);
+  });
+
+  it("fails a string energy through cleanup with one error", () => {
+    const result = checkRunning("string-energy", '{"eventType":"energyChanged","energy":"5279.1"}\n');
+    expect(result.status).toBe(1);
+    expect(failures(result.stderr)).toHaveLength(1);
+    expect(failures(result.stderr)[0]).toContain("not a finite JSON number");
+    expect(result.alive).toBe(false);
+  });
+
+  it("reports one error for an out-of-tolerance energy and a non-zero exit", () => {
+    const result = check("out-and-non-zero", [RESPONSE, READY, energy(REFERENCE * 1.001)], 3);
+    expect(result.status).toBe(1);
+    expect(failures(result.stderr)).toHaveLength(1);
+  });
 });
