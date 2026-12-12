@@ -1,6 +1,6 @@
 // The graph entry points of the strict reader, shaped like the release reader's graph parser and
 // format detector.
-import type { ClipboardMolfileFormat, ParsedMolfileGraph } from "../index";
+import type { ClipboardMolfileFormat, ClipboardTransferWarning, ParsedMolfileGraph } from "../index";
 import { OutsideReaderError, outsideReaderIncomplete, readerIssue } from "./issues";
 import { notMolfileIssue, outsideRecordFormat, readOutsideCtab, readOutsideDeclaredCounts, readOutsideMolfile } from "./read";
 import type { OutsideCtab, OutsideMolRecord } from "./result";
@@ -8,10 +8,25 @@ import { countMismatchText } from "./v3000Table";
 
 export { readOutsideMolText } from "./read";
 
+/**
+ * The graph has no field for an R# atom's R-group numbers (V2000 `M  RGP`, V3000 `RGROUPS=`); the
+ * record keeps them in its metadata, and the graph-only result names each one it drops.
+ */
+function rGroupWarnings(record: OutsideMolRecord): ClipboardTransferWarning[] {
+  const version = record.format === "molfile-v3000" ? "V3000" : "V2000";
+  return record.metadata.rGroups.map(({ atom, values }) => ({
+    code: "clipboard.rgroup_not_kept",
+    message:
+      `${version} atom ${atom} has ${values.length === 1 ? "R-group" : "R-groups"} ${values.join(", ")}; ` +
+      "the R-group number is not kept in the editable molecule."
+  }));
+}
+
 function recordGraph(record: OutsideMolRecord, includeZ: boolean): ParsedMolfileGraph {
-  if (!includeZ) return record.graph;
-  if (!record.depthGraph) throw new OutsideReaderError(outsideReaderIncomplete("checked 3D paste"));
-  return record.depthGraph;
+  const graph = includeZ ? record.depthGraph : record.graph;
+  if (!graph) throw new OutsideReaderError(outsideReaderIncomplete("checked 3D paste"));
+  const dropped = rGroupWarnings(record);
+  return dropped.length === 0 ? graph : { ...graph, warnings: [...graph.warnings, ...dropped] };
 }
 
 /**

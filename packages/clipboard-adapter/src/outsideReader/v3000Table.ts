@@ -234,8 +234,23 @@ function tokenizeRecord(text: string): Tokens {
         continue;
       }
       if (character === "(") {
-        const close = text.indexOf(")", index);
-        if (close === -1) return { tokens, open: "parenthesis" };
+        // A quoted part inside the list keeps its `)`: the list closes at the first `)` outside quotes.
+        let close = index + 1;
+        let quoted = false;
+        while (close < text.length) {
+          const inner = text[close]!;
+          if (inner === '"') {
+            if (quoted && text[close + 1] === '"') {
+              close += 2;
+              continue;
+            }
+            quoted = !quoted;
+          } else if (inner === ")" && !quoted) {
+            break;
+          }
+          close += 1;
+        }
+        if (close >= text.length) return { tokens, open: quoted ? "quote" : "parenthesis" };
         const end = close + 1;
         token += text.slice(index, end);
         index = end;
@@ -418,8 +433,9 @@ export function readV3000Structure(lines: readonly string[], framed: V3000Frame)
         block = undefined;
         continue;
       }
-      // An END of anything else (END CTAB above all) before the container's own END.
-      if (first === "END" && !closesLater(block.kind, record.line)) {
+      // An END of anything else (END CTAB above all) before the container's own END. END CTAB
+      // closes the table: it never stands inside an open block, whatever END follows it.
+      if (first === "END" && (isRecord(record, "END", "CTAB") || !closesLater(block.kind, record.line))) {
         return endMissing("clipboard.v3000_end_block_missing", `V3000 ${block.kind} block`, block.open, block.kind, record.line);
       }
       block.records.push(record);
@@ -1200,16 +1216,17 @@ export function readV3000Table(lines: readonly string[], { hasDepth, readBlocks 
 
   // Cross-checks. Atom parity is never read as stereo; on placed atoms its loss is warned by name,
   // next to a wedge or hash starting at the atom and without one, as the V2000 reader warns.
+  const wedgeStarts = new Set(bonds.flatMap((bond) => (bond.order !== 9 && (bond.cfg === 1 || bond.cfg === 3) ? [bond.from] : [])));
   for (const atom of atoms) {
     if (atom.parity === undefined) continue;
-    const wedged = bonds.some((bond) => bond.from === atom.number && bond.order !== 9 && (bond.cfg === 1 || bond.cfg === 3));
+    const wedged = wedgeStarts.has(atom.number);
     warnings.push({
       code: "clipboard.atom_parity_ignored",
       message: wedged ? TEXT.parityWithWedge(atom.number, atom.parity) : TEXT.parityLost(atom.number, atom.parity)
     });
   }
   // The chiral flag never changes stereo; at 0 a drawn wedge or hash is relative.
-  if (counts.chiral === 0 && bonds.some((bond) => bond.order !== 9 && (bond.cfg === 1 || bond.cfg === 3))) {
+  if (counts.chiral === 0 && wedgeStarts.size > 0) {
     warnings.push({ code: "clipboard.chiral_flag_relative", message: TEXT.chiralRelative });
   }
 

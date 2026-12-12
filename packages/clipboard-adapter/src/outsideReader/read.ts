@@ -13,6 +13,8 @@ import {
   readV2000Table,
   scanOutsideV2000Ctab,
   stextCountIssue,
+  v2000PropertyTableIssue,
+  v2000PropertyTextLines,
   type OutsideV2000Counts
 } from "./v2000Table";
 import { readV3000DeclaredCounts, readV3000Structure, readV3000Table, type V3000BlockReader } from "./v3000Table";
@@ -122,7 +124,7 @@ function molfileLines(text: string): { lines: string[] } | { issue: ReaderIssue 
 function v2000CtabRecords(lines: readonly string[], counts: OutsideV2000Counts, rowsEnd: number, end: number): OutsideCtab["records"] {
   const records: OutsideCtab["records"] = [];
   const stext = "issue" in counts ? 0 : 2 * (counts.fields.values.sss ?? 0);
-  const propertyStart = "issue" in counts ? end : rowsEnd + stext;
+  const propertyText = "issue" in counts ? new Set<number>() : v2000PropertyTextLines(lines, rowsEnd + stext, end);
   for (let index = counts.index + 1; index < end; index += 1) {
     const raw = lines[index] ?? "";
     const stextText = index >= rowsEnd && index < rowsEnd + stext && (index - rowsEnd) % 2 === 1;
@@ -130,11 +132,11 @@ function v2000CtabRecords(lines: readonly string[], counts: OutsideV2000Counts, 
       if (raw.trim() !== "") records.push({ line: index + 1, text: raw, data: true });
       continue;
     }
-    if (raw.trim() !== "") records.push({ line: index + 1, text: raw });
-    if (index >= propertyStart && /^[AG] {2}/.test(raw) && index + 1 < end) {
-      index += 1;
-      records.push({ line: index + 1, text: lines[index] ?? "", data: true });
+    if (propertyText.has(index)) {
+      records.push({ line: index + 1, text: raw, data: true });
+      continue;
     }
+    if (raw.trim() !== "") records.push({ line: index + 1, text: raw });
   }
   return records;
 }
@@ -174,10 +176,25 @@ export function readOutsideCtab(text: string): OutsideCtabReading | { issue: Rea
   // exact terminator.
   const scanned = scanOutsideV2000Ctab(lines, located);
   if ("issue" in scanned) return scanned;
-  const { scan, rowsEnd } = scanned;
+  const { scan, rowsEnd, propertyStart } = scanned;
   // Declared Stext entries that do not fit before the terminator: the end of the table is not known.
-  const stext = stextCountIssue(located.index, located.fields.values.sss ?? 0, scan.end - rowsEnd);
+  const entries = located.fields.values.sss ?? 0;
+  const stext = stextCountIssue(located.index, entries, scan.end - rowsEnd);
   if (stext) return { issue: stext };
+  if (propertyStart !== undefined) {
+    // A second table tagged in its version columns among the property records.
+    const table = v2000PropertyTableIssue(lines, propertyStart, scan.end);
+    if (table) return { issue: table };
+  }
+  if (scanned.textEnd) {
+    // The terminator is an A or G record's text line, with none after it: the end of the table is
+    // not known, and the property reader refuses that record (or a record before it) for it.
+    const block = entries > 0
+      ? { start: rowsEnd, end: scan.end, atoms: located.atoms, bonds: located.bonds, stext: entries * 2 }
+      : { start: propertyStart ?? rowsEnd, end: scan.end, atoms: located.atoms, bonds: located.bonds };
+    const reading = readV2000Properties(lines, block);
+    if ("issue" in reading) return { issue: reading.issue };
+  }
   return { format, lines, begin: located.index, end: scan.end, records: v2000CtabRecords(lines, located, rowsEnd, scan.end), counts: located };
 }
 

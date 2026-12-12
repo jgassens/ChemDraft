@@ -361,10 +361,11 @@ export function locateOutsideV2000Counts(lines: readonly string[]): OutsideV2000
   // tag, nothing else) and whose every declared atom row holds a tab in column 31, with the
   // chemistry the fixed columns give; read it as that columns line. Over any other rows, line 1
   // is located as every other line 1 is (and `a b V2000` there is refused, naming field aaa).
-  // Only when line 4 holds no standard counts line (tagged V2000): a title that reads `a b V2000`
-  // over a header is a title, and the table is read from line 4.
+  // Only when line 4 holds no table the standard reading takes (see tableAtLine4): a title that
+  // reads `a b V2000` over a header is a title, and the table is read from line 4.
   const index = v2000CountsLineIndex(lines);
-  const release = index === 3 && isStandardCountsLine(lines[3]) ? null : RELEASE_124_COUNTS.exec(lines[0] ?? "");
+  const titled = RELEASE_124_COUNTS.exec(lines[0] ?? "");
+  const release = titled && index === 3 && tableAtLine4(lines) ? null : titled;
   const releaseRows = release ? lines.slice(1, 1 + Number(release[1])) : [];
   if (release && releaseRows.length > 0 && releaseRows.length === Number(release[1]) && releaseRows.every(isRelease124AtomRow)) {
     const columns = `${release[1]!.padStart(3)}${release[2]!.padStart(3)}${" ".repeat(27)} V2000`;
@@ -391,6 +392,30 @@ export function locateOutsideV2000Counts(lines: readonly string[]): OutsideV2000
  */
 function isStandardCountsLine(raw: string | undefined): boolean {
   return raw !== undefined && versionColumns(raw) === "V2000" && !("fault" in validateColumns(COUNTS_LAYOUT, raw));
+}
+
+/**
+ * Whether line 4 holds a table the standard reading takes from line 4, over a line 1 that reads as
+ * ChemDraft 1.2.4's headerless `a b V2000`: a counts line tagged V2000, a V3000 header, or an
+ * untagged counts line whose declared rows follow it (its atoms as atom rows, then its bonds as bond
+ * rows). A bond row passes the counts columns too, but in the 1.2.4 reading no atom row follows a
+ * bond row; a line holding 1.2.4's tab is a headerless atom row, never a counts line.
+ */
+function tableAtLine4(lines: readonly string[]): boolean {
+  const raw = lines[3];
+  if (raw === undefined || isRelease124AtomRow(raw)) return false;
+  if (isStandardCountsLine(raw) || versionColumns(raw) === "V3000") return true;
+  const check = validateColumns(COUNTS_LAYOUT, raw);
+  if ("fault" in check) return false;
+  const atoms = check.values.aaa ?? 0;
+  const bonds = check.values.bbb ?? 0;
+  if (atoms < 1 || bonds < 0) return false;
+  for (let index = 4; index < 4 + atoms + bonds; index += 1) {
+    const row = lines[index];
+    const shaped = index < 4 + atoms ? isAtomShaped(row) : isBondShaped(row);
+    if (!shaped || row === undefined || isRelease124AtomRow(row)) return false;
+  }
+  return true;
 }
 
 /** ChemDraft 1.2.4's headerless counts line: atoms, bonds, the V2000 tag, single spaces between. */
@@ -1189,30 +1214,57 @@ export function stextCountIssue(countsIndex: number, entries: number, room: numb
 }
 
 /**
- * The scan from the counts line to the terminator. An Stext entry's second line is text whatever
- * it says: a terminator standing there (an odd offset into the `stext` declared Stext lines after
- * the rows, which end at `rowsEnd`) does not end the table, and the scan resumes after it. With
- * no terminator after it, the table ends there after all, and the Stext count is refused.
+ * The text lines of a V2000 property block whose records start at `from`: the line after each
+ * `A  ` or `G  ` record, which the property reader reads as data whatever it says (a line that is
+ * itself such a text line owns none).
  */
-function scanPastStext(lines: readonly string[], countsIndex: number, rowsEnd: number, stext: number): CtabScan | { issue: ReaderIssue } {
+export function v2000PropertyTextLines(lines: readonly string[], from: number, end = lines.length): Set<number> {
+  const text = new Set<number>();
+  for (let index = from; index < end; index += 1) {
+    if (!/^[AG] {2}/.test(lines[index] ?? "")) continue;
+    if (index + 1 < end) text.add(index + 1);
+    index += 1;
+  }
+  return text;
+}
+
+/** A located table's scan; `textEnd` when its terminator is an `A  ` or `G  ` record's text line after all. */
+type TextScan = { scan: CtabScan; textEnd?: true };
+
+/**
+ * The scan from the counts line to the terminator. An Stext entry's second line (an odd offset into
+ * the `stext` declared Stext lines after the rows, which end at `rowsEnd`), and the text line of an
+ * `A  ` or `G  ` record after them, is text whatever it says: a terminator standing there does not
+ * end the table, and the scan resumes after it. With no terminator after it, the table ends there
+ * after all: the Stext count is refused, or the record without its text line.
+ */
+function scanPastText(lines: readonly string[], countsIndex: number, rowsEnd: number, stext: number): TextScan | { issue: ReaderIssue } {
+  const propertyFrom = rowsEnd + stext;
+  const propertyText = v2000PropertyTextLines(lines, propertyFrom);
+  const isText = (end: number) => end >= rowsEnd &&
+    (end < propertyFrom ? (end - rowsEnd) % 2 === 1 : propertyText.has(end));
   let scanned = scanCtab(lines, countsIndex + 1, { joinV3000: false });
   if ("issue" in scanned) return scanned;
-  while (scanned.terminator !== "missing" && scanned.end >= rowsEnd && scanned.end < rowsEnd + stext &&
-    (scanned.end - rowsEnd) % 2 === 1) {
+  while (scanned.terminator !== "missing" && isText(scanned.end)) {
     const resumed = scanCtab(lines, scanned.end + 1, { joinV3000: false });
     if ("issue" in resumed) return resumed;
     if (resumed.terminator === "missing") break;
     scanned = resumed;
   }
-  return scanned;
+  const textEnd = scanned.terminator !== "missing" && scanned.end >= propertyFrom && propertyText.has(scanned.end);
+  return { scan: scanned, ...(textEnd ? { textEnd: true as const } : {}) };
 }
 
-/** A located table's scan to its terminator, past Stext text lines, and where its rows end. */
-export type OutsideV2000Scan = { scan: CtabScan; rowsEnd: number };
+/**
+ * A located table's scan to its terminator, past Stext and A and G text lines; where its rows end;
+ * where its property block starts; and `textEnd` when the terminator is an A or G record's text
+ * line with no terminator after it.
+ */
+export type OutsideV2000Scan = { scan: CtabScan; rowsEnd: number; propertyStart?: number; textEnd?: true };
 
 /**
- * The scan readV2000Table reads a located table by, for framing alone: the terminator an Stext
- * text line that says `M  END` does not stand for, and the end of the declared rows; or the
+ * The scan readV2000Table reads a located table by, for framing alone: the terminator an Stext,
+ * A or G text line that says `M  END` does not stand for, and the end of the declared rows; or the
  * table reader's framing refusal of what follows the rows (frameV2000Tail), the terminator's too.
  */
 export function scanOutsideV2000Ctab(
@@ -1221,11 +1273,42 @@ export function scanOutsideV2000Ctab(
 ): OutsideV2000Scan | { issue: ReaderIssue } {
   const rows = readRows(lines, counts, stopAfter(lines, counts.index));
   const tail = frameV2000Tail(lines, counts, rows.end);
-  return "issue" in tail ? { issue: tail.issue } : { scan: tail.scan, rowsEnd: rows.end };
+  if ("issue" in tail) return { issue: tail.issue };
+  return {
+    scan: tail.scan,
+    rowsEnd: rows.end,
+    ...(tail.propertyStart !== undefined ? { propertyStart: tail.propertyStart } : {}),
+    ...(tail.textEnd ? { textEnd: true as const } : {})
+  };
+}
+
+/** The refusal of a table tagged in its version columns before the first table's terminator, naming its line. */
+function multipleCtabsIssue(index: number): ReaderIssue {
+  return readerIssue({
+    code: "clipboard.multiple_ctabs",
+    prefix: "",
+    detail: "The MOL block contains multiple connection tables before its terminator.",
+    line: index + 1
+  });
+}
+
+/**
+ * A second table in the property block `[from, end)`, as the property reader refuses one: a
+ * record line (not an `M  `, `A  `, `V  `, `G  ` or `S  SKP` record, nor an A or G record's text
+ * line) tagged V2000 or V3000 in its version columns. Undefined when there is none.
+ */
+export function v2000PropertyTableIssue(lines: readonly string[], from: number, end: number): ReaderIssue | undefined {
+  const text = v2000PropertyTextLines(lines, from, end);
+  for (let index = from; index < end; index += 1) {
+    const raw = lines[index] ?? "";
+    if (text.has(index) || raw.startsWith("M  ") || isV2000PropertyLine(raw)) continue;
+    if (versionColumns(raw) !== undefined) return multipleCtabsIssue(index);
+  }
+  return undefined;
 }
 
 /** The framing of what follows a located table's declared rows: its scan, where a property block starts, a line deferred as unknown. */
-export type OutsideV2000Tail = { scan: CtabScan; propertyStart?: number; unknownIssue?: ReaderIssue };
+export type OutsideV2000Tail = { scan: CtabScan; propertyStart?: number; unknownIssue?: ReaderIssue; textEnd?: true };
 
 /**
  * The framing checks of what follows a located table's declared rows (which end at `rowsEnd`), in
@@ -1244,8 +1327,9 @@ export function frameV2000Tail(
   // property reader), then a property block, else nothing but blank lines.
   const entries = counts.fields.values.sss ?? 0;
   const stext = entries * 2;
-  const scan = scanPastStext(lines, counts.index, rowsEnd, stext);
-  if ("issue" in scan) return scan;
+  const scanned = scanPastText(lines, counts.index, rowsEnd, stext);
+  if ("issue" in scanned) return scanned;
+  const { scan } = scanned;
   // Each entry's coordinate line, when the declared lines fit (checkCountsFields refuses them otherwise).
   if (entries > 0 && rowsEnd + stext <= scan.end) {
     for (let entry = 0; entry < entries; entry += 1) {
@@ -1277,16 +1361,7 @@ export function frameV2000Tail(
       propertyStart = first;
     } else {
       const v3000 = lines.slice(first, scan.end).findIndex(isV3000TableLine);
-      if (v3000 !== -1) {
-        return {
-          issue: readerIssue({
-            code: "clipboard.multiple_ctabs",
-            prefix: "",
-            detail: "The MOL block contains multiple connection tables before its terminator.",
-            line: first + v3000 + 1
-          })
-        };
-      }
+      if (v3000 !== -1) return { issue: multipleCtabsIssue(first + v3000) };
       unknownIssue = isOddWhitespaceLine(raw) ? whitespaceLineIssue(lines, first) : recordUnknown(lines, first);
     }
   }
@@ -1295,7 +1370,8 @@ export function frameV2000Tail(
   return {
     scan,
     ...(propertyStart !== undefined ? { propertyStart } : {}),
-    ...(unknownIssue !== undefined ? { unknownIssue } : {})
+    ...(unknownIssue !== undefined ? { unknownIssue } : {}),
+    ...(scanned.textEnd ? { textEnd: true as const } : {})
   };
 }
 

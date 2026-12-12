@@ -486,6 +486,32 @@ describe("V3000 table: atom rows", () => {
       }]);
     });
 
+    it("warns about every CFG atom by whether a wedge or hash bond starts at it, in atom order", () => {
+      const graph = graphOf(T(
+        ["1 C 0 0 0 0 CFG=1", "2 C 1.5 0 0 0 CFG=2", "3 O 3 0 0 0 CFG=1", "4 N 4.5 0 0 0"],
+        ["1 1 1 2 CFG=3", "2 1 2 3 CFG=1", "3 1 3 4 CFG=2"],
+        1
+      ));
+      expect(graph.bonds.map((entry) => entry.bondStyle)).toEqual(["hashed", "wedge", "wavy"]);
+      expect(graph.warnings).toEqual([
+        {
+          code: "clipboard.atom_parity_ignored",
+          message: "V3000 atom 1 has stereo parity 1 and a wedge or hash bond starts at it; parity is ignored on reading, so only the drawn wedge or hash is kept."
+        },
+        {
+          code: "clipboard.atom_parity_ignored",
+          message: "V3000 atom 2 has stereo parity 2 and a wedge or hash bond starts at it; parity is ignored on reading, so only the drawn wedge or hash is kept."
+        },
+        {
+          code: "clipboard.atom_parity_ignored",
+          message: "V3000 atom 3 has stereo parity 1 and no wedge or hash bond starts at it; parity is ignored on reading, so that stereo assertion is lost."
+        }
+      ]);
+      // At chiral flag 0 the same wedges are relative, warned once after the parity warnings.
+      const relative = graphOf(T(["1 C 0 0 0 0 CFG=1", "2 O 1.5 0 0 0"], ["1 1 1 2 CFG=1"]));
+      expect(codes(relative)).toEqual(["clipboard.atom_parity_ignored", "clipboard.chiral_flag_relative"]);
+    });
+
     it("keeps RGROUPS values in the metadata and refuses a miscounted list", () => {
       const rec = record(read(withO("2 R# 1.5 0 0 0 RGROUPS=(2 1 3)")));
       expect(rec.metadata.rGroups).toEqual([{ atom: 2, values: [1, 3] }]);
@@ -923,6 +949,21 @@ describe("V3000 table: a missing END", () => {
       `${P}the V3000 RGROUP block opened on line 15 is not closed: M  V30 END RGROUP is missing before line 17 ("M  END").`);
   });
 
+  it("refuses an END CTAB inside an open SGROUP block though its END SGROUP follows, in the helpers too; END SGROUP then END CTAB frames", () => {
+    const text = inserted(13, "M  V30 BEGIN SGROUP", "M  V30 1 SUP 0 ATOMS=(1 1)", "M  V30 END CTAB", "M  V30 END SGROUP");
+    const message = `${P}the V3000 SGROUP block opened on line 14 is not closed: M  V30 END SGROUP is missing before line 16 ("M  V30 END CTAB").`;
+    expect(expectRefusal(text, "clipboard.v3000_end_block_missing", message).line).toBe(16);
+    for (const run of [() => readMolfileCtab(text), () => assertMolfilePasteCounts(text, { atoms: [], bonds: [] })]) {
+      expect(helperIssue(run)).toMatchObject({ code: "clipboard.v3000_end_block_missing", line: 16, message });
+    }
+    const closed = inserted(13, "M  V30 BEGIN SGROUP", "M  V30 1 SUP 0 ATOMS=(1 1)", "M  V30 END SGROUP");
+    const ctab = readMolfileCtab(closed);
+    expect([ctab.begin, ctab.end]).toEqual([4, 17]);
+    expect(ctab.records.slice(-4).map((entry) => [entry.line, entry.text])).toEqual([
+      [14, "BEGIN SGROUP"], [15, "1 SUP 0 ATOMS=(1 1)"], [16, "END SGROUP"], [17, "END CTAB"]
+    ]);
+  });
+
   it("still refuses a misplaced block record whose END follows as record_unknown", () => {
     const all = T([C, O], [CO_BOND]).split("\n");
     all.splice(8, 0, "M  V30 BEGIN BOND");
@@ -952,6 +993,24 @@ describe("V3000 table: a quote or list left open", () => {
       open(6, 'COUNTS 2 1 0 0 0 REGNO="unterminated', "quote"));
     const issue = expectRefusal(withBond("1 1 1 2 ENDPTS=(2 1 2"), "clipboard.v3000_unterminated", open(12, "1 1 1 2 ENDPTS=(2 1 2", "parenthesis"));
     expect(issue).toMatchObject({ line: 12, bond: 1 });
+  });
+
+  it("refuses a quote left open inside a list, never closing the list at the quoted \")\"", () => {
+    const row = '2 O 1.5 0 0 0 REGNO=("12) CHG=-1';
+    const issue = expectRefusal(withO(row), "clipboard.v3000_unterminated", open(9, row, "quote"));
+    expect(issue).toMatchObject({ line: 9, atom: 2 });
+    // A field the table reader refuses: the framing helpers hand the record on.
+    expect(helperIssue(() => readMolfileCtab(withO(row)))).toBeUndefined();
+  });
+
+  it("reads a \")\" inside a closed quote in a list as part of the list, and the fields after it", () => {
+    const graph = graphOf(withO('2 O 1.5 0 0 0 REGNO=("1)2" 3) CHG=-1'));
+    expect(graph.atoms[1]).toEqual({ id: "atom_002", element: "O", x: 1.5, y: 0, formalCharge: -1 });
+    expect(graph.warnings).toEqual([{
+      code: "clipboard.presentation_field_not_kept",
+      message: 'V3000 ATOM block: atom 2 field REGNO=("1)2" 3) is not kept in the editable molecule.'
+    }]);
+    expect(record(read(withO('2 R# 1.5 0 0 0 RGROUPS=(2 1 7) REGNO=("a""b)")'))).metadata.rGroups).toEqual([{ atom: 2, values: [1, 7] }]);
   });
 
   it("still reads closed quotes, doubled quotes and lists", () => {
@@ -1002,6 +1061,507 @@ function isFramingRefusal(text: string, issue: ReaderIssue): boolean {
 
 const MIN_FRAMING_FIXTURES = 25;
 
+type FramingFixture = { name: string; code: string; line: number; lines: readonly string[] };
+
+/**
+ * The framing refusal fixtures of this file, built before any test runs: the refusal the full
+ * reader gives each (code and 1-based line), which readMolfileCtab and assertMolfilePasteCounts
+ * must give too. The cases above read the same texts; the parity check below runs on this list
+ * alone (with `-t`) as well as with every text they read.
+ */
+const FRAMING_FIXTURES: readonly FramingFixture[] = [
+  { name: "refuses a line that is no M  V30 record inside the CTAB, naming it", code: "clipboard.record_unknown", line: 9, lines: [
+    ...HEAD,
+    "M  V30 BEGIN CTAB",
+    "M  V30 COUNTS 2 1 0 0 0",
+    "M  V30 BEGIN ATOM",
+    "M  V30 1 C 0 0 0 0",
+    "plain text",
+    "M  V30 2 O 1.5 0 0 0",
+    "M  V30 END ATOM",
+    "M  V30 BEGIN BOND",
+    "M  V30 1 1 1 2",
+    "M  V30 END BOND",
+    "M  V30 END CTAB",
+    "M  END"
+  ] },
+  { name: "still refuses a misplaced block record whose END follows as record_unknown", code: "clipboard.record_unknown", line: 9, lines: [
+    ...HEAD,
+    "M  V30 BEGIN CTAB",
+    "M  V30 COUNTS 2 1 0 0 0",
+    "M  V30 BEGIN ATOM",
+    "M  V30 1 C 0 0 0 0",
+    "M  V30 BEGIN BOND",
+    "M  V30 2 O 1.5 0 0 0",
+    "M  V30 END ATOM",
+    "M  V30 BEGIN BOND",
+    "M  V30 1 1 1 2",
+    "M  V30 END BOND",
+    "M  V30 END CTAB",
+    "M  END"
+  ] },
+  { name: "refuses a second COUNTS as record_unknown", code: "clipboard.record_unknown", line: 7, lines: [
+    ...HEAD,
+    "M  V30 BEGIN CTAB",
+    "M  V30 COUNTS 2 1 0 0 0",
+    "M  V30 COUNTS 2 1 0 0 0",
+    "M  V30 BEGIN ATOM",
+    "M  V30 1 C 0 0 0 0",
+    "M  V30 2 O 1.5 0 0 0",
+    "M  V30 END ATOM",
+    "M  V30 BEGIN BOND",
+    "M  V30 1 1 1 2",
+    "M  V30 END BOND",
+    "M  V30 END CTAB",
+    "M  END"
+  ] },
+  { name: "refuses a bond block before the atom block as record_unknown", code: "clipboard.record_unknown", line: 7, lines: [
+    ...HEAD,
+    "M  V30 BEGIN CTAB",
+    "M  V30 COUNTS 2 1 0 0 0",
+    "M  V30 BEGIN BOND",
+    "M  V30 1 C 0 0 0 0",
+    "M  V30 2 O 1.5 0 0 0",
+    "M  V30 END ATOM",
+    "M  V30 BEGIN BOND",
+    "M  V30 1 1 1 2",
+    "M  V30 END BOND",
+    "M  V30 END CTAB",
+    "M  END"
+  ] },
+  { name: "refuses a second atom block as record_unknown", code: "clipboard.record_unknown", line: 11, lines: [
+    ...HEAD,
+    "M  V30 BEGIN CTAB",
+    "M  V30 COUNTS 2 1 0 0 0",
+    "M  V30 BEGIN ATOM",
+    "M  V30 1 C 0 0 0 0",
+    "M  V30 2 O 1.5 0 0 0",
+    "M  V30 END ATOM",
+    "M  V30 BEGIN ATOM",
+    "M  V30 BEGIN BOND",
+    "M  V30 1 1 1 2",
+    "M  V30 END BOND",
+    "M  V30 END CTAB",
+    "M  END"
+  ] },
+  { name: "refuses an unknown record in the CTAB after the blocks as record_unknown", code: "clipboard.record_unknown", line: 14, lines: [
+    ...HEAD,
+    "M  V30 BEGIN CTAB",
+    "M  V30 COUNTS 2 1 0 0 0",
+    "M  V30 BEGIN ATOM",
+    "M  V30 1 C 0 0 0 0",
+    "M  V30 2 O 1.5 0 0 0",
+    "M  V30 END ATOM",
+    "M  V30 BEGIN BOND",
+    "M  V30 1 1 1 2",
+    "M  V30 END BOND",
+    "M  V30 FOO 1",
+    "M  V30 END CTAB",
+    "M  END"
+  ] },
+  { name: "refuses an unknown record after END CTAB as record_unknown", code: "clipboard.record_unknown", line: 15, lines: [
+    ...HEAD,
+    "M  V30 BEGIN CTAB",
+    "M  V30 COUNTS 2 1 0 0 0",
+    "M  V30 BEGIN ATOM",
+    "M  V30 1 C 0 0 0 0",
+    "M  V30 2 O 1.5 0 0 0",
+    "M  V30 END ATOM",
+    "M  V30 BEGIN BOND",
+    "M  V30 1 1 1 2",
+    "M  V30 END BOND",
+    "M  V30 END CTAB",
+    "M  V30 FOO 1",
+    "M  END"
+  ] },
+  { name: "refuses a bond block after a container as record_unknown", code: "clipboard.record_unknown", line: 13, lines: [
+    ...HEAD,
+    "M  V30 BEGIN CTAB",
+    "M  V30 COUNTS 2 1 0 0 0",
+    "M  V30 BEGIN ATOM",
+    "M  V30 1 C 0 0 0 0",
+    "M  V30 2 O 1.5 0 0 0",
+    "M  V30 END ATOM",
+    "M  V30 BEGIN SGROUP",
+    "M  V30 END SGROUP",
+    "M  V30 BEGIN BOND",
+    "M  V30 1 1 1 2",
+    "M  V30 END BOND",
+    "M  V30 END CTAB",
+    "M  END"
+  ] },
+  { name: "refuses a table whose atom block never ends, naming the missing END ATOM and its BEGIN ATOM", code: "clipboard.v3000_end_atom_missing", line: 10, lines: [
+    ...HEAD,
+    "M  V30 BEGIN CTAB",
+    "M  V30 COUNTS 2 1 0 0 0",
+    "M  V30 BEGIN ATOM",
+    "M  V30 1 C 0 0 0 0",
+    "M  V30 2 O 1.5 0 0 0",
+    "M  V30 BEGIN BOND",
+    "M  V30 1 1 1 2",
+    "M  V30 END BOND",
+    "M  V30 END CTAB",
+    "M  END"
+  ] },
+  { name: "refuses a second BEGIN CTAB (14)", code: "clipboard.second_ctab", line: 15, lines: [
+    ...HEAD,
+    "M  V30 BEGIN CTAB",
+    "M  V30 COUNTS 2 1 0 0 0",
+    "M  V30 BEGIN ATOM",
+    "M  V30 1 C 0 0 0 0",
+    "M  V30 2 O 1.5 0 0 0",
+    "M  V30 END ATOM",
+    "M  V30 BEGIN BOND",
+    "M  V30 1 1 1 2",
+    "M  V30 END BOND",
+    "M  V30 END CTAB",
+    "M  V30 BEGIN CTAB",
+    "M  END"
+  ] },
+  { name: "refuses a second BEGIN CTAB (13)", code: "clipboard.second_ctab", line: 14, lines: [
+    ...HEAD,
+    "M  V30 BEGIN CTAB",
+    "M  V30 COUNTS 2 1 0 0 0",
+    "M  V30 BEGIN ATOM",
+    "M  V30 1 C 0 0 0 0",
+    "M  V30 2 O 1.5 0 0 0",
+    "M  V30 END ATOM",
+    "M  V30 BEGIN BOND",
+    "M  V30 1 1 1 2",
+    "M  V30 END BOND",
+    "M  V30 BEGIN CTAB",
+    "M  V30 END CTAB",
+    "M  END"
+  ] },
+  { name: "refuses a second BEGIN CTAB (8)", code: "clipboard.second_ctab", line: 9, lines: [
+    ...HEAD,
+    "M  V30 BEGIN CTAB",
+    "M  V30 COUNTS 2 1 0 0 0",
+    "M  V30 BEGIN ATOM",
+    "M  V30 1 C 0 0 0 0",
+    "M  V30 BEGIN CTAB",
+    "M  V30 2 O 1.5 0 0 0",
+    "M  V30 END ATOM",
+    "M  V30 BEGIN BOND",
+    "M  V30 1 1 1 2",
+    "M  V30 END BOND",
+    "M  V30 END CTAB",
+    "M  END"
+  ] },
+  { name: "refuses a counts line after END CTAB as multiple tables", code: "clipboard.multiple_ctabs", line: 15, lines: [
+    ...HEAD,
+    "M  V30 BEGIN CTAB",
+    "M  V30 COUNTS 2 1 0 0 0",
+    "M  V30 BEGIN ATOM",
+    "M  V30 1 C 0 0 0 0",
+    "M  V30 2 O 1.5 0 0 0",
+    "M  V30 END ATOM",
+    "M  V30 BEGIN BOND",
+    "M  V30 1 1 1 2",
+    "M  V30 END BOND",
+    "M  V30 END CTAB",
+    "  1  0  0  0  0  0  0  0  0  0999 V2000",
+    "M  END"
+  ] },
+  { name: "refuses a single-space M END before a later table", code: "clipboard.v2000_end_invalid", line: 15, lines: [
+    ...HEAD,
+    "M  V30 BEGIN CTAB",
+    "M  V30 COUNTS 2 1 0 0 0",
+    "M  V30 BEGIN ATOM",
+    "M  V30 1 C 0 0 0 0",
+    "M  V30 2 O 1.5 0 0 0",
+    "M  V30 END ATOM",
+    "M  V30 BEGIN BOND",
+    "M  V30 1 1 1 2",
+    "M  V30 END BOND",
+    "M  V30 END CTAB",
+    "M END",
+    "t",
+    "  ChemDraft",
+    "",
+    "  0  0  0     0  0            999 V3000",
+    "M  V30 BEGIN CTAB",
+    "M  V30 COUNTS 1 0 0 0 0",
+    "M  V30 BEGIN ATOM",
+    "M  V30 1 C 0 0 0 0",
+    "M  V30 END ATOM",
+    "M  V30 END CTAB",
+    "M  END"
+  ] },
+  { name: "(d) refuses a V2000 row followed by \"M  V30 BEGIN CTAB\" and a V3000 table, never mapping 5", code: "clipboard.multiple_ctabs", line: 6, lines: [
+    "",
+    "",
+    "",
+    "  1  0  0  0  0  0  0  0  0  0999 V2000",
+    "    0.0000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  5  0  0",
+    "M  V30 BEGIN CTAB",
+    "M  V30 COUNTS 1 0 0 0 0",
+    "M  V30 BEGIN ATOM",
+    "M  V30 1 O 0 0 0 7",
+    "M  V30 END ATOM",
+    "M  V30 END CTAB",
+    "M  END"
+  ] },
+  { name: "refuses an atom record between the outer counts line and BEGIN CTAB, naming its line", code: "clipboard.v3000_record_before_ctab", line: 5, lines: [
+    ...HEAD,
+    "M  V30 99 N 9 9 0 0 CHG=1",
+    "M  V30 BEGIN CTAB",
+    "M  V30 COUNTS 2 1 0 0 0",
+    "M  V30 BEGIN ATOM",
+    "M  V30 1 C 0 0 0 0",
+    "M  V30 2 O 1.5 0 0 0",
+    "M  V30 END ATOM",
+    "M  V30 BEGIN BOND",
+    "M  V30 1 1 1 2",
+    "M  V30 END BOND",
+    "M  V30 END CTAB",
+    "M  END"
+  ] },
+  { name: "refuses a COUNTS record between the outer counts line and BEGIN CTAB, naming its line", code: "clipboard.v3000_record_before_ctab", line: 5, lines: [
+    ...HEAD,
+    "M  V30 COUNTS 1 0 0 0 0",
+    "M  V30 BEGIN CTAB",
+    "M  V30 COUNTS 2 1 0 0 0",
+    "M  V30 BEGIN ATOM",
+    "M  V30 1 C 0 0 0 0",
+    "M  V30 2 O 1.5 0 0 0",
+    "M  V30 END ATOM",
+    "M  V30 BEGIN BOND",
+    "M  V30 1 1 1 2",
+    "M  V30 END BOND",
+    "M  V30 END CTAB",
+    "M  END"
+  ] },
+  { name: "refuses an indented record between the outer counts line and BEGIN CTAB, naming its line", code: "clipboard.v3000_record_before_ctab", line: 5, lines: [
+    ...HEAD,
+    "  M  V30 99 N 9 9 0 0",
+    "M  V30 BEGIN CTAB",
+    "M  V30 COUNTS 2 1 0 0 0",
+    "M  V30 BEGIN ATOM",
+    "M  V30 1 C 0 0 0 0",
+    "M  V30 2 O 1.5 0 0 0",
+    "M  V30 END ATOM",
+    "M  V30 BEGIN BOND",
+    "M  V30 1 1 1 2",
+    "M  V30 END BOND",
+    "M  V30 END CTAB",
+    "M  END"
+  ] },
+  { name: "refuses an M  V30 record further up, after a blank line, too", code: "clipboard.v3000_record_before_ctab", line: 5, lines: [
+    ...HEAD,
+    "M  V30 99 N 9 9 0 0 CHG=1",
+    "",
+    "M  V30 BEGIN CTAB",
+    "M  V30 COUNTS 2 1 0 0 0",
+    "M  V30 BEGIN ATOM",
+    "M  V30 1 C 0 0 0 0",
+    "M  V30 2 O 1.5 0 0 0",
+    "M  V30 END ATOM",
+    "M  V30 BEGIN BOND",
+    "M  V30 1 1 1 2",
+    "M  V30 END BOND",
+    "M  V30 END CTAB",
+    "M  END"
+  ] },
+  { name: "refuses the outer counts line \"not a counts line V3000\"", code: "clipboard.v3000_counts_line_invalid", line: 4, lines: [
+    "t",
+    "  ChemDraft",
+    "",
+    "not a counts line V3000",
+    "M  V30 BEGIN CTAB",
+    "M  V30 COUNTS 2 1 0 0 0",
+    "M  V30 BEGIN ATOM",
+    "M  V30 1 C 0 0 0 0",
+    "M  V30 2 O 1.5 0 0 0",
+    "M  V30 END ATOM",
+    "M  V30 BEGIN BOND",
+    "M  V30 1 1 1 2",
+    "M  V30 END BOND",
+    "M  V30 END CTAB",
+    "M  END"
+  ] },
+  { name: "refuses the outer counts line \"  0  0  x  V3000\"", code: "clipboard.v3000_counts_line_invalid", line: 4, lines: [
+    "t",
+    "  ChemDraft",
+    "",
+    "  0  0  x  V3000",
+    "M  V30 BEGIN CTAB",
+    "M  V30 COUNTS 2 1 0 0 0",
+    "M  V30 BEGIN ATOM",
+    "M  V30 1 C 0 0 0 0",
+    "M  V30 2 O 1.5 0 0 0",
+    "M  V30 END ATOM",
+    "M  V30 BEGIN BOND",
+    "M  V30 1 1 1 2",
+    "M  V30 END BOND",
+    "M  V30 END CTAB",
+    "M  END"
+  ] },
+  { name: "refuses the outer counts line \"V3000\"", code: "clipboard.v3000_counts_line_invalid", line: 4, lines: [
+    "t",
+    "  ChemDraft",
+    "",
+    "V3000",
+    "M  V30 BEGIN CTAB",
+    "M  V30 COUNTS 2 1 0 0 0",
+    "M  V30 BEGIN ATOM",
+    "M  V30 1 C 0 0 0 0",
+    "M  V30 2 O 1.5 0 0 0",
+    "M  V30 END ATOM",
+    "M  V30 BEGIN BOND",
+    "M  V30 1 1 1 2",
+    "M  V30 END BOND",
+    "M  V30 END CTAB",
+    "M  END"
+  ] },
+  { name: "refuses a BEGIN CTAB inside RGROUP as the second connection table, never as a block", code: "clipboard.second_ctab", line: 16, lines: [
+    ...HEAD,
+    "M  V30 BEGIN CTAB",
+    "M  V30 COUNTS 2 1 0 0 0",
+    "M  V30 BEGIN ATOM",
+    "M  V30 1 C 0 0 0 0",
+    "M  V30 2 O 1.5 0 0 0",
+    "M  V30 END ATOM",
+    "M  V30 BEGIN BOND",
+    "M  V30 1 1 1 2",
+    "M  V30 END BOND",
+    "M  V30 END CTAB",
+    "M  V30 BEGIN RGROUP 1",
+    "M  V30 BEGIN CTAB",
+    "M  V30 COUNTS 1 0 0 0 0",
+    "M  V30 END CTAB",
+    "M  V30 END RGROUP",
+    "M  END"
+  ] },
+  { name: "refuses a BEGIN CTAB inside TEMPLATE as the second connection table, never as a block", code: "clipboard.second_ctab", line: 17, lines: [
+    ...HEAD,
+    "M  V30 BEGIN CTAB",
+    "M  V30 COUNTS 2 1 0 0 0",
+    "M  V30 BEGIN ATOM",
+    "M  V30 1 C 0 0 0 0",
+    "M  V30 2 O 1.5 0 0 0",
+    "M  V30 END ATOM",
+    "M  V30 BEGIN BOND",
+    "M  V30 1 1 1 2",
+    "M  V30 END BOND",
+    "M  V30 END CTAB",
+    "M  V30 BEGIN TEMPLATE",
+    "M  V30 TEMPLATE 1 AA/Gly/G",
+    "M  V30 BEGIN CTAB",
+    "M  V30 END CTAB",
+    "M  V30 END TEMPLATE",
+    "M  END"
+  ] },
+  { name: "refuses an END BOND where END ATOM belongs as END ATOM missing", code: "clipboard.v3000_end_atom_missing", line: 10, lines: [
+    ...HEAD,
+    "M  V30 BEGIN CTAB",
+    "M  V30 COUNTS 2 1 0 0 0",
+    "M  V30 BEGIN ATOM",
+    "M  V30 1 C 0 0 0 0",
+    "M  V30 2 O 1.5 0 0 0",
+    "M  V30 END BOND",
+    "M  V30 BEGIN BOND",
+    "M  V30 1 1 1 2",
+    "M  V30 END BOND",
+    "M  V30 END CTAB",
+    "M  END"
+  ] },
+  { name: "refuses a missing END BOND, naming the END CTAB it reached", code: "clipboard.v3000_end_bond_missing", line: 13, lines: [
+    ...HEAD,
+    "M  V30 BEGIN CTAB",
+    "M  V30 COUNTS 2 1 0 0 0",
+    "M  V30 BEGIN ATOM",
+    "M  V30 1 C 0 0 0 0",
+    "M  V30 2 O 1.5 0 0 0",
+    "M  V30 END ATOM",
+    "M  V30 BEGIN BOND",
+    "M  V30 1 1 1 2",
+    "M  V30 END CTAB",
+    "M  END"
+  ] },
+  { name: "refuses a missing END CTAB, naming the terminator, never the valid BEGIN BOND", code: "clipboard.v3000_end_ctab_missing", line: 14, lines: [
+    ...HEAD,
+    "M  V30 BEGIN CTAB",
+    "M  V30 COUNTS 2 1 0 0 0",
+    "M  V30 BEGIN ATOM",
+    "M  V30 1 C 0 0 0 0",
+    "M  V30 2 O 1.5 0 0 0",
+    "M  V30 END ATOM",
+    "M  V30 BEGIN BOND",
+    "M  V30 1 1 1 2",
+    "M  V30 END BOND",
+    "M  END"
+  ] },
+  { name: "refuses a missing END CTAB, naming the terminator, never the valid BEGIN BOND (2)", code: "clipboard.v3000_end_ctab_missing", line: 10, lines: [
+    ...HEAD,
+    "M  V30 BEGIN CTAB",
+    "M  V30 COUNTS 1 0 0 0 0",
+    "M  V30 BEGIN ATOM",
+    "M  V30 1 C 0 0 0 0",
+    "M  V30 END ATOM",
+    "M  END"
+  ] },
+  { name: "refuses an unclosed SGROUP block at the END CTAB it reached, and an unclosed RGROUP at the terminator", code: "clipboard.v3000_end_block_missing", line: 16, lines: [
+    ...HEAD,
+    "M  V30 BEGIN CTAB",
+    "M  V30 COUNTS 2 1 1 0 0",
+    "M  V30 BEGIN ATOM",
+    "M  V30 1 C 0 0 0 0",
+    "M  V30 2 O 1.5 0 0 0",
+    "M  V30 END ATOM",
+    "M  V30 BEGIN BOND",
+    "M  V30 1 1 1 2",
+    "M  V30 END BOND",
+    "M  V30 BEGIN SGROUP",
+    "M  V30 1 SUP 0 ATOMS=(1 1)",
+    "M  V30 END CTAB",
+    "M  END"
+  ] },
+  { name: "refuses an unclosed SGROUP block at the END CTAB it reached, and an unclosed RGROUP at the terminator (2)", code: "clipboard.v3000_end_block_missing", line: 17, lines: [
+    ...HEAD,
+    "M  V30 BEGIN CTAB",
+    "M  V30 COUNTS 2 1 1 0 0",
+    "M  V30 BEGIN ATOM",
+    "M  V30 1 C 0 0 0 0",
+    "M  V30 2 O 1.5 0 0 0",
+    "M  V30 END ATOM",
+    "M  V30 BEGIN BOND",
+    "M  V30 1 1 1 2",
+    "M  V30 END BOND",
+    "M  V30 END CTAB",
+    "M  V30 BEGIN RGROUP 1",
+    "M  V30 RLOGIC 0 0 \"\"",
+    "M  END"
+  ] },
+  // END CTAB inside an open SGROUP block, though an END SGROUP follows it.
+  { name: "refuses an END CTAB inside an open SGROUP block whose END SGROUP follows, naming the END CTAB", code: "clipboard.v3000_end_block_missing", line: 12, lines: [
+    ...HEAD,
+    "M  V30 BEGIN CTAB",
+    "M  V30 COUNTS 1 0 1 0 0",
+    "M  V30 BEGIN ATOM",
+    "M  V30 1 O 0 0 0 0",
+    "M  V30 END ATOM",
+    "M  V30 BEGIN SGROUP",
+    "M  V30 1 SUP 0 ATOMS=(1 1)",
+    "M  V30 END CTAB",
+    "M  V30 END SGROUP",
+    "M  V30 END CTAB",
+    "M  END"
+  ] }
+];
+
+describe("framing refusal fixtures", () => {
+  it.each(FRAMING_FIXTURES)("$name: the full reader and both helpers refuse with $code on line $line", ({ code, line, lines }) => {
+    const text = lines.join("\n");
+    const full = refusal(readOutsideMolText(text));
+    expect([full.code, full.line]).toEqual([code, line]);
+    for (const run of [() => readMolfileCtab(text), () => assertMolfilePasteCounts(text, { atoms: [], bonds: [] })]) {
+      const issue = helperIssue(run);
+      expect(issue && [issue.code, issue.line, issue.message]).toEqual([full.code, full.line, full.message]);
+    }
+  });
+});
+
 function helperIssue(run: () => unknown): ReaderIssue | undefined {
   try {
     run();
@@ -1016,7 +1576,7 @@ describe("framing parity with readMolfileCtab and assertMolfilePasteCounts", () 
   it("refuses every framing refusal fixture of this file as the full reader does, and nothing it reads", () => {
     const facts = (issue: ReaderIssue | undefined) => issue && [issue.code, issue.line, issue.message];
     let framing = 0;
-    for (const text of new Set(READ_TEXTS)) {
+    for (const text of new Set([...FRAMING_FIXTURES.map((fixture) => fixture.lines.join("\n")), ...READ_TEXTS])) {
       const full = readOutsideMolText(text);
       const ctab = helperIssue(() => readMolfileCtab(text));
       const counts = helperIssue(() => assertMolfilePasteCounts(text, { atoms: [], bonds: [] }));

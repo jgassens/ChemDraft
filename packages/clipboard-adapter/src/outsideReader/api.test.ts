@@ -64,6 +64,36 @@ describe("readOutsideMolfileGraph", () => {
     }
   });
 
+  it("names each R-group number the graph cannot hold, flat and with depth, and keeps it in the record's metadata", () => {
+    const rSharp = [...X.slice(0, 5), "M  V30 COUNTS 2 0 0 0 0", "M  V30 BEGIN ATOM", "M  V30 1 Cl 0 0 0 0",
+      "M  V30 2 R# 1.5 0 0 0 RGROUPS=(1 7)", ...X.slice(8)].join("\n");
+    const warning = {
+      code: "clipboard.rgroup_not_kept",
+      message: "V3000 atom 2 has R-group 7; the R-group number is not kept in the editable molecule."
+    };
+    const flat = readOutsideMolfileGraph(rSharp);
+    expect(flat.atoms.map((atom) => atom.element)).toEqual(["Cl", "R#"]);
+    expect(flat.warnings).toEqual([warning]);
+    const depth = readOutsideMolfileGraph(rSharp, { includeZ: true });
+    expect(depth.atoms[1]).toMatchObject({ element: "R#", z: 0 });
+    expect(depth.warnings).toEqual([warning]);
+    const full = readOutsideMolText(rSharp);
+    if (full.kind !== "mol") throw new Error(`expected a MOL record, got ${full.kind}`);
+    expect(full.record.metadata.rGroups).toEqual([{ atom: 2, values: [7] }]);
+    expect(full.record.graph.warnings).toEqual([]);
+    // Several numbers, and the V2000 M  RGP record.
+    const several = rSharp.replace("RGROUPS=(1 7)", "RGROUPS=(2 1 32)");
+    expect(readOutsideMolfileGraph(several).warnings.map((entry) => entry.message)).toEqual([
+      "V3000 atom 2 has R-groups 1, 32; the R-group number is not kept in the editable molecule."
+    ]);
+    const v2000 = [...METHANOL.slice(0, 4), METHANOL[4], METHANOL[5]!.replace(" O  ", " R# "), METHANOL[6], "M  RGP  1   2   3", "M  END"].join("\n");
+    expect(readOutsideMolfileGraph(v2000).warnings).toEqual([{
+      code: "clipboard.rgroup_not_kept",
+      message: "V2000 atom 2 has R-group 3; the R-group number is not kept in the editable molecule."
+    }]);
+    expect(readOutsideMolfileGraph(METHANOL.join("\n")).warnings).toEqual([]);
+  });
+
   it("re-exports the read entry", () => {
     expect(readOutsideMolText(PROSE)).toMatchObject({ kind: "refusal", issue: { code: "clipboard.not_molfile" } });
   });
