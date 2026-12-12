@@ -1,6 +1,6 @@
-import { pluginUndoLabel, RequestWriteError } from "@chemdraft/plugin-host";
+import { pluginUndoLabel, RequestWriteError, type DocumentWriteBase } from "@chemdraft/plugin-host";
 import { adoptDerivedDocument, isEngineDocument, type ChemDraftDocument } from "@chemdraft/chem-core";
-import { getAssistantHistoryPort, type AssistantHistoryPort } from "./historyPort";
+import { getAssistantHistoryPort, guardWithWriteBase, type AssistantHistoryPort } from "./historyPort";
 import type { ShortcutPlatform } from "@chemdraft/shortcut-engine";
 import { PageEnlargementConsent } from "../pageEnlargement";
 
@@ -183,8 +183,12 @@ export function getAssistantTransactions(port = getAssistantHistoryPort()): Assi
 
 export const beginAssistantTransaction = (input: BeginAssistantTransaction): string =>
   getAssistantTransactions().beginAssistantTransaction(input);
-export const writeAssistantTransaction = (txId: string, after: ChemDraftDocument, touchedIds?: readonly string[]): void =>
-  getAssistantTransactions().writeAssistantTransaction(txId, after, touchedIds);
+/** Test-only direct write. `base` is the tab's write base (`AssistantHistoryPort.writeBase`) taken when the write
+ *  started; the document window refuses a write that carries none. */
+export const writeAssistantTransaction = (txId: string, after: ChemDraftDocument, touchedIds?: readonly string[],
+  base?: DocumentWriteBase): void =>
+  getAssistantTransactions().writeAssistantTransaction(txId, after, touchedIds, after,
+    base ? guardWithWriteBase(base) : undefined);
 export const endAssistantTransaction = (txId: string, result: { touchedIds: readonly string[] }): AssistantTransactionResult =>
   getAssistantTransactions().endAssistantTransaction(txId, result);
 export const undoOwnTransaction = (txId: string): boolean => getAssistantTransactions().undoOwnTransaction(txId);
