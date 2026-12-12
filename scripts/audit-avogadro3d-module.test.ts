@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { activeSource, auditCmake, auditGlue, matchesForbiddenPattern } from "./audit-avogadro3d-module.mjs";
 
@@ -80,24 +81,44 @@ describe("Avogadro 3D module CMake audit", () => {
 });
 
 describe("Avogadro 3D generated glue audit", () => {
+  const vendoredGlue = readFileSync(
+    new URL("../packages/avogadro3d-adapter/vendor/avogadro3d.js", import.meta.url),
+    "utf8"
+  );
+
+  it("accepts the real vendored glue and its same-origin wasm loader", () => {
+    expect(auditGlue(vendoredGlue)).toEqual([]);
+  });
+
   it.each(["new Function(...args)", "eval(source)"])("rejects dynamic code generation through %s", source => {
     expect(auditGlue(source).join("\n")).toMatch(/DYNAMIC_EXECUTION=0.*EMBIND_AOT=1/);
   });
 
   it.each([
-    ['fetch("https://example.invalid/module.js")'],
+    'fetch("https://example.invalid/module.js")',
     "fetch(url, { credentials: \"same-origin\" })",
     "new XMLHttpRequest()",
-    "new WebSocket(url)"
+    "new WebSocket(url)",
+    "importScripts(url)"
   ])("rejects network bootstrap %s", source => {
     expect(auditGlue(source).join("\n")).toMatch(/network bootstrap/);
   });
 
-  it.each([
-    'fetch(binaryFile, { credentials: "same-origin" })',
-    "fetch(wasmBinaryFile)",
-    'fetch("avogadro3d.wasm")'
-  ])("permits a direct wasm fetch %s", source => {
-    expect(auditGlue(source)).toEqual([]);
+  it("rejects an extra fetch beside the allowlisted wasm loader", () => {
+    expect(auditGlue(`${vendoredGlue}\nfetch("https://x")`).join("\n")).toMatch(/forbidden network bootstrap: fetch\(/);
+  });
+
+  it("rejects a loader that names a different wasm file", () => {
+    const changedGlue = vendoredGlue.replace('locateFile("avogadro3d.wasm")', 'locateFile("other.wasm")');
+    expect(auditGlue(changedGlue).join("\n")).toMatch(/only locateFile literal/);
+  });
+
+  it("rejects a loader that includes cross-origin credentials", () => {
+    const changedGlue = vendoredGlue.replace('credentials:"same-origin"', 'credentials:"include"');
+    expect(auditGlue(changedGlue).join("\n")).toMatch(/forbidden network bootstrap: fetch\(/);
+  });
+
+  it.each(["readAsync(url)", "readBinary(url)"])("rejects an extra loader call %s", call => {
+    expect(auditGlue(`${vendoredGlue}\n${call}`).join("\n")).toMatch(/outside its definition/);
   });
 });

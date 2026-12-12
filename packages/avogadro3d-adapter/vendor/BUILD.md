@@ -26,13 +26,14 @@ them yet. A later package loads the module lazily in a worker (AGENTS.md section
 
 ## Vendored artifact
 
-The committed bytes are the `avogadro3d-wasm` artifact from `wasm-build` run **48851834023**,
-whose build manifest names ChemDraft `ed687cbc45a59853407ce9adcbbc14b87e1b7553`, the
-avogadrolibs, image and Eigen pins below, and two reproducible links.
+The committed bytes are the `avogadro3d-wasm` artifact from `wasm-build` run **49015546449**,
+built with `-sDYNAMIC_EXECUTION=0 -sEMBIND_AOT=1`. Its build manifest names the ChemDraft source,
+the avogadrolibs, image and Eigen pins below, and two reproducible links. The wasm and link map are
+byte-identical to those from the earlier `wasm-build` run 48851834023.
 
 | File | Bytes | SHA-256 |
 | --- | ---: | --- |
-| `avogadro3d.js` | 49,131 | `567ee46123918351623d2b79c0cf1ed4b6f327f28f2d1dec0a0e609190ad5cd3` |
+| `avogadro3d.js` | 48,886 | `291ce5cc5d1930325b49608f7c562d672cf27215374de27ec9b007eea0f4b2bd` |
 | `avogadro3d.wasm` | 831,098 | `57e8d444363ebf5904845b5d9ada1e2792205d6ce84179f57f4dc92573beb9f8` |
 
 `link-map.txt` records the objects in that link. `licenses/` carries the corresponding texts:
@@ -194,7 +195,8 @@ Compile (avogadrolibs, C and C++): `-fwasm-exceptions -DEIGEN_MPL2_ONLY -ffile-p
 
 Link: `-O3 -fwasm-exceptions --bind -sMODULARIZE=1 -sEXPORT_NAME=initAvogadro3dModule
 -sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=2GB -sSTACK_OVERFLOW_CHECK=1
--sENVIRONMENT=web,worker,node -sFILESYSTEM=0 -sEXPORTED_RUNTIME_METHODS=ENV`.
+-sENVIRONMENT=web,worker,node -sFILESYSTEM=0 -sDYNAMIC_EXECUTION=0 -sEMBIND_AOT=1
+-sEXPORTED_RUNTIME_METHODS=ENV`.
 
 - **`-fwasm-exceptions` on every compile and link**, avogadrolibs, the smoke test and the
   module alike. This gives real WebAssembly exceptions, as in the vendored RDKit and IsoSpec

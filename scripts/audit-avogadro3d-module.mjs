@@ -98,34 +98,78 @@ export function auditCmake(cmake) {
   return failures;
 }
 
-function isWasmFetchArgument(argument) {
-  return /^(?:binaryFile|wasmBinaryFile)$/.test(argument) || /^["'][^"']*\.wasm["']$/.test(argument);
-}
+const emscriptenWasmLoaderNetworkSnippets = [
+  [
+    "worker readBinary",
+    'readBinary=url=>{var xhr=new XMLHttpRequest;xhr.open("GET",url,false);xhr.responseType="arraybuffer";xhr.send(null);return new Uint8Array(xhr.response)}'
+  ],
+  [
+    "readAsync",
+    'readAsync=async url=>{var response=await fetch(url,{credentials:"same-origin"});if(response.ok){return response.arrayBuffer()}throw new Error(response.status+" : "+response.url)}'
+  ],
+  ["instantiateStreaming fetch", 'var response=fetch(binaryFile,{credentials:"same-origin"});']
+];
+
+const emscriptenWasmLoaderControlSnippets = [
+  ["findWasmBinary", 'function findWasmBinary(){return locateFile("avogadro3d.wasm")}'],
+  [
+    "getBinarySync",
+    'function getBinarySync(file){if(file==wasmBinaryFile&&wasmBinary){return new Uint8Array(wasmBinary)}if(readBinary){return readBinary(file)}throw"both async and sync fetching of the wasm failed"}'
+  ],
+  [
+    "getWasmBinary",
+    'async function getWasmBinary(binaryFile){if(!wasmBinary){try{var response=await readAsync(binaryFile);return new Uint8Array(response)}catch{}}return getBinarySync(binaryFile)}'
+  ]
+];
 
 export function auditGlue(glue) {
   const failures = [];
+  let remainingGlue = glue;
 
-  // Dynamic code generation fails under a no-eval CSP; the network checks reject remote bootstrap
-  // while permitting only Emscripten's fetch of the wasm binary itself. XHR and WebSocket are never
-  // needed for that load, and eval/new Function must be removed by DYNAMIC_EXECUTION=0/EMBIND_AOT=1.
+  // Emscripten needs these three standard operations to load its companion wasm in web and worker
+  // environments. The fixed finder and call chains tie them to wasmBinaryFile for avogadro3d.wasm,
+  // and both fetch forms withhold credentials cross-origin. Remove only those exact snippets, then
+  // reject every other network or dynamic-code path, including a changed loader or extra call site.
+  for (const [name, snippet] of [...emscriptenWasmLoaderNetworkSnippets, ...emscriptenWasmLoaderControlSnippets]) {
+    const occurrences = glue.split(snippet).length - 1;
+    if (occurrences !== 1) {
+      failures.push(`Vendored avogadro3d.js must contain exactly one pinned Emscripten ${name} snippet; found ${occurrences}.`);
+    } else {
+      remainingGlue = remainingGlue.replace(snippet, "");
+    }
+  }
+
+  const locateFileLiterals = glue.match(/\blocateFile\(\s*(?:"[^"]*"|'[^']*')\s*\)/g) ?? [];
+  if (locateFileLiterals.length !== 1 || locateFileLiterals[0] !== 'locateFile("avogadro3d.wasm")') {
+    failures.push('Vendored avogadro3d.js must have locateFile("avogadro3d.wasm") as its only locateFile literal.');
+  }
+
+  for (const [pattern, name, owner] of [
+    [/\breadAsync\s*\(/, "readAsync(", "getWasmBinary"],
+    [/\breadBinary\s*\(/, "readBinary(", "getBinarySync"]
+  ]) {
+    if (pattern.test(remainingGlue)) {
+      failures.push(`Vendored avogadro3d.js contains ${name} outside its definition or ${owner}.`);
+    }
+  }
+
   for (const [pattern, name] of [
     [/\bnew\s+Function\b/, "new Function"],
     [/\beval\s*\(/, "eval("]
   ]) {
-    if (pattern.test(glue)) {
+    if (pattern.test(remainingGlue)) {
       failures.push(`Vendored avogadro3d.js contains ${name}; rebuild with -sDYNAMIC_EXECUTION=0 and -sEMBIND_AOT=1 so loading cannot throw EvalError when string code generation is disabled.`);
     }
   }
-  const fetchPattern = /\bfetch\s*\(\s*([^,)]*)/g;
-  let fetchMatch;
-  while ((fetchMatch = fetchPattern.exec(glue)) !== null) {
-    const argument = fetchMatch[1].trim();
-    if (!isWasmFetchArgument(argument)) {
-      failures.push(`Vendored avogadro3d.js contains network bootstrap other than a direct wasm fetch: fetch(${argument}).`);
+  for (const [pattern, name] of [
+    [/\bfetch\s*\(/, "fetch("],
+    [/\bXMLHttpRequest\b/, "XMLHttpRequest"],
+    [/\bWebSocket\b/, "WebSocket"],
+    [/\bimportScripts\s*\(/, "importScripts("]
+  ]) {
+    if (pattern.test(remainingGlue)) {
+      failures.push(`Vendored avogadro3d.js contains forbidden network bootstrap: ${name}.`);
     }
-  }
-  for (const name of ["XMLHttpRequest", "WebSocket"]) {
-    if (glue.includes(name)) failures.push(`Vendored avogadro3d.js contains forbidden network bootstrap: ${name}.`);
   }
   return failures;
 }
