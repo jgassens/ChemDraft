@@ -164,6 +164,11 @@ describe("contrast text color", () => {
     expect(contrastTextColor(238, 204, 102)).toBe("#111827");
     expect(contrastTextColor(0, 0, 0)).toBe("#FFFFFF");
     expect(contrastTextColor(0, 68, 136)).toBe("#FFFFFF");
+    // Mid-tones: near-black beats white on ratio (6.00:1 vs 2.96:1 on the
+    // gray; 5.19:1 vs 3.42:1 on Okabe-Ito green), where a fixed luminance
+    // threshold used to pick white and fail the 4.5:1 normal-text floor.
+    expect(contrastTextColor(150, 150, 150)).toBe("#111827");
+    expect(contrastTextColor(0, 158, 115)).toBe("#111827");
   });
 });
 

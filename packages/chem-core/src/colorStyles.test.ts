@@ -56,6 +56,18 @@ describe("bond and atom label colors", () => {
     expect(withAtomLabelColor(style, "a1", "   ")).toEqual({});
   });
 
+  it("stores prototype-named ids as own properties", () => {
+    // "__proto__" is a valid document id; plain assignment would invoke the
+    // inherited setter and drop the entry instead of storing it.
+    const style = withAtomLabelColor({}, "__proto__", "#123456");
+    expect(atomLabelColorFromStyle(style, "__proto__")).toBe("#123456");
+    expect(Object.prototype.hasOwnProperty.call(style.atomLabelColors, "__proto__")).toBe(true);
+    const bulk = withBondColors({}, { ["__proto__"]: "#c03080", b1: "#000000" });
+    expect(bondColorFromStyle(bulk, "__proto__")).toBe("#c03080");
+    expect(bondColorFromStyle(bulk, "b1")).toBe("#000000");
+    expect(withAtomLabelColor(style, "__proto__", undefined)).toEqual({});
+  });
+
   it("drops the map key when its last entry clears, keeping other maps", () => {
     const style: MoleculeStyleRecord = {
       bondColors: { b1: "#c03080" },
@@ -115,6 +127,24 @@ describe("ring fill styles", () => {
       ringStyles: { [ringKey]: { fillOpacity: -2 } }
     };
     expect(ringFillStyleFromStyle(negative, ringKey)).toEqual({ fillOpacity: 0 });
+  });
+
+  it("normalizes paints the renderer accepts instead of rejecting them", () => {
+    // The layout engine clamps a solid paint's opacity to 1; strict schema
+    // parsing used to void the whole paint, so a read/write round-trip
+    // deleted it.
+    const style: MoleculeStyleRecord = {
+      ringStyles: {
+        [ringKey]: { fillPaint: { kind: "solid", color: "#123456", opacity: 1.5 } }
+      }
+    };
+    expect(ringFillStyleFromStyle(style, ringKey)).toEqual({
+      fillPaint: { kind: "solid", color: "#123456", opacity: 1 }
+    });
+    const roundTripped = withRingFillStyle(style, ringKey, ringFillStyleFromStyle(style, ringKey));
+    expect(ringFillStyleFromStyle(roundTripped, ringKey)).toEqual({
+      fillPaint: { kind: "solid", color: "#123456", opacity: 1 }
+    });
   });
 
   it("sets a fill without mutating the input", () => {
@@ -204,5 +234,21 @@ describe("withoutMoleculeColors", () => {
       fillColor: "#ffffff"
     });
     expect(style.bondColors).toEqual({ b1: "#c03080" });
+  });
+
+  it("keeps non-color ring fields such as visual effects", () => {
+    const style: MoleculeStyleRecord = {
+      ringStyles: {
+        "b1|b2|b3": {
+          fillColor: "#eecc66",
+          fillOpacity: 0.5,
+          visualEffects: [{ kind: "shadow" }]
+        },
+        "b4|b5|b6": { fillPaint: { kind: "solid", color: "#123456" } }
+      }
+    };
+    expect(withoutMoleculeColors(style)).toEqual({
+      ringStyles: { "b1|b2|b3": { visualEffects: [{ kind: "shadow" }] } }
+    });
   });
 });

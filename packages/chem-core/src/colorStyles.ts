@@ -44,6 +44,20 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/**
+ * Store `value` as an own enumerable property. Plain assignment would invoke
+ * the inherited `__proto__` setter for that id — a valid id under the
+ * document schema — and silently drop the entry instead of storing it.
+ */
+function setOwnEntry(map: Record<string, unknown>, id: string, value: unknown): void {
+  Object.defineProperty(map, id, {
+    value,
+    writable: true,
+    enumerable: true,
+    configurable: true
+  });
+}
+
 function colorMapValue(style: MoleculeStyleRecord, mapKey: string, id: string): string | undefined {
   const map = style[mapKey];
   if (!isRecord(map)) {
@@ -63,7 +77,7 @@ function withColorMapEntries(
   for (const [id, color] of Object.entries(entries)) {
     const trimmed = color?.trim();
     if (trimmed) {
-      map[id] = trimmed;
+      setOwnEntry(map, id, trimmed);
     } else {
       delete map[id];
     }
@@ -138,10 +152,107 @@ export function withAtomLabelColors(
   return withColorMapEntries(style, "atomLabelColors", colors);
 }
 
+function clamp01(value: number): number {
+  return Math.min(1, Math.max(0, value));
+}
+
+function finiteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+/**
+ * A stored paint normalized the way the layout engine reads it
+ * (`graphicPaintFromMetadata`): out-of-range opacities and gradient
+ * coordinates clamp instead of voiding the paint, gradient stops sanitize
+ * and sort, and fewer than two usable stops fall back to the renderer's
+ * default pair. Strict schema parsing alone would reject paints the
+ * renderer happily draws, and a read/write round-trip would then delete
+ * them. Returns `undefined` for values the renderer also ignores.
+ */
+function normalizeGraphicPaint(value: unknown): GraphicPaint | undefined {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  let normalized: unknown;
+  if (value.kind === "none") {
+    normalized = { kind: "none" };
+  } else if (value.kind === "solid" && typeof value.color === "string") {
+    normalized = {
+      kind: "solid",
+      color: value.color,
+      ...(finiteNumber(value.opacity) ? { opacity: clamp01(value.opacity) } : {})
+    };
+  } else if (
+    value.kind === "linear-gradient" &&
+    value.units === "object" &&
+    finiteNumber(value.x1) &&
+    finiteNumber(value.y1) &&
+    finiteNumber(value.x2) &&
+    finiteNumber(value.y2) &&
+    Array.isArray(value.stops)
+  ) {
+    normalized = {
+      kind: "linear-gradient",
+      units: "object",
+      x1: clamp01(value.x1),
+      y1: clamp01(value.y1),
+      x2: clamp01(value.x2),
+      y2: clamp01(value.y2),
+      stops: normalizeGradientStops(value.stops)
+    };
+  } else if (
+    value.kind === "radial-gradient" &&
+    value.units === "object" &&
+    finiteNumber(value.cx) &&
+    finiteNumber(value.cy) &&
+    finiteNumber(value.r) &&
+    Array.isArray(value.stops)
+  ) {
+    normalized = {
+      kind: "radial-gradient",
+      units: "object",
+      cx: clamp01(value.cx),
+      cy: clamp01(value.cy),
+      r: Math.max(0, value.r),
+      ...(finiteNumber(value.fx) ? { fx: clamp01(value.fx) } : {}),
+      ...(finiteNumber(value.fy) ? { fy: clamp01(value.fy) } : {}),
+      stops: normalizeGradientStops(value.stops)
+    };
+  } else {
+    return undefined;
+  }
+  const paint = GraphicPaintSchema.safeParse(normalized);
+  return paint.success ? paint.data : undefined;
+}
+
+function normalizeGradientStops(stops: unknown[]): { offset: number; color: string; opacity?: number }[] {
+  const sanitized = stops
+    .flatMap((stop) => {
+      if (!isRecord(stop) || !finiteNumber(stop.offset) || typeof stop.color !== "string") {
+        return [];
+      }
+      return [
+        {
+          offset: clamp01(stop.offset),
+          color: stop.color,
+          ...(finiteNumber(stop.opacity) ? { opacity: clamp01(stop.opacity) } : {})
+        }
+      ];
+    })
+    .sort((left, right) => left.offset - right.offset);
+  return sanitized.length >= 2
+    ? sanitized
+    : [
+        { offset: 0, color: "#1d7f68" },
+        { offset: 1, color: "#ffffff" }
+      ];
+}
+
 /**
  * The fill stored for one ring. Fields the renderer would ignore (a blank
  * `fillColor`, a malformed `fillPaint`, a non-finite `fillOpacity`) read as
- * absent; `fillOpacity` is clamped to 0–1.
+ * absent; a paint the renderer accepts reads back normalized (opacities and
+ * gradient coordinates clamped), and `fillOpacity` is clamped to 0–1.
  */
 export function ringFillStyleFromStyle(
   style: MoleculeStyleRecord,
@@ -156,9 +267,9 @@ export function ringFillStyleFromStyle(
   if (typeof record.fillColor === "string" && record.fillColor.trim().length > 0) {
     fill.fillColor = record.fillColor.trim();
   }
-  const paint = GraphicPaintSchema.safeParse(record.fillPaint);
-  if (paint.success) {
-    fill.fillPaint = paint.data;
+  const paint = normalizeGraphicPaint(record.fillPaint);
+  if (paint !== undefined) {
+    fill.fillPaint = paint;
   }
   if (typeof record.fillOpacity === "number" && Number.isFinite(record.fillOpacity)) {
     fill.fillOpacity = Math.min(1, Math.max(0, record.fillOpacity));
@@ -198,7 +309,7 @@ export function withRingFillStyle(
   }
 
   if (Object.keys(record).length > 0) {
-    ringStyles[ringKey] = record;
+    setOwnEntry(ringStyles, ringKey, record);
   } else {
     delete ringStyles[ringKey];
   }
@@ -213,13 +324,36 @@ export function withRingFillStyle(
 
 /**
  * A new style record with every per-bond, per-atom-label, and per-ring color
- * removed. Molecule-level fill and all other style keys are preserved. The
+ * removed. Ring records keep their non-color fields (visual effects and
+ * anything else stored beside the fill); a ring record left empty drops
+ * out. Molecule-level fill and all other style keys are preserved. The
  * input record is not mutated.
  */
 export function withoutMoleculeColors(style: MoleculeStyleRecord): MoleculeStyleRecord {
   const next = { ...style };
   delete next.bondColors;
   delete next.atomLabelColors;
-  delete next.ringStyles;
+  if (isRecord(style.ringStyles)) {
+    const ringStyles: Record<string, unknown> = {};
+    for (const [ringKey, value] of Object.entries(style.ringStyles)) {
+      if (!isRecord(value)) {
+        continue;
+      }
+      const record = { ...value };
+      delete record.fillColor;
+      delete record.fillPaint;
+      delete record.fillOpacity;
+      if (Object.keys(record).length > 0) {
+        setOwnEntry(ringStyles, ringKey, record);
+      }
+    }
+    if (Object.keys(ringStyles).length > 0) {
+      next.ringStyles = ringStyles;
+    } else {
+      delete next.ringStyles;
+    }
+  } else {
+    delete next.ringStyles;
+  }
   return next;
 }

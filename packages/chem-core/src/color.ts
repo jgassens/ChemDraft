@@ -302,16 +302,27 @@ export function cdxmlFloatToRgbByte(attributeValue: string): number {
 }
 
 /**
- * The readable text color on a swatch of the given color: near-black on light
- * colors, white on dark ones, by WCAG relative luminance.
+ * The readable text color on a swatch of the given color: whichever of
+ * near-black or white has the higher WCAG contrast ratio against it. A
+ * fixed luminance threshold picks the weaker option on mid-tones (white on
+ * #009E73 is 3.42:1, under the 4.5:1 normal-text floor; near-black is
+ * 5.19:1), so both candidates are scored.
  */
 export function contrastTextColor(r: number, g: number, b: number): string {
   const toLinear = (channel: number): number => {
     const s = clampByte(channel) / 255;
     return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
   };
-  const luminance = 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
-  return luminance > 0.36 ? "#111827" : "#FFFFFF";
+  const luminanceOf = (rr: number, gg: number, bb: number): number =>
+    0.2126 * toLinear(rr) + 0.7152 * toLinear(gg) + 0.0722 * toLinear(bb);
+  const background = luminanceOf(r, g, b);
+  const contrastAgainst = (textLuminance: number): number => {
+    const lighter = Math.max(background, textLuminance);
+    const darker = Math.min(background, textLuminance);
+    return (lighter + 0.05) / (darker + 0.05);
+  };
+  const nearBlack = luminanceOf(0x11, 0x18, 0x27);
+  return contrastAgainst(nearBlack) >= contrastAgainst(1) ? "#111827" : "#FFFFFF";
 }
 
 /** A named set of preset swatch colors (`#RRGGBB`). */
