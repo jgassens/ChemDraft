@@ -10,6 +10,7 @@ import {
 import { sameDocumentValue } from "./documentValue";
 import { rebasePluginPatch } from "./rebasePluginPatch";
 import type { PluginWriteScopePages } from "./pageObjects";
+import type { DocumentWriteBase } from "./queuedWriteTargets";
 import { assertAuthoredBracketReferences, assertRequestReferences, requestReferenceScope } from "./requestReferences";
 
 export class RequestWriteError extends Error {
@@ -108,6 +109,11 @@ export interface RequestDocument {
    * one; a host that omits it has the request refused once the active document is no longer this
    * one. The plugin host never reads it, only carries it to the assistant (AssistantSendCapture). */
   tabId?: string;
+  /** The base of a write built from this document as it is now (`DocumentWriteBase`): the version of its tab's
+   * log of the user's own edits. The host takes it as it hands this document's content to a plugin (the first
+   * such read of a command or request is the base of every write it issues), or as a write is issued when
+   * nothing was read. `undefined` once the document is gone; a write with no base is refused at its commit. */
+  writeBase?(): DocumentWriteBase | undefined;
 }
 
 type VerifyWrite = (before: ChemDraftDocument, draft: ChemDraftDocument, scope: ReadonlySet<string>,
@@ -122,14 +128,19 @@ export interface RequestHistory {
   run<T>(apply: () => T): Promise<T>;
   /** Check history continuity before preparing and again inside the history guard. */
   check?(): void;
+  /** `base`: the write's base (`BoundRequestWrite.base`). The history refuses the commit, naming the object,
+   * when the user committed an edit after it to an object the write changes. */
   write(after: ChemDraftDocument, touched: readonly string[],
-    assertFinalDocument: (final: ChemDraftDocument) => void): void;
+    assertFinalDocument: (final: ChemDraftDocument) => void, base?: DocumentWriteBase): void;
   close?(): void;
 }
 
 export interface BoundRequestWrite {
   document: RequestDocument;
   history: RequestHistory;
+  /** What the patch was built from (`RequestDocument.writeBase`): the request's first read of the document, or
+   * the document as the write was issued when the request read nothing. Handed to `history.write`. */
+  base?: DocumentWriteBase;
   selection: readonly RequestObjectRef[];
   /** Host-only pins of the selection refs, Send-time and insertion (pageObjects.ts): a ref grants only the
    * object holding its pin's identity, never a different object that reuses its id; a ref without a pin
@@ -533,7 +544,7 @@ export async function commitRequestPatch(binding: BoundRequestWrite, proposal: N
       binding.validate?.(commit);
       const current = read();
       if (approvedFit) pageSpace!.checkApproval(current); // Last synchronous check before history installs the drawing.
-    });
+    }, binding.base);
     binding.publish(commit);
     return commit;
   }).finally(finishWait);

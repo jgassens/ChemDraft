@@ -347,9 +347,12 @@ describe.each(SESSION_PLATFORMS)("on %s", platform => {
   });
 });
 
-// A menu write while a gesture is held: File > Page Setup > Orientation > Landscape has no held-gesture
-// check, commits from the present and stops every held snapshot drag but its own. The rows pin what
-// the write records, whether the drag stops or carries on, and what a stopped drag leaves painted.
+// A menu write while a gesture is held: File > Page Setup > Orientation > Landscape. Owner decision 2
+// (2026-12-04, F-undo-write-mid-drag) refuses it during every held gesture with "Finish or cancel the
+// current drag first": the drawing, both stacks and the hold stay as they were, and the release then
+// commits exactly the gesture as one Undo step. (A write that still lands by another route, a plugin or
+// the assistant, is decision 3's, in heldGestureKeys.dom.test.tsx and MainWindow.heldPressWrite.dom.test.tsx.)
+// The polyline path is not a held gesture and keeps its own pinned row.
 
 type State = ReturnType<typeof readState>;
 
@@ -362,6 +365,49 @@ function objectsOf(document: ChemDraftDocument) {
   return document.pages.map(page => page.objects);
 }
 
+/** Decision 2: the menu write during the hold is refused, and the drawing, both stacks and the hold are as they were. */
+async function landscapeRefusedDuringHold(host: Host, driver: Driver, armed: Armed): Promise<State> {
+  const prior = readState(host);
+  await host.command("page.setOrientation.landscape");
+  const state = readState(host);
+  expect(state.status).toBe(HELD_GESTURE_UNDO_STATUS);
+  expect(state.document).toBe(prior.document);
+  expect(state.document.pages[0].layout.orientation).toBe("portrait");
+  expect(state.canUndo).toBe(prior.canUndo);
+  expect(state.canRedo).toBe(prior.canRedo);
+  expect(state.dirty).toBe(prior.dirty);
+  expect(expectHeld(host, 1, driver.captureOwnerKind)).toBe(armed.owner);
+  return state;
+}
+
+/**
+ * After a refused menu write, the release commits exactly the gesture, still portrait: one Undo step back
+ * to the drawing before the hold for a gesture that writes, none for one that does not.
+ */
+async function releaseIsTheGestureOnly({ host, driver }: Mounted, armed: Armed, check = true): Promise<State> {
+  await armed.gesture.release();
+  expectReleased(host, 1, "release");
+  if (check) driver.checkRelease(host, armed.before, armed.gesture);
+  const released = readState(host);
+  expect(released.document.pages[0].layout.orientation).toBe("portrait");
+  expect(released.canRedo).toBe(false);
+  if (!driver.writesOnRelease) {
+    expect(released.canUndo).toBe(false);
+    return released;
+  }
+  const undoStatus = driver.undoStatus;
+  const redoStatus = driver.redoStatus;
+  if (!undoStatus || !redoStatus) throw new Error(`${driver.id} has no write statuses.`);
+  expect(released.dirty).toBe(true);
+  await expectHistory(host, { past: 1, future: 0, undo: [undoStatus], redo: [redoStatus] });
+  await host.command("edit.undo");
+  expect(host.status()).toBe(undoStatus);
+  expect(host.document()).toEqual(armed.before);
+  expect(host.document().pages[0].layout.orientation).toBe("portrait");
+  expect(host.canUndo()).toBe(false);
+  return released;
+}
+
 /** The menu write during the hold: one unlabeled entry, landscape and unsaved; returns the state right after it. */
 async function landscapeDuringHold(host: Host): Promise<State> {
   await host.command("page.setOrientation.landscape");
@@ -372,32 +418,6 @@ async function landscapeDuringHold(host: Host): Promise<State> {
   expect(w.canRedo).toBe(false);
   expect(w.dirty).toBe(true);
   return w;
-}
-
-/** Z: the state, its document the same object, is as it was right after the command. */
-function unchangedSince(host: Host, w: State) {
-  const state = readState(host);
-  expect(state).toEqual(w);
-  expect(state.document).toBe(w.document);
-}
-
-/** Z: a late event reaches the page, which no owner holds, and changes nothing. */
-async function lateOnPage(host: Host, w: State, type: "pointermove" | "pointerup", point: { x: number; y: number }) {
-  const sent = await sendToOwnerWitnessed(host, type, point, 1);
-  expect(sent.target).toBe(host.page());
-  unchangedSince(host, w);
-}
-
-/** Z: a frame flush after the stop changes nothing. */
-async function flushUnchanged(host: Host, w: State) {
-  await host.flushFrames();
-  unchangedSince(host, w);
-}
-
-/** Z: the release after the stop, witnessed on the page, then a flush. */
-async function lateRelease(host: Host, gesture: Gesture, w: State) {
-  await lateOnPage(host, w, "pointerup", gesture.end);
-  await flushUnchanged(host, w);
 }
 
 function freehandPath(host: Host): Element {
@@ -419,47 +439,35 @@ function cornerReadout(host: Host): string | null {
 }
 
 describe("menu command during a hold", () => {
-  it("rotate-molecule: a menu command records the preview and Undo stops there (undo-write-mid-drag, defect, pinned)", () =>
-    mount("rotate-molecule", "macos", async ({ host, driver, clone }) => {
+  it("rotate-molecule: a menu command is refused and the release records only the rotation (undo-write-mid-drag, fixed by decision 2)", () =>
+    mount("rotate-molecule", "macos", async mounted => {
+      const { host, driver, clone } = mounted;
       const armed = await arm(host, driver);
       expect(host.container.querySelector(ROTATE_READOUT)).not.toBeNull();
-      // Pinned defect undo-write-mid-drag: F-undo-write-mid-drag flips this on purpose.
-      const w = await landscapeDuringHold(host);
-      expectQuiet(host);
-      expect(objectsOf(w.document)).toEqual(objectsOf(armed.held));
-      expect(objectsOf(w.document)).not.toEqual(objectsOf(armed.before));
-      expectReleased(host, 1, "release");
-      expectSameChemistry(w.document, clone);
-      await lateRelease(host, armed.gesture, w);
+      await landscapeRefusedDuringHold(host, driver, armed);
+      expect(objectsOf(host.document())).toEqual(objectsOf(armed.held));
+      expect(objectsOf(host.document())).not.toEqual(objectsOf(armed.before));
+      expect(host.container.querySelector(ROTATE_READOUT)).not.toBeNull();
       expectSameChemistry(host.document(), clone);
-      await expectHistory(host, { past: 1, future: 0, undo: [SEED_UNDO_STATUS], redo: [SEED_REDO_STATUS] });
-      await host.command("edit.undo");
-      const undone = readState(host);
-      expect(undone.status).toBe(SEED_UNDO_STATUS);
-      expect(objectsOf(undone.document)).toEqual(objectsOf(armed.held));
-      expect(undone.document.pages[0].layout.orientation).toBe("portrait");
-      expect(undone.canUndo).toBe(false);
-      expectSameChemistry(undone.document, clone);
+      const released = await releaseIsTheGestureOnly(mounted, armed);
+      expectSameChemistry(released.document, clone);
+      expectSameChemistry(host.document(), clone);
     }));
 
-  it("placement-bond-on-page: a menu command keeps the preview bond (write-during-held-bond-commits-preview, defect, pinned)", () =>
-    mount("placement-bond-on-page", "windows", async ({ host, driver, clone }) => {
+  it("placement-bond-on-page: a menu command is refused and the release adds the bond as one step (write-during-held-bond-commits-preview, fixed by decision 2)", () =>
+    mount("placement-bond-on-page", "windows", async mounted => {
+      const { host, driver, clone } = mounted;
       const armed = await arm(host, driver);
       const original = onlyMolecule(clone);
-      // Pinned defect write-during-held-bond-commits-preview: F-undo-write-mid-drag flips this on purpose.
-      const w = await landscapeDuringHold(host);
-      const placements: Array<[string, ChemDraftDocument]> = [["command", w.document]];
-      expectReleased(host, 1, "release");
-      await lateRelease(host, armed.gesture, w);
-      placements.push(["release", host.document()]);
-      await expectHistory(host, { past: 1, future: 0, undo: [SEED_UNDO_STATUS], redo: [SEED_REDO_STATUS] });
-      await host.command("edit.undo");
-      const undone = readState(host);
-      expect(undone.status).toBe(SEED_UNDO_STATUS);
-      expect(undone.document.pages[0].layout.orientation).toBe("portrait");
-      expect(undone.canUndo).toBe(false);
-      placements.push(["undo", undone.document]);
+      await landscapeRefusedDuringHold(host, driver, armed);
+      expect(objectsOf(host.document())).toEqual(objectsOf(armed.held));
+      const released = await releaseIsTheGestureOnly(mounted, armed);
+      const placements: Array<[string, ChemDraftDocument]> = [["release", released.document]];
+      await host.command("edit.redo");
+      expect(host.status()).toBe(driver.redoStatus);
+      placements.push(["redo", host.document()]);
       for (const [label, document] of placements) {
+        expect(document.pages[0].layout.orientation, label).toBe("portrait");
         const added = expectSameChemistry(document, clone, { added: 1 });
         const objects = document.pages[0].objects;
         expect(objects, label).toHaveLength(2);
@@ -481,41 +489,29 @@ describe("menu command during a hold", () => {
       }
     }));
 
-  it("object-drag-graphic: a menu command runs and stops the move (undo-write-mid-drag, defect, pinned)", () =>
-    mount("object-drag-graphic", "linux", async ({ host, driver, clone }) => {
+  it("object-drag-graphic: a menu command is refused and the move goes on (undo-write-mid-drag, fixed by decision 2)", () =>
+    mount("object-drag-graphic", "linux", async mounted => {
+      const { host, driver, clone } = mounted;
       const armed = await arm(host, driver);
-      // Pinned defect undo-write-mid-drag: F-undo-write-mid-drag flips this on purpose.
-      const w = await landscapeDuringHold(host);
-      expect(objectsOf(w.document)).toEqual(objectsOf(armed.before));
-      const rectangle = w.document.pages[0].objects.find(object => object.type === "graphic");
-      if (rectangle?.type !== "graphic") throw new Error("Expected the rectangle.");
-      expect({ x: rectangle.x, y: rectangle.y }).toEqual({ x: 364, y: 160 });
-      expectReleased(host, 1, "release");
-      expectQuiet(host, { absent: ['[data-art-transform-preview="true"]'] });
-      expectSameChemistry(w.document, clone);
-      await lateRelease(host, armed.gesture, w);
+      await landscapeRefusedDuringHold(host, driver, armed);
+      expect(objectsOf(host.document())).toEqual(objectsOf(armed.before));
       expectSameChemistry(host.document(), clone);
-      await expectHistory(host, { past: 1, future: 0, undo: [SEED_UNDO_STATUS], redo: [SEED_REDO_STATUS] });
-      await host.command("edit.undo");
-      const undone = readState(host);
-      expect(undone.status).toBe(SEED_UNDO_STATUS);
-      expect(undone.document).toEqual(armed.before);
-      expect(undone.canUndo).toBe(false);
-      expectSameChemistry(undone.document, clone);
+      await releaseIsTheGestureOnly(mounted, armed);
+      expectQuiet(host, { absent: ['[data-art-transform-preview="true"]'] });
+      expectSameChemistry(host.document(), clone);
     }));
 
-  it("bond-draw: a menu command runs during the hold and the release adds the bond on top (undo-write-mid-drag, defect, pinned)", () =>
-    mount("bond-draw", "macos", async ({ host, driver, clone }) => {
+  it("bond-draw: a menu command is refused and the release adds only the bond (undo-write-mid-drag, fixed by decision 2)", () =>
+    mount("bond-draw", "macos", async mounted => {
+      const { host, driver, clone } = mounted;
       const armed = await arm(host, driver);
-      // Pinned defect undo-write-mid-drag: F-undo-write-mid-drag flips this on purpose.
-      const w = await landscapeDuringHold(host);
-      expect(objectsOf(w.document)).toEqual(objectsOf(armed.before));
-      expect(expectHeld(host, 1, "object")).toBe(armed.owner);
-      expectSameChemistry(w.document, clone);
+      await landscapeRefusedDuringHold(host, driver, armed);
+      expect(objectsOf(host.document())).toEqual(objectsOf(armed.held));
+      expectSameChemistry(host.document(), clone);
       await armed.gesture.release();
       const released = readState(host);
       expect(released.status).toBe("Placed freeform carbon bond; molecule has 7 atoms");
-      expect(released.document.pages[0].layout.orientation).toBe("landscape");
+      expect(released.document.pages[0].layout.orientation).toBe("portrait");
       expectReleased(host, 1, "release");
       const benzene = onlyMolecule(clone);
       expectSameChemistry(released.document, clone, { changed: [benzene.id] });
@@ -526,14 +522,11 @@ describe("menu command during a hold", () => {
       expect(after.bonds).toEqual([...baseline.bonds,
         { id: "bond_007", order: "single", fromAtomId: "atom_001", toAtomId: "atom_007" }]);
       expect(graph(onlyMolecule(released.document))).toBe(canonical("Cc1ccccc1"));
-      await expectHistory(host, { past: 2, future: 0, undo: ["Undid Add Bond", SEED_UNDO_STATUS], redo: [SEED_REDO_STATUS, "Redid Add Bond"] });
-      await host.command("edit.undo");
-      expect(host.status()).toBe("Undid Add Bond");
-      expectSameChemistry(host.document(), clone);
-      expect(host.document().pages[0].layout.orientation).toBe("landscape");
+      await expectHistory(host, { past: 1, future: 0, undo: ["Undid Add Bond"], redo: ["Redid Add Bond"] });
       await host.command("edit.undo");
       const undone = readState(host);
-      expect(undone.status).toBe(SEED_UNDO_STATUS);
+      expect(undone.status).toBe("Undid Add Bond");
+      expect(undone.document).toEqual(armed.before);
       expect(undone.document.pages[0].layout.orientation).toBe("portrait");
       expect(undone.canUndo).toBe(false);
       expectSameChemistry(undone.document, clone);
@@ -571,33 +564,22 @@ describe("menu command during a hold", () => {
       expectSameChemistry(undone.document, clone);
     }));
 
-  it("marquee: a menu command runs during the hold and the drag goes on (undo-write-mid-drag, defect, pinned)", () =>
-    mount("marquee", "linux", async ({ host, driver, clone }) => {
+  it("marquee: a menu command is refused and the drag goes on (undo-write-mid-drag, fixed by decision 2)", () =>
+    mount("marquee", "linux", async mounted => {
+      const { host, driver, clone } = mounted;
       const armed = await arm(host, driver);
-      // Pinned defect undo-write-mid-drag: F-undo-write-mid-drag flips this on purpose.
-      const w = await landscapeDuringHold(host);
-      const written = w.document;
-      expect(expectHeld(host, 1, "page")).toBe(armed.owner);
-      expectSameChemistry(written, clone);
-      await armed.gesture.release();
-      expectReleased(host, 1, "release");
-      driver.checkRelease(host, written, armed.gesture);
-      const released = readState(host);
-      expect(released.canUndo).toBe(true);
-      expect(released.canRedo).toBe(false);
+      await landscapeRefusedDuringHold(host, driver, armed);
+      expect(host.document()).toBe(armed.held);
+      expectSameChemistry(host.document(), clone);
+      const released = await releaseIsTheGestureOnly(mounted, armed);
       expectSameChemistry(released.document, clone);
-      await expectHistory(host, { past: 1, future: 0, undo: [SEED_UNDO_STATUS], redo: [SEED_REDO_STATUS] });
-      await host.command("edit.undo");
-      const undone = readState(host);
-      expect(undone.document.pages[0].layout.orientation).toBe("portrait");
-      expect(undone.canUndo).toBe(false);
-      expectSameChemistry(undone.document, clone);
     }));
 });
 
-describe("a stopped drag leaves nothing painted", () => {
-  it("freehand: a menu command stops the stroke and nothing more paints (undo-write-mid-drag, defect, pinned)", () =>
-    mount("freehand", "macos", async ({ host, driver, clone }) => {
+describe("a refused menu command leaves the held drag painting", () => {
+  it("freehand: a menu command is refused and the stroke goes on (undo-write-mid-drag, fixed by decision 2)", () =>
+    mount("freehand", "macos", async mounted => {
+      const { host, driver, clone } = mounted;
       const armed = await arm(host, driver);
       const path = freehandPath(host);
       expect(path.getAttribute("d")).toBe("M 180 180 L 214 196 L 252 178");
@@ -607,66 +589,38 @@ describe("a stopped drag leaves nothing painted", () => {
       await host.flushFrames();
       const extended = "M 180 180 L 214 196 L 252 178 L 266 190";
       expect(freehandPath(host).getAttribute("d")).toBe(extended);
-      const queued = await sendToOwnerWitnessed(host, "pointermove", { x: 280, y: 200 }, 1, { pressure: 0.5 });
-      expect(queued.target).toBe(host.page());
-      expect(expectHeld(host, 1, "page")).toBe(armed.owner);
+      await landscapeRefusedDuringHold(host, driver, armed);
       expect(freehandPath(host).getAttribute("d")).toBe(extended);
-      // Pinned defect undo-write-mid-drag: F-undo-write-mid-drag flips this on purpose.
-      const w = await landscapeDuringHold(host);
-      expectReleased(host, 1, "release");
-      const stopped = () => {
-        const current = freehandPath(host);
-        expect(current.hasAttribute("d")).toBe(false);
-        expect(current.hasAttribute("data-active")).toBe(false);
-      };
-      stopped();
-      expectSameChemistry(w.document, clone);
-      await flushUnchanged(host, w);
-      stopped();
-      await lateOnPage(host, w, "pointermove", { x: 300, y: 220 });
-      stopped();
-      await flushUnchanged(host, w);
-      stopped();
-      await lateRelease(host, armed.gesture, w);
-      stopped();
-      expect(objectsOf(host.document())).toEqual([[]]);
+      expect(freehandPath(host).getAttribute("data-active")).toBe("true");
       expectSameChemistry(host.document(), clone);
-      await expectHistory(host, { past: 1, future: 0, undo: [SEED_UNDO_STATUS], redo: [SEED_REDO_STATUS] });
-      await host.command("edit.undo");
-      const undone = readState(host);
-      expect(undone.document.pages[0].layout.orientation).toBe("portrait");
-      expect(undone.canUndo).toBe(false);
-      expectSameChemistry(undone.document, clone);
+      const more = await sendToOwnerWitnessed(host, "pointermove", { x: 280, y: 200 }, 1, { pressure: 0.5 });
+      expect(more.target).toBe(host.page());
+      await host.flushFrames();
+      expect(freehandPath(host).getAttribute("d")).toBe(`${extended} L 280 200`);
+      const released = await releaseIsTheGestureOnly(mounted, armed, false);
+      const graphic = released.document.pages[0].objects[0];
+      expect(released.document.pages[0].objects).toHaveLength(1);
+      if (graphic?.type !== "graphic") throw new Error("Expected the stroke.");
+      expect(graphic.data.artPathKind).toBe("freehand");
+      expect(graphic.data.freehandPoints?.slice(0, 5)).toEqual([
+        { x: 180, y: 180, pressure: 0.2 }, { x: 214, y: 196, pressure: 0.9 }, { x: 252, y: 178, pressure: 0.45 },
+        { x: 266, y: 190, pressure: 0.5 }, { x: 280, y: 200, pressure: 0.5 }]);
+      expectSameChemistry(released.document, clone);
     }));
 
-  it("corner-radius: a menu command stops the drag and records the preview radius (undo-write-mid-drag, defect, pinned)", () =>
-    mount("corner-radius", "windows", async ({ host, driver, clone }) => {
+  it("corner-radius: a menu command is refused and the release records the radius (undo-write-mid-drag, fixed by decision 2)", () =>
+    mount("corner-radius", "windows", async mounted => {
+      const { host, driver, clone } = mounted;
       const armed = await arm(host, driver);
       expect(cornerRadius(armed.held)).toBe(20);
       expect(cornerReadout(host)).toBe("Radius: 20 px");
-      // Pinned defect undo-write-mid-drag: F-undo-write-mid-drag flips this on purpose.
-      const w = await landscapeDuringHold(host);
-      expectReleased(host, 1, "release");
-      expect(cornerRadius(w.document)).toBe(20);
+      await landscapeRefusedDuringHold(host, driver, armed);
+      expect(cornerRadius(host.document())).toBe(20);
       expect(cornerReadout(host)).toBe("Radius: 20 px");
-      expectSameChemistry(w.document, clone);
-      await lateOnPage(host, w, "pointermove", armed.gesture.start);
-      expect(cornerReadout(host)).toBe("Radius: 20 px");
-      await flushUnchanged(host, w);
-      expect(cornerReadout(host)).toBe("Radius: 20 px");
-      await lateRelease(host, armed.gesture, w);
-      expect(cornerReadout(host)).toBe("Radius: 20 px");
-      const released = readState(host);
-      expect(released.canUndo).toBe(true);
-      expect(released.canRedo).toBe(false);
+      expectSameChemistry(host.document(), clone);
+      const released = await releaseIsTheGestureOnly(mounted, armed);
+      expect(cornerRadius(released.document)).toBe(20);
       expectSameChemistry(released.document, clone);
-      await expectHistory(host, { past: 1, future: 0, undo: [SEED_UNDO_STATUS], redo: [SEED_REDO_STATUS] });
-      await host.command("edit.undo");
-      const undone = readState(host);
-      expect(undone.status).toBe(SEED_UNDO_STATUS);
-      expect(undone.document.pages[0].layout.orientation).toBe("portrait");
-      expect(cornerRadius(undone.document)).toBe(20);
-      expect(undone.canUndo).toBe(false);
-      expectSameChemistry(undone.document, clone);
+      expect(cornerRadius(host.document())).toBe(cornerRadius(armed.before));
     }));
 });
