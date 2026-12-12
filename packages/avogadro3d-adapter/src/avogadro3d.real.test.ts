@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { describe, expect, it, vi } from "vitest";
 import { createAvogadro3dSession, type Avogadro3dModule, type Avogadro3dSwitches } from "./index";
 import { createNodeAvogadro3dSession } from "./node";
@@ -67,6 +68,25 @@ function frame(stdout: string, reason: string): Message {
 }
 
 describe("the real Avogadro 3D WebAssembly module", () => {
+  it("loads the ./node export in plain Node and creates a real module", { timeout: 120_000 }, () => {
+    const child = spawnSync(process.execPath, ["--input-type=module", "--eval", `
+      import { createNodeAvogadro3dSession } from "@chemdraft/avogadro3d-adapter/node";
+      const session = await createNodeAvogadro3dSession();
+      try {
+        console.log(JSON.stringify(session.buildInfo()));
+      } finally {
+        session.dispose();
+      }
+    `], {
+      cwd: new URL("..", import.meta.url),
+      encoding: "utf8",
+      timeout: 120_000
+    });
+    expect(child.error).toBeUndefined();
+    expect(child.status, child.stderr).toBe(0);
+    expect(JSON.parse(child.stdout)).toEqual({ ...wasmEngine, protocolVersion: 2 });
+  });
+
   it("matches all release natives on the four-request ethanol handshake and reports its identity", { timeout: 120_000 }, async () => {
     const result = await run("handshake");
     expectExactFields("handshake", result.stdout);
@@ -108,8 +128,11 @@ describe("the real Avogadro 3D WebAssembly module", () => {
     expect(ordinary.diagnostics).not.toContain("[engine3d-timing]");
   });
 
-  it("honors no-reuse=1 with the exact fields of every release native", { timeout: 120_000 }, async () => {
-    expectExactFields("structure43.no-reuse-1", (await run("structure43.no-reuse-1")).stdout);
+  it("keeps protocol output unchanged with no-reuse=1 and matches every release native", { timeout: 120_000 }, async () => {
+    const ordinary = await run("structure43");
+    const noReuse = await run("structure43.no-reuse-1");
+    expectExactFields("structure43.no-reuse-1", noReuse.stdout);
+    expect(noReuse.stdout).toBe(ordinary.stdout);
   });
 });
 

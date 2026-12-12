@@ -24,10 +24,15 @@ on:
       - scripts/check-engine3d-streaming.mjs
       - scripts/check-engine3d-relax-energy.mjs
       - scripts/check-engine3d-sidecar.mjs
+      - scripts/audit-avogadro3d-module.mjs
       - scripts/engine3d-conformance.mjs
       - scripts/engine3d-conformance-lib.mjs
       - scripts/fixtures/engine3d-conformance/**
       - packages/avogadro3d-adapter/vendor/cmake/**
+      - packages/avogadro3d-adapter/vendor/avogadro3d.js
+      - packages/avogadro3d-adapter/vendor/avogadro3d.wasm
+      - packages/avogadro3d-adapter/vendor/link-map.txt
+      - packages/avogadro3d-adapter/vendor/licenses/**
       - packages/avogadro3d-adapter/src/pins.ts
       - packages/rdkit-adapter/vendor/RDKit_minimal.wasm
       - packages/isospec-adapter/vendor/IsoSpec.wasm
@@ -39,10 +44,15 @@ on:
       - scripts/check-engine3d-streaming.mjs
       - scripts/check-engine3d-relax-energy.mjs
       - scripts/check-engine3d-sidecar.mjs
+      - scripts/audit-avogadro3d-module.mjs
       - scripts/engine3d-conformance.mjs
       - scripts/engine3d-conformance-lib.mjs
       - scripts/fixtures/engine3d-conformance/**
       - packages/avogadro3d-adapter/vendor/cmake/**
+      - packages/avogadro3d-adapter/vendor/avogadro3d.js
+      - packages/avogadro3d-adapter/vendor/avogadro3d.wasm
+      - packages/avogadro3d-adapter/vendor/link-map.txt
+      - packages/avogadro3d-adapter/vendor/licenses/**
       - packages/avogadro3d-adapter/src/pins.ts
       - packages/rdkit-adapter/vendor/RDKit_minimal.wasm
       - packages/isospec-adapter/vendor/IsoSpec.wasm
@@ -519,7 +529,7 @@ jobs:
       - name: Require the vendored bytes from this rebuild
         run: |
           set -euo pipefail
-          for file in avogadro3d.js avogadro3d.wasm; do
+          for file in avogadro3d.js avogadro3d.wasm link-map.txt; do
             rebuilt="_wasm/artifact/$file"
             vendored="packages/avogadro3d-adapter/vendor/$file"
             if [ ! -f "$rebuilt" ]; then

@@ -8,7 +8,7 @@ import {
   type Avogadro3dModuleFactoryOptions,
   type Avogadro3dSession,
   type Avogadro3dSwitches
-} from "./index";
+} from "@chemdraft/avogadro3d-adapter";
 
 let cachedFactory: Avogadro3dModuleFactory | undefined;
 

@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-export function matchesForbiddenPattern(source, pattern) {
+export function activeSource(source) {
   let code = "";
   let quote;
   let escaped = false;
@@ -29,13 +29,105 @@ export function matchesForbiddenPattern(source, pattern) {
       quote = character;
       code += character;
     } else if (character === "#") {
-      while (index + 1 < source.length && source[index + 1] !== "\n" && source[index + 1] !== "\r") index += 1;
+      const bracket = source.slice(index + 1).match(/^\[=*\[/)?.[0];
+      if (bracket) {
+        const equals = bracket.slice(1, -1);
+        const closing = `]${equals}]`;
+        const closingAt = source.indexOf(closing, index + bracket.length + 1);
+        const end = closingAt === -1 ? source.length : closingAt + closing.length;
+        for (let commentIndex = index; commentIndex < end; commentIndex += 1) {
+          if (source[commentIndex] === "\n" || source[commentIndex] === "\r") code += source[commentIndex];
+        }
+        index = end - 1;
+      } else {
+        while (index + 1 < source.length && source[index + 1] !== "\n" && source[index + 1] !== "\r") index += 1;
+      }
     } else {
       code += character;
     }
   }
 
-  return pattern.test(code);
+  return code;
+}
+
+export function matchesForbiddenPattern(source, pattern) {
+  return pattern.test(activeSource(source));
+}
+
+function enabledCmakeOption(name) {
+  return new RegExp(`(?:\\b|(?<=-D))${name}(?::[A-Z]+)?\\s*(?:=|\\s)\\s*["']?ON\\b`, "i");
+}
+
+const requiredCmakeSnippets = [
+  "EIGEN_MPL2_ONLY",
+  "CHEMDRAFT_AVOGADRO3D_USE_AVOGADRO_CALC=1",
+  "CHEMDRAFT_AVOGADRO3D_AVOGADRO_COMMIT",
+  "-fwasm-exceptions",
+  "-sDYNAMIC_EXECUTION=0",
+  "-sEMBIND_AOT=1",
+  "-sFILESYSTEM=0",
+  "Avogadro::Core",
+  "Avogadro::Calc"
+];
+
+// These checks keep the module headless and locally loadable: no Qt/OpenGL/Python/OpenBabel or GPL
+// plugins; no dynamic string execution (Embind otherwise throws EvalError under a no-eval CSP); no
+// network/socket runtime; no filesystem except the explicit FILESYSTEM=0; and no pthreads, shared
+// memory, atomics, or WASM workers that would require SharedArrayBuffer/cross-origin isolation.
+const forbiddenCmakePatterns = [
+  /-pthread\b/i,
+  /-s[A-Z0-9_]*(?:PTHREAD|SHARED_MEMORY|SHAREDARRAYBUFFER|ATOMICS|WASM_WORKERS?)[A-Z0-9_]*\b/i,
+  /-s(?:WEBSOCKETS|SOCKET[A-Z0-9_]*|PROXY_POSIX_SOCKETS|FETCH)\b/i,
+  /-sFILESYSTEM(?!\s*=\s*0(?=\s|["')]|$))/i,
+  /OpenBabel/i,
+  enabledCmakeOption("USE_QT"),
+  enabledCmakeOption("USE_OPENGL"),
+  enabledCmakeOption("USE_PYTHON"),
+  enabledCmakeOption("GPL_PLUGINS")
+];
+
+export function auditCmake(cmake) {
+  const active = activeSource(cmake);
+  const failures = [];
+  for (const snippet of requiredCmakeSnippets) {
+    if (!active.includes(snippet)) failures.push(`Missing active module CMake guard: ${snippet}`);
+  }
+  for (const pattern of forbiddenCmakePatterns) {
+    if (pattern.test(active)) failures.push(`Forbidden active module CMake pattern matched: ${pattern}`);
+  }
+  return failures;
+}
+
+function isWasmFetchArgument(argument) {
+  return /^(?:binaryFile|wasmBinaryFile)$/.test(argument) || /^["'][^"']*\.wasm["']$/.test(argument);
+}
+
+export function auditGlue(glue) {
+  const failures = [];
+
+  // Dynamic code generation fails under a no-eval CSP; the network checks reject remote bootstrap
+  // while permitting only Emscripten's fetch of the wasm binary itself. XHR and WebSocket are never
+  // needed for that load, and eval/new Function must be removed by DYNAMIC_EXECUTION=0/EMBIND_AOT=1.
+  for (const [pattern, name] of [
+    [/\bnew\s+Function\b/, "new Function"],
+    [/\beval\s*\(/, "eval("]
+  ]) {
+    if (pattern.test(glue)) {
+      failures.push(`Vendored avogadro3d.js contains ${name}; rebuild with -sDYNAMIC_EXECUTION=0 and -sEMBIND_AOT=1 so loading cannot throw EvalError when string code generation is disabled.`);
+    }
+  }
+  const fetchPattern = /\bfetch\s*\(\s*([^,)]*)/g;
+  let fetchMatch;
+  while ((fetchMatch = fetchPattern.exec(glue)) !== null) {
+    const argument = fetchMatch[1].trim();
+    if (!isWasmFetchArgument(argument)) {
+      failures.push(`Vendored avogadro3d.js contains network bootstrap other than a direct wasm fetch: fetch(${argument}).`);
+    }
+  }
+  for (const name of ["XMLHttpRequest", "WebSocket"]) {
+    if (glue.includes(name)) failures.push(`Vendored avogadro3d.js contains forbidden network bootstrap: ${name}.`);
+  }
+  return failures;
 }
 
 function audit() {
@@ -54,38 +146,20 @@ function audit() {
 
   const cmake = readText(join(adapterRoot, "vendor", "cmake", "CMakeLists.txt"));
   const workflow = readText(join(repoRoot, ".github", "workflows", "engine3d-module.yml"));
+  const glue = readText(join(adapterRoot, "vendor", "avogadro3d.js"));
   const pins = readText(join(adapterRoot, "src", "pins.ts"));
   const buildDoc = readText(join(adapterRoot, "vendor", "BUILD.md"));
   const linkMap = readText(join(adapterRoot, "vendor", "link-map.txt"));
   const notice = readText(join(repoRoot, "NOTICE"));
 
-  for (const snippet of [
-    "EIGEN_MPL2_ONLY",
-    "CHEMDRAFT_AVOGADRO3D_USE_AVOGADRO_CALC=1",
-    "CHEMDRAFT_AVOGADRO3D_AVOGADRO_COMMIT",
-    "-fwasm-exceptions",
-    "-sFILESYSTEM=0",
-    "Avogadro::Core",
-    "Avogadro::Calc"
-  ]) {
-    if (!cmake.includes(snippet)) failures.push(`Missing module CMake guard: ${snippet}`);
-  }
+  failures.push(...auditCmake(cmake));
+  failures.push(...auditGlue(glue));
 
-  for (const pattern of [
-    /-pthread/i,
-    /OpenBabel/i,
-    /USE_QT=ON/i,
-    /USE_OPENGL=ON/i,
-    /USE_PYTHON=ON/i,
-    /GPL_PLUGINS[^\n]*\bON\b/i
-  ]) {
-    if (matchesForbiddenPattern(cmake, pattern)) failures.push(`Forbidden module CMake pattern matched: ${pattern}`);
-  }
-
+  const activeWorkflow = activeSource(workflow);
   for (const snippet of ["-DUSE_QT=OFF", "-DUSE_OPENGL=OFF", "-DUSE_PYTHON=OFF", "-fwasm-exceptions", "EIGEN_MPL2_ONLY"]) {
-    if (!workflow.includes(snippet)) failures.push(`Missing wasm-build guard: ${snippet}`);
+    if (!activeWorkflow.includes(snippet)) failures.push(`Missing active wasm-build guard: ${snippet}`);
   }
-  if (matchesForbiddenPattern(workflow, /-pthread/i)) failures.push("The wasm-build workflow must not enable -pthread.");
+  if (/-pthread\b/i.test(activeWorkflow)) failures.push("The wasm-build workflow must not enable -pthread.");
 
   const commits = pins.match(/(?<![0-9a-f])[0-9a-f]{40}(?![0-9a-f])/g) ?? [];
   if (commits.length !== 1) {
