@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseMolfileGraph, type ParsedMolfileGraph } from "../index";
-import { readOutsideMolfileGraph } from "./api";
+import { assertMolfilePasteCounts, readMolfileCtab, readOutsideMolfileGraph } from "./api";
 import { OutsideReaderError } from "./issues";
 import { readOutsideMolText } from "./read";
 import type { OutsideMolRecord, OutsideReadResult, ReaderIssue } from "./result";
@@ -68,7 +68,12 @@ function record(result: OutsideReadResult): OutsideMolRecord {
   return result.record;
 }
 
-const read = (text: string, depth = false) => readOutsideMolText(text, { hasDepth: () => depth });
+/** Every text read through `read`, for the framing parity check at the end of this file. */
+const READ_TEXTS: string[] = [];
+const read = (text: string, depth = false) => {
+  READ_TEXTS.push(text);
+  return readOutsideMolText(text, { hasDepth: () => depth });
+};
 const refusedWith = (text: string, depth = false) => refusal(read(text, depth));
 const graphOf = (text: string): ParsedMolfileGraph => record(read(text)).graph;
 const codes = (graph: ParsedMolfileGraph) => graph.warnings.map((warning) => warning.code);
@@ -353,13 +358,20 @@ describe("depth", () => {
     expect(issueField(issue)).toBe("z");
   });
 
-  it("refuses a missing or blank z without depth as invalid coordinates, naming the z field", () => {
-    for (const text of [mol([counts(1, 0), "    0.5000    0.0000", "M  END"]), loose("          ")]) {
-      const issue = refusedWith(text);
-      expect(issue.code).toBe("clipboard.atom_coordinate_invalid");
-      expect(issue.line).toBe(5);
-      expect(issueField(issue)).toBe("z");
-    }
+  it("refuses a missing z without depth as invalid coordinates, naming the z field", () => {
+    const issue = refusedWith(mol([counts(1, 0), "    0.5000    0.0000", "M  END"]));
+    expect(issue.code).toBe("clipboard.atom_coordinate_invalid");
+    expect(issue.message).toBe("V2000 atom 1 has invalid coordinates.");
+    expect(issue.line).toBe(5);
+    expect(issueField(issue)).toBe("z");
+  });
+
+  it("reads an entirely blank z without depth as 0, as ChemDraft 1.2.4 read it (the master's decision)", () => {
+    const rec = record(read(loose("          ")));
+    expect(rec.graph.atoms).toEqual([{ id: "atom_001", element: "C", x: 0, y: 0, formalCharge: 0 }]);
+    expect(rec.graph.warnings).toEqual([]);
+    expect(rec.frame.z).toEqual([undefined]);
+    expect(rec.depth).toBe(false);
   });
 
   it("refuses the loose row '0.5 0 C' by its x field, with or without depth", () => {
@@ -1484,9 +1496,9 @@ describe("Sol round-7 review inputs", () => {
     });
   });
 
-  it("HIGH: refuses a blank z '    0.0000    0.0000           C', with and without depth", () => {
+  it("HIGH, changed by the master's 1.2.4 decision: reads a blank z '    0.0000    0.0000           C' as 0 when flat, refuses it under depth", () => {
     const text = methanolWith(5, "    0.0000    0.0000           C");
-    expectRefusal(refusedWith(text), "clipboard.atom_coordinate_invalid", 5, "z", "V2000 atom 1 has invalid coordinates.");
+    expect(graphOf(text).atoms.map((entry) => [entry.element, entry.x, entry.y])).toEqual([["C", 0, 0], ["O", 1.5, 0]]);
     expectRefusal(refusedWith(text, true), "clipboard.atom_depth_invalid", 5, "z", "3D MOL paste refused: atom 1 has blank depth.");
   });
 
@@ -1925,5 +1937,187 @@ describe("round 9 review inputs", () => {
     it.each([[-3, 9], [4, 16]])("reads mass difference %d on carbon as isotope %d", (mass, isotope) => {
       expect(graphOf(methanolRows([atom(0, 0, "C", { mass }), atom(1.5, 0, "O"), bond(1, 2)])).atoms[0]).toMatchObject({ isotope });
     });
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// The two V2000 shapes ChemDraft 1.2.4 pasted with the right chemistry, which the master decided
+// the strict reader reads the same way, and their near misses, which it still refuses.
+
+describe("ChemDraft 1.2.4 shapes", () => {
+  const OXYGEN = atom(1.5, 0, "O", { z: 2 });
+  /** apps/desktop/src/molPaste3d.test.ts blankDepthMappedRow: columns 21-30 blank, map 7 in columns 61-63. */
+  const BLANK_DEPTH_MAPPED = OXYGEN.slice(0, 20) + " ".repeat(10) + OXYGEN.slice(30, 60) + "  7" + OXYGEN.slice(63);
+  const blankDepth = (row: string) => mol([counts(2, 1), atom(0, 0, "C", { z: 2 }), row, bond(1, 2), "M  END"]);
+  /** The flat rule of the app: depth only when the stated z values spread. */
+  const spread = (atoms: readonly { z?: number }[]) => {
+    const zs = atoms.flatMap((entry) => (entry.z === undefined ? [] : [entry.z]));
+    return zs.length > 0 && Math.max(...zs) - Math.min(...zs) > 0.0001;
+  };
+
+  it("(i) reads a z field that is entirely blank as 0: C and O, map 7 on O", () => {
+    const rec = record(readOutsideMolText(blankDepth(BLANK_DEPTH_MAPPED), { hasDepth: spread }));
+    expect(rec.graph.atoms).toEqual([
+      { id: "atom_001", element: "C", x: 0, y: 0, formalCharge: 0 },
+      { id: "atom_002", element: "O", x: 1.5, y: 0, formalCharge: 0 }
+    ]);
+    expect(rec.graph.bonds).toEqual([{ id: "bond_001", fromAtomId: "atom_001", toAtomId: "atom_002", order: "single" }]);
+    expect(rec.graph.warnings).toEqual([]);
+    expect(rec.atomMaps).toEqual([7]);
+    expect(rec.frame).toMatchObject({ maps: true, z: [2, undefined] });
+    expect(rec.depth).toBe(false);
+  });
+
+  it("(i) refuses the blank z under depth, naming the atom and its z field", () => {
+    const issue = refusedWith(blankDepth(BLANK_DEPTH_MAPPED), true);
+    expect(issue).toMatchObject({ code: "clipboard.atom_depth_invalid", message: "3D MOL paste refused: atom 2 has blank depth.", line: 6, atom: 2 });
+    expect(issueField(issue)).toBe("z");
+  });
+
+  it.each([
+    ["a partly blank z", OXYGEN.slice(0, 20) + "    2     " + OXYGEN.slice(30), "atom z"],
+    ["a z of two decimals", OXYGEN.slice(0, 20) + "      2.00" + OXYGEN.slice(30), "atom z"],
+    ["a blank z with a shifted symbol", OXYGEN.slice(0, 20) + " ".repeat(11) + " O" + OXYGEN.slice(33), "atom symbol"]
+  ])("(i) still refuses %s, naming the row", (_name, row, where) => {
+    expectNotFixed(refusedWith(blankDepth(row)), 6, where);
+  });
+
+  it("(i) still refuses a row that ends inside the blank z", () => {
+    const issue = refusedWith(blankDepth("    1.5000    0.0000     "));
+    expect(issue).toMatchObject({ code: "clipboard.atom_coordinate_invalid", message: "V2000 atom 2 has invalid coordinates.", line: 6 });
+    expect(issueField(issue)).toBe("z");
+  });
+
+  /** apps/desktop/src/molPaste3d.test.ts: x, y and z, a tab in column 31, O, charge code 3, map 7. */
+  const TABBED = "    0.0000".repeat(3) + "\tO    " + "  3  0" + " ".repeat(18) + "  7  0  0";
+
+  it("(ii) reads the headerless '1 0 V2000' record with a tab in column 31: O, charge +1 (code 3), no isotope, map 7", () => {
+    const rec = record(read(["1 0 V2000", TABBED, "M  END"].join("\n")));
+    expect(rec.graph.atoms).toEqual([{ id: "atom_001", element: "O", x: 0, y: 0, formalCharge: 1 }]);
+    expect(rec.graph.atoms[0]).not.toHaveProperty("isotope");
+    expect(rec.graph.warnings).toEqual([]);
+    expect(rec.atomMaps).toEqual([7]);
+    expect(rec.frame).toMatchObject({ header: false, maps: true, z: [0] });
+    expect(locateOutsideV2000Counts(["1 0 V2000", TABBED, "M  END"])).toMatchObject({ index: 0, atoms: 1, bonds: 0, header: false, release124: true });
+  });
+
+  it("(ii) reads every declared row of that shape, and the bond rows in their columns", () => {
+    const second = "    1.5000" + TABBED.slice(10).replace("\tO", "\tC").replace("  3  0", "  0  0").replace("  7  0  0", "  0  0  0");
+    const rec = record(read(["2 1 V2000", TABBED, second, bond(1, 2), "M  END"].join("\n")));
+    expect(rec.graph.atoms.map((entry) => [entry.element, entry.x, entry.formalCharge])).toEqual([["O", 0, 1], ["C", 1.5, 0]]);
+    expect(rec.graph.bonds).toEqual([{ id: "bond_001", fromAtomId: "atom_001", toAtomId: "atom_002", order: "single" }]);
+    expect(rec.atomMaps).toEqual([7]);
+  });
+
+  it.each([
+    ["a tab elsewhere in the row (the charge field)", "    0.0000".repeat(3) + " O    " + "\t 3  0" + " ".repeat(18) + "  7  0  0"],
+    ["two tabs", "    0.0000".repeat(3) + "\tO    " + "\t 3  0" + " ".repeat(18) + "  7  0  0"],
+    ["a tab after the element", "    0.0000".repeat(3) + " O\t   " + "  3  0" + " ".repeat(18) + "  7  0  0"],
+    ["a tab in column 31 and after the element", "    0.0000".repeat(3) + "\tO\t   " + "  3  0" + " ".repeat(18) + "  7  0  0"]
+  ])("(ii) still refuses %s under '1 0 V2000', naming line 1", (_name, row) => {
+    expectNotFixed(refusedWith(["1 0 V2000", row, "M  END"].join("\n")), 1, "counts aaa");
+  });
+
+  it("(ii) still refuses the counts line spaced otherwise, a second row of another shape, and the tab under a standard counts line", () => {
+    expectNotFixed(refusedWith(["1  0 V2000", TABBED, "M  END"].join("\n")), 1, "counts aaa");
+    expectNotFixed(refusedWith(["1 0 0 V2000", TABBED, "M  END"].join("\n")), 1, "counts aaa");
+    // Four lines: the counts line's place is line 4, the terminator, so there is none.
+    expect(refusedWith(["2 0 V2000", TABBED, atom(1.5, 0, "C"), "M  END"].join("\n"))).toMatchObject({
+      code: "clipboard.v2000_counts_missing", message: "V2000 molfile is missing its atom/bond counts line."
+    });
+    const standard = refusedWith(["  1  0  0  0  0  0  0  0  0  0999 V2000", TABBED, "M  END"].join("\n"));
+    expectNotFixed(standard, 2, "atom column 31");
+  });
+
+  it("(ii) reads a header whose title is '1 0 V2000' over such a row from its standard counts line at line 4", () => {
+    const standardCounts = "  1  0  0  0  0  0  0  0  0  0999 V2000";
+    const carbon = atom(0, 0, "C");
+    const lines = ["1 0 V2000", TABBED, "", standardCounts, carbon, "M  END"];
+    const rec = record(read(lines.join("\n")));
+    expect(rec.graph.atoms).toEqual([{ id: "atom_001", element: "C", x: 0, y: 0, formalCharge: 0 }]);
+    expect(rec.graph.bonds).toEqual([]);
+    expect(rec.graph.warnings).toEqual([]);
+    expect(rec.atomMaps).toEqual([]);
+    expect(rec.frame).toMatchObject({ header: true, z: [0] });
+    expect(rec.ctab).toEqual({ begin: 3, end: 5, records: [{ line: 5, text: carbon }] });
+    const located = locateOutsideV2000Counts(lines);
+    expect(located).toMatchObject({ index: 3, atoms: 1, bonds: 0, header: true });
+    expect(located).not.toHaveProperty("release124");
+    // Line 4 not a counts line tagged V2000 (a bond row passes the counts columns): the 1.2.4 reading stands.
+    expect(locateOutsideV2000Counts(["1 0 V2000", TABBED, "", bond(1, 2), carbon, "M  END"])).toMatchObject({ index: 0, release124: true });
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Framing parity: every refusal fixture above (each text through `read`) whose refusal is a
+// framing refusal is refused by readMolfileCtab and assertMolfilePasteCounts with the same code,
+// line and message; and they refuse nothing the full reader reads.
+
+/** The table framing's refusals: the counts line or BEGIN CTAB, the declared spans, the V3000 structure, second tables, the terminator. */
+const FRAMING_CODES: ReadonlySet<string> = new Set([
+  "clipboard.second_ctab",
+  "clipboard.multiple_ctabs",
+  "clipboard.v2000_end_invalid",
+  "clipboard.v2000_counts_missing",
+  "clipboard.v2000_counts_unreadable",
+  "clipboard.v2000_header_line_missing",
+  "clipboard.v2000_counts_zero_with_atoms",
+  "clipboard.v2000_blank_declared_row",
+  "clipboard.v2000_bond_in_atom_span",
+  "clipboard.v2000_undeclared_atom",
+  "clipboard.v2000_undeclared_bond",
+  "clipboard.v2000_stext_coordinates_invalid",
+  "clipboard.v3000_indented_record",
+  "clipboard.v3000_continuation",
+  "clipboard.v3000_record_before_ctab",
+  "clipboard.v3000_counts_line_invalid",
+  "clipboard.v3000_end_atom_missing",
+  "clipboard.v3000_end_bond_missing",
+  "clipboard.v3000_end_ctab_missing",
+  "clipboard.v3000_end_block_missing"
+]);
+
+/** A framing refusal by its code; a V2000 record_unknown is no framing refusal (the helpers hand such lines on). */
+const isFramingRefusal = (_text: string, issue: ReaderIssue) => FRAMING_CODES.has(issue.code);
+
+const MIN_FRAMING_FIXTURES = 30;
+
+function helperIssue(run: () => unknown): ReaderIssue | undefined {
+  try {
+    run();
+    return undefined;
+  } catch (error) {
+    if (error instanceof OutsideReaderError) return error.issue;
+    throw error;
+  }
+}
+
+describe("framing parity with readMolfileCtab and assertMolfilePasteCounts", () => {
+  it("refuses every framing refusal fixture of this file as the full reader does, and nothing it reads", () => {
+    const facts = (issue: ReaderIssue | undefined) => issue && [issue.code, issue.line, issue.message];
+    let framing = 0;
+    for (const text of new Set(READ_TEXTS)) {
+      const full = readOutsideMolText(text);
+      const ctab = helperIssue(() => readMolfileCtab(text));
+      const counts = helperIssue(() => assertMolfilePasteCounts(text, { atoms: [], bonds: [] }));
+      if (full.kind !== "refusal") {
+        expect(ctab, text).toBeUndefined();
+        continue;
+      }
+      if (isFramingRefusal(text, full.issue)) {
+        framing += 1;
+        expect(facts(ctab), text).toEqual(facts(full.issue));
+        expect(facts(counts), text).toEqual(facts(full.issue));
+      } else if (ctab) {
+        // The helpers refuse only by the full reader's framing: the same refusal, or a second table
+        // the full reader names only after a malformed row of the first table (an earlier line).
+        if (ctab.code === "clipboard.second_ctab" && full.issue.code !== ctab.code) {
+          expect(full.issue.line ?? Infinity, text).toBeLessThan(ctab.line ?? 0);
+        } else {
+          expect(facts(ctab), text).toEqual(facts(full.issue));
+        }
+      }
+    }
+    expect(framing).toBeGreaterThanOrEqual(MIN_FRAMING_FIXTURES);
   });
 });

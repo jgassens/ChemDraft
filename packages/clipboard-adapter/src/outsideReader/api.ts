@@ -2,10 +2,9 @@
 // format detector.
 import type { ClipboardMolfileFormat, ParsedMolfileGraph } from "../index";
 import { OutsideReaderError, outsideReaderIncomplete, readerIssue } from "./issues";
-import { splitOutsideLines } from "./lines";
-import { normalizeOutsideText } from "./normalize";
-import { notMolfileIssue, outsideRecordFormat, readOutsideMolText, startsAsRxnText } from "./read";
-import type { OutsideMolRecord } from "./result";
+import { notMolfileIssue, outsideRecordFormat, readOutsideCtab, readOutsideDeclaredCounts, readOutsideMolfile } from "./read";
+import type { OutsideCtab, OutsideMolRecord } from "./result";
+import { countMismatchText } from "./v3000Table";
 
 export { readOutsideMolText } from "./read";
 
@@ -20,11 +19,7 @@ function recordGraph(record: OutsideMolRecord, includeZ: boolean): ParsedMolfile
  * refusal is thrown as an OutsideReaderError carrying its issue.
  */
 export function readOutsideMolfileGraph(text: string, { includeZ = false } = {}): ParsedMolfileGraph {
-  const normalized = normalizeOutsideText(text);
-  if (!("issue" in normalized) && startsAsRxnText(splitOutsideLines(normalized.text))) {
-    throw new OutsideReaderError(notMolfileIssue());
-  }
-  const result = readOutsideMolText(text, { hasDepth: () => includeZ });
+  const result = readOutsideMolfile(text, { hasDepth: () => includeZ });
   switch (result.kind) {
     case "refusal":
       throw new OutsideReaderError(result.issue);
@@ -52,4 +47,35 @@ export function readOutsideMolfileGraph(text: string, { includeZ = false } = {})
 
 export function detectOutsideMolfileFormat(text: string): ClipboardMolfileFormat | undefined {
   return outsideRecordFormat(text);
+}
+
+/** The connection table of MOL text: its format, and the place and records of the table. */
+export type MolfileCtab = OutsideCtab & { format: ClipboardMolfileFormat };
+
+/**
+ * The connection table of MOL text, framed only: `begin` (0-based) the V2000 counts line or
+ * `M  V30 BEGIN CTAB`, `end` the terminator, `records` every record strictly between (1-based
+ * `line`; V2000 text verbatim, alias text marked `data`; V3000 text joined, without `M  V30`).
+ * Throws the framing refusal as an OutsideReaderError.
+ */
+export function readMolfileCtab(text: string): MolfileCtab {
+  const ctab = readOutsideCtab(text);
+  if ("issue" in ctab) throw new OutsideReaderError(ctab.issue);
+  return { format: ctab.format, begin: ctab.begin, end: ctab.end, records: ctab.records };
+}
+
+/**
+ * Checks a molecule's atom and bond counts against the counts the source's table declares,
+ * whichever reader built the molecule. Throws the framing or counts refusal, or the count text.
+ */
+export function assertMolfilePasteCounts(text: string, molecule: { atoms: readonly unknown[]; bonds: readonly unknown[] }): void {
+  const declared = readOutsideDeclaredCounts(text);
+  if ("issue" in declared) throw new OutsideReaderError(declared.issue);
+  const produced = { atoms: molecule.atoms.length, bonds: molecule.bonds.length };
+  if (declared.atoms === produced.atoms && declared.bonds === produced.bonds) return;
+  throw new OutsideReaderError(readerIssue({
+    code: "clipboard.count_mismatch",
+    prefix: "",
+    detail: countMismatchText(declared.format === "molfile-v3000" ? "V3000" : "V2000", declared, produced)
+  }));
 }

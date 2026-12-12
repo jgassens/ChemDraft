@@ -22,7 +22,7 @@ import {
 } from "../index";
 import { countNoun, outsideReaderIncomplete, readerIssue } from "./issues";
 import { isV3000RecordLine, quoteLine, terminatorKind } from "./lines";
-import { buildOutsideMolRecord, checkAfterTerminator, notMolfileIssue, scanCtab, terminatorRefusal } from "./record";
+import { buildOutsideMolRecord, checkAfterTerminator, notMolfileIssue, scanCtab, terminatorRefusal, type CtabScan } from "./record";
 import { emptyFrameFacts, type FrameFacts, type OutsideCtab, type OutsideReadResult, type ReaderIssue } from "./result";
 import {
   ATOM_LAYOUT,
@@ -287,6 +287,11 @@ export type OutsideV2000Counts =
       header: boolean;
       /** Every field of the counts line, by its columns. */
       fields: ColumnReading<CountsFieldName>;
+      /**
+       * The counts line is ChemDraft 1.2.4's headerless `a b V2000`: its atom rows may hold a tab
+       * in column 31, the column between z and the symbol, as 1.2.4 wrote and read them.
+       */
+      release124?: true;
     }
   | { index: number; issue: ReaderIssue };
 
@@ -352,7 +357,20 @@ function missingHeaderLineIssue(lines: readonly string[]): ReaderIssue | undefin
  * line tagged V3000 in its version columns).
  */
 export function locateOutsideV2000Counts(lines: readonly string[]): OutsideV2000Counts | undefined {
+  // ChemDraft 1.2.4 pasted a headerless record whose line 1 is `a b V2000` (single spaces, the
+  // tag, nothing else) and whose every declared atom row holds a tab in column 31, with the
+  // chemistry the fixed columns give; read it as that columns line. Over any other rows, line 1
+  // is located as every other line 1 is (and `a b V2000` there is refused, naming field aaa).
+  // Only when line 4 holds no standard counts line (tagged V2000): a title that reads `a b V2000`
+  // over a header is a title, and the table is read from line 4.
   const index = v2000CountsLineIndex(lines);
+  const release = index === 3 && isStandardCountsLine(lines[3]) ? null : RELEASE_124_COUNTS.exec(lines[0] ?? "");
+  const releaseRows = release ? lines.slice(1, 1 + Number(release[1])) : [];
+  if (release && releaseRows.length > 0 && releaseRows.length === Number(release[1]) && releaseRows.every(isRelease124AtomRow)) {
+    const columns = `${release[1]!.padStart(3)}${release[2]!.padStart(3)}${" ".repeat(27)} V2000`;
+    const located = locateAt(lines, 0, columns);
+    return located && !("issue" in located) ? { ...located, release124: true } : located;
+  }
   // A narrow guard, not a proof that line 1 is a header: a counts-shaped line 1 directly over a
   // whole atom row with an atom label is refused as a headerless table without the standard counts
   // line, naming line 1. Any other line 1 is taken as the title, as a CTfile-following reader takes it.
@@ -367,11 +385,27 @@ export function locateOutsideV2000Counts(lines: readonly string[]): OutsideV2000
   return locateAt(lines, index);
 }
 
-/** The counts line at `index`, as locateOutsideV2000Counts gives it. */
-function locateAt(lines: readonly string[], index: number): OutsideV2000Counts | undefined {
+/**
+ * The standard counts line: tagged V2000 in its version columns (34-39), with no column fault. A
+ * bond row also passes the counts columns, so the tag is what tells the counts line apart.
+ */
+function isStandardCountsLine(raw: string | undefined): boolean {
+  return raw !== undefined && versionColumns(raw) === "V2000" && !("fault" in validateColumns(COUNTS_LAYOUT, raw));
+}
+
+/** ChemDraft 1.2.4's headerless counts line: atoms, bonds, the V2000 tag, single spaces between. */
+const RELEASE_124_COUNTS = /^(\d{1,3}) (\d{1,3}) V2000 *$/;
+
+/** A row with one tab, in column 31 (between z and the symbol), as ChemDraft 1.2.4 wrote its headerless rows. */
+function isRelease124AtomRow(raw: string): boolean {
+  return raw.charAt(30) === "\t" && raw.indexOf("\t") === 30 && raw.lastIndexOf("\t") === 30;
+}
+
+/** The counts line at `index`, as locateOutsideV2000Counts gives it; `columns` stands in for its text in the columns. */
+function locateAt(lines: readonly string[], index: number, columns?: string): OutsideV2000Counts | undefined {
   const raw = lines[index];
   if (raw === undefined || isBlank(raw) || isTerminatorLike(raw) || versionColumns(raw) === "V3000") return undefined;
-  const check = validateColumns(COUNTS_LAYOUT, raw);
+  const check = validateColumns(COUNTS_LAYOUT, columns ?? raw);
   if ("fault" in check) return { index, issue: countsFaultIssue(lines, index, check.fault) };
   if (index === 0 && check.text.version === "") return { index, issue: notFixedIssue(0, VERSION_FAULT) };
   const atoms = check.values.aaa!;
@@ -444,14 +478,45 @@ function countsAbsentIssue(lines: readonly string[]): ReaderIssue {
 // ---------------------------------------------------------------------------------------------
 // Rows
 
-type AtomRow = { number: number; index: number; raw: string; check: ColumnCheck<AtomFieldName> };
+type AtomRow = {
+  number: number;
+  index: number;
+  raw: string;
+  check: ColumnCheck<AtomFieldName>;
+  /** The z field (columns 21-30) is entirely blank and read as 0: a 2D row, as ChemDraft 1.2.4 read it. */
+  blankDepth?: true;
+};
 type BondRow = { number: number; index: number; raw: string; check: ColumnCheck<BondFieldName> };
 type TableRows = { atoms: AtomRow[]; bonds: BondRow[]; end: number };
 
 const readingOf = <N extends string>(check: ColumnCheck<N>): ColumnReading<N> | undefined => ("fault" in check ? undefined : check);
 
+const BLANK_DEPTH = " ".repeat(10);
+
+/**
+ * An atom row by the atom columns, with the two shapes ChemDraft 1.2.4 pasted and this reader
+ * keeps reading the same way, and no other: a z field (columns 21-30) entirely blank, read as 0,
+ * with the row otherwise in its columns; and, under 1.2.4's headerless `a b V2000` counts line
+ * only, a tab in column 31 (between z and the symbol) and nowhere else in the row, read as the
+ * space the column holds.
+ */
+function readAtomColumns(raw: string, release124: boolean): Pick<AtomRow, "check" | "blankDepth"> {
+  const tabbed = release124 && isRelease124AtomRow(raw);
+  const columns = tabbed ? `${raw.slice(0, 30)} ${raw.slice(31)}` : raw;
+  const check = validateColumns(ATOM_LAYOUT, columns);
+  if ("fault" in check && check.fault.field === "z" && check.fault.kind === "blank" && !check.fault.absent &&
+    columns.slice(20, 30) === BLANK_DEPTH) {
+    return { check: validateColumns(ATOM_LAYOUT, `${columns.slice(0, 20)}    0.0000${columns.slice(30)}`), blankDepth: true };
+  }
+  return { check };
+}
+
 /** Atom slots in the declared atom span, then bond rows to the declared bond span's end, stopping at `stop`. */
-function readRows(lines: readonly string[], counts: { index: number; atoms: number; bonds: number }, stop: number): TableRows {
+function readRows(
+  lines: readonly string[],
+  counts: { index: number; atoms: number; bonds: number; release124?: true },
+  stop: number
+): TableRows {
   const atoms: AtomRow[] = [];
   const bonds: BondRow[] = [];
   const atomSpanEnd = counts.index + 1 + counts.atoms;
@@ -461,7 +526,7 @@ function readRows(lines: readonly string[], counts: { index: number; atoms: numb
   // as undeclared (or as atoms under zero counts).
   while (line < Math.min(atomSpanEnd, stop) && isAtomSlot(lines[line])) {
     const raw = lines[line]!;
-    atoms.push({ number: atoms.length + 1, index: line, raw, check: validateColumns(ATOM_LAYOUT, raw) });
+    atoms.push({ number: atoms.length + 1, index: line, raw, ...readAtomColumns(raw, counts.release124 === true) });
     line += 1;
   }
   // Bond rows to the declared bond span's end: every line of the bond span but a property line,
@@ -586,16 +651,9 @@ function checkCountsFields(
     }
     if (value === 0) continue;
     if (name === "sss") {
-      // The Stext entries follow the bond rows, two lines each: a coordinate line, then text.
-      if (value * 2 <= stextRoom) continue;
-      return withField(readerIssue({
-        code: "clipboard.count_entries",
-        prefix: "",
-        detail: `V2000 header: counts line field sss declares ${countNoun(value, "Stext entry", "Stext entries")} ` +
-          `(${countNoun(value * 2, "line", "lines")}, two per entry) ` +
-          `but only ${stextRoom} ${stextRoom === 1 ? "line remains" : "lines remain"} before M  END; the counts must agree.`,
-        ...at
-      }), name);
+      const issue = stextCountIssue(index, value, stextRoom);
+      if (issue) return issue;
+      continue;
     }
     if (name === "lll") {
       // With a property block the entries cannot be counted here: a nonzero count is refused by
@@ -699,6 +757,16 @@ function checkAtom(
   const { values, text } = row.check;
   const n = row.number;
   const at: Located = { line: row.index + 1, atom: n };
+  if (row.blankDepth && depth) {
+    // Read as 0 only in a flat paste: a 3D paste refuses it, as ChemDraft 1.2.4 refused it.
+    return refuse(withField(readerIssue({
+      code: "clipboard.atom_depth_invalid",
+      prefix: "3D MOL paste refused: ",
+      detail: `atom ${n} has blank depth.`,
+      desktop: `atom ${n} has blank depth.`,
+      ...at
+    }), "z"));
+  }
   const record = `atom ${n}`;
   const element = text.symbol;
   if (element === "Q" || element === "L") {
@@ -1104,6 +1172,133 @@ function stextCoordinateIssue(
   }), fault.field);
 }
 
+/**
+ * The refusal of a nonzero sss whose Stext entries (two lines each, a coordinate line then text,
+ * after the bond rows) do not fit in the `room` lines before the terminator; undefined when they fit.
+ */
+export function stextCountIssue(countsIndex: number, entries: number, room: number): ReaderIssue | undefined {
+  if (entries * 2 <= room) return undefined;
+  return withField(readerIssue({
+    code: "clipboard.count_entries",
+    prefix: "",
+    detail: `V2000 header: counts line field sss declares ${countNoun(entries, "Stext entry", "Stext entries")} ` +
+      `(${countNoun(entries * 2, "line", "lines")}, two per entry) ` +
+      `but only ${room} ${room === 1 ? "line remains" : "lines remain"} before M  END; the counts must agree.`,
+    line: countsIndex + 1
+  }), "sss");
+}
+
+/**
+ * The scan from the counts line to the terminator. An Stext entry's second line is text whatever
+ * it says: a terminator standing there (an odd offset into the `stext` declared Stext lines after
+ * the rows, which end at `rowsEnd`) does not end the table, and the scan resumes after it. With
+ * no terminator after it, the table ends there after all, and the Stext count is refused.
+ */
+function scanPastStext(lines: readonly string[], countsIndex: number, rowsEnd: number, stext: number): CtabScan | { issue: ReaderIssue } {
+  let scanned = scanCtab(lines, countsIndex + 1, { joinV3000: false });
+  if ("issue" in scanned) return scanned;
+  while (scanned.terminator !== "missing" && scanned.end >= rowsEnd && scanned.end < rowsEnd + stext &&
+    (scanned.end - rowsEnd) % 2 === 1) {
+    const resumed = scanCtab(lines, scanned.end + 1, { joinV3000: false });
+    if ("issue" in resumed) return resumed;
+    if (resumed.terminator === "missing") break;
+    scanned = resumed;
+  }
+  return scanned;
+}
+
+/** A located table's scan to its terminator, past Stext text lines, and where its rows end. */
+export type OutsideV2000Scan = { scan: CtabScan; rowsEnd: number };
+
+/**
+ * The scan readV2000Table reads a located table by, for framing alone: the terminator an Stext
+ * text line that says `M  END` does not stand for, and the end of the declared rows; or the
+ * table reader's framing refusal of what follows the rows (frameV2000Tail), the terminator's too.
+ */
+export function scanOutsideV2000Ctab(
+  lines: readonly string[],
+  counts: Exclude<OutsideV2000Counts, { issue: ReaderIssue }>
+): OutsideV2000Scan | { issue: ReaderIssue } {
+  const rows = readRows(lines, counts, stopAfter(lines, counts.index));
+  const tail = frameV2000Tail(lines, counts, rows.end);
+  return "issue" in tail ? { issue: tail.issue } : { scan: tail.scan, rowsEnd: rows.end };
+}
+
+/** The framing of what follows a located table's declared rows: its scan, where a property block starts, a line deferred as unknown. */
+export type OutsideV2000Tail = { scan: CtabScan; propertyStart?: number; unknownIssue?: ReaderIssue };
+
+/**
+ * The framing checks of what follows a located table's declared rows (which end at `rowsEnd`), in
+ * the table reader's order: the scan past Stext text lines; each Stext entry's coordinate line,
+ * when the declared entries fit; the first nonblank line after them (a second table, an
+ * undeclared row, a V3000 table, else a property line or a line refused only after the
+ * terminator, as `unknownIssue`); then the terminator, which must be exact. `secondTable` marks
+ * the refusal the table reader gives only once the first table's rows are checked.
+ */
+export function frameV2000Tail(
+  lines: readonly string[],
+  counts: Exclude<OutsideV2000Counts, { issue: ReaderIssue }>,
+  rowsEnd: number
+): OutsideV2000Tail | { issue: ReaderIssue; secondTable?: true } {
+  // What follows the declared rows: the Stext lines a nonzero sss declares (opaque, read by the
+  // property reader), then a property block, else nothing but blank lines.
+  const entries = counts.fields.values.sss ?? 0;
+  const stext = entries * 2;
+  const scan = scanPastStext(lines, counts.index, rowsEnd, stext);
+  if ("issue" in scan) return scan;
+  // Each entry's coordinate line, when the declared lines fit (checkCountsFields refuses them otherwise).
+  if (entries > 0 && rowsEnd + stext <= scan.end) {
+    for (let entry = 0; entry < entries; entry += 1) {
+      const issue = stextCoordinateIssue(lines, counts, rowsEnd + entry * 2, entry + 1);
+      if (issue) return { issue };
+    }
+  }
+  let propertyStart: number | undefined;
+  let unknownIssue: ReaderIssue | undefined;
+  let first = Math.min(rowsEnd + stext, scan.end);
+  while (first < scan.end && isBlank(lines[first])) first += 1;
+  if (first < scan.end) {
+    const raw = lines[first] ?? "";
+    if (startsSecondTable(lines, first)) {
+      const n = first + 1;
+      return {
+        issue: readerIssue({
+          code: "clipboard.second_ctab",
+          prefix: "MOL paste refused: ",
+          detail: `line ${n} ("${quoteLine(raw)}") starts a second connection table before the first one's M  END.`,
+          line: n
+        }),
+        secondTable: true
+      };
+    }
+    const kind = isAtomShaped(raw) ? "atom" : isBondShaped(raw) ? "bond" : undefined;
+    if (kind !== undefined) return { issue: undeclaredIssue(lines, counts.index, counts.atoms, counts.bonds, kind, first) };
+    if (isV2000PropertyLine(raw)) {
+      propertyStart = first;
+    } else {
+      const v3000 = lines.slice(first, scan.end).findIndex(isV3000TableLine);
+      if (v3000 !== -1) {
+        return {
+          issue: readerIssue({
+            code: "clipboard.multiple_ctabs",
+            prefix: "",
+            detail: "The MOL block contains multiple connection tables before its terminator.",
+            line: first + v3000 + 1
+          })
+        };
+      }
+      unknownIssue = isOddWhitespaceLine(raw) ? whitespaceLineIssue(lines, first) : recordUnknown(lines, first);
+    }
+  }
+  const terminatorIssue = terminatorRefusal(lines, scan) ?? inexactTerminatorIssue(lines, scan.end);
+  if (terminatorIssue) return { issue: terminatorIssue };
+  return {
+    scan,
+    ...(propertyStart !== undefined ? { propertyStart } : {}),
+    ...(unknownIssue !== undefined ? { unknownIssue } : {})
+  };
+}
+
 function isV3000TableLine(raw: string): boolean {
   return (isV3000RecordLine(raw) && raw.trim() === "M  V30 BEGIN CTAB") || versionColumns(raw) === "V3000";
 }
@@ -1124,10 +1319,12 @@ export function readV2000Table(lines: readonly string[], { hasDepth, readPropert
   const rows = readRows(lines, counts, stop);
   const atomReadings = rows.atoms.map((atom) => readingOf(atom.check));
   const bondReadings = rows.bonds.map((bond) => readingOf(bond.check));
-  const depth = hasDepth(atomReadings.map((reading) => (reading ? { z: reading.values.z! } : {})));
+  // A blank depth states no z: it takes no part in the depth rule.
+  const depthOf = (index: number) => (rows.atoms[index]!.blankDepth ? undefined : atomReadings[index]?.values.z);
+  const depth = hasDepth(atomReadings.map((_reading, index) => { const z = depthOf(index); return z === undefined ? {} : { z }; }));
   const frame: FrameFacts = emptyFrameFacts();
   frame.header = counts.header;
-  frame.z = atomReadings.map((reading) => reading?.values.z);
+  frame.z = atomReadings.map((_reading, index) => depthOf(index));
   frame.maps = atomReadings.some((reading) => (reading?.values.map ?? 0) !== 0);
   const bondType = (reading: ColumnReading<BondFieldName> | undefined) => reading?.values.type;
   frame.queries = atomReadings.some((reading) => reading?.text.symbol === "A") ||
@@ -1135,68 +1332,20 @@ export function readV2000Table(lines: readonly string[], { hasDepth, readPropert
   frame.unknownOrder = bondReadings.some((reading) => bondType(reading) === 0);
   const framed = (issue: ReaderIssue): OutsideReadResult => refuse({ ...issue, frame: { ...frame } });
 
-  // What follows the declared rows: the Stext lines a nonzero sss declares (opaque, read by the
-  // property reader), then a property block, else nothing but blank lines.
+  // What follows the declared rows, and the terminator: the framing readOutsideCtab shares.
   const entries = counts.fields.values.sss ?? 0;
   const stext = entries * 2;
-  let scanned = scanCtab(lines, counts.index + 1, { joinV3000: false });
-  if ("issue" in scanned) return framed(scanned.issue);
-  // An Stext entry's second line is text whatever it says: a terminator standing there (an odd
-  // offset into the declared Stext lines) does not end the table, and the scan resumes after it.
-  while (scanned.terminator !== "missing" && scanned.end >= rows.end && scanned.end < rows.end + stext &&
-    (scanned.end - rows.end) % 2 === 1) {
-    // With no terminator after it, the table ends there after all, and the Stext count is refused.
-    const resumed = scanCtab(lines, scanned.end + 1, { joinV3000: false });
-    if ("issue" in resumed) return framed(resumed.issue);
-    if (resumed.terminator === "missing") break;
-    scanned = resumed;
-  }
-  const scan = scanned;
-  // Each entry's coordinate line, when the declared lines fit (checkCountsFields refuses them otherwise).
-  if (entries > 0 && rows.end + stext <= scan.end) {
-    for (let entry = 0; entry < entries; entry += 1) {
-      const issue = stextCoordinateIssue(lines, counts, rows.end + entry * 2, entry + 1);
-      if (issue) return framed(issue);
-    }
-  }
-  let propertyStart: number | undefined;
-  let unknownIssue: ReaderIssue | undefined;
-  let first = Math.min(rows.end + stext, scan.end);
-  while (first < scan.end && isBlank(lines[first])) first += 1;
-  if (first < scan.end) {
-    const raw = lines[first] ?? "";
-    if (startsSecondTable(lines, first)) {
-      // The first table's declared rows are checked first: a malformed row is named before the
-      // second table is.
+  const tail = frameV2000Tail(lines, counts, rows.end);
+  if ("issue" in tail) {
+    // The first table's declared rows are checked first: a malformed row is named before the
+    // second table is.
+    if (tail.secondTable) {
       const firstTable = checkRows(lines, rows, depth, []);
       if ("issue" in firstTable) return framed(firstTable.issue);
-      const n = first + 1;
-      return framed(readerIssue({
-        code: "clipboard.second_ctab",
-        prefix: "MOL paste refused: ",
-        detail: `line ${n} ("${quoteLine(raw)}") starts a second connection table before the first one's M  END.`,
-        line: n
-      }));
     }
-    const kind = isAtomShaped(raw) ? "atom" : isBondShaped(raw) ? "bond" : undefined;
-    if (kind !== undefined) return framed(undeclaredIssue(lines, counts.index, counts.atoms, counts.bonds, kind, first));
-    if (isV2000PropertyLine(raw)) {
-      propertyStart = first;
-    } else {
-      const v3000 = lines.slice(first, scan.end).findIndex(isV3000TableLine);
-      if (v3000 !== -1) {
-        return framed(readerIssue({
-          code: "clipboard.multiple_ctabs",
-          prefix: "",
-          detail: "The MOL block contains multiple connection tables before its terminator.",
-          line: first + v3000 + 1
-        }));
-      }
-      unknownIssue = isOddWhitespaceLine(raw) ? whitespaceLineIssue(lines, first) : recordUnknown(lines, first);
-    }
+    return framed(tail.issue);
   }
-  const terminatorIssue = terminatorRefusal(lines, scan) ?? inexactTerminatorIssue(lines, scan.end);
-  if (terminatorIssue) return framed(terminatorIssue);
+  const { scan, propertyStart, unknownIssue } = tail;
   if (unknownIssue !== undefined) return framed(unknownIssue);
 
   if (rows.atoms.length !== counts.atoms || rows.bonds.length !== counts.bonds) {
