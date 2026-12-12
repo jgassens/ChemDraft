@@ -13,7 +13,9 @@ import { spawn } from "node:child_process";
 // still reaches the same energy rather than stopping early at a worse one.
 const REFERENCE_ENERGY_KJ_MOL = 5279.129376;
 // The largest relative difference from the reference that still passes: 0.05%. The rebuilt sidecar
-// measured 5281.580754 on an arm64 Mac, 0.046% above the reference.
+// measured 5281.580754 on an arm64 Mac, 0.046% above the reference. CI's x86_64 Linux build
+// (ubuntu-22.04) measured the same 5281.580754 kJ/mol (0.0464%), so on the current helpers the limit
+// is not platform-tight: it is a guard against an early stop, not a cross-platform noise bound.
 const TOLERANCE = 0.0005;
 const TIMEOUT_MS = 60_000;
 
@@ -56,22 +58,33 @@ let buffer = "";
 let stderr = "";
 let closed = false;
 let energy;
-let timedOut = false;
+let fatal;
 const finish = () => {
   if (!closed) {
     closed = true;
     child.stdin.end();
   }
 };
+// Every fatal path comes through here: end stdin, kill the child if it is still running, and leave the
+// one ::error:: line and the exit to the close handler, which runs once the child is really gone.
+const fail = (message) => {
+  if (fatal !== undefined) return;
+  fatal = message;
+  finish();
+  try {
+    child.kill("SIGKILL");
+  } catch {
+    // The child already exited; the close handler still runs.
+  }
+};
 const timer = setTimeout(() => {
-  timedOut = true;
-  console.error(`::error::The helper did not finish createSession within ${TIMEOUT_MS / 1000} s.`);
-  child.kill("SIGKILL");
+  fail(`The helper did not finish createSession within ${TIMEOUT_MS / 1000} s.`);
 }, TIMEOUT_MS);
 child.stdout.on("data", (chunk) => {
+  if (fatal !== undefined) return;
   buffer += chunk.toString("utf8");
   let newline;
-  while (energy === undefined && (newline = buffer.indexOf("\n")) >= 0) {
+  while (energy === undefined && fatal === undefined && (newline = buffer.indexOf("\n")) >= 0) {
     const line = buffer.slice(0, newline);
     buffer = buffer.slice(newline + 1);
     if (!line.trim()) continue;
@@ -79,7 +92,12 @@ child.stdout.on("data", (chunk) => {
     try {
       message = JSON.parse(line);
     } catch {
-      continue;
+      fail(`Protocol error: the helper wrote a stdout line that is not valid JSON: ${line.slice(0, 200)}`);
+      return;
+    }
+    if (message === null || typeof message !== "object" || Array.isArray(message)) {
+      fail(`Protocol error: the helper wrote a stdout line that is not a JSON object: ${line.slice(0, 200)}`);
+      return;
     }
     if (message.eventType === "energyChanged") {
       energy = Number(message.energy);
@@ -90,6 +108,7 @@ child.stdout.on("data", (chunk) => {
 child.stderr.on("data", (chunk) => { stderr += chunk.toString("utf8"); });
 child.stdin.on("error", () => {});
 child.on("error", (error) => {
+  // A spawn failure: there is no child to wait for, so there is no close event either.
   clearTimeout(timer);
   console.error(`::error::Could not start the helper: ${error.message}`);
   process.exit(1);
@@ -98,9 +117,12 @@ child.stdin.write(`${JSON.stringify(request)}\n`);
 child.on("close", (code) => {
   clearTimeout(timer);
   process.stderr.write(stderr);
+  if (fatal !== undefined) {
+    console.error(`::error::${fatal}`);
+    process.exit(1);
+  }
   const failures = [];
-  if (timedOut) failures.push("the helper timed out");
-  else if (code !== 0) failures.push(`the helper exited with ${code}`);
+  if (code !== 0) failures.push(`the helper exited with ${code}`);
   if (energy === undefined || !Number.isFinite(energy)) {
     failures.push("stdout has no energyChanged event with a finite energy");
   } else {

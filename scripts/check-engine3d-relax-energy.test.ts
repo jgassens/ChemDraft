@@ -46,6 +46,40 @@ process.stdin.on("end", () => process.exit(${exitCode}));
     return { status: result.status, stdout: result.stdout, stderr: result.stderr, requestPath };
   };
 
+  /** Runs the check against a fake helper that writes `text` verbatim after the request and then keeps running until killed; it records its pid so a test can see whether it survived. */
+  const checkRunning = (name: string, text: string) => {
+    const helper = join(work, `${name}.cjs`);
+    const pidPath = join(work, `${name}.pid`);
+    writeFileSync(helper, `#!/usr/bin/env node
+let input = "";
+process.stdin.on("data", (chunk) => {
+  input += chunk;
+  if (!input.includes("\\n")) return;
+  process.stdin.removeAllListeners("data");
+  process.stdin.resume();
+  require("node:fs").writeFileSync(${JSON.stringify(pidPath)}, String(process.pid));
+  process.stdout.write(${JSON.stringify(text)});
+});
+setInterval(() => {}, 1000);
+`);
+    chmodSync(helper, 0o755);
+    const result = spawnSync(process.execPath, [SCRIPT], {
+      env: { ...process.env, HELPER: helper },
+      encoding: "utf8",
+      timeout: 10_000
+    });
+    const pid = Number(readFileSync(pidPath, "utf8"));
+    const alive = (() => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    })();
+    return { status: result.status, stdout: result.stdout, stderr: result.stderr, alive };
+  };
+
   const failures = (stderr: string) => stderr.split("\n").filter((line) => line.startsWith("::error::"));
 
   it("passes an energy inside the tolerance, and sends the 900-carbon chain", () => {
@@ -64,6 +98,37 @@ process.stdin.on("end", () => process.exit(${exitCode}));
     expect(result.status).toBe(1);
     expect(failures(result.stderr)).toHaveLength(1);
     expect(failures(result.stderr)[0]).toContain("differs from the reference");
+  });
+
+  it("fails an energy below the reference by more than the tolerance", () => {
+    const result = check("below-tolerance", [RESPONSE, READY, energy(REFERENCE * 0.999)]);
+    expect(result.status).toBe(1);
+    expect(failures(result.stderr)).toHaveLength(1);
+    expect(failures(result.stderr)[0]).toContain("differs from the reference");
+    expect(result.stdout).toContain("difference -0.1000%");
+  });
+
+  it("treats a line that parses to null as a protocol error and does not leave the helper running", () => {
+    const result = checkRunning("null-line", "null\n");
+    expect(result.status).toBe(1);
+    expect(failures(result.stderr)).toHaveLength(1);
+    expect(failures(result.stderr)[0]).toContain("not a JSON object");
+    expect(result.alive).toBe(false);
+  });
+
+  it("treats a line that is not valid JSON as a protocol error and does not leave the helper running", () => {
+    const result = checkRunning("invalid-json", "{not json\n");
+    expect(result.status).toBe(1);
+    expect(failures(result.stderr)).toHaveLength(1);
+    expect(failures(result.stderr)[0]).toContain("not valid JSON");
+    expect(result.alive).toBe(false);
+  });
+
+  it("fails when HELPER is not set", () => {
+    const { HELPER: _unset, ...env } = process.env;
+    const result = spawnSync(process.execPath, [SCRIPT], { env, encoding: "utf8", timeout: 10_000 });
+    expect(result.status).toBe(1);
+    expect(failures(result.stderr)).toEqual(["::error::HELPER is not set."]);
   });
 
   it("fails a helper that never sends energyChanged", () => {

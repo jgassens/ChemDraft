@@ -301,10 +301,10 @@ Eigen 5.0.1 (header-only, compiled into the avogadro3d-sidecar executable)
   MPL-2.0. Source: https://gitlab.com/libeigen/eigen, tag 5.0.1. Unmodified.
   Source for the MPL-2.0 files is available at the URL above. Eigen also carries a
   few LGPL-licensed modules. The sidecar is built with EIGEN_MPL2_ONLY, which makes
-  including any of them a compile error, so the shipped Windows and macOS arm64
-  binaries and the x86_64 Linux binary (built once from source by the
+  including any of them a compile error, so the shipped macOS (arm64 and x86_64),
+  Windows and x86_64 Linux binaries (the Linux one built once from source by the
   linux-sidecar-build.yml workflow and committed, as the others are), all built
-  with the flag, contain none.
+  with the flag against avogadrolibs 5153158 and Eigen 5.0.1, contain none.
   Full licence text: native/avogadro3d-sidecar/licenses/Eigen-COPYING.MPL2.txt
   Installed licence (macOS, Windows and Linux): licenses/Eigen-COPYING.MPL2.txt
 
