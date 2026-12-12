@@ -20,10 +20,34 @@ Under `__EMSCRIPTEN__` only, `main.cpp` adds the bindings and `buildInfo()` and 
 `runStdio`, `main` and the Windows `_setmode` calls; every native byte is unchanged (the
 `native-parity` job proves it).
 
-**The artifact is not vendored yet.** The `wasm-build` job in
-`.github/workflows/engine3d-module.yml` builds it and uploads it as the `avogadro3d-wasm`
-workflow artifact; a later package commits it with its pins and license rows (AGENTS.md
-section 4.7) and loads it lazily in a worker (section 13). Nothing in the app uses it yet.
+The `wasm-build` job in `.github/workflows/engine3d-module.yml` builds the module and uploads it
+as the `avogadro3d-wasm` workflow artifact. The bytes are committed here; nothing in the app loads
+them yet. A later package loads the module lazily in a worker (AGENTS.md section 13).
+
+## Vendored artifact
+
+The committed bytes are the `avogadro3d-wasm` artifact from `wasm-build` run **48851834023**,
+whose build manifest names ChemDraft `ed687cbc45a59853407ce9adcbbc14b87e1b7553`, the
+avogadrolibs, image and Eigen pins below, and two reproducible links.
+
+| File | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `avogadro3d.js` | 49,131 | `567ee46123918351623d2b79c0cf1ed4b6f327f28f2d1dec0a0e609190ad5cd3` |
+| `avogadro3d.wasm` | 831,098 | `57e8d444363ebf5904845b5d9ada1e2792205d6ce84179f57f4dc92573beb9f8` |
+
+`link-map.txt` records the objects in that link. `licenses/` carries the corresponding texts:
+`avogadrolibs-LICENSE.txt`, `cppoptlib-LICENSE.txt`, `Eigen-COPYING.MPL2.txt`,
+`emscripten-LICENSE.txt`, `musl-COPYRIGHT.txt`, `libcxx-LICENSE.txt`,
+`libcxxabi-LICENSE.txt`, `compiler-rt-LICENSE.txt`, `libunwind-LICENSE.txt`, and
+`dlmalloc-NOTICE.txt`. `NOTICE` and `docs/architecture/dependency-inventory.md` record each
+component. `avogadro3d.pins.test.ts` checks the hashes and records;
+`audit-avogadro3d-module.mjs` checks the link-map-to-license mapping.
+
+To replace the bytes, take both module files and `link-map.txt` from a green `wasm-build` run's
+`avogadro3d-wasm` artifact, update `PINNED_AVOGADRO3D_GLUE_SHA256` and
+`PINNED_AVOGADRO3D_WASM_SHA256` in `src/pins.ts`, and update this file's run id, hashes and sizes.
+Update the license texts and records if the new link map changes the component set. The `wasm-pin`
+job compares the committed bytes with the rebuild from the same change.
 
 ## Pins
 
@@ -204,11 +228,13 @@ Link: `-O3 -fwasm-exceptions --bind -sMODULARIZE=1 -sEXPORT_NAME=initAvogadro3dM
 - avogadrolibs (Core, Calc): BSD-3-Clause.
 - cppoptlib (the optimizer avogadrolibs Calc includes): MIT.
 - Eigen: MPL-2.0, restricted to its MPL-2.0 parts by `EIGEN_MPL2_ONLY`.
-- Emscripten's runtime (the JavaScript glue, libc++/libc++abi, musl, compiler-rt pieces linked
-  in): MIT or University of Illinois/NCSA.
+- Emscripten's JavaScript glue and embind-rtti, stubs and noexit objects: MIT or University of
+  Illinois/NCSA.
+- musl libc: MIT; libc++, libc++abi, compiler-rt and libunwind: Apache-2.0 WITH LLVM-exception;
+  dlmalloc: CC0-1.0 public-domain notice.
 
-The license texts, `NOTICE` lines and inventory rows come with the package that vendors the
-artifact.
+The corresponding texts are committed in `licenses/`; `NOTICE` and the dependency inventory name
+every component.
 
 ## Credit
 

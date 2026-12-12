@@ -502,3 +502,35 @@ jobs:
         run: |
           echo "::error::Pin the emsdk image: set PINNED_EMSDK_IMAGE_DIGEST in packages/avogadro3d-adapter/src/pins.ts to $IMAGE_DIGEST."
           exit 1
+
+  wasm-pin:
+    needs: wasm-build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: avogadro3d-wasm
+          path: _wasm/artifact
+
+      - name: Require the vendored bytes from this rebuild
+        run: |
+          set -euo pipefail
+          for file in avogadro3d.js avogadro3d.wasm; do
+            rebuilt="_wasm/artifact/$file"
+            vendored="packages/avogadro3d-adapter/vendor/$file"
+            if [ ! -f "$rebuilt" ]; then
+              echo "::error::The vendored Avogadro 3D module differs from this rebuild: $file"
+              exit 1
+            fi
+            rebuilt_hash=$(sha256sum "$rebuilt" | cut -d' ' -f1)
+            vendored_hash=$(sha256sum "$vendored" | cut -d' ' -f1)
+            echo "$file: rebuild $rebuilt_hash; vendored $vendored_hash"
+            if [ "$rebuilt_hash" != "$vendored_hash" ]; then
+              echo "::error::The vendored Avogadro 3D module differs from this rebuild: $file"
+              exit 1
+            fi
+          done
