@@ -1,6 +1,11 @@
+// The audit checks properties and drift of the built module by behaviour; tampering is covered by wasm-pin and review.
+// wasm-pin and the pins prove the bytes. This audit checks the built module's properties; CMake and
+// workflow text checks are early drift hints, and the generated-output markers below are drift hints too.
+
 import { readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import vm from "node:vm";
 
 export function activeSource(source) {
   let code = "";
@@ -98,83 +103,239 @@ export function auditCmake(cmake) {
   return failures;
 }
 
-const emscriptenWasmLoaderNetworkSnippets = [
-  [
-    "worker readBinary",
-    'readBinary=url=>{var xhr=new XMLHttpRequest;xhr.open("GET",url,false);xhr.responseType="arraybuffer";xhr.send(null);return new Uint8Array(xhr.response)}'
-  ],
-  [
-    "readAsync",
-    'readAsync=async url=>{var response=await fetch(url,{credentials:"same-origin"});if(response.ok){return response.arrayBuffer()}throw new Error(response.status+" : "+response.url)}'
-  ],
-  ["instantiateStreaming fetch", 'var response=fetch(binaryFile,{credentials:"same-origin"});']
+const expectedImportNames = [
+  "__abort_js",
+  "__embind_register_bigint",
+  "__embind_register_bool",
+  "__embind_register_class",
+  "__embind_register_class_constructor",
+  "__embind_register_class_function",
+  "__embind_register_emval",
+  "__embind_register_float",
+  "__embind_register_function",
+  "__embind_register_integer",
+  "__embind_register_memory_view",
+  "__embind_register_std_string",
+  "__embind_register_std_wstring",
+  "__embind_register_void",
+  "__tzset_js",
+  "_clock_time_get",
+  "_emscripten_resize_heap",
+  "_environ_get",
+  "_environ_sizes_get",
+  "_fd_close",
+  "_fd_read",
+  "_fd_seek",
+  "_fd_write"
 ];
 
-const emscriptenWasmLoaderControlSnippets = [
-  ["findWasmBinary", 'function findWasmBinary(){return locateFile("avogadro3d.wasm")}'],
-  [
-    "getBinarySync",
-    'function getBinarySync(file){if(file==wasmBinaryFile&&wasmBinary){return new Uint8Array(wasmBinary)}if(readBinary){return readBinary(file)}throw"both async and sync fetching of the wasm failed"}'
-  ],
-  [
-    "getWasmBinary",
-    'async function getWasmBinary(binaryFile){if(!wasmBinary){try{var response=await readAsync(binaryFile);return new Uint8Array(response)}catch{}}return getBinarySync(binaryFile)}'
-  ]
-];
+const defaultWasmUrl = "https://module.chemdraft.invalid/avogadro3d.wasm";
 
-export function auditGlue(glue) {
+function createWorkerContext(wasm) {
+  const requests = [];
+  const record = (kind, url) => requests.push({ kind, url: String(url) });
+  const response = () => new Response(wasm, { headers: { "Content-Type": "application/wasm" } });
+
+  class XMLHttpRequest {
+    open(_method, url) {
+      this.url = url;
+    }
+
+    send() {
+      record("XMLHttpRequest", this.url);
+      this.response = wasm.buffer.slice(wasm.byteOffset, wasm.byteOffset + wasm.byteLength);
+    }
+  }
+
+  class WebSocket {
+    constructor(url) {
+      record("WebSocket", url);
+    }
+  }
+
+  class EventSource {
+    constructor(url) {
+      record("EventSource", url);
+    }
+  }
+
+  class Worker {
+    constructor(url) {
+      record("Worker", url);
+    }
+  }
+
+  const globals = {
+    WorkerGlobalScope: class WorkerGlobalScope {},
+    self: { location: { href: "https://module.chemdraft.invalid/worker.js" } },
+    console: { log() {}, error() {}, warn() {} },
+    TextDecoder,
+    TextEncoder,
+    performance,
+    setTimeout,
+    fetch(url) {
+      record("fetch", url);
+      return Promise.resolve(response());
+    },
+    XMLHttpRequest,
+    WebSocket,
+    EventSource,
+    Worker,
+    importScripts(...urls) {
+      for (const url of urls) record("importScripts", url);
+    },
+    navigator: {
+      sendBeacon(url) {
+        record("navigator.sendBeacon", url);
+        return true;
+      }
+    }
+  };
+
+  return {
+    context: vm.createContext(globals, { codeGeneration: { strings: false, wasm: true } }),
+    requests
+  };
+}
+
+function loadFactory(glue, context) {
+  const factory = new vm.Script(`${glue}\n;initAvogadro3dModule;`, { filename: "avogadro3d.js" }).runInContext(context);
+  if (typeof factory !== "function") throw new TypeError("The glue did not define initAvogadro3dModule.");
+  return factory;
+}
+
+function probeError(run, error) {
+  const name = typeof error?.name === "string" ? error.name : "Error";
+  const message = typeof error?.message === "string" ? error.message : String(error);
+  if (name === "EvalError") {
+    return `${run}: EvalError while string code generation is disabled; rebuild with -sDYNAMIC_EXECUTION=0 -sEMBIND_AOT=1: ${message}`;
+  }
+  return `${run}: ${name}: ${message}`;
+}
+
+function requestList(requests) {
+  return requests.map(request => `${request.kind} ${request.url}`).join(", ");
+}
+
+export async function probeModule({ glue, wasm, handshakeLines }) {
   const failures = [];
-  let remainingGlue = glue;
+  const bytes = wasm instanceof Uint8Array ? wasm : new Uint8Array(wasm);
 
-  // Emscripten needs these three standard operations to load its companion wasm in web and worker
-  // environments. The fixed finder and call chains tie them to wasmBinaryFile for avogadro3d.wasm,
-  // and both fetch forms withhold credentials cross-origin. Remove only those exact snippets, then
-  // reject every other network or dynamic-code path, including a changed loader or extra call site.
-  for (const [name, snippet] of [...emscriptenWasmLoaderNetworkSnippets, ...emscriptenWasmLoaderControlSnippets]) {
-    const occurrences = glue.split(snippet).length - 1;
-    if (occurrences !== 1) {
-      failures.push(`Vendored avogadro3d.js must contain exactly one pinned Emscripten ${name} snippet; found ${occurrences}.`);
-    } else {
-      remainingGlue = remainingGlue.replace(snippet, "");
+  const runC = createWorkerContext(bytes);
+  const importNames = [];
+  let compiledModule;
+  let instance;
+  let runCSucceeded = false;
+  try {
+    const factory = loadFactory(glue, runC.context);
+    await factory({
+      wasmBinary: bytes,
+      instantiateWasm(imports, receiveInstance) {
+        for (const namespace of Object.values(imports)) {
+          for (const imported of Object.values(namespace)) {
+            if (typeof imported === "function") importNames.push(imported.name);
+          }
+        }
+        importNames.sort();
+        compiledModule = new WebAssembly.Module(bytes);
+        instance = new WebAssembly.Instance(compiledModule, imports);
+        receiveInstance(instance, compiledModule);
+        return instance.exports;
+      }
+    });
+    runCSucceeded = true;
+  } catch (error) {
+    failures.push(probeError("Run C (instantiateWasm)", error));
+  }
+
+  if (JSON.stringify(importNames) !== JSON.stringify(expectedImportNames)) {
+    failures.push(
+      `Run C import function names differ from the 23-name drift allowlist: expected ${expectedImportNames.join(", ")}; got ${importNames.join(", ") || "none"}.`
+    );
+  }
+
+  if (compiledModule) {
+    const nonFunctionImports = WebAssembly.Module.imports(compiledModule).filter(entry => entry.kind !== "function");
+    if (nonFunctionImports.length > 0) {
+      failures.push(
+        `Run C WebAssembly.Module.imports must all have kind "function"; found ${nonFunctionImports
+          .map(entry => `${entry.module}.${entry.name} (${entry.kind})`)
+          .join(", ")}.`
+      );
+    }
+
+    const exportedMemories = WebAssembly.Module.exports(compiledModule).filter(entry => entry.kind === "memory");
+    if (exportedMemories.length !== 1) {
+      failures.push(`Run C expected exactly one exported memory; found ${exportedMemories.length}.`);
+    } else if (instance) {
+      const memory = instance.exports[exportedMemories[0].name];
+      if (!(memory instanceof WebAssembly.Memory) || memory.buffer instanceof SharedArrayBuffer) {
+        failures.push("Run C expected the exported memory's buffer not to be a SharedArrayBuffer.");
+      }
+    }
+  } else {
+    failures.push("Run C did not compile a WebAssembly.Module through instantiateWasm.");
+  }
+
+  // A module that cannot instantiate through the hook cannot run the handshake either. Gating A/B
+  // on C also avoids Emscripten's rejected internal readyPromise when its default instantiation fails.
+  if (!runCSucceeded) return failures;
+
+  const runA = createWorkerContext(bytes);
+  let session;
+  try {
+    const factory = loadFactory(glue, runA.context);
+    const Module = await factory({ wasmBinary: bytes });
+    session = new Module.Engine3dSession();
+    for (const line of handshakeLines) session.handle(line);
+    session.takeDiagnostics();
+    JSON.parse(Module.buildInfo());
+  } catch (error) {
+    failures.push(probeError("Run A (provided wasmBinary)", error));
+  } finally {
+    if (session) {
+      try {
+        session.delete();
+      } catch (error) {
+        failures.push(probeError("Run A session.delete()", error));
+      }
     }
   }
-
-  const locateFileLiterals = glue.match(/\blocateFile\(\s*(?:"[^"]*"|'[^']*')\s*\)/g) ?? [];
-  if (locateFileLiterals.length !== 1 || locateFileLiterals[0] !== 'locateFile("avogadro3d.wasm")') {
-    failures.push('Vendored avogadro3d.js must have locateFile("avogadro3d.wasm") as its only locateFile literal.');
+  if (runA.requests.length !== 0) {
+    failures.push(`Run A (provided wasmBinary) expected zero requests; observed ${requestList(runA.requests)}.`);
   }
 
-  for (const [pattern, name, owner] of [
-    [/\breadAsync\s*\(/, "readAsync(", "getWasmBinary"],
-    [/\breadBinary\s*\(/, "readBinary(", "getBinarySync"]
-  ]) {
-    if (pattern.test(remainingGlue)) {
-      failures.push(`Vendored avogadro3d.js contains ${name} outside its definition or ${owner}.`);
-    }
+  const runB = createWorkerContext(bytes);
+  try {
+    const factory = loadFactory(glue, runB.context);
+    await factory({ locateFile: () => defaultWasmUrl });
+  } catch (error) {
+    failures.push(probeError("Run B (default loader)", error));
+  }
+  if (runB.requests.length === 0) {
+    failures.push("Run B (default loader) expected at least one request for its wasm.");
+  }
+  const unexpectedRequests = runB.requests.filter(request => request.kind !== "fetch" || request.url !== defaultWasmUrl);
+  if (unexpectedRequests.length > 0) {
+    failures.push(
+      `Run B (default loader) expected every request to be fetch of ${defaultWasmUrl}; unexpected ${requestList(unexpectedRequests)}.`
+    );
   }
 
-  for (const [pattern, name] of [
-    [/\bnew\s+Function\b/, "new Function"],
-    [/\beval\s*\(/, "eval("]
-  ]) {
-    if (pattern.test(remainingGlue)) {
-      failures.push(`Vendored avogadro3d.js contains ${name}; rebuild with -sDYNAMIC_EXECUTION=0 and -sEMBIND_AOT=1 so loading cannot throw EvalError when string code generation is disabled.`);
-    }
-  }
-  for (const [pattern, name] of [
-    [/\bfetch\s*\(/, "fetch("],
-    [/\bXMLHttpRequest\b/, "XMLHttpRequest"],
-    [/\bWebSocket\b/, "WebSocket"],
-    [/\bimportScripts\s*\(/, "importScripts("]
-  ]) {
-    if (pattern.test(remainingGlue)) {
-      failures.push(`Vendored avogadro3d.js contains forbidden network bootstrap: ${name}.`);
+  return failures;
+}
+
+export function auditGeneratedOutputMarkers(glue) {
+  const failures = [];
+  for (const marker of ["MEMFS", "SYSCALLS"]) {
+    if (glue.includes(marker)) {
+      failures.push(`Generated-output drift marker: avogadro3d.js contains ${marker}; the filesystem runtime must remain disabled.`);
     }
   }
   return failures;
 }
 
-function audit() {
+async function audit() {
   const repoRoot = dirname(dirname(fileURLToPath(import.meta.url)));
   const adapterRoot = join(repoRoot, "packages", "avogadro3d-adapter");
   const failures = [];
@@ -191,13 +352,25 @@ function audit() {
   const cmake = readText(join(adapterRoot, "vendor", "cmake", "CMakeLists.txt"));
   const workflow = readText(join(repoRoot, ".github", "workflows", "engine3d-module.yml"));
   const glue = readText(join(adapterRoot, "vendor", "avogadro3d.js"));
+  const handshake = readText(join(repoRoot, "scripts", "fixtures", "engine3d-conformance", "inputs", "handshake.jsonl"));
   const pins = readText(join(adapterRoot, "src", "pins.ts"));
   const buildDoc = readText(join(adapterRoot, "vendor", "BUILD.md"));
   const linkMap = readText(join(adapterRoot, "vendor", "link-map.txt"));
   const notice = readText(join(repoRoot, "NOTICE"));
 
   failures.push(...auditCmake(cmake));
-  failures.push(...auditGlue(glue));
+  failures.push(...auditGeneratedOutputMarkers(glue));
+
+  let wasm;
+  try {
+    wasm = readFileSync(join(adapterRoot, "vendor", "avogadro3d.wasm"));
+  } catch {
+    failures.push("Missing required Avogadro 3D module file: packages/avogadro3d-adapter/vendor/avogadro3d.wasm");
+  }
+  if (glue && wasm && handshake) {
+    const handshakeLines = handshake.split(/\r?\n/).filter(line => line.trim() !== "");
+    failures.push(...await probeModule({ glue, wasm, handshakeLines }));
+  }
 
   const activeWorkflow = activeSource(workflow);
   for (const snippet of ["-DUSE_QT=OFF", "-DUSE_OPENGL=OFF", "-DUSE_PYTHON=OFF", "-fwasm-exceptions", "EIGEN_MPL2_ONLY"]) {
@@ -307,4 +480,4 @@ function audit() {
   console.log("avogadro3d module audit passed");
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) audit();
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await audit();

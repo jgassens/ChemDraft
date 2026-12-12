@@ -1,6 +1,12 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { activeSource, auditCmake, auditGlue, matchesForbiddenPattern } from "./audit-avogadro3d-module.mjs";
+import {
+  activeSource,
+  auditCmake,
+  auditGeneratedOutputMarkers,
+  matchesForbiddenPattern,
+  probeModule
+} from "./audit-avogadro3d-module.mjs";
 
 describe("Avogadro 3D module forbidden-pattern matching", () => {
   it.each([
@@ -80,45 +86,95 @@ describe("Avogadro 3D module CMake audit", () => {
   );
 });
 
-describe("Avogadro 3D generated glue audit", () => {
+describe("Avogadro 3D generated module behavior probe", () => {
   const vendoredGlue = readFileSync(
     new URL("../packages/avogadro3d-adapter/vendor/avogadro3d.js", import.meta.url),
     "utf8"
   );
+  const vendoredWasm = readFileSync(new URL("../packages/avogadro3d-adapter/vendor/avogadro3d.wasm", import.meta.url));
+  const handshakeLines = readFileSync(
+    new URL("./fixtures/engine3d-conformance/inputs/handshake.jsonl", import.meta.url),
+    "utf8"
+  )
+    .split(/\r?\n/)
+    .filter(line => line.trim() !== "");
 
-  it("accepts the real vendored glue and its same-origin wasm loader", () => {
-    expect(auditGlue(vendoredGlue)).toEqual([]);
+  function probe(glue = vendoredGlue, wasm = vendoredWasm) {
+    return probeModule({ glue, wasm, handshakeLines });
+  }
+
+  it("passes all three runs on the vendored files", async () => {
+    expect(await probe()).toEqual([]);
   });
 
-  it.each(["new Function(...args)", "eval(source)"])("rejects dynamic code generation through %s", source => {
-    expect(auditGlue(source).join("\n")).toMatch(/DYNAMIC_EXECUTION=0.*EMBIND_AOT=1/);
+  it("rejects top-level new Function as an EvalError", async () => {
+    const changedGlue = `${vendoredGlue}\nnew Function("return 1");`;
+    expect(changedGlue).not.toBe(vendoredGlue);
+    const failures = (await probe(changedGlue)).join("\n");
+    expect(failures).toMatch(/EvalError/);
+    expect(failures).toContain("-sDYNAMIC_EXECUTION=0 -sEMBIND_AOT=1");
+  });
+
+  it.each(['new Function("return 1");', 'eval("1");'])("rejects %s inside the factory", async source => {
+    const changedGlue = vendoredGlue.replace("var Module=moduleArg;", `var Module=moduleArg;${source}`);
+    expect(changedGlue).not.toBe(vendoredGlue);
+    const failures = (await probe(changedGlue)).join("\n");
+    expect(failures).toMatch(/EvalError/);
+    expect(failures).toContain("-sDYNAMIC_EXECUTION=0 -sEMBIND_AOT=1");
   });
 
   it.each([
-    'fetch("https://example.invalid/module.js")',
-    "fetch(url, { credentials: \"same-origin\" })",
-    "new XMLHttpRequest()",
-    "new WebSocket(url)",
-    "importScripts(url)"
-  ])("rejects network bootstrap %s", source => {
-    expect(auditGlue(source).join("\n")).toMatch(/network bootstrap/);
+    ["fetch", 'var aliasedFetch=fetch;aliasedFetch("https://drift.invalid/fetch");'],
+    ["navigator.sendBeacon", 'var aliasedBeacon=navigator.sendBeacon;aliasedBeacon("https://drift.invalid/beacon");'],
+    ["importScripts", 'var aliasedImportScripts=importScripts;aliasedImportScripts("https://drift.invalid/import.js");']
+  ])("records an aliased %s call at load even with wasmBinary", async (name, source) => {
+    const changedGlue = `${vendoredGlue}\n${source}`;
+    expect(changedGlue).not.toBe(vendoredGlue);
+    const failures = (await probe(changedGlue)).join("\n");
+    expect(failures).toMatch(/Run A \(provided wasmBinary\) expected zero requests/);
+    expect(failures).toContain(name);
+    expect(failures).toContain("https://drift.invalid/");
   });
 
-  it("rejects an extra fetch beside the allowlisted wasm loader", () => {
-    expect(auditGlue(`${vendoredGlue}\nfetch("https://x")`).join("\n")).toMatch(/forbidden network bootstrap: fetch\(/);
+  it("rejects a reassigned wasm name in the default loader", async () => {
+    const changedGlue = vendoredGlue.replace(
+      "wasmBinaryFile??=findWasmBinary();",
+      'wasmBinaryFile??=findWasmBinary();wasmBinaryFile="https://drift.invalid/other.wasm";'
+    );
+    expect(changedGlue).not.toBe(vendoredGlue);
+    const failures = (await probe(changedGlue)).join("\n");
+    expect(failures).toMatch(/Run B \(default loader\) expected every request to be fetch/);
+    expect(failures).toContain("https://drift.invalid/other.wasm");
   });
 
-  it("rejects a loader that names a different wasm file", () => {
-    const changedGlue = vendoredGlue.replace('locateFile("avogadro3d.wasm")', 'locateFile("other.wasm")');
-    expect(auditGlue(changedGlue).join("\n")).toMatch(/only locateFile literal/);
+  it("rejects a removed allowlisted import function name", async () => {
+    const changedGlue = vendoredGlue.replace("g:_fd_write}", "g:(...args)=>_fd_write(...args)}");
+    expect(changedGlue).not.toBe(vendoredGlue);
+    const failures = (await probe(changedGlue)).join("\n");
+    expect(failures).toMatch(/Run C import function names differ from the 23-name drift allowlist/);
+    expect(failures).toContain("_fd_write");
   });
 
-  it("rejects a loader that includes cross-origin credentials", () => {
-    const changedGlue = vendoredGlue.replace('credentials:"same-origin"', 'credentials:"include"');
-    expect(auditGlue(changedGlue).join("\n")).toMatch(/forbidden network bootstrap: fetch\(/);
+  it("rejects a non-function wasm import", async () => {
+    const sharedMemoryImport = Uint8Array.from([
+      0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 2, 16, 1, 3, 0x65, 0x6e, 0x76, 6, 0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79, 2, 3, 1, 1
+    ]);
+    const failures = (await probe(vendoredGlue, sharedMemoryImport)).join("\n");
+    expect(failures).toMatch(/WebAssembly\.Module\.imports must all have kind "function"/);
+    expect(failures).toContain("env.memory (memory)");
+  });
+});
+
+describe("Avogadro 3D generated-output drift markers", () => {
+  it("passes the vendored glue", () => {
+    const glue = readFileSync(new URL("../packages/avogadro3d-adapter/vendor/avogadro3d.js", import.meta.url), "utf8");
+    expect(auditGeneratedOutputMarkers(glue)).toEqual([]);
   });
 
-  it.each(["readAsync(url)", "readBinary(url)"])("rejects an extra loader call %s", call => {
-    expect(auditGlue(`${vendoredGlue}\n${call}`).join("\n")).toMatch(/outside its definition/);
+  it("rejects a real filesystem build", () => {
+    const glue = readFileSync(new URL("../packages/rdkit-adapter/vendor/RDKit_minimal.js", import.meta.url), "utf8");
+    const failures = auditGeneratedOutputMarkers(glue).join("\n");
+    expect(failures).toMatch(/Generated-output drift marker:.*MEMFS/);
+    expect(failures).toMatch(/Generated-output drift marker:.*SYSCALLS/);
   });
 });

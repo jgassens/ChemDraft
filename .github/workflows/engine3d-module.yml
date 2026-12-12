@@ -453,6 +453,7 @@ jobs:
             grep -E '(\.o|\.obj|\.a|\.a\([^)]*\))$' _wasm/build-module.log | grep -v '^\[' || true
             echo 'glue: avogadro3d.js (Emscripten JavaScript loader for avogadro3d.wasm, initAvogadro3dModule)'
           } > "$out/link-map.txt"
+          (cd "$out" && sha256sum link-map.txt > link-map.txt.sha256)
           [ "$(wc -l < "$out/link-map.txt")" -gt 1 ] || echo '::warning::link-map.txt has no --trace lines.'
           python3 - "$out" <<'EOPY'
           import json, os, sys
@@ -486,7 +487,7 @@ jobs:
                   "link": link_line,
               },
               "exceptions": env.get("EXCEPTIONS") or None,
-              "sha256": {"avogadro3d.js": digest("avogadro3d.js"), "avogadro3d.wasm": digest("avogadro3d.wasm")},
+              "sha256": {"avogadro3d.js": digest("avogadro3d.js"), "avogadro3d.wasm": digest("avogadro3d.wasm"), "link-map.txt": digest("link-map.txt")},
               "reproducible": {"true": True, "false": False}.get(env.get("REPRODUCIBLE", "")),
               "runId": env["GITHUB_RUN_ID"],
           }

@@ -44,6 +44,11 @@ byte-identical to those from the earlier `wasm-build` run 48851834023.
 component. `avogadro3d.pins.test.ts` checks the hashes and records;
 `audit-avogadro3d-module.mjs` checks the link-map-to-license mapping.
 
+The audit checks properties and drift of the built module by behaviour; tampering is covered by wasm-pin and review.
+The `wasm-pin` rebuild from pinned inputs and the hashes in `src/pins.ts` prove the vendored bytes;
+`audit-avogadro3d-module.mjs` checks the built module's runtime properties and link-map-to-license mapping,
+while its CMake, workflow and generated-output text checks are drift hints rather than tamper checks.
+
 To replace the bytes, take both module files and `link-map.txt` from a green `wasm-build` run's
 `avogadro3d-wasm` artifact, update `PINNED_AVOGADRO3D_GLUE_SHA256` and
 `PINNED_AVOGADRO3D_WASM_SHA256` in `src/pins.ts`, and update this file's run id, hashes and sizes.
