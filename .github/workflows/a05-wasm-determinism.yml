@@ -1,18 +1,28 @@
 name: A-05 WebAssembly determinism experiment
 
-# Measurement, not a gate. Two CI runs of the same inputs produced different avogadro3d.wasm
-# (57e8d444... vs 059cd5b4..., same size, 20 bytes differing in one function's try/catch block
-# nesting) although the in-run "link twice" check of engine3d-module.yml passed. Suspects: parallel
-# wasm-opt (BINARYEN_CORES) and parallel emcc/LLVM work (EMCC_CORES).
+# Measurement, not a gate. Experiment v2. Two CI runs of the same inputs produced different
+# avogadro3d.wasm (57e8d444... vs 059cd5b4..., same size, 20 bytes differing in one function's
+# try/catch block nesting) although the in-run "link twice" check of engine3d-module.yml passed.
+# v1 (9 builds in one run) showed the two hashes at random with default settings, BINARYEN_CORES=1
+# and BINARYEN_CORES=1 EMCC_CORES=1 alike, and an identical JS glue: thread counts are not the cause.
 #
-# This job builds the whole module (avogadrolibs libraries and the module, from scratch, in a fresh
-# build directory and a fresh `docker run` each time) nine times:
-#   default           3 builds, no variable set
-#   cores1            3 builds, BINARYEN_CORES=1
-#   cores1-emcc1      3 builds, BINARYEN_CORES=1 and EMCC_CORES=1
-# and tabulates sha256 of avogadro3d.wasm and avogadro3d.js. Differing hashes do not fail the job;
-# a failing build does. The pins, image and source steps are copied from engine3d-module.yml's
-# wasm-build job; the build recipe is that job's, with the smoke test and the second link dropped.
+# v2 locates the build stage that makes the module non-deterministic. It builds the whole module
+# (avogadrolibs libraries and the module, from scratch, in a fresh build directory and a fresh
+# `docker run` each time) 8 times with default settings, and after each build records the sha256 of
+# every intermediate:
+#   - main.cpp.o and every other .o the module and avogadrolibs compile,
+#   - every .a archive, and the .o members extracted from each (llvm-ar x),
+#   - the wasm before every Binaryen tool run (wasm-opt, wasm-metadce, wasm-emscripten-finalize): the
+#     tools are wrapped inside the container to copy their input .wasm and command line before
+#     running the real binary,
+#   - every .wasm emcc keeps from the final link, which runs with EMCC_DEBUG=1 EMCC_DEBUG_SAVE=1
+#     (objects are compiled first, so the debug link only links),
+#   - the final avogadro3d.wasm and avogadro3d.js.
+# Phase 2 takes build 1's captured Binaryen inputs and replays ONLY the recorded wasm-opt (and
+# the other Binaryen) command on each, 6 times in fresh dirs and fresh containers, hashing each
+# output: if those differ, wasm-opt alone is non-deterministic on identical input.
+# Differing hashes do not fail the job; a failing build does. The pins, image and source steps are
+# copied from engine3d-module.yml's wasm-build job.
 
 on:
   push:
@@ -28,7 +38,7 @@ concurrency:
 jobs:
   determinism:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 330
     env:
       # The emsdk 4.0.7 image is Ubuntu 22.04, whose CMake (3.22) is older than the 3.24 that
       # upstream's tests/wasm project and vendor/cmake require: Kitware's release, checked by SHA-256.
@@ -111,17 +121,145 @@ jobs:
           # files under _wasm/ as CommonJS scripts.
           printf '{"type":"commonjs"}\n' > _wasm/package.json
 
-      # Nine builds. Each one starts from an empty _wasm/work (the same path inside the container
-      # every time, so the only difference between builds is the environment passed with -e), in its
-      # own `docker run`: Eigen install, avogadrolibs libraries, then the module. A failing build
-      # fails the step; differing hashes do not.
-      - name: Build the module nine times (emsdk image)
+      # Eight builds. Each one starts from an empty _wasm/work (the same path inside the container
+      # every time), in its own `docker run`: Eigen install, avogadrolibs libraries, then the module,
+      # with the Binaryen tools wrapped to record their inputs and the final link run under
+      # EMCC_DEBUG. A failing build fails the step; differing hashes do not.
+      - name: Build the module eight times and hash every stage (emsdk image)
         id: build
         env:
           IMAGE: ${{ steps.image.outputs.ref }}
         run: |
           set -euo pipefail
-          script=$(cat <<'EOS'
+          mkdir -p _wasm/tools
+
+          # Stands in for each Binaryen tool: records the command line (input .wasm files and the
+          # -o output replaced by @IN<n>@ and @OUT@) and a copy of every input .wasm, then runs the
+          # real tool, which the container script renamed to <tool>.real.
+          cat > _wasm/tools/binaryen-wrapper.sh <<'WRAP'
+          #!/bin/bash
+          set -u
+          tool=${0##*/}
+          cap=/src/_wasm/work/wasmcap
+          mkdir -p "$cap"
+          n=$(find "$cap" -maxdepth 1 -name '*.argv' | wc -l)
+          id=$(printf '%02d-%s' "$((n + 1))" "$tool")
+          rec=()
+          next_out=0
+          j=0
+          for a in "$@"; do
+            if [ "$next_out" = 1 ]; then
+              rec+=("@OUT@")
+              next_out=0
+            elif [ "$a" = -o ] || [ "$a" = --output ]; then
+              rec+=("$a")
+              next_out=1
+            elif [ -f "$a" ] && [ "$(head -c 4 -- "$a" 2>/dev/null | tr -d '\0')" = asm ]; then
+              j=$((j + 1))
+              cp -p -- "$a" "$cap/$id.in$j.wasm"
+              rec+=("@IN${j}@")
+            else
+              rec+=("$a")
+            fi
+          done
+          if [ "$j" -gt 0 ]; then
+            printf '%s\0' "${rec[@]}" > "$cap/$id.argv"
+            { printf 'cwd=%s\n' "$PWD"; printf '%q ' "$0" "$@"; printf '\n'; } > "$cap/$id.cmdline.txt"
+          fi
+          exec "$0.real" "$@"
+          WRAP
+          chmod +x _wasm/tools/binaryen-wrapper.sh
+
+          # Runs inside the container after the build: appends "build<TAB>stage<TAB>name<TAB>sha256"
+          # rows to <work dir>/records.tsv. Name "-" marks a row for the per-build table; any other
+          # name is a per-file detail row.
+          cat > _wasm/tools/hash-stages.sh <<'HASH'
+          #!/bin/bash
+          set -euo pipefail
+          W=$1
+          build=$2
+          rec=$W/records.tsv
+          : > "$rec"
+          sum() { sha256sum "$1" | cut -d' ' -f1; }
+          agg() { LC_ALL=C sort "$1" | sha256sum | cut -d' ' -f1; }
+          add() { printf '%s\t%s\t%s\t%s\n' "$build" "$1" "$2" "$3" >> "$rec"; }
+          AR=$(command -v llvm-ar || command -v emar)
+          echo "archiver: $AR"
+
+          list_objs() {
+            (cd "$1" && find . -name '*.o' -type f -not -path '*/CMakeScratch/*' -not -path '*/CMakeTmp/*' \
+              | sed 's#^\./##' | LC_ALL=C sort)
+          }
+          # hash_objs <detail stage> <aggregate stage> <dir>
+          hash_objs() {
+            local all f s
+            all=$(mktemp)
+            while IFS= read -r f; do
+              [ -n "$f" ] || continue
+              s=$(sum "$3/$f")
+              add "$1" "$f" "$s"
+              printf '%s %s\n' "$f" "$s" >> "$all"
+            done < <(list_objs "$3")
+            add "$2" - "$(agg "$all")"
+            rm -f "$all"
+          }
+
+          main=$(find "$W/build-module" -name 'main.cpp.o' -type f | LC_ALL=C sort | sed -n 1p)
+          if [ -n "$main" ]; then add main.cpp.o - "$(sum "$main")"; else add main.cpp.o - missing; fi
+          hash_objs modobj mod-objs "$W/build-module"
+          hash_objs obj avo-objs "$W/build-avo"
+
+          all_ar=$(mktemp)
+          all_mem=$(mktemp)
+          arlist=$(cd "$W" && find build-avo build-module -name '*.a' -type f | LC_ALL=C sort)
+          while IFS= read -r a; do
+            [ -n "$a" ] || continue
+            base=${a##*/}
+            s=$(sum "$W/$a")
+            add ar "$a" "$s"
+            printf '%s %s\n' "$a" "$s" >> "$all_ar"
+            d=$(mktemp -d)
+            (cd "$d" && "$AR" x "$W/$a")
+            memagg=$(mktemp)
+            while IFS= read -r m; do
+              [ -n "$m" ] || continue
+              ms=$(sum "$d/$m")
+              add member "$a:$m" "$ms"
+              printf '%s:%s %s\n' "$a" "$m" "$ms" >> "$memagg"
+              printf '%s:%s %s\n' "$a" "$m" "$ms" >> "$all_mem"
+            done < <(cd "$d" && find . -type f | sed 's#^\./##' | LC_ALL=C sort)
+            case "$base" in
+              *Calc*|*Core*)
+                add "ar:$base" - "$s"
+                add "mem:$base" - "$(agg "$memagg")"
+                ;;
+            esac
+            rm -rf "$d" "$memagg"
+          done <<< "$arlist"
+          add ar-all - "$(agg "$all_ar")"
+          add mem-all - "$(agg "$all_mem")"
+          rm -f "$all_ar" "$all_mem"
+
+          # The Binaryen tools' inputs (the wasm before each tool ran) and their command lines.
+          for f in "$W"/wasmcap/*.wasm "$W"/wasmcap/*.argv; do
+            [ -e "$f" ] || continue
+            n=${f##*/}
+            add "cap:$n" - "$(sum "$f")"
+          done
+          # Every .wasm emcc kept from the debug link.
+          while IFS= read -r f; do
+            [ -n "$f" ] || continue
+            add "dbg:$f" - "$(sum "$W/$f")"
+          done < <(cd "$W" && find dbgtmp emcc-temp -type f -name '*.wasm' 2>/dev/null | LC_ALL=C sort)
+
+          add final-wasm - "$(sum "$W/build-module/avogadro3d.wasm")"
+          add final-js - "$(sum "$W/build-module/avogadro3d.js")"
+          HASH
+          chmod +x _wasm/tools/hash-stages.sh
+
+          cat > _wasm/tools/container-build.sh <<'EOS'
+          #!/bin/bash
+          set -euo pipefail
           trap 'chown -R "$HOST_UID:$HOST_GID" /src/_wasm' EXIT
           # The checkouts under /src belong to the runner user; let git read them (avogadrolibs'
           # version comes from its HEAD commit) instead of refusing them as unsafe.
@@ -131,7 +269,7 @@ jobs:
             apt-get -qq update
             DEBIAN_FRONTEND=noninteractive apt-get -qq install -y --no-install-recommends ninja-build >/dev/null
           fi
-          echo "BINARYEN_CORES=${BINARYEN_CORES-<unset>} EMCC_CORES=${EMCC_CORES-<unset>}"
+          echo "BUILD_ID=$BUILD_ID BINARYEN_CORES=${BINARYEN_CORES-<unset>} EMCC_CORES=${EMCC_CORES-<unset>}"
           cmake --version | sed -n 1p
           ninja --version
           emcc --version | sed -n 1p
@@ -140,6 +278,22 @@ jobs:
           EIGEN=$W/eigen
           STAGE=$W/stage
           mkdir -p "$W"
+
+          # Wrap the Binaryen tools emcc runs, so that each run's input wasm and command line is kept.
+          BR=$(em-config BINARYEN_ROOT 2>/dev/null || true)
+          if [ -n "$BR" ] && [ -d "$BR/bin" ]; then BIN=$BR/bin; else BIN=/emsdk/upstream/bin; fi
+          echo "Binaryen tools in $BIN"
+          test -x "$BIN/wasm-opt"
+          for t in wasm-opt wasm-metadce wasm-emscripten-finalize; do
+            if [ -f "$BIN/$t" ] && [ ! -e "$BIN/$t.real" ]; then
+              mv "$BIN/$t" "$BIN/$t.real"
+              install -m 0755 /src/_wasm/tools/binaryen-wrapper.sh "$BIN/$t"
+              echo "wrapped $BIN/$t"
+            fi
+          done
+          "$BIN/wasm-opt" --version
+          rm -rf "$W/wasmcap"
+
           cmake -S "_wasm/eigen-$PINNED_EIGEN_VERSION" -B "$W/eigen-build" -DCMAKE_INSTALL_PREFIX="$EIGEN" \
             -DEIGEN_BUILD_TESTING=OFF -DEIGEN_BUILD_BLAS=OFF -DEIGEN_BUILD_LAPACK=OFF \
             -DEIGEN_BUILD_DEMOS=OFF -DEIGEN_BUILD_DOC=OFF -DEIGEN_BUILD_PKGCONFIG=OFF
@@ -156,91 +310,303 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$STAGE;$EIGEN" "-DCMAKE_FIND_ROOT_PATH=$STAGE;$EIGEN" \
             "-DCHEMDRAFT_AVOGADRO3D_AVOGADRO_COMMIT=$PINNED_AVOGADROLIBS_COMMIT" \
             -DCMAKE_EXE_LINKER_FLAGS=-Wl,--trace
-          cmake --build "$W/build-module"
+
+          # Compile the module's objects first, without EMCC_DEBUG, so that the debug run below is
+          # only the final link.
+          objs=$(ninja -C "$W/build-module" -t targets all | sed -n 's/^\(.*\.o\): .*/\1/p')
+          if [ -n "$objs" ]; then
+            # shellcheck disable=SC2086
+            ninja -C "$W/build-module" $objs
+          else
+            echo "::warning::No object targets found in the module build; the debug link also compiles."
+          fi
+
+          # The final link, with emcc keeping its temporaries and logging every command it runs.
+          mkdir -p "$W/dbgtmp"
+          if ! EMCC_DEBUG=1 EMCC_DEBUG_SAVE=1 EMCC_TEMP_DIR="$W/dbgtmp" TMPDIR="$W/dbgtmp" \
+              cmake --build "$W/build-module" > "$W/emcc-debug.log" 2>&1; then
+            tail -n 300 "$W/emcc-debug.log"
+            exit 1
+          fi
+          mkdir -p "$W/emcc-temp"
+          if [ -d /tmp/emscripten_temp ]; then cp -a /tmp/emscripten_temp "$W/emcc-temp/tmp-emscripten_temp"; fi
+          ls -l "$W/build-module/avogadro3d.wasm" "$W/build-module/avogadro3d.js"
+          if [ -z "$(ls "$W"/wasmcap/*.argv 2>/dev/null)" ]; then
+            echo "::warning::The Binaryen wrapper recorded no run: BINARYEN_ROOT ($BR) is not the directory that was wrapped."
+          fi
+          bash /src/_wasm/tools/hash-stages.sh "$W" "$BUILD_ID"
           EOS
-          )
 
           out=_wasm/determinism
           rm -rf "$out"
           mkdir -p "$out/wasm"
-          printf 'setting\trun\twasm_sha256\tjs_sha256\n' > "$out/results.tsv"
+          : > "$out/records.tsv"
 
           run_build() {
-            local setting=$1 run=$2
-            shift 2
-            echo "::group::Build $setting run $run"
+            local run=$1
+            echo "::group::Build $run of 8"
             rm -rf _wasm/work
             mkdir -p _wasm/work
             docker run --rm -v "$GITHUB_WORKSPACE:/src" -w /src \
-              -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
+              -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" -e BUILD_ID="$run" \
               -e PINNED_EIGEN_VERSION -e PINNED_AVOGADROLIBS_COMMIT -e LIBRARY_FLAGS \
-              "$@" \
-              "$IMAGE" bash -euo pipefail -c "$script"
+              "$IMAGE" bash /src/_wasm/tools/container-build.sh
             local built=_wasm/work/build-module
-            ls -l "$built/avogadro3d.js" "$built/avogadro3d.wasm"
             local wasm js
             wasm=$(sha256sum "$built/avogadro3d.wasm" | cut -d' ' -f1)
             js=$(sha256sum "$built/avogadro3d.js" | cut -d' ' -f1)
-            cp "$built/avogadro3d.wasm" "$out/wasm/avogadro3d-$setting-run$run.wasm"
-            printf '%s\t%s\t%s\t%s\n' "$setting" "$run" "$wasm" "$js" >> "$out/results.tsv"
-            echo "$setting run $run: wasm $wasm, js $js"
+            cp "$built/avogadro3d.wasm" "$out/wasm/avogadro3d-build$run.wasm"
+            cat _wasm/work/records.tsv >> "$out/records.tsv"
+            local bdir="$out/build$run"
+            mkdir -p "$bdir"
+            # The Binaryen command lines emcc logged under EMCC_DEBUG.
+            grep -a -o -E '[^ ]*/wasm-(opt|metadce|emscripten-finalize) .*' _wasm/work/emcc-debug.log \
+              > "$bdir/wasm-opt-commands.txt" || true
+            echo "Binaryen commands in the EMCC_DEBUG log of build $run:"
+            cut -c1-2000 "$bdir/wasm-opt-commands.txt"
+            if [ -d _wasm/work/wasmcap ]; then
+              echo "Binaryen runs the wrapper recorded in build $run:"
+              cat _wasm/work/wasmcap/*.cmdline.txt | cut -c1-2000
+            fi
+            if [ "$run" -le 2 ]; then
+              cp _wasm/work/emcc-debug.log "$bdir/emcc-debug.log"
+              if [ -d _wasm/work/wasmcap ]; then cp -a _wasm/work/wasmcap "$bdir/wasmcap"; fi
+              mkdir -p "$bdir/debug-wasm"
+              (cd _wasm/work && find dbgtmp emcc-temp -type f -name '*.wasm' \
+                -exec cp --parents -t "$GITHUB_WORKSPACE/$bdir/debug-wasm" {} +) 2>/dev/null || true
+            fi
+            echo "build $run: wasm $wasm, js $js"
             rm -rf _wasm/work
             echo "::endgroup::"
           }
 
-          for run in 1 2 3; do
-            run_build default "$run"
-          done
-          for run in 1 2 3; do
-            run_build cores1 "$run" -e BINARYEN_CORES=1
-          done
-          for run in 1 2 3; do
-            run_build cores1-emcc1 "$run" -e BINARYEN_CORES=1 -e EMCC_CORES=1
+          for run in 1 2 3 4 5 6 7 8; do
+            run_build "$run"
           done
 
-      - name: Print the hash table
+      # Phase 2: build 1's captured Binaryen inputs, each run through ONLY its recorded command,
+      # six times, every time in a fresh container and fresh directory.
+      - name: Replay the recorded wasm-opt command on build 1's pre-optimization wasm
+        id: replay
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        env:
+          IMAGE: ${{ steps.image.outputs.ref }}
+        run: |
+          set -uo pipefail
+          out=_wasm/determinism
+          cap=$out/build1/wasmcap
+          : > "$out/replay.tsv"
+          if ! ls "$cap"/*.argv >/dev/null 2>&1; then
+            echo "Build 1 recorded no Binaryen run; nothing to replay."
+            exit 0
+          fi
+          rm -rf _wasm/replay
+          mkdir -p _wasm/replay
+          cat > _wasm/tools/container-replay.sh <<'EOS'
+          #!/bin/bash
+          set -uo pipefail
+          trap 'chown -R "$HOST_UID:$HOST_GID" /src/_wasm' EXIT
+          BR=$(em-config BINARYEN_ROOT 2>/dev/null || true)
+          if [ -n "$BR" ] && [ -d "$BR/bin" ]; then BIN=$BR/bin; else BIN=/emsdk/upstream/bin; fi
+          CAP=/src/_wasm/determinism/build1/wasmcap
+          R=/src/_wasm/replay/run$REPLAY_RUN
+          mkdir -p "$R"
+          : > "$R/replay.tsv"
+          for argvf in "$CAP"/*.argv; do
+            id=$(basename "$argvf" .argv)
+            tool=${id#*-}
+            d=$R/$id
+            mkdir -p "$d"
+            mapfile -d '' -t args < "$argvf"
+            for i in "${!args[@]}"; do
+              case ${args[$i]} in
+                @OUT@) args[$i]=$d/out.wasm ;;
+                @IN[0-9]*@)
+                  n=${args[$i]#@IN}
+                  n=${n%@}
+                  args[$i]=$CAP/$id.in$n.wasm
+                  ;;
+              esac
+            done
+            exe=$BIN/$tool
+            if [ -x "$exe.real" ]; then exe=$exe.real; fi
+            if (cd "$d" && "$exe" "${args[@]}") > "$d/log.txt" 2>&1; then
+              status=ok
+            else
+              status=failed
+            fi
+            if [ -f "$d/out.wasm" ]; then
+              sha=$(sha256sum "$d/out.wasm" | cut -d' ' -f1)
+            else
+              sha=no-output
+            fi
+            [ "$status" = ok ] || sha="$status:$sha"
+            printf '%s\t%s\t%s\n' "$id" "$REPLAY_RUN" "$sha" >> "$R/replay.tsv"
+            echo "replay $REPLAY_RUN $id: $sha"
+          done
+          EOS
+          for i in 1 2 3 4 5 6; do
+            echo "::group::wasm-opt-only replay $i of 6"
+            docker run --rm -v "$GITHUB_WORKSPACE:/src" -w /src \
+              -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" -e REPLAY_RUN="$i" \
+              "$IMAGE" bash /src/_wasm/tools/container-replay.sh || echo "::warning::Replay run $i failed."
+            echo "::endgroup::"
+          done
+          cat _wasm/replay/run*/replay.tsv > "$out/replay.tsv" 2>/dev/null || true
+          dest="$GITHUB_WORKSPACE/$out"
+          (cd _wasm && find replay -name log.txt -exec cp --parents -t "$dest" {} +) 2>/dev/null || true
+
+      - name: Print the per-stage hash table
         if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
           out=_wasm/determinism
-          if [ ! -f "$out/results.tsv" ]; then
-            echo 'No results: the build step did not start.'
+          if [ ! -s "$out/records.tsv" ]; then
+            echo 'No results: the build step produced no records.'
             exit 0
           fi
-          builds=$(($(wc -l < "$out/results.tsv") - 1))
-          {
-            echo "Builds completed: $builds of 9"
-            echo
-            column -t -s "$(printf '\t')" "$out/results.tsv"
-            echo
-            for setting in default cores1 cores1-emcc1; do
-              wasm=$(awk -F'\t' -v s="$setting" '$1 == s { print $3 }' "$out/results.tsv" | sort -u | wc -l)
-              js=$(awk -F'\t' -v s="$setting" '$1 == s { print $4 }' "$out/results.tsv" | sort -u | wc -l)
-              echo "$setting: $wasm distinct wasm hash(es), $js distinct js hash(es)"
-            done
-            echo "all settings: $(awk -F'\t' 'NR > 1 { print $3 }' "$out/results.tsv" | sort -u | wc -l) distinct wasm hash(es), $(awk -F'\t' 'NR > 1 { print $4 }' "$out/results.tsv" | sort -u | wc -l) distinct js hash(es)"
-          } > "$out/table.txt"
-          cat "$out/table.txt"
-          {
-            echo '## A-05 WebAssembly determinism'
-            echo
-            echo '| setting | run | wasm sha256 | js sha256 |'
-            echo '| --- | --- | --- | --- |'
-            awk -F'\t' 'NR > 1 { printf "| %s | %s | `%s` | `%s` |\n", $1, $2, $3, $4 }' "$out/results.tsv"
-            echo
-            echo '```'
-            sed -n '/distinct/p' "$out/table.txt"
-            echo '```'
-            echo "Builds completed: $builds of 9"
-          } >> "$GITHUB_STEP_SUMMARY"
+          python3 -I - "$out" 8 6 <<'PY'
+          import collections
+          import glob
+          import pathlib
+          import sys
 
-      - name: Upload the a05-wasm-determinism artifact
+          out = pathlib.Path(sys.argv[1])
+          expected = int(sys.argv[2])
+          nrep = int(sys.argv[3])
+
+
+          def tsv(path, cols):
+              rows = []
+              if path.exists():
+                  for line in path.read_text(errors="replace").splitlines():
+                      parts = line.split("\t")
+                      if len(parts) == cols:
+                          rows.append(parts)
+              return rows
+
+
+          order = []
+          stage_vals = collections.defaultdict(dict)
+          detail = collections.defaultdict(lambda: collections.defaultdict(dict))
+          builds = set()
+          for b, stage, name, sha in tsv(out / "records.tsv", 4):
+              if not b.isdigit():
+                  continue
+              b = int(b)
+              builds.add(b)
+              if name == "-":
+                  if stage not in stage_vals:
+                      order.append(stage)
+                  stage_vals[stage][b] = sha
+              else:
+                  detail[stage][name][b] = sha
+          builds = sorted(builds)
+
+
+          def nd(d):
+              return len(set(d.values()))
+
+
+          def short(h):
+              return h[:12]
+
+
+          common = [s for s in order if all(b in stage_vals[s] for b in builds)]
+          partial = [s for s in order if s not in common]
+
+          text = []
+          md = ["## A-05 WebAssembly determinism, v2: hash per stage per build", ""]
+          md.append(f"Builds completed: {len(builds)} of {expected}")
+          md.append("")
+          md.append("Hashes are shortened to 12 hex characters; the full hashes are in records.tsv.")
+          md.append("")
+          md.append("| stage | " + " | ".join(f"b{b}" for b in builds) + " | distinct |")
+          md.append("| --- |" + " --- |" * (len(builds) + 1))
+          for s in common:
+              cells = " | ".join(f"`{short(stage_vals[s][b])}`" for b in builds)
+              md.append(f"| `{s}` | {cells} | {nd(stage_vals[s])} |")
+              text.append(f"{s}: {nd(stage_vals[s])} distinct")
+          for s in partial:
+              text.append(f"{s}: {nd(stage_vals[s])} distinct (present in {len(stage_vals[s])} of {len(builds)} builds)")
+          if partial:
+              md.append("")
+              md.append(f"{len(partial)} stage(s) were not present in every build (their file names differ "
+                        "from build to build) and are left out of the table; see the lines below.")
+
+          text.append("")
+          for stage in ("modobj", "obj", "ar", "member"):
+              names = detail.get(stage)
+              if not names:
+                  continue
+              diff = {n: v for n, v in names.items() if nd(v) > 1}
+              text.append(f"{stage} (per file): {len(diff)} of {len(names)} differ across builds")
+              for n in sorted(diff)[:40]:
+                  text.append(f"  {n}: {nd(diff[n])} distinct")
+              if len(diff) > 40:
+                  text.append(f"  ... and {len(diff) - 40} more")
+
+          rep = collections.defaultdict(dict)
+          for i, run, sha in tsv(out / "replay.tsv", 3):
+              if run.isdigit():
+                  rep[i][int(run)] = sha
+          text.append("")
+          if rep:
+              md.append("")
+              md.append(f"### wasm-opt-only replay of build 1 ({nrep} runs, fresh containers)")
+              md.append("")
+              md.append("| recorded run | " + " | ".join(f"r{r}" for r in range(1, nrep + 1)) + " | distinct |")
+              md.append("| --- |" + " --- |" * (nrep + 1))
+              for i in sorted(rep):
+                  runs = [rep[i].get(r, "-") for r in range(1, nrep + 1)]
+                  md.append(f"| `{i}` | " + " | ".join(f"`{short(h)}`" for h in runs) + f" | {len(set(runs))} |")
+                  text.append(f"replay {i}: {len(set(runs))} distinct")
+                  for r, h in enumerate(runs, 1):
+                      text.append(f"  run {r}: {h}")
+          else:
+              text.append("replay: no results")
+
+          md.append("")
+          md.append("### Summary")
+          md.append("")
+          md.append("```")
+          md.extend(text)
+          md.append("```")
+
+          for title, pattern in (
+              ("Binaryen commands in build 1's EMCC_DEBUG log", "build1/wasm-opt-commands.txt"),
+              ("Binaryen runs the wrapper recorded in build 1", "build1/wasmcap/*.cmdline.txt"),
+          ):
+              files = sorted(glob.glob(str(out / pattern)))
+              lines = []
+              for f in files:
+                  lines.extend(pathlib.Path(f).read_text(errors="replace").splitlines())
+              md.append("")
+              md.append(f"### {title}")
+              md.append("")
+              md.append("```")
+              md.extend(line[:2000] for line in lines[:60])
+              md.append("```")
+
+          (out / "summary.md").write_text("\n".join(md) + "\n")
+          (out / "summary.txt").write_text("\n".join(text) + "\n")
+          print("\n".join(text))
+          PY
+          cat "$out/summary.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the a05-wasm-determinism-v2 artifact
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: a05-wasm-determinism
+          name: a05-wasm-determinism-v2
           path: |
+            _wasm/determinism/summary.md
+            _wasm/determinism/summary.txt
+            _wasm/determinism/records.tsv
+            _wasm/determinism/replay.tsv
+            _wasm/determinism/replay
             _wasm/determinism/wasm
-            _wasm/determinism/results.tsv
-            _wasm/determinism/table.txt
+            _wasm/determinism/build1
+            _wasm/determinism/build2
           if-no-files-found: ignore
