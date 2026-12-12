@@ -520,14 +520,6 @@
   "quote": "return options.deferRadicalDots ? inserted : placeRadicalDotsForMolecule(inserted, object.id).document;"
  },
  {
-  "id": "E4665",
-  "claim": "The 1,1-dimethylphenalene test checks only the bonds at the quaternary carbon and the invalid atom states, not the drawn aromatic carbons.",
-  "file": "apps/desktop/src/__tests__/benzeneFusion.test.ts",
-  "start": 630,
-  "end": 637,
-  "quote": "expect(result.fused!.bonds.filter(incident), `bond ${target.id}`).toEqual(before);"
- },
- {
   "id": "E4666",
   "claim": "The doc comment of normalizeFusedBenzeneRingBonds names the odd 1H-phenalene system as the one exception.",
   "file": "apps/desktop/src/documentWorkflow.ts",
@@ -542,5 +534,45 @@
   "start": 4415,
   "end": 4422,
   "quote": "Odd systems (a phenalene closure)"
+ },
+ {
+  "id": "E4668",
+  "claim": "New ring bonds are built only between atoms not yet bonded, so a closure never rebuilds or reorders an existing bond.",
+  "file": "apps/desktop/src/documentWorkflow.ts",
+  "start": 3716,
+  "end": 3721,
+  "quote": "if (fromAtomId === toAtomId || nativeBondExistsBetween(molecule, fromAtomId, toAtomId)) {"
+ },
+ {
+  "id": "E4669",
+  "claim": "Every atom a fusion adds is a neutral carbon.",
+  "file": "apps/desktop/src/documentWorkflow.ts",
+  "start": 3698,
+  "end": 3698,
+  "quote": "newAtoms.push({ id, element: \"C\", x: slot.vertex.x, y: slot.vertex.y, formalCharge: 0 } satisfies MoleculeAtom);"
+ },
+ {
+  "id": "E4670",
+  "claim": "The benzene template doubles ring bonds 2 and 4 when the shared bond brings a double bond, else 1, 3 and 5.",
+  "file": "apps/desktop/src/documentWorkflow.ts",
+  "start": 4201,
+  "end": 4206,
+  "quote": "return ringBondIndex === 1 || ringBondIndex === 3 || ringBondIndex === 5;"
+ },
+ {
+  "id": "E4671",
+  "claim": "For the benzene template the shared-bond flag is always a boolean, so one of the two double-bond patterns applies.",
+  "file": "apps/desktop/src/documentWorkflow.ts",
+  "start": 3706,
+  "end": 3708,
+  "quote": "const sharedBondContributesPi = templateId === \"benzene\""
+ },
+ {
+  "id": "E4672",
+  "claim": "An existing test commits a benzene ring through the amine nitrogen of 1,2-dimethylpiperidine, which goes through the heteroatom exit.",
+  "file": "apps/desktop/src/__tests__/benzeneFusion.test.ts",
+  "start": 582,
+  "end": 600,
+  "quote": "expect(await canonical(fused)).toBe((await canonicalOfSmiles(\"CC1CCCC2C=CC=CN12\")).smiles);"
  }
 ]
