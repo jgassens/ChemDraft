@@ -15,7 +15,13 @@ import * as workflow from "./documentWorkflow";
 import { buildDocumentSessionEnvelope, createDocumentSessionSource } from "./documentSession";
 import { setNativePromptProvider } from "./nativePrompt";
 import { dropMark, dropMolecule, electronMarkDropFixture } from "./testSupport/electronMarkDropFixture";
-import { mountSessionHost, sessionDriver, type SessionHost, type SessionPlatform } from "./testSupport/sessionDrivers";
+import {
+  HELD_GESTURE_UNDO_STATUS,
+  mountSessionHost,
+  sessionDriver,
+  type SessionHost,
+  type SessionPlatform
+} from "./testSupport/sessionDrivers";
 
 const native = vi.hoisted(() => ({ desktop: false, session: undefined as unknown }));
 vi.mock("@scena/react-ruler", () => ({ default: () => <canvas /> }));
@@ -193,7 +199,7 @@ function graphic(document: ChemDraftDocument): GraphicObject {
   return found;
 }
 
-async function beginRectangleResizeWithSelectAll(host: SessionHost) {
+async function beginRectangleResizeWithRefusedSelectAll(host: SessionHost) {
   host.separatePresses();
   const object = graphic(host.document());
   const handle = host.container.querySelector<HTMLElement>('[data-object-resize-corner="bottom-right"]');
@@ -204,8 +210,16 @@ async function beginRectangleResizeWithSelectAll(host: SessionHost) {
   const pointerId = 71;
   await host.pointer(handle!, "pointerdown", start, pointerId);
   expect(host.captures.owner(pointerId)).toBeDefined();
+  // Owner decision 2: Select All while the resize is held is refused and changes nothing, neither the
+  // selection nor the document.
+  const held = host.document();
+  const heldSelection = [...held.selection.objectIds];
+  expect(heldSelection).toEqual([object.id]);
+  expect(host.status()).not.toBe(HELD_GESTURE_UNDO_STATUS);
   await host.command("edit.selectAll");
-  expect(host.document().selection.objectIds).toHaveLength(host.document().pages[0]!.objects.length);
+  expect(host.status()).toBe(HELD_GESTURE_UNDO_STATUS);
+  expect(host.document()).toBe(held);
+  expect(host.document().selection.objectIds).toEqual(heldSelection);
   await host.pointerToOwner("pointermove", middle, pointerId);
   await host.flushFrames();
   await host.pointerToOwner("pointermove", end, pointerId);
@@ -334,22 +348,28 @@ describe.each(["macos", "windows"] as const)("cancel-normalizes-legacy-charge-ma
     });
   });
 
-  it("Select All during a held rectangle resize keeps the opened chemistry and history on Escape", async () => {
+  it("Select All during a held rectangle resize is refused, and Escape keeps the opened chemistry and history", async () => {
     await withOpenedFile(platform, { graphic: "rectangle", selection: "graphic" }, async (host, file) => {
       const before = await baseline(host, file);
-      const gesture = await beginRectangleResizeWithSelectAll(host);
+      const gesture = await beginRectangleResizeWithRefusedSelectAll(host);
       expect(chemistry(host.document(), file).formalCharges[file.oxygenId]).toBe(1);
       await host.key("Escape", { code: "Escape" });
       await host.flushFrames();
       expect(host.captures.owner(gesture.pointerId)).toBeUndefined();
       await expectCancelUnchanged(host, file, before);
+      // Once the resize is canceled, Select All runs and selects the whole page without touching the
+      // opened chemistry or history.
+      await host.command("edit.selectAll");
+      expect(host.status()).not.toBe(HELD_GESTURE_UNDO_STATUS);
+      expect(host.document().selection.objectIds).toHaveLength(host.document().pages[0]!.objects.length);
+      await expectSelectionGestureUnchanged(host, file, before);
     });
   });
 
-  it("release-commit, Undo, then deselect after Select All during a rectangle resize keeps the opened chemistry and history", async () => {
+  it("release-commit, Undo, Select All, then deselect after Select All is refused during a rectangle resize keeps the opened chemistry and history", async () => {
     await withOpenedFile(platform, { graphic: "rectangle", selection: "graphic" }, async (host, file) => {
       const opened = await baseline(host, file);
-      const gesture = await beginRectangleResizeWithSelectAll(host);
+      const gesture = await beginRectangleResizeWithRefusedSelectAll(host);
       expect(chemistry(host.document(), file).formalCharges[file.oxygenId]).toBe(1);
       await host.pointerToOwner("pointerup", gesture.end, gesture.pointerId);
       await host.flushFrames();
@@ -360,6 +380,12 @@ describe.each(["macos", "windows"] as const)("cancel-normalizes-legacy-charge-ma
       expect(host.document()).toBe(opened.document);
       const before = await baseline(host, file);
       expect(before.chemistry).toEqual(opened.chemistry);
+      // Select All, refused during the hold, runs once the resize is released and undone, and changes only
+      // the selection.
+      await host.command("edit.selectAll");
+      expect(host.status()).not.toBe(HELD_GESTURE_UNDO_STATUS);
+      expect(host.document().selection.objectIds).toHaveLength(host.document().pages[0]!.objects.length);
+      await expectSelectionGestureUnchanged(host, file, before);
       await pressAndRelease(host, host.page(), { x: 740, y: 570 }, 72, before, file);
       expect(host.document().selection.objectIds).toEqual([]);
       await expectSelectionGestureUnchanged(host, file, before);
