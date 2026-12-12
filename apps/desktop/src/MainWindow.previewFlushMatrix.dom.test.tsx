@@ -21,8 +21,10 @@ import { activateDocumentTabCommandId, drawnStructureSettingsTemplateExportComma
   objectCustomColorCommandId, selectionNudgeCommandId } from "./commands";
 import { createDocumentFileSave } from "./documentFileFormats";
 import { createDocumentSessionSource, DOCUMENT_SESSION_SAVE_DEBOUNCE_MS, type DocumentSessionEnvelope } from "./documentSession";
-import { CHEMDRAFT_SELECTION_CLIPBOARD_TYPE, copyAsScopedDocument, createNativeSingleBondMolecule, createPhase4Document,
-  createSelectionClipboardPayload, exportPhase4Svg, selectDocumentObjects, serializeSelectionClipboardPayload } from "./documentWorkflow";
+import { CHEMDRAFT_SELECTION_CLIPBOARD_TYPE, clearNativeArrowStyleDefaults, copyAsScopedDocument, createNativeSingleBondMolecule,
+  createPhase4Document, createSelectionClipboardPayload, exportPhase4Svg, insertNativeArtGraphicObject, insertNativeBracket,
+  selectDocumentObjects, serializeSelectionClipboardPayload } from "./documentWorkflow";
+import { toggleBracketRepeatUnit } from "./bracketCommands";
 import { setNativePromptProvider } from "./nativePrompt";
 import { RUNTIME_BUILD_STATUS_FILE } from "./runtimeBuildStatus";
 import { selectionClipboardImageItems } from "./selectionClipboard";
@@ -37,6 +39,7 @@ const SAVE_PATH = "/tmp/matrix.chemdraft";
 const SAVED = "Saved matrix.chemdraft";
 const QUIT_PROMPT = "Save changes before quitting?";
 const HELD_REFUSAL = "Finish or cancel the current drag first";
+const ARROW_DEFAULTS_KEY = "chemdraft.arrowStyleDefaults.v1";
 
 const native = vi.hoisted(() => ({
   saveSession: vi.fn<(value: DocumentSessionEnvelope, options?: { strict?: boolean }) => Promise<void>>(),
@@ -210,9 +213,9 @@ function heldDriver(id: string, driverId: string): Source {
   };
 }
 
-// One pointer gesture at a time (owner ruling 2026-12-12, R-HD-03a round 4): while a pointer holds a gesture that
-// previews, a press from another pointer is refused with the #674 message and starts nothing; a held press that has
-// shown nothing yet (a resting palm) is ended by the other pointer's press, which then proceeds.
+// One pointer gesture at a time (owner ruling 2026-12-12, R-HD-03a): while a pointer holds a canvas gesture (and
+// still has its capture), a press from another pointer is refused with the #674 message and starts nothing, whether
+// the held gesture previews yet or not (round 5 drops round 4's palm rule, which ended an idle held press).
 
 type SecondPress = "the same rotate handle" | "a resize corner" | "a second Bond press";
 
@@ -298,14 +301,15 @@ function secondPressRefused(second: SecondPress): Source {
 }
 
 /**
- * The palm rule: pointer 1 rests on the rotate handle and shows nothing; pointer 2 presses a resize corner. The idle
- * press ends (nothing written, no Undo step), the resize proceeds and previews, and pointer 1's later moves and
- * release do nothing.
+ * The plain rule (R-HD-03a round 5 drops round 4's palm rule): pointer 1 rests on the rotate handle and shows
+ * nothing; pointer 2 presses a resize corner. Pointer 1 still holds a canvas gesture, so pointer 2's press is
+ * refused with the #674 message and its moves and release do nothing; pointer 1's press is not ended, and its
+ * drag then rotates and previews as usual.
  */
 function idlePressThenSecond(): Source {
   const rotate = sessionDriver("rotate-molecule");
   return {
-    id: "an idle press on pointer 1, ended by pointer 2's resize, which proceeds",
+    id: "an idle press on pointer 1 refuses pointer 2's resize, then rotates",
     tool: rotate.tool, previews: true, copyRefusedWhileHeld: true, returnsToStart: true,
     document: () => rotate.document(),
     async begin(host) {
@@ -316,35 +320,34 @@ function idlePressThenSecond(): Source {
       expect(host.captures.owner(1), "the idle press holds its pointer").toBeDefined();
       expect(host.document(), "an idle press shows nothing").toBe(base);
       const press = await pressCorner(host, 2);
-      expect(host.status()).not.toBe(HELD_REFUSAL);
-      expect(host.captures.owner(1), "the idle press ended").toBeUndefined();
-      const end = await dragBy(host, press, 2);
-      expect(same(host.document(), base), "pointer 2's resize previews").toBe(false);
-      const resized = host.document();
-      await host.pointerToOwner("pointermove", { x: palm.x + 30, y: palm.y + 30 }, 1);
-      await host.flushFrames();
-      expect(host.document(), "the ended press's moves do nothing").toBe(resized);
-      expect(host.canUndo(), "ending the idle press wrote no Undo step").toBe(couldUndo);
-      const releasePalm = async () => {
-        await host.pointerToOwner("pointerup", { x: palm.x + 30, y: palm.y + 30 }, 1);
+      expect(host.status(), "one gesture at a time: refused").toBe(HELD_REFUSAL);
+      expect(host.captures.owner(1), "the idle press is not ended").toBeDefined();
+      expect(host.captures.owner(2), "the refused press captures nothing").toBeUndefined();
+      const refusedEnd = await dragBy(host, press, 2);
+      expect(host.document(), "the refused press's moves do nothing").toBe(base);
+      const end = await dragBy(host, palm, 1);
+      expect(same(host.document(), base), "pointer 1's rotate previews").toBe(false);
+      expect(host.canUndo(), "nothing recorded while held").toBe(couldUndo);
+      const releaseSecond = async () => {
+        await host.pointerToOwner("pointerup", refusedEnd, 2);
         await host.flushFrames();
       };
       return {
         base,
         async release() {
-          await host.pointerToOwner("pointerup", end, 2);
+          const rotated = host.document();
+          await releaseSecond();
+          expect(host.document(), "the refused press's release does nothing").toBe(rotated);
+          await host.pointerToOwner("pointerup", end, 1);
           await host.flushFrames();
-          const released = host.document();
-          await releasePalm();
-          expect(host.document(), "the ended press's release does nothing").toBe(released);
         },
-        async escape() { await escape(host); await releasePalm(); },
+        async escape() { await escape(host); await releaseSecond(); },
         async returnToStart() {
-          await host.pointerToOwner("pointermove", press, 2);
+          await host.pointerToOwner("pointermove", palm, 1);
           await host.flushFrames();
-          await host.pointerToOwner("pointerup", press, 2);
+          await host.pointerToOwner("pointerup", palm, 1);
           await host.flushFrames();
-          await releasePalm();
+          await releaseSecond();
         }
       };
     }
@@ -1066,7 +1069,7 @@ describe("(e) an open table-cell draft during a hover preview", () => {
   for (const reader of FLUSH_READERS) {
     it(`${reader} flushes the draft as it does with no preview, and never the hover`, async () => {
       const outcome = async (hover: boolean) => {
-        let result: { pages: ChemDraftDocument["pages"]; dirty: boolean; dirtyAfter: boolean } | undefined;
+        let result: { pages: ChemDraftDocument["pages"] } | undefined;
         await withMatrixHost(fixture(tableDocument, "tool.select", false), "macos", async host => {
           await typeTableCell(host, "Hello");
           const typed = host.document();
@@ -1075,13 +1078,12 @@ describe("(e) an open table-cell draft during a hover preview", () => {
             expect(same(host.document(), typed), "the hover previews").toBe(false);
           }
           const flushed = await flushThrough(host, reader);
-          // The hover then ends where it began: the flag is what it would be with no hover at all. (A committed
-          // quit freezes the window; nothing ends after it.)
+          // The hover then ends where it began. (A committed quit freezes the window; nothing ends after it.)
           if (reader !== "committed quit") {
             if (hover) await palette(PALETTE_COMMAND_CANCEL_EVENT, "palette.preview.cancel");
             expect(same(host.document(), typed)).toBe(true);
           }
-          result = { ...flushed, dirtyAfter: host.dirty() };
+          result = { pages: flushed.pages };
         });
         return result!;
       };
@@ -1091,8 +1093,466 @@ describe("(e) an open table-cell draft during a hover preview", () => {
       expect(cellText(hovered.pages), "the draft is flushed during the hover too").toBe("Hello");
       expect(hovered.pages).toEqual(plain.pages);
       expect(tableStyleOf(hovered.pages), "the hover color is not flushed").toEqual(tableStyleOf(plain.pages));
-      expect(hovered.dirty).toBe(plain.dirty);
-      expect(hovered.dirtyAfter).toBe(plain.dirtyAfter);
+      // Round 4 also pinned the unsaved flag here (hovered equal to plain, during and after the hover). Round 5
+      // returns the dirty rule to its round-3 form, which reads no private draft: how a hover over an open draft
+      // sets the flag is ledgered for 1.3, so the flag is not compared (R-HD-03a round 5, decision-maker ruling).
     });
   }
+});
+
+// ── R-HD-03a round 5: the review findings of round 4, each with its regression ────────────────────────
+
+/** The rotate driver's molecule, held by pointer 1 and then stranded: its capture ends with no lostpointercapture. */
+async function strandedRotate(host: SessionHost) {
+  await rotateDriver.prepare?.(host);
+  const base = host.document();
+  const first = await rotateDriver.begin(host, { pointerId: 1 });
+  expect(same(host.document(), base), "the rotate previews").toBe(false);
+  const owner = host.captures.owner(1);
+  expect(owner).toBeDefined();
+  owner!.releasePointerCapture(1);
+  return { base, first };
+}
+/** The rotate driver's molecule (selected) beside an unselected arrow graphic. */
+function moleculeAndArrow(): ChemDraftDocument {
+  const molecule = rotateDriver.document();
+  const withArrow = insertNativeArtGraphicObject(molecule, { x: 520, y: 420 }, "tool.art.arrow");
+  return selectDocumentObjects(withArrow, withArrow.pages[0]!.id, [...molecule.selection.objectIds]);
+}
+const moleculeOf = (document: ChemDraftDocument) => document.pages[0]!.objects.find(object => object.type === "molecule") as MoleculeObject;
+
+describe.each(["macos", "windows"] as const)("round 5 group 1: the plain one-gesture rule (%s)", platform => {
+  it("an idle held press refuses a second pointer on the same rotate handle: no Z rotation entry opens", () =>
+    withMatrixHost(fixture(rotateDriver.document, rotateDriver.tool), platform, async host => {
+      await rotateDriver.prepare?.(host);
+      const base = host.document();
+      const palm = await pressIdleRotate(host, 1);
+      const handle = host.container.querySelector('[data-selection-rotate-handle="true"]')!;
+      // Within the double-press window: had pointer 1's press been ended, this would have opened the Z entry.
+      await host.pointer(handle, "pointerdown", palm, 2);
+      expect(host.status()).toBe(HELD_REFUSAL);
+      expect(host.container.querySelector('[aria-label="Z rotation degrees"]'), "no Z rotation entry").toBeNull();
+      expect(host.captures.owner(2)).toBeUndefined();
+      await host.pointerToOwner("pointerup", palm, 2);
+      const end = await dragBy(host, palm, 1);
+      expect(same(host.document(), base), "pointer 1's rotate still runs").toBe(false);
+      await host.pointerToOwner("pointerup", end, 1);
+      await host.flushFrames();
+      await host.command("edit.undo");
+      expect(same(host.document(), base), "one Undo step: pointer 1's rotate").toBe(true);
+    }));
+
+  it("a hover during an idle held press shows nothing, and a second pointer's press is still refused", () =>
+    withMatrixHost(fixture(rotateDriver.document, rotateDriver.tool, false), platform, async host => {
+      await rotateDriver.prepare?.(host);
+      const base = host.document();
+      const palm = await pressIdleRotate(host, 1);
+      await palette(PALETTE_COMMAND_PREVIEW_EVENT, moleculeStructureBondColorCommandId("#0000ff"));
+      expect(host.document(), "the hover shows nothing while a gesture is held").toBe(base);
+      await pressCorner(host, 2);
+      expect(host.status()).toBe(HELD_REFUSAL);
+      expect(host.document()).toBe(base);
+      await host.pointerToOwner("pointerup", palm, 1);
+      await host.flushFrames();
+      expect(same(host.document(), base)).toBe(true);
+      expect(host.canUndo()).toBe(false);
+    }));
+});
+
+describe.each(["macos", "windows"] as const)("round 5 group 2a: a stranded hold ends before the next press is judged (%s)", platform => {
+  it("Sol: the same pointer id presses a resize handle after its rotate was stranded; the resize starts from the base", () =>
+    withMatrixHost(fixture(rotateDriver.document, rotateDriver.tool), platform, async host => {
+      const { base, first } = await strandedRotate(host);
+      const press = await pressCorner(host, 1);
+      expect(host.status()).not.toBe(HELD_REFUSAL);
+      expect(same(host.document(), base), "the stranded rotate ended, restoring its start").toBe(true);
+      expect(host.canUndo(), "ending it wrote no Undo step").toBe(false);
+      const end = await dragBy(host, press, 1);
+      expect(same(host.document(), base), "the resize previews").toBe(false);
+      expect(moleculeOf(host.document()).transform?.rotationDegrees ?? 0, "no rotation under the resize").toBe(0);
+      expect(await saveNow(host), "the file is the base while the resize previews").toEqual(asSaved(base));
+      await host.pointerToOwner("pointerup", end, 1);
+      await host.flushFrames();
+      await host.command("edit.undo");
+      expect(same(host.document(), base), "one Undo step: the resize").toBe(true);
+      expect(host.canUndo()).toBe(false);
+      expect(first.pointerId).toBe(1);
+    }));
+
+  it("Astra: the same pointer id presses the rotate handle again; the earlier rotation is gone and Save writes the base", () =>
+    withMatrixHost(fixture(rotateDriver.document, rotateDriver.tool), platform, async host => {
+      const { base } = await strandedRotate(host);
+      const handle = host.container.querySelector('[data-selection-rotate-handle="true"]')!;
+      const molecule = moleculeOf(base);
+      const point = { x: molecule.x + molecule.width / 2, y: molecule.y - 30 };
+      host.separatePresses();
+      await host.pointer(handle, "pointerdown", point, 1);
+      expect(same(host.document(), base), "the stranded rotate ended").toBe(true);
+      await host.pointerToOwner("pointerup", point, 1);
+      await host.flushFrames();
+      expect(same(host.document(), base)).toBe(true);
+      expect(await saveNow(host)).toEqual(asSaved(base));
+      expect(host.dirty()).toBe(false);
+      expect(host.canUndo(), "no Undo entry").toBe(false);
+    }));
+
+  it.each([1, 2])("Astra: pointer %i presses another graphic after a stranded rotate; its handler never reinstalls the rotation", pointerId =>
+    withMatrixHost(fixture(moleculeAndArrow, rotateDriver.tool), platform, async host => {
+      const { base } = await strandedRotate(host);
+      // Releasing Shift re-renders with the stranded preview (the handler's render-time document holds it).
+      await host.keyUp("Shift", { code: "ShiftLeft" });
+      await host.flushFrames();
+      const arrow = base.pages[0]!.objects.find(object => object.type === "graphic")!;
+      const point = { x: arrow.x + arrow.width / 2, y: arrow.y + arrow.height / 2 };
+      host.separatePresses();
+      await host.pointer(host.objectElement(arrow.id), "pointerdown", point, pointerId);
+      expect(host.status()).not.toBe(HELD_REFUSAL);
+      expect(moleculeOf(host.document()).transform?.rotationDegrees ?? 0, "the press shows no stranded rotation").toBe(0);
+      await host.pointerToOwner("pointerup", point, pointerId);
+      await host.flushFrames();
+      const file = await saveNow(host);
+      expect((file[0]!.objects.find(object => object.type === "molecule") as MoleculeObject).transform?.rotationDegrees ?? 0,
+        "the canceled rotation is never saved").toBe(0);
+      expect(file[0]!.objects.find(object => object.type === "molecule")).toEqual(asSaved(base)[0]!.objects
+        .find(object => object.type === "molecule"));
+      expect(host.canUndo(), "no Undo entry").toBe(false);
+    }));
+});
+
+// ── Group 2b/2c: the table column resizer is a gesture of its own ────────────────────────────────────
+
+/** The table fixture; with `fixedFirstColumn`, its first column has a fixed width (Auto-fit has work to do). */
+function tableDocumentWith(fixedFirstColumn: boolean) {
+  return () => {
+    const json = JSON.parse(readFileSync("packages/fixtures/tables/sharpless-reagent-table.json", "utf8"));
+    const table = json.pages[0].objects.find((object: { type: string }) => object.type === "table");
+    if (fixedFirstColumn) table.columns[0].width = { mode: "fixed", px: 120 };
+    return deserializeDocument(JSON.stringify(json));
+  };
+}
+const columnWidthOf = (document: ChemDraftDocument, index = 0) => tableOf(document.pages).columns[index]!.width;
+
+/** Selects the table with a click, so its column edges show; returns the first column's edge. */
+async function selectTable(host: SessionHost) {
+  const hit = host.container.querySelector("[data-table-hit-target]")!;
+  expect(hit, "the table's hit target").not.toBeNull();
+  host.separatePresses();
+  await host.pointer(hit, "pointerdown", { x: 150, y: 100 }, 7);
+  await host.pointer(host.page(), "pointerup", { x: 150, y: 100 }, 7);
+  await host.flushFrames();
+  const edge = host.container.querySelector("[data-table-column-resizer]");
+  expect(edge, "the first column's edge").not.toBeNull();
+  return edge!;
+}
+const columnEdge = (host: SessionHost) => host.container.querySelector("[data-table-column-resizer]")!;
+
+/** Pointer `pointerId` drags the first column's edge 40 px right, a frame after each move; it stays held. */
+async function dragColumn(host: SessionHost, pointerId: number) {
+  const press = { x: 200, y: 120 };
+  await host.pointer(columnEdge(host), "pointerdown", press, pointerId);
+  for (const step of [20, 40]) {
+    await host.pointerToOwner("pointermove", { x: press.x + step, y: press.y }, pointerId);
+    await host.flushFrames();
+  }
+  return { x: press.x + 40, y: press.y };
+}
+
+/** A real double-click: two presses and releases with their clicks, then the dblclick, all on `target`. */
+async function doubleClick(host: SessionHost, target: Element, point: { x: number; y: number }, pointerId: number) {
+  for (const detail of [1, 2]) {
+    await host.pointer(target, "pointerdown", point, pointerId, { detail });
+    await host.pointer(target, "pointerup", point, pointerId, { detail });
+    await act(async () => { target.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail,
+      clientX: point.x, clientY: point.y })); });
+  }
+  await act(async () => { target.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true, detail: 2,
+    clientX: point.x, clientY: point.y })); });
+  await host.flushFrames();
+}
+
+describe.each(["macos", "windows"] as const)("round 5 group 2b: a table column drag is held from its press (%s)", platform => {
+  it("an idle column press refuses another pointer's press; the column drag then commits as its own", () =>
+    withMatrixHost(fixture(tableDocumentWith(false), "tool.select"), platform, async host => {
+      await selectTable(host);
+      const base = host.document();
+      const press = { x: 200, y: 120 };
+      await host.pointer(columnEdge(host), "pointerdown", press, 1);
+      await host.pointer(host.page(), "pointerdown", { x: 700, y: 500 }, 2);
+      expect(host.status(), "refused while the column edge is held").toBe(HELD_REFUSAL);
+      await host.pointerToOwner("pointermove", { x: 760, y: 560 }, 2);
+      await host.flushFrames();
+      expect(host.container.querySelector(".selection-marquee"), "no marquee").toBeNull();
+      expect(host.document()).toBe(base);
+      await host.pointerToOwner("pointerup", { x: 760, y: 560 }, 2);
+      for (const step of [20, 40]) {
+        await host.pointerToOwner("pointermove", { x: press.x + step, y: press.y }, 1);
+        await host.flushFrames();
+      }
+      await host.pointerToOwner("pointerup", { x: press.x + 40, y: press.y }, 1);
+      await host.flushFrames();
+      expect(columnWidthOf(host.document()).mode, "the column drag commits").toBe("fixed");
+      await host.command("edit.undo");
+      expect(same(host.document(), base), "one Undo step: the column").toBe(true);
+    }));
+
+  it("while another pointer holds a gesture, a column edge press is refused and its drag changes nothing", () =>
+    withMatrixHost(fixture(tableDocumentWith(false), "tool.select"), platform, async host => {
+      const edge = await selectTable(host);
+      const base = host.document();
+      const hit = host.container.querySelector("[data-table-hit-target]")!;
+      host.separatePresses();
+      await host.pointer(hit, "pointerdown", { x: 150, y: 100 }, 1);
+      expect(host.status()).not.toBe(HELD_REFUSAL);
+      await host.pointer(edge, "pointerdown", { x: 200, y: 120 }, 2);
+      expect(host.status()).toBe(HELD_REFUSAL);
+      for (const step of [20, 40]) {
+        await host.pointerToOwner("pointermove", { x: 200 + step, y: 120 }, 2);
+        await host.flushFrames();
+      }
+      await host.pointerToOwner("pointerup", { x: 240, y: 120 }, 2);
+      await host.flushFrames();
+      expect(host.document()).toBe(base);
+      await host.pointerToOwner("pointerup", { x: 150, y: 100 }, 1);
+      await host.flushFrames();
+      expect(same(host.document(), base)).toBe(true);
+      expect(host.canUndo(), "no column Undo step").toBe(false);
+    }));
+
+  it("a column drag whose capture ends unannounced does not lock the canvas, and commits nothing", () =>
+    withMatrixHost(fixture(tableDocumentWith(false), "tool.select"), platform, async host => {
+      await selectTable(host);
+      const base = host.document();
+      const end = await dragColumn(host, 1);
+      columnEdge(host).releasePointerCapture(1);
+      await host.pointer(host.page(), "pointerdown", { x: 700, y: 500 }, 2);
+      expect(host.status(), "not refused").not.toBe(HELD_REFUSAL);
+      await host.pointerToOwner("pointerup", { x: 700, y: 500 }, 2);
+      await host.flushFrames();
+      await host.pointer(host.page(), "pointerup", end, 1);
+      await host.flushFrames();
+      expect(same(host.document(), base), "the stranded column drag commits nothing").toBe(true);
+      expect(host.canUndo()).toBe(false);
+    }));
+
+  it("a column drag that loses its capture ends with nothing committed", () =>
+    withMatrixHost(fixture(tableDocumentWith(false), "tool.select"), platform, async host => {
+      await selectTable(host);
+      const base = host.document();
+      const end = await dragColumn(host, 1);
+      await host.loseCapture(1, columnEdge(host));
+      await host.flushFrames();
+      await host.pointer(host.page(), "pointerup", end, 1);
+      await host.flushFrames();
+      expect(same(host.document(), base)).toBe(true);
+      expect(host.canUndo()).toBe(false);
+      // The canvas is free: a column drag by another pointer commits.
+      const again = await dragColumn(host, 2);
+      await host.pointerToOwner("pointerup", again, 2);
+      await host.flushFrames();
+      expect(columnWidthOf(host.document()).mode).toBe("fixed");
+    }));
+});
+
+describe.each(["macos", "windows"] as const)("round 5 group 2c: a double-click whose presses were refused does nothing (%s)", platform => {
+  it("Auto-fit on a fixed column edge while another pointer holds the table", () =>
+    withMatrixHost(fixture(tableDocumentWith(true), "tool.select"), platform, async host => {
+      await selectTable(host);
+      const base = host.document();
+      expect(columnWidthOf(base).mode).toBe("fixed");
+      const hit = host.container.querySelector("[data-table-hit-target]")!;
+      host.separatePresses();
+      await host.pointer(hit, "pointerdown", { x: 150, y: 100 }, 1);
+      await doubleClick(host, columnEdge(host), { x: 200, y: 120 }, 2);
+      expect(host.status()).toBe(HELD_REFUSAL);
+      expect(columnWidthOf(host.document()).mode, "Auto-fit did not run").toBe("fixed");
+      await host.pointerToOwner("pointerup", { x: 150, y: 100 }, 1);
+      await host.flushFrames();
+      expect(host.canUndo(), "no Auto-fit Undo step").toBe(false);
+      // Discriminating: with nothing held, the same double-click auto-fits.
+      host.separatePresses();
+      await doubleClick(host, columnEdge(host), { x: 200, y: 120 }, 2);
+      expect(columnWidthOf(host.document()).mode).toBe("auto");
+    }));
+
+  it("a double-click on a resize corner while pointer 1 rotates opens no stretch entry", () =>
+    withMatrixHost(fixture(rotateDriver.document, rotateDriver.tool), platform, async host => {
+      await rotateDriver.prepare?.(host);
+      const base = host.document();
+      const first = await rotateDriver.begin(host, { pointerId: 1 });
+      const corner = host.container.querySelector("[data-object-resize-corner]")!;
+      expect(corner).not.toBeNull();
+      await doubleClick(host, corner, { x: 300, y: 300 }, 2);
+      expect(host.status()).toBe(HELD_REFUSAL);
+      expect(host.container.querySelector('[aria-label="X stretch percent"]'), "no stretch entry").toBeNull();
+      await first.cancel();
+      expect(same(host.document(), base)).toBe(true);
+      expect(host.canUndo()).toBe(false);
+    }));
+});
+
+// ── Group 3: private drafts only in the flush and Copy As; an invalid draft never throws ──────────────
+
+/** The table fixture filled to exactly the table's character limit; the edited cell (row 1, column 0) is unchanged. */
+function fullTableDocument(): ChemDraftDocument {
+  const json = JSON.parse(readFileSync("packages/fixtures/tables/sharpless-reagent-table.json", "utf8"));
+  const table = json.pages[0].objects.find((object: { type: string }) => object.type === "table");
+  const count = (text: string | undefined) => text?.length ?? 0;
+  let total = table.rows.flatMap((row: { cells: Array<{ text: string }> }) => row.cells)
+    .reduce((sum: number, cell: { text: string }) => sum + cell.text.length, 0) + count(table.caption?.text) +
+    table.footnotes.reduce((sum: number, note: { text: string }) => sum + note.text.length, 0);
+  // Narrow fixed columns keep the layout small; the filler goes in columns 2 to 7 only.
+  for (const column of table.columns.slice(1)) column.width = { mode: "fixed", px: 40 };
+  for (let index = 0; total < 200_000; index += 1) {
+    const cells = table.columns.map((_column: unknown, column: number) => {
+      const size = column === 0 ? 0 : Math.min(2000, 200_000 - total);
+      total += size;
+      return { text: "x".repeat(size), spans: [] };
+    });
+    table.rows.push({ id: `row-fill-${index}`, cells });
+  }
+  return deserializeDocument(JSON.stringify(json));
+}
+
+describe.each(["macos", "windows"] as const)("round 5 group 3: drafts in the flush and Copy As only (%s)", platform => {
+  it("a table draft over the 200,000-character limit with a hover open never throws; Save writes the table without it", () =>
+    withMatrixHost(fixture(fullTableDocument, "tool.select", false), platform, async host => {
+      const original = cellText(host.document().pages);
+      await typeTableCell(host, `${original}!`);
+      const errors: unknown[] = [];
+      const onError = (event: ErrorEvent) => { errors.push(event.error); };
+      window.addEventListener("error", onError);
+      try {
+        await palette(PALETTE_COMMAND_PREVIEW_EVENT, objectCustomColorCommandId("#0000ff"));
+        await host.flushFrames();
+        const editor = host.container.querySelector<HTMLTextAreaElement>("[data-table-cell-editor] textarea");
+        expect(editor, "the editor stays open").not.toBeNull();
+        expect(editor!.value, "the draft stays editable").toBe(`${original}!`);
+        const saved = await saveNow(host);
+        expect(cellText(saved), "the invalid draft is left out").toBe(original);
+        native.saveSession.mockClear();
+        await advanceAutosave();
+        expect(cellText(lastSessionTab().pages)).toBe(original);
+        expect(host.container.querySelector<HTMLTextAreaElement>("[data-table-cell-editor] textarea")!.value).toBe(`${original}!`);
+        await palette(PALETTE_COMMAND_CANCEL_EVENT, "palette.preview.cancel");
+      } finally {
+        window.removeEventListener("error", onError);
+      }
+      expect(errors, "no uncaught error").toEqual([]);
+    }));
+
+  it.each(["after a Save", "with no Save"] as const)(
+    "Escape in the table editor while a hover is open sets the flag by the round-3 rule (%s)", when =>
+      withMatrixHost(fixture(tableDocument, "tool.select", false), platform, async host => {
+        await typeTableCell(host, "Hello");
+        await palette(PALETTE_COMMAND_PREVIEW_EVENT, objectCustomColorCommandId("#0000ff"));
+        if (when === "after a Save") {
+          const saved = await saveNow(host);
+          expect(cellText(saved)).toBe("Hello");
+        }
+        await keyWitnessed(host, "Escape");
+        await host.flushFrames();
+        expect(host.container.querySelector("[data-table-cell-editor]"), "the editor closed").toBeNull();
+        expect(cellText(host.document().pages)).not.toBe("Hello");
+        // The file holds Hello after the Save, so the discarded draft leaves the tab unsaved; with no Save, clean.
+        expect(host.dirty()).toBe(when === "after a Save");
+      }));
+
+  it("Copy As SVG includes an open repeat-label draft, as Save does, during a hover", () =>
+    withMatrixHost(fixture(() => toggleBracketRepeatUnit(insertNativeBracket(createPhase4Document("Label"),
+      { x: 100, y: 100 }, "round", { x: 260, y: 200 })), "tool.select", false), platform, async host => {
+      await host.command("bracket.label.edit");
+      const field = host.container.querySelector<HTMLInputElement>("[data-bracket-label-editor]");
+      expect(field, "the repeat label editor").not.toBeNull();
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, "ZXYZ");
+        field!.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: "ZXYZ" }));
+      });
+      await palette(PALETTE_COMMAND_PREVIEW_EVENT, objectCustomColorCommandId("#0000ff"));
+      const svgWriter = vi.mocked(writeClipboardTextItems);
+      svgWriter.mockClear();
+      await host.command("clipboard.copyAs.svg");
+      await vi.waitFor(() => expect(svgWriter).toHaveBeenCalledTimes(1));
+      const items = svgWriter.mock.calls[0]![0] as Array<{ type: string; text: string }>;
+      expect(items.find(item => item.type === "text/plain")!.text, "the draft label is copied").toContain("ZXYZ");
+      expect(JSON.stringify(await saveNow(host)), "Save writes it too").toContain("ZXYZ");
+      await palette(PALETTE_COMMAND_CANCEL_EVENT, "palette.preview.cancel");
+    }));
+});
+
+// ── Group 4: a press outside the table editor rolls a hover back before the draft commits ─────────────
+
+async function pressAndClick(host: SessionHost, target: Element, pointerId: number) {
+  const point = { x: 10, y: 10 };
+  await host.pointer(target, "pointerdown", point, pointerId);
+  await host.pointer(target, "pointerup", point, pointerId);
+  await act(async () => { target.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 })); });
+  await settle();
+}
+const tabButton = (host: SessionHost, tabId: string) =>
+  host.container.querySelector(`.document-tab[data-document-tab-id="${tabId}"] [role="tab"]`)!;
+
+describe.each(["macos", "windows"] as const)("round 5 group 4: finding 4 by real clicks (%s)", platform => {
+  it("the New tab button: the cell is committed and the hover color is not", () =>
+    withMatrixHost(fixture(tableDocument, "tool.select", false), platform, async host => {
+      const style = tableStyleOf(host.document().pages);
+      await typeTableCell(host, "Hello");
+      await palette(PALETTE_COMMAND_PREVIEW_EVENT, objectCustomColorCommandId("#0000ff"));
+      expect(tableStyleOf(host.document().pages), "the hover previews").not.toEqual(style);
+      const newTab = host.container.querySelector('button[aria-label="New tab"]')!;
+      expect(newTab).not.toBeNull();
+      await pressAndClick(host, newTab, 11);
+      expect(host.activeTabId()).not.toBe("initial");
+      native.saveSession.mockClear();
+      await advanceAutosave();
+      const parked = lastSessionTab(0);
+      expect(cellText(parked.pages)).toBe("Hello");
+      expect(tableStyleOf(parked.pages), "the hover is not committed").toEqual(style);
+      await pressAndClick(host, tabButton(host, "initial"), 11);
+      expect(host.activeTabId()).toBe("initial");
+      expect(cellText(host.document().pages)).toBe("Hello");
+      expect(tableStyleOf(host.document().pages)).toEqual(style);
+    }));
+
+  it("a tab switch by click: the cell is committed and the hover color is not", () =>
+    withMatrixHost(fixture(tableDocument, "tool.select", false), platform, async host => {
+      await host.command("document.new");
+      const other = host.activeTabId();
+      await pressAndClick(host, tabButton(host, "initial"), 11);
+      expect(host.activeTabId()).toBe("initial");
+      const style = tableStyleOf(host.document().pages);
+      await typeTableCell(host, "Hello");
+      await palette(PALETTE_COMMAND_PREVIEW_EVENT, objectCustomColorCommandId("#0000ff"));
+      expect(tableStyleOf(host.document().pages)).not.toEqual(style);
+      await pressAndClick(host, tabButton(host, other), 11);
+      expect(host.activeTabId()).toBe(other);
+      await pressAndClick(host, tabButton(host, "initial"), 11);
+      expect(cellText(host.document().pages)).toBe("Hello");
+      expect(tableStyleOf(host.document().pages), "the hover is not committed").toEqual(style);
+    }));
+
+  it("Set as Default Arrow Style during a hover captures the flush base's style, never the hover", () =>
+    withMatrixHost(fixture(() => insertNativeArtGraphicObject(createPhase4Document("Arrow"), { x: 220, y: 180 }, "tool.art.arrow"),
+      "tool.select", false), platform, async host => {
+      clearNativeArrowStyleDefaults();
+      window.localStorage.removeItem(ARROW_DEFAULTS_KEY);
+      try {
+        const defaultStroke = () => (JSON.parse(window.localStorage.getItem(ARROW_DEFAULTS_KEY) ?? "{}") as
+          Record<string, { strokeColor?: string }>).arrow?.strokeColor;
+        await host.command("arrow.setDefaultStyle");
+        const before = defaultStroke();
+        expect(before).not.toBe("#0000ff");
+        await palette(PALETTE_COMMAND_PREVIEW_EVENT, objectCustomColorCommandId("#0000ff"));
+        const arrow = host.document().pages[0]!.objects[0]!;
+        expect(arrow.style.strokeColor, "the hover previews").toBe("#0000ff");
+        await host.command("arrow.setDefaultStyle");
+        await palette(PALETTE_COMMAND_CANCEL_EVENT, "palette.preview.cancel");
+        expect(defaultStroke(), "the hover is not the default").toBe(before);
+        // Discriminating: once the color is committed, the default follows it.
+        await palette(PALETTE_COMMAND_COMMIT_EVENT, objectCustomColorCommandId("#0000ff"));
+        await host.command("arrow.setDefaultStyle");
+        expect(defaultStroke()).toBe("#0000ff");
+      } finally {
+        clearNativeArrowStyleDefaults();
+      }
+    }));
 });
