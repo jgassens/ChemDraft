@@ -2,19 +2,23 @@
 // F-save-during-preview, round 3: one preview registry, one flush base, one dirty rule. A MATRIX of every preview
 // source against every reader that persists or copies the document. For each cell: what is written or copied is
 // the document from before the EARLIEST active preview (the flush base), never a preview; and the unsaved flag is
-// exactly "the flush base differs from the file". A second pointer's press that previews nothing registers
-// nothing. A second matrix ends each source three ways (release, Escape, back to its start then release) after a
+// exactly "the flush base differs from the file". A press that previews nothing registers
+// nothing, and a second pointer's press is refused while a held gesture previews (one gesture at a time). A second
+// matrix ends each source three ways (release, Escape, back to its start then release) after a
 // Save by key during the hold, on two platforms, and checks the flag. A third copies the selection by Cmd/Ctrl+C
 // during the typed and hover previews, on two platforms. Real gestures, keys and commands.
+import { readFileSync } from "node:fs";
 import { act } from "react";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { applyPatches, type ChemDraftDocument } from "@chemdraft/chem-core";
+import { applyPatches, deserializeDocument, type ChemDraftDocument, type MoleculeObject, type TableObject } from "@chemdraft/chem-core";
 import { openChemDraftPayload } from "@chemdraft/cdx-compat";
+import { planTableLayout } from "@chemdraft/layout-engine";
 import { ensureOclResources } from "@chemdraft/ocl-adapter";
 import { ensureRdkit, resetRdkitForTesting, setRdkitModuleLoader } from "@chemdraft/rdkit-adapter";
 import { assistantDocumentContentUnchanged } from "./assistant/historyPort";
 import { writeClipboardItems, writeClipboardText, writeClipboardTextItems } from "./clipboard";
-import { activateDocumentTabCommandId, moleculeStructureBondColorCommandId, selectionNudgeCommandId } from "./commands";
+import { activateDocumentTabCommandId, drawnStructureSettingsTemplateExportCommandId, moleculeStructureBondColorCommandId,
+  objectCustomColorCommandId, selectionNudgeCommandId } from "./commands";
 import { createDocumentFileSave } from "./documentFileFormats";
 import { createDocumentSessionSource, DOCUMENT_SESSION_SAVE_DEBOUNCE_MS, type DocumentSessionEnvelope } from "./documentSession";
 import { CHEMDRAFT_SELECTION_CLIPBOARD_TYPE, copyAsScopedDocument, createNativeSingleBondMolecule, createPhase4Document,
@@ -206,39 +210,82 @@ function heldDriver(id: string, driverId: string): Source {
   };
 }
 
-/** A held rotate on pointer 1, then a resize handle pressed by pointer 2: dragged past its threshold or idle. */
-function secondPointer(id: string, drags: boolean): Source {
-  const rotate = sessionDriver("rotate-molecule");
+// One pointer gesture at a time (owner ruling 2026-12-12, R-HD-03a round 4): while a pointer holds a gesture that
+// previews, a press from another pointer is refused with the #674 message and starts nothing; a held press that has
+// shown nothing yet (a resting palm) is ended by the other pointer's press, which then proceeds.
+
+type SecondPress = "the same rotate handle" | "a resize corner" | "a second Bond press";
+
+/** Pointer 2's press, where `second` says, during pointer 1's held gesture. Returns the press point. */
+async function pressSecond(host: SessionHost, second: SecondPress, first: SessionGesture): Promise<{ x: number; y: number }> {
+  if (second === "a second Bond press") {
+    const point = { x: 650, y: 520 };
+    await host.pointer(host.page(), "pointerdown", point, 2);
+    return point;
+  }
+  if (second === "the same rotate handle") {
+    const handle = host.container.querySelector('[data-selection-rotate-handle="true"]');
+    expect(handle, "the rotate handle during the rotate").not.toBeNull();
+    await host.pointer(handle!, "pointerdown", first.end, 2);
+    return first.end;
+  }
+  return pressCorner(host, 2);
+}
+
+/** Pointer `pointerId` presses the bottom-right resize corner; returns the press point. */
+async function pressCorner(host: SessionHost, pointerId: number): Promise<{ x: number; y: number }> {
+  const corner = host.container.querySelector('[data-object-resize-corner="bottom-right"]');
+  expect(corner, "the resize handle").not.toBeNull();
+  const rect = (corner as HTMLElement).getBoundingClientRect();
+  const press = { x: rect.left + 1, y: rect.top + 1 };
+  await host.pointer(corner!, "pointerdown", press, pointerId);
+  return press;
+}
+
+/** Drags `pointerId` from `press` by 20 then 40 px on both axes, a frame after each move. */
+async function dragBy(host: SessionHost, press: { x: number; y: number }, pointerId: number) {
+  for (const step of [20, 40]) {
+    await host.pointerToOwner("pointermove", { x: press.x + step, y: press.y + step }, pointerId);
+    await host.flushFrames();
+  }
+  return { x: press.x + 40, y: press.y + 40 };
+}
+
+/**
+ * A held gesture on pointer 1 that previews (a rotate, or a Bond placement), then pointer 2 presses and tries to drag:
+ * refused, nothing changes, and pointer 2 stays down (its moves and release do nothing) while each reader runs.
+ * Pointer 1 then releases, cancels or returns to its start normally.
+ */
+function secondPressRefused(second: SecondPress): Source {
+  const bond = second === "a second Bond press";
+  const driver = sessionDriver(bond ? "placement-bond-on-page" : "rotate-molecule");
   return {
-    id, tool: rotate.tool, previews: true, copyRefusedWhileHeld: true, returnsToStart: !drags,
-    document: () => rotate.document(),
+    id: `a second pointer's press on ${second}, refused while the first previews`,
+    tool: driver.tool, previews: true, copyRefusedWhileHeld: true, returnsToStart: !bond,
+    document: () => driver.document(),
     async begin(host) {
-      await rotate.prepare?.(host);
+      await driver.prepare?.(host);
       const base = host.document();
-      const first: SessionGesture = await rotate.begin(host, { pointerId: 1 });
-      const rotated = host.document();
-      expect(rotated.pages).not.toEqual(base.pages);
-      const corner = host.container.querySelector('[data-object-resize-corner="bottom-right"]');
-      expect(corner, "the resize handle during the rotate").not.toBeNull();
-      const rect = (corner as HTMLElement).getBoundingClientRect();
-      const press = { x: rect.left + 1, y: rect.top + 1 };
-      await host.pointer(corner!, "pointerdown", press, 2);
-      if (drags) {
-        for (const step of [20, 40]) {
-          await host.pointerToOwner("pointermove", { x: press.x + step, y: press.y + step }, 2);
-          await host.flushFrames();
-        }
-      }
+      const first: SessionGesture = await driver.begin(host, { pointerId: 1 });
+      const held = host.document();
+      expect(same(held, base), "pointer 1 previews").toBe(false);
+      const couldUndo = host.canUndo();
+      const press = await pressSecond(host, second, first);
+      expect(host.status(), "refused with the #674 message").toBe(HELD_REFUSAL);
+      expect(host.document(), "the refused press changes nothing").toBe(held);
+      const end = await dragBy(host, press, 2);
+      expect(host.document(), "pointer 2's moves change nothing").toBe(held);
+      expect(host.canUndo(), "no Undo step").toBe(couldUndo);
       const releaseSecond = async () => {
-        await host.pointerToOwner("pointerup", drags ? { x: press.x + 40, y: press.y + 40 } : press, 2);
+        await host.pointerToOwner("pointerup", end, 2);
         await host.flushFrames();
       };
       return {
         base,
         async release() { await releaseSecond(); await first.release(); },
-        // The first Escape cancels the second pointer's resize; the second cancels the rotate.
-        async escape() { await escape(host); await escape(host); },
-        returnToStart: drags ? undefined : async () => {
+        // One Escape: only pointer 1 holds a gesture.
+        async escape() { await escape(host); await releaseSecond(); },
+        returnToStart: bond ? undefined : async () => {
           await host.pointerToOwner("pointermove", first.start, 1);
           await host.flushFrames();
           await host.pointerToOwner("pointerup", first.start, 1);
@@ -248,6 +295,71 @@ function secondPointer(id: string, drags: boolean): Source {
       };
     }
   };
+}
+
+/**
+ * The palm rule: pointer 1 rests on the rotate handle and shows nothing; pointer 2 presses a resize corner. The idle
+ * press ends (nothing written, no Undo step), the resize proceeds and previews, and pointer 1's later moves and
+ * release do nothing.
+ */
+function idlePressThenSecond(): Source {
+  const rotate = sessionDriver("rotate-molecule");
+  return {
+    id: "an idle press on pointer 1, ended by pointer 2's resize, which proceeds",
+    tool: rotate.tool, previews: true, copyRefusedWhileHeld: true, returnsToStart: true,
+    document: () => rotate.document(),
+    async begin(host) {
+      await rotate.prepare?.(host);
+      const base = host.document();
+      const couldUndo = host.canUndo();
+      const palm = await pressIdleRotate(host, 1);
+      expect(host.captures.owner(1), "the idle press holds its pointer").toBeDefined();
+      expect(host.document(), "an idle press shows nothing").toBe(base);
+      const press = await pressCorner(host, 2);
+      expect(host.status()).not.toBe(HELD_REFUSAL);
+      expect(host.captures.owner(1), "the idle press ended").toBeUndefined();
+      const end = await dragBy(host, press, 2);
+      expect(same(host.document(), base), "pointer 2's resize previews").toBe(false);
+      const resized = host.document();
+      await host.pointerToOwner("pointermove", { x: palm.x + 30, y: palm.y + 30 }, 1);
+      await host.flushFrames();
+      expect(host.document(), "the ended press's moves do nothing").toBe(resized);
+      expect(host.canUndo(), "ending the idle press wrote no Undo step").toBe(couldUndo);
+      const releasePalm = async () => {
+        await host.pointerToOwner("pointerup", { x: palm.x + 30, y: palm.y + 30 }, 1);
+        await host.flushFrames();
+      };
+      return {
+        base,
+        async release() {
+          await host.pointerToOwner("pointerup", end, 2);
+          await host.flushFrames();
+          const released = host.document();
+          await releasePalm();
+          expect(host.document(), "the ended press's release does nothing").toBe(released);
+        },
+        async escape() { await escape(host); await releasePalm(); },
+        async returnToStart() {
+          await host.pointerToOwner("pointermove", press, 2);
+          await host.flushFrames();
+          await host.pointerToOwner("pointerup", press, 2);
+          await host.flushFrames();
+          await releasePalm();
+        }
+      };
+    }
+  };
+}
+
+/** Pointer `pointerId` presses the Z rotate handle and does not move. Returns the press point. */
+async function pressIdleRotate(host: SessionHost, pointerId: number): Promise<{ x: number; y: number }> {
+  host.separatePresses();
+  const handle = host.container.querySelector('[data-selection-rotate-handle="true"]');
+  expect(handle, "the rotate handle").not.toBeNull();
+  const molecule = host.document().pages[0]!.objects.find(object => object.type === "molecule")!;
+  const point = { x: molecule.x + molecule.width / 2, y: molecule.y - 30 };
+  await host.pointer(handle!, "pointerdown", point, pointerId);
+  return point;
 }
 
 function bondMolecule(): ChemDraftDocument {
@@ -311,8 +423,10 @@ const SOURCES: readonly Source[] = [
   heldDriver("held rotate", "rotate-molecule"),
   heldDriver("held part drag", "part-drag"),
   heldDriver("held Bond placement", "placement-bond-on-page"),
-  secondPointer("a second pointer's press that previews", true),
-  secondPointer("a second pointer's idle press", false),
+  secondPressRefused("the same rotate handle"),
+  secondPressRefused("a resize corner"),
+  secondPressRefused("a second Bond press"),
+  idlePressThenSecond(),
   hoverColor,
   typedEntry("rotate"),
   typedEntry("stretch")
@@ -459,7 +573,8 @@ async function withMatrixHost(source: Source, platform: SessionPlatform, body: (
         // The tab gets its file: the written document the dirty rule compares with.
         await host.command("document.save");
         await awaitFileWrites(1);
-        expect(host.status()).toBe(SAVED);
+        // A fixture may save with a compatibility warning (the table fixture does).
+        expect(host.status().startsWith(SAVED)).toBe(true);
         expect(host.dirty()).toBe(false);
         await body(host);
       });
@@ -624,4 +739,360 @@ describe.each(["macos", "windows"] as const)("Cmd/Ctrl+C copies the flush base's
       expect(selectionClipboardImageItems).not.toHaveBeenCalled();
       expect(writeClipboardItems).not.toHaveBeenCalled();
     }));
+});
+
+// ── One pointer gesture at a time: the round-3 findings, with their new outcomes ─────────────────────
+
+/** A host fixture with no preview source of its own. */
+function fixture(document: () => ChemDraftDocument, tool: string, nativePalette?: boolean): Source {
+  return { id: "fixture", tool, nativePalette, previews: false, copyRefusedWhileHeld: false, returnsToStart: false, document,
+    begin: async () => { throw new Error("A fixture has no preview source."); } };
+}
+async function saveNow(host: SessionHost) {
+  const before = fileWrites().length;
+  await host.command("document.save");
+  await awaitFileWrites(before + 1);
+  return reopenPages(fileWrites().at(-1)!);
+}
+const rotateDriver = sessionDriver("rotate-molecule");
+const bondDriver = sessionDriver("placement-bond-on-page");
+
+describe.each(["macos", "windows"] as const)("one pointer gesture at a time (%s)", platform => {
+  it("finding 1: a second press on the same rotate handle, idle then dragging, is refused; Save writes the base", () =>
+    withMatrixHost(fixture(rotateDriver.document, rotateDriver.tool), platform, async host => {
+      await rotateDriver.prepare?.(host);
+      const base = host.document();
+      const first = await rotateDriver.begin(host, { pointerId: 1 });
+      const rotated = host.document();
+      const handle = host.container.querySelector('[data-selection-rotate-handle="true"]');
+      await host.pointer(handle!, "pointerdown", first.end, 2);
+      expect(host.status()).toBe(HELD_REFUSAL);
+      expect(await saveNow(host), "idle second press: the file is the base").toEqual(asSaved(base));
+      expect(host.dirty()).toBe(false);
+      await dragBy(host, first.end, 2);
+      expect(host.document(), "pointer 2 rotates nothing").toBe(rotated);
+      expect(await saveNow(host), "dragged second press: the file is the base").toEqual(asSaved(base));
+      expect(host.dirty()).toBe(false);
+      await host.pointerToOwner("pointerup", { x: first.end.x + 40, y: first.end.y + 40 }, 2);
+      await first.release();
+      // Pointer 1's rotate commits as its own; the tab is unsaved again.
+      expect(same(host.document(), rotated)).toBe(true);
+      expect(host.dirty()).toBe(true);
+    }));
+
+  it("finding 1: a second Bond press is refused; the file gets no unreleased bond", () =>
+    withMatrixHost(fixture(bondDriver.document, bondDriver.tool), platform, async host => {
+      const base = host.document();
+      await host.pointer(host.page(), "pointerdown", { x: 500, y: 400 }, 1);
+      await host.flushFrames();
+      const one = host.document();
+      expect(same(one, base), "pointer 1's placement previews").toBe(false);
+      await host.pointer(host.page(), "pointerdown", { x: 650, y: 520 }, 2);
+      await host.flushFrames();
+      expect(host.status()).toBe(HELD_REFUSAL);
+      expect(host.document()).toBe(one);
+      const saved = await saveNow(host);
+      expect(saved).toEqual(asSaved(base));
+      expect(saved[0]!.objects).toHaveLength(base.pages[0]!.objects.length);
+      expect(host.dirty()).toBe(false);
+      await escape(host);
+      expect(same(host.document(), base)).toBe(true);
+      await host.pointerToOwner("pointerup", { x: 650, y: 520 }, 2);
+      await host.flushFrames();
+      expect(same(host.document(), base), "the refused press's release places nothing").toBe(true);
+      expect(host.canUndo()).toBe(false);
+    }));
+
+  it("finding 2: rotate on pointer 1, a refused resize drag on pointer 2, pointer 1 cancels: canvas and file are the base", () =>
+    withMatrixHost(fixture(rotateDriver.document, rotateDriver.tool), platform, async host => {
+      await rotateDriver.prepare?.(host);
+      const base = host.document();
+      const first = await rotateDriver.begin(host, { pointerId: 1 });
+      const press = await pressCorner(host, 2);
+      expect(host.status()).toBe(HELD_REFUSAL);
+      await dragBy(host, press, 2);
+      await first.cancel();
+      expect(same(host.document(), base), "the canvas returns to the base").toBe(true);
+      expect(await saveNow(host)).toEqual(asSaved(base));
+      expect(host.dirty()).toBe(false);
+      expect(host.canUndo()).toBe(false);
+    }));
+
+  it("finding 3: rotate on pointer 1, a refused idle press on pointer 2, pointer 1 cancels, New: the parked tab is the base", () =>
+    withMatrixHost(fixture(rotateDriver.document, rotateDriver.tool), platform, async host => {
+      await rotateDriver.prepare?.(host);
+      const base = host.document();
+      const first = await rotateDriver.begin(host, { pointerId: 1 });
+      await pressCorner(host, 2);
+      expect(host.status()).toBe(HELD_REFUSAL);
+      await first.cancel();
+      expect(same(host.document(), base)).toBe(true);
+      await host.command("document.new");
+      expect(host.activeTabId()).not.toBe("initial");
+      native.saveSession.mockClear();
+      await advanceAutosave();
+      const parked = lastSessionTab(0);
+      expect(parked.pages).toEqual(asSession(base));
+      expect(parked.dirty).toBe(false);
+    }));
+
+  it("finding 9: resize on pointer 1, a refused rotate on pointer 2, one Escape restores the base with nothing to undo", () =>
+    withMatrixHost(fixture(rotateDriver.document, rotateDriver.tool), platform, async host => {
+      await rotateDriver.prepare?.(host);
+      const base = host.document();
+      const resizePress = await pressCorner(host, 1);
+      await dragBy(host, resizePress, 1);
+      const resized = host.document();
+      expect(same(resized, base), "pointer 1's resize previews").toBe(false);
+      const handle = host.container.querySelector('[data-selection-rotate-handle="true"]');
+      expect(handle).not.toBeNull();
+      const molecule = base.pages[0]!.objects.find(object => object.type === "molecule")!;
+      const rotatePress = { x: molecule.x + molecule.width / 2, y: molecule.y - 30 };
+      await host.pointer(handle!, "pointerdown", rotatePress, 2);
+      expect(host.status()).toBe(HELD_REFUSAL);
+      await dragBy(host, rotatePress, 2);
+      expect(host.document()).toBe(resized);
+      await escape(host);
+      expect(same(host.document(), base), "Escape ends the one gesture").toBe(true);
+      await escape(host);
+      expect(same(host.document(), base)).toBe(true);
+      expect(await saveNow(host)).toEqual(asSaved(base));
+      expect(host.dirty()).toBe(false);
+      expect(host.canUndo()).toBe(false);
+    }));
+
+  it("finding 9: a hover preview during a held rotate is ignored; Escape leaves no Undo entry", () =>
+    withMatrixHost(fixture(rotateDriver.document, rotateDriver.tool, false), platform, async host => {
+      await rotateDriver.prepare?.(host);
+      const base = host.document();
+      await rotateDriver.begin(host, { pointerId: 1 });
+      const rotated = host.document();
+      const blue = moleculeStructureBondColorCommandId("#0000ff");
+      await palette(PALETTE_COMMAND_PREVIEW_EVENT, blue);
+      expect(host.document(), "the hover shows nothing").toBe(rotated);
+      await escape(host);
+      expect(same(host.document(), base)).toBe(true);
+      expect(host.canUndo(), "no Undo entry").toBe(false);
+      expect(await saveNow(host)).toEqual(asSaved(base));
+      expect(host.dirty()).toBe(false);
+      // Discriminating: with nothing held, the same hover previews.
+      await palette(PALETTE_COMMAND_PREVIEW_EVENT, blue);
+      expect(same(host.document(), base), "the hover previews once nothing is held").toBe(false);
+      await palette(PALETTE_COMMAND_CANCEL_EVENT, "palette.preview.cancel");
+      expect(same(host.document(), base)).toBe(true);
+    }));
+
+  it("finding 10: a refused idle press on pointer 2 does not keep pointer 1's lost capture from ending its rotate", () =>
+    withMatrixHost(fixture(rotateDriver.document, rotateDriver.tool), platform, async host => {
+      await rotateDriver.prepare?.(host);
+      const base = host.document();
+      await rotateDriver.begin(host, { pointerId: 1 });
+      const press = await pressCorner(host, 2);
+      expect(host.status()).toBe(HELD_REFUSAL);
+      await host.loseCapture(1);
+      await host.flushFrames();
+      expect(same(host.document(), base), "the lost capture ends the rotate").toBe(true);
+      await host.pointerToOwner("pointerup", press, 2);
+      await host.flushFrames();
+      await host.command("edit.undo");
+      expect(host.status(), "Undo is not refused").not.toBe(HELD_REFUSAL);
+      expect(same(host.document(), base)).toBe(true);
+    }));
+
+  it("lockout guard: a rotate whose pointer lost its capture unannounced does not block pointer 2", () =>
+    withMatrixHost(fixture(rotateDriver.document, rotateDriver.tool), platform, async host => {
+      await rotateDriver.prepare?.(host);
+      const base = host.document();
+      const first = await rotateDriver.begin(host, { pointerId: 1 });
+      expect(same(host.document(), base)).toBe(false);
+      // The capture ends with no lostpointercapture reaching the app: the rotate's slot is stranded.
+      const owner = host.captures.owner(1);
+      expect(owner).toBeDefined();
+      owner!.releasePointerCapture(1);
+      const press = await pressCorner(host, 2);
+      expect(host.status(), "not refused").not.toBe(HELD_REFUSAL);
+      expect(same(host.document(), base), "the stranded rotate ended, restoring its start").toBe(true);
+      const end = await dragBy(host, press, 2);
+      const resized = host.document();
+      expect(same(resized, base), "pointer 2's resize previews").toBe(false);
+      expect(await saveNow(host), "the file is the base while the resize previews").toEqual(asSaved(base));
+      await host.pointerToOwner("pointerup", end, 2);
+      await host.flushFrames();
+      const committed = host.document();
+      expect(same(committed, base)).toBe(false);
+      expect(host.dirty()).toBe(true);
+      await host.pointerToOwner("pointerup", first.end, 1);
+      await host.flushFrames();
+      expect(host.document(), "the stranded pointer's release does nothing").toBe(committed);
+      await host.command("edit.undo");
+      expect(same(host.document(), base), "one Undo step: the resize").toBe(true);
+      expect(host.canUndo()).toBe(false);
+    }));
+});
+
+// ── Finding 4: a hover is rolled back before the open drafts are finished ───────────────────────────
+
+async function typeAtomLabel(host: SessionHost, text: string) {
+  await host.command("tool.atom");
+  const molecule = host.document().pages[0]!.objects[0] as MoleculeObject;
+  const atom = molecule.atoms[0]!;
+  await host.pointer(host.objectElement(molecule.id), "pointerdown", { x: atom.x, y: atom.y }, 7);
+  await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+  const field = host.container.querySelector<HTMLInputElement | HTMLTextAreaElement>("[data-atom-label-editor]");
+  expect(field, "the atom label editor").not.toBeNull();
+  await act(async () => {
+    const prototype = field instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(prototype, "value")!.set!.call(field, text);
+    field!.setSelectionRange(text.length, text.length);
+    field!.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: text }));
+  });
+}
+const bondColorOf = (pages: ChemDraftDocument["pages"]) => (pages[0]!.objects[0] as MoleculeObject).style.bondColor;
+const firstElementOf = (pages: ChemDraftDocument["pages"]) => (pages[0]!.objects[0] as MoleculeObject).atoms[0]!.element;
+
+describe.each(["macos", "windows"] as const)("finding 4: a typed atom label and a hover color, then New or a prompted quit (%s)", platform => {
+  it("New: the parked tab keeps the label and not the hover color", () =>
+    withMatrixHost(fixture(bondMolecule, "tool.bond", false), platform, async host => {
+      await typeAtomLabel(host, "N");
+      await palette(PALETTE_COMMAND_PREVIEW_EVENT, moleculeStructureBondColorCommandId("#0000ff"));
+      expect(bondColorOf(host.document().pages), "the hover previews").toBe("#0000ff");
+      await host.command("document.new");
+      expect(host.activeTabId()).not.toBe("initial");
+      native.saveSession.mockClear();
+      await advanceAutosave();
+      const parked = lastSessionTab(0);
+      expect(firstElementOf(parked.pages)).toBe("N");
+      expect(bondColorOf(parked.pages)).toBe("#000000");
+      expect(parked.dirty).toBe(true);
+      await host.command(activateDocumentTabCommandId("initial"));
+      expect(firstElementOf(host.document().pages)).toBe("N");
+      expect(bondColorOf(host.document().pages)).toBe("#000000");
+    }));
+
+  it("prompted quit Save: the file keeps the label and not the hover color", () =>
+    withMatrixHost(fixture(bondMolecule, "tool.bond", false), platform, async host => {
+      await typeAtomLabel(host, "N");
+      await palette(PALETTE_COMMAND_PREVIEW_EVENT, moleculeStructureBondColorCommandId("#0000ff"));
+      expect(bondColorOf(host.document().pages)).toBe("#0000ff");
+      const before = fileWrites().length;
+      await act(async () => { await native.promptQuit!(1); });
+      await awaitFileWrites(before + 1);
+      const file = reopenPages(fileWrites().at(-1)!);
+      expect(firstElementOf(file)).toBe("N");
+      expect(bondColorOf(file)).toBe("#000000");
+      expect(native.quit).toHaveBeenCalledExactlyOnceWith(1);
+    }));
+});
+
+// ── Finding 5: the Drawn Structure Settings template export reads the flush base ──────────────────────
+
+/** The drawing settings of each exported template, oldest first (the export time is left out). */
+function templateWrites(): unknown[] {
+  return native.writeFile.mock.calls.filter(([path]) => path.endsWith(".template"))
+    .map(([, contents]) => (JSON.parse(contents) as { drawing: unknown }).drawing);
+}
+
+describe("finding 5: a typed 150% stretch does not change the exported template's bond length", () => {
+  it("exports the bond length from before the stretch, and the stretched one once it is committed", () =>
+    withMatrixHost(fixture(rotateDriver.document, "tool.select"), "macos", async host => {
+      await host.command(drawnStructureSettingsTemplateExportCommandId);
+      await vi.waitFor(() => expect(templateWrites()).toHaveLength(1));
+      const baseline = templateWrites()[0]!;
+      const stretch = await typedEntry("stretch").begin(host);
+      expect(same(host.document(), stretch.base), "the stretch previews").toBe(false);
+      await host.command(drawnStructureSettingsTemplateExportCommandId);
+      await vi.waitFor(() => expect(templateWrites()).toHaveLength(2));
+      expect(templateWrites()[1], "the preview is not exported").toEqual(baseline);
+      // Discriminating: once the stretch is committed, the export changes.
+      await stretch.release();
+      await host.command(drawnStructureSettingsTemplateExportCommandId);
+      await vi.waitFor(() => expect(templateWrites()).toHaveLength(3));
+      expect(templateWrites()[2]).not.toEqual(baseline);
+      expect((templateWrites()[2] as { bondLengthPx: number }).bondLengthPx)
+        .not.toBe((baseline as { bondLengthPx: number }).bondLengthPx);
+    }));
+});
+
+// ── (e) An open table-cell draft is flushed the same way with or without a preview showing ─────────────
+
+const tableDocument = () => deserializeDocument(readFileSync("packages/fixtures/tables/sharpless-reagent-table.json", "utf8"));
+const tableOf = (pages: ChemDraftDocument["pages"]) => pages[0]!.objects.find(object => object.type === "table") as TableObject;
+const cellText = (pages: ChemDraftDocument["pages"]) => tableOf(pages).rows[1]!.cells[0]!.text;
+
+async function typeTableCell(host: SessionHost, text: string) {
+  const table = tableOf(host.document().pages);
+  const box = planTableLayout(table).cells.find(cell => cell.rowIndex === 1 && cell.columnIndex === 0)!.box;
+  const scale = (host.snapshot().viewport as { scale: number }).scale;
+  const point = { x: (box.x + box.width / 2) * scale, y: (box.y + box.height / 2) * scale };
+  const hit = host.container.querySelector("[data-table-hit-target]");
+  expect(hit, "the table's hit target").not.toBeNull();
+  for (const target of [hit!, host.page(), hit!, host.page()]) {
+    host.separatePresses();
+    await host.pointer(target, target === hit ? "pointerdown" : "pointerup", point, 7);
+  }
+  await act(async () => { hit!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true, detail: 2,
+    clientX: point.x, clientY: point.y })); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+  const editor = host.container.querySelector<HTMLTextAreaElement>("[data-table-cell-editor] textarea");
+  expect(editor, "the cell editor").not.toBeNull();
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(editor, text);
+    editor!.setSelectionRange(text.length, text.length);
+    editor!.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: text }));
+  });
+}
+
+type FlushReader = "Save" | "autosave" | "committed quit";
+const FLUSH_READERS: readonly FlushReader[] = ["Save", "autosave", "committed quit"];
+const tableStyleOf = (pages: ChemDraftDocument["pages"]) => tableOf(pages).style;
+
+/** What the reader writes, and the tab's unsaved flag after it. */
+async function flushThrough(host: SessionHost, reader: FlushReader) {
+  if (reader === "Save") {
+    const before = fileWrites().length;
+    await host.command("document.save");
+    await awaitFileWrites(before + 1);
+    return { pages: reopenPages(fileWrites().at(-1)!), dirty: host.dirty() };
+  }
+  native.saveSession.mockClear();
+  if (reader === "autosave") await advanceAutosave();
+  else await act(async () => { await native.quitFlush!("committed", 42); });
+  expect(native.saveSession).toHaveBeenCalled();
+  const tab = lastSessionTab();
+  return { pages: tab.pages, dirty: tab.dirty };
+}
+
+describe("(e) an open table-cell draft during a hover preview", () => {
+  for (const reader of FLUSH_READERS) {
+    it(`${reader} flushes the draft as it does with no preview, and never the hover`, async () => {
+      const outcome = async (hover: boolean) => {
+        let result: { pages: ChemDraftDocument["pages"]; dirty: boolean; dirtyAfter: boolean } | undefined;
+        await withMatrixHost(fixture(tableDocument, "tool.select", false), "macos", async host => {
+          await typeTableCell(host, "Hello");
+          const typed = host.document();
+          if (hover) {
+            await palette(PALETTE_COMMAND_PREVIEW_EVENT, objectCustomColorCommandId("#0000ff"));
+            expect(same(host.document(), typed), "the hover previews").toBe(false);
+          }
+          const flushed = await flushThrough(host, reader);
+          // The hover then ends where it began: the flag is what it would be with no hover at all. (A committed
+          // quit freezes the window; nothing ends after it.)
+          if (reader !== "committed quit") {
+            if (hover) await palette(PALETTE_COMMAND_CANCEL_EVENT, "palette.preview.cancel");
+            expect(same(host.document(), typed)).toBe(true);
+          }
+          result = { ...flushed, dirtyAfter: host.dirty() };
+        });
+        return result!;
+      };
+      const plain = await outcome(false);
+      const hovered = await outcome(true);
+      expect(cellText(plain.pages), "with no preview the draft is flushed").toBe("Hello");
+      expect(cellText(hovered.pages), "the draft is flushed during the hover too").toBe("Hello");
+      expect(hovered.pages).toEqual(plain.pages);
+      expect(tableStyleOf(hovered.pages), "the hover color is not flushed").toEqual(tableStyleOf(plain.pages));
+      expect(hovered.dirty).toBe(plain.dirty);
+      expect(hovered.dirtyAfter).toBe(plain.dirtyAfter);
+    });
+  }
 });

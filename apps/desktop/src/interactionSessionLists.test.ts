@@ -812,9 +812,11 @@ const extract = {
   },
 
   /**
-   * `documentForFlush` must be the expression `interactionSessions.flushBaseDocument()
-   * ?? liveDocumentForFlush(onDroppedDraft)`, naming no slot by hand and no precedence rule; the registry
-   * built from the main window's binding gives its preview sources, as the names of the refs it returns.
+   * `documentForFlush` must be the expression `documentWithPrivateDrafts(interactionSessions.flushBaseDocument(),
+   * onDroppedDraft) ?? liveDocumentForFlush(onDroppedDraft)`, naming no slot by hand and no precedence rule; the
+   * registry built from the main window's binding gives its preview sources, as the names of the refs it returns.
+   * (R-HD-03a round 4: an open table or repeat-label draft is written onto the flush base, so the base term is
+   * wrapped in `documentWithPrivateDrafts`.)
    */
   flushBaseSlots(text: string): string[] {
     const label = "EXPECTED_FLUSH_BASE_SLOTS";
@@ -823,7 +825,8 @@ const extract = {
     const terms = chain(arrow.body, ts.SyntaxKind.QuestionQuestionToken);
     if (terms.length !== 2) trailing(label);
     const [base, live] = terms as [ts.Expression, ts.Expression];
-    if (!registryCall(base, "flushBaseDocument")) missing(label);
+    if (!callNamed(base, "documentWithPrivateDrafts") || base.arguments.length !== 2 ||
+        !registryCall(base.arguments[0]!, "flushBaseDocument") || !named(base.arguments[1]!, "onDroppedDraft")) missing(label);
     if (!callNamed(live, "liveDocumentForFlush") || live.arguments.length !== 1 ||
         !named(live.arguments[0]!, "onDroppedDraft")) missing(label);
     const { registry, names } = boundRegistry(text);
