@@ -239,18 +239,60 @@ export const EXPECTED_MODIFIER_HINT_CHAIN = [
 ] as const;
 
 // ── Save, session flush, and quit (`documentForFlush`, `lockCommittedQuit`) ────────────────────────
-// KNOWN DEFECT, pinned. Only a dragging resize or part writes its start document; outside that
-// selection a write can include a live drag preview. F-save-during-preview later replaces these with
-// Save, session-flush, and quit behavior pins. Do not predict the post-fix lists here.
+// F-save-during-preview (deliberate behavior change): while any gesture that previews into the
+// document is held, Save, the session flush, autosave, export and quit write its start document, what
+// Escape restores, and quit compares unsaved changes against it. Both lists come from the session
+// registry (`flushBaseSlots()`, `quitUnsavedBaselineSlots()`), not from slots named in the main window;
+// before the fix only a dragging resize or part (and, for quit, the resize alone) did this.
 
-/** `documentForFlush`: the slots whose `startDocument` a dragging gesture writes instead of the live page. */
+/** `documentForFlush`: the slots whose start document a held gesture writes instead of the live page, in order. */
 export const EXPECTED_FLUSH_BASE_SLOTS = [
+  "rotationInputRef",
+  "objectResizeInputRef",
+  "artStylePreviewRef",
+  "moleculeInspectorPreviewRef",
   "objectResizeDragRef",
-  "nativePartDragRef"
+  "nativePartDragRef",
+  "nativePlacementDragRef",
+  "nativeBondEditDragRef",
+  "graphicCornerRadiusDragRef",
+  "graphicPathEditDragRef",
+  "graphicMarkerDragRef",
+  "graphicGradientDragRef",
+  "mechanismHandleDragRef",
+  "objectRotateDragRef",
+  "projectedPlaneTiltDragRef",
+  "groupTransformDragRef",
+  "textResizeRef"
 ] as const;
 
-/** `lockCommittedQuit`: the only slot that overrides the unsaved-comparison baseline. */
+/** `lockCommittedQuit`: the slots whose start document is the unsaved-comparison baseline, in order. */
 export const EXPECTED_QUIT_UNSAVED_BASELINE_SLOTS = [
+  "rotationInputRef",
+  "objectResizeInputRef",
+  "artStylePreviewRef",
+  "moleculeInspectorPreviewRef",
+  "objectResizeDragRef",
+  "nativePartDragRef",
+  "nativePlacementDragRef",
+  "nativeBondEditDragRef",
+  "graphicCornerRadiusDragRef",
+  "graphicPathEditDragRef",
+  "graphicMarkerDragRef",
+  "graphicGradientDragRef",
+  "mechanismHandleDragRef",
+  "objectRotateDragRef",
+  "projectedPlaneTiltDragRef",
+  "groupTransformDragRef",
+  "textResizeRef"
+] as const;
+
+/**
+ * `flushSlotNotPreviewing`: the presses that install no preview below their drag threshold, whose live
+ * document a flush keeps (an edit made during the press must be saved). Compared as a set.
+ */
+export const EXPECTED_FLUSH_NOT_PREVIEWING_SLOTS = [
+  "nativePartDragRef",
   "objectResizeDragRef"
 ] as const;
 

@@ -16312,12 +16312,14 @@ export function MainWindow({
     // Inline editors own typing, clipboard and undo keys, and stop their propagation. Save and
     // text formatting must reach their registered commands first. Resolve without the editable-target
     // filter, using the same platform-aware registry as the canvas, and keep the #273 flush path.
-    // The typed Rotate box takes Save and Save As only, exactly as File > Save (Ctrl+S on Windows and
-    // Linux, where no native accelerator reaches a focused input); every other key stays in the box.
+    // The typed Rotate and stretch boxes take Save and Save As only, exactly as File > Save (Ctrl+S on
+    // Windows and Linux, where no native accelerator reaches a focused input); every other key stays in
+    // the box.
     const commandFromInlineEditor = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.key === "Process" || event.keyCode === 229 ||
           isBlockedByModalDialog(event.target) || !(event.target instanceof Element) ||
-          !event.target.matches(".text-object-editor, [data-table-cell-editor] textarea, [data-atom-label-editor], [data-bracket-label-editor], [data-rotation-input-popover] input")) return;
+          !event.target.matches(".text-object-editor, [data-table-cell-editor] textarea, [data-atom-label-editor], [data-bracket-label-editor], " +
+            "[data-rotation-input-popover] input, [data-scale-input-popover] input")) return;
       const commandId = shortcutRegistry.resolve({
         key: event.key, code: event.code, ctrlKey: event.ctrlKey, metaKey: event.metaKey,
         altKey: event.altKey, shiftKey: event.shiftKey

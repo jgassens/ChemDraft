@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // Which document File > Save writes while a molecule rotate or resize is held, the unsaved flag after the Save
 // and after each way out (Escape, pointercancel, release), and Save by key during a held rotate, in the typed
-// Rotate box and with Spin 3D open. F-save-during-preview: a Save during the hold writes the drawing from before
+// Rotate and stretch boxes and with Spin 3D open. F-save-during-preview: a Save during the hold writes the drawing from before
 // the press (the start document) and leaves the tab unsaved while the preview differs from it; Escape or a cancel
 // then leaves the tab clean, a release leaves its result unsaved for the next Save. Real gestures, keys and
 // commands, the platform passed in. The 19 preview families are MainWindow.sessionSaveFamilies.dom.test.tsx's.
@@ -312,6 +312,73 @@ describe.each(SESSION_PLATFORMS)("Cmd/Ctrl+S in the typed Rotate box (%s)", plat
       expect(host.dirty()).toBe(false);
       await expectNoWrite(host, 2);
       expectQuiet(host, { absent: ["[data-rotation-input-popover]"] });
+      expectSameChemistry(host.document(), baseline);
+      expectSameChemistry(written, baseline);
+      await expectHistory(host, { past: 0, future: 0 });
+    });
+  });
+});
+
+describe.each(SESSION_PLATFORMS)("Cmd/Ctrl+S in the typed stretch box (%s)", platform => {
+  it("Cmd/Ctrl+S in the typed stretch box runs File > Save: it writes the start document once", async () => {
+    resetNative();
+    const fixture = sessionDriver("rotate-molecule").document();
+    const baseline = structuredClone(fixture);
+    await withSessionHost({ document: fixture, platform, tool: "tool.select" }, async host => {
+      await seedSave(host);
+      const doc0 = host.document();
+      const corner = host.container.querySelector("[data-object-resize-corner]");
+      expect(corner).not.toBeNull();
+      await act(async () => { corner!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); });
+      const popover = () => host.container.querySelector("[data-scale-input-popover]");
+      const input = host.container.querySelector<HTMLInputElement>('[aria-label="X stretch percent"]');
+      expect(popover()).not.toBeNull();
+      expect(input).not.toBeNull();
+      if (!input) throw new Error("Expected the X stretch field.");
+      expect(window.document.activeElement).toBe(input);
+      expect(host.status()).toBe("Stretch entry");
+
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "150");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      expect(host.document().pages).not.toEqual(doc0.pages);
+      expect(host.dirty()).toBe(true);
+      expect(host.status()).toBe("Stretch entry");
+      expectHeld(host, 1, "none");
+      expect(readState(host)).toMatchObject({ tabId: "initial", canUndo: false, canRedo: false });
+
+      // The chord is File > Save, exactly once (the native accelerator fallback is cancelled), and writes the
+      // drawing from before the entry opened. The box keeps its focus, its value and its preview.
+      const live = host.document();
+      const chord = saveChord(platform);
+      expect((await keyWitnessed(host, "s", chord)).defaultPrevented).toBe(true);
+      await host.keyUp("s", chord);
+      const written = await awaitWrite(host, 1);
+      await expectNoWrite(host, 1);
+      const savedStart = asSaved(doc0);
+      const savedLive = asSaved(live);
+      expect(savedStart.pages).not.toEqual(savedLive.pages);
+      expect(written.pages).toEqual(savedStart.pages);
+      expect(host.dirty()).toBe(true);
+      expect(popover()).not.toBeNull();
+      expect(window.document.activeElement).toBe(input);
+      expect(input.value).toBe("150");
+      expect(host.document().pages).toEqual(live.pages);
+
+      // The command writes the same start document.
+      await host.command("document.save");
+      const commanded = await awaitWrite(host, 2);
+      expect(commanded.pages).toEqual(savedStart.pages);
+      expect(host.dirty()).toBe(true);
+
+      expect((await keyWitnessed(host, "Escape")).defaultPrevented).toBe(true);
+      expect(host.status()).toBe("Stretch entry canceled");
+      expect(host.document().pages).toEqual(doc0.pages);
+      // The file holds the drawing the cancel restored.
+      expect(host.dirty()).toBe(false);
+      await expectNoWrite(host, 2);
+      expectQuiet(host, { absent: ["[data-scale-input-popover]"] });
       expectSameChemistry(host.document(), baseline);
       expectSameChemistry(written, baseline);
       await expectHistory(host, { past: 0, future: 0 });

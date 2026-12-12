@@ -2,6 +2,8 @@
 // Saving while a typed rotate/stretch entry shows its live preview, then restoring the entry's start
 // document (an unparseable draft, Cancel, or stretch Home). The tab's dirty flag must follow the
 // saved document: it is dirty exactly when the document now on the page differs from what was saved.
+// F-save-during-preview: a Save while the entry is open writes the entry's start document, what a
+// restore brings back, never the unkept preview; the tab stays unsaved while the preview shows.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -133,7 +135,7 @@ describe("numeric entry restore after a save keeps the dirty flag honest", () =>
       }
     }
 
-    it.each(entry.restores)("saved at the preview, then %s: dirty", async how => {
+    it.each(entry.restores)("saved at the preview, then %s: clean", async how => {
       await mount();
       await command("document.save");
       expect(dirty(), "saved start").toBe(false);
@@ -147,11 +149,12 @@ describe("numeric entry restore after a save keeps the dirty flag honest", () =>
       // after a save and after a restore are.
       await command("document.save");
       expect(native.writeFile).toHaveBeenCalled();
-      expect(dirty(), "saved at the preview").toBe(false);
+      // The Save wrote the start document; the page still shows the preview, which differs from it.
+      expect(dirty(), "saved at the preview").toBe(true);
       await restore(how);
       expect(objects()).toEqual(start);
-      // The page now shows the start document, not the saved preview.
-      expect(dirty(), "start document differs from the saved preview").toBe(true);
+      // The page now shows the start document, which is what the Save wrote.
+      expect(dirty(), "start document is what the Save wrote").toBe(false);
     });
 
     it.each(entry.restores)("saved at the start, then a preview, then %s: clean", async how => {
@@ -168,7 +171,7 @@ describe("numeric entry restore after a save keeps the dirty flag honest", () =>
       expect(dirty(), "back at the saved document").toBe(false);
     });
 
-    it("saved at the preview, then a tab switch rolls the entry back: closing that background tab asks to save", async () => {
+    it("saved at the preview, then a tab switch rolls the entry back: closing that background tab asks nothing", async () => {
       await mount();
       await command("document.save");
       const start = objects();
@@ -176,18 +179,21 @@ describe("numeric entry restore after a save keeps the dirty flag honest", () =>
       expect(container.querySelector(entry.popover)).not.toBeNull();
       await type(entry.field, entry.valid);
       await command("document.save");
-      expect(dirty(), "saved at the preview").toBe(false);
+      // The Save wrote the start document; the page still shows the preview, which differs from it.
+      expect(dirty(), "saved at the preview").toBe(true);
       const tabs = () => container.querySelectorAll<HTMLButtonElement>(".document-tab-close");
       expect(tabs()).toHaveLength(1);
       // The switch cancels the entry on the outgoing tab, restoring its start document.
       await command("document.new");
       expect(tabs()).toHaveLength(2);
       expect(dirty(), "the new tab").toBe(false);
-      // Close the first (now background) tab: its snapshot must record that it differs from the save.
+      // Close the first (now background) tab: its snapshot must record that its restored start document
+      // is what the Save wrote, so the close takes no save prompt.
       await act(async () => tabs()[0]!.click());
-      expect(tabs(), "the background tab was closed without a save prompt").toHaveLength(2);
-      expect(objects()).toEqual(start);
-      expect(dirty(), "the restored tab differs from the saved preview").toBe(true);
+      expect(tabs(), "the background tab was closed without a save prompt").toHaveLength(1);
+      // The remaining tab is the new, empty one, and it is clean.
+      expect(objects(), "the remaining new tab").toEqual([]);
+      expect(dirty(), "the remaining new tab").toBe(false);
     });
   });
 });

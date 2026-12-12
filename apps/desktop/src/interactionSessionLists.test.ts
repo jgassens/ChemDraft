@@ -5,6 +5,8 @@ import {
   EXPECTED_DISARM_IDENTITY_CASES,
   EXPECTED_DISARM_MACHINES,
   EXPECTED_ESCAPE_ROLLBACK_SESSIONS,
+  EXPECTED_FLUSH_BASE_SLOTS,
+  EXPECTED_FLUSH_NOT_PREVIEWING_SLOTS,
   EXPECTED_HANDLER_NAMES_SLOT,
   EXPECTED_HISTORY_HELD_GESTURES,
   EXPECTED_HISTORY_REGION_TERMS,
@@ -14,6 +16,7 @@ import {
   EXPECTED_MECHANISM_HANDLE_WIRING,
   EXPECTED_MODIFIER_HINT_CHAIN,
   EXPECTED_PATH_DRAW_COMMIT_BASES,
+  EXPECTED_QUIT_UNSAVED_BASELINE_SLOTS,
   EXPECTED_SNAPSHOT_DRAGS,
   EXPECTED_SNAPSHOT_SLOTS_NOT_DISARMED,
   EXPECTED_TAB_CLEANUP_MACHINES,
@@ -27,35 +30,6 @@ import {
 import { SESSION_FAMILY_MACHINE_REFS, SESSION_FAMILY_ORDER, SESSION_FAMILY_REFS } from "./interaction/sessions/families";
 import { createInteractionSessionRegistry } from "./interaction/sessions/sessionRegistry";
 import { readMainWindowSources } from "./testSupport/mainWindowSources";
-
-/**
- * F-save-during-preview: the slots whose start document Save, the session flush, autosave and quit write
- * (and quit compares unsaved changes against) while the gesture is held, in order. The frozen
- * interactionSessionLists.expected.ts lists pinned the pre-fix defect (resize and part only); these are
- * the post-fix lists, read from the registry the main window binds.
- */
-const EXPECTED_FLUSH_BASE_SLOTS = [
-  "rotationInputRef",
-  "objectResizeInputRef",
-  "artStylePreviewRef",
-  "moleculeInspectorPreviewRef",
-  "objectResizeDragRef",
-  "nativePartDragRef",
-  "nativePlacementDragRef",
-  "nativeBondEditDragRef",
-  "graphicCornerRadiusDragRef",
-  "graphicPathEditDragRef",
-  "graphicMarkerDragRef",
-  "graphicGradientDragRef",
-  "mechanismHandleDragRef",
-  "objectRotateDragRef",
-  "projectedPlaneTiltDragRef",
-  "groupTransformDragRef",
-  "textResizeRef"
-] as const;
-const EXPECTED_QUIT_UNSAVED_BASELINE_SLOTS = EXPECTED_FLUSH_BASE_SLOTS;
-/** The presses below their drag threshold whose live document a flush keeps (`flushSlotNotPreviewing`). */
-const EXPECTED_FLUSH_NOT_PREVIEWING_SLOTS = ["nativePartDragRef", "objectResizeDragRef"] as const;
 
 /**
  * The main window keeps a dozen hand-written lists of which gesture refs a rule covers. A ref left out
