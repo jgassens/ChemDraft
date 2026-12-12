@@ -244,8 +244,11 @@ export const EXPECTED_MODIFIER_HINT_CHAIN = [
 // Escape restores, and quit compares unsaved changes against it. Both lists come from the session
 // registry (`flushBaseSlots()`, `quitUnsavedBaselineSlots()`), not from slots named in the main window;
 // before the fix only a dragging resize or part (and, for quit, the resize alone) did this.
+// Round 3 (one preview registry): these are the preview SOURCES, in the order a sync reads them. There is
+// no precedence between them: the flush base is the start document of the EARLIEST preview still active,
+// and a press that previews nothing (below its threshold) registers nothing.
 
-/** `documentForFlush`: the slots whose start document a held gesture writes instead of the live page, in order. */
+/** `documentForFlush`: the slots that register a preview with the window's preview registry, in source order. */
 export const EXPECTED_FLUSH_BASE_SLOTS = [
   "rotationInputRef",
   "objectResizeInputRef",
@@ -285,15 +288,6 @@ export const EXPECTED_QUIT_UNSAVED_BASELINE_SLOTS = [
   "projectedPlaneTiltDragRef",
   "groupTransformDragRef",
   "textResizeRef"
-] as const;
-
-/**
- * `flushSlotNotPreviewing`: the presses that install no preview below their drag threshold, whose live
- * document a flush keeps (an edit made during the press must be saved). Compared as a set.
- */
-export const EXPECTED_FLUSH_NOT_PREVIEWING_SLOTS = [
-  "nativePartDragRef",
-  "objectResizeDragRef"
 ] as const;
 
 // ── Path draw (`finishNativePathArtDraw`) ──────────────────────────────────────────────────────────

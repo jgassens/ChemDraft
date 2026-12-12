@@ -6,7 +6,6 @@ import {
   EXPECTED_DISARM_MACHINES,
   EXPECTED_ESCAPE_ROLLBACK_SESSIONS,
   EXPECTED_FLUSH_BASE_SLOTS,
-  EXPECTED_FLUSH_NOT_PREVIEWING_SLOTS,
   EXPECTED_HANDLER_NAMES_SLOT,
   EXPECTED_HISTORY_HELD_GESTURES,
   EXPECTED_HISTORY_REGION_TERMS,
@@ -592,7 +591,10 @@ const extract = {
     const label = "EXPECTED_TAB_ROLLBACK_CHAIN";
     const body = callback(text, "cancelDocumentTabSessions", label);
     const rollbackDocument = variable(body, "rollbackDocument", label);
-    if (!registryCall(value(rollbackDocument, label), "firstRollbackDocument")) missing(label);
+    // The flush base first (every preview back to before the earliest), then the registry's rollback order.
+    const terms = chain(value(rollbackDocument, label), ts.SyntaxKind.QuestionQuestionToken);
+    if (terms.length !== 2 || !registryCall(terms[0]!, "flushBaseDocument") ||
+        !registryCall(terms[1]!, "firstRollbackDocument")) missing(label);
     const guard = nextStatement(body, rollbackDocument, label);
     if (!ts.isIfStatement(guard) || !named(guard.expression, "rollbackDocument") || !ts.isBlock(guard.thenStatement)) {
       missing(label);
@@ -810,9 +812,9 @@ const extract = {
   },
 
   /**
-   * `documentForFlush` must be the expression `interactionSessions.flushBaseDocument(flushSlotNotPreviewing)
-   * ?? liveDocumentForFlush(onDroppedDraft)`, naming no slot by hand; the registry built from the main
-   * window's binding gives the order, as the names of the refs its flush list returns.
+   * `documentForFlush` must be the expression `interactionSessions.flushBaseDocument()
+   * ?? liveDocumentForFlush(onDroppedDraft)`, naming no slot by hand and no precedence rule; the registry
+   * built from the main window's binding gives its preview sources, as the names of the refs it returns.
    */
   flushBaseSlots(text: string): string[] {
     const label = "EXPECTED_FLUSH_BASE_SLOTS";
@@ -821,21 +823,11 @@ const extract = {
     const terms = chain(arrow.body, ts.SyntaxKind.QuestionQuestionToken);
     if (terms.length !== 2) trailing(label);
     const [base, live] = terms as [ts.Expression, ts.Expression];
-    if (!ts.isCallExpression(base) || base.questionDotToken || !ts.isPropertyAccessExpression(base.expression) ||
-        !named(base.expression.expression, "interactionSessions") || base.expression.name.text !== "flushBaseDocument" ||
-        base.arguments.length !== 1 || !named(base.arguments[0]!, "flushSlotNotPreviewing")) missing(label);
+    if (!registryCall(base, "flushBaseDocument")) missing(label);
     if (!callNamed(live, "liveDocumentForFlush") || live.arguments.length !== 1 ||
         !named(live.arguments[0]!, "onDroppedDraft")) missing(label);
     const { registry, names } = boundRegistry(text);
     return names(registry.flushBaseSlots());
-  },
-
-  /** The refs `flushSlotNotPreviewing` names: the presses whose live document a flush keeps, as a set. */
-  flushNotPreviewingSlots(text: string): string[] {
-    const label = "EXPECTED_FLUSH_NOT_PREVIEWING_SLOTS";
-    const arrow = hookArrow(sourceTree(text, label), "flushSlotNotPreviewing", "useCallback", label, true);
-    if (ts.isBlock(arrow.body)) missing(label);
-    return [...new Set(nodes(arrow.body, ts.isIdentifier).map(id => id.text).filter(name => name.endsWith("Ref")))].sort();
   },
 
   /**
@@ -1124,7 +1116,8 @@ describe("interaction session lists", () => {
     // keep the one source of truth: the registry, with no slot named by hand.
     it("flush document selection", () => {
       expect(extract.flushBaseSlots(corpus)).toEqual([...EXPECTED_FLUSH_BASE_SLOTS]);
-      expect(extract.flushNotPreviewingSlots(corpus)).toEqual([...EXPECTED_FLUSH_NOT_PREVIEWING_SLOTS]);
+      // No per-family precedence: a press that previews nothing never registers (sessionRegistry.test.ts).
+      expect(corpus).not.toContain("flushSlotNotPreviewing");
     });
 
     it("quit unsaved-comparison baseline", () => {
@@ -1322,13 +1315,13 @@ describe("interaction session list extractors on mutated source", () => {
 
   it("rejects a flush that names a slot by hand instead of the registry", () => {
     const mutated = replaceOnce(corpus, "const documentForFlush = useCallback(",
-      "interactionSessions.flushBaseDocument(flushSlotNotPreviewing)", "objectResizeDragRef.current?.startDocument");
+      "interactionSessions.flushBaseDocument()", "objectResizeDragRef.current?.startDocument");
     expect(rejection(() => extract.flushBaseSlots(mutated))).toBe("EXPECTED_FLUSH_BASE_SLOTS: missing closing");
   });
 
-  it("rejects a flush that drops the below-threshold rule", () => {
+  it("rejects a flush that reads one family's precedence instead of the earliest preview", () => {
     const mutated = replaceOnce(corpus, "const documentForFlush = useCallback(",
-      "interactionSessions.flushBaseDocument(flushSlotNotPreviewing)", "interactionSessions.flushBaseDocument()");
+      "interactionSessions.flushBaseDocument()", "interactionSessions.firstRollbackDocument()");
     expect(rejection(() => extract.flushBaseSlots(mutated))).toBe("EXPECTED_FLUSH_BASE_SLOTS: missing closing");
   });
 

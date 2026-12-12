@@ -109,14 +109,15 @@ function fixture(binding?: InteractionSessionBinding) {
     if (name === undefined) throw new Error("Not a fixture machine");
     return name;
   });
-  const activate = (id: SessionFamilyId, options: { startDocument?: ChemDraftDocument; dragging?: boolean } = {}) => {
+  const activate = (id: SessionFamilyId, options: { startDocument?: ChemDraftDocument; dragging?: boolean; previewing?: boolean } = {}) => {
     const traits = SESSION_FAMILY_TRAITS[id];
     const value = {
       ...(traits.pointer || id === "spin-tug" ? { pointerId: 1 } : {}),
       ...(traits.snapshotDrag || TAB_ROLLBACK_ORDER.includes(id) || FLUSH_BASE_ORDER.includes(id) ||
         QUIT_UNSAVED_BASELINE_ORDER.includes(id) || id === "path-art"
         ? { startDocument: options.startDocument ?? stubDocument(id) } : {}),
-      ...(options.dragging !== undefined ? { dragging: options.dragging } : {})
+      ...(options.dragging !== undefined ? { dragging: options.dragging } : {}),
+      ...(options.previewing !== undefined ? { previewing: options.previewing } : {})
     } as SnapshotSessionSlotValue;
     slots[id].current = value;
     return value;
@@ -415,11 +416,9 @@ describe("interaction session registry", () => {
     }
   });
 
-  // F-save-during-preview: a held gesture that previews into the document writes its start document.
-  it("writes the first active flush slot's start document, unless the caller says it is not previewing", () => {
-    const { registry, slots, activate, idleAll } = fixture();
-    const resize = stubDocument("resize");
-    const part = stubDocument("part");
+  // F-save-during-preview: one preview registry; the flush base is the document before the earliest preview.
+  it("registers each previewing flush slot alone with its start document; a press that previews nothing registers nothing", () => {
+    const { registry, activate, idleAll } = fixture();
     expect(registry.flushBaseDocument()).toBeUndefined();
     activate("path-art", { startDocument: stubDocument("unrelated") });
     expect(registry.flushBaseDocument()).toBeUndefined();
@@ -427,64 +426,70 @@ describe("interaction session registry", () => {
     activate("object-drag", { startDocument: stubDocument("object"), dragging: true });
     activate("freehand", { startDocument: stubDocument("freehand"), dragging: true });
     expect(registry.flushBaseDocument()).toBeUndefined();
+    expect(registry.previews().active()).toEqual([]);
 
-    // Each flush slot alone, dragging or not: its own start document.
     for (const name of EXPECTED_FLUSH_BASE_SLOTS) {
       for (const dragging of [undefined, false, true]) {
         idleAll();
         const start = stubDocument(name);
-        activate(idOf(name), { startDocument: start, dragging });
-        expect(registry.flushBaseDocument(), `${name} dragging ${dragging}`).toBe(start);
+        const id = idOf(name);
+        activate(id, { startDocument: start, dragging });
+        // A press below its drag threshold (dragging false) has installed no preview.
+        expect(registry.flushBaseDocument(), `${name} dragging ${dragging}`).toBe(dragging === false ? undefined : start);
+        expect(registry.quitUnsavedBaselineDocument(), `${name} dragging ${dragging}`).toBe(registry.flushBaseDocument());
       }
-    }
-
-    // The main window's rule: a resize or part press below its threshold previews nothing.
-    const belowThreshold = (slot: object) =>
-      (slot === slots.resize || slot === slots["part-drag"]) && (slot as StubSlot).current?.dragging !== true;
-    idleAll();
-    activate("resize", { startDocument: resize, dragging: true });
-    activate("part-drag", { startDocument: part, dragging: true });
-    expect(registry.flushBaseDocument(belowThreshold)).toBe(resize);
-    // An active resize below its drag threshold hides a dragging part.
-    activate("resize", { startDocument: resize, dragging: false });
-    expect(registry.flushBaseDocument(belowThreshold)).toBeUndefined();
-    slots.resize.current = null;
-    expect(registry.flushBaseDocument(belowThreshold)).toBe(part);
-
-    idleAll();
-    activate("part-drag", { startDocument: part, dragging: false });
-    expect(registry.flushBaseDocument(belowThreshold)).toBeUndefined();
-    expect(registry.flushBaseDocument()).toBe(part);
-    // A typed or hover preview comes first.
-    const typed = stubDocument("typed");
-    activate("rotation-entry", { startDocument: typed });
-    expect(registry.flushBaseDocument(belowThreshold)).toBe(typed);
-  });
-
-  // F-save-during-preview: quit compares unsaved changes against the same start documents.
-  it("compares quit's unsaved changes against the first active quit slot's start document, dragging or not", () => {
-    const { registry, activate, idleAll } = fixture();
-    const resize = stubDocument("resize");
-    const part = stubDocument("part");
-    expect(registry.quitUnsavedBaselineDocument()).toBeUndefined();
-    activate("path-art", { startDocument: stubDocument("unrelated") });
-    activate("object-drag", { startDocument: stubDocument("object"), dragging: true });
-    expect(registry.quitUnsavedBaselineDocument()).toBeUndefined();
-
-    for (const name of EXPECTED_QUIT_UNSAVED_BASELINE_SLOTS) {
+      // An explicit `previewing` wins over `dragging`: a placement press that painted on press previews.
       idleAll();
       const start = stubDocument(name);
-      activate(idOf(name), { startDocument: start });
-      expect(registry.quitUnsavedBaselineDocument(), name).toBe(start);
+      activate(idOf(name), { startDocument: start, dragging: false, previewing: true });
+      expect(registry.flushBaseDocument(), `${name} previewing`).toBe(start);
+      activate(idOf(name), { startDocument: start, previewing: false });
+      expect(registry.flushBaseDocument(), `${name} not previewing`).toBeUndefined();
     }
+  });
 
+  it("writes the base of the earliest active preview, whatever its family; an idle press never hides it", () => {
+    const { registry, slots, activate, idleAll } = fixture();
+    const rotate = stubDocument("rotate");
+    const resize = stubDocument("resize");
+    const part = stubDocument("part");
+    const typed = stubDocument("typed");
+
+    // A rotate drags; a second pointer presses a resize handle below its threshold.
+    activate("rotate", { startDocument: rotate, dragging: true });
+    expect(registry.flushBaseDocument()).toBe(rotate);
+    activate("resize", { startDocument: resize, dragging: false });
+    expect(registry.flushBaseDocument()).toBe(rotate);
+    // The idle press never registers, even after the rotate ends: the live document is then the truth.
+    slots.rotate.current = null;
+    expect(registry.flushBaseDocument()).toBeUndefined();
+    expect(registry.previews().active()).toEqual([]);
+
+    // A part drag that began first stays first, though resize comes before it in the source order.
     idleAll();
     activate("part-drag", { startDocument: part, dragging: true });
-    expect(registry.quitUnsavedBaselineDocument()).toBe(part);
-    activate("resize", { startDocument: resize, dragging: false });
-    expect(registry.quitUnsavedBaselineDocument()).toBe(resize);
+    registry.previews().sync();
     activate("resize", { startDocument: resize, dragging: true });
-    expect(registry.quitUnsavedBaselineDocument()).toBe(resize);
+    expect(registry.flushBaseDocument()).toBe(part);
+    expect(registry.previews().active().map(registration => registration.base)).toEqual([part, resize]);
+    // A typed entry opened later comes after both: no precedence between kinds of preview.
+    activate("rotation-entry", { startDocument: typed });
+    expect(registry.flushBaseDocument()).toBe(part);
+    slots["part-drag"].current = null;
+    expect(registry.flushBaseDocument()).toBe(resize);
+    slots.resize.current = null;
+    expect(registry.flushBaseDocument()).toBe(typed);
+
+    // A new gesture in the same slot (a new start document) registers again, after the others.
+    idleAll();
+    activate("rotate", { startDocument: rotate, dragging: true });
+    registry.previews().sync();
+    activate("part-drag", { startDocument: part, dragging: true });
+    registry.previews().sync();
+    const rotateAgain = stubDocument("rotate again");
+    activate("rotate", { startDocument: rotateAgain, dragging: true });
+    expect(registry.flushBaseDocument()).toBe(part);
+    expect(registry.quitUnsavedBaselineDocument()).toBe(part);
   });
 
   it("returns the identical list on every call, across slot mutations", () => {

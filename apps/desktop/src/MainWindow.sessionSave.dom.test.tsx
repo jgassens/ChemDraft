@@ -2,8 +2,8 @@
 // Which document File > Save writes while a molecule rotate or resize is held, the unsaved flag after the Save
 // and after each way out (Escape, pointercancel, release), and Save by key during a held rotate, in the typed
 // Rotate and stretch boxes and with Spin 3D open. F-save-during-preview: a Save during the hold writes the drawing from before
-// the press (the start document) and leaves the tab unsaved while the preview differs from it; Escape or a cancel
-// then leaves the tab clean, a release leaves its result unsaved for the next Save. Real gestures, keys and
+// the press (the start document, the flush base) and, by the dirty rule, leaves the tab clean while the preview is
+// held; Escape or a cancel then leaves it clean, a release leaves its result unsaved for the next Save. Real gestures, keys and
 // commands, the platform passed in. The 19 preview families are MainWindow.sessionSaveFamilies.dom.test.tsx's.
 import { act } from "react";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -167,8 +167,8 @@ async function heldSaveRow(platform: SessionPlatform, id: HeldId, trigger: "comm
       await host.keyUp("s", chord);
     }
     const written = await awaitWrite(host, 1);
-    // The tab shows the preview, which the file does not hold: still unsaved.
-    expect(host.dirty()).toBe(true);
+    // The file holds the flush base: clean, though the tab shows the preview.
+    expect(host.dirty()).toBe(false);
     expect(expectHeld(host, gesture.pointerId, driver.captureOwnerKind)).toBe(gesture.ownerAtStart);
     expect(host.document().pages).not.toEqual(doc0.pages);
     const savedStart = asSaved(doc0);
@@ -276,7 +276,8 @@ describe.each(SESSION_PLATFORMS)("Cmd/Ctrl+S in the typed Rotate box (%s)", plat
         input.dispatchEvent(new Event("input", { bubbles: true }));
       });
       expect(host.document().pages).not.toEqual(doc0.pages);
-      expect(host.dirty()).toBe(true);
+      // A preview never makes the tab unsaved: its flush base is the saved start document.
+      expect(host.dirty()).toBe(false);
       expect(host.status()).toBe("Z rotation entry");
       expectHeld(host, 1, "none");
       expect(readState(host)).toMatchObject({ tabId: "initial", canUndo: false, canRedo: false });
@@ -293,7 +294,7 @@ describe.each(SESSION_PLATFORMS)("Cmd/Ctrl+S in the typed Rotate box (%s)", plat
       const savedLive = asSaved(live);
       expect(savedStart.pages).not.toEqual(savedLive.pages);
       expect(written.pages).toEqual(savedStart.pages);
-      expect(host.dirty()).toBe(true);
+      expect(host.dirty()).toBe(false);
       expect(popover()).not.toBeNull();
       expect(window.document.activeElement).toBe(input);
       expect(input.value).toBe("30");
@@ -303,7 +304,7 @@ describe.each(SESSION_PLATFORMS)("Cmd/Ctrl+S in the typed Rotate box (%s)", plat
       await host.command("document.save");
       const commanded = await awaitWrite(host, 2);
       expect(commanded.pages).toEqual(savedStart.pages);
-      expect(host.dirty()).toBe(true);
+      expect(host.dirty()).toBe(false);
 
       expect((await keyWitnessed(host, "Escape")).defaultPrevented).toBe(true);
       expect(host.status()).toBe("Rotation entry canceled");
@@ -343,7 +344,8 @@ describe.each(SESSION_PLATFORMS)("Cmd/Ctrl+S in the typed stretch box (%s)", pla
         input.dispatchEvent(new Event("input", { bubbles: true }));
       });
       expect(host.document().pages).not.toEqual(doc0.pages);
-      expect(host.dirty()).toBe(true);
+      // A preview never makes the tab unsaved: its flush base is the saved start document.
+      expect(host.dirty()).toBe(false);
       expect(host.status()).toBe("Stretch entry");
       expectHeld(host, 1, "none");
       expect(readState(host)).toMatchObject({ tabId: "initial", canUndo: false, canRedo: false });
@@ -360,7 +362,7 @@ describe.each(SESSION_PLATFORMS)("Cmd/Ctrl+S in the typed stretch box (%s)", pla
       const savedLive = asSaved(live);
       expect(savedStart.pages).not.toEqual(savedLive.pages);
       expect(written.pages).toEqual(savedStart.pages);
-      expect(host.dirty()).toBe(true);
+      expect(host.dirty()).toBe(false);
       expect(popover()).not.toBeNull();
       expect(window.document.activeElement).toBe(input);
       expect(input.value).toBe("150");
@@ -370,7 +372,7 @@ describe.each(SESSION_PLATFORMS)("Cmd/Ctrl+S in the typed stretch box (%s)", pla
       await host.command("document.save");
       const commanded = await awaitWrite(host, 2);
       expect(commanded.pages).toEqual(savedStart.pages);
-      expect(host.dirty()).toBe(true);
+      expect(host.dirty()).toBe(false);
 
       expect((await keyWitnessed(host, "Escape")).defaultPrevented).toBe(true);
       expect(host.status()).toBe("Stretch entry canceled");
@@ -416,10 +418,10 @@ describe.each(SESSION_PLATFORMS)("Save during a held Bond press (%s)", platform 
           await host.keyUp("s", chord);
         }
         const written = await awaitWrite(host, 1);
-        // No bond: the file holds the drawing from before the press, and the tab stays unsaved.
+        // No bond: the file holds the drawing from before the press (the flush base), so the tab is clean.
         expect(moleculeCount(written)).toBe(1);
         expect(written.pages).toEqual(asSaved(doc0).pages);
-        expect(host.dirty()).toBe(true);
+        expect(host.dirty()).toBe(false);
         expect(expectHeld(host, gesture.pointerId, driver.captureOwnerKind)).toBe(gesture.ownerAtStart);
         expect(moleculeCount(host.document())).toBe(2);
         expectSameChemistry(written, baseline);

@@ -2,7 +2,7 @@
 // Which document File > Save writes while each preview family the session drivers can hold is held (the start
 // document or the live preview), and what release, Escape and pointercancel then leave: the drawing, the unsaved
 // flag, the status, the capture and the history. F-save-during-preview: every family writes the start document,
-// and the tab stays unsaved while a preview in the document differs from it. Rows pin today's behavior, defects
+// and the dirty rule (unsaved exactly when the flush base differs from the file) leaves the tab clean after it. Rows pin today's behavior, defects
 // included: F-arrow-edit-cancel flips the mechanism-handle pointercancel row to a restore with no history. Real gestures and the command event, on macOS:
 // the Save command has no key and no platform branch, and Escape is the same key everywhere. The molecule rotate
 // and resize on three platforms, and Save by key, are MainWindow.sessionSave.dom.test.tsx's.
@@ -287,8 +287,8 @@ async function familyRow(row: FamilyRow, ending: Ending) {
     const live = host.document();
     await host.command("document.save");
     const written = await awaitWrite(host, 1, savedStatus);
-    // Unsaved while the tab shows a preview in the document that the file does not hold.
-    expect(host.dirty()).toBe(row.written === "start" && driver.previewsInDocument === true);
+    // The dirty rule: the file holds the flush base, so the tab is clean while the preview is held.
+    expect(host.dirty()).toBe(false);
     expect(expectHeld(host, gesture.pointerId, driver.captureOwnerKind)).toBe(gesture.ownerAtStart);
     if (driver.previewsInDocument) expect(host.document().pages).not.toEqual(doc0.pages);
     if (driver.previewSelector) expect(host.container.querySelector(driver.previewSelector), driver.previewSelector).not.toBeNull();

@@ -19,6 +19,7 @@ import {
   SESSION_FAMILY_TRAITS,
   TAB_ROLLBACK_ORDER
 } from "./families";
+import { createPreviewRegistry, type PreviewRegistry } from "./previewRegistry";
 import type {
   InteractionSessionBinding,
   PointerSessionFamilyId,
@@ -66,18 +67,22 @@ export interface InteractionSessionRegistry {
    * object presses that have not crossed the drag threshold); the Undo / Redo guard passes nothing.
    */
   undoRedoIsBlockedBySession(notHeld?: (slot: PointerSessionSlot) => boolean): boolean;
-  /** The slots a session flush may write the start document of, in FLUSH_BASE_ORDER. */
+  /** The slots that register a preview with `previews()`, in FLUSH_BASE_ORDER (the order a sync reads them in). */
   flushBaseSlots(): readonly SessionSlot[];
   /**
-   * The start document Save, a session flush, autosave, export and quit write: the first active flush
-   * slot's. `notPreviewing`, when given, names an active slot whose live document is still the truth
-   * (the main window passes a resize or part press that has not crossed its drag threshold, where an
-   * edit may be made); the chosen slot is then not replaced and the caller writes the live document.
+   * The window's one preview registry. Every flush slot is a source: it registers when its preview first
+   * changes the document (`slotPreviewBase`), with its start document, and unregisters when it ends.
    */
-  flushBaseDocument(notPreviewing?: (slot: SessionSlot) => boolean): ChemDraftDocument | undefined;
-  /** The slots quit's unsaved-comparison baseline prefers, in QUIT_UNSAVED_BASELINE_ORDER. */
+  previews(): PreviewRegistry;
+  /**
+   * The flush base: the document before the earliest active preview (`previews().flushBase()`), or
+   * `undefined` when none is active and the live document is the truth. Save, Save As, the session flush,
+   * autosave, quit, export and Copy As write or copy only this.
+   */
+  flushBaseDocument(): ChemDraftDocument | undefined;
+  /** The slots quit's unsaved-comparison baseline reads, in QUIT_UNSAVED_BASELINE_ORDER (membership only). */
   quitUnsavedBaselineSlots(): readonly SessionSlot[];
-  /** Quit's unsaved-comparison baseline. Not the document quit writes (that is the flush selection). */
+  /** Quit's unsaved-comparison baseline: the flush base, by the same rule. */
   quitUnsavedBaselineDocument(): ChemDraftDocument | undefined;
 }
 
@@ -121,6 +126,22 @@ function firstActiveValue(slots: readonly SessionSlot[]): SessionSlotValue | und
     if (value != null) return value;
   }
   return undefined;
+}
+
+/**
+ * Whether a slot's gesture has put its preview in the document: an explicit `previewing`, else a drag that
+ * has crossed its threshold, else (a slot with neither field: typed entries, hover previews) being active.
+ * A press below its threshold previews nothing, so it never registers and never hides another preview.
+ */
+export function slotIsPreviewing(value: SessionSlotValue): boolean {
+  if (value.previewing === true || value.dragging === true) return true;
+  return value.previewing === undefined && value.dragging === undefined;
+}
+
+/** The start document a previewing slot registers with, or `undefined` while it is idle or not previewing. */
+export function slotPreviewBase(slot: SessionSlot): ChemDraftDocument | undefined {
+  const value = slot.current;
+  return value?.startDocument != null && slotIsPreviewing(value) ? value.startDocument : undefined;
 }
 
 /**
@@ -176,6 +197,7 @@ export function createInteractionSessionRegistry(
   const regionList = slotsOf(SESSION_FAMILY_ORDER.filter(hasTrait("historyNavigationWhenDragging")));
   const flushList = ordered(FLUSH_BASE_ORDER, "flushStartWhilePreviewing");
   const quitList = ordered(QUIT_UNSAVED_BASELINE_ORDER, "quitUnsavedBaseline");
+  const previewRegistry = createPreviewRegistry(flushList.map(slot => ({ key: slot, read: () => slotPreviewBase(slot) })));
 
   return {
     families: () => familyList,
@@ -194,21 +216,10 @@ export function createInteractionSessionRegistry(
     undoRedoIsBlockedBySession: notHeld =>
       historyList.some(slot => isActive(slot) && !notHeld?.(slot)) || regionList.some(slot => slot.current?.dragging === true),
     flushBaseSlots: () => flushList,
-    // Choose the first active slot, then test only that slot: an active resize that has not crossed
-    // its threshold hides a dragging part.
-    flushBaseDocument: notPreviewing => {
-      const chosen = flushList.find(isActive);
-      if (!chosen || notPreviewing?.(chosen)) return undefined;
-      return chosen.current?.startDocument;
-    },
+    previews: () => previewRegistry,
+    // No precedence between families: the earliest preview that is still active wins.
+    flushBaseDocument: () => previewRegistry.flushBase(),
     quitUnsavedBaselineSlots: () => quitList,
-    // No threshold test: quit compares against an active slot's start document even before it drags.
-    quitUnsavedBaselineDocument: () => {
-      for (const slot of quitList) {
-        const start = slot.current?.startDocument;
-        if (start != null) return start;
-      }
-      return undefined;
-    }
+    quitUnsavedBaselineDocument: () => previewRegistry.flushBase()
   };
 }

@@ -2654,9 +2654,12 @@ export function MainWindow({
   const savedOnceTabsRef = useRef(new Set<string>());
   // Keep the actual saved contents: open drafts can be saved without ending their history session.
   const savedDocumentsRef = useRef(new Map<string, ChemDraftDocument>());
-  // A Save made while a gesture that previews into the document was held: it wrote the start document
-  // and left the tab unsaved. Compared again once the gesture ends (F-save-during-preview).
-  const heldPreviewSaveRef = useRef<{ tabId: string; saved: ChemDraftDocument } | undefined>(undefined);
+  // The inputs the dirty rule last saw: the showing tab, its written document, the preview registry's flush
+  // base and the live document. The rule runs again whenever a preview begins or ends, and on every change
+  // while one is held (`reconcileSavedDocumentDirtyState`, the layout effect after `saveDocumentTabById`).
+  const dirtyRuleInputsRef = useRef<{
+    tabId: string; saved: ChemDraftDocument | undefined; base: ChemDraftDocument | undefined; live: ChemDraftDocument
+  } | undefined>(undefined);
   // Capture once: Preferences changes affect the next launch, never this run.
   const [startWithFreshDocument] = useState(loadStartWithFreshDocument);
   const skippedSessionRestoreRef = useRef(false);
@@ -3589,6 +3592,10 @@ export function MainWindow({
       assistantHistoryWritingRef.current = false;
       try { settlePalettePreviewRef.current("history edit"); } finally { assistantHistoryWritingRef.current = assistantWriting; }
     }
+    // The preview registry reads its sources around every install: a preview that began (a drag that
+    // crossed its threshold, a hover or typed preview that opened) registers before its first frame lands,
+    // after every preview already showing, so the earliest preview stays first.
+    interactionSessions.previews().sync();
     const previous = documentHistoryRef.current;
     let history = typeof update === "function" ? update(previous) : update;
     if (history === previous) return;
@@ -3695,12 +3702,14 @@ export function MainWindow({
     }
     documentHistoryRef.current = history;
     documentRef.current = history.present;
+    interactionSessions.previews().sync();
     // A switch restores its own selection below; the previous tab's inline text range and fragment
     // must not be captured as style targets for a document whose object ids may happen to match.
     if (!switchingTabs) updateToolbarStyleTargetSnapshot(history.present);
     setDocumentHistory(history);
     if (perfProbe) perfHook(() => perfProbe?.signal("document-commit"));
-  }, [clearObjectTransformPreview, endHeldDragBeforeForeignWrite, releaseGesturePointer, snapshotDragRefs, updateToolbarStyleTargetSnapshot]);
+  }, [clearObjectTransformPreview, endHeldDragBeforeForeignWrite, interactionSessions, releaseGesturePointer, snapshotDragRefs,
+    updateToolbarStyleTargetSnapshot]);
   // `nextDocument` is handed over, not lent: both callers pass a schema-parse result nothing else
   // holds (an opened file's parse, or a newly created document), so the engine admits it without the
   // copy-and-reparse `toEngineDocument` would make — 150–200 ms per open of a 5,000-molecule file.
@@ -4340,14 +4349,23 @@ export function MainWindow({
       return nextFileState;
     });
   }, []);
+  // The one dirty rule: a tab with a written (or known-clean) document is unsaved exactly when its flush
+  // base — the document before the earliest active preview, else the live document — differs in content
+  // from it. A preview never makes a tab unsaved, and a preview that ends where it began leaves it clean.
+  // Without a written document the flag stays as the edits set it.
   const reconcileSavedDocumentDirtyState = useCallback(() => {
-    const saved = savedDocumentsRef.current.get(activeDocumentTabIdRef.current);
+    const tabId = activeDocumentTabIdRef.current;
+    const saved = savedDocumentsRef.current.get(tabId);
+    const flushBase = interactionSessions.flushBaseDocument();
+    dirtyRuleInputsRef.current = { tabId, saved, base: flushBase, live: documentRef.current };
     if (!saved) return;
-    const file = { ...fileStateRef.current, dirty: !assistantDocumentContentUnchanged(saved, documentRef.current) };
+    const base = flushBase ?? documentRef.current;
+    const dirty = saved !== base && !assistantDocumentContentUnchanged(saved, base);
+    const file = { ...fileStateRef.current, dirty };
     // Close/quit can read this in the same event, before React processes state updates.
     fileStateRef.current = file;
     setFileState(file);
-  }, []);
+  }, [interactionSessions]);
   // Typed rotation and stretch entries record their live preview. A transform must not change
   // chemistry, so a refused preview is withdrawn (the start document comes back) and not recorded.
   const commitLiveInputPreview = useCallback((startDocument: ChemDraftDocument, undoLabel?: string): boolean => {
@@ -8469,13 +8487,6 @@ export function MainWindow({
     return current;
   }, []);
 
-  // A resize or part press that has not crossed its drag threshold installs no preview: the live
-  // document is the truth, and an edit made during a part press (Delete, a relabel hotkey) must be
-  // saved. Every other active flush family writes its start document (interactionSessions).
-  const flushSlotNotPreviewing = useCallback((slot: unknown): boolean =>
-    (slot === objectResizeDragRef && objectResizeDragRef.current?.dragging !== true) ||
-    (slot === nativePartDragRef && nativePartDragRef.current?.dragging !== true), []);
-
   // The working document as it would be if an open label edit closed now, ignoring any held gesture's
   // preview substitution: what the tab shows, which Save compares against to set the unsaved flag.
   // The keystroke that brings a session back to its starting text already writes the label as
@@ -8516,15 +8527,17 @@ export function MainWindow({
   }, [documentWithTableDraft]);
 
   // What every flush writes — the session autosave, the quit and window-close flush (macOS and
-  // Windows), Save and export. While a gesture that previews into the document is held (a rotate, a
-  // placement press, a typed rotation, a hover style preview...), its start document: what Escape
-  // restores, never the unreleased preview (F-save-during-preview). Otherwise the live document above.
+  // Windows), Save, export and Copy As: the flush base. While any preview is in the document (a held
+  // drag past its threshold, a placement press, a typed rotation or stretch, a hover style preview...),
+  // the document from before the EARLIEST of them, never an unreleased preview (F-save-during-preview);
+  // a press that previews nothing registers nothing. Otherwise the live document above.
   const documentForFlush = useCallback((onDroppedDraft?: (kind: string, error: unknown) => void): ChemDraftDocument =>
-    interactionSessions.flushBaseDocument(flushSlotNotPreviewing) ?? liveDocumentForFlush(onDroppedDraft),
-  [flushSlotNotPreviewing, interactionSessions, liveDocumentForFlush]);
+    interactionSessions.flushBaseDocument() ?? liveDocumentForFlush(onDroppedDraft),
+  [interactionSessions, liveDocumentForFlush]);
 
   const performCopyAs = useCallback(async (commandId: string) => {
-    const current = documentWithTableDraft();
+    // The flush base, as Save writes it: a held, typed or hover preview is never copied.
+    const current = interactionSessions.flushBaseDocument() ?? documentWithTableDraft();
     const writeText = async (text: string | undefined, label: string, warnings: readonly string[] = []) => {
       if (!text) {
         setStatus(warnings.length ? warnings.join("; ") : `Nothing to copy as ${label}`);
@@ -8642,7 +8655,7 @@ export function MainWindow({
       default:
         setStatus(`Unknown copy format: ${commandId}`);
     }
-  }, [documentWithTableDraft]);
+  }, [documentWithTableDraft, interactionSessions]);
 
   const pasteClipboard = useCallback(async (domPayload?: ClipboardReadPayload | Promise<ClipboardReadPayload>, anchor = captureClipboardPasteAnchor()) => {
     smilesListPasteAbortRef.current?.abort();
@@ -10551,24 +10564,25 @@ export function MainWindow({
     openSpin3dViewCanceledStatus, snapshotDragRefs]);
 
   const cancelDocumentTabSessions = useCallback(() => {
-    // Settle chooser edits before choosing a rollback snapshot. Otherwise the
-    // history boundary commits the colour, then restores its captured old document.
+    // Whether any preview is in the document now: the dirty rule then settles the flag after the rollback.
+    const previewing = interactionSessions.flushBaseDocument() !== undefined;
+    // Roll a chooser's hover preview back first, never commit it: a tab switch, a parked tab and a
+    // prompted quit's snapshot keep only what the user committed. Rolled back before any other write, so
+    // the history boundary (`settlePalettePreviewRef`) finds nothing left to commit.
+    cancelObjectStylePreview();
+    cancelMoleculeInspectorPreview();
     settlePalettePreviewRef.current("tab cleanup");
     smilesListPasteAbortRef.current?.abort();
     clearObjectTransformPreview();
-    // Roll back snapshot-based previews while their source document is still installed: the first
-    // active slot in the registry's rollback order (typed entries and palette previews first).
-    const rollbackDocument = interactionSessions.firstRollbackDocument();
+    // Roll back every preview while its source document is still installed: to the flush base (the
+    // document before the earliest active preview), else the first active slot in the registry's rollback
+    // order (a drag whose preview is not in the document).
+    const rollbackDocument = interactionSessions.flushBaseDocument() ?? interactionSessions.firstRollbackDocument();
     if (rollbackDocument) {
       withNumericInputWrite(() => replacePresentDocument(rollbackDocument));
-      // Still the outgoing tab here (both callers run before the switch), so this settles the flag
-      // its snapshot records: a Save at a live preview recorded the preview, not this start document.
-      reconcileSavedDocumentDirtyState();
     }
     updateRotationInput(undefined);
     updateObjectResizeInput(undefined);
-    cancelObjectStylePreview();
-    cancelMoleculeInspectorPreview();
     cancelSpin3dSession(undefined, { clearModelCache: true });
     // Releasing captures before clearing refs makes late pointer-up/cancel events harmless.
     const pointerSessions = interactionSessions.pointerSlots();
@@ -10587,6 +10601,9 @@ export function MainWindow({
     for (const ref of interactionSessions.machines("tab-cleanup")) {
       ref.current = initialInteractionState();
     }
+    // Still the outgoing tab here (both callers run before the switch): the dirty rule settles the flag
+    // its snapshot records, now that no preview is left.
+    if (previewing || rollbackDocument) reconcileSavedDocumentDirtyState();
     for (const ref of [freehandArtPreviewFrameRef, objectTransformPreviewRafRef]) {
       if (ref.current !== undefined) cancelAnimationFrame(ref.current);
       ref.current = undefined;
@@ -10872,6 +10889,9 @@ export function MainWindow({
   }, [installDocumentTab, invalidateRequestDocument, newDocumentTab, snapshotDocumentTab]);
 
   const requestCloseDocumentTab = useCallback((id = activeDocumentTabIdRef.current) => {
+    // A chooser's hover preview is rolled back, not committed, before a close can prompt or save.
+    cancelObjectStylePreview();
+    cancelMoleculeInspectorPreview();
     settlePalettePreviewRef.current("close");
     if (closeTabPrompt) return;
     if (!documentTabsRef.current.some((tab) => tab.id === id)) return;
@@ -10884,7 +10904,7 @@ export function MainWindow({
     setCloseTabSaveMessage(undefined);
     if (fileStateRef.current.dirty) setCloseTabPrompt(id);
     else removeDocumentTab(id);
-  }, [activateDocumentTab, closeTabPrompt, removeDocumentTab, snapshotDocumentTab]);
+  }, [activateDocumentTab, cancelMoleculeInspectorPreview, cancelObjectStylePreview, closeTabPrompt, removeDocumentTab, snapshotDocumentTab]);
 
   const cycleDocumentTab = useCallback((direction: 1 | -1) => {
     const tabs = documentTabsRef.current;
@@ -11692,7 +11712,13 @@ export function MainWindow({
         const snapshot = documentTabSnapshotsRef.current.get(tab.id)!;
         const draft = tab.id === committedDraft?.tabId ? committedDraft : undefined;
         const tabDocument = draft?.document ?? (tab.id === activeDocumentTabIdRef.current ? flushed : snapshot.history.present);
-        const file = draft ? { ...snapshot.file, dirty: draft.dirty } : snapshot.file;
+        const showing = tab.id === activeDocumentTabIdRef.current;
+        // The dirty rule, against the document this envelope stores while a preview is held: the flush base.
+        const written = showing && !draft && interactionSessions.flushBaseDocument() !== undefined
+          ? savedDocumentsRef.current.get(tab.id) : undefined;
+        const file = draft ? { ...snapshot.file, dirty: draft.dirty }
+          : written ? { ...snapshot.file, dirty: written !== flushed && !assistantDocumentContentUnchanged(written, flushed) }
+          : snapshot.file;
         const displayName = tab.title;
         const warning = draft?.warning;
         const openWarnings = warning ? {
@@ -11724,7 +11750,7 @@ export function MainWindow({
       }
       // Background autosave leaves the previous session in place if a write fails.
     }
-  }, [documentForFlush, snapshotDocumentTab]);
+  }, [documentForFlush, interactionSessions, snapshotDocumentTab]);
 
   // Autosave (debounced) so a relaunch — or a crash — resumes the last edited state with no
   // explicit save.
@@ -12136,18 +12162,12 @@ export function MainWindow({
       savedOnceTabsRef.current.add(savingTabId);
       nonPristineTabsRef.current.add(savingTabId);
       const savingShowing = savingTabId === activeDocumentTabIdRef.current;
-      // Compared with what the tab shows, not with the flush: a Save during a held preview writes the
-      // start document and leaves the tab unsaved while the preview differs from it.
-      const currentDocument = savingShowing ? liveDocumentForFlush() :
+      // The dirty rule: compared with the flush base now, not with what the tab shows. A Save during a held
+      // preview writes the start document and leaves the tab clean; the preview's end decides again. The
+      // editor may have committed/cancelled (or its tab switched) while the write awaited I/O.
+      const currentDocument = savingShowing ? documentForFlush() :
         documentTabSnapshotsRef.current.get(savingTabId)?.history.present;
-      // The editor may have committed/cancelled (or its tab switched) while the write awaited I/O.
       const dirty = !currentDocument || !assistantDocumentContentUnchanged(savedDocument, currentDocument);
-      // Still held: once the gesture ends, the unsaved flag is compared with this Save again.
-      if (savingShowing && dirty && interactionSessions.flushBaseDocument(flushSlotNotPreviewing) !== undefined) {
-        heldPreviewSaveRef.current = { tabId: savingTabId, saved: savedDocument };
-      } else if (heldPreviewSaveRef.current?.tabId === savingTabId) {
-        heldPreviewSaveRef.current = undefined;
-      }
       const nextFileState = { path: destination?.path ?? savingFileState.path, dirty };
       const displayName = destination?.displayName ?? payload.filename;
       const warningsReport: OpenWarningsReport | undefined = payload.warnings.length > 0 ? {
@@ -12215,21 +12235,25 @@ export function MainWindow({
       if (closeTabPromptRef.current === savingTabId) setCloseTabSaveMessage(message);
       return false;
     }
-  }, [documentForFlush, flushSlotNotPreviewing, interactionSessions, liveDocumentForFlush, shortcutPlatform]);
+  }, [documentForFlush, shortcutPlatform]);
 
-  // After a Save during a held preview, the gesture's end decides the unsaved flag again: Escape or a
-  // cancel restores the start document the Save wrote (the tab is clean if nothing else changed); a
-  // release keeps its result unsaved. A tab switch or a prompted quit needs nothing here: the tab
-  // cleanup reconciles the flag itself after its rollback.
+  // The dirty rule around previews, checked after every render: when a preview begins or ends (a gesture's
+  // release, Escape or cancel, a typed entry's Keep or Cancel, a hover's commit or cancel), and on every
+  // change while one is held (a preview frame, a Save), compare the flush base with the written document by
+  // content. A preview frame never marks the tab unsaved; a preview that ends where it began leaves it
+  // clean. Outside previews the edits set the flag as before (drafts, opened and restored files). A tab
+  // switch is the tab cleanup's: it reconciles before the switch.
   useLayoutEffect(() => {
-    const held = heldPreviewSaveRef.current;
-    if (!held) return;
-    const showing = held.tabId === activeDocumentTabIdRef.current;
-    if (showing && interactionSessions.flushBaseDocument(flushSlotNotPreviewing) !== undefined) return;
-    heldPreviewSaveRef.current = undefined;
-    // A later Save of this tab already set the flag against what it wrote.
-    if (showing && savedDocumentsRef.current.get(held.tabId) === held.saved) reconcileSavedDocumentDirtyState();
-  }, [activeDocumentTabId, document, flushSlotNotPreviewing, interactionSessions, reconcileSavedDocumentDirtyState]);
+    const tabId = activeDocumentTabIdRef.current;
+    const saved = savedDocumentsRef.current.get(tabId);
+    const base = interactionSessions.flushBaseDocument();
+    const live = documentRef.current;
+    const last = dirtyRuleInputsRef.current;
+    dirtyRuleInputsRef.current = { tabId, saved, base, live };
+    if (!last || last.tabId !== tabId) return;
+    if (last.base === base && (base === undefined || (last.saved === saved && last.live === live))) return;
+    reconcileSavedDocumentDirtyState();
+  });
 
   const saveCurrentDocument = useCallback((forceSaveAs: boolean) =>
     saveDocumentTabById(activeDocumentTabIdRef.current, forceSaveAs), [saveDocumentTabById]);
@@ -17492,10 +17516,16 @@ export function MainWindow({
       return false;
     }
 
+    // Arrows and atom-anchored lone pairs paint nothing on the initial press: a preview appears
+    // once the pointer moves, or the press is released for automatic placement.
+    // Bonds, templates, and chains keep their press-time preview,
+    // where seeing the placement under the cursor is the point.
+    const paintsOnPress = placement.kind !== "art-line" && placement.kind !== "arrow" && placement.kind !== "lone-pair";
     nativePlacementDragRef.current = {
       pointerId: event.pointerId,
       kind: placement.kind,
       startDocument,
+      previewing: paintsOnPress,
       placementDocument,
       objectId,
       startPoint: point,
@@ -17517,11 +17547,6 @@ export function MainWindow({
       dragging: false
     };
     placementMachineRef.current = interactionReducer(initialInteractionState(), { type: "pointerDown", pointerId: event.pointerId, world: point, target: { kind: "empty" }, dragKind: "placement" });
-    // Arrows and atom-anchored lone pairs paint nothing on the initial press: a preview appears
-    // once the pointer moves, or the press is released for automatic placement.
-    // Bonds, templates, and chains keep their press-time preview,
-    // where seeing the placement under the cursor is the point.
-    const paintsOnPress = placement.kind !== "art-line" && placement.kind !== "arrow" && placement.kind !== "lone-pair";
     replacePresentDocument(paintsOnPress ? placementDocument : startDocument);
     setActiveEditorObjectId(undefined);
     setActiveTextEditObjectId(undefined);
@@ -19301,6 +19326,7 @@ export function MainWindow({
 
   const previewTextResize = useCallback((drag: TextResizeState, point: ClientPoint) => {
     drag.latestPoint = point;
+    drag.previewing = true;
     replacePresentDocument(resizeTextDocumentFromDrag(drag, point));
   }, [replacePresentDocument, resizeTextDocumentFromDrag]);
 
@@ -19462,6 +19488,7 @@ export function MainWindow({
       objectId,
       edge,
       startDocument: documentRef.current,
+      previewing: false,
       startPoint: point,
       latestPoint: point,
       startObjectX: startFrame.x,
