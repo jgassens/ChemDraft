@@ -22,6 +22,7 @@ on:
       - native/avogadro3d-sidecar/**
       - .github/workflows/engine3d-module.yml
       - scripts/check-engine3d-streaming.mjs
+      - scripts/check-engine3d-relax-energy.mjs
       - scripts/check-engine3d-sidecar.mjs
       - scripts/engine3d-conformance.mjs
       - scripts/engine3d-conformance-lib.mjs
@@ -36,6 +37,7 @@ on:
       - native/avogadro3d-sidecar/**
       - .github/workflows/engine3d-module.yml
       - scripts/check-engine3d-streaming.mjs
+      - scripts/check-engine3d-relax-energy.mjs
       - scripts/check-engine3d-sidecar.mjs
       - scripts/engine3d-conformance.mjs
       - scripts/engine3d-conformance-lib.mjs
@@ -119,11 +121,19 @@ jobs:
       # The native helper must write each line the moment it is emitted: createSession's response,
       # ready and embed lines reach the app before the initial relaxation runs. A byte comparison
       # after exit cannot see that, so time the lines of one large createSession as they arrive.
-      # A 900-carbon zigzag chain (1.5 Å single bonds) makes the relaxation long enough to see.
+      # A strained 5x5x5 simple-cubic carbon lattice (125 atoms, 1.3 Å apart) is far from any optimum,
+      # so its initial relaxation is long enough to see.
       - name: Native helper streams createSession's first lines
         env:
           HELPER: native/avogadro3d-sidecar/build/linux-x86_64/avogadro3d-sidecar
         run: node scripts/check-engine3d-streaming.mjs
+
+      # The rebuilt optimizer is much faster; this pins that it still reaches the energy the previous
+      # sidecar build reached on a 900-carbon chain (within 0.05%), not an earlier, worse stop.
+      - name: Native helper relaxes the 900-carbon chain to the reference energy
+        env:
+          HELPER: native/avogadro3d-sidecar/build/linux-x86_64/avogadro3d-sidecar
+        run: node scripts/check-engine3d-relax-energy.mjs
 
       - name: Upload the rebuilt helper's output
         if: failure()
