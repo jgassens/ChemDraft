@@ -3539,6 +3539,7 @@ export function MainWindow({
     const first = firstEntryRecordedOnTop(previous, history);
     if (first === undefined) {
       // A write that replaces the preview in place with the same content (an assistant amend) installs nothing.
+      // One that changes it is an assistant amend the port refuses before this during any hold.
       const inPlace = write && history.past === previous.past && history.future === previous.future;
       return inPlace && sameDocumentContent(history.present, preview) ? previous : history;
     }
@@ -4034,14 +4035,21 @@ export function MainWindow({
       return tabId === activeDocumentTabIdRef.current
         ? documentHistoryRef.current : documentTabSnapshotsRef.current.get(tabId)?.history;
     };
-    const install = (tabId: string, update: (history: DocumentHistory) => DocumentHistory, requestWrite = false) => {
+    // `amending`: the write replaces the present in place (`amend`, an amending `commitRequest`).
+    const install = (tabId: string, update: (history: DocumentHistory) => DocumentHistory, requestWrite = false,
+      amending = false) => {
       if (quitMutationFrozenRef.current) throw new Error("Quit is completing; the assistant edit was refused.");
       if (!readHistory(tabId)) throw new Error("The assistant's document tab is closed; write refused.");
       if (tabId === activeDocumentTabIdRef.current) {
         // Owner decision 3b, by refusal: every in-place write (`push`, `amend`, `commitRequest`, its amend
         // included, `select`, the transcript's Undo) that reaches a held placement press is refused whole
         // before the typing checkpoint or anything else changes. One that changes nothing installs nothing.
-        if (placementPressHeld()) {
+        // The hold wins (2026-12-11): an amend (`amend`, an amending `commitRequest`) is refused the same way
+        // during ANY held gesture (`heldGestureRefusesEdits`, decision 2's predicate), a part move or rotate
+        // included. It records no Undo entry of its own, so decision 3 cannot keep the drag as its own step
+        // under it: it would replace the drag's preview, which the next pointer move rebuilds from the drag's
+        // start document, and the release would record only the drag, losing the amend.
+        if (placementPressHeld() || (amending && heldGestureRefusesEdits())) {
           const current = documentHistoryRef.current;
           const next = update(current);
           if (next === current || sameDocumentContent(next.present, current.present)) return;
@@ -4142,7 +4150,7 @@ export function MainWindow({
       amend: (tabId, after, label, assertFinalDocument) => {
         refuseStaleWrite(tabId, writeBaseOfGuard(assertFinalDocument), after);
         const present = labelled(after, label, assertFinalDocument);
-        install(tabId, history => ({ ...history, present }));
+        install(tabId, history => ({ ...history, present }), false, true);
       },
       commitRequest: (tabId, after, label, amend, guard, base) => {
         refuseStaleWrite(tabId, base, after);
@@ -4150,7 +4158,7 @@ export function MainWindow({
           const present = labelled(after, label, guard);
           return amend ? { ...history, present } :
             recordHistoryEntry(history, history.present, present);
-        }, true);
+        }, true, amend);
       },
       // The same predicate the plugin host's write admission reads (`atomLabelEditBlocksWrite`).
       atomLabelEditOpen: () => activeAtomLabelEditRef.current !== undefined,
@@ -4185,7 +4193,8 @@ export function MainWindow({
         return undone;
       }
     };
-  }, [installDocumentHistory, placementPressHeld, prepareDocumentCommit, refuseWriteDuringHeldPress, setSelectedNativeMoleculePart]);
+  }, [heldGestureRefusesEdits, installDocumentHistory, placementPressHeld, prepareDocumentCommit, refuseWriteDuringHeldPress,
+    setSelectedNativeMoleculePart]);
   const assistantTransactions = useMemo(() => getAssistantTransactions(assistantHistoryPort), [assistantHistoryPort]);
   useEffect(() => {
     assistantHistoryMountedRef.current = true;
