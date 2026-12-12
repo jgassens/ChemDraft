@@ -146,8 +146,9 @@ export async function depictInWorker(
       compareRadicalAtomCounts(input, inputAtoms, drawn, depiction.atoms.map(atom => atom.element));
     } else if (!closedShellText) {
       // A radical RDKit's molblock omits ([Cu]) can only be caught against RDKit's reading of the input.
-      throw new RadicalRepresentationError(`SMILES "${smiles}": RDKit could not read its atoms to check ${unreadable} for radicals, ` +
-        "so ChemDraft refuses rather than risk drawing a radical atom without its radical.");
+      throw new RadicalRepresentationError(`SMILES "${smiles}": the full chemistry engine couldn't read this text, ` +
+        `so bracketed atoms such as ${unreadable} can't be checked for unpaired electrons; ChemDraft refuses rather than risk ` +
+        "drawing them wrong. Try pasting again, or draw the structure.");
     } else if (drawn.some(atom => atom.radicals > 0)) {
       throw new RadicalRepresentationError(
         `SMILES "${smiles}" carries no radical, but the drawing would carry one; ChemDraft refuses rather than add a radical.`);
@@ -226,13 +227,13 @@ export async function depictInWorker(
       // [Na]) from a closed-shell atom: OpenChemLib reads some radicals closed-shell ([N], [CH], [Na]) and
       // invents others, so the fallback never decides one. Refused by name rather than pasted without a
       // radical it may carry; OpenChemLib's own refusals and parse failures above still come first.
-      throw new SmilesPasteRadicalRefusalError(`SMILES "${smiles}": RDKit did not read it ` +
-        `(${error instanceof Error ? error.message : String(error)}), so ChemDraft cannot check ${unreadable} for radicals ` +
-        "and refuses rather than paste it with the OpenChemLib fallback, which cannot read radicals reliably.");
+      throw new SmilesPasteRadicalRefusalError(`SMILES "${smiles}": the full chemistry engine couldn't read this text, ` +
+        `so bracketed atoms such as ${unreadable} can't be checked for unpaired electrons; ChemDraft refuses rather than risk ` +
+        "drawing them wrong. Try pasting again, or draw the structure.");
     }
     if (molfileDescribesRadical(fallback.molfile)) {
-      throw new SmilesPasteRadicalRefusalError(`The OpenChemLib fallback cannot verify radicals, and "${smiles}" contains one; ` +
-        "radicals are pasted only from a verified RDKit depiction. ChemDraft refuses rather than draw it unverified.");
+      throw new SmilesPasteRadicalRefusalError(`The backup drawing engine cannot verify radicals, and "${smiles}" contains one; ` +
+        "radicals are pasted only after the full chemistry engine has verified them. ChemDraft refuses rather than draw it unverified.");
     }
     try {
       return gatePasteDepiction(fromMolfile(fallback.molfile), smiles, layoutOptions);

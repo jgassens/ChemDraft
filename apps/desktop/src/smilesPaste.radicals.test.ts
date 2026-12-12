@@ -172,11 +172,17 @@ describe("radicals outside single SMILES paste refuse in plain words", () => {
       "refuses the main-group radical %s by name, with or without the opt-in, never dropping it", async (smiles, feature) => {
         for (const options of [{}, { radicals: "verified" as const }]) {
           const error = await refusal(depict(smiles, { ...options, ...unavailable }));
-          expect(error.message).toBe(`SMILES "${smiles}": RDKit did not read it (RDKit failed to load: forced unavailable), so ChemDraft ` +
-            `cannot check ${feature} for radicals and refuses rather than paste it with the OpenChemLib fallback, which cannot read radicals reliably.`);
+          expect(error.message).toBe(`SMILES "${smiles}": the full chemistry engine couldn't read this text, so bracketed atoms such as ` +
+            `${feature} can't be checked for unpaired electrons; ChemDraft refuses rather than risk drawing them wrong. Try pasting again, or draw the structure.`);
           expect(error).toMatchObject({ smilesChemistryRefusal: true, radicalRepresentationRefusal: true });
         }
       }, 30_000);
+
+    it("refuses closed-shell [NH4+] in plain words when the engine is unavailable", async () => {
+      const error = await refusal(depict("[NH4+]", unavailable));
+      expect(error.message).toBe('SMILES "[NH4+]": the full chemistry engine couldn\'t read this text, so bracketed atoms such as ' +
+        'atom 1 (N), the bracket "[NH4+]" at character 1 can\'t be checked for unpaired electrons; ChemDraft refuses rather than risk drawing them wrong. Try pasting again, or draw the structure.');
+    }, 30_000);
 
     it("pastes [Cu+2] closed-shell, as the ruling says, and still pastes closed-shell organic text", async () => {
       for (const options of [{}, { radicals: "verified" as const }]) {

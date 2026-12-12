@@ -227,3 +227,7 @@ the existing label, setReactionArrowConditions creates/updates/removes formatted
 ordinary arrow, and reconcileReactionArrowAttachments follows geometry changes. Callers own the
 authoring preference and history transaction. nativeFormattedTextObjectSize measures the explicit
 formatted lines using layout-engine metrics; no chemistry is changed.
+
+## Known limitations
+
+When the full chemistry engine is unavailable or cannot read a pasted SMILES, a single SMILES paste with bracketed main-group atoms (for example [NH4+]) is refused rather than drawn unchecked; copper, iron and other d- and f-block metals still paste.

@@ -179,7 +179,7 @@ describe("the single-paste radicals opt-in across the worker boundary (runtime.t
     const scope = await startedWorker();
     await scope.onmessage({ data: { id: 1, smiles: TEMPO, radicals: "verified" } });
     expect(scope.postMessage.mock.lastCall?.[0]).toMatchObject({ id: 1, stage: "error", smilesChemistryRefusal: true,
-      radicalRepresentationRefusal: true, message: expect.stringContaining('cannot check atom 11 (O), the bracket "[O]" at character 19 for radicals') });
+      radicalRepresentationRefusal: true, message: expect.stringContaining('atom 11 (O), the bracket "[O]" at character 19 can\'t be checked for unpaired electrons') });
     await scope.onmessage({ data: { id: 2, smiles: "[Cu+2]", radicals: "verified" } });
     const reply = scope.postMessage.mock.lastCall?.[0];
     expect(reply).toMatchObject({ id: 2, stage: "result", result: { depiction: { atoms: [{ element: "Cu", charge: 2 }] } } });
