@@ -60,8 +60,12 @@ export interface InteractionSessionRegistry {
   holdsHover(): boolean;
   /** The held gestures of the Undo / Redo guard and of the lost-capture guard. Membership only. */
   historyNavigationSlots(): readonly PointerSessionSlot[];
-  /** The Undo / Redo guard: a held gesture, or a marquee or lasso that is dragging. Not lost capture. */
-  undoRedoIsBlockedBySession(): boolean;
+  /**
+   * The Undo / Redo guard: a held gesture, or a marquee or lasso that is dragging. Not lost capture.
+   * `notHeld`, when given, names active held-gesture slots that do not count (decision 2 passes the
+   * object presses that have not crossed the drag threshold); the Undo / Redo guard passes nothing.
+   */
+  undoRedoIsBlockedBySession(notHeld?: (slot: PointerSessionSlot) => boolean): boolean;
   /** The slots a session flush may write the start document of, in FLUSH_BASE_ORDER. */
   flushBaseSlots(): readonly SessionSlot[];
   /** The start document a session flush writes: the first active flush slot's, only while it drags. */
@@ -182,8 +186,8 @@ export function createInteractionSessionRegistry(
     hoverOnlySlots: () => hoverOnlyList,
     holdsHover: () => hoverHoldingList.some(isActive),
     historyNavigationSlots: () => historyList,
-    undoRedoIsBlockedBySession: () =>
-      historyList.some(isActive) || regionList.some(slot => slot.current?.dragging === true),
+    undoRedoIsBlockedBySession: notHeld =>
+      historyList.some(slot => isActive(slot) && !notHeld?.(slot)) || regionList.some(slot => slot.current?.dragging === true),
     flushBaseSlots: () => flushList,
     // Choose the first active slot, then test only that value's dragging: an active resize that has
     // not crossed its threshold hides a dragging part, as `objectResizeDragRef.current ??

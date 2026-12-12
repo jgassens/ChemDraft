@@ -17,7 +17,9 @@ import {
   commitRequestPatch, containsBounds, isStaleWriteFailure, LabelEditWriteRefusal, pageContainsBounds, RequestWriteError, type BoundRequestWrite, type RequestDocument, type RequestHistory,
   type RequestWriteCommit, type RequestObjectRef, type RequestViewport, type RequestPageSpaceProvider
 } from "./requestWrites";
-import { createRequestState, readRequestPage, requestContext, captureRequestSelection, type RequestPageAnswer, type RequestState } from "./requestState";
+import { createRequestState, readRequestDocument, readRequestPage, requestContext, captureRequestSelection, type RequestPageAnswer,
+  type RequestState } from "./requestState";
+import { earliestWriteBase, type DocumentWriteBase } from "./queuedWriteTargets";
 import type { RequestDepictionBinding, RequestDepictionProviders } from "./requestDepiction";
 export type { RequestDepictionBinding, RequestDepictionProviders, RequestFigurePlanProviders } from "./requestDepiction";
 import { assertRequestSnapshotSize, createRequestSnapshotBudget, type RequestSnapshotBudget } from "./requestSnapshotSize";
@@ -28,6 +30,8 @@ export { isLabelEditWriteRefusal, isStaleWriteFailure, LABEL_EDIT_WRITE_REFUSAL_
 export { assertAuthoredBracketReferences, assertPreviewReferences, objectAnchors } from "./requestReferences";
 import { rebasePluginPatch } from "./rebasePluginPatch";
 export { rebasePluginPatch } from "./rebasePluginPatch";
+export { createUserEditLog, earliestWriteBase, queuedWriteChangedTargetIds, queuedWriteTargetChangedMessage, queuedWriteTargetIds,
+  queuedWriteUnbasedMessage, type DocumentWriteBase, type UserEditLog } from "./queuedWriteTargets";
 import { pluginUndoLabel } from "./undoLabel";
 export { pluginUndoLabel } from "./undoLabel";
 import { Chemistry3dQueue } from "./chemistry3dQueue";
@@ -1048,6 +1052,11 @@ export interface PluginPatchApplicationRequest {
    * after any wait or asynchronous preparation: it throws `LabelEditWriteRefusal` if the user began
    * typing an atom label meanwhile, and the write must then change nothing. */
   admit?: () => void;
+  /** Host-only: what the patch was built from (`RequestDocument.writeBase`): the command's first read of its
+   * document, or the document as the write was issued when the command read nothing. The embedding host
+   * refuses the write at its commit, recording nothing, when the user committed an edit after this base to an
+   * object the patch acts on, and refuses a write with no base. */
+  base?: DocumentWriteBase;
   /** Host-built connection-point edit. The desktop verifies the resulting graph and selects the new atoms. */
   connectionPointEdit?: {
     pageId: string;
@@ -1158,7 +1167,11 @@ export interface AssistantSendCapture {
 
 export type PluginHostAssistant = {
   [K in keyof PluginAssistantAPI]: (
-    plugin: { id: string; name: string; requestOwner?: AbortSignal; send?: AssistantSendCapture }, ...args: Parameters<PluginAssistantAPI[K]>
+    plugin: { id: string; name: string; requestOwner?: AbortSignal; send?: AssistantSendCapture;
+      /** `beginRequest` only: the base taken at the initiating command's first read of its document
+       *  (`RequestDocument.writeBase`), read when needed; a read the command makes later counts too. */
+      readBase?: () => DocumentWriteBase | undefined },
+    ...args: Parameters<PluginAssistantAPI[K]>
   ) => ReturnType<PluginAssistantAPI[K]>;
 } & {
   hasRequestConflict?(owner: AbortSignal): boolean;
@@ -1332,6 +1345,17 @@ export function pluginCommandSignal(context: PluginCommandContext): AbortSignal 
 /** Worker relay hint. The native token stays in the host's capability closure. */
 export function isSharedAssistantHandoffContext(context: PluginCommandContext): boolean {
   return sharedToolHandoffs.has(context);
+}
+
+/** The base of a legacy assistant request, handed to a call of the requesting plugin's own assistant tool
+ *  (`invokeAssistantTool`). The tool's writes are based on the earliest of `base` and the tool's own first read
+ *  of the document, so a write the model built from what the request read before the call (`get_document`, the
+ *  Send command's read, an earlier call's read) is refused when the user changed its target since. */
+export interface AssistantToolRequestBase {
+  /** The request's base as the call began: its first read of the document, or the call's start. */
+  readonly base: DocumentWriteBase | undefined;
+  /** Hears the tool's own first read of its document: the request's later calls are based on it too. */
+  noteRead(base: DocumentWriteBase): void;
 }
 
 export interface SharedAssistantRequestBinding {
@@ -1849,10 +1873,12 @@ export class PluginHost {
   }
 
   /** Trusted session-controller entry: the caller validates session ownership and tool definitions.
-   * Reuse command permissions/scope; report validated direct-write receipts to the owning request. */
+   * Reuse command permissions/scope; report validated direct-write receipts to the owning request.
+   * `requestBase`: the base of the legacy assistant request the call belongs to (`AssistantToolRequestBase`). */
   async invokeAssistantTool(pluginId: string, call: PluginAssistantToolCall, signal: AbortSignal,
     writeSelection: readonly string[], onAppliedPatch?: (receipt: AppliedPatchReceipt, insertions: ReadonlyMap<string, PagePin>) => void,
-    repeatUnitCleanup?: ScopedRepeatUnitCleanup, writeScopePages?: PluginWriteScopePages): Promise<PluginAssistantToolResult> {
+    repeatUnitCleanup?: ScopedRepeatUnitCleanup, writeScopePages?: PluginWriteScopePages,
+    requestBase?: AssistantToolRequestBase): Promise<PluginAssistantToolResult> {
     for (const permission of AssistantCapabilityPermissions) this.requirePermission(pluginId, permission);
     signal.throwIfAborted();
     const handler = this.toolAndDocumentHandlers.get(pluginId)?.onAssistantToolCall;
@@ -1865,7 +1891,7 @@ export class PluginHost {
       pluginId, commandId: call.name, commandTitle: call.name, documentKey,
       writeScope: new Set(writeSelection), writeScopePages: writeScopePages && new Map(writeScopePages),
       recognized: false, recognizedImages: [],
-      writeStop: new AbortController(), onAppliedPatch, repeatUnitCleanup, tool: true
+      writeStop: new AbortController(), onAppliedPatch, repeatUnitCleanup, tool: true, ...(requestBase && { requestBase })
     });
     const cancel = () => this.finishCommandInvocation(token);
     signal.addEventListener("abort", cancel, { once: true });
@@ -1993,7 +2019,52 @@ export class PluginHost {
     return state;
   }
 
-  protected commandRequestDocument(pluginId: string, token: symbol | undefined,
+  /**
+   * The host is about to hand this invocation's plugin content of its document (a read, a selection snapshot,
+   * a molecule for a planner): the first such read since the command or its request began is the base of
+   * every write they issue later (`DocumentWriteBase`), however long the plugin works before writing. A
+   * request-bound invocation reads its request's document (`RequestState.readBase`), a shared assistant tool
+   * its binding's, an ordinary command the active document while it is the one it was invoked on. Call it
+   * right before the read, with nothing awaited in between.
+   */
+  private noteDocumentRead(pluginId: string, token: symbol | undefined): void {
+    const invocation = token && this.#activeCommandInvocations.get(token);
+    if (!invocation || invocation.pluginId !== pluginId) return;
+    if (invocation.requestId) {
+      const state = this.requests.get(invocation.requestId);
+      if (state) state.readBase ??= state.document.writeBase?.();
+    } else if (invocation.sharedAssistant) {
+      invocation.readBase ??= invocation.sharedAssistant.document.writeBase?.();
+    } else if (!invocation.readBase) {
+      invocation.readBase = this.activeWriteBase(invocation);
+      // A legacy assistant request's own tool: the request's later calls may be built from this read too.
+      if (invocation.readBase) invocation.requestBase?.noteRead(invocation.readBase);
+    }
+  }
+
+  /** The base of a write built from the active document now, for an ordinary invocation: only while the
+   *  active document is the one it was invoked on (`RequestDocument.writeBase` of the active document). */
+  private activeWriteBase(invocation: ActiveCommandInvocation): DocumentWriteBase | undefined {
+    try {
+      if (this.getActiveDocumentKey && this.getActiveDocumentKey() !== invocation.documentKey) return undefined;
+      return this.captureRequestDocument?.()?.writeBase?.();
+    } catch {
+      return undefined; // A write with no base is refused at its commit.
+    }
+  }
+
+  /**
+   * For a host subclass about to read the invocation's document for the plugin (the desktop's structure naming):
+   * the document the invocation is bound to, if any (else the plugin reads the active document), with the read
+   * noted as the base of the invocation's later writes (`noteDocumentRead`). Call it right before the read.
+   */
+  protected commandRequestDocument(pluginId: string, token: symbol | undefined): RequestDocument | undefined {
+    const bound = this.boundRequestDocument(pluginId, token);
+    this.noteDocumentRead(pluginId, token);
+    return bound;
+  }
+
+  private boundRequestDocument(pluginId: string, token: symbol | undefined,
     contextInvocation?: ActiveCommandInvocation): RequestDocument | undefined {
     const invocation = token && this.#activeCommandInvocations.get(token);
     if (!invocation || invocation.pluginId !== pluginId) {
@@ -2055,7 +2126,7 @@ export class PluginHost {
       }
       const { requestId } = value as { requestId: string };
       const state = check(requestId);
-      const document = state.document.read();
+      const document = readRequestDocument(state);
       if (!document) throw new RequestWriteError("stale", "The request document was closed or replaced.");
       const binding: RequestDepictionBinding = {
         // Tool invocations already abort when their request closes. The owner can explicitly
@@ -2101,6 +2172,8 @@ export class PluginHost {
       const state = createRequestState(pluginId, token, document, invocation.sendSelection ?? [], crypto.randomUUID(),
         (value as { label: string }).label, concurrent?.pageAnswers);
       state.selectionPins = invocation.sendPins;
+      // The command's reads before Send count: its request's writes may be built from them.
+      if (invocation.readBase) state.readBase = invocation.readBase;
       invocation.requestId = state.id;
       this.requests.set(state.id, state);
       invocation.writeStop.signal.addEventListener("abort", () => this.closeRequest(state), { once: true });
@@ -2238,7 +2311,7 @@ export class PluginHost {
     const plugin = this.requireRegisteredPlugin(pluginId);
     const requestTools = supportsPluginRequestTools(plugin.manifest.apiVersion);
     const contextInvocation = invocationToken && this.#activeCommandInvocations.get(invocationToken);
-    const boundDocument = () => this.commandRequestDocument(pluginId, invocationToken, contextInvocation || undefined);
+    const boundDocument = () => this.boundRequestDocument(pluginId, invocationToken, contextInvocation || undefined);
     const shared = contextInvocation && contextInvocation.sharedAssistant;
     const requestTool = contextInvocation && contextInvocation.tool && (contextInvocation.requestId || shared);
     const withCapabilitySlot = <T>(run: () => Promise<T>): Promise<T> =>
@@ -2298,8 +2371,10 @@ export class PluginHost {
       const requestOwner = method === "beginRequest" && contextInvocation
         ? requestTools ? contextInvocation.writeStop.signal : contextInvocation.cancelSignal
         : undefined;
+      // A legacy request's tool writes are based on this command's first read too (`readBase`).
+      const live = method === "beginRequest" && contextInvocation ? contextInvocation : undefined;
       return fn.call(this.assistant, { id: pluginId, name: plugin.manifest.name, ...(requestOwner && { requestOwner }),
-        ...(send && { send }) }, ...args);
+        ...(send && { send }), ...(live && { readBase: () => live.readBase }) }, ...args);
     };
     const assistant: PluginAssistantAPI | undefined = AssistantCapabilityPermissions.every(p => this.hasPermission(pluginId, p)) ? {
       listTools: async () => assistantCall("listTools", []),
@@ -2315,6 +2390,7 @@ export class PluginHost {
           getSelection: () => withCapabilitySlot(async () => {
             this.requirePermission(pluginId, "selection.read");
             const binding = boundDocument();
+            this.noteDocumentRead(pluginId, invocationToken);
             const pinned = binding?.read();
             const snapshot = (binding ? pinned && ((shared && shared.selection.read?.(pinned,
               currentSelectionPages(pinned, shared.selection.pins), selectionWarnings)) ?? this.getRequestSelection?.(pinned,
@@ -2499,6 +2575,7 @@ export class PluginHost {
       };
       // Check the key before the read too, so a document read while another tab is active never reaches the planner.
       requireActiveDocument();
+      this.noteDocumentRead(pluginId, invocationToken);
       const document = binding ? binding.read() : await this.getActiveDocument?.();
       checkInvocation();
       requireActiveDocument();
@@ -2621,9 +2698,14 @@ export class PluginHost {
                     return { available: false, reason: "This host provides no 2D layout engine." };
                   }
                   const binding = boundDocument();
-                  if (!binding) return await this.buildStructureFromSmiles(parsed);
+                  // The structure is laid out against the document (its id, its page): a read.
+                  if (!binding) {
+                    this.noteDocumentRead(pluginId, invocationToken);
+                    return await this.buildStructureFromSmiles(parsed);
+                  }
                   return await this.buildStructureFromSmiles(parsed, () => {
                     const current = boundDocument();
+                    this.noteDocumentRead(pluginId, invocationToken);
                     return current?.read();
                   });
                 }
@@ -2647,6 +2729,8 @@ export class PluginHost {
         getActiveDocument: () => withCapabilitySlot(async () => {
           this.requirePermission(pluginId, "document.read");
           const binding = boundDocument();
+          // The first read is the base of this command's (or its request's) writes.
+          this.noteDocumentRead(pluginId, invocationToken);
           const document = binding ? binding.read() : await this.getActiveDocument?.();
           if (requestTool) assertRequestSnapshotSize(document);
           // Same boundary as the selection API above: an independent, immutable copy. In-process
@@ -2816,7 +2900,7 @@ export class PluginHost {
     this.admitDocumentWrite(this.writeSource(pluginId, !!invocation.sharedAssistant));
     if (!this.buildTablePatch) throw new PluginHostError(`This host provides no table builder for plugin "${pluginId}".`);
     const state = invocation.requestId ? this.ownedRequest(pluginId, invocationToken, invocation.requestId) : undefined;
-    const binding = this.commandRequestDocument(pluginId, invocationToken);
+    const binding = this.boundRequestDocument(pluginId, invocationToken);
     const document = binding ? binding.read() : await this.getActiveDocument?.();
     if (!document) throw new PluginHostError("No document is available for table insertion.");
     if (!state && invocation.requestId) throw new RequestWriteError("cancelled", "The command began a request during table placement.");
@@ -2907,6 +2991,10 @@ export class PluginHost {
     }
     const source = this.writeSource(pluginId, false);
     this.admitDocumentWrite(source);
+    // The patch was built from the request's first read of its document, or, when it read nothing, from the
+    // document as the write is issued now: the history refuses the commit if the user changed one of its
+    // targets after that (a drag committed between the plugin's read and this write, or while it waited).
+    const base = state.readBase ?? state.document.writeBase?.();
     const proposed = ProposedDocumentPatchSchema.parse(boundWritePayload(patch));
     if (proposed.recognition !== undefined || isHostHeldRecognitionPatch(proposed.patch)) {
       throw new RequestWriteError("permission", "Recognized structures must be proposed for review.");
@@ -2943,6 +3031,7 @@ export class PluginHost {
       const binding: BoundRequestWrite = {
         document: state.document,
         history: state.history ??= this.openRequestHistory(state.document, state.label),
+        ...(base ? { base } : {}),
         selection: [...state.selection, ...state.inserted.values()],
         selectionPins: requestPins(state),
         // A dispatched tool's writeStop follows both the request and that call's cancellation.
@@ -3009,6 +3098,9 @@ export class PluginHost {
   private async applySharedAssistantPatch(invocation: ActiveCommandInvocation, patch: ProposedDocumentPatch): Promise<AppliedPatchReceipt> {
     const binding = invocation.sharedAssistant!;
     const signal = invocation.writeStop.signal;
+    // The tool's first read of its document, or the document as the write is issued when it read nothing. The
+    // assistant's history also counts the request's reads before this tool call (`RequestHistory.write`).
+    const base = invocation.readBase ?? binding.document.writeBase?.();
     const authorize = () => {
       signal.throwIfAborted();
       binding.check();
@@ -3029,7 +3121,7 @@ export class PluginHost {
     if (!document) throw new RequestWriteError("stale", "The request document was closed or replaced.");
     const selection = scopedObjectRefs(document, new Set(objectIds), pins);
     const commit = await binding.withWrite(() => commitRequestPatch({
-      document: binding.document, history: binding.history, pageSpace: binding.pageSpace,
+      document: binding.document, history: binding.history, pageSpace: binding.pageSpace, ...(base ? { base } : {}),
       selection, selectionPins: pins, signal, authorize, publish: binding.publish,
       admit: () => this.admitDocumentWrite("Assistant")
     }, { ...proposed, patch: bounded.data }, { useInsertionSource: true }));
@@ -3077,6 +3169,12 @@ export class PluginHost {
       );
     }
     admit();
+    // What the patch was built from: the command's first read of its document, or the document as the write
+    // is issued now when it read nothing. A trusted caller's own write path (`requestScope`) keeps its own. A
+    // legacy assistant request's own tool is also based on what its request read before the call
+    // (`requestBase`): the model may have built the call's input from that read.
+    const own = requestScope ? undefined : invocation.readBase ?? this.activeWriteBase(invocation);
+    const base = own && earliestWriteBase(own.tabId, own, invocation.requestBase?.base);
     const parsedPatch = ProposedDocumentPatchSchema.parse(patch);
     /** A connection-point edit writes only its source molecule, under the pin taken when the command started. */
     const markedSource = connectionPointEdit && {
@@ -3170,6 +3268,7 @@ export class PluginHost {
         onCommitted: document => { committed = document; },
         admit,
         signal,
+        ...(base && { base }),
         ...(connectionPointEdit && { connectionPointEdit })
       });
     } catch (error) {
@@ -4109,6 +4208,13 @@ export class PluginHost {
 
 interface ActiveCommandInvocation {
   execution?: RequestToolExecution;
+  /** The base of every write this invocation issues (`DocumentWriteBase`): taken as the host first handed it
+   * its document's content (`PluginHost.noteDocumentRead`). Unset while it read nothing: a write then takes
+   * its base as it is issued. A request-bound invocation keeps its request's instead (`RequestState.readBase`). */
+  readBase?: DocumentWriteBase;
+  /** A legacy assistant request's own tool (`invokeAssistantTool`): its request's base, and where its own first
+   * read goes. */
+  requestBase?: AssistantToolRequestBase;
   /** This command's latest write, refused because the user was typing an atom label (`noteWriteOutcome`). */
   labelEditRefusal?: LabelEditWriteRefusal;
   writeStop: AbortController;

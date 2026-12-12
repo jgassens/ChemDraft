@@ -1,12 +1,28 @@
 // Scaffolding for the move of the transaction core out of MainWindow.tsx (stage 3b of the main-window split, planned for 1.3). That change replaces these owner lists with a boundary test on its new module. Until then, a change that adds, moves or renames an owner below edits the list in the same pull request and says why.
 import ts from "typescript";
 import { beforeAll, describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { mainWindowSourceFiles } from "../testSupport/mainWindowSources";
 
 type SourceEntry = { path: string; text: string };
 type Ctx = { file: SourceEntry; sf: ts.SourceFile };
 
-const FILES = mainWindowSourceFiles();
+/**
+ * Files outside the main window's split-out roots that still own a history write, scanned here too so a
+ * bypass in them is caught: the held-drag write math (owner decisions 3 and 3b, F-undo-write-mid-drag).
+ */
+const EXTRA_ROOTS = ["interaction/heldDragWrite.ts"] as const;
+
+/** MainWindow.tsx first, then the split-out files and the extra roots, sorted, as `mainWindowSourceFiles` orders them. */
+function scannedSourceFiles(): SourceEntry[] {
+  const [main, ...split] = mainWindowSourceFiles();
+  const source = path.resolve(process.cwd(), "apps/desktop/src");
+  const extra = EXTRA_ROOTS.map(file => ({ path: file, text: readFileSync(path.join(source, ...file.split("/")), "utf8") }));
+  return [main!, ...[...split, ...extra].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))];
+}
+
+const FILES = scannedSourceFiles();
 const SLOW = 60_000;
 
 // ---------------------------------------------------------------------------------------------
@@ -458,6 +474,7 @@ const A3 = [
   "MainWindow.tsx: MainWindow > commitLiveInputPreview",
   "MainWindow.tsx: MainWindow > prepareTextEditCheckpointRef.current",
   "documentWindow/gestures/transformInputMath.ts: projectedPlaneTiltCommitHistory",
+  "interaction/heldDragWrite.ts: recordEntriesOnto",
   "workspace/parkedTabWrite.ts: writeParkedTabHistory"
 ];
 
@@ -495,6 +512,7 @@ const A6_STORES = [
 ];
 
 const TILT_ROW = "documentWindow/gestures/transformInputMath.ts: projectedPlaneTiltCommitHistory";
+const HELD_ROW = "interaction/heldDragWrite.ts: recordEntriesOnto";
 const REFRESH_ROW = "MainWindow.tsx: MainWindow > refreshAtomProblemRef.current";
 
 // Anchors (each occurs once in the main window's file); the reset function's body is found through the syntax tree
@@ -616,6 +634,7 @@ describe("each assertion fails on a planted bypass", () => {
       "MainWindow.tsx: MainWindow > commitDocumentHistoryFrom",
       "MainWindow.tsx: MainWindow > commitLiveInputPreview",
       "MainWindow.tsx: MainWindow > prepareTextEditCheckpointRef.current",
+      HELD_ROW,
       "workspace/parkedTabWrite.ts: writeParkedTabHistory"
     ]);
     expect(handBuiltHistories(files)).toEqual([
@@ -642,12 +661,23 @@ describe("each assertion fails on a planted bypass", () => {
       "MainWindow.tsx: MainWindow > convertCommittedText",
       "MainWindow.tsx: MainWindow > prepareTextEditCheckpointRef.current",
       TILT_ROW,
+      HELD_ROW,
       "workspace/parkedTabWrite.ts: writeParkedTabHistory"
     ]);
     expect(handBuiltHistories(files)).toEqual([
       "MainWindow.tsx: MainWindow > openTourSample",
       "MainWindow.tsx: MainWindow > openTourSample"
     ]);
+  }, SLOW);
+
+  it("M4b: a history built by hand in the held-drag write math is caught", () => {
+    const files = mutate(
+      "interaction/heldDragWrite.ts",
+      "next = recordHistoryEntry(next, entry, entries[index + 1] ?? present);",
+      "next = { past: [...next.past, entry], present: entries[index + 1] ?? present, future: [] };"
+    );
+    expect(callers(files, "recordHistoryEntry")).toEqual(A3.filter(row => row !== HELD_ROW));
+    expect(handBuiltHistories(files)).toEqual([...A4, HELD_ROW]);
   }, SLOW);
 
   it("M5: a new history write into the snapshot map", () => {
