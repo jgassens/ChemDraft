@@ -64,8 +64,10 @@ import { isEditableTarget } from "./editableTarget";
 import { ORPHANED_COMPOSITION_IDLE_MS } from "./imeComposition";
 import { useExportPreviewEnabled } from "./dialogs/useExportPreviewEnabled";
 import { onPerfStarted, perfCanvasReady, perfHook, perfProbe, startPerfProbe, nativeWindowOpening, nativeWindowShown, perfToggleResolved } from "./perf/runtime";
-import { assistantDocumentContentUnchanged, registerAssistantHistoryPort, type AssistantHistoryPort } from "./assistant/historyPort";
+import { assistantDocumentContentUnchanged, guardWithWriteBase, registerAssistantHistoryPort, writeBaseOfGuard,
+  type AssistantHistoryPort, type FinalDocumentGuard } from "./assistant/historyPort";
 import { getAssistantTransactions } from "./assistant/assistantTransaction";
+import { offerUserEditCommitForTests } from "./testing/userEditCommit";
 import { documentZoomCenterAnchor, documentZoomScaleForCommand, documentZoomStepScale, documentZoomVisibleRect, normalizeDocumentZoomRange } from "./documentZoom";
 import { applyDocumentZoomAnchorLayout, documentZoomAnchorLayout, documentZoomStageLayout, useDocumentZoomFitReset } from "./zoomAnchor";
 import { broadcastToolsetZoom, listenForToolsetZoomRequests } from "./window-manager";
@@ -222,7 +224,8 @@ import {
 } from "@chemdraft/viewport-engine";
 import "@scena/react-ruler";
 import { assertPluginDocumentWriteScope, assertPluginPatchWriteScope, CommandRegistry, finishScopedRepeatUnitCleanup,
-  isLabelEditWriteRefusal, LabelEditWriteRefusal, rebasePluginPatch } from "@chemdraft/plugin-host";
+  createUserEditLog, isLabelEditWriteRefusal, LabelEditWriteRefusal, queuedWriteChangedTargetIds, queuedWriteTargetIds, rebasePluginPatch,
+  type DocumentWriteBase } from "@chemdraft/plugin-host";
 import { PluginCommandInputSchema, type PluginCommandInput, type PluginPanelReport } from "@chemdraft/plugin-api";
 import { createCoreCommandRegistrar } from "./commands/coreCommandRegistrar";
 import { createFixturePluginOptions, fixturePluginManifest, FIXTURE_PLUGIN_ID } from "./plugins/fixturePlugin";
@@ -3408,10 +3411,18 @@ export function MainWindow({
   const assistantHistoryMountedRef = useRef(true);
   const assistantRecordedAfterRef = useRef(new WeakMap<ChemDraftDocument, ChemDraftDocument>());
   const assistantUserEditListenersRef = useRef(new Set<(tabId: string) => void>());
+  // Each tab's log of the user's own committed edits (`createUserEditLog`). Every Undo entry the user's
+  // gestures and direct edits record is logged here, with the objects it changed (`installDocumentHistory`);
+  // every write (plugin, request, assistant, undo and redo, paste) carries the log version it was based on,
+  // and its commit is refused when an edit logged since changed an object it acts on.
+  const userEditsRef = useRef(createUserEditLog());
+  // `write`: a write the user-edit log checks (see above) installs this history. Its entry is not one of
+  // the user's edits, so it is not logged: a later write to the same object still lands.
   const installDocumentHistory = useCallback((
     update: DocumentHistory | ((current: DocumentHistory) => DocumentHistory),
     switchingTabs = false,
-    palettePreview = false
+    palettePreview = false,
+    write = false
   ) => {
     // A typed rotate/stretch entry previews outside history and its Cancel restores the document it
     // opened on. Keep it as its own undo entry before any other write (a drawn bond, a hover key, a
@@ -3511,6 +3522,19 @@ export function MainWindow({
         setProjectedPlaneTiltReadout(undefined);
       }
     }
+    // Each new Undo entry the user's own gesture or edit recorded (not a switch, not a step through
+    // history): log what it changed, for the writes based before it. An entry runs from its document to the
+    // next entry's, or to the present. A write's own entry, the newest, is not logged; one it carries for
+    // the user (typing checkpointed as the write commits) is.
+    if (!switchingTabs && history.past !== previous.past && history.future.length === 0) {
+      const known = new Set(previous.past);
+      let first = history.past.length;
+      while (first > 0 && !known.has(history.past[first - 1]!)) first -= 1;
+      const last = write ? history.past.length - 1 : history.past.length;
+      for (let index = first; index < last; index += 1) {
+        userEditsRef.current.record(activeDocumentTabIdRef.current, history.past[index]!, history.past[index + 1] ?? history.present);
+      }
+    }
     documentHistoryRef.current = history;
     documentRef.current = history.present;
     // A switch restores its own selection below; the previous tab's inline text range and fragment
@@ -3550,13 +3574,19 @@ export function MainWindow({
     setOpenWarningsListOpen(false);
     pluginRuntimeRef.current?.notifyActiveDocumentChanged(requestDocumentKey(tabId));
   }, [installDocumentHistory, invalidateRequestDocument, requestDocumentKey]);
+  // `userEdit`: the replacement is the user's own edit amending the present Undo entry instead of adding one (a
+  // later press of a nudge burst, a hotkey label coalesced into the hotkey's entry, typing and formatting in an
+  // open text editor). It is logged as the user's edit (`userEditsRef`) with the objects it changed, so a write
+  // based before it that acts on one of them is refused, as it would be after a new entry.
   const replacePresentDocument = useCallback((
     nextDocumentOrUpdate: ChemDraftDocument | ((current: ChemDraftDocument) => ChemDraftDocument),
     palettePreview = false,
-    labelReplacement?: (present: ChemDraftDocument) => string
+    labelReplacement?: (present: ChemDraftDocument) => string,
+    userEdit = false
   ): boolean => {
     if (quitMutationFrozenRef.current) throw new Error("Quit is completing; the pending edit was not applied.");
     let changed = false;
+    let amended: { before: ChemDraftDocument; after: ChemDraftDocument } | undefined;
     installDocumentHistory((currentHistory) => {
       const nextDocument = typeof nextDocumentOrUpdate === "function"
         ? nextDocumentOrUpdate(currentHistory.present)
@@ -3576,8 +3606,12 @@ export function MainWindow({
       if (undoLabel && !replacement) inheritedUndoLabelDocumentsRef.current.add(present);
       else inheritedUndoLabelDocumentsRef.current.delete(present);
       changed = true;
+      if (userEdit) amended = { before: currentHistory.present, after: present };
       return { ...currentHistory, present };
     }, false, palettePreview);
+    if (amended && documentRef.current === amended.after) {
+      userEditsRef.current.record(activeDocumentTabIdRef.current, amended.before, amended.after);
+    }
     return changed;
   }, [installDocumentHistory]);
   // Strip the live draft before normalization, then carry the name across both object changes.
@@ -3619,13 +3653,15 @@ export function MainWindow({
   // Every commit is checked for chemistry changes to molecules that existed before it, after
   // placement and normalization (`commitChemistryRefusal`), unless `chemistry` declares it exempt:
   // drawing, deleting, charge and label edits, mark drops pass CHEMISTRY_EDIT, plugin writes
-  // PLUGIN_WRITE. A refusal leaves the document and the undo stack as they were.
+  // PLUGIN_WRITE. A refusal leaves the document and the undo stack as they were. `write`: the caller is a
+  // write the user-edit log checked (`userEditsRef`), not the user's own edit.
   const commitDocumentChange = useCallback((
     nextDocumentOrUpdate: ChemDraftDocument | ((current: ChemDraftDocument) => ChemDraftDocument),
     undoLabel?: string | ((before: ChemDraftDocument, after: ChemDraftDocument) => string),
     textCheckpointed = false,
     assertFinalDocument?: (document: ChemDraftDocument) => ChemDraftDocument | void,
-    chemistry: CommitChemistryPolicy = PRESERVE_CHEMISTRY
+    chemistry: CommitChemistryPolicy = PRESERVE_CHEMISTRY,
+    write = false
   ): boolean => {
     if (quitMutationFrozenRef.current) throw new Error("Quit is completing; the pending edit was not applied.");
     const prepare = (before: ChemDraftDocument, next: ChemDraftDocument) => {
@@ -3677,7 +3713,7 @@ export function MainWindow({
         resumeTextEdit = checkpoint?.resume ?? resumeTextEdit;
         changed = true;
         return recordHistoryEntry(currentHistory, atomLabelHistorySnapshot(currentHistory.present), present);
-      });
+      }, false, false, write);
     } finally { resumeTextEdit?.(); }
     if (refusal) {
       reportChemistryRefusal(refusal);
@@ -3691,6 +3727,12 @@ export function MainWindow({
     });
     return true;
   }, [atomLabelHistorySnapshot, claimDocumentUndoLabel, installDocumentHistory, prepareDocumentCommit, reportChemistryRefusal]);
+  // Test builds only (`commitUserEditForTests`): the build replaces `import.meta.env.MODE`, so a production
+  // bundle contains no way to commit a document as the user's edit from outside the window.
+  useEffect(() => {
+    if (import.meta.env.MODE !== "test") return undefined;
+    return offerUserEditCommitForTests((document, label) => commitDocumentChange(document, label, false, undefined, CHEMISTRY_EDIT));
+  }, [commitDocumentChange]);
   // A delete, erase or sweep is checked under its scope (`deleteCommitChemistry`) BEFORE the funnel,
   // which records pending typing before its own check: a refused delete returns with the document,
   // history, selection, editors and hover as they were, and the refusal on the status line.
@@ -3712,7 +3754,8 @@ export function MainWindow({
     onCommit?: NonNullable<Parameters<typeof commitWithPageFit>[3]>["onCommit"],
     assertFinalDocument?: (document: ChemDraftDocument) => ChemDraftDocument | void,
     chemistry: CommitChemistryPolicy = PRESERVE_CHEMISTRY,
-    stillCurrent?: () => boolean // false once the caller is superseded: no commit and no status
+    stillCurrent?: () => boolean, // false once the caller is superseded: no commit and no status
+    write = false // as `commitDocumentChange`
   ): boolean => {
     if (pageFitPendingRef.current) { setStatus("Finish the page size question before editing."); return false; }
     // The chemistry check runs BEFORE the typing checkpoint below, which records an "Edit Text" undo
@@ -3746,7 +3789,7 @@ export function MainWindow({
         return false;
       }
       const tabId = activeDocumentTabIdRef.current;
-      const pending = commitWithPageFit(before, proposed, document => commitDocumentChange(document, label, true, assertFinalDocument, chemistry), {
+      const pending = commitWithPageFit(before, proposed, document => commitDocumentChange(document, label, true, assertFinalDocument, chemistry, write), {
         onCommit,
         consent: new PageEnlargementConsent(shortcutPlatform),
         isCurrent: () => mountedRef.current && !quitMutationFrozenRef.current && activeDocumentTabIdRef.current === tabId &&
@@ -3802,14 +3845,29 @@ export function MainWindow({
     const session = artStylePreviewRef.current ?? moleculeInspectorPreviewRef.current;
     if (session && session.commandKey !== palettePreviewCommandKey(commandId)) settlePalettePreviewRef.current("other command");
   }, []);
+  // A parked write the primitive announces as the user's own (`notifyUserEdit`: a dialog's edit to a parked tab, such
+  // as spacing, an atom fix, reaction conditions, page size or a template insert), from the document it changes.
+  // The store's next write of that tab logs it as the user's edit there (`userEditsRef`), as the showing tab's
+  // edits are; a write (the assistant's) announces nothing and is not logged. The primitive writes synchronously
+  // after announcing, so an announcement it did not follow with a write (nothing changed) lapses after the task.
+  const parkedUserEditRef = useRef<{ tabId: string; before: ChemDraftDocument } | undefined>(undefined);
   // For writeParkedTabHistory. Built once: each member reads the refs when called.
   const parkedTabStore = useMemo(() => ({
     isShowing: (tabId: string) => tabId === activeDocumentTabIdRef.current,
     read: (tabId: string) => documentTabSnapshotsRef.current.get(tabId),
     write: (tabId: string, snapshot: Parameters<typeof documentTabSnapshotsRef.current.set>[1]) => {
+      const userEdit = parkedUserEditRef.current;
+      parkedUserEditRef.current = undefined;
       documentTabSnapshotsRef.current.set(tabId, snapshot);
+      if (userEdit?.tabId === tabId) userEditsRef.current.record(tabId, userEdit.before, snapshot.history.present);
     },
-    notifyUserEdit: (tabId: string) => { for (const listener of assistantUserEditListenersRef.current) listener(tabId); },
+    notifyUserEdit: (tabId: string) => {
+      const before = documentTabSnapshotsRef.current.get(tabId)?.history.present;
+      const userEdit = before && { tabId, before };
+      parkedUserEditRef.current = userEdit;
+      if (userEdit) queueMicrotask(() => { if (parkedUserEditRef.current === userEdit) parkedUserEditRef.current = undefined; });
+      for (const listener of assistantUserEditListenersRef.current) listener(tabId);
+    },
     markNonPristine: (tabId: string) => { nonPristineTabsRef.current.add(tabId); },
     // Trigger the existing autosave of all tabs, without switching the visible drawing.
     requestAutosave: () => { setDocumentTabs([...documentTabsRef.current]); }
@@ -3843,7 +3901,7 @@ export function MainWindow({
                   ? [structureTemplateLayoutMessage(object)].filter((message): message is string => !!message) : []));
             }
             return next;
-          });
+          }, false, false, true);
         } finally {
           assistantHistoryWritingRef.current = false;
           resumeTextEdit?.();
@@ -3857,6 +3915,25 @@ export function MainWindow({
         requireParkedTabWrite(writeParkedTabHistory(parkedTabStore, tabId, { update }, { parts: [] }, ASSISTANT_PARKED_WRITE));
       }
     };
+    // The commit check of every write the port lands (request-bound, shared-assistant and legacy assistant
+    // writes, a plugin write inside an assistant request, the transcript's Undo), on the showing tab and on
+    // a parked one alike (`userEditsRef`): refused whole, naming the object, when an edit the user committed
+    // on that tab after the write's base changed an object this commit changes, or when the write carries
+    // no base. Runs after the host's write admission at the commit point, before anything is recorded.
+    const refuseStaleWrite = (tabId: string, base: DocumentWriteBase | undefined, after: ChemDraftDocument) => {
+      const present = readHistory(tabId)?.present;
+      const refusal = userEditsRef.current.refusal(tabId, base, () => present ? queuedWriteChangedTargetIds(present, after) : [], present);
+      if (refusal) throw new RequestWriteError("stale", refusal);
+    };
+    // The same check again on the guard's final document: a guard can change more than the write's own document
+    // did (its repeat-unit cleanup removes the brackets of a unit whose molecule the write deletes), and a
+    // bracket the user edited after the base must refuse the write, not vanish with it.
+    const recheckedGuard = (tabId: string, base: DocumentWriteBase | undefined, guard: FinalDocumentGuard | undefined) =>
+      guard && ((document: ChemDraftDocument) => {
+        const final = guard(document) ?? document;
+        refuseStaleWrite(tabId, base, final);
+        return final;
+      });
     const labelled = (document: ChemDraftDocument, label: string, assertFinalDocument?: (document: ChemDraftDocument) => ChemDraftDocument | void) => {
       const present = prepareDocumentCommit(document, label, assertFinalDocument);
       assistantRecordedAfterRef.current.set(present, present);
@@ -3873,6 +3950,7 @@ export function MainWindow({
           return apply();
         });
       },
+      writeBase: tabId => readHistory(tabId) ? userEditsRef.current.base(tabId) : undefined,
       getViewportRect: tabId => {
         if (!readHistory(tabId)) return undefined;
         if (tabId !== activeDocumentTabIdRef.current) return documentTabSnapshotsRef.current.get(tabId)?.assistantViewportRect;
@@ -3892,8 +3970,10 @@ export function MainWindow({
           width: (right - left) / scale, height: (bottom - top) / scale };
       },
       push: (tabId, before, after, label, assertFinalDocument) => {
+        const base = writeBaseOfGuard(assertFinalDocument);
+        refuseStaleWrite(tabId, base, after);
         // A refused write must not checkpoint typing and notify the transaction of a user edit.
-        const present = labelled(after, label, assertFinalDocument);
+        const present = labelled(after, label, recheckedGuard(tabId, base, assertFinalDocument));
         install(tabId, (history) => {
           const beforeLabel = documentUndoLabelsRef.current.get(history.present);
           if (beforeLabel) documentUndoLabelsRef.current.set(before, beforeLabel);
@@ -3903,12 +3983,15 @@ export function MainWindow({
         });
       },
       amend: (tabId, after, label, assertFinalDocument) => {
-        const present = labelled(after, label, assertFinalDocument);
+        const base = writeBaseOfGuard(assertFinalDocument);
+        refuseStaleWrite(tabId, base, after);
+        const present = labelled(after, label, recheckedGuard(tabId, base, assertFinalDocument));
         install(tabId, history => ({ ...history, present }));
       },
-      commitRequest: (tabId, after, label, amend, guard) => {
+      commitRequest: (tabId, after, label, amend, guard, base) => {
+        refuseStaleWrite(tabId, base, after);
         install(tabId, history => {
-          const present = labelled(after, label, guard);
+          const present = labelled(after, label, recheckedGuard(tabId, base, guard));
           return amend ? { ...history, present } :
             recordHistoryEntry(history, history.present, present);
         }, true);
@@ -3928,7 +4011,11 @@ export function MainWindow({
         return () => { assistantUserEditListenersRef.current.delete(listener); };
       },
       undo: (tabId, expected) => {
-        if (!readHistory(tabId)) return false;
+        const current = readHistory(tabId);
+        if (!current) return false;
+        // The transcript's Undo is based on the document showing now, so the check never refuses it.
+        const previous = current.past.at(-1);
+        if (previous) refuseStaleWrite(tabId, userEditsRef.current.base(tabId), previous);
         let undone = false;
         install(tabId, (history) => {
           if ((history.present !== expected && assistantRecordedAfterRef.current.get(history.present) !== expected) ||
@@ -7346,7 +7433,7 @@ export function MainWindow({
     if (currentLabel) documentUndoLabelsRef.current.set(result.baseline, currentLabel);
     // Coalesce only with the first key's own entry; a later external commit stays separate.
     if (changed && state.continuesHotkey && documentHistoryRef.current.past.at(-1) === state.hotkeyUndoDocument) {
-      replacePresentDocument(result.document);
+      replacePresentDocument(result.document, false, undefined, true);
       claimDocumentUndoLabel(documentRef.current, atomLabelUndoLabel(result.baseline, result.target, state.draft));
     } else if (changed) {
       commitDocumentHistoryFrom(result.baseline, result.document, atomLabelUndoLabel(result.baseline, result.target, state.draft), undefined, CHEMISTRY_EDIT);
@@ -7700,6 +7787,16 @@ export function MainWindow({
     setFreeformNativeBond(undefined);
   }, [assignHoveredNativeDeleteTarget]);
 
+  // A paste is a write (`userEditsRef`) based on the document it is built from: the one showing as it
+  // commits (an asynchronous paste first checks that the document is still the one it read). Nothing can
+  // commit in between, so the check never refuses it; a refusal would go on the status line.
+  const refuseStalePaste = useCallback((before: ChemDraftDocument, next: ChemDraftDocument): boolean => {
+    const tabId = activeDocumentTabIdRef.current;
+    const refusal = userEditsRef.current.refusal(tabId, userEditsRef.current.base(tabId),
+      () => queuedWriteChangedTargetIds(before, next), before);
+    if (refusal) setStatus(refusal);
+    return refusal !== undefined;
+  }, []);
   // All clipboard insertions share the native repeat-paste placement and one undo entry.
   // Record the committed snapshot only after insertion; async SMILES preparation must not
   // clear the preceding paste's placement while loading/verifying its depiction.
@@ -7707,13 +7804,14 @@ export function MainWindow({
     nativePayload?: ChemDraftSelectionClipboardPayload): boolean => {
     const before = documentRef.current;
     if (nextDocument === before) return false;
+    if (refuseStalePaste(before, nextDocument)) return false;
     const payload = nativePayload ?? createSelectionClipboardPayload(nextDocument);
     if (!payload) return false;
     const page = before.pages[0]!;
     if (payload.bounds.width > page.width || payload.bounds.height > page.height) {
       // Oversized content retains its prepared placement and the existing explicit page-size
       // choice. Repeat offsets and clamping apply only when the payload fits the current page.
-      return commitDocumentChangeWithPageFit(nextDocument, label, undefined, undefined, preserveChemistry("paste"));
+      return commitDocumentChangeWithPageFit(nextDocument, label, undefined, undefined, preserveChemistry("paste"), undefined, true);
     }
     const placement = nextSelectionClipboardPastePlacement(payload, selectionClipboardPasteStateRef.current,
       page, anchor.pointer, nativePayload ? 1 : 0);
@@ -7723,10 +7821,10 @@ export function MainWindow({
       placement.point.x - payload.bounds.centerX, placement.point.y - payload.bounds.centerY);
     // The funnel checks the placed, normalized document: only here is it known which molecule a
     // pasted object lands beside (a loose "+" there may otherwise be re-attributed to it).
-    if (!commitDocumentChange(placed, label, false, undefined, preserveChemistry("paste"))) return false;
+    if (!commitDocumentChange(placed, label, false, undefined, preserveChemistry("paste"), true)) return false;
     selectionClipboardPasteStateRef.current = { ...placement.state, document: documentRef.current };
     return true;
-  }, [commitDocumentChange, commitDocumentChangeWithPageFit]);
+  }, [commitDocumentChange, commitDocumentChangeWithPageFit, refuseStalePaste]);
 
   const applySyncClipboardPayload = useCallback((detectedPayload: ClipboardDetectedPayload, anchor: ReturnType<typeof captureClipboardPasteAnchor>) => {
     if (quitInteractionRef.current) { setStatus("Paste canceled while quitting"); return; }
@@ -7738,7 +7836,8 @@ export function MainWindow({
     );
     if (result.document !== documentRef.current) {
       if (detectedPayload.kind === "image") {
-        if (!commitDocumentChangeWithPageFit(result.document, "Paste Picture", undefined, undefined, preserveChemistry("paste"))) return;
+        if (refuseStalePaste(documentRef.current, result.document) ||
+          !commitDocumentChangeWithPageFit(result.document, "Paste Picture", undefined, undefined, preserveChemistry("paste"), undefined, true)) return;
       } else if (!commitClipboardPaste(result.document, anchor)) return;
     } else if (detectedPayload.kind === "image" || detectedPayload.kind === "image-refused") {
       setStatus(result.status);
@@ -7749,7 +7848,7 @@ export function MainWindow({
     // of the document entry we just recorded. Double-click still opens the editor.
     resetPasteUiState();
     setStatus(result.status);
-  }, [commitClipboardPaste, commitDocumentChangeWithPageFit, resetPasteUiState, textStyleDefaults]);
+  }, [commitClipboardPaste, commitDocumentChangeWithPageFit, refuseStalePaste, resetPasteUiState, textStyleDefaults]);
 
   // SMILES → editable 2D structure with stereochemistry. The depiction engines are loaded
   // on demand. Parser/chemistry refusals retain text fallback; worker failures reach status.
@@ -8407,7 +8506,7 @@ export function MainWindow({
       textEditFormattingRef.current = historyStep.timeline;
       setPendingTypedScript(historyStep.state.pending);
       if (replacePresentDocument((current) =>
-        updateNativeTextObjectText(current, objectId, text, originalFrame, undefined, historyStep.state.spans))) {
+        updateNativeTextObjectText(current, objectId, text, originalFrame, undefined, historyStep.state.spans), false, undefined, true)) {
         reconcileSavedDocumentDirtyState();
       }
       return;
@@ -8419,11 +8518,13 @@ export function MainWindow({
     setPendingTypedScript(insertion?.next);
     const typedScript = insertion ? { range: insertion.range, script: insertion.next.script } : undefined;
     const result: { edited?: DocumentObject } = {};
+    // Each keystroke is the user's edit as it lands (`userEdit`), not only once the typing is checkpointed as
+    // its Undo entry: a write based before it that acts on this text object is refused, the typing kept.
     if (replacePresentDocument((current) => {
       const next = updateNativeTextObjectText(current, objectId, text, originalFrame, typedScript);
       result.edited = findDocumentObject(next, objectId);
       return next;
-    })) {
+    }, false, undefined, true)) {
       reconcileSavedDocumentDirtyState();
     }
     const { edited } = result;
@@ -8768,7 +8869,9 @@ export function MainWindow({
     if (tableCellEditorRef.current?.applyCommand(commandId)) return true;
     const currentDocument = documentRef.current;
     // Formatting belongs to the open session, like typing. Outside an editor it is its own entry.
-    const changeText = activeTextEditObjectIdRef.current ? replacePresentDocument : commitDocumentChange;
+    // Formatting in an open text editor amends its typing, as a keystroke does (`userEdit`).
+    const changeText = activeTextEditObjectIdRef.current
+      ? (next: ChemDraftDocument) => replacePresentDocument(next, false, undefined, true) : commitDocumentChange;
     const toolbarStyleTarget = toolbarStyleTargetRef.current;
     const snapshotTextSelection = toolbarStyleTarget?.textRange;
     const activeTextObject = activeTextEditObjectId
@@ -8891,7 +8994,8 @@ export function MainWindow({
       const colorResult = applyToolbarColorToSelection(currentDocument, selectedColor, colorSelection);
 
       if (colorResult.targetedSelection) {
-        const changed = activeTextEditObjectIdRef.current ? replacePresentDocument(colorResult.document) : commitDocumentChange(colorResult.document, undoLabel);
+        const changed = activeTextEditObjectIdRef.current
+          ? replacePresentDocument(colorResult.document, false, undefined, true) : commitDocumentChange(colorResult.document, undoLabel);
         setActiveTextEditObjectId((current) => selected && current === selected.id ? current : undefined);
         setActiveEditorObjectId(undefined);
         setStatus(undoLabel && changed ? `Applied ${selectedColor.toUpperCase()} to selection` : changed ? "Updated selected color" : "Selected color unchanged");
@@ -10143,6 +10247,14 @@ export function MainWindow({
     const textEditId = activeTextEditObjectIdRef.current ?? textEditHistorySnapshotRef.current?.objectId;
     if (textEditId) textPlacementsAwaitingAutoConversionRef.current.delete(textEditId);
     finishActiveNativeTextEdit();
+    // Undo and Redo are writes (`userEditsRef`) based on the history they step through, read as they
+    // commit: after the install has settled a preview still open (a palette or flyout choice, a typed
+    // entry), which records the user's own edit first. They never wait (refused above while a drag is
+    // held), so the commit check cannot refuse them. Each step is also the user's own edit: it is logged with
+    // the objects it changed, so a write based before it that acts on one of them is refused.
+    const tabId = activeDocumentTabIdRef.current;
+    let refusal: string | undefined;
+    let steppedFrom: ChemDraftDocument | undefined;
     let nextHistory: DocumentHistory | undefined;
     let undoLabel: string | undefined;
     let markSelection: NativeMoleculeSelectionPart[] | undefined;
@@ -10158,16 +10270,25 @@ export function MainWindow({
           : direction === "undo" && recordedAfter ? recordedAfter : atomLabelHistorySnapshot(history.present) };
       const restored = direction === "undo" ? undoDocumentHistory(currentHistory) : redoDocumentHistory(currentHistory);
       if (restored === currentHistory) return history;
+      refusal = userEditsRef.current.refusal(tabId, userEditsRef.current.base(tabId),
+        () => queuedWriteChangedTargetIds(currentHistory.present, restored.present), currentHistory.present);
+      if (refusal) return history;
       undoLabel = direction === "undo"
         ? documentUndoLabelsRef.current.get(currentHistory.present)
         : documentUndoLabelsRef.current.get(restored.present);
+      steppedFrom = history.present;
       nextHistory = restored;
       return restored;
-    });
+    }, false, false, true);
+    if (refusal) {
+      setStatus(refusal);
+      return;
+    }
     if (!nextHistory) {
       setStatus(direction === "undo" ? "Nothing to undo" : "Nothing to redo");
       return;
     }
+    if (steppedFrom) userEditsRef.current.record(tabId, steppedFrom, nextHistory.present);
 
     const repeatUnitSelection = repeatUnitHistorySelectionsRef.current.get(nextHistory.present);
     if (markSelection) setSelectedNativeMoleculeParts(markSelection);
@@ -10523,6 +10644,7 @@ export function MainWindow({
     void dialogCoordinatorRef.current?.closeTab(id);
     importedPageFitGateRef.current.dismiss(id);
     documentTabSnapshotsRef.current.delete(id);
+    userEditsRef.current.forget(id);
     preservedOpenDocumentsRef.current.delete(id);
     cleanUpRunsRef.current.delete(id);
     savedDocumentsRef.current.delete(id);
@@ -12395,7 +12517,7 @@ export function MainWindow({
           reportChemistryRefusal(refusal);
           return;
         }
-        replacePresentDocument(moved, false, present => chargeAssociationUndoLabel(before, present, "Move"));
+        replacePresentDocument(moved, false, present => chargeAssociationUndoLabel(before, present, "Move"), true);
       } else if (!commitDocumentChange(moved, (before, after) => chargeAssociationUndoLabel(before, after, "Move"), false, undefined, chemistry)) {
         // Refused (or unchanged): no entry was recorded, so the next press must not amend the previous one.
         arrowNudgeBurstRef.current = undefined;
@@ -13594,11 +13716,14 @@ export function MainWindow({
       const tabId = activeDocumentTabIdRef.current;
       const key = requestDocumentKey(tabId);
       // The tab lets a legacy assistant request begun later by the Worker stay on this Send's tab.
+      const current = () => requestDocumentKeysRef.current.get(tabId) === key;
       const document: RequestDocument & AssistantDocumentBinding = {
         key,
         tabId,
-        read: () => requestDocumentKeysRef.current.get(tabId) === key ? assistantHistoryPort.read(tabId) : undefined,
-        viewport: () => assistantHistoryPort.getViewportRect?.(tabId)
+        read: () => current() ? assistantHistoryPort.read(tabId) : undefined,
+        viewport: () => assistantHistoryPort.getViewportRect?.(tabId),
+        // The tab's log of the user's own edits (`userEditsRef`), as the host hands this document to a plugin.
+        writeBase: () => current() ? assistantHistoryPort.writeBase?.(tabId) : undefined
       };
       return document;
     },
@@ -13620,6 +13745,12 @@ export function MainWindow({
       const tabId = [...requestDocumentKeysRef.current].find(([, key]) => key === document.key)?.[0];
       if (!tabId) throw new RequestWriteError("stale", "The request document was closed or replaced.");
       const release = assistantTransactions.reserveRequestHistory(tabId);
+      // Each request write carries its base (`RequestHistory.write`): the request's first read of the
+      // document, or the document as the write was issued when it read nothing (the plugin host takes it).
+      // One write of a request runs at a time. Its commit is refused when an edit the user committed after
+      // that base (a drag committed between the plugin's read and the write, or one the write waited behind
+      // or verified across) changed an object the commit changes.
+      let base: DocumentWriteBase | undefined;
       const history = createRequestHistory(document, {
         run: apply => assistantHistoryPort.runWrite!(apply),
         revision: () => {
@@ -13627,9 +13758,18 @@ export function MainWindow({
           return present && (assistantRecordedAfterRef.current.get(present) ?? present);
         },
         onEdit: listener => assistantHistoryPort.onUserEdit(id => { if (id === tabId) listener(); }),
-        commit: (after, label, amend, guard) => assistantHistoryPort.commitRequest!(tabId, after, label, amend, guard)
+        commit: (after, label, amend, guard) => {
+          const writeBase = base;
+          base = undefined;
+          assistantHistoryPort.commitRequest!(tabId, after, label, amend, guard, writeBase);
+        }
       }, label);
-      return { ...history, close: () => { history.close?.(); release(); } };
+      return { ...history,
+        write: (after, touched, guard, writeBase) => {
+          base = writeBase;
+          try { history.write(after, touched, guard); } finally { base = undefined; }
+        },
+        close: () => { history.close?.(); release(); } };
     },
     getActiveDocumentTab: () => ({ id: activeDocumentTabIdRef.current }),
     getDocumentForTab: (tabId) => assistantHistoryPort.read(tabId),
@@ -13648,22 +13788,44 @@ export function MainWindow({
     createStorage: createPersistentPluginStorage,
     onProposedPatchesChanged: () => setPatchQueueVersion((version) => version + 1),
     applyDocumentPatch: async ({ plugin, command, patch, undoLabel, signal, writeScopeObjectIds, writeScopePages, repeatUnitCleanup, connectionPointEdit,
-      onCommitted, admit }) => {
+      onCommitted, admit, base }) => {
       if (quitInteractionRef.current) throw new Error("Quit is waiting for a choice; nothing was inserted.");
       const gate = pluginWriteGateRef.current;
       if (!gate) throw new Error("The document window is closing; nothing was inserted.");
       // The host checked the document key before calling; a write that waits for a gesture checks again
       // when it runs, so it can never land in a document opened meanwhile.
       const documentIdentity = documentIdentityRef.current;
-      if (isSnapshotSessionActive()) {
-        setStatus(`${plugin.name}: finish the current edit to insert the result`);
-      }
+      // The patch was built from what the plugin read, and an update carries whole fields (an arrow's control
+      // points, a molecule's atoms): landing it over an edit the user committed after that read (a drag
+      // released while the plugin worked, or one the write waits behind) would silently undo the edit. The
+      // host passes the write's base (`userEditsRef`): the command's first read of the document, or the
+      // document as the write was issued when it read nothing. At its commit the write is refused whole,
+      // naming the object and recording nothing, if a later edit of the user's changed an object the patch
+      // acts on. One whose targets the user's edits left alone, or only an earlier write changed, lands as its
+      // own entry.
+      const tabId = activeDocumentTabIdRef.current;
+      if (isSnapshotSessionActive()) setStatus(`${plugin.name}: finish the current edit to insert the result`);
+      // The commit check: after the host's write admission, before anything is recorded. `cleaned`: the objects
+      // the write's repeat-unit cleanup removed or changed beyond what the patch names (a bracket pair whose
+      // molecule the write deletes), checked again on the final document so a bracket the user edited after
+      // the base is never removed silently.
+      const refuseStaleWrite = (cleaned: readonly string[] = []) => {
+        const refusal = userEditsRef.current.refusal(tabId, base, () => [...queuedWriteTargetIds(patch.patch), ...cleaned],
+          documentRef.current);
+        if (refusal === undefined) return;
+        setStatus(`${plugin.name}: ${refusal}`);
+        throw new Error(refusal);
+      };
       return gate.run(async () => {
         signal?.throwIfAborted();
         if (quitInteractionRef.current) throw new Error("Quit is waiting for a choice; nothing was inserted.");
         if (documentIdentityRef.current !== documentIdentity) {
           throw new RequestWriteError("stale", "The document changed while the plugin was running; nothing was inserted.");
         }
+        // The host's write admission first (a label being typed refuses the write as the label refusal),
+        // then the user-edit check, before the write reads the document it lands on.
+        admit?.();
+        refuseStaleWrite();
         const before = documentRef.current;
         if (connectionPointEdit) assertConnectionPointSource(before, connectionPointEdit);
         assertPluginPatchWriteScope(before, patch, writeScopeObjectIds, undefined, undefined, writeScopePages);
@@ -13716,8 +13878,10 @@ export function MainWindow({
           kind: "atom", objectId: connectionPointEdit.source.id, atomId
         }))).nativeMoleculeParts;
         const pending = commitWithPageFit(before, prepared, (document, fitBaseline) => {
-          // The commit point: refused whole if a label edit opened while the write was prepared.
+          // The commit point: refused whole if a label edit opened while the write was prepared, or if the
+          // user committed an edit to one of its targets meanwhile (the page-size question).
           admit?.();
+          refuseStaleWrite();
           // Compare the fitted commit against the original pages plus their consented deltas.
           const baseline = fitBaseline(before);
           let cleanup: ReturnType<typeof finishScopedRepeatUnitCleanup>;
@@ -13728,15 +13892,20 @@ export function MainWindow({
             pluginRuntimeRef.current!.host.requirePermission(plugin.id, "document.write");
             cleanup = finishScopedRepeatUnitCleanup(repeatUnitCleanup, before, document, authored.patch);
             committed = cleanup?.document ?? document;
+            // Cleanup can remove a bracket pair the patch never named: refused whole, like the check above, when
+            // the user changed one of them after the write's base.
+            if (cleanup) refuseStaleWrite(queuedWriteChangedTargetIds(document, committed));
             if (connectionPointEdit) assertVerifiedConnectionPointEdit(prepared, committed, connectionPointEdit);
             return committed;
           };
           // Both history paths normalize again; check their actual final state, after page fit too.
           let installed = true;
-          if (assistantTxId) assistantTransactions.writeAssistantTransaction(assistantTxId, document, applied.receipt.objectIds, prepared, assertFinalDocument);
-          else {
+          if (assistantTxId) {
+            assistantTransactions.writeAssistantTransaction(assistantTxId, document, applied.receipt.objectIds, prepared,
+              guardWithWriteBase(base, assertFinalDocument));
+          } else {
             const selectionBefore = selectedNativeMoleculePartsRef.current;
-            installed = commitDocumentChange(document, undoLabel, false, assertFinalDocument, PLUGIN_WRITE);
+            installed = commitDocumentChange(document, undoLabel, false, assertFinalDocument, PLUGIN_WRITE, true);
             if (markedAtoms) {
               if (!installed) throw new Error("The verified connection points could not be committed.");
               const { past, present } = documentHistoryRef.current;
