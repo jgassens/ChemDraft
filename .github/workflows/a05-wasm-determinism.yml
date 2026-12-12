@@ -1,0 +1,246 @@
+name: A-05 WebAssembly determinism experiment
+
+# Measurement, not a gate. Two CI runs of the same inputs produced different avogadro3d.wasm
+# (57e8d444... vs 059cd5b4..., same size, 20 bytes differing in one function's try/catch block
+# nesting) although the in-run "link twice" check of engine3d-module.yml passed. Suspects: parallel
+# wasm-opt (BINARYEN_CORES) and parallel emcc/LLVM work (EMCC_CORES).
+#
+# This job builds the whole module (avogadrolibs libraries and the module, from scratch, in a fresh
+# build directory and a fresh `docker run` each time) nine times:
+#   default           3 builds, no variable set
+#   cores1            3 builds, BINARYEN_CORES=1
+#   cores1-emcc1      3 builds, BINARYEN_CORES=1 and EMCC_CORES=1
+# and tabulates sha256 of avogadro3d.wasm and avogadro3d.js. Differing hashes do not fail the job;
+# a failing build does. The pins, image and source steps are copied from engine3d-module.yml's
+# wasm-build job; the build recipe is that job's, with the smoke test and the second link dropped.
+
+on:
+  push:
+    branches: [exp/a05-wasm-determinism]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: a05-wasm-determinism-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  determinism:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      # The emsdk 4.0.7 image is Ubuntu 22.04, whose CMake (3.22) is older than the 3.24 that
+      # upstream's tests/wasm project and vendor/cmake require: Kitware's release, checked by SHA-256.
+      CMAKE_VERSION: 3.31.6
+      CMAKE_TARBALL_SHA256: 5a1133ff103c71eb5120e2cc3de922733e7d8a26a98ae716397e8676adb367bf
+      # avogadrolibs' compile flags, C and C++ alike; the module's own are in vendor/cmake. Some of
+      # avogadrolibs' third-party code is C, and CMake adds the C compiler's implicit link libraries
+      # to C++ links that use it: detected without -fwasm-exceptions they are Emscripten's
+      # no-exception C++ runtime, which clashes with the exception-enabled one (duplicate symbols).
+      LIBRARY_FLAGS: -fwasm-exceptions -DEIGEN_MPL2_ONLY -ffile-prefix-map=/src=.
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Read the pins
+        id: pins
+        run: |
+          set -euo pipefail
+          pins=packages/avogadro3d-adapter/src/pins.ts
+          for name in PINNED_AVOGADROLIBS_COMMIT PINNED_EMSCRIPTEN_VERSION PINNED_EMSDK_IMAGE \
+              PINNED_EMSDK_IMAGE_DIGEST PINNED_EIGEN_VERSION PINNED_EIGEN_TARBALL_SHA256; do
+            value=$(sed -n "s/^export const $name = \"\(.*\)\";\$/\1/p" "$pins")
+            [ -n "$value" ] || { echo "::error::$pins has no value for $name."; exit 1; }
+            [ "$(printf '%s\n' "$value" | wc -l)" -eq 1 ] || { echo "::error::$pins sets $name more than once."; exit 1; }
+            echo "$name=$value"
+            echo "$name=$value" >> "$GITHUB_ENV"
+          done
+
+      - name: Pull the emsdk image
+        id: image
+        run: |
+          set -euo pipefail
+          [ "$PINNED_EMSDK_IMAGE" = "emscripten/emsdk:$PINNED_EMSCRIPTEN_VERSION" ] || { echo "::error::PINNED_EMSDK_IMAGE is not emscripten/emsdk:$PINNED_EMSCRIPTEN_VERSION."; exit 1; }
+          if [ "$PINNED_EMSDK_IMAGE_DIGEST" = PENDING ]; then
+            docker pull "$PINNED_EMSDK_IMAGE"
+            ref=$(docker image inspect --format '{{index .RepoDigests 0}}' "$PINNED_EMSDK_IMAGE")
+            pending=true
+          else
+            [[ "$PINNED_EMSDK_IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::PINNED_EMSDK_IMAGE_DIGEST is neither PENDING nor a sha256: digest."; exit 1; }
+            ref="${PINNED_EMSDK_IMAGE%%:*}@$PINNED_EMSDK_IMAGE_DIGEST"
+            docker pull "$ref"
+            pending=false
+          fi
+          [[ "$ref" == *@sha256:* ]] || { echo "::error::The emsdk image has no repository digest ($ref)."; exit 1; }
+          echo "Image: $ref"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          echo "digest=${ref#*@}" >> "$GITHUB_OUTPUT"
+          echo "pending=$pending" >> "$GITHUB_OUTPUT"
+
+      # By commit and by checked tarball only, nothing by tag or branch. avogadrolibs is fetched with
+      # no tags, as linux-sidecar-build.yml does: its CMake runs `git describe`, and tags are movable.
+      - name: Fetch avogadrolibs, Eigen and CMake
+        id: sources
+        run: |
+          set -euo pipefail
+          [[ "$PINNED_AVOGADROLIBS_COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo '::error::PINNED_AVOGADROLIBS_COMMIT is not a 40-character commit.'; exit 1; }
+          [[ "$PINNED_EIGEN_TARBALL_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo '::error::PINNED_EIGEN_TARBALL_SHA256 is not a SHA-256.'; exit 1; }
+          rm -rf _wasm
+          mkdir -p _wasm
+          git init -q _wasm/avogadrolibs
+          git -C _wasm/avogadrolibs remote add origin https://github.com/OpenChemistry/avogadrolibs.git
+          git -C _wasm/avogadrolibs fetch --no-tags --depth 1 origin "$PINNED_AVOGADROLIBS_COMMIT"
+          git -C _wasm/avogadrolibs -c advice.detachedHead=false checkout FETCH_HEAD
+          [ "$(git -C _wasm/avogadrolibs rev-parse HEAD)" = "$PINNED_AVOGADROLIBS_COMMIT" ] || { echo "::error::avogadrolibs is not at $PINNED_AVOGADROLIBS_COMMIT."; exit 1; }
+          [ -z "$(git -C _wasm/avogadrolibs tag)" ] || { echo '::error::The avogadrolibs checkout has tags; git describe must not see any.'; exit 1; }
+          eigen="eigen-$PINNED_EIGEN_VERSION"
+          curl -fsSL --retry 3 -o "_wasm/$eigen.tar.gz" \
+            "https://gitlab.com/libeigen/eigen/-/archive/$PINNED_EIGEN_VERSION/$eigen.tar.gz"
+          (cd _wasm && echo "$PINNED_EIGEN_TARBALL_SHA256  $eigen.tar.gz" | sha256sum -c -)
+          tar -xzf "_wasm/$eigen.tar.gz" -C _wasm
+          test -f "_wasm/$eigen/Eigen/Core" || { echo "::error::The Eigen $PINNED_EIGEN_VERSION tarball has no Eigen/Core."; exit 1; }
+          cmake_dir="cmake-$CMAKE_VERSION-linux-x86_64"
+          curl -fsSL --retry 3 -o "_wasm/$cmake_dir.tar.gz" \
+            "https://github.com/Kitware/CMake/releases/download/v$CMAKE_VERSION/$cmake_dir.tar.gz"
+          (cd _wasm && echo "$CMAKE_TARBALL_SHA256  $cmake_dir.tar.gz" | sha256sum -c -)
+          tar -xzf "_wasm/$cmake_dir.tar.gz" -C _wasm
+          mv "_wasm/$cmake_dir" _wasm/cmake
+          # The repository's package.json is "type": "module"; node must run the generated .js
+          # files under _wasm/ as CommonJS scripts.
+          printf '{"type":"commonjs"}\n' > _wasm/package.json
+
+      # Nine builds. Each one starts from an empty _wasm/work (the same path inside the container
+      # every time, so the only difference between builds is the environment passed with -e), in its
+      # own `docker run`: Eigen install, avogadrolibs libraries, then the module. A failing build
+      # fails the step; differing hashes do not.
+      - name: Build the module nine times (emsdk image)
+        id: build
+        env:
+          IMAGE: ${{ steps.image.outputs.ref }}
+        run: |
+          set -euo pipefail
+          script=$(cat <<'EOS'
+          trap 'chown -R "$HOST_UID:$HOST_GID" /src/_wasm' EXIT
+          # The checkouts under /src belong to the runner user; let git read them (avogadrolibs'
+          # version comes from its HEAD commit) instead of refusing them as unsafe.
+          git config --global --add safe.directory '*'
+          export PATH="/src/_wasm/cmake/bin:$PATH"
+          if ! command -v ninja >/dev/null 2>&1; then
+            apt-get -qq update
+            DEBIAN_FRONTEND=noninteractive apt-get -qq install -y --no-install-recommends ninja-build >/dev/null
+          fi
+          echo "BINARYEN_CORES=${BINARYEN_CORES-<unset>} EMCC_CORES=${EMCC_CORES-<unset>}"
+          cmake --version | sed -n 1p
+          ninja --version
+          emcc --version | sed -n 1p
+          nproc
+          W=/src/_wasm/work
+          EIGEN=$W/eigen
+          STAGE=$W/stage
+          mkdir -p "$W"
+          cmake -S "_wasm/eigen-$PINNED_EIGEN_VERSION" -B "$W/eigen-build" -DCMAKE_INSTALL_PREFIX="$EIGEN" \
+            -DEIGEN_BUILD_TESTING=OFF -DEIGEN_BUILD_BLAS=OFF -DEIGEN_BUILD_LAPACK=OFF \
+            -DEIGEN_BUILD_DEMOS=OFF -DEIGEN_BUILD_DOC=OFF -DEIGEN_BUILD_PKGCONFIG=OFF
+          cmake --install "$W/eigen-build"
+          emcmake cmake -S _wasm/avogadrolibs -B "$W/build-avo" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$STAGE" -DCMAKE_FIND_ROOT_PATH="$EIGEN" \
+            -DUSE_QT=OFF -DUSE_OPENGL=OFF -DBUILD_SHARED_LIBS=OFF -DENABLE_TESTING=OFF \
+            -DENABLE_CALC_BENCHMARKS=OFF -DUSE_HDF5=OFF -DUSE_LIBARCHIVE=OFF -DUSE_LIBMSYM=OFF \
+            -DUSE_MMTF=OFF -DUSE_PLOTTER=OFF -DUSE_PYTHON=OFF -DUSE_SPGLIB=OFF \
+            "-DCMAKE_C_FLAGS=$LIBRARY_FLAGS" "-DCMAKE_CXX_FLAGS=$LIBRARY_FLAGS"
+          cmake --build "$W/build-avo"
+          cmake --install "$W/build-avo"
+          emcmake cmake -S packages/avogadro3d-adapter/vendor/cmake -B "$W/build-module" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$STAGE;$EIGEN" "-DCMAKE_FIND_ROOT_PATH=$STAGE;$EIGEN" \
+            "-DCHEMDRAFT_AVOGADRO3D_AVOGADRO_COMMIT=$PINNED_AVOGADROLIBS_COMMIT" \
+            -DCMAKE_EXE_LINKER_FLAGS=-Wl,--trace
+          cmake --build "$W/build-module"
+          EOS
+          )
+
+          out=_wasm/determinism
+          rm -rf "$out"
+          mkdir -p "$out/wasm"
+          printf 'setting\trun\twasm_sha256\tjs_sha256\n' > "$out/results.tsv"
+
+          run_build() {
+            local setting=$1 run=$2
+            shift 2
+            echo "::group::Build $setting run $run"
+            rm -rf _wasm/work
+            mkdir -p _wasm/work
+            docker run --rm -v "$GITHUB_WORKSPACE:/src" -w /src \
+              -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
+              -e PINNED_EIGEN_VERSION -e PINNED_AVOGADROLIBS_COMMIT -e LIBRARY_FLAGS \
+              "$@" \
+              "$IMAGE" bash -euo pipefail -c "$script"
+            local built=_wasm/work/build-module
+            ls -l "$built/avogadro3d.js" "$built/avogadro3d.wasm"
+            local wasm js
+            wasm=$(sha256sum "$built/avogadro3d.wasm" | cut -d' ' -f1)
+            js=$(sha256sum "$built/avogadro3d.js" | cut -d' ' -f1)
+            cp "$built/avogadro3d.wasm" "$out/wasm/avogadro3d-$setting-run$run.wasm"
+            printf '%s\t%s\t%s\t%s\n' "$setting" "$run" "$wasm" "$js" >> "$out/results.tsv"
+            echo "$setting run $run: wasm $wasm, js $js"
+            rm -rf _wasm/work
+            echo "::endgroup::"
+          }
+
+          for run in 1 2 3; do
+            run_build default "$run"
+          done
+          for run in 1 2 3; do
+            run_build cores1 "$run" -e BINARYEN_CORES=1
+          done
+          for run in 1 2 3; do
+            run_build cores1-emcc1 "$run" -e BINARYEN_CORES=1 -e EMCC_CORES=1
+          done
+
+      - name: Print the hash table
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          out=_wasm/determinism
+          if [ ! -f "$out/results.tsv" ]; then
+            echo 'No results: the build step did not start.'
+            exit 0
+          fi
+          builds=$(($(wc -l < "$out/results.tsv") - 1))
+          {
+            echo "Builds completed: $builds of 9"
+            echo
+            column -t -s "$(printf '\t')" "$out/results.tsv"
+            echo
+            for setting in default cores1 cores1-emcc1; do
+              wasm=$(awk -F'\t' -v s="$setting" '$1 == s { print $3 }' "$out/results.tsv" | sort -u | wc -l)
+              js=$(awk -F'\t' -v s="$setting" '$1 == s { print $4 }' "$out/results.tsv" | sort -u | wc -l)
+              echo "$setting: $wasm distinct wasm hash(es), $js distinct js hash(es)"
+            done
+            echo "all settings: $(awk -F'\t' 'NR > 1 { print $3 }' "$out/results.tsv" | sort -u | wc -l) distinct wasm hash(es), $(awk -F'\t' 'NR > 1 { print $4 }' "$out/results.tsv" | sort -u | wc -l) distinct js hash(es)"
+          } > "$out/table.txt"
+          cat "$out/table.txt"
+          {
+            echo '## A-05 WebAssembly determinism'
+            echo
+            echo '| setting | run | wasm sha256 | js sha256 |'
+            echo '| --- | --- | --- | --- |'
+            awk -F'\t' 'NR > 1 { printf "| %s | %s | `%s` | `%s` |\n", $1, $2, $3, $4 }' "$out/results.tsv"
+            echo
+            echo '```'
+            sed -n '/distinct/p' "$out/table.txt"
+            echo '```'
+            echo "Builds completed: $builds of 9"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the a05-wasm-determinism artifact
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: a05-wasm-determinism
+          path: |
+            _wasm/determinism/wasm
+            _wasm/determinism/results.tsv
+            _wasm/determinism/table.txt
+          if-no-files-found: ignore
