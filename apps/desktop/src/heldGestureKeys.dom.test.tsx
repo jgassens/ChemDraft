@@ -6,10 +6,13 @@
 //   cancel the current drag first" and changes nothing; the release then commits exactly the gesture as one
 //   Undo step. Escape still cancels, Shift still steers, zoom still works.
 // - Decision 3: a write that still lands during a held drag by another route keeps the drag as its own Undo step.
-// - Decision 3b: a press that was never released never becomes chemistry.
+// - Decision 3b, by refusal: a press that was never released never becomes chemistry, and a write that reaches
+//   it is refused whole; the press stays held and its release commits it as one Undo step.
 // Ledger: write-during-held-bond-commits-preview (must-fix), undo-write-mid-drag.
 import { describe, expect, it } from "vitest";
 import { applyPatch, type ChemDraftDocument, type MoleculeObject } from "@chemdraft/chem-core";
+import { getAssistantHistoryPort, guardWithWriteBase } from "./assistant/historyPort";
+import { HeldPressWriteRefusal, heldPressWriteRefusalMessage } from "./interaction/heldDragWrite";
 import { commitUserEditForTests } from "./testing/userEditCommit";
 import {
   HELD_GESTURE_UNDO_STATUS,
@@ -392,7 +395,24 @@ describe.each(PLATFORMS)("held gesture keys on %s", platform => {
         await expectReleaseIsOneStep(host, "part-drag", doc0, held);
       }));
 
-    it("a held Bond press is never committed by the write, and its release adds nothing (decision 3b)", () =>
+    it("an assistant write equal to a held part move's preview records nothing and sets no dirty flag", () =>
+      mount("part-drag", platform, async (host, doc0) => {
+        const held = await hold(host, "part-drag");
+        const port = getAssistantHistoryPort();
+        const tabId = host.activeTabId();
+        port.push(tabId, held.held, structuredClone(held.held), "Assistant edit", guardWithWriteBase(port.writeBase?.(tabId)));
+        port.amend(tabId, structuredClone(held.held), "Assistant edit", guardWithWriteBase(port.writeBase?.(tabId)));
+        await host.flushFrames();
+        expect(host.document()).toBe(held.held);
+        expect(host.canUndo()).toBe(false);
+        expect(host.dirty()).toBe(false);
+        expect(host.status()).not.toBe(DRAG_KEPT);
+        expect(host.captures.owner(held.gesture.pointerId)).toBeDefined();
+        await expectReleaseIsOneStep(host, "part-drag", doc0, held);
+      }));
+
+    // Flipped in round 4 of this job (3b by refusal): this write used to land and drop the press.
+    it("a write that reaches a held Bond press is refused whole, and the press lands (decision 3b by refusal)", () =>
       mount("placement-bond-on-page", platform, async (host, doc0) => {
         const held = await hold(host, "placement-bond-on-page");
         expect(bondCount(held.held)).toBe(2);
@@ -400,24 +420,20 @@ describe.each(PLATFORMS)("held gesture keys on %s", platform => {
         // Computed from the preview, as a write that read the live document would be.
         const written = applyPatch(held.held, { op: "moveObject", objectId: original.id, x: original.x + 50, y: original.y });
         expect(bondCount(written)).toBe(2);
-        expect(commitUserEditForTests(written, "Move")).toBe(true);
+        expect(() => commitUserEditForTests(written, "Move")).toThrow(HeldPressWriteRefusal);
         await host.flushFrames();
-        const landed = host.document();
-        expect(bondCount(landed)).toBe(1);
-        expect(molecules(landed).map(object => object.id)).toEqual([original.id]);
-        expect(moleculeIdentity(landed, original.id)).toEqual(moleculeIdentity(doc0, original.id));
-        expect(molecules(landed)[0].x).toBeCloseTo(original.x + 50, 6);
-        expect(host.status()).toBe("Single bond molecule canceled by another edit");
-        await held.gesture.release();
-        expect(host.document()).toBe(landed);
-        expect(bondCount(host.document())).toBe(1);
-        await host.command("edit.undo");
-        expect(host.document().pages).toEqual(doc0.pages);
-        expect(bondCount(host.document())).toBe(1);
-        expect(host.canUndo()).toBe(false);
+        const state = readState(host);
+        expect(state.status).toBe(heldPressWriteRefusalMessage("Another edit"));
+        expect(state.document).toBe(held.held);
+        expect(state.canUndo).toBe(held.canUndo);
+        expect(state.canRedo).toBe(held.canRedo);
+        expect(state.dirty).toBe(false);
+        expect(host.captures.owner(held.gesture.pointerId)).toBeDefined();
+        expect(molecules(host.document())[0].x).toBeCloseTo(original.x, 6);
+        await expectReleaseIsOneStep(host, "placement-bond-on-page", doc0, held);
         await host.command("edit.redo");
-        expect(host.document().pages).toEqual(landed.pages);
-        expect(bondCount(host.document())).toBe(1);
+        expect(bondCount(host.document())).toBe(2);
+        expect(moleculeIdentity(host.document(), original.id)).toEqual(moleculeIdentity(doc0, original.id));
       }));
   });
 });

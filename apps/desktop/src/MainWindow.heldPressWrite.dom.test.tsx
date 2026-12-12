@@ -1,19 +1,22 @@
 // @vitest-environment jsdom
-// Owner decision 3b (2026-12-04, F-undo-write-mid-drag), mounted, on macOS and Windows (passed in as the
-// shortcutPlatform prop): a placement press that was never released never becomes chemistry, and a write
-// that lands during it is never undone. When a write lands while an anchored chain or a lone pair is held,
-// only what the press itself added or changed comes out; every change the write made stays, on the molecule
-// the press grew too, and one Undo removes the write. The write is computed from the live document (the
-// press's preview), as a write that read it would be, and committed from outside the press through the
-// commit funnel (`commitUserEditForTests`).
+// Owner decision 3b, by refusal (2026-12-04; ruled "3b by refusal" 2026-12-11, F-undo-write-mid-drag),
+// mounted, on macOS and Windows (passed in as the shortcutPlatform prop): a placement press that was never
+// released never becomes chemistry, and a write that lands is never undone. So a write that reaches a held
+// placement press whose preview is in the document is refused WHOLE, before anything changes: the
+// document, both history stacks, the dirty flag and the selection stay as they were, the press keeps its
+// pointer, the status names the writer, and the caller gets the typed refusal (`HeldPressWriteRefusal`,
+// thrown). The release then commits the press as one Undo step; Escape leaves none. Each write is computed
+// from the live document (the press's preview) unless it says otherwise, as a write that read it would be,
+// and committed from outside the press through the commit funnel (`commitUserEditForTests`) or the
+// assistant's history port.
 import { describe, expect, it } from "vitest";
 import { applyPatch, type ChemDraftDocument, type DocumentObject, type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
-import { HeldPressWriteRefusal, heldPressWriteRefusalMessage } from "@chemdraft/plugin-host";
 import { getAssistantHistoryPort, guardWithWriteBase } from "./assistant/historyPort";
+import { HeldPressWriteRefusal, heldPressWriteRefusalMessage } from "./interaction/heldDragWrite";
 import { applyNativeTemplateToolAtPoint, createPhase4Document, insertNativeSingleBondMolecule, selectDocumentObjects } from "./documentWorkflow";
 import { commitUserEditForTests } from "./testing/userEditCommit";
 import { readState, withSessionHost } from "./testSupport/sessionAssertions";
-import { moleculeIdentity, sessionDriver, type SessionHost } from "./testSupport/sessionDrivers";
+import { sessionDriver, type SessionHost } from "./testSupport/sessionDrivers";
 
 const PLATFORMS = ["macos", "windows"] as const;
 type Platform = typeof PLATFORMS[number];
@@ -87,102 +90,6 @@ async function mount(platform: Platform, kind: Press, other: boolean,
   });
 }
 
-/** The write landed and the press left nothing: the release adds nothing, and one Undo removes the write. */
-async function expectWriteOnly(host: SessionHost, doc0: ChemDraftDocument, release: () => Promise<void>) {
-  expect(host.status()).toMatch(/ canceled by another edit$/);
-  const landed = host.document();
-  await release();
-  expect(host.document()).toBe(landed);
-  expect(host.canUndo()).toBe(true);
-  expect(host.canRedo()).toBe(false);
-  await host.command("edit.undo");
-  expect(host.status()).toBe(`Undid ${WRITE_LABEL}`);
-  expect(host.document().pages).toEqual(doc0.pages);
-  expect(host.canUndo()).toBe(false);
-  await host.command("edit.redo");
-  expect(host.document().pages).toEqual(landed.pages);
-  return landed;
-}
-
-/** The press left none of its own: no atom or bond beyond the ring's and the write's, and no lone pair. */
-function expectNothingFromPress(document: ChemDraftDocument, doc0: ChemDraftDocument) {
-  expect(objectTypes(document)).toEqual(objectTypes(doc0));
-  expect(document.pages[0]!.objects.map(object => object.id)).toEqual(doc0.pages[0]!.objects.map(object => object.id));
-}
-
-describe.each(PLATFORMS)("a write during a held placement press on %s (decision 3b)", platform => {
-  it("an anchored chain: a write that adds an atom to the same ring keeps it, and the chain is gone", () =>
-    mount(platform, "chain", false, async (host, doc0, held, release) => {
-      const ring = molecules(doc0)[0]!;
-      const live = moleculeById(held, ring.id);
-      const anchor = ring.atoms.find(atom => atom.id === "atom_004")!;
-      const written = writeMolecule(held, {
-        ...live,
-        atoms: [...live.atoms, { id: "atom_900", element: "C", x: anchor.x - 20, y: anchor.y, formalCharge: 0 }],
-        bonds: [...live.bonds, { id: "bond_900", fromAtomId: "atom_004", toAtomId: "atom_900", order: "single" } as MoleculeBond]
-      });
-      expect(commitUserEditForTests(written, WRITE_LABEL)).toBe(true);
-      await host.flushFrames();
-      const landed = await expectWriteOnly(host, doc0, release);
-      expectNothingFromPress(landed, doc0);
-      const after = moleculeById(landed, ring.id);
-      // The write's atom and bond are there; none of the chain's six.
-      expect(after.atoms.map(atom => atom.id)).toEqual([...ring.atoms.map(atom => atom.id), "atom_900"]);
-      expect(after.bonds.map(bond => bond.id)).toEqual([...ring.bonds.map(bond => bond.id), "bond_900"]);
-      expect(after.atoms.slice(0, 6)).toEqual(ring.atoms);
-      expect(after.bonds.slice(0, 6)).toEqual(ring.bonds);
-      expect(after.atoms[6]).toMatchObject({ id: "atom_900", element: "C", x: anchor.x - 20, y: anchor.y });
-      expect(after.bonds[6]).toMatchObject({ id: "bond_900", fromAtomId: "atom_004", toAtomId: "atom_900", order: "single" });
-      const identity = moleculeIdentity(landed, ring.id);
-      expect(identity.atomCount).toBe(7);
-      expect(identity.bondCount).toBe(7);
-      // The stored structure is the written graph's, not the ring's or the chain's.
-      expect(after.structure).not.toBe(ring.structure);
-      expect(after.structure).not.toBe(live.structure);
-      expect(after.chemistry?.formula).toBe("C7H8");
-      expect(readState(host).document.pages).toEqual(landed.pages);
-    }));
-
-  it("a lone pair: a write that changes a bond order on the same ring keeps it, and the lone pair is gone", () =>
-    mount(platform, "lone-pair", false, async (host, doc0, held, release) => {
-      const ring = molecules(doc0)[0]!;
-      const live = moleculeById(held, ring.id);
-      const target = live.bonds.find(bond => bond.order === "double")!;
-      const written = writeMolecule(held, {
-        ...live, bonds: live.bonds.map(bond => bond.id === target.id ? { ...bond, order: "single" } : bond)
-      });
-      expect(commitUserEditForTests(written, WRITE_LABEL)).toBe(true);
-      await host.flushFrames();
-      const landed = await expectWriteOnly(host, doc0, release);
-      expectNothingFromPress(landed, doc0);
-      const after = moleculeById(landed, ring.id);
-      expect(after.atoms).toEqual(ring.atoms);
-      expect(after.bonds.find(bond => bond.id === target.id)!.order).toBe("single");
-      expect(after.bonds.filter(bond => bond.id !== target.id)).toEqual(ring.bonds.filter(bond => bond.id !== target.id));
-    }));
-
-  it("an anchored chain: a write that changes a different molecule keeps it, and the ring is as it was", () =>
-    mount(platform, "chain", true, async (host, doc0, held, release) => {
-      const [ring, other] = molecules(doc0);
-      const live = moleculeById(held, other!.id);
-      expect(live).toBe(other);
-      const written = writeMolecule(held, { ...live, bonds: live.bonds.map(bond => ({ ...bond, order: "double" })) });
-      expect(commitUserEditForTests(written, WRITE_LABEL)).toBe(true);
-      await host.flushFrames();
-      const landed = await expectWriteOnly(host, doc0, release);
-      expectNothingFromPress(landed, doc0);
-      expect(moleculeById(landed, ring!.id)).toEqual(ring);
-      const after = moleculeById(landed, other!.id);
-      expect(after.atoms.map(atom => atom.id)).toEqual(other!.atoms.map(atom => atom.id));
-      expect(after.bonds.map(bond => bond.order)).toEqual(["double"]);
-    }));
-});
-
-// Round 3 ruling (atomic writes): a write that, past the press, would use anything only the press added
-// (bonds to, marks, edits or reuses the id of a press-added atom, bond or object) is refused whole. Nothing
-// of it is applied, the document and both stacks stay exactly as they were, the press stays held, the
-// status names the writer, and the caller gets the typed refusal (thrown, as the label-edit refusal is).
-// The release then commits the press as if nothing had happened.
 const OTHER_EDIT_REFUSAL = heldPressWriteRefusalMessage("Another edit");
 const ASSISTANT_REFUSAL = heldPressWriteRefusalMessage("Assistant");
 
@@ -224,6 +131,131 @@ async function expectChainReleased(host: SessionHost, doc0: ChemDraftDocument, r
   expect(host.canRedo()).toBe(false);
 }
 
+/** The release after a refused write: the lone pair lands as one Undo step, and Undo takes it away exactly. */
+async function expectLonePairReleased(host: SessionHost, doc0: ChemDraftDocument, release: () => Promise<void>) {
+  await release();
+  expect(host.status()).toBe("Placed lone pair on hovered atom");
+  const released = host.document();
+  expect(objectTypes(released)).toEqual([...objectTypes(doc0), "electron-mark"]);
+  expect(molecules(released)).toEqual(molecules(doc0));
+  await host.command("edit.undo");
+  expect(host.document().pages).toEqual(doc0.pages);
+  expect(host.canUndo()).toBe(false);
+  await host.command("edit.redo");
+  expect(host.document().pages).toEqual(released.pages);
+  expect(host.canRedo()).toBe(false);
+}
+
+describe.each(PLATFORMS)("a write that reaches a held placement press is refused whole on %s (decision 3b by refusal)", platform => {
+  // These three kept the write and dropped the press in rounds 1-3 of this job (the merge around the press).
+  it("an anchored chain: a write that adds an atom to the same ring is refused, and the chain lands", () =>
+    mount(platform, "chain", false, async (host, doc0, held, release) => {
+      const ring = molecules(doc0)[0]!;
+      const live = moleculeById(held, ring.id);
+      const anchor = ring.atoms.find(atom => atom.id === "atom_004")!;
+      const written = writeMolecule(held, {
+        ...live,
+        atoms: [...live.atoms, { id: "atom_900", element: "C", x: anchor.x - 20, y: anchor.y, formalCharge: 0 }],
+        bonds: [...live.bonds, { id: "bond_900", fromAtomId: "atom_004", toAtomId: "atom_900", order: "single" } as MoleculeBond]
+      });
+      expect(() => commitUserEditForTests(written, WRITE_LABEL)).toThrow(HeldPressWriteRefusal);
+      await host.flushFrames();
+      expectRefusedWhole(host, held, OTHER_EDIT_REFUSAL);
+      await expectChainReleased(host, doc0, release);
+      expect(moleculeById(host.document(), ring.id).atoms.some(atom => atom.id === "atom_900")).toBe(false);
+    }));
+
+  it("a lone pair: a write that changes a bond order on the same ring is refused, and the lone pair lands", () =>
+    mount(platform, "lone-pair", false, async (host, doc0, held, release) => {
+      const ring = molecules(doc0)[0]!;
+      const live = moleculeById(held, ring.id);
+      const target = live.bonds.find(bond => bond.order === "double")!;
+      const written = writeMolecule(held, {
+        ...live, bonds: live.bonds.map(bond => bond.id === target.id ? { ...bond, order: "single" } : bond)
+      });
+      expect(() => commitUserEditForTests(written, WRITE_LABEL)).toThrow(HeldPressWriteRefusal);
+      await host.flushFrames();
+      expectRefusedWhole(host, held, OTHER_EDIT_REFUSAL);
+      await expectLonePairReleased(host, doc0, release);
+      expect(moleculeById(host.document(), ring.id).bonds.find(bond => bond.id === target.id)!.order).toBe("double");
+    }));
+
+  it("an anchored chain: a write that changes a different molecule is refused, and the chain lands", () =>
+    mount(platform, "chain", true, async (host, doc0, held, release) => {
+      const [, other] = molecules(doc0);
+      const live = moleculeById(held, other!.id);
+      expect(live).toBe(other);
+      const written = writeMolecule(held, { ...live, bonds: live.bonds.map(bond => ({ ...bond, order: "double" })) });
+      expect(() => commitUserEditForTests(written, WRITE_LABEL)).toThrow(HeldPressWriteRefusal);
+      await host.flushFrames();
+      expectRefusedWhole(host, held, OTHER_EDIT_REFUSAL);
+      await expectChainReleased(host, doc0, release);
+      expect(moleculeById(host.document(), other!.id)).toEqual(other);
+    }));
+
+  it("Escape after a refused write cancels the press and leaves no Undo step", () =>
+    mount(platform, "chain", true, async (host, doc0, held) => {
+      const [, other] = molecules(doc0);
+      const written = writeMolecule(held, { ...other!, bonds: other!.bonds.map(bond => ({ ...bond, order: "double" })) });
+      expect(() => commitUserEditForTests(written, WRITE_LABEL)).toThrow(HeldPressWriteRefusal);
+      await host.flushFrames();
+      expectRefusedWhole(host, held, OTHER_EDIT_REFUSAL);
+      await host.key("Escape", { code: "Escape" });
+      expect(host.status()).toBe("Carbon chain canceled");
+      expect(host.document().pages).toEqual(doc0.pages);
+      expect(host.canUndo()).toBe(false);
+      expect(host.canRedo()).toBe(false);
+      expect(host.dirty()).toBe(false);
+    }));
+});
+
+// The assistant's in-place writes, by its history port: each is refused at the port's install, before the
+// typing checkpoint or anything else changes, with the same typed refusal naming the assistant.
+describe.each(PLATFORMS)("every assistant route is refused whole during a held placement press on %s", platform => {
+  it("port.push, port.amend and port.commitRequest (recorded and amending) are each refused, then the chain lands", () =>
+    mount(platform, "chain", true, async (host, doc0, held, release) => {
+      const [, other] = molecules(doc0);
+      const written = writeMolecule(held, { ...other!, bonds: other!.bonds.map(bond => ({ ...bond, order: "double" })) });
+      const port = getAssistantHistoryPort();
+      const tabId = host.activeTabId();
+      const guard = () => guardWithWriteBase(port.writeBase?.(tabId));
+      const routes: Record<string, () => void> = {
+        push: () => port.push(tabId, held, written, "Assistant edit", guard()),
+        amend: () => port.amend(tabId, written, "Assistant edit", guard()),
+        "commitRequest (recorded)": () => port.commitRequest!(tabId, written, "Assistant edit", false, guard(), port.writeBase?.(tabId)),
+        "commitRequest (amending)": () => port.commitRequest!(tabId, written, "Assistant edit", true, guard(), port.writeBase?.(tabId))
+      };
+      for (const [route, write] of Object.entries(routes)) {
+        let thrown: unknown;
+        try { write(); } catch (error) { thrown = error; }
+        expect(thrown, route).toBeInstanceOf(HeldPressWriteRefusal);
+        expect((thrown as Error).message, route).toBe(ASSISTANT_REFUSAL);
+        await host.flushFrames();
+        expectRefusedWhole(host, held, ASSISTANT_REFUSAL);
+      }
+      await expectChainReleased(host, doc0, release);
+    }));
+
+  it("an assistant write equal to the preview records nothing and sets no dirty flag, and the chain still lands", () =>
+    mount(platform, "chain", false, async (host, doc0, held, release) => {
+      const port = getAssistantHistoryPort();
+      const tabId = host.activeTabId();
+      const status = host.status();
+      port.push(tabId, held, structuredClone(held), "Assistant edit", guardWithWriteBase(port.writeBase?.(tabId)));
+      port.amend(tabId, structuredClone(held), "Assistant edit", guardWithWriteBase(port.writeBase?.(tabId)));
+      await host.flushFrames();
+      const state = readState(host);
+      expect(state.document).toBe(held);
+      expect(state.canUndo).toBe(false);
+      expect(state.canRedo).toBe(false);
+      expect(state.dirty).toBe(false);
+      expect(state.status).toBe(status);
+      expect(host.captures.owner(1)).toBeDefined();
+      await expectChainReleased(host, doc0, release);
+    }));
+});
+
+// Writes that use what the press added are refused the same way.
 describe.each(PLATFORMS)("a write that uses what a held press added is refused whole on %s", platform => {
   it("a write that bonds to an atom the chain added: refused for the funnel and for the assistant, then the chain lands", () =>
     mount(platform, "chain", false, async (host, doc0, held, release) => {

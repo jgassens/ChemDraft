@@ -224,7 +224,7 @@ import {
 } from "@chemdraft/viewport-engine";
 import "@scena/react-ruler";
 import { assertPluginDocumentWriteScope, assertPluginPatchWriteScope, CommandRegistry, finishScopedRepeatUnitCleanup,
-  createUserEditLog, HeldPressWriteRefusal, isHeldPressWriteRefusal, isLabelEditWriteRefusal, LabelEditWriteRefusal, queuedWriteChangedTargetIds, queuedWriteTargetIds, rebasePluginPatch,
+  createUserEditLog, isLabelEditWriteRefusal, LabelEditWriteRefusal, queuedWriteChangedTargetIds, queuedWriteTargetIds, rebasePluginPatch,
   type DocumentWriteBase } from "@chemdraft/plugin-host";
 import { PluginCommandInputSchema, type PluginCommandInput, type PluginPanelReport } from "@chemdraft/plugin-api";
 import { createCoreCommandRegistrar } from "./commands/coreCommandRegistrar";
@@ -991,7 +991,8 @@ import { createDocumentFileSave, exportDocumentCdx } from "./documentFileFormats
 import { getDesktopExportFormatDescriptor as getExportFormatDescriptor } from "./desktopExportFormats";
 import { exportDefaultPath, stripExportFileExtension } from "./exportFilename";
 import { recordHistoryEntry } from "./documentHistoryBudget";
-import { firstEntryRecordedOnTop, recordEntriesOnto, sameDocumentContent, withoutPressChanges } from "./interaction/heldDragWrite";
+import { firstEntryRecordedOnTop, HeldPressWriteRefusal, heldPressWriteRefusalMessage, isHeldPressWriteRefusal, recordEntriesOnto,
+  sameDocumentContent } from "./interaction/heldDragWrite";
 import { ASSISTANT_PARKED_WRITE, DIALOG_PARKED_WRITE, requireParkedTabWrite, writeParkedTabHistory } from "./workspace/parkedTabWrite";
 import { ExportForm, rasterExportFormatForDialogFormat } from "./dialogs/ExportForm";
 import type { ExportDialogState, ExportOptions, ExportPreviewResult, ExportFrame } from "./dialogs/exportOptions";
@@ -3496,72 +3497,60 @@ export function MainWindow({
     if (held === nativeBondEditDragRef) return "Bond edit";
     return "Drag";
   }, []);
-  // Owner decision 3 and 3b (2026-12-04), for `installDocumentHistory`: `history` is a write about to land
-  // on `previous` while a snapshot drag that is not committing holds its preview in the present. Only a
-  // write that records new Undo entries on top of this history counts (a navigation, a reset and an
-  // install that records nothing pass unchanged). A write that changes nothing the drawing keeps (its
-  // present is the preview, or, past a placement press, the drawing from before the press) records
-  // nothing: `previous` comes back, and the drag goes on held.
-  // - A placement (a press on the page or an atom that adds a bond, ring, chain, arrow, shape or mark) was
-  //   never released, so it never becomes chemistry (3b): from every document the write records, only what
-  //   the press added or changed is taken out (`withoutPressChanges`), so all the write did stays, even on a
-  //   molecule the press grew; the preview itself becomes the drawing from before the press. The press is
-  //   dropped. A write is atomic: one that uses anything only the press added (bonds to, marks, groups,
-  //   attaches to or labels it, edits it, or reuses its id) is refused whole with `HeldPressWriteRefusal`,
-  //   thrown to its caller, with nothing recorded and the press still held.
+  // Owner decision 3b, by refusal (2026-12-11): whether a placement press (a press on the page or an atom
+  // that adds a bond, ring, chain, arrow, shape or mark) is held with its preview in the document and is
+  // not committing. Its own release, cancel and Escape never ask.
+  const placementPressHeld = useCallback((): boolean => {
+    const press = nativePlacementDragRef.current;
+    return !!press && press.startDocument !== historyCommitStartRef.current &&
+      press.startDocument !== documentHistoryRef.current.present;
+  }, []);
+  // A write that reaches a held placement press is refused whole (`HeldPressWriteRefusal`, thrown to its
+  // caller) before anything changes: the history, the document, the dirty flag, the selection and the
+  // proposal queue stay as they were, and the press stays held and captured. Its release then commits it
+  // as one Undo step; Escape leaves none. The status names the writer (`heldPressWriteSourceRef`).
+  const refuseWriteDuringHeldPress = useCallback((source?: string): never => {
+    const refusal = new HeldPressWriteRefusal(source ?? heldPressWriteSourceRef.current ??
+      (assistantHistoryWritingRef.current ? "Assistant" : "Another edit"));
+    setStatus(refusal.message);
+    queueMicrotask(() => setStatus(refusal.message));
+    throw refusal;
+  }, []);
+  // Owner decisions 3 and 3b (2026-12-04; 3b by refusal, 2026-12-11), for `installDocumentHistory`:
+  // `history` is a write about to land on `previous` while a snapshot drag that is not committing holds its
+  // preview in the present. Only a write that records new Undo entries on top of this history counts (a
+  // navigation, a reset and an install that records nothing pass unchanged, except a write that replaces
+  // the preview in place with the same content). A write whose present is the preview changes nothing:
+  // `previous` comes back, nothing is installed or recorded, and the drag goes on held.
+  // - A placement press is never committed by a write, and a write that lands is never undone (3b): any
+  //   other write is refused whole (`refuseWriteDuringHeldPress`). The funnel, the assistant port, a
+  //   proposal accept and a paste each refuse before their own side effects; this is the last line.
   // - Any other drag is kept as its own Undo step, from its start document to the preview showing, under
   //   the write's own entries (3), named as its release would name it (`heldDragUndoLabel`), so nothing
-  //   the user did is lost and Undo steps back to before the drag.
-  // The drag itself is then disarmed by the foreign-write rule below; its release adds nothing.
-  const endHeldDragBeforeForeignWrite = useCallback((previous: DocumentHistory, history: DocumentHistory): DocumentHistory => {
-    const first = firstEntryRecordedOnTop(previous, history);
-    if (first === undefined) return history;
+  //   the user did is lost and Undo steps back to before the drag. The drag itself is then disarmed by the
+  //   foreign-write rule below; its release adds nothing.
+  const endHeldDragBeforeForeignWrite = useCallback((previous: DocumentHistory, history: DocumentHistory, write: boolean): DocumentHistory => {
     const preview = previous.present;
+    const pressHeld = placementPressHeld();
     const held = snapshotDragRefs.find(ref => ref.current && ref.current.startDocument !== historyCommitStartRef.current &&
       ref.current.startDocument !== preview);
     const drag = held?.current;
-    if (!held || !drag) return history;
-    const start = drag.startDocument;
-    if (held === nativePlacementDragRef) {
-      const placement = nativePlacementDragRef.current;
-      const label = placement ? nativePlacementStatusLabel(placement) : "drag";
-      // Only what the press itself added or changed comes out of each document the write records; all the
-      // write did stays, on the molecule the press grew too (a chain, a lone pair), so a write that lands
-      // is never undone. The preview itself goes back to exactly the drawing from before the press.
-      const recorded = [...history.past.slice(first), history.present];
-      const merges = recorded.map(document => document === preview ? { document: start } : withoutPressChanges(start, preview, document));
-      if (merges.some(merge => "refused" in merge)) {
-        const refusal = new HeldPressWriteRefusal(heldPressWriteSourceRef.current ??
-          (assistantHistoryWritingRef.current ? "Assistant" : "Another edit"));
-        setStatus(refusal.message);
-        queueMicrotask(() => setStatus(refusal.message));
-        throw refusal;
-      }
-      const merged = merges.map(merge => (merge as { document: ChemDraftDocument }).document);
-      const last = merged.at(-1)!;
-      if (last === start || sameDocumentContent(last, start)) return previous;
-      const withoutPress = (document: ChemDraftDocument, index: number): ChemDraftDocument => {
-        const result = merged[index]!;
-        if (document === preview || result === start || result === document) return result;
-        const committed = normalizeCommittedDocument(adoptDerivedDocument(document, result));
-        claimDocumentUndoLabel(committed, documentUndoLabelsRef.current.get(document));
-        return committed;
-      };
-      const kept = recorded.map(withoutPress);
-      placementMachineRef.current = initialInteractionState();
-      const status = `${capitalizeLabel(label)} canceled by another edit`;
-      setStatus(status);
-      queueMicrotask(() => setStatus(status));
-      return recordEntriesOnto(previous, kept.slice(0, -1), kept.at(-1)!);
+    if (!pressHeld && (!held || !drag)) return history;
+    const first = firstEntryRecordedOnTop(previous, history);
+    if (first === undefined) {
+      // A write that replaces the preview in place with the same content (an assistant amend) installs nothing.
+      const inPlace = write && history.past === previous.past && history.future === previous.future;
+      return inPlace && sameDocumentContent(history.present, preview) ? previous : history;
     }
     if (sameDocumentContent(history.present, preview)) return previous;
+    if (pressHeld || !held || !drag) return refuseWriteDuringHeldPress();
     // The drag's step ends on a preview frame, whose label was only carried over from the entry before
     // the drag: it takes the drag's own name instead.
     claimDocumentUndoLabel(history.past[first]!, heldDragUndoLabel(held));
     setStatus(DRAG_STOPPED_BY_EDIT_STATUS);
     queueMicrotask(() => setStatus(DRAG_STOPPED_BY_EDIT_STATUS));
-    return recordEntriesOnto(previous, [start, ...history.past.slice(first)], history.present);
-  }, [claimDocumentUndoLabel, heldDragUndoLabel, snapshotDragRefs]);
+    return recordEntriesOnto(previous, [drag.startDocument, ...history.past.slice(first)], history.present);
+  }, [claimDocumentUndoLabel, heldDragUndoLabel, placementPressHeld, refuseWriteDuringHeldPress, snapshotDragRefs]);
   // `write`: a write the user-edit log checks (see above) installs this history. Its entry is not one of
   // the user's edits, so it is not logged: a later write to the same object still lands.
   const installDocumentHistory = useCallback((
@@ -3591,9 +3580,10 @@ export function MainWindow({
     // Owner decision 3 (2026-12-04): a write that still lands while a drag whose preview is in the document
     // is held (the keys and commands are refused before this, decision 2) ends that drag first. Its own
     // release or cancel, and a tab switch, never come here.
-    // A write that changes nothing the drawing keeps comes back as `previous`: nothing is installed. One
-    // refused whole (`HeldPressWriteRefusal`) throws to its caller before anything here changes.
-    if (!switchingTabs) history = endHeldDragBeforeForeignWrite(previous, history);
+    // A write that changes nothing comes back as `previous`: nothing is installed. One that reaches a held
+    // placement press is refused whole (`HeldPressWriteRefusal`), thrown to its caller; every write route
+    // refuses before its own side effects, so this is only the last line.
+    if (!switchingTabs) history = endHeldDragBeforeForeignWrite(previous, history, write);
     if (history === previous) return;
     if (selectionClipboardPasteStateRef.current?.document && history.present !== previous.present) {
       selectionClipboardPasteStateRef.current = undefined;
@@ -3817,6 +3807,15 @@ export function MainWindow({
     write = false
   ): boolean => {
     if (quitMutationFrozenRef.current) throw new Error("Quit is completing; the pending edit was not applied.");
+    // Owner decision 3b, by refusal: a write that reaches a held placement press is refused whole here,
+    // before a typing checkpoint, a palette or numeric-entry settle, or anything else changes. One that
+    // changes nothing is no write: it records nothing and sets no dirty flag.
+    if (placementPressHeld()) {
+      const current = documentRef.current;
+      const next = typeof nextDocumentOrUpdate === "function" ? nextDocumentOrUpdate(current) : nextDocumentOrUpdate;
+      if (next === current || sameDocumentContent(next, current)) return false;
+      refuseWriteDuringHeldPress();
+    }
     const prepare = (before: ChemDraftDocument, next: ChemDraftDocument) => {
       if (typeof undoLabel !== "function") return prepareDocumentCommit(next, undoLabel, assertFinalDocument, before, chemistry);
       const present = prepareDocumentCommit(next, undefined, assertFinalDocument, before, chemistry);
@@ -3846,9 +3845,10 @@ export function MainWindow({
     let resumeTextEdit = textCheckpointed || assertFinalDocument ? undefined : checkpointTextEditBeforeCommitRef.current();
     let changed = false;
     let refusal = undefined as string | undefined;
-    const installedBefore = documentHistoryRef.current;
+    let updatedFrom = undefined as DocumentHistory | undefined;
     try {
       installDocumentHistory((history) => {
+        updatedFrom = history;
         const checkpoint = assertFinalDocument && !textCheckpointed ? prepareTextEditCheckpointRef.current(history) : undefined;
         const currentHistory = checkpoint?.history ?? history;
         const reusablePresent = currentHistory.present === guardedCurrent ? guardedPresent : undefined;
@@ -3873,15 +3873,16 @@ export function MainWindow({
       reportChemistryRefusal(refusal);
       return false;
     }
-    // Nothing installed: the change, taken past a held press, changed nothing the drawing keeps.
-    if (!changed || documentHistoryRef.current === installedBefore) return false;
+    // Nothing installed: the change, taken past a held drag, changed nothing (its present is the preview).
+    if (!changed || documentHistoryRef.current === updatedFrom) return false;
     setFileState((current) => {
       const nextFileState = { ...current, dirty: true };
       fileStateRef.current = nextFileState;
       return nextFileState;
     });
     return true;
-  }, [atomLabelHistorySnapshot, claimDocumentUndoLabel, installDocumentHistory, prepareDocumentCommit, reportChemistryRefusal]);
+  }, [atomLabelHistorySnapshot, claimDocumentUndoLabel, installDocumentHistory, placementPressHeld, prepareDocumentCommit,
+    refuseWriteDuringHeldPress, reportChemistryRefusal]);
   // Test builds only (`commitUserEditForTests`): the build replaces `import.meta.env.MODE`, so a production
   // bundle contains no way to commit a document as the user's edit from outside the window.
   useEffect(() => {
@@ -4037,19 +4038,30 @@ export function MainWindow({
       if (quitMutationFrozenRef.current) throw new Error("Quit is completing; the assistant edit was refused.");
       if (!readHistory(tabId)) throw new Error("The assistant's document tab is closed; write refused.");
       if (tabId === activeDocumentTabIdRef.current) {
+        // Owner decision 3b, by refusal: every in-place write (`push`, `amend`, `commitRequest`, its amend
+        // included, `select`, the transcript's Undo) that reaches a held placement press is refused whole
+        // before the typing checkpoint or anything else changes. One that changes nothing installs nothing.
+        if (placementPressHeld()) {
+          const current = documentHistoryRef.current;
+          const next = update(current);
+          if (next === current || sameDocumentContent(next.present, current.present)) return;
+          refuseWriteDuringHeldPress("Assistant");
+        }
         // Record the user's session before entering the assistant-owned history write.
         if (requestWrite && textEditHistorySnapshotRef.current) {
           throw new RequestWriteError("interrupted", "Finish the current text edit before committing the request.");
         }
         const resumeTextEdit = requestWrite ? undefined : checkpointTextEditBeforeCommitRef.current();
-        let changed = false;
+        // The history the write was computed on: it changed the document only when something else is
+        // installed after it (a write equal to a held drag's preview installs nothing).
+        let updatedFrom = undefined as DocumentHistory | undefined;
         assistantHistoryWritingRef.current = true;
         let templateMessages: string[] = [];
         try {
           installDocumentHistory((history) => {
+            updatedFrom = history;
             const next = update(history);
-            changed = next !== history;
-            if (changed) {
+            if (next !== history) {
               const previousIds = new Set(history.present.pages.flatMap(page => page.objects.map(object => object.id)));
               templateMessages = next.present.pages.flatMap(page => page.objects.flatMap(object =>
                 object.type === "molecule" && !previousIds.has(object.id) && next.present.selection.objectIds.includes(object.id)
@@ -4061,7 +4073,7 @@ export function MainWindow({
           assistantHistoryWritingRef.current = false;
           resumeTextEdit?.();
         }
-        if (!changed) return;
+        if (!updatedFrom || documentHistoryRef.current === updatedFrom) return;
         if (templateMessages.length) setStatus(templateMessages.join("; "));
         fileStateRef.current = { ...fileStateRef.current, dirty: true };
         setFileState(fileStateRef.current);
@@ -4157,6 +4169,8 @@ export function MainWindow({
       undo: (tabId, expected) => {
         const current = readHistory(tabId);
         if (!current) return false;
+        // Refused here, before its listeners hear of it, rather than computed for the check in `install`.
+        if (tabId === activeDocumentTabIdRef.current && placementPressHeld()) refuseWriteDuringHeldPress("Assistant");
         // The transcript's Undo is based on the document showing now, so the check never refuses it.
         const previous = current.past.at(-1);
         if (previous) refuseStaleWrite(tabId, userEditsRef.current.base(tabId), previous);
@@ -4171,7 +4185,7 @@ export function MainWindow({
         return undone;
       }
     };
-  }, [installDocumentHistory, prepareDocumentCommit, setSelectedNativeMoleculePart]);
+  }, [installDocumentHistory, placementPressHeld, prepareDocumentCommit, refuseWriteDuringHeldPress, setSelectedNativeMoleculePart]);
   const assistantTransactions = useMemo(() => getAssistantTransactions(assistantHistoryPort), [assistantHistoryPort]);
   useEffect(() => {
     assistantHistoryMountedRef.current = true;
@@ -7941,11 +7955,19 @@ export function MainWindow({
     if (refusal) setStatus(refusal);
     return refusal !== undefined;
   }, []);
+  // Owner decision 2 at a paste's apply steps: a paste whose clipboard read (or depiction) resolves while a
+  // gesture is held is refused with HELD_GESTURE_EDIT_STATUS and applies nothing. It is not queued.
+  const refusePasteDuringHeldGesture = useCallback((): boolean => {
+    if (!heldGestureRefusesEdits()) return false;
+    setStatus(HELD_GESTURE_EDIT_STATUS);
+    return true;
+  }, [heldGestureRefusesEdits]);
   // All clipboard insertions share the native repeat-paste placement and one undo entry.
   // Record the committed snapshot only after insertion; async SMILES preparation must not
   // clear the preceding paste's placement while loading/verifying its depiction.
   const commitClipboardPaste = useCallback((nextDocument: ChemDraftDocument, anchor: ReturnType<typeof captureClipboardPasteAnchor>, label?: string,
     nativePayload?: ChemDraftSelectionClipboardPayload): boolean => {
+    if (refusePasteDuringHeldGesture()) return false;
     const before = documentRef.current;
     if (nextDocument === before) return false;
     if (refuseStalePaste(before, nextDocument)) return false;
@@ -7968,10 +7990,11 @@ export function MainWindow({
     if (!commitDocumentChange(placed, label, false, undefined, preserveChemistry("paste"), true)) return false;
     selectionClipboardPasteStateRef.current = { ...placement.state, document: documentRef.current };
     return true;
-  }, [commitDocumentChange, commitDocumentChangeWithPageFit, refuseStalePaste]);
+  }, [commitDocumentChange, commitDocumentChangeWithPageFit, refusePasteDuringHeldGesture, refuseStalePaste]);
 
   const applySyncClipboardPayload = useCallback((detectedPayload: ClipboardDetectedPayload, anchor: ReturnType<typeof captureClipboardPasteAnchor>) => {
     if (quitInteractionRef.current) { setStatus("Paste canceled while quitting"); return; }
+    if (refusePasteDuringHeldGesture()) return;
     const result = applyClipboardPastePayload(
       documentRef.current,
       detectedPayload,
@@ -7992,7 +8015,7 @@ export function MainWindow({
     // of the document entry we just recorded. Double-click still opens the editor.
     resetPasteUiState();
     setStatus(result.status);
-  }, [commitClipboardPaste, commitDocumentChangeWithPageFit, refuseStalePaste, resetPasteUiState, textStyleDefaults]);
+  }, [commitClipboardPaste, commitDocumentChangeWithPageFit, refusePasteDuringHeldGesture, refuseStalePaste, resetPasteUiState, textStyleDefaults]);
 
   // SMILES → editable 2D structure with stereochemistry. The depiction engines are loaded
   // on demand. Parser/chemistry refusals retain text fallback; worker failures reach status.
@@ -8300,6 +8323,7 @@ export function MainWindow({
   const applySelectionClipboardPayload = useCallback((payload: NonNullable<ReturnType<typeof createSelectionClipboardPayload>>, anchor: ReturnType<typeof captureClipboardPasteAnchor>) => {
     smilesListPasteAbortRef.current?.abort();
     if (quitInteractionRef.current) { setStatus("Paste canceled while quitting"); return; }
+    if (refusePasteDuringHeldGesture()) return;
     const warnings: string[] = [];
     const nextDocument = pasteSelectionClipboardPayload(
       documentRef.current,
@@ -8321,7 +8345,7 @@ export function MainWindow({
     assignHoveredNativeDeleteTarget(undefined);
     setFreeformNativeBond(undefined);
     setStatus(["Pasted ChemDraft selection", ...warnings].join("; "));
-  }, [assignHoveredNativeDeleteTarget, commitClipboardPaste]);
+  }, [assignHoveredNativeDeleteTarget, commitClipboardPaste, refusePasteDuringHeldGesture]);
 
   const deleteSelectionAfterClipboardCut = useCallback((
     payload: NonNullable<ReturnType<typeof createSelectionClipboardPayload>>,
@@ -8592,11 +8616,13 @@ export function MainWindow({
       readFailure = error instanceof Error ? error.message : String(error);
     }
     if (quitInteractionRef.current) { setStatus("Paste canceled while quitting"); return; }
+    if (refusePasteDuringHeldGesture()) return;
     // Prefer the native private flavor, then other native content. The event snapshot is a
     // fallback when the native clipboard was busy or empty; DataTransfer is no longer readable here.
     for (const candidate of [rawPayload, fallbackPayload]) {
       const unguardedPayload = await candidate;
       if (quitInteractionRef.current) { setStatus("Paste canceled while quitting"); return; }
+      if (refusePasteDuringHeldGesture()) return;
       if (!unguardedPayload) continue;
       const guarded = guardedClipboardPasteDecision(unguardedPayload);
       if (guarded.kind === "refused") { setStatus(guarded.message); return; }
@@ -8626,7 +8652,8 @@ export function MainWindow({
     setStatus(readFailure !== undefined
       ? `Couldn't read the clipboard: ${readFailure}`
       : "Couldn't paste: the clipboard contains no supported drawing or text content.");
-  }, [applyDetectedClipboardPayload, applySelectionClipboardPayload, applyTableClipboardResult, captureClipboardPasteAnchor]);
+  }, [applyDetectedClipboardPayload, applySelectionClipboardPayload, applyTableClipboardResult, captureClipboardPasteAnchor,
+    refusePasteDuringHeldGesture]);
 
   const updateTextObjectContent = useCallback((objectId: string, text: string, change?: NativeTextEditorChange) => {
     const edit = textEditHistorySnapshotRef.current;
@@ -14404,6 +14431,13 @@ export function MainWindow({
         setStatus(message);
         return { ok: false, message };
       }
+      // Owner decision 3b, by refusal: an accept that reaches a held placement press is refused, the
+      // proposal left pending, and the press goes on; the user accepts again once the drag is finished.
+      if (placementPressHeld()) {
+        const message = heldPressWriteRefusalMessage(pluginName);
+        setStatus(message);
+        return { ok: false, message };
+      }
       // An accept during a canvas session would be dropped by the session's own commit (see
       // isSnapshotSessionActive). The review window cannot wait for it, so the proposal stays pending
       // and the user accepts again once the edit is finished — nothing lost, nothing half-applied.
@@ -14456,6 +14490,9 @@ export function MainWindow({
         // Keep the proposal pending until the page question and stale-document check succeed.
         let committed = prepared;
         const pending = commitWithPageFit(before, prepared, document => {
+          // A press that began while the accept was prepared: refused before the host takes the proposal
+          // out of its queue, so it stays pending and nothing is written.
+          if (placementPressHeld()) refuseWriteDuringHeldPress(pluginName);
           const updated = host.acceptProposedPatch(proposal.id, documentRef.current, { apply: () => document });
           committed = updated;
           withHeldPressWriteSource(pluginName, () =>
@@ -14477,14 +14514,15 @@ export function MainWindow({
         const error = host.labelEditWriteFailure(pluginName, caught);
         const refusal = chemistryRefusalOf(error);
         if (refusal) console.warn(refusal.detail);
-        const message = error instanceof LabelEditWriteRefusal ? error.message : refusal
+        const message = error instanceof LabelEditWriteRefusal || isHeldPressWriteRefusal(error) ? (error as Error).message : refusal
           ? refusalSentence(recognized ? RECOGNITION_REFUSED : PLUGIN_CHANGE_REFUSED, refusal.reason)
           : `Could not insert the proposal: ${describePatchFailure(error)}`;
         setStatus(message);
         return { ok: false, message };
       }
     },
-    [activateDocumentTab, assistantHistoryPort, commitDocumentChange, isSnapshotSessionActive, pluginRuntime.runtime, shortcutPlatform, withHeldPressWriteSource]
+    [activateDocumentTab, assistantHistoryPort, commitDocumentChange, isSnapshotSessionActive, placementPressHeld, pluginRuntime.runtime,
+      refuseWriteDuringHeldPress, shortcutPlatform, withHeldPressWriteSource]
   );
 
   const rejectPluginProposal = useCallback(
@@ -15580,6 +15618,7 @@ export function MainWindow({
       }
       void domPayload.then((unguardedPayload) => {
         if (quitInteractionRef.current) { setStatus("Paste canceled while quitting"); return; }
+        if (refusePasteDuringHeldGesture()) return;
         const guarded = guardedClipboardPasteDecision(unguardedPayload);
         if (guarded.kind === "refused") { setStatus(guarded.message); return; }
         const { payload, decision } = guarded;
@@ -15612,7 +15651,8 @@ export function MainWindow({
       window.removeEventListener("cut", handleCut);
       window.removeEventListener("paste", handlePaste);
     };
-  }, [applyDetectedClipboardPayload, applySelectionClipboardPayload, applyTableClipboardResult, captureClipboardPasteAnchor, copySelectionToClipboard, deleteSelectionAfterClipboardCut, heldGestureRefusesEdits, pasteClipboard, shortcutPlatform]);
+  }, [applyDetectedClipboardPayload, applySelectionClipboardPayload, applyTableClipboardResult, captureClipboardPasteAnchor, copySelectionToClipboard,
+    deleteSelectionAfterClipboardCut, heldGestureRefusesEdits, pasteClipboard, refusePasteDuringHeldGesture, shortcutPlatform]);
 
   const clearFreehandArtPreview = useCallback(() => {
     if (freehandArtPreviewFrameRef.current !== undefined) {

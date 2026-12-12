@@ -15,13 +15,7 @@ export function objectAnchors(object: DocumentObject): readonly Anchor[] {
   }
 }
 
-/**
- * The references of `object` that do not resolve among `objects` (its page's objects, by id): every anchor
- * (atom, bond, object), reaction component, conditions text, arrow and plus, bracket member and crossing
- * bond, arrow label, attached text's parent arrow, group child (and a group cycle), annotation target, and a
- * molecule's own bond ends, superatom atoms and duplicate atom or bond ids. Each entry names the id at fault.
- */
-export function missingReferences(object: DocumentObject, objects: ReadonlyMap<string, DocumentObject>): string[] {
+function missingReferences(object: DocumentObject, objects: ReadonlyMap<string, DocumentObject>): string[] {
   const missing: string[] = [];
   const check = (id: string, type?: DocumentObject["type"]) => {
     const target = objects.get(id);

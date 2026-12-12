@@ -25,10 +25,9 @@ export type { RequestDepictionBinding, RequestDepictionProviders, RequestFigureP
 import { assertRequestSnapshotSize, createRequestSnapshotBudget, type RequestSnapshotBudget } from "./requestSnapshotSize";
 export type { RequestSnapshotBudget } from "./requestSnapshotSize";
 export { retainedCtabCompatibility, storedCtabReference, clearStoredCtabReference } from "./storedCtabGeometry";
-export { HELD_PRESS_WRITE_REFUSAL_REASON, HeldPressWriteRefusal, heldPressWriteRefusalMessage, isHeldPressWriteRefusal,
-  isLabelEditWriteRefusal, isStaleWriteFailure, LABEL_EDIT_WRITE_REFUSAL_FIELDS, LABEL_EDIT_WRITE_REFUSAL_REASON, LabelEditWriteRefusal, labelEditWriteRefusalMessage, preflightRequestPatch, RequestWriteError, type BoundRequestWrite, type RequestDocument, type RequestHistory,
+export { isLabelEditWriteRefusal, isStaleWriteFailure, LABEL_EDIT_WRITE_REFUSAL_FIELDS, LABEL_EDIT_WRITE_REFUSAL_REASON, LabelEditWriteRefusal, labelEditWriteRefusalMessage, preflightRequestPatch, RequestWriteError, type BoundRequestWrite, type RequestDocument, type RequestHistory,
   type RequestWriteCommit, type RequestPageSpaceProvider } from "./requestWrites";
-export { assertAuthoredBracketReferences, assertPreviewReferences, missingReferences, objectAnchors } from "./requestReferences";
+export { assertAuthoredBracketReferences, assertPreviewReferences, objectAnchors } from "./requestReferences";
 import { rebasePluginPatch } from "./rebasePluginPatch";
 export { rebasePluginPatch } from "./rebasePluginPatch";
 export { createUserEditLog, earliestWriteBase, queuedWriteChangedTargetIds, queuedWriteTargetChangedMessage, queuedWriteTargetIds,
