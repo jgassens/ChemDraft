@@ -537,7 +537,7 @@
  },
  {
   "id": "E4668",
-  "claim": "New ring bonds are built only between atoms not yet bonded, so a closure never rebuilds or reorders an existing bond.",
+  "claim": "The ring-bond builder creates new bonds only between atoms not yet bonded, so it never rebuilds or reorders an existing bond (the later bond-order pass of the fusion may still rewrite rewritable existing bonds).",
   "file": "apps/desktop/src/documentWorkflow.ts",
   "start": 3716,
   "end": 3721,
