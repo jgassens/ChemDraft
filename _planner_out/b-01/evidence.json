@@ -1,13 +1,5 @@
 [
  {
-  "id": "E4600",
-  "claim": "A bond fusion result is either a molecule or the single refusal reason bond-cannot-accept.",
-  "file": "apps/desktop/src/documentWorkflow.ts",
-  "start": 3608,
-  "end": 3608,
-  "quote": "type NativeTemplateBondFusion = { molecule: MoleculeObject } | { refusal: \"bond-cannot-accept\" };"
- },
- {
   "id": "E4601",
   "claim": "fuseNativeTemplateRingToBond returns the first candidate side that gives anything, a refusal included, so a refusal on the first side ends the search.",
   "file": "apps/desktop/src/documentWorkflow.ts",
@@ -32,22 +24,6 @@
   "quote": "if (fusion && \"refusal\" in fusion) return { refusal: fusion.refusal };"
  },
  {
-  "id": "E4604",
-  "claim": "The refusal type of nativeTemplatePlacementResult names two reasons only.",
-  "file": "apps/desktop/src/documentWorkflow.ts",
-  "start": 3288,
-  "end": 3288,
-  "quote": "refusal?: \"sprout-page-edge\" | \"bond-cannot-accept\" }"
- },
- {
-  "id": "E4605",
-  "claim": "The ring tools share the NativeTemplateFallbackReason union.",
-  "file": "apps/desktop/src/documentWorkflow.ts",
-  "start": 3269,
-  "end": 3272,
-  "quote": "export type NativeTemplateFallbackReason = | \"structure-not-editable\" | \"target-unavailable\" | \"bond-cannot-accept\";"
- },
- {
   "id": "E4606",
   "claim": "normalizeFusedBenzeneRingBonds returns the fused graph unchanged for a ring through a heteroatom, before any dative check.",
   "file": "apps/desktop/src/documentWorkflow.ts",
@@ -56,28 +32,12 @@
   "quote": "// A ring through a heteroatom is outside this normalization; keep the template's bonds and"
  },
  {
-  "id": "E4607",
-  "claim": "An odd system (1H-phenalene) joins the new ring only when the joined system becomes even.",
-  "file": "apps/desktop/src/documentWorkflow.ts",
-  "start": 4297,
-  "end": 4306,
-  "quote": "const atomCount = new Set([...systemAtomIds, ...rings.flatMap((ring) => ring.atomIds)]).size; if (atomCount % 2 === 0) {"
- },
- {
   "id": "E4608",
   "claim": "Only dative bonds (dashed singles) are kept out of the re-choosable bonds; a dashed double stays rewritable.",
   "file": "apps/desktop/src/documentWorkflow.ts",
   "start": 4323,
   "end": 4328,
   "quote": "const dativeBondIds = new Set(fused.bonds.filter(isDativeBond).map((bond) => bond.id));"
- },
- {
-  "id": "E4609",
-  "claim": "systemAtomIdList holds every atom of the new ring and of the aromatic rings it joins.",
-  "file": "apps/desktop/src/documentWorkflow.ts",
-  "start": 4332,
-  "end": 4332,
-  "quote": "const systemAtomIdList = [...new Set([...ringAtomIds, ...preAromaticInSystem.flatMap((ring) => ring.atomIds)])];"
  },
  {
   "id": "E4610",
@@ -96,14 +56,6 @@
   "quote": "return bonds.some((bond) => bond.order === \"double\") || bonds.filter((bond) => bond.order === \"aromatic\").length >= 2;"
  },
  {
-  "id": "E4612",
-  "claim": "The first matching attempt excludes atoms whose double bond is the shared bond or lies in a conjugated ring.",
-  "file": "apps/desktop/src/documentWorkflow.ts",
-  "start": 4423,
-  "end": 4427,
-  "quote": "() => kekulize(new Set([...sharedDoubleAtomIds, ...conjugatedAtomIds])),"
- },
- {
   "id": "E4613",
   "claim": "The final check accepts a new ring with one carbon left without a double bond, which lets the odd peri intermediate through.",
   "file": "apps/desktop/src/documentWorkflow.ts",
@@ -118,14 +70,6 @@
   "start": 4439,
   "end": 4445,
   "quote": "if (newRingHasDativeBond || unpairedNewRingAtoms > 1) { return undefined; }"
- },
- {
-  "id": "E4615",
-  "claim": "Between equal-size matchings the one with fewer shared double bonds wins.",
-  "file": "apps/desktop/src/documentWorkflow.ts",
-  "start": 4770,
-  "end": 4783,
-  "quote": "if (candidate.sharedDoubleBonds !== current.sharedDoubleBonds) { return candidate.sharedDoubleBonds < current.sharedDoubleBonds; }"
  },
  {
   "id": "E4616",
@@ -160,22 +104,6 @@
   "quote": "function nativeBondIsInRing(molecule: MoleculeObject, bondId: string): boolean {"
  },
  {
-  "id": "E4620",
-  "claim": "The ring hotkey refusal union extends the template reasons.",
-  "file": "apps/desktop/src/documentWorkflow.ts",
-  "start": 9468,
-  "end": 9471,
-  "quote": "export type NativeRingHotkeyRefusal = | NativeTemplateFallbackReason | \"sprout-page-edge\" | \"ring-geometry-unavailable\";"
- },
- {
-  "id": "E4621",
-  "claim": "The sprout refusal union includes every ring hotkey refusal.",
-  "file": "apps/desktop/src/documentWorkflow.ts",
-  "start": 9419,
-  "end": 9423,
-  "quote": "export type NativeAtomSproutRefusal = NativeRingHotkeyRefusal"
- },
- {
   "id": "E4622",
   "claim": "The hotkey route nativeRingHotkeyFuseAtBondTarget passes the fusion refusal through.",
   "file": "apps/desktop/src/documentWorkflow.ts",
@@ -190,54 +118,6 @@
   "start": 97,
   "end": 119,
   "quote": "case \"bond-cannot-accept\": return \"that bond cannot accept a ring\";"
- },
- {
-  "id": "E4624",
-  "claim": "nativeTemplateStatusLabel names the benzene template benzene.",
-  "file": "apps/desktop/src/documentWindow/status/placementStatusText.ts",
-  "start": 75,
-  "end": 89,
-  "quote": "case \"benzene\": return \"benzene\";"
- },
- {
-  "id": "E4625",
-  "claim": "The hotkey route status line is built from the reason text, with no special case.",
-  "file": "apps/desktop/src/MainWindow.tsx",
-  "start": 4999,
-  "end": 5005,
-  "quote": "? `Cannot add ${statusNoun} here: ${nativeTemplateFallbackReasonText(refusal)}`"
- },
- {
-  "id": "E4626",
-  "claim": "The template tool click reads the refusal from nativeTemplatePlacementResult.",
-  "file": "apps/desktop/src/MainWindow.tsx",
-  "start": 16934,
-  "end": 16934,
-  "quote": "const { plan, refusal } = nativeTemplatePlacementResult(currentDocument, { point, target }, templateId);"
- },
- {
-  "id": "E4627",
-  "claim": "The template tool status line is built from the reason text.",
-  "file": "apps/desktop/src/MainWindow.tsx",
-  "start": 16982,
-  "end": 16984,
-  "quote": "? `Cannot add ${nativeTemplateStatusLabel(templateId)} here: ${nativeTemplateFallbackReasonText(refusal)}`"
- },
- {
-  "id": "E4628",
-  "claim": "The hotkey route calls the benzene noun fused benzene ring.",
-  "file": "apps/desktop/src/MainWindow.tsx",
-  "start": 12843,
-  "end": 12852,
-  "quote": "fuseRingAtHoveredNativeBond(templateId, `fused ${templateId} ring`);"
- },
- {
-  "id": "E4629",
-  "claim": "The ghost preview uses the same planner, so a refused placement shows no ghost.",
-  "file": "apps/desktop/src/MainWindow.tsx",
-  "start": 17298,
-  "end": 17298,
-  "quote": "const plan = planNativeTemplatePlacement(sourceDocument, { point, target: target ?? undefined }, activeNativeTemplateId);"
  },
  {
   "id": "E4630",
@@ -273,7 +153,7 @@
  },
  {
   "id": "E4634",
-  "claim": "An existing test commits the peri closures b8 and b9 of 1,1-dimethylphenalene.",
+  "claim": "An existing test commits the peri closures b8 and b9 of 1,1-dimethylphenalene with every drawn bond kept and asserts no invalid atom states.",
   "file": "apps/desktop/src/__tests__/benzeneFusion.test.ts",
   "start": 619,
   "end": 638,
@@ -360,28 +240,12 @@
   "quote": "expect(plan?.kind).toBe(\"fused-closure\"); expect(plan?.addedAtomIds).toHaveLength(3);"
  },
  {
-  "id": "E4645",
-  "claim": "A seeded stress test assumes every random ring click has a plan.",
-  "file": "apps/desktop/src/userFeedbackStress.dom.test.ts",
-  "start": 786,
-  "end": 789,
-  "quote": "const plan = planNativeTemplatePlacement(before, { point, target }, templateId)!;"
- },
- {
   "id": "E4646",
   "claim": "Tests dispatch commands through DOM_COMMAND_EVENT.",
   "file": "apps/desktop/src/window-manager/index.ts",
   "start": 89,
   "end": 89,
   "quote": "export const DOM_COMMAND_EVENT = \"chemdraft:native-command\";"
- },
- {
-  "id": "E4647",
-  "claim": "The status line is the element with data-status-message.",
-  "file": "apps/desktop/src/MainWindow.tsx",
-  "start": 24785,
-  "end": 24785,
-  "quote": "<span data-status-message role=\"status\" aria-live=\"polite\" className=\"status-message\""
  },
  {
   "id": "E4648",
@@ -398,22 +262,6 @@
   "start": 210,
   "end": 222,
   "quote": "| Shared logic | `packages/document-workflow-core` | The pure document functions the app, CLI, and MCP all use |"
- },
- {
-  "id": "E4650",
-  "claim": "The release plan in the repo lists the benzene fusion fixes.",
-  "file": "docs/plans/PLANS.md",
-  "start": 103,
-  "end": 107,
-  "quote": "Benzene fusion: an odd peri closure that turns a ring carbon sp3 without a warning (as in"
- },
- {
-  "id": "E4651",
-  "claim": "1.2.4 promised that 1H-phenalene still closes to pyrene.",
-  "file": "release-notes/windows-1.2.4.md",
-  "start": 18,
-  "end": 18,
-  "quote": "so 1H-phenalene still becomes pyrene"
  },
  {
   "id": "E4652",
@@ -456,22 +304,6 @@
   "quote": "| `apps/desktop/src/documentWorkflow.ts` | M → L → B → T → P's call sites |"
  },
  {
-  "id": "E4657",
-  "claim": "1.2.4 shipped the peri fault as a known limitation.",
-  "file": "plan-124/work/triage/order/notes-1.2.4/ChemDraft_1.2.4_aarch64.md",
-  "start": 50,
-  "end": 51,
-  "quote": "Fusing a benzene ring across a peri position of naphthalene, anthracene or pyrene can turn a carbon of an existing ring into an sp3 carbon"
- },
- {
-  "id": "E4658",
-  "claim": "The benzophenone item is a flagged (not silent) closure, filed for 1.2.6.",
-  "file": "plan-124/work/triage/1.2.6/items/benzene-fusion-benzophenone-closure.json",
-  "start": 5,
-  "end": 5,
-  "quote": "the last-resort retry (documentWorkflow.ts:4341, 4410 at 5dd718f1) wins on coverage and doubles the carbonyl/alkene carbon"
- },
- {
   "id": "E4659",
   "claim": "kekulize matches only the system atoms that are not in its excluded set, so an extra excluded atom is left out of the matching.",
   "file": "apps/desktop/src/documentWorkflow.ts",
@@ -486,22 +318,6 @@
   "start": 4428,
   "end": 4437,
   "quote": "if (candidate.covered > best.covered) {"
- },
- {
-  "id": "E4661",
-  "claim": "The final check counts unpaired new-ring atoms without asking whether the unpaired atom was drawn or added, and never checks drawn atoms outside the new ring.",
-  "file": "apps/desktop/src/documentWorkflow.ts",
-  "start": 4439,
-  "end": 4445,
-  "quote": "const unpairedNewRingAtoms = ringAtomIds.filter((atomId) => !hasRingPi(next, atomId)).length;"
- },
- {
-  "id": "E4662",
-  "claim": "Closure snapping reuses the nearest atom within the radius by distance alone, whatever its charge or marks.",
-  "file": "apps/desktop/src/documentWorkflow.ts",
-  "start": 3770,
-  "end": 3784,
-  "quote": "const candidateDistance = Math.hypot(atom.x - point.x, atom.y - point.y);"
  },
  {
   "id": "E4663",
@@ -574,5 +390,277 @@
   "start": 582,
   "end": 600,
   "quote": "expect(await canonical(fused)).toBe((await canonicalOfSmiles(\"CC1CCCC2C=CC=CN12\")).smiles);"
+ },
+ {
+  "id": "E4673",
+  "claim": "The (!) marker is an SVG button whose accessible name is 'Atom problem:' plus the explanation, and a click invokes the atom's problem command.",
+  "file": "apps/desktop/src/AtomProblemMarker.tsx",
+  "start": 7,
+  "end": 13,
+  "quote": "role=\"button\" tabIndex={0} aria-label={`Atom problem: ${explanation ?? \"Check atom\"}`} aria-haspopup=\"dialog\""
+ },
+ {
+  "id": "E4674",
+  "claim": "Each problem atom gets an open command plus one command per fix, ids built from the object and atom ids.",
+  "file": "apps/desktop/src/atomProblemCommands.ts",
+  "start": 17,
+  "end": 27,
+  "quote": "return [{ action: \"open\" as const, label: \"Atom problem…\" }, ...problem.fixes].map(({ action, label }) => ({ target, action,"
+ },
+ {
+  "id": "E4675",
+  "claim": "The Atom problem dialog shows the explanation and one button per fix plus Close.",
+  "file": "apps/desktop/src/dialogs/AtomProblemForm.tsx",
+  "start": 13,
+  "end": 21,
+  "quote": "{data.fixes.map(fix => <button key={fix.action} disabled={busy} onClick={() => onAction(fix.action)}>{fix.label}</button>)}"
+ },
+ {
+  "id": "E4676",
+  "claim": "The problem actions are a closed union of four: hydrogens, charge, ignore and restore.",
+  "file": "packages/document-workflow-core/src/atomProblems.ts",
+  "start": 4,
+  "end": 6,
+  "quote": "export type AtomProblemAction = \"hydrogens\" | \"charge\" | \"ignore\" | \"restore\";"
+ },
+ {
+  "id": "E4677",
+  "claim": "nativeAtomProblemDisplayState is a presentation-only layer over the validator that can flip a valid atom to badged with an added sentence.",
+  "file": "packages/document-workflow-core/src/atomProblems.ts",
+  "start": 7,
+  "end": 25,
+  "quote": "return { ...state, valid: false, invalidReason: state.invalidReason ? `${state.invalidReason} ${sentence}` : sentence };"
+ },
+ {
+  "id": "E4678",
+  "claim": "atomProblem is derived from the drawing each time: it reruns the validator, applies the display state, and returns nothing for a valid atom.",
+  "file": "packages/document-workflow-core/src/atomProblems.ts",
+  "start": 20,
+  "end": 28,
+  "quote": "const state = nativeAtomProblemDisplayState(atom, rawState);"
+ },
+ {
+  "id": "E4679",
+  "claim": "Every problem offers Ignore warning (sets warningSuppressed) or Restore warning, and the explanation is element, bonds, valence, charge and the reason.",
+  "file": "packages/document-workflow-core/src/atomProblems.ts",
+  "start": 71,
+  "end": 77,
+  "quote": ": { action: \"ignore\", label: \"Ignore warning\", atom: { ...atom, warningSuppressed: true } });"
+ },
+ {
+  "id": "E4680",
+  "claim": "When the raw state is valid and only the display state flags the atom, atomProblem offers no chemical fix.",
+  "file": "packages/document-workflow-core/src/atomProblems.ts",
+  "start": 42,
+  "end": 44,
+  "quote": "// Only the label's stated charge disagrees: nothing to change, since the suffix is never a fix."
+ },
+ {
+  "id": "E4681",
+  "claim": "warningSuppressed is the stored per-atom field that hides only the canvas badge; validation and diagnostics still report it.",
+  "file": "packages/chem-core/src/schemas.ts",
+  "start": 413,
+  "end": 421,
+  "quote": "warningSuppressed: z.boolean().optional(),"
+ },
+ {
+  "id": "E4682",
+  "claim": "The molecule atom schema is strict, so a new atom field needs a schema change.",
+  "file": "packages/chem-core/src/schemas.ts",
+  "start": 359,
+  "end": 359,
+  "quote": "export const MoleculeAtomSchema = z"
+ },
+ {
+  "id": "E4683",
+  "claim": "Every new document field and enum value must be registered with the version that introduced it; display-only additions are marked ignorable.",
+  "file": "packages/chem-core/src/documentFeatures.ts",
+  "start": 26,
+  "end": 34,
+  "quote": " * Add every new field and enum/literal value here, including children of new object types."
+ },
+ {
+  "id": "E4684",
+  "claim": "A display-only atom or bond field added in a later release is registered as ignorable, as doubleBondSideSource was in 1.2.3.",
+  "file": "packages/chem-core/src/documentFeatures.ts",
+  "start": 118,
+  "end": 122,
+  "quote": "\"field:pages.*.objects.*[type=molecule].bonds.*.display.doubleBondSideSource\": { introducedIn: \"1.2.3\", kind: \"feature\", ignorable: true },"
+ },
+ {
+  "id": "E4685",
+  "claim": "The 1.2.5 acylium marker labelAsGroup was registered the same way, as a chemistry field.",
+  "file": "packages/chem-core/src/documentFeatures.ts",
+  "start": 42,
+  "end": 42,
+  "quote": "\"field:pages.*.objects.*[type=molecule].atoms.*.labelAsGroup\": { introducedIn: \"1.2.5\", kind: \"feature\", ignorable: false },"
+ },
+ {
+  "id": "E4686",
+  "claim": "nativeMoleculeInvalidAtomStates, which every badge reads, applies the display state to each atom.",
+  "file": "apps/desktop/src/documentWorkflow.ts",
+  "start": 971,
+  "end": 983,
+  "quote": ".map((atom) => nativeAtomProblemDisplayState(atom, nativeAtomValidationState("
+ },
+ {
+  "id": "E4687",
+  "claim": "The canvas draws a badge for each invalid display state that is not suppressed.",
+  "file": "apps/desktop/src/documentWindow/canvas/DocumentObjectView.tsx",
+  "start": 722,
+  "end": 726,
+  "quote": "const invalidAtomIds = new Set(invalidAtomStates.filter((state) => !state.warningSuppressed).map((state) => state.atomId));"
+ },
+ {
+  "id": "E4688",
+  "claim": "Badges are rendered as AtomProblemMarker with the state's reason as the explanation.",
+  "file": "apps/desktop/src/documentWindow/canvas/DocumentObjectView.tsx",
+  "start": 1058,
+  "end": 1070,
+  "quote": "explanation={invalidReasonByAtomId.get(atom.id)}"
+ },
+ {
+  "id": "E4689",
+  "claim": "applyNativeAtomProblemFix replaces only the problem atom with the fix's atom, never bonds, and words the status per action.",
+  "file": "apps/desktop/src/documentWorkflow.ts",
+  "start": 10917,
+  "end": 10935,
+  "quote": "const atoms = molecule.atoms.map(atom => atom.id === atomId ? fix.atom : atom);"
+ },
+ {
+  "id": "E4690",
+  "claim": "The ignore action's status line names the atom's label.",
+  "file": "apps/desktop/src/documentWorkflow.ts",
+  "start": 10921,
+  "end": 10921,
+  "quote": "const status = action === \"ignore\" ? `Warning ignored for ${name}`"
+ },
+ {
+  "id": "E4691",
+  "claim": "The context menu suppresses every invalid display state in scope (Clear Warning).",
+  "file": "apps/desktop/src/documentWorkflow.ts",
+  "start": 10870,
+  "end": 10886,
+  "quote": "if (atom.warningSuppressed !== true && invalidAtomIds.has(atom.id)) {"
+ },
+ {
+  "id": "E4692",
+  "claim": "The canvas context menu offers Atom problem… and Clear Warning or Restore Warning on a problem atom.",
+  "file": "apps/desktop/src/canvasContextMenuModel.ts",
+  "start": 67,
+  "end": 73,
+  "quote": "items.push(command(\"atom.toggleWarningSuppression\", `${suppressed ? \"Restore\" : \"Clear\"} Warning${count === 1 ? \"\" : \"s\"}`), separator);"
+ },
+ {
+  "id": "E4693",
+  "claim": "Clicking a badge opens the native Atom problem dialog; a fix command commits through commitDocumentChange as one undo step.",
+  "file": "apps/desktop/src/MainWindow.tsx",
+  "start": 12429,
+  "end": 12459,
+  "quote": "atomProblemCommands(document).forEach(({ spec, target, action }) => register(spec, async () => {"
+ },
+ {
+  "id": "E4694",
+  "claim": "A fix chosen in the dialog commits with the fix's label as the undo entry.",
+  "file": "apps/desktop/src/MainWindow.tsx",
+  "start": 10955,
+  "end": 10971,
+  "quote": "commitDocumentChange(result.document, result.label, false, undefined, chemistryEditOf([target.target.objectId]));"
+ },
+ {
+  "id": "E4695",
+  "claim": "The TypeScript dialog protocol accepts only the four known problem actions.",
+  "file": "apps/desktop/src/dialogs/dialogProtocol.ts",
+  "start": 29,
+  "end": 29,
+  "quote": "const problemActions = [\"hydrogens\", \"charge\", \"ignore\", \"restore\"];"
+ },
+ {
+  "id": "E4696",
+  "claim": "The Rust dialog host also accepts only the four known problem actions.",
+  "file": "apps/desktop/src-tauri/src/dialog_windows.rs",
+  "start": 473,
+  "end": 475,
+  "quote": "matches!(action, \"hydrogens\" | \"charge\" | \"ignore\" | \"restore\")"
+ },
+ {
+  "id": "E4697",
+  "claim": "The template ghost is drawn as invalid when an atom its new bonds touch has an invalid display state.",
+  "file": "apps/desktop/src/documentWindow/canvas/canvasOverlays.tsx",
+  "start": 108,
+  "end": 120,
+  "quote": "const producesInvalidAtom = [...touchedAtomIds].some((atomId) => invalidAtomIds.has(atomId));"
+ },
+ {
+  "id": "E4698",
+  "claim": "Hovering an invalid atom shows its short reason on the status line.",
+  "file": "apps/desktop/src/MainWindow.tsx",
+  "start": 2389,
+  "end": 2405,
+  "quote": "const hoveredNativeWarning = hoveredNativeInvalidState?.invalidReason;"
+ },
+ {
+  "id": "E4699",
+  "claim": "A ring tool fusion is one undo step labelled Fuse Ring.",
+  "file": "apps/desktop/src/MainWindow.tsx",
+  "start": 16963,
+  "end": 16971,
+  "quote": ": plan?.kind === \"standalone\" ? \"Add Ring\" : plan?.kind === \"attach-atom\" ? attachedRingUndoLabel() : \"Fuse Ring\","
+ },
+ {
+  "id": "E4700",
+  "claim": "The plugin write check compares stored chemistry with warningSuppressed stripped as not chemistry.",
+  "file": "apps/desktop/src/plugins/requestWrites/storedChemistry.ts",
+  "start": 19,
+  "end": 23,
+  "quote": "...record, atoms: atoms.map(({ x, y, labelOffset, labelVisible, warningSuppressed, ...atom }) => atom),"
+ },
+ {
+  "id": "E4701",
+  "claim": "The analysis subject key strips warningSuppressed, so other atom fields such as a new warning field re-key the analysis.",
+  "file": "apps/desktop/src/MainWindow.tsx",
+  "start": 1620,
+  "end": 1624,
+  "quote": "atoms: molecule.atoms.map(({ labelVisible: _visible, labelOffset: _offset, warningSuppressed: _warning, ...atom }) => atom),"
+ },
+ {
+  "id": "E4702",
+  "claim": "The validator copies warningSuppressed into the state it returns.",
+  "file": "packages/document-workflow-core/src/atoms.ts",
+  "start": 326,
+  "end": 326,
+  "quote": "return atom.warningSuppressed === true ? { ...state, warningSuppressed: true } : state;"
+ },
+ {
+  "id": "E4703",
+  "claim": "The worm test asserts the bond_022 closure plan has no invalid atom states.",
+  "file": "apps/desktop/src/documentWorkflow.test.ts",
+  "start": 13528,
+  "end": 13528,
+  "quote": "expect(nativeMoleculeInvalidAtomStates(plan!.molecule)).toEqual([]);"
+ },
+ {
+  "id": "E4704",
+  "claim": "normalizeFusedBenzeneRingBonds returns the fused graph itself when no bond order changed, and otherwise refreshes the graph with the fused atoms.",
+  "file": "apps/desktop/src/documentWorkflow.ts",
+  "start": 4446,
+  "end": 4452,
+  "quote": "return refreshNativeSingleBondGraph(fused, fused.atoms, next.bonds);"
+ },
+ {
+  "id": "E4705",
+  "claim": "The atom problem dom test harness mounts MainWindow with the agent bridge and runs commands by id.",
+  "file": "apps/desktop/src/atomProblem.dom.test.tsx",
+  "start": 128,
+  "end": 128,
+  "quote": "async function command(id: string) { await act(async () => { await window.__CHEMDRAFT_AGENT__!.command(id); }); }"
+ },
+ {
+  "id": "E4706",
+  "claim": "fuseNativeTemplateRingToBond is where a template ring is fused onto a bond and its candidate sides are tried.",
+  "file": "apps/desktop/src/documentWorkflow.ts",
+  "start": 3610,
+  "end": 3610,
+  "quote": "function fuseNativeTemplateRingToBond("
  }
 ]
