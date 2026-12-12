@@ -36,7 +36,7 @@ import { NMR_PLUGIN_DIR_ENV, NMR_PLUGIN_ID, runNmrCommand } from "../../chemdraf
 import { CDXML_STYLE_REFERENCE_ENV, MAX_STYLE_REFERENCE_BYTES } from "../../chemdraft-cli/src/styleReference";
 import { molfileCoordinateScale, nativeBondOrderResolution } from "@chemdraft/layout-engine";
 import { parseMolfileGraph } from "@chemdraft/clipboard-adapter";
-import { metalHydrogenLossCases, preservedRadicalExportCases, radicalExportCases, readAtomStates } from "../../document-workflow-core/test/radicalExportFixtures";
+import { closedShellDOrFMetalDrawings, metalHydrogenLossCases, preservedRadicalExportCases, radicalExportCases, readAtomStates } from "../../document-workflow-core/test/radicalExportFixtures";
 import { chargeSeparationCases } from "../../document-workflow-core/test/chargeSeparationFixtures";
 import {
   electronMarkSurfaceAtomFields,
@@ -429,7 +429,8 @@ describe("ChemDraft MCP server", () => {
     })]);
     expect(payload.warnings).toEqual([payload.exportWarnings[0]!.message]);
   });
-  it.each([...radicalExportCases, ...metalHydrogenLossCases.map((entry) => ({ ...entry, loss: true })), ...preservedRadicalExportCases.map((entry) => ({ ...entry, loss: false }))])("preserves or refuses native radical input: $name", async ({ molecule, states, loss }) => {
+  // render_document draws a lone d/f-block metal with no dot (tested below); its MOL/SDF/SMILES export still refuses.
+  it.each([...radicalExportCases, ...metalHydrogenLossCases.filter(entry => !closedShellDOrFMetalDrawings.includes(entry)).map((entry) => ({ ...entry, loss: true })), ...preservedRadicalExportCases.map((entry) => ({ ...entry, loss: false }))])("preserves or refuses native radical input: $name", async ({ molecule, states, loss }) => {
     const document = createEmptyDocument();
     document.pages[0]!.objects = [molecule];
     const client = await connect();
@@ -447,6 +448,18 @@ describe("ChemDraft MCP server", () => {
       expect(textBlocks(result.content).join("\n")).toMatch(/(?:radical electrons?|total hydrogens?)/);
       if (loss) expect(textBlocks(result.content).join("\n")).toContain("SMILES reparses with");
     }
+  });
+
+  it.each(closedShellDOrFMetalDrawings)("renders native $name with no dot, as a d/f-block metal is drawn", async ({ molecule }) => {
+    const document = createEmptyDocument();
+    document.pages[0]!.objects = [molecule];
+    const client = await connect();
+    const result = await client.callTool({ name: "render_document", arguments: { documentJson: serializeDocument(document), format: "svg" } });
+    expect(result.isError, textBlocks(result.content).join("\n")).not.toBe(true);
+    expect((jsonPayload(result.content) as { warnings: string[] }).warnings).toEqual([]);
+    const svg = textBlocks(result.content).find(text => text.includes("<svg"));
+    expect(svg).toContain(`data-atom-label="${molecule.atoms[0]!.element}"`);
+    expect(svg).not.toContain('data-mark-kind="radical-dot"');
   });
 
   it("lists all ten ChemDraft CLI tools", async () => {
@@ -566,6 +579,28 @@ describe("ChemDraft MCP server", () => {
       expect(result.isError).not.toBe(true);
       const sdf = textBlocks(result.content)[1]!;
       expect(await canonicalSmiles(sdf.split("> <")[0]!, "export")).toBe(await canonicalSmiles(TEMPO, "input"));
+    });
+
+    it("exports [Cu+2].[CH3] to SDF and MOL as release 1.2.5 does, with the radical on Cu and C, and draws no dot on Cu", async () => {
+      const client = await connect();
+      // The d/f-block rule is depiction only: the chemistry files keep Cu's radical (owner ruling, 2026-12-11).
+      const ctab = [
+        "  2  0  0  0  0  0  0  0  0  0999 V2000",
+        "   22.3571  -28.2857    0.0000 Cu  0  0  0  0  0  0  0  0  0  0  0  0",
+        "   21.3571  -28.2857    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0",
+        "M  CHG  1   1   2",
+        "M  RAD  2   1   2   2   2",
+        "M  END\n"
+      ].join("\n");
+      for (const format of ["sdf", "mol"]) {
+        const result = await client.callTool({ name: "export_structure", arguments: { smiles: "[Cu+2].[CH3]", format } });
+        expect(result.isError, textBlocks(result.content).join("\n")).not.toBe(true);
+        const contents = textBlocks(result.content)[1]!;
+        expect(contents.slice(contents.indexOf("\n") + 1).startsWith(`  ChemDraft\n\n${ctab}`)).toBe(true);
+      }
+      const rendered = await client.callTool({ name: "render_structure", arguments: { smiles: "[Cu+2].[CH3]", format: "svg" } });
+      expect(rendered.isError).not.toBe(true);
+      expect(textBlocks(rendered.content)[1]!.match(/data-mark-kind="radical-dot"/g)).toHaveLength(1);
     });
 
     it("refuses [C] in build_document with one text block naming it, and writes no file", async () => {

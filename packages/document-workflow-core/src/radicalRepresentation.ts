@@ -414,8 +414,8 @@ const IDENTITY_LOSS_CODES = [
 /**
  * Require the engine to read back every drawn atom state. A lost radical, or atom states that could
  * not be verified on a molecule that draws radicals, is a radical refusal; any other loss (hydrogens,
- * charge, isotope, element) is an ordinary identity failure. A drawing built from SMILES input passes
- * `closedShellDOrFMetals` (`EngineAtomStateOptions`).
+ * charge, isotope, element) is an ordinary identity failure. A check of a depiction, not of a chemistry
+ * file, passes `closedShellDOrFMetals` (`EngineAtomStateOptions`).
  */
 export async function assertEngineAtomStates(
   molecule: MoleculeObject,

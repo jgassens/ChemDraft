@@ -1,4 +1,5 @@
-import type { MoleculeAtom, MoleculeObject } from "@chemdraft/chem-core";
+import { atomicNumberForElementSymbol, type MoleculeAtom, type MoleculeObject } from "@chemdraft/chem-core";
+import { isDOrFBlockMetal } from "../src/radicalRepresentationRule";
 import { ensureRdkit } from "../../rdkit-adapter/src/conformer";
 
 export interface AtomState {
@@ -143,6 +144,14 @@ export const metalHydrogenLossCases = [
     name: "typed Na / 0", molecule: lone("Na", 0, { labelLiteral: true }), states: [state(0, 0)]
   }
 ];
+
+/**
+ * The lone d- and f-block metals of `metalHydrogenLossCases` (Cu, Ag), drawn with no dot. MOL, SDF and
+ * SMILES export still refuse them: RDKit reads a radical the drawing does not state. A depiction
+ * (render-document) shows them with no dot and no refusal: the d/f-block rule is depiction only.
+ */
+export const closedShellDOrFMetalDrawings = metalHydrogenLossCases.filter(({ molecule }) => molecule.atoms.length === 1 &&
+  isDOrFBlockMetal(atomicNumberForElementSymbol(molecule.atoms[0]!.element) ?? 0));
 
 export const metalCounterionCases = [
   { element: "Na", charge: 1 }, { element: "Mg", charge: 2 },

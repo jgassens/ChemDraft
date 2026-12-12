@@ -9,7 +9,7 @@ import { DocumentStyleScale } from "@chemdraft/layout-engine";
 import { perceiveStereoCentersFromMolfile } from "@chemdraft/ocl-adapter";
 import { numericOption, parseOptions, stringOption } from "../args";
 import { figureStyleHelp, figureStyleOptions, figureStyleResult, parseFigureStyle, validateFigureDpi } from "../figureStyle";
-import { canonicalSmiles, cropDocumentSvgToContent, currentMoleculeIdentityMolfile, documentWithPhysicalStyle, renderDefaults,
+import { canonicalSmiles, cropDocumentSvgToContent, currentMoleculeIdentityMolfile, DEPICTION_ATOM_STATES, documentWithPhysicalStyle, renderDefaults,
   stereoCenterCounts, svgToPng, validateRasterWidth } from "../document";
 import { loadAgentDocument, validateDocumentOutputPath } from "../documentInput";
 import { installNodeEngines } from "../engine";
@@ -67,7 +67,8 @@ async function moleculeResults(document: ChemDraftDocument, warnings: ExportWarn
     // Parseable graphs use the identity pass's diagnostics, including its applied nitro
     // charge-separation note, before deciding whether a raw valence warning is still needed.
     const writerWarnings: string[] = [];
-    const molfile = (await currentMoleculeIdentityMolfile(molecule, writerWarnings, warnings)).contents;
+    // A rendered drawing: a d/f-block metal drawn with no dot is not a radical loss.
+    const molfile = (await currentMoleculeIdentityMolfile(molecule, writerWarnings, warnings, DEPICTION_ATOM_STATES)).contents;
     warnings.push(...writerWarnings.map((message) => ({ code: "export.molfile_loss", message,
       severity: "warning" as const, objectId: molecule.id })));
     // The helper regenerates the current graph; stored uncertainty flags require a matching CTAB.

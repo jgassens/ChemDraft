@@ -23,11 +23,12 @@ export type ComputeStructureIdentifiers = typeof import("@chemdraft/rdkit-adapte
 
 export interface EngineAtomStateOptions {
   /**
-   * The drawing was built from SMILES input whose radicals were already checked against RDKit's
-   * reading under the d/f-block rule (`compareRadicalAtomCounts`, `drawnRadicalCount`), so a d- or
-   * f-block metal drawn with no dot is closed-shell, whatever d or f electrons RDKit counts on the
-   * reparse ([Cu+2] reads one). Native drawings leave this off: a lone drawn Cu exported as [Cu]
-   * still reports the radical RDKit reads.
+   * The check is of a depiction (a drawing, its document, CDXML, PDF or rendered picture), not of a
+   * chemistry file. The d/f-block rule (`drawnRadicalCount`) is depiction only: a d- or f-block metal
+   * drawn with no dot depicts whatever d or f electrons RDKit counts on the reparse ([Cu+2] reads
+   * one), so it is not a loss. MOL, SDF and SMILES export, and a native drawing's SMILES export,
+   * leave this off: a metal's radical is kept there and compared exactly ([Cu+2] writes `M  RAD`),
+   * and a lone drawn Cu exported as [Cu] still reports the radical RDKit reads.
    */
   closedShellDOrFMetals?: boolean;
 }
@@ -332,7 +333,7 @@ export function engineSmilesAtomWarnings(
         : 0));
     const prefix = `Atom ${atom.id} (${atom.element})`;
     const losses: ExportWarning[] = [];
-    // For SMILES input (`closedShellDOrFMetals`), a d- or f-block metal is never a radical for drawing
+    // For a depiction (`closedShellDOrFMetals`), a d- or f-block metal is never a radical for drawing
     // purposes (`drawnRadicalCount`): drawn with no dot, it matches whatever d or f electrons RDKit
     // counts on the reparse, so a metal ion beside an organic radical ([Cu+2].[CH3]) is not refused.
     // A dot drawn on a metal must still survive exactly, and every main-group atom's radicals are

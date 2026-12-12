@@ -6,7 +6,7 @@ import { canonicalVisibleCdxml, openChemDraftPayload } from "@chemdraft/cdx-comp
 import { createEmptyDocument, moleculeToMolfileV2000, nativeDrawingStyleFromObjectStyle, serializeDocument, type DocumentPage } from "@chemdraft/chem-core";
 import { nativeBondOrderResolution, nativeChargePlacementPointForAtom, nativeRadicalDotNearDistancePx, radicalDotOverlapsAtomText } from "@chemdraft/layout-engine";
 import { nativeSingleHeavyElementLabelValence, RADICAL_MARK_DEFAULT_PLACEMENT_CODE, radicalDotOverlapWarning, verifyRadicalMarks } from "@chemdraft/document-workflow-core";
-import { metalHydrogenLossCases, preservedRadicalExportCases, radicalExportCases, readAtomStates } from "../../../document-workflow-core/test/radicalExportFixtures";
+import { closedShellDOrFMetalDrawings, metalHydrogenLossCases, preservedRadicalExportCases, radicalExportCases, readAtomStates } from "../../../document-workflow-core/test/radicalExportFixtures";
 import { assertCanonicalIdentity, buildSmilesDocument, canonicalSmiles, compareRadicalAtomCounts, currentMoleculeIdentityMolfile, depictSmilesInWorker, renderSmilesToAssets, type BuiltSmilesDocument } from "../document";
 import { installNodeEngines } from "../engine";
 import { runDocumentCommand } from "./document";
@@ -80,7 +80,9 @@ function expectFrame(dot: { x: number; y: number }, frame: { x: number; y: numbe
 }
 
 describe("CLI refuses radical loss before making a canonical source", () => {
-  it.each([...radicalExportCases, ...metalHydrogenLossCases.map((entry) => ({ ...entry, loss: true })), ...preservedRadicalExportCases.map((entry) => ({ ...entry, loss: false }))])("native document job: $name", async ({ molecule, name, states, loss }) => {
+  // render-document draws a lone d/f-block metal with no dot (tested below); its MOL/SDF/SMILES export still refuses.
+  const renderLossCases = metalHydrogenLossCases.filter(entry => !closedShellDOrFMetalDrawings.includes(entry));
+  it.each([...radicalExportCases, ...renderLossCases.map((entry) => ({ ...entry, loss: true })), ...preservedRadicalExportCases.map((entry) => ({ ...entry, loss: false }))])("native document job: $name", async ({ molecule, name, states, loss }) => {
     const document = createEmptyDocument();
     document.pages[0]!.objects = [molecule];
     const file = join(directory, `${name.replaceAll(/[^a-z0-9]/gi, "-")}.json`);
@@ -101,6 +103,20 @@ describe("CLI refuses radical loss before making a canonical source", () => {
       if (loss) expect(result.error).toContain("SMILES reparses with");
       await expect(readFile(out)).rejects.toMatchObject({ code: "ENOENT" });
     }
+  });
+
+  it.each(closedShellDOrFMetalDrawings)("native document job: $name renders with no dot, as a d/f-block metal is drawn", async ({ molecule, name }) => {
+    const document = createEmptyDocument();
+    document.pages[0]!.objects = [molecule];
+    const file = join(directory, `${name.replaceAll(/[^a-z0-9]/gi, "-")}-depicted.json`);
+    await writeFile(file, serializeDocument(document));
+    const out = file.replace(/\.json$/, ".svg");
+    const io = collectIo();
+    expect(await runRenderDocumentCommand(["--document", file, "--out", out], io), io.lines.join("\n")).toBe(0);
+    expect(JSON.parse(io.lines[0]!)).toMatchObject({ ok: true, warnings: [] });
+    const svg = await readFile(out, "utf8");
+    expect(svg).toContain(`data-atom-label="${molecule.atoms[0]!.element}"`);
+    expect(svg).not.toContain('data-mark-kind="radical-dot"');
   });
 
   // Inject the native graph at the shared builder boundary: a SMILES input cannot encode the

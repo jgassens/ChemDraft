@@ -47,7 +47,9 @@ import {
   assertMolfileHasKnownBondOrders,
   compareRadicalAtomCounts,
   drawnRadicalCount,
+  type EngineAtomStateOptions,
   expandNativeMoleculeLabelGroups,
+  isDOrFBlockMetal,
   isRadicalRepresentationRefusal,
   molfileDescribesRadical,
   type RadicalAtomState,
@@ -71,6 +73,15 @@ export { compareRadicalAtomCounts } from "@chemdraft/document-workflow-core";
 
 // CLI figures retain their established fit-style size independently of canvas defaults.
 const CLI_DEFAULT_BOND_LENGTH_PX = 28;
+
+/**
+ * The engine re-check of a drawing whose output is a picture or a document (render, render-document,
+ * document, CDXML, PDF), not a chemistry file: a d- or f-block metal drawn with no dot is the
+ * depiction of whatever d or f electrons RDKit counts on it (`drawnRadicalCount`), so it is not a
+ * radical loss. Every main-group atom, and any dot drawn on a metal, is still compared exactly. MOL,
+ * SDF and SMILES export check `BuiltSmilesDocument.exportMolecule` without it.
+ */
+export const DEPICTION_ATOM_STATES: EngineAtomStateOptions = { closedShellDOrFMetals: true };
 
 export type RenderBackground = "white" | "transparent";
 export type DepictionEngine = "rdkit" | "ocl";
@@ -254,8 +265,9 @@ interface EngineRadicalAtom {
 }
 
 /**
- * RDKit's atomic number and drawn radical electron count for each atom of a SMILES or molfile, or
- * undefined. A d- or f-block metal is read closed-shell (`drawnRadicalCount`): no dot, no refusal.
+ * RDKit's atomic number and radical electron count for each atom of a SMILES or molfile, as RDKit
+ * reads them, or undefined. These are the chemistry's counts, which MOL, SDF and SMILES export keep;
+ * whatever decides a drawn dot applies the d/f-block rule (`drawnRadicalCount`) itself.
  */
 async function engineRadicalAtoms(structure: string): Promise<EngineRadicalAtom[] | undefined> {
   installNodeEngines();
@@ -268,7 +280,7 @@ async function engineRadicalAtoms(structure: string): Promise<EngineRadicalAtom[
     const defaults = parsed.defaults?.atom;
     return (parsed.molecules?.[0]?.atoms ?? []).map(atom => ({
       atomicNumber: atom.z ?? defaults?.z ?? 6,
-      radicals: drawnRadicalCount(atom.z ?? defaults?.z ?? 6, atom.nRad ?? defaults?.nRad ?? 0),
+      radicals: atom.nRad ?? defaults?.nRad ?? 0,
       hydrogens: atom.impHs ?? defaults?.impHs ?? 0
     }));
   } finally {
@@ -284,7 +296,8 @@ async function engineRadicalAtoms(structure: string): Promise<EngineRadicalAtom[
  * closed-shell with hydrogens of its own ([HH] is H2 written as one atom) is refused, saying why: the
  * molblock drops those hydrogens, the native model keeps no hydrogen count on a hydrogen atom, and
  * the core reads the bare atom as H•. Atoms are matched by index and element only; any atom that
- * cannot be matched is left for the final comparison to refuse.
+ * cannot be matched is left for the final comparison to refuse. A d- or f-block metal gets no dot
+ * (`drawnRadicalCount`); `withDOrFMetalRadicals` keeps its radical for MOL, SDF and SMILES export.
  */
 function depictionWithInputRadicals(
   smiles: string,
@@ -305,12 +318,38 @@ function depictionWithInputRadicals(
         "write each hydrogen as its own atom, as in [H][H], to draw H2."
       );
     }
-    if (source.radicals <= 0 || atomicNumberForElementSymbol(atom.element) !== source.atomicNumber) return atom;
-    if ((atom.markRadicals ?? 0) >= source.radicals) return atom;
+    const radicals = drawnRadicalCount(source.atomicNumber, source.radicals);
+    if (radicals <= 0 || atomicNumberForElementSymbol(atom.element) !== source.atomicNumber) return atom;
+    if ((atom.markRadicals ?? 0) >= radicals) return atom;
+    changed = true;
+    return { ...atom, markRadicals: radicals };
+  });
+  return changed ? { ...depiction, atoms } : depiction;
+}
+
+/**
+ * The drawn molecule as MOL, SDF and SMILES export write it: each d- or f-block metal carries the
+ * radical electrons RDKit reads on the input, as release 1.2.5 wrote them (`M  RAD`). Owner ruling
+ * (2026-12-11): the d/f-block rule is depiction only. The drawing, its document, CDXML, PDF and
+ * rendered pictures show such a metal with no dot (`drawnRadicalCount`), but the chemistry files keep
+ * its radical, and their identity checks compare it exactly. Atoms are matched by index and element,
+ * as in `depictionWithInputRadicals`; main-group atoms are left exactly as drawn. Returns `molecule`
+ * itself when no metal carries a radical.
+ */
+function withDOrFMetalRadicals(
+  molecule: MoleculeObject,
+  input: readonly EngineRadicalAtom[] | undefined
+): MoleculeObject {
+  if (!input || input.length !== molecule.atoms.length) return molecule;
+  let changed = false;
+  const atoms = molecule.atoms.map((atom, index) => {
+    const source = input[index]!;
+    if (!isDOrFBlockMetal(source.atomicNumber) || source.radicals <= 0 ||
+        atomicNumberForElementSymbol(atom.element) !== source.atomicNumber || (atom.markRadicals ?? 0) >= source.radicals) return atom;
     changed = true;
     return { ...atom, markRadicals: source.radicals };
   });
-  return changed ? { ...depiction, atoms } : depiction;
+  return changed ? { ...molecule, atoms } : molecule;
 }
 
 /**
@@ -523,9 +562,10 @@ function identityMolfile(
 
 /** Preserve the verified raw CTAB's E/Z intent, then normalize only external output. */
 export function externalIdentityMolfile(built: BuiltSmilesDocument): string {
-  const nominal = typeof built.molecule.style.bondLengthPx === "number"
-    ? built.molecule.style.bondLengthPx : CLI_DEFAULT_BOND_LENGTH_PX;
-  return identityMolfile(built.molecule, sourceBondSemantics(built.identityMolfile), undefined, nominal).contents;
+  const molecule = built.exportMolecule ?? built.molecule;
+  const nominal = typeof molecule.style.bondLengthPx === "number"
+    ? molecule.style.bondLengthPx : CLI_DEFAULT_BOND_LENGTH_PX;
+  return identityMolfile(molecule, sourceBondSemantics(built.identityMolfile), undefined, nominal).contents;
 }
 
 /** Regenerate the current graph, preserving legacy stored-only unknown E/Z flags only when the
@@ -573,11 +613,12 @@ function uncheckedCurrentMoleculeIdentityMolfile(molecule: MoleculeObject, warni
 export async function currentMoleculeIdentityMolfile(
   molecule: MoleculeObject,
   warnings: string[] = [],
-  exportWarnings: import("@chemdraft/export-engine").ExportWarning[] = []
+  exportWarnings: import("@chemdraft/export-engine").ExportWarning[] = [],
+  options: EngineAtomStateOptions = {}
 ) {
   installNodeEngines();
   const result = uncheckedCurrentMoleculeIdentityMolfile(molecule, warnings);
-  const atomWarnings = await assertEngineAtomStates(molecule, computeStructureIdentifiers, result.contents);
+  const atomWarnings = await assertEngineAtomStates(molecule, computeStructureIdentifiers, result.contents, options);
   // This pass verifies atom states. General serialization notices (such as expanded labels)
   // belong to the writer, not to an extra SMILES export performed only for validation.
   exportWarnings.push(...atomWarnings.filter((warning) =>
@@ -592,7 +633,7 @@ export async function documentWithPhysicalStyle(document: ChemDraftDocument, war
   const sources = new Map<string, { canonical: string; semantics: SourceBondSemantics }>();
   for (const page of document.pages) for (const molecule of page.objects) {
     if (molecule.type !== "molecule") continue;
-    const verified = await currentMoleculeIdentityMolfile(molecule);
+    const verified = await currentMoleculeIdentityMolfile(molecule, [], [], DEPICTION_ATOM_STATES);
     sources.set(molecule.id, { canonical: await canonicalSmiles(verified.contents, "input"),
       semantics: sourceBondSemantics(verified.contents) });
   }
@@ -1040,7 +1081,13 @@ export interface BuiltSmilesDocument {
   name: string;
   smiles: string;
   document: ChemDraftDocument;
+  /** The molecule as drawn in `document`: a d- or f-block metal has no dot (`drawnRadicalCount`). */
   molecule: MoleculeObject;
+  /**
+   * The same molecule as MOL, SDF and SMILES export write it (`withDOrFMetalRadicals`), its `structure`
+   * the molfile with each d/f-block metal's radical; absent when it is `molecule` itself.
+   */
+  exportMolecule?: MoleculeObject;
   engine: DepictionEngine;
   stereoCenters: number;
   unspecifiedStereoCenters: number;
@@ -1070,7 +1117,10 @@ export async function buildSmilesDocument(
   // read as closed-shell takes it; any other input takes the main path, which draws and verifies each
   // radical atom by atom, or refuses it.
   const templateStates = template ? await rejectOversizedSmiles(trimmedSmiles, true) : undefined;
-  if (template && templateStates && !templateStates.some(atom => atom.radicals > 0)) {
+  // RDKit's own counts, not the drawn ones: a d/f-block metal's radical must reach MOL, SDF and SMILES export.
+  const templateRadicals = templateStates && !templateStates.some(atom => atom.radicals > 0)
+    ? await engineRadicalAtoms(trimmedSmiles) : undefined;
+  if (template && templateRadicals && !templateRadicals.some(atom => atom.radicals > 0)) {
     let document = createEmptyDocument({ title: name });
     const page = document.pages[0]!;
     let molecule = structureTemplateMolecule(template, {
@@ -1097,7 +1147,7 @@ export async function buildSmilesDocument(
     }
     const sourceCanonicalSmiles = await canonicalSmiles(trimmedSmiles, "input");
     await assertCanonicalIdentity(sourceCanonicalSmiles, molecule.structure);
-    await assertRadicalCountsPreserved(trimmedSmiles, await engineRadicalAtoms(trimmedSmiles), molecule.structure, molecule);
+    await assertRadicalCountsPreserved(trimmedSmiles, templateRadicals, molecule.structure, molecule);
     const ocl = await import("@chemdraft/ocl-adapter");
     return { name, smiles: trimmedSmiles, document, molecule, layout: `template:${template.id}`,
       engine: "rdkit", ...stereoCenterCounts(ocl.perceiveStereoCentersFromMolfile(molecule.structure)),
@@ -1176,8 +1226,12 @@ export async function buildSmilesDocument(
       verifyRadicalMarks(molecule, document.pages[0]!.objects);
     }
     // SMILES input: its radicals were compared with RDKit's reading under the d/f-block rule above.
-    await assertEngineAtomStates(molecule, computeStructureIdentifiers, serialized.contents, { closedShellDOrFMetals: true });
+    await assertEngineAtomStates(molecule, computeStructureIdentifiers, serialized.contents, DEPICTION_ATOM_STATES);
   }
+  // The drawing shows no dot on a d/f-block metal; MOL, SDF and SMILES export keep its radical.
+  const withMetalRadicals = withDOrFMetalRadicals(molecule, inputRadicals);
+  const exportMolecule = withMetalRadicals === molecule ? undefined
+    : { ...withMetalRadicals, structure: identityMolfile(withMetalRadicals, depicted).contents };
   if (depicted.unspecifiedDoubleBondIndices.length > 0) {
     warnings.push(
       `E/Z unspecified for ${depicted.unspecifiedDoubleBondIndices.length} double bond(s); the 2D drawing necessarily shows one geometry`
@@ -1189,6 +1243,7 @@ export async function buildSmilesDocument(
     smiles: trimmedSmiles,
     document,
     molecule,
+    ...(exportMolecule ? { exportMolecule } : {}),
     engine: depicted.engine,
     stereoCenters: depicted.stereoCenters,
     unspecifiedStereoCenters: depicted.unspecifiedStereoCenters,
