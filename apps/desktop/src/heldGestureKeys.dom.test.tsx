@@ -214,22 +214,77 @@ describe.each(PLATFORMS)("held gesture keys on %s", platform => {
         expect(molecule.atoms[0].element).toBe("C");
       }));
 
-    it("is refused during a bare press on that atom, and the release changes nothing", () =>
-      mount("object-drag-molecule", platform, async (host, doc0) => {
+    // Ruling 2026-12-11: a Select press that has not crossed the drag threshold and shows no preview is not a
+    // hold, so the hover key edits the atom as in 1.2.2 (this row used to pin the refusal).
+    it("edits the atom during a bare press on it below the drag threshold, and the release adds nothing", () =>
+      mount("object-drag-molecule", platform, async host => {
         const { molecule, atom } = await hoverFirstAtom(host);
         host.separatePresses();
         await host.pointer(host.objectElement(molecule.id), "pointerdown", { x: atom.x, y: atom.y }, 1);
-        const held = readState(host);
-        for (const key of ["n", "+", "-"]) {
-          await host.key(key, { code: key === "n" ? "KeyN" : key === "+" ? "Equal" : "Minus", shiftKey: key === "+" });
-          const state = readState(host);
-          expect(state.status, key).toBe(HELD);
-          expect(state.document, key).toBe(held.document);
-          expect(state.canUndo, key).toBe(false);
-        }
+        const pressed = host.document();
+        await host.key("n", { code: "KeyN" });
+        expect(host.status()).not.toBe(HELD);
+        const edited = host.document();
+        expect(molecules(edited)[0].atoms.find(candidate => candidate.id === atom.id)?.element).toBe("N");
         await host.pointerToOwner("pointerup", { x: atom.x, y: atom.y }, 1);
         await host.flushFrames();
-        expect(molecules(host.document())[0].atoms).toEqual(molecules(doc0)[0].atoms);
+        expect(host.document().pages).toEqual(edited.pages);
+        await host.command("edit.undo");
+        expect(host.document().pages).toEqual(pressed.pages);
+        expect(host.canUndo()).toBe(false);
+      }));
+  });
+
+  describe("a Select press on an atom (ruling 2026-12-11: below the drag threshold is not a hold)", () => {
+    async function pressFirstAtom(host: SessionHost) {
+      const molecule = molecules(host.document())[0];
+      const atom = { x: molecule.atoms[0].x, y: molecule.atoms[0].y };
+      host.separatePresses();
+      await host.pointer(host.objectElement(molecule.id), "pointerdown", atom, 1);
+      await host.flushFrames();
+      return { molecule, atom };
+    }
+
+    it("below the threshold, Delete is not refused and deletes", () =>
+      mount("object-drag-molecule", platform, async host => {
+        const { molecule, atom } = await pressFirstAtom(host);
+        const pressed = readState(host);
+        // A move inside the threshold keeps it a press.
+        await host.pointerToOwner("pointermove", { x: atom.x + 1, y: atom.y + 1 }, 1);
+        await host.flushFrames();
+        expect(host.document()).toBe(pressed.document);
+        await host.key("Delete");
+        const state = readState(host);
+        expect(state.status).not.toBe(HELD);
+        expect(state.document).not.toBe(pressed.document);
+        expect(molecules(state.document).find(candidate => candidate.id === molecule.id)).toBeUndefined();
+        expect(state.canUndo).toBe(true);
+        await host.pointerToOwner("pointerup", { x: atom.x + 1, y: atom.y + 1 }, 1);
+        await host.flushFrames();
+        expect(host.document().pages).toEqual(state.document.pages);
+      }));
+
+    it("once it crosses the threshold, the next edit key is refused with the status and the release is one step", () =>
+      mount("object-drag-molecule", platform, async (host, doc0) => {
+        const { molecule, atom } = await pressFirstAtom(host);
+        await host.pointerToOwner("pointermove", { x: atom.x + 40, y: atom.y + 25 }, 1);
+        await host.flushFrames();
+        const held = readState(host);
+        for (const press of [() => host.key("Delete"), () => host.key("o", { code: "KeyO" }), () => host.key("Backspace")]) {
+          await press();
+          const state = readState(host);
+          expect(state.status).toBe(HELD);
+          expect(state.document).toBe(held.document);
+          expect(state.canUndo).toBe(held.canUndo);
+          expect(host.captures.owner(1)).toBeDefined();
+        }
+        await host.pointerToOwner("pointerup", { x: atom.x + 40, y: atom.y + 25 }, 1);
+        await host.flushFrames();
+        const moved = molecules(host.document()).find(candidate => candidate.id === molecule.id)!;
+        expect(moved.x).toBeCloseTo(molecule.x + 40, 6);
+        expect(moved.atoms).toHaveLength(molecule.atoms.length);
+        await host.command("edit.undo");
+        expect(host.document().pages).toEqual(doc0.pages);
         expect(host.canUndo()).toBe(false);
       }));
   });

@@ -2759,10 +2759,21 @@ export function MainWindow({
   // lasso that drags) or a table column edge is being dragged, a key or menu command that changes the
   // drawing or the selection is refused with HELD_GESTURE_EDIT_STATUS and changes nothing: the command
   // dispatcher (`invokeUnmeasured`), arrow-key nudges, and the canvas Cut, Copy and Paste events all ask
-  // this. A press that previews nothing yet (a marquee before it moves) is not held.
-  const heldGestureRefusesEdits = useCallback((): boolean =>
-    interactionSessions.undoRedoIsBlockedBySession() || tableResizePreviewRef.current !== undefined,
-  [interactionSessions]);
+  // this. A press that previews nothing yet (a marquee before it moves) is not held, and neither is a
+  // press on an object (a move of the object or of a molecule part) that has not crossed the drag threshold
+  // and shows no preview in the document (ruling 2026-12-11): Delete, "o" and every other ordinary edit key
+  // work then, as in 1.2.2. Once it crosses the threshold it is held: its drag has begun, or its pointer has
+  // moved the threshold's distance from the press (a move that reached a handler which did not start the
+  // drag still crosses it). A placement press stays held: it previews on press.
+  const heldGestureRefusesEdits = useCallback((): boolean => {
+    if (tableResizePreviewRef.current !== undefined) return true;
+    const objectPressBelowThreshold = (slot: unknown): boolean => {
+      const press = slot === objectDragRef ? objectDragRef.current : slot === nativePartDragRef ? nativePartDragRef.current : null;
+      return !!press && !press.dragging && press.startDocument === documentHistoryRef.current.present &&
+        clientPointDistance(press.startPoint, press.latestPoint) < OBJECT_DRAG_THRESHOLD;
+    };
+    return interactionSessions.undoRedoIsBlockedBySession(objectPressBelowThreshold);
+  }, [interactionSessions]);
   // Forward reference to the drag-command dispatcher (defined below the spin pointer handlers),
   // so those handlers stay stable and free of a temporal-dead-zone dependency.
   const sendInteractive3dDragCommandRef = useRef<
