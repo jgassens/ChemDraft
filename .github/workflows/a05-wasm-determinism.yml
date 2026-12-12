@@ -16,7 +16,7 @@ name: A-05 WebAssembly determinism experiment
 
 on:
   push:
-    branches: [exp/a05-wasm-determinism]
+    branches: [exp/a05-wasm-determinism-b]
 
 permissions:
   contents: read
