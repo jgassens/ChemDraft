@@ -10,6 +10,8 @@ import { SESSION_PLATFORMS, sessionDriver, moleculeIdentity, type SessionHost, t
 import { withSessionHost, expectHeld, expectReleased, sendToOwnerWitnessed, readState, expectHistory, expectQuiet,
   chemistryOf, expectSameChemistry } from "./testSupport/sessionAssertions";
 
+const HELD_GESTURE_EDIT_STATUS = "Finish or cancel the current drag first";
+
 vi.mock("./rdkitWasmLoader", () => ({ registerRdkitWasmLoader: vi.fn() }));
 const captured = vi.hoisted(() => ({ runtime: undefined as DesktopPluginRuntime | undefined }));
 vi.mock("./plugins/createPluginRuntime", async original => {
@@ -627,17 +629,19 @@ describe("plugin writes and proposal accepts during canvas sessions", () => {
   });
 
   SESSION_PLATFORMS.forEach(platform => {
-    // PINS BUG write-during-held-bond-commits-preview; F-undo-write-mid-drag flips this row.
-    it(`placement-bond-on-page on ${platform}: menu write during a held Bond press keeps the preview bond (write-during-held-bond-commits-preview, defect, pinned)`, async () => {
+    // Was the pinned defect write-during-held-bond-commits-preview (Select All then Rotate 90 committed the
+    // preview bond). Owner decision 2 (2026-12-04, F-undo-write-mid-drag): both menu commands are refused
+    // during the held press and change nothing; the release then adds exactly the bond as one Undo step.
+    it(`placement-bond-on-page on ${platform}: menu commands during a held Bond press are refused and the release adds only the bond (write-during-held-bond-commits-preview, fixed)`, async () => {
       await mountRow("placement-bond-on-page", platform, false, async row => {
-        const { host, gesture } = row;
+        const { host, gesture, driver } = row;
         const initial = chemistryOf(row.clone);
         expect(initial.moleculeIds).toHaveLength(1);
         const initialMolecule = initial.molecules[initial.moleculeIds[0]!]!;
         expect(initialMolecule.atomCount).toBe(2);
         expect(initialMolecule.bondCount).toBe(1);
         expect(initialMolecule.bondOrders).toEqual(["single"]);
-        let previewed = host.document();
+        const previewed = host.document();
         expect(readState(host).dirty).toBe(false);
         expect(chemistryOf(previewed).moleculeIds).toHaveLength(2);
         const expectTwoNeutralMolecules = (document: ChemDraftDocument) => {
@@ -658,43 +662,29 @@ describe("plugin writes and proposal accepts during canvas sessions", () => {
         };
         expectTwoNeutralMolecules(previewed);
 
-        await host.command("edit.selectAll");
-        expect(host.document().selection.objectIds).toEqual(chemistryOf(previewed).moleculeIds);
-        expect(expectHeld(host, gesture.pointerId, "page")).toBe(gesture.ownerAtStart);
-        previewed = host.document();
-        await host.command("layout.rotate90");
-        expect(host.status()).toBe("Rotate 90° Clockwise");
-        expect(host.captures.owner(gesture.pointerId)).toBeUndefined();
-        row.ended = true;
-        expect(host.dirty()).toBe(true);
-        const rotated = readState(host);
-        expect(chemistryOf(rotated.document).moleculeIds).toHaveLength(2);
-        for (const id of chemistryOf(previewed).moleculeIds) {
-          const beforeAtoms = previewed.pages.flatMap(page => page.objects).find(object => object.id === id);
-          const afterAtoms = rotated.document.pages.flatMap(page => page.objects).find(object => object.id === id);
-          expect(beforeAtoms?.type).toBe("molecule");
-          expect(afterAtoms?.type).toBe("molecule");
-          if (beforeAtoms?.type !== "molecule" || afterAtoms?.type !== "molecule") throw new Error("Expected molecules.");
-          expect(afterAtoms.atoms).toHaveLength(beforeAtoms.atoms.length);
-          beforeAtoms.atoms.forEach((atom, index) => {
-            const moved = afterAtoms.atoms[index]!;
-            expect(moved.x !== atom.x || moved.y !== atom.y).toBe(true);
-          });
+        for (const command of ["edit.selectAll", "layout.rotate90"]) {
+          await host.command(command);
+          const state = readState(host);
+          expect(state.status, command).toBe(HELD_GESTURE_EDIT_STATUS);
+          expect(state.document, command).toBe(previewed);
+          expect(state.dirty, command).toBe(false);
+          expect(state.canUndo, command).toBe(false);
+          expect(state.canRedo, command).toBe(false);
+          expect(expectHeld(host, gesture.pointerId, "page"), command).toBe(gesture.ownerAtStart);
         }
-        expectTwoNeutralMolecules(rotated.document);
 
-        await sendToOwnerWitnessed(host, "pointerup", gesture.end, gesture.pointerId);
-        await host.flushFrames();
-        expect(readState(host)).toEqual(rotated);
-        expect(host.document()).toBe(rotated.document);
-        expectTwoNeutralMolecules(host.document());
+        await row.finish();
+        expectReleasedCapture(row);
+        const released = readState(host);
+        expect(released.status).toBe("Inserted rotated single bond molecule");
+        expect(released.dirty).toBe(true);
+        expectGestureOnlyDocument(driver, row.doc0, released.document, gesture);
+        expectTwoNeutralMolecules(released.document);
         const { stacks } = await expectHistory(host, { past: 1, future: 0,
-          undo: ["Undid Rotate 90° Clockwise"], redo: ["Redid Rotate 90° Clockwise"] });
-        expect(stacks.past).toHaveLength(1);
-        expect(stacks.past[0]).toEqual(previewed);
-        expectTwoNeutralMolecules(stacks.past[0]!);
+          undo: [driver.undoStatus!], redo: [driver.redoStatus!] });
+        expect(stacks.past).toEqual([row.doc0]);
         expect(stacks.future).toEqual([]);
-        expect(host.document()).toEqual(rotated.document);
+        expect(host.document()).toEqual(released.document);
         expectTwoNeutralMolecules(host.document());
       });
     });

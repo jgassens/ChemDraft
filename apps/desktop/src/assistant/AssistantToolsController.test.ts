@@ -6,7 +6,7 @@ import { assertPluginDocumentWriteScope, assertPluginPatchWriteScope, LABEL_EDIT
 import legacyCatalog from "./legacyMcpCatalog.fixture.json";
 import { AssistantToolsController } from "./AssistantToolsController";
 import { AssistantTransactions } from "./assistantTransaction";
-import type { AssistantHistoryPort } from "./historyPort";
+import { registerAssistantHistoryPort, writeBaseOfGuard, type AssistantHistoryPort } from "./historyPort";
 import type { McpBridgeRequest, McpBridgeResponse } from "./assistantMcpEngine";
 import { testContext } from "./tools/testContext";
 import { applyPluginDocumentPatch, createPluginWriteGate, PLUGIN_WRITE_MAX_WAIT_MS } from "../plugins/applyPluginDocumentPatch";
@@ -2146,5 +2146,36 @@ describe("1.2.2 probe: assistant writes on a native file with two same-page obje
       expect(s.context.getDocument()!.pages[0]!.objects.find(object => object.id === other.id)).toEqual(other);
       await s.controller.endRequest(s.plugin, { requestId });
     } finally { await s.finish(); }
+  });
+});
+
+// The document window refuses a write at its commit when the user committed an edit to one of its targets
+// after the write's base, and refuses a write with no base (MainWindow.queuedWriteHeldDrag.dom.test.tsx).
+describe("legacy assistant write bases", () => {
+  it("hands the history commit the base taken as the tool call began, not as the write ran", async () => {
+    const s = setup();
+    let version = 1;
+    const unregister = registerAssistantHistoryPort({ ...s.port, writeBase: tabId => ({ tabId, version }) });
+    const bases: unknown[] = [];
+    const { push, amend } = s.port;
+    s.port.push = (tabId, before, after, label, guard) => { bases.push(writeBaseOfGuard(guard)); push(tabId, before, after, label, guard); };
+    s.port.amend = (tabId, after, label, guard) => { bases.push(writeBaseOfGuard(guard)); amend(tabId, after, label, guard); };
+    try {
+      await s.controller.beginRequest(s.plugin, { prompt: "Restyle" });
+      s.gesture.active = true;
+      const first = s.controller.callTool(s.plugin, { name: "style_objects", input: { objectIds: [s.molecule.id], style: { color: "#112233" } } });
+      await vi.waitFor(() => expect(s.gate.pending()).toBe(1));
+      // The user's edits move the tab's version on while the write waits at the gate.
+      version = 2;
+      s.gesture.active = false;
+      s.gate.flush();
+      expect((await first).isError).not.toBe(true);
+      const second = await s.controller.callTool(s.plugin, { name: "style_objects", input: { objectIds: [s.molecule.id], style: { color: "#445566" } } });
+      expect(second.isError).not.toBe(true);
+      expect(bases).toEqual([{ tabId: s.context.tabId, version: 1 }, { tabId: s.context.tabId, version: 2 }]);
+    } finally {
+      unregister();
+      await s.finish();
+    }
   });
 });

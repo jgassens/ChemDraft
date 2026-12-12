@@ -150,7 +150,9 @@ describe("Spin 3D on the canvas", () => {
     await act(async () => pointer(handle, "pointerdown", 500, 400));
   }
 
-  it("copies the verified Z-2-butene MOL while a near-edge-on X/Y preview is visible", async () => {
+  // Owner decision 2 (F-undo-write-mid-drag): Copy As during the held tilt is refused, so no preview reaches
+  // the clipboard; after the near-edge-on tilt is released, Copy As copies the verified Z-2-butene MOL.
+  it("copies the verified Z-2-butene MOL once a near-edge-on X/Y tilt is released, and refuses Copy As while it is held", async () => {
     await mount(modeledDrawing());
     const before = snapshot();
     const paint = () => container.querySelector(".native-molecule-overlay-visual")?.innerHTML;
@@ -159,6 +161,12 @@ describe("Spin 3D on the canvas", () => {
     await act(async () => pointer(page(), "pointermove", 500, 400 - 89.8));
     expect(paint()).not.toBe(originalPaint);
     expect(snapshot()).toEqual(before);
+    await act(async () => { await command("clipboard.copyAs.molV2000"); });
+    expect(status()).toBe("Finish or cancel the current drag first");
+    expect(writeClipboardText).not.toHaveBeenCalled();
+    expect(snapshot()).toEqual(before);
+    await act(async () => pointer(page(), "pointerup", 500, 400 - 89.8));
+    expect(status()).toContain("3D rotate applied");
     await act(async () => {
       await command("clipboard.copyAs.molV2000");
       await vi.waitFor(() => expect(writeClipboardText).toHaveBeenCalledOnce());
@@ -167,8 +175,6 @@ describe("Spin 3D on the canvas", () => {
     const copied = (await ensureRdkit()).get_mol(vi.mocked(writeClipboardText).mock.calls[0][0])!;
     try { expect(copied.get_smiles!()).toBe(cis); }
     finally { copied.delete(); }
-    await act(async () => pointer(page(), "pointerup", 500, 400 - 89.8));
-    expect(status()).toContain("3D rotate applied");
   });
 
   it("retains the bond-specific refusal after the X/Y rotation pointer goes up", async () => {
