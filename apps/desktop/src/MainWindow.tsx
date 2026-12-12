@@ -65,7 +65,7 @@ import { ORPHANED_COMPOSITION_IDLE_MS } from "./imeComposition";
 import { useExportPreviewEnabled } from "./dialogs/useExportPreviewEnabled";
 import { onPerfStarted, perfCanvasReady, perfHook, perfProbe, startPerfProbe, nativeWindowOpening, nativeWindowShown, perfToggleResolved } from "./perf/runtime";
 import { assistantDocumentContentUnchanged, guardWithWriteBase, registerAssistantHistoryPort, writeBaseOfGuard,
-  type AssistantHistoryPort } from "./assistant/historyPort";
+  type AssistantHistoryPort, type FinalDocumentGuard } from "./assistant/historyPort";
 import { getAssistantTransactions } from "./assistant/assistantTransaction";
 import { offerUserEditCommitForTests } from "./testing/userEditCommit";
 import { documentZoomCenterAnchor, documentZoomScaleForCommand, documentZoomStepScale, documentZoomVisibleRect, normalizeDocumentZoomRange } from "./documentZoom";
@@ -3925,6 +3925,15 @@ export function MainWindow({
       const refusal = userEditsRef.current.refusal(tabId, base, () => present ? queuedWriteChangedTargetIds(present, after) : [], present);
       if (refusal) throw new RequestWriteError("stale", refusal);
     };
+    // The same check again on the guard's final document: a guard can change more than the write's own document
+    // did (its repeat-unit cleanup removes the brackets of a unit whose molecule the write deletes), and a
+    // bracket the user edited after the base must refuse the write, not vanish with it.
+    const recheckedGuard = (tabId: string, base: DocumentWriteBase | undefined, guard: FinalDocumentGuard | undefined) =>
+      guard && ((document: ChemDraftDocument) => {
+        const final = guard(document) ?? document;
+        refuseStaleWrite(tabId, base, final);
+        return final;
+      });
     const labelled = (document: ChemDraftDocument, label: string, assertFinalDocument?: (document: ChemDraftDocument) => ChemDraftDocument | void) => {
       const present = prepareDocumentCommit(document, label, assertFinalDocument);
       assistantRecordedAfterRef.current.set(present, present);
@@ -3961,9 +3970,10 @@ export function MainWindow({
           width: (right - left) / scale, height: (bottom - top) / scale };
       },
       push: (tabId, before, after, label, assertFinalDocument) => {
-        refuseStaleWrite(tabId, writeBaseOfGuard(assertFinalDocument), after);
+        const base = writeBaseOfGuard(assertFinalDocument);
+        refuseStaleWrite(tabId, base, after);
         // A refused write must not checkpoint typing and notify the transaction of a user edit.
-        const present = labelled(after, label, assertFinalDocument);
+        const present = labelled(after, label, recheckedGuard(tabId, base, assertFinalDocument));
         install(tabId, (history) => {
           const beforeLabel = documentUndoLabelsRef.current.get(history.present);
           if (beforeLabel) documentUndoLabelsRef.current.set(before, beforeLabel);
@@ -3973,14 +3983,15 @@ export function MainWindow({
         });
       },
       amend: (tabId, after, label, assertFinalDocument) => {
-        refuseStaleWrite(tabId, writeBaseOfGuard(assertFinalDocument), after);
-        const present = labelled(after, label, assertFinalDocument);
+        const base = writeBaseOfGuard(assertFinalDocument);
+        refuseStaleWrite(tabId, base, after);
+        const present = labelled(after, label, recheckedGuard(tabId, base, assertFinalDocument));
         install(tabId, history => ({ ...history, present }));
       },
       commitRequest: (tabId, after, label, amend, guard, base) => {
         refuseStaleWrite(tabId, base, after);
         install(tabId, history => {
-          const present = labelled(after, label, guard);
+          const present = labelled(after, label, recheckedGuard(tabId, base, guard));
           return amend ? { ...history, present } :
             recordHistoryEntry(history, history.present, present);
         }, true);
@@ -13794,9 +13805,13 @@ export function MainWindow({
       // own entry.
       const tabId = activeDocumentTabIdRef.current;
       if (isSnapshotSessionActive()) setStatus(`${plugin.name}: finish the current edit to insert the result`);
-      // The commit check: after the host's write admission, before anything is recorded.
-      const refuseStaleWrite = () => {
-        const refusal = userEditsRef.current.refusal(tabId, base, queuedWriteTargetIds(patch.patch), documentRef.current);
+      // The commit check: after the host's write admission, before anything is recorded. `cleaned`: the objects
+      // the write's repeat-unit cleanup removed or changed beyond what the patch names (a bracket pair whose
+      // molecule the write deletes), checked again on the final document so a bracket the user edited after
+      // the base is never removed silently.
+      const refuseStaleWrite = (cleaned: readonly string[] = []) => {
+        const refusal = userEditsRef.current.refusal(tabId, base, () => [...queuedWriteTargetIds(patch.patch), ...cleaned],
+          documentRef.current);
         if (refusal === undefined) return;
         setStatus(`${plugin.name}: ${refusal}`);
         throw new Error(refusal);
@@ -13877,6 +13892,9 @@ export function MainWindow({
             pluginRuntimeRef.current!.host.requirePermission(plugin.id, "document.write");
             cleanup = finishScopedRepeatUnitCleanup(repeatUnitCleanup, before, document, authored.patch);
             committed = cleanup?.document ?? document;
+            // Cleanup can remove a bracket pair the patch never named: refused whole, like the check above, when
+            // the user changed one of them after the write's base.
+            if (cleanup) refuseStaleWrite(queuedWriteChangedTargetIds(document, committed));
             if (connectionPointEdit) assertVerifiedConnectionPointEdit(prepared, committed, connectionPointEdit);
             return committed;
           };

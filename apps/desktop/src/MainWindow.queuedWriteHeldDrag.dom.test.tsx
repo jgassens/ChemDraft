@@ -896,7 +896,9 @@ const READER_TITLE = "Write What It Read";
 const UNDO_READER = `Undid ${READER_PLUGIN}: ${READER_TITLE}`;
 const REDO_READER = `Redid ${READER_PLUGIN}: ${READER_TITLE}`;
 
-/** The user drags the arrow's handle and releases; the drag commits as its own Undo entry. */
+/** The user drags the arrow's handle and releases; the drag commits as its own Undo entry. The history is not
+ *  walked here: Undo and Redo are the user's edits too, so a walk before the write would mark the arrow as edited
+ *  by itself and hide a drag that was never recorded. Each caller checks the history after its write. */
 async function dragArrowAndRelease(host: SessionHost): Promise<ChemDraftDocument> {
   const gesture = await sessionDriver("mechanism-handle").begin(host, { tabId: "initial" });
   try {
@@ -908,7 +910,6 @@ async function dragArrowAndRelease(host: SessionHost): Promise<ChemDraftDocument
   await host.keyUp("Shift");
   const dragged = host.document();
   expect(objectIn(dragged, "mechanism-arrow").controlPoints[0]).toEqual({ x: 316, y: 310 });
-  await expectHistory(host, { past: 1, future: 0 });
   return dragged;
 }
 
@@ -1465,8 +1466,8 @@ describe("a later press of a nudge burst is the user's edit", () => {
       await host.key("ArrowRight");
       const second = host.document();
       expect(noteIn(second)!.x).toBeGreaterThan(first.x);
-      // The second press amended the burst's one entry: still one Undo step.
-      await expectHistory(host, { past: 1, future: 0 });
+      // The history is walked only after the write (below): Undo and Redo are the user's edits too, and a walk
+      // here would mark the note as edited by itself, hiding a second press that was never recorded.
 
       await reader.write(read => ({ op: "moveObject", objectId: NOTE.id, x: noteIn(read)!.x, y: noteIn(read)!.y }));
       expect(reader.pending.failure).toBeInstanceOf(Error);
