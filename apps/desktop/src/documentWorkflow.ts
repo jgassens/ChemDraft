@@ -7,7 +7,7 @@ import {
   atomProblem, nativeAtomProblemDisplayState, NativeTypedAcReadAsActiniumCode, readNativeDocumentContents, formulaSpansFromText,
   nativeElectronMarkAtomKey, nativeElectronMarkAssignments, electronMarkAtomContribution, isEditableNativeMoleculeGraph,
   nativeChargeValue, nativeChargeMarkCenter, nativeChargeAssociationRadiusPx, nativeChargeMarkMaxMagnitude,
-  committedElectronMarkAssignments, type NativeElectronMarkAssignmentOptions
+  committedElectronMarkAssignments, replaceMovedRadicalDots, type NativeElectronMarkAssignmentOptions
 } from "@chemdraft/document-workflow-core";
 export {
   isEditableNativeMoleculeGraph, nativeChargeMarkCenter, nativeChargeAssociationRadiusPx, nativeChargeMarkMaxMagnitude,
@@ -16383,7 +16383,7 @@ export function translateInsertedDocumentObjects(
       preserveChargeAnchor: object.type === "electron-mark" && object.anchor.kind === "atom" &&
         object.anchor.objectId !== undefined && inserted.has(object.anchor.objectId)
     }) : []));
-  return patches.length ? applyPatches(document, patches, { now: phase4Timestamp }) : document;
+  return patches.length ? replaceMovedRadicalDots(document, applyPatches(document, patches, { now: phase4Timestamp }), ids) : document;
 }
 
 /** Host-owned page enlargement: translate every frame and absolute coordinate exactly once.

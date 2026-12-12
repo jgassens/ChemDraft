@@ -64,6 +64,16 @@ function defaultDotFrame(molecule: BuiltSmilesDocument["molecule"], atomId: stri
   return { x: point.x - 9, y: point.y - 9 };
 }
 
+/** A labelled atom's dot sits just outside its label (10 px from the atom, under 21 for "NH3+"), nearer it than any other atom. */
+function expectBesideLabel(dot: { x: number; y: number }, molecule: BuiltSmilesDocument["molecule"], atomId: string) {
+  const centre = { x: dot.x + 9, y: dot.y + 9 };
+  const distanceTo = (atom: { x: number; y: number }) => Math.hypot(centre.x - atom.x, centre.y - atom.y);
+  const own = molecule.atoms.find(atom => atom.id === atomId)!;
+  expect(distanceTo(own)).toBeGreaterThanOrEqual(10);
+  expect(distanceTo(own)).toBeLessThan(21);
+  for (const other of molecule.atoms.filter(atom => atom !== own)) expect(distanceTo(other)).toBeGreaterThan(distanceTo(own));
+}
+
 function expectFrame(dot: { x: number; y: number }, frame: { x: number; y: number }) {
   expect(dot.x).toBeCloseTo(frame.x, 9);
   expect(dot.y).toBeCloseTo(frame.y, 9);
@@ -244,11 +254,11 @@ describe("CLI verified radical SMILES", () => {
   });
 
   it("checks each grid entry's dots again on the final grid page and names the cell in the warning", async () => {
-    const result = await renderGrid([{ name: "ethane", smiles: "CC" }, { name: "sf5", smiles: "F[S](F)(F)(F)F" }],
+    const result = await renderGrid([{ name: "ethane", smiles: "CC" }, { name: "cf3", smiles: "FC(F)(F)[C](C(F)(F)F)C(F)(F)F" }],
       { columns: 2, labels: "letters", width: 600, gutter: 32, padding: 24, background: "white" }, collectIo());
-    const overlap = radicalDotOverlapWarning("S", 1, 1);
-    // The dot beside S lies nearer an F label than S, on the entry's page and on the grid page alike: one warning, naming the cell.
-    expect(result.warnings).toEqual([`Grid cell 2 "sf5" (row 1, column 2, label B): ${overlap}`]);
+    const overlap = radicalDotOverlapWarning("C", 4, 1);
+    // The dot beside the central C lies nearer an F label than its C, on the entry's page and on the grid page alike: one warning, naming the cell.
+    expect(result.warnings).toEqual([`Grid cell 2 "cf3" (row 1, column 2, label B): ${overlap}`]);
     const page = result.document.pages[0]!;
     const [dot, ...rest] = radicalDots(page);
     expect(rest).toEqual([]);
@@ -404,28 +414,30 @@ describe("CLI verified radical SMILES", () => {
         .rejects.toThrow(outageRefusal(smiles, failure, feature));
     });
 
-    it("refuses a radical RDKit counted when only its depiction failed", async () => {
+    it("refuses a radical RDKit counted when only its depiction failed, and draws a d/f-block metal closed-shell", async () => {
       const depict = vi.spyOn(await import("@chemdraft/rdkit-adapter"), "generateSmiles2DMolfile")
         .mockRejectedValue(new Error("forced RDKit depiction failure"));
       try {
-        await expect(depictSmilesInWorker("[Cu]", () => undefined, { standardOnly: true, radicals: "verified" })).rejects.toThrow(
-          'SMILES "[Cu]" contains a radical on atom 1, which ChemDraft accepts only from a verified RDKit depiction, and RDKit failed: forced RDKit depiction failure');
-        await expect(depictSmilesInWorker("[Cu+]", () => undefined, { standardOnly: true, radicals: "verified" }))
-          .resolves.toMatchObject({ engine: "ocl" });
+        await expect(depictSmilesInWorker("[Na]", () => undefined, { standardOnly: true, radicals: "verified" })).rejects.toThrow(
+          'SMILES "[Na]" contains a radical on atom 1, which ChemDraft accepts only from a verified RDKit depiction, and RDKit failed: forced RDKit depiction failure');
+        for (const smiles of ["[Cu+]", "[Cu]", "[Cu+2]"]) {
+          const drawn = await depictSmilesInWorker(smiles, () => undefined, { standardOnly: true, radicals: "verified" });
+          expect(drawn).toMatchObject({ engine: "ocl" });
+          expect(drawn.depiction.atoms[0]!.markRadicals).toBeUndefined();
+        }
       } finally {
         depict.mockRestore();
       }
     });
   });
 
-  describe("radicals RDKit's molblock omits (atoms with no default valence)", () => {
+  describe("radicals RDKit's molblock omits (main-group atoms with no default valence left)", () => {
     it.each([
-      { smiles: "[Cu]", element: "Cu", charge: 0, electrons: 1, overlap: false },
       { smiles: "[Ga+]", element: "Ga", charge: 1, electrons: 2, overlap: false },
-      // The default spot beside Cu falls on its own label's "2+": that text is the dot's own atom's, so nothing warns.
-      { smiles: "[Cu+2]", element: "Cu", charge: 2, electrons: 1, overlap: false },
-      { smiles: "[Na]", element: "Na", charge: 0, electrons: 1, overlap: false }
-    ])("draws $smiles with $electrons dot(s) on the metal and keeps them in every export", async ({ smiles, element, charge, electrons, overlap }) => {
+      { smiles: "[Na]", element: "Na", charge: 0, electrons: 1, overlap: false },
+      { smiles: "[Cl]", element: "Cl", charge: 0, electrons: 1, overlap: false },
+      { smiles: "[O]", element: "O", charge: 0, electrons: 2, overlap: false }
+    ])("draws $smiles with $electrons dot(s) on the atom and keeps them in every export", async ({ smiles, element, charge, electrons, overlap }) => {
       const built = await buildSmilesDocument(smiles);
       const page = built.document.pages[0]!;
       expect(built.molecule.atoms.map(atom => [atom.element, atom.formalCharge, atom.markRadicals])).toEqual([[element, charge, electrons]]);
@@ -441,13 +453,13 @@ describe("CLI verified radical SMILES", () => {
       expect(await readAtomStates((await readFile(out, "utf8")).split("> <")[0]!)).toMatchObject([{ radicals: electrons }]);
     });
 
-    it.each([["[Cu+2]", 0], ["[NH3+]", 0], ["[Fe+3]", 0]] as const)("does not warn about %s's own label and charge text", async (smiles, atomIndex) => {
+    it.each([["[NH3+]", 0], ["[Na]", 0], ["CC1(C)CCCC(C)(C)N1[O]", 10]] as const)("places %s's dot beside its own label, unwarned", async (smiles, atomIndex) => {
       const built = await buildSmilesDocument(smiles);
       const [dot, ...rest] = radicalDots(built.document.pages[0]!);
       expect(rest).toEqual([]);
       const atom = built.molecule.atoms[atomIndex]!;
       expect(dot!.anchor.atomId).toBe(atom.id);
-      expectFrame(dot!, defaultDotFrame(built.molecule, atom.id));
+      expectBesideLabel(dot!, built.molecule, atom.id);
       expect(radicalDotOverlapsAtomText(dot!, [built.molecule], { moleculeId: built.molecule.id, atomId: atom.id })).toBe(false);
       expect(built.warnings).toEqual([]);
     });
@@ -455,6 +467,16 @@ describe("CLI verified radical SMILES", () => {
     it.each([
       { smiles: "[Fe]", atoms: [["Fe", 0]] },
       { smiles: "[Cu+]", atoms: [["Cu", 1]] },
+      // d- and f-block metals are never radicals for drawing purposes (owner ruling, 2026-12-11).
+      { smiles: "[Cu]", atoms: [["Cu", 0]] },
+      { smiles: "[Cu+2]", atoms: [["Cu", 2]] },
+      { smiles: "[Fe+3]", atoms: [["Fe", 3]] },
+      { smiles: "[Co+2]", atoms: [["Co", 2]] },
+      { smiles: "[Mn+2]", atoms: [["Mn", 2]] },
+      { smiles: "[Cr+3]", atoms: [["Cr", 3]] },
+      { smiles: "[Gd+3]", atoms: [["Gd", 3]] },
+      { smiles: "[Cu+2].[O-]S(=O)(=O)[O-]", atoms: [["Cu", 2], ["O", -1], ["S", 0], ["O", 0], ["O", 0], ["O", -1]] },
+      { smiles: "[Fe+3].[Cl-].[Cl-].[Cl-]", atoms: [["Fe", 3], ["Cl", -1], ["Cl", -1], ["Cl", -1]] },
       { smiles: "[Na+]", atoms: [["Na", 1]] },
       { smiles: "Cl[Cu]Cl", atoms: [["Cl", 0], ["Cu", 0], ["Cl", 0]] }
     ])("leaves closed-shell $smiles unchanged", async ({ smiles, atoms }) => {
@@ -467,7 +489,13 @@ describe("CLI verified radical SMILES", () => {
       expect(await canonicalSmiles(built.identityMolfile, "drawn")).toBe(await canonicalSmiles(smiles, "input"));
     });
 
-    it.each(["[Cu]", "[Ga+]"])("refuses %s in the stereo command", async smiles => {
+    it.each(["[Cu]", "[Cu+2]", "[Gd+3]"])("accepts the d/f-block metal %s in the stereo command", async smiles => {
+      const io = collectIo();
+      expect(await runStereoCommand(["--smiles", smiles], io)).toBe(0);
+      expect(JSON.parse(io.lines[0]!)).toMatchObject({ ok: true, smiles });
+    });
+
+    it.each(["[Na]", "[Ga+]"])("refuses %s in the stereo command", async smiles => {
       const io = collectIo();
       expect(await runStereoCommand(["--smiles", smiles], io)).toBe(1);
       expect(JSON.parse(io.lines[0]!)).toMatchObject({ ok: false, error: expect.stringMatching(/^Atom 1 carries \d radical electrons?; this command does not accept radicals\.$/) });
@@ -521,10 +549,22 @@ describe("CLI verified radical SMILES", () => {
     expect(built.warnings).toEqual([]);
   });
 
+  it.each([["SF5", "F[S](F)(F)(F)F", 1], ["P(OH)4", "O[P](O)(O)O", 1]])(
+    "places the %s radical dot beside its own label, nearer it than any other atom, unwarned", async (_name, smiles, atomIndex) => {
+      const built = await buildSmilesDocument(smiles);
+      const page = built.document.pages[0]!;
+      const [dot, ...rest] = radicalDots(page);
+      expect(rest).toEqual([]);
+      verifyRadicalMarks(built.molecule, page.objects);
+      const atom = built.molecule.atoms[atomIndex]!;
+      expect(dot!.anchor.atomId).toBe(atom.id);
+      expectBesideLabel(dot!, built.molecule, atom.id);
+      expect(radicalDotOverlapsAtomText(dot!, [built.molecule], { moleculeId: built.molecule.id, atomId: atom.id })).toBe(false);
+      expect(built.warnings).toEqual([]);
+    });
+
   it.each([
-    // The dot is 9-10 px from a neighbour's F or O label and 28 px from its own atom.
-    ["SF5", "F[S](F)(F)(F)F", 1],
-    ["P(OH)4", "O[P](O)(O)O", 1],
+    // An unlabelled carbon's dot takes the open slot a charge would: 9-10 px from a neighbour's F label, 28 px from its own atom.
     ["(CF3)3C", "FC(F)(F)[C](C(F)(F)F)C(F)(F)F", 4]
   ])("keeps the %s radical dot at its default spot and warns that it lies nearer another atom", async (_name, smiles, atomIndex) => {
     const built = await buildSmilesDocument(smiles);

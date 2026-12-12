@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as ocl from "@chemdraft/ocl-adapter";
-import { generateSmiles2DMolfile } from "@chemdraft/rdkit-adapter";
+import { ensureRdkit, generateSmiles2DMolfile } from "@chemdraft/rdkit-adapter";
 import { smilesListCandidates } from "@chemdraft/clipboard-adapter";
 import { SmilesListPasteError, depictSmilesForPaste, depictSmilesListForPaste, unspecifiedDoubleBondNotice } from "./smilesListPaste";
 import { depictInWorker } from "./depiction2d/depict";
@@ -14,12 +14,23 @@ import { templateMoleculeForSmiles } from "./structureTemplateInsertion";
 vi.mock("./structureTemplateInsertion", () => ({ templateMoleculeForSmiles: vi.fn().mockResolvedValue(undefined) }));
 vi.mock("./depiction2d/client", () => ({ depictSmilesOffThread: vi.fn() }));
 vi.mock("./rdkitWasmLoader", () => ({ registerRdkitWasmLoader: vi.fn() }));
-vi.mock("@chemdraft/rdkit-adapter", () => ({ generateSmiles2DMolfile: vi.fn() }));
+vi.mock("@chemdraft/rdkit-adapter", () => ({ ensureRdkit: vi.fn(), generateSmiles2DMolfile: vi.fn() }));
+
+/**
+ * RDKit reads every input as closed-shell, but its layout still fails: the OpenChemLib fallback may then
+ * draw bracket atoms, which without RDKit's reading it refuses (it cannot check them for radicals).
+ */
+function rdkitReadsClosedShell(): void {
+  vi.mocked(ensureRdkit).mockResolvedValue({ get_mol: () => ({
+    get_json: () => JSON.stringify({ molecules: [{ atoms: [] }] }), delete: () => undefined
+  }) } as unknown as Awaited<ReturnType<typeof ensureRdkit>>);
+}
 
 beforeAll(async () => { await ocl.ensureOclResources(); });
 beforeEach(() => {
   vi.mocked(templateMoleculeForSmiles).mockReset().mockResolvedValue(undefined);
   vi.mocked(generateSmiles2DMolfile).mockReset().mockRejectedValue(new Error("WASM unavailable"));
+  vi.mocked(ensureRdkit).mockReset().mockRejectedValue(new Error("WASM unavailable"));
   vi.mocked(registerRdkitWasmLoader).mockClear();
   vi.mocked(depictSmilesOffThread).mockReset().mockImplementation((smiles) => depictInWorker(smiles, (input, options) => {
     registerRdkitWasmLoader();
@@ -72,6 +83,7 @@ describe("depictSmilesForPaste", () => {
     fallback.bonds[1].order = "unknown";
     vi.spyOn(ocl, "depictSmiles2D").mockReturnValue(fallback);
     vi.spyOn(ocl, "perceiveStereoCentersFromMolfile").mockImplementation(() => { throw new Error("Overflow"); });
+    rdkitReadsClosedShell();
     const result = await depictSmilesForPaste("C[C@H](F)Cl");
     expect(result?.depiction.atoms).toEqual(fallback.atoms.map(({ element, x, y, charge }) => ({ element, x, y, charge })));
     expect(result?.depiction.bonds).toEqual(fallback.bonds.map(({ from, to, order, wedge }) => ({ from, to, order, wedge })));
@@ -254,6 +266,7 @@ describe("depictSmilesListForPaste", () => {
   });
   it("records each refused ring and continues with later valid entries", async () => {
     const text = "CCO\nn1cccc1\nc1cccc1\n[nH]1cccc1\nc1ccccc1\nCCN";
+    rdkitReadsClosedShell();
     const result = await depictSmilesListForPaste(text, smilesListCandidates(text));
     expect(result?.entries.map((entry) => entry.smiles)).toEqual(["CCO", "[nH]1cccc1", "c1ccccc1", "CCN"]);
     expect(result?.failures).toEqual(["n1cccc1", "c1cccc1"].map((smiles) => ({
@@ -264,6 +277,7 @@ describe("depictSmilesListForPaste", () => {
 
   it("records an invented-hydrogen refusal per item and keeps the valid entries", async () => {
     const text = "CCO\nO=[N]=O\nn1cccc1\n[NH4+]\nCCN";
+    rdkitReadsClosedShell();
     const result = await depictSmilesListForPaste(text, smilesListCandidates(text));
     expect(result?.entries.map((entry) => entry.smiles)).toEqual(["CCO", "[NH4+]", "CCN"]);
     expect(result?.failures).toEqual([

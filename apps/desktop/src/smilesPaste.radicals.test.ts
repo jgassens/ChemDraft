@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createEmptyDocument, type ElectronMarkObject, type MoleculeObject } from "@chemdraft/chem-core";
 import { smilesListCandidates } from "@chemdraft/clipboard-adapter";
-import { inspectHydrogenNormalizedIdentity, type InspectChemicalIdentity } from "@chemdraft/document-workflow-core";
+import { inspectHydrogenNormalizedIdentity, radicalDotOverlapWarnings, type InspectChemicalIdentity } from "@chemdraft/document-workflow-core";
+import { transformPointForObject } from "@chemdraft/layout-engine";
 import { ensureRdkit, generateSmiles2DMolfile, resetRdkitForTesting } from "../../../packages/rdkit-adapter/src/conformer";
 import { installRealRdkitModuleLoader } from "../../../packages/rdkit-adapter/src/testing";
 import { depictInWorker, type DepictInWorkerOptions, type PasteDepiction } from "./depiction2d/depict";
@@ -12,6 +13,9 @@ import { depictSmilesListForPaste } from "./smilesListPaste";
 const point = { x: 200, y: 200 };
 const TEMPO = "CC1(C)CCCC(C)(C)N1[O]";
 const SF5 = "F[S](F)(F)(F)F";
+/** d- and f-block metal atoms and ions: never radicals for drawing purposes (owner ruling, 2026-12-11). */
+const METALS = ["[Cu]", "[Cu+2]", "[Fe+3]", "[Co+2]", "[Mn+2]", "[Cr+3]", "[Gd+3]",
+  "[Cu+2].[O-]S(=O)(=O)[O-]", "[Fe+3].[Cl-].[Cl-].[Cl-]"];
 const inspect: InspectChemicalIdentity = async (_format, value, stereoReference) =>
   inspectHydrogenNormalizedIdentity(await ensureRdkit(), value, stereoReference);
 
@@ -92,12 +96,49 @@ describe("single SMILES paste with verified radicals", () => {
     for (const warning of pastedRadicalWarnings(document)) expect(warning).toMatch(/radical/i);
   }, 30_000);
 
-  it("refuses [Cu] by name: RDKit's molblock omits its radical, so it is never pasted closed-shell", async () => {
-    const error = await refusal(verified("[Cu]"));
-    expect(error.message).toBe('SMILES "[Cu]": atom 1 (Cu) carries 1 radical electron, but the drawing would carry 0; ' +
-      "ChemDraft refuses rather than change the radical.");
-    expect((error as { radicalRepresentationRefusal?: boolean }).radicalRepresentationRefusal).toBe(true);
-    await expect(verified("[Ga+]")).rejects.toThrow('SMILES "[Ga+]": atom 1 (Ga) carries 2 radical electrons');
+  it.each(METALS)("pastes the d/f-block metal %s exactly as without radicals: no dot, no refusal, no warning", async smiles => {
+    const { depiction, warnings } = await verified(smiles);
+    expect(depiction).toEqual((await depict(smiles)).depiction);
+    expect(warnings).toBeUndefined();
+    expect(depiction.atoms.every(atom => atom.markRadicals === undefined)).toBe(true);
+    const document = await singlePaste(smiles);
+    expect(radicalDots(document)).toEqual([]);
+    expect(pastedRadicalWarnings(document)).toEqual([]);
+    expect(pastedMolecule(document).atoms.every(atom => atom.markRadicals === undefined)).toBe(true);
+  }, 30_000);
+
+  it.each([
+    ["[Cl]", [["Cl", 1]]], ["[Br]", [["Br", 1]]], ["[O]", [["O", 2]]], ["[Cl].[CH3]", [["Cl", 1], ["C", 1]]],
+    ["[Na]", [["Na", 1]]], ["[Ga+]", [["Ga", 2]]]
+  ] as const)("pastes the main-group bare-atom radical %s with its dots, read from RDKit's atoms, not the molblock", async (smiles, radicals) => {
+    const document = await singlePaste(smiles);
+    const molecule = pastedMolecule(document);
+    expect(molecule.atoms.map(atom => [atom.element, atom.markRadicals])).toEqual(radicals);
+    expect(radicalDots(document)).toHaveLength(radicals.reduce((sum, [, count]) => sum + count, 0));
+  }, 30_000);
+
+  it("numbers atoms as they appear in the quoted SMILES when explicit [H] atoms are folded away", async () => {
+    // [H][C] folds to [CH] before layout; the refusal still names the carbon as atom 2 of the text pasted.
+    await expect(verified("[H][C]")).rejects.toThrow('SMILES "[H][C]": Atom 2 carries 3 radical electrons');
+    await expect(depict("[H]OC[CH2]")).rejects.toThrow('atom 4 (C) of "[H]OC[CH2]" carries 1 radical electron');
+  }, 30_000);
+
+  it("places TEMPO's dot beside its oxygen at the mark distance, nearer it than any other atom, with no overlap warning", async () => {
+    const document = await singlePaste(TEMPO);
+    const molecule = pastedMolecule(document);
+    const [dot] = radicalDots(document);
+    const centre = { x: dot!.x + dot!.width / 2, y: dot!.y + dot!.height / 2 };
+    const at = (atom: typeof molecule.atoms[number]) => { const point = transformPointForObject(molecule, atom);
+      return Math.hypot(point.x - centre.x, point.y - centre.y); };
+    const oxygen = molecule.atoms.find(atom => atom.element === "O")!;
+    const bondLength = Number(molecule.style.bondLengthPx);
+    // Just outside the O label (about 13 px), never out at the next bond position (a full bond length).
+    expect(at(oxygen)).toBeGreaterThan(10);
+    expect(at(oxygen)).toBeLessThan(16);
+    expect(at(oxygen)).toBeLessThan(bondLength * 0.75);
+    for (const other of molecule.atoms.filter(atom => atom !== oxygen)) expect(at(other)).toBeGreaterThan(at(oxygen) * 1.5);
+    expect(pastedRadicalWarnings(document)).toEqual([]);
+    expect(radicalDotOverlapWarnings(document.pages[0]!.objects, molecule)).toEqual([]);
   }, 30_000);
 
   it("refuses [HH] rather than draw H2 as H•", async () => {
@@ -120,19 +161,33 @@ describe("radicals outside single SMILES paste refuse in plain words", () => {
       "1 radical electron. ChemDraft refuses rather than draw it without its radical.");
     expect((error as { smilesChemistryRefusal?: boolean }).smilesChemistryRefusal).toBe(true);
     await expect(depict(TEMPO)).rejects.toThrow(`atom 11 (O) of "${TEMPO}" carries 1 radical electron`);
-    await expect(depict("[Cu]")).rejects.toThrow('Radicals can be pasted only as a single SMILES, on its own; atom 1 (Cu)');
+    await expect(depict("[Cl]")).rejects.toThrow('Radicals can be pasted only as a single SMILES, on its own; atom 1 (Cl)');
     await expect(depict("[H]")).rejects.toThrow("Radicals can be pasted only as a single SMILES");
   }, 30_000);
 
-  it("refuses in the OpenChemLib fallback, which cannot verify radicals", async () => {
-    for (const options of [{}, { radicals: "verified" as const }]) {
-      const error = await refusal(depict("[CH3]", { ...options, rdkitLoadFailure: "test" }));
-      expect(error.message).toMatch(/^The OpenChemLib fallback cannot verify radicals, and "\[CH3\]" contains one/);
-      expect((error as { smilesChemistryRefusal?: boolean }).smilesChemistryRefusal).toBe(true);
-    }
-    // Closed-shell input still uses the fallback.
-    expect((await depict("CCO", { rdkitLoadFailure: "test", radicals: "verified" })).depiction.atoms).toHaveLength(3);
-  }, 30_000);
+  describe("with RDKit unavailable (the OpenChemLib fallback)", () => {
+    const unavailable = { rdkitLoadFailure: "forced unavailable" } as const;
+    it.each([[TEMPO, 'atom 11 (O), the bracket "[O]" at character 19'], ["[CH3]", 'atom 1 (C), the bracket "[CH3]" at character 1'],
+      ["[Cl]", 'atom 1 (Cl), the bracket "[Cl]" at character 1']])(
+      "refuses the main-group radical %s by name, with or without the opt-in, never dropping it", async (smiles, feature) => {
+        for (const options of [{}, { radicals: "verified" as const }]) {
+          const error = await refusal(depict(smiles, { ...options, ...unavailable }));
+          expect(error.message).toBe(`SMILES "${smiles}": RDKit did not read it (RDKit failed to load: forced unavailable), so ChemDraft ` +
+            `cannot check ${feature} for radicals and refuses rather than paste it with the OpenChemLib fallback, which cannot read radicals reliably.`);
+          expect(error).toMatchObject({ smilesChemistryRefusal: true, radicalRepresentationRefusal: true });
+        }
+      }, 30_000);
+
+    it("pastes [Cu+2] closed-shell, as the ruling says, and still pastes closed-shell organic text", async () => {
+      for (const options of [{}, { radicals: "verified" as const }]) {
+        const copper = await depict("[Cu+2]", { ...options, ...unavailable });
+        expect(copper.depiction.atoms).toMatchObject([{ element: "Cu", charge: 2 }]);
+        expect(copper.depiction.atoms[0]!.markRadicals).toBeUndefined();
+        expect(copper.warnings).toEqual(["RDKit failed to load: forced unavailable; used OpenChemLib fallback."]);
+        expect((await depict("CCO", { ...options, ...unavailable })).depiction.atoms).toHaveLength(3);
+      }
+    }, 30_000);
+  });
 
   it("refuses a radical SMILES in list paste, item by item, with the plain wording", async () => {
     const text = `CCO\nCCN\n${TEMPO}`;
@@ -140,6 +195,23 @@ describe("radicals outside single SMILES paste refuse in plain words", () => {
     expect(result?.entries.map(entry => entry.smiles)).toEqual(["CCO", "CCN"]);
     expect(result?.failures).toEqual([{ input: TEMPO, error: expect.stringMatching(
       /^Radicals can be pasted only as a single SMILES, on its own; atom 11 \(O\)/) as unknown as string }]);
+  }, 60_000);
+
+  it("counts a refused radical line as SMILES, so the list is detected and only that line is refused", async () => {
+    const text = "CCO\n[CH3]";
+    const result = await depictSmilesListForPaste(text, smilesListCandidates(text));
+    expect(result?.entries.map(entry => entry.smiles)).toEqual(["CCO"]);
+    expect(result?.failures).toEqual([{ input: "[CH3]", error: 'Radicals can be pasted only as a single SMILES, on its own; atom 1 (C) of ' +
+      '"[CH3]" carries 1 radical electron. ChemDraft refuses rather than draw it without its radical.' }]);
+    expect(result?.skipped).toBe(0);
+  }, 60_000);
+
+  it("pastes d/f-block metal lines in a list as before, with no dot and no refusal", async () => {
+    const text = METALS.join("\n");
+    const result = await depictSmilesListForPaste(text, smilesListCandidates(text));
+    expect(result?.failures).toEqual([]);
+    expect(result?.entries.map(entry => entry.smiles)).toEqual(METALS);
+    expect(result?.entries.every(entry => entry.depiction.atoms.every(atom => atom.markRadicals === undefined))).toBe(true);
   }, 60_000);
 
   it("keeps grid paste closed-shell: SMILES_PASTE_OPTIONS is unchanged and the grid never admits a radical depiction", async () => {

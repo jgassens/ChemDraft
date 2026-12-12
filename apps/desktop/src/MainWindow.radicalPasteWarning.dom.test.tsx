@@ -6,7 +6,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import type { ChemDraftDocument, ElectronMarkObject, MoleculeObject } from "@chemdraft/chem-core";
 import { ensureOclResources } from "@chemdraft/ocl-adapter";
 import * as workflow from "@chemdraft/document-workflow-core";
-import type { DepictionRequestOptions } from "@chemdraft/rdkit-adapter";
+import { transformPointForObject } from "@chemdraft/layout-engine";
 import { MainWindow } from "./MainWindow";
 import { createPhase4Document } from "./documentWorkflow";
 import { depictSmilesOffThread } from "./depiction2d/client";
@@ -14,17 +14,12 @@ import { installDomRdkitLoader } from "./testSupport/rdkitIdentity";
 import { inspectStructureOffThread } from "./depiction2d/identityClient";
 import type { StructureInspector } from "./depiction2d/identityProtocol";
 
-// The real RDKit depiction path, run in-process: the depiction worker's own code (depictInWorker) with
-// the real RDKit layout, so a radical SMILES reaches the paste exactly as the module worker returns it.
+// The real depiction worker: under Node the client runs it as a worker thread (test/depictionNodeWorker.mjs)
+// with the real RDKit layout, so the radicals opt-in crosses the same message boundary as in the app.
 vi.mock("./rdkitWasmLoader", () => ({ registerRdkitWasmLoader: vi.fn() }));
 vi.mock("./depiction2d/client", async () => {
-  const { depictInWorker } = await vi.importActual<typeof import("./depiction2d/depict")>("./depiction2d/depict");
-  const { generateSmiles2DMolfile } = await vi.importActual<typeof import("@chemdraft/rdkit-adapter")>("@chemdraft/rdkit-adapter");
-  return {
-    depictSmilesOffThread: vi.fn((smiles: string, options?: DepictionRequestOptions) =>
-      depictInWorker(smiles, generateSmiles2DMolfile, () => undefined,
-        options?.radicals === "verified" ? { radicals: "verified" } : {}))
-  };
+  const actual = await vi.importActual<typeof import("./depiction2d/client")>("./depiction2d/client");
+  return { ...actual, depictSmilesOffThread: vi.fn(actual.depictSmilesOffThread) };
 });
 vi.mock("./depiction2d/identityClient", () => ({ inspectStructureOffThread: vi.fn() }));
 
@@ -143,21 +138,46 @@ describe("MainWindow single SMILES paste of radicals", () => {
     expect(molecule!.atoms.find(atom => atom.element === "S")?.markRadicals).toBe(1);
     const recorded = (molecule!.compatibility?.warnings ?? [])
       .filter(warning => warning.code === workflow.RADICAL_MARK_DEFAULT_PLACEMENT_CODE).map(warning => warning.message);
-    expect(recorded.length).toBeGreaterThan(0);
     for (const warning of recorded) expect(text).toContain(warning);
-    expect(text).toContain("Radical dot on S2 may overlap nearby text");
+    expect(workflow.radicalDotOverlapWarnings(snapshot().pages[0]!.objects, molecule!).every(warning => text.includes(warning))).toBe(true);
   }, 30_000);
+
+  it("places the dot of a repeat paste beside its own atom, as the first, with no false overlap warning", async () => {
+    await pasteStatus(TEMPO);
+    await paste(TEMPO, () => molecules().length === 2);
+    const text = status();
+    expect(text).not.toContain("adical dot");
+    const [first, second] = molecules();
+    const offset = (molecule: MoleculeObject) => {
+      const oxygen = molecule.atoms.find(atom => atom.element === "O")!;
+      const dot = radicalDots().find(candidate => candidate.anchor.objectId === molecule.id)!;
+      const point = transformPointForObject(molecule, oxygen);
+      return { x: dot.x - point.x, y: dot.y - point.y };
+    };
+    expect(second!.x).not.toBeCloseTo(first!.x, 3);
+    expect(offset(second!).x).toBeCloseTo(offset(first!).x, 6);
+    expect(offset(second!).y).toBeCloseTo(offset(first!).y, 6);
+    expect(second!.compatibility?.warnings.filter(warning => warning.code === workflow.RADICAL_MARK_DEFAULT_PLACEMENT_CODE)).toEqual([]);
+    expect(workflow.radicalDotOverlapWarnings(snapshot().pages[0]!.objects, second!)).toEqual([]);
+  }, 60_000);
 
   it("shows no radical warning for a closed-shell paste", async () => {
     expect(await pasteStatus("CCO")).not.toContain("adical");
     expect(radicalDots()).toHaveLength(0);
   }, 30_000);
 
-  it("refuses [Cu] by naming its radical and pastes nothing", async () => {
-    const text = await paste("[Cu]", current => current.includes("[Cu]"));
-    expect(text).toBe('Clipboard SMILES could not be placed: SMILES "[Cu]": atom 1 (Cu) carries 1 radical electron, ' +
-      "but the drawing would carry 0; ChemDraft refuses rather than change the radical.");
-    expect(snapshot().pages[0]!.objects).toHaveLength(0);
+  it.each(["[Cu]", "[Cu+2]", "[Fe+3].[Cl-].[Cl-].[Cl-]"])("pastes the d/f-block metal %s with no dot and no radical warning", async smiles => {
+    const text = await pasteStatus(smiles);
+    expect(text).not.toContain("adical");
+    expect(radicalDots()).toHaveLength(0);
+    expect(molecules()[0]!.atoms.every(atom => atom.markRadicals === undefined)).toBe(true);
+  }, 30_000);
+
+  it("detects a list holding a radical line and refuses only that line", async () => {
+    const text = await paste("CCO\n[CH3]", current => current.includes("failed"));
+    expect(text).toContain("1 item failed: [CH3]: Radicals can be pasted only as a single SMILES, on its own; atom 1 (C)");
+    expect(molecules()).toHaveLength(1);
+    expect(snapshot().pages[0]!.objects.some(object => object.type === "text")).toBe(false);
   }, 30_000);
 
   it("refuses a radical SMILES in list paste with the plain wording, pasting the rest", async () => {

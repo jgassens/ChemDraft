@@ -46,6 +46,7 @@ import {
   assertEngineAtomStates,
   assertMolfileHasKnownBondOrders,
   compareRadicalAtomCounts,
+  drawnRadicalCount,
   expandNativeMoleculeLabelGroups,
   isRadicalRepresentationRefusal,
   molfileDescribesRadical,
@@ -184,10 +185,13 @@ interface RdkitCountJson {
   molecules?: Array<{ atoms?: Array<{ z?: number; nRad?: number; isotope?: number; impHs?: number }> }>;
 }
 
-/** Check the input graph before an MDL intermediate can collapse radical labels. */
+/**
+ * Check the input graph before an MDL intermediate can collapse radical labels. A d- or f-block metal
+ * is never a radical for drawing purposes (`drawnRadicalCount`), so [Cu] and [Cu+2] are accepted.
+ */
 function rejectUnsupportedInputAtomLabels(parsed: RdkitCountJson): void {
   for (const [index, atom] of (parsed.molecules?.[0]?.atoms ?? []).entries()) {
-    const radicals = atom.nRad ?? parsed.defaults?.atom?.nRad ?? 0;
+    const radicals = drawnRadicalCount(atom.z ?? parsed.defaults?.atom?.z ?? 6, atom.nRad ?? parsed.defaults?.atom?.nRad ?? 0);
     const isotope = atom.isotope ?? parsed.defaults?.atom?.isotope ?? 0;
     const properties = [
       ...(radicals > 0 ? [`${radicals} radical electron${radicals === 1 ? "" : "s"}`] : []),
@@ -249,7 +253,10 @@ interface EngineRadicalAtom {
   hydrogens: number;
 }
 
-/** RDKit's atomic number and radical electron count for each atom of a SMILES or molfile, or undefined. */
+/**
+ * RDKit's atomic number and drawn radical electron count for each atom of a SMILES or molfile, or
+ * undefined. A d- or f-block metal is read closed-shell (`drawnRadicalCount`): no dot, no refusal.
+ */
 async function engineRadicalAtoms(structure: string): Promise<EngineRadicalAtom[] | undefined> {
   installNodeEngines();
   const rdkit = await ensureRdkit();
@@ -261,7 +268,7 @@ async function engineRadicalAtoms(structure: string): Promise<EngineRadicalAtom[
     const defaults = parsed.defaults?.atom;
     return (parsed.molecules?.[0]?.atoms ?? []).map(atom => ({
       atomicNumber: atom.z ?? defaults?.z ?? 6,
-      radicals: atom.nRad ?? defaults?.nRad ?? 0,
+      radicals: drawnRadicalCount(atom.z ?? defaults?.z ?? 6, atom.nRad ?? defaults?.nRad ?? 0),
       hydrogens: atom.impHs ?? defaults?.impHs ?? 0
     }));
   } finally {
@@ -271,7 +278,7 @@ async function engineRadicalAtoms(structure: string): Promise<EngineRadicalAtom[
 
 /**
  * Carry each radical RDKit reads on the input onto the same depiction atom when the depiction lost it.
- * RDKit's molblock omits the radical of an atom with no default valence ([Cu], [Ga+]) although its
+ * RDKit's molblock omits the radical of an atom with no default valence ([Na], [Ga+], [Cl]) although its
  * SMILES graph counts one; without this the atom would be drawn closed-shell and identity would still
  * compare equal. Lone H, D and T are left to the core's own promotion. A lone one RDKit reads as
  * closed-shell with hydrogens of its own ([HH] is H2 written as one atom) is refused, saying why: the

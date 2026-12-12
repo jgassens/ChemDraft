@@ -1,7 +1,7 @@
 import { atomImpliedRadicalCount, atomicNumberForElementSymbol, elementSymbolForAtomicNumber, type MoleculeAtom, type MoleculeBond } from "@chemdraft/chem-core";
 import {
   compareRadicalAtomCounts, isRadicalRepresentationRefusal, molfileDescribesRadical, pastedStructureDepictionFromMolfile,
-  RadicalRepresentationError, radicalAtomStatesFromEngineJson, refuseUnrepresentableRadicals,
+  RadicalRepresentationError, radicalAtomCountsFromEngineGraph, refuseUnrepresentableRadicals, smilesTextNeedingRadicalReading,
   type PastedStructureDepiction, type RadicalAtomCount
 } from "@chemdraft/document-workflow-core";
 import type { Smiles2DOptions } from "@chemdraft/rdkit-adapter";
@@ -24,11 +24,13 @@ export type DepictInWorkerOptions = Pick<Smiles2DOptions, "standardOnly"> & Depi
 /**
  * A radical refused in plain words, naming its atom: without the single-paste opt-in (list and grid
  * paste), or when only the OpenChemLib fallback could draw the structure, which cannot verify radicals.
- * A chemistry refusal, so a list reports it against its own item.
+ * A chemistry refusal, so a list reports it against its own item, and a radical refusal, so the
+ * refused line still counts as SMILES when a list is detected.
  */
 export class SmilesPasteRadicalRefusalError extends Error {
   override readonly name = "SmilesPasteRadicalRefusalError";
   readonly smilesChemistryRefusal = true;
+  readonly radicalRepresentationRefusal = true;
 }
 
 function radicalElectrons(count: number): string {
@@ -36,10 +38,10 @@ function radicalElectrons(count: number): string {
 }
 
 /**
- * RDKit's per-atom atomic number and radical count for the SMILES it lays out, or undefined when it
- * cannot say (no parse, or a module without get_mol/get_json). Never fatal: without a reading nothing
- * is admitted unverified, because the callers refuse any radical the molfile describes and, with the
- * radicals opt-in, refuse bracket or CXSMILES text outright.
+ * RDKit's per-atom atomic number and drawn radical count for a SMILES (a d- or f-block metal is never a
+ * radical: `radicalAtomCountsFromEngineGraph`), or undefined when it cannot say (no parse, or a module
+ * without get_mol/get_json). Never fatal: without a reading nothing is admitted unverified, because the
+ * callers refuse any radical the molfile describes and refuse what only the reading can check.
  */
 async function inputRadicalAtoms(input: string): Promise<RadicalAtomCount[] | undefined> {
   try {
@@ -50,10 +52,7 @@ async function inputRadicalAtoms(input: string): Promise<RadicalAtomCount[] | un
     try {
       const json = molecule.get_json?.();
       if (!json) return undefined;
-      const graph = JSON.parse(json) as { defaults?: { atom?: { z?: number } }; molecules?: { atoms?: { z?: number }[] }[] };
-      const states = radicalAtomStatesFromEngineJson(json);
-      const atoms = graph.molecules?.[0]?.atoms ?? [];
-      return states.map((state, index) => ({ atomicNumber: atoms[index]?.z ?? graph.defaults?.atom?.z ?? 6, radicals: state.radicals }));
+      return radicalAtomCountsFromEngineGraph(JSON.parse(json) as Parameters<typeof radicalAtomCountsFromEngineGraph>[0]);
     } finally { molecule.delete(); }
   } catch {
     return undefined;
@@ -78,6 +77,23 @@ function depictionRadicalAtoms(depiction: PastedStructureDepiction): RadicalAtom
   }));
 }
 
+/**
+ * Carry each radical RDKit reads on the input onto the same depiction atom when the molfile lost it:
+ * RDKit's molblock writes no radical for an atom with no bonds and no default valence left ([Cl],
+ * [O], [Na], [Ga+]). Atoms are matched only when the depiction has the input's atoms in order and
+ * element; otherwise nothing is carried and the comparison that follows refuses the radical by name.
+ */
+function depictionWithInputRadicals(depiction: PastedStructureDepiction, input: readonly RadicalAtomCount[]): PastedStructureDepiction {
+  const atomicNumber = (element: string) => ["H", "D", "T"].includes(element) ? 1 : atomicNumberForElementSymbol(element);
+  if (input.length !== depiction.atoms.length || depiction.atoms.some((atom, index) => atomicNumber(atom.element) !== input[index]!.atomicNumber)) {
+    return depiction;
+  }
+  if (!depiction.atoms.some((atom, index) => input[index]!.radicals > (atom.markRadicals ?? 0) && atomicNumber(atom.element) !== 1)) return depiction;
+  // A lone H, D or T is left to `depictionRadicalAtoms`, which reads its implied electron from the graph.
+  return { ...depiction, atoms: depiction.atoms.map((atom, index) => input[index]!.radicals > (atom.markRadicals ?? 0) &&
+    atomicNumber(atom.element) !== 1 ? { ...atom, markRadicals: input[index]!.radicals } : atom) };
+}
+
 function plainInputRadicalRefusal(smiles: string, atoms: readonly RadicalAtomCount[], reason: string): void {
   const index = atoms.findIndex(atom => atom.radicals > 0);
   if (index === -1) return;
@@ -100,11 +116,15 @@ export async function depictInWorker(
 ): Promise<PasteDepiction> {
   const { radicals, ...layoutOptions } = options;
   const admitRadicals = radicals === "verified";
-  // RDKit's reading of the SMILES actually laid out; undefined until read, or when RDKit cannot say.
+  // RDKit's reading of the SMILES actually laid out (explicit H folded); undefined until read, or when
+  // RDKit cannot say. `quotedAtoms` reads the text as pasted, so a refusal numbers atoms as quoted.
+  let input = smiles;
   let inputAtoms: RadicalAtomCount[] | undefined;
-  // Text with no "[" and no "|" holds only organic-subset atoms, closed-shell by definition, so RDKit's
-  // input graph is read only when the text has either (as the CLI decides: firstFeatureNeedingRdkit).
-  const closedShellText = !/[[|]/.test(smiles);
+  let quotedAtoms: RadicalAtomCount[] | undefined;
+  // What only RDKit's reading can check for radicals: a main-group bracket atom or a CXSMILES "|".
+  // Organic-subset atoms are closed-shell by definition, and a d- or f-block metal is never a radical.
+  const unreadable = smilesTextNeedingRadicalReading(smiles);
+  const closedShellText = unreadable === undefined;
   const ocl = options.oclLoadFailure === undefined ? await import("@chemdraft/ocl-adapter") : undefined;
   const warnings = options.oclLoadFailure === undefined ? [] :
     [`OpenChemLib failed to load: ${options.oclLoadFailure}; stereo center counts are unavailable.`];
@@ -117,14 +137,16 @@ export async function depictInWorker(
       }
       return pastedStructureDepictionFromMolfile(molfile);
     }
-    const depiction = pastedStructureDepictionFromMolfile(molfile, { radicals: true });
+    const read = pastedStructureDepictionFromMolfile(molfile, { radicals: true });
+    // RDKit's per-atom reading, not the molblock's RAD lines, decides each atom's radicals.
+    const depiction = inputAtoms ? depictionWithInputRadicals(read, inputAtoms) : read;
     const drawn = depictionRadicalAtoms(depiction);
     if (inputAtoms) {
-      // RDKit's molblock omits the radical of an atom with no default valence ([Cu], [Ga+]): refused by name.
-      compareRadicalAtomCounts(smiles, inputAtoms, drawn, depiction.atoms.map(atom => atom.element));
+      // Atom by atom against RDKit's reading of the text laid out (quoted, so its atom numbers match).
+      compareRadicalAtomCounts(input, inputAtoms, drawn, depiction.atoms.map(atom => atom.element));
     } else if (!closedShellText) {
       // A radical RDKit's molblock omits ([Cu]) can only be caught against RDKit's reading of the input.
-      throw new RadicalRepresentationError(`SMILES "${smiles}": RDKit could not read its atoms to check them for radicals, ` +
+      throw new RadicalRepresentationError(`SMILES "${smiles}": RDKit could not read its atoms to check ${unreadable} for radicals, ` +
         "so ChemDraft refuses rather than risk drawing a radical atom without its radical.");
     } else if (drawn.some(atom => atom.radicals > 0)) {
       throw new RadicalRepresentationError(
@@ -148,7 +170,6 @@ export async function depictInWorker(
     // Open-E/Z perception parses with removeHs:false to keep its atom/bond correspondence.
     // Fold ordinary explicit H first, as the default SMILES depiction does. RDKit decides
     // which H can be folded and retains isotope-labelled H and specified stereochemistry.
-    let input = smiles;
     if (/\[H\b/.test(smiles)) {
       const { ensureRdkit } = await import("@chemdraft/rdkit-adapter");
       const molecule = (await ensureRdkit()).get_mol(smiles, JSON.stringify({ removeHs: true }));
@@ -158,10 +179,17 @@ export async function depictInWorker(
         input = normalized;
       } finally { molecule?.delete(); }
     }
-    if (!closedShellText) inputAtoms = await inputRadicalAtoms(input);
+    if (!closedShellText) {
+      inputAtoms = await inputRadicalAtoms(input);
+      quotedAtoms = input === smiles ? inputAtoms : await inputRadicalAtoms(smiles);
+    }
     if (inputAtoms) {
-      if (admitRadicals) refuseUnrepresentableRadicals(inputAtoms);
-      else plainInputRadicalRefusal(smiles, inputAtoms, NOT_SINGLE_PASTE);
+      const [quoted, atoms] = quotedAtoms ? [smiles, quotedAtoms] : [input, inputAtoms];
+      if (admitRadicals) {
+        try { refuseUnrepresentableRadicals(atoms); } catch (error) {
+          throw new RadicalRepresentationError(`SMILES "${quoted}": ${(error as Error).message}`);
+        }
+      } else plainInputRadicalRefusal(quoted, atoms, NOT_SINGLE_PASTE);
     }
     const rdkitResult = (molfile: string) => fromMolfile(molfile, depictionFromRdkitMolfile(molfile));
     return gatePasteDepiction(rdkitResult(await generateMolfile(input, {
@@ -177,7 +205,8 @@ export async function depictInWorker(
     if (!ocl) throw error;
     // The fallback cannot verify radicals; a radical RDKit read is refused before OpenChemLib reads it.
     if (inputAtoms) {
-      plainInputRadicalRefusal(smiles, inputAtoms, admitRadicals
+      const [quoted, atoms] = quotedAtoms ? [smiles, quotedAtoms] : [input, inputAtoms];
+      plainInputRadicalRefusal(quoted, atoms, admitRadicals
         ? `Radicals are pasted only from a verified RDKit depiction, and RDKit failed (${error instanceof Error ? error.message : String(error)})`
         : NOT_SINGLE_PASTE);
     }
@@ -191,6 +220,15 @@ export async function depictInWorker(
         Object.assign(error, { notSmiles: true });
       }
       throw error;
+    }
+    if (!inputAtoms && unreadable !== undefined) {
+      // Without RDKit's reading nothing can tell a main-group bracket radical ([CH3], [Cl], TEMPO's [O],
+      // [Na]) from a closed-shell atom: OpenChemLib reads some radicals closed-shell ([N], [CH], [Na]) and
+      // invents others, so the fallback never decides one. Refused by name rather than pasted without a
+      // radical it may carry; OpenChemLib's own refusals and parse failures above still come first.
+      throw new SmilesPasteRadicalRefusalError(`SMILES "${smiles}": RDKit did not read it ` +
+        `(${error instanceof Error ? error.message : String(error)}), so ChemDraft cannot check ${unreadable} for radicals ` +
+        "and refuses rather than paste it with the OpenChemLib fallback, which cannot read radicals reliably.");
     }
     if (molfileDescribesRadical(fallback.molfile)) {
       throw new SmilesPasteRadicalRefusalError(`The OpenChemLib fallback cannot verify radicals, and "${smiles}" contains one; ` +

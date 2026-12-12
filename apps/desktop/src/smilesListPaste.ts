@@ -64,6 +64,14 @@ function isSmilesChemistryRefusal(error: unknown): error is Error {
   return error instanceof Error && (error as { smilesChemistryRefusal?: unknown }).smilesChemistryRefusal === true;
 }
 
+/**
+ * A radical the worker refused (radicals are pasted only as a single SMILES, or one it cannot
+ * represent): the line is SMILES, so it counts toward detecting the list and is refused on its own.
+ */
+function isRadicalRefusal(error: unknown): error is Error {
+  return error instanceof Error && (error as { radicalRepresentationRefusal?: unknown }).radicalRepresentationRefusal === true;
+}
+
 export interface SmilesListPasteResult {
   entries: {
     smiles: string; depiction: PastedStructureDepiction; molecule?: MoleculeObject;
@@ -147,10 +155,12 @@ async function depictSmilesListCandidates(
   let parsedFirstTokenLines = 0;
   let openDoubleBonds = 0;
   let identityRefusals = 0;
+  let radicalRefusals = 0;
   for (const [index, candidate] of candidates.entries()) {
     signal?.throwIfAborted();
     let parsed: Awaited<ReturnType<typeof depictSmilesForPaste>> = undefined;
     let identityRefused = false;
+    let radicalRefused = false;
     // Atom maps have no native field yet: each token is drawn, verified and stored without them.
     const { smiles: token, removed: removedAtomMaps } = stripSmilesAtomMaps(candidate.token);
     const stripped = token !== candidate.token;
@@ -170,6 +180,9 @@ async function depictSmilesListCandidates(
           : error.message.replace(/^SMILES paste refused:\s*/, "")).replace(/\s+/g, " ").trim();
         identityRefusalReasons.set(`${candidate.line}:${candidate.column}`,
           detail.length > 160 ? `${detail.slice(0, 159)}…` : detail);
+      } else if (isRadicalRefusal(error)) {
+        radicalRefused = true;
+        radicalRefusals += 1;
       } else if (!isSmilesChemistryRefusal(error) && !(error instanceof EmptySmilesDepictionError)) throw error;
       failures.push({ input: candidate.token, error: error.message });
       handledTokens.add(`${candidate.line}:${candidate.column}`);
@@ -192,7 +205,7 @@ async function depictSmilesListCandidates(
       warnings.push(...(parsed.warnings ?? []).filter(warning => warning !== unspecifiedDoubleBondNotice(count))
         .map((warning) => `${candidate.token}: ${warning}`));
     }
-    if ((parsed || identityRefused) && candidate.column === firstTokenColumns.get(candidate.line)) {
+    if ((parsed || identityRefused || radicalRefused) && candidate.column === firstTokenColumns.get(candidate.line)) {
       parsedFirstTokenLines += 1;
     }
     if (candidates.length > 20 && (index + 1) % 10 === 0) {
@@ -202,9 +215,9 @@ async function depictSmilesListCandidates(
     }
   }
   const lineCount = text.split(/\r\n|\r|\n/).filter((line) => line.trim().length > 0).length;
-  // Unsupported stereo counts as a structure when deciding whether this is a list or prose.
+  // Unsupported stereo and a refused radical count as structures when deciding whether this is a list or prose.
   if (smilesListDecision({
-    candidates: tokens.length, parsed: entries.length + identityRefusals, lineCount, parsedFirstTokenLines
+    candidates: tokens.length, parsed: entries.length + identityRefusals + radicalRefusals, lineCount, parsedFirstTokenLines
   })) {
     if (openDoubleBonds) warnings.push(unspecifiedDoubleBondNotice(openDoubleBonds));
     const skippedItems = tokens.filter(token => !handledTokens.has(`${token.line}:${token.column}`)
