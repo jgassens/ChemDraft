@@ -24,10 +24,15 @@ on:
       - scripts/check-engine3d-streaming.mjs
       - scripts/check-engine3d-relax-energy.mjs
       - scripts/check-engine3d-sidecar.mjs
+      - scripts/audit-avogadro3d-module.mjs
       - scripts/engine3d-conformance.mjs
       - scripts/engine3d-conformance-lib.mjs
       - scripts/fixtures/engine3d-conformance/**
       - packages/avogadro3d-adapter/vendor/cmake/**
+      - packages/avogadro3d-adapter/vendor/avogadro3d.js
+      - packages/avogadro3d-adapter/vendor/avogadro3d.wasm
+      - packages/avogadro3d-adapter/vendor/link-map.txt
+      - packages/avogadro3d-adapter/vendor/licenses/**
       - packages/avogadro3d-adapter/src/pins.ts
       - packages/rdkit-adapter/vendor/RDKit_minimal.wasm
       - packages/isospec-adapter/vendor/IsoSpec.wasm
@@ -39,10 +44,15 @@ on:
       - scripts/check-engine3d-streaming.mjs
       - scripts/check-engine3d-relax-energy.mjs
       - scripts/check-engine3d-sidecar.mjs
+      - scripts/audit-avogadro3d-module.mjs
       - scripts/engine3d-conformance.mjs
       - scripts/engine3d-conformance-lib.mjs
       - scripts/fixtures/engine3d-conformance/**
       - packages/avogadro3d-adapter/vendor/cmake/**
+      - packages/avogadro3d-adapter/vendor/avogadro3d.js
+      - packages/avogadro3d-adapter/vendor/avogadro3d.wasm
+      - packages/avogadro3d-adapter/vendor/link-map.txt
+      - packages/avogadro3d-adapter/vendor/licenses/**
       - packages/avogadro3d-adapter/src/pins.ts
       - packages/rdkit-adapter/vendor/RDKit_minimal.wasm
       - packages/isospec-adapter/vendor/IsoSpec.wasm
@@ -443,6 +453,7 @@ jobs:
             grep -E '(\.o|\.obj|\.a|\.a\([^)]*\))$' _wasm/build-module.log | grep -v '^\[' || true
             echo 'glue: avogadro3d.js (Emscripten JavaScript loader for avogadro3d.wasm, initAvogadro3dModule)'
           } > "$out/link-map.txt"
+          (cd "$out" && sha256sum link-map.txt > link-map.txt.sha256)
           [ "$(wc -l < "$out/link-map.txt")" -gt 1 ] || echo '::warning::link-map.txt has no --trace lines.'
           python3 - "$out" <<'EOPY'
           import json, os, sys
@@ -476,7 +487,7 @@ jobs:
                   "link": link_line,
               },
               "exceptions": env.get("EXCEPTIONS") or None,
-              "sha256": {"avogadro3d.js": digest("avogadro3d.js"), "avogadro3d.wasm": digest("avogadro3d.wasm")},
+              "sha256": {"avogadro3d.js": digest("avogadro3d.js"), "avogadro3d.wasm": digest("avogadro3d.wasm"), "link-map.txt": digest("link-map.txt")},
               "reproducible": {"true": True, "false": False}.get(env.get("REPRODUCIBLE", "")),
               "runId": env["GITHUB_RUN_ID"],
           }
@@ -502,3 +513,35 @@ jobs:
         run: |
           echo "::error::Pin the emsdk image: set PINNED_EMSDK_IMAGE_DIGEST in packages/avogadro3d-adapter/src/pins.ts to $IMAGE_DIGEST."
           exit 1
+
+  wasm-pin:
+    needs: wasm-build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: avogadro3d-wasm
+          path: _wasm/artifact
+
+      - name: Require the vendored bytes from this rebuild
+        run: |
+          set -euo pipefail
+          for file in avogadro3d.js avogadro3d.wasm link-map.txt; do
+            rebuilt="_wasm/artifact/$file"
+            vendored="packages/avogadro3d-adapter/vendor/$file"
+            if [ ! -f "$rebuilt" ]; then
+              echo "::error::The vendored Avogadro 3D module differs from this rebuild: $file"
+              exit 1
+            fi
+            rebuilt_hash=$(sha256sum "$rebuilt" | cut -d' ' -f1)
+            vendored_hash=$(sha256sum "$vendored" | cut -d' ' -f1)
+            echo "$file: rebuild $rebuilt_hash; vendored $vendored_hash"
+            if [ "$rebuilt_hash" != "$vendored_hash" ]; then
+              echo "::error::The vendored Avogadro 3D module differs from this rebuild: $file"
+              exit 1
+            fi
+          done
