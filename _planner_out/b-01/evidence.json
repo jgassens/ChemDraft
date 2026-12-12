@@ -273,7 +273,7 @@
  },
  {
   "id": "E4634",
-  "claim": "An existing test commits two odd closures on 1,1-dimethylphenalene.",
+  "claim": "An existing test commits the peri closures b8 and b9 of 1,1-dimethylphenalene.",
   "file": "apps/desktop/src/__tests__/benzeneFusion.test.ts",
   "start": 619,
   "end": 638,
@@ -470,5 +470,77 @@
   "start": 5,
   "end": 5,
   "quote": "the last-resort retry (documentWorkflow.ts:4341, 4410 at 5dd718f1) wins on coverage and doubles the carbonyl/alkene carbon"
+ },
+ {
+  "id": "E4659",
+  "claim": "kekulize matches only the system atoms that are not in its excluded set, so an extra excluded atom is left out of the matching.",
+  "file": "apps/desktop/src/documentWorkflow.ts",
+  "start": 4376,
+  "end": 4381,
+  "quote": "const matchableAtomIds = new Set(systemAtomIdList.filter((atomId) => !excludedAtomIds.has(atomId)));"
+ },
+ {
+  "id": "E4660",
+  "claim": "The attempt loop keeps the attempt that gives the most system atoms a double bond.",
+  "file": "apps/desktop/src/documentWorkflow.ts",
+  "start": 4428,
+  "end": 4437,
+  "quote": "if (candidate.covered > best.covered) {"
+ },
+ {
+  "id": "E4661",
+  "claim": "The final check counts unpaired new-ring atoms without asking whether the unpaired atom was drawn or added, and never checks drawn atoms outside the new ring.",
+  "file": "apps/desktop/src/documentWorkflow.ts",
+  "start": 4439,
+  "end": 4445,
+  "quote": "const unpairedNewRingAtoms = ringAtomIds.filter((atomId) => !hasRingPi(next, atomId)).length;"
+ },
+ {
+  "id": "E4662",
+  "claim": "Closure snapping reuses the nearest atom within the radius by distance alone, whatever its charge or marks.",
+  "file": "apps/desktop/src/documentWorkflow.ts",
+  "start": 3770,
+  "end": 3784,
+  "quote": "const candidateDistance = Math.hypot(atom.x - point.x, atom.y - point.y);"
+ },
+ {
+  "id": "E4663",
+  "claim": "SMILES depiction accepts a radical when it comes from an explicit bracket atom such as [CH2].",
+  "file": "packages/ocl-adapter/src/index.ts",
+  "start": 513,
+  "end": 518,
+  "quote": "if (hasRadical(molecule) && !hasOnlyRequestedBracketRadicals(brackets, tagged)) {"
+ },
+ {
+  "id": "E4664",
+  "claim": "insertSmilesMolecule places radical dots on the inserted molecule.",
+  "file": "packages/document-workflow-core/src/molecule.ts",
+  "start": 316,
+  "end": 336,
+  "quote": "return options.deferRadicalDots ? inserted : placeRadicalDotsForMolecule(inserted, object.id).document;"
+ },
+ {
+  "id": "E4665",
+  "claim": "The 1,1-dimethylphenalene test checks only the bonds at the quaternary carbon and the invalid atom states, not the drawn aromatic carbons.",
+  "file": "apps/desktop/src/__tests__/benzeneFusion.test.ts",
+  "start": 630,
+  "end": 637,
+  "quote": "expect(result.fused!.bonds.filter(incident), `bond ${target.id}`).toEqual(before);"
+ },
+ {
+  "id": "E4666",
+  "claim": "The doc comment of normalizeFusedBenzeneRingBonds names the odd 1H-phenalene system as the one exception.",
+  "file": "apps/desktop/src/documentWorkflow.ts",
+  "start": 4238,
+  "end": 4250,
+  "quote": "one exception is an odd fused system (1H-phenalene) that this closure makes even: its single"
+ },
+ {
+  "id": "E4667",
+  "claim": "The comment above the attempt list says odd systems keep one atom without a double bond.",
+  "file": "apps/desktop/src/documentWorkflow.ts",
+  "start": 4415,
+  "end": 4422,
+  "quote": "Odd systems (a phenalene closure)"
  }
 ]
