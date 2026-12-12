@@ -242,6 +242,25 @@ describe.each(PLATFORMS)("held gesture keys on %s", platform => {
       await expectReleaseIsOneStep(host, "placement-bond-on-page", doc0, held);
     }));
 
+  // The allow-list is by exact id (round 3 ruling): a document-editing command whose id starts with
+  // "document." (the planned Add Page) and an unknown "view." command are refused like any edit; a zoom
+  // preset, a listed view command, still runs.
+  it("a document.* editing command and an unlisted view.* command are refused during a hold; a zoom preset still runs", () =>
+    mount("placement-bond-on-page", platform, async (host, doc0) => {
+      const held = await hold(host, "placement-bond-on-page");
+      for (const command of ["document.addPageAfter", "document.addPage", "view.someFutureEdit"]) {
+        await host.command(command);
+        expectRefused(host, held, command);
+      }
+      const scale = (host.snapshot().viewport as { scale: number }).scale;
+      // Zoom sets no status of its own; it ran because the view changed.
+      await host.command("view.zoomPercent.200");
+      expect((host.snapshot().viewport as { scale: number }).scale).not.toBe(scale);
+      expect((host.snapshot().viewport as { scale: number }).scale).toBeCloseTo(2, 6);
+      expect(host.document()).toBe(held.held);
+      await expectReleaseIsOneStep(host, "placement-bond-on-page", doc0, held);
+    }));
+
   it("a tool chosen from the palette or a menu during a hold still runs (only tool keys are refused)", () =>
     mount("placement-bond-on-page", platform, async host => {
       const held = await hold(host, "placement-bond-on-page");
@@ -323,7 +342,8 @@ describe.each(PLATFORMS)("held gesture keys on %s", platform => {
         expect(molecules(host.document())[0].x).toBeCloseTo(molecule.x, 6);
         expect(host.canUndo()).toBe(true);
         await host.command("edit.undo");
-        expect(host.status()).toBe("Undid last document change");
+        // The drag's own step is named as the gesture (round 3 ruling), never after the entry before it.
+        expect(host.status()).toBe("Undid Rotate");
         expect(host.document().pages).toEqual(doc0.pages);
         await host.command("edit.undo");
         expect(host.status()).toBe(flipUndo);
@@ -332,6 +352,44 @@ describe.each(PLATFORMS)("held gesture keys on %s", platform => {
         await host.command("edit.redo");
         await host.command("edit.redo");
         expect(host.document().pages).toEqual(landed.pages);
+      }));
+
+    it("a held part move is kept as its own Undo step named Move under the write (decision 3, round 3 label)", () =>
+      mount("part-drag", platform, async (host, doc0) => {
+        const held = await hold(host, "part-drag");
+        const preview = held.held;
+        expect(preview).not.toEqual(doc0);
+        const molecule = molecules(preview)[0];
+        const written = applyPatch(preview, { op: "moveObject", objectId: molecule.id, x: molecule.x, y: molecule.y + 80 });
+        expect(commitUserEditForTests(written, "Outside move")).toBe(true);
+        await host.flushFrames();
+        expect(host.status()).toBe(DRAG_KEPT);
+        const landed = host.document();
+        await held.gesture.release();
+        expect(host.document()).toBe(landed);
+        await host.command("edit.undo");
+        expect(host.status()).toBe("Undid Outside move");
+        expect(host.document().pages).toEqual(preview.pages);
+        await host.command("edit.undo");
+        expect(host.status()).toBe("Undid Move");
+        expect(host.document().pages).toEqual(doc0.pages);
+        expect(host.canUndo()).toBe(false);
+        await host.command("edit.redo");
+        expect(host.status()).toBe("Redid Move");
+        await host.command("edit.redo");
+        expect(host.document().pages).toEqual(landed.pages);
+      }));
+
+    it("a write that changes nothing during a held part move records nothing, and the move goes on to land as one step", () =>
+      mount("part-drag", platform, async (host, doc0) => {
+        const held = await hold(host, "part-drag");
+        expect(commitUserEditForTests(structuredClone(held.held), "Outside edit")).toBe(false);
+        await host.flushFrames();
+        expect(host.document()).toBe(held.held);
+        expect(host.canUndo()).toBe(false);
+        expect(host.status()).not.toBe(DRAG_KEPT);
+        expect(host.captures.owner(held.gesture.pointerId)).toBeDefined();
+        await expectReleaseIsOneStep(host, "part-drag", doc0, held);
       }));
 
     it("a held Bond press is never committed by the write, and its release adds nothing (decision 3b)", () =>

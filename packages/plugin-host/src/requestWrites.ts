@@ -61,6 +61,40 @@ export function isLabelEditWriteRefusal(value: unknown): boolean {
     (reason === LABEL_EDIT_WRITE_REFUSAL_REASON || refusal?.reason === LABEL_EDIT_WRITE_REFUSAL_REASON);
 }
 
+/** The refusal reason a `HeldPressWriteRefusal` carries beside its code ("busy"). */
+export const HELD_PRESS_WRITE_REFUSAL_REASON = "held_press_dependency";
+
+/**
+ * A document write from code the user is not driving (a plugin, the assistant, an accepted proposal) that
+ * landed while the user holds a placement press (a bond, chain, ring, mark or arrow being drawn, not yet
+ * released) and that uses something only that press added: it bonds to, marks, groups, attaches to or
+ * labels an atom, bond or object the press drew, edits one, or writes an id the press already took. The
+ * unreleased press never becomes chemistry (owner decision 3b, 2026-12-04), so the write could only land
+ * corrupted; it is refused whole instead, nothing of it applied, and the press stays held. Its `code`
+ * ("busy") and `reason` (`HELD_PRESS_WRITE_REFUSAL_REASON`) identify it.
+ */
+export class HeldPressWriteRefusal extends RequestWriteError {
+  readonly reason = HELD_PRESS_WRITE_REFUSAL_REASON;
+  constructor(source: string) {
+    super("busy", heldPressWriteRefusalMessage(source), { reason: HELD_PRESS_WRITE_REFUSAL_REASON });
+    this.name = "HeldPressWriteRefusal";
+  }
+}
+
+/** "<plugin or Assistant> could not edit while you are drawing: ..." */
+export function heldPressWriteRefusalMessage(source: string): string {
+  return `${source} could not edit while you are drawing: its change uses something you have not finished drawing. ` +
+    "Nothing was written. Finish the drag and run it again.";
+}
+
+/** Whether `value` is a held-press write refusal, by its typed fields only (as `isLabelEditWriteRefusal`). */
+export function isHeldPressWriteRefusal(value: unknown): boolean {
+  if (value instanceof HeldPressWriteRefusal) return true;
+  if (typeof value !== "object" || value === null) return false;
+  const { code, reason, refusal } = value as { code?: unknown; reason?: unknown; refusal?: { reason?: unknown } };
+  return code === "busy" && (reason === HELD_PRESS_WRITE_REFUSAL_REASON || refusal?.reason === HELD_PRESS_WRITE_REFUSAL_REASON);
+}
+
 /**
  * Whether a write failed because the document changed under it: a stale-document check, or a
  * verification recheck that found the draft it verified had changed (`RequestWriteError` code "stale").
