@@ -8421,7 +8421,9 @@ export function MainWindow({
   }, [assignHoveredNativeDeleteTarget, commitDocumentChange]);
 
   const copySelectionToClipboard = useCallback(async (mode: "copy" | "cut") => {
-    const source = documentRef.current;
+    // The flush base, as Copy As and Save read it: a typed or hover preview is never copied (a held
+    // gesture's copy is refused before it gets here).
+    const source = interactionSessions.flushBaseDocument() ?? documentRef.current;
     const wholeObjectIds = [...source.selection.objectIds];
     const payload = createSelectionClipboardPayload(
       source,
@@ -8464,7 +8466,7 @@ export function MainWindow({
     }
 
     setStatus(["Copied ChemDraft selection", ...notices].join("; "));
-  }, [deleteSelectionAfterClipboardCut, shortcutPlatform]);
+  }, [deleteSelectionAfterClipboardCut, interactionSessions, shortcutPlatform]);
 
   // Table text is private until edit completion. Copy As and flushes include its rich-text draft
   // without touching the working document or history. This table-only snapshot leaves chemistry
@@ -15619,9 +15621,11 @@ export function MainWindow({
         return false;
       }
 
-      const wholeObjectIds = [...documentRef.current.selection.objectIds];
+      // The flush base, as copySelectionToClipboard reads it: a typed or hover preview is never copied.
+      const source = interactionSessions.flushBaseDocument() ?? documentRef.current;
+      const wholeObjectIds = [...source.selection.objectIds];
       const payload = createSelectionClipboardPayload(
-        documentRef.current,
+        source,
         nativeMoleculeFragmentSelections(selectedNativeMoleculePartsRef.current)
       );
       if (!payload) {
@@ -15749,7 +15753,7 @@ export function MainWindow({
       window.removeEventListener("paste", handlePaste);
     };
   }, [applyDetectedClipboardPayload, applySelectionClipboardPayload, applyTableClipboardResult, captureClipboardPasteAnchor, copySelectionToClipboard,
-    deleteSelectionAfterClipboardCut, heldGestureRefusesEdits, pasteClipboard, refusePasteDuringHeldGesture, shortcutPlatform]);
+    deleteSelectionAfterClipboardCut, heldGestureRefusesEdits, interactionSessions, pasteClipboard, refusePasteDuringHeldGesture, shortcutPlatform]);
 
   const clearFreehandArtPreview = useCallback(() => {
     if (freehandArtPreviewFrameRef.current !== undefined) {

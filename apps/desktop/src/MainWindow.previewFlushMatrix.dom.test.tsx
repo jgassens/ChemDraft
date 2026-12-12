@@ -4,7 +4,8 @@
 // the document from before the EARLIEST active preview (the flush base), never a preview; and the unsaved flag is
 // exactly "the flush base differs from the file". A second pointer's press that previews nothing registers
 // nothing. A second matrix ends each source three ways (release, Escape, back to its start then release) after a
-// Save by key during the hold, on two platforms, and checks the flag. Real gestures, keys and commands.
+// Save by key during the hold, on two platforms, and checks the flag. A third copies the selection by Cmd/Ctrl+C
+// during the typed and hover previews, on two platforms. Real gestures, keys and commands.
 import { act } from "react";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { applyPatches, type ChemDraftDocument } from "@chemdraft/chem-core";
@@ -12,14 +13,15 @@ import { openChemDraftPayload } from "@chemdraft/cdx-compat";
 import { ensureOclResources } from "@chemdraft/ocl-adapter";
 import { ensureRdkit, resetRdkitForTesting, setRdkitModuleLoader } from "@chemdraft/rdkit-adapter";
 import { assistantDocumentContentUnchanged } from "./assistant/historyPort";
-import { writeClipboardText, writeClipboardTextItems } from "./clipboard";
+import { writeClipboardItems, writeClipboardText, writeClipboardTextItems } from "./clipboard";
 import { activateDocumentTabCommandId, moleculeStructureBondColorCommandId, selectionNudgeCommandId } from "./commands";
 import { createDocumentFileSave } from "./documentFileFormats";
 import { createDocumentSessionSource, DOCUMENT_SESSION_SAVE_DEBOUNCE_MS, type DocumentSessionEnvelope } from "./documentSession";
-import { copyAsScopedDocument, createNativeSingleBondMolecule, createPhase4Document, exportPhase4Svg,
-  selectDocumentObjects } from "./documentWorkflow";
+import { CHEMDRAFT_SELECTION_CLIPBOARD_TYPE, copyAsScopedDocument, createNativeSingleBondMolecule, createPhase4Document,
+  createSelectionClipboardPayload, exportPhase4Svg, selectDocumentObjects, serializeSelectionClipboardPayload } from "./documentWorkflow";
 import { setNativePromptProvider } from "./nativePrompt";
 import { RUNTIME_BUILD_STATUS_FILE } from "./runtimeBuildStatus";
+import { selectionClipboardImageItems } from "./selectionClipboard";
 import { copyAsMolfileForExport } from "./structureListExport";
 import { installDomRdkitLoader } from "./testSupport/rdkitIdentity";
 import { sessionDriver, type SessionGesture, type SessionHost, type SessionPlatform } from "./testSupport/sessionDrivers";
@@ -44,8 +46,11 @@ vi.mock("@scena/react-ruler", () => ({ default: () => <canvas /> }));
 vi.mock("./clipboard", async original => ({
   ...await original<typeof import("./clipboard")>(),
   writeClipboardText: vi.fn(async () => true),
-  writeClipboardTextItems: vi.fn(async () => true)
+  writeClipboardTextItems: vi.fn(async () => true),
+  writeClipboardItems: vi.fn()
 }));
+// The selection copy's image step rasterizes natively; stand in with the JSON item and a token PNG.
+vi.mock("./selectionClipboard", () => ({ selectionClipboardImageItems: vi.fn() }));
 vi.mock("./window-manager", async original => ({
   ...await original<typeof import("./window-manager")>(),
   isDesktopRuntime: () => true,
@@ -440,6 +445,12 @@ async function withMatrixHost(source: Source, platform: SessionPlatform, body: (
   vi.clearAllMocks();
   native.writeFile.mockReset().mockResolvedValue();
   native.saveSession.mockReset().mockResolvedValue();
+  vi.mocked(selectionClipboardImageItems).mockReset().mockImplementation(async (_source, payload) => ({
+    items: [{ type: CHEMDRAFT_SELECTION_CLIPBOARD_TYPE, text: serializeSelectionClipboardPayload(payload), required: true },
+      { type: "image/png", bytes: Uint8Array.from([137, 80]), required: true }], warnings: []
+  }));
+  vi.mocked(writeClipboardItems).mockReset().mockResolvedValue({ ok: true,
+    written: [CHEMDRAFT_SELECTION_CLIPBOARD_TYPE, "image/png"], failed: [], warnings: [] });
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const restorePrompt = setNativePromptProvider(async prompt => prompt.title === QUIT_PROMPT ? "save" : "cancel");
   try {
@@ -536,4 +547,81 @@ describe.each(["macos", "windows"] as const)("the dirty rule after a Save by key
       }));
     }
   }
+});
+
+// ── Cmd/Ctrl+C selection copy during a typed or hover preview ──────────────────────────────────────
+
+/** The selection as the canvas copy serializes it. */
+const selectionJson = (document: ChemDraftDocument) => {
+  const payload = createSelectionClipboardPayload(document);
+  if (!payload) throw new Error("Expected a selection to copy.");
+  return serializeSelectionClipboardPayload(payload);
+};
+
+function copyChord(platform: SessionPlatform): KeyboardEventInit {
+  return { code: "KeyC", metaKey: platform === "macos", ctrlKey: platform !== "macos" };
+}
+
+/**
+ * Cmd/Ctrl+C as the WebView delivers it: the keydown falls through unprevented to the native clipboard event
+ * (MainWindow's handleCopy), which the WebView then fires at the focused element. jsdom fires no copy event of its
+ * own, so the test sends it. Returns whether the canvas took the copy (the event's default was prevented).
+ */
+async function copyByChord(host: SessionHost, platform: SessionPlatform): Promise<boolean> {
+  const chord = copyChord(platform);
+  expect((await keyWitnessed(host, "c", chord)).defaultPrevented, "the chord falls through to the copy event").toBe(false);
+  const copy = new Event("copy", { bubbles: true, cancelable: true });
+  await act(async () => { (window.document.activeElement ?? window.document.body).dispatchEvent(copy); });
+  await host.keyUp("c", chord);
+  await settle();
+  return copy.defaultPrevented;
+}
+
+const COPY_SOURCES: readonly Source[] = [typedEntry("rotate"), typedEntry("stretch"), hoverColor];
+
+describe.each(["macos", "windows"] as const)("Cmd/Ctrl+C copies the flush base's selection during a preview (%s)", platform => {
+  for (const source of COPY_SOURCES) {
+    it(`${source.id}: the copied selection is the pre-preview document's`, () => withMatrixHost(source, platform, async host => {
+      const active = await source.begin(host);
+      const live = host.document();
+      expect(same(live, active.base), "the preview is in the document").toBe(false);
+      // Discriminating: the live preview's selection would serialize differently.
+      expect(selectionJson(live)).not.toBe(selectionJson(active.base));
+      // The typed entry's field takes focus; with focus elsewhere (the entry stays open) the chord is the canvas copy.
+      const field = window.document.activeElement;
+      if (field instanceof HTMLInputElement) await act(async () => { field.blur(); });
+      expect(window.document.activeElement).not.toBeInstanceOf(HTMLInputElement);
+
+      expect(await copyByChord(host, platform), "the canvas takes the copy").toBe(true);
+      await vi.waitFor(() => expect(writeClipboardItems).toHaveBeenCalledTimes(1));
+      expect(selectionClipboardImageItems).toHaveBeenCalledTimes(1);
+      const [copiedSource, copiedPayload] = vi.mocked(selectionClipboardImageItems).mock.calls[0]!;
+      expect(copiedSource.pages).toEqual(active.base.pages);
+      expect(serializeSelectionClipboardPayload(copiedPayload)).toBe(selectionJson(active.base));
+      const items = vi.mocked(writeClipboardItems).mock.calls[0]![0];
+      const json = items.find(item => item.type === CHEMDRAFT_SELECTION_CLIPBOARD_TYPE);
+      expect(json && "text" in json ? json.text : undefined).toBe(selectionJson(active.base));
+      expect(host.status()).toContain("Copied ChemDraft selection");
+
+      // The copy neither ends nor commits the preview, and the tab stays clean.
+      expect(host.document()).toEqual(live);
+      expect(host.dirty()).toBe(false);
+      // Back in the entry's field, Escape cancels it as usual.
+      if (field instanceof HTMLInputElement) await act(async () => { field.focus(); });
+      await active.escape();
+      await host.flushFrames();
+      expect(same(host.document(), active.base)).toBe(true);
+      expect(host.dirty()).toBe(false);
+    }));
+  }
+
+  it("held rotate: the chord is refused and nothing reaches the clipboard", () =>
+    withMatrixHost(SOURCES[0]!, platform, async host => {
+      await SOURCES[0]!.begin(host);
+      // Refused: the event is still stopped, so the WebView copies nothing either.
+      expect(await copyByChord(host, platform)).toBe(true);
+      expect(host.status()).toBe(HELD_REFUSAL);
+      expect(selectionClipboardImageItems).not.toHaveBeenCalled();
+      expect(writeClipboardItems).not.toHaveBeenCalled();
+    }));
 });
