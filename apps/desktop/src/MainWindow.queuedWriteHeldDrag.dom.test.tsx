@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // A plugin write queued while a drag is held lands after the release, and must never undo the drag.
 // Ledger: queued-write-undoes-mechanism-handle-drag (owner rule 2026-12-04, decision 3).
-import { readFileSync } from "node:fs";
+
 import { act } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { applyPatch, applyPatches, type ChemDraftDocument, type DocumentObject, type DocumentPatch, type TextObject } from "@chemdraft/chem-core";
@@ -12,6 +12,7 @@ import { commitUserEditForTests } from "./testing/userEditCommit";
 import type { AssistantMcpEngine, McpBridgeRequest, McpBridgeResponse } from "./assistant/assistantMcpEngine";
 import type { DesktopPluginRuntime } from "./plugins/createPluginRuntime";
 import { deferred } from "./testSupport/deferred";
+import { readMainWindowSources } from "./testSupport/mainWindowSources";
 import { sessionDriver, type SessionHost } from "./testSupport/sessionDrivers";
 import { withSessionHost, expectHeld, expectHistory, readState } from "./testSupport/sessionAssertions";
 
@@ -895,7 +896,9 @@ const READER_TITLE = "Write What It Read";
 const UNDO_READER = `Undid ${READER_PLUGIN}: ${READER_TITLE}`;
 const REDO_READER = `Redid ${READER_PLUGIN}: ${READER_TITLE}`;
 
-/** The user drags the arrow's handle and releases; the drag commits as its own Undo entry. */
+/** The user drags the arrow's handle and releases; the drag commits as its own Undo entry. The history is not
+ *  walked here: Undo and Redo are the user's edits too, so a walk before the write would mark the arrow as edited
+ *  by itself and hide a drag that was never recorded. Each caller checks the history after its write. */
 async function dragArrowAndRelease(host: SessionHost): Promise<ChemDraftDocument> {
   const gesture = await sessionDriver("mechanism-handle").begin(host, { tabId: "initial" });
   try {
@@ -907,7 +910,6 @@ async function dragArrowAndRelease(host: SessionHost): Promise<ChemDraftDocument
   await host.keyUp("Shift");
   const dragged = host.document();
   expect(objectIn(dragged, "mechanism-arrow").controlPoints[0]).toEqual({ x: 316, y: 310 });
-  await expectHistory(host, { past: 1, future: 0 });
   return dragged;
 }
 
@@ -1464,8 +1466,8 @@ describe("a later press of a nudge burst is the user's edit", () => {
       await host.key("ArrowRight");
       const second = host.document();
       expect(noteIn(second)!.x).toBeGreaterThan(first.x);
-      // The second press amended the burst's one entry: still one Undo step.
-      await expectHistory(host, { past: 1, future: 0 });
+      // The history is walked only after the write (below): Undo and Redo are the user's edits too, and a walk
+      // here would mark the note as edited by itself, hiding a second press that was never recorded.
 
       await reader.write(read => ({ op: "moveObject", objectId: NOTE.id, x: noteIn(read)!.x, y: noteIn(read)!.y }));
       expect(reader.pending.failure).toBeInstanceOf(Error);
@@ -1634,7 +1636,7 @@ describe("the user-edit commit for tests", () => {
   it("is not exported by the document window, and is offered only in a test build", async () => {
     const windowModule = await import("./MainWindow");
     expect(Object.keys(windowModule)).not.toContain("commitUserEditForTests");
-    const source = readFileSync("apps/desktop/src/MainWindow.tsx", "utf8");
+    const source = readMainWindowSources();
     expect(source).toMatch(/if \(import\.meta\.env\.MODE !== "test"\) return undefined;\s*return offerUserEditCommitForTests\(/);
     expect(source.match(/offerUserEditCommitForTests\(/g)).toHaveLength(1);
   });

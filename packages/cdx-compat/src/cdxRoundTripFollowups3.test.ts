@@ -142,7 +142,7 @@ describe("the CDX writer's unread-text wording matches the import", () => {
   it("says an Element naming no element imports as the unknown atom, as the import shows it", () => {
     const message = unexpanded(plain("1x"));
     expect(message).toContain(`Its own text "Ph" is not read by ChemDraft, which imports the node as the unknown atom "*" ` +
-      `because its Element "1x" names no element; "1x" was written in place of the text.`);
+      `because its Element "1x" names no element; "*" was written in place of the text.`);
     expect(message).not.toContain("as the label");
     const imported = openChemDraftPayload(plain("1x"));
     const document = imported.document as { pages: { objects: { atoms?: { element: string }[] }[] }[] };
