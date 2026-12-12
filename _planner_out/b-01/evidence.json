@@ -1,0 +1,474 @@
+[
+ {
+  "id": "E4600",
+  "claim": "A bond fusion result is either a molecule or the single refusal reason bond-cannot-accept.",
+  "file": "apps/desktop/src/documentWorkflow.ts",
+  "start": 3608,
+  "end": 3608,
+  "quote": "type NativeTemplateBondFusion = { molecule: MoleculeObject } | { refusal: \"bond-cannot-accept\" };"
+ },
+ {
+  "id": "E4601",
+  "claim": "fuseNativeTemplateRingToBond returns the first candidate side that gives anything, a refusal included, so a refusal on the first side ends the search.",
+  "file": "apps/desktop/src/documentWorkflow.ts",
+  "start": 3645,
+  "end": 3651,
+  "quote": "const fused = fuseNativeTemplateRingVerticesToBond(molecule, targetBond, fromAtom, toAtom, vertices, templateId); if (fused) { return fused; }"
+ },
+ {
+  "id": "E4602",
+  "claim": "For benzene, an undefined result of normalizeFusedBenzeneRingBonds becomes the refusal bond-cannot-accept.",
+  "file": "apps/desktop/src/documentWorkflow.ts",
+  "start": 3758,
+  "end": 3759,
+  "quote": "const normalized = normalizeFusedBenzeneRingBonds(molecule, fused, ringAtomIds, newBonds); return normalized ? { molecule: normalized } : { refusal: \"bond-cannot-accept\" };"
+ },
+ {
+  "id": "E4603",
+  "claim": "nativeTemplatePlacementResult passes a fusion refusal through to its caller with no plan.",
+  "file": "apps/desktop/src/documentWorkflow.ts",
+  "start": 3284,
+  "end": 3313,
+  "quote": "if (fusion && \"refusal\" in fusion) return { refusal: fusion.refusal };"
+ },
+ {
+  "id": "E4604",
+  "claim": "The refusal type of nativeTemplatePlacementResult names two reasons only.",
+  "file": "apps/desktop/src/documentWorkflow.ts",
+  "start": 3288,
+  "end": 3288,
+  "quote": "refusal?: \"sprout-page-edge\" | \"bond-cannot-accept\" }"
+ },
+ {
+  "id": "E4605",
+  "claim": "The ring tools share the NativeTemplateFallbackReason union.",
+  "file": "apps/desktop/src/documentWorkflow.ts",
+  "start": 3269,
+  "end": 3272,
+  "quote": "export type NativeTemplateFallbackReason = | \"structure-not-editable\" | \"target-unavailable\" | \"bond-cannot-accept\";"
+ },
+ {
+  "id": "E4606",
+  "claim": "normalizeFusedBenzeneRingBonds returns the fused graph unchanged for a ring through a heteroatom, before any dative check.",
+  "file": "apps/desktop/src/documentWorkflow.ts",
+  "start": 4270,
+  "end": 4273,
+  "quote": "// A ring through a heteroatom is outside this normalization; keep the template's bonds and"
+ },
+ {
+  "id": "E4607",
+  "claim": "An odd system (1H-phenalene) joins the new ring only when the joined system becomes even.",
+  "file": "apps/desktop/src/documentWorkflow.ts",
+  "start": 4297,
+  "end": 4306,
+  "quote": "const atomCount = new Set([...systemAtomIds, ...rings.flatMap((ring) => ring.atomIds)]).size; if (atomCount % 2 === 0) {"
+ },
+ {
+  "id": "E4608",
+  "claim": "Only dative bonds (dashed singles) are kept out of the re-choosable bonds; a dashed double stays rewritable.",
+  "file": "apps/desktop/src/documentWorkflow.ts",
+  "start": 4323,
+  "end": 4328,
+  "quote": "const dativeBondIds = new Set(fused.bonds.filter(isDativeBond).map((bond) => bond.id));"
+ },
+ {
+  "id": "E4609",
+  "claim": "systemAtomIdList holds every atom of the new ring and of the aromatic rings it joins.",
+  "file": "apps/desktop/src/documentWorkflow.ts",
+  "start": 4332,
+  "end": 4332,
+  "quote": "const systemAtomIdList = [...new Set([...ringAtomIds, ...preAromaticInSystem.flatMap((ring) => ring.atomIds)])];"
+ },
+ {
+  "id": "E4610",
+  "claim": "Bonds shared by two rings of the system are penalized, which steers the matching away from the central carbon of a peri system.",
+  "file": "apps/desktop/src/documentWorkflow.ts",
+  "start": 4356,
+  "end": 4358,
+  "quote": "(eligibleMembership.get(bondId) ?? 0) > 1 || inRingOutsideSystem(bondId)"
+ },
+ {
+  "id": "E4611",
+  "claim": "hasRingPi counts any double bond at the atom, an exocyclic =CH2 included.",
+  "file": "apps/desktop/src/documentWorkflow.ts",
+  "start": 4371,
+  "end": 4374,
+  "quote": "return bonds.some((bond) => bond.order === \"double\") || bonds.filter((bond) => bond.order === \"aromatic\").length >= 2;"
+ },
+ {
+  "id": "E4612",
+  "claim": "The first matching attempt excludes atoms whose double bond is the shared bond or lies in a conjugated ring.",
+  "file": "apps/desktop/src/documentWorkflow.ts",
+  "start": 4423,
+  "end": 4427,
+  "quote": "() => kekulize(new Set([...sharedDoubleAtomIds, ...conjugatedAtomIds])),"
+ },
+ {
+  "id": "E4613",
+  "claim": "The final check accepts a new ring with one carbon left without a double bond, which lets the odd peri intermediate through.",
+  "file": "apps/desktop/src/documentWorkflow.ts",
+  "start": 4439,
+  "end": 4445,
+  "quote": "// Odd fused intermediates and the valence-preserving alkene tie-break can leave one carbon"
+ },
+ {
+  "id": "E4614",
+  "claim": "A dative bond in the new ring or more than one unpaired new-ring carbon refuses the fusion.",
+  "file": "apps/desktop/src/documentWorkflow.ts",
+  "start": 4439,
+  "end": 4445,
+  "quote": "if (newRingHasDativeBond || unpairedNewRingAtoms > 1) { return undefined; }"
+ },
+ {
+  "id": "E4615",
+  "claim": "Between equal-size matchings the one with fewer shared double bonds wins.",
+  "file": "apps/desktop/src/documentWorkflow.ts",
+  "start": 4770,
+  "end": 4783,
+  "quote": "if (candidate.sharedDoubleBonds !== current.sharedDoubleBonds) { return candidate.sharedDoubleBonds < current.sharedDoubleBonds; }"
+ },
+ {
+  "id": "E4616",
+  "claim": "The two sides of the clicked bond are tried in order of crowding.",
+  "file": "apps/desktop/src/documentWorkflow.ts",
+  "start": 4849,
+  "end": 4875,
+  "quote": "}).sort((left, right) => left.crowding - right.crowding);"
+ },
+ {
+  "id": "E4617",
+  "claim": "A proposed ring vertex within 0.2 bond lengths of an existing atom reuses that atom (a closure).",
+  "file": "apps/desktop/src/documentWorkflow.ts",
+  "start": 3768,
+  "end": 3768,
+  "quote": "const nativeTemplateClosureSnapPx = nativeBondLength * 0.2;"
+ },
+ {
+  "id": "E4618",
+  "claim": "A re-paired bond keeps its display, its bond style included.",
+  "file": "apps/desktop/src/documentWorkflow.ts",
+  "start": 4798,
+  "end": 4812,
+  "quote": "const display = { ...(bond.display ?? {}) };"
+ },
+ {
+  "id": "E4619",
+  "claim": "A helper tells whether a bond lies in a ring.",
+  "file": "apps/desktop/src/documentWorkflow.ts",
+  "start": 4668,
+  "end": 4672,
+  "quote": "function nativeBondIsInRing(molecule: MoleculeObject, bondId: string): boolean {"
+ },
+ {
+  "id": "E4620",
+  "claim": "The ring hotkey refusal union extends the template reasons.",
+  "file": "apps/desktop/src/documentWorkflow.ts",
+  "start": 9468,
+  "end": 9471,
+  "quote": "export type NativeRingHotkeyRefusal = | NativeTemplateFallbackReason | \"sprout-page-edge\" | \"ring-geometry-unavailable\";"
+ },
+ {
+  "id": "E4621",
+  "claim": "The sprout refusal union includes every ring hotkey refusal.",
+  "file": "apps/desktop/src/documentWorkflow.ts",
+  "start": 9419,
+  "end": 9423,
+  "quote": "export type NativeAtomSproutRefusal = NativeRingHotkeyRefusal"
+ },
+ {
+  "id": "E4622",
+  "claim": "The hotkey route nativeRingHotkeyFuseAtBondTarget passes the fusion refusal through.",
+  "file": "apps/desktop/src/documentWorkflow.ts",
+  "start": 9603,
+  "end": 9605,
+  "quote": "if (\"refusal\" in fused) return { document, refusal: fused.refusal };"
+ },
+ {
+  "id": "E4623",
+  "claim": "nativeTemplateFallbackReasonText words each refusal reason for the status line in an exhaustive switch.",
+  "file": "apps/desktop/src/documentWindow/status/placementStatusText.ts",
+  "start": 97,
+  "end": 119,
+  "quote": "case \"bond-cannot-accept\": return \"that bond cannot accept a ring\";"
+ },
+ {
+  "id": "E4624",
+  "claim": "nativeTemplateStatusLabel names the benzene template benzene.",
+  "file": "apps/desktop/src/documentWindow/status/placementStatusText.ts",
+  "start": 75,
+  "end": 89,
+  "quote": "case \"benzene\": return \"benzene\";"
+ },
+ {
+  "id": "E4625",
+  "claim": "The hotkey route status line is built from the reason text, with no special case.",
+  "file": "apps/desktop/src/MainWindow.tsx",
+  "start": 4999,
+  "end": 5005,
+  "quote": "? `Cannot add ${statusNoun} here: ${nativeTemplateFallbackReasonText(refusal)}`"
+ },
+ {
+  "id": "E4626",
+  "claim": "The template tool click reads the refusal from nativeTemplatePlacementResult.",
+  "file": "apps/desktop/src/MainWindow.tsx",
+  "start": 16934,
+  "end": 16934,
+  "quote": "const { plan, refusal } = nativeTemplatePlacementResult(currentDocument, { point, target }, templateId);"
+ },
+ {
+  "id": "E4627",
+  "claim": "The template tool status line is built from the reason text.",
+  "file": "apps/desktop/src/MainWindow.tsx",
+  "start": 16982,
+  "end": 16984,
+  "quote": "? `Cannot add ${nativeTemplateStatusLabel(templateId)} here: ${nativeTemplateFallbackReasonText(refusal)}`"
+ },
+ {
+  "id": "E4628",
+  "claim": "The hotkey route calls the benzene noun fused benzene ring.",
+  "file": "apps/desktop/src/MainWindow.tsx",
+  "start": 12843,
+  "end": 12852,
+  "quote": "fuseRingAtHoveredNativeBond(templateId, `fused ${templateId} ring`);"
+ },
+ {
+  "id": "E4629",
+  "claim": "The ghost preview uses the same planner, so a refused placement shows no ghost.",
+  "file": "apps/desktop/src/MainWindow.tsx",
+  "start": 17298,
+  "end": 17298,
+  "quote": "const plan = planNativeTemplatePlacement(sourceDocument, { point, target: target ?? undefined }, activeNativeTemplateId);"
+ },
+ {
+  "id": "E4630",
+  "claim": "The A key over a hovered bond fuses a benzene.",
+  "file": "apps/desktop/src/keybindingScheme.ts",
+  "start": 148,
+  "end": 149,
+  "quote": "a: \"bond.fuseRingAtHoveredBond.benzene\","
+ },
+ {
+  "id": "E4631",
+  "claim": "A dashed single bond is a dative (coordination) bond.",
+  "file": "packages/chem-core/src/bondGraph.ts",
+  "start": 9,
+  "end": 11,
+  "quote": "return bond.order === \"single\" && bond.display?.bondStyle === \"dashed\";"
+ },
+ {
+  "id": "E4632",
+  "claim": "Bond display styles are bold, wedge, hashed, dashed and wavy.",
+  "file": "packages/chem-core/src/schemas.ts",
+  "start": 450,
+  "end": 450,
+  "quote": "bondStyle: z.enum([\"bold\", \"wedge\", \"hashed\", \"dashed\", \"wavy\"]).optional(),"
+ },
+ {
+  "id": "E4633",
+  "claim": "The cyclopentadiene key fuses a cyclopentane through the same function.",
+  "file": "apps/desktop/src/sproutHotkeys.ts",
+  "start": 143,
+  "end": 146,
+  "quote": "const result = nativeRingHotkeyFuseAtBondTarget(document, target, \"cyclopentane\");"
+ },
+ {
+  "id": "E4634",
+  "claim": "An existing test commits two odd closures on 1,1-dimethylphenalene.",
+  "file": "apps/desktop/src/__tests__/benzeneFusion.test.ts",
+  "start": 619,
+  "end": 638,
+  "quote": "it(\"does not overfill the unpaired carbon of 1,1-dimethylphenalene\", () => {"
+ },
+ {
+  "id": "E4635",
+  "claim": "An existing test pins the first-side refusal on methylcycloheptane.",
+  "file": "apps/desktop/src/__tests__/benzeneFusion.test.ts",
+  "start": 559,
+  "end": 580,
+  "quote": "it(\"refuses benzene closure when it would require doubling cycloheptane ring bonds\", () => {"
+ },
+ {
+  "id": "E4636",
+  "claim": "An existing test pins 1H-phenalene closing to pyrene.",
+  "file": "apps/desktop/src/__tests__/benzeneFusion.test.ts",
+  "start": 602,
+  "end": 617,
+  "quote": "it(\"still completes pyrene by closing a benzene onto 1H-phenalene\", async () => {"
+ },
+ {
+  "id": "E4637",
+  "claim": "Fusing onto a dashed bridge bond is refused as bond-cannot-accept today.",
+  "file": "apps/desktop/src/__tests__/benzeneFusion.test.ts",
+  "start": 535,
+  "end": 545,
+  "quote": "expect(result.refusal).toBe(\"bond-cannot-accept\");"
+ },
+ {
+  "id": "E4638",
+  "claim": "The test file has a helper that marks a bond dashed.",
+  "file": "apps/desktop/src/__tests__/benzeneFusion.test.ts",
+  "start": 494,
+  "end": 502,
+  "quote": "const dative: MoleculeBond = { ...bond, display: { ...bond.display, bondStyle: \"dashed\" } };"
+ },
+ {
+  "id": "E4639",
+  "claim": "Closing benzene through the methyl of methylcycloheptane gives C11H14.",
+  "file": "apps/desktop/src/__tests__/benzeneFusion.test.ts",
+  "start": 506,
+  "end": 510,
+  "quote": "{ name: \"methylcycloheptane\", smiles: \"CC1CCCCCC1\", product: \"c1ccc2c(c1)CCCCC2\", formula: \"C11H14\" },"
+ },
+ {
+  "id": "E4640",
+  "claim": "A closure that keeps one drawn sp3 carbon in the new ring is pinned as committed.",
+  "file": "apps/desktop/src/__tests__/benzeneFusion.test.ts",
+  "start": 355,
+  "end": 383,
+  "quote": "it(\"closes benzene onto octahydronaphthalene without giving its alkene carbon a second double bond\", async () => {"
+ },
+ {
+  "id": "E4641",
+  "claim": "The test file has a fuse helper that runs both the tool and the hotkey route.",
+  "file": "apps/desktop/src/__tests__/benzeneFusion.test.ts",
+  "start": 117,
+  "end": 134,
+  "quote": "function fuse(route: Route, document: ChemDraftDocument, molecule: MoleculeObject, bond: MoleculeBond): Fusion {"
+ },
+ {
+  "id": "E4642",
+  "claim": "The coronene test fuses six consecutive central bonds.",
+  "file": "apps/desktop/src/documentWorkflow.test.ts",
+  "start": 13822,
+  "end": 13834,
+  "quote": "for (let bondIndex = 1; bondIndex <= 6; bondIndex += 1) {"
+ },
+ {
+  "id": "E4643",
+  "claim": "A test pins a closure from naphthalene to a 13-atom (phenalene) skeleton.",
+  "file": "apps/desktop/src/documentWorkflow.test.ts",
+  "start": 13791,
+  "end": 13820,
+  "quote": "expect(closed.atoms).toHaveLength(13);"
+ },
+ {
+  "id": "E4644",
+  "claim": "The worm test pins a three-atom closure on an all-benzenoid chain.",
+  "file": "apps/desktop/src/documentWorkflow.test.ts",
+  "start": 13499,
+  "end": 13533,
+  "quote": "expect(plan?.kind).toBe(\"fused-closure\"); expect(plan?.addedAtomIds).toHaveLength(3);"
+ },
+ {
+  "id": "E4645",
+  "claim": "A seeded stress test assumes every random ring click has a plan.",
+  "file": "apps/desktop/src/userFeedbackStress.dom.test.ts",
+  "start": 786,
+  "end": 789,
+  "quote": "const plan = planNativeTemplatePlacement(before, { point, target }, templateId)!;"
+ },
+ {
+  "id": "E4646",
+  "claim": "Tests dispatch commands through DOM_COMMAND_EVENT.",
+  "file": "apps/desktop/src/window-manager/index.ts",
+  "start": 89,
+  "end": 89,
+  "quote": "export const DOM_COMMAND_EVENT = \"chemdraft:native-command\";"
+ },
+ {
+  "id": "E4647",
+  "claim": "The status line is the element with data-status-message.",
+  "file": "apps/desktop/src/MainWindow.tsx",
+  "start": 24785,
+  "end": 24785,
+  "quote": "<span data-status-message role=\"status\" aria-live=\"polite\" className=\"status-message\""
+ },
+ {
+  "id": "E4648",
+  "claim": "AGENTS.md section 7 forbids quiet chemistry changes.",
+  "file": "AGENTS.md",
+  "start": 272,
+  "end": 281,
+  "quote": "An operation that cannot preserve chemical meaning must warn or fail, never degrade quietly."
+ },
+ {
+  "id": "E4649",
+  "claim": "AGENTS.md section 5 names the shared logic package.",
+  "file": "AGENTS.md",
+  "start": 210,
+  "end": 222,
+  "quote": "| Shared logic | `packages/document-workflow-core` | The pure document functions the app, CLI, and MCP all use |"
+ },
+ {
+  "id": "E4650",
+  "claim": "The release plan in the repo lists the benzene fusion fixes.",
+  "file": "docs/plans/PLANS.md",
+  "start": 103,
+  "end": 107,
+  "quote": "Benzene fusion: an odd peri closure that turns a ring carbon sp3 without a warning (as in"
+ },
+ {
+  "id": "E4651",
+  "claim": "1.2.4 promised that 1H-phenalene still closes to pyrene.",
+  "file": "release-notes/windows-1.2.4.md",
+  "start": 18,
+  "end": 18,
+  "quote": "so 1H-phenalene still becomes pyrene"
+ },
+ {
+  "id": "E4652",
+  "claim": "The ledger item describes the peri fault.",
+  "file": "items/benzene-fusion-odd-peri-sp3.json",
+  "start": 8,
+  "end": 8,
+  "quote": "lets the shared-bond penalty (documentWorkflow.ts:4737 at 5dd718f1) pick which existing atom stays sp3, giving 9bH-phenalene"
+ },
+ {
+  "id": "E4653",
+  "claim": "The ledger item lists the five closure cases.",
+  "file": "items/benzene-fusion-closure-edge-cases.json",
+  "start": 9,
+  "end": 9,
+  "quote": "(4) Methylcycloheptane: refusal from the first candidate side ends the search; the other side would close."
+ },
+ {
+  "id": "E4654",
+  "claim": "The owner decided on 2026-12-06 that a peri fusion is refused.",
+  "file": "plan-125/HANDOFF-P-G-misc.md",
+  "start": 206,
+  "end": 206,
+  "quote": "Owner 12-06 11:31: peri fusion must be REFUSED (no 1H-phenalene)."
+ },
+ {
+  "id": "E4655",
+  "claim": "The plan puts both items in lane B.",
+  "file": "plan-125/PLAN-1.2.5.md",
+  "start": 47,
+  "end": 47,
+  "quote": "**B, benzene fusion:** `benzene-fusion-odd-peri-sp3` (fix exists from closed #591), `benzene-fusion-closure-edge-cases`."
+ },
+ {
+  "id": "E4656",
+  "claim": "documentWorkflow.ts is a hot file with lane B third in its queue.",
+  "file": "plan-125/PLAN-1.2.5.md",
+  "start": 78,
+  "end": 78,
+  "quote": "| `apps/desktop/src/documentWorkflow.ts` | M → L → B → T → P's call sites |"
+ },
+ {
+  "id": "E4657",
+  "claim": "1.2.4 shipped the peri fault as a known limitation.",
+  "file": "plan-124/work/triage/order/notes-1.2.4/ChemDraft_1.2.4_aarch64.md",
+  "start": 50,
+  "end": 51,
+  "quote": "Fusing a benzene ring across a peri position of naphthalene, anthracene or pyrene can turn a carbon of an existing ring into an sp3 carbon"
+ },
+ {
+  "id": "E4658",
+  "claim": "The benzophenone item is a flagged (not silent) closure, filed for 1.2.6.",
+  "file": "plan-124/work/triage/1.2.6/items/benzene-fusion-benzophenone-closure.json",
+  "start": 5,
+  "end": 5,
+  "quote": "the last-resort retry (documentWorkflow.ts:4341, 4410 at 5dd718f1) wins on coverage and doubles the carbonyl/alkene carbon"
+ }
+]
