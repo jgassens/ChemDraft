@@ -2654,6 +2654,9 @@ export function MainWindow({
   const savedOnceTabsRef = useRef(new Set<string>());
   // Keep the actual saved contents: open drafts can be saved without ending their history session.
   const savedDocumentsRef = useRef(new Map<string, ChemDraftDocument>());
+  // A Save made while a gesture that previews into the document was held: it wrote the start document
+  // and left the tab unsaved. Compared again once the gesture ends (F-save-during-preview).
+  const heldPreviewSaveRef = useRef<{ tabId: string; saved: ChemDraftDocument } | undefined>(undefined);
   // Capture once: Preferences changes affect the next launch, never this run.
   const [startWithFreshDocument] = useState(loadStartWithFreshDocument);
   const skippedSessionRestoreRef = useRef(false);
@@ -8466,20 +8469,21 @@ export function MainWindow({
     return current;
   }, []);
 
-  // What every flush writes — the session autosave, the quit and window-close flush (macOS and
-  // Windows), Save and export: the working document as it would be if an open label edit closed
-  // now. The keystroke that brings a session back to its starting text already writes the label as
+  // A resize or part press that has not crossed its drag threshold installs no preview: the live
+  // document is the truth, and an edit made during a part press (Delete, a relabel hotkey) must be
+  // saved. Every other active flush family writes its start document (interactionSessions).
+  const flushSlotNotPreviewing = useCallback((slot: unknown): boolean =>
+    (slot === objectResizeDragRef && objectResizeDragRef.current?.dragging !== true) ||
+    (slot === nativePartDragRef && nativePartDragRef.current?.dragging !== true), []);
+
+  // The working document as it would be if an open label edit closed now, ignoring any held gesture's
+  // preview substitution: what the tab shows, which Save compares against to set the unsaved flag.
+  // The keystroke that brings a session back to its starting text already writes the label as
   // it started (applyNativeAtomLabelDraft); the flush still applies the close's own rule
   // (finishNativeAtomLabelEdit), so what reaches disk never depends on which path wrote the present
   // document, and a relaunch never reopens changed chemistry. The edit itself stays open. Reads
   // refs only, including private table and repeat-label drafts.
-  const documentForFlush = useCallback((onDroppedDraft?: (kind: string, error: unknown) => void): ChemDraftDocument => {
-    // Resizing and part drags replace the live page during the preview.
-    // A Save/autosave/export during the held gesture must match what Escape restores.
-    // Only while a preview is installed: below the drag threshold the live document is the
-    // truth, and an edit made during a held press (Delete, a relabel hotkey) must be saved.
-    const gesture = objectResizeDragRef.current ?? nativePartDragRef.current;
-    if (gesture?.dragging) return gesture.startDocument;
+  const liveDocumentForFlush = useCallback((onDroppedDraft?: (kind: string, error: unknown) => void): ChemDraftDocument => {
     let current = documentRef.current;
     const includeDraft = (kind: string, apply: () => ChemDraftDocument, rollback?: () => ChemDraftDocument) => {
       if (!onDroppedDraft) return apply();
@@ -8510,6 +8514,14 @@ export function MainWindow({
     return includeDraft("atom label", () => normalizeCommittedDocument(finishedAtomLabelDraft(current, edit).document),
       () => restoreAtomLabelDraft(current, edit));
   }, [documentWithTableDraft]);
+
+  // What every flush writes — the session autosave, the quit and window-close flush (macOS and
+  // Windows), Save and export. While a gesture that previews into the document is held (a rotate, a
+  // placement press, a typed rotation, a hover style preview...), its start document: what Escape
+  // restores, never the unreleased preview (F-save-during-preview). Otherwise the live document above.
+  const documentForFlush = useCallback((onDroppedDraft?: (kind: string, error: unknown) => void): ChemDraftDocument =>
+    interactionSessions.flushBaseDocument(flushSlotNotPreviewing) ?? liveDocumentForFlush(onDroppedDraft),
+  [flushSlotNotPreviewing, interactionSessions, liveDocumentForFlush]);
 
   const performCopyAs = useCallback(async (commandId: string) => {
     const current = documentWithTableDraft();
@@ -11731,7 +11743,7 @@ export function MainWindow({
     if (quitCommittedRef.current) return;
     // Capture private drafts before the UI lock or dialog disposal can change editor focus.
     const tabId = activeDocumentTabIdRef.current;
-    const current = objectResizeDragRef.current?.startDocument ?? documentRef.current;
+    const current = interactionSessions.quitUnsavedBaselineDocument() ?? documentRef.current;
     let warning: OpenWarning | undefined;
     const document = documentForFlush((kind, error) => {
       console.warn(`Could not include the ${kind} draft in the quit session`, error);
@@ -11755,7 +11767,7 @@ export function MainWindow({
     clearScheduledTextEditorFocus();
     // Install readOnly before disposal or session I/O yields to the next input event.
     flushSync(() => setQuitCommitted(true));
-  }, [clearScheduledTextEditorFocus, documentForFlush]);
+  }, [clearScheduledTextEditorFocus, documentForFlush, interactionSessions]);
 
   const writeQuitSession = useCallback(async (confirm: () => Promise<void>) => {
     try {
@@ -12123,10 +12135,19 @@ export function MainWindow({
       documentSaveRevisionsRef.current.set(savingTabId, (documentSaveRevisionsRef.current.get(savingTabId) ?? 0) + 1);
       savedOnceTabsRef.current.add(savingTabId);
       nonPristineTabsRef.current.add(savingTabId);
-      const currentDocument = savingTabId === activeDocumentTabIdRef.current ? documentForFlush() :
+      const savingShowing = savingTabId === activeDocumentTabIdRef.current;
+      // Compared with what the tab shows, not with the flush: a Save during a held preview writes the
+      // start document and leaves the tab unsaved while the preview differs from it.
+      const currentDocument = savingShowing ? liveDocumentForFlush() :
         documentTabSnapshotsRef.current.get(savingTabId)?.history.present;
       // The editor may have committed/cancelled (or its tab switched) while the write awaited I/O.
       const dirty = !currentDocument || !assistantDocumentContentUnchanged(savedDocument, currentDocument);
+      // Still held: once the gesture ends, the unsaved flag is compared with this Save again.
+      if (savingShowing && dirty && interactionSessions.flushBaseDocument(flushSlotNotPreviewing) !== undefined) {
+        heldPreviewSaveRef.current = { tabId: savingTabId, saved: savedDocument };
+      } else if (heldPreviewSaveRef.current?.tabId === savingTabId) {
+        heldPreviewSaveRef.current = undefined;
+      }
       const nextFileState = { path: destination?.path ?? savingFileState.path, dirty };
       const displayName = destination?.displayName ?? payload.filename;
       const warningsReport: OpenWarningsReport | undefined = payload.warnings.length > 0 ? {
@@ -12194,7 +12215,21 @@ export function MainWindow({
       if (closeTabPromptRef.current === savingTabId) setCloseTabSaveMessage(message);
       return false;
     }
-  }, [documentForFlush, shortcutPlatform]);
+  }, [documentForFlush, flushSlotNotPreviewing, interactionSessions, liveDocumentForFlush, shortcutPlatform]);
+
+  // After a Save during a held preview, the gesture's end decides the unsaved flag again: Escape or a
+  // cancel restores the start document the Save wrote (the tab is clean if nothing else changed); a
+  // release keeps its result unsaved. A tab switch or a prompted quit needs nothing here: the tab
+  // cleanup reconciles the flag itself after its rollback.
+  useLayoutEffect(() => {
+    const held = heldPreviewSaveRef.current;
+    if (!held) return;
+    const showing = held.tabId === activeDocumentTabIdRef.current;
+    if (showing && interactionSessions.flushBaseDocument(flushSlotNotPreviewing) !== undefined) return;
+    heldPreviewSaveRef.current = undefined;
+    // A later Save of this tab already set the flag against what it wrote.
+    if (showing && savedDocumentsRef.current.get(held.tabId) === held.saved) reconcileSavedDocumentDirtyState();
+  }, [activeDocumentTabId, document, flushSlotNotPreviewing, interactionSessions, reconcileSavedDocumentDirtyState]);
 
   const saveCurrentDocument = useCallback((forceSaveAs: boolean) =>
     saveDocumentTabById(activeDocumentTabIdRef.current, forceSaveAs), [saveDocumentTabById]);
@@ -16277,10 +16312,12 @@ export function MainWindow({
     // Inline editors own typing, clipboard and undo keys, and stop their propagation. Save and
     // text formatting must reach their registered commands first. Resolve without the editable-target
     // filter, using the same platform-aware registry as the canvas, and keep the #273 flush path.
+    // The typed Rotate box takes Save and Save As only, exactly as File > Save (Ctrl+S on Windows and
+    // Linux, where no native accelerator reaches a focused input); every other key stays in the box.
     const commandFromInlineEditor = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.key === "Process" || event.keyCode === 229 ||
           isBlockedByModalDialog(event.target) || !(event.target instanceof Element) ||
-          !event.target.matches(".text-object-editor, [data-table-cell-editor] textarea, [data-atom-label-editor], [data-bracket-label-editor]")) return;
+          !event.target.matches(".text-object-editor, [data-table-cell-editor] textarea, [data-atom-label-editor], [data-bracket-label-editor], [data-rotation-input-popover] input")) return;
       const commandId = shortcutRegistry.resolve({
         key: event.key, code: event.code, ctrlKey: event.ctrlKey, metaKey: event.metaKey,
         altKey: event.altKey, shiftKey: event.shiftKey

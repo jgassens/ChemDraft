@@ -5,7 +5,6 @@ import {
   EXPECTED_DISARM_IDENTITY_CASES,
   EXPECTED_DISARM_MACHINES,
   EXPECTED_ESCAPE_ROLLBACK_SESSIONS,
-  EXPECTED_FLUSH_BASE_SLOTS,
   EXPECTED_HANDLER_NAMES_SLOT,
   EXPECTED_HISTORY_HELD_GESTURES,
   EXPECTED_HISTORY_REGION_TERMS,
@@ -15,7 +14,6 @@ import {
   EXPECTED_MECHANISM_HANDLE_WIRING,
   EXPECTED_MODIFIER_HINT_CHAIN,
   EXPECTED_PATH_DRAW_COMMIT_BASES,
-  EXPECTED_QUIT_UNSAVED_BASELINE_SLOTS,
   EXPECTED_SNAPSHOT_DRAGS,
   EXPECTED_SNAPSHOT_SLOTS_NOT_DISARMED,
   EXPECTED_TAB_CLEANUP_MACHINES,
@@ -29,6 +27,35 @@ import {
 import { SESSION_FAMILY_MACHINE_REFS, SESSION_FAMILY_ORDER, SESSION_FAMILY_REFS } from "./interaction/sessions/families";
 import { createInteractionSessionRegistry } from "./interaction/sessions/sessionRegistry";
 import { readMainWindowSources } from "./testSupport/mainWindowSources";
+
+/**
+ * F-save-during-preview: the slots whose start document Save, the session flush, autosave and quit write
+ * (and quit compares unsaved changes against) while the gesture is held, in order. The frozen
+ * interactionSessionLists.expected.ts lists pinned the pre-fix defect (resize and part only); these are
+ * the post-fix lists, read from the registry the main window binds.
+ */
+const EXPECTED_FLUSH_BASE_SLOTS = [
+  "rotationInputRef",
+  "objectResizeInputRef",
+  "artStylePreviewRef",
+  "moleculeInspectorPreviewRef",
+  "objectResizeDragRef",
+  "nativePartDragRef",
+  "nativePlacementDragRef",
+  "nativeBondEditDragRef",
+  "graphicCornerRadiusDragRef",
+  "graphicPathEditDragRef",
+  "graphicMarkerDragRef",
+  "graphicGradientDragRef",
+  "mechanismHandleDragRef",
+  "objectRotateDragRef",
+  "projectedPlaneTiltDragRef",
+  "groupTransformDragRef",
+  "textResizeRef"
+] as const;
+const EXPECTED_QUIT_UNSAVED_BASELINE_SLOTS = EXPECTED_FLUSH_BASE_SLOTS;
+/** The presses below their drag threshold whose live document a flush keeps (`flushSlotNotPreviewing`). */
+const EXPECTED_FLUSH_NOT_PREVIEWING_SLOTS = ["nativePartDragRef", "objectResizeDragRef"] as const;
 
 /**
  * The main window keeps a dozen hand-written lists of which gesture refs a rule covers. A ref left out
@@ -809,41 +836,47 @@ const extract = {
   },
 
   /**
-   * The `??` chain that picks the gesture whose `startDocument` `documentForFlush` writes, from
-   * `const gesture =` to the `if (gesture?.dragging)` that follows.
-   * Scaffolding: its row compares the registry's `flushBaseSlots()` beside this extractor (S2-04);
-   * F-save-during-preview later replaces both with Save, session-flush, and quit behavior pins.
+   * `documentForFlush` must be the expression `interactionSessions.flushBaseDocument(flushSlotNotPreviewing)
+   * ?? liveDocumentForFlush(onDroppedDraft)`, naming no slot by hand; the registry built from the main
+   * window's binding gives the order, as the names of the refs its flush list returns.
    */
   flushBaseSlots(text: string): string[] {
     const label = "EXPECTED_FLUSH_BASE_SLOTS";
-    const body = callback(text, "documentForFlush", label);
-    const gesture = variable(body, "gesture", label);
-    const guard = nextStatement(body, gesture, label);
-    if (!ts.isIfStatement(guard) || !ts.isPropertyAccessExpression(guard.expression) ||
-        !guard.expression.questionDotToken || !named(guard.expression.expression, "gesture") ||
-        guard.expression.name.text !== "dragging" || !ts.isReturnStatement(guard.thenStatement)) missing(label);
-    const base = guard.thenStatement.expression;
-    if (!base || !ts.isPropertyAccessExpression(base) || base.questionDotToken ||
-        !named(base.expression, "gesture") || base.name.text !== "startDocument") missing(label);
-    return chain(value(gesture, label), ts.SyntaxKind.QuestionQuestionToken).map(term => currentSlot(term, label));
+    const arrow = hookArrow(sourceTree(text, label), "documentForFlush", "useCallback", label);
+    if (ts.isBlock(arrow.body)) missing(label);
+    const terms = chain(arrow.body, ts.SyntaxKind.QuestionQuestionToken);
+    if (terms.length !== 2) trailing(label);
+    const [base, live] = terms as [ts.Expression, ts.Expression];
+    if (!ts.isCallExpression(base) || base.questionDotToken || !ts.isPropertyAccessExpression(base.expression) ||
+        !named(base.expression.expression, "interactionSessions") || base.expression.name.text !== "flushBaseDocument" ||
+        base.arguments.length !== 1 || !named(base.arguments[0]!, "flushSlotNotPreviewing")) missing(label);
+    if (!callNamed(live, "liveDocumentForFlush") || live.arguments.length !== 1 ||
+        !named(live.arguments[0]!, "onDroppedDraft")) missing(label);
+    const { registry, names } = boundRegistry(text);
+    return names(registry.flushBaseSlots());
+  },
+
+  /** The refs `flushSlotNotPreviewing` names: the presses whose live document a flush keeps, as a set. */
+  flushNotPreviewingSlots(text: string): string[] {
+    const label = "EXPECTED_FLUSH_NOT_PREVIEWING_SLOTS";
+    const arrow = hookArrow(sourceTree(text, label), "flushSlotNotPreviewing", "useCallback", label, true);
+    if (ts.isBlock(arrow.body)) missing(label);
+    return [...new Set(nodes(arrow.body, ts.isIdentifier).map(id => id.text).filter(name => name.endsWith("Ref")))].sort();
   },
 
   /**
-   * The initializer of `const current` in `lockCommittedQuit`: the slots whose `startDocument` it
-   * prefers, then `documentRef.current`.
-   * Scaffolding: its row compares the registry's `quitUnsavedBaselineSlots()` beside this extractor
-   * (S2-04); F-save-during-preview later replaces both with Save, session-flush, and quit behavior pins.
+   * The initializer of `const current` in `lockCommittedQuit` must be
+   * `interactionSessions.quitUnsavedBaselineDocument() ?? documentRef.current`; the registry built from
+   * the main window's binding gives the order, as the names of the refs its quit list returns.
    */
   quitUnsavedBaselineSlots(text: string): string[] {
     const label = "EXPECTED_QUIT_UNSAVED_BASELINE_SLOTS";
     const body = callback(text, "lockCommittedQuit", label);
-    const current = value(variable(body, "current", label), label);
-    const terms = chain(current, ts.SyntaxKind.QuestionQuestionToken);
-    if (currentName(terms.at(-1)!) !== "documentRef") trailing(label);
-    return terms.slice(0, -1).map(term => {
-      if (!ts.isPropertyAccessExpression(term) || !term.questionDotToken || term.name.text !== "startDocument") trailing(label);
-      return currentSlot(term.expression, label);
-    });
+    const terms = chain(value(variable(body, "current", label), label), ts.SyntaxKind.QuestionQuestionToken);
+    if (terms.length !== 2 || !registryCall(terms[0]!, "quitUnsavedBaselineDocument")) missing(label);
+    if (currentName(terms[1]!) !== "documentRef") trailing(label);
+    const { registry, names } = boundRegistry(text);
+    return names(registry.quitUnsavedBaselineSlots());
   },
 
   /**
@@ -1112,19 +1145,16 @@ describe("interaction session lists", () => {
     });
   });
 
-  describe("Save, session flush, or quit can persist a live drag preview, defect, pinned", () => {
+  describe("Save, session flush, and quit write a held gesture's start document (F-save-during-preview)", () => {
+    // The behavior is pinned by MainWindow.sessionSave, sessionSaveFamilies and sessionFlush; these rows
+    // keep the one source of truth: the registry, with no slot named by hand.
     it("flush document selection", () => {
-      // Registry comparison beside the source extractor (S2-04). F-save-during-preview later replaces both with Save, session-flush, and quit behavior pins.
       expect(extract.flushBaseSlots(corpus)).toEqual([...EXPECTED_FLUSH_BASE_SLOTS]);
-      const { registry, names } = boundRegistry(corpus);
-      expect(names(registry.flushBaseSlots())).toEqual([...EXPECTED_FLUSH_BASE_SLOTS]);
+      expect(extract.flushNotPreviewingSlots(corpus)).toEqual([...EXPECTED_FLUSH_NOT_PREVIEWING_SLOTS]);
     });
 
     it("quit unsaved-comparison baseline", () => {
-      // Registry comparison beside the source extractor (S2-04). F-save-during-preview later replaces both with Save, session-flush, and quit behavior pins.
       expect(extract.quitUnsavedBaselineSlots(corpus)).toEqual([...EXPECTED_QUIT_UNSAVED_BASELINE_SLOTS]);
-      const { registry, names } = boundRegistry(corpus);
-      expect(names(registry.quitUnsavedBaselineSlots())).toEqual([...EXPECTED_QUIT_UNSAVED_BASELINE_SLOTS]);
     });
   });
 
@@ -1316,16 +1346,22 @@ describe("interaction session list extractors on mutated source", () => {
       [condition, interaction === "bond-drag" ? "other-drag" : interaction === "other-drag" ? "bond-drag" : interaction]));
   });
 
-  it("reorders the flush document selection", () => {
+  it("rejects a flush that names a slot by hand instead of the registry", () => {
     const mutated = replaceOnce(corpus, "const documentForFlush = useCallback(",
-      "objectResizeDragRef.current ?? nativePartDragRef.current", "nativePartDragRef.current ?? objectResizeDragRef.current");
-    expect(extract.flushBaseSlots(mutated)).toEqual(swapped(EXPECTED_FLUSH_BASE_SLOTS, 0, 1));
+      "interactionSessions.flushBaseDocument(flushSlotNotPreviewing)", "objectResizeDragRef.current?.startDocument");
+    expect(rejection(() => extract.flushBaseSlots(mutated))).toBe("EXPECTED_FLUSH_BASE_SLOTS: missing closing");
   });
 
-  it("finds no quit baseline slot once the initializer is replaced", () => {
+  it("rejects a flush that drops the below-threshold rule", () => {
+    const mutated = replaceOnce(corpus, "const documentForFlush = useCallback(",
+      "interactionSessions.flushBaseDocument(flushSlotNotPreviewing)", "interactionSessions.flushBaseDocument()");
+    expect(rejection(() => extract.flushBaseSlots(mutated))).toBe("EXPECTED_FLUSH_BASE_SLOTS: missing closing");
+  });
+
+  it("rejects a quit baseline once the registry term is removed", () => {
     const mutated = replaceOnce(corpus, "const lockCommittedQuit = useCallback(",
-      "objectResizeDragRef.current?.startDocument ?? documentRef.current", "documentRef.current");
-    expect(extract.quitUnsavedBaselineSlots(mutated)).toEqual([]);
+      "interactionSessions.quitUnsavedBaselineDocument() ?? documentRef.current", "documentRef.current");
+    expect(rejection(() => extract.quitUnsavedBaselineSlots(mutated))).toBe("EXPECTED_QUIT_UNSAVED_BASELINE_SLOTS: missing closing");
   });
 
   it("finds no uncovered snapshot slot when the path draw is bound in place of the arrow-edit handle", () => {
@@ -1425,11 +1461,9 @@ describe("interaction session list extractors on mutated source", () => {
 
   it("notices the resize bound to another ref in the flush and quit comparisons", () => {
     const mutated = replaceOnce(corpus, REGISTRY, "\"resize\": objectResizeDragRef,", "\"resize\": otherResizeRef,");
-    const { registry, names } = boundRegistry(mutated);
-    expect(names(registry.flushBaseSlots())).toEqual(["otherResizeRef", "nativePartDragRef"]);
-    expect(names(registry.quitUnsavedBaselineSlots())).toEqual(["otherResizeRef"]);
-    expect(extract.flushBaseSlots(mutated)).toEqual([...EXPECTED_FLUSH_BASE_SLOTS]);
-    expect(extract.quitUnsavedBaselineSlots(mutated)).toEqual([...EXPECTED_QUIT_UNSAVED_BASELINE_SLOTS]);
+    const rebound = EXPECTED_FLUSH_BASE_SLOTS.map(name => name === "objectResizeDragRef" ? "otherResizeRef" : name);
+    expect(extract.flushBaseSlots(mutated)).toEqual(rebound);
+    expect(extract.quitUnsavedBaselineSlots(mutated)).toEqual(rebound);
   });
 
   it("reorders the Undo and Redo region terms", () => {

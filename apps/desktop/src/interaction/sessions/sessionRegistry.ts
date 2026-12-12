@@ -68,8 +68,13 @@ export interface InteractionSessionRegistry {
   undoRedoIsBlockedBySession(notHeld?: (slot: PointerSessionSlot) => boolean): boolean;
   /** The slots a session flush may write the start document of, in FLUSH_BASE_ORDER. */
   flushBaseSlots(): readonly SessionSlot[];
-  /** The start document a session flush writes: the first active flush slot's, only while it drags. */
-  flushBaseDocument(): ChemDraftDocument | undefined;
+  /**
+   * The start document Save, a session flush, autosave, export and quit write: the first active flush
+   * slot's. `notPreviewing`, when given, names an active slot whose live document is still the truth
+   * (the main window passes a resize or part press that has not crossed its drag threshold, where an
+   * edit may be made); the chosen slot is then not replaced and the caller writes the live document.
+   */
+  flushBaseDocument(notPreviewing?: (slot: SessionSlot) => boolean): ChemDraftDocument | undefined;
   /** The slots quit's unsaved-comparison baseline prefers, in QUIT_UNSAVED_BASELINE_ORDER. */
   quitUnsavedBaselineSlots(): readonly SessionSlot[];
   /** Quit's unsaved-comparison baseline. Not the document quit writes (that is the flush selection). */
@@ -189,15 +194,15 @@ export function createInteractionSessionRegistry(
     undoRedoIsBlockedBySession: notHeld =>
       historyList.some(slot => isActive(slot) && !notHeld?.(slot)) || regionList.some(slot => slot.current?.dragging === true),
     flushBaseSlots: () => flushList,
-    // Choose the first active slot, then test only that value's dragging: an active resize that has
-    // not crossed its threshold hides a dragging part, as `objectResizeDragRef.current ??
-    // nativePartDragRef.current` does today.
-    flushBaseDocument: () => {
-      const chosen = firstActiveValue(flushList);
-      return chosen?.dragging === true ? chosen.startDocument : undefined;
+    // Choose the first active slot, then test only that slot: an active resize that has not crossed
+    // its threshold hides a dragging part.
+    flushBaseDocument: notPreviewing => {
+      const chosen = flushList.find(isActive);
+      if (!chosen || notPreviewing?.(chosen)) return undefined;
+      return chosen.current?.startDocument;
     },
     quitUnsavedBaselineSlots: () => quitList,
-    // No dragging test: quit compares against an active resize's start document even before it drags.
+    // No threshold test: quit compares against an active slot's start document even before it drags.
     quitUnsavedBaselineDocument: () => {
       for (const slot of quitList) {
         const start = slot.current?.startDocument;
