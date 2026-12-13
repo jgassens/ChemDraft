@@ -2,6 +2,7 @@ import type { ListenForAppHandoff } from "./appHandoff/nativeMenu";
 import "@tauri-apps/api/path";
 import { interactive3dWorkspaceStatusText, Interactive3dWorkspaceStatus } from "./Interactive3dWorkspaceStatus";
 import { CanvasContextMenu, NATIVE_CANVAS_MENU_CLOSED_EVENT } from "./CanvasContextMenu";
+import { pastedObjectsOnPage } from "./clipboardPage";
 import { PLUGIN_CHANGE_REFUSED, RECOGNITION_REFUSED, chemistryRefusalOf, refusalSentence } from "./plugins/requestWrites/chemistryRefusal";
 import { buildObjectCanvasMenu, pageCanvasMenu, SET_DEFAULT_ARROW_STYLE_COMMAND_ID } from "./canvasContextMenuModel";
 import { editRotationEntryField, rotationEntryKeyAction } from "./rotationEntryKeys";
@@ -8310,7 +8311,7 @@ export function MainWindow({
     if (refuseStalePaste(before, nextDocument)) return false;
     const payload = nativePayload ?? createSelectionClipboardPayload(nextDocument);
     if (!payload) return false;
-    const page = before.pages[0]!;
+    const { page, insertedIds } = pastedObjectsOnPage(before, nextDocument); // the paste's page, not always page one
     if (payload.bounds.width > page.width || payload.bounds.height > page.height) {
       // Oversized content retains its prepared placement and the existing explicit page-size
       // choice. Repeat offsets and clamping apply only when the payload fits the current page.
@@ -8318,8 +8319,6 @@ export function MainWindow({
     }
     const placement = nextSelectionClipboardPastePlacement(payload, selectionClipboardPasteStateRef.current,
       page, anchor.pointer, nativePayload ? 1 : 0);
-    const existingIds = new Set(page.objects.map(object => object.id));
-    const insertedIds = nextDocument.pages[0]!.objects.filter(object => !existingIds.has(object.id)).map(object => object.id);
     const placed = translateInsertedDocumentObjects(nextDocument, insertedIds,
       placement.point.x - payload.bounds.centerX, placement.point.y - payload.bounds.centerY, options);
     // The funnel checks the placed, normalized document: only here is it known which molecule a

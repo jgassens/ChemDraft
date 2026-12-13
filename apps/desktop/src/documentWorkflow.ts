@@ -297,6 +297,7 @@ import {
   firstPage,
   insertNativeReactionArrow,
   insertNativeTextObject as insertCoreNativeTextObject,
+  createNativeTextObject,
   longestNativePath,
   moleculeGeometryFromAtoms,
   moleculeObjectChanges,
@@ -343,6 +344,7 @@ import {
   stereoPerceptionMolfile,
   unverifiableStereoReason
 } from "@chemdraft/document-workflow-core";
+import { addPastedObjectToCurrentPage, currentDocumentPage } from "./clipboardPage";
 
 // The pure document-building helpers live in @chemdraft/document-workflow-core, so the
 // headless CLI can use them without importing this module. Re-exported under their original names
@@ -6007,7 +6009,7 @@ export function createNativeMolfileMolecule(
     throw new Error("Cannot paste MOL payload: no atoms were found.");
   }
 
-  const page = firstPage(document);
+  const page = currentDocumentPage(document);
   const { bondLengthPx, objectStyle } = documentDrawingDefaults(document);
   const atoms = scaleParsedMolfileAtoms(graph, point, page, bondLengthPx, true, "median").map((atom) => ({
     id: atom.id,
@@ -6259,7 +6261,7 @@ export function insertNativeMolfileMolecule(
 }
 
 function insertCreatedMolfileMolecule(document: ChemDraftDocument, created: MoleculeObject): ChemDraftDocument {
-  const page = firstPage(document);
+  const page = currentDocumentPage(document);
   const { marks: radicalMarks, warnings: radicalWarnings } = pastedRadicalMarks(page, created);
   const object: MoleculeObject = radicalWarnings.length === 0 ? created : {
     ...created,
@@ -6710,7 +6712,7 @@ export function applyClipboardPastePayload(
 
   if (payload.kind === "image") {
     try {
-      const page = firstPage(document);
+      const page = currentDocumentPage(document);
       const { type, bytesBase64, ...metadata } = payload.image;
       const object = createImageGraphicObject({
         ...metadata, id: nextObjectId(document, "image"), mimeType: type,
@@ -6732,7 +6734,8 @@ export function applyClipboardPastePayload(
   }
 
   if (payload.kind === "plain-text") {
-    const nextDocument = insertCoreNativeTextObject(document, point, payload.text, textStyle);
+    // Not insertCoreNativeTextObject: that always adds to the first page.
+    const nextDocument = addPastedObjectToCurrentPage(document, createNativeTextObject(document, point, payload.text, textStyle));
     const selected = getSelectedTextObject(nextDocument);
     return {
       document: nextDocument,
@@ -6867,7 +6870,7 @@ export function applyClipboardPastePayload(
   }
 
   if (payload.kind === "smiles") {
-    const page = firstPage(document);
+    const page = currentDocumentPage(document);
     const object = createClipboardTextStructureMolecule(document, point, "smiles", payload.text, payload.warnings);
     const nextDocument = applyPatches(
       document,
@@ -17371,12 +17374,12 @@ function duplicateSelectedDocumentObjectsOnce(
   warningsOut: string[] | undefined,
   anchorOriginalMarks: boolean
 ): { result: ChemDraftDocument; chemistryChanges: string[] } {
-  const page = firstPage(document);
+  const page = selectionPage(document); // not the first page: the selection may be on a later one
   const directlySelected = new Set(document.selection.objectIds);
   const selectedGroups = page.objects.filter((object): object is GroupObject =>
     object.type === "group" && directlySelected.has(object.id)
   );
-  const selectedIds = new Set(withArrowAttachmentIds(page.objects, selectedTransformObjectIds(document)));
+  const selectedIds = new Set(withArrowAttachmentIds(page.objects, resolveGroupedDocumentObjectIds(page.objects, document.selection.objectIds)));
   // A molecule's charge and radical marks are separate objects: copying only the molecule recomputes
   // the copy's charge as 0. Carry each duplicated molecule's marks with it, by the same rule as the
   // clipboard (a mark that is also selected is already in `selectedIds`, so it is copied once).
@@ -17575,8 +17578,8 @@ export function createSelectionClipboardPayload(
   document: ChemDraftDocument,
   moleculeFragments: readonly NativeMoleculeFragmentSelection[] = []
 ): ChemDraftSelectionClipboardPayload | undefined {
-  const page = firstPage(document);
-  const selectedObjectIds = withArrowAttachmentIds(page.objects, selectedTransformObjectIds(document));
+  const page = selectionPage(document); // not the first page: the selection may be on a later one
+  const selectedObjectIds = withArrowAttachmentIds(page.objects, resolveGroupedDocumentObjectIds(page.objects, document.selection.objectIds));
   const selectedIdSet = new Set(selectedObjectIds);
   const objects = page.objects.filter((object) => selectedIdSet.has(object.id));
   const selectedGroups = page.objects.filter((object): object is GroupObject =>
@@ -17635,9 +17638,10 @@ function createNativeMoleculeFragmentClipboardPayload(
     return undefined;
   }
 
-  const page = firstPage(document);
   const objects: DocumentObject[] = [];
   for (const fragment of fragments) {
+    // Each fragment (and its marks) is read from the page that holds its molecule, not the first page.
+    const page = pageContainingObject(document, fragment.objectId) ?? firstPage(document);
     const molecule = page.objects.find((object): object is MoleculeObject =>
       object.id === fragment.objectId && object.type === "molecule"
     );
@@ -17884,7 +17888,7 @@ export function pasteSelectionClipboardPayload(
   point: PagePoint,
   warningsOut?: string[]
 ): ChemDraftDocument {
-  const page = firstPage(document);
+  const page = currentDocumentPage(document);
   const dx = point.x - payload.bounds.centerX;
   const dy = point.y - payload.bounds.centerY;
   const sourceGroups = payload.objects.filter((object): object is GroupObject => object.type === "group");
@@ -24677,7 +24681,7 @@ function createClipboardTextStructureMolecule(
   structure: string,
   warnings: readonly ClipboardTransferWarning[]
 ): MoleculeObject {
-  const page = firstPage(document);
+  const page = currentDocumentPage(document);
   const width = 190;
   const height = 96;
 
@@ -26157,7 +26161,7 @@ export function addTableCenteredOnPage(
   table: Extract<DocumentObject, { type: "table" }>,
   center: PagePoint
 ): ChemDraftDocument {
-  const page = firstPage(document);
+  const page = currentDocumentPage(document);
   const centered = { ...table, x: center.x - table.width / 2, y: center.y - table.height / 2 };
   const shift = pageConstrainedShift(page, tableVisualBoundsForArrangement(centered));
   const placed = shift.x === 0 && shift.y === 0 ? centered : { ...centered, x: centered.x + shift.x, y: centered.y + shift.y };
