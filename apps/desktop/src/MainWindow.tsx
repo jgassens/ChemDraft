@@ -3875,7 +3875,7 @@ export function MainWindow({
   // holds (an opened file's parse, or a newly created document), so the engine admits it without the
   // copy-and-reparse `toEngineDocument` would make — 150–200 ms per open of a 5,000-molecule file.
   // A caller holding a document it still uses must pass `toEngineDocument(document)` instead.
-  const resetDocumentHistory = useCallback((nextDocument: ChemDraftDocument, nextFileState: NativeFileState = { dirty: false }) => {
+  const resetDocumentHistory = useCallback((nextDocument: ChemDraftDocument, nextFileState: NativeFileState = { dirty: false }, openedFromFile = false) => {
     savedDocumentsRef.current.delete(activeDocumentTabIdRef.current);
     if (nextDocument.selection.objectIds.length === 0) {
       toolbarStyleTargetRef.current = undefined;
@@ -3892,6 +3892,10 @@ export function MainWindow({
     );
     preservedOpenDocumentsRef.current.set(tabId, installedDocument);
     installDocumentHistory(createDocumentHistory(installedDocument));
+    // A clean opened file (with a path, or a browser Open that has none) is the drawing on disk: it is the
+    // baseline Undo compares with. A new document passes no `openedFromFile` and gets none. Files restored
+    // from the last session do not come through here; the restore loop records theirs.
+    if (openedFromFile && !nextFileState.dirty) savedDocumentsRef.current.set(tabId, documentRef.current);
     fileStateRef.current = nextFileState;
     setFileState(nextFileState);
     tabWarningsRef.current = undefined;
@@ -10886,10 +10890,11 @@ export function MainWindow({
     else if (repeatUnitSelection) setSelectedNativeMoleculeParts(repeatUnitSelection);
 
     historyNavigationCountRef.current += 1;
-    // Redoing the supplied practice structure returns to the clean starting drawing.
-    const tourBaseline = tourSampleRef.current?.tabId === activeDocumentTabIdRef.current
-      ? savedDocumentsRef.current.get(activeDocumentTabIdRef.current) : undefined;
-    const dirty = !tourBaseline || !assistantDocumentContentUnchanged(tourBaseline, nextHistory.present);
+    // Stepping back (or forward) to the drawing last saved or opened clears the unsaved marker; the
+    // supplied practice structure is recorded in the same map, so redoing it returns to clean too.
+    // A tab with no such drawing (a new, never-saved document) stays unsaved.
+    const savedBaseline = savedDocumentsRef.current.get(activeDocumentTabIdRef.current);
+    const dirty = !savedBaseline || !assistantDocumentContentUnchanged(savedBaseline, nextHistory.present);
     setFileState((current) => {
       const nextFileState = { ...current, dirty };
       fileStateRef.current = nextFileState;
@@ -11361,7 +11366,7 @@ export function MainWindow({
     setDocumentTabs(tabs);
     nonPristineTabsRef.current.add(id);
     if (browserKey) browserFileKeysRef.current.set(id, browserKey);
-    resetDocumentHistory(resolvedOpen.document, { path, dirty });
+    resetDocumentHistory(resolvedOpen.document, { path, dirty }, true);
     clearDocumentInteractionState({ clearSpin3dModelCache: true });
     tabPageFitRef.current = fitRecommendation ? { ...fitRecommendation, displayName, requestId: crypto.randomUUID() } : undefined;
     const pageFitSettled = fitRecommendation ? importedPageFitGateRef.current.wait(id) : undefined;
@@ -11991,7 +11996,14 @@ export function MainWindow({
           }
           for (const { id, session, opened, resolved, history, reports } of restored) {
             preservedOpenDocumentsRef.current.set(id, history.present);
-            if (session.pristine !== true || session.path || session.dirty || !session.blank) nonPristineTabsRef.current.add(id);
+            if (session.pristine !== true || session.path || session.dirty || !session.blank) {
+              nonPristineTabsRef.current.add(id);
+              // A clean restored file is the drawing it was saved or opened as: Undo compares with it.
+              // A dirty one has no known saved drawing, and a pristine blank tab is a new document.
+              if (!session.dirty && !openedDocumentRenumberedObjectIds(opened, resolved.document)) {
+                savedDocumentsRef.current.set(id, history.present);
+              }
+            }
             const savePathNotice = restoredSavePathNotice(session);
             documentTabSnapshotsRef.current.set(id, {
               history, file: openedDocumentRenumberedObjectIds(opened, resolved.document)
