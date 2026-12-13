@@ -24888,6 +24888,19 @@ export function MainWindow({
                 onPointerMove={moveWebPalette}
                 onPointerUp={stopWebPaletteDrag}
                 onPointerCancel={stopWebPaletteDrag}
+                onKeyDown={(event) => {
+                  // Return in an inspector number field (Drawn Structure Settings included) has
+                  // committed the value (the field's own handler ran first and prevented the
+                  // default). This palette lives in the document window, so there is no native
+                  // lease to release: hand the keyboard back to the canvas here, the way a
+                  // detached palette's Return hands it back to the document window, so one-key
+                  // tool shortcuts work at once. Escape and Tab keep their behaviour.
+                  const field = event.target;
+                  if (event.key !== "Enter" || event.nativeEvent.isComposing || !event.defaultPrevented ||
+                    !(field instanceof HTMLInputElement) || field.type !== "number" ||
+                    !field.hasAttribute("data-palette-number-draft")) return;
+                  canvasRegionRef.current?.focus({ preventScroll: true });
+                }}
               >
                 <div
                   className="palette-title"
