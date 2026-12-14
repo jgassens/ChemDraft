@@ -45,9 +45,11 @@ Get them from the [latest release](https://github.com/jgassens/ChemDraft/release
 
 For managed or shared Windows machines, the all-users installer installs to `C:\Program Files\ChemDraft` and requires administrator rights for installation and every update. It uses a separate `latest-allusers.json` update feed; installing it alongside the per-user installer gives you two copies. For silent deployment from an elevated prompt, run `ChemDraft_<version>_x64-allusers-setup.exe /S`. The offline all-users installer, `ChemDraft_<version>_x64-allusers-offline-setup.exe`, carries the WebView2 runtime for machines that cannot download it; it has no update feed of its own. Release installers are built only by the GitHub-hosted Windows release workflow. See the [Windows release guide](docs/releasing/windows-updates.md).
 
-**Linux (beta).** Linux is a community-tested beta. Each Linux build is named after the release it
-comes from, plus β: ChemDraft 1.2.5β is the Linux beta of 1.2.5, attached to the same release as
-`ChemDraft_1.2.5-beta_amd64.deb` and `ChemDraft_1.2.5-beta_amd64.AppImage`. It offers a `.deb`
+**Linux (beta).** Linux is a community-tested beta. Each Linux beta is named after the release it
+comes from, plus β, and is attached to that release as a `.deb` and an AppImage; for example
+ChemDraft 1.2.3β ships as `ChemDraft_1.2.3-beta_amd64.deb` and
+`ChemDraft_1.2.3-beta_amd64.AppImage`. Not every release has a Linux beta; the
+[releases page](https://github.com/jgassens/ChemDraft/releases) lists those that do. It offers a `.deb`
 (Ubuntu 22.04+, Linux Mint 21+, Debian 12+ and relatives) and an x86-64 AppImage
 (glibc 2.35 or later). How it differs from the macOS and Windows builds:
 
@@ -66,14 +68,14 @@ To install the Linux beta:
 2. Download the `.deb` or the AppImage, and `SHA256SUMS-linux.txt`. To check the download, run
    `sha256sum --ignore-missing -c SHA256SUMS-linux.txt` in the same folder, and make sure the
    `OK` line names the file you are about to install. If your browser renamed the download (for
-   example `ChemDraft_1.2.5-beta_amd64(1).deb`), the check skips it; give it its original name
+   example `ChemDraft_<version>-beta_amd64(1).deb`), the check skips it; give it its original name
    first.
-3. Install it. Use the name of the file you downloaded; the examples are for 1.2.5β.
-   - `.deb`: `sudo apt install ./ChemDraft_1.2.5-beta_amd64.deb`, then start ChemDraft from your
+3. Install it. Use the name of the file you downloaded; replace `<version>` with the version in it, such as 1.2.3.
+   - `.deb`: `sudo apt install ./ChemDraft_<version>-beta_amd64.deb`, then start ChemDraft from your
      app menu or with `chemdraft`. To remove it: `sudo apt remove chem-draft`.
-   - AppImage: `chmod +x ChemDraft_1.2.5-beta_amd64.AppImage`, then
-     `./ChemDraft_1.2.5-beta_amd64.AppImage`. If it stops with "Cannot mount AppImage, please
-     check your FUSE setup", run `./ChemDraft_1.2.5-beta_amd64.AppImage --appimage-extract-and-run`
+   - AppImage: `chmod +x ChemDraft_<version>-beta_amd64.AppImage`, then
+     `./ChemDraft_<version>-beta_amd64.AppImage`. If it stops with "Cannot mount AppImage, please
+     check your FUSE setup", run `./ChemDraft_<version>-beta_amd64.AppImage --appimage-extract-and-run`
      instead, or install your distribution's FUSE 2 package (`libfuse2t64` on Ubuntu 24.04,
      `libfuse2` on Ubuntu 22.04).
 
