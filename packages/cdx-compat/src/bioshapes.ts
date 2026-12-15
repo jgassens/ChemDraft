@@ -4,6 +4,7 @@ import { cdxmlToCssPx, formatNumber } from "./coordinates";
 import { elementView, type OrderedXmlNode } from "./cdxmlXml";
 import { ChemDraftObjectTagPrefix } from "./cdxmlText";
 import { BIOSHAPE_MAX_OUTLINE_NODES, bioshapeOutline, dnaDrawingParameters, isDrawnBioshapeType, runsAlongWidth, translateBioshapeNodes, type BioshapePathNode, type DrawnBioshapeType } from "./bioshapeGeometry";
+import { cdxmlLimits } from "./cdxmlLimits";
 
 /**
  * CDX/CDXML `<bioshape>` objects (object tag 0x8025): biological drawings such as an antibody, a
@@ -113,8 +114,9 @@ export interface Bioshape {
 }
 
 function finiteNumbers(value: string | undefined, min: number, max: number): number[] | undefined {
-  const numbers = value?.trim().split(/\s+/).map(Number);
-  return numbers && numbers.length >= min && numbers.length <= max && numbers.every(Number.isFinite) ? numbers : undefined;
+  if (value === undefined || value.length > cdxmlLimits.coordinateListChars) return undefined;
+  const numbers = value.trim().split(/\s+/).map(Number);
+  return numbers.length >= min && numbers.length <= max && numbers.every(Number.isFinite) ? numbers : undefined;
 }
 
 function point2(value: string | undefined): Point | undefined {
@@ -274,9 +276,8 @@ export function shiftBioshapeAttributes(attributes: Record<string, string>, offs
   const shift = (name: string, stride: number, exact?: number) => {
     const text = attributes[name];
     if (text === undefined) return;
-    const values = text.trim().split(/\s+/).map(Number);
-    const wellFormed = values.every(Number.isFinite) && (exact === undefined ? values.length >= 2 && values.length <= stride : values.length === exact);
-    if (!wellFormed) { unmoved.push(name); return; }
+    const values = finiteNumbers(text, exact ?? 2, exact ?? stride);
+    if (!values) { unmoved.push(name); return; }
     for (let index = 0; index + 1 < values.length; index += stride) {
       values[index] += offset.x;
       values[index + 1] += offset.y;

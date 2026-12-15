@@ -108,6 +108,11 @@ export {
   type CdxmlDocumentStyleReadResult
 } from "./documentStyle";
 
+/** Append without passing a document-sized array as function arguments. */
+function appendAll<T>(target: T[], values: readonly T[]): void {
+  for (const value of values) target.push(value);
+}
+
 export interface CompatibilityConversionWarning {
   code: string;
   message: string;
@@ -193,7 +198,7 @@ export function importCdx(bytes: Uint8Array): ChemDraftOpenResult {
         // Keep the stored XML hash intact: a matching binary hash must also agree with the
         // visible layer recorded beside the native payload. The hashed root version selects
         // exactly one XML canonicalization without rebasing away a real discrepancy.
-        page.kids.push(...tags);
+        appendAll(page.kids, tags);
       } catch (error) {
         warnings.push(warning("cdx.native_payload_invalid", `CDX import: native envelope could not be decoded: ${errorMessage(error)}`));
       }
@@ -620,7 +625,7 @@ function exportCdxml(
   // document. Directly stringifying the active model would save degraded enum values and its
   // internal preservation sidecar, losing the original future fields on the next open.
   const nativeSave = prepareNativeDocumentForSerializationWithWarnings(parsedDocument);
-  warnings.push(...nativeSave.warnings);
+  appendAll(warnings, nativeSave.warnings);
   // CDXML has no vocabulary for future native enum values. The payload retains them exactly;
   // explicitly report that limitation instead of claiming the visible approximation is chemistry.
   for (const extension of parsedDocument.compatibility.nativeExtensions ?? []) {
@@ -1312,8 +1317,13 @@ function buildPageXml(page: DocumentPage, children: string, setup: VisiblePageSe
   return `  <page ${xmlAttributes(attributes)}>${children}</page>`;
 }
 
+function coordinateListTooLong(value: string | undefined): boolean {
+  return value !== undefined && value.length > cdxmlLimits.coordinateListChars;
+}
+
 /** Coordinate attributes, rather than native object kinds, are translated so nested labels,
- * bracket attachments, source graphics and curves all receive exactly the same page offset. */
+ * bracket attachments, source graphics and curves all receive exactly the same page offset. Page
+ * fitting and origin restoration read lists past the import parsing cap too, so no curve is left behind. */
 function visitVisibleCoordinates(tree: OrderedXmlTree, visit: (x: number, y: number) => Point | void): void {
   for (const node of tree) {
     const element = elementView(node);
@@ -1447,8 +1457,8 @@ function buildVisiblePageChildren(page: DocumentPage, pageBackgroundColor: strin
   const visibleChildren = page.objects.filter(object => !groupedIds.has(object.id)).map(emit).filter(Boolean);
   // Cyclic or multiply-owned native groups still export each drawable at most once.
   for (const object of page.objects) if (!emitted.has(object.id)) visibleChildren.push(emit(object));
-  visibleChildren.push(...exportReactionSchemes(page, context, allocator, warnings, objectsById));
-  visibleChildren.push(...exportBracketPairs(page, context, allocator, warnings));
+  appendAll(visibleChildren, exportReactionSchemes(page, context, allocator, warnings, objectsById));
+  appendAll(visibleChildren, exportBracketPairs(page, context, allocator, warnings));
   return visibleChildren.length > 0 ? `\n${visibleChildren.map((child) => indent(child, 4)).join("\n")}\n  ` : "";
 }
 
@@ -1490,6 +1500,70 @@ function reactionReferenceLeaves(rootIds: readonly string[], objects: ReadonlyMa
   return leaves;
 }
 
+interface ReactionImportState {
+  readonly leavesByRootId: Map<string, DocumentObject[]>;
+  expandedMembers: number;
+  unresolvedReferences: number;
+}
+
+/** Expand one root lazily. Every completed nested group is cached, so shared subgroups are walked once. */
+function* importReactionReferenceLeaves(
+  rootId: string, objects: ReadonlyMap<string, DocumentObject>, state: ReactionImportState
+): IterableIterator<DocumentObject> {
+  type Frame = { id: string; leaves: DocumentObject[]; leafIds: Set<string> };
+  type Pending = { kind: "visit"; id: string } | { kind: "finish"; frame: Frame };
+  const cached = state.leavesByRootId.get(rootId);
+  if (cached) {
+    yield* cached;
+    return;
+  }
+  const pending: Pending[] = [{ kind: "visit", id: rootId }];
+  const frames: Frame[] = [];
+  const active = new Set<string>();
+  const rootLeafIds = new Set<string>();
+  const emit = function* (object: DocumentObject): IterableIterator<DocumentObject> {
+    for (const frame of frames) {
+      if (frame.leafIds.has(object.id)) continue;
+      frame.leafIds.add(object.id);
+      frame.leaves.push(object);
+    }
+    if (rootLeafIds.has(object.id)) return;
+    rootLeafIds.add(object.id);
+    yield object;
+  };
+  while (pending.length) {
+    const entry = pending.pop()!;
+    if (entry.kind === "finish") {
+      state.leavesByRootId.set(entry.frame.id, entry.frame.leaves);
+      active.delete(entry.frame.id);
+      frames.pop();
+      continue;
+    }
+    const id = entry.id;
+    if (active.has(id)) continue;
+    const cachedNested = state.leavesByRootId.get(id);
+    if (cachedNested) {
+      for (const leaf of cachedNested) yield* emit(leaf);
+      continue;
+    }
+    const object = objects.get(id);
+    if (!object) continue;
+    if (object.type === "group") {
+      const frame: Frame = { id, leaves: [], leafIds: new Set() };
+      frames.push(frame);
+      active.add(id);
+      pending.push({ kind: "finish", frame });
+      for (let index = object.childObjectIds.length - 1; index >= 0; index--) {
+        pending.push({ kind: "visit", id: object.childObjectIds[index] });
+      }
+      continue;
+    }
+    state.leavesByRootId.set(id, [object]);
+    yield* emit(object);
+  }
+  // Reaching the budget closes the generator before unfinished groups are cached; completed subgroups remain reusable.
+}
+
 function isReactionParticipant(object: DocumentObject): boolean {
   // Explicit role lists may name a reagent by text instead of a molecular graph.
   // Containers resolve above; decorative members of those containers are not participants.
@@ -1499,10 +1573,10 @@ function isReactionParticipant(object: DocumentObject): boolean {
 function importReactionStep(
   scheme: XmlElementView, step: XmlElementView, pageIndex: number, schemeIndex: number, stepIndex: number,
   rootsBySourceId: ReadonlyMap<string, string[]>, objects: ReadonlyMap<string, DocumentObject>,
-  supersededBySourceId: ReadonlyMap<string, string>,
+  supersededBySourceId: ReadonlyMap<string, string>, reactionImport: ReactionImportState,
   warnings: CompatibilityConversionWarning[],
   sourceFormat: "CDXML" | "CDX"
-): ReactionObject | undefined {
+): ReactionObject | "limited" | undefined {
   const id = `cdxml_reaction_${pageIndex + 1}_${schemeIndex + 1}_${stepIndex + 1}`;
   const components: ReactionObject["components"] = [];
   const componentKeys = new Set<string>();
@@ -1517,49 +1591,113 @@ function importReactionStep(
   const plusObjectIds: string[] = [];
   const references: Partial<Record<ReactionListAttribute, string[]>> = {};
   const linkedObjects = new Map<string, DocumentObject>();
+  const stepWarningStart = warnings.length;
+  const unsupportedWarnings: CompatibilityConversionWarning[] = [];
+  const addUnsupportedWarning = (warning: CompatibilityConversionWarning) => {
+    unsupportedWarnings.push(warning);
+    warnings.push(warning);
+  };
+  const stepMemberIds = new Set<string>();
+  let stepNewMembers = 0;
+  const unresolvedWarnings: { index: number; warning: CompatibilityConversionWarning }[] = [];
+  const discardUnresolvedWarnings = () => {
+    for (let index = unresolvedWarnings.length - 1; index >= 0; index--) warnings.splice(unresolvedWarnings[index].index, 1);
+  };
+  const limited = (): "limited" => {
+    warnings.splice(stepWarningStart);
+    warnings.push({ code: "cdxml.reaction_references_limited", sourceObjectId: step.attributes.id ?? id,
+      message: `${sourceFormat} import: reaction step ${step.attributes.id ?? id} reached the document limit of ${cdxmlLimits.reactionReferenceExpansions} expanded members or unresolved references; the whole step is preserved unchanged in compatibility data and none of its roles was imported.` });
+    return "limited";
+  };
+  const referenceResolutions = new Map<string, { resolved: readonly string[] | undefined; reason: string }>();
   for (const attribute of reactionListAttributes) {
     const roots: string[] = [];
-    for (const sourceId of splitCdxmlIdList(step.attributes[attribute])) {
-      let targetId = sourceId;
-      const visited = new Set<string>();
-      // Legacy arrow graphics may be omitted in favour of a modern <arrow>. Resolve their
-      // replacement chain to an imported object, retaining the original list in step metadata.
-      while (attribute === "ReactionStepArrows" && !rootsBySourceId.get(targetId)?.length
-        && supersededBySourceId.has(targetId) && !visited.has(targetId)) {
-        visited.add(targetId);
-        targetId = supersededBySourceId.get(targetId)!;
+    const seenSourceIds = new Set<string>();
+    const seenRoots = new Set<string>();
+    const seenObjectIds = new Set<string>();
+    for (const sourceId of cdxmlIdListItems(step.attributes[attribute])) {
+      if (seenSourceIds.has(sourceId)) continue;
+      seenSourceIds.add(sourceId);
+      const resolutionKey = `${attribute === "ReactionStepArrows" ? "arrow" : "object"}\0${sourceId}`;
+      let resolution = referenceResolutions.get(resolutionKey);
+      if (!resolution) {
+        let targetId = sourceId;
+        const visited = new Set<string>();
+        // Legacy arrow graphics may be omitted in favour of a modern <arrow>. Resolve their
+        // replacement chain to an imported object, retaining the original list in step metadata.
+        while (attribute === "ReactionStepArrows" && !rootsBySourceId.get(targetId)?.length
+          && supersededBySourceId.has(targetId) && !visited.has(targetId)) {
+          visited.add(targetId);
+          targetId = supersededBySourceId.get(targetId)!;
+        }
+        resolution = {
+          resolved: rootsBySourceId.get(targetId),
+          reason: visited.has(targetId) ? ` (SupersededBy cycle at "${targetId}")`
+            : visited.size ? ` (SupersededBy missing target or unimported object "${targetId}")` : ""
+        };
+        referenceResolutions.set(resolutionKey, resolution);
       }
-      const resolved = rootsBySourceId.get(targetId);
-      if (!resolved?.length) {
-        const reason = visited.has(targetId) ? ` (SupersededBy cycle at "${targetId}")`
-          : visited.size ? ` (SupersededBy missing target or unimported object "${targetId}")` : "";
-        warnings.push({ code: "cdxml.reaction_reference_unresolved", sourceObjectId: id,
-          message: `${sourceFormat} step ${step.attributes.id ?? id}: ${attribute} id "${sourceId}" does not resolve to an imported object${reason}; the ${reactionLinkNames[attribute]} link could not be resolved. Source text is preserved in compatibility metadata.` });
+      if (!resolution.resolved?.length) {
+        if (reactionImport.unresolvedReferences + unresolvedWarnings.length >= cdxmlLimits.reactionReferenceExpansions) return limited();
+        const warning: CompatibilityConversionWarning = { code: "cdxml.reaction_reference_unresolved", sourceObjectId: id,
+          message: `${sourceFormat} step ${step.attributes.id ?? id}: ${attribute} id "${sourceId}" does not resolve to an imported object${resolution.reason}; the ${reactionLinkNames[attribute]} link could not be resolved. Source text is preserved in compatibility metadata.` };
+        unresolvedWarnings.push({ index: warnings.length, warning });
+        warnings.push(warning);
         continue;
       }
-      roots.push(...resolved);
-    }
-    references[attribute] = roots;
-    for (const object of reactionReferenceLeaves(roots, objects)) {
-      linkedObjects.set(object.id, object);
-      if (attribute === "ReactionStepReactants" || attribute === "ReactionStepProducts") {
-        const role = attribute === "ReactionStepReactants" ? "reactant" : "product";
-        if (isReactionParticipant(object)) addComponent(role, object.id);
-        else warnings.push({ code: "cdxml.reaction_object_role_unsupported", sourceObjectId: id,
-          message: `${sourceFormat} step ${step.attributes.id ?? id}: ${attribute} object "${object.compatibility?.originalId ?? object.id}" is ${object.type}; its source reference is preserved in compatibility metadata without assigning a participant role.` });
-      } else if (attribute === "ReactionStepArrows") {
-        arrowObjectIds.push(object.id);
-      } else if (attribute === "ReactionStepPlusses") {
-        plusObjectIds.push(object.id);
-      } else if (object.type === "molecule") {
-        addComponent("agent", object.id);
-      } else if (object.type === "text") {
-        conditionsTextObjectIds.push(object.id);
-      } else {
-        warnings.push({ code: "cdxml.reaction_object_role_unsupported", sourceObjectId: id,
-          message: `${sourceFormat} step ${step.attributes.id ?? id}: ${attribute} object "${object.compatibility?.originalId ?? object.id}" is ${object.type}; its placement is preserved in compatibility metadata without assigning an agent or condition role.` });
+      for (const rootId of resolution.resolved) {
+        if (seenRoots.has(rootId)) continue;
+        seenRoots.add(rootId);
+        roots.push(rootId);
+        for (const object of importReactionReferenceLeaves(rootId, objects, reactionImport)) {
+          if (seenObjectIds.has(object.id)) continue;
+          seenObjectIds.add(object.id);
+          if (!stepMemberIds.has(object.id)) {
+            if (reactionImport.expandedMembers + stepNewMembers >= cdxmlLimits.reactionReferenceExpansions) return limited();
+            stepMemberIds.add(object.id);
+            stepNewMembers += 1;
+          }
+          linkedObjects.set(object.id, object);
+          if (attribute === "ReactionStepReactants" || attribute === "ReactionStepProducts") {
+            const role = attribute === "ReactionStepReactants" ? "reactant" : "product";
+            if (isReactionParticipant(object)) addComponent(role, object.id);
+            else addUnsupportedWarning({ code: "cdxml.reaction_object_role_unsupported", sourceObjectId: id,
+              message: `${sourceFormat} step ${step.attributes.id ?? id}: ${attribute} object "${object.compatibility?.originalId ?? object.id}" is ${object.type}; its source reference is preserved in compatibility metadata without assigning a participant role.` });
+          } else if (attribute === "ReactionStepArrows") {
+            arrowObjectIds.push(object.id);
+          } else if (attribute === "ReactionStepPlusses") {
+            plusObjectIds.push(object.id);
+          } else if (object.type === "molecule") {
+            addComponent("agent", object.id);
+          } else if (object.type === "text") {
+            conditionsTextObjectIds.push(object.id);
+          } else {
+            addUnsupportedWarning({ code: "cdxml.reaction_object_role_unsupported", sourceObjectId: id,
+              message: `${sourceFormat} step ${step.attributes.id ?? id}: ${attribute} object "${object.compatibility?.originalId ?? object.id}" is ${object.type}; its placement is preserved in compatibility metadata without assigning an agent or condition role.` });
+          }
+        }
       }
     }
+    references[attribute] = roots;
+  }
+  reactionImport.expandedMembers += stepNewMembers;
+  reactionImport.unresolvedReferences += unresolvedWarnings.length;
+  if (unresolvedWarnings.length > cdxmlLimits.reactionUnresolvedWarningThreshold) {
+    const summaryIndex = unresolvedWarnings[0].index;
+    const first = unresolvedWarnings[0].warning;
+    discardUnresolvedWarnings();
+    warnings.splice(summaryIndex, 0, { ...first,
+      message: `${sourceFormat} step ${step.attributes.id ?? id}: ${unresolvedWarnings.length} references did not resolve to imported objects; their source text is preserved in compatibility metadata. First warning: ${first.message}` });
+  }
+  if (unsupportedWarnings.length > cdxmlLimits.reactionUnresolvedWarningThreshold) {
+    const first = unsupportedWarnings[0];
+    const summaryIndex = warnings.indexOf(first);
+    const summarized = new Set(unsupportedWarnings);
+    for (let index = warnings.length - 1; index >= stepWarningStart; index--) {
+      if (summarized.has(warnings[index])) warnings.splice(index, 1);
+    }
+    warnings.splice(summaryIndex, 0, { ...first,
+      message: `${sourceFormat} step ${step.attributes.id ?? id}: ${unsupportedWarnings.length} objects have unsupported reaction roles; their source references are preserved in compatibility metadata. First warning: ${first.message}` });
   }
   // Conditions and plus signs alone do not establish a reaction. Keep an unlinked step
   // opaque rather than inventing an empty reaction from its source container or children.
@@ -1673,7 +1811,7 @@ function exportReactionSchemes(
   warnings: CompatibilityConversionWarning[], objects: ReadonlyMap<string, DocumentObject>
 ): string[] {
   const ids = context.ids;
-  const schemes = new Map<string, { id: string; attributes: Record<string, string>; reactions: ReactionObject[] }>();
+  const schemes = new Map<string, { id: string; attributes: Record<string, string>; reactions: ReactionObject[]; preserved: UnknownCompatibilityObject[] }>();
   for (const reaction of page.objects) {
     if (reaction.type !== "reaction") continue;
     const source = reaction.compatibility?.unknown;
@@ -1682,11 +1820,25 @@ function exportReactionSchemes(
     if (!scheme) {
       scheme = {
         id: typeof source?.cdxmlSchemeId === "string" ? allocator.sourceId(source.cdxmlSchemeId) : allocator.next(),
-        attributes: preservedCurveAttributes(source?.cdxmlSchemeAttributes), reactions: []
+        attributes: preservedCurveAttributes(source?.cdxmlSchemeAttributes), reactions: [], preserved: []
       };
       schemes.set(key, scheme);
     }
     scheme.reactions.push(reaction);
+  }
+  for (const object of page.objects) {
+    if (object.type !== "unknown-compatibility-object" || object.compatibility?.unknown.cdxmlReactionStepLimited !== true) continue;
+    const source = object.compatibility.unknown;
+    const key = typeof source.cdxmlSchemeKey === "string" ? source.cdxmlSchemeKey : `native_scheme_${page.id}_${object.id}`;
+    let scheme = schemes.get(key);
+    if (!scheme) {
+      scheme = {
+        id: typeof source.cdxmlSchemeId === "string" ? allocator.sourceId(source.cdxmlSchemeId) : allocator.next(),
+        attributes: preservedCurveAttributes(source.cdxmlSchemeAttributes), reactions: [], preserved: []
+      };
+      schemes.set(key, scheme);
+    }
+    scheme.preserved.push(object);
   }
   return [...schemes.values()].map(scheme => {
     scheme.reactions.sort((left, right) => {
@@ -1694,7 +1846,7 @@ function exportReactionSchemes(
       const r = right.compatibility?.unknown.cdxmlStepIndex;
       return (typeof l === "number" ? l : 0) - (typeof r === "number" ? r : 0);
     });
-    const steps = scheme.reactions.map(reaction => {
+    const reactionSteps = scheme.reactions.map(reaction => {
       const source = reaction.compatibility?.unknown;
       const attributes = preservedCurveAttributes(source?.cdxmlStepAttributes);
       if (source?.cdxmlStepExtraChildren || source?.cdxmlSchemeExtraChildren) {
@@ -1752,7 +1904,7 @@ function exportReactionSchemes(
       // Preserve explicitly linked decorative source objects without assigning them chemistry.
       // This also lets an unchanged mixed group keep its source container id on export.
       for (const attribute of ["ReactionStepReactants", "ReactionStepProducts"] as const) {
-        desired[attribute].push(...reactionReferenceLeaves(sourceRoots(attribute), objects)
+        appendAll(desired[attribute], reactionReferenceLeaves(sourceRoots(attribute), objects)
           .filter(object => !isReactionParticipant(object)).map(object => object.id));
       }
       attributes.id = idFor(ids, reaction.id, allocator);
@@ -1781,8 +1933,22 @@ function exportReactionSchemes(
         warnings.push({ code: "cdxml.reaction_mapping_payload_only", sourceObjectId: reaction.id,
           message: `Reaction ${reaction.id} has mapping state "${reaction.mappingState}" without an atom map; only the native payload preserves this state.` });
       }
-      return `<step ${xmlAttributes(attributes)}/>`;
-    }).join("");
+      const index = reaction.compatibility?.unknown.cdxmlStepIndex;
+      return { index: typeof index === "number" ? index : 0, xml: `<step ${xmlAttributes(attributes)}/>` };
+    });
+    const preservedSteps = scheme.preserved.map(object => {
+      const source = object.compatibility!.unknown;
+      const raw = object.raw;
+      if (!isRecord(raw) || !isRecord(raw.attributes)) return { index: 0, xml: "" };
+      const attributes = preservedCurveAttributes(raw.attributes);
+      attributes.id = idFor(ids, object.id, allocator);
+      const children = serializeVisibleTree(Array.isArray(raw.children) ? raw.children as OrderedXmlTree : []);
+      const index = source.cdxmlStepIndex;
+      return { index: typeof index === "number" ? index : 0,
+        xml: `<step ${xmlAttributes(attributes)}${children ? `>${children}</step>` : "/>"}` };
+    });
+    const steps = [...reactionSteps, ...preservedSteps].sort((left, right) => left.index - right.index)
+      .map(step => step.xml).join("");
     return `<scheme ${xmlAttributes({ ...scheme.attributes, id: scheme.id })}>${steps}</scheme>`;
   });
 }
@@ -1837,6 +2003,7 @@ function exportVisibleObject(
   fonts: CdxmlExportFonts,
   unknownObjects: UnknownObjectExportDiagnostics
 ): string {
+  if (object.type === "unknown-compatibility-object" && object.compatibility?.unknown.cdxmlReactionStepLimited === true) return "";
   if (object.type === "unknown-compatibility-object" && object.sourceObjectType === "bioshape" && isRecord(object.raw) && isRecord(object.raw.attributes)) {
     return exportBioshape(object, object.raw as BioshapeSource, context, allocator, warnings, unknownObjects);
   }
@@ -2132,7 +2299,7 @@ function canExportBracketGlyph(object: BracketObject): boolean {
  * SVG/page rotation is clockwise: +90 maps the native +x opening to page +y.
  * Use 0/90 plus side as the canonical four facing states. */
 function bracketFacingFromBoundingBox(value: string | undefined): { rotation: number; side: "open" | "close" } | undefined {
-  if (!value) return undefined;
+  if (!value || coordinateListTooLong(value)) return undefined;
   const [x1, y1, x2, y2] = value.trim().split(/\s+/).map(Number);
   if (![x1, y1, x2, y2].every(Number.isFinite) || x1 === x2 && y1 === y2) return undefined;
   if (Math.abs(y2 - y1) >= Math.abs(x2 - x1)) return { rotation: 0, side: y1 > y2 ? "open" : "close" };
@@ -3143,6 +3310,7 @@ function exportGraphicObject(
 
 function needsSourceGraphicIds(object: DocumentObject): boolean {
   return object.type === "reaction" || object.type === "bracket" ||
+    object.type === "unknown-compatibility-object" && object.compatibility?.unknown.cdxmlReactionStepLimited === true ||
     object.type === "text" && typeof object.compatibility?.unknown.cdxmlTextElement === "string" ||
     object.type === "graphic" && (object.graphicKind === "unknown" || object.graphicKind === "ellipse") && object.compatibility?.unknown.cdxmlElementName === "graphic";
 }
@@ -3464,10 +3632,10 @@ function exportGraphicAsCdxmlGraphic(
     ...cdxmlShapeSubtypeAttributes(graphic)
   ];
   if (type === "Oval" || type === "Rectangle") {
-    attrs.push(...cdxmlAxisAttributes(graphic));
+    appendAll(attrs, cdxmlAxisAttributes(graphic));
   }
   if (type === "Line" || type === "Arc") {
-    attrs.push(...cdxmlGraphicLineAttributes(graphic));
+    appendAll(attrs, cdxmlGraphicLineAttributes(graphic));
   }
   const arrowType = graphic.compatibility?.unknown.cdxmlArrowType;
   if (type === "Line" && typeof arrowType === "string" && isCdxmlNoHead(arrowType)) {
@@ -3531,7 +3699,7 @@ function formatArcSweepDegrees(degrees: number, graphicId: string, warnings: Com
 // chord; require both stated endpoints to agree before treating these fields as an arc.
 function explicitArcFromCdxml(a: Record<string,string>): GraphicObject["data"] | undefined {
   if (!(Number(a.HeadSize) > 0) || ["Center3D", "MajorAxisEnd3D", "MinorAxisEnd3D", "Head3D", "Tail3D"].some(
-    key => Number(a[key]?.trim().split(/\s+/)[2] ?? 0) !== 0)) return undefined;
+    key => coordinateListTooLong(a[key]) || Number(a[key]?.trim().split(/\s+/)[2] ?? 0) !== 0)) return undefined;
   const center = parseCdxmlXyPoint(a.Center3D), major = parseCdxmlXyPoint(a.MajorAxisEnd3D), minor = parseCdxmlXyPoint(a.MinorAxisEnd3D);
   const tail = parseCdxmlXyPoint(a.Tail3D), head = parseCdxmlXyPoint(a.Head3D), degrees = parseNumber(a.AngularSize);
   if (!center || !major || !minor || !tail || !head || !degrees || Math.abs(degrees) > 360) return undefined;
@@ -4308,6 +4476,7 @@ function importVisibleCdxmlFromTree(tree: OrderedXmlTree, sourceFormat: "CDXML" 
   const rootPageBudget = { chars: 0 };
   // One budget for the work of checking every embedded picture of this import, on every page.
   const pictureBudget = embeddedPictureCheckBudget();
+  const reactionImport: ReactionImportState = { leavesByRootId: new Map(), expandedMembers: 0, unresolvedReferences: 0 };
   // One drawing limit for the outlines of every bioshape of this import, on every page.
   const bioshapeBudget = bioshapeDrawingBudget();
   try {
@@ -4315,7 +4484,7 @@ function importVisibleCdxmlFromTree(tree: OrderedXmlTree, sourceFormat: "CDXML" 
       const pageTemplate = importPageSetup(base.pages[0], pageElement.attributes, root?.attributes ?? {}, rootPageBudget);
       restorePageOffset(pageElement, warnings, sourceFormat);
       const importedPage = applyImportTransformToPageObjects(
-        importPageObjects(pageElement, pageIndex, warnings, colorTable, fonts, curveLineDefaults, sourceFormat, isChemDraftSource, pictureBudget, bioshapeBudget),
+        importPageObjects(pageElement, pageIndex, warnings, colorTable, fonts, curveLineDefaults, sourceFormat, isChemDraftSource, pictureBudget, reactionImport, bioshapeBudget),
         importTransform
       );
       // Preserve page-local tags on their owning page; document-level tags use the first page.
@@ -4410,8 +4579,8 @@ function importLonePair(
     const view = elementView(child);
     return view ? view.name !== "represent" : String(child["#text"] ?? "").trim().length > 0;
   }) || refs.some(ref => ref.attributes.attribute !== "Radical" || !ref.attributes.object)) return undefined;
-  const points = a.BoundingBox?.trim().split(/\s+/).map(Number);
-  if (points?.length !== 4 || !points.every(Number.isFinite)) return undefined;
+  const points = exactFiniteNumbers(a.BoundingBox, 4);
+  if (!points) return undefined;
   const [cx, cy, hx, hy] = points.map(cdxmlToCssPx);
   const radius = Math.hypot(cx - hx, cy - hy);
   if (!radius || !Number.isFinite(radius * 2)) return undefined;
@@ -4432,6 +4601,7 @@ function importPageObjects(
   sourceFormat: "CDXML" | "CDX",
   isChemDraftSource: boolean,
   pictureBudget: EmbeddedPictureCheckBudget,
+  reactionImport: ReactionImportState,
   bioshapeBudget: BioshapeDrawingBudget
 ): { objects: DocumentObject[]; crossings: CrossingOverride[] } {
   const objects: DocumentObject[] = [];
@@ -4480,8 +4650,20 @@ function importPageObjects(
       if (sourceId !== undefined) context.nodeCountBySourceId.set(sourceId, (context.nodeCountBySourceId.get(sourceId) ?? 0) + 1);
     }
   }
-  const stepReferencedIds = new Set(findElements(pageElement.children, "step").flatMap(step =>
-    reactionListAttributes.flatMap(attribute => splitCdxmlIdList(step.attributes[attribute]))));
+  const reactionSteps = findElements(pageElement.children, "step");
+  let stepReferencedIds: Set<string> | undefined;
+  const stepReferencesId = (id: string | undefined): boolean => {
+    if (id === undefined) return false;
+    if (!stepReferencedIds) {
+      stepReferencedIds = new Set();
+      for (const step of reactionSteps) {
+        for (const attribute of reactionListAttributes) {
+          for (const sourceId of cdxmlIdListItems(step.attributes[attribute])) stepReferencedIds.add(sourceId);
+        }
+      }
+    }
+    return stepReferencedIds.has(id);
+  };
   let objectIndex = 1;
 
   // One CDXML element → every object it produced (in drawing order) and the ids that stand for it at
@@ -4524,8 +4706,8 @@ function importPageObjects(
       for (const child of displayChildren) {
         if (child.name === "t" && fragmentFrame) fragmentFrameForCaption.set(child, fragmentFrame);
         const imported = importElement(child);
-        molecule.objects.push(...imported.objects);
-        molecule.rootIds.push(...imported.rootIds);
+        appendAll(molecule.objects, imported.objects);
+        appendAll(molecule.rootIds, imported.rootIds);
       }
       return molecule;
     }
@@ -4605,14 +4787,14 @@ function importPageObjects(
         continue;
       }
       const imported = importElement(element);
-      members.push(...imported.objects);
-      memberRootIds.push(...imported.rootIds);
+      appendAll(members, imported.objects);
+      appendAll(memberRootIds, imported.rootIds);
     }
     // A native group needs two members to mean anything (the app's own Group command requires two);
     // with fewer, the lone member simply stands on the page — said, not done silently (§11).
     const rootIdSet = new Set(memberRootIds);
     // A singleton referenced by a step must retain its id as a real container on export.
-    const keepSingleton = stepReferencedIds.has(groupElement.attributes.id);
+    const keepSingleton = memberRootIds.length === 1 && stepReferencesId(groupElement.attributes.id);
     const bounds = memberRootIds.length >= (keepSingleton ? 1 : 2) ? unionObjectBounds(members.filter((object) => rootIdSet.has(object.id))) : undefined;
     if (!bounds) {
       if (memberRootIds.length > 0) {
@@ -4649,7 +4831,7 @@ function importPageObjects(
     if (!element || isChemDraftObjectTag(element)) {
       continue;
     }
-    objects.push(...importElement(element).objects);
+    appendAll(objects, importElement(element).objects);
   }
   if (lonePairRefs.size) {
     for (const [mark, ref] of lonePairRefs) {
@@ -4662,16 +4844,24 @@ function importPageObjects(
   const objectsById = new Map(objects.map(object => [object.id, object]));
   // Visible export puts standalone steps in standard scheme containers. This supplies no
   // invented links: the same resolver and source step metadata serve both source forms.
-  schemes.push(...standaloneSteps.map(step => ({ name: "scheme", attributes: {},
+  appendAll(schemes, standaloneSteps.map(step => ({ name: "scheme", attributes: {},
     children: [{ step: step.children, ":@": step.attributes }] })));
-  const sourceStepOrder = new Map(findElements(pageElement.children, "step").map((step, index) => [step.children, index]));
+  const sourceStepOrder = new Map(reactionSteps.map((step, index) => [step.children, index]));
   const pendingSteps = schemes.flatMap((scheme, schemeIndex) => childElements(scheme, "step")
     .map((step, stepIndex) => ({ scheme, schemeIndex, step, stepIndex })));
   pendingSteps.sort((a, b) => sourceStepOrder.get(a.step.children)! - sourceStepOrder.get(b.step.children)!);
   pendingSteps.forEach(({ scheme, schemeIndex, step, stepIndex }) => {
     const reaction = importReactionStep(scheme, step, pageIndex, schemeIndex, stepIndex,
-      rootsBySourceId, objectsById, supersededBySourceId, warnings, sourceFormat);
-    if (reaction) {
+      rootsBySourceId, objectsById, supersededBySourceId, reactionImport, warnings, sourceFormat);
+    if (reaction === "limited") {
+      const preserved = importUnknownCompatibilityObject(step, pageIndex, objectIndex++, sourceFormat);
+      const { id: _schemeId, ...schemeAttributes } = scheme.attributes;
+      preserved.compatibility!.unknown = { ...preserved.compatibility!.unknown,
+        cdxmlReactionStepLimited: true,
+        cdxmlSchemeKey: `cdxml_scheme_${pageIndex + 1}_${schemeIndex + 1}`,
+        cdxmlSchemeId: scheme.attributes.id, cdxmlSchemeAttributes: schemeAttributes, cdxmlStepIndex: stepIndex };
+      objects.push(preserved);
+    } else if (reaction) {
       canonicalizeImportedReactionStepAtomMaps(reaction, context.atomAnchorsBySourceId, objectsById);
       objects.push(reaction);
     } else {
@@ -4695,7 +4885,12 @@ function importPageObjects(
       const members = objects.filter(object => memberIds.includes(object.compatibility?.originalId ?? "") ||
         object.type === "molecule" && Object.values(preservedCurveAttributes(object.compatibility?.unknown.cdxmlAtomIdsByAtomId)).some(id => memberIds.includes(id)));
       if (remaining.length === 1 && members.length && !importedBracketFacing(remaining[0])) {
-        const centre = (Math.min(...members.map(object => object.x)) + Math.max(...members.map(object => object.x + object.width))) / 2;
+        let left = Infinity, right = -Infinity;
+        for (const member of members) {
+          left = Math.min(left, member.x);
+          right = Math.max(right, member.x + member.width);
+        }
+        const centre = (left + right) / 2;
         const bracket = remaining[0];
         bracket.side = bracket.x + bracket.width / 2 <= centre ? "open" : "close";
         bracket.compatibility!.unknown.cdxmlBracketGeometry = bracketGeometryKey(bracket);
@@ -5105,15 +5300,15 @@ function expandCdxmlAbbreviationNodes(
       warnings,
       depth + 1
     );
-    expandedAtoms.push(...inner.atomElements);
-    expandedBonds.push(...inner.bondElements);
-    aliases.push(...inner.aliases);
+    appendAll(expandedAtoms, inner.atomElements);
+    appendAll(expandedBonds, inner.bondElements);
+    appendAll(aliases, inner.aliases);
     inner.literalLabelByNode.forEach((value, node) => literalLabelByNode.set(node, value));
     if (!label) warnings.push({ code: "cdxml.abbreviation_label_missing",
       message: `Expanded abbreviation node ${nodeId} has no label text; its source node is retained as compatibility data.` });
     abbreviations.push({ source: atomElement, expanded: true, depth,
       atomNodes: inner.atomElements, attachmentCdxmlId: attachment });
-    abbreviations.push(...inner.abbreviations);
+    appendAll(abbreviations, inner.abbreviations);
     // Every expanded wrapper carries its own id, attached or not, so a clash with it is always seen.
     // The attachment may name a nested abbreviation; the chain is followed when ids are resolved.
     // A wrapper with neither an id nor an attachment carries nothing and names nothing.
@@ -5288,7 +5483,15 @@ function importFragment(
     childElements(fragment, "b"),
     warnings
   );
-  const atomElements = expansion.atomElements;
+  const objectId = `cdxml_molecule_${pageIndex + 1}_${objectIndex}`;
+  const atomElements = expansion.atomElements.filter(atom => {
+    const overCap = (["p", "xyz"] as const).map(name => ({ name, value: atom.attributes[name] }))
+      .find(({ value }) => coordinateListTooLong(value));
+    if (!overCap) return true;
+    warnings.push({ code: "cdxml.atom_position_too_long", sourceObjectId: objectId,
+      message: `${context.sourceFormat} atom ${atom.attributes.id ?? "(no id)"} (object ${objectId}) has a ${overCap.value!.length}-character ${overCap.name} position, over the ${cdxmlLimits.coordinateListChars}-character coordinate-list limit; the atom was skipped rather than placed at the origin.` });
+    return false;
+  });
   const bondElements = expansion.bondElements;
   const unsupportedRadical = atomElements.find((atom) => atom.attributes.Radical !== undefined && !["None", "0", "Doublet", "2", "Triplet", "3"].includes(atom.attributes.Radical));
   if (unsupportedRadical) {
@@ -5303,7 +5506,6 @@ function importFragment(
     return undefined;
   }
 
-  const objectId = `cdxml_molecule_${pageIndex + 1}_${objectIndex}`;
   const atomIdAt = (atomIndex: number) => `atom_${String(atomIndex + 1).padStart(3, "0")}`;
   // One resolution of source ids per fragment, decided before any reference is read and before any
   // atom is built (`resolveCdxmlFragmentSourceIds`). Every consumer below (literal labels, bond
@@ -5338,9 +5540,9 @@ function importFragment(
       warnings.push({ code: "cdxml.atom_hydrogen_count_invalid", sourceObjectId: objectId, atomIds: [atomId],
         message: `${context.sourceFormat} atom ${cdxmlId} has NumHydrogens="${statedHydrogensText}", which is not a hydrogen count; it was not imported.` });
     }
-    const xyz = atomElement.attributes.xyz?.trim().split(/\s+/).map(Number);
-    const spatial = xyz?.length === 3 && xyz.every(Number.isFinite) ? xyz : undefined;
-    if (xyz && !spatial) warnings.push({ code: "cdxml.atom_xyz_malformed", sourceObjectId: objectId, atomIds: [atomId],
+    const xyzText = atomElement.attributes.xyz;
+    const spatial = exactFiniteNumbers(xyzText, 3);
+    if (xyzText !== undefined && !spatial) warnings.push({ code: "cdxml.atom_xyz_malformed", sourceObjectId: objectId, atomIds: [atomId],
       message: `${context.sourceFormat} atom ${cdxmlId} has xyz="${atomElement.attributes.xyz}", which is not three finite numbers; its depth is not imported` +
         (atomElement.attributes.p === undefined ? " and, with no page position (p), it is placed at the origin." : ".") });
     const point = parseCdxmlPoint(atomElement.attributes.p ?? (spatial ? atomElement.attributes.xyz : undefined));
@@ -5393,7 +5595,7 @@ function importFragment(
   // so its object-tag text is kept but not shown; any other atom's object-tag text is dropped.
   // An expanded abbreviation's own <n> is checked too.
   const keptSources = new Set(expansion.abbreviations.map((item) => item.source));
-  warnings.push(...atomObjectTagTextWarnings([
+  appendAll(warnings, atomObjectTagTextWarnings([
     ...atomElements.map((element, atomIndex) => ({ element, cdxmlId: nodeSourceIds[atomIndex], atomIds: [atomIdAt(atomIndex)], kept: keptSources.has(element), stereoImported: true })),
     ...expansion.abbreviations.filter((item) => item.expanded).map((item) => ({ element: item.source, cdxmlId: item.source.attributes.id ?? "(no id)",
       atomIds: item.atomNodes.map((node) => atomIdAt(atomElements.indexOf(node))), kept: true, stereoImported: false }))
@@ -5597,9 +5799,9 @@ function importFragment(
       ordinaryStatedAtoms.push(atom);
     }
   }
-  warnings.push(...keepStatedHydrogens(ordinaryStatedAtoms, atoms, normalizedBonds,
+  appendAll(warnings, keepStatedHydrogens(ordinaryStatedAtoms, atoms, normalizedBonds,
     statedHydrogensByAtomId, cdxmlIdByAtomId, context.sourceFormat, objectId));
-  warnings.push(...notCountedStatedHydrogens(atoms, normalizedBonds, cdxmlIdByAtomId, context.sourceFormat, objectId));
+  appendAll(warnings, notCountedStatedHydrogens(atoms, normalizedBonds, cdxmlIdByAtomId, context.sourceFormat, objectId));
   // A node's own unread text is named unless it draws the atom the node was imported as, hydrogens
   // as the import counts them (the kept NumHydrogens, else the derived count) included.
   if (expansion.unreadTextNodes.length > 0) {
@@ -5782,8 +5984,8 @@ function positionRetainedAtomLabel(source: CdxElement, atom: MoleculeAtom): void
   const dx = cssPxToCdxml(target.x - anchor.x), dy = cssPxToCdxml(target.y - anchor.y);
   if (Math.abs(dx) < 0.00005 && Math.abs(dy) < 0.00005) return;
   for (const key of ["p", "BoundingBox"]) {
-    const values = text.attrs[key]?.trim().split(/\s+/).map(Number);
-    if (!values || values.length !== (key === "p" ? 2 : 4) || values.some(value => !Number.isFinite(value))) continue;
+    const values = exactFiniteNumbers(text.attrs[key], key === "p" ? 2 : 4);
+    if (!values) continue;
     text.attrs[key] = values.map((value, index) => formatNumber(value + (index % 2 === 0 ? dx : dy))).join(" ");
   }
 }
@@ -5828,7 +6030,9 @@ function doubleBondSideFromCircularOrdering(
   bondElements: readonly XmlElementView[],
   atomForSourceId: CdxmlAtomResolver
 ): DoubleBondSide | undefined {
-  const ordering = bondElement.attributes.BondCircularOrdering?.trim().split(/\s+/) ?? [];
+  const orderingText = bondElement.attributes.BondCircularOrdering;
+  if (coordinateListTooLong(orderingText)) return undefined;
+  const ordering = orderingText?.trim().split(/\s+/) ?? [];
   if (ordering.length === 0 || !cdxmlBondIsInCycle(bondElement, bondElements, atomForSourceId)) {
     return undefined;
   }
@@ -6050,7 +6254,7 @@ function sanitizeCaptionGeometry(
       derived = { x: 0, y: 0 };
     }
     // A malformed p may still state one coordinate; keep it.
-    const [x, y] = (a.p?.trim().split(/\s+/) ?? []).map(token => token ? Number(token) : Number.NaN);
+    const [x, y] = (coordinateListTooLong(a.p) ? [] : a.p?.trim().split(/\s+/) ?? []).map(token => token ? Number(token) : Number.NaN);
     if (Number.isFinite(x)) { derived.x = cdxmlToCssPx(x); keptCoordinate = true; }
     if (Number.isFinite(y)) { derived.y = cdxmlToCssPx(y); keptCoordinate = true; }
     attributes.p = formatPoint(derived);
@@ -6554,7 +6758,7 @@ function importCurveGraphic(
  * spelling (incoming handle, knot, outgoing handle for each node, including the exterior handles).
  * Three points describe one quadratic; degree elevation to cubic is an exact format conversion. */
 function curveNodesFromCdxml(value: string | undefined): GraphicPathNode[] | undefined {
-  if (!value?.trim()) return undefined;
+  if (!value?.trim() || coordinateListTooLong(value)) return undefined;
   const coordinates = value.trim().split(/\s+/).map(Number);
   if (coordinates.length % 2 || !coordinates.every(Number.isFinite)) return undefined;
   const points: Point[] = [];
@@ -6953,8 +7157,8 @@ function cdxmlCornerRadiusToCssPx(value: string | undefined): number {
 function unionObjectBounds(
   objects: readonly DocumentObject[]
 ): { x: number; y: number; width: number; height: number } | undefined {
-  // A loop, not `Math.min(...values)`: spreading a hostile file's 150,000-member group overflows the
-  // argument stack and threw out of the open instead of failing safely.
+  // A loop, not `Math.min(...values)`: spreading a very large group can exceed the argument limit
+  // and throw out of the open instead of importing its members.
   let left = Infinity;
   let top = Infinity;
   let right = -Infinity;
@@ -7289,7 +7493,7 @@ function findElements(tree: OrderedXmlTree, name: string): XmlElementView[] {
     if (element.name === name) {
       matches.push(element);
     }
-    matches.push(...findElements(element.children, name));
+    appendAll(matches, findElements(element.children, name));
   }
   return matches;
 }
@@ -7440,8 +7644,13 @@ function sameBondRef(left: BondRef, right: BondRef): boolean {
   return left.objectId === right.objectId && left.bondId === right.bondId;
 }
 
+function* cdxmlIdListItems(value: string | undefined): IterableIterator<string> {
+  if (!value) return;
+  for (const match of value.matchAll(/\S+/g)) yield match[0];
+}
+
 function splitCdxmlIdList(value: string | undefined): string[] {
-  return value?.trim().split(/\s+/).filter((item) => item.length > 0) ?? [];
+  return [...cdxmlIdListItems(value)];
 }
 
 function cdxmlBondOrder(
@@ -7835,7 +8044,7 @@ function formatXyPoint(point: Point): string {
 }
 
 function parseCdxmlXyPoint(point: string | undefined): Point | undefined {
-  if (!point) {
+  if (!point || coordinateListTooLong(point)) {
     return undefined;
   }
   const [x, y] = point.trim().split(/\s+/).map(Number);
@@ -7850,6 +8059,7 @@ function parseCdxmlXyPoint(point: string | undefined): Point | undefined {
 
 /** Exactly `count` finite numbers, else undefined: a trailing token (`"40 38 80 52 NaN"`) makes the value malformed. */
 function exactFiniteNumbers(value: string | undefined, count: number): number[] | undefined {
+  if (coordinateListTooLong(value)) return undefined;
   const tokens = value?.trim().split(/\s+/);
   const numbers = tokens?.length === count ? tokens.map(Number) : undefined;
   return numbers?.every(Number.isFinite) ? numbers : undefined;
@@ -7874,6 +8084,9 @@ function hasMalformedCaptionCoordinates(tree: OrderedXmlTree): boolean {
     return Object.entries(element.attributes).some(([name, text]) => {
       if (element.name === "t" && name === "p") return !parseCaptionPoint(text);
       if (element.name === "t" && name === "BoundingBox") return !parseCaptionBoundingBox(text);
+      if (coordinateListTooLong(text)) {
+        return visibleCoordinatePairs.has(name) || visibleCoordinateTriples.has(name) || visibleSinglePoints3D.has(name);
+      }
       const values = text.trim().split(/\s+/).map(Number);
       const stride = visibleCoordinateStride(name, values.length);
       if (!stride) return false;
@@ -7915,7 +8128,7 @@ function parseBoundingBox(box: string | undefined): { x: number; y: number; widt
 }
 
 function parseCdxmlXyBoundingBox(box: string | undefined): { x: number; y: number; width: number; height: number } | undefined {
-  if (!box) {
+  if (!box || coordinateListTooLong(box)) {
     return undefined;
   }
   const [x1, y1, x2, y2] = box.trim().split(/\s+/).map(Number);
@@ -7935,12 +8148,16 @@ function parseCdxmlXyBoundingBox(box: string | undefined): { x: number; y: numbe
 }
 
 function boundsForAtoms(atoms: readonly MoleculeAtom[]): { x: number; y: number; width: number; height: number } {
-  const xs = atoms.map((atom) => atom.x);
-  const ys = atoms.map((atom) => atom.y);
-  const minX = Math.min(...xs);
-  const minY = Math.min(...ys);
-  const maxX = Math.max(...xs);
-  const maxY = Math.max(...ys);
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const atom of atoms) {
+    minX = Math.min(minX, atom.x);
+    minY = Math.min(minY, atom.y);
+    maxX = Math.max(maxX, atom.x);
+    maxY = Math.max(maxY, atom.y);
+  }
   return {
     x: minX - 8,
     y: minY - 8,
