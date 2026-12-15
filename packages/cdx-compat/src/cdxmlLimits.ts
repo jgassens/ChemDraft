@@ -72,6 +72,23 @@ const frozenLimits = Object.freeze({
    * (a few KB of print info over a few pages) stay far below it, so what they save is unchanged.
    */
   rootPageAttributeCopyChars: 1_048_576,
+  /**
+   * Document-wide budgets, each at this value, for leaf objects produced while expanding reaction
+   * steps (per step, added up) and for unresolved references. Real schemes stay far below 4,096. If
+   * a step would cross either budget, none of its roles is imported: the whole step stays unchanged
+   * in source metadata.
+   */
+  reactionReferenceExpansions: 4_096,
+  /** One step keeps per-link unresolved-reference and per-object role warnings through this count; above it, summaries. */
+  reactionUnresolvedWarningThreshold: 20,
+  /**
+   * Character cap checked before splitting one coordinate or numeric-list attribute. Binary CDX holds
+   * 8,191 curve points as signed 16.16 fixed-point coordinates. Decoded at full precision, a coordinate
+   * takes at most 19 characters, so the longest list takes 8,191 * (2 * 19 + 1) + 8,190 = 327,639
+   * characters including separators. 350,000 leaves room around that largest curve; a longer value
+   * follows the same malformed-value fallback as other bad input.
+   */
+  coordinateListChars: 350_000,
 });
 
 /** The caps with plain `number` fields, so tests can name lowered values; still read-only. */
