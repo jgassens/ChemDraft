@@ -556,9 +556,15 @@ mod gtk_side {
         /// signals all run on the main thread.
         static DOCUMENTS: RefCell<Vec<Weak<Document>>> = const { RefCell::new(Vec::new()) };
         static PALETTES: RefCell<Vec<Rc<Palette>>> = const { RefCell::new(Vec::new()) };
-        static PASS_THROUGH: RefCell<PassThrough> = RefCell::new(PassThrough::default());
+        static PASS_THROUGH: RefCell<PassThrough> = const {
+            RefCell::new(PassThrough {
+                on: false,
+                generation: 0,
+                no_destination_since: None,
+            })
+        };
         static PASS_THROUGH_DRAG: RefCell<Option<glib::WeakRef<gdk::DragContext>>> =
-            RefCell::new(None);
+            const { RefCell::new(None) };
     }
 
     fn apply_palettes(on: bool, generation: u64, reason: &'static str) {
@@ -1082,7 +1088,7 @@ pub(super) fn install_elsewhere<R: tauri::Runtime>(webview: tauri::Webview<R>) {
     if let Err(error) = webview.with_webview(move |platform| {
         let view = platform.inner();
         let backend = gtk_side::backend();
-        let palette = super::is_pass_through_label(&label);
+        let palette = is_pass_through_label(&label);
         let window_kind = if palette { "toolbar" } else { "other-window" };
         if palette {
             if let Some(window) = view
@@ -1149,7 +1155,7 @@ pub(super) fn install_elsewhere<R: tauri::Runtime>(webview: tauri::Webview<R>) {
             let files = carries_files(context);
             if files && !for_drop {
                 let now = Instant::now();
-                let kind = super::crossed_window(&label);
+                let kind = crossed_window(&label);
                 gtk_side::each_document(|document| {
                     document.watch.borrow_mut().toolbar_left(kind, now);
                 });
