@@ -493,6 +493,7 @@ impl<D: PartialEq> DropWatch<D> {
 mod gtk_side {
     use super::{Backend, DropWatch, PassThrough, PassThroughTick, PASS_THROUGH_PERIOD};
     use gtk::{gdk, glib, prelude::*};
+    use std::io::Write as _;
     use std::{
         cell::{Cell, RefCell},
         rc::{Rc, Weak},
@@ -792,7 +793,10 @@ pub(super) fn install<R: tauri::Runtime>(webview: tauri::Webview<R>) {
                 if let Err(error) =
                     document.emit_to(document.label(), DOCUMENT_FILE_DROP_MISSED_EVENT, ())
                 {
-                    let _ = writeln!(std::io::stderr(), "ChemDraft: could not report a missed file drop: {error}");
+                    let _ = writeln!(
+                        std::io::stderr(),
+                        "ChemDraft: could not report a missed file drop: {error}"
+                    );
                 }
             }),
         });
@@ -1082,7 +1086,10 @@ pub(super) fn install<R: tauri::Runtime>(webview: tauri::Webview<R>) {
             glib::Propagation::Proceed
         });
     }) {
-        let _ = writeln!(std::io::stderr(), "ChemDraft: could not watch file drags on the document window: {error}");
+        let _ = writeln!(
+            std::io::stderr(),
+            "ChemDraft: could not watch file drags on the document window: {error}"
+        );
     }
 }
 
@@ -1179,7 +1186,10 @@ pub(super) fn install_elsewhere<R: tauri::Runtime>(webview: tauri::Webview<R>) {
             }
         });
     }) {
-        let _ = writeln!(std::io::stderr(), "ChemDraft: could not watch file drags on another ChemDraft window: {error}");
+        let _ = writeln!(
+            std::io::stderr(),
+            "ChemDraft: could not watch file drags on another ChemDraft window: {error}"
+        );
     }
 }
 
