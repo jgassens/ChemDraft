@@ -110,7 +110,7 @@ export function nativeDrawingStyleFromCdxmlStyle(style: CdxmlDocumentStyle): Par
   if (style.lineWidthPt !== undefined) patch.bondStrokeWidthPx = px(style.lineWidthPt);
   if (style.boldWidthPt !== undefined) patch.bondBoldWidthPx = px(style.boldWidthPt);
   if (style.hashSpacingPt !== undefined) patch.bondHashSpacingPx = px(style.hashSpacingPt);
-  if (style.marginWidthPt !== undefined) patch.bondMarginWidthPx = px(style.marginWidthPt);
+  if (style.marginWidthPt !== undefined) Object.assign(patch, nativeBondMarginStyleFromCdxmlMarginWidth(style.marginWidthPt));
   if (style.chainAngleDegrees !== undefined) patch.chainAngleDegrees = style.chainAngleDegrees;
   if (style.bondSpacingPercent !== undefined) {
     // Percent mode, or nativeMultipleBondGapPx keeps the absolute gap and ignores the percent.
@@ -127,6 +127,40 @@ export function nativeDrawingStyleFromCdxmlStyle(style: CdxmlDocumentStyle): Par
     patch.atomLabelFontStyle = (style.labelFace & 2) !== 0 ? "italic" : "normal";
   }
   return patch;
+}
+
+/** CDXML's `MarginWidth` (points) as native style: the bond margin, and the same value as the label's bond
+ *  clearance. The gap a bond end keeps from a label is the larger of the two (each capped at 0.2 em,
+ *  `atomLabelBondGapPx`), so a margin set without its clearance would leave the base style's clearance in
+ *  force and the file's margin unseen; presets with their own margin store it as their clearance the same way. */
+export function nativeBondMarginStyleFromCdxmlMarginWidth(
+  marginWidthPt: number
+): Pick<NativeDrawingStyle, "bondMarginWidthPx" | "atomLabelBondClearancePx"> {
+  const px = roundStyleNumber(marginWidthPt * cssPxPerPoint);
+  return { bondMarginWidthPx: px, atomLabelBondClearancePx: px };
+}
+
+/** A CDXML `MarginWidth` attribute in points, when it is a usable margin (the range `readCdxmlDocumentStyle`
+ *  accepts); undefined when absent or unusable. */
+export function cdxmlMarginWidthAttributePt(raw: string | undefined): number | undefined {
+  if (raw === undefined || raw.trim() === "") return undefined;
+  const value = Number(raw);
+  const { min, max } = numericAttributes.find(entry => entry.attribute === "MarginWidth")!;
+  return Number.isFinite(value) && value >= min && value <= max ? value : undefined;
+}
+
+/**
+ * The `MarginWidth` a molecule's own style states, for its `<fragment>`: its bond margin (`bondMarginWidthPx`, which
+ * import sets from the file's MarginWidth, `nativeBondMarginStyleFromCdxmlMarginWidth`) in points, written to four
+ * decimals as every CDXML number is, which recovers the value read (the import rounds pixels to four decimals, under
+ * 0.00005 pt). Undefined where the style states none, or one that is not a usable margin
+ * (`cdxmlMarginWidthAttributePt`).
+ */
+export function cdxmlMarginWidthFromMoleculeStyle(style: Readonly<Record<string, unknown>>): string | undefined {
+  const px = style.bondMarginWidthPx;
+  if (typeof px !== "number" || !Number.isFinite(px)) return undefined;
+  const written = formatPoints(px / cssPxPerPoint);
+  return cdxmlMarginWidthAttributePt(written) === undefined ? undefined : written;
 }
 
 /** The fonts a CDXML style names, once each: the writer registers them in its one `<fonttable>`. */

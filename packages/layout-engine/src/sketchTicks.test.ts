@@ -278,13 +278,13 @@ describe("seeded sketch hash/dash ink", () => {
   });
 
   it("matches render digests with original default Sketch ink and preserves seeded stroke geometry", () => {
-    expect(digest(render(sketchRegressionMolecule(false)))).toBe("dee8f9e869c7490ada2efce7ae5ae3fec5d374da30ac8662b5c0d67a9ee8311a");
+    expect(digest(render(sketchRegressionMolecule(false)))).toBe("390a532e023c5f7f3dc6e0834511cd6e4076544ac6c345931a566cb80b0edd8b");
     const noTicks = sketchRegressionMolecule(true); noTicks.bonds = noTicks.bonds.slice(2);
     // With no per-bond recolouring, retain the original #111111 Sketch render byte for byte.
-    expect(digest(render(noTicks))).toBe("ba947d3584eb14f936251da4b6b661c93d6eb69e9e680dbbec2a7d77a52d9aa4");
+    expect(digest(render(noTicks))).toBe("daa25117bef6479f59018d84a053d8b8caca3bfbfb98910d6066a176f10731be");
     // Ordinary/wedge/double/triple/ring strokes AFTER hashes/dashes retain their random stream.
     const mixed = marks(sketchRegressionMolecule(true)).flatMap((f) => String(f.attrs.d).split("M")
       .filter((p) => p.trim() && Number(p.trim().split(/\s+/)[1]) >= 100).map((p) => "M" + p));
-    expect(digest(mixed)).toBe("bc78d74a2b4e99ddc72f2b374548a5fce2fc627486934420e9a6a1a0e765d4c6");
+    expect(digest(mixed)).toBe("76bf8ebdb94cce9c9df64e26090e5b66837407cb4ddcfa491c08becfe7a09972");
   });
 });

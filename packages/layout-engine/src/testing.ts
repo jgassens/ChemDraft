@@ -2,6 +2,22 @@ import type { MoleculeAtom, MoleculeBond } from "@chemdraft/chem-core";
 
 export { kekuleSearchWorkForTesting } from "./valence";
 export { atomLabelReferenceInk } from "./atomLabelInk.fixture";
+export { setAtomLabelSignRelocationForTesting } from "./atomLabelSignRelocation";
+export { setAtomLabelOvalClippingForTesting } from "./atomLabelOvalClipping";
+export {
+  bondEndLabelInkGaps,
+  bondLineRoomBetweenLabels,
+  boxSegmentDistance,
+  boxStrokeGap,
+  chargeSignBondReports,
+  chargeSignInkOnPage,
+  labelInkShapesOnPage,
+  plannedBondStrokes,
+  pointShapeGap,
+  strokeEndLetterGap,
+  type ChargeSignBondReport,
+  type DrawnBondStroke
+} from "./chargeSignBondInk.fixture";
 
 import type { NativeDrawingStyle } from "@chemdraft/chem-core";
 

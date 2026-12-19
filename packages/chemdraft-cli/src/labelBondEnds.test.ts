@@ -1,0 +1,161 @@
+// Bonds to labels in a CLI document, drawn at the default ChemDraft Synthetic style: the bond keeps at most
+// 0.2 em of the label's font clear of its ink (`atomLabelBondMarginPx`), not the preset's 6-unit margin
+// (about 0.4 em), which cut bonds to labels down to stubs.
+
+import { beforeAll, describe, expect, it } from "vitest";
+import { Acs1996StylePreset, nativeDrawingStyleFromObjectStyle, stylePresetToObjectStyle, type MoleculeObject } from "@chemdraft/chem-core";
+import {
+  atomLabelBondMarginPx,
+  atomLabelBondMinimumVisibleLength,
+  atomLabelRunClipShapes,
+  planMoleculeAtomLabels,
+  planPageSvgRender,
+  type PageSvgElementFragment
+} from "@chemdraft/layout-engine";
+import { elementFragments } from "@chemdraft/layout-engine/testing";
+import { buildSmilesDocument, depictSmiles } from "./document";
+
+beforeAll(async () => { await depictSmiles("CCO"); });
+
+const lineLength = (line: PageSvgElementFragment) =>
+  Math.hypot(Number(line.attrs.x2) - Number(line.attrs.x1), Number(line.attrs.y2) - Number(line.attrs.y1));
+
+describe("CLI bonds to labels at the default style", () => {
+  it("keeps methanesulfonanilide's S=O double bonds and its S-N bond visibly long", async () => {
+    const built = await buildSmilesDocument("CS(=O)(=O)Nc1ccccc1");
+    const { molecule } = built;
+    const drawingStyle = nativeDrawingStyleFromObjectStyle(molecule.style);
+    expect(drawingStyle.bondMarginWidthPx).toBe(6);
+    expect(drawingStyle.atomLabelFontSizePx).toBe(15);
+    const page = built.document.pages.find((candidate) => candidate.objects.some((object) => object.id === molecule.id))!;
+    const fragments = planPageSvgRender(page).fragments.flatMap(elementFragments);
+    const element = new Map(molecule.atoms.map((atom) => [atom.id, atom.element]));
+    const atomById = new Map(molecule.atoms.map((atom) => [atom.id, atom]));
+    const bondLines = (bondId: string) => fragments.filter((fragment) =>
+      fragment.tag === "line" && String(fragment.attrs.class).includes("native-bond-line") && fragment.attrs["data-bond-id"] === bondId);
+    const between = (a: string, b: string) => molecule.bonds.filter((bond) => {
+      const pair = [element.get(bond.fromAtomId), element.get(bond.toAtomId)].sort().join("-");
+      return pair === [a, b].sort().join("-");
+    });
+    const bondLength = (bondId: string) => {
+      const bond = molecule.bonds.find((candidate) => candidate.id === bondId)!;
+      const from = atomById.get(bond.fromAtomId)!;
+      const to = atomById.get(bond.toAtomId)!;
+      return Math.hypot(to.x - from.x, to.y - from.y);
+    };
+
+    const sulfonyl = between("O", "S");
+    expect(sulfonyl).toHaveLength(2);
+    const doubleLengths = sulfonyl.map((bond) => bondLines(bond.id).map(lineLength));
+    const [sn] = between("N", "S");
+    const snLengths = bondLines(sn!.id).map(lineLength);
+    console.info(JSON.stringify({
+      depiction: "methanesulfonanilide, CLI default style",
+      bondLength: bondLength(sulfonyl[0]!.id),
+      sulfonylLineLengths: doubleLengths,
+      sulfurNitrogenLength: snLengths
+    }));
+    // At the 6-unit margin every one of these bonds fell to its floor, 15% of the bond (4.2 of 28). At 0.2 em
+    // (3 units at 15-unit labels), clipped at the glyphs' own boxes, both lines of each S=O kept 6.76 (24%)
+    // and the S-N 6.70 (24%): these 30- and 60-degree bonds met a box's corner where the letter has no ink.
+    // The S and O now clip as the ellipses inscribed in their boxes (`atomLabelRunClipShapes`), so each S=O
+    // line keeps 10.93 (39.0%) and the S-N 8.60 (30.7%). The target was 40% of the 28-unit bond for both;
+    // neither quite gets there. Even Arial's real outlines, a margin clear, leave only 40.9% and 37.6%
+    // here (the NH is centred on the N's atom, so the bond meets the N's straight stem and the H beside
+    // it), and N and H keep their boxes, as their corners are ink.
+    expect(doubleLengths.flat().map((length) => Number(length.toFixed(2)))).toEqual([10.93, 10.93, 10.93, 10.93]);
+    expect(Number(snLengths[0]!.toFixed(2))).toBe(8.6);
+    for (const [index, lengths] of doubleLengths.entries()) {
+      expect(lengths).toHaveLength(2);
+      const floor = atomLabelBondMinimumVisibleLength(bondLength(sulfonyl[index]!.id), drawingStyle);
+      for (const length of lengths) {
+        expect(length).toBeGreaterThan(floor * 1.5);
+        expect(length).toBeGreaterThan(0.38 * bondLength(sulfonyl[index]!.id));
+      }
+      expect(lengths[0]!).toBeCloseTo(lengths[1]!, 6);
+    }
+    expect(snLengths).toHaveLength(1);
+    expect(snLengths[0]!).toBeGreaterThan(atomLabelBondMinimumVisibleLength(bondLength(sn!.id), drawingStyle) * 1.5);
+    expect(snLengths[0]!).toBeGreaterThan(0.3 * bondLength(sn!.id));
+  }, 20_000);
+
+  it("at ACS 1996 leaves no bond to a label shorter than the glyph boxes left it, and every end a margin clear", async () => {
+    const built = await buildSmilesDocument("CS(=O)(=O)Nc1ccccc1");
+    const scale = Acs1996StylePreset.drawing.bondLengthPx / 28;
+    const molecule: MoleculeObject = {
+      ...built.molecule,
+      style: { ...built.molecule.style, ...stylePresetToObjectStyle(Acs1996StylePreset) },
+      atoms: built.molecule.atoms.map((atom) => ({ ...atom, x: atom.x * scale, y: atom.y * scale }))
+    };
+    const page = built.document.pages.find((candidate) => candidate.objects.some((object) => object.id === molecule.id))!;
+    const fragments = planPageSvgRender({ ...page, objects: page.objects.map((object) => object.id === molecule.id ? molecule : object) })
+      .fragments.flatMap(elementFragments);
+    const atomById = new Map(molecule.atoms.map((atom) => [atom.id, atom]));
+    const linesOf = (bondId: string) => fragments.filter((fragment) =>
+      fragment.tag === "line" && String(fragment.attrs.class).includes("native-bond-line") && fragment.attrs["data-bond-id"] === bondId);
+    const pair = (bondId: string) => {
+      const bond = molecule.bonds.find((candidate) => candidate.id === bondId)!;
+      return [atomById.get(bond.fromAtomId)!.element, atomById.get(bond.toAtomId)!.element].join("-");
+    };
+    const shortest: Record<string, number> = {};
+    for (const bond of molecule.bonds) {
+      const key = pair(bond.id);
+      if (key === "C-C") continue;
+      for (const line of linesOf(bond.id)) shortest[key] = Math.min(shortest[key] ?? Number.POSITIVE_INFINITY, lineLength(line));
+    }
+    console.info(JSON.stringify({ depiction: "methanesulfonanilide, ACS 1996", shortest }));
+    // At the 1.6 pt margin (the preset stores it as its clearance too), clipped at the glyphs' boxes: S=O 2.88,
+    // S-N 2.88, C-S 10.66, N-C 7.44 (of 19.2). The ellipses give S=O 5.10, S-N 3.39 and C-S 12.16; the N-C,
+    // which meets the N's stem, keeps 7.44.
+    expect(molecule.style.atomLabelBondClearancePx).toBe(Acs1996StylePreset.drawing.bondMarginWidthPx);
+    const sulfonyl = shortest["S-O"] ?? shortest["O-S"]!;
+    const sulfurNitrogen = shortest["S-N"] ?? shortest["N-S"]!;
+    expect(sulfonyl).toBeGreaterThanOrEqual(5.09);
+    expect(sulfurNitrogen).toBeGreaterThanOrEqual(3.38);
+    expect(sulfurNitrogen).toBeGreaterThan(atomLabelBondMinimumVisibleLength(Acs1996StylePreset.drawing.bondLengthPx,
+      Acs1996StylePreset.drawing));
+    expect(shortest["C-S"] ?? shortest["S-C"]!).toBeGreaterThanOrEqual(12.15);
+    expect(shortest["N-C"] ?? shortest["C-N"]!).toBeGreaterThanOrEqual(7.43);
+
+    // Every line end at a label keeps the margin from each of its clip shapes, sampled along the shape.
+    const plans = planMoleculeAtomLabels(molecule);
+    const drawingStyle = nativeDrawingStyleFromObjectStyle(molecule.style);
+    const ellipseDistance = (point: { x: number; y: number }, box: { x: number; y: number; width: number; height: number }) => {
+      let best = Number.POSITIVE_INFINITY;
+      for (let step = 0; step < 2000; step++) {
+        const angle = (2 * Math.PI * step) / 2000;
+        best = Math.min(best, Math.hypot(box.x + (box.width / 2) * (1 + Math.cos(angle)) - point.x,
+          box.y + (box.height / 2) * (1 + Math.sin(angle)) - point.y));
+      }
+      return best;
+    };
+    const boxDistance = (point: { x: number; y: number }, box: { x: number; y: number; width: number; height: number }) =>
+      Math.hypot(Math.max(box.x - point.x, 0, point.x - box.x - box.width), Math.max(box.y - point.y, 0, point.y - box.y - box.height));
+    let checked = 0;
+    for (const plan of plans) {
+      const margin = atomLabelBondMarginPx(drawingStyle, plan.drawingStyle);
+      const shapes = atomLabelRunClipShapes(plan.layout.runs, plan.drawingStyle)!;
+      for (const bond of molecule.bonds.filter((candidate) => candidate.fromAtomId === plan.atom.id || candidate.toAtomId === plan.atom.id)) {
+        for (const line of linesOf(bond.id)) {
+          const points = [{ x: Number(line.attrs.x1), y: Number(line.attrs.y1) }, { x: Number(line.attrs.x2), y: Number(line.attrs.y2) }];
+          const end = Math.hypot(points[0]!.x - plan.atom.x, points[0]!.y - plan.atom.y) < Math.hypot(points[1]!.x - plan.atom.x, points[1]!.y - plan.atom.y)
+            ? points[0]! : points[1]!;
+          const along = { x: points[1]!.x - points[0]!.x, y: points[1]!.y - points[0]!.y };
+          const length = Math.hypot(along.x, along.y);
+          const half = Number(line.attrs["stroke-width"]) / 2;
+          for (const side of [-1, 0, 1]) {
+            const edge = { x: end.x - (along.y / length) * half * side, y: end.y + (along.x / length) * half * side };
+            for (const shape of shapes) {
+              const box = { ...shape.box, x: plan.anchor.x + shape.box.x, y: plan.anchor.y + shape.box.y };
+              const distance = shape.round ? ellipseDistance(edge, box) : boxDistance(edge, box);
+              expect(distance, `${plan.label} ${bond.id}`).toBeGreaterThanOrEqual(margin - 2e-3);
+            }
+            checked += 1;
+          }
+        }
+      }
+    }
+    // S: C-S, both S=O (two lines each), S-N; each O: its two lines; N: S-N and N-C. Three points per end.
+    expect(checked).toBe(3 * (6 + 2 * 2 + 2));
+  }, 20_000);
+});

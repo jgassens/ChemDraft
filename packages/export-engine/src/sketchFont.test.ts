@@ -37,7 +37,7 @@ describe("locally bundled Sketch handwriting", () => {
     const document = fixture(false);
     // Captured from the writer at 068b692b; also compared byte-for-byte during this change.
     expect(createHash("sha256").update(exportDocumentToSvg(document).contents).digest("hex"))
-      .toBe("c03581b17ad784bc597569220342194a314b1b467512a59cf2286319ce125d42");
+      .toBe("63100989f7bb104ab6003f386bf582faa68ac288d7e297e3c80516d1c4996c65");
   });
   it("uses the reviewed 1.003 TTF and OFL verbatim for canvas and exports", async () => {
     expect(readFileSync(appFont)).toEqual(font);

@@ -111,6 +111,8 @@ import { planTableObjectSvg, tableVisualBoundsForArrangement } from "./table";
 import { textAdvanceEm, measureTextRun, measureNativeTextSpanLineWidth, nativeTextMetrics, isPatrickHandFont, patrickHandTextAdvanceEm, patrickHandTextInkBoundsEm } from "./textMetrics";
 import { planTextObjectPlacement } from "./textPlacement";
 import { formatNumber } from "./formatNumber";
+import { atomLabelSignRelocationEnabled } from "./atomLabelSignRelocation";
+import { atomLabelOvalClippingEnabled } from "./atomLabelOvalClipping";
 import {
   nativeTextObjectLineMetrics, nativeTextSpanLayout, nativeTextRenderedSpanFont, nativeTextRenderedSpanMetrics, nativeTextSpanMetrics,
   textObjectSpanLayout, textObjectSpanLines,
@@ -167,6 +169,8 @@ export {
   type NativeLabelGroup,
   type NativeLabelGroupAttachment,
   nativeLabelReadingDependsOnBondSide,
+  type NativeLabelWord,
+  nativeLabelWords,
   nativeRelabelElementAndCharge,
   nativeTypedLabelIsAcylium,
   nativeTypedLabelSetsCharge,
@@ -2123,24 +2127,21 @@ function planNativeMoleculeGraphSvg(
   const fillRings = nativeMoleculeRings(object);
   const fillUnderlayFragments = moleculeFillUnderlayFragments(object, fillRings);
   // Paint labels far → near so a nearer heteroatom's glyph sits over a farther one where the 3D
-  // projection stacks them (the "ONH" pile-ups on a symmetric cage). Halos share the order.
+  // projection stacks them (the "ONH" pile-ups on a symmetric cage). Any set halo shares the order.
   const orderedAtomLabels = [...atomLabels].sort(
     (a, b) =>
       (labelDepthWeightByAtomId.get(a.atom.id) ?? 0.5) - (labelDepthWeightByAtomId.get(b.atom.id) ?? 0.5)
   );
-  // The label's knockout is a glyph-hugging halo — a paint-order stroke of the label itself
-  // (stroke painted UNDER the fill) — instead of an opaque bounding box, so it clears the bonds
-  // right around the letters without an oversized rectangle, and because labels paint far → near
-  // a nearer heteroatom's halo knocks a clean gap out of a farther label it overlaps. Per-atom
-  // Inspector styling feeds the SAME halo: the per-atom "background color" IS the halo stroke
-  // (default paper #ffffff; "transparent" opts out), and the halo width tracks the per-atom font
-  // size via the plan's resolved drawing style, so styled labels keep their depth cues. On ring
-  // fills the default paper paint is replaced by the composited fill beneath each glyph part.
+  // Bonds end a margin short of each label's ink (`labelEndpointClearance`), so a label draws no
+  // knockout of its own: nothing under its letters covers a bond, a neighbouring label or its charge
+  // sign, on paper or on a ring fill. Only a background the user set (`AtomLabelPlan.backgroundColor`,
+  // from the per-atom Inspector colour or a molecule-wide one) is drawn, as before: a glyph-hugging
+  // halo, a stroke of the label itself painted UNDER the fill, its width tracking the label's font size.
   const labelFragments = orderedAtomLabels.map((plan) => {
     const depthWeight = labelDepthWeightByAtomId.get(plan.atom.id);
     const scale = depthCuedLabelScale(depthWeight);
     const baseTransform = `translate(${formatNumber(plan.anchor.x)} ${formatNumber(plan.anchor.y)})`;
-    // The knockout halo is emitted as a separate stroked copy UNDER the fill copy instead of a
+    // A set background's halo is emitted as a separate stroked copy UNDER the fill copy instead of a
     // `paint-order: stroke` on one node. Same pixels in the editor, but the copied/exported SVG
     // stays correct in consumers that ignore paint-order (Illustrator painted the white halo
     // stroke OVER the fill, turning every label white-on-white). The vertical centering uses
@@ -2177,8 +2178,7 @@ function planNativeMoleculeGraphSvg(
       "font-weight": plan.fontWeight,
       "font-style": plan.fontStyle
     }, [
-      ...moleculeLabelHaloFragments(object, plan, scale, fillRings, () =>
-        plan.layout.runs.map((run, index) => labelRun(run, index, "halo"))),
+      ...(plan.backgroundVisible ? plan.layout.runs.map((run, index) => labelRun(run, index, "halo")) : []),
       ...plan.layout.runs.map((run, index) => labelRun(run, index, "fill"))
     ]);
   });
@@ -2255,75 +2255,6 @@ function planNativeMoleculeGraphSvg(
     }),
     ...atomHitFragments
   ]);
-}
-
-/** Repaint paper, then the underlying fills in their original order within the glyph halo.
- * Alpha composites as the underlay does, including overlapping rings. Clip paths and gradient
- * coordinates move into label space together. A paint server composites before glyph antialiasing.
- * Ring effects never apply to these copies. */
-function moleculeLabelHaloFragments(
-  object: MoleculeObject, plan: AtomLabelPlan, scale: number, moleculeRings: readonly NativeMoleculeRing[],
-  paperHalo: () => PageSvgElementFragment[]
-): PageSvgFragment[] {
-  if (!plan.backgroundVisible) return [];
-  const paper = paperHalo();
-  if (Object.prototype.hasOwnProperty.call(object.style.atomLabelBackgroundColors ?? {}, plan.atom.id)) return paper;
-  // CLI documents and presets explicitly store paper white; only a different colour overrides fills.
-  const background = object.style.atomLabelBackgroundColor;
-  if (typeof background === "string"
-    && !isDefaultAtomLabelBackgroundColor(background)) return paper;
-  const extent = atomLabelHaloWidthPx(plan.drawingStyle) * scale / 2;
-  const box = {
-    x: plan.anchor.x + plan.layout.bounds.x * scale - extent,
-    y: plan.anchor.y + plan.layout.bounds.y * scale - extent,
-    width: plan.layout.bounds.width * scale + 2 * extent,
-    height: plan.layout.bounds.height * scale + 2 * extent
-  };
-  const rings = moleculeRings.filter((ring) => {
-    if (moleculeRingFillPaint(object, ring.ringKey).kind === "none") return false;
-    const xs = ring.points.map((p) => p.x), ys = ring.points.map((p) => p.y);
-    return Math.min(...xs) <= box.x + box.width && Math.max(...xs) >= box.x
-      && Math.min(...ys) <= box.y + box.height && Math.max(...ys) >= box.y;
-  });
-  if (!rings.length) return paper;
-  const inverse = `scale(${1 / scale}) translate(${-plan.anchor.x} ${-plan.anchor.y})`;
-  const id = `label-halo-${object.id}-${plan.atom.id}`;
-  const xs = rings.flatMap((ring) => ring.points.map((p) => p.x));
-  const ys = rings.flatMap((ring) => ring.points.map((p) => p.y));
-  const x = Math.min(box.x, ...xs) - 1, y = Math.min(box.y, ...ys) - 1;
-  const width = Math.max(box.x + box.width, ...xs) - x + 1;
-  const height = Math.max(box.y + box.height, ...ys) - y + 1;
-  // Compose the background BEFORE painting the glyph stroke. Repainting separate antialiased
-  // glyphs would leave a faint paper fringe even with identical solid colours.
-  return [
-    elementFragment("defs", `${id}-defs`, {}, [
-      ...rings.map((ring, index) => elementFragment("clipPath", `${id}-clip-${index}`, {
-        id: `${id}-clip-${index}`, clipPathUnits: "userSpaceOnUse"
-      }, [elementFragment("path", `${id}-polygon-${index}`, { d: ring.pathD })])),
-      elementFragment("pattern", `${id}-paint`, {
-        id, patternUnits: "userSpaceOnUse", patternContentUnits: "userSpaceOnUse",
-        x: (x - plan.anchor.x) / scale, y: (y - plan.anchor.y) / scale, width: width / scale, height: height / scale,
-        viewBox: `${(x - plan.anchor.x) / scale} ${(y - plan.anchor.y) / scale} ${width / scale} ${height / scale}`
-      }, [
-        elementFragment("rect", `${id}-paper`, { x: (x - plan.anchor.x) / scale, y: (y - plan.anchor.y) / scale,
-          width: width / scale, height: height / scale, fill: plan.backgroundColor }),
-        elementFragment("g", `${id}-page-paints`, { transform: inverse }, rings.map((ring, index) => {
-          const paint = moleculeRingFillPaint(object, ring.ringKey);
-          const paintId = `molecule-fill-${object.id}-${stableSvgIdPart(ring.ringKey)}`;
-          return elementFragment("g", `${id}-ring-${index}`, {
-            "data-label-halo-ring": ring.ringKey, "clip-path": `url(#${id}-clip-${index})`
-          }, [elementFragment("path", `${id}-fill-${index}`, {
-            d: ring.pathD, stroke: "none",
-            ...moleculePaintAttrs("fill", paint, paintId, moleculeRingFillOpacity(object, ring.ringKey, paint))
-          })]);
-        }))
-      ])
-    ]),
-    elementFragment("g", `${id}-glyphs`, { "data-label-halo-paint": id }, paper.map((run, index) => ({
-      ...run, key: `${id}-${index}`,
-      attrs: { ...run.attrs, fill: "none", stroke: `url(#${id})`, "fill-opacity": 1, "stroke-opacity": 1 }
-    })))
-  ];
 }
 
 function moleculeFillUnderlayFragments(object: MoleculeObject, rings: readonly NativeMoleculeRing[]): PageSvgFragment[] {
@@ -7081,6 +7012,13 @@ export function bondLineSegments(
   }
 
   const unit = { x: dx / length, y: dy / length };
+  const lines = (clearance: { from: number; to: number }) =>
+    bondLinesAtClearance(fromAtom, toAtom, object, bond, drawingStyle, ringInteriorSide, length, unit, clearance);
+  if (!fromLabel && !toLabel) {
+    return lines({ from: 0, to: 0 });
+  }
+  // Each end is clipped against the label's ink across the whole band its lines draw: every line of a
+  // double or triple bond and a bold, wedge or wavy band at its width, so they all end on one plane.
   const clearance = labelEndpointClearance(
     fromAtom,
     toAtom,
@@ -7092,23 +7030,45 @@ export function bondLineSegments(
     fromLabelStyle,
     toLabelStyle,
     fromLabelLayout,
-    toLabelLayout
+    toLabelLayout,
+    {
+      bands: bondLineEndBands(lines({ from: 0, to: 0 }), fromAtom, toAtom, object, bond, drawingStyle, length),
+      explicitClearance: {
+        from: atomLabelSetBondClearancePx(object, fromAtom.id),
+        to: atomLabelSetBondClearancePx(object, toAtom.id)
+      }
+    }
   );
+  return lines(clearance);
+}
+
+/**
+ * The bond clearance the style stores for an atom's label: the larger of its own (the per-atom map
+ * `atomLabelBondClearances`) and the molecule's (`atomLabelBondClearancePx`). It is a minimum gap, capped
+ * at 0.2 em of the label's font size by `atomLabelBondGapPx`.
+ */
+function atomLabelSetBondClearancePx(object: MoleculeObject, atomId: string): number | undefined {
+  const perAtom = styleNumberMapValue(object.style.atomLabelBondClearances, atomId);
+  const stored = object.style.atomLabelBondClearancePx;
+  const molecule = typeof stored === "number" && Number.isFinite(stored) && stored >= 0 ? stored : undefined;
+  if (perAtom === undefined) return molecule;
+  return molecule === undefined ? perAtom : Math.max(perAtom, molecule);
+}
+
+/** `bondLineSegments`' lines for a bond whose ends are clipped `clearance.from` and `clearance.to`
+ * along it from its atoms. */
+function bondLinesAtClearance(
+  fromAtom: MoleculeAtom,
+  toAtom: MoleculeAtom,
+  object: MoleculeObject,
+  bond: CoreMoleculeBond,
+  drawingStyle: NativeDrawingStyle,
+  ringInteriorSide: DoubleBondSide | undefined,
+  length: number,
+  unit: LayoutPoint,
+  clearance: { from: number; to: number }
+): PageBondLineSegment[] {
   const bold = nativeBondDisplayStyle(bond) === "bold" && bond.order !== "unknown";
-  if (bold && bond.order !== "double") {
-    // A square band end must clear the whole label, including at oblique angles.
-    // The old centre-ray clearance alone can leave a wide corner inside the glyph.
-    const labelPlane = (atom: MoleculeAtom, label: string | undefined, style: NativeDrawingStyle,
-      layout: AtomLabelLayout | undefined, direction: LayoutPoint) => {
-      if (!label) return 0;
-      const box = atomLabelBoundsRelativeToAtom(atom, label, style, layout);
-      return Math.max(...[box.x, box.x + box.width].flatMap(x =>
-        [box.y, box.y + box.height].map(y => x * direction.x + y * direction.y)));
-    };
-    clearance.from = Math.max(clearance.from, labelPlane(fromAtom, fromLabel, fromLabelStyle ?? drawingStyle, fromLabelLayout, unit));
-    clearance.to = Math.max(clearance.to, labelPlane(toAtom, toLabel, toLabelStyle ?? drawingStyle, toLabelLayout, { x: -unit.x, y: -unit.y }));
-    if (clearance.from + clearance.to >= length) return [];
-  }
   const x1 = fromAtom.x + unit.x * clearance.from;
   const y1 = fromAtom.y + unit.y * clearance.from;
   const x2 = toAtom.x - unit.x * clearance.to;
@@ -7368,6 +7328,21 @@ function joinCenteredDoubleBondSegments(
   }
 }
 
+/**
+ * How far each end of a bond between two atoms stops short of its atom: past the label's drawn ink
+ * (`atomLabelBondEndClearance`) plus the bond's margin (`atomLabelBondMarginPx`: `bondMarginWidthPx`, at
+ * most 0.2 em of the label), with no outline needed
+ * to hide what would otherwise run under the letters. A bond between two labels may get short, but it
+ * always keeps `atomLabelBondMinimumVisibleLength` of itself: where the two clearances would leave less,
+ * the margins give way first, in proportion, so the bond still stops at the ink; only where the ink
+ * itself leaves no room are the clearances scaled down together.
+ *
+ * `drawingStyle` is the bond's own style (its stroke, cap and margin). `options.bands` is the band
+ * each end's lines draw across the bond, as offsets along its left normal (`bondLineEndBands`); left
+ * out, a single line at the bond's stroke. `options.explicitClearance` is each label's bond clearance as the
+ * style stores it (`atomLabelSetBondClearancePx`): a minimum gap between the label's ink and the bond end,
+ * under the same 0.2 em cap as the margin (`atomLabelBondGapPx`), which gives way like the margin does.
+ */
 export function labelEndpointClearance(
   fromAtom: MoleculeAtom,
   toAtom: MoleculeAtom,
@@ -7381,49 +7356,415 @@ export function labelEndpointClearance(
   // The labels' planned layouts (`AtomLabelPlan.layout`), so a group label anchored on its atom
   // clips the bond where it is drawn; omitted, each is laid out centred from its text.
   fromLabelLayout?: AtomLabelLayout,
-  toLabelLayout?: AtomLabelLayout
+  toLabelLayout?: AtomLabelLayout,
+  options: {
+    bands?: { from: BondLineBand; to: BondLineBand };
+    explicitClearance?: { from?: number; to?: number };
+  } = {}
 ): { from: number; to: number } {
-  const from = atomLabelBondClearance(fromAtom, fromLabel, fromLabelStyle, unit, fromLabelLayout);
-  const to = atomLabelBondClearance(toAtom, toLabel, toLabelStyle, { x: -unit.x, y: -unit.y }, toLabelLayout);
-  const total = from + to;
-  const maximumTotal = bondLength * 0.55;
-  if (total <= maximumTotal || total === 0) {
-    return { from, to };
+  const halfStroke = drawingStyle.bondStrokeWidthPx / 2;
+  const fromBand = options.bands?.from ?? { low: -halfStroke, high: halfStroke, capPx: bondLineCapReach(drawingStyle) };
+  const toBand = options.bands?.to ?? fromBand;
+  const from = atomLabelBondEndClearance(fromAtom, fromLabel, fromLabelStyle, unit, fromLabelLayout,
+    fromBand, atomLabelBondGapPx(drawingStyle, fromLabelStyle, options.explicitClearance?.from));
+  // At the far end the bond runs the other way, so its left normal, and the band's sides, turn over.
+  const to = atomLabelBondEndClearance(toAtom, toLabel, toLabelStyle, { x: -unit.x, y: -unit.y }, toLabelLayout,
+    { low: -toBand.high, high: -toBand.low, capPx: toBand.capPx },
+    atomLabelBondGapPx(drawingStyle, toLabelStyle, options.explicitClearance?.to));
+  const budget = bondLength - atomLabelBondMinimumVisibleLength(bondLength, drawingStyle);
+  if (from.full + to.full <= budget) {
+    return { from: from.full, to: to.full };
   }
-
-  const scale = maximumTotal / total;
-  return { from: from * scale, to: to * scale };
+  const ink = from.ink + to.ink;
+  if (ink <= budget) {
+    const share = (budget - ink) / (from.full - from.ink + to.full - to.ink);
+    return { from: from.ink + (from.full - from.ink) * share, to: to.ink + (to.full - to.ink) * share };
+  }
+  const scale = budget / ink;
+  return { from: from.ink * scale, to: to.ink * scale };
 }
 
-function atomLabelBondClearance(
+/** The fraction of a label's font size (em) that caps how far a bond keeps from its ink. */
+export const ATOM_LABEL_BOND_MARGIN_MAX_EM = 0.2;
+
+/**
+ * How far a bond keeps clear of a label's ink: the bond's margin (`bondMarginWidthPx`), but never more
+ * than `ATOM_LABEL_BOND_MARGIN_MAX_EM` of the label's own font size, so a wide margin set for a small
+ * page font (or stored per molecule by an older document) does not cut bonds to labels down to stubs.
+ * Only the label clipping distance is capped; the margin's other uses are left as set.
+ */
+export function atomLabelBondMarginPx(bondStyle: NativeDrawingStyle, labelStyle: NativeDrawingStyle): number {
+  return Math.min(bondStyle.bondMarginWidthPx, ATOM_LABEL_BOND_MARGIN_MAX_EM * labelStyle.atomLabelFontSizePx);
+}
+
+/**
+ * The gap a bond end keeps from a label's ink: the margin (`atomLabelBondMarginPx`), widened to the label's
+ * bond clearance (`clearancePx`: the larger of the atom's own and the molecule-wide value the style stores,
+ * from `atomLabelSetBondClearancePx`) but never past `ATOM_LABEL_BOND_MARGIN_MAX_EM` of the label's font size,
+ * so a large clearance cannot cut bonds to labels down to stubs. Presets with their own margin store it as the
+ * clearance, so a fresh drawing keeps its margin; the base style stores 7, which the cap holds to 0.2 em.
+ */
+export function atomLabelBondGapPx(
+  bondStyle: NativeDrawingStyle,
+  labelStyle: NativeDrawingStyle,
+  clearancePx?: number
+): number {
+  const margin = atomLabelBondMarginPx(bondStyle, labelStyle);
+  if (clearancePx === undefined) return margin;
+  return Math.max(margin, Math.min(clearancePx, ATOM_LABEL_BOND_MARGIN_MAX_EM * labelStyle.atomLabelFontSizePx));
+}
+
+/** The least of a bond between two labels that stays drawn: twice its stroke, or 15% of its length,
+ * whichever is longer (never more than the bond). */
+export function atomLabelBondMinimumVisibleLength(bondLength: number, drawingStyle: NativeDrawingStyle): number {
+  return Math.min(bondLength, Math.max(2 * drawingStyle.bondStrokeWidthPx, bondLength * 0.15));
+}
+
+/** The band one end of a bond draws across it: offsets of its ink along the bond's left normal, from
+ * the line through both atoms, and how far a stroke's cap reaches past the end. */
+export interface BondLineBand {
+  low: number;
+  high: number;
+  capPx: number;
+}
+
+/** How far a stroked line's cap reaches past its end: half its width for a round or square cap. */
+function bondLineCapReach(drawingStyle: NativeDrawingStyle): number {
+  return drawingStyle.bondLineCap === "butt" ? 0 : drawingStyle.bondStrokeWidthPx / 2;
+}
+
+/**
+ * The band each end of a bond draws (`BondLineBand`), from the lines it is drawn with before clipping:
+ * every line at its own ink (`bondLineInkOffsets`): both lines of a double, all three of a triple, a
+ * bold band between its edges, and a wedge or hashed wedge at its broad end.
+ */
+function bondLineEndBands(
+  lines: readonly PageBondLineSegment[],
+  fromAtom: MoleculeAtom,
+  toAtom: MoleculeAtom,
+  object: MoleculeObject,
+  bond: CoreMoleculeBond,
+  drawingStyle: NativeDrawingStyle,
+  length: number
+): { from: BondLineBand; to: BondLineBand } {
+  const normal = { x: -(toAtom.y - fromAtom.y) / length, y: (toAtom.x - fromAtom.x) / length };
+  const band = (atom: MoleculeAtom, atFrom: boolean): BondLineBand => {
+    let low = Number.POSITIVE_INFINITY;
+    let high = Number.NEGATIVE_INFINITY;
+    let capPx = 0;
+    for (const line of lines) {
+      const end = atFrom ? { x: line.x1, y: line.y1 } : { x: line.x2, y: line.y2 };
+      const offset = (end.x - atom.x) * normal.x + (end.y - atom.y) * normal.y;
+      const ink = bondLineInkOffsets(line, object, bond, drawingStyle, !atFrom);
+      low = Math.min(low, offset + ink.low);
+      high = Math.max(high, offset + ink.high);
+      capPx = Math.max(capPx, ink.capPx);
+    }
+    return Number.isFinite(low) && Number.isFinite(high) ? { low, high, capPx } : { low: 0, high: 0, capPx: 0 };
+  };
+  return { from: band(fromAtom, true), to: band(toAtom, false) };
+}
+
+/**
+ * The ink of one line `bondLineSegments` draws for `bond`, across the line (offsets along its left
+ * normal) as the renderer draws it at the resolved per-bond style: each line at its own width, a bold
+ * band between its own edge offsets (`boldBondEdgeOffsets`), and a wedge, hashed or wavy bond at its full
+ * bold width, or the wedge's own width where that is wider and `atWideEnd` (its end at the bond's
+ * `toAtom`, toward which wedges widen). `capPx`: how far a stroked line's cap reaches past its end.
+ */
+function bondLineInkOffsets(
+  line: PageBondLineSegment,
+  object: MoleculeObject,
+  bond: CoreMoleculeBond,
+  style: NativeDrawingStyle,
+  atWideEnd: boolean
+): { low: number; high: number; capPx: number } {
+  const bondStyle = nativeBondDisplayStyle(bond);
+  const bold = bond.order !== "unknown" && bondStyle === "bold";
+  const banded = bond.order !== "unknown" && (bondStyle === "wedge" || bondStyle === "hashed" || bondStyle === "wavy");
+  const widens = bond.order !== "unknown" && (bondStyle === "wedge" || bondStyle === "hashed");
+  const segment: PageMoleculeBondSegment = { ...line, bond, key: "" };
+  if (bold && line.segment === "primary") {
+    const [low, high] = boldBondEdgeOffsets(nativeBondStrokeWidth(bond, style),
+      depthCuedBondStrokeWidth(style.bondStrokeWidthPx, bond.display?.depthWeight), line.boldSide, boldBondPiSeparation(segment, style));
+    return { low, high, capPx: 0 };
+  }
+  let half = Math.max(nativeBondSegmentStrokeWidth(segment, style),
+    banded && line.segment === "primary" ? style.bondBoldWidthPx : 0) / 2;
+  if (widens && line.segment === "primary" && atWideEnd) {
+    // A wedge or hashed wedge widening toward this atom: its wide end, at the width the renderer draws
+    // it (`nativeWedgeWidth`, capped by the bond's own length), is what the label must clear.
+    const length = Math.hypot(line.x2 - line.x1, line.y2 - line.y1);
+    half = Math.max(half, nativeWedgeWidth(style, nativeStereoBondProfileLength(length, object, bond)) / 2);
+  }
+  const polygon = bondStyle === "wedge" && line.segment === "primary" && bond.order !== "unknown";
+  const dashed = bondStyle === "dashed";
+  return { low: -half, high: half, capPx: polygon || dashed ? 0 : bondLineCapReach(style) };
+}
+
+/**
+ * How far along `direction` one end of a bond stops short of its atom for `label`: `ink`, just clear of
+ * the label's drawn ink (every glyph run, charge and isotope included: `atomLabelRunInkBoxes`) that
+ * `band` runs into, and `full`, a further `marginPx` clear of each of those glyphs all round. A glyph the
+ * band passes beside (a charge sign moved clear of the bond) does not shorten it. Each includes the cap's reach. Zero where the band meets no ink.
+ */
+function atomLabelBondEndClearance(
   atom: MoleculeAtom,
   label: string | undefined,
   drawingStyle: NativeDrawingStyle,
-  direction: { x: number; y: number },
-  layout?: AtomLabelLayout
-): number {
+  direction: LayoutPoint,
+  layout: AtomLabelLayout | undefined,
+  band: BondLineBand,
+  marginPx: number
+): { ink: number; full: number } {
   if (!label) {
-    return 0;
+    return { ink: 0, full: 0 };
   }
 
-  const bounds = atomLabelBoundsRelativeToAtom(atom, label, drawingStyle, layout);
-  const horizontalDistance = direction.x > 0.0001
-    ? (bounds.x + bounds.width) / direction.x
-    : direction.x < -0.0001
-      ? bounds.x / direction.x
-      : Number.POSITIVE_INFINITY;
-  const verticalDistance = direction.y > 0.0001
-    ? (bounds.y + bounds.height) / direction.y
-    : direction.y < -0.0001
-      ? bounds.y / direction.y
-      : Number.POSITIVE_INFINITY;
-  const labelBoundaryDistance = Math.min(horizontalDistance, verticalDistance);
+  let ink = 0;
+  let full = 0;
+  for (const shape of atomLabelBondClipShapesRelativeToAtom(atom, label, drawingStyle, layout)) {
+    const reach = shape.round ? bandReachIntoEllipse : bandReachIntoBox;
+    const inkReach = reach(shape.box, direction, band.low, band.high);
+    if (inkReach === Number.NEGATIVE_INFINITY) continue;
+    ink = Math.max(ink, inkReach);
+    full = Math.max(full, reach(shape.box, direction, band.low, band.high, marginPx));
+  }
+  const cap = (reach: number) => reach > 0 ? reach + band.capPx : 0;
+  return { ink: cap(ink), full: Math.max(cap(ink), cap(full)) };
+}
 
-  return Math.max(
-    drawingStyle.atomLabelBondClearancePx,
-    drawingStyle.bondMarginWidthPx,
-    Math.max(0, labelBoundaryDistance)
+/**
+ * The shapes a bond is clipped against, relative to the atom (`atomLabelBondClipShapes`): each of the label's
+ * drawn runs, its round glyphs as ellipses. A terminal ammonium's sign kept clear of its bond (`chargeBounds`,
+ * its last run) is left out, so it does not shorten that bond. A label whose ink this module does not know is
+ * clipped against its unpadded layout box.
+ */
+function atomLabelBondClipShapesRelativeToAtom(
+  atom: MoleculeAtom,
+  label: string,
+  drawingStyle: NativeDrawingStyle,
+  layout: AtomLabelLayout = atomLabelLayout(label, drawingStyle)
+): AtomLabelClipShape[] {
+  const anchorOffset = atomLabelAnchorOffset(atom, label, drawingStyle, layout);
+  const runs = layout.chargeBounds ? layout.runs.slice(0, -1) : layout.runs;
+  const padding = drawingStyle.atomLabelPaddingPx;
+  const unknown = layout.bodyBounds ?? layout.bounds;
+  const shapes = atomLabelRunClipShapes(runs, drawingStyle) ?? [{ round: false, box: {
+    x: unknown.x + padding,
+    y: unknown.y + padding,
+    width: Math.max(0, unknown.width - 2 * padding),
+    height: Math.max(0, unknown.height - 2 * padding)
+  } }];
+  return shapes.map(({ round, box }) => ({ round, box: { ...box, x: box.x + anchorOffset.x, y: box.y + anchorOffset.y } }));
+}
+
+/** A shape a bond end keeps its margin from: a box, or (`round`) the ellipse inscribed in it. */
+export interface AtomLabelClipShape {
+  box: LayoutBounds;
+  round: boolean;
+}
+
+/**
+ * Glyphs whose outline is a closed curve or a pair of bowls: in Helvetica and Arial, regular and bold, the
+ * ellipse inscribed in such a glyph's box (its advance across, the run's ink height up and down) falls short
+ * of the glyph's own outline by at most 0.03 em in any direction. Letters with stems, corners, a crossbar or
+ * a tail (H, N, G, Q, D, a, ...) keep their boxes, whose corners they fill.
+ */
+const roundLabelGlyphs: ReadonlySet<string> = new Set([..."OCSoces03689"]);
+
+/**
+ * What a bond to a label is clipped against, relative to the label's origin, run by run: each run's ink box
+ * (`atomLabelRunInkBoxes`), except that in an upright Helvetica or Arial label a round glyph
+ * (`roundLabelGlyphs`) is the ellipse inscribed in its own share of the run's box, from its advance and the
+ * run's ascent and descent, so a bond meeting an O or an S obliquely stops a margin from the letter's
+ * rounded side rather than from the corner of its box. Only metrics this module already has are read, so
+ * every renderer and platform clips alike. The other glyphs of a run keep their boxes, joined where they
+ * stand together. Undefined where the ink is unknown (`atomLabelRunInkBoxes`).
+ */
+export function atomLabelRunClipShapes(
+  runs: readonly AtomLabelLayoutRun[],
+  drawingStyle: NativeDrawingStyle
+): AtomLabelClipShape[] | undefined {
+  const boxes = atomLabelRunInkBoxes(runs, drawingStyle);
+  if (!boxes) return undefined;
+  const fontFamily = drawingStyle.atomLabelFontFamily;
+  const rounded = atomLabelOvalClippingEnabled() && atomLabelFontClass(fontFamily) === "sans-serif"
+    && !isPatrickHandFont(fontFamily) && drawingStyle.atomLabelFontStyle !== "italic";
+  return runs.flatMap((run, index) => {
+    const box = boxes[index]!;
+    // A run with a slash overhangs its advance (`atomLabelRunInkBoxes`): its glyphs' shares are not known.
+    if (!rounded || run.text.includes("/") || ![...run.text].some((character) => roundLabelGlyphs.has(character))) {
+      return [{ box, round: false }];
+    }
+    const size = atomLabelRunFontSize(run.script, drawingStyle) ?? drawingStyle.atomLabelFontSizePx;
+    const left = box.x;
+    const xAt = (em: number) => left + sansSerifRunAdvancePx(em, size, drawingStyle);
+    const shapes: AtomLabelClipShape[] = [];
+    let em = 0;
+    let straightFrom: number | undefined;
+    const closeStraight = (to: number) => {
+      if (straightFrom === undefined) return;
+      shapes.push({ round: false, box: { x: straightFrom, y: box.y, width: to - straightFrom, height: box.height } });
+      straightFrom = undefined;
+    };
+    for (const character of run.text) {
+      const start = xAt(em);
+      em += atomLabelCharacterMetrics(character).advanceEm;
+      const end = xAt(em);
+      if (roundLabelGlyphs.has(character)) {
+        closeStraight(start);
+        shapes.push({ round: true, box: { x: start, y: box.y, width: end - start, height: box.height } });
+      } else {
+        straightFrom ??= start;
+      }
+    }
+    closeStraight(xAt(em));
+    return shapes;
+  });
+}
+
+/**
+ * How far along `direction` (a unit vector) from the origin a band reaches into `box`: the largest
+ * projection on `direction` of any point of the box whose offset along the band's left normal
+ * (`-direction.y, direction.x`) lies in [`low`, `high`]. With `radius`, the box is grown by that much
+ * all round, its corners rounded, as ink kept that far clear of it would be. -Infinity when the band
+ * misses it.
+ */
+export function bandReachIntoBox(
+  box: LayoutBounds,
+  direction: LayoutPoint,
+  low: number,
+  high: number,
+  radius = 0
+): number {
+  const normal = { x: -direction.y, y: direction.x };
+  const along = (point: LayoutPoint) => point.x * direction.x + point.y * direction.y;
+  const across = (point: LayoutPoint) => point.x * normal.x + point.y * normal.y;
+  const rectangleReach = (x: number, y: number, width: number, height: number) =>
+    bandReachIntoRectangle(x, y, width, height, direction, low, high);
+  if (radius <= 0) {
+    return rectangleReach(box.x, box.y, box.width, box.height);
+  }
+  // The grown box: two rectangles crossing, and a disc on each corner.
+  let reach = Math.max(
+    rectangleReach(box.x - radius, box.y, box.width + 2 * radius, box.height),
+    rectangleReach(box.x, box.y - radius, box.width, box.height + 2 * radius)
   );
+  for (const corner of [
+    { x: box.x, y: box.y }, { x: box.x + box.width, y: box.y },
+    { x: box.x, y: box.y + box.height }, { x: box.x + box.width, y: box.y + box.height }
+  ]) {
+    // The band's offsets from the corner that lie within the disc; the nearest to its centre reaches farthest.
+    const offset = across(corner);
+    const nearSide = Math.max(-radius, low - offset);
+    const farSide = Math.min(radius, high - offset);
+    if (nearSide > farSide) continue;
+    const nearest = Math.min(Math.max(0, nearSide), farSide);
+    reach = Math.max(reach, along(corner) + Math.sqrt(Math.max(0, radius * radius - nearest * nearest)));
+  }
+  return reach;
+}
+
+/**
+ * How far along `direction` (a unit vector) from the origin a band reaches into the rectangle at `x`, `y`
+ * of `width` by `height`: the largest projection on `direction` of a point of it whose offset along the
+ * band's left normal lies in [`low`, `high`]. That point is a corner inside the band, or where an edge
+ * crosses one of the band's sides; -Infinity when the band misses the rectangle.
+ */
+function bandReachIntoRectangle(
+  x: number, y: number, width: number, height: number, direction: LayoutPoint, low: number, high: number
+): number {
+  if (width < 0 || height < 0) return Number.NEGATIVE_INFINITY;
+  const xs = [x, x + width, x + width, x];
+  const ys = [y, y, y + height, y + height];
+  let reach = Number.NEGATIVE_INFINITY;
+  for (let corner = 0; corner < 4; corner++) {
+    const next = (corner + 1) % 4;
+    const along = xs[corner]! * direction.x + ys[corner]! * direction.y;
+    const across = xs[corner]! * -direction.y + ys[corner]! * direction.x;
+    if (across >= low && across <= high) reach = Math.max(reach, along);
+    const nextAlong = xs[next]! * direction.x + ys[next]! * direction.y;
+    const nextAcross = xs[next]! * -direction.y + ys[next]! * direction.x;
+    for (const side of [low, high]) {
+      if ((across - side) * (nextAcross - side) < 0) {
+        reach = Math.max(reach, along + (nextAlong - along) * ((side - across) / (nextAcross - across)));
+      }
+    }
+  }
+  return reach;
+}
+
+/**
+ * How far along `direction` (a unit vector) from the origin a band reaches into the ellipse inscribed in
+ * `box`: the largest projection on `direction` of a point of it whose offset along the band's left normal
+ * lies in [`low`, `high`]. With `radius`, the ellipse grown by that much all round, as ink kept that far
+ * clear of it would be. -Infinity when the band misses it. (`bandReachIntoBox` for the box itself.)
+ */
+export function bandReachIntoEllipse(
+  box: LayoutBounds,
+  direction: LayoutPoint,
+  low: number,
+  high: number,
+  radius = 0
+): number {
+  const a = box.width / 2;
+  const b = box.height / 2;
+  if (!(a > 0) || !(b > 0)) return bandReachIntoBox(box, direction, low, high, radius);
+  const centre = { x: box.x + a, y: box.y + b };
+  const normal = { x: -direction.y, y: direction.x };
+  const centreAlong = centre.x * direction.x + centre.y * direction.y;
+  const centreAcross = centre.x * normal.x + centre.y * normal.y;
+  // The ellipse's support along the band, where across it that is reached, and how far across it spans.
+  const support = Math.sqrt(a * a * direction.x * direction.x + b * b * direction.y * direction.y);
+  const supportAcross = centreAcross + (a * a * direction.x * normal.x + b * b * direction.y * normal.y) / support;
+  const span = Math.sqrt(a * a * normal.x * normal.x + b * b * normal.y * normal.y);
+  // The farthest along the ellipse reaches on the line `across` = t: -Infinity off it.
+  const quadratic = direction.x * direction.x / (a * a) + direction.y * direction.y / (b * b);
+  const chord = (t: number) => {
+    const x0 = t * normal.x - centre.x;
+    const y0 = t * normal.y - centre.y;
+    const linear = 2 * (direction.x * x0 / (a * a) + direction.y * y0 / (b * b));
+    const constant = x0 * x0 / (a * a) + y0 * y0 / (b * b) - 1;
+    const discriminant = linear * linear - 4 * quadratic * constant;
+    return discriminant < 0 ? Number.NEGATIVE_INFINITY : (-linear + Math.sqrt(discriminant)) / (2 * quadratic);
+  };
+  const grow = Math.max(0, radius);
+  // The support itself where the band holds it; else the band's side nearer to it bounds the reach.
+  if (supportAcross >= low && supportAcross <= high) return centreAlong + support + grow;
+  const side = supportAcross > high ? high : low;
+  if (grow === 0) {
+    return side < centreAcross - span || side > centreAcross + span ? Number.NEGATIVE_INFINITY : chord(side);
+  }
+  // On that side: the ellipse's chord at `side - u` with a disc of the radius reaching `u` across, at
+  // its best `u` (a concave function of `u`, so a golden-section search finds it).
+  const from = Math.max(-grow, side - (centreAcross + span));
+  const to = Math.min(grow, side - (centreAcross - span));
+  if (from > to) return Number.NEGATIVE_INFINITY;
+  const reachAt = (u: number) => chord(side - u) + Math.sqrt(Math.max(0, grow * grow - u * u));
+  let lower = from;
+  let upper = to;
+  const ratio = (Math.sqrt(5) - 1) / 2;
+  let first = upper - ratio * (upper - lower);
+  let second = lower + ratio * (upper - lower);
+  let firstReach = reachAt(first);
+  let secondReach = reachAt(second);
+  for (let step = 0; step < 48; step++) {
+    if (firstReach < secondReach) {
+      lower = first;
+      first = second;
+      firstReach = secondReach;
+      second = lower + ratio * (upper - lower);
+      secondReach = reachAt(second);
+    } else {
+      upper = second;
+      second = first;
+      secondReach = firstReach;
+      first = upper - ratio * (upper - lower);
+      firstReach = reachAt(first);
+    }
+  }
+  return Math.max(firstReach, secondReach, reachAt(from), reachAt(to));
 }
 
 export function atomLabelAnchorOffset(
@@ -7445,24 +7786,6 @@ export function atomLabelAnchorOffset(
   }
 
   return { x: 0, y: 0 };
-}
-
-function atomLabelBoundsRelativeToAtom(
-  atom: MoleculeAtom,
-  label: string,
-  drawingStyle: NativeDrawingStyle,
-  layout: AtomLabelLayout = atomLabelLayout(label, drawingStyle)
-): { x: number; y: number; width: number; height: number } {
-  // Bond clipping and the bold band's end plane read this. A terminal ammonium's sign sits clear of its
-  // bond (`chargeBounds`), so that bond stops at the body alone and the sign does not shorten it.
-  const bounds = layout.bodyBounds ?? layout.bounds;
-  const anchorOffset = atomLabelAnchorOffset(atom, label, drawingStyle, layout);
-  return {
-    x: anchorOffset.x + bounds.x,
-    y: anchorOffset.y + bounds.y,
-    width: bounds.width,
-    height: bounds.height
-  };
 }
 
 export type AtomLabelScript = "normal" | "subscript" | "superscript";
@@ -7531,27 +7854,429 @@ export function planMoleculeAtomLabels(
   // other: not one atom map, bond scan and ring-side pass per label.
   let strokeGraph: TerminalAmmoniumGraph | undefined;
   const strokeGraphOf = () => (strokeGraph ??= terminalAmmoniumGraph(object));
-  return object.atoms.flatMap((atom) => {
-    if (atomIds && !atomIds.has(atom.id)) return [];
-    const atomLabelStyle = nativeMoleculeAtomLabelStyle(object, atom.id, drawingStyle);
-    const plan = planAtomLabel(
-      atom,
-      object.bonds,
-      atomLabelStyle,
-      atomLabelStyle.atomLabelColor,
-      object.atoms,
-      resolution
-    );
-    if (!plan) return [];
-    const clearOf = plan.labelAnchor?.chargeClearOfBond;
-    const strokes = clearOf ? terminalAmmoniumBondStrokes(object, atom, drawingStyle, strokeGraphOf()) : undefined;
-    // A terminal ammonium's sign clears every stroke its bond draws. `labelAnchor` stays what
-    // `nonElementAtomLabelPlacement` gave, as the live Spin 3D overlay sees it.
-    const planned = strokes?.length
-      ? { ...plan, layout: atomLabelLayout(plan.label, plan.drawingStyle, { ...plan.labelAnchor!, chargeClearOfBond: { ...clearOf!, strokes } }) }
-      : plan;
-    return [withDepthCuedChargeBounds(planned, depthWeightOf)];
+  const { atoms } = object;
+  // Each atom's label, planned at most once (null: the atom draws none), by the atom's index.
+  const planned: (AtomLabelPlan | null | undefined)[] = new Array(atoms.length);
+  const plannedIndices: number[] = [];
+  // The bonds each charged label's sign was placed clear of, by the atom's index.
+  const signBonds: (readonly AtomLabelBondDirection[] | undefined)[] = [];
+  const planAt = (index: number): AtomLabelPlan | undefined => {
+    let plan = planned[index];
+    if (plan === undefined) {
+      plan = planOneMoleculeAtomLabel(object, atoms[index]!, drawingStyle, resolution, depthWeightOf, strokeGraphOf,
+        (bondDirections) => { signBonds[index] = bondDirections; }) ?? null;
+      planned[index] = plan;
+      plannedIndices.push(index);
+    }
+    return plan ?? undefined;
+  };
+  const requested: number[] = [];
+  atoms.forEach((atom, index) => {
+    if (!atomIds || atomIds.has(atom.id)) requested.push(index);
   });
+  const plans = requested.flatMap((index) => planAt(index) ?? []);
+  if (!atomLabelSignRelocationEnabled() || !plans.some(movableChargeSignLabel)) return plans;
+  const entryOf = (index: number, withBonds: boolean): AtomLabelNeighbourEntry => {
+    const plan = planned[index]!;
+    const entry: AtomLabelNeighbourEntry = { anchor: plan.anchor, label: plan.label, drawingStyle: plan.drawingStyle, layout: plan.layout };
+    // The bonds the sign was placed clear of in its own plan, which every charged label's plan records here.
+    const bondDirections = withBonds && movableChargeSignLabel(plan) ? signBonds[index] : undefined;
+    if (bondDirections) entry.bondDirections = bondDirections;
+    return entry;
+  };
+  const relaid = (plan: AtomLabelPlan, layout: AtomLabelLayout) => layout === plan.layout ? plan : { ...plan, layout };
+  if (!atomIds) {
+    // Every label, in atom order.
+    const order = requested.filter((index) => planned[index]);
+    const layouts = atomLabelLayoutsClearOfNeighbourLabels(order.map((index) => entryOf(index, true)));
+    return order.map((index, position) => relaid(planned[index]!, layouts[position]!));
+  }
+  // A moved sign also keeps clear of the other labels' ink near it (`atomLabelLayoutsClearOfNeighbourLabels`),
+  // taken in atom order. For a subset, plan only what that pass reads for the requested signs: every label
+  // anchored near enough to be read, and, for each earlier sign among them, what it reads in turn, so each
+  // requested label is placed exactly as the whole drawing places it.
+  const signs = new Set(requested.filter((index) => movableChargeSignLabel(planAt(index) ?? { label: "" })));
+  // Around each sign, every atom near enough for its label to be read, and around any earlier sign found
+  // there in turn (it is read where it has moved to, which what it reads decides). An atom's label may be
+  // anchored off the atom by a stated `labelOffset`, or by a placement above or below it. Squared, with a
+  // hair to spare: this only has to find every label the pass could read.
+  const placedOff = atomLabelPlacementOffsetBound(object, drawingStyle);
+  const queue = [...signs];
+  while (queue.length) {
+    const index = queue.pop()!;
+    const { anchor, drawingStyle: signStyle } = planned[index]!;
+    const radius = neighbourLabelReadRadius(signStyle);
+    for (let other = 0; other < atoms.length; other++) {
+      const atom = atoms[other]!;
+      const within = radius + (atom.labelOffset ? Math.hypot(atom.labelOffset.x, atom.labelOffset.y) : placedOff);
+      const dx = atom.x - anchor.x;
+      if (!(dx < within && -dx < within)) continue;
+      const dy = atom.y - anchor.y;
+      if (!(dy < within && -dy < within) || !(dx * dx + dy * dy < within * within * (1 + 1e-9)) || other === index) continue;
+      const neighbour = planAt(other);
+      // A later sign is read where it was first placed; an earlier one where it has moved to.
+      if (neighbour && other < index && !signs.has(other) && movableChargeSignLabel(neighbour)) {
+        signs.add(other);
+        queue.push(other);
+      }
+    }
+  }
+  const order = plannedIndices.filter((index) => planned[index]).sort((a, b) => a - b);
+  const layouts = atomLabelLayoutsClearOfNeighbourLabels(order.map((index) => entryOf(index, signs.has(index))));
+  // Both lists run in atom order: walk them together.
+  const result: AtomLabelPlan[] = [];
+  let position = 0;
+  for (const index of requested) {
+    const plan = planned[index];
+    if (!plan) continue;
+    while (order[position]! < index) position++;
+    result.push(relaid(plan, layouts[position]!));
+  }
+  return result;
+}
+
+/** One atom's label as `planMoleculeAtomLabels` plans it, before any sign keeps clear of other labels. */
+function planOneMoleculeAtomLabel(
+  object: MoleculeObject,
+  atom: MoleculeAtom,
+  drawingStyle: NativeDrawingStyle,
+  resolution: NativeBondOrderResolution,
+  depthWeightOf: (atomId: string) => number | undefined,
+  strokeGraphOf: () => TerminalAmmoniumGraph,
+  /** Receives the bonds a charged label's sign was placed clear of. */
+  onSignBonds?: (bondDirections: readonly AtomLabelBondDirection[]) => void
+): AtomLabelPlan | undefined {
+  const atomLabelStyle = nativeMoleculeAtomLabelStyle(object, atom.id, drawingStyle);
+  const withSignBonds = planAtomLabelWithSignBonds(
+    atom,
+    object.bonds,
+    atomLabelStyle,
+    atomLabelStyle.atomLabelColor,
+    object.atoms,
+    resolution,
+    object
+  );
+  if (!withSignBonds) return undefined;
+  const { plan } = withSignBonds;
+  if (withSignBonds.bondDirections) onSignBonds?.(withSignBonds.bondDirections);
+  const clearOf = plan.labelAnchor?.chargeClearOfBond;
+  const strokes = clearOf ? terminalAmmoniumBondStrokes(object, atom, drawingStyle, strokeGraphOf()) : undefined;
+  // A terminal ammonium's sign clears every stroke its bond draws. `labelAnchor` stays what
+  // `nonElementAtomLabelPlacement` gave, as the live Spin 3D overlay sees it.
+  const planned = strokes?.length
+    ? { ...plan, layout: atomLabelLayout(plan.label, plan.drawingStyle, { ...plan.labelAnchor!, chargeClearOfBond: { ...clearOf!, strokes } }) }
+    : plan;
+  return withDepthCuedChargeBounds(planned, depthWeightOf);
+}
+
+/**
+ * The farthest a label here may be anchored from its atom by being placed above or below it (the molecule's
+ * or an atom's `atomLabelPlacement`), zero where none is: half the label's height and 0.35 em, which for one
+ * line of runs with its sub- and superscripts and padding stays inside two of the largest label font here
+ * and the largest padding. A stated `labelOffset` is read from the atom itself.
+ */
+function atomLabelPlacementOffsetBound(object: MoleculeObject, drawingStyle: NativeDrawingStyle): number {
+  const placements = object.style.atomLabelPlacements;
+  const placedOff = drawingStyle.atomLabelPlacement === "above" || drawingStyle.atomLabelPlacement === "below" || (
+    !!placements && typeof placements === "object" && !Array.isArray(placements)
+    && Object.values(placements as Record<string, unknown>).some((value) => value === "above" || value === "below"));
+  if (!placedOff) return 0;
+  const largest = (map: unknown, fallback: number) => {
+    let value = fallback;
+    for (const entry of map && typeof map === "object" && !Array.isArray(map) ? Object.values(map as Record<string, unknown>) : []) {
+      if (typeof entry === "number" && Number.isFinite(entry)) value = Math.max(value, entry);
+    }
+    return value;
+  };
+  return 2 * largest(object.style.atomLabelFontSizes, drawingStyle.atomLabelFontSizePx)
+    + largest(object.style.atomLabelPaddings, drawingStyle.atomLabelPaddingPx);
+}
+
+/**
+ * The most cells of `bondGrid` one bond is registered in, or one lookup reads (8 by 8 cells of 3 em
+ * hold any bond under 21 em). A bond whose box covers more, or whose cells lie past 2^20 either way, is read by
+ * every lookup instead; a lookup that would read more reads every bond. Either way each bond is still tested
+ * against its box, so the bonds found are the same, and work stays linear in the bonds however far apart a
+ * document's atoms are or however small its label font: the cells an atom-to-atom box covers grow with the square
+ * of its length over the font, and an untrusted document states both.
+ */
+const MOLECULE_BOND_GRID_MAX_CELLS = 64;
+const MOLECULE_BOND_GRID_MAX_INDEX = 1048576;
+
+/**
+ * Bonds by where they lie, in square cells `cell` wide, each bond in every cell its atoms' box (at `atomById`)
+ * covers (within `MOLECULE_BOND_GRID_MAX_CELLS`, past which it is read by every lookup): a lookup of the indices,
+ * in `bonds`, of the bonds whose box comes within `radius` of a point (a box test, so some may still pass wide of
+ * it), each once, in ascending order, so the same bonds as a pass over every bond would find. Bonds with an atom
+ * missing or nowhere finite are left out. Built once per molecule (`signBondIndex`), or once per frame of the
+ * Spin 3D overlay (`atomLabelBondIndex`).
+ */
+function bondGrid(
+  bonds: readonly CoreMoleculeBond[],
+  atomById: ReadonlyMap<string, Pick<MoleculeAtom, "x" | "y">>,
+  cell: number
+): (point: LayoutPoint, radius: number) => number[] {
+  const cells = new Map<number, number[]>();
+  // Exact for cell indices under 2^20 either way (`MOLECULE_BOND_GRID_MAX_INDEX`), far past any page.
+  const key = (column: number, row: number) => (column + MOLECULE_BOND_GRID_MAX_INDEX) * 2097152 + (row + MOLECULE_BOND_GRID_MAX_INDEX);
+  // The first and last cell index a span covers, or undefined where either lies past the grid (or nowhere).
+  const cellSpan = (low: number, high: number): [number, number] | undefined => {
+    const first = Math.floor(low / cell);
+    const last = Math.floor(high / cell);
+    return first >= -MOLECULE_BOND_GRID_MAX_INDEX && last < MOLECULE_BOND_GRID_MAX_INDEX && first <= last ? [first, last] : undefined;
+  };
+  const within = (columns: [number, number] | undefined, rows: [number, number] | undefined) =>
+    !!columns && !!rows && (columns[1] - columns[0] + 1) * (rows[1] - rows[0] + 1) <= MOLECULE_BOND_GRID_MAX_CELLS;
+  const boxes: LayoutBounds[] = [];
+  // Every bond with a box, and those read by every lookup, each in bond order.
+  const boxed: number[] = [];
+  const wide: number[] = [];
+  bonds.forEach((bond, index) => {
+    const from = atomById.get(bond.fromAtomId);
+    const to = atomById.get(bond.toAtomId);
+    const box = from && to ? {
+      x: Math.min(from.x, to.x), y: Math.min(from.y, to.y),
+      width: Math.abs(to.x - from.x), height: Math.abs(to.y - from.y)
+    } : undefined;
+    if (!box || ![box.x, box.y, box.width, box.height].every(Number.isFinite)) return;
+    boxes[index] = box;
+    boxed.push(index);
+    const columns = cellSpan(box.x, box.x + box.width);
+    const rows = cellSpan(box.y, box.y + box.height);
+    if (!within(columns, rows)) {
+      wide.push(index);
+      return;
+    }
+    for (let column = columns![0]; column <= columns![1]; column++) {
+      for (let row = rows![0]; row <= rows![1]; row++) {
+        const bucket = cells.get(key(column, row));
+        if (bucket) bucket.push(index);
+        else cells.set(key(column, row), [index]);
+      }
+    }
+  });
+  const seen = new Uint32Array(bonds.length);
+  let stamp = 0;
+  return (point, radius) => {
+    stamp++;
+    const found: number[] = [];
+    if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) return [];
+    const take = (index: number) => {
+      if (seen[index] === stamp) return;
+      seen[index] = stamp;
+      const box = boxes[index]!;
+      if (point.x < box.x - radius || point.x > box.x + box.width + radius
+        || point.y < box.y - radius || point.y > box.y + box.height + radius) return;
+      found.push(index);
+    };
+    const columns = cellSpan(point.x - radius, point.x + radius);
+    const rows = cellSpan(point.y - radius, point.y + radius);
+    if (within(columns, rows)) {
+      for (let column = columns![0]; column <= columns![1]; column++) {
+        for (let row = rows![0]; row <= rows![1]; row++) {
+          for (const index of cells.get(key(column, row)) ?? []) take(index);
+        }
+      }
+      for (const index of wide) take(index);
+      found.sort((a, b) => a - b);
+    } else {
+      for (const index of boxed) take(index);
+    }
+    return found;
+  };
+}
+
+/** A label whose charge sign `atomLabelLayout` may move (a bare "N+", "O-"): charged, with no group anchor. */
+function movableChargeSignLabel(plan: Pick<AtomLabelPlan, "label" | "labelAnchor">): boolean {
+  return !plan.labelAnchor && splitAtomLabelCharge(plan.label).charge !== undefined;
+}
+
+/** How far from its label's anchor a sign reads other labels' ink: only ink that near can meet it. */
+function neighbourLabelReach(drawingStyle: NativeDrawingStyle): number {
+  return drawingStyle.atomLabelFontSizePx * 2.5;
+}
+
+/**
+ * How far from a sign's label anchor the labels it reads are anchored (3 em of its font). A sign's places lie
+ * within about an em and a half of its anchor, and an ordinary label's ink within about an em and a half of
+ * its own, so only a long group label anchored farther off could still have reached one.
+ */
+function neighbourLabelReadRadius(drawingStyle: NativeDrawingStyle): number {
+  return drawingStyle.atomLabelFontSizePx * 3;
+}
+
+/** A label as `atomLabelLayoutsClearOfNeighbourLabels` reads it. */
+export interface AtomLabelNeighbourEntry {
+  /** Where the layout's origin is drawn. */
+  anchor: LayoutPoint;
+  label: string;
+  drawingStyle: NativeDrawingStyle;
+  /** Its group anchor (`AtomLabelPlan.labelAnchor`); a label with one keeps its layout. */
+  labelAnchor?: AtomLabelAnchor;
+  /** The bonds at its atom (`atomLabelBondDirections`); left out, the label keeps its layout. */
+  bondDirections?: readonly AtomLabelBondDirection[];
+  /** Its layout from `atomLabelLayout` with these `bondDirections`, its sign placed clear of them. */
+  layout: AtomLabelLayout;
+}
+
+/**
+ * The labels' layouts with each bare charged element's sign ("N+", "O-") kept clear of the other labels'
+ * ink as well as of its bonds (`atomLabelLayout`): a nitro group's N+ sign never sits against its O-.
+ * Labels are taken in order, each against the others as already placed, so a sign never moves into one
+ * placed before it. A sign reads the ink within its reach (2.5 em of its own font) of the labels anchored
+ * within 3 em of its own anchor. Labels with no `bondDirections`, or with a group anchor,
+ * keep their layouts; a layout that does not change is returned as the same object.
+ *
+ * Each label's ink is measured once (again only after its sign moves), and only labels anchored near a
+ * sign are looked at; a sign already clear of the ink it reads keeps its place without being laid out again.
+ */
+export function atomLabelLayoutsClearOfNeighbourLabels(labels: readonly AtomLabelNeighbourEntry[]): AtomLabelLayout[] {
+  const layouts = labels.map((entry) => entry.layout);
+  const signs = labels.flatMap((entry, index) =>
+    entry.bondDirections && !entry.labelAnchor && splitAtomLabelCharge(entry.label).charge !== undefined ? [index] : []);
+  if (!signs.length) return layouts;
+  const inks: (LayoutBounds[] | undefined)[] = [];
+  const inkOf = (index: number) => inks[index] ??=
+    atomLabelRunInkBoxes(layouts[index]!.runs, labels[index]!.drawingStyle) ?? [layouts[index]!.bounds];
+  // Many labels: by their anchors' x, so a sign looks only at those within its read radius across. (A label
+  // anchored nowhere finite is never near a sign.) A few: each sign looks at them all.
+  const everyLabel = labels.length > 16 ? undefined : labels.map((_, index) => index);
+  const byX = everyLabel ? [] : labels.flatMap((entry, index) =>
+    Number.isFinite(entry.anchor.x) && Number.isFinite(entry.anchor.y) ? [index] : [])
+    .sort((a, b) => labels[a]!.anchor.x - labels[b]!.anchor.x);
+  const nearby = (index: number, radius: number): number[] => {
+    if (everyLabel) return everyLabel;
+    const { x } = labels[index]!.anchor;
+    let low = 0;
+    let high = byX.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (labels[byX[middle]!]!.anchor.x < x - radius) low = middle + 1;
+      else high = middle;
+    }
+    const found: number[] = [];
+    for (let position = low; position < byX.length && labels[byX[position]!]!.anchor.x <= x + radius; position++) {
+      found.push(byX[position]!);
+    }
+    return found;
+  };
+  // A box around each label's ink worked out from its runs alone, no glyph read: what a sign is first
+  // tested against, so a label's ink is measured only where it could come near a sign.
+  const envelopes: (LayoutBounds | undefined)[] = [];
+  const envelopeOf = (index: number) => envelopes[index] ??= atomLabelInkEnvelope(layouts[index]!, labels[index]!.drawingStyle);
+  for (const index of signs) {
+    const entry = labels[index]!;
+    const reach = neighbourLabelReach(entry.drawingStyle);
+    const readRadius = neighbourLabelReadRadius(entry.drawingStyle);
+    const read: number[] = [];
+    for (const otherIndex of nearby(index, readRadius)) {
+      const other = labels[otherIndex]!.anchor;
+      const dx = other.x - entry.anchor.x;
+      const dy = other.y - entry.anchor.y;
+      if (otherIndex !== index && dx * dx + dy * dy < readRadius * readRadius) read.push(otherIndex);
+    }
+    if (!read.length) continue;
+    const gap = entry.drawingStyle.atomLabelFontSizePx * 0.06;
+    // Where no label read comes near even a box holding the sign's ink, nothing can move it.
+    const envelopeNear = (otherIndex: number, box: LayoutBounds) => {
+      const other = labels[otherIndex]!;
+      return layoutBoundsGap(box, envelopeOf(otherIndex), other.anchor.x - entry.anchor.x, other.anchor.y - entry.anchor.y) < gap;
+    };
+    const signEnvelope = isPatrickHandFont(entry.drawingStyle.atomLabelFontFamily)
+      ? undefined
+      : atomLabelRunInkEnvelope(layouts[index]!.runs.at(-1)!, entry.drawingStyle);
+    if (signEnvelope && !read.some((otherIndex) => envelopeNear(otherIndex, signEnvelope))) continue;
+    // The layout's sign was placed clear of the bonds; where it is also clear of the ink read here, laying
+    // the label out again would place it there too. (Ink this module does not know is one box: lay it out.)
+    const ink = inkOf(index);
+    const sign = ink.length === layouts[index]!.runs.length ? ink[ink.length - 1] : undefined;
+    // The other label's ink within reach, relative to this label's origin.
+    const inkRead = (otherIndex: number): LayoutBounds[] => {
+      const other = labels[otherIndex]!;
+      const dx = other.anchor.x - entry.anchor.x;
+      const dy = other.anchor.y - entry.anchor.y;
+      const within: LayoutBounds[] = [];
+      for (const box of inkOf(otherIndex)) {
+        const moved = { x: box.x + dx, y: box.y + dy, width: box.width, height: box.height };
+        const across = Math.max(0, moved.x, -(moved.x + moved.width));
+        const down = Math.max(0, moved.y, -(moved.y + moved.height));
+        if (across * across + down * down < reach * reach) within.push(moved);
+      }
+      return within;
+    };
+    let blocked = !sign;
+    for (let position = 0; !blocked && position < read.length; position++) {
+      const otherIndex = read[position]!;
+      if (!envelopeNear(otherIndex, sign!)) continue;
+      for (const box of inkRead(otherIndex)) {
+        if (layoutBoundsDistance(sign!, box) < gap) blocked = true;
+      }
+    }
+    if (!blocked) continue;
+    const neighbourInk = read.flatMap(inkRead);
+    if (!neighbourInk.length) continue;
+    const layout = atomLabelLayout(entry.label, entry.drawingStyle, undefined, entry.bondDirections, neighbourInk);
+    // Only the sign can move; keep the same layout object where it stays put.
+    const before = layouts[index]!.runs.at(-1);
+    const after = layout.runs.at(-1);
+    if (before && after && (before.x !== after.x || before.y !== after.y || before.textAnchor !== after.textAnchor)) {
+      layouts[index] = layout;
+      inks[index] = undefined;
+      envelopes[index] = undefined;
+    }
+  }
+  return layouts;
+}
+
+/**
+ * A box, relative to the label's origin, that holds all of its drawn ink (`atomLabelRunInkBoxes`), worked out
+ * from its layout's box and runs without reading a glyph: each run as if every character advanced 1.2 em of
+ * its size (no known glyph, bold and slanted, advances more), 0.3 em more each side for overhang and an
+ * italic's lean, and a full em above and below its baseline position. Handwriting is measured: its ink is not
+ * bounded this way.
+ */
+function atomLabelInkEnvelope(layout: AtomLabelLayout, drawingStyle: NativeDrawingStyle): LayoutBounds {
+  if (isPatrickHandFont(drawingStyle.atomLabelFontFamily)) {
+    return enclosingBounds([layout.bounds, ...(atomLabelRunInkBoxes(layout.runs, drawingStyle) ?? [])]);
+  }
+  let left = layout.bounds.x;
+  let top = layout.bounds.y;
+  let right = layout.bounds.x + layout.bounds.width;
+  let bottom = layout.bounds.y + layout.bounds.height;
+  for (const run of layout.runs) {
+    const box = atomLabelRunInkEnvelope(run, drawingStyle);
+    left = Math.min(left, box.x);
+    right = Math.max(right, box.x + box.width);
+    top = Math.min(top, box.y);
+    bottom = Math.max(bottom, box.y + box.height);
+  }
+  return { x: left, y: top, width: right - left, height: bottom - top };
+}
+
+/** One run's share of `atomLabelInkEnvelope` (not for handwriting, whose ink is measured). */
+function atomLabelRunInkEnvelope(run: AtomLabelLayoutRun, drawingStyle: NativeDrawingStyle): LayoutBounds {
+  const size = atomLabelRunFontSize(run.script, drawingStyle) ?? drawingStyle.atomLabelFontSizePx;
+  const width = run.text.length * size * 1.2;
+  const leftEdge = run.x - (run.textAnchor === "middle" ? width / 2 : run.textAnchor === "end" ? width : 0);
+  return { x: leftEdge - size * 0.3, y: run.y - size, width: width + size * 0.6, height: size * 2 };
+}
+
+/** The gap between box `a` and box `b` moved by `dx`, `dy` (`layoutBoundsDistance`, without the moved box). */
+function layoutBoundsGap(a: LayoutBounds, b: LayoutBounds, dx: number, dy: number): number {
+  const left = b.x + dx;
+  const top = b.y + dy;
+  return Math.hypot(
+    Math.max(0, a.x - (left + b.width), left - (a.x + a.width)),
+    Math.max(0, a.y - (top + b.height), top - (a.y + a.height))
+  );
+}
+
+/** The gap between two boxes: zero where they touch or overlap. */
+function layoutBoundsDistance(a: LayoutBounds, b: LayoutBounds): number {
+  return Math.hypot(
+    Math.max(0, a.x - (b.x + b.width), b.x - (a.x + a.width)),
+    Math.max(0, a.y - (b.y + b.height), b.y - (a.y + a.height))
+  );
 }
 
 /**
@@ -7704,31 +8429,13 @@ function terminalAmmoniumBondStrokes(
   const to = atoms.get(bond.toAtomId);
   if (!from || !to) return undefined;
   const style = nativeMoleculeBondDrawingStyle(object, bond.id, drawingStyle);
-  const bondStyle = nativeBondDisplayStyle(bond);
-  const bold = bond.order !== "unknown" && bondStyle === "bold";
-  const banded = bond.order !== "unknown" && (bondStyle === "wedge" || bondStyle === "hashed" || bondStyle === "wavy");
-  const widens = bond.order !== "unknown" && (bondStyle === "wedge" || bondStyle === "hashed");
   return bondLineSegments(from, to, object, bond, style, undefined, undefined, undefined, undefined, graph.ringSideByBondId.get(bond.id))
     .flatMap((line) => {
       const length = Math.hypot(line.x2 - line.x1, line.y2 - line.y1);
       if (length === 0) return [];
       const normal = { x: -(line.y2 - line.y1) / length, y: (line.x2 - line.x1) / length };
-      const segment: PageMoleculeBondSegment = { ...line, bond, key: "" };
-      let low: number;
-      let high: number;
-      if (bold && line.segment === "primary") {
-        [low, high] = boldBondEdgeOffsets(nativeBondStrokeWidth(bond, style),
-          depthCuedBondStrokeWidth(style.bondStrokeWidthPx, bond.display?.depthWeight), line.boldSide, boldBondPiSeparation(segment, style));
-      } else {
-        let half = Math.max(nativeBondSegmentStrokeWidth(segment, style),
-          banded && line.segment === "primary" ? style.bondBoldWidthPx : 0) / 2;
-        if (widens && line.segment === "primary" && Math.hypot(line.x2 - atom.x, line.y2 - atom.y) < Math.hypot(line.x1 - atom.x, line.y1 - atom.y)) {
-          // A wedge or hashed wedge widening toward this atom: its wide end, at the width the renderer draws
-          // it (`nativeWedgeWidth`, capped by the bond's own length), is what the sign must clear.
-          half = Math.max(half, nativeWedgeWidth(style, nativeStereoBondProfileLength(length, object, bond)) / 2);
-        }
-        [low, high] = [-half, half];
-      }
+      // A wedge or hashed wedge widens toward its `toAtom`: there, its wide end is what the sign must clear.
+      const { low, high } = bondLineInkOffsets(line, object, bond, style, to.id === atom.id);
       const shift = (low + high) / 2;
       return [{
         x1: line.x1 + normal.x * shift - atom.x,
@@ -7747,8 +8454,21 @@ const monospaceAdvanceEm = 0.6;
 /** Horizontal shear of a (possibly synthetic) italic, as run-over-rise. */
 const italicShear = 0.25;
 
+/** `atomLabelFontClass` by family string: labels ask for it once per run, and a molecule uses few families. */
+const atomLabelFontClassCache = new Map<string, "sans-serif" | "monospace" | "unknown">();
+
 /** How a label font's glyph extents are known: Helvetica/Arial metrics, Courier metrics, or not at all. */
 function atomLabelFontClass(fontFamily: string): "sans-serif" | "monospace" | "unknown" {
+  let fontClass = atomLabelFontClassCache.get(fontFamily);
+  if (fontClass === undefined) {
+    if (atomLabelFontClassCache.size >= 256) atomLabelFontClassCache.clear();
+    fontClass = uncachedAtomLabelFontClass(fontFamily);
+    atomLabelFontClassCache.set(fontFamily, fontClass);
+  }
+  return fontClass;
+}
+
+function uncachedAtomLabelFontClass(fontFamily: string): "sans-serif" | "monospace" | "unknown" {
   const families = fontFamily.split(",").map(family => family.trim().replace(/^["']|["']$/g, "").toLowerCase());
   if (families.every(family => sansSerifLabelFamilies.has(family))) return "sans-serif";
   // A bare generic monospace renders as Consolas on Windows, whose ink was never checked: only a
@@ -7757,17 +8477,39 @@ function atomLabelFontClass(fontFamily: string): "sans-serif" | "monospace" | "u
   return "unknown";
 }
 
-/** Characters whose advance (`sansSerifAdvanceEm`, or the 0.62 em fallback, which is at least as wide)
- * and vertical extent (`atomLabelCharacterExtent`) are known; @, %, &, Greek, dashes and the like are not. */
-function atomLabelCharacterIsCovered(character: string): boolean {
-  return character in sansSerifAdvanceEm || /^[()[\]{},;_/|.:'"*=<>!?#~^`\u2212]$/.test(character);
+/** Per character, whether its metrics are known and its extent (`atomLabelCharacterExtent`), worked out once. */
+interface AtomLabelCharacterMetrics {
+  covered: boolean;
+  extent: { readonly ascent: number; readonly descent: number };
+  /** Its sans-serif advance in em as `atomLabelRunAdvance` sums it (`sansSerifAdvanceEm`, else 0.62). */
+  advanceEm: number;
+}
+
+const atomLabelCharacterMetricsCache = new Map<string, AtomLabelCharacterMetrics>();
+
+function atomLabelCharacterMetrics(character: string): AtomLabelCharacterMetrics {
+  let metrics = atomLabelCharacterMetricsCache.get(character);
+  if (!metrics) {
+    if (atomLabelCharacterMetricsCache.size >= 1024) atomLabelCharacterMetricsCache.clear();
+    metrics = {
+      covered: character in sansSerifAdvanceEm || /^[()[\]{},;_/|.:'"*=<>!?#~^`\u2212]$/.test(character),
+      extent: Object.freeze(uncachedAtomLabelCharacterExtent(character)),
+      advanceEm: sansSerifAdvanceEm[character] ?? 0.62
+    };
+    atomLabelCharacterMetricsCache.set(character, metrics);
+  }
+  return metrics;
 }
 
 /** A character's ink above and below its baseline, in em (below positive), enclosing the Helvetica
  * and Courier core-14 AFM boxes, regular and bold. Signs sit mid-em, so a minus has no cap-height
  * box above a negatively charged O; parentheses, brackets, braces, commas and Q descend; a character
  * outside the table is given the room of an accented capital with a descender. */
-function atomLabelCharacterExtent(character: string): { ascent: number; descent: number } {
+function atomLabelCharacterExtent(character: string): { readonly ascent: number; readonly descent: number } {
+  return atomLabelCharacterMetrics(character).extent;
+}
+
+function uncachedAtomLabelCharacterExtent(character: string): { ascent: number; descent: number } {
   if (/[gjpqy]/.test(character)) return { ascent: 0.75, descent: 0.23 };
   if (character === "Q") return { ascent: 0.75, descent: 0.15 };
   if (/[()[\]{}]/.test(character)) return { ascent: 0.75, descent: 0.22 };
@@ -7790,36 +8532,102 @@ function atomLabelCharacterExtent(character: string): { ascent: number; descent:
  * family, or a label with a character this module has no metrics for, gets the padded renderer
  * bounds, whose extents are unknown to this module. */
 export function atomLabelGlyphBounds(plan: AtomLabelPlan): LayoutBounds {
-  if (isPatrickHandFont(plan.fontFamily)) return handwritingLabelGlyphBounds(plan.layout.runs, plan.drawingStyle);
-  const fontClass = atomLabelFontClass(plan.fontFamily);
-  if (fontClass === "unknown") return { ...plan.layout.bounds };
-  if (plan.layout.runs.some(run => [...run.text].some(character => !atomLabelCharacterIsCovered(character)))) {
-    return { ...plan.layout.bounds };
+  return enclosingBounds(atomLabelInkBoxes(plan));
+}
+
+/** Each drawn run's ink box, relative to the label anchor, in run order: the boxes bonds are clipped
+ * against and `atomLabelGlyphBounds` encloses. A label whose ink is unknown gets its padded layout box. */
+export function atomLabelInkBoxes(plan: AtomLabelPlan): LayoutBounds[] {
+  return atomLabelRunInkBoxes(plan.layout.runs, plan.drawingStyle, plan.fontFamily) ?? [{ ...plan.layout.bounds }];
+}
+
+/**
+ * Each run's ink box, relative to the label anchor, at the renderer's run positions: the boxes
+ * `atomLabelGlyphBounds` encloses, and what a bond is clipped against (`atomLabelBondEndClearance`), so a
+ * bond leaving between an element and its subscript is clipped by what is drawn there. Undefined where
+ * this module does not know the ink: a family other than Helvetica/Arial, Courier or Patrick Hand, or a
+ * character outside its metrics.
+ */
+function atomLabelRunInkBoxes(
+  runs: readonly AtomLabelLayoutRun[],
+  drawingStyle: NativeDrawingStyle,
+  fontFamily = drawingStyle.atomLabelFontFamily
+): LayoutBounds[] | undefined {
+  if (isPatrickHandFont(fontFamily)) return handwritingLabelRunInkBoxes(runs, drawingStyle);
+  const fontClass = atomLabelFontClass(fontFamily);
+  if (fontClass === "unknown") return undefined;
+  // Each run's characters, read once: every one must be covered, and they set the run's vertical extent.
+  const measured: AtomLabelRunMeasure[] = [];
+  for (const run of runs) {
+    const measure = measureAtomLabelRun(run);
+    if (!measure) return undefined;
+    measured.push(measure);
   }
-  const italic = plan.drawingStyle.atomLabelFontStyle === "italic";
-  const boxes = plan.layout.runs.map(run => {
-    const size = atomLabelRunFontSize(run.script, plan.drawingStyle) ?? plan.fontSizePx;
-    const characters = [...run.text];
-    const width = fontClass === "monospace"
-      ? characters.length * monospaceAdvanceEm * size
-      : atomLabelRunAdvance(run, plan.drawingStyle);
-    const extents = characters.map(atomLabelCharacterExtent);
-    const ascent = Math.max(...extents.map(extent => extent.ascent));
-    const descent = Math.max(...extents.map(extent => extent.descent));
-    // Ink may overhang the advance a little (a slash, a bold Courier y), and a slanted
-    // glyph leans right above its baseline and left below it.
-    const overhang = size * (fontClass === "monospace" || characters.includes("/") ? 0.02 : 0);
-    const lean = italic ? size * italicShear : 0;
-    const leftEdge = run.x - (run.textAnchor === "middle" ? width / 2 : run.textAnchor === "end" ? width : 0);
-    const left = leftEdge - overhang - lean * Math.max(0, descent);
-    const right = leftEdge + width + overhang + lean * ascent;
-    return {
-      x: left,
-      y: run.y + size * (0.35 - ascent),
-      width: right - left,
-      height: size * (ascent + descent)
-    };
-  });
+  return runs.map((run, index) => atomLabelRunInkBox(run, measured[index]!, fontClass, drawingStyle));
+}
+
+/** `atomLabelRunInkBoxes` for one run on its own, without the lists. */
+function atomLabelSingleRunInkBox(run: AtomLabelLayoutRun, drawingStyle: NativeDrawingStyle): LayoutBounds | undefined {
+  const fontFamily = drawingStyle.atomLabelFontFamily;
+  if (isPatrickHandFont(fontFamily)) return handwritingLabelRunInkBoxes([run], drawingStyle)[0];
+  const fontClass = atomLabelFontClass(fontFamily);
+  if (fontClass === "unknown") return undefined;
+  const measure = measureAtomLabelRun(run);
+  return measure && atomLabelRunInkBox(run, measure, fontClass, drawingStyle);
+}
+
+/** What a run's characters give its ink box: how many, their highest ascent and lowest descent, whether a
+ * slash overhangs, and their summed sans-serif advance in em. */
+interface AtomLabelRunMeasure { count: number; ascent: number; descent: number; slash: boolean; advanceEm: number }
+
+/** A run's `AtomLabelRunMeasure`; undefined where a character's metrics are unknown. */
+function measureAtomLabelRun(run: AtomLabelRun): AtomLabelRunMeasure | undefined {
+  let count = 0;
+  let ascent = Number.NEGATIVE_INFINITY;
+  let descent = Number.NEGATIVE_INFINITY;
+  let slash = false;
+  let advanceEm = 0;
+  for (const character of run.text) {
+    const metrics = atomLabelCharacterMetrics(character);
+    if (!metrics.covered) return undefined;
+    count++;
+    ascent = Math.max(ascent, metrics.extent.ascent);
+    descent = Math.max(descent, metrics.extent.descent);
+    advanceEm += metrics.advanceEm;
+    if (character === "/") slash = true;
+  }
+  return { count, ascent, descent, slash, advanceEm };
+}
+
+/** One run's ink box in a sans-serif or monospace label, from its measure (`atomLabelRunInkBoxes`). */
+function atomLabelRunInkBox(
+  run: AtomLabelLayoutRun,
+  { count, ascent, descent, slash, advanceEm }: AtomLabelRunMeasure,
+  fontClass: "sans-serif" | "monospace",
+  drawingStyle: NativeDrawingStyle
+): LayoutBounds {
+  const size = atomLabelRunFontSize(run.script, drawingStyle) ?? drawingStyle.atomLabelFontSizePx;
+  // The advance `atomLabelRunAdvance` gives: handwriting metrics where the style's own family is handwriting.
+  const width = fontClass === "monospace"
+    ? count * monospaceAdvanceEm * size
+    : isPatrickHandFont(drawingStyle.atomLabelFontFamily) ? atomLabelRunAdvance(run, drawingStyle) : sansSerifRunAdvancePx(advanceEm, size, drawingStyle);
+  // Ink may overhang the advance a little (a slash, a bold Courier y), and a slanted
+  // glyph leans right above its baseline and left below it.
+  const overhang = size * (fontClass === "monospace" || slash ? 0.02 : 0);
+  const lean = drawingStyle.atomLabelFontStyle === "italic" ? size * italicShear : 0;
+  const leftEdge = run.x - (run.textAnchor === "middle" ? width / 2 : run.textAnchor === "end" ? width : 0);
+  const left = leftEdge - overhang - lean * Math.max(0, descent);
+  const right = leftEdge + width + overhang + lean * ascent;
+  return {
+    x: left,
+    y: run.y + size * (0.35 - ascent),
+    width: right - left,
+    height: size * (ascent + descent)
+  };
+}
+
+/** The smallest box enclosing every one of `boxes` (at least one). */
+function enclosingBounds(boxes: readonly LayoutBounds[]): LayoutBounds {
   const x = Math.min(...boxes.map(box => box.x)), y = Math.min(...boxes.map(box => box.y));
   return { x, y, width: Math.max(...boxes.map(box => box.x + box.width)) - x,
     height: Math.max(...boxes.map(box => box.y + box.height)) - y };
@@ -8517,20 +9325,61 @@ export function planAtomLabel(
   atoms: readonly MoleculeAtom[],
   resolution?: NativeBondOrderResolution
 ): AtomLabelPlan | undefined {
+  return planAtomLabelWithSignBonds(atom, bonds, drawingStyle, color, atoms, resolution)?.plan;
+}
+
+/** `planAtomLabel`, with the bonds a charged label's sign was placed clear of (`atomLabelBondDirections`). */
+function planAtomLabelWithSignBonds(
+  atom: MoleculeAtom,
+  bonds: readonly CoreMoleculeBond[],
+  drawingStyle: NativeDrawingStyle,
+  color: string,
+  atoms: readonly MoleculeAtom[],
+  resolution?: NativeBondOrderResolution,
+  /** In a molecule's plan, the molecule: its bonds' styles and stored clearance, and the other bonds near the
+   * label, which the sign also keeps clear of (`AtomLabelBondDirectionOptions.molecule`). */
+  molecule?: MoleculeObject
+): { plan: AtomLabelPlan; bondDirections?: readonly AtomLabelBondDirection[] } | undefined {
   const placement = atomDisplayLabelPlacement(atom, bonds, drawingStyle, atoms, resolution);
   if (!placement) {
     return undefined;
   }
 
   const { label, anchor: labelAnchor } = placement;
-  const layout = atomLabelLayout(label, drawingStyle, labelAnchor);
+  // A charged label's sign keeps clear of the bonds; only those labels need them. The atom's own bonds come
+  // from the resolution's lookup, and in a molecule's plan the other bonds near the label from its index of
+  // them, where scanning every bond would cost a pass over the molecule per charged label.
+  let bondDirections: AtomLabelBondDirection[] | undefined;
+  if (atomLabelSignRelocationEnabled() && splitAtomLabelCharge(label).charge) {
+    const atomById = resolution?.atomById ?? new Map(atoms.map((candidate) => [candidate.id, candidate]));
+    if (molecule) {
+      // In a molecule's plan, read once per atom while the molecule's atoms, bonds and style stay the same: its
+      // own bonds and the other bonds whose path can pass within reach of the label, found through the
+      // molecule's bond index as the Spin 3D overlay finds them through its frame's (`atomLabelBondDirections`).
+      const index = signBondIndex(molecule);
+      const fontSizePx = drawingStyle.atomLabelFontSizePx;
+      let read = index.directions.get(atom.id);
+      if (read?.fontSizePx !== fontSizePx) {
+        read = {
+          fontSizePx,
+          directions: atomLabelBondDirections(atom, molecule.bonds, atomById, drawingStyle, { molecule, bondIndex: index.bondIndex() })
+        };
+        index.directions.set(atom.id, read);
+      }
+      bondDirections = read.directions;
+    } else {
+      const own = resolution?.bondsByAtom.get(atom.id) ?? (resolution ? [] : bonds);
+      bondDirections = atomLabelBondDirections(atom, own, atomById, drawingStyle);
+    }
+  }
+  const layout = atomLabelLayout(label, drawingStyle, labelAnchor, bondDirections);
   const anchorOffset = atomLabelAnchorOffset(atom, label, drawingStyle, layout);
   const anchor = {
     x: atom.x + anchorOffset.x,
     y: atom.y + anchorOffset.y
   };
   const backgroundColor = drawingStyle.atomLabelBackgroundColor;
-  return {
+  const plan: AtomLabelPlan = {
     atom,
     label,
     ...(labelAnchor ? { labelAnchor } : {}),
@@ -8546,6 +9395,7 @@ export function planAtomLabel(
     fontWeight: drawingStyle.atomLabelFontWeight,
     fontStyle: drawingStyle.atomLabelFontStyle
   };
+  return bondDirections ? { plan, bondDirections } : { plan };
 }
 
 /**
@@ -8554,11 +9404,20 @@ export function planAtomLabel(
  * characters are centred on the atom, so its bond meets the atom it bonds to: the O of "OMe", the C
  * of "MeO2C". Without one, the first normal-script run is centred, as labels always have been.
  */
-export function atomLabelLayout(label: string, drawingStyle: NativeDrawingStyle, anchor?: AtomLabelAnchor): AtomLabelLayout {
-  const layout = withChargeHitBounds(atomLabelLayoutForRuns(label, drawingStyle, anchor), label, drawingStyle);
+export function atomLabelLayout(
+  label: string,
+  drawingStyle: NativeDrawingStyle,
+  anchor?: AtomLabelAnchor,
+  /** The bonds at the atom (`atomLabelBondDirections`), which an element's charge sign keeps clear of. */
+  bonds?: readonly AtomLabelBondDirection[],
+  /** Other labels' ink near the atom, relative to this label's origin, which a moved sign also keeps
+   * clear of (`atomLabelLayoutsClearOfNeighbourLabels`). */
+  neighbourInk?: readonly LayoutBounds[]
+): AtomLabelLayout {
+  const layout = withChargeHitBounds(atomLabelLayoutForRuns(label, drawingStyle, anchor, bonds, neighbourInk), label, drawingStyle);
   if (!isPatrickHandFont(drawingStyle.atomLabelFontFamily)) return layout;
-  // Selection, hit testing, bond clipping and halo clipping all consume these bounds.
-  // Keep placement intact, but enclose real handwriting ink as well as the old padding.
+  // Selection, hit testing and measurement consume these bounds (bond clipping reads the ink itself,
+  // `atomLabelRunInkBoxes`). Keep placement intact, but enclose real handwriting ink as well as the old padding.
   const padding = drawingStyle.atomLabelPaddingPx;
   const enclose = (box: LayoutBounds, runs: readonly AtomLabelLayoutRun[], pad: number): LayoutBounds => {
     const ink = handwritingLabelGlyphBounds(runs, drawingStyle);
@@ -8591,7 +9450,11 @@ function withChargeHitBounds(layout: AtomLabelLayout, label: string, drawingStyl
 }
 
 function handwritingLabelGlyphBounds(runs: readonly AtomLabelLayoutRun[], drawingStyle: NativeDrawingStyle): LayoutBounds {
-  const boxes = runs.map(run => {
+  return enclosingBounds(handwritingLabelRunInkBoxes(runs, drawingStyle));
+}
+
+function handwritingLabelRunInkBoxes(runs: readonly AtomLabelLayoutRun[], drawingStyle: NativeDrawingStyle): LayoutBounds[] {
+  return runs.map(run => {
     const size = atomLabelRunFontSize(run.script, drawingStyle) ?? drawingStyle.atomLabelFontSizePx;
     const ink = patrickHandTextInkBoundsEm(run.text);
     const advance = atomLabelRunAdvance(run, drawingStyle);
@@ -8604,12 +9467,15 @@ function handwritingLabelGlyphBounds(runs: readonly AtomLabelLayoutRun[], drawin
     return { x: origin + left * size, y: run.y + (0.35 + ink.y - bold) * size,
       width: (right - left) * size, height: (ink.height + bold * 2) * size };
   });
-  const x = Math.min(...boxes.map(box => box.x)), y = Math.min(...boxes.map(box => box.y));
-  return { x, y, width: Math.max(...boxes.map(box => box.x + box.width)) - x,
-    height: Math.max(...boxes.map(box => box.y + box.height)) - y };
 }
 
-function atomLabelLayoutForRuns(label: string, drawingStyle: NativeDrawingStyle, anchor?: AtomLabelAnchor): AtomLabelLayout {
+function atomLabelLayoutForRuns(
+  label: string,
+  drawingStyle: NativeDrawingStyle,
+  anchor?: AtomLabelAnchor,
+  bonds?: readonly AtomLabelBondDirection[],
+  neighbourInk?: readonly LayoutBounds[]
+): AtomLabelLayout {
   const { bodyRuns, chargeRun } = atomLabelParts(label);
   const anchored = anchor ? anchoredAtomLabelLayout(bodyRuns, chargeRun, anchor, drawingStyle) : undefined;
   if (anchored) {
@@ -8683,17 +9549,23 @@ function atomLabelLayoutForRuns(label: string, drawingStyle: NativeDrawingStyle,
   if (chargeRun) {
     const fontSize = atomLabelRunFontSize(chargeRun.script, drawingStyle) ?? drawingStyle.atomLabelFontSizePx;
     const width = atomLabelRunWidth(chargeRun, drawingStyle);
-    const x = Math.max(cursor, baseHalfWidth + drawingStyle.atomLabelFontSizePx * 0.08);
-    const y = -drawingStyle.atomLabelFontSizePx * 0.48;
-    runs.push({
+    const ordinary: AtomLabelLayoutRun = {
       ...chargeRun,
-      x,
-      y,
+      x: Math.max(cursor, baseHalfWidth + drawingStyle.atomLabelFontSizePx * 0.08),
+      y: -drawingStyle.atomLabelFontSizePx * 0.48,
       textAnchor: "start"
-    });
-    right = Math.max(right, x + width);
-    top = Math.min(top, y - fontSize * 0.52);
-    bottom = Math.max(bottom, y + fontSize * 0.52);
+    };
+    // A bare element's sign ("N+", "O-") on a label centred on its atom may move off a bond's path.
+    const movable = leadingRuns.length === 0 && followingRuns.length === 0
+      && drawingStyle.atomLabelAlignment !== "left" && drawingStyle.atomLabelAlignment !== "right"
+      && drawingStyle.atomLabelPlacement !== "above" && drawingStyle.atomLabelPlacement !== "below";
+    const run = movable ? elementChargeRunClearOfBonds(ordinary, drawingStyle, bonds, neighbourInk, runs) : ordinary;
+    runs.push(run);
+    const runLeft = run.textAnchor === "end" ? run.x - width : run.x;
+    left = Math.min(left, runLeft);
+    right = Math.max(right, runLeft + width);
+    top = Math.min(top, run.y - fontSize * 0.52);
+    bottom = Math.max(bottom, run.y + fontSize * 0.52);
   }
 
   const padding = drawingStyle.atomLabelPaddingPx;
@@ -8714,6 +9586,592 @@ function atomLabelLayoutForRuns(label: string, drawingStyle: NativeDrawingStyle,
       : runs.map((run) => ({ ...run, x: run.x + horizontalShift }))
   };
 }
+
+/**
+ * A bond a label's charge sign keeps clear of (`atomLabelBondDirections`): its path as a unit direction from
+ * where it starts, and the half-width of the band its lines may draw across it.
+ */
+export interface AtomLabelBondDirection {
+  x: number;
+  y: number;
+  halfWidth: number;
+  /**
+   * Where the path starts, relative to the label's origin. A bond at the label's atom leaves the atom, which a
+   * label drawn off its atom (`MoleculeAtom.labelOffset`, as a CDXML file's text position gives it) is not
+   * on. Left out, the label's origin.
+   */
+  from?: LayoutPoint;
+  /** How far the path runs from `from`; left out, without end. */
+  length?: number;
+  /**
+   * The least gap the sign's ink keeps from the band: the label's bond gap (`atomLabelBondGapPx`), what a
+   * bond end keeps from the label's letters. Left out, that gap at the label's own style.
+   */
+  gapPx?: number;
+  /**
+   * Set for a bond not at the label's atom, passing near it: its path is drawn from end to end. A bond at the
+   * atom (left out) is clipped by the label, so its drawn ink begins past the label's letters; the sign keeps
+   * its gap from the band from there, and within the letters only keeps off the band itself.
+   */
+  passing?: boolean;
+}
+
+/** What `atomLabelBondDirections` may also read. */
+export interface AtomLabelBondDirectionOptions {
+  /**
+   * The molecule the bonds belong to: each bond is read at its own resolved style
+   * (`nativeMoleculeBondDrawingStyle`: stroke, bold and wedge widths, line spacing), a double bond the molecule
+   * draws centred at its centred width (`signBondDrawsCentred`), and the gap is the label's bond gap with the
+   * clearance the molecule stores for the atom (`atomLabelSetBondClearancePx`), as its bond ends are clipped.
+   * Left out, every bond at the label's own style, a double bond centred only where it is set so, and no
+   * stored clearance.
+   */
+  molecule?: MoleculeObject;
+  /**
+   * Where `bonds` lie (`atomLabelBondIndex`, built from these same `bonds` at the positions `atomById` gives):
+   * only the atom's own bonds and those the index finds near the label are read, in `bonds` order, so the
+   * directions are the same as reading every bond, at a cost that grows with what is near the label rather
+   * than with the molecule. An index built from another bonds array is not read.
+   */
+  bondIndex?: AtomLabelBondIndex;
+}
+
+/**
+ * Where a molecule's bonds lie, for reading the bonds near each label (`AtomLabelBondDirectionOptions.bondIndex`):
+ * built once per drawing, such as once per frame of the Spin 3D overlay from its projected atoms, and shared by
+ * every label's `atomLabelBondDirections`, rather than each label passing over every bond.
+ */
+export interface AtomLabelBondIndex {
+  /** The bonds it was built from: `atomLabelBondDirections` reads it only when given this same array. */
+  readonly bonds: readonly CoreMoleculeBond[];
+}
+
+interface AtomLabelBondIndexLookups {
+  /** By atom id, the indices in `bonds` of the bonds at that atom, ascending. */
+  bondsAtAtom: Map<string, number[]>;
+  /** The indices of the bonds whose box comes within a radius of a point, ascending (`bondGrid`). */
+  near: (point: LayoutPoint, radius: number) => number[];
+}
+
+const atomLabelBondIndexLookups = new WeakMap<AtomLabelBondIndex, AtomLabelBondIndexLookups>();
+
+/**
+ * Index `bonds` by where they lie at the positions `atomById` gives, in cells of 3 em of `drawingStyle`'s label
+ * font (as far as a sign reads, `atomLabelSignBondReach`), for `atomLabelBondDirections` to read through its
+ * `bondIndex` option. Building it is one pass over the bonds; each read then looks only at the cells near its
+ * label, and work stays linear in the bonds however far apart the atoms are (`MOLECULE_BOND_GRID_MAX_CELLS`).
+ */
+export function atomLabelBondIndex(
+  bonds: readonly CoreMoleculeBond[],
+  atomById: ReadonlyMap<string, Pick<MoleculeAtom, "x" | "y">>,
+  drawingStyle: NativeDrawingStyle
+): AtomLabelBondIndex {
+  const index: AtomLabelBondIndex = { bonds };
+  const bondsAtAtom = new Map<string, number[]>();
+  const at = (atomId: string, bondIndex: number) => {
+    const list = bondsAtAtom.get(atomId);
+    if (!list) bondsAtAtom.set(atomId, [bondIndex]);
+    else if (list[list.length - 1] !== bondIndex) list.push(bondIndex);
+  };
+  bonds.forEach((bond, bondIndex) => {
+    at(bond.fromAtomId, bondIndex);
+    at(bond.toAtomId, bondIndex);
+  });
+  let grid: ((point: LayoutPoint, radius: number) => number[]) | undefined;
+  atomLabelBondIndexLookups.set(index, {
+    bondsAtAtom,
+    near: (point, radius) => (grid ??= bondGrid(bonds, atomById, drawingStyle.atomLabelFontSizePx * 3))(point, radius)
+  });
+  return index;
+}
+
+/**
+ * The bonds `atomLabelBondDirections` reads through an index: those at the atom and those whose box comes within
+ * `reach` of the label's origin (a hair wider, so rounding never drops one the exact test keeps), each once, in
+ * `bonds` order.
+ */
+function atomLabelBondsNear(
+  lookups: AtomLabelBondIndexLookups,
+  bonds: readonly CoreMoleculeBond[],
+  atomId: string,
+  origin: LayoutPoint,
+  reach: number
+): CoreMoleculeBond[] {
+  const own = lookups.bondsAtAtom.get(atomId) ?? [];
+  const near = lookups.near(origin, reach * (1 + 1e-9) + 1e-9);
+  const read: CoreMoleculeBond[] = [];
+  let ownAt = 0;
+  let nearAt = 0;
+  while (ownAt < own.length || nearAt < near.length) {
+    const next = nearAt >= near.length || (ownAt < own.length && own[ownAt]! <= near[nearAt]!) ? own[ownAt]! : near[nearAt]!;
+    if (ownAt < own.length && own[ownAt] === next) ownAt++;
+    if (nearAt < near.length && near[nearAt] === next) nearAt++;
+    read.push(bonds[next]!);
+  }
+  return read;
+}
+
+/**
+ * Whether `atomLabelLayout` or `atomLabelLayoutsClearOfNeighbourLabels` reads bond directions for a label: only a
+ * charged label's sign keeps clear of bonds, so every other label lays out the same without them and need not
+ * read them (`atomLabelBondDirections`).
+ */
+export function atomLabelReadsBondDirections(label: string): boolean {
+  return splitAtomLabelCharge(label).charge !== undefined;
+}
+
+/**
+ * How far from a label's origin a bond's path is read for its sign (3 em of its font): every place a sign may
+ * take (`elementChargeRunClearOfBonds`, moved at most 0.2 em) lies within 2.2 em of it, so a bond whose band and
+ * gap reach under 0.8 em from its path, as any style's do, cannot come nearer.
+ */
+function atomLabelSignBondReach(drawingStyle: NativeDrawingStyle): number {
+  return drawingStyle.atomLabelFontSizePx * 3;
+}
+
+/**
+ * Half the widest ink a bond draws across its path, from its record and resolved style: its stroke (depth-cued,
+ * or its bold width), a wedge or hashed wedge at its broad end, a wavy line's swing, and for a double, aromatic
+ * or triple bond the spacing to its outer line, taken on either side; for a double bond drawn `centred`, its
+ * two lines half the spacing either side of the path.
+ */
+function atomLabelSignBondHalfWidth(bond: CoreMoleculeBond, style: NativeDrawingStyle, length: number, centred: boolean): number {
+  const display = bond.order === "unknown" ? undefined : nativeBondDisplayStyle(bond);
+  let half = (display === "bold"
+    ? nativeBondStrokeWidth(bond, style)
+    : depthCuedBondStrokeWidth(style.bondStrokeWidthPx, bond.display?.depthWeight)) / 2;
+  if (display === "wedge" || display === "hashed") {
+    half = Math.max(half, style.bondBoldWidthPx / 2, nativeWedgeWidth(style, length) / 2);
+  } else if (display === "wavy") {
+    half = Math.max(half, style.bondBoldWidthPx / 2, nativeWavyBondAmplitude(style, length) + style.bondStrokeWidthPx / 2);
+  }
+  const multiple = bond.order === "double" || bond.order === "aromatic" || bond.order === "triple";
+  return half + (multiple ? nativeMultipleBondGapPx(style) / (centred && bond.order === "double" ? 2 : 1) : 0);
+}
+
+/**
+ * What sign placement reads of a molecule's bonds, worked out once and kept by its bonds array while its atoms
+ * and style stay the same objects: the molecule's drawing style, each bond's resolved style
+ * (`nativeMoleculeBondDrawingStyle`) and whether a double bond draws centred, and where the bonds lie
+ * (`atomLabelBondIndex`, at the molecule's own atoms).
+ */
+interface SignBondIndex {
+  atoms: readonly MoleculeAtom[];
+  style: MoleculeObject["style"];
+  moleculeStyle: NativeDrawingStyle;
+  bondStyles: Map<string, NativeDrawingStyle>;
+  centred: Map<string, boolean>;
+  /** Where the bonds lie at the molecule's atoms, built on the first charged label. */
+  bondIndex: () => AtomLabelBondIndex;
+  /** By atom id: the bonds its charged label's sign keeps clear of in the page plan, read at that label font size. */
+  directions: Map<string, { fontSizePx: number; directions: AtomLabelBondDirection[] }>;
+}
+
+const signBondIndices = new WeakMap<readonly CoreMoleculeBond[], SignBondIndex>();
+
+function signBondIndex(molecule: MoleculeObject): SignBondIndex {
+  let index = signBondIndices.get(molecule.bonds);
+  if (!index || index.atoms !== molecule.atoms || index.style !== molecule.style) {
+    const moleculeStyle = nativeDrawingStyleFromObjectStyle(molecule.style);
+    let bondIndex: AtomLabelBondIndex | undefined;
+    index = {
+      atoms: molecule.atoms, style: molecule.style, moleculeStyle, bondStyles: new Map(), centred: new Map(),
+      bondIndex: () => bondIndex ??= atomLabelBondIndex(molecule.bonds,
+        new Map(molecule.atoms.map((atom) => [atom.id, atom])), moleculeStyle),
+      directions: new Map()
+    };
+    signBondIndices.set(molecule.bonds, index);
+  }
+  return index;
+}
+
+/**
+ * Whether a double bond draws its two lines centred on its path (`bondLinesAtClearance`): set so, drawn as
+ * either-geometry, or, in a known molecule, centred by default (`doubleBondRendersSymmetric`).
+ */
+function signBondDrawsCentred(index: SignBondIndex | undefined, molecule: MoleculeObject | undefined, bond: CoreMoleculeBond): boolean {
+  if (bond.order !== "double") return false;
+  if (bond.stereo === "either" || bond.display?.doubleBondSide === "center") return true;
+  if (!index || !molecule) return false;
+  let centred = index.centred.get(bond.id);
+  if (centred === undefined) {
+    const from = molecule.atoms.find((atom) => atom.id === bond.fromAtomId);
+    const to = molecule.atoms.find((atom) => atom.id === bond.toAtomId);
+    centred = !!from && !!to && doubleBondRendersSymmetric(from, to, molecule, bond, undefined);
+    index.centred.set(bond.id, centred);
+  }
+  return centred;
+}
+
+/**
+ * The bonds a label's charge sign keeps clear of (`atomLabelLayout`), relative to the label's origin (the
+ * atom moved by its `labelOffset`, where it has one):
+ *
+ * - each bond at `atom` whose other atom `atomById` holds, as the path from the atom to that atom;
+ * - each other bond in `bonds` whose atoms `atomById` holds and whose path passes within reach of the label's
+ *   origin (3 em of its font, `atomLabelSignBondReach`), as the path between them.
+ *
+ * Each carries the half-width of the band its lines may draw (`atomLabelSignBondHalfWidth`) and the gap the
+ * sign's ink keeps from that band, the label's bond gap (`atomLabelBondGapPx`), which is what the bond ends
+ * keep from the label's letters. Reads only positions, orders and the bonds' own display and style, so the
+ * live Spin 3D overlay, given the same bonds at their projected atoms, places a sign as the drawing it
+ * flattens to does.
+ */
+export function atomLabelBondDirections(
+  atom: Pick<MoleculeAtom, "id" | "x" | "y"> & { labelOffset?: LayoutPoint },
+  bonds: readonly CoreMoleculeBond[],
+  atomById: ReadonlyMap<string, Pick<MoleculeAtom, "x" | "y">>,
+  drawingStyle: NativeDrawingStyle,
+  options: AtomLabelBondDirectionOptions = {}
+): AtomLabelBondDirection[] {
+  const { molecule } = options;
+  const origin = { x: atom.x + (atom.labelOffset?.x ?? 0), y: atom.y + (atom.labelOffset?.y ?? 0) };
+  const reach = atomLabelSignBondReach(drawingStyle);
+  const index = molecule ? signBondIndex(molecule) : undefined;
+  let clearance: number | undefined;
+  let clearanceRead = false;
+  const directions: AtomLabelBondDirection[] = [];
+  const lookups = options.bondIndex?.bonds === bonds ? atomLabelBondIndexLookups.get(options.bondIndex) : undefined;
+  for (const bond of lookups ? atomLabelBondsNear(lookups, bonds, atom.id, origin, reach) : bonds) {
+    const atFrom = bond.fromAtomId === atom.id;
+    const own = atFrom || bond.toAtomId === atom.id;
+    // A bond from the atom to itself has no path.
+    if (own && bond.fromAtomId === bond.toAtomId) continue;
+    const start = own ? atom : atomById.get(bond.fromAtomId);
+    const end = atomById.get(own ? (atFrom ? bond.toAtomId : bond.fromAtomId) : bond.toAtomId);
+    if (!start || !end) continue;
+    const dx = end.x - start.x;
+    const dy = end.y - start.y;
+    const length = Math.hypot(dx, dy);
+    if (!(length > 0)) continue;
+    const fromX = start.x - origin.x;
+    const fromY = start.y - origin.y;
+    const unitX = dx / length;
+    const unitY = dy / length;
+    if (!own) {
+      // Another bond counts only where its path passes within reach of the label's origin.
+      const along = Math.max(0, Math.min(length, -(fromX * unitX + fromY * unitY)));
+      const nearX = fromX + unitX * along;
+      const nearY = fromY + unitY * along;
+      if (!(nearX * nearX + nearY * nearY <= reach * reach)) continue;
+    }
+    let bondStyle = drawingStyle;
+    if (index && molecule) {
+      let resolved = index.bondStyles.get(bond.id);
+      if (!resolved) {
+        resolved = nativeMoleculeBondDrawingStyle(molecule, bond.id, index.moleculeStyle);
+        index.bondStyles.set(bond.id, resolved);
+      }
+      bondStyle = resolved;
+      if (!clearanceRead) {
+        clearance = atomLabelSetBondClearancePx(molecule, atom.id);
+        clearanceRead = true;
+      }
+    }
+    const halfWidth = atomLabelSignBondHalfWidth(bond, bondStyle, length, signBondDrawsCentred(index, molecule, bond));
+    const gapPx = atomLabelBondGapPx(bondStyle, drawingStyle, clearance);
+    const direction: AtomLabelBondDirection = { x: unitX, y: unitY, halfWidth, from: { x: fromX, y: fromY }, length, gapPx };
+    if (!own) direction.passing = true;
+    directions.push(direction);
+  }
+  return directions;
+}
+
+/**
+ * Where a bare element's charge sign goes ("N+", "O-", "B-"). It has four places, in order: raised after the
+ * symbol (where it always went), raised before it, and the same two lowered, mirrored about the symbol's
+ * middle line. A place is clear of the bonds where the sign's ink keeps each bond's gap
+ * (`AtomLabelBondDirection.gapPx`, the label's bond gap) from that bond's band (its path, as wide as its lines
+ * draw) wherever the bond can draw ink, and never meets the band at all (`signBondBands`). A bond at the
+ * atom leaves the atom, which a label drawn off its atom is not on, and draws no ink within the label's letters.
+ * Where a place is not, it may move by up to 0.2 em of the label's font (`ATOM_LABEL_BOND_MARGIN_MAX_EM`, in
+ * eighths) away from the symbol's middle line (a raised place up, a lowered one down), outward from the symbol, or
+ * both at once, and is taken at the least such move that clears it (on a tie, in that order).
+ *
+ * The sign goes to the first place, in that order, clear of the bonds and at least 0.06 em from every other
+ * label's ink near it (`neighbourInk`, relative to the label's origin); where none is, to the first clear of
+ * the bonds alone. Where no place clears the bonds even moved, it goes to the least-bad place: of every place
+ * and move tried (each place unmoved among them), one whose ink does not touch any other label's ink where any
+ * such is, and of those the one whose ink comes nearest to keeping every bond's gap (the largest least margin,
+ * ink inside a band counting by how deep it reaches), then the one farthest from the nearest other label's ink,
+ * the earlier place and the smaller move on a tie. The bond the sign still meets is then clipped past it
+ * (`labelEndpointClearance`).
+ */
+function elementChargeRunClearOfBonds(
+  ordinary: AtomLabelLayoutRun,
+  drawingStyle: NativeDrawingStyle,
+  bonds: readonly AtomLabelBondDirection[] | undefined,
+  neighbourInk: readonly LayoutBounds[] = [],
+  /** The label's other runs, its letters, which clip the bonds at its atom. */
+  bodyRuns: readonly AtomLabelLayoutRun[] = []
+): AtomLabelLayoutRun {
+  if (!bonds?.length && !neighbourInk.length) return ordinary;
+  const size = atomLabelRunFontSize(ordinary.script, drawingStyle) ?? drawingStyle.atomLabelFontSizePx;
+  let ascent = Number.NEGATIVE_INFINITY;
+  let descent = Number.NEGATIVE_INFINITY;
+  for (const character of ordinary.text) {
+    const extent = atomLabelCharacterExtent(character);
+    ascent = Math.max(ascent, extent.ascent);
+    descent = Math.max(descent, extent.descent);
+  }
+  // Mirrored about the symbol's middle line: the sign's ink as far below it as it was above.
+  const lowerY = -ordinary.y - size * (0.7 + descent - ascent);
+  const neighbourGap = drawingStyle.atomLabelFontSizePx * 0.06;
+  const handwriting = isPatrickHandFont(drawingStyle.atomLabelFontFamily);
+  const moveSteps = 8;
+  const largestMove = ATOM_LABEL_BOND_MARGIN_MAX_EM * drawingStyle.atomLabelFontSizePx;
+  const step = largestMove / moveSteps;
+  // The four places, each with its ink (measured when first needed: `atomLabelSingleRunInkBox`, or the run's box
+  // where the ink is unknown) and a box holding that ink whatever the font (`atomLabelRunInkEnvelope`; handwriting
+  // is always measured, so has none). A move shifts both.
+  const places = [0, 1, 2, 3].map((place) => {
+    const run: AtomLabelLayoutRun = place === 0 ? ordinary : {
+      ...ordinary,
+      ...(place % 2 === 1 ? { x: -ordinary.x, textAnchor: "end" as const } : {}),
+      ...(place >= 2 ? { y: lowerY } : {})
+    };
+    let ink: LayoutBounds | undefined;
+    const inkOf = () => ink ??= atomLabelSingleRunInkBox(run, drawingStyle) ?? (() => {
+      const width = atomLabelRunWidth(run, drawingStyle);
+      return { x: run.textAnchor === "end" ? run.x - width : run.x, y: run.y - size * 0.52, width, height: size * 1.04 };
+    })();
+    return { place, run, inkOf, outer: handwriting ? undefined : atomLabelRunInkEnvelope(run, drawingStyle) };
+  });
+  // Every place's ink, moved as far as any move takes it: a band not within its gap of this blocks no place.
+  let reachLeft = Number.POSITIVE_INFINITY;
+  let reachTop = Number.POSITIVE_INFINITY;
+  let reachRight = Number.NEGATIVE_INFINITY;
+  let reachBottom = Number.NEGATIVE_INFINITY;
+  for (const { inkOf, outer } of places) {
+    const box = outer ?? inkOf();
+    reachLeft = Math.min(reachLeft, box.x);
+    reachTop = Math.min(reachTop, box.y);
+    reachRight = Math.max(reachRight, box.x + box.width);
+    reachBottom = Math.max(reachBottom, box.y + box.height);
+  }
+  const bands = signBondBands(bonds ?? [], bodyRuns, drawingStyle, {
+    x: reachLeft - largestMove, y: reachTop - largestMove,
+    width: reachRight - reachLeft + 2 * largestMove, height: reachBottom - reachTop + 2 * largestMove
+  });
+  type Place = (typeof places)[number];
+  // The least margin by which a place's ink, moved by (`dx`, `dy`), keeps every band's gap: at least 0 where clear.
+  // A box apart from the band's box by its gap keeps it (a band kept at no gap, by any distance at all).
+  const keeps = (box: LayoutBounds, band: SignBondBand, dx: number, dy: number) => {
+    const apart = layoutBoundsGap(band.bounds, box, dx, dy);
+    return apart > 0 && apart >= band.gap;
+  };
+  const marginAt = ({ inkOf, outer }: Place, dx: number, dy: number): number => {
+    let margin = Number.POSITIVE_INFINITY;
+    for (const band of bands) {
+      if (outer && keeps(outer, band, dx, dy)) continue;
+      const ink = inkOf();
+      if (keeps(ink, band, dx, dy)) continue;
+      margin = Math.min(margin, boxSignBondBandDistance(ink.x + dx, ink.y + dy, ink.width, ink.height, band) - band.gap);
+    }
+    return margin;
+  };
+  const moved = ({ run }: Place, dx: number, dy: number): AtomLabelLayoutRun =>
+    dx === 0 && dy === 0 ? run : { ...run, x: run.x + dx, y: run.y + dy };
+  let clearOfBondsOnly: AtomLabelLayoutRun | undefined;
+  // The least-bad place and move so far: off every other label's ink first (`apart`), then the largest margin,
+  // then the widest gap to the nearest other label's ink, the earlier on a tie.
+  interface LeastBad { place: Place; dx: number; dy: number; margin: number; apart: boolean; neighbourGap: number }
+  let leastBad: LeastBad | undefined;
+  const consider = (place: Place, dx: number, dy: number, margin: number) => {
+    let gap = Number.POSITIVE_INFINITY;
+    if (neighbourInk.length) {
+      const ink = place.inkOf();
+      for (const other of neighbourInk) gap = Math.min(gap, layoutBoundsGap(other, ink, dx, dy));
+    }
+    const candidate: LeastBad = { place, dx, dy, margin, apart: gap > 0, neighbourGap: gap };
+    if (!leastBad || (candidate.apart !== leastBad.apart ? candidate.apart
+      : candidate.margin !== leastBad.margin ? candidate.margin > leastBad.margin : candidate.neighbourGap > leastBad.neighbourGap)) {
+      leastBad = candidate;
+    }
+  };
+  for (const place of places) {
+    // Away from the symbol's middle line, outward from the symbol, and both at once.
+    const away = place.place >= 2 ? 1 : -1;
+    const outward = place.place % 2 === 1 ? -1 : 1;
+    let dx = 0;
+    let dy = 0;
+    const margin = marginAt(place, 0, 0);
+    if (margin < 0) {
+      consider(place, dx, dy, margin);
+      // A move changes the margin by at most its own length, so none shorter than the shortfall can clear it.
+      let cleared = false;
+      for (let k = Math.max(1, Math.ceil(-margin / step - 1e-9)); !cleared && k <= moveSteps; k++) {
+        const length = k * step;
+        for (const [tryX, tryY] of [[0, away * length], [outward * length, 0], [outward * length * Math.SQRT1_2, away * length * Math.SQRT1_2]] as const) {
+          const tried = marginAt(place, tryX, tryY);
+          if (tried >= 0) {
+            dx = tryX;
+            dy = tryY;
+            cleared = true;
+            break;
+          }
+          consider(place, tryX, tryY, tried);
+        }
+      }
+      if (!cleared) continue;
+    }
+    const ink = place.inkOf();
+    if (neighbourInk.every((other) => layoutBoundsGap(other, ink, dx, dy) >= neighbourGap)) return moved(place, dx, dy);
+    clearOfBondsOnly ??= moved(place, dx, dy);
+  }
+  const fallback = leastBad as LeastBad | undefined;
+  return clearOfBondsOnly ?? (fallback ? moved(fallback.place, fallback.dx, fallback.dy) : ordinary);
+}
+
+/**
+ * The bands a sign keeps clear of (`elementChargeRunClearOfBonds`), each with its gap. A bond passing near the
+ * label is one band from end to end at its gap. A bond at the label's atom is clipped by the label's letters
+ * (`bodyRuns`), so it draws ink only past them: its band from where the letters' ink, across the band, ends
+ * along it (as `atomLabelBondEndClearance` reads that ink) is kept at its gap, and the whole band from the atom
+ * at none, so the sign never sits on the bond's path even where no ink is drawn. Where the letters' ink is
+ * unknown, or the band misses it, the whole band is kept at its gap.
+ */
+function signBondBands(
+  bonds: readonly AtomLabelBondDirection[],
+  bodyRuns: readonly AtomLabelLayoutRun[],
+  drawingStyle: NativeDrawingStyle,
+  /** Where every place the sign may take lies: a band not within its gap of this is left out. */
+  reach: LayoutBounds
+): SignBondBand[] {
+  const defaultGap = atomLabelBondGapPx(drawingStyle, drawingStyle);
+  let letters: readonly AtomLabelClipShape[] | undefined;
+  const bands: SignBondBand[] = [];
+  const add = (bond: AtomLabelBondDirection, from: LayoutPoint, length: number, gap: number) => {
+    const band = signBondBand(bond, from, length, gap, reach);
+    if (band) bands.push(band);
+  };
+  for (const bond of bonds) {
+    const gap = bond.gapPx ?? defaultGap;
+    const from = bond.from ?? { x: 0, y: 0 };
+    const length = bond.length ?? 1e4;
+    // Plainly out of reach of every place, however its letters clip it.
+    if (!signBondBandWithin(bond, from, length, gap, reach)) continue;
+    let inkFrom = 0;
+    if (!bond.passing) {
+      letters ??= signLabelLetterShapes(bodyRuns, drawingStyle);
+      for (const { round, box } of letters) {
+        const relative = { ...box, x: box.x - from.x, y: box.y - from.y };
+        inkFrom = Math.max(inkFrom, (round ? bandReachIntoEllipse : bandReachIntoBox)(relative, bond, -bond.halfWidth, bond.halfWidth));
+      }
+    }
+    if (!(inkFrom > 0)) {
+      add(bond, from, length, gap);
+      continue;
+    }
+    add(bond, from, length, 0);
+    if (inkFrom < length) add(bond, { x: from.x + bond.x * inkFrom, y: from.y + bond.y * inkFrom }, length - inkFrom, gap);
+  }
+  return bands;
+}
+
+/** A bond's band as a sign is kept from it: its path from (`fromX`, `fromY`) along (`ux`, `uy`) for `length`,
+ * `halfWidth` either side, the box enclosing it, and the gap to keep. */
+interface SignBondBand {
+  fromX: number;
+  fromY: number;
+  ux: number;
+  uy: number;
+  length: number;
+  halfWidth: number;
+  bounds: LayoutBounds;
+  gap: number;
+}
+
+/** Letters' clip shapes (`atomLabelRunClipShapes`) by font and runs, worked out once each: a label's sign reads
+ * them for every charged label, and most of those are the same few letters at one style. */
+const signLetterShapes = new Map<string, readonly AtomLabelClipShape[]>();
+
+function signLabelLetterShapes(runs: readonly AtomLabelLayoutRun[], drawingStyle: NativeDrawingStyle): readonly AtomLabelClipShape[] {
+  if (!runs.length) return [];
+  const key = [drawingStyle.atomLabelFontFamily, drawingStyle.atomLabelFontSizePx, drawingStyle.atomLabelFontWeight,
+    drawingStyle.atomLabelFontStyle, atomLabelOvalClippingEnabled(),
+    ...runs.map((run) => `${run.text}\u0000${run.script}\u0000${run.x}\u0000${run.y}\u0000${run.textAnchor}`)].join("\u0001");
+  let shapes = signLetterShapes.get(key);
+  if (!shapes) {
+    if (signLetterShapes.size >= 256) signLetterShapes.clear();
+    shapes = atomLabelRunClipShapes(runs, drawingStyle) ?? [];
+    signLetterShapes.set(key, shapes);
+  }
+  return shapes;
+}
+
+/** Whether a band (`signBondBand`) comes within its gap of the box `reach` (at a gap of 0, meets it), read from the box
+ * enclosing it. */
+function signBondBandWithin(bond: AtomLabelBondDirection, from: LayoutPoint, length: number, gap: number, reach: LayoutBounds): boolean {
+  const acrossX = Math.abs(bond.y * bond.halfWidth);
+  const acrossY = Math.abs(bond.x * bond.halfWidth);
+  const toX = from.x + bond.x * length;
+  const toY = from.y + bond.y * length;
+  const dx = Math.max(0, Math.min(from.x, toX) - acrossX - (reach.x + reach.width), reach.x - (Math.max(from.x, toX) + acrossX));
+  const dy = Math.max(0, Math.min(from.y, toY) - acrossY - (reach.y + reach.height), reach.y - (Math.max(from.y, toY) + acrossY));
+  // At a gap of 0 a band that meets `reach` is kept, as `signBondBand` keeps it.
+  return gap > 0 ? dx * dx + dy * dy < gap * gap : dx * dx + dy * dy <= 0;
+}
+
+function signBondBandBounds(bond: AtomLabelBondDirection, from: LayoutPoint, length: number): LayoutBounds {
+  const acrossX = Math.abs(bond.y * bond.halfWidth);
+  const acrossY = Math.abs(bond.x * bond.halfWidth);
+  const toX = from.x + bond.x * length;
+  const toY = from.y + bond.y * length;
+  const left = Math.min(from.x, toX) - acrossX;
+  const top = Math.min(from.y, toY) - acrossY;
+  return { x: left, y: top, width: Math.max(from.x, toX) + acrossX - left, height: Math.max(from.y, toY) + acrossY - top };
+}
+
+/**
+ * The band of `bond` (`AtomLabelBondDirection`): `halfWidth` either side of its path's direction from `from` for
+ * `length`, kept at `gap`; undefined where it does not come within that gap of `reach` (at a gap of 0, where it
+ * does not meet `reach`).
+ */
+function signBondBand(bond: AtomLabelBondDirection, from: LayoutPoint, length: number, gap: number, reach: LayoutBounds): SignBondBand | undefined {
+  const bounds = signBondBandBounds(bond, from, length);
+  const distance = layoutBoundsDistance(bounds, reach);
+  if (!(gap > 0 ? distance < gap : distance <= 0)) return undefined;
+  return { fromX: from.x, fromY: from.y, ux: bond.x, uy: bond.y, length, halfWidth: bond.halfWidth, bounds, gap };
+}
+
+/**
+ * The distance between the box (`left`, `top`, `width`, `height`) and a band's ink (`SignBondBand`): the shortest
+ * between them where they are apart, zero where they touch, and where they overlap minus how deep (the least
+ * overlap along any of the four axes that could part them: the box's sides and the band's).
+ */
+function boxSignBondBandDistance(left: number, top: number, width: number, height: number, band: SignBondBand): number {
+  const { fromX, fromY, ux, uy, length, halfWidth, bounds } = band;
+  const right = left + width;
+  const bottom = top + height;
+  const centreX = left + width / 2 - fromX;
+  const centreY = top + height / 2 - fromY;
+  const along = centreX * ux + centreY * uy;
+  const alongHalf = (width * Math.abs(ux) + height * Math.abs(uy)) / 2;
+  const across = centreY * ux - centreX * uy;
+  const acrossHalf = (width * Math.abs(uy) + height * Math.abs(ux)) / 2;
+  const depth = Math.min(
+    Math.min(right, bounds.x + bounds.width) - Math.max(left, bounds.x),
+    Math.min(bottom, bounds.y + bounds.height) - Math.max(top, bounds.y),
+    Math.min(along + alongHalf, length) - Math.max(along - alongHalf, 0),
+    Math.min(across + acrossHalf, halfWidth) - Math.max(across - acrossHalf, -halfWidth)
+  );
+  if (depth > 0) return -depth;
+  // Apart, or touching: the least distance from a corner of either to the other.
+  let least = Number.POSITIVE_INFINITY;
+  for (let corner = 0; corner < 4; corner++) {
+    const x = (corner & 1 ? right : left) - fromX;
+    const y = (corner & 2 ? bottom : top) - fromY;
+    const a = x * ux + y * uy;
+    const c = y * ux - x * uy;
+    least = Math.min(least, Math.hypot(Math.max(0, -a, a - length), Math.max(0, Math.abs(c) - halfWidth)));
+    const pointX = fromX + (corner & 1 ? length : 0) * ux - (corner & 2 ? halfWidth : -halfWidth) * uy;
+    const pointY = fromY + (corner & 1 ? length : 0) * uy + (corner & 2 ? halfWidth : -halfWidth) * ux;
+    least = Math.min(least, Math.hypot(Math.max(0, left - pointX, pointX - right), Math.max(0, top - pointY, pointY - bottom)));
+  }
+  return least;
+}
+
 
 /**
  * "HO", "H2N", "H3C": a hydrogen count drawn before its element, as `atomDisplayLabelPlacement`
@@ -8937,9 +10395,10 @@ function terminalAmmoniumChargePosition(
   const sign = extent(chargeRun.text);
   const gap = fontSize * 0.06;
   const reach = fontSize * 10;
-  // The label's halo knocks the bond out half its stroke width beyond the glyph (`atomLabelHaloWidthPx`),
-  // so the glyph must keep that much further from every stroke's ink.
-  const haloReach = atomLabelHaloWidthPx(drawingStyle) / 2;
+  // A label with a set background draws a halo that knocks the bond out half its stroke width beyond the
+  // glyph (`atomLabelHaloWidthPx`), so its glyph must keep that much further from every stroke's ink. A
+  // label without one (the default: `AtomLabelPlan.backgroundVisible`) draws none and reserves nothing.
+  const haloReach = drawingStyle.atomLabelBackgroundColor === "transparent" ? 0 : atomLabelHaloWidthPx(drawingStyle) / 2;
   // Each stroke as a centre line and the distance the sign's ink must keep from it.
   const strokes = [
     { a: { x: 0, y: 0 }, b: { x: bond.x * reach, y: bond.y * reach },
@@ -9036,7 +10495,20 @@ function atomLabelParts(label: string): { bodyRuns: AtomLabelRun[]; chargeRun?: 
   };
 }
 
-function splitAtomLabelCharge(label: string): { body: string; charge?: string } {
+/** `splitAtomLabelCharge` by label: labels ask for it several times each, and a drawing repeats few labels. */
+const atomLabelChargeSplits = new Map<string, Readonly<{ body: string; charge?: string }>>();
+
+function splitAtomLabelCharge(label: string): Readonly<{ body: string; charge?: string }> {
+  let split = atomLabelChargeSplits.get(label);
+  if (!split) {
+    if (atomLabelChargeSplits.size >= 1024) atomLabelChargeSplits.clear();
+    split = Object.freeze(uncachedSplitAtomLabelCharge(label));
+    atomLabelChargeSplits.set(label, split);
+  }
+  return split;
+}
+
+function uncachedSplitAtomLabelCharge(label: string): { body: string; charge?: string } {
   const twoCharacterCharge = label.match(/^(.*?)(\d[+-])$/);
   if (twoCharacterCharge && twoCharacterCharge[1] && !twoCharacterCharge[1].endsWith("H")) {
     return { body: twoCharacterCharge[1], charge: twoCharacterCharge[2] };
@@ -9099,9 +10571,15 @@ export const sansSerifAdvanceEm: Readonly<Record<string, number>> = Object.fromE
 export function atomLabelRunAdvance(run: AtomLabelRun, drawingStyle: NativeDrawingStyle): number {
   const fontSize = atomLabelRunFontSize(run.script, drawingStyle) ?? drawingStyle.atomLabelFontSizePx;
   if (isPatrickHandFont(drawingStyle.atomLabelFontFamily)) return patrickHandTextAdvanceEm(run.text) * fontSize;
+  let em = 0;
+  for (const character of run.text) em += sansSerifAdvanceEm[character] ?? 0.62;
+  return sansSerifRunAdvancePx(em, fontSize, drawingStyle);
+}
+
+/** A run's sans-serif advance from its characters' summed em, at its size and the label's weight and slant. */
+function sansSerifRunAdvancePx(em: number, fontSize: number, drawingStyle: NativeDrawingStyle): number {
   const weightFactor = drawingStyle.atomLabelFontWeight >= 600 ? 1.08 : 1;
   const italicFactor = drawingStyle.atomLabelFontStyle === "italic" ? 1.06 : 1;
-  const em = [...run.text].reduce((sum, character) => sum + (sansSerifAdvanceEm[character] ?? 0.62), 0);
   return em * fontSize * weightFactor * italicFactor;
 }
 
@@ -9714,31 +11192,10 @@ function nativeBoldBondPolygons(object: MoleculeObject, segment: PageMoleculeBon
   const width = nativeBondStrokeWidth(segment.bond, style);
   const lineWidth = depthCuedBondStrokeWidth(style.bondStrokeWidthPx, segment.bond.display?.depthWeight);
   const piSeparation = boldBondPiSeparation(segment, style);
-  // Square band caps must clear the whole label. Clip only the polygon: changing
-  // the shared double-bond endpoints would also shorten the unchanged pi line.
-  let bandSegment: PageBondLineSegment = segment;
-  const geometry = nativeSegmentVectorGeometry(segment);
-  if (geometry && segment.bond.order === "double") {
-    const project = (p: LayoutPoint) => p.x * geometry.unit.x + p.y * geometry.unit.y;
-    const start = project({ x: segment.x1, y: segment.y1 });
-    const end = project({ x: segment.x2, y: segment.y2 });
-    let from = start, to = end;
-    for (const label of planMoleculeAtomLabels(object, resolution)) {
-      if (![segment.bond.fromAtomId, segment.bond.toAtomId].includes(label.atom.id)) continue;
-      // The label body, as every other bond clip reads it (`atomLabelBoundsRelativeToAtom`): a terminal
-      // ammonium's sign sits clear of this bond, and `bounds` (selection) also holds its depth-scaled ink.
-      const box = label.layout.bodyBounds ?? label.layout.bounds;
-      const projections = [box.x, box.x + box.width].flatMap(x => [box.y, box.y + box.height]
-        .map(y => project({ x: label.atom.x + x, y: label.atom.y + y })));
-      if (label.atom.id === segment.bond.fromAtomId) from = Math.max(from, ...projections);
-      else to = Math.min(to, ...projections);
-    }
-    if (from >= to) return [];
-    bandSegment = { ...segment,
-      x1: segment.x1 + geometry.unit.x * (from - start), y1: segment.y1 + geometry.unit.y * (from - start),
-      x2: segment.x2 + geometry.unit.x * (to - end), y2: segment.y2 + geometry.unit.y * (to - end) };
-  }
-  return splitSegmentByCrossingGaps(bandSegment, crossingGaps).map(visible => boldBondPolygonPoints(
+  // A label end needs no clip of its own: `bondLineSegments` ended every line of this bond, the band at its
+  // full bold width among them (`bondLineEndBands`), on the one plane a margin past the label's ink shapes,
+  // where every other bond to that label ends.
+  return splitSegmentByCrossingGaps(segment, crossingGaps).map(visible => boldBondPolygonPoints(
     visible, width, lineWidth, segment.boldSide,
     neighbors(segment.bond.fromAtomId, { x: visible.x1, y: visible.y1 }),
     neighbors(segment.bond.toAtomId, { x: visible.x2, y: visible.y2 }), piSeparation, onJoin,
@@ -10953,6 +12410,39 @@ export const NativeAtomLabelStyleMapKeys = [
   "atomLabelHideImplicitHydrogensByAtomId"
 ] as const satisfies readonly (keyof MoleculeObject["style"])[];
 
+/**
+ * The background an atom's label draws under its glyphs (`nativeMoleculeAtomLabelKnockoutColor`), or
+ * "transparent" where none is set: the atom's own background, else the molecule's own other than paper
+ * white. Without `atomId`, the molecule's. The Inspector reports this, so it shows what the drawing draws.
+ */
+export function nativeMoleculeAtomLabelBackgroundColor(object: MoleculeObject, atomId?: string): string {
+  return nativeMoleculeAtomLabelKnockoutColor(
+    object,
+    atomId === undefined ? undefined : styleStringMapValue(object.style.atomLabelBackgroundColors, atomId),
+    nativeDrawingStyleFromObjectStyle(object.style)
+  );
+}
+
+/**
+ * The knockout a label draws under its glyphs (`AtomLabelPlan.backgroundColor`), or "transparent" for
+ * none. Bonds end a margin short of a label's ink on their own (`labelEndpointClearance`), so by default a
+ * label draws nothing under its letters, on paper or on a coloured ring fill. Only a background the user
+ * set is drawn, as a glyph-hugging halo of that colour: the atom's own (`perAtom`, from the per-atom map
+ * `atomLabelBackgroundColors`, paper white included), or a molecule-wide colour other than paper white,
+ * which every preset and CLI document stores as its default.
+ */
+function nativeMoleculeAtomLabelKnockoutColor(
+  object: MoleculeObject,
+  perAtom: string | undefined,
+  drawingStyle: NativeDrawingStyle
+): string {
+  if (perAtom !== undefined) return perAtom;
+  const molecule = object.style.atomLabelBackgroundColor;
+  return typeof molecule === "string" && !isDefaultAtomLabelBackgroundColor(molecule)
+    ? drawingStyle.atomLabelBackgroundColor
+    : "transparent";
+}
+
 function nativeMoleculeAtomLabelColor(
   object: MoleculeObject,
   atomId: string,
@@ -10973,10 +12463,11 @@ function nativeMoleculeAtomLabelStyle(
     atomLabelFontWeight: styleNumberMapValue(object.style.atomLabelFontWeights, atomId) ?? drawingStyle.atomLabelFontWeight,
     atomLabelFontStyle: styleFontStyleMapValue(object.style.atomLabelFontStyles, atomId) ?? drawingStyle.atomLabelFontStyle,
     atomLabelColor: nativeMoleculeAtomLabelColor(object, atomId, drawingStyle),
-    atomLabelBackgroundColor: styleStringMapValue(
-      object.style.atomLabelBackgroundColors,
-      atomId
-    ) ?? drawingStyle.atomLabelBackgroundColor,
+    atomLabelBackgroundColor: nativeMoleculeAtomLabelKnockoutColor(
+      object,
+      styleStringMapValue(object.style.atomLabelBackgroundColors, atomId),
+      drawingStyle
+    ),
     atomLabelPaddingPx: styleNumberMapValue(object.style.atomLabelPaddings, atomId) ?? drawingStyle.atomLabelPaddingPx,
     atomLabelBondClearancePx: styleNumberMapValue(
       object.style.atomLabelBondClearances,

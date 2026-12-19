@@ -2173,10 +2173,8 @@ describe("layout-engine page SVG planner", () => {
 
     expect(visiblePrimitiveSignature(planPageSvgRender(page).fragments)).toMatchInlineSnapshot(`
       [
-        "line|mol_snapshot|molecule|bond_001|bond_001|native-bond-line native-bond-double|120|160|157|160",
-        "line|mol_snapshot|molecule|bond_001|bond_001|native-bond-line native-bond-double|124.5|164.8|152.5|164.8",
-        "text|mol_snapshot|molecule|native-atom-label-halo|0|0|middle",
-        "text|mol_snapshot|molecule|native-atom-label-halo|5.8500000000000005|-7.199999999999999|start",
+        "line|mol_snapshot|molecule|bond_001|bond_001|native-bond-line native-bond-double|120|160|155.165|160",
+        "line|mol_snapshot|molecule|bond_001|bond_001|native-bond-line native-bond-double|124.5|164.8|150.665|164.8",
         "text|mol_snapshot|molecule|native-atom-label-run|0|0|middle",
         "text|mol_snapshot|molecule|native-atom-label-run|5.8500000000000005|-7.199999999999999|start",
         "text|text_snapshot|text|220|178|start",
@@ -2773,6 +2771,10 @@ describe("layout-engine page SVG planner", () => {
       bonds: [{ id: "bond_target", fromAtomId: targetId, toAtomId: "atom_neighbor", order: "single" }],
       style: {
         ...stylePresetToObjectStyle(ChemDraftSyntheticStylePreset),
+        // A margin below its 0.2 em cap and no molecule-wide clearance, so a per-atom bond clearance (a minimum
+        // gap under that cap) shows.
+        bondMarginWidthPx: 1,
+        atomLabelBondClearancePx: 0,
         atomLabelShowTerminalCarbons: true,
         atomLabelHideImplicitHydrogens: false
       }
@@ -3882,7 +3884,17 @@ describe("layout-engine page SVG planner", () => {
         centers[1]!.x - centers[0]!.x,
         centers[1]!.y - centers[0]!.y
       ) - 2;
-    expect(axialWhiteGap).toBeGreaterThanOrEqual(2);
+    // The bond stops one margin (6 px in this style) past N's ink, so the hashed wedge shows 7.74 px of
+    // itself and the planner's two bars split it evenly: white between them, a little under one stroke.
+    const hashedLine = fragments.find((fragment) =>
+      fragment.attrs.class === "native-bond-hit-target" && fragment.attrs["data-bond-id"] === "bond_hash"
+    )!;
+    const visibleLength = Math.hypot(
+      Number(hashedLine.attrs.x2) - Number(hashedLine.attrs.x1),
+      Number(hashedLine.attrs.y2) - Number(hashedLine.attrs.y1)
+    );
+    expect(axialWhiteGap).toBeCloseTo(visibleLength / 2 - 2, 6);
+    expect(axialWhiteGap).toBeGreaterThan(0);
     expect(widths[1]).toBeGreaterThan(widths[0]!);
     expect(widths[1]).toBeCloseTo(5.28, 2);
   });
@@ -4307,7 +4319,18 @@ describe("layout-engine page SVG planner", () => {
         fragment.attrs["data-bond-id"] === "bond_margin"
       );
 
-    expect(Number(highLine?.attrs.x2)).toBeLessThan(Number(lowLine?.attrs.x2) - 10);
+    const smallMargin = { ...lowMargin, id: "mol_margin_small", style: { ...lowMargin.style, bondMarginWidthPx: 2 } };
+    const smallLine = planPageSvgRender(pageWithObjects([smallMargin])).fragments
+      .flatMap(elementFragments)
+      .find((fragment) =>
+        String(fragment.attrs.class).includes("native-bond-line") &&
+        fragment.attrs["data-bond-id"] === "bond_margin"
+      );
+
+    // A margin under 0.2 em of the label is kept as set; a wider one clips at 0.2 em (3 units at 15-unit
+    // labels), so a large margin no longer cuts the bond back by its whole width.
+    expect(Number(smallLine?.attrs.x2)).toBeCloseTo(Number(lowLine?.attrs.x2) - 2, 6);
+    expect(Number(highLine?.attrs.x2)).toBeCloseTo(Number(lowLine?.attrs.x2) - 0.2 * ChemDraftSyntheticStylePreset.drawing.atomLabelFontSizePx, 6);
   });
 
   it("renders molecule structure indicators from native and compatibility metadata", () => {
