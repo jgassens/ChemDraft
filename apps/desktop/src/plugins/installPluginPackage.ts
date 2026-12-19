@@ -61,9 +61,12 @@ import type { BundledPluginDescriptor } from "./registerBundledPlugins";
 import {
   PluginPackageError,
   PluginPackageErrorCodes,
+  assertDigestMatchesChecksum,
+  parseChecksumSidecar,
   readPluginPackageArchive,
   sha256Hex,
-  verifyPackageChecksum,
+  tightenPluginPackageLimits,
+  type PluginPackageArchiveLimits,
   type PluginPackageEntry
 } from "./pluginPackageArchive";
 import type { PluginStagingFs } from "./pluginStagingFs";
@@ -157,16 +160,21 @@ export async function inspectPluginPackage(options: {
   /** Contents of the adjacent `.sha256`, when the picker found one. Integrity only (ADR-0029 §4). */
   sidecar?: string;
   hostApiVersion?: string;
+  /** Tests only: small injected archive limits. They can only tighten the defaults, never loosen them. */
+  limits?: Readonly<PluginPackageArchiveLimits>;
 }): Promise<PluginPackageInspection> {
   const { zipBytes, sidecar, hostApiVersion = PluginApiVersion } = options;
+  const limits = tightenPluginPackageLimits(options.limits);
 
   // 1. Integrity. The sidecar covers the whole archive when present; `readPluginPackageArchive` then
   //    proves every entry against the archive's own CRC-32 regardless of whether a sidecar existed.
-  if (sidecar !== undefined) {
-    await verifyPackageChecksum(zipBytes, sidecar);
-  }
+  //    The package is hashed once; that digest is both compared with the sidecar and recorded.
+  const expectedChecksum = sidecar === undefined ? undefined : parseChecksumSidecar(sidecar);
   const sourceChecksum = await sha256Hex(zipBytes);
-  const entries = await readPluginPackageArchive(zipBytes);
+  if (expectedChecksum !== undefined) {
+    assertDigestMatchesChecksum(sourceChecksum, expectedChecksum);
+  }
+  const entries = await readPluginPackageArchive(zipBytes, limits);
 
   // 2. The manifest, held to exactly the schema a bundled plugin faces.
   const manifestEntry = entries.find((entry) => entry.path === PACKAGE_MANIFEST_FILE);
@@ -1140,7 +1148,8 @@ function assertStagedPath(path: string): string {
   return path;
 }
 
-async function stagePluginEntries(
+/** Write every unpacked entry under `stagingDir`. Exported so the memory test can run staging alone. */
+export async function stagePluginEntries(
   fs: PluginStagingFs,
   stagingDir: string,
   entries: readonly PluginPackageEntry[]
