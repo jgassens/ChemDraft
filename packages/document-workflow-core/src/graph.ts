@@ -1,7 +1,9 @@
 // Graph walks over native molecule atoms and bonds.
 // Moved verbatim from apps/desktop/src/documentWorkflow.ts; see this package's README.
 
-import type { MoleculeAtom, MoleculeBond } from "@chemdraft/chem-core";
+// Every walk here is chemistry (pieces, rings, chains), so a hydrogen bond is never an edge (`chemicalBonds`).
+
+import { chemicalBonds, type MoleculeAtom, type MoleculeBond } from "@chemdraft/chem-core";
 
 export function findSingleCycleAtomIds(
   atoms: readonly MoleculeAtom[],
@@ -47,11 +49,12 @@ export function isForestGraph(
   components: readonly (readonly string[])[]
 ): boolean {
   const atomIds = new Set(atoms.map((atom) => atom.id));
-  if (bonds.some((bond) => !atomIds.has(bond.fromAtomId) || !atomIds.has(bond.toAtomId))) {
+  const chemical = chemicalBonds(bonds);
+  if (chemical.some((bond) => !atomIds.has(bond.fromAtomId) || !atomIds.has(bond.toAtomId))) {
     return false;
   }
 
-  return bonds.length === atoms.length - components.length;
+  return chemical.length === atoms.length - components.length;
 }
 
 export function nativeComponents(
@@ -92,7 +95,7 @@ export function nativeAdjacency(
   const atomIds = new Set(atoms.map((atom) => atom.id));
   const adjacency = new Map(atoms.map((atom) => [atom.id, [] as string[]]));
 
-  bonds.forEach((bond) => {
+  chemicalBonds(bonds).forEach((bond) => {
     if (!atomIds.has(bond.fromAtomId) || !atomIds.has(bond.toAtomId)) {
       return;
     }
@@ -108,7 +111,7 @@ export function nativeAdjacency(
 }
 
 export function nativeBondByAtomPair(bonds: readonly MoleculeBond[]): ReadonlyMap<string, MoleculeBond> {
-  return new Map(bonds.map((bond) => [atomPairKey(bond.fromAtomId, bond.toAtomId), bond]));
+  return new Map(chemicalBonds(bonds).map((bond) => [atomPairKey(bond.fromAtomId, bond.toAtomId), bond]));
 }
 
 export function atomPairKey(leftAtomId: string, rightAtomId: string): string {

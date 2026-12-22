@@ -3119,6 +3119,21 @@ function moleculeBondEffectSourceFragments(
   resolution: NativeBondOrderResolution
 ): PageSvgElementFragment[] {
   const bondStyle = nativeBondDisplayStyle(segment.bond);
+  const arrowPlan = nativeBondDrawsDativeArrow(segment.bond) && segment.segment === "primary"
+    ? nativeDativeArrowPlan(segment, nativeBondStrokeWidth(segment.bond, drawingStyle)) : undefined;
+  if (arrowPlan) {
+    return [
+      ...splitSegmentByCrossingGaps(arrowPlan.shaft, crossingGaps).map((visibleSegment, index) =>
+        elementFragment("line", `molecule-effect-source-bond-${object.id}-${segment.key}-${index}`, {
+          x1: visibleSegment.x1, y1: visibleSegment.y1, x2: visibleSegment.x2, y2: visibleSegment.y2,
+          stroke: "#000000", "stroke-width": nativeBondStrokeWidth(segment.bond, drawingStyle),
+          "stroke-linecap": drawingStyle.bondLineCap
+        })),
+      elementFragment("polygon", `molecule-effect-source-bond-${object.id}-${segment.key}-arrowhead`, {
+        points: layoutPointsAttribute(arrowPlan.head), fill: "#000000", stroke: "none"
+      })
+    ];
+  }
   if (segment.bond.order !== "unknown" && bondStyle === "bold" && segment.segment === "primary") {
     return nativeBoldBondPolygons(object, segment, drawingStyle, crossingGaps, resolution).map((points, index) =>
       elementFragment("polygon", `molecule-effect-source-bond-${object.id}-${segment.key}-${index}`, {
@@ -3271,6 +3286,14 @@ function moleculeBondSketchPathParts(
   // Keep the unknown-order dots explicit: a sketch centreline would hide their meaning.
   if (segment.bond.order === "unknown") return [];
   const bondStyle = nativeBondDisplayStyle(segment.bond);
+  const arrowPlan = nativeBondDrawsDativeArrow(segment.bond) && segment.segment === "primary"
+    ? nativeDativeArrowPlan(segment, nativeBondStrokeWidth(segment.bond, drawingStyle)) : undefined;
+  if (arrowPlan) {
+    return [
+      ...splitSegmentByCrossingGaps(arrowPlan.shaft, crossingGaps).map((visibleSegment) => ({ d: linePathD(visibleSegment) })),
+      { d: polygonPathD(layoutPointsAttribute(arrowPlan.head)) }
+    ];
+  }
   if (bondStyle === "bold" && segment.segment === "primary") {
     return nativeBoldBondPolygons(object, segment, drawingStyle, crossingGaps, resolution)
       .map(points => ({ d: polygonPathD(points) }));
@@ -3314,7 +3337,7 @@ function moleculeBondSketchPathParts(
 
   return splitSegmentByCrossingGaps(segment, crossingGaps).flatMap((visibleSegment, piece) =>
     nativeBondLineDashed(segment.bond, segment.segment)
-      ? moleculeSketchTickParts(nativeDashedBondDashes(visibleSegment, segment, drawingStyle), visibleSegment, drawingStyle, `${segment.key}:${piece}`, false)
+      ? moleculeSketchTickParts(nativeDashedBondDashes(segment.bond, visibleSegment, segment, drawingStyle), visibleSegment, drawingStyle, `${segment.key}:${piece}`, false)
       : [{ d: linePathD(visibleSegment) }]
   );
 }
@@ -3396,7 +3419,8 @@ function nativeCarbonJunctionPlans(
     );
     const continuousBonds = incidentBonds.filter((bond) => {
       const bondStyle = nativeBondDisplayStyle(bond);
-      return bondStyle !== "dashed" && bondStyle !== "hashed";
+      return bondStyle !== "dashed" && bondStyle !== "hashed" && bond.order !== "hydrogen"
+        && !(bond.toAtomId === atom.id && nativeBondDrawsDativeArrow(bond));
     });
     // Where a band covers the carbon, a circle would protrude past its clean miter.
     // Else keep the ordinary-width ink joining the other incident strokes.
@@ -3659,10 +3683,13 @@ function nativeBondSegmentFragments(
   resolution: NativeBondOrderResolution
 ): PageSvgElementFragment[] {
   const bondStyle = nativeBondDisplayStyle(segment.bond);
+  const storedStyle = segment.bond.display?.bondStyle;
+  const arrow = nativeBondDrawsDativeArrow(segment.bond);
   const className = [
     "native-bond-line",
     `native-bond-${segment.bond.order}`,
-    bondStyle ? `native-bond-style-${bondStyle}` : ""
+    storedStyle ? `native-bond-style-${storedStyle}` : "",
+    arrow ? "native-bond-dative-arrow" : ""
   ].filter(Boolean).join(" ");
   const commonAttrs = {
     class: className,
@@ -3670,10 +3697,38 @@ function nativeBondSegmentFragments(
     "data-bond-order": segment.bond.order,
     ...(segment.bond.stereo === "either" ? { "data-bond-stereo": "either" } : {}),
     "data-bond-segment": segment.segment,
-    "data-bond-style": bondStyle,
+    "data-bond-style": storedStyle,
+    ...(arrow ? { "data-dative-arrow": "true" } : {}),
     "data-double-bond-side": segment.doubleBondSide
   };
   const stroke = nativeMoleculeBondColor(object, segment.bond, drawingStyle);
+
+  const arrowPlan = arrow && segment.segment === "primary"
+    ? nativeDativeArrowPlan(segment, nativeBondStrokeWidth(segment.bond, drawingStyle)) : undefined;
+  if (arrowPlan) {
+    return [
+      ...splitSegmentByCrossingGaps(arrowPlan.shaft, crossingGaps).map((visibleSegment, index) =>
+        elementFragment("line", `bond-${object.id}-${segment.key}-${index}`, {
+          ...commonAttrs,
+          x1: visibleSegment.x1,
+          y1: visibleSegment.y1,
+          x2: visibleSegment.x2,
+          y2: visibleSegment.y2,
+          stroke,
+          "stroke-opacity": moleculeStrokeOpacity === 1 ? undefined : moleculeStrokeOpacity,
+          "stroke-width": nativeBondStrokeWidth(segment.bond, drawingStyle),
+          "stroke-linecap": drawingStyle.bondLineCap
+        })),
+      elementFragment("polygon", `bond-${object.id}-${segment.key}-arrowhead`, {
+        ...commonAttrs,
+        class: `${className} native-bond-dative-arrowhead`,
+        points: layoutPointsAttribute(arrowPlan.head),
+        fill: stroke,
+        "fill-opacity": moleculeStrokeOpacity === 1 ? undefined : moleculeStrokeOpacity,
+        stroke: "none"
+      })
+    ];
+  }
 
   if (segment.bond.order !== "unknown" && bondStyle === "bold" && segment.segment === "primary") {
     return nativeBoldBondPolygons(object, segment, drawingStyle, crossingGaps, resolution).map((points, index) =>
@@ -8517,6 +8572,7 @@ function geometricDoubleBondEndInset(
   gap: number,
   secondaryNormal: LayoutPoint
 ): number {
+  object = chemicalDrawingMolecule(object);
   const atoms = new Map(object.atoms.map(candidate => [candidate.id, candidate]));
   const bondDx = otherAtom.x - atom.x;
   const bondDy = otherAtom.y - atom.y;
@@ -8892,10 +8948,12 @@ function joinCenteredDoubleBondSegments(
   for (const group of centeredGroups) {
     for (const atFrom of [true, false]) {
       const atomId = atFrom ? group.bond.fromAtomId : group.bond.toAtomId;
-      const neighbors = (incident.get(atomId) ?? []).filter((neighbor) => neighbor !== group);
+      // A hydrogen bond is no neighbor to join; an arrow keeps its head, as a dashed bond kept its dashes.
+      const neighbors = (incident.get(atomId) ?? []).filter((neighbor) => neighbor !== group && neighbor.bond.order !== "hydrogen");
       if (labeledAtoms.has(atomId) || neighbors.some(({ bond }) => {
         const style = nativeBondDisplayStyle(bond);
-        return bond.stereo === "either" || style === "wedge" || style === "hashed" || style === "dashed" || style === "wavy";
+        return bond.stereo === "either" || style === "wedge" || style === "hashed" || style === "dashed" || style === "wavy"
+          || nativeBondDrawsDativeArrow(bond);
       })) {
         continue;
       }
@@ -9268,6 +9326,11 @@ function bondLineInkOffsets(
     // it (`nativeWedgeWidth`, capped by the bond's own length), is what the label must clear.
     const length = Math.hypot(line.x2 - line.x1, line.y2 - line.y1);
     half = Math.max(half, nativeWedgeWidth(style, nativeStereoBondProfileLength(length, object, bond)) / 2);
+  }
+  if (atWideEnd && line.segment === "primary" && nativeBondDrawsDativeArrow(bond)) {
+    // The head, at its full size, is what the acceptor's label must clear; its tip is a point, so no cap.
+    const headHalf = Math.max(half, nativeDativeArrowHeadSize(nativeBondStrokeWidth(bond, style)).halfWidth);
+    return { low: -headHalf, high: headHalf, capPx: 0 };
   }
   const polygon = bondStyle === "wedge" && line.segment === "primary" && bond.order !== "unknown";
   const dashed = nativeBondLineDashed(bond, line.segment);
@@ -10346,7 +10409,7 @@ interface TerminalAmmoniumGraph {
 /** The lookups `terminalAmmoniumBondStrokes` needs, for one molecule: built once per layout. */
 function terminalAmmoniumGraph(object: MoleculeObject): TerminalAmmoniumGraph {
   const bondsByAtom = new Map<string, CoreMoleculeBond[]>();
-  for (const bond of object.bonds) {
+  for (const bond of chemicalDrawingMolecule(object).bonds) {
     for (const atomId of [bond.fromAtomId, bond.toAtomId]) {
       const incident = bondsByAtom.get(atomId);
       if (incident) incident.push(bond);
@@ -13409,8 +13472,76 @@ function chargeLabelSuffix(charge: number): string {
   return magnitude === 1 ? sign : `${magnitude}${sign}`;
 }
 
+/**
+ * The style a bond is drawn with. A dashed single bond ("dashed-single") draws exactly as a dashed (dative) bond;
+ * a hydrogen bond draws its own pattern (`nativeBondStrokePattern`) and a dative arrow its own solid line and head
+ * (`nativeDativeArrowPlan`), so neither carries a style here. The class names and data attributes read the stored style.
+ */
 function nativeBondDisplayStyle(bond: CoreMoleculeBond): BondDisplayStyle | undefined {
-  return bond.display?.bondStyle;
+  if (bond.order === "hydrogen" || nativeBondDrawsDativeArrow(bond)) return undefined;
+  const style = bond.display?.bondStyle;
+  if (style === "dashed-single") return bond.order === "single" ? "dashed" : undefined;
+  return style;
+}
+
+/** A dative bond drawn as an arrow from its donor (`fromAtomId`) to its acceptor (`toAtomId`): `display.dativeArrow`. */
+export function nativeBondDrawsDativeArrow(bond: Pick<CoreMoleculeBond, "order" | "display">): boolean {
+  return bond.order === "single" && bond.display?.bondStyle === "dashed" && bond.display.dativeArrow === true;
+}
+
+/**
+ * The length and half width of a dative arrow's head at stroke width `strokeWidth`: in proportion to the stroke, so
+ * it grows with thick styles, and never longer than half the visible line `visibleLength`, so a short bond between two
+ * labels still shows its line. Never narrower than the line, which ends inside it.
+ */
+export function nativeDativeArrowHeadSize(strokeWidth: number, visibleLength?: number): { length: number; halfWidth: number } {
+  const nominal = Math.max(4.5, strokeWidth * 5);
+  const length = visibleLength === undefined ? nominal : Math.min(nominal, Math.max(0, visibleLength) * 0.5);
+  return { length, halfWidth: Math.max(length * 0.4, strokeWidth * 1.2) };
+}
+
+/**
+ * A dative arrow drawn on one line (`segment`, already clear of the labels): the head's three corners, its tip at the
+ * line's acceptor end, and the shaft from the donor end to the middle of the head, so the line never shows past the tip.
+ */
+function nativeDativeArrowPlan(
+  segment: Pick<PageBondLineSegment, "x1" | "y1" | "x2" | "y2">,
+  strokeWidth: number
+): { shaft: Pick<PageBondLineSegment, "x1" | "y1" | "x2" | "y2">; head: LayoutPoint[] } | undefined {
+  const geometry = nativeSegmentVectorGeometry(segment);
+  if (!geometry) return undefined;
+  const { length: headLength, halfWidth } = nativeDativeArrowHeadSize(strokeWidth, geometry.length);
+  const { unit, normal } = geometry;
+  const tip = { x: segment.x2, y: segment.y2 };
+  const base = { x: tip.x - unit.x * headLength, y: tip.y - unit.y * headLength };
+  const shaftEnd = headLength / 2;
+  return {
+    shaft: { x1: segment.x1, y1: segment.y1, x2: tip.x - unit.x * shaftEnd, y2: tip.y - unit.y * shaftEnd },
+    head: [
+      tip,
+      { x: base.x + normal.x * halfWidth, y: base.y + normal.y * halfWidth },
+      { x: base.x - normal.x * halfWidth, y: base.y - normal.y * halfWidth }
+    ]
+  };
+}
+
+function layoutPointsAttribute(points: readonly LayoutPoint[]): string {
+  return points.map((point) => `${formatNumber(point.x)},${formatNumber(point.y)}`).join(" ");
+}
+
+const chemicalBondLists = new WeakMap<readonly CoreMoleculeBond[], readonly CoreMoleculeBond[]>();
+
+/**
+ * The molecule as its double-bond sides and terminal-atom tests read it: without hydrogen bonds (`chemicalBonds`).
+ * The bond list is kept per bonds array, so lookups cached by bonds array still hit.
+ */
+function chemicalDrawingMolecule<T extends Pick<MoleculeObject, "bonds">>(object: T): T {
+  let bonds = chemicalBondLists.get(object.bonds);
+  if (!bonds) {
+    bonds = chemicalBonds(object.bonds);
+    chemicalBondLists.set(object.bonds, bonds);
+  }
+  return bonds === object.bonds ? object : { ...object, bonds: bonds as CoreMoleculeBond[] };
 }
 
 /**
@@ -13419,6 +13550,7 @@ function nativeBondDisplayStyle(bond: CoreMoleculeBond): BondDisplayStyle | unde
  * "dashed-second-line" double bond. Its first line stays solid and joins its neighbors as a plain double's.
  */
 function nativeBondLineDashed(bond: CoreMoleculeBond, segment: PageBondLineSegment["segment"] | undefined): boolean {
+  if (bond.order === "hydrogen") return true;
   const style = nativeBondDisplayStyle(bond);
   return style === "dashed" || (style === "dashed-second-line" && segment === "secondary"
     && bond.order === "double" && bond.stereo !== "either");
@@ -13517,7 +13649,7 @@ function nativeBoldBondPolygons(object: MoleculeObject, segment: PageMoleculeBon
         + (point.y - atom.y) * (toAtom.y - fromAtom.y)) / length) > 0.001) return [];
     }
     return (resolution.bondsByAtom.get(atomId) ?? []).flatMap(bond => {
-      if (bond.id === segment.bond.id || bond.order === "unknown") return [];
+      if (bond.id === segment.bond.id || bond.order === "unknown" || nativeBondDrawsDativeArrow(bond)) return [];
       const otherId = bond.fromAtomId === atomId ? bond.toAtomId : bond.fromAtomId;
       if (ring) {
         const index = ring.indexOf(atomId);
@@ -13625,7 +13757,7 @@ function nativeBondStrokePattern(
   const dashed = nativeBondLineDashed(bond, line?.segment);
   if (!dashed) return { "stroke-linecap": drawingStyle.bondLineCap, "stroke-dasharray": undefined };
   const length = line ? Math.hypot(line.x2 - line.x1, line.y2 - line.y1) : undefined;
-  const { dash, gap } = length === undefined ? nativeDashedBondPattern(drawingStyle) : nativeDashedBondFit(length, drawingStyle);
+  const { dash, gap } = length === undefined ? nativeBondDashPattern(bond, drawingStyle) : nativeBondDashFit(bond, length, drawingStyle);
   const pattern = line && piece
     ? nativeDashedPieceDasharray(dash, gap, Math.hypot(piece.x1 - line.x1, piece.y1 - line.y1),
       Math.hypot(piece.x2 - piece.x1, piece.y2 - piece.y1))
@@ -13676,8 +13808,38 @@ function nativeDashedBondPattern(drawingStyle: NativeDrawingStyle): { dash: numb
   };
 }
 
+/**
+ * A hydrogen bond's pattern: short dashes, about as long as the line is wide (square, with butt caps), close
+ * together. Twice as many to a length as a dashed bond's, and denser in ink than an unknown-order bond's round dots,
+ * so none of the three reads as another at any stroke width.
+ */
+function nativeHydrogenBondPattern(drawingStyle: NativeDrawingStyle): { dash: number; gap: number } {
+  return {
+    dash: Math.max(1.5, drawingStyle.bondStrokeWidthPx * 1.25),
+    gap: Math.max(1, drawingStyle.bondStrokeWidthPx * 0.75)
+  };
+}
+
 /** The fewest whole dashes a dashed (dative) bond line shows, however short label trimming leaves it. */
 export const DASHED_BOND_MINIMUM_DASHES = 3;
+
+/** The fewest whole dashes a hydrogen bond line shows, however short label trimming leaves it. */
+export const HYDROGEN_BOND_MINIMUM_DASHES = 4;
+
+function nativeBondDashPattern(bond: CoreMoleculeBond, drawingStyle: NativeDrawingStyle): { dash: number; gap: number } {
+  return bond.order === "hydrogen" ? nativeHydrogenBondPattern(drawingStyle) : nativeDashedBondPattern(drawingStyle);
+}
+
+/** `nativeDashedBondFit` for any dashed line of `bond`, a hydrogen bond with its own pattern and minimum. */
+export function nativeBondDashFit(
+  bond: Pick<CoreMoleculeBond, "order">,
+  length: number,
+  drawingStyle: NativeDrawingStyle
+): { dash: number; gap: number; count: number } {
+  return bond.order === "hydrogen"
+    ? fitDashPattern(length, nativeHydrogenBondPattern(drawingStyle), HYDROGEN_BOND_MINIMUM_DASHES)
+    : nativeDashedBondFit(length, drawingStyle);
+}
 
 /**
  * The dash and gap a dashed (dative) bond line `length` long is drawn with (#655 b r18): the style's pattern
@@ -13688,9 +13850,16 @@ export const DASHED_BOND_MINIMUM_DASHES = 3;
  * and the last one is whole.
  */
 export function nativeDashedBondFit(length: number, drawingStyle: NativeDrawingStyle): { dash: number; gap: number; count: number } {
-  const { dash, gap } = nativeDashedBondPattern(drawingStyle);
+  return fitDashPattern(length, nativeDashedBondPattern(drawingStyle), DASHED_BOND_MINIMUM_DASHES);
+}
+
+function fitDashPattern(
+  length: number,
+  { dash, gap }: { dash: number; gap: number },
+  minimum: number
+): { dash: number; gap: number; count: number } {
   if (!(length > 0)) return { dash, gap, count: 0 };
-  const count = Math.max(DASHED_BOND_MINIMUM_DASHES, Math.ceil((length + gap) / (dash + gap) - 1e-9));
+  const count = Math.max(minimum, Math.ceil((length + gap) / (dash + gap) - 1e-9));
   const scale = Math.min(1, length / (count * dash + (count - 1) * gap));
   const down = (value: number) => Math.floor(value * scale * 1000 + 1e-6) / 1000;
   return { dash: down(dash), gap: down(gap), count };
@@ -13699,6 +13868,7 @@ export function nativeDashedBondFit(length: number, drawingStyle: NativeDrawingS
 /** The dashes SVG draws for `stroke-dasharray` on one line (`piece`, from the start of the whole drawn `line` that
  * the pattern is fitted to, `nativeDashedBondFit`): the pattern runs on from where the piece starts along it. */
 function nativeDashedBondDashes(
+  bond: CoreMoleculeBond,
   piece: Pick<PageBondLineSegment, "x1" | "y1" | "x2" | "y2">,
   line: Pick<PageBondLineSegment, "x1" | "y1" | "x2" | "y2">,
   drawingStyle: NativeDrawingStyle
@@ -13708,7 +13878,7 @@ function nativeDashedBondDashes(
     return [];
   }
   // Use the rounded values the dasharray attribute carries, so these match the rendered dashes.
-  const { dash, gap } = nativeDashedBondFit(Math.hypot(line.x2 - line.x1, line.y2 - line.y1), drawingStyle);
+  const { dash, gap } = nativeBondDashFit(bond, Math.hypot(line.x2 - line.x1, line.y2 - line.y1), drawingStyle);
   const period = dash + gap;
   if (!(period > 0)) return [];
   const offset = Math.hypot(piece.x1 - line.x1, piece.y1 - line.y1);
@@ -14382,6 +14552,7 @@ export function isDefaultCenteredDoubleBond(
   object: MoleculeObject,
   bond: CoreMoleculeBond
 ): boolean {
+  object = chemicalDrawingMolecule(object);
   if (bond.order !== "double") return false;
   const atomsById = bondEndsFastPathEnabled() ? firstAtomsById(object.atoms) : undefined;
   const from = atomsById ? atomsById.get(bond.fromAtomId) : object.atoms.find((atom) => atom.id === bond.fromAtomId);
@@ -14527,6 +14698,7 @@ function terminalHeteroatomDoubleBondInnerSide(
   object: MoleculeObject,
   bond: CoreMoleculeBond
 ): DoubleBondSide | undefined {
+  object = chemicalDrawingMolecule(object);
   if (!isTerminalHeteroatomDoubleBond(fromAtom, toAtom, object, bond)) {
     return undefined;
   }
@@ -14618,6 +14790,7 @@ function terminalMethyleneCarbons(
 }
 
 function isTerminalHeteroatom(atom: MoleculeAtom, object: MoleculeObject): boolean {
+  object = chemicalDrawingMolecule(object);
   const element = nativeElementFromAtomLabel(atom.element);
   if (element === "C" || element === "H") return false;
   const atoms = new Map(object.atoms.map((candidate) => [candidate.id, candidate]));
@@ -14630,6 +14803,7 @@ function isTerminalHeteroatom(atom: MoleculeAtom, object: MoleculeObject): boole
 }
 
 function atomBondCount(object: MoleculeObject, atomId: string): number {
+  object = chemicalDrawingMolecule(object);
   return object.bonds.filter((bond) => bond.fromAtomId === atomId || bond.toAtomId === atomId).length;
 }
 
