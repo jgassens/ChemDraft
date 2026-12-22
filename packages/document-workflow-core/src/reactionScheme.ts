@@ -14,7 +14,8 @@ import {
   type NativeTextStyle,
   type ReactionObject,
   type TextObject,
-  textStyleToObjectStyle
+  textStyleToObjectStyle,
+  warningsBesideDisplayOnlyBondStyles
 } from "@chemdraft/chem-core";
 import { electronMarkInkBounds, moleculeInkBounds, nativeBondOrderResolution, reactionArrowInkBounds, reactionSchemeDrawingMetrics, representativeMoleculeBondLength,
   type FigureStyle } from "@chemdraft/layout-engine";
@@ -111,10 +112,17 @@ export async function layoutReactionSchemeAsync(options: ReactionSchemeLayoutOpt
     if (options.alignProduct && options.reactants.length) {
       await budget.yieldControl();
       if (budget.now() < budget.deadline) try {
-        const writerWarnings: string[] = [];
-        const references = options.reactants.map(reference => stereoPerceptionMolfile(reference.molecule, writerWarnings));
-        const product = stereoPerceptionMolfile(molecule, writerWarnings);
-        if (writerWarnings.length) throw new Error(writerWarnings.join(" "));
+        const blocking: string[] = [];
+        // A display-only style's own warning (a dashed single bond written as single) loses no chemistry.
+        const perceived = (component: MoleculeObject) => {
+          const writerWarnings: string[] = [];
+          const molfile = stereoPerceptionMolfile(component, writerWarnings);
+          blocking.push(...warningsBesideDisplayOnlyBondStyles(writerWarnings, component.bonds));
+          return molfile;
+        };
+        const references = options.reactants.map(reference => perceived(reference.molecule));
+        const product = perceived(molecule);
+        if (blocking.length) throw new Error(blocking.join(" "));
         const alignment = await options.alignProduct(references, product, budget);
         for (const reason of alignment?.warnings ?? (alignment?.molfile ? [] : ["skipped" as const])) warn(index, molecule.id, reason);
         if (alignment?.molfile) molecule = alignedMolecule(molecule, alignment.molfile);
@@ -134,9 +142,10 @@ export async function layoutReactionSchemeAsync(options: ReactionSchemeLayoutOpt
 function condenseSchemeLabels(molecule: MoleculeObject): MoleculeObject {
   const rebuild = (atoms: MoleculeObject["atoms"], bonds: MoleculeObject["bonds"]): MoleculeObject => {
     const condensed = { ...molecule, atoms, bonds };
-    const { contents, warnings } = moleculeToMolfileV2000(condensed, {
+    const written = moleculeToMolfileV2000(condensed, {
       fromDocFrame: true, kekuleBondOrders: nativeBondOrderResolution(atoms, bonds).kekuleOrders
     });
+    const contents = written.contents, warnings = warningsBesideDisplayOnlyBondStyles(written.warnings, bonds);
     return { ...condensed, structureFormat: "molfile-v2000", structure: contents,
       chemistry: nativeSingleBondGraphMetadata(atoms, bonds),
       ...(warnings.length ? { compatibility: { ...molecule.compatibility,
@@ -166,8 +175,9 @@ function condenseSchemeLabels(molecule: MoleculeObject): MoleculeObject {
     for (const bond of incident) {
       if (!plainSingle(bond)) continue;
       const halide = atoms.find(a => a.id === (bond.fromAtomId === metal.id ? bond.toAtomId : bond.fromAtomId));
+      // Any other bond on the bromine, a hydrogen bond included, keeps it drawn: the label would leave that bond no atom.
       if (!halide || halide.element !== "Br" || halide.formalCharge !== 0 || halide.hydrogenCount || !eligible(halide) ||
-          chemicalBonds(bonds).filter(b => b.fromAtomId === halide.id || b.toAtomId === halide.id).length !== 1) continue;
+          bonds.filter(b => b.fromAtomId === halide.id || b.toAtomId === halide.id).length !== 1) continue;
       atoms = atoms.filter(a => a.id !== halide.id).map(a => a.id === metal.id ? { ...a, element: "MgBr", labelVisible: true } : a);
       bonds = bonds.filter(b => b.id !== bond.id);
       break;

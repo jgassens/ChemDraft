@@ -1,7 +1,11 @@
 // The three bonds in CDXML and CDX: a hydrogen bond, a dashed single bond, and a dative bond drawn as an arrow.
 // The fixture is drawn here by hand: ethanol and ethylamine side by side, their O and N joined by one bond each.
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { applyPatch, createEmptyDocument, type ChemDraftDocument, type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
+import {
+  applyPatch, createEmptyDocument, resolveRepeatUnitAtomMembership, type BracketObject, type CdxmlBracketAtomSnapshot,
+  type ChemDraftDocument, type MoleculeBond, type MoleculeObject
+} from "@chemdraft/chem-core";
 import { nativeAtomValidationState } from "../../document-workflow-core/src/index";
 import { readCdx } from "./cdxBinary";
 import {
@@ -239,5 +243,70 @@ describe("the three bonds in CDX", () => {
           .toEqual({ order: looks[look].order, display: "display" in looks[look] ? looks[look].display : undefined });
       }
     }
+  });
+});
+
+describe("a repeat unit imported beside a hydrogen bond", () => {
+  // The native SRU fixture, whole-molecule membership, with a water O added to its fragment.
+  const sru = readFileSync(new URL("../../fixtures/cdxml/brackets-native-sru.cdxml", import.meta.url), "utf8")
+    .replace(/<crossingbond[^>]*\/>/, "").replace("</fragment>", '<n id="14" p="145 130" Element="8"/></fragment>');
+  const withBond = (attributes: string) => sru.replace("</fragment>", `<b id="15" B="12" E="14" ${attributes}/></fragment>`);
+  const membership = (document: ChemDraftDocument) => {
+    const objects = document.pages[0]!.objects;
+    return resolveRepeatUnitAtomMembership(objects.filter((object): object is BracketObject => object.type === "bracket"), objects);
+  };
+  const open = (text: string) => openChemDraftPayload(text).document!;
+
+  it("resolves as it does without the bond, and its snapshot holds only chemical bonds", () => {
+    const without = membership(open(sru));
+    expect(without.unresolved).toBe(false);
+    for (const attributes of ['Order="hydrogen"', 'Display="Dash" Display2="DottedHydrogen"']) {
+      const document = open(withBond(attributes));
+      const molecule = document.pages[0]!.objects.find((object): object is MoleculeObject => object.type === "molecule")!;
+      const hydrogenBond = molecule.bonds.find(bond => bond.order === "hydrogen")!;
+      expect(hydrogenBond).toBeDefined();
+      const result = membership(document);
+      expect(result.unresolved, attributes).toBe(false);
+      expect(result.members.map(member => member.atomIds)).toEqual(without.members.map(member => member.atomIds));
+      const snapshots = document.pages[0]!.objects.flatMap(object => object.type === "bracket"
+        ? object.compatibility!.unknown.cdxmlBracketAtomSnapshots ?? [] : []);
+      expect(snapshots.flatMap(snapshot => snapshot.incidentBonds).map(entry => entry.id)).not.toContain(hydrogenBond.id);
+    }
+    // A real bond there (plain, or dative) is a chemical bond and is snapshotted as one.
+    for (const attributes of ['Order="1"', 'Order="dative"']) expect(membership(open(withBond(attributes))).unresolved, attributes).toBe(false);
+  });
+
+  it("still resolves from a snapshot saved before, which listed the hydrogen bond", () => {
+    const document = open(withBond('Order="hydrogen"'));
+    const molecule = document.pages[0]!.objects.find((object): object is MoleculeObject => object.type === "molecule")!;
+    const hydrogenBond = molecule.bonds.find(bond => bond.order === "hydrogen")!;
+    const elementOf = (id: string) => molecule.atoms.find(atom => atom.id === id)!.element;
+    const listed = { id: hydrogenBond.id, fromAtomId: hydrogenBond.fromAtomId, toAtomId: hydrogenBond.toAtomId,
+      fromElement: elementOf(hydrogenBond.fromAtomId), toElement: elementOf(hydrogenBond.toAtomId) };
+    const earlier: ChemDraftDocument = {
+      ...document,
+      pages: [{ ...document.pages[0]!, objects: document.pages[0]!.objects.map(object => {
+        if (object.type !== "bracket") return object;
+        const snapshots: CdxmlBracketAtomSnapshot[] = (object.compatibility!.unknown.cdxmlBracketAtomSnapshots ?? [])
+          .map(snapshot => [hydrogenBond.fromAtomId, hydrogenBond.toAtomId].includes(snapshot.atomId)
+            ? { ...snapshot, incidentBonds: [...snapshot.incidentBonds, listed] } : snapshot);
+        return { ...object, compatibility: { ...object.compatibility!, unknown: { ...object.compatibility!.unknown, cdxmlBracketAtomSnapshots: snapshots } } };
+      }) }]
+    };
+    expect(membership(earlier).unresolved).toBe(false);
+  });
+});
+
+describe("the bond count an imported stereo assignment caches", () => {
+  const stereo = (bond: string) => openChemDraftPayload(
+    `<CDXML><page><fragment id="1"><n id="12" p="100 100" AS="R"/><n id="14" p="145 130" Element="8"/>${bond}</fragment></page></CDXML>`
+  ).document!.pages[0]!.objects.find((object): object is MoleculeObject => object.type === "molecule")!.chemistry;
+
+  it("counts chemical bonds: a hydrogen bond adds none, a plain or dative bond adds one", () => {
+    expect(stereo("")?.bondCount).toBe(0);
+    expect(stereo('<b id="15" B="12" E="14" Order="hydrogen"/>')?.bondCount).toBe(0);
+    expect(stereo('<b id="15" B="12" E="14" Display="Dash" Display2="DottedHydrogen"/>')?.bondCount).toBe(0);
+    expect(stereo('<b id="15" B="12" E="14"/>')?.bondCount).toBe(1);
+    expect(stereo('<b id="15" B="12" E="14" Order="dative"/>')?.bondCount).toBe(1);
   });
 });

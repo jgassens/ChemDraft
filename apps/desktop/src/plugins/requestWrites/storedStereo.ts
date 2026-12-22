@@ -1,6 +1,6 @@
 import { joinV3000ContinuationLines, parseMolfileGraph, type ParsedMolfileGraph } from "@chemdraft/clipboard-adapter";
 import { ChemistryRefusal } from "./chemistryRefusal";
-import type { MoleculeObject } from "@chemdraft/chem-core";
+import { chemicalBonds, type MoleculeObject } from "@chemdraft/chem-core";
 import type { StereoTags } from "./structureIdentity";
 
 type SerializedGraph = { molfile: string; atomIds: readonly string[]; stereoTags?: StereoTags };
@@ -139,10 +139,11 @@ function mappedBonds(graph: ParsedMolfileGraph, ids: ReadonlyMap<string, string>
   return bonds;
 }
 
-/** Check the graph writer as well as the input. Wedges and hashes signify stereo only on single bonds. */
+/** Check the graph writer as well as the input. Wedges and hashes signify stereo only on single bonds.
+ * The writer leaves hydrogen bonds out, so only chemical bonds are looked for. */
 export function verifyWrittenBonds(molecule: MoleculeObject, written: SerializedGraph, parsed = parseMolfileGraph(written.molfile)) {
   const encoded = mappedBonds(parsed, writerIds(parsed, written.atomIds));
-  for (const bond of molecule.bonds) {
+  for (const bond of chemicalBonds(molecule.bonds)) {
     const key = bondKey(bond.fromAtomId, bond.toAtomId);
     const style = bond.display?.bondStyle;
     const stereoStyle = bond.order !== "single" && (style === "wedge" || style === "hashed") ? undefined : style;

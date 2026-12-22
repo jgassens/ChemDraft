@@ -1,4 +1,4 @@
-import { BatchDocumentPatchSchema, isHydrogenBond, keepDisplayOnlyBondStyles, type Anchor, type CompatibilityWarning,
+import { BatchDocumentPatchSchema, isHydrogenBond, keepDativeArrows, keepDisplayOnlyBondStyles, type Anchor, type CompatibilityWarning,
   type DocumentObject, type DocumentPatch, type MoleculeAtom, type MoleculeBond } from "@chemdraft/chem-core";
 import type { ChemDraftDocument, NormalizedProposedDocumentPatch } from "@chemdraft/plugin-api";
 
@@ -234,8 +234,9 @@ function centredOnPage(object: DocumentObject, page: ChemDraftDocument["pages"][
 /**
  * Every accepted plugin write passes here. A molecule update that resubmits its bonds keeps what a
  * plugin may not know to send back: a display-only style (one dashed line of a double bond, a dashed
- * single bond) on a bond that still carries it (`keepDisplayOnlyBondStyles`), and every hydrogen bond
- * whose two atoms are still there and still not otherwise bonded (`keepHydrogenBonds`).
+ * single bond) on a bond that still carries it (`keepDisplayOnlyBondStyles`), the arrow of a dative
+ * bond still dative (`keepDativeArrows`), and every hydrogen bond whose two atoms are still there and
+ * still not otherwise bonded (`keepHydrogenBonds`).
  */
 function keepDashedSecondLineStylesInBatch(document: ChemDraftDocument, ops: readonly DocumentPatch[]): DocumentPatch[] {
   const current = new Map<string, { atoms: readonly MoleculeAtom[]; bonds: readonly MoleculeBond[] }>(document.pages.flatMap(page =>
@@ -262,7 +263,7 @@ function withDrawnBondsKept(
 ): DocumentPatch {
   if (!before || op.op !== "updateObject" || !("bonds" in op.changes) || !Array.isArray(op.changes.bonds)) return op;
   const atoms = "atoms" in op.changes && Array.isArray(op.changes.atoms) ? op.changes.atoms : before.atoms;
-  const styled = keepDisplayOnlyBondStyles(before.bonds, op.changes.bonds);
+  const styled = keepDativeArrows(before.bonds, keepDisplayOnlyBondStyles(before.bonds, op.changes.bonds));
   const bonds = keepHydrogenBonds(before.bonds, styled, atoms);
   return bonds === op.changes.bonds ? op : { ...op, changes: { ...op.changes, bonds: [...bonds] } };
 }

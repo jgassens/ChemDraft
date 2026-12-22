@@ -283,7 +283,9 @@ function keptStereoSides(before: MoleculeObject, after: MoleculeObject): boolean
   const start = new Map(before.atoms.map(atom => [atom.id, atom]));
   const end = new Map(after.atoms.map(atom => [atom.id, atom]));
   const neighbours = new Map<string, string[]>();
-  for (const bond of after.bonds) {
+  // A hydrogen-bonded partner is no substituent: stereo sides are read over chemical bonds only.
+  const bonds = chemicalBonds(after.bonds);
+  for (const bond of bonds) {
     neighbours.set(bond.fromAtomId, [...neighbours.get(bond.fromAtomId) ?? [], bond.toAtomId]);
     neighbours.set(bond.toAtomId, [...neighbours.get(bond.toAtomId) ?? [], bond.fromAtomId]);
   }
@@ -301,7 +303,7 @@ function keptStereoSides(before: MoleculeObject, after: MoleculeObject): boolean
     const was = side(start, centre, reference, other);
     return was !== 0 && was === side(end, centre, reference, other);
   };
-  for (const bond of after.bonds) {
+  for (const bond of bonds) {
     const ends = [bond.fromAtomId, bond.toAtomId] as const;
     if (bond.order === "double") {
       const substituents = ends.map((centre, index) => (neighbours.get(centre) ?? []).filter(id => id !== ends[1 - index]));

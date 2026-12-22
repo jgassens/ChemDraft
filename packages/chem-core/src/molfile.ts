@@ -916,7 +916,7 @@ function v3000Value(value: string): string {
  * the last ends in " -", and a reader joins the parts after their "M  V30 " prefixes. Breaks fall
  * only between space-separated tokens, so the joined text is exactly `content`.
  */
-function v3000ContinuedLines(content: string): string[] {
+export function v3000ContinuedLines(content: string): string[] {
   const prefix = "M  V30 ";
   const limit = 80 - prefix.length - 2;
   const lines: string[] = [];

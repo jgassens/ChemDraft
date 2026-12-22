@@ -1,6 +1,7 @@
 /**
  * The lone-hydrogen (H•) cache migration: re-deriving the cached chemistry a document saved before
- * today's reading of a lone H atom still holds. One implementation for every entry point (AGENTS.md
+ * today's reading of a lone H atom still holds, and likewise the cache an earlier release wrote with
+ * a hydrogen bond read as a real bond (`hydrogenBondCacheRefresh`). One implementation for every entry point (AGENTS.md
  * §5): the desktop runs it when an opened or restored document is committed, plugin inserts and
  * pastes run it on the molecules they bring in, and the headless CLI and MCP run it on each document
  * they load (`loadAgentDocument`), so a saved file reads the same everywhere.
@@ -10,10 +11,12 @@ import {
   atomImpliedRadicalCount,
   atomicNumberForElementSymbol,
   atomStatedHydrogenCount,
+  bondToFileForm,
   chemicalBonds,
   clearChangedAtomHydrogenHints,
   ignoredHydrogenCountAtomKind,
   isDativeBond,
+  isHydrogenBond,
   moleculeToMolfileV2000,
   moleculeToMolfileV3000,
   warningsBesideDashedSecondLine,
@@ -31,7 +34,7 @@ import { nativeAtomValidationState, nativeSingleBondGraphMetadata, withNativeLab
 import { normalizeNativeMoleculeGeometry } from "./molecule";
 import { tryNativeSingleBondGraphSmiles } from "./smiles";
 
-/** The open report's code for a molecule whose lone-H (H•) cache the refresh declined to change. */
+/** The open report's code for a molecule whose lone-H (H•) or hydrogen-bond cache the refresh declined to change. */
 export const IMPLIED_RADICAL_CACHE_NOT_REFRESHED_CODE = "document.lone_hydrogen_cache_not_refreshed";
 
 /**
@@ -211,24 +214,21 @@ function rederiveImpliedRadicalCaches(
     const context: LoneHydrogenPageContext = { document, page };
     const objects = page.objects.map((object) => {
       if (object.type !== "molecule" || !selected(object.id)) return object;
-      try {
-        const refresh = impliedRadicalCacheRefresh(object, context, storedCtabVerified);
-        if (refresh.kind === "unchanged") return object;
-        if (refresh.kind === "declined") {
+      let refreshed: MoleculeObject = object;
+      for (const refresh of storedCacheRefreshes(object, context, storedCtabVerified)) {
+        if (refresh.kind === "failed") {
+          console.error(`Could not re-derive the cached chemistry of molecule ${object.id} ${occasion}; keeping it as stored`, refresh.error);
+        } else if (refresh.kind === "declined") {
           // Kept exactly as stored, and said so: never a partly refreshed, contradictory cache.
-          const text = impliedRadicalCacheNotRefreshedText();
-          console.warn(`Kept the stored chemistry of molecule ${object.id} ${occasion}: ${text}`);
-          onDeclined(page.id, object.id, text);
-          return object;
+          console.warn(`Kept the stored chemistry of molecule ${object.id} ${occasion}: ${refresh.text}`);
+          onDeclined(page.id, object.id, refresh.text);
+        } else if (refresh.kind === "refreshed") {
+          // Only the cached chemistry is replaced: atoms, bonds and geometry stay as stored.
+          refreshed = { ...object, ...refresh.cache };
+          pageChanged = true;
         }
-        // Only the cached chemistry is replaced: atoms, bonds and geometry stay as stored.
-        const refreshed = { ...object, ...refresh.cache };
-        pageChanged = true;
-        return refreshed;
-      } catch (error) {
-        console.error(`Could not re-derive the cached chemistry of molecule ${object.id} ${occasion}; keeping it as stored`, error);
-        return object;
       }
+      return refreshed;
     });
     if (!pageChanged) return page;
     changed = true;
@@ -280,6 +280,74 @@ type ImpliedRadicalCacheRefresh =
   | { kind: "unchanged" }
   | { kind: "refreshed"; cache: Pick<MoleculeObject, "structure" | "structureFormat" | "chemistry" | "compatibility"> }
   | { kind: "declined" };
+
+/** One step of the open refresh for one molecule, with what a declined step tells the user. */
+type StoredCacheRefresh =
+  | Exclude<ImpliedRadicalCacheRefresh, { kind: "declined" }>
+  | { kind: "declined"; text: string }
+  | { kind: "failed"; error: unknown };
+
+/**
+ * The open refresh of one molecule's stored cache, step by step: first the hydrogen-bond repair
+ * (`hydrogenBondCacheRefresh`). When that rebuilt the cache it is today's derivation, lone hydrogens
+ * included, and nothing else runs; otherwise the lone-H refresh (`impliedRadicalCacheRefresh`) runs on
+ * the molecule as stored. At most one step refreshes. A step that throws is reported as failed and
+ * changes nothing.
+ */
+function storedCacheRefreshes(object: MoleculeObject, context: LoneHydrogenPageContext, storedCtabVerified: boolean): StoredCacheRefresh[] {
+  const run = (step: () => ImpliedRadicalCacheRefresh | StoredCacheRefresh, text: string): StoredCacheRefresh => {
+    try {
+      const refresh = step();
+      return refresh.kind === "declined" && !("text" in refresh) ? { kind: "declined", text } : refresh;
+    } catch (error) {
+      return { kind: "failed", error };
+    }
+  };
+  const hydrogen = run(() => hydrogenBondCacheRefresh(object, context), hydrogenBondCacheNotRefreshedText());
+  if (hydrogen.kind === "refreshed") return [hydrogen];
+  return [hydrogen, run(() => impliedRadicalCacheRefresh(object, context, storedCtabVerified), impliedRadicalCacheNotRefreshedText())];
+}
+
+/**
+ * What re-deriving the cache of `object` does for its hydrogen bonds. Release 1.2.5 and every earlier
+ * release read a hydrogen bond, which a file holds as a dative bond with a note (`bondToFileForm`), as
+ * that dative bond, and an edit there re-derived the molecule's cache through the same native writer
+ * this version has, with the bond as a real one: a SMILES joining the molecules it holds apart ("OOC"
+ * for "O.OC"), a bond count counting it. Nothing stored is parsed; stored values are compared, string
+ * for string, with whole records this writer writes:
+ * 1. no hydrogen bond: unchanged, never touched;
+ * 2. a cache that is that earlier reading's (`storedCacheIs`, each field the refresh writes) and not
+ *    today's: refreshed to today's structure, format and annotated record, and a cached SMILES copy to
+ *    its structure;
+ * 3. a chemistry record counting the hydrogen bonds as bonds that is not that reading's (a stored
+ *    molfile, stereo, other chemistry): declined, so it is kept as stored and the caller warns;
+ * 4. anything else (today's reading, or a cache this version wrote): unchanged.
+ * May throw (the derivation).
+ */
+function hydrogenBondCacheRefresh(object: MoleculeObject, context: LoneHydrogenPageContext): ImpliedRadicalCacheRefresh {
+  if (!object.bonds.some(isHydrogenBond)) return { kind: "unchanged" };
+  const cacheOf = (derived: MoleculeObject): LoneHydrogenCache =>
+    annotatedOnPage(context, object, { structureFormat: derived.structureFormat, structure: derived.structure, chemistry: derived.chemistry });
+  const today = cacheOf(refreshNativeSingleBondGraph(object, object.atoms, object.bonds));
+  if (storedCacheIs(object, today)) return { kind: "unchanged" };
+  const released = cacheOf(refreshNativeSingleBondGraph(object, object.atoms, object.bonds.map((bond) => bondToFileForm(bond))));
+  if (storedCacheIs(object, released)) {
+    const cache = { structureFormat: today.structureFormat, structure: today.structure, chemistry: today.chemistry };
+    const compatibility = object.compatibility;
+    const copy: unknown = compatibility?.unknown.smiles;
+    if (!compatibility || typeof copy !== "string" || copy === "" || copy === today.structure) return { kind: "refreshed", cache };
+    return { kind: "refreshed", cache: { ...cache, compatibility: { ...compatibility, unknown: { ...compatibility.unknown, smiles: today.structure } } } };
+  }
+  return object.chemistry?.bondCount === object.bonds.length ? { kind: "declined" } : { kind: "unchanged" };
+}
+
+/** What a declined hydrogen-bond refresh tells the user, as `impliedRadicalCacheNotRefreshedText` does for a lone H. */
+export function hydrogenBondCacheNotRefreshedText(): string {
+  return "The cached chemistry of a molecule with a hydrogen bond was not refreshed: an earlier version saved it with " +
+    "that bond read as a real bond, and it holds chemistry this version cannot rebuild from the drawing (it may hold " +
+    "stereochemistry). Its stored structure, formula and stereochemistry are kept exactly as saved, so they may still " +
+    "join the molecules the hydrogen bond holds apart.";
+}
 
 /**
  * What re-deriving `object`'s lone-H cache does. Nothing stored is parsed; stored values are only
@@ -672,16 +740,11 @@ export function impliedRadicalCacheNotRefreshedWarnings(
     const context: LoneHydrogenPageContext = { document, page };
     return page.objects.flatMap((object) => {
       if (object.type !== "molecule") return [];
-      try {
-        const refresh = impliedRadicalCacheRefresh(object, context);
-        return refresh.kind === "declined" ? [{
-          code: IMPLIED_RADICAL_CACHE_NOT_REFRESHED_CODE,
-          message: `${source}: ${impliedRadicalCacheNotRefreshedText()}`,
-          sourceObjectId: object.id
-        }] : [];
-      } catch {
-        return [];
-      }
+      return storedCacheRefreshes(object, context, false).flatMap((refresh) => refresh.kind === "declined" ? [{
+        code: IMPLIED_RADICAL_CACHE_NOT_REFRESHED_CODE,
+        message: `${source}: ${refresh.text}`,
+        sourceObjectId: object.id
+      }] : []);
     });
   });
 }

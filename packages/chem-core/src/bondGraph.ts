@@ -11,6 +11,28 @@ export function isDativeBond(bond: MoleculeBond): boolean {
 }
 
 /**
+ * A rewrite of a molecule's bonds (a plugin write) that resubmits a dative arrow as a dative bond
+ * without `dativeArrow` (a plugin that does not know the field) keeps the arrow: the same bond (by
+ * id and its two atoms, or else by the same two atoms) still dative. An arrow points from its bond's
+ * first atom to its second, so a rewrite that turns the ends round sets the direction itself.
+ * Returns `after` itself when nothing is kept.
+ */
+export function keepDativeArrows<T extends MoleculeBond>(before: readonly MoleculeBond[], after: readonly T[]): readonly T[] {
+  const arrows = before.filter(bond => isDativeBond(bond) && bond.display?.dativeArrow === true);
+  if (!arrows.length) return after;
+  const joins = (bond: MoleculeBond, other: MoleculeBond) =>
+    (bond.fromAtomId === other.fromAtomId && bond.toAtomId === other.toAtomId) ||
+    (bond.fromAtomId === other.toAtomId && bond.toAtomId === other.fromAtomId);
+  const kept = new Set<T>();
+  for (const old of arrows) {
+    const same = after.find(bond => bond.id === old.id && joins(bond, old)) ?? after.find(bond => joins(bond, old));
+    if (same && isDativeBond(same) && same.display?.dativeArrow !== true) kept.add(same);
+  }
+  if (!kept.size) return after;
+  return after.map(bond => kept.has(bond) ? { ...bond, display: { ...bond.display, dativeArrow: true } } : bond);
+}
+
+/**
  * A hydrogen bond (order "hydrogen") is drawn and kept, but is no chemical bond at all: every
  * chemical answer is the answer for the same atoms with the bond erased.
  */

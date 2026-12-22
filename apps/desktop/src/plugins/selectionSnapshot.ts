@@ -1,5 +1,5 @@
 import {
-  chemicalBonds, isDativeBond, isEngineDocument, molfileWritableBonds, moleculeToMolfileV2000,
+  chemicalBonds, isDativeBond, isEngineDocument, molfileWritableBonds, moleculeToMolfileV2000, storedSourceWithoutHydrogenBonds,
   type ChemDraftDocument, type MoleculeAtom, type MoleculeBond, type MoleculeObject
 } from "@chemdraft/chem-core";
 import { expandNativeMoleculeLabelGroups, nativeSingleHeavyElementLabelValence } from "@chemdraft/document-workflow-core";
@@ -153,7 +153,9 @@ export function pluginFacingStructure(
       // rather than dropping the molecule from the selection.
     }
   }
-  return { structureFormat: molecule.structureFormat, structure: molecule.structure, connectionPoints: [] };
+  // A stored molfile may still hold hydrogen bond records (type 10), which no plugin reads.
+  const { structureFormat, structure } = storedSourceWithoutHydrogenBonds(molecule);
+  return { structureFormat, structure, connectionPoints: [] };
 }
 
 /**

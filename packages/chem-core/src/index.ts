@@ -317,8 +317,9 @@ export {
 } from "./elements";
 export { isDativeBond, molfileWritableBonds, moleculeToMolfileV2000, moleculeToMolfileV3000, UnknownBondOrderError, type MolfileWriteOptions, type MolfileWriteResult } from "./molfile";
 
-export { bridgeBondIndices, chemicalBonds, chemicalMolecule, isHydrogenBond, type ChemicalBond } from "./bondGraph";
+export { bridgeBondIndices, chemicalBonds, chemicalMolecule, isHydrogenBond, keepDativeArrows, type ChemicalBond } from "./bondGraph";
 export { bondToFileForm, documentToFileForm, objectToFileForm } from "./bondFileForm";
+export { molfileWithoutHydrogenBonds, storedSourceHasHydrogenBonds, storedSourceWithoutHydrogenBonds } from "./hydrogenBondRecords";
 export {
   bondKeepsDashedSecondLine,
   bondKeepsDashedSingle,
