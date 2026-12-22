@@ -13,7 +13,7 @@
  * document; it is transient until the user releases (Phase 5) or presses Esc.
  */
 
-import { createEmptyDocument, type MoleculeObject, type ViewMatrix } from "@chemdraft/chem-core";
+import { createEmptyDocument, isDativeBond, type MoleculeObject, type ViewMatrix } from "@chemdraft/chem-core";
 import { planPageSvgRender, type PageSvgElementFragment } from "@chemdraft/layout-engine";
 import { projectedDoubleBondSides } from "./projectedDoubleBondSides";
 import {
@@ -37,7 +37,9 @@ export function spinJoinedBondFragments(
     ...molecule,
     rotation: 0,
     atoms: molecule.atoms.map((atom, index) => ({ ...atom, x: projection.atoms[index].sx, y: projection.atoms[index].sy })),
-    bonds: molecule.bonds.map((bond, index) => ({ ...bond, display: { ...bond.display, bondStyle: undefined, depthWeight: weights[index] } }))
+    // A coordination bond keeps its style for the plan: planned as covalent it would cost its atom a hydrogen, and
+    // that atom's bonds would be cut for "N" where the label drawn is "NH". Its stroke is made plain below.
+    bonds: molecule.bonds.map((bond, index) => ({ ...bond, display: { ...bond.display, bondStyle: isDativeBond(bond) ? "dashed" : undefined, depthWeight: weights[index] } }))
   };
   projected.bonds = projectedDoubleBondSides(projected, molecule);
   const page = { ...createEmptyDocument().pages[0], objects: [projected] };
@@ -46,7 +48,10 @@ export function spinJoinedBondFragments(
     if (fragment.attrs["data-bond-layer-id"]) {
       layers.push({ ...fragment, children: fragment.children.filter((child) =>
         child.kind === "element" && !String(child.attrs.class ?? "").includes("hit-target") &&
-        !String(child.attrs.class ?? "").includes("hover")) });
+        !String(child.attrs.class ?? "").includes("hover")).map((child) =>
+        child.kind === "element" && child.attrs["data-bond-style"] === "dashed" ? { ...child, attrs: { ...child.attrs,
+          class: String(child.attrs.class).replace(" native-bond-style-dashed", ""), "data-bond-style": undefined, "stroke-dasharray": undefined
+        } } : child) });
     } else fragment.children.forEach((child) => { if (child.kind === "element") visit(child); });
   };
   planPageSvgRender(page).fragments.forEach((fragment) => { if (fragment.kind === "element") visit(fragment); });
