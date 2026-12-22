@@ -153,11 +153,11 @@ function deps(overrides: Partial<UpdateFlowDeps> = {}, order: string[] = []): Up
     flushSession: vi.fn(async () => {
       order.push("flush");
     }),
-    lockForRestart: vi.fn(() => {
-      order.push("lock");
+    flushSessionForRestart: vi.fn(async () => {
+      order.push("flush for restart");
     }),
-    unlockAfterFailedRestart: vi.fn(async () => {
-      order.push("unlock");
+    unmarkSession: vi.fn(async () => {
+      order.push("unmark");
     }),
     showDocumentWindow: vi.fn(async () => {
       order.push("show-window");
@@ -214,7 +214,7 @@ describe("runUpdateFlow", () => {
     warn.mockRestore();
   });
 
-  it("downloads, then locks editing, saves the document and installs — in that order", async () => {
+  it("downloads, then saves the document, then installs — in that order", async () => {
     const order: string[] = [];
     const update = fakeUpdate();
     update.download = vi.fn(async (onEvent) => {
@@ -227,7 +227,7 @@ describe("runUpdateFlow", () => {
     });
     const flow = deps({ check: vi.fn(async () => update) }, order);
     expect(await runUpdateFlow("manual", flow)).toBe("installing");
-    expect(order).toEqual(["download", "lock", "flush", "install"]);
+    expect(order).toEqual(["download", "flush for restart", "install"]);
     expect(flow.setStatus).toHaveBeenCalledWith("Downloading ChemDraft 0.3.6: 50% (0.0 of 0.0 MB)");
   });
 
@@ -235,7 +235,7 @@ describe("runUpdateFlow", () => {
     const update = fakeUpdate();
     const flow = deps({
       check: vi.fn(async () => update),
-      flushSession: vi.fn(() => Promise.reject(new Error("disk full")))
+      flushSessionForRestart: vi.fn(() => Promise.reject(new Error("disk full")))
     });
     expect(await runUpdateFlow("manual", flow)).toBe("install-failed");
     expect(update.install).not.toHaveBeenCalled();
@@ -275,7 +275,7 @@ describe("runUpdateFlow", () => {
       order
     );
     expect(await runUpdateFlow("manual", flow)).toBe("install-failed");
-    expect(order).toEqual(["lock", "flush", "unlock", "show-window", "message", "close"]);
+    expect(order).toEqual(["flush for restart", "unmark", "show-window", "message", "close"]);
     expect(flow.message).toHaveBeenCalledWith(
       `ChemDraft 0.3.6 could not be installed: ${cancelled}`,
       expect.objectContaining({ kind: "error" })
@@ -449,26 +449,25 @@ describe("a signature without the feed's version", () => {
   });
 });
 
-describe("the edit lock when ChemDraft keeps running", () => {
-  /** A flow whose steps are recorded in `order`; `fail` names the ones that fail, a save by its number. */
-  function recordedFlow(...fail: Array<"download" | "lock" | "save 1" | "save 2" | "install" | "restart" | "unlock">) {
+describe("the session when ChemDraft keeps running", () => {
+  /** A flow whose steps are recorded in `order`; `fail` names the ones that fail. */
+  function recordedFlow(...fail: Array<"download" | "flush" | "flush for restart" | "install" | "restart" | "unmark">) {
     const order: string[] = [];
-    let saves = 0;
-    const step = (name: typeof fail[number]) => {
+    const step = (name: typeof fail[number]) => async () => {
       order.push(name);
       if (fail.includes(name)) throw new Error(`${name} failed`);
     };
     const update = fakeUpdate({
-      download: vi.fn(async () => step("download")),
-      install: vi.fn(async () => step("install")),
+      download: vi.fn(step("download")),
+      install: vi.fn(step("install")),
       close: vi.fn(async () => undefined)
     });
     const flow = deps({
       check: vi.fn(async () => update),
-      lockForRestart: vi.fn(() => step("lock")),
-      flushSession: vi.fn(async () => step(`save ${(saves += 1) as 1 | 2}`)),
-      restart: vi.fn(async () => step("restart")),
-      unlockAfterFailedRestart: vi.fn(async () => step("unlock")),
+      flushSession: vi.fn(step("flush")),
+      flushSessionForRestart: vi.fn(step("flush for restart")),
+      restart: vi.fn(step("restart")),
+      unmarkSession: vi.fn(step("unmark")),
       message: vi.fn(async () => {
         order.push("message");
       })
@@ -477,49 +476,46 @@ describe("the edit lock when ChemDraft keeps running", () => {
   }
 
   it.each([
-    ["the save fails", "save 1", ["download", "lock", "save 1", "unlock", "show-window", "message"], "save 1 failed"],
-    ["the install fails or its administrator prompt is refused", "install",
-      ["download", "lock", "save 1", "install", "unlock", "show-window", "message"], "install failed"],
-    ["a quit already holds the window", "lock", ["download", "lock", "unlock", "show-window", "message"], "lock failed"]
-  ] as const)("on Windows, unlocks before reporting when %s", async (_case, failing, expected, text) => {
+    ["the save fails", "flush for restart", ["flush for restart"]],
+    ["the install fails or its administrator prompt is refused", "install", ["flush for restart", "install"]]
+  ] as const)("on Windows, replaces the marked session before reporting when %s", async (_case, failing, steps) => {
     const { flow, order } = recordedFlow(failing);
     expect(await runUpdateFlow("manual", flow)).toBe("install-failed");
-    expect(order).toEqual(expected);
-    expect(flow.message).toHaveBeenCalledWith(`ChemDraft 0.3.6 could not be installed: ${text}`, expect.objectContaining({ kind: "error" }));
+    expect(order).toEqual(["download", ...steps, "unmark", "show-window", "message"]);
+    expect(flow.message).toHaveBeenCalledWith(`ChemDraft 0.3.6 could not be installed: ${failing} failed`, expect.objectContaining({ kind: "error" }));
   });
 
   it.each([
-    ["the last save fails", "save 2", ["lock", "save 2", "unlock", "message"], "your document couldn't be saved (save 2 failed)"],
-    ["the restart fails", "restart", ["lock", "save 2", "restart", "unlock", "message"], "ChemDraft couldn't restart itself (restart failed)"],
-    ["a quit already holds the window", "lock", ["lock", "unlock", "message"], "your document couldn't be saved (lock failed)"]
-  ] as const)("on Linux, unlocks before reporting when %s", async (_case, failing, expected, text) => {
+    ["the last save fails", "flush for restart", ["flush for restart"], "your document couldn't be saved (flush for restart failed)"],
+    ["the restart fails", "restart", ["flush for restart", "restart"], "ChemDraft couldn't restart itself (restart failed)"]
+  ] as const)("on Linux, replaces the marked session before reporting when %s", async (_case, failing, steps, text) => {
     const { flow, order } = recordedFlow(failing);
     expect(await runUpdateFlow("manual", flow, LINUX)).toBe("installed");
-    expect(order).toEqual(["download", "save 1", "install", ...expected]);
+    expect(order).toEqual(["download", "flush", "install", ...steps, "unmark", "message"]);
     expect(flow.message).toHaveBeenCalledWith(expect.stringContaining(text), expect.objectContaining({ kind: "error" }));
   });
 
-  it("never locks for a download that fails, nor on Linux for an install that fails", async () => {
-    for (const [target, failing] of [[undefined, "download"], [LINUX, "download"], [LINUX, "save 1"], [LINUX, "install"]] as const) {
+  it("asks for no marked session before the last save", async () => {
+    for (const [target, failing] of [[undefined, "download"], [LINUX, "download"], [LINUX, "flush"], [LINUX, "install"]] as const) {
       const { flow } = recordedFlow(failing);
       expect(await runUpdateFlow("manual", flow, target)).toBe("install-failed");
-      expect(flow.lockForRestart, `${target?.platform ?? "windows"}: ${failing}`).not.toHaveBeenCalled();
+      expect(flow.flushSessionForRestart, `${target?.platform ?? "windows"}: ${failing}`).not.toHaveBeenCalled();
     }
   });
 
-  it("keeps the lock when the installer or the restart takes over", async () => {
+  it("keeps the marked session when the installer or the restart takes over", async () => {
     for (const target of [undefined, LINUX]) {
       const { flow } = recordedFlow();
       expect(await runUpdateFlow("manual", flow, target)).toBe(target ? "restarting" : "installing");
-      expect(flow.lockForRestart).toHaveBeenCalledTimes(1);
-      expect(flow.unlockAfterFailedRestart).not.toHaveBeenCalled();
+      expect(flow.flushSessionForRestart).toHaveBeenCalledTimes(1);
+      expect(flow.unmarkSession).not.toHaveBeenCalled();
     }
   });
 
-  it("still reports the failure when unlocking fails too", async () => {
+  it("still reports the failure when the session cannot be written again", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     for (const [target, failing] of [[undefined, "install"], [LINUX, "restart"]] as const) {
-      const { flow } = recordedFlow(failing, "unlock");
+      const { flow } = recordedFlow(failing, "unmark");
       expect(await runUpdateFlow("manual", flow, target)).toBe(target ? "installed" : "install-failed");
       expect(flow.message).toHaveBeenCalledWith(expect.stringContaining(`${failing} failed`), expect.objectContaining({ kind: "error" }));
     }
@@ -586,7 +582,7 @@ describe("runUpdateFlow on Linux", () => {
     expect(updatePromptText(update)).toContain("closes, and reopens when the update finishes");
   });
 
-  it("downloads, saves, installs, locks editing, saves again, then restarts", async () => {
+  it("downloads, saves, installs, saves again, then restarts", async () => {
     const order: string[] = [];
     const update = fakeUpdate({
       download: vi.fn(async () => {
@@ -601,8 +597,7 @@ describe("runUpdateFlow on Linux", () => {
     });
     const flow = deps({ check: vi.fn(async () => update) }, order);
     expect(await runUpdateFlow("manual", flow, LINUX)).toBe("restarting");
-    // Editing stays possible through the install and its password prompt: the lock is for the last save.
-    expect(order).toEqual(["download", "flush", "install", "close", "lock", "flush", "restart"]);
+    expect(order).toEqual(["download", "flush", "install", "close", "flush for restart", "restart"]);
     expect(flow.message).not.toHaveBeenCalled();
   });
 
@@ -613,13 +608,9 @@ describe("runUpdateFlow on Linux", () => {
   });
 
   it("does not restart when the session could not be saved after the install", async () => {
-    let flushes = 0;
     const flow = deps({
       check: vi.fn(async () => fakeUpdate()),
-      flushSession: vi.fn(async () => {
-        flushes += 1;
-        if (flushes === 2) throw new Error("disk full");
-      })
+      flushSessionForRestart: vi.fn(() => Promise.reject(new Error("disk full")))
     });
     expect(await runUpdateFlow("manual", flow, LINUX)).toBe("installed");
     expect(flow.restart).not.toHaveBeenCalled();

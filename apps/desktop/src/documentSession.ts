@@ -68,7 +68,8 @@ export interface DocumentSessionEnvelope {
   unrestoredTabs?: unknown[];
   /**
    * Outer envelope only: written for the restart an app update makes, so the next launch reopens every
-   * tab even with "Start with a fresh document" on. No other write has it, so it lasts one launch.
+   * tab even with "Start with a fresh document" on. Only a session written while that restart is under
+   * way has it, so it lasts one launch.
    */
   updateRestart?: true;
   /** Once edited or saved, an Untitled can never be replaced by Open. */
@@ -168,6 +169,17 @@ export function buildDocumentTabsSession(
   // Not enumerable: a spread copy (the parsed session) is an ordinary envelope again.
   Object.defineProperty(session, "toJSON", { value: documentTabsSessionFile });
   return session;
+}
+
+/**
+ * The work a session stores, to compare with a later one: every tab's drawing, file, unsaved state and
+ * reports, the tab order, the active tab and the kept drawings. Not the view position or a time stamp:
+ * including an open draft stamps the document's `updatedAt` anew each time a session is built.
+ */
+export function documentSessionWork({ tabs = [], activeTabIndex, unrestoredTabs }: DocumentSessionEnvelope): string {
+  const contents = tabs.map(tab => tab.contents.replace(/"updatedAt":"[^"]*"/, '"updatedAt":""'));
+  const rest = tabs.map(({ contents: _contents, payloadHash: _hash, savedAt: _savedAt, view: _view, ...tab }) => tab);
+  return [JSON.stringify([activeTabIndex, unrestoredTabs, rest]), ...contents].join("\n");
 }
 
 /** What the session keeps of one document: its contents and the hash of its native JSON. */

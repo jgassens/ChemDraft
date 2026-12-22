@@ -1,21 +1,24 @@
 // @vitest-environment jsdom
 // The app update's restart, through the real update flow (appUpdates.ts) and the real main window: the
-// session it writes comes back in full whatever "Start with a fresh document" says, no edit lands after
-// that write, and a failed install or restart gives the window back. Only the native edges are faked: the
-// updater, the relaunch, and the session file, which is kept as the JSON text it is on disk.
+// session it writes comes back in full whatever "Start with a fresh document" says, holds what was open
+// when the installer or the restart took over, and editing goes on throughout, also after a failure. Only
+// the native edges are faked: the updater, the relaunch, the dialog window, and the session file, which is
+// kept as the JSON text it is on disk.
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { deserializeDocument, type ChemDraftDocument, type TableObject } from "@chemdraft/chem-core";
 import { openChemDraftPayload } from "@chemdraft/cdx-compat";
 import { planTableLayout } from "@chemdraft/layout-engine";
-import { createNativeSavePayload, createPhase4Document, insertNativeTemplateMolecule, insertNativeTextObject, selectDocumentObjects } from "./documentWorkflow";
+import { createNativeSavePayload, createPhase4Document, insertNativeTemplateMolecule, insertNativeTextObject } from "./documentWorkflow";
+import type { DialogCloseReason, DialogMessage } from "./dialogs/dialogProtocol";
+import type { DialogDelivery } from "./dialogs/dialogTransport";
 import { buildDocumentSessionEnvelope, buildDocumentTabsSession, createDocumentSessionSource, DOCUMENT_SESSION_SAVE_DEBOUNCE_MS,
   type DocumentSessionEnvelope } from "./documentSession";
 import { setNativePromptProvider, type NativePromptOptions } from "./nativePrompt";
 import type { AvailableUpdate, UpdateFlowDeps } from "./appUpdates";
 import type { QuitFlushPhase } from "./window-manager";
-import { mountSessionHost, sessionDriver, type SessionHost } from "./testSupport/sessionDrivers";
+import { mountSessionHost, sessionDriver, type SessionDesktopDialogs, type SessionHost } from "./testSupport/sessionDrivers";
 import { deferred } from "./testSupport/deferred";
 
 type Platform = "windows" | "linux";
@@ -26,6 +29,7 @@ const native = vi.hoisted(() => ({
   /** `document-session.json`. */
   sessionFile: undefined as string | undefined,
   saveSession: vi.fn<(value: unknown, options?: { strict?: boolean }) => Promise<void>>(),
+  sessionWrites: Promise.resolve(),
   download: vi.fn<() => Promise<void>>(),
   install: vi.fn<() => Promise<void>>(),
   restart: vi.fn<() => Promise<void>>(),
@@ -61,7 +65,12 @@ vi.mock("./window-manager", async original => ({
   ...await original<typeof import("./window-manager")>(),
   isDesktopRuntime: () => true,
   loadDocumentSession: async () => native.sessionFile === undefined ? undefined : JSON.parse(native.sessionFile) as unknown,
-  saveDocumentSession: native.saveSession,
+  // One write at a time, in order, as the real one.
+  saveDocumentSession: (value: unknown, options?: { strict?: boolean }) => {
+    const write = native.sessionWrites.then(() => native.saveSession(value, options));
+    native.sessionWrites = write.catch(() => undefined);
+    return write;
+  },
   loadToolsetLayoutState: async () => undefined,
   listToolsetWindowStates: async () => [],
   setToolbarsMenu: async () => {},
@@ -92,6 +101,24 @@ vi.mock("@tauri-apps/plugin-fs", async original => ({
   ...await original<typeof import("@tauri-apps/plugin-fs")>(), writeTextFile: async () => {}
 }));
 
+const dialogs = vi.hoisted(() => ({
+  snapshot: undefined as DialogMessage | undefined,
+  listener: undefined as ((delivery: DialogDelivery) => void) | undefined,
+  publish: vi.fn<(hostId: string, message: DialogMessage) => Promise<void>>(),
+  close: vi.fn<(hostId: string, reason: DialogCloseReason) => Promise<void>>()
+}));
+vi.mock("./dialogs/dialogTransport", () => ({ nativeDialogTransport: {
+  subscribe: async (handler: (delivery: DialogDelivery) => void) => {
+    dialogs.listener = handler; return () => { dialogs.listener = undefined; };
+  },
+  open: async (snapshot: DialogMessage) => { dialogs.snapshot = snapshot; return { hostId: "opaque", windowLabel: "page-size" }; },
+  publish: dialogs.publish, close: dialogs.close
+} }));
+const DESKTOP: SessionDesktopDialogs = {
+  snapshot: () => dialogs.snapshot, listener: () => dialogs.listener, windowLabel: () => dialogs.snapshot && "page-size",
+  publish: dialogs.publish, close: dialogs.close
+};
+
 const writeSessionFile = async (value: unknown) => { native.sessionFile = JSON.stringify(value); };
 const sessionOnDisk = () => JSON.parse(native.sessionFile!) as DocumentSessionEnvelope;
 const sessionDocuments = () => sessionOnDisk().tabs!.map(tab => openChemDraftPayload(tab.contents).document!);
@@ -110,7 +137,8 @@ const recordError = (event: ErrorEvent) => { errors.push(event.error ?? event.me
 /** Starts ChemDraft: what is on disk now is what the launch reads. */
 async function launch(document = createPhase4Document("Untitled"), tool = "tool.select"): Promise<SessionHost> {
   if (host) await host.dispose();
-  host = await mountSessionHost({ document, platform: native.platform, tool });
+  dialogs.snapshot = undefined;
+  host = await mountSessionHost({ document, platform: native.platform, tool, desktop: DESKTOP });
   await settle();
   return host;
 }
@@ -182,6 +210,9 @@ beforeEach(() => {
   native.freshStart = false;
   native.sessionFile = undefined;
   native.saveSession.mockReset().mockImplementation(writeSessionFile);
+  native.sessionWrites = Promise.resolve();
+  dialogs.publish.mockReset().mockResolvedValue(undefined);
+  dialogs.close.mockReset().mockImplementation(async () => { dialogs.snapshot = undefined; });
   native.cancelQuit.mockReset().mockResolvedValue("cancelled");
   for (const step of [native.download, native.install, native.restart]) step.mockReset().mockResolvedValue(undefined);
   native.pendingOpen.length = 0;
@@ -214,19 +245,40 @@ describe.each<[Platform, string]>([["windows", "Win32"], ["linux", "Linux x86_64
     native.platform = platform;
     vi.spyOn(window.navigator, "platform", "get").mockReturnValue(navigatorPlatform);
   });
-  /** The step after which editing is locked, and during which it still goes on: the download on Windows,
-   *  the install with its password prompt on Linux. */
+  /** The step the last save follows: the download on Windows, the install with its password prompt on Linux. */
   const openStep = platform === "windows" ? native.download : native.install;
   /** The step that ends this process when it succeeds. */
   const lastStep = platform === "windows" ? native.install : native.restart;
   const failure = platform === "windows" ? "The operation was canceled by the user. (os error 1223)" : "not allowed";
-  /** Holds `openStep` and `lastStep`, so a test can edit before the lock, under it, and after a failure. */
+  /** Holds `openStep`, the write the last save begins with, and `lastStep`, so a test can edit during each. */
   function heldSteps() {
-    const open = deferred<void>(), last = deferred<void>();
+    const open = deferred<void>(), write = deferred<Error | void>(), last = deferred<void>();
     openStep.mockReturnValueOnce(open.promise);
     lastStep.mockReturnValueOnce(last.promise.then(() => { throw new Error(failure); }));
     return {
-      lock: async () => { open.resolve(); await settle(); },
+      /** Begins the last save. Its first write reads the session now, as the native call does, and stays pending. */
+      save: async () => {
+        native.saveSession.mockClear();
+        native.saveSession.mockImplementationOnce(async value => {
+          const contents = JSON.stringify(value);
+          const error = await write.promise;
+          if (error) throw error;
+          native.sessionFile = contents;
+        });
+        open.resolve();
+        await settle();
+        expect(native.saveSession, "the last save's first write is under way").toHaveBeenCalledOnce();
+        expect(lastStep, "nothing restarts before the save is done").not.toHaveBeenCalled();
+      },
+      /** Ends that write and returns the session on disk when the installer or the restart takes over. */
+      takeOver: async () => {
+        write.resolve();
+        await settle();
+        expect(lastStep).toHaveBeenCalledOnce();
+        expect(sessionOnDisk().updateRestart).toBe(true);
+        return sessionOnDisk();
+      },
+      endWrite: async (error?: Error) => { write.resolve(error); await settle(); },
       fail: async () => { last.resolve(); await settle(); }
     };
   }
@@ -324,8 +376,8 @@ describe.each<[Platform, string]>([["windows", "Win32"], ["linux", "Linux x86_64
     });
   });
 
-  describe("no edit after the last write", () => {
-    it.each(["text box", "atom label", "table cell"] as const)("saves the %s being typed, and accepts nothing after", async kind => {
+  describe("what the session holds when the installer or the restart takes over", () => {
+    it.each(["text box", "atom label", "table cell"] as const)("holds the %s typed while the write is pending", async kind => {
       const steps = heldSteps();
       await launch(drawings[kind]());
       await host!.command("document.save");
@@ -333,55 +385,93 @@ describe.each<[Platform, string]>([["windows", "Win32"], ["linux", "Linux x86_64
       expect(host!.dirty()).toBe(false);
       await installUpdate();
       expect(prompts).toHaveLength(1);
-      // Editing goes on while the update downloads (and, on Linux, installs).
       await openEditor(kind);
       const open = editor()!;
       await type("N");
-      const write = deferred<void>();
-      native.saveSession.mockClear();
-      native.saveSession.mockImplementationOnce(async value => { await write.promise; await writeSessionFile(value); });
-      await steps.lock();
-      expect(native.saveSession, "the last write is under way").toHaveBeenCalledOnce();
-      const last = native.saveSession.mock.lastCall![0] as DocumentSessionEnvelope;
-      expect(last.updateRestart).toBe(true);
-      expect(last.tabs![0].dirty).toBe(true);
-
-      const before = host!.document();
-      expect(editor(), "the editor stays open").toBe(open);
-      expect(open.readOnly).toBe(true);
+      await steps.save();
       await type("O");
-      expect(open.value).toBe("N");
-      for (const command of ["edit.undo", "edit.selectAll", "edit.delete", "document.new"]) await host!.command(command);
-      const object = before.pages[0].objects[0];
-      await host!.pointer(host!.objectElement(object.id), "pointerdown", { x: object.x + 5, y: object.y + 5 }, 9);
-      await host!.pointer(host!.page(), "pointermove", { x: object.x + 90, y: object.y + 90 }, 9);
-      await host!.pointer(host!.page(), "pointerup", { x: object.x + 90, y: object.y + 90 }, 9);
-      expect(host!.document()).toEqual(before);
-      expect(tabs()).toHaveLength(1);
-      await autosave();
-      expect(native.saveSession, "no other write follows it").toHaveBeenCalledOnce();
-      expect(lastStep, "nothing restarts before the write is done").not.toHaveBeenCalled();
-      write.resolve();
-      await settle();
-      expect(lastStep).toHaveBeenCalledOnce();
-      expect(draftText(kind, sessionDocuments()[0])).toBe("N");
-      expect(errors).toEqual([]);
+      expect(open.value).toBe("O");
+      const stored = await steps.takeOver();
+      expect(stored.tabs![0]).toMatchObject({ path: "/tmp/update-restart.chemdraft", dirty: true });
+      expect(draftText(kind, sessionDocuments()[0])).toBe("O");
+      expect(native.saveSession, "one more write, then nothing had changed").toHaveBeenCalledTimes(2);
 
-      // The restart did not happen: the same editor takes typing again, and autosave keeps it.
+      // Typing goes on in the same editor, and autosave with it, while the restart is under way and after it fails.
+      expect(editor()).toBe(open);
+      await type("P");
+      await autosave();
+      expect(draftText(kind, sessionDocuments()[0])).toBe("P");
+      expect(sessionOnDisk().updateRestart, "an autosave behind the last save keeps the mark").toBe(true);
       await steps.fail();
       expect(editor()).toBe(open);
       expect(open.readOnly).toBe(false);
-      await type("O");
-      expect(open.value).toBe("O");
+      await type("S");
       await autosave();
-      expect(draftText(kind, sessionDocuments()[0])).toBe("O");
+      expect(draftText(kind, sessionDocuments()[0])).toBe("S");
       await host!.key("Escape");
       expect(editor()).toBeNull();
       await expectUsable();
       expect(errors).toEqual([]);
     });
 
-    it("ends a held drag on the drawing the session keeps, and its late release changes nothing", async () => {
+    it("holds the new file and the saved state of a Save As that finishes during the write", async () => {
+      const steps = heldSteps();
+      await launch(drawings["text box"]());
+      await openEditor("text box");
+      await type("Edited");
+      await host!.key("Escape");
+      await installUpdate();
+      await steps.save();
+      expect((native.saveSession.mock.lastCall![0] as DocumentSessionEnvelope).tabs![0].dirty).toBe(true);
+      await host!.command("document.saveAs");
+      await settle();
+      expect(host!.dirty()).toBe(false);
+      const stored = await steps.takeOver();
+      expect(stored.tabs![0]).toMatchObject({ path: "/tmp/update-restart.chemdraft", displayName: "update-restart.chemdraft", dirty: false });
+      expect(texts(sessionDocuments()[0])).toEqual(["Edited"]);
+      await steps.fail();
+      await expectUsable();
+    });
+
+    it("holds a page size applied to a background tab during the write", async () => {
+      const steps = heldSteps();
+      await launch(drawings["text box"]());
+      const tabId = host!.activeTabId();
+      await host!.command("page.setSizeCustom");
+      await host!.dialogs().send(tabId, "ready", {});
+      await host!.command("document.new");
+      await installUpdate();
+      await steps.save();
+      const request = await host!.dialogs().send(tabId, "action", { action: "apply", width: 200, height: 300, unit: "mm" });
+      await host!.dialogs().drain(() => host!.dialogs().results(request).length > 1);
+      expect(host!.dialogs().results(request)).toEqual([{ status: "accepted" }, { status: "applied" }]);
+      const stored = await steps.takeOver();
+      expect(stored.activeTabIndex).toBe(1);
+      expect(stored.tabs![0].dirty).toBe(true);
+      expect(sessionDocuments()[0].pages[0].layout).toMatchObject({ presetId: "custom", sourceWidth: 200, sourceHeight: 300, sourceUnit: "mm" });
+      await steps.fail();
+      await expectUsable();
+    });
+
+    it("holds a file that opens during the write, and the tab in front", async () => {
+      const steps = heldSteps();
+      await launch(drawings["text box"]());
+      await installUpdate();
+      await steps.save();
+      const file = insertNativeTextObject(createPhase4Document("Arrived"), { x: 100, y: 100 }, "Arrived");
+      native.pendingOpen.push({ path: "/tmp/arrived.chemdraft", displayName: "arrived.chemdraft", contents: createNativeSavePayload(file).contents });
+      await act(async () => { native.openDocuments!(); });
+      await settle();
+      expect(tabs()).toHaveLength(2);
+      const stored = await steps.takeOver();
+      expect(stored.activeTabIndex).toBe(1);
+      expect(stored.tabs!.map(tab => tab.path)).toEqual([undefined, "/tmp/arrived.chemdraft"]);
+      expect(texts(sessionDocuments()[1])).toEqual(["Arrived"]);
+      await steps.fail();
+      await expectUsable();
+    });
+
+    it("holds a drag that ends during the write", async () => {
       const steps = heldSteps();
       const driver = sessionDriver("rotate-molecule");
       await launch(driver.document());
@@ -389,60 +479,79 @@ describe.each<[Platform, string]>([["windows", "Win32"], ["linux", "Linux x86_64
       await driver.prepare?.(host!);
       const start = host!.document();
       const gesture = await driver.begin(host!);
-      expect(host!.document().pages).not.toEqual(start.pages);
-      await steps.lock();
-      expect(host!.document().pages).toEqual(start.pages);
-      expect(sessionDocuments()[0].pages).toEqual(openChemDraftPayload(createNativeSavePayload(start).contents).document!.pages);
+      await steps.save();
       await gesture.release();
-      const press = await sessionDriver("object-drag-molecule").begin(host!);
-      await press.release();
-      expect(host!.document().pages).toEqual(start.pages);
-      await steps.fail();
-      expect(host!.document().pages).toEqual(start.pages);
+      driver.checkRelease(host!, start, gesture);
+      await steps.takeOver();
+      expect(sessionDocuments()[0].pages).toEqual(openChemDraftPayload(createNativeSavePayload(host!.document()).contents).document!.pages);
       expect(errors).toEqual([]);
-      // The next drag is an ordinary one.
-      const next = await driver.begin(host!);
-      await next.release();
-      driver.checkRelease(host!, start, next);
-      expect(host!.canUndo()).toBe(true);
-      await autosave();
-      expect(sessionOnDisk().tabs![0].dirty).toBe(true);
     });
 
-    it("ends a held table column drag at the lock, and its late release changes nothing", async () => {
+    it("holds the drawing as it is now when an autosave wrote another one behind the pending write", async () => {
       const steps = heldSteps();
-      const drawing = drawings["table cell"]();
-      await launch(selectDocumentObjects(drawing, drawing.pages[0].id, [drawing.pages[0].objects[0].id]));
+      await launch(drawings["text box"]());
       await installUpdate();
-      const start = host!.document();
-      const edge = () => host!.container.querySelector<HTMLElement>("[data-table-column-resizer]")!;
-      const left = edge().style.left;
-      await host!.pointer(edge(), "pointerdown", { x: 200, y: 100 }, 7);
-      await host!.pointerToOwner("pointermove", { x: 240, y: 100 }, 7);
-      await host!.flushFrames();
-      expect(edge().style.left).not.toBe(left);
-      await steps.lock();
-      expect(edge().style.left).toBe(left);
-      await host!.pointerToOwner("pointerup", { x: 240, y: 100 }, 7);
-      expect(errors).toEqual([]);
-      await steps.fail();
-      expect(host!.document()).toEqual(start);
-      await expectUsable();
+      await steps.save();
+      await host!.command("document.new");
+      await autosave();
+      await host!.command("document.closeTab");
+      await settle();
+      expect(tabs()).toHaveLength(1);
+      const stored = await steps.takeOver();
+      expect(stored.tabs).toHaveLength(1);
+      expect(texts(sessionDocuments()[0])).toEqual(["Conditions"]);
+    });
+
+    it("writes once when nothing changes, and scrolling or zooming is no change", async () => {
+      const steps = heldSteps();
+      await launch(drawings["text box"]());
+      await installUpdate();
+      await steps.save();
+      const scale = () => (host!.snapshot().viewport as { scale: number }).scale;
+      const before = scale();
+      await host!.command("view.zoomIn");
+      expect(scale()).not.toBe(before);
+      await steps.takeOver();
+      expect(native.saveSession).toHaveBeenCalledOnce();
+    });
+
+    it("goes on after five writes when every one meets a new edit", async () => {
+      const steps = heldSteps();
+      await launch(drawings["text box"]());
+      await installUpdate();
+      await openEditor("text box");
+      await steps.save();
+      let edits = 0;
+      native.saveSession.mockImplementation(async value => {
+        await writeSessionFile(value);
+        edits += 1;
+        await type(`Edit ${edits}`);
+      });
+      await type("Edit 0");
+      await steps.takeOver();
+      expect(native.saveSession).toHaveBeenCalledTimes(5);
+      expect(texts(sessionDocuments()[0])).toEqual(["Edit 3"]);
     });
   });
 
   describe("ChemDraft keeps running", () => {
-    it("gives the window back when the last write fails", async () => {
+    it.each(["first", "second"])("stops, and edits on, when the %s write of the last save fails", async which => {
       const steps = heldSteps();
       await launch(drawings["text box"]());
       await installUpdate();
       await openEditor("text box");
       await type("Kept");
-      native.saveSession.mockRejectedValueOnce(new Error("disk full"));
-      await steps.lock();
+      await steps.save();
+      if (which === "first") await steps.endWrite(new Error("disk full"));
+      else {
+        native.saveSession.mockRejectedValueOnce(new Error("disk full"));
+        await type("Kept, while saving");
+        await steps.endWrite();
+      }
       expect(lastStep).not.toHaveBeenCalled();
       expect(prompts.at(-1)!.message).toContain("disk full");
-      expect(editor()!.readOnly).toBe(false);
+      expect(sessionOnDisk()).not.toHaveProperty("updateRestart");
+      expect(texts(sessionDocuments()[0])).toEqual([which === "first" ? "Kept" : "Kept, while saving"]);
       await type("Kept, and more");
       await host!.key("Escape");
       expect(texts(host!.document())).toEqual(["Kept, and more"]);
@@ -453,94 +562,35 @@ describe.each<[Platform, string]>([["windows", "Win32"], ["linux", "Linux x86_64
       const steps = heldSteps();
       await launch(drawings["text box"]());
       await installUpdate();
-      await steps.lock();
-      expect(sessionOnDisk().updateRestart).toBe(true);
+      await steps.save();
+      await steps.takeOver();
+      await openEditor("text box");
+      await type("Typed since");
       let whenReported: DocumentSessionEnvelope | undefined;
       answer = () => { whenReported = sessionOnDisk(); return undefined; };
       await steps.fail();
       expect(prompts.at(-1)!.message).toContain(failure);
       expect(whenReported!.tabs).toHaveLength(1);
       expect(whenReported).not.toHaveProperty("updateRestart");
+      expect(texts(sessionDocuments()[0])).toEqual(["Typed since"]);
       await expectUsable();
     });
 
-    it("cancels a quit asked for under the lock, and quits as usual after the failure", async () => {
+    it("asks about unsaved work as usual when a quit comes during the update", async () => {
       const steps = heldSteps();
       await launch(drawings["text box"]());
       await installUpdate();
       await openEditor("text box");
       await type("Unsaved");
-      await steps.lock();
+      await steps.save();
+      await steps.takeOver();
       await act(async () => { await native.promptQuit!(1); });
-      expect(native.cancelQuit, "the native side is answered, or it would quit by itself").toHaveBeenCalledExactlyOnceWith(1);
-      expect(native.quit).not.toHaveBeenCalled();
-      expect(prompts.map(prompt => prompt.title)).toEqual(["ChemDraft Update"]);
-      await type("Too late");
-      expect(editor()!.value, "still locked").toBe("Unsaved");
-      await host!.command("document.new");
-      expect(tabs(), "still locked").toHaveLength(1);
-      await steps.fail();
-      await type("Unsaved, edited");
-      await act(async () => { await native.promptQuit!(2); });
       await settle();
       expect(prompts.at(-1)!.title).toBe("Save changes before quitting?");
-      expect(native.quit).not.toHaveBeenCalled();
-      await act(async () => { await native.quitFlush!("committed", 3); });
-      expect(native.quit).toHaveBeenCalledExactlyOnceWith(3);
-      expect(texts(sessionDocuments()[0])).toEqual(["Unsaved, edited"]);
-      expect(sessionOnDisk()).not.toHaveProperty("updateRestart");
-    });
-
-    it("stays locked for a quit that commits meanwhile", async () => {
-      const steps = heldSteps();
-      await launch(drawings["text box"]());
-      await installUpdate();
-      await openEditor("text box");
-      await type("Unsaved");
-      await steps.lock();
-      await act(async () => { await native.quitFlush!("committed", 4); });
-      expect(native.quit).toHaveBeenCalledExactlyOnceWith(4);
-      await steps.fail();
-      expect(editor()!.readOnly).toBe(true);
-      await type("Too late");
-      expect(texts(sessionDocuments()[0])).toEqual(["Unsaved"]);
-      expect(sessionOnDisk()).not.toHaveProperty("updateRestart");
-    });
-
-    it("does not restart under a quit that is waiting for its answer", async () => {
-      const steps = heldSteps();
-      await launch(drawings["text box"]());
-      await installUpdate();
-      await openEditor("text box");
-      await type("Unsaved");
-      const choice = deferred<string>();
-      answer = prompt => prompt.title === "Save changes before quitting?" ? choice.promise : undefined;
-      await act(async () => { await native.promptQuit!(1); });
-      await settle();
-      await steps.lock();
-      expect(lastStep).not.toHaveBeenCalled();
-      expect(prompts.at(-1)!.message).toContain("already being asked to quit");
-      choice.resolve("cancel");
-      await settle();
       expect(native.cancelQuit).toHaveBeenCalledExactlyOnceWith(1);
-      await autosave();
-      await expectUsable();
-    });
-
-    it("opens a file that arrived under the lock once the window is back", async () => {
-      const steps = heldSteps();
-      await launch(drawings["text box"]());
-      await installUpdate();
-      await steps.lock();
-      const file = insertNativeTextObject(createPhase4Document("Arrived"), { x: 100, y: 100 }, "Arrived");
-      native.pendingOpen.push({ path: "/tmp/arrived.chemdraft", displayName: "arrived.chemdraft", contents: createNativeSavePayload(file).contents });
-      await act(async () => { native.openDocuments!(); });
-      await settle();
-      expect(tabs()).toHaveLength(1);
+      expect(native.quit).not.toHaveBeenCalled();
       await steps.fail();
-      await settle();
-      expect(tabs()).toHaveLength(2);
-      expect(texts(host!.document())).toEqual(["Arrived"]);
+      await expectUsable();
     });
   });
 });

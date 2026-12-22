@@ -10,10 +10,10 @@ import { nativePrompt } from "./nativePrompt";
  * the part that matters most — saving the open document before the installer takes over, because on
  * Windows `install()` ends the process with `exit(0)` and never reaches the normal quit flush.
  *
- * The write the restart relies on is made under the quit's own lock (`lockForRestart`), so no edit can
- * land after it: on Windows the write just before `install()`, on Linux the one just before the
- * restart. Editing stays possible through the download and Linux's install with its password prompt.
- * Whenever ChemDraft then keeps running, `unlockAfterFailedRestart` gives the window back.
+ * Editing is never locked. The save the restart relies on (`flushSessionForRestart`: on Windows the one
+ * just before `install()`, on Linux the one just before the restart) writes again until nothing changed
+ * while it wrote, and the installer or the restart follows it at once. Whenever ChemDraft then keeps
+ * running, `unmarkSession` replaces that session with an ordinary one.
  *
  * When the installer never starts (the all-users installer's UAC prompt cancelled, os error 1223),
  * `install()` rejects and ChemDraft keeps running. Native code keeps the window up in that case
@@ -27,8 +27,8 @@ import { nativePrompt } from "./nativePrompt";
  * run (`cargo run`, a copied binary, an RPM) is refused by the native `check` itself, before the
  * updater is built or the network touched, with `LINUX_UNSUPPORTED_UPDATE_MESSAGE`; this flow shows
  * that text as information on a manual check, stays quiet on the launch check, and never downloads.
- * The Linux install returns instead of ending the process, so this flow then locks editing, saves the
- * session again and restarts ChemDraft (`relaunch_app`). Native code words every Linux failure, so those messages
+ * The Linux install returns instead of ending the process, so this flow then saves the session again
+ * and restarts ChemDraft (`relaunch_app`). Native code words every Linux failure, so those messages
  * are shown as they come.
  *
  * Every updater signature carries the version it was released as, and `requireSignedVersion` is on
@@ -197,15 +197,14 @@ export interface UpdateFlowDeps {
   confirm(text: string, options: { title: string; okLabel: string }): Promise<boolean>;
   message(text: string, options: { title: string; kind: "info" | "error" }): Promise<void>;
   setStatus(text: string): void;
-  /** Write the document session to disk now. Rejects if it could not be saved. Under the restart lock
-   *  the session is marked, so the next launch reopens all of it whatever the startup setting says. */
+  /** Write the document session to disk now. Rejects if it could not be saved. */
   flushSession(): Promise<void>;
-  /** Capture open drafts and freeze editing, as a committed quit does, for the write that the restart
-   *  relies on. Throws, locking nothing, while a quit is asking or under way. */
-  lockForRestart(): void;
-  /** ChemDraft keeps running after all: editing works again, and the marked session is replaced by an
-   *  ordinary one. Does nothing when the lock was never taken. */
-  unlockAfterFailedRestart(): Promise<void>;
+  /** The save the restart relies on: written until it holds what is open now, and marked, so the next
+   *  launch reopens all of it whatever the startup setting says. Rejects if it could not be saved. */
+  flushSessionForRestart(): Promise<void>;
+  /** ChemDraft keeps running after all: the marked session is replaced by an ordinary one. Does nothing
+   *  when none was asked for. */
+  unmarkSession(): Promise<void>;
   /** Show and focus the document window if it is hidden. Called after a failed install, before the
    *  error is reported; a rejection is logged and never stops the report. */
   showDocumentWindow(): Promise<void>;
@@ -228,10 +227,10 @@ export type UpdateFlowOutcome =
 
 const DIALOG_TITLE = "ChemDraft Update";
 
-/** Gives the window back before a failure is reported; its own failure never stops the report. */
-async function unlockEditing(deps: UpdateFlowDeps): Promise<void> {
-  await deps.unlockAfterFailedRestart().catch((error: unknown) => {
-    console.warn("Could not unlock the document window after the failed update:", error);
+/** Runs before a failure is reported; its own failure never stops the report. */
+async function unmarkSession(deps: UpdateFlowDeps): Promise<void> {
+  await deps.unmarkSession().catch((error: unknown) => {
+    console.warn("Could not save the session again after the failed update:", error);
   });
 }
 
@@ -329,20 +328,17 @@ export async function runUpdateFlow(
       }
     });
     // The installer ends this process. Anything not on disk now is gone, so a failed save stops the
-    // update rather than risking the document, and on Windows, where nothing is saved after this,
-    // editing is locked first. Linux saves again before its restart (finishLinuxInstall).
+    // update rather than risking the document. Linux saves again before its restart (finishLinuxInstall).
     step = "save";
     deps.setStatus(`Saving your document before installing ChemDraft ${update.version}…`);
-    if (!linux) deps.lockForRestart();
-    await deps.flushSession();
+    await (linux ? deps.flushSession() : deps.flushSessionForRestart());
     step = "install";
     deps.setStatus(`Installing ChemDraft ${update.version}…`);
     await update.install();
   } catch (error) {
     // The installer did not take over, so this process carries on: make sure its window is there to
-    // carry on in, and can be edited, before saying why (a native hook used to hide every window
-    // before the launch).
-    await unlockEditing(deps);
+    // carry on in before saying why (a native hook used to hide every window before the launch).
+    await unmarkSession(deps);
     await deps.showDocumentWindow().catch((showError: unknown) => {
       console.warn("Could not show the document window after the failed update:", showError);
     });
@@ -361,18 +357,17 @@ export async function runUpdateFlow(
   return finishLinuxInstall(update, deps);
 }
 
-/** Linux: the install returned with the new version on disk. Lock editing, save the session again
- *  (edits made while the password prompt was up), then restart into the new version. Neither failure
- *  undoes the install; editing is unlocked and the user is told how to finish. */
+/** Linux: the install returned with the new version on disk. Save the session again (edits made while
+ *  the password prompt was up), then restart into the new version. Neither failure undoes the
+ *  install; the user is told how to finish. */
 async function finishLinuxInstall(update: AvailableUpdate, deps: UpdateFlowDeps): Promise<UpdateFlowOutcome> {
   const version = update.version;
   await update.close().catch(() => undefined);
   try {
     deps.setStatus(`Saving your document before restarting into ChemDraft ${version}…`);
-    deps.lockForRestart();
-    await deps.flushSession();
+    await deps.flushSessionForRestart();
   } catch (error) {
-    await unlockEditing(deps);
+    await unmarkSession(deps);
     deps.setStatus(`ChemDraft ${version} is installed; restart ChemDraft to use it`);
     await deps.message(
       `ChemDraft ${version} is installed, but your document couldn't be saved (${errorText(error)}), so ChemDraft didn't restart. Save your work, then quit and reopen ChemDraft.`,
@@ -385,7 +380,7 @@ async function finishLinuxInstall(update: AvailableUpdate, deps: UpdateFlowDeps)
     await deps.restart();
     return "restarting";
   } catch (error) {
-    await unlockEditing(deps);
+    await unmarkSession(deps);
     deps.setStatus(`ChemDraft ${version} is installed; restart ChemDraft to use it`);
     await deps.message(
       `ChemDraft ${version} is installed, but ChemDraft couldn't restart itself (${errorText(error)}). Quit and reopen ChemDraft to use it.`,
@@ -477,10 +472,10 @@ export async function currentUpdateBuildInfo(isDesktop: boolean, platform: strin
 }
 
 /** The real dependencies: the updater plugin, the dialog plugin, the window this flow runs in (the
- *  document window), the app's own status, session and edit lock, and its relaunch (the same `relaunch_app` the
+ *  document window), the app's own status/session, and its relaunch (the same `relaunch_app` the
  *  image-permission restart uses; the caller has saved the session first). */
 export function tauriUpdateFlowDeps(
-  app: Pick<UpdateFlowDeps, "setStatus" | "flushSession" | "lockForRestart" | "unlockAfterFailedRestart">
+  app: Pick<UpdateFlowDeps, "setStatus" | "flushSession" | "flushSessionForRestart" | "unmarkSession">
 ): UpdateFlowDeps {
   return {
     ...app,

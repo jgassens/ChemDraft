@@ -250,6 +250,7 @@ import {
   createDocumentSessionSource,
   documentIsBlank,
   documentSessionRestoreCandidates,
+  documentSessionWork,
   parseDocumentSessionEnvelope,
   restoredDocumentFileState,
   restoredSavePathNotice,
@@ -258,7 +259,8 @@ import {
   strictSessionFlushRefusal,
   unrestoredTabContents,
   unrestoredTabDisplayName,
-  unrestoredTabsNotice
+  unrestoredTabsNotice,
+  type DocumentSessionEnvelope
 } from "./documentSession";
 import { createPersistentPluginStorage } from "./plugins/pluginStorage";
 import {
@@ -2432,9 +2434,10 @@ export function MainWindow({
   const committedQuitDraftRef = useRef<{ tabId: string; document: ChemDraftDocument; dirty: boolean;
     warning?: OpenWarning } | undefined>(undefined);
   const [quitCommitted, setQuitCommitted] = useState(false);
-  /** The quit lock is held for an app update's restart, not for a quit: `quitCommittedRef` stays false, and a
-   *  restart that fails gives the window back (`unlockUpdateRestart`). */
-  const updateRestartLockRef = useRef(false);
+  /** An app update is about to restart ChemDraft: every session written now, an autosave too, carries the mark. */
+  const updateRestartRef = useRef(false);
+  /** Counts session writes, so the update's last save sees one that came after its own. */
+  const sessionWriteCountRef = useRef(0);
   const pendingQuitAfterCloseRef = useRef(false);
   const [quitAfterCloseReady, setQuitAfterCloseReady] = useState(0);
   const [keptDrawingsPrompt, setKeptDrawingsPrompt] = useState<"notice">();
@@ -3089,10 +3092,8 @@ export function MainWindow({
     }
     return gestures;
   }, [interactionSessions, pointerStillCaptured]);
-  /** Whether a pointer other than `pointerId` holds a canvas gesture now: another pointer's press and a hover preview are refused.
-   *  The lock of an app update's restart refuses them all alike, so no press meets the frozen document. */
+  /** Whether a pointer other than `pointerId` holds a canvas gesture now: another pointer's press and a hover preview are refused. */
   const pointerGestureHeld = useCallback((pointerId?: number): boolean => {
-    if (updateRestartLockRef.current) return true;
     const column = tableColumnHoldRef.current;
     if (column && column.pointerId !== pointerId && column.captured()) return true;
     return pointerGestures().some(gesture => gesture.pointerId !== pointerId && gesture.captured);
@@ -12113,7 +12114,7 @@ export function MainWindow({
   useEffect(() => {
     if (closeTabPrompt || quitInteractionRef.current || keptDrawingsPrompt || !documentSessionHydratedRef.current) return;
     for (const resume of pendingDocumentOpensRef.current.splice(0)) resume();
-  }, [closeTabPrompt, keptDrawingsPrompt, quitPromptOpen, quitCommitted]);
+  }, [closeTabPrompt, keptDrawingsPrompt, quitPromptOpen]);
 
   const acceptPageFitRecommendation = useCallback(() => {
     if (!pageFitPrompt) {
@@ -12702,7 +12703,9 @@ export function MainWindow({
     setStatus(AUTOSAVE_SKIPPED_TABLE_DRAFT_STATUS);
   }, []);
 
-  const writeDocumentSessionNow = useCallback(async (options?: { strict?: boolean }) => {
+  const writeDocumentSessionNow = useCallback(async (options?: {
+    strict?: boolean; save?: (session: DocumentSessionEnvelope, options: { strict?: boolean }) => Promise<void>;
+  }) => {
     const committedDraft = committedQuitDraftRef.current;
     if (!documentSessionHydratedRef.current || !documentSessionSaveEnabledRef.current) {
       snapshotDocumentTab(false);
@@ -12745,8 +12748,9 @@ export function MainWindow({
         const tabDocument = draft?.document ?? (tab.id === activeDocumentTabIdRef.current ? flushed : snapshot.history.present);
         const showing = tab.id === activeDocumentTabIdRef.current;
         // The dirty rule, against the document this envelope stores while a preview is held: the flush base.
-        const written = showing && !draft && interactionSessions.flushBaseDocument() !== undefined
-          ? savedDocumentsRef.current.get(tab.id) : undefined;
+        // For the update's restart also while the file is clean: text typed in an open atom label sets no unsaved flag.
+        const written = showing && !draft && (interactionSessions.flushBaseDocument() !== undefined
+          || (updateRestartRef.current && !snapshot.file.dirty)) ? savedDocumentsRef.current.get(tab.id) : undefined;
         const file = draft ? { ...snapshot.file, dirty: draft.dirty }
           : written ? { ...snapshot.file, dirty: written !== flushed && !assistantDocumentContentUnchanged(written, flushed) }
           : snapshot.file;
@@ -12773,8 +12777,9 @@ export function MainWindow({
       const envelope = buildDocumentTabsSession(tabs,
         documentTabsRef.current.findIndex((tab) => tab.id === activeDocumentTabIdRef.current));
       if (unrestoredSessionTabsRef.current.length) envelope.unrestoredTabs = unrestoredSessionTabsRef.current;
-      if (updateRestartLockRef.current) envelope.updateRestart = true;
-      await saveDocumentSession(envelope, { strict: options?.strict });
+      if (updateRestartRef.current) envelope.updateRestart = true;
+      sessionWriteCountRef.current += 1;
+      await (options?.save ?? saveDocumentSession)(envelope, { strict: options?.strict });
       skippedSessionRestoreRef.current = false;
     } catch (error) {
       if (options?.strict) {
@@ -12791,20 +12796,14 @@ export function MainWindow({
       return undefined;
     }
     const handle = window.setTimeout(() => {
-      if (!quitCommittedRef.current && !updateRestartLockRef.current) void writeDocumentSessionNow();
+      if (!quitCommittedRef.current) void writeDocumentSessionNow();
     }, DOCUMENT_SESSION_SAVE_DEBOUNCE_MS);
     return () => window.clearTimeout(handle);
   }, [document, fileState, documentTabs, activeDocumentTabId, viewport, openWarningsReport, saveWarningsReport, sessionStartupCompleted, writeDocumentSessionNow]);
 
 
-  // Also the lock of an app update's last session write (`forUpdate`), which is no quit and can be undone.
-  const lockCommittedQuit = useCallback((forUpdate = false) => {
+  const lockCommittedQuit = useCallback(() => {
     if (quitCommittedRef.current) return;
-    if (updateRestartLockRef.current) {
-      // Already frozen on the snapshot the update captured; a quit that commits now keeps it.
-      if (!forUpdate) quitCommittedRef.current = true;
-      return;
-    }
     // Capture private drafts before the UI lock or dialog disposal can change editor focus.
     const tabId = activeDocumentTabIdRef.current;
     const current = interactionSessions.quitUnsavedBaselineDocument() ?? documentRef.current;
@@ -12825,8 +12824,7 @@ export function MainWindow({
       ? baseline !== document && !assistantDocumentContentUnchanged(baseline, document)
       : fileStateRef.current.dirty || (current !== document && !assistantDocumentContentUnchanged(current, document));
     committedQuitDraftRef.current = { tabId, document, dirty, warning };
-    if (forUpdate) updateRestartLockRef.current = true;
-    else quitCommittedRef.current = true;
+    quitCommittedRef.current = true;
     quitInteractionRef.current = true;
     quitMutationFrozenRef.current = true;
     clearScheduledTextEditorFocus();
@@ -12873,43 +12871,18 @@ export function MainWindow({
     };
   }, [lockCommittedQuit, writeQuitSession]);
 
-  const releaseQuitGuards = useCallback(() => {
-    quitInteractionRef.current = false;
-    quitMutationFrozenRef.current = false;
-  }, []);
-
   const cancelQuitRequest = useCallback(async (requestId: number) => {
     const reply = await cancelQuit(requestId);
     if (reply === "committed") lockCommittedQuit();
     const outcome = quitCommittedRef.current ? "committed" : reply;
     if (quitRequestRef.current !== requestId || outcome === "superseded") return outcome;
-    if (outcome === "cancelled" && !updateRestartLockRef.current) releaseQuitGuards();
+    if (outcome === "cancelled") {
+      quitInteractionRef.current = false;
+      quitMutationFrozenRef.current = false;
+    }
     setQuitPromptOpen(current => current === requestId ? undefined : current);
     return outcome;
-  }, [lockCommittedQuit, releaseQuitGuards]);
-
-  // The app update's use of the quit lock (appUpdates.ts): lock, write the marked session, restart.
-  const lockForUpdateRestart = useCallback(() => {
-    if (quitInteractionRef.current) throw new Error("ChemDraft is already being asked to quit");
-    // As before a prompted quit: a held gesture or an open preview ends here, on the drawing the session
-    // keeps, so its late release changes nothing, now or after a failed restart. Open drafts stay open.
-    tableColumnHoldRef.current?.cancel();
-    if (interactionSessions.flushBaseDocument() || pointerGestures().length) tabSessionCancellerRef.current();
-    lockCommittedQuit(true);
-  }, [interactionSessions, lockCommittedQuit, pointerGestures]);
-
-  // ChemDraft did not restart: release the guards as a cancelled quit does, with the snapshot and the
-  // read-only editors, unless a quit committed meanwhile. The session is written again without the mark.
-  const unlockUpdateRestart = useCallback(async () => {
-    if (!updateRestartLockRef.current) return;
-    updateRestartLockRef.current = false;
-    if (!quitCommittedRef.current) {
-      committedQuitDraftRef.current = undefined;
-      releaseQuitGuards();
-      flushSync(() => setQuitCommitted(false));
-    }
-    await writeDocumentSessionNow();
-  }, [releaseQuitGuards, writeDocumentSessionNow]);
+  }, [lockCommittedQuit]);
 
   useEffect(() => {
     if (!isDesktopRuntime()) return;
@@ -12921,14 +12894,6 @@ export function MainWindow({
         if (disposed || quitCommittedRef.current ||
             (quitRequestRef.current !== undefined && requestId <= quitRequestRef.current)) return;
         quitRequestRef.current = requestId;
-        if (updateRestartLockRef.current) {
-          // The restart is about to close this window with its work saved. Without an answer the native
-          // side would quit by itself, even after a restart that failed.
-          await cancelQuitRequest(requestId).catch((error: unknown) => {
-            setStatus("Could not cancel quit: " + String(error));
-          });
-          return;
-        }
         setQuitPromptOpen(undefined);
         quitMutationFrozenRef.current = false;
         quitPromptBusyRef.current = false;
@@ -12986,6 +12951,35 @@ export function MainWindow({
     });
   }, [closeTabPrompt, quitAfterCloseReady]);
 
+  // The app update's last save (appUpdates.ts). Editing and autosave go on meanwhile, so the session is written
+  // until it holds what is open now, five times at most.
+  const writeUpdateRestartSession = useCallback(async () => {
+    updateRestartRef.current = true;
+    const last: { work?: string; count: number } = { count: 0 };
+    for (let writes = 0; writes < 5; writes += 1) {
+      const previousCount = last.count;
+      await writeDocumentSessionNow({ strict: true, save: async (session, options) => {
+        // Read before the write: the envelope shares the live list of kept drawings.
+        const work = documentSessionWork(session);
+        const count = sessionWriteCountRef.current;
+        // An autosave since the last write may hold other work, even when the drawing is back as it was.
+        if (work === last.work && count === last.count + 1) return;
+        await saveDocumentSession(session, options);
+        last.work = work;
+        last.count = count;
+      } });
+      // Accepted limit: an edit in the last instant before the process ends is not saved.
+      if (last.count === previousCount) return;
+    }
+  }, [writeDocumentSessionNow]);
+
+  // ChemDraft did not restart: the marked session, if one was written, is replaced by an ordinary one.
+  const unmarkUpdateRestartSession = useCallback(async () => {
+    if (!updateRestartRef.current) return;
+    updateRestartRef.current = false;
+    await writeDocumentSessionNow();
+  }, [writeDocumentSessionNow]);
+
   // Windows and Linux app updates (appUpdates.ts). One flow at a time: a menu click during the launch
   // check, or a double click, must not raise a second prompt or start a second download.
   const appUpdateFlowRunningRef = useRef(false);
@@ -13008,8 +13002,8 @@ export function MainWindow({
         tauriUpdateFlowDeps({
           setStatus,
           flushSession: () => writeDocumentSessionNow({ strict: true }),
-          lockForRestart: lockForUpdateRestart,
-          unlockAfterFailedRestart: unlockUpdateRestart
+          flushSessionForRestart: writeUpdateRestartSession,
+          unmarkSession: unmarkUpdateRestartSession
         })
       );
       if (outcome !== "check-failed" && outcome !== "skipped" && outcome !== "unsupported") {
@@ -13018,7 +13012,7 @@ export function MainWindow({
     } finally {
       appUpdateFlowRunningRef.current = false;
     }
-  }, [lockForUpdateRestart, unlockUpdateRestart, writeDocumentSessionNow]);
+  }, [unmarkUpdateRestartSession, writeDocumentSessionNow, writeUpdateRestartSession]);
   const runAppUpdateCheckRef = useRef(runAppUpdateCheck);
   runAppUpdateCheckRef.current = runAppUpdateCheck;
 
@@ -17454,8 +17448,7 @@ export function MainWindow({
       event.preventDefault();
       event.stopPropagation();
       ignoredCanvasPointerIdsRef.current.add(pointerId);
-      // Under the update's lock the status already says what ChemDraft is doing.
-      if (!updateRestartLockRef.current) setStatus(HELD_GESTURE_EDIT_STATUS);
+      setStatus(HELD_GESTURE_EDIT_STATUS);
       return false;
     }
     return true;

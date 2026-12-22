@@ -1,3 +1,4 @@
+import { createEmptyDocument } from "@chemdraft/chem-core";
 import { createViewportState } from "@chemdraft/viewport-engine";
 import { describe, expect, it } from "vitest";
 import {
@@ -6,7 +7,9 @@ import {
   buildDocumentSessionEnvelope,
   buildDocumentTabsSession,
   documentIsBlank,
+  createDocumentSessionSource,
   documentSessionRestoreCandidates,
+  documentSessionWork,
   parseDocumentSessionEnvelope,
   restoredDocumentFileState,
   restoredSavePathNotice,
@@ -230,6 +233,30 @@ describe("multi-document session extension", () => {
     const unreadable = { ...blank, version: 99 };
     expect(parseDocumentSessionEnvelope({ ...onDisk(marked), tabs: [unreadable], activeTabIndex: 0 }))
       .toEqual({ version: 1, tabs: [], activeTabIndex: 0, unrestoredTabs: [unreadable], updateRestart: true });
+  });
+
+  it("compares the work two sessions store, without the view position and the time stamps", () => {
+    const stamped = (title: string, second: number) => {
+      const now = new Date(Date.UTC(2026, 0, 1, 0, 0, second));
+      const document = { ...createEmptyDocument({ title, now: new Date(0) }), updatedAt: now.toISOString() };
+      return buildDocumentSessionEnvelope(createDocumentSessionSource(document), { path: "/a.chemdraft", dirty: true }, "a.chemdraft", false, now);
+    };
+    const view = { viewport: createViewportState(), scrollLeft: 1, scrollTop: 2 };
+    const written = documentSessionWork(buildDocumentTabsSession([stamped("A", 1), blank], 0));
+    const marked = buildDocumentTabsSession([{ ...stamped("A", 2), view }, blank], 0);
+    marked.updateRestart = true;
+    expect(marked.tabs![0].contents).not.toBe(stamped("A", 1).contents);
+    expect(documentSessionWork(marked)).toBe(written);
+    const changed: Array<[string, DocumentSessionEnvelope]> = [
+      ["contents", buildDocumentTabsSession([stamped("B", 1), blank], 0)],
+      ["path", buildDocumentTabsSession([{ ...stamped("A", 1), path: "/b.chemdraft" }, blank], 0)],
+      ["unsaved state", buildDocumentTabsSession([{ ...stamped("A", 1), dirty: false }, blank], 0)],
+      ["tabs", buildDocumentTabsSession([stamped("A", 1)], 0)],
+      ["order", buildDocumentTabsSession([blank, stamped("A", 1)], 0)],
+      ["active tab", buildDocumentTabsSession([stamped("A", 1), blank], 1)],
+      ["kept drawings", Object.assign(buildDocumentTabsSession([stamped("A", 1), blank], 0), { unrestoredTabs: [{ kept: 1 }] })]
+    ];
+    for (const [what, session] of changed) expect(documentSessionWork(session), what).not.toBe(written);
   });
 
   it("defaults malformed cosmetic metadata and clamps scale and negative scroll without losing tabs", () => {
