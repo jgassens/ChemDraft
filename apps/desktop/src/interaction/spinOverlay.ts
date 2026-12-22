@@ -14,7 +14,7 @@
  */
 
 import { createEmptyDocument, type MoleculeObject, type ViewMatrix } from "@chemdraft/chem-core";
-import { planPageSvgRender, type PageSvgElementFragment } from "@chemdraft/layout-engine";
+import { planMoleculeAtomLabels, planPageSvgRender, type PageSvgElementFragment } from "@chemdraft/layout-engine";
 import { projectedDoubleBondSides } from "./projectedDoubleBondSides";
 import {
   projectPoint,
@@ -40,6 +40,9 @@ export function spinJoinedBondFragments(
     bonds: molecule.bonds.map((bond, index) => ({ ...bond, display: { ...bond.display, bondStyle: undefined, depthWeight: weights[index] } }))
   };
   projected.bonds = projectedDoubleBondSides(projected, molecule);
+  // The bonds are drawn plain but cut for the labels of the real ones: read as plain, a coordination bond would
+  // cost its atom a hydrogen, and that atom's bonds would be cut for "N" where the label drawn is "NH".
+  const atomLabelPlans = new Map([[molecule.id, planMoleculeAtomLabels({ ...projected, bonds: molecule.bonds })]]);
   const page = { ...createEmptyDocument().pages[0], objects: [projected] };
   const layers: PageSvgElementFragment[] = [];
   const visit = (fragment: PageSvgElementFragment) => {
@@ -49,7 +52,7 @@ export function spinJoinedBondFragments(
         !String(child.attrs.class ?? "").includes("hover")) });
     } else fragment.children.forEach((child) => { if (child.kind === "element") visit(child); });
   };
-  planPageSvgRender(page).fragments.forEach((fragment) => { if (fragment.kind === "element") visit(fragment); });
+  planPageSvgRender(page, { atomLabelPlans }).fragments.forEach((fragment) => { if (fragment.kind === "element") visit(fragment); });
   const depths = new Map(molecule.bonds.map((bond, index) => [bond.id, weights[index] ?? 0.5]));
   return layers.sort((a, b) => (depths.get(String(a.attrs["data-bond-layer-id"])) ?? 0.5) -
     (depths.get(String(b.attrs["data-bond-layer-id"])) ?? 0.5));

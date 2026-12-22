@@ -142,6 +142,21 @@ describe("preset colour and handwriting regression coverage", () => {
     expect(ink.y).toBeCloseTo((0.35 - 0.665) * plan.fontSizePx, 8);
   });
 
+  it("cuts bonds for the label plans it is given, and keeps no trace of them in the molecule's own plan", () => {
+    const molecule = presetRenderingMolecule({});
+    molecule.atoms[1]!.element = "O";
+    const page = pageWithObjects([molecule]);
+    const own = planPageSvgRender(page).fragments;
+    const lines = (fragments: readonly PageSvgElementFragment[]) => fragments.flatMap(elementFragments)
+      .filter(f => f.tag === "line" && String(f.attrs.class).includes("native-bond-line")).map(f => f.attrs);
+    const given = (plans: ReturnType<typeof planMoleculeAtomLabels>) =>
+      planPageSvgRender(page, { atomLabelPlans: new Map([[molecule.id, plans]]) }).fragments;
+    expect(given(planMoleculeAtomLabels(molecule))).toEqual(own);
+    // With no label to end at, a bond runs on to its atom.
+    expect(lines(given([]))).not.toEqual(lines(own));
+    expect(planPageSvgRender(page).fragments).toEqual(own);
+  });
+
   it("recolours an existing Sketch's mixed hash, ordinary and wedge ink without changing seeded geometry", () => {
     let molecule = presetRenderingMolecule(stylePresetToObjectStyle(SketchStylePreset));
     molecule.style.bondColors = {};
