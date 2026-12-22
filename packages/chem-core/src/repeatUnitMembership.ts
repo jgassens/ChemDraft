@@ -1,5 +1,6 @@
 import { CdxmlBracketAtomSnapshotSchema, type BracketObject, type DocumentObject, type MoleculeObject, type MoleculeAtom, type MoleculeBond, type Point } from "./schemas";
 import { bracketPairUsage } from "./bracketSemantics";
+import { chemicalBonds, isHydrogenBond } from "./bondGraph";
 import { rotatePointAboutCenter } from "./pointRotation";
 
 export type RepeatUnitMembershipOptions = {
@@ -25,9 +26,9 @@ export type RepeatUnitAtomMembership = {
   reason?: string;
 };
 
-/** The crossing bonds of a drawn SRU have one member atom and one nonmember atom. */
+/** The crossing bonds of a drawn SRU have one member atom and one nonmember atom; a hydrogen bond never crosses. */
 export function isRepeatUnitBoundaryBond(bond: MoleculeBond, atomIds: ReadonlySet<string>): boolean {
-  return atomIds.has(bond.fromAtomId) !== atomIds.has(bond.toAtomId);
+  return !isHydrogenBond(bond) && atomIds.has(bond.fromAtomId) !== atomIds.has(bond.toAtomId);
 }
 
 /** Resolve atoms once for UI counts, interchange, analysis and search. Imported source ids are
@@ -89,7 +90,7 @@ export function resolveRepeatUnitAtomMembership(
           const id = pending.pop()!;
           if (atomIds.has(id)) continue;
           atomIds.add(id);
-          for (const bond of molecule.bonds) if (!boundary.has(bond.id)) {
+          for (const bond of molecule.bonds) if (!boundary.has(bond.id) && !isHydrogenBond(bond)) {
             if (bond.fromAtomId === id && !atomIds.has(bond.toAtomId)) pending.push(bond.toAtomId);
             if (bond.toAtomId === id && !atomIds.has(bond.fromAtomId)) pending.push(bond.fromAtomId);
           }
@@ -481,7 +482,7 @@ function importedIdentityReason(pair: readonly BracketObject[], records: Record<
       if (typeof sourceId !== "string" || atoms.get(atomId)?.cdxmlSourceId !== sourceId) {
         return `${description} cannot prove atom "${atomId}" is the imported original after an edit`;
       }
-      const incident = molecule.bonds.filter(bond => bond.fromAtomId === atomId || bond.toAtomId === atomId);
+      const incident = chemicalBonds(molecule.bonds).filter(bond => bond.fromAtomId === atomId || bond.toAtomId === atomId);
       for (const bond of incident) {
         const original = snapshot.incidentBonds.find(entry => entry.id === bond.id);
         if (!original) {

@@ -10,6 +10,7 @@ import {
   atomImpliedRadicalCount,
   atomicNumberForElementSymbol,
   atomStatedHydrogenCount,
+  chemicalBonds,
   clearChangedAtomHydrogenHints,
   ignoredHydrogenCountAtomKind,
   isDativeBond,
@@ -474,7 +475,8 @@ function storedCacheIs(object: MoleculeObject, reading: LoneHydrogenCache): bool
  * stereo.
  */
 function earlierLoneHydrogenReadings(derived: MoleculeObject): LoneHydrogenCache[] {
-  const { atoms, bonds, chemistry } = derived;
+  const { atoms, chemistry } = derived;
+  const bonds = chemicalBonds(derived.bonds);
   const readings: LoneHydrogenCache[] = [];
   const carriers = atoms.filter((atom) => h2ReadingHydrogenCarrier(atom, bonds));
   const h2 = h2ReadingCache(derived, new Set(carriers.map((atom) => atom.id)));
@@ -604,9 +606,10 @@ function h2ReadingHydrogenCarrier(atom: MoleculeAtom, bonds: readonly MoleculeBo
  *   drawing's, so every other character is today's writer's.
  */
 function h2ReadingCache(derived: MoleculeObject, loneIds: ReadonlySet<string>): LoneHydrogenCache | undefined {
-  const { atoms, bonds } = derived;
+  const { atoms } = derived;
+  const bonds = chemicalBonds(derived.bonds);
   if (loneIds.size === 0) return undefined;
-  const takenIds = new Set([...atoms.map((atom) => atom.id), ...bonds.map((bond) => bond.id)]);
+  const takenIds = new Set([...atoms.map((atom) => atom.id), ...derived.bonds.map((bond) => bond.id)]);
   const partneredAtoms: MoleculeAtom[] = [];
   const partnerBonds: MoleculeBond[] = [];
   for (const atom of atoms) {

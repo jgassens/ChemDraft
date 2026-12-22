@@ -1,4 +1,4 @@
-import { atomIgnoresStatedHydrogenCount, type ChemDraftDocument } from "@chemdraft/chem-core";
+import { atomIgnoresStatedHydrogenCount, chemicalBonds, type ChemDraftDocument } from "@chemdraft/chem-core";
 import { nativeTypedLabelIsAcylium } from "@chemdraft/layout-engine";
 import { hydrogenCountNotCountedText, withNativeDocumentLabelBondSides } from "./atoms";
 
@@ -53,7 +53,7 @@ export function nativeTypedAcReadAsActiniumWarnings(
   return document.pages.flatMap((page) => page.objects.flatMap((object) => {
     if (object.type !== "molecule") return [];
     return object.atoms.filter((atom) => (atom.labelLiteral === true || atom.isotope !== undefined) && atom.labelAsGroup !== true &&
-      !object.bonds.some((bond) => bond.fromAtomId === atom.id || bond.toAtomId === atom.id) &&
+      !chemicalBonds(object.bonds).some((bond) => bond.fromAtomId === atom.id || bond.toAtomId === atom.id) &&
       nativeTypedLabelIsAcylium(atom.element, atom.formalCharge - (atom.markCharge ?? 0)))
       .map((atom) => {
         const marked = (atom.markCharge ?? 0) !== 0;

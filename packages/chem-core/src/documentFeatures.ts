@@ -78,6 +78,18 @@ export const NativeDocumentFeatureVersions: Readonly<Record<string, NativeDocume
   // A double bond with one dashed line. Not ignorable: the 1.2.5 reader keeps it aside and writes it
   // back over a later order change; this reader drops it there (MoleculeBondSchema).
   'value:pages.*.objects.*[type=molecule].bonds.*.display.bondStyle="dashed-second-line"': { introducedIn: "1.2.6", kind: "feature", ignorable: false },
+  // A single bond drawn dashed: chemically single. Not ignorable for the same reason as the style above.
+  'value:pages.*.objects.*[type=molecule].bonds.*.display.bondStyle="dashed-single"': { introducedIn: "1.2.6", kind: "feature", ignorable: false },
+  // A hydrogen bond in memory. The writer never puts this order in a file (bondFileForm.ts).
+  'value:pages.*.objects.*[type=molecule].bonds.*.order="hydrogen"': { introducedIn: "1.2.6", kind: "feature", ignorable: false },
+  // A dative bond drawn as an arrow; ignoring it leaves the same dative bond drawn dashed.
+  "field:pages.*.objects.*[type=molecule].bonds.*.display.dativeArrow": { introducedIn: "1.2.6", kind: "feature", ignorable: true },
+  "value:pages.*.objects.*[type=molecule].bonds.*.display.dativeArrow=true": { introducedIn: "1.2.6", kind: "feature", ignorable: true },
+  // The file form of a hydrogen bond: a dative bond carrying this note. It is chemistry, and the only
+  // chemistry ever declared ignorable, for this note only: without the note the bond reads as dative,
+  // which is what every released version already does with it, and no hydrogen count changes.
+  "field:pages.*.objects.*[type=molecule].bonds.*.display.interaction": { introducedIn: "1.2.6", kind: "feature", ignorable: true },
+  'value:pages.*.objects.*[type=molecule].bonds.*.display.interaction="hydrogen"': { introducedIn: "1.2.6", kind: "feature", ignorable: true },
 
   // #335: scheme steps refer to shared drawables rather than owning duplicate objects.
   "field:pages.*.objects.*[type=reaction].arrowObjectIds": { introducedIn: "1.2.0", kind: "feature", ignorable: false },

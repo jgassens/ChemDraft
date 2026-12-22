@@ -1,6 +1,7 @@
 // Pure reaction-scheme placement shared by the CLI and document tools.
 
 import {
+  chemicalBonds,
   createEmptyDocument,
   DocumentTextStyle,
   moleculeToMolfileV2000,
@@ -151,7 +152,7 @@ function condenseSchemeLabels(molecule: MoleculeObject): MoleculeObject {
   }
   let atoms = molecule.atoms, bonds = molecule.bonds;
   for (const metal of molecule.atoms.filter(a => a.element === "Mg" && a.formalCharge === 0 && !a.hydrogenCount && eligible(a))) {
-    const incident = bonds.filter(b => b.fromAtomId === metal.id || b.toAtomId === metal.id);
+    const incident = chemicalBonds(bonds).filter(b => b.fromAtomId === metal.id || b.toAtomId === metal.id);
     if (incident.length !== 2) continue;
     // Only R–Mg–Br: a second halide or other non-carbon ligand is a salt, not a Grignard.
     const carbonBonds = incident.filter(b => b.order === "single" && b.stereo === undefined && !b.display?.bondStyle &&
@@ -161,7 +162,7 @@ function condenseSchemeLabels(molecule: MoleculeObject): MoleculeObject {
       if (bond.order !== "single" || bond.stereo !== undefined || bond.display?.bondStyle) continue;
       const halide = atoms.find(a => a.id === (bond.fromAtomId === metal.id ? bond.toAtomId : bond.fromAtomId));
       if (!halide || halide.element !== "Br" || halide.formalCharge !== 0 || halide.hydrogenCount || !eligible(halide) ||
-          bonds.filter(b => b.fromAtomId === halide.id || b.toAtomId === halide.id).length !== 1) continue;
+          chemicalBonds(bonds).filter(b => b.fromAtomId === halide.id || b.toAtomId === halide.id).length !== 1) continue;
       atoms = atoms.filter(a => a.id !== halide.id).map(a => a.id === metal.id ? { ...a, element: "MgBr", labelVisible: true } : a);
       bonds = bonds.filter(b => b.id !== bond.id);
       break;

@@ -1,4 +1,4 @@
-import type { MoleculeBond } from "./schemas";
+import type { MoleculeBond, MoleculeObject } from "./schemas";
 
 /**
  * A dashed single bond depicts a dative/coordination interaction (zero covalent valence on either
@@ -8,6 +8,36 @@ import type { MoleculeBond } from "./schemas";
  */
 export function isDativeBond(bond: MoleculeBond): boolean {
   return bond.order === "single" && bond.display?.bondStyle === "dashed";
+}
+
+/**
+ * A hydrogen bond (order "hydrogen") is drawn and kept, but is no chemical bond at all: every
+ * chemical answer is the answer for the same atoms with the bond erased.
+ */
+export function isHydrogenBond(bond: Pick<MoleculeBond, "order">): boolean {
+  return bond.order === "hydrogen";
+}
+
+/** A bond chemistry reads: any order but "hydrogen". */
+export type ChemicalBond<T extends Pick<MoleculeBond, "order"> = MoleculeBond> = T & { order: Exclude<T["order"], "hydrogen"> };
+
+/**
+ * The bonds chemistry reads: all but hydrogen bonds. The same array comes back when there is no
+ * hydrogen bond, so a caller can test identity and pays one scan, no allocation.
+ */
+export function chemicalBonds<T extends Pick<MoleculeBond, "order">>(bonds: T[]): ChemicalBond<T>[];
+export function chemicalBonds<T extends Pick<MoleculeBond, "order">>(bonds: readonly T[]): readonly ChemicalBond<T>[];
+export function chemicalBonds<T extends Pick<MoleculeBond, "order">>(bonds: readonly T[]): readonly T[] {
+  for (let index = 0; index < bonds.length; index += 1) {
+    if (bonds[index]!.order === "hydrogen") return bonds.filter(bond => bond.order !== "hydrogen");
+  }
+  return bonds;
+}
+
+/** The molecule chemistry reads: the same object when it holds no hydrogen bond, else a copy without them. */
+export function chemicalMolecule<T extends Pick<MoleculeObject, "bonds">>(molecule: T): T {
+  const bonds = chemicalBonds(molecule.bonds);
+  return bonds === molecule.bonds ? molecule : { ...molecule, bonds };
 }
 
 /**

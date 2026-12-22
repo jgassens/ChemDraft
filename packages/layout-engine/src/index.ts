@@ -38,6 +38,8 @@ import {
   cdxmlImportedStyleBasePresetId,
   atomImpliedRadicalCount,
   atomStatedHydrogenCount,
+  chemicalBonds,
+  chemicalMolecule,
   drawnLabelBondSide,
   isDativeBond,
   isMetalSymbol,
@@ -2347,13 +2349,14 @@ const maxMoleculeFillCycles = 256;
 
 type MoleculeRingGraph = Pick<MoleculeObject, "atoms" | "bonds">;
 
+// Rings are chemistry: a hydrogen bond never closes one (`chemicalBonds`).
 function moleculeRingAdjacency(object: MoleculeRingGraph): Map<string, MoleculeFillAdjacencyEdge[]> {
   const sortedAtomIds = object.atoms.map((atom) => atom.id).sort();
   const adjacency = new Map<string, MoleculeFillAdjacencyEdge[]>(
     sortedAtomIds.map((atomId) => [atomId, []])
   );
 
-  object.bonds.forEach((bond) => {
+  chemicalBonds(object.bonds).forEach((bond) => {
     const from = adjacency.get(bond.fromAtomId);
     const to = adjacency.get(bond.toAtomId);
     if (!from || !to || from === to) return;
@@ -2364,7 +2367,8 @@ function moleculeRingAdjacency(object: MoleculeRingGraph): Map<string, MoleculeF
   return adjacency;
 }
 
-function moleculeFillRingCycles(object: MoleculeRingGraph): MoleculeFillRingCycle[] {
+function moleculeFillRingCycles(graph: MoleculeRingGraph): MoleculeFillRingCycle[] {
+  const object = chemicalMolecule(graph);
   if (object.atoms.length < 3 || object.bonds.length < 3) {
     return [];
   }
@@ -4120,7 +4124,7 @@ function nativeBondReactionIndicatorIds(object: MoleculeObject): Set<string> {
 
 function nativeAtomDegreeById(bonds: readonly CoreMoleculeBond[]): Map<string, number> {
   const degreeByAtomId = new Map<string, number>();
-  for (const bond of bonds) {
+  for (const bond of chemicalBonds(bonds)) {
     degreeByAtomId.set(bond.fromAtomId, (degreeByAtomId.get(bond.fromAtomId) ?? 0) + 1);
     degreeByAtomId.set(bond.toAtomId, (degreeByAtomId.get(bond.toAtomId) ?? 0) + 1);
   }
@@ -5537,7 +5541,7 @@ function smallestRingsThroughBonds(object: MoleculeRingGraph, bondIds: ReadonlyS
   const contains = (point: LayoutPoint, pointOf: (atomId: string) => LayoutPoint | undefined) =>
     graphs.some(graph => smallestRingPathsContain(graph, point, pointOf));
   const result = { atomIds, contains, graphs };
-  const bonds = object.bonds.filter(bond => bondIds.has(bond.id) && bond.fromAtomId !== bond.toAtomId);
+  const bonds = chemicalBonds(object.bonds).filter(bond => bondIds.has(bond.id) && bond.fromAtomId !== bond.toAtomId);
   if (!bonds.length || object.atoms.length < 3) return result;
   const adjacency = moleculeRingAdjacency(object);
   const bridges = moleculeBridgeBondIds(adjacency);
@@ -7269,7 +7273,7 @@ function electronDotFragments(object: ElectronMarkObject, scaled: boolean): Page
  * cleared from its label, so the dot sits just beyond the label's upper right.
  */
 function impliedRadicalFragments(object: MoleculeObject): PageSvgElementFragment[] {
-  const bonded = new Set(object.bonds.flatMap((bond) => [bond.fromAtomId, bond.toAtomId]));
+  const bonded = new Set(chemicalBonds(object.bonds).flatMap((bond) => [bond.fromAtomId, bond.toAtomId]));
   return object.atoms.flatMap((atom) => {
     if (bonded.has(atom.id) || atomImpliedRadicalCount(atom, []) === 0) return [];
     const unbounded = Number.POSITIVE_INFINITY;

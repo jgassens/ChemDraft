@@ -3,7 +3,7 @@
 // whose stored source structure still carries them (a file saved by an older build, a pasted
 // MOL/RXN block) is reported on open and on every export that drops them.
 
-import type { ChemDraftDocument, MoleculeObject } from "@chemdraft/chem-core";
+import { chemicalBonds, type ChemDraftDocument, type MoleculeObject } from "@chemdraft/chem-core";
 import { normalizeClipboardMolfileText, readV2000CountsLine } from "@chemdraft/clipboard-adapter";
 import type { ExportWarning } from "@chemdraft/export-engine";
 
@@ -321,7 +321,7 @@ export function drawnAtoms(molecule: Partial<Pick<MoleculeObject, "atoms" | "bon
     const list = neighbours.get(atomId);
     if (list) list.push(symbol); else neighbours.set(atomId, [symbol]);
   };
-  for (const bond of molecule.bonds ?? []) {
+  for (const bond of chemicalBonds(molecule.bonds ?? [])) {
     add(bond.fromAtomId, bond.toAtomId);
     add(bond.toAtomId, bond.fromAtomId);
   }

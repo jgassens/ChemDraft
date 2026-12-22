@@ -1,4 +1,4 @@
-import { atomicNumberForElementSymbol, isDativeBond, moleculeToMolfileV2000, rGroupNumberFromLabel, type ChemDraftDocument,
+import { chemicalBonds, atomicNumberForElementSymbol, isDativeBond, moleculeToMolfileV2000, rGroupNumberFromLabel, type ChemDraftDocument,
   type DocumentPage, type MoleculeObject } from "@chemdraft/chem-core";
 import { parseMolfileGraph } from "@chemdraft/clipboard-adapter";
 import { expandNativeMoleculeLabelGroups, nativeSingleHeavyElementLabelValence } from "@chemdraft/document-workflow-core";
@@ -177,7 +177,7 @@ export function prepareHandoffGraph(request: PluginHandoffGraphRequest, document
       charge: atom.formalCharge, radical: atom.markRadicals, isotope: atom.element === "D" ? 2 : atom.element === "T" ? 3 : atom.isotope,
       statedHydrogens };
   });
-  const bonds = expanded.bonds.map(bond => {
+  const bonds = chemicalBonds(expanded.bonds).map(bond => {
     const a = atomIndex.get(bond.fromAtomId), b = atomIndex.get(bond.toAtomId);
     if (a === undefined || b === undefined || a === b) throw fail(`bond "${bond.id}" has missing or identical endpoints.`);
     if (isDativeBond(bond)) throw fail(`coordination bond "${bond.id}" cannot be represented in the handoff graph.`);

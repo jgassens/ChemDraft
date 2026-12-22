@@ -5,6 +5,7 @@
 
 import {
   atomStatedHydrogenCount,
+  chemicalBonds,
   moleculeRadicalCount,
   atomIgnoresStatedHydrogenCount,
   drawnLabelBondSide,
@@ -319,6 +320,7 @@ export function nativeAtomValidationState(
   atoms: readonly MoleculeAtom[] = [atom],
   resolution: NativeBondOrderResolution = nativeBondOrderResolution(atoms, bonds)
 ): NativeAtomValidationState {
+  bonds = chemicalBonds(bonds);
   const diagnostic = nativeAtomDiagnostic(atom, bonds, effectiveFormalCharge, atoms, resolution);
   const state = diagnostic.valid
     ? nativeStatedHydrogenDiagnostic(atom, bonds, effectiveFormalCharge, atoms, resolution) ?? diagnostic
@@ -634,9 +636,9 @@ function nativeAtomDiagnostic(
   };
 }
 
-/** The atom's one bonded neighbour, or undefined when it has none or several. */
+/** The atom's one bonded neighbour, or undefined when it has none or several. A hydrogen bond is no bond here. */
 function nativeLabelSingleNeighbourId(atom: MoleculeAtom, atomBonds: readonly MoleculeBond[]): string | undefined {
-  const neighbourIds = new Set(atomBonds.map((bond) => (bond.fromAtomId === atom.id ? bond.toAtomId : bond.fromAtomId)));
+  const neighbourIds = new Set(chemicalBonds(atomBonds).map((bond) => (bond.fromAtomId === atom.id ? bond.toAtomId : bond.fromAtomId)));
   return neighbourIds.size === 1 ? [...neighbourIds][0] : undefined;
 }
 
@@ -652,7 +654,7 @@ export function nativeLabelBondSideFromGeometry(
   atomBonds: readonly MoleculeBond[],
   atoms: readonly MoleculeAtom[]
 ): "left" | "right" | undefined {
-  const neighbours = atomBonds
+  const neighbours = chemicalBonds(atomBonds)
     .map((bond) => (bond.fromAtomId === atom.id ? bond.toAtomId : bond.fromAtomId))
     .map((id) => atoms.find((candidate) => candidate.id === id))
     .filter((neighbour): neighbour is MoleculeAtom => neighbour !== undefined);
@@ -710,7 +712,7 @@ export function nativeAtomLabelContextInMolecule(
 ): NativeAtomLabelContext {
   return nativeAtomLabelContext(
     atom,
-    molecule.bonds.filter((bond) => bond.fromAtomId === atom.id || bond.toAtomId === atom.id),
+    chemicalBonds(molecule.bonds).filter((bond) => bond.fromAtomId === atom.id || bond.toAtomId === atom.id),
     molecule.atoms,
     bonded
   );
@@ -726,7 +728,7 @@ export function nativeAtomLabelContextInMolecule(
  */
 export function withNativeLabelBondSides<T extends { atoms: MoleculeAtom[]; bonds: MoleculeBond[] }>(molecule: T): T {
   const bondsByAtom = new Map<string, MoleculeBond[]>();
-  for (const bond of molecule.bonds) {
+  for (const bond of chemicalBonds(molecule.bonds)) {
     for (const atomId of [bond.fromAtomId, bond.toAtomId]) {
       bondsByAtom.set(atomId, [...(bondsByAtom.get(atomId) ?? []), bond]);
     }
@@ -1044,7 +1046,7 @@ export function nativeElementLabelPlaceholders(
   atoms: readonly MoleculeAtom[],
   bonds: readonly MoleculeBond[]
 ): Map<string, string> {
-  const bonded = new Set(bonds.flatMap((bond) => [bond.fromAtomId, bond.toAtomId]));
+  const bonded = new Set(chemicalBonds(bonds).flatMap((bond) => [bond.fromAtomId, bond.toAtomId]));
   let expandable: ReadonlyMap<string, NativeLabelGroup> | undefined;
   const placeholders = new Map<string, string>();
   for (const atom of atoms) {
@@ -1067,8 +1069,9 @@ export function nativeElementLabelPlaceholders(
 
 export function nativeSingleBondGraphMetadata(
   atoms: readonly MoleculeAtom[],
-  bonds: readonly MoleculeBond[]
+  drawnBonds: readonly MoleculeBond[]
 ): ChemicalMetadata {
+  const bonds = chemicalBonds(drawnBonds);
   const unknownIds = bonds.filter(bond => bond.order === "unknown").map(bond => bond.id);
   if (unknownIds.length) {
     // An unknown bond has no valence contribution from which to infer H, formula or mass.

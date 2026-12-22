@@ -7908,6 +7908,7 @@ const cdxmlBeginDisplayByBondStyle = {
   wavy: "Wavy",
   bold: "Bold",
   dashed: "Dash",
+  "dashed-single": "Dash",
   wedge: "WedgeBegin",
   hashed: "WedgedHashBegin"
 } as const;

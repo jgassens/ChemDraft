@@ -3,7 +3,7 @@
 // Callers own engine loading; this shared writer also serves headless exports.
 
 import { isAssignedStereochemistryLabel } from "@chemdraft/analysis-core";
-import { atomImpliedRadicalCount, atomStatedHydrogenCount, dashedSecondLineWriterWarning, isDashedSecondLineBond, isDativeBond, moleculeToMolfileV2000, moleculeBracketWarningMessages, rGroupNumberFromLabel, type ChemDraftDocument, type MoleculeObject } from "@chemdraft/chem-core";
+import { atomImpliedRadicalCount, atomStatedHydrogenCount, chemicalMolecule, displayOnlyBondStyleSmilesWarnings, isDativeBond, moleculeToMolfileV2000, moleculeBracketWarningMessages, rGroupNumberFromLabel, type ChemDraftDocument, type MoleculeObject } from "@chemdraft/chem-core";
 import type { ExportWarning } from "@chemdraft/export-engine";
 import {
   atomDrawnHydrogenCount,
@@ -42,7 +42,8 @@ function rethrowEngineFailure(error: unknown): void {
 /** SMILES infers radicals from valence; compare that count with the drawn dots using the
  * same element, charge and hydrogen rules as the native labels and writer.
  */
-export function nativeSmilesRadicalWarnings(molecule: MoleculeObject, evidence?: ExportProblemEvidence): ExportWarning[] {
+export function nativeSmilesRadicalWarnings(drawn: MoleculeObject, evidence?: ExportProblemEvidence): ExportWarning[] {
+  const molecule = chemicalMolecule(drawn);
   const { molecule: expanded } = expandNativeMoleculeLabelGroups(molecule);
   const resolution = nativeBondOrderResolution(expanded.atoms, expanded.bonds);
   // The writer carries a stated count through an aromatic ring's Kekulé resolution, and writes a
@@ -88,13 +89,15 @@ export function nativeSmilesRadicalWarnings(molecule: MoleculeObject, evidence?:
 }
 
 export async function moleculeSmiles(
-  molecule: MoleculeObject,
+  drawn: MoleculeObject,
   index: number,
   warnings: ExportWarning[],
   computeStructureIdentifiers: ComputeStructureIdentifiers | undefined,
   molfile?: string,
   options: { requireEngineAtomStates?: boolean; document?: ChemDraftDocument } = {}
 ): Promise<string> {
+  // A hydrogen bond is no chemical bond: SMILES, its warnings and the stored-string check read the molecule without them.
+  const molecule = chemicalMolecule(drawn);
   for (const message of moleculeBracketWarningMessages(molecule, options.document)) {
     if (!warnings.some(warning => warning.message.includes(message))) warnings.push({ code: "export.repeat_unit_not_represented", severity: "warning", objectId: molecule.id, message });
   }
@@ -227,9 +230,9 @@ async function writeMoleculeSmiles(
       // A failed engine load or parse falls back per molecule, without dropping its record.
     }
   }
-  // Both fallbacks below write a one-line-dashed double bond as a plain double, as the molfile route does.
-  if (molecule.bonds.some(isDashedSecondLineBond)) {
-    warnings.push({ code: "export.smiles_v2000_loss", message: dashedSecondLineWriterWarning("SMILES"), severity: "warning", objectId: molecule.id });
+  // Both fallbacks below write a display-only style (one dashed line, a dashed single bond) as the plain bond, as the molfile route does.
+  for (const message of displayOnlyBondStyleSmilesWarnings(molecule.bonds)) {
+    warnings.push({ code: "export.smiles_v2000_loss", message, severity: "warning", objectId: molecule.id });
   }
   // A verified record can carry RDKit stereo that the fallback's drawing heuristic cannot see,
   // such as an alkene whose substituent is isotopic hydrogen. Its note for an unassigned centre is

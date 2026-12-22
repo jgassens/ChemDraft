@@ -2,7 +2,7 @@
 // chemistry guard and the flatten's E/Z guard read stereo from, so two labels that name the same
 // group ("CH3" and "Me" on one alkene end) rank alike.
 
-import { type MoleculeObject, moleculeToMolfileV2000 } from "@chemdraft/chem-core";
+import { chemicalMolecule, type MoleculeObject, moleculeToMolfileV2000 } from "@chemdraft/chem-core";
 import { nativeBondOrderResolution } from "@chemdraft/layout-engine";
 import { expandNativeMoleculeLabelGroups, nativeSingleHeavyElementLabelValence } from "./atoms";
 
@@ -41,7 +41,9 @@ export interface LiveStereoPerception {
  * that must still judge such a molecule fall back to `stereoPerceptionMolfile` for every drawing
  * they compare, never to "unchanged".
  */
-export function liveStereoPerceptionMolfile(molecule: MoleculeObject, warnings?: string[]): LiveStereoPerception {
+export function liveStereoPerceptionMolfile(drawn: MoleculeObject, warnings?: string[]): LiveStereoPerception {
+  // Perceiver bond indices map back by position, so the drawing read is the one written: no hydrogen bonds.
+  const molecule = chemicalMolecule(drawn);
   const { molecule: written, expansions, placeholderAtoms } = expandNativeMoleculeLabelGroups(molecule);
   // The expansion keeps every drawn atom and bond at its index and appends the rest; the stereo
   // read-back maps perceiver indices back to the drawing by that order, so it is checked, not assumed.
