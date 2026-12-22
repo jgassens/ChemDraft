@@ -282,7 +282,8 @@ describe("editing the three bonds", () => {
     const molecule = moleculeIn(document);
     const zinc = molecule.atoms.find(atom => atom.id === "zn")!;
     const next = moleculeIn(applyFreeformSingleBondToolAtPoint(document, molecule.id, "n", { x: zinc.x, y: zinc.y }, { forceCustomLength: true }));
-    expect(next.bonds).toEqual([{ id: "h", fromAtomId: "n", toAtomId: "zn", order: "single" }]);
+    // The drawn bond is new (a fresh id), so the steps that find new bonds by id see it as drawn.
+    expect(next.bonds).toEqual([{ id: expect.not.stringMatching(/^h$/), fromAtomId: "n", toAtomId: "zn", order: "single" }]);
   });
 
   it("erasing a hydrogen bond to a lone atom keeps the atom; erasing a covalent bond still takes a lone end atom", () => {

@@ -583,6 +583,7 @@ import {
   applyNativeMoleculeBondOrderTarget,
   applyNativeMoleculeBondOrderValueTarget,
   nativeBondCanBeMadePlain,
+  nativeBondCycleMakesPlain,
   nativeBondEditStatus,
   nativeBondOrderEditStatus,
   nativeBondOrderEditIsDisplayOnly,
@@ -1083,7 +1084,7 @@ import {
   type Vec3
 } from "./interaction/rotation3d";
 import { bondDepthWeights, drawingFittedViewQuaternion, medianBondLength3d, projectSpin, orientedOverlayScale, overlayScale, spinJoinedBondFragments, spinOverlayRotateBox, type ScreenPlacement } from "./interaction/spinOverlay";
-import { applySpinFragmentArrangement, computeSpinFragmentArrangement, type SpinFragmentArrangement } from "./interaction/spinFragmentPlacement";
+import { applySpinFragmentArrangement, computeSpinFragmentArrangement, spinBondPairs, type SpinFragmentArrangement } from "./interaction/spinFragmentPlacement";
 import { getConformerWorkerClient } from "./conformerClient";
 import { buildSpin3dFlattenStereoOptions } from "./spin3dFlattenStereoPolicy";
 import { hasSpin3dStereoCandidates, omittedDativeContactStorageWarning, Spin3dStereoReference } from "./interaction/spin3dStereo";
@@ -5674,7 +5675,7 @@ export function MainWindow({
   const cycleNativeBondOrder = useCallback((target: NativeBondOrderTarget) => {
     const currentDocument = documentRef.current;
     const object = findDocumentObject(currentDocument, target.objectId);
-    const madePlain = object?.type === "molecule" && nativeBondCanBeMadePlain(object.bonds.find(bond => bond.id === target.bondId));
+    const madePlain = object?.type === "molecule" && nativeBondCycleMakesPlain(object.bonds.find(bond => bond.id === target.bondId));
     const selectedDocument = selectDocumentObject(currentDocument, target.objectId);
     const nextDocument = applyNativeMoleculeBondOrderTarget(selectedDocument, target);
     if (nextDocument === selectedDocument) {
@@ -6128,7 +6129,8 @@ export function MainWindow({
       const target = targetOnSelectedPage(fragment.objectId);
       if (target?.type !== "molecule" || !isNativeMoleculeGraph(target)) return false;
       const selected = cleanupSelectionAtomIds(target, fragment);
-      return selected.size > 0 && !target.bonds.some(bond =>
+      // Clean Up lays out covalent pieces: atoms held only by hydrogen bonds are disconnected.
+      return selected.size > 0 && !chemicalBonds(target.bonds).some(bond =>
         selected.has(bond.fromAtomId) && selected.has(bond.toAtomId));
     });
     // Molecules Clean Up kept as drawn are named in plain words, among the targets as drawn (so
@@ -6657,19 +6659,13 @@ export function MainWindow({
   /** Compute the overlay placement for a conformer against the molecule's drawn 2D geometry. */
   const spinPlacementFor = useCallback((molecule: MoleculeObject, coords3d: Float64Array, orientation?: Quaternion): {
     bondPairs: [number, number][];
+    chemicalBondPairs: [number, number][];
     atomLabels: (string | undefined)[];
     atomLabelStyles: (NativeDrawingStyle | undefined)[];
     atoms: readonly MoleculeAtom[];
     placement: ScreenPlacement;
   } => {
-    const atomIndex = new Map(molecule.atoms.map((atom, index) => [atom.id, index] as const));
-    const bondPairs: [number, number][] = [];
-    for (const bond of molecule.bonds) {
-      const from = atomIndex.get(bond.fromAtomId);
-      const to = atomIndex.get(bond.toAtomId);
-      if (from === undefined || to === undefined) continue;
-      bondPairs.push([from, to]);
-    }
+    const { bondPairs, chemicalBondPairs } = spinBondPairs(molecule);
     // The exact labels the 2D drawing shows (element + implicit H + charge; plain
     // bonded carbons stay unlabeled) so the spinning structure reads as the SAME one.
     const atomLabelPlanByAtomId = new Map(planMoleculeAtomLabels(molecule).map((plan) => [plan.atom.id, plan]));
@@ -6679,9 +6675,9 @@ export function MainWindow({
     const centerX = points2d.reduce((sum, p) => sum + p.x, 0) / points2d.length;
     const centerY = points2d.reduce((sum, p) => sum + p.y, 0) / points2d.length;
     const scale = orientation
-      ? orientedOverlayScale(points2d, coords3d, bondPairs, quatToViewMatrix(orientation))
-      : overlayScale(points2d, coords3d, bondPairs);
-    return { bondPairs, atomLabels, atomLabelStyles, atoms: molecule.atoms, placement: { centerX, centerY, scale } };
+      ? orientedOverlayScale(points2d, coords3d, chemicalBondPairs, quatToViewMatrix(orientation))
+      : overlayScale(points2d, coords3d, chemicalBondPairs);
+    return { bondPairs, chemicalBondPairs, atomLabels, atomLabelStyles, atoms: molecule.atoms, placement: { centerX, centerY, scale } };
   }, []);
 
   const startSpin3d = useCallback(async (requestedView: "Spin 3D" | "Interactive 3D" = "Spin 3D") => {
@@ -6942,8 +6938,9 @@ export function MainWindow({
       const embeddedCoords = conformer.mapping.coords3dByOriginalAtom;
       const drawnPoints = molecule.atoms.map(atom => ({ x: atom.x, y: atom.y }));
       const openingOrientation = drawingFittedViewQuaternion(embeddedCoords, drawnPoints);
-      const { bondPairs, atomLabels, atomLabelStyles, atoms, placement } = spinPlacementFor(molecule, embeddedCoords);
-      const fragmentArrangement = computeSpinFragmentArrangement(molecule.atoms, embeddedCoords, bondPairs, openingOrientation);
+      const { bondPairs, chemicalBondPairs, atomLabels, atomLabelStyles, atoms, placement } = spinPlacementFor(molecule, embeddedCoords);
+      // The engine embeds each chemical piece on its own; a hydrogen bond joins no pieces.
+      const fragmentArrangement = computeSpinFragmentArrangement(molecule.atoms, embeddedCoords, chemicalBondPairs, openingOrientation);
       const coords3d = fragmentArrangement ? applySpinFragmentArrangement(embeddedCoords, fragmentArrangement, placement.scale) : embeddedCoords;
       const issue = stereoReference?.checkGeometry(coords3d);
       if (issue) {
@@ -18588,7 +18585,8 @@ export function MainWindow({
     const attachedRingUndoLabel = () => {
       const molecule = target?.kind === "atom" ? findDocumentObject(currentDocument, target.objectId) : undefined;
       if (molecule?.type !== "molecule" || target?.kind !== "atom") return "Attach Ring";
-      const neighbours = (atomId: string) => molecule.bonds.flatMap(bond => bond.fromAtomId === atomId ? [bond.toAtomId]
+      // A hydrogen bond closes no ring.
+      const neighbours = (atomId: string) => chemicalBonds(molecule.bonds).flatMap(bond => bond.fromAtomId === atomId ? [bond.toAtomId]
         : bond.toAtomId === atomId ? [bond.fromAtomId] : []);
       const starts = neighbours(target.atomId);
       const onRing = starts.some((start, index) => {
@@ -18839,7 +18837,7 @@ export function MainWindow({
       previousMolecule?.type === "molecule" &&
       selected !== undefined &&
       selected.atoms.length === previousMolecule.atoms.length &&
-      selected.bonds.length > previousMolecule.bonds.length;
+      chemicalBonds(selected.bonds).length > chemicalBonds(previousMolecule.bonds).length;
     if (nextDocument !== sourceDocument) {
       commitDocumentChange(nextDocument, "Add Bond", false, undefined, structureEditChemistry("draw this bond"));
     }
@@ -25258,10 +25256,9 @@ export function MainWindow({
     const committed = commitDocumentChangeWithPageFit(applied.document, undefined, undefined, undefined, structureEditorChemistry(result.object.id));
     if (!committed) return false;
     const labelStatus = editorSaveLabelWarningsStatus(applied.labelWarnings);
-    if (labelStatus) {
-      setStatus(labelStatus);
-      applied.labelWarnings.forEach((warning) => console.info(warning.detail));
-    }
+    if (labelStatus) applied.labelWarnings.forEach((warning) => console.info(warning.detail));
+    const saveStatus = [labelStatus, ...applied.bondNotices].filter((line) => line !== undefined).join(" ");
+    if (saveStatus) setStatus(saveStatus);
     return true;
   }, [commitDocumentChangeWithPageFit]);
 

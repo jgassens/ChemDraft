@@ -14631,9 +14631,11 @@ describe("Phase 4 document workflow", () => {
       structureFormat: "molfile-v3000",
       structure: v3000,
       style: { source: "ketcher-adapter" },
+      // Three carbons for two: the save cannot tell which two were drawn before, so neither bond takes
+      // the drawn bond's id.
       bonds: [
-        { id: "bond_001", fromAtomId: "atom_001", toAtomId: "atom_002", order: "single" },
-        { id: "bond_002", fromAtomId: "atom_002", toAtomId: "atom_003", order: "single" }
+        { id: "bond_002", fromAtomId: "atom_001", toAtomId: "atom_002", order: "single" },
+        { id: "bond_003", fromAtomId: "atom_002", toAtomId: "atom_003", order: "single" }
       ]
     });
     // Positions to float tolerance — the diagonal seed frame makes the centering arithmetic
