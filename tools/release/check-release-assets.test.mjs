@@ -12,9 +12,27 @@ import { loadUpdaterPublicKey } from "./windows-updater.mjs";
 import * as releaseFeedsModule from "./release-feeds.mjs";
 import { verifyReleaseFeeds } from "./release-feeds.mjs";
 import { processReleaseChecksums, SUMS_FILE, verifyReleaseChecksums, writeReleaseChecksums } from "./release-checksums.mjs";
-import { addLinuxUpdater, allusersInstaller, appImage, arm, commit, deb, fakeReleaseRunner, installer, intel, offlineInstaller, releaseFixture, stageReleaseFeeds, syntheticAppcast, updaterPublicKey, updaterSignature, version, windowsFiles, windowsPlatformKey, windowsUpdates } from "./release-test-fixtures.mjs";
+import { addLinuxUpdater, allusersInstaller, appImage, arm, commit, deb, fakeReleaseRunner, installer, intel, offlineInstaller, releaseFixture, stageReleaseFeeds, syntheticAppcast, sparklePublicKey, updaterPublicKey, updaterSignature, version, windowsFiles, windowsPlatformKey, windowsUpdates } from "./release-test-fixtures.mjs";
 
-const check = (args, options = {}) => checkReleaseAssets({ tag: `v${version}`, ...args }, { run: fakeReleaseRunner(), platform: "darwin", updaterPublicKey, releaseFeeds: releaseFeedsModule, ...options });
+const check = (args, options = {}) => checkReleaseAssets({ tag: `v${version}`, ...args }, { run: fakeReleaseRunner(), platform: "darwin", updaterPublicKey, sparklePublicKey, releaseFeeds: releaseFeedsModule, ...options });
+
+for (const [feed, dmg] of [["appcast.xml", arm], ["appcast-intel.xml", intel]]) {
+  test(`--feeds verifies ${feed} against the final ${dmg} bytes`, (t) => {
+    const args = releaseFixture(t);
+    const feeds = stageReleaseFeeds(args);
+    assert.equal(check({ ...args, feeds }).complete, true);
+    const path = join(args.assets, dmg);
+    const original = readFileSync(path);
+    for (const [bytes, difference] of [[Buffer.alloc(original.length, 0x78), "edSignature"], [Buffer.alloc(original.length + 1), "length"]]) {
+      writeFileSync(path, bytes);
+      const recordPath = `${path}.build.json`;
+      const record = JSON.parse(readFileSync(recordPath, "utf8"));
+      writeFileSync(recordPath, JSON.stringify({ ...record, ...artifactDigest(path) }));
+      assert.throws(() => check({ ...args, feeds }), ({ message }) =>
+        message.includes(feed) && message.includes(dmg) && message.includes(difference) && message.includes("regenerate the appcast"));
+    }
+  });
+}
 
 const buildNames = [arm, intel, installer, allusersInstaller, offlineInstaller, deb, appImage];
 // Every Linux file a published release carries, in the order the checker names them.
