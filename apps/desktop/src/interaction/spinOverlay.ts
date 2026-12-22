@@ -13,8 +13,8 @@
  * document; it is transient until the user releases (Phase 5) or presses Esc.
  */
 
-import { createEmptyDocument, isDativeBond, type MoleculeObject, type ViewMatrix } from "@chemdraft/chem-core";
-import { planPageSvgRender, type PageSvgElementFragment } from "@chemdraft/layout-engine";
+import { createEmptyDocument, type MoleculeObject, type ViewMatrix } from "@chemdraft/chem-core";
+import { planMoleculeAtomLabels, planPageSvgRender, type PageSvgElementFragment } from "@chemdraft/layout-engine";
 import { projectedDoubleBondSides } from "./projectedDoubleBondSides";
 import {
   projectPoint,
@@ -37,24 +37,22 @@ export function spinJoinedBondFragments(
     ...molecule,
     rotation: 0,
     atoms: molecule.atoms.map((atom, index) => ({ ...atom, x: projection.atoms[index].sx, y: projection.atoms[index].sy })),
-    // A coordination bond keeps its style for the plan: planned as covalent it would cost its atom a hydrogen, and
-    // that atom's bonds would be cut for "N" where the label drawn is "NH". Its stroke is made plain below.
-    bonds: molecule.bonds.map((bond, index) => ({ ...bond, display: { ...bond.display, bondStyle: isDativeBond(bond) ? "dashed" : undefined, depthWeight: weights[index] } }))
+    bonds: molecule.bonds.map((bond, index) => ({ ...bond, display: { ...bond.display, bondStyle: undefined, depthWeight: weights[index] } }))
   };
   projected.bonds = projectedDoubleBondSides(projected, molecule);
+  // The bonds are drawn plain but cut for the labels of the real ones: read as plain, a coordination bond would
+  // cost its atom a hydrogen, and that atom's bonds would be cut for "N" where the label drawn is "NH".
+  const atomLabelPlans = new Map([[molecule.id, planMoleculeAtomLabels({ ...projected, bonds: molecule.bonds })]]);
   const page = { ...createEmptyDocument().pages[0], objects: [projected] };
   const layers: PageSvgElementFragment[] = [];
   const visit = (fragment: PageSvgElementFragment) => {
     if (fragment.attrs["data-bond-layer-id"]) {
       layers.push({ ...fragment, children: fragment.children.filter((child) =>
         child.kind === "element" && !String(child.attrs.class ?? "").includes("hit-target") &&
-        !String(child.attrs.class ?? "").includes("hover")).map((child) =>
-        child.kind === "element" && child.attrs["data-bond-style"] === "dashed" ? { ...child, attrs: { ...child.attrs,
-          class: String(child.attrs.class).replace(" native-bond-style-dashed", ""), "data-bond-style": undefined, "stroke-dasharray": undefined
-        } } : child) });
+        !String(child.attrs.class ?? "").includes("hover")) });
     } else fragment.children.forEach((child) => { if (child.kind === "element") visit(child); });
   };
-  planPageSvgRender(page).fragments.forEach((fragment) => { if (fragment.kind === "element") visit(fragment); });
+  planPageSvgRender(page, { atomLabelPlans }).fragments.forEach((fragment) => { if (fragment.kind === "element") visit(fragment); });
   const depths = new Map(molecule.bonds.map((bond, index) => [bond.id, weights[index] ?? 0.5]));
   return layers.sort((a, b) => (depths.get(String(a.attrs["data-bond-layer-id"])) ?? 0.5) -
     (depths.get(String(b.attrs["data-bond-layer-id"])) ?? 0.5));
