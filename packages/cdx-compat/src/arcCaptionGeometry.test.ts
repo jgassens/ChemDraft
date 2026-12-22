@@ -260,10 +260,12 @@ describe("captions with malformed geometry", () => {
   });
 
   it("exports files without these problems byte-identically to before", () => {
-    // Digests of the plain export at f589e206b, before this change.
+    // Digests of the plain export at f589e206b, before this change. The second was re-pinned when a plain dashed
+    // single bond stopped reading as dative: its one dashed C-C bond is now written Display="Dash" with no Order,
+    // where it was Order="dative" Display="Dash", and nothing else changed.
     const pinned: Record<string, string> = {
       "text-plus-molecule.cdxml": "e00a852d3fd8b2035af8146d4ea1b805ce34ff2d63f6ee0249c37e337eaee13d",
-      "bactvue-visible-subset.cdxml": "9c614b078e7872737e638052eb9f52fd78195555ff1ca4e13269c9090a8312ef"
+      "bactvue-visible-subset.cdxml": "2d27e01ce782369ed41798d7dadfb2157d032d242625b339bc15a2c772a90a5e"
     };
     for (const [name, digest] of Object.entries(pinned)) {
       const opened = openChemDraftPayload(cdxmlFixtures[name]);

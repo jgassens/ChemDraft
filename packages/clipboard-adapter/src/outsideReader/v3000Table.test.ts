@@ -608,7 +608,7 @@ describe("V3000 table: bond rows", () => {
 
   it("reads order 9 as a dashed single bond with its endpoints in order", () => {
     const graph = graphOf(withBond("1 9 2 1"));
-    expect(graph.bonds[0]).toEqual({ id: "bond_001", fromAtomId: "atom_002", toAtomId: "atom_001", order: "single", bondStyle: "dashed" });
+    expect(graph.bonds[0]).toEqual({ id: "bond_001", fromAtomId: "atom_002", toAtomId: "atom_001", order: "single", bondStyle: "dashed", dativeArrow: true });
     expect(graph.warnings).toEqual([]);
   });
 
@@ -616,9 +616,9 @@ describe("V3000 table: bond rows", () => {
     expectRefusal(withBond(`1 ${order} 1 2`), "clipboard.bond_order_invalid", `${P}V3000 bond 1 has an invalid bond order "${order}".`);
   });
 
-  it.each(["10", "99"])("refuses bond type %s as a type the format does not list", (order) => {
+  it.each(["11", "99"])("refuses bond type %s as a type the format does not list", (order) => {
     expectRefusal(withBond(`1 ${order} 1 2`), "clipboard.bond_order_invalid",
-      `${P}V3000 bond 1 has bond type ${order}, which is not a listed V3000 bond type (0 to 9).`);
+      `${P}V3000 bond 1 has bond type ${order}, which is not a listed V3000 bond type (0 to 10).`);
   });
 
   it("reads CFG as stereo on single bonds and as either on double", () => {
