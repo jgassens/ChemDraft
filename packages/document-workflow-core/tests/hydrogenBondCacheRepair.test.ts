@@ -99,18 +99,57 @@ describe("a hydrogen bond whose cache an earlier release derived as a real bond"
     const smiles = await moleculeSmiles(stale, 0, warnings, undefined);
     expect(smiles).toBe(nativeSingleBondGraphSmiles(stale.atoms, stale.bonds));
     expect(smiles).toContain(".");
+    // A stored string that holds as many pieces as the drawing has chemical pieces is right, and is used.
+    expect(await moleculeSmiles({ ...stale, structure: "N.OO" }, 0, [], undefined)).toBe("N.OO");
     // A molecule with no hydrogen bond still exports its stored string.
     const control = moleculeById(read, "plain");
     expect(await moleculeSmiles({ ...control, structure: "OC" }, 0, [], undefined)).toBe("OC");
   });
 
-  it("keeps a cache it cannot rebuild exactly as saved, and says so", () => {
-    // An earlier release's chemistry write stores a CTAB, here with the hydrogen bond as its dative type 9.
+  // An earlier release's chemistry write stores a CTAB, here with the hydrogen bond as its dative type 9.
+  const joinedCtab = () => {
     const asDative = { ...stale, bonds: stale.bonds.map(entry => bondToFileForm(entry)) };
     const ctab = moleculeToMolfileV3000(asDative, { fromDocFrame: true }).contents;
     expect(ctab).toMatch(/^M {2}V30 \d+ 9 /m);
-    const kept = { ...stale, structureFormat: "molfile-v3000" as const, structure: ctab };
-    const document = applyPatch(read, { op: "updateObject", objectId: "hb", changes: { structureFormat: kept.structureFormat, structure: ctab } });
+    return ctab;
+  };
+  const withSource = (changes: Partial<MoleculeObject>) => applyPatch(read, { op: "updateObject", objectId: "hb", changes });
+
+  it("repairs a cache whose stored connection table is that release's too: it joins what the bond holds apart", () => {
+    const opened = withImpliedRadicalChemistryRederivedOnOpen(withSource({ structureFormat: "molfile-v3000", structure: joinedCtab() }));
+    const repaired = moleculeById(opened.document, "hb");
+    expect(repaired.structureFormat).toBe("smiles");
+    expect(repaired.structure).toBe(today.structure);
+    expect(repaired.chemistry).toEqual(today.chemistry);
+    expect(opened.warnings).toEqual([]);
+  });
+
+  it("refreshes only the record when the stored connection table still holds the pieces", () => {
+    const ctab = moleculeToMolfileV3000(today, { fromDocFrame: true }).contents;
+    expect(ctab).not.toMatch(/^M {2}V30 \d+ 9 /m);
+    const opened = withImpliedRadicalChemistryRederivedOnOpen(withSource({ structureFormat: "molfile-v3000", structure: ctab }));
+    const repaired = moleculeById(opened.document, "hb");
+    expect(repaired.structureFormat).toBe("molfile-v3000");
+    expect(repaired.structure).toBe(ctab);
+    expect(repaired.chemistry).toEqual(today.chemistry);
+    expect(opened.warnings).toEqual([]);
+  });
+
+  it("is not blocked by a cached SMILES copy that predates the edit, and the copy follows the repair", () => {
+    const copy = { warnings: [], unknown: { smiles: "O.CO" } };
+    const opened = withImpliedRadicalChemistryRederivedOnOpen(withSource({ compatibility: copy }));
+    const repaired = moleculeById(opened.document, "hb");
+    expect(repaired.structure).toBe(today.structure);
+    expect(repaired.chemistry?.bondCount).toBe(1);
+    expect(repaired.compatibility?.unknown.smiles).toBe(today.structure);
+    expect(opened.warnings).toEqual([]);
+  });
+
+  it("keeps a cache it cannot rebuild exactly as saved, and says so", () => {
+    // The chemistry record holds a stereo label this writer never wrote, so it is not that release's own output.
+    const ctab = joinedCtab();
+    const document = withSource({ structureFormat: "molfile-v3000", structure: ctab,
+      chemistry: { ...stale.chemistry!, stereochemistry: ["R"] } });
     const opened = withImpliedRadicalChemistryRederivedOnOpen(document);
     expect(moleculeById(opened.document, "hb").structure).toBe(ctab);
     expect(opened.warnings).toEqual([expect.objectContaining({ sourceObjectId: "hb", message: `ChemDraft document: ${hydrogenBondCacheNotRefreshedText()}` })]);
@@ -123,5 +162,27 @@ describe("a hydrogen bond whose cache an earlier release derived as a real bond"
     const withCtab = applyPatch(current, { op: "updateObject", objectId: "hb", changes: {
       structureFormat: "molfile-v3000", structure: moleculeToMolfileV3000(waterMethanol(), { fromDocFrame: true }).contents } });
     expect(withImpliedRadicalChemistryRederivedOnOpen(withCtab)).toEqual({ document: withCtab, warnings: [] });
+  });
+});
+
+describe("a stored SMILES beside a hydrogen bond, with no structure engine", () => {
+  // Fluoro-chloro-bromomethane with a water hydrogen-bonded to its fluorine: the stereo lives only in the string.
+  const atoms = [atom("c", "C", 100), atom("f", "F", 125), atom("l", "Cl", 150), atom("b", "Br", 175), atom("w", "O", 200)];
+  const bonds = [bond("1", "c", "f"), bond("2", "c", "l"), bond("3", "c", "b"), bond("h", "f", "w", "hydrogen")];
+  const molecule = () => ({ ...drawn("ster", atoms, bonds), structure: "F[C@H](Cl)Br.O" });
+
+  it("is used when it holds as many pieces as the drawing: its stereo stays", async () => {
+    expect(await moleculeSmiles(molecule(), 0, [], undefined)).toBe("F[C@H](Cl)Br.O");
+  });
+
+  it("is not used when it joins the pieces, as an earlier release wrote it", async () => {
+    const smiles = await moleculeSmiles({ ...molecule(), structure: "F(O)[C@H](Cl)Br" }, 0, [], undefined);
+    expect(smiles).toContain(".");
+  });
+
+  it("is not used when a hydrogen bond lies inside one piece, where the count cannot tell", async () => {
+    const inside = [...bonds.slice(0, 3), bond("h2", "f", "l", "hydrogen")];
+    const same = { ...drawn("inside", atoms, inside), structure: "F[C@H](Cl)Br.O" };
+    expect(await moleculeSmiles(same, 0, [], undefined)).toBe(nativeSingleBondGraphSmiles(atoms, inside));
   });
 });

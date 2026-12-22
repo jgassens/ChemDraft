@@ -33,6 +33,7 @@ import { hydrogenCountElement, nativeBondOrderResolution } from "@chemdraft/layo
 import { nativeAtomValidationState, nativeSingleBondGraphMetadata, withNativeLabelBondSides } from "./atoms";
 import { normalizeNativeMoleculeGeometry } from "./molecule";
 import { tryNativeSingleBondGraphSmiles } from "./smiles";
+import { storedSourceHoldsChemicalPieces } from "./storedSourcePieces";
 
 /** The open report's code for a molecule whose lone-H (H•) or hydrogen-bond cache the refresh declined to change. */
 export const IMPLIED_RADICAL_CACHE_NOT_REFRESHED_CODE = "document.lone_hydrogen_cache_not_refreshed";
@@ -313,12 +314,15 @@ function storedCacheRefreshes(object: MoleculeObject, context: LoneHydrogenPageC
  * release read a hydrogen bond, which a file holds as a dative bond with a note (`bondToFileForm`), as
  * that dative bond, and an edit there re-derived the molecule's cache through the same native writer
  * this version has, with the bond as a real one: a SMILES joining the molecules it holds apart ("OOC"
- * for "O.OC"), a bond count counting it. Nothing stored is parsed; stored values are compared, string
- * for string, with whole records this writer writes:
+ * for "O.OC"), a bond count counting it. Nothing stored is parsed (a stored connection table is read
+ * only for its count of separate pieces); stored values are compared, string for string, with whole
+ * records this writer writes:
  * 1. no hydrogen bond: unchanged, never touched;
- * 2. a cache that is that earlier reading's (`storedCacheIs`, each field the refresh writes) and not
- *    today's: refreshed to today's structure, format and annotated record, and a cached SMILES copy to
- *    its structure;
+ * 2. a cache that is that earlier reading's (`storedCacheIs`, each field the refresh writes, a cached
+ *    SMILES copy and a stored connection table not counting) and not today's: refreshed to today's
+ *    structure, format and annotated record, and a cached SMILES copy to its structure; a stored
+ *    connection table that still holds the drawing's chemical pieces keeps its place, its record
+ *    refreshed;
  * 3. a chemistry record counting the hydrogen bonds as bonds that is not that reading's (a stored
  *    molfile, stereo, other chemistry): declined, so it is kept as stored and the caller warns;
  * 4. anything else (today's reading, or a cache this version wrote): unchanged.
@@ -331,8 +335,17 @@ function hydrogenBondCacheRefresh(object: MoleculeObject, context: LoneHydrogenP
   const today = cacheOf(refreshNativeSingleBondGraph(object, object.atoms, object.bonds));
   if (storedCacheIs(object, today)) return { kind: "unchanged" };
   const released = cacheOf(refreshNativeSingleBondGraph(object, object.atoms, object.bonds.map((bond) => bondToFileForm(bond))));
-  if (storedCacheIs(object, released)) {
-    const cache = { structureFormat: today.structureFormat, structure: today.structure, chemistry: today.chemistry };
+  // A cached SMILES copy may predate the edit that read the bond as real, and a stored connection table
+  // is no SMILES: neither can say whether the record around it is that reading's, so neither blocks the
+  // repair. The chemistry record decides, and for a SMILES source the source with it.
+  const ctab = object.structureFormat !== "smiles" && object.structure !== "";
+  const compatibilityWithoutCopy = object.compatibility && { ...object.compatibility, unknown: { ...object.compatibility.unknown, smiles: undefined } };
+  if (storedCacheIs({ ...object, structure: ctab ? "" : object.structure, compatibility: compatibilityWithoutCopy }, released)) {
+    // A connection table that still holds the drawing's chemical pieces is kept; one that joins them is the old reading's.
+    const keepsSource = ctab && storedSourceHoldsChemicalPieces(object);
+    const cache = keepsSource
+      ? { structureFormat: object.structureFormat, structure: object.structure, chemistry: today.chemistry }
+      : { structureFormat: today.structureFormat, structure: today.structure, chemistry: today.chemistry };
     const compatibility = object.compatibility;
     const copy: unknown = compatibility?.unknown.smiles;
     if (!compatibility || typeof copy !== "string" || copy === "" || copy === today.structure) return { kind: "refreshed", cache };

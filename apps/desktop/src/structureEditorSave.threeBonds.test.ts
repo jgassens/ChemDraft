@@ -1,7 +1,9 @@
 // Finding 8 of the first review: a structure-editor save matched its bonds to the drawn ones by place
 // in a list, so a deleted or added atom or bond moved an arrow, a hydrogen bond, an id or a style onto
 // another bond. The save now matches a bond by the two atoms it joins, and an atom only where the
-// element sequences align one way; what it cannot match it drops, never moves, and says so.
+// element sequences align one way; what it cannot match it drops, never moves, and says so. Matching
+// is now by position and then order (editorSaveAtomMatch.ts, structureEditorSave.matching.test.ts);
+// the cases here that cannot be matched give the editor a layout of its own.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   applyPatches, isHydrogenBond, moleculeToMolfileV3000,
@@ -33,13 +35,19 @@ function place(object: MoleculeObject): ChemDraftDocument {
   return applyPatches(empty, [{ op: "addObject", pageId, object }, { op: "setSelection", pageId, objectIds: [object.id] }]);
 }
 
-const v3000 = (object: MoleculeObject, options: { fromDocFrame?: boolean } = {}) => moleculeToMolfileV3000(object,
+const v3000 = (object: MoleculeObject, options: { fromDocFrame?: boolean; coordinateScale?: number } = {}) => moleculeToMolfileV3000(object,
   { kekuleBondOrders: nativeBondOrderResolution(object.atoms, object.bonds).kekuleOrders, ...options }).contents;
 
-/** Saves `edited` (what the editor hands back, written as the editor writes: no hydrogen bonds) over `drawn`. */
-function save(drawn: MoleculeObject, edited: { atoms: MoleculeAtom[]; bonds: MoleculeBond[] }) {
-  const written = { ...drawn, ...edited, bonds: edited.bonds.filter(candidate => !isHydrogenBond(candidate)) };
-  const structure = v3000(written, { fromDocFrame: true });
+/**
+ * Saves `edited` (what the editor hands back, written as the editor writes: no hydrogen bonds, one
+ * unit to a bond) over `drawn`. `ownLayout` gives the editor a layout of its own, as Clean Up does.
+ */
+function save(drawn: MoleculeObject, edited: { atoms: MoleculeAtom[]; bonds: MoleculeBond[] }, options: { ownLayout?: boolean } = {}) {
+  const atoms = options.ownLayout
+    ? edited.atoms.map(candidate => ({ ...candidate, x: 300 + 0.64 * candidate.x - 0.77 * candidate.y, y: 50 + 0.77 * candidate.x + 0.64 * candidate.y }))
+    : edited.atoms;
+  const written = { ...drawn, atoms, bonds: edited.bonds.filter(candidate => !isHydrogenBond(candidate)) };
+  const structure = v3000(written, { fromDocFrame: true, coordinateScale: 1 / 45 });
   const result = applyEditorSaveResultWithLabelWarnings(place(drawn), { object: { ...drawn, structure, structureFormat: "molfile-v3000" }, warnings: [] });
   const saved = result.document.pages[0]!.objects.find((object): object is MoleculeObject => object.type === "molecule")!;
   const element = (id: string) => saved.atoms.find(candidate => candidate.id === id)?.element;
@@ -136,7 +144,7 @@ describe("what cannot be matched is dropped, never moved", () => {
 
   it("an arrow between atoms the save cannot place drops to the plain dative look, its direction kept", () => {
     const drawn = molecule(atoms, [arrow("a1", "n1", "z1"), arrow("a2", "n2", "z2")]);
-    const { saved, ends, notices } = save(drawn, { atoms: atoms.slice(1), bonds: [arrow("a2", "n2", "z2")] });
+    const { saved, ends, notices } = save(drawn, { atoms: atoms.slice(1), bonds: [arrow("a2", "n2", "z2")] }, { ownLayout: true });
     expect(saved.bonds).toHaveLength(1);
     expect(saved.bonds[0]!.display).toEqual({ bondStyle: "dashed" });
     expect(ends(saved.bonds[0]!)).toEqual(["N", "Zn"]);
@@ -146,10 +154,17 @@ describe("what cannot be matched is dropped, never moved", () => {
 
   it("an arrow it cannot place drawn from a metal stays an arrow, the one look that keeps its direction", () => {
     const drawn = molecule(atoms, [arrow("a1", "z1", "n1"), arrow("a2", "z2", "n2")]);
-    const { saved, ends } = save(drawn, { atoms: atoms.slice(1), bonds: [arrow("a2", "z2", "n2")] });
+    const { saved, ends } = save(drawn, { atoms: atoms.slice(1), bonds: [arrow("a2", "z2", "n2")] }, { ownLayout: true });
     expect(saved.bonds[0]!.display).toEqual({ bondStyle: "dashed", dativeArrow: true });
     expect(ends(saved.bonds[0]!)).toEqual(["Zn", "N"]);
     expect(typeNine(saved)).toEqual(["1 3"]);
+  });
+
+  it("the same deletion with the layout kept places the arrow by position, and keeps it", () => {
+    const drawn = molecule(atoms, [arrow("a1", "n1", "z1"), arrow("a2", "n2", "z2")]);
+    const { saved, notices } = save(drawn, { atoms: atoms.slice(1), bonds: [arrow("a2", "n2", "z2")] });
+    expect(saved.bonds).toEqual([arrow("a2", "n2", "z2")].map(candidate => ({ ...candidate, fromAtomId: saved.atoms[2]!.id, toAtomId: saved.atoms[0]!.id })));
+    expect(notices).toEqual([]);
   });
 
   it("a dashed single bond between atoms it cannot place becomes plain, and the save says so", () => {

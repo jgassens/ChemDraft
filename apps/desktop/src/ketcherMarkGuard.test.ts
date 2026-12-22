@@ -162,7 +162,18 @@ describe("Ketcher Apply status", () => {
     // the follow rule on its rebuilt atom ids (`structureEditorChemistry`).
     expect(body).toContain("structureEditorChemistry(result.object.id)");
     expect(body).toMatch(/if \(!committed\) return false;/);
-    expect(body.indexOf("if (!committed) return false;")).toBeLessThan(body.lastIndexOf("return true;"));
+    // What the user must read goes back to the host, which shows it in place of its own message.
+    expect(body.indexOf("if (!committed) return false;")).toBeLessThan(body.lastIndexOf("return editorSaveOutcome(applied);"));
+    expect(body.slice(body.indexOf("if (!committed) return false;"))).not.toMatch(/setStatus\(/);
+  });
+
+  it("shows what the user must read about an applied edit in place of the default message", async () => {
+    const statuses: string[] = [];
+    await applyKetcherSave({ saveObject: async () => saved }, () => "A hydrogen bond was removed.", (message) => statuses.push(message));
+    expect(statuses).toEqual(["A hydrogen bond was removed."]);
+    statuses.length = 0;
+    await applyKetcherSave({ saveObject: async () => saved }, () => "", (message) => statuses.push(message));
+    expect(statuses).toEqual(["Applied Ketcher molecule edit"]);
   });
 
   it("reports a failed save and returns its message", async () => {

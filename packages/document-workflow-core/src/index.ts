@@ -1,4 +1,5 @@
 export * from "./chemicalIdentity";
+export { storedSourceHoldsChemicalPieces, storedSourcePieceCount } from "./storedSourcePieces";
 export * from "./atomMaps";
 export * from "./atomProblems";
 export * from "./exportWarnings";

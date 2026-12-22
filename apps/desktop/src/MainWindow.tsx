@@ -592,7 +592,7 @@ import {
   applyNativeMoleculePartDeleteTargets,
   nativeMoleculePartDeletePatch,
   applyEditorSaveResultWithLabelWarnings,
-  editorSaveLabelWarningsStatus,
+  editorSaveOutcome,
   applyAnalysisToSelectedMolecule,
   analysisFacingStructure,
   analysisSubjectKey,
@@ -25255,11 +25255,10 @@ export function MainWindow({
     // status then, which an "Applied" from the host must not overwrite.
     const committed = commitDocumentChangeWithPageFit(applied.document, undefined, undefined, undefined, structureEditorChemistry(result.object.id));
     if (!committed) return false;
-    const labelStatus = editorSaveLabelWarningsStatus(applied.labelWarnings);
-    if (labelStatus) applied.labelWarnings.forEach((warning) => console.info(warning.detail));
-    const saveStatus = [labelStatus, ...applied.bondNotices].filter((line) => line !== undefined).join(" ");
-    if (saveStatus) setStatus(saveStatus);
-    return true;
+    applied.labelWarnings.forEach((warning) => console.info(warning.detail));
+    // The host shows its "Applied" message after this returns, so what the user must read goes back
+    // to it, not to the status line directly, where that message would replace it.
+    return editorSaveOutcome(applied);
   }, [commitDocumentChangeWithPageFit]);
 
   const createAgentSnapshot = useCallback((): AgentSnapshot => {

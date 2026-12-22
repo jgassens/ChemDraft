@@ -993,6 +993,8 @@ export function atomDegrees(
 ): ReadonlyMap<string, number> {
   const degrees = new Map(atoms.map((atom) => [atom.id, 0]));
   bonds.forEach((bond) => {
+    // A hydrogen bond is no chemical bond and holds no atom: no atom's degree counts it.
+    if (bond.order === "hydrogen") return;
     degrees.set(bond.fromAtomId, (degrees.get(bond.fromAtomId) ?? 0) + 1);
     degrees.set(bond.toAtomId, (degrees.get(bond.toAtomId) ?? 0) + 1);
   });

@@ -9,13 +9,13 @@ import {
   applyPatch, applyPatches, isHydrogenBond, moleculeToMolfileV3000, nativeDrawingStyleFromObjectStyle,
   type ChemDraftDocument, type MoleculeBond, type MoleculeObject
 } from "@chemdraft/chem-core";
-import { nativeBondOrderResolution } from "@chemdraft/layout-engine";
+import { nativeAtomHitRadiusPx, nativeBondOrderResolution } from "@chemdraft/layout-engine";
 import { hydrogenBondCases, withDashedSingleBonds, withHydrogenBonds, type HydrogenBondCase } from "@chemdraft/layout-engine/testing";
 import {
   applyChargeToolAtNativeAtom, applyEditorSaveResultWithLabelWarnings, applyFreeformSingleBondToolAtPoint, applyNativeAtomElementTarget,
   applyNativeAtomLabelClearTarget, applyNativeBondDisplayStyleTarget, applyNativeChainTool, applyNativeMoleculeBondOrderTarget,
   applyNativeMoleculeBondOrderValueTarget, applyNativeMoleculeDeleteTarget, applyNativeTemplatePlacementPlan, cleanUpNativeMolecules2d,
-  commitNativeAtomLabelTarget, createPhase4Document, createSelectionClipboardPayload, flipSelectedDocumentObjects,
+  commitNativeAtomLabelTarget, createPhase4Document, createSelectionClipboardPayload, findNativeMoleculeDeleteHit, flipSelectedDocumentObjects,
   nativeAtomSproutHotkeyTarget, nativeCarbonylHotkeyAtAtomTarget, nativeRingHotkeyAttachAtAtomTarget, nativeRingHotkeyFuseAtBondTarget,
   nativeSingleBondHotkeyAtAtomTarget, nativeTemplatePlacementResult, normalizeCommittedDocument, parseSelectionClipboardPayload,
   pasteSelectionClipboardPayload, refreshNativeSingleBondGraph, rotateNativeMoleculeParts, rotateSelectedDocumentObjects90,
@@ -102,6 +102,18 @@ function bondEdits(objectId: string, bond: MoleculeBond): Edit[] {
     { name: `delete bond ${at}`, run: document => applyNativeMoleculeDeleteTarget(document, target) },
     ...[bond.fromAtomId, bond.toAtomId].map(end => ({
       name: `erase bond ${at} at ${end}`, run: (document: ChemDraftDocument) => applyNativeMoleculeDeleteTarget(document, { ...target, terminalAtomId: end })
+    })),
+    // The eraser as a click reaches it: the pointer's hit test names the bond and its end, nothing is handed in.
+    ...[bond.fromAtomId, bond.toAtomId].map(end => ({
+      name: `eraser click ${at} near ${end}`, run: (document: ChemDraftDocument) => {
+        const molecule = moleculeIn(document, objectId)!;
+        const near = molecule.atoms.find(atom => atom.id === end)!;
+        const far = molecule.atoms.find(atom => atom.id === (end === bond.fromAtomId ? bond.toAtomId : bond.fromAtomId))!;
+        const along = (nativeAtomHitRadiusPx + 1.5) / Math.hypot(far.x - near.x, far.y - near.y);
+        const hit = findNativeMoleculeDeleteHit(molecule, { x: near.x + (far.x - near.x) * along, y: near.y + (far.y - near.y) * along });
+        expect(hit, `the pointer ${at} near ${end} hits the bond`).toMatchObject({ kind: "bond", bondId: bond.id });
+        return applyNativeMoleculeDeleteTarget(document, { objectId, ...hit! });
+      }
     })),
     { name: `eraser sweep over ${bond.id}`, run: document => sweep(document, objectId, [], [bond.id]) },
     ...(["benzene", "cyclohexane", "cyclopentane"] as const).map(template => ({
@@ -272,8 +284,11 @@ describe.each(editCases.map(testCase => [testCase.name, testCase] as const))("ed
     expect(differences(testCase, withHydrogenBonds(testCase), source, "H")).toEqual([]);
   }, 120_000);
 
+  // A case with no dashed single bond has no plain single bond to swap, so RULE D has nothing to compare.
   it.runIf(testCase.dashedSingleBondIds.length > 0).each(["smiles", "molfile"] as const)(
-    "RULE D: every edit answers as on plain single bonds (stored as %s)", source => {
+    testCase.dashedSingleBondIds.length > 0
+      ? "RULE D: every edit answers as on plain single bonds (stored as %s)"
+      : "RULE D skipped: this case has no plain single bond to swap (stored as %s)", source => {
       expect(differences(testCase, withDashedSingleBonds(testCase), source)).toEqual([]);
     }, 120_000);
 });
@@ -292,4 +307,42 @@ describe("the edits cover what they claim", () => {
     const layoutOnly = new Set(["Clean Up", "flip horizontal", "flip vertical", "rotate 90", "rotate part by 30", "editor save unchanged"]);
     expect([...kinds].filter(kind => !changed.has(kind) && !layoutOnly.has(kind))).toEqual([]);
   }, 300_000);
+});
+
+describe("an eraser click near the oxygen of a C-O bond whose oxygen is hydrogen-bonded to water", () => {
+  const o = { id: "o", element: "O", x: 200, y: 200, formalCharge: 0 }, c = carbon("c", 240, 200);
+  const water = { id: "w", element: "O", x: 200, y: 245, formalCharge: 0 };
+  const covalent: MoleculeBond = { id: "co", fromAtomId: "c", toAtomId: "o", order: "single" };
+  const hydrogen: MoleculeBond = { id: "h", fromAtomId: "o", toAtomId: "w", order: "hydrogen" };
+  const erase = (bonds: MoleculeBond[], point: { x: number; y: number }) => {
+    const molecule = refreshNativeSingleBondGraph({ ...chain("m", [], []), id: "m", x: 100, y: 100 }, [o, c, water], bonds);
+    const hit = findNativeMoleculeDeleteHit(molecule, point);
+    expect(hit).toMatchObject({ kind: "bond", bondId: "co" });
+    const empty = createPhase4Document("Erase");
+    const pageId = empty.pages[0]!.id;
+    const document = applyPatches(empty, [{ op: "addObject", pageId, object: molecule }, { op: "setSelection", pageId, objectIds: ["m"] }]);
+    return moleculeIn(applyNativeMoleculeDeleteTarget(document, { objectId: "m", ...hit! }), "m")!;
+  };
+
+  it("deletes the oxygen, as without the hydrogen bond, and the carbon from the carbon end", () => {
+    expect(erase([covalent], { x: 213, y: 200 }).atoms.map(atom => atom.id)).toEqual(["c", "w"]);
+    expect(erase([covalent, hydrogen], { x: 213, y: 200 }).atoms.map(atom => atom.id)).toEqual(["c", "w"]);
+    expect(erase([covalent, hydrogen], { x: 227, y: 200 }).atoms.map(atom => atom.id)).toEqual(["o", "w"]);
+  });
+});
+
+describe("the ring hotkey on an atom a hydrogen bond alone holds", () => {
+  it("keeps the hovered growth aim, as on a bare atom", () => {
+    const atoms = [carbon("a", 250, 200), { id: "b", element: "O", x: 320, y: 200, formalCharge: 0 }];
+    const attach = (bonds: MoleculeBond[]) => {
+      const molecule = refreshNativeSingleBondGraph({ ...chain("m", [], []), id: "m", x: 150, y: 150 }, atoms, bonds);
+      const empty = createPhase4Document("Ring");
+      const pageId = empty.pages[0]!.id;
+      const document = applyPatches(empty, [{ op: "addObject", pageId, object: molecule }, { op: "setSelection", pageId, objectIds: ["m"] }]);
+      const aim = { objectId: "m", atomId: "a", origin: atoms[0]!, direction: { x: 0, y: 1 }, point: { x: 250, y: 230 } };
+      return moleculeIn(nativeRingHotkeyAttachAtAtomTarget(document, atomTarget("m", "a"), "cyclohexane", aim as never).document, "m")!.atoms;
+    };
+    const hydrogen: MoleculeBond = { id: "h", fromAtomId: "a", toAtomId: "b", order: "hydrogen" };
+    expect(attach([hydrogen])).toEqual(attach([]));
+  });
 });

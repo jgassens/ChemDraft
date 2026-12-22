@@ -6,7 +6,7 @@
 // bond (or with a plain single bond) sits beside each.
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  applyPatch, applyPatches, isHydrogenBond, moleculeToMolfileV3000, nativeDrawingStyleFromObjectStyle,
+  applyPatch, applyPatches, isHydrogenBond, molfileWithoutHydrogenBonds, moleculeToMolfileV3000, nativeDrawingStyleFromObjectStyle,
   type ChemDraftDocument, type ElectronMarkObject, type MoleculeAtom, type MoleculeBond, type MoleculeObject
 } from "@chemdraft/chem-core";
 import { inspectClipboardPayload } from "@chemdraft/clipboard-adapter";
@@ -216,16 +216,15 @@ describe("finding 5: a pasted MOL with a hydrogen bond stores no V3000 type 10",
     types: ["chemical/x-mdl-molfile"], textItems: [{ type: "chemical/x-mdl-molfile", text }]
   }), { x: 300, y: 300 }).document);
 
-  it("stores what the internal writer writes, and the paste keeps the hydrogen bond", () => {
+  it("stores the pasted source without its type 10 records and nothing else, and the paste keeps the hydrogen bond", () => {
     const source = v3000(molecule([...waters, atom("c", "C", 280)], [hydrogenBond, bond("q", "b", "c")]), { hydrogenBonds: "export" });
     expect(source).toMatch(/^M {2}V30 \d+ 10 /m);
     const pasted = paste(source);
     expect(pasted.bonds.filter(isHydrogenBond)).toHaveLength(1);
     expect(pasted.structureFormat).toBe("molfile-v3000");
     expect(pasted.structure).not.toMatch(/^M {2}V30 \d+ 10 /m);
-    expect(pasted.structure).toBe(moleculeToMolfileV3000(pasted, {
-      fromDocFrame: true, kekuleBondOrders: nativeBondOrderResolution(pasted.atoms, pasted.bonds).kekuleOrders
-    }).contents);
+    // The pasted bytes less that one record, not the internal writer's rewrite of the drawing.
+    expect(pasted.structure).toBe(molfileWithoutHydrogenBonds(source));
     // The direct insert takes the same path.
     expect(moleculeIn(insertNativeMolfileMolecule(createPhase4Document("MOL"), { x: 200, y: 200 }, source, "molfile-v3000")).structure)
       .not.toMatch(/^M {2}V30 \d+ 10 /m);

@@ -5,7 +5,8 @@ import {
   useState,
   type ComponentType
 } from "react";
-import type { MoleculeObject } from "@chemdraft/chem-core";
+import { storedSourceWithoutHydrogenBonds, type MoleculeObject } from "@chemdraft/chem-core";
+import { storedSourceHoldsChemicalPieces, tryNativeSingleBondGraphSmiles } from "@chemdraft/document-workflow-core";
 import type { EditorAdapter, EditorSaveResult } from "@chemdraft/editor-adapter";
 import {
   createKetcherAdapter,
@@ -15,8 +16,12 @@ import {
 
 export interface KetcherEditorHostProps {
   molecule: MoleculeObject;
-  /** Applies the save; returns false when the edit was refused (the caller has said why). */
-  onApply(result: EditorSaveResult): boolean;
+  /**
+   * Applies the save. False: the edit was refused (the caller has said why). A non-empty string: it
+   * was applied, and the string is what the user needs to read about it, shown in place of the
+   * default message.
+   */
+  onApply(result: EditorSaveResult): boolean | string;
   onClose(): void;
   onStatus(message: string): void;
 }
@@ -37,22 +42,41 @@ interface KetcherRuntimeModules {
 }
 
 /**
+ * The molecule as the editor is given it. No hydrogen bond is a bond the editor may read or hand
+ * back as one, so a stored source never holds a record of one (type 10, from a file saved before that
+ * was left out), and a stored source that joins what the drawing's hydrogen bonds hold apart (an earlier
+ * release wrote the bond into it as a real one) is not given: the drawing's own SMILES is, as for any
+ * drawing.
+ */
+export function moleculeForEditor(molecule: MoleculeObject): MoleculeObject {
+  const source = storedSourceWithoutHydrogenBonds(molecule);
+  if (storedSourceHoldsChemicalPieces(source)) return source;
+  const written = tryNativeSingleBondGraphSmiles(source.atoms, source.bonds);
+  return "smiles" in written ? { ...source, structureFormat: "smiles", structure: written.smiles } : source;
+}
+
+/**
  * Saves the editor's molecule and hands it to `onApply`. The success status is shown only when
  * `onApply` reports the edit applied: a refused edit has already put its reason on the status line,
- * and it must stay there. Returns the save error message, if the save itself failed.
+ * and it must stay there. An applied edit that has something to tell the user returns it as a string,
+ * and that is the status, not the default message over it. Returns the save error message, if the
+ * save itself failed.
  */
 export async function applyKetcherSave(
   adapter: Pick<EditorAdapter, "saveObject">,
-  onApply: (result: EditorSaveResult) => boolean,
+  onApply: (result: EditorSaveResult) => boolean | string,
   onStatus: (message: string) => void
 ): Promise<string | undefined> {
   try {
     const result = await adapter.saveObject();
-    if (!onApply(result)) return undefined;
+    const applied = onApply(result);
+    if (applied === false) return undefined;
     onStatus(
-      result.warnings.length > 0
-        ? `Applied Ketcher edit with ${result.warnings.length} warning(s)`
-        : "Applied Ketcher molecule edit"
+      typeof applied === "string" && applied !== ""
+        ? applied
+        : result.warnings.length > 0
+          ? `Applied Ketcher edit with ${result.warnings.length} warning(s)`
+          : "Applied Ketcher molecule edit"
     );
     return undefined;
   } catch (saveError) {
@@ -140,7 +164,7 @@ export function KetcherEditorHost({
     let active = true;
     setBusy(true);
     void adapter
-      .loadObject({ object: molecule })
+      .loadObject({ object: moleculeForEditor(molecule) })
       .then(() => {
         if (!active) {
           return;

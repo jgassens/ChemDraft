@@ -17,6 +17,7 @@ import {
 import { expandNativeMoleculeLabelGroups, nativeImplicitHydrogenCount, nativeSingleHeavyElementLabelValence } from "./atoms";
 import { nativeMoleculeExportWarnings, type ExportProblemEvidence } from "./exportWarnings";
 import { nativeMoleculeUnspellableLabels, nativeSingleBondGraphSmiles, nativeSmilesBondOrderResolution } from "./smiles";
+import { storedSourceHoldsChemicalPieces } from "./storedSourcePieces";
 
 export type ComputeStructureIdentifiers = typeof import("@chemdraft/rdkit-adapter/identifiers").computeStructureIdentifiers;
 
@@ -97,10 +98,10 @@ export async function moleculeSmiles(
   options: { requireEngineAtomStates?: boolean; document?: ChemDraftDocument } = {}
 ): Promise<string> {
   // A hydrogen bond is no chemical bond: SMILES, its warnings and the stored-string check read the molecule without them.
-  // A stored string beside one is never trusted: an earlier release wrote it with the bond as a real one, joining the
-  // molecules it holds apart, and nothing here can tell that string from today's.
+  // A stored string beside one is trusted only when it holds as many separate pieces as the drawing has chemical
+  // pieces: an earlier release wrote it with the bond as a real one, joining the molecules it holds apart.
   const chemical = chemicalMolecule(drawn);
-  const molecule = chemical === drawn ? drawn : { ...chemical, structure: "" };
+  const molecule = chemical === drawn ? drawn : { ...chemical, structure: storedSourceHoldsChemicalPieces(drawn) ? drawn.structure : "" };
   for (const message of moleculeBracketWarningMessages(molecule, options.document)) {
     if (!warnings.some(warning => warning.message.includes(message))) warnings.push({ code: "export.repeat_unit_not_represented", severity: "warning", objectId: molecule.id, message });
   }
