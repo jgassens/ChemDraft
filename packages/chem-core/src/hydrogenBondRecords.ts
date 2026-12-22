@@ -34,11 +34,6 @@ export function storedSourceWithoutHydrogenBonds<T extends Pick<MoleculeObject, 
   return structure === source.structure ? source : { ...source, structure };
 }
 
-/** Whether a stored source still holds a hydrogen bond record. */
-export function storedSourceHasHydrogenBonds(source: Pick<MoleculeObject, "structureFormat" | "structure">): boolean {
-  return storedSourceWithoutHydrogenBonds(source) !== source;
-}
-
 /** Maps a kept bond's old number to its new one; undefined for a removed bond. */
 type BondRenumbering = (oldNumber: number) => number | undefined;
 

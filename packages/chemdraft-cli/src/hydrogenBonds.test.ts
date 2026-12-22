@@ -4,6 +4,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { createEmptyDocument, isDativeBond, type ChemDraftDocument, type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
 import { hydrogenBondCases, withDashedSingleBonds, withHydrogenBonds } from "@chemdraft/layout-engine/testing";
+import { compareStoredSource } from "@chemdraft/document-workflow-core";
+import { fileURLToPath } from "node:url";
+import { loadAgentDocument } from "./documentInput";
 import { buildSmilesDocument, canonicalSmiles, currentMoleculeIdentityMolfile, documentWithPhysicalStyle, externalIdentityMolfile,
   type BuiltSmilesDocument } from "./document";
 
@@ -58,5 +61,20 @@ describe.each(readable.map(testCase => [testCase.name, testCase] as const))("RUL
     const pairs = (bonds: readonly MoleculeBond[]) => bonds.filter(bond => bond.order === "hydrogen").map(bond => bond.id);
     expect(pairs(styled.bonds)).toEqual(pairs(molecule.bonds));
     expect(await canonicalSmiles(styled.structure, "styled")).toBe(await canonicalSmiles((await currentMoleculeIdentityMolfile(testCase.molecule)).contents, "plain"));
+  });
+});
+
+describe("a file release 1.2.5 left with its hydrogen bonds read as real ones", () => {
+  it("loads with the text and formula of each molecule without the bond", async () => {
+    // How it was made: packages/document-workflow-core/tests/hydrogenBondsSavedBy125.test.ts.
+    const file = fileURLToPath(new URL("../../document-workflow-core/tests/fixtures/hydrogenBonds-saved-by-1.2.5.json", import.meta.url));
+    const { document, warnings } = await loadAgentDocument(file);
+    const molecules = document.pages[0]!.objects as MoleculeObject[];
+    expect(molecules).toHaveLength(40);
+    expect(warnings).toEqual([]);
+    for (let index = 0; index < molecules.length; index += 2) {
+      expect(compareStoredSource(molecules[index]!), molecules[index]!.id).not.toBe("differs");
+      expect(molecules[index]!.chemistry?.formula).toBe(molecules[index + 1]!.chemistry?.formula);
+    }
   });
 });

@@ -1,7 +1,7 @@
 // A stored or outside molfile never hands a hydrogen bond record (type 10) to an engine, a check or a
 // plugin: left out, the source reads exactly as the internal writer writes the same drawing.
 import { describe, expect, it } from "vitest";
-import { molfileWithoutHydrogenBonds, storedSourceHasHydrogenBonds, storedSourceWithoutHydrogenBonds } from "./hydrogenBondRecords";
+import { molfileWithoutHydrogenBonds, storedSourceWithoutHydrogenBonds } from "./hydrogenBondRecords";
 import { moleculeToMolfileV2000, moleculeToMolfileV3000 } from "./molfile";
 import type { MoleculeBond, MoleculeObject } from "./schemas";
 
@@ -87,11 +87,9 @@ describe("a molfile left without its hydrogen bond records", () => {
     expect(molfileWithoutHydrogenBonds(internal)).toBe(internal);
     const stored = { structureFormat: "molfile-v3000" as const, structure: internal };
     expect(storedSourceWithoutHydrogenBonds(stored)).toBe(stored);
-    expect(storedSourceHasHydrogenBonds(stored)).toBe(false);
     const smiles = { structureFormat: "smiles" as const, structure: "CC(C)C.O" };
     expect(storedSourceWithoutHydrogenBonds(smiles)).toBe(smiles);
     const exported = { structureFormat: "molfile-v3000" as const, structure: moleculeToMolfileV3000(molecule, { ...options, hydrogenBonds: "export" }).contents };
-    expect(storedSourceHasHydrogenBonds(exported)).toBe(true);
     expect(storedSourceWithoutHydrogenBonds(exported)).toEqual({ ...exported, structure: internal });
   });
 });

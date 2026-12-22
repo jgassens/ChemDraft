@@ -1,13 +1,22 @@
 // A stored molfile source never reaches an engine or a check holding a hydrogen
 // bond record (V3000 bond type 10), and removing those records removes nothing else: a pasted source
 // keeps every other byte, atom maps included.
+import { readFileSync } from "node:fs";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { inspectClipboardPayload } from "@chemdraft/clipboard-adapter";
-import { isHydrogenBond, moleculeToMolfileV3000, type MoleculeAtom, type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
-import { storedSourceDescribesDrawing } from "@chemdraft/document-workflow-core";
-import { nativeBondOrderResolution } from "@chemdraft/layout-engine";
 import {
-  analysisFacingStructure, applyClipboardPastePayload, createPhase4Document, refreshNativeSingleBondGraph, validationFacingStructure
+  admitParsedDocument, applyPatch, isHydrogenBond, moleculeToMolfileV3000,
+  type ChemDraftDocument, type MoleculeAtom, type MoleculeBond, type MoleculeObject
+} from "@chemdraft/chem-core";
+import { compareStoredSource, moleculeSmiles, storedSourceDescribesDrawing } from "@chemdraft/document-workflow-core";
+import { nativeBondOrderResolution } from "@chemdraft/layout-engine";
+import { computeStructureIdentifiers } from "@chemdraft/rdkit-adapter/identifiers";
+import { installNodeRdkitModuleLoader } from "@chemdraft/rdkit-adapter/node";
+import { createDocumentSessionSource } from "./documentSession";
+import {
+  analysisFacingStructure, applyClipboardPastePayload, createPhase4Document, createSelectionClipboardPayload, normalizeCommittedDocument,
+  openNativeDocument, parseSelectionClipboardPayload, pasteSelectionClipboardPayload, refreshNativeSingleBondGraph,
+  serializeSelectionClipboardPayload, validationFacingStructure
 } from "./documentWorkflow";
 import { pluginFacingStructure } from "./plugins/selectionSnapshot";
 import { MemoryStorage } from "./testSupport/memoryStorage";
@@ -106,5 +115,43 @@ describe("a stored source with a hydrogen bond record, from a file saved before 
     const facing = validationFacingStructure(stored());
     expect(facing.value).not.toMatch(typeTen);
     expect(facing.format).toBe("molfile-v3000");
+  });
+});
+
+describe("a file release 1.2.5 left with its hydrogen bonds read as real ones", () => {
+  // How it was made: packages/document-workflow-core/tests/hydrogenBondsSavedBy125.test.ts.
+  const contents = readFileSync(new URL("../../../packages/document-workflow-core/tests/fixtures/hydrogenBonds-saved-by-1.2.5.json", import.meta.url), "utf8");
+  const molecules = (document: ChemDraftDocument) => document.pages[0]!.objects.filter((object): object is MoleculeObject => object.type === "molecule");
+  const install = (text: string) => normalizeCommittedDocument(admitParsedDocument(openNativeDocument(text).document!), { preserveElectronMarks: true });
+  const entries: [name: string, enter: () => ChemDraftDocument][] = [
+    ["opened", () => install(contents)],
+    // An autosave of the file as read, before anything repaired it.
+    ["restored from a session", () => install(createDocumentSessionSource(openNativeDocument(contents).document!).contents)],
+    ["pasted from the native clipboard", () => {
+      const source = openNativeDocument(contents).document!;
+      const selected = applyPatch(source, { op: "setSelection", pageId: source.pages[0]!.id, objectIds: molecules(source).map(object => object.id) });
+      const bytes = serializeSelectionClipboardPayload(createSelectionClipboardPayload(selected, [])!);
+      return pasteSelectionClipboardPayload(createPhase4Document("Paste"), parseSelectionClipboardPayload(bytes)!, { x: 300, y: 300 });
+    }]
+  ];
+
+  it.each(entries)("%s: text, formula, offline SMILES and plugin text are those of the molecule without the bond", async (_name, enter) => {
+    installNodeRdkitModuleLoader();
+    const canonical = async (text: string) => (await computeStructureIdentifiers(text))?.smiles;
+    const all = molecules(enter());
+    expect(all).toHaveLength(40);
+    // The file holds each molecule with its hydrogen bond, then the same one without it.
+    for (let index = 0; index < all.length; index += 2) {
+      const [repaired, control] = [all[index]!, all[index + 1]!];
+      expect([repaired.bonds.filter(isHydrogenBond).length, control.bonds.filter(isHydrogenBond).length]).toEqual([1, 0]);
+      const hasGroupLabel = repaired.atoms.some(entry => entry.element === "OMe");
+      expect(compareStoredSource(repaired)).toBe(hasGroupLabel ? "unknown" : "describes");
+      const plugin = (await canonical(pluginFacingStructure(repaired).structure))!;
+      expect(plugin).toBe(await canonical(pluginFacingStructure(control).structure));
+      // The native writer's SMILES states no stereo; a table states the drawing's.
+      expect(await canonical(repaired.structure)).toBe(repaired.structureFormat === "smiles" ? await canonical(plugin.replace(/@+|[\\/]/g, "")) : plugin);
+      expect(repaired.chemistry?.formula).toBe(control.chemistry?.formula);
+      expect(await canonical(await moleculeSmiles(repaired, 0, [], undefined))).toBe(await canonical(await moleculeSmiles(control, 0, [], undefined)));
+    }
   });
 });

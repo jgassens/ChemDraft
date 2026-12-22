@@ -8,7 +8,7 @@ import { hydrogenBondCases, withHydrogenBonds } from "@chemdraft/layout-engine/t
 import { ensureRdkit } from "@chemdraft/rdkit-adapter";
 import { computeStructureIdentifiers } from "@chemdraft/rdkit-adapter/identifiers";
 import { installNodeRdkitModuleLoader } from "@chemdraft/rdkit-adapter/node";
-import { nativeSingleBondGraphSmiles, storedSourceDescribesDrawing } from "../src/index";
+import { compareStoredSource, nativeSingleBondGraphSmiles, storedSourceDescribesDrawing } from "../src/index";
 
 beforeAll(async () => { installNodeRdkitModuleLoader(); await ensureRdkit(); }, 60_000);
 
@@ -106,6 +106,39 @@ describe("a text that only looks right", () => {
     [["p", "q", "double"], ["p", "f", "single"], ["q", "g", "single"], ["w0", "w1", "hydrogen"]]);
     expect(describes(many, "smiles", `F/C=C\\F${".O".repeat(40)}`)).toBe(true);
     expect(describes(many, "smiles", `F/C=C/F${".O".repeat(40)}`)).toBe(false);
+  });
+});
+
+describe("a text that is wrong is told from one that cannot be judged", () => {
+  const answer = (molecule: MoleculeObject, structure: string, structureFormat: Format = "smiles") => compareStoredSource({ ...molecule, structureFormat, structure });
+  const ethanol = make([["c", "C", 0, 0], ["m", "C", 30, 10], ["o", "O", 60, 0], ["w", "O", 90, 10]],
+    [["c", "m", "single"], ["m", "o", "single"], ["o", "w", "hydrogen"]]);
+
+  it("other atoms, bonds, charges or hydrogens differ; what is not read, or writes hydrogens as atoms, is unknown", () => {
+    for (const text of ["O1.O1CC", "CC.OO", "C=CO.O", "CC[OH2+].O", "CC[O].O", "C[13CH2]O.O"]) expect(answer(ethanol, text), text).toBe("differs");
+    for (const text of ["CCO.O |&1:1|", "CC~O.O", "cCO.O", "[H]OCC.O", "not a SMILES"]) expect(answer(ethanol, text), text).toBe("unknown");
+  });
+
+  it("the other way to place a ring's double bonds, and a dative bond written plain, are unknown", () => {
+    // Fluoro and chloro on neighboring carbons, the double bond between them.
+    const angle = (index: number) => [30 * Math.cos(index * Math.PI / 3), 30 * Math.sin(index * Math.PI / 3)] as const;
+    const ring = make([...[0, 1, 2, 3, 4, 5].map(index => [`r${index}`, "C", ...angle(index)] as [string, string, number, number]), ["f", "F", 60, 0], ["l", "Cl", 30, 52], ["w", "O", 90, 0]],
+      [...[0, 1, 2, 3, 4, 5].map(index => [`r${index}`, `r${(index + 1) % 6}`, index % 2 ? "single" : "double"] as [string, string, string]), ["r0", "f", "single"], ["r1", "l", "single"], ["f", "w", "hydrogen"]]);
+    expect(answer(ring, "FC1=C(Cl)C=CC=C1.O")).toBe("describes");
+    expect(answer(ring, "FC1=CC=CC=C1Cl.O")).toBe("unknown");
+    expect(answer(ring, "FC1=CC=CC(Cl)=C1.O")).toBe("differs");
+    const ammine = make([["n", "N", 0, 0], ["b", "B", 30, 0], ["w", "O", 0, 40]], [["n", "b", "single", "dashed"], ["n", "w", "hydrogen"]]);
+    expect([answer(ammine, "NB.O"), answer(ammine, "B->N.O")]).toEqual(["unknown", "differs"]);
+  });
+
+  it("the other hand differs, and a table that leaves a double bond open where only places say E or Z is unknown", () => {
+    const hand = (style: string) => make([["c", "C", 0, 0], ["f", "F", 0, -30], ["l", "Cl", 26, 15], ["b", "Br", -26, 15], ["w", "O", 0, -60]],
+      [["c", "f", "single", style], ["c", "l", "single"], ["c", "b", "single"], ["f", "w", "hydrogen"]]);
+    expect(answer(hand("wedge"), write("", hand("wedge"), "molfile-v3000"), "molfile-v3000")).toBe("describes");
+    expect(answer(hand("wedge"), write("", hand("hashed"), "molfile-v3000"), "molfile-v3000")).toBe("differs");
+    const butene = withHydrogenBonds(hydrogenBondCases.find(entry => entry.name === "(E)-but-2-ene")!);
+    const open = { ...butene, bonds: butene.bonds.map(bond => bond.order === "double" ? { ...bond, stereo: "either" as const } : bond) };
+    expect(answer(butene, write("", open, "molfile-v3000"), "molfile-v3000")).toBe("unknown");
   });
 });
 

@@ -1,5 +1,5 @@
 export * from "./chemicalIdentity";
-export { storedSourceDescribesDrawing } from "./storedSourceMatch";
+export { compareStoredSource, storedSourceDescribesDrawing } from "./storedSourceMatch";
 export * from "./atomMaps";
 export * from "./atomProblems";
 export * from "./exportWarnings";

@@ -319,7 +319,7 @@ export { isDativeBond, molfileWritableBonds, moleculeToMolfileV2000, moleculeToM
 
 export { bridgeBondIndices, chemicalBonds, chemicalMolecule, isHydrogenBond, keepDativeArrows, type ChemicalBond } from "./bondGraph";
 export { bondToFileForm, documentToFileForm, objectToFileForm } from "./bondFileForm";
-export { molfileWithoutHydrogenBonds, storedSourceHasHydrogenBonds, storedSourceWithoutHydrogenBonds } from "./hydrogenBondRecords";
+export { molfileWithoutHydrogenBonds, storedSourceWithoutHydrogenBonds } from "./hydrogenBondRecords";
 export {
   bondKeepsDashedSecondLine,
   bondKeepsDashedSingle,

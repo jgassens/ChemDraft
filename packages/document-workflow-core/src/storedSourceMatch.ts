@@ -1,14 +1,14 @@
 // Whether a molecule's stored text (SMILES or molfile) may stand for its drawing. A release before the
 // hydrogen bond wrote such a text with the bond as a real one, so beside a hydrogen bond the text is
-// read and compared with the drawing: atoms, chemical bonds and any stereo both state. Whatever cannot
-// be settled (a syntax not read, a group label, a query bond, too long a search) answers "no", and the
-// caller writes the text again from the drawing.
+// read and compared with the drawing: atoms, chemical bonds and any stereo both state. What cannot be
+// settled (a syntax not read, a group label, a query bond, too long a search) is "unknown": an export
+// then does not use the text, and an opened file keeps it (loneHydrogenCache.ts).
 
 import {
   atomImpliedRadicalCount, atomicNumberForElementSymbol, bridgeBondIndices, chemicalMolecule, isDativeBond, isMetalSymbol,
-  type MoleculeAtom, type MoleculeBond, type MoleculeObject
+  storedSourceWithoutHydrogenBonds, type MoleculeAtom, type MoleculeBond, type MoleculeObject
 } from "@chemdraft/chem-core";
-import { readOutsideMolText } from "@chemdraft/clipboard-adapter";
+import { parseMolfileGraph, readOutsideMolText, type ParsedMolfileGraph } from "@chemdraft/clipboard-adapter";
 import { atomDrawnHydrogenCount, nativeBondOrderResolution, nativeElementFromAtomLabel } from "@chemdraft/layout-engine";
 
 import { smilesAtomSymbol, smilesGraph } from "./atomMaps";
@@ -41,31 +41,63 @@ const maxAtoms = 2_000;
 /** What the molfile reader may remark on without the table meaning anything else. */
 const harmlessMolfileWarning = /^clipboard\.(?:v2000_(?:coordination|hydrogen)_bond|chiral_flag_relative|atom_parity_ignored|\w+_superseded)$/;
 
+export type StoredSourceAnswer = "describes" | "differs" | "unknown";
+type StoredSource = Pick<MoleculeObject, "atoms" | "bonds" | "structure" | "structureFormat">;
+
+/** Whether the stored text of `drawn` is known to describe exactly its atoms and chemical bonds. */
+export const storedSourceDescribesDrawing = (drawn: StoredSource): boolean => compareStoredSource(drawn) === "describes";
+
 /**
- * Whether the stored text of `drawn` describes exactly its atoms and chemical bonds. Asked only of a
- * molecule holding a hydrogen bond: any other has no earlier reading to be wrong about, and is true.
+ * The stored text of `drawn`, its hydrogen bond records left out, against the drawing. Asked only of a
+ * molecule holding a hydrogen bond: any other has no earlier reading to be wrong about, and "describes".
  */
-export function storedSourceDescribesDrawing(drawn: Pick<MoleculeObject, "atoms" | "bonds" | "structure" | "structureFormat">): boolean {
+export function compareStoredSource(drawn: StoredSource): StoredSourceAnswer {
   const molecule = chemicalMolecule(drawn) as MoleculeObject;
-  if (molecule === drawn) return true;
-  if (molecule.atoms.length > maxAtoms) return false;
-  const { expansions, placeholderAtoms } = expandNativeMoleculeLabelGroups(molecule);
-  if (expansions.length || placeholderAtoms.size) return false;
+  if (molecule === drawn) return "describes";
+  const stripped = storedSourceWithoutHydrogenBonds(drawn);
   const smiles = drawn.structureFormat === "smiles";
-  const text = smiles ? readSmiles(drawn.structure) : readMolfile(drawn.structure);
-  if (!text || text.atoms.length !== molecule.atoms.length || text.bonds.length !== molecule.bonds.length) return false;
+  if (!smiles) {
+    // The reader a paste uses knows more spellings of a table than the stripper, and may still find a hydrogen bond. A
+    // table lists the drawn atoms in order, a written-out group's others after them, so one that joins them
+    // otherwise is wrong whatever its atoms are ("*" for a group label).
+    const table = pasteReading(stripped.structure);
+    if (table && joinedPairs(table, molecule.atoms.length) !== joinedPairs(molecule, molecule.atoms.length)) return "differs";
+  }
+  const text = smiles ? readSmiles(stripped.structure) : readMolfile(stripped.structure);
+  // A table that could be read until its hydrogen bonds were taken out was broken by that.
+  if (!text) return stripped !== drawn && readMolfile(drawn.structure) ? "differs" : "unknown";
+  const { expansions, placeholderAtoms } = expandNativeMoleculeLabelGroups(molecule);
+  if (expansions.length || placeholderAtoms.size || text.unsure || (smiles && molecule.atoms.length > maxAtoms)) return "unknown";
+  if (smiles && hydrogenAtoms(text) !== hydrogenAtoms(molecule)) return "unknown";
+  if (text.atoms.length !== molecule.atoms.length || text.bonds.length !== molecule.bonds.length) return "differs";
   const drawing = { atoms: molecule.atoms, bonds: molecule.bonds.map(donorFirst(molecule.atoms)) };
   const drawingShape = placedShape(drawing.atoms, drawing.bonds, -1);
-  // As both are written, then with aromatic rings as alternating bonds on both sides.
-  return [false, true].some(alternating => {
-    const a = graphOf(text, { alternating, smiles, isText: true }), b = graphOf(drawing, { alternating, smiles, isText: false });
-    if (!a || !b) return false;
-    const agrees = (place: readonly number[]) => sameShape(a, text.shape, b, drawingShape, place);
-    if (smiles) return search(a, b, agrees);
+  let settled = true;
+  for (const reading of ["written", "alternating", "loose"] as const) {
+    const a = graphOf(text, { reading, smiles, isText: true });
+    const b = graphOf(reading === "loose" ? { ...drawing, bonds: drawing.bonds.map(({ display: _display, ...bond }) => bond) } : drawing, { reading, smiles, isText: false });
+    if (!a || !b) { settled = false; continue; }
+    const agrees = (place: readonly number[]) => reading === "loose" ? "unknown" : sameShape(a, text.shape, b, drawingShape, place);
     const inOrder = a.atoms.map((_, index) => index);
-    return inOrder.every(index => fits(a, b, inOrder, index)) && agrees(inOrder);
-  });
+    const answer = smiles ? search(a, b, agrees) : inOrder.every(index => fits(a, b, inOrder, index)) ? agrees(inOrder) : undefined;
+    if (answer) return answer;
+  }
+  return settled ? "differs" : "unknown";
 }
+
+function pasteReading(table: string): ParsedMolfileGraph | undefined {
+  try { return parseMolfileGraph(table); } catch { return undefined; }
+}
+
+/** Which of the first `count` atoms are joined, by their places. */
+function joinedPairs({ atoms, bonds }: Pick<ParsedMolfileGraph, "atoms" | "bonds"> | MoleculeObject, count: number): string {
+  const placeOf = new Map(atoms.map((atom, index) => [atom.id, index]));
+  return bonds.map(bond => [placeOf.get(bond.fromAtomId)!, placeOf.get(bond.toAtomId)!].sort((a, b) => a - b))
+    .filter(([, last]) => last! < count).map(String).sort().join(" ");
+}
+
+/** How many hydrogens are written as atoms; a text that writes more or fewer may still be right. */
+const hydrogenAtoms = ({ atoms }: Pick<MoleculeObject, "atoms">) => atoms.filter(atom => atom.element === "H" && !atom.isotope).length;
 
 /** A plain dashed dative bond is written from its non-metal end; an arrow as drawn (chem-core's V3000 writer). */
 function donorFirst(atoms: readonly MoleculeAtom[]): (bond: MoleculeBond) => MoleculeBond {
@@ -74,18 +106,27 @@ function donorFirst(atoms: readonly MoleculeAtom[]): (bond: MoleculeBond) => Mol
     ? { ...bond, fromAtomId: bond.toAtomId, toAtomId: bond.fromAtomId } : bond;
 }
 
+/**
+ * How both sides are read: as written, then with aromatic rings as alternating bonds, and last without the place
+ * of the double bonds (a ring has two) and, in the drawing, with a dative bond plain, as V2000 and the native SMILES
+ * write it. Two graphs alike only in the last way cannot be told apart.
+ */
+type Reading = "written" | "alternating" | "loose";
+
 /** The graph to compare, or undefined where it holds something no comparison settles. */
-function graphOf({ atoms, bonds: written }: Pick<Text, "atoms" | "bonds">, options: { alternating: boolean; smiles: boolean; isText: boolean }): Graph | undefined {
+function graphOf({ atoms, bonds: written }: Pick<Text, "atoms" | "bonds">, options: { reading: Reading; smiles: boolean; isText: boolean }): Graph | undefined {
   const resolution = nativeBondOrderResolution(atoms, written);
-  if (options.alternating && (resolution.unresolvedAromaticBondCount || resolution.nonRingAromaticBondCount)) return undefined;
-  const bonds = options.alternating ? resolution.bonds : written;
+  const alternating = options.reading === "alternating";
+  if (alternating && (resolution.unresolvedAromaticBondCount || resolution.nonRingAromaticBondCount)) return undefined;
+  const bonds = alternating ? resolution.bonds : written;
   const indexOf = new Map(atoms.map((atom, index) => [atom.id, index]));
   const links = atoms.map(() => new Map<number, string>());
   for (const bond of bonds) {
     const from = indexOf.get(bond.fromAtomId), to = indexOf.get(bond.toAtomId);
     if (from === undefined || to === undefined || from === to || links[from]!.has(to) || bond.order === "unknown") return undefined;
-    links[from]!.set(to, isDativeBond(bond) ? "9>" : bond.order);
-    links[to]!.set(from, isDativeBond(bond) ? "9<" : bond.order);
+    const order = options.reading === "loose" && bond.order !== "triple" ? "" : bond.order;
+    links[from]!.set(to, isDativeBond(bond) ? "9>" : order);
+    links[to]!.set(from, isDativeBond(bond) ? "9<" : order);
   }
   const labels: string[] = [];
   for (const atom of atoms) {
@@ -100,20 +141,20 @@ function graphOf({ atoms, bonds: written }: Pick<Text, "atoms" | "bonds">, optio
   return { atoms: labels, links };
 }
 
-type Text = { atoms: MoleculeAtom[]; bonds: MoleculeBond[]; shape: Shape };
+/** `unsure`: it holds something besides its atoms and bonds that the comparison does not read. */
+type Text = { atoms: MoleculeAtom[]; bonds: MoleculeBond[]; shape: Shape; unsure?: boolean };
 
 function readMolfile(source: string): Text | undefined {
   const result = readOutsideMolText(source);
   if (result.kind !== "mol") return undefined;
   const { graph, frame, metadata } = result.record;
-  if (frame.queries || frame.unknownOrder || frame.multicenter || frame.groupTypes.length || metadata.rGroups.length ||
-    metadata.aliases.length || graph.warnings.some(warning => !harmlessMolfileWarning.test(warning.code))) return undefined;
-  const bonds = graph.bonds.filter(bond => bond.order !== "hydrogen")
-    .map(({ bondStyle, dativeArrow, ...bond }): MoleculeBond => bondStyle ? { ...bond, display: { bondStyle, dativeArrow } } : bond);
+  const bonds = graph.bonds.map(({ bondStyle, dativeArrow, ...bond }): MoleculeBond => bondStyle ? { ...bond, display: { bondStyle, dativeArrow } } : bond);
   const atoms = graph.atoms as MoleculeAtom[];
-  // The reader takes a lone H for one atom whether the table gives it no valence (H) or says nothing (H2 to an engine).
-  if (atoms.some(atom => atomImpliedRadicalCount(atom, bonds) > 0)) return undefined;
-  return { atoms, bonds, shape: placedShape(atoms, bonds, 1) };
+  const unsure = frame.queries || frame.unknownOrder || frame.multicenter || frame.groupTypes.length > 0 || metadata.rGroups.length > 0 ||
+    metadata.aliases.length > 0 || graph.warnings.some(warning => !harmlessMolfileWarning.test(warning.code)) ||
+    // The reader takes a lone H for one atom whether the table gives it no valence (H) or says nothing (H2 to an engine).
+    atoms.some(atom => atomImpliedRadicalCount(atom, bonds) > 0);
+  return { atoms, bonds, unsure, shape: placedShape(atoms, bonds, 1) };
 }
 
 const bracketAtom = /^\[(\d+)?([A-Z][a-z]?|se|as|te|[bcnops])(@{0,2})(?:(H)(\d*))?(\+\+|--|[+-]\d*)?(?::\d+)?\]$/;
@@ -230,8 +271,9 @@ function placedShape(atoms: readonly MoleculeAtom[], bonds: readonly MoleculeBon
  * drawing does not state is the text's to keep. A SMILES may leave out what the drawing states, as the
  * internal writer does; a molfile has the drawing's own marks.
  */
-function sameShape(text: Graph, textShape: Shape, drawing: Graph, drawingShape: Shape, place: readonly number[]): boolean {
+function sameShape(text: Graph, textShape: Shape, drawing: Graph, drawingShape: Shape, place: readonly number[]): StoredSourceAnswer {
   const smiles = textShape.order !== undefined;
+  let answer: StoredSourceAnswer = "describes";
   const textOf = new Map(place.map((drawn, index) => [drawn, index]));
   const centers = new Set([...textShape.centers, ...drawingShape.centers.map(center => textOf.get(center)!)]);
   for (const center of centers) {
@@ -243,16 +285,22 @@ function sameShape(text: Graph, textShape: Shape, drawing: Graph, drawingShape: 
     if (textShape.picture && textShape.picture(center, neighbors) === drawingShape.picture!(place[center]!, neighbors.map(index => place[index]!))) continue;
     const written = textShape.turn(center, order);
     if (written === 0 && smiles) continue;
-    if (written === undefined || written !== stated) return false;
+    if (written === undefined || (stated === undefined && written !== 0)) answer = "unknown";
+    else if (written !== stated) return "differs";
   }
   const others = (atom: number, except: number) => [...drawing.links[atom]!.keys()].filter(index => index !== except);
-  return drawing.links.every((links, b) => [...links].every(([c, kind]) => kind !== "double" || c < b ||
-    others(b, c).every(a => others(c, b).every(d => {
+  for (const [b, links] of drawing.links.entries()) for (const [c, kind] of links) {
+    if (kind !== "double" || c < b) continue;
+    for (const a of others(b, c)) for (const d of others(c, b)) {
       const stated = drawingShape.side(a, b, c, d);
       const written = textShape.side(textOf.get(a)!, textOf.get(b)!, textOf.get(c)!, textOf.get(d)!);
-      if (written === undefined) return !smiles && stated === undefined;
-      return written === stated || stated === undefined || (smiles && written === 0);
-    }))));
+      if (written === undefined ? !smiles && stated === undefined : written === stated || stated === undefined || (smiles && written === 0)) continue;
+      // A table that leaves the bond open says what this drawing does not: its places alone may not be meant as E or Z.
+      if (written) return "differs";
+      answer = "unknown";
+    }
+  }
+  return answer;
 }
 
 /** Whether text atom `index`, placed, is the same atom with the same bonds to the atoms placed before it. */
@@ -262,8 +310,11 @@ function fits(text: Graph, drawing: Graph, place: readonly number[], index: numb
     [...text.links[index]!].every(([other, kind]) => other > index || drawing.links[drawn]!.get(place[other]!) === kind);
 }
 
-/** Tries the text's atoms on the drawing's, in turn, alike atoms only, until `agrees` accepts a full placement. */
-function search(text: Graph, drawing: Graph, agrees: (place: readonly number[]) => boolean): boolean {
+/**
+ * Tries the text's atoms on the drawing's, in turn, alike atoms only, until `agrees` says "describes" of a full
+ * placement: else the best it said of any, or undefined where there is none.
+ */
+function search(text: Graph, drawing: Graph, agrees: (place: readonly number[]) => StoredSourceAnswer): StoredSourceAnswer | undefined {
   let textKinds = text.atoms, drawingKinds = drawing.atoms;
   // An atom's kind takes in its neighbors' kinds, round by round, until no round tells more atoms apart.
   for (let known = 0, count = new Set(textKinds).size; count > known;) {
@@ -277,16 +328,22 @@ function search(text: Graph, drawing: Graph, agrees: (place: readonly number[]) 
     [textKinds, drawingKinds] = [next(text, textKinds), next(drawing, drawingKinds)];
     count = new Set(textKinds).size;
   }
-  if ([...textKinds].sort().join() !== [...drawingKinds].sort().join()) return false;
+  if ([...textKinds].sort().join() !== [...drawingKinds].sort().join()) return undefined;
   const place: number[] = [];
   const used = new Set<number>();
   let tried = 0;
+  let best: StoredSourceAnswer | undefined;
+  /** Whether the search is over. */
   const from = (index: number): boolean => {
-    if (index === text.atoms.length) return agrees(place);
+    if (index === text.atoms.length) {
+      const answer = agrees(place);
+      if (answer !== "differs" || !best) best = answer;
+      return answer === "describes";
+    }
     const placed = [...text.links[index]!.keys()].find(other => other < index);
     for (const candidate of placed === undefined ? drawingKinds.keys() : drawing.links[place[placed]!]!.keys()) {
       if (used.has(candidate) || drawingKinds[candidate] !== textKinds[index]) continue;
-      if (++tried > maxPlacements) return false;
+      if (++tried > maxPlacements) { best = "unknown"; return true; }
       place[index] = candidate;
       if (!fits(text, drawing, place, index)) continue;
       used.add(candidate);
@@ -295,5 +352,6 @@ function search(text: Graph, drawing: Graph, agrees: (place: readonly number[]) 
     }
     return false;
   };
-  return from(0);
+  from(0);
+  return best;
 }

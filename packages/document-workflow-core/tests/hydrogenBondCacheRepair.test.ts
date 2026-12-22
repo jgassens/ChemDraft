@@ -7,7 +7,7 @@ import {
   type ChemDraftDocument, type MoleculeBond, type MoleculeObject
 } from "@chemdraft/chem-core";
 import {
-  hydrogenBondCacheNotRefreshedText, impliedRadicalCacheNotRefreshedWarnings, moleculeSmiles, nativeSingleBondGraphSmiles,
+  IMPLIED_RADICAL_CACHE_NOT_REFRESHED_CODE, impliedRadicalCacheNotRefreshedWarnings, moleculeSmiles, nativeSingleBondGraphSmiles,
   rederiveImpliedRadicalChemistryOf, refreshNativeSingleBondGraph, withImpliedRadicalChemistryRederived,
   withImpliedRadicalChemistryRederivedOnOpen
 } from "../src/index";
@@ -169,15 +169,22 @@ describe("a hydrogen bond whose cache an earlier release derived as a real bond"
     expect(opened.warnings).toEqual([]);
   });
 
-  it("keeps a cache it cannot rebuild exactly as saved, and says so", () => {
-    // The chemistry record holds a stereo label this writer never wrote, so it is not that release's own output.
-    const ctab = joinedCtab();
-    const document = withSource({ structureFormat: "molfile-v3000", structure: ctab,
+  // This once kept text and record as saved, with a warning, because the record holds a label the native writer never
+  // writes. Release 1.2.5's Validate writes such records; kept, a wrong formula and a joined text outlived the bond.
+  it("rebuilds a wrong record and text whatever else the record holds, and warns only of stereo the drawing does not show", () => {
+    const document = withSource({ structureFormat: "molfile-v3000", structure: joinedCtab(),
       chemistry: { ...stale.chemistry!, stereochemistry: ["R"] } });
     const opened = withImpliedRadicalChemistryRederivedOnOpen(document);
-    expect(moleculeById(opened.document, "hb").structure).toBe(ctab);
-    expect(opened.warnings).toEqual([expect.objectContaining({ sourceObjectId: "hb", message: `ChemDraft document: ${hydrogenBondCacheNotRefreshedText()}` })]);
-    expect(impliedRadicalCacheNotRefreshedWarnings(document).map(warning => warning.sourceObjectId)).toEqual(["hb"]);
+    expect(moleculeById(opened.document, "hb")).toMatchObject({ structureFormat: "smiles", structure: today.structure, chemistry: today.chemistry });
+    const text = "The stored copy of a molecule with a hydrogen bond did not match its drawing and was written again from it. " +
+      "Lost with the old copy: stereochemistry the drawing does not show.";
+    const warning = { code: IMPLIED_RADICAL_CACHE_NOT_REFRESHED_CODE, message: `ChemDraft document: ${text}`, sourceObjectId: "hb" };
+    expect(opened.warnings).toEqual([warning]);
+    expect(impliedRadicalCacheNotRefreshedWarnings(document)).toEqual([warning]);
+    const pasted: string[] = [];
+    withImpliedRadicalChemistryRederived(document, { warningsOut: pasted });
+    expect(pasted).toEqual([`Molecule "hb": ${text}`]);
+    expect(withImpliedRadicalChemistryRederivedOnOpen(opened.document)).toEqual({ document: opened.document, warnings: [] });
   });
 
   it("leaves a cache this version wrote alone, whatever it holds", () => {

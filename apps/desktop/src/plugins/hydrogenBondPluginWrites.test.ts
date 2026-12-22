@@ -1,5 +1,7 @@
+import { readFileSync } from "node:fs";
+import { compareStoredSource } from "@chemdraft/document-workflow-core";
 import {
-  applyPatch, bondToFileForm, createEmptyDocument, moleculeToMolfileV3000, type ChemDraftDocument, type DocumentPatch, type MoleculeAtom,
+  applyPatch, bondToFileForm, createEmptyDocument, deserializeDocument, moleculeToMolfileV3000, type ChemDraftDocument, type DocumentPatch, type MoleculeAtom,
   type MoleculeBond, type MoleculeObject
 } from "@chemdraft/chem-core";
 import { PluginHost, rebasePluginPatch } from "@chemdraft/plugin-host";
@@ -167,4 +169,24 @@ describe("a plugin insert of a molecule an earlier release cached with its hydro
     expect(inserted.chemistry?.bondCount).toBe(1);
     expect(inserted.bonds.find(entry => entry.id === "h")?.order).toBe("hydrogen");
   });
+
+  // How the file was made: packages/document-workflow-core/tests/hydrogenBondsSavedBy125.test.ts.
+  const saved = deserializeDocument(readFileSync(new URL(
+    "../../../../packages/document-workflow-core/tests/fixtures/hydrogenBonds-saved-by-1.2.5.json", import.meta.url), "utf8"));
+  it.each(["water-methanol", "aminoethenol", "butanol-wedge", "methoxyethane", "methoxyethanol"].flatMap(name =>
+    ["edit", "validate", "both", "spin"].map(state => `${name}.${state}`)))(
+    "is committed as release 1.2.5 left it wherever the same molecule without the bond is: %s", async id => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const insert = (molecule: MoleculeObject) => {
+        const empty = documentWith([]);
+        return pluginApplyPatch(empty, { op: "addObject", pageId: empty.pages[0]!.id, object: molecule }, [])
+          .then(document => moleculeOf(document, molecule.id), () => undefined);
+      };
+      const inserted = await insert(moleculeOf(saved, `${id}.hb`)), control = await insert(moleculeOf(saved, `${id}.plain`));
+      warn.mockRestore();
+      if (control) expect(inserted).toBeDefined();
+      if (!inserted) return;
+      expect(compareStoredSource(inserted)).not.toBe("differs");
+      expect(inserted.chemistry?.formula).toBe(moleculeOf(saved, `${id}.plain`).chemistry?.formula);
+    });
 });

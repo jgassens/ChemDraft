@@ -402,7 +402,7 @@ export function engineSmilesAtomWarnings(
 }
 
 /** The stereo a drawing states, which the native graph writer has no notation for: marked centers and double bonds. */
-function moleculeSmilesStereo(molecule: MoleculeObject): { tetrahedral: number; doubleBonds: number } {
+export function moleculeSmilesStereo(molecule: MoleculeObject): { tetrahedral: number; doubleBonds: number } {
   const heavyAtomIds = new Set(molecule.atoms
     .filter((atom) => !["H", "D", "T"].includes(atom.element))
     .map((atom) => atom.id));
