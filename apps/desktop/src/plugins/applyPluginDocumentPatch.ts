@@ -2,6 +2,7 @@ import {
   adoptDerivedDocument,
   applyPatch,
   applyPatches,
+  chemicalBonds,
   isDativeBond,
   type ApplyPatchOptions,
   type ChemDraftDocument,
@@ -181,7 +182,8 @@ function graphSignature(molecule: MoleculeObject): string {
     molecule.atoms.map(atom => JSON.stringify([atom.id, atom.element, atom.formalCharge, atom.isotope,
       atom.markRadicals, atom.schemeAbbreviation, atom.labelLiteral, atom.labelAsGroup, atom.hydrogenCount,
       atom.labelBondSide?.side, atom.labelBondSide?.atomId])).sort(),
-    molecule.bonds.map(bond => {
+    // A hydrogen bond is no chemical bond (RULE H), and a dashed single bond's style is display only.
+    chemicalBonds(molecule.bonds).map(bond => {
       const style = bond.display?.bondStyle;
       const stereo = bond.order === "single" && (style === "wedge" || style === "hashed" || style === "wavy") ? style : undefined;
       const dative = isDativeBond(bond);
@@ -194,7 +196,8 @@ function graphSignature(molecule: MoleculeObject): string {
 
 /** 2D coordinates define stereo only through wedges and hashes, or across a double bond whose
  * ends both carry another substituent. Elsewhere a coordinate change cannot change chemistry. */
-function hasGeometryStereo({ bonds }: MoleculeObject): boolean {
+function hasGeometryStereo(molecule: MoleculeObject): boolean {
+  const bonds = chemicalBonds(molecule.bonds);
   const degree = new Map<string, number>();
   for (const bond of bonds) {
     for (const id of [bond.fromAtomId, bond.toAtomId]) degree.set(id, (degree.get(id) ?? 0) + 1);
@@ -330,7 +333,8 @@ function withoutBracketContext(molecule: MoleculeObject): MoleculeObject {
  * (`refreshNativeSingleBondGraph`), so they cannot be stale. Limited to plain elements with no
  * radicals, no unusual bonds and no geometry-defined stereo, which the native writer cannot record. */
 function storesNativeDerivation(molecule: MoleculeObject): boolean {
-  const { atoms, bonds } = molecule;
+  const { atoms } = molecule;
+  const bonds = chemicalBonds(molecule.bonds);
   if (!atoms.length || molecule.superatoms.length || molecule.rGroups.length || molecule.structureFormat !== "smiles") return false;
   if (atoms.some(atom => atom.labelLiteral || atom.schemeAbbreviation || atom.markRadicals || !nativeElementFromAtomLabel(atom.element))) {
     return false;

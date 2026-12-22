@@ -1,4 +1,4 @@
-import { atomicNumberForElementSymbol, isDativeBond, molfileWritableBonds, type MoleculeObject } from "@chemdraft/chem-core";
+import { atomicNumberForElementSymbol, chemicalBonds, isDativeBond, molfileWritableBonds, type MoleculeObject } from "@chemdraft/chem-core";
 import { expandNativeMoleculeLabelGroups, nativeAtomChargeSupportsValence } from "@chemdraft/document-workflow-core";
 import { nativeBondOrderResolution, nativeSingleHeavyElementLabelValence } from "@chemdraft/layout-engine";
 
@@ -96,7 +96,7 @@ export function supportedDativeContact(
   if (typed.length !== 1 || dashed.length !== 1 || !label || !bond || label.id !== labelAtomId || !isDativeBond(bond) ||
       molecule.bonds.filter(other => other.id === bond.id).length !== 1) return undefined;
   if (label.formalCharge !== 0 || (label.markRadicals ?? 0) !== 0 || label.hydrogenCount !== undefined) return undefined;
-  const bondsOf = (id: string) => molecule.bonds.filter(other => other.fromAtomId === id || other.toAtomId === id);
+  const bondsOf = (id: string) => chemicalBonds(molecule.bonds).filter(other => other.fromAtomId === id || other.toAtomId === id);
   if (bondsOf(label.id).length !== 1) return undefined;
   const partnerAtomId = bond.fromAtomId === label.id ? bond.toAtomId : bond.fromAtomId;
   const partner = molecule.atoms.find(atom => atom.id === partnerAtomId);

@@ -141,7 +141,7 @@ into core — e.g. `import type { ChemDraftDocument, DocumentPatch } from "@chem
 ```
 
 `apiVersion` in your manifest declares the SDK contract you target (`PluginApiVersion`, currently
-`0.1.30`). An installed plugin whose `apiVersion` or handshake this ChemDraft cannot accept is not
+`0.1.31`). An installed plugin whose `apiVersion` or handshake this ChemDraft cannot accept is not
 loaded and registers nothing; Plugin Manager lists it with the reason and an Uninstall button. API 0.1.21 adds plugin chemistry properties and plugin assistant tools (#310).
 API 0.1.22 adds optional name-to-structure `source`, `matchedName` and `matchedCas` provenance for the offline name dictionary (#318).
 API 0.1.23 adds native wavy single bonds (#327).
@@ -166,6 +166,17 @@ bond in every chemical sense. It is kept only on a double bond without `stereo: 
 drops it from any other bond. Analyzers receive a molfile, where it is a plain double bond.
 A write that sends a molecule's bonds back without `bondStyle` keeps the style on any such bond still
 joining the same two atoms as an uncrossed double bond; to change it, set another `bondStyle` explicitly.
+API 0.1.31 adds three bonds. `MoleculeBond.order: "hydrogen"` is a hydrogen bond: it is drawn and kept,
+but it is no chemical bond, so every formula, hydrogen count, SMILES, name and property is that of the
+same atoms without it. It carries no `bondStyle` or `stereo`. Molfiles handed to plugins (selection
+snapshots, handoff graphs) leave hydrogen bonds out, so a plugin that does not know them reads the
+same chemistry as before. A write that sends a molecule's bonds back without a hydrogen bond it had
+keeps it, as long as both its atoms are still there and no other bond joins them; to turn one into a
+real bond, send that bond with an ordinary order. `bondStyle: "dashed-single"` draws a single bond
+dashed and is display only, kept on rewrite like `dashed-second-line`; it is dropped from any bond
+that is not single. `display.dativeArrow: true` on a dative bond (`order: "single"`, `bondStyle: "dashed"`)
+draws it as an arrow from `fromAtomId` (the donor) to `toAtomId` (the acceptor); a dative bond without it
+is the same dative bond drawn dashed. Plugins that read or write these should declare `^0.1.31`.
 API 0.1.20 adds optional `tableStyle.autoColumnMinEm`, the minimum auto column width in em. API 0.1.19 bounds panel reports: strings, collection sizes, aggregate work and UTF-8 JSON
 size are validated before a report is forwarded to the renderer (see [Panel report limits](#panel-report-limits)).
 API 0.1.17 adds optional `MoleculeBond.stereo: "either"` for an E/Z-unspecified double bond.
@@ -187,11 +198,12 @@ API 0.1.7 adds host-owned `context.chemistry.structureToName`; plugins that use 
 use it should declare `^0.1.6`. API 0.1.5 added command-scoped `context.images.requestImage`, 0.1.4 added
 `context.documents.applyPatch`, and 0.1.3 added the host-owned `context.dialogs.promptText`
 capability. API 0.1.9 adds `context.assistant` for request-scoped tools and MCP sessions.
-Existing `^0.1.0` through `^0.1.29` packages remain compatible, each on a host at or above the version
+Existing `^0.1.0` through `^0.1.30` packages remain compatible, each on a host at or above the version
 it declares.
 
 | API version | Additive capability | Permission |
 | --- | --- | --- |
+| 0.1.31 | Hydrogen bonds (order 'hydrogen', left out of plugin molfiles and kept on rewrite), bondStyle 'dashed-single' (display only) and display.dativeArrow | No new permission |
 | 0.1.30 | bondStyle 'dashed-second-line' (a double bond with one dashed line, display only) | No new permission |
 | 0.1.29 | App handoff with warnings and success status, host identity, atom IDs, connection points, handoff graphs and graph input to `embed3d`. Companion pipelines support bounded retries, parameters, named inputs, candidate batches, workspaces, JSON output selection and the relative `filed` path. Plugins may declare setup and share assistant tools. | `apps.handoff` and `native.execute` for handoff and the setup chooser, `plugin.storage` for setup settings, `selection.read` and `chemistry.compute` for handoff chemistry, `document.write` for connection point writes, `assistant.tools.share` for shared tools |
 | 0.1.28 | No plugin-facing change: an embedder that omits `onCommitted` and returns the committed document asynchronously again lets a command edit its own insertion | No new permission |

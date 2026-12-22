@@ -1,5 +1,5 @@
 import { clearStoredCtabReference, storedCtabReference } from "@chemdraft/plugin-host";
-import type { Anchor, MoleculeObject } from "@chemdraft/chem-core";
+import { chemicalBonds, type Anchor, type MoleculeObject } from "@chemdraft/chem-core";
 import {
   ATOM_MAPS_WRITE_REFUSAL_REASON, chemicalIdentitySource, moleculeSmiles, moleculeSourceHasAtomMaps, nativeSingleBondGraphMetadata
 } from "@chemdraft/document-workflow-core";
@@ -19,9 +19,10 @@ const attachmentIdentity = <T extends { attachmentPoints: Anchor[] }>({ attachme
 export const withoutGeometry = ({ x, y, width, height, style, rotation, transform, atoms, bonds, superatoms, rGroups,
   ...record }: MoleculeObject) => ({
   ...record, atoms: atoms.map(({ x, y, labelOffset, labelVisible, warningSuppressed, ...atom }) => atom),
-  // Bold and one dashed line of a double bond are line styles without chemical meaning.
-  bonds: bonds.map(({ display, ...bond }) => ({ ...bond, bondStyle: display?.bondStyle === "bold" ||
-    display?.bondStyle === "dashed-second-line" ? undefined : display?.bondStyle })),
+  // Bold, one dashed line of a double bond and a dashed single bond are line styles without chemical
+  // meaning, and a hydrogen bond is no chemical bond.
+  bonds: chemicalBonds(bonds).map(({ display, ...bond }) => ({ ...bond, bondStyle: display?.bondStyle === "bold" ||
+    display?.bondStyle === "dashed-second-line" || display?.bondStyle === "dashed-single" ? undefined : display?.bondStyle })),
   superatoms: superatoms.map(attachmentIdentity), rGroups: rGroups.map(attachmentIdentity)
 });
 

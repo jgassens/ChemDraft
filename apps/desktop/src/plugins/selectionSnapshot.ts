@@ -1,5 +1,5 @@
 import {
-  isDativeBond, isEngineDocument, molfileWritableBonds, moleculeToMolfileV2000,
+  chemicalBonds, isDativeBond, isEngineDocument, molfileWritableBonds, moleculeToMolfileV2000,
   type ChemDraftDocument, type MoleculeAtom, type MoleculeBond, type MoleculeObject
 } from "@chemdraft/chem-core";
 import { expandNativeMoleculeLabelGroups, nativeSingleHeavyElementLabelValence } from "@chemdraft/document-workflow-core";
@@ -48,7 +48,8 @@ function connectionPointsFor(molecule: MoleculeObject): PluginFacingStructure["c
   // Label expansion keeps drawn atom ids and indices, and the molfile writer uses that order.
   const atomIndices = new Map(molecule.atoms.map((atom, index) => [atom.id, index + 1]));
   const bondsByPoint = new Map(drawnPoints.map(atom => [atom.id, [] as MoleculeBond[]]));
-  for (const bond of molecule.bonds) {
+  // The molfile handed over leaves hydrogen bonds out, so they never count as a point's bond.
+  for (const bond of chemicalBonds(molecule.bonds)) {
     if (!atomIndices.has(bond.fromAtomId) || !atomIndices.has(bond.toAtomId)) continue;
     bondsByPoint.get(bond.fromAtomId)?.push(bond);
     bondsByPoint.get(bond.toAtomId)?.push(bond);
@@ -200,7 +201,7 @@ function moleculeStereoGeometry(molecule: MoleculeObject): Array<[string, number
 
   const atoms = new Map(molecule.atoms.map(atom => [atom.id, atom]));
   const neighbors = new Map(molecule.atoms.map(atom => [atom.id, [] as MoleculeAtom[]]));
-  for (const bond of molecule.bonds) {
+  for (const bond of chemicalBonds(molecule.bonds)) {
     const from = atoms.get(bond.fromAtomId);
     const to = atoms.get(bond.toAtomId);
     if (from && to) {
