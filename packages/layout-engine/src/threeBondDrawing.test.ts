@@ -14,10 +14,12 @@ import {
   atomIdsOnRingsClosedByNewBonds,
   isDefaultCenteredDoubleBond,
   moleculeInkBounds,
+  moleculeLayoutLabelBoxes,
   nativeBondDashFit,
   nativeDativeArrowHeadSize,
   nativeMoleculeRingAtPoint,
   nativeMoleculeRings,
+  planMoleculeAtomLabels,
   planPageSvgRender,
   type PageSvgElementFragment
 } from "./index";
@@ -139,16 +141,31 @@ describe("a hydrogen bond", () => {
     };
     const compared = hydrogenBondCases.filter(testCase => !crossesAnother(withHydrogenBonds(testCase)));
     expect(compared.length).toBeGreaterThanOrEqual(20);
+    let turned = 0;
     for (const testCase of compared) {
-      const plain = render([testCase.molecule]);
       const bonded = withHydrogenBonds(testCase);
-      const hydrogenIds = new Set(bonded.bonds.filter(bond => bond.order === "hydrogen").map(bond => bond.id));
-      const others = render([bonded]).filter(fragment => !hydrogenIds.has(String(fragment.attrs["data-bond-id"] ?? "")));
+      // The side an atom's own hydrogens are written on is layout, and sees a hydrogen bond as any drawn bond
+      // ("H2O" beside a partner on its right): such a label keeps its content, and only it and the bonds it trims
+      // are left out of the exact comparison.
+      const labels = (object: MoleculeObject) => new Map(planMoleculeAtomLabels(object).map(plan => [plan.atom.id, plan.label]));
+      const plainLabels = labels(testCase.molecule);
+      const sideChanged = new Set([...labels(bonded)].filter(([id, label]) => plainLabels.get(id) !== label).map(([id, label]) => {
+        const content = (text: string | undefined) => [...(text ?? "")].sort().join("");
+        expect(content(label), `${testCase.name}: ${id}`).toBe(content(plainLabels.get(id)));
+        return id;
+      }));
+      turned += sideChanged.size;
+      const trimmed = new Set(bonded.bonds.filter(bond => bond.order === "hydrogen" || sideChanged.has(bond.fromAtomId)
+        || sideChanged.has(bond.toAtomId)).map(bond => bond.id));
+      const kept = (fragment: PageSvgElementFragment) => !trimmed.has(String(fragment.attrs["data-bond-id"] ?? ""))
+        && ![...sideChanged].some(id => /^(label-|atom-charge)/.test(fragment.key)
+          && (fragment.key.endsWith(`-${bonded.id}-${id}`) || fragment.key.includes(`-${bonded.id}-${id}-`)));
       const drawn = (fragments: PageSvgElementFragment[]) => fragments
-        .filter(fragment => fragment.tag !== "g")
+        .filter(fragment => fragment.tag !== "g" && kept(fragment))
         .map(({ attrs: { "data-bond-count": _count, ...attrs }, key, tag }) => ({ key, tag, attrs }));
-      expect(drawn(others), testCase.name).toEqual(drawn(plain));
+      expect(drawn(render([bonded])), testCase.name).toEqual(drawn(render([testCase.molecule])));
     }
+    expect(turned).toBeGreaterThan(0);
   });
 
   it("closes no ring: salicylaldehyde's C=O stays centered with its internal hydrogen bond", () => {
@@ -162,6 +179,89 @@ describe("a hydrogen bond", () => {
     const insidePseudoRing = { x: 17, y: -32 };
     expect(nativeMoleculeRingAtPoint(withHydrogenBonds(testCase), insidePseudoRing)).toBeUndefined();
     expect(atomIdsOnRingsClosedByNewBonds(testCase.molecule, withHydrogenBonds(testCase))).toEqual([]);
+  });
+});
+
+describe("a hydrogen bond beside labels", () => {
+  /**
+   * CH3-OH...NH2-CH3 along `degrees` (0 is left to right), its bond between O and N `stretch` bond lengths long and
+   * drawn as `bond`; the two outer carbons sit off the line, as a zigzag draws them.
+   */
+  function methanolMethylamine(degrees: number, stretch: number, bond: [MoleculeBond["order"], Display?]): MoleculeObject {
+    const L = 22;
+    const angle = degrees * Math.PI / 180;
+    const along = { x: Math.cos(angle), y: Math.sin(angle) };
+    const across = { x: -along.y, y: along.x };
+    const at = (t: number, off: number): [number, number] =>
+      [150 + along.x * t + across.x * off, 150 + along.y * t + across.y * off];
+    const half = stretch * L / 2;
+    const reach = L * Math.cos(Math.PI / 6), rise = L / 2;
+    return molecule([
+      ["c1", "C", ...at(-half - reach, rise)],
+      ["o", "O", ...at(-half, 0)],
+      ["n", "N", ...at(half, 0)],
+      ["c2", "C", ...at(half + reach, rise)]
+    ], [["co", "c1", "o"], ["on", "o", "n", ...bond], ["nc", "n", "c2"]]);
+  }
+  const dative: [MoleculeBond["order"], Display] = ["single", { bondStyle: "dashed" }];
+  const hydrogen: [MoleculeBond["order"], Display?] = ["hydrogen"];
+
+  const visibleLength = (drawn: PageSvgElementFragment[]) => drawn
+    .reduce((sum, line) => sum + Math.hypot(Number(line.attrs.x2) - Number(line.attrs.x1), Number(line.attrs.y2) - Number(line.attrs.y1)), 0);
+
+  it("writes each atom's hydrogens clear of it, as for a dative bond, at 1.0 and 1.5 bond lengths in every direction", () => {
+    let checked = 0;
+    for (const style of [{}, { bondStrokeWidthPx: 4 }]) {
+      for (const stretch of [1, 1.5]) {
+        for (const degrees of [0, 20, -20, 45, -45, 70, 90, 135, 180, 200, 270]) {
+          const name = `${JSON.stringify(style)}, ${stretch} bond lengths at ${degrees} degrees`;
+          const withDative = { ...methanolMethylamine(degrees, stretch, dative), style };
+          const withHydrogen = { ...methanolMethylamine(degrees, stretch, hydrogen), style };
+          const labels = (object: MoleculeObject) => Object.fromEntries(planMoleculeAtomLabels(object).map(plan => [plan.atom.id, plan.label]));
+          expect(labels(withHydrogen), name).toEqual(labels(withDative));
+          const fragments = render([withHydrogen]);
+          const dativeLines = lines(render([withDative]), "on");
+          const ends = (drawn: PageSvgElementFragment[]) => drawn.length === 0 ? [] : [
+            Number(drawn[0]!.attrs.x1), Number(drawn[0]!.attrs.y1), Number(drawn.at(-1)!.attrs.x2), Number(drawn.at(-1)!.attrs.y2)];
+          // Trimmed by the same labels, to the same ends.
+          expect(ends(lines(fragments, "on")).map(value => value.toFixed(6)), name).toEqual(ends(dativeLines).map(value => value.toFixed(6)));
+          if (visibleLength(dativeLines) > 0) expect(visibleLength(lines(fragments, "on")), name).toBeGreaterThan(0);
+          // Where the two labels leave the bond room to show at all, no glyph lies on the middle of what is drawn
+          // (a glyph box is looser than the outline the line is trimmed to, so its ends are compared above instead).
+          if (visibleLength(lines(fragments, "on")) < 2) continue;
+          checked += 1;
+          for (const line of lines(fragments, "on")) {
+            const [x1, y1, x2, y2] = ["x1", "y1", "x2", "y2"].map(key => Number(line.attrs[key]));
+            for (const box of moleculeLayoutLabelBoxes(withHydrogen)) {
+              for (let step = 5; step <= 15; step += 1) {
+                const x = x1! + (x2! - x1!) * step / 20, y = y1! + (y2! - y1!) * step / 20;
+                const inside = x > box.x + 0.25 && x < box.x + box.width - 0.25 && y > box.y + 0.25 && y < box.y + box.height - 0.25;
+                expect(inside, `${name}: label ${box.atom} covers the hydrogen bond`).toBe(false);
+              }
+            }
+          }
+        }
+      }
+    }
+    expect(checked).toBeGreaterThanOrEqual(22);
+  });
+
+  it("drawn left to right, N reads NH2 beside it, not H2N on it, and its line shows", () => {
+    for (const stretch of [1, 1.5]) {
+      const object = methanolMethylamine(0, stretch, hydrogen);
+      const label = planMoleculeAtomLabels(object).find(plan => plan.atom.id === "n")!.label;
+      expect(label).toBe("NH2");
+      expect(visibleLength(lines(render([object]), "on"))).toBeGreaterThan(stretch === 1 ? 0 : 22 * 0.25);
+    }
+  });
+
+  it("leaves what a typed group label means to its chemical bond: CN stays read from the left", () => {
+    // A cyano label bonded from the left and hydrogen-bonded on its right is still cyano, drawn as it reads.
+    const object = molecule([["c", "C", 100, 100], ["g", "CN", 122, 100], ["w", "O", 152, 100]],
+      [["cg", "c", "g"], ["gw", "g", "w", "hydrogen"]]);
+    object.atoms[1] = { ...object.atoms[1]!, labelLiteral: true };
+    const label = planMoleculeAtomLabels(object).find(plan => plan.atom.id === "g")!.label;
+    expect(label).toBe("CN");
   });
 });
 

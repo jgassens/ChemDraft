@@ -4,18 +4,18 @@
 // plugin molfile, Copy As SMILES and Copy As MOL. A dative bond keeps its behavior at each.
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  applyPatch, applyPatches, applyPatchWithHistory, createDocumentHistory, isHydrogenBond, redo, undo,
+  applyPatch, applyPatches, applyPatchWithHistory, createDocumentHistory, isHydrogenBond, moleculeToMolfileV3000, redo, undo,
   type ChemDraftDocument, type MoleculeBond, type MoleculeObject, type ViewMatrix
 } from "@chemdraft/chem-core";
-import { parseMolfileGraph } from "@chemdraft/clipboard-adapter";
-import { perceiveDoubleBondStereoFromMolfile } from "@chemdraft/ocl-adapter";
+import { inspectClipboardPayload, parseMolfileGraph } from "@chemdraft/clipboard-adapter";
+import { perceiveDoubleBondStereoFromMolfile, perceiveStereoCentersFromMolfile, relayoutMolfile2D } from "@chemdraft/ocl-adapter";
 import { hydrogenBondCases, withDashedSingleBonds, withHydrogenBonds, type HydrogenBondCase } from "@chemdraft/layout-engine/testing";
 import { installNodeRdkitModuleLoader } from "@chemdraft/rdkit-adapter/node";
 import * as identifiers from "@chemdraft/rdkit-adapter/identifiers";
 import { createDocumentSessionSource } from "./documentSession";
 import {
-  analysisFacingStructure, applyFreeformSingleBondToolAtPoint, applyNativeBondDisplayStyleTarget, applyNativeMoleculeBondOrderValueTarget,
-  applyNativeMoleculeDeleteTarget, cleanUpNativeMolecules2d, copyAsMolfileForExport, copyAsSmiles, createPhase4Document,
+  analysisFacingStructure, applyClipboardPastePayload, applyFreeformSingleBondToolAtPoint, applyNativeBondDisplayStyleTarget, applyNativeMoleculeBondOrderValueTarget,
+  applyEditorSaveResultWithLabelWarnings, applyNativeMoleculeDeleteTarget, applyNativeMoleculeEngineRelayout, cleanUpNativeMolecules2d, cleanUpStructureStatus, copyAsMolfileForExport, copyAsSmiles, createPhase4Document,
   createSelectionClipboardPayload, flattenSpunMolecule, insertNativeMolfileMolecule, moleculeHasFusedRingSystem, nativeBondDisplayStyleRefusal,
   nativeBondOrderTargetRefusal, nativeBondStereoFlipDisabledReason, openNativeDocument, parseSelectionClipboardPayload,
   pasteSelectionClipboardPayload,
@@ -23,6 +23,7 @@ import {
 } from "./documentWorkflow";
 import { selectedBondStatusLabel, selectionStatusLabel } from "./documentWindow/selection/selectionStatusText";
 import { createEngine3dSessionInputFromMolecule } from "./engine3dSidecar";
+import { doubleBondStereoState } from "./interaction/doubleBondStereo";
 import { pluginFacingStructure } from "./plugins/selectionSnapshot";
 import { MemoryStorage } from "./testSupport/memoryStorage";
 
@@ -156,6 +157,50 @@ describe.each(hydrogenBondCases.map(testCase => [testCase.name, testCase] as con
   });
 });
 
+describe("Clean Up by the layout engine", () => {
+  const cases = ["salicylaldehyde", "ethanol chain", "(E)-but-2-ene", "acetic acid dimer", "base pair"]
+    .map(name => hydrogenBondCases.find(testCase => testCase.name.startsWith(name))!);
+
+  it.each(cases.map(testCase => [testCase.name, testCase] as const))(
+    "%s: internal hydrogen bonds and those between pieces leave the layout and its status as without them", (_name, testCase) => {
+      for (const kind of ["within", "between", undefined] as const) {
+        const hydrogen = withHydrogenBonds(testCase, kind);
+        if (!hydrogen.bonds.some(isHydrogenBond)) continue;
+        for (const options of [{}, { targetBondLengthPx: 22 }]) {
+          const relayout = (molecule: MoleculeObject) => applyNativeMoleculeEngineRelayout(place(molecule), molecule.id, relayoutMolfile2D,
+            { perceiveStereo: perceiveStereoCentersFromMolfile, ...options });
+          const plainResult = relayout(testCase.molecule), result = relayout(hydrogen);
+          const cleaned = moleculeIn(result);
+          expect(cleaned.atoms, `${kind ?? "all"} ${JSON.stringify(options)}`).toEqual(moleculeIn(plainResult).atoms);
+          expect(cleaned.bonds.filter(bond => !isHydrogenBond(bond))).toEqual(moleculeIn(plainResult).bonds);
+          expect(hydrogenPairs(cleaned)).toEqual(hydrogenPairs(hydrogen));
+          expect(cleanUpStructureStatus(result, [hydrogen.id], false)).toBe(cleanUpStructureStatus(plainResult, [hydrogen.id], false));
+        }
+      }
+    });
+});
+
+describe("Clean Up's checks read no hydrogen bond", () => {
+  it("the status after Clean Up judges the layout without them", () => {
+    // Three waters in a row, the outer two joined by a hydrogen bond whose line runs through the middle O.
+    const row = (bonds: MoleculeBond[]): MoleculeObject => ({
+      id: "row", type: "molecule", x: 0, y: 0, width: 100, height: 10, rotation: 0, style: {}, structureFormat: "smiles", structure: "",
+      superatoms: [], rGroups: [],
+      atoms: ["w1", "w2", "w3"].map((id, index) => ({ id, element: "O", x: 50 * index, y: 0, formalCharge: 0 })),
+      bonds
+    });
+    const status = (molecule: MoleculeObject) => cleanUpStructureStatus(place(molecule), [molecule.id], false);
+    expect(status(row([]))).toBe("Selected structure already clean");
+    expect(status(row([{ id: "h", fromAtomId: "w1", toAtomId: "w3", order: "hydrogen" }]))).toBe(status(row([])));
+  });
+
+  it("the E/Z guard reads the ligands of a double bond, never a hydrogen-bonded partner", () => {
+    // Salicylaldehyde's C=O: its O has no ligand but the hydrogen-bonded phenol O, so it has no drawn E/Z.
+    const testCase = hydrogenBondCases.find(entry => entry.name.startsWith("salicylaldehyde"))!;
+    expect([...doubleBondStereoState(withHydrogenBonds(testCase))]).toEqual([...doubleBondStereoState(testCase.molecule)]);
+  });
+});
+
 describe("E/Z edits", () => {
   it("flip an alkene whose ends a hydrogen bond joins, as without it; the partner piece stays put", () => {
     const testCase = hydrogenBondCases.find(candidate => candidate.name === "(E)-but-2-ene")!;
@@ -283,6 +328,72 @@ describe("editing the three bonds", () => {
     const flattened = moleculeIn(outcome.document);
     expect(flattened.bonds.find(bond => bond.id === "h")).toMatchObject({ fromAtomId: "n", toAtomId: "zn", order: "hydrogen" });
     expect(flattened.bonds.find(bond => bond.id === "d")?.display?.bondStyle).toBe("dashed-single");
+  });
+
+  it("pasting our own V3000 export keeps the hydrogen bond, the arrow and its direction", async () => {
+    // Water hydrogen-bonded to ammonia, which donates to zinc; a methyl on zinc by a dashed single bond.
+    const drawn: MoleculeObject = {
+      ...pair([{ ...arrow, id: "a" }, dashedSingle]),
+      atoms: [...pair([]).atoms, { id: "o", element: "O", x: -30, y: 0, formalCharge: 0 }]
+    };
+    drawn.bonds.push({ id: "w", fromAtomId: "o", toAtomId: "n", order: "hydrogen" });
+    const source = place(drawn);
+    const v3000 = (await copyAsMolfileForExport(source, "v3000", [], identifiers.computeStructureIdentifiers))!;
+    expect(v3000).toMatch(/^M {2}V30 \d+ 9 \d+ \d+/m);
+    expect(v3000).toMatch(/^M {2}V30 \d+ 10 \d+ \d+/m);
+    const paste = (text: string) => applyClipboardPastePayload(createPhase4Document("Paste"), inspectClipboardPayload({
+      types: ["chemical/x-mdl-molfile"], textItems: [{ type: "chemical/x-mdl-molfile", text }]
+    }), { x: 300, y: 300 });
+    const result = paste(v3000);
+    expect(result.status).toMatch(/^Pasted editable MOL V3000 structure/);
+    const pasted = moleculeIn(result.document);
+    const element = (id: string) => pasted.atoms.find(atom => atom.id === id)?.element;
+    const ends = (bond: MoleculeBond) => [element(bond.fromAtomId), element(bond.toAtomId)];
+    const arrows = pasted.bonds.filter(bond => bond.display?.dativeArrow === true);
+    expect(arrows).toHaveLength(1);
+    expect(arrows[0]!.display).toEqual({ bondStyle: "dashed", dativeArrow: true });
+    expect(ends(arrows[0]!)).toEqual(["N", "Zn"]);
+    const hydrogens = pasted.bonds.filter(isHydrogenBond);
+    expect(hydrogens).toHaveLength(1);
+    expect(hydrogens[0]!.display).toBeUndefined();
+    expect(ends(hydrogens[0]!).sort()).toEqual(["N", "O"]);
+    expect(pasted.bonds).toHaveLength(3);
+    expect(pasted.chemistry?.formula).toBe(moleculeIn(source).chemistry?.formula);
+    // The same bytes with depth take the verified 3D paste, which names the bond it cannot check.
+    const deep = v3000.replace(/^(M {2}V30 1 N \S+ \S+ )\S+/m, "$10.8");
+    expect(deep).not.toBe(v3000);
+    const refused = paste(deep);
+    expect(refused.status).toBe("3D MOL paste refused: the source has a hydrogen bond (V3000 bond type 10), which a 3D paste cannot check yet.");
+    expect(refused.document.pages[0]!.objects).toEqual(createPhase4Document("Paste").pages[0]!.objects);
+  });
+
+  it("a structure-editor save keeps each bond's id and arrow, and the hydrogen bond it never saw", () => {
+    // Water hydrogen-bonded to an amine that donates to copper by an arrow; a second amine on an old dashed bond
+    // drawn from the metal. The hydrogen bond comes first, so a save read by position would shift every bond.
+    const drawn: MoleculeObject = {
+      id: "cu", type: "molecule", x: 0, y: 0, width: 90, height: 20, rotation: 0, style: {}, structureFormat: "smiles", structure: "",
+      superatoms: [], rGroups: [],
+      atoms: [["o", "O", -30], ["n1", "N", 0], ["m", "Cu", 30], ["n2", "N", 60]].map(([id, element, x]) =>
+        ({ id: id as string, element: element as string, x: x as number, y: 0, formalCharge: 0 })),
+      bonds: [
+        { id: "h", fromAtomId: "o", toAtomId: "n1", order: "hydrogen" },
+        { id: "a", fromAtomId: "n1", toAtomId: "m", order: "single", display: { bondStyle: "dashed", dativeArrow: true } },
+        { id: "d", fromAtomId: "m", toAtomId: "n2", order: "single", display: { bondStyle: "dashed" } }
+      ]
+    };
+    const document = place(drawn);
+    const original = moleculeIn(document);
+    // The editor is given the stored molfile, which leaves hydrogen bonds out, and saves it unchanged.
+    const structure = moleculeToMolfileV3000(original, { fromDocFrame: true, kekuleBondOrders: new Map() }).contents;
+    expect(structure).not.toMatch(/^M {2}V30 \d+ 10 /m);
+    const saved = moleculeIn(applyEditorSaveResultWithLabelWarnings(document, {
+      object: { ...original, structure, structureFormat: "molfile-v3000" }, warnings: []
+    }).document);
+    const byId = new Map(saved.bonds.map(bond => [bond.id, bond]));
+    expect(byId.get("a")).toMatchObject({ fromAtomId: "n1", toAtomId: "m", display: { bondStyle: "dashed", dativeArrow: true } });
+    expect(byId.get("d")?.display).toEqual({ bondStyle: "dashed" });
+    expect(byId.get("h")).toEqual(drawn.bonds[0]);
+    expect(saved.bonds).toHaveLength(3);
   });
 
   it("MOL opening reads a type 9 bond as an arrow from donor to acceptor", () => {

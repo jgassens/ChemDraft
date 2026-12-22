@@ -320,7 +320,6 @@ export function nativeAtomValidationState(
   atoms: readonly MoleculeAtom[] = [atom],
   resolution: NativeBondOrderResolution = nativeBondOrderResolution(atoms, bonds)
 ): NativeAtomValidationState {
-  bonds = chemicalBonds(bonds);
   const diagnostic = nativeAtomDiagnostic(atom, bonds, effectiveFormalCharge, atoms, resolution);
   const state = diagnostic.valid
     ? nativeStatedHydrogenDiagnostic(atom, bonds, effectiveFormalCharge, atoms, resolution) ?? diagnostic

@@ -13086,15 +13086,16 @@ export function atomDisplayLabelPlacement(
     }
   }
 
-  const singleHeavyNeighbor = singleHeavyAtomNeighbor(atom.id, resolution);
   // HO, H2N, H3C, not OH, NH2, CH3, when the bond comes from the right: chem-core's side test, the
   // same one that records a cyano label's bond side, so the drawing and the chemistry agree on "right".
+  // A hydrogen bond is drawn there too, so the hydrogens are written clear of it as of any drawn bond.
+  const sideNeighbors = implicitHydrogens === "" ? [] : drawnLabelNeighbors(atom.id, heavyAtomNeighbors(atom.id, resolution), bonds, resolution);
   const hydrogenBeforeElement =
     atom.isotope === undefined &&
     implicitHydrogens !== "" &&
     hydrogenCountElement(atom) !== "H" &&
-    singleHeavyNeighbor !== undefined &&
-    drawnLabelBondSide(atom, [singleHeavyNeighbor]) === "right";
+    sideNeighbors.length === 1 &&
+    drawnLabelBondSide(atom, sideNeighbors) === "right";
   // A label drawn at a file's text position (`labelOffset`, CDXML import: where the file draws the atom's own
   // symbol) puts that symbol on its origin, so "NH" or "OH" draws its N or O where the file does rather than
   // centring the whole run there. Display only; every other label keeps its centred layout.
@@ -13420,6 +13421,48 @@ export function recordedLabelBondSide(atom: MoleculeAtom, neighborIds: readonly 
   return uniqueNeighborIds.size === 1 && uniqueNeighborIds.has(record.atomId) ? record.side : undefined;
 }
 
+const hydrogenBondPartnerLists = new WeakMap<readonly CoreMoleculeBond[], ReadonlyMap<string, readonly string[]>>();
+
+/** Each atom's hydrogen-bond partners in `bonds`, found in one pass and kept per bonds array. */
+function hydrogenBondPartners(bonds: readonly CoreMoleculeBond[]): ReadonlyMap<string, readonly string[]> {
+  let partners = hydrogenBondPartnerLists.get(bonds);
+  if (!partners) {
+    const found = new Map<string, string[]>();
+    for (const bond of bonds) {
+      if (bond.order !== "hydrogen" || bond.fromAtomId === bond.toAtomId) continue;
+      for (const [atomId, partnerId] of [[bond.fromAtomId, bond.toAtomId], [bond.toAtomId, bond.fromAtomId]] as const) {
+        const list = found.get(atomId);
+        if (list) list.push(partnerId);
+        else found.set(atomId, [partnerId]);
+      }
+    }
+    partners = found;
+    hydrogenBondPartnerLists.set(bonds, partners);
+  }
+  return partners;
+}
+
+/**
+ * The atoms an element label writes its hydrogens away from: its bonded heavy neighbours (`chemical`) and every
+ * atom it is drawn hydrogen-bonded to, each once. Layout only. A group label keeps facing its chemical bond, so its
+ * text never turns onto that bond for a hydrogen bond. The same array comes back when the atom has no hydrogen bond.
+ */
+function drawnLabelNeighbors(
+  atomId: string,
+  chemical: readonly MoleculeAtom[],
+  bonds: readonly CoreMoleculeBond[],
+  resolution: NativeBondOrderResolution
+): readonly MoleculeAtom[] {
+  const partnerIds = hydrogenBondPartners(bonds).get(atomId);
+  if (!partnerIds) return chemical;
+  const neighbors = new Map(chemical.map((neighbor) => [neighbor.id, neighbor]));
+  for (const partnerId of partnerIds) {
+    const partner = resolution.atomById.get(partnerId);
+    if (partner) neighbors.set(partner.id, partner);
+  }
+  return neighbors.size === chemical.length ? chemical : [...neighbors.values()];
+}
+
 /** The atom's bonded neighbours that are not hydrogen, each once. */
 function heavyAtomNeighbors(atomId: string, resolution: NativeBondOrderResolution): MoleculeAtom[] {
   const neighbors = new Map<string, MoleculeAtom>();
@@ -13431,27 +13474,6 @@ function heavyAtomNeighbors(atomId: string, resolution: NativeBondOrderResolutio
     }
   }
   return [...neighbors.values()];
-}
-
-function singleHeavyAtomNeighbor(
-  atomId: string,
-  resolution: NativeBondOrderResolution
-): MoleculeAtom | undefined {
-  const atomById = resolution.atomById;
-  const neighbors = new Map<string, MoleculeAtom>();
-  for (const bond of resolution.bondsByAtom.get(atomId) ?? []) {
-    const neighborId = bond.fromAtomId === atomId
-      ? bond.toAtomId
-      : bond.toAtomId === atomId
-        ? bond.fromAtomId
-        : undefined;
-    const neighbor = neighborId ? atomById.get(neighborId) : undefined;
-    if (neighbor && nativeElementFromAtomLabel(neighbor.element) !== "H") {
-      neighbors.set(neighbor.id, neighbor);
-    }
-  }
-
-  return neighbors.size === 1 ? [...neighbors.values()][0] : undefined;
 }
 
 function implicitHydrogenLabel(count: number): string {

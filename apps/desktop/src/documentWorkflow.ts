@@ -291,6 +291,7 @@ import {
   extractRxnMolfileBlocks,
   findSingleReadableSdRecord,
   parseMolfileGraph,
+  parsedClipboardBondDisplay,
   readMolfilePasteTable,
   type ClipboardDetectedPayload,
   type ClipboardMolfileFormat,
@@ -6068,18 +6069,20 @@ export function createNativeMolfileMolecule(
       }
       return bond;
     })
-    .map((bond) => ({
-      id: bond.id,
-      fromAtomId: bond.fromAtomId,
-      toAtomId: bond.toAtomId,
-      order: bond.order,
-      ...(bond.stereo ? { stereo: bond.stereo } : {}),
+    .map((bond) => {
       // Preserve wedge/hash stereo markers from the pasted molfile (V2000 bond stereo /
       // V3000 CFG) instead of silently dropping them (AGENTS.md §5.7). A type 9 coordination bond
-      // (read as "dashed") lists its donor first, so it opens as an arrow from donor to acceptor.
-      ...(bond.bondStyle === "dashed" ? { display: { bondStyle: "dashed" as const, dativeArrow: true as const } }
-        : bond.bondStyle ? { display: { bondStyle: bond.bondStyle } } : {})
-    })) satisfies MoleculeBond[];
+      // lists its donor first, so the reader marks it to open as an arrow from donor to acceptor.
+      const display = parsedClipboardBondDisplay(bond);
+      return {
+        id: bond.id,
+        fromAtomId: bond.fromAtomId,
+        toAtomId: bond.toAtomId,
+        order: bond.order,
+        ...(bond.stereo ? { stereo: bond.stereo } : {}),
+        ...(display ? { display } : {})
+      };
+    }) satisfies MoleculeBond[];
   const keptHydrogenWarnings = keepPastedStatedHydrogens(atoms, bonds);
   const warnings = [
     ...clipboardWarningsToCompatibilityWarnings(graph.warnings),
@@ -6319,6 +6322,7 @@ const molPaste3dMaps = molPaste3dPrefix + "the source contains atom map numbers.
 const molPaste3dEnhanced = molPaste3dPrefix + "the source contains enhanced or relative stereochemistry.";
 const molPaste3dQueries = molPaste3dPrefix + "the source contains query atoms, query bonds or atom lists.";
 const molPaste3dUnknown = molPaste3dPrefix + "the source has an indeterminate bond order.";
+const molPaste3dHydrogenBond = molPaste3dPrefix + "the source has a hydrogen bond (V3000 bond type 10), which a 3D paste cannot check yet.";
 const molPaste3dSkipped = molPaste3dPrefix + "the source contains a record the MOL reader skipped.";
 const molPaste3dUnverifiable = molPaste3dPrefix + "the source contains chemistry or stereo that cannot be verified in a flat drawing.";
 const molPaste3dMismatch = molPaste3dPrefix + "the drawing does not match the source chemistry or stereochemistry.";
@@ -6369,6 +6373,8 @@ function checkMolPasteSourceRecords(table: MolPasteTable): void {
   if (table.groupTypes.length) refuseMolPasteSubstanceGroup(table.groupTypes[0]);
   if (table.atomLists || table.atoms.some(atom => /^(?:A|Q|L|(?:NOT\s*)?\[.*)$/i.test(atom.element)) ||
     table.bonds.some(bond => bond.orderCode >= 5 && bond.orderCode <= 8)) throw new Error(molPaste3dQueries);
+  // RDKit reads a hydrogen bond as an undetermined order, so the depth checks cannot run over one.
+  if (table.bonds.some(bond => bond.orderCode === 10)) throw new Error(molPaste3dHydrogenBond);
   if (table.bonds.some(bond => Number.isInteger(bond.orderCode) && ![1, 2, 3, 4, 9].includes(bond.orderCode))) {
     throw new Error(molPaste3dUnknown);
   }
@@ -6635,7 +6641,7 @@ function createVerified3dMolPaste(document: ChemDraftDocument, point: PagePoint,
     const bonds = [...sourceBonds].map(([key, original]) => {
       const { bond, start } = original;
       const { bond: drawn, start: flatStart } = flatBonds.get(key)!;
-      if (bond.bondStyle === "wavy" || bond.stereo === "either" || bond.bondStyle === "dashed") return bond;
+      if (bond.order === "hydrogen" || bond.bondStyle === "wavy" || bond.stereo === "either" || bond.bondStyle === "dashed") return bond;
       const directed = drawn.bondStyle === "wedge" || drawn.bondStyle === "hashed";
       const reverse = directed && start !== flatStart;
       return {
@@ -19611,7 +19617,8 @@ type EngineRelayoutAttempt = { ok: true; candidate: EngineRelayoutCandidate } | 
  * eight-rings and acyclic bonds retain the conservative guard regardless of perception. */
 function cleanupDoubleBondGeometryExemptions(molecule: MoleculeObject): ReadonlySet<string> {
   const adjacent = new Map(molecule.atoms.map(atom => [atom.id, [] as { atom: string; bond: string }[]]));
-  for (const bond of molecule.bonds) {
+  // A ring a hydrogen bond closes exempts no double bond from the E/Z guard.
+  for (const bond of chemicalBonds(molecule.bonds)) {
     adjacent.get(bond.fromAtomId)?.push({ atom: bond.toAtomId, bond: bond.id });
     adjacent.get(bond.toAtomId)?.push({ atom: bond.fromAtomId, bond: bond.id });
   }
@@ -26476,7 +26483,9 @@ function parseV3000MoleculeGraph(
       formalCharge: atom.formalCharge
     } satisfies MoleculeAtom;
   });
-  const bonds = rawBonds.flatMap((bond, index) => {
+  // The editor was given the stored molfile, which leaves hydrogen bonds out, so its bonds line up with these.
+  const previousBonds = chemicalBonds(previous.bonds);
+  const bonds: MoleculeBond[] = rawBonds.flatMap((bond, index) => {
     const fromAtomId = atomIdBySourceId.get(bond.fromSourceId);
     const toAtomId = atomIdBySourceId.get(bond.toSourceId);
     if (!fromAtomId || !toAtomId) {
@@ -26484,16 +26493,29 @@ function parseV3000MoleculeGraph(
     }
 
     return [{
-      id: previous.bonds[index]?.id ?? nextOrdinalId("bond", index),
+      id: previousBonds[index]?.id ?? nextOrdinalId("bond", index),
       fromAtomId,
       toAtomId,
       order: bond.order,
       ...(bond.stereo ? { stereo: bond.stereo } : {}),
       // An editor save keeps an arrow an arrow; a type 9 bond that was not one keeps its dashes.
       ...(bond.dative ? { display: { bondStyle: "dashed" as const,
-        ...(previous.bonds[index]?.display?.dativeArrow === true ? { dativeArrow: true as const } : {}) } } : {})
+        ...(previousBonds[index]?.display?.dativeArrow === true ? { dativeArrow: true as const } : {}) } } : {})
     } satisfies MoleculeBond];
   });
+  // A hydrogen bond the editor never saw stays while both its atoms keep their place and element, as the save
+  // reuses atom ids by place; one the editor returned itself (type 10) is not added twice.
+  const keptAtom = (id: string) => {
+    const index = previous.atoms.findIndex((atom) => atom.id === id);
+    return index >= 0 && atoms[index]?.id === id && atoms[index]!.element === previous.atoms[index]!.element;
+  };
+  const pairs = new Set(bonds.map((bond) => [bond.fromAtomId, bond.toAtomId].sort().join(" ")));
+  for (const hydrogenBond of previous.bonds) {
+    if (!isHydrogenBond(hydrogenBond) || !keptAtom(hydrogenBond.fromAtomId) || !keptAtom(hydrogenBond.toAtomId) ||
+      pairs.has([hydrogenBond.fromAtomId, hydrogenBond.toAtomId].sort().join(" "))) continue;
+    const taken = bonds.some((bond) => bond.id === hydrogenBond.id);
+    bonds.push(taken ? { ...hydrogenBond, id: nextIndexedId("bond", bonds.map((bond) => bond.id)) } : hydrogenBond);
+  }
 
   const labelWarnings = carryLabelBondSidesThroughEditorSave(previous, atoms, bonds);
   return { atoms, bonds, labelWarnings };
@@ -26561,7 +26583,9 @@ function carryLabelBondSidesThroughEditorSave(
     previous.bonds.length === bonds.length;
   const savedIndexByPrevious = new Map([...alignment.pairs].map(([saved, prior]) => [prior, saved]));
   const previousIndexById = new Map(previous.atoms.map((atom, index) => [atom.id, index]));
-  const neighbourIds = (atomId: string) => bonds.flatMap((bond) =>
+  // What a label means is read from its chemical bonds alone.
+  const chemical = chemicalBonds(bonds);
+  const neighbourIds = (atomId: string) => chemical.flatMap((bond) =>
     bond.fromAtomId === atomId ? [bond.toAtomId] : bond.toAtomId === atomId ? [bond.fromAtomId] : []
   );
   const reading = (side: "left" | "right") =>

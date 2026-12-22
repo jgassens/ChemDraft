@@ -109,7 +109,6 @@ function statedHydrogenCountUse(
 ): "none" | "counted" | "label" | "aromatic" | "agrees" | "ignored" {
   const stated = atom.hydrogenCount;
   if (stated === undefined) return "none";
-  bonds = chemicalBonds(bonds);
   const carrier = statedCountCarrier(atom, bonds);
   if (carrier !== undefined) {
     if (stated !== 0) return "ignored";

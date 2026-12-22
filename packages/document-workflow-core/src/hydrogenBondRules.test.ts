@@ -47,6 +47,9 @@ function chemicalAnswers(molecule: MoleculeObject, testCase: HydrogenBondCase) {
   const { atoms, bonds } = molecule;
   const resolution = nativeBondOrderResolution(atoms, bonds);
   const terminalCarbons = { ...DefaultNativeDrawingStyle, atomLabelShowTerminalCarbons: true };
+  // The side an atom's own hydrogens are written on is layout and sees a hydrogen bond as a drawn bond ("H2N"
+  // beside a partner on its left reads "NH2"), so only that move is read away; everything else must match exactly.
+  const content = (label: string | undefined) => label?.replace(/^(H\d*)([A-Z][a-z]?)(?=[^a-z]|$)/, "$2$1");
   const perAtom = atoms.map(atom => ({
     id: atom.id,
     derived: atomDerivedHydrogenCount(atom, bonds, atoms),
@@ -55,8 +58,8 @@ function chemicalAnswers(molecule: MoleculeObject, testCase: HydrogenBondCase) {
     stated: atomStatedHydrogenCount(atom, bonds),
     statedIgnored: atomIgnoresStatedHydrogenCount(atom, bonds),
     impliedRadical: atomImpliedRadicalCount(atom, bonds),
-    label: atomDisplayLabel(atom, bonds, DefaultNativeDrawingStyle, atoms),
-    labelWithTerminalCarbons: atomDisplayLabel(atom, bonds, terminalCarbons, atoms),
+    label: content(atomDisplayLabel(atom, bonds, DefaultNativeDrawingStyle, atoms)),
+    labelWithTerminalCarbons: content(atomDisplayLabel(atom, bonds, terminalCarbons, atoms)),
     deprotonation: dativeDeprotonationCount(atom, bonds, atoms),
     neighbours: (resolution.bondsByAtom.get(atom.id) ?? []).map(bond => bond.id),
     usage: resolution.bondOrderUsage.get(atom.id),
