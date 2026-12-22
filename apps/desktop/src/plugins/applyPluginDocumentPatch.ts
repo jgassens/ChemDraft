@@ -18,7 +18,7 @@ import {
 } from "@chemdraft/plugin-api";
 import { assertPluginDocumentWriteScope, bareIdTargetPage, rebasePluginPatch,
   retainedCtabCompatibility, storedCtabReference, writePatchOps, type PluginHost, type PluginWriteScopePages } from "@chemdraft/plugin-host";
-import { rederiveImpliedRadicalChemistryOf, selectionBounds, translateInsertedDocumentObjects } from "../documentWorkflow";
+import { impliedRadicalCacheDeclinedLine, rederiveImpliedRadicalChemistryOf, selectionBounds, translateInsertedDocumentObjects } from "../documentWorkflow";
 import { choosePlacement, objectRect, overlaps as boundsOverlap, pageContentRect, RELATIVE_GAP, unionRects } from "../assistant/placement";
 import type { ViewportRect } from "@chemdraft/viewport-engine";
 import {
@@ -44,7 +44,8 @@ export interface AppliedPluginDocumentPatch {
   /**
    * What the user must be told about this write although it applied: one sentence per inserted
    * molecule whose lone-H (H•) cache was kept as stored because it is not ChemDraft's own earlier
-   * output for the drawing (`rederiveImpliedRadicalChemistryOf` declined it), naming the molecule, and
+   * output for the drawing (`rederiveImpliedRadicalChemistryOf` declined it), or whose stored text it
+   * wrote again at a loss (a hydrogen bond read as a real one), naming the molecule, and
    * one sentence when the write put a structure with a mapped stored source into the document (atom
    * maps are not kept yet), for the caller to show
    * with the write's status, as paste does with its `warningsOut` (AGENTS.md section 7).
@@ -419,7 +420,7 @@ export function applyPluginDocumentPatch(
   // The commit's verification (`refreshPluginPatchChemistry`) checks a kept CTAB against the drawing.
   { occasion: "on plugin insert", storedCtabVerified: true });
   patched = refresh.document;
-  const warnings = refresh.declined.map(({ objectId, text }) => `Kept the stored chemistry of molecule "${objectId}": ${text}`);
+  const warnings = refresh.declined.map(({ objectId, text, rewritten }) => impliedRadicalCacheDeclinedLine(objectId, text, rewritten));
   // Record each touched object by page and id: the page an insertion names, and the page chem-core's
   // bare-id op acted on (its first occurrence). A same-id object on another page is never "touched".
   const touched = new Set<string>();

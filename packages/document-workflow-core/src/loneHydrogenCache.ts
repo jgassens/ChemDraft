@@ -121,7 +121,7 @@ export function withImpliedRadicalChemistryRederived(
     (pageId) => only ? (objectId) => only(pageId, objectId) : () => true,
     options.occasion ?? "on open",
     (_pageId, objectId, text, rewritten) => {
-      const line = rewritten ? `Molecule "${objectId}": ${text}` : impliedRadicalCacheDeclinedLine(objectId, text);
+      const line = impliedRadicalCacheDeclinedLine(objectId, text, rewritten);
       if (named.has(line)) return;
       named.add(line);
       warningsOut?.push(line);
@@ -159,6 +159,8 @@ export interface ImpliedRadicalCacheDecline {
   objectId: string;
   /** `impliedRadicalCacheNotRefreshedText` (what was not refreshed and why), or `withSoundStoredChemistry`'s loss. */
   text: string;
+  /** Set where `text` is that loss: the stored chemistry was replaced, not kept. */
+  rewritten?: true;
 }
 
 /**
@@ -195,7 +197,7 @@ export function rederiveImpliedRadicalChemistryOf(
       return ids ? (objectId) => ids.has(objectId) : undefined;
     },
     options.occasion ?? "on plugin insert",
-    (pageId, objectId, text) => { declined.push({ pageId, objectId, text }); },
+    (pageId, objectId, text, rewritten) => { declined.push({ pageId, objectId, text, ...(rewritten ? { rewritten } : {}) }); },
     options.storedCtabVerified === true
   );
   return { document: refreshed, declined };
@@ -265,10 +267,11 @@ export function impliedRadicalCacheNotRefreshedText(): string {
 /**
  * The line a paste's status shows for a molecule whose lone-H cache was kept as stored: the molecule
  * named, then the open report's text (`impliedRadicalCacheNotRefreshedText`). A plugin write names
- * its kept molecules in the same words (`applyPluginDocumentPatch`).
+ * its molecules in the same words (`applyPluginDocumentPatch`). One whose stored text was `rewritten` at a
+ * loss was not kept: there `text` says what became of it.
  */
-export function impliedRadicalCacheDeclinedLine(objectId: string, text = impliedRadicalCacheNotRefreshedText()): string {
-  return `Kept the stored chemistry of molecule "${objectId}": ${text}`;
+export function impliedRadicalCacheDeclinedLine(objectId: string, text = impliedRadicalCacheNotRefreshedText(), rewritten = false): string {
+  return `${rewritten ? "Molecule" : "Kept the stored chemistry of molecule"} "${objectId}": ${text}`;
 }
 
 /** The cached fields the lone-H refresh compares with an earlier reading and writes. */
@@ -378,6 +381,7 @@ export function withSoundStoredChemistry(molecule: MoleculeObject, lostOut?: str
   const lost = [
     ...(moleculeSourceHasAtomMaps(molecule) && !moleculeSourceHasAtomMaps(sound) ? ["atom-map numbers"] : []),
     ...(storedStereoGroup.test(molecule.structure) && !storedStereoGroup.test(sound.structure) ? ["stereo groups"] : []),
+    ...(storedSubstanceGroup.test(molecule.structure) && !storedSubstanceGroup.test(sound.structure) ? ["S-groups"] : []),
     ...(statesMoreStereo ? ["stereochemistry the drawing does not show"] : [])
   ];
   const rewritten = "The stored copy of a molecule with a hydrogen bond did not match its drawing and ";
@@ -388,6 +392,9 @@ export function withSoundStoredChemistry(molecule: MoleculeObject, lostOut?: str
 
 /** An OR or AND (REL, RAC) stereo group in a V3000 table or a CXSMILES, which no drawing holds. */
 const storedStereoGroup = /MDLV30\/STE(?:REL|RAC)|\|(?:[^|]*,)?[&o]\d+:/;
+
+/** A substance group in a V2000 or V3000 table, which a pasted text keeps and the drawing does not. */
+const storedSubstanceGroup = /^M {2}(?:STY\s|V30\s+BEGIN\s+SGROUP)/m;
 
 /**
  * The drawing as a stored text: today's SMILES, or our V3000 table for what the native SMILES has no notation for: a

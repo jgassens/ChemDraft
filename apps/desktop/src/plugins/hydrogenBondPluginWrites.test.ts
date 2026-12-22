@@ -170,6 +170,17 @@ describe("a plugin insert of a molecule an earlier release cached with its hydro
     expect(inserted.bonds.find(entry => entry.id === "h")?.order).toBe("hydrogen");
   });
 
+  it("is said to be written again, not kept, when that loses something", () => {
+    const today = drawn("m", [atom("w", "O", 100), atom("o", "O", 140), atom("c", "C", 170)],
+      [bond("h", "w", "o", "hydrogen"), bond("co", "o", "c")]);
+    const empty = documentWith([]);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { document, warnings } = applyPluginDocumentPatch(empty, { reason: "bonds", warnings: [], requiresUserApproval: true, patch: { op: "addObject", pageId: empty.pages[0]!.id, object: { ...today, structure: "O[O:7]C" } } });
+    warn.mockRestore();
+    expect(moleculeOf(document).structure).toBe(today.structure);
+    expect(warnings).toEqual(['Molecule "m": The stored copy of a molecule with a hydrogen bond did not match its drawing and was written again from it. Lost with the old copy: atom-map numbers.']);
+  });
+
   // How the file was made: packages/document-workflow-core/tests/hydrogenBondsSavedBy125.test.ts.
   const saved = deserializeDocument(readFileSync(new URL(
     "../../../../packages/document-workflow-core/tests/fixtures/hydrogenBonds-saved-by-1.2.5.json", import.meta.url), "utf8"));

@@ -585,6 +585,7 @@ import {
   nativeBondCanBeMadePlain,
   nativeBondCycleMakesPlain,
   nativeBondEditStatus,
+  storedSourceNoticeStatus,
   nativeBondOrderEditStatus,
   nativeBondOrderEditIsDisplayOnly,
   applyNativeMoleculeDeleteTarget,
@@ -5567,11 +5568,11 @@ export function MainWindow({
       setFreeformNativeBond(undefined);
       setNativeDoubleBondSidePreview(undefined);
       setObjectContextMenu(undefined);
-      setStatus(selectedDeleteTargets.length > 1
+      setStatus(storedSourceNoticeStatus(currentDocument, nextDocument, selectedDeleteTargets.length > 1
         ? `Deleted ${selectedDeleteTargets.length} selected fragments`
         : selectedDeleteTargets[0]!.kind === "parts"
           ? "Deleted selected molecule fragment"
-          : selectedDeleteTargets[0]!.kind === "atom" ? "Deleted carbon atom" : "Deleted carbon bond");
+          : selectedDeleteTargets[0]!.kind === "atom" ? "Deleted carbon atom" : "Deleted carbon bond"));
       return;
     }
 
@@ -5629,9 +5630,9 @@ export function MainWindow({
     setFreeformNativeBond(undefined);
     setNativeDoubleBondSidePreview(undefined);
     setObjectContextMenu(undefined);
-    setStatus(target.kind === "atom"
+    setStatus(storedSourceNoticeStatus(currentDocument, nextDocument, target.kind === "atom"
       ? `Deleted ${deletedAtomName} atom`
-      : target.terminalAtomId ? "Deleted terminal carbon" : "Deleted carbon bond");
+      : target.terminalAtomId ? "Deleted terminal carbon" : "Deleted carbon bond"));
   }, [assignHoveredNativeDeleteTarget, commitDocumentChange, reportChemistryRefusal, scopedCommitRefusal, selectedNativeMoleculePart]);
 
   const eraseDocumentObjectTarget = useCallback((
@@ -5666,9 +5667,9 @@ export function MainWindow({
     setFreeformNativeBond(undefined);
     setNativeDoubleBondSidePreview(undefined);
     setObjectContextMenu(undefined);
-    setStatus(nativeTarget
+    setStatus(storedSourceNoticeStatus(currentDocument, nextDocument, nativeTarget
       ? nativeTarget.kind === "atom" ? "Erased atom" : "Erased bond"
-      : "Erased object");
+      : "Erased object"));
     return true;
   }, [assignHoveredNativeDeleteTarget, commitDocumentChange, reportChemistryRefusal, scopedCommitRefusal]);
 
@@ -22115,7 +22116,7 @@ export function MainWindow({
       selectionMarqueeRef.current = null;
       marqueeMachineRef.current = initialInteractionState();
       if (nextDocument === document) setStatus("Nothing erased");
-      else if (committed) setStatus(eraserSweepStatus(sweep));
+      else if (committed) setStatus(storedSourceNoticeStatus(document, nextDocument, eraserSweepStatus(sweep)));
       if (event.currentTarget.hasPointerCapture(event.pointerId)) {
         event.currentTarget.releasePointerCapture(event.pointerId);
       }
@@ -22886,7 +22887,7 @@ export function MainWindow({
       toolbarStyleTargetRef.current = undefined;
       clearTransientInteractionChrome();
       setSelectedNativeMoleculePart(undefined);
-      setStatus(status);
+      setStatus(storedSourceNoticeStatus(document, nextDocument, status));
       return;
     }
 

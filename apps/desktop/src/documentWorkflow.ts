@@ -21,7 +21,8 @@ import { loadRdkitWithAppLoader } from "./plugins/rdkitAppLoader";
 import type { RdkitJsMol, RdkitJson, RdkitMinimalModule } from "@chemdraft/rdkit-adapter";
 import { benzeneFusionConditions, benzeneFusionIsBenzene, benzeneFusionStatusText } from "@chemdraft/document-workflow-core";
 import {
-  IMPLIED_RADICAL_CACHE_NOT_REFRESHED_CODE, impliedRadicalCacheNotRefreshedWarnings, refreshNativeSingleBondGraph, withImpliedRadicalChemistryRederived
+  IMPLIED_RADICAL_CACHE_NOT_REFRESHED_CODE, impliedRadicalCacheNotRefreshedWarnings, refreshNativeSingleBondGraph, withImpliedRadicalChemistryRederived,
+  withSoundStoredChemistry
 } from "@chemdraft/document-workflow-core";
 // The lone-H (H•) cache migration lives in document-workflow-core, shared with the CLI and MCP.
 export {
@@ -6131,16 +6132,54 @@ export function createNativeMolfileMolecule(
       unknown: {}
     },
     structureFormat: format,
-    // A stored source never holds a hydrogen bond (V3000 type 10): engines, checks and plugins read it
-    // as given. Only those records go; every other byte of the pasted source, atom maps included, stays.
-    structure: molfileWithoutHydrogenBonds(molfile),
+    // A stored source never holds a hydrogen bond (V3000 type 10): engines, checks and plugins read it as given.
+    // Beside a drawn one the repair below takes the records out, and it needs the raw text to know a table that
+    // taking them out would break. Every other byte of the pasted source, atom maps included, stays where it can.
+    structure: bonds.some(isHydrogenBond) ? molfile : molfileWithoutHydrogenBonds(molfile),
     chemistry: nativeSingleBondGraphMetadata(atoms, bonds),
     atoms,
     bonds,
     superatoms: [],
     rGroups: []
   });
-  return created;
+  return withRepairedStoredSource(created, "clipboard.molfile_source_rewritten");
+}
+
+/** The code of the note `withRepairedStoredSource` leaves on a molecule an edit repaired. */
+const STORED_SOURCE_REWRITTEN_CODE = "chemistry.stored_source_rewritten";
+
+/**
+ * `withSoundStoredChemistry` for a paste or an edit, which must land whatever the repair meets: where it
+ * throws, the text is left out, as nothing then vouches for it, and an export writes the drawing's own. What is
+ * lost is noted on the molecule under `code`.
+ */
+function withRepairedStoredSource(molecule: MoleculeObject, code: string): MoleculeObject {
+  const lost: string[] = [];
+  let sound: MoleculeObject;
+  try {
+    sound = withSoundStoredChemistry(molecule, lost);
+  } catch (error) {
+    console.warn(`Left out the stored text of molecule ${molecule.id}: it could not be checked`, error);
+    lost.push("The stored copy of a molecule with a hydrogen bond could not be checked against its drawing, so it was removed.");
+    let chemistry: MoleculeObject["chemistry"];
+    try { chemistry = nativeSingleBondGraphMetadata(molecule.atoms, molecule.bonds); } catch { /* No record rather than a doubtful one. */ }
+    const { smiles: _copy, ...unknown } = molecule.compatibility?.unknown ?? {};
+    sound = { ...molecule, structureFormat: "smiles", structure: "", chemistry, compatibility: { warnings: [], ...molecule.compatibility, unknown } };
+  }
+  if (lost.length === 0) return sound;
+  const { compatibility } = sound;
+  return { ...sound, compatibility: { unknown: {}, ...compatibility,
+    warnings: [...compatibility?.warnings ?? [], ...lost.map((message) => ({ code, message }))] } };
+}
+
+/** `status`, and what the edit from `before` to `after` lost with a stored text it had to replace. */
+export function storedSourceNoticeStatus(before: ChemDraftDocument, after: ChemDraftDocument, status: string): string {
+  const notes = (document: ChemDraftDocument) => document.pages.flatMap((page) => page.objects.flatMap((object) =>
+    object.type !== "molecule" ? [] : (object.compatibility?.warnings ?? [])
+      .filter((warning) => warning.code === STORED_SOURCE_REWRITTEN_CODE).map((warning) => `${object.id}\n${warning.message}`)));
+  const known = new Set(notes(before));
+  const added = new Set(notes(after).filter((note) => !known.has(note)).map((note) => note.slice(note.indexOf("\n") + 1)));
+  return [status, ...added].join(". ");
 }
 
 /** Single and grid paste must verify the same open-E/Z graph they commit. */
@@ -6718,12 +6757,12 @@ function createClipboardMolfileMolecule(document: ChemDraftDocument, point: Page
  * a valence that gives no count), a stated count kept on a label that nothing counts, a radical dot
  * placed by default, and the V3000 lines or isotope masses the reader skipped. They go in the paste
  * status, not only the warnings list, because the structure on the canvas differs from the file in
- * exactly these atoms (AGENTS.md section 7).
+ * exactly these atoms (AGENTS.md section 7). So does what a pasted text written again from the drawing lost.
  */
 const molfileRadicalAndValenceWarningCodes: ReadonlySet<string> = new Set([
   "clipboard.radical_singlet_unsupported", "clipboard.valence_not_read", "clipboard.radical_code_superseded",
   "clipboard.charge_code_superseded",
-  "clipboard.molfile_radical_mark_default_placement",
+  "clipboard.molfile_radical_mark_default_placement", "clipboard.molfile_source_rewritten",
   // `keepPastedStatedHydrogens`: a count stated on a label naming no element is stored, not counted.
   "clipboard.molfile_hydrogen_count_not_counted",
   // Reader warnings that were only in the warnings list: the lines and isotopes they name are not on the canvas.
@@ -11660,6 +11699,7 @@ export function nativeBondEditStatus(
   afterDocument: ChemDraftDocument,
   status: string
 ): string {
+  status = storedSourceNoticeStatus(beforeDocument, afterDocument, status);
   const changes: { before?: string; after?: string }[] = [];
   for (const beforePage of beforeDocument.pages) {
     const afterPage = afterDocument.pages.find(page => page.id === beforePage.id);
@@ -26361,7 +26401,8 @@ function nativeGraphEditIsDisplayOnly(molecule: MoleculeObject, atoms: readonly 
 /**
  * `refreshNativeSingleBondGraph`, except for an edit chemistry never reads
  * (`nativeGraphEditIsDisplayOnly`): that keeps the stored source and chemistry record as they are, so
- * a molfile with its stereo stays, as a J20 line-style edit keeps it.
+ * a molfile with its stereo stays, as a J20 line-style edit keeps it. They are repaired first, while the
+ * hydrogen bond is still there: once it is erased, nothing asks whether an old text read it as a real bond.
  */
 function refreshNativeGraphUnlessDisplayOnly(
   molecule: MoleculeObject,
@@ -26369,7 +26410,7 @@ function refreshNativeGraphUnlessDisplayOnly(
   bonds: readonly MoleculeBond[]
 ): MoleculeObject {
   return nativeGraphEditIsDisplayOnly(molecule, atoms, bonds)
-    ? normalizeNativeMoleculeGeometry({ ...molecule, atoms: [...atoms], bonds: [...bonds] })
+    ? normalizeNativeMoleculeGeometry({ ...withRepairedStoredSource(molecule, STORED_SOURCE_REWRITTEN_CODE), atoms: [...atoms], bonds: [...bonds] })
     : refreshNativeSingleBondGraph(molecule, atoms, bonds);
 }
 

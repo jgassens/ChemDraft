@@ -5,23 +5,35 @@ import { readFileSync } from "node:fs";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { inspectClipboardPayload } from "@chemdraft/clipboard-adapter";
 import {
-  admitParsedDocument, applyPatch, isHydrogenBond, moleculeToMolfileV3000,
+  admitParsedDocument, applyPatch, applyPatches, applyPatchWithHistory, createDocumentHistory, deserializeDocument, isHydrogenBond, moleculeToMolfileV3000,
+  undo,
   type ChemDraftDocument, type MoleculeAtom, type MoleculeBond, type MoleculeObject
 } from "@chemdraft/chem-core";
-import { compareStoredSource, moleculeSmiles, storedSourceDescribesDrawing } from "@chemdraft/document-workflow-core";
+import {
+  chemicalIdentityMolfile, compareStoredSource, moleculeSmiles, storedSourceDescribesDrawing, withSoundStoredChemistry
+} from "@chemdraft/document-workflow-core";
+import { tableWithType10, typeTenSpellings } from "@chemdraft/document-workflow-core/testing";
 import { nativeBondOrderResolution } from "@chemdraft/layout-engine";
+import { hydrogenBondCases, withHydrogenBonds } from "@chemdraft/layout-engine/testing";
 import { computeStructureIdentifiers } from "@chemdraft/rdkit-adapter/identifiers";
 import { installNodeRdkitModuleLoader } from "@chemdraft/rdkit-adapter/node";
 import { createDocumentSessionSource } from "./documentSession";
 import {
-  analysisFacingStructure, applyClipboardPastePayload, createPhase4Document, createSelectionClipboardPayload, normalizeCommittedDocument,
+  analysisFacingStructure, applyClipboardPastePayload, applyNativeBondDisplayStyleTarget, applyNativeMoleculeDeleteTarget, createNativeMolfileMolecule,
+  createPhase4Document, createSelectionClipboardPayload, nativeBondEditStatus, nativeMoleculePartDeletePatch, normalizeCommittedDocument,
   openNativeDocument, parseSelectionClipboardPayload, pasteSelectionClipboardPayload, refreshNativeSingleBondGraph,
-  serializeSelectionClipboardPayload, validationFacingStructure
+  serializeSelectionClipboardPayload, storedSourceNoticeStatus, validationFacingStructure
 } from "./documentWorkflow";
+import { applyEraserSweep } from "./documentWindow/selection/regionSelection";
 import { pluginFacingStructure } from "./plugins/selectionSnapshot";
 import { MemoryStorage } from "./testSupport/memoryStorage";
 
 vi.mock("./rdkitWasmLoader", () => ({ registerRdkitWasmLoader: vi.fn() }));
+// The repair as it is; a test may make one call throw.
+vi.mock("@chemdraft/document-workflow-core", async original => {
+  const actual = await original<typeof import("@chemdraft/document-workflow-core")>();
+  return { ...actual, withSoundStoredChemistry: vi.fn(actual.withSoundStoredChemistry) };
+});
 beforeEach(() => vi.stubGlobal("localStorage", new MemoryStorage()));
 afterEach(() => vi.unstubAllGlobals());
 
@@ -78,6 +90,75 @@ describe("pasting a molfile whose bond numbers are written +1", () => {
     expect(molecule.structure).not.toMatch(/^M {2}V30 \S+ 10 /m);
     expect(molecule.structure).toMatch(/^M {2}V30 COUNTS 3 1 /m);
     expect(storedSourceDescribesDrawing(molecule)).toBe(true);
+  });
+});
+
+describe("pasting a table whose type 10 record is spelled in a way the stripper does not know", () => {
+  const type = "chemical/x-mdl-molfile";
+  const paste = (text: string) => applyClipboardPastePayload(createPhase4Document("Paste"),
+    inspectClipboardPayload({ types: [type], textItems: [{ type, text }] }), { x: 300, y: 300 });
+  const pastedMolecule = (document: ChemDraftDocument) => document.pages[0]!.objects.find((object): object is MoleculeObject => object.type === "molecule")!;
+  const drawing = (name: string) => {
+    const drawn = withHydrogenBonds(hydrogenBondCases.find(entry => entry.name === name)!, "between");
+    return refreshNativeSingleBondGraph(drawn, drawn.atoms, drawn.bonds);
+  };
+
+  describe.each(typeTenSpellings)("%s", (_name, format, respell) => {
+    it.each(["ethanol chain", "acetic acid dimer", "(R)-butan-2-ol with a wedge", "charged ammonium acetate"])("%s: none is stored", name => {
+      const drawn = drawing(name);
+      const result = paste(respell(tableWithType10(drawn, format)));
+      const molecule = pastedMolecule(result.document);
+      expect(molecule.bonds.filter(isHydrogenBond)).toHaveLength(drawn.bonds.filter(isHydrogenBond).length);
+      expect(compareStoredSource(molecule)).toBe("describes");
+      if (molecule.structureFormat !== "smiles") expect(molecule.structure).not.toMatch(/^M {2}V30\s+\S+\s+(?:-\s*\nM {2}V30\s+)?10\s/m);
+      expect(molecule.chemistry?.formula).toBe(drawn.chemistry?.formula);
+      expect(result.warnings.map(warning => warning.code)).not.toContain("clipboard.molfile_source_rewritten");
+    });
+
+    it("says in the warnings and the status that the atom maps went with the old text", () => {
+      const table = tableWithType10(drawing("ethanol chain"), format).split("\n");
+      const row = format === "molfile-v3000" ? table.findIndex(line => /^M {2}V30 1 C /.test(line)) : 4;
+      table[row] = format === "molfile-v3000" ? table[row]!.replace(/ 0$/, " 7") : `${table[row]!.padEnd(60, "  0").slice(0, 60)}  7${table[row]!.slice(63)}`;
+      const result = paste(respell(table.join("\n")));
+      const message = "The stored copy of a molecule with a hydrogen bond did not match its drawing and was written again from it. Lost with the old copy: atom-map numbers.";
+      expect(result.warnings).toContainEqual({ code: "clipboard.molfile_source_rewritten", message });
+      expect(result.status).toContain(message);
+    });
+  });
+
+  it("is taken out of every block of an RXN paste, and the status names the block that lost something", () => {
+    const table = tableWithType10(drawing("ethanol chain"), "molfile-v3000").replace("M  V30 BEGIN BOND", "M  V30  BEGIN BOND");
+    const mapped = table.replace(/^(M {2}V30 1 C .+ )0$/m, (_match, prefix: string) => `${prefix}7`);
+    const result = applyClipboardPastePayload(createPhase4Document("Paste"), { kind: "rxnfile", text: ["$RXN", "", "  test", "", "  1  1", "$MOL", table.trimEnd(), "$MOL", mapped].join("\n"), warnings: [] }, { x: 200, y: 300 });
+    const molecules = result.document.pages[0]!.objects.filter((object): object is MoleculeObject => object.type === "molecule");
+    expect(molecules.map(molecule => [molecule.bonds.filter(isHydrogenBond).length, compareStoredSource(molecule)])).toEqual([[1, "describes"], [1, "describes"]]);
+    expect(result.status).toContain("; product 1: The stored copy of a molecule with a hydrogen bond did not match its drawing");
+    expect(result.status).not.toContain("reactant 1");
+  });
+
+  it("still lands when the repair fails: the text is left out, with a warning", () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    vi.mocked(withSoundStoredChemistry).mockImplementationOnce(() => { throw new Error("no text"); });
+    const drawn = drawing("ethanol chain");
+    const result = paste(tableWithType10(drawn, "molfile-v3000"));
+    const molecule = pastedMolecule(result.document);
+    expect([molecule.structureFormat, molecule.structure]).toEqual(["smiles", ""]);
+    expect(molecule.atoms).toHaveLength(drawn.atoms.length);
+    expect(molecule.chemistry?.formula).toBe(drawn.chemistry?.formula);
+    expect(result.warnings.map(warning => warning.code)).toContain("clipboard.molfile_source_rewritten");
+    expect(result.status).toContain("could not be checked against its drawing, so it was removed.");
+  });
+
+  it("leaves a table without one byte for byte as it was pasted", () => {
+    const { molecule } = hydrogenBondCases.find(entry => entry.name === "ethanol chain")!;
+    const text = tableWithType10(molecule, "molfile-v3000");
+    expect(pastedMolecule(paste(text).document).structure).toBe(text);
+  });
+
+  it("still strips a record the drawing has no hydrogen bond for", () => {
+    const drawn = drawing("ethanol chain"), text = tableWithType10(drawn, "molfile-v3000");
+    const graph = { format: "molfile-v3000" as const, atoms: [{ id: "a", element: "C", x: 0, y: 0, formalCharge: 0 }], bonds: [], warnings: [] };
+    expect(createNativeMolfileMolecule(createPhase4Document("Paste"), { x: 300, y: 300 }, text, "molfile-v3000", graph).structure).not.toMatch(typeTen);
   });
 });
 
@@ -153,5 +234,96 @@ describe("a file release 1.2.5 left with its hydrogen bonds read as real ones", 
       expect(repaired.chemistry?.formula).toBe(control.chemistry?.formula);
       expect(await canonical(await moleculeSmiles(repaired, 0, [], undefined))).toBe(await canonical(await moleculeSmiles(control, 0, [], undefined)));
     }
+  });
+});
+
+describe("erasing or restyling beside a hydrogen bond release 1.2.5 read as a real one", () => {
+  // The file as read, before the repair on opening: what a session can still hold.
+  const saved = deserializeDocument(readFileSync(new URL("../../../packages/document-workflow-core/tests/fixtures/hydrogenBonds-saved-by-1.2.5.json", import.meta.url), "utf8"));
+  const pageId = saved.pages[0]!.id;
+  const moleculeIn = (document: ChemDraftDocument, id: string) => document.pages[0]!.objects.find((object): object is MoleculeObject => object.id === id)!;
+  const hydrogenBondOf = (molecule: MoleculeObject) => molecule.bonds.find(isHydrogenBond)!;
+  const target = (molecule: MoleculeObject, { id, fromAtomId, toAtomId }: MoleculeBond) =>
+    ({ objectId: molecule.id, kind: "bond" as const, bondId: id, fromAtomId, toAtomId, distanceToPointer: 0 });
+  const parts = (molecule: MoleculeObject) => ({ objectId: molecule.id, kind: "parts" as const, atomIds: [], bondIds: [hydrogenBondOf(molecule).id] });
+  const erasures: [name: string, erase: (document: ChemDraftDocument, molecule: MoleculeObject) => ChemDraftDocument][] = [
+    ["the Delete key", (document, molecule) => applyNativeMoleculeDeleteTarget(document, target(molecule, hydrogenBondOf(molecule)))],
+    ["an eraser sweep", (document, molecule) => applyEraserSweep(document, { objectIds: [], moleculeParts: [parts(molecule)] })]
+  ];
+  const names = ["water-methanol", "aminoethenol", "butanol-wedge", "methoxyethane", "methoxyethanol"];
+  const states = names.flatMap(name => ["edit", "validate", "both", "spin"].map(state => `${name}.${state}`));
+  const canonical = async (text: string) => (await computeStructureIdentifiers(text))?.smiles;
+  beforeEach(() => installNodeRdkitModuleLoader());
+
+  /** Every answer is that of the same molecule never given the bond. */
+  async function expectAnswersOf(control: MoleculeObject, molecule: MoleculeObject) {
+    const drawing = (await canonical(chemicalIdentityMolfile(molecule)))!;
+    expect(drawing).toBe(await canonical(chemicalIdentityMolfile(control)));
+    expect(await canonical(molecule.structure)).toBe(molecule.structureFormat === "smiles" ? await canonical(drawing.replace(/@+|[\\/]/g, "")) : drawing);
+    expect(await canonical(await moleculeSmiles(molecule, 0, [], undefined))).toBe(await canonical(await moleculeSmiles(control, 0, [], undefined)));
+    expect(await canonical(pluginFacingStructure(molecule).structure)).toBe(await canonical(pluginFacingStructure(control).structure));
+    expect([molecule.chemistry?.formula, molecule.chemistry?.exactMass]).toEqual([control.chemistry?.formula, control.chemistry?.exactMass]);
+  }
+
+  describe.each(erasures)("%s", (_name, erase) => {
+    it.each(states)("%s: the text and record left are the drawing's", async id => {
+      const before = moleculeIn(saved, `${id}.hb`);
+      const after = moleculeIn(erase(saved, before), before.id);
+      expect(after.bonds).toEqual(before.bonds.filter(bond => !isHydrogenBond(bond)));
+      await expectAnswersOf(moleculeIn(saved, `${id}.plain`), after);
+    });
+  });
+
+  it.each(states)("%s: a bond made dashed beside it, then the hydrogen bond erased", async id => {
+    const before = moleculeIn(saved, `${id}.hb`);
+    const single = before.bonds.find(bond => bond.order === "single" && !bond.display?.bondStyle)!;
+    const styled = applyNativeBondDisplayStyleTarget(saved, target(before, single), "dashed-single");
+    const dashed = moleculeIn(styled, before.id);
+    expect(dashed.bonds.map(bond => bond.display?.bondStyle)).toContain("dashed-single");
+    expect(compareStoredSource(dashed)).toBe(before.atoms.some(entry => entry.element === "OMe") ? "unknown" : "describes");
+    await expectAnswersOf(moleculeIn(saved, `${id}.plain`), dashed);
+    await expectAnswersOf(moleculeIn(saved, `${id}.plain`), moleculeIn(erasures[0]![1](styled, dashed), before.id));
+  });
+
+  it("C1=CON1 does not outlive the erased bond, and one Undo restores the earlier state exactly", () => {
+    const before = moleculeIn(saved, "aminoethenol.edit.hb");
+    expect(before.structure).toBe("C1=CON1");
+    const history = applyPatchWithHistory(createDocumentHistory(saved), nativeMoleculePartDeletePatch(saved, parts(before))!);
+    expect(moleculeIn(history.present, before.id).structure).toBe("NC=CO");
+    expect(history.past).toHaveLength(1);
+    expect(undo(history).present).toEqual(saved);
+  });
+
+  it("a sound molecule keeps its text, record and copy as they are", () => {
+    const { drawn, text } = mappedSource();
+    const structure = write(drawn).split("\n").map(line => /^M {2}V30 3 O /.test(line) ? line.replace(/ 0$/, " 7") : line).join("\n");
+    expect(text).toContain(" 7\n");
+    const sound: MoleculeObject = { ...drawn, structureFormat: "molfile-v3000", structure };
+    const document = applyPatches(createPhase4Document("Erase"), [{ op: "addObject", pageId, object: sound }]);
+    const placed = moleculeIn(document, "m"), after = moleculeIn(erasures[0]![1](document, placed), "m");
+    expect([after.structure, after.chemistry, after.compatibility]).toEqual([structure, placed.chemistry, placed.compatibility]);
+  });
+
+  it("the status says what a wrong text took with it, after an erase and after a line style", () => {
+    const document = applyPatch(saved, { op: "updateObject", objectId: "water-methanol.edit.hb", changes: { structure: "C[O:7]O" } });
+    const before = moleculeIn(document, "water-methanol.edit.hb"), single = before.bonds.find(bond => bond.order === "single")!;
+    const lost = "The stored copy of a molecule with a hydrogen bond did not match its drawing and was written again from it. Lost with the old copy: atom-map numbers.";
+    expect(storedSourceNoticeStatus(document, erasures[0]![1](document, before), "Erased bond")).toBe(`Erased bond. ${lost}`);
+    const styled = applyNativeBondDisplayStyleTarget(document, target(before, single), "dashed-single");
+    expect(nativeBondEditStatus(document, styled, "Applied style")).toBe(`Applied style. ${lost}`);
+    expect(nativeBondEditStatus(styled, erasures[0]![1](styled, moleculeIn(styled, before.id)), "Erased bond")).toBe("Erased bond");
+  });
+
+  it("is done also when the repair fails: text and copy are left out, and the user is told", () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const document = applyPatch(saved, { op: "updateObject", objectId: "aminoethenol.both.hb", changes: { compatibility: { warnings: [], unknown: { smiles: "C1=CON1", kept: 1 } } } });
+    const before = moleculeIn(document, "aminoethenol.both.hb");
+    vi.mocked(withSoundStoredChemistry).mockImplementationOnce(() => { throw new Error("no text"); });
+    const erased = erasures[0]![1](document, before), after = moleculeIn(erased, before.id);
+    expect(after.bonds.some(isHydrogenBond)).toBe(false);
+    expect([after.structureFormat, after.structure, after.compatibility?.unknown]).toEqual(["smiles", "", { kept: 1 }]);
+    expect(after.chemistry?.formula).toBe("C2H5NO");
+    expect(storedSourceNoticeStatus(document, erased, "Erased bond")).toBe("Erased bond. The stored copy of a molecule with a hydrogen bond could not be checked against its drawing, so it was removed.");
+    expect(storedSourceNoticeStatus(erased, erased, "Erased bond")).toBe("Erased bond");
   });
 });

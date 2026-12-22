@@ -6,22 +6,12 @@ import { parsedClipboardBondDisplay, parseMolfileGraph } from "@chemdraft/clipbo
 import { nativeBondOrderResolution } from "@chemdraft/layout-engine";
 import { hydrogenBondCases, withHydrogenBonds } from "@chemdraft/layout-engine/testing";
 import { compareStoredSource, moleculeSmiles, nativeSingleBondGraphSmiles, refreshNativeSingleBondGraph, withSoundStoredChemistry } from "../src/index";
+import { tableWithType10, typeTenSpellings } from "../src/testing";
 
 const derived = (molecule: MoleculeObject) => refreshNativeSingleBondGraph(molecule, molecule.atoms, molecule.bonds);
 const shared = (name: string) => derived(withHydrogenBonds(hydrogenBondCases.find(entry => entry.name === name)!, name === "HOD and a lone H" ? undefined : "between"));
 const options = (molecule: MoleculeObject) => ({ fromDocFrame: true, kekuleBondOrders: nativeBondOrderResolution(molecule.atoms, molecule.bonds).kekuleOrders });
 const joined = (molecule: MoleculeObject): MoleculeObject => ({ ...molecule, bonds: molecule.bonds.map(bond => bondToFileForm(bond)) });
-
-/** The V2000 table of an outside writer that puts the type 10 record there. */
-function v2000WithType10(molecule: MoleculeObject): string {
-  const lines = moleculeToMolfileV2000(molecule, options(molecule)).contents.split("\n");
-  const atoms = Number(lines[3]!.slice(0, 3)), bonds = Number(lines[3]!.slice(3, 6)), pad = (value: number) => String(value).padStart(3);
-  const place = (id: string) => pad(molecule.atoms.findIndex(atom => atom.id === id) + 1);
-  const hydrogen = molecule.bonds.filter(isHydrogenBond).map(bond => `${place(bond.fromAtomId)}${place(bond.toAtomId)} 10  0  0  0  0`);
-  lines[3] = `${pad(atoms)}${pad(bonds + hydrogen.length)}${lines[3]!.slice(6)}`;
-  lines.splice(4 + atoms + bonds, 0, ...hydrogen);
-  return lines.join("\n");
-}
 
 /** A pasted table beside the drawing the reader makes of it. */
 function pasted(table: string, structureFormat: "molfile-v2000" | "molfile-v3000"): MoleculeObject {
@@ -32,20 +22,10 @@ function pasted(table: string, structureFormat: "molfile-v2000" | "molfile-v3000
 }
 
 describe("a pasted table whose hydrogen bond record the stripper does not know", () => {
-  const spellings: [name: string, format: "molfile-v2000" | "molfile-v3000", respell: (table: string) => string][] = [
-    ["V3000, a tab after M  V30", "molfile-v3000", table => table.replace(/^M {2}V30 (?=\d+ 10 )/gm, "M  V30\t")],
-    ["V3000, two spaces before BEGIN BOND", "molfile-v3000", table => table.replace("M  V30 BEGIN BOND", "M  V30  BEGIN BOND")],
-    ["V3000, no END BOND", "molfile-v3000", table => table.replace("M  V30 END BOND\n", "")],
-    ["V3000, a continuation line with trailing spaces", "molfile-v3000", table => table.replace(/^(M {2}V30 \d+) (10 .+)$/gm, "$1 -  \nM  V30 $2")],
-    ["V2000, an extra blank first line", "molfile-v2000", table => `\n${table}`],
-    ["V2000, a loosely spaced bond row", "molfile-v2000", table => table.replace(/^ *(\d+) +(\d+) 10  0  0  0  0$/gm, "$1 $2 10 0")],
-    ["V2000, no V2000 tag", "molfile-v2000", table => table.replace(/ V2000$/m, "")]
-  ];
-  describe.each(spellings)("%s", (_name, format, respell) => {
+  describe.each(typeTenSpellings)("%s", (_name, format, respell) => {
     it.each(["ethanol chain", "acetic acid dimer", "(R)-butan-2-ol with a wedge", "charged ammonium acetate"])("%s: the text is written again without it", name => {
       const molecule = shared(name);
-      const table = respell(format === "molfile-v2000" ? v2000WithType10(molecule)
-        : moleculeToMolfileV3000(molecule, { ...options(molecule), hydrogenBonds: "export" }).contents);
+      const table = respell(tableWithType10(molecule, format));
       const stored = pasted(table, format);
       expect(stored.bonds.filter(isHydrogenBond)).toHaveLength(molecule.bonds.filter(isHydrogenBond).length);
       // The stripper leaves one, or breaks the table.
@@ -63,17 +43,27 @@ describe("a pasted table whose hydrogen bond record the stripper does not know",
 
   it("says that the atom maps went with it", () => {
     const molecule = shared("ethanol chain");
-    const table = moleculeToMolfileV3000(molecule, { ...options(molecule), hydrogenBonds: "export" }).contents
+    const table = tableWithType10(molecule, "molfile-v3000")
       .replace(/^(M {2}V30 1 C .+ )0$/m, (_match, prefix: string) => `${prefix}7`).replace("M  V30 BEGIN BOND", "M  V30  BEGIN BOND");
     const lost: string[] = [];
     withSoundStoredChemistry(pasted(table, "molfile-v3000"), lost);
     expect(lost).toEqual(["The stored copy of a molecule with a hydrogen bond did not match its drawing and was written again from it. Lost with the old copy: atom-map numbers."]);
   });
 
+  it.each([
+    ["molfile-v3000", "M  V30 END CTAB", "M  V30 BEGIN SGROUP\nM  V30 1 SUP 1 ATOMS=(1 1) XBONDS=(1 1) LABEL=Me\nM  V30 END SGROUP\nM  V30 END CTAB"],
+    ["molfile-v2000", "M  END", "M  STY  1   1 SUP\nM  SAL   1  1   1\nM  SBL   1  1   1\nM  SMT   1 Me\nM  END"]
+  ] as const)("says that an S-group went with it (%s)", (format, end, group) => {
+    const spelling = typeTenSpellings.find(entry => entry[1] === format)!;
+    const lost: string[] = [];
+    withSoundStoredChemistry(pasted(spelling[2](tableWithType10(shared("ethanol chain"), format)).replace(end, group), format), lost);
+    expect(lost).toEqual(["The stored copy of a molecule with a hydrogen bond did not match its drawing and was written again from it. Lost with the old copy: S-groups."]);
+  });
+
   it("takes a type 10 record the stripper does know out of the stored text, and nothing else", () => {
     const molecule = shared("ethanol chain");
     const mapped = (table: string) => table.replace(/^(M {2}V30 1 C .+ )0$/m, (_match, prefix: string) => `${prefix}7`);
-    const table = mapped(moleculeToMolfileV3000(molecule, { ...options(molecule), hydrogenBonds: "export" }).contents);
+    const table = mapped(tableWithType10(molecule, "molfile-v3000"));
     const lost: string[] = [];
     expect(withSoundStoredChemistry({ ...molecule, structureFormat: "molfile-v3000", structure: table }, lost).structure)
       .toBe(mapped(moleculeToMolfileV3000(molecule, options(molecule)).contents));
