@@ -6,7 +6,7 @@
 // for --feeds: the Windows and Linux upload jobs run that checker with no npm dependencies.
 import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
-import { targetForFeed, verifyAppcast, verifyDmgEnclosure } from "./macos-appcast.mjs";
+import { targetForFeed, verifyAppcast, verifyDmgEnclosures } from "./macos-appcast.mjs";
 import { BUILD_TARGETS, buildFileName } from "./record-build.mjs";
 import { LINUX_UPDATE_FEED, verifyUpdateFeedManifest, WINDOWS_UPDATE_FEEDS } from "./release-assets.mjs";
 import { canonicalOutputPath } from "./release-checksums.mjs";
@@ -100,7 +100,7 @@ function verifyStagedAppcast(name, xml, version, assets, sparklePublicKey) {
     try { bytes = readFileSync(join(assets, dmg)); }
     catch (error) { if (error.code !== "ENOENT") throw error; }
     if (bytes) {
-      try { verifyDmgEnclosure(item, bytes, sparklePublicKey); }
+      try { verifyDmgEnclosures(items, dmg, () => bytes, sparklePublicKey); }
       catch (error) { throw new Error(`${name}: ${dmg}: ${error.message}; regenerate the appcast for this DMG`); }
     }
   }

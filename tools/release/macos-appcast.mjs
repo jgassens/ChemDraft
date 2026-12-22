@@ -2,6 +2,7 @@
 import { JSDOM } from "jsdom";
 import { createPublicKey, verify } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { basename } from "node:path";
 import { targetArchitecture } from "./macos-mach-o.mjs";
 
 const SPARKLE = "http://www.andymatuschak.org/xml-namespaces/sparkle";
@@ -101,6 +102,13 @@ export function verifyDmgEnclosure(item, bytes, encodedPublicKey = loadSparklePu
       !verify(null, bytes, publicKey, signature)) {
     throw new Error(`${label}: sparkle:edSignature: expected a valid Ed25519 signature over the DMG bytes using SUPublicEDKey, found ${item.edSignature ?? "missing"}`);
   }
+}
+
+export function verifyDmgEnclosures(items, dmg, readBytes, encodedPublicKey) {
+  const matches = items.filter((item) => basename(decodeURIComponent(new URL(item.url).pathname)) === basename(dmg));
+  if (!matches.length) throw new Error(`${dmg}: artifact is not listed in the feed`);
+  const bytes = readBytes();
+  for (const item of matches) verifyDmgEnclosure(item, bytes, encodedPublicKey);
 }
 
 export function dmgArchitecture(url) {
