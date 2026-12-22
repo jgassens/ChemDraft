@@ -19148,6 +19148,8 @@ export function MainWindow({
     }
 
     drag.latestPoint = point;
+    drag.plannedDocument = sourceDocument;
+    drag.existingBond = undefined;
     const molecule = findDocumentObject(sourceDocument, drag.objectId);
     if (molecule?.type !== "molecule") {
       setFreeformNativeBond(undefined);
@@ -19170,7 +19172,7 @@ export function MainWindow({
       }
     );
     drag.connectsForeignAtom = foreignTarget !== undefined;
-    // The bond the release edits, resolved here once: the release uses it rather than planning again.
+    // The bond the release edits, resolved here once: the release plans again only if the document changed.
     drag.existingBond = preview?.existingBond;
     if (preview?.customLength) drag.freeformUnlocked = true;
     const bond = preview ? {
@@ -19216,6 +19218,10 @@ export function MainWindow({
     if (!drag || drag.pointerId !== event.pointerId) return;
     event.stopPropagation();
     const point = pagePointFromPointerEvent(event) ?? drag.latestPoint;
+    // Another edit (a Clean Up that finished while the button was held) made the last preview's plan stale.
+    if (drag.dragging && drag.plannedDocument !== documentRef.current) {
+      updateFreeformBondPreview(documentRef.current, drag, drag.latestPoint);
+    }
     const selectedDocument = selectDocumentObject(documentRef.current, drag.objectId);
     if (drag.dragging && drag.existingBond) {
       applyBondToolToBondTarget(drag.existingBond, drag, drag.atomId);
@@ -19226,7 +19232,7 @@ export function MainWindow({
       applySingleBondDocumentAtPoint(selectedDocument, point, drag.bondStyle, drag.bondOrder, drag.bondStereo);
     }
     clearNativeBondDrag(event);
-  }, [applyBondToolToBondTarget, applyFreeformBondDocumentAtPoint, applySingleBondDocumentAtPoint, clearNativeBondDrag, pagePointFromPointerEvent]);
+  }, [applyBondToolToBondTarget, applyFreeformBondDocumentAtPoint, applySingleBondDocumentAtPoint, clearNativeBondDrag, pagePointFromPointerEvent, updateFreeformBondPreview]);
 
   const clearNativeBondEditDrag = useCallback((event: ObjectPointerEvent) => {
     const drag = nativeBondEditDragRef.current;

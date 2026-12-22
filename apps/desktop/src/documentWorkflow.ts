@@ -1463,8 +1463,9 @@ export function applyNativeChainTool(
     }, options);
 
     // A first segment on a bond the atom already has would hide an atom under its neighbor, and the
-    // chain tool never changes a bond's order: it draws nothing and says why.
-    const snappedFirstSegment = options.placementAltKey !== true && !(options.pathPoints && options.pathPoints.length >= 2);
+    // chain tool never changes a bond's order: it draws nothing and says why. A click (no drag point)
+    // aims at nothing, so only a segment that lands on the neighbor itself is refused.
+    const snappedFirstSegment = dragPoint !== undefined && options.placementAltKey !== true && !(options.pathPoints && options.pathPoints.length >= 2);
     if (vertices[1] && findBondedNeighborAtGrowthEndpoint({
       atoms: molecule.atoms,
       bonds: molecule.bonds,

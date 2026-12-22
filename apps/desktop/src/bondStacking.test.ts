@@ -120,6 +120,18 @@ describe("the chain tool on an existing bond", () => {
     expect(d.molecule.bonds[0]!.order).toBe("single");
   });
 
+  it("a click beside the bond, about 4 px from the neighbor, draws; a drag aimed there is still refused", () => {
+    const d = drawing("CC", [{ x: 300, y: 300 }, polar({ x: 300, y: 300 }, -23, 25)]);
+    const clicked = anchored(d, undefined);
+    expect(clicked.reasons).toEqual([]);
+    const after = getSelectedMolecule(clicked.result)!;
+    expect(after.atoms).toHaveLength(3);
+    expect(after.atoms[2]).toMatchObject({ x: expect.closeTo(polar(d.atoms[0]!, -30, 22).x, 6), y: expect.closeTo(polar(d.atoms[0]!, -30, 22).y, 6) });
+    const dragged = anchored(d, polar(d.atoms[0]!, 0, 60), { placementAltKey: false });
+    expect(dragged.result).toBe(d.document);
+    expect(dragged.reasons).toEqual([nativeChainOverlapRefusal]);
+  });
+
   it("still draws a chain in another direction (guard)", () => {
     const d = drawing("CC", [{ x: 300, y: 300 }, { x: 300 + 22 * Math.cos(Math.PI / 6), y: 300 - 22 * Math.sin(Math.PI / 6) }]);
     const { result, reasons } = anchored(d, polar(d.atoms[0]!, 180, 60), { placementAltKey: false });

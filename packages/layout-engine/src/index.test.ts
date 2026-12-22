@@ -15,6 +15,7 @@ import {
   type MoleculeObject
 } from "@chemdraft/chem-core";
 import {
+  findBondedNeighborAtGrowthEndpoint,
   atomDisplayLabel,
   atomDegrees,
   atomLabelAnchorOffset,
@@ -736,16 +737,30 @@ describe("layout-engine molecule growth planning", () => {
 
     it("does not widen the tolerance for a free angle or a custom length", () => {
       const neighborAt = polar(source, 0, 22);
-      // 10 degrees off is 3.8 px from the neighbor: beyond the 2 px landing, so it adds an atom.
-      const freeAngle = snappedDrag(neighborAt, polar(source, 10, 22), { directionDegrees: 10, freeAngle: true });
-      expect(freeAngle?.existingBondAtomId).toBeUndefined();
-      const custom = planFreeformBondExtension({
+      // At 22 px, 5 degrees off misses the neighbor by 1.92 px and 5.5 degrees by 2.11 px: either side of 2 px.
+      const freeAngle = (degrees: number) =>
+        snappedDrag(neighborAt, polar(source, degrees, 22), { directionDegrees: degrees, freeAngle: true });
+      expect(freeAngle(5)?.existingBondAtomId).toBe("neighbor");
+      expect(freeAngle(5.5)).toBeDefined();
+      expect(freeAngle(5.5)?.existingBondAtomId).toBeUndefined();
+      const custom = (length: number) => planFreeformBondExtension({
         atoms: [source, { id: "neighbor", ...neighborAt }],
         bonds: [{ id: "bond", fromAtomId: source.id, toAtomId: "neighbor" }],
-        sourceAtomId: source.id, endPoint: polar(source, 0, 27), bondLength, pageBounds, forceCustomLength: true
+        sourceAtomId: source.id, endPoint: polar(source, 0, length), bondLength, pageBounds, forceCustomLength: true
       });
-      expect(custom?.existingBondAtomId).toBeUndefined();
-      expect(custom?.newAtomPoint.x).toBeCloseTo(327, 8);
+      expect(custom(23.9)?.existingBondAtomId).toBe("neighbor");
+      expect(custom(24.1)?.existingBondAtomId).toBeUndefined();
+      expect(custom(24.1)?.newAtomPoint.x).toBeCloseTo(324.1, 8);
+    });
+
+    it("never lands from more than 20% of a short bond's length away", () => {
+      const landing = (miss: number) => findBondedNeighborAtGrowthEndpoint({
+        atoms: [source, { id: "neighbor", x: 306, y: 300 }],
+        bonds: [{ id: "bond", fromAtomId: source.id, toAtomId: "neighbor" }],
+        sourceAtomId: source.id, point: { x: 306 + miss, y: 300 }, bondLength: 6
+      })?.id;
+      expect(landing(1.1)).toBe("neighbor");
+      expect(landing(1.3)).toBeUndefined();
     });
 
     it("tests the neighbor before the outward straight aim off an sp end, and keeps outward growth", () => {

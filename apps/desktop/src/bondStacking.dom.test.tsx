@@ -3,9 +3,12 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { depictSmiles2D } from "@chemdraft/ocl-adapter";
+import * as oclAdapter from "@chemdraft/ocl-adapter";
 import { applyPatch, type ChemDraftDocument, type MoleculeObject, type Point } from "@chemdraft/chem-core";
 import { MainWindow } from "./MainWindow";
+import * as cleanUpStereoGuard from "./cleanUpStereoGuard";
+import * as workflow from "./documentWorkflow";
+import { deferred } from "./testSupport/deferred";
 import {
   applyNativeBondDisplayStyleTarget,
   createPhase4Document,
@@ -27,7 +30,7 @@ const polar = (origin: Point, degrees: number, length: number): Point => ({
 
 /** A drawing of `smiles` with its atoms (in SMILES order) moved to `points`. */
 function drawing(smiles: string, points: Point[], style?: "wedge" | "hashed" | "wavy"): ChemDraftDocument {
-  const inserted = insertSmilesMolecule(createPhase4Document("Existing bond drag"), { x: 300, y: 300 }, depictSmiles2D(smiles), smiles);
+  const inserted = insertSmilesMolecule(createPhase4Document("Existing bond drag"), { x: 300, y: 300 }, oclAdapter.depictSmiles2D(smiles), smiles);
   const initial = getSelectedMolecule(inserted)!;
   const moved = normalizeCommittedDocument(applyPatch(inserted, {
     op: "updateObject", objectId: initial.id,
@@ -79,8 +82,8 @@ describe("bond-tool drags match bond clicks", () => {
   const status = () => container.querySelector("[data-status-message]")?.textContent ?? "";
   const command = (id: string) => act(async () => { await window.__CHEMDRAFT_AGENT__!.command(id); });
 
-  async function mount(tool: string, initialDocument: ChemDraftDocument, key: string) {
-    await act(async () => root.render(createElement(MainWindow, {
+  async function mount(tool: string, initialDocument: ChemDraftDocument, key: string, Window = MainWindow) {
+    await act(async () => root.render(createElement(Window, {
       key,
       initialDocument,
       initialActiveToolCommandId: tool,
@@ -125,6 +128,8 @@ describe("bond-tool drags match bond clicks", () => {
     const statusText = status();
     const undoable = container.querySelector('[data-can-undo="true"]') !== null;
     await command("edit.undo");
+    // "Undid <the entry's label>".
+    const undoStatus = status();
     const undone = molecules(current());
     const stillUndoable = container.querySelector('[data-can-undo="true"]') !== null;
     await command("edit.redo");
@@ -135,7 +140,7 @@ describe("bond-tool drags match bond clicks", () => {
       expect(stillUndoable, key).toBe(false);
       expect(redone, key).toEqual(after);
     }
-    return { before, after, statusText, undoable };
+    return { before, after, statusText, undoStatus, undoable };
   }
 
   const midpoint = (molecule: MoleculeObject): Point => ({
@@ -155,6 +160,7 @@ describe("bond-tool drags match bond clicks", () => {
         expect(dragged.undoable, tool).toBe(true);
         expect(dragged.after[0]!.atoms, tool).toEqual(clicked.after[0]!.atoms);
         expect(dragged.statusText, tool).toBe(clicked.statusText);
+        expect(dragged.undoStatus, tool).toBe(clicked.undoStatus);
         expect(stripBonds(dragged.after[0]!), tool).toEqual(stripBonds(clicked.after[0]!));
         // A wedge or hash is narrow at the atom the drag left; a wave and the others have no such end.
         const narrowAtSource = tool === "tool.wedgeBond" || tool === "tool.hashedBond";
@@ -173,6 +179,7 @@ describe("bond-tool drags match bond clicks", () => {
       const dragged = await run("tool.wavyBond", document, { from, to: molecules(document)[0]!.atoms[1 - from]! }, `wavy-drag-${from}`);
       expect(dragged.after, `from ${from}`).toEqual(clicked.after);
       expect(dragged.statusText, `from ${from}`).toBe(clicked.statusText);
+      expect(dragged.undoStatus, `from ${from}`).toBe(clicked.undoStatus);
     }
   });
 
@@ -187,6 +194,73 @@ describe("bond-tool drags match bond clicks", () => {
     const clicked = await run(tool, document, { click: midpoint(molecules(document)[0]!) }, `${style}-click`);
     expect(fromWide.after).toEqual(clicked.after);
     expect(fromWide.statusText).toBe(clicked.statusText);
+    expect(fromWide.undoStatus).toBe(clicked.undoStatus);
+  });
+
+  it("wavy: a first drag released before the stereo engine has loaded makes the bond once it has", async () => {
+    // A fresh window module: nothing earlier in this file has loaded the engine into it.
+    const engine = deferred<typeof import("@chemdraft/ocl-adapter")>();
+    const load = vi.fn(() => engine.promise);
+    vi.resetModules();
+    vi.doMock("@chemdraft/ocl-adapter", load);
+    try {
+      const { MainWindow: FreshWindow } = await import("./MainWindow");
+      const document = ethane();
+      await mount("tool.wavyBond", document, "held-engine", FreshWindow);
+      const before = molecules(current());
+      const wrapper = container.querySelector<HTMLElement>(`[data-object-id="${before[0]!.id}"]`)!;
+      const [source, target] = before[0]!.atoms;
+      await pointer("pointerdown", source!, wrapper);
+      await pointer("pointermove", target!, wrapper);
+      await pointer("pointerup", target!, wrapper);
+      expect(load).toHaveBeenCalled();
+      expect(molecules(current())).toEqual(before);
+      expect(container.querySelector('[data-can-undo="true"]')).toBeNull();
+
+      await act(async () => { engine.resolve(oclAdapter); await vi.dynamicImportSettled(); });
+      const [after] = molecules(current());
+      expect(after!.atoms).toEqual(before[0]!.atoms);
+      expect(after!.bonds).toHaveLength(1);
+      expect(after!.bonds[0]!.display?.bondStyle).toBe("wavy");
+      await command("edit.undo");
+      expect(status()).toBe("Undid Make bond wavy");
+      expect(molecules(current())).toEqual(before);
+      expect(container.querySelector('[data-can-undo="true"]')).toBeNull();
+    } finally {
+      engine.resolve(oclAdapter);
+      vi.doUnmock("@chemdraft/ocl-adapter");
+      vi.resetModules();
+    }
+  }, 30_000);
+
+  it.each([
+    ["away from under the pointer: the release adds an atom and leaves the bond alone", 0, 3, "single"],
+    ["under the pointer: the release edits it", 90, 2, "double"]
+  ] as const)("a Clean Up that finishes during the drag moves the bond %s", async (_name, aim, atomCount, order) => {
+    const document = ethane();
+    const cleaned = drawing("CC", [{ x: 300, y: 300 }, { x: 300, y: 322 }]);
+    const release = polar({ x: 300, y: 300 }, aim, 28);
+    const layout = deferred<ChemDraftDocument>();
+    vi.spyOn(cleanUpStereoGuard, "loadCleanUpStereoReader").mockResolvedValue(undefined);
+    vi.spyOn(workflow, "cleanUpNativeMolecules2dGuarded").mockImplementation(() => layout.promise);
+    await mount("tool.bond", document, `cleanup-${aim}`);
+    await command("structure.cleanup2d");
+    const [drawn] = molecules(current());
+    const wrapper = container.querySelector<HTMLElement>(`[data-object-id="${drawn!.id}"]`)!;
+    await pointer("pointerdown", drawn!.atoms[0]!, wrapper);
+    await pointer("pointermove", release, wrapper);
+    await act(async () => layout.resolve(applyPatch(document, {
+      op: "updateObject", objectId: drawn!.id, changes: { atoms: molecules(cleaned)[0]!.atoms.map((atom, index) => ({ ...drawn!.atoms[index]!, x: atom.x, y: atom.y })) }
+    })));
+    expect(molecules(current())[0]!.atoms[1]).toMatchObject({ x: 300, y: 322 });
+    await pointer("pointerup", release, wrapper);
+
+    const [after] = molecules(current());
+    const [fresh] = (await run("tool.bond", cleaned, { from: 0, to: release }, `cleaned-first-${aim}`)).after;
+    expect(after!.atoms).toHaveLength(atomCount);
+    expect(after!.bonds[0]!.order).toBe(order);
+    expect(after!.atoms.map(({ x, y }) => ({ x, y }))).toEqual(fresh!.atoms.map(({ x, y }) => ({ x, y })));
+    expect(after!.bonds.map(bond => bond.order)).toEqual(fresh!.bonds.map(bond => bond.order));
   });
 
   it("wavy: a drag onto a bond with a lone stereocentre makes the click's bond once the stereo engine has loaded", async () => {

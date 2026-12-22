@@ -45,6 +45,8 @@ export type NativeBondDragState = {
   freeformUnlocked: boolean;
   /** Resolved with the latest preview; set when the drag lands on a bond its atom already has. */
   existingBond?: NativeBondOrderTarget;
+  /** The document the latest preview was planned from: the release trusts that plan only while it is current. */
+  plannedDocument?: ChemDraftDocument;
   altKey: boolean;
 };
 export type NativePlacementDragState = {

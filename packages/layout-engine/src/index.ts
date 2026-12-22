@@ -695,7 +695,7 @@ function placementStep(from: LayoutPoint, to: LayoutPoint): number {
 /**
  * The atom bonded to `sourceAtomId` that a bond grown to `point` would land on, if any: a bond
  * drawn there already exists, so the caller edits it instead of stacking an atom on its neighbor.
- * Landing means within 2 px (at most 5% of a bond length). `snapped` is a drag riding the 15-degree
+ * Landing means within 2 px (at most 20% of a bond length). `snapped` is a drag riding the 15-degree
  * grid: `point` is its planned endpoint, and a neighbor within 20% of a bond length also lands, if
  * its own direction rounds to the same grid step, so a bond slightly off the grid or short is caught
  * while a deliberate drag one step away still draws.
@@ -712,7 +712,7 @@ export function findBondedNeighborAtGrowthEndpoint(input: {
   if (!source) {
     return undefined;
   }
-  const tolerance = input.snapped ? input.bondLength * 0.2 : Math.min(2, input.bondLength * 0.05);
+  const tolerance = input.snapped ? input.bondLength * 0.2 : Math.min(2, input.bondLength * 0.2);
   const step = input.snapped ? placementStep(source, input.point) : undefined;
   return bondedNeighbors(input.atoms, input.bonds, source.id)
     .map((atom) => ({ atom, distance: distance(atom, input.point) }))
