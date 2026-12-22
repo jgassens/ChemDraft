@@ -252,6 +252,7 @@ import {
   layoutPointsFitBounds,
   bondGrowthAngleDegrees,
   linearBondGrowthAimDegrees,
+  findBondedNeighborAtGrowthEndpoint,
   planFreeformBondExtension,
   nativeMultipleBondGapPx,
   nativeMoleculeBondDrawingStyle,
@@ -505,6 +506,8 @@ export interface NativeBondGrowthPreview {
 
 export interface NativeFreeformBondGrowthPreview extends NativeBondGrowthPreview {
   targetAtomId?: string;
+  /** Set when the drag lands on a bond the atom already has: the release edits that bond, as a click would. */
+  existingBond?: NativeBondOrderTarget;
   customLength: boolean;
   length: number;
   lengthAngstrom: number;
@@ -1226,7 +1229,12 @@ export interface NativeChainToolOptions {
    * identical vertices.
    */
   pathPoints?: readonly PagePoint[];
+  /** Told why an anchored chain was refused, so the caller can say so. */
+  onRefusal?: (reason: string) => void;
 }
+
+/** Said when an anchored chain's first segment would lie on a bond the atom already has. */
+export const nativeChainOverlapRefusal = "The chain would lie on an existing bond. Drag it in another direction.";
 
 /** Backstop for a drag with no page bounds; a full-page chain is far shorter than this. */
 const maxNativeChainSegments = 200;
@@ -1453,6 +1461,22 @@ export function applyNativeChainTool(
       chainAngleDegrees: style.chainAngleDegrees,
       pageBounds: { width: page.width, height: page.height }
     }, options);
+
+    // A first segment on a bond the atom already has would hide an atom under its neighbor, and the
+    // chain tool never changes a bond's order: it draws nothing and says why. A click (no drag point)
+    // aims at nothing, so only a segment that lands on the neighbor itself is refused.
+    const snappedFirstSegment = dragPoint !== undefined && options.placementAltKey !== true && !(options.pathPoints && options.pathPoints.length >= 2);
+    if (vertices[1] && findBondedNeighborAtGrowthEndpoint({
+      atoms: molecule.atoms,
+      bonds: molecule.bonds,
+      sourceAtomId: sourceAtom.id,
+      point: vertices[1],
+      bondLength: style.bondLengthPx,
+      snapped: snappedFirstSegment
+    })) {
+      options.onRefusal?.(nativeChainOverlapRefusal);
+      return document;
+    }
 
     const current = appendNativeCarbonVertices(molecule, sourceAtom.id, vertices.slice(1), options.preview);
     if (!current) {
@@ -9302,6 +9326,12 @@ export function nativeFreeformSingleBondToolAtPoint(
     return { document };
   }
 
+  // A drop on a bond the atom already has draws nothing here; the caller edits that bond the way a
+  // click does (`NativeFreeformBondGrowthPreview.existingBond`).
+  if (preview.existingBond) {
+    return { document };
+  }
+
   const extended = preview.targetAtomId
     ? connectNativeCarbonAtoms(molecule, preview.atomId, preview.targetAtomId, options)
     : extendNativeCarbonGraph(molecule, preview.atomId, preview.newAtomPoint, options);
@@ -9338,7 +9368,8 @@ export function applyNativeBondDisplayStyleTarget(
   document: ChemDraftDocument,
   target: NativeBondOrderTarget,
   bondStyle: NativeBondDisplayStyle,
-  perceiveStereo?: StereoPerceiver
+  perceiveStereo?: StereoPerceiver,
+  narrowEndAtomId?: string
 ): ChemDraftDocument {
   const page = firstPage(document);
   const molecule = page.objects.find((object): object is MoleculeObject =>
@@ -9354,7 +9385,7 @@ export function applyNativeBondDisplayStyleTarget(
   }
   if (bondStyle === "wavy" && bond.order !== "single") return document;
   if (bond.display?.bondStyle === bondStyle) {
-    return nativeBondDisplayStyleReverses(bond, bondStyle)
+    return nativeBondDisplayStyleReverses(bond, bondStyle, narrowEndAtomId)
       ? applyPatch(
           document,
           {
@@ -9376,7 +9407,8 @@ export function applyNativeBondDisplayStyleTarget(
     return document;
   }
 
-  let directedBond = bond;
+  let directedBond = narrowEndAtomId && nativeBondStyleHasNarrowEnd(bondStyle) &&
+    bond.fromAtomId !== narrowEndAtomId ? reversedNativeBond(bond) : bond;
   // Query bonds cannot be perceived safely; retain the stored direction in that case.
   if (bondStyle === "wavy" && perceiveStereo && !molecule.bonds.some(candidate => candidate.order === "unknown")) {
     // Use the same index-aligned chemical perception as wedge read-back. An unspecified
@@ -9409,8 +9441,18 @@ export function applyNativeBondDisplayStyleTarget(
  * other atom. The narrow end marks the stereocentre, so this is a stereo edit the user asked for
  * by clicking, and its undo restores the bond exactly. Every other style is direction-free.
  */
-export function nativeBondDisplayStyleReverses(bond: MoleculeBond, bondStyle: NativeBondDisplayStyle): boolean {
-  return bond.display?.bondStyle === bondStyle && (bondStyle === "wedge" || bondStyle === "hashed" || bondStyle === "wavy");
+export function nativeBondDisplayStyleReverses(
+  bond: MoleculeBond,
+  bondStyle: NativeBondDisplayStyle,
+  narrowEndAtomId?: string
+): boolean {
+  return bond.display?.bondStyle === bondStyle && (bondStyle === "wedge" || bondStyle === "hashed" || bondStyle === "wavy") &&
+    // A bond dragged from an atom puts a wedge's or hash's narrow end there already; a wave has none.
+    !(nativeBondStyleHasNarrowEnd(bondStyle) && bond.fromAtomId === narrowEndAtomId);
+}
+
+function nativeBondStyleHasNarrowEnd(bondStyle: NativeBondDisplayStyle): boolean {
+  return bondStyle === "wedge" || bondStyle === "hashed";
 }
 
 /** The same bond drawn from its other end; a left/right double-bond side is mirrored to stay put. */
@@ -12962,14 +13004,27 @@ function previewNativeMoleculeFreeformBondGrowthInBounds(
   if (!extension) {
     return undefined;
   }
-  if (extension.targetAtomId && !canConnectNativeAtoms(molecule, extension.sourceAtomId, extension.targetAtomId)) {
+  if (extension.targetAtomId && !extension.existingBondAtomId &&
+    !canConnectNativeAtoms(molecule, extension.sourceAtomId, extension.targetAtomId)) {
     return undefined;
   }
+  const existingBond = extension.existingBondAtomId ? molecule.bonds.find(bond =>
+    (bond.fromAtomId === extension.sourceAtomId && bond.toAtomId === extension.existingBondAtomId) ||
+    (bond.fromAtomId === extension.existingBondAtomId && bond.toAtomId === extension.sourceAtomId)) : undefined;
+  if (extension.existingBondAtomId && !existingBond) return undefined;
   const length = distance(sourceAtom, extension.newAtomPoint);
 
   return {
     atomId: extension.sourceAtomId,
     targetAtomId: extension.targetAtomId,
+    existingBond: existingBond && {
+      objectId: molecule.id,
+      kind: "bond",
+      bondId: existingBond.id,
+      fromAtomId: existingBond.fromAtomId,
+      toAtomId: existingBond.toAtomId,
+      distanceToPointer: 0
+    },
     direction: extension.direction,
     candidateDirections: nativeBondGrowthCandidateDirections(
       molecule,
