@@ -167,6 +167,7 @@ import {
   toEngineDocument,
   createDocumentHistory,
   isDativeBond,
+  chemicalBonds,
   UnknownBondOrderError,
   nativeDrawingStyleFromObjectStyle,
   nativeTextStyleFromObjectStyle,
@@ -572,6 +573,7 @@ import {
   nativeAtomSproutHotkeyTarget,
   applyNativeBondDisplayStyleTarget,
   nativeBondDisplayStyleReverses,
+  nativeBondDisplayStyleRefusal,
   nativeRingHotkeyAttachAtAtomTarget,
   nativeRingHotkeyFuseAtBondTarget,
   applyNativeDoubleBondSideTarget,
@@ -1299,7 +1301,7 @@ import {
   lassoPointsForSelection, selectionInSelectionLasso, selectionInSelectionPolygon, selectionInSelectionRect
 } from "./documentWindow/selection/regionSelection";
 import {
-  objectSelectionStatusLabel, selectionStatusLabel, selectionSubtractStatusLabel
+  objectSelectionStatusLabel, selectedBondStatusLabel, selectionStatusLabel, selectionSubtractStatusLabel
 } from "./documentWindow/selection/selectionStatusText";
 import {
   documentObjectToolbarColor, documentObjectTransformLabel, nativeMoleculeSelectionColor
@@ -1808,7 +1810,8 @@ function molecularInspectorSubject(molecule: MoleculeObject, document: ChemDraft
   return analysisSubjectKey({
     ...molecule,
     atoms: molecule.atoms.map(({ labelVisible: _visible, labelOffset: _offset, warningSuppressed: _warning, ...atom }) => atom),
-    bonds: molecule.bonds.map(({ display, ...bond }) => ({ ...bond,
+    // A hydrogen bond, or a dashed single bond's style, changes no chemistry, so not the subject either.
+    bonds: chemicalBonds(molecule.bonds).map(({ display, ...bond }) => ({ ...bond,
       ...(display?.bondStyle && (isDativeBond({ ...bond, display }) || ["wedge", "hashed", "wavy"].includes(display.bondStyle))
         ? { display: { bondStyle: display.bondStyle } } : {}) }))
   }, document) + JSON.stringify([molecule.structureFormat, molecule.structure]);
@@ -5750,6 +5753,11 @@ export function MainWindow({
     const targetBond = currentDocument.pages[0]?.objects
       .find((object): object is MoleculeObject => object.id === target.objectId && object.type === "molecule")
       ?.bonds.find((bond) => bond.id === target.bondId);
+    const styleRefusal = targetBond && nativeBondDisplayStyleRefusal(targetBond, bondStyle);
+    if (styleRefusal) {
+      setStatus(styleRefusal);
+      return;
+    }
     if (bondStyle === "dashed" && targetBond && targetBond.order !== "single") {
       setStatus("Dashed (dative) display needs a single bond");
       return;
@@ -18743,6 +18751,11 @@ export function MainWindow({
     const targetBond = currentDocument.pages[0]?.objects
       .find((object): object is MoleculeObject => object.id === target.objectId && object.type === "molecule")
       ?.bonds.find((bond) => bond.id === target.bondId);
+    const styleRefusal = targetBond && nativeBondDisplayStyleRefusal(targetBond, bondStyle);
+    if (styleRefusal) {
+      setStatus(styleRefusal);
+      return;
+    }
     if (bondStyle === "dashed" && targetBond && targetBond.order !== "single") {
       setStatus("Dashed (dative) display needs a single bond");
       return;
@@ -22045,7 +22058,8 @@ export function MainWindow({
       lassoMachineRef.current = initialInteractionState();
       setStatus(mode === "subtract"
         ? selectionSubtractStatusLabel(region)
-        : selectionStatusLabel({ objectIds: next.objectIds, nativeSelection: next.nativeMoleculePart, nativeSelections: next.nativeMoleculeParts }));
+        : selectionStatusLabel({ objectIds: next.objectIds, nativeSelection: next.nativeMoleculePart, nativeSelections: next.nativeMoleculeParts },
+        documentRef.current));
       if (event.currentTarget.hasPointerCapture(event.pointerId)) {
         event.currentTarget.releasePointerCapture(event.pointerId);
       }
@@ -22152,7 +22166,8 @@ export function MainWindow({
     selectionMarqueeRef.current = null;
     setStatus(mode === "subtract"
       ? selectionSubtractStatusLabel(region)
-      : selectionStatusLabel({ objectIds: next.objectIds, nativeSelection: next.nativeMoleculePart, nativeSelections: next.nativeMoleculeParts }));
+      : selectionStatusLabel({ objectIds: next.objectIds, nativeSelection: next.nativeMoleculePart, nativeSelections: next.nativeMoleculeParts },
+        documentRef.current));
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId);
     }
@@ -23014,7 +23029,7 @@ export function MainWindow({
           objectIds: nextSelection.objectIds,
           nativeSelection: nextSelection.nativeMoleculePart,
           nativeSelections: nextSelection.nativeMoleculeParts
-        }));
+        }, documentRef.current));
         return;
       }
 
@@ -23067,7 +23082,8 @@ export function MainWindow({
         captureGesturePointer((pageRef.current ?? event.currentTarget), event.pointerId);
         setStatus(dragIntent.target.kind === "atom"
           ? "Selected atom"
-          : dragIntent.target.kind === "bond" ? "Selected bond" : "Selected molecule parts");
+          : dragIntent.target.kind === "bond" ? selectedBondStatusLabel(document, objectId, dragIntent.target.bondId)
+            : "Selected molecule parts");
         return;
       }
 
@@ -23083,7 +23099,7 @@ export function MainWindow({
         setNativeDoubleBondSidePreview(undefined);
         assignHoveredNativeDeleteTarget({ objectId, ...nativeMoleculeHit });
         setSelectedNativeMoleculePart(nativeSelectionFromHit(objectId, nativeMoleculeHit));
-        setStatus(nativeMoleculeHit.kind === "atom" ? "Selected atom" : "Selected bond");
+        setStatus(nativeMoleculeHit.kind === "atom" ? "Selected atom" : selectedBondStatusLabel(document, objectId, nativeMoleculeHit.bondId));
         return;
       }
 

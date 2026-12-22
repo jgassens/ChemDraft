@@ -139,6 +139,10 @@ import {
   atomIgnoresStatedHydrogenCount,
   statedHydrogenCountNotCountedText,
   isDativeBond,
+  isHydrogenBond,
+  chemicalBonds,
+  chemicalMolecule,
+  objectToFileForm,
   isEngineDocument,
   isMetalSymbol,
   moleculeToMolfileV2000,
@@ -3654,6 +3658,7 @@ function fuseNativeTemplateRingToBond(
   if (!targetBond || !fromAtom || !toAtom || size < 3) {
     return undefined;
   }
+  if (isHydrogenBond(targetBond)) return { refusal: "bond-cannot-accept" };
 
   if (isNativeChairTemplate(templateId)) {
     const fused = fuseNativeChairTemplateToBond(
@@ -4407,11 +4412,11 @@ export function compareBenzeneFusionRank(left: BenzeneFusionRank, right: Benzene
 
 // A double bond with one dashed line stays put like one with both lines dashed: moving its double
 // bond elsewhere in the ring would drop the style without a word.
-const benzeneFusionFrozenBondStyles: ReadonlySet<string> = new Set(["dashed", "wedge", "hashed", "wavy", "dashed-second-line"]);
+const benzeneFusionFrozenBondStyles: ReadonlySet<string> = new Set(["dashed", "wedge", "hashed", "wavy", "dashed-second-line", "dashed-single"]);
 
 /** A drawn bond whose order and marker a benzene fusion never changes. */
 function benzeneFusionBondIsFrozen(bond: MoleculeBond): boolean {
-  return isDativeBond(bond) || benzeneFusionFrozenBondStyles.has(bond.display?.bondStyle ?? "") || bond.stereo !== undefined;
+  return isDativeBond(bond) || isHydrogenBond(bond) || benzeneFusionFrozenBondStyles.has(bond.display?.bondStyle ?? "") || bond.stereo !== undefined;
 }
 
 /** The validator's invalid atom states, for the listed atoms only. */
@@ -4761,7 +4766,7 @@ function benzenoidNativeCarbonRings(molecule: MoleculeObject, addedBonds: readon
   }
   const bondsByAtom = new Map<string, MoleculeBond[]>();
   const dativeBondIds = new Set<string>();
-  for (const bond of molecule.bonds) {
+  for (const bond of chemicalBonds(molecule.bonds)) {
     if (isDativeBond(bond)) dativeBondIds.add(bond.id);
     const atomIds = bond.fromAtomId === bond.toAtomId ? [bond.fromAtomId] : [bond.fromAtomId, bond.toAtomId];
     for (const atomId of atomIds) {
@@ -4847,7 +4852,8 @@ function benzenoidNativeCarbonRings(molecule: MoleculeObject, addedBonds: readon
  * Whether a double bond lies in a ring of up to eight atoms where each atom has exactly one
  * double bond. An atom's double bond can point out of the ring, so a quinone ring qualifies.
  */
-function nativeBondInFullyConjugatedRing(molecule: MoleculeObject, bond: MoleculeBond): boolean {
+function nativeBondInFullyConjugatedRing(drawn: MoleculeObject, bond: MoleculeBond): boolean {
+  const molecule = chemicalMolecule(drawn);
   const doubleCount = new Map<string, number>();
   molecule.bonds.forEach((candidate) => {
     if (candidate.order === "double") {
@@ -4908,7 +4914,8 @@ function findNativeCarbonRingCycles(
   const atomById = new Map(molecule.atoms.map((atom) => [atom.id, atom]));
   const carbonAtomIds = new Set(molecule.atoms.filter((atom) => anyElement || atom.element === "C").map((atom) => atom.id));
   const adjacency = new Map<string, { atomId: string; bondId: string }[]>();
-  molecule.bonds.forEach((bond) => {
+  // A hydrogen bond closes no ring.
+  chemicalBonds(molecule.bonds).forEach((bond) => {
     if (!carbonAtomIds.has(bond.fromAtomId) || !carbonAtomIds.has(bond.toAtomId)) {
       return;
     }
@@ -4965,7 +4972,9 @@ function findNativeCarbonRingCycles(
  * Whether a bond lies in a ring of the molecule — of any size, through any element: its two atoms
  * stay connected without it (it is not a bridge of the graph).
  */
-function nativeBondIsInRing(molecule: MoleculeObject, bondId: string): boolean {
+function nativeBondIsInRing(drawn: MoleculeObject, bondId: string): boolean {
+  // A hydrogen bond closes no ring.
+  const molecule = chemicalMolecule(drawn);
   const bond = molecule.bonds.find((candidate) => candidate.id === bondId);
   if (!bond) {
     return false;
@@ -6066,8 +6075,10 @@ export function createNativeMolfileMolecule(
       order: bond.order,
       ...(bond.stereo ? { stereo: bond.stereo } : {}),
       // Preserve wedge/hash stereo markers from the pasted molfile (V2000 bond stereo /
-      // V3000 CFG) instead of silently dropping them (AGENTS.md §5.7).
-      ...(bond.bondStyle ? { display: { bondStyle: bond.bondStyle } } : {})
+      // V3000 CFG) instead of silently dropping them (AGENTS.md §5.7). A type 9 coordination bond
+      // (read as "dashed") lists its donor first, so it opens as an arrow from donor to acceptor.
+      ...(bond.bondStyle === "dashed" ? { display: { bondStyle: "dashed" as const, dativeArrow: true as const } }
+        : bond.bondStyle ? { display: { bondStyle: bond.bondStyle } } : {})
     })) satisfies MoleculeBond[];
   const keptHydrogenWarnings = keepPastedStatedHydrogens(atoms, bonds);
   const warnings = [
@@ -6411,9 +6422,11 @@ function molPasteBondKey(a: number, b: number): string {
   return `${Math.min(a, b)}:${Math.max(a, b)}`;
 }
 
+const molPasteBondOrders: Readonly<Record<string, number>> = { single: 1, double: 2, triple: 3, aromatic: 1.5, unknown: 0, hydrogen: 0 };
+
 function molPasteBondOrder(bond: ParsedMolfileGraph["bonds"][number]): number {
   if (bond.bondStyle === "dashed") return 17;
-  return { single: 1, double: 2, triple: 3, aromatic: 1.5, unknown: 0 }[bond.order];
+  return molPasteBondOrders[bond.order] ?? 0;
 }
 
 function molPasteGraphBonds(graph: ParsedMolfileGraph) {
@@ -9352,6 +9365,7 @@ export function applyNativeBondDisplayStyleTarget(
   if (!bond) {
     return document;
   }
+  if (nativeBondDisplayStyleRefusal(bond, bondStyle)) return document;
   if (bondStyle === "wavy" && bond.order !== "single") return document;
   if (bond.display?.bondStyle === bondStyle) {
     return nativeBondDisplayStyleReverses(bond, bondStyle)
@@ -9401,6 +9415,27 @@ export function applyNativeBondDisplayStyleTarget(
     { op: "updateObject", objectId: molecule.id, changes: nextMolecule },
     { now: phase4Timestamp }
   );
+}
+
+/**
+ * Why a line style cannot go on this bond, as a status-line sentence. A hydrogen bond carries no
+ * line style: wedges and hashes would claim a stereocentre and dashes a dative bond.
+ */
+export function nativeBondDisplayStyleRefusal(bond: MoleculeBond, bondStyle: NativeBondDisplayStyle): string | undefined {
+  return isHydrogenBond(bond)
+    ? `A hydrogen bond cannot be drawn as a ${nativeBondStyleNoun(bondStyle)}; make it a real bond first (key 1, 2 or 3)`
+    : undefined;
+}
+
+function nativeBondStyleNoun(bondStyle: NativeBondDisplayStyle): string {
+  switch (bondStyle) {
+    case "wedge": return "solid wedge";
+    case "hashed": return "hashed wedge";
+    case "dashed": return "dashed bond";
+    case "dashed-second-line": return "double bond with one line dashed";
+    case "dashed-single": return "dashed single bond";
+    default: return `${bondStyle} bond`;
+  }
 }
 
 /**
@@ -11568,11 +11603,11 @@ function withDoubleBondToolStyle(bond: MoleculeBond, bondStyle: NativeDoubleBond
   return nativeBondWithoutStereoDisplay(bond);
 }
 
-/** Single-order edits clear explicitly authored stereo and dative displays. */
+/** Single-order edits clear explicitly authored stereo, dative and dashed-single displays. */
 export function nativeBondCanBeMadePlain(bond: MoleculeBond | undefined): boolean {
   return bond?.order === "single" &&
     (bond.display?.bondStyle === "wedge" || bond.display?.bondStyle === "hashed" ||
-      bond.display?.bondStyle === "wavy" || bond.display?.bondStyle === "dashed");
+      bond.display?.bondStyle === "wavy" || bond.display?.bondStyle === "dashed" || bond.display?.bondStyle === "dashed-single");
 }
 
 export function nativeBondEditStatus(
@@ -11790,7 +11825,9 @@ export function nativeBondStereoAvailability(
 }
 
 /** Atoms on one end of an acyclic bond. Ring bonds cannot be reflected independently. */
-function doubleBondReflectionEnd(molecule: MoleculeObject, bond: MoleculeBond): Set<string> | undefined {
+function doubleBondReflectionEnd(drawn: MoleculeObject, bond: MoleculeBond): Set<string> | undefined {
+  // The reflected end is a covalent piece; a hydrogen-bonded partner stays where it is.
+  const molecule = chemicalMolecule(drawn);
   const component = (start: string) => {
     const ids = new Set([start]);
     for (const id of ids) for (const edge of molecule.bonds) {
@@ -12331,7 +12368,8 @@ export function chargedAtomRelabelRefusal(
   if ((atom.markCharge ?? 0) !== 0 || (page !== undefined && atomOwnsChargeMark(page, molecule.id, atom.id))) {
     return chargedLabelOnChargeMarkRefusal;
   }
-  const bonded = molecule.bonds.some(bond => bond.fromAtomId === atom.id || bond.toAtomId === atom.id);
+  // A hydrogen bond does not bond the atom: the label reads as on a lone atom.
+  const bonded = chemicalBonds(molecule.bonds).some(bond => bond.fromAtomId === atom.id || bond.toAtomId === atom.id);
   if (charged.reading.kind === "group") {
     return bonded && nativeTypedLabelIsAcylium(charged.label, charged.charge) ? typedAcyliumOnBondRefusal : undefined;
   }
@@ -12946,7 +12984,8 @@ function previewNativeMoleculeFreeformBondGrowthInBounds(
   const drawingStyle = nativeDrawingStyleFromObjectStyle(molecule.style);
   const extension = planFreeformBondExtension({
     atoms: molecule.atoms,
-    bonds: molecule.bonds,
+    // A hydrogen-bonded partner can be snapped to: the new bond converts the hydrogen bond.
+    bonds: chemicalBonds(molecule.bonds),
     sourceAtomId,
     endPoint: point,
     bondLength: drawingStyle.bondLengthPx,
@@ -18223,7 +18262,7 @@ export function serializeSelectionClipboardPayload(
   payload: ChemDraftSelectionClipboardPayload
 ): string {
   const { nativeSource, ...serialized } = payload;
-  if (!nativeSource) return JSON.stringify(serialized);
+  if (!nativeSource) return JSON.stringify({ ...serialized, objects: serialized.objects.map(object => objectToFileForm(object)) });
   // Ship source values through the same reader/writer contract as native files, rather than
   // trusting an arbitrary extension-state sidecar supplied by the clipboard.
   const native = JSON.parse(serializeDocument(nativeSource)) as ChemDraftDocument;
@@ -19331,8 +19370,10 @@ function proposeNativeCleanUps(
     if (!molecule || !isEditableNativeMoleculeGraph(molecule)) {
       return [];
     }
-    const layout = cleanUpNativeMoleculeLayout2d(molecule);
-    const cleaned = layout.molecule;
+    // The layout and its harm check read the covalent pieces; the hydrogen bonds follow their atoms.
+    const covalent = chemicalMolecule(molecule);
+    const layout = cleanUpNativeMoleculeLayout2d(covalent);
+    const cleaned = covalent === molecule ? layout.molecule : withHydrogenBondsRestored(molecule, layout.molecule);
     const bondDisplayChanged = cleaned.bonds.some((bond, index) => bond !== molecule.bonds[index]);
     if (!(nativeMoleculeGeometryOrTransformChanged(molecule, cleaned) || bondDisplayChanged ||
       molecule.style.projection !== cleaned.style.projection)) {
@@ -19344,7 +19385,7 @@ function proposeNativeCleanUps(
     // groups such as two tert-butyls, components over the untangling size limit). The refusal is
     // recorded here, as it happens, so the status names it even when another selected structure
     // was cleaned.
-    const layoutRefusal = cleanUpLayoutRefusal(molecule, layout);
+    const layoutRefusal = cleanUpLayoutRefusal(covalent, layout);
     if (layoutRefusal) {
       skipped?.push({ objectId: molecule.id, reason: "layout", detail: layoutRefusal });
       return [];
@@ -19494,7 +19535,8 @@ export async function cleanUpMoleculeSelections2dGuarded(
 /** True when any connected component of the molecule carries MORE than one ring (fused, bridged,
  *  spiro, or multiple rings joined by a chain) — the shapes the polygon+tree 2D cleanup cannot lay
  *  out and therefore leaves as drawn. MainWindow routes these to the engine re-layout instead. */
-export function moleculeHasFusedRingSystem(molecule: MoleculeObject): boolean {
+export function moleculeHasFusedRingSystem(drawn: MoleculeObject): boolean {
+  const molecule = chemicalMolecule(drawn);
   const adjacency = nativeAdjacency(molecule.atoms, molecule.bonds);
   return nativeComponents(molecule.atoms, adjacency).some((componentIds) => {
     const componentAtomSet = new Set(componentIds);
@@ -19924,6 +19966,60 @@ function placeEngineFragmentsOnDrawing(
 }
 
 function buildNativeMoleculeEngineRelayout(
+  document: ChemDraftDocument,
+  objectId: string,
+  relayout: (molfile: string) => PastedStructureDepiction,
+  options: NativeEngineRelayoutOptions,
+  reportQuality?: (generated: LayoutQuality, drawn: LayoutQuality, depiction: PastedStructureDepiction, bonds: LayoutBond[], placementAddsHardDefects: boolean,
+    labelBoxes: (points: readonly { x: number; y: number }[]) => LayoutLabelBox[]) => void,
+  conventionalOrientation = false
+): ChemDraftDocument {
+  return withCleanUpHydrogenBondsSetAside(document, [objectId], (covalent) =>
+    buildCovalentNativeMoleculeEngineRelayout(covalent, objectId, relayout, options, reportQuality, conventionalOrientation));
+}
+
+/**
+ * Runs a Clean Up layout on the molecules with their hydrogen bonds set aside, then puts each one
+ * back by id. A hydrogen bond is neither covalent nor dative to a layout: its pieces are laid out
+ * as the separate pieces they are, and the bond only follows its two atoms.
+ */
+function withCleanUpHydrogenBondsSetAside(
+  document: ChemDraftDocument,
+  objectIds: readonly string[],
+  run: (covalent: ChemDraftDocument) => ChemDraftDocument
+): ChemDraftDocument {
+  const drawnById = new Map<string, MoleculeObject>();
+  for (const objectId of objectIds) {
+    const molecule = findMoleculeObject(document, objectId);
+    if (molecule && chemicalBonds(molecule.bonds) !== molecule.bonds) drawnById.set(objectId, molecule);
+  }
+  if (drawnById.size === 0) return run(document);
+  const swapMolecules = (base: ChemDraftDocument, replace: (molecule: MoleculeObject) => MoleculeObject) => adoptDerivedDocument(base, {
+    ...base,
+    pages: base.pages.map(page => ({ ...page, objects: page.objects.map(object =>
+      object.type === "molecule" && drawnById.has(object.id) ? replace(object) : object) }))
+  });
+  const covalent = swapMolecules(document, molecule => chemicalMolecule(molecule));
+  const laidOut = run(covalent);
+  if (laidOut === covalent) return document;
+  return swapMolecules(laidOut, molecule => withHydrogenBondsRestored(drawnById.get(molecule.id)!, molecule));
+}
+
+/** `laidOut` (a layout of `drawn` without its hydrogen bonds) with them back, in the drawn bond order. */
+function withHydrogenBondsRestored(drawn: MoleculeObject, laidOut: MoleculeObject): MoleculeObject {
+  const atomIds = new Set(laidOut.atoms.map(atom => atom.id));
+  const laidOutById = new Map(laidOut.bonds.map(bond => [bond.id, bond]));
+  const drawnIds = new Set(drawn.bonds.map(bond => bond.id));
+  const bonds = [
+    ...drawn.bonds.flatMap(bond => isHydrogenBond(bond)
+      ? atomIds.has(bond.fromAtomId) && atomIds.has(bond.toAtomId) ? [bond] : []
+      : laidOutById.has(bond.id) ? [laidOutById.get(bond.id)!] : []),
+    ...laidOut.bonds.filter(bond => !drawnIds.has(bond.id))
+  ];
+  return { ...laidOut, bonds };
+}
+
+function buildCovalentNativeMoleculeEngineRelayout(
   document: ChemDraftDocument,
   objectId: string,
   relayout: (molfile: string) => PastedStructureDepiction,
@@ -24983,7 +25079,8 @@ export function copyAsMolfile(
   document: ChemDraftDocument,
   flavor: "v2000" | "v3000",
   warningsOut?: string[],
-  options: { coordinateUnits?: "angstrom" | "raw" } = {}
+  // Raw coordinates are for engines, so they leave hydrogen bonds out unless asked to keep them.
+  options: { coordinateUnits?: "angstrom" | "raw"; hydrogenBonds?: "omit" | "export" } = {}
 ): string | undefined {
   if (refusePreservedChemistryCopy(document, "MOL", warningsOut)) return undefined;
   const molecules = copyAsScopeMolecules(document);
@@ -25025,7 +25122,8 @@ export function copyAsMolfile(
     superatomGroups: expansions,
     repeatUnitGroups,
     spellLabel: nativeSingleHeavyElementLabelValence,
-    placeholderAtoms
+    placeholderAtoms,
+    hydrogenBonds: options.hydrogenBonds
   };
   try {
     // Identifier computation keeps the raw drawing coordinates and their established rounding.
@@ -25056,14 +25154,29 @@ export async function copyAsMolfileForExport(
   const contents = copyAsMolfile(document, flavor, warningsOut);
   if (contents === undefined) return undefined;
   const source = copyAsMolfile(document, flavor, undefined, { coordinateUnits: "raw" })!;
+  // The user gets the hydrogen bonds (V3000 type 10); the engine check reads the same bytes without them.
+  const covalent = documentWithoutHydrogenBonds(document);
+  const checked = covalent === document ? contents : copyAsMolfile(covalent, flavor)!;
   const identifiers = computeStructureIdentifiers ?? await (await import("./moleculeSmiles")).loadStructureIdentifiers();
   let verifiedContents = contents;
   const engine = identifiersWithMolfileStereo(identifiers, (sourceMolfile, reason) => {
-    verifiedContents = sourceMolfile;
+    verifiedContents = covalent === document ? sourceMolfile
+      : copyAsMolfile(document, flavor, undefined, { coordinateUnits: "raw", hydrogenBonds: "export" })!;
     warningsOut?.push(sourceCoordinateWarnings[reason].message);
   });
-  await assertMolfileExportIdentity(source, contents, engine, flavor === "v2000" ? "Copy as MOL V2000" : "Copy as MOL");
+  await assertMolfileExportIdentity(source, checked, engine, flavor === "v2000" ? "Copy as MOL V2000" : "Copy as MOL");
   return verifiedContents;
+}
+
+/** The document with every molecule's hydrogen bonds left out; the same document when there are none. */
+function documentWithoutHydrogenBonds(document: ChemDraftDocument): ChemDraftDocument {
+  if (!document.pages.some(page => page.objects.some(object => object.type === "molecule" && chemicalBonds(object.bonds) !== object.bonds))) {
+    return document;
+  }
+  return adoptDerivedDocument(document, {
+    ...document,
+    pages: document.pages.map(page => ({ ...page, objects: page.objects.map(object => object.type === "molecule" ? chemicalMolecule(object) : object) }))
+  });
 }
 
 function refusePreservedChemistryCopy(document: ChemDraftDocument, format: string, warningsOut?: string[]): boolean {
@@ -25461,10 +25574,12 @@ function refreshNativeBondToolGraph(
  */
 function nativeBondsWithToolOrder(
   molecule: MoleculeObject,
-  options: NativeBondToolOptions
+  options: NativeBondToolOptions,
+  addedBondId?: string
 ): MoleculeBond[] | undefined {
   const order = options.bondOrder ?? "single";
-  const addedBond = molecule.bonds[molecule.bonds.length - 1];
+  const addedBond = (addedBondId !== undefined ? molecule.bonds.find(bond => bond.id === addedBondId) : undefined)
+    ?? molecule.bonds[molecule.bonds.length - 1];
   if (order === "single") return molecule.bonds;
   const refusal = nativeBondOrderRefusalReason(molecule, addedBond, order);
   if (refusal) {
@@ -25900,18 +26015,22 @@ function connectNativeCarbonAtoms(
     return undefined;
   }
 
-  const bonds = [
-    ...molecule.bonds,
-    {
-      id: nextIndexedId("bond", molecule.bonds.map((bond) => bond.id)),
-      fromAtomId: sourceAtomId,
-      toAtomId: targetAtomId,
-      order: "single" as const,
-      ...nativeBondDisplayObject(options.bondStyle)
-    }
-  ];
+  // A bond drawn over a hydrogen bond converts it, keeping its id, never adding a second bond.
+  const hydrogenBond = molecule.bonds.find((bond) => isHydrogenBond(bond) &&
+    ((bond.fromAtomId === sourceAtomId && bond.toAtomId === targetAtomId) ||
+      (bond.fromAtomId === targetAtomId && bond.toAtomId === sourceAtomId)));
+  const drawn: MoleculeBond = {
+    id: hydrogenBond?.id ?? nextIndexedId("bond", molecule.bonds.map((bond) => bond.id)),
+    fromAtomId: sourceAtomId,
+    toAtomId: targetAtomId,
+    order: "single" as const,
+    ...nativeBondDisplayObject(options.bondStyle)
+  };
+  const bonds = hydrogenBond
+    ? molecule.bonds.map((bond) => bond === hydrogenBond ? drawn : bond)
+    : [...molecule.bonds, drawn];
 
-  const orderedBonds = nativeBondsWithToolOrder({ ...molecule, bonds }, options);
+  const orderedBonds = nativeBondsWithToolOrder({ ...molecule, bonds }, options, drawn.id);
   return orderedBonds ? refreshNativeBondToolGraph(molecule, molecule.atoms, orderedBonds, options) : undefined;
 }
 
@@ -25928,7 +26047,7 @@ function atomLabelIsotopeRefusal(
   ownCharge: number
 ): string | undefined {
   if (atom.isotope === undefined) return undefined;
-  const bonded = molecule.bonds.some(b => b.fromAtomId === atom.id || b.toAtomId === atom.id);
+  const bonded = chemicalBonds(molecule.bonds).some(b => b.fromAtomId === atom.id || b.toAtomId === atom.id);
   const reading = nativeAtomLabelReading(label, {
     bonded, typed: literal, labelAsGroup: literal && nativeTypedLabelIsAcylium(label, ownCharge)
   });
@@ -26002,7 +26121,7 @@ function nativeBondStyleSurvivesOrder(
   bondStyle: NativeBondDisplayStyle | undefined,
   order: MoleculeBond["order"]
 ): boolean {
-  return bondStyle !== "dashed" && (bondStyle !== "dashed-second-line" || order === "double") &&
+  return bondStyle !== "dashed" && bondStyle !== "dashed-single" && (bondStyle !== "dashed-second-line" || order === "double") &&
     (order === "single" || (bondStyle !== "wedge" && bondStyle !== "hashed" && bondStyle !== "wavy"));
 }
 
@@ -26106,7 +26225,17 @@ function nativeBondOrderRefusalReason(
       return `${atom.element} is not a plain element, so its bond order is left alone`;
     }
   }
+  if (isHydrogenBond(bond) && nativeChemicalBondBetween(molecule, bond.fromAtomId, bond.toAtomId)) {
+    return "those atoms are already bonded";
+  }
   return undefined;
+}
+
+/** The chemical bond (any order but hydrogen) joining two atoms, if there is one. */
+function nativeChemicalBondBetween(molecule: MoleculeObject, firstAtomId: string, secondAtomId: string): MoleculeBond | undefined {
+  return chemicalBonds(molecule.bonds).find((bond) =>
+    (bond.fromAtomId === firstAtomId && bond.toAtomId === secondAtomId) ||
+    (bond.fromAtomId === secondAtomId && bond.toAtomId === firstAtomId));
 }
 
 function canGrowNativeAtom(molecule: MoleculeObject, atomId: string): boolean {
@@ -26141,10 +26270,8 @@ function nativeAtomsConnectRefusalReason(
     return "an atom to connect is missing";
   }
 
-  if (molecule.bonds.some((bond) =>
-    (bond.fromAtomId === sourceAtomId && bond.toAtomId === targetAtomId) ||
-    (bond.fromAtomId === targetAtomId && bond.toAtomId === sourceAtomId)
-  )) {
+  // A hydrogen bond between them is converted by the new bond (connectNativeCarbonAtoms).
+  if (nativeChemicalBondBetween(molecule, sourceAtomId, targetAtomId)) {
     return "those atoms are already bonded";
   }
 
@@ -26175,7 +26302,8 @@ function deleteNativeCarbonBond(
   }
 
   const degrees = atomDegreeMap(molecule.atoms, molecule.bonds);
-  const terminalCandidates = [targetBond.fromAtomId, targetBond.toAtomId]
+  // Erasing a hydrogen bond never takes an atom with it: a lone water O is a molecule of its own.
+  const terminalCandidates = isHydrogenBond(targetBond) ? [] : [targetBond.fromAtomId, targetBond.toAtomId]
     .filter((atomId) => (degrees.get(atomId) ?? 0) <= 1);
   const atomIdToRemove = terminalAtomId && terminalCandidates.includes(terminalAtomId)
     ? terminalAtomId
@@ -26361,7 +26489,9 @@ function parseV3000MoleculeGraph(
       toAtomId,
       order: bond.order,
       ...(bond.stereo ? { stereo: bond.stereo } : {}),
-      ...(bond.dative ? { display: { bondStyle: "dashed" as const } } : {})
+      // An editor save keeps an arrow an arrow; a type 9 bond that was not one keeps its dashes.
+      ...(bond.dative ? { display: { bondStyle: "dashed" as const,
+        ...(previous.bonds[index]?.display?.dativeArrow === true ? { dativeArrow: true as const } : {}) } } : {})
     } satisfies MoleculeBond];
   });
 
@@ -26605,6 +26735,9 @@ function bondOrderFromV3000(value: string): MoleculeBond["order"] {
   // dashed display style on a single bond, not as a bond order — the caller adds the style.
   if (value === "9") {
     return "single";
+  }
+  if (value === "10") {
+    return "hydrogen";
   }
 
   return "unknown";
