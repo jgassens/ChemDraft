@@ -264,7 +264,10 @@ describe("finding 11: an edit chemistry never reads keeps the stored source", ()
   const bonds = [bond("w", "a", "f", "single", "wedge"), bond("1", "a", "cl"), bond("2", "a", "br"), bond("3", "a", "e"),
     bond("4", "e", "g", "single", "dashed-single"), bond("hb", "f", "o", "hydrogen")];
   const drawn = molecule(atoms, bonds);
-  const structure = v3000(drawn);
+  // Page y runs downward, while molfile y runs upward; preserve the drawn stereocenter.
+  const structure = moleculeToMolfileV3000(drawn, {
+    kekuleBondOrders: nativeBondOrderResolution(drawn.atoms, drawn.bonds).kekuleOrders, fromDocFrame: true
+  }).contents;
   const document = place({ ...drawn, structure, structureFormat: "molfile-v3000" });
   const stored = (next: ChemDraftDocument) => [moleculeIn(next).structureFormat, moleculeIn(next).structure, moleculeIn(next).chemistry];
   const before = stored(document);
@@ -280,6 +283,12 @@ describe("finding 11: an edit chemistry never reads keeps the stored source", ()
     const next = edit();
     expect(next).not.toBe(document);
     expect(stored(next)).toEqual(before);
+  });
+
+  it("erasing the hydrogen bond replaces mirrored stored text", () => {
+    const mirrored = v3000(drawn);
+    const mirroredDocument = place({ ...drawn, structure: mirrored, structureFormat: "molfile-v3000" });
+    expect(moleculeIn(applyNativeMoleculeDeleteTarget(mirroredDocument, bondTarget(bonds[5]!))).structure).not.toBe(mirrored);
   });
 
   it("a chemistry edit beside them still rebuilds it", () => {
