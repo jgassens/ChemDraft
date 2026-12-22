@@ -1,3 +1,4 @@
+import { createEmptyDocument } from "@chemdraft/chem-core";
 import { createViewportState } from "@chemdraft/viewport-engine";
 import { describe, expect, it } from "vitest";
 import {
@@ -6,7 +7,9 @@ import {
   buildDocumentSessionEnvelope,
   buildDocumentTabsSession,
   documentIsBlank,
+  createDocumentSessionSource,
   documentSessionRestoreCandidates,
+  documentSessionWork,
   parseDocumentSessionEnvelope,
   restoredDocumentFileState,
   restoredSavePathNotice,
@@ -206,6 +209,54 @@ describe("multi-document session extension", () => {
     expect(parseDocumentSessionEnvelope(JSON.parse(JSON.stringify(session)))).toEqual(session);
     expect(session.contents).toBe(session.tabs![1]!.contents);
     expect(shouldRestoreDocumentSession(buildDocumentTabsSession([blank, blank], 0))).toBe(true);
+  });
+
+  it("carries the update restart mark in the file, reads only an exact true, and never writes one by itself", () => {
+    const onDisk = (value: unknown) => JSON.parse(JSON.stringify(value)) as Record<string, unknown>;
+    expect(onDisk(session)).not.toHaveProperty("updateRestart");
+    expect(parseDocumentSessionEnvelope(onDisk(session))).not.toHaveProperty("updateRestart");
+    const marked = buildDocumentTabsSession([blank, blank], 1);
+    marked.updateRestart = true;
+    expect(onDisk(marked).updateRestart).toBe(true);
+    expect(onDisk(marked).tabs).toEqual([blank, blank]);
+    const parsed = parseDocumentSessionEnvelope(onDisk(marked))!;
+    expect(parsed.updateRestart).toBe(true);
+    // The mark belongs to the session: neither a tab nor the raw tab a restore keeps has it.
+    expect(parsed.tabs).toEqual([blank, blank]);
+    expect(parseDocumentSessionEnvelope({ ...session, tabs: [{ ...blank, updateRestart: true }], activeTabIndex: 0 })!)
+      .not.toHaveProperty("updateRestart");
+    for (const damaged of ["true", 1, null, {}, false]) {
+      const ordinary = parseDocumentSessionEnvelope({ ...onDisk(marked), updateRestart: damaged })!;
+      expect(ordinary, JSON.stringify(damaged)).not.toHaveProperty("updateRestart");
+      expect(ordinary.tabs, "a damaged mark loses no tab").toEqual([blank, blank]);
+    }
+    const unreadable = { ...blank, version: 99 };
+    expect(parseDocumentSessionEnvelope({ ...onDisk(marked), tabs: [unreadable], activeTabIndex: 0 }))
+      .toEqual({ version: 1, tabs: [], activeTabIndex: 0, unrestoredTabs: [unreadable], updateRestart: true });
+  });
+
+  it("compares the work two sessions store, without the view position and the time stamps", () => {
+    const stamped = (title: string, second: number) => {
+      const now = new Date(Date.UTC(2026, 0, 1, 0, 0, second));
+      const document = { ...createEmptyDocument({ title, now: new Date(0) }), updatedAt: now.toISOString() };
+      return buildDocumentSessionEnvelope(createDocumentSessionSource(document), { path: "/a.chemdraft", dirty: true }, "a.chemdraft", false, now);
+    };
+    const view = { viewport: createViewportState(), scrollLeft: 1, scrollTop: 2 };
+    const written = documentSessionWork(buildDocumentTabsSession([stamped("A", 1), blank], 0));
+    const marked = buildDocumentTabsSession([{ ...stamped("A", 2), view }, blank], 0);
+    marked.updateRestart = true;
+    expect(marked.tabs![0].contents).not.toBe(stamped("A", 1).contents);
+    expect(documentSessionWork(marked)).toBe(written);
+    const changed: Array<[string, DocumentSessionEnvelope]> = [
+      ["contents", buildDocumentTabsSession([stamped("B", 1), blank], 0)],
+      ["path", buildDocumentTabsSession([{ ...stamped("A", 1), path: "/b.chemdraft" }, blank], 0)],
+      ["unsaved state", buildDocumentTabsSession([{ ...stamped("A", 1), dirty: false }, blank], 0)],
+      ["tabs", buildDocumentTabsSession([stamped("A", 1)], 0)],
+      ["order", buildDocumentTabsSession([blank, stamped("A", 1)], 0)],
+      ["active tab", buildDocumentTabsSession([stamped("A", 1), blank], 1)],
+      ["kept drawings", Object.assign(buildDocumentTabsSession([stamped("A", 1), blank], 0), { unrestoredTabs: [{ kept: 1 }] })]
+    ];
+    for (const [what, session] of changed) expect(documentSessionWork(session), what).not.toBe(written);
   });
 
   it("defaults malformed cosmetic metadata and clamps scale and negative scroll without losing tabs", () => {
