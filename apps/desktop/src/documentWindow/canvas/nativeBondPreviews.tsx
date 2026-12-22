@@ -88,12 +88,15 @@ export function NativeFreeformBondPreview({
   atom,
   newAtomPoint,
   object,
-  targetAtom
+  targetAtom,
+  editsExistingBond
 }: {
   atom: MoleculeObject["atoms"][number];
   newAtomPoint: ClientPoint;
   object: MoleculeObject;
   targetAtom?: MoleculeObject["atoms"][number];
+  /** The drag lands on a bond the atom already has, so there is no new endpoint to mark. */
+  editsExistingBond?: boolean;
 }) {
   const start = {
     x: atom.x - object.x,
@@ -103,9 +106,6 @@ export function NativeFreeformBondPreview({
     x: newAtomPoint.x - object.x,
     y: newAtomPoint.y - object.y
   };
-  const editsExistingBond = targetAtom !== undefined && object.bonds.some(bond =>
-    (bond.fromAtomId === atom.id && bond.toAtomId === targetAtom.id) ||
-    (bond.fromAtomId === targetAtom.id && bond.toAtomId === atom.id));
 
   return (
     <g className="native-freeform-bond-preview" data-freeform-preview-atom-id={atom.id}>

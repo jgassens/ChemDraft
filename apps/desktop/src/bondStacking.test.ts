@@ -2,248 +2,159 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { depictSmiles2D } from "@chemdraft/ocl-adapter";
+import { applyPatch, nativeDrawingStyleFromObjectStyle, type MoleculeObject } from "@chemdraft/chem-core";
 import {
-  applyPatch,
-  nativeDrawingStyleFromObjectStyle,
-  undo,
-  type ChemDraftDocument,
-  type DocumentHistory,
-  type MoleculeBond,
-  type MoleculeObject
-} from "@chemdraft/chem-core";
-import {
-  applyNativeBondDisplayStyleTarget,
   applyNativeChainTool,
-  applyNativeMoleculeBondOrderTarget,
-  applyNativeMoleculeBondOrderValueTarget,
   applySingleBondToolAtPoint,
   createPhase4Document,
   getSelectedMolecule,
   insertSmilesMolecule,
+  nativeChainOverlapRefusal,
   nativeFreeformSingleBondToolAtPoint,
   nativeSingleBondHotkeyAtAtomTarget,
   normalizeCommittedDocument,
-  previewNativeMoleculeFreeformBondGrowth,
-  type NativeBondOrderTarget,
-  type NativeBondToolOptions
+  previewNativeMoleculeFreeformBondGrowth
 } from "./documentWorkflow";
 import { NativeFreeformBondPreview } from "./documentWindow/canvas/nativeBondPreviews";
 
-type FixtureId = "isopentane" | "ethane" | "ring-methyl";
-type ToolId = "single" | "double" | "wedge" | "hashed";
+const polar = (origin: { x: number; y: number }, degrees: number, length: number) => ({
+  x: origin.x + Math.cos(degrees * Math.PI / 180) * length,
+  y: origin.y + Math.sin(degrees * Math.PI / 180) * length
+});
 
-const fixtureSmiles: Record<FixtureId, string> = {
-  isopentane: "CCC(C)C",
-  ethane: "CC",
-  "ring-methyl": "CC1CCCCC1"
-};
-
-function bondTarget(molecule: MoleculeObject, bond: MoleculeBond): NativeBondOrderTarget {
-  return {
-    objectId: molecule.id,
-    kind: "bond",
-    bondId: bond.id,
-    fromAtomId: bond.fromAtomId,
-    toAtomId: bond.toAtomId,
-    distanceToPointer: 0
-  };
-}
-
-function fixture(id: FixtureId) {
-  const smiles = fixtureSmiles[id];
-  const inserted = insertSmilesMolecule(createPhase4Document(id), { x: 300, y: 300 }, depictSmiles2D(smiles), smiles);
+/** A drawing of `smiles` with its atoms (in SMILES order) moved to `points`. */
+function drawing(smiles: string, points: Array<{ x: number; y: number }>) {
+  const inserted = insertSmilesMolecule(createPhase4Document("bond stacking"), { x: 300, y: 300 }, depictSmiles2D(smiles), smiles);
   const initial = getSelectedMolecule(inserted)!;
-  const degree = (atomId: string) => initial.bonds.filter(bond => bond.fromAtomId === atomId || bond.toAtomId === atomId).length;
-  const source = id === "ethane" ? initial.atoms[0]! : initial.atoms.find(atom => degree(atom.id) === 3)!;
-  const target = initial.atoms.find(atom => atom.id !== source.id && degree(atom.id) === 1 &&
-    initial.bonds.some(bond =>
-      (bond.fromAtomId === source.id && bond.toAtomId === atom.id) ||
-      (bond.fromAtomId === atom.id && bond.toAtomId === source.id)))!;
-  const atoms = initial.atoms.map(atom => atom.id === source.id ? { ...atom, x: 300, y: 300 }
-    : atom.id === target.id ? { ...atom, x: 340, y: 300 } : atom);
   const document = normalizeCommittedDocument(applyPatch(inserted, {
-    op: "updateObject", objectId: initial.id, changes: { atoms }
+    op: "updateObject", objectId: initial.id,
+    changes: { atoms: initial.atoms.map((atom, index) => ({ ...atom, ...points[index]! })) }
   }));
   const molecule = getSelectedMolecule(document)!;
-  const movedSource = molecule.atoms.find(atom => atom.id === source.id)!;
-  const movedTarget = molecule.atoms.find(atom => atom.id === target.id)!;
-  const bond = molecule.bonds.find(candidate =>
-    (candidate.fromAtomId === source.id && candidate.toAtomId === target.id) ||
-    (candidate.fromAtomId === target.id && candidate.toAtomId === source.id))!;
-  return { document, molecule, source: movedSource, target: movedTarget, bond };
+  return { document, molecule, page: document.pages[0]!, atoms: molecule.atoms, bondLength: nativeDrawingStyleFromObjectStyle(molecule.style).bondLengthPx };
 }
 
-function toolOptions(tool: ToolId): NativeBondToolOptions {
-  switch (tool) {
-    case "double": return { bondOrder: "double" };
-    case "wedge": return { bondOrder: "single", bondStyle: "wedge" };
-    case "hashed": return { bondOrder: "single", bondStyle: "hashed" };
-    default: return { bondOrder: "single" };
-  }
-}
+const growth = (d: ReturnType<typeof drawing>, from: number, point: { x: number; y: number }, options = {}) =>
+  previewNativeMoleculeFreeformBondGrowth(d.molecule, d.atoms[from]!.id, point, d.page.width, d.page.height,
+    { placementAltKey: false, ...options });
 
-function clickWithTool(document: ChemDraftDocument, molecule: MoleculeObject, bond: MoleculeBond, tool: ToolId) {
-  const target = bondTarget(molecule, bond);
-  switch (tool) {
-    case "double": return applyNativeMoleculeBondOrderValueTarget(document, target, "double");
-    case "wedge": return applyNativeBondDisplayStyleTarget(document, target, "wedge");
-    case "hashed": return applyNativeBondDisplayStyleTarget(document, target, "hashed");
-    default: return applyNativeMoleculeBondOrderTarget(document, target);
-  }
-}
+describe("a freeform bond drag along an existing bond", () => {
+  const ethane = () => drawing("CC", [{ x: 300, y: 300 }, { x: 322, y: 300 }]);
 
-function expectOneUndo(before: ChemDraftDocument, after: ChemDraftDocument) {
-  const history: DocumentHistory = { past: [before], present: after, future: [] };
-  expect(history.past).toHaveLength(1);
-  expect(undo(history).present).toEqual(before);
-}
-
-describe("bond-tool drags onto an existing neighbor", () => {
-  it.each(["isopentane", "ethane", "ring-methyl"] as const)(
-    "%s keeps its atom count and matches a click with each bond tool",
-    id => {
-      for (const tool of ["single", "double", "wedge", "hashed"] as const) {
-        const before = fixture(id);
-        const clicked = clickWithTool(before.document, before.molecule, before.bond, tool);
-        const clickedMolecule = getSelectedMolecule(clicked)!;
-        const result = nativeFreeformSingleBondToolAtPoint(
-          before.document,
-          before.molecule.id,
-          before.source.id,
-          before.target,
-          { ...toolOptions(tool), placementAltKey: false }
-        );
-        const after = getSelectedMolecule(result.document)!;
-        const changedBond = after.bonds.find(bond => bond.id === before.bond.id)!;
-        const clickedBond = clickedMolecule.bonds.find(bond => bond.id === before.bond.id)!;
-
-        expect(result.refusal, `${id} ${tool}`).toBeUndefined();
-        expect(after.atoms, `${id} ${tool}`).toEqual(before.molecule.atoms);
-        expect(after.bonds, `${id} ${tool}`).toHaveLength(before.molecule.bonds.length);
-        expect(after.chemistry?.formula, `${id} ${tool}`).toBe(clickedMolecule.chemistry?.formula);
-        expect(after.structure, `${id} ${tool}`).toBe(clickedMolecule.structure);
-        expect(changedBond.order, `${id} ${tool}`).toBe(clickedBond.order);
-        expect(changedBond.display?.bondStyle, `${id} ${tool}`).toBe(clickedBond.display?.bondStyle);
-        if (tool === "wedge" || tool === "hashed") {
-          expect(changedBond.fromAtomId, `${id} ${tool}`).toBe(before.source.id);
-        }
-        expectOneUndo(before.document, result.document);
-      }
-    }
-  );
-
-  it("adds an atom one 15-degree grid step away from the existing bond", () => {
-    const before = fixture("isopentane");
-    const end = {
-      x: before.source.x + Math.cos(Math.PI / 12) * 40,
-      y: before.source.y + Math.sin(Math.PI / 12) * 40
-    };
-    const after = getSelectedMolecule(nativeFreeformSingleBondToolAtPoint(
-      before.document, before.molecule.id, before.source.id, end,
-      { bondOrder: "single", placementAltKey: false }
-    ).document)!;
-
-    expect(after.atoms).toHaveLength(before.molecule.atoms.length + 1);
-    expect(after.chemistry?.formula).toBe("C6H14");
-    expect(after.structure).toBe("CCC(C)(C)C");
-  });
-
-  it("previews the existing bond without a ghost endpoint atom", () => {
-    const before = fixture("ethane");
-    const page = before.document.pages[0]!;
-    const preview = previewNativeMoleculeFreeformBondGrowth(
-      before.molecule, before.source.id, before.target, page.width, page.height, { placementAltKey: false }
-    )!;
-
+  it("resolves the bond once, in the preview, and the release adds no atom", () => {
+    const d = ethane();
+    const bond = d.molecule.bonds[0]!;
+    const preview = growth(d, 0, d.atoms[1]!)!;
     expect(preview).toMatchObject({
-      atomId: before.source.id,
-      targetAtomId: before.target.id,
-      existingBondId: before.bond.id,
-      newAtomPoint: { x: before.target.x, y: before.target.y }
+      atomId: d.atoms[0]!.id,
+      targetAtomId: d.atoms[1]!.id,
+      newAtomPoint: { x: 322, y: 300 },
+      existingBond: { objectId: d.molecule.id, kind: "bond", bondId: bond.id, fromAtomId: bond.fromAtomId, toAtomId: bond.toAtomId }
     });
-    const markup = renderToStaticMarkup(createElement(NativeFreeformBondPreview, {
-      atom: before.source,
-      targetAtom: before.target,
-      newAtomPoint: preview.newAtomPoint,
-      object: before.molecule
-    }));
-    expect(markup).toContain("native-freeform-target-atom");
-    expect(markup).not.toContain("native-freeform-endpoint");
+    // Planning again at release (the legacy path) draws nothing: the caller edits the resolved bond.
+    const release = nativeFreeformSingleBondToolAtPoint(d.document, d.molecule.id, d.atoms[0]!.id, d.atoms[1]!, { placementAltKey: false });
+    expect(release.document).toBe(d.document);
   });
 
-  it("refuses a dative dash on a double bond with the click refusal", () => {
-    const initial = fixture("ethane");
-    const document = applyNativeMoleculeBondOrderValueTarget(
-      initial.document, bondTarget(initial.molecule, initial.bond), "double"
-    );
-    const molecule = getSelectedMolecule(document)!;
-    let refusal: string | undefined;
-    const result = nativeFreeformSingleBondToolAtPoint(document, molecule.id, initial.source.id, initial.target, {
-      bondOrder: "single", bondStyle: "dashed", placementAltKey: false,
-      onRefusal: reason => { refusal = reason; }
-    });
+  it("draws no endpoint dot for an existing bond, and says nothing else about it", () => {
+    const d = ethane();
+    const render = (editsExistingBond: boolean) => renderToStaticMarkup(createElement(NativeFreeformBondPreview, {
+      atom: d.atoms[0]!, targetAtom: d.atoms[1]!, newAtomPoint: d.atoms[1]!, object: d.molecule, editsExistingBond
+    }));
+    expect(render(true)).toContain("native-freeform-target-atom");
+    expect(render(true)).not.toContain("native-freeform-endpoint");
+    expect(render(false)).toContain("native-freeform-endpoint");
+  });
 
-    expect(result.document).toBe(document);
-    expect(refusal).toBe("Dashed (dative) display needs a single bond");
+  it("adds an atom for a drag one 15-degree step from the bond (guard)", () => {
+    const d = ethane();
+    const preview = growth(d, 0, polar(d.atoms[0]!, 15, 22))!;
+    expect(preview.existingBond).toBeUndefined();
+    expect(preview.targetAtomId).toBeUndefined();
+    const after = getSelectedMolecule(nativeFreeformSingleBondToolAtPoint(
+      d.document, d.molecule.id, d.atoms[0]!.id, polar(d.atoms[0]!, 15, 22), { placementAltKey: false }).document)!;
+    expect(after.atoms).toHaveLength(3);
+    expect(after.bonds).toHaveLength(2);
+  });
+
+  it("judges a long custom drag by its unclamped endpoint: cut back onto the neighbor, it is no edit and adds no atom", () => {
+    const edge = createPhase4Document("edge").pages[0]!.width;
+    const d = drawing("CC", [{ x: edge - 22, y: 300 }, { x: edge, y: 300 }]);
+    const point = { x: edge + 60, y: 300 };
+    expect(growth(d, 0, point, { forceCustomLength: true, placementAltKey: undefined })).toBeUndefined();
+    const release = nativeFreeformSingleBondToolAtPoint(d.document, d.molecule.id, d.atoms[0]!.id, point,
+      { forceCustomLength: true });
+    expect(getSelectedMolecule(release.document)!.atoms).toHaveLength(2);
+  });
+
+  it("goes to an unbonded atom beside the neighbor only when dropped on that atom", () => {
+    const d = drawing("CCC", [{ x: 300, y: 300 }, { x: 322, y: 300 }, { x: 332, y: 300 }]);
+    expect(growth(d, 0, d.atoms[1]!)?.existingBond?.bondId).toBe(d.molecule.bonds[0]!.id);
+    const toOther = growth(d, 0, d.atoms[2]!)!;
+    expect(toOther.targetAtomId).toBe(d.atoms[2]!.id);
+    expect(toOther.existingBond).toBeUndefined();
   });
 });
 
-describe("other directed atom growth", () => {
+describe("the chain tool on an existing bond", () => {
+  const anchored = (d: ReturnType<typeof drawing>, drag: { x: number; y: number } | undefined, options = {}) => {
+    const reasons: string[] = [];
+    const source = d.atoms[0]!;
+    const result = applyNativeChainTool(d.document, source, drag, { objectId: d.molecule.id, atomId: source.id },
+      { onRefusal: reason => reasons.push(reason), ...options });
+    return { result, reasons };
+  };
+
+  it.each([
+    ["a click", undefined, undefined],
+    ["a snapped drag", 30, false],
+    ["a free-angle drag", 30, true]
+  ])("refuses %s whose first segment lies on the bond: nothing changes and it says so", (_name, degrees, alt) => {
+    const d = drawing("CC", [{ x: 300, y: 300 }, { x: 300 + 22 * Math.cos(Math.PI / 6), y: 300 - 22 * Math.sin(Math.PI / 6) }]);
+    const source = d.atoms[0]!;
+    // The chain zig-zag's first step leaves 30 degrees to the side of its axis: aim the axis at 0.
+    const { result, reasons } = anchored(d, degrees === undefined ? undefined : polar(source, 0, 60), { placementAltKey: alt });
+    expect(result).toBe(d.document);
+    expect(reasons).toEqual([nativeChainOverlapRefusal]);
+    expect(nativeChainOverlapRefusal).toBe("The chain would lie on an existing bond. Drag it in another direction.");
+    expect(d.molecule.bonds[0]!.order).toBe("single");
+  });
+
+  it("still draws a chain in another direction (guard)", () => {
+    const d = drawing("CC", [{ x: 300, y: 300 }, { x: 300 + 22 * Math.cos(Math.PI / 6), y: 300 - 22 * Math.sin(Math.PI / 6) }]);
+    const { result, reasons } = anchored(d, polar(d.atoms[0]!, 180, 60), { placementAltKey: false });
+    expect(reasons).toEqual([]);
+    expect(getSelectedMolecule(result)!.atoms.length).toBeGreaterThan(2);
+    expect(getSelectedMolecule(result)!.bonds[0]!.order).toBe("single");
+  });
+});
+
+describe("other growth near existing atoms (guards)", () => {
   it("connects to a non-neighbor atom in custom-length mode", () => {
     const inserted = insertSmilesMolecule(createPhase4Document("ring closure"), { x: 300, y: 300 },
       depictSmiles2D("CCC"), "CCC");
     const molecule = getSelectedMolecule(inserted)!;
-    const source = molecule.atoms[0]!;
-    const target = molecule.atoms[2]!;
     const after = getSelectedMolecule(nativeFreeformSingleBondToolAtPoint(
-      inserted, molecule.id, source.id, target, { forceCustomLength: true }
+      inserted, molecule.id, molecule.atoms[0]!.id, molecule.atoms[2]!, { forceCustomLength: true }
     ).document)!;
 
     expect(after.atoms).toEqual(molecule.atoms);
     expect(after.bonds).toHaveLength(molecule.bonds.length + 1);
-    expect(after.chemistry?.formula).toBe("C3H6");
     expect(after.structure).toBe("C1CC1");
   });
 
   it("keeps click growth and the single-bond hotkey from stacking on a neighbor", () => {
-    const before = fixture("ethane");
+    const d = drawing("CC", [{ x: 300, y: 300 }, { x: 340, y: 300 }]);
     for (const after of [
-      applySingleBondToolAtPoint(before.document, before.target),
-      nativeSingleBondHotkeyAtAtomTarget(before.document, {
-        objectId: before.molecule.id, kind: "atom", atomId: before.source.id, distanceToPointer: 0
+      applySingleBondToolAtPoint(d.document, d.atoms[1]!),
+      nativeSingleBondHotkeyAtAtomTarget(d.document, {
+        objectId: d.molecule.id, kind: "atom", atomId: d.atoms[0]!.id, distanceToPointer: 0
       }).document
     ]) {
-      const molecule = getSelectedMolecule(after)!;
+      const molecule: MoleculeObject = getSelectedMolecule(after)!;
       expect(molecule.atoms).toHaveLength(3);
       expect(molecule.atoms.some((atom, index) => molecule.atoms.slice(0, index).some(other =>
         Math.hypot(atom.x - other.x, atom.y - other.y) < 0.01))).toBe(false);
     }
-  });
-
-  it("changes the existing bond when an anchored chain's first vertex is its neighbor", () => {
-    const initial = fixture("ethane");
-    const bondLength = nativeDrawingStyleFromObjectStyle(initial.molecule.style).bondLengthPx;
-    const document = normalizeCommittedDocument(applyPatch(initial.document, {
-      op: "updateObject", objectId: initial.molecule.id,
-      changes: { atoms: initial.molecule.atoms.map(atom => atom.id === initial.target.id
-        ? { ...atom, x: initial.source.x + bondLength, y: initial.source.y } : atom) }
-    }));
-    const molecule = getSelectedMolecule(document)!;
-    const source = molecule.atoms.find(atom => atom.id === initial.source.id)!;
-    const result = applyNativeChainTool(
-      document,
-      source,
-      { x: source.x + Math.cos(Math.PI / 6) * bondLength, y: source.y + Math.sin(Math.PI / 6) * bondLength },
-      { objectId: molecule.id, atomId: source.id },
-      { placementAltKey: false }
-    );
-    const after = getSelectedMolecule(result)!;
-
-    expect(after.atoms).toEqual(molecule.atoms);
-    expect(after.bonds).toHaveLength(molecule.bonds.length);
-    expect(after.bonds[0]?.order).toBe("double");
-    expect(after.chemistry?.formula).toBe("C2H4");
-    expect(after.structure).toBe("C=C");
-    expectOneUndo(document, result);
   });
 });
