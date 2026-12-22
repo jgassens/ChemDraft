@@ -153,6 +153,12 @@ function deps(overrides: Partial<UpdateFlowDeps> = {}, order: string[] = []): Up
     flushSession: vi.fn(async () => {
       order.push("flush");
     }),
+    lockForRestart: vi.fn(() => {
+      order.push("lock");
+    }),
+    unlockAfterFailedRestart: vi.fn(async () => {
+      order.push("unlock");
+    }),
     showDocumentWindow: vi.fn(async () => {
       order.push("show-window");
     }),
@@ -208,7 +214,7 @@ describe("runUpdateFlow", () => {
     warn.mockRestore();
   });
 
-  it("downloads, then saves the document, then installs — in that order", async () => {
+  it("downloads, then locks editing, saves the document and installs — in that order", async () => {
     const order: string[] = [];
     const update = fakeUpdate();
     update.download = vi.fn(async (onEvent) => {
@@ -221,7 +227,7 @@ describe("runUpdateFlow", () => {
     });
     const flow = deps({ check: vi.fn(async () => update) }, order);
     expect(await runUpdateFlow("manual", flow)).toBe("installing");
-    expect(order).toEqual(["download", "flush", "install"]);
+    expect(order).toEqual(["download", "lock", "flush", "install"]);
     expect(flow.setStatus).toHaveBeenCalledWith("Downloading ChemDraft 0.3.6: 50% (0.0 of 0.0 MB)");
   });
 
@@ -269,7 +275,7 @@ describe("runUpdateFlow", () => {
       order
     );
     expect(await runUpdateFlow("manual", flow)).toBe("install-failed");
-    expect(order).toEqual(["flush", "show-window", "message", "close"]);
+    expect(order).toEqual(["lock", "flush", "unlock", "show-window", "message", "close"]);
     expect(flow.message).toHaveBeenCalledWith(
       `ChemDraft 0.3.6 could not be installed: ${cancelled}`,
       expect.objectContaining({ kind: "error" })
@@ -443,6 +449,85 @@ describe("a signature without the feed's version", () => {
   });
 });
 
+describe("the edit lock when ChemDraft keeps running", () => {
+  /** A flow whose steps are recorded in `order`; `fail` names the ones that fail, a save by its number. */
+  function recordedFlow(...fail: Array<"download" | "lock" | "save 1" | "save 2" | "install" | "restart" | "unlock">) {
+    const order: string[] = [];
+    let saves = 0;
+    const step = (name: typeof fail[number]) => {
+      order.push(name);
+      if (fail.includes(name)) throw new Error(`${name} failed`);
+    };
+    const update = fakeUpdate({
+      download: vi.fn(async () => step("download")),
+      install: vi.fn(async () => step("install")),
+      close: vi.fn(async () => undefined)
+    });
+    const flow = deps({
+      check: vi.fn(async () => update),
+      lockForRestart: vi.fn(() => step("lock")),
+      flushSession: vi.fn(async () => step(`save ${(saves += 1) as 1 | 2}`)),
+      restart: vi.fn(async () => step("restart")),
+      unlockAfterFailedRestart: vi.fn(async () => step("unlock")),
+      message: vi.fn(async () => {
+        order.push("message");
+      })
+    }, order);
+    return { flow, order };
+  }
+
+  it.each([
+    ["the save fails", "save 1", ["download", "lock", "save 1", "unlock", "show-window", "message"], "save 1 failed"],
+    ["the install fails or its administrator prompt is refused", "install",
+      ["download", "lock", "save 1", "install", "unlock", "show-window", "message"], "install failed"],
+    ["a quit already holds the window", "lock", ["download", "lock", "unlock", "show-window", "message"], "lock failed"]
+  ] as const)("on Windows, unlocks before reporting when %s", async (_case, failing, expected, text) => {
+    const { flow, order } = recordedFlow(failing);
+    expect(await runUpdateFlow("manual", flow)).toBe("install-failed");
+    expect(order).toEqual(expected);
+    expect(flow.message).toHaveBeenCalledWith(`ChemDraft 0.3.6 could not be installed: ${text}`, expect.objectContaining({ kind: "error" }));
+  });
+
+  it.each([
+    ["the last save fails", "save 2", ["lock", "save 2", "unlock", "message"], "your document couldn't be saved (save 2 failed)"],
+    ["the restart fails", "restart", ["lock", "save 2", "restart", "unlock", "message"], "ChemDraft couldn't restart itself (restart failed)"],
+    ["a quit already holds the window", "lock", ["lock", "unlock", "message"], "your document couldn't be saved (lock failed)"]
+  ] as const)("on Linux, unlocks before reporting when %s", async (_case, failing, expected, text) => {
+    const { flow, order } = recordedFlow(failing);
+    expect(await runUpdateFlow("manual", flow, LINUX)).toBe("installed");
+    expect(order).toEqual(["download", "save 1", "install", ...expected]);
+    expect(flow.message).toHaveBeenCalledWith(expect.stringContaining(text), expect.objectContaining({ kind: "error" }));
+  });
+
+  it("never locks for a download that fails, nor on Linux for an install that fails", async () => {
+    for (const [target, failing] of [[undefined, "download"], [LINUX, "download"], [LINUX, "save 1"], [LINUX, "install"]] as const) {
+      const { flow } = recordedFlow(failing);
+      expect(await runUpdateFlow("manual", flow, target)).toBe("install-failed");
+      expect(flow.lockForRestart, `${target?.platform ?? "windows"}: ${failing}`).not.toHaveBeenCalled();
+    }
+  });
+
+  it("keeps the lock when the installer or the restart takes over", async () => {
+    for (const target of [undefined, LINUX]) {
+      const { flow } = recordedFlow();
+      expect(await runUpdateFlow("manual", flow, target)).toBe(target ? "restarting" : "installing");
+      expect(flow.lockForRestart).toHaveBeenCalledTimes(1);
+      expect(flow.unlockAfterFailedRestart).not.toHaveBeenCalled();
+    }
+  });
+
+  it("still reports the failure when unlocking fails too", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    for (const [target, failing] of [[undefined, "install"], [LINUX, "restart"]] as const) {
+      const { flow } = recordedFlow(failing, "unlock");
+      expect(await runUpdateFlow("manual", flow, target)).toBe(target ? "installed" : "install-failed");
+      expect(flow.message).toHaveBeenCalledWith(expect.stringContaining(`${failing} failed`), expect.objectContaining({ kind: "error" }));
+    }
+    expect(warn).toHaveBeenCalledTimes(2);
+    warn.mockRestore();
+  });
+});
+
 describe("runPlannedUpdateCheck", () => {
   it("shows the development notice on the status line without checking", async () => {
     const flow = deps();
@@ -501,7 +586,7 @@ describe("runUpdateFlow on Linux", () => {
     expect(updatePromptText(update)).toContain("closes, and reopens when the update finishes");
   });
 
-  it("downloads, saves, installs, saves again, then restarts", async () => {
+  it("downloads, saves, installs, locks editing, saves again, then restarts", async () => {
     const order: string[] = [];
     const update = fakeUpdate({
       download: vi.fn(async () => {
@@ -516,7 +601,8 @@ describe("runUpdateFlow on Linux", () => {
     });
     const flow = deps({ check: vi.fn(async () => update) }, order);
     expect(await runUpdateFlow("manual", flow, LINUX)).toBe("restarting");
-    expect(order).toEqual(["download", "flush", "install", "close", "flush", "restart"]);
+    // Editing stays possible through the install and its password prompt: the lock is for the last save.
+    expect(order).toEqual(["download", "flush", "install", "close", "lock", "flush", "restart"]);
     expect(flow.message).not.toHaveBeenCalled();
   });
 

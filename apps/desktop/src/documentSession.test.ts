@@ -208,6 +208,30 @@ describe("multi-document session extension", () => {
     expect(shouldRestoreDocumentSession(buildDocumentTabsSession([blank, blank], 0))).toBe(true);
   });
 
+  it("carries the update restart mark in the file, reads only an exact true, and never writes one by itself", () => {
+    const onDisk = (value: unknown) => JSON.parse(JSON.stringify(value)) as Record<string, unknown>;
+    expect(onDisk(session)).not.toHaveProperty("updateRestart");
+    expect(parseDocumentSessionEnvelope(onDisk(session))).not.toHaveProperty("updateRestart");
+    const marked = buildDocumentTabsSession([blank, blank], 1);
+    marked.updateRestart = true;
+    expect(onDisk(marked).updateRestart).toBe(true);
+    expect(onDisk(marked).tabs).toEqual([blank, blank]);
+    const parsed = parseDocumentSessionEnvelope(onDisk(marked))!;
+    expect(parsed.updateRestart).toBe(true);
+    // The mark belongs to the session: neither a tab nor the raw tab a restore keeps has it.
+    expect(parsed.tabs).toEqual([blank, blank]);
+    expect(parseDocumentSessionEnvelope({ ...session, tabs: [{ ...blank, updateRestart: true }], activeTabIndex: 0 })!)
+      .not.toHaveProperty("updateRestart");
+    for (const damaged of ["true", 1, null, {}, false]) {
+      const ordinary = parseDocumentSessionEnvelope({ ...onDisk(marked), updateRestart: damaged })!;
+      expect(ordinary, JSON.stringify(damaged)).not.toHaveProperty("updateRestart");
+      expect(ordinary.tabs, "a damaged mark loses no tab").toEqual([blank, blank]);
+    }
+    const unreadable = { ...blank, version: 99 };
+    expect(parseDocumentSessionEnvelope({ ...onDisk(marked), tabs: [unreadable], activeTabIndex: 0 }))
+      .toEqual({ version: 1, tabs: [], activeTabIndex: 0, unrestoredTabs: [unreadable], updateRestart: true });
+  });
+
   it("defaults malformed cosmetic metadata and clamps scale and negative scroll without losing tabs", () => {
     const viewport = createViewportState();
     const parsed = parseDocumentSessionEnvelope(buildDocumentTabsSession([

@@ -66,6 +66,11 @@ export interface DocumentSessionEnvelope {
   activeTabIndex?: number;
   /** Raw envelopes we could not restore; retained verbatim on every autosave. */
   unrestoredTabs?: unknown[];
+  /**
+   * Outer envelope only: written for the restart an app update makes, so the next launch reopens every
+   * tab even with "Start with a fresh document" on. No other write has it, so it lasts one launch.
+   */
+  updateRestart?: true;
   /** Once edited or saved, an Untitled can never be replaced by Open. */
   pristine?: boolean;
   view?: DocumentSessionView;
@@ -90,6 +95,7 @@ export interface UnrestoredDocumentTabsSession {
   tabs: [];
   activeTabIndex: 0;
   unrestoredTabs: unknown[];
+  updateRestart?: true;
 }
 
 type ParsedDocumentSession = DocumentSessionEnvelope | UnrestoredDocumentTabsSession;
@@ -142,14 +148,16 @@ function documentTabsSessionFile(this: DocumentSessionEnvelope) {
     savedAt: this.savedAt,
     tabs: this.tabs,
     activeTabIndex: this.activeTabIndex,
-    ...(this.unrestoredTabs !== undefined ? { unrestoredTabs: this.unrestoredTabs } : {})
+    ...(this.unrestoredTabs !== undefined ? { unrestoredTabs: this.unrestoredTabs } : {}),
+    ...(this.updateRestart ? { updateRestart: this.updateRestart } : {})
   };
 }
 
 /**
  * The multi-tab session. In memory its top level also describes the active tab, as version-1
  * readers expect; when serialized it holds each document once (`documentTabsSessionFile`). The
- * written form reads `unrestoredTabs` when it is serialized, so assigning it afterwards is kept.
+ * written form reads `unrestoredTabs` and `updateRestart` when it is serialized, so assigning them
+ * afterwards is kept.
  */
 export function buildDocumentTabsSession(
   tabs: DocumentSessionEnvelope[], activeTabIndex: number
@@ -288,11 +296,13 @@ export function parseDocumentSessionEnvelope(raw: unknown, nested = false): Pars
         tabs.push(tab);
       } else unrestoredTabs.push(rawTab);
     });
+    // Exactly `true`, or it is no mark: a damaged one restores as an ordinary session.
+    const updateRestart = candidate.updateRestart === true ? { updateRestart: true as const } : {};
     if (!tabs.length) return {
-      version: DOCUMENT_SESSION_VERSION, tabs: [], activeTabIndex: 0, unrestoredTabs
+      version: DOCUMENT_SESSION_VERSION, tabs: [], activeTabIndex: 0, unrestoredTabs, ...updateRestart
     };
     return { ...buildDocumentTabsSession(tabs, activeTabIndex),
-      ...(unrestoredTabs.length ? { unrestoredTabs } : {}) };
+      ...(unrestoredTabs.length ? { unrestoredTabs } : {}), ...updateRestart };
   }
   if (
     candidate.version !== DOCUMENT_SESSION_VERSION ||
