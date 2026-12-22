@@ -25,6 +25,7 @@ export type FreeformNativeBondPreview = {
   objectId: string;
   atomId: string;
   targetAtomId?: string;
+  existingBondId?: string;
   newAtomPoint: ClientPoint;
   customLength: boolean;
   lengthAngstrom: number;

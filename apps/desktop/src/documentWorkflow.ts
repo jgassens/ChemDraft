@@ -252,6 +252,7 @@ import {
   layoutPointsFitBounds,
   bondGrowthAngleDegrees,
   linearBondGrowthAimDegrees,
+  findBondedNeighborAtGrowthEndpoint,
   planFreeformBondExtension,
   nativeMultipleBondGapPx,
   nativeMoleculeBondDrawingStyle,
@@ -505,6 +506,7 @@ export interface NativeBondGrowthPreview {
 
 export interface NativeFreeformBondGrowthPreview extends NativeBondGrowthPreview {
   targetAtomId?: string;
+  existingBondId?: string;
   customLength: boolean;
   length: number;
   lengthAngstrom: number;
@@ -1453,6 +1455,31 @@ export function applyNativeChainTool(
       chainAngleDegrees: style.chainAngleDegrees,
       pageBounds: { width: page.width, height: page.height }
     }, options);
+
+    const firstVertex = vertices[1];
+    const existingNeighbor = firstVertex ? findBondedNeighborAtGrowthEndpoint({
+      atoms: molecule.atoms,
+      bonds: molecule.bonds,
+      sourceAtomId: sourceAtom.id,
+      point: firstVertex,
+      bondLength: style.bondLengthPx
+    }) : undefined;
+    const existingBond = existingNeighbor && molecule.bonds.find(bond =>
+      (bond.fromAtomId === sourceAtom.id && bond.toAtomId === existingNeighbor.id) ||
+      (bond.fromAtomId === existingNeighbor.id && bond.toAtomId === sourceAtom.id));
+    if (existingBond) {
+      const changed = applyNativeMoleculeBondOrderTarget(document, {
+        objectId: molecule.id,
+        kind: "bond",
+        bondId: existingBond.id,
+        fromAtomId: existingBond.fromAtomId,
+        toAtomId: existingBond.toAtomId,
+        distanceToPointer: 0
+      });
+      return applyPatches(changed, [
+        { op: "setSelection", pageId: page.id, objectIds: [molecule.id] }
+      ], { now: phase4Timestamp });
+    }
 
     const current = appendNativeCarbonVertices(molecule, sourceAtom.id, vertices.slice(1), options.preview);
     if (!current) {
@@ -9250,7 +9277,7 @@ export function nativeFreeformSingleBondToolAtPoint(
   sourceAtomId: string,
   point: PagePoint,
   options: NativeFreeformBondGrowthOptions = {}
-): { document: ChemDraftDocument; refusal?: NativeAtomSproutRefusal } {
+): { document: ChemDraftDocument; refusal?: NativeAtomSproutRefusal; existingBondTarget?: NativeBondOrderTarget } {
   const page = firstPage(document);
   const molecule = page.objects.find((object): object is MoleculeObject =>
     object.id === objectId && object.type === "molecule"
@@ -9302,6 +9329,44 @@ export function nativeFreeformSingleBondToolAtPoint(
     return { document };
   }
 
+  if (preview.existingBondId) {
+    const bond = molecule.bonds.find(candidate => candidate.id === preview.existingBondId);
+    if (!bond) return { document };
+    const target: NativeBondOrderTarget = {
+      objectId: molecule.id,
+      kind: "bond",
+      bondId: bond.id,
+      fromAtomId: bond.fromAtomId,
+      toAtomId: bond.toAtomId,
+      distanceToPointer: 0
+    };
+    const bondStyle = options.bondStyle;
+    const plainSingle = (options.bondOrder ?? "single") === "single" && !bondStyle && !options.bondStereo;
+    if (bondStyle === "dashed" && bond.order !== "single") {
+      options.onRefusal?.("Dashed (dative) display needs a single bond");
+      return { document, existingBondTarget: target };
+    }
+    if (bondStyle === "wavy" && bond.order !== "single") {
+      options.onRefusal?.("Wavy bond requires a single bond");
+      return { document, existingBondTarget: target };
+    }
+    const nextDocument = bondStyle && bondStyle !== "dashed-second-line"
+      ? applyNativeBondDisplayStyleTarget(document, target, bondStyle, undefined, sourceAtomId)
+      : plainSingle
+        ? applyNativeMoleculeBondOrderTarget(document, target)
+        : applyNativeMoleculeBondOrderValueTarget(document, target, options.bondOrder ?? "single", options.bondStereo,
+          bondStyle === "dashed-second-line" ? bondStyle : undefined);
+    if (nextDocument === document) {
+      options.onRefusal?.(plainSingle
+        ? "Bond is already at its maximum allowed order"
+        : bondStyle && bondStyle !== "dashed-second-line"
+          ? `${bondStyle} already applied`
+          : nativeBondOrderTargetRefusal(document, target, options.bondOrder ?? "single",
+            bondStyle === "dashed-second-line" ? bondStyle : undefined) ?? "Bond order not changed");
+    }
+    return { document: nextDocument, existingBondTarget: target };
+  }
+
   const extended = preview.targetAtomId
     ? connectNativeCarbonAtoms(molecule, preview.atomId, preview.targetAtomId, options)
     : extendNativeCarbonGraph(molecule, preview.atomId, preview.newAtomPoint, options);
@@ -9338,7 +9403,8 @@ export function applyNativeBondDisplayStyleTarget(
   document: ChemDraftDocument,
   target: NativeBondOrderTarget,
   bondStyle: NativeBondDisplayStyle,
-  perceiveStereo?: StereoPerceiver
+  perceiveStereo?: StereoPerceiver,
+  narrowEndAtomId?: string
 ): ChemDraftDocument {
   const page = firstPage(document);
   const molecule = page.objects.find((object): object is MoleculeObject =>
@@ -9354,7 +9420,9 @@ export function applyNativeBondDisplayStyleTarget(
   }
   if (bondStyle === "wavy" && bond.order !== "single") return document;
   if (bond.display?.bondStyle === bondStyle) {
-    return nativeBondDisplayStyleReverses(bond, bondStyle)
+    const reverses = nativeBondDisplayStyleReverses(bond, bondStyle) &&
+      (!narrowEndAtomId || bond.fromAtomId !== narrowEndAtomId);
+    return reverses
       ? applyPatch(
           document,
           {
@@ -9376,7 +9444,8 @@ export function applyNativeBondDisplayStyleTarget(
     return document;
   }
 
-  let directedBond = bond;
+  let directedBond = narrowEndAtomId && (bondStyle === "wedge" || bondStyle === "hashed") &&
+    bond.fromAtomId !== narrowEndAtomId ? reversedNativeBond(bond) : bond;
   // Query bonds cannot be perceived safely; retain the stored direction in that case.
   if (bondStyle === "wavy" && perceiveStereo && !molecule.bonds.some(candidate => candidate.order === "unknown")) {
     // Use the same index-aligned chemical perception as wedge read-back. An unspecified
@@ -12962,14 +13031,20 @@ function previewNativeMoleculeFreeformBondGrowthInBounds(
   if (!extension) {
     return undefined;
   }
-  if (extension.targetAtomId && !canConnectNativeAtoms(molecule, extension.sourceAtomId, extension.targetAtomId)) {
+  if (extension.targetAtomId && !extension.existingBondAtomId &&
+    !canConnectNativeAtoms(molecule, extension.sourceAtomId, extension.targetAtomId)) {
     return undefined;
   }
+  const existingBond = extension.existingBondAtomId ? molecule.bonds.find(bond =>
+    (bond.fromAtomId === extension.sourceAtomId && bond.toAtomId === extension.existingBondAtomId) ||
+    (bond.fromAtomId === extension.existingBondAtomId && bond.toAtomId === extension.sourceAtomId)) : undefined;
+  if (extension.existingBondAtomId && !existingBond) return undefined;
   const length = distance(sourceAtom, extension.newAtomPoint);
 
   return {
     atomId: extension.sourceAtomId,
     targetAtomId: extension.targetAtomId,
+    existingBondId: existingBond?.id,
     direction: extension.direction,
     candidateDirections: nativeBondGrowthCandidateDirections(
       molecule,

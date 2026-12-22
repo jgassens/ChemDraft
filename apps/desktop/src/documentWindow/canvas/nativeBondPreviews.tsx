@@ -103,6 +103,9 @@ export function NativeFreeformBondPreview({
     x: newAtomPoint.x - object.x,
     y: newAtomPoint.y - object.y
   };
+  const editsExistingBond = targetAtom !== undefined && object.bonds.some(bond =>
+    (bond.fromAtomId === atom.id && bond.toAtomId === targetAtom.id) ||
+    (bond.fromAtomId === targetAtom.id && bond.toAtomId === atom.id));
 
   return (
     <g className="native-freeform-bond-preview" data-freeform-preview-atom-id={atom.id}>
@@ -119,12 +122,12 @@ export function NativeFreeformBondPreview({
         cy={start.y}
         r="8"
       />
-      <circle
+      {editsExistingBond ? null : <circle
         className="native-freeform-endpoint"
         cx={end.x}
         cy={end.y}
         r="3.5"
-      />
+      />}
       {targetAtom ? (
         <circle
           className="native-freeform-target-atom"

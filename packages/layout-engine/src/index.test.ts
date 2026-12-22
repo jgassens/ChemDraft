@@ -670,6 +670,46 @@ describe("layout-engine molecule growth planning", () => {
     expect(turnFromParent(plan!.newAtomPoint)).toBeCloseTo(120, 6);
   });
 
+  it("targets the existing bond when standard-length growth ends on its neighbor", () => {
+    const source = { id: "source", x: 300, y: 300 };
+    const neighbor = { id: "neighbor", x: 340, y: 300 };
+    const plan = planFreeformBondExtension({
+      atoms: [source, neighbor],
+      bonds: [{ id: "bond", fromAtomId: source.id, toAtomId: neighbor.id }],
+      sourceAtomId: source.id,
+      endPoint: { x: 340.25, y: 300.25 },
+      bondLength: 40,
+      directionDegrees: 0,
+      pageBounds: baseInput.pageBounds
+    });
+
+    expect(plan).toMatchObject({
+      sourceAtomId: source.id,
+      targetAtomId: neighbor.id,
+      existingBondAtomId: neighbor.id,
+      newAtomPoint: { x: 340, y: 300 }
+    });
+  });
+
+  it("still adds an atom one 15-degree grid step away from an existing bond", () => {
+    const source = { id: "source", x: 300, y: 300 };
+    const neighbor = { id: "neighbor", x: 340, y: 300 };
+    const plan = planFreeformBondExtension({
+      atoms: [source, neighbor],
+      bonds: [{ id: "bond", fromAtomId: source.id, toAtomId: neighbor.id }],
+      sourceAtomId: source.id,
+      endPoint: { x: 300 + Math.cos(Math.PI / 12) * 40, y: 300 + Math.sin(Math.PI / 12) * 40 },
+      bondLength: 40,
+      directionDegrees: 15,
+      pageBounds: baseInput.pageBounds
+    });
+
+    expect(plan?.existingBondAtomId).toBeUndefined();
+    expect(plan?.targetAtomId).toBeUndefined();
+    expect(plan?.newAtomPoint.x).toBeCloseTo(300 + Math.cos(Math.PI / 12) * 40, 8);
+    expect(plan?.newAtomPoint.y).toBeCloseTo(300 + Math.sin(Math.PI / 12) * 40, 8);
+  });
+
   it("uses the click side to choose between the two 120-degree candidates", () => {
     const plan = planBondExtension({
       ...baseInput,

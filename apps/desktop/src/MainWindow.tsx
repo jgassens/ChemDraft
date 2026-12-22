@@ -18770,7 +18770,8 @@ export function MainWindow({
 
   const applyNativeBondDisplayStyleDocumentTarget = useCallback(async (
     target: NativeBondOrderTarget,
-    bondStyle: NativeBondDisplayStyle
+    bondStyle: NativeBondDisplayStyle,
+    narrowEndAtomId?: string
   ) => {
     const currentDocument = documentRef.current;
     // Same rule and same words as the hover hotkey: dashed is the dative style, single bonds only,
@@ -18787,7 +18788,8 @@ export function MainWindow({
       setStatus("Wavy bond requires a single bond");
       return;
     }
-    const reverses = targetBond !== undefined && nativeBondDisplayStyleReverses(targetBond, bondStyle);
+    const reverses = targetBond !== undefined && nativeBondDisplayStyleReverses(targetBond, bondStyle) &&
+      (!narrowEndAtomId || targetBond.fromAtomId !== narrowEndAtomId);
     if (bondStyle === "wavy" && !reverses && !cachedOclAdapter) {
       try {
         cachedOclAdapter = await import("@chemdraft/ocl-adapter");
@@ -18801,7 +18803,7 @@ export function MainWindow({
       }
     }
     const nextDocument = applyNativeBondDisplayStyleTarget(currentDocument, target, bondStyle,
-      cachedOclAdapter?.perceiveStereoCentersFromMolfile);
+      cachedOclAdapter?.perceiveStereoCentersFromMolfile, narrowEndAtomId);
     if (nextDocument !== currentDocument) {
       commitDocumentChange(nextDocument, reverses ? `Reverse ${nativeBondToolStatusLabel(bondStyle)}` : bondStyle === "wavy" ? "Make bond wavy" : bondStyle === "wedge" ? "Make bond wedge" : undefined,
       false, undefined, CHEMISTRY_EDIT);
@@ -18848,14 +18850,51 @@ export function MainWindow({
   ) => {
     const previousMolecule = findDocumentObject(sourceDocument, objectId);
     let refusal: string | undefined;
-    const { document: nextDocument, refusal: sproutRefusal } = nativeFreeformSingleBondToolAtPoint(sourceDocument, objectId, atomId, point, {
-      forceCustomLength,
-      bondStyle,
-      bondOrder,
-      bondStereo,
-      placementAltKey,
-      onRefusal: reason => { refusal = reason; }
-    });
+    const { document: nextDocument, refusal: sproutRefusal, existingBondTarget } = nativeFreeformSingleBondToolAtPoint(
+      sourceDocument, objectId, atomId, point, {
+        forceCustomLength,
+        bondStyle,
+        bondOrder,
+        bondStereo,
+        placementAltKey,
+        onRefusal: reason => { refusal = reason; }
+      });
+    if (existingBondTarget && bondStyle && bondStyle !== "dashed-second-line") {
+      void applyNativeBondDisplayStyleDocumentTarget(existingBondTarget, bondStyle, atomId);
+      return;
+    }
+    if (existingBondTarget && bondOrder === "single" && !bondStyle && !bondStereo) {
+      cycleNativeBondOrder(existingBondTarget);
+      return;
+    }
+    const doubleBondCycle = existingBondTarget
+      ? doubleBondGestureCycle(sourceDocument, existingBondTarget, bondOrder, bondStereo, undefined,
+        bondStyle === "dashed-second-line" ? bondStyle : undefined)
+      : undefined;
+    if (doubleBondCycle) {
+      if (commitDocumentChange(doubleBondCycle.document, doubleBondCycle.undoLabel)) setStatus(doubleBondCycle.undoLabel);
+      setFreeformNativeBond(undefined);
+      return;
+    }
+    if (existingBondTarget) {
+      if (nextDocument !== sourceDocument) {
+        commitDocumentChange(nextDocument, undefined, false, undefined,
+          nativeBondOrderEditIsDisplayOnly(sourceDocument, existingBondTarget, bondOrder, bondStereo)
+            ? PRESERVE_CHEMISTRY : CHEMISTRY_EDIT);
+      }
+      setActiveEditorObjectId(undefined);
+      setActiveTextEditObjectId(undefined);
+      setActiveAtomLabelEdit(undefined);
+      setHoveredNativeAtom(undefined);
+      setFreeformNativeBond(undefined);
+      setStatus(nextDocument === sourceDocument
+        ? refusal ?? "Bond order not changed"
+        : nativeBondEditStatus(sourceDocument, nextDocument, bondStereo
+          ? "Set double bond to E/Z unspecified"
+          : nativeBondOrderEditStatus(sourceDocument, existingBondTarget, bondOrder,
+            bondStyle === "dashed-second-line" ? bondStyle : undefined, "Set bond")));
+      return;
+    }
     const selected = getSelectedMolecule(nextDocument);
     const atomCount = selected?.atoms.length ?? 0;
     const connectedExistingAtoms =
@@ -18880,7 +18919,7 @@ export function MainWindow({
           ? `Connected carbon atoms; molecule has ${atomCount} atoms`
           : `Placed freeform carbon bond; molecule has ${atomCount} atoms`
     );
-  }, [commitDocumentChange]);
+  }, [applyNativeBondDisplayStyleDocumentTarget, commitDocumentChange, cycleNativeBondOrder]);
 
   const updateBondGrowthPreview = useCallback((sourceDocument: ChemDraftDocument, point: ClientPoint | undefined) => {
     if (!bondToolActive || !point) {
@@ -19124,6 +19163,7 @@ export function MainWindow({
       objectId: molecule.id,
       atomId: preview.atomId,
       targetAtomId: preview.targetAtomId,
+      existingBondId: preview.existingBondId,
       newAtomPoint: preview.newAtomPoint,
       customLength: preview.customLength,
       lengthAngstrom: preview.lengthAngstrom

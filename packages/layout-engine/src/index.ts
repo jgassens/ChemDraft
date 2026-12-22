@@ -226,6 +226,7 @@ export interface BondExtensionPlan {
   neighborAtomIds: readonly string[];
   neighborAtomId?: string;
   targetAtomId?: string;
+  existingBondAtomId?: string;
   newAtomPoint: LayoutPoint;
   direction: LayoutPoint;
   distanceToClick: number;
@@ -686,6 +687,20 @@ function usableGrowthEndpoint(
   return bondsToExistingAtom || nearestOtherAtomDistance(atoms, source.id, point) >= bondLength * 0.25;
 }
 
+export function findBondedNeighborAtGrowthEndpoint(input: {
+  atoms: readonly MoleculeLayoutAtom[];
+  bonds: readonly MoleculeLayoutBond[];
+  sourceAtomId: string;
+  point: LayoutPoint;
+  bondLength: number;
+}): MoleculeLayoutAtom | undefined {
+  const tolerance = Math.min(2, input.bondLength * 0.05);
+  return bondedNeighbors(input.atoms, input.bonds, input.sourceAtomId)
+    .map(atom => ({ atom, distance: distance(atom, input.point) }))
+    .filter(hit => hit.distance <= tolerance)
+    .sort((left, right) => left.distance - right.distance || left.atom.id.localeCompare(right.atom.id))[0]?.atom;
+}
+
 export function planFreeformBondExtension(input: FreeformBondExtensionPlanningInput): BondExtensionPlan | undefined {
   const configuredMinimumBondLength = input.minimumBondLength ?? 12;
   const minimumBondLength = input.forceCustomLength
@@ -751,6 +766,31 @@ export function planFreeformBondExtension(input: FreeformBondExtensionPlanningIn
   let newAtomPoint = input.directionDegrees !== undefined
     ? clampAimedEndpointToBounds(source, plannedEndPoint, input.pageBounds, minimumBondLength)
     : clampPointToBounds(plannedEndPoint, input.pageBounds);
+  const neighbors = bondedNeighbors(input.atoms, input.bonds, source.id);
+  const existingBondNeighbor = newAtomPoint ? findBondedNeighborAtGrowthEndpoint({
+    atoms: input.atoms,
+    bonds: input.bonds,
+    sourceAtomId: source.id,
+    point: newAtomPoint,
+    bondLength: input.bondLength
+  }) : undefined;
+  if (newAtomPoint && existingBondNeighbor) {
+    return {
+      sourceAtomId: source.id,
+      terminalAtomId: source.id,
+      targetAtomId: existingBondNeighbor.id,
+      existingBondAtomId: existingBondNeighbor.id,
+      neighborAtomIds: neighbors.map(neighbor => neighbor.id),
+      neighborAtomId: neighbors[0]?.id,
+      newAtomPoint: { x: existingBondNeighbor.x, y: existingBondNeighbor.y },
+      direction: normalize({
+        x: existingBondNeighbor.x - source.x,
+        y: existingBondNeighbor.y - source.y
+      }),
+      distanceToClick: pointerDistance,
+      lengthMode
+    };
+  }
   // The straight-through aim off an sp end (`linearBondGrowthAimDegrees`) is a snap, not the user's
   // aim. Where the page edge cuts it short or it lands on another atom, it gives way to the best
   // chain-angle direction on the pointer's side, as the bond hotkey does (`planBondExtension`).
@@ -772,7 +812,6 @@ export function planFreeformBondExtension(input: FreeformBondExtensionPlanningIn
     x: newAtomPoint.x - source.x,
     y: newAtomPoint.y - source.y
   });
-  const neighbors = bondedNeighbors(input.atoms, input.bonds, source.id);
 
   return {
     sourceAtomId: source.id,
