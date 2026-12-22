@@ -11709,8 +11709,7 @@ class BondStereoAtomMappingError extends Error {}
  * before retaining source-only radicals; never copy isotope records over the writer's output. */
 function preserveBondStereoSourceProperties(molecule: MoleculeObject, contents: string): string {
   const source = molecule.structure.split(/\r?\nM  END/)[0].split(/\r?\n/);
-  // Line 4 is the counts line: a title such as "Butene V2000", or any other header line, never is.
-  const sourceCounts = source.findIndex((line, index) => index >= 3 && line.includes("V2000"));
+  const sourceCounts = source.findIndex(line => line.includes("V2000"));
   if (sourceCounts < 0) return contents;
   const atomCount = Number(source[sourceCounts].slice(0, 3));
   const originalAtoms = source.slice(sourceCounts + 1, sourceCounts + 1 + atomCount);

@@ -99,7 +99,7 @@ export function moleculeWithIsotopesCleared(
     return false;
   };
   const stereochemistry = (molecule.chemistry?.stereochemistry ?? []).filter(keep);
-  const unknown = { ...molecule.compatibility?.unknown };
+  const unknown = structuredClone(molecule.compatibility?.unknown ?? {});
   for (const key of ATOM_STEREO_RECORDS) {
     const record = unknown[key];
     if (!record || typeof record !== "object") continue;
@@ -118,6 +118,11 @@ export function moleculeWithIsotopesCleared(
       const superatomIndex = superatoms.indexOf(molecule.superatoms[source.superatomIndex]!);
       return superatomIndex < 0 ? [] : [{ ...source, superatomIndex }];
     });
+    // A bond that ran into an ended group has no label left to attach to at that end.
+    const ended = molecule.superatoms.filter((group) => !superatoms.includes(group)).map((group) => new Set(group.atomIds));
+    for (const bond of Object.values((unknown.cdxmlAbbreviationAttachmentsByBondId ?? {}) as Record<string, Record<string, string>>)) {
+      for (const ids of ended) if (ids.has(bond.fromAtomId!) !== ids.has(bond.toAtomId!)) delete bond[ids.has(bond.fromAtomId!) ? "BeginAttach" : "EndAttach"];
+    }
   }
   return {
     molecule: {
@@ -137,14 +142,10 @@ function labelReadsAsAtoms(label: string): boolean {
 }
 
 /**
- * Reads one stored stereo label of `molecule`: its name for the status line ("R at C2"), and whether it
- * is `kept`, which is so only when no isotope can matter to it. That is a plain test of the first sphere,
- * with D and T counting as H and no branch ranked:
- * - R or S: the center's four substituents (hydrogens not drawn and a lone pair included) are four
- *   different elements;
- * - E or Z: at each end of the drawn double bond the two substituents are different elements.
- * Everything else is not kept: two equal elements, an axial center, an aromatic or unknown bond, a label
- * that names no element, a count of unspecified centers, any other wording.
+ * Reads one stored stereo label of `molecule`: its name for the status line ("R at C2"), and whether it is
+ * `kept`: no isotope can matter to it, D and T counting as H and no branch ranked. An R or S is kept on a
+ * carbon with four different elements around it, hydrogens not drawn included; an E or Z where each end of the
+ * drawn double bond has two (one may be the lone pair of a neutral N with three bonds drawn). Nothing else is.
  *
  * An import writes "<atomId>:R". An analysis writes "atom 1 (R)" and "bond 1-2 (E)" with its engine's atom
  * numbers, which are the drawn ones up to the first plain H the engine leaves out; past that they name no
@@ -163,16 +164,16 @@ function isotopeFreeStereo(molecule: MoleculeObject): (label: string) => { kept:
     ? nativeSingleHeavyElementLabelValence(atom.element)?.hydrogens ?? 0
     : atomStatedHydrogenCount(atom, bonds) ??
       (atom.labelLiteral === true ? 0 : atomDerivedHydrogenCount(atom, bonds, atoms, resolution) ?? 0);
-  /** Whether `atom` has exactly `count` substituents besides `partnerId`, each a different element. */
+  /** Whether `atom` has exactly `count` substituents besides `partnerId`, each a different element; four, only a carbon. */
   const allDifferent = (atom: MoleculeAtom | undefined, count: number, partnerId?: string): boolean => {
     const element = elementOf(atom);
-    if (!atom || element === undefined) return false;
+    if (!atom || element === undefined || (count === 4 && element !== "C")) return false;
     const own = bonds.filter((bond) => bond.fromAtomId === atom.id || bond.toAtomId === atom.id);
     if (own.some((bond) => bond.order === "aromatic" || bond.order === "unknown")) return false;
     const around: (string | undefined)[] = own.map((bond) => bond.fromAtomId === atom.id ? bond.toAtomId : bond.fromAtomId)
       .filter((id) => id !== partnerId).map((id) => elementOf(atomById.get(id)));
     around.push(...Array.from({ length: hydrogensOf(atom) }, () => "H"));
-    if (around.length === count - 1 && /^(?:N|P|As|Sb|O|S|Se|Te)$/.test(element)) around.push("lone pair");
+    if (element === "N" && atom.formalCharge === 0 && resolution.bondOrderUsage.get(atom.id) === 3) around.push("lone pair");
     return around.length === count && !around.includes(undefined) && new Set(around).size === count;
   };
   const name = (descriptor: string, ...sites: (MoleculeAtom | undefined)[]) => `${descriptor} at ${

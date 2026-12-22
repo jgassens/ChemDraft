@@ -5,12 +5,14 @@ import { applyPatches, createEmptyDocument, type ChemDraftDocument, type Molecul
 import { nativeSingleBondGraphSmiles } from "@chemdraft/document-workflow-core";
 import { depictSmiles2D } from "@chemdraft/ocl-adapter";
 import { ensureRdkit, resetRdkitForTesting } from "../../../packages/rdkit-adapter/src/conformer";
+import { createRdkitAdapter } from "../../../packages/rdkit-adapter/src/index";
 import { installRealRdkitModuleLoader } from "../../../packages/rdkit-adapter/src/testing";
 import {
-  analysisFacingStructure, clearSelectedAtomIsotopes, clearSelectedAtomIsotopesDisabledReason, clearSelectedAtomIsotopesStatus,
-  createNativeSavePayload, createPhase4Document, insertNativeMolfileMolecule, normalizeCommittedDocument, openNativeDocument,
-  selectDocumentObject
+  analysisFacingStructure, applyAnalysisToSelectedMolecule, clearSelectedAtomIsotopes, clearSelectedAtomIsotopesDisabledReason, clearSelectedAtomIsotopesStatus,
+  createNativeSavePayload, createPhase4Document, insertNativeMolfileMolecule, insertSmilesMolecule, normalizeCommittedDocument, openNativeDocument,
+  selectDocumentObject, validationFacingStructure
 } from "./documentWorkflow";
+import { depictSmilesForPaste } from "./smilesListPaste";
 
 // Release-review faults of Structure > Clear Isotope: it wiped stored stereo no isotope can decide, and it
 // skipped deuterium and tritium. Every drawing here is written by hand for this file.
@@ -90,6 +92,20 @@ describe("Clear Isotope and stored stereo", () => {
       /^Cleared isotope \d+ from [CH]\. Removed stored stereo that may have depended on it: R at C2$/);
   });
 
+  it("removes the R that Validate stored on a P with a hydrogen the drawing does not count, and names it", async () => {
+    installRealRdkitModuleLoader();
+    try {
+      const smiles = "C[P@H](=O)[2H]";
+      const pasted = insertSmilesMolecule(createPhase4Document(), { x: 300, y: 300 }, (await depictSmilesForPaste(smiles))!.depiction, smiles);
+      const validated = applyAnalysisToSelectedMolecule(pasted,
+        await createRdkitAdapter().analyzeStructure(validationFacingStructure(moleculeOf(pasted))));
+      expect(moleculeOf(validated).chemistry?.stereochemistry).toEqual(["atom 1 (R)"]);
+      expect(moleculeOf(clearSelectedAtomIsotopes(validated)).chemistry?.stereochemistry).toEqual([]);
+      expect(clearSelectedAtomIsotopesStatus(validated))
+        .toBe("Cleared isotope 2 from H. Removed stored stereo that may have depended on it: R at P2");
+    } finally { resetRdkitForTesting(); }
+  });
+
   it("leaves wedges alone when it removes the R stored beside them", () => {
     const document = openCdxml(alcohol(c13, "").replace('id="12"', 'id="12" Display="WedgeBegin"'));
     const before = moleculeOf(document);
@@ -113,7 +129,7 @@ describe("an assignment Clear Isotope keeps is the one RDKit gives the cleared d
   // A cleared D drawn before the center renumbers the engine's atoms, so its label goes ("some").
   it.each([
     ["C[C@H](F)Cl", "all"], ["OC(/F)=N/O", "all"], ["C/C=C/F", "all"], ["C/C=C/C", "all"],
-    ["C[C@H](CC)O", "none"], ["C/C(CC)=C/F", "none"], ["C[C@H]1CC[C@H](O)CC1", "none"], ["C[C@@H]([2H])O", "none"],
+    ["C[C@H](CC)O", "none"], ["C[S@](=O)N", "none"], ["C/C(CC)=C/F", "none"], ["C[C@H]1CC[C@H](O)CC1", "none"], ["C[C@@H]([2H])O", "none"],
     ["C[C@@H](O)[C@H](O)[C@@H](F)Cl", "some"], ["[2H][C@@](C)(F)Cl", "some"], ["[2H]/C(C)=C/F", "some"]
   ] as const)("%s", async (smiles, expected) => {
     const drawn = insertNativeMolfileMolecule(createPhase4Document(), { x: 300, y: 300 }, depictSmiles2D(smiles).molfile, "molfile-v2000");
@@ -181,15 +197,19 @@ describe("Clear Isotope clears deuterium and tritium", () => {
       <n id="18" p="90 0" NodeType="Fragment"><fragment id="19"><n id="20" p="90 0" Element="8"/><n id="21" p="120 0"/>
         <n id="22" p="60 0" NodeType="ExternalConnectionPoint"/>${bond("23", "20", "21")}${bond("24", "22", "20")}
       </fragment><t id="25" p="90 0"><s face="1">OMe</s></t></n>
-      ${bond("26", "4", "3")}${bond("27", "3", "16")}${bond("28", "16", "17")}${bond("29", "16", "18")}`));
+      ${bond("26", "4", "3", ' BeginAttach="0"')}${bond("27", "3", "16")}${bond("28", "16", "17")}${bond("29", "16", "18", ' EndAttach="0"')}`));
     expect(groupLabels(document)).toEqual(["CD3", "OMe"]);
     const visible = (value: ChemDraftDocument) => exportDocumentToCdxml(value, { embedNativePayload: false }).contents;
     expect(visible(document)).toContain("CD3");
+    expect(visible(document)).toContain('BeginAttach="0"');
     const cleared = normalizeCommittedDocument(clearSelectedAtomIsotopes(document));
     expect(moleculeOf(cleared).atoms.filter(atom => atom.element === "H")).toHaveLength(3);
     expect(groupLabels(cleared)).toEqual(["OMe"]);
     expect(JSON.stringify(cleared)).not.toContain("CD3");
     expect(visible(cleared)).not.toContain("CD3");
+    // The bond of the ended group no longer points into it; the other group's bond still does.
+    expect(visible(cleared)).not.toContain("BeginAttach");
+    expect(visible(cleared)).toContain('EndAttach="0"');
     // The other group still finds its own source node: kind and label formatting are the file's.
     expect(visible(cleared)).toMatch(/NodeType="Fragment"[\s\S]*face="1"[^>]*>OMe</);
     expect(groupLabels(viaCdx(cleared))).toEqual(["OMe"]);

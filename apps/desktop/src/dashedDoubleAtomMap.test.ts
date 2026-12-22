@@ -71,14 +71,20 @@ describe("the lock holds nothing else", () => {
   });
 });
 
-describe("a MOL title that says V2000", () => {
-  it("is not read as the counts line when E/Z is changed: the source's radical stays, as without the title", () => {
-    const [plain, named] = [undefined, titled].map(edit => {
-      const document = open(lines => (edit ?? (same => same))(radical(unmapped(lines))));
-      expect(nativeBondStereoAvailability(document, [crossed(document)], perceiveDoubleBondStereoFromMolfile).geometryDisabledReason).toBeUndefined();
-      return moleculeOf(applyMoleculeBondStereo(document, [crossed(document)], "geometry", perceiveDoubleBondStereoFromMolfile)).structure;
-    });
-    expect(named).toBe(plain);
-    expect(named).toContain("M  RAD  1   1   2");
+describe("changing E/Z in a molecule whose radical is in the stored MOL alone", () => {
+  const changed = (edit: (lines: string[]) => string[]) => {
+    const document = open(lines => edit(radical(unmapped(lines))));
+    return moleculeOf(applyMoleculeBondStereo(document, [crossed(document)], "geometry", perceiveDoubleBondStereoFromMolfile)).structure;
+  };
+
+  it("keeps the radical of a MOL that has no title line", () => {
+    expect(changed(lines => lines.slice(1))).toBe(changed(lines => lines));
+    expect(changed(lines => lines.slice(1))).toContain("M  RAD  1   1   2");
+  });
+
+  it("never writes a radical that only a comment line spells", () => {
+    const document = open(lines => titled(unmapped(lines)).map((line, index) => index === 2 ? "M  RAD  1   1   2" : line));
+    expect(nativeBondStereoAvailability(document, [crossed(document)], perceiveDoubleBondStereoFromMolfile).geometryDisabledReason)
+      .toBe("Cannot preserve all stored properties while changing E/Z");
   });
 });

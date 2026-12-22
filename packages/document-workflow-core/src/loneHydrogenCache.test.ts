@@ -30,8 +30,7 @@ describe("moleculeWithIsotopesCleared: a stored R or S", () => {
   it.each<[string, Site[], Link[], number]>([
     ["four elements, one an undrawn H", [c13, "C", "F", "Cl"], around, 0],
     ["four elements, one the cleared D", ["D", "C", "F", "Cl", "O"], [...around, [1, 4]], 0],
-    ["four elements, one through a typed CH3", [typed("CH3"), "C", "F", "Cl", "O", c13], [...around, [1, 4], [4, 5]], 5],
-    ["three elements and a lone pair", [c13, "S", "N", "O"], [[0, 1], [1, 2], [1, 3, "double"]], 0]
+    ["four elements, one through a typed CH3", [typed("CH3"), "C", "F", "Cl", "O", c13], [...around, [1, 4], [4, 5]], 5]
   ])("stays with %s", (_name, sites, links, index) => {
     expect(cleared(molecule(sites, links, ["a1:R"]), index)).toMatchObject({ stereo: ["a1:R"], removedStereo: [] });
   });
@@ -49,6 +48,10 @@ describe("moleculeWithIsotopesCleared: a stored R or S", () => {
     ["the middle of an allene", [c13, "C", "C", "F"], [[0, 1, "double"], [1, 2, "double"], [2, 3]], 0],
     ["a carbon with three neighbours and no H", [c13, "C", "O", "F"], [[0, 1, "double"], [1, 2], [1, 3]], 0],
     ["an unknown bond", [c13, "C", "F", "Cl"], [[0, 1, "unknown"], [1, 2], [1, 3]], 0],
+    ["a sulfoxide S, whose fourth substituent is a lone pair", [c13, "S", "N", "O"], [[0, 1], [1, 2], [1, 3, "double"]], 0],
+    ["a P whose hydrogen is not counted", ["D", "P", "C", "O"], [[0, 1], [1, 2], [1, 3, "double"]], 0],
+    ["an Si with four elements", [c13, "Si", "F", "Cl", "O"], [...around, [1, 4]], 0],
+    ["an N+ with four elements", [c13, { element: "N", formalCharge: 1 }, "F", "Cl", "O"], [...around, [1, 4]], 0],
     ["an aromatic center", [c13, "N", "O", "F"], [[0, 1, "aromatic"], [1, 2, "aromatic"], [1, 3]], 0]
   ])("goes, named, with %s", (_name, sites, links, index) => {
     const source = molecule(sites, links, ["a1:R"], { cdxmlAtomStereochemistryByAtomId: { a1: { assignment: "R" } } });
@@ -92,6 +95,10 @@ describe("moleculeWithIsotopesCleared: labels numbered by the engine's atoms", (
     ["an R beside two carbons", "atom 1 (R)", [c13, "C", "O", "C"], around, 0, "R at C2"],
     ["an E with two carbons at one end", "bond 1-2 (E)", [c13, "C", "C", "F", "C"], [[0, 1], [1, 2, "double"], [2, 3], [1, 4]], 0, "E at C2=C3"],
     ["an E with H and D at one end", "bond 0-1 (E)", ["C", "C", "F", "D"], [[0, 1, "double"], [1, 2], [0, 3]], 3, "E at C1=C2"],
+    ["an E with an undrawn count at a P end", "bond 1-2 (E)", [c13, "C", "P", "O"], [[0, 1], [1, 2, "double"], [2, 3]], 0, "E at C2=P3"],
+    ["an E at an N with five bonds drawn", "bond 1-2 (E)", [c13, "C", "N", "O"], [[0, 1], [1, 2, "double"], [2, 3, "double"]], 0, "E at C2=N3"],
+    ["an E at a charged N", "bond 1-2 (E)", [c13, "C", { element: "N", formalCharge: -1 }, "O"],
+      [[0, 1], [1, 2, "double"], [2, 3]], 0, "E at C2=N3"],
     ["an E of a cumulene", "bond 1-2 (E)", [c13, "C", "C", "C", "F"], [[0, 1], [1, 2, "double"], [2, 3, "double"], [3, 4]], 0, "E at C2=C3"],
     ["an E on a single bond", "bond 0-1 (E)", [c13, "C", "F"], [[0, 1], [1, 2]], 0, "bond 0-1 (E)"],
     ["an R past a D that becomes a plain H", "atom 2 (R)", ["D", "O", "C", "F", "Cl"], [[0, 1], [1, 2], [2, 3], [2, 4]], 0, "R at C3"]
@@ -113,6 +120,25 @@ describe("moleculeWithIsotopesCleared: atoms and groups", () => {
     const source = { ...molecule(["C", "O", c13], [[0, 1], [1, 2]], []),
       superatoms: [{ label, atomIds: ["a1", "a2"], attachmentPoints: [], warnings: [] }] };
     expect(cleared(source, 2).after.superatoms).toHaveLength(count);
+  });
+
+  it("drops the attachment of an ended group's outside bond at that end alone", () => {
+    // a0 is outside; "CD2OMe" (a1, a2 = D, a3, a4) ends and the "OMe" inside it (a3, a4) stays.
+    const attachments = {
+      b0: { fromAtomId: "a0", toAtomId: "a1", BeginAttach: "1", EndAttach: "2" },
+      b2: { fromAtomId: "a1", toAtomId: "a3", EndAttach: "3" }
+    };
+    const source = {
+      ...molecule(["O", "C", "D", "O", "C"], [[0, 1], [1, 2], [1, 3], [3, 4]], [],
+        { cdxmlAbbreviations: [], cdxmlAbbreviationAttachmentsByBondId: attachments }),
+      superatoms: [["CD2OMe", "a1", "a2", "a3", "a4"], ["OMe", "a3", "a4"]].map(([label, ...atomIds]) =>
+        ({ label: label!, atomIds, attachmentPoints: [], warnings: [] }))
+    };
+    const { after } = cleared(source, 2);
+    expect(after.superatoms.map(group => group.label)).toEqual(["OMe"]);
+    expect(after.compatibility?.unknown.cdxmlAbbreviationAttachmentsByBondId).toEqual({
+      b0: { fromAtomId: "a0", toAtomId: "a1", BeginAttach: "1" }, b2: attachments.b2
+    });
   });
 
   it("ends a group whose own atom was cleared unless its label still reads as atoms, and keeps each source node with its group", () => {
