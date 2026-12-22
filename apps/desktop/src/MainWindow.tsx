@@ -714,6 +714,7 @@ import {
   nativeBondOrderForToolCommand,
   nativeBondStereoForToolCommand,
   nativeBondOrderTargetRefusal,
+  mappedCrossedBondRefusal,
   nativeChargeMarkMaxMagnitude,
   nativeChargeStackRefusal,
   nativeOwnChargePressRefusal,
@@ -5682,7 +5683,8 @@ export function MainWindow({
     const selectedDocument = selectDocumentObject(currentDocument, target.objectId);
     const nextDocument = applyNativeMoleculeBondOrderTarget(selectedDocument, target);
     if (nextDocument === selectedDocument) {
-      setStatus("Bond is already at its maximum allowed order");
+      const locked = object?.type === "molecule" ? mappedCrossedBondRefusal(object, target.bondId) : undefined;
+      setStatus(locked ?? "Bond is already at its maximum allowed order");
       return;
     }
 
