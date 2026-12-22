@@ -97,7 +97,10 @@ export async function moleculeSmiles(
   options: { requireEngineAtomStates?: boolean; document?: ChemDraftDocument } = {}
 ): Promise<string> {
   // A hydrogen bond is no chemical bond: SMILES, its warnings and the stored-string check read the molecule without them.
-  const molecule = chemicalMolecule(drawn);
+  // A stored string beside one is never trusted: an earlier release wrote it with the bond as a real one, joining the
+  // molecules it holds apart, and nothing here can tell that string from today's.
+  const chemical = chemicalMolecule(drawn);
+  const molecule = chemical === drawn ? drawn : { ...chemical, structure: "" };
   for (const message of moleculeBracketWarningMessages(molecule, options.document)) {
     if (!warnings.some(warning => warning.message.includes(message))) warnings.push({ code: "export.repeat_unit_not_represented", severity: "warning", objectId: molecule.id, message });
   }

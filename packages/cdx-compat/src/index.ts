@@ -4928,7 +4928,8 @@ function importPageObjects(
       // Bind all its atom snapshots to the fragment's source id; copies retain local ids.
       return molecule.atoms.filter(atom => !member.atomId || atom.id === member.atomId).map(atom => {
         atom.cdxmlSourceId = sourceAtoms[atom.id];
-        const incidentBonds = molecule.bonds.filter(bond => bond.fromAtomId === atom.id || bond.toAtomId === atom.id);
+        // Membership is read over chemical bonds (`resolveRepeatUnitAtomMembership`): no hydrogen bond.
+        const incidentBonds = chemicalBonds(molecule.bonds).filter(bond => bond.fromAtomId === atom.id || bond.toAtomId === atom.id);
         for (const bond of incidentBonds) {
           bond.cdxmlSourceId = sourceBonds[bond.id];
           atoms.get(bond.fromAtomId)!.cdxmlSourceId = sourceAtoms[bond.fromAtomId];
@@ -5796,7 +5797,7 @@ function importFragment(
   const chemistry: MoleculeObject["chemistry"] | undefined = atomStereochemistry.length > 0
     ? {
         atomCount: atoms.length,
-        bondCount: normalizedBonds.length,
+        bondCount: chemicalBonds(normalizedBonds).length,
         radicalCount: 0,
         isotopeLabels: [],
         stereochemistry: atomStereochemistry,

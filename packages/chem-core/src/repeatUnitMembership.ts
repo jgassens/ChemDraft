@@ -509,7 +509,11 @@ function importedIdentityReason(pair: readonly BracketObject[], records: Record<
           return `${description} cannot prove bond "${bond.id}" is the imported original after an edit`;
         }
       }
-      const missing = snapshot.incidentBonds.find(original => !incident.some(bond => bond.id === original.id));
+      // A snapshot taken before hydrogen bonds were left out of it lists one that is still there.
+      const missing = snapshot.incidentBonds.find(original => !incident.some(bond => bond.id === original.id) &&
+        !molecule.bonds.some(bond => isHydrogenBond(bond) && bond.id === original.id &&
+          (bond.fromAtomId === original.fromAtomId && bond.toAtomId === original.toAtomId ||
+            bond.fromAtomId === original.toAtomId && bond.toAtomId === original.fromAtomId)));
       if (missing) return `${description} no longer has incident bond "${missing.id}" on member "${atomId}"`;
     }
   }

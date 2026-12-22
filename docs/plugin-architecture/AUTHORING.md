@@ -176,7 +176,11 @@ real bond, send that bond with an ordinary order. `bondStyle: "dashed-single"` d
 dashed and is display only, kept on rewrite like `dashed-second-line`; it is dropped from any bond
 that is not single. `display.dativeArrow: true` on a dative bond (`order: "single"`, `bondStyle: "dashed"`)
 draws it as an arrow from `fromAtomId` (the donor) to `toAtomId` (the acceptor); a dative bond without it
-is the same dative bond drawn dashed. Plugins that read or write these should declare `^0.1.31`.
+is the same dative bond drawn dashed. A write that sends a dative bond back without `dativeArrow` keeps the
+arrow, pointing from the `fromAtomId` it sends. A write cannot yet insert a molecule holding a dative bond
+(arrow or dashed), nor change the chemistry of a molecule holding one, the direction of an arrow included:
+the desktop's chemistry check reads a V2000 molfile, which has no dative bond type, and refuses the write.
+Plugins that read or write these should declare `^0.1.31`.
 API 0.1.20 adds optional `tableStyle.autoColumnMinEm`, the minimum auto column width in em. API 0.1.19 bounds panel reports: strings, collection sizes, aggregate work and UTF-8 JSON
 size are validated before a report is forwarded to the renderer (see [Panel report limits](#panel-report-limits)).
 API 0.1.17 adds optional `MoleculeBond.stereo: "either"` for an E/Z-unspecified double bond.
@@ -203,7 +207,7 @@ it declares.
 
 | API version | Additive capability | Permission |
 | --- | --- | --- |
-| 0.1.31 | Hydrogen bonds (order 'hydrogen', left out of plugin molfiles and kept on rewrite), bondStyle 'dashed-single' (display only) and display.dativeArrow | No new permission |
+| 0.1.31 | Hydrogen bonds (order 'hydrogen', left out of plugin molfiles and kept on rewrite), bondStyle 'dashed-single' (display only) and display.dativeArrow (kept on rewrite) | No new permission |
 | 0.1.30 | bondStyle 'dashed-second-line' (a double bond with one dashed line, display only) | No new permission |
 | 0.1.29 | App handoff with warnings and success status, host identity, atom IDs, connection points, handoff graphs and graph input to `embed3d`. Companion pipelines support bounded retries, parameters, named inputs, candidate batches, workspaces, JSON output selection and the relative `filed` path. Plugins may declare setup and share assistant tools. | `apps.handoff` and `native.execute` for handoff and the setup chooser, `plugin.storage` for setup settings, `selection.read` and `chemistry.compute` for handoff chemistry, `document.write` for connection point writes, `assistant.tools.share` for shared tools |
 | 0.1.28 | No plugin-facing change: an embedder that omits `onCommitted` and returns the committed document asynchronously again lets a command edit its own insertion | No new permission |

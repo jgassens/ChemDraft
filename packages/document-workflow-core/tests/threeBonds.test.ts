@@ -1,7 +1,7 @@
 // Shared workflow paths that read the bond graph themselves: a hydrogen bond is no edge (RULE H), a dashed single
 // bond is a plain single bond (RULE D).
-import { describe, expect, it } from "vitest";
-import { moleculeToMolfileV2000, type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
+import { describe, expect, it, vi } from "vitest";
+import { isHydrogenBond, moleculeToMolfileV2000, type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
 import {
   isForestGraph,
   layoutReactionScheme,
@@ -42,6 +42,56 @@ describe("a Grignard reagent drawn with a dashed single bond (RULE D)", () => {
     // A dative bond is not a plain single bond: no condensation.
     const dative = firstMolecule(layoutReactionScheme({ ...scheme, reactants: [{ molecule: grignard(undefined, { bondStyle: "dashed" }) }] }));
     expect(dative.atoms.map(entry => entry.element)).toEqual(["C", "Mg", "Br"]);
+  });
+});
+
+describe("a Grignard reagent whose bromine holds a hydrogen bond", () => {
+  const grignard = (hydrogenBondOn?: string) => molecule("g",
+    [atom("c", "C", 0, 0), atom("mg", "Mg", 22, 0), atom("br", "Br", 44, 0), atom("o", "O", 70, 0)],
+    [bond("cmg", "c", "mg"), bond("mgbr", "mg", "br"), ...(hydrogenBondOn ? [bond("h", hydrogenBondOn, "o", "hydrogen")] : [])]);
+  const condensed = (hydrogenBondOn?: string) => firstMolecule(layoutReactionScheme({ ...scheme, reactants: [{ molecule: grignard(hydrogenBondOn) }] }));
+  const endsExist = (result: MoleculeObject) => result.bonds.every(entry =>
+    result.atoms.some(a => a.id === entry.fromAtomId) && result.atoms.some(a => a.id === entry.toAtomId));
+
+  it("keeps the bromine drawn, so the hydrogen bond keeps both its atoms", () => {
+    const result = condensed("br");
+    expect(result.atoms.map(entry => entry.element)).toEqual(["C", "Mg", "Br", "O"]);
+    expect(endsExist(result)).toBe(true);
+    expect(result.bonds.find(isHydrogenBond)).toMatchObject({ fromAtomId: "br", toAtomId: "o" });
+  });
+
+  it("condenses as before when no hydrogen bond is on the bromine", () => {
+    for (const hydrogenBondOn of [undefined, "c", "mg"]) {
+      const result = condensed(hydrogenBondOn);
+      expect(result.atoms.map(entry => entry.element)).toEqual(["C", "MgBr", "O"]);
+      expect(endsExist(result)).toBe(true);
+      expect(result.bonds.filter(isHydrogenBond)).toHaveLength(hydrogenBondOn ? 1 : 0);
+    }
+  });
+});
+
+describe("shared-core orientation of a component with a dashed single bond (RULE D)", () => {
+  async function orient(display?: MoleculeBond["display"]) {
+    const reactant = molecule("r", [atom("r1", "N", 0, 0), atom("r2", "B", 22, 0)], [bond("rb", "r1", "r2", "single", display)]);
+    const product = molecule("p", [atom("p1", "N", 0, 0), atom("p2", "B", 22, 0), atom("p3", "C", 44, 0)],
+      [bond("pb", "p1", "p2", "single", display), bond("pc", "p2", "p3")]);
+    const alignProduct = vi.fn(async (_references: string[], written: string) => ({ molfile: written, matchedAtomCount: 2 }));
+    const result = await layoutReactionSchemeAsync({ reactants: [{ molecule: reactant }], products: [{ molecule: product }],
+      arrowKind: "forward", anchor: { x: 24, y: 120 }, gutter: 24, bondLength: 22, pagePadding: 24, alignProduct });
+    return { calls: alignProduct.mock.calls.length, warnings: result.alignmentWarnings, product: result.molecules[1]! };
+  }
+
+  it("is oriented exactly as the plain single bond; a dative bond is still left as drawn", async () => {
+    const plainBond = await orient();
+    const dashed = await orient({ bondStyle: "dashed-single" });
+    expect(plainBond.calls).toBe(1);
+    expect(dashed.calls).toBe(1);
+    expect(dashed.warnings).toEqual(plainBond.warnings);
+    expect(dashed.product.bonds.find(entry => entry.id === "pb")?.display?.bondStyle).toBe("dashed-single");
+    // V2000 has no coordination bond type, so the engine cannot be given a dative bond.
+    const dative = await orient({ bondStyle: "dashed" });
+    expect(dative.calls).toBe(0);
+    expect(dative.warnings[0]?.message).toContain("V2000 has no coordination bond type");
   });
 });
 
