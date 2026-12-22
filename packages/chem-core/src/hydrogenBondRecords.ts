@@ -7,7 +7,8 @@ import type { MoleculeObject } from "./schemas";
  * pasted or inserted from outside, still may. These helpers leave them out of such a source, renumber
  * the bonds after them, and fix every bond count and bond reference (V3000 COUNTS, XBONDS, CBONDS,
  * XBHEAD, XBCORR, CSTATE and collection BONDS; V2000 counts line, M  SBL, M  SBV and M  CRS).
- * Anything else, including every other byte of the source, comes back as it was.
+ * Anything else, including every other byte of the source, comes back as it was. A number is read as
+ * the clipboard's molfile reader reads it ("+1" is 1).
  */
 
 const HYDROGEN_BOND_TYPE = 10;
@@ -76,9 +77,9 @@ const listed = (numbers: readonly number[]) => `(${[numbers.length, ...numbers].
 /** A V3000 record with its bond references renumbered, those to removed bonds left out. */
 function v3000BondReferences(body: string, bond: BondRenumbering): string {
   return body
-    .replace(/\b(XBONDS|CBONDS|BONDS|XBHEAD)=\((\d+)((?:\s+\d+)*)\s*\)/g, (_match, key: string, _count: string, list: string) =>
+    .replace(/\b(XBONDS|CBONDS|BONDS|XBHEAD)=\((\+?\d+)((?:\s+\+?\d+)*)\s*\)/g, (_match, key: string, _count: string, list: string) =>
       `${key}=${listed(list.trim().split(/\s+/).filter(Boolean).map(Number).flatMap(old => bond(old) ?? []))}`)
-    .replace(/\bXBCORR=\((\d+)((?:\s+\d+)*)\s*\)/g, (_match, _count: string, list: string) => {
+    .replace(/\bXBCORR=\((\+?\d+)((?:\s+\+?\d+)*)\s*\)/g, (_match, _count: string, list: string) => {
       const numbers = list.trim().split(/\s+/).filter(Boolean).map(Number);
       const kept: number[] = [];
       for (let index = 0; index + 1 < numbers.length; index += 2) {
@@ -87,7 +88,7 @@ function v3000BondReferences(body: string, bond: BondRenumbering): string {
       }
       return `XBCORR=${listed(kept)}`;
     })
-    .replace(/\s*\bCSTATE=\((\d+)\s+(\d+)((?:\s+[^\s)]+)*)\s*\)/g, (_match, count: string, old: string, rest: string) => {
+    .replace(/\s*\bCSTATE=\((\+?\d+)\s+(\+?\d+)((?:\s+[^\s)]+)*)\s*\)/g, (_match, count: string, old: string, rest: string) => {
       const kept = bond(Number(old));
       return kept === undefined ? "" : ` CSTATE=(${count} ${kept}${rest})`;
     });
@@ -132,14 +133,14 @@ function v3000CtabWithoutHydrogenBonds(ctab: readonly V3000Record[], replaced: M
   const bondRecords = ctab.slice(begin + 1, end);
   const removed = new Set<number>();
   for (const record of bondRecords) {
-    const fields = /^\s*(\d+)\s+(\d+)\s/.exec(`${record.body} `);
-    if (fields && Number(fields[2]) === HYDROGEN_BOND_TYPE) removed.add(Number(fields[1]));
+    const [number, type] = record.body.trim().split(/\s+/).map(Number);
+    if (Number.isInteger(number) && type === HYDROGEN_BOND_TYPE) removed.add(number!);
   }
   if (!removed.size) return false;
   const bond = renumbering(removed, Math.max(bondRecords.length, ...removed));
   for (const record of bondRecords) {
-    const fields = /^(\s*)(\d+)(\s.*)?$/.exec(record.body);
-    if (!fields) continue;
+    const fields = /^(\s*)(\S+)(\s.*)?$/.exec(record.body);
+    if (!fields || !Number.isInteger(Number(fields[2]))) continue;
     const number = bond(Number(fields[2]));
     if (number === undefined) {
       dropped.add(record.first);
@@ -149,7 +150,7 @@ function v3000CtabWithoutHydrogenBonds(ctab: readonly V3000Record[], replaced: M
   }
   for (const [index, record] of ctab.entries()) {
     if (index >= begin && index <= end) continue;
-    const counts = /^(COUNTS\s+\d+\s+)(\d+)(.*)$/.exec(record.body);
+    const counts = /^(COUNTS\s+\+?\d+\s+)(\+?\d+)(.*)$/.exec(record.body);
     const body = counts
       ? `${counts[1]}${Math.max(0, Number(counts[2]) - removed.size)}${counts[3]}`
       : v3000BondReferences(record.body, bond);

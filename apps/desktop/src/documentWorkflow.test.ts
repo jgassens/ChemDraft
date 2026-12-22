@@ -14631,9 +14631,6 @@ describe("Phase 4 document workflow", () => {
       structureFormat: "molfile-v3000",
       structure: v3000,
       style: { source: "ketcher-adapter" },
-      // Three carbons for two: two shifts lay the drawn pair onto the save equally well, so position
-      // cannot tell which two were drawn before. An ordinary drawing is then saved as 6304ec56 saved
-      // it, ids by place in the list (a third bond takes the next free id).
       bonds: [
         { id: "bond_001", fromAtomId: "atom_001", toAtomId: "atom_002", order: "single" },
         { id: "bond_002", fromAtomId: "atom_002", toAtomId: "atom_003", order: "single" }

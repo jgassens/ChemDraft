@@ -1,14 +1,15 @@
-// A stored molfile source never reaches an engine, a check or the structure editor holding a hydrogen
+// A stored molfile source never reaches an engine or a check holding a hydrogen
 // bond record (V3000 bond type 10), and removing those records removes nothing else: a pasted source
 // keeps every other byte, atom maps included.
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { inspectClipboardPayload } from "@chemdraft/clipboard-adapter";
 import { isHydrogenBond, moleculeToMolfileV3000, type MoleculeAtom, type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
+import { storedSourceDescribesDrawing } from "@chemdraft/document-workflow-core";
 import { nativeBondOrderResolution } from "@chemdraft/layout-engine";
 import {
   analysisFacingStructure, applyClipboardPastePayload, createPhase4Document, refreshNativeSingleBondGraph, validationFacingStructure
 } from "./documentWorkflow";
-import { moleculeForEditor } from "./KetcherEditorHost";
+import { pluginFacingStructure } from "./plugins/selectionSnapshot";
 import { MemoryStorage } from "./testSupport/memoryStorage";
 
 vi.mock("./rdkitWasmLoader", () => ({ registerRdkitWasmLoader: vi.fn() }));
@@ -55,17 +56,45 @@ describe("pasting a molfile with a hydrogen bond", () => {
   });
 });
 
+describe("pasting a molfile whose bond numbers are written +1", () => {
+  it("leaves the type 10 record out of the stored source like any other", () => {
+    const { text } = mappedSource();
+    const signed = text.replace("M  V30 2 10 2 3", "M  V30 +2 10 2 3").replace("M  V30 1 1 1 2", "M  V30 +1 1 1 2");
+    expect(signed).toContain("M  V30 +2 10 2 3");
+    const pasted = applyClipboardPastePayload(createPhase4Document("Paste"), inspectClipboardPayload({
+      types: ["chemical/x-mdl-molfile"], textItems: [{ type: "chemical/x-mdl-molfile", text: signed }]
+    }), { x: 300, y: 300 });
+    const molecule = pasted.document.pages[0]!.objects.find((object): object is MoleculeObject => object.type === "molecule")!;
+    expect(molecule.bonds.filter(isHydrogenBond)).toHaveLength(1);
+    expect(molecule.structure).not.toMatch(/^M {2}V30 \S+ 10 /m);
+    expect(molecule.structure).toMatch(/^M {2}V30 COUNTS 3 1 /m);
+    expect(storedSourceDescribesDrawing(molecule)).toBe(true);
+  });
+});
+
+describe("a plugin reading a molecule too large for the V2000 table", () => {
+  // A thousand separate waters, the first two hydrogen-bonded: only the stored text can be handed over.
+  const atoms = Array.from({ length: 1000 }, (_, index) => atom(`w${index}`, "O", 20 * index));
+  const waters: MoleculeObject = { ...mappedSource().drawn, atoms, bonds: [bond("h", "w0", "w1", "hydrogen")],
+    structureFormat: "smiles", structure: atoms.map(() => "O").join(".") };
+
+  it("gets the stored text when it describes the drawing", () => {
+    const warnings: string[] = [];
+    expect(pluginFacingStructure(waters, warnings).structure).toBe(waters.structure);
+    expect(warnings.join()).not.toContain("does not match its drawing");
+  });
+
+  it("gets the drawing's own SMILES when the stored text reads the hydrogen bond as a real one", () => {
+    const warnings: string[] = [];
+    const joined = { ...waters, structure: waters.structure.replace("O.O", "OO") };
+    expect(pluginFacingStructure(joined, warnings)).toEqual({ structureFormat: "smiles", structure: waters.structure, connectionPoints: [] });
+    expect(warnings.at(-1)).toBe("The stored structure of molecule m does not match its drawing and was not used.");
+  });
+});
+
 describe("a stored source with a hydrogen bond record, from a file saved before records were left out", () => {
   const { text } = mappedSource();
   const stored = (): MoleculeObject => ({ ...mappedSource().drawn, atoms: [], bonds: [], structureFormat: "molfile-v3000", structure: text });
-
-  it("is read without the record by the structure editor", () => {
-    const given = moleculeForEditor(stored());
-    expect(given.structure).not.toMatch(typeTen);
-    expect(given.structure).toMatch(/^M {2}V30 3 O .+ 7$/m);
-    const plain = { ...stored(), structure: given.structure };
-    expect(moleculeForEditor(plain)).toBe(plain);
-  });
 
   it("is analyzed without the record", () => {
     const facing = analysisFacingStructure(stored());
@@ -77,29 +106,5 @@ describe("a stored source with a hydrogen bond record, from a file saved before 
     const facing = validationFacingStructure(stored());
     expect(facing.value).not.toMatch(typeTen);
     expect(facing.format).toBe("molfile-v3000");
-  });
-});
-
-describe("a stored source that joins what a hydrogen bond holds apart", () => {
-  // As an earlier release wrote it: the hydrogen bond a real bond in the string or the connection table.
-  const { drawn } = mappedSource();
-  const joinedSmiles = (): MoleculeObject => ({ ...drawn, structureFormat: "smiles", structure: "COO" });
-  const joinedCtab = (): MoleculeObject => ({ ...drawn, structureFormat: "molfile-v3000",
-    structure: write({ ...drawn, bonds: drawn.bonds.map(entry => isHydrogenBond(entry) ? { ...entry, order: "single" as const } : entry) }) });
-
-  it("is not given to the structure editor: the drawing's own SMILES is, with its pieces apart", () => {
-    for (const stale of [joinedSmiles(), joinedCtab()]) {
-      const given = moleculeForEditor(stale);
-      expect(given.structureFormat).toBe("smiles");
-      expect(given.structure.split(".")).toHaveLength(2);
-      expect(given.atoms).toBe(stale.atoms);
-    }
-  });
-
-  it("is given when it holds the drawing's pieces", () => {
-    const right = { ...drawn, structureFormat: "smiles" as const, structure: "CO.O" };
-    expect(moleculeForEditor(right)).toBe(right);
-    const rightCtab = { ...drawn, structureFormat: "molfile-v3000" as const, structure: write(drawn) };
-    expect(moleculeForEditor(rightCtab)).toBe(rightCtab);
   });
 });

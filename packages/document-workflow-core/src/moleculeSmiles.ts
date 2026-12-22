@@ -17,7 +17,8 @@ import {
 import { expandNativeMoleculeLabelGroups, nativeImplicitHydrogenCount, nativeSingleHeavyElementLabelValence } from "./atoms";
 import { nativeMoleculeExportWarnings, type ExportProblemEvidence } from "./exportWarnings";
 import { nativeMoleculeUnspellableLabels, nativeSingleBondGraphSmiles, nativeSmilesBondOrderResolution } from "./smiles";
-import { storedSourceHoldsChemicalPieces } from "./storedSourcePieces";
+import { smilesStereoElementCounts } from "./atomMaps";
+import { storedSourceDescribesDrawing } from "./storedSourceMatch";
 
 export type ComputeStructureIdentifiers = typeof import("@chemdraft/rdkit-adapter/identifiers").computeStructureIdentifiers;
 
@@ -98,17 +99,17 @@ export async function moleculeSmiles(
   options: { requireEngineAtomStates?: boolean; document?: ChemDraftDocument } = {}
 ): Promise<string> {
   // A hydrogen bond is no chemical bond: SMILES, its warnings and the stored-string check read the molecule without them.
-  // A stored string beside one is trusted only when it holds as many separate pieces as the drawing has chemical
-  // pieces: an earlier release wrote it with the bond as a real one, joining the molecules it holds apart.
+  // A stored string beside one is trusted only when it describes the drawing: an earlier release wrote the bond as a real one.
   const chemical = chemicalMolecule(drawn);
-  const molecule = chemical === drawn ? drawn : { ...chemical, structure: storedSourceHoldsChemicalPieces(drawn) ? drawn.structure : "" };
+  const compared = chemical !== drawn && drawn.structureFormat === "smiles" ? drawn.structure : undefined;
+  const molecule = chemical === drawn || storedSourceDescribesDrawing(drawn) ? chemical : { ...chemical, structure: "" };
   for (const message of moleculeBracketWarningMessages(molecule, options.document)) {
     if (!warnings.some(warning => warning.message.includes(message))) warnings.push({ code: "export.repeat_unit_not_represented", severity: "warning", objectId: molecule.id, message });
   }
   const evidence: ExportProblemEvidence = { inferredRadicals: new Map(), chargeSeparatedNitro: new Set(), unrecognizedLabels: new Set() };
   const start = warnings.length;
   try {
-    return await writeMoleculeSmiles(molecule, index, warnings, computeStructureIdentifiers, molfile, options, evidence);
+    return await writeMoleculeSmiles(molecule, index, warnings, computeStructureIdentifiers, molfile, options, evidence, compared);
   } finally {
     // Add only the new diagnostics separately; keep the established pipeline's order, notes,
     // partial-failure warnings and (unfiltered) stored-SMILES validity guard unchanged.
@@ -123,7 +124,9 @@ async function writeMoleculeSmiles(
   computeStructureIdentifiers: ComputeStructureIdentifiers | undefined,
   molfile: string | undefined,
   options: { requireEngineAtomStates?: boolean },
-  evidence: ExportProblemEvidence
+  evidence: ExportProblemEvidence,
+  /** A stored string that was compared with the drawing (`molecule.structure` is empty where it failed). */
+  compared: string | undefined
 ): Promise<string> {
   const warningStart = warnings.length;
   const invalidWarnings = nativeMoleculeExportWarnings(molecule);
@@ -238,10 +241,34 @@ async function writeMoleculeSmiles(
   for (const message of displayOnlyBondStyleSmilesWarnings(molecule.bonds)) {
     warnings.push({ code: "export.smiles_v2000_loss", message, severity: "warning", objectId: molecule.id });
   }
+  // The stored string is trusted only when every atom writes as itself: no group expanded, and no
+  // label written as a dummy atom — a placeholder ("R"), unrecognized text ("Ome"), a flagged group,
+  // a bonded "Ar". Otherwise it may say something else entirely (a stored "CO" for a C–R drawing,
+  // "[Ar]O" for aryl alcohol) while the warnings above promise [*]; write the current graph instead.
+  // Nor is it trusted for a lone hydrogen atom's implied radical (`atomImpliedRadicalCount`):
+  // documents saved before that reading store RDKit's old "[HH]", which says H2 where the canvas
+  // draws H•. The current graph spells the drawn radical ([H]), so it is written instead.
+  const usesStored = engineUnavailable && !requireEngineAtomStates &&
+    invalidWarnings.length === 0 &&
+    expanded.expansions.length === 0 &&
+    expanded.placeholderAtoms.size === 0 &&
+    nativeMoleculeUnspellableLabels(molecule).length === 0 &&
+    !molecule.atoms.some((atom) => (atom.markRadicals ?? 0) > 0 ||
+      atom.isotope !== undefined || atom.element === "D" || atom.element === "T" ||
+      atomImpliedRadicalCount(atom, molecule.bonds) > 0) &&
+    !molecule.bonds.some((bond) => bond.stereo === "either" || bond.display?.bondStyle === "wavy") &&
+    molecule.structureFormat === "smiles" &&
+    molecule.structure !== "";
   // A verified record can carry RDKit stereo that the fallback's drawing heuristic cannot see,
   // such as an alkene whose substituent is isotopic hydrogen. Its note for an unassigned centre is
   // not such stereo: plain SMILES leaves that centre unassigned too.
-  if (molecule.chemistry?.stereochemistry.some(isAssignedStereochemistryLabel) || moleculeHasSmilesStereo(molecule)) {
+  // A stored string compared with the drawing: used, it loses only what it does not state; not used, what it did state.
+  const labels = molecule.chemistry?.stereochemistry.filter(isAssignedStereochemistryLabel).length ?? 0;
+  const drawnStereo = moleculeSmilesStereo(molecule);
+  const stored = smilesStereoElementCounts(compared ?? "");
+  const written = usesStored ? stored : { tetrahedral: 0, doubleBonds: 0 };
+  if (written.tetrahedral < Math.max(drawnStereo.tetrahedral, stored.tetrahedral) ||
+      written.doubleBonds < Math.max(drawnStereo.doubleBonds, stored.doubleBonds) || written.tetrahedral + written.doubleBonds < labels) {
     warnings.push({
       code: "export.smiles_stereo_dropped",
       message: `Stereochemistry could not be written to SMILES for molecule ${index + 1}; ${needsNativeRadicals
@@ -252,26 +279,7 @@ async function writeMoleculeSmiles(
     });
   }
   warnings.push(...bondOrders.warnings.aromatic.map(bondOrderWarning));
-  // The stored string is trusted only when every atom writes as itself: no group expanded, and no
-  // label written as a dummy atom — a placeholder ("R"), unrecognized text ("Ome"), a flagged group,
-  // a bonded "Ar". Otherwise it may say something else entirely (a stored "CO" for a C–R drawing,
-  // "[Ar]O" for aryl alcohol) while the warnings above promise [*]; write the current graph instead.
-  // Nor is it trusted for a lone hydrogen atom's implied radical (`atomImpliedRadicalCount`):
-  // documents saved before that reading store RDKit's old "[HH]", which says H2 where the canvas
-  // draws H•. The current graph spells the drawn radical ([H]), so it is written instead.
-  if (
-    engineUnavailable && !requireEngineAtomStates &&
-    invalidWarnings.length === 0 &&
-    expanded.expansions.length === 0 &&
-    expanded.placeholderAtoms.size === 0 &&
-    nativeMoleculeUnspellableLabels(molecule).length === 0 &&
-    !molecule.atoms.some((atom) => (atom.markRadicals ?? 0) > 0 ||
-      atom.isotope !== undefined || atom.element === "D" || atom.element === "T" ||
-      atomImpliedRadicalCount(atom, molecule.bonds) > 0) &&
-    !molecule.bonds.some((bond) => bond.stereo === "either" || bond.display?.bondStyle === "wavy") &&
-    molecule.structureFormat === "smiles" &&
-    molecule.structure
-  ) {
+  if (usesStored) {
     warnings.push(...nativeSmilesRadicalWarnings(molecule, evidence));
     return molecule.structure;
   }
@@ -393,8 +401,8 @@ export function engineSmilesAtomWarnings(
   return losses;
 }
 
-/** The native graph writer has neither tetrahedral nor double-bond stereo notation. */
-function moleculeHasSmilesStereo(molecule: MoleculeObject): boolean {
+/** The stereo a drawing states, which the native graph writer has no notation for: marked centers and double bonds. */
+function moleculeSmilesStereo(molecule: MoleculeObject): { tetrahedral: number; doubleBonds: number } {
   const heavyAtomIds = new Set(molecule.atoms
     .filter((atom) => !["H", "D", "T"].includes(atom.element))
     .map((atom) => atom.id));
@@ -403,10 +411,11 @@ function moleculeHasSmilesStereo(molecule: MoleculeObject): boolean {
       (bond.fromAtomId === atomId && bond.toAtomId !== otherEndId && heavyAtomIds.has(bond.toAtomId)) ||
       (bond.toAtomId === atomId && bond.fromAtomId !== otherEndId && heavyAtomIds.has(bond.fromAtomId))
     ));
-  return molecule.bonds.some((bond) =>
-    bond.display?.bondStyle === "wedge" || bond.display?.bondStyle === "hashed" ||
-    (bond.order === "double" &&
+  const marked = molecule.bonds.filter((bond) => bond.display?.bondStyle === "wedge" || bond.display?.bondStyle === "hashed");
+  return {
+    tetrahedral: new Set(marked.map((bond) => bond.fromAtomId)).size,
+    doubleBonds: molecule.bonds.filter((bond) => bond.order === "double" &&
       hasOtherHeavyNeighbor(bond.fromAtomId, bond.toAtomId) &&
-      hasOtherHeavyNeighbor(bond.toAtomId, bond.fromAtomId))
-  );
+      hasOtherHeavyNeighbor(bond.toAtomId, bond.fromAtomId)).length
+  };
 }

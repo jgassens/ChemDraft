@@ -15,7 +15,7 @@ import * as identifiers from "@chemdraft/rdkit-adapter/identifiers";
 import { createDocumentSessionSource } from "./documentSession";
 import {
   analysisFacingStructure, applyClipboardPastePayload, applyFreeformSingleBondToolAtPoint, applyNativeBondDisplayStyleTarget, applyNativeMoleculeBondOrderValueTarget,
-  applyEditorSaveResultWithLabelWarnings, applyNativeMoleculeDeleteTarget, applyNativeMoleculeEngineRelayout, cleanUpNativeMolecules2d, cleanUpStructureStatus, copyAsMolfileForExport, copyAsSmiles, createPhase4Document,
+  EDITOR_SAVE_LOST_BOND_REFUSAL, applyEditorSaveResultWithLabelWarnings, applyNativeMoleculeDeleteTarget, applyNativeMoleculeEngineRelayout, cleanUpNativeMolecules2d, cleanUpStructureStatus, copyAsMolfileForExport, copyAsSmiles, createPhase4Document,
   createSelectionClipboardPayload, flattenSpunMolecule, insertNativeMolfileMolecule, moleculeHasFusedRingSystem, nativeBondDisplayStyleRefusal,
   nativeBondOrderTargetRefusal, nativeBondStereoFlipDisabledReason, openNativeDocument, parseSelectionClipboardPayload,
   pasteSelectionClipboardPayload,
@@ -368,33 +368,36 @@ describe("editing the three bonds", () => {
     expect(refused.document.pages[0]!.objects).toEqual(createPhase4Document("Paste").pages[0]!.objects);
   });
 
-  it("a structure-editor save keeps each bond's id and arrow, and the hydrogen bond it never saw", () => {
-    // Water hydrogen-bonded to an amine that donates to copper by an arrow; a second amine on an old dashed bond
-    // drawn from the metal. The hydrogen bond comes first, so a save read by position would shift every bond.
-    const drawn: MoleculeObject = {
+  describe("the structure editor, which drops these bonds without a word", () => {
+    const metal = (display: MoleculeBond["display"], extra: MoleculeBond[] = []): MoleculeObject => ({
       id: "cu", type: "molecule", x: 0, y: 0, width: 90, height: 20, rotation: 0, style: {}, structureFormat: "smiles", structure: "",
       superatoms: [], rGroups: [],
-      atoms: [["o", "O", -30], ["n1", "N", 0], ["m", "Cu", 30], ["n2", "N", 60]].map(([id, element, x]) =>
+      atoms: [["o", "O", -30], ["n", "N", 0], ["m", "Cu", 30]].map(([id, element, x]) =>
         ({ id: id as string, element: element as string, x: x as number, y: 0, formalCharge: 0 })),
-      bonds: [
-        { id: "h", fromAtomId: "o", toAtomId: "n1", order: "hydrogen" },
-        { id: "a", fromAtomId: "n1", toAtomId: "m", order: "single", display: { bondStyle: "dashed", dativeArrow: true } },
-        { id: "d", fromAtomId: "m", toAtomId: "n2", order: "single", display: { bondStyle: "dashed" } }
-      ]
+      bonds: [{ id: "d", fromAtomId: "n", toAtomId: "m", order: "single", display }, ...extra]
+    });
+    const save = (drawn: MoleculeObject, edit: (molfile: string) => string = molfile => molfile) => {
+      const document = place(drawn);
+      const structure = edit(moleculeToMolfileV3000(moleculeIn(document), { fromDocFrame: true, kekuleBondOrders: new Map() }).contents);
+      return { document, applied: applyEditorSaveResultWithLabelWarnings(document,
+        { object: { ...moleculeIn(document), structure, structureFormat: "molfile-v3000" }, warnings: [] }) };
     };
-    const document = place(drawn);
-    const original = moleculeIn(document);
-    // The editor is given the stored molfile, which leaves hydrogen bonds out, and saves it unchanged.
-    const structure = moleculeToMolfileV3000(original, { fromDocFrame: true, kekuleBondOrders: new Map() }).contents;
-    expect(structure).not.toMatch(/^M {2}V30 \d+ 10 /m);
-    const saved = moleculeIn(applyEditorSaveResultWithLabelWarnings(document, {
-      object: { ...original, structure, structureFormat: "molfile-v3000" }, warnings: []
-    }).document);
-    const byId = new Map(saved.bonds.map(bond => [bond.id, bond]));
-    expect(byId.get("a")).toMatchObject({ fromAtomId: "n1", toAtomId: "m", display: { bondStyle: "dashed", dativeArrow: true } });
-    expect(byId.get("d")?.display).toEqual({ bondStyle: "dashed" });
-    expect(byId.get("h")).toEqual(drawn.bonds[0]);
-    expect(saved.bonds).toHaveLength(3);
+
+    it.each([
+      ["a hydrogen bond", metal(undefined, [{ id: "h", fromAtomId: "o", toAtomId: "n", order: "hydrogen" }]), undefined],
+      ["a dative arrow", metal({ bondStyle: "dashed", dativeArrow: true }), undefined],
+      ["a dashed dative bond the save lost", metal({ bondStyle: "dashed" }), (molfile: string) => molfile.replace("M  V30 1 9 2 3", "M  V30 1 1 2 3")]
+    ])("refuses the save, leaving the document alone: %s", (_name, drawn, edit) => {
+      const { document, applied } = save(drawn, edit);
+      expect(applied.refusal).toBe(EDITOR_SAVE_LOST_BOND_REFUSAL);
+      expect(applied.document).toBe(document);
+    });
+
+    it("applies a save that brings the dashed dative bond back", () => {
+      const { applied } = save(metal({ bondStyle: "dashed" }));
+      expect(applied.refusal).toBeUndefined();
+      expect(moleculeIn(applied.document).bonds[0]!.display).toEqual({ bondStyle: "dashed" });
+    });
   });
 
   it("MOL opening reads a type 9 bond as an arrow from donor to acceptor", () => {

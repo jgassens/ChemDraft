@@ -2,7 +2,9 @@ import {
   chemicalBonds, isDativeBond, isEngineDocument, molfileWritableBonds, moleculeToMolfileV2000, storedSourceWithoutHydrogenBonds,
   type ChemDraftDocument, type MoleculeAtom, type MoleculeBond, type MoleculeObject
 } from "@chemdraft/chem-core";
-import { expandNativeMoleculeLabelGroups, nativeSingleHeavyElementLabelValence } from "@chemdraft/document-workflow-core";
+import {
+  expandNativeMoleculeLabelGroups, nativeSingleHeavyElementLabelValence, storedSourceDescribesDrawing, tryNativeSingleBondGraphSmiles
+} from "@chemdraft/document-workflow-core";
 import { nativeBondOrderResolution, nativeBondOrderValue } from "@chemdraft/layout-engine";
 import {
   createStructureSourceFingerprint,
@@ -152,6 +154,13 @@ export function pluginFacingStructure(
       // >999 atoms/bonds or other writer limit: fall back to whatever the object already carries
       // rather than dropping the molecule from the selection.
     }
+  }
+  // A stored text beside a hydrogen bond may read the bond as a real one: a plugin then gets the drawing's own SMILES, or nothing.
+  if (molecule.atoms?.length && !storedSourceDescribesDrawing(molecule)) {
+    const written = tryNativeSingleBondGraphSmiles(molecule.atoms, molecule.bonds);
+    warnings.push(`The stored structure of molecule ${molecule.id} does not match its drawing and was not used` +
+      ("smiles" in written ? "." : `. ${written.refused}`));
+    return { structureFormat: "smiles", structure: "smiles" in written ? written.smiles : "", connectionPoints: [] };
   }
   // A stored molfile may still hold hydrogen bond records (type 10), which no plugin reads.
   const { structureFormat, structure } = storedSourceWithoutHydrogenBonds(molecule);

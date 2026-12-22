@@ -12,7 +12,7 @@ import {
 import { nativeAtomHitRadiusPx, nativeBondOrderResolution } from "@chemdraft/layout-engine";
 import { hydrogenBondCases, withDashedSingleBonds, withHydrogenBonds, type HydrogenBondCase } from "@chemdraft/layout-engine/testing";
 import {
-  applyChargeToolAtNativeAtom, applyEditorSaveResultWithLabelWarnings, applyFreeformSingleBondToolAtPoint, applyNativeAtomElementTarget,
+  applyChargeToolAtNativeAtom, applyFreeformSingleBondToolAtPoint, applyNativeAtomElementTarget,
   applyNativeAtomLabelClearTarget, applyNativeBondDisplayStyleTarget, applyNativeChainTool, applyNativeMoleculeBondOrderTarget,
   applyNativeMoleculeBondOrderValueTarget, applyNativeMoleculeDeleteTarget, applyNativeTemplatePlacementPlan, cleanUpNativeMolecules2d,
   commitNativeAtomLabelTarget, createPhase4Document, createSelectionClipboardPayload, findNativeMoleculeDeleteHit, flipSelectedDocumentObjects,
@@ -184,17 +184,6 @@ function atomEdits(objectId: string, atomId: string, otherAtomIds: readonly stri
 
 function moleculeEdits(testCase: HydrogenBondCase): Edit[] {
   const objectId = testCase.molecule.id;
-  const editorSave = (document: ChemDraftDocument, keep: (index: number) => boolean) => {
-    const molecule = moleculeIn(document, objectId)!;
-    const kept = molecule.atoms.filter((_, index) => keep(index)).map(atom => atom.id);
-    const inEditor = { ...molecule, atoms: molecule.atoms.filter(atom => kept.includes(atom.id)),
-      bonds: molecule.bonds.filter(bond => !isHydrogenBond(bond) && kept.includes(bond.fromAtomId) && kept.includes(bond.toAtomId)) };
-    // The editor returns what it was given: the stored molfile's atoms and bonds, which leave hydrogen bonds out.
-    const structure = moleculeToMolfileV3000(inEditor, {
-      fromDocFrame: true, kekuleBondOrders: nativeBondOrderResolution(inEditor.atoms, inEditor.bonds).kekuleOrders
-    }).contents;
-    return applyEditorSaveResultWithLabelWarnings(document, { object: { ...molecule, structure, structureFormat: "molfile-v3000" }, warnings: [] }).document;
-  };
   const paste = (document: ChemDraftDocument, fragments: Parameters<typeof createSelectionClipboardPayload>[1]) => {
     const source = fragments?.length ? applyPatch(document, { op: "setSelection", pageId: document.pages[0]!.id, objectIds: [] }) : document;
     const payload = createSelectionClipboardPayload(source, fragments);
@@ -209,9 +198,6 @@ function moleculeEdits(testCase: HydrogenBondCase): Edit[] {
     { name: "rotate part by 30", run: document => rotateNativeMoleculeParts(document, { objectId, kind: "parts", atomIds: firstHalf, bondIds: [] }, 30) },
     { name: "copy and paste", run: document => paste(document, []) },
     { name: "copy and paste a fragment", run: document => paste(document, [{ objectId, atomIds: testCase.molecule.atoms.slice(1).map(atom => atom.id), bondIds: [] }]) },
-    { name: "editor save unchanged", run: document => editorSave(document, () => true) },
-    { name: "editor save without the last atom", run: document => editorSave(document, index => index < testCase.molecule.atoms.length - 1) },
-    { name: "editor save without the first atom", run: document => editorSave(document, index => index > 0) }
   ];
 }
 
@@ -304,7 +290,7 @@ describe("the edits cover what they claim", () => {
     }
     const kinds = new Set(editCases.flatMap(testCase => editsFor(testCase).map(edit => edit.name.replace(/ (on|over|at|to) .*$/, ""))));
     // Moving the drawing changes no chemical answer: flips, rotations and Clean Up are compared, not counted.
-    const layoutOnly = new Set(["Clean Up", "flip horizontal", "flip vertical", "rotate 90", "rotate part by 30", "editor save unchanged"]);
+    const layoutOnly = new Set(["Clean Up", "flip horizontal", "flip vertical", "rotate 90", "rotate part by 30"]);
     expect([...kinds].filter(kind => !changed.has(kind) && !layoutOnly.has(kind))).toEqual([]);
   }, 300_000);
 });

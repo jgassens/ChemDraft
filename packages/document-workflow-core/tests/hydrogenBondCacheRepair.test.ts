@@ -99,8 +99,10 @@ describe("a hydrogen bond whose cache an earlier release derived as a real bond"
     const smiles = await moleculeSmiles(stale, 0, warnings, undefined);
     expect(smiles).toBe(nativeSingleBondGraphSmiles(stale.atoms, stale.bonds));
     expect(smiles).toContain(".");
-    // A stored string that holds as many pieces as the drawing has chemical pieces is right, and is used.
-    expect(await moleculeSmiles({ ...stale, structure: "N.OO" }, 0, [], undefined)).toBe("N.OO");
+    // A stored string that describes the drawing (water and hydroxylamine) is right, and is used. "N.OO" has as many
+    // pieces but is ammonia and hydrogen peroxide: this line once expected it to be used, when only pieces were counted.
+    expect(await moleculeSmiles({ ...stale, structure: "ON.O" }, 0, [], undefined)).toBe("ON.O");
+    expect(await moleculeSmiles({ ...stale, structure: "N.OO" }, 0, [], undefined)).toBe(smiles);
     // A molecule with no hydrogen bond still exports its stored string.
     const control = moleculeById(read, "plain");
     expect(await moleculeSmiles({ ...control, structure: "OC" }, 0, [], undefined)).toBe("OC");
@@ -133,6 +135,28 @@ describe("a hydrogen bond whose cache an earlier release derived as a real bond"
     expect(repaired.structure).toBe(ctab);
     expect(repaired.chemistry).toEqual(today.chemistry);
     expect(opened.warnings).toEqual([]);
+  });
+
+  it("keeps a right connection table and its atom maps when the hydrogen bond lies inside one piece", () => {
+    const raw = drawn("hb", [atom("n", "N", 0), atom("c", "C", 25), atom("o", "O", 50)],
+      [bond("nc", "n", "c"), bond("co", "c", "o"), bond("h", "n", "o", "hydrogen")]);
+    const earlier = refreshNativeSingleBondGraph(raw, raw.atoms, raw.bonds.map(entry => bondToFileForm(entry)));
+    const right = moleculeToMolfileV3000(raw, { fromDocFrame: true, kekuleBondOrders: new Map() }).contents;
+    const mapped = right.replace(/^(M {2}V30 1 N .+ )0$/m, (_match, prefix: string) => `${prefix}7`);
+    expect(mapped).not.toBe(right);
+    const open = (structure: string) => moleculeById(withImpliedRadicalChemistryRederivedOnOpen(
+      documentOf({ ...raw, structureFormat: "molfile-v3000", structure, chemistry: earlier.chemistry })).document, "hb");
+    expect(open(mapped)).toMatchObject({ structureFormat: "molfile-v3000", structure: mapped, chemistry: raw.chemistry });
+    const joined = moleculeToMolfileV3000({ ...raw, bonds: raw.bonds.map(entry => bondToFileForm(entry)) }, { fromDocFrame: true, kekuleBondOrders: new Map() }).contents;
+    expect(open(joined)).toMatchObject({ structureFormat: "smiles", structure: raw.structure });
+  });
+
+  it("keeps a right text with its atom maps, and a right cached copy, beside the earlier record", () => {
+    const compatibility = { warnings: [], unknown: { smiles: "O.ON" } };
+    const joined = moleculeById(withImpliedRadicalChemistryRederivedOnOpen(withSource({ compatibility })).document, "hb");
+    expect(joined).toMatchObject({ structure: today.structure, chemistry: today.chemistry, compatibility });
+    const mapped = moleculeById(withImpliedRadicalChemistryRederivedOnOpen(withSource({ structure: "N[OH:7].O", compatibility })).document, "hb");
+    expect(mapped).toMatchObject({ structure: "N[OH:7].O", chemistry: today.chemistry, compatibility });
   });
 
   it("is not blocked by a cached SMILES copy that predates the edit, and the copy follows the repair", () => {
@@ -171,8 +195,20 @@ describe("a stored SMILES beside a hydrogen bond, with no structure engine", () 
   const bonds = [bond("1", "c", "f"), bond("2", "c", "l"), bond("3", "c", "b"), bond("h", "f", "w", "hydrogen")];
   const molecule = () => ({ ...drawn("ster", atoms, bonds), structure: "F[C@H](Cl)Br.O" });
 
-  it("is used when it holds as many pieces as the drawing: its stereo stays", async () => {
-    expect(await moleculeSmiles(molecule(), 0, [], undefined)).toBe("F[C@H](Cl)Br.O");
+  const dropped = (warnings: { code: string }[]) => warnings.filter(warning => warning.code === "export.smiles_stereo_dropped").length;
+
+  it("is used when it describes the drawing: its stereo stays, and no loss is reported", async () => {
+    const warnings: Parameters<typeof moleculeSmiles>[2] = [];
+    const recorded = { ...molecule(), chemistry: { ...molecule().chemistry!, stereochemistry: ["R"] } };
+    expect(await moleculeSmiles(recorded, 0, warnings, undefined)).toBe("F[C@H](Cl)Br.O");
+    expect(dropped(warnings)).toBe(0);
+  });
+
+  it("reports the loss when the string used states no stereo, or the string not used did", async () => {
+    const silent: Parameters<typeof moleculeSmiles>[2] = [], stale: Parameters<typeof moleculeSmiles>[2] = [];
+    await moleculeSmiles({ ...molecule(), structure: "FC(Cl)Br.O", chemistry: { ...molecule().chemistry!, stereochemistry: ["R"] } }, 0, silent, undefined);
+    await moleculeSmiles({ ...molecule(), structure: "F(O)[C@H](Cl)Br" }, 0, stale, undefined);
+    expect([dropped(silent), dropped(stale)]).toEqual([1, 1]);
   });
 
   it("is not used when it joins the pieces, as an earlier release wrote it", async () => {
@@ -180,9 +216,17 @@ describe("a stored SMILES beside a hydrogen bond, with no structure engine", () 
     expect(smiles).toContain(".");
   });
 
-  it("is not used when a hydrogen bond lies inside one piece, where the count cannot tell", async () => {
+  // Counting pieces could not tell here, so a right string was refused and its stereo lost; the drawing itself tells.
+  it("is used when it describes the drawing, also with the hydrogen bond inside one piece", async () => {
     const inside = [...bonds.slice(0, 3), bond("h2", "f", "l", "hydrogen")];
     const same = { ...drawn("inside", atoms, inside), structure: "F[C@H](Cl)Br.O" };
-    expect(await moleculeSmiles(same, 0, [], undefined)).toBe(nativeSingleBondGraphSmiles(atoms, inside));
+    expect(await moleculeSmiles(same, 0, [], undefined)).toBe("F[C@H](Cl)Br.O");
+    expect(await moleculeSmiles({ ...same, structure: "F1[C@H](Cl1)Br.O" }, 0, [], undefined)).toBe(nativeSingleBondGraphSmiles(atoms, inside));
+  });
+
+  it("is not used when a ring closure crosses its dot: O1.O1CC is one molecule, ethyl hydroperoxide", async () => {
+    const ethanol = drawn("eth", [atom("c", "C", 100), atom("m", "C", 125), atom("o", "O", 150), atom("w", "O", 180)],
+      [bond("1", "c", "m"), bond("2", "m", "o"), bond("h", "o", "w", "hydrogen")]);
+    expect(await moleculeSmiles({ ...ethanol, structure: "O1.O1CC" }, 0, [], undefined)).toBe(ethanol.structure);
   });
 });

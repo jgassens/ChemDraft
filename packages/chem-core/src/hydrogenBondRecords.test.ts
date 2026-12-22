@@ -69,6 +69,19 @@ describe("a molfile left without its hydrogen bond records", () => {
     expect(stripped).toContain("M  V30 MDLV30/HILITE BONDS=(2 1 2)");
   });
 
+  it("reads a bond number written +1 as 1, as the molfile reader does", () => {
+    const source = (sign: string) => ["", "  test", "", "  0  0  0  0  0  0  0  0  0  0999 V3000",
+      "M  V30 BEGIN CTAB", `M  V30 COUNTS 3 ${sign}3 1 0 0`, "M  V30 BEGIN ATOM", "M  V30 1 C 0 0 0 0", "M  V30 2 O 1 0 0 0", "M  V30 3 O 2 0 0 0",
+      "M  V30 END ATOM", "M  V30 BEGIN BOND", `M  V30 ${sign}1 ${sign}10 2 3`, `M  V30 ${sign}2 1 1 2`, `M  V30 ${sign}3 1 2 3`, "M  V30 END BOND",
+      "M  V30 BEGIN SGROUP", `M  V30 1 SUP 0 ATOMS=(1 1) XBONDS=(${sign}2 ${sign}1 ${sign}2) CSTATE=(4 ${sign}2 -0.5 0 0) LABEL=Me`, "M  V30 END SGROUP",
+      "M  V30 END CTAB", "M  END", ""].join("\n");
+    const stripped = molfileWithoutHydrogenBonds(source("+"));
+    expect(stripped).toBe(molfileWithoutHydrogenBonds(source("")));
+    expect(stripped).toContain("COUNTS 3 2 1 0 0");
+    expect(stripped).toContain("M  V30 BEGIN BOND\nM  V30 1 1 1 2\nM  V30 2 1 2 3\nM  V30 END BOND");
+    expect(stripped).toContain("XBONDS=(1 1) CSTATE=(4 1 -0.5 0 0)");
+  });
+
   it("hands back the same source when it has no hydrogen bond record, or is no molfile", () => {
     const internal = moleculeToMolfileV3000(molecule, options).contents;
     expect(molfileWithoutHydrogenBonds(internal)).toBe(internal);
