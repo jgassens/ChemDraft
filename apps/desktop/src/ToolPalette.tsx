@@ -1,7 +1,9 @@
-import { paletteFocusDiagnostic } from "./paletteFocusDiagnostic";
+import { paletteFocusDiagnostic, paletteOrderDiagnostic } from "./paletteFocusDiagnostic";
 import type { ShortcutPlatform } from "@chemdraft/shortcut-engine";
 import { detectDesktopShortcutPlatform } from "./keyboardShortcuts";
 import { preventPaletteCommandPointerFocus } from "./paletteCommandPointerFocus";
+import { samePaletteTargets } from "./paletteCommitHold";
+import type { MoleculeInspectorModel, MoleculeInspectorTargets } from "./moleculeInspectorModel";
 import { waveSettingRanges, type WaveSetting } from "@chemdraft/art-engine";
 import { isBlockedByModalDialog } from "@chemdraft/shortcut-engine";
 import {
@@ -978,11 +980,12 @@ function MoleculeInspectorNumericControl({
   value: number | null | undefined;
   mixed: boolean | undefined;
   /** The document snapshot the value came from; a new object for every snapshot received. */
-  snapshot: unknown;
+  snapshot: MoleculeInspectorModel | undefined;
   range: { min: number; max: number; step: number };
   commandId: (value: number) => string;
   disabled: boolean;
-  onCommit: (commandId: string) => void;
+  /** `typedFor`: only for a typed number, what was selected when the typing began. */
+  onCommit: (commandId: string, typedFor?: MoleculeInspectorTargets) => void;
   onPreview: (commandId: string) => void;
   onCancel: (() => void) | undefined;
 }) {
@@ -1002,6 +1005,15 @@ function MoleculeInspectorNumericControl({
   // Whether Return ended the edit that made the outstanding commit (as opposed to a step).
   const pendingCommitEnded = useRef(false);
   const committedValues = useRef(new Set<number>());
+  // What the typed draft is for, and the last value shown for it (undefined: Mixed, or a commit is unanswered). The
+  // selection can change before the draft is sent: the number still goes to these targets, not to the new selection.
+  const typedFor = useRef<{ targets: MoleculeInspectorTargets | undefined; value: number | undefined }>(undefined);
+  const setTypedFor = () => {
+    typedFor.current = { targets: snapshot?.targets,
+      value: mixed || pendingCommit.current !== undefined ? undefined : value ?? undefined };
+  };
+  const showsTypedTargets = () => samePaletteTargets(typedFor.current?.targets, snapshot?.targets);
+  if (dirty.current && showsTypedTargets()) setTypedFor();
   const [sliderDraft, setSliderDraft] = useState<number | null>(null);
   const sliderChanged = useRef<number | undefined>(undefined);
   const sliderPreviewedValues = useRef(new Set<number>());
@@ -1063,6 +1075,7 @@ function MoleculeInspectorNumericControl({
       revert();
       return;
     }
+    const typed = dirty.current ? typedFor.current : undefined;
     setTypedDraft(false);
     if (rawValue.trim() === "") {
       // Clearing a field or leaving an unedited Mixed field must never apply 0.
@@ -1072,6 +1085,12 @@ function MoleculeInspectorNumericControl({
     const parsed = Number(rawValue);
     if (Number.isFinite(parsed)) {
       const next = Number(formatInspectorNumber(Math.max(range.min, Math.min(range.max, parsed))));
+      if (typed && !showsTypedTargets()) {
+        // The box already shows another selection: send the number to its own targets and show the box's value again.
+        revert();
+        if (next !== typed.value) onCommit(commandId(next), typed.targets);
+        return;
+      }
       // Keep steps local until the document's asynchronous snapshot catches up. Reverting
       // here makes a held arrow (or native spin button) start every tick at the old model.
       setDraft(formatInspectorNumber(next));
@@ -1081,7 +1100,8 @@ function MoleculeInspectorNumericControl({
         committedValues.current.add(next);
         pendingCommit.current = next;
         pendingCommitEnded.current = false;
-        onCommit(commandId(next));
+        if (typed?.targets) onCommit(commandId(next), typed.targets);
+        else onCommit(commandId(next));
       }
     } else {
       revert();
@@ -1094,6 +1114,12 @@ function MoleculeInspectorNumericControl({
     input?.addEventListener(PALETTE_INPUT_FOCUS_COMMIT_EVENT, settle);
     return () => input?.removeEventListener(PALETTE_INPUT_FOCUS_COMMIT_EVENT, settle);
   });
+  // A box that is disabled or removed while a number is typed (nothing is selected any more) may never get its blur.
+  // Runs after the effect of `documentDraft`, which drops the draft when the document changed.
+  const settleWithoutBlur = useRef(() => {});
+  settleWithoutBlur.current = () => { if (dirty.current && draft !== null) commit(draft); };
+  useEffect(() => { if (disabled) settleWithoutBlur.current(); }, [disabled]);
+  useEffect(() => () => settleWithoutBlur.current(), []);
   const commitSlider = () => {
     const next = sliderChanged.current;
     sliderChanged.current = undefined;
@@ -1139,12 +1165,17 @@ function MoleculeInspectorNumericControl({
             event.currentTarget.value = draft ?? modelText;
             return;
           }
-          if (!dirty.current) documentDraft.begin();
+          if (!dirty.current) {
+            documentDraft.begin();
+            setTypedFor();
+          }
           setTypedDraft(true);
           setDraft(event.currentTarget.value);
         }}
         onBlur={(event) => {
           if (dirty.current) {
+            const input = event.currentTarget;
+            paletteOrderDiagnostic(() => `palette number blur label=${JSON.stringify(label)} typed=${JSON.stringify(input.value)} hasFocus=${document.hasFocus()}`);
             commit(event.currentTarget.value);
             revert();
           } else if (pendingCommit.current === undefined) {
@@ -1443,9 +1474,10 @@ function MoleculeInspectorControls({ ringOnly = false }: { ringOnly?: boolean })
     };
   }, [activeTab, currentFontFamily]);
 
-  const invokeOrCommit = (commandId: string) => {
+  const invokeOrCommit = (commandId: string, typedFor?: MoleculeInspectorTargets) => {
     if (onCommit) {
-      onCommit(commandId);
+      if (typedFor) onCommit(commandId, typedFor);
+      else onCommit(commandId);
       return;
     }
     onInvoke(commandId);

@@ -87,6 +87,35 @@ describe("palette focus diagnostics", () => {
     expect(mocks.invoke).toHaveBeenCalledTimes(1);
   });
 
+  it("writes an order line with the wall-clock time only when diagnostics are on", async () => {
+    mocks.invoke.mockResolvedValue({ enabled: false });
+    const {
+      paletteFocusDiagnosticsReady, paletteOrderDiagnostic, setPaletteFocusDiagnosticsEnabledForTests,
+      waitForPaletteFocusDiagnosticsForTests
+    } = await import("./paletteFocusDiagnostic");
+    await paletteFocusDiagnosticsReady;
+    mocks.invoke.mockClear();
+    const detail = vi.fn<() => string | undefined>(() => "main window focus");
+    paletteOrderDiagnostic(detail);
+    await waitForPaletteFocusDiagnosticsForTests();
+    expect(detail).not.toHaveBeenCalled();
+    expect(mocks.invoke).not.toHaveBeenCalled();
+    setPaletteFocusDiagnosticsEnabledForTests(true);
+    try {
+      vi.spyOn(performance, "now").mockReturnValue(1234.56);
+      vi.spyOn(performance, "timeOrigin", "get").mockReturnValue(1_800_000_000_000);
+      paletteOrderDiagnostic(detail);
+      paletteOrderDiagnostic(() => undefined);
+      await waitForPaletteFocusDiagnosticsForTests();
+      expect(mocks.invoke.mock.calls).toEqual([
+        ["palette_focus_diagnostic", { line: "order t=1800000001234.6 main window focus" }]
+      ]);
+    } finally {
+      vi.restoreAllMocks();
+      setPaletteFocusDiagnosticsEnabledForTests(undefined);
+    }
+  });
+
   it("returns before logging or caller validation when the native bridge is off", () => {
     const source = readFileSync(new URL("../src-tauri/src/lib.rs", import.meta.url), "utf8");
     const command = source.slice(source.indexOf("fn palette_focus_diagnostic("), source.indexOf("// Diagnostics share"));
