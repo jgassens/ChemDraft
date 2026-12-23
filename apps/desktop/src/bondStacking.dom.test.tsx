@@ -212,20 +212,27 @@ describe("bond-tool drags match bond clicks", () => {
   it("wavy: a first drag released before the stereo engine has loaded makes the bond once it has", async () => {
     // A fresh window module: nothing earlier in this file has loaded the engine into it.
     const engine = deferred<typeof import("@chemdraft/ocl-adapter")>();
-    const load = vi.fn(() => engine.promise);
+    // Let the preload fail and settle before holding the drag import.
+    // Overlapping mocked imports can bypass the hold in Vitest.
+    let holdDrag = false;
+    const load = vi.fn(() => holdDrag ? engine.promise : Promise.reject(new Error("Preload unavailable")));
     vi.resetModules();
     vi.doMock("@chemdraft/ocl-adapter", load);
     try {
       const { MainWindow: FreshWindow } = await import("./MainWindow");
       const document = ethane();
       await mount("tool.wavyBond", document, "held-engine", FreshWindow);
+      await act(async () => { await vi.dynamicImportSettled(); });
+      const preloadCalls = load.mock.calls.length;
+      expect(preloadCalls).toBeGreaterThan(0);
+      holdDrag = true;
       const before = molecules(current());
       const wrapper = container.querySelector<HTMLElement>(`[data-object-id="${before[0]!.id}"]`)!;
       const [source, target] = before[0]!.atoms;
       await pointer("pointerdown", source!, wrapper);
       await pointer("pointermove", target!, wrapper);
       await pointer("pointerup", target!, wrapper);
-      expect(load).toHaveBeenCalled();
+      expect(load).toHaveBeenCalledTimes(preloadCalls + 1);
       expect(molecules(current())).toEqual(before);
       expect(container.querySelector('[data-can-undo="true"]')).toBeNull();
 

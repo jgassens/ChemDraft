@@ -26,12 +26,12 @@ import { createTableInspectorModel, type TableInspectorControl, type TableInspec
 import { createPhase4Document } from "./documentWorkflow";
 import { createDesktopShortcutRegistry, detectDesktopShortcutPlatform } from "./keyboardShortcuts";
 import type { ShortcutPlatform } from "@chemdraft/shortcut-engine";
-import { paletteLeavesChordToNativeMenu, paletteMenuShortcut } from "./paletteMenuShortcuts";
+import { isDocumentTabChangeCommand, paletteLeavesChordToNativeMenu, paletteMenuShortcut } from "./paletteMenuShortcuts";
 import { installNativeFlyoutKeyboard } from "./nativeFlyoutKeyboard";
 import { installToolsetContextMenu } from "./nativeToolsetContextMenu";
 import { createPaletteTooltipDismissal, dispatchPaletteTooltipDismiss } from "./paletteTooltipDismissal";
 import { pollPlacementAgainstFit, pollWorkAreaChanges, workAreaPlacementKey } from "./window-manager/workAreaPoll";
-import { disabledControlAtPointer, installPaletteInputFocus, isPaletteInputFocusPending, paletteInputFocusControl, PALETTE_INPUT_FOCUS_COMMIT_EVENT } from "./plugins/pluginPanelInputFocus";
+import { disabledControlAtPointer, installPaletteInputFocus, isPaletteInputFocusPending, paletteInputFocusControl, PALETTE_INPUT_FOCUS_CANCEL_EVENT, PALETTE_INPUT_FOCUS_COMMIT_EVENT } from "./plugins/pluginPanelInputFocus";
 import { installPaletteReturnRelease } from "./paletteReturnRelease";
 import { editHistoryDirection, forceDocumentHistoryCommandId, isCleanPaletteNumberInput, isTextEditingElement } from "./editHistoryRouting";
 import { applyKeybindingSchemeToCommands } from "./keybindingScheme";
@@ -249,6 +249,13 @@ function pinFixedToolbarScroll(shell: HTMLElement, body: HTMLElement): () => voi
     document.removeEventListener("scroll", onScroll, { capture: true });
     document.removeEventListener("wheel", onWheel, { capture: true });
   };
+}
+
+/** A press on the words of a color field ("Bond color"): its click opens the chooser, as a click on the
+ *  square does, so it must not start a window drag. Other labels still drag the window. */
+function isColorFieldLabelPress(target: EventTarget): boolean {
+  const control = target instanceof Element ? target.closest("label")?.control : undefined;
+  return control instanceof HTMLInputElement && control.type === "color";
 }
 
 const PALETTE_FIT_ATTEMPTS = 3;
@@ -1328,9 +1335,19 @@ export function PaletteWindow({
     const handleKeyDown = (event: KeyboardEvent) => {
       const menuCommand = paletteMenuShortcut(event, shortcutRegistry);
       if (menuCommand) {
-        const drafts = shellRef.current?.querySelectorAll<HTMLElement>('[data-palette-number-draft="true"]');
-        // Settle into the original document before Save/Export or a tab change. Commits
-        // and commands share ordered IPC; suppress AppKit's menu when settling a draft.
+        // Leaving the tab throws unconfirmed values away at once, and the preview they made in the drawing.
+        // Only Next and Previous Tab with one tab open do nothing. Close with one tab still closes it, so
+        // the enabled state sent to this palette counts for those two alone.
+        const changesTab = isDocumentTabChangeCommand(menuCommand);
+        if (changesTab && !(/^document\.(next|previous)Tab$/.test(menuCommand) &&
+            commandOverrides.get(menuCommand)?.enabled === false)) {
+          window.dispatchEvent(new Event(PALETTE_INPUT_FOCUS_CANCEL_EVENT));
+          cancelPreviewCommand();
+        }
+        const drafts = changesTab ? undefined
+          : shellRef.current?.querySelectorAll<HTMLElement>('[data-palette-number-draft="true"]');
+        // Settle into the document before Save/Export, never before a tab change. Commits
+        // and commands share ordered IPC; suppress AppKit's menu only when settling a draft.
         if (paletteLeavesChordToNativeMenu(menuCommand, platform) && !drafts?.length) return;
         event.preventDefault();
         settlingBeforeForwardRef.current = true;
@@ -1381,7 +1398,7 @@ export function PaletteWindow({
     return () => {
       window.removeEventListener("keydown", handleKeyDown);
     };
-  }, [shortcutRegistry, platform]);
+  }, [commandOverrides, documentKey, shortcutRegistry, platform]);
 
   const invokeCommand = (commandId: string) => {
     // A tool can be activated by keyboard or a synthesized click without a
@@ -1744,6 +1761,7 @@ export function PaletteWindow({
     if (isScrollOwnerPress(event.target)) return;
 
     if ((event.target as HTMLElement).closest("button, select, input, textarea, [data-palette-control]") ||
+      isColorFieldLabelPress(event.target) ||
       (shellRef.current && disabledControlAtPointer(shellRef.current, event.nativeEvent))) {
       return;
     }
@@ -1761,6 +1779,7 @@ export function PaletteWindow({
     if (isScrollOwnerPress(event.target)) return;
 
     if ((event.target as HTMLElement).closest("button, select, input, textarea, [data-palette-control]") ||
+      isColorFieldLabelPress(event.target) ||
       (shellRef.current && disabledControlAtPointer(shellRef.current, event.nativeEvent))) {
       return;
     }

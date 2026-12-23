@@ -276,8 +276,8 @@ the control/sink keeps focus (a Save As chooser may take it). Repeat Save As, Op
 Export, Preferences and zoom/view shortcuts. Ctrl+A/C/V/X and draft Undo/Redo stay in the field;
 clean-number history keeps its existing document route. On macOS Cmd+S uses the native menu
 exactly once with a clean field; a dirty typed draft commits first and the page saves exactly once.
-With a dirty draft, Save As/Export include the value and Ctrl+Tab commits to the original tab
-before switching. From a held checkbox/slider on macOS, Cmd+= zooms, Ctrl+Tab switches tabs,
+With a dirty draft, Save As/Export include the value; Ctrl+Tab, Close, New and Open throw it away at
+once, even if their dialog is canceled (Ctrl+Tab with one tab open keeps it). From a held checkbox/slider on macOS, Cmd+= zooms, Ctrl+Tab switches tabs,
 and Cmd+W closes the document tab. Hover the disabled number box itself:
 its real wrapper shows not-allowed, even before the palette becomes key; no title means no tooltip.
 Foreground after editing: type ahead in the Text size select, dismiss its popup, then press
