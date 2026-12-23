@@ -668,19 +668,22 @@ describe.each(["CDXML", "CDX"] as const)("C1 remaining losses in %s", format => 
   });
 
   it("keeps inner atom attributes and unchanged wrapper label runs when rebuilding a superatom", () => {
-    const xml = page('<fragment id="2"><n id="3" NodeType="Nickname" NeedsClean="yes" Warning="wrapper" p="60 60"><fragment id="4"><n id="5" Element="6" AS="R" NumHydrogens="1" Warning="body" p="60 60"/></fragment><t id="6"><s face="1">M</s><s face="2">e-</s></t></n></fragment>');
+    const xml = page('<fragment id="2"><n id="3" NodeType="Nickname" NeedsClean="yes" Warning="wrapper" p="60 60"><fragment id="4"><n id="5" Element="6" AS="R" NumHydrogens="1" Warning="body" p="60 60"/></fragment><t id="6"><s face="1">M</s><s face="2">e</s></t></n></fragment>');
     const imported = open(xml);
     const native = nativeMolecule(imported.document!);
     expect(native.superatoms).toHaveLength(1);
-    native.atoms[0].formalCharge = -1;
     const source = all(normalizedSource(xml), "n");
     const nodes = all(output(imported.document!), "n");
     expect(withoutIds(nodes[0]).attrs).toEqual(withoutIds(source[0]).attrs);
     expect(withoutIds(nodes[0]).kids.find(kid => kid.name === "t")).toEqual(withoutIds(source[0]).kids.find(kid => kid.name === "t"));
+    expect(withoutIds(nodes[1])).toEqual(withoutIds(source[1]));
+    expect(exportWarnings(imported.document!)).toEqual([]);
+    // An edited atom keeps its other attributes, but the label no longer stands over it.
+    native.atoms[0].formalCharge = -1;
     const body = withoutIds(source[1]);
     body.attrs.Charge = "-1";
-    expect(withoutIds(nodes[1])).toEqual(body);
-    expect(exportWarnings(imported.document!)).toEqual([]);
+    expect(all(output(imported.document!), "n").map(withoutIds)).toEqual([body]);
+    expect(exportWarnings(imported.document!).map(warning => warning.code)).toEqual(["cdxml.superatom_not_collapsed"]);
     expect(atomState(nativeMolecule(roundTrip(imported.document!).document!))).toEqual({
       ...plainState, element: "C", formalCharge: -1, labelLiteral: undefined, hydrogenCount: 1, stereo: ["R"]
     });

@@ -103,12 +103,12 @@ for a spelling the import reads as no element (`+6`, `6.0`, `-6`), the unknown a
 `cdx.element_spelling_not_written` names, so CDX never reopens such a node as carbon. A textual
 `Element` the import reads as naming no element (`1x`) on a node that reads no label of its own (a
 plain node, or one holding a fragment) is written as `*` too, with the same warning, never as the
-label `1x`. When an edit makes an unexpanded group's kept fragment expandable, the fragment is not
+label `1x`. When an edit makes an unexpanded group's kept fragment expandable, or a new label names
+another group than the fragment draws (`NMe3+` to `Br`, but not to `Me3N`), the fragment is not
 written (`cdxml.abbreviation_expansion_not_written`) and the node keeps its typed kind (`Nickname`,
 `Fragment`, `Unspecified`) when its text still reads as the live label; otherwise the live node's kind,
-`Element` and label are written. After an isotope edit, a kept label's mass number (`13CH3`) is
-rewritten in its own run, or dropped when the isotope is cleared; text that cannot be read as the
-element's label is written unchanged and named (`cdxml.atom_snapshot_attribute_not_written`).
+`Element` and label are written. Label text is never rewritten to follow an edited element atom: it
+is left out, and the node's attributes state the atom.
 `cdx.acylium_label_not_preserved` names a node whose `Element="Ac"` with charge +1 ChemDraft reads as
 the acylium ion. CDX holds only an atomic number in `Element`, so the visible CDX layer holds the
 nickname `Ac` with charge +1: where the file embeds the ChemDraft document, ChemDraft reopens the
@@ -290,10 +290,20 @@ order or dative change at it); moves, rotations, alignment and edits of other at
 ### Merging source atom snapshots
 
 Visible CDXML and CDX export starts from the imported atom node. An unchanged snapshot keeps its
-attributes and children verbatim (object ids may be remapped); an edited atom overwrites only its
-changed charge, isotope, radical, hydrogen constraint, element or label text. Unchanged `AS`,
-`NodeType`, annotations, styled label runs and unexpanded fragments stay intact. Supported R/S edits
-update `AS` too. Each snapshot records the imported native values in `cdxmlAbbreviations.nativeState`,
+attributes and children verbatim (object ids may be remapped). All that a node holds moves by its own
+atom's shift, however the rest of the group moved. An edited atom overwrites only its changed charge,
+isotope, radical, hydrogen constraint or element. An edited element atom loses its label text and
+`GenericNickname`, and the labels of the groups around it; an edited typed label keeps its text or
+takes the new one. Unchanged `AS`, `NodeType` and annotations stay intact. Supported R/S edits update
+`AS` too, and leave out the shown `(R)` and the order of the center's bonds. `BondOrdering` and the
+other attributes that name objects by id get the ids of this file, never those of another molecule.
+One that names an object that is gone, or a bond that was replaced, is left out. For a group with its
+own fragment, `BondOrdering` has one place for each end instead: a bond that is gone leaves a 0 in its
+place, and one new bond takes the one free place. It is left out only when the document cannot tell which
+bond an id named, or when one connection bond of an opened group would stand for two of its bonds. A
+warning says when it is left out, or when it does not name a new bond because more than one end or bond
+is possible.
+Each snapshot records the imported native values in `cdxmlAbbreviations.nativeState`,
 so comparisons use the same native interpretation on import and export. Every snapshotted atom
 retains an explicit source `NumHydrogens` constraint, including nonliteral atoms and D/T labels;
 absent counts stay absent, leaving ordinary implicit hydrogens engine-derived. Older snapshots

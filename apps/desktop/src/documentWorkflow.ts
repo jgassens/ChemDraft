@@ -207,6 +207,7 @@ import {
   type ViewMatrix
 } from "@chemdraft/chem-core";
 import {
+  cdxmlBondKey,
   exportDocumentToCdxml as exportDocumentToCdxmlEnvelope,
   openChemDraftPayload,
   importCdx,
@@ -10948,12 +10949,29 @@ export function normalizeCommittedDocument(
   // and plugin inserts re-derive the molecules they bring in themselves; other commits never do.
   if (options.preserveElectronMarks) document = withImpliedRadicalChemistryRederived(document);
   const reconciled = options.preserveElectronMarks ? document : reconcileNativeChargeMarks(document, options);
-  const recorded = withNativeDocumentLabelBondSides(reconciled);
+  const recorded = withGoneCdxmlBonds(withNativeDocumentLabelBondSides(reconciled));
   // Re-admitted to the patch engine's sharing, as `reconcileNativeChargeMarks` does.
   const normalized = recorded === reconciled ? reconciled : adoptDerivedDocument(reconciled, recorded);
   // Idempotent: a document the default normalization produced is its own committed normal form.
   if (Object.keys(options).length === 0) committedNormalForms.set(normalized, normalized);
   return normalized;
+}
+
+/** Marks each deleted bond as gone in the import's record of source bonds, because its id is given out again. */
+function withGoneCdxmlBonds(document: ChemDraftDocument): ChemDraftDocument {
+  const marked = (object: DocumentObject): DocumentObject => {
+    const record = object.type === "molecule" ? object.compatibility?.unknown.cdxmlAbbreviationBonds : undefined;
+    if (object.type !== "molecule" || !record) return object;
+    const live = new Set<unknown>(["", "gone", ...object.bonds.map(cdxmlBondKey)]);
+    if (Object.values(record).every(key => live.has(key))) return object;
+    const cdxmlAbbreviationBonds = Object.fromEntries(Object.entries(record).map(([id, key]) => [id, live.has(key) ? key : "gone"]));
+    return { ...object, compatibility: { ...object.compatibility!, unknown: { ...object.compatibility!.unknown, cdxmlAbbreviationBonds } } };
+  };
+  const pages = document.pages.map(page => {
+    const objects = page.objects.map(marked);
+    return objects.some((object, index) => object !== page.objects[index]) ? { ...page, objects } : page;
+  });
+  return pages.some((page, index) => page !== document.pages[index]) ? { ...document, pages } : document;
 }
 
 /**

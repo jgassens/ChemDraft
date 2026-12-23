@@ -1,10 +1,10 @@
-import { atomicNumberForElementSymbol, ChemDraftSyntheticStylePreset, normalizeAtomIsotope, type MoleculeAtom, type MoleculeObject } from "@chemdraft/chem-core";
-import { nativeAtomLabelReading, nativeStatedLabelCharge, nativeTypedChargedLabel, type NativeAtomLabelReading } from "@chemdraft/layout-engine";
+import { atomicNumberForElementSymbol, atomStatedHydrogenCount, ChemDraftSyntheticStylePreset, normalizeAtomIsotope, type MoleculeAtom, type MoleculeBond, type MoleculeObject, type Point } from "@chemdraft/chem-core";
+import { atomDerivedHydrogenCount, nativeAtomLabelReading, nativeBondOrderResolution, nativeStatedLabelCharge, nativeTypedChargedLabel, type NativeAtomLabelReading } from "@chemdraft/layout-engine";
 import { schemeSodiumHydroxideAbbreviation, type AbbreviationDefinition } from "@chemdraft/template-library";
 import type { CompatibilityConversionWarning } from "./index";
 import { cdxElementFromOrderedTree, type CdxElement } from "./cdxBinary";
 import { abbreviationExpansionIssue } from "./abbreviationExpansion";
-import { formatPoint } from "./coordinates";
+import { cdxmlToCssPx, cssPxToCdxml, formatPoint } from "./coordinates";
 import { cdxmlConnectionPointElementNamesAtom, cdxmlConnectionPointElementReading, cdxmlElementLabelIsAcylium, cdxmlElementReading, cdxmlElementReadingIsElement, cdxmlElementTextReading, cdxmlNodeIsIsotopicElement, cdxmlNodeLabelRead, cdxmlNodeOwnLabelText, cdxmlNodeTypeIsLabel, elementFromCdxmlAtom, isCdxmlConnectionPoint } from "./cdxmlNodeReading";
 
 export { abbreviationExpansionIssue, cdxmlNodeIsIsotopicElement };
@@ -32,7 +32,8 @@ interface SourceAbbreviation {
   sourceNode?: { name: string; attributes: Record<string, string>; children: Record<string, unknown>[] };
   depth?: number;
   superatomIndex?: number;
-  nativeState?: ReturnType<typeof cdxmlAtomNativeState>;
+  /** The atom as it was opened. Older snapshots have no `hydrogens` or `markCharge`: those edits then go unseen. */
+  nativeState?: Omit<ReturnType<typeof cdxmlAtomNativeState>, "markCharge"> & { markCharge?: number; hydrogens?: number };
 }
 
 const element = (name: string, attrs: Record<string, string>, kids: CdxElement[] = [], text = ""): CdxElement =>
@@ -76,18 +77,27 @@ export function cdxmlAtomChemistry(attributes: Record<string, string>, sourceLab
 export function cdxmlAtomNativeState(atom: MoleculeAtom, stereochemistry: readonly string[] = []) {
   return {
     element: atom.element, isotope: atom.isotope ?? null, formalCharge: atom.formalCharge,
-    markRadicals: atom.markRadicals ?? 0, hydrogenCount: atom.hydrogenCount ?? null,
+    markCharge: atom.markCharge ?? 0, markRadicals: atom.markRadicals ?? 0, hydrogenCount: atom.hydrogenCount ?? null,
     labelLiteral: atom.labelLiteral === true, labelBondSide: atom.labelBondSide ?? null,
     stereo: stereochemistry.filter(value => value.startsWith(`${atom.id}:`)).map(value => value.slice(atom.id.length + 1)),
     x: atom.x, y: atom.y
   };
 }
 
+/** Each atom's hydrogens: a typed label's stated count, else the count the atom states or its bonds leave room for. */
+export function cdxmlAtomHydrogens({ atoms, bonds }: Pick<MoleculeObject, "atoms" | "bonds">): (atom: MoleculeAtom) => number | undefined {
+  const resolution = nativeBondOrderResolution(atoms, bonds);
+  return atom => atom.labelLiteral ? atom.hydrogenCount
+    : atomStatedHydrogenCount(atom, resolution.bondsByAtom.get(atom.id) ?? []) ?? atomDerivedHydrogenCount(atom, bonds, atoms, resolution);
+}
+
+const sourceChemistry = (source: CdxElement) => cdxmlAtomChemistry(source.attrs, cdxmlNodeLabelRead(source.attrs,
+  { text: labelText(source), hasFragment: source.kids.some(child => child.name === "fragment") }));
+
 // Released snapshots predate nativeState. Reproduce their import policy without treating an
 // opaque NumHydrogens on an ordinary atom as an edit to its engine-derived implicit H count.
 function legacyNativeState(source: CdxElement, atom: MoleculeAtom, molecule: MoleculeObject) {
-  const original = cdxmlAtomChemistry(source.attrs, cdxmlNodeLabelRead(source.attrs,
-    { text: labelText(source), hasFragment: source.kids.some(child => child.name === "fragment") }));
+  const original = sourceChemistry(source);
   const hydrogenCount = Number(source.attrs.NumHydrogens);
   const aromatic = molecule.bonds.some(bond => bond.order === "aromatic" &&
     [bond.fromAtomId, bond.toAtomId].includes(atom.id));
@@ -114,63 +124,6 @@ function mergeLabel(source: CdxElement, label: string, warn: (reason: string) =>
   const replacement = element("s", text.text ? {} : { ...runs[0]?.attrs }, [], label);
   text.text = "";
   text.kids = [replacement, ...text.kids.filter(child => child.name !== "s" && child.name !== "#text")];
-}
-
-const SUPERSCRIPT_DIGITS = "⁰¹²³⁴⁵⁶⁷⁸⁹";
-const isMassDigit = (char: string) => /[0-9]/.test(char) || SUPERSCRIPT_DIGITS.includes(char);
-
-/**
- * After an isotope edit, a kept label that draws a mass number ("13CH3") must draw the atom's new one,
- * or none once the isotope is cleared. The digits are rewritten where they stand, in their own run and
- * script (ASCII or superscript), so every other run keeps its text and formatting. Text that draws no
- * mass number ("CH3") says less than the atom and is left as written. Text that cannot be read as
- * the element's label is written unchanged, and the warning says it may show a stale mass number.
- */
-function rewriteLabelIsotope(source: CdxElement, symbol: string, isotope: number | undefined,
-  warn: (reason: string) => void): void {
-  const label = source.kids.find(child => child.name === "t");
-  const text = label ? elementText(label) : "";
-  if (!label || !text.trim()) return;
-  const edit = isotope === undefined ? "the isotope was cleared" : `the isotope was changed to ${isotope}`;
-  const reading = cdxmlElementTextReading(text, symbol);
-  if (!reading) {
-    // Unreadable text cannot be checked for a mass number, let alone rewritten: say what it may now disagree with.
-    const stale = isotope === undefined ? "may still show a mass number the atom no longer has" : `may not show the atom's mass number ${isotope}`;
-    warn(`${edit}, but its label text "${text.trim()}" cannot be read as a label of ${symbol}, so ChemDraft could not check or rewrite any mass number in it; ` +
-      `it was written unchanged and ${stale}.`);
-    return;
-  }
-  if (reading.isotope === undefined || reading.isotope === isotope) return;
-  // Text segments in the order `elementText` reads them: a node's own text, then its children's.
-  const segments: CdxElement[] = [];
-  const collect = (node: CdxElement) => { segments.push(node); node.kids.forEach(collect); };
-  collect(label);
-  let started = false;
-  let done = false;
-  for (const segment of segments) {
-    let kept = "";
-    for (const char of segment.text) {
-      if (!done && /\s/.test(char)) { kept += char; continue; }
-      if (!done && isMassDigit(char)) {
-        if (!started && isotope !== undefined) {
-          const digits = String(isotope);
-          kept += SUPERSCRIPT_DIGITS.includes(char) ? [...digits].map(digit => SUPERSCRIPT_DIGITS[Number(digit)]).join("") : digits;
-        }
-        started = true;
-        continue;
-      }
-      done = true;
-      kept += char;
-    }
-    segment.text = kept;
-    if (done) break;
-  }
-  // A run that held only the old mass number is now empty; drop it rather than write an empty run.
-  label.kids = label.kids.filter(child => child.name !== "s" || elementText(child) !== "" || child.kids.length > 0);
-  const written = elementText(label);
-  if (cdxmlElementTextReading(written, symbol)?.isotope !== isotope) {
-    warn(`${edit}, but its label text "${text.trim()}" could not be rewritten to match; it was written as "${written.trim()}", which does not show the atom's mass number.`);
-  }
 }
 
 function warnNestedFragmentNotWritten(record: SourceAbbreviation, atom: MoleculeAtom,
@@ -246,6 +199,12 @@ function readGroupLabel(label: string): LabelReading | undefined {
   return body && { ...body, charge: stated };
 }
 
+/** The group a label names, whatever its spelling ("OMe", "MeO") or the sign it ends in; text the grammar cannot place names itself. */
+function groupNamed(label: string): string {
+  const text = label.trim().replace(/[+\-\u2212\u207A\u207B]$/, ""), reading = nativeAtomLabelReading(text, { bonded: true });
+  return JSON.stringify(reading.kind === "group" ? { ...reading.group, label: "" } : reading.kind === "spelled" ? reading : text);
+}
+
 function groupAtoms(group: Superatom, atomsById: ReadonlyMap<string, MoleculeAtom>): MoleculeAtom[] {
   return group.atomIds?.flatMap(id => {
     const atom = atomsById.get(id);
@@ -278,36 +237,31 @@ function readableLabelIssue(group: Superatom, atoms: readonly MoleculeAtom[]):
   return { readable: true, issue: netCharge === reading.charge ? undefined : "charge" };
 }
 
-/**
- * Rule 4: an imported group still showing its imported label, whose inner isotopes or net charge
- * were edited since import. Its label described the source atoms, not the live ones.
- */
-function sourceEditIssue(source: SourceAbbreviation | undefined, group: Superatom, molecule: MoleculeObject,
-  sources: readonly SourceAbbreviation[], atomsById: ReadonlyMap<string, MoleculeAtom>): "isotope" | "charge" | undefined {
-  if (!source || abbreviationLabel(source.source) !== group.label) return undefined;
-  const members = new Set(group.atomIds);
-  let chargeChange = 0;
-  let isotopeChanged = false;
-  for (const record of sources) {
-    if (record === source || record.expanded || record.atomIds.length !== 1 || !members.has(record.atomIds[0])) continue;
-    const atom = atomsById.get(record.atomIds[0]);
-    if (!atom) continue;
-    const original = record.nativeState ?? legacyNativeState(record.source, atom, molecule);
-    if (nativeIsotope(atom) !== nativeIsotope(original)) isotopeChanged = true;
-    chargeChange += atom.formalCharge - original.formalCharge;
-  }
-  return isotopeChanged ? "isotope" : chargeChange !== 0 ? "charge" : undefined;
+type AtomEdit = "isotope" | "charge" | "element" | "radical" | "hydrogen count";
+
+/** What an atom no longer has in common with the source node it was opened from, or undefined. */
+function atomEdit(atom: MoleculeAtom, original: NonNullable<SourceAbbreviation["nativeState"]>, hydrogens: number | undefined): AtomEdit | undefined {
+  const symbol = (element: string) => isHydrogen(element) ? "H" : element;
+  if (nativeIsotope(atom) !== nativeIsotope(original)) return "isotope";
+  // A charge drawn as a mark of its own since is written as that mark, so no text may draw it too.
+  if (atom.formalCharge !== original.formalCharge ||
+    (original.markCharge !== undefined && (atom.markCharge ?? 0) !== original.markCharge)) return "charge";
+  if (symbol(atom.element) !== symbol(original.element) || (atom.labelLiteral === true) !== original.labelLiteral) return "element";
+  if ((atom.markRadicals ?? 0) !== original.markRadicals) return "radical";
+  return original.hydrogens !== undefined && hydrogens !== original.hydrogens ? "hydrogen count" : undefined;
 }
 
 /**
  * Why a group must be written as its live atoms because its label can't carry them, or undefined.
  * A label the grammar reads is judged against the live atoms; one it cannot read is kept as
- * written, unless it is the imported label over imported atoms that were edited since.
+ * written. Rule 4: an imported label described its source atoms, so it goes when one was edited since.
  */
-function abbreviationLabelIssue(group: Superatom, source: SourceAbbreviation | undefined, molecule: MoleculeObject,
-  sources: readonly SourceAbbreviation[], atomsById: ReadonlyMap<string, MoleculeAtom>): "isotope" | "charge" | undefined {
+function abbreviationLabelIssue(group: Superatom, source: SourceAbbreviation | undefined,
+  edits: ReadonlyMap<string, AtomEdit>, atomsById: ReadonlyMap<string, MoleculeAtom>): AtomEdit | undefined {
   const judged = readableLabelIssue(group, groupAtoms(group, atomsById));
-  return judged.readable ? judged.issue : sourceEditIssue(source, group, molecule, sources, atomsById);
+  if (judged.readable && judged.issue) return judged.issue;
+  if (!source || abbreviationLabel(source.source) !== group.label) return undefined;
+  return group.atomIds?.map(id => edits.get(id)).find(edit => edit !== undefined);
 }
 
 function mergeSourceAtom(copy: CdxElement, generated: CdxElement, atom: MoleculeAtom,
@@ -342,14 +296,11 @@ function mergeSourceAtom(copy: CdxElement, generated: CdxElement, atom: Molecule
     // for "Pr"), so write the live element's atomic number.
     set("Element", generated.attrs.Element ?? "6");
   }
-  if (isotope(current) !== isotope(original) && current.element === original.element) {
-    rewriteLabelIsotope(copy, atom.element, isotope(current) ?? undefined, warn);
-  }
   if (current.element !== original.element) {
     // A literal's element field IS its label. Its source Element is independent wrapper data.
     if (!current.labelLiteral) set("Element", generated.attrs.Element ?? "6");
     else if (copy.attrs.Element === original.element) set("Element", current.element);
-    if (current.labelLiteral || copy.kids.some(child => child.name === "t")) {
+    if (current.labelLiteral) {
       const sourceLabel = abbreviationLabel(record.source);
       const label = sourceLabel === "H" && ["H", "D", "T"].includes(current.element) ? "H" : current.element;
       mergeLabel(copy, label, warn);
@@ -364,14 +315,32 @@ function mergeSourceAtom(copy: CdxElement, generated: CdxElement, atom: Molecule
   if (!sameMembers(current.stereo, original.stereo)) {
     set("AS", current.stereo.length === 1 && ["R", "S"].includes(current.stereo[0]) ? current.stereo[0] : undefined);
     if (current.stereo.length && copy.attrs.AS === undefined) warn("the edited atom stereo assignment cannot be written as AS; it remains only in the native document.");
+    // The shown "(R)" and the order of a center's bonds say what AS says, and go with it.
+    if (!nestedSource) set("BondOrdering", undefined);
+    copy.kids = copy.kids.filter(child => child.name !== "objecttag" || !["stereo", "cip"].includes((child.attrs.Name ?? "").trim().toLowerCase()));
   }
   if (JSON.stringify(current.labelBondSide) !== JSON.stringify(original.labelBondSide)) {
     warn("the edited side-dependent label interpretation has no source attribute; only its drawn bond side is visible.");
   }
   const moved = record.nativeState ? current.x !== original.x || current.y !== original.y
-    : JSON.stringify(copy.attrs.p?.trim().split(/\s+/).map(Number)) !== JSON.stringify(generated.attrs.p?.split(/\s+/).map(Number));
+    : JSON.stringify(record.source.attrs.p?.trim().split(/\s+/).map(Number)) !== JSON.stringify(generated.attrs.p?.split(/\s+/).map(Number));
   if (moved || copy.attrs.p === undefined) copy.attrs.p = generated.attrs.p;
+  // An old depth does not belong to a new place; a kept one is in the generated node.
+  if (moved && record.source.attrs.xyz !== undefined) set("xyz", generated.attrs.xyz);
 }
+
+/** How far an atom is from where its source node was opened, in points. */
+function atomMove({ nativeState, source }: SourceAbbreviation, atom: MoleculeAtom): Point {
+  const [x, y] = nativeState ? [nativeState.x, nativeState.y]
+    : (source.attrs.p ?? source.attrs.xyz ?? "").trim().split(/\s+/).map(value => cdxmlToCssPx(Number(value)));
+  return Number.isFinite(x) && Number.isFinite(y) ? { x: cssPxToCdxml(atom.x - x), y: cssPxToCdxml(atom.y - y) } : { x: 0, y: 0 };
+}
+
+/** A bond with the atoms it joins, because the id of a deleted bond is given out again. */
+export const cdxmlBondKey = (bond: MoleculeBond): string => [bond.id, ...[bond.fromAtomId, bond.toAtomId].sort()].join(" ");
+
+/** Attributes that name objects by id, also ones outside the node that holds them. A name that no longer holds is left out. */
+const references = ["BondOrdering", "Attachments", "AltGroupID", "BasisObjects", "BracketedObjectIDs", "GraphicID", "BondID", "InnerAtomID", "SupersededBy", "ChemicalPropertyDisplayID"];
 
 /**
  * The declarations (Element, Isotope, Charge, Radical) a rebuilt connection point carries from its
@@ -411,7 +380,10 @@ export function restoreCdxmlAbbreviations(
   atomIds: ReadonlyMap<string, string>,
   nextId: () => string,
   warnings: CompatibilityConversionWarning[],
-  positionLabel: (source: CdxElement, atom: MoleculeAtom) => void
+  positionLabel: (source: CdxElement, atom: MoleculeAtom) => void,
+  shiftPositions: (source: CdxElement, by: Point) => void,
+  ownIds: ReadonlyMap<string, string>,
+  pageIds: ReadonlyMap<string, string>
 ): Set<string> {
   const restoredAtoms = new Set<string>();
   const stored = molecule.compatibility?.unknown.cdxmlAbbreviations;
@@ -429,23 +401,52 @@ export function restoreCdxmlAbbreviations(
     message: `Abbreviation "${label}" is written as its live expanded atoms: ${reason} The label and source data remain in the native document.`,
     sourceObjectId: molecule.id });
 
+  // The id this file gives what a source id named; none for a bond that is gone or was replaced.
+  const bondIds = new Map(fragment.kids.filter(child => child.name === "b").map((bond, index) => [cdxmlBondKey(molecule.bonds[index]), bond.attrs.id]));
+  // A document of an older version has no record; there the ids its own bonds kept tell it.
+  const keys = new Map([...bondIds].map(([key, id]) => [id, key]));
+  const openedBonds = (molecule.compatibility?.unknown.cdxmlAbbreviationBonds ??
+    Object.fromEntries([...ownIds].flatMap(([id, now]) => keys.has(now) ? [[id, keys.get(now)]] : []))) as Record<string, string>;
+  const written = new Map<string, string | undefined>(ownIds);
+  for (const [id, key] of Object.entries(openedBonds)) written.set(id, bondIds.get(key));
+  for (const { source, atomIds: [atomId], expanded } of sources) written.set(source.attrs.id, expanded ? undefined : atomIds.get(atomId));
+
   // Remap *all* descendant IDs and their references together. Repeated labels and fragments must
   // never accidentally share connection points or text-object IDs with another abbreviation.
-  const cloneSource = (source: CdxElement, rootId: string): CdxElement => {
+  const cloneSource = (source: CdxElement, rootId: string, opened = false): CdxElement => {
     const copy = structuredClone(source);
     const ids = new Map<string, string>();
     const walk = (node: CdxElement, visit: (node: CdxElement) => void) => {
       visit(node); node.kids.forEach(child => walk(child, visit));
     };
     walk(copy, node => { if (node.attrs.id) ids.set(node.attrs.id, node === copy ? rootId : nextId()); });
+    // First what the node holds, then this molecule's own atoms and bonds, then the page's objects that are no molecule.
+    // The atoms and bonds an opened group holds are written from their own records, not from this copy.
+    const named = (id: string) => id === "0" ? id : ids.has(id) && !(opened && written.has(id)) ? ids.get(id) : written.has(id) ? written.get(id) : pageIds.get(id);
     walk(copy, node => {
       for (const key of ["id", "B", "E", "BondCircularOrdering", "ConnectionOrder", "CrossingBonds"]) {
         if (node.attrs[key]) node.attrs[key] = node.attrs[key].split(/\s+/).map(id => ids.get(id) ?? id).join(" ");
+      }
+      for (const key of references) {
+        const now = node.attrs[key]?.trim().split(/\s+/).map(named);
+        if (now?.includes(undefined)) delete node.attrs[key]; else if (now) node.attrs[key] = now.join(" ");
       }
     });
     copy.attrs.id = rootId;
     return copy;
   };
+
+  const atomsById = new Map(molecule.atoms.map(atom => [atom.id, atom]));
+  const moves = new Map(sources.flatMap(record => {
+    const atom = record.expanded ? undefined : atomsById.get(record.atomIds[0]);
+    return atom ? [[atom.id, atomMove(record, atom)] as const] : [];
+  }));
+  const edits = new Map<string, AtomEdit>();
+  const warnOrder = (sourceId: string | undefined, atomId: string, kept: boolean) => warnings.push({
+    code: "cdxml.atom_snapshot_attribute_not_written", sourceObjectId: sourceId, atomIds: [atomId],
+    message: `Source atom node ${sourceId ?? atomId}: BondOrdering, which says which bond meets which end of the group, ` +
+      `${kept ? "does not name a new bond whose end cannot be told" : "is not written, because the bonds it named cannot all be told"}.` });
+  const hydrogensOf = sources.length ? cdxmlAtomHydrogens(molecule) : () => undefined;
 
   for (const record of sources.filter(source => !source.expanded)) {
     const id = atomIds.get(record.atomIds[0]);
@@ -454,13 +455,51 @@ export function restoreCdxmlAbbreviations(
     const nativeAtom = molecule.atoms.find(atom => atom.id === record.atomIds[0]);
     if (!nativeAtom) continue;
     const copy = cloneSource(record.source, id!);
+    const original = record.nativeState ?? legacyNativeState(record.source, nativeAtom, molecule);
+    const hydrogens = hydrogensOf(nativeAtom);
+    const edit = atomEdit(nativeAtom, original, hydrogens);
+    if (edit) edits.set(nativeAtom.id, edit);
+    const meeting = () => molecule.bonds.filter(bond => [bond.fromAtomId, bond.toAtomId].includes(nativeAtom.id));
+    // Text stays upright on the page, so all a node holds moves exactly as its own atom did, however the group moved.
+    shiftPositions(copy, moves.get(nativeAtom.id)!);
     mergeSourceAtom(copy, fragment.kids[index], nativeAtom, record, molecule, warnings);
     positionLabel(copy, nativeAtom);
+    if (edit && !nativeAtom.labelLiteral && abbreviationLabel(copy) !== undefined) {
+      // Text that no longer describes the edited atom. Without it a reader draws the atom from its attributes.
+      copy.kids = copy.kids.filter(child => child.name !== "t");
+      delete copy.attrs.GenericNickname;
+      if (cdxmlNodeTypeIsLabel(copy.attrs)) delete copy.attrs.NodeType;
+      // Bonds of order 1.5 cannot say which ring atom has the hydrogen; the text may have been all that did.
+      // Its count holds while only the isotope changed and no bond came or went. A carbon's "C" may leave its hydrogens unsaid.
+      const text = cdxmlElementTextReading(abbreviationLabel(record.source) ?? "", nativeAtom.element);
+      const openedWith = sources.flatMap(({ source }) => source.kids.flatMap(body => body.kids))
+        .filter(({ name, attrs }) => name === "b" && [attrs.B, attrs.E].includes(record.source.attrs.id));
+      const holds = text && (text.hydrogensShown || nativeAtom.element !== "C") && nativeAtom.hydrogenCount === undefined &&
+        openedWith.length === meeting().length && !atomEdit({ ...nativeAtom, isotope: original.isotope ?? undefined }, original, hydrogens);
+      const count = holds ? text.hydrogens : hydrogens;
+      if (count !== undefined && meeting().some(bond => bond.order === "aromatic")) copy.attrs.NumHydrogens = String(count);
+    }
     const nested = copy.kids.filter(child => child.name === "fragment");
-    if (nested.length && abbreviationExpansionIssue(copy.attrs,
+    const order = record.source.attrs.BondOrdering?.trim().split(/\s+/);
+    if (nested.length && order?.[0]) {
+      // One place for each end of the group, 0 where its bond is gone. One new bond can only meet the one free end; nothing else is guessed.
+      const drawnSince = meeting().map(cdxmlBondKey).filter(key => !Object.values(openedBonds).includes(key));
+      const places = order.map(id => id === "0" ? id : openedBonds[id] ? bondIds.get(openedBonds[id]) ?? "0" : undefined);
+      if (drawnSince.length === 1 && places.filter(id => id === "0").length === 1) places[places.indexOf("0")] = bondIds.get(drawnSince.pop()!);
+      const kept = !places.includes(undefined);
+      if (kept) copy.attrs.BondOrdering = places.join(" "); else delete copy.attrs.BondOrdering;
+      if (!kept || drawnSince.length) warnOrder(record.source.attrs.id, nativeAtom.id, kept);
+    }
+    // A new label may be the old group spelled another way, or the only atom the body draws. Otherwise the body is not this atom's any more.
+    const drawn = nested.flatMap(body => body.kids.filter(child => child.name === "n" && !isCdxmlConnectionPoint(child.attrs)));
+    const only = drawn.length === 1 ? sourceChemistry(drawn[0]) : undefined;
+    const relabeled = nativeAtom.element !== original.element && groupNamed(nativeAtom.element) !== groupNamed(original.element) &&
+      !(only?.element === nativeAtom.element && [nativeIsotope(only), nativeIsotope(only) ?? nativeIsotope(original)].includes(nativeIsotope(nativeAtom)) &&
+        [only.formalCharge, only.formalCharge || original.formalCharge].includes(nativeAtom.formalCharge));
+    if (nested.length && (relabeled || abbreviationExpansionIssue(copy.attrs,
       nested.map(body => ({ atoms: body.kids.filter(child => child.name === "n").map(child => child.attrs),
         bonds: body.kids.filter(child => child.name === "b").map(child => child.attrs) })),
-      fragment.kids.filter(child => child.name === "b").map(child => child.attrs), record.depth ?? 0) === undefined) {
+      fragment.kids.filter(child => child.name === "b").map(child => child.attrs), record.depth ?? 0) === undefined)) {
       // This source was not expanded on import. An edit may remove its blocking charge,
       // isotope, radical or attachment constraint; restoring its now-expandable body would
       // replace the authoritative live atom with stale chemistry on the next open.
@@ -516,7 +555,6 @@ export function restoreCdxmlAbbreviations(
     (b.source?.depth ?? 0) - (a.source?.depth ?? 0) ||
     // Source records are in preorder, including in older payloads without an explicit depth.
     b.sourceIndex - a.sourceIndex);
-  const atomsById = new Map(molecule.atoms.map(atom => [atom.id, atom]));
   for (const { group, source } of groups) {
     const members = new Set(group.atomIds);
     const anchors = group.attachmentPoints.filter(anchor => anchor.kind === "atom" &&
@@ -534,18 +572,27 @@ export function restoreCdxmlAbbreviations(
     if (nodes.some(([, ids]) => [...ids].some(id => !members.has(id)))) {
       warn(group.label, "it overlaps another abbreviation without containing it."); continue;
     }
-    const labelIssue = abbreviationLabelIssue(group, source, molecule, sources, atomsById);
+    const labelIssue = abbreviationLabelIssue(group, source, edits, atomsById);
     if (labelIssue) {
       warn(group.label, `its label can't carry the ${labelIssue}.`); continue;
     }
     const ids = new Set(nodes.map(([node]) => node.attrs.id));
     const bodyBonds = fragment.kids.filter(node => node.name === "b" && ids.has(node.attrs.B) && ids.has(node.attrs.E));
     const wrapperId = nextId();
-    const sourceCopy = source ? cloneSource(source.source, wrapperId) : undefined;
+    const sourceCopy = source ? cloneSource(source.source, wrapperId, true) : undefined;
+    if (source) written.set(source.source.attrs.id, wrapperId);
+    // What the group's node holds stands on its attachment atom, however the rest moved.
+    const moved = moves.get(anchorId ?? group.atomIds![0]) ?? { x: 0, y: 0 };
+    if (sourceCopy) shiftPositions(sourceCopy, moved);
     const attributes: Record<string, string> = { ...sourceCopy?.attrs, id: wrapperId, NodeType: sourceCopy?.attrs.NodeType ?? "Nickname" };
     const anchorNode = fragment.kids.find(node => node.name === "n" && node.attrs.id === displayIds.get(anchorId ?? group.atomIds![0]));
     if (anchorNode) attributes.p = anchorNode.attrs.p;
     const sourceBody = sourceCopy?.kids.find(child => child.name === "fragment");
+    if (source?.source.attrs.xyz !== undefined && (moved.x || moved.y)) {
+      if (anchorNode?.attrs.xyz) attributes.xyz = anchorNode.attrs.xyz; else delete attributes.xyz;
+    }
+    // Only the frame is about all its atoms, and fits while they made one shift (to 0.01 pt).
+    if (group.atomIds!.map(id => moves.get(id) ?? moved).some(by => Math.hypot(by.x - moved.x, by.y - moved.y) > 0.01)) delete sourceBody?.attrs.BoundingBox;
     const body = element("fragment", { ...sourceBody?.attrs, id: nextId() }, [...nodes.map(([node]) => node), ...bodyBonds,
       ...(sourceBody?.kids.filter(child => child.name !== "n" && child.name !== "b") ?? [])]);
     // Read from the source itself, not the clone, so a warning names the id the source file uses
@@ -559,9 +606,15 @@ export function restoreCdxmlAbbreviations(
         `which was not written: ${reason} The source data remain in the native document.`
     }));
     if (anchorId) {
-      const connectionId = nextId();
+      const connectionId = nextId(), connectionBondId = nextId();
       body.kids.push(element("n", { id: connectionId, ...declared, NodeType: "ExternalConnectionPoint" }),
-        element("b", { id: nextId(), B: connectionId, E: displayIds.get(anchorId)!, Order: "1" }));
+        element("b", { id: connectionBondId, B: connectionId, E: displayIds.get(anchorId)!, Order: "1" }));
+      // Inside the group this bond stands for the one that leaves it. It cannot stand for two.
+      const outer = crossingBonds.map(bond => bondIds.get(cdxmlBondKey(bond))), order = anchorNode?.attrs.BondOrdering?.split(" ");
+      if (order && order.filter(id => outer.includes(id)).length > 1) {
+        delete anchorNode!.attrs.BondOrdering;
+        warnOrder([...written].find(([, id]) => id === anchorNode!.attrs.id)?.[0], anchorId, false);
+      } else if (order) anchorNode!.attrs.BondOrdering = order.map(bondId => outer.includes(bondId) ? connectionBondId : bondId).join(" ");
     }
     const wrapper = sourceCopy ?? element("n", attributes);
     wrapper.attrs = attributes;
