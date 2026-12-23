@@ -323,10 +323,14 @@ describe("template SMILES paste", () => {
       const afterReset = port.read("initial")!.pages[0]!.objects;
       if (reset === "selection.nudge.right.large") {
         expect(afterReset.at(-1)!.x).toBeCloseTo(second.object.x + 10, 6);
+        expect(afterReset.at(-1)!.y).toBeCloseTo(second.object.y, 6);
       } else expect(afterReset).toEqual([first.object]);
       const next = await paste(strings[0]!);
-      expect(next.centre.x).toBeCloseTo(first.centre.x, 6);
-      expect(next.centre.y).toBeCloseTo(first.centre.y, 6);
+      // The first paste still holds the starting spot, so a new run goes beside it: to the right, or below when the
+      // nudged paste is there. The old run would go on to 48, 48.
+      const below = reset === "selection.nudge.right.large";
+      expect(next.centre.x - first.centre.x).toBeCloseTo(below ? 0 : next.object.width + 24, 6);
+      expect(next.centre.y - first.centre.y).toBeCloseTo(below ? next.object.height + 24 : 0, 6);
     });
     it("resets an explicit context-menu paste even when the pointer stays at the same point", async () => {
       const { paste, port } = await setup();
@@ -334,8 +338,9 @@ describe("template SMILES paste", () => {
       await paste(strings[0]!);
       const read = vi.mocked(clipboard.readClipboardPayload);
       const placed: { x: number; y: number }[] = [];
-      for (let index = 0; index < 2; index++) {
-        read.mockResolvedValueOnce({ types: ["text/plain"], textItems: [{ type: "text/plain", text: strings[0]! }] });
+      // Two different molecules: the second does not hide the first, so nothing but a running record moves it.
+      for (const [index, text] of [strings[0]!, "CCO"].entries()) {
+        read.mockResolvedValueOnce({ types: ["text/plain"], textItems: [{ type: "text/plain", text }] });
         await act(async () => container.querySelector(".page")!.dispatchEvent(new MouseEvent("contextmenu", {
           bubbles: true, cancelable: true, button: 2, clientX: 180, clientY: 240
         })));
@@ -350,9 +355,11 @@ describe("template SMILES paste", () => {
         const bounds = documentObjectVisualBounds(object);
         placed.push({ x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 });
       }
-      expect(placed[0]!.x).toBeCloseTo(180, 6);
-      expect(placed[0]!.y).toBeCloseTo(240, 6);
-      expect(placed[1]).toEqual(placed[0]);
+      // Both at the clicked point. A run that went on would put the second at 204, 264.
+      for (const centre of placed) {
+        expect(centre.x).toBeCloseTo(180, 6);
+        expect(centre.y).toBeCloseTo(240, 6);
+      }
     });
   });
   it.each([
