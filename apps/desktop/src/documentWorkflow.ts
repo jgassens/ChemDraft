@@ -19476,7 +19476,84 @@ function flipNativeMoleculeObjectAroundPointPatches(
     { flipAxis: axis }
   );
 
-  return [{ op: "updateObject", objectId, changes: flipped }, ...markPatches];
+  return [{ op: "updateObject", objectId, changes: withoutReversedStereoRecords(flipped) }, ...markPatches];
+}
+
+const isStoredRS = (value: unknown): boolean => typeof value === "string" && /^\s*\(?[RS]\)?\s*$/i.test(value);
+
+/**
+ * `flipped` without what was stored about the form it no longer draws. A flip draws the mirror image,
+ * so it reverses every center drawn with a wedge or hash, and the R or S stored for that center goes.
+ * It is removed, never swapped: a CDXML r or s, which a mirror image keeps, was stored as R or S too.
+ * E and Z stay, and so does the R or S of a center drawn without a wedge or hash: nothing drawn there
+ * was reversed. The stored structure text also stays exactly as it was. Exports and analysis read the
+ * drawing (Copy as SMILES uses stored SMILES only when the structure engine cannot run), and only that
+ * text holds the atom-map numbers and atom lists the app handoff looks for.
+ */
+function withoutReversedStereoRecords(flipped: MoleculeObject): MoleculeObject {
+  // The narrow end of a wedge or hash is the center it describes.
+  // The middle atom of an allene is never one, so its R or S stays: the app handoff refuses an allene by it.
+  const reversed = new Set(flipped.bonds.flatMap((bond) =>
+    bond.display?.bondStyle === "wedge" || bond.display?.bondStyle === "hashed" ? [bond.fromAtomId] : []));
+  if (reversed.size === 0) return flipped;
+
+  const next = { ...flipped };
+  if (flipped.chemistry) {
+    // Import writes "<atom id>:R". Validate writes "atom 3 (R)", read from the wedges drawn before the flip;
+    // its lowercase r or s stays, because a mirror image keeps it.
+    next.chemistry = { ...flipped.chemistry, stereochemistry: flipped.chemistry.stereochemistry.filter((label) => {
+      const split = label.lastIndexOf(":");
+      return split < 0 ? !/^atom \d+ \([RS]\)$/.test(label)
+        : !(reversed.has(label.slice(0, split)) && isStoredRS(label.slice(split + 1)));
+    }) };
+  }
+  if (flipped.compatibility) {
+    const unknown = { ...flipped.compatibility.unknown };
+    for (const key of ["cdxmlAtomStereochemistryByAtomId", "atomStereochemistryByAtomId", "stereochemistryByAtomId"]) {
+      const record = unknown[key];
+      if (!record || typeof record !== "object") continue;
+      const kept = Object.entries(record).filter(([atomId, value]) => !(reversed.has(atomId) &&
+        isStoredRS(value && typeof value === "object" && "assignment" in value ? value.assignment : value)));
+      if (kept.length > 0) unknown[key] = Object.fromEntries(kept);
+      else delete unknown[key];
+    }
+    if (Array.isArray(unknown.cdxmlAbbreviations)) {
+      unknown.cdxmlAbbreviations = withoutReversedAbbreviationStereo(unknown.cdxmlAbbreviations, reversed);
+    }
+    next.compatibility = { ...flipped.compatibility, unknown };
+  }
+  return next;
+}
+
+interface StoredCdxmlNode { name: string; attrs: Record<string, string | undefined>; kids: StoredCdxmlNode[] }
+
+/**
+ * An imported group keeps its source nodes, and CDXML export writes them back, so the R or S they
+ * state for a reversed atom goes too: the AS attribute and the "stereo" or "cip" tag that spells it.
+ */
+function withoutReversedAbbreviationStereo(records: readonly unknown[], reversed: ReadonlySet<string>): unknown[] {
+  type StoredRecord = { atomIds: string[]; expanded?: boolean; source: StoredCdxmlNode; nativeState?: { stereo?: unknown } };
+  const readable = (record: unknown): record is StoredRecord => {
+    const value = record as Partial<StoredRecord> | null;
+    return Array.isArray(value?.atomIds) && !!value.source?.attrs && Array.isArray(value.source.kids);
+  };
+  const isReversed = (record: StoredRecord) => record.atomIds.some((id) => reversed.has(id));
+  // Every atom inside a group has a record of its own, which names the source node it came from.
+  // A node no other atom's record names belongs to the reversed center.
+  const atomRecords = records.filter(readable).filter((record) => !record.expanded);
+  const keptNodeIds = new Set(atomRecords.filter((record) => !isReversed(record)).map((record) => record.source.attrs.id));
+  for (const id of [undefined, ...atomRecords.filter(isReversed).map((record) => record.source.attrs.id)]) keptNodeIds.delete(id);
+  const strip = (node: StoredCdxmlNode): StoredCdxmlNode => {
+    if (node.name !== "n" || keptNodeIds.has(node.attrs.id)) return { ...node, kids: node.kids.map(strip) };
+    const { AS, ...attrs } = node.attrs;
+    return { ...node, attrs: AS === undefined || isStoredRS(AS) ? attrs : node.attrs,
+      kids: node.kids.filter((kid) => kid.name !== "objecttag" ||
+        !["stereo", "cip"].includes((kid.attrs.Name ?? "").trim().toLowerCase())).map(strip) };
+  };
+  return records.map((record) => !readable(record) || !isReversed(record) ? record : {
+    ...record, source: strip(record.source),
+    ...(record.nativeState ? { nativeState: { ...record.nativeState, stereo: [] } } : {})
+  });
 }
 
 
