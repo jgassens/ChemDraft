@@ -319,16 +319,19 @@ describe("template SMILES paste", () => {
       const second = await paste(strings[0]!);
       if (reset === "selection.delete") {
         await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true, cancelable: true })));
+      } else if (reset === "selection.nudge.right.large") {
+        // Far enough to free the spot one step from the first paste.
+        for (let i = 0; i < 5; i++) await command(reset);
       } else await command(reset);
       const afterReset = port.read("initial")!.pages[0]!.objects;
       if (reset === "selection.nudge.right.large") {
-        expect(afterReset.at(-1)!.x).toBeCloseTo(second.object.x + 10, 6);
+        expect(afterReset.at(-1)!.x).toBeCloseTo(second.object.x + 50, 6);
+        expect(afterReset.at(-1)!.y).toBeCloseTo(second.object.y, 6);
       } else expect(afterReset).toEqual([first.object]);
       const next = await paste(strings[0]!);
-      // The first paste is still at the starting spot, so the new run takes the next free one: past the nudged paste too.
-      const step = reset === "selection.nudge.right.large" ? 48 : 24;
-      expect(next.centre.x).toBeCloseTo(first.centre.x + step, 6);
-      expect(next.centre.y).toBeCloseTo(first.centre.y + step, 6);
+      // The first paste still holds the starting spot, so a new run takes the next one. The old run would go on to 48.
+      expect(next.centre.x).toBeCloseTo(first.centre.x + 24, 6);
+      expect(next.centre.y).toBeCloseTo(first.centre.y + 24, 6);
     });
     it("resets an explicit context-menu paste even when the pointer stays at the same point", async () => {
       const { paste, port } = await setup();
@@ -336,8 +339,9 @@ describe("template SMILES paste", () => {
       await paste(strings[0]!);
       const read = vi.mocked(clipboard.readClipboardPayload);
       const placed: { x: number; y: number }[] = [];
-      for (let index = 0; index < 2; index++) {
-        read.mockResolvedValueOnce({ types: ["text/plain"], textItems: [{ type: "text/plain", text: strings[0]! }] });
+      // Two different molecules: the second does not hide the first, so nothing but a running record moves it.
+      for (const [index, text] of [strings[0]!, "CCO"].entries()) {
+        read.mockResolvedValueOnce({ types: ["text/plain"], textItems: [{ type: "text/plain", text }] });
         await act(async () => container.querySelector(".page")!.dispatchEvent(new MouseEvent("contextmenu", {
           bubbles: true, cancelable: true, button: 2, clientX: 180, clientY: 240
         })));
@@ -352,11 +356,11 @@ describe("template SMILES paste", () => {
         const bounds = documentObjectVisualBounds(object);
         placed.push({ x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 });
       }
-      expect(placed[0]!.x).toBeCloseTo(180, 6);
-      expect(placed[0]!.y).toBeCloseTo(240, 6);
-      // One step from the clicked point, not from the run before it: right on the first paste it could not be seen.
-      expect(placed[1]!.x).toBeCloseTo(204, 6);
-      expect(placed[1]!.y).toBeCloseTo(264, 6);
+      // Both at the clicked point. A run that went on would put the second at 204, 264.
+      for (const centre of placed) {
+        expect(centre.x).toBeCloseTo(180, 6);
+        expect(centre.y).toBeCloseTo(240, 6);
+      }
     });
   });
   it.each([
