@@ -4,7 +4,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as oclAdapter from "@chemdraft/ocl-adapter";
-import { applyPatch, type ChemDraftDocument, type MoleculeObject, type Point } from "@chemdraft/chem-core";
+import { applyPatch, type ChemDraftDocument, type ElectronMarkObject, type MoleculeObject, type Point } from "@chemdraft/chem-core";
 import { MainWindow } from "./MainWindow";
 import * as cleanUpStereoGuard from "./cleanUpStereoGuard";
 import * as workflow from "./documentWorkflow";
@@ -590,6 +590,181 @@ describe("bond-tool drags match bond clicks", () => {
         expect(shown!.bondEnd).toBeNull();
         expect(statusText).toBe("Freeform bond not placed: the page edge leaves no room in that direction");
       });
+    });
+  });
+
+  describe("a bond dragged from empty page", () => {
+    const L = 22;
+    const press = { x: 300, y: 300 };
+    const carbon = { x: 322, y: 300 };
+    const oxygen = { x: 344, y: 300 };
+    const methanol = (at: Point = carbon) => drawing("CO", [at, { x: at.x + L, y: at.y }]);
+    const page = () => current().pages[0]!;
+    /** `document` with its first molecule's atom `index` changed as if it had been drawn or typed so. */
+    const withAtom = (document: ChemDraftDocument, index: number, changes: Partial<MoleculeObject["atoms"][number]>) => {
+      const [molecule] = molecules(document);
+      return normalizeCommittedDocument(applyPatch(document, { op: "updateObject", objectId: molecule!.id, changes: {
+        atoms: molecule!.atoms.map((atom, place) => place === index ? { ...atom, ...changes } : atom)
+      } }));
+    };
+
+    /** Presses the page at `from`, passes each point of `to` and lets go at the last; then the app's own undo and redo. */
+    async function drag(tool: string, document: ChemDraftDocument, to: Point | Point[], name: string, altKey = false, from: Point = press) {
+      await mount(tool, document, name);
+      const surface = container.querySelector(".page")!;
+      const path = Array.isArray(to) ? to : [to];
+      const start = page();
+      await pointer("pointerdown", from, surface, altKey);
+      for (const point of path) await pointer("pointermove", point, surface, altKey);
+      const shown = page();
+      await pointer("pointerup", path.at(-1)!, surface, altKey);
+      const released = page();
+      const selection = current().selection.objectIds;
+      const statusText = status();
+      const undoable = container.querySelector('[data-can-undo="true"]') !== null;
+      if (undoable) {
+        await command("edit.undo");
+        expect(status(), name).toBe("Undid Add Bond");
+        expect(page(), name).toEqual(start);
+        expect(container.querySelector('[data-can-undo="true"]'), name).toBeNull();
+        await command("edit.redo");
+        expect(page(), name).toEqual(released);
+      }
+      return { start, shown, released, selection, statusText, undoable, before: molecules({ ...document, pages: [start] }), after: molecules({ ...document, pages: [released] }) };
+    }
+    type Result = Awaited<ReturnType<typeof drag>>;
+    /** One molecule, the one there was, with one atom more at `from` and one bond more, from it to atom `index`. */
+    const expectJoined = ({ start, shown, released, before, after, selection, undoable }: Result, name: string, index = 0, from: Point = press) => {
+      const [old] = before, [molecule] = after;
+      expect(undoable, name).toBe(true);
+      expect(released.objects.map(object => object.id), name).toEqual(start.objects.map(object => object.id));
+      expect(selection, name).toEqual([old!.id]);
+      expect(molecule!.style, name).toEqual(old!.style);
+      expect(molecule!.atoms.slice(0, -1), name).toEqual(old!.atoms);
+      expect(molecule!.atoms.at(-1), name).toMatchObject({ element: "C", ...from });
+      expect(molecule!.bonds.slice(0, -1), name).toEqual(old!.bonds);
+      expect(molecule!.bonds.at(-1), name).toMatchObject({ fromAtomId: molecule!.atoms.at(-1)!.id, toAtomId: old!.atoms[index]!.id });
+      // What the page showed before the release is what the release made.
+      expect(shown.objects, name).toEqual(released.objects);
+    };
+    const expectNothing = ({ start, shown, released, undoable }: Result, name: string) => {
+      expect(undoable, name).toBe(false);
+      expect(shown, name).toEqual(start);
+      expect(released, name).toEqual(start);
+    };
+
+    it("let go on another molecule's atom is one molecule with one new atom, and one undo entry", async () => {
+      const result = await drag("tool.bond", methanol(), carbon, "page-on");
+      expectJoined(result, "on");
+      expect(result.after[0]!.chemistry?.formula).toBe("C2H6O");
+      expect(result.statusText).toBe("Placed freeform carbon bond; molecule has 3 atoms");
+    });
+
+    it.each([false, true])("let go 60%% of the way, up to 5 degrees off, or beside the atom is the same (Option held: %s)", async altKey => {
+      const on = await drag("tool.bond", methanol(), carbon, `page-on-${altKey}`, altKey);
+      const ends = [...[0, 5, -5].map(error => polar(press, error, 0.6 * L)), { x: 326, y: 306 }, { x: 330, y: 300 }];
+      for (const to of ends) {
+        const name = `${to.x}, ${to.y}`;
+        const early = await drag("tool.bond", methanol(), to, `page-early-${altKey}-${name}`, altKey);
+        expectJoined(early, name);
+        expect(early.after, name).toEqual(on.after);
+      }
+    });
+
+    it("reaches an atom under the pointer farther than one bond length away", async () => {
+      expectJoined(await drag("tool.bond", methanol({ x: 380, y: 330 }), { x: 384, y: 326 }, "page-far"), "far");
+    });
+
+    it.each([
+      "tool.bond", "tool.doubleBond", "tool.tripleBond", "tool.wedgeBond", "tool.hashedBond", "tool.boldBond", "tool.wavyBond",
+      "tool.dashedBond", "tool.doubleBond:dashed", "tool.doubleBond:either"
+    ])("%s: the bond is the one the tool draws there, its first atom at the press", async tool => {
+      const alone = await drag(tool, createPhase4Document("Empty page"), polar(press, 0, 0.6 * L), `alone-${tool}`);
+      const joined = await drag(tool, methanol(), polar(press, 0, 0.6 * L), `joined-${tool}`);
+      expectJoined(joined, tool);
+      const kind = ({ after }: Result) => {
+        const bond = after[0]!.bonds.at(-1)!;
+        return { order: bond.order, stereo: bond.stereo, style: bond.display?.bondStyle,
+          first: after[0]!.atoms.find(atom => atom.id === bond.fromAtomId)! };
+      };
+      expect(kind(joined)).toMatchObject({ ...kind(alone), first: press });
+    });
+
+    it("keeps the molecule's wedge, label, charge mark and atom style", async () => {
+      const crowded = drawing("CC(N)O", [{ x: 366, y: 300 }, oxygen, { x: 355, y: 281 }, carbon], "wedge");
+      const [molecule] = molecules(crowded);
+      const styled = applyPatch(crowded, { op: "updateObject", objectId: molecule!.id,
+        changes: { style: { ...molecule!.style, atomLabelFontSizes: { [molecule!.atoms[2]!.id]: 17 } } } });
+      // The sign stands to the left of the oxygen, where the new bond goes, so it moves clear of it.
+      const charged = normalizeCommittedDocument(workflow.applyChargeToolAtPoint(styled, { kind: "charge", charge: 1 }, { x: 310, y: 300 }));
+      const result = await drag("tool.bond", charged, polar(press, 0, 0.6 * L), "page-kept");
+      expectJoined(result, "kept", 3);
+      const mark = (at: Result["start"]) => at.objects.find((object): object is ElectronMarkObject => object.type === "electron-mark")!;
+      expect(mark(result.start).anchor).toMatchObject({ objectId: molecule!.id, atomId: molecule!.atoms[3]!.id });
+      expect(mark(result.released).anchor).toEqual(mark(result.start).anchor);
+      expect(mark(result.released).x).not.toBe(mark(result.start).x);
+    });
+
+    it("the atom's limits are those of a drag onto it from an atom", async () => {
+      // A carbon with four bonds takes a fifth, with the valence warning; a typed group takes no double bond.
+      const full = drawing("CC(C)(C)C", [oxygen, carbon, { x: 322, y: 278 }, { x: 322, y: 322 }, polar(carbon, 45, L)]);
+      expectJoined(await drag("tool.bond", full, polar(press, 0, 0.6 * L), "page-full"), "full", 1);
+      const group = withAtom(methanol(), 0, { element: "Ph", labelVisible: true });
+      const refused = await drag("tool.doubleBond", group, polar(press, 0, 0.6 * L), "page-refused");
+      expectNothing(refused, "refused");
+      const beside = applyPatch(group, { op: "addObject", pageId: group.pages[0]!.id,
+        object: { ...molecules(drawing("CC", [press, { x: 278, y: 300 }]))[0]!, id: "mol_other" } });
+      const fromAtom = await run("tool.doubleBond", { ...beside, pages: [{ ...beside.pages[0]!, objects: [...beside.pages[0]!.objects].reverse() }] },
+        { from: 0, to: carbon }, "atom-refused");
+      expect(fromAtom.after).toEqual(fromAtom.before);
+      expect(refused.statusText).toBe("Freeform bond not placed: Ph is not a plain element, so its bond order is left alone");
+      expect(refused.statusText).toBe(fromAtom.statusText);
+    });
+
+    it("the page edge pushing the end onto an atom draws nothing and says so", async () => {
+      const document = drawing("CO", [{ x: 1, y: 300 }, { x: 1, y: 322 }]);
+      const result = await drag("tool.bond", document, { x: 10, y: 300 }, "page-edge", false, { x: 17, y: 300 });
+      expectNothing(result, "edge");
+      expect(result.statusText).toBe("Freeform bond not placed: the page edge leaves no room in that direction");
+    });
+
+    it("a drag that ends near no atom, or goes on past one, draws the bond it draws on an empty page", async () => {
+      for (const altKey of [false, true]) for (const [name, path] of [
+        ["beside", [polar(press, 30, 0.6 * L)]],
+        ["past", [carbon, polar(press, 60, 2 * L)]],
+        ["back", [carbon, polar(press, 60, 2 * L), carbon, polar(press, -90, 0.6 * L)]]
+      ] as const) {
+        const label = `${name} ${altKey}`;
+        const alone = await drag("tool.wedgeBond", createPhase4Document("Empty page"), [...path], `miss-alone-${label}`, altKey);
+        const missed = await drag("tool.wedgeBond", methanol(), [...path], `miss-${label}`, altKey);
+        expect(missed.after[0], label).toEqual(missed.before[0]);
+        expect(missed.after, label).toHaveLength(2);
+        expect([missed.after[1]!.atoms, missed.after[1]!.bonds], label).toEqual([alone.after[0]!.atoms, alone.after[0]!.bonds]);
+        expect(missed.shown.objects, label).toEqual(missed.released.objects);
+        expect(missed.statusText, label).toBe(alone.statusText);
+      }
+    });
+
+    it("Escape while the end is on the atom brings the page back", async () => {
+      await mount("tool.bond", methanol(), "page-escape");
+      const surface = container.querySelector(".page")!;
+      const start = current();
+      await pointer("pointerdown", press, surface);
+      await pointer("pointermove", carbon, surface);
+      expect(molecules(current())[0]!.atoms).toHaveLength(3);
+      await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
+      expect(current()).toEqual(start);
+      await pointer("pointerup", carbon, surface);
+      expect(current()).toEqual(start);
+      expect(container.querySelector('[data-can-undo="true"]')).toBeNull();
+    });
+
+    it("works the joined molecule out once while the pointer stays on the atom", async () => {
+      const place = vi.spyOn(workflow, "nativeSingleBondPlacementDrag");
+      await drag("tool.bond", methanol(), [carbon, { x: 323, y: 301 }, { x: 321, y: 299 }], "page-once");
+      const documents = place.mock.results.map(result => (result.value as workflow.NativeSingleBondPlacement).document);
+      expect(documents).toHaveLength(4);
+      expect(new Set(documents).size).toBe(1);
     });
   });
 

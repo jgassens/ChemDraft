@@ -546,7 +546,8 @@ import {
 } from "./clipboard";
 import {
   CHEMDRAFT_SELECTION_CLIPBOARD_TYPE,
-  aimNativeSingleBondPlacement,
+  nativeBondPageEdgeRefusal,
+  nativeSingleBondPlacementDrag,
   applyClipboardPastePayload,
   applyImportedPageFitRecommendation,
   applyNativeArtBooleanOperationToSelection,
@@ -18974,7 +18975,7 @@ export function MainWindow({
     setStatus(
       nextDocument === sourceDocument
         ? sproutRefusal === "sprout-page-edge"
-          ? "Freeform bond not placed: the page edge leaves no room in that direction"
+          ? `Freeform bond not placed: ${nativeBondPageEdgeRefusal}`
           : refusal ? `Freeform bond not placed: ${refusal}` : "Freeform bond not placed"
         : connectedExistingAtoms
           ? `Connected carbon atoms; molecule has ${atomCount} atoms`
@@ -19323,7 +19324,11 @@ export function MainWindow({
       return applyNativeArtLineToolAtPoint(drag.startDocument, drag.startPoint, point, drag.artLineCommandId);
     }
     if (drag.kind === "single-bond") {
-      return aimNativeSingleBondPlacement(drag.placementDocument, drag.objectId, drag.startPoint, point, drag.altKey);
+      drag.bondPlacement = nativeSingleBondPlacementDrag(drag.placementDocument, drag.objectId, drag.startPoint, point, drag.altKey, {
+        startDocument: drag.startDocument, previous: drag.bondPlacement,
+        bondStyle: drag.bondStyle, bondOrder: drag.bondOrder, bondStereo: drag.bondStereo
+      });
+      return drag.bondPlacement.document;
     }
     if (drag.kind === "chain") {
       // Chains regenerate from the start document each move: the drag vector sets axis and
@@ -19441,6 +19446,7 @@ export function MainWindow({
     if (drag.kind === "lone-pair") drag.altKey = event.altKey;
     const changed = commitNativePlacementDrag(drag, point);
     const label = nativePlacementStatusLabel(drag);
+    const bond = drag.bondPlacement;
     const draggedVerb = drag.kind === "arrow" || drag.kind === "art-line"
       ? "Inserted angled"
       : drag.kind === "chain" || drag.kind === "bracket"
@@ -19464,8 +19470,10 @@ export function MainWindow({
       ? changed ? "Placed lone pair on hovered atom" : drag.dragging
         ? "Cannot place the lone pair there: it would fall outside the page. Drag toward the page."
         : "Cannot place a lone pair on this atom: there is no room inside the page."
+      : bond?.refusal ? `Freeform bond not placed: ${bond.refusal}`
       : changed
-      ? drag.dragging ? `${draggedVerb} ${label}` : `Inserted ${label}`
+      ? bond?.target ? `Placed freeform carbon bond; molecule has ${getSelectedMolecule(bond.document)?.atoms.length} atoms`
+        : drag.dragging ? `${draggedVerb} ${label}` : `Inserted ${label}`
       : drag.chainRefusal ?? `${capitalizeLabel(label)} not placed`);
     clearNativePlacementDrag(event);
     if (drag.kind === "lone-pair" && changed) rederiveNativeCanvasHoverRef.current(documentRef.current);

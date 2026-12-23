@@ -4,7 +4,7 @@ import type { PageSvgElementFragment } from "@chemdraft/layout-engine";
 import type {
   GraphicStylePaintTarget, NativeBondDisplayStyle, NativeBondOrderTarget, NativeBondOrderValue, NativeChainAnchor, NativeDoubleBondSide,
   NativeGraphicGradientHandleId, NativeGraphicMarkerHandleId, NativeGraphicPathEditHandle, NativeMoleculeDeleteTarget,
-  NativeMoleculeTemplateId, Spin3dEngineProvenance, documentObjectInteractionBounds
+  NativeMoleculeTemplateId, NativeSingleBondPlacement, Spin3dEngineProvenance, documentObjectInteractionBounds
 } from "../../documentWorkflow";
 import type { Quaternion } from "../../interaction/rotation3d";
 import type { ScreenPlacement } from "../../interaction/spinOverlay";
@@ -61,6 +61,8 @@ export type NativePlacementDragState = {
   bondStyle?: NativeBondDisplayStyle;
   bondOrder?: NativeBondOrderValue;
   bondStereo?: "either";
+  /** What the latest frame of a bond drag drew, joined or refused. */
+  bondPlacement?: NativeSingleBondPlacement;
   templateId?: NativeMoleculeTemplateId;
   arrowKind?: ArrowObject["arrowKind"];
   bracketKind?: BracketObject["bracketKind"];

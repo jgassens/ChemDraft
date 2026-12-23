@@ -1178,6 +1178,9 @@ export function insertNativeSingleBondMolecule(
   );
 }
 
+/** Said when only the page edge keeps a dragged bond from being drawn. */
+export const nativeBondPageEdgeRefusal = "the page edge leaves no room in that direction";
+
 /** Drag placement fixes the first atom at the press and aims one standard-length bond. */
 export function aimNativeSingleBondPlacement(
   document: ChemDraftDocument,
@@ -1186,25 +1189,69 @@ export function aimNativeSingleBondPlacement(
   end: PagePoint,
   altKey: boolean
 ): ChemDraftDocument {
-  const molecule = firstPage(document).objects.find((object): object is MoleculeObject =>
+  return nativeSingleBondPlacementDrag(document, objectId, start, end, altKey).document;
+}
+
+export interface NativeSingleBondPlacement {
+  document: ChemDraftDocument;
+  /** The atom on the page before the press that the bond ends on. */
+  target?: { moleculeId: string; atomId: string };
+  /** Why nothing is drawn; `document` is then the page before the press. */
+  refusal?: string;
+}
+
+/**
+ * `aimNativeSingleBondPlacement` on a page with other molecules. A bond that ends on an atom of
+ * `startDocument`, the page before the press, adds the pressed atom to that atom's molecule, and the
+ * molecule `objectId` is not placed. `previous`: the drag's last result, returned while the end stays on one atom.
+ */
+export function nativeSingleBondPlacementDrag(
+  document: ChemDraftDocument,
+  objectId: string,
+  start: PagePoint,
+  end: PagePoint,
+  altKey: boolean,
+  options: NativeBondToolOptions & { startDocument?: ChemDraftDocument; previous?: NativeSingleBondPlacement } = {}
+): NativeSingleBondPlacement {
+  const { startDocument, previous } = options;
+  const page = firstPage(document);
+  const molecule = page.objects.find((object): object is MoleculeObject =>
     object.id === objectId && object.type === "molecule"
   );
-  if (!molecule || molecule.atoms.length !== 2) return document;
+  if (!molecule || molecule.atoms.length !== 2) return { document };
   const source = { ...molecule.atoms[0], x: start.x, y: start.y };
-  const page = firstPage(document);
-  const plan = planFreeformBondExtension({
-    atoms: [source], bonds: [], sourceAtomId: source.id, endPoint: end,
+  const planAmong = (otherMoleculeAtoms: readonly OtherMoleculeLayoutAtom[]) => planFreeformBondExtension({
+    atoms: [source], bonds: [], otherMoleculeAtoms, sourceAtomId: source.id, endPoint: end,
     bondLength: nativeDrawingStyleFromObjectStyle(molecule.style).bondLengthPx,
-    minimumBondLength: 0, standardLength: true,
+    minimumBondLength: 0, standardLength: true, snapHitRadius: atomHitRadius,
     directionDegrees: snapPlacementDegrees(placementAimDegrees(start, end), altKey),
     pageBounds: { x: 0, y: 0, width: page.width, height: page.height }
   });
-  if (!plan) return document;
+  const others = startDocument ? otherMoleculeAtomsWithinReach(firstPage(startDocument).objects, molecule, start, end) : [];
+  const plan = planAmong(others);
+  if (!plan) {
+    // Planned without the other atoms, the bond fits: the page edge pushed its end onto one of them.
+    return startDocument && others.length > 0 && planAmong([])
+      ? { document: startDocument, refusal: nativeBondPageEdgeRefusal }
+      : { document };
+  }
+  const target = plan.otherMoleculeTarget;
+  const joined = target && startDocument && findMoleculeObjectById(startDocument, target.moleculeId);
+  if (joined) {
+    if (previous?.target?.moleculeId === target.moleculeId && previous.target.atomId === target.atomId) return previous;
+    let refusal: string | undefined;
+    const grown = extendNativeCarbonGraph(joined, target.atomId, start,
+      { ...options, onRefusal: (reason) => { refusal = reason; } }, true);
+    return grown ? { target, document: applyPatches(startDocument, [
+      { op: "updateObject", objectId: joined.id, changes: grown },
+      { op: "setSelection", pageId: page.id, objectIds: [joined.id] }
+    ], { now: phase4Timestamp }) } : { target, document: startDocument, refusal };
+  }
   const atoms = [source, { ...molecule.atoms[1], ...plan.newAtomPoint }];
-  return applyPatches(document, [{
+  return { document: applyPatches(document, [{
     op: "updateObject", objectId,
     changes: normalizeNativeMoleculeGeometry({ ...molecule, ...moleculeGeometryFromAtoms(atoms), atoms })
-  }], { now: phase4Timestamp });
+  }], { now: phase4Timestamp }) };
 }
 
 export interface NativeChainAnchor {
@@ -13085,15 +13132,18 @@ export function previewNativeMoleculeFreeformBondGrowth(
 }
 
 /**
- * The atoms of the page's other editable molecules within `reach` of `source`, each way. A drag asks on
- * every pointer move, so a molecule farther away costs only a look at its atoms' coordinates.
+ * The atoms of the page's other editable molecules that a bond dragged from `source` to `point` can end on.
+ * A drag asks on every pointer move, so a molecule farther away costs only a look at its atoms' coordinates.
  */
 function otherMoleculeAtomsWithinReach(
   pageObjects: readonly DocumentObject[],
   molecule: MoleculeObject,
   source: PagePoint,
-  reach: number
+  point: PagePoint
 ): OtherMoleculeLayoutAtom[] {
+  const bondLength = nativeDrawingStyleFromObjectStyle(molecule.style).bondLengthPx;
+  // The bond ends at most this far from its source, and on an atom at most a hit radius or an overlap farther.
+  const reach = Math.max(distance(source, point), bondLength) + Math.max(atomHitRadius, bondLength * atomOverlapFraction);
   return pageObjects.flatMap((object) => {
     if (object.type !== "molecule" || object.id === molecule.id) return [];
     const near = object.atoms.filter((atom) => Math.abs(atom.x - source.x) <= reach && Math.abs(atom.y - source.y) <= reach);
@@ -13126,13 +13176,10 @@ function previewNativeMoleculeFreeformBondGrowthInBounds(
   }
 
   const drawingStyle = nativeDrawingStyleFromObjectStyle(molecule.style);
-  // The bond ends at most this far from its source, and on an atom at most a hit radius or an overlap farther.
-  const reach = Math.max(distance(sourceAtom, point), drawingStyle.bondLengthPx) +
-    Math.max(atomHitRadius, drawingStyle.bondLengthPx * atomOverlapFraction);
   const extension = planFreeformBondExtension({
     atoms: molecule.atoms,
     bonds: molecule.bonds,
-    otherMoleculeAtoms: otherMoleculeAtomsWithinReach(pageObjects, molecule, sourceAtom, reach),
+    otherMoleculeAtoms: otherMoleculeAtomsWithinReach(pageObjects, molecule, sourceAtom, point),
     sourceAtomId,
     endPoint: point,
     bondLength: drawingStyle.bondLengthPx,
@@ -25645,11 +25692,13 @@ function nativeAtomPointIsTaken(molecule: MoleculeObject, point: PagePoint): boo
   return molecule.atoms.some((atom) => distance(atom, point) < overlap);
 }
 
+/** `fromNewAtom`: the new atom is the bond's first atom, the narrow end of a wedge. */
 function extendNativeCarbonGraph(
   molecule: MoleculeObject,
   sourceAtomId: string,
   newAtomPoint: PagePoint,
-  options: NativeBondToolOptions = {}
+  options: NativeBondToolOptions = {},
+  fromNewAtom = false
 ): MoleculeObject | undefined {
   const growRefusal = nativeAtomGrowRefusalReason(molecule, sourceAtomId);
   if (growRefusal) {
@@ -25675,8 +25724,8 @@ function extendNativeCarbonGraph(
     ...molecule.bonds,
     {
       id: nextIndexedId("bond", molecule.bonds.map((bond) => bond.id)),
-      fromAtomId: sourceAtomId,
-      toAtomId: newAtom.id,
+      fromAtomId: fromNewAtom ? newAtom.id : sourceAtomId,
+      toAtomId: fromNewAtom ? sourceAtomId : newAtom.id,
       order: "single" as const,
       ...nativeBondDisplayObject(options.bondStyle)
     }
