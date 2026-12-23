@@ -1,11 +1,14 @@
 // @vitest-environment jsdom
 
-import { act, createElement, useState } from "react";
+import { readFileSync } from "node:fs";
+import { act, createElement, useState, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
 import { ColorPickerPopoverBody, ToolPalette } from "./ToolPalette";
-import { applyPatches } from "@chemdraft/chem-core";
-import { createNativeSingleBondMolecule, createPhase4Document } from "./documentWorkflow";
+import { applyPatches, type GraphicObject } from "@chemdraft/chem-core";
+import { createArtInspectorModel } from "./artInspectorModel";
+import { createNativeSingleBondMolecule, createPhase4Document, insertNativeArtGraphicObject } from "./documentWorkflow";
+import { PALETTE_INPUT_FOCUS_CANCEL_EVENT } from "./plugins/pluginPanelInputFocus";
 import { createMoleculeInspectorModel } from "./moleculeInspectorModel";
 import { getToolsetItemGroups } from "./toolsets";
 import { moleculeStructureBondColorCommandId, moleculeStructureBondColorForCommand } from "./commands";
@@ -185,6 +188,125 @@ describe("palette color picker", () => {
         await c.change();
         expect(c.commit).not.toHaveBeenCalled();
       } finally { await c.close(); }
+    });
+  });
+
+  describe("the color squares", () => {
+    /** What App.css paints the square of `label` with, for selected objects of these colors. */
+    async function square(label: string, colors: string[]) {
+      const container = document.createElement("div"); document.body.append(container);
+      const root = createRoot(container);
+      let doc = createPhase4Document();
+      const ids = colors.map((color, index) => {
+        const molecule = createNativeSingleBondMolecule(doc, { x: 100 + index * 100, y: 100 });
+        molecule.style.bondColor = color;
+        doc = applyPatches(doc, [{ op: "addObject", pageId: doc.pages[0].id, object: molecule }]);
+        return molecule.id;
+      });
+      const model = createMoleculeInspectorModel(doc, { selectedObjectIds: ids });
+      // The other fields get the same answer from the model as the bond color of these molecules.
+      const answer = { ...model.structure.values.bondColor };
+      model.atomLabels.values.backgroundColor = answer;
+      const ring = label.includes("ing "); // Custom ring fill color, Ring effect color
+      if (ring) {
+        model.rings.selectedRing = { objectId: ids[0]!, kind: "ring", ringKey: "ring", atomIds: [], bondIds: [] };
+        model.rings.values.fillColor = answer;
+        model.rings.values.effect.value = "glow";
+        model.rings.effectControls.glow = { ...model.rings.effectControls.glow, presentCount: 2, color: answer };
+      }
+      await act(async () => root.render(createElement(ToolPalette, {
+        itemGroups: [getToolsetItemGroups(ring ? "core.ringInspector" : "core.drawnStructureSettings").flat().filter(item => item.primary.type === "control")],
+        activeTool: "tool.select", onInvoke: vi.fn(), widgetState: { currentMoleculeInspector: model, onInvoke: vi.fn() }
+      })));
+      if (label.startsWith("Atom label")) {
+        await act(async () => container.querySelector<HTMLButtonElement>("#molecule-inspector-tab-atom-labels")!.click());
+      }
+      const swatch = container.querySelector(`input[aria-label="${label}"]`)!.parentElement!
+        .querySelector<HTMLElement>(".toolbar-color-trigger-swatch")!;
+      // jsdom does not resolve var(): read the variable the rule paints with from the element itself.
+      const css = readFileSync("apps/desktop/src/App.css", "utf8");
+      const rules = [...css.matchAll(/([^{}]*\.toolbar-color-trigger-swatch[^{}]*)\{([^}]*)\}/g)];
+      // One rule for every theme: no light or dark rule repaints the square.
+      expect(rules.map(rule => rule[1]!.trim())).toEqual([".toolbar-color-trigger-swatch"]);
+      const variable = rules[0]![2]!.match(/background: var\((--[\w-]+)\);/)![1]!;
+      const painted = swatch.style.getPropertyValue(variable);
+      await act(async () => root.unmount()); container.remove();
+      return painted;
+    }
+
+    describe.each(["Bond color", "Custom ring fill color", "Ring effect color", "Atom label background color"])("%s", label => {
+      it.each(["#ff0000", "#0000ff", "#000000"])("shows the selected object's %s", async color => {
+        expect(await square(label, [color])).toBe(color);
+      });
+
+      it("is gray for a mixed selection", async () => {
+        expect(await square(label, ["#ff0000", "#0000ff"])).toBe("#8a949e");
+      });
+    });
+  });
+
+  describe("when the palette throws its unconfirmed values away", () => {
+    /** Mounts `element`, changes a control, sends the cancel signal, and lets the control go. */
+    async function dropped(element: ReactElement, selector: string, change: (control: HTMLInputElement) => void) {
+      const container = document.createElement("div"); document.body.append(container);
+      const root = createRoot(container);
+      await act(async () => root.render(element));
+      const control = container.querySelector<HTMLInputElement>(selector)!;
+      control.setPointerCapture = () => undefined;
+      control.hasPointerCapture = () => false;
+      const original = control.value;
+      await act(async () => control.focus());
+      await act(async () => change(control));
+      await act(async () => { window.dispatchEvent(new Event(PALETTE_INPUT_FOCUS_CANCEL_EVENT)); });
+      const shown = control.value;
+      await act(async () => { control.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, clientX: 30 })); });
+      await act(async () => control.blur());
+      await act(async () => root.unmount()); container.remove();
+      return { original, shown };
+    }
+    const enter = (control: HTMLInputElement, value: string, inputType?: string) => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(control, value);
+      control.dispatchEvent(new InputEvent("input", { bubbles: true, inputType }));
+    };
+
+    it.each([[".color-hex-field input", "#ABC"], [".color-channel-group input", "200"]])("%s drops its typed draft", async (selector, typed) => {
+      const apply = vi.fn();
+      const { original, shown } = await dropped(createElement(ColorPickerPopoverBody, {
+        value: "#112233", onPreviewColor: apply, onCommitColor: apply
+      }), selector, control => enter(control, typed, "insertText"));
+      expect(shown).toBe(original);
+      expect(apply).not.toHaveBeenCalled();
+    });
+
+    it("a ring slider commits nothing when it is let go", async () => {
+      const preview = vi.fn(), commit = vi.fn();
+      const model = createMoleculeInspectorModel(createPhase4Document(), { selectedObjectIds: [] });
+      model.rings.selectedRing = { objectId: "molecule", kind: "ring", ringKey: "ring", atomIds: [], bondIds: [] };
+      await dropped(createElement(ToolPalette, {
+        itemGroups: [getToolsetItemGroups("core.ringInspector").flat().filter(item => item.primary.type === "control")],
+        activeTool: "tool.select", onInvoke: vi.fn(), widgetState: {
+          currentMoleculeInspector: model, onInvoke: commit, onMoleculeInspectorPreview: preview, onMoleculeInspectorCommit: commit
+        }
+      }), 'input[aria-label="Ring fill"]', control => enter(control, "40"));
+      expect(preview).toHaveBeenCalledOnce();
+      expect(commit).not.toHaveBeenCalled();
+    });
+
+    it("an Art slider commits nothing when it is let go", async () => {
+      const preview = vi.fn(), commit = vi.fn();
+      const doc = insertNativeArtGraphicObject(createPhase4Document(), { x: 200, y: 200 }, "tool.art.rect");
+      const selectedGraphicObjects = doc.pages[0].objects.filter((object): object is GraphicObject => object.type === "graphic");
+      await dropped(createElement(ToolPalette, {
+        itemGroups: [getToolsetItemGroups("core.art").flat()],
+        activeTool: "tool.select", onInvoke: vi.fn(), widgetState: {
+          currentArtStyle: createArtInspectorModel({ document: doc, selectedGraphicObjects }),
+          onInvoke: commit, onArtStylePreview: preview, onArtStyleCommit: commit
+        }
+      }), 'input[aria-label="Object opacity"]', control => {
+        control.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, clientX: 30, buttons: 1 }));
+      });
+      expect(preview).toHaveBeenCalled();
+      expect(commit).not.toHaveBeenCalled();
     });
   });
 
