@@ -4,7 +4,8 @@ import { exportDocumentToCdx, exportDocumentToCdxml, importCdx, openChemDraftPay
 import { cdxElementFromOrderedTree, readCdx, type CdxElement } from "../../../packages/cdx-compat/src/cdxBinary";
 import { parseCdxml } from "../../../packages/cdx-compat/src/cdxmlXml";
 import {
-  applyNativeMoleculePartsDelete, commitNativeAtomLabelTarget, nativeSingleBondHotkeyAtAtomTarget, normalizeCommittedDocument
+  applyNativeMoleculePartsDelete, clearSelectedAtomIsotopes, commitNativeAtomLabelTarget, nativeSingleBondHotkeyAtAtomTarget,
+  normalizeCommittedDocument, selectDocumentObject
 } from "./documentWorkflow";
 
 /** F-CONH-Cl, written for these tests: atoms F, group, Cl, the group-Cl bond first, and the F end named first. */
@@ -108,5 +109,127 @@ describe("the record of source bonds on commit", () => {
     const document = opened(source.replace("<n id=\"8\"", '<n id="9" p="120 70"/><b id="10" B="8" E="9"/><n id="8"'));
     expect(record(document)["10"]).toBe("");
     expect(record(cut(document, "F"))["10"]).toBe("");
+  });
+});
+
+/**
+ * A methylimidazole ring in a group: the first nitrogen (40 60) and the second (85 55) say their hydrogens in their own text.
+ * `water` names the nitrogen (0 or 1) that holds a hydrogen bond, written in the file, to an oxygen in the group.
+ * That group is labeled with its formula: unlike "G", the label survives Clear Isotope, and the group's record of its bonds with it.
+ */
+const imidazole = (first: string, second: string, water?: 0 | 1) => {
+  const t = (id: number, p: string, text: string) => `<t id="${id}" p="${p}"><s font="3" size="10" face="96">${text}</s></t>`;
+  const isotope = (text: string) => text.startsWith("15") ? ' Isotope="15"' : "";
+  return `<CDXML><page id="1"><fragment id="2"><n id="3" p="20 85"/><b id="4" B="3" E="5"/>
+  <n id="5" p="40 60" NodeType="Nickname">${t(6, "36 63", water === undefined ? "G" : "C4H7N2O")}
+   <fragment id="7"><n id="10" p="40 60" Element="7"${isotope(first)}>${t(20, "36 63", first)}</n>
+    <n id="11" p="60 40"/><n id="12" p="85 55" Element="7"${isotope(second)}>${t(21, "81 58", second)}</n>
+    <n id="13" p="75 85"/><n id="14" p="45 85"/><n id="15" p="85 20"/>
+    <n id="16" p="20 85" NodeType="ExternalConnectionPoint"/>
+    <b id="17" B="10" E="11" Order="1.5"/><b id="18" B="11" E="12" Order="1.5"/><b id="19" B="12" E="13" Order="1.5"/>
+    <b id="20" B="13" E="14" Order="1.5"/><b id="21" B="14" E="10" Order="1.5"/><b id="22" B="11" E="15"/><b id="23" B="16" E="14"/>
+   ${water === undefined ? "" : `<n id="40" p="${water ? "115 55" : "10 55"}" Element="8"/>
+    <b id="41" B="${water ? 12 : 10}" E="40" Order="1" Display="Dash" Display2="DottedHydrogen"/>`}
+   </fragment></n></fragment></page></CDXML>`;
+};
+const nitrogens = (document: ChemDraftDocument) => moleculeOf(document).atoms.filter(atom => atom.element === "N");
+/** Clear Isotope as the app runs it, with the whole molecule selected, then the commit. */
+const cleared = (document: ChemDraftDocument) => normalizeCommittedDocument(clearSelectedAtomIsotopes(selectDocumentObject(document, moleculeOf(document).id)));
+/** A bond drawn from a nitrogen to a new atom. */
+const grown = (document: ChemDraftDocument, nitrogen: number, point: { x: number; y: number }) => normalizeCommittedDocument(
+  nativeSingleBondHotkeyAtAtomTarget(document, target(document, nitrogens(document)[nitrogen]!),
+    { direction: { x: 1, y: 0 }, newAtomPoint: { x: point.x / 0.75, y: point.y / 0.75 } }).document);
+/** NumHydrogens of the first and the second nitrogen node as saved. */
+function nitrogenHydrogens(document: ChemDraftDocument, format: "CDXML" | "CDX") {
+  const options = { embedNativePayload: false };
+  const file = format === "CDX" ? exportDocumentToCdx(document, options) : exportDocumentToCdxml(document, options);
+  const root = "bytes" in file ? readCdx(file.bytes) : cdxElementFromOrderedTree(parseCdxml(file.contents));
+  const nodes = all(root, "n").filter(node => node.attrs.Element === "7");
+  return ["40 60", "85 55"].map(place => nodes.find(node => node.attrs.p === place)!.attrs.NumHydrogens);
+}
+
+describe.each(["CDXML", "CDX"] as const)("a ring nitrogen's hydrogens after Clear Isotope, %s", format => {
+  const record = (document: ChemDraftDocument) => (moleculeOf(document).compatibility!.unknown.cdxmlAbbreviations as unknown[]).length;
+
+  it.each([
+    ["N", "15NH", [undefined, "1"]],
+    ["15N", "NH", ["0", undefined]]
+  ])("writes the count the text stated: %s and %s", (first, second, expected) => {
+    const document = opened(imidazole(first, second));
+    expect(nitrogens(document).map(atom => atom.isotope)).toEqual([first.startsWith("15") ? 15 : undefined, second.startsWith("15") ? 15 : undefined]);
+    const clear = cleared(document);
+    // The group's own record is gone with its label, so nothing says how many bonds each nitrogen was opened with.
+    expect(record(clear)).toBeLessThan(record(document));
+    expect(nitrogens(clear).map(atom => atom.isotope)).toEqual([undefined, undefined]);
+    expect(nitrogenHydrogens(clear, format)).toEqual(expected);
+  });
+
+  it.each([
+    ["N", "15NH", 1, [undefined, "1"]],
+    ["15N", "NH", 0, ["0", undefined]]
+  ])("writes it also where that nitrogen holds a hydrogen bond, which is no bond of the ring atom: %s and %s", (first, second, nitrogen, expected) => {
+    const document = opened(imidazole(first, second));
+    const molecule = structuredClone(moleculeOf(document));
+    molecule.atoms.push({ ...molecule.atoms[0]!, id: "water", element: "O", x: 200, y: 53 });
+    molecule.bonds.push({ id: "hydrogen_bond", fromAtomId: nitrogens(document)[nitrogen]!.id, toAtomId: "water", order: "hydrogen" });
+    const bonded = normalizeCommittedDocument({ ...document, pages: [{ ...document.pages[0]!, objects: [molecule] }] });
+    expect(nitrogenHydrogens(cleared(bonded), format)).toEqual(expected);
+  });
+
+  // The hydrogen bond is in the file, so the opened group's own bonds list it. It is no bond of the nitrogen, however the atom is selected.
+  describe.each([
+    ["only that atom", (document: ChemDraftDocument, nitrogen: number) => normalizeCommittedDocument(clearSelectedAtomIsotopes(document,
+      [{ objectId: moleculeOf(document).id, atomIds: [nitrogens(document)[nitrogen]!.id] }]))],
+    ["the whole molecule", (document: ChemDraftDocument, _nitrogen: number) => cleared(document)]
+  ])("with a hydrogen bond written in the file, %s selected", (_selection, clear) => {
+    it.each([
+      ["15N", "NH", 0, ["0", undefined]],
+      ["N", "15NH", 1, [undefined, "1"]]
+    ] as const)("writes the count the text stated: %s and %s", (first, second, nitrogen, expected) => {
+      const document = opened(imidazole(first, second, nitrogen));
+      expect(moleculeOf(document).bonds.filter(bond => bond.order === "hydrogen")).toHaveLength(1);
+      expect(nitrogens(document)[nitrogen]!.isotope).toBe(15);
+      const result = clear(document, nitrogen);
+      expect(nitrogens(result).map(atom => atom.isotope)).toEqual([undefined, undefined]);
+      expect(moleculeOf(result).bonds.filter(bond => bond.order === "hydrogen")).toHaveLength(1);
+      expect(nitrogenHydrogens(result, format)).toEqual(expected);
+    });
+  });
+
+  // Guards: a bond that came changes the count whatever the text said.
+  it.each([
+    ["N", "15NH", 1, { x: 105, y: 40 }],
+    ["15NH", "N", 0, { x: 25, y: 45 }]
+  ])("does not write the count the text stated once the nitrogen got a bond: %s and %s", (first, second, nitrogen, point) => {
+    for (const order of ["bond first", "Clear Isotope first"]) {
+      const document = opened(imidazole(first, second));
+      const result = order === "bond first" ? cleared(grown(document, nitrogen, point)) : grown(cleared(document), nitrogen, point);
+      expect(nitrogenHydrogens(result, format)[nitrogen], order).toBe("0");
+    }
+  });
+});
+
+describe.each(["CDXML", "CDX"] as const)("a hydrogen bond at a group, %s", format => {
+  const withHydrogenBond = (document: ChemDraftDocument) => {
+    const molecule = structuredClone(moleculeOf(document));
+    molecule.bonds.push({ id: "hydrogen_bond", fromAtomId: labeled(document, "CONH").id, toAtomId: labeled(document, "O").id, order: "hydrogen" });
+    return normalizeCommittedDocument({ ...document, pages: [{ ...document.pages[0]!, objects: [molecule] }] });
+  };
+  // F-CONH-Cl-O, the oxygen beside the chain.
+  const chain = () => opened(source.replace('<b id="10"', '<n id="9" p="130 60" Element="8"/><b id="12" B="8" E="9"/><b id="10"'));
+
+  it("never takes the place of the end a deleted bond left free", () => {
+    const freed = cut(chain(), "F");
+    expect(saved(freed, format)).toEqual({ order: ["0", "17"], warned: 0 });
+    expect(saved(withHydrogenBond(freed), format)).toEqual({ order: ["0", "17"], warned: 0 });
+  });
+
+  it("leaves a bond drawn at the freed end its place", () => {
+    expect(saved(withHydrogenBond(draw(cut(chain(), "F"), 35, 70, "F")), format)).toEqual({ order: ["9", "17"], warned: 0 });
+  });
+
+  it("changes neither the order nor the warnings of a group that lost nothing", () => {
+    expect(saved(chain(), format)).toEqual({ order: ["9", "17"], warned: 0 });
+    expect(saved(withHydrogenBond(chain()), format)).toEqual({ order: ["9", "17"], warned: 0 });
   });
 });

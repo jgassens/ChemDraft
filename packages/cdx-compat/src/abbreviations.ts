@@ -1,11 +1,11 @@
-import { atomicNumberForElementSymbol, atomStatedHydrogenCount, ChemDraftSyntheticStylePreset, normalizeAtomIsotope, type MoleculeAtom, type MoleculeBond, type MoleculeObject, type Point } from "@chemdraft/chem-core";
+import { atomicNumberForElementSymbol, atomStatedHydrogenCount, chemicalBonds, ChemDraftSyntheticStylePreset, normalizeAtomIsotope, type MoleculeAtom, type MoleculeBond, type MoleculeObject, type Point } from "@chemdraft/chem-core";
 import { atomDerivedHydrogenCount, nativeAtomLabelReading, nativeBondOrderResolution, nativeStatedLabelCharge, nativeTypedChargedLabel, type NativeAtomLabelReading } from "@chemdraft/layout-engine";
 import { schemeSodiumHydroxideAbbreviation, type AbbreviationDefinition } from "@chemdraft/template-library";
 import type { CompatibilityConversionWarning } from "./index";
 import { cdxElementFromOrderedTree, type CdxElement } from "./cdxBinary";
 import { abbreviationExpansionIssue } from "./abbreviationExpansion";
 import { cdxmlToCssPx, cssPxToCdxml, formatPoint } from "./coordinates";
-import { cdxmlConnectionPointElementNamesAtom, cdxmlConnectionPointElementReading, cdxmlElementLabelIsAcylium, cdxmlElementReading, cdxmlElementReadingIsElement, cdxmlElementTextReading, cdxmlNodeIsIsotopicElement, cdxmlNodeLabelRead, cdxmlNodeOwnLabelText, cdxmlNodeTypeIsLabel, elementFromCdxmlAtom, isCdxmlConnectionPoint } from "./cdxmlNodeReading";
+import { cdxmlConnectionPointElementNamesAtom, cdxmlConnectionPointElementReading, cdxmlElementLabelIsAcylium, cdxmlElementReading, cdxmlElementReadingIsElement, cdxmlElementTextReading, cdxmlNodeIsIsotopicElement, cdxmlNodeLabelRead, cdxmlNodeOwnLabelText, cdxmlNodeTypeIsLabel, cdxmlReadsHydrogenBond, elementFromCdxmlAtom, isCdxmlConnectionPoint } from "./cdxmlNodeReading";
 
 export { abbreviationExpansionIssue, cdxmlNodeIsIsotopicElement };
 
@@ -459,7 +459,7 @@ export function restoreCdxmlAbbreviations(
     const hydrogens = hydrogensOf(nativeAtom);
     const edit = atomEdit(nativeAtom, original, hydrogens);
     if (edit) edits.set(nativeAtom.id, edit);
-    const meeting = () => molecule.bonds.filter(bond => [bond.fromAtomId, bond.toAtomId].includes(nativeAtom.id));
+    const meeting = () => chemicalBonds(molecule.bonds).filter(bond => [bond.fromAtomId, bond.toAtomId].includes(nativeAtom.id));
     // Text stays upright on the page, so all a node holds moves exactly as its own atom did, however the group moved.
     shiftPositions(copy, moves.get(nativeAtom.id)!);
     mergeSourceAtom(copy, fragment.kids[index], nativeAtom, record, molecule, warnings);
@@ -471,11 +471,13 @@ export function restoreCdxmlAbbreviations(
       if (cdxmlNodeTypeIsLabel(copy.attrs)) delete copy.attrs.NodeType;
       // Bonds of order 1.5 cannot say which ring atom has the hydrogen; the text may have been all that did.
       // Its count holds while only the isotope changed and no bond came or went. A carbon's "C" may leave its hydrogens unsaid.
+      // Without the opened group's record, a ring atom with only its two ring bonds is as it was opened.
+      // A hydrogen bond is no bond of the atom here, in the file as in the document.
       const text = cdxmlElementTextReading(abbreviationLabel(record.source) ?? "", nativeAtom.element);
       const openedWith = sources.flatMap(({ source }) => source.kids.flatMap(body => body.kids))
-        .filter(({ name, attrs }) => name === "b" && [attrs.B, attrs.E].includes(record.source.attrs.id));
+        .filter(({ name, attrs }) => name === "b" && [attrs.B, attrs.E].includes(record.source.attrs.id) && !cdxmlReadsHydrogenBond(attrs));
       const holds = text && (text.hydrogensShown || nativeAtom.element !== "C") && nativeAtom.hydrogenCount === undefined &&
-        openedWith.length === meeting().length && !atomEdit({ ...nativeAtom, isotope: original.isotope ?? undefined }, original, hydrogens);
+        (openedWith.length || 2) === meeting().length && !atomEdit({ ...nativeAtom, isotope: original.isotope ?? undefined }, original, hydrogens);
       const count = holds ? text.hydrogens : hydrogens;
       if (count !== undefined && meeting().some(bond => bond.order === "aromatic")) copy.attrs.NumHydrogens = String(count);
     }

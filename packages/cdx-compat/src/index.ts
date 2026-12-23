@@ -90,7 +90,7 @@ import {
 } from "./cdxBinary";
 import { abbreviationExpansionIssue, cdxmlAtomChemistry, cdxmlAtomHydrogens, cdxmlAtomNativeState, cdxmlBondKey, cdxmlConnectionPointDeclaresAtom, cdxmlNodeIsIsotopicElement, restoreCdxmlAbbreviations } from "./abbreviations";
 export { cdxmlBondKey } from "./abbreviations";
-import { cdxmlElementReading, cdxmlElementTextReading, cdxmlNodeLabelRead, cdxmlNodeOwnLabelText, cdxmlNodeTypeIsLabel, cdxmlTextShowsElement, elementFromCdxmlAtom, isCdxmlConnectionPoint, type CdxmlImportedElementAtom } from "./cdxmlNodeReading";
+import { cdxmlElementReading, cdxmlElementTextReading, cdxmlNodeLabelRead, cdxmlNodeOwnLabelText, cdxmlNodeTypeIsLabel, cdxmlReadsHydrogenBond, cdxmlTextShowsElement, elementFromCdxmlAtom, isCdxmlConnectionPoint, type CdxmlImportedElementAtom } from "./cdxmlNodeReading";
 import { cdxmlToCssPx, cssPxToCdxml, formatNumber, formatPoint } from "./coordinates";
 import { BIOSHAPE_POSITION_PAIRS, BIOSHAPE_POSITION_TRIPLES, bioshapeChildrenForExport, bioshapeDrawingBudget, type BioshapeDrawingBudget, bioshapeDrawingFits, bioshapeDrawingLimitWarning, bioshapePaint, type BioshapePaint, bioshapeDrawnWarning, bioshapeFrame, bioshapeImportWarning, bioshapeNodesFollowFrame, bioshapeParameterWarning, bioshapePathNodes, bioshapePlacement, type BioshapePlacement, bioshapeType, bioshapeTypeFitsCdx, normalizeBioshapeColor, normalizeBioshapeRotation, shiftBioshapeAttributes, storedBioshapeFrame, storedBioshapeNodes } from "./bioshapes";
 import {
@@ -5840,10 +5840,10 @@ function importFragment(
     source: cdxElementFromOrderedTree([{ CDXML: [{ n: item.source.children, ":@": item.source.attributes }] }]).kids[0]
   }));
   // The bond each source id names, for the references of kept nodes. The bond of a connection point stands for the
-  // one bond that leaves its group. An id that names no single bond is kept empty.
+  // one bond that leaves its group, and a hydrogen bond is no such bond. An id that names no single bond is kept empty.
   const cdxmlAbbreviationBonds = new Map<string, string>();
   if (expansion.abbreviations.some(item => item.source.attributes.BondOrdering !== undefined)) {
-    const leaving = (ids: readonly string[]) => normalizedBonds.filter(bond => ids.includes(bond.fromAtomId) !== ids.includes(bond.toAtomId));
+    const leaving = (ids: readonly string[]) => chemicalBonds(normalizedBonds).filter(bond => ids.includes(bond.fromAtomId) !== ids.includes(bond.toAtomId));
     for (const [id, named] of [...normalizedBonds.map(bond => [cdxmlIdByBondId.get(bond.id), [bond]] as const),
       ...expansion.abbreviations.map((item, index) => [item.attachmentBondCdxmlId, leaving(abbreviationRecords[index].atomIds)] as const)]) {
       if (id) cdxmlAbbreviationBonds.set(id, named.length === 1 && !cdxmlAbbreviationBonds.has(id) ? cdxmlBondKey(named[0]) : "");
@@ -7885,16 +7885,6 @@ function cdxmlBondOrder(
     bondIds: [bond.id]
   });
   return value;
-}
-
-/**
- * A hydrogen bond in CDXML: Order="hydrogen" whatever its Display, or a single bond (no Order, or Order="1")
- * whose Display or Display2 is "DottedHydrogen".
- */
-function cdxmlReadsHydrogenBond(attributes: Record<string, string | undefined>): boolean {
-  if (attributes.Order?.trim().toLowerCase() === "hydrogen") return true;
-  return (attributes.Order === undefined || attributes.Order === "1")
-    && (attributes.Display === "DottedHydrogen" || attributes.Display2 === "DottedHydrogen");
 }
 
 function isCdxmlDativeOrder(order: string | undefined): boolean {

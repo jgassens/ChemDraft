@@ -653,6 +653,27 @@ describe.each(formats)("ids that a kept node names, %s", format => {
     expect(ends(edited, amideOf(edited))).toEqual(["20 60", "100 60"]);
   });
 
+  describe("a hydrogen bond at the opened group", () => {
+    const outer = (chemical: boolean, hydrogen: boolean) => page(`${chemical ? '<n id="50" p="20 60" Element="9"/><b id="51" B="50" E="52"/>' : ""}
+      <n id="52" p="60 60" NodeType="Nickname"><t id="53" p="36 73"><s ${font}>Outer</s></t>
+      <fragment id="54">${amideNode("57 10")}<n id="8" p="100 60"/><b id="10" B="5" E="8"/>
+       <n id="56" p="20 60" NodeType="ExternalConnectionPoint"/><b id="57" B="56" E="5"/></fragment></n>
+      ${hydrogen ? '<n id="60" p="60 100" Element="8"/><b id="61" B="52" E="60" Order="hydrogen"/>' : ""}`);
+    const order = (chemical: boolean, hydrogen: boolean) => {
+      const { root, warnings } = save(open(outer(chemical, hydrogen)), format);
+      return { ends: ends(root, amideOf(root)), warned: warnings.filter(warning => /BondOrdering/.test(warning.message)).length };
+    };
+
+    it("leaves the connection point's bond standing for the bond that leaves the group", () => {
+      expect(order(true, false)).toEqual({ ends: ["point", "100 60"], warned: 0 });
+      expect(order(true, true)).toEqual(order(true, false));
+    });
+
+    it("is not the bond that leaves the group where no other bond does", () => {
+      expect(order(false, true)).toEqual(order(false, false));
+    });
+  });
+
   it("renumbers every other reference inside a hidden body, and leaves out one that names nothing in the file", () => {
     const source = page(`<n id="3" p="40 60"/><b id="4" B="3" E="5"/><n id="5" p="60 60" NodeType="Nickname" Charge="1" AltGroupID="30"><t id="6" p="56 63"><s ${font}>G</s></t>
       <fragment id="7"><n id="8" p="60 60" Element="8" AltGroupID="99"/><n id="9" p="80 60"/><b id="13" B="8" E="9"/><n id="40" p="70 60" NodeType="MultiAttachment" Attachments="9 8"/>
