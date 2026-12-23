@@ -777,6 +777,9 @@ import {
   openNativeDocument,
   openedDocumentRenumberedObjectIds,
   openedDocumentWarnings,
+  nativeLabelPressTarget,
+  nativeTemplateAimPoint,
+  nativeTemplateBondSide,
   previewNativeMoleculeBondGrowth,
   nativeBondDragSourceAtomId,
   previewNativeMoleculeFreeformBondGrowth,
@@ -1564,6 +1567,12 @@ function spin3dStereoReference(molecule: MoleculeObject, rdkit: RdkitMinimalModu
   const reference = new Spin3dStereoReference(rdkit, molecule);
   spin3dStereoReferences.set(molecule, reference);
   return reference;
+}
+
+/** Whether the pointer is on the empty part of an electron mark's grab area, not on the mark's painted ink. */
+function pointerIsOnElectronMarkGrabArea(eventTarget: EventTarget | null | undefined, object: DocumentObject | undefined): boolean {
+  return object?.type === "electron-mark" && eventTarget instanceof Element &&
+    eventTarget.closest("[data-electron-mark-hit-target]")?.getAttribute("data-electron-mark-hit-target") === object.id;
 }
 
 const FREEFORM_BOND_DRAG_THRESHOLD = 6;
@@ -2670,10 +2679,14 @@ export function MainWindow({
   // Live mirror for the hover hotkeys ('1'/'2'): when the growth arrow is on screen they commit
   // exactly what it previews, so keydown handlers need the current value without re-subscribing.
   const hoveredNativeAtomStateRef = useRef<HoveredNativeAtom | undefined>(undefined);
-  useEffect(() => {
-    hoveredNativeAtomStateRef.current = hoveredNativeAtom;
-  }, [hoveredNativeAtom]);
   const [hoveredNativeDeleteTarget, setHoveredNativeDeleteTarget] = useState<NativeMoleculeDeleteTarget | undefined>();
+  // What a press of the drawing tool in hand would act on where a label's letters change that. It is what the
+  // canvas highlights then; the hover keys go on acting on `hoveredNativeDeleteTarget`, which knows no letters.
+  const [hoveredLabelPress, setHoveredLabelPress] = useState<NativeMoleculeDeleteTarget | undefined>();
+  useEffect(() => {
+    hoveredNativeAtomStateRef.current = hoveredLabelPress ? undefined : hoveredNativeAtom;
+  }, [hoveredLabelPress, hoveredNativeAtom]);
+  const highlightedNativeTarget = hoveredLabelPress ?? hoveredNativeDeleteTarget;
   const hoveredNativeInvalidState = useMemo(() => {
     if (hoveredNativeDeleteTarget?.kind !== "atom") return undefined;
     const molecule = findDocumentObject(document, hoveredNativeDeleteTarget.objectId);
@@ -3556,6 +3569,9 @@ export function MainWindow({
   const activeNativeDoubleBondToolStyle = activeNativeBondDisplayStyle === "dashed-second-line" ? activeNativeBondDisplayStyle : undefined;
   const activeNativeTemplateId = nativeTemplateForToolCommand(activeToolState.activeCommandId);
   const bondToolActive = activeNativeBondToolStyle !== undefined;
+  const chainToolActive = activeToolState.activeCommandId === "tool.chain" || activeToolState.activeCommandId === "tool.chainFlexible";
+  // These tools draw from an atom, so its label's letters are part of it for them (`nativeLabelPressTarget`).
+  const drawsFromAtomToolActive = bondToolActive || chainToolActive || activeNativeTemplateId !== undefined;
   const activeChargeToolValue = chargeValueForToolCommand(activeToolState.activeCommandId);
   const activeMechanismArrowKind = mechanismArrowKindForToolCommand(activeToolState.activeCommandId);
   const activeNativeArtTool = nativeArtToolForCommand(activeToolState.activeCommandId);
@@ -3604,8 +3620,10 @@ export function MainWindow({
   // object views, their hit targets and the document keep the marks where they are).
   const freeformBondPlannedMarks = freeformNativeBond !== undefined && freeformBondMarksPreview?.bond === freeformNativeBond &&
     freeformBondMarksPreview.source === document ? freeformBondMarksPreview.page : undefined;
-  const plannedDisplayPage = useCanvasHandwritingFont(useMemo(() => planDisplayPage(labelDisplayPage, undefined, nativeDoubleBondSidePreview,
-    freeformBondPlannedMarks), [labelDisplayPage, nativeDoubleBondSidePreview, freeformBondPlannedMarks]));
+  // Over a label's letters the press starts from the atom, so no bond shows another side there.
+  const shownDoubleBondSidePreview = hoveredLabelPress ? undefined : nativeDoubleBondSidePreview;
+  const plannedDisplayPage = useCanvasHandwritingFont(useMemo(() => planDisplayPage(labelDisplayPage, undefined, shownDoubleBondSidePreview,
+    freeformBondPlannedMarks), [labelDisplayPage, shownDoubleBondSidePreview, freeformBondPlannedMarks]));
   // Hit catchers and interaction bounds read the marks where they are, also while a held Bond tool
   // drag paints them elsewhere.
   const interactionDisplayPage = useMemo(() => freeformBondPlannedMarks
@@ -3802,9 +3820,13 @@ export function MainWindow({
     const stop = perfHook(() => onPerfStarted(() => { perfHook(() => perfProbe?.setShortcutRegistry(shortcutRegistry)); }));
     return () => { stop?.(); perfHook(() => perfProbe?.setShortcutRegistry(undefined)); };
   }, [shortcutRegistry]);
-  const assignHoveredNativeDeleteTarget = useCallback((target: NativeMoleculeDeleteTarget | undefined) => {
+  const assignHoveredNativeDeleteTarget = useCallback((
+    target: NativeMoleculeDeleteTarget | undefined,
+    labelPress?: NativeMoleculeDeleteTarget
+  ) => {
     hoveredNativeDeleteTargetRef.current = target;
     setHoveredNativeDeleteTarget(target);
+    setHoveredLabelPress(labelPress);
   }, []);
   const flashArtPaintTargetControls = useCallback(() => {
     if (artPaintTargetCueTimerRef.current !== undefined) {
@@ -5083,6 +5105,10 @@ export function MainWindow({
     colorContextKey,
     chooserDocumentKey
   ]);
+
+  useEffect(() => {
+    if (!drawsFromAtomToolActive) setHoveredLabelPress(undefined);
+  }, [drawsFromAtomToolActive]);
 
   useEffect(() => {
     if (!bondToolActive) {
@@ -18616,7 +18642,9 @@ export function MainWindow({
     point: ClientPoint,
     bondStyle?: NativeBondDisplayStyle,
     bondOrder: NativeBondOrderValue = "single",
-    bondStereo?: "either"
+    bondStereo?: "either",
+    /** The atom the click was pressed on, where there is one. */
+    source?: NativeChainAnchor
   ) => {
     let refusal: string | undefined;
     const { document: nextDocument, refusal: sproutRefusal } = nativeSingleBondToolAtPoint(sourceDocument, point, {
@@ -18624,7 +18652,7 @@ export function MainWindow({
       bondOrder,
       bondStereo,
       onRefusal: reason => { refusal = reason; }
-    });
+    }, source);
     if (sproutRefusal) {
       setHoveredNativeAtom(undefined);
       setFreeformNativeBond(undefined);
@@ -18655,7 +18683,9 @@ export function MainWindow({
     target?: NativeMoleculeDeleteTarget
   ) => {
     const currentDocument = documentRef.current;
-    const { plan, refusal } = nativeTemplatePlacementResult(currentDocument, { point, target }, templateId);
+    const { plan, refusal } = nativeTemplatePlacementResult(currentDocument, {
+      point: nativeTemplateAimPoint(currentDocument.pages[0], target, point), target
+    }, templateId);
     const nextDocument = plan
       ? applyNativeTemplatePlacementPlan(currentDocument, plan)
       : currentDocument;
@@ -18983,34 +19013,20 @@ export function MainWindow({
     );
   }, [commitDocumentChange]);
 
-  const updateBondGrowthPreview = useCallback((sourceDocument: ChemDraftDocument, point: ClientPoint | undefined) => {
-    if (!bondToolActive || !point) {
-      setHoveredNativeAtom(undefined);
-      return;
-    }
-
+  /** The arrow of the bond a click grows from `source`, the atom pressed or hovered; `point` only steers it. */
+  const updateBondGrowthPreview = useCallback((sourceDocument: ChemDraftDocument, source: NativeChainAnchor | undefined, point: ClientPoint) => {
     const page = sourceDocument.pages[0];
-    const previews = page.objects
-      .filter((object): object is MoleculeObject => object.type === "molecule")
-      .map((object) => ({
-        object,
-        preview: previewNativeMoleculeBondGrowth(object, point, page.width, page.height)
-      }))
-      .filter((entry): entry is { object: MoleculeObject; preview: NonNullable<ReturnType<typeof previewNativeMoleculeBondGrowth>> } =>
-        entry.preview !== undefined
-      )
-      .sort((left, right) =>
-        left.preview.distanceToPointer - right.preview.distanceToPointer || left.object.id.localeCompare(right.object.id)
-      );
-    const target = previews[0];
-
-    setHoveredNativeAtom(target ? {
-      objectId: target.object.id,
-      atomId: target.preview.atomId,
-      direction: target.preview.direction,
-      candidateDirections: target.preview.candidateDirections,
-      newAtomPoint: target.preview.newAtomPoint,
-      targetAtomId: target.preview.targetAtomId
+    const molecule = source && findDocumentObject(sourceDocument, source.objectId);
+    const preview = bondToolActive && source && molecule?.type === "molecule"
+      ? previewNativeMoleculeBondGrowth(molecule, point, page.width, page.height, source.atomId)
+      : undefined;
+    setHoveredNativeAtom(source && preview ? {
+      objectId: source.objectId,
+      atomId: preview.atomId,
+      direction: preview.direction,
+      candidateDirections: preview.candidateDirections,
+      newAtomPoint: preview.newAtomPoint,
+      targetAtomId: preview.targetAtomId
     } : undefined);
   }, [bondToolActive]);
 
@@ -19042,7 +19058,7 @@ export function MainWindow({
     // Ring/template tools resolve the hover with the bond-preferring template resolver (purely
     // geometric) so the highlight matches what a click will fuse/attach. Every other tool keeps
     // the generic atom-first hover (with its DOM tiebreak) unchanged.
-    const target = overNonMolecule ? undefined : activeNativeTemplateId
+    const targetAtPoint = () => activeNativeTemplateId
       ? nativeMoleculeTemplateHoverTarget(
           sourceDocument,
           point,
@@ -19054,15 +19070,22 @@ export function MainWindow({
           eventTarget,
           hitToleranceForScale(viewportRef.current.scale)
         );
-    assignHoveredNativeDeleteTarget(target);
+    const target = overNonMolecule ? undefined : targetAtPoint();
+    // The empty part of a mark's grab area covers no letter: a press there reaches the label, as it does an atom.
+    const labelPress = drawsFromAtomToolActive && (!overNonMolecule || pointerIsOnElectronMarkGrabArea(eventTarget, owner))
+      ? nativeLabelPressTarget(sourceDocument.pages[0], point, overNonMolecule ? targetAtPoint() : target)
+      : undefined;
+    // What the tool acts on here, highlighted and used by a click alike.
+    const pressTarget = labelPress ?? target;
+    assignHoveredNativeDeleteTarget(target, labelPress === target ? undefined : labelPress);
     // Capture the hover for a template click to reuse verbatim, so the committed placement
     // matches the painted highlight (no per-object recompute that can flip bond->atom).
-    templateHoverTargetRef.current = activeNativeTemplateId && target
+    templateHoverTargetRef.current = activeNativeTemplateId && pressTarget
       ? {
           pagePoint: point,
           toolCommandId: activeToolState.activeCommandId,
           templateId: activeNativeTemplateId,
-          target
+          target: pressTarget
         }
       : undefined;
 
@@ -19070,10 +19093,12 @@ export function MainWindow({
     // target (the shared edge/atom); standalone and rejected-target fallback rings follow the
     // pointer because their clear placement starts there.
     if (activeNativeTemplateId) {
-      const targetKey = nativeTemplatePreviewTargetKey(activeNativeTemplateId, target, point);
+      const placement = { point: nativeTemplateAimPoint(sourceDocument.pages[0], pressTarget, point), target: pressTarget };
+      const side = nativeTemplateBondSide(sourceDocument.pages[0], pressTarget, point);
+      const targetKey = `${nativeTemplatePreviewTargetKey(activeNativeTemplateId, pressTarget, point)}|${side}`;
       if (shouldReplanNativeTemplatePreview(templatePreviewTargetKeyRef.current, targetKey, templatePreviewPlanRef.current)) {
-        const plan = planNativeTemplatePlacement(sourceDocument, { point, target: target ?? undefined }, activeNativeTemplateId);
-        const previewKey = nativeTemplatePreviewKey(activeNativeTemplateId, target, point, plan);
+        const plan = planNativeTemplatePlacement(sourceDocument, placement, activeNativeTemplateId);
+        const previewKey = `${nativeTemplatePreviewKey(activeNativeTemplateId, pressTarget, point, plan)}|${side}`;
         templatePreviewTargetKeyRef.current = targetKey;
         templatePreviewPlanRef.current = plan;
         if (previewKey !== templatePreviewKeyRef.current) {
@@ -19106,17 +19131,12 @@ export function MainWindow({
       setNativeDoubleBondSidePreview(undefined);
     }
 
-    if (bondToolActive && !overNonMolecule) {
-      updateBondGrowthPreview(sourceDocument, point);
-      return;
-    }
-
-    setHoveredNativeAtom(undefined);
+    updateBondGrowthPreview(sourceDocument, pressTarget?.kind === "atom" ? pressTarget : undefined, point);
   }, [
     activeNativeTemplateId,
     activeToolState.activeCommandId,
     assignHoveredNativeDeleteTarget,
-    bondToolActive,
+    drawsFromAtomToolActive,
     updateBondGrowthPreview
   ]);
 
@@ -19198,6 +19218,7 @@ export function MainWindow({
     }
 
     drag.latestPoint = point;
+    const planned = drag.plannedDocument === sourceDocument ? drag.plannedBond : undefined;
     drag.plannedDocument = sourceDocument;
     drag.existingBond = undefined;
     const molecule = findDocumentObject(sourceDocument, drag.objectId);
@@ -19214,7 +19235,7 @@ export function MainWindow({
     // The bond the release edits, resolved here once: the release plans again only if the document changed.
     drag.existingBond = preview?.existingBond;
     if (preview?.customLength) drag.freeformUnlocked = true;
-    const bond = preview ? {
+    const next = preview ? {
       objectId: molecule.id,
       atomId: preview.atomId,
       targetAtomId: preview.targetAtomId,
@@ -19223,7 +19244,11 @@ export function MainWindow({
       customLength: preview.customLength,
       lengthAngstrom: preview.lengthAngstrom
     } : undefined;
+    // While the pointer stays on one atom or its letters, the bond and the marks shown are the ones planned already.
+    const bond = next && JSON.stringify(next) === JSON.stringify(planned) ? planned : next;
+    drag.plannedBond = bond;
     setFreeformNativeBond(bond);
+    if (bond && bond === planned) return;
     // The marks where the release puts them: the release's own edit (`finishNativeBondDrag`, the same
     // inputs) through the commit's own mark step. A page without marks does nothing more.
     let marks: FreeformBondMarksPreview | undefined;
@@ -19261,14 +19286,14 @@ export function MainWindow({
     if (drag.dragging && drag.plannedDocument !== documentRef.current) {
       updateFreeformBondPreview(documentRef.current, drag, drag.latestPoint);
     }
-    const selectedDocument = selectDocumentObject(documentRef.current, drag.objectId);
     if (drag.dragging && drag.existingBond) {
       applyBondToolToBondTarget(drag.existingBond, drag, drag.atomId);
     } else if (drag.dragging) {
-      applyFreeformBondDocumentAtPoint(selectedDocument, drag.objectId, drag.atomId, drag.latestPoint,
+      applyFreeformBondDocumentAtPoint(selectDocumentObject(documentRef.current, drag.objectId), drag.objectId, drag.atomId, drag.latestPoint,
         drag.freeformUnlocked, drag.bondStyle, drag.altKey, drag.bondOrder, drag.bondStereo);
     } else {
-      applySingleBondDocumentAtPoint(selectedDocument, point, drag.bondStyle, drag.bondOrder, drag.bondStereo);
+      // A click grows from the atom it was pressed on, wherever the pointer has slipped to.
+      applySingleBondDocumentAtPoint(documentRef.current, point, drag.bondStyle, drag.bondOrder, drag.bondStereo, drag);
     }
     clearNativeBondDrag(event);
   }, [applyBondToolToBondTarget, applyFreeformBondDocumentAtPoint, applySingleBondDocumentAtPoint, clearNativeBondDrag, pagePointFromPointerEvent, updateFreeformBondPreview]);
@@ -21141,6 +21166,9 @@ export function MainWindow({
     captureGesturePointer(event.currentTarget, event.pointerId);
   }, [clearTransientInteractionChrome]);
 
+  // Set below, where the object presses are defined.
+  const handleObjectPointerDownRef = useRef<(objectId: string, event: ObjectPointerEvent) => void>(() => undefined);
+
   const handlePagePointerDown = useCallback((event: ObjectPointerEvent) => {
     if (event.button !== 0 || event.defaultPrevented) {
       return;
@@ -21258,8 +21286,9 @@ export function MainWindow({
         templateHoverTargetRef.current,
         viewportRef.current.scale
       );
-      if (templateTarget) {
-        applyNativeTemplateDocumentAtPoint(point, activeNativeTemplateId, templateTarget);
+      const pressTarget = nativeLabelPressTarget(document.pages[0], point, templateTarget) ?? templateTarget;
+      if (pressTarget) {
+        applyNativeTemplateDocumentAtPoint(point, activeNativeTemplateId, pressTarget);
       } else if (!startNativePlacementDrag(event, point, { kind: "template", templateId: activeNativeTemplateId })) {
         applyNativeTemplateDocumentAtPoint(point, activeNativeTemplateId);
       }
@@ -21313,7 +21342,20 @@ export function MainWindow({
       }
     }
 
-    if (activeToolState.activeCommandId === "tool.chain" || activeToolState.activeCommandId === "tool.chainFlexible") {
+    if (bondToolActive || chainToolActive) {
+      // A drawn label takes no pointer events, so a press on its letters beyond the atom's circle reaches the
+      // page: it is a press on that atom, handled where the presses on the circle are. So is a press on a bond the
+      // hover lights: beside a label the bond's catcher is as short as the line that shows, and the press misses it.
+      const target = nativeMoleculeCanvasHoverTarget(document, point, event.target, hitToleranceForScale(viewportRef.current.scale));
+      const pressTarget = nativeLabelPressTarget(document.pages[0], point, target) ??
+        (target?.kind === "bond" ? target : undefined);
+      if (pressTarget) {
+        handleObjectPointerDownRef.current(pressTarget.objectId, event);
+        return;
+      }
+    }
+
+    if (chainToolActive) {
       event.preventDefault();
       event.stopPropagation();
       const flexible = activeToolState.activeCommandId === "tool.chainFlexible";
@@ -21393,6 +21435,8 @@ export function MainWindow({
     activeNativeArtTool,
     activeToolState.activeCommandId,
     activeToolState.activeKind,
+    bondToolActive,
+    chainToolActive,
     addChargeToHoveredNativeAtom,
     applyChargeDocumentAtPoint,
     applyNativeArtDocumentAtPoint,
@@ -22569,9 +22613,11 @@ export function MainWindow({
     // ink and other non-molecule objects keep their own pointer routing.
     let captureElement: Element = event.currentTarget;
     const pressedObject = findDocumentObject(document, objectId);
-    const electronGrabArea = pressedObject?.type === "electron-mark" && event.target instanceof Element &&
-      event.target.closest("[data-electron-mark-hit-target]")?.getAttribute("data-electron-mark-hit-target") === objectId;
-    if (point && (pressedObject?.type === "molecule" && isNativeMoleculeGraph(pressedObject) || electronGrabArea)) {
+    const electronGrabArea = pointerIsOnElectronMarkGrabArea(event.target, pressedObject);
+    const pressReachesLabels = pressedObject?.type === "molecule" && isNativeMoleculeGraph(pressedObject) || electronGrabArea;
+    // What a drawing tool pressed on a label's letters acts on.
+    let labelPress: NativeMoleculeDeleteTarget | undefined;
+    if (point && pressReachesLabels) {
       const resolved = nativeMoleculeCanvasHoverTarget(
         document,
         point,
@@ -22582,8 +22628,11 @@ export function MainWindow({
         ? Math.hypot(point.x - (pressedObject.x + pressedObject.width / 2),
           point.y - (pressedObject.y + pressedObject.height / 2))
         : Infinity;
-      if (resolved && resolved.distanceToPointer < markDistance && resolved.objectId !== objectId) {
-        objectId = resolved.objectId;
+      labelPress = drawsFromAtomToolActive ? nativeLabelPressTarget(document.pages[0], point, resolved) : undefined;
+      // A press the page handed on is captured by its molecule too: the page finishes no bond edit.
+      const handedOn = event.currentTarget === pageRef.current;
+      if (labelPress || (resolved && resolved.distanceToPointer < markDistance && (handedOn || resolved.objectId !== objectId))) {
+        objectId = (labelPress ?? resolved)!.objectId;
         const resolvedWrapper = pageRef.current?.querySelector(`[data-object-id="${CSS.escape(objectId)}"]`);
         if (resolvedWrapper) {
           captureElement = resolvedWrapper;
@@ -22600,14 +22649,14 @@ export function MainWindow({
       ? groupedDragObjectIdsForPointer(currentDocument, objectId)
       : undefined;
     const electronMarkActive = object?.type === "electron-mark" && (directElectronMarkEditing || object.markKind === "charge");
-    const nativeMoleculeHit = object?.type === "molecule" && point
+    const nativeMoleculeHit = labelPress ?? (object?.type === "molecule" && point
       ? nativeMoleculeHitFromPointerTarget(
           object,
           point,
           event.target,
           hitToleranceForScale(viewportRef.current.scale)
         )
-      : undefined;
+      : undefined);
     const nativeMoleculeRingHit = ringInspectorOpen && object?.type === "molecule" && point && !nativeMoleculeHit
       ? nativeMoleculeRingSelectionFromPointerTarget(object, event.target, point)
       : undefined;
@@ -22815,7 +22864,7 @@ export function MainWindow({
     }
 
     if (
-      (activeToolState.activeCommandId === "tool.chain" || activeToolState.activeCommandId === "tool.chainFlexible") &&
+      chainToolActive &&
       object?.type === "molecule" &&
       point &&
       nativeMoleculeHit?.kind === "atom"
@@ -22915,7 +22964,8 @@ export function MainWindow({
         templateHoverTargetRef.current,
         viewportRef.current.scale
       );
-      applyNativeTemplateDocumentAtPoint(point, activeNativeTemplateId, templateTarget);
+      applyNativeTemplateDocumentAtPoint(point, activeNativeTemplateId,
+        (pressReachesLabels ? nativeLabelPressTarget(document.pages[0], point, templateTarget) : undefined) ?? templateTarget);
       return;
     }
 
@@ -23394,12 +23444,10 @@ export function MainWindow({
         return;
       }
 
-      const page = document.pages[0];
-      const preview = previewNativeMoleculeBondGrowth(object, point, page.width, page.height);
-      // A drag may start from any atom that can take a bond, even one the page edge boxes in for a
-      // click: Alt/Option can still aim it toward open room. The release decides click vs drag.
-      const dragAtomId = preview?.atomId ?? nativeBondDragSourceAtomId(object, point);
-      if (!dragAtomId) {
+      // The atom pressed is where the bond starts, for a click and a drag alike. A drag may leave even an atom the
+      // page edge boxes in for a click: Alt/Option can still aim it toward open room.
+      const atomId = nativeMoleculeHit?.kind === "atom" ? nativeMoleculeHit.atomId : nativeBondDragSourceAtomId(object, point);
+      if (!atomId) {
         applySingleBondDocumentAtPoint(selectDocumentObject(document, objectId), point, activeNativeBondDisplayStyle, activeNativeBondOrder, activeNativeBondStereo);
         return;
       }
@@ -23407,7 +23455,7 @@ export function MainWindow({
       nativeBondDragRef.current = {
         pointerId: event.pointerId,
         objectId,
-        atomId: dragAtomId,
+        atomId,
         bondStyle: activeNativeBondDisplayStyle,
         bondOrder: activeNativeBondOrder,
         bondStereo: activeNativeBondStereo,
@@ -23418,13 +23466,7 @@ export function MainWindow({
         altKey: event.altKey
       };
       captureGesturePointer(captureElement, event.pointerId);
-      setHoveredNativeAtom(preview ? {
-        objectId,
-        atomId: preview.atomId,
-        direction: preview.direction,
-        candidateDirections: preview.candidateDirections,
-        newAtomPoint: preview.newAtomPoint
-      } : undefined);
+      updateBondGrowthPreview(document, { objectId, atomId }, point);
       setFreeformNativeBond(undefined);
       return;
     }
@@ -23479,6 +23521,8 @@ export function MainWindow({
     activeNativeBondToolStyle,
     activeNativeDoubleBondToolStyle,
     activeNativeTemplateId,
+    chainToolActive,
+    drawsFromAtomToolActive,
     addChargeToHoveredNativeAtom,
     assignHoveredNativeDeleteTarget,
     applyChargeDocumentAtPoint,
@@ -23513,8 +23557,10 @@ export function MainWindow({
     startNativePlacementDrag,
     startSelectionLasso,
     startTapeMeasureDrag,
-    toggleDocumentObjectSelection
+    toggleDocumentObjectSelection,
+    updateBondGrowthPreview
   ]);
+  handleObjectPointerDownRef.current = handleObjectPointerDown;
 
   function isTransformHandleSecondPress(
     objectId: string,
@@ -24973,7 +25019,7 @@ export function MainWindow({
         drag.altKey = event.altKey;
         updateFreeformBondPreview(document, drag, point);
       } else {
-        updateBondGrowthPreview(document, point);
+        updateBondGrowthPreview(document, drag, point);
       }
       return;
     }
@@ -26617,7 +26663,7 @@ export function MainWindow({
                         previewAtomId: atomLabelPreview?.target.kind === "atom" ? atomLabelPreview.target.atomId : undefined
                       } : undefined}
                       growthPreview={hoveredNativeAtom?.objectId === object.id ? hoveredNativeAtom : undefined}
-                      deleteTarget={hoveredNativeDeleteTarget?.objectId === object.id ? hoveredNativeDeleteTarget : undefined}
+                      deleteTarget={highlightedNativeTarget?.objectId === object.id ? highlightedNativeTarget : undefined}
                       hoverDestructive={activeToolState.activeCommandId === "tool.eraser"}
                       freeformPreview={freeformNativeBond?.objectId === object.id ? freeformNativeBond : undefined}
                       mechanismHandlesVisible={
@@ -26625,7 +26671,7 @@ export function MainWindow({
                         selectedObjectIdSet.has(object.id)
                       }
                       doubleBondSidePreview={
-                        nativeDoubleBondSidePreview?.objectId === object.id ? nativeDoubleBondSidePreview : undefined
+                        shownDoubleBondSidePreview?.objectId === object.id ? shownDoubleBondSidePreview : undefined
                       }
                       nativeMoleculeSvgFragments={objectOverlayFragments.get(object.id)}
                       rotateReadout={objectRotateReadout?.objectId === object.id ? objectRotateReadout : undefined}

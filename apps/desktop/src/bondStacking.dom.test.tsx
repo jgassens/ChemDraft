@@ -790,8 +790,10 @@ describe("bond-tool drags match bond clicks", () => {
         changes: { style: { ...molecule!.style, atomLabelFontSizes: { [molecule!.atoms[2]!.id]: 17 } } } });
       // The sign stands to the left of the oxygen, where the new bond goes, so it moves clear of it.
       const charged = normalizeCommittedDocument(workflow.applyChargeToolAtPoint(styled, { kind: "charge", charge: 1 }, { x: 310, y: 300 }));
-      const result = await drag("tool.bond", charged, polar(press, 0, 0.6 * L), "page-kept");
-      expectJoined(result, "kept", 3);
+      // Its letters reach x = 299.3 (H2O+), and a press on them is one on the oxygen: this one is clear of them.
+      const clear = { x: 290, y: 300 };
+      const result = await drag("tool.bond", charged, carbon, "page-kept", false, clear);
+      expectJoined(result, "kept", 3, clear);
       const mark = (at: Result["start"]) => at.objects.find((object): object is ElectronMarkObject => object.type === "electron-mark")!;
       expect(mark(result.start).anchor).toMatchObject({ objectId: molecule!.id, atomId: molecule!.atoms[3]!.id });
       expect(mark(result.released).anchor).toEqual(mark(result.start).anchor);
