@@ -3,7 +3,7 @@ import { NativeFieldPatternSchema } from "./nativeFieldPatterns";
 import { isNativeRecord, NativeExtensionsSchema, NativeVersionSchema, ownNativeValue } from "./nativeCompatibilityState";
 import { normalizeAtomIsotope } from "./isotopes";
 import { atomicNumberForElementSymbol } from "./elements";
-import { bondKeepsDashedSecondLine } from "./dashedSecondLineBond";
+import { bondFromFileForm } from "./bondFileForm";
 import { decodeBase64Bytes, imageBase64Error } from "./imageBytes";
 import { imagePixelLimitError, validatePngImage } from "./imageInfo";
 import { compileObjectReferenceCheck, objectReferenceField, type ObjectLink } from "./objectReferenceFields";
@@ -449,13 +449,18 @@ export const MoleculeBondDisplaySchema = z
     doubleBondSideSource: z.enum(["imported", "user"]).optional(),
     /**
      * Wavy explicitly leaves the stereocentre at fromAtomId unknown; single bonds only.
-     * "dashed-second-line" dashes only the second line of a double bond (transition states); it is
-     * display only, and dropped from any bond that is not a double bond without stereo "either".
+     * "dashed-second-line" dashes only the second line of a double bond (transition states), and
+     * "dashed-single" draws a single bond dashed. Both are display only (dashedSecondLineBond.ts),
+     * and dropped from a bond that cannot carry them. "dashed" on a single bond is a dative bond.
      */
-    bondStyle: z.enum(["bold", "wedge", "hashed", "dashed", "wavy", "dashed-second-line"]).optional(),
+    bondStyle: z.enum(["bold", "wedge", "hashed", "dashed", "wavy", "dashed-second-line", "dashed-single"]).optional(),
     /** Perspective depth cue baked by the 3D flatten: 0 = farthest bond, 1 = nearest.
      *  Display-only (stroke weight) — never part of chemical identity. */
-    depthWeight: z.number().min(0).max(1).optional()
+    depthWeight: z.number().min(0).max(1).optional(),
+    /** A dative bond drawn as an arrow from fromAtomId (donor) to toAtomId (acceptor); dative bonds only. */
+    dativeArrow: z.literal(true).optional(),
+    /** File form only: marks a dative-form bond as a hydrogen bond (bondFileForm.ts); never held in memory. */
+    interaction: z.literal("hydrogen").optional()
   })
   .strict();
 
@@ -466,7 +471,8 @@ export const MoleculeBondSchema = z
     cdxmlSourceId: IdSchema.optional(),
     fromAtomId: IdSchema,
     toAtomId: IdSchema,
-    order: z.enum(["single", "double", "triple", "aromatic", "unknown"]).default("single"),
+    /** "hydrogen" is a hydrogen bond: drawn, but no chemical bond (bondGraph.ts `isHydrogenBond`). */
+    order: z.enum(["single", "double", "triple", "aromatic", "unknown", "hydrogen"]).default("single"),
     /** Explicitly unspecified E/Z; absence retains geometry-defined interpretation. */
     stereo: z.literal("either").optional(),
     display: MoleculeBondDisplaySchema.optional()
@@ -482,12 +488,8 @@ export const MoleculeBondSchema = z
   })
   .transform((bond) => {
     if (bond.stereo === undefined) delete bond.stereo;
-    // Dropped, never rejected: 1.2.5 writes this style back onto a bond the user has since changed.
-    if (bond.display?.bondStyle === "dashed-second-line" && !bondKeepsDashedSecondLine(bond)) {
-      delete bond.display.bondStyle;
-      if (Object.keys(bond.display).length === 0) delete bond.display;
-    }
-    return bond;
+    // Dropped, never rejected: 1.2.5 writes styles and notes back onto a bond the user has since changed.
+    return bondFromFileForm(bond);
   });
 
 export const BondRefSchema = objectReferenceField(z

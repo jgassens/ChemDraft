@@ -4,6 +4,7 @@ import { join } from "node:path";
 
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { isDativeBond, type MoleculeObject } from "@chemdraft/chem-core";
 import { atomLabelHaloWidthPx, planMoleculeAtomLabels } from "@chemdraft/layout-engine";
 import { resetRdkitForTesting } from "@chemdraft/rdkit-adapter";
 
@@ -74,7 +75,26 @@ describe("chemdraft grid", () => {
       'Grid cell 1 "unspecified-alkene" (row 1, column 1, label A): ' +
       "E/Z unspecified for 1 double bond(s); the 2D drawing necessarily shows one geometry"
     );
-    expect(rendered.svg.match(/stroke-dasharray=/g)).toHaveLength(2);
+    // N->Pt draws as an arrow from each N to the metal: a solid line and a filled head, no dashes.
+    expect(rendered.svg).not.toMatch(/stroke-dasharray=/);
+    const platinum = rendered.document.pages[0]!.objects.find((object): object is MoleculeObject =>
+      object.type === "molecule" && object.atoms.some(atom => atom.element === "Pt"))!;
+    const element = (id: string) => platinum.atoms.find(atom => atom.id === id)!.element;
+    const dative = platinum.bonds.filter(isDativeBond);
+    expect(dative.map(bond => [element(bond.fromAtomId), element(bond.toAtomId), bond.display?.dativeArrow])).toEqual([
+      ["N", "Pt", true], ["N", "Pt", true]
+    ]);
+    expect(planMoleculeAtomLabels(platinum).map(plan => plan.label).filter(label => label.includes("N")).sort()).toEqual(["H3N", "NH3"]);
+    const tips = [...rendered.svg.matchAll(/<polygon[^>]*data-dative-arrow="true"[^>]*points="([-\d.]+),([-\d.]+)/g)]
+      .map(match => ({ x: Number(match[1]), y: Number(match[2]) }));
+    expect(tips).toHaveLength(2);
+    for (const tip of tips) {
+      const nearest = platinum.atoms.reduce((best, atom) =>
+        Math.hypot(atom.x - tip.x, atom.y - tip.y) < Math.hypot(best.x - tip.x, best.y - tip.y) ? atom : best);
+      expect(nearest.element).toBe("Pt");
+      // On the metal's half of the bond, clear of its label.
+      expect(Math.hypot(nearest.x - tip.x, nearest.y - tip.y)).toBeLessThan(15);
+    }
   });
 
   it("keeps a charged outer atom label disjoint from its neighbouring letter label", async () => {

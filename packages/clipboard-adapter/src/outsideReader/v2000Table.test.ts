@@ -570,7 +570,7 @@ describe("bond fields", () => {
     ["  0  2  1  0", "clipboard.bond_endpoint_low", "V2000 bond 1 refers to atom 0, but atom numbers start at 1."],
     ["  1  3  1  0", "clipboard.bond_endpoint_missing", "V2000 bond 1 refers to atom 3, but the molfile has 2 atoms."],
     ["  2  2  1  0", "clipboard.bond_self", "V2000 bond 1 joins atom 2 to itself."],
-    ["  1  2 10  0", "clipboard.bond_order_invalid", 'MOL paste refused: V2000 bond 1 has an invalid bond order "10".'],
+    ["  1  2 11  0", "clipboard.bond_order_invalid", 'MOL paste refused: V2000 bond 1 has an invalid bond order "11".'],
     ["  1  2  x  0", "clipboard.bond_order_invalid", 'MOL paste refused: V2000 bond 1 has an invalid bond order "x".'],
     ["  1  2  2  1", "clipboard.bond_stereo_invalid", "MOL paste refused: V2000 bond 1 has stereo 1 with order 2; that combination cannot be kept."],
     ["  1  2  1  3", "clipboard.bond_stereo_invalid", "MOL paste refused: V2000 bond 1 has stereo 3 with order 1; that combination cannot be kept."],
@@ -620,12 +620,21 @@ describe("bond fields", () => {
     }
   });
 
-  it("reads type 9 as a dashed single bond, endpoints in order", () => {
+  it("reads type 9 as a dative arrow, endpoints in order", () => {
     const graph = graphOf(two(bond(2, 1, 9)));
-    expect(graph.bonds).toEqual([{ id: "bond_001", fromAtomId: "atom_002", toAtomId: "atom_001", order: "single", bondStyle: "dashed" }]);
+    expect(graph.bonds).toEqual([{ id: "bond_001", fromAtomId: "atom_002", toAtomId: "atom_001", order: "single", bondStyle: "dashed", dativeArrow: true }]);
     expect(graph.warnings).toEqual([{
       code: "clipboard.v2000_coordination_bond",
-      message: "V2000 bond 1 uses coordination type 9; read as a dative (dashed) single bond."
+      message: "V2000 bond 1 uses coordination type 9; read as a dative bond drawn as an arrow from atom 2 to atom 1."
+    }]);
+  });
+
+  it("reads type 10, which V2000 does not define, as a hydrogen bond with a warning", () => {
+    const graph = graphOf(two(bond(2, 1, 10)));
+    expect(graph.bonds).toEqual([{ id: "bond_001", fromAtomId: "atom_002", toAtomId: "atom_001", order: "hydrogen" }]);
+    expect(graph.warnings).toEqual([{
+      code: "clipboard.v2000_hydrogen_bond",
+      message: "V2000 bond 1 uses type 10, which V2000 does not define; read as the V3000 hydrogen bond type."
     }]);
   });
 

@@ -11,8 +11,8 @@ import { openChemDraftPayload } from "@chemdraft/cdx-compat";
 import { createSmilesMolecule, pastedStructureDepictionFromMolfile } from "@chemdraft/document-workflow-core";
 import {
   atomLabelAnchorOffset, atomLabelBondDirections, atomLabelLayout, atomLabelLayoutsClearOfNeighbourLabels, atomLabelRunClipShapes,
-  nativeElementFromAtomLabel, nonElementAtomLabelPlacement, planMoleculeAtomLabels,
-  recordedLabelBondSide
+  nativeElementFromAtomLabel, nonElementAtomLabelPlacement, type PageSvgFragment, planMoleculeAtomLabels,
+  planPageSvgRender, recordedLabelBondSide
 } from "@chemdraft/layout-engine";
 import { depictSmiles2D } from "@chemdraft/ocl-adapter";
 import { flattenNativeMolecule3d } from "../documentWorkflow";
@@ -197,6 +197,26 @@ function coordinatedAmine(): MoleculeObject {
       ? { ...bond, display: { ...bond.display, bondStyle: "dashed" as const } } : bond) };
 }
 
+/** Ethanol, its OH hydrogen-bonded to an ammonia (or, `amine` true, ethylamine to a water) at a bond's length. */
+function hydrogenBonded(amine = false): MoleculeObject {
+  const molecule = pasted(amine ? "CCNO" : "CCON");
+  const elementOf = (id: string) => molecule.atoms.find((atom) => atom.id === id)!.element;
+  return { ...molecule, bonds: molecule.bonds.map((bond) =>
+    elementOf(bond.fromAtomId) !== "C" && elementOf(bond.toAtomId) !== "C" ? { ...bond, order: "hydrogen" as const } : bond) };
+}
+
+/** The coordinated amine with its dative bond drawn as an arrow, to the iron or (`reversed`) from it. */
+function arrowAmine(reversed = false): MoleculeObject {
+  const molecule = coordinatedAmine();
+  const iron = molecule.atoms.find((atom) => atom.element === "Fe")!.id;
+  return { ...molecule, bonds: molecule.bonds.map((bond) => {
+    if (bond.display?.bondStyle !== "dashed") return bond;
+    const nitrogen = bond.fromAtomId === iron ? bond.toAtomId : bond.fromAtomId;
+    return { ...bond, display: { ...bond.display, dativeArrow: true },
+      fromAtomId: reversed ? iron : nitrogen, toAtomId: reversed ? nitrogen : iron };
+  }) };
+}
+
 /** Pasted ethane with its second carbon relabelled. */
 function relabelled(atom: Partial<MoleculeObject["atoms"][number]>): MoleculeObject {
   const molecule = pasted("CC");
@@ -210,6 +230,10 @@ const turnedLabels: { name: string; molecule: () => MoleculeObject; reads: strin
   { name: "an imported OH, its O on the origin", molecule: () => imported('Element="8" NumHydrogens="1"', "OH"), reads: ["HO", "OH"] },
   { name: "an imported NH2, its N on the origin", molecule: () => imported('Element="7" NumHydrogens="2"', "NH2"), reads: ["H2N", "NH2"] },
   { name: "a coordinated NH", molecule: coordinatedAmine, reads: ["Fe", "NH"] },
+  { name: "an NH with an arrow to its metal", molecule: () => arrowAmine(), reads: ["Fe", "NH"] },
+  { name: "an NH with an arrow from its metal", molecule: () => arrowAmine(true), reads: ["Fe", "NH"] },
+  { name: "an OH hydrogen-bonded to an NH3", molecule: () => hydrogenBonded(), reads: ["H3N", "NH3", "OH"] },
+  { name: "an NH2 hydrogen-bonded to a water", molecule: () => hydrogenBonded(true), reads: ["H2O", "NH2", "OH2"] },
   { name: "a stated hydrogen count", molecule: () => relabelled({ element: "O", hydrogenCount: 2 }), reads: ["H2O", "OH2"] },
   { name: "an isotope", molecule: () => relabelled({ element: "O", isotope: 18 }), reads: ["18OH"] },
   { name: "a typed OH", molecule: () => relabelled({ element: "OH", labelLiteral: true }), reads: ["OH"] },
@@ -219,7 +243,7 @@ const turnedLabels: { name: string; molecule: () => MoleculeObject; reads: strin
 ];
 
 describe("Spin 3D overlay labels", () => {
-  describe.each(turnedLabels)("$name", ({ molecule, reads }) => {
+  describe.each(turnedLabels)("$name", ({ name, molecule, reads }) => {
     it.each([
       { turn: "in the page", axis: [0, 0, 1] as Vec3 },
       { turn: "about the upright axis", axis: [0, 1, 0] as Vec3 },
@@ -244,8 +268,9 @@ describe("Spin 3D overlay labels", () => {
       expect([...seen].sort()).toEqual(reads);
     });
 
-    // "18OH" is left out: its mass number reaches past the end of a pasted bond, on the page as here.
-    it.skipIf(reads[0] === "18OH")("has no bond drawn through its letters", () => {
+    // "18OH" is left out: its mass number reaches past the end of a pasted bond, on the page as here. So does the 2
+    // of an NH2 between two bonds.
+    it.skipIf(reads[0] === "18OH" || name === "an NH2 hydrogen-bonded to a water")("has no bond drawn through its letters", () => {
       const state = session(molecule(), 0);
       for (const quat of fullTurn([0, 0, 1])) {
         const projection = projectSpin(state.coords3d, state.bondPairs, quat, state.placement);
@@ -267,6 +292,26 @@ describe("Spin 3D overlay labels", () => {
         }
       }
     });
+  });
+
+  it.each([
+    { name: "an OH and an NH3", amine: false }, { name: "an NH2 and a water", amine: true }
+  ])("draws the hydrogen bond between $name, and every bond beside it, just where the page draws them", ({ amine }) => {
+    const state = session(hydrogenBonded(amine));
+    const lines = (fragment: PageSvgFragment): Record<string, unknown>[] => fragment.kind !== "element" ? []
+      : fragment.tag === "line" && String(fragment.attrs.class).startsWith("native-bond-line")
+        ? [Object.fromEntries(["data-bond-id", "x1", "y1", "x2", "y2", "stroke-dasharray"].map((key) => [key, fragment.attrs[key]]))]
+        : fragment.children.flatMap(lines);
+    const byId = (drawnLines: Record<string, unknown>[]) => new Map(drawnLines.map((line) => [line["data-bond-id"], line]));
+    const hydrogenBond = state.sourceMolecule.bonds.find((bond) => bond.order === "hydrogen")!;
+    for (const quat of frames(24)) {
+      const projection = projectSpin(state.coords3d, state.bondPairs, quat, state.placement);
+      const overlay = byId(spinJoinedBondFragments(state.sourceMolecule, projection, []).flatMap(lines));
+      const page = { ...createEmptyDocument().pages[0]!, objects: [projectedMolecule(state, projection)] };
+      expect(overlay).toEqual(byId(planPageSvgRender(page).fragments.flatMap(lines)));
+      expect(overlay.size).toBe(state.sourceMolecule.bonds.length);
+      expect(overlay.get(hydrogenBond.id)!["stroke-dasharray"]).toBeDefined();
+    }
   });
 
   it.each([

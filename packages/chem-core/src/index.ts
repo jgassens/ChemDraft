@@ -317,15 +317,32 @@ export {
 } from "./elements";
 export { isDativeBond, molfileWritableBonds, moleculeToMolfileV2000, moleculeToMolfileV3000, UnknownBondOrderError, type MolfileWriteOptions, type MolfileWriteResult } from "./molfile";
 
-export { bridgeBondIndices } from "./bondGraph";
+export { bridgeBondIndices, chemicalBonds, chemicalMolecule, isHydrogenBond, keepDativeArrows, type ChemicalBond } from "./bondGraph";
+export { bondToFileForm, documentToFileForm, objectToFileForm } from "./bondFileForm";
+export { molfileWithoutHydrogenBonds, storedSourceWithoutHydrogenBonds } from "./hydrogenBondRecords";
 export {
   bondKeepsDashedSecondLine,
+  bondKeepsDashedSingle,
+  bondKeepsDisplayOnlyStyle,
+  DashedSecondLineBondStyle,
+  DashedSingleBondStyle,
   dashedSecondLineWriterWarning,
+  dashedSingleWriterWarning,
+  displayOnlyBondStyle,
+  displayOnlyBondStyleSmilesWarnings,
+  displayOnlyBondStyleWriterWarning,
   isDashedSecondLineBond,
   isDashedSecondLineWriterWarning,
+  isDashedSingleBond,
+  isDisplayOnlyBondStyle,
+  isDisplayOnlyBondStyleWriterWarning,
   keepDashedSecondLineStyles,
+  keepDisplayOnlyBondStyles,
   reportDashedSecondLineBond,
-  warningsBesideDashedSecondLine
+  reportDisplayOnlyBondStyle,
+  warningsBesideDashedSecondLine,
+  warningsBesideDisplayOnlyBondStyles,
+  type DisplayOnlyBondStyle
 } from "./dashedSecondLineBond";
 export { atomIgnoresStatedHydrogenCount, atomImpliedRadicalCount, moleculeRadicalCount, atomStatedHydrogenCount, atomWithIgnoredHydrogenCount, clearChangedAtomHydrogenHints,
   dropOrphanedHydrogenHints, ignoredHydrogenCountAtomKind, statedHydrogenCountNotCountedReason,

@@ -1,4 +1,4 @@
-import { molfileWritableBonds, type MoleculeObject } from "@chemdraft/chem-core";
+import { chemicalBonds, molfileWritableBonds, type MoleculeObject } from "@chemdraft/chem-core";
 import {
   expandNativeMoleculeLabelGroups, moleculeSmiles, nativeMoleculeUnspellableLabels, nativeSingleBondGraphMetadata,
   type ComputeStructureIdentifiers
@@ -260,7 +260,7 @@ export function cleanUpDrawingMayCarryStereo(molecule: MoleculeObject): boolean 
   const geometryBonds = molecule.bonds.filter(bond => bond.order === "double" && bond.stereo !== "either");
   if (geometryBonds.length === 0) return false;
   const neighbors = new Map(molecule.atoms.map(atom => [atom.id, new Set<string>()]));
-  for (const { fromAtomId, toAtomId } of molecule.bonds) {
+  for (const { fromAtomId, toAtomId } of chemicalBonds(molecule.bonds)) {
     neighbors.get(fromAtomId)?.add(toAtomId);
     neighbors.get(toAtomId)?.add(fromAtomId);
   }

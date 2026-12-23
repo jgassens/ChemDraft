@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { nativeSurvival } from "./survival";
-import { moleculeToMolfileV3000, type ChemDraftDocument, type MoleculeObject } from "../../packages/chem-core/src/index";
+import { chemicalBonds, moleculeToMolfileV3000, type ChemDraftDocument, type MoleculeObject } from "../../packages/chem-core/src/index";
 import { expandNativeMoleculeLabelGroups, nativeMoleculeUnspellableLabels, nativeSingleHeavyElementLabelValence, nativeSingleBondGraphMetadata, nativeElementFromAtomLabel, nativeImplicitHydrogenCount } from "../../packages/document-workflow-core/src/index";
 import { nativeBondOrderResolution } from "../../packages/layout-engine/src/index";
 import { installNodeRdkitModuleLoader } from "../../packages/rdkit-adapter/src/node";
@@ -348,7 +348,8 @@ async function describeMolecule(drawn: MoleculeObject, warnings: Warning[], cont
     summary.radicals = molecule.atoms.flatMap((a, atom) => a.markRadicals ? [{ atom, electrons: a.markRadicals }] : []);
     summary.atomCount = molecule.atoms.length;
     summary.heavyAtoms = molecule.atoms.filter(a => !["H", "D", "T"].includes(a.element) && !dummyById.has(a.id)).length;
-    summary.bonds = molecule.bonds.length;
+    // As the molfile RDKit reads for a strict summary, a hydrogen bond is no bond here.
+    summary.bonds = chemicalBonds(molecule.bonds).length;
   }
   summary.objectId = drawn.id;
   summary.displays = {

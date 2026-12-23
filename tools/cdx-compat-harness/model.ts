@@ -187,7 +187,7 @@ const categoryFeatures: Readonly<Record<string, readonly Feature[]>> = {
   "cdxml.bond_order_import_unsupported": ["bond-order"],
   "cdxml.aromatic_bond_approximation": ["bond-order"],
   "cdxml.aromatic_bond_import_approximation": ["bond-order"],
-  "cdxml.dashed_single_read_as_dative": ["bond-order"],
+  "cdxml.dashed_single_metal_bond_read_as_single": ["bond-order"],
   "cdxml.reaction_scheme_export_partial": ["reaction-roles"],
   "cdxml.reaction_reference_unresolved": ["reaction-step-arrow"],
   "cdxml.reaction_step_preserved": ["reaction-step-arrow"],
