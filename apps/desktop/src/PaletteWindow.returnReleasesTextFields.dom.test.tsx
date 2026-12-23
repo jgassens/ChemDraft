@@ -280,7 +280,8 @@ describe.each(["macos", "windows", "linux"] as const)("Return in a palette colou
     await type(input, "30");
     const enter = await keydown(input, "Enter");
     expect(enter.defaultPrevented).toBe(true);
-    expect(sendPaletteCommandCommit).toHaveBeenCalledExactlyOnceWith(moleculeStructureBondLengthCommandId(30));
+    expect(sendPaletteCommandCommit).toHaveBeenCalledExactlyOnceWith(
+      moleculeStructureBondLengthCommandId(30), { moleculeTargets: expect.objectContaining({ context: "molecule" }) });
     await expectReleasedThenTextTool(input);
   });
 

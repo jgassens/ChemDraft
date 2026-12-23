@@ -6,7 +6,7 @@ import type { tableInspectorSnapshot } from "../tableCommands";
 import type { ToolsetDefinition } from "@chemdraft/toolset-registry";
 import type { ArtInspectorEffectKind, ArtInspectorModel, ArtInspectorPaintTarget } from "../artInspectorModel";
 import type { CommandSpec } from "../commands";
-import type { MoleculeInspectorModel } from "../moleculeInspectorModel";
+import type { MoleculeInspectorModel, MoleculeInspectorTargets } from "../moleculeInspectorModel";
 import type { ToolbarSelectionModel } from "../toolbars/toolbarSelectionKind";
 import { isSpin3dSettings, type Spin3dSettings } from "../spin3dSettings";
 import { isCompoundLayoutSettings, COMPOUND_LAYOUT_STORAGE_KEY, loadCompoundLayoutSettings, type CompoundLayoutSettings } from "../compoundLayoutSettings";
@@ -141,6 +141,12 @@ export interface ToolsetCommandPayload {
    * for tools, menus and shortcuts, which always run on the active document.
    */
   documentKey?: string;
+  /**
+   * The molecules, bonds and atoms a number was typed for (`ToolsetMoleculeInspectorPayload.targets` when the typing
+   * began). The main window applies the number to exactly these, whatever is selected by then. Only the commit of a
+   * typed number carries it; without it a command applies to the current selection.
+   */
+  moleculeTargets?: MoleculeInspectorTargets;
 }
 
 export type PaletteCommandPayload = ToolsetCommandPayload;
@@ -235,8 +241,14 @@ export function createPaletteCommandPayload(commandId: string): PaletteCommandPa
   return createToolsetCommandPayload(commandId);
 }
 
-export function createToolsetCommandPayload(commandId: string, documentKey?: string): ToolsetCommandPayload {
-  return documentKey === undefined ? { commandId } : { commandId, documentKey };
+export function createToolsetCommandPayload(
+  commandId: string, documentKey?: string, moleculeTargets?: MoleculeInspectorTargets
+): ToolsetCommandPayload {
+  return {
+    commandId,
+    ...(documentKey !== undefined ? { documentKey } : {}),
+    ...(moleculeTargets !== undefined ? { moleculeTargets } : {})
+  };
 }
 
 /**
@@ -1066,13 +1078,14 @@ export async function sendPaletteCommandPreview(commandId: string, options?: Pal
 }
 
 export async function sendPaletteCommandCommit(
-  commandId: string, options?: { settleBeforeForward?: true; documentKey?: string }
+  commandId: string,
+  options?: { settleBeforeForward?: true; documentKey?: string; moleculeTargets?: MoleculeInspectorTargets }
 ): Promise<void> {
   const documentKey = options?.documentKey;
   if (options?.settleBeforeForward && isDesktopRuntime()) {
     return routeToolsetCommand(commandId, { commit: true, ...(documentKey !== undefined ? { documentKey } : {}) });
   }
-  return emitToolsetCommandEvent(PALETTE_COMMAND_COMMIT_EVENT, commandId, documentKey);
+  return emitToolsetCommandEvent(PALETTE_COMMAND_COMMIT_EVENT, commandId, documentKey, options?.moleculeTargets);
 }
 
 export async function sendPaletteCommandCancel(commandId: string, options?: PaletteCommandEventOptions): Promise<void> {
@@ -1120,15 +1133,19 @@ export function routeToolsetCommand(
   return next;
 }
 
-function emitToolsetCommandEvent(eventName: string, commandId: string, documentKey?: string): Promise<void> {
-  const pending = deliverToolsetCommandEvent(eventName, commandId, documentKey);
+function emitToolsetCommandEvent(
+  eventName: string, commandId: string, documentKey?: string, moleculeTargets?: MoleculeInspectorTargets
+): Promise<void> {
+  const pending = deliverToolsetCommandEvent(eventName, commandId, documentKey, moleculeTargets);
   pendingPaletteEvents.add(pending);
   void pending.then(() => pendingPaletteEvents.delete(pending), () => pendingPaletteEvents.delete(pending));
   return pending;
 }
 
-async function deliverToolsetCommandEvent(eventName: string, commandId: string, documentKey?: string): Promise<void> {
-  const payload = createToolsetCommandPayload(commandId, documentKey);
+async function deliverToolsetCommandEvent(
+  eventName: string, commandId: string, documentKey?: string, moleculeTargets?: MoleculeInspectorTargets
+): Promise<void> {
+  const payload = createToolsetCommandPayload(commandId, documentKey, moleculeTargets);
   dispatchDomToolsetEvent(eventName, payload);
   if (!isDesktopRuntime()) {
     return;
@@ -1443,8 +1460,11 @@ export async function focusCurrentWindowAndWebview(
   ]);
 }
 
-/** Receives a command and, for a palette value, the document it was set for (`ToolsetCommandPayload.documentKey`). */
-type ToolsetCommandHandler = (commandId: string, documentKey?: string) => void;
+/**
+ * Receives a command and, for a palette value, the document it was set for (`ToolsetCommandPayload.documentKey`) and,
+ * for a typed number, what it was typed for (`ToolsetCommandPayload.moleculeTargets`).
+ */
+type ToolsetCommandHandler = (commandId: string, documentKey?: string, moleculeTargets?: MoleculeInspectorTargets) => void;
 
 export async function listenForPaletteCommands(handler: ToolsetCommandHandler): Promise<Unlisten> {
   return listenForToolsetCommands(handler);
@@ -2113,8 +2133,22 @@ function listenForDomToolsetCommandPayload(eventName: string, handler: ToolsetCo
 function deliverToolsetCommandPayload(detail: unknown, handler: ToolsetCommandHandler): void {
   const payload = detail as Partial<ToolsetCommandPayload> | undefined;
   if (typeof payload?.commandId !== "string") return;
-  if (typeof payload.documentKey === "string") handler(payload.commandId, payload.documentKey);
+  const documentKey = typeof payload.documentKey === "string" ? payload.documentKey : undefined;
+  if (payload.moleculeTargets !== undefined) {
+    // A number whose targets cannot be read must not land on whatever is selected now.
+    if (isMoleculeInspectorTargets(payload.moleculeTargets)) handler(payload.commandId, documentKey, payload.moleculeTargets);
+  } else if (documentKey !== undefined) handler(payload.commandId, documentKey);
   else handler(payload.commandId);
+}
+
+function isMoleculeInspectorTargets(value: unknown): value is MoleculeInspectorTargets {
+  if (typeof value !== "object" || value === null) return false;
+  const targets = value as Partial<Record<keyof MoleculeInspectorTargets, unknown>>;
+  const named = (list: unknown, key: string) => Array.isArray(list) && list.every((item: Record<string, unknown> | null) =>
+    typeof item?.objectId === "string" && typeof item[key] === "string");
+  return Array.isArray(targets.moleculeObjectIds) && targets.moleculeObjectIds.every((id) => typeof id === "string") &&
+    named(targets.bondTargets, "bondId") && named(targets.atomTargets, "atomId") &&
+    named(targets.atomLabelTargets, "atomId") && named(targets.ringTargets, "ringKey");
 }
 
 async function listenForToolsetCommandPayload(eventName: string, handler: ToolsetCommandHandler): Promise<Unlisten> {
