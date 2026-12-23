@@ -24,7 +24,7 @@ export interface SelectionClipboardPasteState {
 type PasteRect = Pick<SelectionBounds, "x" | "y" | "width" | "height">;
 
 const SELECTION_CLIPBOARD_PASTE_OFFSET_PX = 24;
-/** The usual steps tried after the usual spot, before the spots beside it. */
+/** The usual steps, listed after the usual spot and before the spots beside it. */
 const PASTE_EXTRA_STEPS = 12;
 /** The spots beside the usual one: right, down, left, up, then the corners. */
 const PASTE_SIDES = [[1, 0], [0, 1], [-1, 0], [0, -1], [1, 1], [-1, -1], [1, -1], [-1, 1]] as const;
@@ -132,10 +132,11 @@ export function nextSelectionClipboardPastePlacement(
 }
 
 /**
- * Where a paste goes: `usual` when it is clear there (with `keepsUsual`, when it is not `exact` there), else the best
- * other spot of the fixed list: a clear one in view, one in view that is not `exact`, a clear one out of view, any that
- * is not `exact`; the first tried of equals. With nothing left it is `usual`, so a paste always lands. `runBounds` is
- * the pasted frame at the start of the run and `offsetIndex` its step.
+ * Where a paste goes: `usual` when it is clear there (with `keepsUsual`, when it is not `exact` there). Without
+ * `keepsUsual`, a free spot in view beside it comes next. Else the best of the fixed list: a clear one in view, one in
+ * view that is not `exact`, a clear one out of view, any that is not `exact`; the first tried of equals. With nothing
+ * left it is `usual`, so a paste always lands. `runBounds` is the pasted frame at the start of the run and
+ * `offsetIndex` its step.
  */
 export function clearSelectionClipboardPastePoint(
   pasted: PastedObjects,
@@ -151,13 +152,19 @@ export function clearSelectionClipboardPastePoint(
   const visible = view ? frameOverlap(view, pageFrame(page)) : pageFrame(page);
   const inView = (point: ClientPoint) =>
     2 * frameArea(frameOverlap(frameAt(drawing, pasted, point), visible)) >= frameArea(drawing);
+  const usualCrowding = crowdingAt(usual);
+  if (usualCrowding !== "exact" && (keepsUsual || usualCrowding !== "crowded")) return usual;
+  const spots = selectionClipboardPasteSpots(runBounds, page, usual, offsetIndex);
+  if (!keepsUsual) {
+    const beside = spots.slice(1 + PASTE_EXTRA_STEPS).find(spot => inView(spot) && crowdingAt(spot) === "free");
+    if (beside) return beside;
+  }
   let best = usual;
   let bestRank = Infinity;
-  for (const [index, spot] of selectionClipboardPasteSpots(runBounds, page, usual, offsetIndex).entries()) {
+  for (const spot of spots) {
     const crowding = crowdingAt(spot);
     if (crowding === "exact") continue;
-    if (index === 0 && (keepsUsual || crowding === "clear")) return usual;
-    const rank = (inView(spot) ? 0 : 2) + (crowding === "clear" ? 0 : 1);
+    const rank = (inView(spot) ? 0 : 2) + (crowding === "crowded" ? 1 : 0);
     if (rank === 0) return spot;
     if (rank < bestRank) [best, bestRank] = [spot, rank];
   }
@@ -183,8 +190,11 @@ export function selectionClipboardPasteSpots(
   return spots.map((spot, index) => index === 0 ? spot : clampSelectionClipboardPastePoint(spot, bounds, page));
 }
 
-/** `exact`: the paste would lie right on an object, atom on atom or frame on frame, so only one of the two shows. */
-type PasteCrowding = "clear" | "crowded" | "exact";
+/**
+ * `free`: no frame of the paste overlaps an object's frame. `clear`: some do, but both objects show well.
+ * `exact`: the paste would lie right on an object, atom on atom or frame on frame, so only one of the two shows.
+ */
+type PasteCrowding = "free" | "clear" | "crowded" | "exact";
 
 /** Everything a paste adds; its spot is the center of `bounds`. */
 type PastedObjects = { objects: readonly DocumentObject[]; bounds: SelectionBounds };
@@ -224,6 +234,7 @@ function pasteCrowding(pasted: PastedObjects, page: DocumentPage): (point: Clien
     const dx = point.x - pasted.bounds.centerX;
     const dy = point.y - pasted.bounds.centerY;
     let crowded = false;
+    let free = true;
     for (const atoms of pastedMolecules) {
       const isOn = (atom: ClientPoint) => onAtom(atom.x + dx, atom.y + dy);
       if (!atoms.some(isOn)) continue;
@@ -236,6 +247,8 @@ function pasteCrowding(pasted: PastedObjects, page: DocumentPage): (point: Clien
       for (const other of existingFrames) {
         const otherArea = frameArea(other);
         const overlap = frameArea(frameOverlap(frame, other));
+        // Frames that only touch do not overlap; allow for rounding.
+        if (overlap > 1e-6) free = false;
         // A small molecule inside a large frame or ring shows, and so does the frame; text and pictures hide anything.
         const covers = overlap > otherArea / 2 && (frame.kind !== undefined || area <= otherArea * PASTE_SIMILAR_AREA_RATIO);
         const liesInText = frame.kind === "text" && other.kind === "text" && overlap > area / 2;
@@ -248,7 +261,7 @@ function pasteCrowding(pasted: PastedObjects, page: DocumentPage): (point: Clien
         crowded = true;
       }
     }
-    return crowded ? "crowded" : "clear";
+    return crowded ? "crowded" : free ? "free" : "clear";
   };
 }
 

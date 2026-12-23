@@ -8,6 +8,7 @@ import { beforeAll, beforeEach, afterEach, describe, expect, it, vi } from "vite
 import type { ChemDraftDocument, DocumentObject, MoleculeObject } from "@chemdraft/chem-core";
 import type { ClipboardReadPayload } from "@chemdraft/clipboard-adapter";
 import { depictSmiles2D, ensureOclResources } from "@chemdraft/ocl-adapter";
+import { activateDocumentTabCommandId } from "./commands";
 import * as clipboard from "./clipboard";
 import * as depictionClient from "./depiction2d/client";
 import { documentZoomCommandId } from "./documentZoom";
@@ -112,6 +113,13 @@ async function clickEmptyPage(host: SessionHost, spot: SessionPoint = EMPTY_SPOT
   expect(host.document().selection.objectIds).toEqual([]);
 }
 
+async function switchTabs(host: SessionHost) {
+  await host.command("document.new");
+  expect(host.activeTabId()).not.toBe("initial");
+  await host.command(activateDocumentTabCommandId("initial"));
+  expect(host.activeTabId()).toBe("initial");
+}
+
 const molecule = (object: DocumentObject): MoleculeObject => {
   if (object.type !== "molecule") throw new Error(`Expected a molecule, not ${object.type}.`);
   return object;
@@ -128,6 +136,15 @@ function areaIn(object: DocumentObject, frame: { x: number; y: number; width: nu
   const bounds = documentObjectVisualBounds(object);
   return Math.max(0, Math.min(bounds.x + bounds.width, frame.x + frame.width) - Math.max(bounds.x, frame.x)) *
     Math.max(0, Math.min(bounds.y + bounds.height, frame.y + frame.height) - Math.max(bounds.y, frame.y));
+}
+
+/** `object` is one of its own sizes plus 24 px from `first`, on the given side, wholly on the page and on no other object. */
+function expectBeside(first: DocumentObject, object: DocumentObject, [x, y]: readonly [number, number], others = [first]) {
+  const { width, height } = documentObjectVisualBounds(object);
+  expect(offset(first, object).x).toBeCloseTo(x * (width + 24), 6);
+  expect(offset(first, object).y).toBeCloseTo(y * (height + 24), 6);
+  for (const other of others) expect(areaIn(object, documentObjectVisualBounds(other))).toBeLessThan(1e-6);
+  expect(areaIn(object, { x: 0, y: 0, ...PAGE })).toBeCloseTo(width * height, 6);
 }
 
 function expectBothVisible(first: DocumentObject, second: DocumentObject) {
@@ -164,10 +181,7 @@ describe("a paste ChemDraft places itself", () => {
       await loseFocus();
       const second = await paste(host, "CCN");
 
-      expectBothVisible(first, second);
-      // The usual step is the first spot tried after the middle.
-      expect(centre(second).x).toBeCloseTo(MIDDLE.x + 24, 6);
-      expect(centre(second).y).toBeCloseTo(MIDDLE.y + 24, 6);
+      expectBeside(first, second, [1, 0]);
       // One undo step, and only the second paste.
       await host.command("edit.undo");
       expect(objectsOf(host.document())).toEqual(objectsOf(before));
@@ -175,6 +189,56 @@ describe("a paste ChemDraft places itself", () => {
       expect(objectsOf(host.document())).toEqual([first, second]);
       expect(host.document().selection.objectIds).toEqual([second.id]);
     }, platform);
+  });
+
+  it.each([["a click on the empty page", clickEmptyPage], ["a tab switch", switchTabs]] as const)(
+    "puts the same SMILES beside the first after %s", async (_name, endRun) => {
+      await mount(async host => {
+        await loseFocus();
+        const first = await paste(host, "Oc1ccccc1");
+        await endRun(host);
+        await loseFocus();
+        expectBeside(first, await paste(host, "Oc1ccccc1"), [1, 0]);
+      });
+    });
+
+  it("puts a third and a fourth paste on other sides of the first, with a click before each", async () => {
+    await mount(async host => {
+      const objects: DocumentObject[] = [];
+      for (const side of [[0, 0], [1, 0], [0, 1], [-1, 0]] as const) {
+        await loseFocus();
+        const object = await paste(host, "Oc1ccccc1");
+        expectBeside(objects[0] ?? object, object, side, objects);
+        objects.push(object);
+        await clickEmptyPage(host);
+      }
+    });
+  });
+
+  it("takes the 24 px step when there is no room in view beside the first", async () => {
+    await mount(async host => {
+      await loseFocus();
+      const first = await paste(host, "Oc1ccccc1");
+      // In the corner of the 100 by 75 px that show.
+      await clickEmptyPage(host, { x: MIDDLE.x + 48, y: MIDDLE.y + 35 });
+      await loseFocus();
+      const second = await paste(host, "Oc1ccccc1");
+      expect(offset(first, second).x).toBeCloseTo(24, 6);
+      expect(offset(first, second).y).toBeCloseTo(24, 6);
+    }, "linux", MIDDLE, 400, { width: 400, height: 300 });
+  });
+
+  it("keeps ten pastes in a row 24 px apart with no click between them", async () => {
+    await mount(async host => {
+      await loseFocus();
+      let previous = await paste(host, "Oc1ccccc1");
+      for (let count = 1; count < 10; count += 1) {
+        const next = await paste(host, "Oc1ccccc1");
+        expect(offset(previous, next).x).toBeCloseTo(24, 6);
+        expect(offset(previous, next).y).toBeCloseTo(24, 6);
+        previous = next;
+      }
+    });
   });
 
   it.each([true, false])("keeps ten different pastes in a row apart (a click on the page between them: %s)", async clicks => {
@@ -301,7 +365,7 @@ describe("a paste ChemDraft places itself", () => {
 
   it.each([
     ["Reflux overnight at room temperature", "Reflux overnight"], ["Reflux overnight", "Reflux overnight at room temperature"]
-  ])("keeps the texts %j and %j apart", async (...texts) => {
+  ])("puts the second of the texts %j and %j below the first", async (...texts) => {
     await mount(async host => {
       const objects: DocumentObject[] = [];
       for (const text of texts) {
@@ -310,8 +374,10 @@ describe("a paste ChemDraft places itself", () => {
         await clickEmptyPage(host);
       }
       expect(objects.map(object => object.type)).toEqual(["text", "text"]);
-      expectBothVisible(objects[0]!, objects[1]!);
-      expectBothVisible(objects[1]!, objects[0]!);
+      // Texts start at the middle of the view, so the right side has no room for either second text.
+      const [a, b] = objects.map(object => documentObjectVisualBounds(object));
+      expect(b!.x).toBeCloseTo(a!.x, 6);
+      expect(b!.y).toBeCloseTo(a!.y + a!.height + 24, 6);
     });
   });
 
@@ -321,7 +387,7 @@ describe("a paste ChemDraft places itself", () => {
       const small = await paste(host, "CCO");
       await clickEmptyPage(host);
       await loseFocus();
-      expectBothVisible(small, await pastePicture(host, 256, 128));
+      expectBeside(small, await pastePicture(host, 256, 128), [1, 0]);
     });
   });
 

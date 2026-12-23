@@ -2307,11 +2307,15 @@ describe("ChemDraft desktop shell", () => {
     const spots = selectionClipboardPasteSpots(payload.bounds, page, centre);
     expect(spots).toHaveLength(29);
 
-    // Each spot is taken in turn; the paste goes to the next one, never farther than the list.
-    for (let taken = 1; taken < spots.length; taken += 1) {
-      const point = place(spots.slice(0, taken).map(copyAt));
-      expect(spots.slice(taken)).toContainEqual(point);
+    // Each spot is taken in turn; the paste goes to the next one beside the middle, then to a step, never farther.
+    const tried = [centre, ...spots.slice(13), ...spots.slice(1, 13)];
+    for (let taken = 1; taken < tried.length; taken += 1) {
+      const point = place(tried.slice(0, taken).map(copyAt));
+      if (taken <= 16) expect(point).toEqual(tried[taken]);
+      else expect(tried.slice(taken)).toContainEqual(point);
     }
+    const right = centre.x + payload.bounds.width + 24;
+    expect(tried[1]).toEqual({ x: right, y: centre.y });
     // Every spot crowded, none exactly covered: the first one tried, the usual spot.
     const beside = spots.map((spot, index) => copyAt({ x: spot.x + 8, y: spot.y }, index));
     expect(place(beside)).toEqual(centre);
