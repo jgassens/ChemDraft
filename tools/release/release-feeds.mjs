@@ -6,7 +6,7 @@
 // for --feeds: the Windows and Linux upload jobs run that checker with no npm dependencies.
 import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
-import { targetForFeed, verifyAppcast } from "./macos-appcast.mjs";
+import { targetForFeed, verifyAppcast, verifyDmgEnclosures } from "./macos-appcast.mjs";
 import { BUILD_TARGETS, buildFileName } from "./record-build.mjs";
 import { LINUX_UPDATE_FEED, verifyUpdateFeedManifest, WINDOWS_UPDATE_FEEDS } from "./release-assets.mjs";
 import { canonicalOutputPath } from "./release-checksums.mjs";
@@ -68,7 +68,7 @@ export function refuseOutputInStaging(output, feeds, { platform = process.platfo
 }
 
 /** The release item of one appcast, read the way Sparkle reads it. */
-function verifyStagedAppcast(name, xml, version) {
+function verifyStagedAppcast(name, xml, version, assets, sparklePublicKey) {
   const target = targetForFeed(name);
   // The appcast's own checks: parse, unique versions, every enclosure's architecture and notes.
   const items = verifyAppcast(xml, target);
@@ -95,6 +95,15 @@ function verifyStagedAppcast(name, xml, version) {
   if (enclosure.version !== undefined && enclosure.version !== version) {
     throw new Error(`${name}: item ${version} enclosure: sparkle:version expected ${version}, found ${enclosure.version}`);
   }
+  if (assets) {
+    let bytes;
+    try { bytes = readFileSync(join(assets, dmg)); }
+    catch (error) { if (error.code !== "ENOENT") throw error; }
+    if (bytes) {
+      try { verifyDmgEnclosures(items, dmg, () => bytes, sparklePublicKey); }
+      catch (error) { throw new Error(`${name}: ${dmg}: ${error.message}; regenerate the appcast for this DMG`); }
+    }
+  }
 }
 
 /**
@@ -104,7 +113,7 @@ function verifyStagedAppcast(name, xml, version) {
  * `assets`, when there is one. With `checksumOutput`, refuses first if it could replace or write
  * through a staged feed (refuseOutputInStaging). Every problem across the five feeds is reported at once.
  */
-export function verifyReleaseFeeds({ feeds, version, assets, checksumOutput, platform = process.platform }) {
+export function verifyReleaseFeeds({ feeds, version, assets, checksumOutput, platform = process.platform, sparklePublicKey }) {
   const folder = stagingDirectory(feeds);
   if (checksumOutput) refuseOutputInStaging(checksumOutput, folder, { platform });
   const entries = readdirSync(folder, { withFileTypes: true });
@@ -125,7 +134,7 @@ export function verifyReleaseFeeds({ feeds, version, assets, checksumOutput, pla
   for (const name of readable) {
     try {
       const bytes = readFileSync(join(folder, name));
-      if (MACOS_FEEDS.includes(name)) verifyStagedAppcast(name, bytes.toString("utf8"), version);
+      if (MACOS_FEEDS.includes(name)) verifyStagedAppcast(name, bytes.toString("utf8"), version, assets, sparklePublicKey);
       else {
         verifyUpdateFeedManifest(name, bytes.toString("utf8"), version);
         if (assets) {

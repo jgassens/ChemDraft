@@ -1,4 +1,4 @@
-import type { MoleculeObject } from "@chemdraft/chem-core";
+import { SketchStylePreset, stylePresetToObjectStyle, type MoleculeObject } from "@chemdraft/chem-core";
 import { describe, expect, it } from "vitest";
 
 import { quatFromAxisAngle, quatIdentity, quatToViewMatrix, rotateVectorByQuat, type Quaternion, type Vec3 } from "./rotation3d";
@@ -311,6 +311,32 @@ describe("spin overlay display consistency", () => {
     expect(centered.children).toHaveLength(1);
     expect(centered.children[0]).toMatchObject({ kind: "element", tag: "line" });
     expect(molecule).toEqual(original);
+  });
+
+  it.each([
+    { name: "under Sketch", style: stylePresetToObjectStyle(SketchStylePreset), side: "left" },
+    { name: "with Round caps", style: { bondLineCap: "round" }, side: "left" },
+    { name: "with Square caps", style: { bondLineCap: "square" }, side: "left" },
+    { name: "beside a centered double bond", style: {}, side: "center" }
+  ] as const)("draws a chain's dashed last bond, and every bond by it, as the plain chain's $name", ({ style, side }) => {
+    const chain = (bondStyle?: "dashed"): MoleculeObject => ({
+      id: "chain", type: "molecule", x: 0, y: 0, width: 90, height: 30, rotation: 0,
+      style, structureFormat: "smiles", structure: "CC=CC", superatoms: [], rGroups: [],
+      atoms: [[0, 0], [30, 15], [60, 0], [90, 15]].map(([x, y], index) => ({ id: `a${index}`, element: "C", x: x!, y: y!, formalCharge: 0 })),
+      bonds: [
+        { id: "first", fromAtomId: "a0", toAtomId: "a1", order: "single" },
+        { id: "double", fromAtomId: "a1", toAtomId: "a2", order: "double", display: { doubleBondSide: side } },
+        { id: "last", fromAtomId: "a2", toAtomId: "a3", order: "single", display: bondStyle && { bondStyle } }
+      ]
+    });
+    const projection = projectSpin([0, 0, 0, 30, -15, 0, 60, 0, 0, 90, -15, 0],
+      [[0, 1], [1, 2], [2, 3]], quatIdentity(), { centerX: 100, centerY: 100, scale: 1 });
+    const dashed = spinJoinedBondFragments(chain("dashed"), projection, []);
+    expect(dashed).toEqual(spinJoinedBondFragments(chain(), projection, []));
+    expect(dashed.map(({ children }) => children.length)).toEqual([1, 2, 1]);
+    if ("bondLineCap" in style && side === "left") {
+      expect(dashed[2]!.children[0]).toMatchObject({ attrs: { "stroke-linecap": style.bondLineCap } });
+    }
   });
 });
 

@@ -25,8 +25,13 @@ import {
   type MoleculeBond,
   type MoleculeObject
 } from "@chemdraft/chem-core";
-import { hydrogenCountElement, nativeBondOrderResolution } from "@chemdraft/layout-engine";
-import { nativeAtomValidationState, nativeSingleBondGraphMetadata, withNativeLabelBondSides } from "./atoms";
+import {
+  atomDerivedHydrogenCount, hydrogenCountElement, nativeAtomLabelReading, nativeBondOrderResolution,
+  nativeSingleHeavyElementLabelValence, nativeTypedChargedLabel
+} from "@chemdraft/layout-engine";
+import {
+  expandNativeMoleculeLabelGroups, nativeAtomValidationState, nativeSingleBondGraphMetadata, withNativeLabelBondSides
+} from "./atoms";
 import { normalizeNativeMoleculeGeometry } from "./molecule";
 import { tryNativeSingleBondGraphSmiles } from "./smiles";
 
@@ -62,6 +67,134 @@ export function refreshNativeSingleBondGraph(
     atoms: [...atoms],
     bonds: [...bonds]
   });
+}
+
+/** The stored R/S records an import keeps by atom id, beside the chemistry record. */
+const ATOM_STEREO_RECORDS = ["cdxmlAtomStereochemistryByAtomId", "atomStereochemistryByAtomId", "stereochemistryByAtomId"] as const;
+
+/**
+ * `molecule` with the isotopes of the atoms in `clearedIds` removed and nothing else changed: D and T,
+ * stored as element symbols, become an H atom in the same place. The refresh every graph edit takes
+ * empties the stored stereo, so an assignment no isotope can matter to is put back
+ * (`isotopeFreeStereo`, asked before and after); `removedStereo` names every other one.
+ */
+export function moleculeWithIsotopesCleared(
+  molecule: MoleculeObject,
+  clearedIds: ReadonlySet<string>
+): { molecule: MoleculeObject; removedStereo: string[] } {
+  const atoms = molecule.atoms.map((atom) => {
+    if (!clearedIds.has(atom.id)) return atom;
+    const { isotope: _isotope, ...rest } = atom;
+    return atom.element === "D" || atom.element === "T" ? { ...rest, element: "H" } : rest;
+  });
+  // Compare against the molecule with the isotopes already removed: the refresh treats any isotope
+  // difference as a chemistry edit and drops the atom's imported hydrogenCount, but clearing an
+  // isotope must keep every stated hydrogen count (and an aromatic [15nH] position).
+  const refreshed = refreshNativeSingleBondGraph({ ...molecule, atoms }, atoms, molecule.bonds);
+  const before = isotopeFreeStereo(molecule), after = isotopeFreeStereo(refreshed);
+  const removed = new Set<string>();
+  const keep = (label: string) => {
+    if (before(label).kept && after(label).kept) return true;
+    removed.add(before(label).name);
+    return false;
+  };
+  const stereochemistry = (molecule.chemistry?.stereochemistry ?? []).filter(keep);
+  const unknown = structuredClone(molecule.compatibility?.unknown ?? {});
+  for (const key of ATOM_STEREO_RECORDS) {
+    const record = unknown[key];
+    if (!record || typeof record !== "object") continue;
+    unknown[key] = Object.fromEntries(Object.entries(record).filter(([atomId, value]) =>
+      keep(`${atomId}:${typeof value === "string" ? value : (value as { assignment?: string } | null)?.assignment ?? "assignment"}`)));
+  }
+  // A group whose own atom was cleared ends, its atoms staying as drawn, unless its label still reads as
+  // atoms ("OMe" once its 13C is gone; never "CD3" or "O13CH3"): the CDXML writer's rule for an edited group.
+  const superatoms = molecule.superatoms.filter((group) => !molecule.atoms.some((atom) =>
+    clearedIds.has(atom.id) && group.atomIds?.includes(atom.id) &&
+    (!labelReadsAsAtoms(group.label) || group.label.includes(`${atom.isotope}${atom.element}`))));
+  if (superatoms.length < molecule.superatoms.length && Array.isArray(unknown.cdxmlAbbreviations)) {
+    // Each source node names its group by position, so the groups that stay keep their own.
+    unknown.cdxmlAbbreviations = (unknown.cdxmlAbbreviations as { superatomIndex?: number }[]).flatMap((source) => {
+      if (source.superatomIndex === undefined) return [source];
+      const superatomIndex = superatoms.indexOf(molecule.superatoms[source.superatomIndex]!);
+      return superatomIndex < 0 ? [] : [{ ...source, superatomIndex }];
+    });
+    // A bond that ran into an ended group has no label left to attach to at that end.
+    const ended = molecule.superatoms.filter((group) => !superatoms.includes(group)).map((group) => new Set(group.atomIds));
+    for (const bond of Object.values((unknown.cdxmlAbbreviationAttachmentsByBondId ?? {}) as Record<string, Record<string, string>>)) {
+      for (const ids of ended) if (ids.has(bond.fromAtomId!) !== ids.has(bond.toAtomId!)) delete bond[ids.has(bond.fromAtomId!) ? "BeginAttach" : "EndAttach"];
+    }
+  }
+  return {
+    molecule: {
+      ...refreshed,
+      superatoms,
+      ...(refreshed.chemistry ? { chemistry: { ...refreshed.chemistry, stereochemistry } } : {}),
+      ...(molecule.compatibility ? { compatibility: { ...molecule.compatibility, unknown } } : {})
+    },
+    removedStereo: [...removed]
+  };
+}
+
+/** Whether a group label reads as its atoms, a charge apart ("OMe", "NH3+"). No label with a D or T does. */
+function labelReadsAsAtoms(label: string): boolean {
+  const { kind } = nativeTypedChargedLabel(label.trim())?.reading ?? nativeAtomLabelReading(label, { bonded: true });
+  return kind === "spelled" || kind === "group" || kind === "formula";
+}
+
+/**
+ * Reads one stored stereo label of `molecule`: its name for the status line ("R at C2"), and whether it is
+ * `kept`: no isotope can matter to it, D and T counting as H and no branch ranked. An R or S is kept on a
+ * carbon with four different elements around it, hydrogens not drawn included; an E or Z where each end of the
+ * drawn double bond has two (one may be the lone pair of a neutral N with three bonds drawn). Nothing else is.
+ *
+ * An import writes "<atomId>:R". An analysis writes "atom 1 (R)" and "bond 1-2 (E)" with its engine's atom
+ * numbers, which are the drawn ones up to the first plain H the engine leaves out; past that they name no
+ * atom here.
+ */
+function isotopeFreeStereo(molecule: MoleculeObject): (label: string) => { kept: boolean; name: string } {
+  const { molecule: { atoms, bonds }, placeholderAtoms } = expandNativeMoleculeLabelGroups(molecule);
+  const resolution = nativeBondOrderResolution(atoms, bonds);
+  const atomById = new Map(atoms.map((atom) => [atom.id, atom]));
+  const firstPlainHydrogen = molecule.atoms.findIndex((atom) => atom.element === "H" && atom.isotope === undefined);
+  const numbered = firstPlainHydrogen < 0 ? molecule.atoms : molecule.atoms.slice(0, firstPlainHydrogen);
+
+  const elementOf = (atom: MoleculeAtom | undefined) => !atom || placeholderAtoms.has(atom.id) ? undefined
+    : hydrogenCountElement(atom) ?? nativeSingleHeavyElementLabelValence(atom.element)?.element;
+  const hydrogensOf = (atom: MoleculeAtom) => hydrogenCountElement(atom) === undefined
+    ? nativeSingleHeavyElementLabelValence(atom.element)?.hydrogens ?? 0
+    : atomStatedHydrogenCount(atom, bonds) ??
+      (atom.labelLiteral === true ? 0 : atomDerivedHydrogenCount(atom, bonds, atoms, resolution) ?? 0);
+  /** Whether `atom` has exactly `count` substituents besides `partnerId`, each a different element; four, only a carbon. */
+  const allDifferent = (atom: MoleculeAtom | undefined, count: number, partnerId?: string): boolean => {
+    const element = elementOf(atom);
+    if (!atom || element === undefined || (count === 4 && element !== "C")) return false;
+    const own = bonds.filter((bond) => bond.fromAtomId === atom.id || bond.toAtomId === atom.id);
+    if (own.some((bond) => bond.order === "aromatic" || bond.order === "unknown")) return false;
+    const around: (string | undefined)[] = own.map((bond) => bond.fromAtomId === atom.id ? bond.toAtomId : bond.fromAtomId)
+      .filter((id) => id !== partnerId).map((id) => elementOf(atomById.get(id)));
+    around.push(...Array.from({ length: hydrogensOf(atom) }, () => "H"));
+    if (element === "N" && atom.formalCharge === 0 && resolution.bondOrderUsage.get(atom.id) === 3) around.push("lone pair");
+    return around.length === count && !around.includes(undefined) && new Set(around).size === count;
+  };
+  const name = (descriptor: string, ...sites: (MoleculeAtom | undefined)[]) => `${descriptor} at ${
+    sites.map((atom) => `${atom?.element}${molecule.atoms.findIndex(({ id }) => id === atom?.id) + 1}`).join("=")}`;
+
+  return (label) => {
+    const [, atomId, assignment] = /^(.+):([^:]*)$/.exec(label) ?? [];
+    const [, index, center] = /^atom (\d+) \(([RS])\)$/.exec(label) ?? [];
+    const atom = atomId !== undefined ? molecule.atoms.find(({ id }) => id === atomId) : numbered[Number(index)];
+    if (atom) {
+      const descriptor = assignment ?? center!;
+      return { kept: /^\(?[RS]\)?$/i.test(descriptor) && allDifferent(atomById.get(atom.id), 4), name: name(descriptor, atom) };
+    }
+    const [, first, second, geometry] = /^bond (\d+)-(\d+) \(([EZ])\)$/.exec(label) ?? [];
+    const from = numbered[Number(first)], to = numbered[Number(second)];
+    if (!from || !to || !bonds.some((bond) => bond.order === "double" &&
+        [bond.fromAtomId, bond.toAtomId].includes(from.id) && [bond.fromAtomId, bond.toAtomId].includes(to.id))) {
+      return { kept: false, name: label };
+    }
+    return { kept: allDifferent(from, 2, to.id) && allDifferent(to, 2, from.id), name: name(geometry!, from, to) };
+  };
 }
 
 /**

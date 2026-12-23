@@ -1,16 +1,15 @@
-import type { MoleculeAtom, MoleculeObject, NativeDrawingStyle } from "@chemdraft/chem-core";
+import type { MoleculeAtom, MoleculeBond, MoleculeObject, NativeDrawingStyle } from "@chemdraft/chem-core";
 import {
   type AtomLabelAnchor, type AtomLabelBondDirection, type AtomLabelBondIndex, type AtomLabelLayout,
-  atomLabelAnchorOffset, atomLabelBondDirections, atomLabelBondIndex, atomLabelLayout, atomLabelLayoutsClearOfNeighbourLabels,
-  atomLabelReadsBondDirections, nativeElementFromAtomLabel, nonElementAtomLabelPlacement, recordedLabelBondSide
+  atomDisplayLabelPlacement, atomLabelAnchorOffset, atomLabelBondDirections, atomLabelBondIndex, atomLabelLayout, atomLabelLayoutsClearOfNeighbourLabels,
+  atomLabelReadsBondDirections, nativeBondOrderResolution
 } from "@chemdraft/layout-engine";
 import type { SpinAtom, SpinProjection } from "./spinOverlay";
 
 /** What the Spin 3D overlay's labels read of its session (`Spin3dState`). */
 export interface SpinOverlayLabelSource {
   sourceMolecule: MoleculeObject;
-  bondPairs: readonly (readonly [number, number])[];
-  /** Per atom: the exact label the 2D drawing shows (undefined = unlabeled carbon). */
+  /** Per atom: the label the 2D drawing shows as the spin starts (undefined = unlabeled carbon). */
   atomLabels: readonly (string | undefined)[];
   /** Per atom: resolved label drawing style. */
   atomLabelStyles: readonly (NativeDrawingStyle | undefined)[];
@@ -32,9 +31,11 @@ export interface SpinOverlayLabel {
 }
 
 /**
- * The overlay's labels for one frame, in projection order. A group label ("OMe") is drawn the way round its
- * bond reads, with the atom it bonds to on the atom, as the flat drawing does (`nonElementAtomLabelPlacement`):
- * its bonds turn as the molecule spins, so it is placed from the projected heavy neighbours each frame.
+ * The overlay's labels for one frame, in projection order. Each label's text, and the characters of it that sit
+ * on the atom, come from the function the page takes them from (`atomDisplayLabelPlacement`), read at the
+ * projected atoms: a bond that turns to an atom's right turns "OH" to "HO" and "OMe" to "MeO" here in the frame
+ * it does on the page, and in the frame the overlay's bonds are cut for that label (`spinJoinedBondFragments`).
+ * Which atoms draw a label, their hydrogen counts and Kekulé orders do not turn with the molecule.
  *
  * A charged element's sign keeps clear of the projected bonds (`atomLabelBondDirections`) and of the other
  * labels' ink (`atomLabelLayoutsClearOfNeighbourLabels`), as the page plan (`planMoleculeAtomLabels`) places it
@@ -48,52 +49,47 @@ export function spinOverlayLabelLayouts(
   projection: Pick<SpinProjection, "atoms">,
   drawingStyle: NativeDrawingStyle
 ): SpinOverlayLabel[] {
-  const projectedByIndex = new Map(projection.atoms.map((atom) => [atom.index, atom]));
-  const heavyNeighbourIndices: number[][] = state.atoms.map(() => []);
-  state.bondPairs.forEach(([from, to]) => {
-    if (nativeElementFromAtomLabel(state.atoms[to]?.element ?? "") !== "H") heavyNeighbourIndices[from]?.push(to);
-    if (nativeElementFromAtomLabel(state.atoms[from]?.element ?? "") !== "H") heavyNeighbourIndices[to]?.push(from);
-  });
-  // Where each atom is drawn, by id, and where the bonds lie there: built on the first charged label.
-  let projectedAtomById: Map<string, { x: number; y: number }> | undefined;
+  const { bonds } = state.sourceMolecule;
+  // Where each atom is drawn, by id, and each atom's own bonds: built once for the frame, read by every label.
+  const projectedAtomById = new Map<string, MoleculeAtom>();
+  for (const { index, sx, sy } of projection.atoms) {
+    const source = state.atoms[index];
+    if (source) projectedAtomById.set(source.id, { ...source, x: sx, y: sy });
+  }
+  const bondsByAtom = new Map<string, MoleculeBond[]>();
+  for (const bond of bonds) {
+    for (const id of [bond.fromAtomId, bond.toAtomId]) {
+      const own = bondsByAtom.get(id);
+      if (own) own.push(bond);
+      else bondsByAtom.set(id, [bond]);
+    }
+  }
+  // Bond orders are the source drawing's, resolved once and cached there; only the positions are the frame's.
+  const resolution = { ...nativeBondOrderResolution(state.atoms, bonds), atomById: projectedAtomById };
+  // Where the bonds lie: built on the first charged label.
   let bondIndex: AtomLabelBondIndex | undefined;
-  const bondReads = () => {
-    projectedAtomById ??= new Map(state.atoms.flatMap((source, index) => {
-      const projected = projectedByIndex.get(index);
-      return projected ? [[source.id, { x: projected.sx, y: projected.sy }] as const] : [];
-    }));
-    bondIndex ??= atomLabelBondIndex(state.sourceMolecule.bonds, projectedAtomById, drawingStyle);
-    return { atomById: projectedAtomById, bondIndex };
-  };
   let signs = false;
   const labels = projection.atoms.flatMap((atom): SpinOverlayLabel[] => {
     const drawnLabel = state.atomLabels[atom.index];
     if (!drawnLabel) return [];
     const labelStyle = state.atomLabelStyles[atom.index] ?? drawingStyle;
-    const groupAtom = state.atoms[atom.index];
-    const placement = groupAtom
-      ? nonElementAtomLabelPlacement(
-          { ...groupAtom, x: atom.sx, y: atom.sy },
-          (heavyNeighbourIndices[atom.index] ?? []).flatMap((index) => {
-            const neighbour = projectedByIndex.get(index);
-            return neighbour ? [{ x: neighbour.sx, y: neighbour.sy }] : [];
-          }),
-          labelStyle,
-          recordedLabelBondSide(groupAtom, heavyNeighbourIndices[atom.index]?.map((index) => state.atoms[index]?.id).filter((id): id is string => id !== undefined) ?? [])
-        )
+    const source = state.atoms[atom.index];
+    const drawnAtom = source && projectedAtomById.get(source.id);
+    const placement = drawnAtom
+      ? atomDisplayLabelPlacement(drawnAtom, bondsByAtom.get(drawnAtom.id) ?? [], labelStyle, state.atoms, resolution)
       : undefined;
     const label = placement?.label ?? drawnLabel;
     // Read as the page reads them: from the atom, which a label drawn off it (`labelOffset`) is not on, each
     // bond at its own style, and every bond passing near the label as well as the atom's own.
     let bondDirections: AtomLabelBondDirection[] | undefined;
-    if (groupAtom && atomLabelReadsBondDirections(label)) {
-      const { atomById, bondIndex: index } = bondReads();
-      bondDirections = atomLabelBondDirections({ id: groupAtom.id, x: atom.sx, y: atom.sy, labelOffset: groupAtom.labelOffset },
-        state.sourceMolecule.bonds, atomById, labelStyle, { molecule: state.sourceMolecule, bondIndex: index });
+    if (drawnAtom && atomLabelReadsBondDirections(label)) {
+      bondIndex ??= atomLabelBondIndex(bonds, projectedAtomById, drawingStyle);
+      bondDirections = atomLabelBondDirections(drawnAtom, bonds, projectedAtomById, labelStyle,
+        { molecule: state.sourceMolecule, bondIndex });
       signs = true;
     }
     const layout = atomLabelLayout(label, labelStyle, placement?.anchor, bondDirections);
-    const anchorOffset = groupAtom ? atomLabelAnchorOffset(groupAtom, label, labelStyle, layout) : { x: 0, y: 0 };
+    const anchorOffset = drawnAtom ? atomLabelAnchorOffset(drawnAtom, label, labelStyle, layout) : { x: 0, y: 0 };
     return [{
       atom, label, labelStyle, ...(placement?.anchor ? { labelAnchor: placement.anchor } : {}),
       ...(bondDirections ? { bondDirections } : {}), anchorOffset, layout

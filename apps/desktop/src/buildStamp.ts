@@ -15,6 +15,6 @@
  * Nothing else belongs here, so a merge conflict in this file is only ever two stamps: resolve it
  * by writing a new one.
  */
-const CURRENT_BUILD_STAMP = "12.23.08.47-toolbars";
+const CURRENT_BUILD_STAMP = "12.23.10.13-settings-value";
 
 export { CURRENT_BUILD_STAMP };
