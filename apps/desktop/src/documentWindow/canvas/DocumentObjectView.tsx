@@ -1120,6 +1120,8 @@ function DocumentObjectViewContent({
                   object={object}
                   targetAtom={object.atoms.find((candidate) => candidate.id === freeformPreview?.targetAtomId)}
                   editsExistingBond={freeformPreview?.existingBond !== undefined}
+                  bondStyle={freeformPreview?.bondStyle}
+                  arrowAtStart={freeformPreview?.arrowAtStart}
               />
             ))}
           </svg>

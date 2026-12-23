@@ -13404,7 +13404,10 @@ describe("Phase 4 document workflow", () => {
     expect(nativeBondStyleForToolCommand("tool.bond")).toBe("solid");
     expect(nativeBondStyleForToolCommand("tool.wedgeBond")).toBe("wedge");
     expect(nativeBondStyleForToolCommand("tool.hashedBond")).toBe("hashed");
-    expect(nativeBondStyleForToolCommand("tool.dashedBond")).toBe("dashed");
+    // The Dashed tool draws the dashed single bond; the arrow and the hydrogen bond have tools of their own.
+    expect(nativeBondStyleForToolCommand("tool.dashedBond")).toBe("dashed-single");
+    expect(nativeBondStyleForToolCommand("tool.dativeBond")).toBe("dative");
+    expect(nativeBondStyleForToolCommand("tool.hydrogenBond")).toBe("hydrogen");
     expect(nativeBondStyleForToolCommand("tool.boldBond")).toBe("bold");
     expect(nativeTemplateForToolCommand("tool.cyclopentane")).toBe("cyclopentane");
     expect(nativeTemplateForToolCommand("tool.cyclohexane")).toBe("cyclohexane");

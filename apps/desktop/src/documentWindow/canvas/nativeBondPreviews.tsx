@@ -1,4 +1,6 @@
+import type { CSSProperties } from "react";
 import type { MoleculeObject } from "@chemdraft/chem-core";
+import type { NativeBondToolDisplayStyle } from "../../documentWorkflow";
 import type { ClientPoint } from "../types/canvasTypes";
 
 export function NativeBondGrowthPreview({
@@ -84,12 +86,21 @@ function directionsNearlyEqual(left: ClientPoint, right: ClientPoint): boolean {
   return Math.hypot(left.x - right.x, left.y - right.y) < 0.01;
 }
 
+/** The rubber band's look for the bond the drag will draw: dots, dashes, or a solid line with a head. */
+const freeformLineStyles: Partial<Record<NativeBondToolDisplayStyle, CSSProperties>> = {
+  hydrogen: { strokeDasharray: "0.1 4.2", strokeWidth: 2.4 },
+  "dashed-single": { strokeDasharray: "6 4", strokeLinecap: "butt" },
+  dative: { strokeDasharray: "none", strokeLinecap: "butt" }
+};
+
 export function NativeFreeformBondPreview({
   atom,
   newAtomPoint,
   object,
   targetAtom,
-  editsExistingBond
+  editsExistingBond,
+  bondStyle,
+  arrowAtStart
 }: {
   atom: MoleculeObject["atoms"][number];
   newAtomPoint: ClientPoint;
@@ -97,6 +108,10 @@ export function NativeFreeformBondPreview({
   targetAtom?: MoleculeObject["atoms"][number];
   /** The drag lands on a bond the atom already has, so there is no new endpoint to mark. */
   editsExistingBond?: boolean;
+  /** The tool's bond, when it is drawn in a style of its own. */
+  bondStyle?: NativeBondToolDisplayStyle;
+  /** A dative arrow's head is at the atom the drag left, not at the pointer. */
+  arrowAtStart?: boolean;
 }) {
   const start = {
     x: atom.x - object.x,
@@ -106,16 +121,32 @@ export function NativeFreeformBondPreview({
     x: newAtomPoint.x - object.x,
     y: newAtomPoint.y - object.y
   };
+  const length = Math.hypot(end.x - start.x, end.y - start.y);
+  const tip = arrowAtStart ? start : end;
+  const tail = arrowAtStart ? end : start;
+  const headLength = Math.min(10, length * 0.6);
+  const headWidth = 4.5;
+  const towardTip = length > 0 ? { x: (tip.x - tail.x) / length, y: (tip.y - tail.y) / length } : { x: 0, y: 0 };
+  const headBase = { x: tip.x - towardTip.x * headLength, y: tip.y - towardTip.y * headLength };
+  const head = [
+    tip,
+    { x: headBase.x - towardTip.y * headWidth, y: headBase.y + towardTip.x * headWidth },
+    { x: headBase.x + towardTip.y * headWidth, y: headBase.y - towardTip.x * headWidth }
+  ].map((point) => `${point.x},${point.y}`).join(" ");
 
   return (
-    <g className="native-freeform-bond-preview" data-freeform-preview-atom-id={atom.id}>
+    <g className="native-freeform-bond-preview" data-freeform-preview-atom-id={atom.id} data-freeform-bond-style={bondStyle}>
       <line
         className="native-bond-freeform-line"
+        style={bondStyle ? freeformLineStyles[bondStyle] : undefined}
         x1={start.x}
         y1={start.y}
         x2={end.x}
         y2={end.y}
       />
+      {bondStyle === "dative" && length > 0 ? (
+        <polygon className="native-bond-preview-arrow-head native-freeform-dative-head" points={head} />
+      ) : null}
       <circle
         className="native-atom-hover"
         cx={start.x}

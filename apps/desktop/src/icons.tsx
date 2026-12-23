@@ -22,6 +22,8 @@ export type IconName =
   | "eitherDoubleBond"
   | "dashedDoubleBond"
   | "tripleBond"
+  | "dativeBond"
+  | "hydrogenBond"
   | "wavyBond"
   | "bracket"
   | "roundBracket"
@@ -163,6 +165,25 @@ export function Icon({ name, ...props }: IconProps) {
       return <svg {...common}><path d="M4 15 18 5" /><path d="M6 19 20 9" strokeDasharray="3.4 2.6" strokeLinecap="butt" /></svg>;
     case "tripleBond":
       return <svg {...common}><path d="M3 14 17 4M5 17 19 7M7 20 21 10" /></svg>;
+    case "dativeBond":
+      // A solid line ending in a filled arrowhead: donor at the plain end, acceptor at the head.
+      return (
+        <svg {...common}>
+          <path d="M4 18 14.6 10.1" />
+          <path d="M20.6 5.6 17.5 12.6 12.6 6.8Z" fill="currentColor" />
+        </svg>
+      );
+    case "hydrogenBond":
+      // Two small open ends and a row of round dots between them: dots, where a dashed bond has dashes.
+      return (
+        <svg {...common} strokeWidth={1.4}>
+          <circle cx="4.5" cy="17.5" r="2.1" />
+          <circle cx="19.5" cy="6.5" r="2.1" />
+          {[0.3, 0.43, 0.57, 0.7].map((t) => (
+            <circle key={t} cx={4.5 + 15 * t} cy={17.5 - 11 * t} r="1.15" fill="currentColor" stroke="none" />
+          ))}
+        </svg>
+      );
     case "bond":
       return (
         <svg {...common}>

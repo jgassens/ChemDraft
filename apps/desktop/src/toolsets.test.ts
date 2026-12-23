@@ -282,7 +282,9 @@ describe("desktop toolset mapping", () => {
       "tool.hashedBond",
       "tool.dashedBond",
       "tool.boldBond",
-      "tool.wavyBond"
+      "tool.wavyBond",
+      "tool.dativeBond",
+      "tool.hydrogenBond"
     ]);
     const wedge = item?.submenu?.items.find((command) => command.id === "tool.wedgeBond");
     expect(wedge).toMatchObject({

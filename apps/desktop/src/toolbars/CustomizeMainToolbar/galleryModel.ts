@@ -114,7 +114,7 @@ export function buildGalleryModel(
     if (isRenamedCommandId(command.id)) {
       continue;
     }
-    if (!matchesSearch(query, command.title, command.id)) {
+    if (!matchesSearch(query, command.title, command.id, ...(command.searchTerms ?? []))) {
       continue;
     }
     commandEntries.push({
@@ -180,7 +180,7 @@ const COMMAND_SECTION_RULES: ReadonlyArray<{ pattern: RegExp; section: string }>
   { pattern: /^view\.toolset\.toggle\./, section: "toolbars" },
   { pattern: /^view\.toggle(MoleculeInspector|RingInspector|ToolPalette)$/, section: "toolbars" },
   { pattern: /^tool\.(select|lasso|eraser)$/, section: "selection" },
-  { pattern: /^tool\.(bond|doubleBond(?::either|:dashed)?|tripleBond|wedgeBond|hashedBond|wavyBond|dashedBond|boldBond|chain|chainFlexible)$/, section: "bonds" },
+  { pattern: /^tool\.(bond|doubleBond(?::either|:dashed)?|tripleBond|wedgeBond|hashedBond|wavyBond|dashedBond|dativeBond|hydrogenBond|boldBond|chain|chainFlexible)$/, section: "bonds" },
   { pattern: /^bond\./, section: "bonds" },
   { pattern: /^tool\.(cyclopentane|cyclohexane|benzene|chairCyclohexane)/, section: "rings" },
   { pattern: /^atom\./, section: "atoms" },

@@ -670,14 +670,17 @@ export function moleculeToMolfileV2000(mol: MoleculeObject, options: MolfileWrit
   const hasStereo = writableBonds.some((bond) => [1, 6].includes(bondStereoFlag(bond)));
   const chiralFlag = hasStereo ? 1 : 0;
 
-  const dativeBondCount = writableBonds.filter(isDativeBond).length;
+  const dativeBonds = writableBonds.filter(isDativeBond);
+  const dativeBondCount = dativeBonds.length;
+  // An arrow is drawn solid: it is a dative bond, not a dashed one.
+  const dativeName = dativeBonds.every(bond => bond.display?.dativeArrow === true) ? "dative" : "dative (dashed)";
   warnV2000HydrogenBonds(mol, options);
   warnUnsupportedDashedBondStyles(writableBonds, options);
   warnUnresolvedAromaticBonds(atoms, writableBonds, options);
   // moleculeSmiles already reports this loss; retain the export warning only for MOL callers.
   if (dativeBondCount > 0 && options.messageFormat !== "SMILES") {
     options.warnings?.push(
-      `V2000 has no coordination bond type: ${dativeBondCount} dative (dashed) bond${dativeBondCount === 1 ? "" : "s"} written as plain single. Export V3000 to preserve ${dativeBondCount === 1 ? "it" : "them"}.`
+      `V2000 has no coordination bond type: ${dativeBondCount} ${dativeName} bond${dativeBondCount === 1 ? "" : "s"} written as plain single. Export V3000 to preserve ${dativeBondCount === 1 ? "it" : "them"}.`
     );
   }
 

@@ -200,6 +200,16 @@
                     "commandId": "tool.wavyBond",
                     "label": "Wavy bond",
                     "icon": "wavyBond"
+                  },
+                  {
+                    "commandId": "tool.dativeBond",
+                    "label": "Dative Bond",
+                    "icon": "dativeBond"
+                  },
+                  {
+                    "commandId": "tool.hydrogenBond",
+                    "label": "Hydrogen Bond",
+                    "icon": "hydrogenBond"
                   }
                 ],
                 "id": "bond-tools"
@@ -1978,6 +1988,16 @@
                     "commandId": "tool.wavyBond",
                     "label": "Wavy bond",
                     "icon": "wavyBond"
+                  },
+                  {
+                    "commandId": "tool.dativeBond",
+                    "label": "Dative Bond",
+                    "icon": "dativeBond"
+                  },
+                  {
+                    "commandId": "tool.hydrogenBond",
+                    "label": "Hydrogen Bond",
+                    "icon": "hydrogenBond"
                   }
                 ],
                 "id": "bond-tools"
