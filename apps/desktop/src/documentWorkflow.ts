@@ -29,7 +29,6 @@ export {
   impliedRadicalCacheNotRefreshedWarnings, rederiveImpliedRadicalChemistryOf, refreshNativeSingleBondGraph,
   withImpliedRadicalChemistryRederived, type ImpliedRadicalCacheDecline, type ImpliedRadicalRefreshTarget
 } from "@chemdraft/document-workflow-core";
-import { clearStoredCtabReference } from "@chemdraft/plugin-host";
 import { bracketVisualBounds, normalizeTextLineBreaks, textObjectWithNormalizedLineBreaks } from "@chemdraft/layout-engine";
 import { repeatUnits, repeatUnitExportWarnings, repeatUnitMolfileGroups } from "@chemdraft/export-engine";
 import { nativeMoleculeLayoutQuality } from "./depiction2d/layoutQuality";
@@ -19113,7 +19112,9 @@ const isStoredRS = (value: unknown): boolean => typeof value === "string" && /^\
  * so it reverses every center drawn with a wedge or hash, and the R or S stored for that center goes.
  * It is removed, never swapped: a CDXML r or s, which a mirror image keeps, was stored as R or S too.
  * E and Z stay, and so does the R or S of a center drawn without a wedge or hash: nothing drawn there
- * was reversed. Stored text that spells the old form is renewed the way every graph edit renews it.
+ * was reversed. The stored structure text also stays exactly as it was. Exports and analysis read the
+ * drawing (Copy as SMILES uses stored SMILES only when the structure engine cannot run), and only that
+ * text holds the atom-map numbers and atom lists the app handoff looks for.
  */
 function withoutReversedStereoRecords(flipped: MoleculeObject): MoleculeObject {
   // The narrow end of a wedge or hash is the center it describes.
@@ -19146,23 +19147,6 @@ function withoutReversedStereoRecords(flipped: MoleculeObject): MoleculeObject {
       unknown.cdxmlAbbreviations = withoutReversedAbbreviationStereo(unknown.cdxmlAbbreviations, reversed);
     }
     next.compatibility = { ...flipped.compatibility, unknown };
-  }
-
-  // Atom-map numbers are kept only in the stored text, so text that has them stays.
-  if (moleculeSourceHasAtomMaps(flipped)) return next;
-  // Text of a relative or racemic group stays: only that text says the drawing is one of a set.
-  const spellsOldForm = (text: unknown, isSmiles: boolean) => typeof text === "string" && text !== "" &&
-    (!isSmiles || text.includes("@")) && !/MDLV30\/STE(?:REL|RAC)|\|(?:[^|]*,)?[&o]\d+:\d/.test(text);
-  const oldStructure = spellsOldForm(flipped.structure, flipped.structureFormat === "smiles");
-  const oldSmilesCopy = spellsOldForm(flipped.compatibility?.unknown.smiles, true);
-  if (!oldStructure && !oldSmilesCopy) return next;
-  const { structure, structureFormat } = refreshNativeSingleBondGraph(flipped, flipped.atoms, flipped.bonds);
-  if (oldStructure) {
-    Object.assign(next, { structure, structureFormat });
-    next.compatibility = clearStoredCtabReference(next.compatibility);
-  }
-  if (oldSmilesCopy && next.compatibility) {
-    next.compatibility = { ...next.compatibility, unknown: { ...next.compatibility.unknown, smiles: structure } };
   }
   return next;
 }

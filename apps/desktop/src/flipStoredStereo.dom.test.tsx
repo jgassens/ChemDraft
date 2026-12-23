@@ -10,9 +10,10 @@ import { exportDocumentToCdx, exportDocumentToCdxml, importCdx, openChemDraftPay
 import { stereoPerceptionMolfile } from "@chemdraft/document-workflow-core";
 import { depictSmiles2D, ensureOclResources, perceiveDoubleBondStereoFromMolfile, perceiveStereoCentersFromMolfile } from "@chemdraft/ocl-adapter";
 import { resetRdkitForTesting } from "@chemdraft/rdkit-adapter";
+import { computeStructureIdentifiers } from "@chemdraft/rdkit-adapter/identifiers";
 import { runChemistry3dJob } from "./chemistry3d/protocol";
 import { loadCommitStereoEngine } from "./commitChemistryGuard";
-import { copyAsMolfile, createPhase4Document, insertNativeMolfileMolecule, selectDocumentObjects } from "./documentWorkflow";
+import { copyAsMolfile, copyAsSmiles, createPhase4Document, insertNativeMolfileMolecule, insertSmilesMolecule, selectDocumentObjects } from "./documentWorkflow";
 import { prepareHandoffGraph } from "./plugins/handoffGraph";
 import { installDomRdkitLoader } from "./testSupport/rdkitIdentity";
 import { withSessionHost } from "./testSupport/sessionAssertions";
@@ -37,6 +38,15 @@ const drawnCenters = (molecule: MoleculeObject) => perceiveStereoCentersFromMolf
   .flatMap((center, i) => center.isStereoCenter ? [`${molecule.atoms[i]!.id}:${center.descriptor}`] : []);
 const pasted = (smiles: string) => select(insertNativeMolfileMolecule(createPhase4Document("Flip"), { x: 400, y: 300 },
   depictSmiles2D(smiles).molfile, "molfile-v2000"));
+/** Pasted SMILES, with the SMILES as its structure too, the way a plugin's edit stores it. */
+function pastedSmiles(smiles: string): ChemDraftDocument {
+  const document = insertSmilesMolecule(createPhase4Document("Flip"), { x: 400, y: 300 }, depictSmiles2D(smiles), smiles);
+  const [molecule] = molecules(document);
+  expect(molecule!.compatibility?.unknown.smiles).toBe(smiles);
+  return select(applyPatch(document, { op: "updateObject", objectId: molecule!.id, changes: { structureFormat: "smiles", structure: smiles } }));
+}
+/** The stored structure text and everything kept beside it, which no flip of these molecules changes. */
+const storedText = ({ structure, structureFormat, compatibility }: MoleculeObject) => ({ structure, structureFormat, compatibility });
 /** The document as Validate (or an import) left it, with these stereo labels stored. */
 function withLabels(document: ChemDraftDocument, stereochemistry: string[]): ChemDraftDocument {
   const [molecule] = molecules(document);
@@ -107,17 +117,58 @@ describe.each(["macos", "windows"] as const)("Flip and the stored stereo record 
         });
       }, 30_000);
 
-    it("renews the stored molfile of a pasted molecule", async () => {
-      await withSessionHost({ document: pasted("N[C@@H](F)Cl"), platform }, async host => {
+    it.each([
+      ["a pasted molfile", () => pasted("N[C@@H](F)Cl"), "molfile-v2000", "N[C@@H](F)Cl", "N[C@H](F)Cl"],
+      ["SMILES with E/Z and a stereocenter", () => pastedSmiles("C/C=C/[C@H](F)Cl"), "smiles", "C/C=C/[C@H](F)Cl", "C/C=C/[C@@H](F)Cl"]
+    ] as const)("keeps the stored text of %s, and Copy as SMILES and the handoff give the mirror image", async (_name, make, format, drawn, mirror) => {
+      const unlabeled = make();
+      const centers = drawnCenters(molecules(unlabeled)[0]!);
+      expect(centers).toHaveLength(1);
+      await withSessionHost({ document: withLabels(unlabeled, centers), platform }, async host => {
         const start = host.document();
-        expect(only(host).structureFormat).toBe("molfile-v2000");
+        const before = only(host);
+        expect(before.structureFormat).toBe(format);
+        expect(before.structure).not.toBe("");
+        const canonical = async (smiles: string) => (await computeStructureIdentifiers(smiles))!.smiles;
+        const expectForm = async (smiles: string) => {
+          const expected = await canonical(smiles);
+          expect(await canonical((await copyAsSmiles(host.document()))!)).toBe(expected);
+          expect(await canonical((await handoff(host.document())).canonicalSmiles)).toBe(expected);
+        };
+        expect(await canonical(mirror)).not.toBe(await canonical(drawn));
+        await expectForm(drawn);
+
         await host.command(command);
-        const after = only(host);
-        // Exactly what an edit of the graph stores.
-        expect(after).toMatchObject({ structureFormat: "smiles", structure: expect.not.stringContaining("@") });
-        expect(after.structure).not.toBe("");
+        const flipped = host.document();
+        expect(storedText(only(host))).toEqual(storedText(before));
+        expect(only(host).chemistry?.stereochemistry).toEqual([]);
+        await expectForm(mirror);
+
         await host.command("edit.undo");
         expect(host.document().pages).toEqual(start.pages);
+        expect(host.canUndo()).toBe(false);
+        await host.command("edit.redo");
+        expect(host.document().pages).toEqual(flipped.pages);
+      });
+    }, 30_000);
+
+    it("keeps the atom list of a pasted molfile, so the handoff still refuses it", async () => {
+      // Atom 1, the methyl carbon, is the list [C,N]. Its atom line keeps the symbol C, so it is drawn as a plain
+      // carbon and only the stored text says that it is a list. (The symbol L is refused for its label instead.)
+      const molfile = depictSmiles2D("C[C@H](F)Cl").molfile.replace("M  END", "M  ALS   1  2 F C   N   \nM  END");
+      const listed = select(insertNativeMolfileMolecule(createPhase4Document("Flip"), { x: 400, y: 300 }, molfile, "molfile-v2000"));
+      const centers = drawnCenters(molecules(listed)[0]!);
+      expect(centers).toHaveLength(1);
+      await withSessionHost({ document: withLabels(listed, centers), platform }, async host => {
+        const before = only(host);
+        const handOff = () => prepareHandoffGraph({ objectId: before.id }, host.document());
+        expect(before.structure).toContain("M  ALS");
+        expect(handOff).toThrow(/retained atom list/);
+        await host.command(command);
+        expect(only(host).atoms).not.toEqual(before.atoms);
+        expect(storedText(only(host))).toEqual(storedText(before));
+        expect(only(host).chemistry?.stereochemistry).toEqual([]);
+        expect(handOff).toThrow(/retained atom list/);
       });
     }, 30_000);
 
@@ -144,7 +195,7 @@ describe.each(["macos", "windows"] as const)("Flip and the stored stereo record 
         const after = only(host);
         expect(drawnCenters(after)).not.toEqual(centers);
         expect(after.chemistry?.stereochemistry).toEqual([]);
-        for (const key of ["structure", "structureFormat", "compatibility"] as const) expect(after[key]).toEqual(before[key]);
+        expect(storedText(after)).toEqual(storedText(before));
         expect(handedMaps()).toEqual([{ atom: 1, map: 7 }]);
         expect(exportWarnings()).toHaveLength(1);
 

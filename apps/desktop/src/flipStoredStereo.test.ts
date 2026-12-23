@@ -3,8 +3,7 @@
 import { describe, expect, it } from "vitest";
 import { applyPatch, type ChemDraftDocument, type MoleculeAtom, type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
 import {
-  createPhase4Document, flipDocumentObjectsAroundPoint, moveDocumentObjects, refreshNativeSingleBondGraph, rotateDocumentObjectsAroundPoint,
-  scaleDocumentObjectsAroundPoint
+  createPhase4Document, flipDocumentObjectsAroundPoint, moveDocumentObjects, rotateDocumentObjectsAroundPoint, scaleDocumentObjectsAroundPoint
 } from "./documentWorkflow";
 import { prepareHandoffGraph } from "./plugins/handoffGraph";
 
@@ -81,31 +80,20 @@ describe("what a flip leaves stored", () => {
     }
   });
 
-  it("renews stored text that spells the old form as a graph edit does, and the SMILES copy with it", () => {
-    const source = molecule({ structureFormat: "smiles", structure: "Cl[C@H](F)C(F)/C=C/F", compatibility: compatibility({
-      smiles: "Cl[C@H](F)C(F)/C=C/F", requestWriteCtabGeometry: { structure: "old", points: [] } }) });
-    const after = flip(source);
-    const edited = refreshNativeSingleBondGraph(source, source.atoms, source.bonds);
-    expect(edited.structure).not.toMatch(/@/);
-    expect(after).toMatchObject({ structure: edited.structure, structureFormat: edited.structureFormat });
-    expect(after.compatibility?.unknown).toEqual({ smiles: edited.structure });
-  });
-
-  it("keeps the SMILES copy and the retained coordinates of text with atom maps", () => {
-    const stored = { structureFormat: "smiles" as const, structure: "Cl[C@H](F)C(F)/C=C/F", compatibility: compatibility({
-      smiles: "Cl[C@H:7](F)C(F)/C=C/F", requestWriteCtabGeometry: { structure: "old", points: [] } }) };
-    const after = flip(molecule({ ...stored, chemistry: chemistry("a:R") }));
-    expect(after).toMatchObject(stored);
-    expect(after.chemistry?.stereochemistry).toEqual([]);
-  });
-
   it.each([
-    ["SMILES with no R or S in it", "smiles", "ClC(F)C(F)/C=C/F"],
-    // Mirroring a racemate gives the same racemate, and only this text says that it is one.
+    ["SMILES with E/Z, its copy and retained coordinates", "smiles", "Cl[C@H](F)C(F)/C=C/F"],
+    ["SMILES with an atom map", "smiles", "Cl[C@H:7](F)C(F)/C=C/F"],
     ["a racemic group in SMILES", "smiles", "Cl[C@H](F)C(F)/C=C/F |&1:1|"],
-    ["a racemic group in a V3000 molfile", "molfile-v3000", "M  V30 MDLV30/STERAC1 ATOMS=(1 2)"]
-  ] as const)("keeps %s", (_name, structureFormat, structure) => {
-    expect(flip(molecule({ structureFormat, structure }))).toMatchObject({ structureFormat, structure });
+    ["a racemic group in a V3000 molfile", "molfile-v3000", "M  V30 MDLV30/STERAC1 ATOMS=(1 2)"],
+    ["a molfile atom list", "molfile-v2000", "M  ALS   1  2 F Cl  Br  "]
+  ] as const)("never changes stored structure text: %s", (_name, structureFormat, structure) => {
+    const text = { structureFormat, structure, compatibility: compatibility({
+      smiles: "Cl[C@H](F)C(F)/C=C/F", requestWriteCtabGeometry: { structure, points: [{ id: "a", x: 1, y: 2 }] } }) };
+    for (const axis of ["horizontal", "vertical"] as const) {
+      const after = flip(molecule({ ...text, chemistry: chemistry("a:R") }), axis);
+      expect({ structureFormat: after.structureFormat, structure: after.structure, compatibility: after.compatibility }).toEqual(text);
+      expect(after.chemistry?.stereochemistry).toEqual([]);
+    }
   });
 
   it("clears an opened group's source of the reversed center only", () => {
