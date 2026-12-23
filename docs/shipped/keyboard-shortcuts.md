@@ -58,6 +58,11 @@ can read the native file finishes the move.
   something else in the set (`null` entries), and clears `defaultShortcut` too — the engine falls
   back `shortcut ?? defaultShortcut`.
 - **Hover hotkeys are case-sensitive** (`b` → Br vs `B` → boron, `c` → C vs `C` → Cl).
+- **A key the user saved wins over a default hover key.** When an update gives a hover command a default
+  key (`D` over a bond), a key the user already gave another command for that press, in the same hover
+  scope or on a window command, stays the user's. The default command then has no key, and Preferences
+  shows it as Unassigned, until the user gives it one or frees theirs (`actingShortcutOverrides` in the
+  shortcut engine, `customHoverShortcutTables` for the canvas). Nothing is written to the saved keys.
 
 ## What the set covers
 
@@ -158,6 +163,7 @@ the features that caused them.
 
 ## Tests
 
+- `savedShortcutKeys.test.ts` — a saved key against a default hover key, on all three platforms.
 - `keybindingScheme.test.ts` — the set's command and hover keys on macOS and Windows (platform passed
   in), unbound commands, custom keys overriding the set, F5/Ctrl+R never bound.
 - `App.test.ts` — "builds the built-in shortcut set's keys" (registry resolutions, conflicts empty

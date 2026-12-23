@@ -1,7 +1,8 @@
 // What the three bond tools' tests share: small molecules built straight from atoms and bonds, and the
 // table of what each tool does to each kind of bond. Test support only; nothing here ships.
+import { inspectClipboardPayload } from "@chemdraft/clipboard-adapter";
 import { applyPatches, type ChemDraftDocument, type MoleculeAtom, type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
-import { createPhase4Document, refreshNativeSingleBondGraph, type NativeBondOrderTarget } from "../documentWorkflow";
+import { applyClipboardPastePayload, createPhase4Document, refreshNativeSingleBondGraph, type NativeBondOrderTarget } from "../documentWorkflow";
 
 export const atom = (id: string, element: string, x: number, y: number): MoleculeAtom => ({ id, element, x, y, formalCharge: 0 });
 export const bond = (id: string, from: string, to: string, extra: Partial<MoleculeBond> = {}): MoleculeBond =>
@@ -82,3 +83,13 @@ export const toolTable: Record<"dashed-single" | "dative" | "hydrogen", Record<K
     hydrogen: { click: "unchanged", fromN: "unchanged", fromPt: "unchanged" }
   }
 };
+
+/** Racemic butan-2-ol (the AND1 group on atom 2) and a water, in one V3000 table, as another program copies them. */
+export const racemicButanolAndWater = ["", "  test", "", "  0  0  0     0  0            999 V3000", "M  V30 BEGIN CTAB", "M  V30 COUNTS 6 4 0 0 1", "M  V30 BEGIN ATOM",
+  "M  V30 1 C 0 0 0 0", "M  V30 2 C 1.3 0.75 0 0", "M  V30 3 C 2.6 0 0 0", "M  V30 4 C 3.9 0.75 0 0", "M  V30 5 O 1.3 2.25 0 0", "M  V30 6 O 3.6 3.2 0 0",
+  "M  V30 END ATOM", "M  V30 BEGIN BOND", "M  V30 1 1 1 2", "M  V30 2 1 2 3", "M  V30 3 1 3 4", "M  V30 4 1 2 5 CFG=1", "M  V30 END BOND",
+  "M  V30 BEGIN COLLECTION", "M  V30 MDLV30/STERAC1 ATOMS=(1 2)", "M  V30 END COLLECTION", "M  V30 END CTAB", "M  END", ""].join("\n");
+/** A page with that text pasted: one molecule object that keeps the text as its source. */
+export const pastedRacemicButanolAndWater = () => applyClipboardPastePayload(createPhase4Document("Racemic"), inspectClipboardPayload({
+  types: ["chemical/x-mdl-molfile"], textItems: [{ type: "chemical/x-mdl-molfile", text: racemicButanolAndWater }]
+}), { x: 300, y: 300 }).document;

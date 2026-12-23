@@ -267,7 +267,7 @@ describe("the three bond tools, through the pointer", () => {
       expect(after).toHaveLength(1);
       expect(bondOf(joined!).order).toBe("hydrogen");
       expect([joined!.structure, joined!.chemistry?.formula]).toEqual(["O.O", "H4O2"]);
-      expect(status()).toContain("Placed freeform carbon bond");
+      expect(status()).toBe("Hydrogen bond drawn: it joins the two atoms but is not a chemical bond");
 
       await command("tool.eraser");
       await pointer("pointerdown", midpoint(joined!), wrapperOf(joined!));
@@ -329,8 +329,13 @@ describe("the three bond tools, through the pointer", () => {
         await pointer("pointerup", { x: 500, y: 400 }, page());
         const added = nowMolecules().find(object => object.id !== "m")!;
         check(bondOf(added));
-        expect(status()).toBe(tool === "tool.dativeBond" ? "Inserted dative bond molecule" : "Inserted dashed single bond molecule");
+        expect(status()).toBe(tool === "tool.dativeBond" ? "Dative bond drawn: an arrow from C to C"
+          : "Dashed single bond: counts as a real bond. For a metal use Dative Bond.");
       }
+      await mount("tool.bond", normalizeCommittedDocument(pageOf([molecule("m", [atom("a", "C", 100, 100)], [])])), "page-bond");
+      await pointer("pointerdown", { x: 500, y: 400 }, page());
+      await pointer("pointerup", { x: 500, y: 400 }, page());
+      expect(status()).toBe("Inserted single bond molecule");
     });
   });
 

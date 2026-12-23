@@ -3,7 +3,7 @@ import { canvasFontFallback } from "./canvasHandwritingFont";
 import { atomIdsOnRingsClosedByNewBonds, electronMarkAssociationRadiusPx, electronMarkFrameOnPage, electronMarksClearingNewStructure, lonePairPlacementPlanForAtom, nativeChargePlacementPointForAtom, nativeRadicalPlacementPointForAtom, nativeChargeMarkSizePx, nativeAtomHitRadiusPx, nativeAtomLabelChargeHitBoxes, isPatrickHandFont } from "@chemdraft/layout-engine";
 export { nativeChargePlacementPointForAtom, nativeChargeMarkSizePx, nativeAtomHitRadiusPx } from "@chemdraft/layout-engine";
 import {
-  assertMolfileExportIdentity, type ComputeStructureIdentifiers, moleculeToInteropMolfile,
+  assertMolfileExportIdentity, type ComputeStructureIdentifiers, moleculeToInteropMolfile, molfileWriterInput,
   atomProblem, nativeAtomProblemDisplayState, NativeTypedAcReadAsActiniumCode, readNativeDocumentContents, formulaSpansFromText,
   nativeElectronMarkAtomKey, nativeElectronMarkAssignments, electronMarkAtomContribution, isEditableNativeMoleculeGraph,
   nativeChargeValue, nativeChargeMarkCenter, nativeChargeAssociationRadiusPx, nativeChargeMarkMaxMagnitude,
@@ -155,6 +155,7 @@ import {
   moleculeToMolfileV3000,
   normalizeAtomIsotope,
   UnknownBondOrderError,
+  v3000DativeBondEnds,
   PageSizePresets,
   pageMarginFromLayout,
   bondKeepsDashedSecondLine,
@@ -9658,23 +9659,30 @@ export function nativeBondDisplayStyleRefusal(bond: MoleculeBond, bondStyle: Nat
 export const nativeHydrogenBondNeedsAtomsSentence =
   "A hydrogen bond joins two atoms that are already drawn: drag from one to the other.";
 
-function nativeAtomIsMetal(molecule: MoleculeObject, atomId: string): boolean {
-  const atom = molecule.atoms.find((candidate) => candidate.id === atomId);
-  return atom !== undefined && isNativeMetalAtom(atom);
-}
-
 /**
  * The ends of a dative arrow drawn from `firstAtomId` to `secondAtomId`: the donor first, the
- * acceptor second. With exactly one metal at an end, the arrow points at the metal.
+ * acceptor second. With exactly one metal at an end, the arrow points at the metal. The V3000 writer
+ * decides, on the symbols it would write: these are the ends it states for a plain dashed bond drawn
+ * the same way. So a dashed bond of an older file keeps its donor when it becomes an arrow, and what
+ * a label stands for ("NH3", a bonded "Ac") has one reading.
  */
 export function nativeDativeEnds(
   molecule: MoleculeObject,
   firstAtomId: string,
   secondAtomId: string
 ): { donorAtomId: string; acceptorAtomId: string } {
-  return nativeAtomIsMetal(molecule, firstAtomId) && !nativeAtomIsMetal(molecule, secondAtomId)
-    ? { donorAtomId: secondAtomId, acceptorAtomId: firstAtomId }
-    : { donorAtomId: firstAtomId, acceptorAtomId: secondAtomId };
+  const drawn: MoleculeBond = {
+    id: "dative-direction", fromAtomId: firstAtomId, toAtomId: secondAtomId, order: "single", display: { bondStyle: "dashed" }
+  };
+  const joinsThem = (bond: MoleculeBond) => (bond.fromAtomId === firstAtomId && bond.toAtomId === secondAtomId) ||
+    (bond.fromAtomId === secondAtomId && bond.toAtomId === firstAtomId);
+  const { molecule: written, placeholderAtoms } = molfileWriterInput(
+    { ...molecule, bonds: [...molecule.bonds.filter((bond) => !joinsThem(bond)), drawn] });
+  return v3000DativeBondEnds(written, drawn, {
+    kekuleBondOrders: nativeBondOrderResolution(written.atoms, written.bonds).kekuleOrders,
+    spellLabel: nativeSingleHeavyElementLabelValence,
+    placeholderAtoms
+  });
 }
 
 /** A dative bond drawn as an arrow, as against an old one drawn as dashes. */
@@ -9697,29 +9705,36 @@ function nativeDativeToolEnds(
   if (isNativeDativeArrow(bond)) {
     return startAtomId === bond.fromAtomId ? undefined : { donorAtomId: bond.toAtomId, acceptorAtomId: bond.fromAtomId };
   }
-  if (isDativeBond(bond)) {
-    return nativeAtomIsMetal(molecule, bond.fromAtomId) && !nativeAtomIsMetal(molecule, bond.toAtomId)
-      ? { donorAtomId: bond.toAtomId, acceptorAtomId: bond.fromAtomId }
-      : { donorAtomId: bond.fromAtomId, acceptorAtomId: bond.toAtomId };
-  }
+  if (isDativeBond(bond)) return nativeDativeEnds(molecule, bond.fromAtomId, bond.toAtomId);
   const first = startAtomId === bond.toAtomId ? bond.toAtomId : bond.fromAtomId;
   return nativeDativeEnds(molecule, first, first === bond.fromAtomId ? bond.toAtomId : bond.fromAtomId);
 }
 
 /**
- * The atom a Dative drag's arrow will point at, as the release draws it, or undefined when it is the
- * end of the drag (a new atom, or an atom of another molecule). `existingBondId` names a bond the drag
- * edits; `targetAtomId` an atom of this molecule the drag joins.
+ * Whether the arrow the Dative tool draws for this plan points back at the atom the plan starts from:
+ * what the previews of a click and of a drag show. The direction comes from the function the release
+ * asks, on the graph the release draws on. `pageObjects`: the page, for a drag that ends on another
+ * molecule's atom.
  */
-export function nativeDativeDragAcceptor(
+export function nativeDativePlanPointsAtSource(
   molecule: MoleculeObject,
-  sourceAtomId: string,
-  plan: { existingBondId?: string; targetAtomId?: string }
-): string | undefined {
-  const bond = plan.existingBondId ? molecule.bonds.find((candidate) => candidate.id === plan.existingBondId) : undefined;
-  if (bond) return (nativeDativeToolEnds(molecule, bond, sourceAtomId) ?? { acceptorAtomId: bond.toAtomId }).acceptorAtomId;
-  if (plan.targetAtomId) return nativeDativeEnds(molecule, sourceAtomId, plan.targetAtomId).acceptorAtomId;
-  return nativeAtomIsMetal(molecule, sourceAtomId) ? sourceAtomId : undefined;
+  plan: Pick<NativeFreeformBondGrowthPreview, "atomId" | "targetAtomId" | "newAtomPoint" | "existingBond" | "otherMoleculeTarget">,
+  pageObjects: readonly DocumentObject[] = []
+): boolean {
+  const source = plan.atomId;
+  const bond = plan.existingBond && molecule.bonds.find((candidate) => candidate.id === plan.existingBond!.bondId);
+  if (bond) return (nativeDativeToolEnds(molecule, bond, source)?.acceptorAtomId ?? bond.toAtomId) === source;
+  const joined = plan.otherMoleculeTarget;
+  const other = joined && pageObjects.find((object): object is MoleculeObject =>
+    object.id === joined.moleculeId && object.type === "molecule");
+  if (joined && other) {
+    const { atoms, bonds, atomIdMap } = mergedNativeGraph(molecule, other);
+    const target = atomIdMap.get(joined.atomId);
+    return target !== undefined && nativeDativeEnds({ ...molecule, atoms, bonds }, source, target).acceptorAtomId === source;
+  }
+  if (plan.targetAtomId) return nativeDativeEnds(molecule, source, plan.targetAtomId).acceptorAtomId === source;
+  const newAtom = newNativeCarbon(molecule, plan.newAtomPoint);
+  return nativeDativeEnds({ ...molecule, atoms: [...molecule.atoms, newAtom] }, source, newAtom.id).acceptorAtomId === source;
 }
 
 /**
@@ -9746,7 +9761,10 @@ function nativeBondOfTarget(document: ChemDraftDocument, target: NativeBondOrder
   return molecule && bond && isEditableNativeMoleculeGraph(molecule) ? { molecule, bond } : undefined;
 }
 
-/** Why a bond tool cannot take this bond, as a status-line sentence; undefined when it can. */
+/**
+ * Why a bond tool cannot take this bond, as a status-line sentence; undefined when it can. A click, the
+ * hover key and the preview of a drag along the bond all ask here.
+ */
 export function nativeBondToolStyleRefusal(
   document: ChemDraftDocument,
   target: NativeBondOrderTarget,
@@ -9755,6 +9773,9 @@ export function nativeBondToolStyleRefusal(
   const located = nativeBondOfTarget(document, target);
   if (!located) return undefined;
   const { molecule, bond } = located;
+  const lineStyleRefusal = toolStyle === "dative" || toolStyle === "hydrogen"
+    ? undefined : nativeBondDisplayStyleRefusal(bond, toolStyle);
+  if (lineStyleRefusal) return lineStyleRefusal;
   if (toolStyle === "dashed-single" && !isHydrogenBond(bond) && bond.order !== "single") {
     return "A dashed single bond can only be drawn on a single bond";
   }
@@ -9845,6 +9866,33 @@ export function applyNativeBondToolStyleTarget(
   return applyNativeBondDisplayStyleTarget(document, target, toolStyle, perceiveStereo, startAtomId);
 }
 
+/**
+ * The status line after the Dashed, Dative or Hydrogen Bond tool drew a new bond, the last bond of the
+ * molecule selected in `after`. Undefined for every other tool: the caller has words of its own.
+ */
+export function nativeDrawnBondStatus(
+  before: ChemDraftDocument,
+  after: ChemDraftDocument,
+  toolStyle: NativeBondToolDisplayStyle | undefined
+): string | undefined {
+  if (toolStyle === "dashed-single") return dashedSingleBondStatus;
+  if (toolStyle === "hydrogen") {
+    return storedSourceNoticeStatus(before, after, "Hydrogen bond drawn: it joins the two atoms but is not a chemical bond");
+  }
+  const molecule = toolStyle === "dative" ? getSelectedMolecule(after) : undefined;
+  const drawn = molecule?.bonds.at(-1);
+  return molecule && drawn && isNativeDativeArrow(drawn)
+    ? `Dative bond drawn: an arrow from ${nativeDativeArrowEndsText(molecule, drawn)}` : undefined;
+}
+
+const dashedSingleBondStatus = "Dashed single bond: counts as a real bond. For a metal use Dative Bond.";
+
+/** "N to Pt": the donor and the acceptor of an arrow as the status line names them. */
+function nativeDativeArrowEndsText(molecule: MoleculeObject, bond: MoleculeBond): string {
+  const name = (atomId: string) => molecule.atoms.find((atom) => atom.id === atomId)?.element ?? "an atom";
+  return `${name(bond.fromAtomId)} to ${name(bond.toAtomId)}`;
+}
+
 /** What a bond tool did to a bond, for the status line and the Undo entry. */
 export interface NativeBondToolStyleOutcome {
   status: string;
@@ -9870,8 +9918,7 @@ export function nativeBondToolStyleOutcome(
     const now = nativeBondOfTarget(after, target);
     if (unchanged) return { status: `${label} already points that way` };
     if (!now) return { status: `Set bond to ${label}` };
-    const name = (atomId: string) => now.molecule.atoms.find((atom) => atom.id === atomId)?.element ?? "an atom";
-    const ends = `${name(now.bond.fromAtomId)} to ${name(now.bond.toAtomId)}`;
+    const ends = nativeDativeArrowEndsText(now.molecule, now.bond);
     if (was && isNativeDativeArrow(was)) {
       return { status: `Reversed ${label}: donor and acceptor changed places (now ${ends})`, undoLabel: "Reverse dative bond" };
     }
@@ -9891,7 +9938,7 @@ export function nativeBondToolStyleOutcome(
   if (toolStyle === "dashed-single") {
     return unchanged
       ? { status: `${label} already applied` }
-      : { status: "Dashed single bond: counts as a real bond. For a metal use Dative Bond." };
+      : { status: dashedSingleBondStatus };
   }
   return unchanged
     ? { status: `${label} already applied` }
@@ -12173,9 +12220,11 @@ export function nativeBondEditStatus(
  * bond, or a dative arrow turned round. Undefined when no such bond changed.
  */
 function valenceFreeBondChange(before: readonly MoleculeBond[], after: readonly MoleculeBond[], kindTools: boolean): string | undefined {
+  if (before === after) return undefined;
   const reasons: string[] = [];
+  const afterById = new Map(after.map(bond => [bond.id, bond]));
   for (const old of before) {
-    const now = after.find(candidate => candidate.id === old.id);
+    const now = afterById.get(old.id);
     if (!now) continue;
     if (isDativeBond(old) && !isDativeBond(now)) reasons.push("a dative bond doesn't count toward valence");
     else if (kindTools && isDativeBond(old) && isDativeBond(now) && old.display?.dativeArrow && now.display?.dativeArrow &&
@@ -25831,14 +25880,7 @@ export function copyAsMolfile(
   }
   // Valid group labels are written as their atoms, each wrapped in a superatom S-group carrying
   // the label, so a reader that contracts abbreviations still shows "OMe".
-  const { molecule: merged, expansions, placeholderAtoms } = expandNativeMoleculeLabelGroups(scoped);
-  for (const atom of merged.atoms) {
-    if ((atom.markRadicals ?? 0) <= 0 || placeholderAtoms.has(atom.id)) continue;
-    const spelled = nativeSingleHeavyElementLabelValence(atom.element);
-    if (spelled && spelled.element !== atom.element) {
-      placeholderAtoms.set(atom.id, "it carries radical electrons, so its stated hydrogen count cannot be preserved");
-    }
-  }
+  const { molecule: merged, expansions, placeholderAtoms } = molfileWriterInput(scoped);
   const writerWarnings: string[] = [];
   const repeatWarnings: ExportWarning[] = [];
   const repeatUnitGroups = repeatUnitMolfileGroups(document, molecules, repeatWarnings, { merged: true, expansions });
@@ -26299,6 +26341,13 @@ function nativeAtomPointIsTaken(molecule: MoleculeObject, point: PagePoint): boo
   return molecule.atoms.some((atom) => distance(atom, point) < overlap);
 }
 
+/** The carbon a bond tool adds at `point`, on the molecule's next free atom id. */
+function newNativeCarbon(molecule: MoleculeObject, point: PagePoint): MoleculeAtom {
+  return {
+    id: nextIndexedId("atom", molecule.atoms.map((atom) => atom.id)), element: "C", x: point.x, y: point.y, formalCharge: 0
+  };
+}
+
 /** `fromNewAtom`: the new atom is the bond's first atom, the narrow end of a wedge. */
 function extendNativeCarbonGraph(
   molecule: MoleculeObject,
@@ -26324,24 +26373,17 @@ function extendNativeCarbonGraph(
     return undefined;
   }
 
-  const newAtom: MoleculeAtom = {
-    id: nextIndexedId("atom", molecule.atoms.map((atom) => atom.id)),
-    element: "C",
-    x: newAtomPoint.x,
-    y: newAtomPoint.y,
-    formalCharge: 0
-  };
+  const newAtom = newNativeCarbon(molecule, newAtomPoint);
   const atoms = [...molecule.atoms, newAtom];
-  // A dative arrow runs from the first atom to the second, but always to a metal: the new carbon is
-  // never one, so a metal source is the end it points at.
-  const newAtomIsDonor = options.bondStyle === "dative" &&
-    (fromNewAtom || nativeAtomIsMetal(molecule, sourceAtomId));
+  const [firstAtomId, secondAtomId] = fromNewAtom ? [newAtom.id, sourceAtomId] : [sourceAtomId, newAtom.id];
+  const dativeEnds = options.bondStyle === "dative"
+    ? nativeDativeEnds({ ...molecule, atoms }, firstAtomId, secondAtomId) : undefined;
   const bonds = [
     ...molecule.bonds,
     {
       id: nextIndexedId("bond", molecule.bonds.map((bond) => bond.id)),
-      fromAtomId: fromNewAtom || newAtomIsDonor ? newAtom.id : sourceAtomId,
-      toAtomId: fromNewAtom || newAtomIsDonor ? sourceAtomId : newAtom.id,
+      fromAtomId: dativeEnds?.donorAtomId ?? firstAtomId,
+      toAtomId: dativeEnds?.acceptorAtomId ?? secondAtomId,
       order: "single" as const,
       ...nativeToolBondDisplay(options.bondStyle)
     }
@@ -26355,7 +26397,8 @@ function extendNativeCarbonGraph(
 function refreshNativeBondToolGraph(
   molecule: MoleculeObject, atoms: readonly MoleculeAtom[], bonds: readonly MoleculeBond[], options: NativeBondToolOptions
 ): MoleculeObject | undefined {
-  if (options.bondStereo !== "either") return refreshNativeSingleBondGraph(molecule, atoms, bonds);
+  // A new hydrogen bond changes nothing chemistry reads, so the stored source stays as it is.
+  if (options.bondStereo !== "either") return refreshNativeGraphUnlessDisplayOnly(molecule, atoms, bonds);
   try {
     const refreshed = refreshNativeSingleBondGraph(molecule, atoms, bonds);
     return withStoredBondStereoMolfile({ ...refreshed, structure: molecule.structure, structureFormat: molecule.structureFormat });
@@ -26596,49 +26639,108 @@ function mergeNativeMoleculeObjects(
     return undefined;
   }
 
-  const atomIdMap = new Map<string, string>();
-  const usedAtomIds = host.atoms.map((atom) => atom.id);
-  const atoms = [...host.atoms];
-  absorbed.atoms.forEach((atom) => {
-    const id = nextIndexedId("atom", usedAtomIds);
-    usedAtomIds.push(id);
-    atomIdMap.set(atom.id, id);
-    atoms.push({ ...atom, id });
-  });
-  // Re-minted ids are not a new bond: a label's recorded side follows its neighbour's new id, so
-  // merging never re-reads a side from the drawing (`withNativeLabelBondSides`).
-  for (let index = host.atoms.length; index < atoms.length; index += 1) {
-    const record = atoms[index]!.labelBondSide;
-    if (record) {
-      atoms[index] = { ...atoms[index]!, labelBondSide: { ...record, atomId: atomIdMap.get(record.atomId) ?? record.atomId } };
-    }
-  }
-
-  const bondIdMap = new Map<string, string>();
-  const usedBondIds = host.bonds.map((bond) => bond.id);
-  const bonds = [...host.bonds];
-  absorbed.bonds.forEach((bond) => {
-    const id = nextIndexedId("bond", usedBondIds);
-    usedBondIds.push(id);
-    bondIdMap.set(bond.id, id);
-    bonds.push({
-      ...bond,
-      id,
-      fromAtomId: atomIdMap.get(bond.fromAtomId) ?? bond.fromAtomId,
-      toAtomId: atomIdMap.get(bond.toAtomId) ?? bond.toAtomId
-    });
-  });
-
+  const { atoms, bonds, atomIdMap, bondIdMap } = mergedNativeGraph(host, absorbed);
   return {
     molecule: refreshNativeSingleBondGraph(
       { ...host, style: mergeIdKeyedMoleculeStyle(host.style, absorbed.style, atomIdMap, bondIdMap),
-        compatibility: mergeMoleculeSourceIds(host, absorbed, atomIdMap, bondIdMap) },
+        ...mergedMoleculeAbbreviations(host, absorbed, atomIdMap, bondIdMap) },
       atoms,
       bonds
     ),
     atomIdMap,
     bondIdMap
   };
+}
+
+/** The atoms and bonds of `host` with those of `absorbed` after them, on fresh ids in the host's id space. */
+function mergedNativeGraph(host: MoleculeObject, absorbed: MoleculeObject): {
+  atoms: MoleculeAtom[]; bonds: MoleculeBond[]; atomIdMap: ReadonlyMap<string, string>; bondIdMap: ReadonlyMap<string, string>;
+} {
+  const atomIds = nextIndexedIds("atom", host.atoms.map((atom) => atom.id), absorbed.atoms.length);
+  const bondIds = nextIndexedIds("bond", host.bonds.map((bond) => bond.id), absorbed.bonds.length);
+  const atomIdMap = new Map(absorbed.atoms.map((atom, index) => [atom.id, atomIds[index]!]));
+  const bondIdMap = new Map(absorbed.bonds.map((bond, index) => [bond.id, bondIds[index]!]));
+  return {
+    atoms: [...host.atoms, ...absorbed.atoms.map((atom, index) => ({
+      ...atom, id: atomIds[index]!,
+      // Re-minted ids are not a new bond: a label's recorded side follows its neighbour's new id, so
+      // merging never re-reads a side from the drawing (`withNativeLabelBondSides`).
+      ...(atom.labelBondSide ? { labelBondSide: labelBondSideAfterMerge(atom.labelBondSide, atomIdMap) } : {})
+    }))],
+    bonds: [...host.bonds, ...absorbed.bonds.map((bond, index) => ({
+      ...bond,
+      id: bondIds[index]!,
+      fromAtomId: atomIdMap.get(bond.fromAtomId) ?? bond.fromAtomId,
+      toAtomId: atomIdMap.get(bond.toAtomId) ?? bond.toAtomId
+    }))],
+    atomIdMap,
+    bondIdMap
+  };
+}
+
+function labelBondSideAfterMerge<T extends { atomId: string }>(record: T, atomIdMap: ReadonlyMap<string, string>): T {
+  return { ...record, atomId: atomIdMap.get(record.atomId) ?? record.atomId };
+}
+
+/**
+ * The host's abbreviations followed by the absorbed molecule's, on their new atom and bond ids, with
+ * the source nodes a CDXML file is written back from (`cdxmlAbbreviations`). A superatom has no id:
+ * its source node names it by its place in the list, which moves by the host's own count.
+ */
+function mergedMoleculeAbbreviations(
+  host: MoleculeObject,
+  absorbed: MoleculeObject,
+  atomIdMap: ReadonlyMap<string, string>,
+  bondIdMap: ReadonlyMap<string, string>
+): Pick<MoleculeObject, "superatoms" | "compatibility"> {
+  // An atom the group has lost keeps an id no atom has: its old one can be an atom of the host.
+  const member = (atomId: string) => atomIdMap.get(atomId) ?? `${absorbed.id}:${atomId}`;
+  const superatoms = [...host.superatoms, ...absorbed.superatoms.map((group) => ({
+    ...group,
+    ...(group.atomIds ? { atomIds: group.atomIds.map(member) } : {}),
+    attachmentPoints: group.attachmentPoints.map((anchor) => anchor.objectId !== absorbed.id ? anchor : {
+      ...anchor,
+      objectId: host.id,
+      ...(anchor.atomId ? { atomId: member(anchor.atomId) } : {}),
+      ...(anchor.bondId ? { bondId: bondIdMap.get(anchor.bondId) ?? `${absorbed.id}:${anchor.bondId}` } : {})
+    })
+  }))];
+
+  const compatibility = mergeMoleculeSourceIds(host, absorbed, atomIdMap, bondIdMap);
+  const unknown = { ...compatibility?.unknown };
+  const stored = absorbed.compatibility?.unknown;
+  const sources = Array.isArray(stored?.cdxmlAbbreviations) ? stored.cdxmlAbbreviations as CdxmlAbbreviationSource[] : [];
+  if (sources.length > 0) {
+    unknown.cdxmlAbbreviations = [
+      ...(Array.isArray(unknown.cdxmlAbbreviations) ? unknown.cdxmlAbbreviations : []),
+      ...sources.map((source) => ({
+        ...source,
+        ...(Array.isArray(source.atomIds) ? { atomIds: source.atomIds.map(member) } : {}),
+        ...(source.superatomIndex === undefined ? {} : { superatomIndex: source.superatomIndex + host.superatoms.length }),
+        ...(source.nativeState?.labelBondSide ? { nativeState: { ...source.nativeState,
+          labelBondSide: labelBondSideAfterMerge(source.nativeState.labelBondSide, atomIdMap) } } : {})
+      }))
+    ];
+  }
+  const attachments = Object.entries((stored?.cdxmlAbbreviationAttachmentsByBondId ?? {}) as
+    Record<string, { fromAtomId: string; toAtomId: string }>).flatMap(([bondId, ends]) => {
+    const id = bondIdMap.get(bondId);
+    return id ? [[id, { ...ends, fromAtomId: member(ends.fromAtomId), toAtomId: member(ends.toAtomId) }] as const] : [];
+  });
+  if (attachments.length > 0) {
+    unknown.cdxmlAbbreviationAttachmentsByBondId = {
+      ...(unknown.cdxmlAbbreviationAttachmentsByBondId as object | undefined), ...Object.fromEntries(attachments)
+    };
+  }
+  return { superatoms, compatibility: sources.length > 0 || attachments.length > 0
+    ? { warnings: [], ...compatibility, unknown } : compatibility };
+}
+
+/** The ids in a source node a CDXML import keeps for an abbreviation (cdx-compat's `SourceAbbreviation`). */
+interface CdxmlAbbreviationSource {
+  atomIds?: string[];
+  superatomIndex?: number;
+  nativeState?: { labelBondSide?: { atomId: string } | null };
 }
 
 function mergeMoleculeSourceIds(host: MoleculeObject, absorbed: MoleculeObject,

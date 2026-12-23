@@ -20,6 +20,8 @@ export type HoveredNativeAtom = {
   newAtomPoint: ClientPoint;
   /** Existing atom the previewed growth would connect to instead of adding a new one. */
   targetAtomId?: string;
+  /** The Dative tool's click draws an arrow that points at this atom, not away from it. */
+  arrowAtAtom?: boolean;
 };
 export type FreeformNativeBondPreview = {
   objectId: string;

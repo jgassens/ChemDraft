@@ -576,12 +576,12 @@ import {
   nativeAtomSproutHotkeyTarget,
   applyNativeBondToolStyleTarget,
   nativeBondDisplayStyleReverses,
-  nativeBondDisplayStyleRefusal,
   nativeBondToolStyleOutcome,
   nativeBondToolStyleRefusal,
   nativeBondToolLabel,
   nativeDeletedBondStatus,
-  nativeDativeDragAcceptor,
+  nativeDativePlanPointsAtSource,
+  nativeDrawnBondStatus,
   nativeHydrogenBondNeedsAtomsSentence,
   nativeRingHotkeyAttachAtAtomTarget,
   nativeRingHotkeyFuseAtBondTarget,
@@ -1057,7 +1057,7 @@ import {
   tauriUpdateFlowDeps,
   writeLastAutoCheck
 } from "./appUpdates";
-import { applyKeybindingSchemeToCommands, createHoverShortcutTables, defaultHoverShortcuts, type HoverShortcutTables } from "./keybindingScheme";
+import { applyKeybindingSchemeToCommands, defaultHoverShortcuts, type HoverShortcutTables } from "./keybindingScheme";
 import { isCompoundLayoutCommandHidden, compoundLayoutCommandDisabledReason, isCompoundLayoutCommand } from "./compoundLayoutSettings";
 import { useStructureSearchEnabled } from "./structureSearchSettings";
 import { createStructureSearchController, structureSearchCommands, structureSearchDocument, structureSearchErrorStatus, structureSearchSite } from "./structureSearch";
@@ -1067,7 +1067,7 @@ import { ArrangementSpacingDialog, arrangementSpacingPreviewSvg, checkedArrangem
 import { arrangeSelectedDocumentObjects, arrangementSpacingRange, selectedArrangementObjectIds } from "./documentWorkflow";
 import { arrangementLayoutForCommand, arrangementGridAlignmentForCommand } from "./commands";
 import { KEYBINDING_SCHEME } from "./keybindingSettings";
-import { nativeMenuShortcutOverrides } from "./customKeyboardShortcuts";
+import { customHoverShortcutTables, nativeMenuShortcutOverrides } from "./customKeyboardShortcuts";
 import { useShortcutPreference } from "./useShortcutPreference";
 import { confirmShortcutSetNoticeShown, peekShortcutSetNotice } from "./shortcutDefaultMigration";
 import { aboutCommand, openAbout } from "./about/aboutCommand";
@@ -3720,7 +3720,7 @@ export function MainWindow({
   }, [activeTool]);
   const shortcutSettings = useShortcutPreference();
   const shortcutOverrides = shortcutSettings.overrides?.[KEYBINDING_SCHEME];
-  const hoverShortcuts = useMemo(() => createHoverShortcutTables(shortcutOverrides), [shortcutOverrides]);
+  const hoverShortcuts = useMemo(() => customHoverShortcutTables(shortcutOverrides, shortcutPlatform), [shortcutOverrides, shortcutPlatform]);
   const hoverShortcutsRef = useRef(hoverShortcuts);
   hoverShortcutsRef.current = hoverShortcuts;
   useEffect(() => {
@@ -5774,9 +5774,7 @@ export function MainWindow({
     const targetBond = currentDocument.pages[0]?.objects
       .find((object): object is MoleculeObject => object.id === target.objectId && object.type === "molecule")
       ?.bonds.find((bond) => bond.id === target.bondId);
-    const displayStyle = bondStyle === "dative" || bondStyle === "hydrogen" ? undefined : bondStyle;
-    const styleRefusal = targetBond && ((displayStyle && nativeBondDisplayStyleRefusal(targetBond, displayStyle)) ||
-      nativeBondToolStyleRefusal(currentDocument, target, bondStyle));
+    const styleRefusal = nativeBondToolStyleRefusal(currentDocument, target, bondStyle);
     if (styleRefusal) {
       setStatus(styleRefusal);
       return;
@@ -18665,9 +18663,9 @@ export function MainWindow({
     setActiveAtomLabelEdit(undefined);
     setHoveredNativeAtom(undefined);
     setFreeformNativeBond(undefined);
-    setStatus(atomCount > 2
+    setStatus(nativeDrawnBondStatus(sourceDocument, nextDocument, bondStyle) ?? (atomCount > 2
       ? `Extended carbon chain to ${atomCount} atoms`
-      : `Inserted ${bondOrder === "single" || bondStyle === "dashed-second-line" ? nativeBondToolStatusLabel(bondStyle) : `${bondOrder} bond`} molecule`);
+      : `Inserted ${bondOrder === "single" || bondStyle === "dashed-second-line" ? nativeBondToolStatusLabel(bondStyle) : `${bondOrder} bond`} molecule`));
   }, [commitDocumentChange]);
 
   const applyNativeTemplateDocumentAtPoint = useCallback((
@@ -18854,9 +18852,7 @@ export function MainWindow({
       .find((object): object is MoleculeObject => object.id === target.objectId && object.type === "molecule")
       ?.bonds.find((bond) => bond.id === target.bondId);
     // The same rules and the same words as the hover key: the sentence says which kind of bond the tool cannot take.
-    const displayStyle = bondStyle === "dative" || bondStyle === "hydrogen" ? undefined : bondStyle;
-    const styleRefusal = targetBond && ((displayStyle && nativeBondDisplayStyleRefusal(targetBond, displayStyle)) ||
-      nativeBondToolStyleRefusal(currentDocument, target, bondStyle));
+    const styleRefusal = nativeBondToolStyleRefusal(currentDocument, target, bondStyle);
     if (styleRefusal) {
       setStatus(styleRefusal);
       return;
@@ -18982,6 +18978,7 @@ export function MainWindow({
       selected !== undefined &&
       selected.atoms.length === previousMolecule.atoms.length &&
       chemicalBonds(selected.bonds).length > chemicalBonds(previousMolecule.bonds).length;
+    const drawnStatus = nativeDrawnBondStatus(sourceDocument, nextDocument, bondStyle);
     if (nextDocument !== sourceDocument) {
       commitDocumentChange(nextDocument, "Add Bond", false, undefined, structureEditChemistry("draw this bond"));
     }
@@ -18996,6 +18993,7 @@ export function MainWindow({
           ? `Freeform bond not placed: ${nativeBondPageEdgeRefusal}`
           : refusal === nativeHydrogenBondNeedsAtomsSentence ? refusal
           : refusal ? `Freeform bond not placed: ${refusal}` : "Freeform bond not placed"
+        : drawnStatus ? drawnStatus
         : connectedExistingAtoms
           ? `Connected carbon atoms; molecule has ${atomCount} atoms`
           : `Placed freeform carbon bond; molecule has ${atomCount} atoms`
@@ -19030,7 +19028,8 @@ export function MainWindow({
       direction: target.preview.direction,
       candidateDirections: target.preview.candidateDirections,
       newAtomPoint: target.preview.newAtomPoint,
-      targetAtomId: target.preview.targetAtomId
+      targetAtomId: target.preview.targetAtomId,
+      arrowAtAtom: activeNativeBondToolStyle === "dative" && nativeDativePlanPointsAtSource(target.object, target.preview)
     } : undefined);
   }, [activeNativeBondToolStyle, bondToolActive]);
 
@@ -19237,9 +19236,10 @@ export function MainWindow({
     // The bond the release edits, resolved here once: the release plans again only if the document changed.
     drag.existingBond = joinsNothing ? undefined : preview?.existingBond;
     if (preview?.customLength) drag.freeformUnlocked = true;
-    const acceptorAtomId = drag.bondStyle === "dative" && preview
-      ? nativeDativeDragAcceptor(molecule, preview.atomId, { existingBondId: preview.existingBond?.bondId, targetAtomId: preview.targetAtomId })
-      : undefined;
+    // The tool's own look only where the release draws it: an edit the click would refuse has the plain band.
+    const toolLook = drag.bondStyle === "hydrogen" || drag.bondStyle === "dative" || drag.bondStyle === "dashed-single";
+    const refused = toolLook && preview?.existingBond !== undefined &&
+      nativeBondToolStyleRefusal(sourceDocument, preview.existingBond, drag.bondStyle!) !== undefined;
     const bond = preview && !joinsNothing ? {
       objectId: molecule.id,
       atomId: preview.atomId,
@@ -19248,8 +19248,8 @@ export function MainWindow({
       newAtomPoint: preview.newAtomPoint,
       customLength: preview.customLength,
       lengthAngstrom: preview.lengthAngstrom,
-      bondStyle: drag.bondStyle === "hydrogen" || drag.bondStyle === "dative" || drag.bondStyle === "dashed-single" ? drag.bondStyle : undefined,
-      arrowAtStart: acceptorAtomId !== undefined && acceptorAtomId === preview.atomId
+      bondStyle: toolLook && !refused ? drag.bondStyle : undefined,
+      arrowAtStart: drag.bondStyle === "dative" && !refused && nativeDativePlanPointsAtSource(molecule, preview, page.objects)
     } : undefined;
     setFreeformNativeBond(bond);
     // The marks where the release puts them: the release's own edit (`finishNativeBondDrag`, the same
@@ -19500,8 +19500,10 @@ export function MainWindow({
         : "Cannot place a lone pair on this atom: there is no room inside the page."
       : bond?.refusal ? `Freeform bond not placed: ${bond.refusal}`
       : changed
-      ? bond?.target ? `Placed freeform carbon bond; molecule has ${getSelectedMolecule(bond.document)?.atoms.length} atoms`
-        : drag.dragging ? `${draggedVerb} ${label}` : `Inserted ${label}`
+      ? (drag.kind === "single-bond"
+        ? nativeDrawnBondStatus(drag.startDocument, bond?.document ?? drag.placementDocument, drag.bondStyle) : undefined) ??
+        (bond?.target ? `Placed freeform carbon bond; molecule has ${getSelectedMolecule(bond.document)?.atoms.length} atoms`
+        : drag.dragging ? `${draggedVerb} ${label}` : `Inserted ${label}`)
       : drag.chainRefusal ?? `${capitalizeLabel(label)} not placed`);
     clearNativePlacementDrag(event);
     if (drag.kind === "lone-pair" && changed) rederiveNativeCanvasHoverRef.current(documentRef.current);
@@ -23449,12 +23451,14 @@ export function MainWindow({
         altKey: event.altKey
       };
       captureGesturePointer(captureElement, event.pointerId);
-      setHoveredNativeAtom(preview ? {
+      // The Hydrogen Bond tool grows no atom from a click, so no growth is suggested, as on hover.
+      setHoveredNativeAtom(preview && activeNativeBondToolStyle !== "hydrogen" ? {
         objectId,
         atomId: preview.atomId,
         direction: preview.direction,
         candidateDirections: preview.candidateDirections,
-        newAtomPoint: preview.newAtomPoint
+        newAtomPoint: preview.newAtomPoint,
+        arrowAtAtom: activeNativeBondToolStyle === "dative" && nativeDativePlanPointsAtSource(object, preview)
       } : undefined);
       setFreeformNativeBond(undefined);
       return;

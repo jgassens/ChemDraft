@@ -1108,6 +1108,7 @@ function DocumentObjectViewContent({
                   direction={growthPreview?.direction ?? { x: 1, y: 0 }}
                   key={atom.id}
                   object={object}
+                  arrowAtAtom={growthPreview?.arrowAtAtom}
                 />
               ))}
             {object.atoms

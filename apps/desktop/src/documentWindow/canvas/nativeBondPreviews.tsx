@@ -7,12 +7,15 @@ export function NativeBondGrowthPreview({
   atom,
   candidateDirections,
   direction,
-  object
+  object,
+  arrowAtAtom
 }: {
   atom: MoleculeObject["atoms"][number];
   candidateDirections: ClientPoint[];
   direction: ClientPoint;
   object: MoleculeObject;
+  /** The click draws a dative arrow that points at this atom, so the heads do too. */
+  arrowAtAtom?: boolean;
 }) {
   const start = {
     x: atom.x - object.x,
@@ -21,6 +24,7 @@ export function NativeBondGrowthPreview({
   const previewLength = 30;
   const headLength = 7;
   const headWidth = 4.5;
+  const atomRingRadius = 8;
   const arrows = candidateDirections.length > 0 ? candidateDirections : [direction];
 
   return (
@@ -31,16 +35,22 @@ export function NativeBondGrowthPreview({
           x: start.x + candidateDirection.x * previewLength,
           y: start.y + candidateDirection.y * previewLength
         };
+        // A head that points at the atom stops at the ring around it.
+        const tip = arrowAtAtom ? {
+          x: start.x + candidateDirection.x * atomRingRadius,
+          y: start.y + candidateDirection.y * atomRingRadius
+        } : end;
+        const back = arrowAtAtom ? -headLength : headLength;
         const headBase = {
-          x: end.x - candidateDirection.x * headLength,
-          y: end.y - candidateDirection.y * headLength
+          x: tip.x - candidateDirection.x * back,
+          y: tip.y - candidateDirection.y * back
         };
         const normal = {
           x: -candidateDirection.y,
           y: candidateDirection.x
         };
         const headPoints = [
-          end,
+          tip,
           {
             x: headBase.x + normal.x * headWidth,
             y: headBase.y + normal.y * headWidth
@@ -76,7 +86,7 @@ export function NativeBondGrowthPreview({
         className="native-atom-hover"
         cx={start.x}
         cy={start.y}
-        r="8"
+        r={atomRingRadius}
       />
     </g>
   );
