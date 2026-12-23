@@ -53,6 +53,7 @@ describe("bond-tool drags match bond clicks", () => {
 
   beforeEach(() => {
     vi.stubGlobal("ResizeObserver", TestResizeObserver);
+    vi.stubGlobal("CSS", { escape: (value: string) => value });
     vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => window.setTimeout(() => callback(performance.now()), 0));
     vi.stubGlobal("cancelAnimationFrame", (handle: number) => window.clearTimeout(handle));
     descriptors = captureMethods.map(name => Object.getOwnPropertyDescriptor(HTMLElement.prototype, name));
@@ -1305,10 +1306,15 @@ describe("bond-tool drags match bond clicks", () => {
     });
     /**
      * What a click on the bond `id` gives. Both bonds lie under a click on the N-H, so there the O is turned out
-     * of the way. The N-H is so short that only a click beside its middle misses both atoms.
+     * of the way. The N-H is so short that only a click beside its middle misses both atoms, and it must miss the
+     * letters of the "NH" label too: a drawn letter outside the 3 px round a bond's middle is its atom's, so a
+     * click 3.6 px beside the middle is on the H. The click is 6.5 px beside it, clear of the letters. In the chain
+     * case the hydrogen bond from the H to the O runs out to that side when the O is turned there, so the O is
+     * turned the other way, and only there: turning it that way in the other cases would change which side the
+     * second line of a double bond is on.
      */
     const clickOn = (tool: string, bonds: Bond[], tilt: number, id: string, key: string) => id === "nh"
-      ? run(tool, drawn(bonds, tilt, 90), { click: polar(along(tilt, 1 / 6), tilt - 90, 3.6) }, `${key}-click-nh`)
+      ? run(tool, drawn(bonds, tilt, bonds.some(([id]) => id === "ho") ? -90 : 90), { click: polar(along(tilt, 1 / 6), tilt + 90, 6.5) }, `${key}-click-nh`)
       : run(tool, drawn(bonds, tilt), { click: along(tilt, 0.65) }, `${key}-click-${id}`);
     const expectClick = (dragged: Result, clicked: Result, id: string, source: string, name: string) => {
       const want = outcome(clicked);
