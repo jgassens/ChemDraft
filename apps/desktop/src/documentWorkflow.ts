@@ -21,7 +21,8 @@ import { loadRdkitWithAppLoader } from "./plugins/rdkitAppLoader";
 import type { RdkitJsMol, RdkitJson, RdkitMinimalModule } from "@chemdraft/rdkit-adapter";
 import { benzeneFusionConditions, benzeneFusionIsBenzene, benzeneFusionStatusText } from "@chemdraft/document-workflow-core";
 import {
-  IMPLIED_RADICAL_CACHE_NOT_REFRESHED_CODE, impliedRadicalCacheNotRefreshedWarnings, refreshNativeSingleBondGraph, withImpliedRadicalChemistryRederived
+  IMPLIED_RADICAL_CACHE_NOT_REFRESHED_CODE, impliedRadicalCacheNotRefreshedWarnings, moleculeWithIsotopesCleared, refreshNativeSingleBondGraph,
+  withImpliedRadicalChemistryRederived
 } from "@chemdraft/document-workflow-core";
 // The lone-H (H•) cache migration lives in document-workflow-core, shared with the CLI and MCP.
 export {
@@ -252,6 +253,9 @@ import {
   layoutPointsFitBounds,
   bondGrowthAngleDegrees,
   linearBondGrowthAimDegrees,
+  atomOverlapFraction,
+  findBondedNeighborAtGrowthEndpoint,
+  runsAlongBond,
   planFreeformBondExtension,
   nativeMultipleBondGapPx,
   nativeMoleculeBondDrawingStyle,
@@ -505,6 +509,8 @@ export interface NativeBondGrowthPreview {
 
 export interface NativeFreeformBondGrowthPreview extends NativeBondGrowthPreview {
   targetAtomId?: string;
+  /** Set when the drag lands on a bond the atom already has: the release edits that bond, as a click would. */
+  existingBond?: NativeBondOrderTarget;
   customLength: boolean;
   length: number;
   lengthAngstrom: number;
@@ -1226,7 +1232,12 @@ export interface NativeChainToolOptions {
    * identical vertices.
    */
   pathPoints?: readonly PagePoint[];
+  /** Told why an anchored chain was refused, so the caller can say so. */
+  onRefusal?: (reason: string) => void;
 }
+
+/** Said when an anchored chain would lie on a bond its atom already has or put an atom on one of the molecule's. */
+export const nativeChainOverlapRefusal = "The chain would lie on an existing bond or atom. Drag it in another direction.";
 
 /** Backstop for a drag with no page bounds; a full-page chain is far shorter than this. */
 const maxNativeChainSegments = 200;
@@ -1243,6 +1254,8 @@ export function planNativeChainVertices(input: {
   chainAngleDegrees: number;
   /** When given, the walk stops rather than stepping off the page. */
   pageBounds?: { width: number; height: number };
+  /** Start the zig-zag to the side the plan would not have chosen: the same chain mirrored in its axis. */
+  otherSide?: boolean;
 }): PagePoint[] {
   const segmentLength = Math.max(8, input.bondLengthPx);
   const halfRadians = degreesToRadians((180 - clamp(input.chainAngleDegrees, 1, 179)) / 2);
@@ -1270,6 +1283,7 @@ export function planNativeChainVertices(input: {
   if (!inBounds(step(input.start, axisAngle - halfRadians)) && inBounds(step(input.start, axisAngle + halfRadians))) {
     phase = 1;
   }
+  if (input.otherSide) phase = -phase;
 
   const vertices: PagePoint[] = [{ x: input.start.x, y: input.start.y }];
   for (let index = 1; index <= segmentCount; index += 1) {
@@ -1399,6 +1413,7 @@ function planChainVerticesForOptions(
     bondLengthPx: number;
     chainAngleDegrees: number;
     pageBounds?: { width: number; height: number };
+    otherSide?: boolean;
   },
   options: NativeChainToolOptions
 ): PagePoint[] {
@@ -1446,13 +1461,45 @@ export function applyNativeChainTool(
     }
 
     const style = nativeDrawingStyleFromObjectStyle(molecule.style);
-    const vertices = planChainVerticesForOptions({
+    const plan = {
       start: { x: sourceAtom.x, y: sourceAtom.y },
       dragPoint,
       bondLengthPx: style.bondLengthPx,
       chainAngleDegrees: style.chainAngleDegrees,
       pageBounds: { width: page.width, height: page.height }
-    }, options);
+    };
+    const flexible = options.pathPoints !== undefined && options.pathPoints.length >= 2;
+    const click = dragPoint === undefined && !flexible;
+    let vertices = planChainVerticesForOptions(plan, options);
+
+    // A chain whose first segment lies on a bond the atom already has, or that puts an atom on one of
+    // the molecule's, would hide what it covers; the chain tool never connects to an atom or changes a
+    // bond's order. Such a drag starts to the other side of its axis, unless the page edge would cut the
+    // chain shorter there; a flexible chain follows the pointer and has no other side. If it still lies on
+    // something, nothing is drawn and the refusal says why. A click aims at nothing, so it is refused
+    // only when its segment lands on the neighbor itself.
+    const neighborIds = new Set(molecule.bonds.flatMap((bond) => bond.fromAtomId === sourceAtom.id ? [bond.toAtomId]
+      : bond.toAtomId === sourceAtom.id ? [bond.fromAtomId] : []));
+    const overlaps = ([, ...added]: readonly PagePoint[]): boolean => added.length > 0 && molecule.atoms.some((atom) =>
+      added.some((vertex) => distance(vertex, atom) <= style.bondLengthPx * atomOverlapFraction) ||
+      // As for a dragged bond, a bond seen end on has no direction to lie along.
+      (neighborIds.has(atom.id) && distance(sourceAtom, atom) >= freeformMinimumBondLength && runsAlongBond(sourceAtom, added[0], atom)));
+    if (!click && !flexible && overlaps(vertices)) {
+      const otherSide = planChainVerticesForOptions({ ...plan, otherSide: true }, options);
+      if (otherSide.length >= vertices.length) vertices = otherSide;
+    }
+    if (click
+      ? vertices[1] && findBondedNeighborAtGrowthEndpoint({
+          atoms: molecule.atoms,
+          bonds: molecule.bonds,
+          sourceAtomId: sourceAtom.id,
+          point: vertices[1],
+          bondLength: style.bondLengthPx
+        })
+      : overlaps(vertices)) {
+      options.onRefusal?.(nativeChainOverlapRefusal);
+      return document;
+    }
 
     const current = appendNativeCarbonVertices(molecule, sourceAtom.id, vertices.slice(1), options.preview);
     if (!current) {
@@ -9302,6 +9349,12 @@ export function nativeFreeformSingleBondToolAtPoint(
     return { document };
   }
 
+  // A drop on a bond the atom already has draws nothing here; the caller edits that bond the way a
+  // click does (`NativeFreeformBondGrowthPreview.existingBond`).
+  if (preview.existingBond) {
+    return { document };
+  }
+
   const extended = preview.targetAtomId
     ? connectNativeCarbonAtoms(molecule, preview.atomId, preview.targetAtomId, options)
     : extendNativeCarbonGraph(molecule, preview.atomId, preview.newAtomPoint, options);
@@ -9338,7 +9391,8 @@ export function applyNativeBondDisplayStyleTarget(
   document: ChemDraftDocument,
   target: NativeBondOrderTarget,
   bondStyle: NativeBondDisplayStyle,
-  perceiveStereo?: StereoPerceiver
+  perceiveStereo?: StereoPerceiver,
+  narrowEndAtomId?: string
 ): ChemDraftDocument {
   const page = firstPage(document);
   const molecule = page.objects.find((object): object is MoleculeObject =>
@@ -9354,7 +9408,7 @@ export function applyNativeBondDisplayStyleTarget(
   }
   if (bondStyle === "wavy" && bond.order !== "single") return document;
   if (bond.display?.bondStyle === bondStyle) {
-    return nativeBondDisplayStyleReverses(bond, bondStyle)
+    return nativeBondDisplayStyleReverses(bond, bondStyle, narrowEndAtomId)
       ? applyPatch(
           document,
           {
@@ -9376,7 +9430,8 @@ export function applyNativeBondDisplayStyleTarget(
     return document;
   }
 
-  let directedBond = bond;
+  let directedBond = narrowEndAtomId && nativeBondStyleHasNarrowEnd(bondStyle) &&
+    bond.fromAtomId !== narrowEndAtomId ? reversedNativeBond(bond) : bond;
   // Query bonds cannot be perceived safely; retain the stored direction in that case.
   if (bondStyle === "wavy" && perceiveStereo && !molecule.bonds.some(candidate => candidate.order === "unknown")) {
     // Use the same index-aligned chemical perception as wedge read-back. An unspecified
@@ -9409,8 +9464,18 @@ export function applyNativeBondDisplayStyleTarget(
  * other atom. The narrow end marks the stereocentre, so this is a stereo edit the user asked for
  * by clicking, and its undo restores the bond exactly. Every other style is direction-free.
  */
-export function nativeBondDisplayStyleReverses(bond: MoleculeBond, bondStyle: NativeBondDisplayStyle): boolean {
-  return bond.display?.bondStyle === bondStyle && (bondStyle === "wedge" || bondStyle === "hashed" || bondStyle === "wavy");
+export function nativeBondDisplayStyleReverses(
+  bond: MoleculeBond,
+  bondStyle: NativeBondDisplayStyle,
+  narrowEndAtomId?: string
+): boolean {
+  return bond.display?.bondStyle === bondStyle && (bondStyle === "wedge" || bondStyle === "hashed" || bondStyle === "wavy") &&
+    // A bond dragged from an atom puts a wedge's or hash's narrow end there already; a wave has none.
+    !(nativeBondStyleHasNarrowEnd(bondStyle) && bond.fromAtomId === narrowEndAtomId);
+}
+
+function nativeBondStyleHasNarrowEnd(bondStyle: NativeBondDisplayStyle): boolean {
+  return bondStyle === "wedge" || bondStyle === "hashed";
 }
 
 /** The same bond drawn from its other end; a left/right double-bond side is mirrored to stay put. */
@@ -11465,6 +11530,9 @@ export function applyNativeMoleculeBondOrderValueTarget(
     return document;
   }
 
+  // Asked before anything is rewritten: the maps are in the stored source alone.
+  if (mappedCrossedBondRefusal(molecule, bond.id)) return document;
+
   const makePlain = order === "single" && nativeBondCanBeMadePlain(bond);
   // This display-only edit keeps the order, so order-change restrictions do not apply.
   if (!makePlain && nativeBondAlreadyDrawnBy(bond, order, stereo, bondStyle)) return document;
@@ -11612,6 +11680,16 @@ function nativeBondWithoutStereoDisplay(bond: MoleculeBond): MoleculeBond {
 }
 
 /**
+ * The E/Z lock of an atom-mapped molecule for its crossed double bonds, as a status-line sentence: every
+ * bond-order tool would clear the crossing and rewrite the source that holds the maps. Undefined for any
+ * other bond.
+ */
+export function mappedCrossedBondRefusal(molecule: MoleculeObject, bondId: string): string | undefined {
+  return molecule.bonds.some(bond => bond.id === bondId && bond.stereo === "either") && bondStereoSourceHasAtomMapping(molecule)
+    ? `Bond not changed: ${atomMappedBondStereoDisabledReason}` : undefined;
+}
+
+/**
  * Why {@link applyNativeMoleculeBondOrderValueTarget} would leave the document alone, as a
  * status-line sentence; undefined when it would change the bond.
  */
@@ -11629,6 +11707,8 @@ export function nativeBondOrderTargetRefusal(
   if (!isEditableNativeMoleculeGraph(molecule)) {
     return "Bond order not changed: this molecule cannot be edited as a native graph";
   }
+  const locked = mappedCrossedBondRefusal(molecule, bond.id);
+  if (locked) return locked;
   if (order === "single" && nativeBondCanBeMadePlain(bond)) return undefined;
   if (nativeBondAlreadyDrawnBy(bond, order, undefined, bondStyle)) {
     return `Bond is already ${bondStyle ? "a double bond with one line dashed" : order}`;
@@ -11645,7 +11725,6 @@ function nativeBondStereoClearRefusal(molecule: MoleculeObject, bond: MoleculeBo
     return undefined;
   } catch (error) {
     if (error instanceof BondStereoAtomMappingError) return `Bond not changed: ${error.message}`;
-    if (bondStereoSourceHasAtomMapping(molecule)) return `Bond not changed: ${atomMappedBondStereoDisabledReason}`;
     return molecule.bonds.some(isDativeBond)
       ? "Bond not changed: E/Z cannot be cleared in a molecule that also holds a dative bond"
       : "Bond not changed: cannot preserve all stored properties while changing E/Z";
@@ -12087,11 +12166,11 @@ export const clearIsotopeCommandId = "atom.clearIsotope";
 interface SelectedIsotopeAtom { objectId: string; atom: MoleculeAtom }
 
 /**
- * The atoms Clear Isotope acts on, with an isotope each. A molecule with atoms selected in it
- * (`fragments`: its selected atom parts) contributes only those atoms; a molecule selected as a
- * whole object contributes all of its atoms. A selection with no isotope atom yields none.
+ * The atoms Clear Isotope looks at. A molecule with atoms selected in it (`fragments`: its selected
+ * atom parts) contributes only those atoms; a molecule selected as a whole object contributes all of
+ * its atoms.
  */
-function selectedIsotopeAtoms(
+function selectedMoleculeAtoms(
   document: ChemDraftDocument,
   fragments: readonly { objectId: string; atomIds: readonly string[] }[]
 ): SelectedIsotopeAtom[] {
@@ -12102,9 +12181,47 @@ function selectedIsotopeAtoms(
     if (parts.length === 0 && !selectedObjectIds.has(object.id)) return [];
     const partAtomIds = new Set(parts.flatMap(fragment => fragment.atomIds));
     return object.atoms
-      .filter(atom => atom.isotope !== undefined && (parts.length === 0 || partAtomIds.has(atom.id)))
+      .filter(atom => parts.length === 0 || partAtomIds.has(atom.id))
       .map(atom => ({ objectId: object.id, atom }));
   }));
+}
+
+/** An atom's mass number: its isotope, or 2 and 3 for D and T, which are stored as element symbols. */
+function atomMassNumber(atom: MoleculeAtom): number | undefined {
+  return atom.element === "D" ? 2 : atom.element === "T" ? 3 : atom.isotope;
+}
+
+/** The atoms Clear Isotope acts on, with an isotope each, D and T included. */
+function selectedIsotopeAtoms(
+  document: ChemDraftDocument,
+  fragments: readonly { objectId: string; atomIds: readonly string[] }[]
+): SelectedIsotopeAtom[] {
+  return selectedMoleculeAtoms(document, fragments).filter(({ atom }) => atomMassNumber(atom) !== undefined);
+}
+
+/**
+ * Whether typed text spells deuterium ("CD3", "OD", "C6D5", "D2O"): it reads as atoms once each D is an
+ * H. Bare capitals ("DCC", "COD") are as often an acronym, so without a digit only one heavy atom counts.
+ * T is never guessed at ("TBS", "THF").
+ */
+function labelSpellsDeuterium(label: string): boolean {
+  const protium = label.replace(/D(?![a-z])/g, "H");
+  if (protium === label || nativeAtomLabelReading(label).kind !== "unrecognized") return false;
+  const { kind } = nativeTypedChargedLabel(protium)?.reading ?? nativeAtomLabelReading(protium);
+  return kind === "spelled" || (/\d/.test(label) && (kind === "formula" || kind === "group"));
+}
+
+/** Why a selected label or text box that spells deuterium stays as typed; undefined when none is selected. */
+function selectedDeuteriumLabelReason(
+  document: ChemDraftDocument,
+  fragments: readonly { objectId: string; atomIds: readonly string[] }[]
+): string | undefined {
+  const label = [
+    ...selectedMoleculeAtoms(document, fragments).map(({ atom }) => atom.element.trim()),
+    ...document.pages.flatMap(page => page.objects).flatMap(object =>
+      object.type === "text" && document.selection.objectIds.includes(object.id) ? [object.text.trim()] : [])
+  ].find(labelSpellsDeuterium);
+  return label && `"${label}" is a typed label, not atoms: retype it to change its isotope`;
 }
 
 /** Why Clear Isotope cannot run on the current selection; undefined when it can. */
@@ -12112,59 +12229,69 @@ export function clearSelectedAtomIsotopesDisabledReason(
   document: ChemDraftDocument,
   fragments: readonly { objectId: string; atomIds: readonly string[] }[] = []
 ): string | undefined {
-  return selectedIsotopeAtoms(document, fragments).length > 0 ? undefined : "Select an atom with an isotope";
+  if (selectedIsotopeAtoms(document, fragments).length > 0) return undefined;
+  return selectedDeuteriumLabelReason(document, fragments) ?? "Select an atom with an isotope";
 }
 
-/** What Clear Isotope did, for the status line: "Cleared isotope 141 from Pr". */
+/**
+ * What Clear Isotope did, for the status line: "Cleared isotope 141 from Pr", then the stored stereo it
+ * removed and a selected label whose D it left.
+ */
 export function clearSelectedAtomIsotopesStatus(
   document: ChemDraftDocument,
   fragments: readonly { objectId: string; atomIds: readonly string[] }[] = []
 ): string {
   const atoms = selectedIsotopeAtoms(document, fragments).map(entry => entry.atom);
   if (atoms.length === 0) return clearSelectedAtomIsotopesDisabledReason(document, fragments)!;
-  if (atoms.length === 1) return `Cleared isotope ${atoms[0]!.isotope} from ${atoms[0]!.element}`;
-  return `Cleared isotopes from ${atoms.length} atoms`;
+  const removedStereo = moleculesWithIsotopesCleared(document, fragments).flatMap(entry => entry.removedStereo);
+  const labelReason = selectedDeuteriumLabelReason(document, fragments);
+  const element = /^[DT]$/.test(atoms[0]!.element) ? "H" : atoms[0]!.element;
+  return [
+    atoms.length === 1 ? `Cleared isotope ${atomMassNumber(atoms[0]!)} from ${element}` : `Cleared isotopes from ${atoms.length} atoms`,
+    ...(removedStereo.length > 0 ? [`Removed stored stereo that may have depended on it: ${removedStereo.join(", ")}`] : []),
+    ...(labelReason ? [labelReason] : [])
+  ].join(". ");
 }
 
-/**
- * Removes the isotope from every selected atom that has one, in one patch set (one undo step), and
- * changes nothing else: the graph refresh re-derives only what the isotope feeds (labels, formula,
- * masses, SMILES). The label is drawn from element + isotope, so no label text is stored to edit.
- * Returns the same document when nothing would change.
- */
-export function clearSelectedAtomIsotopes(
+/** Each molecule with a selected isotope atom, cleared (`moleculeWithIsotopesCleared`). */
+function moleculesWithIsotopesCleared(
   document: ChemDraftDocument,
-  fragments: readonly { objectId: string; atomIds: readonly string[] }[] = []
-): ChemDraftDocument {
+  fragments: readonly { objectId: string; atomIds: readonly string[] }[]
+): { ids: ReadonlySet<string>; molecule: MoleculeObject; removedStereo: string[] }[] {
   const clearedByObject = new Map<string, Set<string>>();
   for (const { objectId, atom } of selectedIsotopeAtoms(document, fragments)) {
     const ids = clearedByObject.get(objectId) ?? new Set<string>();
     ids.add(atom.id);
     clearedByObject.set(objectId, ids);
   }
-  if (clearedByObject.size === 0) return document;
-  const patches = document.pages.flatMap(page => page.objects.flatMap(object => {
+  return document.pages.flatMap(page => page.objects.flatMap(object => {
     const ids = clearedByObject.get(object.id);
-    if (object.type !== "molecule" || !ids) return [];
-    const atoms = object.atoms.map(atom => {
-      if (!ids.has(atom.id)) return atom;
-      const { isotope: _isotope, ...rest } = atom;
-      return rest;
-    });
-    // Compare against the molecule with the isotopes already removed: the refresh treats any
-    // isotope difference as a chemistry edit and drops the atom's imported hydrogenCount, but
-    // clearing an isotope must keep every stated hydrogen count (and an aromatic [15nH] position).
-    const refreshed = refreshNativeSingleBondGraph({ ...object, atoms }, atoms, object.bonds);
-    const updates = [{ op: "updateObject" as const, objectId: object.id, changes: refreshed }];
+    return object.type === "molecule" && ids ? [{ ids, ...moleculeWithIsotopesCleared(object, ids) }] : [];
+  }));
+}
+
+/**
+ * Removes the isotope from every selected atom that has one, D and T becoming a plain H in place, in one
+ * patch set (one undo step), and changes nothing else: the graph refresh re-derives only what the isotope
+ * feeds (labels, formula, masses, SMILES), and stored stereo stays where no isotope can matter to it. The
+ * label is drawn from element + isotope, so no label text is stored to edit. Returns the same document
+ * when nothing would change.
+ */
+export function clearSelectedAtomIsotopes(
+  document: ChemDraftDocument,
+  fragments: readonly { objectId: string; atomIds: readonly string[] }[] = []
+): ChemDraftDocument {
+  const patches = moleculesWithIsotopesCleared(document, fragments).flatMap(({ ids, molecule }) => {
+    const updates = [{ op: "updateObject" as const, objectId: molecule.id, changes: molecule }];
     // The patch layer diffs an update against the STORED atoms, which still carry the isotope, so
     // it drops the count of every cleared atom again. Put those counts back in the same patch set
     // (still one undo step): the atoms are unchanged but for the isotope, so the count stays true.
-    if (refreshed.atoms.some(atom => ids.has(atom.id) && atom.hydrogenCount !== undefined)) {
-      updates.push({ op: "updateObject" as const, objectId: object.id, changes: { atoms: refreshed.atoms } as typeof refreshed });
+    if (molecule.atoms.some(atom => ids.has(atom.id) && atom.hydrogenCount !== undefined)) {
+      updates.push({ op: "updateObject" as const, objectId: molecule.id, changes: { atoms: molecule.atoms } as typeof molecule });
     }
     return updates;
-  }));
-  return applyPatches(document, patches, { now: phase4Timestamp });
+  });
+  return patches.length === 0 ? document : applyPatches(document, patches, { now: phase4Timestamp });
 }
 
 export function applyNativeAtomLabelClearTarget(
@@ -12962,14 +13089,27 @@ function previewNativeMoleculeFreeformBondGrowthInBounds(
   if (!extension) {
     return undefined;
   }
-  if (extension.targetAtomId && !canConnectNativeAtoms(molecule, extension.sourceAtomId, extension.targetAtomId)) {
+  if (extension.targetAtomId && !extension.existingBondAtomId &&
+    !canConnectNativeAtoms(molecule, extension.sourceAtomId, extension.targetAtomId)) {
     return undefined;
   }
+  const existingBond = extension.existingBondAtomId ? molecule.bonds.find(bond =>
+    (bond.fromAtomId === extension.sourceAtomId && bond.toAtomId === extension.existingBondAtomId) ||
+    (bond.fromAtomId === extension.existingBondAtomId && bond.toAtomId === extension.sourceAtomId)) : undefined;
+  if (extension.existingBondAtomId && !existingBond) return undefined;
   const length = distance(sourceAtom, extension.newAtomPoint);
 
   return {
     atomId: extension.sourceAtomId,
     targetAtomId: extension.targetAtomId,
+    existingBond: existingBond && {
+      objectId: molecule.id,
+      kind: "bond",
+      bondId: existingBond.id,
+      fromAtomId: existingBond.fromAtomId,
+      toAtomId: existingBond.toAtomId,
+      distanceToPointer: 0
+    },
     direction: extension.direction,
     candidateDirections: nativeBondGrowthCandidateDirections(
       molecule,

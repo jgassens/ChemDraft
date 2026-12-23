@@ -74,6 +74,11 @@ export function paletteLeavesChordToNativeMenu(commandId: string, platform: Shor
   return platform === "macos" && NATIVE_MENU_COMMAND_IDS.has(commandId) && !PALETTE_FORWARDED_MENU_COMMAND_IDS.has(commandId);
 }
 
+/** Commands that leave the document tab in front: another tab, a closed tab, New and Open. */
+export function isDocumentTabChangeCommand(commandId: string): boolean {
+  return /^document\.(new|open|(next|previous|activate|close)Tab)(\.|$)/.test(commandId);
+}
+
 /** Resolve app actions through the palette's actual bindings, bypassing only the registry's
  * text-target filter. Editing, clipboard and drawing commands never use this route. */
 export function paletteMenuShortcut(event: KeyboardEvent, registry: ShortcutRegistry): string | undefined {
