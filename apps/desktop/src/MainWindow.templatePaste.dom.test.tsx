@@ -325,8 +325,10 @@ describe("template SMILES paste", () => {
         expect(afterReset.at(-1)!.x).toBeCloseTo(second.object.x + 10, 6);
       } else expect(afterReset).toEqual([first.object]);
       const next = await paste(strings[0]!);
-      expect(next.centre.x).toBeCloseTo(first.centre.x, 6);
-      expect(next.centre.y).toBeCloseTo(first.centre.y, 6);
+      // The first paste is still at the starting spot, so the new run takes the next free one: past the nudged paste too.
+      const step = reset === "selection.nudge.right.large" ? 48 : 24;
+      expect(next.centre.x).toBeCloseTo(first.centre.x + step, 6);
+      expect(next.centre.y).toBeCloseTo(first.centre.y + step, 6);
     });
     it("resets an explicit context-menu paste even when the pointer stays at the same point", async () => {
       const { paste, port } = await setup();
@@ -352,7 +354,9 @@ describe("template SMILES paste", () => {
       }
       expect(placed[0]!.x).toBeCloseTo(180, 6);
       expect(placed[0]!.y).toBeCloseTo(240, 6);
-      expect(placed[1]).toEqual(placed[0]);
+      // One step from the clicked point, not from the run before it: right on the first paste it could not be seen.
+      expect(placed[1]!.x).toBeCloseTo(204, 6);
+      expect(placed[1]!.y).toBeCloseTo(264, 6);
     });
   });
   it.each([

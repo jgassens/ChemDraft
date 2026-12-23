@@ -8476,6 +8476,18 @@ export function MainWindow({
     } : point;
   }, [activePage.height, activePage.margin.left, activePage.margin.top, activePage.width]);
 
+  // The part of the page that shows, in page coordinates: a paste that must step aside stays in it if it can.
+  const visiblePagePart = useCallback(() => {
+    const canvas = canvasRegionRef.current;
+    const page = pageRef.current;
+    if (!canvas || !page) return undefined;
+    const visible = documentZoomVisibleRect(canvas.getBoundingClientRect(), canvas, rulersVisible ? RULER_THICKNESS : 0);
+    const pageRect = page.getBoundingClientRect();
+    const { scale } = viewportRef.current;
+    return { x: (visible.left - pageRect.left) / scale, y: (visible.top - pageRect.top) / scale,
+      width: visible.width / scale, height: visible.height / scale };
+  }, [rulersVisible]);
+
   // Capture the tab's document life and placement before any clipboard read or depiction awaits. The key
   // survives a switch away and back, but changes when the document is replaced. The optional pointer also
   // identifies the repeat-paste sequence; resolving it again at commit can reset that sequence.
@@ -8483,8 +8495,8 @@ export function MainWindow({
     const pointer = pastePointerPagePoint();
     const tabId = activeDocumentTabIdRef.current;
     return { tabId, documentKey: requestDocumentKey(tabId), pointer,
-      point: pointer ?? viewportCentrePagePoint(), imagePoint: viewportCentrePagePoint(false) };
-  }, [pastePointerPagePoint, requestDocumentKey, viewportCentrePagePoint]);
+      point: pointer ?? viewportCentrePagePoint(), imagePoint: viewportCentrePagePoint(false), view: visiblePagePart() };
+  }, [pastePointerPagePoint, requestDocumentKey, viewportCentrePagePoint, visiblePagePart]);
 
   const clearScheduledTextEditorFocus = useCallback(() => {
     textEditorFocusTimeoutsRef.current.forEach((timeoutId) => window.clearTimeout(timeoutId));
@@ -8812,11 +8824,11 @@ export function MainWindow({
       // choice. Repeat offsets and clamping apply only when the payload fits the current page.
       return commitDocumentChangeWithPageFit(nextDocument, label, undefined, undefined, preserveChemistry("paste"), undefined, true);
     }
-    const placement = nextSelectionClipboardPastePlacement(payload, selectionClipboardPasteStateRef.current,
-      page, anchor.pointer, nativePayload ? 1 : 0);
     const existingIds = new Set(page.objects.map(object => object.id));
-    const insertedIds = nextDocument.pages[0]!.objects.filter(object => !existingIds.has(object.id)).map(object => object.id);
-    const placed = translateInsertedDocumentObjects(nextDocument, insertedIds,
+    const inserted = nextDocument.pages[0]!.objects.filter(object => !existingIds.has(object.id));
+    const placement = nextSelectionClipboardPastePlacement(payload, selectionClipboardPasteStateRef.current,
+      page, anchor.pointer, nativePayload ? 1 : 0, { inserted, view: anchor.view });
+    const placed = translateInsertedDocumentObjects(nextDocument, inserted.map(object => object.id),
       placement.point.x - payload.bounds.centerX, placement.point.y - payload.bounds.centerY, options);
     // The funnel checks the placed, normalized document: only here is it known which molecule a
     // pasted object lands beside (a loose "+" there may otherwise be re-attributed to it).
@@ -8844,7 +8856,8 @@ export function MainWindow({
         const { x, y, width, height } = picture;
         const usual = anchor.imagePoint;
         const point = width > page.width || height > page.height ? usual : clearSelectionClipboardPastePoint(
-          { objects: [picture], bounds: { x, y, width, height, centerX: usual.x, centerY: usual.y } }, page, usual);
+          { objects: [picture], bounds: { x, y, width, height, centerX: usual.x, centerY: usual.y } }, page, usual,
+          { view: anchor.view });
         const placed = point === usual ? result.document
           : translateInsertedDocumentObjects(result.document, [picture.id], point.x - usual.x, point.y - usual.y);
         if (refuseStalePaste(before, placed) ||

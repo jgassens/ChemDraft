@@ -10,8 +10,10 @@ import type { ClipboardReadPayload } from "@chemdraft/clipboard-adapter";
 import { depictSmiles2D, ensureOclResources } from "@chemdraft/ocl-adapter";
 import * as clipboard from "./clipboard";
 import * as depictionClient from "./depiction2d/client";
+import { documentZoomCommandId } from "./documentZoom";
 import { CHEMDRAFT_SELECTION_CLIPBOARD_TYPE, createPhase4Document, createSelectionClipboardPayload, documentObjectVisualBounds,
   insertSmilesMolecule, serializeSelectionClipboardPayload } from "./documentWorkflow";
+import { deferred } from "./testSupport/deferred";
 import { pictureSvg } from "./testSupport/imageFixture";
 import { setNativePromptProvider } from "./nativePrompt";
 import { installDomRdkitLoader } from "./testSupport/rdkitIdentity";
@@ -41,44 +43,59 @@ beforeEach(() => {
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 async function mount(run: (host: SessionHost) => Promise<void>, platform: typeof SESSION_PLATFORMS[number] = "linux",
-  viewMiddle: SessionPoint = MIDDLE) {
+  viewMiddle: SessionPoint = MIDDLE, zoom: 100 | 400 = 100, view: { width: number; height: number } = PAGE) {
   await withSessionHost({ document: createPhase4Document("Paste spot"), platform }, async host => {
-    // jsdom has no layout: the view is as large as the page, scrolled so that `viewMiddle` is in its middle.
-    const rect = (left: number, top: number) => ({ x: left, y: top, left, top, right: left + PAGE.width, bottom: top + PAGE.height,
-      width: PAGE.width, height: PAGE.height, toJSON: () => ({}) }) as DOMRect;
+    // jsdom has no layout: the view is as large as the page unless given, scrolled so that `viewMiddle` is in its middle.
+    await host.command(documentZoomCommandId(zoom));
+    const scale = zoom / 100;
+    const rect = (left: number, top: number, { width, height }: typeof view) => ({ x: left, y: top, left, top, right: left + width,
+      bottom: top + height, width, height, toJSON: () => ({}) }) as DOMRect;
     const canvas = host.container.querySelector<HTMLElement>(".canvas-region")!;
-    canvas.getBoundingClientRect = () => rect(0, 0);
-    Object.defineProperties(canvas, { clientWidth: { value: PAGE.width }, clientHeight: { value: PAGE.height } });
-    host.page().getBoundingClientRect = () => rect(MIDDLE.x - viewMiddle.x, MIDDLE.y - viewMiddle.y);
+    canvas.getBoundingClientRect = () => rect(0, 0, view);
+    Object.defineProperties(canvas, { clientWidth: { value: view.width }, clientHeight: { value: view.height } });
+    host.page().getBoundingClientRect = () => rect(view.width / 2 - viewMiddle.x * scale, view.height / 2 - viewMiddle.y * scale,
+      { width: PAGE.width * scale, height: PAGE.height * scale });
     await run(host);
   });
 }
 
 const objectsOf = (document: ChemDraftDocument) => document.pages[0]!.objects;
 
-/** Runs one paste to its end and returns what it added. */
-async function added(host: SessionHost, start: () => Promise<void>): Promise<DocumentObject> {
+/** Runs one paste to its end and returns the last object it added. */
+async function added(host: SessionHost, start: () => Promise<void>, count = 1): Promise<DocumentObject> {
   const before = objectsOf(host.document());
   await start();
   await vi.waitFor(async () => {
     await act(async () => { await Promise.resolve(); });
-    expect(objectsOf(host.document()), host.status()).toHaveLength(before.length + 1);
+    expect(objectsOf(host.document()), host.status()).toHaveLength(before.length + count);
   }, { timeout: 10_000 });
   const objects = objectsOf(host.document());
   // Nothing that was there is replaced or moved, and the new object is the selection.
-  expect(objects.slice(0, -1)).toEqual(before);
+  expect(objects.slice(0, -count)).toEqual(before);
   expect(host.document().selection.objectIds).toEqual([objects.at(-1)!.id]);
   return objects.at(-1)!;
 }
 
-const paste = (host: SessionHost, text: string, type = "text/plain") => added(host, async () => {
+async function sendPaste(text: string, type = "text/plain") {
   const event = new Event("paste", { bubbles: true, cancelable: true });
   Object.defineProperty(event, "clipboardData", {
     value: { types: [type], getData: (wanted: string) => wanted === type ? text : "" }
   });
   await act(async () => { window.dispatchEvent(event); });
   expect(event.defaultPrevented).toBe(true);
-});
+}
+
+const paste = (host: SessionHost, text: string, type?: string, count?: number) => added(host, () => sendPaste(text, type), count);
+
+const pastePicture = (host: SessionHost, width: number, height: number) => {
+  const text = pictureSvg.replaceAll('width="144"', `width="${width}"`).replaceAll('height="72"', `height="${height}"`);
+  vi.spyOn(clipboard, "readClipboardPayload").mockResolvedValue({ types: ["image/svg+xml"], textItems: [{ type: "image/svg+xml", text }] });
+  return added(host, () => host.command("clipboard.paste"));
+};
+
+/** A paste of ChemDraft's own copy of the selected objects of `source`. */
+const pasteCopy = (host: SessionHost, source: ChemDraftDocument) =>
+  paste(host, serializeSelectionClipboardPayload(createSelectionClipboardPayload(source)!), CHEMDRAFT_SELECTION_CLIPBOARD_TYPE);
 
 /** The copy in another program: Alt+Tab away and back, with no mouse move. */
 async function loseFocus() {
@@ -87,7 +104,6 @@ async function loseFocus() {
 }
 
 async function clickEmptyPage(host: SessionHost, spot: SessionPoint = EMPTY_SPOT) {
-  expect(host.document().selection.objectIds).toHaveLength(1);
   host.separatePresses();
   await host.pointer(host.page(), "pointermove", spot, 1, { buttons: 0 });
   await host.pointer(host.page(), "pointerdown", spot, 1);
@@ -104,6 +120,15 @@ const centre = (object: DocumentObject) => {
   const bounds = documentObjectVisualBounds(object);
   return { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
 };
+
+const offset = (from: DocumentObject, to: DocumentObject) => ({ x: centre(to).x - centre(from).x, y: centre(to).y - centre(from).y });
+
+/** The area of a frame inside another one. */
+function areaIn(object: DocumentObject, frame: { x: number; y: number; width: number; height: number }) {
+  const bounds = documentObjectVisualBounds(object);
+  return Math.max(0, Math.min(bounds.x + bounds.width, frame.x + frame.width) - Math.max(bounds.x, frame.x)) *
+    Math.max(0, Math.min(bounds.y + bounds.height, frame.y + frame.height) - Math.max(bounds.y, frame.y));
+}
 
 function expectBothVisible(first: DocumentObject, second: DocumentObject) {
   if (first.type === "molecule" && second.type === "molecule") {
@@ -183,9 +208,144 @@ describe("a paste ChemDraft places itself", () => {
       const first = await paste(host, "CCO");
       await clickEmptyPage(host);
       await host.pointer(host.page(), "pointermove", centre(first), 1, { buttons: 0 });
-      const second = await paste(host, "CCN");
+      const second = await paste(host, "c1ccccc1");
       expect(centre(second).x).toBeCloseTo(centre(first).x, 6);
       expect(centre(second).y).toBeCloseTo(centre(first).y, 6);
+    });
+  });
+
+  it("steps aside at a known pointer from the same molecule pasted there before", async () => {
+    await mount(async host => {
+      const pointer = { x: 300, y: 300 };
+      await host.pointer(host.page(), "pointermove", pointer, 1, { buttons: 0 });
+      const first = await paste(host, "CCO");
+      expect(centre(first).x).toBeCloseTo(pointer.x, 6);
+      expect(centre(first).y).toBeCloseTo(pointer.y, 6);
+      await clickEmptyPage(host, pointer);
+      const second = await paste(host, "CCO");
+      expect(offset(first, second).x).toBeCloseTo(24, 6);
+      expect(offset(first, second).y).toBeCloseTo(24, 6);
+      expectBothVisible(first, second);
+    });
+  });
+
+  it("keeps the 24 px steps of a large copied drawing, and leaves one only when it is exactly taken", async () => {
+    await mount(async host => {
+      const original = await paste(host, "c1ccc2cc3cc4ccccc4cc3cc2c1");
+      expect(documentObjectVisualBounds(original).width).toBeGreaterThan(80);
+      const source = host.document();
+      await loseFocus();
+      const copies = [await pasteCopy(host, source), await pasteCopy(host, source), await pasteCopy(host, source)];
+      copies.forEach((copy, index) => {
+        expect(offset(original, copy).x).toBeCloseTo(24 * (index + 1), 6);
+        expect(offset(original, copy).y).toBeCloseTo(24 * (index + 1), 6);
+      });
+      // A new run starts at the first step again, where the first copy lies.
+      await clickEmptyPage(host);
+      await loseFocus();
+      const next = await pasteCopy(host, source);
+      for (const copy of copies) expect(Math.hypot(offset(copy, next).x, offset(copy, next).y)).toBeGreaterThan(20);
+    });
+  });
+
+  it("puts a cut molecule back exactly, and a second one after Undo beside the first", async () => {
+    await mount(async host => {
+      const write = vi.spyOn(clipboard, "writeClipboardItems").mockImplementation(async items => ({
+        ok: true, written: items.map(item => item.type), failed: [], warnings: []
+      }));
+      const original = await paste(host, "CCO");
+      const source = host.document();
+      await loseFocus();
+      await host.command("clipboard.cut");
+      expect(write).toHaveBeenCalledOnce();
+      expect(objectsOf(host.document())).toHaveLength(0);
+      const back = await pasteCopy(host, source);
+      expect(offset(original, back).x).toBeCloseTo(0, 6);
+      expect(offset(original, back).y).toBeCloseTo(0, 6);
+      await host.command("edit.undo");
+      await host.command("edit.undo");
+      expect(objectsOf(host.document())).toEqual([original]);
+      expectBothVisible(original, await pasteCopy(host, source));
+    });
+  });
+
+  it.each([
+    ["Reflux overnight at room temperature", "Reflux overnight"], ["Reflux overnight", "Reflux overnight at room temperature"]
+  ])("keeps the texts %j and %j apart", async (...texts) => {
+    await mount(async host => {
+      const objects: DocumentObject[] = [];
+      for (const text of texts) {
+        await loseFocus();
+        objects.push(await paste(host, text));
+        await clickEmptyPage(host);
+      }
+      expect(objects.map(object => object.type)).toEqual(["text", "text"]);
+      expectBothVisible(objects[0]!, objects[1]!);
+      expectBothVisible(objects[1]!, objects[0]!);
+    });
+  });
+
+  it("keeps a picture off a much smaller molecule", async () => {
+    await mount(async host => {
+      await loseFocus();
+      const small = await paste(host, "CCO");
+      await clickEmptyPage(host);
+      await loseFocus();
+      expectBothVisible(small, await pastePicture(host, 256, 128));
+    });
+  });
+
+  it("keeps four pictures in view at 400% zoom while there is room beside the first", async () => {
+    const view = { width: 1400, height: 900 };
+    await mount(async host => {
+      const shown = { x: MIDDLE.x - 175, y: MIDDLE.y - 112.5, width: 350, height: 225 };
+      const pictures: DocumentObject[] = [];
+      for (let count = 0; count < 4; count += 1) {
+        await loseFocus();
+        pictures.push(await pastePicture(host, 144, 72));
+      }
+      expect(centre(pictures[0]!)).toEqual(MIDDLE);
+      for (const picture of pictures) expect(areaIn(picture, shown)).toBeGreaterThanOrEqual(144 * 72 / 2);
+      expectAllVisible(pictures);
+    }, "linux", MIDDLE, 400, view);
+  });
+
+  it("keeps the part of a picture that is on the page visible in a view centered on the page corner", async () => {
+    const restorePrompt = setNativePromptProvider(async () => "keep");
+    try {
+      await mount(async host => {
+        await loseFocus();
+        const first = await pastePicture(host, 144, 72);
+        expect(centre(first)).toEqual({ x: 0, y: 0 });
+        await loseFocus();
+        const second = await pastePicture(host, 144, 72);
+        expect(areaIn(second, { x: 0, y: 0, width: 72, height: 36 })).toBeLessThanOrEqual(72 * 36 / 2);
+      }, "linux", { x: 0, y: 0 });
+    } finally { restorePrompt(); }
+  });
+
+  it("checks every molecule of an RXN paste, and leaves its place on an empty page alone", async () => {
+    await mount(async host => {
+      const block = (smiles: string) => molecule(objectsOf(insertSmilesMolecule(
+        createPhase4Document("Block"), MIDDLE, depictSmiles2D(smiles), smiles))[0]!).structure;
+      const rxn = ["$RXN", "", "  ChemDraft", "", "  1  1", "$MOL", block("CCO"), "$MOL", block("CCN")].join("\n");
+      const type = "chemical/x-mdl-rxnfile";
+      await loseFocus();
+      await paste(host, rxn, type, 2);
+      objectsOf(host.document()).forEach((object, index) => {
+        expect(centre(object).x).toBeCloseTo(MIDDLE.x + 180 * index, 6);
+        expect(centre(object).y).toBeCloseTo(MIDDLE.y, 6);
+      });
+      await host.command("edit.undo");
+
+      // Only the first of the two, which is not the selected one, would land on this molecule.
+      await loseFocus();
+      await paste(host, "CCO");
+      await clickEmptyPage(host);
+      await loseFocus();
+      await paste(host, rxn, type, 2);
+      expect(objectsOf(host.document())).toHaveLength(3);
+      expectAllVisible(objectsOf(host.document()));
     });
   });
 
@@ -247,5 +407,83 @@ describe("a paste ChemDraft places itself", () => {
         }
       });
     } finally { restorePrompt(); }
+  });
+});
+
+describe("two pastes of one SMILES in flight", () => {
+  const POINTER = { x: 300, y: 300 };
+  const CLICKS = ["no click", "a click between the pastes", "a click between the two landings"] as const;
+  it.each([true, false].flatMap(pointer => CLICKS.flatMap(click => [[0, 1], [1, 0]].map(order => ({ pointer, click, order })))))(
+    "never puts both on one spot (known pointer: $pointer, $click, drawn in the order $order)", async ({ pointer, click, order }) => {
+      await mount(async host => {
+        type Drawn = Awaited<ReturnType<typeof depictionClient.depictSmilesOffThread>>;
+        const drawings: ReturnType<typeof deferred<Drawn>>[] = [];
+        vi.mocked(depictionClient.depictSmilesOffThread).mockImplementation(() => {
+          const drawing = deferred<Drawn>();
+          drawings.push(drawing);
+          return drawing.promise;
+        });
+        const settle = async (check: () => void) => vi.waitFor(async () => {
+          await act(async () => { await Promise.resolve(); });
+          check();
+        }, { timeout: 10_000 });
+        // The mouse rests on the page, or its place is forgotten with the focus.
+        const rest = async () => pointer
+          ? host.pointer(host.page(), "pointermove", POINTER, 1, { buttons: 0 }) : loseFocus();
+        const clickThere = async () => { await clickEmptyPage(host, pointer ? POINTER : EMPTY_SPOT); await rest(); };
+
+        await rest();
+        await sendPaste("CCO");
+        await settle(() => expect(drawings).toHaveLength(1));
+        if (click === "a click between the pastes") await clickThere();
+        await sendPaste("CCO");
+        await settle(() => expect(drawings).toHaveLength(2));
+        expect(objectsOf(host.document())).toHaveLength(0);
+
+        drawings[order[0]!]!.resolve({ depiction: depictSmiles2D("CCO"), stereoCount: 0 });
+        await settle(() => expect(objectsOf(host.document()), host.status()).toHaveLength(1));
+        if (click === "a click between the two landings") await clickThere();
+        drawings[order[1]!]!.resolve({ depiction: depictSmiles2D("CCO"), stereoCount: 0 });
+        // Nothing changes the document while the second is drawn, so it lands too.
+        await settle(() => expect(objectsOf(host.document()), host.status()).toHaveLength(2));
+
+        const [first, second] = objectsOf(host.document()) as [DocumentObject, DocumentObject];
+        expectBothVisible(first, second);
+        await host.command("edit.undo");
+        expect(objectsOf(host.document())).toEqual([first]);
+        await host.command("edit.undo");
+        expect(objectsOf(host.document())).toEqual([]);
+        expect(host.canUndo()).toBe(false);
+      });
+    });
+
+  it("keeps both apart, or refuses the second, when both are drawn at the same moment", async () => {
+    await mount(async host => {
+      // Both drawings arrive in one turn, so the first may land during the checks of the second.
+      const drawing = deferred<void>();
+      vi.mocked(depictionClient.depictSmilesOffThread).mockImplementation(async smiles => {
+        await drawing.promise;
+        return { depiction: depictSmiles2D(smiles), stereoCount: 0 };
+      });
+      await loseFocus();
+      await sendPaste("CCO");
+      await sendPaste("CCO");
+      await vi.waitFor(async () => {
+        await act(async () => { await Promise.resolve(); });
+        expect(depictionClient.depictSmilesOffThread).toHaveBeenCalledTimes(2);
+      });
+      drawing.resolve();
+      await vi.waitFor(async () => {
+        await act(async () => { await Promise.resolve(); });
+        expect(objectsOf(host.document()).length === 2 || /paste again/.test(host.status()), host.status()).toBe(true);
+      }, { timeout: 10_000 });
+      const objects = objectsOf(host.document());
+      expectAllVisible(objects);
+      for (let count = objects.length; count > 0; count -= 1) {
+        await host.command("edit.undo");
+        expect(objectsOf(host.document())).toEqual(objects.slice(0, count - 1));
+      }
+      expect(host.canUndo()).toBe(false);
+    });
   });
 });

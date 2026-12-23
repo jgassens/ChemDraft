@@ -2240,8 +2240,10 @@ describe("ChemDraft desktop shell", () => {
     }
 
     const cutState = initialSelectionClipboardPasteState(payload, "cut");
-    const firstPaste = nextSelectionClipboardPastePlacement(payload, cutState, document.pages[0]);
-    const secondPaste = nextSelectionClipboardPastePlacement(payload, firstPaste.state, document.pages[0]);
+    // The cut took the original off the page.
+    const page = { ...document.pages[0], objects: [] };
+    const firstPaste = nextSelectionClipboardPastePlacement(payload, cutState, page);
+    const secondPaste = nextSelectionClipboardPastePlacement(payload, firstPaste.state, page);
 
     expect(firstPaste.point).toMatchObject({
       x: payload.bounds.centerX,
@@ -2292,8 +2294,8 @@ describe("ChemDraft desktop shell", () => {
     }
     const page = { ...document.pages[0], objects: [] as DocumentObject[] };
     const centre = { x: payload.bounds.centerX, y: payload.bounds.centerY };
-    const place = (objects: DocumentObject[]) =>
-      nextSelectionClipboardPastePlacement(payload, undefined, { ...page, objects }, undefined, 0).point;
+    const place = (objects: DocumentObject[], view?: { x: number; y: number; width: number; height: number }) =>
+      nextSelectionClipboardPastePlacement(payload, undefined, { ...page, objects }, undefined, 0, { view }).point;
     const copyAt = (point: { x: number; y: number }, index: number): DocumentObject => {
       const dx = point.x - centre.x;
       const dy = point.y - centre.y;
@@ -2310,13 +2312,44 @@ describe("ChemDraft desktop shell", () => {
       const point = place(spots.slice(0, taken).map(copyAt));
       expect(spots.slice(taken)).toContainEqual(point);
     }
-    // Every spot crowded, none exactly covered: the last one tried.
+    // Every spot crowded, none exactly covered: the first one tried, the usual spot.
     const beside = spots.map((spot, index) => copyAt({ x: spot.x + 8, y: spot.y }, index));
-    expect(place(beside)).toEqual(spots.at(-1));
-    // The last one is exactly on a molecule: the last that is not.
-    expect(place([...beside, copyAt(spots.at(-1)!, 99)])).toEqual(spots.at(-2));
+    expect(place(beside)).toEqual(centre);
+    // The usual spot is exactly on a molecule: the next one tried.
+    expect(place([...beside, copyAt(centre, 99)])).toEqual(spots[1]);
     // Exactly covered everywhere: the paste still lands, where it does today.
     expect(place(spots.map(copyAt))).toEqual(centre);
+
+    // A view that shows only the first spots. A clear spot in it comes before an earlier clear one out of it.
+    const around = (point: { x: number; y: number }, reach: number) =>
+      ({ x: point.x - reach, y: point.y - reach, width: 2 * reach, height: 2 * reach });
+    expect(place([copyAt(centre, 0)], around(spots.at(-1)!, 20))).toEqual(spots.at(-1));
+    // A crowded spot in view comes before a clear one out of it, and a clear one out of it before a crowded one there.
+    const crowdedStep = [copyAt(centre, 0), copyAt({ x: spots[1]!.x + 8, y: spots[1]!.y }, 1)];
+    expect(place(crowdedStep, around(spots[1]!, 20))).toEqual(spots[1]);
+    expect(crowdedStep.map((_, index) => spots[index])).not.toContainEqual(place(crowdedStep, around({ x: 20, y: 20 }, 10)));
+    // The usual spot is taken when it is clear, also out of view.
+    expect(place([copyAt(spots[5]!, 0)], around({ x: 20, y: 20 }, 10))).toEqual(centre);
+  });
+
+  it("leaves a small molecule inside a large frame and a copied step where they are", () => {
+    const document = insertNativeSingleBondMolecule(createPhase4Document("Framed Paste"), { x: 400, y: 500 });
+    const payload = createSelectionClipboardPayload(document);
+    const framed = insertNativeArtGraphicObject(createPhase4Document("Frame"), { x: 400, y: 500 }, "tool.art.rect");
+    const rect = framed.pages[0].objects[0];
+    if (!payload || !rect) {
+      throw new Error("Expected a molecule and a frame.");
+    }
+    const { centerX, centerY } = payload.bounds;
+    const frame = { ...rect, x: centerX - 150, y: centerY - 150, width: 300, height: 300 } as DocumentObject;
+    const page = { ...framed.pages[0], objects: [frame] };
+    expect(nextSelectionClipboardPastePlacement(payload, undefined, page, undefined, 0).point).toEqual({ x: centerX, y: centerY });
+
+    // A copy of the frame itself covers most of it one step on, and still takes that step.
+    const bounds = { ...payload.bounds, x: frame.x, y: frame.y, width: 300, height: 300, centerX, centerY };
+    const copy = { ...payload, objects: [frame], bounds };
+    expect(nextSelectionClipboardPastePlacement(copy, initialSelectionClipboardPasteState(copy, "copy"), page).point)
+      .toEqual({ x: centerX + 24, y: centerY + 24 });
   });
 
   it("puts a cut selection back in its place even when something lies there now", () => {
@@ -2325,9 +2358,13 @@ describe("ChemDraft desktop shell", () => {
     if (!payload) {
       throw new Error("Expected a selected molecule.");
     }
-    const paste = nextSelectionClipboardPastePlacement(
-      payload, initialSelectionClipboardPasteState(payload, "cut"), document.pages[0]);
-    expect(paste.point).toEqual({ x: payload.bounds.centerX, y: payload.bounds.centerY });
+    const place = (page: ChemDraftDocument["pages"][number]) => nextSelectionClipboardPastePlacement(
+      payload, initialSelectionClipboardPasteState(payload, "cut"), page).point;
+    const { centerX, centerY } = payload.bounds;
+    const beside = insertNativeSingleBondMolecule(createPhase4Document("Beside"), { x: 408, y: 500 });
+    expect(place(beside.pages[0])).toEqual({ x: centerX, y: centerY });
+    // With the original still there (Undo after the cut) the paste would hide on it, so it steps aside.
+    expect(place(document.pages[0])).toEqual({ x: centerX + 24, y: centerY + 24 });
   });
 
   it("only exposes undo and redo shortcuts when document history can move", () => {
