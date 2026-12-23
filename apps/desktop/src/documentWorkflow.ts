@@ -29,6 +29,7 @@ export {
   impliedRadicalCacheNotRefreshedWarnings, rederiveImpliedRadicalChemistryOf, refreshNativeSingleBondGraph,
   withImpliedRadicalChemistryRederived, type ImpliedRadicalCacheDecline, type ImpliedRadicalRefreshTarget
 } from "@chemdraft/document-workflow-core";
+import { clearStoredCtabReference } from "@chemdraft/plugin-host";
 import { bracketVisualBounds, normalizeTextLineBreaks, textObjectWithNormalizedLineBreaks } from "@chemdraft/layout-engine";
 import { repeatUnits, repeatUnitExportWarnings, repeatUnitMolfileGroups } from "@chemdraft/export-engine";
 import { nativeMoleculeLayoutQuality } from "./depiction2d/layoutQuality";
@@ -19102,7 +19103,103 @@ function flipNativeMoleculeObjectAroundPointPatches(
     { flipAxis: axis }
   );
 
-  return [{ op: "updateObject", objectId, changes: flipped }, ...markPatches];
+  return [{ op: "updateObject", objectId, changes: withoutReversedStereoRecords(flipped) }, ...markPatches];
+}
+
+const isStoredRS = (value: unknown): boolean => typeof value === "string" && /^\s*\(?[RS]\)?\s*$/i.test(value);
+
+/**
+ * `flipped` without what was stored about the form it no longer draws. A flip draws the mirror image,
+ * so it reverses every center drawn with a wedge or hash, and the R or S stored for that center goes.
+ * It is removed, never swapped: a CDXML r or s, which a mirror image keeps, was stored as R or S too.
+ * E and Z stay, and so does the R or S of a center drawn without a wedge or hash: nothing drawn there
+ * was reversed. Stored text that spells the old form is renewed the way every graph edit renews it.
+ */
+function withoutReversedStereoRecords(flipped: MoleculeObject): MoleculeObject {
+  // The narrow end of a wedge or hash is the center it describes.
+  const wedged = new Set(flipped.bonds.flatMap((bond) =>
+    bond.display?.bondStyle === "wedge" || bond.display?.bondStyle === "hashed" ? [bond.fromAtomId] : []));
+  if (wedged.size === 0) return flipped;
+  // The middle atom of an allene is described by a wedge at one of its ends.
+  const reversed = new Set(wedged);
+  const doubles = flipped.bonds.filter((bond) => bond.order === "double");
+  for (const { fromAtomId, toAtomId } of doubles) {
+    for (const [end, middle] of [[fromAtomId, toAtomId], [toAtomId, fromAtomId]] as const) {
+      if (wedged.has(end) && doubles.filter((bond) => bond.fromAtomId === middle || bond.toAtomId === middle).length > 1) reversed.add(middle);
+    }
+  }
+
+  const next = { ...flipped };
+  if (flipped.chemistry) {
+    // Import writes "<atom id>:R". Validate writes "atom 3 (R)", read from the wedges drawn before the flip.
+    next.chemistry = { ...flipped.chemistry, stereochemistry: flipped.chemistry.stereochemistry.filter((label) => {
+      const split = label.lastIndexOf(":");
+      return split < 0 ? !/^atom \d+ \([RS]\)$/i.test(label)
+        : !(reversed.has(label.slice(0, split)) && isStoredRS(label.slice(split + 1)));
+    }) };
+  }
+  if (flipped.compatibility) {
+    const unknown = { ...flipped.compatibility.unknown };
+    for (const key of ["cdxmlAtomStereochemistryByAtomId", "atomStereochemistryByAtomId", "stereochemistryByAtomId"]) {
+      const record = unknown[key];
+      if (!record || typeof record !== "object") continue;
+      const kept = Object.entries(record).filter(([atomId, value]) => !(reversed.has(atomId) &&
+        isStoredRS(value && typeof value === "object" && "assignment" in value ? value.assignment : value)));
+      if (kept.length > 0) unknown[key] = Object.fromEntries(kept);
+      else delete unknown[key];
+    }
+    if (Array.isArray(unknown.cdxmlAbbreviations)) {
+      unknown.cdxmlAbbreviations = withoutReversedAbbreviationStereo(unknown.cdxmlAbbreviations, reversed);
+    }
+    next.compatibility = { ...flipped.compatibility, unknown };
+  }
+
+  // Text of a relative or racemic group stays: only that text says the drawing is one of a set.
+  const spellsOldForm = (text: unknown, isSmiles: boolean) => typeof text === "string" && text !== "" &&
+    (!isSmiles || text.includes("@")) && !/MDLV30\/STE(?:REL|RAC)|\|(?:[^|]*,)?[&o]\d+:\d/.test(text);
+  const oldStructure = spellsOldForm(flipped.structure, flipped.structureFormat === "smiles");
+  const oldSmilesCopy = spellsOldForm(flipped.compatibility?.unknown.smiles, true);
+  if (!oldStructure && !oldSmilesCopy) return next;
+  const { structure, structureFormat } = refreshNativeSingleBondGraph(flipped, flipped.atoms, flipped.bonds);
+  if (oldStructure) {
+    Object.assign(next, { structure, structureFormat });
+    next.compatibility = clearStoredCtabReference(next.compatibility);
+  }
+  if (oldSmilesCopy && next.compatibility) {
+    next.compatibility = { ...next.compatibility, unknown: { ...next.compatibility.unknown, smiles: structure } };
+  }
+  return next;
+}
+
+interface StoredCdxmlNode { name: string; attrs: Record<string, string | undefined>; kids: StoredCdxmlNode[] }
+
+/**
+ * An imported group keeps its source nodes, and CDXML export writes them back, so the R or S they
+ * state for a reversed atom goes too: the AS attribute and the "stereo" or "cip" tag that spells it.
+ */
+function withoutReversedAbbreviationStereo(records: readonly unknown[], reversed: ReadonlySet<string>): unknown[] {
+  type StoredRecord = { atomIds: string[]; expanded?: boolean; source: StoredCdxmlNode; nativeState?: { stereo?: unknown } };
+  const readable = (record: unknown): record is StoredRecord => {
+    const value = record as Partial<StoredRecord> | null;
+    return Array.isArray(value?.atomIds) && !!value.source?.attrs && Array.isArray(value.source.kids);
+  };
+  const isReversed = (record: StoredRecord) => record.atomIds.some((id) => reversed.has(id));
+  // Every atom inside a group has a record of its own, which names the source node it came from.
+  // A node no other atom's record names belongs to the reversed center.
+  const atomRecords = records.filter(readable).filter((record) => !record.expanded);
+  const keptNodeIds = new Set(atomRecords.filter((record) => !isReversed(record)).map((record) => record.source.attrs.id));
+  for (const id of [undefined, ...atomRecords.filter(isReversed).map((record) => record.source.attrs.id)]) keptNodeIds.delete(id);
+  const strip = (node: StoredCdxmlNode): StoredCdxmlNode => {
+    if (node.name !== "n" || keptNodeIds.has(node.attrs.id)) return { ...node, kids: node.kids.map(strip) };
+    const { AS, ...attrs } = node.attrs;
+    return { ...node, attrs: AS === undefined || isStoredRS(AS) ? attrs : node.attrs,
+      kids: node.kids.filter((kid) => kid.name !== "objecttag" ||
+        !["stereo", "cip"].includes((kid.attrs.Name ?? "").trim().toLowerCase())).map(strip) };
+  };
+  return records.map((record) => !readable(record) || !isReversed(record) ? record : {
+    ...record, source: strip(record.source),
+    ...(record.nativeState ? { nativeState: { ...record.nativeState, stereo: [] } } : {})
+  });
 }
 
 
