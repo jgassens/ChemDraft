@@ -774,6 +774,7 @@ import {
   type CarriedElectronMarkPlacement,
   uncarriedMarksRefusal,
   findForeignNativeMoleculeBondTarget,
+  foreignNativeAtomAtPlannedBondEnd,
   openNativeDocument,
   openedDocumentRenumberedObjectIds,
   openedDocumentWarnings,
@@ -19207,24 +19208,22 @@ export function MainWindow({
     }
 
     const page = sourceDocument.pages[0];
+    const plan = { forceCustomLength: drag.freeformUnlocked, placementAltKey: drag.altKey };
     // Hovering another molecule's atom snaps the rubber band onto it — the drop will merge
-    // the two objects and bond across them, so the preview should already point there.
-    const foreignTarget = findForeignNativeMoleculeBondTarget(page, molecule.id, point);
-    const preview = previewNativeMoleculeFreeformBondGrowth(
-      molecule,
-      drag.atomId,
-      foreignTarget?.atomPoint ?? point,
-      page.width,
-      page.height,
-      {
-        forceCustomLength: drag.freeformUnlocked || foreignTarget !== undefined,
-        placementAltKey: foreignTarget ? undefined : drag.altKey
-      }
+    // the two objects and bond across them, so the preview should already point there. So does
+    // a bond that would end on such an atom before the pointer reaches it.
+    const hovered = findForeignNativeMoleculeBondTarget(page, molecule.id, point);
+    const foreignTarget = hovered ?? foreignNativeAtomAtPlannedBondEnd(page, molecule, drag.atomId, point, plan);
+    const previewTo = (target: typeof foreignTarget) => previewNativeMoleculeFreeformBondGrowth(
+      molecule, drag.atomId, target?.atomPoint ?? point, page.width, page.height,
+      target ? { forceCustomLength: true } : plan
     );
-    drag.connectsForeignAtom = foreignTarget !== undefined;
+    const preview = previewTo(foreignTarget);
+    drag.connectsForeignAtom = hovered !== undefined;
     // The bond the release edits, resolved here once: the release plans again only if the document changed.
     drag.existingBond = preview?.existingBond;
-    if (preview?.customLength) drag.freeformUnlocked = true;
+    // A bond that joins an atom the pointer has not reached yet is no custom length the user asked for.
+    if ((foreignTarget === hovered ? preview : previewTo(undefined))?.customLength) drag.freeformUnlocked = true;
     const bond = preview ? {
       objectId: molecule.id,
       atomId: preview.atomId,

@@ -10,12 +10,16 @@ import {
   getSelectedMolecule,
   insertSmilesMolecule,
   nativeChainOverlapRefusal,
+  nativeAtomSproutHotkeyTarget,
+  nativeCarbonylHotkeyAtAtomTarget,
   nativeFreeformSingleBondToolAtPoint,
   nativeSingleBondHotkeyAtAtomTarget,
   normalizeCommittedDocument,
+  previewNativeMoleculeBondGrowth,
   previewNativeMoleculeFreeformBondGrowth
 } from "./documentWorkflow";
 import { NativeFreeformBondPreview } from "./documentWindow/canvas/nativeBondPreviews";
+import { nativeFragmentSproutTarget } from "./sproutHotkeys";
 
 const polar = (origin: { x: number; y: number }, degrees: number, length: number) => ({
   x: origin.x + Math.cos(degrees * Math.PI / 180) * length,
@@ -33,6 +37,14 @@ function drawing(smiles: string, points: Array<{ x: number; y: number }>) {
   const molecule = getSelectedMolecule(document)!;
   return { document, molecule, page: document.pages[0]!, atoms: molecule.atoms, bondLength: nativeDrawingStyleFromObjectStyle(molecule.style).bondLengthPx };
 }
+
+/** Six carbons bent as a ring with the bond between the last and the first missing. */
+const openRing = (turn: number, center = { x: 300, y: 300 }) =>
+  drawing("CCCCCC", Array.from({ length: 6 }, (_, index) => polar(center, turn + index * 60, 22)));
+
+/** The two closest atoms of `atoms`, in bond lengths; atoms `apart` or more places from each other in the list count. */
+const closest = (atoms: ReadonlyArray<{ x: number; y: number }>, apart = 1) => Math.min(...atoms.flatMap((atom, index) =>
+  atoms.slice(index + apart).map(other => Math.hypot(atom.x - other.x, atom.y - other.y)))) / 22;
 
 const growth = (d: ReturnType<typeof drawing>, from: number, point: { x: number; y: number }, options = {}) =>
   previewNativeMoleculeFreeformBondGrowth(d.molecule, d.atoms[from]!.id, point, d.page.width, d.page.height,
@@ -196,6 +208,93 @@ describe("the chain tool near existing bonds and atoms", () => {
     expect(along.reasons).toEqual([nativeChainOverlapRefusal]);
   });
 
+  it("refuses a click that would put its atom on one the source is not bonded to", () => {
+    // The click's segment leaves at -30 degrees, onto the other end of the open ring.
+    const d = openRing(90);
+    const { result, reasons } = anchored(d, undefined);
+    expect(result).toBe(d.document);
+    expect(reasons).toEqual([nativeChainOverlapRefusal]);
+    expect(anchored(openRing(30), undefined).added).toHaveLength(1);
+  });
+
+  describe("a flexible chain whose path comes back on itself", () => {
+    const L = 22;
+    type Points = Array<{ x: number; y: number }>;
+    /** The chain off an atom (its own bond goes to `end`) and the one begun on empty page; the drag shows what it leaves. */
+    const draw = (path: Points, end = polar(path[0]!, 180, L)) => [true, false].map(onAtom => {
+      const d = drawing("CC", [path[0]!, onAtom ? end : { x: 700, y: 500 }]);
+      const [shown, left] = [true, false].map(preview => {
+        const options = { pathPoints: path, placementAltKey: false, preview };
+        const result = onAtom ? anchored(d, path.at(-1), options)
+          : { result: applyNativeChainTool(d.document, path[0]!, path.at(-1), undefined, options), reasons: [] };
+        const molecule = result.result === d.document ? undefined : getSelectedMolecule(result.result)!;
+        return { reasons: result.reasons, chain: (molecule?.atoms ?? []).slice(onAtom ? 2 : 0).map(({ x, y }) => ({ x, y })) };
+      });
+      expect(shown).toEqual(left);
+      return { reasons: left!.reasons, chain: onAtom ? [path[0]!, ...left!.chain] : left!.chain };
+    });
+    const line = (from: number, to: number): Points => Array.from({ length: Math.abs(to - from) + 1 }, (_, index) =>
+      ({ x: 300 + from + Math.sign(to - from) * index, y: 300 }));
+
+    it("goes on from the atom it came back to", () => {
+      // The third atom would lie 0.07 px from the first.
+      for (const { reasons, chain } of draw([origin, { x: 338, y: 300 }, { x: 328, y: 283 }])) {
+        expect(reasons).toEqual([]);
+        expect(chain).toHaveLength(2);
+        expect(chain[1]).toMatchObject({ x: expect.closeTo(300 + step, 6), y: expect.closeTo(289, 6) });
+      }
+    });
+
+    it("loses only its end when the pointer backs up, and grows again when it goes on", () => {
+      const out = line(0, 6 * step);
+      for (const { chain } of draw(out)) expect(chain).toHaveLength(7);
+      for (const { reasons, chain } of draw([...out, ...line(6 * step, 4 * step)])) {
+        expect(reasons).toEqual([]);
+        expect(chain).toEqual(draw(line(0, 4 * step))[1]!.chain);
+      }
+      for (const { chain } of draw([...out, ...line(6 * step, 4 * step), ...line(4 * step, 9 * step)])) {
+        expect(chain).toHaveLength(10);
+        expect(closest(chain)).toBeCloseTo(1, 6);
+      }
+    });
+
+    it("stops one atom short of its start when it comes round in a loop", () => {
+      const round = Array.from({ length: 73 }, (_, index) => polar({ x: 300, y: 360 }, -90 + index * 5, 60));
+      let stopped = 0;
+      for (let radius = 40; radius <= 80; radius += 1) {
+        const loop = round.map(point => ({ x: 300 + (point.x - 300) * radius / 60, y: 300 + (point.y - 300) * radius / 60 }));
+        // The bond the chain grows off points away from the loop.
+        for (const { chain } of draw(loop, polar(loop[0]!, -90, L))) {
+          expect(chain.length, `${radius}`).toBeGreaterThan(2 * Math.PI * radius / step - 3);
+          expect(closest(chain, 2), `${radius}`).toBeGreaterThan(0.2);
+          if (closest([chain[0]!, chain.at(-1)!]) < 1.2) stopped += 1;
+        }
+      }
+      expect(stopped).toBeGreaterThan(0);
+    });
+
+    it("sweep: no two atoms of it lie within 20% of a bond length of each other, on any path", () => {
+      let seed = 7, shorter = 0;
+      const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+      for (let trial = 0; trial < 400; trial += 1) {
+        const path: Points = [{ x: 400, y: 400 }];
+        let heading = random() * 360, length = 0;
+        for (let leg = 0; leg < 12; leg += 1) {
+          heading += (random() - 0.5) * 360;
+          const reach = 10 + random() * 40;
+          for (let at = 2; at <= reach; at += 2) path.push(polar(path.at(-1)!, heading, 2));
+          length += Math.floor(reach / 2) * 2;
+        }
+        const [, { chain }] = draw(path) as [unknown, { chain: Points }];
+        if (chain.length < Math.round(length / step) + 1) shorter += 1;
+        if (chain.length === 0) continue;
+        expect(closest(chain, 2), `trial ${trial}`).toBeGreaterThan(0.2);
+        for (let index = 1; index < chain.length; index += 1) expect(closest(chain.slice(index - 1, index + 1))).toBeCloseTo(1, 6);
+      }
+      expect(shorter).toBeGreaterThan(50);
+    });
+  });
+
   it("sweep: no chain puts an atom within 20% of an atom of its molecule, and none is drawn shorter", () => {
     let drawn = 0, refused = 0;
     const wrong: string[] = [];
@@ -240,6 +339,42 @@ describe("other growth near existing atoms (guards)", () => {
     expect(after.atoms).toEqual(molecule.atoms);
     expect(after.bonds).toHaveLength(molecule.bonds.length + 1);
     expect(after.structure).toBe("C1CC1");
+  });
+
+  const atomTarget = (d: ReturnType<typeof drawing>, from: number) =>
+    ({ objectId: d.molecule.id, kind: "atom" as const, atomId: d.atoms[from]!.id, distanceToPointer: 0 });
+
+  it("the carbonyl key puts its oxygen in the open where the growth arrow closes a ring", () => {
+    const d = openRing(30);
+    const arrow = previewNativeMoleculeBondGrowth(d.molecule, polar(d.atoms[0]!, -90, 3), d.page.width, d.page.height)!;
+    expect(arrow.targetAtomId).toBe(d.atoms[5]!.id);
+    const after = getSelectedMolecule(nativeCarbonylHotkeyAtAtomTarget(d.document, atomTarget(d, 0), arrow).document)!;
+    expect(after.atoms).toHaveLength(7);
+    expect(after.atoms[6]!.element).toBe("O");
+    expect(after.bonds.at(-1)).toMatchObject({ fromAtomId: d.atoms[0]!.id, toAtomId: after.atoms[6]!.id, order: "double" });
+    expect(closest(after.atoms)).toBeGreaterThan(0.99);
+  });
+
+  it("the alkyne key draws nothing where its second carbon would lie on an atom", () => {
+    const source = { x: 300, y: 300 };
+    const alkyne = (far: { x: number; y: number }) => {
+      const d = drawing("CCC", [source, polar(source, 0, 22), far]);
+      return { d, result: nativeFragmentSproutTarget(d.document, atomTarget(d, 0), "alkyne") };
+    };
+    expect(getSelectedMolecule(alkyne(polar(source, 30, 44)).result.document)!.atoms).toHaveLength(5);
+    const { d, result } = alkyne(polar(source, -120, 44));
+    expect(result).toEqual({ document: d.document, refusal: "sprout-no-free-direction" });
+  });
+
+  it("the cyclic-bond key draws nothing where the page edge cuts its bond back onto the atom", () => {
+    const at = (x: number) => {
+      const source = { x, y: 300 }, neighbor = polar(source, -60, 22);
+      const d = drawing("CCC", [source, neighbor, polar(neighbor, -120, 22)]);
+      return { d, result: nativeAtomSproutHotkeyTarget(d.document, atomTarget(d, 0), "cyclic") };
+    };
+    expect(getSelectedMolecule(at(40).result.document)!.atoms[3]).toMatchObject({ x: expect.closeTo(18, 6), y: expect.closeTo(300, 6) });
+    const { d, result } = at(2);
+    expect(result).toEqual({ document: d.document, refusal: "sprout-no-free-direction" });
   });
 
   it("keeps click growth and the single-bond hotkey from stacking on a neighbor", () => {

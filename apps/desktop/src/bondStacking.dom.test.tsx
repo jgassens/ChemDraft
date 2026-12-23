@@ -147,11 +147,15 @@ describe("bond-tool drags match bond clicks", () => {
     return { before, after, statusText, undoStatus, undoable, shown };
   }
 
-  /** What the canvas shows before the release: the atoms, and whether a bond drag marks a new atom. */
+  /** What the canvas shows before the release: the atoms, whether a bond drag marks a new atom, and where its line ends. */
   function shownResult() {
+    const [molecule] = molecules(current());
+    const line = container.querySelector(".native-bond-freeform-line");
     return {
-      atoms: molecules(current())[0]!.atoms.map(({ x, y }) => ({ x, y })),
-      marksNewAtom: container.querySelector(".native-freeform-endpoint") !== null
+      atoms: molecule!.atoms.map(({ x, y }) => ({ x, y })),
+      marksNewAtom: container.querySelector(".native-freeform-endpoint") !== null,
+      marksTarget: container.querySelector(".native-freeform-target-atom") !== null,
+      bondEnd: line && { x: Number(line.getAttribute("x2")) + molecule!.x, y: Number(line.getAttribute("y2")) + molecule!.y }
     };
   }
 
@@ -443,6 +447,70 @@ describe("bond-tool drags match bond clicks", () => {
     });
   });
 
+  describe("a drag whose bond would end on an atom it is not bonded to", () => {
+    const L = 22;
+    const expectNear = (point: Point | null | undefined, at: Point, name?: string) =>
+      expect(Math.hypot(point!.x - at.x, point!.y - at.y), name).toBeLessThan(1e-6);
+    const openRing = (turn: number) => drawing("CCCCCC", Array.from({ length: 6 }, (_, index) => polar({ x: 300, y: 300 }, turn + index * 60, L)));
+
+    it.each([40, 60, 80])("closes a six-membered ring let go %s%% of the way, as letting go on the atom does", async percent => {
+      for (const [turn, from, altKey] of [[0, 0, false], [30, 5, false], [7, 0, false], [0, 5, true]] as const) {
+        const document = openRing(turn), atoms = molecules(document)[0]!.atoms, a = atoms[from]!, b = atoms[5 - from]!;
+        const on = await run("tool.bond", document, { from, to: b, altKey }, `ring-on-${percent}-${turn}-${from}`);
+        for (const error of [0, 3, -3, 5, -5]) {
+          const name = `turned ${turn} from ${from}, ${error} off, option ${altKey}`;
+          const aim = Math.atan2(b.y - a.y, b.x - a.x) * 180 / Math.PI + error;
+          const { before, after, shown, statusText, undoStatus, undoable } = await run("tool.bond", document,
+            { from, to: polar(a, aim, percent / 100 * L), altKey }, `ring-${percent}-${name}`);
+          expect(after, name).toHaveLength(1);
+          expect(after[0]!.atoms.map(({ x, y }) => ({ x, y })), name).toEqual(before[0]!.atoms.map(({ x, y }) => ({ x, y })));
+          expect(after[0]!.bonds, name).toHaveLength(6);
+          expect(after[0]!.chemistry?.formula, name).toBe("C6H12");
+          // `run` checks that the one undo entry restores the open chain.
+          expect(undoable, name).toBe(true);
+          expect(after, name).toEqual(on.after);
+          expect([statusText, undoStatus], name).toEqual([on.statusText, on.undoStatus]);
+          expect(shown!.marksTarget, name).toBe(true);
+          expectNear(shown!.bondEnd, b, name);
+        }
+      }
+    });
+
+    /** Ethane, and beside it a second molecule whose nearer atom is where a bond at 60 degrees would end, `miss` px off. */
+    const twoMolecules = (miss: number) => {
+      const first = drawing("CC", [{ x: 300, y: 300 }, { x: 278, y: 300 }]);
+      const end = polar({ x: 300, y: 300 }, 60, L);
+      const [other] = molecules(drawing("CO", [{ x: end.x + miss, y: end.y }, { x: end.x + miss + L, y: end.y }]));
+      return { end: other!.atoms[0]!, document: normalizeCommittedDocument(applyPatch(first, {
+        op: "addObject", pageId: first.pages[0]!.id, object: { ...other!, id: "mol_other" }
+      })) };
+    };
+
+    it.each([false, true])("joins an atom of another molecule there, as letting go on it does (Option held: %s)", async altKey => {
+      const { document, end } = twoMolecules(4);
+      const on = await run("tool.bond", document, { from: 0, to: end, altKey }, `join-on-${altKey}`);
+      const short = await run("tool.bond", document, { from: 0, to: polar({ x: 300, y: 300 }, 60, 0.5 * L), altKey }, `join-${altKey}`);
+      expect(on.after).toHaveLength(1);
+      expect(short.after).toEqual(on.after);
+      expect(short.after[0]!.chemistry?.formula).toBe("C3H8O");
+      expect([short.statusText, short.undoStatus]).toEqual([on.statusText, on.undoStatus]);
+      expect(short.undoable).toBe(true);
+      expectNear(short.shown!.bondEnd, end);
+    });
+
+    it("draws beside another molecule's atom beyond 20%, and a drag that passed one keeps the standard length", async () => {
+      const wide = twoMolecules(5);
+      const beside = await run("tool.bond", wide.document, { from: 0, to: polar({ x: 300, y: 300 }, 60, 0.5 * L) }, "beside-other");
+      expect(beside.after.map(molecule => molecule.atoms.length)).toEqual([3, 2]);
+      const { document } = twoMolecules(4);
+      const to = [polar({ x: 300, y: 300 }, 60, 0.5 * L), polar({ x: 300, y: 300 }, -60, 0.5 * L)];
+      const passed = await run("tool.bond", document, { from: 0, to }, "passed-other");
+      expect(passed.after.map(molecule => molecule.atoms.length)).toEqual([3, 2]);
+      expectNear(passed.after[0]!.atoms[2], polar({ x: 300, y: 300 }, -60, L));
+      expectNear(passed.shown!.bondEnd, passed.after[0]!.atoms[2]!);
+    });
+  });
+
   describe("the chain tool", () => {
     // The neighbor sits where a chain's first segment lands: 30 degrees to one side of a horizontal axis.
     const crowded = () => drawing("CC", [{ x: 300, y: 300 }, polar({ x: 300, y: 300 }, -30, 22)]);
@@ -467,6 +535,28 @@ describe("bond-tool drags match bond clicks", () => {
       expect(along.after[0]!.atoms[2]!.y).toBeCloseTo(311, 6);
       expect(along.after[0]!.bonds[0]!.order).toBe("single");
       expect(along.shown!.atoms).toEqual(along.after[0]!.atoms.map(({ x, y }) => ({ x, y })));
+    });
+
+    it("a flexible chain that comes back on itself goes on from the atom it came back to, off an atom and on empty page", async () => {
+      // The third new atom would lie on the first.
+      const path = [{ x: 319, y: 300 }, { x: 338, y: 300 }, { x: 328, y: 283 }];
+      const document = drawing("CC", [{ x: 300, y: 300 }, { x: 278, y: 300 }]);
+      const { after, shown, statusText, undoable } = await run("tool.chainFlexible", document, { from: 0, to: path }, "flexible-back");
+      expect(undoable).toBe(true);
+      expect(statusText).toBe("Inserted flexible carbon chain");
+      expect(after[0]!.atoms).toHaveLength(3);
+      expect(after[0]!.atoms[2]!.y).toBeCloseTo(289, 0);
+      expect(shown!.atoms).toEqual(after[0]!.atoms.map(({ x, y }) => ({ x, y })));
+
+      await mount("tool.chainFlexible", createPhase4Document("Empty page"), "flexible-empty");
+      const page = container.querySelector(".page")!;
+      await pointer("pointerdown", { x: 300, y: 300 }, page);
+      for (const point of path) await pointer("pointermove", point, page);
+      const preview = shownResult().atoms;
+      await pointer("pointerup", path.at(-1)!, page);
+      expect(molecules(current())[0]!.atoms).toHaveLength(2);
+      expect(preview).toEqual(molecules(current())[0]!.atoms.map(({ x, y }) => ({ x, y })));
+      expect(molecules(current())[0]!.chemistry?.formula).toBe("C2H6");
     });
 
     const step = 22 * Math.cos(Math.PI / 6);

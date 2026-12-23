@@ -786,6 +786,14 @@ export function planFreeformBondExtension(input: FreeformBondExtensionPlanningIn
     bondLength: input.bondLength,
     aimed
   });
+  const overlap = input.bondLength * atomOverlapFraction;
+  const unbondedLanding = (point: LayoutPoint) => nearestFreeformSnapTarget({
+    atoms: input.atoms,
+    bonds: input.bonds,
+    sourceAtom: source,
+    endPoint: point,
+    snapHitRadius: overlap
+  });
   const planTo = (target: MoleculeLayoutAtom, point: LayoutPoint, existingBond = false): BondExtensionPlan => ({
     sourceAtomId: source.id,
     terminalAtomId: source.id,
@@ -843,11 +851,26 @@ export function planFreeformBondExtension(input: FreeformBondExtensionPlanningIn
   // A bond already drawn where the drag goes is edited, not stacked on. Judged before the page edge can cut
   // the drag back. A free angle (or no aim) is the user's own: it edits a bond only where it ends on its atom.
   const bonded = stop ? stop.neighbor : bondedLanding(plannedEndPoint, input.freeAngle);
-  if (bonded && !(snapTarget && distance(snapTarget, input.endPoint) < distance(bonded, input.endPoint))) {
+  const landed = unbondedLanding(plannedEndPoint);
+  if (bonded &&
+    !(snapTarget && distance(snapTarget, input.endPoint) < distance(bonded, input.endPoint)) &&
+    !(landed && !stop && distance(landed, plannedEndPoint) < distance(bonded, plannedEndPoint))) {
     return planTo(bonded, { x: bonded.x, y: bonded.y }, true);
   }
   if (snapTarget) {
     return planTo(snapTarget, clampPointToBounds(snapTarget, input.pageBounds));
+  }
+  // The straight-through aim off an sp end (`linearBondGrowthAimDegrees`) is a snap, not the user's aim.
+  // A free-angle aim that happens to equal it is still the user's: it is kept or the plan declines.
+  const linearAim = input.directionDegrees !== undefined && !input.freeAngle
+    ? linearBondGrowthAimDegrees(source.id, input.atoms, input.bonds)
+    : undefined;
+  const straightThrough = linearAim !== undefined &&
+    angularDistance(degreesToRadians(linearAim), degreesToRadians(input.directionDegrees!)) < 1e-6;
+  // A drag that would put its new atom on one the source is not bonded to connects to that atom, as letting
+  // go on it does. The straight-through snap does so only where the pointer goes toward the atom too.
+  if (landed && (!straightThrough || runsAlongBond(source, input.endPoint, landed))) {
+    return planTo(landed, clampPointToBounds(landed, input.pageBounds));
   }
   // Shorten aimed placement along its ray at the page edge, preserving the supplied angle.
   let newAtomPoint = input.directionDegrees !== undefined
@@ -858,21 +881,16 @@ export function planFreeformBondExtension(input: FreeformBondExtensionPlanningIn
   if (newAtomPoint && bondedLanding(newAtomPoint, input.directionDegrees !== undefined)) {
     return undefined;
   }
-  // The straight-through aim off an sp end (`linearBondGrowthAimDegrees`) is a snap, not the user's
-  // aim. Where the page edge cuts it short or it lands on another atom, it gives way to the best
-  // chain-angle direction on the pointer's side, as the bond hotkey does (`planBondExtension`).
-  // A free-angle aim that happens to equal it is still the user's: it is kept or the plan declines.
-  const linearAim = input.directionDegrees !== undefined && !input.freeAngle
-    ? linearBondGrowthAimDegrees(source.id, input.atoms, input.bonds)
-    : undefined;
+  // Where the page edge cuts the straight-through snap short or it lands on another atom, it gives way to
+  // the best chain-angle direction on the pointer's side, as the bond hotkey does (`planBondExtension`).
   if (
-    linearAim !== undefined &&
-    angularDistance(degreesToRadians(linearAim), degreesToRadians(input.directionDegrees!)) < 1e-6 &&
-    (!newAtomPoint || !usableGrowthEndpoint(input.atoms, source, newAtomPoint, Math.min(plannedLength, input.bondLength), false))
+    straightThrough &&
+    (landed || !newAtomPoint || !usableGrowthEndpoint(input.atoms, source, newAtomPoint, Math.min(plannedLength, input.bondLength), false))
   ) {
     newAtomPoint = angledFreeformFallbackPoint(input, source);
   }
-  if (!newAtomPoint) {
+  // Nor may the page edge push the new atom onto an unbonded atom, or a short drag leave it on the source.
+  if (!newAtomPoint || unbondedLanding(newAtomPoint) || distance(source, newAtomPoint) < overlap) {
     return undefined;
   }
   const direction = normalize({
