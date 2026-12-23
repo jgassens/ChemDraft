@@ -1,5 +1,5 @@
 import { applyPatches, chemicalBonds, nativeDrawingStyleFromObjectStyle, type ChemDraftDocument, type MoleculeObject } from "@chemdraft/chem-core";
-import { atomPairOverlaps, distance, evaluateLayoutContacts, reconcileRingDoubleBondSides, transformPointForObject } from "@chemdraft/layout-engine";
+import { atomPairOverlaps, distance, evaluateLayoutContacts, reconcileRingDoubleBondSides, reflectPointAcrossLine, transformPointForObject } from "@chemdraft/layout-engine";
 import { moleculeGeometryFromAtoms, stereoPerceptionMolfile, type PastedStructureDepiction } from "./molecule";
 import { phase4Timestamp } from "./shared";
 
@@ -30,6 +30,8 @@ export function cleanupSelectionAtomIds(molecule: MoleculeObject, selection: Cle
  * Isolated selected atoms are deliberately no-ops. Full selections use the caller's existing
  * whole-molecule path. Wedges are retained and any stereo change refuses the operation,
  * including changes at fixed centers with a moving ligand or across an alkene.
+ * The layout engine may answer with a mirror image, so the side of each part (and of each ring or
+ * group that hangs on one bond) is chosen by how little it moves the atoms from where they were drawn.
  * Engines are injected so the same pure operation is available to desktop and headless callers.
  */
 export function cleanUpMoleculeSelection2d(
@@ -59,64 +61,62 @@ export function cleanUpMoleculeSelection2d(
   // The unconstrained template is mirror-independent: fetch it once, only if a check needs it.
   let idealBoundary: Point[] | undefined;
   const ideal = () => (idealBoundary ??= screen(engines.relayout(source, { fixedAtomIndices: [] })));
-  const finish = (generated: readonly Point[], points: Point[]) =>
-    finishSelectionCleanup(molecule, movable, adjacency, edges, generated, points, source, engines, ideal);
   // A refusal that another image of the same layout might pass: geometry or stereo, never an
   // incomplete engine result or an unexpected failure.
   const retryable = (error: unknown) => error instanceof Error &&
     error.message.startsWith("Clean Up Selection") && error.message !== INCOMPLETE_LAYOUT;
 
-  // The layout exactly as the engine returned it comes first; if accepted, it is final.
-  const placedReturned = placeSelectedFragments(molecule, movable, adjacency, edges, returned);
-  let firstRefusal: unknown;
-  try {
-    return finish(returned, [...placedReturned]);
-  } catch (error) {
-    if (!retryable(error)) throw error;
-    firstRefusal = error;
-  }
+  // Two mirror forms in one object could trade places while the object as a whole still reads the same,
+  // so each separate molecule that has re-laid atoms must keep its own identity too.
+  const molecules = connectedSets(adjacency, () => true);
+  const moleculeMolfiles = (object: MoleculeObject) => molecules.length < 2 ? [] :
+    molecules.filter(atoms => atoms.some(i => movable.has(i))).map(atoms => {
+      const members = new Set(atoms);
+      return stereoPerceptionMolfile({ ...object, atoms: atoms.map(i => object.atoms[i]!),
+        bonds: object.bonds.filter((_, k) => members.has(edges[k]![0])) });
+    });
+  const drawnMolfiles = moleculeMolfiles(molecule);
+  const assertIdentity = (result: MoleculeObject) => {
+    // The native records, not the engine's rebuilt graph, are the chemistry source of truth.
+    engines.assertIdentity(source, stereoPerceptionMolfile(result));
+    moleculeMolfiles(result).forEach((after, k) => engines.assertIdentity(drawnMolfiles[k]!, after));
+  };
 
-  // The engine may return a connected component as the mirror image of the drawing; rotation
-  // and scale cannot undo that, so a re-laid ring can fold back over the fixed ring. Reflecting
-  // a component's generated coordinates is safe: every check runs again on the final coordinates.
-  const mirrored = returned.map(point => ({ x: -point.x, y: point.y }));
-  const placedMirrored = placeSelectedFragments(molecule, movable, adjacency, edges, mirrored);
-  const component = molecule.atoms.map(() => -1);
-  for (let seed = 0; seed < component.length; seed++) {
-    for (const stack = component[seed] === -1 ? [seed] : []; stack.length;) {
-      const atom = stack.pop()!;
-      if (component[atom] === -1) { component[atom] = seed; stack.push(...adjacency[atom]!); }
-    }
+  // The engine cannot tell a layout from its mirror image, nor a ring from the same ring turned over on the bond
+  // that holds it, but the user sees the picture jump to the other side. So each part may take either image, each
+  // group may turn over where it hangs, and the combination that moves the atoms least wins. Every check still runs.
+  const place = (generated: readonly Point[]): Layout =>
+    ({ generated, points: placeSelectedFragments(molecule, movable, adjacency, edges, generated) });
+  const own = place(returned), mirror = place(returned.map(({ x, y }) => ({ x: -x, y })));
+  // Parts that share a fixed atom were fitted to each other there, so they take their image together.
+  const parts = connectedSets(adjacency, (a, b) => movable.has(a) || movable.has(b)).filter(part => part.some(i => movable.has(i)));
+  // How far a re-laid atom lands from its drawn place. A benzene ring turned over in place is the same
+  // picture, so the drawn place of another re-laid atom of the same element counts too, for half a bond.
+  const halfBond = nativeDrawingStyleFromObjectStyle(molecule.style).bondLengthPx / 2;
+  const strayed = (i: number, point: Point) => Math.min(...[...movable].filter(j => molecule.atoms[j]!.element === molecule.atoms[i]!.element)
+    .map(j => distance(point, molecule.atoms[j]!) ** 2 + (i === j ? 0 : halfBond ** 2)));
+  // A part left exactly as the engine laid it counts half, so the engine's layout stays unless another is clearly nearer.
+  const movement = ({ points }: Layout) => parts.reduce((sum, part) => sum + (part.every(i => points[i] === own.points[i]) ? 0.5 : 1) *
+    part.reduce((squares, i) => squares + (movable.has(i) ? strayed(i, points[i]!) : 0), 0), 0);
+  const ranked = (layout: Layout) => ({ ...layout, moves: movement(layout) });
+  const changes = [...parts.map(part => (layout: Layout): Layout => ({ generated: replaced(layout.generated, part, i => mirror.generated[i]!),
+    points: replaced(layout.points, part, i => mirror.points[i]!) })), ...turnableGroups(adjacency, movable).map(turnOver)];
+  // Every change is tried on top of the nearest combinations so far. Keeping 14 leaves room for the two below.
+  let layouts = [ranked(own)];
+  for (const change of changes) {
+    layouts = layouts.flatMap(layout => [layout, ranked(change(layout))]).sort((a, b) => a.moves - b.moves).slice(0, 14);
   }
-  const ids = [...new Set([...movable].map(i => component[i]!))];
-  // Each component prefers the image whose fixed atoms fit the drawing better. One or two fixed
-  // atoms, or a straight line of them, fit both equally: then prefer the image whose re-laid atoms
-  // stay nearest the drawing. The fit only orders the candidates; none is excluded by it.
-  const preference = ids.map(id => {
-    const fixed = molecule.atoms.flatMap((_, i) => component[i] === id && !movable.has(i) ? [i] : []);
-    const gain = similarityFit(fixed, mirrored, molecule.atoms) - similarityFit(fixed, returned, molecule.atoms);
-    if (Math.abs(gain) > 1e-9) return { mirror: gain > 0, loss: Math.abs(gain) };
-    const members = [...movable].filter(i => component[i] === id);
-    return { mirror: displacement(members, placedMirrored, molecule.atoms) <
-      displacement(members, placedReturned, molecule.atoms), loss: 0 };
-  });
-  const disagreements = (mask: readonly boolean[]) => mask.filter((m, k) => m !== preference[k]!.mirror).length;
-  const loss = (mask: readonly boolean[]) =>
-    mask.reduce((sum, m, k) => sum + (m !== preference[k]!.mirror ? preference[k]!.loss : 0), 0);
-  // Up to four components: every combination (at most 15 more layouts). Beyond that, the
-  // preferred combination and those differing from it in one component. Never more than 16.
-  const masks = ids.length <= 4
-    ? Array.from({ length: 2 ** ids.length }, (_, bits) => ids.map((_, k) => (bits >> k & 1) === 1))
-    : [preference.map(p => p.mirror), ...ids.map((_, j) => preference.map((p, k) => p.mirror !== (k === j)))];
-  const candidates = masks.filter(mask => mask.some(Boolean))
-    .sort((a, b) => disagreements(a) - disagreements(b) || loss(a) - loss(b)).slice(0, 16);
-  for (const mask of candidates) {
-    const mirrorAtom = (i: number) => mask[ids.indexOf(component[i]!)] === true;
+  // At most 16 tries. The engine's own layout and its plain mirror image are always among them, last if not earlier,
+  // so nothing is refused that the engine's plain answer could have solved.
+  const sameAtoms = (a: Layout, b: Layout) => [...movable].every(i => a.points[i] === b.points[i]);
+  const tries = [...layouts, own, mirror].filter((layout, k, all) => all.findIndex(other => sameAtoms(other, layout)) === k);
+  let firstRefusal: unknown;
+  for (const { generated, points } of tries) {
     try {
-      return finish(returned.map((point, i) => mirrorAtom(i) ? mirrored[i]! : point),
-        placedReturned.map((point, i) => mirrorAtom(i) ? placedMirrored[i]! : point));
+      return finishSelectionCleanup(molecule, movable, adjacency, edges, generated, [...points], assertIdentity, ideal);
     } catch (error) {
       if (!retryable(error)) throw error;
+      firstRefusal ??= error;
     }
   }
   throw firstRefusal;
@@ -125,28 +125,48 @@ export function cleanUpMoleculeSelection2d(
 const INCOMPLETE_LAYOUT = "Clean Up Selection refused: the layout engine returned incomplete coordinates.";
 
 type Point = { x: number; y: number };
+/** The engine's coordinates, and the same fitted onto the drawing. */
+type Layout = { generated: readonly Point[]; points: readonly Point[] };
+/** Re-laid atoms that hang on the rest of the molecule at one joint, by the bonds from it to `roots`. */
+type Group = { joint: number; roots: readonly number[]; atoms: readonly number[] };
 
-/** Best rotation-and-scale agreement (0..1) of `from` onto `to` over `indices`, after centring. */
-function similarityFit(indices: readonly number[], from: readonly Point[], to: readonly Point[]): number {
-  if (indices.length < 2) return 0;
-  const centre = (coords: readonly Point[]) => ({
-    x: indices.reduce((sum, i) => sum + coords[i]!.x, 0) / indices.length,
-    y: indices.reduce((sum, i) => sum + coords[i]!.y, 0) / indices.length
-  });
-  const a = centre(from), b = centre(to);
-  let dot = 0, cross = 0, fromNorm = 0, toNorm = 0;
-  for (const i of indices) {
-    const ex = from[i]!.x - a.x, ey = from[i]!.y - a.y, dx = to[i]!.x - b.x, dy = to[i]!.y - b.y;
-    dot += ex * dx + ey * dy;
-    cross += ex * dy - ey * dx;
-    fromNorm += ex * ex + ey * ey;
-    toNorm += dx * dx + dy * dy;
+/** The atoms reachable from each other through the bonds that `joins` accepts. */
+function connectedSets(adjacency: readonly (readonly number[])[], joins: (a: number, b: number) => boolean): number[][] {
+  const remaining = new Set(adjacency.keys()), sets: number[][] = [];
+  for (const start of remaining) {
+    const members = [start];
+    remaining.delete(start);
+    for (const atom of members) for (const next of adjacency[atom]!) if (joins(atom, next) && remaining.delete(next)) members.push(next);
+    sets.push(members);
   }
-  return fromNorm > 1e-12 && toNorm > 1e-12 ? Math.hypot(dot, cross) / Math.sqrt(fromNorm * toNorm) : 0;
+  return sets;
 }
 
-function displacement(indices: readonly number[], points: readonly Point[], drawn: readonly Point[]): number {
-  return indices.reduce((sum, i) => sum + (points[i]!.x - drawn[i]!.x) ** 2 + (points[i]!.y - drawn[i]!.y) ** 2, 0);
+/** The groups that may turn over where they hang: by one bond from a fixed atom, by one bond into a ring, or at
+ * a spiro atom. A chain keeps the engine's zigzag. Largest first, so a group turns before the groups it carries. */
+function turnableGroups(adjacency: readonly (readonly number[])[], movable: ReadonlySet<number>): Group[] {
+  const around = (joint: number): Group[] => connectedSets(adjacency, (a, b) => a !== joint && b !== joint)
+    .map(atoms => ({ joint, atoms, roots: adjacency[joint]!.filter(i => atoms.includes(i)) }));
+  return [...adjacency.keys()].flatMap(around).filter(({ joint, roots, atoms }) => atoms.every(i => movable.has(i)) &&
+    (roots.length === 2 ? adjacency[joint]!.length === 4
+      : roots.length === 1 && (!movable.has(joint) || around(roots[0]!).some(group => group.roots.length > 1))))
+    .sort((a, b) => b.atoms.length - a.atoms.length);
+}
+
+/** A group mirrored on the line from its joint to the middle of its roots. The engine's coordinates, which the
+ * angle checks read, turn with the fitted ones. */
+const turnOver = ({ joint, roots, atoms }: Group) => (layout: Layout): Layout => {
+  const over = (points: readonly Point[]) => {
+    const end = { x: roots.reduce((sum, i) => sum + points[i]!.x, 0) / roots.length, y: roots.reduce((sum, i) => sum + points[i]!.y, 0) / roots.length };
+    return replaced(points, atoms, i => reflectPointAcrossLine(points[i]!, points[joint]!, end));
+  };
+  return { generated: over(layout.generated), points: over(layout.points) };
+};
+
+function replaced(points: readonly Point[], atoms: readonly number[], at: (atom: number) => Point): Point[] {
+  const next = [...points];
+  for (const i of atoms) next[i] = at(i);
+  return next;
 }
 
 /** Fit each connected selected fragment, scaled to the standard bond length, onto the drawing. */
@@ -220,7 +240,7 @@ function placeSelectedFragments(
 function finishSelectionCleanup(
   molecule: MoleculeObject, movable: ReadonlySet<number>, adjacency: readonly (readonly number[])[],
   edges: readonly (readonly [number, number])[], generated: readonly Point[], points: Point[],
-  source: string, engines: ConstrainedCleanupEngines, ideal: () => readonly Point[]
+  assertIdentity: (result: MoleculeObject) => void, ideal: () => readonly Point[]
 ): MoleculeObject {
   const target = nativeDrawingStyleFromObjectStyle(molecule.style).bondLengthPx;
   // Several fixed attachments may not admit an ideal template. Project affected bond lengths
@@ -267,7 +287,7 @@ function finishSelectionCleanup(
         const tolerance = movable.has(i) ? Math.PI / 36 : Math.PI / 180;
         if (Math.abs(angleAt(points, i, neighbours[a]!, neighbours[b]!) -
           angleAt(movable.has(i) ? generated : ideal(), i, neighbours[a]!, neighbours[b]!)) > tolerance) {
-          throw new Error("Clean Up Selection refused: standard bond angles cannot be reached while keeping the unselected atoms fixed.");
+          throw new Error("Clean Up Selection refused: standard bond angles cannot be reached while keeping the unselected atoms fixed. Select the attached group too, then try again.");
         }
       }
     }
@@ -287,8 +307,7 @@ function finishSelectionCleanup(
   // partial edit so unchanged native coordinates also keep their exact rendered positions.
   const result = { ...molecule, atoms, ...(molecule.rotation === 0 ? moleculeGeometryFromAtoms(atoms) : {}) };
   result.bonds = reconcileRingDoubleBondSides(molecule, result);
-  // The native records, not the engine's rebuilt graph, are the chemistry source of truth.
-  engines.assertIdentity(source, stereoPerceptionMolfile(result));
+  assertIdentity(result);
   return result;
 }
 
