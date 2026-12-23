@@ -212,6 +212,11 @@ export interface MoleculeLayoutAtom extends LayoutPoint {
   id: string;
 }
 
+/** An atom of another molecule on the page. Atom ids are unique only within one molecule. */
+export interface OtherMoleculeLayoutAtom extends MoleculeLayoutAtom {
+  moleculeId: string;
+}
+
 export interface MoleculeLayoutBond {
   id?: string;
   fromAtomId: string;
@@ -226,6 +231,8 @@ export interface BondExtensionPlan {
   neighborAtomIds: readonly string[];
   neighborAtomId?: string;
   targetAtomId?: string;
+  /** Set instead of `targetAtomId` when the bond ends on an atom of another molecule. */
+  otherMoleculeTarget?: { moleculeId: string; atomId: string };
   existingBondAtomId?: string;
   newAtomPoint: LayoutPoint;
   direction: LayoutPoint;
@@ -256,6 +263,11 @@ const defaultTargetBondAngleToleranceDegrees = 6;
 export interface FreeformBondExtensionPlanningInput {
   atoms: readonly MoleculeLayoutAtom[];
   bonds: readonly MoleculeLayoutBond[];
+  /**
+   * Atoms of the page's other molecules near the drag. The bond may end on one as on an unbonded atom of its
+   * own molecule, and the page edge may not push a new atom onto one. They never steer or space the bond.
+   */
+  otherMoleculeAtoms?: readonly OtherMoleculeLayoutAtom[];
   sourceAtomId: string;
   endPoint: LayoutPoint;
   bondLength: number;
@@ -787,17 +799,22 @@ export function planFreeformBondExtension(input: FreeformBondExtensionPlanningIn
     aimed
   });
   const overlap = input.bondLength * atomOverlapFraction;
+  // Another molecule's atom that lies on the source is no end for a bond.
+  const otherMoleculeAtoms = (input.otherMoleculeAtoms ?? []).filter((atom) => distance(source, atom) > overlap);
   const unbondedLanding = (point: LayoutPoint) => nearestFreeformSnapTarget({
     atoms: input.atoms,
     bonds: input.bonds,
+    otherMoleculeAtoms,
     sourceAtom: source,
     endPoint: point,
     snapHitRadius: overlap
   });
-  const planTo = (target: MoleculeLayoutAtom, point: LayoutPoint, existingBond = false): BondExtensionPlan => ({
+  const planTo = (target: FreeformTargetAtom, point: LayoutPoint, existingBond = false): BondExtensionPlan => ({
     sourceAtomId: source.id,
     terminalAtomId: source.id,
-    targetAtomId: target.id,
+    ...(target.moleculeId === undefined
+      ? { targetAtomId: target.id }
+      : { otherMoleculeTarget: { moleculeId: target.moleculeId, atomId: target.id } }),
     ...(existingBond ? { existingBondAtomId: target.id } : {}),
     neighborAtomIds: neighbors.map((neighbor) => neighbor.id),
     neighborAtomId: neighbors[0]?.id,
@@ -809,20 +826,27 @@ export function planFreeformBondExtension(input: FreeformBondExtensionPlanningIn
     distanceToClick: pointerDistance,
     lengthMode
   });
-  // A drop exactly on a bonded neighbor wins over an unbonded atom beside it.
+  const snapTarget = nearestFreeformSnapTarget({
+    // An unaimed drag at the standard length passes over the atoms of its own molecule.
+    atoms: lengthMode === "custom" || input.standardLength || input.directionDegrees !== undefined ? input.atoms : [],
+    bonds: input.bonds,
+    otherMoleculeAtoms,
+    sourceAtom: source,
+    endPoint: input.endPoint,
+    snapHitRadius: input.snapHitRadius ?? 18
+  });
+  // The pointer is on an atom the source is not bonded to, and on no bonded one that is as near: that atom.
+  if (snapTarget && neighbors.every((neighbor) => distance(neighbor, input.endPoint) > distance(snapTarget, input.endPoint))) {
+    return {
+      ...planTo(snapTarget, clampPointToBounds(snapTarget, input.pageBounds)),
+      // Reaching another molecule's atom is a length the user chose.
+      ...(snapTarget.moleculeId === undefined ? {} : { lengthMode: "custom" })
+    };
+  }
   const dropped = bondedLanding(input.endPoint);
   if (dropped) {
     return planTo(dropped, { x: dropped.x, y: dropped.y }, true);
   }
-  const snapTarget = lengthMode === "custom" || input.standardLength || input.directionDegrees !== undefined
-    ? nearestFreeformSnapTarget({
-        atoms: input.atoms,
-        bonds: input.bonds,
-        sourceAtom: source,
-        endPoint: input.endPoint,
-        snapHitRadius: input.snapHitRadius ?? 18,
-      })
-    : undefined;
   const plannedLength = lengthMode === "custom" ? pointerDistance : input.bondLength;
   const stop = input.directionDegrees !== undefined && !input.freeAngle
     ? aimedDragStop({
@@ -852,13 +876,8 @@ export function planFreeformBondExtension(input: FreeformBondExtensionPlanningIn
   // the drag back. A free angle (or no aim) is the user's own: it edits a bond only where it ends on its atom.
   const bonded = stop ? stop.neighbor : bondedLanding(plannedEndPoint, input.freeAngle);
   const landed = unbondedLanding(plannedEndPoint);
-  if (bonded &&
-    !(snapTarget && distance(snapTarget, input.endPoint) < distance(bonded, input.endPoint)) &&
-    !(landed && !stop && distance(landed, plannedEndPoint) < distance(bonded, plannedEndPoint))) {
+  if (bonded && !(landed && !stop && distance(landed, plannedEndPoint) < distance(bonded, plannedEndPoint))) {
     return planTo(bonded, { x: bonded.x, y: bonded.y }, true);
-  }
-  if (snapTarget) {
-    return planTo(snapTarget, clampPointToBounds(snapTarget, input.pageBounds));
   }
   // The straight-through aim off an sp end (`linearBondGrowthAimDegrees`) is a snap, not the user's aim.
   // A free-angle aim that happens to equal it is still the user's: it is kept or the plan declines.
@@ -938,13 +957,17 @@ function angledFreeformFallbackPoint(
   return undefined;
 }
 
+/** An atom a drag may connect to; `moleculeId` is set on one of another molecule. */
+type FreeformTargetAtom = MoleculeLayoutAtom & Partial<OtherMoleculeLayoutAtom>;
+
 function nearestFreeformSnapTarget(input: {
   atoms: readonly MoleculeLayoutAtom[];
   bonds: readonly MoleculeLayoutBond[];
+  otherMoleculeAtoms: readonly OtherMoleculeLayoutAtom[];
   sourceAtom: MoleculeLayoutAtom;
   endPoint: LayoutPoint;
   snapHitRadius: number;
-}): MoleculeLayoutAtom | undefined {
+}): FreeformTargetAtom | undefined {
   if (input.snapHitRadius < 0) {
     return undefined;
   }
@@ -961,12 +984,15 @@ function nearestFreeformSnapTarget(input: {
     })
   );
 
-  return input.atoms
+  const unbonded: readonly FreeformTargetAtom[] = input.atoms
     .filter((atom) => atom.id !== input.sourceAtom.id)
-    .filter((atom) => !sourceNeighborIds.has(atom.id))
+    .filter((atom) => !sourceNeighborIds.has(atom.id));
+  return [...unbonded, ...input.otherMoleculeAtoms]
     .map((atom) => ({ atom, distance: distance(atom, input.endPoint) }))
     .filter((hit) => hit.distance <= input.snapHitRadius)
-    .sort((left, right) => left.distance - right.distance || left.atom.id.localeCompare(right.atom.id))[0]?.atom;
+    // At the same distance an atom of the source's own molecule goes first.
+    .sort((left, right) => left.distance - right.distance ||
+      (left.atom.moleculeId ?? "").localeCompare(right.atom.moleculeId ?? "") || left.atom.id.localeCompare(right.atom.id))[0]?.atom;
 }
 
 function guidedBondTargetAtom(input: {

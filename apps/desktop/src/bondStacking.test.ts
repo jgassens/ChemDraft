@@ -108,6 +108,47 @@ describe("a freeform bond drag along an existing bond", () => {
   });
 });
 
+describe("a freeform bond drag between two molecules", () => {
+  it("sweep: the preview shows what the release does, joins and closes by atom, and hides no atom", () => {
+    let seed = 3;
+    const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    const wrong: string[] = [], did: Record<string, number> = { nothing: 0, edited: 0, closed: 0, joined: 0, grown: 0 };
+    for (let trial = 0; trial < 1_200; trial += 1) {
+      // A pentane folded up around its first atom, and an ethanol among it; every third pair squeezed against the page edge.
+      const atEdge = trial % 3 === 0, source = { x: atEdge ? 14 : 300, y: 300 };
+      const about = () => {
+        const at = polar(source, random() * 360, (0.4 + random() * 1.2) * 22);
+        return { x: Math.max(random() * 3, at.x), y: at.y };
+      };
+      const host = drawing(trial % 5 === 0 ? "C#CCCC" : "CCCCC", [source, about(), about(), about(), about()]);
+      const other = { ...drawing("CCO", [about(), about(), about()]).molecule, id: "other" };
+      const document = normalizeCommittedDocument(applyPatch(host.document, { op: "addObject", pageId: host.page.id, object: other }));
+      const [first, second] = document.pages[0]!.objects as MoleculeObject[];
+      const aimed = polar(source, atEdge ? 120 + random() * 120 : random() * 360, (0.3 + random() * 1.5) * 22);
+      const point = { x: Math.max(0, aimed.x), y: aimed.y };
+      const options = { placementAltKey: random() < 0.5 };
+      const sourceId = first!.atoms[0]!.id;
+      const shown = previewNativeMoleculeFreeformBondGrowth(first!, sourceId, point, host.page.width, host.page.height, options, document.pages[0]!.objects);
+      const release = nativeFreeformSingleBondToolAtPoint(document, first!.id, sourceId, point, options).document;
+      const [left, ...rest] = release.pages[0]!.objects as MoleculeObject[];
+      const bond = left!.bonds.at(-1)!;
+      const end = left!.atoms.find(atom => atom.id === bond.toAtomId)!;
+      const added = left!.atoms.length - first!.atoms.length;
+      const ok = shown === undefined || shown.existingBond ? release === document
+        : end.x === shown.newAtomPoint.x && end.y === shown.newAtomPoint.y && bond.fromAtomId === sourceId &&
+          (shown.otherMoleculeTarget
+            ? rest.length === 0 && added === 3 && shown.targetAtomId === undefined && shown.otherMoleculeTarget.moleculeId === second!.id &&
+              left!.atoms.indexOf(end) - 5 === second!.atoms.findIndex(atom => atom.id === shown.otherMoleculeTarget!.atomId)
+            : rest.length === 1 && (shown.targetAtomId ? added === 0 && end.id === shown.targetAtomId
+              : added === 1 && [...first!.atoms, ...second!.atoms].every(atom => Math.hypot(atom.x - end.x, atom.y - end.y) > 0.2 * 22)));
+      if (!ok) wrong.push(`${trial}: ${JSON.stringify(shown)}`);
+      did[!shown ? "nothing" : shown.existingBond ? "edited" : shown.otherMoleculeTarget ? "joined" : shown.targetAtomId ? "closed" : "grown"]! += 1;
+    }
+    expect(wrong).toEqual([]);
+    for (const [name, count] of Object.entries(did)) expect(count, name).toBeGreaterThan(5);
+  });
+});
+
 describe("the chain tool near existing bonds and atoms", () => {
   const origin = { x: 300, y: 300 };
   const anchored = (d: ReturnType<typeof drawing>, drag: { x: number; y: number } | undefined, options = {}, from = 0) => {
@@ -271,6 +312,48 @@ describe("the chain tool near existing bonds and atoms", () => {
         }
       }
       expect(stopped).toBeGreaterThan(0);
+    });
+
+    /** `corners` walked in straight lines with a pointer sample every `pitch` px, or only at the corners. */
+    const walk = (corners: Points, pitch?: number): Points => corners.flatMap((corner, index) => {
+      const from = corners[index - 1];
+      const count = from && pitch ? Math.ceil(Math.hypot(corner.x - from.x, corner.y - from.y) / pitch) : 1;
+      return Array.from({ length: count }, (_, at) => from
+        ? { x: from.x + (corner.x - from.x) * (at + 1) / count, y: from.y + (corner.y - from.y) * (at + 1) / count } : corner);
+    });
+
+    it.each([
+      ["triangle", -120, (size: number, side: number): Points => [origin, polar(origin, 0, size), polar(origin, 60 * side, size), origin]],
+      ["square", -120, (size: number, side: number): Points => [origin, polar(origin, 0, size), polar(polar(origin, 0, size), 90 * side, size), polar(origin, 90 * side, size), origin]],
+      ["circle", -90, (size: number, side: number): Points => Array.from({ length: 49 }, (_, index) => polar(polar(origin, 90 * side, size / 2), (index * 7.5 - 90) * side, size / 2))],
+      ["figure eight", 135, (size: number, side: number): Points => Array.from({ length: 97 }, (_, index) =>
+        ({ x: 300 + size * (1 - Math.cos(index * Math.PI / 48)), y: 300 + side * size / 2 * Math.sin(index * Math.PI / 24) }))]
+    ] as const)("keeps the chain that comes round in a %s, one atom short of the ring", (_name, away, shape) => {
+      for (const side of [1, -1]) for (let size = 48; size <= 140; size += 2) for (const pitch of [undefined, 3]) {
+        const corners = shape(size, side), path = walk(corners, pitch);
+        const steps = corners.slice(1).reduce((sum, corner, index) => sum + Math.hypot(corner.x - corners[index]!.x, corner.y - corners[index]!.y), 0) / step;
+        for (const { reasons, chain } of draw(path, polar(origin, side * away, L))) {
+          const name = `${size} side ${side} every ${pitch}`;
+          expect(reasons, name).toEqual([]);
+          expect(closest(chain, 2), name).toBeGreaterThan(0.2);
+          // Only a sharp corner, where the chain folds back on itself, costs it atoms.
+          expect(chain.length, name).toBeGreaterThan(steps / 2);
+          if (chain.length > steps - 1) continue;
+          const last = chain.at(-1)!;
+          expect(Math.min(...chain.slice(0, -4).map(atom => Math.hypot(atom.x - last.x, atom.y - last.y))) / L, name).toBeLessThan(1.5);
+        }
+      }
+    });
+
+    it("takes atoms off the end when the pointer backs up beside its way out, and all of them back at the start", () => {
+      const out = 8 * step;
+      for (const side of [-3, 0, 3]) for (const pitch of [undefined, 3]) for (const back of [2, 4, 6, 8]) {
+        const path = walk([origin, { x: 300 + out, y: 300 }, { x: 300 + out, y: 300 + side }, { x: 300 + out - back * step, y: 300 + side }], pitch);
+        for (const { chain } of draw(path)) expect(Math.max(1, chain.length), `${back} back, ${side} px beside, every ${pitch}`).toBe(9 - back);
+      }
+      // Half a bond length beside, to the side where the chains meet.
+      const beside = walk([origin, { x: 300 + out, y: 300 }, { x: 300 + out, y: 289 }, { x: 300 + 2 * step, y: 289 }], 3);
+      for (const { chain } of draw(beside)) expect(chain).toHaveLength(2);
     });
 
     it("sweep: no two atoms of it lie within 20% of a bond length of each other, on any path", () => {

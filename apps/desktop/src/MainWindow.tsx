@@ -773,8 +773,6 @@ import {
   spinOverlayCarriedMarkPlacements,
   type CarriedElectronMarkPlacement,
   uncarriedMarksRefusal,
-  findForeignNativeMoleculeBondTarget,
-  foreignNativeAtomAtPlannedBondEnd,
   openNativeDocument,
   openedDocumentRenumberedObjectIds,
   openedDocumentWarnings,
@@ -19208,22 +19206,13 @@ export function MainWindow({
     }
 
     const page = sourceDocument.pages[0];
-    const plan = { forceCustomLength: drag.freeformUnlocked, placementAltKey: drag.altKey };
-    // Hovering another molecule's atom snaps the rubber band onto it — the drop will merge
-    // the two objects and bond across them, so the preview should already point there. So does
-    // a bond that would end on such an atom before the pointer reaches it.
-    const hovered = findForeignNativeMoleculeBondTarget(page, molecule.id, point);
-    const foreignTarget = hovered ?? foreignNativeAtomAtPlannedBondEnd(page, molecule, drag.atomId, point, plan);
-    const previewTo = (target: typeof foreignTarget) => previewNativeMoleculeFreeformBondGrowth(
-      molecule, drag.atomId, target?.atomPoint ?? point, page.width, page.height,
-      target ? { forceCustomLength: true } : plan
-    );
-    const preview = previewTo(foreignTarget);
-    drag.connectsForeignAtom = hovered !== undefined;
+    // Where the drag ends, decided once: the release plans from the same inputs. An end on another
+    // molecule's atom merges the two objects and bonds across them, so the rubber band points there.
+    const preview = previewNativeMoleculeFreeformBondGrowth(molecule, drag.atomId, point, page.width, page.height,
+      { forceCustomLength: drag.freeformUnlocked, placementAltKey: drag.altKey }, page.objects);
     // The bond the release edits, resolved here once: the release plans again only if the document changed.
     drag.existingBond = preview?.existingBond;
-    // A bond that joins an atom the pointer has not reached yet is no custom length the user asked for.
-    if ((foreignTarget === hovered ? preview : previewTo(undefined))?.customLength) drag.freeformUnlocked = true;
+    if (preview?.customLength) drag.freeformUnlocked = true;
     const bond = preview ? {
       objectId: molecule.id,
       atomId: preview.atomId,
@@ -19239,7 +19228,7 @@ export function MainWindow({
     let marks: FreeformBondMarksPreview | undefined;
     if (bond && !bond.existingBond && page.objects.some(object => object.type === "electron-mark")) {
       const release = nativeFreeformSingleBondToolAtPoint(selectDocumentObject(sourceDocument, drag.objectId), drag.objectId, drag.atomId,
-        point, { forceCustomLength: drag.freeformUnlocked || drag.connectsForeignAtom, bondStyle: drag.bondStyle,
+        point, { forceCustomLength: drag.freeformUnlocked, bondStyle: drag.bondStyle,
           bondOrder: drag.bondOrder, bondStereo: drag.bondStereo, placementAltKey: drag.altKey }).document;
       const planned = committedMarksOfEdit(sourceDocument, release, structureEditChemistry("draw this bond"));
       if (planned.pages[0] !== page && planned.pages[0]?.id === page.id) marks = { bond, source: sourceDocument, page: planned.pages[0] };
@@ -19276,7 +19265,7 @@ export function MainWindow({
       applyBondToolToBondTarget(drag.existingBond, drag, drag.atomId);
     } else if (drag.dragging) {
       applyFreeformBondDocumentAtPoint(selectedDocument, drag.objectId, drag.atomId, drag.latestPoint,
-        drag.freeformUnlocked || drag.connectsForeignAtom, drag.bondStyle, drag.altKey, drag.bondOrder, drag.bondStereo);
+        drag.freeformUnlocked, drag.bondStyle, drag.altKey, drag.bondOrder, drag.bondStereo);
     } else {
       applySingleBondDocumentAtPoint(selectedDocument, point, drag.bondStyle, drag.bondOrder, drag.bondStereo);
     }
@@ -23417,7 +23406,6 @@ export function MainWindow({
         startPoint: point,
         latestPoint: point,
         dragging: false,
-        connectsForeignAtom: false,
         freeformUnlocked: false,
         altKey: event.altKey
       };

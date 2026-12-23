@@ -41,7 +41,6 @@ export type NativeBondDragState = {
   startPoint: ClientPoint;
   latestPoint: ClientPoint;
   dragging: boolean;
-  connectsForeignAtom: boolean;
   freeformUnlocked: boolean;
   /** Resolved with the latest preview; set when the drag lands on a bond its atom already has. */
   existingBond?: NativeBondOrderTarget;

@@ -476,14 +476,15 @@ describe("bond-tool drags match bond clicks", () => {
       }
     });
 
+    const withMethanol = (first: ChemDraftDocument, carbon: Point, oxygen: Point): ChemDraftDocument =>
+      normalizeCommittedDocument(applyPatch(first, {
+        op: "addObject", pageId: first.pages[0]!.id, object: { ...molecules(drawing("CO", [carbon, oxygen]))[0]!, id: "mol_other" }
+      }));
+
     /** Ethane, and beside it a second molecule whose nearer atom is where a bond at 60 degrees would end, `miss` px off. */
     const twoMolecules = (miss: number) => {
-      const first = drawing("CC", [{ x: 300, y: 300 }, { x: 278, y: 300 }]);
-      const end = polar({ x: 300, y: 300 }, 60, L);
-      const [other] = molecules(drawing("CO", [{ x: end.x + miss, y: end.y }, { x: end.x + miss + L, y: end.y }]));
-      return { end: other!.atoms[0]!, document: normalizeCommittedDocument(applyPatch(first, {
-        op: "addObject", pageId: first.pages[0]!.id, object: { ...other!, id: "mol_other" }
-      })) };
+      const at = polar({ x: 300, y: 300 }, 60, L), end = { x: at.x + miss, y: at.y };
+      return { end, document: withMethanol(drawing("CC", [{ x: 300, y: 300 }, { x: 278, y: 300 }]), end, { x: end.x + L, y: end.y }) };
     };
 
     it.each([false, true])("joins an atom of another molecule there, as letting go on it does (Option held: %s)", async altKey => {
@@ -508,6 +509,87 @@ describe("bond-tool drags match bond clicks", () => {
       expect(passed.after.map(molecule => molecule.atoms.length)).toEqual([3, 2]);
       expectNear(passed.after[0]!.atoms[2], polar({ x: 300, y: 300 }, -60, L));
       expectNear(passed.shown!.bondEnd, passed.after[0]!.atoms[2]!);
+    });
+
+    describe("one decision for the atoms of both molecules", () => {
+      const p = (x: number, y: number): Point => ({ x, y });
+      const source = p(300, 300);
+      /** Methanol hanging down from `carbon`. */
+      const beside = (first: ChemDraftDocument, carbon: Point) => withMethanol(first, carbon, p(carbon.x, carbon.y + L));
+      const openChain = (end: Point) => drawing("CCCC", [source, p(300, 278), p(322, 278), end]);
+      const drag = (document: ChemDraftDocument, to: Point, name: string, altKey = false) => run("tool.bond", document, { from: 0, to, altKey }, name);
+      type Result = Awaited<ReturnType<typeof run>>;
+      /** The drag drew one bond, from the source to the atom at `end`, where the preview showed it, and changed no other bond. */
+      const expectBondTo = ({ before, after, shown }: Result, end: Point, name?: string) => {
+        const [molecule] = after, bond = molecule!.bonds.at(-1)!;
+        expectNear(shown!.bondEnd, end, name);
+        expect(bond.fromAtomId, name).toBe(before[0]!.atoms[0]!.id);
+        expectNear(molecule!.atoms.find(atom => atom.id === bond.toAtomId), end, name);
+        expect(molecule!.bonds.slice(0, before[0]!.bonds.length), name).toEqual(before[0]!.bonds);
+      };
+
+      it("a drag sideways off an alkyne leaves the molecule straight ahead alone", async () => {
+        const document = beside(drawing("C#C", [source, p(278, 300)]), p(322, 300));
+        const sideways = await drag(document, p(300, 321), "alkyne-sideways");
+        expect(sideways.after.map(molecule => molecule.atoms.length)).toEqual([3, 2]);
+        expect(sideways.after[1]).toEqual(sideways.before[1]);
+        expectBondTo(sideways, polar(source, 60, L));
+        const ahead = await drag(document, p(311, 301), "alkyne-ahead");
+        expect(ahead.after).toHaveLength(1);
+        expectBondTo(ahead, p(322, 300));
+      });
+
+      it.each([false, true])("the preview shows the join the release makes, not a ring beside it (Option held: %s)", async altKey => {
+        const joined = await drag(beside(openChain(p(322, 293)), p(322, 300)), p(311, 300), `join-not-ring-${altKey}`, altKey);
+        expect(joined.after).toHaveLength(1);
+        expect(joined.after[0]!.atoms).toHaveLength(6);
+        expectBondTo(joined, p(322, 300));
+        expect(joined.shown!.marksTarget).toBe(false);
+      });
+
+      it("a drag that joins the molecule beside a wedge leaves the wedge", async () => {
+        const joined = await drag(beside(drawing("CC", [source, p(322, 300)], "wedge"), p(322, 302)), p(311, 303), "wedge-beside");
+        expect(joined.after).toHaveLength(1);
+        expectBondTo(joined, p(322, 302));
+        expect(joined.after[0]!.bonds[0]!.display?.bondStyle).toBe("wedge");
+      });
+
+      it.each([false, true])("of an atom of each molecule the one nearer the planned end is connected (Option held: %s)", async altKey => {
+        const other = await drag(beside(openChain(p(322, 296)), p(322, 302)), p(311, 300), `nearer-other-${altKey}`, altKey);
+        expect(other.after).toHaveLength(1);
+        expectBondTo(other, p(322, 302));
+        const own = await drag(beside(openChain(p(322, 298)), p(322, 304)), p(311, 300), `nearer-own-${altKey}`, altKey);
+        expect(own.after.map(molecule => [molecule.atoms.length, molecule.bonds.length])).toEqual([[4, 4], [2, 1]]);
+        expectBondTo(own, p(322, 298));
+      });
+
+      it("of two atoms under the pointer the one nearer it is connected", async () => {
+        const document = beside(openChain(p(322, 296)), p(322, 304));
+        const own = await drag(document, p(322, 299), "under-own");
+        expect(own.after).toHaveLength(2);
+        expectBondTo(own, p(322, 296));
+        const other = await drag(document, p(322, 301), "under-other");
+        expect(other.after).toHaveLength(1);
+        expectBondTo(other, p(322, 304));
+      });
+
+      it("Option held: the atom nearest the planned end is connected, not a third one farther from it and the pointer", async () => {
+        const document = drawing("CCCC", [source, p(318, 300), p(325, 301), p(313, 307)], "wedge");
+        const closed = await drag(document, p(313, 300), "no-third", true);
+        expect(closed.after[0]!.atoms).toHaveLength(4);
+        expect(closed.after[0]!.bonds).toHaveLength(4);
+        expectBondTo(closed, p(325, 301));
+        expect(closed.after[0]!.bonds[0]!.display?.bondStyle).toBe("wedge");
+      });
+
+      it("the page edge cutting the bond back onto the other molecule draws nothing", async () => {
+        const document = beside(drawing("CC", [p(17, 300), p(39, 300)]), p(1, 300));
+        const { before, after, shown, statusText, undoable } = await drag(document, p(10, 300), "edge-other");
+        expect(after).toEqual(before);
+        expect(undoable).toBe(false);
+        expect(shown!.bondEnd).toBeNull();
+        expect(statusText).toBe("Freeform bond not placed: the page edge leaves no room in that direction");
+      });
     });
   });
 
@@ -557,6 +639,27 @@ describe("bond-tool drags match bond clicks", () => {
       expect(molecules(current())[0]!.atoms).toHaveLength(2);
       expect(preview).toEqual(molecules(current())[0]!.atoms.map(({ x, y }) => ({ x, y })));
       expect(molecules(current())[0]!.chemistry?.formula).toBe("C2H6");
+    });
+
+    it("a flexible chain that comes round in a loop is kept, off an atom and on empty page", async () => {
+      // Three sides of a triangle, twelve bonds long, let go one bond short of the start.
+      const start = { x: 300, y: 300 };
+      const path = [{ x: 376, y: 300 }, { x: 338, y: 366 }, { x: 313, y: 322 }, { x: 304, y: 307 }];
+      const chain = await run("tool.chainFlexible", drawing("CC", [start, polar(start, -120, 22)]), { from: 0, to: path }, "flexible-loop");
+      expect(chain.undoable).toBe(true);
+      expect(chain.after[0]!.atoms).toHaveLength(13);
+      expect(chain.shown!.atoms).toEqual(chain.after[0]!.atoms.map(({ x, y }) => ({ x, y })));
+
+      await mount("tool.chainFlexible", createPhase4Document("Empty page"), "flexible-loop-empty");
+      const page = container.querySelector(".page")!;
+      await pointer("pointerdown", start, page);
+      for (const point of path) await pointer("pointermove", point, page);
+      const preview = shownResult().atoms;
+      await pointer("pointerup", path.at(-1)!, page);
+      const atoms = molecules(current())[0]!.atoms.map(({ x, y }) => ({ x, y }));
+      expect(atoms).toHaveLength(12);
+      expect(preview).toEqual(atoms);
+      expect(Math.hypot(atoms.at(-1)!.x - start.x, atoms.at(-1)!.y - start.y)).toBeCloseTo(22, 0);
     });
 
     const step = 22 * Math.cos(Math.PI / 6);
