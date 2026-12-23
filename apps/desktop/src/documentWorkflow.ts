@@ -257,6 +257,8 @@ import {
   findBondedNeighborAtGrowthEndpoint,
   runsAlongBond,
   planFreeformBondExtension,
+  type OtherMoleculeLayoutAtom,
+  planNativeNewBondForAtom,
   nativeMultipleBondGapPx,
   nativeMoleculeBondDrawingStyle,
   NativeAtomLabelStyleMapKeys,
@@ -509,6 +511,8 @@ export interface NativeBondGrowthPreview {
 
 export interface NativeFreeformBondGrowthPreview extends NativeBondGrowthPreview {
   targetAtomId?: string;
+  /** Set instead of `targetAtomId` when the drag ends on another molecule's atom: the release joins the two molecules there. */
+  otherMoleculeTarget?: { moleculeId: string; atomId: string };
   /** Set when the drag lands on a bond the atom already has: the release edits that bond, as a click would. */
   existingBond?: NativeBondOrderTarget;
   customLength: boolean;
@@ -1174,6 +1178,9 @@ export function insertNativeSingleBondMolecule(
   );
 }
 
+/** Said when only the page edge keeps a dragged bond from being drawn. */
+export const nativeBondPageEdgeRefusal = "the page edge leaves no room in that direction";
+
 /** Drag placement fixes the first atom at the press and aims one standard-length bond. */
 export function aimNativeSingleBondPlacement(
   document: ChemDraftDocument,
@@ -1182,25 +1189,69 @@ export function aimNativeSingleBondPlacement(
   end: PagePoint,
   altKey: boolean
 ): ChemDraftDocument {
-  const molecule = firstPage(document).objects.find((object): object is MoleculeObject =>
+  return nativeSingleBondPlacementDrag(document, objectId, start, end, altKey).document;
+}
+
+export interface NativeSingleBondPlacement {
+  document: ChemDraftDocument;
+  /** The atom on the page before the press that the bond ends on. */
+  target?: { moleculeId: string; atomId: string };
+  /** Why nothing is drawn; `document` is then the page before the press. */
+  refusal?: string;
+}
+
+/**
+ * `aimNativeSingleBondPlacement` on a page with other molecules. A bond that ends on an atom of
+ * `startDocument`, the page before the press, adds the pressed atom to that atom's molecule, and the
+ * molecule `objectId` is not placed. `previous`: the drag's last result, returned while the end stays on one atom.
+ */
+export function nativeSingleBondPlacementDrag(
+  document: ChemDraftDocument,
+  objectId: string,
+  start: PagePoint,
+  end: PagePoint,
+  altKey: boolean,
+  options: NativeBondToolOptions & { startDocument?: ChemDraftDocument; previous?: NativeSingleBondPlacement } = {}
+): NativeSingleBondPlacement {
+  const { startDocument, previous } = options;
+  const page = firstPage(document);
+  const molecule = page.objects.find((object): object is MoleculeObject =>
     object.id === objectId && object.type === "molecule"
   );
-  if (!molecule || molecule.atoms.length !== 2) return document;
+  if (!molecule || molecule.atoms.length !== 2) return { document };
   const source = { ...molecule.atoms[0], x: start.x, y: start.y };
-  const page = firstPage(document);
-  const plan = planFreeformBondExtension({
-    atoms: [source], bonds: [], sourceAtomId: source.id, endPoint: end,
+  const planAmong = (otherMoleculeAtoms: readonly OtherMoleculeLayoutAtom[]) => planFreeformBondExtension({
+    atoms: [source], bonds: [], otherMoleculeAtoms, sourceAtomId: source.id, endPoint: end,
     bondLength: nativeDrawingStyleFromObjectStyle(molecule.style).bondLengthPx,
-    minimumBondLength: 0, standardLength: true,
+    minimumBondLength: 0, standardLength: true, snapHitRadius: atomHitRadius,
     directionDegrees: snapPlacementDegrees(placementAimDegrees(start, end), altKey),
     pageBounds: { x: 0, y: 0, width: page.width, height: page.height }
   });
-  if (!plan) return document;
+  const others = startDocument ? otherMoleculeAtomsWithinReach(firstPage(startDocument).objects, molecule, start, end) : [];
+  const plan = planAmong(others);
+  if (!plan) {
+    // Planned without the other atoms, the bond fits: the page edge pushed its end onto one of them.
+    return startDocument && others.length > 0 && planAmong([])
+      ? { document: startDocument, refusal: nativeBondPageEdgeRefusal }
+      : { document };
+  }
+  const target = plan.otherMoleculeTarget;
+  const joined = target && startDocument && findMoleculeObjectById(startDocument, target.moleculeId);
+  if (joined) {
+    if (previous?.target?.moleculeId === target.moleculeId && previous.target.atomId === target.atomId) return previous;
+    let refusal: string | undefined;
+    const grown = extendNativeCarbonGraph(joined, target.atomId, start,
+      { ...options, onRefusal: (reason) => { refusal = reason; } }, true);
+    return grown ? { target, document: applyPatches(startDocument, [
+      { op: "updateObject", objectId: joined.id, changes: grown },
+      { op: "setSelection", pageId: page.id, objectIds: [joined.id] }
+    ], { now: phase4Timestamp }) } : { target, document: startDocument, refusal };
+  }
   const atoms = [source, { ...molecule.atoms[1], ...plan.newAtomPoint }];
-  return applyPatches(document, [{
+  return { document: applyPatches(document, [{
     op: "updateObject", objectId,
     changes: normalizeNativeMoleculeGeometry({ ...molecule, ...moleculeGeometryFromAtoms(atoms), atoms })
-  }], { now: phase4Timestamp });
+  }], { now: phase4Timestamp }) };
 }
 
 export interface NativeChainAnchor {
@@ -1303,7 +1354,9 @@ export function planNativeChainVertices(input: {
  *  press→pointer vector, so the chain bends wherever the drag turns. The path is resampled into
  *  axis stations every `reachPerSegment` of arc length; each bond keeps its exact length and steps
  *  ±half the zig-zag angle about the local path tangent, so a straight drag reproduces
- *  `planNativeChainVertices` exactly and a curved drag snakes with the pointer. */
+ *  `planNativeChainVertices` exactly and a curved drag snakes with the pointer. Where the path turns
+ *  back and the chain would lie on itself, the part that turned back is dropped, so that backing up
+ *  a little takes atoms off the end instead of losing the whole chain. */
 export function planNativeFlexibleChainVertices(input: {
   start: PagePoint;
   /** Pointer path from the press point to the current pointer, in page coordinates. */
@@ -1393,13 +1446,35 @@ export function planNativeFlexibleChainVertices(input: {
   }
 
   const vertices: PagePoint[] = [{ x: input.start.x, y: input.start.y }];
-  for (let index = 1; index <= segmentCount; index += 1) {
-    const previous = vertices[index - 1];
-    const next = step(previous, tangentAngles[index - 1] + (index % 2 === 1 ? phase : -phase) * halfRadians);
+  // The station of the path where the chain left each vertex.
+  const leftAt: number[] = [];
+  // Whether the path between two stations went out and came back: the strip between its way out and its way back
+  // is then at most half a bond length wide on average. A loop has a ring in between.
+  const cameBack = (from: number, to: number): boolean => {
+    let strip = 0;
+    for (let out = from, back = to; out < back; out += 1, back -= 1) {
+      const [a, b, c, d] = [stations[out], stations[out + 1], stations[back - 1], stations[back]];
+      strip += Math.abs((c.x - a.x) * (d.y - b.y) - (c.y - a.y) * (d.x - b.x)) / 2;
+    }
+    const wayOut = (to - from) * reachPerSegment / 2;
+    return strip <= wayOut * segmentLength / 2;
+  };
+  for (const [index, tangentAngle] of tangentAngles.entries()) {
+    const next = step(vertices[vertices.length - 1], tangentAngle + (vertices.length % 2 === 1 ? phase : -phase) * halfRadians);
     if (!inBounds(next)) {
       break;
     }
-    vertices.push(next);
+    // Two atoms of the chain never lie on each other. A path that turned back to an earlier atom goes on from
+    // it, and what was drawn since is dropped; one that came round to it in a loop stops short of it.
+    const met = vertices.slice(0, -1).findIndex((vertex) => distance(vertex, next) <= segmentLength * atomOverlapFraction);
+    if (met < 0) {
+      leftAt[vertices.length - 1] = index;
+      vertices.push(next);
+    } else if (cameBack(leftAt[met], index + 1)) {
+      vertices.length = met + 1;
+    } else {
+      break;
+    }
   }
   return vertices;
 }
@@ -1477,11 +1552,12 @@ export function applyNativeChainTool(
     // bond's order. Such a drag starts to the other side of its axis, unless the page edge would cut the
     // chain shorter there; a flexible chain follows the pointer and has no other side. If it still lies on
     // something, nothing is drawn and the refusal says why. A click aims at nothing, so it is refused
-    // only when its segment lands on the neighbor itself.
+    // only when its segment lands on the neighbor itself or puts its atom on an unbonded one.
     const neighborIds = new Set(molecule.bonds.flatMap((bond) => bond.fromAtomId === sourceAtom.id ? [bond.toAtomId]
       : bond.toAtomId === sourceAtom.id ? [bond.fromAtomId] : []));
+    const liesOn = (vertex: PagePoint, atom: PagePoint) => distance(vertex, atom) <= style.bondLengthPx * atomOverlapFraction;
     const overlaps = ([, ...added]: readonly PagePoint[]): boolean => added.length > 0 && molecule.atoms.some((atom) =>
-      added.some((vertex) => distance(vertex, atom) <= style.bondLengthPx * atomOverlapFraction) ||
+      added.some((vertex) => liesOn(vertex, atom)) ||
       // As for a dragged bond, a bond seen end on has no direction to lie along.
       (neighborIds.has(atom.id) && distance(sourceAtom, atom) >= freeformMinimumBondLength && runsAlongBond(sourceAtom, added[0], atom)));
     if (!click && !flexible && overlaps(vertices)) {
@@ -1489,13 +1565,14 @@ export function applyNativeChainTool(
       if (otherSide.length >= vertices.length) vertices = otherSide;
     }
     if (click
-      ? vertices[1] && findBondedNeighborAtGrowthEndpoint({
+      ? vertices[1] && (molecule.atoms.some((atom) => !neighborIds.has(atom.id) && liesOn(vertices[1], atom)) ||
+        findBondedNeighborAtGrowthEndpoint({
           atoms: molecule.atoms,
           bonds: molecule.bonds,
           sourceAtomId: sourceAtom.id,
           point: vertices[1],
           bondLength: style.bondLengthPx
-        })
+        }))
       : overlaps(vertices)) {
       options.onRefusal?.(nativeChainOverlapRefusal);
       return document;
@@ -9306,13 +9383,18 @@ export function nativeFreeformSingleBondToolAtPoint(
     return { document };
   }
 
-  // A drop on another molecule object's atom joins the two: merge that object into this one
-  // (re-minting its ids) and bond across the seam — how a typed metal atom coordinates to a
+  const pageBounds = { x: 0, y: 0, width: page.width, height: page.height };
+  const preview = previewNativeMoleculeFreeformBondGrowthInBounds(molecule, sourceAtomId, point, pageBounds, options, page.objects);
+  // A drag that ends on another molecule object's atom joins the two: merge that object into this
+  // one (re-minting its ids) and bond across the seam — how a typed metal atom coordinates to a
   // drawn ligand.
-  const foreign = findForeignNativeMoleculeBondTarget(page, molecule.id, point);
+  const joined = preview?.otherMoleculeTarget;
+  const foreign = joined && page.objects.find((object): object is MoleculeObject =>
+    object.id === joined.moleculeId && object.type === "molecule"
+  );
   if (foreign) {
-    const merged = mergeNativeMoleculeObjects(molecule, foreign.molecule);
-    const mergedTargetAtomId = merged?.atomIdMap.get(foreign.atomId);
+    const merged = mergeNativeMoleculeObjects(molecule, foreign);
+    const mergedTargetAtomId = merged?.atomIdMap.get(joined.atomId);
     const connected = merged && mergedTargetAtomId
       ? connectNativeCarbonAtoms(merged.molecule, sourceAtomId, mergedTargetAtomId, options)
       : undefined;
@@ -9324,8 +9406,8 @@ export function nativeFreeformSingleBondToolAtPoint(
       document,
       [
         { op: "updateObject", objectId: molecule.id, changes: connected },
-        ...remapAnchorsAfterMoleculeMerge(page, foreign.molecule.id, molecule.id, merged.atomIdMap, merged.bondIdMap),
-        { op: "removeObject", objectId: foreign.molecule.id },
+        ...remapAnchorsAfterMoleculeMerge(page, foreign.id, molecule.id, merged.atomIdMap, merged.bondIdMap),
+        { op: "removeObject", objectId: foreign.id },
         { op: "setSelection", pageId: page.id, objectIds: [molecule.id] }
       ],
       // Absorption is a graph transfer even when the source membership cannot be resolved.
@@ -9333,14 +9415,12 @@ export function nativeFreeformSingleBondToolAtPoint(
     ) };
   }
 
-  const pageBounds = { x: 0, y: 0, width: page.width, height: page.height };
-  const preview = previewNativeMoleculeFreeformBondGrowthInBounds(molecule, sourceAtomId, point, pageBounds, options);
   if (!preview) {
     // Diagnostics only: the same drag with the page lifted says whether the edge alone refused it.
     const margin = nativeDrawingStyleFromObjectStyle(molecule.style).bondLengthPx * 4;
     const unbounded = previewNativeMoleculeFreeformBondGrowthInBounds(molecule, sourceAtomId, point, {
       x: -margin, y: -margin, width: page.width + margin * 2, height: page.height + margin * 2
-    }, options);
+    }, options, page.objects);
     if (unbounded) return { document, refusal: "sprout-page-edge" };
     options.onRefusal?.(nativeAtomGrowRefusalReason(molecule, sourceAtomId) ??
       (isEditableNativeMoleculeGraph(molecule)
@@ -13036,17 +13116,41 @@ function freeformBondGrowthDirectionDegrees(
   return linearBondGrowthAimDegrees(sourceAtom.id, molecule.atoms, molecule.bonds) ?? snapPlacementDegrees(aim);
 }
 
+/** `pageObjects`: the page the molecule is on, for a drag that may end on another molecule's atom. */
 export function previewNativeMoleculeFreeformBondGrowth(
   molecule: MoleculeObject,
   sourceAtomId: string,
   point: PagePoint,
   pageWidth: number,
   pageHeight: number,
-  options: NativeFreeformBondGrowthOptions = {}
+  options: NativeFreeformBondGrowthOptions = {},
+  pageObjects: readonly DocumentObject[] = []
 ): NativeFreeformBondGrowthPreview | undefined {
   return previewNativeMoleculeFreeformBondGrowthInBounds(
-    molecule, sourceAtomId, point, { x: 0, y: 0, width: pageWidth, height: pageHeight }, options
+    molecule, sourceAtomId, point, { x: 0, y: 0, width: pageWidth, height: pageHeight }, options, pageObjects
   );
+}
+
+/**
+ * The atoms of the page's other editable molecules that a bond dragged from `source` to `point` can end on.
+ * A drag asks on every pointer move, so a molecule farther away costs only a look at its atoms' coordinates.
+ */
+function otherMoleculeAtomsWithinReach(
+  pageObjects: readonly DocumentObject[],
+  molecule: MoleculeObject,
+  source: PagePoint,
+  point: PagePoint
+): OtherMoleculeLayoutAtom[] {
+  const bondLength = nativeDrawingStyleFromObjectStyle(molecule.style).bondLengthPx;
+  // The bond ends at most this far from its source, and on an atom at most a hit radius or an overlap farther.
+  const reach = Math.max(distance(source, point), bondLength) + Math.max(atomHitRadius, bondLength * atomOverlapFraction);
+  return pageObjects.flatMap((object) => {
+    if (object.type !== "molecule" || object.id === molecule.id) return [];
+    const near = object.atoms.filter((atom) => Math.abs(atom.x - source.x) <= reach && Math.abs(atom.y - source.y) <= reach);
+    return near.length > 0 && isEditableNativeMoleculeGraph(object)
+      ? near.map(({ id, x, y }) => ({ moleculeId: object.id, id, x, y }))
+      : [];
+  });
 }
 
 function previewNativeMoleculeFreeformBondGrowthInBounds(
@@ -13054,7 +13158,8 @@ function previewNativeMoleculeFreeformBondGrowthInBounds(
   sourceAtomId: string,
   point: PagePoint,
   pageBounds: { x: number; y: number; width: number; height: number },
-  options: NativeFreeformBondGrowthOptions
+  options: NativeFreeformBondGrowthOptions,
+  pageObjects: readonly DocumentObject[]
 ): NativeFreeformBondGrowthPreview | undefined {
   if (!isEditableNativeMoleculeGraph(molecule)) {
     return undefined;
@@ -13074,6 +13179,7 @@ function previewNativeMoleculeFreeformBondGrowthInBounds(
   const extension = planFreeformBondExtension({
     atoms: molecule.atoms,
     bonds: molecule.bonds,
+    otherMoleculeAtoms: otherMoleculeAtomsWithinReach(pageObjects, molecule, sourceAtom, point),
     sourceAtomId,
     endPoint: point,
     bondLength: drawingStyle.bondLengthPx,
@@ -13102,6 +13208,7 @@ function previewNativeMoleculeFreeformBondGrowthInBounds(
   return {
     atomId: extension.sourceAtomId,
     targetAtomId: extension.targetAtomId,
+    otherMoleculeTarget: extension.otherMoleculeTarget,
     existingBond: existingBond && {
       objectId: molecule.id,
       kind: "bond",
@@ -25656,15 +25763,29 @@ function extendNativeCarbonChain(
     : extendNativeCarbonGraph(molecule, preview.atomId, preview.newAtomPoint, options);
 }
 
+/** Whether a new atom at `point` would lie on one of the molecule's atoms and hide it. */
+function nativeAtomPointIsTaken(molecule: MoleculeObject, point: PagePoint): boolean {
+  const overlap = nativeDrawingStyleFromObjectStyle(molecule.style).bondLengthPx * atomOverlapFraction;
+  return molecule.atoms.some((atom) => distance(atom, point) < overlap);
+}
+
+/** `fromNewAtom`: the new atom is the bond's first atom, the narrow end of a wedge. */
 function extendNativeCarbonGraph(
   molecule: MoleculeObject,
   sourceAtomId: string,
   newAtomPoint: PagePoint,
-  options: NativeBondToolOptions = {}
+  options: NativeBondToolOptions = {},
+  fromNewAtom = false
 ): MoleculeObject | undefined {
   const growRefusal = nativeAtomGrowRefusalReason(molecule, sourceAtomId);
   if (growRefusal) {
     options.onRefusal?.(growRefusal);
+    return undefined;
+  }
+  // The planners keep clear of other atoms; a hotkey's own geometry (a straight alkyne, a cyclic bond cut
+  // back at the page edge) can still end on one, and an atom there would be hidden.
+  if (nativeAtomPointIsTaken(molecule, newAtomPoint)) {
+    options.onRefusal?.("the new atom would lie on another atom");
     return undefined;
   }
 
@@ -25680,8 +25801,8 @@ function extendNativeCarbonGraph(
     ...molecule.bonds,
     {
       id: nextIndexedId("bond", molecule.bonds.map((bond) => bond.id)),
-      fromAtomId: sourceAtomId,
-      toAtomId: newAtom.id,
+      fromAtomId: fromNewAtom ? newAtom.id : sourceAtomId,
+      toAtomId: fromNewAtom ? sourceAtomId : newAtom.id,
       order: "single" as const,
       ...nativeBondDisplayObject(options.bondStyle)
     }
@@ -25844,7 +25965,15 @@ function addCarbonylOxygenToAtom(
     y: 0,
     formalCharge: 0
   };
-  const oxygenPoint = carbonylOxygenPointForAtom(molecule, sourceAtomId, pageWidth, pageHeight, plannedDirection);
+  // Where that would put the oxygen on another atom (an arrow that closes a ring, the page edge), it goes
+  // where the planner has room for a new atom.
+  const aimedPoint = carbonylOxygenPointForAtom(molecule, sourceAtomId, pageWidth, pageHeight, plannedDirection);
+  const oxygenPoint = nativeAtomPointIsTaken(molecule, aimedPoint)
+    ? planNativeNewBondForAtom(molecule, sourceAtomId, { x: 0, y: 0, width: pageWidth, height: pageHeight })?.newAtomPoint
+    : aimedPoint;
+  if (!oxygenPoint) {
+    return undefined;
+  }
   const newAtom = {
     ...oxygenAtom,
     x: oxygenPoint.x,
@@ -25908,34 +26037,6 @@ function neighborAnglesForAtom(molecule: MoleculeObject, atomId: string): number
     ))
     .filter((candidate): candidate is MoleculeAtom => candidate !== undefined)
     .map((neighbor) => Math.atan2(neighbor.y - atom.y, neighbor.x - atom.x));
-}
-
-/**
- * The atom another molecule object offers as a bond endpoint at `point` — how a dragged bond
- * reaches across objects (a typed "Zn" is its own one-atom molecule until a bond joins it to
- * the ligand). Nearest hit wins across every other editable molecule on the page. A preview
- * that cannot be merged must leave the ordinary bond-growth path available.
- */
-export function findForeignNativeMoleculeBondTarget(
-  page: DocumentPage,
-  excludeObjectId: string,
-  point: PagePoint
-): { molecule: MoleculeObject; atomId: string; atomPoint: PagePoint } | undefined {
-  const hits = page.objects
-    .filter((object): object is MoleculeObject =>
-      object.type === "molecule" && object.id !== excludeObjectId && isEditableNativeMoleculeGraph(object)
-    )
-    .map((molecule) => ({ molecule, hit: findNativeMoleculeAtomHit(molecule, point) }))
-    .filter((entry): entry is { molecule: MoleculeObject; hit: NonNullable<ReturnType<typeof findNativeMoleculeAtomHit>> } =>
-      entry.hit !== undefined
-    )
-    .sort((left, right) => left.hit.distance - right.hit.distance || left.molecule.id.localeCompare(right.molecule.id));
-  const target = hits[0];
-  if (!target) {
-    return undefined;
-  }
-  const atom = target.molecule.atoms.find((candidate) => candidate.id === target.hit.atomId);
-  return atom ? { molecule: target.molecule, atomId: target.hit.atomId, atomPoint: { x: atom.x, y: atom.y } } : undefined;
 }
 
 /**
