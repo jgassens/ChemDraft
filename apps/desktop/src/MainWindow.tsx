@@ -250,6 +250,7 @@ import {
   createDocumentSessionSource,
   documentIsBlank,
   documentSessionRestoreCandidates,
+  documentSessionWork,
   parseDocumentSessionEnvelope,
   restoredDocumentFileState,
   restoredSavePathNotice,
@@ -258,7 +259,8 @@ import {
   strictSessionFlushRefusal,
   unrestoredTabContents,
   unrestoredTabDisplayName,
-  unrestoredTabsNotice
+  unrestoredTabsNotice,
+  type DocumentSessionEnvelope
 } from "./documentSession";
 import { createPersistentPluginStorage } from "./plugins/pluginStorage";
 import {
@@ -712,6 +714,7 @@ import {
   nativeBondOrderForToolCommand,
   nativeBondStereoForToolCommand,
   nativeBondOrderTargetRefusal,
+  mappedCrossedBondRefusal,
   nativeChargeMarkMaxMagnitude,
   nativeChargeStackRefusal,
   nativeOwnChargePressRefusal,
@@ -2432,6 +2435,10 @@ export function MainWindow({
   const committedQuitDraftRef = useRef<{ tabId: string; document: ChemDraftDocument; dirty: boolean;
     warning?: OpenWarning } | undefined>(undefined);
   const [quitCommitted, setQuitCommitted] = useState(false);
+  /** An app update is about to restart ChemDraft: every session written now, an autosave too, carries the mark. */
+  const updateRestartRef = useRef(false);
+  /** Counts session writes, so the update's last save sees one that came after its own. */
+  const sessionWriteCountRef = useRef(0);
   const pendingQuitAfterCloseRef = useRef(false);
   const [quitAfterCloseReady, setQuitAfterCloseReady] = useState(0);
   const [keptDrawingsPrompt, setKeptDrawingsPrompt] = useState<"notice">();
@@ -5676,7 +5683,8 @@ export function MainWindow({
     const selectedDocument = selectDocumentObject(currentDocument, target.objectId);
     const nextDocument = applyNativeMoleculeBondOrderTarget(selectedDocument, target);
     if (nextDocument === selectedDocument) {
-      setStatus("Bond is already at its maximum allowed order");
+      const locked = object?.type === "molecule" ? mappedCrossedBondRefusal(object, target.bondId) : undefined;
+      setStatus(locked ?? "Bond is already at its maximum allowed order");
       return;
     }
 
@@ -12520,6 +12528,7 @@ export function MainWindow({
     }
 
     let active = true;
+    let startFresh = startWithFreshDocument;
     void loadDocumentSession()
       .then(async (raw) => {
         if (!active) {
@@ -12533,7 +12542,9 @@ export function MainWindow({
             if (raw !== undefined && raw !== null) throw new Error("Unreadable session envelope");
             return;
           }
-          skippedSessionRestoreRef.current = startWithFreshDocument;
+          // An update that restarted ChemDraft promised to reopen the work: this launch restores it all.
+          if (envelope.updateRestart) startFresh = false;
+          skippedSessionRestoreRef.current = startFresh;
           if (!shouldRestoreDocumentSession(envelope)) return;
           const shellOpenFailure = shellOpenFailureRef.current;
           shellOpenFailureRef.current = undefined;
@@ -12542,7 +12553,7 @@ export function MainWindow({
           for (const [candidateIndex, rawTab] of documentSessionRestoreCandidates(envelope).entries()) {
             // Fresh startup does not install even newly readable recovery tabs. Keep their raw
             // envelopes until the user explicitly saves/discards them or restores on a later launch.
-            if (startWithFreshDocument && envelope.unrestoredTabs?.includes(rawTab)) {
+            if (startFresh && envelope.unrestoredTabs?.includes(rawTab)) {
               skipped.push(rawTab);
               continue;
             }
@@ -12581,7 +12592,7 @@ export function MainWindow({
           unrestoredSessionTabsRef.current = skipped;
           setUnrestoredSessionTabCount(skipped.length);
           const restoreNotice = unrestoredTabsNotice(skipped.length);
-          if (startWithFreshDocument) {
+          if (startFresh) {
             // Decode through the same path to retain failed candidates, but install no old tabs.
             skippedRecoveryTabCountRef.current = skipped.length;
             return;
@@ -12655,9 +12666,9 @@ export function MainWindow({
       .finally(async () => {
         if (active) {
           documentSessionHydratedRef.current = true;
-          if (startWithFreshDocument) setSessionStartupCompleted(true);
+          if (startFresh) setSessionStartupCompleted(true);
           perfHook(() => perfCanvasReady());
-          if (unrestoredSessionTabsRef.current.length && !startWithFreshDocument) {
+          if (unrestoredSessionTabsRef.current.length && !startFresh) {
             keptDrawingsPromptRef.current = "notice";
             setKeptDrawingsPrompt("notice");
             return;
@@ -12694,7 +12705,9 @@ export function MainWindow({
     setStatus(AUTOSAVE_SKIPPED_TABLE_DRAFT_STATUS);
   }, []);
 
-  const writeDocumentSessionNow = useCallback(async (options?: { strict?: boolean }) => {
+  const writeDocumentSessionNow = useCallback(async (options?: {
+    strict?: boolean; save?: (session: DocumentSessionEnvelope, options: { strict?: boolean }) => Promise<void>;
+  }) => {
     const committedDraft = committedQuitDraftRef.current;
     if (!documentSessionHydratedRef.current || !documentSessionSaveEnabledRef.current) {
       snapshotDocumentTab(false);
@@ -12737,8 +12750,9 @@ export function MainWindow({
         const tabDocument = draft?.document ?? (tab.id === activeDocumentTabIdRef.current ? flushed : snapshot.history.present);
         const showing = tab.id === activeDocumentTabIdRef.current;
         // The dirty rule, against the document this envelope stores while a preview is held: the flush base.
-        const written = showing && !draft && interactionSessions.flushBaseDocument() !== undefined
-          ? savedDocumentsRef.current.get(tab.id) : undefined;
+        // For the update's restart also while the file is clean: text typed in an open atom label sets no unsaved flag.
+        const written = showing && !draft && (interactionSessions.flushBaseDocument() !== undefined
+          || (updateRestartRef.current && !snapshot.file.dirty)) ? savedDocumentsRef.current.get(tab.id) : undefined;
         const file = draft ? { ...snapshot.file, dirty: draft.dirty }
           : written ? { ...snapshot.file, dirty: written !== flushed && !assistantDocumentContentUnchanged(written, flushed) }
           : snapshot.file;
@@ -12765,7 +12779,9 @@ export function MainWindow({
       const envelope = buildDocumentTabsSession(tabs,
         documentTabsRef.current.findIndex((tab) => tab.id === activeDocumentTabIdRef.current));
       if (unrestoredSessionTabsRef.current.length) envelope.unrestoredTabs = unrestoredSessionTabsRef.current;
-      await saveDocumentSession(envelope, { strict: options?.strict });
+      if (updateRestartRef.current) envelope.updateRestart = true;
+      sessionWriteCountRef.current += 1;
+      await (options?.save ?? saveDocumentSession)(envelope, { strict: options?.strict });
       skippedSessionRestoreRef.current = false;
     } catch (error) {
       if (options?.strict) {
@@ -12937,6 +12953,35 @@ export function MainWindow({
     });
   }, [closeTabPrompt, quitAfterCloseReady]);
 
+  // The app update's last save (appUpdates.ts). Editing and autosave go on meanwhile, so the session is written
+  // until it holds what is open now, five times at most.
+  const writeUpdateRestartSession = useCallback(async () => {
+    updateRestartRef.current = true;
+    const last: { work?: string; count: number } = { count: 0 };
+    for (let writes = 0; writes < 5; writes += 1) {
+      const previousCount = last.count;
+      await writeDocumentSessionNow({ strict: true, save: async (session, options) => {
+        // Read before the write: the envelope shares the live list of kept drawings.
+        const work = documentSessionWork(session);
+        const count = sessionWriteCountRef.current;
+        // An autosave since the last write may hold other work, even when the drawing is back as it was.
+        if (work === last.work && count === last.count + 1) return;
+        await saveDocumentSession(session, options);
+        last.work = work;
+        last.count = count;
+      } });
+      // Accepted limit: an edit in the last instant before the process ends is not saved.
+      if (last.count === previousCount) return;
+    }
+  }, [writeDocumentSessionNow]);
+
+  // ChemDraft did not restart: the marked session, if one was written, is replaced by an ordinary one.
+  const unmarkUpdateRestartSession = useCallback(async () => {
+    if (!updateRestartRef.current) return;
+    updateRestartRef.current = false;
+    await writeDocumentSessionNow();
+  }, [writeDocumentSessionNow]);
+
   // Windows and Linux app updates (appUpdates.ts). One flow at a time: a menu click during the launch
   // check, or a double click, must not raise a second prompt or start a second download.
   const appUpdateFlowRunningRef = useRef(false);
@@ -12956,7 +13001,12 @@ export function MainWindow({
       const outcome = await runPlannedUpdateCheck(
         mode,
         info,
-        tauriUpdateFlowDeps({ setStatus, flushSession: () => writeDocumentSessionNow({ strict: true }) })
+        tauriUpdateFlowDeps({
+          setStatus,
+          flushSession: () => writeDocumentSessionNow({ strict: true }),
+          flushSessionForRestart: writeUpdateRestartSession,
+          unmarkSession: unmarkUpdateRestartSession
+        })
       );
       if (outcome !== "check-failed" && outcome !== "skipped" && outcome !== "unsupported") {
         writeLastAutoCheck(safeLocalStorage(), Date.now());
@@ -12964,7 +13014,7 @@ export function MainWindow({
     } finally {
       appUpdateFlowRunningRef.current = false;
     }
-  }, [writeDocumentSessionNow]);
+  }, [unmarkUpdateRestartSession, writeDocumentSessionNow, writeUpdateRestartSession]);
   const runAppUpdateCheckRef = useRef(runAppUpdateCheck);
   runAppUpdateCheckRef.current = runAppUpdateCheck;
 
