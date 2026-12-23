@@ -647,6 +647,24 @@ bond order or E/Z. Other double-bond `Display2` values or combinations, and `BS`
 naming the attribute and value. If an either bond also has a native bond style, visible export uses
 `Wavy` and warns that the additional style remains only in the native payload.
 
+Three single-width bonds that are not ordinary single bonds (fixture: `threeBonds.test.ts`, an
+ethanol and ethylamine pair joined O to N by each):
+
+| Bond | Read from CDXML/CDX | Written to CDXML | Written to CDX |
+|---|---|---|---|
+| Hydrogen bond (native order `hydrogen`) | `Order="hydrogen"` with any `Display`; or no `Order` (or `Order="1"`) with `Display` or `Display2` `"DottedHydrogen"` | `Display="Dash" Display2="DottedHydrogen"`, no `Order` | Display 1, Display2 19, no Order property |
+| Dashed single bond (single, `bondStyle: "dashed-single"`) | no `Order` (or `Order="1"`) with `Display="Dash"` | `Display="Dash"`, no `Order` | Display 1, no Order property |
+| Dative bond drawn as an arrow (`dativeArrow`) | `Order="dative"` with no `Display` or `Display="Solid"`; B is the donor, E the acceptor | `Order="dative"`, no `Display` | Order 0x1000, no Display |
+| Dashed dative bond (earlier versions) | `Order="dative" Display="Dash"` | `Order="dative" Display="Dash"`, as before | Order 0x1000, Display 1 |
+
+A plain dashed single bond is a real single bond, as the file states; it is never read as dative. When one
+end is a metal, the import says so (`cdxml.dashed_single_metal_bond_read_as_single`) and suggests drawing a
+dative bond instead. Releases up to 1.2.5 read these as dative bonds. Other displays on a dative bond warn
+(`cdxml.bond_display_unsupported`) and open as an arrow. `NumHydrogens` on either end is used as stated,
+so a hydrogen bond or a dashed single bond stated with the counts its atoms derive opens with no
+hydrogen-count flag. The embedded native payload holds a hydrogen bond in its file form (a dative bond
+carrying `interaction: "hydrogen"`), never order `hydrogen`.
+
 CDXML `Order="1.5"` stays native `aromatic` and exports as `1.5`, including on open chains and
 exocyclic bonds. This preserves the stated delocalised order without inferring ring aromaticity or
 choosing a Kekulé structure. Unsupported order values stay native `unknown`; their original strings

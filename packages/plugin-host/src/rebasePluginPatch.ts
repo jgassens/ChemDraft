@@ -1,5 +1,5 @@
-import { BatchDocumentPatchSchema, keepDashedSecondLineStyles, type Anchor, type CompatibilityWarning,
-  type DocumentObject, type DocumentPatch, type MoleculeBond } from "@chemdraft/chem-core";
+import { BatchDocumentPatchSchema, isHydrogenBond, keepDativeArrows, keepDisplayOnlyBondStyles, type Anchor, type CompatibilityWarning,
+  type DocumentObject, type DocumentPatch, type MoleculeAtom, type MoleculeBond } from "@chemdraft/chem-core";
 import type { ChemDraftDocument, NormalizedProposedDocumentPatch } from "@chemdraft/plugin-api";
 
 export function keepDashedSecondLineStylesInPatch(
@@ -232,28 +232,66 @@ function centredOnPage(object: DocumentObject, page: ChemDraftDocument["pages"][
 }
 
 /**
- * Every accepted plugin write passes here: a molecule update that resubmits its bonds without the
- * one-line-dashed style on a double bond that keeps it (`keepDashedSecondLineStyles`) keeps the style.
+ * Every accepted plugin write passes here. A molecule update that resubmits its bonds keeps what a
+ * plugin may not know to send back: a display-only style (one dashed line of a double bond, a dashed
+ * single bond) on a bond that still carries it (`keepDisplayOnlyBondStyles`), the arrow of a dative
+ * bond still dative (`keepDativeArrows`), and every hydrogen bond whose two atoms are still there and
+ * still not otherwise bonded (`keepHydrogenBonds`).
  */
 function keepDashedSecondLineStylesInBatch(document: ChemDraftDocument, ops: readonly DocumentPatch[]): DocumentPatch[] {
-  const currentBonds = new Map<string, readonly MoleculeBond[]>(document.pages.flatMap(page => page.objects.flatMap(object =>
-    object.type === "molecule" ? [[object.id, object.bonds] as const] : [])));
+  const current = new Map<string, { atoms: readonly MoleculeAtom[]; bonds: readonly MoleculeBond[] }>(document.pages.flatMap(page =>
+    page.objects.flatMap(object => object.type === "molecule" ? [[object.id, { atoms: object.atoms, bonds: object.bonds }] as const] : [])));
   return ops.map(op => {
-    const kept = withDashedSecondLineKept(op.op === "updateObject" ? currentBonds.get(op.objectId) : undefined, op);
+    const kept = withDrawnBondsKept(op.op === "updateObject" ? current.get(op.objectId) : undefined, op);
     if (kept.op === "addObject") {
-      if (kept.object.type === "molecule") currentBonds.set(kept.object.id, kept.object.bonds);
-      else currentBonds.delete(kept.object.id);
+      if (kept.object.type === "molecule") current.set(kept.object.id, { atoms: kept.object.atoms, bonds: kept.object.bonds });
+      else current.delete(kept.object.id);
     } else if (kept.op === "removeObject") {
-      currentBonds.delete(kept.objectId);
-    } else if (kept.op === "updateObject" && "bonds" in kept.changes && Array.isArray(kept.changes.bonds)) {
-      currentBonds.set(kept.objectId, kept.changes.bonds);
+      current.delete(kept.objectId);
+    } else if (kept.op === "updateObject") {
+      const before = current.get(kept.objectId);
+      const atoms = "atoms" in kept.changes && Array.isArray(kept.changes.atoms) ? kept.changes.atoms : before?.atoms;
+      const bonds = "bonds" in kept.changes && Array.isArray(kept.changes.bonds) ? kept.changes.bonds : before?.bonds;
+      if (atoms && bonds) current.set(kept.objectId, { atoms, bonds });
     }
     return kept;
   });
 }
 
-function withDashedSecondLineKept(before: readonly MoleculeBond[] | undefined, op: DocumentPatch): DocumentPatch {
+function withDrawnBondsKept(
+  before: { atoms: readonly MoleculeAtom[]; bonds: readonly MoleculeBond[] } | undefined, op: DocumentPatch
+): DocumentPatch {
   if (!before || op.op !== "updateObject" || !("bonds" in op.changes) || !Array.isArray(op.changes.bonds)) return op;
-  const bonds = keepDashedSecondLineStyles(before, op.changes.bonds);
+  const atoms = "atoms" in op.changes && Array.isArray(op.changes.atoms) ? op.changes.atoms : before.atoms;
+  const styled = keepDativeArrows(before.bonds, keepDisplayOnlyBondStyles(before.bonds, op.changes.bonds));
+  const bonds = keepHydrogenBonds(before.bonds, styled, atoms);
   return bonds === op.changes.bonds ? op : { ...op, changes: { ...op.changes, bonds: [...bonds] } };
+}
+
+/**
+ * A rewrite of a molecule's bonds that leaves out a hydrogen bond it had (a plugin that writes the
+ * molecule back from a molfile, which has no such bond) keeps it, when both its atoms are still in
+ * `atoms` and no bond in `after` joins them. A kept bond whose id `after` now uses for another bond
+ * gets a fresh id. Returns `after` itself when nothing is kept.
+ */
+export function keepHydrogenBonds<T extends MoleculeBond>(
+  before: readonly MoleculeBond[], after: readonly T[], atoms: readonly Pick<MoleculeAtom, "id">[]
+): readonly T[] {
+  const hydrogenBonds = before.filter(bond => isHydrogenBond(bond));
+  if (!hydrogenBonds.length) return after;
+  const atomIds = new Set(atoms.map(atom => atom.id));
+  const pair = (bond: Pick<MoleculeBond, "fromAtomId" | "toAtomId">) =>
+    bond.fromAtomId < bond.toAtomId ? `${bond.fromAtomId}\u0000${bond.toAtomId}` : `${bond.toAtomId}\u0000${bond.fromAtomId}`;
+  const joined = new Set(after.map(pair));
+  const usedIds = new Set(after.map(bond => bond.id));
+  const kept: T[] = [];
+  for (const bond of hydrogenBonds) {
+    if (!atomIds.has(bond.fromAtomId) || !atomIds.has(bond.toAtomId) || joined.has(pair(bond))) continue;
+    let id = bond.id;
+    for (let suffix = 1; usedIds.has(id); suffix += 1) id = `${bond.id}_h${suffix}`;
+    usedIds.add(id);
+    joined.add(pair(bond));
+    kept.push((id === bond.id ? bond : { ...bond, id }) as T);
+  }
+  return kept.length ? [...after, ...kept] : after;
 }

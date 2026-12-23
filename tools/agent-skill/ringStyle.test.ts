@@ -668,6 +668,21 @@ describe("ring-style.mjs (Nicolaou-style rings for any molecule)", { timeout: 30
     });
   });
 
+  it("gives a hydrogen bond, in memory or as a saved file writes it, no valence and no neighbor", () => {
+    const atom = (id: string, element: string, x: number) => ({ id, element, x, y: 0, formalCharge: 0 });
+    const saved = { order: "single", display: { bondStyle: "dashed", interaction: "hydrogen" } };
+    for (const form of [{ order: "hydrogen" }, saved]) {
+      const m = ringStyle.model({ atoms: [atom("c", "C", 0), atom("o", "O", 20), atom("w", "O", 50)],
+        bonds: [{ id: "b", fromAtomId: "c", toAtomId: "o", order: "single" }, { id: "h", fromAtomId: "o", toAtomId: "w", ...form }] });
+      expect([m.implicitH("c"), m.implicitH("o"), m.implicitH("w")]).toEqual([3, 1, 2]);
+      expect([m.neighbours("o"), m.neighbours("w")]).toEqual([["c"], []]);
+    }
+    // A dative bond keeps its reading here, unchanged.
+    const dative = ringStyle.model({ atoms: [atom("n", "N", 0), atom("zn", "Zn", 20)],
+      bonds: [{ id: "d", fromAtomId: "n", toAtomId: "zn", order: "single", display: { bondStyle: "dashed" } }] });
+    expect(dative.neighbours("n")).toEqual(["zn"]);
+  });
+
   describe("no substituent on a filled ring", () => {
     const steroid = { convention: "steroid" };
     const parities = (doc: Json, build: Json) => ringStyle.stereoParities(ringStyle.model(molecule(doc), build));

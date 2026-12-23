@@ -5,7 +5,7 @@
 // document. `atoms.ts` decides which labels are groups and whether each is valid; this file only
 // builds the atoms. Kept free of `atoms.ts` imports so that file can call it for the formula.
 
-import { ChemDraftSyntheticStylePreset, type MoleculeAtom, type MoleculeBond } from "@chemdraft/chem-core";
+import { ChemDraftSyntheticStylePreset, chemicalBonds, type MoleculeAtom, type MoleculeBond } from "@chemdraft/chem-core";
 import type { AbbreviationDefinition } from "@chemdraft/template-library";
 import { nativeLabelGroupAttachment, type NativeLabelGroup, type NativeLabelGroupAttachment } from "@chemdraft/layout-engine";
 
@@ -74,7 +74,7 @@ export function expandNativeLabelGroupsInGraph(
     const attachment = nativeLabelGroupAttachment(group);
     expandedAtoms[index] = groupAttachmentAtom(atom, attachment);
     const atomIds = [atom.id];
-    const neighborAngles = bonds
+    const neighborAngles = chemicalBonds(bonds)
       .filter((bond) => bond.fromAtomId === atom.id || bond.toAtomId === atom.id)
       .map((bond) => atomById.get(bond.fromAtomId === atom.id ? bond.toAtomId : bond.fromAtomId))
       .filter((neighbor): neighbor is MoleculeAtom => neighbor !== undefined)
@@ -168,10 +168,10 @@ function groupAttachmentAtom(atom: MoleculeAtom, attachment: NativeLabelGroupAtt
   return { ...rest, element: attachment.element, formalCharge: atom.formalCharge + attachment.charge };
 }
 
-/** The median drawn bond length, or the default style's when nothing is drawn. */
+/** The median drawn chemical bond length, or the default style's when nothing is drawn. */
 export function labelGroupBondLength(atoms: readonly MoleculeAtom[], bonds: readonly MoleculeBond[]): number {
   const atomById = new Map(atoms.map((atom) => [atom.id, atom]));
-  const lengths = bonds
+  const lengths = chemicalBonds(bonds)
     .map((bond) => {
       const from = atomById.get(bond.fromAtomId);
       const to = atomById.get(bond.toAtomId);

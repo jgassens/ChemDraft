@@ -106,7 +106,8 @@ defaults to white; --bond-length <px> defaults to 28 (the CLI figure default); -
 defaults to 24; and --format png|svg|both normally infers the extension in single mode. One JSON
 line per structure is written to stdout and progress to stderr. stereoCenters counts specified
 centers; unspecifiedStereoCenters counts constitutional centers without a specified descriptor;
-unspecifiedDoubleBonds counts unknown E/Z double bonds. Exit 0 is used when every structure
+unspecifiedDoubleBonds counts unknown E/Z double bonds. A dative bond written `->` in SMILES
+(`N->[Pt+2]`) is drawn as an arrow from the donor to the acceptor. Exit 0 is used when every structure
 succeeds, 1 when any render fails, and 2 for bad arguments.
 
 ## document
@@ -190,7 +191,8 @@ refused. Parent directories, absolute paths and spaces in paths are supported.
 The result has `files`, `molecules` (`objectId`, `canonicalSmiles`, `stereoCenters`,
 `unspecifiedStereoCenters`, `unspecifiedDoubleBonds`, `exportWarnings`), `warnings` (messages),
 and `exportWarnings` (code, message, severity and object id where applicable). Canonical SMILES
-is regenerated from current atoms and bonds. Source-only unknown E/Z flags are retained only
+is regenerated from current atoms and bonds; a hydrogen bond is no chemical bond and is left out of
+it, and a dashed single bond counts as single. Source-only unknown E/Z flags are retained only
 when the regenerated connection table matches the stored one; otherwise a warning records
 that reported double-bond stereo follows edited coordinates. Compare it with
 the build result after styling; editing wedge/hashed stereo displays can change chemistry.

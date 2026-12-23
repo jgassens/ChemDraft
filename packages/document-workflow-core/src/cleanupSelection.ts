@@ -1,4 +1,4 @@
-import { applyPatches, nativeDrawingStyleFromObjectStyle, type ChemDraftDocument, type MoleculeObject } from "@chemdraft/chem-core";
+import { applyPatches, chemicalBonds, nativeDrawingStyleFromObjectStyle, type ChemDraftDocument, type MoleculeObject } from "@chemdraft/chem-core";
 import { atomPairOverlaps, distance, evaluateLayoutContacts, reconcileRingDoubleBondSides, transformPointForObject } from "@chemdraft/layout-engine";
 import { moleculeGeometryFromAtoms, stereoPerceptionMolfile, type PastedStructureDepiction } from "./molecule";
 import { phase4Timestamp } from "./shared";
@@ -38,7 +38,8 @@ export function cleanUpMoleculeSelection2d(
   const selected = cleanupSelectionAtomIds(molecule, selection);
   if (!selected.size || selected.size === molecule.atoms.length) return molecule;
   const index = new Map(molecule.atoms.map((atom, i) => [atom.id, i]));
-  const edges = molecule.bonds.map(bond => [index.get(bond.fromAtomId)!, index.get(bond.toAtomId)!] as const);
+  // Hydrogen-bonded pieces are laid out as separate pieces; the hydrogen bond follows its atoms.
+  const edges = chemicalBonds(molecule.bonds).map(bond => [index.get(bond.fromAtomId)!, index.get(bond.toAtomId)!] as const);
   const adjacency = molecule.atoms.map(() => [] as number[]);
   for (const [a, b] of edges) { adjacency[a]!.push(b); adjacency[b]!.push(a); }
   // The permitted single-atom no-op also applies to isolated atoms in a disjoint selection.

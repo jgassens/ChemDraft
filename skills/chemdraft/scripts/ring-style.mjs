@@ -201,11 +201,20 @@ export function letterColour(fill, opacity = 1) {
 const VALENCE = { C: 4, N: 3, O: 2, S: 2, P: 3, B: 3, Si: 4 };
 const ORDER = { single: 1, double: 2, triple: 3, aromatic: 1.5 };
 
+/** A hydrogen bond is drawn but is no chemical bond: no valence, no neighbor, no ring. A saved document
+ * writes it as a dashed single bond with `display.interaction: "hydrogen"`; ChemDraft reads that back as
+ * order "hydrogen", and either form is accepted here. */
+export const isHydrogenBond = (b) => b.order === "hydrogen" ||
+  (b.order === "single" && b.display?.bondStyle === "dashed" && b.display?.interaction === "hydrogen");
+
 export function model(mol, buildMol) {
   const atoms = new Map(mol.atoms.map((a) => [a.id, a]));
   const input = new Map((buildMol?.atoms ?? []).map((a) => [a.id, a.inputAtomIndex]));
   const bondsOf = new Map(mol.atoms.map((a) => [a.id, []]));
-  for (const b of mol.bonds) { bondsOf.get(b.fromAtomId)?.push(b); bondsOf.get(b.toAtomId)?.push(b); }
+  for (const b of mol.bonds) {
+    if (isHydrogenBond(b)) continue;
+    bondsOf.get(b.fromAtomId)?.push(b); bondsOf.get(b.toAtomId)?.push(b);
+  }
   const other = (b, id) => b.fromAtomId === id ? b.toAtomId : b.fromAtomId;
   const neighbours = (id) => (bondsOf.get(id) ?? []).map((b) => other(b, id));
   const implicitH = (id) => {
@@ -824,7 +833,7 @@ function transferCoordinates(m, source) {
   const ids = m.mol.atoms.map((a) => a.id);
   const atoms = m.mol.atoms.map((a) => ({ element: a.element, charge: a.formalCharge ?? 0 }));
   const position = new Map(ids.map((id, i) => [id, i]));
-  const bonds = m.mol.bonds.map((b) => ({ a: position.get(b.fromAtomId), b: position.get(b.toAtomId) }));
+  const bonds = m.mol.bonds.filter((b) => !isHydrogenBond(b)).map((b) => ({ a: position.get(b.fromAtomId), b: position.get(b.toAtomId) }));
   const dst = heavyGraph(atoms, bonds, (i) => m.implicitH(ids[i]));
   const src = heavyGraph(source.atoms, source.bonds, source.implicitH);
   const map = matchGraphs(src, dst);
@@ -868,7 +877,7 @@ function substituentGroups(m, rings, letters) {
   const ringBonds = new Set(rings.flatMap((r) => r.bondIds)), lettered = new Set(letters.flatMap(([, r]) => r.atomIds));
   const groups = [];
   for (const b of m.mol.bonds) {
-    if (ringBonds.has(b.id)) continue;
+    if (ringBonds.has(b.id) || isHydrogenBond(b)) continue;
     for (const [attach, root] of [[b.fromAtomId, b.toAtomId], [b.toAtomId, b.fromAtomId]]) {
       if (!lettered.has(attach) || lettered.has(root)) continue;
       const atoms = new Set([root]), queue = [root];
@@ -1776,7 +1785,7 @@ function runStyle(dir, name, optionsFile, checkout) {
       const rm = model(rmol);
       const index = new Map(rmol.atoms.map((a, i) => [a.id, i]));
       sources.push({ name: "canonical-SMILES rebuild", atoms: rmol.atoms.map((a) => ({ ...a, charge: a.formalCharge ?? 0 })),
-        bonds: rmol.bonds.map((b) => ({ a: index.get(b.fromAtomId), b: index.get(b.toAtomId) })), implicitH: (i) => rm.implicitH(rmol.atoms[i].id) });
+        bonds: rmol.bonds.filter((b) => !isHydrogenBond(b)).map((b) => ({ a: index.get(b.fromAtomId), b: index.get(b.toAtomId) })), implicitH: (i) => rm.implicitH(rmol.atoms[i].id) });
     }
     const { carbon, picture, report } = style(doc, buildMol, options, { sources, verify });
     report.layout.reference = reference;

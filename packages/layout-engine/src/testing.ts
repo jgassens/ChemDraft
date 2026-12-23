@@ -1,6 +1,7 @@
 import type { MoleculeAtom, MoleculeBond } from "@chemdraft/chem-core";
 
 export { kekuleSearchWorkForTesting } from "./valence";
+export { hydrogenBondCases, withDashedSingleBonds, withHydrogenBonds, type HydrogenBondCase } from "./hydrogenBondCases.fixture";
 export { atomLabelReferenceInk } from "./atomLabelInk.fixture";
 export { atomLabelPlanningWorkForTesting, setAtomLabelSignRelocationForTesting } from "./atomLabelSignRelocation";
 export { setAtomLabelOvalClippingForTesting } from "./atomLabelOvalClipping";
@@ -357,6 +358,7 @@ export function fusedPyrroleLadder(rings: number): TestMolecule {
 export function rawMolfileFixture(atoms: readonly MoleculeAtom[], bonds: readonly MoleculeBond[]): string {
   const i3 = (value: number) => String(value).padStart(3);
   const indices = new Map(atoms.map((atom, index) => [atom.id, index + 1]));
+  bonds = bonds.filter((bond) => bond.order !== "hydrogen");
   const lines = ["Raw aromatic fixture", "  ChemDraft test", "",
     `${i3(atoms.length)}${i3(bonds.length)}  0  0  0  0  0  0  0  0999 V2000`];
   for (const atom of atoms) lines.push(
@@ -364,7 +366,7 @@ export function rawMolfileFixture(atoms: readonly MoleculeAtom[], bonds: readonl
     ` ${atom.element.padEnd(3)} 0  0  0  0  0  0  0  0  0  0  0  0`
   );
   for (const bond of bonds) lines.push(
-    `${i3(indices.get(bond.fromAtomId)!)}${i3(indices.get(bond.toAtomId)!)}${i3({ single: 1, double: 2, triple: 3, aromatic: 4, unknown: 1 }[bond.order])}  0  0  0  0`
+    `${i3(indices.get(bond.fromAtomId)!)}${i3(indices.get(bond.toAtomId)!)}${i3({ single: 1, double: 2, triple: 3, aromatic: 4, unknown: 1, hydrogen: 0 }[bond.order])}  0  0  0  0`
   );
   atoms.forEach((atom, index) => {
     if (atom.formalCharge) lines.push(`M  CHG  1${String(index + 1).padStart(4)}${String(atom.formalCharge).padStart(4)}`);

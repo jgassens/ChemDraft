@@ -134,6 +134,13 @@ describe.each(["macos", "windows"] as const)("text paste formatting (%s)", platf
   const status = () => container.querySelector('[role="status"]')?.textContent;
   const nativeReads = () => vi.mocked(invoke).mock.calls.filter(([command]) => command === "read_clipboard_payload");
 
+  async function waitForPaste(assertion: () => void) {
+    await vi.waitFor(async () => {
+      await act(async () => { await Promise.resolve(); });
+      assertion();
+    }, { timeout: 15_000, interval: 50 });
+  }
+
   const tooLargeMessage = "Couldn't paste: clipboard flavor \"text/plain\" is too large (400.0 MB; the limit is 256 MB).";
 
   it.each([
@@ -147,6 +154,7 @@ describe.each(["macos", "windows"] as const)("text paste formatting (%s)", platf
     await act(async () => {
       window.dispatchEvent(new CustomEvent(DOM_COMMAND_EVENT, { detail: { commandId: "clipboard.paste" } }));
     });
+    await waitForPaste(() => expect(status()).toBe(message));
     expect(status()).toBe(message);
     expect(objects()).toHaveLength(0);
     await paste({ "text/plain": "" });
@@ -170,6 +178,7 @@ describe.each(["macos", "windows"] as const)("text paste formatting (%s)", platf
     await act(async () => {
       window.dispatchEvent(new CustomEvent(DOM_COMMAND_EVENT, { detail: { commandId: "clipboard.paste" } }));
     });
+    await waitForPaste(() => expect(status()).toBe(tooLargeMessage.replace("text/plain", CHEMDRAFT_SELECTION_CLIPBOARD_TYPE)));
     expect(status()).toBe(tooLargeMessage.replace("text/plain", CHEMDRAFT_SELECTION_CLIPBOARD_TYPE));
     expect(objects()).toHaveLength(0);
     runtime.desktop = false;
@@ -202,6 +211,7 @@ describe.each(["macos", "windows"] as const)("text paste formatting (%s)", platf
     await act(async () => {
       window.dispatchEvent(new CustomEvent(DOM_COMMAND_EVENT, { detail: { commandId: "clipboard.paste" } }));
     });
+    await waitForPaste(() => expect(objects().length).toBeGreaterThan(0));
     expectPictures(1);
     expect((await paste({ [type]: svg })).defaultPrevented).toBe(true);
     expectPictures(2);
@@ -219,6 +229,7 @@ describe.each(["macos", "windows"] as const)("text paste formatting (%s)", platf
     await act(async () => {
       window.dispatchEvent(new CustomEvent(DOM_COMMAND_EVENT, { detail: { commandId: "clipboard.paste" } }));
     });
+    await waitForPaste(() => expect(status()).toBe(expected));
     expect(status()).toBe(expected);
     expect(objects()).toHaveLength(0);
     expect((await paste({ "text/plain": svg })).defaultPrevented).toBe(true);
@@ -319,6 +330,7 @@ describe.each(["macos", "windows"] as const)("text paste formatting (%s)", platf
       // The same command event is emitted by the desktop Edit > Paste menu.
       await menu("clipboard.paste");
     }
+    await waitForPaste(() => expect(objects().length).toBeGreaterThan(0));
     expect(nativeReads()).toHaveLength(1);
     expect(objects()).toHaveLength(1);
     expect(objects()[0]).toMatchObject({ type: "text", text: sentence });
@@ -399,6 +411,7 @@ describe.each(["macos", "windows"] as const)("text paste formatting (%s)", platf
     await act(async () => {
       window.dispatchEvent(new CustomEvent(DOM_COMMAND_EVENT, { detail: { commandId: "clipboard.paste" } }));
     });
+    await waitForPaste(() => expect(status()).toBe(message));
     expect(status()).toBe(message);
     expect(objects()).toHaveLength(0);
     expect((await paste({ "text/html": html })).defaultPrevented).toBe(true);
@@ -419,6 +432,7 @@ describe.each(["macos", "windows"] as const)("text paste formatting (%s)", platf
     await act(async () => {
       window.dispatchEvent(new CustomEvent(DOM_COMMAND_EVENT, { detail: { commandId: "clipboard.paste" } }));
     });
+    await waitForPaste(() => expect(objects().length).toBeGreaterThan(0));
     expect(objects().map(object => object.type)).toEqual(["table"]);
     expect(status()).toBe("Pasted table");
     await paste({ "text/html": html });
@@ -541,6 +555,7 @@ describe.each(["macos", "windows"] as const)("text paste formatting (%s)", platf
     await act(async () => {
       window.dispatchEvent(new CustomEvent(DOM_COMMAND_EVENT, { detail: { commandId: "clipboard.paste" } }));
     });
+    await waitForPaste(() => expect(status()).toBe(cdxmlTooLarge));
     expect(status()).toBe(cdxmlTooLarge);
     expect(objects()).toHaveLength(0);
     // The DataTransfer exposes a valid selection, but the complete native read is guarded first.
@@ -577,6 +592,7 @@ describe.each(["macos", "windows"] as const)("text paste formatting (%s)", platf
     } else {
       expect((await paste({ "text/plain": "Material\tMW (g/mol)\tDensity (g/mL)" })).defaultPrevented).toBe(true);
     }
+    await waitForPaste(() => expect(objects().length).toBeGreaterThan(0));
     expect(nativeReads()).toHaveLength(1);
     expect(objects().map(object => object.type)).toEqual(["table"]);
     const table = objects()[0]!;
@@ -614,6 +630,7 @@ describe.each(["macos", "windows"] as const)("text paste formatting (%s)", platf
     const pasteButton = container.querySelector<HTMLButtonElement>('[data-context-target-kind="page"] [data-command-id="clipboard.paste"]');
     expect(pasteButton).not.toBeNull();
     await act(async () => pasteButton!.click());
+    await waitForPaste(() => expect(objects().length).toBeGreaterThan(0));
     expectFormatting();
     expect(nativeReads()).toHaveLength(1);
   });
@@ -628,6 +645,7 @@ describe.each(["macos", "windows"] as const)("text paste formatting (%s)", platf
     const button = container.querySelector<HTMLButtonElement>('[data-context-target-kind="page"] [data-command-id="clipboard.paste"]');
     expect(button).not.toBeNull();
     await act(async () => button!.click());
+    await waitForPaste(() => expect(status()).toBe(`Couldn't read the clipboard: ${clipboardBusy}`));
     expect(nativeReads()).toHaveLength(1);
     expect(objects()).toHaveLength(0);
     // Keep the templates branch's specific paste-failure wording for right-click native read errors.

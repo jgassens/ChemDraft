@@ -33,6 +33,7 @@
  */
 
 import type { MoleculeObject, MoleculeAtom, MoleculeBond } from "./schemas";
+import { chemicalBonds, chemicalMolecule } from "./bondGraph";
 
 /** Bond display styles that encode stereochemistry (vs. `bold`/`dashed` cosmetics). */
 export type StereoMarkerStyle = "wedge" | "hashed" | "wavy";
@@ -192,7 +193,7 @@ export function snapshotChemicalIdentity(
   options: SnapshotIdentityOptions = {}
 ): MoleculeIdentitySnapshot {
   const atoms = molecule.atoms;
-  const bonds = molecule.bonds;
+  const bonds = chemicalBonds(molecule.bonds);
   const colors = weisfeilerLehmanColors(atoms, bonds);
 
   const atomMultiset = atoms.map(atomInitialColor).sort();
@@ -227,7 +228,7 @@ export function snapshotChemicalIdentity(
 
   const snapshot: MoleculeIdentitySnapshot = { graph };
   if (options.canonicalize) {
-    snapshot.canonical = options.canonicalize(molecule);
+    snapshot.canonical = options.canonicalize(chemicalMolecule(molecule));
   }
   return snapshot;
 }

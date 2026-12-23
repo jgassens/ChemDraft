@@ -381,7 +381,7 @@ describe("adding or removing the style on a double bond changes only that bond's
 describe("a crossed double bond in a molecule that also holds a dative bond", () => {
   it.each([["the one-line-dashed tool", style], ["the Double Bond tool", undefined]] as const)("refuses %s cleanly", (_name, bondStyle) => {
     const xml = '<CDXML><page id="1"><fragment id="2"><n id="3" p="0 30"/><n id="4" p="30 30"/><n id="5" p="45 5"/>' +
-      '<b id="6" B="3" E="4" Order="2" Display="Wavy"/><b id="7" B="4" E="5" Order="1" Display="Dash"/></fragment></page></CDXML>';
+      '<b id="6" B="3" E="4" Order="2" Display="Wavy"/><b id="7" B="4" E="5" Order="dative" Display="Dash"/></fragment></page></CDXML>';
     const document = openChemDraftPayload(xml).document!;
     const molecule = document.pages[0]!.objects[0] as MoleculeObject;
     expect(molecule.bonds.some(isDativeBond)).toBe(true);

@@ -70,6 +70,15 @@ it("uses the light toolbar theme for native select menus, including their opaque
   expect(cssRule(":root")).toContain("--cd-bg-control: #ffffff;");
 });
 
+it("lets linked figure selects fit their native text while retaining the row height", () => {
+  const select = cssRule(".lf-select");
+  expect(select).toContain("height: auto;");
+  expect(select).toContain("min-height: 20px;");
+  expect(select).toContain("align-self: stretch;");
+  expect(select).not.toMatch(/(?:^|[;\s])height\s*:\s*20px\s*;/);
+  expect(cssRule(".lf-meta-field")).toContain("min-height: 20px;");
+});
+
 it("covers every dialog and panel select with the shared light menu rules", () => {
   const selectors = [".native-dialog-panel-select", ".lf-select"];
   const rules = [...css.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^{}]+)\}/g)];

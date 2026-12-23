@@ -1,7 +1,30 @@
+import { isHydrogenBond, type MoleculeObject } from "@chemdraft/chem-core";
 import { quatConjugate, rotateVectorByQuat, type Quaternion } from "./rotation3d";
 import { conformerCentroid, medianBondLength3d, overlayScale } from "./spinOverlay";
 
 type BondPair = readonly [number, number];
+
+/**
+ * A molecule's bonds as atom-index pairs: every drawn bond (the overlay draws each), and the chemical
+ * ones alone. The engine embeds each chemical piece on its own and a hydrogen bond has no bond length,
+ * so the pieces (`computeSpinFragmentArrangement`) and the overlay's scale read `chemicalBondPairs`.
+ */
+export function spinBondPairs(molecule: Pick<MoleculeObject, "atoms" | "bonds">): {
+  bondPairs: [number, number][];
+  chemicalBondPairs: [number, number][];
+} {
+  const atomIndex = new Map(molecule.atoms.map((atom, index) => [atom.id, index] as const));
+  const bondPairs: [number, number][] = [];
+  const chemicalBondPairs: [number, number][] = [];
+  for (const bond of molecule.bonds) {
+    const from = atomIndex.get(bond.fromAtomId);
+    const to = atomIndex.get(bond.toAtomId);
+    if (from === undefined || to === undefined) continue;
+    bondPairs.push([from, to]);
+    if (!isHydrogenBond(bond)) chemicalBondPairs.push([from, to]);
+  }
+  return { bondPairs, chemicalBondPairs };
+}
 export type SpinFragmentArrangement = {
   /** Opening centres relative to the molecule centroid, in page px in the conformer's frame.
    * Independent of the embedded/refined ScreenPlacement.scale and the user's live rotation. */

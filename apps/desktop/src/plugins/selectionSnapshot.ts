@@ -1,8 +1,10 @@
 import {
-  isDativeBond, isEngineDocument, molfileWritableBonds, moleculeToMolfileV2000,
+  chemicalBonds, isDativeBond, isEngineDocument, molfileWritableBonds, moleculeToMolfileV2000, storedSourceWithoutHydrogenBonds,
   type ChemDraftDocument, type MoleculeAtom, type MoleculeBond, type MoleculeObject
 } from "@chemdraft/chem-core";
-import { expandNativeMoleculeLabelGroups, nativeSingleHeavyElementLabelValence } from "@chemdraft/document-workflow-core";
+import {
+  expandNativeMoleculeLabelGroups, nativeSingleHeavyElementLabelValence, storedSourceDescribesDrawing, tryNativeSingleBondGraphSmiles
+} from "@chemdraft/document-workflow-core";
 import { nativeBondOrderResolution, nativeBondOrderValue } from "@chemdraft/layout-engine";
 import {
   createStructureSourceFingerprint,
@@ -48,7 +50,8 @@ function connectionPointsFor(molecule: MoleculeObject): PluginFacingStructure["c
   // Label expansion keeps drawn atom ids and indices, and the molfile writer uses that order.
   const atomIndices = new Map(molecule.atoms.map((atom, index) => [atom.id, index + 1]));
   const bondsByPoint = new Map(drawnPoints.map(atom => [atom.id, [] as MoleculeBond[]]));
-  for (const bond of molecule.bonds) {
+  // The molfile handed over leaves hydrogen bonds out, so they never count as a point's bond.
+  for (const bond of chemicalBonds(molecule.bonds)) {
     if (!atomIndices.has(bond.fromAtomId) || !atomIndices.has(bond.toAtomId)) continue;
     bondsByPoint.get(bond.fromAtomId)?.push(bond);
     bondsByPoint.get(bond.toAtomId)?.push(bond);
@@ -152,7 +155,16 @@ export function pluginFacingStructure(
       // rather than dropping the molecule from the selection.
     }
   }
-  return { structureFormat: molecule.structureFormat, structure: molecule.structure, connectionPoints: [] };
+  // A stored text beside a hydrogen bond may read the bond as a real one: a plugin then gets the drawing's own SMILES, or nothing.
+  if (molecule.atoms?.length && !storedSourceDescribesDrawing(molecule)) {
+    const written = tryNativeSingleBondGraphSmiles(molecule.atoms, molecule.bonds);
+    warnings.push(`The stored structure of molecule ${molecule.id} does not match its drawing and was not used` +
+      ("smiles" in written ? "." : `. ${written.refused}`));
+    return { structureFormat: "smiles", structure: "smiles" in written ? written.smiles : "", connectionPoints: [] };
+  }
+  // A stored molfile may still hold hydrogen bond records (type 10), which no plugin reads.
+  const { structureFormat, structure } = storedSourceWithoutHydrogenBonds(molecule);
+  return { structureFormat, structure, connectionPoints: [] };
 }
 
 /**
@@ -200,7 +212,7 @@ function moleculeStereoGeometry(molecule: MoleculeObject): Array<[string, number
 
   const atoms = new Map(molecule.atoms.map(atom => [atom.id, atom]));
   const neighbors = new Map(molecule.atoms.map(atom => [atom.id, [] as MoleculeAtom[]]));
-  for (const bond of molecule.bonds) {
+  for (const bond of chemicalBonds(molecule.bonds)) {
     const from = atoms.get(bond.fromAtomId);
     const to = atoms.get(bond.toAtomId);
     if (from && to) {

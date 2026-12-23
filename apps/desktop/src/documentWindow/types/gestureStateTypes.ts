@@ -4,7 +4,7 @@ import type { PageSvgElementFragment } from "@chemdraft/layout-engine";
 import type {
   GraphicStylePaintTarget, NativeBondDisplayStyle, NativeBondOrderTarget, NativeBondOrderValue, NativeChainAnchor, NativeDoubleBondSide,
   NativeGraphicGradientHandleId, NativeGraphicMarkerHandleId, NativeGraphicPathEditHandle, NativeMoleculeDeleteTarget,
-  NativeMoleculeTemplateId, Spin3dEngineProvenance, documentObjectInteractionBounds
+  NativeMoleculeTemplateId, NativeSingleBondPlacement, Spin3dEngineProvenance, documentObjectInteractionBounds
 } from "../../documentWorkflow";
 import type { Quaternion } from "../../interaction/rotation3d";
 import type { ScreenPlacement } from "../../interaction/spinOverlay";
@@ -25,6 +25,8 @@ export type FreeformNativeBondPreview = {
   objectId: string;
   atomId: string;
   targetAtomId?: string;
+  /** The bond the drag lands on: the release edits it as a click would, and no atom is added. */
+  existingBond?: NativeBondOrderTarget;
   newAtomPoint: ClientPoint;
   customLength: boolean;
   lengthAngstrom: number;
@@ -39,8 +41,11 @@ export type NativeBondDragState = {
   startPoint: ClientPoint;
   latestPoint: ClientPoint;
   dragging: boolean;
-  connectsForeignAtom: boolean;
   freeformUnlocked: boolean;
+  /** Resolved with the latest preview; set when the drag lands on a bond its atom already has. */
+  existingBond?: NativeBondOrderTarget;
+  /** The document the latest preview was planned from: the release trusts that plan only while it is current. */
+  plannedDocument?: ChemDraftDocument;
   altKey: boolean;
 };
 export type NativePlacementDragState = {
@@ -56,12 +61,16 @@ export type NativePlacementDragState = {
   bondStyle?: NativeBondDisplayStyle;
   bondOrder?: NativeBondOrderValue;
   bondStereo?: "either";
+  /** What the latest frame of a bond drag drew, joined or refused. */
+  bondPlacement?: NativeSingleBondPlacement;
   templateId?: NativeMoleculeTemplateId;
   arrowKind?: ArrowObject["arrowKind"];
   bracketKind?: BracketObject["bracketKind"];
   chainAnchor?: NativeChainAnchor;
   /** Flexible chain variant: the zig-zag follows the accumulated pointer path. */
   chainFlexible?: boolean;
+  /** Why the latest chain frame was refused (it lay on an existing bond or atom); cleared with each frame. */
+  chainRefusal?: string;
   /** Pointer path (page coords) accumulated across the drag for the flexible chain. */
   chainPath?: ClientPoint[];
   artLineCommandId?: string;

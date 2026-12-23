@@ -622,7 +622,7 @@ describe("clipboard-adapter", () => {
     expect(graph.bonds[2].bondStyle).toBeUndefined();
   });
 
-  it("parses a nonstandard V2000 coordination type 9 as a dashed single bond and warns", () => {
+  it("parses a nonstandard V2000 coordination type 9 as a dative arrow, as written, and warns", () => {
     const dativeV2000 = [
       "ChemDraft dative",
       "  ChemDraft",
@@ -637,12 +637,12 @@ describe("clipboard-adapter", () => {
     const graph = parseMolfileGraph(dativeV2000);
 
     expect(graph.bonds).toEqual([
-      { id: "bond_001", fromAtomId: "atom_001", toAtomId: "atom_002", order: "single", bondStyle: "dashed" }
+      { id: "bond_001", fromAtomId: "atom_001", toAtomId: "atom_002", order: "single", bondStyle: "dashed", dativeArrow: true }
     ]);
     expect(graph.warnings).toEqual([
       {
         code: "clipboard.v2000_coordination_bond",
-        message: "V2000 bond 1 uses coordination type 9; read as a dative (dashed) single bond."
+        message: "V2000 bond 1 uses coordination type 9; read as a dative bond drawn as an arrow from atom 1 to atom 2."
       }
     ]);
   });
@@ -760,9 +760,9 @@ describe("clipboard-adapter", () => {
     ]);
   });
 
-  it("parses a V3000 coordination bond (type 9) as a dashed single bond", () => {
+  it("parses a V3000 coordination bond (type 9) as a dative arrow from its first atom to its second", () => {
     // ChemDraft's own V3000 writer emits dative bonds as type 9; reading one back must restore
-    // the native representation (single order + dashed display style), not an "unknown" order.
+    // the native representation (single order + dashed display style, drawn as an arrow), not an "unknown" order.
     const dativeV3000 = [
       "ChemDraft V3000",
       "  ChemDraft",
@@ -786,7 +786,7 @@ describe("clipboard-adapter", () => {
     const graph = parseMolfileGraph(dativeV3000);
 
     expect(graph.bonds).toEqual([
-      { id: "bond_001", fromAtomId: "atom_001", toAtomId: "atom_002", order: "single", bondStyle: "dashed" },
+      { id: "bond_001", fromAtomId: "atom_001", toAtomId: "atom_002", order: "single", bondStyle: "dashed", dativeArrow: true },
       { id: "bond_002", fromAtomId: "atom_002", toAtomId: "atom_003", order: "single" }
     ]);
   });

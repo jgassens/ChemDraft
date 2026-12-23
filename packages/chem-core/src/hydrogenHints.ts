@@ -1,4 +1,4 @@
-import { bridgeBondIndices, isDativeBond } from "./bondGraph";
+import { bridgeBondIndices, chemicalBonds, isDativeBond, isHydrogenBond } from "./bondGraph";
 import { atomicNumberForElementSymbol } from "./elements";
 import { isTableAbbreviationLabel } from "./abbreviationLabels";
 import { abbreviationForBondedElementLabel } from "@chemdraft/template-library/abbreviations";
@@ -61,7 +61,7 @@ export function atomImpliedRadicalCount(atom: MoleculeAtom, bonds: readonly Mole
   if (atom.element !== "H" && atom.element !== "D" && atom.element !== "T") return 0;
   if (atom.labelLiteral === true || atom.formalCharge !== 0 || (atom.markRadicals ?? 0) !== 0) return 0;
   if (atomStatedHydrogenCount(atom, bonds) !== undefined) return 0;
-  return bonds.some((bond) => bond.fromAtomId === atom.id || bond.toAtomId === atom.id) ? 0 : 1;
+  return bonds.some((bond) => !isHydrogenBond(bond) && (bond.fromAtomId === atom.id || bond.toAtomId === atom.id)) ? 0 : 1;
 }
 
 /**
@@ -193,7 +193,7 @@ function statedCountCarrier(
 function readsAsTypedGroupLabel(atom: MoleculeAtom, bonds: readonly MoleculeBond[]): boolean {
   return atom.labelLiteral === true &&
     abbreviationForBondedElementLabel(atom.element) !== undefined &&
-    (atom.labelAsGroup === true || bonds.some((bond) => bond.fromAtomId === atom.id || bond.toAtomId === atom.id));
+    (atom.labelAsGroup === true || bonds.some((bond) => !isHydrogenBond(bond) && (bond.fromAtomId === atom.id || bond.toAtomId === atom.id)));
 }
 
 /**
@@ -342,8 +342,9 @@ export function clearChangedAtomHydrogenHints(
   // New atoms reached by a new bond from an atom `previous` has: joined onto the old graph.
   const joined = new Set<string>();
   const oldAtoms = new Map(previous.atoms.map((atom) => [atom.id, atom]));
-  const oldBonds = new Map(previous.bonds.map((bond) => [bond.id, bond]));
-  for (const bond of bonds) {
+  // A hydrogen bond drawn, erased or made from a chemical bond is read as that chemical bond erased or drawn.
+  const oldBonds = new Map(chemicalBonds(previous.bonds).map((bond) => [bond.id, bond]));
+  for (const bond of chemicalBonds(bonds)) {
     const old = oldBonds.get(bond.id);
     oldBonds.delete(bond.id);
     const sameEndpoints = old && (
@@ -421,7 +422,7 @@ export function dropOrphanedHydrogenHints(
     const bond = bonds[index]!;
     return bond.fromAtomId === atomId ? bond.toAtomId : bond.fromAtomId;
   };
-  const bridges = bridgeBondIndices(bonds, otherEnd, () => true);
+  const bridges = bridgeBondIndices(bonds, otherEnd, (bond) => !isHydrogenBond(bond));
   const inRing = new Set<string>();
   const aromatic = new Set<string>();
   bonds.forEach((bond, index) => {
