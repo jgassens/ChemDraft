@@ -10,6 +10,11 @@ import { nativePrompt } from "./nativePrompt";
  * the part that matters most — saving the open document before the installer takes over, because on
  * Windows `install()` ends the process with `exit(0)` and never reaches the normal quit flush.
  *
+ * Editing is never locked. The save the restart relies on (`flushSessionForRestart`: on Windows the one
+ * just before `install()`, on Linux the one just before the restart) writes again until nothing changed
+ * while it wrote, and the installer or the restart follows it at once. Whenever ChemDraft then keeps
+ * running, `unmarkSession` replaces that session with an ordinary one.
+ *
  * When the installer never starts (the all-users installer's UAC prompt cancelled, os error 1223),
  * `install()` rejects and ChemDraft keeps running. Native code keeps the window up in that case
  * (src-tauri/src/app_update_install.rs); this flow also shows and focuses the window it runs in if it
@@ -194,6 +199,12 @@ export interface UpdateFlowDeps {
   setStatus(text: string): void;
   /** Write the document session to disk now. Rejects if it could not be saved. */
   flushSession(): Promise<void>;
+  /** The save the restart relies on: written until it holds what is open now, and marked, so the next
+   *  launch reopens all of it whatever the startup setting says. Rejects if it could not be saved. */
+  flushSessionForRestart(): Promise<void>;
+  /** ChemDraft keeps running after all: the marked session is replaced by an ordinary one. Does nothing
+   *  when none was asked for. */
+  unmarkSession(): Promise<void>;
   /** Show and focus the document window if it is hidden. Called after a failed install, before the
    *  error is reported; a rejection is logged and never stops the report. */
   showDocumentWindow(): Promise<void>;
@@ -215,6 +226,13 @@ export type UpdateFlowOutcome =
   | "install-failed";
 
 const DIALOG_TITLE = "ChemDraft Update";
+
+/** Runs before a failure is reported; its own failure never stops the report. */
+async function unmarkSession(deps: UpdateFlowDeps): Promise<void> {
+  await deps.unmarkSession().catch((error: unknown) => {
+    console.warn("Could not save the session again after the failed update:", error);
+  });
+}
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -310,16 +328,17 @@ export async function runUpdateFlow(
       }
     });
     // The installer ends this process. Anything not on disk now is gone, so a failed save stops the
-    // update rather than risking the document.
+    // update rather than risking the document. Linux saves again before its restart (finishLinuxInstall).
     step = "save";
     deps.setStatus(`Saving your document before installing ChemDraft ${update.version}…`);
-    await deps.flushSession();
+    await (linux ? deps.flushSession() : deps.flushSessionForRestart());
     step = "install";
     deps.setStatus(`Installing ChemDraft ${update.version}…`);
     await update.install();
   } catch (error) {
     // The installer did not take over, so this process carries on: make sure its window is there to
     // carry on in before saying why (a native hook used to hide every window before the launch).
+    await unmarkSession(deps);
     await deps.showDocumentWindow().catch((showError: unknown) => {
       console.warn("Could not show the document window after the failed update:", showError);
     });
@@ -346,8 +365,9 @@ async function finishLinuxInstall(update: AvailableUpdate, deps: UpdateFlowDeps)
   await update.close().catch(() => undefined);
   try {
     deps.setStatus(`Saving your document before restarting into ChemDraft ${version}…`);
-    await deps.flushSession();
+    await deps.flushSessionForRestart();
   } catch (error) {
+    await unmarkSession(deps);
     deps.setStatus(`ChemDraft ${version} is installed; restart ChemDraft to use it`);
     await deps.message(
       `ChemDraft ${version} is installed, but your document couldn't be saved (${errorText(error)}), so ChemDraft didn't restart. Save your work, then quit and reopen ChemDraft.`,
@@ -360,6 +380,7 @@ async function finishLinuxInstall(update: AvailableUpdate, deps: UpdateFlowDeps)
     await deps.restart();
     return "restarting";
   } catch (error) {
+    await unmarkSession(deps);
     deps.setStatus(`ChemDraft ${version} is installed; restart ChemDraft to use it`);
     await deps.message(
       `ChemDraft ${version} is installed, but ChemDraft couldn't restart itself (${errorText(error)}). Quit and reopen ChemDraft to use it.`,
@@ -453,7 +474,9 @@ export async function currentUpdateBuildInfo(isDesktop: boolean, platform: strin
 /** The real dependencies: the updater plugin, the dialog plugin, the window this flow runs in (the
  *  document window), the app's own status/session, and its relaunch (the same `relaunch_app` the
  *  image-permission restart uses; the caller has saved the session first). */
-export function tauriUpdateFlowDeps(app: Pick<UpdateFlowDeps, "setStatus" | "flushSession">): UpdateFlowDeps {
+export function tauriUpdateFlowDeps(
+  app: Pick<UpdateFlowDeps, "setStatus" | "flushSession" | "flushSessionForRestart" | "unmarkSession">
+): UpdateFlowDeps {
   return {
     ...app,
     restart: async () => {
