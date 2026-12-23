@@ -223,7 +223,7 @@ export interface MoleculeLayoutBond {
   id?: string;
   fromAtomId: string;
   toAtomId: string;
-  /** Read only to keep an sp atom linear (`bondGrowthAngleDegrees`); absent counts as single. */
+  /** Read only to keep an sp atom linear (`bondGrowthAngleDegrees`) and to tell a hydrogen bond; absent counts as single. */
   order?: string;
 }
 
@@ -794,6 +794,25 @@ function aimedDragStop(input: {
   return nearest.neighbor || !isStop(input.directionDegrees) ? nearest : { directionDegrees: input.directionDegrees };
 }
 
+/** Whether a hydrogen bond joins the two atoms and other bonds connect them too: a real bond drawn there closes a ring. */
+function hydrogenBondSpansRing(bonds: readonly MoleculeLayoutBond[], atomId: string, otherId: string): boolean {
+  const between = bonds.find((bond) => (bond.fromAtomId === atomId && bond.toAtomId === otherId) ||
+    (bond.fromAtomId === otherId && bond.toAtomId === atomId));
+  if (between?.order !== "hydrogen") {
+    return false;
+  }
+  const reached = new Set([atomId]);
+  for (let size = 0; size < reached.size;) {
+    size = reached.size;
+    for (const bond of bonds) {
+      if (bond.order !== "hydrogen" && reached.has(bond.fromAtomId) !== reached.has(bond.toAtomId)) {
+        reached.add(bond.fromAtomId).add(bond.toAtomId);
+      }
+    }
+  }
+  return reached.has(otherId);
+}
+
 export function planFreeformBondExtension(input: FreeformBondExtensionPlanningInput): BondExtensionPlan | undefined {
   const configuredMinimumBondLength = input.minimumBondLength ?? 12;
   const minimumBondLength = input.forceCustomLength
@@ -903,9 +922,12 @@ export function planFreeformBondExtension(input: FreeformBondExtensionPlanningIn
   // the drag back. A free angle (or no aim) is the user's own: it edits a bond only where it ends on its atom.
   const picked = stop ? stop.neighbor : bondedLanding(plannedEndPoint, input.freeAngle);
   const landed = unbondedLanding(plannedEndPoint);
-  if (picked && !(landed && !stop && distance(landed, plannedEndPoint) < distance(picked, plannedEndPoint))) {
-    const bonded = bondAtPointerOnLine({ source, neighbors: directed, picked, pointer: input.endPoint, bondLength: input.bondLength });
+  const planAlong = (neighbor: MoleculeLayoutAtom) => {
+    const bonded = bondAtPointerOnLine({ source, neighbors: directed, picked: neighbor, pointer: input.endPoint, bondLength: input.bondLength });
     return planTo(bonded, { x: bonded.x, y: bonded.y }, true);
+  };
+  if (picked && !(landed && !stop && distance(landed, plannedEndPoint) < distance(picked, plannedEndPoint))) {
+    return planAlong(picked);
   }
   // The straight-through aim off an sp end (`linearBondGrowthAimDegrees`) is a snap, not the user's aim.
   // A free-angle aim that happens to equal it is still the user's: it is kept or the plan declines.
@@ -919,6 +941,23 @@ export function planFreeformBondExtension(input: FreeformBondExtensionPlanningIn
   // go on it does. The straight-through snap does so only where the pointer goes toward the atom too.
   if (landed && (!straightThrough || runsAlongBond(source, input.endPoint, landed))) {
     return planTo(landed, clampPointToBounds(landed, input.pageBounds));
+  }
+  // Where the planned end of a snapped drag has no such atom, the hand's end is asked: as far from the source, in
+  // the pointer's own direction. It only finds an atom to connect to, never one at or behind a bonded neighbor in
+  // the same direction; a new atom stays where the snap puts it. A drag too short to leave its source ends on nothing.
+  if (stop && !straightThrough && plannedLength >= overlap) {
+    const hand = directionFromAngle(degreesToRadians(placementAimDegrees(source, input.endPoint)));
+    const handEndPoint = { x: source.x + hand.x * plannedLength, y: source.y + hand.y * plannedLength };
+    const pointedAt = unbondedLanding(handEndPoint);
+    if (pointedAt && !neighbors.some((neighbor) =>
+      runsAlongBond(source, pointedAt, neighbor) && distance(source, neighbor) <= distance(source, pointedAt))) {
+      return planTo(pointedAt, clampPointToBounds(pointedAt, input.pageBounds));
+    }
+    // The two ends of an open ring close as easily where a hydrogen bond already joins them.
+    const partner = bondedLanding(handEndPoint, true);
+    if (partner && hydrogenBondSpansRing(input.bonds, source.id, partner.id)) {
+      return planAlong(partner);
+    }
   }
   // Shorten aimed placement along its ray at the page edge, preserving the supplied angle.
   let newAtomPoint = input.directionDegrees !== undefined

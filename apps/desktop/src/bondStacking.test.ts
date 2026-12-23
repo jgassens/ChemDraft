@@ -126,29 +126,36 @@ describe("a freeform bond drag along two bonds on one line", () => {
 
 describe("a freeform bond drag beside a hydrogen bond", () => {
   const origin = { x: 300, y: 300 };
-  /** C-O with an N `length` away at `tilt`, joined to the O by a hydrogen bond or by a plain one. */
-  const joined = (order: "hydrogen" | "single", tilt: number, length: number) => {
-    const d = drawing("COCN", [polar(origin, tilt + 120, 22), origin, polar(origin, tilt, length + 200), polar(origin, tilt, length)]);
-    const [c, o, , n] = d.atoms;
+  type Near = readonly [from: 1 | 2, degrees: number, reach: number];
+  /** C-O with an N `length` away at `tilt`, joined to the O by a hydrogen bond or by a plain one, and an unbonded C `near` the line, seen from either. */
+  const joined = (order: "hydrogen" | "single", tilt: number, length: number, near?: Near) => {
+    const partner = polar(origin, tilt, length);
+    const beside = near ? polar(near[0] === 1 ? origin : partner, tilt + near[1] + (near[0] === 2 ? 180 : 0), near[2] * 22) : polar(origin, tilt, length + 200);
+    const d = drawing("COCN", [polar(origin, tilt + 120, 22), origin, beside, partner]);
+    const [c, o, x, n] = d.atoms;
     const bonds: MoleculeBond[] = [{ id: "co", fromAtomId: c!.id, toAtomId: o!.id, order: "single" },
       { id: "x", fromAtomId: o!.id, toAtomId: n!.id, order }];
-    const molecule = { ...d.molecule, atoms: [c!, o!, n!], bonds };
+    const molecule = { ...d.molecule, atoms: near ? [c!, o!, n!, x!] : [c!, o!, n!], bonds };
     return { ...d, molecule, atoms: molecule.atoms };
   };
 
   it("goes exactly where the same drag goes beside a plain bond of that length, short or long, snapped or not", () => {
     const wrong: string[] = [];
-    let edits = 0, drawn = 0;
-    for (const tilt of [0, 7, 23]) for (const length of [22, 1.4 * 22, 1.6 * 22, 2.2 * 22]) {
-      const hydrogen = joined("hydrogen", tilt, length), plain = joined("single", tilt, length);
-      for (let aim = -180; aim < 180; aim += 4) for (const reach of [10, 22, 30, 1.6 * 22, 60]) {
+    let edits = 0, drawn = 0, connected = 0;
+    const beside: Array<Near | undefined> = [undefined, [1, 9, 1.18], [1, -14, 1], [1, 20, 1], [2, 13, 1], [2, -18, 1.1]];
+    for (const tilt of [0, 7, 23]) for (const length of [22, 1.4 * 22, 1.6 * 22, 2.2 * 22]) for (const near of beside) {
+      const hydrogen = joined("hydrogen", tilt, length, near), plain = joined("single", tilt, length, near);
+      // The atom beside the line only matters to a drag that goes roughly its way.
+      const [first, last, step] = near ? [-40, 40, 2.5] : [-180, 179, 4];
+      for (let aim = first!; aim <= last!; aim += step!) for (const reach of [10, 22, 30, 1.6 * 22, 60]) {
         for (const options of [{ placementAltKey: false }, { placementAltKey: true }, { placementAltKey: false, forceCustomLength: true }]) {
           for (const from of [1, 2]) {
             const point = polar(plain.atoms[from]!, tilt + aim + (from === 2 ? 180 : 0), reach);
             const want = growth(plain, from, point, options);
             const goes = (preview: typeof want) => JSON.stringify([preview?.existingBond, preview?.targetAtomId, preview?.newAtomPoint, preview?.customLength]);
-            if (goes(growth(hydrogen, from, point, options)) !== goes(want)) wrong.push(`${length} at ${tilt}, aim ${aim}, reach ${reach}, from ${from}, ${JSON.stringify(options)}`);
+            if (goes(growth(hydrogen, from, point, options)) !== goes(want)) wrong.push(`${length} at ${tilt}, atom ${near}, aim ${aim}, reach ${reach}, from ${from}, ${JSON.stringify(options)}`);
             if (want?.existingBond?.bondId === "x") edits += 1;
+            else if (near && want?.targetAtomId === plain.atoms[3]!.id) connected += 1;
             else drawn += 1;
           }
         }
@@ -157,6 +164,25 @@ describe("a freeform bond drag beside a hydrogen bond", () => {
     expect(wrong.slice(0, 5)).toEqual([]);
     expect(edits).toBeGreaterThan(1000);
     expect(drawn).toBeGreaterThan(1000);
+    expect(connected).toBeGreaterThan(1000);
+  });
+
+  it("a careless drag connects to an unbonded atom beside the hydrogen bond, never to one at or behind the partner", () => {
+    const target = (length: number, near: Near, aim: number, reach = 0.6) => {
+      const d = joined("hydrogen", 0, length, near), plan = growth(d, near[0], polar(d.atoms[near[0]]!, aim + (near[0] === 2 ? 180 : 0), reach * 22));
+      return plan?.existingBond?.bondId ?? (plan?.targetAtomId === d.atoms[3]!.id ? "atom" : plan?.targetAtomId ?? "new");
+    };
+    for (const length of [22, 1.4 * 22, 2.2 * 22]) for (const from of [1, 2] as const) for (const side of [1, -1]) {
+      const name = `${length} from ${from}, side ${side}`;
+      // Aimed 24 degrees off, the drag snaps to 30, whose end is 26% of a bond length from the atom at 15.
+      expect(target(length, [from, side * 15, 1], side * 24), name).toBe("atom");
+    }
+    for (const from of [1, 2] as const) for (const side of [1, -1]) for (const length of [0.7 * 22, 22]) {
+      // At 10 degrees off the hand's end is on an atom at 0 or 2, the snapped end at 15 is not, and the partner is in front.
+      for (const degrees of [0, 2]) for (const reach of [1.02, 1.08]) {
+        expect(target(length, [from, side * degrees, reach], side * 10), `${length} from ${from}, atom at ${side * degrees}, ${reach}`).toBe("new");
+      }
+    }
   });
 
   it("a drag that stops one bond length along a long hydrogen bond edits it; only a free angle draws there, as on a plain bond", () => {
@@ -262,6 +288,49 @@ describe("an unbonded atom by a hydrogen bond, or none", () => {
           `${length} at ${tilt} from ${from}, ${reach}, ${error} off`).toMatchObject({ existingBond: { bondId: "x" }, targetAtomId: partner.id });
       }
     }
+  });
+
+  describe("a six-membered ring closed early, up to 11 degrees off", () => {
+    const errors = [0, 3, -3, 6, -6, 9, -9, 11, -11];
+    /** The open ring and an N-methyl whose N is hydrogen-bonded to ring atom `holder`, `turn` off straight outward; without `holder`, to nothing. */
+    const heldRing = (tilt: number, holder?: number, turn = 0) => {
+      const ring = Array.from({ length: 6 }, (_, index) => polar(origin, tilt + index * 60, L));
+      const n = polar(ring[holder ?? 0]!, tilt + (holder ?? 0) * 60 + turn, 1.4 * L);
+      const d = drawing("CCCCCCCNC", [...ring, polar(n, tilt + 180, 200), n, polar(n, tilt + (holder ?? 0) * 60 + turn, L)]);
+      const atoms = d.atoms.filter((_, index) => index !== 6), ids = new Set(atoms.map(({ id }) => id));
+      const bonds = d.molecule.bonds.filter(bond => ids.has(bond.fromAtomId) && ids.has(bond.toAtomId));
+      return { d, molecule: { ...d.molecule, atoms, bonds: holder === undefined ? bonds
+        : [...bonds, { id: "hb", fromAtomId: atoms[6]!.id, toAtomId: atoms[holder]!.id, order: "hydrogen" as const }] } };
+    };
+
+    it("where a ring atom holds a hydrogen bond to another molecule: one bond closes it and the hydrogen bond stays", () => {
+      for (const tilt of [0, 11, 20, 33]) for (const holder of [0, 2, 5]) for (const turn of [0, 30, -30]) {
+        const { d, molecule } = heldRing(tilt, holder, turn);
+        for (const from of [0, 5]) for (const reach of [0.4, 0.6, 0.8]) for (const error of errors) {
+          const source = molecule.atoms[from]!, end = molecule.atoms[5 - from]!, name = `turned ${tilt}, held at ${holder} by ${turn}, from ${from} at ${reach}, ${error} off`;
+          const point = polar(source, Math.atan2(end.y - source.y, end.x - source.x) * 180 / Math.PI + error, reach * L);
+          expect(growth({ ...d, molecule, atoms: molecule.atoms }, from, point), name).toMatchObject({ targetAtomId: end.id, newAtomPoint: { x: end.x, y: end.y }, existingBond: undefined });
+          if (reach !== 0.6) continue;
+          const after = release(d, molecule, from, point, { placementAltKey: false });
+          expect(after.atoms, name).toHaveLength(8);
+          expect(after.bonds, name).toEqual([...molecule.bonds, expect.objectContaining({ fromAtomId: source.id, toAtomId: end.id, order: "single" })]);
+        }
+      }
+    });
+
+    it("where a hydrogen bond joins the two ends: the drag is that bond's, and draws no atom beside it", () => {
+      const wrong: string[] = [];
+      for (const tilt of [0, 7, 11, 20, 33]) {
+        const { d, molecule: open } = heldRing(tilt);
+        const molecule: MoleculeObject = { ...open, bonds: [...open.bonds, { id: "x", fromAtomId: open.atoms[5]!.id, toAtomId: open.atoms[0]!.id, order: "hydrogen" }] };
+        for (const from of [0, 5]) for (const reach of [0.4, 0.6, 0.8]) for (const error of errors) {
+          const source = molecule.atoms[from]!, end = molecule.atoms[5 - from]!;
+          const plan = growth({ ...d, molecule, atoms: molecule.atoms }, from, polar(source, Math.atan2(end.y - source.y, end.x - source.x) * 180 / Math.PI + error, reach * L));
+          if (plan?.existingBond?.bondId !== "x" || plan.targetAtomId !== end.id) wrong.push(`turned ${tilt}, from ${from} at ${reach}, ${error} off: ${plan?.targetAtomId ?? "new atom"}`);
+        }
+      }
+      expect(wrong).toEqual([]);
+    });
   });
 
   it("off an sp end whose straight direction a hydrogen bond takes, a drag goes where it goes off an sp3 one", () => {
@@ -393,6 +462,86 @@ describe("joining two molecules that hold hydrogen bonds, dashed single bonds an
       expect(either(pair(["N", "Zn"], { order: "single", display: { ...dashed, dativeArrow: true } })))
         .toEqual(either(pair(["N", "Zn"], { order: "single", display: dashed })));
     });
+  });
+});
+
+describe("a freeform bond drag in a crowded molecule", () => {
+  const center = { x: 300, y: 300 };
+  const gap = (left: { x: number; y: number }, right: { x: number; y: number }) => Math.hypot(left.x - right.x, left.y - right.y);
+  const angle = (from: { x: number; y: number }, to: { x: number; y: number }) => Math.atan2(to.y - from.y, to.x - from.x) * 180 / Math.PI;
+  const turned = (points: ReadonlyArray<{ x: number; y: number }>, turn: number) =>
+    points.map(point => polar(center, angle(center, point) + turn, gap(center, point)));
+  const depicted = (smiles: string) =>
+    getSelectedMolecule(insertSmilesMolecule(createPhase4Document("crowded"), center, depictSmiles2D(smiles), smiles))!.atoms;
+  const neighborsOf = (d: ReturnType<typeof drawing>, from: number) => d.molecule.bonds.flatMap(({ fromAtomId, toAtomId }) => {
+    const id = d.atoms[from]!.id;
+    return fromAtomId === id ? [toAtomId] : toAtomId === id ? [fromAtomId] : [];
+  });
+  /** Midway between two bonds of atom `from`, in the gap with the fewest atoms about its end: not the inside of a ring. */
+  const outward = (d: ReturnType<typeof drawing>, from: number) => {
+    const source = d.atoms[from]!;
+    const bonds = neighborsOf(d, from).map(id => angle(source, d.atoms.find(atom => atom.id === id)!)).sort((left, right) => left - right);
+    const around = (degrees: number) => d.atoms.filter(atom => gap(atom, polar(source, degrees, 22)) < 1.1 * 22).length;
+    return bonds.map((degrees, index) => (degrees + (bonds[index + 1] ?? bonds[0]! + 360)) / 2)
+      .sort((left, right) => around(left) - around(right))[0]!;
+  };
+  /** The drag draws a new bond, within the snap's half step of where it was aimed. */
+  const expectNewBond = (d: ReturnType<typeof drawing>, from: number, aim: number, name: string) => {
+    for (const reach of [0.4, 0.6, 0.8, 1]) for (const placementAltKey of [false, true]) {
+      const plan = growth(d, from, polar(d.atoms[from]!, aim, reach * 22), { placementAltKey })!;
+      const label = `${name} from ${from} at ${reach}, option ${placementAltKey}`;
+      expect(plan, label).toBeDefined();
+      expect([plan.targetAtomId, plan.existingBond, plan.otherMoleculeTarget], label).toEqual([undefined, undefined, undefined]);
+      expect(gap(plan.newAtomPoint, polar(d.atoms[from]!, aim, 22)) / 22, label).toBeLessThan(0.131);
+    }
+  };
+
+  it.each([
+    ["benzene", "c1ccccc1", 0], ["naphthalene", "c1ccc2ccccc2c1", 2], ["phenanthrene", "c1ccc2c(c1)ccc1ccccc12", 4]
+  ] as const)("straight outward from every carbon of %s, between two rings too, is a new bond", (name, smiles, fused) => {
+    const points = depicted(smiles);
+    for (let turn = 0; turn <= 45; turn += 2.5) {
+      const d = drawing(smiles, turned(points, turn));
+      expect(d.atoms.filter((_, from) => neighborsOf(d, from).length === 3)).toHaveLength(fused);
+      for (let from = 0; from < d.atoms.length; from += 1) expectNewBond(d, from, outward(d, from), `${name} turned ${turn}`);
+    }
+  });
+
+  it("from either end of a zigzag chain, in both 120-degree directions, is a new bond", () => {
+    const step = 22 * Math.cos(Math.PI / 6);
+    const points = Array.from({ length: 6 }, (_, index) => ({ x: 300 + index * step, y: 300 - (index % 2) * 11 }));
+    for (let turn = 0; turn <= 45; turn += 2.5) {
+      const d = drawing("CCCCCC", turned(points, turn));
+      for (const [from, next] of [[0, 1], [5, 4]] as const) for (const side of [120, -120]) {
+        expectNewBond(d, from, angle(d.atoms[from]!, d.atoms[next]!) + side, `zigzag turned ${turn}, ${side}`);
+      }
+    }
+  });
+
+  it("sweep: no drag draws a second bond between two atoms", () => {
+    let seed = 13;
+    const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    const twice: string[] = [], did = { edited: 0, closed: 0, grown: 0 };
+    for (const smiles of ["c1ccccc1", "c1ccc2ccccc2c1", "C1CC2CCC1C2", "CCCCCC"]) {
+      const points = depicted(smiles);
+      for (let trial = 0; trial < 400; trial += 1) {
+        const d = drawing(smiles, turned(points, random() * 360));
+        const from = Math.floor(random() * d.atoms.length), source = d.atoms[from]!;
+        const point = polar(source, random() * 360, (0.25 + random() * 1.75) * 22), options = { placementAltKey: random() < 0.5 };
+        const plan = growth(d, from, point, options);
+        if (!plan) continue;
+        const bonded = plan.targetAtomId !== undefined && neighborsOf(d, from).includes(plan.targetAtomId);
+        const release = nativeFreeformSingleBondToolAtPoint(d.document, d.molecule.id, source.id, point, options).document;
+        const pairs = getSelectedMolecule(release)!.bonds.map(bond => [bond.fromAtomId, bond.toAtomId].sort().join());
+        // A drag onto a bonded atom names the bond there is, for the caller to edit, and draws nothing.
+        if (new Set(pairs).size !== pairs.length || bonded !== (plan.existingBond !== undefined) || (bonded && release !== d.document)) {
+          twice.push(`${smiles} ${trial}`);
+        }
+        did[bonded ? "edited" : plan.targetAtomId ? "closed" : "grown"] += 1;
+      }
+    }
+    expect(twice).toEqual([]);
+    for (const [name, count] of Object.entries(did)) expect(count, name).toBeGreaterThan(50);
   });
 });
 

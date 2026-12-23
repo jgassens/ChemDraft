@@ -988,6 +988,95 @@ describe("layout-engine molecule growth planning", () => {
       }
     });
 
+    it("closes a five-, six- or seven-membered ring let go up to 11 degrees off, at any orientation", () => {
+      const open: string[] = [];
+      let closed = 0;
+      for (const size of [5, 6, 7]) for (let turn = 0; turn <= 45; turn += 0.5) {
+        const ring = Array.from({ length: size }, (_, index) =>
+          ({ id: `r${index}`, ...polar({ x: 400, y: 400 }, turn + index * 360 / size, L / (2 * Math.sin(Math.PI / size))) }));
+        const bonds = ring.slice(1).map((atom, index) => ({ id: `b${index}`, fromAtomId: ring[index]!.id, toAtomId: atom.id }));
+        for (const [from, to] of [[ring[0]!, ring[size - 1]!], [ring[size - 1]!, ring[0]!]] as const) {
+          for (const reach of [0.4, 0.55, 0.7, 0.85, 1]) for (let error = -11; error <= 11; error += 0.5) {
+            const aim = placementAimDegrees(from, to) + error;
+            const plan = planFreeformBondExtension({
+              atoms: ring, bonds, sourceAtomId: from.id, endPoint: polar(from, aim, reach * L), bondLength: L, pageBounds,
+              minimumBondLength: 4.5, snapHitRadius: 8, directionDegrees: Math.round(aim / 15) * 15
+            });
+            if (plan?.targetAtomId === to.id && !plan.existingBondAtomId && gap(plan.newAtomPoint, to) === 0) closed += 1;
+            else open.push(`ring of ${size} turned ${turn}, from ${from.id} at ${reach}, ${error} off`);
+          }
+        }
+      }
+      expect(open).toEqual([]);
+      expect(closed).toBe(3 * 91 * 2 * 5 * 45);
+    });
+
+    describe("the hand's end of a snapped drag", () => {
+      const at = (id: string, degrees: number, length = 1) => ({ id, ...polar(source, degrees, length * L) });
+      const otherMolecule = (atom: Atom): Extra => ({ otherMoleculeAtoms: [{ ...atom, moleculeId: "other" }] });
+      const expectNew = (plan: ReturnType<typeof drag>, degrees: number, name?: string) => {
+        expect([plan?.targetAtomId, plan?.otherMoleculeTarget], name).toEqual([undefined, undefined]);
+        expect(gap(plan!.newAtomPoint, polar(source, degrees, L)), name).toBeLessThan(1e-9);
+      };
+
+      it("connects to an atom within 20% of it, to the nearest one, and beyond that leaves the new atom on the grid", () => {
+        // A drag at 9 degrees snaps to 15, whose end is 26% of a bond length from an atom at 0.
+        for (const degrees of [9, -9]) {
+          expect(drag([at("a", 0)], degrees, 0.6)).toMatchObject({ targetAtomId: "a", newAtomPoint: { x: source.x + L, y: source.y } });
+          expect(drag([], degrees, 0.6, otherMolecule(at("a", 0)))?.otherMoleculeTarget).toEqual({ moleculeId: "other", atomId: "a" });
+        }
+        expect(drag([at("a", -1), at("b", 1)], 9, 0.6)?.targetAtomId).toBe("b");
+        expect(drag([at("a", 1), at("b", -1)], 9, 0.6)?.targetAtomId).toBe("a");
+        expect(drag([at("a", -1)], 9, 0.6, otherMolecule(at("b", 1)))?.otherMoleculeTarget?.atomId).toBe("b");
+        for (const degrees of [12, -12]) {
+          expectNew(drag([at("a", 0)], degrees, 0.6), Math.sign(degrees) * 15, `${degrees}`);
+          expectNew(drag([], degrees, 0.6, otherMolecule(at("a", 0))), Math.sign(degrees) * 15, `${degrees}`);
+        }
+      });
+
+      it("is asked after the planned end, whose atom goes first though another is nearer the hand's end", () => {
+        // The drag at 8 degrees snaps to 15.
+        expect(drag([at("hand", 3), at("planned", 25)], 8, 0.6)?.targetAtomId).toBe("planned");
+        expect(drag([at("hand", 3)], 8, 0.6, otherMolecule(at("planned", 25)))?.otherMoleculeTarget?.atomId).toBe("planned");
+        expect(drag([at("hand", 3)], 8, 0.6)?.targetAtomId).toBe("hand");
+      });
+
+      it("connects to no atom at or behind a bonded neighbor, and leaves the bond a drag goes along to be edited", () => {
+        const bondedAt = (degrees: number, atom: Atom, aim: number) => drag([], aim, 0.6, {
+          atoms: [source, neighbor, at("near", degrees), atom],
+          bonds: [{ id: "bond", fromAtomId: "neighbor", toAtomId: "source" }, { id: "second", fromAtomId: "source", toAtomId: "near" }]
+        });
+        const behind = at("behind", 9, 1.18);
+        expect(drag([behind], 10, 0.6)?.targetAtomId).toBe("behind");
+        expectNew(bondedAt(0, behind, 10), 15);
+        expectNew(bondedAt(0, at("stacked", 0), 10), 15);
+        expect(bondedAt(-5, behind, 10)?.targetAtomId).toBe("behind");
+        // The bond at 8 degrees is nearer the hand's 12 than any step is.
+        expect(drag([at("other", 17)], 12, 0.6)?.targetAtomId).toBe("other");
+        expect(bondedAt(8, at("other", 17), 12)?.existingBondAtomId).toBe("near");
+      });
+
+      it("connects where the page edge would refuse the planned end", () => {
+        // One px below the top edge, a drag 8 degrees up snaps to 15 and leaves no room for a bond.
+        const top = { ...source, y: 1 }, beside = { ...neighbor, y: 1 }, end = { id: "end", x: source.x + L, y: 2 };
+        const plan = (others: Atom[]) => drag([], 0, 1, {
+          atoms: [top, beside, ...others], endPoint: polar(top, -8, 0.6 * L), directionDegrees: -15
+        });
+        expect(plan([])).toBeUndefined();
+        expect(plan([end])).toMatchObject({ targetAtomId: "end", newAtomPoint: { x: end.x, y: end.y } });
+      });
+
+      it("is not asked for the straight-through snap, or for a drag too short to leave its source", () => {
+        const bonds = [{ id: "bond", fromAtomId: "neighbor", toAtomId: "source", order: "triple" }];
+        for (const extra of [{ atoms: [source, neighbor, at("a", 20)] }, otherMolecule(at("a", 20))]) {
+          expectNew(drag([], 20, 0.5, { bonds, directionDegrees: 0, ...extra }), 0);
+        }
+        // 10 px out at a bond length of 60: the atom is within 12 px of the pointer and not of the planned end.
+        const pointer = polar(source, 7, 10), beside = { id: "beside", ...polar(pointer, 95, 11.7) };
+        expect(drag([beside], 7, 10 / L, { bondLength: 60, forceCustomLength: true })).toBeUndefined();
+      });
+    });
+
     it("connects within 20% of a bond length of the planned end, to the nearer of two atoms, and draws beyond it", () => {
       const end = polar(source, 0, L);
       for (const extra of [{}, held(0)]) {
@@ -1021,7 +1110,8 @@ describe("layout-engine molecule growth planning", () => {
             const name = `${angle} ${length} ${offset} ${reach} ${JSON.stringify(extra)}`;
             if (plan?.targetAtomId === "other") {
               connected += 1;
-              if (gap(alone.newAtomPoint, other) > 0.2 * L && gap(polar(source, degrees, reach * L), other) > 8) changed.push(`${name}: connected`);
+              const hand = polar(source, degrees, (alone.lengthMode === "custom" ? reach : 1) * L);
+              if ([alone.newAtomPoint, hand].every(end => gap(end, other) > 0.2 * L + 1e-9) && gap(polar(source, degrees, reach * L), other) > 8) changed.push(`${name}: connected`);
               continue;
             }
             drawn += 1;
@@ -1108,7 +1198,7 @@ describe("layout-engine molecule growth planning", () => {
       });
     });
 
-    it("sweep: the bond ends on the atom under the pointer, else on the one nearest its planned end, in either molecule", () => {
+    it("sweep: the bond ends on the atom under the pointer, else on the one nearest its planned end, else nearest the hand's end, in either molecule", () => {
       let seed = 5;
       const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
       const wrong: string[] = [], ends: Record<string, number> = { new: 0, bonded: 0, own: 0, other: 0 };
@@ -1132,9 +1222,13 @@ describe("layout-engine molecule growth planning", () => {
         const under = nearest(unbonded, pointer, 8);
         // Without the other atoms: an edit of the bond the drag goes along, or the place of the new atom.
         const end = option ? polar(source, degrees, (reach >= 1.4 ? reach : 1) * L) : alone.newAtomPoint;
+        const pointedAt = nearest(unbonded, polar(source, degrees, (reach >= 1.4 ? reach : 1) * L), 0.2 * L);
+        // The source's bond runs the same way, within 11.5 degrees, and its atom is as near or nearer.
+        const behind = pointedAt && gap(source, bonded) <= gap(source, pointedAt.atom) && Math.abs(((placementAimDegrees(source, bonded) -
+          placementAimDegrees(source, pointedAt.atom)) % 360 + 540) % 360 - 180) <= Math.asin(0.2) * 180 / Math.PI;
         const expected = under && gap(under.atom, pointer) < gap(bonded, pointer) ? under.name
           : alone.existingBondAtomId && (!option || gap(bonded, pointer) <= 2) ? "bonded"
-          : nearest(all, end, 0.2 * L)?.name ?? "new";
+          : nearest(all, end, 0.2 * L)?.name ?? (behind ? undefined : pointedAt?.name) ?? "new";
         const actual = result.existingBondAtomId ? "bonded" : result.targetAtomId ? `own ${result.targetAtomId}`
           : result.otherMoleculeTarget ? `other ${result.otherMoleculeTarget.atomId}` : "new";
         ends[actual.split(" ")[0]!]! += 1;
