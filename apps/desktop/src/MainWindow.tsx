@@ -1206,7 +1206,7 @@ import {
 import { guardedClipboardPasteDecision } from "./documentWindow/clipboard/clipboardPasteDecision";
 import { cutDeleteFromCopiedDrawing } from "./documentWindow/clipboard/cutDeleteScope";
 import {
-  type SelectionClipboardPasteState, initialSelectionClipboardPasteState, nextSelectionClipboardPastePlacement,
+  type SelectionClipboardPasteState, clearSelectionClipboardPastePoint, initialSelectionClipboardPasteState, nextSelectionClipboardPastePlacement,
   selectionClipboardPastePoint, selectionClipboardPayloadKey, selectionClipboardTextItems, shouldLetSystemClipboardHandleCommand
 } from "./documentWindow/clipboard/selectionClipboardPlacement";
 import { alignModeForCommandId, distributeAxisForCommandId, isLayerCommandId } from "./documentWindow/commands/layoutCommandIds";
@@ -8836,8 +8836,19 @@ export function MainWindow({
     );
     if (result.document !== documentRef.current) {
       if (detectedPayload.kind === "image") {
-        if (refuseStalePaste(documentRef.current, result.document) ||
-          !commitDocumentChangeWithPageFit(result.document, "Paste Picture", undefined, undefined, preserveChemistry("paste"), undefined, true)) return;
+        // A picture always goes to the middle of the view, so its spot gives way as every spot of ours does. One
+        // larger than the page keeps it: the page-size question below settles where it goes.
+        const before = documentRef.current;
+        const page = before.pages[0]!;
+        const picture = result.document.pages[0]!.objects.find(object => object.id === result.selectedObjectId)!;
+        const { x, y, width, height } = picture;
+        const usual = anchor.imagePoint;
+        const point = width > page.width || height > page.height ? usual : clearSelectionClipboardPastePoint(
+          { objects: [picture], bounds: { x, y, width, height, centerX: usual.x, centerY: usual.y } }, page, usual);
+        const placed = point === usual ? result.document
+          : translateInsertedDocumentObjects(result.document, [picture.id], point.x - usual.x, point.y - usual.y);
+        if (refuseStalePaste(before, placed) ||
+          !commitDocumentChangeWithPageFit(placed, "Paste Picture", undefined, undefined, preserveChemistry("paste"), undefined, true)) return;
       } else if (!commitClipboardPaste(result.document, anchor)) return;
     } else if (detectedPayload.kind === "image" || detectedPayload.kind === "image-refused") {
       setStatus(result.status);

@@ -106,6 +106,7 @@ import {
   tiltNativeMoleculeProjectedPlane,
   updateNativeGraphicPathHandle
 } from "./documentWorkflow";
+import { selectionClipboardPasteSpots } from "./documentWindow/clipboard/selectionClipboardPlacement";
 import {
   MainWindow,
   ObjectLayerContextMenu,
@@ -2280,6 +2281,53 @@ describe("ChemDraft desktop shell", () => {
 
     expect(paste.point.x).toBeLessThan(edgePayload.bounds.centerX);
     expect(paste.point.y).toBeLessThan(edgePayload.bounds.centerY);
+  });
+
+  it("tries a fixed number of spots for a paste nobody aimed, and always pastes on a crowded page", () => {
+    const document = insertNativeSingleBondMolecule(createPhase4Document("Crowded Paste"), { x: 400, y: 500 });
+    const payload = createSelectionClipboardPayload(document);
+    const source = document.pages[0].objects[0];
+    if (!payload || source?.type !== "molecule") {
+      throw new Error("Expected a selected molecule.");
+    }
+    const page = { ...document.pages[0], objects: [] as DocumentObject[] };
+    const centre = { x: payload.bounds.centerX, y: payload.bounds.centerY };
+    const place = (objects: DocumentObject[]) =>
+      nextSelectionClipboardPastePlacement(payload, undefined, { ...page, objects }, undefined, 0).point;
+    const copyAt = (point: { x: number; y: number }, index: number): DocumentObject => {
+      const dx = point.x - centre.x;
+      const dy = point.y - centre.y;
+      return { ...source, id: `taken-${index}`, x: source.x + dx, y: source.y + dy,
+        atoms: source.atoms.map((atom) => ({ ...atom, x: atom.x + dx, y: atom.y + dy })) };
+    };
+
+    expect(place([])).toEqual(centre);
+    const spots = selectionClipboardPasteSpots(payload.bounds, page, centre);
+    expect(spots).toHaveLength(29);
+
+    // Each spot is taken in turn; the paste goes to the next one, never farther than the list.
+    for (let taken = 1; taken < spots.length; taken += 1) {
+      const point = place(spots.slice(0, taken).map(copyAt));
+      expect(spots.slice(taken)).toContainEqual(point);
+    }
+    // Every spot crowded, none exactly covered: the last one tried.
+    const beside = spots.map((spot, index) => copyAt({ x: spot.x + 8, y: spot.y }, index));
+    expect(place(beside)).toEqual(spots.at(-1));
+    // The last one is exactly on a molecule: the last that is not.
+    expect(place([...beside, copyAt(spots.at(-1)!, 99)])).toEqual(spots.at(-2));
+    // Exactly covered everywhere: the paste still lands, where it does today.
+    expect(place(spots.map(copyAt))).toEqual(centre);
+  });
+
+  it("puts a cut selection back in its place even when something lies there now", () => {
+    const document = insertNativeSingleBondMolecule(createPhase4Document("Cut Back"), { x: 400, y: 500 });
+    const payload = createSelectionClipboardPayload(document);
+    if (!payload) {
+      throw new Error("Expected a selected molecule.");
+    }
+    const paste = nextSelectionClipboardPastePlacement(
+      payload, initialSelectionClipboardPasteState(payload, "cut"), document.pages[0]);
+    expect(paste.point).toEqual({ x: payload.bounds.centerX, y: payload.bounds.centerY });
   });
 
   it("only exposes undo and redo shortcuts when document history can move", () => {
