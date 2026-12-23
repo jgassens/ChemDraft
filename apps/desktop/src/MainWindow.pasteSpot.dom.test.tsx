@@ -229,6 +229,36 @@ describe("a paste ChemDraft places itself", () => {
     });
   });
 
+  it.each(["picture", "text"].flatMap(kind => [3, -3, 10].map(off => ({ kind, off }))))(
+    "pastes a copied $kind with the pointer $off px off its middle: aside when it would hide, else at the pointer", async ({ kind, off }) => {
+      await mount(async host => {
+        await loseFocus();
+        const original = kind === "picture" ? await pastePicture(host, 160, 120) : await paste(host, "Heat to reflux");
+        expect(original.type).toBe(kind === "picture" ? "graphic" : "text");
+        const pointer = { x: centre(original).x + off, y: centre(original).y + off };
+        await host.pointer(host.page(), "pointermove", pointer, 1, { buttons: 0 });
+        const copy = await pasteCopy(host, host.document());
+        if (off === 10) {
+          expect(centre(copy).x).toBeCloseTo(pointer.x, 6);
+          expect(centre(copy).y).toBeCloseTo(pointer.y, 6);
+        } else expectBothVisible(original, copy);
+      });
+    });
+
+  it("pastes a different molecule with a frame of the same size at a known pointer 3 px off", async () => {
+    await mount(async host => {
+      const first = await paste(host, "CC(C)CCC");
+      const pointer = { x: centre(first).x + 3, y: centre(first).y + 3 };
+      await host.pointer(host.page(), "pointermove", pointer, 1, { buttons: 0 });
+      const second = await paste(host, "CCC(C)CC");
+      const [a, b] = [documentObjectVisualBounds(first), documentObjectVisualBounds(second)];
+      expect(b.width).toBeCloseTo(a.width, 6);
+      expect(b.height).toBeCloseTo(a.height, 6);
+      expect(centre(second).x).toBeCloseTo(pointer.x, 6);
+      expect(centre(second).y).toBeCloseTo(pointer.y, 6);
+    });
+  });
+
   it("keeps the 24 px steps of a large copied drawing, and leaves one only when it is exactly taken", async () => {
     await mount(async host => {
       const original = await paste(host, "c1ccc2cc3cc4ccccc4cc3cc2c1");

@@ -2352,6 +2352,22 @@ describe("ChemDraft desktop shell", () => {
       .toEqual({ x: centerX + 24, y: centerY + 24 });
   });
 
+  it("leaves a small dot pasted 5 px beside another at the pointer, and moves a larger one aside", () => {
+    const document = insertNativeArtGraphicObject(createPhase4Document("Dots"), { x: 300, y: 300 }, "tool.art.circle");
+    const circle = document.pages[0].objects[0]!;
+    const place = (size: number) => {
+      const page = { ...document.pages[0], objects: [{ ...circle, x: 300, y: 300, width: size, height: size } as DocumentObject] };
+      const payload = createSelectionClipboardPayload({ ...document, pages: [page] })!;
+      const pointer = { x: payload.bounds.centerX + 5, y: payload.bounds.centerY };
+      const { point } = nextSelectionClipboardPastePlacement(payload, initialSelectionClipboardPasteState(payload, "copy"), page, pointer);
+      return { x: point.x - pointer.x, y: point.y - pointer.y };
+    };
+    expect(place(8)).toEqual({ x: 0, y: 0 });
+    // More than half covered, but moved by more than a quarter of its width.
+    expect(place(12)).toEqual({ x: 0, y: 0 });
+    expect(place(80)).toEqual({ x: 24, y: 24 });
+  });
+
   it("puts a cut selection back in its place even when something lies there now", () => {
     const document = insertNativeSingleBondMolecule(createPhase4Document("Cut Back"), { x: 400, y: 500 });
     const payload = createSelectionClipboardPayload(document);

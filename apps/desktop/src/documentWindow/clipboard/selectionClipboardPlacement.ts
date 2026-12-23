@@ -30,6 +30,9 @@ const PASTE_EXTRA_STEPS = 12;
 const PASTE_SIDES = [[1, 0], [0, 1], [-1, 0], [0, -1], [1, 1], [-1, -1], [1, -1], [-1, 1]] as const;
 /** A pasted atom this close to an atom already there lies on it. */
 const PASTE_ATOM_CLEARANCE_PX = 6;
+/** A pasted frame this close to one of the same size hides it, up to this part of its own width and height. */
+const PASTE_FRAME_CLEARANCE_PX = 6;
+const PASTE_FRAME_CLEARANCE_RATIO = 1 / 4;
 /** A pasted molecule hides an object down to this ratio of their areas (half as wide and half as high). */
 const PASTE_SIMILAR_AREA_RATIO = 4;
 
@@ -190,8 +193,8 @@ type PastedObjects = { objects: readonly DocumentObject[]; bounds: SelectionBoun
 function pasteCrowding(pasted: PastedObjects, page: DocumentPage): (point: ClientPoint) => PasteCrowding {
   // A group has no drawing of its own: its members are on the page's list themselves.
   const frames = (objects: readonly DocumentObject[]): PasteFrame[] => objects.filter(object => object.type !== "group")
-    .map(object => ({ ...pasteFrame(documentObjectInteractionBounds(object, objects)), kind: object.type === "text" ? "text"
-      : object.type === "graphic" && object.graphicKind === "image" ? "picture" : undefined }));
+    .map(object => ({ ...pasteFrame(documentObjectInteractionBounds(object, objects)), solid: object.type !== "molecule",
+      kind: object.type === "text" ? "text" : object.type === "graphic" && object.graphicKind === "image" ? "picture" : undefined }));
   // A picture may hang over the page's edge; only its part on the page shows.
   const shown = (frame: PasteFrame): PasteFrame => {
     if (frame.kind !== "picture") return frame;
@@ -237,8 +240,11 @@ function pasteCrowding(pasted: PastedObjects, page: DocumentPage): (point: Clien
         const covers = overlap > otherArea / 2 && (frame.kind !== undefined || area <= otherArea * PASTE_SIMILAR_AREA_RATIO);
         const liesInText = frame.kind === "text" && other.kind === "text" && overlap > area / 2;
         if (!covers && !liesInText) continue;
-        if ([frame.x - other.x, frame.y - other.y, frame.width - other.width, frame.height - other.height]
-          .every(difference => Math.abs(difference) < 1)) return "exact";
+        // Near is enough for two solid frames. Molecules have the atom rule above.
+        const isOn = (distance: number, size: number) => Math.abs(distance) < 1 || (frame.solid && other.solid &&
+          Math.abs(distance) <= Math.min(PASTE_FRAME_CLEARANCE_PX, size * PASTE_FRAME_CLEARANCE_RATIO));
+        if (Math.abs(frame.width - other.width) < 1 && Math.abs(frame.height - other.height) < 1 &&
+          isOn(frame.x - other.x, frame.width) && isOn(frame.y - other.y, frame.height)) return "exact";
         crowded = true;
       }
     }
@@ -246,7 +252,8 @@ function pasteCrowding(pasted: PastedObjects, page: DocumentPage): (point: Clien
   };
 }
 
-type PasteFrame = PasteRect & { kind?: "text" | "picture" };
+/** `solid`: the frame of one object that is not a molecule. */
+type PasteFrame = PasteRect & { kind?: "text" | "picture"; solid?: boolean };
 
 /** A frame with some area, so that a flat line can be covered too. */
 function pasteFrame({ x, y, width, height }: PasteRect): PasteFrame {
