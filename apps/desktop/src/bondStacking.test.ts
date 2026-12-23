@@ -96,47 +96,134 @@ describe("a freeform bond drag along an existing bond", () => {
   });
 });
 
-describe("the chain tool on an existing bond", () => {
-  const anchored = (d: ReturnType<typeof drawing>, drag: { x: number; y: number } | undefined, options = {}) => {
+describe("the chain tool near existing bonds and atoms", () => {
+  const origin = { x: 300, y: 300 };
+  const anchored = (d: ReturnType<typeof drawing>, drag: { x: number; y: number } | undefined, options = {}, from = 0) => {
     const reasons: string[] = [];
-    const source = d.atoms[0]!;
+    const source = d.atoms[from]!;
     const result = applyNativeChainTool(d.document, source, drag, { objectId: d.molecule.id, atomId: source.id },
       { onRefusal: reason => reasons.push(reason), ...options });
-    return { result, reasons };
+    const added = getSelectedMolecule(result)!.atoms.slice(d.atoms.length);
+    return { result, reasons, added };
   };
+  const direction = (from: { x: number; y: number }, to: { x: number; y: number }) =>
+    Math.atan2(to.y - from.y, to.x - from.x) * 180 / Math.PI;
+  /** The neighbor sits where a chain's first segment lands: 30 degrees to one side of a horizontal axis. */
+  const crowded = () => drawing("CC", [origin, polar(origin, -30, 22)]);
+  /** A five-carbon zigzag along `turn`, its even atoms on the axis. */
+  const step = 22 * Math.cos(Math.PI / 6);
+  const pentane = (turn = 0) => drawing("CCCCC", Array.from({ length: 5 }, (_, index) =>
+    index % 2 === 0 ? polar(origin, turn, index * step) : polar(polar(origin, turn, (index - 1) * step), turn - 30, 22)));
 
-  it.each([
-    ["a click", undefined, undefined],
-    ["a snapped drag", 30, false],
-    ["a free-angle drag", 30, true]
-  ])("refuses %s whose first segment lies on the bond: nothing changes and it says so", (_name, degrees, alt) => {
-    const d = drawing("CC", [{ x: 300, y: 300 }, { x: 300 + 22 * Math.cos(Math.PI / 6), y: 300 - 22 * Math.sin(Math.PI / 6) }]);
-    const source = d.atoms[0]!;
-    // The chain zig-zag's first step leaves 30 degrees to the side of its axis: aim the axis at 0.
-    const { result, reasons } = anchored(d, degrees === undefined ? undefined : polar(source, 0, 60), { placementAltKey: alt });
+  it("words the refusal for a bond and for an atom", () => {
+    expect(nativeChainOverlapRefusal).toBe("The chain would lie on an existing bond or atom. Drag it in another direction.");
+  });
+
+  it("refuses a click whose segment lies on the bond: nothing changes and it says so", () => {
+    const d = crowded();
+    const { result, reasons } = anchored(d, undefined);
     expect(result).toBe(d.document);
     expect(reasons).toEqual([nativeChainOverlapRefusal]);
-    expect(nativeChainOverlapRefusal).toBe("The chain would lie on an existing bond. Drag it in another direction.");
-    expect(d.molecule.bonds[0]!.order).toBe("single");
   });
 
-  it("a click beside the bond, about 4 px from the neighbor, draws; a drag aimed there is still refused", () => {
-    const d = drawing("CC", [{ x: 300, y: 300 }, polar({ x: 300, y: 300 }, -23, 25)]);
+  it.each([["a snapped", false], ["a free-angle", true]])("starts %s drag whose first segment lies on the bond to the other side", (_name, alt) => {
+    const d = crowded();
+    const { result, reasons, added } = anchored(d, polar(origin, 0, 60), { placementAltKey: alt });
+    expect(reasons).toEqual([]);
+    expect(added).toHaveLength(3);
+    expect(direction(origin, added[0]!)).toBeCloseTo(30, 6);
+    expect(added[1]).toMatchObject({ x: expect.closeTo(300 + 2 * step, 6), y: expect.closeTo(300, 6) });
+    expect(getSelectedMolecule(result)!.bonds[0]!.order).toBe("single");
+  });
+
+  it("a click beside the bond, about 4 px from the neighbor, draws there; a drag aimed there starts to the other side", () => {
+    const d = drawing("CC", [origin, polar(origin, -23, 25)]);
     const clicked = anchored(d, undefined);
     expect(clicked.reasons).toEqual([]);
-    const after = getSelectedMolecule(clicked.result)!;
-    expect(after.atoms).toHaveLength(3);
-    expect(after.atoms[2]).toMatchObject({ x: expect.closeTo(polar(d.atoms[0]!, -30, 22).x, 6), y: expect.closeTo(polar(d.atoms[0]!, -30, 22).y, 6) });
-    const dragged = anchored(d, polar(d.atoms[0]!, 0, 60), { placementAltKey: false });
-    expect(dragged.result).toBe(d.document);
-    expect(dragged.reasons).toEqual([nativeChainOverlapRefusal]);
+    expect(clicked.added).toHaveLength(1);
+    expect(clicked.added[0]).toMatchObject({ x: expect.closeTo(polar(origin, -30, 22).x, 6), y: expect.closeTo(polar(origin, -30, 22).y, 6) });
+    const dragged = anchored(d, polar(origin, 0, 60), { placementAltKey: false });
+    expect(dragged.reasons).toEqual([]);
+    expect(direction(origin, dragged.added[0]!)).toBeCloseTo(30, 6);
   });
 
-  it("still draws a chain in another direction (guard)", () => {
-    const d = drawing("CC", [{ x: 300, y: 300 }, { x: 300 + 22 * Math.cos(Math.PI / 6), y: 300 - 22 * Math.sin(Math.PI / 6) }]);
-    const { result, reasons } = anchored(d, polar(d.atoms[0]!, 180, 60), { placementAltKey: false });
+  it("counts a first segment within 11.5 degrees of a bond of any length as lying on it", () => {
+    // The first segment leaves at -30 degrees; its end is far from the atom of a bond this long.
+    for (const [degrees, first] of [[-19, 30], [-18, -30]] as const) {
+      const { added } = anchored(drawing("CC", [origin, polar(origin, degrees, 44)]), polar(origin, 0, 60), { placementAltKey: false });
+      expect(direction(origin, added[0]!), `bond at ${degrees}`).toBeCloseTo(first, 6);
+    }
+  });
+
+  it("draws nothing where both sides collide: back over its own zigzag, and never a shorter chain", () => {
+    const d = pentane();
+    for (const reach of [2, 3, 4, 6]) for (const alt of [false, true]) {
+      const { result, reasons } = anchored(d, polar(d.atoms[4]!, 180, reach * step), { placementAltKey: alt }, 4);
+      expect(result, `${reach} segments`).toBe(d.document);
+      expect(reasons).toEqual([nativeChainOverlapRefusal]);
+    }
+    // One segment fits beside the zigzag, on the side its own bond is not.
+    expect(anchored(d, polar(d.atoms[4]!, 180, step), { placementAltKey: false }, 4).added).toHaveLength(1);
+  });
+
+  it("does not take the other side where the page edge would cut the chain shorter", () => {
+    // Down the page and a little to the left: the first of three segments lies on the bond, and the third
+    // of the other side's falls off the left edge.
+    const at = { x: 14, y: 300 };
+    const d = drawing("CC", [at, polar(at, 65, 22)]);
+    expect(anchored(drawing("CC", [at, polar(at, -90, 22)]), polar(at, 95, 60), { placementAltKey: true }).added).toHaveLength(3);
+    const { result, reasons } = anchored(d, polar(at, 95, 60), { placementAltKey: true });
+    expect(result).toBe(d.document);
+    expect(reasons).toEqual([nativeChainOverlapRefusal]);
+  });
+
+  it("checks a flexible chain along its whole path and refuses it, for it has no other side", () => {
+    const path = [origin, polar(origin, 0, 60), { x: 360, y: 360 }, { x: 300, y: 360 }];
+    const flexible = (d: ReturnType<typeof drawing>, points = path) => anchored(d, points.at(-1), { pathPoints: points, placementAltKey: false });
+    const neighbor = polar(origin, 150, 22);
+    const free = flexible(drawing("CC", [origin, neighbor]));
+    expect(free.reasons).toEqual([]);
+    expect(free.added.length).toBeGreaterThan(5);
+    // The same path once its sixth atom would land 4 px from an atom of the molecule, and once 5 px from it.
+    for (const [miss, refused] of [[4, true], [5, false]] as const) {
+      const d = drawing("CCC", [origin, neighbor, polar(free.added[5]!, 70, miss)]);
+      const { result, reasons } = flexible(d);
+      expect(reasons, `${miss} px`).toEqual(refused ? [nativeChainOverlapRefusal] : []);
+      expect(result === d.document, `${miss} px`).toBe(refused);
+    }
+    // A path along the bond: the first segment lies on it.
+    const along = flexible(crowded());
+    expect(along.reasons).toEqual([nativeChainOverlapRefusal]);
+  });
+
+  it("sweep: no chain puts an atom within 20% of an atom of its molecule, and none is drawn shorter", () => {
+    let drawn = 0, refused = 0;
+    const wrong: string[] = [];
+    for (const turn of [0, 7, 23]) {
+      const d = pentane(turn);
+      for (let from = 0; from < 5; from += 1) for (let axis = 0; axis < 360; axis += 5) for (const segments of [1, 2, 5]) for (const alt of [false, true]) {
+        const { result, reasons, added } = anchored(d, polar(d.atoms[from]!, axis, segments * step), { placementAltKey: alt, preview: true }, from);
+        const name = `turn ${turn} from ${from} axis ${axis} segments ${segments} alt ${alt}`;
+        if (reasons.length > 0) {
+          refused += 1;
+          if (result !== d.document) wrong.push(`${name}: refused, yet changed`);
+          continue;
+        }
+        drawn += 1;
+        if (added.length !== segments) wrong.push(`${name}: ${added.length} atoms`);
+        if (added.some(atom => d.atoms.some(old => Math.hypot(atom.x - old.x, atom.y - old.y) <= 0.2 * 22))) wrong.push(`${name}: on an atom`);
+      }
+    }
+    expect(wrong).toEqual([]);
+    expect(refused).toBeGreaterThan(50);
+    expect(drawn).toBeGreaterThan(refused * 5);
+  });
+
+  it("still draws a chain in another direction on its usual side (guard)", () => {
+    const d = crowded();
+    const { result, reasons, added } = anchored(d, polar(origin, 180, 60), { placementAltKey: false });
     expect(reasons).toEqual([]);
-    expect(getSelectedMolecule(result)!.atoms.length).toBeGreaterThan(2);
+    expect(direction(origin, added[0]!)).toBeCloseTo(150, 6);
     expect(getSelectedMolecule(result)!.bonds[0]!.order).toBe("single");
   });
 });

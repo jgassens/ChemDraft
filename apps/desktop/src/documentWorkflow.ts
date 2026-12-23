@@ -252,7 +252,9 @@ import {
   layoutPointsFitBounds,
   bondGrowthAngleDegrees,
   linearBondGrowthAimDegrees,
+  atomOverlapFraction,
   findBondedNeighborAtGrowthEndpoint,
+  runsAlongBond,
   planFreeformBondExtension,
   nativeMultipleBondGapPx,
   nativeMoleculeBondDrawingStyle,
@@ -1233,8 +1235,8 @@ export interface NativeChainToolOptions {
   onRefusal?: (reason: string) => void;
 }
 
-/** Said when an anchored chain's first segment would lie on a bond the atom already has. */
-export const nativeChainOverlapRefusal = "The chain would lie on an existing bond. Drag it in another direction.";
+/** Said when an anchored chain would lie on a bond its atom already has or put an atom on one of the molecule's. */
+export const nativeChainOverlapRefusal = "The chain would lie on an existing bond or atom. Drag it in another direction.";
 
 /** Backstop for a drag with no page bounds; a full-page chain is far shorter than this. */
 const maxNativeChainSegments = 200;
@@ -1251,6 +1253,8 @@ export function planNativeChainVertices(input: {
   chainAngleDegrees: number;
   /** When given, the walk stops rather than stepping off the page. */
   pageBounds?: { width: number; height: number };
+  /** Start the zig-zag to the side the plan would not have chosen: the same chain mirrored in its axis. */
+  otherSide?: boolean;
 }): PagePoint[] {
   const segmentLength = Math.max(8, input.bondLengthPx);
   const halfRadians = degreesToRadians((180 - clamp(input.chainAngleDegrees, 1, 179)) / 2);
@@ -1278,6 +1282,7 @@ export function planNativeChainVertices(input: {
   if (!inBounds(step(input.start, axisAngle - halfRadians)) && inBounds(step(input.start, axisAngle + halfRadians))) {
     phase = 1;
   }
+  if (input.otherSide) phase = -phase;
 
   const vertices: PagePoint[] = [{ x: input.start.x, y: input.start.y }];
   for (let index = 1; index <= segmentCount; index += 1) {
@@ -1407,6 +1412,7 @@ function planChainVerticesForOptions(
     bondLengthPx: number;
     chainAngleDegrees: number;
     pageBounds?: { width: number; height: number };
+    otherSide?: boolean;
   },
   options: NativeChainToolOptions
 ): PagePoint[] {
@@ -1454,26 +1460,42 @@ export function applyNativeChainTool(
     }
 
     const style = nativeDrawingStyleFromObjectStyle(molecule.style);
-    const vertices = planChainVerticesForOptions({
+    const plan = {
       start: { x: sourceAtom.x, y: sourceAtom.y },
       dragPoint,
       bondLengthPx: style.bondLengthPx,
       chainAngleDegrees: style.chainAngleDegrees,
       pageBounds: { width: page.width, height: page.height }
-    }, options);
+    };
+    const flexible = options.pathPoints !== undefined && options.pathPoints.length >= 2;
+    const click = dragPoint === undefined && !flexible;
+    let vertices = planChainVerticesForOptions(plan, options);
 
-    // A first segment on a bond the atom already has would hide an atom under its neighbor, and the
-    // chain tool never changes a bond's order: it draws nothing and says why. A click (no drag point)
-    // aims at nothing, so only a segment that lands on the neighbor itself is refused.
-    const snappedFirstSegment = dragPoint !== undefined && options.placementAltKey !== true && !(options.pathPoints && options.pathPoints.length >= 2);
-    if (vertices[1] && findBondedNeighborAtGrowthEndpoint({
-      atoms: molecule.atoms,
-      bonds: molecule.bonds,
-      sourceAtomId: sourceAtom.id,
-      point: vertices[1],
-      bondLength: style.bondLengthPx,
-      snapped: snappedFirstSegment
-    })) {
+    // A chain whose first segment lies on a bond the atom already has, or that puts an atom on one of
+    // the molecule's, would hide what it covers; the chain tool never connects to an atom or changes a
+    // bond's order. Such a drag starts to the other side of its axis, unless the page edge would cut the
+    // chain shorter there; a flexible chain follows the pointer and has no other side. If it still lies on
+    // something, nothing is drawn and the refusal says why. A click aims at nothing, so it is refused
+    // only when its segment lands on the neighbor itself.
+    const neighborIds = new Set(molecule.bonds.flatMap((bond) => bond.fromAtomId === sourceAtom.id ? [bond.toAtomId]
+      : bond.toAtomId === sourceAtom.id ? [bond.fromAtomId] : []));
+    const overlaps = ([, ...added]: readonly PagePoint[]): boolean => added.length > 0 && molecule.atoms.some((atom) =>
+      added.some((vertex) => distance(vertex, atom) <= style.bondLengthPx * atomOverlapFraction) ||
+      // As for a dragged bond, a bond seen end on has no direction to lie along.
+      (neighborIds.has(atom.id) && distance(sourceAtom, atom) >= freeformMinimumBondLength && runsAlongBond(sourceAtom, added[0], atom)));
+    if (!click && !flexible && overlaps(vertices)) {
+      const otherSide = planChainVerticesForOptions({ ...plan, otherSide: true }, options);
+      if (otherSide.length >= vertices.length) vertices = otherSide;
+    }
+    if (click
+      ? vertices[1] && findBondedNeighborAtGrowthEndpoint({
+          atoms: molecule.atoms,
+          bonds: molecule.bonds,
+          sourceAtomId: sourceAtom.id,
+          point: vertices[1],
+          bondLength: style.bondLengthPx
+        })
+      : overlaps(vertices)) {
       options.onRefusal?.(nativeChainOverlapRefusal);
       return document;
     }

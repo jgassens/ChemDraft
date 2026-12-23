@@ -678,6 +678,8 @@ describe("layout-engine molecule growth planning", () => {
       x: origin.x + Math.cos(degrees * Math.PI / 180) * length,
       y: origin.y + Math.sin(degrees * Math.PI / 180) * length
     });
+    const distanceBetween = (left: { x: number; y: number }, right: { x: number; y: number }) =>
+      Math.hypot(left.x - right.x, left.y - right.y);
     const source = { id: "source", x: 300, y: 300 };
     /** A snapped drag as the app issues it: the aim on the 15-degree grid, standard length. */
     const snappedDrag = (neighborAt: { x: number; y: number }, endPoint: { x: number; y: number }, extra: object = {}) => {
@@ -735,14 +737,18 @@ describe("layout-engine molecule growth planning", () => {
       expect(plan?.newAtomPoint.y).toBeCloseTo(polar(source, 15, 22).y, 8);
     });
 
-    it("does not widen the tolerance for a free angle or a custom length", () => {
+    it("a free angle edits the bond only where it ends on the neighbor, and an unaimed custom length keeps the 2 px drop", () => {
       const neighborAt = polar(source, 0, 22);
-      // At 22 px, 5 degrees off misses the neighbor by 1.92 px and 5.5 degrees by 2.11 px: either side of 2 px.
-      const freeAngle = (degrees: number) =>
-        snappedDrag(neighborAt, polar(source, degrees, 22), { directionDegrees: degrees, freeAngle: true });
-      expect(freeAngle(5)?.existingBondAtomId).toBe("neighbor");
-      expect(freeAngle(5.5)).toBeDefined();
-      expect(freeAngle(5.5)?.existingBondAtomId).toBeUndefined();
+      // At 22 px, 11.4 degrees off ends 4.37 px from the neighbor and 11.6 degrees 4.45 px: either side of 20%.
+      const freeAngle = (degrees: number, reach = 22) =>
+        snappedDrag(neighborAt, polar(source, degrees, reach), { directionDegrees: degrees, freeAngle: true });
+      for (const degrees of [0, 8, 11.4]) expect(freeAngle(degrees)?.existingBondAtomId, `${degrees}`).toBe("neighbor");
+      // The angle is the user's: beside the bond, or along it to somewhere else, it is drawn as aimed.
+      for (const [degrees, reach] of [[11.6, 22], [8, 1.6 * 22], [0, 1.6 * 22]] as const) {
+        const plan = freeAngle(degrees, reach);
+        expect(plan?.targetAtomId, `${degrees} at ${reach}`).toBeUndefined();
+        expect(distanceBetween(plan!.newAtomPoint, polar(source, degrees, reach)), `${degrees} at ${reach}`).toBeLessThan(1e-9);
+      }
       const custom = (length: number) => planFreeformBondExtension({
         atoms: [source, { id: "neighbor", ...neighborAt }],
         bonds: [{ id: "bond", fromAtomId: source.id, toAtomId: "neighbor" }],
@@ -751,6 +757,74 @@ describe("layout-engine molecule growth planning", () => {
       expect(custom(23.9)?.existingBondAtomId).toBe("neighbor");
       expect(custom(24.1)?.existingBondAtomId).toBeUndefined();
       expect(custom(24.1)?.newAtomPoint.x).toBeCloseTo(324.1, 8);
+    });
+
+    it("sweep: a drag near a bond never leaves an atom within 20% of its neighbor, and one 15 degrees off never edits it", () => {
+      const stacked: string[] = [], taken: string[] = [], astray: string[] = [];
+      let edits = 0, drawn = 0;
+      const offsets = (from: number, to: number, step: number) => Array.from({ length: Math.round((to - from) / step) + 1 }, (_, i) => from + i * step);
+      for (let tilt = 0; tilt <= 90; tilt += 1) for (const length of [0.87 * 22, 22, 1.14 * 22]) {
+        // An end atom for the near drags; a zigzag's middle atom, with a bond 120 degrees away, for the ordinary ones.
+        const neighbor = { id: "neighbor", ...polar(source, tilt, length) };
+        const other = { id: "other", ...polar(source, tilt + 120, length) };
+        const bond = { id: "bond", fromAtomId: "source", toAtomId: "neighbor" };
+        const plan = (atoms: Array<typeof neighbor>, offset: number, reach: number, extra: object) => {
+          const degrees = tilt + offset;
+          return planFreeformBondExtension({
+            atoms: [source, ...atoms], bonds: atoms.length > 1 ? [bond, { id: "second", fromAtomId: "other", toAtomId: "source" }] : [bond],
+            sourceAtomId: "source", endPoint: polar(source, degrees, reach * 22), bondLength, pageBounds, minimumBondLength: 4.5,
+            directionDegrees: Math.round(degrees / 15) * 15, ...extra
+          });
+        };
+        for (const reach of offsets(0.4, 1.6, 0.2)) {
+          for (const [name, extra] of [["snapped", {}], ["unlocked", { forceCustomLength: true }]] as const) {
+            for (const offset of offsets(-10, 10, 0.5)) {
+              const result = plan([neighbor], offset, reach, extra);
+              if (result?.existingBondAtomId) edits += 1;
+              else if (!result || distanceBetween(result.newAtomPoint, neighbor) <= 0.2 * 22) stacked.push(`${name} ${tilt} ${length} ${offset} ${reach}`);
+            }
+            for (const offset of [...offsets(15, 105, 7.5), ...offsets(135, 345, 7.5)]) {
+              const result = plan([neighbor, other], offset, reach, extra);
+              if (!result || result.targetAtomId) { taken.push(`${name} ${tilt} ${length} ${offset} ${reach}`); continue; }
+              drawn += 1;
+              const turned = Math.abs(((placementAimDegrees(source, result.newAtomPoint) - tilt - offset) % 360 + 540) % 360 - 180);
+              if (turned > 15 || [neighbor, other].some((atom) => distanceBetween(result.newAtomPoint, atom) <= 0.2 * 22)) {
+                astray.push(`${name} ${tilt} ${length} ${offset} ${reach}`);
+              }
+            }
+          }
+        }
+      }
+      expect(stacked).toEqual([]);
+      expect(taken).toEqual([]);
+      expect(astray).toEqual([]);
+      expect(edits).toBeGreaterThan(100_000);
+      expect(drawn).toBeGreaterThan(100_000);
+    });
+
+    it("draws where the pointer is between two bonds too close together for a 15-degree step", () => {
+      // At -8 and 23 degrees the steps at 0 and 15 both lie along a bond.
+      const atoms = [source, { id: "low", ...polar(source, -8, 22) }, { id: "high", ...polar(source, 23, 22) }];
+      const bonds = [{ id: "b0", fromAtomId: "source", toAtomId: "low" }, { id: "b1", fromAtomId: "source", toAtomId: "high" }];
+      const drag = (degrees: number) => planFreeformBondExtension({
+        atoms, bonds, sourceAtomId: "source", endPoint: polar(source, degrees, 22), bondLength, pageBounds,
+        directionDegrees: Math.round(degrees / 15) * 15
+      });
+      expect(drag(7.5)?.targetAtomId).toBeUndefined();
+      expect(distanceBetween(drag(7.5)!.newAtomPoint, polar(source, 7.5, 22))).toBeLessThan(1e-9);
+      expect(drag(5)?.existingBondAtomId).toBe("low");
+      expect(drag(10)?.existingBondAtomId).toBe("high");
+    });
+
+    it("the page edge cutting a drag beside the bond back to 4 px from the neighbor draws nothing", () => {
+      // 12 degrees off a short bond: on its own the bond ends clear of the neighbor, cut at the edge it does not.
+      const at = { id: "neighbor", ...polar(source, 3, 20) };
+      const drag = (width: number) => planFreeformBondExtension({
+        atoms: [source, at], bonds: [{ id: "bond", fromAtomId: "source", toAtomId: "neighbor" }], sourceAtomId: "source",
+        endPoint: polar(source, 15, 36), bondLength, directionDegrees: 15, pageBounds: { x: 0, y: 0, width, height: 600 }
+      });
+      expect(distanceBetween(drag(600)!.newAtomPoint, polar(source, 15, 36))).toBeLessThan(1e-9);
+      expect(drag(at.x)).toBeUndefined();
     });
 
     it("never lands from more than 20% of a short bond's length away", () => {
@@ -1117,8 +1191,10 @@ describe("layout-engine molecule growth planning", () => {
   });
 
   it.each([0, 30, -30, 60, -60, 180])("clamps off-page standard placement along its %s° aim", (degrees) => {
+    // The source's own bond points up the page, clear of every aim: a drag along that bond would edit it.
+    const atoms = [{ id: "atom_001", x: 240, y: 140 }, baseInput.atoms[1]];
     const plan = planFreeformBondExtension({
-      ...baseInput, sourceAtomId: "atom_002", endPoint: { x: 500, y: 320 },
+      ...baseInput, atoms, sourceAtomId: "atom_002", endPoint: { x: 500, y: 320 },
       directionDegrees: degrees, standardLength: true,
       pageBounds: { x: 220, y: 200, width: 60, height: 40 }
     })!;

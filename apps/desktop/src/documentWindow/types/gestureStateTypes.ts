@@ -68,7 +68,7 @@ export type NativePlacementDragState = {
   chainAnchor?: NativeChainAnchor;
   /** Flexible chain variant: the zig-zag follows the accumulated pointer path. */
   chainFlexible?: boolean;
-  /** Why the latest chain frame was refused (it lay on an existing bond); cleared with each frame. */
+  /** Why the latest chain frame was refused (it lay on an existing bond or atom); cleared with each frame. */
   chainRefusal?: string;
   /** Pointer path (page coords) accumulated across the drag for the flexible chain. */
   chainPath?: ClientPoint[];

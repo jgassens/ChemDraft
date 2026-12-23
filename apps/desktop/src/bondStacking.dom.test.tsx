@@ -98,31 +98,35 @@ describe("bond-tool drags match bond clicks", () => {
     }
   }
 
-  async function pointer(type: "pointerdown" | "pointermove" | "pointerup", point: Point, target: Element) {
+  async function pointer(type: "pointerdown" | "pointermove" | "pointerup", point: Point, target: Element, altKey = false) {
     await act(async () => {
       const event = new MouseEvent(type, {
-        bubbles: true, cancelable: true, button: 0, buttons: type === "pointerup" ? 0 : 1, clientX: point.x, clientY: point.y
+        bubbles: true, cancelable: true, button: 0, buttons: type === "pointerup" ? 0 : 1, clientX: point.x, clientY: point.y, altKey
       });
       Object.defineProperties(event, { pointerId: { value: 7 }, pointerType: { value: "mouse" }, isPointer: { value: true }, isPrimary: { value: true } });
       target.dispatchEvent(event);
     });
   }
 
-  type Gesture = { click: Point } | { from: number; to: Point };
+  /** `to`: where the drag is released, or every point it passes with the release last. */
+  type Gesture = { click: Point } | { from: number; to: Point | Point[]; altKey?: boolean };
 
   /** One gesture on a fresh mount, then the app's own undo and redo. */
   async function run(tool: string, initialDocument: ChemDraftDocument, gesture: Gesture, key: string) {
     await mount(tool, initialDocument, key);
     const before = molecules(current());
     const wrapper = container.querySelector<HTMLElement>(`[data-object-id="${before[0]!.id}"]`)!;
+    let shown: ReturnType<typeof shownResult> | undefined;
     if ("click" in gesture) {
       await pointer("pointerdown", gesture.click, wrapper);
       await pointer("pointerup", gesture.click, wrapper);
     } else {
       const source = before[0]!.atoms[gesture.from]!;
-      await pointer("pointerdown", source, wrapper);
-      await pointer("pointermove", gesture.to, wrapper);
-      await pointer("pointerup", gesture.to, wrapper);
+      const path = Array.isArray(gesture.to) ? gesture.to : [gesture.to];
+      await pointer("pointerdown", source, wrapper, gesture.altKey);
+      for (const point of path) await pointer("pointermove", point, wrapper, gesture.altKey);
+      shown = shownResult();
+      await pointer("pointerup", path[path.length - 1]!, wrapper, gesture.altKey);
     }
     const after = molecules(current());
     const statusText = status();
@@ -140,7 +144,15 @@ describe("bond-tool drags match bond clicks", () => {
       expect(stillUndoable, key).toBe(false);
       expect(redone, key).toEqual(after);
     }
-    return { before, after, statusText, undoStatus, undoable };
+    return { before, after, statusText, undoStatus, undoable, shown };
+  }
+
+  /** What the canvas shows before the release: the atoms, and whether a bond drag marks a new atom. */
+  function shownResult() {
+    return {
+      atoms: molecules(current())[0]!.atoms.map(({ x, y }) => ({ x, y })),
+      marksNewAtom: container.querySelector(".native-freeform-endpoint") !== null
+    };
   }
 
   const midpoint = (molecule: MoleculeObject): Point => ({
@@ -332,6 +344,89 @@ describe("bond-tool drags match bond clicks", () => {
     expect(dragged.after[0]!.bonds.find(bond => bond.order === "triple")).toBeDefined();
   });
 
+  describe("the direction of the pointer picks the bond", () => {
+    const L = 22;
+    const origin = { x: 300, y: 300 };
+    const gap = (left: Point, right: Point) => Math.hypot(left.x - right.x, left.y - right.y);
+    const aimOf = (from: Point, to: Point) => Math.atan2(to.y - from.y, to.x - from.x) * 180 / Math.PI;
+    const tilted = (tilt: number, length = L) => drawing("CC", [origin, polar(origin, tilt, length)]);
+    /** Propane with 120 degrees between its bonds, turned by `turn` off the grid; its bonds are a little short. */
+    const propane = (turn: number) => drawing("CCC", [polar(origin, 150 + turn, 0.96 * L), origin, polar(origin, 30 + turn, 0.96 * L)]);
+    type Result = Awaited<ReturnType<typeof run>>;
+    const expectEdit = ({ before, after, undoable, shown }: Result, bondIndex: number, name: string) => {
+      expect(after[0]!.atoms, name).toEqual(before[0]!.atoms);
+      expect(after[0]!.bonds.map(bond => bond.order), name).toEqual(before[0]!.bonds.map((_, index) => index === bondIndex ? "double" : "single"));
+      expect(undoable, name).toBe(true);
+      expect(shown!.marksNewAtom, name).toBe(false);
+    };
+    /** The one atom the drag added, clear of every atom there was, with every old bond as it was. */
+    const newAtom = ({ before, after, shown }: Result, name: string) => {
+      expect(after[0]!.atoms, name).toHaveLength(before[0]!.atoms.length + 1);
+      expect(after[0]!.bonds.map(bond => bond.order), name).toEqual([...before[0]!.bonds, 0].map(() => "single"));
+      expect(shown!.marksNewAtom, name).toBe(true);
+      const atom = after[0]!.atoms.at(-1)!;
+      for (const old of before[0]!.atoms) expect(gap(atom, old) / L, name).toBeGreaterThan(0.2);
+      return atom;
+    };
+
+    it.each([22.49, 22.51])("a drag at %s degrees along a bond at 23 changes that bond: no rounding edge between them", async aim => {
+      for (const reach of [0.6, 1]) {
+        expectEdit(await run("tool.bond", tilted(23), { from: 0, to: polar(origin, aim, reach * L) }, `edge-${aim}-${reach}`), 0, `${reach}`);
+      }
+    });
+
+    it.each([40, 60, 80])("released %s%% of the way with 0, 3 or 5 degrees of error, from both ends of either bond", async percent => {
+      for (const [turn, from, to, bondIndex, error] of [
+        [7, 0, 1, 0, 0], [7, 1, 0, 0, 3], [7, 1, 2, 1, -3], [7, 2, 1, 1, 5],
+        [-7, 0, 1, 0, -5], [-7, 1, 0, 0, 5], [-7, 1, 2, 1, 0], [-7, 2, 1, 1, 3], [4, 0, 1, 0, 3], [1, 2, 1, 1, -5]
+      ] as const) {
+        const document = propane(turn), atoms = molecules(document)[0]!.atoms, a = atoms[from]!, b = atoms[to]!;
+        const name = `${percent}% from ${from} to ${to}, turned ${turn}, ${error} off`;
+        expectEdit(await run("tool.bond", document, { from, to: polar(a, aimOf(a, b) + error, percent / 100 * gap(a, b)) }, name), bondIndex, name);
+      }
+    });
+
+    it.each([0.8, 0.9, 1.15, 1.3])("a bond %s of the standard length, 7 degrees off the grid, changes when dragged along", async length => {
+      for (const reach of [0.4, 1, 1.3]) {
+        expectEdit(await run("tool.bond", tilted(7, length * L), { from: 0, to: polar(origin, 7, reach * L) }, `length-${length}-${reach}`), 0, `${reach}`);
+      }
+    });
+
+    it("a drag past the neighbor changes the bond, however long", async () => {
+      for (const tilt of [0, 23]) for (const reach of [1.5, 2.5]) {
+        expectEdit(await run("tool.bond", tilted(tilt), { from: 0, to: polar(origin, tilt, reach * L) }, `past-${tilt}-${reach}`), 0, `${tilt} ${reach}`);
+      }
+    });
+
+    it("a drag out past the neighbor and back again changes the bond", async () => {
+      for (const reach of [0.6, 0.85, 1.15, 1.3]) {
+        const to = [polar(origin, 0, 1.6 * L), polar(origin, 0, reach * L)];
+        expectEdit(await run("tool.bond", tilted(0), { from: 0, to }, `back-${reach}`), 0, `${reach}`);
+      }
+    });
+
+    it("a long drag in a free direction still draws a bond of that length (guard)", async () => {
+      for (const aim of [15, 120]) {
+        const atom = newAtom(await run("tool.bond", tilted(0), { from: 0, to: polar(origin, aim, 2 * L) }, `free-${aim}`), `${aim}`);
+        expect(gap(atom, polar(origin, aim, 2 * L))).toBeLessThan(1e-6);
+      }
+    });
+
+    it.each([0, 7, -7, 4])("15 and 30 degrees to either side of a bond at %s degrees: a new atom clear of the neighbor", async tilt => {
+      for (const side of [15, -15, 30, -30]) {
+        newAtom(await run("tool.bond", tilted(tilt), { from: 0, to: polar(origin, tilt + side, 0.6 * L) }, `side-${tilt}-${side}`), `${side}`);
+      }
+    });
+
+    it("Option held: the bond changes where the drag ends on the neighbor, and any other aim is drawn as it is", async () => {
+      const held = (degrees: number, reach: number) => run("tool.bond", tilted(0),
+        { from: 0, to: polar(origin, degrees, reach * L), altKey: true }, `option-${degrees}-${reach}`);
+      for (const [degrees, reach] of [[0, 0.6], [0, 1], [8, 1]] as const) expectEdit(await held(degrees, reach), 0, `${degrees} at ${reach}`);
+      const beside = newAtom(await held(8, 1.6), "8 at 1.6");
+      expect(gap(beside, polar(origin, 8, 1.6 * L))).toBeLessThan(1e-6);
+    });
+  });
+
   describe("a drop beside an unbonded atom", () => {
     const row = () => drawing("CCC", [{ x: 300, y: 300 }, { x: 322, y: 300 }, { x: 332, y: 300 }]);
 
@@ -360,16 +455,50 @@ describe("bond-tool drags match bond clicks", () => {
       expect(after).toEqual(before);
     });
 
-    it("a press that cannot click can still be dragged, and the drag aimed along the bond is refused the same way", async () => {
+    it("a press that cannot click can still be dragged, and a drag aimed along the bond starts to its other side", async () => {
       const document = crowded();
       const away = await run("tool.chain", document, { from: 0, to: { x: 240, y: 300 } }, "chain-away");
       expect(away.undoable).toBe(true);
       expect(away.after[0]!.atoms.length).toBeGreaterThan(2);
       expect(away.after[0]!.bonds[0]!.order).toBe("single");
       const along = await run("tool.chain", document, { from: 0, to: { x: 360, y: 300 } }, "chain-along");
-      expect(along.statusText).toBe(nativeChainOverlapRefusal);
-      expect(along.undoable).toBe(false);
-      expect(along.after).toEqual(along.before);
+      expect(along.undoable).toBe(true);
+      expect(along.after[0]!.atoms).toHaveLength(5);
+      expect(along.after[0]!.atoms[2]!.y).toBeCloseTo(311, 6);
+      expect(along.after[0]!.bonds[0]!.order).toBe("single");
+      expect(along.shown!.atoms).toEqual(along.after[0]!.atoms.map(({ x, y }) => ({ x, y })));
+    });
+
+    const step = 22 * Math.cos(Math.PI / 6);
+    const zigzag = () => drawing("CCCCC", Array.from({ length: 5 }, (_, index) => ({ x: 300 + index * step, y: 300 - (index % 2) * 11 })));
+    const nearest = (atoms: readonly Point[], count: number) => Math.min(...atoms.slice(count).flatMap(added =>
+      atoms.slice(0, count).map(old => Math.hypot(added.x - old.x, added.y - old.y)))) / 22;
+
+    it("a chain dragged back over its own zigzag draws nothing, changes nothing and says so", async () => {
+      // Out to the right first: the preview drew a chain there, and nothing of it is left.
+      const to = [{ x: 440, y: 300 }, { x: 300, y: 300 }];
+      const { before, after, statusText, undoable, shown } = await run("tool.chain", zigzag(), { from: 4, to }, "chain-back");
+      expect(statusText).toBe(nativeChainOverlapRefusal);
+      expect(undoable).toBe(false);
+      expect(after).toEqual(before);
+      expect(shown!.atoms).toEqual(before[0]!.atoms.map(({ x, y }) => ({ x, y })));
+    });
+
+    it("a chain from the middle of a zigzag is drawn clear of it to either side, and refused along it", async () => {
+      const middle = { x: 300 + 2 * step, y: 300 };
+      for (const [name, to] of [["up", { x: middle.x, y: 240 }], ["down", { x: middle.x, y: 360 }]] as const) {
+        const { after, undoable, shown } = await run("tool.chain", zigzag(), { from: 2, to }, `chain-middle-${name}`);
+        expect(undoable, name).toBe(true);
+        expect(after[0]!.atoms, name).toHaveLength(8);
+        expect(nearest(after[0]!.atoms, 5), name).toBeGreaterThan(0.2);
+        expect(shown!.atoms, name).toEqual(after[0]!.atoms.map(({ x, y }) => ({ x, y })));
+      }
+      for (const [name, x] of [["left", middle.x - 60], ["right", middle.x + 60]] as const) {
+        const { before, after, statusText, undoable } = await run("tool.chain", zigzag(), { from: 2, to: { x, y: 300 } }, `chain-middle-${name}`);
+        expect(statusText, name).toBe(nativeChainOverlapRefusal);
+        expect(undoable, name).toBe(false);
+        expect(after, name).toEqual(before);
+      }
     });
   });
 });
