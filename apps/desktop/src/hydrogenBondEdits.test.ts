@@ -15,7 +15,7 @@ import {
   applyChargeToolAtNativeAtom, applyFreeformSingleBondToolAtPoint, applyNativeAtomElementTarget,
   applyNativeAtomLabelClearTarget, applyNativeBondDisplayStyleTarget, applyNativeChainTool, applyNativeMoleculeBondOrderTarget,
   applyNativeMoleculeBondOrderValueTarget, applyNativeMoleculeDeleteTarget, applyNativeTemplatePlacementPlan, cleanUpNativeMolecules2d,
-  commitNativeAtomLabelTarget, createPhase4Document, createSelectionClipboardPayload, findNativeMoleculeDeleteHit, flipSelectedDocumentObjects,
+  clearSelectedAtomIsotopes, commitNativeAtomLabelTarget, createPhase4Document, createSelectionClipboardPayload, findNativeMoleculeDeleteHit, flipSelectedDocumentObjects,
   nativeAtomSproutHotkeyTarget, nativeCarbonylHotkeyAtAtomTarget, nativeRingHotkeyAttachAtAtomTarget, nativeRingHotkeyFuseAtBondTarget,
   nativeSingleBondHotkeyAtAtomTarget, nativeTemplatePlacementResult, normalizeCommittedDocument, parseSelectionClipboardPayload,
   pasteSelectionClipboardPayload, refreshNativeSingleBondGraph, rotateNativeMoleculeParts, rotateSelectedDocumentObjects90,
@@ -196,6 +196,7 @@ function moleculeEdits(testCase: HydrogenBondCase): Edit[] {
     { name: "flip vertical", run: document => flipSelectedDocumentObjects(document, "vertical") },
     { name: "rotate 90", run: document => rotateSelectedDocumentObjects90(document) },
     { name: "rotate part by 30", run: document => rotateNativeMoleculeParts(document, { objectId, kind: "parts", atomIds: firstHalf, bondIds: [] }, 30) },
+    { name: "Clear Isotope", run: document => clearSelectedAtomIsotopes(document) },
     { name: "copy and paste", run: document => paste(document, []) },
     { name: "copy and paste a fragment", run: document => paste(document, [{ objectId, atomIds: testCase.molecule.atoms.slice(1).map(atom => atom.id), bondIds: [] }]) },
   ];

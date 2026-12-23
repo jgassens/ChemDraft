@@ -251,6 +251,7 @@ import {
   createDocumentSessionSource,
   documentIsBlank,
   documentSessionRestoreCandidates,
+  documentSessionWork,
   parseDocumentSessionEnvelope,
   restoredDocumentFileState,
   restoredSavePathNotice,
@@ -259,7 +260,8 @@ import {
   strictSessionFlushRefusal,
   unrestoredTabContents,
   unrestoredTabDisplayName,
-  unrestoredTabsNotice
+  unrestoredTabsNotice,
+  type DocumentSessionEnvelope
 } from "./documentSession";
 import { createPersistentPluginStorage } from "./plugins/pluginStorage";
 import {
@@ -716,6 +718,7 @@ import {
   nativeBondOrderForToolCommand,
   nativeBondStereoForToolCommand,
   nativeBondOrderTargetRefusal,
+  mappedCrossedBondRefusal,
   nativeChargeMarkMaxMagnitude,
   nativeChargeStackRefusal,
   nativeOwnChargePressRefusal,
@@ -1295,8 +1298,8 @@ import {
 } from "./documentWindow/selection/objectActivation";
 import {
   contextMenuObjectOccupiesPoint, contextMenuSelectionAtPoint, displayedGroupSelectionBounds, groupedDragObjectIdsForPointer,
-  moleculeTransformFrameForSelection, nativeMoleculeObjectAtPoint, parentGroupForDocumentObject, selectableDocumentObjectIdForPointer,
-  selectionChromeConsumesPointerTarget, textObjectAtPoint, visualSelectionBounds
+  moleculeResizeScaleCenter, moleculeTransformFrameForSelection, nativeMoleculeObjectAtPoint, parentGroupForDocumentObject,
+  selectableDocumentObjectIdForPointer, selectionChromeConsumesPointerTarget, textObjectAtPoint, visualSelectionBounds
 } from "./documentWindow/selection/pointerPicks";
 import {
   type EraserMoleculePart, type EraserSweep, applyEraserSweep, eraserSweepInSelectionRect, eraserSweepMoleculePart, eraserSweepStatus,
@@ -1420,6 +1423,7 @@ const CUT_DOCUMENT_CHANGED_STATUS = "Cut copied the selection but deleted nothin
 const CUT_OBJECTS_CHANGED_STATUS = "Cut copied the selection but deleted nothing: the selection changed while it was being copied";
 // A Cut whose delete commit was refused or changed nothing: the clipboard holds the copy, and nothing is deleted.
 const CUT_DELETED_NOTHING_STATUS = "Cut copied the selection but deleted nothing";
+const PASTE_TAB_CHANGED_STATUS = "Paste canceled: you changed tabs. Paste again.";
 interface ClipboardCutOrigin { tabId: string; documentIdentity: number; source: ChemDraftDocument }
 /** What the delete half of a Cut did. `reported`: the commit already put its refusal on the status line (and again in a microtask). */
 type ClipboardCutDeleteOutcome = { deleted: true } | { deleted: false; status: string; reported?: boolean };
@@ -2436,6 +2440,10 @@ export function MainWindow({
   const committedQuitDraftRef = useRef<{ tabId: string; document: ChemDraftDocument; dirty: boolean;
     warning?: OpenWarning } | undefined>(undefined);
   const [quitCommitted, setQuitCommitted] = useState(false);
+  /** An app update is about to restart ChemDraft: every session written now, an autosave too, carries the mark. */
+  const updateRestartRef = useRef(false);
+  /** Counts session writes, so the update's last save sees one that came after its own. */
+  const sessionWriteCountRef = useRef(0);
   const pendingQuitAfterCloseRef = useRef(false);
   const [quitAfterCloseReady, setQuitAfterCloseReady] = useState(0);
   const [keptDrawingsPrompt, setKeptDrawingsPrompt] = useState<"notice">();
@@ -5680,7 +5688,8 @@ export function MainWindow({
     const selectedDocument = selectDocumentObject(currentDocument, target.objectId);
     const nextDocument = applyNativeMoleculeBondOrderTarget(selectedDocument, target);
     if (nextDocument === selectedDocument) {
-      setStatus("Bond is already at its maximum allowed order");
+      const locked = object?.type === "molecule" ? mappedCrossedBondRefusal(object, target.bondId) : undefined;
+      setStatus(locked ?? "Bond is already at its maximum allowed order");
       return;
     }
 
@@ -8473,12 +8482,15 @@ export function MainWindow({
     } : point;
   }, [activePage.height, activePage.margin.left, activePage.margin.top, activePage.width]);
 
-  // Capture before any clipboard read or depiction awaits. The optional pointer also
+  // Capture the tab's document life and placement before any clipboard read or depiction awaits. The key
+  // survives a switch away and back, but changes when the document is replaced. The optional pointer also
   // identifies the repeat-paste sequence; resolving it again at commit can reset that sequence.
   const captureClipboardPasteAnchor = useCallback(() => {
     const pointer = pastePointerPagePoint();
-    return { pointer, point: pointer ?? viewportCentrePagePoint(), imagePoint: viewportCentrePagePoint(false) };
-  }, [pastePointerPagePoint, viewportCentrePagePoint]);
+    const tabId = activeDocumentTabIdRef.current;
+    return { tabId, documentKey: requestDocumentKey(tabId), pointer,
+      point: pointer ?? viewportCentrePagePoint(), imagePoint: viewportCentrePagePoint(false) };
+  }, [pastePointerPagePoint, requestDocumentKey, viewportCentrePagePoint]);
 
   const clearScheduledTextEditorFocus = useCallback(() => {
     textEditorFocusTimeoutsRef.current.forEach((timeoutId) => window.clearTimeout(timeoutId));
@@ -8729,6 +8741,49 @@ export function MainWindow({
     setFreeformNativeBond(undefined);
   }, [assignHoveredNativeDeleteTarget]);
 
+  /**
+   * A status for one tab, whichever is active: the active tab shows it at once, another tab keeps it
+   * in its snapshot for when it is shown again. `statusRef` follows at once, so a tab switch in the
+   * same tick, before React renders, snapshots this status and not the one before it. False when the
+   * tab has closed.
+   */
+  const setTabStatus = useCallback((tabId: string, message: string): boolean => {
+    if (tabId === activeDocumentTabIdRef.current) {
+      statusRef.current = message;
+      setStatus(message);
+      return true;
+    }
+    const snapshot = documentTabSnapshotsRef.current.get(tabId);
+    if (!snapshot || !documentTabsRef.current.some(tab => tab.id === tabId)) return false;
+    documentTabSnapshotsRef.current.set(tabId, { ...snapshot, status: message });
+    return true;
+  }, []);
+
+  const pasteTabIsCurrent = useCallback((anchor: ReturnType<typeof captureClipboardPasteAnchor>) =>
+    activeDocumentTabIdRef.current === anchor.tabId &&
+      requestDocumentKeysRef.current.get(anchor.tabId) === anchor.documentKey, []);
+  // The notice goes to the tab in front and, in place of the paste's progress text it saved, to the tab
+  // where the paste started, for when it is shown again.
+  const reportPasteTabChange = useCallback((anchor: ReturnType<typeof captureClipboardPasteAnchor>) => {
+    setTabStatus(anchor.tabId, PASTE_TAB_CHANGED_STATUS);
+    setTabStatus(activeDocumentTabIdRef.current, PASTE_TAB_CHANGED_STATUS);
+  }, [setTabStatus]);
+  const refusePasteAfterTabChange = useCallback((anchor: ReturnType<typeof captureClipboardPasteAnchor>): boolean => {
+    if (pasteTabIsCurrent(anchor)) return false;
+    reportPasteTabChange(anchor);
+    return true;
+  }, [pasteTabIsCurrent, reportPasteTabChange]);
+  // An aborted paste ends silently, so a newer paste's status stands. A tab switch aborts a running list
+  // paste, so the cancel is reported as soon as the switch finishes, before a newer paste can start.
+  const reportPasteTabChangeOnAbort = useCallback((signal: AbortSignal, anchor: ReturnType<typeof captureClipboardPasteAnchor>) => {
+    const onAbort = () => queueMicrotask(() => {
+      if (quitInteractionRef.current || activeDocumentTabIdRef.current === anchor.tabId ||
+        !documentTabsRef.current.some(tab => tab.id === anchor.tabId)) return;
+      reportPasteTabChange(anchor);
+    });
+    signal.addEventListener("abort", onAbort, { once: true });
+    return () => signal.removeEventListener("abort", onAbort);
+  }, [reportPasteTabChange]);
   // A paste is a write (`userEditsRef`) based on the document it is built from: the one showing as it
   // commits (an asynchronous paste first checks that the document is still the one it read). Nothing can
   // commit in between, so the check never refuses it; a refusal would go on the status line.
@@ -8751,7 +8806,7 @@ export function MainWindow({
   // clear the preceding paste's placement while loading/verifying its depiction.
   const commitClipboardPaste = useCallback((nextDocument: ChemDraftDocument, anchor: ReturnType<typeof captureClipboardPasteAnchor>, label?: string,
     nativePayload?: ChemDraftSelectionClipboardPayload, options?: { replaceRadicalDots?: boolean }): boolean => {
-    if (refusePasteDuringHeldGesture()) return false;
+    if (refusePasteAfterTabChange(anchor) || refusePasteDuringHeldGesture()) return false;
     const before = documentRef.current;
     if (nextDocument === before) return false;
     if (refuseStalePaste(before, nextDocument)) return false;
@@ -8774,11 +8829,11 @@ export function MainWindow({
     if (!commitDocumentChange(placed, label, false, undefined, preserveChemistry("paste"), true)) return false;
     selectionClipboardPasteStateRef.current = { ...placement.state, document: documentRef.current };
     return true;
-  }, [commitDocumentChange, commitDocumentChangeWithPageFit, refusePasteDuringHeldGesture, refuseStalePaste]);
+  }, [commitDocumentChange, commitDocumentChangeWithPageFit, refusePasteAfterTabChange, refusePasteDuringHeldGesture, refuseStalePaste]);
 
   const applySyncClipboardPayload = useCallback((detectedPayload: ClipboardDetectedPayload, anchor: ReturnType<typeof captureClipboardPasteAnchor>) => {
     if (quitInteractionRef.current) { setStatus("Paste canceled while quitting"); return; }
-    if (refusePasteDuringHeldGesture()) return;
+    if (refusePasteAfterTabChange(anchor) || refusePasteDuringHeldGesture()) return;
     const result = applyClipboardPastePayload(
       documentRef.current,
       detectedPayload,
@@ -8799,7 +8854,7 @@ export function MainWindow({
     // of the document entry we just recorded. Double-click still opens the editor.
     resetPasteUiState();
     setStatus(result.status);
-  }, [commitClipboardPaste, commitDocumentChangeWithPageFit, refusePasteDuringHeldGesture, refuseStalePaste, resetPasteUiState, textStyleDefaults]);
+  }, [commitClipboardPaste, commitDocumentChangeWithPageFit, refusePasteAfterTabChange, refusePasteDuringHeldGesture, refuseStalePaste, resetPasteUiState, textStyleDefaults]);
 
   // SMILES → editable 2D structure with stereochemistry. The depiction engines are loaded
   // on demand. Parser/chemistry refusals retain text fallback; worker failures reach status.
@@ -8807,13 +8862,15 @@ export function MainWindow({
     outcome: "success" | "no-structure" | "terminal"; reason?: string; failed?: boolean
   }> => {
     const terminalResult = () => {
+      if (signal.aborted) return { outcome: "terminal" as const };
       if (quitInteractionRef.current) {
         setStatus("Paste canceled while quitting");
         return { outcome: "terminal" as const };
       }
-      if (signal.aborted) return { outcome: "terminal" as const };
+      if (refusePasteAfterTabChange(anchor)) return { outcome: "terminal" as const };
     };
-    setStatus("Drawing the pasted SMILES…");
+    if (!signal.aborted && pasteTabIsCurrent(anchor)) setStatus("Drawing the pasted SMILES…");
+    const detachAbortReport = reportPasteTabChangeOnAbort(signal, anchor);
     // Atom maps have no native field yet: draw, verify and store the SMILES without them, so the
     // identity check compares like with like and still refuses any other change.
     const { smiles: pasteSmiles, removed: removedAtomMaps } = stripSmilesAtomMaps(smilesText);
@@ -8902,8 +8959,10 @@ export function MainWindow({
       setStatus(reason.startsWith("SMILES paste refused:")
         ? reason : `Clipboard SMILES could not be placed: ${reason}`);
       return { outcome: reason === "The document changed while preparing SMILES paste; paste again." ? "terminal" : "no-structure", failed: true, reason };
+    } finally {
+      detachAbortReport();
     }
-  }, [commitClipboardPaste, resetPasteUiState]);
+  }, [commitClipboardPaste, pasteTabIsCurrent, refusePasteAfterTabChange, reportPasteTabChangeOnAbort, resetPasteUiState]);
 
   const applyTableClipboardResult = useCallback((parsed: ClipboardTableResult, anchor: ReturnType<typeof captureClipboardPasteAnchor>) => {
     smilesListPasteAbortRef.current?.abort();
@@ -8926,24 +8985,26 @@ export function MainWindow({
     Promise<{ outcome: "success" | "no-structure" | "terminal"; pasteAsText: boolean; status?: string }> | undefined => {
     const pasteDocument = documentRef.current;
     const terminalResult = (checkDocument = false) => {
+      if (signal.aborted) return { outcome: "terminal" as const, pasteAsText: false };
       if (quitInteractionRef.current) {
         setStatus("Paste canceled while quitting");
         return { outcome: "terminal" as const, pasteAsText: false };
       }
-      if (signal.aborted) return { outcome: "terminal" as const, pasteAsText: false };
+      if (refusePasteAfterTabChange(anchor)) return { outcome: "terminal" as const, pasteAsText: false };
       if (checkDocument && documentRef.current !== pasteDocument) {
         setStatus("No SMILES structures were pasted; 1 item failed: The document changed while preparing SMILES paste; paste again.");
         return { outcome: "terminal" as const, pasteAsText: false };
       }
     };
     const pendingList = depictSmilesListForPaste(text, smilesListCandidates(text), (completed, total) => {
-      setStatus(`Parsing SMILES list: ${completed} of ${total} tokens`);
+      if (!signal.aborted && pasteTabIsCurrent(anchor)) setStatus(`Parsing SMILES list: ${completed} of ${total} tokens`);
     }, {
       signal, inspectInput: verifySmilesPasteInput,
       inspectAtomMapStereo: (mapped, stripped, stereoSignal) => atomMapStereoLossStatus(mapped, stripped, undefined, stereoSignal),
       templatePlacement: { document: pasteDocument, centre: anchor.point }
     });
     if (!pendingList) return undefined;
+    const detachAbortReport = reportPasteTabChangeOnAbort(signal, anchor);
     return pendingList.then(async (parsed) => {
       let terminal = terminalResult(pictureFallback);
       if (terminal) return terminal;
@@ -8997,8 +9058,8 @@ export function MainWindow({
         status: `No SMILES structures were pasted; ` +
         `${failureCount} item${failureCount === 1 ? "" : "s"} failed: ${firstReason}` +
         (error instanceof SmilesListPasteError ? "; pasted as text" : "") };
-    });
-  }, [commitClipboardPaste, resetPasteUiState]);
+    }).finally(detachAbortReport);
+  }, [commitClipboardPaste, pasteTabIsCurrent, refusePasteAfterTabChange, reportPasteTabChangeOnAbort, resetPasteUiState]);
 
   const applyDetectedClipboardPayload = useCallback((detectedPayload: ClipboardDetectedPayload, anchor: ReturnType<typeof captureClipboardPasteAnchor>, rawPayload?: ClipboardReadPayload) => {
     smilesListPasteAbortRef.current?.abort();
@@ -9449,13 +9510,13 @@ export function MainWindow({
       readFailure = error instanceof Error ? error.message : String(error);
     }
     if (quitInteractionRef.current) { setStatus("Paste canceled while quitting"); return; }
-    if (refusePasteDuringHeldGesture()) return;
+    if (refusePasteAfterTabChange(anchor) || refusePasteDuringHeldGesture()) return;
     // Prefer the native private flavor, then other native content. The event snapshot is a
     // fallback when the native clipboard was busy or empty; DataTransfer is no longer readable here.
     for (const candidate of [rawPayload, fallbackPayload]) {
       const unguardedPayload = await candidate;
       if (quitInteractionRef.current) { setStatus("Paste canceled while quitting"); return; }
-      if (refusePasteDuringHeldGesture()) return;
+      if (refusePasteAfterTabChange(anchor) || refusePasteDuringHeldGesture()) return;
       if (!unguardedPayload) continue;
       const guarded = guardedClipboardPasteDecision(unguardedPayload);
       if (guarded.kind === "refused") { setStatus(guarded.message); return; }
@@ -9486,7 +9547,7 @@ export function MainWindow({
       ? `Couldn't read the clipboard: ${readFailure}`
       : "Couldn't paste: the clipboard contains no supported drawing or text content.");
   }, [applyDetectedClipboardPayload, applySelectionClipboardPayload, applyTableClipboardResult, captureClipboardPasteAnchor,
-    refusePasteDuringHeldGesture]);
+    refusePasteAfterTabChange, refusePasteDuringHeldGesture]);
 
   const updateTextObjectContent = useCallback((objectId: string, text: string, change?: NativeTextEditorChange) => {
     // Typing into a box still being dragged out ends the drag-out first, so it never writes over the typing.
@@ -12363,24 +12424,6 @@ export function MainWindow({
     return () => { dialogCoordinatorRef.current = undefined; void coordinator.dispose(); };
   }, []);
 
-  /**
-   * A status for one tab, whichever is active: the active tab shows it at once, another tab keeps it
-   * in its snapshot for when it is shown again. `statusRef` follows at once, so a tab switch in the
-   * same tick, before React renders, snapshots this status and not the one before it. False when the
-   * tab has closed.
-   */
-  const setTabStatus = useCallback((tabId: string, message: string): boolean => {
-    if (tabId === activeDocumentTabIdRef.current) {
-      statusRef.current = message;
-      setStatus(message);
-      return true;
-    }
-    const snapshot = documentTabSnapshotsRef.current.get(tabId);
-    if (!snapshot || !documentTabsRef.current.some(tab => tab.id === tabId)) return false;
-    documentTabSnapshotsRef.current.set(tabId, { ...snapshot, status: message });
-    return true;
-  }, []);
-
   const openDroppedDocumentPaths = useCallback(async (paths: readonly string[]) => {
     return openDocumentBatch(paths.map(path => ({
       contents: () => readNativeDocumentFile(path), displayName: nativePathBasename(path), path
@@ -12491,6 +12534,7 @@ export function MainWindow({
     }
 
     let active = true;
+    let startFresh = startWithFreshDocument;
     void loadDocumentSession()
       .then(async (raw) => {
         if (!active) {
@@ -12504,7 +12548,9 @@ export function MainWindow({
             if (raw !== undefined && raw !== null) throw new Error("Unreadable session envelope");
             return;
           }
-          skippedSessionRestoreRef.current = startWithFreshDocument;
+          // An update that restarted ChemDraft promised to reopen the work: this launch restores it all.
+          if (envelope.updateRestart) startFresh = false;
+          skippedSessionRestoreRef.current = startFresh;
           if (!shouldRestoreDocumentSession(envelope)) return;
           const shellOpenFailure = shellOpenFailureRef.current;
           shellOpenFailureRef.current = undefined;
@@ -12513,7 +12559,7 @@ export function MainWindow({
           for (const [candidateIndex, rawTab] of documentSessionRestoreCandidates(envelope).entries()) {
             // Fresh startup does not install even newly readable recovery tabs. Keep their raw
             // envelopes until the user explicitly saves/discards them or restores on a later launch.
-            if (startWithFreshDocument && envelope.unrestoredTabs?.includes(rawTab)) {
+            if (startFresh && envelope.unrestoredTabs?.includes(rawTab)) {
               skipped.push(rawTab);
               continue;
             }
@@ -12552,7 +12598,7 @@ export function MainWindow({
           unrestoredSessionTabsRef.current = skipped;
           setUnrestoredSessionTabCount(skipped.length);
           const restoreNotice = unrestoredTabsNotice(skipped.length);
-          if (startWithFreshDocument) {
+          if (startFresh) {
             // Decode through the same path to retain failed candidates, but install no old tabs.
             skippedRecoveryTabCountRef.current = skipped.length;
             return;
@@ -12626,9 +12672,9 @@ export function MainWindow({
       .finally(async () => {
         if (active) {
           documentSessionHydratedRef.current = true;
-          if (startWithFreshDocument) setSessionStartupCompleted(true);
+          if (startFresh) setSessionStartupCompleted(true);
           perfHook(() => perfCanvasReady());
-          if (unrestoredSessionTabsRef.current.length && !startWithFreshDocument) {
+          if (unrestoredSessionTabsRef.current.length && !startFresh) {
             keptDrawingsPromptRef.current = "notice";
             setKeptDrawingsPrompt("notice");
             return;
@@ -12665,7 +12711,9 @@ export function MainWindow({
     setStatus(AUTOSAVE_SKIPPED_TABLE_DRAFT_STATUS);
   }, []);
 
-  const writeDocumentSessionNow = useCallback(async (options?: { strict?: boolean }) => {
+  const writeDocumentSessionNow = useCallback(async (options?: {
+    strict?: boolean; save?: (session: DocumentSessionEnvelope, options: { strict?: boolean }) => Promise<void>;
+  }) => {
     const committedDraft = committedQuitDraftRef.current;
     if (!documentSessionHydratedRef.current || !documentSessionSaveEnabledRef.current) {
       snapshotDocumentTab(false);
@@ -12708,8 +12756,9 @@ export function MainWindow({
         const tabDocument = draft?.document ?? (tab.id === activeDocumentTabIdRef.current ? flushed : snapshot.history.present);
         const showing = tab.id === activeDocumentTabIdRef.current;
         // The dirty rule, against the document this envelope stores while a preview is held: the flush base.
-        const written = showing && !draft && interactionSessions.flushBaseDocument() !== undefined
-          ? savedDocumentsRef.current.get(tab.id) : undefined;
+        // For the update's restart also while the file is clean: text typed in an open atom label sets no unsaved flag.
+        const written = showing && !draft && (interactionSessions.flushBaseDocument() !== undefined
+          || (updateRestartRef.current && !snapshot.file.dirty)) ? savedDocumentsRef.current.get(tab.id) : undefined;
         const file = draft ? { ...snapshot.file, dirty: draft.dirty }
           : written ? { ...snapshot.file, dirty: written !== flushed && !assistantDocumentContentUnchanged(written, flushed) }
           : snapshot.file;
@@ -12736,7 +12785,9 @@ export function MainWindow({
       const envelope = buildDocumentTabsSession(tabs,
         documentTabsRef.current.findIndex((tab) => tab.id === activeDocumentTabIdRef.current));
       if (unrestoredSessionTabsRef.current.length) envelope.unrestoredTabs = unrestoredSessionTabsRef.current;
-      await saveDocumentSession(envelope, { strict: options?.strict });
+      if (updateRestartRef.current) envelope.updateRestart = true;
+      sessionWriteCountRef.current += 1;
+      await (options?.save ?? saveDocumentSession)(envelope, { strict: options?.strict });
       skippedSessionRestoreRef.current = false;
     } catch (error) {
       if (options?.strict) {
@@ -12908,6 +12959,35 @@ export function MainWindow({
     });
   }, [closeTabPrompt, quitAfterCloseReady]);
 
+  // The app update's last save (appUpdates.ts). Editing and autosave go on meanwhile, so the session is written
+  // until it holds what is open now, five times at most.
+  const writeUpdateRestartSession = useCallback(async () => {
+    updateRestartRef.current = true;
+    const last: { work?: string; count: number } = { count: 0 };
+    for (let writes = 0; writes < 5; writes += 1) {
+      const previousCount = last.count;
+      await writeDocumentSessionNow({ strict: true, save: async (session, options) => {
+        // Read before the write: the envelope shares the live list of kept drawings.
+        const work = documentSessionWork(session);
+        const count = sessionWriteCountRef.current;
+        // An autosave since the last write may hold other work, even when the drawing is back as it was.
+        if (work === last.work && count === last.count + 1) return;
+        await saveDocumentSession(session, options);
+        last.work = work;
+        last.count = count;
+      } });
+      // Accepted limit: an edit in the last instant before the process ends is not saved.
+      if (last.count === previousCount) return;
+    }
+  }, [writeDocumentSessionNow]);
+
+  // ChemDraft did not restart: the marked session, if one was written, is replaced by an ordinary one.
+  const unmarkUpdateRestartSession = useCallback(async () => {
+    if (!updateRestartRef.current) return;
+    updateRestartRef.current = false;
+    await writeDocumentSessionNow();
+  }, [writeDocumentSessionNow]);
+
   // Windows and Linux app updates (appUpdates.ts). One flow at a time: a menu click during the launch
   // check, or a double click, must not raise a second prompt or start a second download.
   const appUpdateFlowRunningRef = useRef(false);
@@ -12927,7 +13007,12 @@ export function MainWindow({
       const outcome = await runPlannedUpdateCheck(
         mode,
         info,
-        tauriUpdateFlowDeps({ setStatus, flushSession: () => writeDocumentSessionNow({ strict: true }) })
+        tauriUpdateFlowDeps({
+          setStatus,
+          flushSession: () => writeDocumentSessionNow({ strict: true }),
+          flushSessionForRestart: writeUpdateRestartSession,
+          unmarkSession: unmarkUpdateRestartSession
+        })
       );
       if (outcome !== "check-failed" && outcome !== "skipped" && outcome !== "unsupported") {
         writeLastAutoCheck(safeLocalStorage(), Date.now());
@@ -12935,7 +13020,7 @@ export function MainWindow({
     } finally {
       appUpdateFlowRunningRef.current = false;
     }
-  }, [writeDocumentSessionNow]);
+  }, [unmarkUpdateRestartSession, writeDocumentSessionNow, writeUpdateRestartSession]);
   const runAppUpdateCheckRef = useRef(runAppUpdateCheck);
   runAppUpdateCheckRef.current = runAppUpdateCheck;
 
@@ -16723,7 +16808,7 @@ export function MainWindow({
       }
       void domPayload.then((unguardedPayload) => {
         if (quitInteractionRef.current) { setStatus("Paste canceled while quitting"); return; }
-        if (refusePasteDuringHeldGesture()) return;
+        if (refusePasteAfterTabChange(anchor) || refusePasteDuringHeldGesture()) return;
         const guarded = guardedClipboardPasteDecision(unguardedPayload);
         if (guarded.kind === "refused") { setStatus(guarded.message); return; }
         const { payload, decision } = guarded;
@@ -16742,6 +16827,7 @@ export function MainWindow({
           applySelectionClipboardPayload(selectionClipboardPayloadRef.current, anchor);
         }
       }).catch((error: unknown) => {
+        if (refusePasteAfterTabChange(anchor)) return;
         setStatus(`Couldn't read the clipboard: ${error instanceof Error ? error.message : String(error)}`);
       });
     };
@@ -16757,7 +16843,7 @@ export function MainWindow({
       window.removeEventListener("paste", handlePaste);
     };
   }, [applyDetectedClipboardPayload, applySelectionClipboardPayload, applyTableClipboardResult, captureClipboardCutOrigin, captureClipboardPasteAnchor, copySelectionToClipboard,
-    finishClipboardCut, heldGestureRefusesEdits, interactionSessions, pasteClipboard, refusePasteDuringHeldGesture, shortcutPlatform]);
+    finishClipboardCut, heldGestureRefusesEdits, interactionSessions, pasteClipboard, refusePasteAfterTabChange, refusePasteDuringHeldGesture, shortcutPlatform]);
 
   const clearFreehandArtPreview = useCallback(() => {
     if (freehandArtPreviewFrameRef.current !== undefined) {
@@ -24251,7 +24337,9 @@ export function MainWindow({
       target: selectedFragmentTarget,
       corner,
       startDocument: selectedDocument,
-      centerPoint: selectedFragmentBounds ? documentObjectCenter(selectedFragmentBounds) : documentObjectCenter(object),
+      // A molecule scales about its frame's centre; its scale is measured about `moleculeResizeScaleCenter`.
+      centerPoint: object.type === "molecule" ? moleculeResizeScaleCenter(object, corner, selectedFragmentBounds, selectedFragmentTarget)
+        : documentObjectCenter(object),
       startPoint: point,
       startCumulativeScale,
       latestPoint: point,

@@ -21,8 +21,8 @@ import { loadRdkitWithAppLoader } from "./plugins/rdkitAppLoader";
 import type { RdkitJsMol, RdkitJson, RdkitMinimalModule } from "@chemdraft/rdkit-adapter";
 import { benzeneFusionConditions, benzeneFusionIsBenzene, benzeneFusionStatusText } from "@chemdraft/document-workflow-core";
 import {
-  IMPLIED_RADICAL_CACHE_NOT_REFRESHED_CODE, impliedRadicalCacheNotRefreshedWarnings, refreshNativeSingleBondGraph, withImpliedRadicalChemistryRederived,
-  withSoundStoredChemistry
+  IMPLIED_RADICAL_CACHE_NOT_REFRESHED_CODE, impliedRadicalCacheNotRefreshedWarnings, moleculeWithIsotopesCleared, refreshNativeSingleBondGraph,
+  withImpliedRadicalChemistryRederived, withSoundStoredChemistry
 } from "@chemdraft/document-workflow-core";
 // The lone-H (H•) cache migration lives in document-workflow-core, shared with the CLI and MCP.
 export {
@@ -36,7 +36,7 @@ import { nativeMoleculeLayoutQuality } from "./depiction2d/layoutQuality";
 import { planObjectArrangement, moleculeAnchorForArrangement, moleculeVisualBoundsForArrangement, textVisualBoundsForArrangement, type ArrangementLayout, type ArrangementOptions, type ArrangementItem, type LayoutBounds } from "@chemdraft/layout-engine";
 import { combinedLayoutBounds, planObjectAlignment, planObjectDistribution, type ObjectAlignMode, type ObjectDistributeAxis, type ObjectDistributeMode } from "@chemdraft/layout-engine";
 import { nativeFormattedTextObjectSize, reconcileReactionArrowAttachments } from "@chemdraft/document-workflow-core";
-import { objectFrameBoundsForPageFit, withArrowAttachmentIds } from "@chemdraft/layout-engine";
+import { moleculeDrawnBounds, moleculeDrawnBoundsLimit, objectFrameBoundsForPageFit, textVisualBoundsForPageFit, unionLayoutBounds, withArrowAttachmentIds } from "@chemdraft/layout-engine";
 import {
   copyAsPagePaddingPx, documentObjectInteractionBounds, documentObjectVisualBounds, expectedPageTranslation, mechanismArrowFrameBounds,
   transformGraphicFreehandPoints, transformGraphicPathNodes, translateGraphicObjectData
@@ -11572,6 +11572,9 @@ export function applyNativeMoleculeBondOrderValueTarget(
     return document;
   }
 
+  // Asked before anything is rewritten: the maps are in the stored source alone.
+  if (mappedCrossedBondRefusal(molecule, bond.id)) return document;
+
   const makePlain = order === "single" && nativeBondCanBeMadePlain(bond);
   // This display-only edit keeps the order, so order-change restrictions do not apply.
   if (!makePlain && nativeBondAlreadyDrawnBy(bond, order, stereo, bondStyle)) return document;
@@ -11732,6 +11735,16 @@ function nativeBondWithoutStereoDisplay(bond: MoleculeBond): MoleculeBond {
 }
 
 /**
+ * The E/Z lock of an atom-mapped molecule for its crossed double bonds, as a status-line sentence: every
+ * bond-order tool would clear the crossing and rewrite the source that holds the maps. Undefined for any
+ * other bond.
+ */
+export function mappedCrossedBondRefusal(molecule: MoleculeObject, bondId: string): string | undefined {
+  return molecule.bonds.some(bond => bond.id === bondId && bond.stereo === "either") && bondStereoSourceHasAtomMapping(molecule)
+    ? `Bond not changed: ${atomMappedBondStereoDisabledReason}` : undefined;
+}
+
+/**
  * Why {@link applyNativeMoleculeBondOrderValueTarget} would leave the document alone, as a
  * status-line sentence; undefined when it would change the bond.
  */
@@ -11749,6 +11762,8 @@ export function nativeBondOrderTargetRefusal(
   if (!isEditableNativeMoleculeGraph(molecule)) {
     return "Bond order not changed: this molecule cannot be edited as a native graph";
   }
+  const locked = mappedCrossedBondRefusal(molecule, bond.id);
+  if (locked) return locked;
   if (order === "single" && nativeBondCanBeMadePlain(bond)) return undefined;
   if (nativeBondAlreadyDrawnBy(bond, order, undefined, bondStyle)) {
     return `Bond is already ${bondStyle ? "a double bond with one line dashed" : order}`;
@@ -11765,7 +11780,6 @@ function nativeBondStereoClearRefusal(molecule: MoleculeObject, bond: MoleculeBo
     return undefined;
   } catch (error) {
     if (error instanceof BondStereoAtomMappingError) return `Bond not changed: ${error.message}`;
-    if (bondStereoSourceHasAtomMapping(molecule)) return `Bond not changed: ${atomMappedBondStereoDisabledReason}`;
     return molecule.bonds.some(isDativeBond)
       ? "Bond not changed: E/Z cannot be cleared in a molecule that also holds a dative bond"
       : "Bond not changed: cannot preserve all stored properties while changing E/Z";
@@ -12209,11 +12223,11 @@ export const clearIsotopeCommandId = "atom.clearIsotope";
 interface SelectedIsotopeAtom { objectId: string; atom: MoleculeAtom }
 
 /**
- * The atoms Clear Isotope acts on, with an isotope each. A molecule with atoms selected in it
- * (`fragments`: its selected atom parts) contributes only those atoms; a molecule selected as a
- * whole object contributes all of its atoms. A selection with no isotope atom yields none.
+ * The atoms Clear Isotope looks at. A molecule with atoms selected in it (`fragments`: its selected
+ * atom parts) contributes only those atoms; a molecule selected as a whole object contributes all of
+ * its atoms.
  */
-function selectedIsotopeAtoms(
+function selectedMoleculeAtoms(
   document: ChemDraftDocument,
   fragments: readonly { objectId: string; atomIds: readonly string[] }[]
 ): SelectedIsotopeAtom[] {
@@ -12224,9 +12238,47 @@ function selectedIsotopeAtoms(
     if (parts.length === 0 && !selectedObjectIds.has(object.id)) return [];
     const partAtomIds = new Set(parts.flatMap(fragment => fragment.atomIds));
     return object.atoms
-      .filter(atom => atom.isotope !== undefined && (parts.length === 0 || partAtomIds.has(atom.id)))
+      .filter(atom => parts.length === 0 || partAtomIds.has(atom.id))
       .map(atom => ({ objectId: object.id, atom }));
   }));
+}
+
+/** An atom's mass number: its isotope, or 2 and 3 for D and T, which are stored as element symbols. */
+function atomMassNumber(atom: MoleculeAtom): number | undefined {
+  return atom.element === "D" ? 2 : atom.element === "T" ? 3 : atom.isotope;
+}
+
+/** The atoms Clear Isotope acts on, with an isotope each, D and T included. */
+function selectedIsotopeAtoms(
+  document: ChemDraftDocument,
+  fragments: readonly { objectId: string; atomIds: readonly string[] }[]
+): SelectedIsotopeAtom[] {
+  return selectedMoleculeAtoms(document, fragments).filter(({ atom }) => atomMassNumber(atom) !== undefined);
+}
+
+/**
+ * Whether typed text spells deuterium ("CD3", "OD", "C6D5", "D2O"): it reads as atoms once each D is an
+ * H. Bare capitals ("DCC", "COD") are as often an acronym, so without a digit only one heavy atom counts.
+ * T is never guessed at ("TBS", "THF").
+ */
+function labelSpellsDeuterium(label: string): boolean {
+  const protium = label.replace(/D(?![a-z])/g, "H");
+  if (protium === label || nativeAtomLabelReading(label).kind !== "unrecognized") return false;
+  const { kind } = nativeTypedChargedLabel(protium)?.reading ?? nativeAtomLabelReading(protium);
+  return kind === "spelled" || (/\d/.test(label) && (kind === "formula" || kind === "group"));
+}
+
+/** Why a selected label or text box that spells deuterium stays as typed; undefined when none is selected. */
+function selectedDeuteriumLabelReason(
+  document: ChemDraftDocument,
+  fragments: readonly { objectId: string; atomIds: readonly string[] }[]
+): string | undefined {
+  const label = [
+    ...selectedMoleculeAtoms(document, fragments).map(({ atom }) => atom.element.trim()),
+    ...document.pages.flatMap(page => page.objects).flatMap(object =>
+      object.type === "text" && document.selection.objectIds.includes(object.id) ? [object.text.trim()] : [])
+  ].find(labelSpellsDeuterium);
+  return label && `"${label}" is a typed label, not atoms: retype it to change its isotope`;
 }
 
 /** Why Clear Isotope cannot run on the current selection; undefined when it can. */
@@ -12234,59 +12286,69 @@ export function clearSelectedAtomIsotopesDisabledReason(
   document: ChemDraftDocument,
   fragments: readonly { objectId: string; atomIds: readonly string[] }[] = []
 ): string | undefined {
-  return selectedIsotopeAtoms(document, fragments).length > 0 ? undefined : "Select an atom with an isotope";
+  if (selectedIsotopeAtoms(document, fragments).length > 0) return undefined;
+  return selectedDeuteriumLabelReason(document, fragments) ?? "Select an atom with an isotope";
 }
 
-/** What Clear Isotope did, for the status line: "Cleared isotope 141 from Pr". */
+/**
+ * What Clear Isotope did, for the status line: "Cleared isotope 141 from Pr", then the stored stereo it
+ * removed and a selected label whose D it left.
+ */
 export function clearSelectedAtomIsotopesStatus(
   document: ChemDraftDocument,
   fragments: readonly { objectId: string; atomIds: readonly string[] }[] = []
 ): string {
   const atoms = selectedIsotopeAtoms(document, fragments).map(entry => entry.atom);
   if (atoms.length === 0) return clearSelectedAtomIsotopesDisabledReason(document, fragments)!;
-  if (atoms.length === 1) return `Cleared isotope ${atoms[0]!.isotope} from ${atoms[0]!.element}`;
-  return `Cleared isotopes from ${atoms.length} atoms`;
+  const removedStereo = moleculesWithIsotopesCleared(document, fragments).flatMap(entry => entry.removedStereo);
+  const labelReason = selectedDeuteriumLabelReason(document, fragments);
+  const element = /^[DT]$/.test(atoms[0]!.element) ? "H" : atoms[0]!.element;
+  return [
+    atoms.length === 1 ? `Cleared isotope ${atomMassNumber(atoms[0]!)} from ${element}` : `Cleared isotopes from ${atoms.length} atoms`,
+    ...(removedStereo.length > 0 ? [`Removed stored stereo that may have depended on it: ${removedStereo.join(", ")}`] : []),
+    ...(labelReason ? [labelReason] : [])
+  ].join(". ");
 }
 
-/**
- * Removes the isotope from every selected atom that has one, in one patch set (one undo step), and
- * changes nothing else: the graph refresh re-derives only what the isotope feeds (labels, formula,
- * masses, SMILES). The label is drawn from element + isotope, so no label text is stored to edit.
- * Returns the same document when nothing would change.
- */
-export function clearSelectedAtomIsotopes(
+/** Each molecule with a selected isotope atom, cleared (`moleculeWithIsotopesCleared`). */
+function moleculesWithIsotopesCleared(
   document: ChemDraftDocument,
-  fragments: readonly { objectId: string; atomIds: readonly string[] }[] = []
-): ChemDraftDocument {
+  fragments: readonly { objectId: string; atomIds: readonly string[] }[]
+): { ids: ReadonlySet<string>; molecule: MoleculeObject; removedStereo: string[] }[] {
   const clearedByObject = new Map<string, Set<string>>();
   for (const { objectId, atom } of selectedIsotopeAtoms(document, fragments)) {
     const ids = clearedByObject.get(objectId) ?? new Set<string>();
     ids.add(atom.id);
     clearedByObject.set(objectId, ids);
   }
-  if (clearedByObject.size === 0) return document;
-  const patches = document.pages.flatMap(page => page.objects.flatMap(object => {
+  return document.pages.flatMap(page => page.objects.flatMap(object => {
     const ids = clearedByObject.get(object.id);
-    if (object.type !== "molecule" || !ids) return [];
-    const atoms = object.atoms.map(atom => {
-      if (!ids.has(atom.id)) return atom;
-      const { isotope: _isotope, ...rest } = atom;
-      return rest;
-    });
-    // Compare against the molecule with the isotopes already removed: the refresh treats any
-    // isotope difference as a chemistry edit and drops the atom's imported hydrogenCount, but
-    // clearing an isotope must keep every stated hydrogen count (and an aromatic [15nH] position).
-    const refreshed = refreshNativeSingleBondGraph({ ...object, atoms }, atoms, object.bonds);
-    const updates = [{ op: "updateObject" as const, objectId: object.id, changes: refreshed }];
+    return object.type === "molecule" && ids ? [{ ids, ...moleculeWithIsotopesCleared(object, ids) }] : [];
+  }));
+}
+
+/**
+ * Removes the isotope from every selected atom that has one, D and T becoming a plain H in place, in one
+ * patch set (one undo step), and changes nothing else: the graph refresh re-derives only what the isotope
+ * feeds (labels, formula, masses, SMILES), and stored stereo stays where no isotope can matter to it. The
+ * label is drawn from element + isotope, so no label text is stored to edit. Returns the same document
+ * when nothing would change.
+ */
+export function clearSelectedAtomIsotopes(
+  document: ChemDraftDocument,
+  fragments: readonly { objectId: string; atomIds: readonly string[] }[] = []
+): ChemDraftDocument {
+  const patches = moleculesWithIsotopesCleared(document, fragments).flatMap(({ ids, molecule }) => {
+    const updates = [{ op: "updateObject" as const, objectId: molecule.id, changes: molecule }];
     // The patch layer diffs an update against the STORED atoms, which still carry the isotope, so
     // it drops the count of every cleared atom again. Put those counts back in the same patch set
     // (still one undo step): the atoms are unchanged but for the isotope, so the count stays true.
-    if (refreshed.atoms.some(atom => ids.has(atom.id) && atom.hydrogenCount !== undefined)) {
-      updates.push({ op: "updateObject" as const, objectId: object.id, changes: { atoms: refreshed.atoms } as typeof refreshed });
+    if (molecule.atoms.some(atom => ids.has(atom.id) && atom.hydrogenCount !== undefined)) {
+      updates.push({ op: "updateObject" as const, objectId: molecule.id, changes: { atoms: molecule.atoms } as typeof molecule });
     }
     return updates;
-  }));
-  return applyPatches(document, patches, { now: phase4Timestamp });
+  });
+  return patches.length === 0 ? document : applyPatches(document, patches, { now: phase4Timestamp });
 }
 
 export function applyNativeAtomLabelClearTarget(
@@ -25305,9 +25367,34 @@ function reportRepeatUnitExportWarnings(document: ChemDraftDocument, format: str
   return messages;
 }
 
+/** How close a drawing may come to an edge of the stored-frame crop before that edge moves out (`copyAsScopedDocument`). */
+const copyAsInkClearancePx = copyAsPagePaddingPx / 2;
+
+/** What an object draws past its stored frame that a copy must hold (#766): a molecule's labels and bond ink, a text
+ * box's overflowing lines, a table's overflowing cells. Null for every other object, whose crop stays its frame, and
+ * for a molecule that cannot reach past `still`, the area within which the crop does not grow: most of a large
+ * selection, which is then never measured. */
+function copyAsOverflowBounds(object: DocumentObject, still: LayoutBounds): LayoutBounds | null {
+  if (object.type === "molecule") {
+    const limit = moleculeDrawnBoundsLimit(object);
+    const inside = limit && limit.x >= still.x && limit.y >= still.y &&
+      limit.x + limit.width <= still.x + still.width && limit.y + limit.height <= still.y + still.height;
+    return limit && !inside ? moleculeDrawnBounds(object) : null;
+  }
+  if (object.type === "text") return textVisualBoundsForPageFit(object);
+  if (object.type === "table") return tableVisualBoundsForArrangement(object);
+  return null;
+}
+
 /**
  * A temporary document holding only the copy scope, translated onto a page fitted to its bounds —
  * so a copied SVG/PNG/CDXML frames the selection instead of reproducing a mostly-empty page.
+ *
+ * The page is the stored-frame crop (each object's frame, with the corrections below, plus `copyAsPagePaddingPx`),
+ * grown where `copyAsOverflowBounds` would be cut by it (#766: a chain ending in CO2Et was copied to a page 102 px
+ * wide with its label drawn to 116). A side whose overflow stays at least `copyAsInkClearancePx` inside the crop
+ * keeps it exactly, so a copy that fitted keeps its size and position to the bit; a side it comes closer to, or
+ * crosses, moves out to `copyAsPagePaddingPx` past it.
  */
 export function copyAsScopedDocument(document: ChemDraftDocument): ChemDraftDocument {
   const page = firstPage(document);
@@ -25321,8 +25408,7 @@ export function copyAsScopedDocument(document: ChemDraftDocument): ChemDraftDocu
     if (object.type === "graphic" && object.graphicKind === "ellipse") {
       return documentObjectVisualBounds(object, page.objects);
     }
-    // Preserve the exact legacy crop for unrotated objects, including stored frames
-    // that differ from their ink bounds (labels, table overflow and art effects).
+    // An unrotated object's stored frame; `copyAsOverflowBounds` below grows the crop where the drawing outgrows it.
     if (object.type === "bracket") return bracketVisualBounds(object);
     // A charge mark is always drawn upright, so its frame is not turned about the stored rotation,
     // and its ink (a radical ion's dot) reaches past that frame: objectFrameBoundsForPageFit holds
@@ -25353,9 +25439,19 @@ export function copyAsScopedDocument(document: ChemDraftDocument): ChemDraftDocu
   const minY = Math.min(...bounds.map((bound) => bound.y));
   const maxX = Math.max(...bounds.map((bound) => bound.x + bound.width));
   const maxY = Math.max(...bounds.map((bound) => bound.y + bound.height));
+  // How far each side of the stored-frame crop moves out to hold the overflow; 0 (the crop as it was) where the
+  // overflow stays `copyAsInkClearancePx` inside it.
+  const stillReach = copyAsPagePaddingPx - copyAsInkClearancePx;
+  const still = { x: minX - stillReach, y: minY - stillReach, width: maxX - minX + stillReach * 2, height: maxY - minY + stillReach * 2 };
+  const drawn = unionLayoutBounds(objects.flatMap((object) => copyAsOverflowBounds(object, still) ?? []));
+  const grow = (reach: number) => reach > stillReach + 1e-6 ? reach : 0;
+  const growLeft = drawn ? grow(minX - drawn.x) : 0;
+  const growTop = drawn ? grow(minY - drawn.y) : 0;
+  const growRight = drawn ? grow(drawn.x + drawn.width - maxX) : 0;
+  const growBottom = drawn ? grow(drawn.y + drawn.height - maxY) : 0;
 
-  const scopedWidth = maxX - minX + copyAsPagePaddingPx * 2;
-  const scopedHeight = maxY - minY + copyAsPagePaddingPx * 2;
+  const scopedWidth = maxX - minX + copyAsPagePaddingPx * 2 + growLeft + growRight;
+  const scopedHeight = maxY - minY + copyAsPagePaddingPx * 2 + growTop + growBottom;
   const scopedPage: DocumentPage = {
     ...page,
     width: scopedWidth,
@@ -25370,8 +25466,8 @@ export function copyAsScopedDocument(document: ChemDraftDocument): ChemDraftDocu
     pages: [scopedPage],
     selection: { ...document.selection, objectIds: [] }
   };
-  const dx = copyAsPagePaddingPx - minX;
-  const dy = copyAsPagePaddingPx - minY;
+  const dx = copyAsPagePaddingPx - minX + growLeft;
+  const dy = copyAsPagePaddingPx - minY + growTop;
   // One batch. A patch per object re-copied the page's object array and rebuilt its id index each
   // time, so Copy As of a select-all on a 5,000-molecule page took ~13 s. With the anchored-mark
   // cascade off, each object's patches touch only that object, so computing them all against the

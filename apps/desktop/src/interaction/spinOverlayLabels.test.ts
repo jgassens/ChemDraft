@@ -1,21 +1,24 @@
-// The Spin 3D overlay's labels for a frame (`spinOverlayLabelLayouts`, #655 b): each charged label reads the
-// bonds near it through one bond index built for the frame, uncharged labels read none, and the result is
-// exactly what round 9's overlay computed, which read every bond for every label and ran the neighbour pass
-// over every label. The benchmark times the three paths on a ~440-atom peptide; it runs only with
-// CHEMDRAFT_SPIN_LABEL_BENCH=1, since its assertion is a timing.
+// The Spin 3D overlay's labels for a frame (`spinOverlayLabelLayouts`) are the labels the page draws once the
+// molecule is flattened at that angle: the text, the side it reads from, the characters on the atom, the place and
+// the layout, a charge sign kept clear of the bonds included. The page is the reference here, through the real
+// flatten (`flattenNativeMolecule3d`) and the page's own plan (`planMoleculeAtomLabels`), never a copy of the
+// overlay's steps. The benchmark times a frame's labels on a ~440-atom peptide against two earlier overlays; it
+// runs only with CHEMDRAFT_SPIN_LABEL_BENCH=1, since its assertion is a timing.
 
 import { describe, expect, it } from "vitest";
 import { createEmptyDocument, type MoleculeObject, type NativeDrawingStyle, nativeDrawingStyleFromObjectStyle } from "@chemdraft/chem-core";
+import { openChemDraftPayload } from "@chemdraft/cdx-compat";
 import { createSmilesMolecule, pastedStructureDepictionFromMolfile } from "@chemdraft/document-workflow-core";
 import {
-  atomLabelAnchorOffset, atomLabelBondDirections, atomLabelLayout, atomLabelLayoutsClearOfNeighbourLabels,
-  nativeElementFromAtomLabel, nonElementAtomLabelPlacement, planMoleculeAtomLabels,
-  recordedLabelBondSide
+  atomLabelAnchorOffset, atomLabelBondDirections, atomLabelLayout, atomLabelLayoutsClearOfNeighbourLabels, atomLabelRunClipShapes,
+  nativeElementFromAtomLabel, nonElementAtomLabelPlacement, type PageSvgFragment, planMoleculeAtomLabels,
+  planPageSvgRender, recordedLabelBondSide
 } from "@chemdraft/layout-engine";
 import { depictSmiles2D } from "@chemdraft/ocl-adapter";
-import { type Quaternion, quatFromAxisAngle, quatMultiply, quatNormalize } from "./rotation3d";
-import { overlayScale, projectSpin, type SpinProjection } from "./spinOverlay";
-import { type SpinOverlayLabelSource, spinOverlayLabelLayouts } from "./spinOverlayLabels";
+import { flattenNativeMolecule3d } from "../documentWorkflow";
+import { type Quaternion, quatFromAxisAngle, quatMultiply, quatNormalize, quatToViewMatrix, type Vec3 } from "./rotation3d";
+import { overlayScale, projectSpin, spinJoinedBondFragments, type SpinProjection } from "./spinOverlay";
+import { type SpinOverlayLabel, type SpinOverlayLabelSource, spinOverlayLabelLayouts } from "./spinOverlayLabels";
 
 const triad = "N[C@@H](CO)C(=O)N[C@@H](CCCCN)C(=O)N[C@@H](CC(=O)O)C(=O)";
 const peptideSmiles = `${triad.repeat(19)}O`;
@@ -25,16 +28,21 @@ const chargedPeptideSmiles = `[NH3+]${chargedTriad.slice(1)}${chargedTriad.repea
 const nitrobenzeneSmiles = "c1ccc(cc1)[N+](=O)[O-]";
 
 interface Session extends SpinOverlayLabelSource {
+  bondPairs: [number, number][];
   coords3d: Float64Array;
   placement: { centerX: number; centerY: number; scale: number };
   drawingStyle: NativeDrawingStyle;
 }
 
-/** The molecule pasted from SMILES, and a spin session over it as `spinPlacementFor` opens one. Its 3D coordinates
- * are the drawing's lifted off the page by a deterministic ripple: enough depth for turns to change the picture. */
-function session(smiles: string): Session {
-  const molecule: MoleculeObject = createSmilesMolecule(createEmptyDocument(), { x: 300, y: 300 },
-    pastedStructureDepictionFromMolfile(depictSmiles2D(smiles).molfile), smiles);
+/** The molecule pasted from SMILES. */
+const pasted = (smiles: string): MoleculeObject => createSmilesMolecule(createEmptyDocument(), { x: 300, y: 300 },
+  pastedStructureDepictionFromMolfile(depictSmiles2D(smiles).molfile), smiles);
+
+/** A spin session over the molecule (or its SMILES, pasted) as `spinPlacementFor` opens one. Its 3D coordinates are
+ * the drawing's lifted off the page by a deterministic ripple: enough depth for turns to change the picture
+ * (`ripple` 0: the flat drawing, whose bonds keep their length as it turns in the page). */
+function session(source: string | MoleculeObject, ripple = 0.8): Session {
+  const molecule = typeof source === "string" ? pasted(source) : source;
   const atomIndex = new Map(molecule.atoms.map((atom, index) => [atom.id, index] as const));
   const bondPairs: [number, number][] = molecule.bonds.flatMap((bond) => {
     const from = atomIndex.get(bond.fromAtomId);
@@ -46,7 +54,7 @@ function session(smiles: string): Session {
   molecule.atoms.forEach((atom, index) => {
     coords3d[index * 3] = atom.x / 20;
     coords3d[index * 3 + 1] = -atom.y / 20;
-    coords3d[index * 3 + 2] = Math.sin(index * 0.7) * 0.8;
+    coords3d[index * 3 + 2] = Math.sin(index * 0.7) * ripple;
   });
   const points = molecule.atoms.map((atom) => ({ x: atom.x, y: atom.y }));
   const centerX = points.reduce((sum, point) => sum + point.x, 0) / points.length;
@@ -71,7 +79,7 @@ function frames(count: number): Quaternion[] {
   return quats;
 }
 
-/** Round 9's overlay labels, as `Spin3dOverlayView` computed them: every bond read for every label, then the
+/** Benchmark baseline: round 9's overlay labels, as `Spin3dOverlayView` computed them: every bond read for every label, then the
  * neighbour pass over every label. */
 function round9Labels(state: Session, projection: SpinProjection) {
   const projectedByIndex = new Map(projection.atoms.map((atom) => [atom.index, atom]));
@@ -120,7 +128,7 @@ function round9Labels(state: Session, projection: SpinProjection) {
   return laidOut.map((entry, index) => ({ ...entry, layout: clear[index]! }));
 }
 
-/** Before J2b: each label laid out with no bonds read and no neighbour pass. */
+/** Benchmark baseline, before J2b: each label laid out with no bonds read and no neighbour pass. */
 function oldStyleLabels(state: Session, projection: SpinProjection) {
   const projectedByIndex = new Map(projection.atoms.map((atom) => [atom.index, atom]));
   const heavyNeighbourIndices: number[][] = state.atoms.map(() => []);
@@ -151,32 +159,177 @@ function oldStyleLabels(state: Session, projection: SpinProjection) {
   });
 }
 
-/** What a frame paints of each label: where it is, its text, and its layout (runs, sign place, boxes). */
-const painted = (labels: readonly { atom: { index: number; sx: number; sy: number }; label: string; anchorOffset: unknown; layout: unknown }[]) =>
-  labels.map(({ atom, label, anchorOffset, layout }) => ({ index: atom.index, sx: atom.sx, sy: atom.sy, label, anchorOffset, layout }));
+/** What a frame paints of each label: its atom, text, the characters on the atom, its place, and its layout. */
+const painted = (labels: readonly SpinOverlayLabel[]) => labels.map(({ atom, label, labelAnchor, anchorOffset, layout }) =>
+  ({ index: atom.index, label, labelAnchor, x: atom.sx + anchorOffset.x, y: atom.sy + anchorOffset.y, layout }));
+
+/** The same of the labels the page draws for a molecule. */
+const drawn = (molecule: MoleculeObject) => planMoleculeAtomLabels(molecule).map(({ atom, label, labelAnchor, anchor, layout }) =>
+  ({ index: molecule.atoms.findIndex(({ id }) => id === atom.id), label, labelAnchor, x: anchor.x, y: anchor.y, layout }));
+
+/** The source molecule with its atoms where a frame projects them: the page's drawing before a depth cue. */
+const projectedMolecule = (state: Session, projection: SpinProjection): MoleculeObject => ({
+  ...state.sourceMolecule,
+  atoms: state.atoms.map((atom, index) => ({ ...atom, x: projection.atoms[index]!.sx, y: projection.atoms[index]!.sy }))
+});
+
+/** A full turn in 7.5 degree steps, begun off the drawing so that no step sets a bond exactly upright. */
+const fullTurn = (axis: Vec3): Quaternion[] => Array.from({ length: 48 }, (_, step) =>
+  quatFromAxisAngle(axis, (2.3 + step * 7.5) * Math.PI / 180));
+
+/** An ethyl whose third node is `node`, opened from a file that states where the label's symbol is drawn. */
+function imported(node: string, symbol: string): MoleculeObject {
+  const opened = openChemDraftPayload(`<CDXML><page id="1" BoundingBox="0 0 612 792"><fragment id="10">
+    <n id="11" p="200 200"/><n id="12" p="212.5 192.8"/>
+    <n id="13" p="225 200" ${node}><t id="14" p="221.1 203.9" LabelAlignment="Left"><s font="3" size="10" face="96">${symbol}</s></t></n>
+    <b id="15" B="11" E="12"/><b id="16" B="12" E="13"/>
+  </fragment></page></CDXML>`).document!;
+  const molecule = opened.pages[0]!.objects.find((object): object is MoleculeObject => object.type === "molecule")!;
+  expect(molecule.atoms[2]!.labelOffset).toBeDefined();
+  return molecule;
+}
+
+/** A dimethylamine nitrogen coordinated to an iron: its dashed bond costs it no hydrogen, so it reads "NH". */
+function coordinatedAmine(): MoleculeObject {
+  const molecule = pasted("CN([Fe])C");
+  return { ...molecule, bonds: molecule.bonds.map((bond) =>
+    [bond.fromAtomId, bond.toAtomId].some((id) => molecule.atoms.find((atom) => atom.id === id)!.element === "Fe")
+      ? { ...bond, display: { ...bond.display, bondStyle: "dashed" as const } } : bond) };
+}
+
+/** Ethanol, its OH hydrogen-bonded to an ammonia (or, `amine` true, ethylamine to a water) at a bond's length. */
+function hydrogenBonded(amine = false): MoleculeObject {
+  const molecule = pasted(amine ? "CCNO" : "CCON");
+  const elementOf = (id: string) => molecule.atoms.find((atom) => atom.id === id)!.element;
+  return { ...molecule, bonds: molecule.bonds.map((bond) =>
+    elementOf(bond.fromAtomId) !== "C" && elementOf(bond.toAtomId) !== "C" ? { ...bond, order: "hydrogen" as const } : bond) };
+}
+
+/** The coordinated amine with its dative bond drawn as an arrow, to the iron or (`reversed`) from it. */
+function arrowAmine(reversed = false): MoleculeObject {
+  const molecule = coordinatedAmine();
+  const iron = molecule.atoms.find((atom) => atom.element === "Fe")!.id;
+  return { ...molecule, bonds: molecule.bonds.map((bond) => {
+    if (bond.display?.bondStyle !== "dashed") return bond;
+    const nitrogen = bond.fromAtomId === iron ? bond.toAtomId : bond.fromAtomId;
+    return { ...bond, display: { ...bond.display, dativeArrow: true },
+      fromAtomId: reversed ? iron : nitrogen, toAtomId: reversed ? nitrogen : iron };
+  }) };
+}
+
+/** Pasted ethane with its second carbon relabelled. */
+function relabelled(atom: Partial<MoleculeObject["atoms"][number]>): MoleculeObject {
+  const molecule = pasted("CC");
+  return { ...molecule, atoms: molecule.atoms.map((source, index) => index === 1 ? { ...source, ...atom } : source) };
+}
+
+const turnedLabels: { name: string; molecule: () => MoleculeObject; reads: string[] }[] = [
+  { name: "an ethanol OH", molecule: () => pasted("CCO"), reads: ["HO", "OH"] },
+  { name: "an amine NH2", molecule: () => pasted("CCN"), reads: ["H2N", "NH2"] },
+  { name: "an ammonium NH3+", molecule: () => pasted("CC[NH3+]"), reads: ["H3N+", "NH3+"] },
+  { name: "an imported OH, its O on the origin", molecule: () => imported('Element="8" NumHydrogens="1"', "OH"), reads: ["HO", "OH"] },
+  { name: "an imported NH2, its N on the origin", molecule: () => imported('Element="7" NumHydrogens="2"', "NH2"), reads: ["H2N", "NH2"] },
+  { name: "a coordinated NH", molecule: coordinatedAmine, reads: ["Fe", "NH"] },
+  { name: "an NH with an arrow to its metal", molecule: () => arrowAmine(), reads: ["Fe", "NH"] },
+  { name: "an NH with an arrow from its metal", molecule: () => arrowAmine(true), reads: ["Fe", "NH"] },
+  { name: "an OH hydrogen-bonded to an NH3", molecule: () => hydrogenBonded(), reads: ["H3N", "NH3", "OH"] },
+  { name: "an NH2 hydrogen-bonded to a water", molecule: () => hydrogenBonded(true), reads: ["H2O", "NH2", "OH2"] },
+  { name: "a stated hydrogen count", molecule: () => relabelled({ element: "O", hydrogenCount: 2 }), reads: ["H2O", "OH2"] },
+  { name: "an isotope", molecule: () => relabelled({ element: "O", isotope: 18 }), reads: ["18OH"] },
+  { name: "a typed OH", molecule: () => relabelled({ element: "OH", labelLiteral: true }), reads: ["OH"] },
+  { name: "a typed ammonium", molecule: () => relabelled({ element: "NH3", formalCharge: 1, labelLiteral: true }), reads: ["H3N+", "NH3+"] },
+  { name: "a CO2Et group", molecule: () => relabelled({ element: "CO2Et", labelLiteral: true }), reads: ["CO2Et", "EtO2C"] },
+  { name: "a bare O-", molecule: () => relabelled({ element: "O", formalCharge: -1 }), reads: ["O-"] }
+];
 
 describe("Spin 3D overlay labels", () => {
+  describe.each(turnedLabels)("$name", ({ name, molecule, reads }) => {
+    it.each([
+      { turn: "in the page", axis: [0, 0, 1] as Vec3 },
+      { turn: "about the upright axis", axis: [0, 1, 0] as Vec3 },
+      { turn: "about a tilted axis", axis: [0.3, 1, 0.2] as Vec3 }
+    ])("is the label the page draws after release, over a full turn $turn", ({ axis }) => {
+      const state = session(molecule());
+      const seen = new Set<string>();
+      for (const quat of fullTurn(axis)) {
+        const projection = projectSpin(state.coords3d, state.bondPairs, quat, state.placement);
+        const labels = painted(spinOverlayLabelLayouts(state, projection, state.drawingStyle));
+        const flattened = flattenNativeMolecule3d(state.sourceMolecule, state.coords3d, quatToViewMatrix(quat), { placement: state.placement });
+        expect(flattened.status, flattened.refusalReasons.join(" ")).toBe("committed");
+        const page = drawn(flattened.molecule!);
+        expect(labels.map(({ index, label, labelAnchor }) => ({ index, label, side: labelAnchor?.side, length: labelAnchor?.length })))
+          .toEqual(page.map(({ index, label, labelAnchor }) => ({ index, label, side: labelAnchor?.side, length: labelAnchor?.length })));
+        labels.forEach((label, index) => {
+          expect(label.x).toBeCloseTo(page[index]!.x, 6);
+          expect(label.y).toBeCloseTo(page[index]!.y, 6);
+          seen.add(label.label);
+        });
+      }
+      expect([...seen].sort()).toEqual(reads);
+    });
+
+    // "18OH" is left out: its mass number reaches past the end of a pasted bond, on the page as here. So does the 2
+    // of an NH2 between two bonds.
+    it.skipIf(reads[0] === "18OH" || name === "an NH2 hydrogen-bonded to a water")("has no bond drawn through its letters", () => {
+      const state = session(molecule(), 0);
+      for (const quat of fullTurn([0, 0, 1])) {
+        const projection = projectSpin(state.coords3d, state.bondPairs, quat, state.placement);
+        const lines = spinJoinedBondFragments(state.sourceMolecule, projection, []).flatMap(({ children }) => children)
+          .flatMap((child) => child.kind === "element" && child.tag === "line" ? [child.attrs] : []);
+        expect(lines).toHaveLength(state.sourceMolecule.bonds.length);
+        for (const { label, labelStyle, layout, atom, anchorOffset } of spinOverlayLabelLayouts(state, projection, state.drawingStyle)) {
+          const glyphs = atomLabelRunClipShapes(layout.runs, labelStyle)!;
+          for (const line of lines) {
+            // Within the oval in a glyph's ink box: a bond may end inside the empty corner a round O leaves.
+            for (let step = 0; step <= 100; step++) {
+              const x = Number(line.x1) + (Number(line.x2) - Number(line.x1)) * step / 100 - atom.sx - anchorOffset.x;
+              const y = Number(line.y1) + (Number(line.y2) - Number(line.y1)) * step / 100 - atom.sy - anchorOffset.y;
+              const crossed = glyphs.some(({ box }) =>
+                Math.hypot((x - box.x) / box.width - 0.5, (y - box.y) / box.height - 0.5) < 0.5);
+              expect(crossed, `${label} is crossed at ${x}, ${y}`).toBe(false);
+            }
+          }
+        }
+      }
+    });
+  });
+
+  it.each([
+    { name: "an OH and an NH3", amine: false }, { name: "an NH2 and a water", amine: true }
+  ])("draws the hydrogen bond between $name, and every bond beside it, just where the page draws them", ({ amine }) => {
+    const state = session(hydrogenBonded(amine));
+    const lines = (fragment: PageSvgFragment): Record<string, unknown>[] => fragment.kind !== "element" ? []
+      : fragment.tag === "line" && String(fragment.attrs.class).startsWith("native-bond-line")
+        ? [Object.fromEntries(["data-bond-id", "x1", "y1", "x2", "y2", "stroke-dasharray"].map((key) => [key, fragment.attrs[key]]))]
+        : fragment.children.flatMap(lines);
+    const byId = (drawnLines: Record<string, unknown>[]) => new Map(drawnLines.map((line) => [line["data-bond-id"], line]));
+    const hydrogenBond = state.sourceMolecule.bonds.find((bond) => bond.order === "hydrogen")!;
+    for (const quat of frames(24)) {
+      const projection = projectSpin(state.coords3d, state.bondPairs, quat, state.placement);
+      const overlay = byId(spinJoinedBondFragments(state.sourceMolecule, projection, []).flatMap(lines));
+      const page = { ...createEmptyDocument().pages[0]!, objects: [projectedMolecule(state, projection)] };
+      expect(overlay).toEqual(byId(planPageSvgRender(page).fragments.flatMap(lines)));
+      expect(overlay.size).toBe(state.sourceMolecule.bonds.length);
+      expect(overlay.get(hydrogenBond.id)!["stroke-dasharray"]).toBeDefined();
+    }
+  });
+
   it.each([
     { name: "charged nitrobenzene", smiles: nitrobenzeneSmiles },
     { name: "the benchmark peptide", smiles: peptideSmiles },
     { name: "the charged peptide", smiles: chargedPeptideSmiles }
-  ])("lay out every frame exactly as round 9's overlay did: $name", ({ smiles }) => {
+  ])("lay out every frame exactly as the page lays out the projected drawing: $name", ({ smiles }) => {
     const state = session(smiles);
     let signLabels = 0;
     for (const quat of frames(24)) {
       const projection = projectSpin(state.coords3d, state.bondPairs, quat, state.placement);
       const labels = spinOverlayLabelLayouts(state, projection, state.drawingStyle);
-      expect(painted(labels)).toEqual(painted(round9Labels(state, projection)));
-      // Only a charged label reads bonds, and it reads the same ones round 9 found by reading every bond.
-      const round9 = round9Labels(state, projection);
-      labels.forEach((entry, index) => {
-        if (entry.bondDirections) {
-          signLabels++;
-          expect(entry.bondDirections).toEqual(round9[index]!.bondDirections);
-        } else {
-          expect(entry.label).not.toMatch(/[+\-−]$/u);
-        }
-      });
+      expect(painted(labels)).toEqual(drawn(projectedMolecule(state, projection)));
+      // Only a charged label reads bonds.
+      for (const entry of labels) {
+        if (entry.bondDirections) signLabels++;
+        else expect(entry.label).not.toMatch(/[+\-−]$/u);
+      }
     }
     if (smiles !== peptideSmiles) expect(signLabels).toBeGreaterThan(0);
   });
