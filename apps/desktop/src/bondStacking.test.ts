@@ -149,6 +149,86 @@ describe("a freeform bond drag between two molecules", () => {
   });
 });
 
+describe("a freeform bond drag in a crowded molecule", () => {
+  const center = { x: 300, y: 300 };
+  const gap = (left: { x: number; y: number }, right: { x: number; y: number }) => Math.hypot(left.x - right.x, left.y - right.y);
+  const angle = (from: { x: number; y: number }, to: { x: number; y: number }) => Math.atan2(to.y - from.y, to.x - from.x) * 180 / Math.PI;
+  const turned = (points: ReadonlyArray<{ x: number; y: number }>, turn: number) =>
+    points.map(point => polar(center, angle(center, point) + turn, gap(center, point)));
+  const depicted = (smiles: string) =>
+    getSelectedMolecule(insertSmilesMolecule(createPhase4Document("crowded"), center, depictSmiles2D(smiles), smiles))!.atoms;
+  const neighborsOf = (d: ReturnType<typeof drawing>, from: number) => d.molecule.bonds.flatMap(({ fromAtomId, toAtomId }) => {
+    const id = d.atoms[from]!.id;
+    return fromAtomId === id ? [toAtomId] : toAtomId === id ? [fromAtomId] : [];
+  });
+  /** Midway between two bonds of atom `from`, in the gap with the fewest atoms about its end: not the inside of a ring. */
+  const outward = (d: ReturnType<typeof drawing>, from: number) => {
+    const source = d.atoms[from]!;
+    const bonds = neighborsOf(d, from).map(id => angle(source, d.atoms.find(atom => atom.id === id)!)).sort((left, right) => left - right);
+    const around = (degrees: number) => d.atoms.filter(atom => gap(atom, polar(source, degrees, 22)) < 1.1 * 22).length;
+    return bonds.map((degrees, index) => (degrees + (bonds[index + 1] ?? bonds[0]! + 360)) / 2)
+      .sort((left, right) => around(left) - around(right))[0]!;
+  };
+  /** The drag draws a new bond, within the snap's half step of where it was aimed. */
+  const expectNewBond = (d: ReturnType<typeof drawing>, from: number, aim: number, name: string) => {
+    for (const reach of [0.4, 0.6, 0.8, 1]) for (const placementAltKey of [false, true]) {
+      const plan = growth(d, from, polar(d.atoms[from]!, aim, reach * 22), { placementAltKey })!;
+      const label = `${name} from ${from} at ${reach}, option ${placementAltKey}`;
+      expect(plan, label).toBeDefined();
+      expect([plan.targetAtomId, plan.existingBond, plan.otherMoleculeTarget], label).toEqual([undefined, undefined, undefined]);
+      expect(gap(plan.newAtomPoint, polar(d.atoms[from]!, aim, 22)) / 22, label).toBeLessThan(0.131);
+    }
+  };
+
+  it.each([
+    ["benzene", "c1ccccc1", 0], ["naphthalene", "c1ccc2ccccc2c1", 2], ["phenanthrene", "c1ccc2c(c1)ccc1ccccc12", 4]
+  ] as const)("straight outward from every carbon of %s, between two rings too, is a new bond", (name, smiles, fused) => {
+    const points = depicted(smiles);
+    for (let turn = 0; turn <= 45; turn += 2.5) {
+      const d = drawing(smiles, turned(points, turn));
+      expect(d.atoms.filter((_, from) => neighborsOf(d, from).length === 3)).toHaveLength(fused);
+      for (let from = 0; from < d.atoms.length; from += 1) expectNewBond(d, from, outward(d, from), `${name} turned ${turn}`);
+    }
+  });
+
+  it("from either end of a zigzag chain, in both 120-degree directions, is a new bond", () => {
+    const step = 22 * Math.cos(Math.PI / 6);
+    const points = Array.from({ length: 6 }, (_, index) => ({ x: 300 + index * step, y: 300 - (index % 2) * 11 }));
+    for (let turn = 0; turn <= 45; turn += 2.5) {
+      const d = drawing("CCCCCC", turned(points, turn));
+      for (const [from, next] of [[0, 1], [5, 4]] as const) for (const side of [120, -120]) {
+        expectNewBond(d, from, angle(d.atoms[from]!, d.atoms[next]!) + side, `zigzag turned ${turn}, ${side}`);
+      }
+    }
+  });
+
+  it("sweep: no drag draws a second bond between two atoms", () => {
+    let seed = 13;
+    const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    const twice: string[] = [], did = { edited: 0, closed: 0, grown: 0 };
+    for (const smiles of ["c1ccccc1", "c1ccc2ccccc2c1", "C1CC2CCC1C2", "CCCCCC"]) {
+      const points = depicted(smiles);
+      for (let trial = 0; trial < 400; trial += 1) {
+        const d = drawing(smiles, turned(points, random() * 360));
+        const from = Math.floor(random() * d.atoms.length), source = d.atoms[from]!;
+        const point = polar(source, random() * 360, (0.25 + random() * 1.75) * 22), options = { placementAltKey: random() < 0.5 };
+        const plan = growth(d, from, point, options);
+        if (!plan) continue;
+        const bonded = plan.targetAtomId !== undefined && neighborsOf(d, from).includes(plan.targetAtomId);
+        const release = nativeFreeformSingleBondToolAtPoint(d.document, d.molecule.id, source.id, point, options).document;
+        const pairs = getSelectedMolecule(release)!.bonds.map(bond => [bond.fromAtomId, bond.toAtomId].sort().join());
+        // A drag onto a bonded atom names the bond there is, for the caller to edit, and draws nothing.
+        if (new Set(pairs).size !== pairs.length || bonded !== (plan.existingBond !== undefined) || (bonded && release !== d.document)) {
+          twice.push(`${smiles} ${trial}`);
+        }
+        did[bonded ? "edited" : plan.targetAtomId ? "closed" : "grown"] += 1;
+      }
+    }
+    expect(twice).toEqual([]);
+    for (const [name, count] of Object.entries(did)) expect(count, name).toBeGreaterThan(50);
+  });
+});
+
 describe("the chain tool near existing bonds and atoms", () => {
   const origin = { x: 300, y: 300 };
   const anchored = (d: ReturnType<typeof drawing>, drag: { x: number; y: number } | undefined, options = {}, from = 0) => {

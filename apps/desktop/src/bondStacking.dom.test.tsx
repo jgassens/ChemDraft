@@ -483,6 +483,37 @@ describe("bond-tool drags match bond clicks", () => {
       }
     });
 
+    /** `size` carbons bent as a ring with the closing bond missing. */
+    const openRingOf = (size: number, turn: number) => drawing("C".repeat(size),
+      Array.from({ length: size }, (_, index) => polar({ x: 300, y: 300 }, turn + index * 360 / size, L / (2 * Math.sin(Math.PI / size)))));
+
+    it.each([
+      [6, 0, [6, -6, 9, -9, 11, -11]],
+      [6, 20, [6, -6, 9, -9, 11, -11]],
+      [6, 33, [6, -6, 9, -9, 11, -11]],
+      [5, 36, [9, -9]],
+      [7, 180 / 7, [9, -9]]
+    ] as const)("closes a ring of %s, turned by %s degrees, though the angle snaps to a step beside its end", async (size, turn, errors) => {
+      const document = openRingOf(size, turn), atoms = molecules(document)[0]!.atoms;
+      for (const from of [0, size - 1]) {
+        const a = atoms[from]!, b = atoms[size - 1 - from]!, aim = Math.atan2(b.y - a.y, b.x - a.x) * 180 / Math.PI;
+        const on = await run("tool.bond", document, { from, to: b }, `aim-on-${size}-${turn}-${from}`);
+        for (const percent of [40, 60, 80]) for (const error of errors) {
+          const name = `ring of ${size} turned ${turn}, from atom ${from}, ${percent}%, ${error} off`;
+          const { before, after, shown, undoable } = await run("tool.bond", document, { from, to: polar(a, aim + error, percent / 100 * L) }, name);
+          expect(after, name).toHaveLength(1);
+          expect(after[0]!.atoms.map(({ x, y }) => ({ x, y })), name).toEqual(before[0]!.atoms.map(({ x, y }) => ({ x, y })));
+          expect(after[0]!.bonds, name).toHaveLength(size);
+          expect(after[0]!.chemistry?.formula, name).toBe(`C${size}H${2 * size}`);
+          // `run` checks that the one undo entry restores the open chain.
+          expect(undoable, name).toBe(true);
+          expect(after, name).toEqual(on.after);
+          expect(shown!.marksTarget, name).toBe(true);
+          expectNear(shown!.bondEnd, b, name);
+        }
+      }
+    }, 30_000);
+
     const withMethanol = (first: ChemDraftDocument, carbon: Point, oxygen: Point): ChemDraftDocument =>
       normalizeCommittedDocument(applyPatch(first, {
         op: "addObject", pageId: first.pages[0]!.id, object: { ...molecules(drawing("CO", [carbon, oxygen]))[0]!, id: "mol_other" }
@@ -504,6 +535,52 @@ describe("bond-tool drags match bond clicks", () => {
       expect([short.statusText, short.undoStatus]).toEqual([on.statusText, on.undoStatus]);
       expect(short.undoable).toBe(true);
       expectNear(short.shown!.bondEnd, end);
+    });
+
+    it("joins an atom of another molecule let go 10 degrees off, as letting go on it does", async () => {
+      const { document, end } = twoMolecules(0);
+      const on = await run("tool.bond", document, { from: 0, to: end }, "join-aim-on");
+      for (const error of [10, -10]) {
+        const off = await run("tool.bond", document, { from: 0, to: polar({ x: 300, y: 300 }, 60 + error, 0.6 * L) }, `join-aim-${error}`);
+        expect(off.after, `${error}`).toEqual(on.after);
+        expect(off.after[0]!.chemistry?.formula, `${error}`).toBe("C3H8O");
+        expect(off.undoable, `${error}`).toBe(true);
+        expectNear(off.shown!.bondEnd, end, `${error}`);
+      }
+    });
+
+    /** The drag adds one carbon, at `end`, where the preview showed it, and connects its source to nothing else. */
+    const expectSeparateCarbon = ({ before, after, shown }: Awaited<ReturnType<typeof run>>, from: number, end: Point, name: string) => {
+      expect(after.slice(1), name).toEqual(before.slice(1));
+      expect(after[0]!.atoms, name).toHaveLength(before[0]!.atoms.length + 1);
+      expect(after[0]!.bonds.slice(0, -1), name).toEqual(before[0]!.bonds);
+      expect(after[0]!.bonds.at(-1), name).toMatchObject({ fromAtomId: before[0]!.atoms[from]!.id, toAtomId: after[0]!.atoms.at(-1)!.id });
+      expectNear(after[0]!.atoms.at(-1), end, name);
+      expectNear(shown!.bondEnd, end, name);
+      expect(shown!.marksTarget, name).toBe(false);
+    };
+
+    it("beside an atom it does not point at, a drag draws a separate carbon", async () => {
+      const smiles = "C1CC2CCC1C2";
+      const norbornane = insertSmilesMolecule(createPhase4Document("Norbornane"), { x: 300, y: 300 }, oclAdapter.depictSmiles2D(smiles), smiles);
+      const bridge = molecules(norbornane)[0]!.atoms.at(-1)!;
+      for (const degrees of [-45, -30]) {
+        const drawn = await run("tool.bond", norbornane, { from: 6, to: polar(bridge, degrees, 8.8) }, `norbornane-${degrees}`);
+        expectSeparateCarbon(drawn, 6, polar(bridge, degrees, L), `norbornane ${degrees}`);
+      }
+
+      // The two ethyl ends of ortho-diethylbenzene, a little more than one bond length apart.
+      const up = (x: number, y: number) => ({ x, y: 338.105 + y });
+      const diethylbenzene = drawing("CCc1c(CC)cccc1", [
+        { x: 300, y: 300 }, { x: 289, y: 319.053 }, up(300, 0), up(322, 0), { x: 333, y: 319.053 }, { x: 327.306, y: 297.802 },
+        up(333, 19.053), up(322, 38.105), up(300, 38.105), up(289, 19.053)
+      ]);
+      expectSeparateCarbon(await run("tool.bond", diethylbenzene, { from: 0, to: { x: 311, y: 300 } }, "ortho-diethyl"), 0, { x: 322, y: 300 }, "ethyls");
+
+      const short = withMethanol(drawing("CC", [{ x: 300, y: 300 }, { x: 318, y: 300 }]), { x: 325, y: 300 }, { x: 347, y: 300 });
+      const beside = await run("tool.bond", short, { from: 0, to: polar({ x: 300, y: 300 }, 15, 10) }, "short-ethane");
+      expect(beside.after).toHaveLength(2);
+      expectSeparateCarbon(beside, 0, polar({ x: 300, y: 300 }, 15, L), "ethane");
     });
 
     it("draws beside another molecule's atom beyond 20%, and a drag that passed one keeps the standard length", async () => {
@@ -675,6 +752,15 @@ describe("bond-tool drags match bond clicks", () => {
         const early = await drag("tool.bond", methanol(), to, `page-early-${altKey}-${name}`, altKey);
         expectJoined(early, name);
         expect(early.after, name).toEqual(on.after);
+      }
+    });
+
+    it("let go 10 degrees off is the same", async () => {
+      const on = await drag("tool.bond", methanol(), carbon, "page-aim-on");
+      for (const error of [10, -10]) {
+        const off = await drag("tool.bond", methanol(), polar(press, error, 0.6 * L), `page-aim-${error}`);
+        expectJoined(off, `${error}`);
+        expect(off.after, `${error}`).toEqual(on.after);
       }
     });
 

@@ -891,6 +891,17 @@ export function planFreeformBondExtension(input: FreeformBondExtensionPlanningIn
   if (landed && (!straightThrough || runsAlongBond(source, input.endPoint, landed))) {
     return planTo(landed, clampPointToBounds(landed, input.pageBounds));
   }
+  // Where the planned end of a snapped drag has no such atom, the hand's end is asked: as far from the source, in
+  // the pointer's own direction. It only finds an atom to connect to, never one at or behind a bonded neighbor in
+  // the same direction; a new atom stays where the snap puts it. A drag too short to leave its source ends on nothing.
+  if (stop && !straightThrough && plannedLength >= overlap) {
+    const hand = directionFromAngle(degreesToRadians(placementAimDegrees(source, input.endPoint)));
+    const pointedAt = unbondedLanding({ x: source.x + hand.x * plannedLength, y: source.y + hand.y * plannedLength });
+    if (pointedAt && !neighbors.some((neighbor) =>
+      runsAlongBond(source, pointedAt, neighbor) && distance(source, neighbor) <= distance(source, pointedAt))) {
+      return planTo(pointedAt, clampPointToBounds(pointedAt, input.pageBounds));
+    }
+  }
   // Shorten aimed placement along its ray at the page edge, preserving the supplied angle.
   let newAtomPoint = input.directionDegrees !== undefined
     ? clampAimedEndpointToBounds(source, plannedEndPoint, input.pageBounds, minimumBondLength)
