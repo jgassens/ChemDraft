@@ -2,6 +2,7 @@ import {
   adoptDerivedDocument,
   applyPatch,
   applyPatches,
+  chemicalBonds,
   isDativeBond,
   type ApplyPatchOptions,
   type ChemDraftDocument,
@@ -17,7 +18,7 @@ import {
 } from "@chemdraft/plugin-api";
 import { assertPluginDocumentWriteScope, bareIdTargetPage, rebasePluginPatch,
   retainedCtabCompatibility, storedCtabReference, writePatchOps, type PluginHost, type PluginWriteScopePages } from "@chemdraft/plugin-host";
-import { rederiveImpliedRadicalChemistryOf, selectionBounds, translateInsertedDocumentObjects } from "../documentWorkflow";
+import { impliedRadicalCacheDeclinedLine, rederiveImpliedRadicalChemistryOf, selectionBounds, translateInsertedDocumentObjects } from "../documentWorkflow";
 import { choosePlacement, objectRect, overlaps as boundsOverlap, pageContentRect, RELATIVE_GAP, unionRects } from "../assistant/placement";
 import type { ViewportRect } from "@chemdraft/viewport-engine";
 import {
@@ -43,7 +44,8 @@ export interface AppliedPluginDocumentPatch {
   /**
    * What the user must be told about this write although it applied: one sentence per inserted
    * molecule whose lone-H (H•) cache was kept as stored because it is not ChemDraft's own earlier
-   * output for the drawing (`rederiveImpliedRadicalChemistryOf` declined it), naming the molecule, and
+   * output for the drawing (`rederiveImpliedRadicalChemistryOf` declined it), or whose stored text it
+   * wrote again at a loss (a hydrogen bond read as a real one), naming the molecule, and
    * one sentence when the write put a structure with a mapped stored source into the document (atom
    * maps are not kept yet), for the caller to show
    * with the write's status, as paste does with its `warningsOut` (AGENTS.md section 7).
@@ -181,7 +183,8 @@ function graphSignature(molecule: MoleculeObject): string {
     molecule.atoms.map(atom => JSON.stringify([atom.id, atom.element, atom.formalCharge, atom.isotope,
       atom.markRadicals, atom.schemeAbbreviation, atom.labelLiteral, atom.labelAsGroup, atom.hydrogenCount,
       atom.labelBondSide?.side, atom.labelBondSide?.atomId])).sort(),
-    molecule.bonds.map(bond => {
+    // A hydrogen bond is no chemical bond (RULE H), and a dashed single bond's style is display only.
+    chemicalBonds(molecule.bonds).map(bond => {
       const style = bond.display?.bondStyle;
       const stereo = bond.order === "single" && (style === "wedge" || style === "hashed" || style === "wavy") ? style : undefined;
       const dative = isDativeBond(bond);
@@ -194,7 +197,8 @@ function graphSignature(molecule: MoleculeObject): string {
 
 /** 2D coordinates define stereo only through wedges and hashes, or across a double bond whose
  * ends both carry another substituent. Elsewhere a coordinate change cannot change chemistry. */
-function hasGeometryStereo({ bonds }: MoleculeObject): boolean {
+function hasGeometryStereo(molecule: MoleculeObject): boolean {
+  const bonds = chemicalBonds(molecule.bonds);
   const degree = new Map<string, number>();
   for (const bond of bonds) {
     for (const id of [bond.fromAtomId, bond.toAtomId]) degree.set(id, (degree.get(id) ?? 0) + 1);
@@ -280,7 +284,9 @@ function keptStereoSides(before: MoleculeObject, after: MoleculeObject): boolean
   const start = new Map(before.atoms.map(atom => [atom.id, atom]));
   const end = new Map(after.atoms.map(atom => [atom.id, atom]));
   const neighbours = new Map<string, string[]>();
-  for (const bond of after.bonds) {
+  // A hydrogen-bonded partner is no substituent: stereo sides are read over chemical bonds only.
+  const bonds = chemicalBonds(after.bonds);
+  for (const bond of bonds) {
     neighbours.set(bond.fromAtomId, [...neighbours.get(bond.fromAtomId) ?? [], bond.toAtomId]);
     neighbours.set(bond.toAtomId, [...neighbours.get(bond.toAtomId) ?? [], bond.fromAtomId]);
   }
@@ -298,7 +304,7 @@ function keptStereoSides(before: MoleculeObject, after: MoleculeObject): boolean
     const was = side(start, centre, reference, other);
     return was !== 0 && was === side(end, centre, reference, other);
   };
-  for (const bond of after.bonds) {
+  for (const bond of bonds) {
     const ends = [bond.fromAtomId, bond.toAtomId] as const;
     if (bond.order === "double") {
       const substituents = ends.map((centre, index) => (neighbours.get(centre) ?? []).filter(id => id !== ends[1 - index]));
@@ -330,7 +336,8 @@ function withoutBracketContext(molecule: MoleculeObject): MoleculeObject {
  * (`refreshNativeSingleBondGraph`), so they cannot be stale. Limited to plain elements with no
  * radicals, no unusual bonds and no geometry-defined stereo, which the native writer cannot record. */
 function storesNativeDerivation(molecule: MoleculeObject): boolean {
-  const { atoms, bonds } = molecule;
+  const { atoms } = molecule;
+  const bonds = chemicalBonds(molecule.bonds);
   if (!atoms.length || molecule.superatoms.length || molecule.rGroups.length || molecule.structureFormat !== "smiles") return false;
   if (atoms.some(atom => atom.labelLiteral || atom.schemeAbbreviation || atom.markRadicals || !nativeElementFromAtomLabel(atom.element))) {
     return false;
@@ -413,7 +420,7 @@ export function applyPluginDocumentPatch(
   // The commit's verification (`refreshPluginPatchChemistry`) checks a kept CTAB against the drawing.
   { occasion: "on plugin insert", storedCtabVerified: true });
   patched = refresh.document;
-  const warnings = refresh.declined.map(({ objectId, text }) => `Kept the stored chemistry of molecule "${objectId}": ${text}`);
+  const warnings = refresh.declined.map(({ objectId, text, rewritten }) => impliedRadicalCacheDeclinedLine(objectId, text, rewritten));
   // Record each touched object by page and id: the page an insertion names, and the page chem-core's
   // bare-id op acted on (its first occurrence). A same-id object on another page is never "touched".
   const touched = new Set<string>();

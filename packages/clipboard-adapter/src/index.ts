@@ -166,12 +166,23 @@ export interface ParsedClipboardBond {
   id: string;
   fromAtomId: string;
   toAtomId: string;
-  order: "single" | "double" | "triple" | "aromatic" | "unknown";
+  /** "hydrogen": a hydrogen bond, type 10, which no valence counts. */
+  order: "single" | "double" | "triple" | "aromatic" | "unknown" | "hydrogen";
   stereo?: "either";
   /** Single-bond stereo from the source molfile (V2000 1→wedge, 6→hashed, 4→wavy;
    *  V3000 CFG=1→wedge, CFG=3→hashed, CFG=2→wavy). The stereo end is `fromAtomId`.
    *  "dashed" is not stereo: it marks a coordination (dative) bond, type 9. */
   bondStyle?: "wedge" | "hashed" | "dashed" | "wavy";
+  /** On a coordination bond: drawn as an arrow from `fromAtomId` (the donor, first in the file) to `toAtomId`. */
+  dativeArrow?: true;
+}
+
+/** The native display a parsed bond carries (`MoleculeBond.display`), or undefined: its style, and a coordination bond's arrow. */
+export function parsedClipboardBondDisplay(
+  bond: Pick<ParsedClipboardBond, "bondStyle" | "dativeArrow">
+): { bondStyle: NonNullable<ParsedClipboardBond["bondStyle"]>; dativeArrow?: true } | undefined {
+  if (!bond.bondStyle) return undefined;
+  return bond.dativeArrow ? { bondStyle: bond.bondStyle, dativeArrow: true } : { bondStyle: bond.bondStyle };
 }
 
 export interface ParsedMolfileGraph {
@@ -1503,21 +1514,23 @@ function parseV2000Molfile(molfile: string, includeZ: boolean): ParsedMolfileGra
     // Some writers use the V3000 coordination type in V2000 bond blocks. Preserve its dative
     // meaning exactly as the V3000 reader does, because treating it as an ordinary single bond
     // would silently change the interaction into a covalent bond.
-    const bondStyle = orderCode === 9 ? "dashed" : stereoCode === 4
+    const bondStyle = orderCode === 9 ? "dashed" : orderCode === 10 ? undefined : stereoCode === 4
       ? (orderCode === 1 ? "wavy" : undefined) : bondStyleFromV2000Stereo(stereoCode);
     if (orderCode === 9) {
       warnings.push({
         code: "clipboard.v2000_coordination_bond",
-        message: `V2000 bond ${index + 1} uses coordination type 9; read as a dative (dashed) single bond.`
+        message: `V2000 bond ${index + 1} uses coordination type 9; read as a dative bond drawn as an arrow from atom ${fromIndex} to atom ${toIndex}.`
       });
     }
+    if (orderCode === 10) warnings.push(v2000HydrogenBondWarning(index + 1));
     return {
       id: bondId(index + 1),
       fromAtomId: atomId(fromIndex),
       toAtomId: atomId(toIndex),
       order: bondOrderFromMolfile(orderCode),
       ...(orderCode === 2 && stereoCode === 3 ? { stereo: "either" as const } : {}),
-      ...(bondStyle ? { bondStyle } : {})
+      ...(bondStyle ? { bondStyle } : {}),
+      ...(orderCode === 9 ? { dativeArrow: true as const } : {})
     };
   });
 
@@ -1708,7 +1721,9 @@ function readStatedHydrogens(
   for (const bond of bonds) {
     let increments: [number, number] | undefined;
     let reason: string | undefined;
-    if (bond.bondStyle === "dashed") {
+    if (bond.order === "hydrogen") {
+      increments = [0, 0];
+    } else if (bond.bondStyle === "dashed") {
       if (format === "V3000") increments = [0, 1];
       else reason = "it has a coordination bond, whose valence contribution V2000 does not define";
     } else if (bondOrderValence[bond.order] !== undefined) {
@@ -1979,7 +1994,8 @@ function parseV3000Molfile(molfile: string, includeZ: boolean): ParsedMolfileGra
       const cfg = cfgMatch ? Number(cfgMatch[1]) : 0;
       // Type 9 is a coordination (dative) bond: it reads back as a single bond with the dashed
       // display style, and a dative bond carries no wedge/hash stereo (CFG stays with real types).
-      const bondStyle = orderCode === 9 ? "dashed" : cfg === 1 ? "wedge" : cfg === 3 ? "hashed"
+      // Type 10 is a hydrogen bond: no style, no stereo.
+      const bondStyle = orderCode === 9 ? "dashed" : orderCode === 10 ? undefined : cfg === 1 ? "wedge" : cfg === 3 ? "hashed"
         : cfg === 2 && orderCode === 1 ? "wavy" : undefined;
       bondEnds.push({ number: index, fromIndex, toIndex });
       bonds.push({
@@ -1988,7 +2004,8 @@ function parseV3000Molfile(molfile: string, includeZ: boolean): ParsedMolfileGra
         toAtomId: atomId(toIndex),
         order: bondOrderFromMolfile(orderCode),
         ...(orderCode === 2 && cfg === 2 ? { stereo: "either" as const } : {}),
-        ...(bondStyle ? { bondStyle } : {})
+        ...(bondStyle ? { bondStyle } : {}),
+        ...(orderCode === 9 ? { dativeArrow: true as const } : {})
       });
     }
   }
@@ -2521,7 +2538,18 @@ function bondOrderFromMolfile(code: number): ParsedClipboardBond["order"] {
   if (code === 9) {
     return "single";
   }
+  if (code === 10) {
+    return "hydrogen";
+  }
   return "unknown";
+}
+
+/** V2000 defines no bond type 10; some writers use the V3000 hydrogen bond type there anyway. */
+function v2000HydrogenBondWarning(bondNumber: number): ClipboardTransferWarning {
+  return {
+    code: "clipboard.v2000_hydrogen_bond",
+    message: `V2000 bond ${bondNumber} uses type 10, which V2000 does not define; read as the V3000 hydrogen bond type.`
+  };
 }
 
 function chargeFromV2000AtomCode(code: number): number {
@@ -2564,7 +2592,8 @@ export {
   bondId,
   bondOrderFromMolfile,
   chargeFromV2000AtomCode,
-  bondStyleFromV2000Stereo
+  bondStyleFromV2000Stereo,
+  v2000HydrogenBondWarning
 };
 export type { StatedValence };
 export { readOutsideMolText, readOutsideMolfileGraph, detectOutsideMolfileFormat } from "./outsideReader/api";

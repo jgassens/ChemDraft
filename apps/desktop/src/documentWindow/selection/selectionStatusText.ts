@@ -1,5 +1,5 @@
 import { electronMarkName } from "../../electronMarkDrop";
-import type { ChemDraftDocument } from "@chemdraft/chem-core";
+import { isDashedSingleBond, isDativeBond, isHydrogenBond, type ChemDraftDocument, type MoleculeBond } from "@chemdraft/chem-core";
 import { findDocumentObject } from "../documentLookup";
 import type { NativeMoleculeSelectionPart } from "../types/selectionTypes";
 
@@ -22,12 +22,32 @@ export function objectSelectionStatusLabel(document: ChemDraftDocument): string 
   return selectionStatusLabel({ objectIds });
 }
 
+/**
+ * The kind a bond is, when the status line names it: a hydrogen bond, a dashed single bond, or a
+ * dative bond (an arrow, or dashes as every dative bond was drawn before). They can look alike on
+ * the page, so the status line is where they are told apart. Undefined for any other bond.
+ */
+export function nativeBondKindName(bond: MoleculeBond): string | undefined {
+  if (isHydrogenBond(bond)) return "hydrogen bond";
+  if (isDashedSingleBond(bond)) return "dashed single bond";
+  if (isDativeBond(bond)) return "dative bond";
+  return undefined;
+}
+
+/** "Selected bond", naming the bond's kind where {@link nativeBondKindName} has one. */
+export function selectedBondStatusLabel(document: ChemDraftDocument | undefined, objectId: string, bondId: string): string {
+  const object = document ? findDocumentObject(document, objectId) : undefined;
+  const bond = object?.type === "molecule" ? object.bonds.find(candidate => candidate.id === bondId) : undefined;
+  const kind = bond && nativeBondKindName(bond);
+  return kind ? `Selected ${kind}` : "Selected bond";
+}
+
 export function selectionStatusLabel(selection: {
   objectIds: readonly string[];
   nativeSelection?: NativeMoleculeSelectionPart;
   /** Phase 7: when a selection spans several molecules, the aggregate drives the label. */
   nativeSelections?: readonly NativeMoleculeSelectionPart[];
-}): string {
+}, document?: ChemDraftDocument): string {
   const nativeSelections = selection.nativeSelections ?? (selection.nativeSelection ? [selection.nativeSelection] : []);
   const partHostIds = new Set(nativeSelections.map(part => part.objectId));
   const wholeObjectCount = selection.objectIds.filter(objectId => !partHostIds.has(objectId)).length;
@@ -67,7 +87,7 @@ export function selectionStatusLabel(selection: {
   }
 
   if (selection.nativeSelection?.kind === "bond") {
-    return "Selected bond";
+    return selectedBondStatusLabel(document, selection.nativeSelection.objectId, selection.nativeSelection.bondId);
   }
 
   if (selection.nativeSelection?.kind === "ring") {
@@ -79,7 +99,10 @@ export function selectionStatusLabel(selection: {
   }
 
   if (selection.nativeSelection?.kind === "parts") {
-    const count = selection.nativeSelection.atomIds.length + selection.nativeSelection.bondIds.length;
+    const { atomIds, bondIds, objectId } = selection.nativeSelection;
+    const count = atomIds.length + bondIds.length;
+    const named = count === 1 && bondIds.length === 1 ? selectedBondStatusLabel(document, objectId, bondIds[0]!) : undefined;
+    if (named && named !== "Selected bond") return named;
     return count === 1 ? "Selected molecule part" : `Selected ${count} molecule parts`;
   }
 

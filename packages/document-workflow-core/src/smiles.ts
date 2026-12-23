@@ -2,7 +2,7 @@
 // Moved verbatim from apps/desktop/src/documentWorkflow.ts; see this package's README.
 
 import type { MoleculeAtom, MoleculeBond, MoleculeObject } from "@chemdraft/chem-core";
-import { atomStatedHydrogenCount, rGroupNumberFromLabel } from "@chemdraft/chem-core";
+import { atomStatedHydrogenCount, chemicalBonds, rGroupNumberFromLabel } from "@chemdraft/chem-core";
 import { atomImplicitHydrogenCount, hydrogenCountElement, nativeBondOrderResolution } from "@chemdraft/layout-engine";
 import {
   atomBondOrderUsageMap,
@@ -168,7 +168,8 @@ function nativeGraphSmiles(
   if (drawnAtoms.length === 0) {
     return "";
   }
-  const { atoms, bonds: inputBonds } = expandNativeLabelGroups(drawnAtoms, drawnBonds);
+  // A hydrogen bond is no chemical bond: written in, it would join two molecules with a single bond.
+  const { atoms, bonds: inputBonds } = expandNativeLabelGroups(drawnAtoms, chemicalBonds(drawnBonds));
   const bonds = nativeSmilesWritableBonds(atoms, inputBonds, warningsOut);
   const smilesByAtomId = nativeAtomSmilesById(atoms, bonds, inputBonds);
   if (markedIds) {

@@ -29,6 +29,10 @@
  *     a warning; V3000 preserves them as bond type 9 (coordination), which CTfile-aware parsers
  *     read back as dative. Dashed display on another bond order is omitted with a warning rather
  *     than replacing that bond's chemical order with a coordination bond.
+ *   - Hydrogen bonds are no chemical bonds: both writers leave them out, with no warning, and every
+ *     count, valence and group is read without them. Only a file the user exports
+ *     (`hydrogenBonds: "export"`) keeps them, as V3000 bond type 10; V2000 has no such type and
+ *     leaves them out with a warning.
  *   - An atom label that is not an element symbol (a condensed label like "CH3", an
  *     abbreviation like "Ph") writes as a dummy atom ("*") with a warning — the group the label
  *     spells is not represented in the molfile. Consumers inside the app that RANK atoms (CIP
@@ -47,8 +51,8 @@
  *     coordinate precision to preserve alignment and throws on >999 atoms/bonds.
  */
 
-import { bridgeBondIndices, isDativeBond } from "./bondGraph";
-import { isDashedSecondLineBond, reportDashedSecondLineBond } from "./dashedSecondLineBond";
+import { bridgeBondIndices, chemicalBonds, isDativeBond, isHydrogenBond } from "./bondGraph";
+import { displayOnlyBondStyle, reportDisplayOnlyBondStyle } from "./dashedSecondLineBond";
 import { elementSymbols, isMetalSymbol } from "./elements";
 import { atomImpliedRadicalCount, atomStatedHydrogenCount } from "./hydrogenHints";
 import type { ChemDraftDocument, MoleculeAtom, MoleculeBond, MoleculeObject } from "./schemas";
@@ -67,6 +71,12 @@ export interface MolfileWriteOptions {
   coordinateScale?: number;
   /** Optional legacy collector. Warnings are also ALWAYS returned in MolfileWriteResult. */
   warnings?: string[];
+  /**
+   * "omit" (default): hydrogen bonds are left out silently, as every engine, plugin and stored
+   * source needs. "export", only for a file the user exports: V3000 writes them as bond type 10,
+   * and V2000, which has no such type, leaves them out with a warning.
+   */
+  hydrogenBonds?: "omit" | "export";
   /** User-facing output format when this writer is an internal conversion step. */
   messageFormat?: "SMILES";
   /**
@@ -133,7 +143,8 @@ const BOND_ORDER_CODE: Record<MoleculeBond["order"], number> = {
   double: 2,
   triple: 3,
   aromatic: 4,
-  unknown: 8
+  unknown: 8,
+  hydrogen: 10
 };
 
 // CTfile type codes are not valence contributions: aromatic and query bonds need resolved orders.
@@ -142,7 +153,8 @@ const BOND_VALENCE_INCREMENT: Record<MoleculeBond["order"], number | undefined> 
   double: 2,
   triple: 3,
   aromatic: undefined,
-  unknown: undefined
+  unknown: undefined,
+  hydrogen: 0
 };
 
 /** An engine cannot assign chemical meaning to an unknown-order bond. Callers add context. */
@@ -229,7 +241,9 @@ function warnUnresolvedAromaticBonds(
 function v3000BondAtomIds(bond: MoleculeBond, metalAtomIds: ReadonlySet<string>): [string, string] {
   // CTfile type 9 is directional: donor first, acceptor second. Drawing from the metal must not
   // turn an amine donor into an acceptor and cost it a hydrogen when a chemistry engine reads it.
-  if (isDativeBond(bond) && metalAtomIds.has(bond.fromAtomId) && !metalAtomIds.has(bond.toAtomId)) {
+  // An arrow states its direction (from the donor to the acceptor), so it is written as drawn.
+  if (isDativeBond(bond) && bond.display?.dativeArrow !== true &&
+    metalAtomIds.has(bond.fromAtomId) && !metalAtomIds.has(bond.toAtomId)) {
     return [bond.toAtomId, bond.fromAtomId];
   }
   return [bond.fromAtomId, bond.toAtomId];
@@ -241,7 +255,8 @@ function v3000BondAtomIds(bond: MoleculeBond, metalAtomIds: ReadonlySet<string>)
  */
 function warnUnsupportedDashedBondStyles(bonds: readonly MoleculeBond[], options: MolfileWriteOptions): void {
   for (const bond of bonds) {
-    if (isDashedSecondLineBond(bond)) reportDashedSecondLineBond(options.warnings, options.messageFormat);
+    const displayOnly = displayOnlyBondStyle(bond);
+    if (displayOnly) reportDisplayOnlyBondStyle(options.warnings, displayOnly, options.messageFormat);
     if (bond.display?.bondStyle === "dashed" && bond.order !== "single") {
       const code = resolvedMolfileBondCode(bond, options);
       const emittedOrder = code === 1 ? "single" : code === 2 ? "double" : code === 3 ? "triple" : code === 8 ? "any" : "aromatic";
@@ -594,13 +609,29 @@ function mdlRadicalCode(markRadicals: number | undefined, atomId: string, option
 }
 
 /**
- * The bonds the V2000 writer emits and counts: those whose two endpoints are both in the atom
- * list. A bond with a missing endpoint is dropped, so the declared bond count matches the bond
- * lines written.
+ * The bonds a writer emits and counts, in the order it numbers them: those whose two endpoints are
+ * both in the atom list, so the declared bond count matches the bond lines written. Hydrogen bonds
+ * are left out, except by the V3000 writer for a file the user exports (`hydrogenBonds: "export"`).
+ * Callers that index bonds by their written position pass the options they write with.
  */
-export function molfileWritableBonds(mol: Pick<MoleculeObject, "atoms" | "bonds">): MoleculeBond[] {
+export function molfileWritableBonds(
+  mol: Pick<MoleculeObject, "atoms" | "bonds">,
+  options: { format?: "V2000" | "V3000"; hydrogenBonds?: MolfileWriteOptions["hydrogenBonds"] } = {}
+): MoleculeBond[] {
   const atomIds = new Set(mol.atoms.map((atom) => atom.id));
-  return mol.bonds.filter((bond) => atomIds.has(bond.fromAtomId) && atomIds.has(bond.toAtomId));
+  const keepHydrogenBonds = options.format === "V3000" && options.hydrogenBonds === "export";
+  return mol.bonds.filter((bond) => atomIds.has(bond.fromAtomId) && atomIds.has(bond.toAtomId) &&
+    (keepHydrogenBonds || !isHydrogenBond(bond)));
+}
+
+/** The one V2000 warning for hydrogen bonds left out of a file the user exports. */
+function warnV2000HydrogenBonds(mol: Pick<MoleculeObject, "atoms" | "bonds">, options: MolfileWriteOptions): void {
+  if (options.hydrogenBonds !== "export") return;
+  const count = molfileWritableBonds(mol, { format: "V3000", hydrogenBonds: "export" }).filter(isHydrogenBond).length;
+  if (count === 0) return;
+  options.warnings?.push(
+    `V2000 has no hydrogen bond type: ${count} hydrogen bond${count === 1 ? "" : "s"} left out. Export V3000 to keep ${count === 1 ? "it" : "them"}.`
+  );
 }
 
 /**
@@ -640,6 +671,7 @@ export function moleculeToMolfileV2000(mol: MoleculeObject, options: MolfileWrit
   const chiralFlag = hasStereo ? 1 : 0;
 
   const dativeBondCount = writableBonds.filter(isDativeBond).length;
+  warnV2000HydrogenBonds(mol, options);
   warnUnsupportedDashedBondStyles(writableBonds, options);
   warnUnresolvedAromaticBonds(atoms, writableBonds, options);
   // moleculeSmiles already reports this loss; retain the export warning only for MOL callers.
@@ -752,12 +784,12 @@ export function moleculeToMolfileV3000(mol: MoleculeObject, options: MolfileWrit
   }
   const atoms = mol.atoms;
   const atomIndex = new Map(atoms.map((atom, index) => [atom.id, index + 1] as const)); // 1-based
-  const writableBonds = mol.bonds.filter(
-    (bond) => atomIndex.has(bond.fromAtomId) && atomIndex.has(bond.toAtomId)
-  );
-  const hasStereo = writableBonds.some((bond) => [1, 6].includes(bondStereoFlag(bond)));
-  warnUnsupportedDashedBondStyles(writableBonds, options);
-  warnUnresolvedAromaticBonds(atoms, writableBonds, options);
+  const writableBonds = molfileWritableBonds(mol, { format: "V3000", hydrogenBonds: options.hydrogenBonds });
+  // Every chemical reading (stereo, valence, symbols, rings) is made without hydrogen bonds.
+  const bonds = chemicalBonds(writableBonds);
+  const hasStereo = bonds.some((bond) => [1, 6].includes(bondStereoFlag(bond)));
+  warnUnsupportedDashedBondStyles(bonds, options);
+  warnUnresolvedAromaticBonds(atoms, bonds, options);
   const sgroups = molfileSgroups(atoms, writableBonds, options, "V3000");
 
   const lines: string[] = [
@@ -770,10 +802,10 @@ export function moleculeToMolfileV3000(mol: MoleculeObject, options: MolfileWrit
     "M  V30 BEGIN ATOM"
   ];
 
-  const { symbols, rgroups, spelledHydrogens } = molfileAtomSymbols(atoms, writableBonds, "V3000", options);
+  const { symbols, rgroups, spelledHydrogens } = molfileAtomSymbols(atoms, bonds, "V3000", options);
   const metalAtomIds = new Set(atoms.filter((_, index) => isMetalSymbol(symbols[index]!)).map(atom => atom.id));
   const literalValences = literalAtomValences(
-    atoms, writableBonds, "V3000", options.warnings, options.kekuleBondOrders,
+    atoms, bonds, "V3000", options.warnings, options.kekuleBondOrders,
     spelledHydrogens, options.placeholderAtoms, options.messageFormat, metalAtomIds
   );
   const rgroupByAtomNumber = new Map(rgroups.map((entry) => [entry.atomNumber, entry.rgroup]));
@@ -842,7 +874,7 @@ function superatomSgroups(
     const atomNumbers = [...members].map((id) => atomNumberById.get(id)!).sort((left, right) => left - right);
     const bondNumbers = writableBonds
       .map((bond, index) => ({ bond, number: index + 1 }))
-      .filter(({ bond }) => members.has(bond.fromAtomId) !== members.has(bond.toAtomId))
+      .filter(({ bond }) => !isHydrogenBond(bond) && members.has(bond.fromAtomId) !== members.has(bond.toAtomId))
       .map(({ number }) => number);
     return [{ type: "SUP", label: group.label, atomNumbers, bondNumbers }];
   });
@@ -884,7 +916,7 @@ function v3000Value(value: string): string {
  * the last ends in " -", and a reader joins the parts after their "M  V30 " prefixes. Breaks fall
  * only between space-separated tokens, so the joined text is exactly `content`.
  */
-function v3000ContinuedLines(content: string): string[] {
+export function v3000ContinuedLines(content: string): string[] {
   const prefix = "M  V30 ";
   const limit = 80 - prefix.length - 2;
   const lines: string[] = [];

@@ -1,4 +1,4 @@
-import type { Anchor, DocumentObject, DocumentPage, MoleculeObject, Point } from "@chemdraft/chem-core";
+import { chemicalBonds, type Anchor, type DocumentObject, type DocumentPage, type MoleculeObject, type Point } from "@chemdraft/chem-core";
 import { scaleGraphicPathD } from "@chemdraft/art-engine";
 
 export function medianLength(lengths: readonly number[]): number | undefined {
@@ -8,10 +8,10 @@ export function medianLength(lengths: readonly number[]): number | undefined {
   return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1]! + sorted[middle]!) / 2;
 }
 
-/** One representative per molecule, so larger graphs do not outweigh smaller molecules. */
+/** One representative per molecule, so larger graphs do not outweigh smaller molecules. Hydrogen bonds are not measured. */
 export function representativeMoleculeBondLength(molecule: MoleculeObject): number | undefined {
   const atoms = new Map(molecule.atoms.map((atom) => [atom.id, atom]));
-  return medianLength(molecule.bonds.flatMap((bond) => {
+  return medianLength(chemicalBonds(molecule.bonds).flatMap((bond) => {
     const a = atoms.get(bond.fromAtomId), b = atoms.get(bond.toAtomId);
     const length = a && b ? Math.hypot(a.x - b.x, a.y - b.y) : 0;
     return length > 0 && Number.isFinite(length) ? [length] : [];

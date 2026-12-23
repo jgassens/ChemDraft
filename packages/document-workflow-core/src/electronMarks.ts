@@ -258,7 +258,7 @@ export function changedElectronMarkOwners(before: DocumentPage, after: DocumentP
 
 export function isEditableNativeMoleculeGraph(molecule: MoleculeObject): boolean {
   const atomIds = new Set(molecule.atoms.map((atom) => atom.id));
-  const supportedBondOrders = new Set<MoleculeBond["order"]>(["single", "double", "triple", "aromatic", "unknown"]);
+  const supportedBondOrders = new Set<MoleculeBond["order"]>(["single", "double", "triple", "aromatic", "unknown", "hydrogen"]);
 
   return (
     molecule.atoms.length >= 1 &&

@@ -3,7 +3,7 @@ import type { MoleculeAtom, MoleculeBond, MoleculeObject } from "@chemdraft/chem
 import { moleculeWithIsotopesCleared } from "./loneHydrogenCache";
 
 type Site = string | Partial<MoleculeAtom>;
-type Link = [from: number, to: number, order?: MoleculeBond["order"]];
+type Link = [from: number, to: number, order?: MoleculeBond["order"], display?: MoleculeBond["display"]];
 
 /** A molecule from its atoms ("C", or fields) and bonds by index; atom ids are a0, a1, ... */
 function molecule(sites: Site[], links: Link[], stereochemistry: string[], unknown: Record<string, unknown> = {}): MoleculeObject {
@@ -14,7 +14,8 @@ function molecule(sites: Site[], links: Link[], stereochemistry: string[], unkno
     chemistry: { isotopeLabels: [], stereochemistry, warnings: [] },
     atoms: sites.map((site, index) => ({ id: `a${index}`, element: "C", x: index * 30, y: (index % 2) * 20, formalCharge: 0,
       ...(typeof site === "string" ? { element: site } : site) })),
-    bonds: links.map(([from, to, order = "single"], index) => ({ id: `b${index}`, fromAtomId: `a${from}`, toAtomId: `a${to}`, order }))
+    bonds: links.map(([from, to, order = "single", display], index) => ({ id: `b${index}`, fromAtomId: `a${from}`, toAtomId: `a${to}`, order,
+      ...(display ? { display } : {}) }))
   };
 }
 const c13 = { isotope: 13 };
@@ -104,6 +105,46 @@ describe("moleculeWithIsotopesCleared: labels numbered by the engine's atoms", (
     ["an R past a D that becomes a plain H", "atom 2 (R)", ["D", "O", "C", "F", "Cl"], [[0, 1], [1, 2], [2, 3], [2, 4]], 0, "R at C3"]
   ])("removes %s, named", (_name, label, sites, links, index, name) => {
     expect(cleared(molecule(sites, links, [label]), index)).toMatchObject({ stereo: [], removedStereo: [name] });
+  });
+});
+
+describe("moleculeWithIsotopesCleared: hydrogen and dative bonds", () => {
+  // The cleared D is a5, on a0, away from every site judged. The last line of each case is the bond in question.
+  const alcohol: Site[] = ["C", "C", "F", "O", "O", "D"], oxime: Site[] = ["C", "C", "N", "O", "O", "D"];
+  const oximeBonds: Link[] = [[0, 1], [1, 2, "double"], [2, 3], [0, 5]];
+
+  it.each<[string, string, Site[], Link[], Link, string[]]>([
+    ["an R whose OH holds a hydrogen bond", "a1:R", alcohol, [...around, [0, 5]], [3, 4, "hydrogen"], []],
+    ["an R whose own fifth line is a hydrogen bond", "a1:R", alcohol, [...around, [0, 5]], [1, 4, "hydrogen"], []],
+    ["an E at an N that holds a hydrogen bond", "bond 1-2 (E)", oxime, oximeBonds, [2, 4, "hydrogen"], []],
+    ["an E at a C that holds a hydrogen bond", "bond 1-2 (E)", oxime, oximeBonds, [4, 1, "hydrogen"], []],
+    ["an R with three neighbors and a hydrogen-bonded fourth", "a1:R", ["C", { formalCharge: 1 }, "F", "O", "Cl", "D"],
+      [...around, [0, 5]], [1, 4, "hydrogen"], ["R at C2"]]
+  ])("reads %s as if the hydrogen bond were not drawn, and keeps that bond", (_name, label, sites, links, hydrogenBond, removedStereo) => {
+    const record = label.startsWith("a1") ? { cdxmlAtomStereochemistryByAtomId: { a1: { assignment: "R" } } } : {};
+    const erased = cleared(molecule(sites, links, [label], record), 5);
+    const source = molecule(sites, [...links, hydrogenBond], [label], record);
+    const bonded = cleared(source, 5);
+    expect(erased.removedStereo).toEqual(removedStereo);
+    expect(bonded).toMatchObject({ stereo: erased.stereo, removedStereo });
+    expect(bonded.stereo).toEqual(removedStereo.length ? [] : [label]);
+    expect(bonded.after.compatibility).toEqual(erased.after.compatibility);
+    expect(bonded.after.atoms).toEqual(erased.after.atoms);
+    expect(bonded.after.bonds).toEqual(source.bonds);
+  });
+
+  it.each<[string, Link, string[]]>([
+    ["beside the center, on its OH", [3, 4], []],
+    ["at the center, where it is a fifth neighbor", [1, 4], ["R at C2"]]
+  ])("reads a dative arrow as a dashed dative bond %s", (_name, [from, to], removedStereo) => {
+    const sites: Site[] = [...alcohol.slice(0, 4), "Fe", "D"];
+    for (const display of [{ bondStyle: "dashed" }, { bondStyle: "dashed", dativeArrow: true }] as const) {
+      const source = molecule(sites, [...around, [0, 5], [from, to, "single", display]], ["a1:R"]);
+      const { after, stereo, removedStereo: removed } = cleared(source, 5);
+      expect(removed).toEqual(removedStereo);
+      expect(stereo).toEqual(removedStereo.length ? [] : ["a1:R"]);
+      expect(after.bonds).toEqual(source.bonds);
+    }
   });
 });
 

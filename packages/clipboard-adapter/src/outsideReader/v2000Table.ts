@@ -10,6 +10,7 @@ import {
   bondId,
   bondOrderFromMolfile,
   bondStyleFromV2000Stereo,
+  v2000HydrogenBondWarning,
   chargeFromV2000AtomCode,
   invalidValenceWarning,
   mdlDefaultMass,
@@ -933,7 +934,7 @@ function checkBond(
   }
   pairs.set(pair, n);
   const type = values.type!;
-  if (type < 0 || type > 9) {
+  if (type < 0 || type > 10) {
     return refuse(withField(readerIssue({
       code: "clipboard.bond_order_invalid",
       prefix: "MOL paste refused: ",
@@ -948,8 +949,10 @@ function checkBond(
   } else if (type === 9) {
     warnings.push({
       code: "clipboard.v2000_coordination_bond",
-      message: `V2000 bond ${n} uses coordination type 9; read as a dative (dashed) single bond.`
+      message: `V2000 bond ${n} uses coordination type 9; read as a dative bond drawn as an arrow from atom ${from} to atom ${to}.`
     });
+  } else if (type === 10) {
+    warnings.push(v2000HydrogenBondWarning(n));
   }
   const stereo = values.stereo ?? 0;
   const keptStereo = stereo === 0 || (type === 1 && (stereo === 1 || stereo === 6 || stereo === 4)) || (type === 2 && stereo === 3);
@@ -1006,7 +1009,8 @@ function v2000Graph(rows: V2000GraphRows, properties: V2000PropertyValues, depth
       toAtomId: atomId(row.to),
       order: bondOrderFromMolfile(row.type),
       ...(row.type === 2 && row.stereo === 3 ? { stereo: "either" as const } : {}),
-      ...(bondStyle ? { bondStyle } : {})
+      ...(bondStyle ? { bondStyle } : {}),
+      ...(row.type === 9 ? { dativeArrow: true as const } : {})
     };
   });
   const superseding = [properties.chargeLines ? "M  CHG" : "", properties.radicalLines ? "M  RAD" : ""].filter(Boolean);

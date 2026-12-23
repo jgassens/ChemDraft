@@ -15,6 +15,7 @@ import {
   type MoleculeObject
 } from "@chemdraft/chem-core";
 import {
+  findBondedNeighborAtGrowthEndpoint,
   atomDisplayLabel,
   atomDegrees,
   atomLabelAnchorOffset,
@@ -685,6 +686,560 @@ describe("layout-engine molecule growth planning", () => {
     expect(turnFromParent(plan!.newAtomPoint)).toBeCloseTo(120, 6);
   });
 
+  describe("a freeform drag along a bond the source already has", () => {
+    const bondLength = 22;
+    const pageBounds = baseInput.pageBounds;
+    const polar = (origin: { x: number; y: number }, degrees: number, length: number) => ({
+      x: origin.x + Math.cos(degrees * Math.PI / 180) * length,
+      y: origin.y + Math.sin(degrees * Math.PI / 180) * length
+    });
+    const distanceBetween = (left: { x: number; y: number }, right: { x: number; y: number }) =>
+      Math.hypot(left.x - right.x, left.y - right.y);
+    const source = { id: "source", x: 300, y: 300 };
+    /** A snapped drag as the app issues it: the aim on the 15-degree grid, standard length. */
+    const snappedDrag = (neighborAt: { x: number; y: number }, endPoint: { x: number; y: number }, extra: object = {}) => {
+      const neighbor = { id: "neighbor", ...neighborAt };
+      const aim = Math.atan2(endPoint.y - source.y, endPoint.x - source.x) * 180 / Math.PI;
+      return planFreeformBondExtension({
+        atoms: [source, neighbor],
+        bonds: [{ id: "bond", fromAtomId: source.id, toAtomId: neighbor.id }],
+        sourceAtomId: source.id,
+        endPoint,
+        bondLength,
+        pageBounds,
+        directionDegrees: Math.round(aim / 15) * 15,
+        ...extra
+      });
+    };
+
+    it.each([
+      ["on the grid", 0, 22],
+      ["6 degrees off the grid", 6, 22],
+      ["short (20 px against 22)", 0, 20],
+      ["an imported 19.2 px bond, 6 degrees off", -6, 19.2],
+      ["long (25 px against 22)", 0, 25]
+    ])("edits the bond when it is %s and the drag aims along it", (_name, degrees, length) => {
+      const neighborAt = polar(source, degrees, length);
+      // Aimed along the bond from beyond the standard reach, and from short of it.
+      for (const endPoint of [polar(source, degrees, 30), polar(source, degrees, 14)]) {
+        const plan = snappedDrag(neighborAt, endPoint);
+        expect(plan, `${degrees} ${length}`).toMatchObject({
+          targetAtomId: "neighbor",
+          existingBondAtomId: "neighbor",
+          newAtomPoint: neighborAt
+        });
+      }
+    });
+
+    it("edits the bond of a five-membered ring from either ring neighbor", () => {
+      const ring = Array.from({ length: 5 }, (_, index) =>
+        ({ id: `r${index}`, ...polar({ x: 400, y: 400 }, -90 + index * 72, 22 / (2 * Math.sin(Math.PI / 5))) }));
+      const bonds = ring.map((atom, index) => ({ id: `b${index}`, fromAtomId: atom.id, toAtomId: ring[(index + 1) % 5]!.id }));
+      for (const neighbor of [ring[1]!, ring[4]!]) {
+        const plan = planFreeformBondExtension({
+          atoms: ring, bonds, sourceAtomId: "r0", endPoint: neighbor, bondLength,
+          pageBounds, directionDegrees: Math.round(Math.atan2(neighbor.y - ring[0]!.y, neighbor.x - ring[0]!.x) * 12 / Math.PI) * 15
+        });
+        expect(plan?.existingBondAtomId, neighbor.id).toBe(neighbor.id);
+      }
+    });
+
+    it("guard: a drag one 15-degree step from the bond still adds an atom", () => {
+      const plan = snappedDrag(polar(source, 0, 22), polar(source, 15, 22));
+      expect(plan?.existingBondAtomId).toBeUndefined();
+      expect(plan?.targetAtomId).toBeUndefined();
+      expect(plan?.newAtomPoint.x).toBeCloseTo(polar(source, 15, 22).x, 8);
+      expect(plan?.newAtomPoint.y).toBeCloseTo(polar(source, 15, 22).y, 8);
+    });
+
+    it("a free angle edits the bond only where it ends on the neighbor, and an unaimed custom length keeps the 2 px drop", () => {
+      const neighborAt = polar(source, 0, 22);
+      // At 22 px, 11.4 degrees off ends 4.37 px from the neighbor and 11.6 degrees 4.45 px: either side of 20%.
+      const freeAngle = (degrees: number, reach = 22) =>
+        snappedDrag(neighborAt, polar(source, degrees, reach), { directionDegrees: degrees, freeAngle: true });
+      for (const degrees of [0, 8, 11.4]) expect(freeAngle(degrees)?.existingBondAtomId, `${degrees}`).toBe("neighbor");
+      // The angle is the user's: beside the bond, or along it to somewhere else, it is drawn as aimed.
+      for (const [degrees, reach] of [[11.6, 22], [8, 1.6 * 22], [0, 1.6 * 22]] as const) {
+        const plan = freeAngle(degrees, reach);
+        expect(plan?.targetAtomId, `${degrees} at ${reach}`).toBeUndefined();
+        expect(distanceBetween(plan!.newAtomPoint, polar(source, degrees, reach)), `${degrees} at ${reach}`).toBeLessThan(1e-9);
+      }
+      const custom = (length: number) => planFreeformBondExtension({
+        atoms: [source, { id: "neighbor", ...neighborAt }],
+        bonds: [{ id: "bond", fromAtomId: source.id, toAtomId: "neighbor" }],
+        sourceAtomId: source.id, endPoint: polar(source, 0, length), bondLength, pageBounds, forceCustomLength: true
+      });
+      expect(custom(23.9)?.existingBondAtomId).toBe("neighbor");
+      expect(custom(24.1)?.existingBondAtomId).toBeUndefined();
+      expect(custom(24.1)?.newAtomPoint.x).toBeCloseTo(324.1, 8);
+    });
+
+    it("sweep: a drag near a bond never leaves an atom within 20% of its neighbor, and one 15 degrees off never edits it", () => {
+      const stacked: string[] = [], taken: string[] = [], astray: string[] = [];
+      let edits = 0, drawn = 0;
+      const offsets = (from: number, to: number, step: number) => Array.from({ length: Math.round((to - from) / step) + 1 }, (_, i) => from + i * step);
+      for (let tilt = 0; tilt <= 90; tilt += 1) for (const length of [0.87 * 22, 22, 1.14 * 22]) {
+        // An end atom for the near drags; a zigzag's middle atom, with a bond 120 degrees away, for the ordinary ones.
+        const neighbor = { id: "neighbor", ...polar(source, tilt, length) };
+        const other = { id: "other", ...polar(source, tilt + 120, length) };
+        const bond = { id: "bond", fromAtomId: "source", toAtomId: "neighbor" };
+        const plan = (atoms: Array<typeof neighbor>, offset: number, reach: number, extra: object) => {
+          const degrees = tilt + offset;
+          return planFreeformBondExtension({
+            atoms: [source, ...atoms], bonds: atoms.length > 1 ? [bond, { id: "second", fromAtomId: "other", toAtomId: "source" }] : [bond],
+            sourceAtomId: "source", endPoint: polar(source, degrees, reach * 22), bondLength, pageBounds, minimumBondLength: 4.5,
+            directionDegrees: Math.round(degrees / 15) * 15, ...extra
+          });
+        };
+        for (const reach of offsets(0.4, 1.6, 0.2)) {
+          for (const [name, extra] of [["snapped", {}], ["unlocked", { forceCustomLength: true }]] as const) {
+            for (const offset of offsets(-10, 10, 0.5)) {
+              const result = plan([neighbor], offset, reach, extra);
+              if (result?.existingBondAtomId) edits += 1;
+              else if (!result || distanceBetween(result.newAtomPoint, neighbor) <= 0.2 * 22) stacked.push(`${name} ${tilt} ${length} ${offset} ${reach}`);
+            }
+            for (const offset of [...offsets(15, 105, 7.5), ...offsets(135, 345, 7.5)]) {
+              const result = plan([neighbor, other], offset, reach, extra);
+              if (!result || result.targetAtomId) { taken.push(`${name} ${tilt} ${length} ${offset} ${reach}`); continue; }
+              drawn += 1;
+              const turned = Math.abs(((placementAimDegrees(source, result.newAtomPoint) - tilt - offset) % 360 + 540) % 360 - 180);
+              if (turned > 15 || [neighbor, other].some((atom) => distanceBetween(result.newAtomPoint, atom) <= 0.2 * 22)) {
+                astray.push(`${name} ${tilt} ${length} ${offset} ${reach}`);
+              }
+            }
+          }
+        }
+      }
+      expect(stacked).toEqual([]);
+      expect(taken).toEqual([]);
+      expect(astray).toEqual([]);
+      expect(edits).toBeGreaterThan(100_000);
+      expect(drawn).toBeGreaterThan(100_000);
+    });
+
+    it("draws where the pointer is between two bonds too close together for a 15-degree step", () => {
+      // At -8 and 23 degrees the steps at 0 and 15 both lie along a bond.
+      const atoms = [source, { id: "low", ...polar(source, -8, 22) }, { id: "high", ...polar(source, 23, 22) }];
+      const bonds = [{ id: "b0", fromAtomId: "source", toAtomId: "low" }, { id: "b1", fromAtomId: "source", toAtomId: "high" }];
+      const drag = (degrees: number) => planFreeformBondExtension({
+        atoms, bonds, sourceAtomId: "source", endPoint: polar(source, degrees, 22), bondLength, pageBounds,
+        directionDegrees: Math.round(degrees / 15) * 15
+      });
+      expect(drag(7.5)?.targetAtomId).toBeUndefined();
+      expect(distanceBetween(drag(7.5)!.newAtomPoint, polar(source, 7.5, 22))).toBeLessThan(1e-9);
+      expect(drag(5)?.existingBondAtomId).toBe("low");
+      expect(drag(10)?.existingBondAtomId).toBe("high");
+    });
+
+    describe("two bonds on one line", () => {
+      const drag = (near: number, far: number, reach: number, options: { bend?: number; aim?: number; swap?: boolean; extra?: object } = {}) => {
+        const atoms = [source, { id: "near", ...polar(source, 17, near) }, { id: "far", ...polar(source, 17 + (options.bend ?? 0), far) }];
+        const bonds = [{ id: "b0", fromAtomId: "source", toAtomId: "near" }, { id: "b1", fromAtomId: "far", toAtomId: "source" }];
+        const degrees = 17 + (options.aim ?? 0);
+        return planFreeformBondExtension({
+          atoms, bonds: options.swap ? bonds.reverse() : bonds, sourceAtomId: "source", endPoint: polar(source, degrees, reach), bondLength, pageBounds,
+          minimumBondLength: 4.5, directionDegrees: Math.round(degrees / 15) * 15, ...options.extra
+        })?.existingBondAtomId;
+      };
+
+      it("the pointer's distance decides, with 20% of a bond length past the nearer atom, in either order in the file", () => {
+        for (const swap of [false, true]) for (const aim of [-4, 0, 4]) {
+          for (const reach of [5, 10, 14, 19]) expect(drag(14.7, 44, reach, { swap, aim }), `${reach} aim ${aim}`).toBe("near");
+          for (const reach of [20, 26, 41, 44, 66, 150]) expect(drag(14.7, 44, reach, { swap, aim }), `${reach} aim ${aim}`).toBe("far");
+        }
+      });
+
+      it("takes two bonds for one line while the nearer atom is within 2 px of the farther bond; beyond that the angle decides", () => {
+        // At 14.7 px, 7.5 degrees is 1.9 px off the line and 8.5 degrees 2.2 px.
+        for (const swap of [false, true]) for (const side of [1, -1]) {
+          expect(drag(14.7, 44, 40, { swap, bend: 7.5 * side })).toBe("far");
+          expect(drag(14.7, 44, 10, { swap, bend: 7.5 * side, aim: 7.5 * side })).toBe("near");
+          expect(drag(14.7, 44, 40, { swap, bend: 8.5 * side })).toBe("near");
+          expect(drag(14.7, 44, 10, { swap, bend: 8.5 * side, aim: 8.5 * side })).toBe("far");
+        }
+      });
+
+      it("a free angle whose planned end meets one of them edits the one the pointer is on", () => {
+        const free = (near: number, far: number, reach: number, swap: boolean) =>
+          drag(near, far, reach, { swap, extra: { directionDegrees: 17, freeAngle: true } });
+        for (const swap of [false, true]) {
+          // The bond is planned 22 px long at any of these reaches.
+          expect(free(20, 44, 28, swap)).toBe("far");
+          expect(free(14.7, 22, 10, swap)).toBe("near");
+          expect(free(14.7, 44, 26, swap)).toBeUndefined();
+        }
+      });
+    });
+
+    it("the page edge cutting a drag beside the bond back to 4 px from the neighbor draws nothing", () => {
+      // 12 degrees off a short bond: on its own the bond ends clear of the neighbor, cut at the edge it does not.
+      const at = { id: "neighbor", ...polar(source, 3, 20) };
+      const drag = (width: number) => planFreeformBondExtension({
+        atoms: [source, at], bonds: [{ id: "bond", fromAtomId: "source", toAtomId: "neighbor" }], sourceAtomId: "source",
+        endPoint: polar(source, 15, 36), bondLength, directionDegrees: 15, pageBounds: { x: 0, y: 0, width, height: 600 }
+      });
+      expect(distanceBetween(drag(600)!.newAtomPoint, polar(source, 15, 36))).toBeLessThan(1e-9);
+      expect(drag(at.x)).toBeUndefined();
+    });
+
+    it("never lands from more than 20% of a short bond's length away", () => {
+      const landing = (miss: number) => findBondedNeighborAtGrowthEndpoint({
+        atoms: [source, { id: "neighbor", x: 306, y: 300 }],
+        bonds: [{ id: "bond", fromAtomId: source.id, toAtomId: "neighbor" }],
+        sourceAtomId: source.id, point: { x: 306 + miss, y: 300 }, bondLength: 6
+      })?.id;
+      expect(landing(1.1)).toBe("neighbor");
+      expect(landing(1.3)).toBeUndefined();
+    });
+
+    it("tests the neighbor before the outward straight aim off an sp end, and keeps outward growth", () => {
+      const triple = [{ id: "bond", fromAtomId: "source", toAtomId: "neighbor", order: "triple" }];
+      const atoms = [source, { id: "neighbor", ...polar(source, 0, 22) }];
+      // The straight aim off `source` is outward (180); the pointer is on the other end.
+      const toNeighbor = planFreeformBondExtension({
+        atoms, bonds: triple, sourceAtomId: "source", endPoint: polar(source, 4, 24), bondLength, pageBounds,
+        directionDegrees: linearBondGrowthAimDegrees("source", atoms, triple)
+      });
+      expect(toNeighbor?.existingBondAtomId).toBe("neighbor");
+      const outward = planFreeformBondExtension({
+        atoms, bonds: triple, sourceAtomId: "source", endPoint: polar(source, 180, 24), bondLength, pageBounds,
+        directionDegrees: linearBondGrowthAimDegrees("source", atoms, triple)
+      });
+      expect(outward?.existingBondAtomId).toBeUndefined();
+      expect(outward?.newAtomPoint.x).toBeCloseTo(278, 8);
+      expect(outward?.newAtomPoint.y).toBeCloseTo(300, 8);
+    });
+
+    it("keeps an sp end that holds a hydrogen bond linear, and gives way at the page edge as without the bond", () => {
+      const atoms = [source, { id: "carbon", ...polar(source, 180, 22) }, { id: "water", ...polar(source, 90, 36) }];
+      const triple = [{ id: "bond", fromAtomId: "carbon", toAtomId: "source", order: "triple" }];
+      const bonds = [...triple, { id: "h", fromAtomId: "source", toAtomId: "water", order: "hydrogen" }];
+      expect(linearBondGrowthAimDegrees("source", atoms, bonds)).toBe(linearBondGrowthAimDegrees("source", atoms, triple));
+      const drag = (held: typeof bonds) => planFreeformBondExtension({
+        atoms, bonds: held, sourceAtomId: "source", endPoint: polar(source, -20, 22), bondLength,
+        directionDegrees: linearBondGrowthAimDegrees("source", atoms, triple), pageBounds: { x: 0, y: 0, width: 303, height: 600 }
+      });
+      // Straight on there is 3 px of page, so the bond turns off the axis, up to the pointer's side.
+      for (const held of [triple, bonds]) expect(drag(held)!.newAtomPoint.y).toBeLessThan(290);
+    });
+
+    it("judges the unclamped endpoint: a long drag the page edge cuts back onto the neighbor is no edit", () => {
+      const edgeSource = { id: "source", x: 700, y: 300 };
+      const edgeNeighbor = { id: "neighbor", x: 722, y: 300 };
+      const plan = planFreeformBondExtension({
+        atoms: [edgeSource, edgeNeighbor],
+        bonds: [{ id: "bond", fromAtomId: "source", toAtomId: "neighbor" }],
+        sourceAtomId: "source", endPoint: { x: 790, y: 300 }, bondLength, forceCustomLength: true,
+        pageBounds: { x: 0, y: 0, width: 722, height: 600 }
+      });
+      expect(plan?.existingBondAtomId).toBeUndefined();
+      expect(plan).toBeUndefined();
+    });
+
+    it("lets a drop exactly on the bonded neighbor win over an unbonded atom beside it, and still connects to that atom", () => {
+      const atoms = [source, { id: "neighbor", ...polar(source, 0, 22) }, { id: "other", x: 332, y: 300 }];
+      const bonds = [{ id: "bond", fromAtomId: "source", toAtomId: "neighbor" }];
+      const input = { atoms, bonds, sourceAtomId: "source", bondLength, pageBounds, directionDegrees: 0 };
+      expect(planFreeformBondExtension({ ...input, endPoint: atoms[1]! })).toMatchObject({
+        existingBondAtomId: "neighbor", targetAtomId: "neighbor"
+      });
+      const toOther = planFreeformBondExtension({ ...input, endPoint: atoms[2]! });
+      expect(toOther?.targetAtomId).toBe("other");
+      expect(toOther?.existingBondAtomId).toBeUndefined();
+    });
+  });
+
+  describe("a freeform drag whose end lands on an atom the source is not bonded to", () => {
+    const L = 22;
+    const pageBounds = baseInput.pageBounds;
+    const source = { id: "source", x: 300, y: 300 };
+    const polar = (origin: { x: number; y: number }, degrees: number, length: number) => ({
+      x: origin.x + Math.cos(degrees * Math.PI / 180) * length,
+      y: origin.y + Math.sin(degrees * Math.PI / 180) * length
+    });
+    const gap = (left: { x: number; y: number }, right: { x: number; y: number }) => Math.hypot(left.x - right.x, left.y - right.y);
+    type Atom = { id: string; x: number; y: number };
+    type Extra = Partial<Parameters<typeof planFreeformBondExtension>[0]>;
+    /** A drag as the app issues it. The source's one bond points left; `others` are not bonded to it. */
+    const neighbor = { id: "neighbor", ...polar(source, 180, L) };
+    const drag = (others: Atom[], degrees: number, reach: number, extra: Extra = {}) => planFreeformBondExtension({
+      atoms: [source, neighbor, ...others], bonds: [{ id: "bond", fromAtomId: "neighbor", toAtomId: "source" }],
+      sourceAtomId: "source", endPoint: polar(source, degrees, reach * L), bondLength: L, pageBounds, minimumBondLength: 4.5,
+      snapHitRadius: 8, directionDegrees: Math.round(degrees / 15) * 15, ...extra
+    });
+    const held = (degrees: number): Extra => ({ directionDegrees: degrees, freeAngle: true });
+
+    it("closes a six-membered ring let go 40, 60 or 80% of the way, up to 5 degrees off", () => {
+      for (const turn of [0, 7, -7, 4]) {
+        const ring = Array.from({ length: 6 }, (_, index) => ({ id: `r${index}`, ...polar({ x: 400, y: 400 }, turn + index * 60, L) }));
+        const bonds = ring.slice(1).map((atom, index) => ({ id: `b${index}`, fromAtomId: ring[index]!.id, toAtomId: atom.id }));
+        for (const [from, to] of [[ring[0]!, ring[5]!], [ring[5]!, ring[0]!]] as const) {
+          for (const reach of [0.4, 0.6, 0.8]) for (const error of [0, 3, -3, 5, -5]) for (const option of [false, true]) {
+            const aim = placementAimDegrees(from, to) + error;
+            const plan = planFreeformBondExtension({
+              atoms: ring, bonds, sourceAtomId: from.id, endPoint: polar(from, aim, reach * L), bondLength: L, pageBounds,
+              minimumBondLength: 4.5, snapHitRadius: 8, directionDegrees: option ? aim : Math.round(aim / 15) * 15, freeAngle: option
+            });
+            const name = `turned ${turn}, ${from.id} at ${reach}, ${error} off, option ${option}`;
+            expect(plan, name).toMatchObject({ targetAtomId: to.id, newAtomPoint: { x: to.x, y: to.y }, lengthMode: "default" });
+            expect(plan!.existingBondAtomId, name).toBeUndefined();
+          }
+        }
+      }
+    });
+
+    it("closes a five-, six- or seven-membered ring let go up to 11 degrees off, at any orientation", () => {
+      const open: string[] = [];
+      let closed = 0;
+      for (const size of [5, 6, 7]) for (let turn = 0; turn <= 45; turn += 0.5) {
+        const ring = Array.from({ length: size }, (_, index) =>
+          ({ id: `r${index}`, ...polar({ x: 400, y: 400 }, turn + index * 360 / size, L / (2 * Math.sin(Math.PI / size))) }));
+        const bonds = ring.slice(1).map((atom, index) => ({ id: `b${index}`, fromAtomId: ring[index]!.id, toAtomId: atom.id }));
+        for (const [from, to] of [[ring[0]!, ring[size - 1]!], [ring[size - 1]!, ring[0]!]] as const) {
+          for (const reach of [0.4, 0.55, 0.7, 0.85, 1]) for (let error = -11; error <= 11; error += 0.5) {
+            const aim = placementAimDegrees(from, to) + error;
+            const plan = planFreeformBondExtension({
+              atoms: ring, bonds, sourceAtomId: from.id, endPoint: polar(from, aim, reach * L), bondLength: L, pageBounds,
+              minimumBondLength: 4.5, snapHitRadius: 8, directionDegrees: Math.round(aim / 15) * 15
+            });
+            if (plan?.targetAtomId === to.id && !plan.existingBondAtomId && gap(plan.newAtomPoint, to) === 0) closed += 1;
+            else open.push(`ring of ${size} turned ${turn}, from ${from.id} at ${reach}, ${error} off`);
+          }
+        }
+      }
+      expect(open).toEqual([]);
+      expect(closed).toBe(3 * 91 * 2 * 5 * 45);
+    });
+
+    describe("the hand's end of a snapped drag", () => {
+      const at = (id: string, degrees: number, length = 1) => ({ id, ...polar(source, degrees, length * L) });
+      const otherMolecule = (atom: Atom): Extra => ({ otherMoleculeAtoms: [{ ...atom, moleculeId: "other" }] });
+      const expectNew = (plan: ReturnType<typeof drag>, degrees: number, name?: string) => {
+        expect([plan?.targetAtomId, plan?.otherMoleculeTarget], name).toEqual([undefined, undefined]);
+        expect(gap(plan!.newAtomPoint, polar(source, degrees, L)), name).toBeLessThan(1e-9);
+      };
+
+      it("connects to an atom within 20% of it, to the nearest one, and beyond that leaves the new atom on the grid", () => {
+        // A drag at 9 degrees snaps to 15, whose end is 26% of a bond length from an atom at 0.
+        for (const degrees of [9, -9]) {
+          expect(drag([at("a", 0)], degrees, 0.6)).toMatchObject({ targetAtomId: "a", newAtomPoint: { x: source.x + L, y: source.y } });
+          expect(drag([], degrees, 0.6, otherMolecule(at("a", 0)))?.otherMoleculeTarget).toEqual({ moleculeId: "other", atomId: "a" });
+        }
+        expect(drag([at("a", -1), at("b", 1)], 9, 0.6)?.targetAtomId).toBe("b");
+        expect(drag([at("a", 1), at("b", -1)], 9, 0.6)?.targetAtomId).toBe("a");
+        expect(drag([at("a", -1)], 9, 0.6, otherMolecule(at("b", 1)))?.otherMoleculeTarget?.atomId).toBe("b");
+        for (const degrees of [12, -12]) {
+          expectNew(drag([at("a", 0)], degrees, 0.6), Math.sign(degrees) * 15, `${degrees}`);
+          expectNew(drag([], degrees, 0.6, otherMolecule(at("a", 0))), Math.sign(degrees) * 15, `${degrees}`);
+        }
+      });
+
+      it("is asked after the planned end, whose atom goes first though another is nearer the hand's end", () => {
+        // The drag at 8 degrees snaps to 15.
+        expect(drag([at("hand", 3), at("planned", 25)], 8, 0.6)?.targetAtomId).toBe("planned");
+        expect(drag([at("hand", 3)], 8, 0.6, otherMolecule(at("planned", 25)))?.otherMoleculeTarget?.atomId).toBe("planned");
+        expect(drag([at("hand", 3)], 8, 0.6)?.targetAtomId).toBe("hand");
+      });
+
+      it("connects to no atom at or behind a bonded neighbor, and leaves the bond a drag goes along to be edited", () => {
+        const bondedAt = (degrees: number, atom: Atom, aim: number) => drag([], aim, 0.6, {
+          atoms: [source, neighbor, at("near", degrees), atom],
+          bonds: [{ id: "bond", fromAtomId: "neighbor", toAtomId: "source" }, { id: "second", fromAtomId: "source", toAtomId: "near" }]
+        });
+        const behind = at("behind", 9, 1.18);
+        expect(drag([behind], 10, 0.6)?.targetAtomId).toBe("behind");
+        expectNew(bondedAt(0, behind, 10), 15);
+        expectNew(bondedAt(0, at("stacked", 0), 10), 15);
+        expect(bondedAt(-5, behind, 10)?.targetAtomId).toBe("behind");
+        // The bond at 8 degrees is nearer the hand's 12 than any step is.
+        expect(drag([at("other", 17)], 12, 0.6)?.targetAtomId).toBe("other");
+        expect(bondedAt(8, at("other", 17), 12)?.existingBondAtomId).toBe("near");
+      });
+
+      it("connects where the page edge would refuse the planned end", () => {
+        // One px below the top edge, a drag 8 degrees up snaps to 15 and leaves no room for a bond.
+        const top = { ...source, y: 1 }, beside = { ...neighbor, y: 1 }, end = { id: "end", x: source.x + L, y: 2 };
+        const plan = (others: Atom[]) => drag([], 0, 1, {
+          atoms: [top, beside, ...others], endPoint: polar(top, -8, 0.6 * L), directionDegrees: -15
+        });
+        expect(plan([])).toBeUndefined();
+        expect(plan([end])).toMatchObject({ targetAtomId: "end", newAtomPoint: { x: end.x, y: end.y } });
+      });
+
+      it("is not asked for the straight-through snap, or for a drag too short to leave its source", () => {
+        const bonds = [{ id: "bond", fromAtomId: "neighbor", toAtomId: "source", order: "triple" }];
+        for (const extra of [{ atoms: [source, neighbor, at("a", 20)] }, otherMolecule(at("a", 20))]) {
+          expectNew(drag([], 20, 0.5, { bonds, directionDegrees: 0, ...extra }), 0);
+        }
+        // 10 px out at a bond length of 60: the atom is within 12 px of the pointer and not of the planned end.
+        const pointer = polar(source, 7, 10), beside = { id: "beside", ...polar(pointer, 95, 11.7) };
+        expect(drag([beside], 7, 10 / L, { bondLength: 60, forceCustomLength: true })).toBeUndefined();
+      });
+    });
+
+    it("connects within 20% of a bond length of the planned end, to the nearer of two atoms, and draws beyond it", () => {
+      const end = polar(source, 0, L);
+      for (const extra of [{}, held(0)]) {
+        const at = (id: string, miss: number) => ({ id, x: end.x, y: end.y + miss });
+        expect(drag([at("near", 4.3)], 0, 0.6, extra)?.targetAtomId).toBe("near");
+        const beyond = drag([at("far", 4.5)], 0, 0.6, extra)!;
+        expect(beyond.targetAtomId).toBeUndefined();
+        expect(gap(beyond.newAtomPoint, end)).toBeLessThan(1e-9);
+        expect(drag([at("a", 3), at("b", -2)], 0, 0.6, extra)?.targetAtomId).toBe("b");
+        expect(drag([at("b", 2), at("a", -3)], 0, 0.6, extra)?.targetAtomId).toBe("b");
+      }
+      // With Option held the end is where the user aimed, not on the grid.
+      expect(drag([{ id: "other", ...polar(source, 8, L) }], 8, 0.6, held(8))?.targetAtomId).toBe("other");
+      // Aimed 8 degrees off the bond, with another atom 4 or 9 degrees farther round: the nearer one counts.
+      const between = (degrees: number) => drag([{ id: "other", ...polar(source, degrees, L) }], 172, 0.6, held(172));
+      expect(between(168)?.targetAtomId).toBe("other");
+      expect(between(163)?.existingBondAtomId).toBe("neighbor");
+    });
+
+    it("sweep: no drag leaves an atom within 20% of another, and one that ends on nothing is as it was", () => {
+      const hidden: string[] = [], changed: string[] = [];
+      let connected = 0, drawn = 0;
+      const offsets = (from: number, to: number, step: number) => Array.from({ length: Math.round((to - from) / step) + 1 }, (_, i) => from + i * step);
+      for (const angle of offsets(-105, 105, 7)) for (const length of [0.4, 0.8, 1, 1.15, 1.6]) {
+        const other = { id: "other", ...polar(source, angle, length * L) };
+        for (const offset of offsets(-24, 24, 3)) for (const reach of offsets(0.25, 1.75, 0.25)) {
+          const degrees = angle + offset;
+          for (const extra of [{}, held(degrees), { forceCustomLength: true }, { ...held(degrees), forceCustomLength: true }]) {
+            const plan = drag([other], degrees, reach, extra);
+            const alone = drag([], degrees, reach, extra)!;
+            const name = `${angle} ${length} ${offset} ${reach} ${JSON.stringify(extra)}`;
+            if (plan?.targetAtomId === "other") {
+              connected += 1;
+              const hand = polar(source, degrees, (alone.lengthMode === "custom" ? reach : 1) * L);
+              if ([alone.newAtomPoint, hand].every(end => gap(end, other) > 0.2 * L + 1e-9) && gap(polar(source, degrees, reach * L), other) > 8) changed.push(`${name}: connected`);
+              continue;
+            }
+            drawn += 1;
+            if (!plan || [source, neighbor, other].some(atom => gap(atom, plan.newAtomPoint) <= 0.2 * L)) hidden.push(name);
+            else if (gap(plan.newAtomPoint, alone.newAtomPoint) > 1e-9) changed.push(name);
+          }
+        }
+      }
+      expect(hidden).toEqual([]);
+      expect(changed).toEqual([]);
+      expect(connected).toBeGreaterThan(5_000);
+      expect(drawn).toBeGreaterThan(20_000);
+    });
+
+    it("draws nothing where only the page edge pushes the end onto an atom", () => {
+      // The edge cuts a 36 px drag back to 20 px from the source, 2 px short of the atom.
+      const other = { id: "other", x: 320, y: 302 };
+      const toEdge = (width: number, extra: Extra = {}) => drag([other], 0, 36 / L, { pageBounds: { x: 0, y: 0, width, height: 600 }, ...extra });
+      for (const extra of [{}, held(0), { directionDegrees: undefined }]) {
+        expect(gap(toEdge(600, extra)!.newAtomPoint, polar(source, 0, 36))).toBeLessThan(1e-9);
+        expect(toEdge(320, extra)).toBeUndefined();
+      }
+    });
+
+    it("draws nothing for a custom-length drag brought back onto its own source", () => {
+      const back = (reach: number) => drag([], 0, reach / L, { forceCustomLength: true });
+      expect(back(4.3)).toBeUndefined();
+      expect(gap(back(4.5)!.newAtomPoint, polar(source, 0, 4.5))).toBeLessThan(1e-9);
+    });
+
+    it("the straight-through snap off an sp end connects where the pointer goes to the atom, and gives way elsewhere", () => {
+      const atoms = [source, neighbor, { id: "other", ...polar(source, 0, L) }];
+      const bonds = [{ id: "bond", fromAtomId: "neighbor", toAtomId: "source", order: "triple" }];
+      const plan = (degrees: number) => drag([], degrees, 0.6, { atoms, bonds, directionDegrees: linearBondGrowthAimDegrees("source", atoms, bonds) });
+      for (const degrees of [0, 5, -11]) expect(plan(degrees)?.targetAtomId, `${degrees}`).toBe("other");
+      for (const degrees of [13, 60]) {
+        expect(plan(degrees)?.targetAtomId, `${degrees}`).toBeUndefined();
+        expect(gap(plan(degrees)!.newAtomPoint, polar(source, 60, L)), `${degrees}`).toBeLessThan(1e-9);
+      }
+    });
+
+    describe("in another molecule", () => {
+      const other = (at: { x: number; y: number }, id = "neighbor") => ({ moleculeId: "other", id, x: at.x, y: at.y });
+      const target = (atomId = "neighbor") => ({ moleculeId: "other", atomId });
+
+      it("names the atom with its molecule, for the two may share an id, and never as one of the drag's own", () => {
+        for (const extra of [{}, held(0)]) for (const reach of [0.6, 1]) {
+          const plan = drag([], 0, reach, { otherMoleculeAtoms: [other(polar(source, 0, L))], ...extra })!;
+          expect(plan).toMatchObject({ otherMoleculeTarget: target(), newAtomPoint: polar(source, 0, L) });
+          expect(plan).not.toHaveProperty("targetAtomId");
+          expect(plan).not.toHaveProperty("existingBondAtomId");
+          // Only a pointer that has reached the atom chose the bond's length.
+          expect(plan.lengthMode).toBe(reach === 1 ? "custom" : "default");
+        }
+      });
+
+      it("the straight-through snap off an sp end connects only where the pointer goes to the atom", () => {
+        const atoms = [source, neighbor];
+        const bonds = [{ id: "bond", fromAtomId: "neighbor", toAtomId: "source", order: "triple" }];
+        const plan = (degrees: number) => drag([], degrees, 0.6, {
+          atoms, bonds, directionDegrees: 0, otherMoleculeAtoms: [other(polar(source, 0, L))]
+        })!;
+        for (const degrees of [0, 5, -11]) expect(plan(degrees).otherMoleculeTarget, `${degrees}`).toEqual(target());
+        for (const degrees of [13, 90]) {
+          expect(plan(degrees).otherMoleculeTarget, `${degrees}`).toBeUndefined();
+          expect(gap(plan(degrees).newAtomPoint, polar(source, 60, L)), `${degrees}`).toBeLessThan(1e-9);
+        }
+      });
+
+      it("draws nothing where only the page edge pushes the end onto it", () => {
+        const toEdge = (width: number, extra: Extra = {}) => drag([], 0, 36 / L, {
+          pageBounds: { x: 0, y: 0, width, height: 600 }, otherMoleculeAtoms: [other({ x: 320, y: 302 })], ...extra
+        });
+        for (const extra of [{}, held(0), { directionDegrees: undefined }]) {
+          expect(gap(toEdge(600, extra)!.newAtomPoint, polar(source, 0, 36))).toBeLessThan(1e-9);
+          expect(toEdge(320, extra)).toBeUndefined();
+        }
+      });
+
+      it("is no end for a bond where it lies on the source", () => {
+        for (const extra of [{}, held(0)]) for (const reach of [0.3, 1]) {
+          expect(drag([], 0, reach, { otherMoleculeAtoms: [other(source)], ...extra })).toEqual(drag([], 0, reach, extra));
+        }
+      });
+    });
+
+    it("sweep: the bond ends on the atom under the pointer, else on the one nearest its planned end, else nearest the hand's end, in either molecule", () => {
+      let seed = 5;
+      const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+      const wrong: string[] = [], ends: Record<string, number> = { new: 0, bonded: 0, own: 0, other: 0 };
+      for (let trial = 0; trial < 20_000; trial += 1) {
+        const scattered = (index: number) => ({ id: `atom${index}`, ...polar(source, random() * 360, (0.3 + random() * 1.4) * L) });
+        const bonded = { id: "bonded", ...polar(source, random() * 360, (0.6 + random() * 0.7) * L) };
+        const own = [0, 1].map(scattered);
+        const others = [0, 1].map(index => ({ ...scattered(index), moleculeId: "other" }));
+        const degrees = random() * 360, reach = 0.25 + random() * 1.4, option = random() < 0.5;
+        const pointer = polar(source, degrees, reach * L);
+        const plan = (atoms: Atom[], otherMoleculeAtoms: typeof others) => drag([], degrees, reach, {
+          atoms: [source, bonded, ...atoms], bonds: [{ id: "bond", fromAtomId: "bonded", toAtomId: "source" }], otherMoleculeAtoms,
+          ...(option ? held(degrees) : {})
+        })!;
+        const alone = plan([], []), result = plan(own, others);
+
+        const unbonded = [...own.map(atom => ({ atom, name: `own ${atom.id}` })), ...others.map(atom => ({ atom, name: `other ${atom.id}` }))];
+        const nearest = (candidates: typeof unbonded, point: { x: number; y: number }, radius: number) => candidates
+          .filter(({ atom }) => gap(atom, point) <= radius).sort((left, right) => gap(left.atom, point) - gap(right.atom, point))[0];
+        const all = [{ atom: bonded, name: "bonded" }, ...unbonded];
+        const under = nearest(unbonded, pointer, 8);
+        // Without the other atoms: an edit of the bond the drag goes along, or the place of the new atom.
+        const end = option ? polar(source, degrees, (reach >= 1.4 ? reach : 1) * L) : alone.newAtomPoint;
+        const pointedAt = nearest(unbonded, polar(source, degrees, (reach >= 1.4 ? reach : 1) * L), 0.2 * L);
+        // The source's bond runs the same way, within 11.5 degrees, and its atom is as near or nearer.
+        const behind = pointedAt && gap(source, bonded) <= gap(source, pointedAt.atom) && Math.abs(((placementAimDegrees(source, bonded) -
+          placementAimDegrees(source, pointedAt.atom)) % 360 + 540) % 360 - 180) <= Math.asin(0.2) * 180 / Math.PI;
+        const expected = under && gap(under.atom, pointer) < gap(bonded, pointer) ? under.name
+          : alone.existingBondAtomId && (!option || gap(bonded, pointer) <= 2) ? "bonded"
+          : nearest(all, end, 0.2 * L)?.name ?? (behind ? undefined : pointedAt?.name) ?? "new";
+        const actual = result.existingBondAtomId ? "bonded" : result.targetAtomId ? `own ${result.targetAtomId}`
+          : result.otherMoleculeTarget ? `other ${result.otherMoleculeTarget.atomId}` : "new";
+        ends[actual.split(" ")[0]!]! += 1;
+        const at = actual === "new" ? alone.newAtomPoint : all.find(({ name }) => name === actual)!.atom;
+        if (actual !== expected || gap(result.newAtomPoint, at) > 1e-9) wrong.push(`${trial}: ${actual}, not ${expected}`);
+      }
+      expect(wrong).toEqual([]);
+      for (const [name, count] of Object.entries(ends)) expect(count, name).toBeGreaterThan(500);
+    });
+  });
+
   it("uses the click side to choose between the two 120-degree candidates", () => {
     const plan = planBondExtension({
       ...baseInput,
@@ -995,8 +1550,10 @@ describe("layout-engine molecule growth planning", () => {
   });
 
   it.each([0, 30, -30, 60, -60, 180])("clamps off-page standard placement along its %s° aim", (degrees) => {
+    // The source's own bond points up the page, clear of every aim: a drag along that bond would edit it.
+    const atoms = [{ id: "atom_001", x: 240, y: 140 }, baseInput.atoms[1]];
     const plan = planFreeformBondExtension({
-      ...baseInput, sourceAtomId: "atom_002", endPoint: { x: 500, y: 320 },
+      ...baseInput, atoms, sourceAtomId: "atom_002", endPoint: { x: 500, y: 320 },
       directionDegrees: degrees, standardLength: true,
       pageBounds: { x: 220, y: 200, width: 60, height: 40 }
     })!;

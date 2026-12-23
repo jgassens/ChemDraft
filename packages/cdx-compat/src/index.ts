@@ -7,13 +7,16 @@ import {
   bracketPairs,
   bracketPairSemantics,
   bracketUsageSemantics,
+  chemicalBonds,
   importedBracketUsage,
   createEmptyDocument,
   DefaultNativeTextStyle,
   readSerializedDocument,
   drawnLabelBondSide,
+  isDashedSingleBond,
   isDativeBond,
   isEngineDocument,
+  isMetalSymbol,
   moleculeRadicalCount,
   moleculeToMolfileV3000,
   nativeTextStyleFromObjectStyle,
@@ -2648,7 +2651,7 @@ function exportMoleculeObject(
 ): string {
   const fragmentId = idFor(context.ids, molecule.id, allocator);
   const atomIds = atomIdsForMolecule(molecule, context, allocator);
-  const bondedAtomIds = new Set(molecule.bonds.flatMap((bond) => [bond.fromAtomId, bond.toAtomId]));
+  const bondedAtomIds = new Set(chemicalBonds(molecule.bonds).flatMap((bond) => [bond.fromAtomId, bond.toAtomId]));
   const hasIsotopes = molecule.atoms.some((atom) =>
     atom.isotope !== undefined || atom.element === "D" || atom.element === "T");
   const labels = hasIsotopes
@@ -2839,12 +2842,17 @@ function exportBond(
   const bondId = cdxmlBondIdForRef(nativeRef, context, allocator);
   // A native dative bond (single + dashed) keeps its meaning in CDXML, which has an order for it;
   // written as Order="1" it read back — in ChemDraw or RDKit — as an ordinary covalent single bond.
-  const order = isDativeBond(bond) ? "dative" : cdxmlBondOrder(bond, molecule, warnings);
+  // A hydrogen bond and a dashed single bond are written with no Order at all, as a dashed bond
+  // (the hydrogen bond with Display2="DottedHydrogen"), the spelling other programs read.
+  const hydrogen = bond.order === "hydrogen";
+  const arrow = isDativeBond(bond) && bond.display?.dativeArrow === true;
+  const order = hydrogen || isDashedSingleBond(bond) ? undefined
+    : isDativeBond(bond) ? "dative" : cdxmlBondOrder(bond, molecule, warnings);
   const attributes = [
     `id="${bondId}"`,
     `B="${atomIds.get(bond.fromAtomId) ?? escapeXmlAttribute(bond.fromAtomId)}"`,
     `E="${atomIds.get(bond.toAtomId) ?? escapeXmlAttribute(bond.toAtomId)}"`,
-    `Order="${escapeXmlAttribute(order)}"`,
+    ...(order === undefined ? [] : [`Order="${escapeXmlAttribute(order)}"`]),
     ...cdxmlColorAttribute(moleculePartColor(molecule.style.bondColors, bond.id) ?? molecule.style.bondColor, context.colors)
   ];
   const attachmentRecords = molecule.compatibility?.unknown.cdxmlAbbreviationAttachmentsByBondId;
@@ -2865,7 +2873,9 @@ function exportBond(
         bondIds: [bond.id]
       });
     }
-  } else {
+  } else if (hydrogen) {
+    attributes.push('Display="Dash"', 'Display2="DottedHydrogen"');
+  } else if (!arrow) {
     const bondStyle = cdxmlBondDisplayForBondStyle(bond.display);
     if (bondStyle) {
       attributes.push(`Display="${bondStyle}"`);
@@ -4918,7 +4928,8 @@ function importPageObjects(
       // Bind all its atom snapshots to the fragment's source id; copies retain local ids.
       return molecule.atoms.filter(atom => !member.atomId || atom.id === member.atomId).map(atom => {
         atom.cdxmlSourceId = sourceAtoms[atom.id];
-        const incidentBonds = molecule.bonds.filter(bond => bond.fromAtomId === atom.id || bond.toAtomId === atom.id);
+        // Membership is read over chemical bonds (`resolveRepeatUnitAtomMembership`): no hydrogen bond.
+        const incidentBonds = chemicalBonds(molecule.bonds).filter(bond => bond.fromAtomId === atom.id || bond.toAtomId === atom.id);
         for (const bond of incidentBonds) {
           bond.cdxmlSourceId = sourceBonds[bond.id];
           atoms.get(bond.fromAtomId)!.cdxmlSourceId = sourceAtoms[bond.fromAtomId];
@@ -5583,7 +5594,9 @@ function importFragment(
     const bondId = `bond_${String(bondIndex + 1).padStart(3, "0")}`;
     const color = colorForCdxmlIndex(bondElement.attributes.color ?? fragment.attributes.color, context.colorTable);
     if (color) bondColors[bondId] = color;
-    const order = moleculeBondOrderFromCdxml(bondElement.attributes.Order, warnings, objectId, bondId, context.sourceFormat);
+    const order = cdxmlReadsHydrogenBond(bondElement.attributes)
+      ? "hydrogen"
+      : moleculeBondOrderFromCdxml(bondElement.attributes.Order, warnings, objectId, bondId, context.sourceFormat);
     if (order === "unknown" && bondElement.attributes.Order !== undefined) {
       cdxmlUnknownBondOrdersByBondId[bondId] = bondElement.attributes.Order;
     }
@@ -5623,22 +5636,25 @@ function importFragment(
     if (doubleBondSide) {
       bond.display = { ...(bond.display ?? {}), doubleBondSide };
     }
-    const dative = isCdxmlDativeOrder(bondElement.attributes.Order);
+    const dative = order !== "hydrogen" && isCdxmlDativeOrder(bondElement.attributes.Order);
     const bondDisplay = cdxmlBondDisplay(bondElement.attributes.Display, bondElement.attributes.Order);
     const secondLine = order === "double" && !dative ? cdxmlDoubleBondSecondLineStyle(bondElement.attributes) : undefined;
-    if (dative) {
-      // A dative bond is drawn dashed (`isDativeBond`), whatever Display said. A wedge, hash or bold
-      // display cannot also be kept, and must not swap the endpoints either: CDXML writes a dative
-      // bond donor (B) to acceptor (E).
-      if (bondDisplay && bondDisplay.bondStyle !== "dashed") {
+    if (order === "hydrogen") {
+      // A hydrogen bond has one look; whatever Display it was written with says nothing more.
+    } else if (dative) {
+      // A dative bond with no Display (or Solid) is an arrow from B (the donor) to E (the acceptor), as CDXML
+      // writes it; Display="Dash" is the dashed dative bond ChemDraft wrote before arrows. A wedge, hash or
+      // bold display cannot also be kept, and must not swap the endpoints either.
+      const dashed = bondElement.attributes.Display === "Dash";
+      if (!dashed && bondElement.attributes.Display !== undefined && bondElement.attributes.Display !== "Solid") {
         warnings.push({
           code: "cdxml.bond_display_unsupported",
-          message: `${context.sourceFormat} dative bond display "${bondElement.attributes.Display}" was replaced by the dashed style ChemDraft draws dative bonds with.`,
+          message: `${context.sourceFormat} dative bond display "${bondElement.attributes.Display}" was replaced by the arrow ChemDraft draws dative bonds with.`,
           sourceObjectId: objectId,
           bondIds: [bondId]
         });
       }
-      bond.display = { ...(bond.display ?? {}), bondStyle: "dashed" };
+      bond.display = { ...(bond.display ?? {}), bondStyle: "dashed", ...(dashed ? {} : { dativeArrow: true as const }) };
     } else if (order === "double" && bondElement.attributes.Display === "Wavy") {
       // Explicit unknown E/Z must take precedence over stereo inferred from the 2D geometry.
       // DoublePosition controls line placement, not this stereochemical intent.
@@ -5646,10 +5662,15 @@ function importFragment(
     } else if (secondLine) {
       bond.display = { ...(bond.display ?? {}), bondStyle: secondLine };
     } else if (bondDisplay) {
-      if (bondDisplay.bondStyle === "dashed" && order === "single") {
+      // A plain dashed single bond is a real single bond, as the file says; it is never guessed dative.
+      const dashedSingle = bondDisplay.bondStyle === "dashed" && order === "single";
+      if (dashedSingle && [bondElement.attributes.B, bondElement.attributes.E].some(end => {
+        const atom = atomForSourceId(end);
+        return atom !== undefined && isMetalSymbol(atom.element);
+      })) {
         dashedSingleBondIds.push(bondId);
       }
-      bond.display = { ...(bond.display ?? {}), bondStyle: bondDisplay.bondStyle };
+      bond.display = { ...(bond.display ?? {}), bondStyle: dashedSingle ? "dashed-single" : bondDisplay.bondStyle };
       if (bondDisplay.narrowAtEnd) {
         // CDXML WedgeEnd/WedgedHashEnd put the narrow (stereocenter) end at E; ChemDraft
         // keeps the narrow end at fromAtomId, so swap B/E to preserve the wedge direction.
@@ -5686,12 +5707,11 @@ function importFragment(
   });
   const dashedSingleBondCount = dashedSingleBondIds.length;
   if (dashedSingleBondCount > 0) {
-    // ChemDraw draws hydrogen and partial (forming/breaking) bonds as dashed singles too; ChemDraft
-    // has one dashed single bond, the coordination bond, and every writer treats it as one (V3000
-    // bond type 9, CDXML Order="dative"). Said at the door rather than discovered in an export.
+    // Released versions read these as dative; a file that means a coordination bond says Order="dative".
+    const one = dashedSingleBondCount === 1;
     warnings.push({
-      code: "cdxml.dashed_single_read_as_dative",
-      message: `${dashedSingleBondCount} dashed single bond${dashedSingleBondCount === 1 ? " was" : "s were"} read as dative (coordination) bond${dashedSingleBondCount === 1 ? "" : "s"}, the only dashed single bond ChemDraft has; a hydrogen or partial bond drawn this way is exported as dative.`,
+      code: "cdxml.dashed_single_metal_bond_read_as_single",
+      message: `${dashedSingleBondCount} dashed bond${one ? "" : "s"} to a metal ${one ? "was" : "were"} read as ${one ? "a real single bond" : "real single bonds"}, as the file states. If ${one ? "it is" : "they are"} meant as coordination, draw ${one ? "a dative bond" : "dative bonds"} instead.`,
       sourceObjectId: objectId,
       bondIds: dashedSingleBondIds
     });
@@ -5777,7 +5797,7 @@ function importFragment(
   const chemistry: MoleculeObject["chemistry"] | undefined = atomStereochemistry.length > 0
     ? {
         atomCount: atoms.length,
-        bondCount: normalizedBonds.length,
+        bondCount: chemicalBonds(normalizedBonds).length,
         radicalCount: 0,
         isotopeLabels: [],
         stereochemistry: atomStereochemistry,
@@ -7837,6 +7857,16 @@ function cdxmlBondOrder(
   return value;
 }
 
+/**
+ * A hydrogen bond in CDXML: Order="hydrogen" whatever its Display, or a single bond (no Order, or Order="1")
+ * whose Display or Display2 is "DottedHydrogen".
+ */
+function cdxmlReadsHydrogenBond(attributes: Record<string, string | undefined>): boolean {
+  if (attributes.Order?.trim().toLowerCase() === "hydrogen") return true;
+  return (attributes.Order === undefined || attributes.Order === "1")
+    && (attributes.Display === "DottedHydrogen" || attributes.Display2 === "DottedHydrogen");
+}
+
 function isCdxmlDativeOrder(order: string | undefined): boolean {
   return order?.trim().toLowerCase() === "dative";
 }
@@ -7908,6 +7938,7 @@ const cdxmlBeginDisplayByBondStyle = {
   wavy: "Wavy",
   bold: "Bold",
   dashed: "Dash",
+  "dashed-single": "Dash",
   wedge: "WedgeBegin",
   hashed: "WedgedHashBegin"
 } as const;

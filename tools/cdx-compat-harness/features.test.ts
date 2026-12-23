@@ -889,6 +889,46 @@ describe("synthetic format features", () => {
     }
   }, 30000);
 
+  it("models the three bonds as the reader does: no bond, a single bond, a dative bond", async () => {
+    const describeOne = async (molecule: ReturnType<typeof nativeCase>) => {
+      const document = createEmptyDocument();
+      document.pages[0].objects = [molecule];
+      return describeDocument(document, []);
+    };
+    // Ammonia on copper, a water beside it.
+    const dashed = nativeCase(["N", "Cu", "O"], [[0, 1, "single", "dashed"]]);
+    const arrow = MoleculeObjectSchema.parse({ ...dashed, bonds: dashed.bonds.map(bond => ({ ...bond, display: { bondStyle: "dashed", dativeArrow: true } })) });
+    const hydrogen = MoleculeObjectSchema.parse({ ...arrow, bonds: [...arrow.bonds, { id: "h", fromAtomId: "a2", toAtomId: "a0", order: "hydrogen" }] });
+    const old = await describeOne(dashed), drawn = await describeOne(arrow), held = await describeOne(hydrogen);
+    expect(drawn.molecules[0]).toMatchObject({ strict: false, sanitization: { reason: "dative" }, bonds: 1 });
+    expect(compare(old, drawn, []).verdict).toBe("PASS");
+    expect(held.molecules[0]).toMatchObject({ bonds: 1 });
+    expect(compare(drawn, held, []).verdict).toBe("PASS");
+    const single = await describeOne(nativeCase(["C", "C", "O"], [[0, 1], [1, 2]]));
+    const dashedSingle = await describeOne(nativeCase(["C", "C", "O"], [[0, 1, "single", "dashed-single"], [1, 2]]));
+    expect(dashedSingle.molecules[0]).toMatchObject({ strict: true, bonds: single.molecules[0].bonds });
+    expect(compare(single, dashedSingle, []).verdict).toBe("PASS");
+    // Through the visible CDXML a reader sees, each bond comes back as itself.
+    const document = createEmptyDocument();
+    document.pages[0].objects = [hydrogen];
+    const reopened = await open((await interchange(document, "cdxml")).bytes);
+    const back = reopened.document!.pages[0].objects[0];
+    if (back.type !== "molecule") throw new Error("Expected synthetic molecule");
+    expect(back.bonds.map(bond => [bond.order, bond.display?.bondStyle, bond.display?.dativeArrow])).toEqual([
+      ["single", "dashed", true], ["hydrogen", undefined, undefined]
+    ]);
+    expect(compare(held, await describeDocument(reopened.document!, []), []).verdict).toBe("PASS");
+  }, 30000);
+
+  it("lets the metal dashed-bond notice excuse a bond order, and the retired code nothing", async () => {
+    const xml = '<CDXML><page id="1"><fragment id="2"><n id="3" p="0 0" Element="7"/><n id="4" p="30 0" Element="29"/>' +
+      '<b id="5" B="3" E="4" Display="Dash"/></fragment></page></CDXML>';
+    const opened = await open(Buffer.from(xml, "utf8"));
+    const notice = opened.warnings.find(entry => entry.category === "cdxml.dashed_single_metal_bond_read_as_single")!;
+    expect(notice.features).toEqual(["bond-order"]);
+    expect(warning({ code: "cdxml.dashed_single_read_as_dative", message: "1 dashed single bond was read as dative (coordination) bond." }).features).toEqual([]);
+  });
+
   it("classifies RDKit diagnostics without exposing indices or structure text", async () => {
     expect(rdkitReason("Explicit valence for atom # 92 N, 5, is greater than permitted")).toBe("valence:N");
     expect(rdkitReason("non-ring atom 3 marked aromatic")).toBe("aromaticity");

@@ -7,6 +7,7 @@ import {
   type ChemDraftDocument,
   type DocumentObject
 } from "./schemas";
+import { documentToFileForm } from "./bondFileForm";
 import { engineDocuments } from "./engineDocuments";
 import { normalizeBracketPairs, retainBracketIdentity } from "./brackets";
 import { parseWithoutIdentityTransfers, retainObjectIdentity } from "./objectIdentity";
@@ -112,9 +113,11 @@ export function prepareNativeDocumentForSerialization(validated: ChemDraftDocume
 export function prepareNativeDocumentForSerializationWithWarnings(validated: ChemDraftDocument): { value: unknown; warnings: NativeDocumentWriteWarning[] } {
   // Never write a header that declares known chemistry (or another known field) ignorable.
   if (validated.ignorableFields?.length) assertWritableIgnorableFields(validated.ignorableFields);
-  const minAppVersion = minimumAppVersionForDocument(validated);
+  // Versions and the header are computed from what is written: a hydrogen bond in its file form.
+  const written = documentToFileForm(validated);
+  const minAppVersion = minimumAppVersionForDocument(written);
   const extensions = validated.compatibility.nativeExtensions;
-  const output = { ...validated, compatibility: { ...validated.compatibility } };
+  const output = { ...written, compatibility: { ...written.compatibility } };
   delete output.compatibility.nativeExtensions;
   delete output.formatVersion;
   delete output.minAppVersion;

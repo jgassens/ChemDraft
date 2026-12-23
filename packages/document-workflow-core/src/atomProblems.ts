@@ -1,4 +1,4 @@
-import type { MoleculeAtom, MoleculeObject } from "@chemdraft/chem-core";
+import { chemicalMolecule, type MoleculeAtom, type MoleculeObject } from "@chemdraft/chem-core";
 import { nativeAtomLabelReading, nativeAtomMaxValence, nativeElementFromAtomLabel, nativeStatedLabelCharge, nativeTypedLabelIsAcylium } from "@chemdraft/layout-engine";
 import { nativeAtomValidationState, type NativeAtomValidationState } from "./atoms";
 
@@ -17,7 +17,8 @@ export function nativeAtomProblemDisplayState(atom: MoleculeAtom, state: NativeA
 }
 
 /** Suggestions are probes of the existing validator, never another set of chemistry rules. */
-export function atomProblem(molecule: MoleculeObject, atomId: string) {
+export function atomProblem(drawn: MoleculeObject, atomId: string) {
+  const molecule = chemicalMolecule(drawn);
   const atom = molecule.atoms.find(a => a.id === atomId);
   if (!atom) return undefined;
   const rawState = nativeAtomValidationState(atom, molecule.bonds, atom.formalCharge, molecule.atoms);

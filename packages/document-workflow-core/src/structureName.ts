@@ -1,4 +1,4 @@
-import { dashedSecondLineWriterWarning, type MoleculeObject } from "@chemdraft/chem-core";
+import { dashedSecondLineWriterWarning, dashedSingleWriterWarning, type MoleculeObject } from "@chemdraft/chem-core";
 import type { ExportWarning } from "@chemdraft/export-engine";
 
 import { moleculeSmiles, type ComputeStructureIdentifiers } from "./moleculeSmiles";
@@ -74,7 +74,8 @@ const displayOnlyV2000Warnings = new Set([
   "Dashed display on an aromatic bond is not a coordination bond; written to SMILES as single, dashed style not preserved.",
   "Dashed display on an aromatic bond is not a coordination bond; written to SMILES as double, dashed style not preserved.",
   "Dashed display on an aromatic bond is not a coordination bond; written to SMILES as aromatic, dashed style not preserved.",
-  dashedSecondLineWriterWarning("SMILES")
+  dashedSecondLineWriterWarning("SMILES"),
+  dashedSingleWriterWarning("SMILES")
 ]);
 
 const controlCharacter = /[\u0000-\u001f\u007f-\u009f]/;

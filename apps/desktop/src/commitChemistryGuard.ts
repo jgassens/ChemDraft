@@ -1,5 +1,5 @@
 import type { ChemDraftDocument, DocumentPage, ElectronMarkObject, MoleculeAtom, MoleculeBond, MoleculeObject } from "@chemdraft/chem-core";
-import { isDativeBond } from "@chemdraft/chem-core";
+import { chemicalMolecule, isDativeBond } from "@chemdraft/chem-core";
 import { committedElectronMarkAssignments, electronMarkAtomContribution, liveStereoPerceptionMolfile, nativeElementFromAtomLabel,
   nativeLabelBondSide, nativeLabelReadingDependsOnBondSide, stereoPerceptionMolfile } from "@chemdraft/document-workflow-core";
 import { moleculeGroupChanges } from "./commitChemistryGroups";
@@ -935,7 +935,8 @@ function bondInvariantChanges(before: MoleculeBond, after: MoleculeBond): string
   }
   const details: string[] = [];
   if (before.order !== after.order) {
-    details.push(`its bond "${id}" would be ${after.order} instead of ${before.order}`);
+    const named = (order: MoleculeBond["order"]) => order === "hydrogen" ? "a hydrogen bond" : order;
+    details.push(`its bond "${id}" would be ${named(after.order)} instead of ${named(before.order)}`);
   } else if (isDativeBond(before) !== isDativeBond(after)) {
     // A dashed single bond is dative and counts no valence; the V2000 perception molfile writes it
     // as a plain single bond, so the stereo read-back cannot see this change.
@@ -1034,10 +1035,11 @@ export function moleculeInvariantChanges(
   if (!marksChanged && before.atoms === after.atoms) return changes;
   // One scan per molecule for this check: its neighbour map, ring answers and work limit are shared
   // by every engine-free question asked of that molecule below.
-  const scanBefore = newStereoScan(before);
-  const scanAfter = newStereoScan(after);
+  // Stereo is read without hydrogen bonds: they are no neighbors, and the read-back molfile leaves them out.
+  const scanBefore = newStereoScan(chemicalMolecule(before));
+  const scanAfter = newStereoScan(chemicalMolecule(after));
   if (!hasStereoContent(scanBefore) && !hasStereoContent(scanAfter)) return changes;
-  if (!marksChanged && layoutKeepsStereo(before, after, beforeAtoms, mirrorIsTheOperation)) return changes;
+  if (!marksChanged && layoutKeepsStereo(scanBefore.molecule, scanAfter.molecule, beforeAtoms, mirrorIsTheOperation)) return changes;
   const engine = currentStereoEngine(stereoEngine);
   let unreadable: string | undefined;
   if (!isUnavailable(engine)) {

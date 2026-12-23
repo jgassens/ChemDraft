@@ -3,7 +3,7 @@
 // whose stored source structure still carries them (a file saved by an older build, a pasted
 // MOL/RXN block) is reported on open and on every export that drops them.
 
-import type { ChemDraftDocument, MoleculeObject } from "@chemdraft/chem-core";
+import { chemicalBonds, type ChemDraftDocument, type MoleculeObject } from "@chemdraft/chem-core";
 import { normalizeClipboardMolfileText, readV2000CountsLine } from "@chemdraft/clipboard-adapter";
 import type { ExportWarning } from "@chemdraft/export-engine";
 
@@ -321,7 +321,7 @@ export function drawnAtoms(molecule: Partial<Pick<MoleculeObject, "atoms" | "bon
     const list = neighbours.get(atomId);
     if (list) list.push(symbol); else neighbours.set(atomId, [symbol]);
   };
-  for (const bond of molecule.bonds ?? []) {
+  for (const bond of chemicalBonds(molecule.bonds ?? [])) {
     add(bond.fromAtomId, bond.toAtomId);
     add(bond.toAtomId, bond.fromAtomId);
   }
@@ -387,34 +387,54 @@ export function atomMapsNotKeptOpenWarnings(
   }];
 }
 
-/** A SMILES token's atoms (their tokens, in order) and bonds (with the bond symbol, "" if none). */
-function smilesGraph(head: string) {
-  const bonds: { a: number; b: number; symbol: string }[] = [];
+/** Two tokens SMILES never puts side by side, or an end it never has (a atom, r ring closure, b bond). */
+const misplacedSmilesTokens = /^[^a]|b[^ar]|\([^ab]|\.[^a]|[()]b?r|[b(.]$/;
+
+/**
+ * A SMILES token's atoms (their tokens, in order) and bonds (with the bond symbol, "" if none).
+ * `neighborOrder` lists each atom's neighbors as the text does (its own H is -1), which `@` refers to.
+ * `wellFormed` is false when any of the text was not read, or does not fit together.
+ */
+export function smilesGraph(head: string) {
+  const bonds: { a: number; b: number; symbol: string; ring?: true }[] = [];
   const atoms: string[] = [];
+  const neighborOrder: number[][] = [];
   const branches: (number | undefined)[] = [];
-  const rings = new Map<string, { atom: number; symbol: string }>();
-  let current: number | undefined, symbol = "";
-  const tokens = head.matchAll(/\[[^\]]+\]|Cl|Br|se|as|[BCNOPSFIbcnops*]|%\(\d+\)|%\d{2}|\d|[()./\\=#:~$-]/g);
+  const rings = new Map<string, { atom: number; symbol: string; slot: number }>();
+  let current: number | undefined, symbol = "", kinds = "", read = 0, wellFormed = true;
+  const tokens = head.matchAll(/\[[^\]]+\]|Cl|Br|se|as|[BCNOPSFIbcnops*]|%\(\d+\)|%\d{2}|\d|->|<-|[()./\\=#:~$-]/g);
   for (const [token] of tokens) {
-    if (token === "(") branches.push(current);
-    else if (token === ")") current = branches.pop();
-    else if (token === ".") { current = undefined; symbol = ""; }
-    else if (/^[/\\=#:~$-]$/.test(token)) symbol = token;
+    read += token.length;
+    if (token === "(") { branches.push(current); kinds += token; }
+    else if (token === ")") { if (!branches.length) wellFormed = false; current = branches.pop(); kinds += token; }
+    else if (token === ".") { current = undefined; symbol = ""; kinds += token; }
+    else if (/^(?:[/\\=#:~$-]|->|<-)$/.test(token)) { symbol = token; kinds += "b"; }
     else if (/^(?:\d|%)/.test(token)) {
+      kinds += "r";
       if (current === undefined) continue;
       const ring = rings.get(token);
       if (ring) {
-        bonds.push({ a: ring.atom, b: current, symbol: symbol || ring.symbol });
+        if (symbol && ring.symbol && symbol !== ring.symbol) wellFormed = false;
+        bonds.push({ a: ring.atom, b: current, symbol: symbol || ring.symbol, ring: true });
+        neighborOrder[ring.atom]![ring.slot] = current;
+        neighborOrder[current]!.push(ring.atom);
         rings.delete(token);
-      } else rings.set(token, { atom: current, symbol });
+      } else rings.set(token, { atom: current, symbol, slot: neighborOrder[current]!.push(-1) - 1 });
       symbol = "";
     } else {
+      kinds += "a";
       const atom = atoms.push(token) - 1;
-      if (current !== undefined) bonds.push({ a: current, b: atom, symbol });
+      neighborOrder.push(current === undefined ? [] : [current]);
+      if (/^\[[^\]]*[^[\d]H/.test(token)) neighborOrder[atom]!.push(-1);
+      if (current !== undefined) {
+        bonds.push({ a: current, b: atom, symbol });
+        neighborOrder[current]!.push(atom);
+      }
       current = atom;
       symbol = "";
     }
   }
+  wellFormed &&= read === head.length && !branches.length && !rings.size && !misplacedSmilesTokens.test(kinds);
   let adjacency: string[][] | undefined;
   const neighbours = (atom: number) => {
     if (!adjacency) {
@@ -424,11 +444,11 @@ function smilesGraph(head: string) {
     }
     return adjacency[atom]!;
   };
-  return { atoms, bonds, neighbours };
+  return { atoms, bonds, neighbours, neighborOrder, wellFormed };
 }
 
 /** A SMILES atom token's element symbol, capitalised ("c" → "C", "[nH]" → "N", "[13CH3:1]" → "C"), or "*". */
-function smilesAtomSymbol(token: string): string {
+export function smilesAtomSymbol(token: string): string {
   const symbol = token.startsWith("[") ? /^\[\d*(\*|[A-Za-z][a-z]?)/.exec(token)?.[1] ?? token : token;
   return symbol === "*" ? symbol : symbol[0]!.toUpperCase() + symbol.slice(1);
 }

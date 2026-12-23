@@ -71,6 +71,47 @@ describe("the lock holds nothing else", () => {
   });
 });
 
+describe("a hydrogen bond in the molecule with the crossed double bond", () => {
+  /** The butene with a hydrogen bond between `from` and `to` (atom positions), mapped or not. */
+  const bonded = (mapped: boolean, from: number, to: number) => {
+    const document = structuredClone(open(mapped ? undefined : unmapped));
+    const { atoms, bonds } = moleculeOf(document);
+    bonds.push({ id: "h", fromAtomId: atoms[from]!.id, toAtomId: atoms[to]!.id, order: "hydrogen" });
+    return document;
+  };
+  const hydrogenBond = (document: ChemDraftDocument): NativeBondOrderTarget => {
+    const { id, bonds } = moleculeOf(document);
+    const { fromAtomId, toAtomId } = bonds.find(bond => bond.id === "h")!;
+    return { objectId: id, kind: "bond", bondId: "h", fromAtomId, toAtomId, distanceToPointer: 0 };
+  };
+  const orders = (document: ChemDraftDocument) => moleculeOf(document).bonds.map(bond => [bond.order, bond.stereo]);
+
+  it.each<NativeBondOrderValue>(["single", "double", "triple"])("leaves the crossed bond locked in a mapped molecule and free in an unmapped one: %s", order => {
+    const mapped = bonded(true, 0, 3), free = bonded(false, 0, 3);
+    expect(moleculeSourceHasAtomMaps(moleculeOf(mapped))).toBe(true);
+    expect(applyNativeMoleculeBondOrderValueTarget(mapped, crossed(mapped), order)).toBe(mapped);
+    expect(nativeBondOrderTargetRefusal(mapped, crossed(mapped), order)).toBe(refusal);
+    const without = open(unmapped);
+    expect(nativeBondOrderTargetRefusal(free, crossed(free), order)).toBe(nativeBondOrderTargetRefusal(without, crossed(without), order));
+    expect(orders(applyNativeMoleculeBondOrderValueTarget(free, crossed(free), order)))
+      .toEqual([...orders(applyNativeMoleculeBondOrderValueTarget(without, crossed(without), order)), ["hydrogen", undefined]]);
+  });
+
+  it("converts, or refuses between bonded atoms, with maps as without", () => {
+    for (const mapped of [true, false]) {
+      const apart = bonded(mapped, 0, 3), target = hydrogenBond(apart);
+      expect(mappedCrossedBondRefusal(moleculeOf(apart), "h")).toBeUndefined();
+      expect(nativeBondOrderTargetRefusal(apart, target, "single")).toBeUndefined();
+      for (const converted of [applyNativeMoleculeBondOrderValueTarget(apart, target, "single"), applyNativeMoleculeBondOrderTarget(apart, target)]) {
+        expect(orders(converted)).toEqual([...orders(apart).slice(0, -1), ["single", undefined]]);
+      }
+      const doubled = bonded(mapped, 0, 1);
+      expect(applyNativeMoleculeBondOrderValueTarget(doubled, hydrogenBond(doubled), "single")).toBe(doubled);
+      expect(nativeBondOrderTargetRefusal(doubled, hydrogenBond(doubled), "single")).toBe("Bond order not changed: those atoms are already bonded");
+    }
+  });
+});
+
 describe("changing E/Z in a molecule whose radical is in the stored MOL alone", () => {
   const changed = (edit: (lines: string[]) => string[]) => {
     const document = open(lines => edit(radical(unmapped(lines))));
