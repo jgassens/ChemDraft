@@ -233,3 +233,58 @@ describe.each(["CDXML", "CDX"] as const)("a hydrogen bond at a group, %s", forma
     expect(saved(withHydrogenBond(chain()), format)).toEqual({ order: ["9", "17"], warned: 0 });
   });
 });
+
+/** A closed NMe3 group on a chain. One that states an isotope is opened as the element it names; without an Element such a file is not opened at all. */
+const ammonium = (attributes: string) => `<CDXML><page id="1"><fragment id="2"><n id="3" p="40 60"/><b id="4" B="3" E="5"/>
+  <n id="5" p="60 60" NodeType="Nickname" ${attributes}><t id="6" p="56 63"><s font="3" size="10" face="96">NMe3</s></t>
+   <fragment id="7"><n id="8" p="60 60" Element="7" Charge="1"/><n id="9" p="80 60"/><n id="10" p="60 40"/><n id="11" p="60 80"/>
+    <b id="13" B="8" E="9"/><b id="14" B="8" E="10"/><b id="15" B="8" E="11"/><n id="12" p="40 60" NodeType="ExternalConnectionPoint"/><b id="16" B="12" E="8"/></fragment></n></fragment></page></CDXML>`;
+
+describe.each(["CDXML", "CDX"] as const)("a closed group typed over with the text tool, %s", format => {
+  const charge = 'Charge="1"', isotope = 'Element="7" Isotope="15" Charge="1"';
+  const groupAtom = (document: ChemDraftDocument) => moleculeOf(document).atoms.find(atom => atom.x === 80 && atom.y === 80)!;
+  const typed = (attributes: string, label: string) => {
+    const document = opened(ammonium(attributes));
+    const result = commitNativeAtomLabelTarget(document, target(document, groupAtom(document)), label, { literal: true });
+    return { ...result, document: normalizeCommittedDocument(result.document) };
+  };
+  const file = (document: ChemDraftDocument) => {
+    const options = { embedNativePayload: false };
+    const saved = format === "CDX" ? exportDocumentToCdx(document, options) : exportDocumentToCdxml(document, options);
+    const root = "bytes" in saved ? readCdx(saved.bytes) : cdxElementFromOrderedTree(parseCdxml(saved.contents));
+    const reopened = "bytes" in saved ? importCdx(saved.bytes) : openChemDraftPayload(saved.contents);
+    return { root, node: all(root, "n").find(node => node.attrs.p === "60 60")!, atom: groupAtom(reopened.document!) };
+  };
+
+  it.each([
+    ["a charge", charge, "Br", 1, "35"], ["a charge", charge, "O", 1, "8"], ["a charge", charge, "N", 1, "7"], ["a charge", charge, "Zn2+", 2, "30"],
+    ["an isotope", isotope, "Br", 1, "35"], ["an isotope", isotope, "O", 1, "8"], ["an isotope", isotope, "Cl-", -1, "17"]
+  ])("that states %s says only the new atom's charge and isotope: %s to %s", (_name, attributes, label, formalCharge, number) => {
+    const { document, refusal } = typed(attributes, label);
+    expect(refusal).toBeUndefined();
+    const live = groupAtom(document);
+    expect(live).toMatchObject({ element: label.replace(/[\d+-]+$/, ""), labelLiteral: true, formalCharge });
+    expect(live.isotope).toBeUndefined();
+    const { root, node, atom } = file(document);
+    expect([node.attrs.Element, node.attrs.Charge, node.attrs.Isotope]).toEqual([number, String(formalCharge), undefined]);
+    expect(all(root, "t").map(text => text.kids.map(run => run.text).join(""))).toEqual([live.element]);
+    expect(all(root, "fragment")).toHaveLength(1);
+    expect(atom).toMatchObject({ element: live.element, labelLiteral: true, formalCharge });
+    expect(atom.isotope).toBeUndefined();
+  });
+
+  it("keeps the isotope when the app refuses a label that cannot carry it", () => {
+    const { document, refusal } = typed(isotope, "Ph");
+    expect(refusal).toMatch(/cannot keep isotope 15/);
+    const { node } = file(document);
+    expect([node.attrs.Element, node.attrs.Charge, node.attrs.Isotope]).toEqual(["7", "1", "15"]);
+  });
+
+  it.each(["Ph", "CO"])("has no element number when %s is typed", label => {
+    const { document } = typed(charge, label);
+    const { root, node, atom } = file(document);
+    expect([node.attrs.Element, node.attrs.NodeType, node.attrs.Charge]).toEqual([undefined, "Nickname", "1"]);
+    expect(all(root, "fragment")).toHaveLength(1);
+    expect(atom).toMatchObject({ element: label, labelLiteral: true, formalCharge: 1 });
+  });
+});

@@ -746,6 +746,59 @@ describe.each(formats)("the hidden structure of a relabeled group, %s", format =
     expect(moleculeOf(reopened).atoms).toHaveLength(moleculeOf(openChemDraftPayload(source)).atoms.length);
   });
 
+  /** The atom a saved node is, by the file format's rule: a number names the atom, a label kind without one is an unknown group. */
+  const atomOf = ({ attrs }: CdxElement) => /^\d+$/.test(attrs.Element ?? "") ? Number(attrs.Element)
+    : ["Nickname", "Fragment", "GenericNickname"].includes(attrs.NodeType!) ? "unknown group" : attrs.Element ?? 6;
+  const groupNode = (root: CdxElement) => all(root, "n").find(node => node.attrs.p === "60 60")!;
+  const groupAtom = (opened: { document?: ChemDraftDocument }) => moleculeOf(opened).atoms.find(atom => atom.x === 80 && atom.y === 80)!;
+  const amide = chain(amideNode("4 10"));
+
+  it.each<[string, string, string, number, number]>([
+    ["NMe3+", "Br", ammonium, 35, 1], ["NMe3+", "O", ammonium, 8, 1], ["NMe3+", "N", ammonium, 7, 1], ["NMe3+", "C", ammonium, 6, 1],
+    ["SO2 in a chain", "S", sulfonyl, 16, 0], ["SO2 in a chain", "O", sulfonyl, 8, 0], ["CONH in a chain", "O", amide, 8, 0],
+    // Without a bond this symbol is the element, not propyl.
+    ["a free NMe4+", "Pr", ammonium.replace('<b id="4" B="3" E="5"/>', ""), 59, 1]
+  ])("goes when %s is typed over with %s, which is saved as that element", (_old, symbol, source, number, charge) => {
+    const { root, reopened, warnings } = relabel(source, symbol);
+    const node = groupNode(root), label = labelOf(node)!;
+    expect(atomOf(node)).toBe(number);
+    expect(textOf(label)).toBe(symbol);
+    expect(all(label, "s").map(run => run.attrs)).toMatchObject([{ font: "3", size: "10", face: "96" }]);
+    expect(Number(node.attrs.Charge ?? 0)).toBe(charge);
+    expect(node.attrs.Isotope).toBeUndefined();
+    expect(all(root, "fragment")).toHaveLength(1);
+    expect(reported(warnings)).toBe(1);
+    expect(groupAtom(reopened)).toMatchObject({ element: symbol, labelLiteral: true, formalCharge: charge });
+    expect(groupAtom(reopened).isotope).toBeUndefined();
+  });
+
+  it.each(["Ph", "CO", "NEt3", "Foo", "OH", "Ac", "Pr"])("goes without an element number when NMe3+ becomes %s, which is no element there", label => {
+    const { root, reopened } = relabel(ammonium, label);
+    const node = groupNode(root);
+    expect([atomOf(node), node.attrs.Element, node.attrs.NodeType, node.attrs.Charge]).toEqual(["unknown group", undefined, "Nickname", "1"]);
+    expect(textOf(labelOf(node)!)).toBe(label);
+    expect(groupAtom(reopened)).toMatchObject({ element: label, labelLiteral: true, formalCharge: 1 });
+  });
+
+  it.each<[string, Partial<MoleculeAtom>, number, string, string | undefined]>([
+    ["no charge", { element: "Br", formalCharge: 0 }, 35, "0", undefined],
+    ["a charge of its own", { element: "O", formalCharge: -1 }, 8, "-1", undefined],
+    ["an isotope", { element: "N", isotope: 15 }, 7, "1", "15"],
+    ["deuterium", { element: "D" }, 1, "1", "2"]
+  ])("is replaced by the element with the charge and isotope of the new atom: %s", (_name, atom, number, charge, isotope) => {
+    const { root, reopened } = save(open(ammonium, molecule => { Object.assign(molecule.atoms.find(item => item.labelLiteral)!, atom); }), format);
+    const node = groupNode(root);
+    expect([atomOf(node), node.attrs.Charge ?? "0", node.attrs.Isotope]).toEqual([number, charge, isotope]);
+    expect(groupAtom(reopened)).toMatchObject({ formalCharge: 1, ...atom });
+  });
+
+  it("leaves a group whose own label looks like an element an unknown group", () => {
+    // "F" may stand for phenylalanine; only a label the user changed names an atom.
+    const { root } = save(open(ammonium.replace("NMe3+", "F"), molecule => { molecule.atoms.find(item => item.labelLiteral)!.formalCharge = 0; }), format);
+    expect(all(root, "fragment")).toHaveLength(1);
+    expect([atomOf(groupNode(root)), textOf(labelOf(groupNode(root))!)]).toEqual(["unknown group", "F"]);
+  });
+
   it.each(["NMe3", "Me3N", "Me3N+", "NMe3\u207A"])("stays when NMe3+ is only spelled %s", label => {
     const { root, warnings } = relabel(ammonium, label);
     expect(texts(root)).toEqual([label]);

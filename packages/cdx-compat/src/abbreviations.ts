@@ -523,7 +523,13 @@ export function restoreCdxmlAbbreviations(
         }
         return result;
       };
-      if (!readsAsLive(copy.attrs)) {
+      // The generated node leaves carbon's number out.
+      const number = generated.attrs.Element ?? (nativeAtom.element === "C" ? "6" : "");
+      if (nativeAtom.element !== original.element && /^\d+$/.test(number)) {
+        // An element typed over the group. Without its number a reader sees an unknown group; the charge and isotope are the live atom's.
+        copy.attrs = { ...withGenerated(copy.attrs, ["NodeType", "GenericNickname", "Charge", "Isotope"]), Element: number,
+          ...(nativeAtom.labelLiteral ? { NodeType: "GenericNickname", GenericNickname: nativeAtom.element } : {}) };
+      } else if (!readsAsLive(copy.attrs)) {
         const generatedKind = withGenerated(copy.attrs, ["NodeType", "GenericNickname"]);
         if (readsAsLive(generatedKind)) copy.attrs = generatedKind;
         else {
