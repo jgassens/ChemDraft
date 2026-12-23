@@ -547,3 +547,157 @@ describe.each(["macos", "windows", "linux"] as const)("inline flyout owner toggl
     expect(menu().hidden).toBe(false);
   });
 });
+
+// A drag that began elsewhere (the corner of another toolbar, another button) can end over a button. That
+// button never saw the press, so the release, and the click it may bring, must not act.
+describe.each(["macos", "windows", "linux"] as const)("a release acts only on the button that saw its press (%s)", platform => {
+  let root: Root, host: HTMLDivElement;
+  const onInvoke = vi.fn();
+  const enabled = getToolsetItemGroups("core.main").map(group => group.map(item =>
+    item.primary.type === "command" && item.primary.command.id.startsWith("layout.distribute")
+      ? { ...item, primary: { ...item.primary, command: { ...item.primary.command, enabled: true, disabledReason: undefined } } }
+      : item));
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    host = document.createElement("div"); document.body.append(host); root = createRoot(host);
+    await act(async () => root.render(createElement(ToolPalette, {
+      groups: getToolsetCommandGroups("core.main"), itemGroups: enabled,
+      activeTool: "tool.select", orientation: "horizontal", mode: "floating", platform, onInvoke
+    })));
+  });
+  afterEach(async () => {
+    await act(async () => root.unmount()); host.remove();
+  });
+  const BUTTONS = ["tool.bond", "tool.lasso", "layout.distributeHorizontal"] as const;
+  const button = (commandId: string) => {
+    const found = host.querySelector<HTMLButtonElement>(`button.icon-button[data-command-id="${commandId}"]`)!;
+    expect(found, commandId).not.toBeNull();
+    expect(found.disabled || found.dataset.disabled === "true", commandId).toBe(false);
+    return found;
+  };
+  const send = (target: Element, type: "pointerdown" | "pointerup" | "pointercancel" | "click", init: { pointerId?: number; button?: number } = {}) =>
+    act(async () => {
+      const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: init.button ?? 0, detail: type === "click" ? 1 : 0 });
+      Object.defineProperty(event, "pointerId", { value: init.pointerId ?? 1 });
+      target.dispatchEvent(event);
+    });
+
+  it.each(BUTTONS)("%s ignores the release of a drag that began elsewhere, and the click after it", async commandId => {
+    const target = button(commandId);
+    await send(target, "pointerup");
+    await send(target, "click");
+    expect(onInvoke).not.toHaveBeenCalled();
+    // The button's own click then runs it, once.
+    await send(target, "pointerdown");
+    await send(target, "pointerup");
+    await send(target, "click");
+    expect(onInvoke).toHaveBeenCalledExactlyOnceWith(commandId);
+  });
+
+  it.each(BUTTONS)("%s ignores the release of another pointer or another mouse button", async commandId => {
+    const target = button(commandId);
+    await send(target, "pointerdown", { button: 2 });
+    await send(target, "pointerup", { button: 2 });
+    expect(onInvoke).not.toHaveBeenCalled();
+    await send(target, "pointerdown", { pointerId: 5 });
+    await send(target, "pointerup", { pointerId: 6 });
+    expect(onInvoke).not.toHaveBeenCalled();
+    await send(target, "pointerup", { pointerId: 5 });
+    expect(onInvoke).toHaveBeenCalledExactlyOnceWith(commandId);
+  });
+
+  it.each(BUTTONS)("%s forgets a press that was released elsewhere", async commandId => {
+    const target = button(commandId);
+    await send(target, "pointerdown");
+    await send(document.body, "pointerup"); // The user changed their mind and let go off the button.
+    await send(target, "pointerup"); // A later drag from elsewhere, with the same mouse.
+    await wait(TOOLBAR_FLYOUT_HOLD_MS + 50);
+    expect(onInvoke).not.toHaveBeenCalled();
+  });
+
+  /** The flyout or mode chooser of the button that opened one, if any. */
+  const openMenu = () => host.querySelector('.toolbar-command-flyout-menu:not([hidden]), .toolbar-distribute-menu');
+
+  it.each(BUTTONS)("%s goes on following its press while other pointers are released", async commandId => {
+    const target = button(commandId);
+    await send(target, "pointerdown", { pointerId: 5 });
+    await send(document.body, "pointerup", { pointerId: 6 });
+    await send(document.body, "pointercancel", { pointerId: 7 });
+    await send(document.body, "pointerup", { pointerId: 5 }); // Its own, off the button.
+    await send(target, "pointerup", { pointerId: 5 }); // A later drag from elsewhere.
+    expect(onInvoke).not.toHaveBeenCalled();
+  });
+
+  it.each(["tool.bond", "layout.distributeHorizontal"].flatMap(id => (["pointerup", "pointercancel"] as const).map(end => [id, end] as const)))(
+    "%s opens no flyout after a quick press that ends elsewhere (%s)", async (commandId, end) => {
+      const target = button(commandId);
+      await send(target, "pointerdown");
+      await send(document.body, end);
+      await wait(TOOLBAR_FLYOUT_HOLD_MS + 50);
+      expect(openMenu()).toBeNull();
+      expect(onInvoke).not.toHaveBeenCalled();
+      // A press that is held still opens it, and its release and click do nothing more.
+      await send(target, "pointerdown");
+      await wait(TOOLBAR_FLYOUT_HOLD_MS + 50);
+      await send(target, "pointerup");
+      await send(target, "click");
+      expect(openMenu()).not.toBeNull();
+      expect(onInvoke).not.toHaveBeenCalled();
+    });
+
+  it.each(["released", "canceled", "unmounted"])("a press leaves no listener on the window once it is %s", async ending => {
+    const added = vi.spyOn(window, "addEventListener"), removed = vi.spyOn(window, "removeEventListener");
+    const mine = () => added.mock.calls.filter(([type]) => type === "pointerup" || type === "pointercancel");
+    const left = () => mine().filter(([type, listener]) => !removed.mock.calls.some(call => call[0] === type && call[1] === listener));
+    try {
+      await send(button("layout.distributeHorizontal"), "pointerdown");
+      expect(left()).toHaveLength(2);
+      if (ending === "unmounted") await act(async () => root.render(null));
+      else await send(document.body, ending === "released" ? "pointerup" : "pointercancel");
+      expect(left()).toEqual([]);
+    } finally { added.mockRestore(); removed.mockRestore(); }
+  });
+
+  it.each(BUTTONS)("%s runs once for a click with no pointer events, also right after a foreign release or its own click", async commandId => {
+    const target = button(commandId);
+    await act(async () => target.click());
+    expect(onInvoke).toHaveBeenCalledExactlyOnceWith(commandId);
+    await send(target, "pointerup");
+    await act(async () => target.click());
+    expect(onInvoke).toHaveBeenCalledTimes(2);
+    await send(target, "pointerdown");
+    await send(target, "pointerup");
+    await send(target, "click");
+    expect(onInvoke).toHaveBeenCalledTimes(3);
+    await act(async () => target.click());
+    expect(onInvoke).toHaveBeenCalledTimes(4);
+  });
+
+  it.each(BUTTONS)("%s runs once for Space, also when the browser still clicks on its release", async commandId => {
+    const target = button(commandId);
+    await act(async () => {
+      target.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true }));
+      target.dispatchEvent(new KeyboardEvent("keyup", { key: " ", bubbles: true, cancelable: true }));
+      target.click();
+    });
+    expect(onInvoke).toHaveBeenCalledExactlyOnceWith(commandId);
+  });
+
+  it("a click runs nothing on a disabled Distribute button", async () => {
+    await act(async () => root.render(createElement(ToolPalette, {
+      groups: getToolsetCommandGroups("core.main"), itemGroups: getToolsetItemGroups("core.main"),
+      activeTool: "tool.select", orientation: "horizontal", mode: "floating", platform, onInvoke
+    })));
+    const target = host.querySelector<HTMLButtonElement>('.distribute-mode-button[data-command-id="layout.distributeHorizontal"]')!;
+    expect(target.dataset.disabled).toBe("true");
+    await act(async () => target.click());
+    expect(onInvoke).not.toHaveBeenCalled();
+  });
+
+  it.each(BUTTONS)("%s runs once from the keyboard", async commandId => {
+    await act(async () => {
+      button(commandId).dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    expect(onInvoke).toHaveBeenCalledExactlyOnceWith(commandId);
+  });
+});

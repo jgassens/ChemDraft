@@ -17,6 +17,7 @@ import {
   type CSSProperties,
   type InputHTMLAttributes,
   type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode
 } from "react";
@@ -1049,25 +1050,14 @@ function MoleculeInspectorNumericControl({
     committedValues.current.clear();
     setDraft(null);
   };
-  // Another document: the typed draft, an unreleased slider change and an unanswered commit all belong to the old
-  // one. Drop them, so nothing is applied and the box shows the new document's value.
+  // The typed draft, an unreleased slider change and an unanswered commit all belong to one document and one
+  // edit. Drop them together, so nothing is applied and the box shows the document's value.
   const documentDraft = useDocumentBoundDraft(() => {
     revert();
     sliderChanged.current = undefined;
     sliderPreviewedValues.current.clear();
     setSliderDraft(null);
   });
-  useEffect(() => {
-    const input = inputRef.current;
-    const cancel = () => {
-      setTypedDraft(false);
-      pendingCommit.current = undefined;
-      committedValues.current.clear();
-      setDraft(null);
-    };
-    input?.addEventListener(PALETTE_INPUT_FOCUS_CANCEL_EVENT, cancel);
-    return () => input?.removeEventListener(PALETTE_INPUT_FOCUS_CANCEL_EVENT, cancel);
-  }, []);
   const commit = (rawValue: string) => {
     if (dirty.current && documentDraft.isForOtherDocument()) {
       revert();
@@ -1237,18 +1227,33 @@ function useDocumentChange(onChange: () => void): void {
 }
 
 /**
+ * Runs `onCancel` when the palette throws its unconfirmed values away: Escape, a refused keyboard request, or the
+ * shortcut of a command that leaves the document tab. The event does not bubble, so listen while it is captured.
+ */
+function usePaletteValueCancel(onCancel: () => void): void {
+  const latest = useRef(onCancel);
+  latest.current = onCancel;
+  useEffect(() => {
+    const cancel = () => latest.current();
+    window.addEventListener(PALETTE_INPUT_FOCUS_CANCEL_EVENT, cancel, true);
+    return () => window.removeEventListener(PALETTE_INPUT_FOCUS_CANCEL_EVENT, cancel, true);
+  }, []);
+}
+
+/**
  * Binds a typed palette draft (a number, a color channel, a HEX value) to the document it was typed for, the rule
  * the color choosers follow: a value typed for one document is never applied to another
- * (palette-value-applies-to-other-tab). When the active document changes, `onDocumentChange` drops the draft so the
- * box shows the new document's value. `isForOtherDocument` also catches a blur or Return that lands before that
- * effect has run. A value already sent is checked once more by the main window (`ToolsetCommandPayload.documentKey`).
+ * (palette-value-applies-to-other-tab). When the active document changes, or the palette throws its unconfirmed
+ * values away, `onDrop` drops the draft so the box shows the document's value. `isForOtherDocument` also catches a
+ * blur or Return that lands before that effect has run. A value already sent is checked once more by the main window (`ToolsetCommandPayload.documentKey`).
  */
-function useDocumentBoundDraft(onDocumentChange: () => void): { begin: () => void; isForOtherDocument: () => boolean } {
+function useDocumentBoundDraft(onDrop: () => void): { begin: () => void; isForOtherDocument: () => boolean } {
   const { documentKey } = useToolbarWidgetState();
   const current = useRef(documentKey);
   current.current = documentKey;
   const draftDocument = useRef(documentKey);
-  useDocumentChange(onDocumentChange);
+  useDocumentChange(onDrop);
+  usePaletteValueCancel(onDrop);
   return {
     begin: () => { draftDocument.current = current.current; },
     isForOtherDocument: () => draftDocument.current !== current.current
@@ -1315,6 +1320,9 @@ function PaletteColorInput({ value, contextKey: explicitContextKey, onPreviewCol
     // A blur ends the system colour chooser's session with this input (WebKit, WebView2, WebKitGTK).
     if (inputRef.current && inputRef.current.ownerDocument.activeElement === inputRef.current) inputRef.current.blur();
   });
+  // The lease handler may blur before the popover sees Escape, including when
+  // the key targets body. Discard first so the blur fallback cannot commit.
+  usePaletteValueCancel(followModel);
   const preview = (color: string) => {
     retainUntilEcho(color);
     if (color === (pendingColor.current ?? settledColor.current)) return;
@@ -1336,15 +1344,8 @@ function PaletteColorInput({ value, contextKey: explicitContextKey, onPreviewCol
       paletteFocusDiagnostic(`chooser change value=${input.value} prop=${value} retainedOverride=${awaitingColorEcho.current !== undefined && awaitingColorEcho.current !== value}`);
       commit(input.value);
     };
-    // The lease handler may blur before the popover sees Escape, including when
-    // the key targets body. Discard first so the blur fallback cannot commit.
-    const discard = followModel;
     input.addEventListener("change", change);
-    input.addEventListener(PALETTE_INPUT_FOCUS_CANCEL_EVENT, discard);
-    return () => {
-      input.removeEventListener("change", change);
-      input.removeEventListener(PALETTE_INPUT_FOCUS_CANCEL_EVENT, discard);
-    };
+    return () => input.removeEventListener("change", change);
   });
   return <input {...props} ref={inputRef} type="color" value={localColor}
     onKeyDownCapture={(event) => {
@@ -1362,6 +1363,11 @@ function PaletteColorInput({ value, contextKey: explicitContextKey, onPreviewCol
     }}
     onBlur={(event) => { if (pendingColor.current !== undefined) commit(event.currentTarget.value); }}
   />;
+}
+
+/** The square in front of an inspector color input; gray when the selected objects differ. */
+function InspectorColorSwatch({ color, mixed }: { color: string; mixed: boolean | undefined }) {
+  return <span className="toolbar-color-trigger-swatch" style={{ "--picker-color": mixed ? "#8a949e" : color } as CSSProperties} />;
 }
 
 function MoleculeInspectorControls({ ringOnly = false }: { ringOnly?: boolean }) {
@@ -1401,6 +1407,7 @@ function MoleculeInspectorControls({ ringOnly = false }: { ringOnly?: boolean })
   const [systemFonts, setSystemFonts] = useState<SystemFontFamily[]>([]);
   const currentFontFamily = atomLabels?.values.fontFamily.value ?? undefined;
   const currentBackgroundColor = atomLabels?.values.backgroundColor.value ?? undefined;
+  const solidBackgroundColor = normalizeHexColor(currentBackgroundColor) ?? "#ffffff";
   // Remember the last concrete background color so switching Transparent -> Solid
   // restores it rather than snapping to the default.
   const lastSolidBackgroundRef = useRef("#ffffff");
@@ -1593,7 +1600,7 @@ function MoleculeInspectorControls({ ringOnly = false }: { ringOnly?: boolean })
       <label className="molecule-inspector-field molecule-inspector-color-field">
         <span>{label}</span>
         <span className="molecule-inspector-color-input">
-          <span className="toolbar-color-trigger-swatch" style={{ "--current-color": mixed ? "#8a949e" : color } as CSSProperties} />
+          <InspectorColorSwatch color={color} mixed={mixed} />
           <PaletteColorInput
             value={color}
             disabled={disabled}
@@ -1662,7 +1669,7 @@ function MoleculeInspectorControls({ ringOnly = false }: { ringOnly?: boolean })
             None
           </button>
           <label className="molecule-inspector-color-input" title="Custom ring fill color">
-            <span className="toolbar-color-trigger-swatch" style={{ "--current-color": currentColor } as CSSProperties} />
+            <InspectorColorSwatch color={currentColor} mixed={fillColorMixed} />
             <PaletteColorInput
               value={currentColor}
               disabled={!selected}
@@ -1709,7 +1716,7 @@ function MoleculeInspectorControls({ ringOnly = false }: { ringOnly?: boolean })
         {showEffectControls && visibleEffectKind ? (
           <div className="molecule-inspector-effect-controls" data-visible-effect-kind={visibleEffectKind}>
             <label className="molecule-inspector-color-input" title="Ring effect color">
-              <span className="toolbar-color-trigger-swatch" style={{ "--current-color": currentEffectColor } as CSSProperties} />
+              <InspectorColorSwatch color={currentEffectColor} mixed={visibleEffectModel?.color.mixed} />
               <PaletteColorInput
                 value={currentEffectColor}
                 disabled={!selected}
@@ -1999,14 +2006,9 @@ function MoleculeInspectorControls({ ringOnly = false }: { ringOnly?: boolean })
         </select>
         {atomLabels?.values.backgroundColor.value !== "transparent"
           ? <span className="molecule-inspector-color-input">
-              <span
-                className="toolbar-color-trigger-swatch"
-                style={{
-                  "--current-color": normalizeHexColor(atomLabels?.values.backgroundColor.value ?? "#ffffff") ?? "#ffffff"
-                } as CSSProperties}
-              />
+              <InspectorColorSwatch color={solidBackgroundColor} mixed={atomLabels?.values.backgroundColor.mixed} />
               <PaletteColorInput
-                value={normalizeHexColor(atomLabels?.values.backgroundColor.value ?? "#ffffff") ?? "#ffffff"}
+                value={solidBackgroundColor}
                 disabled={atomLabelsDisabled}
                 aria-label="Atom label background color"
                 data-palette-control="true"
@@ -2338,6 +2340,11 @@ function ArtToolbarStyleControls() {
     setColorOpen(false);
     setEffectColorOpen(false);
     setGradientStopColorOpen(false);
+  });
+  // A drag whose value was thrown away applies nothing when it is released.
+  usePaletteValueCancel(() => {
+    sliderDragRef.current = null;
+    gradientStopDragRef.current = null;
   });
   const [draftGradientStopColor, setDraftGradientStopColor] = useState("#111111");
   const selectedStyleObjectIdsKey = currentArtStyle?.selectedObjectIds.join("\u0000") ?? "";
@@ -4288,6 +4295,86 @@ export function toolbarHighlightedItemId(
     ?? items.find((item) => hasMenu(item) && presents(item))?.id;
 }
 
+/** A click follows its release at once; a later one is not part of it. */
+const RELEASE_CLICK_LIMIT_MS = 1000;
+
+/**
+ * The press of one toolbar button. The button acts only on a press it saw itself: the release of a drag that began
+ * elsewhere does nothing, and a press that is released or canceled anywhere is over, its long-press timer with it.
+ */
+function useToolbarButtonPress() {
+  const [press] = useState(() => {
+    // `spent`: the press closed or opened the flyout, so its release does nothing more.
+    let current: { pointerId: number; spent: boolean; stop: () => void } | undefined;
+    let holdTimer: ReturnType<typeof setTimeout> | undefined;
+    // The last release or key on the button, whose own click may still follow.
+    let handled: { at: number; own: boolean } | undefined;
+    // A flyout window is driven by keys this button never sees; Space there can still click this button once.
+    let flyoutKeyClick = false;
+    const cancelHold = () => clearTimeout(holdTimer);
+    const end = () => {
+      cancelHold();
+      current?.stop();
+      current = undefined;
+    };
+    return {
+      cancelHold,
+      end,
+      /** Follows a primary press until its own pointer is released or canceled, wherever that happens. */
+      begin(event: ReactPointerEvent<HTMLButtonElement>, spent: boolean, onHold?: () => void) {
+        end();
+        handled = undefined;
+        flyoutKeyClick = false;
+        const { currentTarget: button, pointerId } = event;
+        const ended = (release: PointerEvent) => {
+          if (release.pointerId !== pointerId) return;
+          // A release on the button itself goes on to the button's own handler, which ends the press.
+          if (release.type === "pointercancel" || !(release.target instanceof Node && button.contains(release.target))) end();
+        };
+        window.addEventListener("pointerup", ended, true);
+        window.addEventListener("pointercancel", ended, true);
+        current = {
+          pointerId, spent, stop: () => {
+            window.removeEventListener("pointerup", ended, true);
+            window.removeEventListener("pointercancel", ended, true);
+          }
+        };
+        if (onHold && !spent) holdTimer = setTimeout(onHold, TOOLBAR_FLYOUT_HOLD_MS);
+      },
+      /** The flyout opened, by a held press or by keyboard. */
+      spend(inOwnWindow: boolean) {
+        if (current) current.spent = true;
+        flyoutKeyClick = inOwnWindow;
+      },
+      /** A release over the button: whether it ends the button's own press and runs the command. */
+      release(event: ReactPointerEvent<HTMLButtonElement>): boolean {
+        const own = current?.pointerId === event.pointerId ? current : undefined;
+        handled = { at: event.timeStamp, own: own !== undefined };
+        if (!own) return false;
+        end();
+        event.currentTarget.releasePointerCapture?.(event.pointerId);
+        return event.button === 0 && !own.spent;
+      },
+      /** Enter or Space ran the command: the click the browser makes of that key does nothing more. */
+      handleKey(event: ReactKeyboardEvent) {
+        handled = { at: event.timeStamp, own: true };
+      },
+      /** Whether a click belongs to a release or key already dealt with. A click from a screen reader or a script
+       *  belongs to none (its `detail` is 0 even right after a foreign release) and runs the command. */
+      ownsClick(event: ReactMouseEvent): boolean {
+        const last = handled;
+        handled = undefined;
+        if (last && event.timeStamp - last.at <= RELEASE_CLICK_LIMIT_MS && (last.own || event.detail > 0)) return true;
+        const fromFlyoutKey = flyoutKeyClick && event.detail === 0;
+        if (fromFlyoutKey) flyoutKeyClick = false;
+        return fromFlyoutKey;
+      }
+    };
+  });
+  useEffect(() => press.end, [press]);
+  return press;
+}
+
 function ToolbarPaletteItem({
   item,
   activeTool,
@@ -4332,11 +4419,7 @@ function ToolbarPaletteItem({
   const [menuOpen, setMenuOpen] = useState(false);
   const shellRef = useRef<HTMLSpanElement | null>(null);
   useNativeFloatingTooltip(shellRef, Boolean(tooltipVisible) && !menuOpen);
-  const holdTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const holdOpenedRef = useRef(false);
-  const pointerInvokedRef = useRef(false);
-  // This press closed the button's own open flyout: its release and click do nothing more.
-  const closingPressRef = useRef(false);
+  const press = useToolbarButtonPress();
   const isFlyoutClosingPress = useContext(ToolbarFlyoutClosingPressContext);
   const submenu = item.submenu;
   const submenuCommands = submenu?.items ?? [];
@@ -4366,13 +4449,6 @@ function ToolbarPaletteItem({
     ? `toolbar-submenu-${item.id.replace(/[^A-Za-z0-9_-]/g, (char) => `_${char.charCodeAt(0)}_`)}`
     : undefined;
 
-  const clearHoldTimer = useCallback(() => {
-    if (holdTimerRef.current !== undefined) {
-      clearTimeout(holdTimerRef.current);
-      holdTimerRef.current = undefined;
-    }
-  }, []);
-
   const closeMenu = useCallback(() => {
     setMenuOpen(false);
   }, []);
@@ -4386,11 +4462,11 @@ function ToolbarPaletteItem({
     if (onRequestFlyout) {
       const rect = shellRef.current?.getBoundingClientRect();
       if (!rect || !submenu) {
-        // Nothing opened, so the release must still invoke the primary command. Marking the hold as
-        // opened before this bail made such a press dead: no menu AND no tool.
+        // Nothing opened, so the release must still invoke the primary command. Spending the press
+        // before this bail made such a press dead: no menu AND no tool.
         return;
       }
-      holdOpenedRef.current = true;
+      press.spend(true);
       onRequestFlyout({
         anchor: { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom },
         flyout: {
@@ -4413,9 +4489,9 @@ function ToolbarPaletteItem({
       });
       return;
     }
-    holdOpenedRef.current = true;
+    press.spend(false);
     setMenuOpen(true);
-  }, [activeTool, hasSubmenu, item.label, onRequestFlyout, onTooltipLeave, submenu]);
+  }, [activeTool, hasSubmenu, item.label, onRequestFlyout, onTooltipLeave, press, submenu]);
 
   // A press on the button whose flyout is open closes that flyout (a toggle), native or inline.
   // Returns whether it did. A native flyout was already closed by its window for this very press.
@@ -4443,10 +4519,6 @@ function ToolbarPaletteItem({
     setMenuOpen(false);
     onTooltipLeave?.();
   }, [item, onChoose, onTooltipLeave]);
-
-  useEffect(() => () => {
-    clearHoldTimer();
-  }, [clearHoldTimer]);
 
   useEffect(() => menuOpen ? registerInlinePopover(() => setMenuOpen(false)) : undefined, [menuOpen]);
 
@@ -4617,14 +4689,11 @@ function ToolbarPaletteItem({
         }
       }}
       onClickCapture={() => onTooltipLeave?.()}
-      onPointerCancel={() => {
-        clearHoldTimer();
-        onTooltipLeave?.();
-      }}
+      onPointerCancel={() => onTooltipLeave?.()}
       onPointerDownCapture={() => onTooltipLeave?.()}
       onPointerEnter={() => onTooltipEnter?.()}
       onPointerLeave={() => {
-        clearHoldTimer();
+        press.cancelHold();
         onTooltipLeave?.({ onlyMatchingPending: true });
       }}
     >
@@ -4660,61 +4729,26 @@ function ToolbarPaletteItem({
           if (event.button !== 0) {
             return;
           }
-          holdOpenedRef.current = false;
-          pointerInvokedRef.current = false;
-          clearHoldTimer();
           // Pressing the owner of the open flyout closes it. No hold is armed under that press, so a
           // release that arrives late cannot reopen what the press just closed.
-          closingPressRef.current = closeOwnFlyout(event.nativeEvent);
-          if (closingPressRef.current) {
-            onTooltipLeave?.();
-            return;
-          }
-          if (hasSubmenu) {
-            event.currentTarget.setPointerCapture?.(event.pointerId);
-            holdTimerRef.current = setTimeout(openMenu, TOOLBAR_FLYOUT_HOLD_MS);
-          }
+          const closing = closeOwnFlyout(event.nativeEvent);
+          press.begin(event, closing, hasSubmenu ? openMenu : undefined);
+          if (closing) onTooltipLeave?.();
+          else if (hasSubmenu) event.currentTarget.setPointerCapture?.(event.pointerId);
         }}
         onPointerUp={(event) => {
           event.stopPropagation();
-          clearHoldTimer();
-          event.currentTarget.releasePointerCapture?.(event.pointerId);
-          if (closingPressRef.current || holdOpenedRef.current || menuOpen) {
-            return;
-          }
-          if (!primaryDisabled) {
-            pointerInvokedRef.current = true;
-          }
-          invokePrimary();
+          if (press.release(event)) invokePrimary();
         }}
         onPointerCancel={(event) => {
           event.stopPropagation();
-          clearHoldTimer();
-          closingPressRef.current = false;
           event.currentTarget.releasePointerCapture?.(event.pointerId);
-        }}
-        onPointerLeave={(event) => {
-          // A closing press is not captured. Once it leaves the button its release and click land
-          // elsewhere, so nothing would consume the mark and it must not swallow a later click.
-          if (closingPressRef.current && !event.currentTarget.hasPointerCapture?.(event.pointerId)) {
-            closingPressRef.current = false;
-          }
         }}
         onMouseDown={(event) => event.stopPropagation()}
         onClick={(event) => {
           event.preventDefault();
           event.stopPropagation();
-          if (pointerInvokedRef.current) {
-            pointerInvokedRef.current = false;
-            return;
-          }
-          if (closingPressRef.current) {
-            closingPressRef.current = false;
-            return;
-          }
-          if (holdOpenedRef.current || menuOpen) {
-            return;
-          }
+          if (press.ownsClick(event) || menuOpen) return;
           invokePrimary();
         }}
         onKeyDown={(event) => {
@@ -4733,9 +4767,12 @@ function ToolbarPaletteItem({
             // Claim the invoke so the synthesized click (Space activates on keyup; preventDefault on
             // keydown doesn't reliably cancel it in WKWebView) is suppressed by onClick's guard
             // instead of firing the command a second time.
-            pointerInvokedRef.current = true;
+            press.handleKey(event);
             invokePrimary();
           }
+        }}
+        onKeyUp={(event) => {
+          if (event.key === " ") press.handleKey(event);
         }}
       >
         <ToolbarItemIcon item={item} command={primaryCommand} previewCommand={previewsCommand} />
@@ -5141,10 +5178,7 @@ function DistributeCommandIconButton({
   const [menuOpen, setMenuOpen] = useState(false);
   const shellRef = useRef<HTMLSpanElement | null>(null);
   useNativeFloatingTooltip(shellRef, Boolean(tooltipVisible) && !menuOpen);
-  const holdTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const holdOpenedRef = useRef(false);
-  // This press closed the button's own open mode chooser: its release invokes nothing.
-  const closingPressRef = useRef(false);
+  const press = useToolbarButtonPress();
   const isFlyoutClosingPress = useContext(ToolbarFlyoutClosingPressContext);
   const flyoutId = `distribute.${command.id}`;
   const activeState = active && !disabled;
@@ -5157,13 +5191,6 @@ function DistributeCommandIconButton({
   // would produce a broken <img>. Fall through to the named Icon when the asset can't resolve.
   const distributeAssetSrc = command.assetName ? toolbarAsset(command.assetName) : undefined;
 
-  const clearHoldTimer = useCallback(() => {
-    if (holdTimerRef.current !== undefined) {
-      clearTimeout(holdTimerRef.current);
-      holdTimerRef.current = undefined;
-    }
-  }, []);
-
   const openMenu = useCallback(() => {
     onTooltipLeave?.();
     // Native palettes open the mode chooser in its own floating window (overflows the palette).
@@ -5173,7 +5200,7 @@ function DistributeCommandIconButton({
         // Nothing opened — leave the release free to invoke, or the press does nothing at all.
         return;
       }
-      holdOpenedRef.current = true;
+      press.spend(true);
       onRequestFlyout({
         anchor: { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom },
         flyout: {
@@ -5198,9 +5225,9 @@ function DistributeCommandIconButton({
       });
       return;
     }
-    holdOpenedRef.current = true;
+    press.spend(false);
     setMenuOpen(true);
-  }, [onRequestFlyout, onTooltipLeave, flyoutId, command.title, distributeMode]);
+  }, [onRequestFlyout, onTooltipLeave, flyoutId, command.title, distributeMode, press]);
 
   // A press on this button while its mode chooser is open closes the chooser (a toggle). A native
   // chooser was already closed by its window for this very press.
@@ -5216,10 +5243,6 @@ function DistributeCommandIconButton({
     setMenuOpen(false);
     onTooltipLeave?.();
   }, [onInvoke, onTooltipLeave]);
-
-  useEffect(() => () => {
-    clearHoldTimer();
-  }, [clearHoldTimer]);
 
   useEffect(() => menuOpen ? registerInlinePopover(() => setMenuOpen(false)) : undefined, [menuOpen]);
 
@@ -5289,48 +5312,25 @@ function DistributeCommandIconButton({
           if (event.button !== 0) {
             return;
           }
-          holdOpenedRef.current = false;
-          clearHoldTimer();
-          closingPressRef.current = closeOwnFlyout(event.nativeEvent);
-          if (closingPressRef.current) {
-            onTooltipLeave?.();
-            return;
-          }
-          event.currentTarget.setPointerCapture?.(event.pointerId);
-          holdTimerRef.current = setTimeout(openMenu, TOOLBAR_FLYOUT_HOLD_MS);
+          const closing = closeOwnFlyout(event.nativeEvent);
+          press.begin(event, closing, openMenu);
+          if (closing) onTooltipLeave?.();
+          else event.currentTarget.setPointerCapture?.(event.pointerId);
         }}
         onPointerUp={(event) => {
           event.stopPropagation();
-          clearHoldTimer();
-          event.currentTarget.releasePointerCapture?.(event.pointerId);
-          // The release ends a closing press: this button's click invokes nothing, so nothing later
-          // would consume the mark.
-          if (closingPressRef.current) {
-            closingPressRef.current = false;
-            return;
-          }
-          if (disabled || holdOpenedRef.current || menuOpen) {
-            return;
-          }
-          onInvoke(command.id);
+          if (press.release(event) && !disabled) onInvoke(command.id);
         }}
         onPointerCancel={(event) => {
           event.stopPropagation();
-          clearHoldTimer();
-          closingPressRef.current = false;
           event.currentTarget.releasePointerCapture?.(event.pointerId);
-        }}
-        onPointerLeave={(event) => {
-          // A closing press is not captured. Once it leaves the button its release and click land
-          // elsewhere, so nothing would consume the mark and it must not swallow a later click.
-          if (closingPressRef.current && !event.currentTarget.hasPointerCapture?.(event.pointerId)) {
-            closingPressRef.current = false;
-          }
         }}
         onMouseDown={(event) => event.stopPropagation()}
         onClick={(event) => {
           event.preventDefault();
           event.stopPropagation();
+          if (press.ownsClick(event) || disabled || menuOpen) return;
+          onInvoke(command.id);
         }}
         onKeyDown={(event) => {
           if (event.key === "ArrowDown") {
@@ -5340,6 +5340,7 @@ function DistributeCommandIconButton({
           }
           if (event.key === "Enter" || event.key === " ") {
             event.preventDefault();
+            press.handleKey(event);
             onTooltipLeave?.();
             // Match the pointer path (onPointerUp): a disabled distribute command must not invoke.
             // The menu (ArrowDown / hold) stays reachable so the mode can still be changed.
@@ -5347,6 +5348,9 @@ function DistributeCommandIconButton({
               onInvoke(command.id);
             }
           }
+        }}
+        onKeyUp={(event) => {
+          if (event.key === " ") press.handleKey(event);
         }}
       >
         {distributeAssetSrc ? (
