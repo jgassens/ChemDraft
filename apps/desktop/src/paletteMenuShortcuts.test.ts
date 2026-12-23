@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
-import { NATIVE_MENU_COMMAND_IDS, paletteLeavesChordToNativeMenu } from "./paletteMenuShortcuts";
+import { isDocumentTabChangeCommand, NATIVE_MENU_COMMAND_IDS, paletteLeavesChordToNativeMenu } from "./paletteMenuShortcuts";
 
 const readNative = (path: string) => readFileSync(fileURLToPath(new URL(`../src-tauri/${path}`, import.meta.url)), "utf8");
 
@@ -32,6 +32,16 @@ it("forwards the View menu's zoom keys from a palette itself, on macOS too", () 
   }
   expect(paletteLeavesChordToNativeMenu("view.toggleRulers", "macos")).toBe(true);
   expect(paletteLeavesChordToNativeMenu("view.toggleRulers", "windows")).toBe(false);
+});
+
+it("counts every command that leaves the document tab in front as a tab change, and no other", () => {
+  for (const command of ["document.nextTab", "document.previousTab", "document.closeTab", "document.closeTab.other",
+    "document.activateTab.other", "document.new", "document.open"]) {
+    expect(isDocumentTabChangeCommand(command), command).toBe(true);
+  }
+  for (const command of ["document.save", "document.saveAs", "export.open", "view.zoomIn", "edit.undo"]) {
+    expect(isDocumentTabChangeCommand(command), command).toBe(false);
+  }
 });
 
 it("makes a released palette non-focusable even when the foreground hand-back fails", () => {

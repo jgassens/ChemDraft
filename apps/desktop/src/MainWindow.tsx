@@ -547,7 +547,8 @@ import {
 } from "./clipboard";
 import {
   CHEMDRAFT_SELECTION_CLIPBOARD_TYPE,
-  aimNativeSingleBondPlacement,
+  nativeBondPageEdgeRefusal,
+  nativeSingleBondPlacementDrag,
   applyClipboardPastePayload,
   applyImportedPageFitRecommendation,
   applyNativeArtBooleanOperationToSelection,
@@ -777,7 +778,6 @@ import {
   spinOverlayCarriedMarkPlacements,
   type CarriedElectronMarkPlacement,
   uncarriedMarksRefusal,
-  findForeignNativeMoleculeBondTarget,
   openNativeDocument,
   openedDocumentRenumberedObjectIds,
   openedDocumentWarnings,
@@ -18987,7 +18987,7 @@ export function MainWindow({
     setStatus(
       nextDocument === sourceDocument
         ? sproutRefusal === "sprout-page-edge"
-          ? "Freeform bond not placed: the page edge leaves no room in that direction"
+          ? `Freeform bond not placed: ${nativeBondPageEdgeRefusal}`
           : refusal ? `Freeform bond not placed: ${refusal}` : "Freeform bond not placed"
         : connectedExistingAtoms
           ? `Connected carbon atoms; molecule has ${atomCount} atoms`
@@ -19219,21 +19219,10 @@ export function MainWindow({
     }
 
     const page = sourceDocument.pages[0];
-    // Hovering another molecule's atom snaps the rubber band onto it — the drop will merge
-    // the two objects and bond across them, so the preview should already point there.
-    const foreignTarget = findForeignNativeMoleculeBondTarget(page, molecule.id, point);
-    const preview = previewNativeMoleculeFreeformBondGrowth(
-      molecule,
-      drag.atomId,
-      foreignTarget?.atomPoint ?? point,
-      page.width,
-      page.height,
-      {
-        forceCustomLength: drag.freeformUnlocked || foreignTarget !== undefined,
-        placementAltKey: foreignTarget ? undefined : drag.altKey
-      }
-    );
-    drag.connectsForeignAtom = foreignTarget !== undefined;
+    // Where the drag ends, decided once: the release plans from the same inputs. An end on another
+    // molecule's atom merges the two objects and bonds across them, so the rubber band points there.
+    const preview = previewNativeMoleculeFreeformBondGrowth(molecule, drag.atomId, point, page.width, page.height,
+      { forceCustomLength: drag.freeformUnlocked, placementAltKey: drag.altKey }, page.objects);
     // The bond the release edits, resolved here once: the release plans again only if the document changed.
     drag.existingBond = preview?.existingBond;
     if (preview?.customLength) drag.freeformUnlocked = true;
@@ -19252,7 +19241,7 @@ export function MainWindow({
     let marks: FreeformBondMarksPreview | undefined;
     if (bond && !bond.existingBond && page.objects.some(object => object.type === "electron-mark")) {
       const release = nativeFreeformSingleBondToolAtPoint(selectDocumentObject(sourceDocument, drag.objectId), drag.objectId, drag.atomId,
-        point, { forceCustomLength: drag.freeformUnlocked || drag.connectsForeignAtom, bondStyle: drag.bondStyle,
+        point, { forceCustomLength: drag.freeformUnlocked, bondStyle: drag.bondStyle,
           bondOrder: drag.bondOrder, bondStereo: drag.bondStereo, placementAltKey: drag.altKey }).document;
       const planned = committedMarksOfEdit(sourceDocument, release, structureEditChemistry("draw this bond"));
       if (planned.pages[0] !== page && planned.pages[0]?.id === page.id) marks = { bond, source: sourceDocument, page: planned.pages[0] };
@@ -19289,7 +19278,7 @@ export function MainWindow({
       applyBondToolToBondTarget(drag.existingBond, drag, drag.atomId);
     } else if (drag.dragging) {
       applyFreeformBondDocumentAtPoint(selectedDocument, drag.objectId, drag.atomId, drag.latestPoint,
-        drag.freeformUnlocked || drag.connectsForeignAtom, drag.bondStyle, drag.altKey, drag.bondOrder, drag.bondStereo);
+        drag.freeformUnlocked, drag.bondStyle, drag.altKey, drag.bondOrder, drag.bondStereo);
     } else {
       applySingleBondDocumentAtPoint(selectedDocument, point, drag.bondStyle, drag.bondOrder, drag.bondStereo);
     }
@@ -19347,7 +19336,11 @@ export function MainWindow({
       return applyNativeArtLineToolAtPoint(drag.startDocument, drag.startPoint, point, drag.artLineCommandId);
     }
     if (drag.kind === "single-bond") {
-      return aimNativeSingleBondPlacement(drag.placementDocument, drag.objectId, drag.startPoint, point, drag.altKey);
+      drag.bondPlacement = nativeSingleBondPlacementDrag(drag.placementDocument, drag.objectId, drag.startPoint, point, drag.altKey, {
+        startDocument: drag.startDocument, previous: drag.bondPlacement,
+        bondStyle: drag.bondStyle, bondOrder: drag.bondOrder, bondStereo: drag.bondStereo
+      });
+      return drag.bondPlacement.document;
     }
     if (drag.kind === "chain") {
       // Chains regenerate from the start document each move: the drag vector sets axis and
@@ -19465,6 +19458,7 @@ export function MainWindow({
     if (drag.kind === "lone-pair") drag.altKey = event.altKey;
     const changed = commitNativePlacementDrag(drag, point);
     const label = nativePlacementStatusLabel(drag);
+    const bond = drag.bondPlacement;
     const draggedVerb = drag.kind === "arrow" || drag.kind === "art-line"
       ? "Inserted angled"
       : drag.kind === "chain" || drag.kind === "bracket"
@@ -19488,8 +19482,10 @@ export function MainWindow({
       ? changed ? "Placed lone pair on hovered atom" : drag.dragging
         ? "Cannot place the lone pair there: it would fall outside the page. Drag toward the page."
         : "Cannot place a lone pair on this atom: there is no room inside the page."
+      : bond?.refusal ? `Freeform bond not placed: ${bond.refusal}`
       : changed
-      ? drag.dragging ? `${draggedVerb} ${label}` : `Inserted ${label}`
+      ? bond?.target ? `Placed freeform carbon bond; molecule has ${getSelectedMolecule(bond.document)?.atoms.length} atoms`
+        : drag.dragging ? `${draggedVerb} ${label}` : `Inserted ${label}`
       : drag.chainRefusal ?? `${capitalizeLabel(label)} not placed`);
     clearNativePlacementDrag(event);
     if (drag.kind === "lone-pair" && changed) rederiveNativeCanvasHoverRef.current(documentRef.current);
@@ -23433,7 +23429,6 @@ export function MainWindow({
         startPoint: point,
         latestPoint: point,
         dragging: false,
-        connectsForeignAtom: false,
         freeformUnlocked: false,
         altKey: event.altKey
       };

@@ -1359,8 +1359,8 @@ describe("label-edit / label-clear", () => {
 
 // ---------------------------------------------------------------------------------------------
 // The merge, and ledger entry merge-onto-rotated-molecule-hits-wrong-atom (stage to be assigned):
-// findForeignNativeMoleculeBondTarget passes the page point of the drop to findNativeMoleculeAtomHit,
-// which compares it with the stored atom coordinates of a turned molecule (documentWorkflow.ts). At
+// planFreeformBondExtension gets the page point of the drop and otherMoleculeAtomsWithinReach's stored
+// atom coordinates, which for a turned molecule are not the drawn ones (documentWorkflow.ts). At
 // 90° the drawn q0 is outside the hit radius of every stored atom of Q, so Q survives and the bond
 // grows a new carbon; at 180° the drawn q0 is where q1 is stored, so p1 joins q1. Where that defect
 // alone keeps a check from holding, a "defect, pinned" test pins today's outcome and an expected
