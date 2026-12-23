@@ -1,6 +1,6 @@
 import { graphicObjectIntersectsPolygon, graphicObjectIntersectsRect } from "@chemdraft/art-engine";
 import {
-  type ChemDraftDocument, type DocumentObject, type DocumentPatch, type MoleculeAtom, type MoleculeObject, applyPatches
+  type ChemDraftDocument, type DocumentObject, type DocumentPatch, type MoleculeAtom, type MoleculeObject, applyPatches, chemicalBonds
 } from "@chemdraft/chem-core";
 import { planNativeArtVisual } from "@chemdraft/layout-engine";
 import {
@@ -145,7 +145,8 @@ export function eraserSweepMoleculePart(
   const hitBonds = new Set(hitBondIds);
   const formerDegree = new Map<string, number>();
   const survivingDegree = new Map<string, number>();
-  for (const bond of molecule.bonds) {
+  // An atom held only by hydrogen bonds is a molecule of its own: it is never cut loose.
+  for (const bond of chemicalBonds(molecule.bonds)) {
     const survives = !hitBonds.has(bond.id) && !hitAtoms.has(bond.fromAtomId) && !hitAtoms.has(bond.toAtomId);
     for (const atomId of [bond.fromAtomId, bond.toAtomId]) {
       formerDegree.set(atomId, (formerDegree.get(atomId) ?? 0) + 1);

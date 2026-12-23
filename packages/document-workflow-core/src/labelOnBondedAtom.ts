@@ -1,4 +1,4 @@
-import { bridgeBondIndices, isDativeBond, type MoleculeAtom, type MoleculeObject } from "@chemdraft/chem-core";
+import { bridgeBondIndices, chemicalMolecule, isDativeBond, type MoleculeAtom, type MoleculeObject } from "@chemdraft/chem-core";
 import {
   nativeAtomBondOrderUsage, nativeAtomChargeSupportsValence, nativeAtomLabelFreeValence,
   nativeAtomLabelContextInMolecule, nativeAtomLabelHeadElement, nativeAtomLabelReading,
@@ -22,8 +22,9 @@ export interface LabelOnBondedAtomDecision {
 
 /** Decide using the atom and molecule BEFORE typing, never an intermediate draft atom. */
 export function labelOnBondedAtom(
-  label: string, atom: MoleculeAtom, molecule: MoleculeObject, replaceElement = false
+  label: string, atom: MoleculeAtom, drawn: MoleculeObject, replaceElement = false
 ): LabelOnBondedAtomDecision {
+  const molecule = chemicalMolecule(drawn);
   const bondCount = molecule.bonds.filter(b => b.fromAtomId === atom.id || b.toAtomId === atom.id).length;
   const external = nativeAtomExternalValence(molecule, atom);
   // The typed reading: the label as written, bond on its left. A substituent keeps it whichever
@@ -71,7 +72,8 @@ export function labelOnBondedAtom(
     : { ...base, kind: "relabel", reason: "source-valence" };
 }
 
-function isCovalentRingVertex({ bonds }: MoleculeObject, atomId: string): boolean {
+function isCovalentRingVertex(molecule: MoleculeObject, atomId: string): boolean {
+  const { bonds } = chemicalMolecule(molecule);
   const otherEnd = (index: number, id: string) =>
     bonds[index]!.fromAtomId === id ? bonds[index]!.toAtomId : bonds[index]!.fromAtomId;
   const bridges = bridgeBondIndices(bonds, otherEnd, bond => !isDativeBond(bond));

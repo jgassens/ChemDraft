@@ -1,20 +1,28 @@
 /**
  * The lone-hydrogen (H•) cache migration: re-deriving the cached chemistry a document saved before
- * today's reading of a lone H atom still holds. One implementation for every entry point (AGENTS.md
- * §5): the desktop runs it when an opened or restored document is committed, plugin inserts and
- * pastes run it on the molecules they bring in, and the headless CLI and MCP run it on each document
- * they load (`loadAgentDocument`), so a saved file reads the same everywhere.
+ * today's reading of a lone H atom still holds, and likewise the text and record an earlier release
+ * wrote with a hydrogen bond read as a real bond (`withSoundStoredChemistry`). One implementation
+ * for every entry point (AGENTS.md §5): the desktop runs it when an opened or restored document is
+ * committed, plugin inserts and pastes run it on the molecules they bring in, and the headless CLI
+ * and MCP run it on each document they load (`loadAgentDocument`), so a saved file reads the same
+ * everywhere.
  */
+import { isAssignedStereochemistryLabel } from "@chemdraft/analysis-core";
 import {
   adoptDerivedDocument,
   atomImpliedRadicalCount,
   atomicNumberForElementSymbol,
   atomStatedHydrogenCount,
+  bondToFileForm,
+  chemicalBonds,
+  chemicalMolecule,
   clearChangedAtomHydrogenHints,
   ignoredHydrogenCountAtomKind,
   isDativeBond,
+  isHydrogenBond,
   moleculeToMolfileV2000,
   moleculeToMolfileV3000,
+  storedSourceWithoutHydrogenBonds,
   warningsBesideDashedSecondLine,
   withBracketChemistryWarnings,
   type ChemDraftDocument,
@@ -29,13 +37,17 @@ import {
   atomDerivedHydrogenCount, hydrogenCountElement, nativeAtomLabelReading, nativeBondOrderResolution,
   nativeSingleHeavyElementLabelValence, nativeTypedChargedLabel
 } from "@chemdraft/layout-engine";
+import { moleculeSourceHasAtomMaps, smilesStereoElementCounts } from "./atomMaps";
 import {
   expandNativeMoleculeLabelGroups, nativeAtomValidationState, nativeSingleBondGraphMetadata, withNativeLabelBondSides
 } from "./atoms";
+import { chemicalIdentitySource } from "./chemicalIdentity";
 import { normalizeNativeMoleculeGeometry } from "./molecule";
+import { moleculeSmilesStereo } from "./moleculeSmiles";
 import { tryNativeSingleBondGraphSmiles } from "./smiles";
+import { compareStoredSource } from "./storedSourceMatch";
 
-/** The open report's code for a molecule whose lone-H (H•) cache the refresh declined to change. */
+/** The open report's code for a molecule whose lone-H (H•) cache was kept, or whose stored text was rewritten at a loss. */
 export const IMPLIED_RADICAL_CACHE_NOT_REFRESHED_CODE = "document.lone_hydrogen_cache_not_refreshed";
 
 /**
@@ -146,13 +158,14 @@ function labelReadsAsAtoms(label: string): boolean {
  * `kept`: no isotope can matter to it, D and T counting as H and no branch ranked. An R or S is kept on a
  * carbon with four different elements around it, hydrogens not drawn included; an E or Z where each end of the
  * drawn double bond has two (one may be the lone pair of a neutral N with three bonds drawn). Nothing else is.
+ * A hydrogen bond is no bond here, a dative bond is a neighbor.
  *
  * An import writes "<atomId>:R". An analysis writes "atom 1 (R)" and "bond 1-2 (E)" with its engine's atom
  * numbers, which are the drawn ones up to the first plain H the engine leaves out; past that they name no
  * atom here.
  */
 function isotopeFreeStereo(molecule: MoleculeObject): (label: string) => { kept: boolean; name: string } {
-  const { molecule: { atoms, bonds }, placeholderAtoms } = expandNativeMoleculeLabelGroups(molecule);
+  const { molecule: { atoms, bonds }, placeholderAtoms } = expandNativeMoleculeLabelGroups(chemicalMolecule(molecule));
   const resolution = nativeBondOrderResolution(atoms, bonds);
   const atomById = new Map(atoms.map((atom) => [atom.id, atom]));
   const firstPlainHydrogen = molecule.atoms.findIndex((atom) => atom.element === "H" && atom.isotope === undefined);
@@ -241,8 +254,8 @@ export function withImpliedRadicalChemistryRederived(
     document,
     (pageId) => only ? (objectId) => only(pageId, objectId) : () => true,
     options.occasion ?? "on open",
-    (_pageId, objectId, text) => {
-      const line = impliedRadicalCacheDeclinedLine(objectId, text);
+    (_pageId, objectId, text, rewritten) => {
+      const line = impliedRadicalCacheDeclinedLine(objectId, text, rewritten);
       if (named.has(line)) return;
       named.add(line);
       warningsOut?.push(line);
@@ -274,12 +287,14 @@ export interface ImpliedRadicalRefreshTarget {
   objectId: string;
 }
 
-/** A molecule whose lone-H cache the refresh kept as stored, and what the user is told about it. */
+/** A molecule whose lone-H cache the refresh kept as stored, or whose stored text it rewrote at a loss, and what the user is told. */
 export interface ImpliedRadicalCacheDecline {
   pageId: string;
   objectId: string;
-  /** `impliedRadicalCacheNotRefreshedText`: what was not refreshed and why. */
+  /** `impliedRadicalCacheNotRefreshedText` (what was not refreshed and why), or `withSoundStoredChemistry`'s loss. */
   text: string;
+  /** Set where `text` is that loss: the stored chemistry was replaced, not kept. */
+  rewritten?: true;
 }
 
 /**
@@ -316,7 +331,7 @@ export function rederiveImpliedRadicalChemistryOf(
       return ids ? (objectId) => ids.has(objectId) : undefined;
     },
     options.occasion ?? "on plugin insert",
-    (pageId, objectId, text) => { declined.push({ pageId, objectId, text }); },
+    (pageId, objectId, text, rewritten) => { declined.push({ pageId, objectId, text, ...(rewritten ? { rewritten } : {}) }); },
     options.storedCtabVerified === true
   );
   return { document: refreshed, declined };
@@ -324,14 +339,15 @@ export function rederiveImpliedRadicalChemistryOf(
 
 /**
  * The refresh itself. `select(pageId)` names which objects of that page to consider (undefined: skip
- * the page unvisited); `onDeclined` hears each molecule kept as stored, after its console warning.
+ * the page unvisited); `onDeclined` hears each molecule kept as stored, or `rewritten` at a loss, after its
+ * console warning.
  * `storedCtabVerified` as in `rederiveImpliedRadicalChemistryOf`.
  */
 function rederiveImpliedRadicalCaches(
   document: ChemDraftDocument,
   select: (pageId: string) => ((objectId: string) => boolean) | undefined,
   occasion: string,
-  onDeclined: (pageId: string, objectId: string, text: string) => void,
+  onDeclined: (pageId: string, objectId: string, text: string, rewritten: boolean) => void,
   storedCtabVerified = false
 ): ChemDraftDocument {
   let changed = false;
@@ -343,24 +359,25 @@ function rederiveImpliedRadicalCaches(
     const context: LoneHydrogenPageContext = { document, page };
     const objects = page.objects.map((object) => {
       if (object.type !== "molecule" || !selected(object.id)) return object;
-      try {
-        const refresh = impliedRadicalCacheRefresh(object, context, storedCtabVerified);
-        if (refresh.kind === "unchanged") return object;
-        if (refresh.kind === "declined") {
+      let refreshed: MoleculeObject = object;
+      for (const refresh of storedCacheRefreshes(object, context, storedCtabVerified)) {
+        if (refresh.kind === "failed") {
+          console.error(`Could not re-derive the cached chemistry of molecule ${object.id} ${occasion}; keeping it as stored`, refresh.error);
+        } else if (refresh.kind === "declined") {
           // Kept exactly as stored, and said so: never a partly refreshed, contradictory cache.
-          const text = impliedRadicalCacheNotRefreshedText();
-          console.warn(`Kept the stored chemistry of molecule ${object.id} ${occasion}: ${text}`);
-          onDeclined(page.id, object.id, text);
-          return object;
+          console.warn(`Kept the stored chemistry of molecule ${object.id} ${occasion}: ${refresh.text}`);
+          onDeclined(page.id, object.id, refresh.text, false);
+        } else if (refresh.kind === "refreshed") {
+          // Only the cached chemistry is replaced: atoms, bonds and geometry stay as stored.
+          refreshed = { ...object, ...refresh.cache };
+          pageChanged = true;
+          if (refresh.lost !== undefined) {
+            console.warn(`Rewrote the stored chemistry of molecule ${object.id} ${occasion}: ${refresh.lost}`);
+            onDeclined(page.id, object.id, refresh.lost, true);
+          }
         }
-        // Only the cached chemistry is replaced: atoms, bonds and geometry stay as stored.
-        const refreshed = { ...object, ...refresh.cache };
-        pageChanged = true;
-        return refreshed;
-      } catch (error) {
-        console.error(`Could not re-derive the cached chemistry of molecule ${object.id} ${occasion}; keeping it as stored`, error);
-        return object;
       }
+      return refreshed;
     });
     if (!pageChanged) return page;
     changed = true;
@@ -384,10 +401,11 @@ export function impliedRadicalCacheNotRefreshedText(): string {
 /**
  * The line a paste's status shows for a molecule whose lone-H cache was kept as stored: the molecule
  * named, then the open report's text (`impliedRadicalCacheNotRefreshedText`). A plugin write names
- * its kept molecules in the same words (`applyPluginDocumentPatch`).
+ * its molecules in the same words (`applyPluginDocumentPatch`). One whose stored text was `rewritten` at a
+ * loss was not kept: there `text` says what became of it.
  */
-export function impliedRadicalCacheDeclinedLine(objectId: string, text = impliedRadicalCacheNotRefreshedText()): string {
-  return `Kept the stored chemistry of molecule "${objectId}": ${text}`;
+export function impliedRadicalCacheDeclinedLine(objectId: string, text = impliedRadicalCacheNotRefreshedText(), rewritten = false): string {
+  return `${rewritten ? "Molecule" : "Kept the stored chemistry of molecule"} "${objectId}": ${text}`;
 }
 
 /** The cached fields the lone-H refresh compares with an earlier reading and writes. */
@@ -410,8 +428,131 @@ const BRACKET_MULTIPLIER_NOTE_CODE = "chemistry.bracket_multiplier";
 
 type ImpliedRadicalCacheRefresh =
   | { kind: "unchanged" }
-  | { kind: "refreshed"; cache: Pick<MoleculeObject, "structure" | "structureFormat" | "chemistry" | "compatibility"> }
+  | { kind: "refreshed"; cache: Pick<MoleculeObject, "structure" | "structureFormat" | "chemistry" | "compatibility">; lost?: string }
   | { kind: "declined" };
+
+/** One step of the open refresh for one molecule, with what a declined step tells the user. */
+type StoredCacheRefresh =
+  | Exclude<ImpliedRadicalCacheRefresh, { kind: "declined" }>
+  | { kind: "declined"; text: string }
+  | { kind: "failed"; error: unknown };
+
+/**
+ * The open refresh of one molecule's stored cache, step by step: first the hydrogen-bond repair
+ * (`withSoundStoredChemistry`), and when that changed nothing the lone-H refresh (`impliedRadicalCacheRefresh`).
+ * At most one step refreshes. A step that throws is reported as failed and changes nothing.
+ */
+function storedCacheRefreshes(object: MoleculeObject, context: LoneHydrogenPageContext, storedCtabVerified: boolean): StoredCacheRefresh[] {
+  const run = (step: () => ImpliedRadicalCacheRefresh): StoredCacheRefresh => {
+    try {
+      const refresh = step();
+      return refresh.kind === "declined" ? { kind: "declined", text: impliedRadicalCacheNotRefreshedText() } : refresh;
+    } catch (error) {
+      return { kind: "failed", error };
+    }
+  };
+  const hydrogen = run(() => hydrogenBondCacheRefresh(object, context));
+  if (hydrogen.kind === "refreshed") return [hydrogen];
+  return [hydrogen, run(() => impliedRadicalCacheRefresh(object, context, storedCtabVerified))];
+}
+
+/** `withSoundStoredChemistry` as a step of the open refresh: a record it derived is annotated for the page. */
+function hydrogenBondCacheRefresh(object: MoleculeObject, context: LoneHydrogenPageContext): ImpliedRadicalCacheRefresh {
+  const lost: string[] = [];
+  const sound = withSoundStoredChemistry(object, lost);
+  if (sound === object) return { kind: "unchanged" };
+  const { structureFormat, structure, chemistry, compatibility } = sound;
+  const cache = { structureFormat, structure, chemistry };
+  return { kind: "refreshed", lost: lost[0], cache: {
+    ...(chemistry === object.chemistry ? cache : annotatedOnPage(context, object, cache)), ...(compatibility ? { compatibility } : {}) } };
+}
+
+/**
+ * `molecule` with a stored text, cached SMILES copy and chemistry record that are its drawing's. Only a
+ * molecule holding a hydrogen bond is looked at; any other, and one whose stored parts are sound, comes back
+ * as the same object. A file holds that bond as a dative bond with a note (`bondToFileForm`), and release
+ * 1.2.5 and every earlier one read it as a real bond and left the parts at odds: an edit there rewrote text
+ * and record, Validate the record alone, Spin 3D the text alone. So each part is judged by itself:
+ * - a text or copy that describes the drawing (`compareStoredSource`) stays, with its atom maps and stereo but
+ *   without a table's hydrogen bond records (type 10). One that differs is written again (`textOfDrawing`), as is
+ *   a table with a type 10 record only a reader can find. One that cannot be judged stays, unless it is
+ *   exactly the text 1.2.5 writes for this drawing: it may hold atom maps or stereo groups;
+ * - a record whose formula or counts are not the drawing's is derived again.
+ * Give it the molecule while it still holds the bond: once that is erased, nothing asks about the text.
+ * `lostOut` hears, in one sentence, what only a replaced part held. May throw (the derivation).
+ */
+export function withSoundStoredChemistry(molecule: MoleculeObject, lostOut?: string[]): MoleculeObject {
+  if (!molecule.bonds.some(isHydrogenBond)) return molecule;
+  const today = refreshNativeSingleBondGraph(molecule, molecule.atoms, molecule.bonds);
+  const releasedText = () => refreshNativeSingleBondGraph(molecule, molecule.atoms, molecule.bonds.map((bond) => bondToFileForm(bond))).structure;
+  const isSound = (structureFormat: MoleculeObject["structureFormat"], structure: string): boolean => {
+    if (structure === "" || (structureFormat === "smiles" && structure === today.structure)) return true;
+    const answer = compareStoredSource({ ...molecule, structureFormat, structure });
+    return answer === "describes" || (answer === "unknown" && structure !== releasedText());
+  };
+  let sound = storedSourceWithoutHydrogenBonds(molecule);
+  const replacedSmiles: string[] = [];
+  let replacedLabels = 0;
+  if (!isSound(molecule.structureFormat, molecule.structure)) {
+    const text = textOfDrawing(molecule, today);
+    if (text.structure !== molecule.structure) sound = { ...sound, ...text };
+    if (molecule.structureFormat === "smiles") replacedSmiles.push(molecule.structure);
+  }
+  const { chemistry, compatibility } = molecule;
+  const copy: unknown = compatibility?.unknown.smiles;
+  if (compatibility && typeof copy === "string" && !isSound("smiles", copy)) {
+    sound = { ...sound, compatibility: { ...compatibility, unknown: { ...compatibility.unknown, smiles: today.structure } } };
+    replacedSmiles.push(copy);
+  }
+  if (chemistry && !recordIsOfDrawing(chemistry, today)) {
+    sound = { ...sound, chemistry: today.chemistry };
+    replacedLabels = chemistry.stereochemistry.filter(isAssignedStereochemistryLabel).length;
+  }
+  if (sound === molecule || !lostOut) return sound;
+  const drawn = moleculeSmilesStereo(chemicalMolecule(molecule) as MoleculeObject);
+  const statesMoreStereo = replacedLabels > drawn.tetrahedral + drawn.doubleBonds || replacedSmiles.map(smilesStereoElementCounts)
+    .some((text) => text.tetrahedral > drawn.tetrahedral || text.doubleBonds > drawn.doubleBonds);
+  const lost = [
+    ...(moleculeSourceHasAtomMaps(molecule) && !moleculeSourceHasAtomMaps(sound) ? ["atom-map numbers"] : []),
+    ...(storedStereoGroup.test(molecule.structure) && !storedStereoGroup.test(sound.structure) ? ["stereo groups"] : []),
+    ...(storedSubstanceGroup.test(molecule.structure) && !storedSubstanceGroup.test(sound.structure) ? ["S-groups"] : []),
+    ...(statesMoreStereo ? ["stereochemistry the drawing does not show"] : [])
+  ];
+  const rewritten = "The stored copy of a molecule with a hydrogen bond did not match its drawing and ";
+  if (molecule.structure !== "" && sound.structure === "") lostOut.push(`${rewritten}could not be written again from it, so it was removed.`);
+  else if (lost.length) lostOut.push(`${rewritten}was written again from it. Lost with the old copy: ${lost.join(", ")}.`);
+  return sound;
+}
+
+/** An OR or AND (REL, RAC) stereo group in a V3000 table or a CXSMILES, which no drawing holds. */
+const storedStereoGroup = /MDLV30\/STE(?:REL|RAC)|\|(?:[^|]*,)?[&o]\d+:/;
+
+/** A substance group in a V2000 or V3000 table, which a pasted text keeps and the drawing does not. */
+const storedSubstanceGroup = /^M {2}(?:STY\s|V30\s+BEGIN\s+SGROUP)/m;
+
+/**
+ * The drawing as a stored text: today's SMILES, or our V3000 table for what the native SMILES has no notation for: a
+ * wedge, and, where a table is replaced, the E/Z its places state.
+ */
+function textOfDrawing(molecule: MoleculeObject, today: MoleculeObject): Pick<MoleculeObject, "structureFormat" | "structure"> {
+  const { tetrahedral, doubleBonds } = moleculeSmilesStereo(chemicalMolecule(molecule) as MoleculeObject);
+  const needsTable = tetrahedral > 0 || (molecule.structureFormat !== "smiles" && doubleBonds > 0);
+  // No SMILES: a bond of unknown order, which the table would refuse as well.
+  if (!needsTable || today.structure === "") return { structureFormat: today.structureFormat, structure: today.structure };
+  return { structureFormat: "molfile-v3000", structure: chemicalIdentitySource(molecule, [], "v3000").molfile };
+}
+
+/**
+ * Whether a record has the drawing's formula and its counts, of the drawn atoms and chemical bonds, as an edit
+ * counts them, or with the group labels written out, as Validate does. `today`: the drawing's own derivation.
+ */
+function recordIsOfDrawing(record: NonNullable<MoleculeObject["chemistry"]>, today: MoleculeObject): boolean {
+  const formula = today.chemistry?.formula;
+  if (formula !== undefined && record.formula !== undefined && record.formula !== formula) return false;
+  const drawn = chemicalMolecule(today) as MoleculeObject;
+  return [drawn, expandNativeMoleculeLabelGroups(drawn).molecule].some(({ atoms, bonds }) =>
+    (record.atomCount ?? atoms.length) === atoms.length && (record.bondCount ?? bonds.length) === bonds.length);
+}
 
 /**
  * What re-deriving `object`'s lone-H cache does. Nothing stored is parsed; stored values are only
@@ -607,7 +748,8 @@ function storedCacheIs(object: MoleculeObject, reading: LoneHydrogenCache): bool
  * stereo.
  */
 function earlierLoneHydrogenReadings(derived: MoleculeObject): LoneHydrogenCache[] {
-  const { atoms, bonds, chemistry } = derived;
+  const { atoms, chemistry } = derived;
+  const bonds = chemicalBonds(derived.bonds);
   const readings: LoneHydrogenCache[] = [];
   const carriers = atoms.filter((atom) => h2ReadingHydrogenCarrier(atom, bonds));
   const h2 = h2ReadingCache(derived, new Set(carriers.map((atom) => atom.id)));
@@ -737,9 +879,10 @@ function h2ReadingHydrogenCarrier(atom: MoleculeAtom, bonds: readonly MoleculeBo
  *   drawing's, so every other character is today's writer's.
  */
 function h2ReadingCache(derived: MoleculeObject, loneIds: ReadonlySet<string>): LoneHydrogenCache | undefined {
-  const { atoms, bonds } = derived;
+  const { atoms } = derived;
+  const bonds = chemicalBonds(derived.bonds);
   if (loneIds.size === 0) return undefined;
-  const takenIds = new Set([...atoms.map((atom) => atom.id), ...bonds.map((bond) => bond.id)]);
+  const takenIds = new Set([...atoms.map((atom) => atom.id), ...derived.bonds.map((bond) => bond.id)]);
   const partneredAtoms: MoleculeAtom[] = [];
   const partnerBonds: MoleculeBond[] = [];
   for (const atom of atoms) {
@@ -788,10 +931,10 @@ function h2ReadingCache(derived: MoleculeObject, loneIds: ReadonlySet<string>): 
 /**
  * One open warning per molecule of `document` whose lone-H cache the open refresh
  * (`withImpliedRadicalChemistryRederived`, run when the read document is committed) will decline
- * to change, naming why. `openNativeDocument` adds them to the open report, so File > Open and
- * session restore show what was kept stale. `source` begins each message: which document it is
- * about, when an open offers two. A molecule whose recompute throws is left to the refresh, which
- * logs it.
+ * to change, naming why, or whose stored text it will rewrite at a loss, naming what.
+ * `openNativeDocument` adds them to the open report, so File > Open and session restore show what was
+ * kept stale. `source` begins each message: which document it is about, when an open offers two. A
+ * molecule whose recompute throws is left to the refresh, which logs it.
  */
 export function impliedRadicalCacheNotRefreshedWarnings(
   document: ChemDraftDocument,
@@ -802,16 +945,10 @@ export function impliedRadicalCacheNotRefreshedWarnings(
     const context: LoneHydrogenPageContext = { document, page };
     return page.objects.flatMap((object) => {
       if (object.type !== "molecule") return [];
-      try {
-        const refresh = impliedRadicalCacheRefresh(object, context);
-        return refresh.kind === "declined" ? [{
-          code: IMPLIED_RADICAL_CACHE_NOT_REFRESHED_CODE,
-          message: `${source}: ${impliedRadicalCacheNotRefreshedText()}`,
-          sourceObjectId: object.id
-        }] : [];
-      } catch {
-        return [];
-      }
+      return storedCacheRefreshes(object, context, false).flatMap((refresh) => {
+        const text = refresh.kind === "declined" ? refresh.text : refresh.kind === "refreshed" ? refresh.lost : undefined;
+        return text === undefined ? [] : [{ code: IMPLIED_RADICAL_CACHE_NOT_REFRESHED_CODE, message: `${source}: ${text}`, sourceObjectId: object.id }];
+      });
     });
   });
 }

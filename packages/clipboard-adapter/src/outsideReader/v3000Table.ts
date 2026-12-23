@@ -62,7 +62,7 @@ const TEXT = {
     `V3000 atom ${n} has conflicting atom-map or R-group values "${q(first)}" and "${q(second)}".`,
   listUnclosed: (n: number, text: string) => `V3000 atom ${n} has an invalid query atom list "${q(text)}": the closing "]" is missing.`,
   orderInvalid: (n: number, text: string) => `V3000 bond ${n} has an invalid bond order "${q(text)}".`,
-  typeUnlisted: (n: number, text: string) => `V3000 bond ${n} has bond type ${q(text)}, which is not a listed V3000 bond type (0 to 9).`,
+  typeUnlisted: (n: number, text: string) => `V3000 bond ${n} has bond type ${q(text)}, which is not a listed V3000 bond type (0 to 10).`,
   stereoInvalid: (n: number, code: number, order: number) =>
     `V3000 bond ${n} has stereo ${code} with order ${order}; that combination cannot be kept.`,
   bondDuplicate: (n: number, other: number) => `V3000 bond ${n} duplicates the endpoint pair of bond ${other}.`,
@@ -991,7 +991,8 @@ function checkBond(bond: ParsedBond, context: BondContext): CheckedBond | { issu
   if (other !== undefined) return issue("clipboard.bond_duplicate", REFUSED, TEXT.bondDuplicate(n, other));
   context.pairs.set(pair, n);
 
-  if (!/^\d$/.test(bond.orderText)) {
+  // 10 is the hydrogen bond type.
+  if (!/^(\d|10)$/.test(bond.orderText)) {
     // An integer is a bond type the format does not list, not a malformed order.
     const detail = /^\d+$/.test(bond.orderText) ? TEXT.typeUnlisted(n, bond.orderText) : TEXT.orderInvalid(n, bond.orderText);
     return issue("clipboard.bond_order_invalid", REFUSED, detail);
@@ -1058,6 +1059,7 @@ function checkBond(bond: ParsedBond, context: BondContext): CheckedBond | { issu
 
 function bondOf(row: CheckedBond): ParsedClipboardBond {
   const bondStyle = row.order === 9 ? "dashed" as const
+    : row.order === 10 ? undefined
     : row.cfg === 1 ? "wedge" as const
     : row.cfg === 3 ? "hashed" as const
     : row.cfg === 2 && row.order === 1 ? "wavy" as const
@@ -1068,7 +1070,8 @@ function bondOf(row: CheckedBond): ParsedClipboardBond {
     toAtomId: atomId(row.to),
     order: bondOrderFromMolfile(row.order),
     ...(row.order === 2 && row.cfg === 2 ? { stereo: "either" as const } : {}),
-    ...(bondStyle ? { bondStyle } : {})
+    ...(bondStyle ? { bondStyle } : {}),
+    ...(row.order === 9 ? { dativeArrow: true as const } : {})
   };
 }
 

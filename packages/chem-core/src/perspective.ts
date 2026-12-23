@@ -65,6 +65,7 @@ import type {
   MoleculeBond,
   MoleculeObject
 } from "./schemas";
+import { chemicalBonds } from "./bondGraph";
 import {
   diffChemicalIdentity,
   snapshotChemicalIdentity,
@@ -364,7 +365,9 @@ export function flattenPerspectiveFrom3D(
   const stereoCenters: StereoCenterReport[] = [];
 
   const atomIndex = new Map(atoms.map((atom, index) => [atom.id, index] as const));
-  const adjacency = buildAdjacency(bonds);
+  // Hydrogen bonds stay in the result but are no neighbors, rings or scale.
+  const covalentBonds = chemicalBonds(bonds);
+  const adjacency = buildAdjacency(covalentBonds);
   const rings = ringBondIds(adjacency);
 
   // Raw 3D positions (chirality reference) and projected 2D positions (depiction).
@@ -379,7 +382,7 @@ export function flattenPerspectiveFrom3D(
     projected.set(atom.id, { x: px, y: py, z: depth });
   });
 
-  const medianProjectedBondLength = medianBondLength(bonds, projected);
+  const medianProjectedBondLength = medianBondLength(covalentBonds, projected);
   const minWedgeLength = opts.minProjectedBondLengthFraction * medianProjectedBondLength;
 
   // Eligible set: only centers the user explicitly specified (narrow end of an
@@ -556,7 +559,7 @@ export function flattenPerspectiveFrom3D(
   }
 
   // E/Z: never wedge a double bond; warn if the view makes it read edge-on.
-  warnEdgeOnDoubleBonds(bonds, projected, opts.ezEdgeOnAngleDeg, warnings);
+  warnEdgeOnDoubleBonds(covalentBonds, projected, opts.ezEdgeOnAngleDeg, warnings);
 
   // Over/under crossings from depth (display-only) + cyclic-depth canary.
   const crossings = computeCrossings(bonds, projected, objectId, opts, medianProjectedBondLength, warnings);

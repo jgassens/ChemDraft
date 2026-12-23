@@ -4,7 +4,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as oclAdapter from "@chemdraft/ocl-adapter";
-import { applyPatch, type ChemDraftDocument, type ElectronMarkObject, type MoleculeObject, type Point } from "@chemdraft/chem-core";
+import { applyPatch, applyPatches, type ChemDraftDocument, type ElectronMarkObject, type MoleculeBond, type MoleculeObject, type Point } from "@chemdraft/chem-core";
 import { MainWindow } from "./MainWindow";
 import * as cleanUpStereoGuard from "./cleanUpStereoGuard";
 import * as workflow from "./documentWorkflow";
@@ -15,7 +15,8 @@ import {
   getSelectedMolecule,
   insertSmilesMolecule,
   nativeChainOverlapRefusal,
-  normalizeCommittedDocument
+  normalizeCommittedDocument,
+  refreshNativeSingleBondGraph
 } from "./documentWorkflow";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -963,5 +964,430 @@ describe("bond-tool drags match bond clicks", () => {
         expect(after, name).toEqual(before);
       }
     });
+  });
+
+  describe("the three bonds: hydrogen, dashed single and dative", () => {
+    const L = 22;
+    const origin = { x: 300, y: 300 };
+    type Kind = "hydrogen bond" | "dashed single bond" | "dative arrow" | "old dashed dative bond";
+    const between: Record<Kind, { ends: [string, string]; length: number; bond: Pick<MoleculeBond, "order" | "display"> }> = {
+      "hydrogen bond": { ends: ["O", "N"], length: 1.4 * L, bond: { order: "hydrogen" } },
+      "dashed single bond": { ends: ["O", "N"], length: L, bond: { order: "single", display: { bondStyle: "dashed-single" } } },
+      "dative arrow": { ends: ["N", "Zn"], length: 1.2 * L, bond: { order: "single", display: { bondStyle: "dashed", dativeArrow: true } } },
+      "old dashed dative bond": { ends: ["N", "Zn"], length: 1.2 * L, bond: { order: "single", display: { bondStyle: "dashed" } } }
+    };
+
+    /** Two atoms joined by `kind`, 7 degrees off the grid, each with a methyl on its far side. */
+    function joined(kind: Kind, length = between[kind].length): ChemDraftDocument {
+      const { ends, bond } = between[kind];
+      const far = polar(origin, 7, length);
+      const atoms = [
+        { id: "a", element: ends[0], ...origin, formalCharge: 0 }, { id: "b", element: ends[1], ...far, formalCharge: 0 },
+        { id: "c", element: "C", ...polar(origin, 127, L), formalCharge: 0 }, { id: "d", element: "C", ...polar(far, -53, L), formalCharge: 0 }
+      ];
+      const bonds: MoleculeBond[] = [
+        { id: "ac", fromAtomId: "a", toAtomId: "c", order: "single" }, { id: "x", fromAtomId: "a", toAtomId: "b", ...bond },
+        { id: "bd", fromAtomId: "b", toAtomId: "d", order: "single" }
+      ];
+      const molecule = refreshNativeSingleBondGraph({
+        id: "m", type: "molecule", x: 250, y: 250, width: 120, height: 100, rotation: 0, style: {},
+        structure: "", structureFormat: "smiles", atoms, bonds, superatoms: [], rGroups: []
+      }, atoms, bonds);
+      const empty = createPhase4Document("Three bonds");
+      const pageId = empty.pages[0]!.id;
+      return normalizeCommittedDocument(applyPatches(empty, [
+        { op: "addObject", pageId, object: molecule }, { op: "setSelection", pageId, objectIds: ["m"] }
+      ]));
+    }
+
+    // What a click gives on each: the bond (its order and style), the status, the undo label and the formula.
+    // A hydrogen bond joins C2H9NO as separate molecules; a dative arrow and an old dashed one answer alike.
+    type Outcome = [bond: string, status: string, undo: string, formula: string];
+    const last = "last document change";
+    const refused = (noun: string): Outcome =>
+      ["unchanged", `A hydrogen bond cannot be drawn as a ${noun}; make it a real bond first (key 1, 2 or 3)`, "", "C2H9NO"];
+    const table: Record<string, { hydrogen: Outcome; dashedSingle: Outcome; dative: Outcome }> = {
+      "tool.bond": {
+        hydrogen: ["single", "Changed bond order", last, "C2H7NO"],
+        dashedSingle: ["double", "Changed bond order", last, "C2H6NO"],
+        dative: ["single", "Made bond plain", "Made bond plain", "C2H7NZn"]
+      },
+      "tool.doubleBond": {
+        hydrogen: ["double", "Set bond to double", last, "C2H6NO"],
+        dashedSingle: ["double", "Set bond to double", last, "C2H6NO"],
+        dative: ["double", "Set bond to double", last, "C2H6NZn"]
+      },
+      "tool.tripleBond": {
+        hydrogen: ["triple", "Set bond to triple", last, "C2H6NO"],
+        dashedSingle: ["triple", "Set bond to triple", last, "C2H6NO"],
+        dative: ["triple", "Set bond to triple", last, "C2H6NZn"]
+      },
+      "tool.wedgeBond": {
+        hydrogen: refused("solid wedge"),
+        dashedSingle: ["single wedge", "Applied solid wedge bond style", "Make bond wedge", "C2H7NO"],
+        dative: ["single wedge", "Applied solid wedge bond style", "Make bond wedge", "C2H7NZn"]
+      },
+      "tool.hashedBond": {
+        hydrogen: refused("hashed wedge"),
+        dashedSingle: ["single hashed", "Applied hashed wedge bond style", last, "C2H7NO"],
+        dative: ["single hashed", "Applied hashed wedge bond style", last, "C2H7NZn"]
+      },
+      "tool.wavyBond": {
+        hydrogen: refused("wavy bond"),
+        dashedSingle: ["single wavy", "Applied wavy bond style", "Make bond wavy", "C2H7NO"],
+        dative: ["single wavy", "Applied wavy bond style", "Make bond wavy", "C2H7NZn"]
+      },
+      "tool.boldBond": {
+        hydrogen: refused("bold bond"),
+        dashedSingle: ["single bold", "Applied bold bond style", last, "C2H7NO"],
+        dative: ["single bold", "Applied bold bond style", last, "C2H7NZn"]
+      },
+      "tool.dashedBond": {
+        hydrogen: refused("dashed bond"),
+        dashedSingle: ["single dashed", "Set bond to dashed (dative): no covalent valence on either atom", last, "C2H9NO"],
+        dative: ["unchanged", "dashed bond already applied", "", "C2H8NZn"]
+      },
+      "tool.doubleBond:dashed": {
+        hydrogen: ["double dashed-second-line", "Set bond to a double bond with one line dashed", last, "C2H6NO"],
+        dashedSingle: ["double dashed-second-line", "Set bond to a double bond with one line dashed", last, "C2H6NO"],
+        dative: ["double dashed-second-line", "Set bond to a double bond with one line dashed", last, "C2H6NZn"]
+      }
+    };
+    const middle = (molecule: MoleculeObject) => molecule.bonds.find(bond => bond.id === "x")!;
+    const kinds = Object.keys(between) as Kind[];
+
+    it.each(Object.keys(table).flatMap(tool => kinds.map(kind => [tool, kind] as const)))("%s dragged from either end is the click: %s", async (tool, kind) => {
+      const document = joined(kind);
+      const [start] = molecules(document);
+      const clicked = await run(tool, document, { click: midpoint(start!) }, `${tool}-${kind}-click`);
+      const [bond, statusText, undo, formula] = table[tool]![kind === "hydrogen bond" ? "hydrogen" : kind === "dashed single bond" ? "dashedSingle" : "dative"];
+      const after = middle(clicked.after[0]!);
+      if (bond === "unchanged") expect(clicked.after).toEqual(clicked.before);
+      else expect([after.order, after.display?.bondStyle].filter(Boolean).join(" ")).toBe(bond);
+      const formulaNote = start!.chemistry!.formula === "C2H8NZn" && formula !== "C2H8NZn"
+        ? `. The formula changed from C2H8NZn to ${formula} because a dashed bond doesn't count toward valence.` : "";
+      expect([clicked.statusText, clicked.undoable, clicked.after[0]!.chemistry?.formula]).toEqual([statusText + formulaNote, undo !== "", formula]);
+      if (undo) expect(clicked.undoStatus).toBe(`Undid ${undo}`);
+
+      for (const from of [0, 1]) for (const reach of [0.6, 1, 1.5]) {
+        const source = start!.atoms[from]!, target = start!.atoms[1 - from]!;
+        const to = { x: source.x + (target.x - source.x) * reach, y: source.y + (target.y - source.y) * reach };
+        const name = `from ${source.element}, released at ${reach}`;
+        const dragged = await run(tool, document, { from, to }, `${tool}-${kind}-${name}`);
+        expect([dragged.statusText, dragged.undoable, dragged.undoStatus], name).toEqual([clicked.statusText, clicked.undoable, clicked.undoStatus]);
+        expect(dragged.shown!.marksNewAtom, name).toBe(false);
+        // The click's drawing, but a wedge or hash is narrow where the drag began.
+        const wedged = after.display?.bondStyle === "wedge" || after.display?.bondStyle === "hashed";
+        const turned = wedged && from === 1 ? { ...after, fromAtomId: "b", toAtomId: "a" } : after;
+        expect(dragged.after, name).toEqual([{ ...clicked.after[0]!, bonds: clicked.after[0]!.bonds.map(candidate => candidate.id === "x" ? turned : candidate) }]);
+        // An arrow keeps its direction, and its setting never outlives it.
+        if (middle(dragged.after[0]!).display?.dativeArrow) expect(middle(dragged.after[0]!), name).toEqual(middle(start!));
+      }
+    });
+
+    it("Option held along a hydrogen bond: edits it where the drag ends on the partner, draws where you aim otherwise", async () => {
+      const document = joined("hydrogen bond", 1.6 * L);
+      const held = (degrees: number, reach: number) => run("tool.bond", document,
+        { from: 0, to: polar(origin, degrees, reach * L), altKey: true }, `held-${degrees}-${reach}`);
+      const edited = await held(7, 1.6);
+      expect(edited.after[0]!.atoms).toEqual(edited.before[0]!.atoms);
+      expect(middle(edited.after[0]!).order).toBe("single");
+      // As on a plain bond of this length, a free angle that stops short of the partner is drawn as aimed.
+      for (const [degrees, reach] of [[22, 1.6], [7, 1]] as const) {
+        const { before, after, undoable } = await held(degrees, reach);
+        expect(undoable, `${degrees}`).toBe(true);
+        expect(after[0]!.atoms, `${degrees}`).toHaveLength(5);
+        expect(middle(after[0]!), `${degrees}`).toEqual(middle(before[0]!));
+        const aimed = polar(origin, degrees, reach * L), added = after[0]!.atoms.at(-1)!;
+        expect(Math.hypot(added.x - aimed.x, added.y - aimed.y), `${degrees}`).toBeLessThan(1e-6);
+      }
+    });
+
+    it("a stored text that read the hydrogen bond as a real one goes when a drag converts the bond, as when a click does", async () => {
+      // 2-Aminoethenol with its O...N hydrogen bond, holding the ring text release 1.2.5 could store for it.
+      const atoms = [["a", "O", 0, 0], ["b", "N", 34, 0], ["c", "C", 6, 21], ["d", "C", 28, 21]].map(([id, element, x, y]) =>
+        ({ id: id as string, element: element as string, x: 300 + (x as number), y: 300 + (y as number), formalCharge: 0 }));
+      const build = (order: MoleculeBond["order"]) => refreshNativeSingleBondGraph({
+        id: "m", type: "molecule", x: 250, y: 250, width: 120, height: 100, rotation: 0, style: {},
+        structure: "", structureFormat: "smiles", atoms, bonds: [], superatoms: [], rGroups: []
+      }, atoms, [{ id: "ac", fromAtomId: "a", toAtomId: "c", order: "single" }, { id: "cd", fromAtomId: "c", toAtomId: "d", order: "double" },
+        { id: "db", fromAtomId: "d", toAtomId: "b", order: "single" }, { id: "x", fromAtomId: "a", toAtomId: "b", order }]);
+      const empty = createPhase4Document("Stored text");
+      const pageId = empty.pages[0]!.id;
+      const document = applyPatches(empty, [
+        { op: "addObject", pageId, object: { ...build("hydrogen"), structure: "C1=CON1", chemistry: build("single").chemistry } },
+        { op: "setSelection", pageId, objectIds: ["m"] }
+      ]);
+      expect(build("hydrogen").chemistry?.formula).toBe("C2H5NO");
+      for (const [tool, order] of [["tool.bond", "single"], ["tool.doubleBond", "double"], ["tool.tripleBond", "triple"], ["tool.wedgeBond", undefined]] as const) {
+        const clicked = await run(tool, document, { click: midpoint(molecules(document)[0]!) }, `text-${tool}-click`);
+        expect(clicked.before[0]!.structure).toBe("C1=CON1");
+        for (const from of [0, 1]) for (const reach of [0.6, 1]) {
+          const source = atoms[from]!, target = atoms[1 - from]!;
+          const dragged = await run(tool, document, { from, to: { x: source.x + (target.x - source.x) * reach, y: 300 } }, `text-${tool}-${from}-${reach}`);
+          expect(dragged.after, `${tool} from ${from} at ${reach}`).toEqual(clicked.after);
+          expect(dragged.statusText).toBe(clicked.statusText);
+          const control = order ? build(order) : clicked.before[0]!;
+          expect([dragged.after[0]!.structure, dragged.after[0]!.chemistry]).toEqual([control.structure, control.chemistry]);
+        }
+      }
+    });
+
+    it("a hydrogen bond longer than 1.4 bond lengths: every drag along it is the click, never a new carbon", async () => {
+      const length = 2 * L, document = joined("hydrogen bond", length);
+      const [start] = molecules(document);
+      for (const tool of ["tool.bond", "tool.doubleBond"]) {
+        const clicked = await run(tool, document, { click: midpoint(start!) }, `long-${tool}-click`);
+        for (const from of [0, 1]) for (const reach of [0.3, 0.5, 0.7, 1, 1.3]) {
+          const name = `long-${tool} from ${from} at ${reach}`;
+          const dragged = await run(tool, document, { from, to: polar(start!.atoms[from]!, from ? 187 : 7, reach * length) }, name);
+          expect([dragged.after, dragged.statusText, dragged.undoStatus], name).toEqual([clicked.after, clicked.statusText, clicked.undoStatus]);
+          expect([dragged.shown!.marksNewAtom, dragged.shown!.marksTarget], name).toEqual([false, true]);
+        }
+      }
+    });
+
+    it("closing a ring early over a hydrogen bond between its ends: one real bond joins them, as a click on it makes", async () => {
+      const ring = drawing("CCCCCC", Array.from({ length: 6 }, (_, index) => polar({ x: 300, y: 300 }, 7 + index * 60, L)));
+      const [open] = molecules(ring), ends = [open!.atoms[0]!.id, open!.atoms[5]!.id];
+      const document = applyPatch(ring, { op: "updateObject", objectId: open!.id, changes: refreshNativeSingleBondGraph(open!, open!.atoms,
+        [...open!.bonds, { id: "x", fromAtomId: ends[1]!, toAtomId: ends[0]!, order: "hydrogen" }]) });
+      expect(molecules(document)[0]!.chemistry?.formula).toBe("C6H14");
+      for (const [tool, formula, structure] of [["tool.bond", "C6H12", "C1CCCCC1"], ["tool.doubleBond", "C6H10", "C=1CCCCC1"]] as const) {
+        const clicked = await run(tool, document, { click: midpoint({ ...open!, atoms: [open!.atoms[0]!, open!.atoms[5]!] }) }, `ring-${tool}-click`);
+        expect([clicked.after[0]!.chemistry?.formula, clicked.after[0]!.structure]).toEqual([formula, structure]);
+        for (const from of [0, 5]) for (const reach of [0.4, 0.6, 0.8, 1, 1.25]) for (const altKey of [false, true]) {
+          const name = `ring-${tool} from ${from} at ${reach}, option ${altKey}`;
+          const source = open!.atoms[from]!, target = open!.atoms[5 - from]!;
+          const dragged = await run(tool, document, { from, to: { x: source.x + (target.x - source.x) * reach, y: source.y + (target.y - source.y) * reach }, altKey }, name);
+          expect(dragged.after, name).toEqual(clicked.after);
+          expect(dragged.after[0]!.bonds.filter(bond => ends.includes(bond.fromAtomId) && ends.includes(bond.toAtomId)), name).toHaveLength(1);
+          expect(dragged.shown!.marksTarget, name).toBe(true);
+        }
+      }
+    });
+
+    it.each([0, 11, 33])("closing a ring turned by %s degrees with a careless angle over a hydrogen bond between its ends is the click on that bond", async turn => {
+      const ring = drawing("CCCCCC", Array.from({ length: 6 }, (_, index) => polar({ x: 300, y: 300 }, turn + index * 60, L)));
+      const [open] = molecules(ring), ends = [open!.atoms[0]!, open!.atoms[5]!];
+      const document = applyPatch(ring, { op: "updateObject", objectId: open!.id, changes: refreshNativeSingleBondGraph(open!, open!.atoms,
+        [...open!.bonds, { id: "x", fromAtomId: ends[1]!.id, toAtomId: ends[0]!.id, order: "hydrogen" }]) });
+      const clicked = await run("tool.bond", document, { click: midpoint({ ...open!, atoms: ends }) }, `careless-${turn}-click`);
+      expect(clicked.after[0]!.chemistry?.formula).toBe("C6H12");
+      for (const from of [0, 1]) for (const error of [6, -6, 9, -9, 11, -11]) {
+        const source = ends[from]!, end = ends[1 - from]!, name = `careless-${turn} from ${from}, ${error} off`;
+        const aim = Math.atan2(end.y - source.y, end.x - source.x) * 180 / Math.PI;
+        const dragged = await run("tool.bond", document, { from: from * 5, to: polar(source, aim + error, 0.6 * L) }, name);
+        expect([dragged.after, dragged.statusText, dragged.undoStatus], name).toEqual([clicked.after, clicked.statusText, clicked.undoStatus]);
+        expect([dragged.shown!.marksNewAtom, dragged.shown!.marksTarget], name).toEqual([false, true]);
+        expect(Math.hypot(dragged.shown!.bondEnd!.x - end.x, dragged.shown!.bondEnd!.y - end.y), name).toBeLessThan(1e-6);
+      }
+    });
+
+    /** A bond as the page shows it: its kind, and what it runs from and to. */
+    const shownBonds = (molecule: MoleculeObject) => molecule.bonds.map(({ order, display, fromAtomId, toAtomId }) => ({
+      order, display, ends: [fromAtomId, toAtomId].map(id => molecule.atoms.find(atom => atom.id === id)!).map(({ element, x, y }) => ({ element, x, y }))
+    }));
+    // The kind of bond, the atom of `joined` a drag ends on, a free direction there, and the formula and stored text once
+    // methanol is joined to that atom, then the formula once one carbon is. The atoms are O, N, CH3 on the O, CH3 on the N,
+    // or N, Zn, CH3 on the N, CH3 on the Zn.
+    const joins: Array<[kind: Kind, onto: number, away: number, joined: string, structure: string, grown: string]> = [
+      ["hydrogen bond", 0, 247, "C3H11NO2", "OCOC.NC", "C3H11NO"],
+      ["hydrogen bond", 1, 67, "C3H11NO2", "OC.OCNC", "C3H11NO"],
+      ["hydrogen bond", 2, 187, "C3H11NO2", "OCCO.NC", "C3H11NO"],
+      ["dashed single bond", 1, 67, "C3H9NO2", "OCN(C)OC", "C3H9NO"],
+      ["dashed single bond", 2, 187, "C3H9NO2", "OCCONC", "C3H9NO"],
+      ["dative arrow", 0, 247, "C3H10NOZn", "OCN(C)[Zn]C", "C3H10NZn"],
+      ["dative arrow", 1, 67, "C3H11NOZn", "OC[Zn](C)NC", "C3H11NZn"],
+      ["dative arrow", 2, 187, "C3H10NOZn", "OCCN[Zn]C", "C3H10NZn"]
+    ];
+
+    it.each(joins)("%s, atom %i: joining methanol there, either one dragged, keeps the bond and its direction", async (kind, onto, away, formula, structure) => {
+      const document = joined(kind), [held] = molecules(document), at = held!.atoms[onto]!;
+      const carbon = polar(at, away, L);
+      const methanol: MoleculeObject = { ...molecules(drawing("CO", [carbon, polar(carbon, away, L)]))[0]!, id: "methanol" };
+      const pair = (order: MoleculeObject[]): ChemDraftDocument => ({ ...document, pages: [{ ...document.pages[0]!, objects: order }] });
+      for (const [from, page] of [[onto, pair([held!, methanol])], [0, pair([methanol, held!])]] as const) {
+        const [first, second] = molecules(page), source = first!.atoms[from]!, target = first === held ? carbon : at;
+        for (const reach of [0.6, 1]) {
+          const name = `${kind}, ${first!.id} dragged at ${reach}`;
+          const { after, shown, undoable } = await run("tool.bond", page, { from, to: polar(source, first === held ? away : away + 180, reach * L) }, name);
+          expect(after, name).toHaveLength(1);
+          expect(undoable, name).toBe(true);
+          expect(Math.hypot(shown!.bondEnd!.x - target.x, shown!.bondEnd!.y - target.y), name).toBeLessThan(1e-6);
+          const drawnBonds = shownBonds(after[0]!);
+          expect(drawnBonds.slice(0, -1), name).toEqual([...shownBonds(first!), ...shownBonds(second!)]);
+          expect(drawnBonds.at(-1), name).toMatchObject({ order: "single", ends: [{ x: source.x, y: source.y }, { x: target.x, y: target.y }] });
+          expect(after[0]!.chemistry?.formula, name).toBe(formula);
+          if (first === held) expect(after[0]!.structure, name).toBe(structure);
+        }
+      }
+    });
+
+    it.each(joins)("%s, atom %i: a bond begun on empty page and let go there adds one carbon and keeps the bond", async (kind, onto, away, _joined, _structure, formula) => {
+      const document = joined(kind), [held] = molecules(document), at = held!.atoms[onto]!, press = polar(at, away, L);
+      for (const reach of [0.6, 1]) {
+        await mount("tool.bond", document, `page-${kind}-${onto}-${reach}`);
+        const surface = container.querySelector(".page")!;
+        await pointer("pointerdown", press, surface);
+        await pointer("pointermove", polar(press, away + 180, reach * L), surface);
+        const shown = molecules(current());
+        await pointer("pointerup", polar(press, away + 180, reach * L), surface);
+        const after = molecules(current());
+        expect(after).toHaveLength(1);
+        expect(shown).toEqual(after);
+        expect(after[0]!.atoms).toHaveLength(5);
+        expect(after[0]!.bonds.slice(0, -1)).toEqual(held!.bonds);
+        expect(shownBonds(after[0]!).at(-1)).toMatchObject({ order: "single", ends: [{ element: "C", ...press }, { x: at.x, y: at.y }] });
+        expect(after[0]!.chemistry?.formula).toBe(formula);
+        await command("edit.undo");
+        expect(molecules(current())).toEqual([held]);
+      }
+    });
+
+    describe("the chain tool", () => {
+      /** An O with its N partner where a chain to the right puts its first atom, and a methyl on the other side if `crowded`. */
+      const beside = (crowded: boolean) => {
+        const document = joined("hydrogen bond");
+        const at: Record<string, Point> = { b: polar(origin, -30, 1.4 * L), c: polar(origin, crowded ? 30 : 150, L), d: polar(polar(origin, -30, 1.4 * L), -90, L) };
+        return normalizeCommittedDocument(applyPatch(document, {
+          op: "updateObject", objectId: "m",
+          changes: { atoms: molecules(document)[0]!.atoms.map(atom => ({ ...atom, ...at[atom.id] })) }
+        }));
+      };
+
+      it("starts to the other side of a hydrogen bond it would lie on", async () => {
+        const { before, after, shown } = await run("tool.chain", beside(false), { from: 0, to: { x: 360, y: 300 } }, "chain-hydrogen-side");
+        expect(after[0]!.atoms).toHaveLength(7);
+        expect(after[0]!.atoms[4]).toMatchObject({ x: expect.closeTo(polar(origin, 30, L).x, 6), y: expect.closeTo(311, 6) });
+        expect(middle(after[0]!)).toEqual(middle(before[0]!));
+        expect(shown!.atoms).toEqual(after[0]!.atoms.map(({ x, y }) => ({ x, y })));
+      });
+
+      it("is refused, with its sentence, where the other side is taken too", async () => {
+        const { before, after, statusText, undoable } = await run("tool.chain", beside(true), { from: 0, to: { x: 360, y: 300 } }, "chain-hydrogen-refused");
+        expect(statusText).toBe(nativeChainOverlapRefusal);
+        expect(undoable).toBe(false);
+        expect(after).toEqual(before);
+      });
+    });
+  });
+
+  describe("two bonds of one atom on one line", () => {
+    const L = 22, unit = L / 1.5;
+    const origin = { x: 300, y: 300 };
+    type Bond = [id: string, from: string, to: string, order: MoleculeBond["order"]];
+    const toCarbon: Bond = ["nc", "n", "c", "single"], hydride: Bond = ["nh", "n", "h", "single"];
+    /** C-N-H...O-C with the N, H and O on a line turned by `tilt`; `apart` turns the O and its methyl off that line. */
+    function drawn(bonds: Bond[], tilt: number, apart = 0): ChemDraftDocument {
+      const at = (x: number, y: number, turn = tilt) => polar(origin, turn + Math.atan2(y, x) * 180 / Math.PI, Math.hypot(x, y) * unit);
+      const atoms = [["n", "N", at(0, 0)], ["o", "O", at(3, 0, tilt + apart)], ["c", "C", at(-0.75, 1.299)], ["d", "C", at(3.75, -1.299, tilt + apart)], ["h", "H", at(1, 0)]]
+        .map(([id, element, point]) => ({ id: id as string, element: element as string, ...(point as Point), formalCharge: 0 }));
+      const graph: MoleculeBond[] = [...bonds, ["od", "o", "d", "single"] as Bond]
+        .map(([id, fromAtomId, toAtomId, order]) => ({ id, fromAtomId, toAtomId, order }));
+      const molecule = refreshNativeSingleBondGraph({
+        id: "m", type: "molecule", x: 250, y: 250, width: 120, height: 100, rotation: 0, style: {},
+        structure: "", structureFormat: "smiles", atoms, bonds: graph, superatoms: [], rGroups: []
+      }, atoms, graph);
+      const empty = createPhase4Document("One line");
+      const pageId = empty.pages[0]!.id;
+      return normalizeCommittedDocument(applyPatches(empty, [
+        { op: "addObject", pageId, object: molecule }, { op: "setSelection", pageId, objectIds: ["m"] }
+      ]));
+    }
+    const orders = ([a, b, c]: Bond[]) => [[a!, b!, c!], [a!, c!, b!], [b!, a!, c!], [b!, c!, a!], [c!, a!, b!], [c!, b!, a!]];
+    const named = (bonds: Bond[]) => bonds.map(([id]) => id).join(" ");
+    /** The point `share` of the way from the N to the O. */
+    const along = (tilt: number, share: number) => polar(origin, tilt, share * 3 * unit);
+    type Result = Awaited<ReturnType<typeof run>>;
+    const outcome = ({ after, statusText, undoStatus, undoable }: Result) => ({
+      bonds: after[0]!.bonds, structure: after[0]!.structure, formula: after[0]!.chemistry?.formula, statusText, undoStatus, undoable
+    });
+    /**
+     * What a click on the bond `id` gives. Both bonds lie under a click on the N-H, so there the O is turned out
+     * of the way. The N-H is so short that only a click beside its middle misses both atoms.
+     */
+    const clickOn = (tool: string, bonds: Bond[], tilt: number, id: string, key: string) => id === "nh"
+      ? run(tool, drawn(bonds, tilt, 90), { click: polar(along(tilt, 1 / 6), tilt - 90, 3.6) }, `${key}-click-nh`)
+      : run(tool, drawn(bonds, tilt), { click: along(tilt, 0.65) }, `${key}-click-${id}`);
+    const expectClick = (dragged: Result, clicked: Result, id: string, source: string, name: string) => {
+      const want = outcome(clicked);
+      // A wedge is narrow where the drag began.
+      const bonds = want.bonds.map(bond => bond.id === id && bond.display?.bondStyle === "wedge" && bond.fromAtomId !== source
+        ? { ...bond, fromAtomId: source, toAtomId: bond.fromAtomId } : bond);
+      expect(outcome(dragged), name).toEqual({ ...want, bonds });
+      expect(dragged.after[0]!.atoms, name).toEqual(dragged.before[0]!.atoms);
+      expect(dragged.shown!.marksNewAtom, name).toBe(false);
+    };
+    const tools = ["tool.bond", "tool.doubleBond", "tool.wedgeBond"];
+    const cases = tools.flatMap(tool => [0, 17].map(tilt => [tool, tilt] as const));
+
+    describe.each([["hydrogen"], ["single"]] as const)("N-H and a %s bond from the N to the O", order => {
+      const toOxygen: Bond = ["no", "n", "o", order];
+
+      it.each(cases.flatMap(([tool, tilt]) => orders([toCarbon, hydride, toOxygen]).map(bonds => [tool, tilt, bonds] as const)))("%s at %s degrees: the bond under the pointer is edited, bond order %j", async (tool, tilt, bonds) => {
+          const key = `${tool}-${order}-${tilt}-${named(bonds)}`;
+          const clicked = { nh: await clickOn(tool, bonds, tilt, "nh", key), no: await clickOn(tool, bonds, tilt, "no", key) };
+          expect(clicked.nh.undoable).toBe(true);
+          expect(clicked.no.undoable).toBe(tool !== "tool.wedgeBond" || order === "single");
+          for (const [share, id] of [[0.17, "nh"], [1 / 3, "nh"], [0.6, "no"], [0.93, "no"], [1, "no"], [1.5, "no"]] as const) {
+            const dragged = await run(tool, drawn(bonds, tilt), { from: 0, to: along(tilt, share) }, `${key}-${share}`);
+            expectClick(dragged, clicked[id], id, "n", `${key} at ${share}`);
+          }
+      }, 60_000);
+
+      it.each(cases.flatMap(([tool, tilt]) => orders([toCarbon, hydride, toOxygen]).map(bonds => [tool, tilt, bonds] as const)))("%s at %s degrees, bond order %j, Option held: the bond whose atom the drag ends on, or a new atom as beside one bond", async (tool, tilt, bonds) => {
+          const key = `${tool}-${order}-${tilt}-${named(bonds)}-option`;
+          const clicked = { nh: await clickOn(tool, bonds, tilt, "nh", key), no: await clickOn(tool, bonds, tilt, "no", key) };
+          for (const [share, id] of [[1 / 3, "nh"], [0.93, "no"], [1, "no"]] as const) {
+            const dragged = await run(tool, drawn(bonds, tilt), { from: 0, to: along(tilt, share), altKey: true }, `${key}-${share}`);
+            expectClick(dragged, clicked[id], id, "n", `${key} at ${share}`);
+          }
+          for (const share of [0.17, 0.6, 1.5]) {
+            const { before, after } = await run(tool, drawn(bonds, tilt), { from: 0, to: along(tilt, share), altKey: true }, `${key}-${share}`);
+            expect(after[0]!.atoms, `${key} at ${share}`).toHaveLength(6);
+            expect(after[0]!.bonds.slice(0, 4), `${key} at ${share}`).toEqual(before[0]!.bonds);
+          }
+      }, 60_000);
+    });
+
+    it.each(cases)("%s at %s degrees: N-H and a hydrogen bond from the N to the O, dragged from the O: to the H near it, elsewhere that bond", async (tool, tilt) => {
+      for (const order of ["hydrogen", "single"] as const) {
+        const bonds: Bond[] = [toCarbon, hydride, ["no", "n", "o", order]];
+        const key = `${tool}-${order}-${tilt}-from-o`;
+        const clicked = await clickOn(tool, bonds, tilt, "no", key);
+        for (const share of [0.85, 0.7, 0.55, 0.1, 0, -0.2]) {
+          const dragged = await run(tool, drawn(bonds, tilt), { from: 1, to: along(tilt, share) }, `${key}-${share}`);
+          expectClick(dragged, clicked, "no", "o", `${key} at ${share}`);
+          expect(dragged.shown!.bondEnd, `${key} at ${share}`).toEqual({ x: origin.x, y: origin.y });
+        }
+        // The H is not bonded to the O, so where the pointer is on it the drag draws a bond there, and shows that.
+        for (const share of [0.45, 1 / 3, 0.2]) {
+          const { before, after, shown, undoable } = await run(tool, drawn(bonds, tilt), { from: 1, to: along(tilt, share) }, `${key}-${share}`);
+          const h = before[0]!.atoms[4]!;
+          expect(Math.hypot(shown!.bondEnd!.x - h.x, shown!.bondEnd!.y - h.y), `${key} at ${share}`).toBeLessThan(1e-6);
+          expect(shown!.marksTarget, `${key} at ${share}`).toBe(true);
+          expect(after[0]!.atoms, `${key} at ${share}`).toEqual(before[0]!.atoms);
+          expect(after[0]!.bonds.slice(0, 4), `${key} at ${share}`).toEqual(before[0]!.bonds);
+          expect(after[0]!.bonds[4], `${key} at ${share}`).toMatchObject({ fromAtomId: "o", toAtomId: "h", order: tool === "tool.doubleBond" ? "double" : "single" });
+          expect(undoable, `${key} at ${share}`).toBe(true);
+        }
+      }
+    }, 60_000);
+
+    it.each(cases.flatMap(([tool, tilt]) => orders([toCarbon, hydride, ["ho", "h", "o", "hydrogen"]]).flatMap(bonds => [0, 1, 2, 3].map(drag => [tool, tilt, bonds, drag] as const))))("%s at %s degrees, bond order %j, drag case %i: N-H and a hydrogen bond from that H to the O", async (tool, tilt, bonds, drag) => {
+      const drags = [
+        [0, "n", "nh", [0.17, 1 / 3]], [4, "h", "nh", [0.17, 0.02, -0.2]],
+        [4, "h", "ho", [0.5, 0.65, 0.93, 1, 1.5]], [1, "o", "ho", [0.8, 0.65, 0.5, 0.35]]
+      ] as const;
+      {
+        const key = `${tool}-chain-${tilt}-${named(bonds)}`;
+        const clicked = { nh: await clickOn(tool, bonds, tilt, "nh", key), ho: await clickOn(tool, bonds, tilt, "ho", key) };
+        for (const [from, source, id, shares] of [drags[drag]!]) for (const share of shares) {
+          const name = `${key} from ${source} at ${share}`;
+          expectClick(await run(tool, drawn(bonds, tilt), { from, to: along(tilt, share) }, name), clicked[id], id, source, name);
+        }
+      }
+    }, 60_000);
   });
 });

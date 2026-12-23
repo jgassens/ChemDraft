@@ -5,7 +5,7 @@
 // SMILES writer all count through it, so a label and the formula beside it cannot disagree (AGENTS.md
 // §5.26). `@chemdraft/document-workflow-core` re-exports these names; it never carries a copy.
 
-import { bridgeBondIndices, isDativeBond, isMetalSymbol, type MoleculeAtom, type MoleculeBond } from "@chemdraft/chem-core";
+import { bridgeBondIndices, chemicalBonds, isDativeBond, isMetalSymbol, type MoleculeAtom, type MoleculeBond } from "@chemdraft/chem-core";
 
 export const nativeElementSymbols = [
   "H", "He", "Li", "Be", "B", "C", "N", "O", "F", "Ne",
@@ -169,7 +169,8 @@ export const nativeBondOrderValue: Record<MoleculeBond["order"], number> = {
   double: 2,
   triple: 3,
   aromatic: 1,
-  unknown: 1
+  unknown: 1,
+  hydrogen: 0
 };
 
 /**
@@ -209,9 +210,11 @@ export interface NativeBondOrderResolution {
   readonly bondsByAtom: ReadonlyMap<string, readonly MoleculeBond[]>;
   readonly bondOrderUsage: ReadonlyMap<string, number>;
   /**
-   * The input bonds, index-aligned, with every aromatic bond rewritten: to its Kekulé order where
-   * the ring system resolves, and to single where it does not. The input array itself when it holds
-   * no aromatic bond, so already-kekulized molecules are counted exactly as before.
+   * The input's chemical bonds (`chemicalBonds`: hydrogen bonds left out), index-aligned with them,
+   * with every aromatic bond rewritten: to its Kekulé order where the ring system resolves, and to
+   * single where it does not. The input array itself when it holds no aromatic or hydrogen bond, so
+   * already-kekulized molecules are counted exactly as before. Every index here (`bondsByAtom`,
+   * usage, rings) is built from these bonds, so a hydrogen bond never counts as a neighbor.
    */
   readonly bonds: readonly MoleculeBond[];
   /** Bond id → Kekulé order, for each aromatic bond that resolved. */
@@ -337,14 +340,15 @@ function cachedResolutionMatches(
  */
 export function nativeBondOrderResolution(
   atoms: readonly MoleculeAtom[],
-  bonds: readonly MoleculeBond[]
+  inputBonds: readonly MoleculeBond[]
 ): NativeBondOrderResolution {
-  const cached = resolutionCache.get(bonds);
-  if (cached && cachedResolutionMatches(cached, atoms, bonds)) {
+  const cached = resolutionCache.get(inputBonds);
+  if (cached && cachedResolutionMatches(cached, atoms, inputBonds)) {
     return cached.result;
   }
+  const bonds = chemicalBonds(inputBonds);
   if (!bonds.some((bond) => bond.order === "aromatic")) {
-    return cacheResolution(atoms, bonds, {
+    return cacheResolution(atoms, inputBonds, {
       ...indexResolvedGraph(atoms, bonds),
       bonds,
       kekuleOrders: emptyResolvedOrders,
@@ -381,7 +385,7 @@ export function nativeBondOrderResolution(
     nonRingAromaticBondCount: kekulized.nonRing,
     unresolvedAromaticBondCount: kekulized.unresolved
   };
-  return cacheResolution(atoms, bonds, result);
+  return cacheResolution(atoms, inputBonds, result);
 }
 
 function cacheResolution(

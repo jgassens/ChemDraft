@@ -1,6 +1,7 @@
 import { visualEffectsForStyle } from "@chemdraft/art-engine";
 import {
   DefaultNativeDrawingStyle,
+  chemicalBonds,
   nativeDrawingStyleFromObjectStyle,
   type ChemDraftDocument,
   type GraphicPaint,
@@ -278,7 +279,8 @@ export function representativeMoleculeBondLengthPx(object: MoleculeObject): numb
   const atomById = new Map(object.atoms.map((atom) => [atom.id, atom]));
   const heavyDistances: number[] = [];
   const allDistances: number[] = [];
-  for (const bond of object.bonds) {
+  // A hydrogen bond has no bond length.
+  for (const bond of chemicalBonds(object.bonds)) {
     const from = atomById.get(bond.fromAtomId);
     const to = atomById.get(bond.toAtomId);
     if (!from || !to) {

@@ -1,5 +1,5 @@
 import { clearStoredCtabReference, storedCtabReference } from "@chemdraft/plugin-host";
-import type { Anchor, MoleculeObject } from "@chemdraft/chem-core";
+import { chemicalBonds, molfileWithoutHydrogenBonds, type Anchor, type MoleculeObject } from "@chemdraft/chem-core";
 import {
   ATOM_MAPS_WRITE_REFUSAL_REASON, chemicalIdentitySource, moleculeSmiles, moleculeSourceHasAtomMaps, nativeSingleBondGraphMetadata
 } from "@chemdraft/document-workflow-core";
@@ -19,9 +19,10 @@ const attachmentIdentity = <T extends { attachmentPoints: Anchor[] }>({ attachme
 export const withoutGeometry = ({ x, y, width, height, style, rotation, transform, atoms, bonds, superatoms, rGroups,
   ...record }: MoleculeObject) => ({
   ...record, atoms: atoms.map(({ x, y, labelOffset, labelVisible, warningSuppressed, ...atom }) => atom),
-  // Bold and one dashed line of a double bond are line styles without chemical meaning.
-  bonds: bonds.map(({ display, ...bond }) => ({ ...bond, bondStyle: display?.bondStyle === "bold" ||
-    display?.bondStyle === "dashed-second-line" ? undefined : display?.bondStyle })),
+  // Bold, one dashed line of a double bond and a dashed single bond are line styles without chemical
+  // meaning, and a hydrogen bond is no chemical bond.
+  bonds: chemicalBonds(bonds).map(({ display, ...bond }) => ({ ...bond, bondStyle: display?.bondStyle === "bold" ||
+    display?.bondStyle === "dashed-second-line" || display?.bondStyle === "dashed-single" ? undefined : display?.bondStyle })),
   superatoms: superatoms.map(attachmentIdentity), rGroups: rGroups.map(attachmentIdentity)
 });
 
@@ -76,7 +77,10 @@ export async function verifyStoredSources(context: StructureInspectionContext, m
   if (replacementIdentity !== undefined && nativeEnhancedStereoAtomIndicators(molecule).length) {
     throw new ChemistryRefusal("its stereo annotations can't be matched to the drawn structure", `The stored annotations of "${molecule.id}" cannot be verified by a plain SMILES chemical edit.`);
   }
-  const check = async (format: Exclude<MoleculeObject["structureFormat"], "unknown">, value: string) => {
+  const check = async (format: Exclude<MoleculeObject["structureFormat"], "unknown">, stored: string) => {
+    // A source stored before hydrogen bonds were left out of it (or brought in from outside) may still
+    // hold their type 10 records; the check reads it without them, as the drawn graph is read.
+    const value = format === "smiles" ? stored : molfileWithoutHydrogenBonds(stored);
     validateInspectionSource({ format, structure: value });
     // Drawn atoms have no map field, so a mapped stored source never matches them: when a refusal
     // follows, name that cause before any generic one (an AAMAP= keyword is also an unchecked field).

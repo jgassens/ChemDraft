@@ -3,6 +3,7 @@
 
 import {
   applyPatches,
+  chemicalBonds,
   type ChemDraftDocument,
   ChemDraftSyntheticStylePreset,
   type MoleculeAtom,
@@ -210,13 +211,14 @@ export function createSmilesMolecule(
       y: atom.y,
       formalCharge: atom.charge
     })),
-    bonds: depiction.bonds.map((bond, index) => ({
+    // A depiction generated from SMILES holds no hydrogen bond; one passed in anyway is no chemical bond.
+    bonds: depiction.bonds.flatMap((bond, index) => bond.order === "hydrogen" ? [] : [{
       id: `b${index}`,
       fromAtomId: `a${bond.from}`,
       toAtomId: `a${bond.to}`,
       order: bond.order,
       ...(options.openUnspecifiedDoubleBonds && bond.stereo === "either" ? { stereo: "either" as const } : {})
-    })),
+    }]),
     warnings: []
   };
 
@@ -414,7 +416,7 @@ export function representativeNativeMoleculeBondLength(molecule: MoleculeObject)
   const atomById = new Map(molecule.atoms.map((atom) => [atom.id, atom]));
   const heavyDistances: number[] = [];
   const allDistances: number[] = [];
-  for (const bond of molecule.bonds) {
+  for (const bond of chemicalBonds(molecule.bonds)) {
     const from = atomById.get(bond.fromAtomId);
     const to = atomById.get(bond.toAtomId);
     if (!from || !to) {
@@ -644,7 +646,7 @@ export function defaultDoubleBondSide(molecule: MoleculeObject, bond: MoleculeBo
   }
 
   const { fromAtom, toAtom, normal } = geometry;
-  const score = molecule.bonds.reduce((sum, candidate) => {
+  const score = chemicalBonds(molecule.bonds).reduce((sum, candidate) => {
     const neighborId =
       candidate.id === bond.id
         ? undefined

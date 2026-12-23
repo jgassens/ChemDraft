@@ -9,6 +9,8 @@ import {
   stylePresetToObjectStyle,
   DocumentStylePreset,
   isDativeBond,
+  chemicalBonds,
+  chemicalMolecule,
   moleculeToMolfileV2000,
   moleculeToMolfileV3000,
   UnknownBondOrderError,
@@ -501,8 +503,9 @@ function withDativeBondStyles(
     // The metadata was calculated before the structural insert knew these bonds were dative.
     // Omit that stale derived cache; the native graph and RDKit identity remain authoritative.
     chemistry: undefined,
+    // RDKit writes a dative bond (SMILES "->") donor first, so it is drawn as an arrow from donor to acceptor.
     bonds: molecule.bonds.map((bond, index): MoleculeBond => dative.has(index)
-      ? { ...bond, display: { ...(bond.display ?? {}), bondStyle: "dashed" } }
+      ? { ...bond, display: { ...(bond.display ?? {}), bondStyle: "dashed", dativeArrow: true } }
       : bond)
   };
 }
@@ -532,8 +535,9 @@ function identityMolfile(
   }
   // A valid group label ("Me", "OMe") is written as its atoms, appended after the drawn atoms and
   // bonds, so the identity is the molecule the label means and every drawn bond index still holds.
-  // A bonded "Ar" (aryl) is a warned placeholder, never argon.
-  const { molecule, placeholderAtoms } = expandNativeMoleculeLabelGroups(drawn);
+  // A bonded "Ar" (aryl) is a warned placeholder, never argon. A hydrogen bond is no chemical bond:
+  // it is left out here, also from an external molfile, so bond indices count only the bonds written.
+  const { molecule, placeholderAtoms } = expandNativeMoleculeLabelGroups(chemicalMolecule(drawn));
   const write = (flavor: "v2000" | "v3000", options: Parameters<typeof moleculeToMolfileV2000>[1]) =>
     externalNominalBondLength === undefined
       ? (flavor === "v2000" ? moleculeToMolfileV2000 : moleculeToMolfileV3000)(molecule, options)
@@ -577,7 +581,8 @@ export function externalIdentityMolfile(built: BuiltSmilesDocument): string {
  * comparison would hide agent chemical edits. Native either flags take precedence.
  */
 function uncheckedCurrentMoleculeIdentityMolfile(molecule: MoleculeObject, warnings: string[] = []) {
-  const currentDativeIndices = molecule.bonds.flatMap((bond, index) => isDativeBond(bond) ? [index] : []);
+  // Positions among the bonds identityMolfile writes, which leave hydrogen bonds out.
+  const currentDativeIndices = chemicalBonds(molecule.bonds).flatMap((bond, index) => isDativeBond(bond) ? [index] : []);
   const storedSemantics = sourceBondSemantics(molecule.structure);
   const current = { unspecifiedDoubleBondIndices: [], dativeBondIndices: currentDativeIndices };
   // Native stereo intent is authoritative even after coordinates are edited. The legacy

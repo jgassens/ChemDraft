@@ -313,16 +313,23 @@ describe("CDXML dative bonds", () => {
     expect(opened.warnings?.some(({ code }) => code === "cdxml.bond_order_import_unsupported")).toBe(false);
   });
 
-  it("says so when it reads a ChemDraw dashed single bond as dative", () => {
+  it("reads a plain dashed single bond as the real single bond the file states, never as dative", () => {
     const opened = openChemDraftPayload(`<CDXML><page id="1"><fragment id="f">
       <n id="o" p="0 0" Element="8"/><n id="h" p="14 0" Element="1"/>
       <b id="b" B="o" E="h" Display="Dash"/>
     </fragment></page></CDXML>`);
     const bond = (opened.document?.pages[0].objects[0] as MoleculeObject).bonds[0];
-    expect(bond).toMatchObject({ order: "single", display: { bondStyle: "dashed" } });
-    expect(opened.warnings?.map(({ code }) => code)).toContain("cdxml.dashed_single_read_as_dative");
+    expect(bond).toMatchObject({ order: "single", display: { bondStyle: "dashed-single" } });
+    expect(opened.warnings?.map(({ code }) => code)).not.toContain("cdxml.dashed_single_metal_bond_read_as_single");
+    // To a metal it says so, and still never guesses dative.
+    const metal = openChemDraftPayload(`<CDXML><page id="1"><fragment id="f">
+      <n id="n" p="0 0" Element="7"/><n id="m" p="14 0" Element="29"/>
+      <b id="b" B="n" E="m" Display="Dash"/>
+    </fragment></page></CDXML>`);
+    expect((metal.document?.pages[0].objects[0] as MoleculeObject).bonds[0]).toMatchObject({ order: "single", display: { bondStyle: "dashed-single" } });
+    expect(metal.warnings?.map(({ code }) => code)).toContain("cdxml.dashed_single_metal_bond_read_as_single");
     // A bond written as dative needs no such note: it is what it says.
-    expect(openChemDraftPayload(dativeCdxml).warnings?.map(({ code }) => code) ?? []).not.toContain("cdxml.dashed_single_read_as_dative");
+    expect(openChemDraftPayload(dativeCdxml).warnings?.map(({ code }) => code) ?? []).not.toContain("cdxml.dashed_single_metal_bond_read_as_single");
   });
 
   it("keeps a dative bond's donor-to-acceptor direction when its display was a wedge", () => {
@@ -1916,7 +1923,7 @@ describe("CDXML-compatible ChemDraft envelope", () => {
     expect(displayMolecule?.bonds.map((bond) => bond.display?.bondStyle)).toEqual([
       "wedge",
       "hashed",
-      "dashed",
+      "dashed-single",
       "bold"
     ]);
     expect(displays.warnings.map((item) => item.code)).not.toContain("cdxml.bond_display_unsupported");
@@ -3013,7 +3020,7 @@ describe("CDXML import warnings name their atoms and bonds", () => {
     <n id="a1" p="14 0" Element="119"/>
     <n id="a2" p="28 0"/>
     <n id="a3" p="42 0"/>
-    <n id="a4" p="56 0"/>
+    <n id="a4" p="56 0" Element="26"/>
     <b id="b0" B="a0" E="a1" Order="1.5"/>
     <b id="b1" B="a1" E="a2" Order="7"/>
     <b id="b2" B="a2" E="a3" Display="NoSuchDisplay"/>
@@ -3036,14 +3043,14 @@ describe("CDXML import warnings name their atoms and bonds", () => {
     expect(warning("cdxml.bond_order_import_unsupported")).toMatchObject({ sourceObjectId: molecule.id, bondIds: [molecule.bonds[1].id] });
   });
 
-  it("an unsupported display and a dashed single bond name their bonds", () => {
+  it("an unsupported display and a dashed single bond to a metal name their bonds", () => {
     expect(warning("cdxml.bond_display_unsupported")).toMatchObject({ sourceObjectId: molecule.id, bondIds: [molecule.bonds[2].id] });
-    expect(warning("cdxml.dashed_single_read_as_dative")).toMatchObject({ sourceObjectId: molecule.id, bondIds: [molecule.bonds[3].id] });
+    expect(warning("cdxml.dashed_single_metal_bond_read_as_single")).toMatchObject({ sourceObjectId: molecule.id, bondIds: [molecule.bonds[3].id] });
   });
 
   it("names only bonds that were imported: a bond skipped for a missing endpoint is not named", () => {
     const skipped = openChemDraftPayload(`<CDXML><page id="1"><fragment id="f">
-      <n id="a0" p="0 0"/>
+      <n id="a0" p="0 0" Element="26"/>
       <n id="a1" p="14 0"/>
       <b id="b0" B="a0" E="a1" Order="1.5"/>
       <b id="b1" B="a1" E="missing" Order="1.5"/>
@@ -3055,7 +3062,7 @@ describe("CDXML import warnings name their atoms and bonds", () => {
     const aromatic = skipped.warnings.filter(({ code }) => code === "cdxml.aromatic_bond_import_approximation");
     expect(aromatic.map((item) => item.bondIds)).toEqual([["bond_001"], undefined]);
     expect(aromatic.every((item) => item.sourceObjectId === kept.id)).toBe(true);
-    const dashed = skipped.warnings.find(({ code }) => code === "cdxml.dashed_single_read_as_dative");
+    const dashed = skipped.warnings.find(({ code }) => code === "cdxml.dashed_single_metal_bond_read_as_single");
     expect(dashed).toMatchObject({ sourceObjectId: kept.id });
     expect(dashed && "bondIds" in dashed).toBe(false);
   });
@@ -3063,7 +3070,7 @@ describe("CDXML import warnings name their atoms and bonds", () => {
   it("keeps the document's stored warnings to code, message and object", () => {
     // Atom and bond ids are for the open-time list only; the saved compatibility record is unchanged.
     const stored = opened.document?.compatibility?.warnings ?? [];
-    expect(stored.map(({ code }) => code)).toEqual(expect.arrayContaining(["cdxml.atom_element_unknown", "cdxml.dashed_single_read_as_dative"]));
+    expect(stored.map(({ code }) => code)).toEqual(expect.arrayContaining(["cdxml.atom_element_unknown", "cdxml.dashed_single_metal_bond_read_as_single"]));
     for (const item of stored) {
       expect(Object.keys(item).sort()).toEqual(item.objectId === undefined ? ["code", "message"] : ["code", "message", "objectId"]);
     }

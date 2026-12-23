@@ -271,9 +271,23 @@ describe("headless ChemDraft rendering", () => {
 
   it("renders the reviewer's Pt coordination bonds as dative without changing ligand hydrogens", async () => {
     const rendered = await renderSmilesToAssets("N->[Pt+2](<-N)(Cl)Cl");
-    expect(rendered.molecule.bonds.filter((bond) => bond.display?.bondStyle === "dashed"))
-      .toHaveLength(2);
-    expect(rendered.svg.match(/data-bond-style="dashed"/g)).toHaveLength(2);
+    // Both bonds are dative, drawn as arrows from each N to the metal: a solid line and a filled head.
+    const element = (id: string) => rendered.molecule.atoms.find((atom) => atom.id === id)!.element;
+    expect(rendered.molecule.bonds.filter((bond) => bond.display?.bondStyle === "dashed")
+      .map((bond) => [element(bond.fromAtomId), element(bond.toAtomId), bond.display?.dativeArrow])).toEqual([
+      ["N", "Pt", true], ["N", "Pt", true]
+    ]);
+    expect(rendered.svg).not.toMatch(/stroke-dasharray=/);
+    const tips = [...rendered.svg.matchAll(/<polygon[^>]*data-dative-arrow="true"[^>]*points="([-\d.]+),([-\d.]+)/g)]
+      .map((match) => ({ x: Number(match[1]), y: Number(match[2]) }));
+    expect(tips).toHaveLength(2);
+    for (const tip of tips) {
+      const nearest = rendered.molecule.atoms.reduce((best, atom) =>
+        Math.hypot(atom.x - tip.x, atom.y - tip.y) < Math.hypot(best.x - tip.x, best.y - tip.y) ? atom : best);
+      expect(nearest.element).toBe("Pt");
+      // On the metal's half of the bond, clear of its label.
+      expect(Math.hypot(nearest.x - tip.x, nearest.y - tip.y)).toBeLessThan(15);
+    }
     expect(rendered.svg.match(/data-atom-label="NH3"/g)).toHaveLength(1);
     expect(rendered.svg.match(/data-atom-label="H3N"/g)).toHaveLength(1);
     expect(rendered.molecule.structure.match(/M  V30 \d+ 9 \d+ \d+/g)).toHaveLength(2);

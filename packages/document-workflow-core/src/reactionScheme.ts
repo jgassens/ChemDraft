@@ -1,7 +1,10 @@
 // Pure reaction-scheme placement shared by the CLI and document tools.
 
 import {
+  chemicalBonds,
   createEmptyDocument,
+  isDashedSingleBond,
+  isHydrogenBond,
   DocumentTextStyle,
   moleculeToMolfileV2000,
   type ArrowObject,
@@ -11,7 +14,8 @@ import {
   type NativeTextStyle,
   type ReactionObject,
   type TextObject,
-  textStyleToObjectStyle
+  textStyleToObjectStyle,
+  warningsBesideDisplayOnlyBondStyles
 } from "@chemdraft/chem-core";
 import { electronMarkInkBounds, moleculeInkBounds, nativeBondOrderResolution, reactionArrowInkBounds, reactionSchemeDrawingMetrics, representativeMoleculeBondLength,
   type FigureStyle } from "@chemdraft/layout-engine";
@@ -108,10 +112,17 @@ export async function layoutReactionSchemeAsync(options: ReactionSchemeLayoutOpt
     if (options.alignProduct && options.reactants.length) {
       await budget.yieldControl();
       if (budget.now() < budget.deadline) try {
-        const writerWarnings: string[] = [];
-        const references = options.reactants.map(reference => stereoPerceptionMolfile(reference.molecule, writerWarnings));
-        const product = stereoPerceptionMolfile(molecule, writerWarnings);
-        if (writerWarnings.length) throw new Error(writerWarnings.join(" "));
+        const blocking: string[] = [];
+        // A display-only style's own warning (a dashed single bond written as single) loses no chemistry.
+        const perceived = (component: MoleculeObject) => {
+          const writerWarnings: string[] = [];
+          const molfile = stereoPerceptionMolfile(component, writerWarnings);
+          blocking.push(...warningsBesideDisplayOnlyBondStyles(writerWarnings, component.bonds));
+          return molfile;
+        };
+        const references = options.reactants.map(reference => perceived(reference.molecule));
+        const product = perceived(molecule);
+        if (blocking.length) throw new Error(blocking.join(" "));
         const alignment = await options.alignProduct(references, product, budget);
         for (const reason of alignment?.warnings ?? (alignment?.molfile ? [] : ["skipped" as const])) warn(index, molecule.id, reason);
         if (alignment?.molfile) molecule = alignedMolecule(molecule, alignment.molfile);
@@ -131,9 +142,10 @@ export async function layoutReactionSchemeAsync(options: ReactionSchemeLayoutOpt
 function condenseSchemeLabels(molecule: MoleculeObject): MoleculeObject {
   const rebuild = (atoms: MoleculeObject["atoms"], bonds: MoleculeObject["bonds"]): MoleculeObject => {
     const condensed = { ...molecule, atoms, bonds };
-    const { contents, warnings } = moleculeToMolfileV2000(condensed, {
+    const written = moleculeToMolfileV2000(condensed, {
       fromDocFrame: true, kekuleBondOrders: nativeBondOrderResolution(atoms, bonds).kekuleOrders
     });
+    const contents = written.contents, warnings = warningsBesideDisplayOnlyBondStyles(written.warnings, bonds);
     return { ...condensed, structureFormat: "molfile-v2000", structure: contents,
       chemistry: nativeSingleBondGraphMetadata(atoms, bonds),
       ...(warnings.length ? { compatibility: { ...molecule.compatibility,
@@ -150,16 +162,20 @@ function condenseSchemeLabels(molecule: MoleculeObject): MoleculeObject {
     if (sodium && hydroxide) return rebuild([{ ...sodium, element: "NaOH", schemeAbbreviation: "NaOH", formalCharge: 0, labelVisible: true }], []);
   }
   let atoms = molecule.atoms, bonds = molecule.bonds;
+  // A dashed single bond is a plain single bond to chemistry (RULE D); any other style or stereo is not.
+  const plainSingle = (b: MoleculeObject["bonds"][number]) => b.order === "single" && b.stereo === undefined &&
+    (!b.display?.bondStyle || isDashedSingleBond(b));
   for (const metal of molecule.atoms.filter(a => a.element === "Mg" && a.formalCharge === 0 && !a.hydrogenCount && eligible(a))) {
-    const incident = bonds.filter(b => b.fromAtomId === metal.id || b.toAtomId === metal.id);
+    const incident = chemicalBonds(bonds).filter(b => b.fromAtomId === metal.id || b.toAtomId === metal.id);
     if (incident.length !== 2) continue;
     // Only R–Mg–Br: a second halide or other non-carbon ligand is a salt, not a Grignard.
-    const carbonBonds = incident.filter(b => b.order === "single" && b.stereo === undefined && !b.display?.bondStyle &&
+    const carbonBonds = incident.filter(b => plainSingle(b) &&
       atoms.some(a => a.id === (b.fromAtomId === metal.id ? b.toAtomId : b.fromAtomId) && a.element === "C"));
     if (carbonBonds.length !== 1) continue;
     for (const bond of incident) {
-      if (bond.order !== "single" || bond.stereo !== undefined || bond.display?.bondStyle) continue;
+      if (!plainSingle(bond)) continue;
       const halide = atoms.find(a => a.id === (bond.fromAtomId === metal.id ? bond.toAtomId : bond.fromAtomId));
+      // Any other bond on the bromine, a hydrogen bond included, keeps it drawn: the label would leave that bond no atom.
       if (!halide || halide.element !== "Br" || halide.formalCharge !== 0 || halide.hydrogenCount || !eligible(halide) ||
           bonds.filter(b => b.fromAtomId === halide.id || b.toAtomId === halide.id).length !== 1) continue;
       atoms = atoms.filter(a => a.id !== halide.id).map(a => a.id === metal.id ? { ...a, element: "MgBr", labelVisible: true } : a);
@@ -372,14 +388,16 @@ export function layoutReactionScheme(options: Omit<ReactionSchemeLayoutOptions, 
  * Atom/bond ids, chemistry, annotations and styles remain native. RDKit checked canonical identity. */
 function alignedMolecule(molecule: MoleculeObject, molfile: string): MoleculeObject {
   const depiction = pastedStructureDepictionFromMolfile(molfile);
-  if (depiction.atoms.length !== molecule.atoms.length || depiction.bonds.length !== molecule.bonds.length) {
+  // The engine never sees a hydrogen bond; it is put back by its atoms' ids, which the alignment keeps.
+  const chemical = chemicalBonds(molecule.bonds);
+  if (depiction.atoms.length !== molecule.atoms.length || depiction.bonds.length !== chemical.length) {
     throw new Error("Aligned depiction changed the native atom or bond count.");
   }
   const pair = (a: string, b: string) => [a, b].sort().join(":");
-  const originalBonds = new Map(molecule.bonds.map(bond => [pair(bond.fromAtomId, bond.toAtomId), bond]));
+  const originalBonds = new Map(chemical.map(bond => [pair(bond.fromAtomId, bond.toAtomId), bond]));
   const atoms = molecule.atoms.map((atom, index) => ({ ...atom,
     x: depiction.atoms[index]!.x, y: -depiction.atoms[index]!.y }));
-  const bonds = depiction.bonds.map(bond => {
+  const bonds: MoleculeObject["bonds"] = depiction.bonds.map(bond => {
     const fromAtomId = atoms[bond.from]!.id, toAtomId = atoms[bond.to]!.id;
     const original = originalBonds.get(pair(fromAtomId, toAtomId));
     if (!original) throw new Error("Aligned depiction changed the native atom connectivity.");
@@ -388,6 +406,7 @@ function alignedMolecule(molecule: MoleculeObject, molfile: string): MoleculeObj
     if (bond.wedge) display.bondStyle = bond.wedge;
     return { ...original, fromAtomId, toAtomId, display };
   });
+  bonds.push(...molecule.bonds.filter(isHydrogenBond));
   let result = normalizeNativeMoleculeGeometry({ ...molecule, atoms, bonds, structureFormat: "molfile-v2000", structure: molfile });
   result = { ...result, bonds: result.bonds.map(bond => bond.order === "double"
     ? { ...bond, display: { ...bond.display, doubleBondSide: defaultDoubleBondSide(result, bond) } } : bond) };

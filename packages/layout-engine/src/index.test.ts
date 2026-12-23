@@ -831,6 +831,46 @@ describe("layout-engine molecule growth planning", () => {
       expect(drag(10)?.existingBondAtomId).toBe("high");
     });
 
+    describe("two bonds on one line", () => {
+      const drag = (near: number, far: number, reach: number, options: { bend?: number; aim?: number; swap?: boolean; extra?: object } = {}) => {
+        const atoms = [source, { id: "near", ...polar(source, 17, near) }, { id: "far", ...polar(source, 17 + (options.bend ?? 0), far) }];
+        const bonds = [{ id: "b0", fromAtomId: "source", toAtomId: "near" }, { id: "b1", fromAtomId: "far", toAtomId: "source" }];
+        const degrees = 17 + (options.aim ?? 0);
+        return planFreeformBondExtension({
+          atoms, bonds: options.swap ? bonds.reverse() : bonds, sourceAtomId: "source", endPoint: polar(source, degrees, reach), bondLength, pageBounds,
+          minimumBondLength: 4.5, directionDegrees: Math.round(degrees / 15) * 15, ...options.extra
+        })?.existingBondAtomId;
+      };
+
+      it("the pointer's distance decides, with 20% of a bond length past the nearer atom, in either order in the file", () => {
+        for (const swap of [false, true]) for (const aim of [-4, 0, 4]) {
+          for (const reach of [5, 10, 14, 19]) expect(drag(14.7, 44, reach, { swap, aim }), `${reach} aim ${aim}`).toBe("near");
+          for (const reach of [20, 26, 41, 44, 66, 150]) expect(drag(14.7, 44, reach, { swap, aim }), `${reach} aim ${aim}`).toBe("far");
+        }
+      });
+
+      it("takes two bonds for one line while the nearer atom is within 2 px of the farther bond; beyond that the angle decides", () => {
+        // At 14.7 px, 7.5 degrees is 1.9 px off the line and 8.5 degrees 2.2 px.
+        for (const swap of [false, true]) for (const side of [1, -1]) {
+          expect(drag(14.7, 44, 40, { swap, bend: 7.5 * side })).toBe("far");
+          expect(drag(14.7, 44, 10, { swap, bend: 7.5 * side, aim: 7.5 * side })).toBe("near");
+          expect(drag(14.7, 44, 40, { swap, bend: 8.5 * side })).toBe("near");
+          expect(drag(14.7, 44, 10, { swap, bend: 8.5 * side, aim: 8.5 * side })).toBe("far");
+        }
+      });
+
+      it("a free angle whose planned end meets one of them edits the one the pointer is on", () => {
+        const free = (near: number, far: number, reach: number, swap: boolean) =>
+          drag(near, far, reach, { swap, extra: { directionDegrees: 17, freeAngle: true } });
+        for (const swap of [false, true]) {
+          // The bond is planned 22 px long at any of these reaches.
+          expect(free(20, 44, 28, swap)).toBe("far");
+          expect(free(14.7, 22, 10, swap)).toBe("near");
+          expect(free(14.7, 44, 26, swap)).toBeUndefined();
+        }
+      });
+    });
+
     it("the page edge cutting a drag beside the bond back to 4 px from the neighbor draws nothing", () => {
       // 12 degrees off a short bond: on its own the bond ends clear of the neighbor, cut at the edge it does not.
       const at = { id: "neighbor", ...polar(source, 3, 20) };
@@ -868,6 +908,19 @@ describe("layout-engine molecule growth planning", () => {
       expect(outward?.existingBondAtomId).toBeUndefined();
       expect(outward?.newAtomPoint.x).toBeCloseTo(278, 8);
       expect(outward?.newAtomPoint.y).toBeCloseTo(300, 8);
+    });
+
+    it("keeps an sp end that holds a hydrogen bond linear, and gives way at the page edge as without the bond", () => {
+      const atoms = [source, { id: "carbon", ...polar(source, 180, 22) }, { id: "water", ...polar(source, 90, 36) }];
+      const triple = [{ id: "bond", fromAtomId: "carbon", toAtomId: "source", order: "triple" }];
+      const bonds = [...triple, { id: "h", fromAtomId: "source", toAtomId: "water", order: "hydrogen" }];
+      expect(linearBondGrowthAimDegrees("source", atoms, bonds)).toBe(linearBondGrowthAimDegrees("source", atoms, triple));
+      const drag = (held: typeof bonds) => planFreeformBondExtension({
+        atoms, bonds: held, sourceAtomId: "source", endPoint: polar(source, -20, 22), bondLength,
+        directionDegrees: linearBondGrowthAimDegrees("source", atoms, triple), pageBounds: { x: 0, y: 0, width: 303, height: 600 }
+      });
+      // Straight on there is 3 px of page, so the bond turns off the axis, up to the pointer's side.
+      for (const held of [triple, bonds]) expect(drag(held)!.newAtomPoint.y).toBeLessThan(290);
     });
 
     it("judges the unclamped endpoint: a long drag the page edge cuts back onto the neighbor is no edit", () => {

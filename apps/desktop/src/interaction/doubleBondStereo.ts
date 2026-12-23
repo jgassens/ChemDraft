@@ -1,4 +1,4 @@
-import type { MoleculeObject } from "@chemdraft/chem-core";
+import { chemicalBonds, type MoleculeObject } from "@chemdraft/chem-core";
 import type { perceiveDoubleBondStereoFromMolfile } from "@chemdraft/ocl-adapter";
 
 export type DoubleBondStereoReader = typeof perceiveDoubleBondStereoFromMolfile;
@@ -26,7 +26,8 @@ export function perceivedSpecifiedDoubleBondIds(
 export function doubleBondStereoState(molecule: MoleculeObject): Map<string, "either" | -1 | 0 | 1> {
   const atoms = new Map(molecule.atoms.map(atom => [atom.id, atom]));
   const neighbors = new Map<string, string[]>();
-  for (const bond of molecule.bonds) {
+  // A hydrogen-bonded partner is no ligand of the double bond.
+  for (const bond of chemicalBonds(molecule.bonds)) {
     for (const [a, b] of [[bond.fromAtomId, bond.toAtomId], [bond.toAtomId, bond.fromAtomId]]) {
       const adjacent = neighbors.get(a) ?? [];
       adjacent.push(b);

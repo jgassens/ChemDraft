@@ -1,4 +1,4 @@
-import { moleculeToMolfileV2000, moleculeToMolfileV3000, warningsBesideDashedSecondLine, type MoleculeObject } from "@chemdraft/chem-core";
+import { chemicalMolecule, moleculeToMolfileV2000, moleculeToMolfileV3000, warningsBesideDashedSecondLine, type MoleculeObject } from "@chemdraft/chem-core";
 import { nativeBondOrderResolution } from "@chemdraft/layout-engine";
 import { expandNativeMoleculeLabelGroups, nativeSingleHeavyElementLabelValence } from "./atoms";
 import type { RdkitJsMol, RdkitJson, RdkitMinimalModule } from "@chemdraft/rdkit-adapter";
@@ -245,7 +245,8 @@ export function chemicalIdentityMolfile(drawn: MoleculeObject, warnings: string[
 
 /** Also retain the graph in CTAB order for callers that map engine indices to drawn IDs. */
 export function chemicalIdentitySource(drawn: MoleculeObject, warnings: string[], version: "v2000" | "v3000") {
-  const { molecule, placeholderAtoms } = expandNativeMoleculeLabelGroups(drawn);
+  // The graph returned is the one written, in CTAB order: no hydrogen bonds.
+  const { molecule, placeholderAtoms } = expandNativeMoleculeLabelGroups(chemicalMolecule(drawn));
   const write = version === "v2000" ? moleculeToMolfileV2000 : moleculeToMolfileV3000;
   const molfile = write(molecule, { fromDocFrame: true, unknownBondOrders: "refuse", warnings,
     abbreviations: "rgroup", placeholderAtoms, spellLabel: nativeSingleHeavyElementLabelValence,

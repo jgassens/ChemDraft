@@ -1,4 +1,4 @@
-import { molfileWritableBonds, UnknownBondOrderError, type MoleculeObject } from "@chemdraft/chem-core";
+import { chemicalBonds, molfileWritableBonds, UnknownBondOrderError, type MoleculeObject } from "@chemdraft/chem-core";
 // One static import. Each function here used to run its own `import("@tauri-apps/api/core")`, and
 // the fire-and-forget one in logEngine3dDiagnostic overlapped the session start's; under Vitest's
 // module mocker the overlapping import resolved to the real module, not the test's mock. The browser
@@ -429,7 +429,8 @@ export function createEngine3dSessionInputFromMolecule(
   options: Engine3dMoleculeSessionOptions = {}
 ): Engine3DSessionInput {
   const atomIdByMolfileIndex = molecule.atoms.map((atom) => atom.id);
-  const bonds = molecule.bonds.map((bond) => ({
+  // A hydrogen bond is no chemical bond: the engine never gets it, and a flatten keeps it by atom id.
+  const bonds = chemicalBonds(molecule.bonds).map((bond) => ({
     id: bond.id,
     fromAtomId: bond.fromAtomId,
     toAtomId: bond.toAtomId,

@@ -4,7 +4,7 @@
 // each condition with the atom it sits on, so the status line can say what is wrong once at fusion
 // time and a later persistent marker can reuse the same predicates. Nothing here is stored: the
 // conditions are recomputed from the molecule in hand.
-import { isDativeBond, type MoleculeAtom, type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
+import { chemicalMolecule, isDativeBond, type MoleculeAtom, type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
 import { nativeAtomValenceForCharge, nativeBondOrderResolution } from "@chemdraft/layout-engine";
 
 export type BenzeneFusionConditionKind =
@@ -55,7 +55,9 @@ function bondsByAtomOf(bonds: readonly MoleculeBond[]): Map<string, MoleculeBond
 }
 
 /** The fused ring's bonds in ring order (bond i joins atom i and atom i+1), or undefined if one is missing. */
-export function benzeneFusionRingBonds(molecule: MoleculeObject, ringAtomIds: readonly string[]): MoleculeBond[] | undefined {
+export function benzeneFusionRingBonds(drawn: MoleculeObject, ringAtomIds: readonly string[]): MoleculeBond[] | undefined {
+  // A hydrogen bond is no ring bond.
+  const molecule = chemicalMolecule(drawn);
   const ring: MoleculeBond[] = [];
   for (let index = 0; index < ringAtomIds.length; index += 1) {
     const a = ringAtomIds[index]!;
@@ -83,7 +85,8 @@ export function benzeneFusionRingAlternates(molecule: MoleculeObject, ringAtomId
 }
 
 /** Simple cycles of five and six atoms, each once. */
-function smallRings(molecule: MoleculeObject): RingCycle[] {
+function smallRings(drawn: MoleculeObject): RingCycle[] {
+  const molecule = chemicalMolecule(drawn);
   const index = new Map(molecule.atoms.map((atom, position) => [atom.id, position]));
   const adjacency = new Map<string, { atomId: string; bondId: string }[]>();
   for (const bond of molecule.bonds) {
@@ -155,10 +158,11 @@ function benzenoidRingBondIds(molecule: MoleculeObject, bondsByAtom: ReadonlyMap
  * exemption is gone from the status string only, so the committed product does not change.
  */
 export function benzeneFusionConditions(
-  molecule: MoleculeObject,
+  drawn: MoleculeObject,
   ringAtomIds: readonly string[],
   options: { exemptBenzenoidDoubles?: boolean } = {}
 ): BenzeneFusionCondition[] {
+  const molecule = chemicalMolecule(drawn);
   const ringIds = [...new Set(ringAtomIds)];
   const ringBonds = benzeneFusionRingBonds(molecule, ringIds) ?? [];
   const ringBondIds = new Set(ringBonds.map((bond) => bond.id));
