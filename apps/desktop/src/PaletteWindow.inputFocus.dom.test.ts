@@ -13,7 +13,7 @@ import { allShellCommands, moleculeStructureBondLengthCommandId, objectCustomCol
 import { createPhase4Document } from "./documentWorkflow";
 import { createDesktopShortcutRegistry } from "./keyboardShortcuts";
 import {
-  DOM_COMMAND_EVENT, broadcastToolsetCustomizeMode, broadcastToolsetTextStyle, createToolsetTextStylePayload,
+  DOM_COMMAND_EVENT, broadcastToolsetCommandSpecs, broadcastToolsetCustomizeMode, broadcastToolsetTextStyle, createToolsetTextStylePayload,
   sendPaletteCommand, sendPaletteCommandCancel, sendPaletteCommandCommit, sendPaletteCommandPreview, startPaletteWindowDrag, type ToolsetPopoverContentPayload
 } from "./window-manager";
 import type { NativePanelFocusEvent } from "./plugins/pluginPanelInputFocus";
@@ -476,8 +476,7 @@ describe.each(["macos", "windows"] as const)("palette input focus (%s)", (platfo
     }
     // Export is Ctrl+Cmd+E on macOS, which collapses to Ctrl+E elsewhere.
     for (const [key, shiftKey, command, ctrlKey] of [
-      ["s", false, "document.save"], ["s", true, "document.saveAs"], ["o", false, "document.open"],
-      ["n", false, "document.new"], ["w", false, "document.closeTab"],
+      ["s", false, "document.save"], ["s", true, "document.saveAs"],
       ["e", false, "export.open", true], [",", false, "view.togglePreferences"],
       ["<", true, "view.zoomOut"], [";", false, "view.toggleRulers"]
     ] as const) {
@@ -498,27 +497,168 @@ describe.each(["macos", "windows"] as const)("palette input focus (%s)", (platfo
     }
   });
 
-  it("commits to the original document before Ctrl+Tab, leaving no draft to apply in the next tab", async () => {
+  /** The document window's snapshot for one tab: its selected molecule's bond length, and its key. */
+  async function tabSnapshot(documentKey: string, length: number) {
+    await act(async () => broadcastToolsetTextStyle(createToolsetTextStylePayload(
+      DefaultNativeTextStyle, "normal", undefined, "fill", lengthModel(length),
+      undefined, undefined, false, false, undefined, `${documentKey}/selection`, documentKey
+    )));
+  }
+  /** Tab A in front, and the command list the document window sends with `tabs` tabs open. */
+  async function mountTabA(tabs: 1 | 2) {
     const input = await mountSettings();
+    await act(async () => broadcastToolsetCommandSpecs(
+      allShellCommands(createPhase4Document(), undefined, { availability: { hasMultipleTabs: tabs > 1 } })
+    ));
+    await tabSnapshot("tab-a", 20);
+    expect(input.value).toBe("20");
+    return input;
+  }
+  const appChord = { ctrlKey: platform === "windows", metaKey: platform === "macos" };
+  const tabChanges = [
+    ["document.nextTab", "Tab", { ctrlKey: true }],
+    ["document.previousTab", "Tab", { ctrlKey: true, shiftKey: true }],
+    ["document.closeTab", "w", appChord],
+    ["document.new", "n", appChord],
+    ["document.open", "o", appChord]
+  ] as const;
+
+  it.each(tabChanges)("%s throws a typed number away: neither tab gets it, and no draft is left", async (command, key, modifiers) => {
+    const input = await mountTabA(2);
     await clickControl(input);
     await type(input, "31");
-    let activeDocument = "A";
-    const commits: Array<{ document: string; command: string }> = [];
-    vi.mocked(sendPaletteCommandCommit).mockImplementationOnce(async (command) => {
-      commits.push({ document: activeDocument, command });
-    });
-    vi.mocked(sendPaletteCommand).mockImplementationOnce(async (command) => {
-      expect(command).toBe("document.nextTab");
-      activeDocument = "B";
-    });
-    const event = await press(input, "Tab", { ctrlKey: true });
-    expect(event.defaultPrevented).toBe(true);
-    expect(activeDocument).toBe("B");
-    expect(commits).toEqual([{ document: "A", command: moleculeStructureBondLengthCommandId(31) }]);
-    await snapshot(40); // The destination document's selected molecule.
-    await act(async () => input.blur());
-    expect(sendPaletteCommandCommit).toHaveBeenCalledOnce();
+    const event = await press(input, key, modifiers);
+    // On macOS the menu's own New and Open keep their chord: with nothing to settle first, the
+    // palette has no reason to hold it back. Everything else is forwarded exactly once.
+    const menuOwnsChord = platform === "macos" && (command === "document.new" || command === "document.open");
+    expect(event.defaultPrevented).toBe(!menuOwnsChord);
+    if (menuOwnsChord) expect(sendPaletteCommand).not.toHaveBeenCalled();
+    else expect(sendPaletteCommand).toHaveBeenCalledExactlyOnceWith(command, { preserveInputFocus: true });
+    // Thrown away there and then: nothing has answered the command yet.
+    expect(input.value).toBe("20");
+    expect(input.dataset.paletteNumberDraft).toBe("false");
+    expect(sendPaletteCommandCommit).not.toHaveBeenCalled();
+    await tabSnapshot("tab-b", 40); // The destination document's selected molecule.
     expect(input.value).toBe("40");
+    expect(input.dataset.paletteNumberDraft).toBe("false");
+    await act(async () => input.blur());
+    await tabSnapshot("tab-a", 20);
+    await act(async () => { input.focus(); input.blur(); });
+    expect(sendPaletteCommandCommit).not.toHaveBeenCalled();
+    expect(input.value).toBe("20");
+  });
+
+  it("a number typed right after a tab change belongs to the new tab: leaving the box applies it there", async () => {
+    const input = await mountTabA(2);
+    await clickControl(input);
+    await type(input, "31");
+    await press(input, "Tab", { ctrlKey: true });
+    await tabSnapshot("tab-b", 40); // The box keeps the keyboard across the switch.
+    expect(document.activeElement).toBe(input);
+    await type(input, "33");
+    await act(async () => input.blur());
+    expect(sendPaletteCommandCommit).toHaveBeenCalledExactlyOnceWith(
+      moleculeStructureBondLengthCommandId(33), { documentKey: "tab-b" });
+  });
+
+  // Refused, or its dialog canceled: the tab stays in front. Close with one tab counts as disabled in the
+  // palette's copy of the commands, yet the document window closes that tab.
+  it.each(([1, 2] as const).flatMap((tabs) => tabChanges.slice(tabs === 1 ? 2 : 0).map((change) => [change[0], tabs, change] as const)))(
+    "%s with %i tab(s) that leaves the tab in front: the box shows the real value and later edits are ordinary ones",
+    async (_command, tabs, [, key, modifiers]) => {
+      const input = await mountTabA(tabs);
+      await clickControl(input);
+      await type(input, "31");
+      await press(input, key, modifiers);
+      expect(input.value).toBe("20");
+      await act(async () => input.blur()); // The file dialog, or "Save the changes?", takes the focus.
+      await tabSnapshot("tab-a", 25); // Another molecule of the same drawing is selected.
+      expect(input.value).toBe("25");
+      await clickControl(input);
+      await press(input, "Enter");
+      await act(async () => input.blur());
+      expect(sendPaletteCommandCommit).not.toHaveBeenCalled();
+      // The next number is applied by the first blur after it.
+      await clickControl(input);
+      await type(input, "33");
+      await act(async () => input.blur());
+      expect(sendPaletteCommandCommit).toHaveBeenCalledExactlyOnceWith(
+        moleculeStructureBondLengthCommandId(33), { documentKey: "tab-a" });
+    }
+  );
+
+  it.each([false, true])("Ctrl+Tab with one tab open leaves the typed number in the box, and leaving the box applies it (Shift: %s)", async (shiftKey) => {
+    const input = await mountTabA(1);
+    await clickControl(input);
+    await type(input, "31");
+    await press(input, "Tab", { ctrlKey: true, shiftKey });
+    expect(sendPaletteCommandCommit).not.toHaveBeenCalled();
+    expect(sendPaletteCommandCancel).not.toHaveBeenCalled();
+    expect(input.value).toBe("31");
+    expect(input.dataset.paletteNumberDraft).toBe("true");
+    expect(document.activeElement).toBe(input);
+    await act(async () => input.blur()); // A click on the page.
+    expect(sendPaletteCommandCommit).toHaveBeenCalledExactlyOnceWith(
+      moleculeStructureBondLengthCommandId(31), { documentKey: "tab-a" });
+  });
+
+  it.each(["slider", "color"].flatMap((kind) => tabChanges.map((change) => [kind, change[0], change] as const)))(
+    "an unconfirmed %s change is thrown away by %s, its preview too", async (kind, _command, [, key, modifiers]) => {
+      await mountTabA(2);
+      const control = container.querySelector<HTMLInputElement>(
+        kind === "slider" ? 'input[aria-label="Target bond length slider"]' : 'input[aria-label="Bond color"]')!;
+      const original = control.value;
+      await clickControl(control);
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(control, kind === "slider" ? "31" : "#0000ff");
+        control.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      expect(sendPaletteCommandPreview).toHaveBeenCalledOnce();
+      expect(control.value).not.toBe(original);
+      await press(control, key, modifiers);
+      expect(control.value).toBe(original);
+      expect(sendPaletteCommandCancel).toHaveBeenCalledExactlyOnceWith("palette.preview.cancel", { documentKey: "tab-a" });
+      // The key's own release, then the blur, in the same tab or the next one.
+      await act(async () => { control.dispatchEvent(new KeyboardEvent("keyup", { key, bubbles: true })); });
+      await act(async () => control.blur());
+      await tabSnapshot("tab-b", 40);
+      await act(async () => { control.focus(); control.blur(); });
+      expect(sendPaletteCommandCommit).not.toHaveBeenCalled();
+    }
+  );
+
+  it("a click on the words of a color field opens its chooser instead of dragging the window", async () => {
+    await mountSettings();
+    const color = container.querySelector<HTMLInputElement>('input[aria-label="Bond color"]')!;
+    expect(color.disabled).toBe(false);
+    const words = color.closest("label")!.querySelector<HTMLElement>(":scope > span")!;
+    expect(words.textContent).toBe("Bond color");
+    const opened = vi.fn();
+    color.addEventListener("click", opened); // The browser opens the chooser on this click.
+    await act(async () => {
+      expect(pointer(words, "pointerdown").defaultPrevented).toBe(false);
+      const down = new MouseEvent("mousedown", { button: 0, bubbles: true, cancelable: true });
+      words.dispatchEvent(down);
+      expect(down.defaultPrevented).toBe(false);
+      pointer(words, "pointerup");
+      pointer(words, "click");
+    });
+    await flush();
+    expect(startPaletteWindowDrag).not.toHaveBeenCalled();
+    expect(opened).toHaveBeenCalledOnce();
+    // The words borrow the keyboard for the chooser, as the square does.
+    expect(leases().map(([, args]) => args.editing)).toEqual([true]);
+
+    // Any other words, a number field's label included, still drag the window.
+    const others = [
+      container.querySelector<HTMLElement>(".molecule-inspector-target-label")!,
+      container.querySelector('input[aria-label="Target bond length"]')!.closest("label")!.querySelector<HTMLElement>("span")!
+    ];
+    for (const [index, other] of others.entries()) {
+      await act(async () => pointer(other, "pointerdown"));
+      expect(startPaletteWindowDrag).toHaveBeenCalledTimes(index + 1);
+      await act(async () => pointer(other, "pointerup"));
+    }
   });
 
   it.each(["checkbox", "range"])("forwards non-menu app chords from a held %s on both platforms", async (kind) => {
