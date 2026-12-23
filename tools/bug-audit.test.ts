@@ -58,11 +58,14 @@ it("refuses an update when autosave is disabled and deleting everything is unsav
 it("stops the updater before installation when an empty dirty drawing cannot be autosaved", async () => {
   const install = vi.fn(async () => undefined);
   const message = vi.fn(async () => undefined);
+  const flushSession = vi.fn(async () => undefined);
+  const unmarkSession = vi.fn(async () => undefined);
   const outcome = await runUpdateFlow("manual", {
     check: async () => ({ version: "1", currentVersion: "0", download: async () => undefined,
       install, close: async () => undefined }),
     confirm: async () => true, message, setStatus: () => undefined, showDocumentWindow: async () => undefined,
-    flushSession: async () => {
+    restart: async () => undefined, flushSession, unmarkSession,
+    flushSessionForRestart: async () => {
       const refusal = strictSessionFlushRefusal({ hydrated: true, saveEnabled: false,
         blank: true, fileState: { dirty: true } });
       if (refusal) throw new Error(refusal);
@@ -71,6 +74,8 @@ it("stops the updater before installation when an empty dirty drawing cannot be 
   expect(outcome).toBe("install-failed");
   expect(install).not.toHaveBeenCalled();
   expect(message).toHaveBeenCalledWith(expect.stringContaining("autosave is off"), expect.anything());
+  expect(flushSession).not.toHaveBeenCalled();
+  expect(unmarkSession).toHaveBeenCalledTimes(1);
 });
 
 it("exports the same NH2 chemistry with the engine as without it", async () => {
