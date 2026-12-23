@@ -278,7 +278,7 @@ clean-number history keeps its existing document route. On macOS Cmd+S uses the 
 exactly once with a clean field; a dirty typed draft commits first and the page saves exactly once.
 With a dirty draft, Save As/Export include the value; Ctrl+Tab, Close, New and Open throw it away at
 once, even if their dialog is canceled (Ctrl+Tab with one tab open keeps it).
-With a dirty draft, click another molecule or the empty page, fast and with the button held: the number goes to the molecule it was typed for, one Undo takes it back, and the click's selection stays. Click another tab, + or this tab's close button (then Cancel), fast and held: no tab changes. Click the tab already in front, or press another tab and release elsewhere: the number is applied. Repeat in the web build.
+With a dirty draft, click another molecule or the empty page, fast and with the button held: the number goes to the molecule it was typed for, one Undo takes it back, and the click's selection stays. Click another tab, +, or the close button of this tab while it has unsaved changes (then Cancel), fast and held: the number is applied in no tab. Click the tab already in front, or press another tab and release elsewhere: the number is applied. Repeat in the web build.
 From a held checkbox/slider on macOS, Cmd+= zooms, Ctrl+Tab switches tabs,
 and Cmd+W closes the document tab. Hover the disabled number box itself:
 its real wrapper shows not-allowed, even before the palette becomes key; no title means no tooltip.
