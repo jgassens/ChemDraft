@@ -1323,8 +1323,7 @@ describe("bond-tool drags match bond clicks", () => {
     describe.each([["hydrogen"], ["single"]] as const)("N-H and a %s bond from the N to the O", order => {
       const toOxygen: Bond = ["no", "n", "o", order];
 
-      it.each(cases)("%s at %s degrees: the bond under the pointer is edited, in any order in the file", async (tool, tilt) => {
-        for (const bonds of orders([toCarbon, hydride, toOxygen])) {
+      it.each(cases.flatMap(([tool, tilt]) => orders([toCarbon, hydride, toOxygen]).map(bonds => [tool, tilt, bonds] as const)))("%s at %s degrees: the bond under the pointer is edited, bond order %j", async (tool, tilt, bonds) => {
           const key = `${tool}-${order}-${tilt}-${named(bonds)}`;
           const clicked = { nh: await clickOn(tool, bonds, tilt, "nh", key), no: await clickOn(tool, bonds, tilt, "no", key) };
           expect(clicked.nh.undoable).toBe(true);
@@ -1333,11 +1332,9 @@ describe("bond-tool drags match bond clicks", () => {
             const dragged = await run(tool, drawn(bonds, tilt), { from: 0, to: along(tilt, share) }, `${key}-${share}`);
             expectClick(dragged, clicked[id], id, "n", `${key} at ${share}`);
           }
-        }
       }, 60_000);
 
-      it.each(cases)("%s at %s degrees, Option held: the bond whose atom the drag ends on, or a new atom as beside one bond", async (tool, tilt) => {
-        for (const bonds of orders([toCarbon, hydride, toOxygen])) {
+      it.each(cases.flatMap(([tool, tilt]) => orders([toCarbon, hydride, toOxygen]).map(bonds => [tool, tilt, bonds] as const)))("%s at %s degrees, bond order %j, Option held: the bond whose atom the drag ends on, or a new atom as beside one bond", async (tool, tilt, bonds) => {
           const key = `${tool}-${order}-${tilt}-${named(bonds)}-option`;
           const clicked = { nh: await clickOn(tool, bonds, tilt, "nh", key), no: await clickOn(tool, bonds, tilt, "no", key) };
           for (const [share, id] of [[1 / 3, "nh"], [0.93, "no"], [1, "no"]] as const) {
@@ -1349,7 +1346,6 @@ describe("bond-tool drags match bond clicks", () => {
             expect(after[0]!.atoms, `${key} at ${share}`).toHaveLength(6);
             expect(after[0]!.bonds.slice(0, 4), `${key} at ${share}`).toEqual(before[0]!.bonds);
           }
-        }
       }, 60_000);
     });
 
@@ -1377,15 +1373,15 @@ describe("bond-tool drags match bond clicks", () => {
       }
     }, 60_000);
 
-    it.each(cases)("%s at %s degrees: N-H and a hydrogen bond from that H to the O, dragged from each atom", async (tool, tilt) => {
+    it.each(cases.flatMap(([tool, tilt]) => orders([toCarbon, hydride, ["ho", "h", "o", "hydrogen"]]).flatMap(bonds => [0, 1, 2, 3].map(drag => [tool, tilt, bonds, drag] as const))))("%s at %s degrees, bond order %j, drag case %i: N-H and a hydrogen bond from that H to the O", async (tool, tilt, bonds, drag) => {
       const drags = [
         [0, "n", "nh", [0.17, 1 / 3]], [4, "h", "nh", [0.17, 0.02, -0.2]],
         [4, "h", "ho", [0.5, 0.65, 0.93, 1, 1.5]], [1, "o", "ho", [0.8, 0.65, 0.5, 0.35]]
       ] as const;
-      for (const bonds of orders([toCarbon, hydride, ["ho", "h", "o", "hydrogen"]])) {
+      {
         const key = `${tool}-chain-${tilt}-${named(bonds)}`;
         const clicked = { nh: await clickOn(tool, bonds, tilt, "nh", key), ho: await clickOn(tool, bonds, tilt, "ho", key) };
-        for (const [from, source, id, shares] of drags) for (const share of shares) {
+        for (const [from, source, id, shares] of [drags[drag]!]) for (const share of shares) {
           const name = `${key} from ${source} at ${share}`;
           expectClick(await run(tool, drawn(bonds, tilt), { from, to: along(tilt, share) }, name), clicked[id], id, source, name);
         }

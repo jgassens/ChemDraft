@@ -1,6 +1,6 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { depictSmiles2D } from "@chemdraft/ocl-adapter";
 import { applyPatch, applyPatches, nativeDrawingStyleFromObjectStyle, type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
 import {
@@ -22,6 +22,11 @@ import {
 } from "./documentWorkflow";
 import { NativeFreeformBondPreview } from "./documentWindow/canvas/nativeBondPreviews";
 import { nativeFragmentSproutTarget } from "./sproutHotkeys";
+
+// A file that never pauses for 60 seconds can fail reporting on slow machines.
+afterEach(async () => {
+  await new Promise<void>(resolve => setImmediate(resolve));
+});
 
 const polar = (origin: { x: number; y: number }, degrees: number, length: number) => ({
   x: origin.x + Math.cos(degrees * Math.PI / 180) * length,

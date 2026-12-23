@@ -27,7 +27,11 @@ import { MemoryStorage } from "./testSupport/memoryStorage";
 
 vi.mock("./rdkitWasmLoader", () => ({ registerRdkitWasmLoader: vi.fn() }));
 beforeEach(() => vi.stubGlobal("localStorage", new MemoryStorage()));
-afterEach(() => vi.unstubAllGlobals());
+// A file that never pauses for 60 seconds can fail reporting on slow machines.
+afterEach(async () => {
+  vi.unstubAllGlobals();
+  await new Promise<void>(resolve => setImmediate(resolve));
+});
 
 const OFFSET = 300;
 
