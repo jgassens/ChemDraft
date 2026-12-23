@@ -1900,6 +1900,12 @@ export function planPageSvgRender(
     anchorResolutionPage?: DocumentPage;
     /** Opt-in rendering for default-sized electron marks; stored custom styling always renders. */
     directElectronMarkEditing?: boolean;
+    /**
+     * Labels planned beforehand (`planMoleculeAtomLabels`), by molecule id: that molecule's bonds are cut for
+     * them and they are drawn, in place of labels planned from the molecule itself. The Spin 3D overlay draws
+     * every bond plain, but a coordination bond read as plain would cost its atom's label a hydrogen.
+     */
+    atomLabelPlans?: ReadonlyMap<string, readonly AtomLabelPlan[]>;
   } = {}
 ): PageSvgRenderPlan {
   if (!options.anchorResolutionPage) page = resolveArrowAttachments(page);
@@ -1918,6 +1924,9 @@ export function planPageSvgRender(
   return {
     fragments: page.objects.flatMap((object, layerIndex) => {
       if (object.type === "molecule") {
+        const atomLabels = options.atomLabelPlans?.get(object.id);
+        // Not the object's own plan, so the per-object cache neither answers it nor keeps it.
+        if (atomLabels) return flattenDocumentObjectSvg(planMoleculeObjectSvg(object, layerIndex, gapsByBondKey, atomLabels));
         return plannedMoleculeFragments(object, layerIndex, gapsByBondKey, objectIdsWithGaps);
       }
       const fragment = planDocumentObjectSvg(object, layerIndex, warnings, gapsByBondKey, options.anchorResolutionPage ?? page, options.directElectronMarkEditing);
@@ -2076,10 +2085,11 @@ function planDocumentObjectSvg(
 function planMoleculeObjectSvg(
   object: MoleculeObject,
   layerIndex: number,
-  gapsByBondKey: ReadonlyMap<string, readonly BondCrossingGap[]>
+  gapsByBondKey: ReadonlyMap<string, readonly BondCrossingGap[]>,
+  atomLabels?: readonly AtomLabelPlan[]
 ): PageSvgElementFragment {
   if (isNativeMoleculeGraph(object)) {
-    return planNativeMoleculeGraphSvg(object, layerIndex, gapsByBondKey);
+    return planNativeMoleculeGraphSvg(object, layerIndex, gapsByBondKey, atomLabels);
   }
 
   const label = object.structureFormat === "smiles" ? object.structure : `${object.structureFormat} object`;
@@ -2128,13 +2138,14 @@ function planMoleculeObjectSvg(
 function planNativeMoleculeGraphSvg(
   object: MoleculeObject,
   layerIndex: number,
-  gapsByBondKey: ReadonlyMap<string, readonly BondCrossingGap[]>
+  gapsByBondKey: ReadonlyMap<string, readonly BondCrossingGap[]>,
+  plannedAtomLabels?: readonly AtomLabelPlan[]
 ): PageSvgElementFragment {
   const resolution = nativeBondOrderResolution(object.atoms, object.bonds);
   const atomById = new Map(object.atoms.map((atom) => [atom.id, atom]));
   const drawingStyle = nativeDrawingStyleFromObjectStyle(object.style);
   const moleculeStrokeOpacity = nativeMoleculeStrokeOpacity(object);
-  const atomLabels = planMoleculeAtomLabels(object, resolution);
+  const atomLabels = plannedAtomLabels ?? planMoleculeAtomLabels(object, resolution);
   const labelPlanByAtomId = new Map(atomLabels.map((plan) => [plan.atom.id, plan]));
   // Ring double bonds default their inner line to the ring interior. Computed once per molecule.
   const ringInteriorSides = ringInteriorBondSides(object);

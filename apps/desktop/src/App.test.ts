@@ -491,6 +491,12 @@ describe("ChemDraft desktop shell", () => {
     expect(mainWindowSource).not.toContain('action.id === "document.discardUnrestoredTabs"');
   });
 
+  it("tells the plain Bond tool's user why a mapped crossed bond stays, not that it is at its maximum order", () => {
+    const cycle = mainWindowSource.slice(mainWindowSource.indexOf("const cycleNativeBondOrder = useCallback("));
+    expect(cycle.slice(0, cycle.indexOf("}, [")))
+      .toMatch(/mappedCrossedBondRefusal\(object, target\.bondId\)[^;]*;\s*setStatus\(locked \?\? "Bond is already at its maximum allowed order"\);/);
+  });
+
   it("keeps toolbar 3D cleanup separate from projected-plane rotate without conformer imports", () => {
     const implementationSource = [mainWindowSource, documentWorkflowSource].join("\n");
 
