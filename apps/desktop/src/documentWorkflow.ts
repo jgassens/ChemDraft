@@ -11367,10 +11367,16 @@ function nativePageBond(page: NativePageObjects, target: NativeMoleculeDeleteTar
   return from && to && { from, to, middle: { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 } };
 }
 
-/** Whether `point` is at the middle of the bond `target` names, which stays the bond's even under a label's letters. */
-function nativePointIsAtBondMiddle(page: NativePageObjects, target: NativeMoleculeDeleteTarget | undefined, point: PagePoint): boolean {
+/**
+ * Whether `point` is at the middle of the bond `target` names and the bond keeps it even under letters: where both its
+ * atoms have a drawn label, which leave next to nothing of the bond bare.
+ */
+function nativeBondKeepsMiddleAt(page: NativePageObjects, target: NativeMoleculeDeleteTarget | undefined, point: PagePoint): boolean {
   const bond = nativePageBond(page, target);
-  return bond !== undefined && distance(point, bond.middle) <= bondMiddleRadius;
+  const molecule = page.objects.find((object) => object.id === target?.objectId);
+  if (!bond || molecule?.type !== "molecule" || distance(point, bond.middle) > bondMiddleRadius) return false;
+  const { labels } = nativeAtomLabelPressBoxes(nativeMoleculeAsPainted(molecule));
+  return [bond.from, bond.to].every(({ id }) => labels.some(({ atomId }) => atomId === id));
 }
 
 /** The atom whose round target holds `point`, the nearest one in any molecule; at the same distance the one in front. */
@@ -11389,12 +11395,10 @@ function nativeAtomCircleAt(page: NativePageObjects, point: PagePoint, takesPart
 }
 
 /**
- * The atom a drawing tool takes at `point` on a drawn label: an atom whose round target holds the point, whichever
- * molecule it is in, else the label's own (`isBetterAtomLabelHit`). Undefined off every label. Atoms that `takesPart`
- * refuses are left out from the start, their labels too.
+ * The drawn label at `point` in any molecule, of two there the better (`isBetterAtomLabelHit`).
  * (A stored `rotation`, which only very old files have, is left as it was: no label there is a target.)
  */
-function nativeAtomAtLabel(page: NativePageObjects, point: PagePoint, takesPart?: (atom: PagePoint) => boolean): NativeAtomPressTarget | undefined {
+function nativeLabelAt(page: NativePageObjects, point: PagePoint, takesPart?: (atom: PagePoint) => boolean) {
   let label: (AtomLabelHit & { objectId: string }) | undefined;
   for (const molecule of page.objects) {
     if (molecule.type !== "molecule" || molecule.rotation !== 0) continue;
@@ -11402,15 +11406,26 @@ function nativeAtomAtLabel(page: NativePageObjects, point: PagePoint, takesPart?
     if (!hit || (label && !isBetterAtomLabelHit(hit, label)) || !isEditableNativeMoleculeGraph(molecule)) continue;
     label = { ...hit, objectId: molecule.id };
   }
+  return label;
+}
+
+/**
+ * The atom a drawing tool takes at `point` on a drawn label: an atom whose round target holds the point, whichever
+ * molecule it is in, else the label's own (`nativeLabelAt`). Undefined off every label. Atoms that `takesPart`
+ * refuses are left out from the start, their labels too.
+ */
+function nativeAtomAtLabel(page: NativePageObjects, point: PagePoint, takesPart?: (atom: PagePoint) => boolean): NativeAtomPressTarget | undefined {
+  const label = nativeLabelAt(page, point, takesPart);
   return label && (nativeAtomCircleAt(page, point, takesPart) ??
     { objectId: label.objectId, kind: "atom", atomId: label.atomId, distanceToPointer: label.distance });
 }
 
 /**
  * What a press at `point` on a drawn label acts on for a tool that draws from an atom (bonds, chains, rings): the
- * letters are part of their atom (`nativeAtomAtLabel`). `target` is what the pointer lookup found there. It keeps the
- * press where it is a bond of the label's own atom and the point is at its middle, or no tool could change its order
- * by a click any more. Undefined off every label, where the press is whatever `target` says.
+ * letters are part of their atom (`nativeAtomAtLabel`). `target` is what the pointer lookup found there. A bond it
+ * found keeps the press where the point is only in a label's space. A drawn letter comes before the bond, except at the
+ * middle of its atom's bond to another labeled atom, or no click could change that bond's order any more
+ * (`nativeBondKeepsMiddleAt`). Undefined off every label, where the press is whatever `target` says.
  * Only the drawing tools read this: selection, the eraser, marks, keys and text do not.
  */
 export function nativeLabelPressTarget(
@@ -11422,9 +11437,10 @@ export function nativeLabelPressTarget(
   if (target?.kind === "atom" && target.distanceToPointer <= atomHitRadius) return undefined;
   const atom = nativeAtomAtLabel(page, point);
   // Inside its round target the atom has every point, the middle of a short bond too.
-  const onOwnBond = atom && atom.distanceToPointer > atomHitRadius && target?.kind === "bond" && target.objectId === atom.objectId &&
-    (target.fromAtomId === atom.atomId || target.toAtomId === atom.atomId);
-  return onOwnBond && nativePointIsAtBondMiddle(page, target, point) ? target : atom;
+  if (!atom || atom.distanceToPointer <= atomHitRadius || target?.kind !== "bond") return atom;
+  if (!nativeLabelAt(page, point)?.drawn) return target;
+  const onOwnBond = target.objectId === atom.objectId && (target.fromAtomId === atom.atomId || target.toAtomId === atom.atomId);
+  return onOwnBond && nativeBondKeepsMiddleAt(page, target, point) ? target : atom;
 }
 
 /**

@@ -66,6 +66,49 @@ describe("the atom label under a point", () => {
     }
   });
 
+  const typed = (label: string): Atom[] => [{ element: label, x: 300, y: 300, labelLiteral: true }, leftBond];
+  const ammonium: Atom[] = [{ element: "N", x: 300, y: 300, formalCharge: 1 }, leftBond];
+  const monospace = "Courier New, Courier, monospace", handwriting = "Patrick Hand, cursive";
+  it.each<[string, Atom[], string?]>([
+    ["N(CH3)2", typed("N(CH3)2")], ["CH2CH2N(CH3)2", typed("CH2CH2N(CH3)2")], ["B(OH)2", typed("B(OH)2")], ["CO2Gly", typed("CO2Gly")],
+    ["CO2H", typed("CO2H")], ["NH3+", ammonium], ["13C", typed("13C")],
+    ["N(CH3)2", typed("N(CH3)2"), monospace], ["N(CH3)2", typed("N(CH3)2"), handwriting]
+  ])("%s: the points that are the label are those of its whole ink, and under a capital they are space (%#)", (label, atoms, atomLabelFontFamily) => {
+    const style = atomLabelFontFamily ? { atomLabelFontFamily } : {};
+    const object = molecule(atoms, style);
+    const [plan] = planMoleculeAtomLabels(object), [plain] = planMoleculeAtomLabels(molecule([{ element: "N", x: 300, y: 300 }, leftBond], style));
+    expect(plan!.label).toBe(label);
+    const { runs, chargeHitBounds: sign } = plan!.layout;
+    const whole = atomLabelInkBoxes(plan!).map((box, index) => (index === runs.length - 1 && sign) || box);
+    expect(whole).toHaveLength(runs.length);
+    // How far a plain capital, here the N of NH2, reaches below the line its run is set on.
+    const [capital] = atomLabelInkBoxes(plain!);
+    const reach = capital!.y + capital!.height - plain!.layout.runs[0]!.y;
+    const letters = whole.map((box, index) => runs[index]!.script === "normal" ? { ...box, height: Math.min(box.height, runs[index]!.y + reach - box.y) } : box);
+    // Between the first run and the last, at the height of the full-size ones.
+    const line = whole.filter((_, index) => runs[index]!.script === "normal");
+    const [left, right] = [whole[0]!.x + whole[0]!.width, whole.at(-1)!.x];
+    const top = Math.min(...line.map((box) => box.y)), bottom = Math.max(...line.map((box) => box.y + box.height));
+    const today = [...whole, ...right > left ? [{ x: left, y: top, width: right - left, height: bottom - top }] : []];
+
+    const holds = (boxes: typeof whole, x: number, y: number, by = 0) => boxes.some((box) =>
+      x >= box.x - by && x <= box.x + box.width + by && y >= box.y - by && y <= box.y + box.height + by);
+    const all = nativeAtomLabelPressBoxes(object), { anchor } = plan!;
+    let strip = 0;
+    for (let x = Math.min(...whole.map((box) => box.x)) - 1.03; x < Math.max(...whole.map((box) => box.x + box.width)) + 1; x += 0.13) {
+      for (let y = -12.03; y < 14; y += 0.13) {
+        const hit = atomLabelAtPoint(all, { x: anchor.x + x, y: anchor.y + y });
+        // A hair from an edge the test's own rounding could decide.
+        if (holds(today, x, y, 0.01) === holds(today, x, y, -0.01)) expect(hit !== undefined, `${x}, ${y}`).toBe(holds(today, x, y));
+        if (hit && holds(letters, x, y, 0.02) === holds(letters, x, y, -0.02)) expect(hit.drawn, `${x}, ${y}`).toBe(holds(letters, x, y));
+        if (holds(whole, x, y, -0.02) && !holds(letters, x, y, 0.02)) strip += 1;
+      }
+    }
+    // Only a bracket or a hanging y leaves a strip under the capitals beside it.
+    if (/[(y]/.test(label)) expect(strip).toBeGreaterThan(50);
+    else expect(strip).toBe(0);
+  });
+
   it("the charge sign is its atom by the box the canvas hits it with, and the space it is drawn clear of is not", () => {
     // Four bonds around an N+: the sign stands apart from the letter.
     const object = molecule([

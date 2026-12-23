@@ -7,10 +7,12 @@ export interface AtomLabelPressBox {
   atomId: string;
   /** The atom's center, which decides between two labels that overlap. */
   atom: LayoutPoint;
-  /** The box of each drawn run, the charge sign's among them. */
+  /** The box of each drawn run, the charge sign's among them, down to the bottom of its capitals. */
   letters: readonly LayoutBounds[];
   /** From the first run to the last at the height of the letters: what lies between two runs is the label's too. */
   space?: LayoutBounds;
+  /** The whole box of each run that hangs below its capitals (a bracket, a y): what `letters` leaves out of it is space too. */
+  hanging?: readonly LayoutBounds[];
 }
 
 /** A molecule's labels, with the box around all of them so a point far from every one is settled at once. */
@@ -23,7 +25,7 @@ export interface AtomLabelHit {
   atomId: string;
   /** From the point to the atom's center. */
   distance: number;
-  /** Whether a letter is drawn there, or the point is only between two of them. */
+  /** Whether a letter is drawn there, or the point is only in the label's space: between two runs, or under the capitals. */
   drawn: boolean;
 }
 
@@ -34,8 +36,8 @@ export function atomLabelPressBoxes(labels: readonly AtomLabelPressBox[]): AtomL
   let right = Number.NEGATIVE_INFINITY;
   let bottom = Number.NEGATIVE_INFINITY;
   // The space reaches no farther than the runs it lies between.
-  for (const { letters } of labels) {
-    for (const box of letters) {
+  for (const { letters, hanging = [] } of labels) {
+    for (const box of [...letters, ...hanging]) {
       left = Math.min(left, box.x);
       top = Math.min(top, box.y);
       right = Math.max(right, box.x + box.width);
@@ -56,9 +58,10 @@ export function atomLabelAtPoint(
 ): AtomLabelHit | undefined {
   if (!bounds || !boxHolds(bounds, point)) return undefined;
   let best: AtomLabelHit | undefined;
-  for (const { atomId, atom, letters, space } of labels) {
+  for (const { atomId, atom, letters, space, hanging } of labels) {
     const drawn = letters.some((box) => boxHolds(box, point));
-    if (!drawn && !(space && boxHolds(space, point)) || takesPart && !takesPart(atom)) continue;
+    const held = drawn || space && boxHolds(space, point) || hanging?.some((box) => boxHolds(box, point));
+    if (!held || takesPart && !takesPart(atom)) continue;
     const hit = { atomId, distance: Math.hypot(point.x - atom.x, point.y - atom.y), drawn };
     if (!best || isBetterAtomLabelHit(hit, best)) best = hit;
   }

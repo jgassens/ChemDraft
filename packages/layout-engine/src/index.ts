@@ -10510,8 +10510,9 @@ export function nativeAtomLabelChargeHitBoxes(object: MoleculeObject): readonly 
 
 /**
  * Each label as a press reads it, from the plans that draw it: the ink of each run, its charge sign as the box the
- * sign is hit by, and the space between the runs. A run whose ink is unknown is its layout box; a label's padding is
- * never part of it. All are scaled about the label anchor by the depth cue, as the fill is drawn.
+ * sign is hit by, and the space between the runs. The ink box of a full-size run with a bracket or a hanging y is as
+ * deep as that under every letter: below the capitals it is space. A run whose ink is unknown is its layout box; a
+ * label's padding is never part of it. All are scaled about the label anchor by the depth cue, as the fill is drawn.
  */
 function planAtomLabelPressBoxes(
   object: MoleculeObject,
@@ -10526,6 +10527,9 @@ function planAtomLabelPressBoxes(
     const { runs, chargeHitBounds: sign } = plan.layout;
     const ink = atomLabelRunInkBoxes(runs, plan.drawingStyle, plan.fontFamily)
       ?? runs.map((run) => atomLabelRunLayoutBox(run, plan.drawingStyle));
+    // The same runs with a capital for each character that hangs below one.
+    const capitals = atomLabelRunInkBoxes(runs.map((run) => ({ ...run, text: run.text.replace(/[()[\]{},;_/|Qgjpqy]/g, "H") })),
+      plan.drawingStyle, plan.fontFamily);
     // The sign is the last run (`withChargeHitBounds`). Set a hair after the letters it ends their line; one moved
     // clear of a bond stands alone.
     const letters = sign ? ink.slice(0, -1) : ink;
@@ -10533,10 +10537,15 @@ function planAtomLabelPressBoxes(
     const x = first.x + first.width;
     const end = sign && sign.x - (last.x + last.width) < plan.fontSizePx * 0.1 ? Math.max(last.x, sign.x) : last.x;
     const line = enclosingBounds(letters.filter((_, index) => runs[index]!.script === "normal"));
+    const drawn = letters.map((box, index) => {
+      const capital = runs[index]!.script === "normal" ? capitals?.[index] : undefined;
+      return capital && capital.y + capital.height < box.y + box.height ? { ...box, height: capital.y + capital.height - box.y } : box;
+    });
     return {
       atomId: plan.atom.id,
       atom: { x: plan.atom.x, y: plan.atom.y },
-      letters: (sign ? [...letters, sign] : letters).map(onPage),
+      letters: (sign ? [...drawn, sign] : drawn).map(onPage),
+      hanging: letters.filter((box, index) => drawn[index] !== box).map(onPage),
       ...(end > x ? { space: onPage({ ...line, x, width: end - x }) } : {})
     };
   }));
