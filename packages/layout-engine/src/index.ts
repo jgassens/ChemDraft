@@ -228,6 +228,7 @@ export interface BondExtensionPlan {
   neighborAtomIds: readonly string[];
   neighborAtomId?: string;
   targetAtomId?: string;
+  existingBondAtomId?: string;
   newAtomPoint: LayoutPoint;
   direction: LayoutPoint;
   distanceToClick: number;
@@ -380,7 +381,8 @@ export function linearBondGrowthAimDegrees(
   if (bondGrowthAngleDegrees(atomId, bonds) !== 180) {
     return undefined;
   }
-  const neighbors = bondedNeighbors(atoms, bonds, atomId);
+  // A hydrogen bond is no chemical bond: an sp end that holds one is still an end.
+  const neighbors = bondedNeighbors(atoms, bonds.filter((bond) => bond.order !== "hydrogen"), atomId);
   const atom = atoms.find((candidate) => candidate.id === atomId);
   if (!atom || neighbors.length !== 1) {
     return undefined;
@@ -688,6 +690,98 @@ function usableGrowthEndpoint(
   return bondsToExistingAtom || nearestOtherAtomDistance(atoms, source.id, point) >= bondLength * 0.25;
 }
 
+/** A new atom closer to an existing one than this part of a bond length lies on it. */
+export const atomOverlapFraction = 0.2;
+
+/**
+ * The atom bonded to `sourceAtomId` that a bond grown to `point` would land on, if any: a bond
+ * drawn there already exists, so the caller edits it instead of stacking an atom on its neighbor.
+ * Landing means within 2 px (at most 20% of a bond length); `aimed`, the planned end of a drag with
+ * a direction, widens that to the full 20%.
+ */
+export function findBondedNeighborAtGrowthEndpoint(input: {
+  atoms: readonly MoleculeLayoutAtom[];
+  bonds: readonly MoleculeLayoutBond[];
+  sourceAtomId: string;
+  point: LayoutPoint;
+  bondLength: number;
+  aimed?: boolean;
+}): MoleculeLayoutAtom | undefined {
+  const source = input.atoms.find((atom) => atom.id === input.sourceAtomId);
+  if (!source) {
+    return undefined;
+  }
+  const overlap = input.bondLength * atomOverlapFraction;
+  const tolerance = input.aimed ? overlap : Math.min(2, overlap);
+  return bondedNeighbors(input.atoms, input.bonds, source.id)
+    .map((atom) => ({ atom, distance: distance(atom, input.point) }))
+    .filter((hit) => hit.distance <= tolerance)
+    .sort((left, right) => left.distance - right.distance || left.atom.id.localeCompare(right.atom.id))[0]?.atom;
+}
+
+/** Whether a bond drawn from `source` to `end` would lie on the one to `neighbor`: within 11.5 degrees, 20% of a bond length at its end. */
+export function runsAlongBond(source: LayoutPoint, end: LayoutPoint, neighbor: LayoutPoint): boolean {
+  return angularDistance(angleBetweenPoints(source, end), angleBetweenPoints(source, neighbor)) <= Math.asin(atomOverlapFraction);
+}
+
+/**
+ * The bond a drag along `picked` edits. Bonds of one atom can share a line (an N-H drawn toward the O that
+ * the N is hydrogen-bonded to), where no angle tells them apart and the pointer's distance along it decides:
+ * the shortest bond it has not passed, allowing 20% of a bond length at the atom, or past them all the longest.
+ * Two bonds share a line where the nearer atom lies on the other bond as closely as a drop lands on an atom.
+ */
+function bondAtPointerOnLine(input: {
+  source: LayoutPoint;
+  neighbors: readonly MoleculeLayoutAtom[];
+  picked: MoleculeLayoutAtom;
+  pointer: LayoutPoint;
+  bondLength: number;
+}): MoleculeLayoutAtom {
+  const { source, picked } = input;
+  const overlap = input.bondLength * atomOverlapFraction;
+  const turnFromPicked = (point: LayoutPoint) => angularDistance(angleBetweenPoints(source, point), angleBetweenPoints(source, picked));
+  const onLine = [picked, ...input.neighbors.filter((neighbor) => neighbor.id !== picked.id && runsAlongBond(source, neighbor, picked) &&
+    Math.min(distance(source, neighbor), distance(source, picked)) * Math.sin(turnFromPicked(neighbor)) <= Math.min(2, overlap))]
+    .sort((left, right) => distance(source, left) - distance(source, right));
+  const reach = distance(source, input.pointer) * Math.cos(turnFromPicked(input.pointer));
+  return onLine.find((neighbor) => reach <= distance(source, neighbor) + overlap) ?? onLine[onLine.length - 1]!;
+}
+
+/**
+ * Where a snapped drag from `source` to `pointer` goes. The bonds the atom already has are stops of the
+ * 15-degree grid, and the stop nearest the pointer wins: a drag along a bond is that bond, whatever its
+ * tilt or length and however long the drag. A grid step is no stop where a bond drawn there would run
+ * along a bond the atom has or end on its atom. `directionDegrees`, the caller's aim, is kept wherever
+ * it is a stop.
+ */
+function aimedDragStop(input: {
+  source: LayoutPoint;
+  neighbors: readonly MoleculeLayoutAtom[];
+  pointer: LayoutPoint;
+  directionDegrees: number;
+  plannedLength: number;
+  bondLength: number;
+}): { directionDegrees: number; neighbor?: MoleculeLayoutAtom } {
+  const { source, neighbors } = input;
+  const aim = placementAimDegrees(source, input.pointer);
+  const turn = (degrees: number) => angularDistance(degreesToRadians(degrees), degreesToRadians(aim));
+  const isStop = (degrees: number) => {
+    const direction = directionFromAngle(degreesToRadians(degrees));
+    const end = { x: source.x + direction.x * input.plannedLength, y: source.y + direction.y * input.plannedLength };
+    return neighbors.every((neighbor) => !runsAlongBond(source, end, neighbor) && distance(end, neighbor) > input.bondLength * atomOverlapFraction);
+  };
+  const steps = [0, 1, -1, 2, -2].map((step) => (Math.round(aim / 15) + step) * 15).filter(isStop);
+  const nearest = [
+    ...neighbors.map((neighbor) => ({ directionDegrees: placementAimDegrees(source, neighbor), neighbor })),
+    ...steps.map((directionDegrees) => ({ directionDegrees, neighbor: undefined }))
+  ].sort((left, right) => turn(left.directionDegrees) - turn(right.directionDegrees))[0]!;
+  // Two bonds 30 to 38 degrees apart can leave no step free between them. A pointer 15 degrees off both goes along neither.
+  if (nearest.neighbor && turn(nearest.directionDegrees) >= Math.PI / 12 && isStop(aim)) {
+    return { directionDegrees: aim };
+  }
+  return nearest.neighbor || !isStop(input.directionDegrees) ? nearest : { directionDegrees: input.directionDegrees };
+}
+
 export function planFreeformBondExtension(input: FreeformBondExtensionPlanningInput): BondExtensionPlan | undefined {
   const configuredMinimumBondLength = input.minimumBondLength ?? 12;
   const minimumBondLength = input.forceCustomLength
@@ -709,6 +803,35 @@ export function planFreeformBondExtension(input: FreeformBondExtensionPlanningIn
 
   const breakawayDistance = input.customLengthBreakawayDistance ?? input.bondLength * 1.4;
   const lengthMode = input.forceCustomLength || (!input.standardLength && pointerDistance >= breakawayDistance) ? "custom" : "default";
+  const neighbors = bondedNeighbors(input.atoms, input.bonds, source.id);
+  const bondedLanding = (point: LayoutPoint, aimed = false) => findBondedNeighborAtGrowthEndpoint({
+    atoms: input.atoms,
+    bonds: input.bonds,
+    sourceAtomId: source.id,
+    point,
+    bondLength: input.bondLength,
+    aimed
+  });
+  const planTo = (target: MoleculeLayoutAtom, point: LayoutPoint, existingBond = false): BondExtensionPlan => ({
+    sourceAtomId: source.id,
+    terminalAtomId: source.id,
+    targetAtomId: target.id,
+    ...(existingBond ? { existingBondAtomId: target.id } : {}),
+    neighborAtomIds: neighbors.map((neighbor) => neighbor.id),
+    neighborAtomId: neighbors[0]?.id,
+    newAtomPoint: point,
+    direction: normalize({
+      x: target.x - source.x,
+      y: target.y - source.y
+    }),
+    distanceToClick: pointerDistance,
+    lengthMode
+  });
+  // A drop exactly on a bonded neighbor wins over an unbonded atom beside it.
+  const dropped = bondedLanding(input.endPoint);
+  if (dropped) {
+    return planTo(dropped, { x: dropped.x, y: dropped.y }, true);
+  }
   const snapTarget = lengthMode === "custom" || input.standardLength || input.directionDegrees !== undefined
     ? nearestFreeformSnapTarget({
         atoms: input.atoms,
@@ -718,41 +841,51 @@ export function planFreeformBondExtension(input: FreeformBondExtensionPlanningIn
         snapHitRadius: input.snapHitRadius ?? 18,
       })
     : undefined;
-  if (snapTarget) {
-    const neighbors = bondedNeighbors(input.atoms, input.bonds, source.id);
-    return {
-      sourceAtomId: source.id,
-      terminalAtomId: source.id,
-      targetAtomId: snapTarget.id,
-      neighborAtomIds: neighbors.map((neighbor) => neighbor.id),
-      neighborAtomId: neighbors[0]?.id,
-      newAtomPoint: clampPointToBounds(snapTarget, input.pageBounds),
-      direction: normalize({
-        x: snapTarget.x - source.x,
-        y: snapTarget.y - source.y
-      }),
-      distanceToClick: pointerDistance,
-      lengthMode
-    };
-  }
-
-  const pointerDirection = input.directionDegrees !== undefined
-    ? directionFromAngle(input.directionDegrees * Math.PI / 180)
+  const plannedLength = lengthMode === "custom" ? pointerDistance : input.bondLength;
+  // A bond too short to drag along (seen end on) has no direction to follow.
+  const directed = neighbors.filter((neighbor) => distance(source, neighbor) >= configuredMinimumBondLength);
+  const stop = input.directionDegrees !== undefined && !input.freeAngle
+    ? aimedDragStop({
+        source,
+        neighbors: directed,
+        pointer: input.endPoint,
+        directionDegrees: input.directionDegrees,
+        plannedLength,
+        bondLength: input.bondLength
+      })
+    : undefined;
+  const directionDegrees = stop?.directionDegrees ?? input.directionDegrees;
+  const pointerDirection = directionDegrees !== undefined
+    ? directionFromAngle(directionDegrees * Math.PI / 180)
     : normalize({
         x: input.endPoint.x - source.x,
         y: input.endPoint.y - source.y
       });
-  const plannedLength = lengthMode === "custom" ? pointerDistance : input.bondLength;
   const plannedEndPoint = lengthMode === "custom" && input.directionDegrees === undefined
     ? input.endPoint
     : {
         x: source.x + pointerDirection.x * plannedLength,
         y: source.y + pointerDirection.y * plannedLength
       };
+  // A bond already drawn where the drag goes is edited, not stacked on. Judged before the page edge can cut
+  // the drag back. A free angle (or no aim) is the user's own: it edits a bond only where it ends on its atom.
+  const picked = stop ? stop.neighbor : bondedLanding(plannedEndPoint, input.freeAngle);
+  const bonded = picked && bondAtPointerOnLine({ source, neighbors: directed, picked, pointer: input.endPoint, bondLength: input.bondLength });
+  if (bonded && !(snapTarget && distance(snapTarget, input.endPoint) < distance(bonded, input.endPoint))) {
+    return planTo(bonded, { x: bonded.x, y: bonded.y }, true);
+  }
+  if (snapTarget) {
+    return planTo(snapTarget, clampPointToBounds(snapTarget, input.pageBounds));
+  }
   // Shorten aimed placement along its ray at the page edge, preserving the supplied angle.
   let newAtomPoint = input.directionDegrees !== undefined
     ? clampAimedEndpointToBounds(source, plannedEndPoint, input.pageBounds, minimumBondLength)
     : clampPointToBounds(plannedEndPoint, input.pageBounds);
+  // The page edge cut a long drag back onto a neighbor it was not aimed at: that is no edit, and
+  // an atom there would hide under the neighbor, so the drag draws nothing.
+  if (newAtomPoint && bondedLanding(newAtomPoint, input.directionDegrees !== undefined)) {
+    return undefined;
+  }
   // The straight-through aim off an sp end (`linearBondGrowthAimDegrees`) is a snap, not the user's
   // aim. Where the page edge cuts it short or it lands on another atom, it gives way to the best
   // chain-angle direction on the pointer's side, as the bond hotkey does (`planBondExtension`).
@@ -774,7 +907,6 @@ export function planFreeformBondExtension(input: FreeformBondExtensionPlanningIn
     x: newAtomPoint.x - source.x,
     y: newAtomPoint.y - source.y
   });
-  const neighbors = bondedNeighbors(input.atoms, input.bonds, source.id);
 
   return {
     sourceAtomId: source.id,
