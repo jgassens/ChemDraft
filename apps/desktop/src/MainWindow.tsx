@@ -250,6 +250,7 @@ import {
   createDocumentSessionSource,
   documentIsBlank,
   documentSessionRestoreCandidates,
+  documentSessionWork,
   parseDocumentSessionEnvelope,
   restoredDocumentFileState,
   restoredSavePathNotice,
@@ -258,7 +259,8 @@ import {
   strictSessionFlushRefusal,
   unrestoredTabContents,
   unrestoredTabDisplayName,
-  unrestoredTabsNotice
+  unrestoredTabsNotice,
+  type DocumentSessionEnvelope
 } from "./documentSession";
 import { createPersistentPluginStorage } from "./plugins/pluginStorage";
 import {
@@ -712,6 +714,7 @@ import {
   nativeBondOrderForToolCommand,
   nativeBondStereoForToolCommand,
   nativeBondOrderTargetRefusal,
+  mappedCrossedBondRefusal,
   nativeChargeMarkMaxMagnitude,
   nativeChargeStackRefusal,
   nativeOwnChargePressRefusal,
@@ -2432,6 +2435,10 @@ export function MainWindow({
   const committedQuitDraftRef = useRef<{ tabId: string; document: ChemDraftDocument; dirty: boolean;
     warning?: OpenWarning } | undefined>(undefined);
   const [quitCommitted, setQuitCommitted] = useState(false);
+  /** An app update is about to restart ChemDraft: every session written now, an autosave too, carries the mark. */
+  const updateRestartRef = useRef(false);
+  /** Counts session writes, so the update's last save sees one that came after its own. */
+  const sessionWriteCountRef = useRef(0);
   const pendingQuitAfterCloseRef = useRef(false);
   const [quitAfterCloseReady, setQuitAfterCloseReady] = useState(0);
   const [keptDrawingsPrompt, setKeptDrawingsPrompt] = useState<"notice">();
@@ -5676,7 +5683,8 @@ export function MainWindow({
     const selectedDocument = selectDocumentObject(currentDocument, target.objectId);
     const nextDocument = applyNativeMoleculeBondOrderTarget(selectedDocument, target);
     if (nextDocument === selectedDocument) {
-      setStatus("Bond is already at its maximum allowed order");
+      const locked = object?.type === "molecule" ? mappedCrossedBondRefusal(object, target.bondId) : undefined;
+      setStatus(locked ?? "Bond is already at its maximum allowed order");
       return;
     }
 
@@ -12520,6 +12528,7 @@ export function MainWindow({
     }
 
     let active = true;
+    let startFresh = startWithFreshDocument;
     void loadDocumentSession()
       .then(async (raw) => {
         if (!active) {
@@ -12533,7 +12542,9 @@ export function MainWindow({
             if (raw !== undefined && raw !== null) throw new Error("Unreadable session envelope");
             return;
           }
-          skippedSessionRestoreRef.current = startWithFreshDocument;
+          // An update that restarted ChemDraft promised to reopen the work: this launch restores it all.
+          if (envelope.updateRestart) startFresh = false;
+          skippedSessionRestoreRef.current = startFresh;
           if (!shouldRestoreDocumentSession(envelope)) return;
           const shellOpenFailure = shellOpenFailureRef.current;
           shellOpenFailureRef.current = undefined;
@@ -12542,7 +12553,7 @@ export function MainWindow({
           for (const [candidateIndex, rawTab] of documentSessionRestoreCandidates(envelope).entries()) {
             // Fresh startup does not install even newly readable recovery tabs. Keep their raw
             // envelopes until the user explicitly saves/discards them or restores on a later launch.
-            if (startWithFreshDocument && envelope.unrestoredTabs?.includes(rawTab)) {
+            if (startFresh && envelope.unrestoredTabs?.includes(rawTab)) {
               skipped.push(rawTab);
               continue;
             }
@@ -12581,7 +12592,7 @@ export function MainWindow({
           unrestoredSessionTabsRef.current = skipped;
           setUnrestoredSessionTabCount(skipped.length);
           const restoreNotice = unrestoredTabsNotice(skipped.length);
-          if (startWithFreshDocument) {
+          if (startFresh) {
             // Decode through the same path to retain failed candidates, but install no old tabs.
             skippedRecoveryTabCountRef.current = skipped.length;
             return;
@@ -12655,9 +12666,9 @@ export function MainWindow({
       .finally(async () => {
         if (active) {
           documentSessionHydratedRef.current = true;
-          if (startWithFreshDocument) setSessionStartupCompleted(true);
+          if (startFresh) setSessionStartupCompleted(true);
           perfHook(() => perfCanvasReady());
-          if (unrestoredSessionTabsRef.current.length && !startWithFreshDocument) {
+          if (unrestoredSessionTabsRef.current.length && !startFresh) {
             keptDrawingsPromptRef.current = "notice";
             setKeptDrawingsPrompt("notice");
             return;
@@ -12694,7 +12705,9 @@ export function MainWindow({
     setStatus(AUTOSAVE_SKIPPED_TABLE_DRAFT_STATUS);
   }, []);
 
-  const writeDocumentSessionNow = useCallback(async (options?: { strict?: boolean }) => {
+  const writeDocumentSessionNow = useCallback(async (options?: {
+    strict?: boolean; save?: (session: DocumentSessionEnvelope, options: { strict?: boolean }) => Promise<void>;
+  }) => {
     const committedDraft = committedQuitDraftRef.current;
     if (!documentSessionHydratedRef.current || !documentSessionSaveEnabledRef.current) {
       snapshotDocumentTab(false);
@@ -12737,8 +12750,9 @@ export function MainWindow({
         const tabDocument = draft?.document ?? (tab.id === activeDocumentTabIdRef.current ? flushed : snapshot.history.present);
         const showing = tab.id === activeDocumentTabIdRef.current;
         // The dirty rule, against the document this envelope stores while a preview is held: the flush base.
-        const written = showing && !draft && interactionSessions.flushBaseDocument() !== undefined
-          ? savedDocumentsRef.current.get(tab.id) : undefined;
+        // For the update's restart also while the file is clean: text typed in an open atom label sets no unsaved flag.
+        const written = showing && !draft && (interactionSessions.flushBaseDocument() !== undefined
+          || (updateRestartRef.current && !snapshot.file.dirty)) ? savedDocumentsRef.current.get(tab.id) : undefined;
         const file = draft ? { ...snapshot.file, dirty: draft.dirty }
           : written ? { ...snapshot.file, dirty: written !== flushed && !assistantDocumentContentUnchanged(written, flushed) }
           : snapshot.file;
@@ -12765,7 +12779,9 @@ export function MainWindow({
       const envelope = buildDocumentTabsSession(tabs,
         documentTabsRef.current.findIndex((tab) => tab.id === activeDocumentTabIdRef.current));
       if (unrestoredSessionTabsRef.current.length) envelope.unrestoredTabs = unrestoredSessionTabsRef.current;
-      await saveDocumentSession(envelope, { strict: options?.strict });
+      if (updateRestartRef.current) envelope.updateRestart = true;
+      sessionWriteCountRef.current += 1;
+      await (options?.save ?? saveDocumentSession)(envelope, { strict: options?.strict });
       skippedSessionRestoreRef.current = false;
     } catch (error) {
       if (options?.strict) {
@@ -12937,6 +12953,35 @@ export function MainWindow({
     });
   }, [closeTabPrompt, quitAfterCloseReady]);
 
+  // The app update's last save (appUpdates.ts). Editing and autosave go on meanwhile, so the session is written
+  // until it holds what is open now, five times at most.
+  const writeUpdateRestartSession = useCallback(async () => {
+    updateRestartRef.current = true;
+    const last: { work?: string; count: number } = { count: 0 };
+    for (let writes = 0; writes < 5; writes += 1) {
+      const previousCount = last.count;
+      await writeDocumentSessionNow({ strict: true, save: async (session, options) => {
+        // Read before the write: the envelope shares the live list of kept drawings.
+        const work = documentSessionWork(session);
+        const count = sessionWriteCountRef.current;
+        // An autosave since the last write may hold other work, even when the drawing is back as it was.
+        if (work === last.work && count === last.count + 1) return;
+        await saveDocumentSession(session, options);
+        last.work = work;
+        last.count = count;
+      } });
+      // Accepted limit: an edit in the last instant before the process ends is not saved.
+      if (last.count === previousCount) return;
+    }
+  }, [writeDocumentSessionNow]);
+
+  // ChemDraft did not restart: the marked session, if one was written, is replaced by an ordinary one.
+  const unmarkUpdateRestartSession = useCallback(async () => {
+    if (!updateRestartRef.current) return;
+    updateRestartRef.current = false;
+    await writeDocumentSessionNow();
+  }, [writeDocumentSessionNow]);
+
   // Windows and Linux app updates (appUpdates.ts). One flow at a time: a menu click during the launch
   // check, or a double click, must not raise a second prompt or start a second download.
   const appUpdateFlowRunningRef = useRef(false);
@@ -12956,7 +13001,12 @@ export function MainWindow({
       const outcome = await runPlannedUpdateCheck(
         mode,
         info,
-        tauriUpdateFlowDeps({ setStatus, flushSession: () => writeDocumentSessionNow({ strict: true }) })
+        tauriUpdateFlowDeps({
+          setStatus,
+          flushSession: () => writeDocumentSessionNow({ strict: true }),
+          flushSessionForRestart: writeUpdateRestartSession,
+          unmarkSession: unmarkUpdateRestartSession
+        })
       );
       if (outcome !== "check-failed" && outcome !== "skipped" && outcome !== "unsupported") {
         writeLastAutoCheck(safeLocalStorage(), Date.now());
@@ -12964,7 +13014,7 @@ export function MainWindow({
     } finally {
       appUpdateFlowRunningRef.current = false;
     }
-  }, [writeDocumentSessionNow]);
+  }, [unmarkUpdateRestartSession, writeDocumentSessionNow, writeUpdateRestartSession]);
   const runAppUpdateCheckRef = useRef(runAppUpdateCheck);
   runAppUpdateCheckRef.current = runAppUpdateCheck;
 
@@ -18673,6 +18723,7 @@ export function MainWindow({
       | { kind: "lone-pair"; target: NativeMoleculeDeleteTarget }
   ): boolean => {
     const startDocument = documentRef.current;
+    let chainRefusal: string | undefined;
     const placementDocument = placement.kind === "lone-pair"
       ? applyChargeToolAtNativeAtom(startDocument, { kind: "lone-pair" }, placement.target)
       : placement.kind === "bracket"
@@ -18682,18 +18733,20 @@ export function MainWindow({
       : placement.kind === "arrow"
         ? applyReactionArrowToolAtPoint(startDocument, point, placement.arrowKind)
         : placement.kind === "chain"
-          ? applyNativeChainTool(startDocument, point, undefined, placement.anchor)
+          ? applyNativeChainTool(startDocument, point, undefined, placement.anchor, { onRefusal: reason => { chainRefusal = reason; } })
           : placement.kind === "art-line"
             ? applyNativeArtLineToolDefaultAtPoint(startDocument, point, placement.commandId)
             : placement.kind === "orbital"
               ? insertNativeArtGraphicObject(startDocument, point, placement.commandId)
               : applySingleBondToolAtPoint(startDocument, point, { bondStyle: placement.bondStyle, bondOrder: placement.bondOrder, bondStereo: placement.bondStereo });
-    const objectId = placement.kind === "lone-pair" ? placement.target.objectId : placementDocument.selection.objectIds[0];
+    // A press whose click placement lies on an existing bond is refused, yet may still become a drag.
+    const objectId = placement.kind === "lone-pair" ? placement.target.objectId
+      : chainRefusal && placement.kind === "chain" && placement.anchor ? placement.anchor.objectId : placementDocument.selection.objectIds[0];
     // Lone pairs can start even when the automatic gap has no room: a dragged direction may fit.
     // Their objectId names the target molecule; other placements name the newly placed object.
     // Anchored chains grow an existing molecule, so the placed object legitimately pre-exists.
     const growsExistingObject = placement.kind === "chain" && placement.anchor !== undefined;
-    if (placement.kind !== "lone-pair" && (placementDocument === startDocument || !objectId || (!growsExistingObject && findDocumentObject(startDocument, objectId)))) {
+    if (placement.kind !== "lone-pair" && ((placementDocument === startDocument && !chainRefusal) || !objectId || (!growsExistingObject && findDocumentObject(startDocument, objectId)))) {
       return false;
     }
 
@@ -18719,6 +18772,7 @@ export function MainWindow({
       bracketKind: placement.kind === "bracket" ? placement.bracketKind : undefined,
       chainAnchor: placement.kind === "chain" ? placement.anchor : undefined,
       chainFlexible: placement.kind === "chain" ? placement.flexible === true : undefined,
+      chainRefusal,
       chainPath: placement.kind === "chain" && placement.flexible ? [point] : undefined,
       artLineCommandId: placement.kind === "art-line" ? placement.commandId : undefined,
       orbitalCommandId: placement.kind === "orbital" ? placement.commandId : undefined,
@@ -18770,7 +18824,8 @@ export function MainWindow({
 
   const applyNativeBondDisplayStyleDocumentTarget = useCallback(async (
     target: NativeBondOrderTarget,
-    bondStyle: NativeBondDisplayStyle
+    bondStyle: NativeBondDisplayStyle,
+    narrowEndAtomId?: string
   ) => {
     const currentDocument = documentRef.current;
     // Same rule and same words as the hover hotkey: dashed is the dative style, single bonds only,
@@ -18787,7 +18842,7 @@ export function MainWindow({
       setStatus("Wavy bond requires a single bond");
       return;
     }
-    const reverses = targetBond !== undefined && nativeBondDisplayStyleReverses(targetBond, bondStyle);
+    const reverses = targetBond !== undefined && nativeBondDisplayStyleReverses(targetBond, bondStyle, narrowEndAtomId);
     if (bondStyle === "wavy" && !reverses && !cachedOclAdapter) {
       try {
         cachedOclAdapter = await import("@chemdraft/ocl-adapter");
@@ -18801,7 +18856,7 @@ export function MainWindow({
       }
     }
     const nextDocument = applyNativeBondDisplayStyleTarget(currentDocument, target, bondStyle,
-      cachedOclAdapter?.perceiveStereoCentersFromMolfile);
+      cachedOclAdapter?.perceiveStereoCentersFromMolfile, narrowEndAtomId);
     if (nextDocument !== currentDocument) {
       commitDocumentChange(nextDocument, reverses ? `Reverse ${nativeBondToolStatusLabel(bondStyle)}` : bondStyle === "wavy" ? "Make bond wavy" : bondStyle === "wedge" ? "Make bond wedge" : undefined,
       false, undefined, CHEMISTRY_EDIT);
@@ -18820,6 +18875,52 @@ export function MainWindow({
         ? "Set bond to dashed (dative): no covalent valence on either atom"
         : `Applied ${nativeBondToolStatusLabel(bondStyle)} style`));
   }, [commitDocumentChange]);
+
+  // What a click on a bond does with the active bond tool, shared by the click and by a drag that lands on
+  // a bond its atom already has (`narrowEndAtomId`: the atom the drag left, the narrow end of a wedge or hash).
+  const applyBondToolToBondTarget = useCallback((
+    target: NativeBondOrderTarget,
+    tool: { bondStyle?: NativeBondDisplayStyle; bondOrder?: NativeBondOrderValue; bondStereo?: "either" },
+    narrowEndAtomId?: string
+  ) => {
+    const bondOrder = tool.bondOrder ?? "single";
+    const doubleBondStyle = tool.bondStyle === "dashed-second-line" ? tool.bondStyle : undefined;
+    if (tool.bondStyle && !doubleBondStyle) {
+      void applyNativeBondDisplayStyleDocumentTarget(target, tool.bondStyle, narrowEndAtomId);
+      return;
+    }
+    if (bondOrder === "single") {
+      cycleNativeBondOrder(target);
+      return;
+    }
+    const selectedDocument = selectDocumentObject(documentRef.current, target.objectId);
+    const cycled = doubleBondGestureCycle(selectedDocument, target, bondOrder, tool.bondStereo, undefined, doubleBondStyle);
+    if (cycled) {
+      // Display-only: the default PRESERVE_CHEMISTRY policy refuses any chemistry change.
+      if (commitDocumentChange(cycled.document, cycled.undoLabel)) setStatus(cycled.undoLabel);
+      return;
+    }
+    const nextDocument = applyNativeMoleculeBondOrderValueTarget(selectedDocument, target, bondOrder,
+      tool.bondStereo, doubleBondStyle);
+    if (nextDocument === selectedDocument) {
+      setStatus(nativeBondOrderTargetRefusal(selectedDocument, target, bondOrder, doubleBondStyle)
+        ?? "Bond order not changed");
+      return;
+    }
+    // Adding or removing one dashed line on a double bond is display only, like the position cycle.
+    commitDocumentChange(nextDocument, undefined, false, undefined,
+      nativeBondOrderEditIsDisplayOnly(selectedDocument, target, bondOrder, tool.bondStereo)
+        ? PRESERVE_CHEMISTRY : CHEMISTRY_EDIT);
+    setActiveEditorObjectId(undefined);
+    setActiveTextEditObjectId(undefined);
+    setActiveAtomLabelEdit(undefined);
+    setHoveredNativeAtom(undefined);
+    assignHoveredNativeDeleteTarget(undefined);
+    setFreeformNativeBond(undefined);
+    setStatus(nativeBondEditStatus(selectedDocument, nextDocument, tool.bondStereo
+      ? "Set double bond to E/Z unspecified"
+      : nativeBondOrderEditStatus(selectedDocument, target, bondOrder, doubleBondStyle, "Set bond")));
+  }, [applyNativeBondDisplayStyleDocumentTarget, assignHoveredNativeDeleteTarget, commitDocumentChange, cycleNativeBondOrder]);
 
   const applyChargeDocumentAtPoint = useCallback((spec: NativeElectronMarkSpec, point: ClientPoint) => {
     const nextDocument = applyChargeToolAtPoint(documentRef.current, spec, point);
@@ -19097,6 +19198,8 @@ export function MainWindow({
     }
 
     drag.latestPoint = point;
+    drag.plannedDocument = sourceDocument;
+    drag.existingBond = undefined;
     const molecule = findDocumentObject(sourceDocument, drag.objectId);
     if (molecule?.type !== "molecule") {
       setFreeformNativeBond(undefined);
@@ -19119,11 +19222,14 @@ export function MainWindow({
       }
     );
     drag.connectsForeignAtom = foreignTarget !== undefined;
+    // The bond the release edits, resolved here once: the release plans again only if the document changed.
+    drag.existingBond = preview?.existingBond;
     if (preview?.customLength) drag.freeformUnlocked = true;
     const bond = preview ? {
       objectId: molecule.id,
       atomId: preview.atomId,
       targetAtomId: preview.targetAtomId,
+      existingBond: preview.existingBond,
       newAtomPoint: preview.newAtomPoint,
       customLength: preview.customLength,
       lengthAngstrom: preview.lengthAngstrom
@@ -19132,7 +19238,7 @@ export function MainWindow({
     // The marks where the release puts them: the release's own edit (`finishNativeBondDrag`, the same
     // inputs) through the commit's own mark step. A page without marks does nothing more.
     let marks: FreeformBondMarksPreview | undefined;
-    if (bond && page.objects.some(object => object.type === "electron-mark")) {
+    if (bond && !bond.existingBond && page.objects.some(object => object.type === "electron-mark")) {
       const release = nativeFreeformSingleBondToolAtPoint(selectDocumentObject(sourceDocument, drag.objectId), drag.objectId, drag.atomId,
         point, { forceCustomLength: drag.freeformUnlocked || drag.connectsForeignAtom, bondStyle: drag.bondStyle,
           bondOrder: drag.bondOrder, bondStereo: drag.bondStereo, placementAltKey: drag.altKey }).document;
@@ -19162,15 +19268,21 @@ export function MainWindow({
     if (!drag || drag.pointerId !== event.pointerId) return;
     event.stopPropagation();
     const point = pagePointFromPointerEvent(event) ?? drag.latestPoint;
+    // Another edit (a Clean Up that finished while the button was held) made the last preview's plan stale.
+    if (drag.dragging && drag.plannedDocument !== documentRef.current) {
+      updateFreeformBondPreview(documentRef.current, drag, drag.latestPoint);
+    }
     const selectedDocument = selectDocumentObject(documentRef.current, drag.objectId);
-    if (drag.dragging) {
+    if (drag.dragging && drag.existingBond) {
+      applyBondToolToBondTarget(drag.existingBond, drag, drag.atomId);
+    } else if (drag.dragging) {
       applyFreeformBondDocumentAtPoint(selectedDocument, drag.objectId, drag.atomId, drag.latestPoint,
         drag.freeformUnlocked || drag.connectsForeignAtom, drag.bondStyle, drag.altKey, drag.bondOrder, drag.bondStereo);
     } else {
       applySingleBondDocumentAtPoint(selectedDocument, point, drag.bondStyle, drag.bondOrder, drag.bondStereo);
     }
     clearNativeBondDrag(event);
-  }, [applyFreeformBondDocumentAtPoint, applySingleBondDocumentAtPoint, clearNativeBondDrag, pagePointFromPointerEvent]);
+  }, [applyBondToolToBondTarget, applyFreeformBondDocumentAtPoint, applySingleBondDocumentAtPoint, clearNativeBondDrag, pagePointFromPointerEvent, updateFreeformBondPreview]);
 
   const clearNativeBondEditDrag = useCallback((event: ObjectPointerEvent) => {
     const drag = nativeBondEditDragRef.current;
@@ -19233,6 +19345,8 @@ export function MainWindow({
       // WITHOUT the flag so `structure`/`chemistry` are re-derived once — hardcoding it here meant a
       // dragged chain committed with the pre-drag SMILES, and any later editor round-trip or SMILES
       // export silently dropped the appended chain.
+      drag.chainRefusal = undefined;
+      const onRefusal = (reason: string) => { drag.chainRefusal = reason; };
       if (drag.chainFlexible && drag.chainPath) {
         // Accumulate the pointer path (thinned to ~1.5 page px so a slow drag doesn't balloon it).
         // Preview and commit both re-plan from the same full path, so they always agree; the commit
@@ -19244,12 +19358,14 @@ export function MainWindow({
         return applyNativeChainTool(drag.startDocument, drag.startPoint, point, drag.chainAnchor, {
           preview: options.preview,
           placementAltKey: drag.altKey,
-          pathPoints: [...drag.chainPath, point]
+          pathPoints: [...drag.chainPath, point],
+          onRefusal
         });
       }
       return applyNativeChainTool(drag.startDocument, drag.startPoint, point, drag.chainAnchor, {
         preview: options.preview,
-        placementAltKey: drag.altKey
+        placementAltKey: drag.altKey,
+        onRefusal
       });
     }
     return rotateNativeMoleculeObjectAroundPoint(
@@ -19362,7 +19478,7 @@ export function MainWindow({
         : "Cannot place a lone pair on this atom: there is no room inside the page."
       : changed
       ? drag.dragging ? `${draggedVerb} ${label}` : `Inserted ${label}`
-      : `${capitalizeLabel(label)} not placed`);
+      : drag.chainRefusal ?? `${capitalizeLabel(label)} not placed`);
     clearNativePlacementDrag(event);
     if (drag.kind === "lone-pair" && changed) rederiveNativeCanvasHoverRef.current(documentRef.current);
   }, [clearNativePlacementDrag, commitNativePlacementDrag, pagePointFromPointerEvent]);
@@ -23254,35 +23370,8 @@ export function MainWindow({
 
     if (activeNativeBondToolStyle && activeNativeBondOrder !== "single" && object?.type === "molecule" && nativeMoleculeHit?.kind === "bond") {
       event.stopPropagation();
-      const target = { objectId, ...nativeMoleculeHit };
-      const selectedDocument = selectDocumentObject(document, objectId);
-      const cycled = doubleBondGestureCycle(selectedDocument, target, activeNativeBondOrder, activeNativeBondStereo,
-        undefined, activeNativeDoubleBondToolStyle);
-      if (cycled) {
-        // Display-only: the default PRESERVE_CHEMISTRY policy refuses any chemistry change.
-        if (commitDocumentChange(cycled.document, cycled.undoLabel)) setStatus(cycled.undoLabel);
-        return;
-      }
-      const nextDocument = applyNativeMoleculeBondOrderValueTarget(selectedDocument, target, activeNativeBondOrder,
-        activeNativeBondStereo, activeNativeDoubleBondToolStyle);
-      if (nextDocument === selectedDocument) {
-        setStatus(nativeBondOrderTargetRefusal(selectedDocument, target, activeNativeBondOrder, activeNativeDoubleBondToolStyle)
-          ?? "Bond order not changed");
-        return;
-      }
-      // Adding or removing one dashed line on a double bond is display only, like the position cycle.
-      commitDocumentChange(nextDocument, undefined, false, undefined,
-        nativeBondOrderEditIsDisplayOnly(selectedDocument, target, activeNativeBondOrder, activeNativeBondStereo)
-          ? PRESERVE_CHEMISTRY : CHEMISTRY_EDIT);
-      setActiveEditorObjectId(undefined);
-      setActiveTextEditObjectId(undefined);
-      setActiveAtomLabelEdit(undefined);
-      setHoveredNativeAtom(undefined);
-      assignHoveredNativeDeleteTarget(undefined);
-      setFreeformNativeBond(undefined);
-      setStatus(nativeBondEditStatus(selectedDocument, nextDocument, activeNativeBondStereo
-        ? "Set double bond to E/Z unspecified"
-        : nativeBondOrderEditStatus(selectedDocument, target, activeNativeBondOrder, activeNativeDoubleBondToolStyle, "Set bond")));
+      applyBondToolToBondTarget({ objectId, ...nativeMoleculeHit },
+        { bondStyle: activeNativeDoubleBondToolStyle, bondOrder: activeNativeBondOrder, bondStereo: activeNativeBondStereo });
       return;
     }
 
@@ -23400,6 +23489,7 @@ export function MainWindow({
     applyChargeDocumentAtPoint,
     applyBracketAtPoint,
     applyNativeArtDocumentAtPoint,
+    applyBondToolToBondTarget,
     applyNativeBondDisplayStyleDocumentTarget,
     applyNativeTemplateDocumentAtPoint,
     applySingleBondDocumentAtPoint,

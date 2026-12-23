@@ -26,7 +26,7 @@ export async function loadReleaseFeeds() {
 export function checkReleaseAssets({ tag, version = tag?.replace(/^v/, ""), commit, assets, rootDir = ROOT, allowIncomplete = false, skipDmgProvenance = false, checksumOutput, feeds }, {
   run = spawnSync, makeTemp = () => mkdtempSync(join(tmpdir(), "chemdraft-release-assets-")),
   cleanup = (path) => rmSync(path, { recursive: true, force: true }), platform = process.platform, log = console.log,
-  updaterPublicKey, releaseFeeds
+  updaterPublicKey, sparklePublicKey, releaseFeeds
 } = {}) {
   releaseBuildFiles(version);
   // `releaseFeeds` is the module loadReleaseFeeds() returns; synchronous callers load it first.
@@ -62,7 +62,7 @@ export function checkReleaseAssets({ tag, version = tag?.replace(/^v/, ""), comm
     // Staged update feeds are never optional once asked for, in either mode.
     // It also refuses, before anything is written, a checksum output that could replace or write
     // through a staged feed: in the staging directory, a symbolic link, or a hard link to a feed.
-    if (feeds !== undefined) releaseFeeds.verifyReleaseFeeds({ feeds, version, assets: folder, checksumOutput: output, platform });
+    if (feeds !== undefined) releaseFeeds.verifyReleaseFeeds({ feeds, version, assets: folder, checksumOutput: output, platform, sparklePublicKey });
     const missing = missingBuildFiles(folder, version);
     // Written to a new file renamed into place, so a link at the output is replaced, not written through.
     if (output) writeReleaseChecksums(folder, output);
