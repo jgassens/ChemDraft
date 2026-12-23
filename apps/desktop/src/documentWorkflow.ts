@@ -19117,24 +19117,18 @@ const isStoredRS = (value: unknown): boolean => typeof value === "string" && /^\
  */
 function withoutReversedStereoRecords(flipped: MoleculeObject): MoleculeObject {
   // The narrow end of a wedge or hash is the center it describes.
-  const wedged = new Set(flipped.bonds.flatMap((bond) =>
+  // The middle atom of an allene is never one, so its R or S stays: the app handoff refuses an allene by it.
+  const reversed = new Set(flipped.bonds.flatMap((bond) =>
     bond.display?.bondStyle === "wedge" || bond.display?.bondStyle === "hashed" ? [bond.fromAtomId] : []));
-  if (wedged.size === 0) return flipped;
-  // The middle atom of an allene is described by a wedge at one of its ends.
-  const reversed = new Set(wedged);
-  const doubles = flipped.bonds.filter((bond) => bond.order === "double");
-  for (const { fromAtomId, toAtomId } of doubles) {
-    for (const [end, middle] of [[fromAtomId, toAtomId], [toAtomId, fromAtomId]] as const) {
-      if (wedged.has(end) && doubles.filter((bond) => bond.fromAtomId === middle || bond.toAtomId === middle).length > 1) reversed.add(middle);
-    }
-  }
+  if (reversed.size === 0) return flipped;
 
   const next = { ...flipped };
   if (flipped.chemistry) {
-    // Import writes "<atom id>:R". Validate writes "atom 3 (R)", read from the wedges drawn before the flip.
+    // Import writes "<atom id>:R". Validate writes "atom 3 (R)", read from the wedges drawn before the flip;
+    // its lowercase r or s stays, because a mirror image keeps it.
     next.chemistry = { ...flipped.chemistry, stereochemistry: flipped.chemistry.stereochemistry.filter((label) => {
       const split = label.lastIndexOf(":");
-      return split < 0 ? !/^atom \d+ \([RS]\)$/i.test(label)
+      return split < 0 ? !/^atom \d+ \([RS]\)$/.test(label)
         : !(reversed.has(label.slice(0, split)) && isStoredRS(label.slice(split + 1)));
     }) };
   }
@@ -19154,6 +19148,8 @@ function withoutReversedStereoRecords(flipped: MoleculeObject): MoleculeObject {
     next.compatibility = { ...flipped.compatibility, unknown };
   }
 
+  // Atom-map numbers are kept only in the stored text, so text that has them stays.
+  if (moleculeSourceHasAtomMaps(flipped)) return next;
   // Text of a relative or racemic group stays: only that text says the drawing is one of a set.
   const spellsOldForm = (text: unknown, isSmiles: boolean) => typeof text === "string" && text !== "" &&
     (!isSmiles || text.includes("@")) && !/MDLV30\/STE(?:REL|RAC)|\|(?:[^|]*,)?[&o]\d+:\d/.test(text);

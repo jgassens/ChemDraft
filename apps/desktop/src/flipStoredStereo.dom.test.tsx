@@ -12,7 +12,7 @@ import { depictSmiles2D, ensureOclResources, perceiveDoubleBondStereoFromMolfile
 import { resetRdkitForTesting } from "@chemdraft/rdkit-adapter";
 import { runChemistry3dJob } from "./chemistry3d/protocol";
 import { loadCommitStereoEngine } from "./commitChemistryGuard";
-import { createPhase4Document, insertNativeMolfileMolecule, selectDocumentObjects } from "./documentWorkflow";
+import { copyAsMolfile, createPhase4Document, insertNativeMolfileMolecule, selectDocumentObjects } from "./documentWorkflow";
 import { prepareHandoffGraph } from "./plugins/handoffGraph";
 import { installDomRdkitLoader } from "./testSupport/rdkitIdentity";
 import { withSessionHost } from "./testSupport/sessionAssertions";
@@ -118,6 +118,39 @@ describe.each(["macos", "windows"] as const)("Flip and the stored stereo record 
         expect(after.structure).not.toBe("");
         await host.command("edit.undo");
         expect(host.document().pages).toEqual(start.pages);
+      });
+    }, 30_000);
+
+    it("keeps the atom maps of a pasted molfile, in one Undo step", async () => {
+      const lines = depictSmiles2D("C[C@H](F)Cl").molfile.split("\n");
+      // Columns 61 to 63 of an atom line hold its map number; the first atom line is the methyl carbon.
+      lines[4] = `${lines[4]!.padEnd(69).slice(0, 60)}  7${lines[4]!.slice(63)}`;
+      const mapped = select(insertNativeMolfileMolecule(createPhase4Document("Flip"), { x: 400, y: 300 }, lines.join("\n"), "molfile-v2000"));
+      const centers = drawnCenters(molecules(mapped)[0]!);
+      expect(centers).toHaveLength(1);
+      await withSessionHost({ document: withLabels(mapped, centers), platform }, async host => {
+        const start = host.document();
+        const before = only(host);
+        const handedMaps = () => prepareHandoffGraph({ objectId: before.id }, host.document()).sourceAtomMaps;
+        const exportWarnings = () => {
+          const warnings: string[] = [];
+          copyAsMolfile(host.document(), "v2000", warnings);
+          return warnings.filter(warning => /atom-map/i.test(warning));
+        };
+        expect(handedMaps()).toEqual([{ atom: 1, map: 7 }]);
+        expect(exportWarnings()).toHaveLength(1);
+
+        await host.command(command);
+        const after = only(host);
+        expect(drawnCenters(after)).not.toEqual(centers);
+        expect(after.chemistry?.stereochemistry).toEqual([]);
+        for (const key of ["structure", "structureFormat", "compatibility"] as const) expect(after[key]).toEqual(before[key]);
+        expect(handedMaps()).toEqual([{ atom: 1, map: 7 }]);
+        expect(exportWarnings()).toHaveLength(1);
+
+        await host.command("edit.undo");
+        expect(host.document().pages).toEqual(start.pages);
+        expect(host.canUndo()).toBe(false);
       });
     }, 30_000);
 

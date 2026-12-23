@@ -6,6 +6,7 @@ import {
   createPhase4Document, flipDocumentObjectsAroundPoint, moveDocumentObjects, refreshNativeSingleBondGraph, rotateDocumentObjectsAroundPoint,
   scaleDocumentObjectsAroundPoint
 } from "./documentWorkflow";
+import { prepareHandoffGraph } from "./plugins/handoffGraph";
 
 const M = "m1";
 const CENTER = { x: 300, y: 300 };
@@ -54,13 +55,30 @@ describe("what a flip leaves stored", () => {
     expect(flip(molecule({ chemistry: chemistry("atom 1 (R)", "bond 5-6 (Z)") })).chemistry?.stereochemistry).toEqual(["bond 5-6 (Z)"]);
   });
 
-  it("drops the R or S of an allene, which a wedge at its end describes", () => {
-    const allene = molecule({ chemistry: chemistry("mid:R"),
+  it("keeps Validate's lowercase r or s, which a mirror image keeps", () => {
+    expect(flip(molecule({ chemistry: chemistry("atom 2 (R)", "atom 4 (s)", "atom 5 (r)", "atom 6 (S)") })).chemistry?.stereochemistry)
+      .toEqual(["atom 4 (s)", "atom 5 (r)"]);
+  });
+
+  it.each(["horizontal", "vertical"] as const)("keeps the R or S of an allene, so the handoff still refuses it (%s)", axis => {
+    const record = { cdxmlAtomStereochemistryByAtomId: { mid: { assignment: "R", cdxmlAtomId: "5" } } };
+    const allene = (more: Partial<MoleculeObject>) => molecule({ ...more,
       atoms: [atom("cl", "Cl", 240, 312), atom("a", "C", 264, 300), atom("f1", "F", 264, 272), atom("mid", "C", 288, 300),
         atom("d", "C", 312, 300), atom("f3", "F", 336, 312)],
       bonds: [bond("b1", "a", "cl"), bond("b2", "a", "f1", wedge), bond("b3", "a", "mid", { order: "double" }),
         bond("b4", "mid", "d", { order: "double" }), bond("b5", "d", "f3")] });
-    expect(flip(allene).chemistry?.stereochemistry).toEqual([]);
+    const handOff = (object: MoleculeObject) => () => {
+      const document = withMolecule(object);
+      return prepareHandoffGraph({ objectId: M }, { ...document, selection: { pageId: document.pages[0]!.id, objectIds: [M] } });
+    };
+    // The label and the record each make the handoff refuse, so each is checked alone.
+    for (const stored of [{ chemistry: chemistry("mid:R") }, { compatibility: compatibility(record) }]) {
+      const before = allene(stored);
+      const after = flip(before, axis);
+      expect(after.atoms).not.toEqual(before.atoms);
+      expect(after).toMatchObject(stored);
+      for (const object of [before, after]) expect(handOff(object)).toThrow(/stored R assignment on an allene axis/);
+    }
   });
 
   it("renews stored text that spells the old form as a graph edit does, and the SMILES copy with it", () => {
@@ -71,6 +89,14 @@ describe("what a flip leaves stored", () => {
     expect(edited.structure).not.toMatch(/@/);
     expect(after).toMatchObject({ structure: edited.structure, structureFormat: edited.structureFormat });
     expect(after.compatibility?.unknown).toEqual({ smiles: edited.structure });
+  });
+
+  it("keeps the SMILES copy and the retained coordinates of text with atom maps", () => {
+    const stored = { structureFormat: "smiles" as const, structure: "Cl[C@H](F)C(F)/C=C/F", compatibility: compatibility({
+      smiles: "Cl[C@H:7](F)C(F)/C=C/F", requestWriteCtabGeometry: { structure: "old", points: [] } }) };
+    const after = flip(molecule({ ...stored, chemistry: chemistry("a:R") }));
+    expect(after).toMatchObject(stored);
+    expect(after.chemistry?.stereochemistry).toEqual([]);
   });
 
   it.each([
