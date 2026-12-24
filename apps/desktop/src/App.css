@@ -548,15 +548,6 @@ textarea:focus-visible,
   clip: rect(0 0 0 0);
 }
 
-.native-file-input {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  opacity: 0;
-  pointer-events: none;
-}
-
 .app-shell {
   display: grid;
   grid-template-rows: minmax(0, 1fr);
