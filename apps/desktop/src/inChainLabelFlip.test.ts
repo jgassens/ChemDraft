@@ -1,12 +1,13 @@
 // A group inside a chain, opened from a CDXML file ("CONH" between two bonds), reads with each end at its own bond after
 // every edit the app makes; nothing that is saved changes, and a second flip gives the first picture back.
 
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { exportDocumentToCdx, exportDocumentToCdxml, openChemDraftPayload } from "@chemdraft/cdx-compat";
 import { deserializeDocument, serializeDocument, type ChemDraftDocument, type MoleculeAtom, type MoleculeObject } from "@chemdraft/chem-core";
 import { exportDocumentToSvg } from "@chemdraft/export-engine";
 import { withNativeLabelBondSides } from "@chemdraft/document-workflow-core";
-import { atomLabelAtPoint, atomLabelRunAdvance, atomLabelRunClipShapes, nativeAtomLabelPressBoxes, planMoleculeAtomLabels } from "@chemdraft/layout-engine";
+import { atomLabelAtPoint, atomLabelRunAdvance, atomLabelRunClipShapes, nativeAtomLabelPressBoxes, planMoleculeAtomLabels, planPageSvgRender } from "@chemdraft/layout-engine";
+import { elementFragments } from "@chemdraft/layout-engine/testing";
 import { inChainGroupFile, inChainGroupFiles } from "../../../packages/cdx-compat/src/labelEnds.testkit";
 import {
   applyFreeformSingleBondToolAtPoint, applyNativeAtomElementTarget, applyNativeAtomLabelDraft, applyNativeMoleculeDeleteTarget, applySingleBondToolAtNativeAtom,
@@ -15,6 +16,9 @@ import {
   selectDocumentObjects, serializeSelectionClipboardPayload
 } from "./documentWorkflow";
 import { createAtomLabelDraftRollback, recordAtomLabelDraftRollback, restoreAtomLabelDraft, type AtomLabelDraftState } from "./atomLabelDraft";
+
+// Lets the test runner answer between the tests.
+afterEach(() => new Promise<void>((resolve) => { setTimeout(resolve, 0); }));
 
 type Point = { x: number; y: number };
 const moleculesOf = (document: ChemDraftDocument) =>
@@ -218,6 +222,98 @@ describe("an opened in-chain group", () => {
     const document = flip(open("CONH")), again = normalizeCommittedDocument(deserializeDocument(serializeDocument(document)), { preserveElectronMarks: true });
     expect(groupOf(moleculeOf(again)).labelEnds).toEqual(groupOf(moleculeOf(document)).labelEnds);
     expect(svg(again)).toBe(svg(document));
+  });
+});
+
+/** The file of a group with a "+" of its own, as the file states it. */
+const chargedFile = (label: string) => inChainGroupFiles[label]!.replace('BondOrdering="60 61"', 'BondOrdering="60 61" Charge="1"');
+const openFile = (file: string) => normalizeCommittedDocument(openChemDraftPayload(file).document!, { preserveElectronMarks: true });
+
+describe("what the level bonds of an opened group with a + end at", () => {
+  /** Each file with F and Cl level with the group, 33 pt (44 px) from it, and its text on the atom or by (-7.5, +7.5) px from it. */
+  const openLevel = (label: string, text: "on the atom" | "off the atom") => openFile(chargedFile(label)
+    .replaceAll('p="150 215"', 'p="143 200"').replaceAll('p="202 215"', 'p="209 200"')
+    .replace(' p="172.1 203.6"', text === "on the atom" ? "" : ' p="166.765 209.125"'));
+  /** The end of the group each character of the stored label belongs to: 0 at F, 1 at Cl, x for the O2 that is both ends' O. */
+  const endsOf: Readonly<Record<string, string>> = { CONH: "0011", NHCO: "0011", COO: "001", CO2: "0xx", CH2CONH: "0000011" };
+
+  /** What the ends of the two bonds, left and right, are nearest to: a letter of the bond's "own" end, one of the "other" end, or the "sign". */
+  function nearest(document: ChemDraftDocument, label: string): string[] {
+    const molecule = moleculeOf(document), group = groupOf(molecule);
+    const plan = planMoleculeAtomLabels(molecule).find(({ atom }) => atom.id === group.id)!;
+    const isStored = plan.label === `${label}+`;
+    expect(plan.label).toBe(`${isStored ? label : turned[label]}+`);
+    const ends = [...(isStored ? endsOf[label]! : [...endsOf[label]!].reverse()), "sign"];
+    const characters = plan.layout.runs.flatMap((run) => {
+      const advance = atomLabelRunAdvance(run, plan.drawingStyle);
+      let x = run.textAnchor === "middle" ? run.x - advance / 2 : run.textAnchor === "end" ? run.x - advance : run.x;
+      return [...run.text].map((text) => {
+        const letter = { ...run, text, x, textAnchor: "start" as const };
+        x += atomLabelRunAdvance(letter, plan.drawingStyle);
+        const { box } = atomLabelRunClipShapes([letter], plan.drawingStyle)![0]!;
+        return { ...box, x: box.x + plan.anchor.x, y: box.y + plan.anchor.y };
+      });
+    });
+    expect(characters).toHaveLength(ends.length);
+    const lines = planPageSvgRender(document.pages[0]!).fragments.flatMap(elementFragments)
+      .filter(({ tag, attrs }) => tag === "line" && String(attrs.class).includes("native-bond-line"));
+    expect(lines).toHaveLength(2);
+    const neighbors = group.labelEnds!.map(({ atomId }, end) => ({ end: String(end), atom: molecule.atoms.find((atom) => atom.id === atomId)! }));
+    return neighbors.sort((one, other) => one.atom.x - other.atom.x).map(({ end, atom }) => {
+      const bond = molecule.bonds.find(({ fromAtomId, toAtomId }) => fromAtomId === atom.id || toAtomId === atom.id)!;
+      const { attrs } = lines.find((line) => line.attrs["data-bond-id"] === bond.id)!;
+      const fromGroup = (point: Point) => Math.hypot(point.x - group.x, point.y - group.y);
+      const [point] = [{ x: Number(attrs.x1), y: Number(attrs.y1) }, { x: Number(attrs.x2), y: Number(attrs.y2) }].sort((one, other) => fromGroup(one) - fromGroup(other));
+      const distances = characters.map((box) => Math.hypot(Math.max(box.x - point!.x, 0, point!.x - box.x - box.width), Math.max(box.y - point!.y, 0, point!.y - box.y - box.height)));
+      const found = ends[distances.indexOf(Math.min(...distances))]!;
+      return found === "sign" ? "sign" : found === "x" || found === end ? "own" : "other";
+    });
+  }
+
+  // Why a bond ends at something else than its own end's letter. The sign always stands at the right end of the text.
+  const justBelow = "the + stands just below the line of the bond, far enough that no rule moves it, and nearer to the bond than the letters";
+  const afterCount = "no rule moves a + off a bond where the label has a count in it";
+  // Not the sign's doing: the same bond of the CH2CONH without a charge ends at a letter of the other end too.
+  const underLetters = "at 44 px the neighbor at the NH lies over or under the letters of so wide a label, so its bond ends among those of the CH2CO";
+  const own = ["own", "own"], sign = ["own", "sign"];
+  /** What the left and the right bond end at, as opened and flipped left to right; `why` for each that is not "own". */
+  const table: readonly { label: string; text: "on the atom" | "off the atom"; opened: string[]; flipped: string[]; why?: string }[] = [
+    { label: "CONH", text: "on the atom", opened: own, flipped: own },
+    { label: "NHCO", text: "on the atom", opened: own, flipped: own },
+    { label: "COO", text: "on the atom", opened: own, flipped: own },
+    { label: "CO2", text: "on the atom", opened: sign, flipped: sign, why: afterCount },
+    { label: "CH2CONH", text: "on the atom", opened: own, flipped: sign, why: afterCount },
+    { label: "CONH", text: "off the atom", opened: sign, flipped: sign, why: justBelow },
+    { label: "NHCO", text: "off the atom", opened: sign, flipped: sign, why: justBelow },
+    { label: "COO", text: "off the atom", opened: sign, flipped: sign, why: justBelow },
+    { label: "CO2", text: "off the atom", opened: sign, flipped: sign, why: afterCount },
+    { label: "CH2CONH", text: "off the atom", opened: ["own", "other"], flipped: ["other", "sign"], why: `${afterCount}; ${underLetters}` }
+  ];
+  it.each(table)("$label, its text $text", ({ label, text, opened, flipped, why }) => {
+    const document = openLevel(label, text), group = groupOf(moleculeOf(document));
+    expect(group.formalCharge).toBe(1);
+    expect(group.labelOffset?.x ?? 0).toBeCloseTo(text === "on the atom" ? 0 : -7.5, 6);
+    expect(group.labelOffset?.y ?? 0).toBeCloseTo(text === "on the atom" ? 0 : 7.5, 6);
+    // Exact both ways: a bond that no longer ends at the sign fails here as one that newly does.
+    expect({ opened: nearest(document, label), flipped: nearest(flip(document), label) }, why).toEqual({ opened, flipped });
+  });
+});
+
+describe("the + of an opened CO2", () => {
+  it.each<[string, (document: ChemDraftDocument) => ChemDraftDocument, string]>([
+    ["flipped left to right", (document) => flip(document), "O2C"], ["turned 180 degrees", (document) => turn(document, 2), "O2C"],
+    ["flipped left to right and then turned 180 degrees", (document) => turn(flip(document), 2), "CO2"]
+  ])("%s, the exported SVG shows one superscript + and no 2+, and the charge stays 1", (_name, pose, letters) => {
+    const document = pose(openFile(chargedFile("CO2"))), contents = svg(document);
+    expect(groupOf(moleculeOf(document)).formalCharge).toBe(1);
+    // Each run of the labels as exported: a charge is marked as one, stands raised and in smaller type than the letters.
+    const texts = [...contents.matchAll(/<text\b([^>]*)>([^<]*)<\/text>/g)].map(([, attributes, text]) => ({
+      text: text!, run: /data-atom-label-run="(\w+)"/.exec(attributes!)?.[1], y: Number(/ y="([^"]*)"/.exec(attributes!)?.[1]), small: / font-size=/.test(attributes!)
+    }));
+    expect(texts.filter(({ text }) => text.includes("+"))).toEqual([{ text: "+", run: "charge", y: expect.any(Number), small: true }]);
+    expect(texts.find(({ text }) => text === "+")!.y).toBeLessThan(-2);
+    expect(texts.filter(({ text }) => text.includes("2"))).toEqual([{ text: "2", run: "subscript", y: expect.any(Number), small: true }]);
+    expect(texts.map(({ text }) => text).join("")).toContain(`${letters}+`);
   });
 });
 

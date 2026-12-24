@@ -150,14 +150,26 @@ describe("a group turned on one line stands as the mirror image of its stored la
 describe("the charge sign of a turned group", () => {
   const signOf = (plan: AtomLabelPlan) => glyphsOf(plan, "CONH").find(({ end }) => end === "sign")!.box;
 
-  it("keeps clear of a level bond that ends at the C beside it", () => {
-    // CONH+ with its text 7.5 px to the left of its atom and 7.5 px below.
-    const molecule = chain("CONH", [toward("right", 0, 44), toward("left", 0, 44)], { formalCharge: 1, labelOffset: { x: -7.5, y: 7.5 } });
-    const plan = planOf(molecule), glyphs = glyphsOf(plan, "CONH"), [first] = bondEnds(molecule);
+  // CONH+ with its text 7.5 px to the left of its atom and 7.5 px below; how far from the C and from the sign its bond ends.
+  const besideC = (style: Record<string, unknown>) => {
+    const molecule = chain("CONH", [toward("right", 0, 44), toward("left", 0, 44)], { formalCharge: 1, labelOffset: { x: -7.5, y: 7.5 } }, style);
+    const plan = planOf(molecule), [first] = bondEnds(molecule);
     expect(plan.label).toBe("HNOC+");
-    const c = glyphs.find(({ text }) => text === "C")!.box;
-    expect(distance(c, first)).toBeLessThan(2.5);
-    expect(distance(signOf(plan), first)).toBeGreaterThan(5);
+    return { c: distance(glyphsOf(plan, "CONH").find(({ text }) => text === "C")!.box, first), sign: distance(signOf(plan), first) };
+  };
+
+  it("keeps clear of a level bond that ends at the C beside it, in the 15.28 px letters of the document style", () => {
+    // Not the imported picture, whose 10 pt letters are 13.33 px: these larger ones bring the sign so near the bond that it is moved down.
+    const { c, sign } = besideC(documentStyle);
+    expect(c).toBeLessThan(2.5);
+    expect(sign).toBeGreaterThan(5);
+  });
+
+  it("exception: in the 13.33 px letters of an imported 10 pt label the same bond ends at the sign", () => {
+    // Why: the smaller sign stands just far enough below the bond to be left where it is, and the bond ends at it before it reaches the C.
+    const { c, sign } = besideC({ ...documentStyle, atomLabelFontSizePx: 40 / 3 });
+    expect(sign).toBeLessThan(2.5);
+    expect(c).toBeGreaterThan(5);
   });
 
   // The same letters at the same place in a label that is not turned: written that way round, its text put there by the file.
@@ -189,8 +201,11 @@ describe("the charge sign of a turned group", () => {
 
 describe("what the bonds of a group on one line end at", () => {
   // A charge sign is written at the right end of the text, so it is the right-hand bond that can end at it, whichever end of the
-  // group that is. Where the stored picture's right-hand bond ends at the sign, the turned one's may too: that is so of a "-" beside
-  // any of these labels, and of a "+" after a label with a count in it, which no rule moves off a bond, and of some texts off their atom.
+  // group that is. Where the stored picture's right-hand bond ends at the sign, the turned one's may too. The exceptions, and why:
+  // - a "-" beside any of these labels: it stands just above the line of the bond, clear of it, and nearer to it than the letters;
+  // - a "+" after a label with a count in it: no rule moves that sign off a bond, and it stands in the bond's line;
+  // - a "+" after the stored CN: its C is held on the atom, and no rule moves the sign of a label held so;
+  // - a "+" of a text wholly to the left of its atom: the right-hand bond begins at the atom, and the sign is the last character before it.
   it.each(labels)("a level bond ends at the letter of its own end, or at the sign where the stored picture's right-hand bond does: %s", (label) => {
     for (const position of textPositions) for (const formalCharge of charges) for (const { name, pose, mirrored } of poses) {
       const atom = { ...textAt(position), formalCharge }, message = `${label} ${position} ${formalCharge} ${name}`;
@@ -205,8 +220,8 @@ describe("what the bonds of a group on one line end at", () => {
           continue;
         }
         expect(bond, message).toBe(rightHand);
-        // One case is left: the "-" of the stored CH2CONH stands over its H, not beside it, so the bond there ends at the H; turned,
-        // the "-" stands clear of the C and the bond ends at it.
+        // One case is left: the "-" of the stored CH2CONH stands over its H, not beside it (a stored label is laid out by estimated
+        // widths, too small for this one), so the bond there ends at the H; turned, the "-" stands clear of the C and the bond ends at it.
         if (label === "CH2CONH" && formalCharge === -1) expect(stored[1], message).toBe("1");
         else expect(stored[1], message).toBe("sign");
       }
@@ -250,8 +265,9 @@ describe("what the bonds of a group on one line end at", () => {
     for (const position of textPositions) expect(failingAngles(label, textAt(position)), `${label} ${position}`).toEqual(listed(label, position));
   });
 
-  // The sign itself may be nearer still to the end of the right-hand bond, where it stands in that bond's way.
-  it.each(labels)("a slanted bond of a charged group ends nearer a letter of its own end than one of the other at the same angles: %s", (label) => {
+  // The exceptions are those of the group without a charge, and for the same reason: both bonds aim at the one atom of a wide label.
+  // The sign is left out here, because it stands at the right end of the text and may be nearer still to the end of the right-hand bond.
+  it.each(labels)("the sign left out, a slanted bond of a charged group ends nearer a letter of its own end than one of the other at the same angles: %s", (label) => {
     for (const position of textPositions) for (const formalCharge of [1, -1]) {
       expect(failingAngles(label, { ...textAt(position), formalCharge }), `${label} ${position} ${formalCharge}`).toEqual(listed(label, position));
     }
