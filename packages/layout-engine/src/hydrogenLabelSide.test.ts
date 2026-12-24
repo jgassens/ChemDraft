@@ -1822,4 +1822,39 @@ describe("a label setting changed on the same atoms and bonds is planned as fres
       }
       expect(differing).toBeGreaterThanOrEqual(5);
     });
+
+  /**
+   * `molecule` with a literal NH3+ label 17 px left of and 2 px below its ring N, bonded to a carbon 22 px to its right (which lies
+   * beside the ring N, a crowd). The bond is bold, so its band, and the label's halo, place the ammonium's sign and with it the
+   * ink the ring N's hydrogens keep off.
+   */
+  const withTerminalAmmonium = (molecule: MoleculeObject): MoleculeObject => {
+    const ring = molecule.atoms.find(({ id }) => id === "n")!;
+    const [x, y] = [ring.x - 17, ring.y + 2];
+    return {
+      ...molecule,
+      atoms: [...molecule.atoms, { id: "nh3", element: "NH3+", formalCharge: 0, labelLiteral: true, x, y }, { id: "cx", element: "C", formalCharge: 0, x: x + 22, y }],
+      bonds: [...molecule.bonds, { id: "bx", fromAtomId: "nh3", toAtomId: "cx", order: "single", display: { bondStyle: "bold" } }]
+    };
+  };
+  /** The two settings at the values the other starts from: a bold bond as wide as 3, no label background. */
+  const crowdedStyle = { atomLabelBackgroundColor: "transparent", bondBoldWidthPx: 3 };
+  const neighbourSettings = [
+    { name: "the label background", setting: "atomLabelBackgroundColor", from: "transparent", to: "#ffcc00" },
+    { name: "the bold bond width", setting: "bondBoldWidthPx", from: 3, to: 8 }
+  ] as const;
+
+  it.each(neighbourSettings)("plans a terminal ammonium beside the crowded ring NH as fresh arrays do with $name changed from $from to $to, then back", ({ setting, from, to }) => {
+    // The ring N's hydrogens read the ammonium's label (`hydrogenSideForeign`), which the setting places a different sign for.
+    // Only the style changes between plans of the same atoms and bonds, so what the N found of the labels near it is kept from the first.
+    const fresh = (value: string | number) => withTerminalAmmonium(turned(piperidine, 15, { ...documentStyle, ...crowdedStyle, [setting]: value }));
+    const base = fresh(from);
+    expect(planned(fresh(from))).not.toEqual(planned(fresh(to)));
+    for (const value of [from, to, from, to]) {
+      const same = { ...base, style: { ...base.style, [setting]: value } };
+      expect(same.atoms).toBe(base.atoms);
+      expect(same.bonds).toBe(base.bonds);
+      expect(planned(same), `${setting} ${value}`).toEqual(planned(fresh(value)));
+    }
+  });
 });

@@ -1,6 +1,6 @@
 import { bondDrawingToolCommandId } from "./bondToolCommands";
 import { canvasFontFallback } from "./canvasHandwritingFont";
-import { atomIdsOnRingsClosedByNewBonds, electronMarkAssociationRadiusPx, electronMarkFrameOnPage, electronMarksClearingNewStructure, lonePairPlacementPlanForAtom, nativeChargePlacementPointForAtom, nativeRadicalPlacementPointForAtom, nativeChargeMarkSizePx, nativeAtomHitRadiusPx, nativeAtomLabelChargeHitBoxes, nativeAtomLabelPressBoxes, atomLabelAtPoint, chargeSignBlankDistance, isBetterAtomLabelHit, nativeBondLineDistance, type AtomLabelHit, isPatrickHandFont } from "@chemdraft/layout-engine";
+import { atomIdsOnRingsClosedByNewBonds, electronMarkAssociationRadiusPx, electronMarkFrameOnPage, electronMarksClearingNewStructure, lonePairPlacementPlanForAtom, nativeChargePlacementPointForAtom, nativeRadicalPlacementPointForAtom, nativeChargeMarkSizePx, nativeAtomHitRadiusPx, nativeAtomLabelChargeHitBoxes, nativeAtomLabelHydrogensHitBoxes, nativeAtomLabelPressBoxes, atomLabelAtPoint, chargeSignBlankDistance, isBetterAtomLabelHit, nativeBondLineDistance, type AtomLabelHit, isPatrickHandFont } from "@chemdraft/layout-engine";
 export { nativeChargePlacementPointForAtom, nativeChargeMarkSizePx, nativeAtomHitRadiusPx } from "@chemdraft/layout-engine";
 import {
   assertMolfileExportIdentity, type ComputeStructureIdentifiers, moleculeToInteropMolfile,
@@ -11409,15 +11409,18 @@ export function findNativeMoleculeDeleteHit(
   }
 
   const labelChargeHit = nativeAtomLabelChargeHit(molecule, point);
+  const labelHydrogensHit = nativeAtomLabelHydrogensHit(molecule, point);
   const bondHit = findNearestBondHit({
     atoms: molecule.atoms,
     bonds: molecule.bonds,
     point,
     hitRadius: tolerance?.bondHitRadius ?? bondHitRadius
   });
-  if (labelChargeHit && !(bondHit?.bondId && nativeBondHasSignBlank(molecule, bondHit.bondId, point, molecule, labelChargeHit.atomId, point))) {
-    return labelChargeHit;
-  }
+  // A sign gives a bond its blank, a drawn H gives nothing: of the two parts of a label that stand, the nearer atom's.
+  const signHit = labelChargeHit && !(bondHit?.bondId && nativeBondHasSignBlank(molecule, bondHit.bondId, point, molecule, labelChargeHit.atomId, point))
+    ? labelChargeHit : undefined;
+  const labelHit = signHit && labelHydrogensHit && labelHydrogensHit.distanceToPointer < signHit.distanceToPointer ? labelHydrogensHit : signHit ?? labelHydrogensHit;
+  if (labelHit) return labelHit;
 
   if (!bondHit?.bondId) {
     return undefined;
@@ -11443,7 +11446,26 @@ export function findNativeMoleculeDeleteHit(
  */
 function nativeAtomLabelChargeHit(molecule: MoleculeObject, point: PagePoint) {
   // Cached per molecule and empty for nearly every one: a miss costs no walk over the atoms.
-  const boxes = nativeAtomLabelChargeHitBoxes(nativeMoleculeAsPainted(molecule));
+  return nativeAtomLabelBoxHit(molecule, nativeAtomLabelChargeHitBoxes(nativeMoleculeAsPainted(molecule)), point);
+}
+
+/**
+ * The hydrogens a label draws beside, below or above their element (`AtomLabelAnchor.hydrogens`: a ring or chain NH) lie
+ * outside the atom's hit circle, so they too have no atom circle under them, and are that atom's label as a sign is: a
+ * point on them picks the atom, joined to the circle so that no strip between lies dead (layout-engine's
+ * `nativeAtomLabelHydrogensHitBoxes`, the box the canvas draws as the atom's hit target). Unlike a sign's, the box gives
+ * no blank to a bond: a point on a drawn H is its atom's. The distance and the font are as for the sign's.
+ */
+function nativeAtomLabelHydrogensHit(molecule: MoleculeObject, point: PagePoint) {
+  return nativeAtomLabelBoxHit(molecule, nativeAtomLabelHydrogensHitBoxes(nativeMoleculeAsPainted(molecule)), point);
+}
+
+/** The atom of the nearest of the `boxes` (the hit boxes of a label's parts) that hold `point`, at the pointer's distance to the atom itself. */
+function nativeAtomLabelBoxHit(
+  molecule: MoleculeObject,
+  boxes: readonly { atomId: string; x: number; y: number; width: number; height: number }[],
+  point: PagePoint
+) {
   let best: Extract<NativeMoleculeDeleteHit, { kind: "atom" }> | undefined;
   for (const box of boxes) {
     if (point.x < box.x || point.x > box.x + box.width || point.y < box.y || point.y > box.y + box.height) continue;
@@ -11553,14 +11575,15 @@ function nativeAtomAtLabel(page: NativePageObjects, point: PagePoint, takesPart?
  * box and nearer to the bond's line than to the sign (`nativeBondHasSignBlank`). A drawn letter comes before the bond,
  * except at the middle of its atom's bond to another labeled atom, or no click could change that bond's order any more
  * (`nativeBondKeepsMiddleAt`). Undefined off every label, where the press is whatever `target` says.
- * Only the drawing tools read this: selection, the eraser, marks, keys and text do not.
+ * Only the drawing tools read this: selection, the eraser, marks, keys and text do not (a moved H and a sign have hit boxes of
+ * their own in the shared lookup, `findNativeMoleculeDeleteHit`).
  */
 export function nativeLabelPressTarget(
   page: NativePageObjects,
   point: PagePoint,
   target?: NativeMoleculeDeleteTarget
 ): NativeMoleculeDeleteTarget | undefined {
-  // Beyond the circle, `target` can still be an atom by its charge sign, which is part of the label.
+  // Beyond the circle, `target` can still be an atom by its charge sign or its moved hydrogens, which are part of the label.
   if (target?.kind === "atom" && target.distanceToPointer <= atomHitRadius) return undefined;
   const atom = nativeAtomAtLabel(page, point);
   // Inside its round target the atom has every point, the middle of a short bond too.

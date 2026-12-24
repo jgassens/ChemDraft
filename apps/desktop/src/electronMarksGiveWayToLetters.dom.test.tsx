@@ -2,8 +2,6 @@
 // Owner decision 2026-12-23: a mark gives way to a letter. Through the real window: Rotate 90 and both flips
 // undo and redo exactly; and the two previews that skipped the mark step (tilting a single molecule that has
 // no 3D model, and dragging the side of a double bond) now show the marks as the release commits them.
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -14,6 +12,7 @@ import { MainWindow } from "./MainWindow";
 import * as workflow from "./documentWorkflow";
 import { DOM_COMMAND_EVENT } from "./window-manager";
 import { MemoryStorage } from "./testSupport/memoryStorage";
+import { readMainWindowSources } from "./testSupport/mainWindowSources";
 import { installDomRdkitLoader } from "./testSupport/rdkitIdentity";
 
 vi.mock("./rdkitWasmLoader", () => ({ registerRdkitWasmLoader: vi.fn() }));
@@ -42,7 +41,7 @@ describe("the two previews that skipped the mark step", () => {
   // step (`committedMarksOfEdit`, which `prepareDocumentCommit` runs) from the document the drag started on,
   // and the release commits through `commitDocumentHistoryFrom`, which runs it again over the same two documents.
   it("the double-bond side preview and the tilt preview run the funnel's mark step from the drag's start document", () => {
-    const source = readFileSync(join(process.cwd(), "apps", "desktop", "src", "MainWindow.tsx"), "utf8");
+    const source = readMainWindowSources();
     const side = /const previewNativeDoubleBondSideDrag = useCallback\(([\s\S]*?)\[replacePresentDocument\]\);/.exec(source)?.[1];
     expect(side, "previewNativeDoubleBondSideDrag").toBeDefined();
     expect(side).toContain("committedMarksOfEdit(drag.startDocument, nextDocument, PRESERVE_CHEMISTRY)");
