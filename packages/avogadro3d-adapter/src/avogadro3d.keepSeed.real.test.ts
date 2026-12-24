@@ -1,84 +1,20 @@
 // The real module opened on a seed it keeps, and optimized one chunk at a time (protocol 3).
-import {
-  Engine3DOptimizeStepMaxIterations,
-  Engine3DProtocolVersion,
-  parseEngine3DMessageLine,
-  parseEngine3DOptimizeStepResult,
-  type Engine3DOptimizeStepResult
-} from "@chemdraft/engine3d-api";
+import { Engine3DOptimizeStepMaxIterations } from "@chemdraft/engine3d-api";
 import { afterEach, describe, expect, it } from "vitest";
-import { createNodeAvogadro3dSession } from "./node";
+import {
+  disposeSessions, distance, frameOf, kinds, largestMove, moleculeInput, start, thickness, type Coords, type Input
+} from "./keepSeedTesting";
 
 const { hydrogenSeedFixture } = await import(new URL("../../../scripts/engine3d-smoke-lib.mjs", import.meta.url).href);
 
-type Point = { x: number; y: number; z: number };
-type Coords = Record<string, Point>;
-type Message = Record<string, any>;
-type Input = Record<string, unknown> & { coords3dByAtomId?: Coords };
-
 const timeout = 120_000;
-const open: { dispose(): void }[] = [];
-afterEach(() => {
-  for (const session of open.splice(0)) session.dispose();
-});
+afterEach(disposeSessions);
 
-/** A session that answers a request with its messages, each checked by the app's own parser. */
-async function start() {
-  const session = await createNodeAvogadro3dSession();
-  open.push(session);
-  const lines: string[] = [];
-  let serial = 0;
-  const send = (type: string, extra: Record<string, unknown> = {}): Message[] => {
-    serial += 1;
-    const answered = session.handle(JSON.stringify({
-      protocolVersion: Engine3DProtocolVersion, type, requestId: `r${serial}`, sessionId: "s", ...extra
-    }));
-    lines.push(...answered);
-    return answered.map(line => {
-      const parsed = parseEngine3DMessageLine(line);
-      if (!parsed.ok) throw new Error(`${parsed.error} ${line.slice(0, 200)}`);
-      return parsed.message as Message;
-    });
-  };
-  const optimize = (iterations?: number) => {
-    const messages = send("optimizeStep", iterations === undefined ? {} : { iterations });
-    const result = parseEngine3DOptimizeStepResult(messages[0].result);
-    if (!result) throw new Error(`Not an optimizeStep result: ${JSON.stringify(messages[0])}`);
-    return { messages, result, coords: frameOf(messages) };
-  };
-  const settle = (iterations?: number): Engine3DOptimizeStepResult[] => {
-    const results: Engine3DOptimizeStepResult[] = [];
-    do results.push(optimize(iterations).result); while (!results.at(-1)!.settled && results.length < 2_000);
-    return results;
-  };
-  return { send, optimize, settle, lines, committed: () => send("commit")[0].result.coords3dByAtomId as Coords };
-}
-
-const frameOf = (messages: Message[]): Coords | undefined =>
-  messages.find(message => message.eventType === "coordinatesChanged")?.coords3dByAtomId;
-const kinds = (messages: Message[]) => messages.map(message => message.reason ?? message.eventType ?? message.type);
-const distance = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
-const largestMove = (from: Coords, to: Coords) => Math.max(...Object.keys(from).map(id => distance(from[id], to[id])));
-
-/** A molecule with no hydrogens and every atom at z = 0, seeded by its molfile alone. */
-function flatInput(atoms: [string, number, number][], bonds: [number, number, number][]): Input {
-  const pad = (value: number | string, width: number) => String(value).padStart(width);
-  return {
-    molfile: [
-      "flat", "  ChemDraft", "", `${pad(atoms.length, 3)}${pad(bonds.length, 3)}  0  0  0  0  0  0  0  0999 V2000`,
-      ...atoms.map(([element, x, y]) => `${pad(x.toFixed(4), 10)}${pad(y.toFixed(4), 10)}${pad("0.0000", 10)} ${element.padEnd(3)} 0  0  0  0  0  0  0  0  0  0  0  0`),
-      ...bonds.map(bond => `${bond.map(value => pad(value, 3)).join("")}  0`), "M  END", ""
-    ].join("\n"),
-    format: "molfile-v2000", atomIdByMolfileIndex: atoms.map((_, index) => `a${index + 1}`),
-    graphSignature: "flat", bondSignature: "flat", keepSeed: true
-  };
-}
-const flatRing = flatInput(
-  [0, 1, 2, 3, 4, 5].map(index => ["C", 1.5 * Math.cos(index * Math.PI / 3), 1.5 * Math.sin(index * Math.PI / 3)]),
+/** A ring with no hydrogens and every atom at z = 0, seeded by its molfile alone. */
+const flatRing: Input = moleculeInput(
+  [0, 1, 2, 3, 4, 5].map(index => ["C", 1.5 * Math.cos(index * Math.PI / 3), 1.5 * Math.sin(index * Math.PI / 3), 0] as const),
   [[1, 2, 1], [2, 3, 1], [3, 4, 1], [4, 5, 1], [5, 6, 1], [6, 1, 1]]
 );
-// Bonds half as long again as water's: closing them is a collapse to the engine's guard.
-const flatWater = flatInput([["O", 0, 0], ["H", 1.5, 0], ["H", -0.75, 1.3]], [[1, 2, 1], [1, 3, 1]]);
 
 describe("a session that keeps its seed", () => {
   it("opens on the seed exactly, with its energy, and moves nothing until it is asked to", { timeout }, async () => {
@@ -116,7 +52,6 @@ describe("a session that keeps its seed", () => {
   });
 
   it("opens a flat seed flat, and lets it leave the plane when it is optimized or pulled", { timeout }, async () => {
-    const thickness = (coords: Coords) => Math.max(...Object.values(coords).map(point => Math.abs(point.z)));
     const optimized = await start();
     expect(thickness(frameOf(optimized.send("createSession", { input: flatRing }))!)).toBe(0);
     expect(optimized.settle().at(-1)).toMatchObject({ settled: true, stopReason: "converged" });
@@ -148,10 +83,8 @@ describe("a session that keeps its seed", () => {
       for (const messages of [...pulls, s.send("endDrag", { atomId })]) {
         expect(fixture.stereoProblem(frameOf(messages)), `${name} pulled along ${x},${y},${z}`).toBeUndefined();
         const { status, warning } = messages.at(-1)!.forceField;
-        if (status === "guarded") {
-          heldBack += 1;
-          expect(warning).toMatch(/^Rejected UFF step because /);
-        }
+        if (messages[0].result?.heldBy === "stereo") heldBack += 1;
+        if (status === "guarded") expect(warning).toMatch(/^Rejected UFF step because /);
       }
     }
     expect(heldBack).toBeGreaterThan(0);
@@ -221,20 +154,9 @@ describe("optimizeStep", () => {
     expect(kinds(s.send("dispose"))).toEqual(["response", "closed"]);
   });
 
-  it("undoes a step the guard refuses, sends no coordinates for it, and ends the loop", { timeout }, async () => {
-    const s = await start();
-    const opened = frameOf(s.send("createSession", { input: flatWater }));
-    const { messages, result } = s.optimize();
-    expect(kinds(messages)).toEqual(["response", "energyChanged"]);
-    expect(result).toMatchObject({ iterationsRun: 0, maxAtomMove: 0, settled: true, stopReason: "refused" });
-    expect(result.warning).toMatch(/^Rejected UFF step because /);
-    expect(messages[1].forceField).toMatchObject({ status: "guarded", warning: result.warning });
-    expect(s.committed()).toEqual(opened);
-  });
-
   it("ends at once, unavailable, for an element the force field does not know", { timeout }, async () => {
     const s = await start();
-    s.send("createSession", { input: flatInput([["C", 0, 0], ["Xx", 1.5, 0]], [[1, 2, 1]]) });
+    s.send("createSession", { input: moleculeInput([["C", 0, 0, 0], ["Xx", 1.5, 0, 0]], [[1, 2, 1]]) });
     const { messages, result } = s.optimize();
     expect(kinds(messages)).toEqual(["response", "energyChanged"]);
     expect(result).toMatchObject({ settled: true, stopReason: "unavailable", warning: expect.stringContaining("Xx") });

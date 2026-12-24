@@ -3389,6 +3389,9 @@ Coordinate pointBetween(const Coordinate& from, const Coordinate& to, double sha
 constexpr double kSamePlaceAngstroms = 0.1;
 constexpr double kApartAngstroms = 0.3;
 
+// A seed's bond shorter than this share of the two atoms' covalent radii is squeezed.
+constexpr double kSqueezedBondShare = 0.7;
+
 bool hasAtomsInOnePlace(const std::vector<Coordinate>& coordinates) {
   for (std::size_t first = 0; first < coordinates.size(); ++first) {
     for (std::size_t second = first + 1; second < coordinates.size(); ++second) {
@@ -3626,6 +3629,9 @@ private:
       addDeterministicDepthJitter(coordinates);
     }
     restBondLengths = bondLengths(coordinates, bonds);
+    if (keepsSeed) {
+      lengthenShortRestBonds();
+    }
     dragReferenceCoordinates.clear();
     mechanics.reset();
     optimizeRun = OptimizeRun{};
@@ -3668,6 +3674,21 @@ private:
       }
     }
     emitEnergyChanged(out, id, session, forceField);
+  }
+
+  // A bond the seed squeezes (its atoms in one place, or one above the other in a projection) is let grow to
+  // the length of an ordinary one: the guard takes the rest length for what a bond may stretch from.
+  void lengthenShortRestBonds() {
+    for (std::size_t index = 0; index < bonds.size(); ++index) {
+      double natural = 0.0;
+      for (const int atom : {bonds[index].from, bonds[index].to}) {
+        natural += Avogadro::Core::Elements::radiusCovalent(
+            Avogadro::Core::Elements::atomicNumberFromSymbol(elements[static_cast<std::size_t>(atom)]));
+      }
+      if (restBondLengths[index] < kSqueezedBondShare * natural) {
+        restBondLengths[index] = natural;
+      }
+    }
   }
 
   // Reads the coordinates of a seed that is to be kept, by atom id or, without coords3dByAtomId, from the
@@ -4135,6 +4156,7 @@ private:
   // back, or an empty string.
   std::string stepTo(const Coordinate& goal, const std::vector<int>& riders, std::ostream& diagnostics) {
     const KeptShape before = currentShape();
+    const ForceFieldReport reportBefore = forceField;
     std::vector<bool> freed = allAtomsMobileExcept(coordinates.size(), pull.atom);
     freeTrappedAtoms(freed);
     dragFrame(pull.atom, goal, pull.trail.front().coordinates, riders, diagnostics);
@@ -4142,6 +4164,7 @@ private:
     if (!refused.empty()) {
       refusedByStereo = forceField.status != "guarded" && forceField.status != "failed";
       putBack(before);
+      forceField = reportBefore;
       mechanics.resetOptimizer();
       return refused;
     }
@@ -4457,7 +4480,8 @@ private:
       forceField.status = result.stopReason.empty() ? "running" : converged ? "converged" : "not-converged";
     }
     const std::string unfit = optimizeRun.unfit;
-    const bool nothingMoved = unfit.empty() && (result.stopReason == "refused" || result.stopReason == "failed");
+    // A step that was undone sends no coordinates, unless the run ends here and goes back further.
+    const bool sendsShape = refused.empty() || (!result.stopReason.empty() && !unfit.empty());
     if (!result.stopReason.empty()) {
       endOptimizeRun();
       if (!unfit.empty()) {
@@ -4477,7 +4501,7 @@ private:
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - stepStart).count(),
         coordinates.size());
     emitOk(out, id, session, optimizeStepResultJson(result));
-    if (!nothingMoved) {
+    if (sendsShape) {
       emitCoordinatesChanged(
           out, id, session, coordinateRevision, atomIds, coordinates, "optimize", seedUntouched);
     }
