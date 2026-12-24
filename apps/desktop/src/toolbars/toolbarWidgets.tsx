@@ -2,6 +2,7 @@ import { createContext, useContext } from "react";
 import type { CommandSpec } from "../commands";
 import type { DocumentZoomState } from "../documentZoom";
 import type { ArtInspectorEffectKind } from "../artInspectorModel";
+import type { MoleculeInspectorTargets } from "../moleculeInspectorModel";
 import type { AnalysisReport } from "@chemdraft/analysis-core";
 import type { NativeTextStyle, TextSpan } from "@chemdraft/chem-core";
 import type {
@@ -54,7 +55,8 @@ export interface ToolbarWidgetState {
   onArtStyleCommit?: (commandId: string) => void;
   onArtStyleCancel?: () => void;
   onMoleculeInspectorPreview?: (commandId: string) => void;
-  onMoleculeInspectorCommit?: (commandId: string) => void;
+  /** `typedFor`: only for a typed number, the molecules, bonds and atoms it was typed for. */
+  onMoleculeInspectorCommit?: (commandId: string, typedFor?: MoleculeInspectorTargets) => void;
   onMoleculeInspectorCancel?: () => void;
   onMolecularInspectorCopy?: (text: string) => void;
   onMolecularInspectorChangeInterpretation?: (interpretationId: string | undefined) => void;

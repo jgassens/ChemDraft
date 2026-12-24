@@ -138,7 +138,8 @@ describe.each(["macos", "windows"] as const)("C-00 8c: Return in Target bond len
     expect(enter.defaultPrevented).toBe(true);
 
     // Applied exactly once.
-    expect(sendPaletteCommandCommit).toHaveBeenCalledExactlyOnceWith(moleculeStructureBondLengthCommandId(30));
+    expect(sendPaletteCommandCommit).toHaveBeenCalledExactlyOnceWith(
+      moleculeStructureBondLengthCommandId(30), { moleculeTargets: lengthModel(22).targets });
     // The field no longer holds focus and its lease is released with a document hand-back.
     expect(document.activeElement).not.toBe(input);
     const shell = container.querySelector<HTMLElement>(".palette-window-shell")!;
@@ -202,7 +203,8 @@ describe.each(["macos", "windows"] as const)("C-00 8c: Return in Target bond len
   ])("shows the document's value when it $outcome, and a retry of 30 applies again", async ({ acknowledged }) => {
     const input = await mountAt(22);
     await typeAndReturn(input, "30");
-    expect(sendPaletteCommandCommit).toHaveBeenCalledExactlyOnceWith(moleculeStructureBondLengthCommandId(30));
+    expect(sendPaletteCommandCommit).toHaveBeenCalledExactlyOnceWith(
+      moleculeStructureBondLengthCommandId(30), { moleculeTargets: lengthModel(22).targets });
     expect(input.value).toBe("30");
 
     // The document answers this commit with a fresh snapshot that does not carry 30.
@@ -213,7 +215,8 @@ describe.each(["macos", "windows"] as const)("C-00 8c: Return in Target bond len
     // The field no longer believes 30 is outstanding: submitting 30 again applies it again.
     await typeAndReturn(input, "30");
     expect(sendPaletteCommandCommit).toHaveBeenCalledTimes(2);
-    expect(sendPaletteCommandCommit).toHaveBeenLastCalledWith(moleculeStructureBondLengthCommandId(30));
+    expect(sendPaletteCommandCommit).toHaveBeenLastCalledWith(
+      moleculeStructureBondLengthCommandId(30), { moleculeTargets: lengthModel(22).targets });
     expect(input.value).toBe("30");
   });
 
@@ -236,7 +239,8 @@ describe.each(["macos", "windows"] as const)("C-00 8c: Return in Target bond len
   ])("shows the document's value in a refocused, untyped field when it $outcome, and a retry of 30 applies again", async ({ acknowledged }) => {
     const input = await mountAt(22);
     await typeAndReturn(input, "30");
-    expect(sendPaletteCommandCommit).toHaveBeenCalledExactlyOnceWith(moleculeStructureBondLengthCommandId(30));
+    expect(sendPaletteCommandCommit).toHaveBeenCalledExactlyOnceWith(
+      moleculeStructureBondLengthCommandId(30), { moleculeTargets: lengthModel(22).targets });
     expect(input.value).toBe("30");
 
     // The field takes focus again, with nothing typed, before the document replies.
@@ -253,14 +257,16 @@ describe.each(["macos", "windows"] as const)("C-00 8c: Return in Target bond len
     const enter = await keydown(input, "Enter");
     expect(enter.defaultPrevented).toBe(true);
     expect(sendPaletteCommandCommit).toHaveBeenCalledTimes(2);
-    expect(sendPaletteCommandCommit).toHaveBeenLastCalledWith(moleculeStructureBondLengthCommandId(30));
+    expect(sendPaletteCommandCommit).toHaveBeenLastCalledWith(
+      moleculeStructureBondLengthCommandId(30), { moleculeTargets: lengthModel(22).targets });
     expect(input.value).toBe("30");
   });
 
   it("keeps text typed after the commit through the reply, and Return on it applies it", async () => {
     const input = await mountAt(22);
     await typeAndReturn(input, "30");
-    expect(sendPaletteCommandCommit).toHaveBeenCalledExactlyOnceWith(moleculeStructureBondLengthCommandId(30));
+    expect(sendPaletteCommandCommit).toHaveBeenCalledExactlyOnceWith(
+      moleculeStructureBondLengthCommandId(30), { moleculeTargets: lengthModel(22).targets });
 
     // The user refocuses and types 30 again before the document rejects the first 30.
     await refocus(input);
@@ -275,7 +281,8 @@ describe.each(["macos", "windows"] as const)("C-00 8c: Return in Target bond len
     const enter = await keydown(input, "Enter");
     expect(enter.defaultPrevented).toBe(true);
     expect(sendPaletteCommandCommit).toHaveBeenCalledTimes(2);
-    expect(sendPaletteCommandCommit).toHaveBeenLastCalledWith(moleculeStructureBondLengthCommandId(30));
+    expect(sendPaletteCommandCommit).toHaveBeenLastCalledWith(
+      moleculeStructureBondLengthCommandId(30), { moleculeTargets: lengthModel(22).targets });
     expect(input.value).toBe("30");
   });
 
@@ -289,7 +296,8 @@ describe.each(["macos", "windows"] as const)("C-00 8c: Return in Target bond len
     expect(input.value).toBe("35");
     await keydown(input, "Enter");
     expect(sendPaletteCommandCommit).toHaveBeenCalledTimes(2);
-    expect(sendPaletteCommandCommit).toHaveBeenLastCalledWith(moleculeStructureBondLengthCommandId(35));
+    expect(sendPaletteCommandCommit).toHaveBeenLastCalledWith(
+      moleculeStructureBondLengthCommandId(35), { moleculeTargets: lengthModel(22).targets });
   });
 
   it("keeps a focused ArrowUp step after the Return commit ahead of the late reply to that commit", async () => {
@@ -337,7 +345,8 @@ describe.each(["macos", "windows"] as const)("C-00 8c: Return in Target bond len
     expect(t.defaultPrevented).toBe(true);
     expect(sendPaletteCommand).toHaveBeenCalledExactlyOnceWith("tool.text");
     await flush();
-    expect(sendPaletteCommandCommit).toHaveBeenCalledExactlyOnceWith(moleculeStructureBondLengthCommandId(30));
+    expect(sendPaletteCommandCommit).toHaveBeenCalledExactlyOnceWith(
+      moleculeStructureBondLengthCommandId(30), { moleculeTargets: lengthModel(22).targets });
     expect(document.activeElement).not.toBe(input);
     expect(leases().map((lease) => lease.editing)).toEqual([true, false]);
     expect(leases().at(-1)).toMatchObject({ editing: false, returnFocus: true });

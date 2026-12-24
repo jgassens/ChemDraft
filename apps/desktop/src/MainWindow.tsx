@@ -50,7 +50,8 @@ import { clipboardWriteNotices, pasteTableIntoDocument, readTableClipboardPaste,
 import { selectionClipboardImageItems } from "./selectionClipboard";
 import type { ClipboardReadPayload, ClipboardTableResult } from "@chemdraft/clipboard-adapter";
 import type { InsertTableOptions } from "./dialogs/dialogProtocol";
-import { paletteFocusDiagnostic } from "./paletteFocusDiagnostic";
+import { installMainWindowOrderDiagnostics, paletteFocusDiagnostic, paletteOrderDiagnostic } from "./paletteFocusDiagnostic";
+import { createPaletteCommitHold, paletteTargetsExist } from "./paletteCommitHold";
 import { installMainWindowPalettePendingKeys } from "./palettePendingKeys";
 import { installNativeFlyoutKeyboard } from "./nativeFlyoutKeyboard";
 import { assertNoNewCleanupMoleculeOverlaps, cleanupSelectionAtomIds, nextObjectId, structureTemplateLayoutMessage, type PagePoint } from "@chemdraft/document-workflow-core";
@@ -1127,7 +1128,7 @@ import {
   type TemplateHoverSample
 } from "./interaction/hitTest";
 import { createArtInspectorModel, selectedVisualObjectsForArtInspector } from "./artInspectorModel";
-import { createMoleculeInspectorModel, representativeMoleculeBondLengthPx } from "./moleculeInspectorModel";
+import { createMoleculeInspectorModel, representativeMoleculeBondLengthPx, type MoleculeInspectorTargets } from "./moleculeInspectorModel";
 import { BondStereoBadges, bondStereoBadgeAtPointer } from "./BondStereoBadges";
 import { useBondStereoPopover, type BondStereoBadgeRequest } from "./useBondStereoPopover";
 import {
@@ -1894,6 +1895,8 @@ export function MainWindow({
   tourMode,
   nativePalette = shouldDefaultToNativePalettes()
 }: MainWindowProps) {
+  // First, so its window capture listeners see a press before one that may stop it.
+  useEffect(() => installMainWindowOrderDiagnostics(), []);
   useEffect(() => installBrowserReloadGuard(shortcutPlatform), [shortcutPlatform]);
   useEffect(() => installNativeFlyoutKeyboard(shortcutPlatform), [shortcutPlatform]);
   useEffect(() => installMainWindowPalettePendingKeys(), []);
@@ -2222,7 +2225,7 @@ export function MainWindow({
   const palettePreviewSettlingRef = useRef(false);
   const palettePreviewHandlersRef = useRef<{
     preview: (commandId: string) => void;
-    commit: (commandId: string) => void;
+    commit: (commandId: string, targets?: MoleculeInspectorTargets) => void;
     cancel: () => void;
   }>({
     preview: () => undefined,
@@ -3985,6 +3988,15 @@ export function MainWindow({
     return !!press && press.startDocument !== historyCommitStartRef.current &&
       press.startDocument !== documentHistoryRef.current.present;
   }, []);
+  // Every palette value reaches the drawing through this: it waits while a press is down on the tab strip or the
+  // canvas, and is thrown away when that press leaves the tab (paletteCommitHold.ts).
+  const paletteCommitHold = useMemo(() => createPaletteCommitHold({
+    activeDocumentKey: () => requestDocumentKey(activeDocumentTabIdRef.current),
+    apply: ({ commandId, targets }) => palettePreviewHandlersRef.current.commit(commandId, targets),
+    refusesWrites: placementPressHeld,
+    closeQuestionOpen: () => closeTabPromptRef.current !== undefined
+  }), [placementPressHeld, requestDocumentKey]);
+  useEffect(() => paletteCommitHold.install(), [paletteCommitHold]);
   // A write that reaches a held placement press is refused whole (`HeldPressWriteRefusal`, thrown to its
   // caller) before anything changes: the history, the document, the dirty flag, the selection and the
   // proposal queue stay as they were, and the press stays held and captured. Its release then commits it
@@ -10878,7 +10890,8 @@ export function MainWindow({
 
   const applyMoleculeInspectorCommandToDocument = useCallback((
     currentDocument: ChemDraftDocument,
-    commandId: string
+    commandId: string,
+    targets: MoleculeInspectorTargets = currentMoleculeInspector.targets
   ): { document: ChemDraftDocument; handled: boolean; targeted: boolean; message: string; chemistry?: CommitChemistryPolicy } => {
     const fillColor = moleculeRingFillColorForCommand(commandId);
     if (fillColor) {
@@ -11002,7 +11015,7 @@ export function MainWindow({
       };
     }
 
-    const moleculeObjectIds = currentMoleculeInspector.targets.moleculeObjectIds;
+    const moleculeObjectIds = targets.moleculeObjectIds;
     const moleculeTargetCount = moleculeObjectIds.length;
     const baseStyleResult = (patch: Parameters<typeof applyMoleculeBaseStylePatch>[2], field: string) => ({
       document: applyMoleculeBaseStylePatch(currentDocument, moleculeObjectIds, patch),
@@ -11012,7 +11025,7 @@ export function MainWindow({
         ? `Updated ${field} for 1 molecule`
         : `Updated ${field} for ${moleculeTargetCount} molecules`
     });
-    const atomLabelTargets = currentMoleculeInspector.targets.atomLabelTargets;
+    const atomLabelTargets = targets.atomLabelTargets;
     const atomLabelTargetCount = atomLabelTargets.length;
     const atomLabelStyleResult = (patch: Parameters<typeof applyMoleculeAtomLabelStylePatch>[2], field: string) => {
       if (atomLabelTargetCount > 0) {
@@ -11027,7 +11040,7 @@ export function MainWindow({
       }
       return baseStyleResult(patch, field);
     };
-    const atomTargets = currentMoleculeInspector.targets.atomTargets;
+    const atomTargets = targets.atomTargets;
     const atomTargetCount = atomTargets.length;
     const atomIndicatorStyleResult = (patch: Parameters<typeof applyMoleculeAtomIndicatorStylePatch>[2], field: string) => {
       if (atomTargetCount > 0) {
@@ -11042,7 +11055,7 @@ export function MainWindow({
       }
       return baseStyleResult(patch, field);
     };
-    const bondTargets = currentMoleculeInspector.targets.bondTargets;
+    const bondTargets = targets.bondTargets;
     const stereo = moleculeBondStereoForCommand(commandId);
     if (stereo) {
       const state = currentMoleculeInspector.structure.bondStereo!;
@@ -11265,17 +11278,15 @@ export function MainWindow({
     return { document: currentDocument, handled: false, targeted: false, message: "" };
   }, [
     bondStereoReader,
-    currentMoleculeInspector.targets.atomTargets,
-    currentMoleculeInspector.targets.atomLabelTargets,
-    currentMoleculeInspector.targets.bondTargets,
+    currentMoleculeInspector.targets,
     currentMoleculeInspector.structure.doubleBondTargets,
     currentMoleculeInspector.structure.doubleBondTargetCount,
-    currentMoleculeInspector.targets.moleculeObjectIds,
     selectedMoleculeRingTargetsForCommand
   ]);
 
-  const applyMoleculeInspectorCommand = useCallback((commandId: string): boolean => {
-    const result = applyMoleculeInspectorCommandToDocument(documentRef.current, commandId);
+  // `targets`: what a typed number was typed for (`commitMoleculeInspectorPreview`); without it, the current selection.
+  const applyMoleculeInspectorCommand = useCallback((commandId: string, targets?: MoleculeInspectorTargets): boolean => {
+    const result = applyMoleculeInspectorCommandToDocument(documentRef.current, commandId, targets);
     if (!result.handled) {
       return false;
     }
@@ -11287,7 +11298,8 @@ export function MainWindow({
 
     const changed = commitDocumentChange(result.document, moleculeDoubleBondPositionForCommand(commandId) || moleculeBondStereoForCommand(commandId) ? result.message : undefined,
       false, undefined, result.chemistry);
-    setActiveEditorObjectId(undefined);
+    // An editor open on a molecule the number was not typed for stays open.
+    setActiveEditorObjectId((current) => current && targets && !targets.moleculeObjectIds.includes(current) ? current : undefined);
     setStatus(changed ? result.message : "Selected molecule style unchanged");
     return true;
   }, [applyMoleculeInspectorCommandToDocument, commitDocumentChange]);
@@ -11312,15 +11324,21 @@ export function MainWindow({
     replacePresentDocument(carryElectronMarksWithMovedAtoms(startDocument, result.document, result.chemistry), true);
   }, [applyMoleculeInspectorCommandToDocument, pointerGestureHeld, replacePresentDocument, settleOtherPalettePreview]);
 
-  const commitMoleculeInspectorPreview = useCallback((commandId: string) => {
+  // A typed number names its `targets` and goes to exactly those, whatever is selected now. When one of them is gone it
+  // changes nothing: it never falls back to the whole molecule or to the current selection.
+  const commitMoleculeInspectorPreview = useCallback((commandId: string, targets?: MoleculeInspectorTargets) => {
+    if (targets && !paletteTargetsExist(documentRef.current, targets)) {
+      setStatus("Nothing changed: the molecule this number was typed for is gone");
+      return;
+    }
     settleOtherPalettePreview(commandId);
     const session = moleculeInspectorPreviewRef.current;
     if (!session) {
-      applyMoleculeInspectorCommand(commandId);
+      applyMoleculeInspectorCommand(commandId, targets);
       return;
     }
 
-    const result = applyMoleculeInspectorCommandToDocument(session.startDocument, commandId);
+    const result = applyMoleculeInspectorCommandToDocument(session.startDocument, commandId, targets);
     moleculeInspectorPreviewRef.current = null;
     if (!result.handled || !result.targeted) {
       replacePresentDocument(session.startDocument, true);
@@ -11489,9 +11507,9 @@ export function MainWindow({
         previewObjectStyleCommand(commandId);
         previewMoleculeInspectorCommand(commandId);
       }),
-      commit: (commandId) => diagnose("commit", commandId, () => {
-        commitArtStyleCommand(commandId);
-        commitMoleculeInspectorPreview(commandId);
+      commit: (commandId, targets) => diagnose("commit", commandId, () => {
+        if (!targets) commitArtStyleCommand(commandId);
+        commitMoleculeInspectorPreview(commandId, targets);
       }),
       cancel: () => diagnose("cancel", undefined, () => {
         cancelObjectStylePreview();
@@ -11794,6 +11812,7 @@ export function MainWindow({
     clearDocumentInteractionState({ clearSpin3dModelCache: true });
     documentIdentityRef.current += 1;
     activeDocumentTabIdRef.current = id;
+    paletteOrderDiagnostic(() => `main active tab=${id} document=${requestDocumentKeysRef.current.get(id) ?? "none yet"}`);
     setActiveDocumentTabId(id);
     toolbarStyleTargetRef.current = undefined;
     activeTextSelectionRef.current = undefined;
@@ -11856,6 +11875,7 @@ export function MainWindow({
     documentTabsRef.current = tabs;
     setDocumentTabs(tabs);
     activeDocumentTabIdRef.current = id;
+    paletteOrderDiagnostic(() => `main active tab=${id} document=${requestDocumentKeysRef.current.get(id) ?? "none yet"}`);
     setActiveDocumentTabId(id);
     const nextViewport = createViewportState();
     viewportRef.current = nextViewport;
@@ -18362,9 +18382,9 @@ export function MainWindow({
         unlistenPreview = cleanup;
       })
       .catch(() => undefined);
-    void listenForPaletteCommandCommits((commandId, documentKey) => {
-      if (isPaletteCommandForOtherDocument(documentKey)) return;
-      palettePreviewHandlersRef.current.commit(commandId);
+    void listenForPaletteCommandCommits((commandId, documentKey, targets) => {
+      paletteOrderDiagnostic(() => `main commit arrived command=${commandId} document=${documentKey ?? "none"} dropped=${isPaletteCommandForOtherDocument(documentKey)} selection=${JSON.stringify(documentRef.current.selection.objectIds)}`);
+      paletteCommitHold.commit({ commandId, documentKey, targets });
     })
       .then((cleanup) => {
         if (!active) {
@@ -25963,6 +25983,16 @@ export function MainWindow({
     return () => globalThis.document.removeEventListener("keydown", onKeyDown);
   }, [openCanvasKeyboardContextMenu]);
 
+  // The toolbars drawn in this window (the web build) send their values the way a palette window does.
+  const commitInlinePaletteValue = (commandId: string, targets?: MoleculeInspectorTargets) =>
+    paletteCommitHold.commit({ commandId, documentKey: chooserDocumentKey, targets });
+  // `leavesDocument`: another tab comes to the front, or the save question for this one opens. Closing a tab behind
+  // this one does that too when it has unsaved changes.
+  const invokeFromTabStrip = (commandId: string, leavesDocument: boolean) => {
+    if (leavesDocument) paletteCommitHold.leaveDocument();
+    void invoke(commandId);
+  };
+
   return (
     <main
       className={[
@@ -26111,10 +26141,10 @@ export function MainWindow({
                   currentTextStyle: currentToolbarTextStyle,
                   currentTextScript: currentToolbarTextScript,
                   onArtStylePreview: previewObjectStyleCommand,
-                  onArtStyleCommit: commitArtStyleCommand,
+                  onArtStyleCommit: commitInlinePaletteValue,
                   onArtStyleCancel: cancelObjectStylePreview,
                   onMoleculeInspectorPreview: previewMoleculeInspectorCommand,
-                  onMoleculeInspectorCommit: commitMoleculeInspectorPreview,
+                  onMoleculeInspectorCommit: commitInlinePaletteValue,
                   onMoleculeInspectorCancel: cancelMoleculeInspectorPreview,
                   onMolecularInspectorCopy: copyAnalysisText,
                   onMolecularInspectorChangeInterpretation: recomputeAnalysisFor,
@@ -26247,17 +26277,17 @@ export function MainWindow({
               return (
                 <div className="document-tab" key={tab.id} data-document-tab-id={tab.id} data-active={active}>
                   <button type="button" role="tab" aria-selected={active}
-                    title={title} onClick={() => void invoke(activateDocumentTabCommandId(tab.id))}>
+                    title={title} onClick={() => invokeFromTabStrip(activateDocumentTabCommandId(tab.id), !active)}>
                     <span>{title}</span>{file?.dirty ? <span aria-label="Unsaved changes"> •</span> : null}
                   </button>
                   <button type="button" className="document-tab-close" aria-label={`Close ${title}`}
-                    onClick={() => void invoke(closeDocumentTabCommandId(tab.id))}><Icon name="close" /></button>
+                    onClick={() => invokeFromTabStrip(closeDocumentTabCommandId(tab.id), active || file?.dirty === true)}><Icon name="close" /></button>
                 </div>
               );
             })}
           </DocumentTabList>
           <button type="button" className="document-tab-new" aria-label="New tab" title="New tab"
-            onClick={() => void invoke("document.new")}><span aria-hidden="true">+</span></button>
+            onClick={() => invokeFromTabStrip("document.new", true)}><span aria-hidden="true">+</span></button>
         </div>
         <div className="document-viewport">
         <section
