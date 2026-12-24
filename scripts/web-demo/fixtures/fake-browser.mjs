@@ -19,7 +19,7 @@
  */
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -46,6 +46,11 @@ if (role === "first" && flag("fake-relaunch")) {
 }
 
 setTimeout(() => process.exit(0), Number(value("fake-lifetime-ms") ?? 60_000));
+if (value("fake-stop-file")) {
+  const timer = setInterval(() => {
+    if (existsSync(value("fake-stop-file"))) { clearInterval(timer); setTimeout(() => process.exit(0), 200); }
+  }, 100);
+}
 
 // ---- a WebSocket server, as small as the debugging protocol needs: the handshake, and short masked text frames in
 // and out.
@@ -81,6 +86,8 @@ function onFrame(socket, { opcode, text }) {
   if (opcode === 9) return socket.write(Buffer.from([0x8a, 0])); // ping, answered with pong
   if (opcode !== 1) return undefined;
   const message = JSON.parse(text);
+  if (message.method === "Fake.hang") return undefined;
+  if (message.method === "Fake.quit") { setTimeout(() => process.exit(0), 20); return undefined; }
   sendText(socket, JSON.stringify({ id: message.id, result: { method: message.method, params: message.params } }));
   if (message.method === "Browser.close" && !flag("fake-ignore-close")) setTimeout(() => process.exit(0), 50);
   return undefined;
@@ -88,6 +95,7 @@ function onFrame(socket, { opcode, text }) {
 
 const server = createServer();
 server.on("upgrade", (request, socket) => {
+  if (flag("fake-stall-upgrade")) return;
   const accept = createHash("sha1").update(`${request.headers["sec-websocket-key"]}${GUID}`).digest("base64");
   socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
   let buffer = Buffer.alloc(0);

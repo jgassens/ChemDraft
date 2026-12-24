@@ -18,11 +18,9 @@
  * protocol over Node's own WebSocket: no package. The demo has no automation bridge, so everything is read
  * from the page itself (text, elements, the clipboard, downloads) and driven by real mouse and key events.
  *
- * Exit 0 when every check passed, 1 when any failed or the check could not run. When it ends, the browser, the
- * server, the profile and the download folder are removed. After Ctrl-C, a stop signal or its own stop after 15
- * minutes the browser is still stopped and its profile removed, but the download folder is left in the temporary
- * folder. Only browsers that use this run's own temporary profile are ever stopped: the process this script started, and
- * any process that took its place (a browser may start itself again and end the first one). See web-demo/cdp.mjs.
+ * Exit 0 when every check passed, 1 when any failed or the check could not run. Shutdown asks the browser to
+ * close and removes its profile when it can confirm it is gone. Otherwise it leaves the profile and says so.
+ * After Ctrl-C, a stop signal or the 15-minute limit, the download folder remains in the temporary folder.
  */
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
@@ -455,7 +453,8 @@ async function main() {
   let downloads;
   const watchdog = setTimeout(() => {
     process.stdout.write("FAIL  the whole check took more than 15 minutes; stopping\n");
-    process.exit(1); // the exit handler in cdp.mjs stops the browser and removes the profile
+    const hardStop = setTimeout(() => process.exit(1), 20_000);
+    void (async () => { try { if (browser) await browser.close(); } finally { clearTimeout(hardStop); process.exit(1); } })();
   }, 15 * 60_000);
   watchdog.unref();
 
@@ -800,8 +799,8 @@ async function main() {
     info(`worker scripts started: ${workers.length ? workers.join(", ") : "(none)"}`);
     if (page.seen.dialogs.length) info(`dialogs the browser showed: ${page.seen.dialogs.map(dialog => dialog.type).join(", ")}`);
   } finally {
-    clearTimeout(watchdog);
     if (browser) await browser.close();
+    clearTimeout(watchdog);
     if (server) await server.close();
     if (downloads) rmSync(downloads, { recursive: true, force: true });
   }

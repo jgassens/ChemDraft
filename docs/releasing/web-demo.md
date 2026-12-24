@@ -111,25 +111,15 @@ When it serves the local folder, it first compares the folder with `dist/web-dem
 old or changed build), or the record's label is not the one this run wants (empty with `--release`, `preview`
 without). It then prints the version and the commit it is checking. With `--url` there is no local folder to compare.
 
-It stops its own browser and its server and removes its profile and its download folder when it ends, whether every
-check passed or not. After Ctrl+C, a stop signal, or its own stop after 15 minutes, it still stops the browser and
-tries to remove the profile, but the download folder (`chemdraft-smoke-downloads-...` in the temporary folder) is left for the system's own clearing of
+It closes its browser and server and removes its profile when possible and its download folder when it ends.
+After Ctrl+C, a stop signal, or its own stop after 15 minutes, it still tries to close the browser, but the download folder (`chemdraft-smoke-downloads-...` in the temporary folder) is left for the system's own clearing of
 temporary files; the server lives in the same process and ends with it.
 
-It also works when the browser starts itself again and lets the process the check started end. This was seen with
-Edge 159 on Windows, and Edge is known to do it when it is started from an administrator window. The check then waits
-for the second browser's debugging port in its own profile.
-
-It stops only what uses its own temporary profile: the process it started (through Node's own handle, not a number),
-and each process in the system's list whose command line has `--user-data-dir` with that profile's folder (by its
-number). Then it reads the list once more and stops what is still in it. It never stops a process tree (no
-`taskkill /T`, which follows parent numbers that Windows keeps after a parent ends and later reuses), never searches by
-program name, and never touches another Chrome or Edge, the user's own included. A browser's helper processes end with
-it, and the ones that carry the profile's folder are in the list.
-
-A list that cannot be read is not taken for an empty one: `close()` reads it again until its limit. If it still cannot
-be read at the end, or some of those processes are still there after the stop, the check writes one line to stderr. The
-line names the profile folder and says that a browser may still be running with it.
+If the browser starts itself again, the check follows the second browser through its debugging port.
+It asks the browser to close over that connection, or stops the process it started through Node's handle.
+If it cannot tell that a replacement browser is gone, it leaves the profile folder and says so.
+On Windows, inspect the command lines before stopping anything:
+`Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*chemdraft-smoke-*' } | Format-List ProcessId, CommandLine`.
 
 Options:
 
