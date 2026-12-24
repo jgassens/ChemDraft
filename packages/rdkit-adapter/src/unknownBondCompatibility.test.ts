@@ -32,11 +32,10 @@ describe("real RDKit declines indeterminate bond orders", () => {
       expect(detailed.run.results.every(result => result.status === "unsupported")).toBe(true);
       expect(AnalysisRunSchema.safeParse(detailed.run).success).toBe(true);
       expect(await computeStructureIdentifiers(value)).toBeUndefined();
-      const legacy = await createRdkitAdapter().analyzeStructure({ format, value });
-      expect(legacy.properties.formula).toBeUndefined();
-      expect(legacy.properties.averageMass).toBeUndefined();
-      expect(legacy.properties.exactMass).toBeUndefined();
-      expect(legacy.warnings).toContainEqual(expect.objectContaining({ code: "structure.unknown_bond_order" }));
+      // Not checked, so neither valid nor invalid, and nothing that could be stored.
+      await expect(createRdkitAdapter().analyzeStructure({ format, value })).rejects.toMatchObject({
+        name: "RdkitAnalysisIncompleteError", sizeRefusal: false,
+        message: detailed.run.warnings.find(({ code }) => code === "structure.unknown_bond_order")!.message });
     }
   });
 
