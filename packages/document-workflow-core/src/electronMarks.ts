@@ -1,7 +1,7 @@
 // `committedElectronMarkAssignments` is the commit rule. `nativeElectronMarkAssignments` is its raw first pass.
-import { type DocumentObject, type DocumentPage, type ElectronMarkObject,
+import { adoptDerivedDocument, type ChemDraftDocument, type DocumentObject, type DocumentPage, type ElectronMarkObject,
   type MoleculeAtom, type MoleculeObject, type MoleculeBond } from "@chemdraft/chem-core";
-import { electronMarkAssociationRadiusPx, transformPointForObject } from "@chemdraft/layout-engine";
+import { electronMarkAssociationRadiusPx, electronMarksKeptOffLetters, transformPointForObject } from "@chemdraft/layout-engine";
 import { distance, type PagePoint } from "./shared";
 
 /**
@@ -254,6 +254,73 @@ export function changedElectronMarkOwners(before: DocumentPage, after: DocumentP
     const from = previous.get(markId), to = next.get(markId);
     return from?.objectId === to?.objectId && from?.atomId === to?.atomId ? [] : [{ markId, from, to }];
   });
+}
+
+/**
+ * A document as it is read, with every mark whose drawn ink overlaps its own atom's label (a plain + or −: its strokes) slid
+ * around that atom to the nearest free spot of the circle it stands on, else of the first of the circles 1 px wider each time
+ * (as far out as a charge may stand, or its own distance where that is farther) that has one, where that label has its
+ * hydrogens where layout-engine's side rule put them (`electronMarksKeptOffLetters`, a group with no `before`). An older
+ * drawing, or one from another program, had its label centered on the atom, and its mark stands where the H now is. The owner
+ * is the commit rule's (`committedElectronMarkAssignments`), and a mark whose owner the new place would change stays, an
+ * obstacle to the others, which are placed again without it. A page is read again on its own result until no mark moves, so
+ * the saved result, read again, moves nothing. Positions only (and a lone pair's rotation): anchor, charge, radicals and label
+ * text are as stored. `only` limits it to the marks of those ids (the objects of a paste). The same document comes back when no
+ * mark moves, and when the step fails on an odd file: a sign on a letter is no reason to refuse a drawing.
+ */
+export function withElectronMarksOffMovedHydrogens(document: ChemDraftDocument, only?: ReadonlySet<string>): ChemDraftDocument {
+  try {
+    const pages = document.pages.map(page => pageWithElectronMarksOffMovedHydrogens(page, only));
+    return pages.some((page, index) => page !== document.pages[index]) ? adoptDerivedDocument(document, { ...document, pages }) : document;
+  } catch {
+    return document;
+  }
+}
+
+/** How many times a page is read again from its own result, at most (`pageWithElectronMarksOffMovedHydrogens`). */
+const ELECTRON_MARKS_READ_MAX_PASSES = 8;
+
+/**
+ * `slideElectronMarksOffMovedHydrogens` again on its own result until no mark moves: a mark taken out in one pass may find a
+ * spot once the others have moved, and the file saved from this result, read again, must move nothing.
+ */
+function pageWithElectronMarksOffMovedHydrogens(page: DocumentPage, only?: ReadonlySet<string>): DocumentPage {
+  let read = page;
+  for (let pass = 0; pass < ELECTRON_MARKS_READ_MAX_PASSES; pass++) {
+    const next = slideElectronMarksOffMovedHydrogens(read, only);
+    if (next === read) break;
+    read = next;
+  }
+  return read;
+}
+
+function slideElectronMarksOffMovedHydrogens(page: DocumentPage, only?: ReadonlySet<string>): DocumentPage {
+  const marks = page.objects.filter((object): object is ElectronMarkObject =>
+    object.type === "electron-mark" && (!only || only.has(object.id)));
+  if (!marks.length) return page;
+  const owners = committedElectronMarkAssignments(page).anchorByMarkId;
+  const molecules = new Map(page.objects.flatMap(object => object.type === "molecule" ? [[object.id, object] as const] : []));
+  const groups = new Map<string, { after: MoleculeObject; atomId: string; marks: ElectronMarkObject[] }>();
+  for (const mark of marks) {
+    const owner = owners.get(mark.id), after = owner && molecules.get(owner.objectId);
+    if (!owner || !after) continue;
+    const key = nativeElectronMarkAtomKey(owner.objectId, owner.atomId);
+    const group = groups.get(key);
+    if (group) group.marks.push(mark);
+    else groups.set(key, { after, atomId: owner.atomId, marks: [mark] });
+  }
+  // A mark with no stored link belongs to the atom nearest its place: one that would change its atom stays where it was, an
+  // obstacle to the rest, and the rest are placed again without it (as if it had never moved), until none is left to take out.
+  const taken = new Set<string>();
+  for (;;) {
+    const placements = electronMarksKeptOffLetters({ groups: [...groups.values()].map(group => ({ ...group, marks: group.marks.filter(mark => !taken.has(mark.id)) })),
+      objects: page.objects, pageWidth: page.width, pageHeight: page.height, maxCorrected: Infinity });
+    if (!placements.size) return page;
+    const placed = { ...page, objects: page.objects.map(object => object.type === "electron-mark" && placements.has(object.id) ? { ...object, ...placements.get(object.id) } : object) };
+    const changed = changedElectronMarkOwners(page, placed).filter(({ markId }) => placements.has(markId));
+    if (!changed.length) return placed;
+    for (const { markId } of changed) taken.add(markId);
+  }
 }
 
 export function isEditableNativeMoleculeGraph(molecule: MoleculeObject): boolean {
