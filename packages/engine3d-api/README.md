@@ -86,9 +86,9 @@ and, when it is behind, why. The host can draw a line between the two.
   the side of every held row, and where it would not, the frame goes on to the next shape whole, however far
   that is. Each frame needs a request: while the answer has a `heldBy` other than `reach`, send the same
   target again, even if the pointer rests. An atom may rest short of the pointer with `heldBy: "stereo"` or
-  `"geometry"` while the pointer stays there, and the requests end with the pull. To save work a host may stop
-  after many identical `guarded` answers, not two: the engine looks for another way round meanwhile, and an
-  atom has been seen to move again after 27 of them.
+  `"geometry"` while the pointer stays there, and the requests end with the pull. A host does not stop earlier
+  because the answers repeat: the engine looks for another way round meanwhile, and an atom may move again after
+  dozens of the same `guarded` answer.
 - The atoms bonded only to the pulled one (its hydrogens) go with it.
 - Status `guarded` means that no atom moved in this frame, and `warning` says why. An atom can be behind the
   pointer in a frame that is not `guarded`: `heldBy` is what tells. In a session without `keepSeed`,
