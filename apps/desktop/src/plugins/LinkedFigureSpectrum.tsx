@@ -70,6 +70,43 @@ export function plotWidthOf({ width, margin }: SpectrumGeometry): number {
   return width - margin.left - margin.right;
 }
 
+/** Width of the plot in the copied and exported figure, which is also what the trace's detail is held to. */
+const REFERENCE_PLOT_WIDTH = plotWidthOf(EXPORT_SPECTRUM_GEOMETRY);
+/** Width of the line, in pixels, of the trace in the figure and when its peak is hovered. */
+const CURVE_WIDTH_PX = 1.25;
+const ACTIVE_CURVE_WIDTH_PX = 1.75;
+/** Thinnest the line of the trace gets in a narrow window and still reads well. */
+const LEAST_CURVE_WIDTH_PX = 0.75;
+
+/** How finely the trace is drawn for a plot of `plotWidth` pixels over `rangePpm`. The figure used to
+ * be a 680-unit drawing scaled to the window, so its least peak width and its sampling were fixed in
+ * units of that drawing. Counted in ppm they are held to that at any narrower window, so the lines of a
+ * multiplet stay apart; a wider plot keeps the pixel values it has always had. */
+export function traceResolution(plotWidth: number, rangePpm: number, observeMHz: number | undefined): {
+  halfWidthPpm: number; sampleStep: number;
+} {
+  const ppmPerPx = rangePpm / plotWidth;
+  // In a plot narrower than the old drawing the floor is half a unit of that drawing, less than half a pixel.
+  const floorPpm = MIN_HALF_WIDTH_PX * rangePpm / Math.max(plotWidth, REFERENCE_PLOT_WIDTH);
+  // An unknown nucleus has no Hz-to-ppm conversion: draw the pixel-floor line width, not a 1H guess.
+  const halfWidthPpm = Math.max(observeMHz === undefined ? 0 : LINE_HALF_WIDTH_HZ / observeMHz, floorPpm);
+  // Oversample finely enough that a peak this sharp is caught (about 3 samples across its half-width), but no
+  // finer than a quarter pixel (a quarter unit of the old drawing in a narrow window) so zoomed-in views stay cheap.
+  const unitsPerPx = Math.min(1, plotWidth / REFERENCE_PLOT_WIDTH);
+  const sampleStep = Math.max(0.25 * unitsPerPx, Math.min(1 * unitsPerPx, halfWidthPpm / ppmPerPx / 3));
+  return { halfWidthPpm, sampleStep };
+}
+
+/** The widths of the trace's line on the screen: what the old scaled drawing came to, between a lower
+ * limit and the line of a full-size figure. The export keeps its own style. */
+export function curveWidths(width: number): { normal: number; active: number } {
+  const scale = width / EXPORT_SPECTRUM_GEOMETRY.width;
+  return {
+    normal: clamp(CURVE_WIDTH_PX * scale, LEAST_CURVE_WIDTH_PX, CURVE_WIDTH_PX),
+    active: clamp(ACTIVE_CURVE_WIDTH_PX * scale, LEAST_CURVE_WIDTH_PX * ACTIVE_CURVE_WIDTH_PX / CURVE_WIDTH_PX, ACTIVE_CURVE_WIDTH_PX)
+  };
+}
+
 export interface SpectrumDrawingProps {
   nucleus: string;
   peaks: readonly DisplaySpectrumPeak[];
@@ -106,15 +143,7 @@ export function SpectrumDrawing({
   };
 
   // ---- realistic (summed pseudo-Voigt) spectrum -----------------------------------------------
-  const ppmPerPx = (view.max - view.min) / plotWidth;
-  // An unknown nucleus has no Hz-to-ppm conversion: draw the pixel-floor line width, not a 1H guess.
-  const halfWidthPpm = Math.max(
-    observeMHz === undefined ? 0 : LINE_HALF_WIDTH_HZ / observeMHz,
-    MIN_HALF_WIDTH_PX * ppmPerPx
-  );
-  // Oversample finely enough that a peak this sharp is caught (≈3 samples across its half-width), but no
-  // finer than 1px so zoomed-in views stay cheap.
-  const sampleStep = Math.max(0.25, Math.min(1, halfWidthPpm / ppmPerPx / 3));
+  const { halfWidthPpm, sampleStep } = traceResolution(plotWidth, view.max - view.min, observeMHz);
   const renderPeakLayouts = useMemo(
     () =>
       renderPeaks.map((peak) => ({
@@ -182,6 +211,9 @@ export function SpectrumDrawing({
     return spectrumPathFrom(s.xs, s.totals, heightScale, baseY);
   }, [spectrumLines, activePeakIds, view.min, view.max, reversed, halfWidthPpm, sampleStep, heightScale, geometry, baseY]);
   const ticks = placeTicks(view, xOf, drawn);
+  // On the screen the width comes from here, as an attribute, and the sheet has none for the trace; the
+  // export has no attribute and its own sheet draws 1.25.
+  const curveWidth = drawn.actualSize ? curveWidths(drawn.width) : undefined;
 
   return (
     <svg
@@ -209,9 +241,9 @@ export function SpectrumDrawing({
       ))}
       {/* Curve layers share one normalization but retain provenance styling. */}
       {spectrumCurvePaths.map(({ key, style, d }) => (
-        <path key={key} className={curveClassName(style)} d={d} />
+        <path key={key} className={curveClassName(style)} d={d} strokeWidth={curveWidth?.normal} />
       ))}
-      {activeCurvePath ? <path className="lf-curve is-active" d={activeCurvePath} /> : null}
+      {activeCurvePath ? <path className="lf-curve is-active" d={activeCurvePath} strokeWidth={curveWidth?.active} /> : null}
       {renderPeakLayouts.map(({ peak, lines }) => {
         const label = peakLabels.get(peak.key);
         if (!label) return null;
@@ -390,7 +422,7 @@ function curveClassName(style: CurveStyle): string {
 
 /** First-order multiplet line positions (ppm) + relative heights for a peak. Sub-pixel at full view;
  *  they spread apart as you zoom in. Falls back to a single line when the pattern is too dense. */
-function multipletLines(
+export function multipletLines(
   peak: { ppm: number; couplings?: PluginLinkedFigurePeak["couplings"] },
   spectrometerMHz: number | undefined
 ): { ppm: number; rel: number }[] {

@@ -8087,14 +8087,13 @@ body.file-warnings-window {
 .lf-curve {
   fill: none;
   stroke: var(--cd-accent);
-  stroke-width: 1.25;
+  /* Its width is an attribute set by the drawing, which thins it in a narrow window. */
   stroke-linejoin: round;
 }
 
 /* Only the hovered peak(s) redraw a highlighted trace on top of the neutral spectrum. */
 .lf-curve.is-active {
   stroke: var(--cd-accent-strong);
-  stroke-width: 1.75;
 }
 
 /* Method provenance applies to the actual trace; confidence deliberately does not (ADR-0025). */
