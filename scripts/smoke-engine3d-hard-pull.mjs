@@ -115,7 +115,12 @@
 //   (o) after the settle every bond is within 10% of its length before the pull, and no hydrogen is
 //       closer than 1.5 A to an atom it is not bonded to;
 //   (p) an outward pull's settle is not refused, and a refused sweep settle, at most 1 in 100, leaves the
-//       shape as it was before the pull.
+//       shape as it was before the pull;
+//   (q) the pulled atom goes as far as it should. After every drag frame it is at the pointer (within
+//       0.002 A), or the answer's heldBy says what holds it back: `reach` only with one of its bonds pulled
+//       to at least 1.9 A (the engine stops an ordinary bond at 2.55 A, and the atoms around then follow a
+//       little: 2.09 A at the least on the native build), and anything else in at most 1 in 3 of a molecule's
+//       frames (1 in 4 for L-alanine on the native build). atomToTarget must be the distance measured.
 //
 // It prints every refused step with the guard's reason, then every failed assertion, and exits 1 if
 // any failed. --smiles runs that one molecule as a recovery case and through the direction sweep
@@ -680,7 +685,7 @@ function cubeDirections() {
 // The all-hydrogen cases: every atom pulled hard, each in a fresh session that keeps its seed. A null
 // direction is an outward pull, made in the middle of an optimization; any other is made from the seed.
 async function runHydrogenCase(fixture, caseModes, directions) {
-  const outcome = { opened: true, pulls: 0, refused: 0 };
+  const outcome = { opened: true, pulls: 0, refused: 0, frames: 0, heldBack: 0 };
   const elementById = Object.fromEntries(fixture.atoms.map((atom) => [atom.id, atom.element]));
   const hydrogenPairs = nonbondedPairs(fixture).filter((pair) => pair.some((atomId) => isHydrogen(elementById[atomId])));
   for (const mode of caseModes) {
@@ -712,6 +717,11 @@ async function runHydrogenCase(fixture, caseModes, directions) {
           for (const step of steps) {
             const problem = fixture.stereoProblem(step.coords);
             if (problem) failures.push(`${label}: (n) after ${step.name} ${problem}.`);
+            if (!step.target) continue;
+            outcome.frames += 1;
+            if (step.result?.heldBy !== undefined && step.result.heldBy !== "reach") outcome.heldBack += 1;
+            const short = pullShortfall(fixture, atomId, step);
+            if (short) failures.push(`${label}: (q) after ${step.name} ${short}.`);
           }
           const settle = steps.at(-1);
           const commit = session.send({ protocolVersion, type: "commit", requestId: "req_commit_1", sessionId })
@@ -747,7 +757,27 @@ async function runHydrogenCase(fixture, caseModes, directions) {
   if (outcome.refused > outcome.pulls / 100) {
     failures.push(`${fixture.name}, every hydrogen: (p) ${outcome.refused} of ${outcome.pulls} settles were refused.`);
   }
+  if (outcome.heldBack > outcome.frames / 3) {
+    failures.push(`${fixture.name}, every hydrogen: (q) the atom was held back in ${outcome.heldBack} of ${outcome.frames} drag frames.`);
+  }
   return outcome;
+}
+
+// (q) why a drag frame did not take its atom as far as it should, or undefined.
+function pullShortfall(fixture, atomId, { coords, target, result }) {
+  const left = distance(coords[atomId], target);
+  if (!(Math.abs(left - result?.atomToTarget) <= 0.002)) {
+    return `the atom is ${left.toFixed(3)} A from the pointer and the answer says ${JSON.stringify(result)}`;
+  }
+  if (left <= 0.002) return undefined;
+  if (!["reach", "stereo", "geometry", "catching-up"].includes(result.heldBy)) {
+    return `the atom is ${left.toFixed(3)} A from the pointer and nothing is said to hold it back`;
+  }
+  const longest = Math.max(...fixture.bonds.filter((bond) => [bond.fromAtomId, bond.toAtomId].includes(atomId))
+    .map((bond) => distance(coords[bond.fromAtomId], coords[bond.toAtomId])));
+  return result.heldBy === "reach" && !(longest >= 1.9)
+    ? `the atom is ${left.toFixed(3)} A from the pointer, out of reach with no bond over ${longest.toFixed(2)} A`
+    : undefined;
 }
 
 // (l) an atom let go where it was taken, and (m) an optimization from the seed to its end.
@@ -938,19 +968,20 @@ function performPull(session, molecule, pull, current, pullIndex) {
   const steps = [];
   for (let frame = 1; frame <= frames; frame += 1) {
     const t = frame / frames;
+    const pointer = {
+      x: start.x + (target.x - start.x) * t,
+      y: start.y + (target.y - start.y) * t,
+      z: start.z + (target.z - start.z) * t
+    };
     const lines = session.send({
       protocolVersion,
       type: "updateDrag",
       requestId: `${prefix}_drag_${frame}`,
       sessionId,
       atomId: pull.atomId,
-      target: {
-        x: start.x + (target.x - start.x) * t,
-        y: start.y + (target.y - start.y) * t,
-        z: start.z + (target.z - start.z) * t
-      }
+      target: pointer
     });
-    steps.push(stepReport(lines, `${prefix}_drag_${frame}`, `drag ${frame}`));
+    steps.push({ ...stepReport(lines, `${prefix}_drag_${frame}`, `drag ${frame}`), target: pointer });
   }
   const ended = session.send({ protocolVersion, type: "endDrag", requestId: `${prefix}_end`, sessionId, atomId: pull.atomId });
   steps.push(stepReport(ended, `${prefix}_end`, "settle"));
@@ -976,6 +1007,7 @@ function stepReport(lines, requestId, name) {
     name,
     status: energy.forceField.status,
     warning: energy.forceField.warning ?? "",
+    result: lines.find((message) => message.type === "response").result,
     coords: moved?.coords3dByAtomId
   };
 }

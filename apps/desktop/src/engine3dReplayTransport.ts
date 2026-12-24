@@ -2,7 +2,8 @@
 // golden output (scripts/fixtures/engine3d-conformance/<platform>/<transcript>.jsonl), for tests
 // only. It never invents a frame: every line it answers with is a golden line, with only the atom
 // ids rewritten from the golden's to the app's (matched by molfile index) and the protocol version it
-// was recorded with to the app's. No golden holds an optimizeStep, so that request is refused as unanswered.
+// was recorded with to the app's. No golden holds an optimizeStep or a session that keeps its seed, so those
+// requests are refused as unanswered.
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -147,6 +148,10 @@ export function createEngine3dReplayTransport(golden: Engine3dGolden): Engine3dR
       ({ processSessionId: handle.processSessionId, stdoutLines, stderr: "", exited: false, seq: nextSeq(handle) });
     if (lines.length === 0) return reply([]);
     const request = JSON.parse(lines[0]) as Engine3DRequest;
+    if (request.type === "createSession" && request.input.keepSeed) {
+      // A golden's session relaxed its seed: its frames are not those of one that keeps it.
+      throw new Error(`Replay ${golden.transcript} has no golden answer for a createSession with keepSeed`);
+    }
     // Counted as answered only once the match and the atom mapping below have succeeded.
     const ordinal = (counts.get(request.type) ?? 0) + 1;
     // Golden requests the app never sends (commit, for one) are skipped by matching on type.
