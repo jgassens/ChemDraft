@@ -260,10 +260,14 @@ describe("the stereo a session holds", () => {
     expect(s.settle().at(-1)!.stopReason).toBe("converged");
     const held = stereo(s.committed());
     for (const atomId of atomIds) {
+      let moved = 0;
       for (const direction of cube.filter((__, index) => index % 3 === 0)) {
-        const { pulls, coords } = s.drag(atomId, s.committed()[atomId], direction, 3);
+        const from = s.committed()[atomId];
+        const { pulls, coords } = s.drag(atomId, from, direction, 3);
+        moved = Math.max(moved, ...pulls.map(pull => distance(from, pull.coords[atomId])));
         for (const shape of [...pulls.map(pull => pull.coords), coords]) expect(stereo(shape), `${atomId} pulled along ${direction}`).toEqual(held);
       }
+      expect(moved, atomId).toBeGreaterThanOrEqual(1);
     }
   });
 

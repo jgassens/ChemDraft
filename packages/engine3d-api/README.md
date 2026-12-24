@@ -50,13 +50,13 @@ What gives the same molecule when it is turned over is not held. Neither is what
 about ordinary single bonds, amides and biaryls such as biphenyl included, and a nitrogen turning inside out.
 
 The signs come from the seed, for what it shows clearly: a center every face of which is more than 0.06 out
-of flat (the volume the unit vectors to three ligands span), or a double bond or axis every dihedral of which
+of flat (the volume the unit vectors to three ligands span) and shows the same handedness on every face, or a double bond or axis every dihedral of which
 is more than 0.2 (in cosine or sine), about 12 degrees, from where it changes sides. Everything else is named
 in the `createSession` result, `unheldStereo: [{ kind, atomIds }]`: a center in a flat drawing (the engine does
 not read wedges), and as well a center that is nearly flat or a double bond twisted toward a right angle. A
 center or arrangement names its atom, a double bond or axis its two ends. What is named is held from the
 first settled shape that shows it clearly (the end of a pull or of an optimization), with whatever handedness
-that has, and until then a pull may change it: the host checks it.
+that has, and until then a pull may change it. A center with all bonds to one side, such as a small propellane bridgehead, stays named and a pull may turn it over. The host checks a named element defined by its drawing after every settle until it is held.
 
 The list also names, and the engine also holds, centers and axes that are not stereogenic by themselves: one
 with two equal paths around a ring (the ring carbon of methylcyclohexane), or an axis between symmetric rings
@@ -82,7 +82,7 @@ and, when it is behind, why. The host can draw a line between the two.
   molecule moves farther than that in a frame, but for one: a shape part-way between two of them must keep
   the side of every held row, and where it would not, the frame goes on to the next shape whole, however far
   that is. Each frame needs a request: while the answer has a `heldBy` other than `reach`, send the same
-  target again, even if the pointer rests.
+  target again, even if the pointer rests. An atom may remain short of the pointer with `heldBy: "stereo"` or `"geometry"` while it stays there. Requests end with the pull; to save work, the host may stop when two answers for the same target are identical and `guarded`.
 - The atoms bonded only to the pulled one (its hydrogens) go with it.
 - Status `guarded` means that no atom moved in this frame, and `warning` says why. An atom can be behind the
   pointer in a frame that is not `guarded`: `heldBy` is what tells. In a session without `keepSeed`,
