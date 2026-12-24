@@ -97,6 +97,11 @@ API 0.1.11 adds the optional embedding sink `overlays.setTranscript(pluginId, ov
 The host snapshots and validates entries (50 maximum, 4,000 characters each, 64 KiB UTF-8 JSON total),
 checks ownership and `ui.canvas` on each call, and rejects specifically if no transcript sink exists.
 
+API 0.1.32 extends that prompt argument with `select` (or `null`), `hint` and `placeholder`, and content
+with `card` sections and an `actions` `layout`. The host checks that every header action, toggle, button
+and live select uses the plugin's own command, and that ids are unique across the prompt, live select,
+header actions and content. Omitted prompt fields fall back to the declaration; the embedding host merges them.
+
 API 0.1.14 adds `restoreDraft?: string` to that prompt argument, validates it against the owned
 overlay prompt's `maxLength`, and snapshots it before forwarding. Embedding hosts restore once per
 call into an empty draft only; restoration never submits or overwrites a draft typed meanwhile.

@@ -141,7 +141,7 @@ into core — e.g. `import type { ChemDraftDocument, DocumentPatch } from "@chem
 ```
 
 `apiVersion` in your manifest declares the SDK contract you target (`PluginApiVersion`, currently
-`0.1.31`). An installed plugin whose `apiVersion` or handshake this ChemDraft cannot accept is not
+`0.1.32`). An installed plugin whose `apiVersion` or handshake this ChemDraft cannot accept is not
 loaded and registers nothing; Plugin Manager lists it with the reason and an Uninstall button. API 0.1.21 adds plugin chemistry properties and plugin assistant tools (#310).
 API 0.1.22 adds optional name-to-structure `source`, `matchedName` and `matchedCas` provenance for the offline name dictionary (#318).
 API 0.1.23 adds native wavy single bonds (#327).
@@ -181,6 +181,9 @@ arrow, pointing from the `fromAtomId` it sends. A write cannot yet insert a mole
 (arrow or dashed), nor change the chemistry of a molecule holding one, the direction of an arrow included:
 the desktop's chemistry check reads a V2000 molfile, which has no dative bond type, and refuses the write.
 Plugins that read or write these should declare `^0.1.31`.
+API 0.1.32 adds canvas overlay header actions, a live prompt select, hint and placeholder, cards, and
+list-layout actions (see [Overlay header actions, cards and live prompt](#overlay-header-actions-cards-and-live-prompt-0132));
+plugins using any of them should declare `^0.1.32`.
 API 0.1.20 adds optional `tableStyle.autoColumnMinEm`, the minimum auto column width in em. API 0.1.19 bounds panel reports: strings, collection sizes, aggregate work and UTF-8 JSON
 size are validated before a report is forwarded to the renderer (see [Panel report limits](#panel-report-limits)).
 API 0.1.17 adds optional `MoleculeBond.stereo: "either"` for an E/Z-unspecified double bond.
@@ -202,11 +205,12 @@ API 0.1.7 adds host-owned `context.chemistry.structureToName`; plugins that use 
 use it should declare `^0.1.6`. API 0.1.5 added command-scoped `context.images.requestImage`, 0.1.4 added
 `context.documents.applyPatch`, and 0.1.3 added the host-owned `context.dialogs.promptText`
 capability. API 0.1.9 adds `context.assistant` for request-scoped tools and MCP sessions.
-Existing `^0.1.0` through `^0.1.30` packages remain compatible, each on a host at or above the version
+Existing `^0.1.0` through `^0.1.31` packages remain compatible, each on a host at or above the version
 it declares.
 
 | API version | Additive capability | Permission |
 | --- | --- | --- |
+| 0.1.32 | Canvas overlay `headerActions`; `select`, `hint` and `placeholder` in `overlays.setContent`'s `prompt`; the overlay `card` section; `layout` on overlay `actions` | `ui.canvas`, as before |
 | 0.1.31 | Hydrogen bonds (order 'hydrogen', left out of plugin molfiles and kept on rewrite), bondStyle 'dashed-single' (display only) and display.dativeArrow (kept on rewrite) | No new permission |
 | 0.1.30 | bondStyle 'dashed-second-line' (a double bond with one dashed line, display only) | No new permission |
 | 0.1.29 | App handoff with warnings and success status, host identity, atom IDs, connection points, handoff graphs and graph input to `embed3d`. Companion pipelines support bounded retries, parameters, named inputs, candidate batches, workspaces, JSON output selection and the relative `filed` path. Plugins may declare setup and share assistant tools. | `apps.handoff` and `native.execute` for handoff and the setup chooser, `plugin.storage` for setup settings, `selection.read` and `chemistry.compute` for handoff chemistry, `document.write` for connection point writes, `assistant.tools.share` for shared tools |
@@ -1223,7 +1227,7 @@ Every result records this method contract: **RDKit MinimalLib Release_2026_03_3 
 energies rank starting geometries only and are not binding energies; a local minimum, not an
 equilibrium structure.** A plugin must never present the energy to users as meaningful.
 
-## Panel input and canvas overlays (0.1.10–0.1.14)
+## Panel input and canvas overlays (0.1.10–0.1.32)
 
 API 0.1.10 lets a report contain interactive, host-rendered sections. Declare
 `apiVersion: "^0.1.10"`; add `ui.panel` for a panel and `ui.canvas` for a canvas overlay. Panels
@@ -1284,21 +1288,28 @@ overhead, must fit in 64 KiB. An empty array clears it. The host validates these
 rechecks `ui.canvas` and ownership on every call, including calls through a worker. Plugins trim
 their transcript before sending; the host refuses an oversized transcript rather than truncating it.
 
-The small chat shows the prompt above a scrollable conversation, following new replies only when
-the reader is already at the bottom. Errors use the error style. Drag its top-edge handle upward
-to grow it while keeping its bottom edge fixed, or downward to shrink it. The default/minimum
-height is 220 px (clipped further for a smaller drawing area); height is remembered separately
-from position for each document window. Escape collapses without forgetting the height; Enter
-sends and Shift+Enter adds a newline. Overlay prompts display one row to preserve room for replies.
-Transcript updates use their own runtime subscription and never synchronize toolsets. The floating
+The overlay is a small chat window: a header, a conversation that takes the remaining space and is the
+part that scrolls, and a composer that stays visible. User entries are bubbles, replies plain text,
+`tool` entries one-line steps with a check mark, `notice` entries quiet text and `error` entries cards.
+The conversation follows new replies only when the reader is already at the bottom. The status from
+`setStatus` is a line at its end, with a spinner while a request runs ("Working…" if the status is empty).
+
+The window opens at 390 × 540 px and is 320–640 px wide and at least 320 px high, or smaller only where
+the drawing area is. The user moves it by the header, resizes it by the left, right and top edges and
+the top corners (arrow keys on the top and left edges; Shift for larger steps), and double-clicks the
+header for the default size. Position and size are remembered for each document window; a size reduced
+by a small drawing area is not. Escape collapses it to its icon. The text box starts at two lines
+whatever the declared `rows`, and grows to 190 px. Enter sends and Shift+Enter adds a newline. While a
+request can be stopped, Stop takes Send's place and the text box stays editable. The prompt's `label`
+is the text box's accessible name; its `title` is not drawn. Transcript updates use their own runtime subscription and never synchronize toolsets. The floating
 panel is optional; a plugin can use its canvas overlay as its complete chat UI.
 
 ### Live overlay prompt state (0.1.13–0.1.14)
 
 Declare `apiVersion: "^0.1.13"` to use
 `overlays.setContent({ overlayId, sections, prompt: { disabled: true } })` while a request runs.
-The optional `prompt` object is strict: it accepts optional boolean `disabled` and, since 0.1.14,
-optional string `restoreDraft`; other keys are rejected.
+The optional `prompt` object is strict: it accepts optional boolean `disabled`, since 0.1.14 optional
+string `restoreDraft`, and since 0.1.32 `select`, `hint` and `placeholder`; other keys are rejected.
 Every `setContent` call replaces this state: `prompt.disabled` overrides the declared overlay prompt,
 and omitting `prompt` or `disabled` means not disabled. Send and Enter refuse submission with an
 inline hint while busy; the textarea remains editable. The existing `ui.canvas`, ownership, section
@@ -1331,8 +1342,8 @@ API **0.1.12** adds `overlays.setContent({ overlayId, sections })` and
 `overlays.open({ overlayId, focus?: boolean })`. Declare `apiVersion: "^0.1.12"` and
 `ui.canvas`; a plugin with no panel needs neither a panel contribution nor `ui.panel`.
 
-`setContent` replaces content above the transcript, using the existing report `text`, `keyValue`,
-`actions`, and `image` schemas and the same `PluginReportRenderer` as native panels. It accepts at
+`setContent` replaces the content shown after the transcript, using the existing report `text`, `keyValue`,
+`actions`, and `image` schemas and the same section renderer as native panels. It accepts at
 most 20 sections whose JSON serialization fits in 64 KiB of UTF-8 (including image data and payloads).
 An empty list clears it. Section/button ids must be unique across this content and the permanent
 overlay prompt/select; action commands must be declared and registered by this plugin. Button
@@ -1340,9 +1351,9 @@ dispatch resolves the **live** content, refusing removed or disabled controls, a
 `context.input = { source: "overlay", overlayId, sectionId, control: "button", controlId, payload? }`.
 Content updates have their own runtime subscription, separate from contribution/toolset updates.
 
-An overlay grows to fit content up to about 70% of the visible drawing-area height (a larger
-user-chosen height is retained), always clamped inside rulers, scrollbars and the status row.
-Clearing content restores the remembered height. Updates preserve the prompt draft and focus.
+Content scrolls with the conversation and never resizes the window. For a plugin that declares no
+`headerActions`, the first `actions` section with the row layout stays pinned above the composer, so its
+controls are always reachable. Updates preserve the prompt draft and focus.
 `open` is allowed only while one of the plugin's own commands is running. It expands without
 moving focus unless `focus: true`; a menu command can use that option to focus the prompt.
 The "Open …" panel shortcut exists only if the plugin contributes a panel. An overlay contribution
@@ -1362,6 +1373,55 @@ await context.overlays?.setContent({
 await context.overlays?.open({ overlayId: "overlay.prompt.main", focus: true });
 // After setup: await context.overlays?.setContent({ overlayId: "overlay.prompt.main", sections: [] });
 ```
+
+### Overlay header actions, cards and live prompt (0.1.32)
+
+Declare `apiVersion: "^0.1.32"` to use any of these. All are optional, and a plugin that uses none keeps
+its earlier behavior.
+
+**Header actions.** `canvasOverlays[].headerActions` lists at most three `{ id, label, icon, commandId }`
+entries. `icon` is `"new"` or `"settings"`, drawn by the host; `label` (1–40 characters) is the accessible
+name and tooltip. The command must be one the plugin contributes. Pressing one delivers
+`context.input = { source: "overlay", overlayId, sectionId: "header", control: "button", controlId: id }`.
+The buttons stay enabled while a request runs, so the handler decides what to refuse. Give them commands
+of their own: the overlay's `commandId` is Send, and the host refuses that command while a request runs.
+With header actions declared, no content section and no prompt may use the id `header`.
+
+**Live prompt.** `setContent`'s `prompt` also accepts `select` (the prompt section's own `select` shape, or
+`null` to remove it), `hint` and `placeholder`. Like `disabled`, they last until the next `setContent`; an
+omitted field uses the declaration. The host accepts only values the live `select` offers.
+
+**Cards.** `{ kind: "card", id, title, body?, tone?, status?, toggle?, buttons? }` draws a bordered card.
+`tone` is `"default"` or `"error"`; an error card is announced as an alert, so do not repeat its text in
+the transcript or status. `status` is `{ text, tone: "ok" | "warning" | "neutral" }`. `toggle` is
+`{ id, commandId, payload?, checked, disabled? }`: a checkbox labelled by the title. Changing it delivers
+button input with the toggle's id and payload, and the box then shows whatever `checked` the plugin's
+content says, so answer with new content. `buttons` holds at most three buttons of the `actions` shape.
+
+**List actions.** An overlay `actions` section accepts `layout: "row" | "list"` (default `"row"`). `"list"`
+draws full-width, left-aligned buttons, for starting suggestions. Panel `actions` do not accept it.
+
+Section, toggle, button, header action, prompt and select ids share one namespace. The limits of 20
+sections and 64 KiB still apply.
+
+```ts
+await context.overlays?.setContent({
+  overlayId: "overlay.prompt.main",
+  sections: [
+    { kind: "card", id: "local", title: "Local model", status: { text: "Ready", tone: "ok" },
+      toggle: { id: "use-local", commandId: "plugin.prompt.choose", payload: "local", checked: true } },
+    { kind: "actions", id: "ideas", title: "What should I draw?", layout: "list", buttons: [
+      { id: "caffeine", label: "Draw caffeine", commandId: "plugin.prompt.suggest", payload: "caffeine" }
+    ] }
+  ],
+  prompt: {
+    select: { id: "ai", label: "AI", value: "local", options: [{ value: "local", label: "Local model" }] },
+    hint: "Requests stay on this computer."
+  }
+});
+```
+
+The DEV fixture plugin's **Overlay Demo** (`apps/desktop/src/plugins/fixtureOverlay.ts`) shows every part.
 
 ```ts
 await context.overlays?.setTranscript({

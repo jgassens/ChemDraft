@@ -768,8 +768,15 @@ export function createPluginRuntime(options: DesktopPluginRuntimeOptions): Deskt
         if (prompt?.restoreDraft !== undefined) {
           canvasOverlayDraftRestores.set(overlayId, Object.freeze({ text: prompt.restoreDraft }));
         }
-        const content: CanvasOverlayContentSection[] = disabled || declared.disabled
-          ? [...sections, { ...declared, disabled }] : sections;
+        // Omitted select, hint and placeholder fall back to the declaration; a null select removes it.
+        const { select: declaredSelect, ...rest } = declared;
+        const select = prompt?.select === undefined ? declaredSelect : prompt.select ?? undefined;
+        const live = { ...rest, disabled, ...(select ? { select } : {}),
+          ...(prompt?.hint !== undefined ? { hint: prompt.hint } : {}),
+          ...(prompt?.placeholder !== undefined ? { placeholder: prompt.placeholder } : {}) };
+        const overridden = prompt?.select !== undefined || prompt?.hint !== undefined || prompt?.placeholder !== undefined;
+        const content: CanvasOverlayContentSection[] = disabled || declared.disabled || overridden
+          ? [...sections, live] : sections;
         if (content.length === 0) {
           const deleted = canvasOverlayContents.delete(overlayId);
           if (!deleted && prompt?.restoreDraft === undefined) return;

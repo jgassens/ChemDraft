@@ -75,6 +75,8 @@ import type { DocumentObject } from "@chemdraft/chem-core";
  * bondStyle 'dashed-single' (a single bond drawn dashed, display only) and display.dativeArrow (a dative bond
  * drawn as an arrow from fromAtomId, the donor, to toAtomId). Molfiles handed to plugins leave hydrogen bonds out,
  * and a write that sends a molecule's bonds back without them keeps them.
+ * 0.1.32 adds overlay header actions, a live prompt select, hint and placeholder in overlays.setContent,
+ * the overlay `card` section (with an optional toggle) and an optional `layout` on overlay actions sections.
  *
  * The MINOR stays at 1 for both. For a 0.x release `isPluginApiVersionCompatible` treats the minor as
  * the compatibility boundary, so 0.2.0 would have made every plugin declaring `^0.1.0` — the NMR
@@ -84,7 +86,7 @@ import type { DocumentObject } from "@chemdraft/chem-core";
  * local structure recognition, `^0.1.7` for structure naming, `^0.1.8` for external tools), which this host satisfies and an
  * older one correctly does not.
  */
-export const PluginApiVersion = "0.1.31" as const;
+export const PluginApiVersion = "0.1.32" as const;
 
 // The public manifest extends the original handoff grammar. The native host compiles the
 // declarations and re-checks every request against the installed manifest before showing consent.
@@ -515,12 +517,25 @@ const CanvasOverlayIconSchema = z.string().max(64_000).regex(
   /^data:image\/(?:png|svg\+xml);base64,(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$(?![\s\S])/
 ).refine(value => value.length > value.indexOf(",") + 1, "Overlay icons must contain base64 image data.");
 
+/** Host-drawn icon buttons in the overlay header (0.1.32). Pressing one dispatches
+ * { source: "overlay", sectionId: "header", control: "button", controlId: id }. */
+export const PluginCanvasOverlayHeaderActionSchema = z.object({
+  id: PluginPanelControlIdSchema,
+  label: z.string().min(1).max(40),
+  icon: z.enum(["new", "settings"]),
+  commandId: PluginCommandIdSchema
+}).strict();
+export type PluginCanvasOverlayHeaderAction = z.infer<typeof PluginCanvasOverlayHeaderActionSchema>;
+/** The section id header actions dispatch with; content and the prompt may not reuse it. */
+export const PluginCanvasOverlayHeaderSectionId = "header";
+
 export const PluginCanvasOverlayContributionSchema = z.object({
   id: PluginCanvasOverlayIdSchema,
   title: z.string().min(1).max(80),
   icon: CanvasOverlayIconSchema,
   commandId: PluginCommandIdSchema,
   prompt: PluginPanelPromptSectionSchema,
+  headerActions: z.array(PluginCanvasOverlayHeaderActionSchema).max(3).optional(),
   /** Hide the panel shortcut even when this plugin contributes a panel. Defaults to showing it. */
   showPanelLink: z.boolean().optional(),
   defaultCorner: z.enum(["bottom-right", "bottom-left", "top-right", "top-left"]).default("bottom-right"),
@@ -550,8 +565,9 @@ export interface PluginOverlaysAPI {
   setStatus(request: z.infer<typeof PluginOverlayStatusRequestSchema>): Promise<void>;
   /** Replace an owned overlay's transcript; an empty list clears it. Requires ui.canvas. */
   setTranscript(request: z.infer<typeof PluginOverlayTranscriptRequestSchema>): Promise<void>;
-  /** Replace content above the transcript; [] clears it. Requires ui.canvas and owned commands.
-   * prompt.restoreDraft restores once into an empty draft only, within the declared maxLength; never sends. */
+  /** Replace the overlay's content; [] clears it. Requires ui.canvas and owned commands.
+   * prompt.restoreDraft restores once into an empty draft only, within the declared maxLength; never sends.
+   * prompt.select, hint and placeholder (0.1.32) replace the declared ones; omitted fields use the declaration. */
   setContent(request: z.input<typeof PluginOverlayContentRequestSchema>): Promise<void>;
   /** Expand during an owned command. Only focus:true may move keyboard focus to the prompt. */
   open(request: z.infer<typeof PluginOverlayOpenRequestSchema>): Promise<void>;
@@ -683,7 +699,8 @@ export const PluginManifestSchema = z
     // same plugin contributes, so permissions and provenance stay attached to the command.
     const contributedCommandIds = new Set(manifest.contributes.commands.map((command) => command.id));
     manifest.contributes.canvasOverlays?.forEach((overlay, index) => {
-      for (const commandId of [overlay.commandId, overlay.prompt.commandId, overlay.prompt.select?.commandId]) {
+      for (const commandId of [overlay.commandId, overlay.prompt.commandId, overlay.prompt.select?.commandId,
+        ...(overlay.headerActions ?? []).map(action => action.commandId)]) {
         if (commandId !== undefined && !contributedCommandIds.has(commandId)) {
           ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["contributes", "canvasOverlays", index],
             message: `Overlay references command "${commandId}" that this plugin does not contribute.` });
@@ -692,6 +709,21 @@ export const PluginManifestSchema = z
       if (overlay.prompt.select?.id === overlay.prompt.id) {
         ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["contributes", "canvasOverlays", index, "prompt", "select", "id"],
           message: "Overlay prompt and select control ids must be unique." });
+      }
+      if (overlay.headerActions?.length) {
+        const ids = new Set([overlay.prompt.id, PluginCanvasOverlayHeaderSectionId,
+          ...(overlay.prompt.select ? [overlay.prompt.select.id] : [])]);
+        if (overlay.prompt.id === PluginCanvasOverlayHeaderSectionId) {
+          ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["contributes", "canvasOverlays", index, "prompt", "id"],
+            message: `An overlay with header actions cannot use the prompt id "${PluginCanvasOverlayHeaderSectionId}".` });
+        }
+        overlay.headerActions.forEach((action, actionIndex) => {
+          if (ids.has(action.id)) {
+            ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["contributes", "canvasOverlays", index, "headerActions", actionIndex, "id"],
+              message: `Overlay header action id "${action.id}" must be unique among the overlay's controls.` });
+          }
+          ids.add(action.id);
+        });
       }
     });
     manifest.contributes.toolsets.forEach((toolset, toolsetIndex) => {
@@ -1044,25 +1076,80 @@ function validatePanelControlIds(sections: PluginPanelSection[], ctx: z.Refineme
 export type PluginPanelSection = z.infer<typeof PluginPanelSectionSchema>;
 export type PluginPanelReport = z.infer<typeof PluginPanelReportSchema>;
 
-/** A deliberately small report subset, drawn by the same renderer as native panels. */
+const PanelActionsSectionSchema = PluginPanelSectionSchema.options[1];
+const PanelActionButtonSchema = PanelActionsSectionSchema.shape.buttons.element;
+
+/** Overlay actions may draw as a row (default) or as full-width list buttons (0.1.32). */
+export const PluginOverlayActionsSectionSchema = PanelActionsSectionSchema.extend({
+  layout: z.enum(["row", "list"]).optional()
+}).strict();
+
+/** A bordered overlay card (0.1.32): setup choices and problems. A toggle draws a checkbox
+ * labelled by the title; changing it dispatches like a button with the toggle's id and payload. */
+export const PluginOverlayCardSectionSchema = z.object({
+  kind: z.literal("card"),
+  id: PluginPanelControlIdSchema,
+  title: ReportNonEmptyStringSchema,
+  body: ReportStringSchema.optional(),
+  tone: z.enum(["default", "error"]).optional(),
+  status: z.object({ text: ReportNonEmptyStringSchema, tone: z.enum(["ok", "warning", "neutral"]) }).strict().optional(),
+  toggle: z.object({
+    id: PluginPanelControlIdSchema,
+    commandId: PluginCommandIdSchema,
+    payload: PluginPanelPayloadSchema.optional(),
+    checked: z.boolean(),
+    disabled: z.boolean().optional()
+  }).strict().optional(),
+  buttons: z.array(PanelActionButtonSchema).max(3).optional()
+}).strict();
+export type PluginOverlayCardSection = z.infer<typeof PluginOverlayCardSectionSchema>;
+
+/** A deliberately small report subset, drawn by the same renderer as native panels, plus cards. */
 export const PluginOverlayContentSectionSchema = z.discriminatedUnion("kind", [
-  PluginPanelSectionSchema.options[1], // actions
+  PluginOverlayActionsSectionSchema,
   PluginPanelSectionSchema.options[2], // image
   PluginPanelSectionSchema.options[3], // text
-  PluginPanelSectionSchema.options[4]  // keyValue
+  PluginPanelSectionSchema.options[4], // keyValue
+  PluginOverlayCardSectionSchema
 ]);
+const PromptSelectSchema = PluginPanelPromptSectionSchema.shape.select.unwrap();
 export const PluginOverlayContentRequestSchema = z.object({
   overlayId: PluginCanvasOverlayIdSchema,
   prompt: z.object({
     disabled: z.boolean().optional(),
-    restoreDraft: z.string().max(20000).optional()
+    restoreDraft: z.string().max(20000).optional(),
+    /** 0.1.32: replaces the declared select for this content; null removes it. */
+    select: PromptSelectSchema.nullable().optional(),
+    hint: PluginPanelPromptSectionSchema.shape.hint,
+    placeholder: PluginPanelPromptSectionSchema.shape.placeholder
   }).strict().optional(),
   sections: z.array(PluginOverlayContentSectionSchema).max(20).refine(
     sections => new TextEncoder().encode(JSON.stringify(sections)).byteLength <= 64 * 1024,
     "Overlay content must be at most 64 KiB of UTF-8 JSON."
   )
-}).strict().superRefine((request, ctx) => validatePanelControlIds(request.sections, ctx));
+}).strict().superRefine((request, ctx) => {
+  const ids = new Set<string>();
+  const add = (id: string, path: (string | number)[]) => {
+    if (ids.has(id)) ctx.addIssue({ code: z.ZodIssueCode.custom, path, message: `Duplicate panel control id "${id}".` });
+    ids.add(id);
+  };
+  if (request.prompt?.select) add(request.prompt.select.id, ["prompt", "select", "id"]);
+  for (const { id, path } of overlayContentControlIds(request.sections)) add(id, ["sections", ...path]);
+});
 export type PluginOverlayContentSection = z.infer<typeof PluginOverlayContentSectionSchema>;
+export type PluginOverlayContentPrompt = NonNullable<z.infer<typeof PluginOverlayContentRequestSchema>["prompt"]>;
+
+/** Section and control ids of overlay content, in one namespace as for panel reports. */
+export function overlayContentControlIds(sections: readonly PluginOverlayContentSection[]): { id: string; path: (string | number)[] }[] {
+  const ids: { id: string; path: (string | number)[] }[] = [];
+  sections.forEach((section, index) => {
+    if (section.kind !== "actions" && section.kind !== "card") return;
+    ids.push({ id: section.id, path: [index, "id"] });
+    if (section.kind === "card" && section.toggle) ids.push({ id: section.toggle.id, path: [index, "toggle", "id"] });
+    (section.buttons ?? []).forEach((button, b) => ids.push({ id: button.id, path: [index, "buttons", b, "id"] }));
+  });
+  return ids;
+}
 
 /** The interactive figure section (ADR-0015), extracted for composers and the core renderer. */
 export type PluginLinkedFigureSection = Extract<PluginPanelSection, { kind: "linkedFigure" }>;

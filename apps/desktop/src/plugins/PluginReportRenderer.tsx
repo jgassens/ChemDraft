@@ -33,9 +33,9 @@ export function PluginReportRenderer({ report, copyText = writeClipboardText, on
   );
 }
 
-function PluginReportSectionView({ section, copyText, onAction }: {
+export function PluginReportSectionView({ section, copyText = writeClipboardText, onAction }: {
   section: PluginPanelSection;
-  copyText: (text: string) => Promise<boolean>;
+  copyText?: (text: string) => Promise<boolean>;
   onAction?: PluginPanelActionHandler;
 }) {
   switch (section.kind) {
@@ -129,8 +129,8 @@ function PluginReportSectionView({ section, copyText, onAction }: {
   return <section className="plugin-report-section"><pre>{JSON.stringify(section, null, 2)}</pre></section>;
 }
 
-export function PluginPromptSection({ section, onAction, includeSelected = false, busyMessage, disabledMessage, messageResetKey, requestPending = false, draftRestore, onConsumeDraftRestore, onDraftChange }: {
-  section: Extract<PluginPanelSection, { kind: "prompt" }>;
+type PromptSection = Extract<PluginPanelSection, { kind: "prompt" }>;
+export type PromptComposerOptions = {
   onAction?: PluginPanelActionHandler;
   /** Overlays retain the choice locally and include it with Send as well as select actions. */
   includeSelected?: boolean;
@@ -145,7 +145,11 @@ export function PluginPromptSection({ section, onAction, includeSelected = false
   draftRestore?: { readonly text: string };
   onConsumeDraftRestore?: (restore: { readonly text: string }) => boolean;
   onDraftChange?: () => void;
-}) {
+};
+
+/** Draft, submission and select state shared by the panel prompt and the overlay composer. */
+export function usePromptComposer(section: PromptSection, { onAction, includeSelected = false, busyMessage, disabledMessage,
+  messageResetKey, requestPending = false, draftRestore, onConsumeDraftRestore, onDraftChange }: PromptComposerOptions) {
   const [draft, setDraft] = useState("");
   const [message, setMessage] = useState<string>();
   const [pending, setPending] = useState(false);
@@ -188,7 +192,7 @@ export function PluginPromptSection({ section, onAction, includeSelected = false
     setMessage(undefined);
     try {
       const result = await onAction({ sectionId: section.id, control: "prompt", text: submittedDraft,
-        ...(includeSelected && selected !== undefined ? { selected } : {}) });
+        ...(includeSelected && chosen !== undefined ? { selected: chosen } : {}) });
       if (result.ok) setDraft(currentDraft => currentDraft === submittedDraft ? "" : currentDraft);
       else setMessage(result.message);
     } catch {
@@ -206,63 +210,81 @@ export function PluginPromptSection({ section, onAction, includeSelected = false
     if (event.repeat) return;
     void submit();
   };
+  const changeDraft = (value: string) => { onDraftChange?.(); setDraft(value); setMessage(undefined); };
+  const select = section.select;
+  // A live select can drop the option chosen earlier; never show or send a value it does not offer.
+  const chosen = select?.options.some(option => option.value === selected) ? selected : select?.value;
+  const changeSelect = (value: string) => {
+    if (!onAction || !select) return;
+    if (includeSelected) setSelected(value);
+    void onAction({ sectionId: section.id, control: "select", controlId: select.id, selected: value })
+      .then(result => {
+        if (!includeSelected) return;
+        setMessage(result.ok ? undefined : result.message);
+        if (!result.ok) setSelected(select.value);
+      }, () => {
+        if (!includeSelected) return;
+        setMessage("The action could not be completed.");
+        setSelected(select.value);
+      });
+  };
+  return {
+    draft, changeDraft, submit, keyDown, busy, overLimit, canAttempt, canSubmit,
+    selectValue: includeSelected ? chosen : select?.value, changeSelect,
+    /** The visible inline message: the length limit first, then a refusal. */
+    alert: lengthMessage ?? refusal,
+    showCounter: draft.length > section.maxLength * 0.9,
+    sendDisabled: !canAttempt || (busy && !busyMessage && !disabledMessage)
+  };
+}
+
+export function PluginPromptSection({ section, ...options }: PromptComposerOptions & { section: PromptSection }) {
+  const composer = usePromptComposer(section, options);
+  const { onAction } = options;
   const select = section.select;
   return <section className="plugin-report-section plugin-report-composer">
     {section.title ? <h4>{section.title}</h4> : null}
     {section.label ? <label className="plugin-report-composer-label" htmlFor={`plugin-prompt-${section.id}`}>{section.label}</label> : null}
     <textarea
       id={`plugin-prompt-${section.id}`}
-      value={draft}
+      value={composer.draft}
       placeholder={section.placeholder}
       rows={section.rows}
-      aria-invalid={overLimit || undefined}
-      aria-describedby={overLimit ? `plugin-prompt-${section.id}-error` : undefined}
-      onChange={(event) => { onDraftChange?.(); setDraft(event.target.value); setMessage(undefined); }}
-      onKeyDown={keyDown}
+      aria-invalid={composer.overLimit || undefined}
+      aria-describedby={composer.overLimit ? `plugin-prompt-${section.id}-error` : undefined}
+      onChange={(event) => composer.changeDraft(event.target.value)}
+      onKeyDown={composer.keyDown}
     />
-    {draft.length > section.maxLength * 0.9 ? <p className="plugin-report-composer-counter">
-      {draft.length.toLocaleString("en-US")} / {section.maxLength.toLocaleString("en-US")}
+    {composer.showCounter ? <p className="plugin-report-composer-counter">
+      {composer.draft.length.toLocaleString("en-US")} / {section.maxLength.toLocaleString("en-US")}
     </p> : null}
     <div className="plugin-report-composer-controls">
       {select ? <label className="plugin-report-composer-select">
         <span>{select.label}</span>
         <select className="native-dialog-panel-select"
-          value={includeSelected ? selected : select.value}
-          disabled={busy || !onAction}
-          onChange={(event) => {
-            if (!onAction) return;
-            const value = event.target.value;
-            if (includeSelected) setSelected(value);
-            void onAction({ sectionId: section.id, control: "select", controlId: select.id, selected: value })
-              .then(result => {
-                if (!includeSelected) return;
-                setMessage(result.ok ? undefined : result.message);
-                if (!result.ok) setSelected(select.value);
-              }, () => {
-                if (!includeSelected) return;
-                setMessage("The action could not be completed.");
-                setSelected(select.value);
-              });
-          }}
+          value={composer.selectValue}
+          disabled={composer.busy || !onAction}
+          onChange={(event) => composer.changeSelect(event.target.value)}
         >
           {select.options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
         </select>
       </label> : null}
       <button type="button" className="plugin-report-action plugin-report-action-primary"
-        disabled={!canAttempt || (busy && !busyMessage && !disabledMessage)} aria-disabled={!canSubmit || undefined} onClick={() => void submit()}>
+        disabled={composer.sendDisabled} aria-disabled={!composer.canSubmit || undefined} onClick={() => void composer.submit()}>
         {section.submitLabel}
       </button>
     </div>
     {section.hint ? <p className="plugin-report-composer-hint">{section.hint}</p> : null}
-    {lengthMessage || refusal ? <p id={`plugin-prompt-${section.id}-error`} className="plugin-report-composer-error" role="alert">{lengthMessage ?? refusal}</p> : null}
+    {composer.alert ? <p id={`plugin-prompt-${section.id}-error`} className="plugin-report-composer-error" role="alert">{composer.alert}</p> : null}
   </section>;
 }
 
-function ActionsSection({ section, onAction }: {
-  section: Extract<PluginPanelSection, { kind: "actions" }>;
+export function ActionsSection({ section, onAction }: {
+  /** `layout: "list"` (overlay content) draws full-width, left-aligned buttons. */
+  section: Extract<PluginPanelSection, { kind: "actions" }> & { layout?: "row" | "list" };
   onAction?: PluginPanelActionHandler;
 }) {
-  return <section className="plugin-report-section plugin-report-actions">
+  return <section className={`plugin-report-section plugin-report-actions${section.layout === "list" ? " plugin-report-actions-list" : ""}`}>
     {section.title ? <h4>{section.title}</h4> : null}
     <div className="plugin-report-actions-buttons">
       {section.buttons.map((button) => (
