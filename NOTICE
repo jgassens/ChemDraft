@@ -34,7 +34,8 @@ Third-party components requiring attribution
 
 ReShiki
   Original model drawing code and prototype element table adapted for
-  packages/layout-engine/src/model3d from crates/model/src/models3d.rs.
+  packages/layout-engine/src/model3d from crates/model/src/models3d.rs and
+  crates/model/src/models3d/contact.rs.
   Source: https://github.com/Ameyanagi/ReShiki (commit 6597dd4)
   License: MIT (chosen under MIT OR Apache-2.0)
 
