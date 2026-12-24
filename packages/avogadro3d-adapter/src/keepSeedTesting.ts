@@ -96,6 +96,15 @@ const dot = (a: Triple, b: Triple) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const cross = (a: Triple, b: Triple): Triple =>
   [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 
+/** The point turned by `degrees` about the axis through `center`. */
+export function turnedAbout(point: Point, center: Point, direction: Triple, degrees: number): Point {
+  const axis = unit(direction);
+  const arm = minus(point, center);
+  const [cos, sin] = [Math.cos(degrees * Math.PI / 180), Math.sin(degrees * Math.PI / 180)];
+  const side = cross(axis, arm);
+  const [x, y, z] = arm.map((value, index) => value * cos + side[index] * sin + axis[index] * dot(axis, arm) * (1 - cos));
+  return { x: center.x + x, y: center.y + y, z: center.z + z };
+}
 /** The dihedral of four atoms, in degrees from -180 to 180. */
 export function dihedral(coords: Coords, [a, b, c, d]: readonly string[]): number {
   const axis = unit(minus(coords[c], coords[b]));

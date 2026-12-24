@@ -379,11 +379,15 @@ std::vector<std::string> stringItems(const JsonValue& array) {
 // force field's sums stay finite well past it.
 constexpr double kMaxCoordinateAngstroms = 1.0e5;
 
+bool isInRange(const Coordinate& coordinate) {
+  return std::fabs(coordinate.x) <= kMaxCoordinateAngstroms && std::fabs(coordinate.y) <= kMaxCoordinateAngstroms &&
+      std::fabs(coordinate.z) <= kMaxCoordinateAngstroms;
+}
+
 // Reads {x, y, z}; false unless each is a number no larger than kMaxCoordinateAngstroms.
 bool readCoordinate(const JsonValue& value, Coordinate& coordinate) {
   coordinate = {value["x"].number, value["y"].number, value["z"].number};
-  return std::fabs(coordinate.x) <= kMaxCoordinateAngstroms && std::fabs(coordinate.y) <= kMaxCoordinateAngstroms &&
-      std::fabs(coordinate.z) <= kMaxCoordinateAngstroms;
+  return isInRange(coordinate);
 }
 
 // The coordinates given for every atom, or none when any atom lacks finite ones.
@@ -650,9 +654,8 @@ MolfileGeometry parseMolfileGeometry(
       int atomNumber = 0;
       int value = 0;
       fields >> atomNumber >> value;
-      const int atomIndex = atomNumber - 1;
-      if (atomIndex >= 0 && atomIndex < atomCount) {
-        (isotopeLine ? geometry.isotopes : geometry.formalCharges)[static_cast<std::size_t>(atomIndex)] = value;
+      if (atomNumber >= 1 && atomNumber <= atomCount) {
+        (isotopeLine ? geometry.isotopes : geometry.formalCharges)[static_cast<std::size_t>(atomNumber - 1)] = value;
       }
     }
   }
@@ -1782,7 +1785,8 @@ constexpr const char* kHydrogenContactRefusal = "Rejected UFF step because it le
 // not in it: two alike ligands that carry no stereo of their own make it so.
 // Two limits judge an element. One that has been clear, every row past its limit, stays clear. One whose
 // reference shape is distorted (a center outside its ligands, a double bond turned by 81 degrees) keeps
-// the sign of its rows' mean, the best evidence there is, until a shape shows it clearly.
+// the sign of its rows' mean, the best evidence there is, until a shape shows it clearly; meanwhile no
+// pull may turn a row that has that sign, or some of the ligands would show the other isomer.
 class HeldStereo {
 public:
   HeldStereo() = default;
@@ -1849,12 +1853,18 @@ public:
     }
   }
 
-  // Why `shape` breaks what is held, or an empty string when it keeps it.
-  std::string broken(const Holds& holds, const std::vector<Coordinate>& shape) const {
+  // Why `shape` breaks what is held, or an empty string when it keeps it. A row of an element that is not clear
+  // must keep the held sign it has in the shape this one came `from`. With `bySign` a clear element is judged
+  // so too: a shape part-way between two accepted ones may come nearer to flat than its limits.
+  std::string broken(
+      const Holds& holds,
+      const std::vector<Coordinate>& shape,
+      const std::vector<Coordinate>* from = nullptr,
+      bool bySign = false) const {
     for (std::size_t index = 0; index < table_.size() && index < holds.elements.size(); ++index) {
       const HeldElement& element = table_[index];
       const Holds::State& state = holds.elements[index];
-      if (!state.signs.empty() && !element.inSmallRing && !keepsElement(element, state, shape)) {
+      if (!state.signs.empty() && !element.inSmallRing && !keepsElement(element, state, shape, from, bySign)) {
         return element.refusal;
       }
     }
@@ -2374,8 +2384,21 @@ private:
   }
 
   static bool keepsElement(
-      const HeldElement& element, const Holds::State& state, const std::vector<Coordinate>& shape) {
-    return state.clear ? keepsRows(element, state, shape) : heldMean(element, state, shape) > 0.0;
+      const HeldElement& element,
+      const Holds::State& state,
+      const std::vector<Coordinate>& shape,
+      const std::vector<Coordinate>* from = nullptr,
+      bool bySign = false) {
+    if (state.clear && !bySign) {
+      return keepsRows(element, state, shape);
+    }
+    for (std::size_t row = 0; from != nullptr && row < element.rows.size(); ++row) {
+      if (state.signs[row] * measure(element.rows[row], *from) > 0.0 &&
+          !(state.signs[row] * measure(element.rows[row], shape) > 0.0)) {
+        return false;
+      }
+    }
+    return heldMean(element, state, shape) > 0.0;
   }
 
   static double heldMean(const HeldElement& element, const Holds::State& state, const std::vector<Coordinate>& shape) {
@@ -3715,7 +3738,10 @@ private:
     }
     if (byMolfile) {
       seed = geometry.coordinates;
-      return "";
+      const auto far = std::find_if_not(seed.begin(), seed.end(), isInRange);
+      return far == seed.end()
+          ? ""
+          : "the molfile lacks a number under 100000 for x, y or z of atom " + std::to_string(far - seed.begin() + 1);
     }
     seed.resize(atomIds.size());
     std::vector<bool> given(atomIds.size(), false);
@@ -4069,12 +4095,12 @@ private:
     }
   }
 
-  // Why the last step's result can't be kept, or an empty string.
-  std::string stepRefusal() const {
+  // Why the last step's result can't be kept, or an empty string. A pull gives the shape the step came `from`.
+  std::string stepRefusal(const std::vector<Coordinate>* from = nullptr) const {
     if (forceField.status == "guarded" || forceField.status == "failed") {
       return forceField.warning;
     }
-    return stereo.broken(holds, coordinates);
+    return stereo.broken(holds, coordinates, from);
   }
 
   Coordinate& pulledAtom() {
@@ -4113,6 +4139,7 @@ private:
     if (!pull.goingBack && !tookDetour) {
       const std::vector<int> riders = terminalLigands(coordinates.size(), bonds, pull.atom);
       const Coordinate from = pulledAtom();
+      const std::vector<Coordinate> start = coordinates;
       std::vector<Coordinate> reached = coordinates;
       reached[static_cast<std::size_t>(pull.atom)] = target;
       clampToDragReach(reached, pull.atom, riders);
@@ -4132,7 +4159,7 @@ private:
         }
       }
       if (coordinateDistance(pulledAtom(), target) > coordinateDistance(from, target) - kProgressAngstroms) {
-        pull.goingBack = goBackToward(target, mostCatchUp);
+        pull.goingBack = goBackToward(target, std::max(0.0, mostCatchUp - largestAtomMove(start, coordinates)));
       }
       if (!refused.empty() && quarters == 0 && !pull.goingBack && !stepTo(from, riders, diagnostics).empty()) {
         reportCurrentShape("guarded", refused);
@@ -4160,7 +4187,7 @@ private:
     std::vector<bool> freed = allAtomsMobileExcept(coordinates.size(), pull.atom);
     freeTrappedAtoms(freed);
     dragFrame(pull.atom, goal, pull.trail.front().coordinates, riders, diagnostics);
-    const std::string refused = stepRefusal();
+    const std::string refused = stepRefusal(&before.coordinates);
     if (!refused.empty()) {
       refusedByStereo = forceField.status != "guarded" && forceField.status != "failed";
       putBack(before);
@@ -4198,11 +4225,11 @@ private:
     }
   }
 
-  // Takes the atom back along the trail, by at most `most`, toward the shape of it that is nearest the
-  // target. False when none is nearer than the atom already is.
+  // Takes the atom back along the trail, no atom moving more than `most`, toward the shape of it that is
+  // nearest the target. False when none is nearer than the atom already is.
   bool goBackToward(const Coordinate& target, double most) {
     const std::size_t atom = static_cast<std::size_t>(pull.atom);
-    double nearest = coordinateDistance(pulledAtom(), target) - kProgressAngstroms;
+    double nearest = coordinateDistance(pulledAtom(), target) - (pull.goingBack ? 0.0 : kProgressAngstroms);
     std::size_t goal = pull.trail.size();
     for (std::size_t index = 0; index < pull.trail.size(); ++index) {
       const double distance = coordinateDistance(pull.trail[index].coordinates[atom], target);
@@ -4219,7 +4246,6 @@ private:
   }
 
   void goBackTo(std::size_t goal, double most) {
-    const std::size_t atom = static_cast<std::size_t>(pull.atom);
     while (true) {
       // The shortest way: straight to the first shape no atom has far to go to.
       for (std::size_t index = goal; index + 1 < pull.trail.size(); ++index) {
@@ -4228,27 +4254,34 @@ private:
           break;
         }
       }
-      const KeptShape& next = pull.trail.back();
-      const double step = coordinateDistance(pulledAtom(), next.coordinates[atom]);
-      if (step > most) {
-        // Part of the way to a shape the pull reached in one long frame.
-        std::vector<Coordinate> between = coordinates;
-        for (std::size_t index = 0; index < between.size(); ++index) {
-          between[index] = pointBetween(coordinates[index], next.coordinates[index], most / step);
-        }
-        if (stereo.broken(holds, between).empty()) {
-          coordinates = between;
-          break;
-        }
-      }
-      putBack(next);
-      most -= step;
-      if (pull.trail.size() == goal + 1 || !(most > 0.0)) {
+      if (!moveTo(pull.trail.back(), most) || pull.trail.size() == goal + 1 || !(most > 0.0)) {
         break;
       }
       pull.trail.pop_back();
     }
     reportCurrentShape("running", "");
+  }
+
+  // Takes the molecule toward `next`, no atom moving more than `most`, and takes the way off `most`. False
+  // when it is not there yet. Should a shape on the way break what is held, it goes there at once: a way back
+  // is never closed.
+  bool moveTo(const KeptShape& next, double& most) {
+    const double step = largestAtomMove(next.coordinates, coordinates);
+    if (step > most) {
+      std::vector<Coordinate> between = coordinates;
+      for (std::size_t index = 0; index < between.size(); ++index) {
+        between[index] = pointBetween(coordinates[index], next.coordinates[index], most / step);
+      }
+      // It is judged by what `next` holds: a distorted seed may show less than the shapes after it.
+      if (stereo.broken(next.holds, between, &next.coordinates, true).empty()) {
+        coordinates = between;
+        holds = next.holds;
+        return false;
+      }
+    }
+    putBack(next);
+    most -= step;
+    return true;
   }
 
   // One more step of the second try. The atom itself stays where it is.
@@ -4328,7 +4361,9 @@ private:
       ++next;
     }
     pull.detourAt = next;
-    putBack(pull.secondTry[next]);
+    if (!moveTo(pull.secondTry[next], most)) {
+      pull.secondTry.insert(pull.secondTry.begin() + static_cast<long>(next), currentShape());
+    }
     pull.trail.assign(pull.secondTry.begin(), pull.secondTry.begin() + static_cast<long>(next) + 1);
     reportCurrentShape("running", "");
     if (next + 1 == pull.secondTry.size()) {
@@ -4344,8 +4379,9 @@ private:
   // close to another atom, and recover.
   void settleKeptPull(std::ostream& diagnostics) {
     const KeptShape before = pull.trail.front();
+    const std::vector<Coordinate> pulled = coordinates;
     settlePull(pull.atom, before.coordinates, diagnostics);
-    std::string refused = stepRefusal();
+    std::string refused = stepRefusal(&pulled);
     if (refused.empty()) {
       refused = stereo.unfit(holds, seedCoordinates, before.coordinates, coordinates);
       // Two hydrogens the pull pressed together may part, and a ligand swing back, when every atom gives way.
@@ -4354,7 +4390,7 @@ private:
         forceField = optimizeMobileAtoms(
             mechanics, elements, bonds, formalCharges, coordinates, restBondLengths, -1,
             allAtomsMobile(coordinates.size()), 8, 12, &prePull);
-        refused = stepRefusal();
+        refused = stepRefusal(&pulled);
         if (refused.empty()) {
           refused = stereo.unfit(holds, seedCoordinates, before.coordinates, coordinates);
         }
@@ -4379,7 +4415,7 @@ private:
       std::ostream& out,
       std::ostream& diagnostics) {
     if (!requested.is(JsonValue::Kind::Missing) &&
-        !(requested.is(JsonValue::Kind::Number) && requested.number >= 1.0 &&
+        !(requested.is(JsonValue::Kind::Number) && std::isfinite(requested.number) && requested.number >= 1.0 &&
           std::floor(requested.number) == requested.number)) {
       emitError(out, id, session, "Interactive 3D optimizeStep iterations must be a whole number of at least 1.");
       return;

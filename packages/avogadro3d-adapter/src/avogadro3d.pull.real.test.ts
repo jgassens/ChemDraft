@@ -4,7 +4,7 @@ import { Engine3DProtocolVersion, Engine3DPullStartAngstroms, parseEngine3DCreat
 import { afterEach, describe, expect, it } from "vitest";
 import {
   along, angle, closestHydrogen, cube, dihedral, disposeSessions, distance, faces, frameOf, largestMove, moleculeInput, opened, start,
-  thickness, turn, type Coords, type Input, type Point, type Triple
+  thickness, turn, turnedAbout, type Coords, type Input, type Point, type Triple
 } from "./keepSeedTesting";
 import { createNodeAvogadro3dSession } from "./node";
 
@@ -54,6 +54,50 @@ const octahedral = moleculeInput(
   [["Co", 0, 0, 0], ["Cl", 2.2, 0, 0], ["Cl", -2.2, 0, 0], ["Br", 0, 2.35, 0], ["F", 0, -1.9, 0], ["F", 0, 0, 1.9], ["Br", 0, 0, -2.35]],
   [[1, 2, 1], [1, 3, 1], [1, 4, 1], [1, 5, 1], [1, 6, 1], [1, 7, 1]]
 );
+/** The chair of a 1,4-dimethylcyclohexane: ring a1-a6, methyls a7 on a1 and a8 on a4, and every hydrogen. */
+function dimethylcyclohexane(isomer: "cis" | "trans"): Input {
+  const atoms: (readonly [string, number, number, number])[] = [];
+  const bonds: (readonly [number, number, number])[] = [];
+  const outward = [0, 1, 2, 3, 4, 5].map(index => [Math.cos(index * Math.PI / 3), Math.sin(index * Math.PI / 3)]);
+  const up = (index: number) => index % 2 === 0 ? 1 : -1;
+  outward.forEach(([x, y], index) => {
+    atoms.push(["C", 1.46 * x, 1.46 * y, 0.25 * up(index)]);
+    bonds.push([index + 1, (index + 1) % 6 + 1, 1]);
+  });
+  // The place of a substituent at `length`, along the ring's axis or away from it.
+  const place = (index: number, axial: boolean, length: number) => {
+    const [x, y] = outward[index];
+    const [out, z] = axial ? [0, 1] : [0.943, -0.333];
+    return [(1.46 + out * length) * x, (1.46 + out * length) * y, up(index) * (0.25 + z * length)] as const;
+  };
+  const axialMethyl = (index: number) => index === 0 && isomer === "cis";
+  for (const index of [0, 3]) {
+    atoms.push(["C", ...place(index, axialMethyl(index), 1.53)]);
+    bonds.push([index + 1, atoms.length, 1]);
+  }
+  const hydrogen = (carbon: number, [x, y, z]: readonly [number, number, number]) => {
+    atoms.push(["H", x, y, z]);
+    bonds.push([carbon, atoms.length, 1]);
+  };
+  outward.forEach(([x, y], index) => {
+    for (const axial of [true, false]) {
+      if (index % 3 !== 0 || axial !== axialMethyl(index)) hydrogen(index + 1, place(index, axial, 1.1));
+    }
+    if (index % 3 !== 0) return;
+    const carbon = index === 0 ? 7 : 8;
+    const [, cx, cy, cz] = atoms[carbon - 1];
+    const along: Triple = axialMethyl(index) ? [0, 0, up(index)] : [0.943 * x, 0.943 * y, -0.333 * up(index)];
+    // Two directions across the bond to the methyl.
+    const across: Triple = [-y, x, 0];
+    const other: Triple = [along[1] * across[2] - along[2] * across[1], along[2] * across[0] - along[0] * across[2], along[0] * across[1] - along[1] * across[0]];
+    for (const turned of [60, 180, 300]) {
+      const [cos, sin] = [Math.cos(turned * Math.PI / 180) * 1.03, Math.sin(turned * Math.PI / 180) * 1.03];
+      const at = (axis: 0 | 1 | 2) => along[axis] * 0.37 + across[axis] * sin + other[axis] * cos;
+      hydrogen(carbon, [cx + at(0), cy + at(1), cz + at(2)]);
+    }
+  });
+  return moleculeInput(atoms, bonds);
+}
 /** Two benzene rings a1-a6 and a7-a12 joined a1-a7, turned `degrees` apart, with `ortho` on a2, a6, a8 and a12. */
 function biaryl(degrees: number, ortho: readonly string[]): Input {
   const ring = (at: number, direction: number, tilt: number, substituents: readonly string[]) => {
@@ -81,21 +125,25 @@ function biaryl(degrees: number, ortho: readonly string[]): Input {
 
 describe("a pulled atom", () => {
   it.each([
-    ["glucose", "atom_4", [0, 0, 1]], ["(Z)-2-butene", "atom_12", [0, 0, 1]], ["(Z)-2-butene", "atom_12", [1, 1, 0]], ["L-alanine", "atom_2", [1, 1, 1]]
+    ["glucose", "atom_4", [0, 0, 1]], ["(Z)-2-butene", "atom_12", [0, 0, 1]], ["(Z)-2-butene", "atom_12", [1, 1, 0]], ["L-alanine", "atom_2", [1, 1, 1]],
+    ["(Z)-2-butene", "atom_7", [0, 0, 1]], ["L-alanine", "atom_1", [0, 0, 1]], ["glucose", "atom_10", [0, 1, 1]]
   ] as [string, string, Triple][])("comes back with the pointer after it was held back: %s %s along %j", { timeout }, async (name, atomId, direction) => {
     const s = await opened(seedInput(name));
     const home = s.seed[atomId];
     s.send("beginDrag", { atomId });
     let pointer = home;
-    let at = home;
+    let at = s.seed;
+    let back = false;
     const move = (target: Point) => {
       const { coords, result } = s.pull(atomId, target);
-      // The atom never leaps ahead of the pointer: at most half an angstrom more than the pointer moved.
-      expect(distance(coords[atomId], at)).toBeLessThanOrEqual(distance(target, pointer) + 0.51);
-      [pointer, at] = [target, coords[atomId]];
+      // The atom never leaps ahead of the pointer: at most half an angstrom more than the pointer moved. On the
+      // way back no other atom does either.
+      expect(back ? largestMove(at, coords) : distance(coords[atomId], at[atomId])).toBeLessThanOrEqual(distance(target, pointer) + 0.51);
+      [pointer, at] = [target, coords];
       return result.atomToTarget;
     };
     for (let step = 1; step <= 12; step += 1) move(along(home, direction, step / 3));
+    back = true;
     for (let step = 11; step >= 0; step -= 1) move(along(home, direction, step / 3));
     let updates = 0;
     while (move(home) > 0.01 && updates < 100) updates += 1;
@@ -190,10 +238,67 @@ describe("the stereo a session holds", () => {
     for (const direction of cube) {
       const s = await opened({ ...input, coords3dByAtomId: distorted });
       expect(unheld(s.created)).toEqual([]);
-      s.drag("atom_2", s.seed.atom_2, direction, 3);
+      // No frame turns a face that has the hand already.
+      let shown = hand(distorted).map((sign, face) => sign === before[face]);
+      for (const { coords } of s.drag("atom_2", s.seed.atom_2, direction, 3).pulls) {
+        const now = hand(coords).map((sign, face) => sign === before[face]);
+        expect(shown.filter((had, face) => had && !now[face]), `a frame along ${direction}`).toEqual([]);
+        shown = now;
+      }
       expect(s.settle().at(-1)!.stopReason).toBe("converged");
       expect(hand(s.committed()), `pulled along ${direction}`).toEqual(before);
       disposeSessions();
+    }
+  });
+
+  it("shows the isomer of a double bond the seed has nearly at right angles in every frame of a pull", { timeout }, async () => {
+    const input = seedInput("(Z)-2-butene");
+    const seed = input.coords3dByAtomId!;
+    // Turns the far half of the molecule about the double bond, atom_2 to atom_3.
+    const axis: Triple = [seed.atom_3.x - seed.atom_2.x, seed.atom_3.y - seed.atom_2.y, seed.atom_3.z - seed.atom_2.z];
+    const twisted = (degrees: number) => Object.fromEntries(Object.entries(seed).map(([id, point]) =>
+      [id, ["atom_4", "atom_9", "atom_10", "atom_11", "atom_12"].includes(id) ? turnedAbout(point, seed.atom_3, axis, degrees) : point]));
+    const methyls = (coords: Coords) => Math.abs(dihedral(coords, ["atom_1", "atom_2", "atom_3", "atom_4"]));
+    let settled = 0;
+    for (const atomId of ["atom_1", "atom_4", "atom_9"]) {
+      for (const direction of cube) {
+        const s = await opened({ ...input, coords3dByAtomId: twisted(81) });
+        expect(methyls(s.seed)).toBeCloseTo(81, 0);
+        const { pulls, status } = s.drag(atomId, s.seed[atomId], direction, 4);
+        for (const { coords } of pulls) expect(methyls(coords), `${atomId} pulled along ${direction}`).toBeLessThan(90);
+        expect(methyls(s.committed())).toBeLessThan(90);
+        if (status !== "guarded") {
+          settled += 1;
+          // What the release settled can be pulled.
+          const from = s.committed();
+          const next = s.drag(atomId, from[atomId], direction, 1);
+          expect(distance(next.pulls.at(-1)!.coords[atomId], from[atomId])).toBeGreaterThan(0.3);
+        }
+        disposeSessions();
+      }
+    }
+    expect(settled).toBeGreaterThan(70);
+  });
+
+  it.each(["cis", "trans"] as const)("keeps %s-1,4-dimethylcyclohexane what it is", { timeout }, async isomer => {
+    // Each ring carbon with a methyl has two equal paths around the ring, and still a side the methyl is on.
+    const input = dimethylcyclohexane(isomer);
+    const sides = (coords: Coords) => [turn(coords, "a1", ["a6", "a2", "a7"]), turn(coords, "a4", ["a3", "a5", "a8"])];
+    const flat = await opened(flattened({ ...input, coords3dByAtomId: (await opened(input)).seed }));
+    expect(unheld(flat.created)).toEqual([{ kind: "stereocenter", atomIds: ["a1"] }, { kind: "stereocenter", atomIds: ["a4"] }]);
+    disposeSessions();
+    for (const atomId of ["a1", "a2", "a7", "a8", "a9"]) {
+      for (const direction of cube) {
+        const s = await opened(input);
+        expect(unheld(s.created)).toEqual([]);
+        const expected = sides(s.seed);
+        expect(expected[0] === expected[1]).toBe(isomer === "cis");
+        const { pulls, coords } = s.drag(atomId, s.seed[atomId], direction, 4);
+        for (const shape of [...pulls.map(pull => pull.coords), coords]) {
+          expect(sides(shape), `${atomId} pulled along ${direction}`).toEqual(expected);
+        }
+        disposeSessions();
+      }
     }
   });
 
@@ -279,6 +384,10 @@ describe("the stereo a session holds", () => {
     expect(unheld((await opened(halide(0, ["M  ISO  1   3   2"]))).created)).toEqual(center);
     expect(unheld((await opened(halide(0, []))).created)).toEqual([]);
     expect(unheld((await opened(halide(1, ["M  ISO  1   1  13"]))).created)).toEqual([]);
+    // An atom number the molecule lacks names no atom.
+    for (const atom of ["-2147483648", "-1", "0", "6", "2147483647"]) {
+      expect(unheld((await opened(halide(0, [`M  ISO  1 ${atom}   2`, `M  CHG  1 ${atom}   1`]))).created), atom).toEqual([]);
+    }
   });
 });
 
@@ -423,6 +532,7 @@ describe("what the engine reads", () => {
       "a coordinate missing": at({ x: 0, y: 0 }), "a coordinate that is text": at({ x: "0", y: 0, z: 0 }), "a coordinate that is null": at({ x: null, y: 0, z: 0 }),
       "an atom light years away": at({ x: 1e200, y: 0, z: 0 }),
       "a molfile coordinate that is no number": { coords3dByAtomId: undefined, molfile: input.molfile.replace(/^ {3,4}-?\d+\.\d{4}/m, "    nonsen") },
+      "a molfile coordinate light years away": { coords3dByAtomId: undefined, molfile: input.molfile.replace(/^ {3,4}-?\d+\.\d{4}/m, "     1e200") },
       "no molfile": { molfile: "" }
     };
     for (const [label, extra] of Object.entries(wrong)) {
@@ -440,6 +550,9 @@ describe("what the engine reads", () => {
     for (const iterations of [0, -1, 2.5, "10", null]) {
       expect(answer({ type: "optimizeStep", iterations }), String(iterations)).toEqual([expect.objectContaining({ ok: false })]);
     }
+    const endless = JSON.stringify({ protocolVersion: Engine3DProtocolVersion, requestId: "r", sessionId: "s", type: "optimizeStep", iterations: 1 })
+      .replace("\"iterations\":1", "\"iterations\":1e999");
+    expect(raw.handle(endless).map(text => JSON.parse(text))).toEqual([expect.objectContaining({ ok: false })]);
     raw.dispose();
   });
 });

@@ -185,6 +185,9 @@ cyclosporin). Native build, Intel Mac, on a busy machine:
 | sterol (74) | 1.33 | 0.76 | 2.76 | 7.03 |
 | cyclosporin (196) | 4.43 | 2.49 | 12.35 | 30.68 |
 
+The 30.68 ms frame of cyclosporin was measured on a loaded machine: rerun on their own, such frames took 2.5 to
+3.2 ms, and the slowest that repeats 7.7 ms.
+
 The slow frames are those held back for stereo: in one run of the same pulls they took 2.8 ms on average
 for the sterol, against 0.9 ms with the atom at the pointer, and 9.0 against 2.6 ms for cyclosporin.
 

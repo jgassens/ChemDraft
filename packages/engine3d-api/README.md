@@ -50,10 +50,15 @@ What gives the same molecule when it is turned over is not held. Neither is what
 about ordinary single bonds, amides and biaryls such as biphenyl included, and a nitrogen turning inside out.
 
 The signs come from the seed, by the best evidence it has: a distorted center or double bond keeps the side
-most of its ligands show. What the seed does not show at all (a center in a flat drawing: the engine does not
+most of its ligands show, and in a pull no ligand that shows it goes over to the other. What the seed does not show at all (a center in a flat drawing: the engine does not
 read wedges) is named in the `createSession` result, `unheldStereo: [{ kind, atomIds }]`. It is held from the
 first settled shape on (the end of a pull or of an optimization), with whatever handedness that has: the host
 checks it.
+
+The list also names, and the engine also holds, centers and axes that are not stereogenic by themselves: one
+with two equal paths around a ring (the ring carbon of methylcyclohexane), or an axis between symmetric rings
+(biphenyl with four ortho fluorines). They are held because cis- and trans-1,4-dimethylcyclohexane differ in
+just such carbons. The host decides which of them are real.
 
 A flat seed opens flat. The first step or pull moves its atoms up to 0.03 A out of the plane, because in a
 flat shape no force leaves it. Atoms within 0.1 A of each other are moved 0.3 A apart, because the force
@@ -70,7 +75,8 @@ and, when it is behind, why. The host can draw a line between the two.
   break what is held, or fold or collapse the molecule. The atom goes as near as it can.
 - `"catching-up"`: the atom is on its way to the pointer, by about 0.5 A more per frame than the pointer
   moves, and goes back through shapes it has been in when the straight way is closed. When the pointer comes
-  back to where the pull began, the atom always does. Each frame needs a request: while the answer has a
+  back to where the pull began, the atom always does. On the way back through those shapes no atom of the
+  molecule moves farther than that in a frame. Each frame needs a request: while the answer has a
   `heldBy` other than `reach`, send the same target again, even if the pointer rests.
 - The atoms bonded only to the pulled one (its hydrogens) go with it.
 - Status `guarded` means that no atom moved in this frame, and `warning` says why. An atom can be behind the
