@@ -452,9 +452,13 @@ describe.each(["macos", "windows"] as const)("floating windows over the rotate b
     await openHiddenBox();
     await type("30");
     // With the keyboard in the box, Undo is the field's own typing undo, as on main; a menu choice made
-    // after the keyboard left the box keeps the entry and steps back over it.
-    await act(async () => { (document.activeElement as HTMLElement | null)?.blur(); });
-    await command("edit.undo");
+    // after the keyboard left the box keeps the entry and steps back over it. Both happen in one task:
+    // for 250 ms after opening, the box takes the keyboard back on timers, and one that ran between the
+    // two steps would hand Undo to the field again.
+    await act(async () => {
+      (document.activeElement as HTMLElement | null)?.blur();
+      window.dispatchEvent(new CustomEvent(DOM_COMMAND_EVENT, { detail: { commandId: "edit.undo" } }));
+    });
     // Wait for what is expected rather than for a time: the restore answers when the native mock does.
     await act(async () => {
       await vi.waitFor(() => {
