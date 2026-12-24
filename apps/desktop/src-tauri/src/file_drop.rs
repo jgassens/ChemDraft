@@ -19,12 +19,31 @@
 //! - Linux: GTK drag coordinates relative to the WebKitWebView widget, which sits below any menu bar
 //!   in its own box; a client-side header bar is the window's title bar, outside the widget. These
 //!   are logical pixels, CSS pixels at the default zoom.
+//!
+//! While a file is dragged over the page, [`DOCUMENT_FILE_DRAG_EVENT`] reports where, with the same
+//! position, units and macOS correction as the drop: `over` for wry's enter and move (the first at
+//! once, then at most one per [`DRAG_OVER_INTERVAL`], with the latest held one sent when the interval
+//! ends), and `end` once after its leave or drop (after the drop event, which is never held). The
+//! operating system closes every drag over a target with a leave or a drop on macOS
+//! (`draggingExited`/`performDragOperation`) and Windows (`DragLeave`/`Drop`). Linux can miss one:
+//! wry reports a leave only from GTK's `drag-leave`, which a native-Wayland compositor abandoning
+//! the offer, or a source program dying mid-drag, may never send. There `linux_file_drop.rs` also
+//! ends the drag at the next ordinary pointer input on the page, which does not reach it during a
+//! drag. A drag whose end is lost and whose pointer never comes back stays open on the page.
 
 use serde::Serialize;
 use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 /// The document window's drop event, used instead of `tauri://drag-drop`.
 pub(crate) const DOCUMENT_FILE_DROP_EVENT: &str = "chemdraft://document-file-drop";
+
+/// The document window's drag positions: `over` and `end`, never paths or file names.
+pub(crate) const DOCUMENT_FILE_DRAG_EVENT: &str = "chemdraft://document-file-drag";
+
+/// The shortest gap between two `over` payloads of one drag.
+pub(crate) const DRAG_OVER_INTERVAL: Duration = Duration::from_millis(50);
 
 /// How the payload's position is measured, relative to the page's top-left corner.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -114,16 +133,158 @@ pub(crate) fn document_drop_payload(
     units: DropPositionUnits,
     mac: Option<&MacDropGeometry>,
 ) -> DocumentFileDropPayload {
+    let (position, top_inset_removed) = page_point(position, mac);
+    DocumentFileDropPayload {
+        paths,
+        position,
+        units,
+        top_inset_removed,
+    }
+}
+
+/// wry's position made relative to the page, with the inset removed (macOS only).
+fn page_point(position: (f64, f64), mac: Option<&MacDropGeometry>) -> (DropPoint, f64) {
     let (x, wry_y) = position;
     let (y, top_inset_removed) = match mac {
         Some(geometry) => mac_client_y(wry_y, geometry),
         None => (wry_y, 0.0),
     };
-    DocumentFileDropPayload {
-        paths,
-        position: DropPoint { x, y },
-        units,
-        top_inset_removed,
+    (DropPoint { x, y }, top_inset_removed)
+}
+
+/// Windows reports physical pixels; macOS (points, corrected) and Linux CSS pixels.
+fn platform_units() -> DropPositionUnits {
+    if cfg!(windows) {
+        DropPositionUnits::Physical
+    } else {
+        DropPositionUnits::Css
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum DragPhase {
+    /// A file is over the page (wry's enter or move).
+    Over,
+    /// It left, was dropped or was cancelled.
+    End,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(crate) struct DocumentFileDragPayload {
+    pub phase: DragPhase,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub position: Option<DropPoint>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub units: Option<DropPositionUnits>,
+}
+
+/// An `over` payload, measured exactly as [`document_drop_payload`] measures a drop.
+pub(crate) fn document_drag_over_payload(
+    position: (f64, f64),
+    units: DropPositionUnits,
+    mac: Option<&MacDropGeometry>,
+) -> DocumentFileDragPayload {
+    DocumentFileDragPayload {
+        phase: DragPhase::Over,
+        position: Some(page_point(position, mac).0),
+        units: Some(units),
+    }
+}
+
+pub(crate) fn document_drag_end_payload() -> DocumentFileDragPayload {
+    DocumentFileDragPayload {
+        phase: DragPhase::End,
+        position: None,
+        units: None,
+    }
+}
+
+/// What to do with one wry position.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum DragOverStep {
+    /// Send it now.
+    Send((f64, f64)),
+    /// Hold it; when `flush` is set, call [`DragThrottle::flush`] with this generation after the
+    /// delay (one call is ever outstanding).
+    Hold { flush: Option<(u64, Duration)> },
+}
+
+/// One window's drag: whether an `over` is open and when the last one was sent. Pure, so the
+/// timing is tested without a window.
+#[derive(Debug, Default)]
+pub(crate) struct DragThrottle {
+    open: bool,
+    last_sent: Option<Instant>,
+    held: Option<(f64, f64)>,
+    flush_scheduled: bool,
+    /// Advances at each end, so a flush scheduled for an ended drag sends nothing.
+    generation: u64,
+}
+
+impl DragThrottle {
+    pub(crate) fn over(&mut self, position: (f64, f64), now: Instant) -> DragOverStep {
+        let elapsed = self
+            .last_sent
+            .filter(|_| self.open)
+            .map(|last| now.saturating_duration_since(last));
+        match elapsed {
+            Some(elapsed) if elapsed < DRAG_OVER_INTERVAL => {
+                self.held = Some(position);
+                if self.flush_scheduled {
+                    return DragOverStep::Hold { flush: None };
+                }
+                self.flush_scheduled = true;
+                DragOverStep::Hold {
+                    flush: Some((self.generation, DRAG_OVER_INTERVAL - elapsed)),
+                }
+            }
+            _ => {
+                self.open = true;
+                self.last_sent = Some(now);
+                self.held = None;
+                DragOverStep::Send(position)
+            }
+        }
+    }
+
+    /// The held position to send when a scheduled flush comes due, if its drag is still open.
+    pub(crate) fn flush(&mut self, generation: u64, now: Instant) -> Option<(f64, f64)> {
+        if generation != self.generation {
+            return None;
+        }
+        self.flush_scheduled = false;
+        let held = self.held.take().filter(|_| self.open)?;
+        self.last_sent = Some(now);
+        Some(held)
+    }
+
+    /// True when an `over` was sent since the last end: send one `end`.
+    pub(crate) fn end(&mut self) -> bool {
+        let was_open = self.open;
+        *self = Self {
+            generation: self.generation.wrapping_add(1),
+            ..Self::default()
+        };
+        was_open
+    }
+}
+
+/// The drag state of each document window, by label.
+#[derive(Default)]
+pub(crate) struct DocumentDragState(Mutex<Vec<(String, DragThrottle)>>);
+
+impl DocumentDragState {
+    fn with<T>(&self, label: &str, action: impl FnOnce(&mut DragThrottle) -> T) -> T {
+        let mut windows = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let index = match windows.iter().position(|(owner, _)| owner == label) {
+            Some(index) => index,
+            None => {
+                windows.push((label.to_owned(), DragThrottle::default()));
+                windows.len() - 1
+            }
+        };
+        action(&mut windows[index].1)
     }
 }
 
@@ -137,12 +298,7 @@ pub(crate) fn emit_document_drop<R: tauri::Runtime>(
 ) {
     use tauri::Emitter;
 
-    // Windows reports physical pixels; macOS (points, corrected below) and Linux CSS pixels.
-    let units = if cfg!(windows) {
-        DropPositionUnits::Physical
-    } else {
-        DropPositionUnits::Css
-    };
+    let units = platform_units();
     #[cfg(target_os = "macos")]
     let geometry = match mac_drop_geometry(window) {
         Ok(geometry) => Some(geometry),
@@ -161,6 +317,85 @@ pub(crate) fn emit_document_drop<R: tauri::Runtime>(
     );
     if let Err(error) = window.emit_to(window.label(), DOCUMENT_FILE_DROP_EVENT, payload) {
         eprintln!("Could not send a file drop to the document window: {error}");
+    }
+}
+
+/// A file drag's enter, move or leave on the document window, from the same handler as the drop
+/// (which ends the drag with [`end_document_drag`] after sending the drop).
+pub(crate) fn on_document_drag<R: tauri::Runtime>(
+    window: &tauri::Window<R>,
+    event: &tauri::DragDropEvent,
+) {
+    use tauri::Manager;
+
+    let position = match event {
+        tauri::DragDropEvent::Enter { position, .. } | tauri::DragDropEvent::Over { position } => {
+            (position.x, position.y)
+        }
+        tauri::DragDropEvent::Leave => return end_document_drag(window, window.label()),
+        _ => return,
+    };
+    let Some(state) = window.try_state::<DocumentDragState>() else {
+        return;
+    };
+    match state.with(window.label(), |drag| drag.over(position, Instant::now())) {
+        DragOverStep::Send(position) => emit_document_drag_over(window, position),
+        DragOverStep::Hold { flush: None } => {}
+        DragOverStep::Hold {
+            flush: Some((generation, delay)),
+        } => {
+            let window = window.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(delay).await;
+                // On the main thread, in order with the window's drag events and the drop.
+                let target = window.clone();
+                let _ = target.run_on_main_thread(move || {
+                    let Some(state) = window.try_state::<DocumentDragState>() else {
+                        return;
+                    };
+                    let held = state.with(window.label(), |drag| {
+                        drag.flush(generation, Instant::now())
+                    });
+                    if let Some(position) = held {
+                        emit_document_drag_over(&window, position);
+                    }
+                });
+            });
+        }
+    }
+}
+
+/// Sends `end` to the document window `label` if an `over` is open there. Also called by
+/// `linux_file_drop.rs` on ordinary pointer input on the page.
+pub(crate) fn end_document_drag<R, E>(target: &E, label: &str)
+where
+    R: tauri::Runtime,
+    E: tauri::Manager<R> + tauri::Emitter<R>,
+{
+    let Some(state) = target.try_state::<DocumentDragState>() else {
+        return;
+    };
+    if state.with(label, DragThrottle::end) {
+        if let Err(error) = target.emit_to(label, DOCUMENT_FILE_DRAG_EVENT, document_drag_end_payload())
+        {
+            eprintln!("Could not end a file drag on the document window: {error}");
+        }
+    }
+}
+
+/// The geometry is read live for each `over` actually sent (a handful of AppKit getters); a held
+/// position reads nothing. A failed read sends the position uncorrected, as the drop does, without
+/// a log line per position.
+fn emit_document_drag_over<R: tauri::Runtime>(window: &tauri::Window<R>, position: (f64, f64)) {
+    use tauri::Emitter;
+
+    #[cfg(target_os = "macos")]
+    let geometry = mac_drop_geometry(window).ok();
+    #[cfg(not(target_os = "macos"))]
+    let geometry: Option<MacDropGeometry> = None;
+    let payload = document_drag_over_payload(position, platform_units(), geometry.as_ref());
+    if let Err(error) = window.emit_to(window.label(), DOCUMENT_FILE_DRAG_EVENT, payload) {
+        eprintln!("Could not send a file drag position to the document window: {error}");
     }
 }
 

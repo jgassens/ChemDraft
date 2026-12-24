@@ -777,6 +777,7 @@ pub(super) fn install<R: tauri::Runtime>(webview: tauri::Webview<R>) {
 
     let trace_enabled = gtk_side::trace_enabled();
     let document = webview.clone();
+    let drag_page = webview.clone();
     if let Err(error) = webview.with_webview(move |platform| {
         let view = platform.inner();
         let backend = gtk_side::backend();
@@ -1058,8 +1059,10 @@ pub(super) fn install<R: tauri::Runtime>(webview: tauri::Webview<R>) {
         });
         // Pointer input does not reach the page during a drag: while one is over the page this
         // means it ended here (reported at its leave), otherwise it may follow a drag's leave.
+        // It also ends a drag position whose leave never came (file_drop.rs).
         let returned = Rc::new(move |signal: &str| {
             gtk_side::close("page-pointer");
+            crate::file_drop::end_document_drag(&drag_page, drag_page.label());
             let (miss, remembered) = {
                 let mut watch = state.watch.borrow_mut();
                 let miss = watch.pointer_returned(Instant::now());
