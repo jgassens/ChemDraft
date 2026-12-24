@@ -282,16 +282,12 @@ describe("counts the input states, and counts it leaves to the ordinary rule", (
     expect(number(run, "rdkit.kappa1")).toBeNull();
   });
 
-  it("ignores a V2000 atom block's radical code that an M  CHG or M  RAD line supersedes", async () => {
-    // Code 4 on the nitrogen, a stated valence of 4 on the boron.
+  it("declines a V2000 atom block's radical code, whatever the property block holds", async () => {
+    // Code 4 on the nitrogen, a stated valence of 4 on the boron. The engine skips the code, so it settles nothing.
     const marked = (extra: readonly string[]) => v2000("N", "B", "9", extra, 4).replace("N   0  0", "N   0  4");
-    const run = await analyze(marked(["M  CHG  1   2  -1"]));
-    expect(composition(run)).toMatchObject({ status: "ok", formula: "BH6N", formalCharge: -1 });
-    expect(number(run, "rdkit.average-mass")).toBeCloseTo(30.867, 3);
-    expect(composition(await analyze(marked(["M  RAD  1   2   0"])))).toMatchObject({ status: "ok", formula: "BH6N", formalCharge: 0 });
-    // Nothing supersedes it: no such line, only another property, or a line of the header or after the end.
-    for (const value of [marked([]), marked(["M  ISO  1   2  11"]), marked([]).replace("  test", "M  CHG  1   2  -1"), `${marked([])}M  CHG  1   2  -1\n`]) {
-      await expectDeclined(value, MISCOUNTED_DATIVE_BOND_MESSAGE);
+    // No property block, a charge, a radical, and an alias text that only looks like a charge line.
+    for (const extra of [[], ["M  CHG  1   2  -1"], ["M  RAD  1   2   0"], ["A    2", "M  CHG  1   2  -1"]]) {
+      await expectDeclined(marked(extra), MISCOUNTED_DATIVE_BOND_MESSAGE);
     }
   });
 
@@ -440,9 +436,11 @@ describe("a molfile whose hydrogens the engine and the drawing count differently
     const declined = "Sn2 is tin(II), which cannot be calculated in a structure with a dative bond yet. No values are given.";
     for (const value of [v3000(["N", "Sn CHG=1", "Cl"], ["9 1 2", "1 2 3"]), v3000(["N", "Sn CHG=2"], ["9 1 2"]), v3000(["O", "Sn CHG=1", "Cl"], ["9 1 2", "1 2 3"]),
       // The bond to zinc is kept, and the tin is elsewhere.
-      v3000(["N", "Sn CHG=1", "Cl", "Zn"], ["9 1 4", "1 2 3"]),
-      // One bond, or none: the drawing shows SnH3Cl and SnH4, where the engine counts SnHCl and SnH2.
-      v3000(["N", "Sn", "Cl"], ["9 1 2", "1 2 3"]), v3000(["N", "Sn"], ["9 1 2"])]) await expectDeclined(value, declined);
+      v3000(["N", "Sn CHG=1", "Cl", "Zn"], ["9 1 4", "1 2 3"])]) await expectDeclined(value, declined);
+    // One bond, or none: the drawing shows SnH3Cl and SnH4, where the engine counts SnHCl and SnH2. Only the engine's
+    // own hydrogens make it two, so the input does not say it is tin(II), and the sentence does not either.
+    const differently = "The engine and the drawing count the hydrogens on Sn2 differently. No values are given.";
+    for (const value of [v3000(["N", "Sn", "Cl"], ["9 1 2", "1 2 3"]), v3000(["N", "Sn"], ["9 1 2"])]) await expectDeclined(value, differently);
     for (const [value, formula, formalCharge, mass] of [
       [v3000(["N", "Sn", "Cl", "Cl", "Cl", "Cl"], ["9 1 2", "1 2 3", "1 2 4", "1 2 5", "1 2 6"]), "Cl4H3NSn", 0, 277.553],
       [v3000(["N", "Sn", "Cl", "Cl", "Cl", "Cl", "N"], ["9 1 2", "1 2 3", "1 2 4", "1 2 5", "1 2 6", "9 7 2"]), "Cl4H6N2Sn", 0, 294.584],

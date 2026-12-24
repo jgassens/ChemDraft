@@ -32,8 +32,9 @@ engine and the drawing count its hydrogens differently:
   count. The drawing takes one hydrogen off it (`dativeDeprotonationCount` in `layout-engine`);
 - a drawn hydrogen atom, or a metal such as Mg, to which the engine gives hydrogens while the bond is kept;
 - tin(II) anywhere in a structure with a dative bond, because the drawing counts it as tin(IV). Tin is tin(II) when
-  its ordinary bonds, its charge and the hydrogens the input states add up to two, or when the engine's own
-  hydrogens bring them to two (bare Sn, SnCl), where the drawing shows SnH4 or SnH3Cl.
+  its ordinary bonds, its charge and the hydrogens the input states add up to two. Where only the engine's own
+  hydrogens bring them to two (bare Sn, SnCl), the drawing shows SnH4 or SnH3Cl, and the reason says the engine and
+  the drawing count the hydrogens on that tin differently, not that it is tin(II).
 
 `createRdkitAdapter().analyzeStructure` rejects such a run, or one declined for an unknown bond order, with
 `RdkitAnalysisIncompleteError`, as it does a size refusal: the structure was not checked, so it is neither valid nor invalid.

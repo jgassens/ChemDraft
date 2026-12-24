@@ -599,6 +599,7 @@ import {
   editorSaveLabelWarningsStatus,
   applyAnalysisToSelectedMolecule,
   analysisFacingStructure,
+  dativeFormulaDisagreement,
   analysisSubjectKey,
   validationFacingStructure,
   nativeMoleculeUnspellableLabels,
@@ -2256,6 +2257,8 @@ export function MainWindow({
   const lastCanvasPointerClientPointRef = useRef<ClientPoint | undefined>(undefined);
   const pointerInsideCanvasRef = useRef(false);
   const chemistryAdapter = useMemo(() => createRdkitAdapter(), []);
+  /** The newest Molecular Inspector run; an older one that finishes later must not show its answer. */
+  const analysisRunRef = useRef(0);
   /**
    * Run the property suite for the selected structure through the analysis worker and show the report.
    *
@@ -2288,11 +2291,14 @@ export function MainWindow({
         setStatus("Analysis is unavailable in this runtime");
         return;
       }
+      const thisRun = ++analysisRunRef.current;
       setAnalysisBusy(true);
       setStatus("Analyzing structure…");
       let superseded = false;
+      // Every await below can be overtaken, by a cancel or by a newer run.
+      const overtaken = (answer: AnalysisRun) => (superseded = answer.status === "cancelled" || thisRun !== analysisRunRef.current);
       try {
-        const run = await client.analyze(
+        let run = await client.analyze(
           "selection",
           {
             format,
@@ -2307,9 +2313,17 @@ export function MainWindow({
         // checked in the `finally` too: the busy flag is shared, and an older run clearing it while
         // the run that displaced it is still working took "Recomputing…" off the screen and
         // re-enabled the interpretation select over a stale report.
-        if (run.status === "cancelled") {
-          superseded = true;
-          return;
+        if (overtaken(run)) return;
+        // A run for an interpretation holds only that interpretation's composition: the drawing's own is asked for apart.
+        const holdsDative = !refusalReason && molecule.bonds.some(isDativeBond);
+        const asDrawn = holdsDative && interpretationOverride
+          ? await client.analyze("selection", { format, value: structure, methodIds: ["rdkit.composition"] }, { immediate: true }) : run;
+        if (asDrawn !== run && overtaken(asDrawn)) return;
+        const drawn = holdsDative ? asDrawn.results.find((result) => result.kind === "composition" && result.interpretationId === "source" && result.status === "ok") : undefined;
+        const disagreement = dativeFormulaDisagreement(molecule, drawn?.kind === "composition" ? drawn.formula : undefined);
+        if (disagreement) {
+          run = await client.analyze("selection", { format, value: structure, refusalReason: disagreement, refusalCode: "structure.dative_bond_unsupported" }, { immediate: true });
+          if (overtaken(run)) return;
         }
         const report = buildAnalysisReport(run);
         setAnalysisReport(report);
@@ -14305,6 +14319,11 @@ export function MainWindow({
           if (!mountedRef.current) return;
           if (!validationResultStillCurrent(documentRef.current)) {
             setStatus(VALIDATION_RESULT_DISCARDED_STATUS);
+            return;
+          }
+          const disagreement = dativeFormulaDisagreement(molecule, analysis.properties.formula);
+          if (disagreement) {
+            showNotChecked(disagreement, disagreement);
             return;
           }
           setLastAnalysis(analysis);

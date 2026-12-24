@@ -25436,6 +25436,34 @@ export function analysisFacingStructure(molecule: MoleculeObject, document?: Che
   };
 }
 
+/** A formula's elements and counts as either writer spells it: order, isotope marks, D and T and a charge suffix do not count. */
+function formulaElements(formula: string): string | undefined {
+  const text = formula.replace(/\(?(?:[+-]\d*|\d+[+-])\)?$/, ""), counts = new Map<string, number>();
+  const tokens = [...text.matchAll(/(?:\[\d*([A-Z][a-z]?)\]|([A-Z][a-z]?))(\d*)/g)];
+  if (tokens.map(([token]) => token).join("") !== text) return undefined; // A placeholder ("*", "[1*]") is not an element.
+  for (const [, marked, plain, count] of tokens) {
+    const element = /^[DT]$/.test(marked ?? plain!) ? "H" : marked ?? plain!;
+    if (!nativeElementFromAtomLabel(element)) return undefined;
+    counts.set(element, (counts.get(element) ?? 0) + Number(count || 1));
+  }
+  return [...counts].sort().join();
+}
+
+/**
+ * Why the engine's formula cannot stand for the drawing, compared only for a drawing that holds a dative bond: it is not
+ * the drawing's own, counted on the atoms `analysisFacingStructure` sends. The sentence names both formulas and claims no
+ * cause. Undefined when they agree, with no dative bond, or when either formula is missing or holds a placeholder: a
+ * doubtful comparison never refuses.
+ */
+export function dativeFormulaDisagreement(molecule: MoleculeObject, engineFormula: string | null | undefined): string | undefined {
+  if (!engineFormula || !molecule.bonds.some(isDativeBond)) return undefined;
+  const { molecule: expanded, placeholderAtoms } = expandNativeMoleculeLabelGroups(molecule);
+  const drawn = nativeSingleBondGraphMetadata(expanded.atoms, expanded.bonds).formula;
+  const drawnElements = drawn && formulaElements(drawn), engineElements = formulaElements(engineFormula);
+  if (!drawnElements || !engineElements || drawnElements === engineElements || placeholderAtoms.size > 0) return undefined;
+  return `The drawing is ${drawn}, but the chemistry engine counted ${engineFormula}. No values are given.`;
+}
+
 /**
  * What Validate hands the engine for `molecule`. A drawn graph is read from its live atoms through
  * `analysisFacingStructure`, so a valid group is analysed as the atoms it stands for. The stored

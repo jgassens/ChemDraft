@@ -162,7 +162,8 @@ function needsCloserLook(asRead: RdkitJson, text: string): boolean {
  * off a thiol, a selenol or a pyrrole-type nitrogen that binds a metal (`dativeDeprotonationCount` in
  * packages/layout-engine/src/index.ts, matched here), gives none to a drawn hydrogen atom or to most
  * metals, and counts tin(II) as tin(IV). A count the input states stands, except on tin(II). Tin is tin(II)
- * when its bonds, charge and stated hydrogens add up to two, or the engine's own hydrogens bring them there.
+ * when its bonds, charge and stated hydrogens add up to two. Where only the engine's own hydrogens bring them
+ * there, the sentence says the two count differently, not that the tin is tin(II).
  */
 function hydrogenFault(atoms: readonly Atom[], bonds: readonly Bond[], stated: readonly boolean[]): string | undefined {
   const dative = bonds.filter(isDative);
@@ -172,9 +173,13 @@ function hydrogenFault(atoms: readonly Atom[], bonds: readonly Bond[], stated: r
   const other = ({ atoms: [from, to] }: Bond, index: number) => from === index ? to : from;
   for (const [index, { z, chg, impHs }] of atoms.entries()) {
     const symbol = elementSymbol(z), name = atomName(atoms, index);
-    const tinHydrogens = added(index) ? [0, impHs] : [impHs];
-    if (symbol === "Sn" && tinHydrogens.includes(2 - ordinary(index).reduce((sum, { bo }) => sum + bo, chg))) {
-      return `${name} is tin(II), which cannot be calculated in a structure with a dative bond yet. No values are given.`;
+    if (symbol === "Sn") {
+      const valence = ordinary(index).reduce((sum, { bo }) => sum + bo, chg);
+      if (valence + (added(index) ? 0 : impHs) === 2) {
+        return `${name} is tin(II), which cannot be calculated in a structure with a dative bond yet. No values are given.`;
+      }
+      // Only the engine's own hydrogens bring it to two (bare Sn, SnCl): the input does not say it is tin(II).
+      if (added(index) && valence + impHs === 2) return `The engine and the drawing count the hydrogens on ${name} differently. No values are given.`;
     }
     if (!added(index)) continue;
     if (!DRAWN_WITH_HYDROGENS.has(symbol)) return `The engine counts hydrogens on ${name} that the structure does not state. No values are given.`;
@@ -220,11 +225,8 @@ function statesHydrogens(text: string): boolean[] {
   const lines = withoutContinuations(text).split(/\r?\n/);
   if (!lines[3]!.includes("V3000")) {
     const block = lines.slice(4, 4 + Number(lines[3]!.slice(0, 3)));
-    // The engine skips the atom block's own radical code, 4, so such an input settles nothing, unless a charge or
-    // radical line of the property block supersedes the code.
-    const properties = lines.slice(4 + block.length, lines.findIndex((line) => line.startsWith("M  END")));
-    const superseded = properties.some((line) => /^M {2}(?:CHG|RAD)/.test(line));
-    return !superseded && block.some((line) => Number(line.slice(36, 39)) === 4) ? [] : block.map((line) => Number(line.slice(48, 51)) !== 0);
+    // The engine skips the atom block's own radical code, 4, so such an input settles nothing.
+    return block.some((line) => Number(line.slice(36, 39)) === 4) ? [] : block.map((line) => Number(line.slice(48, 51)) !== 0);
   }
   const block = (keyword: string) => lines.findIndex((line) => new RegExp(`^M {2}V30 +${keyword} +ATOM\\b`, "i").test(line));
   return lines.slice(block("BEGIN") + 1, block("END"))
