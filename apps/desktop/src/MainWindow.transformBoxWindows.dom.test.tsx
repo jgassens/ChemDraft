@@ -7,6 +7,10 @@
 // jsdom has no layout and no native side. The page is in browser mode (`isDesktopRuntime` is false, as
 // in the other document-window suites) and only the hold's own native side is faked: `isTauri` and an
 // `invoke` that answers the two commands it uses, with the box drawn at a fixed place.
+//
+// The native restore is a promise the test holds. A window opener must not run before it settles, so the
+// mock records "restore started" when the call arrives and "restore finished" only when the held promise
+// has settled, next to each opener's own command: an opener that does not wait shows up in that order.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -16,8 +20,9 @@ import { depictSmiles2D } from "@chemdraft/ocl-adapter";
 import type { ShortcutPlatform } from "@chemdraft/shortcut-engine";
 import { createToolsetToggleCommandId } from "@chemdraft/toolset-registry";
 import { MainWindow } from "./MainWindow";
-import { PREFERENCES_COMMAND_ID } from "./commands";
+import { PAGE_CUSTOM_SIZE_COMMAND_ID, PREFERENCES_COMMAND_ID } from "./commands";
 import { createPhase4Document } from "./documentWorkflow";
+import { PLUGIN_DIAGNOSTICS_COMMAND_ID } from "./plugins/pluginMenuModel";
 import { MemoryStorage } from "./testSupport/memoryStorage";
 import { DEFAULT_TOOLSET_ID, DOM_COMMAND_EVENT } from "./window-manager";
 
@@ -27,10 +32,24 @@ const native = vi.hoisted(() => ({
   invoke: vi.fn(),
   /** What the native side reads: a floating window over the box, or none. */
   covering: true,
-  restoreMs: 0
+  /** The restore (`suspend_toolset_windows`, `suspended: false`) answers only once this settles. */
+  restoreGate: undefined as Promise<void> | undefined,
+  /** Lets the held restore answer; undefined when none is held. */
+  releaseRestore: undefined as (() => void) | undefined,
+  /** The order things happened in: "hide", "restore started", "restore finished", and each opener's command. */
+  log: [] as string[]
 }));
+/**
+ * The commands that show a floating window: a hosted dialog, Preferences, a plugin panel, a toolbar. The
+ * plugin panel command also publishes a snapshot to a panel that is already open (`publication`); only an
+ * opening (`request`) is an opener.
+ */
+const OPENER_COMMANDS = ["dialog_open", "toggle_preferences_window", "open_plugin_panel_window", "open_toolset_window", "close_toolset_window"];
+const isOpening = (command: string, args?: { request?: unknown }) =>
+  OPENER_COMMANDS.includes(command) && (command !== "open_plugin_panel_window" || args?.request !== undefined);
 vi.mock("@tauri-apps/api/core", async original => ({
-  ...await original<typeof import("@tauri-apps/api/core")>(), isTauri: () => native.tauri, invoke: native.invoke
+  ...await original<typeof import("@tauri-apps/api/core")>(), isTauri: () => native.tauri, invoke: native.invoke,
+  Channel: class { onmessage: unknown }
 }));
 vi.mock("./window-manager", async original => ({
   ...await original<typeof import("./window-manager")>(), isDesktopRuntime: () => native.desktop
@@ -62,16 +81,26 @@ describe.each(["macos", "windows"] as const)("floating windows over the rotate b
     native.tauri = false;
     native.desktop = false;
     native.covering = true;
-    native.restoreMs = 0;
-    native.invoke.mockReset().mockImplementation(async (command: string, args?: { suspended?: boolean; toolsetId?: string }) => {
+    native.restoreGate = undefined;
+    native.releaseRestore = undefined;
+    native.log = [];
+    native.invoke.mockReset().mockImplementation(async (command: string, args?: { suspended?: boolean; toolsetId?: string; request?: unknown }) => {
       if (command === "document_canvas_occlusion") {
         return { documentFrame: { x: 0, y: 0, width: 1000, height: 700 }, webviewOffset: [0, 0], screenUnitsPerCssPixel: 1,
           // A toolbar over the box, which is drawn at client (300, 200) and 120 x 28.
           coveringRects: native.covering ? [{ x: 280, y: 190, width: 100, height: 50 }] : [], positionsKnown: true };
       }
-      if (command === "suspend_toolset_windows" && args?.suspended === false && native.restoreMs) {
-        await new Promise(done => setTimeout(done, native.restoreMs));
+      if (command === "suspend_toolset_windows") {
+        if (args?.suspended) native.log.push("hide");
+        else {
+          native.log.push("restore started");
+          await native.restoreGate; // undefined: the windows are back at once
+          native.log.push("restore finished");
+        }
+      } else if (isOpening(command, args)) {
+        native.log.push(command);
       }
+      if (command === "dialog_open") return { hostId: "opaque", windowLabel: "fixture-window" };
       if (command.endsWith("_toolset_window")) return { toolsetId: args?.toolsetId, open: command.startsWith("open"), focused: false };
       return null;
     });
@@ -93,6 +122,8 @@ describe.each(["macos", "windows"] as const)("floating windows over the rotate b
     root = createRoot(container);
   });
   afterEach(async () => {
+    // A restore still held would leave the shared hold waiting for it, and every later test with it.
+    native.releaseRestore?.();
     if (root) await act(async () => root!.unmount());
     root = undefined;
     container.remove();
@@ -127,6 +158,30 @@ describe.each(["macos", "windows"] as const)("floating windows over the rotate b
     name === "suspend_toolset_windows" ? ((args as { suspended: boolean }).suspended ? "hide" : "restore") : name as string)
     .filter(name => ["hide", "restore", "document_canvas_occlusion", "toggle_preferences_window", "open_toolset_window", "close_toolset_window"].includes(name));
   const count = (name: string) => names().filter(entry => entry === name).length;
+  /** From now on the windows come back only when the returned function is called. */
+  function holdRestore(): () => void {
+    native.restoreGate = new Promise<void>(done => { native.releaseRestore = done; });
+    return native.releaseRestore!;
+  }
+  /**
+   * Runs `open`, a command that opens a floating window, while a box is open and the windows are hidden,
+   * with the native restore held. The box ends and the windows are asked to come back, and nothing opens
+   * (`opens` are its native commands) until the restore has answered; once it has, the window opens.
+   */
+  async function openWhileRestoreIsHeld(open: () => Promise<void>, opens: readonly string[]) {
+    const release = holdRestore();
+    await open();
+    await settle(30);
+    expect(container.querySelector(rotationPopover)).toBeNull();
+    expect(native.log).toContain("restore started");
+    expect(native.log).not.toContain("restore finished");
+    expect(native.log.filter(entry => opens.includes(entry))).toEqual([]);
+    release();
+    await settle(30);
+    const finished = native.log.indexOf("restore finished");
+    expect(finished).toBeGreaterThan(-1);
+    expect(native.log.findIndex(entry => opens.includes(entry))).toBeGreaterThan(finished);
+  }
 
   async function type(value: string) {
     await act(async () => {
@@ -254,12 +309,11 @@ describe.each(["macos", "windows"] as const)("floating windows over the rotate b
       await openHiddenBox();
       await type("30");
       native.desktop = true; // the Preferences command opens a native window
-      native.restoreMs = 25;
-      await command(PREFERENCES_COMMAND_ID);
-      await settle(120);
+      await openWhileRestoreIsHeld(() => command(PREFERENCES_COMMAND_ID), ["toggle_preferences_window"]);
       native.desktop = false;
       // The windows came back before Preferences was asked for, and each exactly once.
       expect(names().filter(name => name !== "document_canvas_occlusion")).toEqual(["hide", "restore", "toggle_preferences_window"]);
+      expect(native.log).toEqual(["hide", "restore started", "restore finished", "toggle_preferences_window"]);
       // The typed value was kept, as a click on the page keeps it: one Undo step.
       expect(container.querySelector(rotationPopover)).toBeNull();
       expect(molecule()).not.toEqual(before);
@@ -296,14 +350,14 @@ describe.each(["macos", "windows"] as const)("floating windows over the rotate b
       native.desktop = true;
       // The window manager checks the runtime itself (not through the mocked export) before it opens a toolbar.
       vi.stubGlobal("__TAURI_INTERNALS__", {});
-      native.restoreMs = 25;
-      await command(createToolsetToggleCommandId(DEFAULT_TOOLSET_ID));
-      await settle(120);
+      await openWhileRestoreIsHeld(() => command(createToolsetToggleCommandId(DEFAULT_TOOLSET_ID)),
+        ["open_toolset_window", "close_toolset_window"]);
       native.desktop = false;
       Reflect.deleteProperty(globalThis, "__TAURI_INTERNALS__");
       const calls = names().filter(name => name !== "document_canvas_occlusion");
       expect(calls.slice(0, 2)).toEqual(["hide", "restore"]);
       expect(calls[2]).toMatch(/^(open|close)_toolset_window$/);
+      expect(native.log.slice(0, 3)).toEqual(["hide", "restore started", "restore finished"]);
       expect(container.querySelector(rotationPopover)).toBeNull();
       expect(molecule()).not.toEqual(before);
       await command("edit.undo");
@@ -317,6 +371,7 @@ describe.each(["macos", "windows"] as const)("floating windows over the rotate b
       await command(createToolsetToggleCommandId(DEFAULT_TOOLSET_ID));
       await settle(30);
       native.invoke.mockClear();
+      native.log = [];
     }
     const hideToolbarRuntime = () => { native.desktop = false; Reflect.deleteProperty(globalThis, "__TAURI_INTERNALS__"); };
 
@@ -341,11 +396,10 @@ describe.each(["macos", "windows"] as const)("floating windows over the rotate b
       await showToolbar();
       await openHiddenBox();
       await type("30");
-      native.restoreMs = 25;
-      await command(createToolsetToggleCommandId(DEFAULT_TOOLSET_ID));
-      await settle(120);
+      await openWhileRestoreIsHeld(() => command(createToolsetToggleCommandId(DEFAULT_TOOLSET_ID)), ["close_toolset_window"]);
       hideToolbarRuntime();
       expect(names().filter(name => name !== "document_canvas_occlusion")).toEqual(["hide", "restore", "close_toolset_window"]);
+      expect(native.log).toEqual(["hide", "restore started", "restore finished", "close_toolset_window"]);
       expect(container.querySelector(rotationPopover)).toBeNull();
     });
 
@@ -356,6 +410,36 @@ describe.each(["macos", "windows"] as const)("floating windows over the rotate b
       await settle(30);
       expect(container.querySelector(rotationPopover)).not.toBeNull();
       expect([count("hide"), count("restore")]).toEqual([1, 0]);
+    });
+  });
+
+  // The native restore answers only when the test lets it. Every opener asks for the windows back first
+  // (endTransformEntriesBeforeWindowOpens) and must wait for the answer: a window opened while they are
+  // still hidden is held back with them and stays invisible.
+  describe.each([
+    { opener: "a hosted dialog", opens: ["dialog_open"], hostedDialogs: true, nativePalette: false,
+      open: () => command(PAGE_CUSTOM_SIZE_COMMAND_ID) },
+    { opener: "Preferences", opens: ["toggle_preferences_window"], hostedDialogs: false, nativePalette: false,
+      open: () => command(PREFERENCES_COMMAND_ID) },
+    { opener: "a plugin panel", opens: ["open_plugin_panel_window"], hostedDialogs: false, nativePalette: false,
+      open: () => command(PLUGIN_DIAGNOSTICS_COMMAND_ID) },
+    { opener: "a toolbar from the menu", opens: ["open_toolset_window", "close_toolset_window"], hostedDialogs: false,
+      nativePalette: true, open: () => command(createToolsetToggleCommandId(DEFAULT_TOOLSET_ID)) }
+  ])("$opener while the windows are coming back", ({ opens, hostedDialogs, nativePalette, open }) => {
+    it("opens nothing until the restore has answered, and opens once it has", async () => {
+      // The hosted-dialog host is made when the page starts on a native side.
+      native.desktop = hostedDialogs;
+      await mount(nativePalette);
+      await openHiddenBox();
+      await type("30");
+      native.desktop = true;
+      // The window manager checks the runtime itself (not through the mocked export) before it opens a toolbar.
+      if (nativePalette) vi.stubGlobal("__TAURI_INTERNALS__", {});
+      await openWhileRestoreIsHeld(open, opens);
+      // The hold hid the windows once and gave them back once, whatever the opener did.
+      expect(native.log.filter(entry => entry === "hide")).toHaveLength(1);
+      expect(native.log.filter(entry => entry === "restore started")).toHaveLength(1);
+      native.desktop = hostedDialogs;
     });
   });
 });

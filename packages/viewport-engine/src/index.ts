@@ -133,8 +133,13 @@ export function nativeScreenRectToClient(rect: ViewportRect, options: {
   };
 }
 
-/** Whether two rectangles share any area. Edges that only touch do not overlap. */
+/**
+ * Whether two rectangles share any area. Edges that only touch do not overlap. A rectangle whose width
+ * or height is not above 0 (a point, a line, or a size that is not a number) has no area, so it shares
+ * none, even when it lies inside the other one.
+ */
 export function viewportRectsOverlap(a: ViewportRect, b: ViewportRect): boolean {
+  if (!(a.width > 0 && a.height > 0 && b.width > 0 && b.height > 0)) return false;
   return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
 }
 

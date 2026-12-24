@@ -83,4 +83,27 @@ describe("rectangle overlap", () => {
     expect(viewportRectsOverlap(box, { x: 100, y: 120, width: 40, height: 20 })).toBe(false);
     expect(viewportRectsOverlap(box, { x: 0, y: 0, width: 100, height: 100 })).toBe(false);
   });
+  it.each([
+    ["no width", { x: 120, y: 105, width: 0, height: 10 }],
+    ["no height", { x: 120, y: 105, width: 10, height: 0 }],
+    ["a point", { x: 120, y: 110, width: 0, height: 0 }],
+    ["a negative width", { x: 120, y: 105, width: -10, height: 10 }],
+    ["a negative height", { x: 120, y: 105, width: 10, height: -10 }],
+    ["a width that is not a number", { x: 120, y: 105, width: NaN, height: 10 }],
+    ["a height that is not a number", { x: 120, y: 105, width: 10, height: NaN }]
+  ])("is false for a rectangle with %s lying inside the other, in either argument position", (_name, empty) => {
+    // Inside the box, so every other test of overlap (x and y ranges) would say true.
+    expect(viewportRectsOverlap(box, empty)).toBe(false);
+    expect(viewportRectsOverlap(empty, box)).toBe(false);
+    // Two empty rectangles share no area either.
+    expect(viewportRectsOverlap(empty, empty)).toBe(false);
+  });
+  it("is false for a line that runs through the other rectangle, in either argument position", () => {
+    const horizontal = { x: 90, y: 110, width: 80, height: 0 };
+    const vertical = { x: 125, y: 90, width: 0, height: 60 };
+    for (const line of [horizontal, vertical]) {
+      expect(viewportRectsOverlap(box, line)).toBe(false);
+      expect(viewportRectsOverlap(line, box)).toBe(false);
+    }
+  });
 });
