@@ -915,6 +915,7 @@ import {
   isDesktopRuntime,
   listToolsetWindowStates,
   listenForPaletteCommandCancels,
+  requestPaletteSettle,
   sendPaletteCommandCancel,
   listenForPaletteInspectorActions,
   listenForPaletteCommandCommits,
@@ -1033,6 +1034,7 @@ import "./dialogs/exportPresentation";
 import { DialogCoordinator } from "./dialogs/DialogCoordinator";
 import type { StructureTemplatesSnapshot } from "./dialogs/dialogProtocol";
 import { nativeDialogTransport } from "./dialogs/dialogTransport";
+import { endTransformEntriesBeforeWindowOpens, registerTransformEntryEnder, transformEntriesHideWindows } from "./transformEntryHold";
 import { PageSizeForm, formatPageSizeFieldValue, pageSizeUnitShortLabel, type PageSizeDraft } from "./dialogs/PageSizeForm";
 import "./atomLabelEditorWidth";
 import {
@@ -2682,6 +2684,9 @@ export function MainWindow({
   const [customizeMainToolbarActive, setCustomizeMainToolbarActive] = useState(false);
   const customizeMainToolbarActiveRef = useRef(false);
   customizeMainToolbarActiveRef.current = customizeMainToolbarActive;
+  // Customize mode started from a closed Main toolbar: its window answers late, and until it has, "Main is
+  // not visible yet" must not read as "Main was closed under customize mode" (the effect that leaves it).
+  const customizeOpeningMainRef = useRef(false);
   const [webPaletteFallback, setWebPaletteFallback] = useState(false);
   const effectiveNativePalette = nativePalette && !webPaletteFallback;
   const [nativeToolsetLayoutReady, setNativeToolsetLayoutReady] = useState(false);
@@ -2866,6 +2871,8 @@ export function MainWindow({
   const openWarnings: OpenWarningsReport | undefined = warningReports[0];
   const fileWarningCount = warningReports.reduce((count, report) => count + report.warnings.length, 0);
   const openWarningsListShown = openWarningsListOpen && openWarnings !== undefined;
+  const openWarningsListShownRef = useRef(openWarningsListShown);
+  openWarningsListShownRef.current = openWarningsListShown;
   const tabWarningsRef = useRef(openWarningsReport);
   tabWarningsRef.current = openWarningsReport;
   const tabSaveWarningsRef = useRef<OpenWarningsReport | undefined>(saveWarningsReport);
@@ -5483,6 +5490,13 @@ export function MainWindow({
     // An explicit toggle makes this toolset's visibility authoritative (see resolvedToolsetIdsRef),
     // so a later-appearing plugin toolset the user opens is persisted normally from here on.
     resolvedToolsetIdsRef.current.add(toolsetId);
+    // A toolbar window shown while a number box hides the floating windows would be held back with
+    // them, and one closed then is ignored by the native side: the box ends first, and the windows are
+    // back before the toggle runs. A close with nothing hidden, and in-page palettes (no native
+    // windows), leave the box alone, as they always did.
+    if (effectiveNativePalette && (!visibleToolsetIdsRef.current.has(toolsetId) || transformEntriesHideWindows())) {
+      await endTransformEntriesBeforeWindowOpens();
+    }
     const perfWindow = perfHook(() => perfProbe?.expectSignal(visibleToolsetIdsRef.current.has(toolsetId) ? "command-finished" : "window-shown"));
 
     if (effectiveNativePalette) {
@@ -5537,9 +5551,21 @@ export function MainWindow({
     if (active && !visibleToolsetIdsRef.current.has(DEFAULT_TOOLSET_ID)) {
       if (effectiveNativePalette) {
         resolvedToolsetIdsRef.current.add(DEFAULT_TOOLSET_ID);
-        void openToolsetWindow(DEFAULT_TOOLSET_ID, toolsetWindowGeometry(DEFAULT_TOOLSET_ID))
-          .then((nextState) => setVisibleToolsetIds((current) => updateVisibleToolsets(current, DEFAULT_TOOLSET_ID, nextState.open)))
-          .catch(() => undefined);
+        // Main is opened first, and customize mode stays on only if it did open.
+        const leave = () => {
+          setCustomizeMainToolbarActive(false);
+          void broadcastToolsetCustomizeMode({ toolsetId: DEFAULT_TOOLSET_ID, active: false }).catch(() => undefined);
+        };
+        customizeOpeningMainRef.current = true;
+        // Shown from a menu command: a number box ends first, as for any window the person opens.
+        void Promise.resolve(endTransformEntriesBeforeWindowOpens())
+          .then(() => openToolsetWindow(DEFAULT_TOOLSET_ID, toolsetWindowGeometry(DEFAULT_TOOLSET_ID)))
+          .then((nextState) => {
+            setVisibleToolsetIds((current) => updateVisibleToolsets(current, DEFAULT_TOOLSET_ID, nextState.open));
+            if (!nextState.open) leave();
+          })
+          .catch(leave)
+          .finally(() => { customizeOpeningMainRef.current = false; });
       } else {
         setVisibleToolsetIds((current) => updateVisibleToolsets(current, DEFAULT_TOOLSET_ID, true));
       }
@@ -13928,6 +13954,59 @@ export function MainWindow({
     return true;
   }, [directElectronMarkEditing, activeToolState.activeKind, selectedNativeMoleculePart, snapshotDragRefs, updateRotationInput]);
 
+  const waitingForPaletteRef = useRef(false);
+  const rotationToFocusRef = useRef<RotationInputState | undefined>(undefined);
+  useLayoutEffect(() => {
+    // The box has placed and selected its field. Only raise the native window and webview.
+    if (rotationInput && rotationToFocusRef.current === rotationInput) {
+      void focusCurrentWindowAndWebview({ onlyIfAppActive: true }).catch(() => undefined);
+    }
+    rotationToFocusRef.current = undefined;
+  }, [rotationInput]);
+
+  const rotateSelectedMolecule = useCallback(async () => {
+    if (waitingForPaletteRef.current) return;
+    const target = () => {
+      const current = documentRef.current;
+      // The molecule's own marks may be selected with it when the rotation carries all of them.
+      const ids = singleMoleculeTransformSelection(current).objectIds;
+      const object = ids.length === 1 && ids[0] ? findDocumentObject(current, ids[0]) : undefined;
+      return object?.type === "molecule" && isNativeMoleculeGraph(object) && !selectedNativeMoleculePartRef.current
+        ? object.id : undefined;
+    };
+    const objectId = target();
+    if (!objectId) {
+      setStatus("Select one whole molecule to rotate");
+      return;
+    }
+    // Refuse before switching tools, which would leave the drag running.
+    const dragging = () => snapshotDragRefs.some(ref => ref.current);
+    if (dragging()) {
+      setStatus(NUMERIC_ENTRY_DURING_DRAG_STATUS);
+      return;
+    }
+    if (rotationInputRef.current) return;
+    const ask = effectiveNativePalette && isDesktopRuntime() && !window.document.hasFocus();
+    if (ask) {
+      // A system menu can leave the keyboard in Settings. Its write must precede the box's snapshot.
+      const identity = documentIdentityRef.current; // Changes on a tab switch or replacement, even a switch back.
+      const stretch = objectResizeInputRef.current;
+      waitingForPaletteRef.current = true;
+      try {
+        await requestPaletteSettle();
+      } finally {
+        waitingForPaletteRef.current = false;
+      }
+      // Right-click holds no commit. Leave a new primary press and its pending value to the release.
+      if (!mountedRef.current || quitInteractionRef.current || documentIdentityRef.current !== identity ||
+          rotationInputRef.current || (objectResizeInputRef.current && objectResizeInputRef.current !== stretch) || paletteCommitHold.isHolding() ||
+          dragging() || target() !== objectId) return;
+    }
+    // Only the selection tool draws the box.
+    if (getDrawingToolDefinition(activeToolCommandIdRef.current)?.kind !== "selection") switchToSelectTool();
+    if (openObjectRotateInput(objectId, true) && ask) rotationToFocusRef.current = rotationInputRef.current;
+  }, [effectiveNativePalette, openObjectRotateInput, paletteCommitHold, snapshotDragRefs, switchToSelectTool]);
+
   const coreCommandBindingsRef = useRef<Map<string, { spec: CommandSpec; run: () => Promise<void> }>>(
     new Map()
   );
@@ -14631,28 +14710,7 @@ export function MainWindow({
           return;
         }
 
-        if (action.id === "layout.rotateMolecule") {
-          const current = documentRef.current;
-          // The molecule's own marks may be selected with it, when the rotation carries every one of them.
-          const rotationIds = singleMoleculeTransformSelection(current).objectIds;
-          const objectId = rotationIds[0];
-          const object = objectId ? findDocumentObject(current, objectId) : undefined;
-          if (rotationIds.length !== 1 || object?.type !== "molecule" ||
-            !isNativeMoleculeGraph(object) || selectedNativeMoleculePart) {
-            setStatus("Select one whole molecule to rotate");
-            return;
-          }
-          // Refused during a drag before the tool switch, which would leave the drag running.
-          if (snapshotDragRefs.some(ref => ref.current)) {
-            setStatus(NUMERIC_ENTRY_DURING_DRAG_STATUS);
-            return;
-          }
-          // The entry box renders only under a selection tool. Opened from a menu while a drawing
-          // tool is active, it would otherwise stay open but hidden.
-          if (getDrawingToolDefinition(activeToolCommandIdRef.current)?.kind !== "selection") switchToSelectTool();
-          if (!rotationInputRef.current) openObjectRotateInput(object.id, true);
-          return;
-        }
+        if (action.id === "layout.rotateMolecule") return rotateSelectedMolecule();
 
         if (action.id === "layout.rotate90") {
           commitSelectionTransform(rotateSelectedDocumentObjects90, "No selected object", "turn");
@@ -14958,7 +15016,8 @@ export function MainWindow({
       openWarnings,
       openWarningsRef,
       setStatus,
-      setOpenWarningsListOpen
+      setOpenWarningsListOpen,
+      opensNativeWarningsList: () => !openWarningsListShownRef.current
     });
 
     // Structure > Clear Isotope: the same registry command the menu and the relabel refusal name.
@@ -15030,9 +15089,7 @@ export function MainWindow({
     document,
     flashArtPaintTargetControls,
     layerActions,
-    openObjectRotateInput,
-    switchToSelectTool,
-    snapshotDragRefs,
+    rotateSelectedMolecule,
     compoundLayoutsEnabled,
     nativePalette,
     openExportDialog,
@@ -16101,11 +16158,17 @@ export function MainWindow({
       }
     }
     if (commandId === "view.customizeToolbars") {
+      // The dialog changes which toolbar windows are shown, and a number box that has them hidden would hand
+      // them back when it closes: it ends first, and the windows are back before the dialog opens.
+      if (effectiveNativePalette) await endTransformEntriesBeforeWindowOpens();
       setCustomizeToolbarsOpen(true);
       return;
     }
 
     if (commandId === "view.customizeMainToolbar") {
+      // Customize mode works on the Main toolbar showing, so turning it on ends the box first and waits for the
+      // windows; turning it off needs nothing.
+      if (effectiveNativePalette && !customizeMainToolbarActiveRef.current) await endTransformEntriesBeforeWindowOpens();
       setCustomizeMode(!customizeMainToolbarActiveRef.current);
       return;
     }
@@ -16344,6 +16407,7 @@ export function MainWindow({
     applyObjectStyleCommand,
     applyTextStyleCommand,
     clearAnalyzerNoticeFor,
+    effectiveNativePalette,
     heldGestureRefusesEdits,
     exportMoleculeInspectorTemplate,
     importMoleculeInspectorTemplate,
@@ -18585,7 +18649,7 @@ export function MainWindow({
     if (!customizeMainToolbarActive) {
       return;
     }
-    if (customizeToolbarsOpen || !visibleToolsetIds.has(DEFAULT_TOOLSET_ID)) {
+    if (customizeToolbarsOpen || (!visibleToolsetIds.has(DEFAULT_TOOLSET_ID) && !customizeOpeningMainRef.current)) {
       setCustomizeMode(false);
     }
   }, [customizeMainToolbarActive, customizeToolbarsOpen, visibleToolsetIds, setCustomizeMode]);
@@ -20672,6 +20736,12 @@ export function MainWindow({
     handleRotationInputKeep();
     handleObjectResizeInputKeep();
   };
+  // Opening a floating window (a dialog, Preferences, a plugin panel, a toolbar) first ends an open
+  // rotate or stretch box the way a click on the page does: the typed value is kept as one Undo
+  // step. The suspension that hides windows over a box would otherwise hold the new window back.
+  useEffect(() => registerTransformEntryEnder(() => {
+    if (rotationInputRef.current || objectResizeInputRef.current) keepNumericInputPreviewsRef.current();
+  }), []);
   rollBackPreviewsBeforeCutRef.current = () => {
     // As the tab cleanup: the chooser previews first, then the typed entries, each to its own start document.
     cancelObjectStylePreview();
@@ -26864,6 +26934,7 @@ export function MainWindow({
                     bounds={groupSelectionBounds}
                     canProjectedPlaneTilt={groupProjectedPlaneTiltObjectIds.length > 1}
                     rotationHandlesVisible={transformRotationHandlesVisible}
+                    handlesHidden={Boolean(rotationInput || objectResizeInput)}
                     onProjectedPlaneTiltStart={handleGroupProjectedPlaneTiltPointerDown}
                     onRotateStart={handleGroupRotatePointerDown}
                     onResizeStart={handleGroupResizePointerDown}
