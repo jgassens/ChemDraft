@@ -37,6 +37,10 @@
   --cd-stoplight-fill-hover: #ff4b45;
   --cd-canvas-grid: rgb(101 111 120 / 14%);
   --cd-canvas-axis: #111111;
+  /* The one text size of plugin reports and their figures. The code that measures the figures' text
+     has the same number: REPORT_TEXT_SIZE_PX in plugins/LinkedFigureSpectrum.tsx. */
+  --plugin-report-text-size: 12px;
+
   --cd-space-1: 2px;
   --cd-space-2: 4px;
   --cd-space-3: 6px;
@@ -1017,6 +1021,14 @@ textarea:focus-visible,
 .plugin-canvas-overlay-content::-webkit-scrollbar-thumb { background: var(--cd-text-muted); border-radius: 4px; }
 .plugin-canvas-overlay-primary-actions { flex-shrink: 0; }
 .plugin-canvas-overlay .plugin-report { overflow: visible; padding: 0; }
+/* The small overlay keeps its smaller headings, captions and hints. */
+.plugin-canvas-overlay .plugin-report-section h4,
+.plugin-canvas-overlay .plugin-report-caption,
+.plugin-canvas-overlay .plugin-report-composer-label,
+.plugin-canvas-overlay .plugin-report-composer-select > span,
+.plugin-canvas-overlay .plugin-report-composer-counter,
+.plugin-canvas-overlay .plugin-report-composer-hint,
+.plugin-canvas-overlay .plugin-report-composer-error { font-size: 11px; }
 .plugin-canvas-overlay-primary-actions .plugin-report-section { margin: var(--cd-space-2) 0 0; }
 .plugin-canvas-overlay-resize {
   position: absolute; top: 0; left: 0; right: 0; height: 7px;
@@ -1057,7 +1069,7 @@ textarea:focus-visible,
 .plugin-canvas-overlay-icon img { width: 24px; height: 24px; }
 .plugin-canvas-overlay-header { display: flex; align-items: center; flex-wrap: wrap; cursor: ns-resize; touch-action: none; }
 .plugin-canvas-overlay-header-actions { display: flex; align-items: center; gap: var(--cd-space-2); margin-inline-start: auto; }
-.plugin-report-composer-counter { margin: var(--cd-space-2) 0 0; color: var(--cd-text-muted); font-size: 11px; text-align: right; }
+.plugin-report-composer-counter { margin: var(--cd-space-2) 0 0; color: var(--cd-text-muted); font-size: var(--plugin-report-text-size); text-align: right; }
 .plugin-canvas-overlay-collapse { color: var(--cd-text-secondary); background: transparent; border: 0; cursor: pointer; }
 .plugin-canvas-overlay .plugin-report-composer { position: static; margin: 0; padding: var(--cd-space-3) 0 0; border: 0; }
 .plugin-canvas-overlay textarea { box-sizing: border-box; resize: none; }
@@ -6888,7 +6900,7 @@ body.file-warnings-window {
   min-height: 0;
   overflow-y: auto;
   padding: 10px 12px;
-  font-size: 12px;
+  font-size: var(--plugin-report-text-size);
   /* Analysis is evidence, not canvas chrome: every textual result remains natively selectable and
      ordinary Cmd/Ctrl+C is left to the focused webview. */
   user-select: text;
@@ -6990,7 +7002,7 @@ body.file-warnings-window {
   background: var(--cd-bg-panel-raised);
   box-shadow: var(--cd-shadow-panel);
   color: var(--cd-text-primary);
-  font-size: 12px;
+  font-size: var(--plugin-report-text-size);
 }
 
 .plugin-panel.is-stale {
@@ -7063,7 +7075,7 @@ body.file-warnings-window {
   border-bottom: 1px solid var(--cd-border-subtle);
   background: var(--cd-bg-danger);
   color: var(--cd-danger-strong);
-  font-size: 11px;
+  font-size: var(--plugin-report-text-size);
   line-height: 1.4;
 }
 
@@ -7085,11 +7097,17 @@ body.file-warnings-window {
 
 .plugin-report-section h4 {
   margin: 0 0 var(--cd-space-3);
-  font-size: 11px;
+  font-size: var(--plugin-report-text-size);
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: var(--cd-text-muted);
+}
+
+/* A list box does not take its text size from the page. */
+.plugin-panel-content .plugin-report select,
+.plugin-panel .plugin-report select {
+  font-size: var(--plugin-report-text-size);
 }
 
 .plugin-report-text p {
@@ -7158,7 +7176,7 @@ body.file-warnings-window {
 .plugin-report-caption {
   margin: var(--cd-space-2) 0 0;
   color: var(--cd-text-muted);
-  font-size: 11px;
+  font-size: var(--plugin-report-text-size);
   line-height: 1.4;
 }
 
@@ -7177,7 +7195,7 @@ body.file-warnings-window {
   display: block;
   margin-bottom: var(--cd-space-2);
   color: var(--cd-text-secondary);
-  font-size: 11px;
+  font-size: var(--plugin-report-text-size);
 }
 
 .plugin-report-composer textarea {
@@ -7226,7 +7244,7 @@ body.file-warnings-window {
 .plugin-report-composer-hint,
 .plugin-report-composer-error {
   margin: var(--cd-space-2) 0 0;
-  font-size: 11px;
+  font-size: var(--plugin-report-text-size);
   line-height: 1.4;
 }
 
@@ -7864,6 +7882,7 @@ body.file-warnings-window {
   flex-direction: column;
   gap: var(--cd-space-3);
   min-width: 0;
+  font-size: var(--plugin-report-text-size);
 }
 
 .lf-toolbar {
@@ -7875,7 +7894,6 @@ body.file-warnings-window {
 }
 
 .lf-axis-name {
-  font-size: 12px;
   font-weight: 600;
   color: var(--cd-text-secondary);
 }
@@ -7902,7 +7920,6 @@ body.file-warnings-window {
   align-items: flex-start;
   gap: var(--cd-space-1);
   padding: 0 var(--cd-space-1) var(--cd-space-2);
-  font-size: 11px;
   color: var(--cd-text-muted);
 }
 
@@ -7930,7 +7947,7 @@ body.file-warnings-window {
   border-radius: var(--cd-radius-control);
   background: var(--cd-bg-control);
   color: var(--cd-text-secondary);
-  font-size: 11px;
+  font-size: var(--plugin-report-text-size);
 }
 
 .lf-select:disabled {
@@ -7947,7 +7964,6 @@ body.file-warnings-window {
   border-radius: var(--cd-radius-control);
   background: var(--cd-bg-control);
   color: var(--cd-text-secondary);
-  font-size: 12px;
   line-height: 1;
   cursor: pointer;
 }
@@ -7968,15 +7984,37 @@ body.file-warnings-window {
   gap: var(--cd-space-4);
 }
 
-.lf-spectrum {
-  flex: 2 1 340px;
+/* Each figure is drawn for the measured width of its box, one unit to one CSS pixel. The boxes take
+   their width from the window alone, never from the drawing, and no rule may scale a drawing. */
+.lf-spectrum-box,
+.lf-structure-box {
   min-width: 0;
   max-width: 100%;
-  height: auto;
-  display: block;
+  /* Only for a single label too long for the box. */
+  overflow-x: auto;
   border: 1px solid var(--cd-border-subtle);
   border-radius: var(--cd-radius-control);
   background: var(--cd-bg-page);
+}
+
+.lf-spectrum-box {
+  flex: 3 1 460px;
+}
+
+.lf-structure-box {
+  display: flex;
+  flex: 1 1 300px;
+  align-items: center;
+}
+
+.lf-spectrum,
+.lf-structure {
+  display: block;
+  flex: none;
+  margin: 0 auto;
+}
+
+.lf-spectrum {
   cursor: grab;
   touch-action: none;
   user-select: none;
@@ -7985,17 +8023,6 @@ body.file-warnings-window {
 
 .lf-spectrum:active {
   cursor: grabbing;
-}
-
-.lf-structure {
-  flex: 1 1 240px;
-  min-width: 0;
-  max-width: 100%;
-  height: auto;
-  display: block;
-  border: 1px solid var(--cd-border-subtle);
-  border-radius: var(--cd-radius-control);
-  background: var(--cd-bg-page);
 }
 
 .lf-axis {
@@ -8008,9 +8035,9 @@ body.file-warnings-window {
   stroke-width: 1;
 }
 
+/* The drawings state the size of their own text, since they measure it. */
 .lf-tick-label,
 .lf-axis-caption {
-  font-size: 13px;
   fill: var(--cd-text-muted);
 }
 
@@ -8041,14 +8068,15 @@ body.file-warnings-window {
   stroke-dasharray: 5 3;
 }
 
+/* The line above the spectrum wraps like other text; the drawing starts below it. */
 .lf-spectrum-note {
-  fill: var(--cd-text-muted);
-  font-size: 9.5px;
-  pointer-events: none;
+  margin: 0;
+  padding: var(--cd-space-3) 18px 0;
+  color: var(--cd-text-muted);
+  line-height: 1.4;
 }
 
 .lf-peak-label {
-  font-size: 13px;
   fill: var(--cd-accent-text);
 }
 
@@ -8085,13 +8113,11 @@ body.file-warnings-window {
 }
 
 .lf-atom-label {
-  font-size: 15px;
   font-weight: 600;
   fill: var(--cd-text-primary);
 }
 
 .lf-shift-label {
-  font-size: 14px;
   font-weight: 600;
   fill: var(--cd-accent-text);
 }
@@ -8125,7 +8151,6 @@ body.file-warnings-window {
   align-items: center;
   gap: var(--cd-space-3);
   padding: var(--cd-space-2) var(--cd-space-4) 0;
-  font-size: 11px;
   color: var(--cd-text-muted);
 }
 .lf-legend-item {
@@ -8162,7 +8187,6 @@ body.file-warnings-window {
 }
 
 .lf-status {
-  font-size: 11px;
   color: var(--cd-text-secondary);
 }
 
@@ -8174,10 +8198,10 @@ body.file-warnings-window {
   flex: 1;
   align-items: center;
 }
-.lf-root.is-fullscreen .lf-spectrum {
+.lf-root.is-fullscreen .lf-spectrum-box {
   flex: 3 1 720px;
 }
-.lf-root.is-fullscreen .lf-structure {
+.lf-root.is-fullscreen .lf-structure-box {
   flex: 1 1 320px;
 }
 
@@ -8399,7 +8423,7 @@ body.file-warnings-window {
 
 .molecular-inspector-spectrum-section h4 {
   margin: 0 0 6px;
-  font-size: 11px;
+  font-size: var(--plugin-report-text-size);
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.04em;

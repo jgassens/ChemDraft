@@ -23,7 +23,8 @@ export { planTextObjectPlacement, planTextObjectEditorPlacement, cssTextFirstBas
 export { medianLength, representativeMoleculeBondLength, scalePageGeometry } from "./pageScale";
 export {
   layoutAtomAnnotationLabels, estimateAnnotationTextWidth, annotationLabelBoxesOverlap, annotationBondLines,
-  type AnnotationAtom, type AnnotationLabelBox
+  fixedTextAnnotationWidth, annotationFrame,
+  type AnnotationAtom, type AnnotationLabelBox, type AnnotationRange, type FixedTextAnnotationLayout
 } from "./atomAnnotationLabels";
 export {
   nativeTextMetrics, nativeTextCharacterWidthFactor, nativeTextSubscriptBottomEm,

@@ -15,7 +15,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createSpectrumEnvelope, LinkedFigureView, restoreLinkedFigureWindowFrame, sampleStyledEnvelope } from "./LinkedFigureView";
-import { copySpectrumToClipboard, exportSpectrumFigure, saveTextFile, standaloneSpectrumSvg } from "./spectrumExport";
+import { copySpectrumToClipboard, exportSpectrumFigure, saveTextFile } from "./spectrumExport";
 import { installPluginPanelInputFocus, type NativePanelFocusEvent } from "./pluginPanelInputFocus";
 
 const nativePanel = vi.hoisted(() => ({
@@ -339,17 +339,18 @@ describe("LinkedFigureView", () => {
     expect(isActive('[data-atom-index="2"]')).toBe(true);
   });
 
-  it("preserves leader lines, annotation sizes and the honesty note in the standalone clone", () => {
+  it("preserves leader lines, annotation sizes and the honesty note in the copied figure", () => {
+    vi.mocked(copySpectrumToClipboard).mockResolvedValueOnce("none");
     mount(createElement(LinkedFigureView, { spectrum }));
-    const svg = container!.querySelector<SVGSVGElement>(".lf-spectrum")!;
-    const exported = new DOMParser().parseFromString(standaloneSpectrumSvg(svg), "text/html");
+    click([...container!.querySelectorAll("button")].find((button) => button.textContent === "Copy")!);
+    const exported = new DOMParser().parseFromString(vi.mocked(copySpectrumToClipboard).mock.calls[0][0], "text/html");
     expect(exported.querySelectorAll(".lf-label-leader")).toHaveLength(2);
     for (const line of exported.querySelectorAll(".lf-label-leader")) {
       expect(line.getAttribute("stroke")).toBe("#8a8f98");
       expect(line.getAttribute("stroke-width")).toBe("0.6");
     }
     expect(exported.querySelector<SVGTextElement>(".lf-peak-label")!.style.fontSize).toBe("13px");
-    expect(exported.querySelector(".lf-spectrum-note")!.textContent).toBe(svg.querySelector(".lf-spectrum-note")!.textContent);
+    expect(exported.querySelector(".lf-spectrum-note")!.textContent).toBe(container!.querySelector(".lf-spectrum-note")!.textContent);
   });
 
   it("breaks equal-height overflow ties by ppm independently of report order", () => {
@@ -381,11 +382,14 @@ describe("LinkedFigureView", () => {
     mount(createElement(LinkedFigureView, { spectrum: spec, structure: crowded }));
     expect(container!.querySelectorAll(".lf-shift-label")).toHaveLength(atoms.length);
     const boxes = expectSeparateLabels(".lf-shift-label");
+    // The frame is as wide as its box, 680 px where nothing can be measured, and as tall as needed.
+    const [left, top, width, height] = container!.querySelector(".lf-structure")!.getAttribute("viewBox")!.split(" ").map(Number);
+    expect(width).toBe(680);
     for (const box of boxes) {
-      expect(box.x).toBeGreaterThanOrEqual(0);
-      expect(box.y).toBeGreaterThanOrEqual(0);
-      expect(box.x + box.width).toBeLessThanOrEqual(340);
-      expect(box.y + box.height).toBeLessThanOrEqual(260);
+      expect(box.x).toBeGreaterThanOrEqual(left);
+      expect(box.y).toBeGreaterThanOrEqual(top);
+      expect(box.x + box.width).toBeLessThanOrEqual(left + width);
+      expect(box.y + box.height).toBeLessThanOrEqual(top + height);
       for (const atom of container!.querySelectorAll<SVGCircleElement>(".lf-atom > .lf-hit")) {
         const fontSize = parseFloat(container!.querySelector<SVGTextElement>(".lf-atom-label")!.style.fontSize);
         const radius = fontSize / 15 * 13;
@@ -396,10 +400,10 @@ describe("LinkedFigureView", () => {
       }
     }
     for (const line of container!.querySelectorAll(".lf-bond line")) {
-      for (const attr of ["x1", "x2"]) expect(Number(line.getAttribute(attr))).toBeGreaterThanOrEqual(0);
-      for (const attr of ["x1", "x2"]) expect(Number(line.getAttribute(attr))).toBeLessThanOrEqual(340);
-      for (const attr of ["y1", "y2"]) expect(Number(line.getAttribute(attr))).toBeGreaterThanOrEqual(0);
-      for (const attr of ["y1", "y2"]) expect(Number(line.getAttribute(attr))).toBeLessThanOrEqual(260);
+      for (const attr of ["x1", "x2"]) expect(Number(line.getAttribute(attr))).toBeGreaterThanOrEqual(left);
+      for (const attr of ["x1", "x2"]) expect(Number(line.getAttribute(attr))).toBeLessThanOrEqual(left + width);
+      for (const attr of ["y1", "y2"]) expect(Number(line.getAttribute(attr))).toBeGreaterThanOrEqual(top);
+      for (const attr of ["y1", "y2"]) expect(Number(line.getAttribute(attr))).toBeLessThanOrEqual(top + height);
     }
   });
 
@@ -1577,8 +1581,9 @@ describe("LinkedFigureView", () => {
       expect(points.every(point => point.length === 2 && point.every(Number.isFinite))).toBe(true);
       expect(new Set(points.map(point => point.join(","))).size).toBeGreaterThanOrEqual(2);
     }
-    const svg = standaloneSpectrumSvg(container!.querySelector<SVGSVGElement>(".lf-spectrum")!);
-    const exported = new DOMParser().parseFromString(svg, "text/html");
+    vi.mocked(copySpectrumToClipboard).mockResolvedValueOnce("none");
+    click([...container!.querySelectorAll("button")].find((button) => button.textContent === "Copy")!);
+    const exported = new DOMParser().parseFromString(vi.mocked(copySpectrumToClipboard).mock.calls[0][0], "text/html");
     checkBackgrounds(exported.querySelector("svg")!, ".lf-peak-label");
   });
 
@@ -1659,7 +1664,7 @@ describe("LinkedFigureView", () => {
     expect(rule(".plugin-report-table-scroll")).toContain("max-width: 100%;");
   });
 
-  it("shrinks shift labels for a crowded structure but keeps them full-size for a sparse one", () => {
+  it("keeps shift labels at the one size and shortens the bonds of a long structure instead", () => {
     const shiftAll = (count: number): PluginLinkedFigureSpectrum => ({
       nucleus: "13C",
       domain: { min: 0, max: 200 },
@@ -1670,14 +1675,22 @@ describe("LinkedFigureView", () => {
       atoms: Array.from({ length: count }, (_, i) => ({ index: i, x: i, y: 0, element: "C" })),
       bonds: Array.from({ length: count - 1 }, (_, i) => ({ from: i, to: i + 1, order: 1 }))
     });
-    const fontOf = (count: number): number => {
+    const drawn = (count: number): { fontSize: string; bond: number; separate: number } => {
       mount(createElement(LinkedFigureView, { spectrum: shiftAll(count), structure: chain(count) }));
-      return parseFloat(container!.querySelector<SVGTextElement>(".lf-shift-label")!.style.fontSize);
+      const line = container!.querySelector(".lf-bond line")!;
+      return {
+        fontSize: container!.querySelector<SVGTextElement>(".lf-shift-label")!.style.fontSize,
+        bond: Math.abs(Number(line.getAttribute("x2")) - Number(line.getAttribute("x1"))),
+        separate: expectSeparateLabels(".lf-shift-label").length
+      };
     };
 
-    expect(fontOf(2)).toBeGreaterThan(12); // sparse → near the full 14px
+    const sparse = drawn(2);
     act(() => root!.unmount());
-    expect(fontOf(24)).toBeLessThan(9); // crowded → shrunk so numbers don't overlap
+    const crowded = drawn(24);
+    expect(sparse).toEqual({ fontSize: "12px", bond: 48, separate: 2 });
+    expect(crowded).toMatchObject({ fontSize: "12px", separate: 24 });
+    expect(crowded.bond).toBeLessThan(30);
   });
 
   it("colors structure shift labels by estimation quality and shows the legend", () => {
