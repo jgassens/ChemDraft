@@ -571,6 +571,54 @@ describe("the floating panels in the demo window", () => {
     expect(panel(molecularInspectorToolsetId)).not.toBeNull();
   });
 
+  /** jsdom lays nothing out: the panels named here are this wide, everything else is as jsdom has it. */
+  function showPanelsAtWidths(widths: Record<string, number>) {
+    const original = HTMLElement.prototype.getBoundingClientRect;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const width = widths[this.dataset.toolsetId ?? ""];
+      if (width === undefined || !this.matches("[data-floating-palette]")) return original.call(this);
+      return { x: 0, y: 0, left: 0, top: 0, right: width, bottom: 400, width, height: 400, toJSON: () => ({}) } as DOMRect;
+    });
+  }
+  async function resizeTo(width: number, height: number) {
+    vi.stubGlobal("innerWidth", width);
+    vi.stubGlobal("innerHeight", height);
+    await act(async () => { window.dispatchEvent(new Event("resize")); });
+  }
+
+  it("opens the Inspector, which is about 830 pixels wide, with all of it inside a window 1024 wide, and keeps it inside when the window shrinks", async () => {
+    await resizeTo(1024, 700);
+    showPanelsAtWidths({ [molecularInspectorToolsetId]: 830 });
+    await mount(createPhase4Document(), "macos", "floating");
+    await toggle(molecularInspectorToolsetId);
+    // It opens at x = 232 (right edge 1062, and the close button at the right end of its title bar outside the window).
+    expect(place(molecularInspectorToolsetId)[0]).toBe("194px");
+    // A drag keeps its own limits (112 px of the panel inside the window), so a drag may leave part of it out.
+    const label = titleBar(molecularInspectorToolsetId).querySelector(".palette-title-label")!;
+    await act(async () => pointer(label, "pointerdown", 300, 120));
+    await act(async () => pointer(label, "pointermove", 400, 120));
+    await act(async () => pointer(label, "pointerup", 400, 120, 0));
+    expect(place(molecularInspectorToolsetId)[0]).toBe("294px");
+    // A resize brings it back, by its width on the page, and not further left than 8.
+    await resizeTo(900, 700);
+    expect(place(molecularInspectorToolsetId)[0]).toBe("70px");
+    await resizeTo(600, 700);
+    expect(place(molecularInspectorToolsetId)[0]).toBe("8px");
+  });
+
+  it("leaves a panel where it opens in the ordinary build, which has no such rule", async () => {
+    demo.on = false;
+    window.history.replaceState(null, "", "/");
+    localStorage.removeItem("chemdraft.agentBridge");
+    await resizeTo(1024, 700);
+    showPanelsAtWidths({ [molecularInspectorToolsetId]: 830 });
+    await mount(createPhase4Document(), "macos", "floating");
+    await toggle(molecularInspectorToolsetId);
+    expect(place(molecularInspectorToolsetId)[0]).toBe("232px");
+    await resizeTo(900, 700);
+    expect(place(molecularInspectorToolsetId)[0]).toBe("232px");
+  });
+
   it("is not there in the ordinary build, whose title bar holds only the name", async () => {
     demo.on = false;
     // Without the demo nothing closes the automation bridge, so the address and the stored flag must not open it.

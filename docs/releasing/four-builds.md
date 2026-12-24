@@ -225,6 +225,6 @@ The final manual publishing gate above must run on a Mac **without `--allow-inco
 ## After publishing: refresh the browser demo
 
 The browser demo at `chemdraft.ai/demo/` is **not one of the four builds**: it has no installer, no signature and no
-release asset, and a release is complete without it. Once the release is published, refresh it from the release
-commit, with the owner's OK before it goes live. The steps, and what to change when a version ships, are in
-[web-demo.md](web-demo.md).
+release asset, and a release is complete without it. Once the release is published, refresh it from a commit that has
+both the released app and the demo's routes, with the owner's OK before it goes live. The steps, and what to change
+when a version ships, are in [web-demo.md](web-demo.md).

@@ -4,7 +4,8 @@
  *
  * Cleanup is part of the contract: `browser.close()` ends the one process this module started (and,
  * on Windows, the processes it started), removes the profile, and is safe to call twice. It is also
- * run when Node exits or gets Ctrl-C, so a failed or interrupted check leaves nothing behind.
+ * run when Node exits or gets Ctrl-C, so after a failed or interrupted check the browser is stopped and its
+ * profile removed (a profile that cannot be removed at once is left to the system's clearing of temporary files).
  */
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";

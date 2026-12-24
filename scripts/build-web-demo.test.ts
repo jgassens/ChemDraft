@@ -1,11 +1,13 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  FLAG_TEXTS, MAX_FILE_BYTES, MAX_FILE_COUNT, OUTPUT_FOLDER, REPO_ROOT, checkBridge, checkDemoPage, checkFlag, checkLeaks, checkLimits,
-  checkSite, checkSourceMaps, fileListSha256, labelFor, leakMatchers, listFiles, parseArguments, parseBuildStamp, sha256
+  FLAG_TEXTS, MAX_FILE_BYTES, MAX_FILE_COUNT, OUTPUT_FOLDER, PUBLIC_REPOSITORY, REPO_ROOT, buildRecord, checkBridge, checkDemoPage, checkFlag,
+  checkFolderAgainstRecord, checkLeaks, checkLimits, checkSite, checkSourceMaps, fileListSha256, folderFingerprint, labelFor,
+  leakMatchers, listFiles, parseArguments, parseBuildStamp, removeOldBuild, sha256, startedAsScript
 } from "./build-web-demo.mjs";
 import demoConfig from "../apps/desktop/vite.demo.config";
 import { browserCandidates } from "./web-demo/cdp.mjs";
@@ -112,6 +114,24 @@ describe("leaks of the checkout, the machine and the session", () => {
   });
   it("passes a different stamp", () => {
     expect(scan('const s="12.01.10.00-other"')).toEqual([]);
+  });
+
+  describe("a checkout in a folder named like the public repository (what a plain git clone makes)", () => {
+    const cloned = { ...identity, home: "", root: "", realRoot: "", folderName: "ChemDraft", branch: "main", stamp: undefined, stampSuffix: undefined };
+    const links = '<a href="https://github.com/jgassens/ChemDraft/issues/new">Report</a> <a href="https://github.com/jgassens/ChemDraft">Source</a>'
+      + ' <a href="https://github.com/jgassens/ChemDraft/releases/latest">Download</a>';
+    it("is not a leak when the page links to the repository", () => {
+      expect(scan(links, cloned)).toEqual([]);
+      expect(scan(`x="https://${PUBLIC_REPOSITORY}.git"`, cloned)).toEqual([]);
+    });
+    it("is still a leak as a folder of this computer, even beside such a link", () => {
+      expect(scan(`${links} at "/Users/someone/ChemDraft/apps/desktop"`, cloned).length).toBeGreaterThan(0);
+      expect(scan('x="ChemDraft [agentctl/foo]"', cloned).length).toBeGreaterThan(0);
+      expect(scan('x="https://example.com/jgassens/ChemDraft/issues"', cloned).length).toBeGreaterThan(0);
+    });
+    it("names the address the demo's own issue link uses, so the two cannot drift apart", () => {
+      expect(readFileSync(path.join(REPO_ROOT, "apps", "desktop", "src", "webDemo", "text.ts"), "utf8")).toContain(`https://${PUBLIC_REPOSITORY}/issues/new`);
+    });
   });
 
   describe("a folder or branch name that is an ordinary word", () => {
@@ -277,6 +297,144 @@ describe("a made-up folder", () => {
     const result = checkSite(makeSite({ "demo/assets/engine-abc.wasm": Buffer.from("\0asm\0/home/chemist/build/engine.cpp\0") }), identity);
     expect(result.problems).toEqual([]);
     expect(result.warnings.map(warning => warning.file)).toEqual(["demo/assets/engine-abc.wasm"]);
+  });
+
+  describe("compared with its build record, which is what the browser check does before it serves a folder", () => {
+    /** The record a build would write for `root`, in a folder of its own (beside the site folder, never in it). */
+    function recordOf(root: string, label: string, change: Record<string, unknown> = {}) {
+      const folder = mkdtempSync(path.join(os.tmpdir(), "web-demo-record-"));
+      folders.push(folder);
+      const file = path.join(folder, "web-demo-site.build.json");
+      writeFileSync(file, JSON.stringify({ ...buildRecord({ version: "1.2.6", label, commit: "0123456789abcdef", result: checkSite(root, identity) }), ...change }));
+      return file;
+    }
+    const compare = (root: string, recordFile: string, release = false) =>
+      checkFolderAgainstRecord({ folder: root, recordFile, release, repoRoot: path.dirname(root) });
+
+    it("works out the file count, the size and filesSha256 the way checkSite does", () => {
+      const root = makeSite();
+      const result = checkSite(root, identity);
+      expect(folderFingerprint(root)).toEqual({ fileCount: result.fileCount, totalBytes: result.totalBytes, filesSha256: result.filesSha256 });
+    });
+    it("passes the folder the record describes, for the label the run wants", () => {
+      const root = makeSite();
+      const preview = compare(root, recordOf(root, "preview"));
+      expect(preview.problem).toBeUndefined();
+      expect(preview.record).toMatchObject({ version: "1.2.6", label: "preview", commit: "0123456789abcdef" });
+      expect(compare(root, recordOf(root, ""), true).problem).toBeUndefined();
+    });
+    it("stops when there is no record, or one that cannot be read or has no hash", () => {
+      const root = makeSite();
+      const folder = mkdtempSync(path.join(os.tmpdir(), "web-demo-record-"));
+      folders.push(folder);
+      expect(compare(root, path.join(folder, "absent.json")).problem).toMatch(/there is no build record/);
+      writeFileSync(path.join(folder, "broken.json"), "{ not json");
+      expect(compare(root, path.join(folder, "broken.json")).problem).toMatch(/cannot be read/);
+      writeFileSync(path.join(folder, "empty.json"), "{}");
+      expect(compare(root, path.join(folder, "empty.json")).problem).toMatch(/no filesSha256/);
+      expect(compare(path.join(folder, "no-such-folder"), recordOf(root, "preview")).problem).toMatch(/cannot be read/);
+    });
+    it("stops when a file changed, was added or was taken away since the record (an old build in the folder)", () => {
+      const root = makeSite();
+      const record = recordOf(root, "preview");
+      writeFileSync(path.join(root, "demo", "assets", "index-abc123.js"), GOOD_APP + "//newer");
+      expect(compare(root, record).problem).toMatch(/not the build that .* describes/);
+      const other = makeSite();
+      const otherRecord = recordOf(other, "preview");
+      writeFileSync(path.join(other, "demo", "extra.js"), "1");
+      expect(compare(other, otherRecord).problem).toMatch(/old or changed build/);
+      const third = makeSite();
+      const thirdRecord = recordOf(third, "preview");
+      rmSync(path.join(third, "demo", "chemdraft-icon.png"));
+      expect(compare(third, thirdRecord).problem).toMatch(/old or changed build/);
+    });
+    it("stops when the label is not the one the run wants: none with --release, preview without", () => {
+      const root = makeSite();
+      expect(compare(root, recordOf(root, "preview"), true).problem).toMatch(/label is "preview", but --release wants no label/);
+      expect(compare(root, recordOf(root, ""), false).problem).toMatch(/label is "", but a run without --release wants "preview"/);
+      expect(compare(root, recordOf(root, "beta"), false).problem).toMatch(/label is "beta"/);
+    });
+    it("says what to run, with --release when the run is one", () => {
+      const root = makeSite();
+      const folder = mkdtempSync(path.join(os.tmpdir(), "web-demo-record-"));
+      folders.push(folder);
+      expect(compare(root, path.join(folder, "absent.json")).problem).toMatch(/node scripts\/build-web-demo\.mjs$/);
+      expect(compare(root, path.join(folder, "absent.json"), true).problem).toMatch(/node scripts\/build-web-demo\.mjs --release$/);
+    });
+  });
+});
+
+describe("the build script as a program, and an old build", () => {
+  const folders: string[] = [];
+  afterEach(() => { for (const folder of folders.splice(0)) rmSync(folder, { recursive: true, force: true }); });
+
+  /** A throwaway repository with the build script and its checks in it (so REPO_ROOT is that folder) and an old build in dist. */
+  function makeRepo() {
+    const root = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), "web-demo-repo-")));
+    folders.push(root);
+    mkdirSync(path.join(root, "scripts", "web-demo"), { recursive: true });
+    cpSync(path.join(here, "build-web-demo.mjs"), path.join(root, "scripts", "build-web-demo.mjs"));
+    cpSync(path.join(here, "web-demo", "checks.mjs"), path.join(root, "scripts", "web-demo", "checks.mjs"));
+    // Nothing is committed, so the checkout is dirty: the build refuses it.
+    expect(spawnSync("git", ["init", "-q"], { cwd: root, env: cleanEnvironment() }).status).toBe(0);
+    mkdirSync(path.join(root, "dist", "web-demo-site", "demo"), { recursive: true });
+    writeFileSync(path.join(root, "dist", "web-demo-site", "demo", "index.html"), "old build");
+    writeFileSync(path.join(root, "dist", "web-demo-site.build.json"), '{"label":"preview"}');
+    return root;
+  }
+  /** A git that was started from a hook of another repository would work on that one. */
+  function cleanEnvironment() {
+    const environment = { ...process.env };
+    for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"]) delete environment[name];
+    return environment;
+  }
+  const run = (script: string, cwd: string, args: string[] = []) =>
+    spawnSync(process.execPath, [script, ...args], { cwd, encoding: "utf8", timeout: 60_000, env: cleanEnvironment() });
+  const oldBuild = (root: string) => [existsSync(path.join(root, "dist", "web-demo-site")), existsSync(path.join(root, "dist", "web-demo-site.build.json"))];
+  /** A link to a folder; false where the computer will not make one (Windows without the right). */
+  function link(target: string, at: string): boolean {
+    try { symlinkSync(target, at, "junction"); return true; } catch { return false; }
+  }
+
+  it("removes the old folder and the old record before it can refuse a checkout with uncommitted changes", () => {
+    const root = makeRepo();
+    const result = run(path.join(root, "scripts", "build-web-demo.mjs"), root);
+    expect(result.stderr).toMatch(/the checkout has uncommitted changes/);
+    expect(result.status).toBe(1);
+    expect(oldBuild(root)).toEqual([false, false]);
+  });
+  it("leaves the old build alone when it only prints its usage, or is given an argument it does not know", () => {
+    const root = makeRepo();
+    expect(run(path.join(root, "scripts", "build-web-demo.mjs"), root, ["--help"]).status).toBe(0);
+    expect(run(path.join(root, "scripts", "build-web-demo.mjs"), root, ["--publish"]).status).toBe(2);
+    expect(oldBuild(root)).toEqual([true, true]);
+  });
+  it("removeOldBuild takes the folder and the record, and does not mind when they are not there", () => {
+    const root = makeRepo();
+    removeOldBuild(path.join(root, "dist", "web-demo-site"), path.join(root, "dist", "web-demo-site.build.json"));
+    expect(oldBuild(root)).toEqual([false, false]);
+    expect(() => removeOldBuild(path.join(root, "dist", "web-demo-site"), path.join(root, "dist", "web-demo-site.build.json"))).not.toThrow();
+  });
+
+  it("runs when it is started through a linked folder (it did nothing there, and exited 0)", ctx => {
+    const root = makeRepo();
+    if (!link(path.join(root, "scripts"), path.join(root, "linked-scripts"))) ctx.skip();
+    const result = run(path.join(root, "linked-scripts", "build-web-demo.mjs"), root);
+    expect(result.stderr).toMatch(/the checkout has uncommitted changes/);
+    expect(result.status).toBe(1);
+    expect(oldBuild(root)).toEqual([false, false]);
+  });
+  it("tells the script that was started by its real path, whatever way it was reached", ctx => {
+    const root = makeRepo();
+    const real = path.join(root, "scripts", "build-web-demo.mjs");
+    const url = pathToFileURL(real).href;
+    expect(startedAsScript(url, real)).toBe(true);
+    expect(startedAsScript(url, path.join(root, "scripts", "..", "scripts", "build-web-demo.mjs"))).toBe(true);
+    expect(startedAsScript(url, undefined)).toBe(false);
+    expect(startedAsScript(url, path.join(root, "scripts", "web-demo", "checks.mjs"))).toBe(false);
+    expect(startedAsScript(url, path.join(root, "scripts", "no-such-file.mjs"))).toBe(false);
+    if (!link(path.join(root, "scripts"), path.join(root, "linked-scripts"))) ctx.skip();
+    expect(startedAsScript(url, path.join(root, "linked-scripts", "build-web-demo.mjs"))).toBe(true);
   });
 });
 
@@ -534,14 +692,35 @@ describe("cloudflare/demo.wrangler.jsonc", () => {
     expect(config).not.toHaveProperty("route");
     expect(JSON.stringify(config)).not.toMatch(/chemdraft\.ai/);
   });
-  it("keeps the four routes in a comment, each with its zone, and says nobody deploys without the owner", () => {
-    for (const host of ["chemdraft.ai", "www.chemdraft.ai"]) {
-      for (const suffix of ["/demo", "/demo/*"]) {
-        expect(raw).toContain(`//     { "pattern": "${host}${suffix}", "zone_name": "chemdraft.ai" }`);
-      }
-    }
+  /** The routes in the comment, as [pattern, zone]. */
+  const commentedRoutes = [...raw.matchAll(/^\s*\/\/\s+\{ "pattern": "([^"]+)", "zone_name": "([^"]+)" \}/gm)].map((match): [string, string] => [match[1]!, match[2]!]);
+  /** Cloudflare's rule: the pattern is matched against the whole address, the query string included, and * is any run of characters. */
+  const matches = (pattern: string, address: string) =>
+    new RegExp(`^${pattern.split("*").map(part => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`).test(address);
+
+  it("keeps two routes in a comment, one per host, each ending in *, and says nobody deploys without the owner", () => {
+    expect(commentedRoutes).toEqual([["chemdraft.ai/demo*", "chemdraft.ai"], ["www.chemdraft.ai/demo*", "chemdraft.ai"]]);
     expect(raw).toMatch(/NOBODY DEPLOYS THIS WITHOUT THE OWNER'S OK/);
     expect(raw).toMatch(/ONLY after the owner has seen the preview/);
+  });
+  it("has routes that match an address with a query string, as a link shared on social media has", () => {
+    for (const [pattern] of commentedRoutes) {
+      const host = pattern.split("/")[0]!;
+      for (const rest of ["/demo", "/demo/", "/demo?fbclid=abc123", "/demo/?fbclid=abc123", "/demo/assets/index-abc.js"]) {
+        expect(matches(pattern, host + rest), `${pattern} against ${host}${rest}`).toBe(true);
+      }
+      for (const rest of ["/", "/index.html", "/privacy/", "/other/demo/"]) {
+        expect(matches(pattern, host + rest), `${pattern} against ${host}${rest}`).toBe(false);
+      }
+    }
+    // What the routes were before: the bare address did not match once a query string followed it.
+    expect(matches("chemdraft.ai/demo", "chemdraft.ai/demo?fbclid=abc123")).toBe(false);
+  });
+  it("says that every address starting with /demo then belongs to this Worker, and that workers_dev goes off with the routes", () => {
+    expect(raw).toMatch(/EVERY address that starts with \/demo then belongs to this Worker/);
+    expect(raw).toMatch(/the website must not use one/);
+    expect(raw).toMatch(/set "workers_dev" to\s+(?:\/\/\s+)?false/);
+    expect(raw).toMatch(/"preview_urls" stays/);
   });
 });
 

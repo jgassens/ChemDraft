@@ -13441,6 +13441,7 @@ export function MainWindow({
       return snapshot && { document: snapshot.history.present, dirty: snapshot.file.dirty };
     },
     interactionSessions, documentForFlush, contentUnchanged: assistantDocumentContentUnchanged,
+    openPanelIds: visibleFloatingToolsets.map(toolset => toolset.id),
     setToolbarPositions: setWebPalettePositions
   });
 

@@ -2,7 +2,7 @@
 // The demo page around the app: its entry, its bar, its closed test surfaces, and the forms it changes.
 // The document window itself is in ../MainWindow.webDemo.dom.test.tsx.
 import { readFileSync } from "node:fs";
-import { act, type ReactNode } from "react";
+import { act, useState, type CSSProperties, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import packageInfo from "../../package.json";
@@ -21,7 +21,7 @@ import { MemoryStorage } from "../testSupport/memoryStorage";
 import { useAutomaticTour } from "../tour/tourState";
 import { DemoBar } from "./DemoBar";
 import { DemoPaletteTitle } from "./DemoPaletteTitle";
-import { keepMainToolbarInWindow, mainToolbarZoom, toolbarPositionsInWindow } from "./mainToolbarFit";
+import { keepMainToolbarInWindow, mainToolbarZoom, measuredPanelWidths, openedPanelPositionsInWindow, toolbarPositionsInWindow, type ToolbarPositions } from "./mainToolbarFit";
 import { openWebDemoIssuePage, webDemoSaveStatus, WEB_DEMO_EXPORT_PNG_HINT, WEB_DEMO_ISSUE_URL } from "./text";
 import { useWebDemoHost, WEB_DEMO_FIRST_OBJECT_EVENT, type WebDemoHost } from "./useWebDemoHost";
 
@@ -337,6 +337,140 @@ describe("the demo bar", () => {
     expect(toolbarPositionsInWindow(inside, 1500, 900)).toBe(inside);
     expect(toolbarPositionsInWindow({ "core.main": { x: 400, y: 104 } }, 100, 900)["core.main"]!.x).toBe(8);
   });
+
+  it("pulls a panel back until all of it is inside, by its measured width, but no further left than 8", () => {
+    const inspector = "core.molecularInspector";
+    const opened = { [inspector]: { x: 232, y: 200 } };
+    // 830 wide in a window 1024 wide (the Inspector is about that wide): its right edge was at 1062.
+    expect(toolbarPositionsInWindow(opened, 1024, 700, { [inspector]: 830 })[inspector]).toEqual({ x: 194, y: 200 });
+    // Without a width it has the drag's limits only (112 px of it inside), which is why its close button was outside.
+    expect(toolbarPositionsInWindow(opened, 1024, 700)).toBe(opened);
+    // All of it inside already: the same object. A fraction of a pixel never leaves the right edge outside.
+    expect(toolbarPositionsInWindow(opened, 1100, 700, { [inspector]: 830 })).toBe(opened);
+    expect(toolbarPositionsInWindow(opened, 1024, 700, { [inspector]: 830.4 })[inspector]!.x).toBe(193);
+    // Wider than the window: no further left than 8. Narrower than the drag's margin: the drag's limit holds.
+    expect(toolbarPositionsInWindow(opened, 900, 700, { [inspector]: 2000 })[inspector]!.x).toBe(8);
+    expect(toolbarPositionsInWindow({ "core.art": { x: 5000, y: 200 } }, 1024, 700, { "core.art": 60 })["core.art"]!.x).toBe(1024 - 112);
+    // Main keeps its own rule, whatever width it is given.
+    expect(toolbarPositionsInWindow({ "core.main": { x: 5000, y: 104 } }, 1500, 900, { "core.main": 50 })["core.main"]!.x).toBe(180);
+  });
+
+  it("moves only the panels it has a width for when a panel opens, and leaves the others where a drag left them", () => {
+    const inspector = "core.molecularInspector";
+    const positions = { "core.main": { x: 1000, y: 104 }, "core.art": { x: 1000, y: 150 }, [inspector]: { x: 232, y: 200 } };
+    const pulled = openedPanelPositionsInWindow(positions, 1024, 700, { [inspector]: 830 });
+    expect(pulled).toEqual({ ...positions, [inspector]: { x: 194, y: 200 } });
+    expect(pulled["core.main"]).toBe(positions["core.main"]);
+    expect(pulled["core.art"]).toBe(positions["core.art"]);
+    expect(openedPanelPositionsInWindow(positions, 1500, 700, { [inspector]: 830 })).toBe(positions);
+    expect(openedPanelPositionsInWindow(positions, 1024, 700, {})).toBe(positions);
+  });
+
+  it("reads the width of each panel on the page, without Main, without panels it was not asked for, and without one that has none yet", () => {
+    const widths: Record<string, number> = { "core.main": 1320, "core.molecularInspector": 830, "core.art": 60, "core.text": 0 };
+    const page = document.createElement("div");
+    for (const [id, width] of Object.entries(widths)) {
+      const panel = document.createElement("section");
+      panel.dataset.floatingPalette = "web-preview";
+      panel.dataset.toolsetId = id;
+      panel.getBoundingClientRect = () => ({ width } as DOMRect);
+      page.append(panel);
+    }
+    const other = document.createElement("section");
+    other.dataset.toolsetId = "core.structure";
+    other.getBoundingClientRect = () => ({ width: 99 } as DOMRect);
+    page.append(other);
+    expect(measuredPanelWidths(page)).toEqual({ "core.molecularInspector": 830, "core.art": 60 });
+    expect(measuredPanelWidths(page, new Set(["core.molecularInspector", "core.main", "core.text"]))).toEqual({ "core.molecularInspector": 830 });
+  });
+});
+
+describe("a panel that opens in the demo window, and a window that is resized", () => {
+  const INSPECTOR = "core.molecularInspector";
+  const start: ToolbarPositions = {
+    "core.main": { x: 8, y: 104 }, [INSPECTOR]: { x: 232, y: 200 }, "core.art": { x: 300, y: 150 }, "core.text": { x: 100, y: 150 }
+  };
+  type Doc = { pages: { objects: unknown[] }[] };
+  const drawing: Doc = { pages: [{ objects: [] }] };
+  let move: (update: (current: ToolbarPositions) => ToolbarPositions) => void;
+
+  /** What the app does: it draws each open panel at its place, and the host hook may move it. */
+  function Panels({ open }: { open: readonly string[] }) {
+    const [placed, setPlaced] = useState(start);
+    move = setPlaced;
+    useWebDemoHost<Doc>({
+      activeDocumentTabId: "one", document: drawing, fileState: { dirty: false }, textOpen: false,
+      documentTabsRef: { current: [{ id: "one" }] }, activeDocumentTabIdRef: { current: "one" }, fileStateRef: { current: { dirty: false } },
+      parkedTab: () => undefined, savedDocumentsRef: { current: new Map() }, interactionSessions: { quitUnsavedBaselineDocument: () => undefined },
+      documentForFlush: () => drawing, contentUnchanged: () => true, openPanelIds: open, setToolbarPositions: setPlaced
+    });
+    return <>{open.map(id => (
+      <section key={id} data-floating-palette="web-preview" data-toolset-id={id} style={{ "--palette-x": `${placed[id]!.x}px` } as CSSProperties} />
+    ))}</>;
+  }
+  const show = async (open: readonly string[]) => {
+    const { root } = mounted.at(-1)!;
+    await act(async () => root.render(<Panels open={open} />));
+  };
+  const placeOf = (host: HTMLElement, id: string) => host.querySelector<HTMLElement>(`[data-toolset-id="${id}"]`)!.style.getPropertyValue("--palette-x");
+  const resizeTo = async (width: number) => {
+    vi.stubGlobal("innerWidth", width);
+    await act(async () => { window.dispatchEvent(new Event("resize")); });
+  };
+
+  beforeEach(() => {
+    // jsdom lays nothing out: the Inspector is 830 wide, Main 1320, every other panel 60.
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const width = this.dataset.toolsetId === INSPECTOR ? 830 : this.dataset.toolsetId === "core.main" ? 1320 : this.dataset.toolsetId ? 60 : 0;
+      return { x: 0, y: 0, left: 0, top: 0, right: width, bottom: width ? 40 : 0, width, height: width ? 40 : 0, toJSON: () => ({}) } as DOMRect;
+    });
+    vi.stubGlobal("innerWidth", 1024);
+    vi.stubGlobal("innerHeight", 700);
+  });
+
+  it("comes in until all of it is inside when it opens, and not the panels that were open already, wherever a drag left them", async () => {
+    const host = await mount(<Panels open={["core.main"]} />);
+    expect(placeOf(host, "core.main")).toBe("8px");
+    await show(["core.main", "core.art"]);
+    expect(placeOf(host, "core.art")).toBe("300px");
+    // The Inspector opens: 232 + 830 is outside a window 1024 wide.
+    await show(["core.main", "core.art", INSPECTOR]);
+    expect(placeOf(host, INSPECTOR)).toBe("194px");
+    // A drag may leave it further right (it keeps 112 px inside). Another panel opening does not move it.
+    await act(async () => { move(current => ({ ...current, [INSPECTOR]: { x: 600, y: 200 } })); });
+    expect(placeOf(host, INSPECTOR)).toBe("600px");
+    await show(["core.main", "core.art", INSPECTOR, "core.text"]);
+    expect(placeOf(host, INSPECTOR)).toBe("600px");
+    // A resize brings every panel in, by what the page shows of it now.
+    await resizeTo(1000);
+    expect(placeOf(host, INSPECTOR)).toBe("170px");
+    expect(placeOf(host, "core.art")).toBe("300px");
+  });
+
+  it("comes in before the browser can paint: the first sight of the new panel already has its place", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    mounted.push({ root, host });
+    const seen: string[] = [];
+    const watcher = new MutationObserver(() => {
+      const panel = host.querySelector<HTMLElement>(`[data-toolset-id="${INSPECTOR}"]`);
+      if (panel) seen.push(panel.style.getPropertyValue("--palette-x"));
+    });
+    watcher.observe(host, { childList: true, subtree: true, attributes: true });
+    // Outside act, so that React works as it does in a page: a layout effect is part of the commit, a passive one comes later.
+    const environment = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
+    environment.IS_REACT_ACT_ENVIRONMENT = false;
+    try {
+      root.render(<Panels open={["core.main", INSPECTOR]} />);
+      await new Promise(resolve => setTimeout(resolve, 100));
+    } finally {
+      environment.IS_REACT_ACT_ENVIRONMENT = true;
+      watcher.disconnect();
+    }
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen[0]).toBe("194px");
+  });
 });
 
 describe("the panel title bar and its close button", () => {
@@ -543,7 +677,7 @@ describe("the unsaved-work warning", () => {
       activeDocumentTabIdRef: { current: "one" }, fileStateRef: { current: { dirty: false } },
       parkedTab: () => ({ document: doc(""), dirty: false }), savedDocumentsRef: { current: new Map() },
       interactionSessions: { quitUnsavedBaselineDocument: () => undefined }, documentForFlush: () => current,
-      contentUnchanged: (before, after) => before.text === after.text, setToolbarPositions: vi.fn(), ...overrides
+      contentUnchanged: (before, after) => before.text === after.text, openPanelIds: [], setToolbarPositions: vi.fn(), ...overrides
     };
   }
   const Window = ({ value }: { value: WebDemoHost<Doc> }) => { useWebDemoHost(value); return null; };

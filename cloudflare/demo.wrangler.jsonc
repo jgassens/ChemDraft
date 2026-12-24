@@ -7,8 +7,9 @@
 // next site deploy. This Worker has its own folder and its own deploys, and a site deploy cannot touch it.
 //
 // Build the folder first (it is not in Git): node scripts/build-web-demo.mjs
-// Deploy (only after the owner has said yes):
-//   npx wrangler@4 deploy --config cloudflare/demo.wrangler.jsonc
+// Which Wrangler command is safe depends on whether the routes below are in this file. Without them,
+// `wrangler deploy` reaches only the preview address. WITH them, `wrangler deploy` changes the live page, and a
+// preview is `wrangler versions upload`. docs/releasing/web-demo.md has the three jobs, each with its commands.
 {
   "name": "chemdraft-demo",
   // The same date as the website's Worker, so the two behave alike.
@@ -31,19 +32,21 @@
   "workers_dev": true,
   "preview_urls": true
   // NO ACTIVE ROUTE. The routes below go in ONLY after the owner has seen the preview address and said
-  // yes. Add them in the same change that goes live, never before:
+  // yes. Add them in the same change that goes live, never before, and in that change set "workers_dev" to
+  // false, so that there is one public copy of the demo ("preview_urls" stays):
   //
   //   "routes": [
-  //     { "pattern": "chemdraft.ai/demo", "zone_name": "chemdraft.ai" },
-  //     { "pattern": "chemdraft.ai/demo/*", "zone_name": "chemdraft.ai" },
-  //     { "pattern": "www.chemdraft.ai/demo", "zone_name": "chemdraft.ai" },
-  //     { "pattern": "www.chemdraft.ai/demo/*", "zone_name": "chemdraft.ai" }
+  //     { "pattern": "chemdraft.ai/demo*", "zone_name": "chemdraft.ai" },
+  //     { "pattern": "www.chemdraft.ai/demo*", "zone_name": "chemdraft.ai" }
   //   ]
   //
-  // Both patterns per host are needed: "chemdraft.ai/demo/*" does not match "/demo" without the slash.
-  // The website's Worker owns chemdraft.ai and www.chemdraft.ai as custom domains. Cloudflare says a
-  // route takes precedence over a custom domain on the same host, and that the most specific
-  // route pattern wins, so these four send only /demo and /demo/... to this Worker and leave the
-  // rest of the site where it is. (That is from Cloudflare's documentation; no one has run it yet.
-  // It is the first thing to check once the routes are live.)
+  // Cloudflare matches a route against the whole address, the query string included, and a pattern without a
+  // trailing * does not match one: "chemdraft.ai/demo" would miss "chemdraft.ai/demo?fbclid=...", which is what a
+  // link shared on social media looks like, and that visitor would get the website's 404. So each pattern ends in *.
+  // EVERY address that starts with /demo then belongs to this Worker (/demo, /demo/, /demo?x=1, and also /demos
+  // or /demo-news), so the website must not use one.
+  // The website's Worker owns chemdraft.ai and www.chemdraft.ai as custom domains. Cloudflare says a route takes
+  // precedence over a custom domain on the same host, and that the most specific route pattern wins, so these
+  // two send the /demo addresses to this Worker and leave the rest of the site where it is. (That is from
+  // Cloudflare's documentation; no one has run it yet. It is the first thing to check once the routes are live.)
 }

@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
-import { toolbarPositionsInWindow, type ToolbarPositions } from "./mainToolbarFit";
+import { measuredPanelWidths, openedPanelPositionsInWindow, toolbarPositionsInWindow, type ToolbarPositions } from "./mainToolbarFit";
 
 /** Sent on `window` once, when the drawing gets its first object. The demo bar drops its hint. */
 export const WEB_DEMO_FIRST_OBJECT_EVENT = "chemdraft-web-demo-first-object";
@@ -25,6 +25,8 @@ export interface WebDemoHost<D extends Drawing> {
   /** What Save would write now, open text included. Reads only; reports a draft it had to leave out. */
   documentForFlush(onDroppedDraft: () => void): D;
   contentUnchanged(before: D, after: D): boolean;
+  /** The toolsets whose floating toolbar or panel is open, by id. A panel that opens is brought inside the window. */
+  readonly openPanelIds: readonly string[];
   setToolbarPositions(update: (current: ToolbarPositions) => ToolbarPositions): void;
 }
 
@@ -93,11 +95,27 @@ export function useWebDemoHost<D extends Drawing>(host: WebDemoHost<D>): void {
   }, []);
 
   useEffect(() => {
+    // The panels' widths are read from the page as it is at the resize: a panel wider than the drag's margin
+    // (the Inspector is about 830 px) has to come back until all of it is inside.
     const pullIn = () => hostRef.current.setToolbarPositions(current =>
-      toolbarPositionsInWindow(current, window.innerWidth, window.innerHeight));
+      toolbarPositionsInWindow(current, window.innerWidth, window.innerHeight, measuredPanelWidths(document)));
     window.addEventListener("resize", pullIn);
     return () => window.removeEventListener("resize", pullIn);
   }, []);
+
+  // A panel that opens is measured and brought inside before the first paint (a layout effect: the position it is
+  // moved to is in the same frame as the panel), and only that panel: the others stay where a drag left them.
+  const openPanels = host.openPanelIds.join("\n");
+  const shownPanels = useRef(new Set<string>());
+  useLayoutEffect(() => {
+    const now = new Set(hostRef.current.openPanelIds);
+    const opened = new Set([...now].filter(toolsetId => !shownPanels.current.has(toolsetId)));
+    shownPanels.current = now;
+    const widths = measuredPanelWidths(document, opened);
+    if (Object.keys(widths).length === 0) return;
+    hostRef.current.setToolbarPositions(current =>
+      openedPanelPositionsInWindow(current, window.innerWidth, window.innerHeight, widths));
+  }, [openPanels]);
 
   const announced = useRef(false);
   const drawn = hasObjects(host.document);

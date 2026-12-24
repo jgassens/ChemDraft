@@ -4,7 +4,8 @@
  *
  *   node scripts/build-web-demo.mjs [--release] [--allow-dirty]
  *
- * From a clean checkout with modules installed it:
+ * From a clean checkout with modules installed it first removes the folder and the record of the last build,
+ * so that nothing below can fail and leave an old build looking like this one. Then it:
  *   1. refuses a checkout with uncommitted changes (--allow-dirty lets it go on);
  *   2. runs Vite with apps/desktop/vite.demo.config.ts. The label after the version is "preview",
  *      or empty with --release (use it once that version is released);
@@ -21,7 +22,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, 
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { checkSite, parseBuildStamp, toPosix } from "./web-demo/checks.mjs";
 
 export * from "./web-demo/checks.mjs";
@@ -66,6 +67,29 @@ export function readIdentity() {
     stamp: stamp?.stamp,
     stampSuffix: stamp?.suffix
   };
+}
+
+/**
+ * Removes the folder of the last build and its record. main() does this before anything that can fail (the
+ * refusal of a dirty checkout included), so that a build which stops early leaves nothing that looks built.
+ */
+export function removeOldBuild(folder = OUTPUT_FOLDER, record = RECORD_FILE) {
+  rmSync(folder, { recursive: true, force: true });
+  rmSync(record, { force: true });
+}
+
+/**
+ * Whether this file is the script that was started. Real paths on both sides: Node gives import.meta.url the
+ * real path, and process.argv[1] stays as it was typed, so through a linked folder or file the two differ and a
+ * plain comparison never holds (the script then did nothing and exited 0).
+ */
+export function startedAsScript(moduleUrl, scriptPath) {
+  if (!scriptPath) return false;
+  try {
+    return realpathSync.native(fileURLToPath(moduleUrl)) === realpathSync.native(path.resolve(scriptPath));
+  } catch {
+    return false;
+  }
 }
 
 function step(message) {
@@ -145,6 +169,7 @@ export async function main(argv) {
   }
 
   try {
+    removeOldBuild();
     const dirty = git("status", "--porcelain");
     if (dirty && !options.allowDirty) {
       const lines = dirty.split("\n");
@@ -157,8 +182,6 @@ export async function main(argv) {
     const version = JSON.parse(readFileSync(path.join(REPO_ROOT, "apps", "desktop", "package.json"), "utf8")).version;
     const label = labelFor(options.release);
 
-    // No record of an earlier build may outlive a failed one.
-    rmSync(RECORD_FILE, { force: true });
     step(`building ChemDraft ${version} ${label || "(release, no label)"} at ${commit.slice(0, 12)}${dirty ? " (dirty)" : ""}`);
     const viteOutput = runVite(label);
     step("assembling dist/web-demo-site");
@@ -184,6 +207,6 @@ export async function main(argv) {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+if (startedAsScript(import.meta.url, process.argv[1])) {
   process.exitCode = await main(process.argv.slice(2));
 }

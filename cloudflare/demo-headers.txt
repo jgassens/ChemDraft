@@ -47,10 +47,10 @@
 #                         visitor types reaches those functions: the text is the engine's own
 #                         file, served from this site.
 #   style-src             this site's own style files, plus 'unsafe-inline' (style attributes and
-#                         inline <style>). Not tried without it: the app's drawings and controls
-#                         may use both, and the smoke check would show a blocked style. A style
-#                         cannot run code, and img-src, font-src and connect-src stop one from
-#                         loading anything off this site.
+#                         inline <style>). A short run without 'unsafe-inline' (Chrome 159) showed
+#                         nothing blocked, but pictures made from drawings and less-used panels were
+#                         not compared, so it stays. A style cannot run code, and img-src, font-src
+#                         and connect-src stop one from loading anything off this site.
 #   img-src               this site, data: (small images inside the style files and drawings) and
 #                         blob: (the page draws pictures from in-memory data).
 #   font-src              this site, and data: (the handwriting font inside exported drawings).

@@ -10,11 +10,20 @@ import { createHash } from "node:crypto";
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 
-/** Cloudflare refuses a file over 25 MiB, and a folder of more than 20,000 files. */
+/** Cloudflare refuses a file over 25 MiB, and a folder of more than 20,000 files (the free plan's limit). */
 export const MAX_FILE_BYTES = 25 * 1024 * 1024;
 export const MAX_FILE_COUNT = 20_000;
 
 export const CANONICAL_URL = "https://chemdraft.ai/demo/";
+
+/**
+ * The public repository's address, which the page links to (the issue page, the releases). A plain `git clone`
+ * puts a checkout in a folder with the repository's name, so the folder name is in every such link. That is not
+ * a leak: checkLeaks cuts this address out of a text before it looks. build-web-demo.test.ts checks the
+ * page's own link still starts with it.
+ */
+export const PUBLIC_REPOSITORY = "github.com/jgassens/ChemDraft";
+const PUBLIC_REPOSITORY_ADDRESS = new RegExp(`(?<![A-Za-z0-9_.-])${PUBLIC_REPOSITORY.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![A-Za-z0-9_-])`, "gi");
 
 /** The names that turn the in-app automation bridge on, or that name it. None may be in the demo. */
 export const BRIDGE_GLOBAL = "__CHEMDRAFT_AGENT__";
@@ -91,6 +100,56 @@ export function fileListText(entries) {
 
 export const fileListSha256 = entries => sha256(Buffer.from(fileListText(entries), "utf8"));
 
+/** A file Cloudflare would refuse is not read: reporting it is enough, and a huge one would only slow this down. */
+const isUnread = file => file.symlink || file.size > MAX_FILE_BYTES;
+
+/**
+ * Only the file count, the total size and `filesSha256` of a folder: what the build record holds, worked out
+ * the same way checkSite works it out (the browser check compares a folder with its record by this).
+ */
+export function folderFingerprint(root) {
+  const files = listFiles(root);
+  const entries = files.map(file => ({
+    path: file.path, size: file.size, sha256: isUnread(file) ? "unread" : sha256(readFileSync(file.absolute))
+  }));
+  return { fileCount: files.length, totalBytes: files.reduce((sum, file) => sum + file.size, 0), filesSha256: fileListSha256(entries) };
+}
+
+/**
+ * Whether `folder` is the folder the record at `recordFile` describes, and (the label is the one thing the
+ * record knows that the folder does not show) whether it was built for this kind of run: no label with
+ * `release`, "preview" without. { record } when all holds, else { problem }, a message that says what to do.
+ * Names in the message are relative to `repoRoot`.
+ */
+export function checkFolderAgainstRecord({ folder, recordFile, release, repoRoot }) {
+  const named = file => toPosix(path.relative(repoRoot, file));
+  const build = `node scripts/build-web-demo.mjs${release ? " --release" : ""}`;
+  let record;
+  try {
+    record = JSON.parse(readFileSync(recordFile, "utf8"));
+  } catch (error) {
+    const missing = error?.code === "ENOENT";
+    return { problem: `${missing ? "there is no build record" : "the build record cannot be read"} (${named(recordFile)}), so ${named(folder)} cannot be told from an old build. Build it first: ${build}` };
+  }
+  if (typeof record?.filesSha256 !== "string") {
+    return { problem: `the build record (${named(recordFile)}) has no filesSha256. Build it again: ${build}` };
+  }
+  let actual;
+  try {
+    actual = folderFingerprint(folder);
+  } catch (error) {
+    return { problem: `${named(folder)} cannot be read (${error?.code ?? error}). Build it first: ${build}` };
+  }
+  if (actual.filesSha256 !== record.filesSha256) {
+    return { problem: `${named(folder)} is not the build that ${named(recordFile)} describes (its files hash to ${actual.filesSha256.slice(0, 12)}, the record says ${record.filesSha256.slice(0, 12)}): it is an old or changed build. Build it again: ${build}` };
+  }
+  const wanted = release ? "" : "preview";
+  if (record.label !== wanted) {
+    return { problem: `the build record's label is ${JSON.stringify(record.label ?? null)}, but ${release ? "--release wants no label" : 'a run without --release wants "preview"'}. Build it again: ${build}` };
+  }
+  return { record };
+}
+
 // ---------------------------------------------------------------- limits and stray files
 
 export function checkLimits(files) {
@@ -106,7 +165,7 @@ export function checkLimits(files) {
     }
   }
   if (files.length > MAX_FILE_COUNT) {
-    problems.push({ check: "limits", file: "(whole folder)", message: `has ${files.length} files; Cloudflare takes at most ${MAX_FILE_COUNT}` });
+    problems.push({ check: "limits", file: "(whole folder)", message: `has ${files.length} files; Cloudflare's free plan takes at most ${MAX_FILE_COUNT}` });
   }
   return problems;
 }
@@ -189,8 +248,10 @@ export function checkLeaks(textFiles, identity) {
   const matchers = leakMatchers(identity);
   const problems = [];
   for (const file of textFiles) {
+    // An address of the public repository holds the folder name a plain clone has, and is not a leak.
+    const text = file.text.replace(PUBLIC_REPOSITORY_ADDRESS, " ");
     for (const matcher of matchers) {
-      const hit = matcher.regex.exec(file.text);
+      const hit = matcher.regex.exec(text);
       if (hit) {
         problems.push({ check: "leaks", file: file.path, message: `contains ${matcher.label}: "${hit[0].slice(0, 80)}"` });
       }
@@ -336,8 +397,7 @@ export function checkSite(root, identity) {
 
   for (const file of files) {
     totalBytes += file.size;
-    // A file Cloudflare would refuse is not read: reporting it is enough, and a huge one would only slow this down.
-    if (file.symlink || file.size > MAX_FILE_BYTES) {
+    if (isUnread(file)) {
       entries.push({ path: file.path, size: file.size, sha256: "unread" });
       continue;
     }

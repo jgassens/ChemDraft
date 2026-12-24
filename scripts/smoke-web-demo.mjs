@@ -5,26 +5,33 @@
  *   node scripts/smoke-web-demo.mjs [--url <address>] [--browser <path>] [--release] [--screenshots <folder>]
  *
  * Without --url it serves dist/web-demo-site on 127.0.0.1 itself (the same `_headers` rules Cloudflare
- * applies). With --url it checks a running copy, such as a preview address; the address may be the site's
+ * applies), after it has compared that folder with dist/web-demo-site.build.json (build-web-demo.mjs writes
+ * both) and stopped if there is no record, the folder is not the one the record describes, or the record's
+ * label is not the one this run wants (empty with --release, "preview" without). It prints the version and the
+ * commit it is checking. With --url it checks a running copy, such as a preview address; the address may be the site's
  * or the page's (https://host/ or https://host/demo/).
  *
  * It uses a throwaway browser profile, starts the browser headless, and speaks the browser's debugging
  * protocol over Node's own WebSocket: no package. The demo has no automation bridge, so everything is read
  * from the page itself (text, elements, the clipboard, downloads) and driven by real mouse and key events.
  *
- * Exit 0 when every check passed, 1 when any failed or the check could not run. The browser, the server
- * and the profile are removed in every case. Only the process this script started is ever stopped.
+ * Exit 0 when every check passed, 1 when any failed or the check could not run. When it ends, the browser, the
+ * server, the profile and the download folder are removed. After Ctrl-C, a stop signal or its own stop after 15
+ * minutes the browser is still stopped and its profile removed, but the download folder is left in the temporary
+ * folder. Only the process this script started is ever stopped.
  */
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { findBrowser, launchBrowser, openPage } from "./web-demo/cdp.mjs";
+import { checkFolderAgainstRecord } from "./web-demo/checks.mjs";
 import { forbiddenMenuWord } from "./web-demo/menuWords.mjs";
 import { headersFor, parseHeadersFile, serveSite } from "./web-demo/serve.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const siteFolder = path.join(repoRoot, "dist", "web-demo-site");
+const recordFile = path.join(repoRoot, "dist", "web-demo-site.build.json");
 const USAGE = "usage: node scripts/smoke-web-demo.mjs [--url <address>] [--browser <path>] [--release] [--screenshots <folder>]";
 
 const ASPIRIN = "CC(=O)Oc1ccccc1C(=O)O";
@@ -150,6 +157,19 @@ const measurePanel = id => `(() => {
   };
 })()`;
 
+/** The Inspector's frame and its close button, each as [left, top, right, bottom] and whether it is inside the window. */
+const measureInspectorAndClose = `(() => {
+  const frame = document.querySelector('[data-toolset-id="${INSPECTOR}"]');
+  const close = frame?.querySelector('button[aria-label="Close Molecular Inspector"]');
+  if (!frame) return { error: 'no Inspector on the page' };
+  if (!close) return { error: "the Inspector has no close button" };
+  const place = element => {
+    const box = element.getBoundingClientRect();
+    return { box: [box.left, box.top, box.right, box.bottom].map(Math.round), inside: box.width > 0 && box.height > 0 && box.left >= -0.5 && box.top >= -0.5 && box.right <= innerWidth + 0.5 && box.bottom <= innerHeight + 0.5 };
+  };
+  return { window: [innerWidth, innerHeight], frame: place(frame), close: place(close) };
+})()`;
+
 async function loadFresh(page, url, { width, height } = {}) {
   if (width) await page.setViewport(width, height);
   await page.navigate(url);
@@ -259,18 +279,79 @@ async function menuWords(page) {
   return { found, tops };
 }
 
-async function contextMenuWords(page, points) {
+/** The items of every right-click menu now open (the menu bar's are left out), each in the menu it belongs to. */
+const CONTEXT_ITEMS = `(() => [...document.querySelectorAll('[role=menu]')]
+  .filter(menu => !menu.closest('[role=menubar]') && menu.getBoundingClientRect().height > 0 && getComputedStyle(menu).visibility !== 'hidden')
+  .flatMap(menu => [...menu.querySelectorAll('[role^=menuitem]')]
+    .filter(item => item.closest('[role=menu]') === menu)
+    .map(item => ({ text: item.textContent.replace(/^✓/, '').replace(/›$/, '').trim(), submenu: item.getAttribute('aria-haspopup') === 'menu', enabled: !item.disabled })))
+)()`;
+
+/** How many items the submenu of the right-click item named `text` shows now (0 when it is not open). */
+const contextSubmenuItems = text => `(() => {
+  const trigger = [...document.querySelectorAll('[role=menu] [role=menuitem][aria-haspopup=menu]')]
+    .find(item => !item.closest('[role=menubar]') && item.textContent.replace(/›$/, '').trim() === ${JSON.stringify(text)});
+  return trigger?.parentElement.querySelector(':scope > [role=menu]')?.querySelectorAll('[role^=menuitem]').length ?? 0;
+})()`;
+
+/** A point on the blank page sheet, where nothing else (an object, a floating toolbar) is on top. */
+const blankPagePoint = page => page.evaluate(`(() => {
+  const sheet = document.querySelector('.page-stage .page');
+  if (!sheet) return null;
+  const box = sheet.getBoundingClientRect();
+  for (const fy of [0.9, 0.8, 0.7, 0.6]) for (const fx of [0.2, 0.3, 0.8, 0.5]) {
+    const x = Math.round(box.left + box.width * fx), y = Math.round(box.top + box.height * fy);
+    if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) continue;
+    const hit = document.elementFromPoint(x, y);
+    if (hit && hit.closest('.page-stage .page') && !hit.closest('[data-object-id], [data-floating-palette]')) return [x, y];
+  }
+  return null;
+})()`);
+
+/**
+ * Right-clicks each of `targets` ([{ where, point }]). Each must open a menu with items, every enabled submenu
+ * in it (and in those) must open and show items, and no item may hold a word the demo leaves out.
+ */
+async function contextMenuWords(page, targets) {
   const found = [];
-  for (const [x, y] of points) {
+  for (const { where, point } of targets) {
+    if (!point) {
+      found.push(`${where}: there is no point to right-click`);
+      continue;
+    }
+    const [x, y] = point;
     await page.call("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "right", buttons: 2, clickCount: 1 });
     await page.call("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "right", buttons: 0, clickCount: 1 });
-    await page.sleep(400);
-    const texts = await page.evaluate(`[...document.querySelectorAll('[role=menu]')]
-      .filter(menu => !menu.closest('[role=menubar]') && menu.getBoundingClientRect().height > 0 && getComputedStyle(menu).visibility !== 'hidden')
-      .flatMap(menu => [...menu.querySelectorAll('[role^=menuitem]')].map(item => item.textContent.replace(/^✓/, '').trim()))`);
-    for (const text of texts) {
-      const word = forbiddenMenuWord(text);
-      if (word) found.push(`right-click menu: "${text}" has "${word}"`);
+    try {
+      await page.waitFor(`${CONTEXT_ITEMS}.length > 0`, { timeout: 4000, what: "a right-click menu with items" });
+    } catch {
+      found.push(`${where}: the right-click opened no menu with items`);
+      await closeMenus(page);
+      continue;
+    }
+    const opened = new Set();
+    for (let round = 0; round < 12; round++) {
+      const items = await page.evaluate(CONTEXT_ITEMS);
+      for (const item of items) {
+        const word = forbiddenMenuWord(item.text);
+        if (word) found.push(`right-click menu (${where}): "${item.text}" has "${word}"`);
+      }
+      const next = items.find(item => item.submenu && item.enabled && !opened.has(item.text));
+      if (!next) break;
+      opened.add(next.text);
+      const target = await page.centerOf(
+        "[role=menu] [role=menuitem][aria-haspopup=menu]",
+        `element => !element.closest('[role=menubar]') && element.textContent.replace(/›$/, '').trim() === ${JSON.stringify(next.text)}`
+      );
+      if (!target) {
+        found.push(`right-click menu (${where}): "${next.text}" is not on the page to open`);
+        break;
+      }
+      await page.mouse("mouseMoved", ...target);
+      await page.sleep(300);
+      if (await page.evaluate(contextSubmenuItems(next.text)) === 0) {
+        found.push(`right-click menu (${where}): the submenu "${next.text}" opened with no items`);
+      }
     }
     await closeMenus(page);
   }
@@ -330,6 +411,10 @@ async function main() {
       demoUrl.search = "";
       demoUrl.hash = "";
     } else {
+      // An old build in the folder must not pass for the new one: the record says what the folder was built as.
+      const { record, problem } = checkFolderAgainstRecord({ folder: siteFolder, recordFile, release: options.release, repoRoot });
+      if (problem) throw new Error(problem);
+      info(`checking ChemDraft ${record.version} (${record.label || "release, no label"}) at commit ${String(record.commit).slice(0, 12)}`);
       server = await serveSite(siteFolder);
       demoUrl = new URL("/demo/", server.origin);
       info(`serving ${path.relative(repoRoot, siteFolder)} at ${server.origin}`);
@@ -341,7 +426,7 @@ async function main() {
     let expectedLabel;
     if (options.release) expectedLabel = "";
     else {
-      try { expectedLabel = JSON.parse(readFileSync(path.join(repoRoot, "dist", "web-demo-site.build.json"), "utf8")).label; } catch { expectedLabel = undefined; }
+      try { expectedLabel = JSON.parse(readFileSync(recordFile, "utf8")).label; } catch { expectedLabel = undefined; }
     }
 
     await checkWire(origin);
@@ -429,6 +514,35 @@ async function main() {
         await page.sleep(400);
       }
     });
+    await check("at 1024x700 the open Inspector and its close button are inside the window, after the resize and when it is opened there", async () => {
+      await page.setViewport(1024, 700);
+      try {
+        // The Inspector is open from 1440 wide: the resize has to bring it back.
+        await page.sleep(600);
+        const problemWith = (measured, when) => {
+          if (measured.error) return `${when}: ${measured.error}`;
+          for (const part of ["frame", "close"]) {
+            if (!measured[part].inside) return `${when}: the ${part} [left, top, right, bottom] ${measured[part].box.join(",")} is not inside the ${measured.window.join("x")} window`;
+          }
+          return undefined;
+        };
+        const resized = await page.evaluate(measureInspectorAndClose);
+        await shot("inspector-1024x700-resized");
+        const afterResize = problemWith(resized, "after the resize");
+        if (afterResize) return afterResize;
+        // Closed and opened again in the small window: it has to come in at once, without a resize.
+        await clickInspectorClose(page);
+        await chooseMenu(page, "Analyze", "Molecular");
+        await page.waitFor(inspectorOpen, { timeout: 10_000, what: "the Inspector to open again" });
+        await page.sleep(400);
+        const opened = await page.evaluate(measureInspectorAndClose);
+        await shot("inspector-1024x700-opened");
+        return problemWith(opened, "after opening it") ?? true;
+      } finally {
+        await page.setViewport(1440, 900);
+        await page.sleep(400);
+      }
+    });
     await check("the Inspector has a close button that closes it, and Main has none", async () => {
       const main = await page.evaluate("document.querySelectorAll('[data-toolset-id=\"core.main\"] .palette-title button').length");
       if (main) return `the Main toolbar's title bar has ${main} button${main === 1 ? "" : "s"}`;
@@ -438,17 +552,9 @@ async function main() {
 
     await check("Spin 3D starts", async () => {
       await clickControl(page, "Spin 3D");
-      const started = await page.waitFor(`(() => {
-        const button = [...document.querySelectorAll('button')].find(b => (b.getAttribute('aria-label') || b.title || '').startsWith('Spin 3D'));
-        const on = button && (button.getAttribute('aria-pressed') === 'true' || button.getAttribute('aria-checked') === 'true' || /\\b(active|selected|pressed)\\b/.test(button.className));
-        return on ? 'the Spin 3D control is on' : false;
-      })()`, { timeout: 45_000, what: "Spin 3D to switch on" }).catch(async () => {
-        // The control may show no state: a worker for the 3D engine or the conformers is also proof it started.
-        const worker = page.seen.workers.find(source => /engine3d|conformer/i.test(source));
-        if (worker) return `a 3D worker started: ${worker.replace(/^.*\//, "")}`;
-        throw new Error("the Spin 3D control never switched on and no 3D worker started");
-      });
-      info(`Spin 3D: ${started}`);
+      // The overlay is what Spin 3D draws. A worker or a control's look also change at other times, so neither counts.
+      await page.waitFor("!!document.querySelector('[data-spin3d-overlay]')", { timeout: 45_000, what: "the Spin 3D overlay (data-spin3d-overlay) to appear on the page" });
+      info("Spin 3D: the overlay is on the page");
       await page.sleep(1500);
       const status = await statusText(page);
       await shot("spin");
@@ -511,12 +617,14 @@ async function main() {
     });
 
     // ---- menus
-    await check("no open menu holds Preferences, Plugins, Insert Table, Customize, 3D Debugger or Tour, or an item named Settings", async () => {
+    await check("no open menu holds Preferences, Plugins, Insert Table, Customize, 3D Debugger or Tour, or an item named Settings, and each right-click opens a menu with items and submenus", async () => {
       const { found, tops } = await menuWords(page);
       info(`menus: ${tops.join(", ")}`);
-      const [width, height] = await page.evaluate("[innerWidth, innerHeight]");
       const onMolecule = await page.centerOf(".page-stage [data-object-id]");
-      found.push(...await contextMenuWords(page, [[Math.round(width * 0.3), Math.round(height * 0.75)], ...(onMolecule ? [onMolecule] : [])]));
+      found.push(...await contextMenuWords(page, [
+        { where: "on the blank page", point: await blankPagePoint(page) },
+        { where: "on the molecule", point: onMolecule && onMolecule.map(Math.round) }
+      ]));
       return found.length ? found.slice(0, 6).join("; ") : true;
     });
 
