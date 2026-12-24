@@ -1023,6 +1023,7 @@ import "./dialogs/exportPresentation";
 import { DialogCoordinator } from "./dialogs/DialogCoordinator";
 import type { StructureTemplatesSnapshot } from "./dialogs/dialogProtocol";
 import { nativeDialogTransport } from "./dialogs/dialogTransport";
+import { endTransformEntriesBeforeWindowOpens, registerTransformEntryEnder, transformEntriesHideWindows } from "./transformEntryHold";
 import { PageSizeForm, formatPageSizeFieldValue, pageSizeUnitShortLabel, type PageSizeDraft } from "./dialogs/PageSizeForm";
 import "./atomLabelEditorWidth";
 import {
@@ -5397,6 +5398,13 @@ export function MainWindow({
     // An explicit toggle makes this toolset's visibility authoritative (see resolvedToolsetIdsRef),
     // so a later-appearing plugin toolset the user opens is persisted normally from here on.
     resolvedToolsetIdsRef.current.add(toolsetId);
+    // A toolbar window shown while a number box hides the floating windows would be held back with
+    // them, and one closed then is ignored by the native side: the box ends first, and the windows are
+    // back before the toggle runs. A close with nothing hidden, and in-page palettes (no native
+    // windows), leave the box alone, as they always did.
+    if (effectiveNativePalette && (!visibleToolsetIdsRef.current.has(toolsetId) || transformEntriesHideWindows())) {
+      await endTransformEntriesBeforeWindowOpens();
+    }
     const perfWindow = perfHook(() => perfProbe?.expectSignal(visibleToolsetIdsRef.current.has(toolsetId) ? "command-finished" : "window-shown"));
 
     if (effectiveNativePalette) {
@@ -5451,7 +5459,9 @@ export function MainWindow({
     if (active && !visibleToolsetIdsRef.current.has(DEFAULT_TOOLSET_ID)) {
       if (effectiveNativePalette) {
         resolvedToolsetIdsRef.current.add(DEFAULT_TOOLSET_ID);
-        void openToolsetWindow(DEFAULT_TOOLSET_ID, toolsetWindowGeometry(DEFAULT_TOOLSET_ID))
+        // Shown from a menu command: a number box ends first, as for any window the person opens.
+        void Promise.resolve(endTransformEntriesBeforeWindowOpens())
+          .then(() => openToolsetWindow(DEFAULT_TOOLSET_ID, toolsetWindowGeometry(DEFAULT_TOOLSET_ID)))
           .then((nextState) => setVisibleToolsetIds((current) => updateVisibleToolsets(current, DEFAULT_TOOLSET_ID, nextState.open)))
           .catch(() => undefined);
       } else {
@@ -20529,6 +20539,12 @@ export function MainWindow({
     handleRotationInputKeep();
     handleObjectResizeInputKeep();
   };
+  // Opening a floating window (a dialog, Preferences, a plugin panel, a toolbar) first ends an open
+  // rotate or stretch box the way a click on the page does: the typed value is kept as one Undo
+  // step. The suspension that hides windows over a box would otherwise hold the new window back.
+  useEffect(() => registerTransformEntryEnder(() => {
+    if (rotationInputRef.current || objectResizeInputRef.current) keepNumericInputPreviewsRef.current();
+  }), []);
   rollBackPreviewsBeforeCutRef.current = () => {
     // As the tab cleanup: the chooser previews first, then the typed entries, each to its own start document.
     cancelObjectStylePreview();

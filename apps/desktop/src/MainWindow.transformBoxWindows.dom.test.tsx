@@ -1,0 +1,361 @@
+// @vitest-environment jsdom
+// The typed rotate box in the real document window, with floating windows over it. The windows hide
+// while the box is open and come back, exactly once, on every way the entry ends. A window the person
+// opens first ends the entry (the typed value kept, one Undo step) and waits for the windows to be back.
+// Typing, Enter, Escape and Undo are as on main; the existing suites of both boxes pin that.
+//
+// jsdom has no layout and no native side. The page is in browser mode (`isDesktopRuntime` is false, as
+// in the other document-window suites) and only the hold's own native side is faked: `isTauri` and an
+// `invoke` that answers the two commands it uses, with the box drawn at a fixed place.
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { type ChemDraftDocument, type MoleculeObject } from "@chemdraft/chem-core";
+import { createSmilesMolecule } from "@chemdraft/document-workflow-core";
+import { depictSmiles2D } from "@chemdraft/ocl-adapter";
+import type { ShortcutPlatform } from "@chemdraft/shortcut-engine";
+import { createToolsetToggleCommandId } from "@chemdraft/toolset-registry";
+import { MainWindow } from "./MainWindow";
+import { PREFERENCES_COMMAND_ID } from "./commands";
+import { createPhase4Document } from "./documentWorkflow";
+import { MemoryStorage } from "./testSupport/memoryStorage";
+import { DEFAULT_TOOLSET_ID, DOM_COMMAND_EVENT } from "./window-manager";
+
+const native = vi.hoisted(() => ({
+  tauri: false,
+  desktop: false,
+  invoke: vi.fn(),
+  /** What the native side reads: a floating window over the box, or none. */
+  covering: true,
+  restoreMs: 0
+}));
+vi.mock("@tauri-apps/api/core", async original => ({
+  ...await original<typeof import("@tauri-apps/api/core")>(), isTauri: () => native.tauri, invoke: native.invoke
+}));
+vi.mock("./window-manager", async original => ({
+  ...await original<typeof import("./window-manager")>(), isDesktopRuntime: () => native.desktop
+}));
+vi.mock("./rdkitWasmLoader", () => ({ registerRdkitWasmLoader: vi.fn() }));
+vi.mock("./plugins/rdkitAppLoader", () => ({ loadRdkitWithAppLoader: (load: () => Promise<unknown>) => load() }));
+vi.mock("@scena/react-ruler", () => ({ default: () => null }));
+(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const rotationPopover = "[data-rotation-input-popover]";
+
+describe.each(["macos", "windows"] as const)("floating windows over the rotate box (%s)", platform => {
+  let container: HTMLDivElement;
+  let root: Root | undefined;
+  const pointerMethods = ["setPointerCapture", "releasePointerCapture", "hasPointerCapture"] as const;
+  const pointerDescriptors = pointerMethods.map(method => Object.getOwnPropertyDescriptor(Element.prototype, method));
+  const formRect = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "getBoundingClientRect");
+
+  function drawing(): ChemDraftDocument {
+    const doc = createPhase4Document("Numeric entry");
+    const molecule = createSmilesMolecule(doc, { x: 200, y: 200 }, depictSmiles2D("CCO"), "CCO") as MoleculeObject;
+    molecule.id = "rotate-me";
+    doc.pages[0].objects = [molecule];
+    doc.selection.objectIds = [molecule.id];
+    return doc;
+  }
+
+  beforeEach(() => {
+    native.tauri = false;
+    native.desktop = false;
+    native.covering = true;
+    native.restoreMs = 0;
+    native.invoke.mockReset().mockImplementation(async (command: string, args?: { suspended?: boolean; toolsetId?: string }) => {
+      if (command === "document_canvas_occlusion") {
+        return { documentFrame: { x: 0, y: 0, width: 1000, height: 700 }, webviewOffset: [0, 0], screenUnitsPerCssPixel: 1,
+          // A toolbar over the box, which is drawn at client (300, 200) and 120 x 28.
+          coveringRects: native.covering ? [{ x: 280, y: 190, width: 100, height: 50 }] : [], positionsKnown: true };
+      }
+      if (command === "suspend_toolset_windows" && args?.suspended === false && native.restoreMs) {
+        await new Promise(done => setTimeout(done, native.restoreMs));
+      }
+      if (command.endsWith("_toolset_window")) return { toolsetId: args?.toolsetId, open: command.startsWith("open"), focused: false };
+      return null;
+    });
+    // The box has a place on the screen; everything else keeps jsdom's empty layout.
+    HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+      const [left, top, width, height] = this.matches(rotationPopover) ? [300, 200, 120, 28] : [0, 0, 0, 0];
+      return { x: left, y: top, left, top, width, height, right: left + width, bottom: top + height, toJSON: () => ({}) };
+    };
+    vi.stubGlobal("localStorage", new MemoryStorage());
+    vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+    vi.stubGlobal("CSS", { escape: (value: string) => value });
+    for (const method of pointerMethods) {
+      Object.defineProperty(Element.prototype, method, { configurable: true,
+        value: method === "hasPointerCapture" ? () => false : () => {} });
+    }
+    window.history.replaceState(null, "", "/?agentBridge=1");
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+  });
+  afterEach(async () => {
+    if (root) await act(async () => root!.unmount());
+    root = undefined;
+    container.remove();
+    native.tauri = false;
+    if (formRect) Object.defineProperty(HTMLElement.prototype, "getBoundingClientRect", formRect);
+    delete window.__CHEMDRAFT_AGENT__;
+    window.history.replaceState(null, "", "/");
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    pointerMethods.forEach((method, index) => {
+      const descriptor = pointerDescriptors[index];
+      if (descriptor) Object.defineProperty(Element.prototype, method, descriptor);
+      else Reflect.deleteProperty(Element.prototype, method);
+    });
+  });
+
+  async function mount(nativePalette = false) {
+    await act(async () => root!.render(<MainWindow initialDocument={drawing()} initialActiveToolCommandId="tool.select"
+      initialPaletteMode="hidden" initialRulersVisible={false} initialCrosshairsVisible={false}
+      nativePalette={nativePalette} shortcutPlatform={platform as ShortcutPlatform} />));
+    const rect = { x: 0, y: 0, left: 0, top: 0, right: 792, bottom: 612, width: 792, height: 612, toJSON: () => ({}) } as DOMRect;
+    for (const element of container.querySelectorAll<HTMLElement>(".page, .canvas-region")) element.getBoundingClientRect = () => rect;
+  }
+  const bridge = () => window.__CHEMDRAFT_AGENT__!;
+  const molecule = () => bridge().snapshot().document.pages[0].objects.find(object => object.id === "rotate-me") as MoleculeObject;
+  const canUndo = () => container.querySelector("main")?.getAttribute("data-can-undo");
+  const command = (commandId: string) => act(async () => { window.dispatchEvent(new CustomEvent(DOM_COMMAND_EVENT, { detail: { commandId } })); });
+  const settle = (ms = 0) => act(async () => { await new Promise(done => setTimeout(done, ms)); });
+  const field = () => container.querySelector<HTMLInputElement>('[aria-label="Z rotation degrees"]');
+  /** The calls the hold and the window openers make; the page's unrelated native chatter is left out. */
+  const names = () => native.invoke.mock.calls.map(([name, args]) =>
+    name === "suspend_toolset_windows" ? ((args as { suspended: boolean }).suspended ? "hide" : "restore") : name as string)
+    .filter(name => ["hide", "restore", "document_canvas_occlusion", "toggle_preferences_window", "open_toolset_window", "close_toolset_window"].includes(name));
+  const count = (name: string) => names().filter(entry => entry === name).length;
+
+  async function type(value: string) {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field(), value);
+      field()!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }
+  /** Rotate Molecule…, with a native side present and a toolbar over the box. */
+  async function openHiddenBox() {
+    native.tauri = true;
+    await command("layout.rotateMolecule");
+    expect(container.querySelector(rotationPopover)).not.toBeNull();
+    // The reading and the hide are asynchronous, and the first one loads the Tauri module.
+    await act(async () => { await vi.waitFor(() => expect(count("hide")).toBe(1)); });
+    expect(count("restore")).toBe(0);
+  }
+  const submit = () => act(async () => { container.querySelector(rotationPopover)!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+  const escape = () => act(async () => { container.querySelector(rotationPopover)!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+
+  it("the box opens with the keyboard in it and takes typing before any native answer", async () => {
+    await mount();
+    native.tauri = true;
+    native.invoke.mockImplementation(() => new Promise(() => undefined)); // Rust never answers
+    await command("layout.rotateMolecule");
+    await settle(300);
+    expect(document.activeElement).toBe(field());
+    await type("45");
+    expect(field()!.value).toBe("45");
+    await submit(); // Enter is as on main, whatever the native side does
+    expect(container.querySelector(rotationPopover)).toBeNull();
+  });
+
+  it("not covered: no window is touched, from the box opening to its closing", async () => {
+    await mount();
+    native.tauri = true;
+    native.covering = false;
+    await command("layout.rotateMolecule");
+    await settle();
+    await type("30");
+    await submit();
+    await settle();
+    expect(names()).toEqual(["document_canvas_occlusion"]);
+  });
+
+  describe.each([
+    ["Enter", () => submit()],
+    ["Escape", () => escape()],
+    ["a click on the page", async () => { await act(async () => { await bridge().click({ page: { x: 500, y: 450 } }); }); }],
+    ["a new selection", async () => {
+      const first = molecule();
+      await act(async () => { await bridge().click({ atom: { objectId: first.id, atomId: first.atoms[1].id } }); });
+    }],
+    ["another command", () => command("layout.rotate90")],
+    ["a tool change", () => command("tool.bond")],
+    ["a new document tab (switching the document)", () => command("document.new")]
+  ] as [string, () => Promise<void>][])("the windows come back, once, on %s", (_way, leave) => {
+    it("hides when the box opens and restores exactly once when it ends", async () => {
+      await mount();
+      await openHiddenBox();
+      await type("30");
+      await leave();
+      await settle(30);
+      expect(container.querySelector(rotationPopover)).toBeNull();
+      expect(count("hide")).toBe(1);
+      expect(count("restore")).toBe(1);
+      // Nothing else follows: no second hide, no second restore, whatever is done next.
+      await command("edit.selectAll");
+      await settle(30);
+      expect([count("hide"), count("restore")]).toEqual([1, 1]);
+    });
+  });
+
+  it("Undo ends the entry the way it does on main, and the windows come back once", async () => {
+    await mount();
+    await command("layout.rotate90"); // something that was there before the entry
+    const beforeEntry = molecule();
+    await openHiddenBox();
+    await type("30");
+    // With the keyboard in the box, Undo is the field's own typing undo, as on main; a menu choice made
+    // after the keyboard left the box keeps the entry and steps back over it.
+    await act(async () => { (document.activeElement as HTMLElement | null)?.blur(); });
+    await command("edit.undo");
+    await settle(30);
+    expect(container.querySelector(rotationPopover)).toBeNull();
+    expect([count("hide"), count("restore")]).toEqual([1, 1]);
+    expect(molecule()).toEqual(beforeEntry);
+  });
+
+  it("closing the document window restores once (unmounting with the box open)", async () => {
+    await mount();
+    await openHiddenBox();
+    await act(async () => root!.unmount());
+    root = undefined;
+    await settle(30);
+    expect([count("hide"), count("restore")]).toEqual([1, 1]);
+  });
+
+  it("the page going away restores once, and unmounting after it adds nothing", async () => {
+    await mount();
+    await openHiddenBox();
+    window.dispatchEvent(new Event("pagehide"));
+    await settle(30);
+    expect(count("restore")).toBe(1);
+    await submit();
+    await settle(30);
+    expect([count("hide"), count("restore")]).toEqual([1, 1]);
+  });
+
+  it("a menu command that opens no window leaves the box and the hidden windows alone, as on main", async () => {
+    await mount();
+    await openHiddenBox();
+    await type("30");
+    await command("view.toggleRulers");
+    await settle(30);
+    expect(container.querySelector(rotationPopover)).not.toBeNull();
+    expect(field()!.value).toBe("30");
+    expect([count("hide"), count("restore")]).toEqual([1, 0]);
+  });
+
+  describe("a window the person opens while the box is open", () => {
+    it("Preferences: the entry is kept as one Undo step, the windows are back, then the window opens", async () => {
+      await mount();
+      const before = molecule();
+      expect(canUndo()).toBe("false");
+      await openHiddenBox();
+      await type("30");
+      native.desktop = true; // the Preferences command opens a native window
+      native.restoreMs = 25;
+      await command(PREFERENCES_COMMAND_ID);
+      await settle(120);
+      native.desktop = false;
+      // The windows came back before Preferences was asked for, and each exactly once.
+      expect(names().filter(name => name !== "document_canvas_occlusion")).toEqual(["hide", "restore", "toggle_preferences_window"]);
+      // The typed value was kept, as a click on the page keeps it: one Undo step.
+      expect(container.querySelector(rotationPopover)).toBeNull();
+      expect(molecule()).not.toEqual(before);
+      expect(canUndo()).toBe("true");
+      await command("edit.undo");
+      expect(molecule()).toEqual(before);
+      expect(canUndo()).toBe("false");
+    });
+
+    it("Preferences with nothing hidden still ends the entry first", async () => {
+      await mount();
+      const before = molecule();
+      native.tauri = true;
+      native.covering = false;
+      await command("layout.rotateMolecule");
+      await settle();
+      await type("30");
+      native.desktop = true;
+      await command(PREFERENCES_COMMAND_ID);
+      await settle(30);
+      native.desktop = false;
+      expect(names().filter(name => name !== "document_canvas_occlusion")).toEqual(["toggle_preferences_window"]);
+      expect(container.querySelector(rotationPopover)).toBeNull();
+      expect(molecule()).not.toEqual(before);
+      await command("edit.undo");
+      expect(molecule()).toEqual(before);
+    });
+
+    it("a toolbar shown (or closed) from the menu: the entry is kept, the windows are back, then the toolbar toggles", async () => {
+      await mount(true);
+      const before = molecule();
+      await openHiddenBox();
+      await type("30");
+      native.desktop = true;
+      // The window manager checks the runtime itself (not through the mocked export) before it opens a toolbar.
+      vi.stubGlobal("__TAURI_INTERNALS__", {});
+      native.restoreMs = 25;
+      await command(createToolsetToggleCommandId(DEFAULT_TOOLSET_ID));
+      await settle(120);
+      native.desktop = false;
+      Reflect.deleteProperty(globalThis, "__TAURI_INTERNALS__");
+      const calls = names().filter(name => name !== "document_canvas_occlusion");
+      expect(calls.slice(0, 2)).toEqual(["hide", "restore"]);
+      expect(calls[2]).toMatch(/^(open|close)_toolset_window$/);
+      expect(container.querySelector(rotationPopover)).toBeNull();
+      expect(molecule()).not.toEqual(before);
+      await command("edit.undo");
+      expect(molecule()).toEqual(before);
+    });
+
+    // The toolbar is shown first (an open toolbar toggles off the next time); the page then has one.
+    async function showToolbar() {
+      native.desktop = true;
+      vi.stubGlobal("__TAURI_INTERNALS__", {});
+      await command(createToolsetToggleCommandId(DEFAULT_TOOLSET_ID));
+      await settle(30);
+      native.invoke.mockClear();
+    }
+    const hideToolbarRuntime = () => { native.desktop = false; Reflect.deleteProperty(globalThis, "__TAURI_INTERNALS__"); };
+
+    it("closing a toolbar from the menu with nothing hidden leaves the box alone, as on main", async () => {
+      await mount(true);
+      await showToolbar();
+      native.tauri = true;
+      native.covering = false;
+      await command("layout.rotateMolecule");
+      await settle();
+      await type("30");
+      await command(createToolsetToggleCommandId(DEFAULT_TOOLSET_ID));
+      await settle(60);
+      hideToolbarRuntime();
+      expect(names().filter(name => name !== "document_canvas_occlusion")).toEqual(["close_toolset_window"]);
+      expect(container.querySelector(rotationPopover)).not.toBeNull();
+      expect(field()!.value).toBe("30");
+    });
+
+    it("closing a toolbar from the menu while the windows are hidden ends the box first, so the close takes", async () => {
+      await mount(true);
+      await showToolbar();
+      await openHiddenBox();
+      await type("30");
+      native.restoreMs = 25;
+      await command(createToolsetToggleCommandId(DEFAULT_TOOLSET_ID));
+      await settle(120);
+      hideToolbarRuntime();
+      expect(names().filter(name => name !== "document_canvas_occlusion")).toEqual(["hide", "restore", "close_toolset_window"]);
+      expect(container.querySelector(rotationPopover)).toBeNull();
+    });
+
+    it("an in-page toolbar (no native windows) leaves the box alone", async () => {
+      await mount(false);
+      await openHiddenBox();
+      await command(createToolsetToggleCommandId(DEFAULT_TOOLSET_ID));
+      await settle(30);
+      expect(container.querySelector(rotationPopover)).not.toBeNull();
+      expect([count("hide"), count("restore")]).toEqual([1, 0]);
+    });
+  });
+});

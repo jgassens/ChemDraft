@@ -2873,3 +2873,25 @@ Edit > Paste chosen with the mouse work, and Edit > Cut removes it; Window > Min
 Restore and Close Window act on the document window; the title shows the plain version; Ctrl+Y
 redoes; F5 does not reload; click Target bond length and type 30: the digits go into the field;
 closing the window saves the session as before and the relaunch restores it.
+
+## Rotate and stretch boxes under floating windows (macOS, Windows and Linux)
+
+- Select a molecule and drag a floating toolbar (and the Molecular Inspector, if you use it) so it
+  lies over the place the rotate box opens (above the molecule). Right-click the molecule, Rotate
+  molecule: the floating windows hide, the box is visible and the keyboard is in it. Type 45 (and
+  paste 30): the field takes every key. Press Enter: the windows come back in the same places, and
+  one Undo restores the molecule. Repeat with Escape, a click on the page, and a tool change: the
+  windows come back each time. Double-click a corner resize handle for the stretch box and repeat.
+- With nothing over the box, nothing hides. With the box open, drag a toolbar over it: the toolbar
+  stays. Scroll or zoom the box under a toolbar: the windows hide then. A toolbar you closed before
+  stays closed after the windows come back.
+- With a box open and covered, choose Preferences, a dialog (Insert Table), a plugin panel and a
+  toolbar from the menu: the typed value is kept as one Undo step, the windows come back, and the new
+  window opens visible. Opening Preferences with nothing covered ends the box too.
+- Put the molecule against each edge of the drawing area, with rulers on and off, then scroll and
+  zoom: both boxes stay completely inside the visible area, are never under a ruler, and keep the
+  caret where it was. Repeat in the browser build: same placement, no window changes.
+- Windows: no taskbar entry appears or flickers when the windows hide and return. Linux: on X11 the
+  windows return in the same places (the stacking order may differ, a separate known issue); on
+  Wayland the windows always hide while a box is open, because their places cannot be read.
+  macOS: the windows return in front of the document and the box keeps the keyboard throughout.

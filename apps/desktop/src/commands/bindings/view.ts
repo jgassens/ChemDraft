@@ -14,6 +14,7 @@ import { SPIN3D_DEBUGGER_COMMAND_ID, SPIN3D_DEBUGGER_WINDOW_KIND } from "../../c
 import { openBrowserUtilityWindow } from "../../documentWindow/browserGates";
 import { NO_OPEN_WARNINGS_REASON, type OpenWarningsReport } from "../../openWarnings";
 import { nativeWindowOpening, perfHook, perfProbe, perfToggleResolved } from "../../perf/runtime";
+import { endTransformEntriesBeforeWindowOpens } from "../../transformEntryHold";
 import { isDesktopRuntime, PREFERENCES_WINDOW_KIND } from "../../window-manager";
 import type { RegisterCoreCommand } from "./types";
 
@@ -48,6 +49,9 @@ export function registerViewCommands(
         void (async () => {
           // Diagnostics have their own transport; the app command keeps its original contract.
           const open = perfHook(() => nativeWindowOpening("preferences", action.id));
+          // A number box open in the page ends first, and the floating windows it hid are back: the
+          // Preferences window opened under that suspension would be held back and stay invisible.
+          await endTransformEntriesBeforeWindowOpens();
           const { invoke } = await import("@tauri-apps/api/core");
           if (keyboard) {
             await invoke("toggle_preferences_window", { keyboard: true });

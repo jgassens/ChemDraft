@@ -1,4 +1,5 @@
 import { isEditableTarget } from "../../editableTarget";
+import { useTransformEntryBox } from "./transformEntryBox";
 import {
   type CSSProperties, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent,
   useLayoutEffect, useRef
@@ -179,6 +180,9 @@ export function RotationInputPopover({
   onChange(input: RotationInputState): void;
 }) {
   const formRef = useRef<HTMLFormElement>(null);
+  // The box is drawn in the page: kept inside the visible drawing area, and a floating window over
+  // it hides until the entry ends. Neither touches the typing below.
+  useTransformEntryBox(formRef, input.startDocument, "above");
   // Each opening (a new start document) takes focus into its first field with the angle selected,
   // so typing replaces it. A native context menu closing, or the rotate handle's own press, can
   // move focus back to the canvas or the handle just after the entry mounts; reclaim it then, but
@@ -318,6 +322,9 @@ export function ObjectResizeInputPopover({
   onCancel(input: ObjectResizeInputState): void;
   onChange(input: ObjectResizeInputState): void;
 }) {
+  const formRef = useRef<HTMLFormElement>(null);
+  // As for the rotation box: placed inside the visible drawing area, and floating windows over it hide.
+  useTransformEntryBox(formRef, input.startDocument, "below");
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     event.stopPropagation();
@@ -341,6 +348,7 @@ export function ObjectResizeInputPopover({
 
   return (
     <form
+      ref={formRef}
       aria-label={`${input.targetLabel} stretch entry`}
       className="object-scale-input-popover"
       data-scale-input-popover="true"

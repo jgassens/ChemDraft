@@ -6,6 +6,8 @@ export interface CanvasOcclusion {
   webviewOffset: [number, number];
   screenUnitsPerCssPixel: number;
   coveringRects: ViewportRect[];
+  /** False when the rectangles cannot be trusted (native Wayland gives no window positions). */
+  positionsKnown?: boolean;
 }
 
 /** Sample at insertion time, so moving/resizing retained dialogs is reflected on every insert. */
@@ -13,6 +15,17 @@ export async function readCanvasOcclusion(): Promise<CanvasOcclusion | undefined
   if (!isDesktopRuntime()) return undefined;
   const { invoke } = await import("@tauri-apps/api/core");
   return invoke<CanvasOcclusion>("document_canvas_occlusion");
+}
+
+/**
+ * Every visible floating window the utility suspension would hide (toolbars, flyouts, the tooltip,
+ * dialogs, panels), for the rotate and stretch boxes. Inserts keep `readCanvasOcclusion`, which
+ * leaves the toolbars out because an insert may go under one. The caller checks that a native side
+ * exists; this rejects when the native side fails.
+ */
+export async function readFloatingWindowCoverage(): Promise<CanvasOcclusion> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<CanvasOcclusion>("document_canvas_occlusion", { includeToolbars: true });
 }
 
 export function pageOcclusionRects(geometry: CanvasOcclusion | undefined,

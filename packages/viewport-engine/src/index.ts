@@ -112,6 +112,32 @@ export interface ViewportRect extends Point {
   height: number;
 }
 
+/** Convert a native desktop frame into the webview's client space (CSS pixels from its top-left
+ * corner, the space `getBoundingClientRect` reports). The same units and rules as
+ * `nativeScreenRectToPage`, without the page's zoom, pan and scroll: a box drawn in the page is
+ * compared with a native window here. Undefined for a frame that is empty or not finite. */
+export function nativeScreenRectToClient(rect: ViewportRect, options: {
+  documentOrigin: Point;
+  webviewOffset: Point;
+  screenUnitsPerCssPixel: number;
+}): ViewportRect | undefined {
+  const { documentOrigin, webviewOffset, screenUnitsPerCssPixel } = options;
+  if (![rect.x, rect.y, rect.width, rect.height, documentOrigin.x, documentOrigin.y,
+    webviewOffset.x, webviewOffset.y, screenUnitsPerCssPixel].every(Number.isFinite) ||
+    rect.width <= 0 || rect.height <= 0 || screenUnitsPerCssPixel <= 0) return undefined;
+  return {
+    x: (rect.x - documentOrigin.x - webviewOffset.x) / screenUnitsPerCssPixel,
+    y: (rect.y - documentOrigin.y - webviewOffset.y) / screenUnitsPerCssPixel,
+    width: rect.width / screenUnitsPerCssPixel,
+    height: rect.height / screenUnitsPerCssPixel
+  };
+}
+
+/** Whether two rectangles share any area. Edges that only touch do not overlap. */
+export function viewportRectsOverlap(a: ViewportRect, b: ViewportRect): boolean {
+  return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+}
+
 /** Convert a native desktop frame into page space. All native coordinates must use ONE
  * desktop unit (physical pixels on Windows, desktop points on macOS). Never divide each
  * Windows window's global position by its own DPI. The document scale converts the delta

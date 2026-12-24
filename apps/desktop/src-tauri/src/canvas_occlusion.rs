@@ -1,4 +1,5 @@
-//! Read-only geometry for placing inserts around ChemDraft's document-owned dialogs and panels.
+//! Read-only geometry for placing inserts around ChemDraft's document-owned dialogs and panels, and
+//! for telling whether a floating window of any kind lies over a box that is drawn in the page.
 
 use serde::Serialize;
 use tauri::Manager;
@@ -18,6 +19,11 @@ pub(crate) struct CanvasOcclusion {
     webview_offset: (f64, f64),
     screen_units_per_css_pixel: f64,
     covering_rects: Vec<Rect>,
+    /// False when `covering_rects` cannot be trusted for an overlap test (native Wayland gives no
+    /// window positions; a running suspension has hidden the windows; a shown window could not be
+    /// read). A caller that must not miss a covering window treats the page as covered then.
+    /// Inserts ignore it.
+    positions_known: bool,
 }
 
 fn authorize(label: &str) -> Result<(), String> {
@@ -33,6 +39,40 @@ fn covers_canvas(label: &str, visible: bool, minimized: bool) -> bool {
         && !minimized
         && (super::dialog_windows::is_dialog_label(label)
             || super::is_plugin_panel_window_label(label))
+}
+
+/// A window the utility suspension would hide: what covers a box drawn in the page. Inserts do not
+/// use it, because an insert may go under a toolbar (`covers_canvas`).
+fn hidden_by_suspension(label: &str, visible: bool, minimized: bool) -> bool {
+    visible && !minimized && super::is_suspended_utility_label(label)
+}
+
+/// `include_toolbars` is the box's question (every window the suspension hides); without it the
+/// reading is the insert's (dialogs and panels only), exactly as before.
+fn reported(label: &str, visible: bool, minimized: bool, include_toolbars: bool) -> bool {
+    if include_toolbars {
+        hidden_by_suspension(label, visible, minimized)
+    } else {
+        covers_canvas(label, visible, minimized)
+    }
+}
+
+/// Not asking for toolbars is the default, so every caller that existed before reads as before.
+fn wants_toolbars(include_toolbars: Option<bool>) -> bool {
+    include_toolbars.unwrap_or(false)
+}
+
+/// Whether the rectangles can be trusted for an overlap test. A native Wayland compositor does not
+/// tell a client where its windows are, and a failed probe counts as Wayland. While a suspension
+/// runs, the floating windows are hidden and a hidden window's frame is not measured, so a reading
+/// would find nothing under the box. A window that is shown but whose frame could not be read may
+/// be the one that covers it.
+fn positions_known(
+    native_wayland: Result<bool, String>,
+    suspended: bool,
+    unreadable_window: bool,
+) -> bool {
+    !native_wayland.unwrap_or(true) && !suspended && !unreadable_window
 }
 
 // Tao's macOS physical coordinates are desktop points multiplied by EACH window's backing
@@ -51,8 +91,10 @@ fn screen_unit_scale(macos: bool, backing_scale: f64) -> f64 {
 pub(crate) fn document_canvas_occlusion(
     window: tauri::WebviewWindow,
     app: tauri::AppHandle,
+    include_toolbars: Option<bool>,
 ) -> Result<CanvasOcclusion, String> {
     authorize(window.label())?;
+    let include_toolbars = wants_toolbars(include_toolbars);
     let read_error =
         |error: tauri::Error| format!("Could not read canvas window geometry: {error}");
     let scale = window.scale_factor().map_err(read_error)?;
@@ -61,20 +103,25 @@ pub(crate) fn document_canvas_occlusion(
     let inner = window.inner_position().map_err(read_error)?;
     let size = window.outer_size().map_err(read_error)?;
     let mut covering_rects = Vec::new();
+    let mut unreadable_window = false;
     for candidate in app.webview_windows().into_values() {
-        if !covers_canvas(
+        if !reported(
             candidate.label(),
             candidate.is_visible().unwrap_or(false),
             candidate.is_minimized().unwrap_or(true),
+            include_toolbars,
         ) {
             continue;
         }
-        // A utility can close between enumeration and sampling; it no longer covers the page.
+        // A utility can close between enumeration and sampling; an insert treats it as no longer
+        // covering the page. A box in the page cannot tell that from a window it cannot read, so
+        // `positions_known` says so and the box counts as covered.
         let (Ok(position), Ok(size), Ok(scale)) = (
             candidate.outer_position(),
             candidate.outer_size(),
             candidate.scale_factor(),
         ) else {
+            unreadable_window = true;
             continue;
         };
         let unit = screen_unit_scale(cfg!(target_os = "macos"), scale);
@@ -85,6 +132,13 @@ pub(crate) fn document_canvas_occlusion(
             height: f64::from(size.height) / unit,
         });
     }
+    // The suspension lock is taken and dropped inside `utility_windows_suspended`, never held across
+    // a window call.
+    let known = positions_known(
+        super::utility_window::uses_native_wayland(&app),
+        super::utility_windows_suspended(),
+        unreadable_window,
+    );
     Ok(CanvasOcclusion {
         document_frame: Rect {
             x: f64::from(outer.x) / unit,
@@ -98,6 +152,7 @@ pub(crate) fn document_canvas_occlusion(
         ),
         screen_units_per_css_pixel: scale / unit,
         covering_rects,
+        positions_known: known,
     })
 }
 
@@ -126,6 +181,66 @@ mod tests {
         ] {
             assert!(!covers_canvas(label, true, false));
         }
+    }
+
+    #[test]
+    fn a_box_in_the_page_is_covered_by_every_window_the_suspension_hides() {
+        // The box's reading counts toolbars, flyouts, the tooltip, dialogs and plugin panels.
+        for label in [
+            "toolset-core-main",
+            "toolset-core-rings",
+            "toolset-popover-core-main",
+            "toolset-tooltip",
+            "preferences",
+            "dialog-main-structureTemplates-0",
+            "plugin-panel-proposals",
+        ] {
+            assert!(reported(label, true, false, true), "{label}");
+            // Hidden or minimized windows cover nothing, whichever question is asked.
+            assert!(!reported(label, false, false, true), "{label}");
+            assert!(!reported(label, true, true, true), "{label}");
+        }
+        // The document window and a forged dialog label are not floating windows.
+        for label in ["main", "dialog-main-forged-0"] {
+            assert!(!reported(label, true, false, true), "{label}");
+        }
+    }
+
+    #[test]
+    fn inserts_still_ignore_toolbars() {
+        // Asking for nothing in particular is the insert's reading.
+        assert!(!wants_toolbars(None));
+        assert!(!wants_toolbars(Some(false)));
+        assert!(wants_toolbars(Some(true)));
+        for label in [
+            "toolset-core-main",
+            "toolset-popover-core-main",
+            "toolset-tooltip",
+        ] {
+            assert!(
+                !reported(label, true, false, wants_toolbars(None)),
+                "{label}"
+            );
+            assert!(reported(label, true, false, true), "{label}");
+        }
+        for label in ["dialog-main-structureTemplates-0", "plugin-panel-proposals"] {
+            assert!(
+                reported(label, true, false, wants_toolbars(None)),
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
+    fn positions_are_unknown_on_wayland_under_a_suspension_or_with_an_unreadable_window() {
+        assert!(positions_known(Ok(false), false, false));
+        assert!(!positions_known(Ok(true), false, false));
+        assert!(!positions_known(Ok(false), true, false));
+        assert!(!positions_known(Ok(true), true, false));
+        // A failed Wayland probe counts as Wayland.
+        assert!(!positions_known(Err("probe failed".into()), false, false));
+        // So does a shown window whose frame could not be read.
+        assert!(!positions_known(Ok(false), false, true));
     }
 
     #[test]
