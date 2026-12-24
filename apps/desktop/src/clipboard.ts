@@ -17,6 +17,20 @@ export interface ClipboardWriteResult {
   written: string[];
   failed: { type: string; reason: string }[];
   warnings: string[];
+  /**
+   * Set only by a write made with `onlyIfStillThisCopy` that found something other than this copy on the
+   * clipboard (or could not tell): nothing was written, nothing failed, and `ok` is false.
+   */
+  skipped?: boolean;
+}
+
+export interface ClipboardWriteOptions {
+  /**
+   * Desktop only. Replace the clipboard only while it still holds the private ChemDraft selection item of
+   * these items, byte for byte (a late full write of a copy whose first write put the same selection there).
+   * Any doubt leaves the clipboard as it is and answers `skipped`. Absent: an ordinary write.
+   */
+  onlyIfStillThisCopy?: boolean;
 }
 
 export async function readClipboardPayload(): Promise<ClipboardReadPayload> {
@@ -57,7 +71,9 @@ export async function writeClipboardTextItems(items: readonly ClipboardWriteText
  * Native writes enforce required/optional items and validate before clearing the clipboard.
  * Browsers can write fewer formats; on every platform ok means all required items were written.
  */
-export async function writeClipboardItems(items: readonly ClipboardWriteItem[]): Promise<ClipboardWriteResult> {
+export async function writeClipboardItems(
+  items: readonly ClipboardWriteItem[], options: ClipboardWriteOptions = {}
+): Promise<ClipboardWriteResult> {
   const itemIndexes = new Map<string, number>();
   const normalizedItems: ClipboardWriteItem[] = [];
   for (const item of items) {
@@ -85,7 +101,9 @@ export async function writeClipboardItems(items: readonly ClipboardWriteItem[]):
       return await invoke<ClipboardWriteResult>("write_clipboard_items", {
         items: normalizedItems.map((item) => "text" in item
           ? item
-          : { type: item.type, bytesBase64: clipboardBytesBase64(item.bytes), required: item.required })
+          : { type: item.type, bytesBase64: clipboardBytesBase64(item.bytes), required: item.required }),
+        // Sent only when asked for, so every other write is exactly what it always was.
+        ...(options.onlyIfStillThisCopy === true ? { onlyIfStillThisCopy: true } : {})
       });
     } catch (error) {
       // A refused native request must not clear the clipboard through a browser retry.

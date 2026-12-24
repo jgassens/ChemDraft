@@ -145,6 +145,54 @@ describe("writeClipboardItems native transaction", () => {
     });
   });
 
+  it("sends the flag of a write that may only replace the same copy, and returns what the native side marked skipped", async () => {
+    const skipped = { ok: false, written: [], failed: [], warnings: [], skipped: true };
+    native.invoke.mockResolvedValue(skipped);
+    const items = [
+      { type: "application/x-chemdraft-selection+json", text: "{}" },
+      { type: "image/png", bytes: Uint8Array.from([0, 1, 255]) }
+    ];
+    expect(await writeClipboardItems(items, { onlyIfStillThisCopy: true })).toEqual(skipped);
+    expect(native.invoke).toHaveBeenCalledExactlyOnceWith("write_clipboard_items", {
+      items: [
+        { type: "application/x-chemdraft-selection+json", text: "{}", required: true },
+        { type: "image/png", bytesBase64: "AAH/", required: true }
+      ],
+      onlyIfStillThisCopy: true
+    });
+    // A write that went ahead says nothing of `skipped`.
+    native.invoke.mockResolvedValue({ ok: true, written: ["image/png"], failed: [], warnings: [] });
+    const written = await writeClipboardItems(items, { onlyIfStillThisCopy: true });
+    expect(written.ok).toBe(true);
+    expect(written.skipped).toBeUndefined();
+  });
+
+  it.each([undefined, {}, { onlyIfStillThisCopy: false }])("sends exactly what it always sent when the flag is %j", async options => {
+    native.invoke.mockResolvedValue({ ok: true, written: ["text/plain"], failed: [], warnings: [] });
+    await writeClipboardItems([{ type: "text/plain", text: "SMILES" }], options);
+    expect(native.invoke).toHaveBeenCalledExactlyOnceWith("write_clipboard_items", {
+      items: [{ type: "text/plain", text: "SMILES", required: true }]
+    });
+    expect(Object.keys(native.invoke.mock.calls[0][1])).toEqual(["items"]);
+  });
+
+  it("never sends the flag from the helpers that are plain writes", async () => {
+    native.invoke.mockResolvedValue({ ok: true, written: ["text/plain"], failed: [], warnings: [] });
+    await writeClipboardText("SMILES");
+    await writeClipboardImage(Uint8Array.from([137, 80]));
+    for (const [, request] of native.invoke.mock.calls) expect(request).not.toHaveProperty("onlyIfStillThisCopy");
+  });
+
+  it("returns a refused conditional write as a failure, never as skipped, and does not retry in the browser", async () => {
+    const writeText = vi.fn();
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    native.invoke.mockRejectedValue(new Error("Could not clear the clipboard."));
+    expect(await writeClipboardItems([{ type: "text/plain", text: "x" }], { onlyIfStillThisCopy: true })).toEqual({
+      ok: false, written: [], failed: [{ type: "text/plain", reason: "Could not clear the clipboard." }], warnings: []
+    });
+    expect(writeText).not.toHaveBeenCalled();
+  });
+
   it("reports a required write failure without retrying through the browser", async () => {
     const writeText = vi.fn();
     vi.stubGlobal("navigator", { clipboard: { writeText } });

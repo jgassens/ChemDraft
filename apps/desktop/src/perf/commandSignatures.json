@@ -772,7 +772,7 @@
     "name": "write_clipboard_items",
     "async": true,
     "generics": "",
-    "parameters": "app: tauri::AppHandle, items: Vec<ClipboardWriteItem>,",
+    "parameters": "app: tauri::AppHandle, items: Vec<ClipboardWriteItem>, only_if_still_this_copy: Option<bool>,",
     "returnType": "Result<ClipboardWriteResult, String>"
   },
   {
@@ -780,7 +780,7 @@
     "name": "write_clipboard_items",
     "async": false,
     "generics": "",
-    "parameters": "app: tauri::AppHandle, items: Vec<ClipboardWriteItem>,",
+    "parameters": "app: tauri::AppHandle, items: Vec<ClipboardWriteItem>, only_if_still_this_copy: Option<bool>,",
     "returnType": "Result<ClipboardWriteResult, String>"
   },
   {

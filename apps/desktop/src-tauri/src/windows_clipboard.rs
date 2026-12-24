@@ -434,8 +434,8 @@ pub(crate) fn png_to_dibv5(png: &[u8]) -> Result<Vec<u8>, String> {
 pub(crate) mod native {
     use super::*;
     use crate::clipboard_formats::{
-        build_cf_html, clipboard_utf8, parse_cf_html, ClipboardWriteData, ClipboardWriteResult,
-        ValidatedClipboardItem,
+        build_cf_html, clipboard_utf8, parse_cf_html, private_item_bytes, same_copy,
+        ClipboardWriteData, ClipboardWriteResult, ValidatedClipboardItem, SELECTION_TYPE,
     };
     use crate::clipboard_images::{
         dib_image_item, png_image_item, svg_image_item, ClipboardImageItem,
@@ -898,6 +898,53 @@ pub(crate) mod native {
         owner: HWND,
         items: &[ValidatedClipboardItem],
     ) -> Result<ClipboardWriteResult, String> {
+        write_items_with(owner, items, false)
+    }
+
+    /// `write_items`, but only while the clipboard still holds this copy's private item. The
+    /// comparison is made in the same open as the clear and the write, so nothing can be copied in
+    /// between; otherwise the clipboard is left alone and the result is `skipped`.
+    pub(crate) fn write_items_if_same_copy(
+        owner: HWND,
+        items: &[ValidatedClipboardItem],
+    ) -> Result<ClipboardWriteResult, String> {
+        write_items_with(owner, items, true)
+    }
+
+    /// Whether the open clipboard holds the private selection item of `items`. Reads the bytes in
+    /// place under the handle's lock, up to the whole allocation (the terminator and padding the
+    /// rule allows for). Any doubt is no.
+    fn holds_private_item(items: &[ValidatedClipboardItem]) -> bool {
+        let format = registered(SELECTION_TYPE);
+        // SAFETY: the caller holds the clipboard open on this thread. The slice is read only while
+        // the handle is locked and no further than its GlobalSize.
+        unsafe {
+            if format == 0 || IsClipboardFormatAvailable(format) == 0 {
+                return false;
+            }
+            let handle = GetClipboardData(format);
+            if handle.is_null() {
+                return false;
+            }
+            let size = GlobalSize(handle as HGLOBAL);
+            let pointer = GlobalLock(handle as HGLOBAL) as *const u8;
+            if pointer.is_null() {
+                return false;
+            }
+            let same = same_copy(
+                private_item_bytes(items),
+                Some(std::slice::from_raw_parts(pointer, size)),
+            );
+            GlobalUnlock(handle as HGLOBAL);
+            same
+        }
+    }
+
+    fn write_items_with(
+        owner: HWND,
+        items: &[ValidatedClipboardItem],
+        only_if_same_copy: bool,
+    ) -> Result<ClipboardWriteResult, String> {
         let prepared = items
             .iter()
             .map(prepare_write)
@@ -906,6 +953,10 @@ pub(crate) mod native {
             return Err("Could not find the document window for the clipboard write.".to_string());
         }
         let _clipboard = OpenedClipboard::open(owner)?;
+        // The very last thing before the clear, in the same open.
+        if only_if_same_copy && !holds_private_item(items) {
+            return Ok(ClipboardWriteResult::skipped());
+        }
         // SAFETY: the clipboard is open with an owner window.
         if unsafe { EmptyClipboard() } == 0 {
             return Err("Could not clear the clipboard.".to_string());
@@ -952,6 +1003,11 @@ pub(crate) mod native {
                     ))
                 },
             );
+            // A late full write stops at a required failure. The private item goes first, so what
+            // is left is this copy's private item, or a cleared clipboard, never a picture without it.
+            if only_if_same_copy && !written && item.required {
+                break;
+            }
         }
         Ok(result)
     }
@@ -1088,6 +1144,23 @@ pub(crate) mod native {
             }
         }
 
+        #[test]
+        fn a_same_copy_write_prepares_everything_before_it_looks_at_the_clipboard() {
+            let items =
+                validate_clipboard_items(vec![crate::clipboard_formats::ClipboardWriteItem {
+                    r#type: "text/html".to_string(),
+                    text: Some("<b>table</b>".to_string()),
+                    bytes_base64: None,
+                    required: false,
+                }])
+                .expect("shared HTML validation accepts markerless UTF-8");
+            // Preparation fails first, with no owner and no clipboard opened or compared.
+            assert_eq!(
+                write_items_if_same_copy(std::ptr::null_mut(), &items).unwrap_err(),
+                "HTML clipboard item has no <!--StartFragment--> marker"
+            );
+        }
+
         // This stomps the user's clipboard. Run alone in an interactive Windows session with:
         // cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml native_windows_multiformat_round_trip -- --ignored --test-threads=1
         #[test]
@@ -1158,7 +1231,7 @@ pub(crate) mod native {
                     .unwrap();
                 assert_eq!(bytes.get(..png.len()), Some(png.as_slice()));
             }
-            let _clipboard = OpenedClipboard::open(owner.0).expect("open for binary readback");
+            let clipboard = OpenedClipboard::open(owner.0).expect("open for binary readback");
             let bytes = image_format_bytes(
                 registered(PNG_FORMAT),
                 PNG_FORMAT,
@@ -1168,6 +1241,55 @@ pub(crate) mod native {
             .expect("registered PNG reads back");
             // GlobalSize may include allocation padding after the original binary payload.
             assert_eq!(bytes.get(..png.len()), Some(png.as_slice()));
+            drop(clipboard);
+
+            // The late full write of a picture copy: it replaces this very copy (the private item
+            // reads back with its terminator and padding), and nothing else.
+            let result = write_items_if_same_copy(owner.0, &items).expect("same copy is replaced");
+            assert!(result.ok && !result.skipped, "{:?}", result.failed);
+            assert_eq!(result.written.len(), 5);
+            let other = validate_clipboard_items(vec![
+                crate::clipboard_formats::ClipboardWriteItem {
+                    r#type: fixture::PRIVATE_TYPE.to_string(),
+                    text: Some(r#"{"kind":"chemdraft-selection","label":"another copy"}"#.into()),
+                    bytes_base64: None,
+                    required: true,
+                },
+                crate::clipboard_formats::ClipboardWriteItem {
+                    r#type: "text/plain".to_string(),
+                    text: Some("another copy".to_string()),
+                    bytes_base64: None,
+                    required: false,
+                },
+            ])
+            .expect("valid request");
+            let skipped =
+                write_items_if_same_copy(owner.0, &other).expect("another copy is not written");
+            assert!(skipped.skipped && !skipped.ok);
+            assert!(skipped.written.is_empty() && skipped.failed.is_empty());
+            // No private item in the new set: nothing to compare, nothing written.
+            let plain =
+                validate_clipboard_items(vec![crate::clipboard_formats::ClipboardWriteItem {
+                    r#type: "text/plain".to_string(),
+                    text: Some("plain".to_string()),
+                    bytes_base64: None,
+                    required: true,
+                }])
+                .expect("valid request");
+            assert!(write_items_if_same_copy(owner.0, &plain).unwrap().skipped);
+            let payload = read_payload().expect("read native clipboard");
+            let text = |kind: &str| {
+                payload
+                    .text_items
+                    .iter()
+                    .find(|item| item.r#type == kind)
+                    .map(|item| item.text.as_str())
+            };
+            assert_eq!(text(fixture::PRIVATE_TYPE), Some(fixture::JSON));
+            assert_eq!(text("text/plain"), Some(fixture::TEXT));
+            // A clipboard without the private item is not this copy either.
+            write_items(owner.0, &plain).expect("replace the copy");
+            assert!(write_items_if_same_copy(owner.0, &items).unwrap().skipped);
         }
     }
 }

@@ -21,7 +21,7 @@
 use std::time::{Duration, Instant};
 
 /// ChemDraft's own clipboard type: its presence means the editable structure is on offer.
-pub(crate) const CHEMDRAFT_SELECTION_TYPE: &str = "application/x-chemdraft-selection+json";
+pub(crate) const CHEMDRAFT_SELECTION_TYPE: &str = super::SELECTION_TYPE;
 
 /// X11 bookkeeping targets; never content, so they never make an offer "not only pictures".
 pub(crate) const BOOKKEEPING_TARGETS: [&str; 6] = [
