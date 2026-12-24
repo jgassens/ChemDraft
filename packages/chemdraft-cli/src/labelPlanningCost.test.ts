@@ -178,18 +178,29 @@ describe("label planning cost with charge signs kept clear, and render cost with
     const fresh: MoleculeObject = { ...molecule, bonds: molecule.bonds.map((bond) => ({ ...bond })) };
     const freshResolution = nativeBondOrderResolution(fresh.atoms, fresh.bonds);
     const firstPlan = countWork(() => { planMoleculeAtomLabels(fresh, freshResolution); }, true);
-    const work = Object.fromEntries(Object.entries(workloads).map(([name, { work: run }]) => {
+    // Let Vitest process task updates between counted work and whole comparisons.
+    const yieldToEventLoop = () => new Promise<void>(resolve => setImmediate(resolve));
+    const counted: [string, { off: PlanningWork; on: PlanningWork }][] = [];
+    for (const [name, { work: run }] of Object.entries(workloads)) {
+      await yieldToEventLoop();
       const off = countWork(run, false);
+      await yieldToEventLoop();
       const on = countWork(run, true);
+      await yieldToEventLoop();
       expect(countWork(run, true), `${name}: the same work again`).toEqual(on);
-      return [name, { off, on }];
-    })) as Record<keyof typeof workloads, { off: PlanningWork; on: PlanningWork }>;
+      counted.push([name, { off, on }]);
+    }
+    const work = Object.fromEntries(counted) as Record<keyof typeof workloads, { off: PlanningWork; on: PlanningWork }>;
 
     // Other test files running alongside can starve one batch or a run of them, so each workload is compared
     // `runs` times and judged on the median ratio: one starved run can neither fail it nor pass it.
     const results: Record<string, { off: number; on: number; ratio: number }[]> = {};
     for (const [name, { toggle, batch, work: run }] of Object.entries(workloads)) {
-      results[name] = Array.from({ length: runs }, (_, index) => compare(toggle, run, batch, index === 0 ? 20 : 2));
+      results[name] = [];
+      for (let index = 0; index < runs; index++) {
+        await yieldToEventLoop();
+        results[name].push(compare(toggle, run, batch, index === 0 ? 20 : 2));
+      }
     }
     const medians = Object.fromEntries(Object.entries(results).map(([name, list]) =>
       [name, { off: median(list.map(({ off }) => off)), on: median(list.map(({ on }) => on)), ratio: median(list.map(({ ratio }) => ratio)) }]));
