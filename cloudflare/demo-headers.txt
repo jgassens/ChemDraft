@@ -1,7 +1,8 @@
 # Security headers for the browser demo at https://chemdraft.ai/demo/
 #
 # scripts/build-web-demo.mjs copies this file to dist/web-demo-site/_headers.
-# It is for the demo Worker (cloudflare/demo.wrangler.jsonc) only. It never applies to the website.
+# It is for the two demo Workers only (cloudflare/demo.wrangler.jsonc and cloudflare/demo-preview.wrangler.jsonc),
+# which must serve exactly the same files, so there is one file and not two. It never applies to the website.
 #
 # Cloudflare's rules for this file (developers.cloudflare.com/workers/static-assets/headers/):
 #   - At most 100 rules, and a line of at most 2,000 characters.
@@ -17,6 +18,7 @@
 #   /demo/           the page. Rules: "/demo/" and "/demo/*".
 #   /demo/assets/*   files with a content hash in the name. Rules: "/demo/*" and "/demo/assets/*".
 #   anything else    the icon. Rule: "/demo/*".
+#   the preview host the last rule, X-Robots-Tag, besides the rules above.
 # tests: scripts/build-web-demo.test.ts parses this file and checks all of the above.
 
 # The page. It must always be asked about again, so a new release shows up at once.
@@ -84,3 +86,22 @@
 /demo/assets/*
   ! Cache-Control
   Cache-Control: public, max-age=31536000, immutable
+
+# The preview Worker only (cloudflare/demo-preview.wrangler.jsonc): ask search engines to stay away from it.
+# This rule names a whole address, so it applies on that host and on no other. The live page on chemdraft.ai
+# never matches it, and gets no X-Robots-Tag. It sets this one header, which no other rule sets or removes, so
+# the order of the rules cannot change what it does. :account stands for the account's workers.dev name.
+#
+# From Cloudflare's documentation of this file (read 2026-12-23), which shows this form for workers.dev addresses
+# (https://:version.:subdomain.workers.dev/*):
+#   - An address pattern must begin with https and have no port. The request's own protocol and port are ignored.
+#   - A placeholder (:name) matches every character but the delimiter, which in a host is the period, so :account
+#     is one label. A splat (*) matches everything, and a pattern may have at most one.
+#   - Matching rules run in alphabetical (UTF-8 byte) order of their pattern, and a request that matches several
+#     gets the headers of all of them. "/" sorts before "h", so every rule above runs before this one.
+# Not in the documentation, so assumed until a preview has answered (scripts/smoke-web-demo.mjs --url checks the
+# page, a hashed file and a missing file on a workers.dev host): that this applies to the 404 for a missing file
+# (the page does not say whether _headers rules reach a 404 that has no file behind it), and to the 307 from /demo.
+# preview_urls is false in the preview Worker, so no other host, such as a per-upload address, exists to be matched.
+https://chemdraft-demo-preview.:account.workers.dev/*
+  X-Robots-Tag: noindex

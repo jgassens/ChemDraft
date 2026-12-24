@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { request } from "node:http";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -122,15 +123,25 @@ describe("leaks of the checkout, the machine and the session", () => {
       + ' <a href="https://github.com/jgassens/ChemDraft/releases/latest">Download</a>';
     it("is not a leak when the page links to the repository", () => {
       expect(scan(links, cloned)).toEqual([]);
-      expect(scan(`x="https://${PUBLIC_REPOSITORY}.git"`, cloned)).toEqual([]);
+      expect(scan(`x="${PUBLIC_REPOSITORY}.git"`, cloned)).toEqual([]);
     });
     it("is still a leak as a folder of this computer, even beside such a link", () => {
       expect(scan(`${links} at "/Users/someone/ChemDraft/apps/desktop"`, cloned).length).toBeGreaterThan(0);
       expect(scan('x="ChemDraft [agentctl/foo]"', cloned).length).toBeGreaterThan(0);
       expect(scan('x="https://example.com/jgassens/ChemDraft/issues"', cloned).length).toBeGreaterThan(0);
     });
+    it("is a leak when the same words are a folder of this computer (a checkout kept under that name), with or without a link beside it", () => {
+      const kept = { ...cloned, root: "/src/github.com/jgassens/ChemDraft", realRoot: "/src/github.com/jgassens/ChemDraft" };
+      const inFolder = 'at "/src/github.com/jgassens/ChemDraft/apps/desktop/src/x.ts"';
+      expect(scan(inFolder, kept).map(problem => problem.message).join()).toMatch(/checkout's folder path/);
+      expect(scan(`${links} ${inFolder}`, kept).length).toBeGreaterThan(0);
+      expect(scan(inFolder, cloned).length).toBeGreaterThan(0);
+      // Only the https:// address is the page's link. The same words without it are looked at like any other text.
+      expect(scan('x="github.com/jgassens/ChemDraft/issues"', cloned).length).toBeGreaterThan(0);
+    });
     it("names the address the demo's own issue link uses, so the two cannot drift apart", () => {
-      expect(readFileSync(path.join(REPO_ROOT, "apps", "desktop", "src", "webDemo", "text.ts"), "utf8")).toContain(`https://${PUBLIC_REPOSITORY}/issues/new`);
+      expect(PUBLIC_REPOSITORY).toBe("https://github.com/jgassens/ChemDraft");
+      expect(readFileSync(path.join(REPO_ROOT, "apps", "desktop", "src", "webDemo", "text.ts"), "utf8")).toContain(`${PUBLIC_REPOSITORY}/issues/new`);
     });
   });
 
@@ -556,6 +567,11 @@ describe("cloudflare/demo-headers.txt", () => {
   const parsed = parseHeadersFile(text);
   const paths = ["/demo/", "/demo/assets/index-abc123.js", "/demo/assets/engine-abc.wasm", "/demo/assets/worker-9f.js", "/demo/chemdraft-icon.png", "/demo/anything/else.json"];
   const securityHeaders = ["Content-Security-Policy", "X-Content-Type-Options", "X-Frame-Options", "Referrer-Policy", "Cross-Origin-Opener-Policy", "Permissions-Policy"];
+  /** The one rule that names a host: the preview Worker's. `:account` is the account's workers.dev name. */
+  const previewPattern = "https://chemdraft-demo-preview.:account.workers.dev/*";
+  const previewHost = "chemdraft-demo-preview.example-account.workers.dev";
+  const liveHosts = ["chemdraft.ai", "www.chemdraft.ai", "127.0.0.1", "localhost"];
+  const robots = (host: string | undefined, pathname: string) => headersFor(parsed.rules, pathname, { host }).headers.get("x-robots-tag")?.value;
 
   it("is one Cloudflare can take: at most 100 rules, no line over 2,000 characters, a space after every !", () => {
     expect(parsed.errors).toEqual([]);
@@ -564,11 +580,13 @@ describe("cloudflare/demo-headers.txt", () => {
     expect(parseHeadersFile("/demo/*\n  !Cache-Control\n").errors.join()).toMatch(/space after the !/);
     expect(parseHeadersFile(`/demo/*\n  X: ${"a".repeat(2000)}\n`).errors.join()).toMatch(/2000/);
   });
-  it("sets each header in one rule only, for every kind of path under /demo/", () => {
-    for (const pathname of paths) {
-      const matching = parsed.rules.filter(rule => headersFor([rule], pathname).rules.length === 1);
-      const names = matching.flatMap(rule => rule.entries.filter(entry => !entry.detach).map(entry => entry.name.toLowerCase()));
-      expect(new Set(names).size, `${pathname} gets a header from two rules: ${names.join(", ")}`).toBe(names.length);
+  it("sets each header in one rule only, for every kind of path under /demo/, on the live hosts and on the preview's", () => {
+    for (const host of [undefined, previewHost, ...liveHosts]) {
+      for (const pathname of paths) {
+        const matching = parsed.rules.filter(rule => headersFor([rule], pathname, { host }).rules.length === 1);
+        const names = matching.flatMap(rule => rule.entries.filter(entry => !entry.detach).map(entry => entry.name.toLowerCase()));
+        expect(new Set(names).size, `${host} ${pathname} gets a header from two rules: ${names.join(", ")}`).toBe(names.length);
+      }
     }
   });
   it("gives every path under /demo/ exactly one policy and the other security headers", () => {
@@ -584,11 +602,58 @@ describe("cloudflare/demo-headers.txt", () => {
   it("matches the page's folder address with the /demo/* rule too (a splat may be empty): the one assumption about Cloudflare's matching", () => {
     expect(headersFor(parsed.rules, "/demo/").rules).toEqual(["/demo/", "/demo/*"]);
   });
-  it("applies to /demo/ only", () => {
+  it("applies to /demo/ only, apart from the preview's one rule (which has no path of its own)", () => {
     for (const pathname of ["/", "/index.html", "/assets/app.js", "/demo", "/demonstration/", "/other/demo/", "/blog/demo/index.html"]) {
       expect(headersFor(parsed.rules, pathname).rules, pathname).toEqual([]);
+      for (const host of liveHosts) expect(headersFor(parsed.rules, pathname, { host }).rules, `${host}${pathname}`).toEqual([]);
     }
-    expect(parsed.rules.every(rule => rule.pattern.startsWith("/demo"))).toBe(true);
+    expect(parsed.rules.filter(rule => !rule.pattern.startsWith("/demo")).map(rule => rule.pattern)).toEqual([previewPattern]);
+  });
+  describe("the preview's rule: a whole address, and one header", () => {
+    it("is the last rule, an address that begins with https, with no port and one splat, and sets X-Robots-Tag: noindex and nothing else", () => {
+      expect(parsed.rules.at(-1)).toEqual({ pattern: previewPattern, entries: [{ detach: false, name: "X-Robots-Tag", value: "noindex" }] });
+      expect(previewPattern.split("*")).toHaveLength(2);
+      expect(parsed.errors).toEqual([]);
+      for (const rule of parsed.rules.slice(0, -1)) {
+        expect(rule.entries.map(entry => entry.name.toLowerCase()), rule.pattern).not.toContain("x-robots-tag");
+      }
+    });
+    it("gives every answer of the preview host noindex, whatever the path, and no answer of any other host", () => {
+      for (const host of [previewHost, "chemdraft-demo-preview.other.workers.dev", "CHEMDRAFT-DEMO-PREVIEW.Example-Account.workers.dev"]) {
+        for (const pathname of [...paths, "/", "/demo", "/demo/no-such-file.js", "/anything"]) expect(robots(host, pathname), `${host}${pathname}`).toBe("noindex");
+      }
+      for (const host of [
+        ...liveHosts, undefined,
+        "chemdraft-demo.example-account.workers.dev", // the live Worker's own workers.dev name, which has "workers_dev": false
+        "abc123-chemdraft-demo-preview.example-account.workers.dev", // an address per upload, which "preview_urls": false never makes
+        "chemdraft-demo-preview.a.b.workers.dev", // a placeholder is one label of the host, not several
+        "chemdraft-demo-preview..workers.dev",
+        "chemdraft-demo-preview.example-account.workers.dev.evil.example",
+        "evil.example"
+      ]) {
+        for (const pathname of [...paths, "/", "/demo", "/anything"]) expect(robots(host, pathname), `${host}${pathname}`).toBeUndefined();
+      }
+    });
+    it("sorts after every path rule (\"/\" before \"h\"), so the rules above it run first and it joins nothing", () => {
+      const { rules, headers } = headersFor(parsed.rules, "/demo/", { host: previewHost });
+      expect(rules).toEqual(["/demo/", "/demo/*", previewPattern]);
+      expect(headers.get("x-robots-tag")).toEqual({ name: "X-Robots-Tag", value: "noindex" });
+      // The same page on the preview and on the live host differs by that one header.
+      const live = headersFor(parsed.rules, "/demo/", { host: "chemdraft.ai" }).headers;
+      expect([...headers.keys()].filter(key => !live.has(key))).toEqual(["x-robots-tag"]);
+      for (const [key, { value }] of live) expect(headers.get(key)?.value, key).toBe(value);
+    });
+    it("says in a comment what is known of Cloudflare's matching and what is only assumed", () => {
+      expect(text).toMatch(/UTF-8 byte\) order/);
+      expect(text).toMatch(/placeholder \(:name\) matches every character but the delimiter/);
+      expect(text).toMatch(/Not in the documentation, so assumed[\s\S]*404/);
+    });
+    it("is read by the parser as Cloudflare words it: an address must begin with https and take no port", () => {
+      expect(parseHeadersFile(`${previewPattern}\n  X-Robots-Tag: noindex\n`).errors).toEqual([]);
+      expect(parseHeadersFile("http://a.workers.dev/*\n  X: y\n").errors.join()).toMatch(/must begin with https/);
+      expect(parseHeadersFile("https://a.workers.dev:8080/*\n  X: y\n").errors.join()).toMatch(/has a port/);
+      expect(parseHeadersFile("a.workers.dev/*\n  X: y\n").errors.join()).toMatch(/not a path/);
+    });
   });
   it("has a policy that allows no other site, no inline script, and no more than the plan names", () => {
     const policy = headersFor(parsed.rules, "/demo/").headers.get("content-security-policy")!.value;
@@ -638,8 +703,10 @@ describe("cloudflare/demo-headers.txt", () => {
   });
 });
 
-describe("cloudflare/demo.wrangler.jsonc", () => {
-  const raw = readFileSync(path.join(REPO_ROOT, "cloudflare", "demo.wrangler.jsonc"), "utf8");
+describe("the two demo Workers: cloudflare/demo-preview.wrangler.jsonc and cloudflare/demo.wrangler.jsonc", () => {
+  const readRaw = (name: string) => readFileSync(path.join(REPO_ROOT, "cloudflare", name), "utf8");
+  const previewRaw = readRaw("demo-preview.wrangler.jsonc");
+  const liveRaw = readRaw("demo.wrangler.jsonc");
 
   /** JSON with the comments cut out, respecting strings. */
   function stripComments(source: string): string {
@@ -667,60 +734,114 @@ describe("cloudflare/demo.wrangler.jsonc", () => {
     }
     return out;
   }
-  const config = JSON.parse(stripComments(raw));
-  const site = JSON.parse(stripComments(readFileSync(path.join(REPO_ROOT, "cloudflare", "wrangler.jsonc"), "utf8")));
+  const preview = JSON.parse(stripComments(previewRaw));
+  const live = JSON.parse(stripComments(liveRaw));
+  const site = JSON.parse(stripComments(readRaw("wrangler.jsonc")));
 
-  it("parses, and is a second Worker apart from the website's", () => {
-    expect(config.name).toBe("chemdraft-demo");
-    expect(config.name).not.toBe(site.name);
+  it("are two Workers, each apart from the website's", () => {
+    expect(preview.name).toBe("chemdraft-demo-preview");
+    expect(live.name).toBe("chemdraft-demo");
+    expect(new Set([preview.name, live.name, site.name]).size).toBe(3);
   });
-  it("uses the website's compatibility date", () => {
-    expect(config.compatibility_date).toBe(site.compatibility_date);
-  });
-  it("serves the folder that scripts/build-web-demo.mjs writes", () => {
-    expect(path.resolve(path.join(REPO_ROOT, "cloudflare"), config.assets.directory)).toBe(OUTPUT_FOLDER);
-    expect(path.relative(REPO_ROOT, OUTPUT_FOLDER).split(path.sep)).toEqual(["dist", "web-demo-site"]);
-  });
-  it("sends /demo to /demo/ and answers 404 for a missing file", () => {
-    expect(config.assets.html_handling).toBe("auto-trailing-slash");
-    expect(config.assets.not_found_handling).toBe("none");
-  });
-  it("is on workers.dev with preview addresses, and has NO active route", () => {
-    expect(config.workers_dev).toBe(true);
-    expect(config.preview_urls).toBe(true);
-    expect(config).not.toHaveProperty("routes");
-    expect(config).not.toHaveProperty("route");
-    expect(JSON.stringify(config)).not.toMatch(/chemdraft\.ai/);
-  });
-  /** The routes in the comment, as [pattern, zone]. */
-  const commentedRoutes = [...raw.matchAll(/^\s*\/\/\s+\{ "pattern": "([^"]+)", "zone_name": "([^"]+)" \}/gm)].map((match): [string, string] => [match[1]!, match[2]!]);
-  /** Cloudflare's rule: the pattern is matched against the whole address, the query string included, and * is any run of characters. */
-  const matches = (pattern: string, address: string) =>
-    new RegExp(`^${pattern.split("*").map(part => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`).test(address);
 
-  it("keeps two routes in a comment, one per host, each ending in *, and says nobody deploys without the owner", () => {
-    expect(commentedRoutes).toEqual([["chemdraft.ai/demo*", "chemdraft.ai"], ["www.chemdraft.ai/demo*", "chemdraft.ai"]]);
-    expect(raw).toMatch(/NOBODY DEPLOYS THIS WITHOUT THE OWNER'S OK/);
-    expect(raw).toMatch(/ONLY after the owner has seen the preview/);
+  describe("the preview: one workers.dev address, and no route in any commit", () => {
+    it("is on workers.dev with no address per upload", () => {
+      expect(preview.workers_dev).toBe(true);
+      expect(preview.preview_urls).toBe(false);
+    });
+    it("has no route of any kind, so deploying it can never reach chemdraft.ai", () => {
+      // Only these keys: a "routes", "route", "env" (which can carry its own routes) or "triggers" would be a new one.
+      expect(Object.keys(preview).sort()).toEqual(["assets", "compatibility_date", "name", "preview_urls", "workers_dev"]);
+      expect(JSON.stringify(preview)).not.toMatch(/chemdraft\.ai|custom_domain|zone_name|"pattern"/);
+    });
+    it("says so, and points at the live file for the reasons", () => {
+      expect(previewRaw).toMatch(/THIS FILE HAS NO ROUTE, IN ANY COMMIT\. Deploying it can never reach chemdraft\.ai/);
+      expect(previewRaw).toMatch(/Not locked: anyone who has the address can open it/);
+      expect(previewRaw).toMatch(/cloudflare\/demo\.wrangler\.jsonc/);
+      // The reasons are written once, in the live file.
+      expect(previewRaw).not.toMatch(/trailing \*|next\s+site deploy|precedence over a custom domain/);
+    });
   });
-  it("has routes that match an address with a query string, as a link shared on social media has", () => {
-    for (const [pattern] of commentedRoutes) {
-      const host = pattern.split("/")[0]!;
-      for (const rest of ["/demo", "/demo/", "/demo?fbclid=abc123", "/demo/?fbclid=abc123", "/demo/assets/index-abc.js"]) {
-        expect(matches(pattern, host + rest), `${pattern} against ${host}${rest}`).toBe(true);
+
+  describe("the live Worker: the two routes, active in the file, and no workers.dev address", () => {
+    const routes = [{ pattern: "chemdraft.ai/demo*", zone_name: "chemdraft.ai" }, { pattern: "www.chemdraft.ai/demo*", zone_name: "chemdraft.ai" }];
+    it("has exactly the two routes, one per host, each ending in *", () => {
+      expect(live.routes).toEqual(routes);
+      expect(live).not.toHaveProperty("route");
+      expect(Object.keys(live).sort()).toEqual(["assets", "compatibility_date", "name", "preview_urls", "routes", "workers_dev"]);
+    });
+    it("is not on workers.dev and has no address per upload, so the one public copy is chemdraft.ai", () => {
+      expect(live.workers_dev).toBe(false);
+      expect(live.preview_urls).toBe(false);
+    });
+    it("starts with a line in capitals: deploying it changes the public page and needs the owner's yes for that very build", () => {
+      expect(liveRaw.split("\n")[0]).toBe("// DEPLOYING THIS CHANGES THE PUBLIC PAGE AT CHEMDRAFT.AI/DEMO/ AND NEEDS THE OWNER'S YES FOR THAT VERY BUILD.");
+    });
+    /** Cloudflare's rule: the pattern is matched against the whole address, the query string included, and * is any run of characters. */
+    const matches = (pattern: string, address: string) =>
+      new RegExp(`^${pattern.split("*").map(part => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`).test(address);
+    it("has routes that match an address with a query string, as a link shared on social media has", () => {
+      for (const { pattern } of live.routes) {
+        const host = pattern.split("/")[0]!;
+        for (const rest of ["/demo", "/demo/", "/demo?fbclid=abc123", "/demo/?fbclid=abc123", "/demo/assets/index-abc.js"]) {
+          expect(matches(pattern, host + rest), `${pattern} against ${host}${rest}`).toBe(true);
+        }
+        for (const rest of ["/", "/index.html", "/privacy/", "/other/demo/"]) {
+          expect(matches(pattern, host + rest), `${pattern} against ${host}${rest}`).toBe(false);
+        }
       }
-      for (const rest of ["/", "/index.html", "/privacy/", "/other/demo/"]) {
-        expect(matches(pattern, host + rest), `${pattern} against ${host}${rest}`).toBe(false);
-      }
-    }
-    // What the routes were before: the bare address did not match once a query string followed it.
-    expect(matches("chemdraft.ai/demo", "chemdraft.ai/demo?fbclid=abc123")).toBe(false);
+      // What the routes would be without the *: the bare address does not match once a query string follows it.
+      expect(matches("chemdraft.ai/demo", "chemdraft.ai/demo?fbclid=abc123")).toBe(false);
+    });
+    it("keeps the reasons, once: why a Worker of its own, why each pattern ends in *, and what /demo then reserves", () => {
+      expect(liveRaw).toMatch(/Why a second Worker/);
+      expect(liveRaw).toMatch(/pattern without a\s+\/\/ trailing \* does not match one/);
+      expect(liveRaw).toMatch(/EVERY address that starts with \/demo then belongs to this Worker/);
+      expect(liveRaw).toMatch(/the website must not use one/);
+      expect(liveRaw.match(/EVERY address that starts with/g)).toHaveLength(1);
+    });
   });
-  it("says that every address starting with /demo then belongs to this Worker, and that workers_dev goes off with the routes", () => {
-    expect(raw).toMatch(/EVERY address that starts with \/demo then belongs to this Worker/);
-    expect(raw).toMatch(/the website must not use one/);
-    expect(raw).toMatch(/set "workers_dev" to\s+(?:\/\/\s+)?false/);
-    expect(raw).toMatch(/"preview_urls" stays/);
+
+  describe("the two agree, so the build the owner sees on the preview is the build that goes live", () => {
+    it("serve the folder that scripts/build-web-demo.mjs writes", () => {
+      for (const config of [preview, live]) expect(path.resolve(path.join(REPO_ROOT, "cloudflare"), config.assets.directory)).toBe(OUTPUT_FOLDER);
+      expect(path.relative(REPO_ROOT, OUTPUT_FOLDER).split(path.sep)).toEqual(["dist", "web-demo-site"]);
+    });
+    it("have the same asset settings: /demo goes to /demo/, and a missing file answers 404", () => {
+      expect(preview.assets).toEqual(live.assets);
+      expect(live.assets.html_handling).toBe("auto-trailing-slash");
+      expect(live.assets.not_found_handling).toBe("none");
+    });
+    it("have the website's compatibility date", () => {
+      expect(preview.compatibility_date).toBe(live.compatibility_date);
+      expect(live.compatibility_date).toBe(site.compatibility_date);
+    });
+  });
+});
+
+describe("docs/releasing/web-demo.md: the Wrangler commands", () => {
+  const guide = readFileSync(path.join(REPO_ROOT, "docs", "releasing", "web-demo.md"), "utf8");
+  /** Every `npx wrangler@4 ...` in the guide, but the login, which names no Worker. */
+  const commands = guide.split("\n").flatMap(line => (line.match(/npx wrangler@4 [^`]*/g) ?? []).map(command => command.trim())).filter(command => !/ login$/.test(command));
+
+  it("puts a --config on every command, and one of the two files", () => {
+    expect(commands.length).toBeGreaterThan(0);
+    for (const command of commands) expect(command, command).toMatch(/--config cloudflare\/demo(?:-preview)?\.wrangler\.jsonc$/);
+  });
+  it("deploys the preview with the preview file and goes live with the live file, and never deletes the live Worker", () => {
+    expect(commands).toContain("npx wrangler@4 deploy --config cloudflare/demo-preview.wrangler.jsonc");
+    expect(commands).toContain("npx wrangler@4 deploy --config cloudflare/demo.wrangler.jsonc");
+    expect(commands).toContain("npx wrangler@4 delete --config cloudflare/demo-preview.wrangler.jsonc");
+    expect(commands.filter(command => /wrangler@4 delete/.test(command))).toEqual(["npx wrangler@4 delete --config cloudflare/demo-preview.wrangler.jsonc"]);
+    expect(commands.filter(command => /wrangler@4 rollback/.test(command)).every(command => /rollback <[^>]+> --config cloudflare\/demo\.wrangler\.jsonc$/.test(command))).toBe(true);
+  });
+  it("has no command that is safe or not depending on the commit: no `versions upload`, no look-up of which job this is", () => {
+    expect(guide).not.toMatch(/versions upload|git grep|out of (?:the|a) comment|routes are (?:still )?in a comment|has both the released app and the routes/i);
+  });
+  it("says plainly that the preview is not locked, and that no public page links to it or writes its address", () => {
+    const plain = guide.replaceAll("`", "").replace(/\s+/g, " ");
+    expect(plain).toMatch(/anyone who has the address can open it/i);
+    expect(plain).toMatch(/not linked from chemdraft\.ai, the README, a pull request or anywhere else public, and its address is written in none of them/i);
   });
 });
 
@@ -760,6 +881,43 @@ describe("the local server for the browser check", () => {
       expect((await fetch(`${server.origin}${missing}`, { redirect: "manual" })).status, missing).toBe(404);
     }
   });
+
+  it("applies the preview's address rule (X-Robots-Tag: noindex) only to a request for that host", async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), "web-demo-serve-"));
+    folders.push(root);
+    mkdirSync(path.join(root, "demo", "assets"), { recursive: true });
+    writeFileSync(path.join(root, "demo", "index.html"), GOOD_PAGE);
+    writeFileSync(path.join(root, "demo", "assets", "app-abc.js"), "1");
+    writeFileSync(path.join(root, "_headers"), readFileSync(path.join(REPO_ROOT, "cloudflare", "demo-headers.txt")));
+    const server = await serveSite(root);
+    servers.push(server);
+    const port = Number(new URL(server.origin).port);
+
+    /** A request to this server that says it is for `host` (what a browser sends; fetch would not let a test set it). */
+    const asking = (host: string, pathname: string) => new Promise<{ robots: string | undefined; policy: string | undefined }>((resolve, reject) => {
+      const sent = request({ host: "127.0.0.1", port, path: pathname, headers: { Host: host } }, response => {
+        response.resume();
+        response.on("end", () => resolve({ robots: response.headers["x-robots-tag"] as string | undefined, policy: response.headers["content-security-policy"] as string | undefined }));
+      });
+      sent.on("error", reject);
+      sent.end();
+    });
+
+    for (const pathname of ["/demo/", "/demo/assets/app-abc.js"]) {
+      for (const host of ["chemdraft-demo-preview.example-account.workers.dev", "chemdraft-demo-preview.example-account.workers.dev:443"]) {
+        const answer = await asking(host, pathname);
+        expect(answer.robots, `${host}${pathname}`).toBe("noindex");
+        expect(answer.policy, `${host}${pathname} keeps the policy`).toContain("default-src 'none'");
+      }
+      for (const host of ["chemdraft.ai", "www.chemdraft.ai", `127.0.0.1:${port}`, "chemdraft-demo.example-account.workers.dev"]) {
+        const answer = await asking(host, pathname);
+        expect(answer.robots, `${host}${pathname}`).toBeUndefined();
+        expect(answer.policy, `${host}${pathname} has the policy`).toContain("default-src 'none'");
+      }
+    }
+    // And a plain fetch, which says 127.0.0.1: what the browser check gets when it serves the folder itself.
+    expect((await fetch(`${server.origin}/demo/`)).headers.get("x-robots-tag")).toBeNull();
+  });
 });
 
 describe("finding a browser", () => {
@@ -779,5 +937,23 @@ describe("the scripts' own wiring", () => {
     for (const name of ["build-web-demo.mjs", "smoke-web-demo.mjs"]) {
       expect(readFileSync(path.join(here, name), "utf8")).toMatch(/^#!\/usr\/bin\/env node/);
     }
+  });
+  it("makes the browser check require Cut in the molecule's right-click menu, which the blank page's menu does not have", () => {
+    const model = readFileSync(path.join(REPO_ROOT, "apps", "desktop", "src", "canvasContextMenuModel.ts"), "utf8");
+    const pageMenu = /export const pageCanvasMenu[^;]*;/.exec(model)?.[0] ?? "";
+    expect(pageMenu).toContain('"Paste"');
+    expect(pageMenu).not.toContain('"Cut"');
+    expect(model).toContain('command("clipboard.cut", "Cut")');
+    const smoke = readFileSync(path.join(here, "smoke-web-demo.mjs"), "utf8");
+    expect(smoke).toMatch(/where: "on the molecule"[^\n]*requires: "Cut"/);
+    expect(smoke).not.toMatch(/where: "on the blank page"[^\n]*requires/);
+  });
+  it("makes the browser check ask for noindex on a workers.dev host and for its absence on any other", () => {
+    const smoke = readFileSync(path.join(here, "smoke-web-demo.mjs"), "utf8");
+    expect(smoke).toContain("const onPreview = /\\.workers\\.dev$/i.test(host);");
+    expect(smoke).toContain("onPreview && !/(?:^|,)");
+    expect(smoke).toContain("!onPreview && tag !== null");
+    // Nothing compares the address it was given with the canonical one, so https://www.chemdraft.ai/demo/ is checked as it is.
+    expect(smoke).not.toContain("CANONICAL_URL");
   });
 });

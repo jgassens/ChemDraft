@@ -7,6 +7,9 @@
  * read the file the same way. The rules are Cloudflare's (developers.cloudflare.com/workers/static-assets/headers/):
  * at most 100 rules and 2,000 characters a line; rules run in alphabetical order of their pattern; a header
  * set by two rules is joined with a comma; "! Name" removes a header set earlier (or Cloudflare's own default).
+ * A pattern that starts with https:// names a host as well as a path, and applies only to requests for that host
+ * (the Host header here). The server sends no `_headers` header on its 404: Cloudflare's documentation does not say
+ * whether it does on its own, and `smoke-web-demo.mjs --url` is what finds out on a real preview.
  */
 import { createServer } from "node:http";
 import { readFileSync, statSync } from "node:fs";
@@ -32,7 +35,10 @@ export function parseHeadersFile(text) {
     if (line.trim() === "" || line.trimStart().startsWith("#")) return;
     if (!/^\s/.test(line)) {
       const pattern = line.trim();
-      if (!pattern.startsWith("/") && !/^https?:\/\//.test(pattern)) errors.push(`${where}: "${pattern}" is not a path (it must start with /)`);
+      if (/^https?:\/\//i.test(pattern)) {
+        if (!isAddressPattern(pattern)) errors.push(`${where}: "${pattern}" must begin with https (Cloudflare: an address pattern must)`);
+        else if (/^https:\/\/[^/]*:\d/i.test(pattern)) errors.push(`${where}: "${pattern}" has a port (Cloudflare: a port in a pattern is not supported)`);
+      } else if (!pattern.startsWith("/")) errors.push(`${where}: "${pattern}" is not a path (it must start with /) or an address (https://...)`);
       current = rules.find(rule => rule.pattern === pattern);
       if (!current) {
         current = { pattern, entries: [] };
@@ -61,25 +67,50 @@ export function parseHeadersFile(text) {
   return { rules, errors };
 }
 
-/** A pattern as a regular expression over a path. `*` is a splat (it may be empty), `:name` a placeholder up to the next slash. */
+/** A pattern that starts with https:// names a host and a path. Any other pattern is a path, and applies on every host. */
+export const isAddressPattern = pattern => /^https:\/\//i.test(pattern);
+
+const SPLAT_OR_PLACEHOLDER = /(\*|:[A-Za-z]\w*)/;
+const escapeRegExp = part => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&");
+
+/** `*` is a splat (it may be empty); a `:name` matches up to the next delimiter, `placeholder` being what that is here. */
+const compile = (pattern, placeholder) => pattern
+  .split(SPLAT_OR_PLACEHOLDER)
+  .map(part => (part === "*" ? "(.*)" : /^:[A-Za-z]\w*$/.test(part) ? placeholder : escapeRegExp(part)))
+  .join("");
+
+/** A path pattern as a regular expression over a path. A placeholder is up to the next slash. */
 export function patternToRegExp(pattern) {
-  const source = pattern
-    .split(/(\*|:[A-Za-z]\w*)/)
-    .map(part => (part === "*" ? "(.*)" : /^:[A-Za-z]\w*$/.test(part) ? "([^/]+)" : part.replace(/[.+?^${}()|[\]\\]/g, "\\$&")))
-    .join("");
-  return new RegExp(`^${source}$`);
+  return new RegExp(`^${compile(pattern, "([^/]+)")}$`);
 }
 
 /**
- * The headers a request for `pathname` gets: Cloudflare's default first, then every matching rule in
- * alphabetical order of its pattern (by code unit, which is byte order for the ASCII patterns used here).
- * Inside a rule, removals run before additions. Returns { headers: Map(lower-case name -> { name, value }), rules: [pattern...] }.
+ * An address pattern (https://host/path) as a regular expression over `host + path`, with the host in lower case
+ * and without a port. In the host a placeholder is up to the next period, so one label; in the path, up to the next slash.
  */
-export function headersFor(rules, pathname, defaults = CLOUDFLARE_DEFAULT_HEADERS) {
+export function addressPatternToRegExp(pattern) {
+  const rest = pattern.replace(/^https:\/\//i, "");
+  const slash = rest.indexOf("/");
+  const host = (slash === -1 ? rest : rest.slice(0, slash)).toLowerCase();
+  const rule = slash === -1 ? "/" : rest.slice(slash);
+  return new RegExp(`^${compile(host, "([^./]+)")}${compile(rule, "([^/]+)")}$`);
+}
+
+/**
+ * The headers a request for `pathname` on `host` (no port; leave it out for a request whose host does not matter, which
+ * no address pattern then matches) gets: Cloudflare's default first, then every matching rule in alphabetical order
+ * of its pattern (by code unit, which is byte order for the ASCII patterns used here; a path pattern starts with "/",
+ * which sorts before the "h" of https). Inside a rule, removals run before additions.
+ * Returns { headers: Map(lower-case name -> { name, value }), rules: [pattern...] }.
+ */
+export function headersFor(rules, pathname, { host, defaults = CLOUDFLARE_DEFAULT_HEADERS } = {}) {
   const headers = new Map();
   for (const [name, value] of Object.entries(defaults)) headers.set(name.toLowerCase(), { name, value });
+  const applies = rule => (isAddressPattern(rule.pattern)
+    ? host !== undefined && addressPatternToRegExp(rule.pattern).test(`${host.toLowerCase()}${pathname}`)
+    : patternToRegExp(rule.pattern).test(pathname));
   const matching = rules
-    .filter(rule => patternToRegExp(rule.pattern).test(pathname))
+    .filter(applies)
     .sort((a, b) => (a.pattern < b.pattern ? -1 : a.pattern > b.pattern ? 1 : 0));
   for (const rule of matching) {
     for (const entry of rule.entries.filter(candidate => candidate.detach)) headers.delete(entry.name.toLowerCase());
@@ -156,7 +187,9 @@ export async function serveSite(root, { port = 0 } = {}) {
     const file = fileFor(resolvedRoot, url.pathname);
     if (!file) return finish(404, { "Content-Type": "text/plain; charset=utf-8" }, "Not found");
     const body = readFileSync(file);
-    const { headers } = headersFor(rules, url.pathname);
+    // The host the visitor asked for, as the Host header says (without a port): an address rule applies only to its own host.
+    const host = (request.headers.host ?? "").replace(/:\d+$/, "");
+    const { headers } = headersFor(rules, url.pathname, { host });
     const out = { "Content-Type": CONTENT_TYPES[path.extname(file).toLowerCase()] ?? "application/octet-stream", "Content-Length": body.length };
     for (const { name, value } of headers.values()) out[name] = value;
     return finish(200, out, body);

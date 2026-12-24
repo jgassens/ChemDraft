@@ -9,7 +9,10 @@
  * both) and stopped if there is no record, the folder is not the one the record describes, or the record's
  * label is not the one this run wants (empty with --release, "preview" without). It prints the version and the
  * commit it is checking. With --url it checks a running copy, such as a preview address; the address may be the site's
- * or the page's (https://host/ or https://host/demo/).
+ * or the page's (https://host/ or https://host/demo/), on any host: the address it is given is the one it checks (so
+ * https://www.chemdraft.ai/demo/ works as well as https://chemdraft.ai/demo/). On a workers.dev host it requires
+ * X-Robots-Tag: noindex on the page, a hashed file and a missing file; on any other host (this computer included) it
+ * requires that header to be absent.
  *
  * It uses a throwaway browser profile, starts the browser headless, and speaks the browser's debugging
  * protocol over Node's own WebSocket: no package. The demo has no automation bridge, so everything is read
@@ -201,11 +204,14 @@ async function waitForFile(directory, extension, since, timeout = 20_000) {
 async function checkWire(origin) {
   const rules = parseHeadersFile(readFileSync(path.join(repoRoot, "cloudflare", "demo-headers.txt"), "utf8")).rules;
   const get = (pathname, init = {}) => fetch(origin + pathname, { redirect: "manual", ...init });
+  const host = new URL(origin).hostname;
+  // The preview Worker lives on workers.dev, and it alone is asked to keep search engines away.
+  const onPreview = /\.workers\.dev$/i.test(host);
 
   await check("the page is served with the policy and revalidation (and no-transform)", async () => {
     const response = await get("/demo/");
     if (response.status !== 200) return `/demo/ answered ${response.status}`;
-    const want = headersFor(rules, "/demo/").headers;
+    const want = headersFor(rules, "/demo/", { host }).headers;
     for (const [key, { name, value }] of want) {
       if (key === "cache-control" && !/no-transform/.test(value)) return "demo-headers.txt has no no-transform for the page";
       const got = response.headers.get(name);
@@ -236,8 +242,22 @@ async function checkWire(origin) {
     const policy = response.headers.get("content-security-policy") ?? "";
     return policy.split("default-src").length === 2 ? true : `${asset} has ${policy.split("default-src").length - 1} policies`;
   });
+  await check(onPreview
+    ? "the preview says X-Robots-Tag: noindex on the page, a hashed file and a missing file"
+    : "no answer says X-Robots-Tag (the page, a hashed file, a missing file): only the preview does", async () => {
+    const page = await get("/demo/");
+    const asset = /\/demo\/assets\/[^"']+\.js/.exec(await page.text())?.[0];
+    if (!asset) return "the page names no file under /demo/assets/";
+    const answers = [["the page", page], [asset, await get(asset)], ["a missing file", await get(`/demo/no-such-file-${Date.now()}.js`)]];
+    for (const [what, response] of answers) {
+      const tag = response.headers.get("x-robots-tag");
+      if (onPreview && !/(?:^|,)\s*noindex\s*(?:,|$)/i.test(tag ?? "")) return `${what} (${response.status}) has X-Robots-Tag ${tag === null ? "missing" : `"${tag}"`}, expected noindex`;
+      if (!onPreview && tag !== null) return `${what} (${response.status}) has X-Robots-Tag "${tag}"; it belongs to the workers.dev preview only`;
+    }
+    return true;
+  });
   const response = await get("/demo/");
-  const ours = new Set([...headersFor(rules, "/demo/").headers.keys()]);
+  const ours = new Set([...headersFor(rules, "/demo/", { host }).headers.keys()]);
   const extra = [...response.headers.keys()].filter(key => !ours.has(key) && !["content-type", "content-length", "date", "connection", "keep-alive", "transfer-encoding"].includes(key));
   info(`headers on /demo/ that demo-headers.txt does not set: ${extra.length ? extra.join(", ") : "(none)"}`);
 }
@@ -309,12 +329,14 @@ const blankPagePoint = page => page.evaluate(`(() => {
 })()`);
 
 /**
- * Right-clicks each of `targets` ([{ where, point }]). Each must open a menu with items, every enabled submenu
- * in it (and in those) must open and show items, and no item may hold a word the demo leaves out.
+ * Right-clicks each of `targets` ([{ where, point, requires }]). Each must open a menu with items, and one named
+ * `requires` when that is given (the blank page's menu has only Paste and Select All, so "Cut" tells the object menu
+ * from it). Every enabled submenu in it (and in those) must open and show items, and no item may hold a word the demo
+ * leaves out.
  */
 async function contextMenuWords(page, targets) {
   const found = [];
-  for (const { where, point } of targets) {
+  for (const { where, point, requires } of targets) {
     if (!point) {
       found.push(`${where}: there is no point to right-click`);
       continue;
@@ -328,6 +350,10 @@ async function contextMenuWords(page, targets) {
       found.push(`${where}: the right-click opened no menu with items`);
       await closeMenus(page);
       continue;
+    }
+    if (requires) {
+      const names = (await page.evaluate(CONTEXT_ITEMS)).map(item => item.text);
+      if (!names.includes(requires)) found.push(`${where}: the right-click menu has no "${requires}" (its items: ${names.join(", ")}), so it is not the menu of an object`);
     }
     const opened = new Set();
     for (let round = 0; round < 12; round++) {
@@ -617,13 +643,13 @@ async function main() {
     });
 
     // ---- menus
-    await check("no open menu holds Preferences, Plugins, Insert Table, Customize, 3D Debugger or Tour, or an item named Settings, and each right-click opens a menu with items and submenus", async () => {
+    await check("no open menu holds Preferences, Plugins, Insert Table, Customize, 3D Debugger or Tour, or an item named Settings, and each right-click opens a menu with items and submenus (the molecule's has Cut)", async () => {
       const { found, tops } = await menuWords(page);
       info(`menus: ${tops.join(", ")}`);
       const onMolecule = await page.centerOf(".page-stage [data-object-id]");
       found.push(...await contextMenuWords(page, [
         { where: "on the blank page", point: await blankPagePoint(page) },
-        { where: "on the molecule", point: onMolecule && onMolecule.map(Math.round) }
+        { where: "on the molecule", point: onMolecule && onMolecule.map(Math.round), requires: "Cut" }
       ]));
       return found.length ? found.slice(0, 6).join("; ") : true;
     });

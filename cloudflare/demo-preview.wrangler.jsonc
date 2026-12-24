@@ -1,0 +1,21 @@
+// The preview of the browser demo: the same files as the live Worker, on one workers.dev address and nowhere else.
+//
+// THIS FILE HAS NO ROUTE, IN ANY COMMIT. Deploying it can never reach chemdraft.ai.
+// Not locked: anyone who has the address can open it. Nothing public links to it. Search engines are asked to
+// stay away by the X-Robots-Tag rule in cloudflare/demo-headers.txt, which the live Worker never matches.
+//
+// The reasons for the design (why a Worker of its own, what the asset settings do) are in
+// cloudflare/demo.wrangler.jsonc, once. The folder, the asset settings and the date must stay the same as there:
+// the build the owner sees here is the build that goes live, byte for byte. scripts/build-web-demo.test.ts checks it.
+{
+  "name": "chemdraft-demo-preview",
+  "compatibility_date": "2026-10-01",
+  "assets": {
+    "directory": "../dist/web-demo-site",
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "none"
+  },
+  // One address, chemdraft-demo-preview.<account>.workers.dev, and no address for each upload.
+  "workers_dev": true,
+  "preview_urls": false
+}

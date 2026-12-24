@@ -17,13 +17,14 @@ export const MAX_FILE_COUNT = 20_000;
 export const CANONICAL_URL = "https://chemdraft.ai/demo/";
 
 /**
- * The public repository's address, which the page links to (the issue page, the releases). A plain `git clone`
+ * The public repository's web address, which the page links to (the issue page, the releases). A plain `git clone`
  * puts a checkout in a folder with the repository's name, so the folder name is in every such link. That is not
- * a leak: checkLeaks cuts this address out of a text before it looks. build-web-demo.test.ts checks the
- * page's own link still starts with it.
+ * a leak: checkLeaks cuts this address out of a text before it looks. Only the web address is cut, never the same
+ * words in a folder path (`/src/github.com/jgassens/ChemDraft/...` is a checkout kept under that name, and a leak).
+ * build-web-demo.test.ts checks the page's own link still starts with it.
  */
-export const PUBLIC_REPOSITORY = "github.com/jgassens/ChemDraft";
-const PUBLIC_REPOSITORY_ADDRESS = new RegExp(`(?<![A-Za-z0-9_.-])${PUBLIC_REPOSITORY.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![A-Za-z0-9_-])`, "gi");
+export const PUBLIC_REPOSITORY = "https://github.com/jgassens/ChemDraft";
+const PUBLIC_REPOSITORY_ADDRESS = new RegExp(`${PUBLIC_REPOSITORY.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![A-Za-z0-9_-])`, "gi");
 
 /** The names that turn the in-app automation bridge on, or that name it. None may be in the demo. */
 export const BRIDGE_GLOBAL = "__CHEMDRAFT_AGENT__";

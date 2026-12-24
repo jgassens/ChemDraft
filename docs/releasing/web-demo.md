@@ -2,8 +2,8 @@
 
 The demo is ChemDraft's own web build with its own page, running in a visitor's browser. It is **not one of
 the four builds** ([four-builds.md](four-builds.md)): nothing is signed, notarized or attached to a GitHub
-release. It is refreshed **once per release, after the release is published, from a commit that has both the released
-app and the routes** ([Go live or refresh](#go-live-or-refresh-after-the-owners-yes)).
+release. It is refreshed **once per release, after the release is published, from the release commit**: one build, shown
+on a preview, approved, then published ([Put it online](#put-it-online)).
 
 Nobody puts it on `chemdraft.ai` without the owner's OK ([Get the owner's OK](#get-the-owners-ok)). The build, the
 check and the tests deploy and upload nothing; the Wrangler commands below are run by a person.
@@ -21,8 +21,7 @@ repository recommends Node 24.
 | Drive it through a copy that is already up | `node scripts/smoke-web-demo.mjs --url <address>` |
 | Test the scripts | `npx vitest run scripts/build-web-demo.test.ts --maxWorkers=4` |
 
-The Wrangler commands are in [Three jobs](#three-jobs). Which of them is safe depends on whether the routes are in
-`cloudflare/demo.wrangler.jsonc`.
+The Wrangler commands are in [Put it online](#put-it-online).
 
 The version line on the page reads `ChemDraft X.Y.Z` with no label for a `--release` build. A build made from `main`
 while a later version is in development shows that version with `preview`. For 1.2.6, build with `--release` from a
@@ -52,12 +51,15 @@ commit that has the 1.2.6 app so the page stops saying `preview`. The label is t
 | `scripts/smoke-web-demo.mjs` | Drives a real Chrome or Edge through the demo. |
 | `scripts/web-demo/serve.mjs`, `cdp.mjs`, `menuWords.mjs` | The local server (it applies `_headers`), the browser driver, and the words no menu may hold. |
 | `cloudflare/demo-headers.txt` | The security headers. Copied to `_headers` in the folder. |
-| `cloudflare/demo.wrangler.jsonc` | A second, assets-only Worker, `chemdraft-demo`. |
+| `cloudflare/demo.wrangler.jsonc` | The live Worker, `chemdraft-demo`: assets only, with the two routes on `chemdraft.ai`. |
+| `cloudflare/demo-preview.wrangler.jsonc` | The preview Worker, `chemdraft-demo-preview`: the same folder on one `workers.dev` address, and no route, in any commit. |
 | `scripts/build-web-demo.test.ts` | The tests of all of the above. |
 
 The demo is a Worker of its own because a website deploy (`cloudflare/wrangler.jsonc`) replaces the whole `site/`
-folder, and a demo inside it would be deleted by the next one. A website deploy does not touch this Worker, and this
-Worker never touches the website's.
+folder, and a demo inside it would be deleted by the next one. A website deploy does not touch these Workers, and they
+never touch the website's. There are two of them so that no file changes its meaning: the preview file can never reach
+`chemdraft.ai`, and the live file always does. Both serve the same folder with the same settings, so the build that was
+shown is the build that goes live.
 
 ## Build it
 
@@ -97,7 +99,7 @@ Worker never touches the website's.
 ## Check it
 
 `smoke-web-demo.mjs` serves `dist/web-demo-site` on `127.0.0.1` with the same `_headers` rules Cloudflare applies
-(or takes `--url`, which also checks the headers on the wire), starts a real Chrome or Edge headless with a
+(or takes `--url`, which also checks the headers on the wire, and checks the address it was given, `www` included), starts a real Chrome or Edge headless with a
 throwaway profile, and prints one line per check (`ok`, `FAIL`, `info`). It exits 1 on any failure and needs no
 package (it uses Node's own `WebSocket`).
 
@@ -120,6 +122,8 @@ It checks:
 
 - **Headers:** the `/demo/` policy and no-transform, `/demo` redirecting, a 404 for a missing file, a hashed file
   cached for a year.
+- **Search engines:** on a `workers.dev` address, `X-Robots-Tag: noindex` on the page, on a hashed file and on a
+  missing file; on any other address (this computer included), that header on none of them.
 - **The whole run:** no request to another site, no console error, nothing blocked by the policy, workers
   included. It also lists the worker scripts that started.
 - **Drawing:** a ring drawn by a real click, undo, `CC(=O)Oc1ccccc1C(=O)O` pasted by a real paste, the Inspector
@@ -131,7 +135,8 @@ It checks:
 - **Words:** the hint gone after the first object; "Browser demo", the version and "Your drawings stay on your
   computer." visible; none of Preferences, Plugins, Insert Table, Customize, 3D Debugger or Tour, and no item named
   Settings, in any menu (menu bar, submenus, right-click menus). Each right-click (on the blank page and on the
-  molecule) must open a menu with items, and its submenus are opened and read too. "Drawn Structure Settings" is a
+  molecule) must open a menu with items, the molecule's with a "Cut" (the blank page's menu has none, so it cannot be
+  mistaken for it), and its submenus are opened and read too. "Drawn Structure Settings" is a
   panel that works.
 - **Leaving:** the browser's warning on reloading with unsaved work, and none on a page with nothing to lose.
 - **Closed doors:** the automation bridge off with `?agentBridge=1` and with the localStorage flag.
@@ -180,85 +185,80 @@ Analytics.
 
 ## Get the owner's OK
 
-Two separate OKs, each from the owner, and neither is covered by this document:
+Two separate OKs from the owner. Neither is covered by this document, and an OK for one build does not cover the next:
 
-1. **A preview address.** Putting the folder on `workers.dev` publishes it, to anyone who has the address. It is not
-   linked from anywhere.
-2. **Making it live** on `chemdraft.ai/demo/` (the routes).
+1. **To publish a preview.** The preview is **not locked**: anyone who has the address can open it. Search engines are
+   asked to stay away (`X-Robots-Tag: noindex`), which is only a request. It is not linked from `chemdraft.ai`, the
+   README, a pull request or anywhere else public, and its address is written in none of them: give it to the owner,
+   and to no one else.
+2. **To go live** on `chemdraft.ai/demo/`, for that very build. The owner is shown the preview address and the
+   `commit` and `filesSha256` of the build ([Preview](#preview)), and the yes is to those.
 
-Send the owner the preview address, the `smoke-web-demo.mjs --url` output, and the `dist/web-demo-site.build.json`
-record, and wait for a yes. An OK for one release does not cover the next.
+## Put it online
 
-## Three jobs
+From the repository root, in a checkout with modules installed. Each step needs the owner's Cloudflare login
+(`npx wrangler@4 login`); no token is kept in the repository. Nothing below runs without the owner's OK. The two Worker
+files never change meaning, so a command does the same from any commit: the preview file has no route and can never
+reach `chemdraft.ai`, and the live file always does.
 
-Nothing below runs without the owner's OK ([Get the owner's OK](#get-the-owners-ok)). Each job needs the owner's
-Cloudflare login (`npx wrangler@4 login`); no token is kept in the repository. Look first, to know which job this is:
+### Preview
 
-```text
-git grep -n -A3 -E '^[[:space:]]*"(workers_dev|routes)"' -- cloudflare/demo.wrangler.jsonc
-```
+1. `git checkout <the release commit>`
+2. `node scripts/build-web-demo.mjs --release` (without `--release` while that version is not out)
+3. `node scripts/smoke-web-demo.mjs --release` (the same)
+4. `npx wrangler@4 deploy --config cloudflare/demo-preview.wrangler.jsonc`. It prints the address,
+   `https://chemdraft-demo-preview.<account>.workers.dev`.
+5. `node scripts/smoke-web-demo.mjs --release --url https://chemdraft-demo-preview.<account>.workers.dev/demo/`, with
+   the address it printed.
+6. Give the owner that address and the `commit` and `filesSha256` from `dist/web-demo-site.build.json`, and wait for
+   the yes.
 
-While the routes are still in a comment it prints `"workers_dev": true` and no routes: that is the first preview.
-Once the routes are in the file it prints `"workers_dev": false` and the two routes: that is a later preview, or
-going live. **`wrangler deploy` changes the live page whenever the routes are in the file**, so it is in the first
-preview and in going live, and never in a later preview.
+### Go live
 
-### First preview (no routes in the file)
+Only after the owner's yes to that build, from the same checkout, and **without building again**. These commands are
+for a release build; the browser check refuses a folder built without `--release`.
 
-`wrangler deploy` then reaches only `https://chemdraft-demo.<account>.workers.dev/demo/`, never `chemdraft.ai`.
+1. `node scripts/smoke-web-demo.mjs --release`. It stops, saying why, when `dist/web-demo-site` is not the build that
+   `dist/web-demo-site.build.json` describes.
+2. Compare the record's `filesSha256` with the one the owner approved. If it differs, stop: it is a different build.
+   (Building the same commit again is meant to give the same files, so the value is what tells.)
+3. Note which version is live now: `npx wrangler@4 deployments list --config cloudflare/demo.wrangler.jsonc`, the id
+   of the version that has all the traffic. The first time there is none. This is what goes back if the deploy has to
+   be undone.
+4. `npx wrangler@4 deploy --config cloudflare/demo.wrangler.jsonc`
+5. `node scripts/smoke-web-demo.mjs --release --url https://chemdraft.ai/demo/`
+6. `node scripts/smoke-web-demo.mjs --release --url https://www.chemdraft.ai/demo/`
+7. The first time only, look at what the check cannot:
+   - `curl -sI https://chemdraft.ai/demo/`: one policy, `no-transform`, and the `NEL` and `Report-To` headers if they
+     are there;
+   - the source of the page: no `cloudflareinsights`;
+   - `curl -sI https://chemdraft.ai/demo`: a redirect to `/demo/`;
+   - `https://chemdraft.ai/demo/nothing`: a 404;
+   - `https://chemdraft.ai/demo?x=1`: the demo, not the website's 404;
+   - `https://chemdraft.ai/`: still the website.
 
-1. `node scripts/build-web-demo.mjs`
-2. `node scripts/smoke-web-demo.mjs`
-3. `npx wrangler@4 deploy --config cloudflare/demo.wrangler.jsonc`
-4. `node scripts/smoke-web-demo.mjs --url <the address Wrangler printed>`
+   Cloudflare's documentation says a route takes precedence over a custom domain on the same host and that the most
+   specific pattern wins; this is the first run of that. The routes are `chemdraft.ai/demo*` and
+   `www.chemdraft.ai/demo*`, so every address that starts with `/demo` belongs to this Worker from then on, and the
+   website must not use one.
+8. Last, once the live page passes, take the preview down:
+   `npx wrangler@4 delete --config cloudflare/demo-preview.wrangler.jsonc`. It asks "Are you sure you want to delete
+   chemdraft-demo-preview? This action cannot be undone." Answer yes only when the name in the question is
+   `chemdraft-demo-preview`; `chemdraft-demo` is the live page. (The question is from Wrangler's source; its
+   documentation page lists no prompt.) Then check that the address no longer answers:
+   `curl -sI https://chemdraft-demo-preview.<account>.workers.dev/demo/` must not return a 200.
 
-### Later previews (routes in the file)
+### Undo it
 
-For looking at a new version while `chemdraft.ai/demo/` stays as it is. **Never `deploy` here.**
+1. **The first time** there is nothing to go back to: remove the two routes of the `chemdraft-demo` Worker in the
+   Cloudflare dashboard (Workers & Pages, `chemdraft-demo`, Settings, Domains & Routes). The website answers those
+   addresses again and is not touched. A later `deploy` of the live file puts the routes back.
+2. **Later:** `npx wrangler@4 rollback <the noted version id> --config cloudflare/demo.wrangler.jsonc`, always with
+   the id. A plain `rollback` goes to the version uploaded before the latest one, which is not necessarily the one that
+   was live. Rollback changes the version, not the routes.
 
-1. `node scripts/build-web-demo.mjs`
-2. `node scripts/smoke-web-demo.mjs`
-3. `npx wrangler@4 versions upload --config cloudflare/demo.wrangler.jsonc`
-4. `node scripts/smoke-web-demo.mjs --url <the preview address versions upload printed>`
-
-### Go live or refresh (after the owner's yes)
-
-First the routes have to be in the file. The first time, that is a pull request: move the two routes out of the
-comment in `cloudflare/demo.wrangler.jsonc`, and set `"workers_dev"` to `false` in the same change, so that there is
-one public copy (`"preview_urls"` stays). `scripts/build-web-demo.test.ts` expects no active route, so change it in
-the same pull request.
-
-Then deploy from a commit that has **both the released app and the routes**. The release tag may be older than the
-commit that added the routes, and a deploy from it would have none.
-
-1. `git checkout <the commit>`
-2. `git grep -n -A3 -E '^[[:space:]]*"(workers_dev|routes)"' -- cloudflare/demo.wrangler.jsonc` must print
-   `"workers_dev": false` and the two routes. If it does not, this is not the commit: stop.
-3. `node scripts/build-web-demo.mjs --release`
-4. `node scripts/smoke-web-demo.mjs --release`
-5. `npx wrangler@4 deployments list --config cloudflare/demo.wrangler.jsonc` and write down the id of the version that
-   has all the traffic now. This is what goes back if the deploy has to be undone.
-6. `npx wrangler@4 deploy --config cloudflare/demo.wrangler.jsonc`
-7. `node scripts/smoke-web-demo.mjs --release --url https://chemdraft.ai/demo/`
-
-The first time, also look at what the check cannot: `curl -sI https://chemdraft.ai/demo/` (one policy, `no-transform`,
-and the `NEL` and `Report-To` headers if they are there), the source of the page (no `cloudflareinsights`),
-`curl -sI https://chemdraft.ai/demo` (a redirect to `/demo/`), `https://chemdraft.ai/demo/nothing` (404),
-`https://chemdraft.ai/demo?x=1` (the demo, not the website's 404), and that `https://chemdraft.ai/` is still the
-website. Cloudflare's documentation says a route takes precedence over a custom domain on the same host and that the
-most specific pattern wins; this is the first run of that. The routes are `chemdraft.ai/demo*` and
-`www.chemdraft.ai/demo*`, so every address that starts with `/demo` belongs to this Worker from then on, and the
-website must not use one.
-
-## Undo it
-
-`npx wrangler@4 rollback <the version id you noted> --config cloudflare/demo.wrangler.jsonc`. **Never without an id:** a
-plain `rollback` goes to the version uploaded before the latest one, and that may be a preview. Rollback changes the
-version, not the routes. To take the demo off `chemdraft.ai` altogether (and after the first time live, when the
-version you noted was never on `chemdraft.ai`), delete the two routes of the `chemdraft-demo` Worker in the Cloudflare
-dashboard (Workers & Pages, `chemdraft-demo`, Settings, Domains & Routes); `/demo/` then answers as the website does, a
-404, and the website is not touched. Then take them out of `cloudflare/demo.wrangler.jsonc` in a pull request.
-(Rollback and route removal are from Wrangler's and Cloudflare's documentation and have not been run for this Worker.)
+(Rollback and route removal are from Wrangler's and Cloudflare's documentation and have not been run for these
+Workers.)
 
 **Visitors during an update.** The files in `/demo/assets/` have content hashes in their names, and an update
 replaces them. A visitor who has the demo open during an update may need to reload the first time they use a part

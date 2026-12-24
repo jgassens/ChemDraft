@@ -1,15 +1,14 @@
-// The browser demo at https://chemdraft.ai/demo/: an assets-only Worker with no code of its own.
+// DEPLOYING THIS CHANGES THE PUBLIC PAGE AT CHEMDRAFT.AI/DEMO/ AND NEEDS THE OWNER'S YES FOR THAT VERY BUILD.
 //
-// NOBODY DEPLOYS THIS WITHOUT THE OWNER'S OK. See docs/releasing/web-demo.md for the steps.
+// The live browser demo at https://chemdraft.ai/demo/: an assets-only Worker with no code of its own.
+// The steps are in docs/releasing/web-demo.md. Its twin, cloudflare/demo-preview.wrangler.jsonc, serves the same
+// folder on one workers.dev address, has no route, and is where a build is shown before it goes here.
 //
 // Why a second Worker: the website's Worker ("chemdraft-website", cloudflare/wrangler.jsonc) serves the
 // whole of ../site, and a site deploy replaces that folder. A demo inside it would be deleted by the
 // next site deploy. This Worker has its own folder and its own deploys, and a site deploy cannot touch it.
 //
-// Build the folder first (it is not in Git): node scripts/build-web-demo.mjs
-// Which Wrangler command is safe depends on whether the routes below are in this file. Without them,
-// `wrangler deploy` reaches only the preview address. WITH them, `wrangler deploy` changes the live page, and a
-// preview is `wrangler versions upload`. docs/releasing/web-demo.md has the three jobs, each with its commands.
+// Build the folder first (it is not in Git): node scripts/build-web-demo.mjs --release
 {
   "name": "chemdraft-demo",
   // The same date as the website's Worker, so the two behave alike.
@@ -26,20 +25,6 @@
     // page, so a wrong address under /demo/ is an honest 404.
     "not_found_handling": "none"
   },
-  // The preview addresses. With no route below, the demo is reachable ONLY at
-  // chemdraft-demo.<account>.workers.dev (and the version addresses), and not at chemdraft.ai.
-  // The two are written out because Wrangler turns workers.dev off when a route exists.
-  "workers_dev": true,
-  "preview_urls": true
-  // NO ACTIVE ROUTE. The routes below go in ONLY after the owner has seen the preview address and said
-  // yes. Add them in the same change that goes live, never before, and in that change set "workers_dev" to
-  // false, so that there is one public copy of the demo ("preview_urls" stays):
-  //
-  //   "routes": [
-  //     { "pattern": "chemdraft.ai/demo*", "zone_name": "chemdraft.ai" },
-  //     { "pattern": "www.chemdraft.ai/demo*", "zone_name": "chemdraft.ai" }
-  //   ]
-  //
   // Cloudflare matches a route against the whole address, the query string included, and a pattern without a
   // trailing * does not match one: "chemdraft.ai/demo" would miss "chemdraft.ai/demo?fbclid=...", which is what a
   // link shared on social media looks like, and that visitor would get the website's 404. So each pattern ends in *.
@@ -49,4 +34,12 @@
   // precedence over a custom domain on the same host, and that the most specific route pattern wins, so these
   // two send the /demo addresses to this Worker and leave the rest of the site where it is. (That is from
   // Cloudflare's documentation; no one has run it yet. It is the first thing to check once the routes are live.)
+  "routes": [
+    { "pattern": "chemdraft.ai/demo*", "zone_name": "chemdraft.ai" },
+    { "pattern": "www.chemdraft.ai/demo*", "zone_name": "chemdraft.ai" }
+  ],
+  // One public copy: the page is at chemdraft.ai and nowhere else. Wrangler turns workers.dev off when a route
+  // exists, and both settings are written out because the demo depends on them.
+  "workers_dev": false,
+  "preview_urls": false
 }
