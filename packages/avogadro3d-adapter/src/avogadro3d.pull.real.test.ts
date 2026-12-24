@@ -19,6 +19,16 @@ const flattened = (input: Input): Input => ({
   ...input, coords3dByAtomId: Object.fromEntries(Object.entries(input.coords3dByAtomId!).map(([id, { x, y }]) => [id, { x, y, z: 0 }]))
 });
 
+/** (Z)-2-butene with one end of its double bond turned by 81 degrees, too far to show which side is which. */
+function turnedButene(): Input {
+  const input = seedInput("(Z)-2-butene");
+  const seed = input.coords3dByAtomId!;
+  const axis: Triple = [seed.atom_3.x - seed.atom_2.x, seed.atom_3.y - seed.atom_2.y, seed.atom_3.z - seed.atom_2.z];
+  const turned = Object.fromEntries(Object.entries(seed).map(([id, point]) =>
+    [id, ["atom_4", "atom_9", "atom_10", "atom_11", "atom_12"].includes(id) ? turnedAbout(point, seed.atom_3, axis, 81) : point]));
+  return { ...input, coords3dByAtomId: turned };
+}
+
 /** A six-membered carbon ring in a plane, with two hydrogens drawn into it on each carbon. */
 const flatCyclohexane = moleculeInput(
   [0, 1, 2, 3, 4, 5].flatMap(index => {
@@ -221,13 +231,9 @@ describe("a pulled atom", () => {
 describe("the stereo a session holds", () => {
   it.each<[string, () => { input: Input; atomIds: string[] }, string, (coords: Coords) => unknown]>([
     ["a (Z)-2-butene turned by 81 degrees about its double bond", () => {
-      const input = seedInput("(Z)-2-butene");
-      const seed = input.coords3dByAtomId!;
-      const axis: Triple = [seed.atom_3.x - seed.atom_2.x, seed.atom_3.y - seed.atom_2.y, seed.atom_3.z - seed.atom_2.z];
-      const twisted = Object.fromEntries(Object.entries(seed).map(([id, point]) =>
-        [id, ["atom_4", "atom_9", "atom_10", "atom_11", "atom_12"].includes(id) ? turnedAbout(point, seed.atom_3, axis, 81) : point]));
-      expect(Math.abs(dihedral(twisted, ["atom_1", "atom_2", "atom_3", "atom_4"]))).toBeCloseTo(81, 0);
-      return { input: { ...input, coords3dByAtomId: twisted }, atomIds: ["atom_1", "atom_4", "atom_9"] };
+      const input = turnedButene();
+      expect(Math.abs(dihedral(input.coords3dByAtomId!, ["atom_1", "atom_2", "atom_3", "atom_4"]))).toBeCloseTo(81, 0);
+      return { input, atomIds: ["atom_1", "atom_4", "atom_9"] };
     }, '[{"kind":"double-bond","atomIds":["atom_2","atom_3"]}]',
     coords => Math.abs(dihedral(coords, ["atom_1", "atom_2", "atom_3", "atom_4"])) > 90],
     ...[0.02, -0.02].map((offset): [string, () => { input: Input; atomIds: string[] }, string, (coords: Coords) => unknown] => [
@@ -269,6 +275,15 @@ describe("the stereo a session holds", () => {
       }
       expect(moved, atomId).toBeGreaterThanOrEqual(1);
     }
+  });
+
+  it("holds from the end of a pull what that shape is the first to show clearly", { timeout }, async () => {
+    const s = await opened(turnedButene());
+    const cis = (coords: Coords) => Math.abs(dihedral(coords, ["atom_1", "atom_2", "atom_3", "atom_4"])) < 90;
+    s.drag("atom_1", s.seed.atom_1, [1, 0, 0], 0.2);
+    const released = s.committed();
+    const { pulls, coords } = s.drag("atom_1", released.atom_1, [-1, 1, -1], 4);
+    for (const shape of [...pulls.map(pull => pull.coords), coords]) expect(cis(shape)).toBe(cis(released));
   });
 
   it.each(["cis", "trans"] as const)("keeps %s-1,4-dimethylcyclohexane what it is", { timeout }, async isomer => {
