@@ -101,15 +101,22 @@ export function classifyLineArt(pixels: RgbaPixels): LineArtInfo {
   const buckets = new Uint32Array(4096);
   const greys = new Uint32Array(256);
   let samples = 0;
-  let transparent = 0;
   let grey = 0;
   let dark = 0;
+  // The box around what is drawn: every sample that is not fully transparent.
+  let left = pixels.width;
+  let right = -1;
+  let top = pixels.height;
+  let bottom = -1;
   for (let pixel = 0; pixel < count; pixel += stride) {
     const at = pixel * 4;
-    if (data[at + 3] === 0) {
-      transparent += 1;
-      continue;
-    }
+    if (data[at + 3] === 0) continue;
+    const x = pixel % pixels.width;
+    const y = (pixel - x) / pixels.width;
+    if (x < left) left = x;
+    if (x > right) right = x;
+    if (y < top) top = y;
+    if (y > bottom) bottom = y;
     const r = data[at]!;
     const g = data[at + 1]!;
     const b = data[at + 2]!;
@@ -121,15 +128,18 @@ export function classifyLineArt(pixels: RgbaPixels): LineArtInfo {
     }
     if (0.299 * r + 0.587 * g + 0.114 * b < 128) dark += 1;
   }
-  let top = 0;
-  for (let bucket = 1; bucket < 4096; bucket += 1) if (buckets[bucket]! > buckets[top]!) top = bucket;
+  let common = 0;
+  for (let bucket = 1; bucket < 4096; bucket += 1) if (buckets[bucket]! > buckets[common]!) common = bucket;
   const lineArt = covering(buckets, samples) <= LINE_ART_COLOURS &&
     (grey < samples * 0.99 || covering(greys, grey) <= LINE_ART_GREYS);
-  // Mostly transparent: it is drawn on the page, light unless what is drawn is light itself.
-  if (transparent > buckets[top]!) return { lineArt, lightBackground: dark >= samples * 0.02 };
-  const r = (top >> 8) * 17;
-  const g = ((top >> 4) & 15) * 17;
-  const b = (top & 15) * 17;
+  // What is drawn fills at least half of its box: a surface (the whole picture, or a panel inside a
+  // transparent margin), and the lines are on its commonest colour. Less than that is lines on nothing,
+  // to be shown on a page that is light unless the lines are light themselves.
+  const box = (right - left + 1) * (bottom - top + 1);
+  if (samples * stride < box / 2) return { lineArt, lightBackground: dark >= samples * 0.02 };
+  const r = (common >> 8) * 17;
+  const g = ((common >> 4) & 15) * 17;
+  const b = (common & 15) * 17;
   return { lineArt, lightBackground: 0.299 * r + 0.587 * g + 0.114 * b >= 128 };
 }
 

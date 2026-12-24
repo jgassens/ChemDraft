@@ -10,9 +10,9 @@ import { EventLoopTurns } from "../imageDrop/pngIntegrity";
 import { abortReason } from "../imageDrop/rasterDecode";
 import type { BoundedZip } from "./boundedZip";
 import { WordMath } from "./docxMath";
-import { inheritProps, readRunProperty, readStyles, WordStyles, type RunProps } from "./docxStyles";
+import { inheritProps, readId, readRunProperty, readStyles, WordStyles, type RunProps } from "./docxStyles";
 import { TextBudget, TextBuilder, WordLimitError, type Vert } from "./docxTextBuilder";
-import { isSymbolFont, symbolFontCharacter, wingdingsArrow } from "./symbolFont";
+import { isSymbolFont, MAX_FONT_NAME_CHARS, symbolFontCharacter, wingdingsArrow } from "./symbolFont";
 import { scanXml, XmlScanError, XmlTextTooLongError, type XmlHandler } from "./xmlScan";
 
 /** Entries a Word file may list. */
@@ -105,9 +105,10 @@ class WordTextWalker implements XmlHandler {
     this.stack.push(name);
     if (this.stack.length > MAX_DOCX_DEPTH) throw new WordLimitError("tooComplex");
     if (this.skipDepth > 0) {
-      // A paragraph's style is all that is read of its properties.
-      if (name === "w:pStyle" && parent === "w:pPr" && this.stack.at(-3) === "w:p") {
-        this.paragraphStyles[this.paragraphStyles.length - 1] = attributes.get("w:val");
+      // A paragraph's style is all that is read of its properties, and only when those properties are
+      // what is skipped: a paragraph inside a skipped part must not restyle the one around it.
+      if (this.skipDepth === 1 && name === "w:pStyle" && parent === "w:pPr" && this.stack.at(-3) === "w:p") {
+        this.paragraphStyles[this.paragraphStyles.length - 1] = readId(attributes, "w:val");
       }
       this.skipDepth += 1;
       return;
@@ -123,7 +124,7 @@ class WordTextWalker implements XmlHandler {
       return;
     }
     if (this.part === "notes" && (name === "w:footnote" || name === "w:endnote")) {
-      const id = attributes.get("w:id") ?? "";
+      const id = readId(attributes, "w:id") ?? "";
       if (NOTE_SEPARATORS.has(attributes.get("w:type") ?? "") || !this.wanted?.has(id)) {
         this.skipDepth = 1;
         return;
@@ -166,7 +167,7 @@ class WordTextWalker implements XmlHandler {
         this.run = { direct: {} };
         return;
       case "w:rStyle":
-        if (parent === "w:rPr") this.run.style = attributes.get("w:val");
+        if (parent === "w:rPr") this.run.style = readId(attributes, "w:val");
         return;
       case "w:t":
       case "m:t":
@@ -190,7 +191,7 @@ class WordTextWalker implements XmlHandler {
       case "w:endnoteReference": {
         const footnote = name === "w:footnoteReference";
         const order = footnote ? this.footnotes : this.endnotes;
-        const id = attributes.get("w:id") ?? "";
+        const id = readId(attributes, "w:id") ?? "";
         const number = order.get(id) ?? order.size + 1;
         order.set(id, number);
         this.current.plain(`[${footnote ? "" : "E"}${number}]`);
@@ -297,8 +298,8 @@ class WordTextWalker implements XmlHandler {
   }
 
   text(text: string): void {
-    const { ascii, hAnsi } = this.props;
-    this.current.text(mapSymbolText(text, isSymbolFont(ascii), isSymbolFont(hAnsi)), this.vert);
+    const { asciiSymbol = false, hAnsiSymbol = false } = this.props;
+    this.current.text(mapSymbolText(text, asciiSymbol, hAnsiSymbol), this.vert);
   }
 
   finish(): void {
@@ -347,7 +348,7 @@ function symbolCharacter(font: string | undefined, char: string | undefined): st
   const arrow = wingdingsArrow(font, code);
   if (arrow) return arrow;
   if (code < 0xe000 || code > 0xf8ff) return String.fromCodePoint(code);
-  return font ? `[${font} symbol]` : "[symbol]";
+  return font && font.length <= MAX_FONT_NAME_CHARS ? `[${font} symbol]` : "[symbol]";
 }
 
 function decodePart(bytes: Uint8Array): string {

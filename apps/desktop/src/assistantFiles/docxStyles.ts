@@ -5,23 +5,36 @@
 
 import type { EventLoopTurns } from "../imageDrop/pngIntegrity";
 import { WordLimitError, type Vert } from "./docxTextBuilder";
+import { isSymbolFont } from "./symbolFont";
 import { scanXml } from "./xmlScan";
 
 /** Run formatting that changes what the text says; undefined where nothing is set. */
 export interface RunProps {
   vert?: Vert;
-  ascii?: string;
-  hAnsi?: string;
+  /** Whether the font for plain characters (`w:ascii`), or for the other 8-bit codes (`w:hAnsi`), is Symbol. */
+  asciiSymbol?: boolean;
+  hAnsiSymbol?: boolean;
 }
 
 /** Word itself holds at most 4079 styles. */
 const MAX_STYLES = 8192;
 /** Styles followed through `basedOn`, the style itself included. */
 export const MAX_STYLE_DEPTH = 20;
+/** An id of a style or a note; Word's are at most 253 characters. */
+export const MAX_ID_CHARS = 1024;
 
 interface Style {
   props: RunProps;
   basedOn?: string;
+}
+
+/**
+ * An id, which is looked up again and again: one too long to be Word's is read as absent, so that no
+ * lookup costs more than a short one.
+ */
+export function readId(attributes: ReadonlyMap<string, string>, name: string): string | undefined {
+  const id = attributes.get(name);
+  return id !== undefined && id.length <= MAX_ID_CHARS ? id : undefined;
 }
 
 /** Reads `w:vertAlign` or `w:rFonts` into `props`; anything else is ignored. */
@@ -32,8 +45,9 @@ export function readRunProperty(props: RunProps, name: string, attributes: Reado
   } else if (name === "w:rFonts") {
     const ascii = attributes.get("w:ascii");
     const hAnsi = attributes.get("w:hAnsi");
-    if (ascii !== undefined) props.ascii = ascii;
-    if (hAnsi !== undefined) props.hAnsi = hAnsi;
+    // Judged here, once: the run or style may be used for any number of texts.
+    if (ascii !== undefined) props.asciiSymbol = isSymbolFont(ascii);
+    if (hAnsi !== undefined) props.hAnsiSymbol = isSymbolFont(hAnsi);
   }
 }
 
@@ -82,14 +96,14 @@ export async function readStyles(xml: string, turns: EventLoopTurns): Promise<Wo
       depth += 1;
       if (name === "w:style") {
         const type = attributes.get("w:type");
-        const id = attributes.get("w:styleId");
+        const id = readId(attributes, "w:styleId");
         if (id === undefined || (type !== "paragraph" && type !== "character")) return;
         style = { id, depth, props: {} };
         const isDefault = attributes.get("w:default");
         if (type === "paragraph" && (isDefault === "1" || isDefault === "true")) styles.defaultParagraph = id;
       } else if (style && depth === style.depth + 1) {
         if (name === "w:basedOn") {
-          const base = attributes.get("w:val");
+          const base = readId(attributes, "w:val");
           if (base !== undefined) style.basedOn = base;
         } else if (name === "w:rPr") inRunProps = true;
       } else if (style && inRunProps && depth === style.depth + 2) {

@@ -4,6 +4,7 @@ import {
   buildDocx, compoundFile, fakeDecoders, fileSource, patchZipEntry, solidPixels, wordDocumentXml
 } from "./assistantFileTestHelpers";
 import { MAX_DOCX_ENTRIES } from "./docxText";
+import { TextBudget, TextBuilder } from "./docxTextBuilder";
 import { prepareAssistantFile } from "./prepareAssistantFile";
 
 const decoders = fakeDecoders(solidPixels(1, 1, [0, 0, 0, 255]));
@@ -164,5 +165,22 @@ describe("Word documents", () => {
     };
     await expect(prepareAssistantFile(source, { decoders, signal: controller.signal })).rejects.toThrow("cancelled");
     expect(reads).toBe(1);
+  });
+});
+
+describe("text being built", () => {
+  it("keeps at most two line ends together, and counts no others", () => {
+    let taken = 0;
+    const budget = new TextBudget();
+    const take = budget.take.bind(budget);
+    budget.take = length => { taken += length; take(length); };
+    const builder = new TextBuilder(budget);
+    builder.plain("a");
+    for (let index = 0; index < 6; index += 1) builder.plain("\n");
+    builder.plain("b");
+    builder.plain("\n");
+    builder.plain("\n");
+    expect(builder.toString()).toBe("a\n\nb\n\n");
+    expect(taken).toBe(6);
   });
 });
