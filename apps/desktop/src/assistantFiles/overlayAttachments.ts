@@ -35,7 +35,12 @@ export interface OverlayAttachmentItem {
 
 export interface OverlayAttachmentsSnapshot {
   readonly items: readonly OverlayAttachmentItem[];
-  /** What was not added, until the user next adds, removes, types or sends. */
+  /** Why each file was not added, in order, until the user next adds, removes, types or sends. Holds the first
+   *  `MAX_LISTED_REFUSALS`; the same array while nothing was refused or cleared. */
+  readonly notAdded: readonly string[];
+  /** How many files were not added, those past the end of `notAdded` included. */
+  readonly notAddedCount: number;
+  /** A problem that is not about one file. It goes when `notAdded` does. */
   readonly notice?: string;
   /** The plugin's sentence for each kind in the draft that the chosen AI cannot read. */
   readonly refusals: readonly string[];
@@ -70,7 +75,9 @@ interface Submitted {
   answered: boolean;
 }
 
-const NOTICE_SENTENCES = 3;
+/** Refusals kept word for word; a user can drop thousands of files. */
+export const MAX_LISTED_REFUSALS = 100;
+const NO_REFUSALS: readonly string[] = Object.freeze([]);
 const KIND_PLURAL: Readonly<Record<AssistantFileKind, string>> = {
   image: "pictures", pdf: "PDFs", document: "Word documents", text: "text files", structure: "structure files"
 };
@@ -97,12 +104,14 @@ export class OverlayAttachments {
   #waiting: { source: AttachmentSource; name: string }[] = [];
   #reading: Entry | undefined;
   #submitted: Submitted | undefined;
-  #notices: string[] = [];
+  #notAdded = NO_REFUSALS;
+  #notAddedCount = 0;
+  #notice: string | undefined;
   #refusals: readonly { kind: AssistantFileKind; message: string }[] = [];
   #dropping = false;
   #disposed = false;
   #nextKey = 1;
-  #snapshot: OverlayAttachmentsSnapshot = Object.freeze({ items: [], refusals: [], dropping: false });
+  #snapshot: OverlayAttachmentsSnapshot = Object.freeze({ items: [], notAdded: NO_REFUSALS, notAddedCount: 0, refusals: [], dropping: false });
 
   constructor({ kinds, prepare = prepareInApp, createId = () => globalThis.crypto.randomUUID() }: OverlayAttachmentsOptions) {
     this.kinds = kinds;
@@ -124,7 +133,7 @@ export class OverlayAttachments {
   /** Adds or refuses each file by itself, in order. */
   add(sources: readonly AttachmentSource[]): void {
     if (this.#disposed || sources.length === 0) return;
-    this.#notices = [];
+    this.#clearNotices();
     this.#waiting.push(...sources.map(source => ({ source, name: attachmentName(source.name) })));
     this.#pump();
   }
@@ -133,20 +142,21 @@ export class OverlayAttachments {
     const entry = this.#entries.find(item => item.key === key);
     if (!entry) return;
     this.#entries = this.#entries.filter(item => item !== entry);
-    this.#notices = [];
+    this.#clearNotices();
     entry.abort.abort(new Error("The file was removed."));
     this.#pump();
   }
 
   dismissNotice(): void {
-    if (this.#notices.length === 0) return;
-    this.#notices = [];
+    if (this.#notAddedCount === 0 && this.#notice === undefined) return;
+    this.#clearNotices();
     this.#publish();
   }
 
   /** Shown when files could not even be chosen. */
   fail(message: string): void {
-    this.#notices = [message];
+    this.#clearNotices();
+    this.#notice = message;
     this.#publish();
   }
 
@@ -175,7 +185,7 @@ export class OverlayAttachments {
       attachments: [...ids].map(([id, file]) => ({ id, name: file.name, kind: file.kind, byteSize: file.byteSize })),
       accept: () => {
         this.#entries = this.#entries.filter(entry => !entries.includes(entry));
-        this.#notices = [];
+        this.#clearNotices();
         this.#pump();
       },
       cancel: () => { if (this.#submitted === submitted) this.#submitted = previous; }
@@ -222,13 +232,13 @@ export class OverlayAttachments {
     if (applied) {
       const current = this.#entries;
       this.#entries = [];
-      this.#notices = [];
+      this.#clearNotices();
       for (const entry of [...submitted.entries, ...current]) {
         const refusal = this.#entries.length >= MAX_ASSISTANT_FILES ? countRefusal(entry.name)
           : entry.file && this.#overTotals(entry.file);
         if (refusal) {
           entry.abort.abort(new Error("The file no longer fits."));
-          this.#notices.push(refusal);
+          this.#refuse(refusal);
         } else this.#entries.push(entry);
       }
     }
@@ -242,9 +252,20 @@ export class OverlayAttachments {
     this.#entries = [];
     this.#waiting = [];
     this.#submitted = undefined;
-    this.#notices = [];
+    this.#clearNotices();
     this.#dropping = false;
     this.#publish();
+  }
+
+  #clearNotices(): void {
+    this.#notAdded = NO_REFUSALS;
+    this.#notAddedCount = 0;
+    this.#notice = undefined;
+  }
+
+  #refuse(message: string): void {
+    this.#notAddedCount++;
+    if (this.#notAdded.length < MAX_LISTED_REFUSALS) this.#notAdded = Object.freeze([...this.#notAdded, message]);
   }
 
   #release(): void {
@@ -266,7 +287,7 @@ export class OverlayAttachments {
       const next = this.#entries.find(entry => !entry.file);
       if (next) void this.#read(next);
       else {
-        this.#notices.push(...this.#waiting.map(({ name }) => countRefusal(name)));
+        for (const { name } of this.#waiting) this.#refuse(countRefusal(name));
         this.#waiting = [];
       }
     }
@@ -291,7 +312,7 @@ export class OverlayAttachments {
         entry.source = undefined;
       } else {
         this.#entries = this.#entries.filter(item => item !== entry);
-        this.#notices.push(refusal!);
+        this.#refuse(refusal!);
       }
     }
     if (!this.#disposed) this.#pump();
@@ -323,14 +344,12 @@ export class OverlayAttachments {
     });
     const refusals = this.#refusals.filter(refusal => items.some(item => item.kind === refusal.kind)).map(refusal => refusal.message);
     const reading = items.filter(item => item.state === "reading").length;
-    const more = this.#notices.length - NOTICE_SENTENCES;
-    const notice = [...this.#notices.slice(0, NOTICE_SENTENCES),
-      ...(more > 0 ? [`${more} more ${more === 1 ? "file was" : "files were"} not added.`] : [])].join(" ");
     const blocked = refusals[0] ?? (reading === 0 ? undefined
       : reading === 1 ? "Wait until the file has been read." : "Wait until the files have been read.");
     this.#snapshot = Object.freeze({
-      items: Object.freeze(items), refusals: Object.freeze(refusals), dropping: this.#dropping,
-      ...(notice ? { notice } : {}), ...(blocked ? { blocked } : {})
+      items: Object.freeze(items), notAdded: this.#notAdded, notAddedCount: this.#notAddedCount,
+      refusals: Object.freeze(refusals), dropping: this.#dropping,
+      ...(this.#notice ? { notice: this.#notice } : {}), ...(blocked ? { blocked } : {})
     });
     this.#listeners.forEach(listener => listener());
   }

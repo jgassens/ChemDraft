@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { AssistantFile, PrepareAssistantFileResult } from "./index";
 import { MAX_ASSISTANT_TEXT_BYTES, assistantFileKind } from "./assistantFileTypes";
 import type { AttachmentSource } from "./attachmentSources";
-import { OverlayAttachments, type OverlaySubmission, type PrepareAttachment } from "./overlayAttachments";
+import { MAX_LISTED_REFUSALS, OverlayAttachments, type OverlaySubmission, type PrepareAttachment } from "./overlayAttachments";
 
 const kinds = ["image", "pdf", "document", "text", "structure"] as const;
 const source = (name: string, folder = false): AttachmentSource =>
@@ -11,6 +11,7 @@ const prepared = (name: string, byteSize = 1): AssistantFile =>
   ({ name, kind: assistantFileKind(name) ?? "text", byteSize, payload: { kind: "text", text: `content of ${name}` } });
 const prepareAll: PrepareAttachment = async ({ name }) => assistantFileKind(name)
   ? { ok: true, file: prepared(name) } : { ok: false, message: `${name} can't be added.` };
+const noNotices = { notAdded: [], notAddedCount: 0 };
 const names = (store: OverlayAttachments) => store.getSnapshot().items.map(item => item.name);
 const settled = (store: OverlayAttachments) => vi.waitFor(() => expect(store.getSnapshot().items.every(item => item.state === "ready")).toBe(true));
 const sent = (submission: OverlaySubmission) => { if (!submission.ok) throw new Error(submission.message); return submission; };
@@ -59,6 +60,7 @@ describe("adding files", () => {
     expect(signal.aborted).toBe(true);
     await settled(store);
     expect(names(store)).toEqual(["b.txt"]);
+    expect(store.getSnapshot()).toMatchObject(noNotices);
     expect(store.getSnapshot().notice).toBeUndefined();
     expect(store.heldFiles).toBe(1);
   });
@@ -71,37 +73,74 @@ describe("adding files", () => {
     store.add([source("a.png"), source("Spectra", true), source("paper.pdf"), source("gone.txt"), source("b.txt")]);
     await vi.waitFor(() => expect(store.getSnapshot().items.map(item => item.state)).toEqual(["ready", "ready"]));
     expect(names(store)).toEqual(["a.png", "b.txt"]);
-    expect(store.getSnapshot().notice).toBe("Spectra is a folder. Add the files inside it instead. "
-      + "paper.pdf can't be added: PDFs aren't accepted here. gone.txt couldn't be read. Check that it is still there and add it again.");
+    expect(store.getSnapshot().notAdded).toEqual(["Spectra is a folder. Add the files inside it instead.",
+      "paper.pdf can't be added: PDFs aren't accepted here.", "gone.txt couldn't be read. Check that it is still there and add it again."]);
+    expect(store.getSnapshot().notAddedCount).toBe(3);
+    expect(store.getSnapshot().notice).toBeUndefined();
   });
 
   it("clears a refusal when the user adds, removes, types or sends", async () => {
     const refuse = async (store: OverlayAttachments) => {
       store.add([source("x.zip")]);
-      await vi.waitFor(() => expect(store.getSnapshot().notice).toBe("x.zip can't be added."));
+      await vi.waitFor(() => expect(store.getSnapshot()).toMatchObject({ notAdded: ["x.zip can't be added."], notAddedCount: 1 }));
     };
     const store = await withFiles("a.txt", "b.txt");
     for (const clear of [() => store.add([source("c.txt")]), () => store.remove(store.getSnapshot().items[0]!.key),
       () => store.dismissNotice(), () => { submit(store); }]) {
       await refuse(store);
       clear();
-      expect(store.getSnapshot().notice).toBeUndefined();
+      expect(store.getSnapshot()).toMatchObject(noNotices);
       await settled(store);
     }
+  });
+
+  it("gives a problem that is not about one file by itself, in place of earlier refusals, and clears it the same way", async () => {
+    const store = new OverlayAttachments({ kinds, prepare: prepareAll });
+    store.add([source("x.zip")]);
+    await vi.waitFor(() => expect(store.getSnapshot().notAddedCount).toBe(1));
+    store.fail("The file window couldn't be opened.");
+    expect(store.getSnapshot()).toMatchObject({ ...noNotices, notice: "The file window couldn't be opened." });
+    store.dismissNotice();
+    expect(store.getSnapshot().notice).toBeUndefined();
+  });
+
+  it("keeps the same snapshot when nothing changed, and the same list when something else did", async () => {
+    const store = new OverlayAttachments({ kinds, prepare: prepareAll });
+    const empty = store.getSnapshot();
+    store.dismissNotice();
+    store.setDropping(false);
+    expect(store.getSnapshot()).toBe(empty);
+    store.add([source("x.zip"), source("y.zip")]);
+    await vi.waitFor(() => expect(store.getSnapshot().notAddedCount).toBe(2));
+    const before = store.getSnapshot();
+    expect(store.getSnapshot()).toBe(before);
+    store.setDropping(true);
+    expect(store.getSnapshot()).not.toBe(before);
+    expect(store.getSnapshot().notAdded).toBe(before.notAdded);
   });
 
   it("keeps ten files and says how many others were left out", async () => {
     const store = new OverlayAttachments({ kinds, prepare: prepareAll });
     store.add(Array.from({ length: 15 }, (_, index) => source(`${index}.txt`)));
-    await vi.waitFor(() => expect(store.getSnapshot().notice).toBeDefined());
+    await vi.waitFor(() => expect(store.getSnapshot().notAddedCount).toBe(5));
     expect(names(store)).toHaveLength(10);
-    expect(store.getSnapshot().notice).toMatch(/^10\.txt can't be added\. One request can include at most 10 files\..*2 more files were not added\.$/);
+    expect(store.getSnapshot().notAdded).toEqual([10, 11, 12, 13, 14]
+      .map(index => `${index}.txt can't be added. One request can include at most 10 files.`));
+  });
+
+  it("lists a bounded number of refusals, and counts them all", async () => {
+    const store = new OverlayAttachments({ kinds, prepare: prepareAll });
+    store.add(Array.from({ length: 3010 }, (_, index) => source(`${index}.txt`)));
+    await vi.waitFor(() => expect(store.getSnapshot().notAddedCount).toBe(3000));
+    expect(store.getSnapshot().notAdded).toHaveLength(MAX_LISTED_REFUSALS);
+    expect(store.getSnapshot().notAdded.at(-1)).toMatch(/^109\.txt can't be added\./);
   });
 
   it("applies the limits of the whole request as each file is read", async () => {
     const store = new OverlayAttachments({ kinds, prepare: async ({ name }) => ({ ok: true, file: prepared(name, MAX_ASSISTANT_TEXT_BYTES * 0.6) }) });
     store.add([source("a.txt"), source("b.txt")]);
-    await vi.waitFor(() => expect(store.getSnapshot().notice).toMatch(/^b\.txt can't be added: the text in this request/));
+    await vi.waitFor(() => expect(store.getSnapshot().notAdded).toEqual([
+      expect.stringMatching(/^b\.txt can't be added: the text in this request/)]));
     expect(names(store)).toEqual(["a.txt"]);
   });
 
