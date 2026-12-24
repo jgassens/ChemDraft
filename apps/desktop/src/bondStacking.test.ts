@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it } from "vitest";
 import { depictSmiles2D } from "@chemdraft/ocl-adapter";
 import { applyPatch, applyPatches, nativeDrawingStyleFromObjectStyle, type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
+import { atomLabelAtPoint, nativeAtomLabelPressBoxes } from "@chemdraft/layout-engine";
 import {
   applyNativeChainTool,
   applySingleBondToolAtPoint,
@@ -132,15 +133,22 @@ describe("a freeform bond drag along two bonds on one line", () => {
 describe("a freeform bond drag beside a hydrogen bond", () => {
   const origin = { x: 300, y: 300 };
   type Near = readonly [from: 1 | 2, degrees: number, reach: number];
-  /** C-O with an N `length` away at `tilt`, joined to the O by a hydrogen bond or by a plain one, and an unbonded C `near` the line, seen from either. */
+  /**
+   * Six carbons, none drawn with a label, since a bond let go on a letter ends on that atom, whichever way it went: two
+   * `length` apart at `tilt`, joined by a hydrogen bond or by a plain one, each with a carbon of its own, and a stray
+   * carbon `near` the line, seen from either of the two, bonded only to a carbon of its own.
+   */
   const joined = (order: "hydrogen" | "single", tilt: number, length: number, near?: Near) => {
     const partner = polar(origin, tilt, length);
     const beside = near ? polar(near[0] === 1 ? origin : partner, tilt + near[1] + (near[0] === 2 ? 180 : 0), near[2] * 22) : polar(origin, tilt, length + 200);
-    const d = drawing("COCN", [polar(origin, tilt + 120, 22), origin, beside, partner]);
-    const [c, o, x, n] = d.atoms;
-    const bonds: MoleculeBond[] = [{ id: "co", fromAtomId: c!.id, toAtomId: o!.id, order: "single" },
-      { id: "x", fromAtomId: o!.id, toAtomId: n!.id, order }];
-    const molecule = { ...d.molecule, atoms: near ? [c!, o!, n!, x!] : [c!, o!, n!], bonds };
+    const away = near ? polar(beside, tilt + near[1] + (near[0] === 2 ? 180 : 0), 22) : beside;
+    const d = drawing("CCCCCC", [polar(origin, tilt + 120, 22), origin, beside, partner, polar(partner, tilt - 60, 22), away]);
+    const [lead, left, stray, right, tip, stub] = d.atoms;
+    const bonds: MoleculeBond[] = [{ id: "co", fromAtomId: lead!.id, toAtomId: left!.id, order: "single" },
+      { id: "x", fromAtomId: left!.id, toAtomId: right!.id, order },
+      { id: "nm", fromAtomId: right!.id, toAtomId: tip!.id, order: "single" },
+      ...(near ? [{ id: "xy", fromAtomId: stray!.id, toAtomId: stub!.id, order: "single" } as const] : [])];
+    const molecule = { ...d.molecule, atoms: near ? [lead!, left!, right!, stray!, tip!, stub!] : [lead!, left!, right!, tip!], bonds };
     return { ...d, molecule, atoms: molecule.atoms };
   };
 
@@ -197,6 +205,32 @@ describe("a freeform bond drag beside a hydrogen bond", () => {
       const free = growth(d, 1, stop, { placementAltKey: true })!;
       expect(free.existingBond, order).toBeUndefined();
       expect(Math.hypot(free.newAtomPoint.x - stop.x, free.newAtomPoint.y - stop.y), order).toBeLessThan(1e-9);
+    }
+  });
+
+  it("a drag let go on the letters at the other end edits the hydrogen bond, where the bare line's end beside it does not", () => {
+    // CH3-OH...NH2-CH3, level, each methyl 120 degrees off the line. Unlike `joined`, this keeps its labels: they are the point.
+    const partner = polar(origin, 0, 1.4 * 22);
+    const d = drawing("CONC", [polar(origin, 120, 22), origin, partner, polar(partner, -60, 22)]);
+    const [lead, o, n, tip] = d.atoms;
+    const bonds: MoleculeBond[] = [{ id: "co", fromAtomId: lead!.id, toAtomId: o!.id, order: "single" },
+      { id: "x", fromAtomId: o!.id, toAtomId: n!.id, order: "hydrogen" },
+      { id: "nm", fromAtomId: n!.id, toAtomId: tip!.id, order: "single" }];
+    const molecule = { ...d.molecule, bonds };
+    const boxes = nativeAtomLabelPressBoxes(molecule);
+    const lettersOf = (atomId: string) => boxes.labels.find(label => label.atomId === atomId)!.letters;
+    // The last letter of each label, the H of "OH" (its run is centered on the O) and the 2 of "NH2", a hair inside the
+    // bottom right corner of its box. Straight along the line the planner edits the bond anyway, so this is off it.
+    for (const { from, end } of [{ from: 2, end: o! }, { from: 1, end: n! }]) {
+      const last = lettersOf(end.id).at(-1)!, letter = { x: last.x + last.width - 1, y: last.y + last.height - 1 };
+      const reach = Math.hypot(letter.x - end.x, letter.y - end.y), name = `to the ${end.element}`;
+      expect(atomLabelAtPoint(boxes, letter), name).toMatchObject({ atomId: end.id, drawn: true });
+      expect(reach, name).toBeGreaterThanOrEqual(9);
+      expect(growth({ ...d, molecule }, from, letter), name).toMatchObject({ existingBond: { bondId: "x" }, targetAtomId: end.id });
+      // The same distance from the atom, straight up and clear of every letter: the drag goes its own way.
+      const bare = { x: end.x, y: end.y - reach };
+      expect(atomLabelAtPoint(boxes, bare), name).toBeUndefined();
+      expect(growth({ ...d, molecule }, from, bare)?.existingBond, name).toBeUndefined();
     }
   });
 });
