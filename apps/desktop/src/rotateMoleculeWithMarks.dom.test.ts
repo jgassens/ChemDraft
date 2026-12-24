@@ -601,7 +601,7 @@ describe("a stationary atom's carried mark under the commit funnel", () => {
 type Platform = Extract<ShortcutPlatform, "macos" | "windows">;
 type StereoTags = { CIP_atoms?: [number, string][]; CIP_bonds?: [number, number, string][] };
 interface GraphIdentity {
-  smiles: string; formula: string; charge: number; radicals: number; stereo: StereoTags; atoms: number; bonds: number;
+  smiles: string; formula: string; charge: number; radicals: number | null; stereo: StereoTags; atoms: number; bonds: number;
 }
 interface AtomChemistry { formalCharge: number; markCharge: number; hydrogens: number }
 
