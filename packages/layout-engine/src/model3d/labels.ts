@@ -37,6 +37,7 @@ export function drawLabel(paint: Paint, ball: Ball, key: string, depth = ball.pa
     "paint-order": "stroke", stroke: small ? hex(paint.backdrop) : bright ? "#ffffff" : "#000000",
     "stroke-width": size * halo, "stroke-linejoin": "round"
   }, [{ kind: "text", key: key + "-text", text }]);
-  paint.include(page, size * (em / 2 + 0.25), size * 0.9);
-  paint.add(shape, depth, 2, opacity);
+  const w = size * (em / 2 + 0.25), h = size * 0.9;
+  paint.include(page, w, h);
+  paint.add(shape, paint.above(ball, w, h, depth), 2, opacity);
 }

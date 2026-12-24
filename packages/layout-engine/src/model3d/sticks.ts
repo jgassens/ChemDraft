@@ -25,7 +25,7 @@ function litNormal(dx: number, dy: number, distance: number) {
 
 function cylinder(paint: Paint, key: string, a: Point, b: Point, radius: number,
   color: number, depth: number, opacity: number, options: {
-    outer?: Model3DPoint;
+    outer?: Model3DPoint; owner?: Ball;
     cap?: number; split?: boolean; closed?: boolean;
   }) {
   const { cap, split, closed } = options;
@@ -72,11 +72,12 @@ function cylinder(paint: Paint, key: string, a: Point, b: Point, radius: number,
   }
   paint.include(a, r + line + 0.001);
   paint.include(b, s + line + 0.001);
+  paint.own(options.owner, a, b, Math.max(r, s) + line / 2, depth);
   paint.add(path, depth, 0, opacity);
 }
 
 function wireSegment(paint: Paint, key: string, p: Point, q: Point, width: number,
-  color: number, depth: number, opacity: number, round: boolean) {
+  color: number, depth: number, opacity: number, round: boolean, owner?: Ball) {
   const dx = q.x - p.x, dy = q.y - p.y, r = width / 2;
   const { nx, ny, bias } = litNormal(dx, dy, Math.max(1e-6, Math.hypot(dx, dy)));
   const stroke = paint.settings.look === "glossy" ? paint.gradient(false, {
@@ -86,6 +87,7 @@ function wireSegment(paint: Paint, key: string, p: Point, q: Point, width: numbe
     stroke, "stroke-width": width, "stroke-linecap": round ? "round" : "butt" }), depth, 0, opacity);
   paint.include(p, r);
   paint.include(q, r);
+  paint.own(owner, p, q, r, depth);
 }
 
 function half(paint: Paint, key: string, ball: Ball, rail: Rail, start: Model3DPoint, end: Model3DPoint,
@@ -152,7 +154,7 @@ function half(paint: Paint, key: string, ball: Ball, rail: Rail, start: Model3DP
     const part = last ? key : key + "-part" + i;
     const z = sortDepth((prev.depth + next.depth) / 2);
     if (wire) {
-      wireSegment(paint, part, prev, next, width, wireColor(ball, base), z, opacity, true);
+      wireSegment(paint, part, prev, next, width, wireColor(ball, base), z, opacity, true, ball);
     } else {
       // Overlap the first half under its mate to hide the antialiasing seam.
       const overlap = last && first ? opacity * Math.min(0.05, rail.radius / distance, Math.abs(v.z)) : 0;
@@ -166,7 +168,7 @@ function half(paint: Paint, key: string, ball: Ball, rail: Rail, start: Model3DP
         }
       }
       cylinder(paint, part, prev, tip, rail.radius, base, layer, opacity, {
-        cap: prev === a ? cap : 0, split: prev !== a, outer: rail.outer
+        cap: prev === a ? cap : 0, split: prev !== a, outer: rail.outer, owner: ball
       });
     }
     prev = next;
@@ -249,9 +251,9 @@ function dashes(paint: Paint, key: string, a: Ball, b: Ball, rail: Rail, candida
     const part = key + "-dash" + i + suffix;
     const alpha = opacity * Math.min(1, (high - low) / radius);
     if (wire) {
-      wireSegment(paint, part, p, q, (p.scale + q.scale) * rail.radius, wireColor(ball, base), depth, alpha, false);
+      wireSegment(paint, part, p, q, (p.scale + q.scale) * rail.radius, wireColor(ball, base), depth, alpha, false, ball);
     } else {
-      cylinder(paint, part, p, q, rail.radius, base, depth, alpha, { closed: true });
+      cylinder(paint, part, p, q, rail.radius, base, depth, alpha, { closed: true, owner: ball });
     }
   }
   let first = 0;

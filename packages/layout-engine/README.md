@@ -532,4 +532,6 @@ stay opaque while their labels fade in. In the other styles added hydrogens also
 Flat outlines appear in the last quarter of the morph. Without `morph` the model is fully drawn.
 The polar filter keeps H on N, O or S, using the parent ID or a single bond.
 Labels include supplied formal charges. Label ink and halo depend on the unfaded element
-colour and the backdrop, so they stay constant as the model turns.
+colour and the backdrop, so they stay constant as the model turns. A label sorts at its atom's depth,
+raised only above the pieces of that atom's own bond halves that touch its box, so nearer atoms and
+bonds, including the far half of its own bond, still cover it.

@@ -1,5 +1,6 @@
 // Adapted from ReShiki models3d.rs (6597dd4), MIT. See NOTICE.
 import type { LayoutBounds, LayoutPoint, PageSvgElementFragment as Shape, PageSvgFragment } from "../index";
+import type { Ball } from "./balls";
 import type { Model3DProjection } from "./projection";
 import type { Model3DSettings, Model3DView } from "./types";
 
@@ -27,6 +28,31 @@ function paperColor(view: Model3DView): number {
   return (channel(1) << 16) | (channel(2) << 8) | channel(3);
 }
 
+// Whether segment pq, widened by r, touches the box of half extents w and h around c.
+function touches(p: LayoutPoint, q: LayoutPoint, r: number, c: LayoutPoint, w: number, h: number) {
+  const ax = p.x - c.x, ay = p.y - c.y, dx = q.x - p.x, dy = q.y - p.y;
+  function crosses(w: number, h: number) {
+    let lo = 0, hi = 1;
+    for (const [s, d, e] of [[ax, dx, w], [ay, dy, h]]) {
+      if (!d) {
+        if (Math.abs(s) > e) return false;
+        continue;
+      }
+      const t = (-e - s) / d, u = (e - s) / d;
+      lo = Math.max(lo, Math.min(t, u));
+      hi = Math.min(hi, Math.max(t, u));
+    }
+    return lo <= hi;
+  }
+  if (crosses(w + r, h) || crosses(w, h + r)) return true;
+  const span = dx * dx + dy * dy;
+  for (const x of [-w, w]) for (const y of [-h, h]) {
+    const t = span ? Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / span)) : 0;
+    if (Math.hypot(ax + t * dx - x, ay + t * dy - y) < r) return true;
+  }
+  return false;
+}
+
 function gradientPrefix(id: string) {
   if (typeof id !== "string") return "_x";
   if (/^[a-z_][a-z0-9_.-]*$/i.test(id) && !id.startsWith("_x")) return id;
@@ -47,6 +73,8 @@ export function createPaint(camera: Model3DProjection, settings: Model3DSettings
   const definitions: Shape[] = [];
   const contour: Shape[] = [];
   const layers: { depth: number; priority: number; shape: Shape }[] = [];
+  // Pieces of each atom's own bond halves that sort nearer than the atom.
+  const owned = new Map<Ball, { p: LayoutPoint; q: LayoutPoint; r: number; depth: number }[]>();
   const prefix = gradientPrefix(idPrefix);
   let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
 
@@ -81,6 +109,21 @@ export function createPaint(camera: Model3DProjection, settings: Model3DSettings
     layers.push({ shape, depth, priority });
   }
 
+  function own(ball: Ball | undefined, p: LayoutPoint, q: LayoutPoint, r: number, depth: number) {
+    if (!ball || depth <= ball.page.depth) return;
+    const pieces = owned.get(ball);
+    if (pieces) pieces.push({ p, q, r, depth });
+    else owned.set(ball, [{ p, q, r, depth }]);
+  }
+
+  // A label rises above the own pieces that touch its box, and no further.
+  function above(ball: Ball, w: number, h: number, depth: number) {
+    for (const piece of owned.get(ball) ?? []) {
+      if (piece.depth > depth && touches(piece.p, piece.q, piece.r, ball.page, w, h)) depth = piece.depth;
+    }
+    return depth;
+  }
+
   function finish() {
     const fragments: Shape[] = [];
     const bounds: LayoutBounds = { ...camera.origin, width: 0, height: 0 };
@@ -109,7 +152,7 @@ export function createPaint(camera: Model3DProjection, settings: Model3DSettings
     return { fragments, bounds };
   }
 
-  return { camera, settings, backdrop, line, rim: hex(rim), alpha, contour, include, base, gradient, add, finish };
+  return { camera, settings, backdrop, line, rim: hex(rim), alpha, contour, include, base, gradient, add, own, above, finish };
 }
 
 export type Paint = ReturnType<typeof createPaint>;
