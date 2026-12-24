@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,6 +7,9 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { mainWindowSourceFiles } from "../../apps/desktop/src/testSupport/mainWindowSources";
 import { MAIN, SPLIT_DIR, isSplitSource, readCorpus, verifyCorpora } from "./verify-toplevel-move.mjs";
+
+// A file that never pauses for 60 seconds can fail reporting on slow machines.
+afterEach(async () => { await new Promise<void>(resolve => setImmediate(resolve)); });
 
 // Every tree is built inline and independently of any generator. Fixture files exist only in
 // temporary directories this test allocates and removes.

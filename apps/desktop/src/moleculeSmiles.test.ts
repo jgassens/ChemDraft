@@ -90,7 +90,7 @@ describe("Copy As SMILES messages", () => {
     const warnings: string[] = [];
     await copyAsSmiles(documentWith(mol), warnings);
     expect(warnings).toEqual([
-      "SMILES has no dative/coordination bond: 1 dashed bond(s) written as plain single."
+      "SMILES has no dative/coordination bond: 1 dative bond(s) written as plain single."
     ]);
     assertSmilesMessages(warnings);
   });

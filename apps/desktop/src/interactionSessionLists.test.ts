@@ -1,6 +1,6 @@
 // @vitest-environment node
 import ts from "typescript";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   EXPECTED_DISARM_IDENTITY_CASES,
   EXPECTED_DISARM_MACHINES,
@@ -32,6 +32,9 @@ import {
 import { SESSION_FAMILY_MACHINE_REFS, SESSION_FAMILY_ORDER, SESSION_FAMILY_REFS, SESSION_FAMILY_TRAITS } from "./interaction/sessions/families";
 import { createInteractionSessionRegistry } from "./interaction/sessions/sessionRegistry";
 import { readMainWindowSources } from "./testSupport/mainWindowSources";
+
+// A file that never pauses for 60 seconds can fail reporting on slow machines.
+afterEach(async () => { await new Promise<void>(resolve => setImmediate(resolve)); });
 
 /**
  * The main window keeps a dozen hand-written lists of which gesture refs a rule covers. A ref left out

@@ -25,6 +25,43 @@ export function actionShortcutKeys(action: ShortcutAction, overrides: ShortcutOv
 }
 
 /**
+ * `overrides` as they act. A default hover key gives way to a key the user gave another of `actions` for
+ * the same press, in the same scope or on a window command: a default that an update adds must neither
+ * take over nor disable a key already saved. Each hover action that lost a default this way is listed
+ * with the keys it has left. For reading only: never save the result, or the default stays gone once
+ * the user's key does.
+ *
+ * A key a window command has by default is no choice of the user's, even when their list repeats it:
+ * those overlap the hover keys by design, and over an atom or a bond the hover key wins.
+ */
+export function actingShortcutOverrides(
+  actions: readonly ShortcutAction[],
+  overrides: ShortcutOverrides = {},
+  platform: ShortcutPlatform = detectShortcutPlatform()
+): ShortcutOverrides {
+  const chords = (keys: readonly string[], scope: ShortcutScope) => keys.map(key => keysForScope(key, scope))
+    .filter(tokens => tokens.length > 0)
+    .map(tokens => shortcutChord(normalizeShortcut({ commandId: "candidate", keys: tokens }, platform)));
+  const taken: Record<ShortcutScope, Set<string>> = { commands: new Set(), atom: new Set(), bond: new Set() };
+  for (const { id, scope, defaults } of actions) {
+    const own = overrides[scope]?.[id];
+    if (!own?.length) continue;
+    if (scope !== "commands") own.forEach(key => taken[scope].add(key));
+    else {
+      const byDefault = new Set(chords(defaults, scope));
+      chords(own, scope).filter(chord => !byDefault.has(chord)).forEach(chord => taken.commands.add(chord));
+    }
+  }
+  const acting = { ...overrides };
+  for (const { id, scope, defaults } of actions) {
+    if (scope === "commands" || Object.hasOwn(overrides[scope] ?? {}, id)) continue;
+    const left = defaults.filter(key => !taken[scope].has(key) && !chords([key], scope).some(chord => taken.commands.has(chord)));
+    if (left.length < defaults.length) acting[scope] = { ...acting[scope], [id]: left };
+  }
+  return acting;
+}
+
+/**
  * Use the physical letter for hover actions, with Shift as the only case selector: the same
  * physical key fires the same hover letter regardless of layout or Caps Lock (Dvorak "." on KeyE
  * is still "e", AZERTY "," on KeyM is still "m"). The one exception is the two charge keys: when
@@ -86,16 +123,22 @@ export function recordedHoverKeyFromEvent(
   return shiftedHoverKeyAlternate(event) ?? hoverKeyFromEvent(event);
 }
 
-/** Apply overrides to a hover scope while retaining literal case and punctuation. */
+/**
+ * Apply overrides to a hover scope while retaining literal case and punctuation. A default key gives way
+ * to the user's own key (`actingShortcutOverrides`); a key two user keys claim, or two defaults, is dropped.
+ */
 export function createHoverShortcutRegistry(
   defaults: Readonly<Record<string, string>>,
   overrides?: Readonly<Record<string, readonly string[]>>
 ): ReadonlyMap<string, string> {
   const known = new Set(Object.values(defaults));
-  const entries = Object.entries(defaults).filter(([, id]) => !Object.hasOwn(overrides ?? {}, id));
-  for (const [id, keys] of Object.entries(overrides ?? {})) {
-    if (known.has(id)) entries.push(...keys.map(key => [key, id] as [string, string]));
-  }
+  const own = Object.entries(overrides ?? {}).filter(([id]) => known.has(id))
+    .flatMap(([id, keys]) => keys.map(key => [key, id] as [string, string]));
+  const ownKeys = new Set(own.map(([key]) => key));
+  const entries = [
+    ...Object.entries(defaults).filter(([key, id]) => !Object.hasOwn(overrides ?? {}, id) && !ownKeys.has(key)),
+    ...own
+  ];
   const registry = new Map<string, string>();
   const ambiguous = new Set<string>();
   for (const [key, id] of entries) {
@@ -170,9 +213,11 @@ export function editShortcut(
     commandId, keys: keysForScope(key, row.scope)
   }));
   const candidateId = "candidate";
+  // A row's keys as they act: a default that has given way to a user's key is no conflict and is not freed.
+  const acting = actingShortcutOverrides(actions, overrides, platform);
   const conflicts = createShortcutRegistry([
     ...bindings(action, keys, candidateId),
-    ...rows.flatMap((row, index) => bindings(row, actionShortcutKeys(row, overrides), String(index)))
+    ...rows.flatMap((row, index) => bindings(row, actionShortcutKeys(row, acting), String(index)))
   ], { platform }).conflicts().filter(conflict => conflict.commandIds.includes(candidateId));
   const conflictingRows = rows.filter((_, index) => conflicts.some(conflict => conflict.commandIds.includes(String(index))));
   const locked = conflictingRows.find(row => row.lockedReason);
@@ -181,7 +226,7 @@ export function editShortcut(
 
   const next = { ...overrides };
   for (const row of conflictingRows) {
-    const remaining = actionShortcutKeys(row, overrides).filter(key => {
+    const remaining = actionShortcutKeys(row, acting).filter(key => {
       const chord = shortcutChord(normalizeShortcut({ commandId: row.id, keys: keysForScope(key, row.scope) }, platform));
       return !conflicts.some(conflict => conflict.chord === chord);
     });

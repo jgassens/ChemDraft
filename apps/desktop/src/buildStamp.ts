@@ -15,6 +15,6 @@
  * Nothing else belongs here, so a merge conflict in this file is only ever two stamps: resolve it
  * by writing a new one.
  */
-const CURRENT_BUILD_STAMP = "12.23.16.50-settingsvalue";
+const CURRENT_BUILD_STAMP = "12.24.09.30-cleanupflip";
 
 export { CURRENT_BUILD_STAMP };

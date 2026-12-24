@@ -1108,6 +1108,7 @@ function DocumentObjectViewContent({
                   direction={growthPreview?.direction ?? { x: 1, y: 0 }}
                   key={atom.id}
                   object={object}
+                  arrowAtAtom={growthPreview?.arrowAtAtom}
                 />
               ))}
             {object.atoms
@@ -1120,6 +1121,8 @@ function DocumentObjectViewContent({
                   object={object}
                   targetAtom={object.atoms.find((candidate) => candidate.id === freeformPreview?.targetAtomId)}
                   editsExistingBond={freeformPreview?.existingBond !== undefined}
+                  bondStyle={freeformPreview?.bondStyle}
+                  arrowAtStart={freeformPreview?.arrowAtStart}
               />
             ))}
           </svg>
