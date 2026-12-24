@@ -13,11 +13,11 @@
 // The oracle for drawn bonds is the page render plan (`planPageSvgRender`), read independently of the
 // placement code; labels are read from their glyph ink boxes (`atomLabelInkBoxes`).
 import { describe, expect, it } from "vitest";
-import { createEmptyDocument, type DocumentObject, type ElectronMarkObject, type MoleculeAtom, type MoleculeBond,
-  type MoleculeObject } from "@chemdraft/chem-core";
+import { Acs1996StylePreset, ChemDraftSyntheticStylePreset, createEmptyDocument, DocumentStylePreset, RscJournalStylePreset, SketchStylePreset,
+  stylePresetToObjectStyle, type DocumentObject, type ElectronMarkObject, type MoleculeAtom, type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
 import {
   atomIdsOnRingsClosedByNewBonds, atomLabelInkBoxes, distanceToSegment, electronMarkInkRadius, electronMarkOwnLeadBondFraction, electronMarkPlacementReachPx,
-  electronMarkOwnLeadMarginPx, electronMarksClearingNewNeighbors, ElectronMarkPlacementIndex, nativeChargePlacementPointForAtom,
+  electronMarkOwnLeadMarginPx, electronMarksClearingNewNeighbors, ElectronMarkPlacementIndex, lonePairPlacementPlanForAtom, nativeChargePlacementPointForAtom,
   nativeLegacyChargeSlotPointForAtom, nativeRadicalPlacementPointForAtom, planMoleculeAtomLabels, planPageSvgRender,
   pointInsideRingsClosedByNewBonds, ringsClosedByNewBondsStorage, type LayoutBounds, type LayoutPoint, type NativeChargePlacementSign,
   type PageSvgFragment
@@ -236,16 +236,34 @@ describe("charge tool on a ring atom that already has a group", () => {
   }
 
   it("leaves a bare ring atom and a bare or terminal atom where they always were", () => {
+    const exact: string[] = [];
     for (const kind of rings) {
       const bare = ring(kind);
       for (let index = 0; index < kind.size; index++) {
         const point = nativeChargePlacementPointForAtom(bare, `r${index}`, [bare], page.width, page.height)!;
         // The bond tool's open slot, straight out of the ring (22.0 / 38.1 on a six-membered ring).
         const { own, other } = lead([bare], bare.id, `r${index}`, point);
+        // The sign makes a saturated ring's carbon draw "CH". Where its H then goes off both ring bonds, straight out of
+        // the ring (one of them ended at it before), the sign goes beside the H, still leading by the margin. Only an atom
+        // whose own label is drawn so is let off the exact spot: a label that stays where it was (the cyclopentane carbon
+        // r1's "CH", its H after the C) keeps the exact check.
+        const drawn = chargedAt(bare, `r${index}`);
+        const ownLabel = (target: MoleculeObject) => planMoleculeAtomLabels(target).find(plan => plan.atom.id === `r${index}`)!;
+        const asBefore = { ...drawn, style: { ...drawn.style, atomLabelAlignment: "center" } };
+        if (JSON.stringify(ownLabel(drawn).layout) !== JSON.stringify(ownLabel(asBefore).layout)) {
+          expect(kind.aromatic).toBe(false);
+          expect(own).toBeLessThanOrEqual(electronMarkPlacementReachPx(bare));
+          expect(other - own).toBeGreaterThanOrEqual(margin);
+          expectInkClear(chargeMark("charge", point, { objectId: bare.id, atomId: `r${index}` }), [drawn], `${kind.name} r${index}`);
+          continue;
+        }
         expect(own).toBeCloseTo(22, 6);
         if (kind.size === 6) expect(other).toBeCloseTo(38.1, 1);
+        exact.push(`${kind.name} r${index}`);
       }
     }
+    // Every benzene carbon, and the cyclopentane carbon whose "CH" is drawn as it was, keep the exact check.
+    expect(exact).toEqual(expect.arrayContaining([...Array.from({ length: 6 }, (_, index) => `benzene r${index}`), "cyclopentane r1"]));
     // A radical dot's first spot is the charge tool's spot without the lead check: equal where the slot leads.
     const isolated = molecule([{ id: "a", element: "N", formalCharge: 0, x: 200, y: 200 }], []);
     const terminal = molecule([{ id: "a", element: "C", formalCharge: 0, x: 200, y: 200 }, { id: "b", element: "C", formalCharge: 0, x: 178, y: 200 }],
@@ -281,6 +299,82 @@ describe("the charge tool keeps clear of the label its own sign brings", () => {
         .toStrictEqual(nativeLegacyChargeSlotPointForAtom(target, atomId, [target], page.width, page.height));
     });
   }
+});
+
+describe("a new radical dot, lone pair or charge on a ring N beside the H its atom writes clear of its bonds", () => {
+  // A ring N+ with its H straight out of the ring (`hydrogenSideAnchor`): the bond tool's open slot, where a radical
+  // dot's first spot is scored (and the lone pair's and the charge's search starts), is where that H now stands. The
+  // sizes are each preset's own: its label size and bond length.
+  const presets = [
+    { name: "the document style", preset: DocumentStylePreset }, { name: "ACS 1996", preset: Acs1996StylePreset },
+    { name: "the RSC journal style", preset: RscJournalStylePreset }, { name: "the default style", preset: ChemDraftSyntheticStylePreset },
+    { name: "the handwriting style", preset: SketchStylePreset }
+  ];
+
+  /** `kind`'s ring in `preset`'s style and bond length, its atom `index` a nitrogen of charge `charge` (its own). */
+  function ringN(kind: RingKind, preset: (typeof presets)[number]["preset"], index: number, charge: number): MoleculeObject {
+    const length = preset.drawing.bondLengthPx, centre = { x: 300, y: 300 };
+    const radius = length / (2 * Math.sin(Math.PI / kind.size));
+    const atoms = Array.from({ length: kind.size }, (_, at) => ({ id: `r${at}`, element: at === index ? "N" : "C", formalCharge: at === index ? charge : 0,
+      x: centre.x + radius * Math.cos(ringAngle(kind.size, at)), y: centre.y + radius * Math.sin(ringAngle(kind.size, at)) }));
+    const bonds = atoms.map((atom, at) => ({ id: `rb${at}`, fromAtomId: atom.id, toAtomId: atoms[(at + 1) % kind.size]!.id,
+      order: kind.aromatic && at % 2 === 0 ? "double" as const : "single" as const }));
+    return { ...molecule(atoms, bonds), style: stylePresetToObjectStyle(preset) };
+  }
+
+  /** The atom's own label as `target` draws it, its boxes on the page, and whether it was drawn off its centered layout. */
+  function ownLabel(target: MoleculeObject, atomId: string) {
+    const plan = planMoleculeAtomLabels(target).find(candidate => candidate.atom.id === atomId)!;
+    const centered = planMoleculeAtomLabels({ ...target, style: { ...target.style, atomLabelAlignment: "center" } }).find(candidate => candidate.atom.id === atomId)!;
+    return { moved: JSON.stringify(plan.layout) !== JSON.stringify(centered.layout), boxes: atomLabelInkBoxes(plan).map(box => ({
+      x: plan.anchor.x + box.x, y: plan.anchor.y + box.y, width: box.width, height: box.height })) };
+  }
+  const withMark = (target: MoleculeObject, atomId: string, change: Partial<MoleculeAtom>): MoleculeObject =>
+    ({ ...target, atoms: target.atoms.map(atom => atom.id === atomId ? { ...atom, ...change } : atom) });
+  const markOf = (markKind: ElectronMarkObject["markKind"], point: LayoutPoint, target: MoleculeObject, atomId: string): ElectronMarkObject =>
+    ({ ...chargeMark("mark", point, { objectId: target.id, atomId }), markKind, ...(markKind === "charge" ? {} : { charge: undefined }) });
+
+  it.each(presets)("stands a radical dot first placed on a ring N+ clear of the H its atom writes: $name", ({ preset }) => {
+    let moved = 0;
+    for (const kind of rings) for (let index = 0; index < kind.size; index++) {
+      const target = ringN(kind, preset, index, 1), atomId = `r${index}`, context = `${kind.name} r${index}`;
+      const point = nativeRadicalPlacementPointForAtom(target, atomId, [target], page.width, page.height)!;
+      // The dot takes one of the atom's hydrogens (a radical ion's), and the atom is drawn with it.
+      const drawn = withMark(target, atomId, { markRadicals: 1 });
+      const label = ownLabel(drawn, atomId);
+      if (!label.moved) {
+        // A label drawn as it always was: the dot's first spot is the scored slot, unchanged.
+        expect(point, context).toStrictEqual(nativeLegacyChargeSlotPointForAtom(target, atomId, [target], page.width, page.height));
+        continue;
+      }
+      moved++;
+      const mark = markOf("radical-dot", point, target, atomId);
+      for (const box of label.boxes) expect(boxDistance(point, box), `${context}: the dot meets its atom's label`).toBeGreaterThan(electronMarkInkRadius(mark));
+      expectInkClear(mark, [drawn], context);
+      expect(distance(point, target.atoms.find(atom => atom.id === atomId)!), `${context}: within the association reach`).toBeLessThanOrEqual(electronMarkPlacementReachPx(target));
+    }
+    expect(moved).toBeGreaterThan(3);
+  });
+
+  it.each(presets)("stands a new lone pair and a new charge clear of the H their atom writes: $name", ({ preset }) => {
+    for (const kind of rings) for (let index = 0; index < kind.size; index++) {
+      const atomId = `r${index}`, context = `${kind.name} r${index}`;
+      for (const charge of [0, 1]) {
+        // A lone pair stands in the largest gap between the atom's bonds, whatever its label.
+        const target = ringN(kind, preset, index, charge);
+        const pair = lonePairPlacementPlanForAtom(target, atomId, [target], page.width, page.height)!;
+        const pairMark = markOf("lone-pair", pair.center, target, atomId);
+        for (const box of ownLabel(target, atomId).boxes) {
+          expect(boxDistance(pair.center, box), `${context} N${charge ? "+" : ""}: the lone pair meets its atom's label`).toBeGreaterThan(electronMarkInkRadius(pairMark));
+        }
+      }
+      // The charge tool judges the label its sign brings (an N-H that gains the sign draws one more H).
+      const neutral = ringN(kind, preset, index, 0);
+      const sign = nativeChargePlacementPointForAtom(neutral, atomId, [neutral], page.width, page.height)!;
+      const drawn = withMark(neutral, atomId, { formalCharge: 1, markCharge: 1 });
+      expectInkClear(chargeMark("charge", sign, { objectId: neutral.id, atomId }), [drawn], context);
+    }
+  });
 });
 
 /** An atom of `element` at `centre` with 22 px single bonds to carbons at `degrees` (page angles, y down). */
@@ -382,8 +476,10 @@ describe("the charge tool keeps every spot clear of its own atom's label as draw
 });
 
 describe("the charge tool sizes the sign and predicts the label by the charge it applies", () => {
-  it("a circled 2+ on O with bonds at 0°, 135° and 270° clears the OH it draws at its own 8.31 px reach", () => {
-    const target = star("O", { x: 200, y: 200 }, [0, 135, 270]);
+  it("a circled 2+ on O with bonds at 0°, 90° and 315° clears the OH it draws at its own 8.31 px reach", () => {
+    // Bonds that leave the left side free, where both the H and the sign go. (With bonds at 0°, 135° and 270° the H was
+    // written on the 0° bond; drawn clear of the three, it is out of the sign's way.)
+    const target = star("O", { x: 200, y: 200 }, [0, 90, 315]);
     const sign: NativeChargePlacementSign = { charge: 2 };
     const mark = toolSign(sign, { x: 0, y: 0 });
     expect(electronMarkInkRadius(mark)).toBeCloseTo(8.31, 2);
@@ -758,7 +854,8 @@ describe("the charge tool measures its lead against every molecule on the page",
   });
 
   it("keeps the sign off another molecule's label, within the association reach, even where the spot already leads by the margin", () => {
-    const kind = rings[1]!;
+    // A benzene carbon draws a bare "C" with the sign; a saturated ring's draws "CH", its H on the scored spot itself.
+    const kind = rings[0]!;
     const target = ring(kind);
     const alone = nativeChargePlacementPointForAtom(target, "r0", [target], page.width, page.height)!;
     // A long label whose atom, 40 px to the left, is far from the spot (it leads by 18 px) but whose ink,

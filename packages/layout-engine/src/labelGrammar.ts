@@ -652,7 +652,7 @@ export function nativeSingleHeavyElementLabelValence(
   return { element, hydrogens: counts.get("H") ?? 0 };
 }
 
-/** The characters of a drawn group label that sit on its atom: its first or last `length`. */
+/** The characters of a drawn label that sit on its atom: its first or last `length`. */
 export interface AtomLabelAnchor {
   side: "start" | "end";
   length: number;
@@ -673,6 +673,19 @@ export interface AtomLabelAnchor {
     y: number;
     strokes?: readonly { x1: number; y1: number; x2: number; y2: number; halfWidth: number }[];
   };
+  /**
+   * Set only on an element label whose implicit hydrogens are drawn clear of its atom's two or more bonds
+   * (layout-engine's `hydrogenSideAnchor`), its element centered on the atom: before the element ("HN"), or on a line of
+   * their own below or above it. The label's text stays as on one line after the element ("NH", "NH2+"): only its
+   * layout changes. Display only.
+   */
+  hydrogens?: "left" | "below" | "above";
+  /**
+   * Set only with `hydrogens`' rule (`hydrogenSideAnchor`), on the element's own label with a mass number ("15NH"): the
+   * label's leading superscript is that mass number, which stands before the characters on the atom, as in the centered
+   * layout. Unset on every group label, so a group that begins with a mass number ("13CH3O") is laid out as it always was.
+   */
+  massNumber?: true;
 }
 
 /**

@@ -6017,9 +6017,9 @@ describe("ChemDraft desktop shell", () => {
     // builder call over every selected target (which marks go is decided once, on the starting page).
     expect(mainWindowSource).toContain("applyNativeMoleculePartDeleteTargets(currentDocument, selectedDeleteTargets)");
     // A lasso fragment or a genuine multi-molecule selection takes precedence over a hovered
-    // atom/bond; a lone atom/bond part still defers to the hovered target.
+    // atom/bond (and over an atom lit by its letters); a lone atom/bond part still defers to the hovered target.
     expect(mainWindowSource.indexOf("const selectionTakesPrecedence = selectedDeleteTargets.length > 1"))
-      .toBeLessThan(mainWindowSource.indexOf("const target = selectionTakesPrecedence ? undefined : hoveredNativeDeleteTargetRef.current"));
+      .toBeLessThan(mainWindowSource.indexOf("const target = selectionTakesPrecedence ? undefined : hoveredNativeKeyTarget()"));
     expect(mainWindowSource).toContain("Deleted selected molecule fragment");
   });
 

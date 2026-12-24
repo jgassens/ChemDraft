@@ -15,6 +15,6 @@
  * Nothing else belongs here, so a merge conflict in this file is only ever two stamps: resolve it
  * by writing a new one.
  */
-const CURRENT_BUILD_STAMP = "12.24.12.40-dativeformula";
+const CURRENT_BUILD_STAMP = "12.24.14.04-dativeformula";
 
 export { CURRENT_BUILD_STAMP };
