@@ -11,13 +11,14 @@
  * exist (`engineInput` returns the input itself, with nothing left out and no decline). The rule:
  *   1. Format: a SMILES whose structure, the text before the first space, has an arrow (`->` or `<-`), or a V3000
  *      molfile whose ordinary reading shows such a bond or fails. V2000 text, and a bond written only in a CXSMILES
- *      extension, are read as written. An arrow in a name or a label counts for nothing.
+ *      extension of a structure without an arrow, are read as written. An arrow in a name or a label counts for nothing.
  *   2. Acceptor: a nonmetal, or Be, Al, Ga, In, or Sn when its ordinary bond orders and charge add up to
  *      four (tin(IV)). Every other metal keeps its bond.
  *   3. Donor: any real atom, a metal too, but not a placeholder. In a molfile also not a thiol, a selenol or a
  *      pyrrole-type nitrogen that a dative bond joins to a metal, whichever way the arrow points.
  *   4. No unpaired-electron mark anywhere in the input.
- *   5. No atom of a SMILES written aromatic (in lower case) outside an aromatic ring, anywhere in the input.
+ *   5. No atom of a SMILES written aromatic (in lower case) outside a ring, anywhere in the input. The ring's other atoms
+ *      may be written either way, but an aromatic atom with no aromatic bond must have all its bonds and hydrogens.
  * A dative bond to a metal that 2 does not name stays in what the engine reads, and a miscounted one beside it is
  * still left out. A miscounted bond that fails 3, tin that is not tin(IV), and anything that fails 4 or 5 hand the
  * whole input back.
@@ -74,7 +75,7 @@ export interface EngineInput {
   agrees(parsed: RdkitJson): boolean;
 }
 
-interface UnsanitizedMol {
+interface EngineMol {
   get_num_atoms(): number;
   get_json(): string;
   get_v3Kmolblock(): string;
@@ -159,6 +160,7 @@ export function engineInput(value: string, engine: ParsingEngine, asRead: RdkitJ
   if ([...aromaticAtoms(json)].some((atom) => acceptors.has(atom))) return MISCOUNTED_DATIVE_BOND_MESSAGE;
   // An aromatic ring with no Kekulé form reads as order 0 too, and writing one is fatal to the engine.
   if (stated.length !== atoms.length || rdkitHasIndeterminateBonds(json) || hasAtomQuery(json)) return MISCOUNTED_DATIVE_BOND_MESSAGE;
+  if (hasUnfilledAromaticAtom(json, atoms, allBonds, engine)) return asWritten;
   // The engine keeps a stated count, except in a chiral bracket ("[Si@H]"), which it works out from the bonds.
   const asStated = molfile ? atoms.map(({ impHs }) => impHs) : hydrogens(text.replace(/@+(?:[A-Z]{2}\d+)?/g, ""), engine);
   // Only an acceptor that states no count needs the count that follows from its bonds, which takes a molfile written out.
@@ -197,31 +199,44 @@ export function engineInput(value: string, engine: ParsingEngine, asRead: RdkitJ
 }
 
 /**
- * Whether a nonmetal donor of a dative bond that an analysis of this SMILES leaves out has an odd number of unpaired
- * electrons without the bond. The donated pair is two of a carbene's, so an even number is no radical.
+ * Whether a SMILES from which an analysis left a dative bond out is a radical. The engine's reading of the text as
+ * written, dative bonds left in, decides: it is a radical exactly when an atom of that reading has an unpaired
+ * electron. Where the engine cannot read it (ether to BF3), `radicalElectronCount`, the analysis's own count, decides,
+ * and when that is null, whether a nonmetal donor has an odd number of unpaired electrons without the bond. The
+ * donated pair is two of a carbene's, so an even number is no radical there.
  */
-export async function hasRadicalDativeDonor(smiles: string): Promise<boolean> {
-  const engine = await ensureRdkit(), input = engineInput(smiles, engine, undefined);
+export async function isRadicalWithLeftOutBond(smiles: string, radicalElectronCount: number | null): Promise<boolean> {
+  const engine = await ensureRdkit();
+  const asWritten = readAtoms(smiles, engine);
+  if (asWritten) return asWritten.some(({ nRad }) => nRad > 0);
+  if (radicalElectronCount !== null) return radicalElectronCount > 0;
+  const input = engineInput(smiles, engine, undefined);
   if (typeof input === "string" || input.leftOut.length === 0) return false;
-  const mol = engine.get_mol(input.value);
-  if (!mol) return false;
-  try {
-    const atoms = rdkitAtoms(JSON.parse(mol.get_json!()) as RdkitJson);
-    return input.bonds.ends.some(([donor]) => atoms[donor]!.nRad % 2 !== 0 && !isMetalSymbol(elementSymbol(atoms[donor]!.z)));
-  } finally {
-    mol.delete();
-  }
+  const atoms = readAtoms(input.value, engine);
+  return atoms !== undefined && input.bonds.ends.some(([donor]) =>
+    atoms[donor]!.nRad % 2 !== 0 && !isMetalSymbol(elementSymbol(atoms[donor]!.z)));
 }
 
 /** Whether a molfile's ordinary reading shows a dative bond that may be miscounted. */
 const needsCloserLook = (asRead: RdkitJson): boolean => miscountedBonds(rdkitAtoms(asRead), bondsOf(asRead)).length > 0;
 
+/** The atoms of the engine's ordinary reading, undefined when it cannot read the text. */
+function readAtoms(text: string, engine: ParsingEngine): Atom[] | undefined {
+  const mol = engine.get_mol(text) as EngineMol | null;
+  if (!mol) return undefined;
+  try {
+    return mol.get_num_atoms() === 0 ? undefined : rdkitAtoms(JSON.parse(mol.get_json()) as RdkitJson);
+  } finally {
+    mol.delete();
+  }
+}
+
 /**
  * Reads something off the input as written: every atom kept, no valence check, nothing inferred. Without
  * `fastFindRings: false` this reading recurses once per atom and overflows a worker's stack from about 350.
  */
-function unsanitized<T>(text: string, engine: ParsingEngine, read: (mol: UnsanitizedMol) => T): T | undefined {
-  const mol = engine.get_mol(text, JSON.stringify({ sanitize: false, removeHs: false, fastFindRings: false })) as UnsanitizedMol | null;
+function unsanitized<T>(text: string, engine: ParsingEngine, read: (mol: EngineMol) => T): T | undefined {
+  const mol = engine.get_mol(text, JSON.stringify({ sanitize: false, removeHs: false, fastFindRings: false })) as EngineMol | null;
   if (!mol) return undefined;
   try {
     // Writing an empty structure is fatal to the engine.
@@ -264,19 +279,36 @@ function ordinaryHydrogens(text: string, engine: ParsingEngine): { withBond: num
   return withBond && withoutBond && { withBond, withoutBond };
 }
 
-/** The atoms the input draws aromatic, which the engine lists apart from the bonds, in the molecule's own numbering. */
-function aromaticAtoms(json: RdkitJson): number[] {
-  const extensions = (json.molecules[0]!.extensions ?? []) as { name?: string; aromaticAtoms?: number[] }[];
-  return extensions.flatMap((extension) => extension.name === "rdkitRepresentation" ? extension.aromaticAtoms ?? [] : []);
+/** The atoms and bonds the input draws aromatic, which the engine lists apart from the bonds, in the molecule's own numbering. */
+const representation = (json: RdkitJson) =>
+  ((json.molecules[0]!.extensions ?? []) as { name?: string; aromaticAtoms?: number[]; aromaticBonds?: number[] }[]).filter(({ name }) => name === "rdkitRepresentation");
+const aromaticAtoms = (json: RdkitJson): number[] => representation(json).flatMap((extension) => extension.aromaticAtoms ?? []);
+
+/** Whether an atom is drawn aromatic and lies in no ring. The ring's other atoms may be written either way, and a dative bond closes none. */
+function hasAromaticAtomOutsideRing(json: RdkitJson, bonds: readonly Bond[]): boolean {
+  const aromatic = aromaticAtoms(json);
+  if (aromatic.length === 0) return false;
+  const links = bonds.filter((bond) => !isDative(bond))
+    .map(({ atoms: [from, to] }, index): MoleculeBond => ({ id: `${index}`, fromAtomId: `${from}`, toAtomId: `${to}`, order: "single" }));
+  const bridges = bridgeBondIndices(links, (index, atom) => links[index]!.fromAtomId === atom ? links[index]!.toAtomId : links[index]!.fromAtomId, () => true);
+  const inRing = new Set(links.flatMap(({ fromAtomId, toAtomId }, index) => bridges.has(index) ? [] : [fromAtomId, toAtomId]));
+  return aromatic.some((atom) => !inRing.has(`${atom}`));
 }
 
-/** Whether an atom is drawn aromatic and lies in no ring made of such atoms alone. */
-function hasAromaticAtomOutsideRing(json: RdkitJson, bonds: readonly Bond[]): boolean {
-  const aromatic = new Set(aromaticAtoms(json));
-  const links = bonds.filter((bond) => !isDative(bond) && bond.atoms.every((atom) => aromatic.has(atom)))
-    .map(({ atoms: [from, to] }, index): MoleculeBond => ({ id: `${index}`, fromAtomId: `${from}`, toAtomId: `${to}`, order: "aromatic" }));
-  const bridges = bridgeBondIndices(links, (index, atom) => links[index]!.fromAtomId === atom ? links[index]!.toAtomId : links[index]!.fromAtomId, () => true);
-  return new Set(links.flatMap(({ fromAtomId, toAtomId }, index) => bridges.has(index) ? [] : [fromAtomId, toAtomId])).size < aromatic.size;
+/**
+ * Whether an atom drawn aromatic, none of whose bonds is, has too few bonds and hydrogens ("[c]1CCCC1"), or the engine
+ * cannot read it as an ordinary atom. The engine then finds no Kekulé form, but unlike a ring of aromatic bonds no bond
+ * of order 0 says so, and writing the structure out is fatal. Read as ordinary atoms it cannot fail that way, and the
+ * atom that lacks a bond shows as unpaired electrons.
+ */
+function hasUnfilledAromaticAtom(json: RdkitJson, atoms: readonly Atom[], bonds: readonly Bond[], engine: ParsingEngine): boolean {
+  const inAromaticBond = new Set(representation(json).flatMap(({ aromaticBonds = [] }) => aromaticBonds.flatMap((bond) => bonds[bond]!.atoms)));
+  const alone = aromaticAtoms(json).filter((atom) => !inAromaticBond.has(atom));
+  if (alone.length === 0) return false;
+  const plain = { ...json, molecules: [{ atoms: [...atoms], bonds: bonds.filter((bond) => !isDative(bond)).map(({ bo, atoms: ends }) => ({ bo, atoms: ends })) }] };
+  const read = readAtoms(subsetRdkitJson(plain, atoms.map((_atom, index) => index)), engine);
+  // The ordinary reading rewrites a nitrogen drawn with five bonds as N+ and O-; with a hydrogen on it ("[nH]1(=O)CCCC1") it is one of these too.
+  return !read || alone.some((atom) => read[atom]!.nRad > 0 || (atoms[atom]!.impHs > 0 && read[atom]!.chg !== atoms[atom]!.chg));
 }
 
 /** A placeholder ("*", "R#") matches any atom and states nothing; every other query may state a count. */

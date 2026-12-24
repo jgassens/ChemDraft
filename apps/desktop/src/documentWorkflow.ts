@@ -25565,7 +25565,7 @@ export function analysisFacingStructure(molecule: MoleculeObject, document?: Che
 
 /** The molfile of a drawn graph for the engine, and the atoms it holds, in its order. */
 function analysisMolfile(molecule: MoleculeObject): { structure: string; expanded: MoleculeObject } {
-  // A valid group label ("OMe", "Ph") is analysed as the atoms it stands for, appended after the
+  // A valid group label ("OMe", "Ph") is analyzed as the atoms it stands for, appended after the
   // drawn atoms so every drawn atom keeps its index in the engine's input.
   const { molecule: expanded, placeholderAtoms } = expandNativeMoleculeLabelGroups(molecule);
   return {

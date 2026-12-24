@@ -395,13 +395,14 @@ describe("chemdraft reaction", () => {
 
   it("fails invalid and radical agents by naming the agent SMILES", async () => {
     const tempo = "CC1(C)CCCC(C)(C)N1[O]";
-    // A radical on an atom away from a dative bond is still a radical agent: the bond is left out of what the engine reads,
-    // and the unpaired electron it finds on the other atoms is counted.
+    // Beside a left-out dative bond the engine's reading of the agent as written decides, and where it cannot read the
+    // agent (the last one), the donor without the bond.
     const outputs: Record<string, string> = { "not-a-smiles": "bad-agent.svg", "[CH3]": "radical-agent.svg", [tempo]: "tempo-agent.svg",
       "[CH2]N->B": "dative-radical-agent.svg", "[NH2]->B": "dative-donor-radical-agent.svg",
       "[NH2]->B.[NH2]->B": "dative-two-radicals-agent.svg",
       "Cl[Cu]Cl.[NH2]->B": "dative-radical-beside-catalyst-agent.svg",
-      "Cl[Cu]OCC[NH]->B": "dative-radical-on-catalyst-agent.svg", "[2H]->B": "dative-deuterium-agent.svg" };
+      "Cl[Cu]OCC[NH]->B": "dative-radical-on-catalyst-agent.svg", "[2H]->B": "dative-deuterium-agent.svg",
+      "CN1C=CN(C)[C]1->B": "dative-carbene-agent.svg", "[NH2]->[Al](Cl)(Cl)Cl": "dative-unreadable-radical-agent.svg" };
     for (const agent of Object.keys(outputs)) {
       const out = join(outputDirectory, outputs[agent]!);
       const stdout: string[] = [];
@@ -438,9 +439,10 @@ describe("chemdraft reaction", () => {
       "O=[Mn]=O.N->B": "BH6MnNO2", "N->[Cu](<-N)(Cl)Cl.N->B": "BCl2CuH12N3", "N->[Cu+2].N->B": "BCuH9N2",
       // Equal parts, and a drawn [H] at the bond.
       "Cl[Cu]Cl.N->B.N->B": "B2Cl2CuH12N2", "Cl[Cu]Cl.[H]N([H])([H])->B": "BCl2CuH6N",
-      // The metal in one part with the bond; then a carbene, whose two electrons are the bond, and a drawn hydrogen.
+      // The metal in one part with the bond; then a drawn hydrogen, and an agent the engine cannot read as written.
       "Cl[Cu]OCCN->B": "C2H9BClCuNO", "Cl[Fe](Cl)OCCN->B": "C2H9BCl2FeNO", "C[Al](C)OCCN->B": "C4H15AlBNO",
-      "CN1C=CN(C)[C]1->B": "C5H11BN2", "N->[H]": "H4N"
+      "Cl[Ti](Cl)OCCN->B": "C2H9BCl2NOTi", "B<-NCCO[Cu]OCCN->B": "C4H18B2CuN2O2",
+      "N->[H]": "H4N", "CCO(CC)->B(F)(F)F": "C4H10BF3O"
     };
     const agents = Object.keys(formulas);
     const rendered = await renderReactionScheme({ reactants: ["CCO"], products: ["CC=O"], agents });
