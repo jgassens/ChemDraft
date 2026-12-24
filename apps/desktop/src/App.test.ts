@@ -2597,11 +2597,17 @@ describe("ChemDraft desktop shell", () => {
     expect(hoveredNativeTargetShortcutCommand(bondTarget, "H")).toBe("bond.setHoveredBondDisplay.hashed");
     expect(hoveredNativeTargetShortcutCommand(bondTarget, "b")).toBe("bond.setHoveredBondDisplay.bold");
     expect(hoveredNativeTargetShortcutCommand(bondTarget, "d")).toBe("bond.setHoveredBondDisplay.dashed");
+    // D (Shift+D) over a bond is the dative arrow; over an atom it is no key of the set.
+    expect(hoveredNativeTargetShortcutCommand(bondTarget, "D")).toBe("bond.setHoveredBondDisplay.dative");
+    expect(hoveredNativeTargetShortcutCommand(atomTarget, "D")).toBeUndefined();
     expect(hoveredNativeTargetShortcutCommand(bondTarget, "c")).toBeUndefined();
-    // MainWindow's canvas hover path has no jsdom layout harness, so pin both user-facing outcomes
-    // through the same source-wiring assertions used by the other hover-hotkey status tests.
-    expect(mainWindowSource).toContain('setStatus("Dashed (dative) display needs a single bond")');
-    expect(mainWindowSource).toContain('"Set hovered bond to dashed (dative): no covalent valence on either atom"');
+    // MainWindow's canvas hover path has no jsdom layout harness, so pin where both user-facing outcomes
+    // (the refusal on a double or triple bond, the status after the style) come from, through the same
+    // source-wiring assertions used by the other hover-hotkey status tests. The `d` key draws the dashed
+    // single bond; the sentences themselves are tested in threeBondTools.test.ts.
+    expect(mainWindowSource).toContain("nativeBondToolStyleRefusal(currentDocument, target, bondStyle)");
+    expect(mainWindowSource).toContain("nativeBondToolStyleOutcome(selectedDocument, nextDocument, target, bondStyle");
+    expect(mainWindowSource).toContain('setHoveredNativeBondDisplayStyle("dashed-single")');
 
     // Nickname labels: verbatim text labels on the hovered atom, case-sensitive like the
     // element keys. `e` over an atom is Et — the arrow tool only gets `e` with nothing hovered.

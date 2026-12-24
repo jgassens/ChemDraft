@@ -628,8 +628,12 @@ describe("joining two molecules that hold hydrogen bonds, dashed single bonds an
       expect(held.refusals).toEqual([undefined, undefined, undefined]);
       expect(held.texts.map(([first]) => first!.structureFormat)).toEqual(["molfile-v2000", "molfile-v2000", "molfile-v2000"]);
       const dashed = { bondStyle: "dashed" } as const;
-      expect(either(pair(["N", "Zn"], { order: "single", display: { ...dashed, dativeArrow: true } })))
-        .toEqual(either(pair(["N", "Zn"], { order: "single", display: dashed })));
+      // The V2000 refusal names an arrow "dative bond" and an old dashed one "dative (dashed) bond"; all else is alike.
+      const arrow = either(pair(["N", "Zn"], { order: "single", display: { ...dashed, dativeArrow: true } }));
+      const old = either(pair(["N", "Zn"], { order: "single", display: dashed }));
+      expect(arrow.texts).toEqual(old.texts);
+      expect(arrow.refusals.map(text => text?.replace("1 dative bond", "1 dative (dashed) bond"))).toEqual(old.refusals);
+      expect(arrow.refusals[0]).toContain("1 dative bond written as plain single");
     });
   });
 });

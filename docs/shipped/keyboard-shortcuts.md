@@ -58,6 +58,11 @@ can read the native file finishes the move.
   something else in the set (`null` entries), and clears `defaultShortcut` too — the engine falls
   back `shortcut ?? defaultShortcut`.
 - **Hover hotkeys are case-sensitive** (`b` → Br vs `B` → boron, `c` → C vs `C` → Cl).
+- **A key the user saved wins over a default hover key.** When an update gives a hover command a default
+  key (`D` over a bond), a key the user already gave another command for that press, in the same hover
+  scope or on a window command, stays the user's. The default command then has no key, and Preferences
+  shows it as Unassigned, until the user gives it one or frees theirs (`actingShortcutOverrides` in the
+  shortcut engine, `customHoverShortcutTables` for the canvas). Nothing is written to the saved keys.
 
 ## What the set covers
 
@@ -81,10 +86,11 @@ can read the native file finishes the move.
 - **Hovered bond:** `1`/`2`/`3` order, ring fusion `4`–`8` (four- to eight-membered rings,
   bulging away from the molecule body), `9`/`0` the two chair cyclohexanes, `a` fuse benzene,
   plus new display commands `bond.setHoveredBondDisplay.*` (`w` wedge, `h`/`H`/`W` hashed,
-  `d` sets the dative (dashed) style, which on this branch removes the bond's covalent valence
-  from both atoms, so implicit hydrogens and the formula change with it (the status line says so),
-  and it applies only to single bonds — a double or triple bond refuses the dashed style; `b` sets
-  bold.)
+  `d` sets the dashed single bond, which counts as a real bond, so hydrogens and the formula stay
+  those of a plain single bond; on a double or triple bond it is refused; `D` (Shift+D) sets the dative
+  arrow, from the first atom to the second (to the metal when exactly one end is a metal), and turns an
+  arrow round; there is no key for the hydrogen bond, `bond.setHoveredBondDisplay.hydrogen`; `b` sets
+  bold. Over an atom, `d` keeps its D label and `D` is no key.)
 - **Menus:** Export `Ctrl+Cmd+E`, zoom `Shift+Cmd+<`/`>`, rulers `Cmd+;`, crosshairs `Alt+Cmd+X`,
   front/back `Cmd+[`/`Cmd+]` (the classic orientation; the one-step variants are unbound), flip
   `Shift+Cmd+H`/`V`. Chords the apps already share (Cmd+N/O/S, clipboard, Copy As, `Cmd+D` CDXML,
@@ -157,6 +163,7 @@ the features that caused them.
 
 ## Tests
 
+- `savedShortcutKeys.test.ts` — a saved key against a default hover key, on all three platforms.
 - `keybindingScheme.test.ts` — the set's command and hover keys on macOS and Windows (platform passed
   in), unbound commands, custom keys overriding the set, F5/Ctrl+R never bound.
 - `App.test.ts` — "builds the built-in shortcut set's keys" (registry resolutions, conflicts empty

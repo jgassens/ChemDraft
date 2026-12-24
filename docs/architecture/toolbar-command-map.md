@@ -22,7 +22,9 @@ ChemDraw uses XML toolbar files. ChemDraft's initial native toolbar format is a 
 | `Custom_Bond_Wedge.png` | `tool.wedgeBond` | Draw a solid wedge bond | Active |
 | `Custom_Bond_Hashed.png` | `tool.hashedBond` | Draw a hashed wedge bond | Active |
 | Original `wavyBond` SVG glyph in `icons.tsx` | `tool.wavyBond` | Draw a wavy single bond, explicitly unknown at its from atom; click again to reverse | Active; bond flyouts and Customize gallery; no hover key |
-| `Custom_Bond_Dashed.png` | `tool.dashedBond` | Draw a dashed bond | Active |
+| `Custom_Bond_Dashed.png` | `tool.dashedBond` | Draw a dashed single bond: display only, chemically a plain single bond; on a dative or hydrogen bond it makes the dashed single bond; hover key `d` (`bond.setHoveredBondDisplay.dashed`) | Active |
+| Original `dativeBond` SVG glyph in `icons.tsx` | `tool.dativeBond` | Draw a dative arrow from donor to acceptor (to the metal when one end is a metal); on an arrow a click reverses it, on an older dashed dative bond it makes the arrow with the same donor; hover key `D` (`bond.setHoveredBondDisplay.dative`) | Active; bond flyouts and Customize gallery; searchable as coordinate, coordination, donor, acceptor |
+| Original `hydrogenBond` SVG glyph in `icons.tsx` | `tool.hydrogenBond` | Draw a hydrogen bond between two atoms already drawn, or convert the bond between them; a click or a drag into empty space draws nothing; `bond.setHoveredBondDisplay.hydrogen`, no key | Active; bond flyouts and Customize gallery; searchable as H-bond |
 | `Custom_Bond_Bold.png` | `tool.boldBond` | Draw a bold bond | Active |
 | `Custom_Draw_Line.png` | `tool.chain` | Press-drag an alkane zig-zag chain along the straight drag axis; carries the Chain tools flyout (long-press / Alt+ArrowDown) | Active |
 | — (original `chainFlexible` glyph in `icons.tsx`; no custom asset) | `tool.chainFlexible` | Press-drag a chain whose zig-zag bends to follow the pointer path | Active; in the `tool.chain` flyout in both palette sections |

@@ -1,6 +1,6 @@
 import { graphicObjectIntersectsPolygon, graphicObjectIntersectsRect } from "@chemdraft/art-engine";
 import {
-  type ChemDraftDocument, type DocumentObject, type DocumentPatch, type MoleculeAtom, type MoleculeObject, applyPatches, chemicalBonds
+  type ChemDraftDocument, type DocumentObject, type DocumentPatch, type MoleculeAtom, type MoleculeObject, applyPatches, chemicalBonds, isHydrogenBond
 } from "@chemdraft/chem-core";
 import { planNativeArtVisual } from "@chemdraft/layout-engine";
 import {
@@ -347,9 +347,7 @@ function nativeMoleculeSelectionInRect(
   const atomIds = object.atoms
     .filter((atom) => pointInRect(atom, rect))
     .map((atom) => atom.id);
-  const bondIds = object.bonds
-    .filter((bond) => nativeBondIntersectsRect(object, bond, rect))
-    .map((bond) => bond.id);
+  const bondIds = regionSelectedBondIds(object, atomIds, (bond) => nativeBondIntersectsRect(object, bond, rect));
 
   if (atomIds.length === 0 && bondIds.length === 0) {
     return undefined;
@@ -366,6 +364,23 @@ function nativeMoleculeSelectionInRect(
   return { objectId: object.id, kind: "parts", atomIds, bondIds };
 }
 
+/**
+ * The bonds a box or lasso takes: those it touches. A hydrogen bond with only one of its two atoms
+ * inside is left out, and so is the molecule on its other end: the region is around one molecule, and
+ * the bond only reaches out of it. A region over the bond alone (neither atom inside), or around both
+ * atoms, takes it.
+ */
+function regionSelectedBondIds(
+  object: MoleculeObject,
+  insideAtomIds: readonly string[],
+  touches: (bond: MoleculeObject["bonds"][number]) => boolean
+): string[] {
+  const inside = new Set(insideAtomIds);
+  return object.bonds
+    .filter((bond) => touches(bond) && !(isHydrogenBond(bond) && inside.has(bond.fromAtomId) !== inside.has(bond.toAtomId)))
+    .map((bond) => bond.id);
+}
+
 function nativeMoleculeSelectionInPolygon(
   object: MoleculeObject,
   polygon: readonly ClientPoint[]
@@ -373,9 +388,7 @@ function nativeMoleculeSelectionInPolygon(
   const atomIds = object.atoms
     .filter((atom) => pointInPolygon(atom, polygon))
     .map((atom) => atom.id);
-  const bondIds = object.bonds
-    .filter((bond) => nativeBondIntersectsPolygon(object, bond, polygon))
-    .map((bond) => bond.id);
+  const bondIds = regionSelectedBondIds(object, atomIds, (bond) => nativeBondIntersectsPolygon(object, bond, polygon));
 
   if (atomIds.length === 0 && bondIds.length === 0) {
     return undefined;

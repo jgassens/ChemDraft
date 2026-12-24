@@ -175,3 +175,34 @@ describe.each(["macos", "windows"] as const)("Keyboard Preferences (%s)", platfo
     expect(loadKeybindingSettings().overrides?.chemdraw?.atom?.["atom.setHoveredElement.F"]).toEqual([stored]);
   });
 });
+
+describe.each([["macos", "MacIntel"], ["windows", "Win32"], ["linux", "Linux x86_64"]] as const)(
+  "a key saved before an update made it a default (%s)", (_platform, navigatorPlatform) => {
+    const originalPlatform = Object.getOwnPropertyDescriptor(navigator, "platform");
+    beforeEach(() => {
+      host.desktop = false;
+      Object.defineProperty(navigator, "platform", { configurable: true, value: navigatorPlatform });
+    });
+    afterEach(() => {
+      if (originalPlatform) Object.defineProperty(navigator, "platform", originalPlatform);
+      else Reflect.deleteProperty(navigator, "platform");
+      history.replaceState(null, "", "/");
+    });
+
+    it("is the user's: the Dative row has no key, and nothing is called a conflict", async () => {
+      saveKeybindingSettings({ scheme: "chemdraw", overrides: { chemdraw: { bond: { "bond.setHoveredBondDisplay.hashed": ["D"] } } } });
+      history.replaceState(null, "", "/?window=preferences#keyboard");
+      await act(async () => root.render(createElement(PreferencesWindow)));
+      const keyButton = (title: string) => [...container.querySelectorAll(".preferences-shortcut-list li")]
+        .find(row => row.querySelector("strong")?.textContent === title)!.querySelector("button")!;
+      const dative = "Set Hovered Bond Display: Dative", hashed = "Set Hovered Bond Display: Hashed";
+      expect([keyButton(hashed).textContent, keyButton(dative).textContent]).toEqual(["D", "Unassigned"]);
+      expect(container.querySelector('[aria-label="Shortcut conflict"]')).toBeNull();
+      // Recording the same key again is no conflict either, and saves the same keys.
+      await act(async () => { keyButton(hashed).focus(); keyButton(hashed).click(); });
+      await act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "D", code: "KeyD", shiftKey: true, bubbles: true, cancelable: true })); });
+      expect(container.querySelector('[aria-label="Shortcut conflict"]')).toBeNull();
+      expect(loadKeybindingSettings().overrides?.chemdraw).toEqual({ bond: { "bond.setHoveredBondDisplay.hashed": ["D"] } });
+    });
+  }
+);

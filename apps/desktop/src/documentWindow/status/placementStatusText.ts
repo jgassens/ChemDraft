@@ -1,28 +1,13 @@
 import type { ArrowObject } from "@chemdraft/chem-core";
 import {
-  type NativeAtomSproutRefusal, type NativeBondDisplayStyle, type NativeMoleculeDeleteTarget, type NativeMoleculeTemplateId,
-  type NativeTemplateFallbackReason, nativeArtToolForCommand
+  type NativeAtomSproutRefusal, type NativeBondToolDisplayStyle, type NativeMoleculeDeleteTarget, type NativeMoleculeTemplateId,
+  type NativeTemplateFallbackReason, nativeArtToolForCommand, nativeBondToolLabel
 } from "../../documentWorkflow";
 import { capitalizeLabel } from "../canvasPrimitives";
 import type { NativePlacementDragState } from "../types/gestureStateTypes";
 
-export function nativeBondToolStatusLabel(bondStyle: NativeBondDisplayStyle | undefined): string {
-  if (bondStyle === "wavy") return "wavy bond";
-  if (bondStyle === "wedge") {
-    return "solid wedge bond";
-  }
-  if (bondStyle === "hashed") {
-    return "hashed wedge bond";
-  }
-  if (bondStyle === "dashed") {
-    return "dashed bond";
-  }
-  if (bondStyle === "bold") {
-    return "bold bond";
-  }
-  if (bondStyle === "dashed-second-line") return "double bond with one line dashed";
-
-  return "single bond";
+export function nativeBondToolStatusLabel(bondStyle: NativeBondToolDisplayStyle | undefined): string {
+  return nativeBondToolLabel(bondStyle);
 }
 
 export function nativePlacementStatusLabel(drag: NativePlacementDragState): string {

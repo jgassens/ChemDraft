@@ -1007,12 +1007,14 @@ describe("bond-tool drags match bond clicks", () => {
     // A hydrogen bond joins C2H9NO as separate molecules; a dative arrow and an old dashed one answer alike.
     type Outcome = [bond: string, status: string, undo: string, formula: string];
     const last = "last document change";
+    const dashedSingleStatus = "Dashed single bond: counts as a real bond. For a metal use Dative Bond.";
     const refused = (noun: string): Outcome =>
       ["unchanged", `A hydrogen bond cannot be drawn as a ${noun}; make it a real bond first (key 1, 2 or 3)`, "", "C2H9NO"];
     const table: Record<string, { hydrogen: Outcome; dashedSingle: Outcome; dative: Outcome }> = {
       "tool.bond": {
         hydrogen: ["single", "Changed bond order", last, "C2H7NO"],
-        dashedSingle: ["double", "Changed bond order", last, "C2H6NO"],
+        // The Bond tool makes a dashed single bond plain, as it does an arrow or an old dashed dative bond.
+        dashedSingle: ["single", "Made bond plain", "Made bond plain", "C2H7NO"],
         dative: ["single", "Made bond plain", "Made bond plain", "C2H7NZn"]
       },
       "tool.doubleBond": {
@@ -1045,10 +1047,11 @@ describe("bond-tool drags match bond clicks", () => {
         dashedSingle: ["single bold", "Applied bold bond style", last, "C2H7NO"],
         dative: ["single bold", "Applied bold bond style", last, "C2H7NZn"]
       },
+      // The Dashed tool draws the dashed single bond: a real single bond, on a hydrogen bond, an arrow and an old dative bond too.
       "tool.dashedBond": {
-        hydrogen: refused("dashed bond"),
-        dashedSingle: ["single dashed", "Set bond to dashed (dative): no covalent valence on either atom", last, "C2H9NO"],
-        dative: ["unchanged", "dashed bond already applied", "", "C2H8NZn"]
+        hydrogen: ["single dashed-single", dashedSingleStatus, last, "C2H7NO"],
+        dashedSingle: ["unchanged", "dashed single bond already applied", "", "C2H7NO"],
+        dative: ["single dashed-single", dashedSingleStatus, last, "C2H7NZn"]
       },
       "tool.doubleBond:dashed": {
         hydrogen: ["double dashed-second-line", "Set bond to a double bond with one line dashed", last, "C2H6NO"],
@@ -1067,8 +1070,13 @@ describe("bond-tool drags match bond clicks", () => {
       const after = middle(clicked.after[0]!);
       if (bond === "unchanged") expect(clicked.after).toEqual(clicked.before);
       else expect([after.order, after.display?.bondStyle].filter(Boolean).join(" ")).toBe(bond);
+      // A status that already ends in a period (the Dashed tool's) takes the note after a space alone.
+      const joiner = statusText.endsWith(".") ? " " : ". ";
       const formulaNote = start!.chemistry!.formula === "C2H8NZn" && formula !== "C2H8NZn"
-        ? `. The formula changed from C2H8NZn to ${formula} because a dashed bond doesn't count toward valence.` : "";
+        ? `${joiner}The formula changed from C2H8NZn to ${formula} because a dative bond doesn't count toward valence.`
+        // A hydrogen bond made real: only the three kind tools say so.
+        : kind === "hydrogen bond" && tool === "tool.dashedBond"
+          ? `${joiner}The formula changed from C2H9NO to ${formula} because a hydrogen bond is not a chemical bond.` : "";
       expect([clicked.statusText, clicked.undoable, clicked.after[0]!.chemistry?.formula]).toEqual([statusText + formulaNote, undo !== "", formula]);
       if (undo) expect(clicked.undoStatus).toBe(`Undid ${undo}`);
 
