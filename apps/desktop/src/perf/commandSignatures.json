@@ -268,8 +268,8 @@
     "name": "external_tool_sign_in",
     "async": true,
     "generics": "<R: Runtime>",
-    "parameters": "app: tauri::AppHandle<R>, tool: ToolId,",
-    "returnType": "Result<terminal::SignInLaunch, String>"
+    "parameters": "app: tauri::AppHandle<R>, tool: ToolId, request: sign_in::SignInRequest,",
+    "returnType": "Result<sign_in::SignInReply, String>"
   },
   {
     "file": "external_tools/mod.rs",
