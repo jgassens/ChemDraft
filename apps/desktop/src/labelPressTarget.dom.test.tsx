@@ -9,8 +9,14 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as oclAdapter from "@chemdraft/ocl-adapter";
-import { applyPatch, type ChemDraftDocument, type DocumentObject, type MoleculeObject, type Point } from "@chemdraft/chem-core";
-import { atomLabelInkBoxes, nativeAtomHitRadiusPx, planMoleculeAtomLabels } from "@chemdraft/layout-engine";
+import {
+  Acs1996StylePreset, applyPatch, ChemDraftSyntheticStylePreset, DocumentStylePreset, RscJournalStylePreset, SketchStylePreset, stylePresetToObjectStyle,
+  type ChemDraftDocument, type ChemDraftStylePreset, type DocumentObject, type MoleculeObject, type Point
+} from "@chemdraft/chem-core";
+import {
+  atomLabelInkBoxes, atomLabelRunAdvance, atomLabelRunClipShapes, nativeAtomHitRadiusPx, nativeAtomLabelChargeHitBoxes, planMoleculeAtomLabels
+} from "@chemdraft/layout-engine";
+import { nativeMoleculeHitFromPointerTarget } from "./interaction/hitTest";
 import { MainWindow } from "./MainWindow";
 import * as workflow from "./documentWorkflow";
 import {
@@ -115,6 +121,17 @@ function bondUnderLetters() {
   expect(gap(point, atom)).toBeGreaterThan(nativeAtomHitRadiusPx);
   expect(gap(point, middleOf(molecule!, bond.id))).toBeGreaterThan(3);
   return { document, molecule: molecule!, atom, bond, point };
+}
+
+/**
+ * ONC drawn in a 30 px label font, so that the letters of its O and of its N meet over the middle of the bond between
+ * them. At the usual size the N stands on its atom with its H beside or on a line of its own (`hydrogenSideAnchor`),
+ * and no label of that bond reaches the 11 px to its middle any more.
+ */
+function labelsMeetOverBond(): ChemDraftDocument {
+  const document = pasted("ONC");
+  const [molecule] = molecules(document);
+  return change(document, molecule!.id, { style: { ...molecule!.style, atomLabelFontSizePx: 30 } } as Partial<MoleculeObject>);
 }
 
 describe("a press on a label's letters", () => {
@@ -425,7 +442,7 @@ describe("a press on a label's letters", () => {
     });
 
     it("the middle of a bond that two labels cover stays the bond's, for its order and for a ring", async () => {
-      const document = pasted("ONC");
+      const document = labelsMeetOverBond();
       const [molecule] = molecules(document);
       const oxygen = labelOf(molecule!, "OH"), nitrogen = labelOf(molecule!, "NH");
       const middle = { x: (oxygen.atom.x + nitrogen.atom.x) / 2, y: (oxygen.atom.y + nitrogen.atom.y) / 2 };
@@ -626,7 +643,8 @@ describe("a press on a label's letters", () => {
     });
 
     it("an atom's circle comes before the letters over it, also for a ring over that atom's bond", async () => {
-      const document = drawnAt(pasted("CNC"), [[283, 300], [300, 300], [311, 319]]);
+      // Both bonds of the N leave to the left, so that its NH stays centered and its letters reach out over the first carbon's circle.
+      const document = drawnAt(pasted("CNC"), [[283, 300], [300, 300], [289, 281]]);
       const [molecule] = molecules(document);
       for (const tool of ["tool.cyclohexane", "tool.benzene", "tool.chairCyclohexaneA", "tool.bond", "tool.chain"]) {
         await mount(tool, document, 400);
@@ -1345,7 +1363,7 @@ describe("a press on a label's letters", () => {
     it.each(["tool.bond", "tool.doubleBond", "tool.wedgeBond", "tool.cyclohexane", "tool.chain", "tool.chainFlexible"])(
       "%s: a press there never adds a separate molecule, though the browser gives it to the page", async (tool) => {
         // The bond shows a hair of its line between two labels, and its catcher is no longer than that.
-        const document = pasted("ONC");
+        const document = labelsMeetOverBond();
         const [molecule] = molecules(document);
         const [bond] = molecule!.bonds;
         const middle = middleOf(molecule!, bond!.id);
@@ -1368,6 +1386,384 @@ describe("a press on a label's letters", () => {
         expect(reachedPage).toContainEqual({ x: 309, y: 300 });
         expect(reachedPage.length).toBeGreaterThan(10);
       });
+  });
+
+  // An element label among two or more bonds writes its hydrogens where no bond ends at them (`hydrogenSideAnchor`): beside the
+  // element, or on a line of their own below or above it. A press and a let-go on the moved H, on its count, on a sign and in the
+  // narrow gap between the two lines are on the atom; beside the letters they are on the page.
+  describe("a label with its hydrogens moved off the element's line", () => {
+    const bigLabels = (document: ChemDraftDocument) => {
+      const [molecule] = molecules(document);
+      return change(document, molecule!.id, { style: { ...molecule!.style, atomLabelFontSizePx: 30 } } as Partial<MoleculeObject>);
+    };
+    type Side = "below" | "above" | "left";
+    // The carbons lie up to either side of the N for an H below it, down to either side for an H above, to the right for an H on the left.
+    const cases: Array<[name: string, make: () => ChemDraftDocument, label: string, side: Side, gapReachable: boolean]> = [
+      ["NH, H below", () => drawnAt(pasted("CNC"), [[281, 289], [300, 300], [319, 289]]), "NH", "below", false],
+      ["NH, H above", () => drawnAt(pasted("CNC"), [[281, 311], [300, 300], [319, 311]]), "NH", "above", false],
+      ["NH2+, H2 below", () => drawnAt(pasted("C[NH2+]C"), [[281, 289], [300, 300], [319, 289]]), "NH2+", "below", false],
+      ["NH2+, H2 above", () => drawnAt(pasted("C[NH2+]C"), [[281, 311], [300, 300], [319, 311]]), "NH2+", "above", true],
+      ["NH, H below, in a 30 px font", () => bigLabels(drawnAt(pasted("CNC"), [[281, 289], [300, 300], [319, 289]])), "NH", "below", true],
+      ["HN, H on the left", () => drawnAt(pasted("CNC"), [[322, 290], [300, 300], [322, 310]]), "NH", "left", false]
+    ];
+
+    /** The N's label as drawn, the points on its parts beyond the atom's circle, and the points just beside its letters. */
+    function readLabel(document: ChemDraftDocument, label: string, side: Side) {
+      const [molecule] = molecules(document);
+      const plan = planMoleculeAtomLabels(molecule!).find((candidate) => candidate.label === label)!;
+      expect(plan.labelAnchor?.hydrogens, label).toBe(side);
+      const { atom, runs } = labelOf(molecule!, label);
+      const run = (text: string) => plan.layout.runs.findIndex((candidate) => candidate.text === text);
+      const [element, hydrogen] = [runs[run("N")]!, runs[run("H")]!];
+      const count = run("2") < 0 ? undefined : runs[run("2")], sign = plan.layout.chargeHitBounds ? runs.at(-1) : undefined;
+      const middle = (box: Box): Point => ({ x: (box.left + box.right) / 2, y: (box.top + box.bottom) / 2 });
+      // Between the two lines: from the ink of the upper letter to that of the lower, as wide as the two.
+      const between: Box | undefined = side === "left" ? undefined : {
+        left: Math.max(element.left, hydrogen.left), right: Math.min(element.right, hydrogen.right),
+        top: side === "below" ? element.bottom : hydrogen.bottom, bottom: side === "below" ? hydrogen.top : element.top
+      };
+      const beyond = (point: Point) => gap(point, atom) > nativeAtomHitRadiusPx + 0.2;
+      const gapPoints = between ? [middle(between), plus(middle(between), 0.4 - (between.right - between.left) / 2, 0),
+        plus(middle(between), (between.right - between.left) / 2 - 0.4, 0)].filter(beyond) : [];
+      const onLabel: Array<[string, Point]> = [
+        ["the H", middle(hydrogen)], ...(count ? [["its count", middle(count)] as [string, Point]] : []),
+        ...(sign ? [["the sign", middle(sign)] as [string, Point]] : []), ...gapPoints.map((point): [string, Point] => ["the gap", point])
+      ];
+      // 2.5 px past each letter, clear of every other run, of the atom's circle and of every bond (which a pointer near it lights).
+      const toBond = (point: Point, { fromAtomId, toAtomId }: MoleculeObject["bonds"][number]) => {
+        const [from, to] = [fromAtomId, toAtomId].map((id) => molecule!.atoms.find((candidate) => candidate.id === id)!);
+        const along = Math.max(0, Math.min(1, ((point.x - from!.x) * (to!.x - from!.x) + (point.y - from!.y) * (to!.y - from!.y)) / gap(from!, to!) ** 2));
+        return gap(point, { x: from!.x + (to!.x - from!.x) * along, y: from!.y + (to!.y - from!.y) * along });
+      };
+      const beside = [element, hydrogen].flatMap((letter) => [letter.left - 2.5, letter.right + 2.5].map((x) => ({ x, y: middle(letter).y })))
+        .filter((point) => beyond(point) && molecule!.bonds.every((bond) => toBond(point, bond) > 11)
+          && runs.every((box) => !inBox({ left: box.left - 0.5, right: box.right + 0.5, top: box.top - 0.5, bottom: box.bottom + 0.5 }, point)));
+      return { molecule: molecule!, atom, element, hydrogen, between, onLabel, beside, hydrogenSide: side, gapPoints };
+    }
+
+    /** The atoms of the one molecule `before` that the gesture gave a bond. */
+    const addedTo = (before: MoleculeObject) => {
+      const after = molecules(current()).find((candidate) => candidate.id === before.id)!;
+      return [...new Set(after.bonds.slice(before.bonds.length).flatMap((bond) => [bond.fromAtomId, bond.toAtomId]))].filter((id) => before.atoms.some((atom) => atom.id === id));
+    };
+
+    it.each(cases)("%s: a click on the H, its count, its sign and the gap acts on the N as a click on the N does", async (_name, make, label, side, gapReachable) => {
+      const document = make();
+      const { molecule, atom, onLabel, gapPoints } = readLabel(document, label, side);
+      expect(onLabel.length).toBeGreaterThanOrEqual(1);
+      // Where the two lines are far enough apart that the gap lies outside the atom's circle, it is clicked too.
+      if (gapReachable) expect(gapPoints.length).toBeGreaterThan(0);
+      for (const tool of ["tool.bond", "tool.cyclohexane"]) {
+        for (const [part, point] of onLabel) {
+          const name = `${tool} on ${part} at ${point.x - atom.x}, ${point.y - atom.y}`;
+          // What the same click in the same direction gives inside the atom's circle.
+          const toward = 4 / gap(point, atom);
+          await mount(tool, document);
+          await click(plus(atom, (point.x - atom.x) * toward, (point.y - atom.y) * toward));
+          const onAtom = molecules(current());
+
+          await mount(tool, document);
+          const before = molecules(current());
+          await hover(point);
+          expect(highlight(), name).toEqual({ atomId: atom.id, bond: false });
+          await click(point);
+          expect(molecules(current()), name).toHaveLength(1);
+          expect(molecules(current()), name).toEqual(onAtom);
+          expect(molecules(current())[0]!.atoms.length, name).toBeGreaterThan(before[0]!.atoms.length);
+          expect(addedTo(molecule), name).toContain(atom.id);
+          expect(molecules(current())[0]!.bonds.slice(0, molecule.bonds.length), name).toEqual(molecule.bonds);
+          await command("edit.undo");
+          expect(molecules(current()), name).toEqual(before);
+          expect(undoable(), name).toBe(false);
+        }
+      }
+    });
+
+    it.each(cases)("%s: a click just beside the letters is a new molecule on the page, and leaves this one as it was", async (_name, make, label, side) => {
+      const document = make();
+      const { atom, beside } = readLabel(document, label, side);
+      expect(beside.length).toBeGreaterThanOrEqual(1);
+      for (const tool of ["tool.bond", "tool.cyclohexane"]) {
+        for (const point of beside) {
+          const name = `${tool} at ${point.x - atom.x}, ${point.y - atom.y}`;
+          await mount(tool, document);
+          expect(elementAt(point), name).toBe(page());
+          const before = molecules(current());
+          await hover(point);
+          expect(highlight(), name).toEqual({ atomId: undefined, bond: false });
+          await click(point);
+          const after = molecules(current());
+          expect(after, name).toHaveLength(2);
+          expect(after[0], name).toEqual(before[0]);
+        }
+      }
+    });
+
+    /** One drag of the Bond tool begun at `from`, let go at `point`: what it showed, left and said; one undo takes it back. */
+    async function letGoAt(document: ChemDraftDocument, from: Point, point: Point) {
+      await mount("tool.bond", document);
+      const before = molecules(current());
+      const shown = await drag(from, plus(from, (point.x - from.x) / 2, (point.y - from.y) / 2), point);
+      const after = molecules(current()), said = status(), changed = undoable();
+      if (changed) {
+        await command("edit.undo");
+        expect(molecules(current())).toEqual(before);
+        expect(undoable()).toBe(false);
+      }
+      return { shown, after, said, changed };
+    }
+
+    /** Where the line shown by a drag from the second molecule of `document` ends, on the page. */
+    const endShown = (document: ChemDraftDocument, line: string) => {
+      const [x2, y2] = ["x2", "y2"].map((name) => Number(new RegExp(`${name}="([^"]*)"`).exec(line)![1]));
+      return plus(document.pages[0].objects[1]!, x2!, y2!);
+    };
+
+    it.each(cases)("%s: a bond from another molecule let go on the H, its count, its sign or the gap ends on the N; beside the letters, on a new atom", async (_name, make, label, side) => {
+      const alone = make();
+      const { molecule, atom, onLabel, beside } = readLabel(alone, label, side);
+      // Two carbons of another molecule a little over a bond length from the letters, on the side the H is.
+      const from = plus(atom, side === "left" ? -30 : 26, side === "above" ? -26 : 24);
+      const document = drawnAt(pasted("CC", { x: 100, y: 100 }, alone), [[from.x, from.y], [from.x + 22, from.y]]);
+      const onAtom = await letGoAt(document, from, atom);
+      expect(onAtom.changed).toBe(true);
+      expect(onAtom.after.map((candidate) => candidate.atoms.length)).toEqual([molecule.atoms.length + 2]);
+      for (const [part, point] of onLabel) {
+        const result = await letGoAt(document, from, point);
+        expect(result, part).toEqual(onAtom);
+        // The line shown before the release ends on the N, not where the pointer is.
+        expect(gap(endShown(document, result.shown.line!), atom), part).toBeLessThan(0.01);
+      }
+      for (const point of beside) {
+        const name = `beside at ${point.x - atom.x}, ${point.y - atom.y}`;
+        const result = await letGoAt(document, from, point);
+        expect(result.after.map((candidate) => candidate.atoms.length), name).toEqual([molecule.atoms.length, 3]);
+        expect(result.after[0], name).toEqual(molecule);
+        // The line shown ends where the release puts its own new atom, the way the pointer was, and not on the N (the round
+        // end it draws there is no proof: a join to another molecule draws it too).
+        const end = endShown(document, result.shown.line!), added = result.after[1]!.atoms.at(-1)!;
+        expect(gap(end, added), name).toBeLessThan(0.01);
+        expect(gap(end, atom), name).toBeGreaterThan(nativeAtomHitRadiusPx);
+        const cross = (end.x - from.x) * (point.y - from.y) - (end.y - from.y) * (point.x - from.x);
+        expect(Math.abs(cross) / gap(from, end) / gap(from, point), name).toBeLessThan(Math.sin(15 * Math.PI / 180));
+      }
+    });
+
+    // Each of the two lines has a blank of its own: here the N's is the hair before its sign, or that after its mass number,
+    // and the H's the hair before its 2, which was no part of the label while a label kept only one.
+    describe("the hair between the H and its count", () => {
+      const face = { family: "Patrick Hand", status: "loaded" } as FontFace;
+      const fonts = { load: async () => [face], check: () => true, forEach: (callback: (value: FontFace) => void) => callback(face) };
+      const styledAs = (document: ChemDraftDocument, style: Record<string, unknown>, isotope?: number) => {
+        const [molecule] = molecules(document);
+        return change(document, molecule!.id, { style: { ...molecule!.style, ...style },
+          atoms: molecule!.atoms.map((atom) => atom.element === "N" && isotope ? { ...atom, isotope } : atom) } as Partial<MoleculeObject>);
+      };
+      const ammonium = () => drawnAt(pasted("C[NH2+]C"), [[284.444, 284.444], [300, 300], [315.556, 284.444]]);
+      afterEach(() => { Reflect.deleteProperty(document, "fonts"); });
+
+      it.each<[string, () => ChemDraftDocument, string, Point | undefined]>([
+        ["NH2+ in 24 px Courier", () => styledAs(ammonium(), { atomLabelFontFamily: "Courier New, Courier, monospace", atomLabelFontSizePx: 24 }), "NH2+", { x: 308, y: 325 }],
+        ["15NH2+, handwritten", () => styledAs(ammonium(), { atomLabelFontFamily: "Patrick Hand, cursive", atomLabelFontSizePx: 24 }, 15), "15NH2+", undefined]
+      ])("%s: a click there and a bond let go there act on the N", async (_name, make, label, given) => {
+        Object.defineProperty(document, "fonts", { configurable: true, get: () => fonts });
+        const alone = make(), [molecule] = molecules(alone);
+        const { atom, runs } = labelOf(molecule!, label);
+        const plan = planMoleculeAtomLabels(molecule!).find((candidate) => candidate.label === label)!;
+        const run = (text: string) => runs[plan.layout.runs.findIndex((candidate) => candidate.text === text)]!;
+        const [hydrogen, count] = [run("H"), run("2")];
+        const point = given ?? { x: (hydrogen.right + count.left) / 2, y: (hydrogen.top + hydrogen.bottom) / 2 };
+        // Between the two, on no ink and beyond the N's own circle.
+        expect(point.x).toBeGreaterThan(hydrogen.right);
+        expect(point.x).toBeLessThan(count.left);
+        expect(runs.some((box) => inBox(box, point))).toBe(false);
+        expect(gap(point, atom)).toBeGreaterThan(nativeAtomHitRadiusPx);
+
+        await mount("tool.bond", alone);
+        const before = molecules(current());
+        await hover(point);
+        expect(highlight()).toEqual({ atomId: atom.id, bond: false });
+        await click(point);
+        expect(molecules(current()).map((candidate) => candidate.atoms.length)).toEqual([molecule!.atoms.length + 1]);
+        expect(addedTo(molecule!)).toContain(atom.id);
+        await command("edit.undo");
+        expect(molecules(current())).toEqual(before);
+
+        const from = plus(atom, 30, 34);
+        const both = drawnAt(pasted("CC", { x: 100, y: 100 }, alone), [[from.x, from.y], [from.x + 22, from.y]]);
+        const onAtom = await letGoAt(both, from, atom), result = await letGoAt(both, from, point);
+        expect(onAtom.after.map((candidate) => candidate.atoms.length)).toEqual([molecule!.atoms.length + 2]);
+        expect(result).toEqual(onAtom);
+        expect(gap(endShown(both, result.shown.line!), atom)).toBeLessThan(0.01);
+      });
+    });
+  });
+
+  // The box a charge sign is hit by is its run's whole layout box, with blank over and under the ink. With the hydrogens to the
+  // left of the N the sign stands right below or above a bond, that blank over the bond's own line: there it is the bond's.
+  describe("a charge sign beside a bond", () => {
+    const presets = [Acs1996StylePreset, DocumentStylePreset, ChemDraftSyntheticStylePreset, RscJournalStylePreset, SketchStylePreset];
+    /** C[NH2+]O or C[NH2+]C in the preset's style, its N at (300, 300), the carbon at `turn` degrees and the other atom `wide` farther on. */
+    function ammonium(preset: ChemDraftStylePreset, end: string, turn: number, wide: number): MoleculeObject {
+      const [first, second] = [turn, turn + wide].map((degrees) => ({ formalCharge: 0,
+        x: 300 + preset.drawing.bondLengthPx * Math.cos(degrees * Math.PI / 180), y: 300 - preset.drawing.bondLengthPx * Math.sin(degrees * Math.PI / 180) }));
+      return {
+        id: "m", type: "molecule", x: 250, y: 250, width: 100, height: 100, rotation: 0,
+        style: { ...stylePresetToObjectStyle(preset), source: "chemdraft-native-drawing" },
+        atoms: [{ id: "n", element: "N", formalCharge: 1, x: 300, y: 300 }, { id: "c", element: "C", ...first }, { id: "e", element: end, ...second }],
+        bonds: ["c", "e"].map((toAtomId) => ({ id: `n-${toAtomId}`, fromAtomId: "n", toAtomId, order: "single" })),
+        structure: "", structureFormat: "smiles", superatoms: [], rGroups: []
+      } as unknown as MoleculeObject;
+    }
+    const inkOf = (molecule: MoleculeObject, atomId: string) => {
+      const plan = planMoleculeAtomLabels(molecule).find((candidate) => candidate.atom.id === atomId);
+      return !plan ? [] : atomLabelInkBoxes(plan).map(({ x, y, width, height }): Box =>
+        ({ left: plan.anchor.x + x, right: plan.anchor.x + x + width, top: plan.anchor.y + y, bottom: plan.anchor.y + y + height }));
+    };
+    const center = ({ left, right, top, bottom }: Box): Point => ({ x: (left + right) / 2, y: (top + bottom) / 2 });
+    /** What hover, selection and the eraser take at `point`, given the target the canvas draws there for the N's sign, and what the Bond tool takes. */
+    function taken(molecule: MoleculeObject, point: Point) {
+      const box = nativeAtomLabelChargeHitBoxes(molecule).find(({ atomId, x, y, width, height }) =>
+        atomId === "n" && inBox({ left: x, right: x + width, top: y, bottom: y + height }, point));
+      const rect = window.document.createElementNS("http://www.w3.org/2000/svg", "rect");
+      rect.setAttribute("data-hit-target", "atom");
+      rect.setAttribute("data-atom-id", "n");
+      const hit = nativeMoleculeHitFromPointerTarget(molecule, point, box ? rect : undefined, { bondHitRadius: 8 });
+      const target: workflow.NativeMoleculeDeleteTarget | undefined = hit && { objectId: molecule.id, ...hit };
+      const press = workflow.nativeLabelPressTarget({ objects: [molecule] }, point, target) ?? target;
+      const name = (part: workflow.NativeMoleculeDeleteTarget | undefined) => part?.kind === "bond" ? part.bondId : part?.atomId;
+      return { hover: name(target), bondTool: name(press) };
+    }
+    beforeEach(() => {
+      const face = { family: "Patrick Hand", status: "loaded" } as FontFace;
+      Object.defineProperty(document, "fonts", { configurable: true,
+        get: () => ({ load: async () => [face], check: () => true, forEach: (callback: (value: FontFace) => void) => callback(face) }) });
+    });
+    afterEach(() => { Reflect.deleteProperty(document, "fonts"); });
+
+    it.each(presets.map((preset) => [preset.name, preset] as const))("%s: the middle of a bond is the bond's and the middle of the sign's ink the N's, all the way round", (_name, preset) => {
+      let middles = 0, underLetters = 0;
+      for (const end of ["O", "C"]) for (const wide of [60, 108, 120]) for (let turn = 0; turn < 360; turn += 5) {
+        const molecule = ammonium(preset, end, turn, wide), at = `C[NH2+]${end} at ${turn}, ${wide} wide`;
+        const ink = inkOf(molecule, "n"), sign = ink.pop()!;
+        for (const { id } of molecule.bonds) {
+          const middle = middleOf(molecule, id);
+          expect(inBox(sign, middle), at).toBe(false);
+          // Where both bonds leave to the left at 60 degrees, a centered NH2+ draws its N over a middle: for the drawing tools a
+          // letter is its atom's, as before, but on a bond between two labels (75 of these 4320 middles, over all presets).
+          const underLetter = ink.some((letter) => inBox(letter, middle));
+          if (underLetter) expect(wide, at).toBe(60);
+          const letterHasIt = underLetter && (id === "n-c" || end === "C");
+          expect(taken(molecule, middle), `${id}, ${at}`).toEqual({ hover: id, bondTool: letterHasIt ? "n" : id });
+          middles += 1;
+          if (letterHasIt) underLetters += 1;
+        }
+        // In one shape the sign is drawn over the O's own letter, and the O is the nearer of the two.
+        const point = center(sign), other = inkOf(molecule, "e").some((letter) => inBox(letter, point));
+        if (other) expect([preset.id, end, turn, wide]).toEqual([Acs1996StylePreset.id, "O", 265, 108]);
+        expect(taken(molecule, point), `the sign, ${at}`).toEqual({ hover: "n", bondTool: other ? "e" : "n" });
+      }
+      expect(middles).toBe(864);
+      expect(underLetters).toBeLessThanOrEqual(30);
+    });
+
+    it("everywhere in the box of a sign beside moved hydrogens: its ink is the N's, its blank the nearer's of ink and bond, for every tool alike", () => {
+      let bonds = 0, atoms = 0;
+      for (const preset of presets) for (const end of ["O", "C"]) for (const wide of [60, 108, 120]) for (let turn = 0; turn < 360; turn += 15) {
+        const molecule = ammonium(preset, end, turn, wide), ink = inkOf(molecule, "n"), sign = ink.pop()!;
+        // A label left centered keeps the whole of its sign's box, as before.
+        const moved = planMoleculeAtomLabels(molecule).find(({ atom }) => atom.id === "n")!.labelAnchor !== undefined;
+        const [box] = nativeAtomLabelChargeHitBoxes(molecule).filter(({ atomId }) => atomId === "n");
+        if (!box) continue;
+        const toLine = (point: Point, toAtomId: string) => {
+          const to = molecule.atoms.find(({ id }) => id === toAtomId)!, length = gap(to, molecule.atoms[0]!);
+          const along = Math.max(0, Math.min(1, ((point.x - 300) * (to.x - 300) + (point.y - 300) * (to.y - 300)) / length ** 2));
+          return gap(point, { x: 300 + (to.x - 300) * along, y: 300 + (to.y - 300) * along });
+        };
+        for (let across = 0.02; across < 1; across += 0.12) for (let down = 0.02; down < 1; down += 0.12) {
+          const point = { x: box.x + box.width * across, y: box.y + box.height * down };
+          // An atom's circle comes first, and another letter there has its own rule.
+          if (molecule.atoms.some((atom) => gap(atom, point) <= nativeAtomHitRadiusPx) || [...ink, ...inkOf(molecule, "e")].some((letter) => inBox(letter, point))) continue;
+          const toInk = Math.hypot(Math.max(sign.left - point.x, 0, point.x - sign.right), Math.max(sign.top - point.y, 0, point.y - sign.bottom));
+          const nearest = ["c", "e"].sort((left, right) => toLine(point, left) - toLine(point, right))[0]!, off = toLine(point, nearest) - toInk;
+          if (Math.abs(off) < 0.01 || Math.abs(toLine(point, "c") - toLine(point, "e")) < 0.01) continue;
+          const expected = moved && off < 0 && toLine(point, nearest) <= 8 ? `n-${nearest}` : "n";
+          expect(taken(molecule, point), `${preset.id} C[NH2+]${end} at ${turn}, ${wide} wide: ${point.x}, ${point.y}`).toEqual({ hover: expected, bondTool: expected });
+          if (expected === "n") atoms += 1; else bonds += 1;
+        }
+      }
+      expect(bonds).toBeGreaterThan(100);
+      expect(atoms).toBeGreaterThan(bonds);
+    }, 60_000);
+
+    describe("C[NH2+]O in the ACS 1996 style, its N-O bond level and its + at the N's upper left", () => {
+      // Main stood the + below the level N-O bond, its box over that bond's middle (309.6, 300): (0.441, 0.376) em from the N, the box
+      // 305.9 to 311.7 across and 299.8 to 310.2 down. The one rule for a sign beside moved hydrogens stands it nearest the N, raised before
+      // it, over the H2: (-0.419, -0.780) em, the box 294.4 to 300.3 across and 284.4 to 294.8 down. A scan of this molecule in this style, with
+      // each of its two bonds at every 5 degrees, found no turn at which the box of a sign beside moved hydrogens covers the middle of a bond,
+      // so the two tests below take the middle of the bond up and to the right, the N-C bond (the C at 60 degrees), which the sign's box clears.
+      const levelBond = () => {
+        const drawn = drawnAt(pasted("C[NH2+]O"), [[309.6, 283.372], [300, 300], [319.2, 300]]), [molecule] = molecules(drawn);
+        return change(drawn, molecule!.id, { style: { ...stylePresetToObjectStyle(Acs1996StylePreset), source: "chemdraft-native-drawing" } } as Partial<MoleculeObject>);
+      };
+      /** The N, its bond to the C, the middle of that bond, and the middle of its sign's ink, which lies outside the N's circle. */
+      const parts = (molecule: MoleculeObject) => {
+        const nitrogen = molecule.atoms.find(({ element }) => element === "N")!, carbon = molecule.atoms.find(({ element }) => element === "C")!;
+        const bond = molecule.bonds.find(({ fromAtomId, toAtomId }) => [fromAtomId, toAtomId].every((id) => id === nitrogen.id || id === carbon.id))!;
+        const sign = center(inkOf(molecule, nitrogen.id).at(-1)!), middle = middleOf(molecule, bond.id);
+        expect(gap(sign, nitrogen)).toBeGreaterThan(nativeAtomHitRadiusPx);
+        expect(gap(middle, nitrogen)).toBeGreaterThan(nativeAtomHitRadiusPx);
+        expect(gap(middle, carbon)).toBeGreaterThan(nativeAtomHitRadiusPx);
+        return { nitrogen, bond, sign, middle };
+      };
+
+      it("a click at the middle of the bond changes the bond; on the + it draws from the N", async () => {
+        const document = levelBond(), [molecule] = molecules(document), { nitrogen, bond, sign, middle } = parts(molecule!);
+        const [box] = nativeAtomLabelChargeHitBoxes(molecule!);
+        // The + stands at the N's upper left, its box clear of the bond's middle and of the level N-O bond's.
+        expect(inBox({ left: box!.x, right: box!.x + box!.width, top: box!.y, bottom: box!.y + box!.height }, middle)).toBe(false);
+        expect(inBox({ left: box!.x, right: box!.x + box!.width, top: box!.y, bottom: box!.y + box!.height }, { x: 309.6, y: 300 })).toBe(false);
+        expect(sign.x).toBeLessThan(nitrogen.x);
+        expect(sign.y).toBeLessThan(nitrogen.y);
+        for (const tool of ["tool.bond", "tool.doubleBond"]) {
+          await mount(tool, document);
+          await hover(middle);
+          expect(highlight(), tool).toEqual({ atomId: undefined, bond: true });
+          await click(middle);
+          const [after] = molecules(current());
+          expect(after!.atoms, tool).toHaveLength(molecule!.atoms.length);
+          expect(after!.bonds.map(({ id, order }) => [id, order]), tool).toEqual(molecule!.bonds.map(({ id }) => [id, id === bond.id ? "double" : "single"]));
+
+          await mount(tool, document);
+          await hover(sign);
+          expect(highlight(), tool).toEqual({ atomId: nitrogen.id, bond: false });
+          await click(sign);
+          expect(molecules(current())[0]!.atoms, tool).toHaveLength(molecule!.atoms.length + 1);
+          expect(molecules(current())[0]!.bonds.at(-1), tool).toMatchObject({ fromAtomId: nitrogen.id });
+        }
+      });
+
+      it("the eraser takes the bond there and the N on its +; selection the same", async () => {
+        const document = levelBond(), [molecule] = molecules(document), { nitrogen, bond, sign, middle } = parts(molecule!);
+        await mount("tool.eraser", document);
+        await click(middle);
+        const left = molecules(current()).flatMap(({ atoms, bonds }) => [...atoms.map(({ element }) => element), ...bonds.map(({ id }) => id)]);
+        expect(left).toContain("N");
+        expect(left).not.toContain(bond.id);
+        await mount("tool.eraser", document);
+        await click(sign);
+        expect(molecules(current()).flatMap(({ atoms }) => atoms.map(({ element }) => element))).not.toContain("N");
+
+        const selected = () => window.__CHEMDRAFT_AGENT__!.snapshot().selectedNativeMoleculePart;
+        const unselected = selectDocumentObjects(document, document.pages[0].id, []);
+        await mount("tool.select", unselected);
+        await click(middle);
+        expect(selected()).toMatchObject({ kind: "bond", bondId: bond.id });
+        await mount("tool.select", unselected);
+        await click(sign);
+        expect(selected()).toMatchObject({ kind: "atom", atomId: nitrogen.id });
+      });
+    });
   });
 
   /** The bonds of the ring shown before the click, and of the one the click added to `before`. */
@@ -1553,14 +1949,17 @@ describe("a press on a label's letters", () => {
       expect(molecules(current())).toEqual([molecule]);
     });
 
-    it("the keys over the letters, with a bond tool in hand, act on what was hovered before", async () => {
+    it("the keys over the letters, with a bond tool in hand, act on the atom lit; a bond hit there keeps its own keys", async () => {
       const { document, molecule, atom, onH, overBond } = setUp();
+      const elements = (from: MoleculeObject) => from.atoms.map((candidate) => [candidate.id, candidate.element]);
+      const relabeled = elements(molecule).map(([id, element]) => [id, id === atom.id ? "O" : element]);
       await mount("tool.bond", document);
-      // No atom and no bond there: an element key relabels nothing.
+      // No atom's circle and no bond there, but the H is lit as the N's: an element key relabels the N, as it does with the
+      // pointer on the N (before the letters were lit it relabeled nothing).
       await hover(onH);
       expect(highlight()).toEqual({ atomId: atom.id, bond: false });
       await key("o");
-      expect(molecules(current())).toEqual([molecule]);
+      expect(molecules(current()).map(elements)).toEqual([relabeled]);
       // The bond's end there: 2 is that bond's key, not the atom's.
       await mount("tool.bond", document);
       await hover(overBond);
@@ -1569,13 +1968,19 @@ describe("a press on a label's letters", () => {
       const [after] = molecules(current());
       expect(after!.atoms).toHaveLength(molecule.atoms.length);
       expect(after!.bonds.find((bond) => [bond.fromAtomId, bond.toAtomId].includes(atom.id))!.order).toBe("double");
+      // The bond has no key for o, and the atom is the one lit: o is the atom's.
+      await mount("tool.bond", document);
+      await hover(overBond);
+      await key("o");
+      expect(molecules(current()).map(elements)).toEqual([relabeled]);
     });
 
-    it("a key that sprouts from the selected atom does not follow the arrow the letters show", async () => {
+    it("a key that sprouts from the atom lit, or else the selected one, does not follow the arrow the letters show", async () => {
       const { document, atom } = setUp();
       const { right, bottom } = labelOf(molecules(document)[0]!);
       const grown: MoleculeObject[][] = [];
-      // Over the 2, low on the right, where the arrow points down; and on the empty page.
+      // Over the 2, low on the right, where the arrow points down (the atom lit, which is the selected one too); and on the
+      // empty page (nothing lit: the selected atom).
       for (const point of [{ x: right - 2, y: bottom - 1 }, { x: 500, y: 100 }]) {
         // Nothing selected yet: a click on the atom of a selected molecule keeps the whole molecule.
         await mount("tool.select", selectDocumentObjects(document, document.pages[0].id, []));
@@ -1596,6 +2001,268 @@ describe("a press on a label's letters", () => {
       expect(highlight().atomId).toBe(atom.id);
       await command("tool.select");
       expect(highlight()).toEqual({ atomId: undefined, bond: false });
+    });
+  });
+  // A drawing tool lights up the atom whose letters are under the pointer, also where they lie beyond its 8 px circle (the
+  // H of an OH or an NH), and a press there starts from that atom. An element key and Backspace act on that atom too, never
+  // on another one that is selected. With nothing lit they act on the selected atom, as they always did.
+  describe("the keys act on the atom that is lit", () => {
+    const key = (value: string) => act(async () => {
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: value, bubbles: true, cancelable: true }));
+    });
+    const turned = (smiles: string, degrees: number): ChemDraftDocument => {
+      const drawn = pasted(smiles);
+      return degrees === 0 ? drawn
+        : normalizeCommittedDocument(workflow.rotateDocumentObjectsAroundPoint(drawn, [molecules(drawn)[0]!.id], { x: 300, y: 300 }, degrees));
+    };
+    /** The molecule's one label with an H, and the middle of that H: letter by letter, as the label's runs advance. */
+    function hydrogenOf(molecule: MoleculeObject) {
+      const plan = planMoleculeAtomLabels(molecule).find((candidate) => /H/.test(candidate.label))!;
+      const style = plan.drawingStyle;
+      for (const run of plan.layout.runs) {
+        const advance = atomLabelRunAdvance(run, style);
+        let x = run.textAnchor === "middle" ? run.x - advance / 2 : run.textAnchor === "end" ? run.x - advance : run.x;
+        for (const text of run.text) {
+          const letter = { ...run, text, x, textAnchor: "start" as const };
+          x += atomLabelRunAdvance(letter, style);
+          if (text !== "H") continue;
+          const { box } = atomLabelRunClipShapes([letter], style)![0]!;
+          const middle = { x: plan.anchor.x + box.x + box.width / 2, y: plan.anchor.y + box.y + box.height / 2 };
+          return { atom: plan.atom, label: plan.label, middle };
+        }
+      }
+      throw new Error(`no H drawn on ${plan.label}`);
+    }
+    const farthest = (molecule: MoleculeObject, from: Point) => molecule.atoms.reduce((far, atom) => gap(atom, from) > gap(far, from) ? atom : far);
+    /** What an atom of the drawing now is, as a short word: its element and sign, or `gone`. */
+    const atomNow = (id: string) => {
+      const atom = molecules(current())[0]?.atoms.find((candidate) => candidate.id === id);
+      return atom ? atom.element + (atom.formalCharge ? (atom.formalCharge > 0 ? "+" : "-") : "") : "gone";
+    };
+    const selectedAtom = () => (window.__CHEMDRAFT_AGENT__!.snapshot().selectedNativeMoleculePart as { atomId?: string } | undefined)?.atomId;
+
+    /**
+     * `document` shown, its far atom selected (unless `farSelected` is false), `tool` in hand, and the pointer on the
+     * middle of the H of its one label with an H, or at `where` when that is given.
+     */
+    async function aim(document: ChemDraftDocument, tool: string, { farSelected = true, where }: { farSelected?: boolean; where?: Point } = {}) {
+      const [molecule] = molecules(document);
+      const { atom, label, middle } = hydrogenOf(molecule!);
+      const far = farthest(molecule!, atom);
+      // Nothing selected yet: a click on the atom of a selected molecule keeps the whole molecule.
+      await mount("tool.select", selectDocumentObjects(document, document.pages[0].id, []));
+      if (farSelected) await click(far);
+      await command(tool);
+      await hover(where ?? middle);
+      return { molecule: molecule!, atom, far, label, middle };
+    }
+    /** The drawing after the same keys with the pointer on the atom itself, inside its circle: what a key does on an atom hovered. */
+    async function withPointerOnAtom(document: ChemDraftDocument, tool: string, keys: string[]) {
+      const { atom } = await aim(document, tool, { where: hydrogenOf(molecules(document)[0]!).atom });
+      expect(highlight().atomId).toBe(atom.id);
+      for (const value of keys) await key(value);
+      return molecules(current());
+    }
+
+    const phenols: Array<[name: string, degrees: number]> = [["phenol at 180 degrees", 180], ["phenol at 270 degrees", 270]];
+    const tools = ["tool.bond", "tool.chain", "tool.cyclohexane"];
+
+    it.each(phenols.flatMap(([name, degrees]) => tools.map((tool) => [name, degrees, tool] as const)))(
+      "%s, %s: s changes the O, Backspace acts on the O, the far carbon is untouched", async (_name, degrees, tool) => {
+        const document = turned("Oc1ccccc1", degrees);
+        const { atom, far, molecule } = await aim(document, tool);
+        expect(highlight()).toEqual({ atomId: atom.id, bond: false });
+        expect(selectedAtom()).toBe(far.id);
+        await key("s");
+        expect([atomNow(atom.id), atomNow(far.id)], "s").toEqual(["S", "C"]);
+
+        await aim(document, tool);
+        await key("Backspace");
+        // The O's label is struck; the far carbon, which is selected, is as it was.
+        expect(atomNow(atom.id), "Backspace").not.toBe("O");
+        expect(atomNow(far.id), "Backspace").toBe("C");
+        expect(molecules(current())[0]!.atoms, "Backspace").toHaveLength(molecule.atoms.length);
+        expect(molecules(current()), "Backspace").toEqual(await withPointerOnAtom(document, tool, ["Backspace"]));
+      });
+
+    // The H of a ring NH: to its right, below it, to its left, above it.
+    const pyrroles: Array<[side: string, degrees: number]> = [["right", 0], ["below", 90], ["left", 180], ["above", 270]];
+    it.each(pyrroles.flatMap(([side, degrees]) => ["tool.bond", "tool.select"].map((tool) => [side, degrees, tool] as const)))(
+      "pyrrole with its H %s of the N, %s: s changes the N, Backspace acts on the N, the far carbon is untouched", async (side, degrees, tool) => {
+        const document = turned("c1cc[nH]c1", degrees);
+        const plan = planMoleculeAtomLabels(molecules(document)[0]!).find((candidate) => /H/.test(candidate.label))!;
+        expect(plan.labelAnchor?.hydrogens ?? "right", side).toBe(side);
+        const { atom, far } = await aim(document, tool);
+        expect(highlight()).toEqual({ atomId: atom.id, bond: false });
+        await key("s");
+        expect([atomNow(atom.id), atomNow(far.id)], "s").toEqual(["S", "C"]);
+
+        await aim(document, tool);
+        await key("Backspace");
+        expect(atomNow(atom.id), "Backspace").not.toBe("N");
+        expect(atomNow(far.id), "Backspace").toBe("C");
+        expect(molecules(current()), "Backspace").toEqual(await withPointerOnAtom(document, tool, ["Backspace"]));
+      });
+
+    describe("two keys in a row, the pointer where it was", () => {
+      const cases: Array<[name: string, document: () => ChemDraftDocument, tool: string]> = [
+        ["phenol at 180 degrees, bond tool", () => turned("Oc1ccccc1", 180), "tool.bond"],
+        ["phenol at 270 degrees, chain tool", () => turned("Oc1ccccc1", 270), "tool.chain"],
+        ["phenol at 180 degrees, ring tool", () => turned("Oc1ccccc1", 180), "tool.cyclohexane"],
+        ["pyrrole, H right, bond tool", () => turned("c1cc[nH]c1", 0), "tool.bond"],
+        ["pyrrole, H below, select tool", () => turned("c1cc[nH]c1", 90), "tool.select"],
+        ["pyrrole, H left, bond tool", () => turned("c1cc[nH]c1", 180), "tool.bond"],
+        ["pyrrole, H above, select tool", () => turned("c1cc[nH]c1", 270), "tool.select"],
+        ["methylamine as H2N, bond tool", () => pasted("CN"), "tool.bond"]
+      ];
+
+      it.each(cases)("%s: s then o act on one atom, Backspace twice act on one atom", async (_name, make, tool) => {
+        const document = make();
+        const { atom, far } = await aim(document, tool);
+        expect(highlight().atomId).toBe(atom.id);
+        await key("s");
+        expect(atomNow(atom.id), "s").toBe("S");
+        // The key may have taken the letters the pointer stands on: the atom stays lit and stays the target.
+        expect(highlight().atomId, "lit after s").toBe(atom.id);
+        await key("o");
+        expect([atomNow(atom.id), atomNow(far.id)], "s then o").toEqual(["O", "C"]);
+
+        await aim(document, tool);
+        await key("Backspace");
+        const struck = molecules(current());
+        expect(struck[0]!.atoms, "the first Backspace removes no atom").toHaveLength(molecules(document)[0]!.atoms.length);
+        expect(highlight().atomId, "lit after Backspace").toBe(atom.id);
+        await key("Backspace");
+        expect(atomNow(atom.id), "second Backspace").toBe("gone");
+        expect(atomNow(far.id), "second Backspace").toBe("C");
+        // As with the pointer on the atom itself.
+        expect(molecules(current()), "twice").toEqual(await withPointerOnAtom(document, tool, ["Backspace", "Backspace"]));
+
+        // One undo step for each key.
+        await aim(document, tool);
+        await key("Backspace");
+        await key("Backspace");
+        await command("edit.undo");
+        expect(molecules(current()), "undo").toEqual(struck);
+        await command("edit.undo");
+        expect(molecules(current()), "undo twice").toEqual(molecules(document));
+      });
+
+      it("the tool changing ends it: the next key acts on the selected atom", async () => {
+        const document = turned("Oc1ccccc1", 180);
+        const { atom, far } = await aim(document, "tool.bond");
+        await key("Backspace");
+        expect(highlight().atomId).toBe(atom.id);
+        await command("tool.select");
+        expect(highlight()).toEqual({ atomId: undefined, bond: false });
+        await key("s");
+        expect([atomNow(atom.id), atomNow(far.id)]).toEqual([atomNow(atom.id), "S"]);
+        expect(atomNow(atom.id)).not.toBe("S");
+      });
+
+      it.each(cases.slice(0, 5))("%s: after a move to an empty spot the next key acts on the selected atom", async (_name, make, tool) => {
+        const document = make();
+        const { atom, far } = await aim(document, tool);
+        await key("s");
+        expect(atomNow(atom.id)).toBe("S");
+        await hover({ x: 650, y: 80 });
+        expect(highlight()).toEqual({ atomId: undefined, bond: false });
+        await key("o");
+        expect([atomNow(atom.id), atomNow(far.id)]).toEqual(["S", "O"]);
+      });
+    });
+
+    it("a click with the bond tool that adds a bond leaves the molecule selected; Backspace on the lit H acts on its atom", async () => {
+      const document = turned("Oc1ccccc1", 180);
+      const [molecule] = molecules(document);
+      const { atom, middle } = hydrogenOf(molecule!);
+      const far = farthest(molecule!, atom);
+      await mount("tool.bond", selectDocumentObjects(document, document.pages[0].id, []));
+      await click(far);
+      const grown = molecules(current())[0]!;
+      expect(grown.atoms).toHaveLength(molecule!.atoms.length + 1);
+      expect(current().selection.objectIds).toEqual([molecule!.id]);
+      await hover(middle);
+      expect(highlight().atomId).toBe(atom.id);
+      await key("Backspace");
+      expect(molecules(current())).toHaveLength(1);
+      expect(molecules(current())[0]!.atoms).toHaveLength(grown.atoms.length);
+      expect(atomNow(atom.id)).not.toBe("O");
+      expect(atomNow(far.id)).toBe("C");
+    });
+
+    it("a bond selected instead of an atom: the element key still reaches the lit atom", async () => {
+      const document = turned("Oc1ccccc1", 180);
+      const [molecule] = molecules(document);
+      const { atom, middle } = hydrogenOf(molecule!);
+      const far = farthest(molecule!, atom);
+      const bond = molecule!.bonds.find((candidate) => candidate.fromAtomId === far.id || candidate.toAtomId === far.id)!;
+      await mount("tool.select", selectDocumentObjects(document, document.pages[0].id, []));
+      await click(middleOf(molecule!, bond.id));
+      expect(container.querySelector(`[data-selected-native-bond-id="${bond.id}"]`)).not.toBeNull();
+      await command("tool.bond");
+      await hover(middle);
+      await key("s");
+      expect([atomNow(atom.id), atomNow(far.id)]).toEqual(["S", "C"]);
+    });
+
+    it("the other atom keys too: a charge, a bond grown, a label typed", async () => {
+      const document = turned("Oc1ccccc1", 180);
+      const { atom, far } = await aim(document, "tool.bond");
+      const before = molecules(current())[0]!;
+      await key("+");
+      expect([atomNow(atom.id), atomNow(far.id)], "+").toEqual(["O+", "C"]);
+
+      await aim(document, "tool.bond");
+      await key("1");
+      const grown = molecules(current())[0]!;
+      expect(grown.atoms, "1").toHaveLength(before.atoms.length + 1);
+      expect(grown.bonds.slice(before.bonds.length).flatMap((bond) => [bond.fromAtomId, bond.toAtomId]), "1").toContain(atom.id);
+      expect(atomNow(far.id), "1").toBe("C");
+      expect(grown.bonds.filter((bond) => [bond.fromAtomId, bond.toAtomId].includes(far.id)), "1").toHaveLength(
+        before.bonds.filter((bond) => [bond.fromAtomId, bond.toAtomId].includes(far.id)).length);
+
+      // m: the label Me, as it is typed on the O.
+      await aim(document, "tool.bond");
+      await key("m");
+      const typedOnO = commitNativeAtomLabelTarget(document, { objectId: before.id, kind: "atom", atomId: atom.id, distanceToPointer: 0 }, "Me");
+      expect(typedOnO.refusal).toBeUndefined();
+      expect(molecules(current())[0]!.atoms, "m").toEqual(molecules(typedOnO.document)[0]!.atoms);
+      expect(molecules(current())[0]!.atoms.find((candidate) => candidate.id === far.id), "m").toEqual(before.atoms.find((candidate) => candidate.id === far.id));
+    });
+
+    describe("nothing lit: the selected atom, as before", () => {
+      it("the pointer on an empty spot", async () => {
+        const document = turned("Oc1ccccc1", 180);
+        const { atom, far } = await aim(document, "tool.bond", { where: { x: 650, y: 80 } });
+        expect(highlight()).toEqual({ atomId: undefined, bond: false });
+        await key("s");
+        expect([atomNow(atom.id), atomNow(far.id)]).toEqual(["O", "S"]);
+        await key("Backspace");
+        expect(atomNow(far.id)).not.toBe("S");
+        expect(atomNow(atom.id)).toBe("O");
+      });
+
+      it("the select tool on the H of phenol at 180 degrees, which lights nothing", async () => {
+        const document = turned("Oc1ccccc1", 180);
+        const { atom, far } = await aim(document, "tool.select");
+        expect(highlight()).toEqual({ atomId: undefined, bond: false });
+        await key("s");
+        expect([atomNow(atom.id), atomNow(far.id)]).toEqual(["O", "S"]);
+      });
+    });
+
+    it("one undo step for a key on the lit atom, which restores the drawing exactly", async () => {
+      const document = turned("Oc1ccccc1", 180);
+      await aim(document, "tool.bond");
+      const before = molecules(current());
+      await key("s");
+      expect(molecules(current())).not.toEqual(before);
+      await command("edit.undo");
+      expect(molecules(current())).toEqual(before);
+      expect(undoable()).toBe(false);
+      await command("edit.redo");
+      expect(atomNow(hydrogenOf(before[0]!).atom.id)).toBe("S");
     });
   });
 });

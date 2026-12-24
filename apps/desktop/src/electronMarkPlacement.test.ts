@@ -2,15 +2,16 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ChemDraftSyntheticStylePreset, createEmptyDocument, type ChemDraftDocument, type DocumentObject, type ElectronMarkObject, type MoleculeAtom,
   type MoleculeObject } from "@chemdraft/chem-core";
 import { clamp, distance, electronMarkAssociationRadiusPx, electronMarkInkRadius, electronMarkPlacementReachPx, lonePairPlacementPlanForAtom,
-  transformPointForObject, type LayoutPoint } from "@chemdraft/layout-engine";
+  moleculeLayoutLabelBoxes, planMoleculeAtomLabels, transformPointForObject, type LayoutPoint } from "@chemdraft/layout-engine";
+import { depictSmiles2D } from "@chemdraft/ocl-adapter";
 import { chargedByMark, signLabelGlyphInkGap, signMeetsLabelGlyphInk } from "../../../packages/layout-engine/src/chargeSignLabelGlyphInk.fixture";
 import { committedElectronMarkAssignments, nativeElectronMarkAtomKey, nativeSingleBondGraphMetadata, nativeSingleBondGraphSmiles,
   stereoPerceptionMolfile } from "@chemdraft/document-workflow-core";
 import { ensureRdkit, resetRdkitForTesting } from "../../../packages/rdkit-adapter/src/conformer";
 import { installRealRdkitModuleLoader } from "../../../packages/rdkit-adapter/src/testing";
 import { inspectStructureInWorker } from "./depiction2d/identityInspect";
-import { applyChargeToolAtNativeAtom, createPhase4Document, nativeChargeMarkCenter, nativeChargeMarkSizePx,
-  nativeChargePlacementPointForAtom, normalizeCommittedDocument, previewNativeMoleculeBondGrowth } from "./documentWorkflow";
+import { applyChargeToolAtNativeAtom, createPhase4Document, getSelectedMolecule, insertSmilesMolecule, nativeChargeMarkCenter, nativeChargeMarkSizePx,
+  nativeChargePlacementPointForAtom, normalizeCommittedDocument, previewNativeMoleculeBondGrowth, rotateDocumentObjectsAroundPoint } from "./documentWorkflow";
 
 const nativeBondLength = ChemDraftSyntheticStylePreset.drawing.bondLengthPx;
 
@@ -134,15 +135,15 @@ function committedChargeAt(molecule: MoleculeObject, point: LayoutPoint): number
 // ee50d782's, bit for bit. The counts pin how many moved for each reason (of 648 per shape).
 //
 // No spot may leave the association radius (`electronMarkAssociationRadiusPx`, 25.3 px at the 22 px bond),
-// beyond which commit normalization floats the sign and leaves atom_0 neutral. For 165 spots whose old ink
-// met a label (156 ring, 3 saturated, 6 growth-limit, all at page edges and corners) every label-clear spot
+// beyond which commit normalization floats the sign and leaves atom_0 neutral. For 162 spots whose old ink
+// met a label (153 ring, 3 saturated, 6 growth-limit, all at page edges and corners) every label-clear spot
 // the charge tool found lay 28.5-34 px out, so taking it would have floated the charge. There the tool now
 // keeps ee50d782's spot, inside the radius, touching the label (`reach`): touching beats a silent change
 // of chemistry (AGENTS.md section 7). Every label move stays inside the radius too.
 const oracleMoves = {
   isolated: { label: 438, reach: 0, lead: 0 },
   terminal: { label: 246, reach: 0, lead: 0 },
-  ring: { label: 288, reach: 156, lead: 0 },
+  ring: { label: 378, reach: 153, lead: 0 },
   saturated: { label: 99, reach: 3, lead: 54 },
   "growth-limit": { label: 75, reach: 6, lead: 0 }
 } as const;
@@ -293,6 +294,65 @@ describe("lone-pair tool placement", () => {
     const next = normalizeCommittedDocument(applyChargeToolAtNativeAtom(updated, { kind: "lone-pair" }, target));
     expect(pairsIn(next)[1].rotation).toBeCloseTo(157.5, 10);
     expect(pairsIn(next)[1].anchor).toEqual(pair.anchor);
+  });
+
+  it.each([
+    { name: "pyrrole", smiles: "c1cc[nH]c1" }, { name: "indole", smiles: "c1ccc2[nH]ccc2c1" }, { name: "imidazole", smiles: "c1cnc[nH]1" },
+    { name: "piperidine", smiles: "C1CCNCC1" }, { name: "diethylamine", smiles: "CCNCC" }
+  ])("keeps the first pair on a $name's N-H within the distance the N holds it, at every 30 degrees", ({ smiles }) => {
+    // The H beside the N pushes a pair that must clear it out along its ray: 31 to 35 px, past the 24.8 px (`electronMarkPlacementReachPx`)
+    // within which the commit keeps a mark with its atom. The pair now takes the nearest direction of the same gap at the usual radius.
+    const inserted = insertSmilesMolecule(createPhase4Document("lone pair"), { x: 300, y: 300 }, depictSmiles2D(smiles), smiles);
+    const reached: number[] = [];
+    for (let degrees = 0; degrees < 360; degrees += 30) {
+      const turned = degrees === 0 ? normalizeCommittedDocument(inserted)
+        : normalizeCommittedDocument(rotateDocumentObjectsAroundPoint(inserted, [getSelectedMolecule(inserted)!.id], { x: 300, y: 300 }, degrees));
+      const molecule = getSelectedMolecule(turned)!;
+      const nitrogen = molecule.atoms.find(atom => atom.element === "N" && planMoleculeAtomLabels(molecule).some(plan => plan.atom.id === atom.id && /H/u.test(plan.label)))!;
+      const updated = normalizeCommittedDocument(applyChargeToolAtNativeAtom(turned, { kind: "lone-pair" },
+        { kind: "atom", objectId: molecule.id, atomId: nitrogen.id, distanceToPointer: 0 }));
+      const [pair] = pairsIn(updated);
+      const away = distance(nativeChargeMarkCenter(pair), transformPointForObject(molecule, nitrogen));
+      expect(away, `${degrees}`).toBeLessThanOrEqual(electronMarkPlacementReachPx(molecule) + 1e-9);
+      // Still the N's after the commit.
+      expect(pair.anchor, `${degrees}`).toEqual({ kind: "atom", objectId: molecule.id, atomId: nitrogen.id });
+      reached.push(away);
+    }
+    expect(reached).toHaveLength(12);
+  });
+
+  it("keeps the first pair of a pyrrole pointing up off the O of an acetone 22 px to its right and 12 px above its N", () => {
+    // The pair is turned from the ray the N's H pushes it out along (`electronMarkPlacementReachPx`), and the turned spot is taken only
+    // where it clears the other molecules' letters and lines too, as the other mark tools' spots do.
+    const smiles = "c1cc[nH]c1", inserted = insertSmilesMolecule(createPhase4Document("lone pair"), { x: 300, y: 300 }, depictSmiles2D(smiles), smiles);
+    const direction = (molecule: MoleculeObject) => {
+      const nitrogen = molecule.atoms.find(atom => atom.element === "N")!;
+      const center = { x: molecule.atoms.reduce((sum, atom) => sum + atom.x, 0) / molecule.atoms.length, y: molecule.atoms.reduce((sum, atom) => sum + atom.y, 0) / molecule.atoms.length };
+      return Math.atan2(nitrogen.y - center.y, nitrogen.x - center.x) * 180 / Math.PI;
+    };
+    const start = getSelectedMolecule(inserted)!;
+    const turned = normalizeCommittedDocument(rotateDocumentObjectsAroundPoint(inserted, [start.id], { x: 300, y: 300 }, -90 - direction(start)));
+    const pyrrole = getSelectedMolecule(turned)!;
+    expect(direction(pyrrole)).toBeCloseTo(-90, 6);
+    const nitrogen = pyrrole.atoms.find(atom => atom.element === "N")!;
+    const oxygen = { x: nitrogen.x + 22, y: nitrogen.y - 12 }, carbon = { x: oxygen.x + 22, y: oxygen.y };
+    const withAcetone = insertSmilesMolecule(turned, { x: 500, y: 300 }, depictSmiles2D("CC(C)=O"), "CC(C)=O");
+    const placed = getSelectedMolecule(withAcetone)!;
+    const spots = [{ x: carbon.x + 11, y: carbon.y - 19 }, carbon, { x: carbon.x + 11, y: carbon.y + 19 }, oxygen];
+    const document = normalizeCommittedDocument({ ...withAcetone, pages: [{ ...withAcetone.pages[0], objects: withAcetone.pages[0].objects.map(object =>
+      object.id === placed.id ? { ...placed, atoms: placed.atoms.map((atom, index) => ({ ...atom, ...spots[index]! })) } : object) }] });
+    const acetone = document.pages[0].objects.find((object): object is MoleculeObject => object.type === "molecule" && object.id === placed.id)!;
+    const updated = normalizeCommittedDocument(applyChargeToolAtNativeAtom(document, { kind: "lone-pair" },
+      { kind: "atom", objectId: pyrrole.id, atomId: nitrogen.id, distanceToPointer: 0 }));
+    const [pair] = pairsIn(updated);
+    const center = nativeChargeMarkCenter(pair), ink = electronMarkInkRadius(pair);
+    expect(pair.anchor).toEqual({ kind: "atom", objectId: pyrrole.id, atomId: nitrogen.id });
+    expect(distance(center, nitrogen)).toBeLessThanOrEqual(electronMarkPlacementReachPx(pyrrole) + 1e-9);
+    for (const box of moleculeLayoutLabelBoxes(acetone)) {
+      const gap = Math.hypot(Math.max(box.x - center.x, 0, center.x - box.x - box.width), Math.max(box.y - center.y, 0, center.y - box.y - box.height));
+      expect(gap - ink, "clear of the acetone's O").toBeGreaterThanOrEqual(-1e-6);
+    }
+    expect(distance(center, oxygen)).toBeGreaterThan(20);
   });
 
   it("leaves legacy radical placement and its zero rotation unchanged", () => {

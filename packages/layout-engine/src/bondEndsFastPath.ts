@@ -27,7 +27,9 @@ export function setBondEndsFastPathForTesting(enabled: boolean): () => void {
  */
 export const bondEndsFastPathWork = {
   /** Double bonds `isDefaultCenteredDoubleBond` answered from its bond list's shared bridge set, not its walk. */
-  centredByBridgeSet: 0
+  centredByBridgeSet: 0,
+  /** Searches of a bond graph for its rings (`moleculeFillRingCycles`): one answered from the rings kept adds none. */
+  ringSearches: 0
 };
 
 /** Testing only: a copy of the counts (`bondEndsFastPathWork`) as they stand. */
