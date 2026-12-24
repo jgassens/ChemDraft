@@ -443,10 +443,16 @@ export function parseEngine3DUpdateDragResult(value: unknown): Engine3DUpdateDra
 export function parseEngine3DCreateSessionResult(value: unknown): Engine3DCreateSessionResult | undefined {
   if (!isRecord(value) || typeof value.sessionId !== "string" || value.sessionId === "") return undefined;
   const { unheldStereo } = value;
-  const valid = unheldStereo === undefined || (Array.isArray(unheldStereo) && unheldStereo.every((unheld) =>
-    isRecord(unheld) && Engine3DHeldStereoKinds.some((kind) => kind === unheld.kind) &&
-    Array.isArray(unheld.atomIds) && unheld.atomIds.length > 0 && unheld.atomIds.every((atomId) => typeof atomId === "string")));
+  const valid = unheldStereo === undefined || (Array.isArray(unheldStereo) && unheldStereo.every(isUnheldStereo));
   return valid ? (value as unknown as Engine3DCreateSessionResult) : undefined;
+}
+
+/** A center or arrangement names its atom, a double bond or axis its two ends: different, non-empty ids. */
+function isUnheldStereo(unheld: unknown): boolean {
+  if (!isRecord(unheld) || !Engine3DHeldStereoKinds.some((kind) => kind === unheld.kind) || !Array.isArray(unheld.atomIds)) return false;
+  const ends = unheld.kind === "double-bond" || unheld.kind === "axis";
+  const ids = new Set(unheld.atomIds.filter((atomId) => typeof atomId === "string" && atomId !== ""));
+  return unheld.atomIds.length === (ends ? 2 : 1) && ids.size === unheld.atomIds.length;
 }
 
 export interface FakeEngine3DSession {
@@ -461,8 +467,15 @@ export const FakeEngine3DOptimizeSteps = 3;
 /**
  * A session without mechanics, for tests of the host. A pulled atom goes where the pointer is and nothing
  * else moves. An optimization settles after `FakeEngine3DOptimizeSteps` steps, each moving every atom 0.01
- * along z, and the shape then stays at rest until an atom is pulled. What it answers, and what it refuses,
- * is what the engine would.
+ * along z, and the shape then stays at rest until an atom is pulled. Its answers have the engine's shapes,
+ * and it refuses a request before `createSession`, for another session or after `dispose`.
+ *
+ * It is not the engine, and does not check what the engine checks. It never reads the molfile: an atom that
+ * `coords3dByAtomId` does not place is put 1.5 A along x from the one before, with or without `keepSeed`.
+ * Of a kept seed it refuses only atom ids that are empty or repeated and a `coords3dByAtomId` that names
+ * another atom or lacks one. Every `createSession` opens on the input the fake was made with, whatever the
+ * request says. It holds no stereo, so `unheldStereo` is always empty, and nothing is ever refused as
+ * breaking it.
  */
 export function createFakeEngine3DSession(input: Engine3DSessionInput, sessionId = "fake-engine3d-session"): FakeEngine3DSession {
   const keepSeed = input.keepSeed === true;
@@ -473,10 +486,9 @@ export function createFakeEngine3DSession(input: Engine3DSessionInput, sessionId
   let optimizeSteps = 0;
   let coords: Record<string, Engine3DCoordinate> = {};
   let forceField = fakeForceField("running");
-  const seed = keepSeed ? keptSeed(input) : undefined;
+  const refusal = keepSeed ? keptSeedRefusal(input) : undefined;
   const openOnSeed = () => {
-    if (typeof seed === "string") return;
-    coords = seed ? { ...seed } : Object.fromEntries(input.atomIdByMolfileIndex.map((atomId, index) =>
+    coords = Object.fromEntries(input.atomIdByMolfileIndex.map((atomId, index) =>
       [atomId, input.coords3dByAtomId?.[atomId] ?? { x: index * 1.5, y: 0, z: 0 }]));
     heldAtomId = undefined;
     pullStarted = false;
@@ -543,8 +555,8 @@ export function createFakeEngine3DSession(input: Engine3DSessionInput, sessionId
   return {
     sessionId,
     send(request) {
-      if (typeof seed === "string") {
-        return [errorResponse(request, request.type === "createSession" ? seed : noOpenSession)];
+      if (refusal !== undefined) {
+        return [errorResponse(request, request.type === "createSession" ? refusal : noOpenSession)];
       }
       if (request.type !== "createSession" && (!open || request.sessionId !== sessionId)) {
         return [errorResponse(request, noOpenSession)];
@@ -660,33 +672,17 @@ function fakeForceField(status: Engine3DForceFieldStatus): Engine3DForceFieldRep
   return { name: "fake", energy: -1.25, energyUnits: "kJ/mol", status };
 }
 
-/** The coordinates of a seed that is to be kept, or why the engine refuses it. */
-function keptSeed(input: Engine3DSessionInput): Record<string, Engine3DCoordinate> | string {
+/** Why the engine would refuse to keep the seed, as far as the fake checks; undefined when it does not. */
+function keptSeedRefusal({ atomIdByMolfileIndex: atomIds, coords3dByAtomId }: Engine3DSessionInput): string | undefined {
   const refused = (problem: string) => `Interactive 3D cannot keep the seed shape: ${problem}.`;
-  const { atomIdByMolfileIndex: atomIds, coords3dByAtomId } = input;
   if (new Set(atomIds).size !== atomIds.length || atomIds.includes("")) {
     return refused("atomIdByMolfileIndex has an atom id empty or repeated");
   }
-  const points = molfileCoordinates(input.molfile);
-  if (points.length === 0 || points.length !== atomIds.length || !points.every(isFiniteCoordinate)) {
-    return refused("the molfile does not give each atom its coordinates");
-  }
-  if (!coords3dByAtomId) return Object.fromEntries(atomIds.map((atomId, index) => [atomId, points[index]]));
+  if (!coords3dByAtomId) return undefined;
   const unknown = Object.keys(coords3dByAtomId).find((atomId) => !atomIds.includes(atomId));
   if (unknown !== undefined) return refused(`coords3dByAtomId has the unknown atom id "${unknown}"`);
   const lacking = atomIds.find((atomId) => !isFiniteCoordinate(coords3dByAtomId[atomId]));
-  return lacking === undefined ? { ...coords3dByAtomId } : refused(`coords3dByAtomId lacks the atom "${lacking}"`);
-}
-
-/** The atom block of a V2000 molfile. */
-function molfileCoordinates(molfile: string): Engine3DCoordinate[] {
-  const lines = molfile.split(/\r?\n/);
-  const count = lines[3]?.includes("V2000") ? Number.parseInt(lines[3].slice(0, 3), 10) : 0;
-  return Array.from({ length: count || 0 }, (_, index) => {
-    const line = lines[4 + index] ?? "";
-    const [x, y, z] = [0, 10, 20].map((start) => Number.parseFloat(line.slice(start, start + 10)));
-    return { x, y, z };
-  });
+  return lacking === undefined ? undefined : refused(`coords3dByAtomId lacks the atom "${lacking}"`);
 }
 
 function distanceBetween(a: Engine3DCoordinate, b: Engine3DCoordinate): number {

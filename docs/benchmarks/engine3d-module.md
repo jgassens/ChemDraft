@@ -153,6 +153,10 @@ Outward, the 412 pulls of the first eleven molecules had no refused settle and n
 684 of the last three had no refused settle; they inverted a stereocenter in 8 → 0 pulls and left a
 hydrogen within 1.5 Å in 1 → 0, but a bond off by more than 10% in 0 → 5 (peptide 1, cyclosporin 4).
 
+Measured again once a kept seed held only the stereo it shows clearly (the rest named in `unheldStereo`), the
+"after" columns and the frame counts below came out the same pull for pull: every RDKit seed shows all its
+stereo clearly, so nothing held changed.
+
 A refused settle goes back to the shape before the pull. The price of the held stereo is in the drag: where
 following the pointer would break it, the atom stays behind. Frames that ended behind the pointer for any
 reason but the length of the pull (`heldBy` other than `reach`), and those of them in which nothing moved

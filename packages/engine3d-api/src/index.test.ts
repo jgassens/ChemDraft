@@ -263,12 +263,19 @@ describe("Engine 3D protocol", () => {
   });
 
   it("reads what a session with keepSeed says of its stereo and of a pull", () => {
-    const created = { sessionId: "s", unheldStereo: [{ kind: "stereocenter", atomIds: ["a1"] }, { kind: "axis", atomIds: ["a1", "a2"] }] };
+    const created = { sessionId: "s", unheldStereo: [
+      { kind: "stereocenter", atomIds: ["a1"] }, { kind: "axis", atomIds: ["a1", "a2"] }, { kind: "double-bond", atomIds: ["a2", "a3"] },
+      { kind: "arrangement", atomIds: ["a4"] }
+    ] };
     expect(parseEngine3DCreateSessionResult(created)).toEqual(created);
     expect(parseEngine3DCreateSessionResult({ sessionId: "s" })).toEqual({ sessionId: "s" });
     for (const wrong of [
       undefined, {}, { ...created, sessionId: "" }, { ...created, unheldStereo: "a1" },
-      { ...created, unheldStereo: [{ kind: "ring", atomIds: ["a1"] }] }, { ...created, unheldStereo: [{ kind: "axis", atomIds: [] }] }
+      { ...created, unheldStereo: [{ kind: "ring", atomIds: ["a1"] }] }, { ...created, unheldStereo: [{ kind: "axis", atomIds: [] }] },
+      ...[["a1"], ["a1", ""], ["a1", "a1"], ["a1", "a2", "a3"], ["a1", 2]].flatMap(atomIds =>
+        ["axis", "double-bond"].map(kind => ({ ...created, unheldStereo: [{ kind, atomIds }] }))),
+      ...[[], [""], ["a1", "a2"], [1]].flatMap(atomIds =>
+        ["stereocenter", "arrangement"].map(kind => ({ ...created, unheldStereo: [{ kind, atomIds }] })))
     ]) {
       expect(parseEngine3DCreateSessionResult(wrong), JSON.stringify(wrong)).toBeUndefined();
     }
@@ -303,14 +310,11 @@ describe("Engine 3D protocol", () => {
     expect(optimizeResult(other.send(optimizeStepRequest("many", 1000)))?.iterationsRun).toBe(Engine3DOptimizeStepMaxIterations);
   });
 
-  it("refuses the seeds the engine refuses to keep, and makes none up", () => {
+  it("refuses kept seeds whose atom ids or coordinates by atom id the engine refuses, and reads no molfile", () => {
     const { a3, ...short } = SESSION_INPUT.coords3dByAtomId!;
     const open = (extra: Partial<Engine3DSessionInput>) => createFakeEngine3DSession({ ...SESSION_INPUT, keepSeed: true, ...extra }, "session_1")
       .send(createRequest({ ...SESSION_INPUT, keepSeed: true, ...extra }));
     for (const [label, extra] of Object.entries({
-      "no coordinates at all": { coords3dByAtomId: undefined, molfile: "" },
-      "coordinates by atom id, and an empty molfile": { molfile: "" },
-      "an atom id too few": { atomIdByMolfileIndex: ["a1", "a2"], coords3dByAtomId: undefined },
       "an atom missing": { coords3dByAtomId: short },
       "an atom too many": { coords3dByAtomId: { ...short, a3, a4: a3 } },
       "a coordinate that is no number": { coords3dByAtomId: { ...short, a3: { ...a3, x: null as never } } },
@@ -320,9 +324,10 @@ describe("Engine 3D protocol", () => {
       expect(messages, label).toHaveLength(1);
       expect(messages[0], label).toMatchObject({ ok: false, error: expect.stringContaining("cannot keep the seed shape") });
     }
-    const molfile = ["", "", "", "  1  0  0  0  0  0  0  0  0  0999 V2000", "    1.0000    2.0000   -3.0000 C   0  0", "M  END"].join("\n");
-    expect(eventByType(open({ molfile, atomIdByMolfileIndex: ["a1"], coords3dByAtomId: undefined }), "coordinatesChanged"))
-      .toMatchObject({ coords3dByAtomId: { a1: { x: 1, y: 2, z: -3 } } });
+    // What the engine reads from the molfile the fake does not: it opens on the coordinates by atom id, or on a line.
+    expect(eventByType(open({ molfile: "" }), "coordinatesChanged")).toMatchObject({ coords3dByAtomId: SESSION_INPUT.coords3dByAtomId });
+    expect(eventByType(open({ coords3dByAtomId: undefined }), "coordinatesChanged"))
+      .toMatchObject({ coords3dByAtomId: { a1: { x: 0, y: 0, z: 0 }, a2: { x: 1.5, y: 0, z: 0 }, a3: { x: 3, y: 0, z: 0 } } });
   });
 
   it("does not move the fake's kept seed on a click, and moves it once the pointer does", () => {

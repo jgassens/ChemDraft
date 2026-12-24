@@ -660,4 +660,22 @@ describe("the golden replay transport", () => {
       expect(replay.answered(type as "ping" | "commit")).toBe(0);
     }
   });
+
+  it("leaves the session open after a dispose that names another session", async () => {
+    const golden = readEngine3dGolden("aarch64-apple-darwin", "handshake");
+    const replay = createEngine3dReplayTransport(golden);
+    const requestOf = (type: string) => golden.requests.find(({ request }) => request.type === type)!.request;
+    const { handle } = await replay.start([JSON.stringify(requestOf("createSession"))], {});
+    const stale = await replay.send(handle, [JSON.stringify({ ...requestOf("dispose"), sessionId: "old" })]);
+    expect(stale.stdoutLines.map(line => JSON.parse(line))).toEqual([
+      expect.objectContaining({ type: "response", ok: false, error: expect.stringContaining("no open session") })
+    ]);
+    expect(replay.answered("dispose")).toBe(0);
+    const { stdoutLines } = await replay.send(handle, [JSON.stringify(requestOf("ping"))]);
+    expect(stdoutLines.map(line => JSON.parse(line))).toEqual([
+      expect.objectContaining({ type: "response", ok: true }), expect.objectContaining({ type: "event", eventType: "heartbeat" })
+    ]);
+    const disposed = await replay.send(handle, [JSON.stringify(requestOf("dispose"))]);
+    expect(disposed.stdoutLines.map(line => JSON.parse(line))[0]).toMatchObject({ type: "response", ok: true });
+  });
 });

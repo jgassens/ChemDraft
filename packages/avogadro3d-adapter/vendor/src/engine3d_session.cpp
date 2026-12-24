@@ -1750,7 +1750,6 @@ struct Holds {
   struct State {
     std::vector<signed char> signs;  // a row's sign, 0 when it is not held; empty when the element is not
     std::vector<double> values;      // an arrangement's rows as the reference shape has them
-    bool clear = false;              // every row has been past its limit
   };
   std::vector<State> elements;
 };
@@ -1761,9 +1760,6 @@ constexpr double kHeldTurnLimit = 0.06;
 // The least of a dihedral's cosine or sine, 78 degrees from the wrong side, and of an arrangement.
 constexpr double kHeldDihedralLimit = 0.2;
 constexpr double kHeldOppositeLimit = 0.2;
-// The mean of an element's rows below which a seed shows no sign: about one degree from flat, or from the
-// middle of a double bond's turn.
-constexpr double kHeldLeastEvidence = 0.02;
 // The least an arrangement's row must measure in the reference shape for its sign to mean something.
 constexpr double kHeldArrangementEvidence = 0.5;
 // A row of two opposite pairs measures at least kHeldSquareEvidence, and must have kHeldSquareShare of that
@@ -1783,10 +1779,9 @@ constexpr const char* kHydrogenContactRefusal = "Rejected UFF step because it le
 // or six-coordinate center lie opposite each other. Which elements there are depends on the bonds alone;
 // their signs are read from a reference shape. An element whose turning over gives the same molecule is
 // not in it: two alike ligands that carry no stereo of their own make it so.
-// Two limits judge an element. One that has been clear, every row past its limit, stays clear. One whose
-// reference shape is distorted (a center outside its ligands, a double bond turned by 81 degrees) keeps
-// the sign of its rows' mean, the best evidence there is, until a shape shows it clearly; meanwhile no
-// pull may turn a row that has that sign, or some of the ligands would show the other isomer.
+// An element is held only from a shape that shows it clearly, every row past its limit. One the seed shows
+// badly (a center outside its ligands, a double bond turned by 81 degrees) is not held until a settled shape
+// shows it clearly, as if the seed did not show it at all.
 class HeldStereo {
 public:
   HeldStereo() = default;
@@ -1827,47 +1822,37 @@ public:
     }
   }
 
-  // The signs the shape shows, by the best evidence there is. An element without any is not held yet.
+  // The signs the shape shows clearly. An element it does not show clearly is not held yet.
   Holds open(const std::vector<Coordinate>& shape) const {
     const bool flat = !flatShapeNormal(shape).isZero();
     Holds holds;
     holds.elements.resize(table_.size());
     for (std::size_t index = 0; index < table_.size(); ++index) {
-      take(index, shape, true, flat, holds);
+      take(index, shape, flat, holds);
     }
     return holds;
   }
 
-  // Holds what an accepted shape is the first to show clearly. An element without a sign gets one only from a
-  // shape that is `settled`: on the way out of a flat drawing the signs still come and go.
-  void adopt(const std::vector<Coordinate>& shape, bool settled, Holds& holds) const {
+  // Holds what a settled shape is the first to show clearly. Only a settled one: on the way out of a flat
+  // drawing, or of a distorted one, the signs still come and go.
+  void adopt(const std::vector<Coordinate>& shape, Holds& holds) const {
     if (holds.elements.size() != table_.size()) {
       return;  // Holds made by another table; never index past them.
     }
     for (std::size_t index = 0; index < table_.size(); ++index) {
-      Holds::State& state = holds.elements[index];
-      if (state.signs.empty()) {
-        if (settled) {
-          take(index, shape, false, false, holds);
-        }
-      } else if (!state.clear) {
-        state.clear = keepsRows(table_[index], state, shape);
+      if (holds.elements[index].signs.empty()) {
+        take(index, shape, false, holds);
       }
     }
   }
 
-  // Why `shape` breaks what is held, or an empty string when it keeps it. A row of an element that is not clear
-  // must keep the held sign it has in the shape this one came `from`. With `bySign` a clear element is judged
-  // so too: a shape part-way between two accepted ones may come nearer to flat than its limits.
-  std::string broken(
-      const Holds& holds,
-      const std::vector<Coordinate>& shape,
-      const std::vector<Coordinate>* from = nullptr,
-      bool bySign = false) const {
+  // Why `shape` breaks what is held, or an empty string when it keeps it. With `bySign` only the sign of each
+  // row is judged: a shape part-way between two accepted ones may come nearer to flat than their limits.
+  std::string broken(const Holds& holds, const std::vector<Coordinate>& shape, bool bySign = false) const {
     for (std::size_t index = 0; index < table_.size() && index < holds.elements.size(); ++index) {
       const HeldElement& element = table_[index];
       const Holds::State& state = holds.elements[index];
-      if (!state.signs.empty() && !element.inSmallRing && !keepsElement(element, state, shape, from, bySign)) {
+      if (!state.signs.empty() && !element.inSmallRing && !keepsRows(element, state, shape, bySign)) {
         return element.refusal;
       }
     }
@@ -1885,7 +1870,7 @@ public:
     for (std::size_t index = 0; index < table_.size() && index < holds.elements.size(); ++index) {
       const HeldElement& element = table_[index];
       const Holds::State& state = holds.elements[index];
-      if (!state.signs.empty() && element.inSmallRing && !keepsElement(element, state, after)) {
+      if (!state.signs.empty() && element.inSmallRing && !keepsRows(element, state, after)) {
         return element.refusal;
       }
       for (std::size_t row = 0; row < state.values.size(); ++row) {
@@ -2376,40 +2361,16 @@ private:
     return row.measure == Measure::Side ? from.dot(to) : axis.dot(from.cross(to));
   }
 
-  static bool keepsRows(const HeldElement& element, const Holds::State& state, const std::vector<Coordinate>& shape) {
+  // True when every held row of the element is past its limit, or `bySign` on its side of 0.
+  static bool keepsRows(
+      const HeldElement& element, const Holds::State& state, const std::vector<Coordinate>& shape, bool bySign = false) {
     for (std::size_t row = 0; row < element.rows.size(); ++row) {
       if (state.signs[row] != 0 &&
-          !(state.signs[row] * measure(element.rows[row], shape) > element.rows[row].limit)) {
+          !(state.signs[row] * measure(element.rows[row], shape) > (bySign ? 0.0 : element.rows[row].limit))) {
         return false;
       }
     }
     return true;
-  }
-
-  static bool keepsElement(
-      const HeldElement& element,
-      const Holds::State& state,
-      const std::vector<Coordinate>& shape,
-      const std::vector<Coordinate>* from = nullptr,
-      bool bySign = false) {
-    if (state.clear && !bySign) {
-      return keepsRows(element, state, shape);
-    }
-    for (std::size_t row = 0; from != nullptr && row < element.rows.size(); ++row) {
-      if (state.signs[row] * measure(element.rows[row], *from) > 0.0 &&
-          !(state.signs[row] * measure(element.rows[row], shape) > 0.0)) {
-        return false;
-      }
-    }
-    return heldMean(element, state, shape) > 0.0;
-  }
-
-  static double heldMean(const HeldElement& element, const Holds::State& state, const std::vector<Coordinate>& shape) {
-    double sum = 0.0;
-    for (std::size_t row = 0; row < element.rows.size(); ++row) {
-      sum += state.signs[row] * measure(element.rows[row], shape);
-    }
-    return sum / static_cast<double>(element.rows.size());
   }
 
   static bool isHeld(const Holds& holds, int index) {
@@ -2422,9 +2383,8 @@ private:
         isHeld(holds, static_cast<int>(index + 1));
   }
 
-  // Holds the element by the signs `shape` gives it, when it gives any: at opening the best evidence is
-  // enough, later only a clear shape is.
-  void take(std::size_t index, const std::vector<Coordinate>& shape, bool opening, bool flat, Holds& holds) const {
+  // Holds the element by the signs `shape` gives it, when it shows them clearly.
+  void take(std::size_t index, const std::vector<Coordinate>& shape, bool flat, Holds& holds) const {
     const HeldElement& element = table_[index];
     Holds::State& state = holds.elements[index];
     if ((element.instead >= 0 && isHeld(holds, element.instead)) || isHeldInstead(holds, index)) {
@@ -2432,18 +2392,12 @@ private:
     }
     Holds::State read;
     if (element.sharesSign) {
-      double mean = 0.0;
+      const HeldRow& first = element.rows.front();
+      const double sense = first.parity * measure(first, shape) > 0.0 ? 1.0 : -1.0;
       for (const HeldRow& row : element.rows) {
-        mean += row.parity * measure(row, shape) / static_cast<double>(element.rows.size());
+        read.signs.push_back(row.parity * sense > 0.0 ? 1 : -1);
       }
-      if (!(std::fabs(mean) > kHeldLeastEvidence)) {
-        return;
-      }
-      for (const HeldRow& row : element.rows) {
-        read.signs.push_back(row.parity * mean > 0.0 ? 1 : -1);
-      }
-      read.clear = keepsRows(element, read, shape);
-      if (read.clear || opening) {
+      if (keepsRows(element, read, shape)) {
         state = read;
       }
       return;
@@ -2462,7 +2416,6 @@ private:
       read.values.push_back(value);
     }
     if (shown) {
-      read.clear = true;
       state = read;
     }
   }
@@ -4071,7 +4024,9 @@ private:
   void acceptShape(bool settled) {
     seedUntouched = false;
     seedIsFlat = false;
-    stereo.adopt(coordinates, settled, holds);
+    if (settled) {
+      stereo.adopt(coordinates, holds);
+    }
   }
 
   // Moves apart what no force could: a flat shape's atoms out of its plane, and atoms in one place.
@@ -4098,12 +4053,12 @@ private:
     }
   }
 
-  // Why the last step's result can't be kept, or an empty string. A pull gives the shape the step came `from`.
-  std::string stepRefusal(const std::vector<Coordinate>* from = nullptr) const {
+  // Why the last step's result can't be kept, or an empty string.
+  std::string stepRefusal() const {
     if (forceField.status == "guarded" || forceField.status == "failed") {
       return forceField.warning;
     }
-    return stereo.broken(holds, coordinates, from);
+    return stereo.broken(holds, coordinates);
   }
 
   Coordinate& pulledAtom() {
@@ -4190,7 +4145,7 @@ private:
     std::vector<bool> freed = allAtomsMobileExcept(coordinates.size(), pull.atom);
     freeTrappedAtoms(freed);
     dragFrame(pull.atom, goal, pull.trail.front().coordinates, riders, diagnostics);
-    const std::string refused = stepRefusal(&before.coordinates);
+    const std::string refused = stepRefusal();
     if (!refused.empty()) {
       refusedByStereo = forceField.status != "guarded" && forceField.status != "failed";
       putBack(before);
@@ -4232,7 +4187,8 @@ private:
   // nearest the target. False when none is nearer than the atom already is.
   bool goBackToward(const Coordinate& target, double most) {
     const std::size_t atom = static_cast<std::size_t>(pull.atom);
-    double nearest = coordinateDistance(pulledAtom(), target) - (pull.goingBack ? 0.0 : kProgressAngstroms);
+    const double here = coordinateDistance(pulledAtom(), target);
+    double nearest = here - (pull.goingBack ? 0.0 : kProgressAngstroms);
     std::size_t goal = pull.trail.size();
     for (std::size_t index = 0; index < pull.trail.size(); ++index) {
       const double distance = coordinateDistance(pull.trail[index].coordinates[atom], target);
@@ -4242,7 +4198,14 @@ private:
       }
     }
     if (goal == pull.trail.size()) {
-      return false;
+      // None is that much nearer. But an atom held a little short of where the pull began, the pointer back
+      // there, still comes home: straight to the shape the pull began from.
+      const double start = coordinateDistance(pull.trail.front().coordinates[atom], target);
+      if (!(here > kAtPointerAngstroms && start <= kPullStartAngstroms && start < here)) {
+        return false;
+      }
+      pull.trail.resize(1);
+      goal = 0;
     }
     goBackTo(goal, most);
     return true;
@@ -4275,10 +4238,8 @@ private:
       for (std::size_t index = 0; index < between.size(); ++index) {
         between[index] = pointBetween(coordinates[index], next.coordinates[index], most / step);
       }
-      // It is judged by what `next` holds: a distorted seed may show less than the shapes after it.
-      if (stereo.broken(next.holds, between, &next.coordinates, true).empty()) {
+      if (stereo.broken(holds, between, true).empty()) {
         coordinates = between;
-        holds = next.holds;
         return false;
       }
     }
@@ -4382,9 +4343,8 @@ private:
   // close to another atom, and recover.
   void settleKeptPull(std::ostream& diagnostics) {
     const KeptShape before = pull.trail.front();
-    const std::vector<Coordinate> pulled = coordinates;
     settlePull(pull.atom, before.coordinates, diagnostics);
-    std::string refused = stepRefusal(&pulled);
+    std::string refused = stepRefusal();
     if (refused.empty()) {
       refused = stereo.unfit(holds, seedCoordinates, before.coordinates, coordinates);
       // Two hydrogens the pull pressed together may part, and a ligand swing back, when every atom gives way.
@@ -4393,7 +4353,7 @@ private:
         forceField = optimizeMobileAtoms(
             mechanics, elements, bonds, formalCharges, coordinates, restBondLengths, -1,
             allAtomsMobile(coordinates.size()), 8, 12, &prePull);
-        refused = stepRefusal(&pulled);
+        refused = stepRefusal();
         if (refused.empty()) {
           refused = stereo.unfit(holds, seedCoordinates, before.coordinates, coordinates);
         }
