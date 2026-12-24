@@ -19,7 +19,7 @@
  * from the page itself (text, elements, the clipboard, downloads) and driven by real mouse and key events.
  *
  * Exit 0 when every check passed, 1 when any failed or the check could not run. Shutdown asks the browser to
- * close and removes its profile when it can confirm it is gone. Otherwise it leaves the profile and says so.
+ * close and removes its profile only with proof it closed. Otherwise it leaves the profile and warns; a stop signal always warns.
  * After Ctrl-C, a stop signal or the 15-minute limit, the download folder remains in the temporary folder.
  */
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";

@@ -10,12 +10,16 @@
  * Flags, all of them extra arguments after the browser's own (a relaunched copy gets the same ones):
  *   --fake-pid-file=<file>   append one JSON line { role, pid, profile } when it starts ("first" or "second")
  *   --fake-relaunch          the first process starts a detached copy of itself (the "second") and ends with code 0,
- *                            as Edge does from an administrator window on Windows
+ *                            as seen once with Edge 159 on Windows
  *   --fake-exit-now=<code>   end at once with that code and start nothing
  *   --fake-delay-ms=<n>      wait this long before writing DevToolsActivePort and listening
  *   --fake-no-port           stay running, but never write DevToolsActivePort and never listen
  *   --fake-ignore-close      answer Browser.close, but keep running
- *   --fake-lifetime-ms=<n>   end by itself after this long (default 60 s), so a failed test leaves nothing behind
+ *   --fake-drop-close        drop the connection on Browser.close and keep running
+ *   --fake-answer-drop-close answer Browser.close, then drop the connection and keep running
+ *   --fake-stall-upgrade     accept connections without completing the WebSocket upgrade
+ *   --fake-stop-file=<file>  exit when this file appears
+ *   --fake-lifetime-ms=<n>   end by itself after this long (default 30 s), so a failed test leaves nothing behind
  */
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -45,7 +49,7 @@ if (role === "first" && flag("fake-relaunch")) {
   process.exit(0);
 }
 
-setTimeout(() => process.exit(0), Number(value("fake-lifetime-ms") ?? 60_000));
+setTimeout(() => process.exit(0), Number(value("fake-lifetime-ms") ?? 30_000));
 if (value("fake-stop-file")) {
   const timer = setInterval(() => {
     if (existsSync(value("fake-stop-file"))) { clearInterval(timer); setTimeout(() => process.exit(0), 200); }
@@ -88,7 +92,9 @@ function onFrame(socket, { opcode, text }) {
   const message = JSON.parse(text);
   if (message.method === "Fake.hang") return undefined;
   if (message.method === "Fake.quit") { setTimeout(() => process.exit(0), 20); return undefined; }
+  if (message.method === "Browser.close" && flag("fake-drop-close")) { socket.destroy(); return undefined; }
   sendText(socket, JSON.stringify({ id: message.id, result: { method: message.method, params: message.params } }));
+  if (message.method === "Browser.close" && flag("fake-answer-drop-close")) { socket.end(); return undefined; }
   if (message.method === "Browser.close" && !flag("fake-ignore-close")) setTimeout(() => process.exit(0), 50);
   return undefined;
 }

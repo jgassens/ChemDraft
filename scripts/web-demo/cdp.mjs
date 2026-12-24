@@ -1,7 +1,9 @@
 /**
  * Starts a browser with a temporary profile and connects to its debugging port.
- * Shutdown asks the browser to close or stops the started process through its handle.
- * If a replacement cannot be confirmed closed, its profile is left for inspection.
+ * Shutdown removes the profile only with proof of closure; otherwise it leaves it and warns.
+ * A stop signal always warns. A second browser may ignore the request and keep running; an open
+ * connection to a hung browser may keep Node alive until Ctrl+C. A browser that restarts exactly
+ * while the first process is stopped can be missed even when that process's exit proves closure.
  */
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -62,7 +64,8 @@ export async function launchBrowser({ browserPath, width = 1440, height = 900, e
     try { rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); }
     catch (error) { say(`smoke: could not remove ${profile}: ${error.message}\n`); }
   };
-  const warn = () => say(`smoke: a browser may still be running with the profile folder ${profile}; a person should look at its command line before stopping it.\n`);
+  let warned = false;
+  const warn = () => { if (!warned) { warned = true; say(`smoke: a browser may still be running with the profile folder ${profile}; look for it by hand and read its command line before stopping it.\n`); } };
   let child;
   try {
     child = spawn(executable, [...argsBefore, "--headless=new", "--remote-debugging-port=0",
@@ -76,7 +79,7 @@ export async function launchBrowser({ browserPath, width = 1440, height = 900, e
     throw new Error(`the browser (${executable}) could not be started: ${error.message}`);
   }
   let startError, endedAt, socket, closing;
-  let connected = false, dropped = false, cleaned = false, signaled = false;
+  let connected = false, dropped = false, cleaned = false, signaled = false, proof = false;
   child.on("error", error => { startError = error; });
   child.once("exit", () => { endedAt = Date.now(); });
   const running = () => child.pid !== undefined && child.exitCode === null && child.signalCode === null;
@@ -87,9 +90,11 @@ export async function launchBrowser({ browserPath, width = 1440, height = 900, e
     return condition();
   };
   const startupCleanup = async () => {
-    if (running()) { stop(); await wait(() => !running(), 2000); remove(); return false; }
-    if (startError || child.exitCode !== 0 || child.signalCode) { remove(); return false; }
-    return true;
+    if (startError && child.pid === undefined) { remove(); return; }
+    const wasRunning = running();
+    if (wasRunning) { stop(); await wait(() => endedAt !== undefined, 2000); }
+    proof = wasRunning && endedAt !== undefined;
+    if (proof) remove(); else warn();
   };
   const detach = () => {
     process.removeListener("exit", onExit);
@@ -97,11 +102,11 @@ export async function launchBrowser({ browserPath, width = 1440, height = 900, e
     process.removeListener("SIGTERM", onSignal);
   };
   const onExit = () => {
-    if (cleaned) return;
-    if (running()) { stop(); remove(); }
-    else if (!closing) warn();
+    if (!cleaned && running()) stop();
+    if (!cleaned || !proof || signaled) warn();
   };
   const onSignal = () => {
+    warn();
     if (signaled) process.exit(130);
     signaled = true;
     void close().finally(() => process.exit(130));
@@ -122,18 +127,20 @@ export async function launchBrowser({ browserPath, width = 1440, height = 900, e
     closing ??= (async () => {
       try {
         if (!connected) {
-          if (await startupCleanup()) warn();
+          await startupCleanup();
         } else {
+          const wasRunning = running();
+          let answered = false;
           let timer;
-          try { await Promise.race([send("Browser.close"), new Promise(resolve => { timer = setTimeout(resolve, quitMs); })]); }
+          try { await Promise.race([send("Browser.close").then(() => { answered = true; }), new Promise(resolve => { timer = setTimeout(resolve, quitMs); })]); }
           catch { /* the browser may drop the connection first */ }
           clearTimeout(timer);
-          const gone = await wait(() => dropped && !running(), closeMs);
-          if (gone) remove();
-          else if (running()) { stop(); await wait(() => !running(), 2000); remove(); }
-          else warn();
+          await wait(() => wasRunning ? endedAt !== undefined : answered && dropped, closeMs);
+          if (wasRunning && endedAt === undefined && running()) { stop(); await wait(() => endedAt !== undefined, 2000); }
+          proof = wasRunning ? endedAt !== undefined : answered && dropped;
+          if (proof) remove(); else warn();
         }
-      } catch { /* cleanup never throws */ }
+      } catch { if (!proof) warn(); }
       finally {
         try { socket?.close(); } catch { /* already closed */ }
         cleaned = true;
@@ -180,11 +187,10 @@ export async function launchBrowser({ browserPath, width = 1440, height = 900, e
       } else for (const listener of listeners) listener(message);
     });
   } catch (error) {
-    const uncertain = await startupCleanup();
+    await startupCleanup();
     try { socket?.close(); } catch { /* already closed */ }
     cleaned = true;
     detach();
-    if (uncertain) throw new Error(`${error.message}; a browser may still be running with it: ${profile}`);
     throw error;
   }
   return { send, onEvent(listener) { listeners.add(listener); return () => listeners.delete(listener); }, close, executable, profile };

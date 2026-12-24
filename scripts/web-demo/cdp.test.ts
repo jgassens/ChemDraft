@@ -1,7 +1,8 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync, readdirSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { spawn } from "node:child_process";
 import { describe, expect, it, vi } from "vitest";
 import { launchBrowser } from "./cdp.mjs";
 
@@ -16,8 +17,15 @@ type Started = { role: string; pid: number; profile: string };
 const setup = (flags: string[] = [], limits = {}) => {
   const folder = mkdtempSync(path.join(os.tmpdir(), "cdp-test-"));
   const file = path.join(folder, "started");
+  const stopFile = path.join(folder, "stop");
   const entries = (): Started[] => existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line)) : [];
-  return { folder, entries, options: { browserPath: process.execPath, argsBefore: [fixture], extraArgs: [...flags, `--fake-pid-file=${file}`], limits } };
+  const cleanup = async () => {
+    writeFileSync(stopFile, "stop");
+    await until(() => entries().every(entry => !alive(entry.pid)));
+    for (const entry of entries()) rmSync(entry.profile, { recursive: true, force: true });
+    rmSync(folder, { recursive: true, force: true });
+  };
+  return { folder, entries, cleanup, options: { browserPath: process.execPath, argsBefore: [fixture], extraArgs: [...flags, `--fake-pid-file=${file}`, `--fake-stop-file=${stopFile}`], limits } };
 };
 const stderr = async (fn: () => Promise<void>) => {
   const lines: string[] = [];
@@ -27,37 +35,84 @@ const stderr = async (fn: () => Promise<void>) => {
 };
 
 describe("browser shutdown", () => {
+  it("stops the started browser when Node exits early", async () => {
+    const test = setup();
+    const modulePath = path.join(path.dirname(fixture), "..", "cdp.mjs");
+    const script = `import { launchBrowser } from ${JSON.stringify(pathToFileURL(modulePath).href)}; await launchBrowser(${JSON.stringify(test.options)}); process.exit(1);`;
+    const child = spawn(process.execPath, ["--input-type=module", "-e", script], { stdio: ["ignore", "ignore", "pipe"] });
+    let errors = "";
+    child.stderr.on("data", chunk => { errors += chunk; });
+    const ended = new Promise<void>(resolve => child.once("exit", () => resolve()));
+    try {
+      await ended;
+      const entry = test.entries()[0]!;
+      await until(() => !alive(entry.pid));
+      expect(errors).toBe(`smoke: a browser may still be running with the profile folder ${entry.profile}; look for it by hand and read its command line before stopping it.\n`);
+      expect(existsSync(entry.profile)).toBe(true);
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+      await ended;
+      await test.cleanup();
+    }
+  }, 120_000);
+  // Windows kill terminates the process immediately, so its signal handlers cannot run.
+  it.skipIf(process.platform === "win32").each([1, 2])("warns after %i stop signals", async count => {
+    const test = setup(["--fake-ignore-close"], { quitMs: 500, closeMs: 300 });
+    const modulePath = path.join(path.dirname(fixture), "..", "cdp.mjs");
+    const script = `import { launchBrowser } from ${JSON.stringify(pathToFileURL(modulePath).href)}; await launchBrowser(${JSON.stringify(test.options)}); console.log('ready');`;
+    const child = spawn(process.execPath, ["--input-type=module", "-e", script], { stdio: ["ignore", "pipe", "pipe"] });
+    let output = "", errors = "";
+    child.stdout.on("data", chunk => { output += chunk; });
+    child.stderr.on("data", chunk => { errors += chunk; });
+    const ended = new Promise<void>(resolve => child.once("exit", () => resolve()));
+    try {
+      await until(() => output.includes("ready"));
+      child.kill("SIGINT");
+      if (count === 2) { await sleep(100); child.kill("SIGINT"); }
+      await ended;
+      const profile = test.entries()[0]!.profile;
+      expect(errors).toBe(`smoke: a browser may still be running with the profile folder ${profile}; look for it by hand and read its command line before stopping it.\n`);
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+      await ended;
+      await test.cleanup();
+    }
+  }, 120_000);
   it("follows a replacement and leaves a bystander running", async () => {
     const other = setup();
     const test = setup(["--fake-relaunch"]);
-    const bystander = await launchBrowser(other.options);
-    const browser = await launchBrowser(test.options);
+    let bystander: Awaited<ReturnType<typeof launchBrowser>> | undefined;
+    let browser: Awaited<ReturnType<typeof launchBrowser>> | undefined;
     try {
+      bystander = await launchBrowser(other.options);
+      browser = await launchBrowser(test.options);
       const second = test.entries().find(item => item.role === "second")!;
       expect(second.profile).toBe(browser.profile);
       expect(await browser.send("Test.ping", { n: 1 })).toEqual({ method: "Test.ping", params: { n: 1 } });
-      await browser.close();
+      expect(await stderr(() => browser!.close())).toEqual([]);
       await until(() => !alive(second.pid));
       expect(existsSync(browser.profile)).toBe(false);
       expect(alive(other.entries()[0]!.pid)).toBe(true);
     } finally {
-      await browser.close(); await bystander.close();
-      rmSync(other.folder, { recursive: true, force: true }); rmSync(test.folder, { recursive: true, force: true });
+      await browser?.close(); await bystander?.close();
+      await other.cleanup(); await test.cleanup();
     }
   }, 120_000);
 
   it("closes an ordinary browser twice", async () => {
-    const test = setup(); const browser = await launchBrowser(test.options);
-    await Promise.all([browser.close(), browser.close()]);
+    const test = setup();
+    try { const browser = await launchBrowser(test.options);
+    const lines = await stderr(() => Promise.all([browser.close(), browser.close()]).then(() => undefined));
+    expect(lines).toEqual([]);
     await browser.close();
     expect(existsSync(browser.profile)).toBe(false);
     await expect(browser.send("Test.ping")).rejects.toThrow(/connection was closed/);
-    rmSync(test.folder, { recursive: true, force: true });
+    } finally { await test.cleanup(); }
   }, 120_000);
 
   it("leaves a replacement that ignores close and names its profile", async () => {
     const test = setup(["--fake-relaunch", "--fake-ignore-close"], { closeMs: 300 });
-    const browser = await launchBrowser(test.options);
+    try { const browser = await launchBrowser(test.options);
     const second = test.entries().find(item => item.role === "second")!;
     const lines = await stderr(() => browser.close());
     expect(alive(second.pid)).toBe(true);
@@ -72,71 +127,99 @@ describe("browser shutdown", () => {
     socket.send(JSON.stringify({ id: 1, method: "Fake.quit" }));
     await until(() => !alive(second.pid));
     rmSync(browser.profile, { recursive: true, force: true });
-    rmSync(test.folder, { recursive: true, force: true });
+    } finally { await test.cleanup(); }
+  }, 120_000);
+
+  it("warns when a replacement drops the connection and stays running", async () => {
+    const test = setup(["--fake-relaunch", "--fake-drop-close"], { closeMs: 300 });
+    let browser: Awaited<ReturnType<typeof launchBrowser>> | undefined;
+    try {
+      browser = await launchBrowser(test.options);
+      const second = test.entries().find(item => item.role === "second")!;
+      const lines = await stderr(() => browser!.close());
+      expect(alive(second.pid)).toBe(true);
+      expect(existsSync(browser.profile)).toBe(true);
+      expect(lines).toEqual([`smoke: a browser may still be running with the profile folder ${browser.profile}; look for it by hand and read its command line before stopping it.\n`]);
+    } finally {
+      if (browser) await browser.close();
+      await test.cleanup();
+    }
   }, 120_000);
 
   it("stops an ordinary browser that ignores close", async () => {
     const test = setup(["--fake-ignore-close"], { closeMs: 300 });
-    const browser = await launchBrowser(test.options);
+    try { const browser = await launchBrowser(test.options);
     await browser.close();
     expect(alive(test.entries()[0]!.pid)).toBe(false);
     expect(existsSync(browser.profile)).toBe(false);
-    rmSync(test.folder, { recursive: true, force: true });
+    } finally { await test.cleanup(); }
+  }, 120_000);
+
+  it("waits for an ordinary browser after it answers and disconnects", async () => {
+    const test = setup(["--fake-answer-drop-close"], { closeMs: 300 });
+    try {
+      const browser = await launchBrowser(test.options);
+      await browser.close();
+      expect(alive(test.entries()[0]!.pid)).toBe(false);
+      expect(existsSync(browser.profile)).toBe(false);
+    } finally { await test.cleanup(); }
   }, 120_000);
 
   it("leaves an unreachable replacement and names its profile in the error", async () => {
-    const stopFile = path.join(mkdtempSync(path.join(os.tmpdir(), "cdp-stop-")), "stop");
-    const test = setup(["--fake-relaunch", "--fake-no-port", `--fake-stop-file=${stopFile}`]);
-    const launch = launchBrowser(test.options).then(() => "", error => String(error.message));
+    const test = setup(["--fake-relaunch", "--fake-no-port"]);
+    try {
+    let message = "";
+    const linesPromise = stderr(async () => { message = await launchBrowser({ ...test.options, limits: { afterExitMs: 300 } }).then(() => "", error => String(error.message)); });
     await until(() => test.entries().some(item => item.role === "second"));
     const second = test.entries().find(item => item.role === "second")!;
-    const message = await launch;
-    expect(message).toContain("a browser may still be running with it");
-    expect(message).toContain(second.profile);
+    const lines = await linesPromise;
+    expect(message).toContain("no debugging port appeared");
+    expect(lines).toEqual([`smoke: a browser may still be running with the profile folder ${second.profile}; look for it by hand and read its command line before stopping it.\n`]);
     expect(alive(second.pid)).toBe(true);
     expect(existsSync(second.profile)).toBe(true);
-    writeFileSync(stopFile, "stop");
-    await until(() => !alive(second.pid));
-    rmSync(second.profile, { recursive: true, force: true });
-    rmSync(path.dirname(stopFile), { recursive: true, force: true });
-    rmSync(test.folder, { recursive: true, force: true });
+    } finally { await test.cleanup(); }
   }, 120_000);
 
   it("rejects pending and later calls after the connection drops", async () => {
-    const test = setup(); const browser = await launchBrowser(test.options);
+    const test = setup(); try { const browser = await launchBrowser(test.options);
     const pending = expect(browser.send("Fake.hang")).rejects.toThrow(/connection was closed/);
     const quitting = expect(browser.send("Fake.quit")).rejects.toThrow(/connection was closed/);
     await Promise.all([pending, quitting]);
     await expect(browser.send("Test.ping")).rejects.toThrow(/connection was closed/);
     await browser.close();
-    rmSync(test.folder, { recursive: true, force: true });
+    } finally { await test.cleanup(); }
   }, 120_000);
 
   it("cleans a running browser with no port", async () => {
-    const test = setup(["--fake-no-port"]);
+    const test = setup(["--fake-no-port"], { startMs: 10_000 });
+    try {
     const launch = expect(launchBrowser(test.options)).rejects.toThrow(/did not start listening/);
     await until(() => test.entries().length > 0);
     await launch;
     const entry = test.entries()[0]!;
     expect(alive(entry.pid)).toBe(false);
     expect(existsSync(entry.profile)).toBe(false);
-    rmSync(test.folder, { recursive: true, force: true });
+    } finally { await test.cleanup(); }
   }, 120_000);
 
   it("cleans a running browser when the debugging connection times out", async () => {
     const test = setup(["--fake-stall-upgrade"], { connectMs: 500 });
+    try {
     await expect(launchBrowser(test.options)).rejects.toThrow(/timed out connecting/);
     const entry = test.entries()[0]!;
     expect(alive(entry.pid)).toBe(false);
     expect(existsSync(entry.profile)).toBe(false);
-    rmSync(test.folder, { recursive: true, force: true });
+    } finally { await test.cleanup(); }
   }, 120_000);
 
-  it("cleans after a nonzero exit", async () => {
-    const test = setup(["--fake-exit-now=3"], { afterExitMs: 300 });
-    await expect(launchBrowser(test.options)).rejects.toThrow(/ended with code 3/);
-    expect(existsSync(test.entries()[0]!.profile)).toBe(false);
-    rmSync(test.folder, { recursive: true, force: true });
+  it.each([0, 3])("warns after exit code %i before a port", async code => {
+    const test = setup([`--fake-exit-now=${code}`], { afterExitMs: 300 });
+    try {
+      const lines = await stderr(async () => { await expect(launchBrowser(test.options)).rejects.toThrow(`ended with code ${code}`); });
+      const profile = test.entries()[0]!.profile;
+      expect(existsSync(profile)).toBe(true);
+      expect(lines).toEqual([`smoke: a browser may still be running with the profile folder ${profile}; look for it by hand and read its command line before stopping it.\n`]);
+    } finally { await test.cleanup(); }
   }, 120_000);
 
   it("reports a program that cannot start", async () => {

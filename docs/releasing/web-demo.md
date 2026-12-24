@@ -117,8 +117,9 @@ temporary files; the server lives in the same process and ends with it.
 
 If the browser starts itself again, the check follows the second browser through its debugging port.
 It asks the browser to close over that connection, or stops the process it started through Node's handle.
-If it cannot tell that a replacement browser is gone, it leaves the profile folder and says so.
-On Windows, inspect the command lines before stopping anything:
+Without proof that the browser closed, it leaves the profile folder and prints a warning; a stop signal always prints it.
+On Windows, look by hand after every run, and match the folder named in the warning to the browser's command line
+before stopping it. Inspect the command lines with:
 `Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*chemdraft-smoke-*' } | Format-List ProcessId, CommandLine`.
 
 Options:
