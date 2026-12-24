@@ -1,5 +1,8 @@
 //! Host-owned external CLI runner and main-window-only Tauri boundary.
 #![allow(dead_code)] // Some catalog/platform helpers are exercised on the other platform or by tests.
+pub mod attachments;
+#[cfg(test)]
+mod attachments_tests;
 pub mod catalog;
 mod codex_auth;
 pub mod consent;
@@ -126,9 +129,18 @@ pub struct ExternalToolRunRequest {
     #[serde(default)]
     pub mcp_session_id: String,
     pub timeout_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<attachments::Attachment>,
 }
 impl ExternalToolRunRequest {
     pub fn validate(&self) -> Result<(), ExternalToolRunError> {
+        self.validated_images().map(|_| ())
+    }
+    /// Every check, including each attachment's limits and signature; returns the decoded images
+    /// a tool receives as files.
+    fn validated_images(
+        &self,
+    ) -> Result<Vec<(attachments::ImageType, Vec<u8>)>, ExternalToolRunError> {
         if !valid_plugin_id(&self.plugin_id)
             || !identifier(&self.conversation_id, 8, 64)
             || self.prompt.len() > 32 * 1024
@@ -154,7 +166,7 @@ impl ExternalToolRunRequest {
                 "Invalid external tool run request.",
             ));
         }
-        Ok(())
+        attachments::check(self.tool, &self.attachments)
     }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -247,8 +259,17 @@ impl ExternalToolsState {
         parent: &env::ParentEnv,
         managed: bool,
     ) -> Result<ExternalToolRunStarted, ExternalToolRunError> {
-        self.start_bound(base, request, rendered, parent, managed, None)
+        self.start_bound(
+            base,
+            request,
+            rendered,
+            parent,
+            managed,
+            None,
+            run::RunExtras::default(),
+        )
     }
+    #[allow(clippy::too_many_arguments)]
     fn start_bound(
         &self,
         base: &Path,
@@ -257,6 +278,7 @@ impl ExternalToolsState {
         parent: &env::ParentEnv,
         managed: bool,
         binding: Option<RunBinding>,
+        extras: run::RunExtras,
     ) -> Result<ExternalToolRunStarted, ExternalToolRunError> {
         request.validate()?;
         let run_id = binding
@@ -317,6 +339,7 @@ impl ExternalToolsState {
                 codex_auth::CodexAuth::new(probe::ProbePlatform::current(), base, parent)
                     .tracked(&self.codex_processes)
             }),
+            extras,
         )
         .map_err(|e| ExternalToolRunError::new(RunErrorCode::SpawnFailed, e))?;
         let started = ExternalToolRunStarted {
@@ -1046,6 +1069,7 @@ fn start_for_install(
     parent: &env::ParentEnv,
     managed: bool,
     binding: Option<RunBinding>,
+    extras: run::RunExtras,
 ) -> Result<ExternalToolRunStarted, ExternalToolRunError> {
     crate::app_handoff::while_installs_hold(|| {
         let current = state
@@ -1057,7 +1081,7 @@ fn start_for_install(
                 INSTALL_CHANGED,
             ));
         }
-        state.start_bound(base, request, rendered, parent, managed, binding)
+        state.start_bound(base, request, rendered, parent, managed, binding, extras)
     })
 }
 
@@ -1067,7 +1091,8 @@ fn run_start_impl(
     request: ExternalToolRunRequest,
     parent: &env::ParentEnv,
 ) -> Result<ExternalToolRunStarted, ExternalToolRunError> {
-    request.validate()?;
+    // Every attachment is checked before any file is written or process started.
+    let images = request.validated_images()?;
     let binding = bind_mcp_session(&request)?;
     // The install the request began with; the run starts only if it is still the plugin's.
     let install_id = state
@@ -1134,6 +1159,27 @@ fn run_start_impl(
     }
     let cwd = conversation_dir(base, &request.plugin_id, &request.conversation_id)
         .map_err(|e| ExternalToolRunError::new(RunErrorCode::SpawnFailed, e.to_string()))?;
+    // A conversation that carried a file, or resumes a session that saw one, may search the web
+    // but never open pages, which could carry a file's contents to any address.
+    let carries_files = !request.attachments.is_empty();
+    let resumes_restricted = request
+        .resume_id
+        .as_deref()
+        .is_some_and(|id| attachments::session_restricted(base, id));
+    let block_web_fetch =
+        carries_files || resumes_restricted || attachments::conversation_restricted(&cwd);
+    let record_failed = |_| {
+        ExternalToolRunError::new(
+            RunErrorCode::SpawnFailed,
+            "ChemDraft could not record that this conversation has attached files, so the run was not started.",
+        )
+    };
+    if carries_files || resumes_restricted {
+        attachments::mark_conversation(&cwd).map_err(record_failed)?;
+    }
+    if let Some(id) = request.resume_id.as_deref().filter(|_| block_web_fetch) {
+        attachments::mark_session(base, id).map_err(record_failed)?;
+    }
     let system = cwd.join("system-prompt.md");
     let config = cwd.join("claude-mcp.json");
     let credentials = if binding.is_some() {
@@ -1158,10 +1204,32 @@ fn run_start_impl(
     };
     // Arm cleanup before writing credentials: rendering and start_bound can still fail.
     // On success the spawned run owns cleanup for the rest of the file's lifetime.
-    let mut config_cleanup = run::RunConfigCleanup(binding.as_ref().map(|_| config.clone()));
+    let mut config_cleanup = run::RunConfigCleanup(
+        binding
+            .as_ref()
+            .map(|_| config.clone())
+            .into_iter()
+            .collect(),
+    );
+    // Codex reads images from files; Claude receives every file inline on stdin.
+    let image_files: Vec<_> = attachments::codex_image_names(&request.attachments)
+        .into_iter()
+        .map(|name| cwd.join(name))
+        .take(images.len())
+        .collect();
+    let mut image_cleanup = run::RunConfigCleanup(image_files.clone());
     write_private(&system, request.system_prompt.as_bytes())
         .and_then(|()| write_private(&config, config_json.to_string().as_bytes()))
         .map_err(|e| ExternalToolRunError::new(RunErrorCode::SpawnFailed, e.to_string()))?;
+    for (path, (_, bytes)) in image_files.iter().zip(&images) {
+        write_private(path, bytes).map_err(|_| {
+            ExternalToolRunError::new(
+                RunErrorCode::SpawnFailed,
+                "ChemDraft could not stage an attached image for Codex.",
+            )
+        })?;
+    }
+    drop(images);
     let mut spec = request.tool.spec();
     spec.program = status.path.ok_or_else(|| {
         ExternalToolRunError::new(
@@ -1185,6 +1253,8 @@ fn run_start_impl(
             model: request.model.as_deref(),
             effort: request.effort,
             managed_copy: managed,
+            attachments: &request.attachments,
+            block_web_fetch,
         },
     )
     .map_err(|e| ExternalToolRunError::new(RunErrorCode::InvalidArgs, e))?;
@@ -1206,8 +1276,14 @@ fn run_start_impl(
         parent,
         managed,
         binding,
+        run::RunExtras {
+            files: image_files,
+            stdout_observer: block_web_fetch
+                .then(|| attachments::session_recorder(base.to_owned())),
+        },
     )?;
-    config_cleanup.0 = None;
+    config_cleanup.0.clear();
+    image_cleanup.0.clear();
     Ok(started)
 }
 
@@ -1330,7 +1406,8 @@ pub fn shutdown<R: Runtime>(app: &tauri::AppHandle<R>) {
 
 pub fn setup<R: Runtime>(app: &tauri::AppHandle<R>) {
     if let Ok(base) = base_dir(app) {
-        // Setup completes before the frontend can start a run; stale runs contain no user files.
+        // Setup completes before the frontend can start a run. Stale runs may hold images staged
+        // for Codex; restricted-session records stay, as the sessions they name persist.
         if let Err(error) = remove_stale_runs(&base) {
             eprintln!("Could not remove stale external tool runs: {error}");
         }
