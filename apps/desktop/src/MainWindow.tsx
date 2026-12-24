@@ -5301,7 +5301,15 @@ export function MainWindow({
   // the scroll's whole-pixel snapping does not add up across notches (documentZoomPointerFocalPoint).
   const lastPointerZoomAnchorRef = useRef<DocumentZoomPointerAnchor | undefined>(undefined);
 
+  // Ends a pending repaint pass (tabScrollRestore.ts), which puts a canvas caught on its one-pixel neighbor
+  // back on the saved position. A zoom calls this before it measures, or the pixel adds up over repeats.
+  const endTabScrollRepaint = useCallback(() => {
+    cancelTabScrollRepaintRef.current();
+    cancelTabScrollRepaintRef.current = () => {};
+  }, []);
+
   const zoomCanvasAtClientPoint = useCallback((nextScale: number, clientPoint: ClientPoint, centerRulerInset?: number) => {
+    endTabScrollRepaint();
     const page = pageRef.current;
     const documentIdentity = documentIdentityRef.current;
     const measured = canvasRegionRef.current && page
@@ -5330,7 +5338,7 @@ export function MainWindow({
       viewportRef.current = next;
       return next;
     });
-  }, []);
+  }, [endTabScrollRepaint]);
 
   // Scroll for a zoom in the commit that lays out its scale, before paint. This used to run in a
   // requestAnimationFrame callback, which nothing orders after React's commit: a zoom arriving from
@@ -5344,9 +5352,9 @@ export function MainWindow({
     const canvas = canvasRegionRef.current;
     const page = pageRef.current;
     if (!anchor || !canvas || !page || documentIdentityRef.current !== anchor.documentIdentity) return;
-    // A repaint pass still pending from an earlier zoom or tab switch must not fight this zoom.
-    cancelTabScrollRepaintRef.current();
-    cancelTabScrollRepaintRef.current = () => {};
+    // A repaint pass still pending from a tab switch must not fight this zoom. The content has already
+    // changed size, so ending a pass for another scale or tab writes nothing.
+    endTabScrollRepaint();
     const pageRect = page.getBoundingClientRect();
     const focal = pageToClient(anchor.focalPagePoint, { pageRect, scale: viewport.scale });
     // Wheel/pinch keeps the point under the pointer; toolbar, menu and key zoom bring it back to the
@@ -5374,12 +5382,13 @@ export function MainWindow({
   }, [viewport]);
 
   const zoomCanvasAtVisibleCenter = useCallback((nextScale: number) => {
+    endTabScrollRepaint();
     const canvas = canvasRegionRef.current;
     const center = canvas
       ? documentZoomCenterAnchor(documentZoomVisibleRect(canvas.getBoundingClientRect(), canvas, rulersVisible ? RULER_THICKNESS : 0), pageRef.current?.getBoundingClientRect())
       : { x: 0, y: 0 };
     zoomCanvasAtClientPoint(nextScale, center, rulersVisible ? RULER_THICKNESS : 0);
-  }, [rulersVisible, zoomCanvasAtClientPoint]);
+  }, [endTabScrollRepaint, rulersVisible, zoomCanvasAtClientPoint]);
   useDocumentZoomFitReset(canvasRegionRef, pageRef, rulersVisible ? RULER_THICKNESS : 0, viewportRef, setViewport);
 
   const zoomCanvasFromWheelEvent = useCallback((event: Pick<globalThis.WheelEvent, "clientX" | "clientY" | "ctrlKey" | "deltaY" | "metaKey">) => {
@@ -12061,8 +12070,7 @@ export function MainWindow({
     const scroll = pendingTabScrollRef.current;
     const canvas = canvasRegionRef.current;
     if (scroll && canvas) {
-      cancelTabScrollRepaintRef.current();
-      cancelTabScrollRepaintRef.current = () => {};
+      endTabScrollRepaint();
       canvas.scrollLeft = scroll.left;
       canvas.scrollTop = scroll.top;
       pendingTabScrollRef.current = undefined;
@@ -12080,7 +12088,7 @@ export function MainWindow({
         });
       }
     }
-  }, [activeDocumentTabId, document, updateRulerFrame]);
+  }, [activeDocumentTabId, document, endTabScrollRepaint, updateRulerFrame]);
   useEffect(() => () => cancelTabScrollRepaintRef.current(), []);
 
   const openDocumentContentsNow = useCallback(async (

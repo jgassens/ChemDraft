@@ -61,8 +61,11 @@ describe.each(["macos", "windows"] as const)("zoom scroll repaint (%s)", platfor
   const snapshot = () => window.__CHEMDRAFT_AGENT__!.snapshot();
   const viewport = () => snapshot().viewport as Parameters<typeof createRulerRenderState>[0];
   const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 40)); });
-  /** Through the bridge, which waits for animation frames: only before holdFrames(). */
-  const bridgeCommand = (id: string) => act(async () => { await window.__CHEMDRAFT_AGENT__!.command(id); });
+  /** Through the bridge, which waits for animation frames: only before holdFrames(). Waits out the zoom's repaint pass. */
+  async function bridgeCommand(id: string) {
+    await act(async () => { await window.__CHEMDRAFT_AGENT__!.command(id); });
+    for (let index = 0; index < 3; index += 1) await settle();
+  }
   /** As the zoom menu and the View menu deliver a command; does not wait for frames. */
   async function command(commandId: string) {
     await act(async () => { window.dispatchEvent(new CustomEvent(DOM_COMMAND_EVENT, { detail: { commandId } })); });
@@ -209,15 +212,41 @@ describe.each(["macos", "windows"] as const)("zoom scroll repaint (%s)", platfor
     });
     await settle();
   }
-  /** Zoom In by its key, Shift+Cmd+> (Ctrl off macOS). */
-  async function zoomInKey() {
+  async function zoomKey(key: string, code: string) {
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent("keydown", {
-        key: ">", code: "Period", shiftKey: true, metaKey: platform === "macos", ctrlKey: platform !== "macos",
+        key, code, shiftKey: true, metaKey: platform === "macos", ctrlKey: platform !== "macos",
         bubbles: true, cancelable: true
       }));
     });
     await settle();
+  }
+  /** Zoom In and Zoom Out by their keys, Shift+Cmd+> and Shift+Cmd+< (Ctrl off macOS). */
+  const zoomInKey = () => zoomKey(">", "Period");
+  const zoomOutKey = () => zoomKey("<", "Comma");
+
+  async function unmount() {
+    await act(async () => root.unmount()); container.remove();
+    delete window.__CHEMDRAFT_AGENT__;
+    vi.mocked(window.requestAnimationFrame).mockRestore();
+    vi.mocked(window.cancelAnimationFrame).mockRestore();
+    writes = []; frameQueue.clear();
+  }
+  /** Presses a zoom key until the scale stops changing, then `repeats` times more, with `framesBetween` frames after each
+   *  press, as a held key repeats. Returns where each press left the canvas, and where the last pass leaves it. */
+  async function holdZoomKey(geometry: ReturnType<typeof installGeometry>, press: () => Promise<void>,
+    framesBetween: number, repeats: number) {
+    const steps: Array<Position & { scale: number }> = [];
+    let atLimit = 0;
+    while (atLimit <= repeats) {
+      const scale = viewport().scale;
+      await press();
+      if (viewport().scale === scale) atLimit += 1;
+      steps.push({ scale: viewport().scale, ...scrollOf(geometry.canvas) });
+      await frames(framesBetween);
+    }
+    await frames(4);
+    return { steps, end: scrollOf(geometry.canvas) };
   }
 
   it("Zoom In, then 200% from the zoom menu: the written position is written again after a one-pixel move", async () => {
@@ -255,17 +284,25 @@ describe.each(["macos", "windows"] as const)("zoom scroll repaint (%s)", platfor
     expectRulersAgreeWithCanvas(geometry);
   }, 30_000);
 
+  /** Drops the write that ends a pass caught on its one-pixel neighbor, after checking that it is `saved`. */
+  function takeWriteBack(saved: Position) {
+    expect(written()[0]!.result, "the pending pass is ended on its saved position first").toEqual(saved);
+    writes = writes.slice(2);
+  }
+
   it.each([
     ["before the one-pixel move", 1],
     ["between the move and the write back", 2]
-  ])("a wheel zoom %s cancels the pass and keeps its own position", async (_when, framesBefore) => {
+  ])("a wheel zoom %s ends the pass and keeps its own position", async (_when, framesBefore) => {
     const geometry = await mount();
     await bridgeCommand("view.zoomIn");
     holdFrames();
     await command("view.zoomPercent.200");
+    const saved = scrollOf(geometry.canvas);
     await frames(framesBefore);
     writes = [];
     await wheelZoom(geometry, -100);
+    if (framesBefore === 2) takeWriteBack(saved);
     expect(written()).toHaveLength(1);
     const wheel = written()[0]!;
     await frames(4);
@@ -277,17 +314,66 @@ describe.each(["macos", "windows"] as const)("zoom scroll repaint (%s)", platfor
   it.each([
     ["before the one-pixel move", 1],
     ["between the move and the write back", 2]
-  ])("another centre zoom %s cancels the pass and runs its own", async (_when, framesBefore) => {
+  ])("another center zoom %s ends the pass and runs its own", async (_when, framesBefore) => {
     const geometry = await mount();
     await bridgeCommand("view.zoomIn");
     holdFrames();
     await command("view.zoomPercent.200");
+    const saved = scrollOf(geometry.canvas);
     await frames(framesBefore);
     writes = [];
     await command("view.zoomPercent.400");
     expect(viewport().scale).toBe(4);
+    if (framesBefore === 2) takeWriteBack(saved);
     await expectRepaintPass(geometry);
   }, 30_000);
+
+  // Holding a zoom key repeats it about every two frames, while the canvas sits on the pass's one-pixel neighbor.
+  it("Zoom In repeated every two frames, up to the maximum and on it, ends where finished passes end", async () => {
+    const run = async (framesBetween: number) => {
+      const geometry = await mount();
+      holdFrames();
+      return holdZoomKey(geometry, zoomInKey, framesBetween, 6);
+    };
+    const finished = await run(4);
+    await unmount();
+    const held = await run(2);
+    expect(finished.steps.at(-1)!.scale).toBeGreaterThan(4);
+    expect(held).toEqual(finished);
+  }, 60_000);
+
+  it("Zoom Out repeated every two frames, from the maximum, ends where finished passes end", async () => {
+    const run = async (framesBetween: number) => {
+      const geometry = await mount();
+      for (let scale = 0; scale !== viewport().scale;) {
+        scale = viewport().scale;
+        await bridgeCommand("view.zoomIn");
+      }
+      holdFrames();
+      return holdZoomKey(geometry, zoomOutKey, framesBetween, 2);
+    };
+    const finished = await run(4);
+    await unmount();
+    const held = await run(2);
+    expect(finished.steps[0]!.scale).toBeGreaterThan(4);
+    expect(held).toEqual(finished);
+  }, 60_000);
+
+  it("a wheel zoom that arrives on the one-pixel neighbor lands where it would without a pending pass", async () => {
+    const run = async (framesBefore: number) => {
+      const geometry = await mount();
+      await bridgeCommand("view.zoomIn");
+      holdFrames();
+      await command("view.zoomPercent.200");
+      await frames(framesBefore);
+      await wheelZoom(geometry, -100);
+      await frames(4);
+      return { viewport: viewport(), scroll: scrollOf(geometry.canvas) };
+    };
+    const finished = await run(3);
+    await unmount();
+    expect(await run(2)).toEqual(finished);
+  }, 60_000);
 
   it("a user scroll between the frames wins", async () => {
     const geometry = await mount();
@@ -366,15 +452,18 @@ describe.each(["macos", "windows"] as const)("zoom scroll repaint (%s)", platfor
     expectRulersAgreeWithCanvas(geometry);
   }, 30_000);
 
-  it("a centre zoom cancels a pending tab pass and runs its own", async () => {
+  it("a center zoom ends a pending tab pass and runs its own", async () => {
     const { geometry, clickTab } = await mountTwoTabs();
     await clickTab(0);
     holdFrames();
     await clickTab(1);
     expect(viewport().scale).toBe(2);
+    const tabScroll = scrollOf(geometry.canvas);
     await frames(2);
+    expect(scrollOf(geometry.canvas), "on the one-pixel neighbor").not.toEqual(tabScroll);
     writes = [];
     await command("view.zoomPercent.400");
+    takeWriteBack(tabScroll);
     await expectRepaintPass(geometry);
   }, 30_000);
 

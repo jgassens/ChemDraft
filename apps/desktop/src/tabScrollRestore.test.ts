@@ -191,6 +191,62 @@ describe("scheduleTabScrollRepaint", () => {
     expect({ left: target.scrollLeft, top: target.scrollTop }).toEqual({ left: 300, top: 500 });
   });
 
+  it.each([
+    ["before the nudge", 1, []],
+    ["on the one-pixel neighbor", 2, [["left", 900], ["top", 1200]]],
+    ["after it finished", 3, []]
+  ] as const)("ending the pass %s leaves the saved position, and a second call writes nothing", (_when, framesBefore, expected) => {
+    const { target, writes } = canvas(stageAt(3));
+    const frames = manualFrames();
+    const onRestored = vi.fn();
+    const end = start(target, { left: 900, top: 1200 }, frames.scheduler, { onRestored });
+    for (let index = 0; index < framesBefore; index += 1) frames.frame();
+    writes.length = 0;
+    onRestored.mockClear();
+    end();
+    expect(writes).toEqual(expected);
+    expect({ left: target.scrollLeft, top: target.scrollTop }).toEqual({ left: 900, top: 1200 });
+    end();
+    frames.frame(); frames.frame(); frames.frame();
+    expect(writes).toEqual(expected);
+    expect(frames.pending()).toBe(0);
+    expect(onRestored).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["before the nudge", 1],
+    ["on the one-pixel neighbor", 2]
+  ])("ending the pass %s after a foreign scroll writes nothing", (_when, framesBefore) => {
+    const { target, writes } = canvas(stageAt(3));
+    const frames = manualFrames();
+    const end = start(target, { left: 900, top: 1200 }, frames.scheduler);
+    for (let index = 0; index < framesBefore; index += 1) frames.frame();
+    target.scrollBy(0, 40);
+    const scrolled = { left: target.scrollLeft, top: target.scrollTop };
+    writes.length = 0;
+    end(); end();
+    expect(writes).toEqual([]);
+    expect({ left: target.scrollLeft, top: target.scrollTop }).toEqual(scrolled);
+    expect(frames.pending()).toBe(0);
+  });
+
+  it.each([
+    ["the view changed", (state: { current: boolean; connected: boolean }) => { state.current = false; }],
+    ["the canvas is gone", (state: { current: boolean; connected: boolean }) => { state.connected = false; }]
+  ])("ending the pass on the neighbor writes nothing when %s", (_why, change) => {
+    const { target, writes } = canvas(stageAt(3));
+    const frames = manualFrames();
+    const state = { current: true, connected: true };
+    const end = start(target, { left: 900, top: 1200 }, frames.scheduler, { isCurrent: () => state.current });
+    frames.frame(); frames.frame();
+    change(state);
+    target.isConnected = state.connected;
+    writes.length = 0;
+    end();
+    expect(writes).toEqual([]);
+    expect(frames.pending()).toBe(0);
+  });
+
   it("cancelling (unmount) drops the pending frame and writes nothing more; cancelling twice is safe", () => {
     const { target, writes } = canvas(stageAt(3));
     const frames = manualFrames();

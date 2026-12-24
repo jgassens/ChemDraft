@@ -21,6 +21,11 @@
 // Before frames 2 and 3 the pass stops, leaving the scroll alone, if the target is gone, `isCurrent`
 // says the tab or view changed, or the scroll is no longer the exact value this pass wrote last (the
 // user scrolled, or a zoom or a gesture moved it).
+//
+// The caller can also end the pass early. Between frames 2 and 3 the canvas sits on the one-pixel
+// neighbor, and anything that measures it there is off by that pixel; a held zoom key repeated that
+// every step and the errors added up. So ending the pass there writes the saved position back first,
+// under the same three conditions. At any other time ending it writes nothing.
 
 export interface ScrollPosition {
   left: number;
@@ -63,8 +68,9 @@ function neighbour(value: number, max: number): number | undefined {
 
 /**
  * Schedules the repaint pass for a scroll position that has just been written to `target`. Returns a
- * cancel function (safe to call more than once). Schedules nothing when the target cannot scroll, or
- * when `saved` is 0,0 without `includeOrigin`.
+ * function that ends the pass (safe to call more than once), leaving a canvas that the pass had moved
+ * back on `saved`; see the header. A new zoom calls it before it measures. Schedules nothing when the
+ * target cannot scroll, or when `saved` is 0,0 without `includeOrigin`.
  */
 export function scheduleTabScrollRepaint(
   target: TabScrollTarget,
@@ -79,6 +85,7 @@ export function scheduleTabScrollRepaint(
   let last: ScrollPosition = { left: target.scrollLeft, top: target.scrollTop };
   let handle: number | undefined;
   let done = false;
+  let nudged = false;
   const stop = () => {
     if (handle !== undefined) frames.cancel(handle);
     handle = undefined;
@@ -103,11 +110,15 @@ export function scheduleTabScrollRepaint(
     const top = neighbour(last.top, target.scrollHeight - target.clientHeight);
     if (left === undefined && top === undefined) { stop(); return; }
     write({ left: left ?? last.left, top: top ?? last.top });
+    nudged = true;
     next(() => {
       write(saved);
       done = true;
       options.onRestored?.();
     });
   }));
-  return stop;
+  return () => {
+    if (nudged && untouched()) write(saved);
+    stop();
+  };
 }
