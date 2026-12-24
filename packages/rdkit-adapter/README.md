@@ -37,14 +37,13 @@ switched off, and the module asks the engine for nothing beyond what deciding th
    engine does not. The condition is wider than the drawing's own rule: a charged atom counts here too, although the
    drawing takes no hydrogen off it.
 4. *No unpaired electron is marked anywhere in the input* (a radical in a molfile, or in a CXSMILES extension).
-5. *Every atom written aromatic (in lower case) has an aromatic bond that lies in a ring*, anywhere in the input. The
-   ring's other atoms may be written either way (`n1(->B)cccC=C1` is pyridine-borane, C5H8BN); a dative bond closes
-   no ring. `n->B`, `N->B.cc` and `[c]1CCCC1.N->B` fail, and writing out such a structure can be fatal to the engine.
+5. *A SMILES is a valid structure without its arrows.* One the engine cannot read as written is read again with each
+   arrow counting for nothing (`~`). If that fails too (`n->B`, `C[nH]1cccc1.N->B`, `[NH3]->[H]`), it is no valid structure.
 
 A dative bond to a metal that the second condition does not name stays in what the engine reads, and a miscounted one
 beside it is still left out: `N->B.N->[Pt](Cl)Cl` is BCl2H9N2Pt, 313.88. What hands the whole input back is a
-miscounted bond that fails the third condition, a bond to tin that is not tin(IV), a marked unpaired electron, or an
-aromatic atom that fails the fifth condition.
+miscounted bond that fails the third condition, a bond to tin that is not tin(IV), a marked unpaired electron, or a
+SMILES that fails the fifth condition.
 
 **What is handed back.** Inputs outside the rule are read as written, so what the engine counts is the engine's own
 number, right or wrong: a thiol, a selenol or a pyrrole nitrogen to a metal, a molfile in V2000, a coordinate bond
@@ -56,11 +55,13 @@ nothing compares it with anything.
 
 **How the rule is decided.** Every input is read the ordinary way first, and an ordinary structure costs that one
 read. Only when the text has an arrow, or a molfile shows such a bond or fails, a reading with no valence check says
-which dative bonds the input holds and what each atom has. An aromatic bond at an acceptor is declined before any
-writer is called, because writing a molfile from such a structure is fatal to the engine. Only an acceptor that states
-no hydrogens needs the count that follows from its other bonds, and only then is a molfile written to take it. The
-engine is then given the structure as its own JSON without the bond, every atom's hydrogens stated: the count of a
-SMILES bracket or a molfile valence stands, any other follows from the atom's other bonds.
+which dative bonds the input holds and what each atom has. The fifth condition is tested before that, and an aromatic
+bond at an acceptor is declined before any writer is called, because writing out such a structure can be fatal to the
+engine. `[nH]1(=O)CCCC1.N->B`, `[nH]1([Zn])cccc1.N->B` and `[nH]1([Fe])cccc1.N->B` are known to pass and still stop
+the engine, which restarts while the analysis reports an engine failure. Only an acceptor that states no hydrogens
+needs the count that follows from its other bonds, and only then is a molfile written to take it. The engine is then
+given the structure as its own JSON without the bond, every atom's hydrogens stated: the count of a SMILES bracket or
+a molfile valence stands, any other follows from the atom's other bonds.
 
 Inside the rule, every method declines with `structure.dative_bond_unsupported` and one sentence of reason when the
 engine's reading of it has other atoms, when the structure holds an atom query, or when an acceptor has an

@@ -150,6 +150,11 @@ async function withModuleOff<T>(work: () => Promise<T>): Promise<T> {
 const formatOf = (value: string): AnalyzeStructureRequest["format"] =>
   value.includes("V3000") ? "molfile-v3000" : value.includes("V2000") ? "molfile-v2000" : "smiles";
 
+/** SMILES no engine reading accepts, dative bonds or not. Writing one of the last five out is fatal to the engine. */
+const NO_VALID_STRUCTURE = ["n->B", "N->B.c", "n->[BH3]", "N->b", "[nH3]->B", "N->B.cc", "N->Bc", "N->B.c1ccccc1cc1ccccc1", "c1ccccc1c.N->B", "n1ccccB<-1",
+  "[c]1CCCC1.N->B", "N->B.[n]1CCCC1", "N->B.[c]1=CCCC1", "CN1C=CN(C)[c]1->B", "c1cccc1.N->B", "N->B.c1ccCCC1", "[NH3]->[H]",
+  "C[nH]1cccc1.N->B", "[nH]1(=O)cccc1.N->B", "[H][nH]1cccc1.N->B", "[nH]1(F)cccc1.N->B", "[nH]1(C)ccc2ccccc12.N->B"];
+
 /**
  * Inputs the module does not touch: the engine reads each as it is written. A donor that loses a hydrogen to a metal
  * (a thiol, a selenol, a pyrrole nitrogen) comes with each metal, in both directions.
@@ -176,10 +181,7 @@ const HANDED_BACK: [name: string, value: string][] = (() => {
     // Only the structure is looked at: an arrow in the text after it does not switch the rule on.
     ["CXSMILES coordinate bond with an arrow in the name", "NB |C:0.0| N->B"], ["CXSMILES label with an arrow", "NB |$a->b;$|"], ["CXSMILES, none, with an arrow in the name", "NB a->b"],
     ["a CXSMILES radical and an arrow in the name", "N->B |^1:1| a->b"],
-    // An aromatic atom with no aromatic bond in a ring: outside a ring, and in a ring of ordinary bonds.
-    ...["n->B", "N->B.c", "n->[BH3]", "N->b", "[nH3]->B", "N->B.cc", "N->Bc", "N->B.c1ccccc1cc1ccccc1", "c1ccccc1c.N->B", "n1ccccB<-1",
-      "[c]1CCCC1.N->B", "[nH]1(=O)CCCC1.N->B", "CN1C=CN(C)[c]1->B", "C1CCcC1.N->B", "n1(->B)C=CC=CC=1", "[nH]1(->B)C=CC=C1"]
-      .map((smiles): [string, string] => [`no aromatic ring bond, ${smiles}`, smiles]),
+    ...NO_VALID_STRUCTURE.map((smiles): [string, string] => [`no valid structure, ${smiles}`, smiles]),
     ["a radical on the acceptor", v3000(["N", "B RAD=2"], ["9 1 2"])], ["RAD=+2", v3000(["N", "B RAD=+2"], ["9 1 2"])],
     ["a radical on the donor", v3000(["N RAD=2", "B"], ["9 1 2"])], ["a radical elsewhere", v3000(["N", "B", "C RAD=2"], ["9 1 2"])],
     ["RAD=1", v3000(["N", "B", "C RAD=1"], ["9 1 2"])], ["RAD=3", v3000(["N", "B", "C RAD=3"], ["9 1 2"])],
@@ -383,7 +385,7 @@ describe("counts the input states, and counts it leaves to the ordinary rule", (
   it.each([
     ["a V3000 hydrogen count query", v3000(["N", "B HCOUNT=2"], ["9 1 2"])],
     ["an atom list elsewhere", v3000(["N", "B", "[C,N]"], ["9 1 2", "1 2 3"])],
-    ["an unreadable aromatic ring", "c1cccc1.N->B"], ["an unknown bond", "N->B.C~C"]
+    ["an unknown bond", "N->B.C~C"]
   ])("declines every method beside %s", async (_name, value) => {
     const run = await analyze(value);
     expect(run.status).toBe("unsupported");
@@ -527,15 +529,22 @@ describe("SMILES", () => {
 
   it("gives an adduct the atoms its two parts have when they are written apart", async () => {
     const methodIds = ["rdkit.composition"];
-    const wrong: string[] = [];
+    const wrong: string[] = [], unreadable: string[] = [];
     for (const donor of ["N", "[NH3]", "[NH2]", "[15NH3]", "CN(C)C", "c1ccccn1", "[OH-]", "C1CCCO1", "CS", "[C-]#[O+]", "[2H]N", "[H-]", "[2H]", "CN1C=CN(C)[C]1", "O=N(=O)C"]) {
       for (const acceptor of ["B", "[BH3]", "[BH2]", "[B]", "B(F)(F)F", "[B-](F)(F)F", "B(F)F", "[11BH3]", "[Al](Cl)(Cl)Cl", "[Al+3]", "C", "[CH3+]", "O", "[O]", "S(=O)(=O)=O",
         "[SiH4]", "[Si@H](F)(Cl)C", "P(Cl)(Cl)Cl", "II", "F", "[H]", "[H+]", "[Sn](Cl)(Cl)(Cl)Cl"]) {
-        const found = composition(await analyze(`${donor}->${acceptor}`, { methodIds })), apart = composition(await analyze(`${donor}.${acceptor}`, { methodIds }));
+        const run = await analyze(`${donor}->${acceptor}`, { methodIds });
+        if (run.status === "failed") {
+          unreadable.push(`${donor}->${acceptor}`);
+          continue;
+        }
+        const found = composition(run), apart = composition(await analyze(`${donor}.${acceptor}`, { methodIds }));
         if (found.formula !== apart.formula || found.formalCharge !== apart.formalCharge) wrong.push(`${donor}->${acceptor}: ${found.formula}, apart ${apart.formula}`);
       }
     }
     expect(wrong).toEqual([]);
+    // Handed back: with its arrow counting for nothing, such an arrow to a bare hydrogen is still unreadable.
+    expect(unreadable).toEqual(["[NH3]", "[15NH3]", "c1ccccn1", "[OH-]", "C1CCCO1", "[C-]#[O+]"].flatMap((donor) => [`${donor}->[H]`, `${donor}->[H+]`]));
   }, 20_000);
 
   it("changes nothing else in the structure: each corpus entry beside H3N->BH3 adds exactly BH6N", async () => {
@@ -834,13 +843,13 @@ describe("what the module hands back", () => {
   }, 60_000);
 
   it("asks the engine for no more than the one reading that decides, and writes nothing out", async () => {
-    const unsanitized = (parses: [string, string?][]) => parses.filter(([, details]) => details?.includes('"sanitize":false'));
-    const ordinary = (parses: [string, string?][]) => parses.filter(([, details]) => !details?.includes('"sanitize":false'));
+    // With no valence check, or with `~` for each arrow.
+    const decides = ([text, details]: [string, string?]) => details?.includes('"sanitize":false') === true || text.includes("~");
     const writes = (calls: string[]) => calls.filter((call) => /block|smiles|inchi/.test(call));
     for (const [name, value] of HANDED_BACK) {
       const on = await countingHandles(() => analyze(value)), off = await withModuleOff(() => countingHandles(() => analyze(value)));
-      expect(ordinary(on.parses), name).toEqual(off.parses);
-      expect(unsanitized(on.parses).length, name).toBeLessThanOrEqual(1);
+      expect(on.parses.filter((parse) => !decides(parse)), name).toEqual(off.parses);
+      expect(on.parses.filter(decides).length, name).toBeLessThanOrEqual(1);
       expect(writes(on.calls), name).toEqual(writes(off.calls));
       expect(on.deletes, name).toEqual(on.deletes.map(() => 1));
       // The text alone says V2000 and CXSMILES are not looked at.
@@ -860,41 +869,32 @@ describe("an arrow in the text after a SMILES", () => {
   });
 });
 
-describe("an aromatic atom with no aromatic bond in a ring", () => {
+describe("a SMILES the engine cannot read even with its arrows counting for nothing", () => {
   it("fails to parse, as without the module, and the engine goes on as the same instance", async () => {
     const instance = rdkitEngineInstanceKey(await ensureRdkit());
-    for (const value of ["n->B", "N->B.c", "n->[BH3]", "[nH3]->B", "N->b", "N->B.cc", "N->Bc", "c1ccccc1c.N->B", "N->B.c1ccccc1cc1ccccc1",
-      // A ring that only the arrow closes, and an aromatic atom in a ring of single bonds that lacks a bond.
-      "n1ccccB<-1", "N->B.[c]1CCCC1", "N->B.[n]1CCCC1", "N->B.[c]1=CCCC1", "CN1C=CN(C)[c]1->B"]) {
-      const { result, calls } = await countingHandles(() => analyze(value));
+    for (const value of NO_VALID_STRUCTURE) {
+      const { result, calls, deletes } = await countingHandles(() => analyze(value));
       expect(result.warnings.map(({ code }) => code), value).toEqual(["structure.parse_failed"]);
+      expect(JSON.stringify(result), value).toBe(JSON.stringify(await withModuleOff(() => analyze(value))));
       expect(calls.filter((call) => /block/.test(call)), value).toEqual([]);
+      expect(deletes, value).toEqual(deletes.map(() => 1));
       expect(rdkitEngineInstanceKey(await ensureRdkit()), value).toBe(instance);
     }
   });
 
-  it("reads a nitrogen with a hydrogen and five bonds in such a ring as without the module, on the same instance", async () => {
+  it("is not one whose ring is written partly aromatic", async () => {
     const instance = rdkitEngineInstanceKey(await ensureRdkit());
-    for (const value of ["N->B.[nH]1(=O)CCCC1", "N->B.[nH]1(=O)C=CC=C1"]) {
-      expect(JSON.stringify(await everythingOf(value)), value).toBe(JSON.stringify(await withModuleOff(() => everythingOf(value))));
-      expect(rdkitEngineInstanceKey(await ensureRdkit()), value).toBe(instance);
-    }
-  });
-
-  it("asks only for one such bond in a ring, whose other atoms may be written either way", async () => {
-    const instance = rdkitEngineInstanceKey(await ensureRdkit());
-    for (const [value, formula] of [["n1(->B)cccC=C1", "C5H8BN"], ["c1cccC=C1.N->B", "C6H12BN"], ["N->B.o1ccC=C1", "C4H10BNO"]] as const) {
+    for (const [value, formula] of [["n1(->B)cccC=C1", "C5H8BN"], ["c1cccC=C1.N->B", "C6H12BN"], ["C1CCcC1.N->B", "C5H16BN"],
+      ["n1(->B)C=CC=CC=1", "C5H8BN"], ["[nH]1(->B)C=CC=C1", "C4H8BN"]] as const) {
       const { result, deletes } = await countingHandles(() => analyze(value));
       expect(composition(result), value).toMatchObject({ status: "ok", formula });
       expect(result.warnings.map(({ code }) => code), value).toEqual([DATIVE_BOND_LEFT_OUT_CODE]);
       expect(deletes, value).toEqual(deletes.map(() => 1));
     }
-    // This one has no Kekulé form, which is a decline.
-    await expectDeclined("N->B.c1ccCCC1", MISCOUNTED_DATIVE_BOND_MESSAGE);
     expect(rdkitEngineInstanceKey(await ensureRdkit())).toBe(instance);
   });
 
-  it("does not take an atom of an aromatic ring for one", async () => {
+  it("is not an ordinary aromatic structure", async () => {
     for (const [value, formula] of [["n1ccccc1->B", "C5H8BN"], ["c1ccccn1->B", "C5H8BN"], ["c1ccc2[nH]ccc2c1.N->B", "C8H13BN2"], ["c1ccccc1c1ccccc1.N->B", "C12H16BN"],
       ["c1ccccc1-c1ccccn1->B", "C11H12BN"], ["O=c1cccccc1.N->B", "C7H12BNO"], ["[cH-]1cccc1.N->B", "C5H11BN"], ["c1ccc2cccc2cc1.N->B", "C10H14BN"]] as const) {
       const run = await analyze(value);
