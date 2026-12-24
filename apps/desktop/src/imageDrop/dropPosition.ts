@@ -46,6 +46,40 @@ export function nativeDropClientPoint(
   return { x: x / scale, y: y / scale };
 }
 
+/**
+ * The document window's native drag positions, sent by `file_drop.rs` while a file is dragged over
+ * the page: `over` for enter and move (at most about every 50 ms), `end` once when it leaves, is
+ * dropped (after `DOCUMENT_FILE_DROP_EVENT`) or is cancelled.
+ *
+ * An `end` can be lost when the program the file came from dies during the drag (Windows, Linux) or
+ * a Wayland compositor abandons it. Pointer events do not reach the page during a drag, so a listener
+ * showing a drag must also take the next pointer event on the page as its end. A file held still may
+ * send nothing, so silence does not mean the drag ended.
+ */
+export const DOCUMENT_FILE_DRAG_EVENT = "chemdraft://document-file-drag";
+
+/** Its payload; see `DocumentFileDragPayload` in `file_drop.rs`. It never names the file. */
+export interface DocumentFileDragPayload {
+  phase: "over" | "end";
+  /** With `over` only: measured as `DocumentFileDropPayload` measures a drop. */
+  position?: { x?: unknown; y?: unknown } | null;
+  units?: unknown;
+}
+
+export type DocumentFileDrag =
+  | { phase: "over"; point: DropClientPoint }
+  | { phase: "end"; point?: undefined };
+
+/** A drag payload with its point in CSS pixels, converted as a drop's is; `undefined` if malformed. */
+export function parseDocumentFileDrag(payload: unknown, scaleFactor: number): DocumentFileDrag | undefined {
+  if (typeof payload !== "object" || payload === null) return undefined;
+  const drag = payload as Partial<DocumentFileDragPayload>;
+  if (drag.phase === "end") return { phase: "end" };
+  if (drag.phase !== "over") return undefined;
+  const point = nativeDropClientPoint(drag, scaleFactor);
+  return point && { phase: "over", point };
+}
+
 /** A browser drop event's point; synthetic events without coordinates have none. */
 export function browserDropClientPoint(event: { clientX?: unknown; clientY?: unknown }): DropClientPoint | undefined {
   const { clientX: x, clientY: y } = event;

@@ -1713,7 +1713,7 @@ pub fn run() {
                     // added the paths to its scope, on the RunEvent that precedes this listener.
                     WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, position }) => {
                         file_drop::emit_document_drop(window, paths, *position);
-                        file_drop::end_document_drag(window, window.label());
+                        file_drop::end_document_drag(window);
                     }
                     // Where a file is while it is dragged over the page, and its end.
                     WindowEvent::DragDrop(drag) => file_drop::on_document_drag(window, drag),

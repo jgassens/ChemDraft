@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { browserDropClientPoint, drawableCanvasRect, dropPagePoint, nativeDropClientPoint } from "./dropPosition";
+import {
+  browserDropClientPoint, drawableCanvasRect, dropPagePoint, nativeDropClientPoint, parseDocumentFileDrag
+} from "./dropPosition";
 
 describe("nativeDropClientPoint", () => {
   // The same pointer at CSS point (300, 150) as each platform's payload reports it.
@@ -23,6 +25,37 @@ describe("nativeDropClientPoint", () => {
     // The old `tauri://drag-drop` shape, without units, is not guessed at.
     expect(nativeDropClientPoint({ position: { x: 10, y: 20 } }, 1)).toBeUndefined();
     expect(nativeDropClientPoint({ position: { x: 10, y: 20 }, units: "physical" }, 0)).toEqual({ x: 10, y: 20 });
+  });
+});
+
+describe("parseDocumentFileDrag", () => {
+  // The same pointer at CSS point (300, 150) as each platform reports it.
+  it.each([
+    ["macOS", "css", 1], ["Linux", "css", 1], ["Windows", "physical", 1.5]
+  ])("turns %s's %s position into the point a drop there would have", (_platform, units, factor) => {
+    const position = { x: 300 * factor, y: 150 * factor };
+    const scale = units === "physical" ? factor : 2;
+    expect(parseDocumentFileDrag({ phase: "over", position, units }, scale))
+      .toEqual({ phase: "over", point: { x: 300, y: 150 } });
+    expect(nativeDropClientPoint({ position, units }, scale)).toEqual({ x: 300, y: 150 });
+  });
+
+  it("reads an end without a point", () => {
+    expect(parseDocumentFileDrag({ phase: "end" }, 2)).toEqual({ phase: "end" });
+  });
+
+  it.each([
+    undefined, null, "over", 3, [], {},
+    { phase: "enter", position: { x: 1, y: 2 }, units: "css" },
+    { phase: "over" },
+    { phase: "over", position: null, units: "css" },
+    { phase: "over", position: { x: 1 }, units: "css" },
+    { phase: "over", position: { x: "1", y: 2 }, units: "css" },
+    { phase: "over", position: { x: 1, y: Number.POSITIVE_INFINITY }, units: "css" },
+    { phase: "over", position: { x: 1, y: 2 } },
+    { phase: "over", position: { x: 1, y: 2 }, units: "points" }
+  ])("refuses the malformed payload %j", (payload) => {
+    expect(parseDocumentFileDrag(payload, 1)).toBeUndefined();
   });
 });
 

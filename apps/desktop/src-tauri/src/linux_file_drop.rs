@@ -505,6 +505,8 @@ mod gtk_side {
     pub(super) struct Document {
         pub(super) watch: RefCell<DropWatch<gdk::DragContext>>,
         pub(super) missed: Box<dyn Fn(&str)>,
+        /// Ends a drag position whose leave never came (`file_drop.rs`).
+        pub(super) drag_ended: Box<dyn Fn()>,
     }
 
     #[derive(Clone, Copy)]
@@ -800,6 +802,7 @@ pub(super) fn install<R: tauri::Runtime>(webview: tauri::Webview<R>) {
                     );
                 }
             }),
+            drag_ended: Box::new(move || crate::file_drop::close_document_drag(&drag_page)),
         });
         gtk_side::register(&state);
 
@@ -1059,10 +1062,9 @@ pub(super) fn install<R: tauri::Runtime>(webview: tauri::Webview<R>) {
         });
         // Pointer input does not reach the page during a drag: while one is over the page this
         // means it ended here (reported at its leave), otherwise it may follow a drag's leave.
-        // It also ends a drag position whose leave never came (file_drop.rs).
         let returned = Rc::new(move |signal: &str| {
             gtk_side::close("page-pointer");
-            crate::file_drop::end_document_drag(&drag_page, drag_page.label());
+            (state.drag_ended)();
             let (miss, remembered) = {
                 let mut watch = state.watch.borrow_mut();
                 let miss = watch.pointer_returned(Instant::now());
@@ -1152,6 +1154,7 @@ pub(super) fn install_elsewhere<R: tauri::Runtime>(webview: tauri::Webview<R>) {
                 });
                 let mut forgot = false;
                 gtk_side::each_document(|document| {
+                    (document.drag_ended)();
                     forgot |= document.watch.borrow_mut().toolbar_pointer();
                 });
                 if trace_enabled && forgot {
