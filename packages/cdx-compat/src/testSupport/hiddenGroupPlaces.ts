@@ -78,14 +78,17 @@ export function statedAt({ atoms, bonds }: WrittenGroup, atom: CdxElement): stri
  * What the closed groups of a written file hide, one line for each element: the group's own place and BondOrdering, then all of its
  * nested fragment, in file order. The label's text and the drawn atoms and bonds outside are left out. No id is shown: a hidden atom
  * or bond is named by its order in the group (n0, b0), and a drawn bond by the Isotope of the atom at its other end, or by its group.
+ * A "to" line for each drawn bond gives that atom's element and place; a bond that doesn't touch the group is shown as ?.
  */
 export function hiddenText(saved: Bytes): string {
   const root = rootOf(saved), groups = writtenGroups(root).map(({ node }) => node), drawn = all(root, "b"), atoms = all(root, "n");
-  const toOutside = (group: CdxElement, id: string) => {
-    const bond = drawn.find(other => other.attrs.id === id);
-    const far = atoms.find(node => node.attrs.id === (bond?.attrs.B === group.attrs.id ? bond?.attrs.E : bond?.attrs.B));
-    return !far ? `?${id}` : far.attrs.Isotope ?? `group${groups.indexOf(far)}`;
+  const toOutside = (group: CdxElement, id: string): { name: string; far?: CdxElement } => {
+    const bond = drawn.find(other => other.attrs.id === id), ends = [bond?.attrs.B, bond?.attrs.E], here = ends.indexOf(group.attrs.id);
+    const far = here < 0 ? undefined : atoms.find(node => node.attrs.id === ends[1 - here]);
+    return far ? { name: far.attrs.Isotope ?? `group${groups.indexOf(far)}`, far } : { name: `?${id}` };
   };
+  const stated = (values: { [key: string]: string | undefined }) =>
+    Object.entries(values).flatMap(([key, value]) => value === undefined ? [] : [`${key}="${value}"`]);
   return groups.map(group => {
     const names = new Map(["n", "b"].flatMap(kind => group.kids.flatMap(kid => all(kid, kind))
       .map((element, index): [string, string] => [element.attrs.id!, `${kind}${index}`])));
@@ -101,9 +104,10 @@ export function hiddenText(saved: Bytes): string {
         ...kids.flatMap(kid => lines(kid, `${indent}  `))];
     };
     const { p, xyz, NodeType, BondOrdering } = group.attrs;
-    const own = Object.entries({ p, xyz, NodeType, BondOrdering: BondOrdering?.split(" ").map(id => toOutside(group, id)).join(" ") })
-      .flatMap(([key, value]) => value === undefined ? [] : [`${key}="${value}"`]);
-    return [`group ${own.join(" ")}`, ...group.kids.filter(kid => kid.name !== "t").flatMap(kid => lines(kid, "  "))].join("\n");
+    const outside = BondOrdering?.split(" ").map(id => toOutside(group, id));
+    const own = stated({ p, xyz, NodeType, BondOrdering: outside?.map(({ name }) => name).join(" ") });
+    const to = (outside ?? []).map(({ name, far }) => ["  to", name, ...stated({ Element: far?.attrs.Element, p: far?.attrs.p, xyz: far?.attrs.xyz })].join(" "));
+    return [`group ${own.join(" ")}`, ...to, ...group.kids.filter(kid => kid.name !== "t").flatMap(kid => lines(kid, "  "))].join("\n");
   }).join("\n");
 }
 

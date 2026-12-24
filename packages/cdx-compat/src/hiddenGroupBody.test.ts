@@ -88,8 +88,12 @@ const movedText = (text: string) =>
 describe.each(formats)("the hidden atoms of an unchanged drawing, %s", format => {
   it.each(Object.entries(unchanged) as [keyof typeof written, string][])("are written as before the change, untouched and moved: %s", (name, source) => {
     const text = written[name].trim();
-    expect(hiddenText(write(open(source, () => {}), format))).toBe(text);
-    expect(hiddenText(write(open(source, move), format))).toBe(movedText(text));
+    for (const [edit, expected] of [[() => {}, text], [move, movedText(text)]] as [Edit, string][]) {
+      const saved = write(open(source, edit), format);
+      expect(hiddenText(saved)).toBe(expected);
+      const ids = ["n", "b"].flatMap(kind => all(rootOf(saved), kind)).map(element => element.attrs.id);
+      expect(new Set(ids).size, "every id once").toBe(ids.length);
+    }
   });
 
   it("keep their depth through a move", () => {
