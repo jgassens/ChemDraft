@@ -7,8 +7,9 @@
 
 import { readJpegStructure } from "@chemdraft/chem-core";
 import { pictureSizeLimitError, readRasterHeaderSize, sniffBinaryImageFormat, type SniffedImageFormat } from "@chemdraft/export-engine";
+import { EventLoopTurns, pngImageDataError } from "../imageDrop/pngIntegrity";
 import { bytesToBase64 } from "../imageDrop/prepareDroppedImage";
-import { abortReason, scaledToSide, untilAborted, type DecodeOptions } from "../imageDrop/rasterDecode";
+import { encodeWithDownscale, scaledToSide, untilAborted, type DecodeOptions } from "../imageDrop/rasterDecode";
 import type { AssistantDecodableType, AssistantImageDecoders, AssistantImageEncoding } from "./assistantImageDecoders";
 import {
   ASSISTANT_IMAGE_MAX_SIDE, ASSISTANT_THUMBNAIL_MAX_SIDE, MAX_ASSISTANT_IMAGE_BYTES, type PrepareAssistantFileResult
@@ -20,8 +21,6 @@ import { decodeTiff } from "./tiffDecode";
 
 export const ASSISTANT_JPEG_QUALITY = 0.9;
 const THUMBNAIL_JPEG_QUALITY = 0.8;
-const DOWNSCALE_STEP = 0.75;
-const MIN_SIDE = 16;
 
 const DECODABLE: Partial<Record<SniffedImageFormat, AssistantDecodableType>> = {
   png: "image/png", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", bmp: "image/bmp"
@@ -65,13 +64,13 @@ async function encodeChecked(
 
 /** Decoded pixels, upright; or the refusal. */
 async function decodePicture(
-  name: string, bytes: Uint8Array, decoders: AssistantImageDecoders, options: DecodeOptions
+  name: string, bytes: Uint8Array, decoders: AssistantImageDecoders, options: DecodeOptions, turns: EventLoopTurns
 ): Promise<RgbaPixels | PrepareAssistantFileResult> {
   const format = sniffBinaryImageFormat(bytes);
   const damaged = refuse(`${name} couldn't be read as a picture; it may be damaged. Open it and save it again as PNG or JPEG.`);
   if (format === "tiff") {
     const tiff = await decodeTiff(bytes, options.signal);
-    if (tiff.ok) return orientPixels(tiff.pixels, tiff.orientation);
+    if (tiff.ok) return orientPixels(tiff.pixels, tiff.orientation, turns);
     switch (tiff.failure) {
       case "pages": return refuse(`${name} has ${tiff.detail} pages, and only single pictures can be added. Save the page you need as PNG, or the whole file as PDF.`);
       case "unsupported": return refuse(`${name} is a kind of TIFF that can't be read (${tiff.detail}). Save it as PNG or JPEG and add it again.`);
@@ -92,13 +91,14 @@ async function decodePicture(
   if (headerLimit) return sizeRefusal(name, headerLimit);
   let source = bytes;
   let orientation: ImageOrientation = 1;
+  // A webview draws a damaged picture blank, black or grey in part rather than refusing it.
+  if (format === "png" && await pngImageDataError(bytes, options)) return damaged;
   if (format === "jpeg") {
     // Without its metadata, so the decoder cannot turn it; the orientation is applied below.
     const jpeg = readJpegStructure(bytes);
-    if (jpeg) {
-      source = jpeg.bytes;
-      orientation = jpeg.orientation;
-    }
+    if (!jpeg?.complete) return damaged;
+    source = jpeg.bytes;
+    orientation = jpeg.orientation;
   }
   let pixels: RgbaPixels;
   try {
@@ -110,55 +110,75 @@ async function decodePicture(
   if (!(pixels.width > 0 && pixels.height > 0) || pixels.data.length !== pixels.width * pixels.height * 4) return damaged;
   const decodedLimit = pictureSizeLimitError(pixels.width, pixels.height);
   if (decodedLimit) return sizeRefusal(name, decodedLimit);
-  return orientPixels(pixels, orientation);
+  return orientPixels(pixels, orientation, turns);
 }
+
+/** The encoder gave nothing, or not the format asked for. */
+class ConversionError extends Error {}
 
 export async function prepareAssistantImage(
   name: string, bytes: Uint8Array, decoders: AssistantImageDecoders, options: DecodeOptions = {}
 ): Promise<PrepareAssistantFileResult> {
-  const decoded = await decodePicture(name, bytes, decoders, options);
+  const turns = new EventLoopTurns(options.signal);
+  try {
+    return await convert(name, bytes, decoders, options, turns);
+  } finally {
+    turns.close();
+  }
+}
+
+async function convert(
+  name: string, bytes: Uint8Array, decoders: AssistantImageDecoders, options: DecodeOptions, turns: EventLoopTurns
+): Promise<PrepareAssistantFileResult> {
+  const decoded = await decodePicture(name, bytes, decoders, options, turns);
   if ("ok" in decoded) return decoded;
   const { signal } = options;
-  const transparent = hasTransparency(decoded);
+  const transparent = await hasTransparency(decoded, turns);
   const art = classifyLineArt(decoded);
-  const scaling: DownscaleOptions = art.lineArt ? { keepThinLines: { lightBackground: art.lightBackground } } : {};
+  const scaling: DownscaleOptions = { turns, ...(art.lineArt ? { keepThinLines: { lightBackground: art.lightBackground } } : {}) };
   const encodings: AssistantImageEncoding[] = [
     ...(transparent || art.lineArt ? [{ type: "image/png" } as const] : []),
     // A drawing whose PNG is too large is kept at its size as JPEG before it is made smaller.
     ...(transparent ? [] : [{ type: "image/jpeg", quality: ASSISTANT_JPEG_QUALITY } as const])
   ];
-  let size = scaledToSide(decoded, ASSISTANT_IMAGE_MAX_SIDE);
-  for (;;) {
-    if (signal?.aborted) throw abortReason(signal);
-    const scaled = downscalePixels(decoded, size.width, size.height, scaling);
-    for (const encoding of encodings) {
-      const encoded = await encodeChecked(decoders, scaled, encoding, options);
-      if (encoded === undefined) {
-        return refuse(`${name} couldn't be converted for the assistant. Save it as PNG or JPEG and add it again.`);
+  // The picture and encoding of the last attempt, which is the one that fits.
+  let chosen: { pixels: RgbaPixels; encoding: AssistantImageEncoding } | undefined;
+  let encoded: Uint8Array;
+  try {
+    ({ png: encoded } = await encodeWithDownscale(decoded, MAX_ASSISTANT_IMAGE_BYTES, async (width, height) => {
+      const pixels = await downscalePixels(decoded, width, height, scaling);
+      let attempt: Uint8Array | undefined;
+      for (const encoding of encodings) {
+        attempt = await encodeChecked(decoders, pixels, encoding, options);
+        if (attempt === undefined) throw new ConversionError();
+        chosen = { pixels, encoding };
+        if (attempt.length <= MAX_ASSISTANT_IMAGE_BYTES) break;
       }
-      if (encoded.length > MAX_ASSISTANT_IMAGE_BYTES) continue;
-      const thumbnail = await thumbnailOf(scaled, encoding, scaling, decoders, options);
-      return {
-        ok: true,
-        file: {
-          name, kind: "image", byteSize: encoded.length,
-          ...(thumbnail ? { thumbnail } : {}),
-          payload: { kind: "image", mediaType: encoding.type, data: bytesToBase64(encoded) }
-        }
-      };
-    }
-    size = { width: Math.floor(size.width * DOWNSCALE_STEP), height: Math.floor(size.height * DOWNSCALE_STEP) };
-    if (Math.min(size.width, size.height) < 1 || Math.max(size.width, size.height) < MIN_SIDE) {
-      return refuse(`${name} couldn't be made small enough to send. Save a smaller copy and add it again.`);
-    }
+      return attempt;
+    }, signal, ASSISTANT_IMAGE_MAX_SIDE));
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return refuse(error instanceof ConversionError
+      ? `${name} couldn't be converted for the assistant. Save it as PNG or JPEG and add it again.`
+      : `${name} couldn't be made small enough to send. Save a smaller copy and add it again.`);
   }
+  const { pixels, encoding } = chosen!;
+  const thumbnail = await thumbnailOf(pixels, encoding, scaling, decoders, options);
+  return {
+    ok: true,
+    file: {
+      name, kind: "image", byteSize: encoded.length,
+      ...(thumbnail ? { thumbnail } : {}),
+      payload: { kind: "image", mediaType: encoding.type, data: bytesToBase64(encoded) }
+    }
+  };
 }
 
 async function thumbnailOf(
   pixels: RgbaPixels, encoding: AssistantImageEncoding, scaling: DownscaleOptions, decoders: AssistantImageDecoders, options: DecodeOptions
 ): Promise<string | undefined> {
   const size = scaledToSide(pixels, ASSISTANT_THUMBNAIL_MAX_SIDE);
-  const small = downscalePixels(pixels, size.width, size.height, scaling);
+  const small = await downscalePixels(pixels, size.width, size.height, scaling);
   const thumbnailEncoding: AssistantImageEncoding = encoding.type === "image/png" ? encoding : { type: "image/jpeg", quality: THUMBNAIL_JPEG_QUALITY };
   const bytes = await encodeChecked(decoders, small, thumbnailEncoding, options);
   return bytes ? `data:${thumbnailEncoding.type};base64,${bytesToBase64(bytes)}` : undefined;

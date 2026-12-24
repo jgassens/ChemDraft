@@ -3,12 +3,15 @@
  * One page; strips or tiles; uncompressed, PackBits, LZW or Deflate, with or without the horizontal
  * predictor; bilevel, greyscale, palette and RGB, 1 to 16 bits, with an alpha channel. Anything else
  * (fax or JPEG compression, CMYK, floating point, separate planes) is refused by name. Every offset
- * and length is checked against the file before it is used.
+ * and length is checked against the file before it is used. Only the tags used here are read, and the
+ * entries, values, samples per pixel and segment sizes are capped. Segments are unpacked one at a
+ * time through one buffer into the picture, with turns for the event loop.
  */
 
+import { MAX_IMAGE_DECODED_BYTES } from "@chemdraft/chem-core";
 import { pictureSizeLimitError } from "@chemdraft/export-engine";
-import { abortReason } from "../imageDrop/rasterDecode";
-import { inflateBounded } from "./boundedZip";
+import { EventLoopTurns } from "../imageDrop/pngIntegrity";
+import { inflateChunks, ZipError } from "./boundedZip";
 import type { ImageOrientation, RgbaPixels } from "./pixels";
 
 export type TiffResult =
@@ -26,7 +29,21 @@ const unsupported = (detail: string): never => { throw new TiffError({ ok: false
 
 /** IFDs followed, at most, while counting pages. */
 const MAX_IFDS = 64;
-const MAX_TAG_VALUES = 1 << 20;
+/** Entries one IFD may list; scanners and editors write a few dozen. */
+const MAX_IFD_ENTRIES = 512;
+/** Values one tag may hold (strip or tile lists, a colour map), and all the tags read from an IFD. */
+const MAX_TAG_VALUES = 1 << 16;
+const MAX_IFD_VALUES = 1 << 18;
+const MAX_SAMPLES_PER_PIXEL = 8;
+/** One strip or tile, unpacked; all of them together, padding included, may take twice this. */
+const MAX_SEGMENT_BYTES = MAX_IMAGE_DECODED_BYTES;
+/** Unpacked bytes between looks at the clock. */
+const BYTES_PER_CLOCK = 1 << 18;
+
+/** The tags this reader uses; no other tag's values are read. */
+const USED_TAGS = new Set([254, 256, 257, 258, 259, 262, 266, 273, 274, 277, 278, 279, 284, 317, 320, 322, 323, 324, 325, 338, 339]);
+/** What counting pages needs from the other IFDs. */
+const PAGE_TAGS = new Set([254]);
 
 interface Ifd {
   values: Map<number, number[]>;
@@ -53,16 +70,21 @@ class TiffReader {
     return this.little ? this.u16(at) + this.u16(at + 2) * 0x10000 : this.u16(at) * 0x10000 + this.u16(at + 2);
   }
 
-  ifd(at: number): Ifd {
+  ifd(at: number, wanted: ReadonlySet<number>): Ifd {
     const count = this.u16(at);
+    if (count > MAX_IFD_ENTRIES) unsupported(`more than ${MAX_IFD_ENTRIES} tags`);
     const values = new Map<number, number[]>();
+    let total = 0;
     for (let entry = 0; entry < count; entry += 1) {
       const base = at + 2 + entry * 12;
       const tag = this.u16(base);
+      if (!wanted.has(tag) || values.has(tag)) continue;
       const type = this.u16(base + 2);
       const n = this.u32(base + 4);
       const size = type === 3 ? 2 : type === 4 ? 4 : type === 1 || type === 2 || type === 7 ? 1 : 0;
-      if (size === 0 || n > MAX_TAG_VALUES) continue;
+      if (size === 0) continue;
+      total += n;
+      if (n > MAX_TAG_VALUES || total > MAX_IFD_VALUES) unsupported("too many strips or tag values");
       const inline = size * n <= 4;
       const start = inline ? base + 8 : this.u32(base + 8);
       if (start + size * n > this.bytes.length) damaged();
@@ -86,16 +108,21 @@ function pageCount(reader: TiffReader, first: Ifd): number {
     if (((ifd.values.get(254)?.[0] ?? 0) & 1) === 0) pages += 1;
     if (ifd.next === 0 || seen.has(ifd.next)) break;
     seen.add(ifd.next);
-    ifd = reader.ifd(ifd.next);
+    ifd = reader.ifd(ifd.next, PAGE_TAGS);
   }
   return pages;
 }
 
-function packBits(input: Uint8Array, size: number): Uint8Array {
-  const out = new Uint8Array(size);
+/** Fills `out` from PackBits `input`. */
+async function packBits(input: Uint8Array, out: Uint8Array, turns: EventLoopTurns): Promise<void> {
+  const size = out.length;
   let at = 0;
   let o = 0;
-  while (o < size && at < input.length) {
+  for (let mark = BYTES_PER_CLOCK; o < size && at < input.length;) {
+    if (at + o >= mark) {
+      mark = at + o + BYTES_PER_CLOCK;
+      if (turns.due()) await turns.pause();
+    }
     const n = (input[at++]! << 24) >> 24;
     if (n >= 0) {
       const count = Math.min(n + 1, size - o, input.length - at);
@@ -109,12 +136,11 @@ function packBits(input: Uint8Array, size: number): Uint8Array {
     }
   }
   if (o < size) damaged();
-  return out;
 }
 
 /** TIFF LZW: MSB-first codes of 9 to 12 bits, widening one code early. */
-function lzw(input: Uint8Array, size: number): Uint8Array {
-  const out = new Uint8Array(size);
+async function lzw(input: Uint8Array, out: Uint8Array, turns: EventLoopTurns): Promise<void> {
+  const size = out.length;
   const prefix = new Int32Array(4096);
   const suffix = new Uint8Array(4096);
   const lengths = new Int32Array(4096);
@@ -141,7 +167,11 @@ function lzw(input: Uint8Array, size: number): Uint8Array {
     o += length;
     return first;
   };
-  while (o < size && bitPos + width <= totalBits) {
+  for (let mark = BYTES_PER_CLOCK; o < size && bitPos + width <= totalBits;) {
+    if ((bitPos >> 3) + o >= mark) {
+      mark = (bitPos >> 3) + o + BYTES_PER_CLOCK;
+      if (turns.due()) await turns.pause();
+    }
     let code = 0;
     for (let bit = 0; bit < width; bit += 1, bitPos += 1) {
       code = (code << 1) | ((input[bitPos >> 3]! >> (7 - (bitPos & 7))) & 1);
@@ -185,21 +215,43 @@ function lzw(input: Uint8Array, size: number): Uint8Array {
     if (next + 1 >= 1 << width && width < 12) width += 1;
   }
   if (o < size) damaged();
-  return out;
+}
+
+/** Fills `out` from zlib `input`, which may unpack to a little more than `most` bytes, not far more. */
+async function deflate(input: Uint8Array, out: Uint8Array, most: number, turns: EventLoopTurns): Promise<void> {
+  let at = 0;
+  let total = 0;
+  try {
+    await inflateChunks(input, "zlib", chunk => {
+      total += chunk.length;
+      if (total > most + 65536) damaged();
+      const part = chunk.subarray(0, out.length - at);
+      out.set(part, at);
+      at += part.length;
+    }, turns);
+  } catch (error) {
+    if (error instanceof ZipError) damaged();
+    throw error;
+  }
+  if (at < out.length) damaged();
 }
 
 export async function decodeTiff(bytes: Uint8Array, signal?: AbortSignal): Promise<TiffResult> {
+  const turns = new EventLoopTurns(signal);
   try {
-    return await decode(bytes, signal);
+    await turns.pause();
+    return await decode(bytes, turns);
   } catch (error) {
     if (error instanceof TiffError) return error.result;
     throw error;
+  } finally {
+    turns.close();
   }
 }
 
-async function decode(bytes: Uint8Array, signal?: AbortSignal): Promise<TiffResult> {
+async function decode(bytes: Uint8Array, turns: EventLoopTurns): Promise<TiffResult> {
   const reader = new TiffReader(bytes);
-  const ifd = reader.ifd(reader.u32(4));
+  const ifd = reader.ifd(reader.u32(4), USED_TAGS);
   const pages = pageCount(reader, ifd);
   if (pages > 1) return { ok: false, failure: "pages", detail: String(pages) };
   const tag = (id: number, fallback?: number) => ifd.values.get(id)?.[0] ?? fallback;
@@ -217,6 +269,8 @@ async function decode(bytes: Uint8Array, signal?: AbortSignal): Promise<TiffResu
   if (![1, 5, 8, 32946, 32773].includes(compression)) unsupported(`compression ${compression}`);
   if ((tag(284, 1)) !== 1 && spp > 1) unsupported("separate planes");
   if ((tag(339, 1)) !== 1) unsupported("floating-point or signed samples");
+  if (tag(266, 1) !== 1) unsupported("reversed bit order");
+  if (spp > MAX_SAMPLES_PER_PIXEL) unsupported(`${spp} samples per pixel`);
   if (bitsList.some(bits => bits !== bps) || ![1, 2, 4, 8, 16].includes(bps)) unsupported(`${bps}-bit samples`);
   if (predictor !== 1 && !(predictor === 2 && bps >= 8)) unsupported(`predictor ${predictor}`);
   const colour = photometric === 2;
@@ -243,32 +297,43 @@ async function decode(bytes: Uint8Array, signal?: AbortSignal): Promise<TiffResu
 
   const rowBytes = Math.ceil((segmentWidth * spp * bps) / 8);
   const segmentBytes = rowBytes * segmentHeight;
+  if (segmentBytes > MAX_SEGMENT_BYTES || segmentBytes * across * down > 2 * MAX_SEGMENT_BYTES) {
+    return { ok: false, failure: "size", detail: "its strips or tiles are too large" };
+  }
+  // Strips that point at the same data would be unpacked over and over.
+  let packed = 0;
+  for (let segment = 0; segment < across * down; segment += 1) packed += counts[segment]!;
+  if (packed > bytes.length) unsupported("strips that share data");
+  // One buffer for every segment that has to be unpacked or changed.
+  const buffer = compression !== 1 || predictor === 2 ? new Uint8Array(segmentBytes) : undefined;
   const out = new Uint8ClampedArray(width * height * 4);
   const max = (1 << bps) - 1;
   const bytesPerSample = bps / 8;
   for (let segment = 0; segment < across * down; segment += 1) {
-    if (signal?.aborted) throw abortReason(signal);
     const start = offsets[segment]!;
     const length = counts[segment]!;
     if (start + length > bytes.length) damaged();
     const input = bytes.subarray(start, start + length);
+    const x0 = (segment % across) * segmentWidth;
+    const y0 = Math.floor(segment / across) * segmentHeight;
+    // A tile is whole; the last strip holds only the rows the picture has left.
+    const rows = tiled ? segmentHeight : Math.min(segmentHeight, height - y0);
+    const need = rowBytes * rows;
     let raw: Uint8Array;
     if (compression === 1) {
-      if (input.length < segmentBytes) damaged();
-      raw = input;
-    } else if (compression === 32773) {
-      raw = packBits(input, segmentBytes);
-    } else if (compression === 5) {
-      raw = lzw(input, segmentBytes);
+      if (input.length < need) damaged();
+      if (buffer) buffer.set(input.subarray(0, need));
+      raw = buffer ?? input;
     } else {
-      let total = 0;
-      raw = await inflateBounded(input, "zlib", chunk => { total += chunk; if (total > segmentBytes + 65536) damaged(); }, signal)
-        .catch((error: unknown) => { if (signal?.aborted) throw error; return damaged(); });
-      if (raw.length < segmentBytes) damaged();
+      raw = buffer!;
+      const part = buffer!.subarray(0, need);
+      if (compression === 32773) await packBits(input, part, turns);
+      else if (compression === 5) await lzw(input, part, turns);
+      else await deflate(input, part, segmentBytes, turns);
     }
     if (predictor === 2) {
-      raw = raw.slice(0, segmentBytes);
-      for (let row = 0; row < segmentHeight; row += 1) {
+      for (let row = 0; row < rows; row += 1) {
+        if (turns.due()) await turns.pause();
         const base = row * rowBytes;
         if (bps === 8) {
           for (let index = spp; index < segmentWidth * spp; index += 1) raw[base + index] = (raw[base + index]! + raw[base + index - spp]!) & 255;
@@ -294,9 +359,8 @@ async function decode(bytes: Uint8Array, signal?: AbortSignal): Promise<TiffResu
       const byte = raw[row * rowBytes + (bit >> 3)]!;
       return (byte >> (8 - bps - (bit & 7))) & max;
     };
-    const x0 = (segment % across) * segmentWidth;
-    const y0 = Math.floor(segment / across) * segmentHeight;
-    for (let row = 0; row < segmentHeight && y0 + row < height; row += 1) {
+    for (let row = 0; row < rows && y0 + row < height; row += 1) {
+      if (turns.due()) await turns.pause();
       for (let column = 0; column < segmentWidth && x0 + column < width; column += 1) {
         const to = ((y0 + row) * width + x0 + column) * 4;
         const first = column * spp;

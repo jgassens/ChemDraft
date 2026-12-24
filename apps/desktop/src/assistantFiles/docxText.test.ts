@@ -118,10 +118,9 @@ describe("Word documents", () => {
     });
   });
 
-  it("refuses an archive that states more than the unpacked limit, before unpacking", async () => {
-    // The media entry is never read; its stated size alone passes the limit with the others.
-    const withMedia = patchZipEntry(buildDocx(`<w:p>${run("x")}</w:p>`, {}, { "word/media/huge.bin": new Uint8Array(10) }), "word/media/huge.bin", { statedSize: 64 * 1024 * 1024 });
-    expect(await prepare("huge.docx", withMedia)).toEqual({
+  it("refuses a part that states more than the unpacked limit, before unpacking", async () => {
+    const huge = patchZipEntry(buildDocx(`<w:p>${run("x")}</w:p>`), "word/document.xml", { statedSize: 64 * 1024 * 1024 + 1 });
+    expect(await prepare("huge.docx", huge)).toEqual({
       ok: false, message: "huge.docx unpacks to more than 64.0 MB, so it can't be read safely. Save it as PDF and add it again."
     });
   });

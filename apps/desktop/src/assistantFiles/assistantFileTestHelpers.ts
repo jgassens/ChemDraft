@@ -2,6 +2,7 @@
 
 import { strToU8, zipSync, zlibSync, type Zippable } from "fflate";
 import type { DroppedImageSource } from "../imageDrop/dropHandler";
+import { writeTestPng } from "../imageDrop/pngTestImages";
 import { browserDroppedImageSource } from "../imageDrop/readDroppedFile";
 import type { AssistantImageDecoders, AssistantImageEncoding } from "./assistantImageDecoders";
 import type { RgbaPixels } from "./pixels";
@@ -77,15 +78,18 @@ export function photoPixels(width: number, height: number, alpha = 255): RgbaPix
   return { width, height, data };
 }
 
-/** The first 24 bytes of a PNG: enough for its signature and IHDR size. */
-export function pngHeader(width: number, height: number): Uint8Array {
-  const bytes = new Uint8Array(33);
-  bytes.set(PNG_SIGNATURE);
-  bytes.set([0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52], 8);
-  new DataView(bytes.buffer).setUint32(16, width);
-  new DataView(bytes.buffer).setUint32(20, height);
-  bytes.set([8, 6, 0, 0, 0], 24);
-  return bytes;
+/** A whole PNG of one transparent colour. */
+export function pngFile(width: number, height: number): Uint8Array {
+  const header = new Uint8Array(13);
+  const view = new DataView(header.buffer);
+  view.setUint32(0, width);
+  view.setUint32(4, height);
+  header.set([8, 6, 0, 0, 0], 8);
+  return writeTestPng([
+    { type: "IHDR", data: header },
+    { type: "IDAT", data: zlibSync(new Uint8Array((width * 4 + 1) * height), { level: 1 }) },
+    { type: "IEND", data: new Uint8Array() }
+  ]);
 }
 
 /** A GIF's screen descriptor and its first image descriptor. */
@@ -118,9 +122,12 @@ export function wordDocumentXml(body: string): string {
 const PACKAGE_RELS = `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
   `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`;
 
-/** A .docx: the main part, and footnotes and endnotes when given. */
-export function buildDocx(body: string, notes: { footnotes?: string; endnotes?: string } = {}, extra: Zippable = {}): Uint8Array {
+/** A .docx: the main part, and footnotes, endnotes and styles when given. */
+export function buildDocx(
+  body: string, notes: { footnotes?: string; endnotes?: string; styles?: string } = {}, extra: Zippable = {}
+): Uint8Array {
   const rels = [
+    ...(notes.styles ? [`<Relationship Id="rId7" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>`] : []),
     ...(notes.footnotes ? [`<Relationship Id="rId8" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes" Target="footnotes.xml"/>`] : []),
     ...(notes.endnotes ? [`<Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/endnotes" Target="/word/endnotes.xml"/>`] : [])
   ];
@@ -131,6 +138,7 @@ export function buildDocx(body: string, notes: { footnotes?: string; endnotes?: 
     "word/_rels/document.xml.rels": strToU8(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${rels.join("")}</Relationships>`),
     ...(notes.footnotes ? { "word/footnotes.xml": strToU8(`<w:footnotes ${W_NS}>${notes.footnotes}</w:footnotes>`) } : {}),
     ...(notes.endnotes ? { "word/endnotes.xml": strToU8(`<w:endnotes ${W_NS}>${notes.endnotes}</w:endnotes>`) } : {}),
+    ...(notes.styles ? { "word/styles.xml": strToU8(`<w:styles ${W_NS}>${notes.styles}</w:styles>`) } : {}),
     ...extra
   };
   return zipSync(files);
@@ -245,6 +253,29 @@ export function buildTiff(options: TiffOptions): Uint8Array {
     view.setUint32(stripAt + 6, 1, little);
     view.setUint32(stripAt + 10, 1, little);
   }
+  return bytes;
+}
+
+/**
+ * A little-endian TIFF from raw IFD entries `[tag, type, count, value or offset]`, followed by `data`,
+ * which starts at offset 8. For layouts `buildTiff` does not write.
+ */
+export function rawTiff(entries: [number, number, number, number][], data: Uint8Array): Uint8Array {
+  const ifdAt = 8 + data.length + (data.length % 2);
+  const bytes = new Uint8Array(ifdAt + 2 + entries.length * 12 + 4);
+  const view = new DataView(bytes.buffer);
+  bytes.set([0x49, 0x49, 42, 0]);
+  view.setUint32(4, ifdAt, true);
+  bytes.set(data, 8);
+  view.setUint16(ifdAt, entries.length, true);
+  entries.forEach(([tag, type, count, value], index) => {
+    const base = ifdAt + 2 + index * 12;
+    view.setUint16(base, tag, true);
+    view.setUint16(base + 2, type, true);
+    view.setUint32(base + 4, count, true);
+    if (type === 3 && count === 1) view.setUint16(base + 8, value, true);
+    else view.setUint32(base + 8, value, true);
+  });
   return bytes;
 }
 

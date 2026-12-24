@@ -3,7 +3,7 @@ import type { DroppedImageSource } from "../imageDrop/dropHandler";
 import { syntheticJpeg } from "../imageDrop/jpegTestImages";
 import { ASSISTANT_JPEG_QUALITY } from "./prepareAssistantImage";
 import {
-  bmpHeader, buildDocx, buildTiff, fakeDecoders, fileSource, gifHeader, lineArtPixels, photoPixels, pngHeader, solidPixels,
+  bmpHeader, buildDocx, buildTiff, fakeDecoders, fileSource, gifHeader, lineArtPixels, photoPixels, pngFile, solidPixels,
   type FakeDecoders
 } from "./assistantFileTestHelpers";
 import { MAX_ASSISTANT_IMAGE_BYTES, MAX_ASSISTANT_PDF_BYTES, MAX_ASSISTANT_TEXT_BYTES } from "./assistantFileTypes";
@@ -35,7 +35,7 @@ const CDXML = `<?xml version="1.0" encoding="UTF-8" ?>\n<!DOCTYPE CDXML SYSTEM "
 describe("pictures", () => {
   it("keeps a drawing as PNG, scaled to 2000 px with thin lines kept, with a PNG thumbnail", async () => {
     const decoders = fakeDecoders(lineArtPixels(4000, 1000, 4));
-    const result = await prepare("scheme.PNG", pngHeader(4000, 1000), decoders);
+    const result = await prepare("scheme.PNG", pngFile(4000, 1000), decoders);
     expect(result.ok && result.file).toMatchObject({
       name: "scheme.PNG", kind: "image", byteSize: 100, thumbnail: expect.stringMatching(/^data:image\/png;base64,/),
       payload: { kind: "image", mediaType: "image/png" }
@@ -50,7 +50,7 @@ describe("pictures", () => {
 
   it("never enlarges a small picture", async () => {
     const decoders = fakeDecoders(lineArtPixels(40, 20));
-    await prepare("small.png", pngHeader(40, 20), decoders);
+    await prepare("small.png", pngFile(40, 20), decoders);
     expect(decoders.encoded[0]).toMatchObject({ width: 40, height: 20 });
   });
 
@@ -102,7 +102,7 @@ describe("pictures", () => {
   it("falls back to JPEG for a drawing whose PNG is too large, then scales down", async () => {
     const decoders = fakeDecoders(lineArtPixels(1000, 1000), call =>
       call.encoding.type === "image/png" ? MAX_ASSISTANT_IMAGE_BYTES + 1 : call.width > 600 ? MAX_ASSISTANT_IMAGE_BYTES + 1 : MAX_ASSISTANT_IMAGE_BYTES);
-    const result = await prepare("dense.png", pngHeader(1000, 1000), decoders);
+    const result = await prepare("dense.png", pngFile(1000, 1000), decoders);
     expect(result.ok && result.file).toMatchObject({ byteSize: MAX_ASSISTANT_IMAGE_BYTES, payload: { mediaType: "image/jpeg" } });
     expect(decoders.encoded.slice(0, 6).map(call => `${call.encoding.type} ${call.width}`)).toEqual([
       "image/png 1000", "image/jpeg 1000", "image/png 750", "image/jpeg 750", "image/png 562", "image/jpeg 562"
@@ -111,14 +111,14 @@ describe("pictures", () => {
 
   it("refuses a picture that can't be made small enough", async () => {
     const decoders = fakeDecoders(photoPixels(100, 100, 100), () => MAX_ASSISTANT_IMAGE_BYTES + 1);
-    expect(await prepare("noise.png", pngHeader(100, 100), decoders)).toEqual({
+    expect(await prepare("noise.png", pngFile(100, 100), decoders)).toEqual({
       ok: false, message: "noise.png couldn't be made small enough to send. Save a smaller copy and add it again."
     });
   });
 
   it("refuses a picture past the pixel limit from its header, before decoding", async () => {
     const decoders = fakeDecoders(lineArtPixels(1, 1));
-    expect(await prepare("wide.png", pngHeader(20000, 10), decoders)).toEqual({
+    expect(await prepare("wide.png", pngFile(20000, 10), decoders)).toEqual({
       ok: false, message: "wide.png can't be added: it is 20000 × 10 pixels; the limit is 16384 pixels on a side. Save a smaller copy and add it again."
     });
     expect(decoders.decoded).toHaveLength(0);
@@ -126,7 +126,7 @@ describe("pictures", () => {
 
   it("refuses a picture the decoder can't read, and one in a format it can't take", async () => {
     const failing = fakeDecoders(() => { throw new Error("bad"); });
-    expect(await prepare("broken.png", pngHeader(10, 10), failing)).toEqual({
+    expect(await prepare("broken.png", pngFile(10, 10), failing)).toEqual({
       ok: false, message: "broken.png couldn't be read as a picture; it may be damaged. Open it and save it again as PNG or JPEG."
     });
     const heic = new Uint8Array([0, 0, 0, 24, ...new TextEncoder().encode("ftypheic"), 0, 0, 0, 0]);
@@ -183,7 +183,7 @@ describe("PDFs", () => {
     expect(await prepare("report.pdf", buildDocx("<w:p><w:r><w:t>x</w:t></w:r></w:p>"))).toEqual({
       ok: false, message: "report.pdf is a Word document, not a PDF. Rename it to end in .docx and add it again."
     });
-    expect(await prepare("scan.pdf", pngHeader(1, 1))).toEqual({
+    expect(await prepare("scan.pdf", pngFile(1, 1))).toEqual({
       ok: false, message: "scan.pdf is a picture, not a PDF. Rename it to end in .png and add it again."
     });
     expect(await prepare("odd.pdf", "hello")).toEqual({
@@ -222,7 +222,7 @@ describe("text and structures", () => {
     expect(await prepare("binary.txt", new Uint8Array([0x61, 0x00, 0x62]))).toEqual({
       ok: false, message: "binary.txt isn't a text file. Choose a text file instead."
     });
-    expect(await prepare("photo.txt", pngHeader(1, 1))).toEqual({
+    expect(await prepare("photo.txt", pngFile(1, 1))).toEqual({
       ok: false, message: "photo.txt is a picture, not a text file. Rename it to end in .png and add it again."
     });
   });
@@ -305,7 +305,7 @@ describe("cancelling", () => {
       controller.abort(new Error("cancelled"));
       return lineArtPixels(10, 10);
     });
-    await expect(prepare("a.png", pngHeader(10, 10), decoders, { signal: controller.signal })).rejects.toThrow("cancelled");
+    await expect(prepare("a.png", pngFile(10, 10), decoders, { signal: controller.signal })).rejects.toThrow("cancelled");
     expect(decoders.encoded).toHaveLength(0);
   });
 

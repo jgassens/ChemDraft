@@ -30,3 +30,13 @@ export function symbolFontCharacter(code: number): string | undefined {
 export function isSymbolFont(font: string | undefined): boolean {
   return font !== undefined && font.trim().toLowerCase() === "symbol";
 }
+
+/** Wingdings arrows, among them the ones Word types for "-->", "<--", "==>", "<==" and "<=>". */
+const WINGDINGS_ARROWS: Readonly<Record<number, string>> = {
+  0xdf: "←", 0xe0: "→", 0xe1: "↑", 0xe2: "↓", 0xe7: "⬅", 0xe8: "➔", 0xef: "⇦", 0xf0: "⇨", 0xf1: "⇧", 0xf2: "⇩", 0xf3: "⬄"
+};
+
+export function wingdingsArrow(font: string | undefined, code: number): string | undefined {
+  if (font?.trim().toLowerCase() !== "wingdings") return undefined;
+  return WINGDINGS_ARROWS[code >= 0xf020 && code <= 0xf0ff ? code - 0xf000 : code];
+}

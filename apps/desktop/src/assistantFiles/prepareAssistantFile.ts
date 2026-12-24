@@ -68,11 +68,21 @@ interface ContentKind {
   advice?: string;
 }
 
+/** Sizes a BMP's info header can state. */
+const BMP_HEADER_SIZES = new Set([12, 40, 52, 56, 64, 108, 124]);
+
+/** Past its two letters "BM": the reserved bytes are zero and the info header's size is a known one. */
+function hasBmpHeader(bytes: Uint8Array): boolean {
+  return bytes.length >= 26 && bytes.subarray(6, 10).every(byte => byte === 0) &&
+    bytes[15] === 0 && bytes[16] === 0 && bytes[17] === 0 && BMP_HEADER_SIZES.has(bytes[14]!);
+}
+
 /** What the bytes are, when they are recognisably a binary format. */
 function recognise(bytes: Uint8Array): ContentKind | undefined {
   const format = sniffBinaryImageFormat(bytes);
   if (format === "pdf") return { label: "a PDF", extension: "pdf" };
-  if (format && PICTURE_FORMATS.has(format)) {
+  // Ordinary text can start with "BM".
+  if (format && PICTURE_FORMATS.has(format) && (format !== "bmp" || hasBmpHeader(bytes))) {
     const extension = IMAGE_EXTENSION[format];
     return extension ? { label: "a picture", extension } : { label: "a picture", advice: "Save it as PNG or JPEG and add it again." };
   }
@@ -144,9 +154,12 @@ async function prepareDocument(name: string, bytes: Uint8Array, signal?: AbortSi
     throw error;
   }
   if (!result.ok) {
-    return result.failure === "notWord"
-      ? refuse(`${name} isn't a Word document. Save it as .docx or PDF and add it again.`)
-      : zipRefusal(name, { kind: "damaged" });
+    switch (result.failure) {
+      case "notWord": return refuse(`${name} isn't a Word document. Save it as .docx or PDF and add it again.`);
+      case "tooLong": return refuse(`${name} has more than ${formatAssistantBytes(MAX_ASSISTANT_TEXT_BYTES)} of text, which is all one request can include. Use a shorter document, or save it as PDF.`);
+      case "tooComplex": return refuse(`${name} is too deeply nested to read safely. Save it as PDF and add it again.`);
+      default: return zipRefusal(name, { kind: "damaged" });
+    }
   }
   if (!result.hasText) {
     return refuse(result.pictures > 0

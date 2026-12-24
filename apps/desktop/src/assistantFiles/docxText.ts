@@ -1,69 +1,51 @@
 /**
  * The text of a Word (.docx) document, in reading order: paragraphs, tables as tab-separated rows,
- * tabs and line breaks, then footnotes and endnotes. Deleted tracked changes are left out and
- * inserted ones kept. Subscript and superscript stay visible as `<sub>`/`<sup>`, and Symbol-font
- * characters become the characters they show. Pictures are counted, not included.
+ * tabs and line breaks, equations, then footnotes and endnotes. Deleted tracked changes are left out
+ * and inserted ones kept. Subscript and superscript stay visible as `<sub>`/`<sup>`, whether set on
+ * the text or by its style, and Symbol-font characters become the characters they show. Pictures are
+ * counted, not included. Reading is linear in the file, bounded, and gives the event loop turns.
  */
 
+import { EventLoopTurns } from "../imageDrop/pngIntegrity";
 import { abortReason } from "../imageDrop/rasterDecode";
 import type { BoundedZip } from "./boundedZip";
-import { isSymbolFont, symbolFontCharacter } from "./symbolFont";
-import { scanXml, XmlScanError, type XmlHandler } from "./xmlScan";
+import { WordMath } from "./docxMath";
+import { inheritProps, readRunProperty, readStyles, WordStyles, type RunProps } from "./docxStyles";
+import { TextBudget, TextBuilder, WordLimitError, type Vert } from "./docxTextBuilder";
+import { isSymbolFont, symbolFontCharacter, wingdingsArrow } from "./symbolFont";
+import { scanXml, XmlScanError, XmlTextTooLongError, type XmlHandler } from "./xmlScan";
 
 /** Entries a Word file may list. */
 export const MAX_DOCX_ENTRIES = 2000;
 /** Bytes a Word file may unpack to, all parts together, as stated and as counted. */
 export const MAX_DOCX_UNPACKED_BYTES = 64 * 1024 * 1024;
+/** Elements inside one another, and tables inside one another. */
+export const MAX_DOCX_DEPTH = 512;
+export const MAX_DOCX_TABLE_DEPTH = 20;
+/** A relationship's target: a part's path. */
+const MAX_TARGET_CHARS = 1024;
 
 export type DocxTextResult =
   | { ok: true; text: string; pictures: number; /** Whether anything but the picture note was found. */ hasText: boolean }
-  | { ok: false; failure: "notWord" | "damaged" };
-
-type Vert = "" | "sub" | "sup";
-
-/** Text being built for one place (the body, a table cell, a note); keeps one `<sub>`/`<sup>` open. */
-class TextBuilder {
-  private readonly parts: string[] = [];
-  private open: Vert = "";
-
-  text(text: string, vert: Vert): void {
-    if (!text) return;
-    if (vert !== this.open) {
-      this.close();
-      if (vert) this.parts.push(`<${vert}>`);
-      this.open = vert;
-    }
-    this.parts.push(text);
-  }
-
-  plain(text: string): void {
-    this.close();
-    this.parts.push(text);
-  }
-
-  toString(): string {
-    this.close();
-    return this.parts.join("");
-  }
-
-  private close(): void {
-    if (this.open) this.parts.push(`</${this.open}>`);
-    this.open = "";
-  }
-}
+  | { ok: false; failure: "notWord" | "damaged" | "tooLong" | "tooComplex" };
 
 /** Elements whose content is never text the reader sees. */
 const SKIPPED = new Set([
   "w:del", "w:moveFrom", "w:delText", "w:delInstrText", "w:instrText", "mc:Fallback", "w:pPr", "w:sectPr",
   "w:tblPr", "w:tblGrid", "w:sdtPr", "w:sdtEndPr", "w:footnoteRef", "w:endnoteRef", "w:rPrChange", "w:fldData",
-  "m:rPr", "m:ctrlPr", "w:tblPrEx", "w:customXmlPr", "w:cellDel"
+  "m:rPr", "m:ctrlPr", "w:tblPrEx", "w:customXmlPr", "w:tblPrChange", "w:trPrChange", "w:tcPrChange"
 ]);
 const NOTE_SEPARATORS = new Set(["separator", "continuationSeparator", "continuationNotice"]);
 const GRAPHICS = new Set(["w:drawing", "w:pict", "w:object"]);
+/** What a graphic shows that is a picture: a bitmap, a chart or a diagram. `a:blip` outside `pic:pic` too. */
+const PICTURES = new Set(["pic:pic", "v:imagedata", "c:chart", "cx:chart", "dgm:relIds"]);
+/** Empty columns a row may skip, and columns one cell may span. */
+const MAX_SPAN = 64;
 
 interface Cell {
   builder: TextBuilder;
   span: number;
+  deleted: boolean;
 }
 
 interface Row {
@@ -71,36 +53,62 @@ interface Row {
   deleted: boolean;
 }
 
+interface Graphic {
+  /** It holds a text box, whose text is read, or a picture counted by itself. */
+  counted: boolean;
+}
+
+interface Run {
+  style?: string;
+  direct: RunProps;
+  /** Style and direct formatting together, worked out when the run's first text comes. */
+  effective?: RunProps;
+}
+
 class WordTextWalker implements XmlHandler {
   pictures = 0;
-  readonly footnoteOrder: string[] = [];
-  readonly endnoteOrder: string[] = [];
+  /** Footnote and endnote ids in the order the text first refers to them, with their numbers. */
+  readonly footnotes = new Map<string, number>();
+  readonly endnotes = new Map<string, number>();
   readonly notes = new Map<string, string>();
 
   private readonly stack: string[] = [];
   private skipDepth = 0;
-  private readonly builders: TextBuilder[] = [new TextBuilder()];
+  private readonly builders: TextBuilder[];
   private readonly cells: Cell[] = [];
   private readonly rows: Row[] = [];
   private readonly tables: Row[][] = [];
+  private readonly paragraphStyles: (string | undefined)[] = [];
+  private readonly graphics: Graphic[] = [];
+  private readonly math = new WordMath();
   private inText = false;
-  private runVert: Vert = "";
-  private runSymbol = false;
-  private readonly mathVert: Vert[] = [];
-  private graphicDepth = 0;
-  private graphicHasText = false;
+  private run: Run = { direct: {} };
+  private picDepth = 0;
   private noteId: string | undefined;
 
-  constructor(private readonly part: "body" | "notes") {}
+  constructor(
+    private readonly part: "body" | "notes",
+    private readonly styles: WordStyles,
+    private readonly budget: TextBudget,
+    /** In a notes part, the notes the body refers to; the others are not read. */
+    private readonly wanted?: ReadonlyMap<string, number>
+  ) {
+    this.builders = [new TextBuilder(budget)];
+  }
 
   get body(): string {
     return this.builders[0]!.toString();
   }
 
   start(name: string, attributes: ReadonlyMap<string, string>): void {
-    const parent = this.stack.at(-1);
+    const parent = this.stack.at(-1) ?? "";
     this.stack.push(name);
+    if (this.stack.length > MAX_DOCX_DEPTH) throw new WordLimitError("tooComplex");
     if (this.skipDepth > 0) {
+      // A paragraph's style is all that is read of its properties.
+      if (name === "w:pStyle" && parent === "w:pPr" && this.stack.at(-3) === "w:p") {
+        this.paragraphStyles[this.paragraphStyles.length - 1] = attributes.get("w:val");
+      }
       this.skipDepth += 1;
       return;
     }
@@ -108,37 +116,57 @@ class WordTextWalker implements XmlHandler {
       const row = this.rows.at(-1);
       if (row) row.deleted = true;
     }
-    if (SKIPPED.has(name) || (name === "w:rPr" && parent !== "w:r" && parent !== "m:r")) {
+    // A deleted row or cell: its properties come first, then content that is gone.
+    if (SKIPPED.has(name) || (name === "w:rPr" && parent !== "w:r" && parent !== "m:r") ||
+      (name === "w:tc" && this.rows.at(-1)?.deleted) || (parent === "w:tc" && name !== "w:tcPr" && this.cells.at(-1)?.deleted)) {
       this.skipDepth = 1;
       return;
     }
     if (this.part === "notes" && (name === "w:footnote" || name === "w:endnote")) {
-      if (NOTE_SEPARATORS.has(attributes.get("w:type") ?? "")) {
+      const id = attributes.get("w:id") ?? "";
+      if (NOTE_SEPARATORS.has(attributes.get("w:type") ?? "") || !this.wanted?.has(id)) {
         this.skipDepth = 1;
         return;
       }
-      this.noteId = attributes.get("w:id") ?? "";
-      this.builders.push(new TextBuilder());
+      this.noteId = id;
+      this.builders.push(new TextBuilder(this.budget));
       return;
     }
     if (GRAPHICS.has(name)) {
-      if (this.graphicDepth === 0) this.graphicHasText = false;
-      this.graphicDepth += 1;
+      const outer = this.graphics.at(-1);
+      if (outer) outer.counted = true;
+      this.graphics.push({ counted: false });
+      return;
+    }
+    if (PICTURES.has(name) || (name === "a:blip" && this.picDepth === 0)) {
+      const graphic = this.graphics.at(-1);
+      if (graphic) {
+        graphic.counted = true;
+        this.pictures += 1;
+      }
+    }
+    if (name.startsWith("m:") && name !== "m:r" && name !== "m:t") {
+      if (this.math.start(name, attributes, parent, this.current) === "skip") this.skipDepth = 1;
+      return;
+    }
+    if ((name === "w:vertAlign" || name === "w:rFonts") && parent === "w:rPr") {
+      readRunProperty(this.run.direct, name, attributes);
+      this.run.effective = undefined;
       return;
     }
     switch (name) {
+      case "pic:pic":
+        this.picDepth += 1;
+        return;
+      case "w:p":
+        this.paragraphStyles.push(this.styles.defaultParagraph);
+        return;
       case "w:r":
       case "m:r":
-        this.runVert = "";
-        this.runSymbol = false;
+        this.run = { direct: {} };
         return;
-      case "w:vertAlign": {
-        const value = attributes.get("w:val");
-        this.runVert = value === "subscript" ? "sub" : value === "superscript" ? "sup" : "";
-        return;
-      }
-      case "w:rFonts":
-        this.runSymbol = isSymbolFont(attributes.get("w:ascii")) || isSymbolFont(attributes.get("w:hAnsi"));
+      case "w:rStyle":
+        if (parent === "w:rPr") this.run.style = attributes.get("w:val");
         return;
       case "w:t":
       case "m:t":
@@ -161,43 +189,49 @@ class WordTextWalker implements XmlHandler {
       case "w:footnoteReference":
       case "w:endnoteReference": {
         const footnote = name === "w:footnoteReference";
-        const order = footnote ? this.footnoteOrder : this.endnoteOrder;
+        const order = footnote ? this.footnotes : this.endnotes;
         const id = attributes.get("w:id") ?? "";
-        if (!order.includes(id)) order.push(id);
-        this.current.plain(`[${footnote ? "" : "E"}${order.indexOf(id) + 1}]`);
+        const number = order.get(id) ?? order.size + 1;
+        order.set(id, number);
+        this.current.plain(`[${footnote ? "" : "E"}${number}]`);
         return;
       }
-      case "w:txbxContent":
-        this.graphicHasText = true;
+      case "w:txbxContent": {
+        const graphic = this.graphics.at(-1);
+        if (graphic) graphic.counted = true;
         return;
+      }
       case "w:tbl":
         this.tables.push([]);
+        if (this.tables.length > MAX_DOCX_TABLE_DEPTH) throw new WordLimitError("tooComplex");
         return;
       case "w:tr":
         this.rows.push({ cells: [], deleted: false });
         return;
+      case "w:gridBefore": {
+        const row = this.rows.at(-1);
+        const skipped = Number(attributes.get("w:val"));
+        if (row && parent === "w:trPr" && Number.isInteger(skipped) && skipped > 0 && skipped <= MAX_SPAN) {
+          this.budget.take(skipped);
+          row.cells.push(...Array<string>(skipped).fill(""));
+        }
+        return;
+      }
       case "w:tc":
-        this.cells.push({ builder: new TextBuilder(), span: 1 });
+        this.cells.push({ builder: new TextBuilder(this.budget), span: 1, deleted: false });
         this.builders.push(this.cells.at(-1)!.builder);
         return;
+      case "w:cellDel": {
+        const cell = this.cells.at(-1);
+        if (cell && parent === "w:tcPr") cell.deleted = true;
+        return;
+      }
       case "w:gridSpan": {
         const cell = this.cells.at(-1);
         const span = Number(attributes.get("w:val"));
-        if (cell && parent === "w:tcPr" && Number.isInteger(span) && span > 1 && span <= 64) cell.span = span;
+        if (cell && parent === "w:tcPr" && Number.isInteger(span) && span > 1 && span <= MAX_SPAN) cell.span = span;
         return;
       }
-      case "m:sub":
-        this.mathVert.push("sub");
-        return;
-      case "m:sup":
-        this.mathVert.push("sup");
-        return;
-      case "m:num":
-        this.current.plain("(");
-        return;
-      case "m:den":
-        this.current.plain("/(");
-        return;
     }
   }
 
@@ -209,54 +243,62 @@ class WordTextWalker implements XmlHandler {
       return;
     }
     if (GRAPHICS.has(name)) {
-      this.graphicDepth -= 1;
-      if (this.graphicDepth === 0 && !this.graphicHasText) this.pictures += 1;
+      if (!this.graphics.pop()!.counted) this.pictures += 1;
       return;
     }
     if (this.part === "notes" && (name === "w:footnote" || name === "w:endnote")) {
       const text = this.builders.pop()!.toString();
-      this.notes.set(`${name === "w:footnote" ? "f" : "e"}${this.noteId}`, text.trim());
+      this.notes.set(this.noteId!, text.trim());
+      return;
+    }
+    if (name.startsWith("m:") && name !== "m:r" && name !== "m:t") {
+      this.math.end(name, this.stack.at(-1) ?? "", this.current);
       return;
     }
     switch (name) {
+      case "pic:pic":
+        this.picDepth -= 1;
+        return;
       case "w:t":
       case "m:t":
         this.inText = false;
         return;
       case "w:p":
+        this.math.flush(this.current);
+        this.paragraphStyles.pop();
         this.current.plain("\n");
         return;
       case "w:tc": {
         const cell = this.cells.pop()!;
         this.builders.pop();
+        if (cell.deleted) return;
         const text = cell.builder.toString().replace(/[\t\r\n]+/g, " ").trim();
+        // The tabs that will join this cell and the columns it spans.
+        this.budget.take(cell.span);
         this.rows.at(-1)?.cells.push(text, ...Array<string>(cell.span - 1).fill(""));
         return;
       }
       case "w:tr": {
         const row = this.rows.pop()!;
+        this.budget.take(1);
         if (!row.deleted) this.tables.at(-1)?.push(row);
         return;
       }
       case "w:tbl": {
         const rows = this.tables.pop()!;
-        for (const row of rows) this.current.plain(`${row.cells.join("\t")}\n`);
+        for (const row of rows) this.current.append(`${row.cells.join("\t")}\n`);
         return;
       }
-      case "m:sub":
-      case "m:sup":
-        this.mathVert.pop();
-        return;
-      case "m:num":
-      case "m:den":
-        this.current.plain(")");
-        return;
     }
   }
 
+  wantsText(): boolean {
+    return this.inText && this.skipDepth === 0;
+  }
+
   text(text: string): void {
-    if (!this.inText || this.skipDepth > 0) return;
-    this.current.text(this.runSymbol ? mapSymbolText(text) : text, this.vert);
+    const { ascii, hAnsi } = this.props;
+    this.current.text(mapSymbolText(text, isSymbolFont(ascii), isSymbolFont(hAnsi)), this.vert);
   }
 
   finish(): void {
@@ -267,20 +309,43 @@ class WordTextWalker implements XmlHandler {
     return this.builders.at(-1)!;
   }
 
+  /** The run's formatting: its own, then its character style's, then its paragraph style's. */
+  private get props(): RunProps {
+    return this.run.effective ??= inheritProps(
+      this.run.direct,
+      inheritProps(this.styles.resolve(this.run.style), this.styles.resolve(this.paragraphStyles.at(-1)))
+    );
+  }
+
   private get vert(): Vert {
-    return this.mathVert.at(-1) ?? this.runVert;
+    return this.props.vert ?? "";
   }
 }
 
-function mapSymbolText(text: string): string {
-  return Array.from(text, char => symbolFontCharacter(char.codePointAt(0)!) ?? "[symbol]").join("");
+/**
+ * Text in a run whose fonts may be Symbol: the font for plain characters is `ascii`, for the rest of
+ * the 8-bit codes `hAnsi`. Characters outside the font's codes are real Unicode and stay.
+ */
+function mapSymbolText(text: string, ascii: boolean, hAnsi: boolean): string {
+  if (!ascii && !hAnsi) return text;
+  let mapped = "";
+  for (const char of text) {
+    const code = char.codePointAt(0)!;
+    const symbol = code < 0x20 ? false : code < 0x80 ? ascii : code <= 0xff ? hAnsi : isPrivateSymbolCode(code) && (ascii || hAnsi);
+    mapped += symbol ? symbolFontCharacter(code) ?? "[symbol]" : char;
+  }
+  return mapped;
 }
 
-/** A `w:sym`: Symbol-font codes mapped, real Unicode kept, other fonts' private codes named. */
+const isPrivateSymbolCode = (code: number) => code >= 0xf020 && code <= 0xf0ff;
+
+/** A `w:sym`: Symbol-font codes and Wingdings arrows mapped, real Unicode kept, other private codes named. */
 function symbolCharacter(font: string | undefined, char: string | undefined): string {
   const code = char ? parseInt(char, 16) : NaN;
   if (!Number.isInteger(code) || code <= 0 || code > 0x10ffff) return "[symbol]";
-  if (isSymbolFont(font)) return symbolFontCharacter(code) ?? "[symbol]";
+  if (isSymbolFont(font) && (code <= 0xff || isPrivateSymbolCode(code))) return symbolFontCharacter(code) ?? "[symbol]";
+  const arrow = wingdingsArrow(font, code);
+  if (arrow) return arrow;
   if (code < 0xe000 || code > 0xf8ff) return String.fromCodePoint(code);
   return font ? `[${font} symbol]` : "[symbol]";
 }
@@ -293,20 +358,25 @@ function decodePart(bytes: Uint8Array): string {
   }
 }
 
-function relationshipTargets(xml: string): Map<string, string> {
+const RELATIONSHIPS = new Set(["officeDocument", "footnotes", "endnotes", "styles"]);
+
+async function relationshipTargets(xml: string, turns: EventLoopTurns): Promise<Map<string, string>> {
   const targets = new Map<string, string>();
-  scanXml(xml, {
+  await scanXml(xml, {
     start(name, attributes) {
       const type = attributes.get("Type");
       const target = attributes.get("Target");
       if (name.endsWith("Relationship") && type && target && attributes.get("TargetMode") !== "External") {
         const kind = type.slice(type.lastIndexOf("/") + 1);
-        if (!targets.has(kind)) targets.set(kind, target);
+        if (!RELATIONSHIPS.has(kind) || targets.has(kind)) return;
+        if (target.length > MAX_TARGET_CHARS) throw new XmlScanError("a target is too long");
+        targets.set(kind, target);
       }
     },
     end() {},
-    text() {}
-  });
+    text() {},
+    wantsText: () => false
+  }, turns);
   return targets;
 }
 
@@ -325,53 +395,69 @@ async function readXml(zip: BoundedZip, name: string, signal?: AbortSignal): Pro
   return bytes ? decodePart(bytes) : undefined;
 }
 
-function walk(xml: string, part: "body" | "notes"): WordTextWalker {
-  const walker = new WordTextWalker(part);
-  scanXml(xml, walker);
+async function walk(xml: string, walker: WordTextWalker, turns: EventLoopTurns): Promise<WordTextWalker> {
+  await scanXml(xml, walker, turns);
   walker.finish();
   return walker;
 }
 
 /** Throws `ZipError` for the archive's own limits, or the signal's reason when it aborts. */
 export async function extractDocxText(zip: BoundedZip, signal?: AbortSignal): Promise<DocxTextResult> {
+  const turns = new EventLoopTurns(signal);
   try {
-    const packageRels = await readXml(zip, "_rels/.rels", signal);
-    const mainTarget = (packageRels && relationshipTargets(packageRels).get("officeDocument")) ?? "word/document.xml";
-    const mainName = resolvePart("", mainTarget);
-    const mainXml = await readXml(zip, mainName, signal);
-    if (mainXml === undefined || !/<w:document[\s>]/.test(mainXml)) return { ok: false, failure: "notWord" };
-    const folder = mainName.slice(0, mainName.lastIndexOf("/") + 1);
-    const base = mainName.slice(folder.length);
+    const result = await extract(zip, turns, signal);
+    // A small file is read between two turns; a cancel that came meanwhile still counts.
     if (signal?.aborted) throw abortReason(signal);
-    const body = walk(mainXml, "body");
-    const parts = [body.body.replace(/\s+$/, "")];
-    let pictures = body.pictures;
-
-    const needed = body.footnoteOrder.length > 0 || body.endnoteOrder.length > 0;
-    const docRels = needed ? await readXml(zip, `${folder}_rels/${base}.rels`, signal) : undefined;
-    const targets = docRels ? relationshipTargets(docRels) : new Map<string, string>();
-    for (const [kind, order, prefix, heading] of [
-      ["footnotes", body.footnoteOrder, "", "Footnotes"],
-      ["endnotes", body.endnoteOrder, "E", "Endnotes"]
-    ] as const) {
-      if (order.length === 0) continue;
-      const target = targets.get(kind);
-      const xml = target ? await readXml(zip, resolvePart(folder, target), signal) : undefined;
-      if (signal?.aborted) throw abortReason(signal);
-      const notes = xml ? walk(xml, "notes") : undefined;
-      pictures += notes?.pictures ?? 0;
-      const key = kind === "footnotes" ? "f" : "e";
-      const lines = order.map((id, index) => `[${prefix}${index + 1}] ${notes?.notes.get(`${key}${id}`) ?? ""}`.trimEnd());
-      parts.push(`${heading}\n${lines.join("\n")}`);
-    }
-    const hasText = parts.some(part => part.trim() !== "");
-    if (pictures > 0) {
-      parts.push(`[This document has ${pictures} ${pictures === 1 ? "picture" : "pictures"} that ${pictures === 1 ? "is" : "are"} not included here.]`);
-    }
-    const text = parts.filter(Boolean).join("\n\n").replace(/\n{3,}/g, "\n\n");
-    return { ok: true, text, pictures, hasText };
+    return result;
   } catch (error) {
-    if (error instanceof XmlScanError && !signal?.aborted) return { ok: false, failure: "damaged" };
+    if (signal?.aborted) throw error;
+    if (error instanceof XmlScanError) return { ok: false, failure: "damaged" };
+    if (error instanceof XmlTextTooLongError) return { ok: false, failure: "tooLong" };
+    if (error instanceof WordLimitError) return { ok: false, failure: error.failure };
     throw error;
+  } finally {
+    turns.close();
   }
+}
+
+async function extract(zip: BoundedZip, turns: EventLoopTurns, signal?: AbortSignal): Promise<DocxTextResult> {
+  const packageRels = await readXml(zip, "_rels/.rels", signal);
+  const mainTarget = (packageRels && (await relationshipTargets(packageRels, turns)).get("officeDocument")) || "word/document.xml";
+  const mainName = resolvePart("", mainTarget);
+  const mainXml = await readXml(zip, mainName, signal);
+  if (mainXml === undefined || !/<w:document[\s>]/.test(mainXml)) return { ok: false, failure: "notWord" };
+  const folder = mainName.slice(0, mainName.lastIndexOf("/") + 1);
+  const base = mainName.slice(folder.length);
+
+  const docRels = await readXml(zip, `${folder}_rels/${base}.rels`, signal);
+  const targets = docRels ? await relationshipTargets(docRels, turns) : new Map<string, string>();
+  const readTarget = async (kind: string) => {
+    const target = targets.get(kind);
+    return target ? readXml(zip, resolvePart(folder, target), signal) : undefined;
+  };
+  const stylesXml = await readTarget("styles");
+  const styles = stylesXml ? await readStyles(stylesXml, turns) : new WordStyles();
+
+  const budget = new TextBudget();
+  const body = await walk(mainXml, new WordTextWalker("body", styles, budget), turns);
+  const parts = [body.body.trimEnd()];
+  let pictures = body.pictures;
+
+  for (const [kind, order, prefix, heading] of [
+    ["footnotes", body.footnotes, "", "Footnotes"],
+    ["endnotes", body.endnotes, "E", "Endnotes"]
+  ] as const) {
+    if (order.size === 0) continue;
+    const xml = await readTarget(kind);
+    const notes = xml ? await walk(xml, new WordTextWalker("notes", styles, budget, order), turns) : undefined;
+    pictures += notes?.pictures ?? 0;
+    const lines = Array.from(order, ([id, number]) => `[${prefix}${number}] ${notes?.notes.get(id) ?? ""}`.trimEnd());
+    parts.push(`${heading}\n${lines.join("\n")}`);
+  }
+  const hasText = parts.some(part => part.trim() !== "");
+  if (pictures > 0) {
+    parts.push(`[This document has ${pictures} ${pictures === 1 ? "picture" : "pictures"} that ${pictures === 1 ? "is" : "are"} not included here.]`);
+  }
+  const text = parts.filter(Boolean).join("\n\n").replace(/\n{3,}/g, "\n\n");
+  return { ok: true, text, pictures, hasText };
 }
