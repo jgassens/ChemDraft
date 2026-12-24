@@ -7,6 +7,7 @@ The package provenance fields are synthetic metadata required by the package loa
 
 - `overlay-chat` exercises setup sections, action routing, prompt submission,
   transcript updates, status messages, and clearing a conversation without a panel.
+  It targets an early API on purpose: it is the older plugin that must keep working.
 - `overlay-transcript` replays a synthetic tool reply into an overlay and a panel.
 - `detached-panel` supplies a prompt, selector, and actions for detached report replay.
 

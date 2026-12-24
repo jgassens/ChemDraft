@@ -1616,13 +1616,90 @@ describe("PluginCanvasOverlay", () => {
     scrollHeight = 400;
     await act(async () => enterText("A long request ".repeat(40)));
     expect(textarea.style.height).toBe("190px");
-    // A short window: everything but the conversation keeps its place, and the text box gives way.
-    Object.defineProperty(container.querySelector(".plugin-canvas-overlay-chat")!, "clientHeight", { configurable: true, value: 320 });
-    Object.defineProperty(container.querySelector(".plugin-canvas-overlay-conversation")!, "offsetHeight", { configurable: true, value: 100 });
+    // A short window: the text box takes only the room the conversation can give, keeping 64 px of it.
+    let conversationHeight = 164;
+    Object.defineProperty(container.querySelector(".plugin-canvas-overlay-conversation")!, "offsetHeight",
+      { configurable: true, get: () => conversationHeight });
     Object.defineProperty(textarea, "offsetHeight", { configurable: true, value: 56 });
     await act(async () => enterText("A longer request ".repeat(40)));
     expect(textarea.style.height).toBe("156px");
+    conversationHeight = 32;
+    await act(async () => enterText("The longest request ".repeat(40)));
+    expect(textarea.style.height).toBe("56px");
     expect(textarea.disabled).toBe(false);
+  });
+
+  it("keeps the conversation's scroll place while the composer measures its draft", async () => {
+    await expand();
+    await act(async () => transcriptSource.set([{ role: "assistant", text: "A long reply" }]));
+    const conversation = container.querySelector<HTMLElement>(".plugin-canvas-overlay-conversation")!;
+    const textarea = container.querySelector("textarea")!;
+    // Measuring at the two-line height makes the conversation taller, so the browser clamps its offset.
+    let top = 0;
+    const visible = () => textarea.style.height === "auto" ? 300 : 200;
+    Object.defineProperties(conversation, {
+      scrollHeight: { configurable: true, value: 500 }, clientHeight: { configurable: true, get: visible },
+      scrollTop: { configurable: true, get: () => top, set: (value: number) => { top = Math.max(0, Math.min(value, 500 - visible())); } }
+    });
+    Object.defineProperty(textarea, "scrollHeight", { configurable: true, get: () => { top = Math.min(top, 500 - visible()); return 160; } });
+    top = 300;
+    await act(async () => enterText("At the bottom"));
+    expect(top).toBe(300);
+    top = 250;
+    await act(async () => enterText("Reading further up"));
+    expect(top).toBe(250);
+  });
+
+  it("starts setup content at its top and suggestions just above the composer, then follows a conversation", async () => {
+    await expand();
+    const conversation = container.querySelector<HTMLElement>(".plugin-canvas-overlay-conversation")!;
+    Object.defineProperty(conversation, "scrollHeight", { configurable: true, value: 900 });
+    const body = container.querySelector<HTMLElement>(".plugin-canvas-overlay-conversation-body")!;
+    const api = contentRuntime.host.createCommandContext("widget").overlays!;
+    await act(async () => api.setContent({ overlayId: overlay.id, sections: [{ kind: "card", id: "claude", title: "Claude Code" }] }));
+    expect(conversation.scrollTop).toBe(0);
+    expect(body.dataset.suggestions).toBeUndefined();
+    await act(async () => api.setContent({ overlayId: overlay.id, sections: [{ kind: "actions", id: "ideas", layout: "list",
+      buttons: [{ id: "caffeine", label: "Draw caffeine", commandId: overlay.commandId }] }] }));
+    expect(body.dataset.suggestions).toBe("true");
+    await act(async () => transcriptSource.set([{ role: "user", text: "Draw caffeine" }]));
+    expect(body.dataset.suggestions).toBeUndefined();
+    expect(conversation.scrollTop).toBe(900);
+    await act(async () => transcriptSource.set([]));
+    expect(conversation.scrollTop).toBe(0);
+  });
+
+  it("keeps focus on a used checkbox, and restores it to the prompt when the card goes away", async () => {
+    await expand();
+    const api = contentRuntime.host.createCommandContext("widget").overlays!;
+    const card = (checked: boolean) => ({ overlayId: overlay.id, sections: [{ kind: "card" as const, id: "claude", title: "Claude Code",
+      toggle: { id: "use-claude", commandId: overlay.commandId, checked } }] });
+    await act(async () => api.setContent(card(false)));
+    const checkbox = container.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    action.mockImplementationOnce(async () => { await api.setContent(card(true)); return { ok: true }; });
+    await act(async () => { checkbox.focus(); checkbox.click(); });
+    expect(checkbox.checked).toBe(true);
+    expect(document.activeElement).toBe(checkbox);
+    action.mockImplementationOnce(async () => { await api.setContent({ overlayId: overlay.id, sections: [] }); return { ok: true }; });
+    await act(async () => checkbox.click());
+    expect(checkbox.isConnected).toBe(false);
+    expect(document.activeElement).toBe(container.querySelector("textarea"));
+  });
+
+  it("falls back to the live select's value when it drops the option chosen earlier", async () => {
+    await expand();
+    const api = contentRuntime.host.createCommandContext("widget").overlays!;
+    const live = (...values: string[]) => ({ overlayId: overlay.id, sections: [], prompt: { select: {
+      id: "ai", label: "AI", value: "codex", options: values.map(value => ({ value, label: value })) } } });
+    await act(async () => api.setContent(live("codex", "claude")));
+    const select = container.querySelector("select")!;
+    await act(async () => { select.value = "claude"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+    expect(select.value).toBe("claude");
+    await act(async () => api.setContent(live("codex")));
+    expect(container.querySelector("select")!.value).toBe("codex");
+    await act(async () => enterText("Draw water"));
+    await act(async () => container.querySelector<HTMLButtonElement>(".plugin-canvas-overlay-send")!.click());
+    expect(action).toHaveBeenLastCalledWith({ sectionId: "message", control: "prompt", text: "Draw water", selected: "codex" });
   });
 
   it("replaces Send with Stop while a request can be stopped, keeping the text box editable", async () => {
@@ -1769,7 +1846,9 @@ describe("PluginCanvasOverlay", () => {
     const status = container.querySelector<HTMLElement>("[role=status]")!;
     expect(container.querySelector(".plugin-canvas-overlay-conversation")!.lastElementChild).toBe(status);
     expect(status.querySelector(".plugin-canvas-overlay-spinner")).toBeNull();
-    requestPending = true; await render();
+    requestPending = true;
+    await act(async () => statusSource.setStatus(overlay.id, "")); await render();
+    expect(status.textContent).toBe("Working…"); // A running request is never a bare spinner.
     await act(async () => statusSource.setStatus(overlay.id, "Drawing…"));
     expect(container.querySelectorAll("[role=status]")).toHaveLength(1);
     expect(container.querySelector("[role=status]")).toBe(status);

@@ -192,7 +192,7 @@ export function usePromptComposer(section: PromptSection, { onAction, includeSel
     setMessage(undefined);
     try {
       const result = await onAction({ sectionId: section.id, control: "prompt", text: submittedDraft,
-        ...(includeSelected && selected !== undefined ? { selected } : {}) });
+        ...(includeSelected && chosen !== undefined ? { selected: chosen } : {}) });
       if (result.ok) setDraft(currentDraft => currentDraft === submittedDraft ? "" : currentDraft);
       else setMessage(result.message);
     } catch {
@@ -212,6 +212,8 @@ export function usePromptComposer(section: PromptSection, { onAction, includeSel
   };
   const changeDraft = (value: string) => { onDraftChange?.(); setDraft(value); setMessage(undefined); };
   const select = section.select;
+  // A live select can drop the option chosen earlier; never show or send a value it does not offer.
+  const chosen = select?.options.some(option => option.value === selected) ? selected : select?.value;
   const changeSelect = (value: string) => {
     if (!onAction || !select) return;
     if (includeSelected) setSelected(value);
@@ -228,7 +230,7 @@ export function usePromptComposer(section: PromptSection, { onAction, includeSel
   };
   return {
     draft, changeDraft, submit, keyDown, busy, overLimit, canAttempt, canSubmit,
-    selectValue: includeSelected ? selected : select?.value, changeSelect,
+    selectValue: includeSelected ? chosen : select?.value, changeSelect,
     /** The visible inline message: the length limit first, then a refusal. */
     alert: lengthMessage ?? refusal,
     showCounter: draft.length > section.maxLength * 0.9,

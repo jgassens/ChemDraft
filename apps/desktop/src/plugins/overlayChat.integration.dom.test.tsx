@@ -324,6 +324,83 @@ describe("Assistant overlay request lifetime", () => {
   });
 });
 
+describe("Overlay header actions and cards in the document window", () => {
+  const sendId = "plugin.window.send";
+  const settingsId = "plugin.window.settings";
+  const overlayId = "overlay.window.chat";
+  const manifestFor = (apiVersion: string, extra: object = {}) => ({
+    id: "org.chemdraft.test.window", name: "Window Test", version: "1", apiVersion, entry: "index.js", permissions: ["ui.canvas"],
+    contributes: {
+      commands: [{ id: sendId, title: "Send" }, { id: settingsId, title: "Settings" }],
+      canvasOverlays: [{ id: overlayId, title: "Window Test", commandId: sendId, icon: "data:image/png;base64,YQ==",
+        prompt: { kind: "prompt", id: "prompt", commandId: sendId }, ...extra }]
+    }
+  });
+
+  it("delivers header actions, idle and during a request, and card toggles as overlay button input", async () => {
+    await mountDesktop();
+    const running = deferred<void>();
+    const inputs: unknown[] = [];
+    const settings = vi.fn(async ({ input, overlays }: PluginCommandContext) => {
+      inputs.push(input);
+      await overlays!.setContent({ overlayId, sections: [{ kind: "card", id: "one", title: "Provider one",
+        toggle: { id: "use-one", commandId: settingsId, payload: { provider: "one" }, checked: false } }] });
+    });
+    await act(async () => native.runtime!.registerPlugin(manifestFor("^0.1.32", { headerActions: [
+      { id: "setup", label: "Setup", icon: "settings", commandId: settingsId }] }),
+    { commandHandlers: { [settingsId]: settings, [sendId]: () => running.promise } }));
+    try {
+      await act(async () => overlay().querySelector<HTMLButtonElement>(".plugin-canvas-overlay-icon")!.click());
+      const setup = overlay().querySelector<HTMLButtonElement>('button[aria-label="Setup"]')!;
+      const header = { source: "overlay", overlayId, sectionId: "header", control: "button", controlId: "setup" };
+      await act(async () => setup.click());
+      await vi.waitFor(() => expect(inputs).toEqual([header]));
+      await act(async () => overlay().querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
+      await vi.waitFor(() => expect(inputs[1]).toEqual({ source: "overlay", overlayId, sectionId: "one", control: "button",
+        controlId: "use-one", payload: { provider: "one" } }));
+      const textarea = overlay().querySelector("textarea")!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(textarea, "Draw benzene");
+        textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await act(async () => button("Send").click());
+      expect(button("Stop")).toBeDefined();
+      await act(async () => setup.click());
+      await vi.waitFor(() => expect(inputs[2]).toEqual(header));
+    } finally {
+      await act(async () => { running.resolve(); native.runtime!.unregisterPlugin("org.chemdraft.test.window"); });
+    }
+  });
+
+  it("keeps a plugin built for 0.1.26 working: its first actions pinned, its own select, no header buttons", async () => {
+    await mountDesktop();
+    const send = vi.fn();
+    const select = { id: "ai", label: "AI", value: "a", options: [{ value: "a", label: "A" }, { value: "b", label: "B" }] };
+    await act(async () => native.runtime!.registerPlugin(manifestFor("^0.1.26", {
+      prompt: { kind: "prompt", id: "prompt", commandId: sendId, hint: "Goes to A", select } }),
+    { commandHandlers: { [sendId]: ({ input }) => { send(input); }, [settingsId]: async ({ overlays }) => {
+      await overlays!.setContent({ overlayId, sections: [{ kind: "text", body: "Ready" },
+        { kind: "actions", id: "header", buttons: [{ id: "new", label: "New chat", commandId: settingsId }] },
+        { kind: "actions", id: "more", buttons: [{ id: "other", label: "Other", commandId: settingsId }] }] });
+    } } }));
+    await act(async () => { await native.runtime!.host.invokeCommand(settingsId); });
+    await act(async () => overlay().querySelector<HTMLButtonElement>(".plugin-canvas-overlay-icon")!.click());
+    expect(overlay().querySelectorAll(".plugin-canvas-overlay-header button")).toHaveLength(1);
+    expect(overlay().querySelector(".plugin-canvas-overlay-primary-actions")!.textContent).toBe("New chat");
+    expect(button("Other").closest(".plugin-canvas-overlay-conversation")).not.toBeNull();
+    expect(overlay().querySelector(".plugin-canvas-overlay-hint")!.textContent).toBe("Goes to A");
+    const textarea = overlay().querySelector("textarea")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(textarea, "Draw benzene");
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => button("Send").click());
+    await vi.waitFor(() => expect(send).toHaveBeenCalledWith({ source: "overlay", overlayId, sectionId: "prompt", control: "prompt",
+      text: "Draw benzene", selected: "a" }));
+    await act(async () => native.runtime!.unregisterPlugin("org.chemdraft.test.window"));
+  });
+});
+
 async function openFromPluginsMenu(origin: string): Promise<void> {
   await loadTestPlugin(origin);
   const menus = native.runtime!.host.listMenuContributions("plugins")

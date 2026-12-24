@@ -35,6 +35,12 @@ returns native 2D molecule objects with 3D-derived stereo, without inserting the
 available only during the plugin's own command. See `docs/plugin-architecture/AUTHORING.md` for
 limits, refusal behavior, patch insertion, and the energy honesty rule.
 
+API 0.1.32 adds, for canvas overlays: up to three host-drawn `headerActions` on the contribution
+(`{ id, label, icon: "new" | "settings", commandId }`, delivered as section `header`); `select`, `hint` and
+`placeholder` in `setContent`'s `prompt`, each falling back to the declaration when omitted (`select: null`
+removes it); the `card` content section with an optional status, `toggle` checkbox and up to three buttons;
+and `layout: "row" | "list"` on overlay `actions`. All are optional and need no new permission.
+
 API 0.1.14 adds optional `prompt.restoreDraft` to `overlays.setContent`. The host restores it once
 per call into an empty draft only, never overwrites typed text, and never sends it. The string must
 fit the contributed prompt's `maxLength` (at most 20,000); the prompt object remains strict.

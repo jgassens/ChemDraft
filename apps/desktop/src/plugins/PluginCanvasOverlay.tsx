@@ -26,6 +26,8 @@ export const CANVAS_OVERLAY_DEFAULT_SIZE: Readonly<Size> = Object.freeze({ width
 export const CANVAS_OVERLAY_WIDTH_LIMITS = Object.freeze({ min: 320, max: 640 });
 export const CANVAS_OVERLAY_MIN_HEIGHT = 320;
 const COMPOSER_MAX_HEIGHT = 190;
+/** The composer never grows past the point where the conversation would be shorter than this. */
+const CONVERSATION_MIN_HEIGHT = 64;
 const PALETTE_CLEARANCE = 72;
 const KEY_STEP = 10;
 const KEY_STEP_LARGE = 50;
@@ -151,7 +153,7 @@ function OverlayStatus({ overlayId, status, statusSource, finishingInput, runnin
     () => statusSource?.getCanvasOverlayStatuses().get(overlayId) ?? status ?? "",
     () => status ?? ""
   );
-  const text = finishingInput ? "Finishing input…" : liveStatus;
+  const text = finishingInput ? "Finishing input…" : liveStatus || (running ? "Working…" : "");
   // One persistent live region: its text is announced once, whether or not the spinner shows.
   return <p className="plugin-canvas-overlay-status" role="status" data-running={running || undefined}>
     {running ? <span className="plugin-canvas-overlay-spinner" aria-hidden="true" /> : null}
@@ -201,7 +203,7 @@ function OverlayContentSection({ section, onAction }: { section: Exclude<CanvasO
 }
 
 function OverlayComposer({ section, onAction, requestPending, onStop, documentState, draftRestore, onConsumeDraftRestore,
-  onDraftChange, slots, hint, panelLink, chatRef, conversationRef, fitKey }: {
+  onDraftChange, slots, hint, panelLink, conversationRef, fitKey }: {
   section: Extract<PluginPanelSection, { kind: "prompt" }>;
   onAction: PluginPanelActionHandler;
   requestPending: boolean;
@@ -213,8 +215,8 @@ function OverlayComposer({ section, onAction, requestPending, onStop, documentSt
   slots?: CanvasOverlayComposerSlots;
   hint?: string;
   panelLink: ReactNode;
-  chatRef: RefObject<HTMLElement | null>;
   conversationRef: RefObject<HTMLElement | null>;
+  /** Changes when something outside the composer changes the room it has. */
   fitKey: unknown;
 }) {
   const composer = usePromptComposer(section, { onAction, includeSelected: true, busyMessage: OVERLAY_BUSY_MESSAGE,
@@ -225,17 +227,22 @@ function OverlayComposer({ section, onAction, requestPending, onStop, documentSt
   useLayoutEffect(() => {
     const textarea = textareaRef.current;
     if (!textarea) return;
+    const conversation = conversationRef.current;
+    const scrollTop = conversation?.scrollTop ?? 0;
+    const following = !!conversation && scrollTop > 0 && isScrolledToBottom(conversation);
     textarea.style.height = "auto";
     let limit = COMPOSER_MAX_HEIGHT;
-    const chat = chatRef.current;
-    const conversation = conversationRef.current;
-    if (chat && conversation && chat.clientHeight > 0) {
-      const others = chat.clientHeight - conversation.offsetHeight - textarea.offsetHeight;
-      limit = Math.max(textarea.offsetHeight, Math.min(limit, chat.clientHeight - others));
+    if (conversation && conversation.offsetHeight > 0) {
+      limit = Math.min(limit, textarea.offsetHeight + Math.max(0, conversation.offsetHeight - CONVERSATION_MIN_HEIGHT));
     }
     const height = Math.min(limit, textarea.scrollHeight);
     textarea.style.height = height > 0 ? `${height}px` : "";
-  }, [composer.draft, fitKey, chatRef, conversationRef]);
+    // Measuring briefly enlarges the conversation, which can clamp its scroll offset; put it back.
+    if (conversation) {
+      const next = following ? conversation.scrollHeight : scrollTop;
+      if (conversation.scrollTop !== next) conversation.scrollTop = next;
+    }
+  }, [composer.draft, composer.alert, composer.showCounter, hint, slots, fitKey, conversationRef]);
   const select = section.select;
   const errorId = `plugin-prompt-${section.id}-error`;
   return <div className="plugin-canvas-overlay-composer">
@@ -346,6 +353,9 @@ export function PluginCanvasOverlay({ overlay, viewportRef, gestureActive, statu
       section.kind === "actions" && section.layout !== "list");
   const scrollingContent = visibleContent.filter((section): section is Exclude<CanvasOverlayContentSection, { kind: "prompt" }> =>
     section !== firstActions && section.kind !== "prompt");
+  // Starting suggestions sit just above the composer; a conversation or setup starts at the top.
+  const firstScrolling = scrollingContent[0];
+  const suggesting = entries.length === 0 && firstScrolling?.kind === "actions" && firstScrolling.layout === "list";
   const prompt = canvasOverlayPrompt(overlay, content);
   const openRequest = useSyncExternalStore(openSource?.subscribeCanvasOverlayOpen ?? subscribeNever,
     () => openSource?.getCanvasOverlayOpenRequests().get(overlay.id), () => undefined);
@@ -358,9 +368,7 @@ export function PluginCanvasOverlay({ overlay, viewportRef, gestureActive, statu
   const [displayPosition, setDisplayPosition] = useState<Position | null>(null);
   const position = displayPosition;
   const elementRef = useRef<HTMLDivElement>(null);
-  const chatRef = useRef<HTMLDivElement>(null);
   const conversationRef = useRef<HTMLDivElement>(null);
-  const conversationBodyRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const element = elementRef.current;
     // A cancelled pointerdown suppresses compatibility mousedown in Chromium/WebKit.
@@ -619,23 +627,29 @@ export function PluginCanvasOverlay({ overlay, viewportRef, gestureActive, statu
   }, [overlayLayerRef, statusRowRef, viewportRef]);
 
   // Follow new output only while the reader is at the bottom; their own Send resumes following.
+  // Content without a conversation (setup, suggestions) is read from its top instead.
   const atBottomRef = useRef(true);
   const hasEntries = entries.length > 0;
-  useLayoutEffect(() => { atBottomRef.current = true; }, [ownSubmit]);
-  useLayoutEffect(() => { if (!hasEntries) atBottomRef.current = true; }, [hasEntries]);
+  const following = hasEntries || requestPending;
+  const followingRef = useRef(following);
+  followingRef.current = following;
+  useLayoutEffect(() => { atBottomRef.current = true; }, [ownSubmit, following]);
+  useLayoutEffect(() => {
+    if (!following && conversationRef.current) conversationRef.current.scrollTop = 0;
+  }, [following]);
   useLayoutEffect(() => {
     const scroller = conversationRef.current;
-    if (expanded && atBottomRef.current && scroller) scroller.scrollTop = scroller.scrollHeight;
-  }, [entries, content, expanded, ownSubmit, displaySize, requestPending]);
+    if (expanded && following && atBottomRef.current && scroller) scroller.scrollTop = scroller.scrollHeight;
+  }, [entries, content, expanded, ownSubmit, displaySize, following]);
   useLayoutEffect(() => {
     const scroller = conversationRef.current;
-    const body = conversationBodyRef.current;
     if (!expanded || !scroller || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(() => {
-      if (atBottomRef.current) scroller.scrollTop = scroller.scrollHeight;
+      if (followingRef.current && atBottomRef.current) scroller.scrollTop = scroller.scrollHeight;
     });
+    // The body and the status line after it both change the scrolled height.
     observer.observe(scroller);
-    if (body) observer.observe(body);
+    for (const child of scroller.children) observer.observe(child);
     return () => observer.disconnect();
   }, [expanded]);
 
@@ -828,12 +842,14 @@ export function PluginCanvasOverlay({ overlay, viewportRef, gestureActive, statu
     // need not focus a button. Each invocation owns its token, so older completions cannot steal it.
     const action = request.control === "button" || request.control === "prompt"
       ? { button: clickedActionRef.current } : null;
+    const toggled = action?.button instanceof HTMLInputElement;
     clickedActionRef.current = null;
     if (action) activatedActionRef.current = action;
     try { return await onAction(request); }
     finally {
       if (action && activatedActionRef.current === action) {
-        restoreActionFocus();
+        // A checkbox that is still there keeps focus, so several choices can be made in turn.
+        restoreActionFocus(toggled);
         activatedActionRef.current = null;
       }
     }
@@ -905,13 +921,13 @@ export function PluginCanvasOverlay({ overlay, viewportRef, gestureActive, statu
       }}>
       <img src={overlay.icon} alt="" draggable={false} />
     </button>
-    <div className="plugin-canvas-overlay-chat" hidden={!expanded} ref={chatRef}>
+    <div className="plugin-canvas-overlay-chat" hidden={!expanded}>
       <div className="plugin-canvas-overlay-resize" data-edge="top" role="separator" aria-orientation="horizontal"
         aria-label="Resize height" tabIndex={0} aria-valuemin={Math.min(CANVAS_OVERLAY_MIN_HEIGHT, displaySize.maxHeight)}
         aria-valuemax={displaySize.maxHeight} aria-valuenow={displaySize.height}
         onKeyDown={resizeWithKeyboard("top")} onDoubleClick={clearChromeSelection} {...gestureHandlers("top")} />
       <div className="plugin-canvas-overlay-resize" data-edge="left" role="separator" aria-orientation="vertical"
-        aria-label="Resize width" tabIndex={0} aria-valuemin={CANVAS_OVERLAY_WIDTH_LIMITS.min}
+        aria-label="Resize width" tabIndex={0} aria-valuemin={Math.min(CANVAS_OVERLAY_WIDTH_LIMITS.min, displaySize.width)}
         aria-valuemax={CANVAS_OVERLAY_WIDTH_LIMITS.max} aria-valuenow={displaySize.width}
         onKeyDown={resizeWithKeyboard("left")} onDoubleClick={clearChromeSelection} {...gestureHandlers("left")} />
       {(["right", "top-left", "top-right"] as const).map(edge => <div key={edge} className="plugin-canvas-overlay-resize"
@@ -939,7 +955,7 @@ export function PluginCanvasOverlay({ overlay, viewportRef, gestureActive, statu
       </div>
       <div className="plugin-canvas-overlay-conversation" ref={conversationRef}
         onScroll={() => { if (conversationRef.current) atBottomRef.current = isScrolledToBottom(conversationRef.current); }}>
-        <div className="plugin-canvas-overlay-conversation-body" ref={conversationBodyRef}>
+        <div className="plugin-canvas-overlay-conversation-body" data-suggestions={suggesting || undefined}>
           <OverlayTranscript entries={entries} />
           {scrollingContent.length > 0 ? <div className="plugin-canvas-overlay-content">
             <div className="plugin-report">
@@ -965,7 +981,8 @@ export function PluginCanvasOverlay({ overlay, viewportRef, gestureActive, statu
         onConsumeDraftRestore={restore => contentSource?.clearCanvasOverlayDraftRestore?.(overlay.id, restore) ?? false}
         onDraftChange={() => { contentSource?.clearCanvasOverlayDraftRestore?.(overlay.id); }}
         slots={composerSlots} hint={prompt.hint} panelLink={panelLink}
-        chatRef={chatRef} conversationRef={conversationRef} fitKey={`${expanded}:${displaySize.width}:${displaySize.height}`} />
+        conversationRef={conversationRef}
+        fitKey={`${expanded}:${displaySize.width}:${displaySize.height}:${firstActions ? JSON.stringify(firstActions) : ""}`} />
     </div>
   </div>;
 }

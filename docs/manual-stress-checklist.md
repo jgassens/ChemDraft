@@ -967,20 +967,39 @@ On both platforms, shrink the window to 405 px high, resize the canvas region, a
 
 With an API 0.1.12 overlay-only plugin, use its Plugins menu command to expand and focus the
 prompt; repeat `open` without `focus: true` while drawing and verify focus stays on the drawing.
-Show setup text, key/value rows, buttons and an image above the transcript. Content should grow
-the box only as needed, up to about 70% of the drawing area, with scrolling for overflow; clearing
-it restores the user's remembered height. Repeat after resizing and moving the collapsed icon beside a ruler
+Show setup text, key/value rows, buttons and an image after the transcript. Content scrolls inside the
+conversation and never changes the window's size; its first row of buttons stays pinned above the
+text box. Repeat after resizing and moving the collapsed icon beside a ruler
 and after changing display scale. Drafts and focus survive updates. Disable/remove a button while
 clicking it: the stale control must not run. A plugin with no panel never shows an "Open …" link
 or opens a native panel on menu commands, prompt submissions, setup actions, or re-expansion.
 For a plugin that also has a panel, `showPanelLink: false` hides only the overlay's shortcut.
 
+In a development run (`./run-app --dev`, or `pnpm dev` on Windows and Linux), choose Plugins > Overlay Demo
+on each platform and check the window:
+- Drag the header: the window moves. Drag the left edge, right edge, top edge and both top corners: the
+  opposite edges stay put, the width stays within 320–640 px and the height at 320 px or more.
+  Double-click the header: 390 × 540 px again. Tab to the top and left edges and use the arrow keys, with
+  and without Shift; the focused edge is visible.
+- Shrink the document window until the overlay has to shrink, then enlarge it: the chosen size returns.
+  Restart: position, width and height are remembered. A profile from an older version opens at the default size.
+- Hover the two header buttons: each shows its name. Press both while idle and while a request runs.
+- New chat shows full-width suggestions just above the text box. Setup starts at its top. Toggle the
+  checkboxes by mouse and with Space: focus stays on the checkbox, and the AI list in the composer follows.
+- Send "Show long text" at 320 px and 640 px wide: nothing is cut off and nothing scrolls sideways. While it
+  runs, one spinner line ends the conversation, and Stop is where Send was. Type the next request
+  meanwhile. Turn on Reduce Motion: the spinner stands still.
+- Send "Show a problem": a bordered card appears and the request is back in the text box.
+- Type or paste a long request: the text box grows from two lines to 190 px, then scrolls inside. Do this
+  in a window 320 px high too: Send and the line below it stay visible, and the conversation does not jump.
+- With VoiceOver, Narrator or Orca, a status change, a reply and a problem are each read once.
+
 With an API 0.1.11 chat plugin, verify the compact overlay shows the latest reply and distinguishes
 user, assistant, tool, notice, and error entries. Scroll back while replies arrive: the reader stays
-put; returning to the bottom resumes following replies. Drag the top edge up and down: the bottom
+put; returning to the bottom resumes following replies. Drag each edge: the opposite
 edge stays fixed and the box cannot cross rulers, scrollbars, or the status row. Shrink the document
 window and check the box fits again. Resize, Escape, expand, then reopen the document window:
-height is remembered separately from icon/box positions. A second document window has its own size.
+the size is remembered separately from icon/box positions. A second document window has its own size.
 Enter still sends, Shift+Enter adds a newline, and transcript updates never steal input focus.
 
 In a DEV build, open the `panel.fixture.chat` fixture panel (Fixture Plugin → Chat). Type a message
@@ -1005,7 +1024,7 @@ keyboard focus to the drawing. It takes focus only when clicked or explicitly op
 or slight pointer jitter must still expand it. Resize the box upward, then collapse: the icon returns
 to its own position. Restart and verify both positions persist independently. Shrink the drawing area
 while either mode is visible; neither mode may overlap rulers, scrollbars, or the status strip when
-next shown, and the box must fit even when the drawing area is narrower than 300 px.
+next shown, and the box must fit even when the drawing area is narrower than 320 px.
 
 For a plugin that contributes both surfaces (including older Assistant packages), use its overlay's
 "Open …" button and panel menu command. Each must show a titled report in a detached window.

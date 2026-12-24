@@ -24,6 +24,12 @@ it("scrolls only the conversation, keeps the composer and pinned actions fixed, 
   expect(rule(".plugin-canvas-overlay-conversation::-webkit-scrollbar-thumb")).toContain("background:");
   expect(rule(".plugin-canvas-overlay-composer")).toContain("flex-shrink: 0");
   expect(rule(".plugin-canvas-overlay-primary-actions")).toContain("flex-shrink: 0");
+  // Nothing beside the conversation can grow without limit and push the composer out.
+  expect(rule(".plugin-canvas-overlay-primary-actions")).toContain("max-height: 96px");
+  expect(rule(".plugin-canvas-overlay-composer-above")).toContain("max-height: 132px");
+  // Only starting suggestions sit at the bottom; a conversation starts at the top.
+  expect(rule(".plugin-canvas-overlay-conversation-body")).not.toContain("margin-top");
+  expect(rule(".plugin-canvas-overlay-conversation-body[data-suggestions]")).toContain("margin-top: auto");
   expect(rule(".plugin-canvas-overlay .plugin-report")).toContain("overflow: visible");
   expect(rule(".plugin-canvas-overlay-title")).toContain("text-overflow: ellipsis");
   expect(rule(".plugin-canvas-overlay .plugin-report-action")).toContain("overflow-wrap: anywhere");

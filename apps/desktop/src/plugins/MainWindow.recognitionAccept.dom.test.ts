@@ -207,7 +207,8 @@ async function recognizeIntoProposal(bridge: Bridge) {
     await vi.waitFor(() => expect(runtime.images.getOpenRequest()).toBeDefined());
     await runtime.images.acquire(runtime.images.getOpenRequest()!.id, "file");
     await invocation;
-    await vi.waitFor(() => expect(runtime.host.listProposedPatches("pending")).toHaveLength(1));
+    // The first recognition in the file also loads the chemistry engine.
+    await vi.waitFor(() => expect(runtime.host.listProposedPatches("pending")).toHaveLength(1), { timeout: 15_000 });
   });
   return runtime.host.listProposedPatches("pending")[0]!;
 }
