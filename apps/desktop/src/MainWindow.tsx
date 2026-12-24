@@ -61,6 +61,7 @@ import { commitWithPageFit, PageEnlargementConsent, planDocumentPageFit, planReq
 import { abbreviationBondedSpellings, abbreviationSpellings, structureTemplates } from "@chemdraft/template-library";
 import { templateInsertCommandId } from "./templateCommands";
 import { isEditableTarget } from "./editableTarget";
+import { pageMayTakeKeyboard } from "./pageKeyboardFocus";
 import { ORPHANED_COMPOSITION_IDLE_MS } from "./imeComposition";
 import { useExportPreviewEnabled } from "./dialogs/useExportPreviewEnabled";
 import { onPerfStarted, perfCanvasReady, perfHook, perfProbe, startPerfProbe, nativeWindowOpening, nativeWindowShown } from "./perf/runtime";
@@ -26122,7 +26123,7 @@ export function MainWindow({
         ref={fileInputRef}
         type="file"
         accept=".chemdraft,.cdx,.cdxml,.xml,.json,chemical/x-cdx,chemical/x-cdxml,application/xml,text/xml,application/json,application/vnd.chemdraft+json"
-        className="native-file-input"
+        hidden
         aria-label="Open native ChemDraft document"
         onChange={handleOpenFile}
       />
@@ -26130,7 +26131,7 @@ export function MainWindow({
         ref={moleculeTemplateInputRef}
         type="file"
         accept=".template,.cds,application/json,application/octet-stream"
-        className="native-file-input"
+        hidden
         aria-label="Import Molecule Inspector template"
         onChange={handleMoleculeTemplateFile}
       />
@@ -26478,13 +26479,9 @@ export function MainWindow({
             // Its document pointer listener has already cancelled action-focus recovery.
             if (overlay) {
               canvas.focus({ preventScroll: true });
-            } else if (primaryPress
-              && (globalThis.document.activeElement === globalThis.document.body || globalThis.document.activeElement === globalThis.document.documentElement
-                // A tab-strip button (+, a tab, a close button) is not a control being edited, however it got focus.
-                || globalThis.document.activeElement?.closest(".document-tab-strip") != null)
+            } else if (primaryPress && pageMayTakeKeyboard(globalThis.document.activeElement, canvas)
               && !canvasFocusCompositionRef.current.active && !canvasFocusCompositionRef.current.recentKey
               && !isEditableTarget(event.target) && !isBlockedByModalDialog(event.target)) {
-              // Page tools cancel default focus. Restore it only when no control owns it.
               canvas.focus({ preventScroll: true });
             }
             if (macContextPress) {
