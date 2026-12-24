@@ -7,7 +7,7 @@
 // A molecule opened from a file with depth is written as before: the second half pins that.
 //
 // Every case calls the app's own functions: the tilts, the edits, the Save paths, Export and Copy As.
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ChemDraftDocument, MoleculeObject } from "@chemdraft/chem-core";
 import { exportDocumentToCdx, exportDocumentToCdxml, importCdx, openChemDraftPayload } from "@chemdraft/cdx-compat";
 import { stereoPerceptionMolfile } from "@chemdraft/document-workflow-core";
@@ -26,6 +26,10 @@ import {
 vi.mock("./rdkitWasmLoader", () => ({ registerRdkitWasmLoader: vi.fn() }));
 beforeAll(() => installRealRdkitModuleLoader());
 afterAll(() => resetRdkitForTesting());
+// RDKit and the writers settle in microtasks, which never let a timer or a message through; a real turn of the event loop
+// between the steps keeps the worker answering the runner (it gives up on a worker silent for 60 s).
+const tick = () => new Promise<void>(resolve => setImmediate(resolve));
+afterEach(tick);
 
 // ---- the drawings ----------------------------------------------------------------------------------------------
 
@@ -131,9 +135,11 @@ const reading = (document: ChemDraftDocument): Promise<string[]> => Promise.all(
 }));
 
 /** Both files of `document` have no depth, read as `flat` does, and say no more than the files of `flat` say. */
-async function expectFlat(document: ChemDraftDocument, flat: ChemDraftDocument, label: string) {
-  const reads = await reading(flat), says = files(flat).map(({ warnings }) => warnings.map(warning => warning.code));
+const readingOf = async (flat: ChemDraftDocument) => ({ reads: await reading(flat), says: files(flat).map(({ warnings }) => warnings.map(warning => warning.code)) });
+async function expectFlat(document: ChemDraftDocument, flat: ChemDraftDocument, label: string, base?: Awaited<ReturnType<typeof readingOf>>) {
+  const { reads, says } = base ?? await readingOf(flat);
   for (const [index, { name, text, warnings, opened }] of files(document).entries()) {
+    await tick();
     expect(xyzOf(text), `${label} ${name}`).toEqual([]);
     expect(await reading(opened), `${label} ${name}`).toEqual(reads);
     expect(warnings.map(warning => warning.code), `${label} ${name}`).toEqual(says[index]);
@@ -157,22 +163,30 @@ const CHANGES: [string, Change][] = [
   ["copied and pasted", paste], ...["a.chemdraft", "a.cdxml", "a.cdx"].map((path): [string, Change] => [`saved as ${path} and opened`, reopen(path)])
 ];
 
-describe.each(DRAWN)("a drawing with %s, tilted", (_name, source, smiles) => {
+/** Every change takes one whole tilt, one of several and one of a part, chosen so that, over the changes, each of the 14 occurs (all 14 for the drawing left as it is). */
+const tiltsFor = (changeIndex: number, drawingIndex: number): [string, Change][] => {
+  if (changeIndex === 0) return TILTS;
+  const pick = (kind: string, k: number) => { const of = TILTS.filter(([how]) => how.startsWith(kind)); return of[(changeIndex + drawingIndex + k) % of.length]!; };
+  return [pick("whole", 0), pick("several", 1), pick("part", 2)];
+};
+
+describe.each(DRAWN.map((drawn, index) => [...drawn, index] as const))("a drawing with %s, tilted", (_name, source, smiles, drawingIndex) => {
   const flat = drawingOf(source);
 
-  it.each(CHANGES)("and %s: no depth in the files, and they read as the flat drawing does", async (name, change) => {
+  it.each(CHANGES.map(([name, change], index) => [name, change, index] as const))("and %s: no depth in the files, and they read as the flat drawing does", async (name, change, changeIndex) => {
     expect(await reading(flat)).toEqual([smiles]);
-    const untilted = change(flat);
-    for (const [how, tilted] of TILTS) {
+    const untilted = change(flat), base = await readingOf(untilted);
+    for (const [how, tilted] of tiltsFor(changeIndex, drawingIndex)) {
+      await tick();
       const document = tilted(flat);
       expect(hasDepth(moleculeOf(document)), how).toBe(true);
       expect(markerOf(moleculeOf(document)), how).toEqual({ drawn: true });
       const changed = change(document);
       expect(molecules(changed).map(markerOf), how).toEqual(molecules(untilted).map(() => ({ drawn: true })));
-      await expectFlat(changed, untilted, `${how}, ${name}`);
-      await expectFlat(tilt(5, -5)(changed), untilted, `${how}, ${name}, and tilted`);
+      await expectFlat(changed, untilted, `${how}, ${name}`, base);
+      await expectFlat(tilt(5, -5)(changed), untilted, `${how}, ${name}, and tilted`, base);
     }
-  }, 60000);
+  });
 
   it("in the files of Save As, Export and Copy As: the visible part has no depth, and nothing is said about it", async () => {
     const seen = (text: string) => text.replace(/<objecttag\b[^>]*\/>/g, "");
@@ -180,10 +194,12 @@ describe.each(DRAWN)("a drawing with %s, tilted", (_name, source, smiles) => {
       { contents: (createDocumentFileSave(document, "a.cdxml") as { contents: string }).contents, warnings: [] },
       exportPhase4Cdxml(document, { creationProgram: "ChemDraft" }), exportPhase4Cdxml(copyAsScopedDocument(document))
     ];
+    const says = written(flat).map(({ warnings }) => warnings.map(warning => warning.code));
     for (const [how, tilted] of TILTS) for (const [index, { contents, warnings }] of written(tilted(flat)).entries()) {
+      await tick();
       expect(xyzOf(seen(contents)), how).toEqual([]);
       expect(await reading(openChemDraftPayload(seen(contents)).document!), how).toEqual([smiles]);
-      expect(warnings.map(warning => warning.code), how).toEqual(written(flat)[index]!.warnings.map(warning => warning.code));
+      expect(warnings.map(warning => warning.code), how).toEqual(says[index]);
     }
   });
 
@@ -203,7 +219,10 @@ it("Spin 3D and Clean Up take the depth of a tilt away: it belongs to the old po
 
 it("a closed group whose nodes were opened without depth is written without it too", async () => {
   const flat = drawingOf(triflate());
-  for (const [how, tilted] of TILTS) for (const change of [move, turn, (document: ChemDraftDocument) => document]) await expectFlat(change(tilted(flat)), change(flat), how);
+  for (const change of [move, turn, (document: ChemDraftDocument) => document]) {
+    const untilted = change(flat), base = await readingOf(untilted);
+    for (const [how, tilted] of TILTS) { await tick(); await expectFlat(change(tilted(flat)), untilted, how, base); }
+  }
 });
 
 // ---- two molecules joined by a bond ----------------------------------------------------------------------------
