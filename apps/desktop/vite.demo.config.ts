@@ -1,0 +1,65 @@
+/**
+ * The public browser demo at https://chemdraft.ai/demo/: the normal web build with its own page
+ * (demo.html), its own folder (dist/web-demo) and `WEB_DEMO` set. `vite.config.ts` stays as it is, so
+ * the bundle the desktop apps ship does not know the demo exists.
+ *
+ *   vite build --config vite.demo.config.ts
+ */
+import { execSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { defineConfig, mergeConfig, normalizePath, type Plugin, type UserConfig } from "vite";
+import normalConfig from "./vite.config";
+
+const fromHere = (path: string) => fileURLToPath(new URL(path, import.meta.url));
+const NORMAL_FLAG = normalizePath(fromHere("./src/webDemo/flag.ts"));
+const DEMO_FLAG = normalizePath(fromHere("./src/webDemo/flag.demo.ts"));
+
+/** Puts `flag.demo.ts` in place of `flag.ts`, and stops the build if the normal flag gets in anyway. */
+function webDemoFlag(): Plugin {
+  return {
+    name: "chemdraft-web-demo-flag",
+    enforce: "pre",
+    async resolveId(source, importer, options) {
+      if (!importer || !/(?:^|\/)flag(?:\.ts)?$/.test(source)) return null;
+      const resolved = await this.resolve(source, importer, { ...options, skipSelf: true });
+      return resolved && normalizePath(resolved.id) === NORMAL_FLAG ? DEMO_FLAG : null;
+    },
+    load(id) {
+      if (normalizePath(id.split("?")[0]!) === NORMAL_FLAG) this.error("The demo build loaded the normal webDemo/flag.ts.");
+      return null;
+    }
+  };
+}
+
+const { version } = JSON.parse(readFileSync(fromHere("./package.json"), "utf8")) as { version: string };
+
+/** The package version and the short commit. No session, branch or worktree name reaches the public page. */
+function demoBuildStamp(): string {
+  try {
+    const commit = execSync("git rev-parse --short HEAD", {
+      cwd: fromHere("."), encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 750
+    }).trim();
+    return `${version} ${commit}`;
+  } catch {
+    return version;
+  }
+}
+
+const config = mergeConfig(normalConfig as UserConfig, {
+  base: "/demo/",
+  plugins: [webDemoFlag()],
+  worker: { plugins: () => [webDemoFlag()] },
+  build: { outDir: "dist/web-demo" },
+  define: {
+    __BUILD_STAMP__: JSON.stringify(demoBuildStamp()),
+    __WORKTREE_LABEL__: JSON.stringify(""),
+    // Shown after the version. Pass an empty CHEMDRAFT_WEB_DEMO_LABEL once that version is released.
+    __WEB_DEMO_LABEL__: JSON.stringify(process.env.CHEMDRAFT_WEB_DEMO_LABEL ?? "preview")
+  }
+} satisfies UserConfig) as UserConfig;
+
+// Set, not merged: this build has exactly one page, whatever inputs the normal config names.
+config.build = { ...config.build, rollupOptions: { ...config.build?.rollupOptions, input: fromHere("./demo.html") } };
+
+export default defineConfig(config);

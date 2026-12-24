@@ -1,0 +1,29 @@
+/** Words the demo shows from more than one place. Imports nothing from the app (see `flag.ts`). */
+
+/** "ChemDraft 1.2.6 preview": the label is empty once that version is released (`vite.demo.config.ts`). */
+export function webDemoVersionText(version: string): string {
+  const label = typeof __WEB_DEMO_LABEL__ === "string" ? __WEB_DEMO_LABEL__.trim() : "";
+  return ["ChemDraft", version, label].filter(Boolean).join(" ");
+}
+
+/** The corner stamp and the About page: no session, branch or worktree name. */
+export function webDemoStamp(version: string): string {
+  return `${webDemoVersionText(version)} · browser demo`;
+}
+
+/** Plain Copy in a browser holds ChemDraft's own data only, so say how to get a picture out. */
+export const WEB_DEMO_COPY_STATUS = "Copied for ChemDraft. For other programs, use Edit > Copy As > PNG";
+
+export const WEB_DEMO_EXPORT_PNG_HINT = "For a PNG, use Edit > Copy As > PNG.";
+
+export const WEB_DEMO_ISSUE_URL = "https://github.com/jgassens/ChemDraft/issues/new";
+
+/**
+ * Opens the blank issue page in a new tab and returns the status line. The address is fixed: nothing
+ * from the drawing, the error or the visitor's computer goes into it.
+ */
+export function openWebDemoIssuePage(): string {
+  // With "noopener" the browser returns no window, so a blocked pop-up cannot be told apart here.
+  window.open(WEB_DEMO_ISSUE_URL, "_blank", "noopener,noreferrer");
+  return `Opening the ChemDraft issue page in a new tab. If it did not open, go to ${WEB_DEMO_ISSUE_URL}`;
+}

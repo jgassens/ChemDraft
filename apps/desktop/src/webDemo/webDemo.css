@@ -1,0 +1,142 @@
+/*
+ * Styles of the browser demo page only (webDemo/main.tsx). App.css loads after this file, so a rule
+ * that changes the app names `.app-shell` too: equal specificity would lose to App.css.
+ * The fallback colors are for the moments before App.css defines the tokens.
+ */
+
+.web-demo-page {
+  box-sizing: border-box;
+  max-width: 34rem;
+  margin: 18vh auto 0;
+  padding: 24px;
+  color: var(--cd-text-primary, #20242a);
+  font: 16px/1.5 system-ui, sans-serif;
+}
+
+.web-demo-page a {
+  color: var(--cd-accent-text, #0b5c49);
+}
+
+/* Both rows lie over the empty right end of the app's own bars: the menu bar (28px) and the tab row
+   under it. They take no space, so the page and every pointer position stay where they are. */
+.web-demo-menu-row,
+.web-demo-tab-row {
+  position: fixed;
+  right: 0;
+  display: flex;
+  align-items: center;
+  padding-right: var(--cd-space-6, 12px);
+  color: var(--cd-text-secondary, #4d5860);
+  font: 12px/1 system-ui, sans-serif;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+/* Over the menu bar, under dialogs. The open menus hang below this row. */
+.web-demo-menu-row {
+  top: 0;
+  z-index: calc(var(--cd-z-menu, 1300) + 1);
+  height: 27px;
+  gap: var(--cd-space-6, 12px);
+}
+
+/* Over the tab strip, under the floating toolbars (20) and the open menus. */
+.web-demo-tab-row {
+  top: 31px;
+  z-index: 10;
+  height: 26px;
+  gap: 16px;
+}
+
+.web-demo-download {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 var(--cd-space-4, 8px);
+  border-radius: var(--cd-radius-control, 3px);
+  background: var(--cd-accent-strong, #0f6e5a);
+  color: #ffffff;
+  text-decoration: none;
+  pointer-events: auto;
+}
+
+.web-demo-download:hover {
+  background: var(--cd-accent-text, #0b5c49);
+}
+
+.web-demo-download:focus-visible {
+  outline: 2px solid var(--cd-text-primary, #20242a);
+  outline-offset: 1px;
+}
+
+/* The two texts have a largest width, so the space kept for them below is always enough. */
+.web-demo-privacy,
+.web-demo-hint {
+  overflow: hidden;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+}
+
+.web-demo-privacy {
+  max-width: 230px;
+}
+
+.web-demo-hint {
+  max-width: 390px;
+}
+
+/* The tabs scroll before they reach the privacy sentence (230px, its margin and a gap). */
+.app-shell .document-tab-strip {
+  padding-right: 256px;
+}
+
+/* The tabs win over the hint. A tab is at most 240px wide with a 2px gap, the strip adds about 40px
+   for its padding and the new-tab button, and the two texts take 648px. */
+@media (max-width: 939px) {
+  .web-demo-hint { display: none; }
+}
+
+@media (max-width: 1179px) {
+  body:has(.document-tab:nth-child(2)) .web-demo-hint { display: none; }
+}
+
+@media (max-width: 1419px) {
+  body:has(.document-tab:nth-child(3)) .web-demo-hint { display: none; }
+}
+
+@media (max-width: 1659px) {
+  body:has(.document-tab:nth-child(4)) .web-demo-hint { display: none; }
+}
+
+@media (max-width: 1899px) {
+  body:has(.document-tab:nth-child(5)) .web-demo-hint { display: none; }
+}
+
+body:has(.document-tab:nth-child(6)) .web-demo-hint { display: none; }
+
+/* Below the supported width the menus need the room. */
+@media (max-width: 1023px) {
+  .web-demo-version { display: none; }
+}
+
+/* The Main toolbar's frame is narrower than its buttons in a browser, and at full size it runs off a
+   laptop screen. The scale is set by mainToolbarFit.ts. `zoom` also scales the toolbar's own position,
+   so the position is divided by it: the toolbar then stays under the pointer that drags it. */
+.app-shell .web-floating-palette[data-toolset-id="core.main"] {
+  top: calc(var(--palette-y) / var(--web-demo-toolbar-zoom, 1));
+  left: calc(var(--palette-x) / var(--web-demo-toolbar-zoom, 1));
+  width: max-content;
+  max-width: none;
+  zoom: var(--web-demo-toolbar-zoom, 1);
+}
+
+/* While the app's code is still loading, React has emptied #root: keep the message in view. */
+#root:empty::before {
+  content: "Loading ChemDraft…";
+  display: block;
+  margin: 18vh auto 0;
+  max-width: 34rem;
+  padding: 24px;
+  color: var(--cd-text-primary, #20242a);
+  font: 16px/1.5 system-ui, sans-serif;
+}

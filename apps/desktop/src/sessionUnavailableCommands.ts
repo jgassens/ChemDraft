@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { structureInteractive3dCommandId } from "./commands";
 import { readEngine3dSidecarStatus, type Engine3dSidecarStatus } from "./engine3dSidecar";
 import { isDesktopRuntime } from "./window-manager";
+import { WEB_DEMO } from "./webDemo/flag";
+import { withWebDemoHiddenCommandIds } from "./webDemo/hiddenCommands";
 
 const NONE: ReadonlySet<string> = new Set();
 
@@ -18,11 +20,14 @@ const INTERACTIVE_3D_UNAVAILABLE: ReadonlySet<string> = new Set([structureIntera
  * 3D out from the start. In the desktop build, before the status is known (`undefined`), nothing is
  * removed. Spin 3D does not use the 3D engine, so it always stays. The native menu reads the same
  * Rust rule (`interactive3d_menu_item_shown` in lib.rs, `engine3d_rules.rs`).
+ *
+ * The public browser demo also leaves out its own list (`webDemo/hiddenCommands.ts`).
  */
 export function sessionUnavailableCommandIds(
   sidecar: Engine3dSidecarStatus | undefined,
   desktop: boolean = isDesktopRuntime()
 ): ReadonlySet<string> {
+  if (WEB_DEMO) return withWebDemoHiddenCommandIds(INTERACTIVE_3D_UNAVAILABLE);
   if (!desktop) return INTERACTIVE_3D_UNAVAILABLE;
   return sidecar?.available === false ? INTERACTIVE_3D_UNAVAILABLE : NONE;
 }
