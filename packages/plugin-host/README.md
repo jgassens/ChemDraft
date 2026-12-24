@@ -100,7 +100,8 @@ checks ownership and `ui.canvas` on each call, and rejects specifically if no tr
 API 0.1.32 extends that prompt argument with `select` (or `null`), `hint` and `placeholder`, and content
 with `card` sections and an `actions` `layout`. The host checks that every header action, toggle, button
 and live select uses the plugin's own command, and that ids are unique across the prompt, live select,
-header actions and content. Omitted prompt fields fall back to the declaration; the embedding host merges them.
+header actions and content. Registration refuses a header action that uses the overlay's own `commandId`:
+Send runs that command, so the button could not work while a request runs. Omitted prompt fields fall back to the declaration; the embedding host merges them.
 
 It also lets overlay prompt input carry `attachments` of the kinds the overlay declares, and forwards
 `prompt.attachments.refuse` to `overlays.setContent`. The host accepts `attachmentIds` in `tools.run` only

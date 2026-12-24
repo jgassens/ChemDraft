@@ -36,8 +36,9 @@ available only during the plugin's own command. See `docs/plugin-architecture/AU
 limits, refusal behavior, patch insertion, and the energy honesty rule.
 
 API 0.1.32 adds, for canvas overlays: up to three host-drawn `headerActions` on the contribution
-(`{ id, label, icon: "new" | "settings", commandId }`, delivered as section `header`); `select`, `hint` and
-`placeholder` in `setContent`'s `prompt`, each falling back to the declaration when omitted (`select: null`
+(`{ id, label, icon: "new" | "settings", commandId }`, delivered as section `header`; the command must not be
+the overlay's own `commandId`, which Send runs, because the button could not work while a request runs);
+`select`, `hint` and `placeholder` in `setContent`'s `prompt`, each falling back to the declaration when omitted (`select: null`
 removes it); the `card` content section with an optional status, `toggle` checkbox and up to three buttons;
 and `layout: "row" | "list"` on overlay `actions`. All are optional and need no new permission.
 

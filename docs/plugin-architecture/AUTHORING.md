@@ -1387,8 +1387,10 @@ entries. `icon` is `"new"` or `"settings"`, drawn by the host; `label` (1–40 c
 name and tooltip. The command must be one the plugin contributes. Pressing one delivers
 `context.input = { source: "overlay", overlayId, sectionId: "header", control: "button", controlId: id }`.
 The buttons stay enabled while a request runs, so the handler decides what to refuse. Give them commands
-of their own: the overlay's `commandId` is Send, and the host refuses that command while a request runs.
-With header actions declared, no content section and no prompt may use the id `header`.
+of their own: the manifest is refused if a header action uses the overlay's `commandId`. Send runs that
+command, so the button could not work while a request runs.
+With header actions declared, no content section, prompt or prompt select (declared or live) may use the
+id `header`.
 
 **Live prompt.** `setContent`'s `prompt` also accepts `select` (the prompt section's own `select` shape, or
 `null` to remove it), `hint` and `placeholder`. Like `disabled`, they last until the next `setContent`; an
