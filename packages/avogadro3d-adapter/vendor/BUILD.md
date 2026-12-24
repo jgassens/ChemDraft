@@ -11,7 +11,7 @@ const session = new Module.Engine3dSession();
 const lines = session.handle(requestLine); // every line one request prints, each ending in "\n"
 session.takeDiagnostics();                 // timing text since the last call
 session.delete();
-JSON.parse(Module.buildInfo());            // {"name":"avogadro3d-wasm","version":"engine3d-module-1","sourceCommit":"…","protocolVersion":2}
+JSON.parse(Module.buildInfo());            // {"name":"avogadro3d-wasm","version":"engine3d-module-1","sourceCommit":"…","protocolVersion":3}
 ```
 
 A commit from the module reports engine `avogadro3d-wasm` / `engine3d-module-1` with the pinned
@@ -181,11 +181,11 @@ The job then checks, uploads, and fails on any of these:
    `await initAvogadro3dModule({ wasmBinary })` is called, and each line of
    `scripts/fixtures/engine3d-conformance/inputs/handshake.jsonl` (the ethanol createSession,
    ping, commit, dispose) goes to `Engine3dSession.handle`. Every output line must be JSON with
-   `protocolVersion` 2. All four responses must be `ok: true`, and createSession must send a
+   `protocolVersion` 3. All four responses must be `ok: true`, and createSession must send a
    `ready` event. The commit's `result.engine` must be
    `{"name":"avogadro3d-wasm","version":"engine3d-module-1","sourceCommit":"<pin>"}`, with
    `result.forceField.name` `UFF` and `avogadroBacked` true. `buildInfo()` must give that
-   engine plus `"protocolVersion":2`.
+   engine plus `"protocolVersion":3`.
 3. **Exception instructions.** binaryen's `wasm-dis` (from the image) disassembles the module,
    `packages/rdkit-adapter/vendor/RDKit_minimal.wasm` and `packages/isospec-adapter/vendor/IsoSpec.wasm`.
    A file is `exnref` if an instruction line starts with `try_table`, `legacy` if one starts

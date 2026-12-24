@@ -16,6 +16,7 @@ import {
 } from "@chemdraft/engine3d-api";
 import * as conformerClient from "./conformerClient";
 import type { ConformerWorkRequest, ConformerWorkResponse } from "./conformerWorkerShared";
+import { createEngine3dReplayTransport, readEngine3dGolden } from "./engine3dReplayTransport";
 import { Spin3dStereoReference } from "./interaction/spin3dStereo";
 import {
   createDefaultEngine3dTransport,
@@ -312,7 +313,7 @@ describe("engine3d sidecar client", () => {
 describe("engine3d sidecar disabled reason", () => {
   const status = (targetTriple: string, patch: Partial<Engine3dSidecarStatus> = {}): Engine3dSidecarStatus => ({
     available: false,
-    protocolVersion: 2,
+    protocolVersion: 3,
     source: "missing",
     bundledBinaryName: "avogadro3d.wasm",
     targetTriple,
@@ -343,7 +344,7 @@ describe("engine3d sidecar disabled reason", () => {
 describe("Interactive 3D status from engine3d_status", () => {
   const shellReply = (targetTriple: string, patch: Record<string, unknown> = {}) => ({
     available: true,
-    protocolVersion: 2,
+    protocolVersion: 3,
     targetTriple,
     logEnabled: false,
     switches: {},
@@ -368,7 +369,7 @@ describe("Interactive 3D status from engine3d_status", () => {
     const status = await statusFor(shellReply("aarch64-unknown-linux-gnu", { available: false }));
     expect(status).toEqual({
       available: false,
-      protocolVersion: 2,
+      protocolVersion: 3,
       source: "missing",
       bundledBinaryName: "avogadro3d.wasm",
       targetTriple: "aarch64-unknown-linux-gnu",
@@ -380,7 +381,7 @@ describe("Interactive 3D status from engine3d_status", () => {
   it("takes availability from the shell: the built-in module", async () => {
     expect(await statusFor(shellReply("x86_64-pc-windows-msvc", { logEnabled: true }))).toEqual({
       available: true,
-      protocolVersion: 2,
+      protocolVersion: 3,
       source: "bundled",
       bundledBinaryName: "avogadro3d.wasm",
       targetTriple: "x86_64-pc-windows-msvc",
@@ -631,3 +632,17 @@ function bestFitPlaneRms(coords: Float64Array): number {
   }
   return Math.sqrt(Math.max(0, Math.min(...covariance.map((row, index) => row[index]))));
 }
+
+describe("the golden replay transport", () => {
+  it("answers no createSession that keeps its seed: the goldens' sessions relaxed theirs", async () => {
+    const golden = readEngine3dGolden("aarch64-apple-darwin", "stereo");
+    const [{ request }] = golden.requests;
+    if (request.type !== "createSession") throw new Error("The golden does not begin with a createSession.");
+    const replay = createEngine3dReplayTransport(golden);
+    const create = (keepSeed?: boolean) => [JSON.stringify({ ...request, input: { ...request.input, keepSeed } })];
+    await expect(replay.start(create(true), {})).rejects.toThrow(/no golden answer for a createSession with keepSeed/);
+    expect(replay.answered("createSession")).toBe(0);
+    await replay.start(create(false), {});
+    expect(replay.answered("createSession")).toBe(1);
+  });
+});

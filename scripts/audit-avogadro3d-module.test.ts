@@ -249,14 +249,14 @@ describe("Avogadro 3D generated module behavior probe", () => {
   });
 
   it.each([
-    ["a wrong", "3", 'm.protocolVersion=3;'],
+    ["a wrong", "2", 'm.protocolVersion=2;'],
     ["a missing", "undefined", "delete m.protocolVersion;"]
   ])("rejects %s protocolVersion in a handshake output line", async (_name, shown, change) => {
     const changedGlue = glueWithHandleOutput(
       `return output.split("\\n").map(l=>{if(!l)return l;const m=JSON.parse(l);${change}return JSON.stringify(m)}).join("\\n");`
     );
     const failures = (await probe(changedGlue)).join("\n");
-    expect(failures).toContain(`Run A (provided wasmBinary) createSession output has protocolVersion ${shown}; expected 2.`);
+    expect(failures).toContain(`Run A (provided wasmBinary) createSession output has protocolVersion ${shown}; expected 3.`);
   });
 
   it("rejects a duplicated handshake response", async () => {
