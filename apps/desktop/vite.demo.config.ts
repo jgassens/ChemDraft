@@ -10,6 +10,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { defineConfig, mergeConfig, normalizePath, type Plugin, type UserConfig } from "vite";
 import normalConfig from "./vite.config";
+import { readWebDemoPlugin } from "./src/webDemo/demoPluginBuild";
 
 const fromHere = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 const NORMAL_FLAG = normalizePath(fromHere("./src/webDemo/flag.ts"));
@@ -72,6 +73,14 @@ function webDemoBuildStamp(): Plugin {
   };
 }
 
+/**
+ * The built-in plugin's manifest and folder (demoPluginInfo.ts). scripts/build-web-demo.mjs unpacks the plugin and names
+ * the folder; Vite run by hand builds a demo without one. A manifest the app would refuse stops the build here.
+ */
+const DEMO_PLUGIN = process.env.CHEMDRAFT_WEB_DEMO_PLUGIN
+  ? readWebDemoPlugin(process.env.CHEMDRAFT_WEB_DEMO_PLUGIN, fromHere("../../scripts/web-demo/nmr-predictor.pin.json"))
+  : null;
+
 const config = mergeConfig(normalConfig as UserConfig, {
   base: "/demo/",
   plugins: [webDemoFlag(), webDemoBuildStamp()],
@@ -80,6 +89,7 @@ const config = mergeConfig(normalConfig as UserConfig, {
   define: {
     __BUILD_STAMP__: JSON.stringify(DEMO_STAMP),
     __WORKTREE_LABEL__: JSON.stringify(""),
+    __WEB_DEMO_PLUGIN__: JSON.stringify(DEMO_PLUGIN),
     // Shown after the version. Pass an empty CHEMDRAFT_WEB_DEMO_LABEL once that version is released.
     __WEB_DEMO_LABEL__: JSON.stringify(process.env.CHEMDRAFT_WEB_DEMO_LABEL ?? "preview")
   }

@@ -44,7 +44,7 @@ const TEXT_EXTENSIONS = new Set([
   ".html", ".htm", ".js", ".mjs", ".cjs", ".css", ".json", ".map", ".svg", ".txt", ".xml", ".webmanifest", ".md", ".csv", ".tsv"
 ]);
 const BINARY_EXTENSIONS = new Set([
-  ".wasm", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".woff", ".woff2", ".ttf", ".otf", ".gz", ".br", ".zip", ".bin", ".data", ".pdf"
+  ".wasm", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".woff", ".woff2", ".ttf", ".otf", ".gz", ".br", ".zip", ".bin", ".data", ".pdf", ".onnx"
 ]);
 const TEXT_NAMES = new Set(["_headers", "_redirects"]);
 
@@ -221,7 +221,9 @@ export function leakMatchers(identity) {
   const inAPath = name => {
     const escaped = escapeRegExp(name);
     // A dot after the name ("protonate/site.py") or before it ("example.site/") is a file or a domain, not a folder.
-    return new RegExp(`[\\\\/]${escaped}(?![A-Za-z0-9_.-])|(?<![A-Za-z0-9_.-])${escaped}[\\\\/]|(?<![A-Za-z0-9_.-])${escaped} \\[`, "i");
+    // One backslash after it may begin an escape in the code (\n, \. or \" after a word), which is not a path. A path in a
+    // string has two, and a path with a folder before the name is found by that folder's slash.
+    return new RegExp(`[\\\\/]${escaped}(?![A-Za-z0-9_.-])|(?<![A-Za-z0-9_.-])${escaped}(?:/|\\\\(?!["'\`.nrtbfvxu0-9$]))|(?<![A-Za-z0-9_.-])${escaped} \\[`, "i");
   };
   const addName = (label, name) => {
     if (!name || name.length < 3) return;
@@ -287,8 +289,11 @@ export function checkBridge(textFiles) {
   return problems;
 }
 
-/** The scripts of the build, by name. Those the flag check reads. */
-const isScript = file => /\.(?:m?js|cjs)$/i.test(file.path);
+/** Where the built-in plugin's released files are in the site. */
+export const PLUGINS_FOLDER = "demo/plugins/";
+
+/** The app's scripts, by name: those the flag check reads. The built-in plugin's own scripts say nothing about the app's flag. */
+const isScript = file => /\.(?:m?js|cjs)$/i.test(file.path) && !file.path.startsWith(PLUGINS_FOLDER);
 
 export function checkFlag(textFiles) {
   const scripts = textFiles.filter(isScript);
@@ -308,6 +313,45 @@ export function checkFlag(textFiles) {
         message: `contains "${text}" (${meaning}), which the app contains only with the demo flag off: the normal app was built`
       });
     }
+  }
+  return problems;
+}
+
+// ---------------------------------------------------------------- the built-in plugin
+
+/**
+ * The kinds of file a plugin may bring: those that both Cloudflare and scripts/web-demo/serve.mjs answer with a type a
+ * browser can use (cloudflare/demo-headers.txt sets it for .onnx and LICENSE, which Cloudflare has none for).
+ */
+const PLUGIN_FILE_KINDS = /(?:\.(?:m?js|json|wasm|onnx|md)|\/LICENSE)$/;
+
+/**
+ * The built-in plugin's files are the pinned release and nothing else, and the app looks for them where they are.
+ * `plugin` is what scripts/web-demo/plugin.mjs returns: { pin, folder, files: [{ path, sha256 }] }. Without it no
+ * file may be under demo/plugins/.
+ */
+export function checkPlugin(entries, textFiles, plugin) {
+  const problems = [];
+  const fail = (file, message) => problems.push({ check: "plugin", file, message });
+  const found = new Map(entries.filter(entry => entry.path.startsWith(PLUGINS_FOLDER)).map(entry => [entry.path, entry.sha256]));
+  if (!plugin) {
+    for (const file of found.keys()) fail(file, "is under demo/plugins/, and this build has no plugin");
+    return problems;
+  }
+  const folder = `demo/${plugin.folder}`;
+  for (const file of plugin.files) {
+    const at = folder + file.path;
+    if (!found.has(at)) fail(at, `is missing; ${plugin.pin.name} ${plugin.pin.version} has it`);
+    else if (found.get(at) !== file.sha256) fail(at, `is not the file in the released ${plugin.pin.name} ${plugin.pin.version}`);
+    if (!PLUGIN_FILE_KINDS.test(at)) fail(at, "is a kind of file with no known content type: add one to cloudflare/demo-headers.txt, serve.mjs and PLUGIN_FILE_KINDS");
+    found.delete(at);
+  }
+  for (const file of found.keys()) fail(file, `is not in the released ${plugin.pin.name} ${plugin.pin.version}`);
+  for (const { file } of plugin.pin.notices) {
+    if (!plugin.files.some(candidate => candidate.path === file)) fail(folder + file, "is a license file the pin lists, and the release does not have it");
+  }
+  if (!textFiles.some(file => isScript(file) && file.text.includes(plugin.folder))) {
+    fail("(the scripts)", `do not name "${plugin.folder}", so the app does not have the plugin or looks for it somewhere else`);
   }
   return problems;
 }
@@ -378,9 +422,9 @@ export function checkDemoPage(html, file = "demo/index.html") {
 
 /**
  * Everything, over a folder on disk. Returns { problems, warnings, entries, fileCount, totalBytes, filesSha256 }
- * where `entries` is [{ path, size, sha256 }] sorted by path.
+ * where `entries` is [{ path, size, sha256 }] sorted by path. `plugin` is the built-in plugin (see checkPlugin).
  */
-export function checkSite(root, identity) {
+export function checkSite(root, identity, plugin) {
   const files = listFiles(root);
   const problems = [...checkLimits(files), ...checkSourceMaps(files)];
   const textFiles = [];
@@ -400,7 +444,7 @@ export function checkSite(root, identity) {
     else binaryFiles.push({ path: file.path, bytes });
   }
 
-  problems.push(...checkLeaks(textFiles, identity), ...checkBridge(textFiles), ...checkFlag(textFiles));
+  problems.push(...checkLeaks(textFiles, identity), ...checkBridge(textFiles), ...checkFlag(textFiles), ...checkPlugin(entries, textFiles, plugin));
 
   const page = textFiles.find(file => file.path === "demo/index.html");
   if (page) problems.push(...checkDemoPage(page.text));

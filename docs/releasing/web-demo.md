@@ -6,7 +6,8 @@ release. It is refreshed **once per release, after the release is published, fro
 on a preview, approved, then published ([Put it online](#put-it-online)).
 
 Nobody puts it on `chemdraft.ai` without the owner's OK ([Get the owner's OK](#get-the-owners-ok)). The build, the
-check and the tests deploy and upload nothing; the Wrangler commands below are run by a person.
+check and the tests deploy and upload nothing; the Wrangler commands below are run by a person. The build may download
+one file, the zip of the built-in plugin ([The built-in plugin](#the-built-in-plugin)).
 
 ## Commands
 
@@ -17,9 +18,10 @@ repository recommends Node 24.
 |---|---|
 | Build, assemble and check the files (label `preview`) | `node scripts/build-web-demo.mjs` |
 | The same for a release (no label) | `node scripts/build-web-demo.mjs --release` |
+| Build without a connection, with the plugin's zip at hand | add `--plugin-zip <file>` |
 | Drive a real Chrome or Edge through the build | `node scripts/smoke-web-demo.mjs` (add `--release` for a release build) |
 | Drive it through a copy that is already up | `node scripts/smoke-web-demo.mjs --url <address>` |
-| Test the scripts | `npx vitest run scripts/build-web-demo.test.ts scripts/web-demo/cdp.test.ts --maxWorkers=4` |
+| Test the scripts | `npx vitest run scripts/build-web-demo.test.ts scripts/web-demo/plugin.test.ts scripts/web-demo/cdp.test.ts --maxWorkers=4` |
 
 The Wrangler commands are in [Put it online](#put-it-online).
 
@@ -34,8 +36,10 @@ commit that has the 1.2.6 app so the page stops saying `preview`. The label is t
   `apps/desktop/vite.demo.config.ts`. The desktop bundle is built from `vite.config.ts` and does not know the
   demo exists.
 - Its own page, `apps/desktop/demo.html`, built to `demo/index.html`; its own folder, `dist/web-demo-site/`.
-- It leaves out what cannot work in a browser (plugins, Preferences, the tour, the 3D debugger, online search, the
-  automation bridge; the list is `webDemo/hiddenCommands.ts`). Hidden, never shown disabled.
+- It leaves out what cannot work in a browser (installing and managing plugins, Preferences, the tour, the 3D debugger,
+  online search, the automation bridge; the list is `webDemo/hiddenCommands.ts`). Hidden, never shown disabled.
+- One plugin is built in and ready to use: the NMR Shift Predictor, with its four commands in the Analyze menu
+  ([The built-in plugin](#the-built-in-plugin)).
 - Every floating toolbar and panel but Main has a close button at the right end of its title bar (the desktop's are
   native windows with their own), and its frame fits its content and the window (`webDemo/webDemo.css`). A panel
   that opens, and every panel when the window is resized, moves left until all of it is inside the window (never
@@ -48,12 +52,15 @@ commit that has the 1.2.6 app so the page stops saying `preview`. The label is t
 |---|---|
 | `scripts/build-web-demo.mjs` | Builds, assembles and checks `dist/web-demo-site/`, then writes the record. |
 | `scripts/web-demo/checks.mjs` | The build's checks, as pure functions (the test feeds them a made-up folder). |
+| `scripts/web-demo/nmr-predictor.pin.json` | The built-in plugin's release: version, address, size, SHA-256 and license files. |
+| `scripts/web-demo/plugin.mjs` | Gets that zip, checks it against the pin, and unpacks it. |
+| `apps/desktop/src/webDemo/demoPlugin*` | The app's side: the manifest check during the build, the registration, the loading line, and the licenses in About. |
 | `scripts/smoke-web-demo.mjs` | Drives a real Chrome or Edge through the demo. |
 | `scripts/web-demo/serve.mjs`, `cdp.mjs`, `menuWords.mjs` | The local server (it applies `_headers` and answers a missing file, a forward and a 304 as Cloudflare does), the browser driver, and the words no menu may hold. |
 | `cloudflare/demo-headers.txt` | The security headers. Copied to `_headers` in the folder. |
 | `cloudflare/demo.wrangler.jsonc` | The live Worker, `chemdraft-demo`: assets only, with the two routes on `chemdraft.ai`. |
 | `cloudflare/demo-preview.wrangler.jsonc` | The preview Worker, `chemdraft-demo-preview`: the same folder on one `workers.dev` address, and no route, in any commit. |
-| `scripts/build-web-demo.test.ts` | The tests of all of the above, except the browser driver's start and stop. |
+| `scripts/build-web-demo.test.ts`, `scripts/web-demo/plugin.test.ts` | The tests of all of the above, except the browser driver's start and stop. The app's side has its tests beside it. |
 | `scripts/web-demo/cdp.test.ts`, `fixtures/fake-browser.mjs` | The tests of the browser driver's start and stop, with a small stand-in program instead of a browser (Node only, so they run on macOS, Linux and Windows). |
 
 The demo is a Worker of its own because a website deploy (`cloudflare/wrangler.jsonc`) replaces the whole `site/`
@@ -69,12 +76,17 @@ shown is the build that goes live.
 1. Removes `dist/web-demo-site/` and `dist/web-demo-site.build.json`, the folder and the record of the last
    build, before anything else can fail, so that an old build is never mistaken for this one. Then it refuses a
    checkout with uncommitted changes. `--allow-dirty` goes on for a local trial that nobody uploads.
-2. Runs Vite with `apps/desktop/vite.demo.config.ts`. That config swaps in `flag.demo.ts`, and swaps
+2. Gets the built-in plugin's zip, checks its size and SHA-256, and unpacks it into `dist/web-demo-plugin/`
+   ([The built-in plugin](#the-built-in-plugin)).
+3. Runs Vite with `apps/desktop/vite.demo.config.ts`. That config swaps in `flag.demo.ts`, and swaps
    `src/buildStamp.ts` (which names the session that wrote it) for a module with the same export holding the
    version and the short commit, for the app and for the workers. It stops if either real file loads anyway.
-3. Assembles `dist/web-demo-site/`: the build in `demo/` with `demo.html` renamed `demo/index.html`,
-   `demo/chemdraft-icon.png` (from `site/assets/`), and `_headers` at the top.
-4. Checks the folder, and fails naming each file when:
+   It also checks the plugin's manifest with the app's own schema, and stops when the plugin's API version does not fit
+   the app's.
+4. Assembles `dist/web-demo-site/`: the build in `demo/` with `demo.html` renamed `demo/index.html`,
+   `demo/chemdraft-icon.png` (from `site/assets/`), the plugin in `demo/plugins/<plugin id>/<version>/`, and `_headers`
+   at the top.
+5. Checks the folder, and fails naming each file when:
    - a file is over 25 MiB, or there are more than 20,000 files (Cloudflare's limits; 20,000 files is the limit on the
      free plan), or a `.map` file is present;
    - a text file holds the checkout's folder name or branch name, the home folder path, the checkout's path, or the
@@ -90,11 +102,56 @@ shown is the build that goes live.
    - the demo flag was not swapped in: the scripts must hold `ChemDraft browser demo` and `Open Issue Page` (the app
      has them only with the flag on) and must not hold `Would you like to email a crash report?` or `Send a crash
      report?` (only with the flag off). The swap compares paths, and a checkout reached through a linked folder
-     could miss it and quietly build the normal app. The test checks these texts are still in the app's source.
-5. Writes `dist/web-demo-site.build.json` beside the folder (not in it, so it is never uploaded): version, label,
-   full commit, file count, total bytes, and `filesSha256`, the SHA-256 of the text of the sorted file list
-   (`<sha256 of the file>␠␠<path>` and a newline, for every file, like `sha256sum` output). A failed build leaves no
+     could miss it and quietly build the normal app. The test checks these texts are still in the app's source. The
+     plugin's own scripts are left out of this check: they say nothing about the app;
+   - a file under `demo/plugins/` is missing, is not in the pinned release or differs from it by one byte, or is of a
+     kind with no known content type, or the app does not name the folder the plugin is in.
+6. Writes `dist/web-demo-site.build.json` beside the folder (not in it, so it is never uploaded): version, label,
+   full commit, the plugin with its version and the SHA-256 of its zip, file count, total bytes, and `filesSha256`,
+   the SHA-256 of the text of the sorted file list (`<sha256 of the file>␠␠<path>` and a newline, for every file, like `sha256sum` output). A failed build leaves no
    record, and the browser check will not run on a folder without one.
+
+## The built-in plugin
+
+Of the official plugins only the NMR Shift Predictor runs without a program on the visitor's computer. It is the released
+package, unchanged: the demo adds no code to it and takes none away.
+
+**How it gets in.** `scripts/web-demo/nmr-predictor.pin.json` names one release: version, address, size and SHA-256. The
+build takes the zip from `--plugin-zip <file>` when that is given, else from `.web-demo-cache/` (ignored by Git), else
+from the pinned address, and keeps a download in that folder. Wherever it came from, its size and SHA-256 are checked on
+every build, and any difference stops the build; a wrong file in the cache is never replaced, only named. The build
+refuses a zip with an unsafe path and one with a license file the pin does not list.
+
+**How it runs.** The page holds only the plugin's manifest. The four commands are registered at the start through the path
+the desktop app uses for a packaged plugin, and no file under `/demo/plugins/` is asked for until a visitor asks for a
+prediction. "Loading the NMR predictor…" is then on the page until that command ends, well or badly. If something does not
+arrive, the status line says so and the rest of the app works. The result opens in a panel inside the window, which can be
+moved, scrolled, enlarged and closed; its Copy and Export (JCAMP-DX, PNG, SVG, PDF) work in a browser.
+
+**Its policy.** A worker takes its rules from its own script's response, so `cloudflare/demo-headers.txt` gives
+`/demo/plugins/*` the policy that the desktop app gives installed plugins (`INSTALLED_PLUGIN_WORKER_CSP`), not the page's
+wider one. It allows no `'unsafe-eval'` and no other site. A test compares the two.
+
+**Its licenses.** The plugin's code is under the MIT License. **The prediction data is not:** it has its own licenses
+(the nmrshiftdb2 Database License, which is derived from ODbL, and CC BY 4.0). Never call the data MIT. All of the
+license files are on the site, and a visitor reads them in About ChemDraft, under "Open-source components and
+provenance". The list is `notices` in the pin file.
+
+**Size.** With version 0.5.0 the site is 183 files and 122.8 MiB (measured 12-24-2026). The plugin is 20 of those files
+and 42.2 MiB of that; its largest file is 10.7 MiB, under Cloudflare's 25 MiB. A visitor who never asks for a prediction
+downloads none of it. The whole plugin is about 18 MB when compressed. By the sizes in its zip, a first ¹³C prediction
+needs about 10 MB, and the other nuclei add their own model files later (not measured over a network).
+
+**Move to a newer version:**
+
+1. In the pin file, change `version`, `url`, `bytes` and `sha256`. The release page has the zip and a `.zip.sha256` file;
+   take the size and the SHA-256 from the zip you downloaded and compare the SHA-256 with that file.
+2. Read the new release's `LICENSE`, `THIRD_PARTY_NOTICES.md` and `dataLicenses` (in its `package.json`), and bring
+   `notices` up to date: each file, what it is and what it covers. The build stops when a license file is not listed.
+3. Build. It stops when the plugin needs a newer plugin API than the app has: the demo then waits for that app version.
+4. Run the browser check, which makes a real prediction, and bring the numbers under **Size** up to date.
+
+The version is part of the folder's name, so files of two versions never mix in a browser's cache.
 
 ## Check it
 
@@ -139,11 +196,17 @@ It checks:
   visit short, since every file is asked about each time.
 - **Search engines:** on a `workers.dev` address, `X-Robots-Tag: noindex` on the page, on a hashed file and on a
   missing file; on any other address (this computer included), that header on none of them.
-- **The whole run:** no request to another site, no console error, nothing blocked by the policy, workers
+- **The whole run** (the prediction and the plugin's workers included): no request to another site, no console error, nothing blocked by the policy, workers
   included. It also lists the worker scripts that started.
 - **Drawing:** a ring drawn by a real click, undo, `CC(=O)Oc1ccccc1C(=O)O` pasted by a real paste, the Inspector
   showing C9H8O4, Spin 3D starting (its overlay, `data-spin3d-overlay`, is on the page), Copy As SMILES and PNG, Save downloading a `.chemdraft` file (XML, with the
   molecule's atoms in it), SVG export downloading an SVG.
+- **Interactive 3D:** started from the Structure menu, its overlay is on the page and the status line shows the
+  instructions that come only after its engine has answered.
+- **The built-in plugin:** nothing under `/demo/plugins/` asked for before a prediction; "Predict ¹³C NMR Shifts" says it
+  is loading, then opens a panel whose peaks are where aspirin's are; the panel is inside the window and off the demo bar,
+  scrolls, moves, copies a PNG, downloads SVG, PNG, PDF and JCAMP-DX, and closes; each plugin file it loaded has the
+  installed-plugin policy and a usable content type; About shows each license file.
 - **Panels:** at 1440×780 the Inspector's content ends inside its frame and the frame inside the window; at 1024×700
   the open Inspector and its close button are inside the window, after the resize and when it is opened there; its
   close button closes it; the Main toolbar has none.
@@ -167,7 +230,8 @@ been seen on `chemdraft.ai/demo/` and is the first thing to look at once a previ
 `cloudflare/demo-headers.txt` allows nothing else (`default-src 'none'`, `connect-src 'self'`, no other site in any
 directive). A run on macOS with Chrome 159 (12-23-2026) made no request to another site, had no console error, and
 nothing was blocked. It started four workers, all from script files and none from a blob, so `worker-src` is
-`'self'`; a blocked worker fails the check. Following the "Download the app" link or the issue page is the visitor's
+`'self'`; a blocked worker fails the check. That run was before the plugin was built in. The plugin's files come from
+the same address, and its policy allows no other. Following the "Download the app" link or the issue page is the visitor's
 own navigation, not a request the page makes. Nothing from a drawing is sent anywhere.
 
 **Network Error Logging (`NEL` and `Report-To` headers).** Known: Cloudflare adds these to responses (seen on the

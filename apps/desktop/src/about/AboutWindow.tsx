@@ -6,6 +6,7 @@ import { componentsForPlatform } from "./aboutPlatforms";
 import { versionLabel } from "../appVersionLabel";
 import { WEB_DEMO } from "../webDemo/flag";
 import { webDemoStamp } from "../webDemo/text";
+import { DemoPluginNotices } from "../webDemo/demoPluginNotices";
 import type { AboutContributor, AboutPlatform, AboutProvenance, AboutTesters } from "./provenanceTypes";
 import "./about.css";
 
@@ -106,7 +107,8 @@ export function AboutWindow({ version, buildStamp, error, platform, web, onReady
           <p>ChemDraft was developed with AI coding assistants.</p>
         </section>
         <section aria-labelledby="about-section-2">
-          <h2 id="about-section-2" tabIndex={-1}>Open-source components and provenance</h2>
+          {WEB_DEMO ? <><h2 id="about-section-2" tabIndex={-1}>Open-source components and provenance</h2><DemoPluginNotices /></>
+            : <h2 id="about-section-2" tabIndex={-1}>Open-source components and provenance</h2>}
           <p className="about-links">
             <ExternalLink href={repository + "/blob/main/NOTICE"}>Full notices and license texts</ExternalLink>
             <ExternalLink href={repository + "/blob/main/docs/architecture/dependency-inventory.md"}>Dependency inventory</ExternalLink>

@@ -29,6 +29,7 @@ import { fileURLToPath } from "node:url";
 import { findBrowser, launchBrowser, openPage } from "./web-demo/cdp.mjs";
 import { checkFolderAgainstRecord } from "./web-demo/checks.mjs";
 import { forbiddenMenuWord } from "./web-demo/menuWords.mjs";
+import { pluginFolder, readPin } from "./web-demo/plugin.mjs";
 import { headersFor, parseHeadersFile, serveSite } from "./web-demo/serve.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -39,6 +40,11 @@ const USAGE = "usage: node scripts/smoke-web-demo.mjs [--url <address>] [--brows
 const ASPIRIN = "CC(=O)Oc1ccccc1C(=O)O";
 const INSPECTOR = "core.molecularInspector";
 const SIZES = [[1440, 780], [1280, 640], [1024, 700]];
+/** What the status line says once Interactive 3D's engine has answered (apps/desktop/src/interactive3dStatus.ts). */
+const INTERACTIVE_3D_READY = "Drag empty space to rotate";
+/** The panel of the built-in NMR predictor, and what the page shows while the plugin loads. */
+const NMR_PANEL = '.plugin-panel[data-panel-id="panel.nmrPredictor.review"]';
+const PLUGIN_LOADING = ".web-demo-plugin-loading";
 
 function parseArguments(argv) {
   const options = { release: false };
@@ -289,6 +295,58 @@ async function checkWire(origin) {
   const extra = [...response.headers.keys()].filter(key => !ours.has(key) && !["content-type", "content-length", "date", "connection", "keep-alive", "transfer-encoding", "etag"].includes(key));
   info(`headers on /demo/ that demo-headers.txt does not set: ${extra.length ? extra.join(", ") : "(none)"}`);
 }
+
+/** The paths of the built-in plugin's files that the page or a worker of it has asked for so far. */
+function pluginFilesAsked(page, origin) {
+  const paths = [...page.seen.requests.map(request => request.url), ...page.seen.workers].flatMap(url => {
+    try {
+      const address = new URL(url);
+      return address.origin === origin && address.pathname.startsWith("/demo/plugins/") ? [address.pathname] : [];
+    } catch {
+      return [];
+    }
+  });
+  return [...new Set(paths)];
+}
+
+/** Asks for each of the plugin's files from outside the browser, and compares its policy and type with demo-headers.txt. */
+async function pluginHeaderProblems(origin, paths) {
+  const rules = parseHeadersFile(readFileSync(path.join(repoRoot, "cloudflare", "demo-headers.txt"), "utf8")).rules;
+  const types = { ".js": /^text\/javascript/, ".mjs": /^text\/javascript/, ".wasm": /^application\/wasm$/, ".onnx": /^application\/octet-stream$/, ".json": /^application\/json/, ".md": /^text\/markdown/, "": /^text\/plain/ };
+  const problems = [];
+  for (const pathname of paths) {
+    const response = await fetch(origin + pathname, { redirect: "manual" });
+    await response.body?.cancel();
+    if (response.status !== 200) { problems.push(`${pathname} answered ${response.status}`); continue; }
+    const wanted = headersFor(rules, pathname, { host: new URL(origin).hostname }).headers.get("content-security-policy")?.value;
+    const policy = response.headers.get("content-security-policy");
+    if (policy !== wanted) problems.push(`${pathname} has the policy "${policy}", expected "${wanted}"`);
+    const type = response.headers.get("content-type") ?? "";
+    if (!types[path.posix.extname(pathname)]?.test(type)) problems.push(`${pathname} has the content type "${type}"`);
+  }
+  return problems;
+}
+
+/** The result panel: its place, the demo bar's items it covers, and the shifts its spectrum is labeled with. */
+const measureNmrPanel = `(() => {
+  const panel = document.querySelector('${NMR_PANEL}');
+  if (!panel) return { error: "the NMR panel is not on the page" };
+  const rect = element => element.getBoundingClientRect();
+  const box = rect(panel), report = panel.querySelector('.plugin-report'), title = rect(panel.querySelector('.plugin-panel-title'));
+  const bar = [...document.querySelectorAll('aside[aria-label="Browser demo"] :is(span, a)')].filter(e => rect(e).width > 0 && rect(e).height > 0);
+  const inner = rect(report);
+  return {
+    box: [box.left, box.top, box.right, box.bottom].map(Math.round), window: [innerWidth, innerHeight],
+    inside: box.left >= -0.5 && box.top >= -0.5 && box.right <= innerWidth + 0.5 && box.bottom <= innerHeight + 0.5,
+    covers: bar.filter(e => rect(e).left < box.right && rect(e).right > box.left && rect(e).top < box.bottom && rect(e).bottom > box.top).map(e => e.textContent),
+    title: [title.left + title.width / 2, title.top + title.height / 2],
+    // The report's own left margin: a wheel over the spectrum would zoom it.
+    edge: [inner.left + 4, inner.top + inner.height / 2],
+    scrolled: report.scrollTop, scrollable: report.scrollHeight - report.clientHeight,
+    text: panel.innerText,
+    shifts: [...panel.querySelectorAll('.lf-peak[aria-label$=" ppm"]')].map(e => Number(/(-?[0-9.]+)[^0-9]*ppm$/.exec(e.getAttribute('aria-label'))?.[1])).filter(Number.isFinite)
+  };
+})()`;
 
 // ---------------------------------------------------------------- the checks that drive the page
 
@@ -637,6 +695,23 @@ async function main() {
       return /could not|failed|unavailable|error/i.test(status) ? `the status line says "${status.slice(0, 120)}"` : true;
     });
 
+    await check("Interactive 3D starts from the Structure menu: its overlay is on the page and its engine answers", async () => {
+      await page.waitFor("!document.querySelector('[data-spin3d-overlay]')", { timeout: 10_000, what: "the Spin 3D overlay to go" });
+      await chooseMenu(page, "Structure", "Interactive 3D");
+      await page.waitFor("!!document.querySelector('[data-spin3d-overlay]')", { timeout: 60_000, what: "the Interactive 3D overlay (data-spin3d-overlay) to appear on the page" });
+      try {
+        // The overlay is Spin 3D's too, and can be there before the engine is. This line comes only after the engine answered.
+        await page.waitFor(`(document.querySelector('[data-status-message]')?.textContent ?? '').includes(${JSON.stringify(INTERACTIVE_3D_READY)})`, { timeout: 60_000, what: `the status line to say "${INTERACTIVE_3D_READY}"` });
+        await shot("interactive-3d");
+        return true;
+      } catch (error) {
+        return `${error.message}; the status line says "${(await statusText(page)).slice(0, 160)}"`;
+      } finally {
+        await page.key("Escape", "Escape", 27);
+        await page.waitFor("!document.querySelector('[data-spin3d-overlay]')", { timeout: 10_000, what: "the Interactive 3D overlay to go" });
+      }
+    });
+
     await check("Copy As SMILES puts the structure's SMILES on the clipboard", async () => {
       await page.evaluate("navigator.clipboard.writeText('x')");
       await chooseMenu(page, "Edit", "Copy As", "SMILES");
@@ -661,6 +736,96 @@ async function main() {
     });
 
     const before = () => new Set(readdirSync(downloads));
+
+    // ---- the built-in plugin (aspirin is still selected: Copy As has just copied it)
+    await check("nothing under /demo/plugins/ was asked for before a prediction", async () => {
+      const asked = pluginFilesAsked(page, origin);
+      return asked.length ? `${asked.length} files were, such as ${asked[0]}` : true;
+    });
+    await check('"Predict ¹³C NMR Shifts" says it is loading, and opens a panel with shift values', async () => {
+      await page.evaluate(`(() => {
+        window.smokeSawLoading = false;
+        const look = () => { if (document.querySelector('${PLUGIN_LOADING}')?.textContent.includes('Loading the NMR predictor')) window.smokeSawLoading = true; };
+        new MutationObserver(look).observe(document.body, { childList: true, subtree: true });
+      })()`);
+      await chooseMenu(page, "Analyze", "Predict ¹³C NMR Shifts");
+      try {
+        await page.waitFor(`!!document.querySelector('${NMR_PANEL} .lf-peak')`, { timeout: 120_000, what: "a spectrum with peaks in the NMR panel" });
+      } catch (error) {
+        const { text } = await page.evaluate(measureNmrPanel);
+        return `${error.message}; the panel says "${(text ?? "(no panel)").slice(0, 160)}", the status line "${(await statusText(page)).slice(0, 160)}"`;
+      }
+      await shot("nmr");
+      const { shifts } = await page.evaluate(measureNmrPanel);
+      info(`predicted ¹³C shifts: ${shifts.join(", ")}`);
+      // Aspirin has nine different carbons: a methyl group near 20 ppm, six in the ring and two carbonyls near 170 ppm.
+      if (shifts.length < 6 || !shifts.some(value => value > 5 && value < 45) || !shifts.some(value => value > 150 && value < 190)) return `the peaks are not aspirin's: ${shifts.join(", ") || "(none)"}`;
+      if (!await page.evaluate("window.smokeSawLoading")) return "the page never said that the predictor was loading";
+      await page.waitFor(`!document.querySelector('${PLUGIN_LOADING}')`, { timeout: 10_000, what: "the loading line to go away" });
+      return true;
+    });
+    await check("the NMR panel is inside the window, off the demo bar, and scrolls and moves", async () => {
+      const start = await page.evaluate(measureNmrPanel);
+      if (start.error) return start.error;
+      if (!start.inside) return `the panel [left, top, right, bottom] ${start.box.join(",")} is not inside the ${start.window.join("x")} window`;
+      if (start.covers.length) return `it covers the demo bar's "${start.covers[0]}"`;
+      if (start.scrollable > 4) {
+        await page.mouse("mouseWheel", ...start.edge, { button: "none", buttons: 0, deltaX: 0, deltaY: 200 });
+        await page.sleep(500);
+        if ((await page.evaluate(measureNmrPanel)).scrolled <= start.scrolled) return "the wheel does not scroll its content";
+      } else info("the NMR report fits its panel, so scrolling was not tried");
+      const [x, y] = start.title;
+      await page.mouse("mouseMoved", x, y);
+      await page.mouse("mousePressed", x, y);
+      // Up and to the left, past the top of the window: it has to stop below the demo bar.
+      for (const step of [0.5, 1]) await page.mouse("mouseMoved", x - 220 * step, y - 300 * step, { button: "left", buttons: 1 });
+      await page.mouse("mouseReleased", x - 220, y - 300);
+      await page.sleep(300);
+      const moved = await page.evaluate(measureNmrPanel);
+      if (Math.abs(moved.box[0] - (start.box[0] - 220)) > 3) return `dragging it 220 px to the left moved it ${start.box[0] - moved.box[0]} px`;
+      return moved.covers.length ? `dragged up, it covers the demo bar's "${moved.covers[0]}"` : true;
+    });
+    const clickInNmrPanel = async label => {
+      const point = await page.centerOf(`${NMR_PANEL} button`, `element => (element.getAttribute('aria-label') || element.textContent).trim() === ${JSON.stringify(label)}`);
+      if (!point) throw new Error(`the NMR panel has no "${label}" button`);
+      await page.click(...point);
+      await page.sleep(250);
+    };
+    await check("the NMR panel's Copy puts a PNG on the clipboard, and its Export downloads the spectrum", async () => {
+      // Back to the top, where the spectrum's buttons are.
+      await page.evaluate(`void (document.querySelector('${NMR_PANEL} .plugin-report').scrollTop = 0)`);
+      await page.evaluate("navigator.clipboard.writeText('x')");
+      await clickInNmrPanel("Copy");
+      await page.waitFor("navigator.clipboard.read().then(items => items.some(item => item.types.includes('image/png')))", { timeout: 30_000, what: "a PNG of the spectrum on the clipboard" });
+      for (const [label, extension, start] of [["SVG", ".svg", /<svg[\s>]/], ["PNG", ".png", /PNG/], ["PDF", ".pdf", /^%PDF/], ["JCAMP-DX (.jdx)", ".jdx", /^##TITLE=/]]) {
+        const since = before();
+        // The button says "Exported" for a moment after each export.
+        await page.waitFor(`[...document.querySelectorAll('${NMR_PANEL} button')].some(b => b.textContent.trim() === 'Export')`, { timeout: 10_000, what: "the Export button to be ready" });
+        await clickInNmrPanel("Export");
+        await clickInNmrPanel(label);
+        const file = await waitForFile(downloads, extension, since, 30_000);
+        if (!start.test(file.text)) return `${file.name} does not start like ${label}: "${file.text.slice(0, 40)}"`;
+      }
+      return true;
+    });
+    await check("the NMR panel closes", async () => {
+      await clickInNmrPanel("Close panel");
+      await page.waitFor(`!document.querySelector('${NMR_PANEL}')`, { timeout: 5000, what: "the panel to close" });
+      return true;
+    });
+    await check("each plugin file the prediction loaded has the installed-plugin policy and a usable content type", async () => {
+      const asked = pluginFilesAsked(page, origin);
+      info(`plugin files loaded: ${asked.map(name => name.split("/").at(-1)).join(", ")}`);
+      const folder = `/demo/${pluginFolder(readPin())}`;
+      const elsewhere = asked.filter(name => !name.startsWith(folder));
+      if (elsewhere.length) return `${elsewhere[0]} is not in ${folder}`;
+      for (const extension of [".js", ".mjs", ".wasm", ".onnx"]) {
+        if (!asked.some(name => name.endsWith(extension))) return `no ${extension} file of the plugin was loaded, so the prediction did not use its model`;
+      }
+      const problems = await pluginHeaderProblems(origin, asked);
+      return problems.length ? problems.slice(0, 3).join("; ") : true;
+    });
+
     await check("Save downloads a .chemdraft file with the molecule in it", async () => {
       const since = before();
       await chooseMenu(page, "File", "Save");
@@ -739,6 +904,25 @@ async function main() {
       } finally {
         await page.evaluate("localStorage.removeItem('chemdraft.agentBridge')");
       }
+    });
+
+    // ---- the plugin's licenses
+    await check("About lists the built-in plugin's code and data licenses, and shows each file", async () => {
+      await page.navigate(`${url}?window=about`);
+      const pin = readPin();
+      await page.waitFor("!!document.querySelector('.web-demo-plugin-notices')", { timeout: 60_000, what: "the plugin's licenses in About" });
+      const about = await bodyText(page);
+      for (const { file, title } of pin.notices) {
+        if (!about.includes(title)) return `About does not list "${title}"`;
+        await page.evaluate(`document.querySelector(${JSON.stringify(`.web-demo-plugin-notices button[aria-label="Read the file: ${title}"]`)}).click()`);
+        await page.waitFor("(document.querySelector('.web-demo-plugin-notices pre')?.textContent ?? '').length > 200", { timeout: 15_000, what: `the text of ${file}` });
+        const text = await page.evaluate("document.querySelector('.web-demo-plugin-notices pre').textContent");
+        const answer = await fetch(new URL(pluginFolder(pin) + file, url));
+        if (answer.status !== 200 || (await answer.text()) !== text) return `${file} in About is not the file the site serves (${answer.status})`;
+      }
+      await shot("about");
+      const problems = await pluginHeaderProblems(origin, pin.notices.map(notice => `/demo/${pluginFolder(pin)}${notice.file}`));
+      return problems.length ? problems[0] : true;
     });
 
     // ---- window sizes

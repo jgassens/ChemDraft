@@ -132,6 +132,7 @@ export function headersFor(rules, pathname, { host, defaults = CLOUDFLARE_DEFAUL
   return { headers, rules: matching.map(rule => rule.pattern) };
 }
 
+/** The types Wrangler gives these files when it uploads them. A `Content-Type` in `_headers` replaces them, as it does on Cloudflare. */
 const CONTENT_TYPES = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
@@ -145,7 +146,8 @@ const CONTENT_TYPES = {
   ".woff": "font/woff",
   ".woff2": "font/woff2",
   ".ttf": "font/ttf",
-  ".txt": "text/plain; charset=utf-8"
+  ".txt": "text/plain; charset=utf-8",
+  ".md": "text/markdown; charset=utf-8"
 };
 
 /** The file for a request path inside `root`, or undefined. A folder answers with its index.html. */

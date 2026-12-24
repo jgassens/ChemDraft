@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { DemoPluginLoading } from "./demoPluginLoading";
 import { webDemoVersionText } from "./text";
 import { WEB_DEMO_FIRST_OBJECT_EVENT } from "./useWebDemoHost";
 
@@ -24,6 +25,7 @@ export function DemoBar({ version }: { version: string }) {
         {hint ? <span className="web-demo-hint">Paste a SMILES such as CCO, or pick a ring and click the page.</span> : null}
         <span className="web-demo-privacy">Your drawings stay on your computer.</span>
       </div>
+      <DemoPluginLoading />
     </aside>
   );
 }

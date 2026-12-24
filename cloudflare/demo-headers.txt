@@ -8,7 +8,8 @@
 #   - At most 100 rules, and a line of at most 2,000 characters.
 #   - Rules run in alphabetical order of their pattern, not in file order.
 #   - When two matching rules set the same header, the values are joined with a comma.
-#     That is wrong for every header below, so each header is set in ONE rule only.
+#     That is wrong for every header below, so each header is set in ONE rule only, with one exception:
+#     the policy of /demo/plugins/, whose rule removes the /demo/* policy first and then sets its own.
 #   - "! Name" removes a header that Cloudflare sets by default or that an earlier-sorting
 #     rule set. The space after the ! is required. Inside a rule, removals run first.
 #   - Cloudflare sends "Cache-Control: public, max-age=0, must-revalidate" with a file that exists
@@ -21,6 +22,8 @@
 #
 # Which rule answers which address:
 #   /demo/           the page. Rules: "/demo/" and "/demo/*".
+#   /demo/plugins/   the built-in plugin's files. Rules: "/demo/*", then "/demo/plugins/*" ("*" sorts before "p"),
+#                    and for two kinds of file one more rule that sets their type.
 #   anything else    the files under /demo/ (hashed files in /demo/assets/, and the icon). Rule: "/demo/*".
 #   the preview host the last rule, X-Robots-Tag, besides the rules above.
 # tests: scripts/build-web-demo.test.ts parses this file and checks all of the above.
@@ -82,6 +85,28 @@
   Referrer-Policy: strict-origin-when-cross-origin
   Cross-Origin-Opener-Policy: same-origin
   Permissions-Policy: accelerometer=(), bluetooth=(), camera=(), display-capture=(), geolocation=(), gyroscope=(), hid=(), idle-detection=(), magnetometer=(), microphone=(), midi=(), payment=(), publickey-credentials-get=(), screen-wake-lock=(), serial=(), usb=(), xr-spatial-tracking=()
+
+# The files of the plugin that is built into the demo (docs/releasing/web-demo.md).
+# A worker takes its rules from its own script's response, not from the page. So this policy, and not the page's wider
+# one above, is what holds the plugin's code: it is the policy the desktop app gives every installed plugin, character
+# for character (INSTALLED_PLUGIN_WORKER_CSP in apps/desktop/src/plugins/installedPluginAssetPath.ts; a test compares
+# them). It has no 'unsafe-eval', which only the app's own engines need, and it lets the plugin reach this site only.
+# The removal comes first because /demo/* has already set a policy for the same file. Without it the two would be
+# joined with a comma, and a browser then enforces both. The other headers of /demo/* stay.
+/demo/plugins/*
+  ! Content-Security-Policy
+  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self'
+
+# The type of two kinds of plugin file. Wrangler gives a file its type by its name when it uploads it: .js and .mjs
+# are text/javascript, .wasm is application/wasm, .json is application/json and .md is text/markdown. It knows no type
+# for .onnx (the model files) or for a name with no ending (LICENSE), and Cloudflare would then send none. (Read in the
+# source of Wrangler 4.177; not yet seen on the preview.)
+# The plugin reads a model as plain bytes and would work without a type. It is set so that the answer is never a guess.
+/demo/plugins/*.onnx
+  Content-Type: application/octet-stream
+
+/demo/plugins/*/LICENSE
+  Content-Type: text/plain; charset=utf-8
 
 # There is no rule for files with a content hash in the name (Vite writes assets/name-HASH.js), on purpose:
 # do not add "Cache-Control: public, max-age=31536000, immutable" for them. Cloudflare sends a rule's

@@ -11,6 +11,7 @@ import {
   leakMatchers, listFiles, parseArguments, parseBuildStamp, removeOldBuild, sha256, startedAsScript
 } from "./build-web-demo.mjs";
 import demoConfig from "../apps/desktop/vite.demo.config";
+import { INSTALLED_PLUGIN_WORKER_CSP } from "../apps/desktop/src/plugins/installedPluginAssetPath";
 import { browserCandidates } from "./web-demo/cdp.mjs";
 import { FORBIDDEN_MENU_WORDS, forbiddenMenuWord } from "./web-demo/menuWords.mjs";
 import { headersFor, parseHeadersFile, serveSite, MAX_LINE_CHARS, MAX_RULES } from "./web-demo/serve.mjs";
@@ -146,6 +147,14 @@ describe("leaks of the checkout, the machine and the session", () => {
       expect(scan("composite website opposite site-wide the main site, same-site cookies", plain)).toEqual([]);
       expect(scan('see "protonate/site.py" and example.site/page', plain)).toEqual([]);
     });
+    it("is left alone before an escape in the code, and found before the backslash of a path", () => {
+      const named = { ...plain, folderName: "plugin" };
+      expect(scan(String.raw`throw Error("Plugin \"x\" and its plugin\"")`, named)).toEqual([]);
+      expect(scan(String.raw`id:z.regex(/^plugin\.[A-Z]/),t="a plugin\nworker"`, named)).toEqual([]);
+      expect(scan(String.raw`see plugin\apps`, named).length).toBeGreaterThan(0);
+      expect(scan(String.raw`p="plugin\\apps"`, named).length).toBeGreaterThan(0);
+      expect(scan(String.raw`p='say \"D:\\work\\plugin\"'`, named).length).toBeGreaterThan(0);
+    });
     it("is found as part of a path or of the window label", () => {
       expect(scan('x="/worktrees/site/apps/desktop"', plain).length).toBeGreaterThan(0);
       expect(scan('x="site/apps/desktop"', plain).length).toBeGreaterThan(0);
@@ -228,6 +237,9 @@ describe("the demo flag", () => {
   });
   it("reads scripts only", () => {
     expect(checkFlag([script(GOOD_APP), { path: "demo/index.html", text: "Would you like to email a crash report?" }])).toEqual([]);
+  });
+  it("does not take the built-in plugin's scripts for the app's", () => {
+    expect(checkFlag([script(GOOD_APP, "demo/plugins/org.example/1.0.0/entry.js")])).toHaveLength(FLAG_TEXTS.on.length);
   });
   it("names texts that are still in the app's source, on the flag's side (so a reworded message cannot go unnoticed)", () => {
     for (const { text, source } of [...FLAG_TEXTS.on, ...FLAG_TEXTS.off]) {
@@ -450,6 +462,16 @@ describe("arguments and the build stamp", () => {
     expect(parseArguments(["--release", "--allow-dirty"])).toEqual({ release: true, allowDirty: true });
     expect(parseArguments(["--publish"])).toEqual({ error: 'unknown argument "--publish"' });
   });
+  it("takes a local zip of the plugin with --plugin-zip, which needs a file", () => {
+    expect(parseArguments(["--plugin-zip", "here.zip", "--release"])).toEqual({ release: true, allowDirty: false, pluginZip: path.resolve("here.zip") });
+    expect(parseArguments(["--plugin-zip"])).toEqual({ error: "--plugin-zip needs a file" });
+    expect(parseArguments(["--plugin-zip", "--release"])).toEqual({ error: "--plugin-zip needs a file" });
+  });
+  it("names the plugin, its version and its SHA-256 in the build record", () => {
+    const result = { fileCount: 1, totalBytes: 1, filesSha256: "f", warnings: [] };
+    const plugin = { pin: { id: "org.example", name: "Example", version: "1.0.0", sha256: "abc" } };
+    expect(buildRecord({ version: "1.2.6", label: "", commit: "c", result, plugin }).plugins).toEqual([{ id: "org.example", name: "Example", version: "1.0.0", zipSha256: "abc" }]);
+  });
   it('labels a build "preview" until it is a release build', () => {
     expect(labelFor(false)).toBe("preview");
     expect(labelFor(true)).toBe("");
@@ -596,6 +618,30 @@ describe("cloudflare/demo-headers.txt", () => {
   });
   it("matches the page's folder address with the /demo/* rule too (a splat may be empty): the one assumption about Cloudflare's matching", () => {
     expect(headersFor(parsed.rules, "/demo/").rules).toEqual(["/demo/", "/demo/*"]);
+  });
+  describe("the built-in plugin's files, /demo/plugins/", () => {
+    const folder = "/demo/plugins/org.chemdraft.nmr.predictor/0.5.0/";
+    const files = ["entry.js", "nmrWorker-G4Ai3--W.js", "ort-wasm-simd-threaded-xRxoZKkW.mjs", "ort-wasm-simd-threaded-_SXXjhZY.wasm", "13C.fp16-BhkwpXK5.onnx", "LICENSE"];
+    it("get exactly the policy the desktop app gives installed plugins, once, and keep the other security headers", () => {
+      for (const host of [undefined, previewHost, ...liveHosts]) {
+        for (const file of files) {
+          const { headers } = headersFor(parsed.rules, folder + file, { host });
+          expect(headers.get("content-security-policy")!.value, file).toBe(INSTALLED_PLUGIN_WORKER_CSP);
+          const page = headersFor(parsed.rules, "/demo/assets/x.js", { host }).headers;
+          for (const name of securityHeaders.slice(1)) expect(headers.get(name.toLowerCase())!.value, `${file} ${name}`).toBe(page.get(name.toLowerCase())!.value);
+          expect(headers.get("cache-control")!.value).toBe("public, max-age=0, must-revalidate");
+        }
+      }
+    });
+    it("depend on the rule's order and its removal: * sorts before p, and without the removal two policies would be joined", () => {
+      expect(headersFor(parsed.rules, `${folder}entry.js`).rules).toEqual(["/demo/*", "/demo/plugins/*"]);
+      const rule = parsed.rules.find(candidate => candidate.pattern === "/demo/plugins/*")!;
+      expect(rule.entries.map(entry => [entry.detach, entry.name])).toEqual([[true, "Content-Security-Policy"], [false, "Content-Security-Policy"]]);
+    });
+    it("do not change the policy of the page or of the app's own files", () => {
+      for (const pathname of paths) expect(headersFor(parsed.rules, pathname).headers.get("content-security-policy")!.value).toContain("'unsafe-eval'");
+      expect(INSTALLED_PLUGIN_WORKER_CSP).not.toContain("'unsafe-eval'");
+    });
   });
   it("applies to /demo/ only, apart from the preview's one rule (which has no path of its own)", () => {
     for (const pathname of ["/", "/index.html", "/assets/app.js", "/demo", "/demonstration/", "/other/demo/", "/blog/demo/index.html"]) {
@@ -909,6 +955,25 @@ describe("the local server for the browser check", () => {
     }
   });
 
+  it("gives the built-in plugin's files the installed-plugin policy and a type a browser can use, and never the page's policy", async () => {
+    const server = await serveFolder(realHeaders());
+    const folder = path.join(folders.at(-1)!, "demo", "plugins", "org.example", "1.0.0");
+    mkdirSync(path.join(folder, "data"), { recursive: true });
+    const types: Record<string, string> = {
+      "entry.js": "text/javascript; charset=utf-8", "loader.mjs": "text/javascript; charset=utf-8", "engine.wasm": "application/wasm",
+      "model.onnx": "application/octet-stream", "manifest.json": "application/json", LICENSE: "text/plain; charset=utf-8", "data/DATA_LICENSE.md": "text/markdown; charset=utf-8"
+    };
+    for (const [name, type] of Object.entries(types)) {
+      writeFileSync(path.join(folder, ...name.split("/")), "1");
+      const answer = await fetch(`${server.origin}/demo/plugins/org.example/1.0.0/${name}`);
+      expect(answer.status, name).toBe(200);
+      expect(answer.headers.get("content-type"), name).toBe(type);
+      expect(answer.headers.get("content-security-policy"), name).toBe(INSTALLED_PLUGIN_WORKER_CSP);
+      expect(answer.headers.get("x-content-type-options"), name).toBe("nosniff");
+    }
+    expect((await fetch(`${server.origin}/demo/assets/app-abc.js`)).headers.get("content-security-policy")).toContain("'unsafe-eval'");
+  });
+
   describe("a 404 and a 307 (measured on the real preview, 2026-12-24)", () => {
     it("carry the headers of every rule that matches, and not Cloudflare's own default Cache-Control", async () => {
       const server = await serveFolder(realHeaders());
@@ -1121,6 +1186,18 @@ describe("the scripts' own wiring", () => {
     const smoke = readFileSync(path.join(here, "smoke-web-demo.mjs"), "utf8");
     expect(smoke).toMatch(/where: "on the molecule"[^\n]*requires: "Cut"/);
     expect(smoke).not.toMatch(/where: "on the blank page"[^\n]*requires/);
+  });
+  it("gives the browser check names and words that the app and the plugin still have", () => {
+    const smoke = readFileSync(path.join(here, "smoke-web-demo.mjs"), "utf8");
+    const app = (...parts: string[]) => readFileSync(path.join(REPO_ROOT, "apps", "desktop", "src", ...parts), "utf8");
+    const ready = /INTERACTIVE_3D_READY = "([^"]+)"/.exec(smoke)![1]!;
+    expect(app("interactive3dStatus.ts")).toContain(`ready: "${ready}`);
+    expect(app("documentWindow", "canvas", "Spin3dOverlayView.tsx")).toContain("data-spin3d-overlay");
+    expect(app("appMenu.ts")).toContain('"Interactive 3D');
+    const loading = /PLUGIN_LOADING = "\.([^"]+)"/.exec(smoke)![1]!;
+    expect(app("webDemo", "demoPluginLoading.tsx")).toContain(`className="${loading}">Loading the NMR predictor…`);
+    expect(app("plugins", "LinkedFigureView.tsx")).toMatch(/`lf-peak\$\{[\s\S]*aria-label=\{`\$\{text\} ppm`\}/);
+    expect(app("plugins", "PluginPanelSurface.tsx")).toContain("data-panel-id={panel.panelId}");
   });
   it("makes the browser check ask for noindex on a workers.dev host and for its absence on any other", () => {
     const smoke = readFileSync(path.join(here, "smoke-web-demo.mjs"), "utf8");

@@ -39,3 +39,6 @@ apps/desktop/src-tauri/resources/ocsr/__pycache__/
 
 # Local structure template render checks (never committed).
 tools/template-layouts/.check/
+
+# The browser demo's plugin zip, downloaded by scripts/build-web-demo.mjs and checked against its pin on every build.
+/.web-demo-cache/
