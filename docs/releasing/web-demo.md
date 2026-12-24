@@ -116,11 +116,20 @@ check passed or not. After Ctrl+C, a stop signal, or its own stop after 15 minut
 tries to remove the profile, but the download folder (`chemdraft-smoke-downloads-...` in the temporary folder) is left for the system's own clearing of
 temporary files; the server lives in the same process and ends with it.
 
-It also works when the browser starts itself again and lets the process the check started end, as Edge does from an
-administrator window on Windows: the check then waits for the second browser's debugging port in its own profile. It
-stops only browsers that use its own temporary profile (the process it started, and every process whose command line
-has `--user-data-dir` with that profile's folder), never by program name, and never another Chrome or Edge, the user's
-own included.
+It also works when the browser starts itself again and lets the process the check started end. This was seen with
+Edge 159 on Windows, and Edge is known to do it when it is started from an administrator window. The check then waits
+for the second browser's debugging port in its own profile.
+
+It stops only what uses its own temporary profile: the process it started (through Node's own handle, not a number),
+and each process in the system's list whose command line has `--user-data-dir` with that profile's folder (by its
+number). Then it reads the list once more and stops what is still in it. It never stops a process tree (no
+`taskkill /T`, which follows parent numbers that Windows keeps after a parent ends and later reuses), never searches by
+program name, and never touches another Chrome or Edge, the user's own included. A browser's helper processes end with
+it, and the ones that carry the profile's folder are in the list.
+
+A list that cannot be read is not taken for an empty one: `close()` reads it again until its limit. If it still cannot
+be read at the end, or some of those processes are still there after the stop, the check writes one line to stderr. The
+line names the profile folder and says that a browser may still be running with it.
 
 Options:
 
@@ -257,7 +266,7 @@ version is not out, with a build labeled `preview`. For such a build, leave `--r
 4. `npx wrangler@4 deploy --config cloudflare/demo.wrangler.jsonc`
 5. `node scripts/smoke-web-demo.mjs --release --url https://chemdraft.ai/demo/`
 6. `node scripts/smoke-web-demo.mjs --release --url https://www.chemdraft.ai/demo/`
-7. The first time only (the answer in step 3 was `404`), look at what the check cannot:
+7. The first time only (the answer in step 3 was `404` and the website's title), look at what the check cannot:
    - `curl -sI https://chemdraft.ai/demo/`: one policy, `no-transform`, and the `NEL` and `Report-To` headers if they
      are there;
    - the source of the page: no `cloudflareinsights`;

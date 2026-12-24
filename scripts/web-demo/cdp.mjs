@@ -13,6 +13,11 @@
  * a quick synchronous form, runs after a failed start and when Node exits or gets Ctrl-C, so after a failed or
  * interrupted check the browser is stopped and its profile removed (a profile that cannot be removed at once is
  * left to the system's clearing of temporary files).
+ *
+ * A list of processes that cannot be read is not an empty list. While `close()` waits, it means "not known", and
+ * the list is read again until the limit. When the list still cannot be read at the end, or some of those processes
+ * are still there after the stop, one line on stderr names the profile folder and says that a browser may still be
+ * running with it. The quick form says the same. No cleanup ever throws.
  */
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -144,17 +149,36 @@ function listProcesses(profileName) {
   });
 }
 
-/** Ends these processes, and on Windows what they started. Never this process, and never a number that could name a group. */
+/**
+ * The arguments of one `taskkill` that ends exactly these processes, each by its number.
+ *
+ * Never `/T`, here or anywhere in this module: it follows the parent numbers that Windows recorded. Windows keeps those
+ * after a parent has ended and gives the number to another process later, so `/T` could end a program that has nothing
+ * to do with this check. Only the numbers in the list are stopped, and the process this module started is stopped
+ * through Node's own `child.kill`, which uses its handle and no number. A browser's helper processes end with the
+ * browser, and the ones that carry our `--user-data-dir` are in the list anyway. The list is read once more after
+ * the stop, and whatever is still in it is stopped too.
+ */
+export function taskkillArguments(pids) {
+  return [...pids.flatMap(pid => ["/PID", String(pid)]), "/F"];
+}
+
+/** Ends the processes with these numbers, from a list read a moment ago. Never this process, and never a number that could name a group. */
 function stopProcesses(pids) {
   const targets = [...new Set(pids)].filter(pid => Number.isInteger(pid) && pid > 1 && pid !== process.pid);
   if (targets.length === 0) return;
   if (process.platform === "win32") {
-    spawnSync("taskkill", [...targets.flatMap(pid => ["/PID", String(pid)]), "/T", "/F"], { stdio: "ignore", windowsHide: true });
+    spawnSync("taskkill", taskkillArguments(targets), { stdio: "ignore", windowsHide: true });
     return;
   }
   for (const pid of targets) {
     try { process.kill(pid, "SIGKILL"); } catch { /* it ended already */ }
   }
+}
+
+/** A pause that does not need the event loop, for the cleanup at exit. */
+function pauseSync(ms) {
+  try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); } catch { /* cannot block here; the next read follows at once */ }
 }
 
 const seconds = ms => `${Number((ms / 1000).toFixed(1))} s`;
@@ -164,13 +188,18 @@ const seconds = ms => `${Number((ms / 1000).toFixed(1))} s`;
  *
  * `argsBefore` goes in front of the browser's own arguments, so a test can start a stand-in as
  * `node <stand-in> <the browser's arguments>` (`browserPath: process.execPath`, `argsBefore: [standIn]`).
+ * `listingOverride`, for tests only, replaces the program that lists processes: a function `(profileName) => text`,
+ * called synchronously, that returns the listing in the form `profileProcessIds` reads and throws when the list cannot
+ * be read (anything but text counts as that too).
  * `limits` (milliseconds): `startMs` how long to wait for the debugging port (30 s); `afterExitMs` how long to keep
  * waiting once the process we started has ended (15 s); `quitMs` how long to wait for the answer to Browser.close
- * (3 s); `closeMs` how long `close()` waits for every process to end on its own before it stops what is left (8 s).
+ * (3 s); `closeMs` how long `close()` waits for every process to end on its own before it stops what is left (8 s);
+ * `settleMs` how long, after the stop, the list is read again until it shows none of ours (3 s).
  */
-export async function launchBrowser({ browserPath, width = 1440, height = 900, extraArgs = [], argsBefore = [], limits = {} } = {}) {
-  const { startMs = 30_000, afterExitMs = 15_000, quitMs = 3_000, closeMs = 8_000 } = limits;
+export async function launchBrowser({ browserPath, width = 1440, height = 900, extraArgs = [], argsBefore = [], listingOverride, limits = {} } = {}) {
+  const { startMs = 30_000, afterExitMs = 15_000, quitMs = 3_000, closeMs = 8_000, settleMs = 3_000 } = limits;
   const pollMs = 100;
+  const settlePauseMs = 200;
   const executable = findBrowser(browserPath);
   const profile = mkdtempSync(path.join(os.tmpdir(), "chemdraft-smoke-"));
   // The folder's own random name: Windows may write the rest of the path in another form.
@@ -211,23 +240,77 @@ export async function launchBrowser({ browserPath, width = 1440, height = 900, e
   // number that the system has handed to another process since is never taken for ours.
   const startedIsRunning = () => child.pid !== undefined && child.exitCode === null && child.signalCode === null;
   const startedNumbers = () => (startedIsRunning() ? [child.pid] : []);
-
-  /** The process numbers that are ours right now, or undefined as `found` when the list could not be read. */
-  const searchSync = () => {
-    try { return profileProcessIds(listProcessesSync(profileName), { profileName }); } catch { return undefined; }
+  /** The process we started, through Node's handle and not a number, so a number the system has reused is never hit. */
+  const stopStarted = () => {
+    if (!startedIsRunning()) return;
+    try { child.kill("SIGKILL"); } catch { /* it ended meanwhile */ }
   };
-  const oursSync = () => [...new Set([...startedNumbers(), ...(searchSync() ?? [])])];
+
+  const overriddenListing = () => {
+    const text = listingOverride(profileName);
+    if (typeof text !== "string") throw new Error("listingOverride must return the listing as text");
+    return text;
+  };
+  /** The process numbers of this profile in the list, or undefined when the list could not be read: that is "not known", never "none". */
+  const searchSync = () => {
+    try { return profileProcessIds(listingOverride ? overriddenListing() : listProcessesSync(profileName), { profileName }); } catch { return undefined; }
+  };
+  const search = async () => {
+    try { return profileProcessIds(listingOverride ? overriddenListing() : await listProcesses(profileName), { profileName }); } catch { return undefined; }
+  };
+  /** What is ours right now: `known` is false when the list could not be read. The process we started counts while it runs. */
   const oursNow = async () => {
-    let found;
-    try { found = profileProcessIds(await listProcesses(profileName), { profileName }); } catch { found = []; }
-    return [...new Set([...startedNumbers(), ...found])];
+    const found = await search();
+    return { known: found !== undefined, ids: [...new Set([...startedNumbers(), ...(found ?? [])])] };
+  };
+
+  const say = text => {
+    try { process.stderr.write(text); } catch { /* nowhere to write */ }
+  };
+  const warnMayStillRun = reason => say(`smoke: a browser may still be running with the profile folder ${profile} (${reason}). Stop it if it is, and remove the folder.\n`);
+
+  /**
+   * Stops what is ours and checks that it is gone, in a form that does not need the event loop (the cleanup at exit
+   * has none). The process we started goes first, through its handle. Then the list is read, the numbers in it are
+   * stopped, and the list is read again, until a read shows none of ours or `settleMs` has passed (a process that was
+   * just stopped may take a moment to leave the list). A list that cannot be read is not a list with nothing in it.
+   * When it ends with the list unreadable, or with processes still in it, one line on stderr says that a browser may
+   * still be running. Never throws.
+   */
+  const stopOursSync = () => {
+    const whyNot = list => (list === undefined ? "the list of processes could not be read" : "some of its processes were still there after the stop");
+    let reason = whyNot(undefined);
+    try {
+      const settleBy = Date.now() + settleMs;
+      for (;;) {
+        stopStarted();
+        const list = searchSync();
+        if (list !== undefined && list.length === 0) return;
+        reason = whyNot(list);
+        if (list !== undefined) {
+          // The process we started is not stopped by number: its handle did that above.
+          stopProcesses(startedIsRunning() ? list.filter(pid => pid !== child.pid) : list);
+        }
+        if (Date.now() >= settleBy) {
+          // Numbers were stopped just now, so the last word is a read after that stop.
+          if (list !== undefined) {
+            const last = searchSync();
+            if (last !== undefined && last.length === 0) return;
+            reason = whyNot(last);
+          }
+          break;
+        }
+        pauseSync(settlePauseMs);
+      }
+    } catch { /* never throws; the line below says what is not known */ }
+    warnMayStillRun(reason);
   };
 
   let cleaned = false;
   const quickCleanup = () => {
     if (cleaned) return;
     cleaned = true;
-    stopProcesses(oursSync());
+    stopOursSync();
     try { removeProfile(); } catch { /* temp folder; the OS clears it */ }
   };
   const onSignal = () => { quickCleanup(); process.exit(130); };
@@ -315,20 +398,22 @@ export async function launchBrowser({ browserPath, width = 1440, height = 900, e
     } catch { /* it may drop the connection as it quits */ }
     clearTimeout(timer);
     try { socket.close(); } catch { /* already closed */ }
-    // Wait, up to a limit, until none of ours is left. One look at the list costs about a second on Windows, so
-    // the looks follow each other with a pause and never overlap.
+    // Wait, up to a limit, until none of ours is left. One look at the list costs one to three seconds on Windows, so
+    // the looks follow each other with a pause and never overlap. A list that cannot be read is "not known", not
+    // "none left": it is read again until the limit.
     const deadline = Date.now() + closeMs;
     let left = await oursNow();
-    while (left.length > 0 && Date.now() < deadline) {
+    while ((!left.known || left.ids.length > 0) && Date.now() < deadline) {
       await sleep(Math.max(pollMs, 400));
       left = await oursNow();
     }
-    // Whatever is left is stopped. The list is read again right before: process numbers are reused.
-    if (left.length > 0) {
-      stopProcesses(oursSync());
+    // Only a list that was read, and showed none of ours, lets the stop be skipped. Otherwise the list is read again
+    // right before the stop (process numbers are reused), and the stop says so on stderr if it cannot be sure.
+    if (!left.known || left.ids.length > 0) {
+      stopOursSync();
       for (let waited = 0; startedIsRunning() && waited < 2000; waited += 100) await sleep(100);
     }
-    try { removeProfile(); } catch (error) { process.stderr.write(`smoke: could not remove ${profile}: ${error.message}\n`); }
+    try { removeProfile(); } catch (error) { say(`smoke: could not remove ${profile}: ${error.message}\n`); }
     cleaned = true;
     detach();
   };
