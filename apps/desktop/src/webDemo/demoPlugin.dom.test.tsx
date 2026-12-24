@@ -50,7 +50,8 @@ type Listener = (event: { data: unknown }) => void;
 /** Stands in for the browser's Worker. `answer` decides what a command does; the default is success. */
 class FakeWorker {
   static made: FakeWorker[] = [];
-  static starts = true;
+  /** "never" is a worker whose script hangs: it neither starts nor fails. */
+  static starts: boolean | "never" = true;
   static asked = 0;
   static answer: (message: Message, worker: FakeWorker) => void = (message, worker) => worker.settle(message, { ok: true });
   /** Every message it got, but the commands themselves. */
@@ -59,7 +60,7 @@ class FakeWorker {
   private readonly listeners = new Map<string, Listener[]>();
   constructor(readonly url: URL, readonly options: unknown) {
     FakeWorker.made.push(this);
-    queueMicrotask(() => FakeWorker.starts
+    if (FakeWorker.starts !== "never") queueMicrotask(() => FakeWorker.starts
       ? this.send("message", { kind: "ready", protocolVersion: 1, apiVersion: "^0.1.25" }) : this.send("error", undefined));
   }
   addEventListener(type: string, listener: Listener) { this.listeners.set(type, [...this.listeners.get(type) ?? [], listener]); }
@@ -406,7 +407,7 @@ describe("commands that overlap", () => {
     expect(shown()).toEqual(["Shifts of proton in b"]);
   });
 
-  it("cancels the running one and the waiting one when the panel closes, and takes the next one", async () => {
+  it("cancels the running one and the waiting one when the panel closes, and takes the next one in a new worker", async () => {
     await mount();
     selection = molecule("a");
     const carbon = await ask(CARBON);
@@ -414,10 +415,13 @@ describe("commands that overlap", () => {
     await settle(() => view.closePanel());
     expect([carbon.result, proton.result]).toEqual([CANCELED, CANCELED]);
     expect(started).toEqual(["carbon in a"]);
+    expect(FakeWorker.made.map(worker => worker.terminated)).toEqual([true]);
     expect(shown()).toBeUndefined();
-    expect(loading.at(-1)).toBe(false);
+    expect(loading).toEqual([true, false]);
     const again = await ask(PROTON);
+    expect(loading).toEqual([true, false, true]);
     await settle(finish);
+    expect(FakeWorker.made.map(worker => worker.terminated)).toEqual([true, false]);
     expect(again.result).toMatchObject({ ok: true });
     expect(shown()).toEqual(["Shifts of proton in a"]);
   });
@@ -440,9 +444,183 @@ describe("commands that overlap", () => {
     const carbon = await ask(CARBON);
     const proton = await ask(PROTON);
     await settle(() => root.render(null));
-    expect(carbon.result).toBeInstanceOf(Error);
-    expect(proton.result).toBeDefined();
+    expect([carbon.result, proton.result]).toEqual([CANCELED, CANCELED]);
+    expect(FakeWorker.made.map(worker => worker.terminated)).toEqual([true]);
+    expect(loading.at(-1)).toBe(false);
+  });
+});
+
+describe("closing the panel", () => {
+  const CANCELED = { ok: false, error: { code: "NMR_PREDICTION_CANCELLED", message: "Prediction was cancelled." } };
+  const MODEL_MISSING = { ok: true, data: { warnings: [{ code: "NMR_GNN_MODEL_UNAVAILABLE" }] } };
+  const report = (body: string): PluginPanelReport => ({ title: "NMR Prediction", sections: [{ kind: "text", body }] });
+  const shown = () => view.openPanel?.report.sections.map(section => section.kind === "text" ? section.body : "");
+  const later = () => new Promise(resolve => setTimeout(resolve, 0));
+  const settle = (what: () => void) => act(async () => { what(); await later(); });
+  /** Asks without waiting for the answer. */
+  const ask = async (id: string) => {
+    const asked: { result?: unknown } = {};
+    await settle(() => { void view.invokePluginCommand(id).then(result => { asked.result = result; }, error => { asked.result = error; }); });
+    return asked;
+  };
+
+  /** Each worker's model downloads that hang. As the plugin does, a worker never asks again for a file it waits for. */
+  let hangs: string[][], commands: Message[], closed: number[];
+  beforeEach(() => {
+    hangs = [[CARBON, PROTON]]; commands = []; closed = [];
+    FakeWorker.answer = (message, worker) => {
+      commands.push(message);
+      worker.show(message, report("Predicting"));
+      if (hangs[FakeWorker.made.indexOf(worker)]?.includes(message.commandId)) return;
+      worker.show(message, report("128.4 ppm"));
+      worker.settle(message, { ok: true });
+    };
+    // The plugin answers a close when it can, but its download still hangs.
+    FakeWorker.other = (message, worker) => {
+      if (message.kind !== "panelClosed") return;
+      closed.push(FakeWorker.made.indexOf(worker));
+      worker.settle(commands.at(-1)!, CANCELED);
+    };
+  });
+  const expectNoErrorShown = () => {
+    expect(status).not.toHaveBeenCalled();
+    expect(view.diagnostics).toEqual([]);
+    expect(console.error).not.toHaveBeenCalled();
+  };
+
+  it("ends a prediction whose model download hangs, and the next one works in a new worker", async () => {
+    await mount();
+    const stalled = await ask(CARBON);
+    expect(shown()).toEqual(["Predicting"]);
+    expect(loading).toEqual([true]);
+    await settle(() => view.closePanel());
+    expect(stalled.result).toEqual(CANCELED);
+    expect(loading).toEqual([true, false]);
+    expect(FakeWorker.made.map(worker => worker.terminated)).toEqual([true]);
+    expect((await run(CARBON)).result).toEqual({ ok: true });
+    expect(shown()).toEqual(["128.4 ppm"]);
+    expect(loading).toEqual([true, false, true, false]);
+    expect(FakeWorker.made.map(worker => worker.terminated)).toEqual([true, false]);
+    expectNoErrorShown();
+  });
+
+  it("does the same for a second command's model, after the first command has worked", async () => {
+    hangs = [[PROTON]];
+    await mount();
+    await run(CARBON);
+    const stalled = await ask(PROTON);
+    await settle(() => view.closePanel());
+    expect(stalled.result).toEqual(CANCELED);
+    expect((await run(PROTON)).result).toEqual({ ok: true });
+    // The first command's model has to load again too.
+    expect((await run(CARBON)).result).toEqual({ ok: true });
+    expect(loading).toEqual([true, false, true, false, true, false, true, false]);
+    expect(FakeWorker.made).toHaveLength(2);
+    expectNoErrorShown();
+  });
+
+  it("lets no late report, analysis or result of the ended worker reach the app", async () => {
+    await mount();
+    const stalled = await ask(CARBON);
+    const write = (analysisType: string) => {
+      const [worker] = FakeWorker.made, [message] = commands;
+      worker!.ask(message!, "analysis", "write", [{
+        analysisType, schemaVersion: "1", source: { documentId: "d", pageId: "p", objectId: "a", sourceFingerprint: "a" }, status: "complete", payload: {}, provenance: { engineId: "e", method: "m" }
+      }]);
+    };
+    const written = () => view.runtime.host.listAnalysis().map(record => record.analysisType);
+    await settle(() => write("in time"));
+    expect(written()).toEqual(["in time"]);
+    await settle(() => view.closePanel());
+    const late = () => {
+      const [worker] = FakeWorker.made, [message] = commands;
+      worker!.show(message!, report("Too late"));
+      write("too late");
+      worker!.settle(message!, { ok: true });
+    };
+    await settle(late);
+    expect(shown()).toBeUndefined();
+    expect(written()).toEqual(["in time"]);
+    expect(stalled.result).toEqual(CANCELED);
+    // Nor does it get in between the reports of the next one.
+    hangs[1] = [CARBON];
+    await ask(CARBON);
+    await settle(late);
+    expect(shown()).toEqual(["Predicting"]);
+    expect(written()).toEqual(["in time"]);
+    expectNoErrorShown();
+  });
+
+  it("leaves the worker alone when nothing runs, and tells the plugin", async () => {
+    hangs = [];
+    await mount();
+    await run(CARBON);
+    await settle(() => view.closePanel());
+    expect(closed).toEqual([0]);
+    expect((await run(CARBON)).result).toEqual({ ok: true });
+    expect(FakeWorker.made.map(worker => worker.terminated)).toEqual([false]);
+    expect(loading).toEqual([true, false]);
+  });
+
+  it("takes two closes in a row as one", async () => {
+    await mount();
+    const stalled = await ask(CARBON);
+    await settle(() => {
+      view.closePanel();
+      view.closePanel();
+      view.runtime.host.notifyPanelClosed(ID, PANEL);
+    });
+    await settle(() => view.runtime.host.notifyPanelClosed(ID, PANEL));
+    expect(stalled.result).toEqual(CANCELED);
+    expect((await run(CARBON)).result).toEqual({ ok: true });
+    expect(FakeWorker.made.map(worker => worker.terminated)).toEqual([true, false]);
+    expect(loading).toEqual([true, false, true, false]);
+    expectNoErrorShown();
+  });
+
+  it("ends the wait for the first file, and for a worker that does not start", async () => {
+    // A result without its model ends the worker and leaves the panel open, so the next command loads all over again.
+    const leaveOnlyThePanel = async () => {
+      FakeWorker.answer = (message, worker) => { worker.show(message, report("128.4 ppm")); worker.settle(message, MODEL_MISSING); };
+      expect((await run(CARBON)).result).toEqual(MODEL_MISSING);
+      expect(shown()).toEqual(["128.4 ppm"]);
+    };
+    await mount();
+    await leaveOnlyThePanel();
+    get.mockImplementationOnce(() => new Promise(() => undefined));
+    const noFile = await ask(CARBON);
+    expect([noFile.result, loading.at(-1)]).toEqual([undefined, true]);
+    await settle(() => view.closePanel());
+    expect([noFile.result, loading.at(-1)]).toEqual([CANCELED, false]);
+    expect(get.mock.lastCall![1]!.signal!.aborted).toBe(true);
     expect(FakeWorker.made).toHaveLength(1);
+
+    await leaveOnlyThePanel();
+    FakeWorker.starts = "never";
+    const noStart = await ask(CARBON);
+    expect([noStart.result, loading.at(-1)]).toEqual([undefined, true]);
+    await settle(() => view.closePanel());
+    expect([noStart.result, loading.at(-1)]).toEqual([CANCELED, false]);
+    FakeWorker.starts = true;
+    await leaveOnlyThePanel();
+    expect(FakeWorker.made.map(worker => worker.terminated)).toEqual([true, true, true, true]);
+    expectNoErrorShown();
+  });
+
+  it("is not needed when the window goes: a hanging download or first file ends with it", async () => {
+    await mount();
+    const download = await ask(CARBON);
+    await settle(() => root.render(null));
+    expect(download.result).toEqual(CANCELED);
+    expect(FakeWorker.made.map(worker => worker.terminated)).toEqual([true]);
+    get.mockImplementationOnce(() => new Promise(() => undefined));
+    await mount();
+    const file = await ask(CARBON);
+    await settle(() => root.render(null));
+    expect(file.result).toEqual(CANCELED);
+    expect(FakeWorker.made).toHaveLength(1);
+    expect(loading.at(-1)).toBe(false);
+    expectNoErrorShown();
   });
 });
 

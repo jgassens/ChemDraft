@@ -130,14 +130,18 @@ inside the window, which can be moved, scrolled, enlarged and closed; its Copy a
 in a browser.
 
 The four commands share that panel, so they run one after another, each on what was selected when it was asked for.
-Closing the panel cancels the running one and all that wait.
+Closing the panel cancels the running one and all that wait, and ends the plugin's worker when one runs. So closing the
+panel stops a prediction that hangs, such as one whose model download stalled: the next prediction starts a new worker
+and loads its files again, without a reload of the page. When nothing runs, the worker stays for the next prediction.
 
 **When a file does not arrive.** The rest of the app works, and the next prediction tries again:
 
 - The plugin's first file (it gets 60 seconds) or its worker: the status line says that the predictor could not load.
-- A model file: the plugin shows values from its lookup table instead. The report labels them "HOSE lookup" and says that
-  the model is unavailable. The demo then ends the plugin's worker, because that worker would never ask for the file
-  again; the next prediction starts a new one.
+- A model file: the plugin falls back, and the report says that the model is unavailable. What an atom then gets depends
+  on the atom and the nucleus: a value from the lookup table, an estimate, or no shift at all. The report labels each
+  value with its method. The demo then ends the plugin's worker, because that worker would never ask for the file again;
+  the next prediction starts a new one.
+- A file that neither arrives nor fails: close the panel and predict again.
 
 **Its policy.** A worker takes its rules from its own script's response, so `cloudflare/demo-headers.txt` gives
 `/demo/plugins/*` the policy that the desktop app gives installed plugins (`INSTALLED_PLUGIN_WORKER_CSP`), not the page's
@@ -218,8 +222,10 @@ It checks:
   that it is loading (the line is in the window, not hidden and not covered), then opens a panel in which all nine of
   aspirin's carbons are GNN predictions, where aspirin's are, with no notice that the model was unavailable or failed; the
   panel is inside the window and off the demo bar, scrolls, moves, copies a PNG, downloads SVG, PNG, PDF and JCAMP-DX, and
-  closes; "Predict ¹H NMR Shifts" passes the same check with its own model file (five GNN predictions; the acid's proton is
-  a labeled typical value); each plugin file they loaded has a usable content type and exactly one policy, the
+  closes; a ¹H prediction whose panel is closed while it still loads leaves no panel and no loading line two seconds later,
+  and the ¹³C prediction after it is made by the model again; "Predict ¹H NMR Shifts" passes the same check with its own
+  model file (at least five GNN predictions; only the model's predictions are counted, so the value of the acid's proton
+  is not checked); each plugin file they loaded has a usable content type and exactly one policy, the
   installed plugins', in the 200 and in the 304, and a missing plugin file has it in its 404; About shows each license file.
 - **Panels:** at 1440×780 the Inspector's content ends inside its frame and the frame inside the window; at 1024×700
   the open Inspector and its close button are inside the window, after the resize and when it is opened there; its

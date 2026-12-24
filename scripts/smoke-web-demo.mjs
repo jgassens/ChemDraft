@@ -430,6 +430,24 @@ async function predictionProblem(page, { item, nucleus, least, ranges, picture }
   return true;
 }
 
+/**
+ * Closes the NMR panel with its own button in the first frame that has the panel, which is when the plugin says that it
+ * is predicting. A click from outside the page could come too late. `problem` says why when that frame was not in time.
+ */
+const closeNmrPanelWhileLoading = `(() => {
+  const state = window.smokeClose = { done: false, problem: '' };
+  const look = () => {
+    const panel = document.querySelector('${NMR_PANEL}');
+    if (!panel) return requestAnimationFrame(look);
+    const close = panel.querySelector('button[aria-label="Close panel"]');
+    if (!document.querySelector('${PLUGIN_LOADING}') || panel.querySelector('.lf-peak')) state.problem = 'the prediction was over before its panel could be closed';
+    else if (!close) state.problem = 'the panel has no "Close panel" button';
+    else close.click();
+    state.done = true;
+  };
+  requestAnimationFrame(look);
+})()`;
+
 /** The result panel: its place, and the demo bar's items it covers. */
 const measureNmrPanel = `(() => {
   const panel = document.querySelector('${NMR_PANEL}');
@@ -845,9 +863,9 @@ async function main() {
       return asked.length ? `${asked.length} files were, such as ${asked[0]}` : true;
     });
     // Aspirin has nine different carbons: a methyl group near 20 ppm, six in the ring and two carbonyls near 170 ppm.
-    await check('"Predict ¹³C NMR Shifts" shows that it is loading, and opens a panel with shifts the model predicted', () => predictionProblem(page, {
-      item: "Predict ¹³C NMR Shifts", nucleus: "¹³C", least: 9, ranges: [[5, 45], [105, 145], [150, 190]], picture: () => shot("nmr")
-    }));
+    const carbon = { item: "Predict ¹³C NMR Shifts", nucleus: "¹³C", least: 9, ranges: [[5, 45], [105, 145], [150, 190]] };
+    await check('"Predict ¹³C NMR Shifts" shows that it is loading, and opens a panel with shifts the model predicted', () =>
+      predictionProblem(page, { ...carbon, picture: () => shot("nmr") }));
     await check("the NMR panel is inside the window, off the demo bar, and scrolls and moves", async () => {
       const start = await page.evaluate(measureNmrPanel);
       if (start.error) return start.error;
@@ -893,6 +911,23 @@ async function main() {
       return true;
     });
     await check("the NMR panel closes", async () => {
+      await clickInNmrPanel("Close panel");
+      await page.waitFor(`!document.querySelector('${NMR_PANEL}')`, { timeout: 5000, what: "the panel to close" });
+      return true;
+    });
+    // ¹H has not run yet, so its model still has to load and there is time to close the panel. That ends the plugin's
+    // worker, so ¹³C, which had worked, has to load again, and so has ¹H itself in the check after this one.
+    await check("a prediction whose panel is closed while it loads stays closed, and the next one is made by the model", async () => {
+      await page.evaluate(closeNmrPanelWhileLoading);
+      await chooseMenu(page, "Analyze", "Predict ¹H NMR Shifts");
+      await page.waitFor("window.smokeClose.done", { timeout: 60_000, what: "the NMR panel to open" });
+      const { problem: tooLate } = await page.evaluate("window.smokeClose");
+      if (tooLate) return tooLate;
+      await page.sleep(2000);
+      if (await page.evaluate(`!!document.querySelector('${NMR_PANEL}')`)) return "the panel is on the page two seconds after it was closed";
+      if (await page.evaluate(`!!document.querySelector('${PLUGIN_LOADING}')`)) return "the loading line is still there two seconds after the panel was closed";
+      const problem = await predictionProblem(page, { ...carbon, picture: () => shot("nmr-after-close") });
+      if (problem !== true) return `after the close: ${problem}`;
       await clickInNmrPanel("Close panel");
       await page.waitFor(`!document.querySelector('${NMR_PANEL}')`, { timeout: 5000, what: "the panel to close" });
       return true;

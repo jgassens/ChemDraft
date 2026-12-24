@@ -36,7 +36,7 @@ const MODEL_UNAVAILABLE = "NMR_GNN_MODEL_UNAVAILABLE";
 const COULD_NOT_LOAD = "The NMR predictor could not load. Check your connection, then try again.";
 const STOPPED = "The NMR predictor stopped working. Try again.";
 const IF_STILL_LOADING = "If the NMR predictor was still loading, check your connection, then try again.";
-/** The plugin's own answer to a prediction that is canceled while it runs, for one that is canceled before that. */
+/** The plugin's own answer to a prediction that is canceled, given here because the plugin's worker has ended or never got it. */
 const CANCELED = { ok: false, error: { code: "NMR_PREDICTION_CANCELLED", message: "Prediction was cancelled." } } as const;
 
 /** The longest wait for the plugin's first file, from the request to the last byte. */
@@ -51,25 +51,28 @@ const lacksItsModel = (result: unknown): boolean => {
   return Array.isArray(warnings) && warnings.some(warning => (warning as { code?: unknown } | undefined)?.code === MODEL_UNAVAILABLE);
 };
 
-/** Fetches a file to its last byte, or fails after WEB_DEMO_PLUGIN_ENTRY_TIMEOUT_MS. */
-async function fetchWhole(file: URL): Promise<void> {
+/** Fetches a file to its last byte, or fails when it is canceled or after WEB_DEMO_PLUGIN_ENTRY_TIMEOUT_MS. */
+async function fetchWhole(file: URL, canceled: AbortSignal): Promise<void> {
   const stop = new AbortController();
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const tooLate = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(() => {
+  let giveUp!: () => void;
+  const gaveUp = new Promise<never>((_resolve, reject) => {
+    giveUp = () => {
       reject(new Error(`${file.pathname} did not arrive in ${WEB_DEMO_PLUGIN_ENTRY_TIMEOUT_MS / 1000} seconds`));
       stop.abort();
-    }, WEB_DEMO_PLUGIN_ENTRY_TIMEOUT_MS);
+    };
   });
+  const timer = setTimeout(giveUp, WEB_DEMO_PLUGIN_ENTRY_TIMEOUT_MS);
+  canceled.addEventListener("abort", giveUp);
   const arrives = async () => {
     const response = await fetch(file, { signal: stop.signal });
     if (!response.ok) throw new Error(`${file.pathname} answered ${response.status}`);
     await response.arrayBuffer();
   };
   try {
-    await Promise.race([arrives(), tooLate]);
+    await Promise.race([arrives(), gaveUp]);
   } finally {
     clearTimeout(timer);
+    canceled.removeEventListener("abort", giveUp);
   }
 }
 
@@ -80,7 +83,8 @@ async function fetchWhole(file: URL): Promise<void> {
  * runs, whatever the outcome: each command may bring its own model file.
  *
  * The commands share one panel, and the plugin cancels a running one when the next begins, even one it then refuses.
- * So they run one after another. Closing the panel cancels the running one and all that wait.
+ * So they run one after another. Closing the panel cancels the running one and all that wait, and ends the worker of the
+ * running one: the worker would keep waiting for a download that hangs, and so would every later try in it.
  */
 function wrapCommands(descriptor: Descriptor): () => void {
   const { options, entryUrl } = descriptor;
@@ -89,6 +93,7 @@ function wrapCommands(descriptor: Descriptor): () => void {
     commandHandlers: options.commandHandlers, onPanelClosed: options.onPanelClosed
   };
   const worked = new Set<string>();
+  let running = false;
   let loading = 0;
   const tell = (change: 1 | -1) => {
     loading += change;
@@ -98,9 +103,9 @@ function wrapCommands(descriptor: Descriptor): () => void {
   // The entry file is fetched before the worker that runs it is made. The browser keeps it but asks about it again, so
   // the worker needs one short round trip, not the whole download, within the 10 seconds the app gives it to answer.
   let entryFetched: Promise<void> | undefined;
-  const fetchEntry = () => entryFetched ??= fetchWhole(entryUrl).catch((error: unknown) => {
+  const fetchEntry = (canceled: AbortSignal) => entryFetched ??= fetchWhole(entryUrl, canceled).catch((error: unknown) => {
     entryFetched = undefined;
-    console.error("The NMR predictor's first file did not load.", error);
+    if (!canceled.aborted) console.error("The NMR predictor's first file did not load.", error);
     throw new Error(COULD_NOT_LOAD);
   });
 
@@ -109,6 +114,7 @@ function wrapCommands(descriptor: Descriptor): () => void {
     worked.clear();
     entryFetched = undefined;
   };
+  /** Whatever runs in the worker fails at once, and nothing the worker still sends reaches the app. */
   const endWorker = () => {
     workerLost();
     descriptor.deactivate?.();
@@ -119,11 +125,13 @@ function wrapCommands(descriptor: Descriptor): () => void {
   const run = async (id: string, context: PluginCommandContext, canceled: AbortSignal): Promise<unknown> => {
     if (canceled.aborted) return CANCELED;
     const first = !worked.has(id);
+    running = true;
     if (first) tell(1);
     try {
-      await fetchEntry();
+      await fetchEntry(canceled);
       if (canceled.aborted) return CANCELED;
       const result = await plugin.commandHandlers?.[id]?.(context);
+      if (canceled.aborted) return CANCELED;
       const failure = failureOf(result);
       if (failure?.code === PREDICTION_FAILED) {
         // The plugin starts a second worker of its own. When that file does not arrive, the plugin can say only that it
@@ -137,11 +145,13 @@ function wrapCommands(descriptor: Descriptor): () => void {
       } else if (!failure) worked.add(id);
       return result;
     } catch (error) {
+      if (canceled.aborted) return CANCELED;
       if ((error as { code?: unknown } | undefined)?.code !== WORKER_CRASHED) throw error;
       workerLost();
       console.error("The NMR predictor's worker failed.", error);
       throw new Error(first ? COULD_NOT_LOAD : STOPPED);
     } finally {
+      running = false;
       if (first) tell(-1);
     }
   };
@@ -169,7 +179,8 @@ function wrapCommands(descriptor: Descriptor): () => void {
   options.commandHandlers = Object.fromEntries(Object.keys(options.commandHandlers ?? {}).map(id => [id, inTurn(id)]));
   options.onPanelClosed = panelId => {
     cancelAll();
-    plugin.onPanelClosed?.(panelId);
+    if (running) endWorker();
+    else plugin.onPanelClosed?.(panelId);
   };
   return cancelAll;
 }
