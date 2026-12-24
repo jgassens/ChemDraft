@@ -230,6 +230,12 @@ describe("a hydrogen bond beside labels", () => {
             .filter(plan => plan.atom.id === "o" || plan.atom.id === "n").map(plan => [plan.atom.id, plan.labelAnchor ?? null]));
           expect(anchors(withHydrogen), name).toEqual(anchors(without));
           const fragments = render([withHydrogen]);
+          // The line shows at every length, 1.0 and 1.5 bond lengths alike: wherever the same bond drawn as a dative one shows any (its
+          // labels may differ, as a dative bond counts as a bond), the hydrogen bond shows some, and a sliver is the most the labels may take
+          // of it where both ends have an H (the layout is then the plain bond's, as on main).
+          const dativeLines = lines(render([withDative]), "on");
+          if (visibleLength(dativeLines) > 0) expect(visibleLength(lines(fragments, "on")), name).toBeGreaterThan(0);
+          if (stretch === 1.5) expect(visibleLength(lines(fragments, "on")), name).toBeGreaterThan(1);
           // Where the two labels leave the bond room to show at all, no glyph lies on the middle of what is drawn
           // (a glyph box is looser than the outline the line is trimmed to, so only its middle is looked at).
           // Each run's own box: hydrogens on their own line leave the corner of the whole label's box empty.

@@ -4918,8 +4918,10 @@ export function lonePairDragDirection(
  * Where clearing the label of an atom that draws hydrogens takes a bisector's pair farther from its atom than a mark stays
  * associated with it (`electronMarkPlacementReachPx`; an N-H's H on that side does), the pair first tries the directions turned from the
  * bisector in equal steps (`lonePairTurnStepRadians`) to either side, inside the same gap, at the usual radius where it
- * clears the bonds, labels and marks: the nearest such direction is taken. Only where there is none does it stand as
- * far out as it must.
+ * clears the bonds, labels, other molecules and marks: the nearest such direction is taken. Where the gap has none, the
+ * next gap is tried the same way (its own bisector and the directions turned from it, a spot taken only where it is clear),
+ * then every direction, nearest the first bisector first. Only where there is none does it stand as far out as it must,
+ * in the first gap whose bisector can hold it.
  * An explicit direction is in page-coordinate radians and is refused rather than redirected if it cannot fit.
  */
 export function lonePairPlacementPlanForAtom(
@@ -4967,8 +4969,10 @@ export function lonePairPlacementPlanForAtom(
   const labelPlanOf = () => labelPlan === undefined
     ? labelPlan = planMoleculeAtomLabels(molecule).find(plan => plan.atom.id === atom.id) ?? null : labelPlan;
   const labelDrawsHydrogens = () => /H(?![a-z])/u.test(labelPlanOf()?.label ?? "");
+  // The other molecules on the page: their ink is an obstacle to a spot, as it is to the other mark tools.
+  const otherMolecules = objects.filter((object): object is MoleculeObject => object.type === "molecule" && object.id !== molecule.id);
   /** The spot at the usual radius in page direction `angle`, where its frame clears the label and the page and its ink clears
-   * the molecule's bonds, labels and atoms and every other mark; undefined where it does not. */
+   * the molecule's bonds, labels and atoms, the other molecules and every other mark; undefined where it does not. */
   const clearSpotAt = (angle: number): LonePairPlacementPlan | undefined => {
     const rotation = normalizeAngle(angle + Math.PI / 2) * 180 / Math.PI;
     const mark = { width: nativeChargeMarkSizePx, height: nativeChargeMarkSizePx, rotation };
@@ -4982,14 +4986,24 @@ export function lonePairPlacementPlanForAtom(
     const bounded = clampElectronMarkCenterToPage(center, pageWidth, pageHeight, electronMarkFrameHalfExtents(mark));
     if (bounded.x !== center.x || bounded.y !== center.y) return undefined;
     if (electronMarkInkMeetsMolecule(moleculeInkObstacles(molecule), center, ink, { rings: false })) return undefined;
+    for (const other of otherMolecules) {
+      const obstacles = moleculeInkObstacles(other);
+      if (obstacles.mayReach(center, ink + electronMarkInkClearancePx) && electronMarkInkMeetsMolecule(obstacles, center, ink)) return undefined;
+    }
     for (const object of objects) {
       if (object.type === "electron-mark" &&
         distance(center, electronMarkCenter(object)) < ink + electronMarkInkRadius(object) + electronMarkInkClearancePx) return undefined;
     }
     return { center, rotation };
   };
+  /** Where the pair stood before the gaps after the first were searched: the first gap's spot whose bisector can hold it, however far out. */
+  let farOut: LonePairPlacementPlan | undefined;
+  /** Whether a gap's spot lay beyond reach: from then on a spot is taken only where it is clear (`clearSpotAt`). */
+  let searching = false;
+  let first: number | undefined;
   for (const { angle, half } of directions) {
     const direction = normalizeAngle(angle);
+    first ??= direction;
     const rotation = normalizeAngle(direction + Math.PI / 2) * 180 / Math.PI;
     const mark = { width: nativeChargeMarkSizePx, height: nativeChargeMarkSizePx, rotation };
     // Gap angles and the tangent are in page space. Clear the label in its own frame.
@@ -5000,23 +5014,46 @@ export function lonePairPlacementPlanForAtom(
       x: atom.x + Math.cos(localDirection) * radius,
       y: atom.y + Math.sin(localDirection) * radius
     });
+    const center = transformPointForObject(molecule, localCenter);
+    // Clamping would shift the center off the chosen ray.
+    const bounded = clampElectronMarkCenterToPage(center, pageWidth, pageHeight, electronMarkFrameHalfExtents(mark));
+    const standing = !insideLabel(localCenter) && bounded.x === center.x && bounded.y === center.y;
     // Farther out than the mark stays associated with its atom: turn from the bisector to a spot at the usual radius. Only for a
     // label that draws hydrogens: it is the H beside the element that pushes the pair out (a bare element's pair stands where it did).
     if (half > 0 && distance(atom, localCenter) > placementReach + 1e-6 && labelDrawsHydrogens()) {
+      searching = true;
       for (let step = 1; step * lonePairTurnStepRadians < half; step++) {
         for (const side of [1, -1]) {
           const spot = clearSpotAt(direction + side * step * lonePairTurnStepRadians);
           if (spot) return spot;
         }
       }
+      // None in this gap: look in the next, and keep where the pair would stand here for the end.
+      if (standing) farOut ??= { center, rotation };
+      continue;
     }
-    if (insideLabel(localCenter)) continue;
-    const center = transformPointForObject(molecule, localCenter);
-    const bounded = clampElectronMarkCenterToPage(center, pageWidth, pageHeight, electronMarkFrameHalfExtents(mark));
-    // Clamping would shift the center off the chosen ray.
-    if (bounded.x === center.x && bounded.y === center.y) return { center, rotation };
+    if (!standing) continue;
+    if (!searching) return { center, rotation };
+    // After a gap that had no spot within reach, this one is taken where its bisector, or a direction turned from it, is clear.
+    const spot = clearSpotAt(direction);
+    if (spot) return spot;
+    for (let step = 1; step * lonePairTurnStepRadians < half; step++) {
+      for (const side of [1, -1]) {
+        const turned = clearSpotAt(direction + side * step * lonePairTurnStepRadians);
+        if (turned) return turned;
+      }
+    }
   }
-  return undefined;
+  // No gap had one: every direction, the nearest to the first bisector first.
+  if (searching && first !== undefined) {
+    for (let step = 1; step * lonePairTurnStepRadians <= Math.PI; step++) {
+      for (const side of [1, -1]) {
+        const spot = clearSpotAt(first + side * step * lonePairTurnStepRadians);
+        if (spot) return spot;
+      }
+    }
+  }
+  return farOut;
 }
 
 /**
@@ -13761,11 +13798,18 @@ export function atomDisplayLabelPlacement(
   // A hydrogen bond is drawn there too, so the hydrogens are written clear of it as of any drawn bond.
   const chemicalNeighbors = heavyAtomNeighbors(atom.id, resolution);
   const sideNeighbors = implicitHydrogens === "" ? [] : drawnLabelNeighbors(atom.id, chemicalNeighbors, bonds, resolution);
+  const partners = sideNeighbors.length > chemicalNeighbors.length ? sideNeighbors.filter((neighbor) => !chemicalNeighbors.includes(neighbor)) : [];
+  // A water or an ammonium, with no bonded heavy atom, gives its hydrogens to an acceptor as an N-H does: the H turns to it
+  // (`hydrogenBondSideAnchor`), not away from it as from a bond. Where it has none to give to, it keeps the layout it had.
+  const donatesToAcceptor = chemicalNeighbors.length === 0 && partners.length > 0 && hydrogenCountElement(atom) !== "H"
+    && drawingStyle.atomLabelAlignment === "automatic" && drawingStyle.atomLabelPlacement === "automatic"
+    && partners.some((partner) => !hydrogenBondEndGives(partner, drawingStyle, atoms, resolution));
   const hydrogenBeforeElement =
     atom.isotope === undefined &&
     implicitHydrogens !== "" &&
     hydrogenCountElement(atom) !== "H" &&
     sideNeighbors.length === 1 &&
+    !donatesToAcceptor &&
     drawnLabelBondSide(atom, sideNeighbors) === "right";
   // A label drawn at a file's text position (`labelOffset`, CDXML import: where the file draws the atom's own
   // symbol) puts that symbol on its origin, so "NH" or "OH" draws its N or O where the file does rather than
@@ -13775,12 +13819,11 @@ export function atomDisplayLabelPlacement(
   // Among two or more bonds, the hydrogens go where no bond ends at them. A hydrogen bond from an atom that has an
   // ordinary bond too is read by its own rule (`hydrogenBondSideAnchor`): the H points to the atom it is bonded to.
   const foreignAtoms = foreignInk ? atoms : undefined;
-  const anchor = sideNeighbors.length > 1
-    ? sideNeighbors.length > chemicalNeighbors.length && chemicalNeighbors.length > 0
-      ? hydrogenBondSideAnchor(atom, symbol, implicitHydrogens, chemicalNeighbors, sideNeighbors.filter((neighbor) => !chemicalNeighbors.includes(neighbor)),
-        originAnchor, drawingStyle, atoms, resolution, foreignAtoms)
-      : hydrogenSideAnchor(atom, symbol, implicitHydrogens, sideNeighbors, originAnchor, drawingStyle, resolution, foreignAtoms)
-    : originAnchor;
+  const anchor = partners.length > 0 && (chemicalNeighbors.length > 0 || donatesToAcceptor)
+    ? hydrogenBondSideAnchor(atom, symbol, implicitHydrogens, chemicalNeighbors, partners, originAnchor, drawingStyle, atoms, resolution, foreignAtoms)
+    : sideNeighbors.length > 1
+      ? hydrogenSideAnchor(atom, symbol, implicitHydrogens, sideNeighbors, originAnchor, drawingStyle, resolution, foreignAtoms)
+      : originAnchor;
   return {
     label: hydrogenBeforeElement
       ? `${implicitHydrogens}${symbol}${chargeLabelSuffix(labelCharge)}`
@@ -14087,7 +14130,10 @@ function hydrogenSideAnchor(
   resolution: NativeBondOrderResolution,
   /** The molecule's atoms, where the hydrogens must also keep off what the rest of the molecule draws near them
    * (`hydrogenSideForeign`); left out, only the atom's own bonds are read. */
-  foreignAtoms?: readonly MoleculeAtom[]
+  foreignAtoms?: readonly MoleculeAtom[],
+  /** A place the caller rules out for a reason of its own (a hydrogen bond's line left too short), by its index in
+   * `[unmoved, after, before, below, above]`; unset, none is. */
+  keep?: (index: number) => boolean
 ): AtomLabelAnchor | undefined {
   if (drawingStyle.atomLabelAlignment !== "automatic" || drawingStyle.atomLabelPlacement !== "automatic"
     || hydrogenCountElement(atom) === "H") return unmoved;
@@ -14099,7 +14145,7 @@ function hydrogenSideAnchor(
   const margins: number[] = [];
   const marginAt = (index: number) => margins[index] ??= hydrogenSidePlaceExists(places, index)
     ? measure.marginOf(places[index], bonds) : Number.NEGATIVE_INFINITY;
-  if (marginAt(0) >= HYDROGEN_SIDE_MARGIN_EM) return unmoved;
+  if (marginAt(0) >= HYDROGEN_SIDE_MARGIN_EM && (keep?.(0) ?? true)) return unmoved;
   // Of two places, the one that passes where the other does not, else the second where it is farther from the bonds by
   // more than half the margin (both pass), else the first. Undefined where neither passes.
   const farther = (first: number, second: number, margin: (index: number) => number) => {
@@ -14129,38 +14175,31 @@ function hydrogenSideAnchor(
     else take(3);
     return best;
   };
-  const letters = hydrogenSideLetters(atom, places, measure, drawingStyle, resolution, foreignAtoms);
-  // A place passes the bonds, or is level with the best of those that do not (`farther`'s half margin), or is worse.
-  let level: number | undefined;
-  const rank = (index: number) => {
-    if (marginAt(index) >= HYDROGEN_SIDE_MARGIN_EM) return 0;
-    level ??= Math.max(...[0, 1, 2, 3, 4].map(marginAt)) - HYDROGEN_SIDE_MARGIN_EM / 2;
-    return marginAt(index) >= level ? 1 : 2;
-  };
-  return places[pickHydrogenPlace(places, choose, rank, letters)];
+  const foreignOut = hydrogenSideForeignOut(hydrogenSideMeets(atom, places, measure, drawingStyle, resolution, foreignAtoms));
+  return places[Math.max(0, pickHydrogenPlace(choose, (index) => !foreignOut(index) && (keep?.(index) ?? true)))];
 }
 
 /**
- * Where an element label draws its implicit hydrogens when its atom has hydrogen bonds as well as ordinary bonds,
- * `ordinary` its bonded heavy atoms (at least one) and `partners` the atoms it is drawn hydrogen-bonded to (owner decision
- * 2026-12-23: the H points to the atom it is bonded to, so N-H...O=C, C=O...H-N and O-H...O all draw the H on the dashed
- * line, which ends at it). A partner is an acceptor when it has no H of its own to give (`hydrogenBondEndGives`); a
- * partner that has one is left out of the choice, as is every hydrogen bond of a dative or dashed single order, which is
- * not a hydrogen bond here.
+ * Where an element label draws its implicit hydrogens when its atom has hydrogen bonds, `ordinary` its bonded heavy atoms
+ * (none for a water or an ammonium) and `partners` the atoms it is drawn hydrogen-bonded to (owner decision 2026-12-23: the
+ * H points to the atom it is bonded to, so N-H...O=C, C=O...H-N and O-H...O all draw the H on the dashed line, which ends
+ * at it). A partner is an acceptor when it has no H of its own to give (`hydrogenBondEndGives`); a partner that has one is
+ * left out of the choice, as is every hydrogen bond of a dative or dashed single order, which is not a hydrogen bond here.
  *
  * - No acceptor: two or more ordinary bonds follow `hydrogenSideAnchor` for those bonds alone; one ordinary bond is
  *   laid out as it was before hydrogen bonds counted at all, the label as it is drawn otherwise.
- * - One acceptor: of the five places `hydrogenSideAnchor` takes, those where every ordinary bond ends at the element
- *   (`HYDROGEN_SIDE_MARGIN_EM`), and of them the one where the hydrogen bond's line ends most clearly at the H. The
- *   label as it is drawn otherwise stays where its ordinary bonds end at the element and the line at the H by that same
- *   margin. Where no place passes the ordinary bonds, the ordinary bonds come first: what `hydrogenSideAnchor` gives them.
- * - Several acceptors: the first of the tiers of `hydrogenSideAnchor` that has a place where no line, ordinary or
- *   hydrogen bond, ends nearer to the wrong letter (the H for an ordinary bond, the element for a hydrogen bond); none:
- *   what the ordinary bonds alone give for two or more of them, and the label as it is drawn otherwise for one.
+ * - One or more acceptors: of the five places `hydrogenSideAnchor` takes, those where every ordinary bond ends at the
+ *   element (`HYDROGEN_SIDE_MARGIN_EM`: an ordinary bond never ends at an H while such a place exists), and of them the one
+ *   where the most hydrogen bonds' lines end at the H by that margin, then the one where the least clear of them ends most
+ *   clearly. The label as it is drawn otherwise stays where its ordinary bonds end at the element and every line at the H
+ *   by that same margin. Where no place passes the ordinary bonds, the ordinary bonds come first: what `hydrogenSideAnchor`
+ *   gives them.
  *
- * The places and the ink are `hydrogenSideAnchor`'s, and so is the reading of lines on other bonds and labels near the
- * hydrogens, which only breaks ties between places that read alike. Display only. Atoms with no ordinary bond keep
- * the rule they had.
+ * Two things rule a place out first, as they do in `hydrogenSideAnchor` (a label is moved only where that makes the picture
+ * no worse than the label as it is drawn otherwise): its hydrogens' ink meeting more lines of other bonds or letters of
+ * other atoms than that label's (`hydrogenSideForeignOut`), and its leaving a hydrogen bond's line less than two dashes and
+ * a gap visible (`hydrogenBondVisibleFloor`) where another place that is not out, or that label, leaves more. Places and
+ * ink are `hydrogenSideAnchor`'s. Display only.
  */
 function hydrogenBondSideAnchor(
   atom: MoleculeAtom,
@@ -14175,54 +14214,75 @@ function hydrogenBondSideAnchor(
   foreignAtoms?: readonly MoleculeAtom[]
 ): AtomLabelAnchor | undefined {
   const acceptors = partners.filter((partner) => !hydrogenBondEndGives(partner, drawingStyle, atoms, resolution));
-  const ordinaryOnly = () => ordinary.length > 1
-    ? hydrogenSideAnchor(atom, symbol, hydrogens, ordinary, unmoved, drawingStyle, resolution, foreignAtoms) : unmoved;
+  const ordinaryOnly = (keep?: (index: number) => boolean) => ordinary.length > 1
+    ? hydrogenSideAnchor(atom, symbol, hydrogens, ordinary, unmoved, drawingStyle, resolution, foreignAtoms, keep) : unmoved;
   if (acceptors.length === 0) return ordinaryOnly();
   if (drawingStyle.atomLabelAlignment !== "automatic" || drawingStyle.atomLabelPlacement !== "automatic"
     || hydrogenCountElement(atom) === "H") return unmoved;
   const ordinaryBonds = hydrogenSideBonds(atom, ordinary, drawingStyle, resolution);
   // Each hydrogen bond's line, one line from the atom toward its partner.
-  const acceptorBonds: HydrogenSideBond[] = acceptors.flatMap((acceptor) => {
+  const lines = acceptors.flatMap((acceptor) => {
     const length = Math.hypot(acceptor.x - atom.x, acceptor.y - atom.y);
-    return length > 0 ? [{ x: (acceptor.x - atom.x) / length, y: (acceptor.y - atom.y) / length, lines: singleBondLines }] : [];
+    return length > 0 ? [{ acceptor, length, bond: { x: (acceptor.x - atom.x) / length, y: (acceptor.y - atom.y) / length, lines: singleBondLines } }] : [];
   });
-  if (acceptorBonds.length === 0) return ordinaryOnly();
+  if (lines.length === 0) return ordinaryOnly();
   const { after, before, below, above } = hydrogenSidePlaces(atom, symbol);
   const places = [unmoved, after, before, below, above];
   const measure = hydrogenSideMeasure(atom, symbol, hydrogens, drawingStyle);
-  const ordinaryMargins: number[] = [], lineMargins: number[] = [];
-  const exists = (index: number) => hydrogenSidePlaceExists(places, index);
+  const ordinaryMargins: number[] = [], lineMargins: number[][] = [];
+  const indices = [0, 1, 2, 3, 4].filter((index) => hydrogenSidePlaceExists(places, index));
   // How much nearer to the element than to the H the worst ordinary bond ends, as `hydrogenSideMarginEm` says it.
   const ordinaryMargin = (index: number) => ordinaryMargins[index] ??= measure.marginOf(places[index], ordinaryBonds);
-  // How much nearer to the H than to the element the worst hydrogen bond's line ends.
-  const lineMargin = (index: number) => lineMargins[index] ??=
-    Math.min(...acceptorBonds.map((line) => -measure.marginOf(places[index], [line])));
-  const indices = [0, 1, 2, 3, 4].filter(exists);
-  let passes: (index: number) => boolean;
-  let choose: (allowed: (index: number) => boolean) => number;
-  if (acceptorBonds.length === 1) {
-    if (ordinaryMargin(0) >= HYDROGEN_SIDE_MARGIN_EM && lineMargin(0) >= HYDROGEN_SIDE_MARGIN_EM) return unmoved;
-    passes = (index) => ordinaryMargin(index) >= HYDROGEN_SIDE_MARGIN_EM;
-    // Of the places that pass the ordinary bonds, the one where the line ends most clearly at the H; the earlier of two equal.
-    choose = (allowed) => indices.reduce((best, index) =>
-      allowed(index) && passes(index) && (best < 0 || lineMargin(index) > lineMargin(best)) ? index : best, -1);
-  } else {
-    const score = (index: number) => Math.min(ordinaryMargin(index), lineMargin(index));
-    if (score(0) >= 0) return unmoved;
-    passes = (index) => score(index) >= 0;
-    // The tiers of `hydrogenSideAnchor`: of the two places of a tier, the second where it is farther by more than half the margin.
-    choose = (allowed) => {
-      for (const tier of [[1, 2], [3, 4]]) {
-        const best = tier.filter((index) => exists(index) && allowed(index) && passes(index))
-          .reduce((chosen, index) => chosen < 0 || score(index) > score(chosen) + HYDROGEN_SIDE_MARGIN_EM / 2 ? index : chosen, -1);
-        if (best >= 0) return best;
-      }
-      return -1;
-    };
-  }
-  const letters = hydrogenSideLetters(atom, places, measure, drawingStyle, resolution, foreignAtoms);
-  const chosen = pickHydrogenPlace(places, choose, (index) => passes(index) ? 0 : 1, letters);
-  return chosen < 0 ? ordinaryOnly() : places[chosen];
+  const passes = (index: number) => ordinaryMargin(index) >= HYDROGEN_SIDE_MARGIN_EM;
+  // How much nearer to the H than to the element each hydrogen bond's line ends.
+  const lineMarginsAt = (index: number) => lineMargins[index] ??= lines.map(({ bond }) => -measure.marginOf(places[index], [bond]));
+  const atHydrogen = (index: number) => lineMarginsAt(index).filter((margin) => margin >= HYDROGEN_SIDE_MARGIN_EM).length;
+  const leastClear = (index: number) => Math.min(...lineMarginsAt(index));
+  // Of the places that pass the ordinary bonds, the one with the most lines at the H, then the one whose worst line is the
+  // clearest; the earlier of two equal.
+  const choose = (allowed: (index: number) => boolean) => indices.reduce((best, index) => allowed(index) && passes(index) && (best < 0
+    || atHydrogen(index) > atHydrogen(best) || (atHydrogen(index) === atHydrogen(best) && leastClear(index) > leastClear(best))) ? index : best, -1);
+  const foreignOut = hydrogenSideForeignOut(hydrogenSideMeets(atom, places, measure, drawingStyle, resolution, foreignAtoms));
+  // How much of its worst line a place leaves visible between this atom's label and its partner's.
+  const farReaches: number[] = [];
+  const visibles: number[] = [];
+  const visible = (index: number) => visibles[index] ??= Math.min(...lines.map(({ acceptor, length, bond }, line) => Math.max(0,
+    length - measure.reachOf(places[index], bond) - (farReaches[line] ??= hydrogenBondFarReach(acceptor, bond, drawingStyle, atoms, resolution)))));
+  const floor = hydrogenBondVisibleFloor(drawingStyle);
+  let most: number | undefined;
+  const mostVisible = () => most ??= Math.max(...indices.filter((index) => !foreignOut(index)).map(visible));
+  const keep = (index: number) => visible(index) >= floor || visible(index) >= mostVisible() - 1e-9;
+  if (passes(0) && atHydrogen(0) === lines.length && keep(0)) return unmoved;
+  const chosen = pickHydrogenPlace(choose, (index) => !foreignOut(index) && keep(index));
+  return chosen < 0 ? ordinaryOnly(keep) : places[chosen];
+}
+
+/**
+ * The least a hydrogen bond's line may leave visible between its two labels before it reads as no bond: two dashes and the
+ * gap between them. Where a place leaves less and another leaves more, the place is out (`hydrogenBondSideAnchor`).
+ */
+function hydrogenBondVisibleFloor(drawingStyle: NativeDrawingStyle): number {
+  const { dash, gap } = nativeHydrogenBondPattern(drawingStyle);
+  return dash * 2 + gap;
+}
+
+/**
+ * How far from a hydrogen bond's acceptor its line stops short of the acceptor's atom, where the acceptor's label (as it is
+ * drawn without a look at what lies near it) ends it: along `bond`, which runs from the donor toward the acceptor.
+ */
+function hydrogenBondFarReach(
+  acceptor: MoleculeAtom,
+  bond: HydrogenSideBond,
+  drawingStyle: NativeDrawingStyle,
+  atoms: readonly MoleculeAtom[],
+  resolution: NativeBondOrderResolution
+): number {
+  const shapes = hydrogenSideLabelShapes(hydrogenSideField(resolution, drawingStyle.atomLabelFontSizePx * 3), acceptor.id, drawingStyle, atoms, resolution);
+  const halfWidth = drawingStyle.bondStrokeWidthPx / 2;
+  const gap = atomLabelBondGapPx(drawingStyle, drawingStyle, drawingStyle.atomLabelBondClearancePx);
+  let reach = 0;
+  for (const shape of shapes) reach = Math.max(reach, bandReachIntoClipShape(shape, { x: -bond.x, y: -bond.y }, -halfWidth, halfWidth, gap));
+  return reach;
 }
 
 /**
@@ -14313,56 +14373,70 @@ function hydrogenSideMeasure(atom: MoleculeAtom, symbol: string, hydrogens: stri
     gap,
     inkOf,
     marginOf: (anchor: AtomLabelAnchor | undefined, bonds: readonly HydrogenSideBond[]) =>
-      hydrogenSideMarginEm(inkOf(anchor), bonds, atom.labelOffset, halfWidth, gap, drawingStyle.atomLabelFontSizePx)
+      hydrogenSideMarginEm(inkOf(anchor), bonds, atom.labelOffset, halfWidth, gap, drawingStyle.atomLabelFontSizePx),
+    /** How far along `bond` its single line is drawn from the atom's center at a place: where the label's ink ends it. */
+    reachOf: (anchor: AtomLabelAnchor | undefined, bond: HydrogenSideBond) => {
+      const ink = inkOf(anchor);
+      const offset = atom.labelOffset;
+      let reach = 0;
+      for (const { box, ...shape } of [...ink.element, ...ink.mass, ...ink.hydrogens]) {
+        reach = Math.max(reach, bandReachIntoClipShape({ ...shape, box: offset ? { ...box, x: box.x + offset.x, y: box.y + offset.y } : box },
+          bond, -halfWidth, halfWidth, gap));
+      }
+      return reach;
+    }
+  };
+}
+
+/** What the hydrogens at one place meet of other ink near the atom (`hydrogenSideForeignMeets`). */
+interface HydrogenSideMeets { lines: number; letters: number }
+
+/**
+ * The place for a label's hydrogens: the one `choose` gives among all (a negative index: none passes), unless `allowed` is
+ * false for it, which is the case for a place that is out for another reason of the caller's (`hydrogenSideForeignOut`,
+ * a hydrogen bond's line left too short). Then `choose` decides among the allowed places alone. A negative index where
+ * it finds none.
+ */
+function pickHydrogenPlace(
+  choose: (allowed: (index: number) => boolean) => number,
+  allowed: (index: number) => boolean
+): number {
+  const first = choose(() => true);
+  return first < 0 || allowed(first) ? first : choose(allowed);
+}
+
+/**
+ * Whether a place is out because its hydrogens' ink meets more of what other bonds and atoms draw near the atom than the
+ * label as it is drawn otherwise (place 0) does: more of their lines, or more of their letters. A label is moved only
+ * where that makes the picture no worse in either respect. Nothing is out where the label is read as another atom's ink,
+ * which does not look in turn (`meets` undefined).
+ */
+function hydrogenSideForeignOut(meets: ((index: number) => HydrogenSideMeets) | undefined): (index: number) => boolean {
+  return (index) => {
+    if (!meets || index === 0) return false;
+    const [here, centered] = [meets(index), meets(0)];
+    return here.lines > centered.lines || here.letters > centered.letters;
   };
 }
 
 /**
- * The place for a label's hydrogens: the one `choose` gives among all (a negative index: none passes), unless its
- * hydrogens' ink meets a line another bond of the molecule draws or another atom's label (`letters`: how many of their
- * letters do). Then the places are ranked by how well they keep the atom's own bonds (`rank`, 0 the best), then by the
- * fewest letters on such ink, and `choose` decides among the best of them, so a label that stands clear keeps the
- * place it had.
+ * What the hydrogens at each place meet of other ink near the atom (`hydrogenSideForeign`), read once for a place and only
+ * when asked; undefined where the label is read as another atom's ink, which does not look in turn.
  */
-function pickHydrogenPlace(
-  places: readonly (AtomLabelAnchor | undefined)[],
-  choose: (allowed: (index: number) => boolean) => number,
-  rank: (index: number) => number,
-  letters: ((index: number) => number) | undefined
-): number {
-  const first = choose(() => true);
-  if (!letters || first < 0 || letters(first) === 0) return first;
-  let best: number[] = [];
-  let bestKey: [number, number] = [Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY];
-  for (const index of [0, 1, 2, 3, 4]) {
-    if (!hydrogenSidePlaceExists(places, index)) continue;
-    const key: [number, number] = [rank(index), letters(index)];
-    if (key[0] < bestKey[0] || (key[0] === bestKey[0] && key[1] < bestKey[1])) {
-      best = [index];
-      bestKey = key;
-    } else if (key[0] === bestKey[0] && key[1] === bestKey[1]) best.push(index);
-  }
-  const chosen = choose((index) => best.includes(index));
-  return chosen < 0 ? first : chosen;
-}
-
-/**
- * How many letters of the hydrogens at each place meet other ink near the atom (`hydrogenSideForeign`), read once for a
- * place and only when asked; undefined where the label is read as another atom's ink, which does not look in turn.
- */
-function hydrogenSideLetters(
+function hydrogenSideMeets(
   atom: MoleculeAtom,
   places: readonly (AtomLabelAnchor | undefined)[],
   measure: ReturnType<typeof hydrogenSideMeasure>,
   drawingStyle: NativeDrawingStyle,
   resolution: NativeBondOrderResolution,
   foreignAtoms: readonly MoleculeAtom[] | undefined
-): ((index: number) => number) | undefined {
+): ((index: number) => HydrogenSideMeets) | undefined {
   if (!foreignAtoms) return undefined;
   let foreign: HydrogenSideForeign | undefined;
-  const counts: number[] = [];
-  return (index) => counts[index] ??= hydrogenSideForeignLetters(
-    foreign ??= hydrogenSideForeign(atom, drawingStyle, foreignAtoms, resolution), measure.inkOf(places[index]).hydrogens, atom.labelOffset, 0);
+  const counts: HydrogenSideMeets[] = [];
+  return (index) => counts[index] ??= hydrogenSideForeignMeets(
+    foreign ??= hydrogenSideForeign(atom, drawingStyle, foreignAtoms, resolution), measure.inkOf(places[index]).hydrogens, atom.labelOffset,
+    HYDROGEN_SIDE_FOREIGN_CLEARANCE_PX);
 }
 
 /**
@@ -14493,6 +14567,10 @@ interface HydrogenSideForeign {
 const HYDROGEN_SIDE_FOREIGN_BONDS = 48;
 const HYDROGEN_SIDE_FOREIGN_LABELS = 16;
 const HYDROGEN_SIDE_FOREIGN_CROWD = 96;
+/** How near, in px, the ink of the hydrogens may come to another bond's line or another atom's letter and still meet it: a tenth of a
+ * pixel, so a letter that all but touches a line counts as on it in every reading of the ink (the page strokes' clipped ends and the
+ * planner's whole paths differ by a hundredth of a pixel there). */
+const HYDROGEN_SIDE_FOREIGN_CLEARANCE_PX = 0.1;
 /** The most atoms that no bond reaches (a counterion drawn beside an ammonium) whose labels are read: a scatter of lone atoms
  * has no clear place to find, and none of its labels may cost the molecule's size. */
 const HYDROGEN_SIDE_FOREIGN_LOOSE = 64;
@@ -14556,10 +14634,12 @@ function hydrogenSideForeign(
 ): HydrogenSideForeign {
   const field = hydrogenSideField(resolution, drawingStyle.atomLabelFontSizePx * 3);
   const styleKey = hydrogenSideInkStyleKey(drawingStyle);
+  // The lines also depend on the stroke and the spacing of a multiple bond, which the label's ink does not.
+  const lineStyleKey = `${styleKey}\u0001${drawingStyle.bondStrokeWidthPx}\u0001${nativeMultipleBondGapPx(drawingStyle)}`;
   const here = { x: atom.x, y: atom.y };
   const atomId = atom.id;
   const offset = atom.labelOffset;
-  const key = `${styleKey}\u0001${atomId}\u0001${here.x},${here.y}\u0001${offset ? `${offset.x},${offset.y}` : ""}`;
+  const key = `${lineStyleKey}\u0001${atomId}\u0001${here.x},${here.y}\u0001${offset ? `${offset.x},${offset.y}` : ""}`;
   const known = field.foreign.get(key);
   if (known) return known;
   const reach = drawingStyle.atomLabelFontSizePx * 3 + (offset ? Math.hypot(offset.x, offset.y) : 0);
@@ -14584,7 +14664,7 @@ function hydrogenSideForeign(
     const [fromId, toId] = field.ends[index]!;
     for (const end of [fromId, toId]) if (end !== atomId) others.add(end);
     if (fromId === atomId || toId === atomId) continue;
-    const lineKey = `${styleKey}\u0001${index}`;
+    const lineKey = `${lineStyleKey}\u0001${index}`;
     let drawn = field.lines.get(lineKey);
     if (!drawn) {
       const bond = resolution.bonds[index]!;
@@ -14592,9 +14672,11 @@ function hydrogenSideForeign(
       const length = Math.hypot(to.x - from.x, to.y - from.y);
       const drawnLines: HydrogenSideLine[] = [];
       if (length > 0) {
-        // Each line `hydrogenSideBondLines` gives, along the normal the same way it reads it, at its bond's own stroke.
+        // Each line `hydrogenSideBondLines` gives, along the normal the same way it reads it, at the style's plain stroke: a
+        // depth cue (`display.depthWeight`, which only the Spin 3D overlay's bonds carry) or a wedge's width is no part of it, so the
+        // overlay and the flattened page read the same lines.
         const [ux, uy] = [(to.x - from.x) / length, (to.y - from.y) / length];
-        const half = atomLabelSignBondHalfWidth({ ...bond, order: "single" }, drawingStyle, length, false);
+        const half = drawingStyle.bondStrokeWidthPx / 2;
         for (const line of hydrogenSideBondLines(bond, true, multipleGap, resolution)) {
           const [dx, dy] = [-uy * line, ux * line];
           drawnLines.push({ x1: from.x + dx, y1: from.y + dy, x2: to.x + dx, y2: to.y + dy, half });
@@ -14611,21 +14693,7 @@ function hydrogenSideForeign(
     return point && Math.hypot(point.x - here.x, point.y - here.y) <= reach ? [{ id, point, away: Math.hypot(point.x - here.x, point.y - here.y) }] : [];
   }).sort((left, right) => left.away - right.away).slice(0, HYDROGEN_SIDE_FOREIGN_LABELS);
   for (const { id, point } of nearest) {
-    const shapeKey = `${styleKey}\u0001${id}`;
-    let shapes = field.shapes.get(shapeKey);
-    if (!shapes) {
-      shapes = [];
-      const other = resolution.atomById.get(id)!;
-      const placement = atomDisplayLabelPlacement(other, resolution.bondsByAtom.get(id) ?? [], drawingStyle, atoms, resolution, false);
-      if (placement) {
-        const layout = atomLabelLayoutForRuns(placement.label, drawingStyle, placement.anchor);
-        const offsetOf = atomLabelAnchorOffset(other, placement.label, drawingStyle, layout);
-        shapes = (atomLabelRunClipShapes(layout.runs, drawingStyle)
-          ?? atomLabelRunClipShapes(layout.runs, { ...drawingStyle, atomLabelFontFamily: "Arial" }) ?? [])
-          .map((shape) => ({ ...shape, box: { ...shape.box, x: shape.box.x + offsetOf.x, y: shape.box.y + offsetOf.y } }));
-      }
-      field.shapes.set(shapeKey, shapes);
-    }
+    const shapes = hydrogenSideLabelShapes(field, id, drawingStyle, atoms, resolution);
     const [shiftX, shiftY] = [point.x - here.x, point.y - here.y];
     for (const shape of shapes) labels.push({ ...shape, box: { ...shape.box, x: shape.box.x + shiftX, y: shape.box.y + shiftY } });
   }
@@ -14635,25 +14703,52 @@ function hydrogenSideForeign(
 }
 
 /**
- * How many of a label's hydrogens' letters (`hydrogens`, from the label's origin, which is the atom moved by `offset`)
- * meet a line another bond draws (its own width counted) or another atom's label: lie no farther than `clearance` from it,
- * so at 0 where they overlap or touch.
+ * The ink of atom `id`'s label as it is drawn without a look at what lies near it (`atomDisplayLabelPlacement`'s `foreignInk`),
+ * from the atom, read once per style for the resolution.
  */
-function hydrogenSideForeignLetters(
+function hydrogenSideLabelShapes(
+  field: HydrogenSideField,
+  id: string,
+  drawingStyle: NativeDrawingStyle,
+  atoms: readonly MoleculeAtom[],
+  resolution: NativeBondOrderResolution
+): readonly AtomLabelClipShape[] {
+  const shapeKey = `${hydrogenSideInkStyleKey(drawingStyle)}\u0001${id}`;
+  let shapes = field.shapes.get(shapeKey);
+  if (!shapes) {
+    shapes = [];
+    const other = resolution.atomById.get(id)!;
+    const placement = atomDisplayLabelPlacement(other, resolution.bondsByAtom.get(id) ?? [], drawingStyle, atoms, resolution, false);
+    if (placement) {
+      const layout = atomLabelLayoutForRuns(placement.label, drawingStyle, placement.anchor);
+      const offsetOf = atomLabelAnchorOffset(other, placement.label, drawingStyle, layout);
+      shapes = (atomLabelRunClipShapes(layout.runs, drawingStyle)
+        ?? atomLabelRunClipShapes(layout.runs, { ...drawingStyle, atomLabelFontFamily: "Arial" }) ?? [])
+        .map((shape) => ({ ...shape, box: { ...shape.box, x: shape.box.x + offsetOf.x, y: shape.box.y + offsetOf.y } }));
+    }
+    field.shapes.set(shapeKey, shapes);
+  }
+  return shapes;
+}
+
+/**
+ * What a label's hydrogens' ink (`hydrogens`, from the label's origin, which is the atom moved by `offset`) meets of other
+ * ink near the atom: how many of the lines another bond draws (its own width counted) and how many of another atom's letters
+ * some letter of the hydrogens lies no farther from than `clearance`, so at 0 where they overlap or touch.
+ */
+function hydrogenSideForeignMeets(
   foreign: HydrogenSideForeign,
   hydrogens: readonly AtomLabelClipShape[],
   offset: LayoutPoint | undefined,
   clearance: number
-): number {
-  let letters = 0;
-  for (const { box: { x, y, width, height } } of hydrogens) {
-    const box = { x: x + (offset?.x ?? 0), y: y + (offset?.y ?? 0), width, height };
-    if (foreign.lines.some((line) => segmentBoxDistance({ x: line.x1, y: line.y1 }, { x: line.x2, y: line.y2 }, box) - line.half <= clearance)
-      || foreign.labels.some(({ box: other }) => Math.hypot(
-        Math.max(box.x - other.x - other.width, 0, other.x - box.x - box.width),
-        Math.max(box.y - other.y - other.height, 0, other.y - box.y - box.height)) <= clearance)) letters++;
-  }
-  return letters;
+): HydrogenSideMeets {
+  const boxes = hydrogens.map(({ box: { x, y, width, height } }) => ({ x: x + (offset?.x ?? 0), y: y + (offset?.y ?? 0), width, height }));
+  const lines = foreign.lines.filter((line) => boxes.some((box) =>
+    segmentBoxDistance({ x: line.x1, y: line.y1 }, { x: line.x2, y: line.y2 }, box) - line.half <= clearance)).length;
+  const letters = foreign.labels.filter(({ box: other }) => boxes.some((box) => Math.hypot(
+    Math.max(box.x - other.x - other.width, 0, other.x - box.x - box.width),
+    Math.max(box.y - other.y - other.height, 0, other.y - box.y - box.height)) <= clearance)).length;
+  return { lines, letters };
 }
 
 /**

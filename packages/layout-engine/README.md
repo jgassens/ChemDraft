@@ -55,21 +55,30 @@ with a mass number keeps its centered layout). The label's text stays "NH"; only
 typed with the text tool keeps its centered layout.
 
 Three more rules sit on top of that one, each display only. (1) The H points to the acceptor of a hydrogen bond
-(`hydrogenBondSideAnchor`, owner decision 2026-12-23, replacing "a hydrogen bond counts as a bond"): where exactly one end of
-a bond of order `hydrogen` has an H to give (an element label that draws implicit hydrogens, or a label typed as one heavy
-element with hydrogens; one it cannot tell, such as `CO2H`, counts as having one), the giving atom takes, of the places where
-every ordinary bond ends at the element, the one where the dashed line ends most clearly at the H, and where no place passes
-both, the ordinary bonds come first; a hydrogen bond between two ends that both have an H is left out, and the dative and
-dashed single bonds keep the old rule. (2) The H does not land on a bond that is not its own: once the centered label has
-failed, a place whose H ink meets a line another bond draws, or another atom's label, loses to one that does not, read only
-from the bonds and labels within three em of the atom; where no place passes, the atom's own bonds come first, then the
-fewest letters on foreign ink, then the order above. (3) A lone pair put beside such an H stays within the distance the atom
-keeps its marks at: where clearing the label would push it past that along one ray, it takes the nearest clear direction of the
-same gap, turned in 5 degree steps.
+(`hydrogenBondSideAnchor`, owner decision 2026-12-23, replacing "a hydrogen bond counts as a bond"): where an end of a bond of
+order `hydrogen` has an H to give (an element label that draws implicit hydrogens, or a label typed as one heavy element with
+hydrogens; one it cannot tell, such as `CO2H`, counts as having one) and its partner has none, the giving atom takes the place
+where no ordinary bond ends at the H, and of those the one where the most dashed lines end at it (every acceptor counts; with
+two it takes the place that serves both, else the one that serves most). No ordinary bond ever ends at an H while a place exists
+where none does. A water or an ammonium with no bond of its own is a giver too: its H turns to its acceptor, the label reading
+"OH2" or "NH4+" there (it keeps the layout it had where it has no acceptor). A hydrogen bond between two ends that both have an H
+is left out, and the dative and dashed single bonds keep the old rule. A place that would leave less of the dashed line than two
+dashes and a gap is out where another allowed place, or the centered label, leaves more. (2) The H does not land on a bond that
+is not its own: foreign lines and other atoms' letters come first, and a place whose H ink meets more of them than the centered
+label's does is out, whatever else it would give; among the rest the order above holds. A foreign line is read at its plain
+width (`bondStrokeWidthPx`), never its depth cue, so the Spin 3D overlay, whose projected bonds carry none, and the flattened
+page it becomes plan the same label; only the bonds and labels within three em of the atom are read. (3) A lone pair put beside
+such an H stays within the distance the atom keeps its marks at: where clearing the label would push it past that along one ray,
+it takes the nearest clear direction of the same gap, turned in 5 degree steps; where that gap has none, the other gaps are
+searched the same way, then every direction, and only then does the pair stand as far out as the label needs. A direction is
+clear of the molecule's own ink, of every other molecule's, and of the marks already there, as for the other mark tools. The
+limit applies only to a label that draws an H. (4) A press of the bond tool on the drawn H of such a giver reaches the atom: the
+"middle of a bond between two labels stays the bond's" rule (`nativeBondKeepsMiddleAt`) is for a bond whose middle can be
+seen, so for a hydrogen bond the letter wins and the bond stays clickable on its dashes.
 
 Known limit: where an atom has three ordinary bonds (a trimethylammonium N-H+) no place is free, so at some angles one bond
 still ends a little nearer the H than the element, because the places that keep every bond away from the H do not exist; the
-rules above then take the place where the bonds come least near, and break ties by the fewest letters on foreign lines.
+rules above then take the place where the bonds come least near, of those that keep off foreign lines and letters.
 
 `src/valence.ts` is the one implementation of how many bonds an atom uses: the element table,
 `nativeAtomValenceForCharge`, and `nativeBondOrderResolution`, which replaces each aromatic bond

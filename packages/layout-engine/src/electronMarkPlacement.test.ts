@@ -472,3 +472,108 @@ describe("a lone pair beside the H of an N-H", () => {
     }
   });
 });
+
+describe("a lone pair beside the H of an N-H, past its first gap and among other molecules", () => {
+  // The pair of an N whose label draws an H stands at the usual radius where that is clear, and as far out as its label needs only where
+  // nothing is. The first gap's turned directions are not the only place: the other gaps and then every direction are searched, and the
+  // spots taken clear the same ink the other mark tools clear: the molecule's own, every other molecule's, and the marks.
+  const at = (from: { x: number; y: number }, degrees: number, length: number) =>
+    ({ x: from.x + length * Math.cos(degrees * Math.PI / 180), y: from.y + length * Math.sin(degrees * Math.PI / 180) });
+  type Place = { x: number; y: number };
+  function molecule(id: string, atoms: [string, string, Place][], bonds: [string, string, MoleculeObject["bonds"][number]["order"]][]): MoleculeObject {
+    return { id, type: "molecule", x: 200, y: 200, width: 200, height: 200, rotation: 0, style: {}, structureFormat: "smiles", structure: "",
+      atoms: atoms.map(([atomId, element, place]) => ({ id: atomId, element, formalCharge: 0, x: place.x, y: place.y })),
+      bonds: bonds.map(([from, to, order], index) => ({ id: `${id}-b${index}`, fromAtomId: from, toAtomId: to, order })), superatoms: [], rGroups: [] };
+  }
+  /** The distance from `point` to the rectangle, and to the segment. */
+  const toBox = (point: Place, box: { x: number; y: number; width: number; height: number }) =>
+    Math.hypot(Math.max(box.x - point.x, 0, point.x - box.x - box.width), Math.max(box.y - point.y, 0, point.y - box.y - box.height));
+  const toSegment = (point: Place, from: Place, to: Place) => {
+    const dx = to.x - from.x, dy = to.y - from.y;
+    const along = Math.max(0, Math.min(1, ((point.x - from.x) * dx + (point.y - from.y) * dy) / (dx * dx + dy * dy)));
+    return Math.hypot(point.x - from.x - along * dx, point.y - from.y - along * dy);
+  };
+  const inkOf = (plan: { rotation: number }) => electronMarkInkRadius({ id: "pair", type: "electron-mark", markKind: "lone-pair", x: 0, y: 0,
+    width: 18, height: 18, rotation: plan.rotation, style: {}, anchor: { kind: "free" } } as unknown as ElectronMarkObject);
+  /** How near the ink of a pair at `center` comes to the labels and bonds of `other`, less its own radius: negative where they meet. */
+  const clearance = (plan: { center: Place; rotation: number }, other: MoleculeObject) => Math.min(
+    ...moleculeLayoutLabelBoxes(other).map(box => toBox(plan.center, box)),
+    ...other.bonds.filter(bond => bond.order !== "hydrogen").map(bond => toSegment(plan.center,
+      other.atoms.find(atom => atom.id === bond.fromAtomId)!, other.atoms.find(atom => atom.id === bond.toAtomId)!))) - inkOf(plan);
+
+  /** A uracil turned `turn` degrees, the N-H of `ring` ("n1" or "n3") giving to the O of a formaldehyde `out` bond lengths straight out of it. */
+  function uracil(turn: number, ring: "n1" | "n3", out: number): MoleculeObject {
+    const center = { x: 300, y: 300 }, angles = [-30, 30, 90, 150, 210, 270].map(angle => angle + turn);
+    const names = ["n1", "c2", "n3", "c4", "c5", "c6"], places = angles.map(angle => at(center, angle, 22));
+    const outward = angles[ring === "n1" ? 0 : 2]!, from = places[ring === "n1" ? 0 : 2]!, oxygen = at(from, outward, out * 22);
+    return molecule("molecule", [
+      ...names.map((name, index): [string, string, Place] => [name, index === 0 || index === 2 ? "N" : "C", places[index]!]),
+      ["o2", "O", at(places[1]!, angles[1]!, 22)], ["o4", "O", at(places[3]!, angles[3]!, 22)],
+      ["of", "O", oxygen], ["cf", "C", at(oxygen, outward, 22)]
+    ], [
+      ...names.map((name, index): [string, string, "single" | "double"] => [name, names[(index + 1) % 6]!, index === 4 ? "double" : "single"]),
+      ["c2", "o2", "double"], ["c4", "o4", "double"], ["of", "cf", "double"], [ring, "of", "hydrogen"]]);
+  }
+
+  it.each([2, 1.5])("keeps a uracil's N-H pair within the distance the N keeps it where the O it gives to is %s bond lengths straight out, at every 30 degrees", out => {
+    let needed = 0, checked = 0;
+    for (let turn = 0; turn < 360; turn += 30) for (const ring of ["n1", "n3"] as const) {
+      const m = uracil(turn, ring, out), atom = m.atoms.find(({ id }) => id === ring)!, reach = electronMarkPlacementReachPx(m);
+      const name = `${turn} ${ring}`;
+      const plan = lonePairPlacementPlanForAtom(m, ring, [m], 792, 612)!;
+      expect(plan, name).toBeDefined();
+      expect(Math.hypot(plan.center.x - atom.x, plan.center.y - atom.y), name).toBeLessThanOrEqual(reach + 1e-9);
+      // The first gap's own place, the one straight out where the H and the hydrogen bond stand, is as far out as its label needs.
+      const outward = (ring === "n1" ? -30 : 90) + turn;
+      const asked = lonePairPlacementPlanForAtom(m, ring, [m], 792, 612, outward * Math.PI / 180)!;
+      if (Math.hypot(asked.center.x - atom.x, asked.center.y - atom.y) > reach + 1e-9) needed += 1;
+      // Clear of every label and of every line of the molecule's own, the hydrogen bond's included.
+      for (const box of moleculeLayoutLabelBoxes(m)) expect(toBox(plan.center, box) - inkOf(plan), `${name}: label of atom ${box.atom}`).toBeGreaterThanOrEqual(-1e-6);
+      for (const bond of m.bonds) {
+        const [from, to] = [bond.fromAtomId, bond.toAtomId].map(id => m.atoms.find(candidate => candidate.id === id)!);
+        expect(toSegment(plan.center, from!, to!) - inkOf(plan), `${name}: ${bond.order} bond ${bond.id}`).toBeGreaterThanOrEqual(-1e-6);
+      }
+      checked += 1;
+    }
+    expect(checked).toBe(24);
+    expect(needed, "some turns leave the first gap without a place within reach").toBeGreaterThan(2);
+  });
+
+  it("puts no part of a pyrrole's pair on the O and bonds of an acetone beside it, the O 22 or 28 px out at every 15 degrees", () => {
+    let checked = 0;
+    for (const reach of [22, 28]) for (let degrees = 0; degrees < 360; degrees += 15) {
+      const radius = 22 / (2 * Math.sin(Math.PI / 5)), center = { x: 300, y: 300 };
+      const ring = Array.from({ length: 5 }, (_, index) => at(center, -90 + index * 72, radius));
+      const pyrrole = molecule("molecule", ring.map((place, index): [string, string, Place] => [index === 0 ? "n" : `c${index}`, index === 0 ? "N" : "C", place]),
+        ring.map((_, index): [string, string, "single" | "double"] => [index === 0 ? "n" : `c${index}`, index === 4 ? "n" : `c${index + 1}`, index % 2 === 1 ? "double" : "single"]));
+      const nitrogen = pyrrole.atoms[0]!, oxygen = at(nitrogen, degrees, reach), carbon = at(oxygen, degrees + 20, 22);
+      if (ring.some(place => Math.hypot(place.x - oxygen.x, place.y - oxygen.y) < 14)) continue;
+      const acetone = molecule("acetone", [["o", "O", oxygen], ["c", "C", carbon], ["m1", "C", at(carbon, degrees + 80, 22)], ["m2", "C", at(carbon, degrees - 40, 22)]],
+        [["o", "c", "double"], ["c", "m1", "single"], ["c", "m2", "single"]]);
+      const name = `${reach} px at ${degrees}`;
+      const plan = lonePairPlacementPlanForAtom(pyrrole, "n", [pyrrole, acetone], 792, 612)!;
+      expect(plan, name).toBeDefined();
+      expect(clearance(plan, acetone), name).toBeGreaterThanOrEqual(-1e-6);
+      expect(Math.hypot(plan.center.x - nitrogen.x, plan.center.y - nitrogen.y), name).toBeLessThanOrEqual(electronMarkPlacementReachPx(pyrrole) + 1e-9);
+      checked += 1;
+    }
+    expect(checked).toBeGreaterThan(20);
+  });
+
+  it("keeps a pyrrole pointing up off the O of an acetone 22 px to its right and 12 px above its N", () => {
+    const radius = 22 / (2 * Math.sin(Math.PI / 5)), center = { x: 300, y: 300 };
+    const ring = Array.from({ length: 5 }, (_, index) => at(center, -90 + index * 72, radius));
+    const pyrrole = molecule("molecule", ring.map((place, index): [string, string, Place] => [index === 0 ? "n" : `c${index}`, index === 0 ? "N" : "C", place]),
+      ring.map((_, index): [string, string, "single" | "double"] => [index === 0 ? "n" : `c${index}`, index === 4 ? "n" : `c${index + 1}`, index % 2 === 1 ? "double" : "single"]));
+    const nitrogen = pyrrole.atoms[0]!, oxygen = { x: nitrogen.x + 22, y: nitrogen.y - 12 }, carbon = at(oxygen, 0, 22);
+    const acetone = molecule("acetone", [["o", "O", oxygen], ["c", "C", carbon], ["m1", "C", at(carbon, 60, 22)], ["m2", "C", at(carbon, -60, 22)]],
+      [["o", "c", "double"], ["c", "m1", "single"], ["c", "m2", "single"]]);
+    const plan = lonePairPlacementPlanForAtom(pyrrole, "n", [pyrrole, acetone], 792, 612)!;
+    // Its ink is at least its own radius from the O's letter, and about as far from the O as the N is.
+    expect(clearance(plan, acetone)).toBeGreaterThanOrEqual(-1e-6);
+    expect(Math.hypot(plan.center.x - oxygen.x, plan.center.y - oxygen.y)).toBeGreaterThan(20);
+    // An acetone 300 px away is no obstacle: the pair stands where it does with the pyrrole alone.
+    const far = { ...acetone, atoms: acetone.atoms.map(atom => ({ ...atom, x: atom.x + 300 })) };
+    expect(lonePairPlacementPlanForAtom(pyrrole, "n", [pyrrole, far], 792, 612)).toEqual(lonePairPlacementPlanForAtom(pyrrole, "n", [pyrrole], 792, 612));
+  });
+});

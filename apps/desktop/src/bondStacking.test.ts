@@ -4,6 +4,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { depictSmiles2D } from "@chemdraft/ocl-adapter";
 import { applyPatch, applyPatches, nativeDrawingStyleFromObjectStyle, type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
 import { atomLabelAtPoint, nativeAtomLabelPressBoxes } from "@chemdraft/layout-engine";
+import { plannedBondStrokes } from "@chemdraft/layout-engine/testing";
+import { nativeMoleculeCanvasHoverTarget } from "./interaction/hitTest";
 import {
   applyNativeChainTool,
   applySingleBondToolAtPoint,
@@ -14,6 +16,7 @@ import {
   nativeAtomSproutHotkeyTarget,
   nativeCarbonylHotkeyAtAtomTarget,
   nativeFreeformSingleBondToolAtPoint,
+  nativeLabelPressTarget,
   nativeSingleBondHotkeyAtAtomTarget,
   nativeSingleBondPlacementDrag,
   normalizeCommittedDocument,
@@ -23,6 +26,7 @@ import {
 } from "./documentWorkflow";
 import { NativeFreeformBondPreview } from "./documentWindow/canvas/nativeBondPreviews";
 import { nativeFragmentSproutTarget } from "./sproutHotkeys";
+import { centerOf, letterInk, onInk } from "./testSupport/letterInk";
 
 // A file that never pauses for 60 seconds can fail reporting on slow machines.
 afterEach(async () => {
@@ -217,7 +221,7 @@ describe("a freeform bond drag beside a hydrogen bond", () => {
       { id: "x", fromAtomId: o!.id, toAtomId: n!.id, order: "hydrogen" },
       { id: "nm", fromAtomId: n!.id, toAtomId: tip!.id, order: "single" }];
     const molecule = { ...d.molecule, bonds };
-    const boxes = nativeAtomLabelPressBoxes(molecule);
+    const boxes = nativeAtomLabelPressBoxes(molecule), ink = letterInk(molecule);
     const lettersOf = (atomId: string) => boxes.labels.find(label => label.atomId === atomId)!.letters;
     // The last letter of each label, the H of "OH" (its run is centered on the O) and the 2 of "NH2", a hair inside the
     // bottom right corner of its box. Straight along the line the planner edits the bond anyway, so this is off it.
@@ -225,17 +229,14 @@ describe("a freeform bond drag beside a hydrogen bond", () => {
       const last = lettersOf(end.id).at(-1)!, letter = { x: last.x + last.width - 1, y: last.y + last.height - 1 };
       const reach = Math.hypot(letter.x - end.x, letter.y - end.y), name = `to the ${end.element}`;
       expect(atomLabelAtPoint(boxes, letter), name).toMatchObject({ atomId: end.id, drawn: true });
+      // A hair inside the corner of the press box, which is a little larger than the ink: within a pixel of the glyph's own box.
+      expect(onInk(ink, letter, 1), `${name}: the point is on a letter by the label plan's ink boxes`).toBe(true);
       expect(reach, name).toBeGreaterThanOrEqual(9);
       expect(growth({ ...d, molecule }, from, letter), name).toMatchObject({ existingBond: { bondId: "x" }, targetAtomId: end.id });
-      // The same distance from the atom, straight away from the H, or as near that as the paper is blank of every letter (a label
-      // centered on its atom, "OH", has its box on that side too, so the point is turned off it): the drag goes its own way.
-      const away = Math.atan2(end.y - letter.y, end.x - letter.x);
-      const aimed = (turn: number) => ({ x: end.x + Math.cos(away + turn) * reach, y: end.y + Math.sin(away + turn) * reach });
-      const turn = Array.from({ length: 37 }, (_, step) => Math.ceil(step / 2) * (step % 2 ? 1 : -1) * Math.PI / 36)
-        .find(candidate => atomLabelAtPoint(boxes, aimed(candidate)) === undefined);
-      expect(turn, `${name}: some point at that distance is on no letter`).toBeDefined();
-      expect(Math.abs(turn!), `${name}: and it is near the line away from the H`).toBeLessThanOrEqual(Math.PI / 4);
-      const bare = aimed(turn!);
+      // The same distance from the atom, on the side of the line its methyl is not on (up from the O, down from the N): a fixed point,
+      // picked by no search, and blank paper by the label plans' own ink boxes. The drag goes its own way.
+      const bare = polar(end, end === o ? -90 : 90, reach);
+      expect(onInk(ink, bare, 1), `${name}: the fixed point is blank paper`).toBe(false);
       expect(atomLabelAtPoint(boxes, bare), name).toBeUndefined();
       expect(growth({ ...d, molecule }, from, bare)?.existingBond, name).toBeUndefined();
     }
@@ -333,10 +334,10 @@ describe("an unbonded atom by a hydrogen bond, or none", () => {
       const [n, c, o] = d.atoms;
       const molecule: MoleculeObject = { ...d.molecule, bonds: [
         { id: "nc", fromAtomId: n!.id, toAtomId: c!.id, order: "single" }, { id: "x", fromAtomId: n!.id, toAtomId: o!.id, order: "hydrogen" }] };
-      const boxes = nativeAtomLabelPressBoxes(molecule);
+      const boxes = nativeAtomLabelPressBoxes(molecule), ink = letterInk(molecule);
       const lettersOf = (atomId: string) => boxes.labels.find(label => label.atomId === atomId)!.letters;
       // Dragged from the C to the O, and from the O to the N.
-      for (const { from, end } of [{ from: 1, end: o! }, { from: 2, end: n! }]) {
+      for (const { from, end, partner } of [{ from: 1, end: o!, partner: n! }, { from: 2, end: n!, partner: o! }]) {
         const name = `${tilt} ${end.element}`, last = lettersOf(end.id).at(-1)!;
         // The middle of the label's last letter, drawn where the layout puts it: the release reaches the atom.
         const letter = { x: last.x + last.width / 2, y: last.y + last.height / 2 };
@@ -345,8 +346,24 @@ describe("an unbonded atom by a hydrogen bond, or none", () => {
         // Blank paper: 14 px beyond the atom on the side away from that letter, off the label's box: no atom is reached.
         const away = Math.atan2(end.y - letter.y, end.x - letter.x);
         const blank = polar(letter, away * 180 / Math.PI, Math.hypot(letter.x - end.x, letter.y - end.y) + 14);
+        expect(onInk(ink, blank, 1), `${name}: the blank point is off every letter`).toBe(false);
         expect(atomLabelAtPoint(boxes, blank), name).toBeUndefined();
         expect(growth({ ...d, molecule }, from, blank, { placementAltKey: true })?.targetAtomId, name).toBeUndefined();
+        // The H itself: this end's H glyph, which the layout turned to the partner, is a letter the release reaches the atom by, and the
+        // paper 12 px beside it, off the line to the partner and off every box of the label plans, is blank. The H is found in the
+        // label plans, not by the press boxes the release is judged by.
+        const hydrogen = ink.find(box => box.atomId === end.id && box.text === "H");
+        expect(hydrogen, `${name}: it draws an H`).toBeDefined();
+        const onH = centerOf(hydrogen!);
+        expect(atomLabelAtPoint(boxes, onH), name).toMatchObject({ atomId: end.id, drawn: true });
+        expect(growth({ ...d, molecule }, from, onH, { placementAltKey: true })?.targetAtomId, `${name}: a release on the H`).toBe(end.id);
+        const outward = Math.atan2(onH.y - end.y, onH.x - end.x);
+        for (const side of [-1, 1]) {
+          const beside = polar(onH, outward * 180 / Math.PI + side * 90, 12);
+          expect(onInk(ink, beside, 1), `${name} ${side}: beside the H is off every letter`).toBe(false);
+          expect(atomLabelAtPoint(boxes, beside), `${name} ${side}`).toBeUndefined();
+          expect(growth({ ...d, molecule }, from, beside, { placementAltKey: true })?.targetAtomId, `${name} ${side}: a release beside the H`).toBeUndefined();
+        }
       }
     }
   });
@@ -363,6 +380,83 @@ describe("an unbonded atom by a hydrogen bond, or none", () => {
           `${length} at ${tilt} from ${from}, ${reach}, ${error} off`).toMatchObject({ existingBond: { bondId: "x" }, targetAtomId: partner.id });
       }
     }
+  });
+
+  describe("a press of the bond tool on the drawn H of a giver", () => {
+    /** The points over the ink boxes of an atom's H and its count ("H2"), from the label's plan: a grid of 5 by 5 in each letter's box. */
+    const hydrogenPoints = (molecule: MoleculeObject, atomId: string) => letterInk(molecule)
+      .filter(box => box.atomId === atomId && (box.text === "H" || box.script === "subscript"))
+      .flatMap(box => Array.from({ length: 25 }, (_, step) => ({ x: box.x + box.width * (0.1 + 0.2 * (step % 5)),
+        y: box.y + box.height * (0.1 + 0.2 * Math.floor(step / 5)) })));
+    /**
+     * Two acetamides facing each other, level: each unit's O above or below its N, the two hydrogen bonds between the units side by side
+     * and `stretch` bond lengths long, the whole turned `degrees` about its middle. Atoms in the order of "CC(=O)N.CC(=O)N".
+     */
+    const dimer = (stretch: number, degrees: number) => {
+      const reach = L * Math.cos(Math.PI / 6), rise = L * Math.sin(Math.PI / 3), run = stretch * L;
+      const [top, bottom] = [300 - rise, 300 + rise];
+      const flat = [[300 - reach - L, 300], [300 - reach, 300], [300, top], [300, bottom],
+        [300 + run + reach + L, 300], [300 + run + reach, 300], [300 + run, bottom], [300 + run, top]] as const;
+      const [cx, cos, sin] = [300 + run / 2, Math.cos(degrees * Math.PI / 180), Math.sin(degrees * Math.PI / 180)];
+      const d = drawing("CC(=O)N.CC(=O)N", flat.map(([x, y]) => ({ x: cx + (x - cx) * cos + (y - 300) * sin, y: 300 - (x - cx) * sin + (y - 300) * cos })));
+      const [, , o1, n1, , , o2, n2] = d.atoms;
+      const molecule: MoleculeObject = { ...d.molecule, bonds: [...d.molecule.bonds,
+        { id: "x1", fromAtomId: n1!.id, toAtomId: o2!.id, order: "hydrogen" }, { id: "x2", fromAtomId: n2!.id, toAtomId: o1!.id, order: "hydrogen" }] };
+      const document = normalizeCommittedDocument(applyPatch(d.document, { op: "updateObject", objectId: molecule.id, changes: molecule }));
+      return { document, molecule: getSelectedMolecule(document)!, donors: [n1!.id, n2!.id], bonds: ["x1", "x2"] };
+    };
+    /** What the bond tool presses at `point`, as the canvas resolves it: the hover's target, then the drawn letter under it. */
+    const pressed = (document: ReturnType<typeof dimer>["document"], point: { x: number; y: number }) => {
+      const target = nativeMoleculeCanvasHoverTarget(document, point);
+      return nativeLabelPressTarget(document.pages[0]!, point, target) ?? (target?.kind === "bond" ? target : undefined);
+    };
+    const middleOf = (molecule: MoleculeObject, bondId: string) => {
+      const bond = molecule.bonds.find(({ id }) => id === bondId)!;
+      const [from, to] = [bond.fromAtomId, bond.toAtomId].map(id => molecule.atoms.find(atom => atom.id === id)!);
+      return { x: (from!.x + to!.x) / 2, y: (from!.y + to!.y) / 2 };
+    };
+
+    it("reaches its N, not the hydrogen bond, wherever the H stands on the bond's middle: an acetamide dimer, level, 1.5 bond lengths, turned by every degree", () => {
+      // The H of an NH2 turns to its acceptor and stands on the line, with its count behind it, so at some turns the atoms' middle lies on
+      // a letter of "H2". The rule that the middle of a bond between two labels stays the bond's is for a bond whose middle can be seen.
+      let onMiddle = 0, onLetters = 0;
+      for (let degrees = 0; degrees < 360; degrees++) {
+        const { document, molecule, donors, bonds } = dimer(1.5, degrees);
+        const boxes = nativeAtomLabelPressBoxes(molecule);
+        donors.forEach((donor, index) => {
+          for (const letter of hydrogenPoints(molecule, donor)) {
+            // Beyond the atom's round target: a press on the letter, which only a drawn letter's box holds.
+            const atom = molecule.atoms.find(({ id }) => id === donor)!;
+            if (Math.hypot(letter.x - atom.x, letter.y - atom.y) <= 8) continue;
+            if (atomLabelAtPoint(boxes, letter)?.atomId !== donor || !atomLabelAtPoint(boxes, letter)?.drawn) continue;
+            onLetters++;
+            const middle = middleOf(molecule, bonds[index]!);
+            if (Math.hypot(letter.x - middle.x, letter.y - middle.y) <= 3) onMiddle++;
+            expect(pressed(document, letter), `${degrees}: a press on the H of ${donor}`).toMatchObject({ kind: "atom", atomId: donor });
+          }
+        });
+      }
+      expect(onLetters).toBeGreaterThan(5000);
+      // The setup is met: at some turns the H's letter does stand on the middle of its hydrogen bond.
+      expect(onMiddle).toBeGreaterThan(5);
+    });
+
+    it("still changes the hydrogen bond on its dashes, wherever no letter is", () => {
+      let dashes = 0;
+      for (let degrees = 0; degrees < 360; degrees += 3) {
+        const { document, molecule, bonds } = dimer(1.5, degrees);
+        const boxes = nativeAtomLabelPressBoxes(molecule);
+        for (const id of bonds) {
+          const line = plannedBondStrokes(molecule).find(stroke => stroke.bondId === id)!;
+          const middle = { x: (line.x1 + line.x2) / 2, y: (line.y1 + line.y2) / 2 };
+          // The middle of the line that shows, between the two labels and off every letter.
+          if (Math.hypot(line.x2 - line.x1, line.y2 - line.y1) < 4 || atomLabelAtPoint(boxes, middle)?.drawn) continue;
+          dashes++;
+          expect(pressed(document, middle), `${degrees}: a press on the dashes of ${id}`).toMatchObject({ kind: "bond", bondId: id });
+        }
+      }
+      expect(dashes).toBeGreaterThan(100);
+    });
   });
 
   describe("a six-membered ring closed early, up to 11 degrees off", () => {

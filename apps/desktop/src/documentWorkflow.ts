@@ -11490,12 +11490,17 @@ function nativePageBond(page: NativePageObjects, target: NativeMoleculeDeleteTar
 
 /**
  * Whether `point` is at the middle of the bond `target` names and the bond keeps it even under letters: where both its
- * atoms have a drawn label, which leave next to nothing of the bond bare.
+ * atoms have a drawn label, which leave next to nothing of the bond bare. The rule is for a bond whose middle can be seen.
+ * A hydrogen bond has none to keep under a letter: its atoms' middle is not where its line is (the donor's H turns to the
+ * acceptor and stands on it), and the middle of its visible line, the part between the two labels, lies on no letter; the
+ * caller asks only for a point on a drawn letter, which is then the letter's. Its dashes stay the bond's wherever no letter
+ * is (`nativeLabelPressTarget`).
  */
 function nativeBondKeepsMiddleAt(page: NativePageObjects, target: NativeMoleculeDeleteTarget | undefined, point: PagePoint): boolean {
   const bond = nativePageBond(page, target);
   const molecule = page.objects.find((object) => object.id === target?.objectId);
   if (!bond || molecule?.type !== "molecule" || distance(point, bond.middle) > bondMiddleRadius) return false;
+  if (molecule.bonds.some((candidate) => target?.kind === "bond" && candidate.id === target.bondId && candidate.order === "hydrogen")) return false;
   const { labels } = nativeAtomLabelPressBoxes(nativeMoleculeAsPainted(molecule));
   return [bond.from, bond.to].every(({ id }) => labels.some(({ atomId }) => atomId === id));
 }

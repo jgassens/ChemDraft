@@ -10,6 +10,7 @@ import { MainWindow } from "./MainWindow";
 import * as cleanUpStereoGuard from "./cleanUpStereoGuard";
 import * as workflow from "./documentWorkflow";
 import { deferred } from "./testSupport/deferred";
+import { centerOf, letterInk, onInk } from "./testSupport/letterInk";
 import {
   applyNativeBondDisplayStyleTarget,
   createPhase4Document,
@@ -1102,6 +1103,24 @@ describe("bond-tool drags match bond clicks", () => {
       expect(atomLabelAtPoint(boxes, letter), "on the H").toMatchObject({ atomId: "b", drawn: true });
       const onH = await run("tool.bond", document, { from: 0, to: letter, altKey: true }, "held-on-H");
       expect(onH.after, "on the H").toEqual(edited.after);
+      // The moved H itself, found in the label plans and not by the press boxes the release is judged by: let go on the middle of its
+      // letter the drag edits the bond as on the N; let go on blank paper 12 px beside it, off every letter and the line, it draws.
+      const ink = letterInk(molecules(document)[0]!);
+      const hydrogen = ink.find(box => box.atomId === "b" && box.text === "H");
+      expect(hydrogen, "the N draws an H").toBeDefined();
+      const middleOfH = centerOf(hydrogen!), nitrogen = molecules(document)[0]!.atoms.find(atom => atom.id === "b")!;
+      expect(atomLabelAtPoint(boxes, middleOfH), "on the moved H").toMatchObject({ atomId: "b", drawn: true });
+      const onMovedH = await run("tool.bond", document, { from: 0, to: middleOfH, altKey: true }, "held-on-moved-H");
+      expect(onMovedH.after, "on the moved H").toEqual(edited.after);
+      const outward = Math.atan2(middleOfH.y - nitrogen.y, middleOfH.x - nitrogen.x) * 180 / Math.PI;
+      for (const side of [-1, 1]) {
+        const beside = polar(middleOfH, outward + side * 90, 12);
+        expect(onInk(ink, beside, 1), `beside the H ${side}`).toBe(false);
+        expect(atomLabelAtPoint(boxes, beside), `beside the H ${side}`).toBeUndefined();
+        const blank = await run("tool.bond", document, { from: 0, to: beside, altKey: true }, `held-beside-H-${side}`);
+        expect(blank.after[0]!.atoms, `beside the H ${side}`).toHaveLength(5);
+        expect(middle(blank.after[0]!), `beside the H ${side}`).toEqual(middle(blank.before[0]!));
+      }
       // As on a plain bond of this length, a free angle that stops short of the partner is drawn as aimed: 15 degrees
       // off the bond to the other side of it, where the N has no letters.
       for (const [degrees, reach] of [[-8, 1.6], [7, 1]] as const) {
