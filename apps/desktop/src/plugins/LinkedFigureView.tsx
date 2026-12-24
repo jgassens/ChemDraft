@@ -674,9 +674,11 @@ export function LinkedFigureView({
             ))}
           </select>
         </label>
-        <span className="lf-observe-frequency">
-          Observe {formatNucleus(spectrum.nucleus)}: {formatObserveFrequency(observeMHz)} MHz
-        </span>
+        {observeMHz === undefined ? null : (
+          <span className="lf-observe-frequency">
+            Observe {formatNucleus(spectrum.nucleus)}: {formatObserveFrequency(observeMHz)} MHz
+          </span>
+        )}
         {supportsComparison ? (
           <label className="lf-meta-field">
             Shift comparison

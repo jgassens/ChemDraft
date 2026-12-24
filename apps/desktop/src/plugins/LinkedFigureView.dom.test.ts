@@ -710,6 +710,31 @@ describe("LinkedFigureView", () => {
     expect(labelY).toBeLessThan(apexY);
   });
 
+  it.each([
+    ["31P", 300, "121.44"], ["31P", 400, "161.92"], ["31P", 600, "242.88"],
+    ["19F", 400, "376.35"], ["2H", 600, "92.10"], ["15N", 600, "60.80"],
+    ["11B", 300, "96.25"], ["29Si", 400, "79.48"], ["13C", 400, "100.58"], ["1H", 600, "600"]
+  ] as const)("shows the %s observe frequency at a %s MHz proton field", (nucleus, field, expected) => {
+    mount(createElement(LinkedFigureView, { spectrum: { ...spectrum, nucleus }, defaultSpectrometerMHz: field }));
+    expect(container!.querySelector(".lf-observe-frequency")!.textContent).toMatch(new RegExp(`: ${expected} MHz$`));
+    expect(container!.querySelector(".lf-spectrum")!.getAttribute("data-observe-frequency-mhz")).toBe(expected);
+  });
+
+  it("shows no observe frequency for a nucleus outside the ratio table, never the 1H value", () => {
+    const platinum: PluginLinkedFigureSpectrum = {
+      ...spectrum,
+      nucleus: "195Pt",
+      peaks: [{ id: "pt", ppm: 4, intensity: 1, label: "4.00", atomIndices: [0], couplings: [{ jHz: 300, partnerCount: 1 }] }]
+    };
+    mount(createElement(LinkedFigureView, { spectrum: platinum }));
+    expect(container!.querySelector(".lf-observe-frequency")).toBeNull();
+    expect(container!.querySelector(".lf-spectrum")!.hasAttribute("data-observe-frequency-mhz")).toBe(false);
+    expect(container!.textContent).not.toMatch(/Observe/);
+    // Still renders, as an unsplit resonance with finite geometry.
+    expect(container!.querySelector('[data-peak-id="pt"]')!.getAttribute("data-line-count")).toBe("1");
+    expect(container!.querySelector(".lf-curve")!.getAttribute("d")).not.toMatch(/NaN|Infinity/);
+  });
+
   it("offers Copy, Export (JCAMP-DX), and Full size actions in the toolbar", () => {
     mount(createElement(LinkedFigureView, { spectrum }));
     const labels = [...container!.querySelectorAll(".lf-btn")].map((button) => button.textContent);

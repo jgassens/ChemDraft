@@ -68,7 +68,8 @@ export interface SpectrumDrawingProps {
   /** Range of the axis in ppm. */
   view: { min: number; max: number };
   reversed: boolean;
-  observeMHz: number;
+  /** Observe frequency of the nucleus; undefined when the nucleus has no known ratio to 1H. */
+  observeMHz: number | undefined;
   alternativeSuffix: string;
   /** The line above the spectrum, for a geometry that has a place for it. */
   note: string;
@@ -99,7 +100,11 @@ export function SpectrumDrawing({
 
   // ---- realistic (summed pseudo-Voigt) spectrum -----------------------------------------------
   const ppmPerPx = (view.max - view.min) / plotWidth;
-  const halfWidthPpm = Math.max(LINE_HALF_WIDTH_HZ / observeMHz, MIN_HALF_WIDTH_PX * ppmPerPx);
+  // An unknown nucleus has no Hz-to-ppm conversion: draw the pixel-floor line width, not a 1H guess.
+  const halfWidthPpm = Math.max(
+    observeMHz === undefined ? 0 : LINE_HALF_WIDTH_HZ / observeMHz,
+    MIN_HALF_WIDTH_PX * ppmPerPx
+  );
   // Oversample finely enough that a peak this sharp is caught (≈3 samples across its half-width), but no
   // finer than 1px so zoomed-in views stay cheap.
   const sampleStep = Math.max(0.25, Math.min(1, halfWidthPpm / ppmPerPx / 3));
@@ -185,7 +190,7 @@ export function SpectrumDrawing({
       className="lf-spectrum"
       {...(geometry.actualSize ? { width: geometry.width, height: geometry.height } : undefined)}
       viewBox={`0 0 ${geometry.width} ${geometry.height}`}
-      data-observe-frequency-mhz={formatObserveFrequency(observeMHz)}
+      data-observe-frequency-mhz={observeMHz === undefined ? undefined : formatObserveFrequency(observeMHz)}
       role="img"
       aria-label={`Predicted ${formatNucleus(nucleus)} spectrum; scroll to zoom, drag to pan`}
       onPointerDown={interaction?.onPointerDown}
@@ -357,9 +362,11 @@ function curveClassName(style: CurveStyle): string {
  *  they spread apart as you zoom in. Falls back to a single line when the pattern is too dense. */
 function multipletLines(
   peak: { ppm: number; couplings?: PluginLinkedFigurePeak["couplings"] },
-  spectrometerMHz: number
+  spectrometerMHz: number | undefined
 ): { ppm: number; rel: number }[] {
   if (!Number.isFinite(peak.ppm)) return [];
+  // Without an observe frequency, J in Hz has no ppm spacing; show the resonance unsplit.
+  if (spectrometerMHz === undefined) return [{ ppm: peak.ppm, rel: 1 }];
   const couplings = (peak.couplings ?? []).filter((coupling) =>
     Number.isFinite(coupling.jHz) && Number.isFinite(coupling.partnerCount)
   );
