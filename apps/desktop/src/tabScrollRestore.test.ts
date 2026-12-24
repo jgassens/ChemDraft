@@ -107,6 +107,23 @@ describe("scheduleTabScrollRepaint", () => {
     expect(writes).toEqual([]);
   });
 
+  it("with includeOrigin, repaints a saved position of 0,0: one pixel out and back", () => {
+    const { target, writes } = canvas(stageAt(3));
+    const frames = manualFrames();
+    const onRestored = vi.fn();
+    start(target, { left: 0, top: 0 }, frames.scheduler, { includeOrigin: true, onRestored });
+    writes.length = 0;
+    frames.frame();
+    expect(writes).toEqual([]);
+    frames.frame();
+    expect(writes).toEqual([["left", 1], ["top", 1]]);
+    frames.frame();
+    expect(writes).toEqual([["left", 1], ["top", 1], ["left", 0], ["top", 0]]);
+    expect({ left: target.scrollLeft, top: target.scrollTop }).toEqual({ left: 0, top: 0 });
+    expect(onRestored).toHaveBeenCalledTimes(1);
+    expect(frames.pending()).toBe(0);
+  });
+
   it("writes nothing when the canvas cannot scroll", () => {
     const { target, writes } = canvas({ scrollWidth: 1085, scrollHeight: 705 });
     const frames = manualFrames();

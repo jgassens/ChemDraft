@@ -1,4 +1,5 @@
-// Re-applies a tab's restored canvas scroll after the new tab has been laid out and painted.
+// Re-applies a canvas scroll after the content it was set for has been laid out and painted: a tab's restored
+// scroll, and the scroll of a zoom about the visible centre.
 //
 // tab-blank-after-palette-value (1.2.6, macOS): switching to a tab zoomed to 300% while a palette
 // window held the keyboard left the canvas gray with one corner of page showing. The page's own
@@ -9,8 +10,12 @@
 // this moves one pixel to a reachable neighbour in one frame and writes the saved position back in
 // the next, which makes the engine move its layer. It runs on every platform (Linux uses WebKit too).
 //
+// A zoom sets the scroll the same way, in the commit that lays out the new scale (zoom-menu-stale-paint: after
+// 200% from the zoom menu a new bond was painted away from the pointer until a scroll notch). MainWindow runs
+// this pass after each zoom about the visible centre; wheel and pinch zooms do not.
+//
 // Frames, each requested from the previous one:
-//   1. the commit that installed the tab has been painted; nothing is written;
+//   1. the commit that installed the tab or the zoom has been painted; nothing is written;
 //   2. each scrollable axis moves one pixel (+1, or -1 where +1 is out of range);
 //   3. the saved position is written back and `onRestored` runs (the rulers re-read the canvas).
 // Before frames 2 and 3 the pass stops, leaving the scroll alone, if the target is gone, `isCurrent`
@@ -40,6 +45,8 @@ export interface AnimationFrameScheduler {
 }
 
 export interface TabScrollRepaintOptions {
+  /** Also run for a saved position of 0,0: the position still painted may be elsewhere (zooming out). */
+  includeOrigin?: boolean;
   /** False once the active tab or its view changed; the pass then stops without writing. */
   isCurrent?: () => boolean;
   /** Runs after the saved position has been written back. */
@@ -56,8 +63,8 @@ function neighbour(value: number, max: number): number | undefined {
 
 /**
  * Schedules the repaint pass for a scroll position that has just been written to `target`. Returns a
- * cancel function (safe to call more than once). Schedules nothing when `saved` is 0,0 or the target
- * cannot scroll.
+ * cancel function (safe to call more than once). Schedules nothing when the target cannot scroll, or
+ * when `saved` is 0,0 without `includeOrigin`.
  */
 export function scheduleTabScrollRepaint(
   target: TabScrollTarget,
@@ -66,7 +73,7 @@ export function scheduleTabScrollRepaint(
   options: TabScrollRepaintOptions = {}
 ): () => void {
   const idle = () => {};
-  if (saved.left === 0 && saved.top === 0) return idle;
+  if (saved.left === 0 && saved.top === 0 && !options.includeOrigin) return idle;
   if (target.scrollWidth - target.clientWidth < 1 && target.scrollHeight - target.clientHeight < 1) return idle;
   // What the element reports for this pass's immediate write; anything else later means something else moved it.
   let last: ScrollPosition = { left: target.scrollLeft, top: target.scrollTop };

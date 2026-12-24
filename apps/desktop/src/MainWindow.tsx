@@ -1456,6 +1456,12 @@ function clonedPointerDown(source: globalThis.PointerEvent): globalThis.PointerE
 /** Owner decision 3 (2026-12-04): a write that still lands during a held drag keeps the drag as its own Undo step. */
 const DRAG_STOPPED_BY_EDIT_STATUS = "Drag stopped by another edit. Undo steps back through it";
 
+/** Animation frames for the scroll repaint pass (tabScrollRestore.ts). */
+const windowAnimationFrames = {
+  request: (callback: () => void) => window.requestAnimationFrame(callback),
+  cancel: (handle: number) => window.cancelAnimationFrame(handle)
+};
+
 /**
  * The commands that still run while a gesture is held (owner decision 2, 2026-12-04), by exact id: none
  * changes the drawing or the selection. Every other command is refused, so a new command, a `document.*`
@@ -2460,7 +2466,7 @@ export function MainWindow({
   }>());
   // `resized`: the tab's zoom, pan or page size differs from the tab it replaced, so the scroll range changes with it.
   const pendingTabScrollRef = useRef<{ left: number; top: number; resized?: boolean } | undefined>(undefined);
-  /** Cancels the frames that re-apply the last tab switch's scroll (tabScrollRestore.ts). */
+  /** Cancels the frames that re-apply the last tab switch's or centre zoom's scroll (tabScrollRestore.ts). */
   const cancelTabScrollRepaintRef = useRef<() => void>(() => {});
   const [quitPromptOpen, setQuitPromptOpen] = useState<number>();
   const [quitPromptReady, setQuitPromptReady] = useState<number>();
@@ -5287,6 +5293,8 @@ export function MainWindow({
     clientPoint: ClientPoint;
     centerRulerInset?: number;
     documentIdentity: number;
+    /** A centre zoom requested while the canvas was scrolled away from 0,0. */
+    scrolledBefore: boolean;
   } | undefined>(undefined);
 
   // The last pointer zoom's anchor: consecutive notches at the same pointer keep its page point, so
@@ -5307,11 +5315,15 @@ export function MainWindow({
     lastPointerZoomAnchorRef.current = focalPagePoint && pointerZoom
       ? { focalPagePoint, clientPoint: { x: clientPoint.x, y: clientPoint.y }, documentIdentity }
       : undefined;
+    // Read now: by the commit that lays out a smaller scale the browser has already clamped the scroll.
+    const canvas = canvasRegionRef.current;
+    const scrolledBefore = !pointerZoom && !!canvas && (canvas.scrollLeft !== 0 || canvas.scrollTop !== 0);
     pendingZoomAnchorRef.current = focalPagePoint ? {
       focalPagePoint,
       clientPoint,
       centerRulerInset,
-      documentIdentity
+      documentIdentity,
+      scrolledBefore
     } : undefined;
     setViewport((current) => {
       const next = setViewportScale(current, nextScale);
@@ -5332,6 +5344,9 @@ export function MainWindow({
     const canvas = canvasRegionRef.current;
     const page = pageRef.current;
     if (!anchor || !canvas || !page || documentIdentityRef.current !== anchor.documentIdentity) return;
+    // A repaint pass still pending from an earlier zoom or tab switch must not fight this zoom.
+    cancelTabScrollRepaintRef.current();
+    cancelTabScrollRepaintRef.current = () => {};
     const pageRect = page.getBoundingClientRect();
     const focal = pageToClient(anchor.focalPagePoint, { pageRect, scale: viewport.scale });
     // Wheel/pinch keeps the point under the pointer; toolbar, menu and key zoom bring it back to the
@@ -5340,9 +5355,21 @@ export function MainWindow({
     const next = documentZoomAnchorLayout(canvas, stage, pageRect, focal,
       anchor.centerRulerInset === undefined ? { point: anchor.clientPoint }
         : { visible: documentZoomVisibleRect(canvas.getBoundingClientRect(), canvas, anchor.centerRulerInset) }, viewport);
-    applyDocumentZoomAnchorLayout(canvas, stage, next);
+    const written = applyDocumentZoomAnchorLayout(canvas, stage, next);
     if (next.translateX !== viewport.translateX || next.translateY !== viewport.translateY) {
       setViewport((current) => { viewportRef.current = { ...current, translateX: next.translateX, translateY: next.translateY }; return viewportRef.current; });
+    }
+    // The scroll was set in the turn that resized the content, so WebKit can keep painting the old position
+    // (tabScrollRestore.ts): write it again once the new size is painted. Centre zooms only.
+    if (anchor.centerRulerInset !== undefined) {
+      const tabId = activeDocumentTabIdRef.current;
+      cancelTabScrollRepaintRef.current = scheduleTabScrollRepaint(canvas, written, windowAnimationFrames, {
+        includeOrigin: anchor.scrolledBefore,
+        isCurrent: () => activeDocumentTabIdRef.current === tabId && documentIdentityRef.current === anchor.documentIdentity
+          && canvasRegionRef.current === canvas && viewportRef.current.scale === viewport.scale
+          && viewportRef.current.translateX === next.translateX && viewportRef.current.translateY === next.translateY,
+        onRestored: updateRulerFrame
+      });
     }
   }, [viewport]);
 
@@ -12045,10 +12072,7 @@ export function MainWindow({
       if (scroll.resized) {
         const tabId = activeDocumentTabIdRef.current;
         const view = viewportRef.current;
-        cancelTabScrollRepaintRef.current = scheduleTabScrollRepaint(canvas, scroll, {
-          request: callback => window.requestAnimationFrame(callback),
-          cancel: handle => window.cancelAnimationFrame(handle)
-        }, {
+        cancelTabScrollRepaintRef.current = scheduleTabScrollRepaint(canvas, scroll, windowAnimationFrames, {
           isCurrent: () => activeDocumentTabIdRef.current === tabId && canvasRegionRef.current === canvas
             && viewportRef.current.scale === view.scale && viewportRef.current.translateX === view.translateX
             && viewportRef.current.translateY === view.translateY,
