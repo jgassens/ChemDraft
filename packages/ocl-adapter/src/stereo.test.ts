@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import * as OCL from "openchemlib";
-import { ensureOclResources, generate3DConformerProgressive, perceiveUnrepresentableStereo } from "./index";
+import { assertConstrainedLayoutIdentity, depictSmiles2D, ensureOclResources, generate3DConformerProgressive, perceiveUnrepresentableStereo } from "./index";
 
 // 3D conformer generation/minimisation is CPU-heavy; under a fully parallel `vitest run` these
 // cases run ~2-3s each but can tip past the 5s default when the machine is loaded. Give them headroom
@@ -138,5 +138,64 @@ describe("perceiveUnrepresentableStereo — axial chirality a flat drawing can't
       const result = perceiveUnrepresentableStereo(molfileOf(smiles));
       expect(result.alleneAtoms.length + result.atropisomerBonds.length, smiles).toBe(0);
     }
+  });
+});
+
+describe("assertConstrainedLayoutIdentity compares every center on request", () => {
+  /** The atom lines of a V2000 molfile with new coordinates; everything else (wedges included) stays. */
+  const moved = (molfile: string, at: (x: number, y: number, atom: number) => [number, number]) => {
+    const lines = molfile.split("\n"), atomCount = Number(lines[3]!.slice(0, 3));
+    return lines.map((line, k) => {
+      if (k < 4 || k >= 4 + atomCount) return line;
+      const [x, y] = at(Number(line.slice(0, 10)), Number(line.slice(10, 20)), k - 4);
+      return x.toFixed(4).padStart(10) + y.toFixed(4).padStart(10) + line.slice(20);
+    }).join("\n");
+  };
+  const mirrored = (molfile: string) => moved(molfile, (x, y) => [-x, y]);
+  /** Two allenes with a wedge on one outer bond of each. */
+  const twoAllenes = () => {
+    const molecule = OCL.Molecule.fromSmiles("CC=C=CCC=C=CC");
+    molecule.inventCoordinates();
+    molecule.ensureHelperArrays(OCL.Molecule.cHelperCIP);
+    const centers = [2, 6];
+    centers.forEach((atom, k) => { molecule.setAtomParity(atom, k ? OCL.Molecule.cAtomParity2 : OCL.Molecule.cAtomParity1, false); });
+    molecule.setStereoBondsFromParity();
+    return molecule.toMolfile();
+  };
+  /** Two binaphthyl axes joined by a chain. */
+  const twoAxes = () => {
+    const molecule = OCL.Molecule.fromSmiles("Oc1ccc2ccccc2c1-c1c(OCCOc2ccc3ccccc3c2-c2c(O)ccc3ccccc23)ccc2ccccc12");
+    molecule.inventCoordinates();
+    molecule.ensureHelperArrays(OCL.Molecule.cHelperCIP);
+    const axes = Array.from({ length: molecule.getAllBonds() }, (_, bond) => bond).filter(bond => molecule.isBINAPChiralityBond(bond));
+    expect(axes).toHaveLength(2);
+    axes.forEach((bond, k) => {
+      molecule.setBondParity(bond, k ? OCL.Molecule.cBondParityEor1 : OCL.Molecule.cBondParityZor2, false);
+      molecule.setStereoBondFromBondParity(bond);
+    });
+    return molecule.toMolfile();
+  };
+
+  it.each([
+    { label: "the two centers of a meso compound", before: () => depictSmiles2D("C[C@H](O)[C@H](O)C").molfile, after: mirrored },
+    { label: "two allenes of opposite hand", before: twoAllenes, after: mirrored },
+    { label: "two axes of opposite hand", before: twoAxes, after: mirrored },
+    { label: "an E and a Z double bond", before: () => depictSmiles2D("C/C=C/CC/C=C\\C").molfile, after: () => depictSmiles2D("C/C=C\\CC/C=C/C").molfile }
+  ])("refuses $label that trade places, which the canonical code cannot see", ({ before, after }) => {
+    const drawn = before();
+    expect(() => assertConstrainedLayoutIdentity(drawn, after(drawn))).not.toThrow();
+    expect(() => assertConstrainedLayoutIdentity(drawn, after(drawn), { everyCenter: true }))
+      .toThrow("Clean Up Selection refused: the constrained layout would change stereochemistry. The drawing was kept unchanged.");
+    expect(() => assertConstrainedLayoutIdentity(drawn, moved(drawn, (x, y) => [-y, x]), { everyCenter: true })).not.toThrow();
+  });
+
+  it.each([
+    { label: "a ring with two groups cis or trans to each other, turned over with its wedges", before: () => depictSmiles2D("C[C@H]1CC[C@@H](O)CC1").molfile, after: mirrored },
+    // Pulled out of shape, a ring double bond gets an E/Z parity from the engine, although it has no E/Z.
+    { label: "a small ring back in shape", before: () => moved(depictSmiles2D("CC1=CCC(CC1)C(=C)C").molfile, (x, y, atom) => atom === 2 ? [x - 1.5, y - 0.5] : [x, y]),
+      after: () => depictSmiles2D("CC1=CCC(CC1)C(=C)C").molfile }
+  ])("accepts $label", ({ before, after }) => {
+    const drawn = before();
+    expect(() => assertConstrainedLayoutIdentity(drawn, after(drawn), { everyCenter: true })).not.toThrow();
   });
 });

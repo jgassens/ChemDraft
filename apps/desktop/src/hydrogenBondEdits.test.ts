@@ -14,7 +14,7 @@ import { hydrogenBondCases, withDashedSingleBonds, withHydrogenBonds, type Hydro
 import {
   applyChargeToolAtNativeAtom, applyFreeformSingleBondToolAtPoint, applyNativeAtomElementTarget,
   applyNativeAtomLabelClearTarget, applyNativeBondDisplayStyleTarget, applyNativeChainTool, applyNativeMoleculeBondOrderTarget,
-  applyNativeMoleculeBondOrderValueTarget, applyNativeMoleculeDeleteTarget, applyNativeTemplatePlacementPlan, cleanUpNativeMolecules2d,
+  applyNativeBondToolStyleTarget, applyNativeMoleculeBondOrderValueTarget, applyNativeMoleculeDeleteTarget, applyNativeTemplatePlacementPlan, cleanUpNativeMolecules2d,
   clearSelectedAtomIsotopes, commitNativeAtomLabelTarget, createPhase4Document, createSelectionClipboardPayload, findNativeMoleculeDeleteHit, flipSelectedDocumentObjects,
   nativeAtomSproutHotkeyTarget, nativeCarbonylHotkeyAtAtomTarget, nativeRingHotkeyAttachAtAtomTarget, nativeRingHotkeyFuseAtBondTarget,
   nativeSingleBondHotkeyAtAtomTarget, nativeTemplatePlacementResult, normalizeCommittedDocument, parseSelectionClipboardPayload,
@@ -90,7 +90,8 @@ function focus(testCase: HydrogenBondCase): { atomIds: string[]; bonds: Molecule
   return { atomIds: molecule.atoms.filter(atom => ends.has(atom.id)).map(atom => atom.id), bonds };
 }
 
-function bondEdits(objectId: string, bond: MoleculeBond): Edit[] {
+/** `dashedSingle`: the bond is drawn as a dashed single bond, on which the Bond tool makes it plain and a plain bond cycles on. */
+function bondEdits(objectId: string, bond: MoleculeBond, dashedSingle = false): Edit[] {
   const target = bondTarget(objectId, bond);
   const at = `on ${bond.id}`;
   return [
@@ -99,7 +100,13 @@ function bondEdits(objectId: string, bond: MoleculeBond): Edit[] {
     })),
     { name: `either double ${at}`, run: document => applyNativeMoleculeBondOrderValueTarget(document, target, "double", "either") },
     { name: `one-line-dashed double ${at}`, run: document => applyNativeMoleculeBondOrderValueTarget(document, target, "double", undefined, "dashed-second-line") },
-    { name: `cycle order ${at}`, run: document => applyNativeMoleculeBondOrderTarget(document, target) },
+    { name: `cycle order ${at}`, run: document => applyNativeMoleculeBondOrderTarget(document, target),
+      // The Bond tool takes a dashed single bond to the plain single bond the other side already has.
+      ...(dashedSingle ? { plain: (document: ChemDraftDocument) => document } : {}) },
+    // The three kind tools: each makes the same bond of a dashed single bond as of a plain one.
+    ...(["dashed-single", "dative", "hydrogen"] as const).map(style => ({
+      name: `${style} kind tool ${at}`, run: (document: ChemDraftDocument) => applyNativeBondToolStyleTarget(document, target, style)
+    })),
     ...(["wedge", "hashed", "wavy", "bold", "dashed"] as const).map(style => ({
       name: `${style} tool ${at}`, run: (document: ChemDraftDocument) => applyNativeBondDisplayStyleTarget(document, target, style)
     })),
@@ -217,13 +224,13 @@ function hydrogenBondEdits(testCase: HydrogenBondCase): Edit[] {
   ]);
 }
 
-function editsFor(testCase: HydrogenBondCase, rule?: "H"): Edit[] {
+function editsFor(testCase: HydrogenBondCase, rule?: "H" | "D"): Edit[] {
   const objectId = testCase.molecule.id;
   const { atomIds, bonds } = focus(testCase);
   const bonded = (a: string, b: string) => testCase.molecule.bonds.some(bond =>
     (bond.fromAtomId === a && bond.toAtomId === b) || (bond.fromAtomId === b && bond.toAtomId === a));
   return [
-    ...bonds.flatMap(bond => bondEdits(objectId, bond)),
+    ...bonds.flatMap(bond => bondEdits(objectId, bond, rule === "D" && testCase.dashedSingleBondIds.includes(bond.id))),
     ...atomIds.flatMap(atomId => atomEdits(objectId, atomId, atomIds.filter(other => other !== atomId && !bonded(atomId, other)))),
     ...moleculeEdits(testCase),
     ...(rule === "H" ? hydrogenBondEdits(testCase) : [])
@@ -231,7 +238,7 @@ function editsFor(testCase: HydrogenBondCase, rule?: "H"): Edit[] {
 }
 
 /** Runs each edit on both drawings; returns the edits whose answers differ, with both answers. */
-function differences(testCase: HydrogenBondCase, drawn: MoleculeObject, source: StoredSource, rule?: "H") {
+function differences(testCase: HydrogenBondCase, drawn: MoleculeObject, source: StoredSource, rule?: "H" | "D") {
   const plainDocument = place(testCase.molecule, source), drawnDocument = place(drawn, source);
   return editsFor(testCase, rule).flatMap(edit => {
     const expected = answers((edit.plain ?? edit.run)(plainDocument));
@@ -280,7 +287,7 @@ describe.each(editCases.map(testCase => [testCase.name, testCase] as const))("ed
     testCase.dashedSingleBondIds.length > 0
       ? "RULE D: every edit answers as on plain single bonds (stored as %s)"
       : "RULE D skipped: this case has no plain single bond to swap (stored as %s)", source => {
-      expect(differences(testCase, withDashedSingleBonds(testCase), source)).toEqual([]);
+      expect(differences(testCase, withDashedSingleBonds(testCase), source, "D")).toEqual([]);
     }, 120_000);
 });
 

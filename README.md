@@ -60,7 +60,9 @@ later. Both update themselves from inside the app. The `.deb` registers `.chemdr
 To install on Linux:
 
 1. Open the [latest release](https://github.com/jgassens/ChemDraft/releases/latest) and look for
-   the files that end in `_amd64.deb` and `_amd64.AppImage`.
+   the files that end in `_amd64.deb` and `_amd64.AppImage`. Until 1.2.6 is out, the newest Linux
+   files are the [1.2.4 beta](https://github.com/jgassens/ChemDraft/releases/tag/v1.2.4), whose file
+   names contain `-beta`.
 2. Download the `.deb` or the AppImage, and `SHA256SUMS-linux.txt`. To check the download, run
    `sha256sum --ignore-missing -c SHA256SUMS-linux.txt` in the same folder, and make sure the
    `OK` line names the file you are about to install. If your browser renamed the download (for
