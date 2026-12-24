@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, join } from "node:path";
 
-import { type ArrowObject, type ChemDraftDocument } from "@chemdraft/chem-core";
+import { atomicNumberForElementSymbol, type ArrowObject, type ChemDraftDocument } from "@chemdraft/chem-core";
 import { ensureSvgFontsLoaded, exportDocumentToSvg } from "@chemdraft/export-engine";
 import { type FigureStyle } from "@chemdraft/layout-engine";
 import { analyzeStructureDetailed, createReactionProductAligner } from "@chemdraft/rdkit-adapter";
@@ -621,6 +621,23 @@ function reactionFormula(result: CompositionResult): string | undefined {
 /** A radical reaction agent: no radical is ever shown above the arrow as SMILES text or a formula. */
 class RadicalAgentRefusal extends Error {}
 
+/**
+ * Whether any part has an odd number of electrons, so cannot be closed-shell. Checked per part, because two
+ * odd parts add up to an even total; an odd total always has an odd part. A part with a pseudoatom ("*") has
+ * no known electron count and is not judged. Isotopes of hydrogen are listed under "H".
+ */
+function hasOddElectronPart(result: CompositionResult): boolean {
+  return result.components.some((component) => {
+    let electrons = -component.charge;
+    for (const { symbol, count } of component.elements) {
+      const atomicNumber = atomicNumberForElementSymbol(symbol);
+      if (atomicNumber === undefined) return false;
+      electrons += atomicNumber * count;
+    }
+    return electrons % 2 !== 0;
+  });
+}
+
 async function agentText(smiles: string, index: number): Promise<ReactionAgentText> {
   try {
     const detailed = await analyzeStructureDetailed({
@@ -638,7 +655,8 @@ async function agentText(smiles: string, index: number): Promise<ReactionAgentTe
     if (composition?.kind !== "composition") {
       throw new Error("RDKit composition did not return a source result.");
     }
-    if (composition.radicalElectronCount) {
+    // Null means the engine could not count them beside a dative bond, not that there are none.
+    if (composition.radicalElectronCount ?? hasOddElectronPart(composition)) {
       throw new RadicalAgentRefusal(
         `Reaction agent "${smiles}" is a radical. ChemDraft cannot yet show a radical above the reaction arrow; ` +
         "give it as a reactant or product, or name it in the conditions text."

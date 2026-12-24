@@ -12,6 +12,7 @@ import * as rdkitAdapter from "@chemdraft/rdkit-adapter";
 import { chemicalIdentityMolfile, planReactionLabels, reactionLabelWrapWidthInBonds, stereoPerceptionMolfile, verifyRadicalMarks } from "@chemdraft/document-workflow-core";
 import { buildSmilesDocument, canonicalSmiles } from "../document";
 
+import { runAnalyzeCommand } from "./analyze";
 import {
   renderReactionScheme,
   runReactionCommand,
@@ -397,8 +398,9 @@ describe("chemdraft reaction", () => {
     // A radical on an atom away from a dative bond is still a radical agent: the bond is left out of what the engine reads,
     // and the unpaired electron it finds on the other atoms is counted.
     const outputs: Record<string, string> = { "not-a-smiles": "bad-agent.svg", "[CH3]": "radical-agent.svg", [tempo]: "tempo-agent.svg",
-      "[CH2]N->B": "dative-radical-agent.svg" };
-    for (const agent of ["not-a-smiles", "[CH3]", tempo, "[CH2]N->B"]) {
+      "[CH2]N->B": "dative-radical-agent.svg", "[NH2]->B": "dative-donor-radical-agent.svg",
+      "[NH2]->B.[NH2]->B": "dative-two-radicals-agent.svg" };
+    for (const agent of Object.keys(outputs)) {
       const out = join(outputDirectory, outputs[agent]!);
       const stdout: string[] = [];
       const code = await runReactionCommand(
@@ -419,12 +421,23 @@ describe("chemdraft reaction", () => {
   });
 
   it("takes an agent with a dative bond, which is not a radical", async () => {
-    const agents = ["N->B", "CCO(CC)->B(F)(F)F", "N->[Zn]"];
+    const agents = ["N->B", "CCO(CC)->B(F)(F)F", "N->[Zn]", "c1ccn(->B)cc1", "[NH4+].[Cl-]", "[2H]N->B"];
     const rendered = await renderReactionScheme({ reactants: ["CCO"], products: ["CC=O"], agents });
     expect(rendered.agentTexts.map((agent) => [agent.smiles, agent.hillFormula])).toEqual([
-      ["N->B", "BH6N"], ["CCO(CC)->B(F)(F)F", "C4H10BF3O"], ["N->[Zn]", "H3NZn"]
+      ["N->B", "BH6N"], ["CCO(CC)->B(F)(F)F", "C4H10BF3O"], ["N->[Zn]", "H3NZn"],
+      ["c1ccn(->B)cc1", "C5H8BN"], ["[NH4+].[Cl-]", "ClH4N"], ["[2H]N->B", "H5DBN"]
     ]);
     expect(rendered.agentTexts.every((agent) => agent.source === "formula")).toBe(true);
+  });
+
+  it("leaves the analysis of a radical dative agent as it was", async () => {
+    const stdout: string[] = [];
+    const code = await runAnalyzeCommand(["--smiles", "[NH2]->B", "--format", "json"],
+      { stdout: (line) => stdout.push(line), stderr: () => undefined });
+    expect(code).toBe(0);
+    const line = JSON.parse(stdout[0]!) as { run: { results: { kind: string }[] } };
+    expect(line.run.results.find((result) => result.kind === "composition"))
+      .toMatchObject({ formula: "BH5N", radicalElectronCount: null });
   });
 
   it("rejects out-of-range reaction widths before rendering batch jobs", async () => {
