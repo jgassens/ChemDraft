@@ -4,7 +4,8 @@ import { exportDocumentToCdx, exportDocumentToCdxml, importCdx, openChemDraftPay
 import { cdxElementFromOrderedTree, readCdx, type CdxElement } from "../../../packages/cdx-compat/src/cdxBinary";
 import { parseCdxml } from "../../../packages/cdx-compat/src/cdxmlXml";
 import {
-  applyNativeMoleculePartsDelete, clearSelectedAtomIsotopes, commitNativeAtomLabelTarget, nativeSingleBondHotkeyAtAtomTarget,
+  applyFreeformSingleBondToolAtPoint, applyNativeAtomElementTarget, applyNativeMoleculePartsDelete, applySingleBondToolAtNativeAtom,
+  clearSelectedAtomIsotopes, commitNativeAtomLabelTarget, nativeSingleBondHotkeyAtAtomTarget,
   normalizeCommittedDocument, selectDocumentObject
 } from "./documentWorkflow";
 
@@ -37,6 +38,65 @@ const bondTo = (document: ChemDraftDocument, element: string) => {
 };
 
 const all = (root: CdxElement, name: string): CdxElement[] => [...(root.name === name ? [root] : []), ...root.kids.flatMap(kid => all(kid, name))];
+
+it("writes atoms drawn after an erased group atom even when its id is reused", () => {
+  const contents = `<CDXML BondLength="30"><page id="1">
+    <fragment id="2"><n id="3" p="160 200" Element="8"/></fragment>
+    <fragment id="50"><n id="51" p="200 200" Element="7"/>
+      <n id="60" p="226 215" NodeType="Nickname"><t><s>OMe</s></t><fragment id="70">
+        <n id="71" p="226 215" Element="8"/><n id="72" p="226 215"/>
+        <n id="73" p="226 215" NodeType="ExternalConnectionPoint"/>
+        <b id="74" B="73" E="71"/><b id="75" B="71" E="72"/>
+      </fragment></n><b id="52" B="51" E="60"/></fragment></page></CDXML>`;
+  const molecules = (document: ChemDraftDocument) => document.pages[0]!.objects.filter((object): object is MoleculeObject => object.type === "molecule");
+  const graph = (document: ChemDraftDocument) => {
+    const ms = molecules(document);
+    return {
+      atoms: ms.flatMap(molecule => molecule.atoms.map(atom => atom.element)).sort(),
+      bonds: ms.flatMap(molecule => molecule.bonds.map(bond => [
+        molecule.atoms.find(atom => atom.id === bond.fromAtomId)!.element,
+        molecule.atoms.find(atom => atom.id === bond.toAtomId)!.element
+      ].sort().join("-") + `:${bond.order}`)).sort()
+    };
+  };
+
+  for (const scenario of ["new nitrogen", "bond to water", "new carbon"] as const) {
+    const document = opened(contents);
+    const molecule = molecules(document).find(item => item.superatoms.some(group => group.label === "OMe"))!;
+    const group = molecule.superatoms.find(item => item.label === "OMe")!;
+    const oxygen = molecule.atoms.find(atom => group.atomIds!.includes(atom.id) && atom.element === "O")!;
+    const carbon = molecule.atoms.find(atom => group.atomIds!.includes(atom.id) && atom.element === "C")!;
+    const water = molecules(document).find(item => item.id !== molecule.id)!.atoms[0]!;
+    const bare = normalizeCommittedDocument(applyNativeMoleculePartsDelete(document,
+      { objectId: molecule.id, atomIds: [carbon.id], bondIds: [] }));
+    const before = new Set(molecules(bare).find(item => item.id === molecule.id)!.atoms.map(atom => atom.id));
+    let drawn = scenario === "bond to water"
+      ? normalizeCommittedDocument(applyFreeformSingleBondToolAtPoint(bare, molecule.id, oxygen.id, { x: water.x, y: water.y }))
+      : normalizeCommittedDocument(applySingleBondToolAtNativeAtom(bare, { kind: "atom", objectId: molecule.id, atomId: oxygen.id, distanceToPointer: 0 }));
+    const added = molecules(drawn).find(item => item.id === molecule.id)!.atoms.find(atom => !before.has(atom.id))!;
+    expect(added.id, scenario).toBe(carbon.id);
+    if (scenario === "new nitrogen") {
+      drawn = normalizeCommittedDocument(applyNativeAtomElementTarget(drawn,
+        { kind: "atom", objectId: molecule.id, atomId: added.id, distanceToPointer: 0 }, "N"));
+    }
+    const expected = scenario === "new nitrogen" ? { atoms: ["N", "N", "O", "O"], bonds: ["N-O:single", "N-O:single"] }
+      : scenario === "bond to water" ? { atoms: ["N", "O", "O"], bonds: ["N-O:single", "O-O:single"] }
+      : { atoms: ["C", "N", "O", "O"], bonds: ["C-O:single", "N-O:single"] };
+    expect(graph(drawn), scenario).toEqual(expected);
+    for (const format of ["CDXML", "CDX"] as const) {
+      const file = format === "CDXML" ? exportDocumentToCdxml(drawn, { embedNativePayload: false }) : exportDocumentToCdx(drawn, { embedNativePayload: false });
+      const root = "bytes" in file ? readCdx(file.bytes) : cdxElementFromOrderedTree(parseCdxml(file.contents));
+      const reopened = "bytes" in file ? importCdx(file.bytes) : openChemDraftPayload(file.contents);
+      expect.soft(graph(reopened.document!), `${scenario} ${format} graph`).toEqual(expected);
+      if (scenario !== "new carbon") {
+        expect.soft(all(root, "n").some(node => node.kids.some(kid => kid.name === "fragment")), `${scenario} ${format} group`).toBe(false);
+        expect.soft(all(root, "t").some(text => text.kids.some(run => run.text?.includes("OMe"))), `${scenario} ${format} text`).toBe(false);
+        expect.soft(molecules(reopened.document!).flatMap(item => item.superatoms), `${scenario} ${format} imported group`).toHaveLength(0);
+        if (format === "CDXML") expect.soft(file.warnings.map(warning => warning.code), scenario).toContain("cdxml.superatom_not_collapsed");
+      }
+    }
+  }
+});
 /** The element number at the far end of each bond the group's BondOrdering names. */
 function saved(document: ChemDraftDocument, format: "CDXML" | "CDX") {
   const options = { embedNativePayload: false };
