@@ -1,8 +1,9 @@
-export const Engine3DProtocolVersion = 2 as const;
+// The engine's own number is kProtocolVersion in packages/avogadro3d-adapter/vendor/src/engine3d_session.cpp.
+export const Engine3DProtocolVersion = 3 as const;
 export const DefaultEngine3DMaxMessageBytes = 4 * 1024 * 1024;
 
 export type Engine3DStructureFormat = "molfile-v2000" | "molfile-v3000";
-export type Engine3DCoordinateReason = "embed" | "initial-relax" | "drag" | "settle" | "commit";
+export type Engine3DCoordinateReason = "embed" | "initial-relax" | "drag" | "settle" | "optimize" | "commit";
 
 export interface Engine3DCoordinate {
   x: number;
@@ -35,6 +36,14 @@ export interface Engine3DSessionInput {
   bondSignature: string;
   selectedAtomIds?: readonly string[];
   coords3dByAtomId?: Readonly<Record<string, Engine3DCoordinate>>;
+  /**
+   * Open on the seed as given: no depth jitter and no `initial-relax`, so the `embed` coordinates equal
+   * the seed's exactly and nothing moves until an atom is pulled or `optimizeStep` is asked for. The seed
+   * is `coords3dByAtomId`, or the molfile's own coordinates without it; one that lacks an atom is refused.
+   * Every later shape is held to the seed's stereocenters and double bonds. Left out, the engine relaxes
+   * the seed as it opens.
+   */
+  keepSeed?: boolean;
 }
 
 export interface Engine3DReadyCapabilities {
@@ -49,6 +58,8 @@ export type Engine3DForceFieldStatus =
   | "running"
   | "converged"
   | "not-converged"
+  /** The last step was refused, and undone; `warning` says why. */
+  | "guarded"
   | "not-run"
   | "optimized"
   | "skipped"
@@ -101,12 +112,64 @@ export interface Engine3DEndDragRequest extends Engine3DEnvelope {
   cancelled?: boolean;
 }
 
+/**
+ * Optimize the whole molecule by one chunk, from where the last `optimizeStep` stopped. The engine sends
+ * nothing unasked: the host asks for the next chunk when it wants the next frame, until `settled`. Any
+ * other request may come in between and works from the coordinates as they are.
+ */
+export interface Engine3DOptimizeStepRequest extends Engine3DEnvelope {
+  type: "optimizeStep";
+  sessionId: string;
+  /** Iterations to run at most: 1 to `Engine3DOptimizeStepMaxIterations`, which the engine clamps it to. */
+  iterations?: number;
+}
+
 export type Engine3DRequest =
   | Engine3DCreateSessionRequest
   | Engine3DSessionRequest
   | Engine3DBeginDragRequest
   | Engine3DUpdateDragRequest
-  | Engine3DEndDragRequest;
+  | Engine3DEndDragRequest
+  | Engine3DOptimizeStepRequest;
+
+/** What `optimizeStep` runs when the request names no `iterations`. */
+export const Engine3DOptimizeStepDefaultIterations = 10;
+export const Engine3DOptimizeStepMaxIterations = 50;
+
+/**
+ * Why an optimization ended.
+ * - `converged`: no atom feels more than a negligible force.
+ * - `no-progress`: the energy stopped falling before that.
+ * - `iteration-limit`: the engine's ceiling for one optimization.
+ * - `refused`: the step would have broken the geometry or the stereo, so it was undone.
+ * - `atom-held`: an atom is being dragged; ask again after `endDrag`.
+ * - `unavailable`: the force field has no parameters for the molecule, or it is a single atom.
+ * - `failed`: the optimizer failed; the coordinates are those before the step.
+ */
+export const Engine3DOptimizeStopReasons = [
+  "converged", "no-progress", "iteration-limit", "refused", "atom-held", "unavailable", "failed"
+] as const;
+export type Engine3DOptimizeStopReason = (typeof Engine3DOptimizeStopReasons)[number];
+
+/**
+ * The result of an `optimizeStep` response. `coordinatesChanged` (reason `optimize`) follows it unless the
+ * step was `refused`, `atom-held`, `unavailable` or `failed`: then no atom has moved.
+ */
+export interface Engine3DOptimizeStepResult {
+  /** Iterations kept: 0 when the step was undone, or the shape was already at rest. */
+  iterationsRun: number;
+  /** The energy of the current coordinates, in kJ/mol. Left out when there is none to report. */
+  energy?: number;
+  /** The largest force on an atom, in kJ/(mol*Angstrom). Left out when the step was not kept. */
+  maxForce?: number;
+  /** How far the atom that moved most moved in this step, in Angstrom. */
+  maxAtomMove: number;
+  /** The optimization is over: a loop stops here, whatever `stopReason` says. */
+  settled: boolean;
+  /** Present exactly when `settled`. */
+  stopReason?: Engine3DOptimizeStopReason;
+  warning?: string;
+}
 
 export interface Engine3DResponse extends Engine3DEnvelope {
   type: "response";
@@ -208,6 +271,10 @@ export function parseEngine3DMessageLine(
   if (requiresSessionId(value.type) && (typeof value.sessionId !== "string" || value.sessionId.length === 0)) {
     return { ok: false, error: `Engine 3D "${value.type}" message is missing sessionId.` };
   }
+  if (value.type === "optimizeStep" && value.iterations !== undefined &&
+      !(Number.isInteger(value.iterations) && (value.iterations as number) >= 1)) {
+    return { ok: false, error: "Engine 3D \"optimizeStep\" iterations must be a whole number of at least 1." };
+  }
   return { ok: true, message: value as unknown as Engine3DMessage };
 }
 
@@ -264,15 +331,38 @@ export function validateEngine3DCommit(
   return { ok: errors.length === 0, errors };
 }
 
+/** An `optimizeStep` response's result, or undefined when it is not one. */
+export function parseEngine3DOptimizeStepResult(value: unknown): Engine3DOptimizeStepResult | undefined {
+  if (!isRecord(value)) return undefined;
+  const { iterationsRun, energy, maxForce, maxAtomMove, settled, stopReason, warning } = value;
+  const valid = Number.isInteger(iterationsRun) && (iterationsRun as number) >= 0 &&
+    Number.isFinite(maxAtomMove) && (maxAtomMove as number) >= 0 &&
+    (energy === undefined || Number.isFinite(energy)) &&
+    (maxForce === undefined || Number.isFinite(maxForce)) &&
+    typeof settled === "boolean" &&
+    (settled ? Engine3DOptimizeStopReasons.some((reason) => reason === stopReason) : stopReason === undefined) &&
+    (warning === undefined || typeof warning === "string");
+  return valid ? (value as unknown as Engine3DOptimizeStepResult) : undefined;
+}
+
 export interface FakeEngine3DSession {
   readonly sessionId: string;
   send(request: Engine3DRequest): Engine3DMessage[];
   commit(): Engine3DCommitResult;
 }
 
+/** How many `optimizeStep` requests the fake's optimization takes to settle. */
+export const FakeEngine3DOptimizeSteps = 3;
+
+/**
+ * A session without mechanics, for tests of the host. Its optimization settles after
+ * `FakeEngine3DOptimizeSteps` steps, each moving every atom 0.01 along z.
+ */
 export function createFakeEngine3DSession(input: Engine3DSessionInput, sessionId = "fake-engine3d-session"): FakeEngine3DSession {
   let coordinateRevision = 0;
   let draggedAtomId: string | undefined;
+  let atomHeld = false;
+  let optimizeSteps = 0;
   const coords: Record<string, Engine3DCoordinate> = {};
   input.atomIdByMolfileIndex.forEach((atomId, index) => {
     coords[atomId] = input.coords3dByAtomId?.[atomId] ?? { x: index * 1.5, y: 0, z: 0 };
@@ -346,13 +436,18 @@ export function createFakeEngine3DSession(input: Engine3DSessionInput, sessionId
               coordinateRevision,
               coords3dByAtomId: { ...coords }
             }),
-            coordinatesChanged(request, "embed")
+            coordinatesChanged(request, "embed"),
+            ...(input.keepSeed
+              ? [event(request, "energyChanged", { energy: forceField.energy, forceField: { ...forceField, status: "not-run" } })]
+              : [])
           ];
         case "beginDrag":
           if (!coords[request.atomId]) {
             return [errorResponse(request, `Unknown atom "${request.atomId}".`)];
           }
           draggedAtomId = request.atomId;
+          atomHeld = true;
+          optimizeSteps = 0;
           return [
             response(request, { draggedAtomId }),
             event(request, "selectionChanged", { selectedAtomIds: [draggedAtomId] })
@@ -374,12 +469,40 @@ export function createFakeEngine3DSession(input: Engine3DSessionInput, sessionId
             return [errorResponse(request, `Unknown atom "${request.atomId}".`)];
           }
           draggedAtomId = undefined;
+          atomHeld = false;
           coordinateRevision += 1;
           return [
             response(request, { coordinateRevision, cancelled: request.cancelled === true }),
             coordinatesChanged(request, "settle"),
             event(request, "energyChanged", { energy: forceField.energy, forceField })
           ];
+        case "optimizeStep": {
+          if (atomHeld) {
+            const held: Engine3DOptimizeStepResult = { iterationsRun: 0, maxAtomMove: 0, settled: true, stopReason: "atom-held" };
+            return [response(request, held)];
+          }
+          for (const atomId of Object.keys(coords)) coords[atomId] = { ...coords[atomId], z: coords[atomId].z + 0.01 };
+          coordinateRevision += 1;
+          optimizeSteps += 1;
+          const settled = optimizeSteps >= FakeEngine3DOptimizeSteps;
+          if (settled) optimizeSteps = 0;
+          const result: Engine3DOptimizeStepResult = {
+            iterationsRun: Math.min(request.iterations ?? Engine3DOptimizeStepDefaultIterations, Engine3DOptimizeStepMaxIterations),
+            energy: forceField.energy,
+            maxForce: settled ? 0 : 1,
+            maxAtomMove: 0.01,
+            settled,
+            ...(settled ? { stopReason: "converged" } : {})
+          };
+          return [
+            response(request, result),
+            coordinatesChanged(request, "optimize"),
+            event(request, "energyChanged", {
+              energy: forceField.energy,
+              forceField: { ...forceField, status: settled ? "converged" : "running" }
+            })
+          ];
+        }
         case "commit":
           return [response(request, commit())];
         case "ping":
