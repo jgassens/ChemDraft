@@ -17419,6 +17419,11 @@ export interface ElectronMarkFollowOptions {
    * did not move is kept exactly as it was.
    */
   independentlyMovedMarkIds?: ReadonlySet<string>;
+  /**
+   * Leave out the step that turns a mark off a letter (owner decision 2026-12-23): the rigid rule alone, as marks followed
+   * their atoms before it. No caller of the app sets it; the tests that compare the step with the rigid behavior it amends do.
+   */
+  rigidOnly?: boolean;
 }
 
 /**
@@ -17529,24 +17534,35 @@ function electronMarkAtomOwners(page: DocumentPage): Map<string, { objectId: str
 
 /**
  * How many molecules one edit reads the letters of (and how many marks in all), and how many marks it moves off
- * a letter, at most; the same in the preview and in the commit (both run `followElectronMarksWithMovedAtoms`),
- * so the frame shown is the frame recorded. Marks past a limit stay where the edit put them: the first ones in
- * page order are the ones read. A molecule read costs its label plan (about 30 us for a ring), a mark moved a
- * search (about 300 us), so these bound what 200 marked rings turned together add to a frame (3 ms or so, 5 ms at
- * the worst, measured on 200 pyrrole rings turned in a group).
+ * a letter, at most. A gesture is resolved once from its start (`pagesResolvedFrom`), so the frame shown is the frame
+ * recorded even where a limit stops the step. Marks past a limit stay where the edit put them: the first ones in
+ * page order are the ones read. The molecule and mark limits are well past what 64 corrections need (a molecule read
+ * costs its label plan, about 30 us for a ring; a mark moved a search, about 300 us), so the 64 corrected marks are
+ * the limit that binds; the others only bound a page of thousands of marked molecules turned together.
  */
-export const ELECTRON_MARK_LETTER_MAX_MOLECULES = 20;
-export const ELECTRON_MARK_LETTER_MAX_EXAMINED = 256;
-export const ELECTRON_MARK_LETTER_MAX_CORRECTED = 6;
+export const ELECTRON_MARK_LETTER_MAX_MOLECULES = 512;
+export const ELECTRON_MARK_LETTER_MAX_EXAMINED = 1024;
+export const ELECTRON_MARK_LETTER_MAX_CORRECTED = 64;
 
 /**
  * The marks the operation's own carry placed (`carriedElectronMarkPatches`: Spin 3D, its release, the
- * engine relayout of Clean Up and Clean Up 3D), as the mark objects it wrote. Those marks already have
- * their way off the labels (layout-engine `carryElectronMarksToRedrawnMolecule`); the step that keeps
- * marks off letters leaves a mark object in this set alone, so none is corrected twice. A later edit
- * that rewrites the mark writes a new object, which is not in the set.
+ * engine relayout of Clean Up and Clean Up 3D), and the marks the step that keeps marks off letters has moved
+ * (`electronMarksKeptOffLettersPatches`), as the mark objects written. Carried marks already have their way off the
+ * labels (layout-engine `carryElectronMarksToRedrawnMolecule`) and the step's marks are clear of them already: the
+ * step leaves a mark object in this set alone, so none is corrected twice, in the commit that is handed a preview's
+ * result least of all. A later edit that rewrites the mark writes a new object, which is not in the set.
  */
 const marksPlacedByCarry = new WeakSet<DocumentObject>();
+
+/**
+ * Each page the step that keeps marks off letters has resolved, by the page it left, with the page it started from and
+ * the moves it made. A gesture is resolved once, from its start: a preview shows the result, and the release is handed
+ * that result (`resolveElectronMarksInSelectionTransform` and the commit's own `carryElectronMarksWithMovedAtoms` run
+ * on it again, from the same start). The step then makes the moves it made, and searches no more: marks it could not
+ * move (no free spot) or did not reach (past a limit) stay where the preview showed them, and none is found a spot
+ * that the preview did not show.
+ */
+const pagesResolvedFrom = new WeakMap<DocumentPage, { from: DocumentPage; patches: readonly DocumentPatch[] }>();
 
 /** Records the marks a carry wrote into `document`, by the ids of its patches. */
 function withCarriedMarksNoted(document: ChemDraftDocument, carried: readonly DocumentPatch[]): ChemDraftDocument {
@@ -17563,12 +17579,14 @@ function withCarriedMarksNoted(document: ChemDraftDocument, carried: readonly Do
  * the marks followed their atoms. Only a mark whose ink was clear of the letters before and meets them
  * now moves, along the circle about its atom at the same distance; owner, anchor, charge and radical
  * count are not touched. Left alone: a mark the operation moved by itself (`independent`), a mark the
- * operation's own carry placed (`marksPlacedByCarry`), and a mark with no atom in the changed molecule.
+ * operation's own carry placed (`marksPlacedByCarry`), a mark with no atom in the changed molecule, and a mark whose
+ * id is not unique in the document (`ambiguousMarkIds`: a patch names its object by id alone, and would write to the
+ * first object of that id, which may stand on another page).
  */
 function electronMarksKeptOffLettersPatches(
   page: DocumentPage, nextPage: DocumentPage, changedMoleculeIds: ReadonlySet<string>,
   owners: ReadonlyMap<string, { objectId: string; atomId: string }>, independent: ReadonlySet<string> | undefined,
-  reconcile = false
+  ambiguousMarkIds: ReadonlySet<string>, reconcile = false
 ): DocumentPatch[] {
   const molecules = new Map<string, { before: MoleculeObject; after: MoleculeObject }>();
   const marksPage = nextPage;
@@ -17579,7 +17597,7 @@ function electronMarksKeptOffLettersPatches(
   const nextObjects = objectByIdIndex(nextPage.objects);
   const groups = new Map<string, { group: ElectronMarkLetterGroup; marks: ElectronMarkObject[]; marksBefore: Map<string, ElectronMarkObject> }>();
   for (const mark of page.objects) {
-    if (mark.type !== "electron-mark" || independent?.has(mark.id)) continue;
+    if (mark.type !== "electron-mark" || independent?.has(mark.id) || ambiguousMarkIds.has(mark.id)) continue;
     if (mark.markKind !== "charge" && mark.markKind !== "radical-dot" && mark.markKind !== "lone-pair") continue;
     const owner = owners.get(mark.id);
     const next = nextMarks.get(mark.id);
@@ -17680,6 +17698,14 @@ export interface ElectronMarkFollowResult {
  * no clear spot stay where the edit put them. Owner, anchor, charge, radical count and label text never change.
  * The step runs here, after the patches and before the associations are pinned, so the preview and the commit
  * get the same marks from the same function; it is bounded per edit (`ELECTRON_MARK_LETTER_MAX_*`).
+ *
+ * "Clear of the letters" is judged by the ink the mark draws (a radical's dot, a lone pair's two dots, turned), and the
+ * spot it turns to keeps the mark tools' lead over the other atoms and is not one the page edge would push aside. Every
+ * mark that stands before and after the edit is judged against the letters before and after, whatever the edit was: a
+ * charge added or removed changes the label too. A gesture is resolved once, from its start: a commit handed a
+ * preview's result (from the same start) makes the moves the preview showed (`pagesResolvedFrom`), and marks this
+ * step has moved are not corrected again (`marksPlacedByCarry`). A mark whose id another object of the document
+ * bears is left alone (`objectIdsUsedTwice`). `options.rigidOnly` leaves the step out.
  */
 export function followElectronMarksWithMovedAtoms(
   before: ChemDraftDocument,
@@ -17691,7 +17717,8 @@ export function followElectronMarksWithMovedAtoms(
   const patches: DocumentPatch[] = [];
   const pinnedPages: { pageId: string; owners: ReadonlyMap<string, { objectId: string; atomId: string } | undefined>; stationary: Set<string> }[] = [];
   // The pages with a molecule the edit changed, for the step that keeps marks off letters.
-  const letterPages: { page: DocumentPage; changedMoleculeIds: ReadonlySet<string>; owners: ReadonlyMap<string, { objectId: string; atomId: string }>; reconcile: boolean }[] = [];
+  const letterPages: { page: DocumentPage; changedMoleculeIds: ReadonlySet<string>; owners: ReadonlyMap<string, { objectId: string; atomId: string }>; reconcile: boolean;
+    resolved?: readonly DocumentPatch[] }[] = [];
   for (const page of before.pages) {
     const nextPage = after.pages.find((candidate) => candidate.id === page.id);
     if (!nextPage || nextPage.objects === page.objects) continue;
@@ -17720,19 +17747,38 @@ export function followElectronMarksWithMovedAtoms(
     }
     const owners = electronMarkAtomOwners(page);
     const independent = options.independentlyMovedMarkIds;
-    // The molecules whose letters may have changed: the ones the edit changed, and the ones that own a mark whose own
-    // ink changed (a second charge: a bigger sign, and normalization writes the atom's new charge).
+    // The molecules whose letters may have changed: the ones the edit changed, the ones that own a mark whose own ink
+    // changed (a second charge: a bigger sign, and normalization writes the atom's new charge), and the ones that own a
+    // mark the edit added or removed (a charge added or removed changes the label its atom writes, once normalization
+    // has written the charge). Every mark of such a molecule that stands before and after is then judged against the
+    // letters before and after, whatever the edit was.
     const letterMoleculeIds = new Set(changedMoleculeIds);
     let reconcile = false;
     for (const mark of page.objects) {
       if (mark.type !== "electron-mark") continue;
       const next = nextObjects.get(mark.id);
-      if (next?.type !== "electron-mark" || next === mark || !electronMarkInkChanged(mark, next)) continue;
+      if (!next) {
+        const markOwner = owners.get(mark.id);
+        if (markOwner) { letterMoleculeIds.add(markOwner.objectId); reconcile = true; }
+        continue;
+      }
+      if (next.type !== "electron-mark" || next === mark || !electronMarkInkChanged(mark, next)) continue;
       const markOwner = owners.get(mark.id);
       if (markOwner) letterMoleculeIds.add(markOwner.objectId);
       if (next.charge !== mark.charge || next.radical !== mark.radical || next.markKind !== mark.markKind) reconcile = true;
     }
-    if (letterMoleculeIds.size) letterPages.push({ page, changedMoleculeIds: letterMoleculeIds, owners, reconcile });
+    const priorObjects = objectByIdIndex(page.objects);
+    let addedOwners: ReadonlyMap<string, { objectId: string; atomId: string }> | undefined;
+    for (const mark of nextPage.objects) {
+      if (mark.type !== "electron-mark" || priorObjects.has(mark.id)) continue;
+      const markOwner = (addedOwners ??= electronMarkAtomOwners(nextPage)).get(mark.id);
+      if (markOwner) { letterMoleculeIds.add(markOwner.objectId); reconcile = true; }
+    }
+    // A page this step has already resolved from this very start (a preview's result, handed to its own commit) gets the
+    // moves it was resolved with, and no new search.
+    const resolved = pagesResolvedFrom.get(nextPage);
+    if (letterMoleculeIds.size && !options.rigidOnly) letterPages.push({ page, changedMoleculeIds: letterMoleculeIds, owners, reconcile,
+      ...(resolved?.from === page ? { resolved: resolved.patches } : {}) });
     const stationary = new Set<string>();
     let carriedInPlace = false;
     for (const mark of page.objects) {
@@ -17812,13 +17858,22 @@ export function followElectronMarksWithMovedAtoms(
   // Then a mark a letter would land on turns about its atom to a free spot (owner decision 2026-12-23),
   // for every molecule the edit changed, in one pass per page. The marks it moves count as followed:
   // they keep their atom, and are pinned to it below like the rest.
-  for (const { page, changedMoleculeIds, owners, reconcile } of letterPages) {
+  let ambiguousMarkIds: ReadonlySet<string> | undefined;
+  const resolvedPages: { page: DocumentPage; patches: readonly DocumentPatch[] }[] = [];
+  for (const { page, changedMoleculeIds, owners, reconcile, resolved: replayed } of letterPages) {
     const nextPage = document.pages.find((candidate) => candidate.id === page.id);
     if (!nextPage) continue;
-    const letterPatches = electronMarksKeptOffLettersPatches(page, nextPage, changedMoleculeIds, owners, options.independentlyMovedMarkIds, reconcile);
+    const present = new Set(nextPage.objects.map((object) => object.id));
+    const letterPatches = replayed?.filter((patch) => patch.op === "updateObject" && present.has(patch.objectId))
+      ?? electronMarksKeptOffLettersPatches(page, nextPage, changedMoleculeIds, owners, options.independentlyMovedMarkIds,
+        ambiguousMarkIds ??= objectIdsUsedTwice(document), reconcile);
+    resolvedPages.push({ page, patches: replayed ?? letterPatches });
     if (!letterPatches.length) continue;
     document = applyPatches(document, letterPatches, { now: phase4Timestamp });
-    for (const patch of letterPatches) if (patch.op === "updateObject") followedMarkIds.add(patch.objectId);
+    const patched = new Set<string>();
+    for (const patch of letterPatches) if (patch.op === "updateObject") { followedMarkIds.add(patch.objectId); patched.add(patch.objectId); }
+    const resolved = document.pages.find((candidate) => candidate.id === page.id);
+    for (const object of resolved?.objects ?? []) if (object.type === "electron-mark" && patched.has(object.id)) marksPlacedByCarry.add(object);
     if (!pinnedPages.some((entry) => entry.pageId === page.id)) {
       pinnedPages.push({ pageId: page.id, owners: committedElectronMarkAssignments(page).anchorByMarkId, stationary: new Set() });
     }
@@ -17846,7 +17901,19 @@ export function followElectronMarksWithMovedAtoms(
     }
   }
   if (pins.length) document = applyPatches(document, pins, { now: phase4Timestamp });
+  // The pages this step resolved, by the page they are now: the commit of this gesture, handed the result, leaves them.
+  for (const { page, patches } of resolvedPages) {
+    const resolved = document.pages.find((candidate) => candidate.id === page.id);
+    if (resolved) pagesResolvedFrom.set(resolved, { from: page, patches });
+  }
   return { document, followedMarkIds };
+}
+
+/** The ids borne by more than one object of the document (any page): a patch that names one of them writes to the first. */
+function objectIdsUsedTwice(document: ChemDraftDocument): Set<string> {
+  const seen = new Set<string>(), twice = new Set<string>();
+  for (const page of document.pages) for (const object of page.objects) (seen.has(object.id) ? twice : seen).add(object.id);
+  return twice;
 }
 
 /**

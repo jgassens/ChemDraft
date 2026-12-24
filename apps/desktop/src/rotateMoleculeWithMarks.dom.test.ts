@@ -241,9 +241,10 @@ describe.each(["macos", "windows"] as const)("Rotate molecule with the molecule'
     } else {
       expect(o1.x).toBeCloseTo(rigid.x, 4);
       expect(o1.y).toBeCloseTo(rigid.y, 4);
-      // The mark's own angle (a lone pair's orientation) turns with it.
-      expect(((markAfter.rotation - markBefore.rotation - 90) % 360 + 540) % 360 - 180).toBeCloseTo(0, 4);
     }
+    // The mark's own stored angle (a lone pair's orientation; a sign's, drawn upright, is kept) turns with the molecule by
+    // the quarter turn, wherever the mark sits: giving way to a letter slides it about its atom and does not turn it.
+    expect(((markAfter.rotation - markBefore.rotation - 90) % 360 + 540) % 360 - 180).toBeCloseTo(0, 4);
     expect([markAfter.width, markAfter.height]).toEqual([markBefore.width, markBefore.height]);
 
     // Chemistry is unchanged: canonical SMILES, total charge, every atom's charge and radicals.

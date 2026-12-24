@@ -12,14 +12,13 @@
 // `normalizeCommittedDocument`, as MainWindow's `prepareDocumentCommit` runs them).
 import { beforeAll, describe, expect, it } from "vitest";
 import type { ChemDraftDocument, ElectronMarkObject, MoleculeObject } from "@chemdraft/chem-core";
-import {
-  atomLabelRunClipShapes, electronMarkInkRadius, electronMarkMeetsLabelInk, planMoleculeAtomLabels, transformPointForObject
-} from "@chemdraft/layout-engine";
+import { electronMarkMeetsLabelInk, planMoleculeAtomLabels, transformPointForObject } from "@chemdraft/layout-engine";
 import { depictSmiles2D, ensureOclResources } from "@chemdraft/ocl-adapter";
 import * as workflow from "./documentWorkflow";
 import { PRESERVE_CHEMISTRY, flipChemistry, selectionTransformChemistry, type CommitChemistryPolicy } from "./commitChemistryGuard";
 import { resolveElectronMarksAfterMoleculePartMove, resolveElectronMarksInSelectionTransform } from "./electronMarkDrop";
 import { markCenteredAt } from "./testSupport/markGivesWay";
+import { inkGapToLetters, renderedDiscs, type Disc } from "./testSupport/markInk";
 
 type Point = { x: number; y: number };
 type Kind = "charge" | "lone-pair" | "radical-dot";
@@ -77,46 +76,46 @@ function turnedBy(start: ChemDraftDocument, degrees: number) {
   return { preview: preview.document, commit: committed(selected, preview.document, policy) };
 }
 
-// How far a mark's ink is from a letter: the gap to the glyph ink boxes `atomLabelRunClipShapes` gives, less
-// the mark's ink radius (below zero: the ink touches the letter). Measured here from the shapes alone, so it
-// is independent of the search that moves the marks.
-function letterGap(molecule: MoleculeObject, mark: ElectronMarkObject): number {
-  const c = centerOf(mark), reach = electronMarkInkRadius(mark);
+// The ink a mark draws is read off the page render plan (`renderedDiscs`: a radical's dot at 2.1 px, a lone pair's two
+// dots turned, the blank between them clear), and the letters off the glyph boxes `atomLabelRunClipShapes` gives, so
+// the measures below are independent of the search that moves the marks and of its ink measure.
+const discsOf = (document: ChemDraftDocument, mark: ElectronMarkObject): Disc[] => renderedDiscs(document.pages[0], mark);
+
+/** How far a mark's ink is from a letter: the gap to the glyph ink boxes, less the radius of each disc (below zero: it touches the letter). */
+function letterGap(document: ChemDraftDocument, mark: ElectronMarkObject): number {
+  return inkGapToLetters(molecules(document)[0], discsOf(document, mark));
+}
+
+/** How far a mark's ink is from the nearest bond line (the drawn line's centre, so no stroke is counted). */
+function bondGap(document: ChemDraftDocument, mark: ElectronMarkObject): number {
+  const molecule = molecules(document)[0], atoms = new Map(molecule.atoms.map(atom => [atom.id, transformPointForObject(molecule, atom)]));
   let least = Infinity;
-  for (const plan of planMoleculeAtomLabels(molecule)) {
-    for (const shape of atomLabelRunClipShapes(plan.layout.runs, plan.drawingStyle) ?? []) {
-      const box = { x: shape.box.x + plan.anchor.x, y: shape.box.y + plan.anchor.y, width: shape.box.width, height: shape.box.height };
-      least = Math.min(least, Math.hypot(Math.max(box.x - c.x, 0, c.x - box.x - box.width), Math.max(box.y - c.y, 0, c.y - box.y - box.height)) - reach);
-    }
+  for (const c of discsOf(document, mark)) for (const bond of molecule.bonds) {
+    const a = atoms.get(bond.fromAtomId)!, b = atoms.get(bond.toAtomId)!;
+    const dx = b.x - a.x, dy = b.y - a.y, length = dx * dx + dy * dy || 1;
+    const t = Math.max(0, Math.min(1, ((c.x - a.x) * dx + (c.y - a.y) * dy) / length));
+    least = Math.min(least, Math.hypot(c.x - a.x - t * dx, c.y - a.y - t * dy) - c.r);
   }
   return least;
 }
 
-/** How far a mark's ink is from the nearest bond line (the drawn line's centre, so no stroke is counted). */
-function bondGap(molecule: MoleculeObject, mark: ElectronMarkObject): number {
-  const c = centerOf(mark), atoms = new Map(molecule.atoms.map(atom => [atom.id, transformPointForObject(molecule, atom)]));
-  let least = Infinity;
-  for (const bond of molecule.bonds) {
-    const a = atoms.get(bond.fromAtomId)!, b = atoms.get(bond.toAtomId)!;
-    const dx = b.x - a.x, dy = b.y - a.y, length = dx * dx + dy * dy || 1;
-    const t = Math.max(0, Math.min(1, ((c.x - a.x) * dx + (c.y - a.y) * dy) / length));
-    least = Math.min(least, Math.hypot(c.x - a.x - t * dx, c.y - a.y - t * dy));
-  }
-  return least - electronMarkInkRadius(mark);
-}
-
 /** How far this mark's ink is from the nearest other mark's ink. */
-function markGap(mark: ElectronMarkObject, others: readonly ElectronMarkObject[]): number {
-  const c = centerOf(mark);
-  return Math.min(Infinity, ...others.filter(other => other.id !== mark.id).map(other =>
-    Math.hypot(centerOf(other).x - c.x, centerOf(other).y - c.y) - electronMarkInkRadius(mark) - electronMarkInkRadius(other)));
+function markGap(document: ChemDraftDocument, mark: ElectronMarkObject, others: readonly ElectronMarkObject[]): number {
+  let least = Infinity;
+  for (const c of discsOf(document, mark)) for (const other of others.filter(candidate => candidate.id !== mark.id)) {
+    for (const d of discsOf(document, other)) least = Math.min(least, Math.hypot(d.x - c.x, d.y - c.y) - c.r - d.r);
+  }
+  return least;
 }
 
 /** Whether a mark's ink meets a letter, a bond line or another mark of the drawing. */
 function meetsAnything(document: ChemDraftDocument, mark: ElectronMarkObject): boolean {
   const molecule = molecules(document)[0];
-  return electronMarkMeetsLabelInk(molecule, mark) || letterGap(molecule, mark) < 0 || bondGap(molecule, mark) < 0 || markGap(mark, marksOf(document)) < 0;
+  return electronMarkMeetsLabelInk(molecule, mark) || letterGap(document, mark) < 0 || bondGap(document, mark) < 0 || markGap(document, mark, marksOf(document)) < 0;
 }
+
+/** Whether the mark's ink, drawn as it stands, comes within the engine's clearance (1 px) of a letter, read from the render. */
+const inkOnLetter = (document: ChemDraftDocument, mark: ElectronMarkObject) => letterGap(document, mark) < 1;
 
 const owner = (document: ChemDraftDocument, mark: ElectronMarkObject) =>
   workflow.committedElectronMarkAssignments(document.pages[0]).anchorByMarkId.get(mark.id);
@@ -128,18 +127,22 @@ const spot = (mark: ElectronMarkObject) => [mark.x, mark.y, mark.rotation, mark.
 
 /**
  * Whether some place on the circle about the mark's atom, at its distance, is clear of letters, bond lines and
- * other marks (a 1-degree sampling, each judged by the engine's own test and the independent ones above), by
- * a margin the search's 2.5-degree steps cannot miss: the sweep asks a mark to be clear only where one exists.
+ * other marks (a 1-degree sampling, each judged by the engine's own test and the independent ones above), and nearer
+ * its own atom than any other (the mark tools' lead, `electronMarkOwnLeadMarginPx`, or at least a plain lead), by a
+ * margin the search's 2.5-degree steps cannot miss: the sweep asks a mark to be clear only where one exists.
  */
 function freeSpotExists(document: ChemDraftDocument, mark: ElectronMarkObject): boolean {
   const molecule = molecules(document)[0], found = owner(document, mark)!;
-  const atom = transformPointForObject(molecule, molecule.atoms.find(candidate => candidate.id === found.atomId)!);
+  const points = molecule.atoms.map(candidate => ({ id: candidate.id, ...transformPointForObject(molecule, candidate) }));
+  const atom = points.find(candidate => candidate.id === found.atomId)!;
   const c = centerOf(mark), radius = Math.hypot(c.x - atom.x, c.y - atom.y), start = Math.atan2(c.y - atom.y, c.x - atom.x);
   for (let degree = 0; degree < 360; degree++) {
     const angle = start + degree * Math.PI / 180;
     const at = { x: atom.x + Math.cos(angle) * radius, y: atom.y + Math.sin(angle) * radius };
     const candidate = { ...markCenteredAt(mark, at), rotation: mark.markKind === "lone-pair" ? mark.rotation + degree : mark.rotation };
-    if (!electronMarkMeetsLabelInk(molecule, candidate) && letterGap(molecule, candidate) > 2 && bondGap(molecule, candidate) > 4 && markGap(candidate, marksOf(document)) > 2) return true;
+    const lead = Math.min(...points.filter(other => other.id !== atom.id).map(other => Math.hypot(at.x - other.x, at.y - other.y))) - radius;
+    if (lead > 0.5 && !electronMarkMeetsLabelInk(molecule, candidate) && letterGap(document, candidate) > 2 && bondGap(document, candidate) > 4 &&
+      markGap(document, candidate, marksOf(document)) > 2) return true;
   }
   return false;
 }
@@ -171,12 +174,16 @@ describe("a mark gives way to a letter, and only to a letter", () => {
           // Where the rigid place meets a letter the mark has given way, and ends clear where a free spot exists.
           const rigid = marksOf(workflow.normalizeCommittedDocument(workflow.rotateDocumentObjectsAroundPoint(before, [molecules(before)[0].id], CENTER, degrees)))[0];
           sweep.cases += 1;
-          const rigidMeetsLetter = letterGap(molecules(commit)[0], rigid) < 0 || electronMarkMeetsLabelInk(molecules(commit)[0], rigid);
+          // A mark whose drawn ink is a clear pixel off every letter box (read from the render) cannot meet a letter by the
+          // engine's glyph ink, which is never nearer than the box: it must not move. One that meets a letter
+          // by the engine's glyph ink, or overlaps a letter box, must move where a clear spot exists.
+          const rigidMeetsLetter = letterGap(commit, rigid) < 0 || electronMarkMeetsLabelInk(molecules(commit)[0], rigid);
           if (rigidMeetsLetter) sweep.onLetter.before += 1;
-          if (!rigidMeetsLetter) {
-            expect(spot(after), `${label}: no letter is met, so the offset stays exactly rigid`).toEqual(spot(rigid));
+          if (!inkOnLetter(commit, rigid)) {
+            expect(spot(after), `${label}: its drawn ink is clear of every letter, so the offset stays exactly rigid`).toEqual(spot(rigid));
             continue;
           }
+          if (!rigidMeetsLetter) continue;
           const away = Math.hypot(centerOf(after).x - centerOf(rigid).x, centerOf(after).y - centerOf(rigid).y);
           if (spot(after).join() === spot(rigid).join()) {
             // It stays on the letter only where no clear spot exists (the sampling below finds none either).
@@ -258,7 +265,7 @@ describe("what turns a mark off a letter", () => {
           const rigid = marksOf(nudged)[0];
           if (spot(next).join() !== spot(rigid).join()) {
             moved += 1;
-            expect(electronMarkMeetsLabelInk(molecules(nudged)[0], rigid) || letterGap(molecules(nudged)[0], rigid) < 0, "it moved only for a letter").toBe(true);
+            expect(electronMarkMeetsLabelInk(molecules(nudged)[0], rigid) || inkOnLetter(nudged, rigid), "it moved only for a letter").toBe(true);
             expect(meetsAnything(after, next)).toBe(false);
           } else if (!meetsAnything(nudged, rigid) || !freeSpotExists(nudged, rigid)) {
             expect(spot(next)).toEqual(spot(mark));
@@ -297,7 +304,7 @@ describe("what stays where it is", () => {
         object.id === mark.id ? { ...markCenteredAt(mark, onLetter), anchor: { kind: "atom" as const, objectId: molecule.id, atomId: n.id }, atomAssociation: "explicit" as const } : object) })) } as ChemDraftDocument);
       molecule = molecules(before)[0];
       const placed = marksOf(before)[0];
-      expect(electronMarkMeetsLabelInk(molecule, placed) || letterGap(molecule, placed) < 0, `${kind}: the mark is on a letter by hand`).toBe(true);
+      expect(electronMarkMeetsLabelInk(molecule, placed) || inkOnLetter(before, placed), `${kind}: the mark is on a letter by hand`).toBe(true);
       const atom = transformPointForObject(molecule, molecule.atoms.find(candidate => candidate.id === n.id)!);
       for (const degrees of [30, 90, 137, 180, 270]) {
         const { preview, commit } = turnedBy(before, degrees);
@@ -333,7 +340,7 @@ describe("what stays where it is", () => {
     const turned = workflow.rotateDocumentObjectsAroundPoint(select(before, [molecule.id]), [molecule.id], CENTER, 90);
     // A file as saved (rigid, on a letter) comes back as it was: normalization reads no mark off a letter.
     const rigid = marksOf(turned)[0];
-    expect(electronMarkMeetsLabelInk(molecules(turned)[0], rigid) || letterGap(molecules(turned)[0], rigid) < 0).toBe(true);
+    expect(electronMarkMeetsLabelInk(molecules(turned)[0], rigid) || inkOnLetter(turned, rigid)).toBe(true);
     expect(spot(marksOf(workflow.normalizeCommittedDocument(turned))[0])).toEqual(spot(rigid));
   });
 });

@@ -657,7 +657,6 @@ import {
   cleanUpStructureStatus,
   type NativeMoleculeRelayoutEngine,
   carryElectronMarksWithMovedAtoms,
-  clearElectronMarksOfNewBonds,
   clearElectronMarksOfNewBondsForCommit,
   type AtomMotion,
   cleanUpNativeMolecules2dGuarded,
@@ -1648,14 +1647,25 @@ function commitChemistryRefusal(
   return messages.length > 0 ? chemistryRefusalStatus(messages) : undefined;
 }
 /**
+ * The commit policy of a placement drag by its kind (`commitNativePlacementDrag` records with it, and the frames shown
+ * before the release are judged by it): bonds, chains and templates are scoped chemistry edits, a lone pair is a mark tool.
+ */
+function nativePlacementChemistry(kind: string): CommitChemistryPolicy {
+  return kind === "single-bond" ? structureEditChemistry("draw this bond")
+    : kind === "chain" ? structureEditChemistry("draw this chain")
+    : kind === "template" ? structureEditChemistry("place this template")
+    : kind === "lone-pair" ? CHEMISTRY_EDIT : PRESERVE_CHEMISTRY;
+}
+/**
  * A bond, chain or template placement frame (the press and every drag move) as its commit will
- * record it: compared with the document at the start of the drag, the marks of every atom that
- * gained a bond already stand clear (`clearElectronMarksOfNewBonds`, as `prepareDocumentCommit`
- * applies it), so a sign is shown where it lands and does not jump on release. Every other
- * placement frame is shown as it is.
+ * record it: the marks go through the commit's own step (`committedMarksOfEdit`, as `prepareDocumentCommit`
+ * applies it) from the document at the start of the drag, so the marks of every atom that gained a bond stand
+ * clear, and a sign that the atom's new letters would cover has turned off them, where the release puts them: it
+ * does not jump on release. Every other placement frame is shown as it is.
  */
 function nativePlacementPreviewDocument(kind: string, startDocument: ChemDraftDocument, frame: ChemDraftDocument): ChemDraftDocument {
-  return kind === "single-bond" || kind === "chain" || kind === "template" ? clearElectronMarksOfNewBonds(startDocument, frame) : frame;
+  return kind === "single-bond" || kind === "chain" || kind === "template"
+    ? committedMarksOfEdit(startDocument, frame, nativePlacementChemistry(kind)) : frame;
 }
 /**
  * The marks of a commit as `prepareDocumentCommit` records them, before normalizing: carried with
@@ -19449,10 +19459,7 @@ export function MainWindow({
     // draw onto (fuse, extend, join), never another molecule (a standalone one placed beside B must
     // not take B's loose charge mark). A lone pair is a mark tool: a document-wide chemistry edit.
     // Arrows, art lines, orbitals and brackets must leave every molecule as it was.
-    const chemistry = drag.kind === "single-bond" ? structureEditChemistry("draw this bond")
-      : drag.kind === "chain" ? structureEditChemistry("draw this chain")
-      : drag.kind === "template" ? structureEditChemistry("place this template")
-      : drag.kind === "lone-pair" ? CHEMISTRY_EDIT : PRESERVE_CHEMISTRY;
+    const chemistry = nativePlacementChemistry(drag.kind);
     if (drag.kind === "template" || drag.kind === "orbital" || drag.kind === "bracket" ||
       (!drag.dragging && (drag.kind === "arrow" || drag.kind === "art-line"))) {
       commitInsertionHistoryWithPageFit(drag.startDocument, placed, drag.kind === "bracket" ? `Draw ${drag.bracketKind} bracket pair`

@@ -5678,6 +5678,17 @@ class MoleculeInkObstacles {
     return [...indices].sort((left, right) => left - right).flatMap(index => this.partsOf(index));
   }
 
+  /**
+   * Every atom within `radius` of `center` (and possibly more), with its page point: `atomsNear` for a molecule of a few
+   * atoms (a ring), read straight from its points, so a query of many molecules does not build each one's grid for it.
+   */
+  atomPointsNear(center: LayoutPoint, radius: number): { id: string; point: LayoutPoint }[] {
+    if (this.atomPoints.size > 64) return this.atomsNear(center, radius);
+    const found: { id: string; point: LayoutPoint }[] = [];
+    for (const [id, point] of this.atomPoints) if (!(distance(center, point) > radius)) found.push({ id, point });
+    return found;
+  }
+
   /** The atoms near `center` (within `radius` and a cell, and every atom that cannot be gridded), with their page points. */
   atomsNear(center: LayoutPoint, radius: number): { id: string; point: LayoutPoint }[] {
     this.buildGrid();
@@ -7718,6 +7729,17 @@ function electronDotMarkFragment(object: ElectronMarkObject, layerIndex: number,
 }
 
 /**
+ * A dot mark's drawn dot: its radius, and, for a lone pair, how far each of its two dots stands from the frame
+ * centre along the mark's own axis. The one geometry `electronDotFragments` draws and `electronMarkDrawnInk` measures.
+ */
+function electronDotGeometry(object: ElectronMarkObject, scaled: boolean): { dotRadius: number; spacing: number } {
+  const sizeScale = Math.min(object.width, object.height) / 18;
+  const dotRadius = scaled ? (1.35 + electronMarkStrokeWidth(object) * 0.5) * sizeScale : 2.1;
+  const spacing = scaled ? Math.max(2.1 * 1.6 * sizeScale, dotRadius * 1.1) : dotRadius * 1.6;
+  return { dotRadius, spacing };
+}
+
+/**
  * The dots of a lone-pair or radical-dot mark, centered in its frame: the one glyph both a stored mark
  * (`electronDotMarkFragment`) and a lone hydrogen atom's implied radical (`impliedRadicalFragments`)
  * draw.
@@ -7725,9 +7747,7 @@ function electronDotMarkFragment(object: ElectronMarkObject, layerIndex: number,
 function electronDotFragments(object: ElectronMarkObject, scaled: boolean): PageSvgElementFragment[] {
   const centerX = object.x + object.width / 2;
   const centerY = object.y + object.height / 2;
-  const sizeScale = Math.min(object.width, object.height) / 18;
-  const dotRadius = scaled ? (1.35 + electronMarkStrokeWidth(object) * 0.5) * sizeScale : 2.1;
-  const spacing = scaled ? Math.max(2.1 * 1.6 * sizeScale, dotRadius * 1.1) : dotRadius * 1.6;
+  const { dotRadius, spacing } = electronDotGeometry(object, scaled);
   const dots = object.markKind === "lone-pair"
     ? [centerX - spacing, centerX + spacing]
     : [centerX];
@@ -17090,6 +17110,31 @@ export function electronMarkInkBounds(mark: ElectronMarkInkShape & { rotation?: 
     height: Math.max(...discs.map(disc => disc.y + disc.r)) - y };
 }
 
+/** One disc of a mark's drawn ink, centred on a page point. */
+export interface ElectronMarkInkDisc { x: number; y: number; r: number }
+
+/**
+ * The ink a stored mark draws, as discs on the page, for judging whether a letter lands on it. A radical dot is its
+ * one dot, at the radius it is drawn with (`electronDotGeometry`, 2.1 px at the default size); a lone pair is its two
+ * dots, turned about the frame centre by the mark's own rotation as the renderer turns them, with the blank between;
+ * a charge is the disc of its drawn reach (`electronMarkInkRadius`: a plain sign is smaller than a circled one, a 2+ is
+ * larger). The footprint `carriedElectronMarkInkRadius` gives a dot is for placement beside bonds, not for this.
+ */
+export function electronMarkDrawnInk(mark: ElectronMarkObject): ElectronMarkInkDisc[] {
+  const center = electronMarkCenter(mark);
+  if (mark.markKind !== "lone-pair" && mark.markKind !== "radical-dot") return [{ ...center, r: electronMarkInkRadius(mark) }];
+  const { dotRadius, spacing } = electronDotGeometry(mark, electronMarkUsesScaledGeometry(mark));
+  const frame = { x: mark.x, y: mark.y, width: mark.width, height: mark.height, rotation: mark.rotation };
+  return (mark.markKind === "lone-pair" ? [-spacing, spacing] : [0])
+    .map(dx => ({ ...transformPointForObject(frame, { x: center.x + dx, y: center.y }), r: dotRadius }));
+}
+
+/** How far the ink `electronMarkDrawnInk` gives a mark reaches from its centre. */
+export function electronMarkDrawnInkReach(mark: ElectronMarkObject): number {
+  const center = electronMarkCenter(mark);
+  return electronMarkDrawnInk(mark).reduce((reach, disc) => Math.max(reach, distance(center, disc) + disc.r), 0);
+}
+
 /** One mark a redrawn molecule carries: the stored mark (page frame) and the atom it follows. */
 export interface ElectronMarkCarryEntry {
   mark: Pick<ElectronMarkObject, "id" | "markKind" | "x" | "y" | "width" | "height" | "rotation"> &
@@ -17224,7 +17269,9 @@ export interface ElectronMarkRelabelPlacement {
  * Where no spot meets all of that, the mark stays where it was. At most
  * `ELECTRON_MARK_RELABEL_MAX_CORRECTED` marks are corrected per call; any further marks stay where they are. The page is read once for the whole call
  * (the molecules and marks near the atom), never once per mark. Positions only: the caller keeps every
- * chemical fact (anchor atom, association, charge).
+ * chemical fact (anchor atom, association, charge). A mark is read here as the disc of its footprint
+ * (`electronMarkInkRadius`), as the relabel always has (its `relabel` option of `electronMarksKeptOffLetters`);
+ * `electronMarksKeptOffLetters` as the edits of a gesture run it reads the ink a mark draws.
  */
 /** How many of the relabelled atom's marks one relabel corrects at most; the rest keep their spots. */
 export const ELECTRON_MARK_RELABEL_MAX_CORRECTED = 64;
@@ -17241,7 +17288,7 @@ export function electronMarksKeptOffRelabelledAtom(input: {
 }): Map<string, ElectronMarkRelabelPlacement> {
   const { before, after, atomId, marks, objects, pageWidth, pageHeight } = input;
   return electronMarksKeptOffLetters({ groups: [{ before, after, atomId, marks }], objects, pageWidth, pageHeight,
-    maxCorrected: ELECTRON_MARK_RELABEL_MAX_CORRECTED });
+    maxCorrected: ELECTRON_MARK_RELABEL_MAX_CORRECTED, relabel: true });
 }
 
 /**
@@ -17262,13 +17309,19 @@ export interface ElectronMarkLetterGroup {
 /**
  * `electronMarksKeptOffRelabelledAtom` for any edit, for the marks of several atoms and molecules at
  * once: `groups` hold each atom's marks where the edit left them and where they stood before it. A mark
- * moves only when its ink was clear of `before`'s letters (the glyph ink of the atom labels) at its place
- * before the edit and meets `after`'s at its place now. It then turns about its atom, at the same
- * distance, to the nearest clear spot (see `electronMarksKeptOffRelabelledAtom` for what clear and
- * nearest mean). One pass reads the page for all groups; at most `maxCorrected` marks are corrected, and at
- * most `maxExamined` marks (of at most `maxExaminedMolecules` molecules) read for letters, per call, the first
- * ones in group order, and the rest stay where they are. Where no spot is clear, a mark stays where it is.
- * Positions only.
+ * moves only when the ink it draws (`electronMarkDrawnInk`: a radical's dot at 2.1 px, a lone pair's two dots, turned,
+ * with the blank between them, a sign at its drawn reach) was clear of `before`'s letters (the glyph ink of the atom
+ * labels) at its place before the edit and meets `after`'s at its place now. It then turns about its atom, at the same
+ * distance, to the nearest spot (2.5° steps, either way, up to half a turn) whose ink is clear of the drawing and of
+ * the other marks (see `electronMarksKeptOffRelabelledAtom` for what clear means), and that:
+ * - is not pushed by the page: a spot `electronMarkFrameOnPage` would move is no spot, as the mark would end nearer its atom;
+ * - keeps the mark tools' lead over the other atoms (`electronMarkOwnLeadMarginPx`, atoms of every molecule on the page):
+ *   the nearest spot that keeps it; else the nearest spot nearer its own atom than any other atom; else none.
+ * One pass reads the page for all groups; at most `maxCorrected` marks are corrected, and at most `maxExamined` marks
+ * (of at most `maxExaminedMolecules` molecules) read for letters, per call, the first ones in group order, and the rest
+ * stay where they are. A mark that finds no spot while another mark of the call still stands on a letter (its frame in
+ * the way) is tried again once that one has moved, a few rounds at most, so the result is one a second call does not
+ * change. Where no spot is clear, a mark stays where it is. Positions only.
  */
 export function electronMarksKeptOffLetters(input: {
   groups: readonly ElectronMarkLetterGroup[];
@@ -17284,13 +17337,28 @@ export function electronMarksKeptOffLetters(input: {
    * its labels, which costs far more than reading one more mark of a molecule already planned.
    */
   maxExaminedMolecules?: number;
+  /**
+   * The relabel's own reading (`electronMarksKeptOffRelabelledAtom`, whose results stay as they were): a mark is the disc of
+   * its footprint (`electronMarkInkRadius`), the nearest clear spot is taken wherever it falls (a page edge may push it, the
+   * neighbours' lead is not asked), and each mark is tried once. Without it: the ink the mark draws, a spot the page would
+   * push aside is no spot, the lead over the other atoms is kept, and the marks are tried again until none moves.
+   */
+  relabel?: boolean;
 }): Map<string, ElectronMarkRelabelPlacement> {
   const { pageWidth, pageHeight } = input;
+  const relabel = input.relabel === true;
+  const inkOf = (mark: ElectronMarkObject): ElectronMarkInkDisc[] =>
+    relabel ? [{ ...electronMarkCenter(mark), r: electronMarkInkRadius(mark) }] : electronMarkDrawnInk(mark);
+  const inkReachOf = (mark: ElectronMarkObject) => relabel ? electronMarkInkRadius(mark) : electronMarkDrawnInkReach(mark);
   const placements = new Map<string, ElectronMarkRelabelPlacement>();
-  const onLabel = (molecule: MoleculeObject, mark: ElectronMarkObject) =>
-    moleculeInkObstacles(molecule).labelGlyphInkMeets(electronMarkCenter(mark), electronMarkInkRadius(mark));
+  // By the ink the mark draws (`electronMarkDrawnInk`: a lone pair's two dots, turned; a radical's one dot), not by a
+  // footprint: a dot with a clear gap to a letter is no reason to move.
+  const onLabel = (molecule: MoleculeObject, mark: ElectronMarkObject) => {
+    const obstacles = moleculeInkObstacles(molecule);
+    return inkOf(mark).some(disc => obstacles.labelGlyphInkMeets(disc, disc.r));
+  };
   // At most `maxCorrected` marks are corrected; any beyond stay exactly where they are.
-  const pending: { group: ElectronMarkLetterGroup; blocked: ElectronMarkObject[]; origin: LayoutPoint; near: number }[] = [];
+  const pending: { group: ElectronMarkLetterGroup; blocked: ElectronMarkObject[]; origin: LayoutPoint; near: number; inkNear: number; gather: number; margin: number }[] = [];
   let blockedCount = 0, examined = 0;
   const maxExamined = input.maxExamined ?? Infinity, maxMolecules = input.maxExaminedMolecules ?? Infinity;
   const examinedMolecules = new Set<string>();
@@ -17311,23 +17379,30 @@ export function electronMarksKeptOffLetters(input: {
     // How far from the atom any candidate's frame or ink can reach: what lies beyond is never read.
     const reachOf = (mark: ElectronMarkObject) => {
       const half = electronMarkFrameHalfExtents(mark);
-      return distance(electronMarkCenter(mark), origin) + Math.max(electronMarkInkRadius(mark), Math.hypot(half.halfWidth, half.halfHeight));
+      return distance(electronMarkCenter(mark), origin) + Math.max(inkReachOf(mark), Math.hypot(half.halfWidth, half.halfHeight));
     };
-    pending.push({ group, blocked, origin, near: maxOver(blocked, reachOf) + electronMarkInkClearancePx });
+    // A molecule is read only by a candidate's ink (its frame meets other marks, never a molecule).
+    const inkFromOrigin = (mark: ElectronMarkObject) => distance(electronMarkCenter(mark), origin) + inkReachOf(mark);
+    // The lead (`electronMarkOwnLeadMarginPx`) of a spot reads every atom within its own distance plus the margin of it.
+    const margin = electronMarkOwnLeadMarginPx(group.after, group.atomId);
+    const gather = 2 * maxOver(blocked, mark => distance(electronMarkCenter(mark), origin)) + Math.max(0, margin) + 2;
+    pending.push({ group, blocked, origin, near: maxOver(blocked, reachOf) + electronMarkInkClearancePx, inkNear: maxOver(blocked, inkFromOrigin) + electronMarkInkClearancePx, gather, margin });
   }
   if (!pending.length) return placements;
-  // One pass over the page: for each group the other molecules that can reach a candidate, and every
-  // other mark's frame that can meet one (a frame's half diagonal at most, beyond `near`).
+  // One pass over the page: for each group the other molecules that can reach a candidate (their ink) or hold an atom
+  // that can lead it, and every other mark's frame that can meet one (a frame's half diagonal at most, beyond `near`).
   const blockedIds = new Set(pending.flatMap(({ blocked }) => blocked.map(mark => mark.id)));
   const othersOfGroup: MoleculeInkObstacles[][] = pending.map(() => []);
+  const leadOthersOfGroup: MoleculeInkObstacles[][] = pending.map(() => []);
   const frames = new Map<string, { x: number; y: number; halfWidth: number; halfHeight: number }>();
   for (const object of input.objects) {
     if (object.type === "molecule") {
       let obstacles: MoleculeInkObstacles | undefined;
-      pending.forEach(({ group, origin, near }, index) => {
+      pending.forEach(({ group, origin, inkNear, gather }, index) => {
         if (object.id === group.after.id) return;
         obstacles ??= moleculeInkObstacles(object);
-        if (obstacles.mayReach(origin, near)) othersOfGroup[index]!.push(obstacles);
+        if (obstacles.mayReach(origin, inkNear)) othersOfGroup[index]!.push(obstacles);
+        if (obstacles.mayReach(origin, gather)) leadOthersOfGroup[index]!.push(obstacles);
       });
     } else if (object.type === "electron-mark" && !frames.has(object.id)) {
       const center = electronMarkCenter(object), half = electronMarkFrameHalfExtents(object);
@@ -17338,59 +17413,77 @@ export function electronMarksKeptOffLetters(input: {
     }
   }
   const step = Math.PI / 72;
-  pending.forEach(({ group, blocked, origin }, groupIndex) => {
+  // How far a page clamp may move a spot and still leave it the spot that was asked for (rounding only).
+  const pagePushTolerancePx = 1e-6;
+  const searches = pending.map(({ group, blocked, origin, gather, margin }, groupIndex) => {
     const { after } = group;
     const associationRadius = electronMarkAssociationRadiusPx(after), placementReach = electronMarkPlacementReachPx(after);
     const others = othersOfGroup[groupIndex]!;
     const own = moleculeInkObstacles(after);
     // Whether a spot's ink meets this molecule or another: fixed for the whole call, so read once per
-    // place and reach (many marks of one shape try the same spots).
+    // place (and turn, for the two dots of a lone pair) (many marks of one shape try the same spots).
     const moleculeHits = new Map<string, boolean>();
     // Every spot a mark tries lies on one circle about the atom (the marks of one atom share its centre): the
     // drawing of this molecule and of the others near those circles is gathered once per atom, not once per spot.
     let nearOwn: MarkInkObstacleSnapshot | undefined;
     let nearOthers: (MoleculeInkObstacles | MarkInkObstacleSnapshot)[] = others;
-    const around = maxOver(blocked, mark => {
-      const half = electronMarkFrameHalfExtents(mark);
-      return distance(electronMarkCenter(mark), origin) + Math.hypot(half.halfWidth, half.halfHeight) + electronMarkInkRadius(mark) + electronMarkInkClearancePx + 1;
-    });
+    const around = maxOver(blocked, mark => distance(electronMarkCenter(mark), origin) + inkReachOf(mark) + electronMarkInkClearancePx + 1);
     if (Number.isFinite(around)) {
       nearOwn = own.near(origin, around);
       nearOthers = others.filter(other => other.mayReach(origin, around)).map(other => other.near(origin, around));
     }
-    const meetsMolecules = (at: LayoutPoint, reach: number) => {
-      const key = `${at.x},${at.y},${reach}`;
+    const meetsMolecules = (placed: ElectronMarkObject) => {
+      const key = placed.markKind === "lone-pair" ? `${placed.x},${placed.y},${placed.rotation}` : `${placed.x},${placed.y}`;
       let hit = moleculeHits.get(key);
       if (hit === undefined) {
-        hit = electronMarkInkMeetsMolecule(nearOwn ?? own, at, reach)
-          || nearOthers.some(other => (other instanceof MoleculeInkObstacles ? other.mayReach(at, reach + electronMarkInkClearancePx) : true)
-            && electronMarkInkMeetsMolecule(other, at, reach));
+        hit = inkOf(placed).some(disc => electronMarkInkMeetsMolecule(nearOwn ?? own, disc, disc.r)
+          || nearOthers.some(other => (other instanceof MoleculeInkObstacles ? other.mayReach(disc, disc.r + electronMarkInkClearancePx) : true)
+            && electronMarkInkMeetsMolecule(other, disc, disc.r)));
         moleculeHits.set(key, hit);
       }
       return hit;
     };
-    for (const mark of blocked) {
+    // The own-atom lead of a spot (`electronMarkPageLead`): the distance to the nearest other atom on the page, the
+    // molecule's own and every other molecule's, less the distance to the owning atom. Gathered once per atom.
+    const leadPoints: LayoutPoint[] = [];
+    if (!relabel) {
+      for (const { id, point } of own.atomPointsNear(origin, gather)) if (id !== group.atomId) leadPoints.push(point);
+      for (const other of leadOthersOfGroup[groupIndex]!) for (const { point } of other.atomPointsNear(origin, gather)) leadPoints.push(point);
+    }
+    const lead = (at: LayoutPoint) => {
+      let nearest = Infinity;
+      for (const point of leadPoints) nearest = Math.min(nearest, distance(at, point));
+      return nearest - distance(at, origin);
+    };
+    /** The spot for `mark`, or none: the nearest clear spot on the circle about the atom that keeps the lead, else the nearest that is nearer its own atom than any other. */
+    return (mark: ElectronMarkObject): ElectronMarkRelabelPlacement | undefined => {
       // Per-mark memo: bounded by one mark's candidate spots, never the whole page's marks.
       moleculeHits.clear();
-      const start = electronMarkCenter(mark), reach = electronMarkInkRadius(mark);
+      const start = electronMarkCenter(mark);
       const radius = distance(start, origin);
-      if (!(radius > 0)) continue;
+      if (!(radius > 0)) return undefined;
       const startAngle = Math.atan2(start.y - origin.y, start.x - origin.x);
       // A charge or radical dot stays associated: no farther out than the reach, or than it was, within the radius.
       const limit = mark.markKind === "lone-pair" ? Infinity
         : Math.min(associationRadius, Math.max(radius, placementReach)) + electronMarkReachRoundingPx;
-      let found: ElectronMarkRelabelPlacement | undefined;
-      for (let index = 1; index <= 72 && !found; index++) {
+      let leading: { stored: ReturnType<typeof electronMarkFrameOnPage>; rotation: number; half: ReturnType<typeof electronMarkFrameHalfExtents> } | undefined;
+      let nearer: typeof leading;
+      for (let index = 1; index <= 72 && !leading; index++) {
         for (const side of [1, -1]) {
           const turn = side * index * step;
           const rotation = mark.markKind === "lone-pair" ? ((mark.rotation + turn * 180 / Math.PI) % 360 + 360) % 360 : mark.rotation;
-          const shape = { ...mark, rotation };
-          const stored = electronMarkFrameOnPage({ x: origin.x + Math.cos(startAngle + turn) * radius, y: origin.y + Math.sin(startAngle + turn) * radius },
-            pageWidth, pageHeight, mark);
+          const asked = { x: origin.x + Math.cos(startAngle + turn) * radius, y: origin.y + Math.sin(startAngle + turn) * radius };
+          const stored = electronMarkFrameOnPage(asked, pageWidth, pageHeight, mark);
           const at = stored.center;
+          // A spot the page would push aside is not a free spot: the mark would end nearer its atom than it was.
+          if (!relabel && distance(at, asked) > pagePushTolerancePx) continue;
           if (!(distance(at, origin) <= limit)) continue;
-          if (meetsMolecules(at, reach)) continue;
-          const half = electronMarkFrameHalfExtents(shape);
+          // The mark tools' own-atom lead: a spot no nearer its own atom than another's reads as that atom's.
+          const ahead = relabel ? Infinity : lead(at);
+          if (!(ahead > 0) || (nearer && ahead < margin)) continue;
+          const placed = { ...mark, x: stored.x, y: stored.y, rotation };
+          if (meetsMolecules(placed)) continue;
+          const half = electronMarkFrameHalfExtents(placed);
           let covers = false;
           for (const [id, frame] of frames) {
             if (id === mark.id) continue;
@@ -17400,23 +17493,43 @@ export function electronMarksKeptOffLetters(input: {
             }
           }
           if (covers) continue;
-          found = { x: stored.x, y: stored.y, rotation };
-          frames.set(mark.id, { ...at, ...half });
-          break;
+          const spot = { stored, rotation, half };
+          if (ahead >= margin) { leading = spot; break; }
+          nearer ??= spot;
         }
       }
-      if (found) placements.set(mark.id, found);
-    }
+      const found = leading ?? nearer;
+      if (!found) return undefined;
+      frames.set(mark.id, { ...found.stored.center, ...found.half });
+      return { x: found.stored.x, y: found.stored.y, rotation: found.rotation };
+    };
   });
+  // Rounds, until none moves a mark: a mark that finds no spot while another blocked mark still stands on its own
+  // letter finds one once that mark has moved, so the result is one the step would not change again.
+  let open = pending.flatMap(({ blocked }, index) => blocked.map(mark => ({ search: searches[index]!, mark })));
+  for (let round = 0; round < (relabel ? 1 : ELECTRON_MARK_LETTER_MAX_ROUNDS) && open.length; round++) {
+    const left: typeof open = [];
+    for (const item of open) {
+      const found = item.search(item.mark);
+      if (found) placements.set(item.mark.id, found);
+      else left.push(item);
+    }
+    if (left.length === open.length) break;
+    open = left;
+  }
   return placements;
 }
 
+/** How many times `electronMarksKeptOffLetters` goes round the marks it could not place, at most. */
+const ELECTRON_MARK_LETTER_MAX_ROUNDS = 8;
+
 /**
- * Whether a mark's drawn ink comes nearer than the clearance to the glyph ink of any of `molecule`'s atom
- * labels (the letters, digits and signs it writes), as `electronMarksKeptOffLetters` reads it.
+ * Whether a mark's drawn ink (`electronMarkDrawnInk`) comes nearer than the clearance to the glyph ink of any of
+ * `molecule`'s atom labels (the letters, digits and signs it writes), as `electronMarksKeptOffLetters` reads it.
  */
 export function electronMarkMeetsLabelInk(molecule: MoleculeObject, mark: ElectronMarkObject): boolean {
-  return moleculeInkObstacles(molecule).labelGlyphInkMeets(electronMarkCenter(mark), electronMarkInkRadius(mark));
+  const obstacles = moleculeInkObstacles(molecule);
+  return electronMarkDrawnInk(mark).some(disc => obstacles.labelGlyphInkMeets(disc, disc.r));
 }
 
 /**
