@@ -1720,6 +1720,54 @@ mod tests {
     }
 
     #[test]
+    fn a_supplied_picture_at_scale_1_on_whole_pixels_comes_out_as_its_own_pixels_at_96_dpi() {
+        // What a copy of a 1 pixel per unit picture asks for: scale 1, the frame on whole pixels.
+        let picture = stand_in(PICTURE_ID, 8, 8, r#"x="16" y="16" width="8" height="8""#);
+        let svg = picture_page(
+            r#"width="40" height="40" viewBox="0 0 40 40""#,
+            &format!("<g>{picture}</g>"),
+        );
+        let response = rasterize_svg_impl(RasterExportRequest {
+            svg,
+            scale: Some(1.0),
+            pictures: vec![quadrant_picture(PICTURE_ID)],
+            css_px_per_inch: Some(96.0),
+            ..request(RasterExportFormat::Png)
+        })
+        .expect("render the picture page at scale 1");
+        assert!(response.warnings.is_empty(), "{:?}", response.warnings);
+        assert_eq!((response.width, response.height), (40, 40));
+        let pixels = image::load_from_memory(&response.bytes)
+            .expect("decode the exported page")
+            .to_rgba8();
+        for y in 0..8u32 {
+            for x in 0..8u32 {
+                let quadrant = usize::from(y >= 4) * 2 + usize::from(x >= 4);
+                assert_eq!(
+                    pixels.get_pixel(16 + x, 16 + y).0,
+                    QUADRANTS[quadrant],
+                    "picture pixel ({x}, {y})"
+                );
+            }
+        }
+        // Nothing of the picture reaches past its frame.
+        assert_eq!(pixels.get_pixel(15, 20).0[3], 0);
+        assert_eq!(pixels.get_pixel(24, 20).0[3], 0);
+        assert_eq!(pixels.get_pixel(20, 15).0[3], 0);
+        assert_eq!(pixels.get_pixel(20, 24).0[3], 0);
+        // 96 pixels per inch, as pHYs writes it: 96 / 0.0254 = 3780 pixels per metre, both axes.
+        let phys_offset = response
+            .bytes
+            .windows(4)
+            .position(|window| window == b"pHYs")
+            .expect("PNG should contain a pHYs chunk");
+        let data = &response.bytes[phys_offset + 4..phys_offset + 13];
+        assert_eq!(u32::from_be_bytes(data[0..4].try_into().unwrap()), 3780);
+        assert_eq!(u32::from_be_bytes(data[4..8].try_into().unwrap()), 3780);
+        assert_eq!(data[8], 1);
+    }
+
+    #[test]
     fn supplied_pictures_keep_their_z_order_and_the_rest_of_the_page_matches_resvg() {
         let body = format!(
             r##"<rect x="10" y="10" width="80" height="80" fill="#000000"/><g>{}</g><rect x="40" y="0" width="60" height="100" fill="#ff00ff"/><line x1="0" y1="95" x2="100" y2="95" stroke="#00ff00" stroke-width="2"/><text x="5" y="8" font-size="6">CH3</text>"##,
