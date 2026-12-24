@@ -13549,6 +13549,8 @@ function typedLabelRingRefusal(
  */
 function typedLabelIsDrawnLabel(normalized: string, atom: MoleculeAtom, molecule: MoleculeObject): boolean {
   if (normalized.length === 0 || atom.hydrogenCount === undefined) return false;
+  // One element typed with its own hydrogens says its stored text, whichever way round it is drawn ("HN" as "NH").
+  if (nativeSingleHeavyElementLabelValence(atom.element)?.hydrogens) return normalized === atom.element && atom.formalCharge === (atom.markCharge ?? 0);
   const drawn = atomDisplayLabel(atom, molecule.bonds, nativeDrawingStyleFromObjectStyle(molecule.style), molecule.atoms);
   return drawn !== undefined && drawn === normalized;
 }

@@ -377,6 +377,23 @@ describe("Spin 3D overlay labels", () => {
     }
   });
 
+  it("writes a turning pyrrole's typed NH and HN as its keyed NH, on the side the page writes them", () => {
+    const keyed = pasted("c1cc[nH]c1"), typedOf = (element: string): MoleculeObject => ({ ...keyed, atoms: keyed.atoms.map((atom) =>
+      atom.element === "N" ? { id: atom.id, element, x: atom.x, y: atom.y, formalCharge: 0, labelLiteral: true } : atom) });
+    const own = session(keyed), places = new Set<string>();
+    for (const text of ["NH", "HN"]) {
+      const state = session(typedOf(text));
+      for (const quat of [...fullTurn([0, 0, 1]), ...fullTurn([0.3, 1, 0.2])]) {
+        const projection = projectSpin(state.coords3d, state.bondPairs, quat, state.placement);
+        const labels = painted(spinOverlayLabelLayouts(state, projection, state.drawingStyle));
+        expect(labels).toEqual(drawn(projectedMolecule(state, projection)));
+        expect(labels).toEqual(painted(spinOverlayLabelLayouts(own, projection, own.drawingStyle)));
+        places.add(labels[0]!.labelAnchor?.hydrogens ?? "right");
+      }
+    }
+    expect([...places].sort()).toEqual(["above", "below", "left", "right"]);
+  });
+
   it.each([
     { name: "pyridinium", smiles: "c1cc[nH+]cc1" }, { name: "an iminium", smiles: "C[NH+]=CC" }, { name: "a ring N-15", smiles: "[15NH]1CCCC1" }
   ])("lays out a turning $name's hydrogens as the page lays out the projected drawing, the second line of a double bond too", ({ smiles }) => {

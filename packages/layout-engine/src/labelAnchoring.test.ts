@@ -174,13 +174,19 @@ describe("a group label on a ring vertex points out of the ring", () => {
       .toEqual({ text: "OMe", anchor: "start" });
   });
 
-  it("leaves a typed NH as it was, and draws a ring N's own H on the free side of its bonds", () => {
-    // Vertex 5 of a vertical-sided ring pulls right, which would turn a group label.
-    const typed = planAt(ring("vertical-sided", 5, "NH"), 5);
-    expect({ label: typed.label, anchor: typed.labelAnchor }).toEqual({ label: "NH", anchor: undefined });
-    // The ring N's implicit H was written toward the ring too, and the bond to its right ended at it.
+  it("draws a ring N's own H on the free side of its bonds, and a typed NH or HN as that element label", () => {
+    // Vertex 5 of a vertical-sided ring pulls right, which would turn a group label. The ring N's implicit H was written
+    // toward the ring, and the bond to its right ended at it.
     const element = planAt(ring("vertical-sided", 5, "N", false), 5);
     expect({ label: element.label, anchor: element.labelAnchor }).toEqual({ label: "NH", anchor: { side: "start", length: 1, hydrogens: "left" } });
+    // This test held a typed NH to its centered layout, where the same bond ended at the H. A typed NH is now placed like a
+    // pasted one (owner's decision), whichever way round it was typed; the label stored on the atom stays as typed.
+    for (const text of ["NH", "HN"]) {
+      const molecule = ring("vertical-sided", 5, text), typed = planAt(molecule, 5);
+      expect({ label: typed.label, anchor: typed.labelAnchor, layout: typed.layout }).toEqual({ label: "NH", anchor: element.labelAnchor, layout: element.layout });
+      expect(typed.atom).toBe(molecule.atoms[5]);
+      expect(typed.atom.element).toBe(text);
+    }
   });
 
   it.each([0, 30, 60, 89.99, 90, 90.01, 120, 180, 240, 270, 300, 330])(
