@@ -970,6 +970,16 @@ describe("the local server for the browser check", () => {
       expect(answer.headers.get("content-type"), name).toBe(type);
       expect(answer.headers.get("content-security-policy"), name).toBe(INSTALLED_PLUGIN_WORKER_CSP);
       expect(answer.headers.get("x-content-type-options"), name).toBe("nosniff");
+      // Asked about again, it has the same one policy.
+      const again = await fetch(answer.url, { headers: { "If-None-Match": answer.headers.get("etag")! } });
+      expect(again.status, name).toBe(304);
+      expect(again.headers.get("content-security-policy"), name).toBe(INSTALLED_PLUGIN_WORKER_CSP);
+    }
+    // So has a file that is not there: an old worker's file after an update, say.
+    for (const name of ["gone.js", "gone.onnx", "gone/LICENSE"]) {
+      const gone = await fetch(`${server.origin}/demo/plugins/org.example/1.0.0/${name}`);
+      expect(gone.status, name).toBe(404);
+      expect(gone.headers.get("content-security-policy"), name).toBe(INSTALLED_PLUGIN_WORKER_CSP);
     }
     expect((await fetch(`${server.origin}/demo/assets/app-abc.js`)).headers.get("content-security-policy")).toContain("'unsafe-eval'");
   });
@@ -1196,8 +1206,26 @@ describe("the scripts' own wiring", () => {
     expect(app("appMenu.ts")).toContain('"Interactive 3D');
     const loading = /PLUGIN_LOADING = "\.([^"]+)"/.exec(smoke)![1]!;
     expect(app("webDemo", "demoPluginLoading.tsx")).toContain(`className="${loading}">Loading the NMR predictor…`);
-    expect(app("plugins", "LinkedFigureView.tsx")).toMatch(/`lf-peak\$\{[\s\S]*aria-label=\{`\$\{text\} ppm`\}/);
+    expect(app("plugins", "LinkedFigureView.tsx")).toContain("`lf-peak${");
+    for (const name of ["plugin-report-table", "plugin-report-kv-row"]) {
+      expect(smoke).toContain(`.${name}`);
+      expect(app("plugins", "PluginReportRenderer.tsx")).toContain(name);
+    }
     expect(app("plugins", "PluginPanelSurface.tsx")).toContain("data-panel-id={panel.panelId}");
+  });
+  it("makes the browser check tell a prediction by the model from the plugin's fallback values", () => {
+    const smoke = readFileSync(path.join(here, "smoke-web-demo.mjs"), "utf8");
+    const failed = new RegExp(/NMR_MODEL_FAILED = \/(.+)\/;/.exec(smoke)![1]!);
+    // The notices version 0.5.0 writes.
+    for (const notice of [
+      "The ¹³C GNN model is unavailable (missing); ¹³C shifts are HOSE lookup values. The ¹³C model file could not be read: Failed to fetch (NMR_GNN_MODEL_UNAVAILABLE)",
+      "The ¹⁹F model data could not be loaded; no ¹⁹F shift is shown. (NMR_GNN_MODEL_UNAVAILABLE)",
+      "GNN inference failed for ¹H; ¹H shifts are HOSE lookup values. (NMR_GNN_INFERENCE_FAILED)"
+    ]) {
+      expect(failed.test(notice), notice).toBe(true);
+      expect(failed.test(notice.replace(/ \(NMR_\w+\)$/, "")), `${notice}, in words only`).toBe(true);
+    }
+    expect(failed.test("¹³C atoms 5: model and reference lookup disagree. (NMR_MODEL_LOOKUP_DISAGREEMENT)")).toBe(false);
   });
   it("makes the browser check ask for noindex on a workers.dev host and for its absence on any other", () => {
     const smoke = readFileSync(path.join(here, "smoke-web-demo.mjs"), "utf8");

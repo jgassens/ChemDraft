@@ -514,7 +514,9 @@ import {
   pollEngine3dWorkspaceSessionState,
   readEngine3dSidecarStatus,
   updateEngine3dWorkspaceDrag,
-  type Engine3dWorkspaceSessionState
+  type Engine3dWorkspaceSessionState,
+  webDemoEngine3dStartFailure,
+  WebDemoEngine3dStopped
 } from "./engine3dSidecar";
 import {
   interactive3dPhaseLabel,
@@ -7584,7 +7586,7 @@ export function MainWindow({
           ...currentWorkspace,
           session: detached ? undefined : session,
           selectedAtomIds: session.selectedAtomIds.length > 0 ? session.selectedAtomIds : currentWorkspace.selectedAtomIds,
-          status: options.status ?? interactive3dSessionStatus(session, options.phase),
+          status: options.status ?? (WEB_DEMO && detached ? WebDemoEngine3dStopped : interactive3dSessionStatus(session, options.phase)),
           energyLabel: interactive3dEnergyLabel(session) ?? currentWorkspace.energyLabel,
           dragVisualTarget: detached || options.clearDragVisualTarget || session.stereo?.needsReseed
             ? undefined : currentWorkspace.dragVisualTarget
@@ -7658,7 +7660,7 @@ export function MainWindow({
         setInteractive3dWorkspace((latest) => latest?.openId === scheduler.openId
           ? {
               ...latest,
-              status: `Sidecar drag failed: ${String(error)}`
+              status: WEB_DEMO ? WebDemoEngine3dStopped : `Sidecar drag failed: ${String(error)}`
             }
           : latest);
       })
@@ -7898,7 +7900,9 @@ export function MainWindow({
       // Abandoned by a close: the close already put the window in order.
       if (startAbort.signal.aborted) return;
       setInteractive3dWorkspace((current) => current?.openId === openId ? undefined : current);
-      if (stillOpening()) setStatus(`Interactive 3D sidecar session failed: ${errorStatusText(error)}`);
+      if (stillOpening()) setStatus(WEB_DEMO
+        ? webDemoEngine3dStartFailure(error) ?? `Interactive 3D could not start: ${errorStatusText(error)}`
+        : `Interactive 3D sidecar session failed: ${errorStatusText(error)}`);
     }
   }, [cancelInteractive3dDragScheduler, closeInteractive3dSession, pollInteractive3dSessionAfterOpen]);
 
@@ -8052,7 +8056,7 @@ export function MainWindow({
           setInteractive3dWorkspace((latest) => latest?.openId === current.openId
             ? {
                 ...latest,
-                status: `Sidecar drag failed: ${String(error)}`,
+                status: WEB_DEMO ? WebDemoEngine3dStopped : `Sidecar drag failed: ${String(error)}`,
                 dragVisualTarget: undefined
               }
             : latest);
@@ -8133,7 +8137,7 @@ export function MainWindow({
         scheduler.session = await endEngine3dWorkspaceDrag(session, atomId);
         publishRelease(scheduler.session);
       })
-      .catch(error => publishRelease(scheduler.session, `Sidecar drag failed: ${String(error)}`))
+      .catch(error => publishRelease(scheduler.session, WEB_DEMO ? WebDemoEngine3dStopped : `Sidecar drag failed: ${String(error)}`))
       .finally(() => {
         if (interactive3dReleaseRef.current === release) interactive3dReleaseRef.current = undefined;
       });

@@ -124,9 +124,20 @@ refuses a zip with an unsafe path and one with a license file the pin does not l
 
 **How it runs.** The page holds only the plugin's manifest. The four commands are registered at the start through the path
 the desktop app uses for a packaged plugin, and no file under `/demo/plugins/` is asked for until a visitor asks for a
-prediction. "Loading the NMR predictor…" is then on the page until that command ends, well or badly. If something does not
-arrive, the status line says so and the rest of the app works. The result opens in a panel inside the window, which can be
-moved, scrolled, enlarged and closed; its Copy and Export (JCAMP-DX, PNG, SVG, PDF) work in a browser.
+prediction or reads a license in About, which loads that one small file. "Loading the NMR predictor…" is on the page from
+the start of a prediction to its end, well or badly, until that command has worked once. The result opens in a panel
+inside the window, which can be moved, scrolled, enlarged and closed; its Copy and Export (JCAMP-DX, PNG, SVG, PDF) work
+in a browser.
+
+The four commands share that panel, so they run one after another, each on what was selected when it was asked for.
+Closing the panel cancels the running one and all that wait.
+
+**When a file does not arrive.** The rest of the app works, and the next prediction tries again:
+
+- The plugin's first file (it gets 60 seconds) or its worker: the status line says that the predictor could not load.
+- A model file: the plugin shows values from its lookup table instead. The report labels them "HOSE lookup" and says that
+  the model is unavailable. The demo then ends the plugin's worker, because that worker would never ask for the file
+  again; the next prediction starts a new one.
 
 **Its policy.** A worker takes its rules from its own script's response, so `cloudflare/demo-headers.txt` gives
 `/demo/plugins/*` the policy that the desktop app gives installed plugins (`INSTALLED_PLUGIN_WORKER_CSP`), not the page's
@@ -139,7 +150,7 @@ provenance". The list is `notices` in the pin file.
 
 **Size.** With version 0.5.0 the site is 183 files and 122.8 MiB (measured 12-24-2026). The plugin is 20 of those files
 and 42.2 MiB of that; its largest file is 10.7 MiB, under Cloudflare's 25 MiB. A visitor who never asks for a prediction
-downloads none of it. The whole plugin is about 18 MB when compressed. By the sizes in its zip, a first ¹³C prediction
+downloads none of it, apart from a license file read in About. The whole plugin is about 18 MB when compressed. By the sizes in its zip, a first ¹³C prediction
 needs about 10 MB, and the other nuclei add their own model files later (not measured over a network).
 
 **Move to a newer version:**
@@ -203,10 +214,13 @@ It checks:
   molecule's atoms in it), SVG export downloading an SVG.
 - **Interactive 3D:** started from the Structure menu, its overlay is on the page and the status line shows the
   instructions that come only after its engine has answered.
-- **The built-in plugin:** nothing under `/demo/plugins/` asked for before a prediction; "Predict ¹³C NMR Shifts" says it
-  is loading, then opens a panel whose peaks are where aspirin's are; the panel is inside the window and off the demo bar,
-  scrolls, moves, copies a PNG, downloads SVG, PNG, PDF and JCAMP-DX, and closes; each plugin file it loaded has the
-  installed-plugin policy and a usable content type; About shows each license file.
+- **The built-in plugin:** nothing under `/demo/plugins/` asked for before a prediction; "Predict ¹³C NMR Shifts" shows
+  that it is loading (the line is in the window, not hidden and not covered), then opens a panel in which all nine of
+  aspirin's carbons are GNN predictions, where aspirin's are, with no notice that the model was unavailable or failed; the
+  panel is inside the window and off the demo bar, scrolls, moves, copies a PNG, downloads SVG, PNG, PDF and JCAMP-DX, and
+  closes; "Predict ¹H NMR Shifts" passes the same check with its own model file (five GNN predictions; the acid's proton is
+  a labeled typical value); each plugin file they loaded has a usable content type and exactly one policy, the
+  installed plugins', in the 200 and in the 304, and a missing plugin file has it in its 404; About shows each license file.
 - **Panels:** at 1440×780 the Inspector's content ends inside its frame and the frame inside the window; at 1024×700
   the open Inspector and its close button are inside the window, after the resize and when it is opened there; its
   close button closes it; the Main toolbar has none.

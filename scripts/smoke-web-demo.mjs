@@ -309,25 +309,128 @@ function pluginFilesAsked(page, origin) {
   return [...new Set(paths)];
 }
 
-/** Asks for each of the plugin's files from outside the browser, and compares its policy and type with demo-headers.txt. */
+/** How many policies a Content-Security-Policy header holds: two that were joined, and a browser then enforces both, are two. */
+const policyCount = policy => (policy ?? "").split("default-src").length - 1;
+
+/**
+ * Asks for each of the plugin's files from outside the browser, and compares its policy and type with demo-headers.txt.
+ * It asks for each again with its ETag, and for one file that is not there: the 304 and the 404 must have that one policy too.
+ */
 async function pluginHeaderProblems(origin, paths) {
   const rules = parseHeadersFile(readFileSync(path.join(repoRoot, "cloudflare", "demo-headers.txt"), "utf8")).rules;
   const types = { ".js": /^text\/javascript/, ".mjs": /^text\/javascript/, ".wasm": /^application\/wasm$/, ".onnx": /^application\/octet-stream$/, ".json": /^application\/json/, ".md": /^text\/markdown/, "": /^text\/plain/ };
   const problems = [];
-  for (const pathname of paths) {
-    const response = await fetch(origin + pathname, { redirect: "manual" });
+  const ask = async (pathname, status, headers) => {
+    const response = await fetch(origin + pathname, { redirect: "manual", headers: { "Accept-Encoding": "gzip, deflate, br", ...headers } });
     await response.body?.cancel();
-    if (response.status !== 200) { problems.push(`${pathname} answered ${response.status}`); continue; }
+    if (response.status !== status) {
+      problems.push(`${pathname} answered ${response.status}, not ${status}`);
+      return undefined;
+    }
     const wanted = headersFor(rules, pathname, { host: new URL(origin).hostname }).headers.get("content-security-policy")?.value;
     const policy = response.headers.get("content-security-policy");
-    if (policy !== wanted) problems.push(`${pathname} has the policy "${policy}", expected "${wanted}"`);
-    const type = response.headers.get("content-type") ?? "";
+    if (policyCount(policy) !== 1) problems.push(`${pathname} (${status}) has ${policyCount(policy)} policies`);
+    else if (policy !== wanted) problems.push(`${pathname} (${status}) has the policy "${policy}", expected "${wanted}"`);
+    return response.headers;
+  };
+  for (const pathname of paths) {
+    const headers = await ask(pathname, 200);
+    if (!headers) continue;
+    const type = headers.get("content-type") ?? "";
     if (!types[path.posix.extname(pathname)]?.test(type)) problems.push(`${pathname} has the content type "${type}"`);
+    const etag = headers.get("etag");
+    if (etag) await ask(pathname, 304, { "If-None-Match": etag });
+    else problems.push(`${pathname} has no ETag`);
   }
+  await ask(`/demo/${pluginFolder(readPin())}no-such-file-${Date.now()}.js`, 404);
   return problems;
 }
 
-/** The result panel: its place, the demo bar's items it covers, and the shifts its spectrum is labeled with. */
+/** What the report says when the model did not make the prediction (the notices' codes, and their words). */
+const NMR_MODEL_FAILED = /NMR_GNN_(?:MODEL_UNAVAILABLE|INFERENCE_FAILED)|GNN model is unavailable|model data could not be loaded|GNN inference failed/;
+
+/**
+ * The report in the panel: all its words, the method it names, each shift of its table with the method that gave it, and
+ * how many peaks the spectrum shows.
+ */
+const readNmrReport = `(() => {
+  const panel = document.querySelector('${NMR_PANEL}');
+  const words = element => element.textContent.trim();
+  const tables = [...panel?.querySelectorAll('.plugin-report-table') ?? []].map(section => ({
+    columns: [...section.querySelectorAll('th')].map(words), rows: [...section.querySelectorAll('tbody tr')].map(row => [...row.children].map(words))
+  }));
+  const table = tables.find(({ columns }) => columns.includes('Method') && columns.includes('δ (ppm)'));
+  return {
+    text: panel?.textContent ?? '',
+    method: [...panel?.querySelectorAll('.plugin-report-kv-row') ?? []].find(row => words(row.querySelector('dt')) === 'Method')?.querySelector('dd').textContent ?? '',
+    rows: (table?.rows ?? []).map(row => ({
+      nucleus: row[table.columns.indexOf('Nucleus')], ppm: Number(row[table.columns.indexOf('δ (ppm)')].replace('≈', '')), method: row[table.columns.indexOf('Method')]
+    })),
+    peaks: panel?.querySelectorAll('.lf-peak').length ?? 0
+  };
+})()`;
+
+/**
+ * Notes whether a visitor sees the loading line from now on: its words, in a box inside the window that is not hidden,
+ * see-through or under something else. Looked at when the page changes and on every frame while the line is there.
+ */
+const watchLoadingLine = `(() => {
+  const state = window.smokeLoading = { seen: false, problem: 'it was never on the page' };
+  const look = () => {
+    const line = document.querySelector('${PLUGIN_LOADING}');
+    if (state.seen || state !== window.smokeLoading || !line) return false;
+    const box = line.getBoundingClientRect(), x = box.left + box.width / 2, y = box.top + box.height / 2;
+    // The line lets the pointer through, so for a moment it takes it: the point then names what is on top.
+    line.style.pointerEvents = 'auto';
+    const top = document.elementFromPoint(x, y);
+    line.style.pointerEvents = '';
+    if (!line.textContent.includes('Loading the NMR predictor')) state.problem = 'it says "' + line.textContent + '"';
+    else if (box.width < 50 || box.height < 10) state.problem = 'its box is ' + Math.round(box.width) + ' by ' + Math.round(box.height) + ' pixels';
+    else if (box.left < 0 || box.top < 0 || box.right > innerWidth || box.bottom > innerHeight) state.problem = 'it is not inside the window';
+    else if (!line.checkVisibility({ opacityProperty: true, visibilityProperty: true })) state.problem = 'it is hidden';
+    else if (!line.contains(top)) state.problem = 'it is under ' + (top ? top.tagName + '.' + (top.getAttribute('class') ?? '') : 'nothing');
+    else state.seen = true;
+    return true;
+  };
+  let frame;
+  const follow = () => { frame = look() ? requestAnimationFrame(follow) : undefined; };
+  new MutationObserver(() => { cancelAnimationFrame(frame); follow(); }).observe(document.body, { childList: true, subtree: true });
+})()`;
+
+/**
+ * Asks for one prediction of the selected aspirin, and returns true or what is wrong. The model itself has to have made
+ * it: without its file the plugin gives values from a lookup table, which are near enough to pass for a prediction.
+ * `least` is how many shifts the model must give, and each of `ranges` [low, high] must hold one of them.
+ */
+async function predictionProblem(page, { item, nucleus, least, ranges, picture }) {
+  await page.evaluate(watchLoadingLine);
+  await chooseMenu(page, "Analyze", item);
+  try {
+    await page.waitFor(`!!document.querySelector('${NMR_PANEL} .lf-peak')`, { timeout: 120_000, what: "a spectrum with peaks in the NMR panel" });
+  } catch (error) {
+    const { text } = await page.evaluate(measureNmrPanel);
+    return `${error.message}; the panel says "${(text ?? "(no panel)").slice(0, 160)}", the status line "${(await statusText(page)).slice(0, 160)}"`;
+  }
+  await picture();
+  const { text, method, rows, peaks } = await page.evaluate(readNmrReport);
+  info(`${nucleus} shifts: ${rows.map(row => `${row.ppm} (${row.method})`).join(", ") || "(none)"}`);
+  const failure = NMR_MODEL_FAILED.exec(text);
+  if (failure) return `the model did not make the prediction: the report says "${text.slice(Math.max(0, failure.index - 160), failure.index + 60)}"`;
+  if (!method.startsWith("GNN prediction")) return `the report names the method "${method}", not a GNN prediction`;
+  const other = rows.find(row => row.nucleus !== nucleus);
+  if (other) return `the table has a ${other.nucleus} shift, not only ${nucleus}`;
+  const shifts = rows.filter(row => row.method === "GNN prediction").map(row => row.ppm);
+  if (shifts.length < least) return `only ${shifts.length} of its ${rows.length} shifts are GNN predictions, expected at least ${least}`;
+  const empty = ranges.find(([low, high]) => !shifts.some(ppm => ppm > low && ppm < high));
+  if (empty) return `the shifts are not aspirin's: none is between ${empty.join(" and ")} ppm (${shifts.join(", ")})`;
+  if (peaks < least) return `the spectrum has ${peaks} peaks for ${rows.length} shifts`;
+  const loading = await page.evaluate("window.smokeLoading");
+  if (!loading.seen) return `a visitor did not see that the predictor was loading: ${loading.problem}`;
+  await page.waitFor(`!document.querySelector('${PLUGIN_LOADING}')`, { timeout: 10_000, what: "the loading line to go away" });
+  return true;
+}
+
+/** The result panel: its place, and the demo bar's items it covers. */
 const measureNmrPanel = `(() => {
   const panel = document.querySelector('${NMR_PANEL}');
   if (!panel) return { error: "the NMR panel is not on the page" };
@@ -343,8 +446,7 @@ const measureNmrPanel = `(() => {
     // The report's own left margin: a wheel over the spectrum would zoom it.
     edge: [inner.left + 4, inner.top + inner.height / 2],
     scrolled: report.scrollTop, scrollable: report.scrollHeight - report.clientHeight,
-    text: panel.innerText,
-    shifts: [...panel.querySelectorAll('.lf-peak[aria-label$=" ppm"]')].map(e => Number(/(-?[0-9.]+)[^0-9]*ppm$/.exec(e.getAttribute('aria-label'))?.[1])).filter(Number.isFinite)
+    text: panel.innerText
   };
 })()`;
 
@@ -742,28 +844,10 @@ async function main() {
       const asked = pluginFilesAsked(page, origin);
       return asked.length ? `${asked.length} files were, such as ${asked[0]}` : true;
     });
-    await check('"Predict ¹³C NMR Shifts" says it is loading, and opens a panel with shift values', async () => {
-      await page.evaluate(`(() => {
-        window.smokeSawLoading = false;
-        const look = () => { if (document.querySelector('${PLUGIN_LOADING}')?.textContent.includes('Loading the NMR predictor')) window.smokeSawLoading = true; };
-        new MutationObserver(look).observe(document.body, { childList: true, subtree: true });
-      })()`);
-      await chooseMenu(page, "Analyze", "Predict ¹³C NMR Shifts");
-      try {
-        await page.waitFor(`!!document.querySelector('${NMR_PANEL} .lf-peak')`, { timeout: 120_000, what: "a spectrum with peaks in the NMR panel" });
-      } catch (error) {
-        const { text } = await page.evaluate(measureNmrPanel);
-        return `${error.message}; the panel says "${(text ?? "(no panel)").slice(0, 160)}", the status line "${(await statusText(page)).slice(0, 160)}"`;
-      }
-      await shot("nmr");
-      const { shifts } = await page.evaluate(measureNmrPanel);
-      info(`predicted ¹³C shifts: ${shifts.join(", ")}`);
-      // Aspirin has nine different carbons: a methyl group near 20 ppm, six in the ring and two carbonyls near 170 ppm.
-      if (shifts.length < 6 || !shifts.some(value => value > 5 && value < 45) || !shifts.some(value => value > 150 && value < 190)) return `the peaks are not aspirin's: ${shifts.join(", ") || "(none)"}`;
-      if (!await page.evaluate("window.smokeSawLoading")) return "the page never said that the predictor was loading";
-      await page.waitFor(`!document.querySelector('${PLUGIN_LOADING}')`, { timeout: 10_000, what: "the loading line to go away" });
-      return true;
-    });
+    // Aspirin has nine different carbons: a methyl group near 20 ppm, six in the ring and two carbonyls near 170 ppm.
+    await check('"Predict ¹³C NMR Shifts" shows that it is loading, and opens a panel with shifts the model predicted', () => predictionProblem(page, {
+      item: "Predict ¹³C NMR Shifts", nucleus: "¹³C", least: 9, ranges: [[5, 45], [105, 145], [150, 190]], picture: () => shot("nmr")
+    }));
     await check("the NMR panel is inside the window, off the demo bar, and scrolls and moves", async () => {
       const start = await page.evaluate(measureNmrPanel);
       if (start.error) return start.error;
@@ -813,7 +897,18 @@ async function main() {
       await page.waitFor(`!document.querySelector('${NMR_PANEL}')`, { timeout: 5000, what: "the panel to close" });
       return true;
     });
-    await check("each plugin file the prediction loaded has the installed-plugin policy and a usable content type", async () => {
+    // A second model file, in the worker that is already running. Aspirin has a methyl group and four different ring
+    // protons; the acid's proton is no prediction but a labeled typical value, so it is not counted.
+    await check('"Predict ¹H NMR Shifts" does the same with its own model file, and its panel closes', async () => {
+      const problem = await predictionProblem(page, {
+        item: "Predict ¹H NMR Shifts", nucleus: "¹H", least: 5, ranges: [[1.5, 3], [6.5, 8.5]], picture: () => shot("nmr-proton")
+      });
+      if (problem !== true) return problem;
+      await clickInNmrPanel("Close panel");
+      await page.waitFor(`!document.querySelector('${NMR_PANEL}')`, { timeout: 5000, what: "the panel to close" });
+      return true;
+    });
+    await check("each plugin file the predictions loaded has a usable content type and exactly one policy, the installed plugins', also in a 304, and so has a missing file", async () => {
       const asked = pluginFilesAsked(page, origin);
       info(`plugin files loaded: ${asked.map(name => name.split("/").at(-1)).join(", ")}`);
       const folder = `/demo/${pluginFolder(readPin())}`;
@@ -822,6 +917,8 @@ async function main() {
       for (const extension of [".js", ".mjs", ".wasm", ".onnx"]) {
         if (!asked.some(name => name.endsWith(extension))) return `no ${extension} file of the plugin was loaded, so the prediction did not use its model`;
       }
+      const models = asked.filter(name => name.endsWith(".onnx"));
+      if (models.length !== 2) return `two predictions loaded ${models.length} model files, not 2: ${models.join(", ")}`;
       const problems = await pluginHeaderProblems(origin, asked);
       return problems.length ? problems.slice(0, 3).join("; ") : true;
     });

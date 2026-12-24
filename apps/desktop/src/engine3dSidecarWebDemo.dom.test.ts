@@ -14,7 +14,8 @@ import { structureInteractive3dCommandId } from "./commands";
 import { attachSpin3dModelFromConformer, createPhase4Document, getSelectedMolecule, insertNativeMolfileMolecule } from "./documentWorkflow";
 import type { Engine3dWorkerRequest, Engine3dWorkerResponse } from "./engine3dWasm/engine3dWorkerCore";
 import { setEngine3dTransportForTesting } from "./engine3dSidecar";
-import { quatFromAxisAngle } from "./interaction/rotation3d";
+import { quatFromAxisAngle, quatToViewMatrix } from "./interaction/rotation3d";
+import { orientedOverlayScale, projectSpin } from "./interaction/spinOverlay";
 import { interactive3dPhaseLabel } from "./interactive3dStatus";
 import { MainWindow } from "./MainWindow";
 import { MemoryStorage } from "./testSupport/memoryStorage";
@@ -40,6 +41,8 @@ class ScriptedWorker {
   static engine3d(): ScriptedWorker[] {
     return ScriptedWorker.made.filter(worker => worker.url.includes("engine3dWorker"));
   }
+  /** What an engine worker does with a request instead of answering it: its messages, or undefined for the usual answer. */
+  static instead: (request: Engine3DRequest, worker: ScriptedWorker) => string[] | undefined = () => undefined;
   readonly url: string;
   readonly posted: Engine3dWorkerRequest[] = [];
   private answered = 0;
@@ -54,12 +57,19 @@ class ScriptedWorker {
   postMessage(message: Engine3dWorkerRequest): void {
     this.posted.push(structuredClone(message));
     if (!this.url.includes("engine3dWorker") || message.kind !== "lines") return;
-    const lines = message.lines.flatMap(line => answer(JSON.parse(line) as Engine3DRequest));
+    const lines = message.lines.flatMap(line => {
+      const request = JSON.parse(line) as Engine3DRequest;
+      return ScriptedWorker.instead(request, this) ?? answer(request);
+    });
     queueMicrotask(() => {
       if (this.terminated) return;
       const data: Engine3dWorkerResponse = { kind: "output", seq: ++this.answered, lines, diagnostics: "" };
       for (const listener of this.listeners.get("message") ?? []) listener({ data });
     });
+  }
+
+  crash(): void {
+    for (const listener of this.listeners.get("error") ?? []) listener({});
   }
 
   requests(): Engine3DRequest["type"][] {
@@ -90,12 +100,14 @@ function answer(request: Engine3DRequest): string[] {
     line({ type: "event", eventType: "coordinatesChanged", reason: "initial-relax", coordinateRevision: 1, coords3dByAtomId: coords })];
 }
 
+const MODEL = Float64Array.of(-0.7, 1, 0, 0, 0, 0, 1.33, 0, 0, 2, 1, 0);
+
 /** cis-2-butene with a stored 3D model, selected. */
 function modeledDrawing() {
   const drawing = insertNativeMolfileMolecule(createPhase4Document(), { x: 300, y: 300 },
     depictSmiles2D(String.raw`C/C=C\C`, { openUnspecifiedDoubleBonds: true }).molfile, "molfile-v2000");
   return attachSpin3dModelFromConformer(drawing, getSelectedMolecule(drawing)!.id, {
-    coords3d: Float64Array.of(-0.7, 1, 0, 0, 0, 0, 1.33, 0, 0, 2, 1, 0), orientation: quatFromAxisAngle([1, 0, 0], 0)
+    coords3d: MODEL, orientation: quatFromAxisAngle([1, 0, 0], 0)
   });
 }
 
@@ -111,6 +123,7 @@ let root: Root;
 beforeEach(() => {
   demo.on = true;
   ScriptedWorker.made.length = 0;
+  ScriptedWorker.instead = () => undefined;
   setEngine3dTransportForTesting();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("Worker", ScriptedWorker);
@@ -129,9 +142,9 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function mount() {
+async function mount(drawing = modeledDrawing()) {
   await act(async () => root.render(createElement(MainWindow, {
-    initialDocument: modeledDrawing(), initialActiveToolCommandId: "tool.select", initialPaletteMode: "floating",
+    initialDocument: drawing, initialActiveToolCommandId: "tool.select", initialPaletteMode: "floating",
     initialCrosshairsVisible: false, initialRulersVisible: false, nativePalette: false, shortcutPlatform: "macos"
   })));
 }
@@ -180,4 +193,61 @@ describe("Interactive 3D in the browser demo", () => {
     expect(ScriptedWorker.engine3d()).toHaveLength(0);
     expect(container.querySelector("[data-spin3d-overlay]")).toBeNull();
   });
+});
+
+describe("an engine that fails in the browser demo", () => {
+  const NOT_STARTED = "The 3D engine could not start. Try Interactive 3D again, or reload the page.";
+  const STOPPED = "The 3D engine stopped. Try Interactive 3D again, or reload the page.";
+  const start = () => act(async () => toolbarButton()!.click());
+  const says = (text: string) => act(async () => { await vi.waitFor(() => expect(status()).toContain(text), { timeout: 10_000 }); });
+  const refusal = (request: Engine3DRequest, error?: string) => JSON.stringify({
+    protocolVersion: Engine3DProtocolVersion, sessionId: "session", requestId: request.requestId, type: "response", ok: false, ...(error ? { error } : {})
+  });
+
+  it("says that it could not start when its worker does not load, and starts when it is asked again", async () => {
+    ScriptedWorker.instead = (_request, worker) => { worker.crash(); return []; };
+    await mount();
+    await start();
+    await says(NOT_STARTED);
+    expect(status()).not.toMatch(/sidecar/i);
+    ScriptedWorker.instead = () => undefined;
+    await start();
+    await says(`${interactive3dPhaseLabel("ready")} · `);
+  }, 30_000);
+
+  it.each([
+    ["with a reason", "UFF has no parameters; the sidecar gave up.", "Interactive 3D could not start: UFF has no parameters; the engine gave up."],
+    ["without one", undefined, NOT_STARTED]
+  ])("says so when the engine refuses the drawing %s", async (_name, error, expected) => {
+    ScriptedWorker.instead = request => [refusal(request, error)];
+    await mount();
+    await start();
+    await says(expected);
+    expect(status()).not.toMatch(/sidecar/i);
+  }, 30_000);
+
+  it("says that it stopped when its worker is lost during a pull", async () => {
+    const drawing = modeledDrawing();
+    const molecule = getSelectedMolecule(drawing)!;
+    const { width, height } = drawing.pages[0]!;
+    await mount(drawing);
+    await start();
+    await says(`${interactive3dPhaseLabel("ready")} · `);
+    ScriptedWorker.instead = (_request, worker) => { worker.crash(); return []; };
+    const svg = container.querySelector<SVGSVGElement>("[data-spin3d-overlay]")!;
+    svg.getBoundingClientRect = () => ({ x: 0, y: 0, left: 0, top: 0, width, height, right: width, bottom: height, toJSON: () => ({}) });
+    const pairs = molecule.bonds.map(bond => [bond.fromAtomId, bond.toAtomId].map(id => molecule.atoms.findIndex(atom => atom.id === id)) as [number, number]);
+    const mean = (axis: "x" | "y") => molecule.atoms.reduce((sum, atom) => sum + atom[axis], 0) / molecule.atoms.length;
+    const orientation = quatFromAxisAngle([1, 0, 0], 0);
+    const atom = projectSpin(MODEL, pairs, orientation, {
+      centerX: mean("x"), centerY: mean("y"), scale: orientedOverlayScale(molecule.atoms, MODEL, pairs, quatToViewMatrix(orientation))
+    }).atoms[0]!;
+    await act(async () => {
+      svg.dispatchEvent(Object.defineProperties(new MouseEvent("pointerdown", { bubbles: true, cancelable: true, clientX: atom.sx, clientY: atom.sy }),
+        { pointerId: { value: 1 } }));
+    });
+    await says(STOPPED);
+    expect(ScriptedWorker.engine3d()[0]!.requests()).toEqual(["createSession", "beginDrag"]);
+    expect(status()).not.toMatch(/sidecar/i);
+  }, 30_000);
 });

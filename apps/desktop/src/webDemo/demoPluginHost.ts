@@ -3,7 +3,7 @@
  * and the runtime are handed in by `usePluginRuntime`, so this module imports nothing from the app but types
  * (see `flag.ts`).
  */
-import type { PluginCommandHandler } from "@chemdraft/plugin-api";
+import type { PluginCommandContext, PluginCommandHandler } from "@chemdraft/plugin-api";
 import type { RegisterPluginOptions } from "@chemdraft/plugin-host";
 import { useEffect, useRef } from "react";
 import type { DesktopPluginRuntime } from "../plugins/createPluginRuntime";
@@ -17,7 +17,7 @@ type Runtime = Pick<DesktopPluginRuntime, "registerPlugin" | "unregisterPlugin">
   readonly host: Pick<DesktopPluginRuntime["host"], "getPlugin">;
   readonly panels: Pick<DesktopPluginRuntime["panels"], "reportDiagnostic">;
 };
-type Descriptor = Pick<PackagedPluginDescriptor, "manifest" | "options" | "deactivate" | "entryUrl">;
+type Descriptor = Pick<PackagedPluginDescriptor, "manifest" | "options" | "activate" | "deactivate" | "entryUrl">;
 
 export interface WebDemoPluginHost {
   readonly runtime: Runtime;
@@ -30,20 +30,64 @@ export interface WebDemoPluginHost {
 /** What the plugin and the worker bridge call these failures (NmrErrorCodes in the plugin, PluginWorkerErrorCodes in the app). */
 const WORKER_CRASHED = "PLUGIN_WORKER_CRASHED";
 const PREDICTION_FAILED = "NMR_PROVIDER_FAILURE";
+/** A warning in a result that worked otherwise: the model file did not arrive, and the shifts are labeled fallback values. */
+const MODEL_UNAVAILABLE = "NMR_GNN_MODEL_UNAVAILABLE";
 
 const COULD_NOT_LOAD = "The NMR predictor could not load. Check your connection, then try again.";
 const STOPPED = "The NMR predictor stopped working. Try again.";
 const IF_STILL_LOADING = "If the NMR predictor was still loading, check your connection, then try again.";
+/** The plugin's own answer to a prediction that is canceled while it runs, for one that is canceled before that. */
+const CANCELED = { ok: false, error: { code: "NMR_PREDICTION_CANCELLED", message: "Prediction was cancelled." } } as const;
+
+/** The longest wait for the plugin's first file, from the request to the last byte. */
+export const WEB_DEMO_PLUGIN_ENTRY_TIMEOUT_MS = 60_000;
 
 const failureOf = (result: unknown): { code?: string; message?: string } | undefined =>
   typeof result === "object" && result !== null && (result as { ok?: unknown }).ok === false
     ? (result as { error?: { code?: string; message?: string } }).error ?? {} : undefined;
 
+const lacksItsModel = (result: unknown): boolean => {
+  const warnings = (result as { data?: { warnings?: unknown } } | undefined)?.data?.warnings;
+  return Array.isArray(warnings) && warnings.some(warning => (warning as { code?: unknown } | undefined)?.code === MODEL_UNAVAILABLE);
+};
+
+/** Fetches a file to its last byte, or fails after WEB_DEMO_PLUGIN_ENTRY_TIMEOUT_MS. */
+async function fetchWhole(file: URL): Promise<void> {
+  const stop = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const tooLate = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`${file.pathname} did not arrive in ${WEB_DEMO_PLUGIN_ENTRY_TIMEOUT_MS / 1000} seconds`));
+      stop.abort();
+    }, WEB_DEMO_PLUGIN_ENTRY_TIMEOUT_MS);
+  });
+  const arrives = async () => {
+    const response = await fetch(file, { signal: stop.signal });
+    if (!response.ok) throw new Error(`${file.pathname} answered ${response.status}`);
+    await response.arrayBuffer();
+  };
+  try {
+    await Promise.race([arrives(), tooLate]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
- * Wraps the plugin's commands. Until a command has worked once, the page says that the plugin is loading while it
+ * Wraps the plugin's commands and its panel's close. Returns what cancels the commands that still wait.
+ *
+ * Until a command has worked once in the plugin's present worker, the page says that the plugin is loading while it
  * runs, whatever the outcome: each command may bring its own model file.
+ *
+ * The commands share one panel, and the plugin cancels a running one when the next begins, even one it then refuses.
+ * So they run one after another. Closing the panel cancels the running one and all that wait.
  */
-function withLoading(options: RegisterPluginOptions, entry: URL): void {
+function wrapCommands(descriptor: Descriptor): () => void {
+  const { options, entryUrl } = descriptor;
+  // The plugin's own handlers. They belong to one worker bridge, so a new worker brings new ones.
+  let plugin: Pick<RegisterPluginOptions, "commandHandlers" | "onPanelClosed"> = {
+    commandHandlers: options.commandHandlers, onPanelClosed: options.onPanelClosed
+  };
   const worked = new Set<string>();
   let loading = 0;
   const tell = (change: 1 | -1) => {
@@ -51,42 +95,83 @@ function withLoading(options: RegisterPluginOptions, entry: URL): void {
     window.dispatchEvent(new CustomEvent(WEB_DEMO_PLUGIN_LOADING_EVENT, { detail: loading > 0 }));
   };
 
-  // The entry file is fetched before the worker that runs it is made. The worker then finds it in the browser's
-  // cache, so a slow connection does not use up the 10 seconds the app gives a worker to answer.
+  // The entry file is fetched before the worker that runs it is made. The browser keeps it but asks about it again, so
+  // the worker needs one short round trip, not the whole download, within the 10 seconds the app gives it to answer.
   let entryFetched: Promise<void> | undefined;
-  const fetchEntry = () => entryFetched ??= (async () => {
-    const response = await fetch(entry);
-    if (!response.ok) throw new Error(`${entry.pathname} answered ${response.status}`);
-    await response.arrayBuffer();
-  })().catch((error: unknown) => {
+  const fetchEntry = () => entryFetched ??= fetchWhole(entryUrl).catch((error: unknown) => {
     entryFetched = undefined;
     console.error("The NMR predictor's first file did not load.", error);
     throw new Error(COULD_NOT_LOAD);
   });
 
-  const wrap = (id: string, run: PluginCommandHandler): PluginCommandHandler => async (...args) => {
+  /** The next command starts a new worker, which loads everything again. */
+  const workerLost = () => {
+    worked.clear();
+    entryFetched = undefined;
+  };
+  const endWorker = () => {
+    workerLost();
+    descriptor.deactivate?.();
+    descriptor.activate?.();
+    plugin = descriptor.options;
+  };
+
+  const run = async (id: string, context: PluginCommandContext, canceled: AbortSignal): Promise<unknown> => {
+    if (canceled.aborted) return CANCELED;
     const first = !worked.has(id);
     if (first) tell(1);
     try {
       await fetchEntry();
-      const result = await run(...args);
+      if (canceled.aborted) return CANCELED;
+      const result = await plugin.commandHandlers?.[id]?.(context);
       const failure = failureOf(result);
-      if (!failure) worked.add(id);
-      // The plugin starts a second worker of its own. When that file does not arrive, the plugin can say only that it crashed.
-      else if (first && failure.code === PREDICTION_FAILED) {
-        return { ok: false, error: { ...failure, message: `${failure.message ?? "The prediction failed."} ${IF_STILL_LOADING}` } };
-      }
+      if (failure?.code === PREDICTION_FAILED) {
+        // The plugin starts a second worker of its own. When that file does not arrive, the plugin can say only that it
+        // crashed. The next one loads its files again.
+        worked.clear();
+        if (first) return { ok: false, error: { ...failure, message: `${failure.message ?? "The prediction failed."} ${IF_STILL_LOADING}` } };
+      } else if (lacksItsModel(result)) {
+        // The worker never asks again for a model file that failed, so the next command gets a new worker. The panel
+        // keeps the fallback values, which say what they are.
+        endWorker();
+      } else if (!failure) worked.add(id);
       return result;
     } catch (error) {
       if ((error as { code?: unknown } | undefined)?.code !== WORKER_CRASHED) throw error;
+      workerLost();
       console.error("The NMR predictor's worker failed.", error);
       throw new Error(first ? COULD_NOT_LOAD : STOPPED);
     } finally {
       if (first) tell(-1);
     }
   };
-  options.commandHandlers = Object.fromEntries(
-    Object.entries(options.commandHandlers ?? {}).map(([id, run]) => [id, wrap(id, run)]));
+
+  let last: Promise<unknown> = Promise.resolve();
+  let cancel = new AbortController();
+  const cancelAll = () => {
+    cancel.abort();
+    cancel = new AbortController();
+  };
+  const inTurn = (id: string): PluginCommandHandler => context => {
+    // Read now: by the time the command's turn comes, the visitor may have selected something else.
+    const selection = context.selection;
+    if (selection) {
+      const asked = selection.getSelection();
+      // The plugin gets a failure when it reads the selection. A command that never runs reads nothing.
+      asked.catch(() => undefined);
+      selection.getSelection = () => asked;
+    }
+    const { signal } = cancel;
+    const result = last.then(() => run(id, context, signal));
+    last = result.catch(() => undefined);
+    return result;
+  };
+  options.commandHandlers = Object.fromEntries(Object.keys(options.commandHandlers ?? {}).map(id => [id, inTurn(id)]));
+  options.onPanelClosed = panelId => {
+    cancelAll();
+    plugin.onPanelClosed?.(panelId);
+  };
+  return cancelAll;
 }
 
 /**
@@ -97,9 +182,10 @@ function withLoading(options: RegisterPluginOptions, entry: URL): void {
 export function startWebDemoPlugin(plugin: WebDemoPlugin | undefined, { runtime, load, say }: WebDemoPluginHost): () => void {
   if (!plugin) return () => undefined;
   let descriptor: Descriptor | undefined;
+  let cancelAll: () => void;
   try {
     descriptor = load({ baseUrl: webDemoPluginUrl(plugin), manifest: plugin.manifest });
-    withLoading(descriptor.options, descriptor.entryUrl);
+    cancelAll = wrapCommands(descriptor);
     runtime.registerPlugin(descriptor.manifest, descriptor.options);
   } catch (error) {
     descriptor?.deactivate?.();
@@ -111,6 +197,7 @@ export function startWebDemoPlugin(plugin: WebDemoPlugin | undefined, { runtime,
   }
   const { manifest, deactivate } = descriptor;
   return () => {
+    cancelAll();
     if (runtime.host.getPlugin(manifest.id)) runtime.unregisterPlugin(manifest.id);
     // Ends the worker, if a command started one.
     deactivate?.();

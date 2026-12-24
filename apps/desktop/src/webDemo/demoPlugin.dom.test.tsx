@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 // The plugin that is built into the browser demo: registered once through the app's own path, quiet until a command
 // runs, honest when it cannot load, and its licenses in About.
+import type { PluginPanelReport, PluginSelectionSnapshot } from "@chemdraft/plugin-api";
 import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,7 +11,7 @@ import { PluginPanelSurface } from "../plugins/PluginPanelSurface";
 import { usePluginRuntime, type PluginRuntimeView } from "../plugins/usePluginRuntime";
 import { MemoryStorage } from "../testSupport/memoryStorage";
 import { DemoBar } from "./DemoBar";
-import { WEB_DEMO_PLUGIN_LOADING_EVENT } from "./demoPluginHost";
+import { WEB_DEMO_PLUGIN_ENTRY_TIMEOUT_MS, WEB_DEMO_PLUGIN_LOADING_EVENT } from "./demoPluginHost";
 import type { WebDemoPlugin } from "./demoPluginInfo";
 
 const demo = vi.hoisted(() => ({ on: true }));
@@ -44,13 +45,16 @@ const plugin: WebDemoPlugin = {
   ]
 };
 
-type Message = { kind: string; commandRequestId: number; commandId: string };
+type Message = { kind: string; commandRequestId: number; commandId: string; requestId?: number; panelId?: string; value?: unknown };
 type Listener = (event: { data: unknown }) => void;
 /** Stands in for the browser's Worker. `answer` decides what a command does; the default is success. */
 class FakeWorker {
   static made: FakeWorker[] = [];
   static starts = true;
+  static asked = 0;
   static answer: (message: Message, worker: FakeWorker) => void = (message, worker) => worker.settle(message, { ok: true });
+  /** Every message it got, but the commands themselves. */
+  static other: (message: Message, worker: FakeWorker) => void = () => undefined;
   terminated = false;
   private readonly listeners = new Map<string, Listener[]>();
   constructor(readonly url: URL, readonly options: unknown) {
@@ -61,20 +65,28 @@ class FakeWorker {
   addEventListener(type: string, listener: Listener) { this.listeners.set(type, [...this.listeners.get(type) ?? [], listener]); }
   removeEventListener() {}
   terminate() { this.terminated = true; }
-  postMessage(message: Message) { if (message.kind === "invokeCommand") FakeWorker.answer(message, this); }
+  postMessage(message: Message) { (message.kind === "invokeCommand" ? FakeWorker.answer : FakeWorker.other)(message, this); }
   settle(message: Message, value: unknown) { this.send("message", { kind: "commandSettled", commandRequestId: message.commandRequestId, ok: true, value }); }
+  /** Asks the app for something a command may use, and returns the number its answer will carry. */
+  ask(message: Message, namespace: string, method: string, args: unknown[]) {
+    const requestId = ++FakeWorker.asked;
+    this.send("message", { kind: "capabilityRequest", commandRequestId: message.commandRequestId, requestId, namespace, method, args });
+    return requestId;
+  }
+  show(message: Message, report: PluginPanelReport) { this.ask(message, "panels", "showReport", [PANEL, report]); }
   send(type: string, data: unknown) { for (const listener of this.listeners.get(type) ?? []) listener({ data }); }
 }
 
 let container: HTMLDivElement, root: Root, view: PluginRuntimeView;
-let get: ReturnType<typeof vi.fn<(url: URL | string) => Promise<Response>>>;
+let get: ReturnType<typeof vi.fn<(url: URL | string, init?: RequestInit) => Promise<Response>>>;
 const status = vi.fn<(text: string) => void>();
 const loading: boolean[] = [];
+let selection: PluginSelectionSnapshot;
 const follow = (event: Event) => { loading.push((event as CustomEvent<boolean>).detail); };
 
 function Window() {
   view = usePluginRuntime({
-    getActiveDocument: () => createPhase4Document(), getSelection: () => ({ objectIds: [], molecules: [] }), onPluginUpdateStatus: status
+    getActiveDocument: () => createPhase4Document(), getSelection: () => selection, onPluginUpdateStatus: status
   });
   return null;
 }
@@ -91,6 +103,8 @@ beforeEach(() => {
   FakeWorker.made = [];
   FakeWorker.starts = true;
   FakeWorker.answer = (message, worker) => worker.settle(message, { ok: true });
+  FakeWorker.other = () => undefined;
+  selection = { objectIds: [], molecules: [] };
   status.mockClear();
   loading.length = 0;
   get = vi.fn(async () => new Response("1"));
@@ -202,6 +216,51 @@ describe("the first command", () => {
     expect(loading).toEqual([true, false, true, false]);
   });
 
+  it("does not wait longer than its limit for the first file, its body included, and tries again the next time", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const signals: (AbortSignal | null | undefined)[] = [];
+      const stalls = [
+        () => new Promise<Response>(() => undefined),
+        async () => new Response(new ReadableStream({ start: controller => controller.enqueue(new Uint8Array(1)) }))
+      ];
+      get.mockImplementation((_url, init) => { signals.push(init?.signal); return (stalls.shift() ?? (async () => new Response("1")))(); });
+      await mount();
+      for (let attempt = 0; attempt < 2; attempt++) {
+        let message: string | undefined;
+        await act(async () => {
+          void view.invokePluginCommand(CARBON).catch((error: Error) => { message = error.message; });
+          await vi.advanceTimersByTimeAsync(WEB_DEMO_PLUGIN_ENTRY_TIMEOUT_MS - 1);
+        });
+        expect(message).toBeUndefined();
+        expect(loading.at(-1)).toBe(true);
+        await act(() => vi.advanceTimersByTimeAsync(1));
+        expect(message).toBe("The NMR predictor could not load. Check your connection, then try again.");
+        expect(loading.at(-1)).toBe(false);
+        expect(signals[attempt]!.aborted).toBe(true);
+      }
+      expect(WEB_DEMO_PLUGIN_ENTRY_TIMEOUT_MS).toBe(60_000);
+      expect((await run(CARBON)).result).toEqual({ ok: true });
+      expect(signals[2]!.aborted).toBe(false);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("says it is loading again after a worker that had worked is lost", async () => {
+    await mount();
+    await run(CARBON);
+    FakeWorker.answer = (_message, worker) => worker.send("error", undefined);
+    expect((await run(CARBON)).error?.message).toBe("The NMR predictor stopped working. Try again.");
+    expect(loading).toEqual([true, false]);
+    FakeWorker.answer = (message, worker) => worker.settle(message, { ok: true });
+    expect((await run(CARBON)).result).toEqual({ ok: true });
+    expect(loading).toEqual([true, false, true, false]);
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(FakeWorker.made.map(worker => worker.terminated)).toEqual([true, false]);
+  });
+
   it("shows the words in the demo bar only while it loads", async () => {
     await act(async () => root.render(<DemoBar version="1.2.6" />));
     const line = container.querySelector('[role="status"]')!;
@@ -211,6 +270,179 @@ describe("the first command", () => {
     expect(line.textContent).toContain("Loading the NMR predictor…");
     await tell(false);
     expect(line.textContent).toBe("");
+  });
+});
+
+describe("a model file that does not arrive", () => {
+  /** What version 0.5.0 answers then: a result that worked, with values from its lookup and the reason in a warning. */
+  const fallback = {
+    ok: true,
+    data: {
+      backend: { id: "chemdraft.gnn-hose", method: "hose-fragment" },
+      resonances: [{ id: "13C-0", nucleus: "13C", deltaPpm: 128.4, method: "HOSE lookup" }],
+      warnings: [{
+        code: "NMR_GNN_MODEL_UNAVAILABLE", severity: "warning", details: { nucleus: "13C", reason: "missing" },
+        message: "The ¹³C GNN model is unavailable (missing); ¹³C shifts are HOSE lookup values. The ¹³C model file could not be read: Failed to fetch"
+      }]
+    }
+  };
+  const predicted = { ok: true, data: { ...fallback.data, warnings: [{ code: "NMR_GNN_DECLINED", severity: "warning", message: "Withheld for one atom." }] } };
+
+  it("gives the fallback result, and the next command asks a new worker for the model", async () => {
+    // As the plugin does, each worker keeps the outcome of its first try.
+    const online = [false, true];
+    FakeWorker.answer = (message, worker) => worker.settle(message, online[FakeWorker.made.indexOf(worker)] ? predicted : fallback);
+    await mount();
+    expect((await run(CARBON)).result).toEqual(fallback);
+    expect(FakeWorker.made.map(worker => worker.terminated)).toEqual([true]);
+    expect((await run(CARBON)).result).toEqual(predicted);
+    expect(FakeWorker.made.map(worker => worker.terminated)).toEqual([true, false]);
+    // It loads again, and says so. After that it has worked: the same worker answers, and nothing is said.
+    expect(loading).toEqual([true, false, true, false]);
+    expect((await run(CARBON)).result).toEqual(predicted);
+    expect(FakeWorker.made).toHaveLength(2);
+    expect(loading).toHaveLength(4);
+  });
+
+  it("keeps the fallback in the panel; closing the panel then reaches the new worker, which ends with the window", async () => {
+    const closed: number[] = [];
+    FakeWorker.other = (message, worker) => { if (message.kind === "panelClosed") closed.push(FakeWorker.made.indexOf(worker)); };
+    FakeWorker.answer = (message, worker) => {
+      worker.show(message, { title: "NMR Prediction", sections: [{ kind: "text", body: "128.4 ppm" }] });
+      worker.settle(message, FakeWorker.made.length === 1 ? fallback : predicted);
+    };
+    await mount();
+    await run(CARBON);
+    // The fallback stays on the page after its worker has ended.
+    expect(view.openPanel?.report.sections).toEqual([{ kind: "text", body: "128.4 ppm" }]);
+    await run(CARBON);
+    await act(async () => view.closePanel());
+    expect(closed).toEqual([1]);
+    await act(async () => root.render(null));
+    expect(FakeWorker.made.map(worker => worker.terminated)).toEqual([true, true]);
+  });
+});
+
+describe("commands that overlap", () => {
+  const molecule = (objectId: string): PluginSelectionSnapshot => ({
+    objectIds: [objectId], molecules: [{ objectId, structureFormat: "molfile-v2000", structure: objectId, sourceFingerprint: objectId }] as unknown as PluginSelectionSnapshot["molecules"]
+  });
+  const report = (body: string): PluginPanelReport => ({ title: "NMR Prediction", sections: [{ kind: "text", body }] });
+  const CANCELED = { ok: false, error: { code: "NMR_PREDICTION_CANCELLED", message: "Prediction was cancelled." } };
+  const NOTHING_SELECTED = { ok: false, error: { code: "NMR_NO_SELECTED_STRUCTURE", message: "Select one molecule before predicting an NMR spectrum." } };
+  const shown = () => view.openPanel?.report.sections.map(section => section.kind === "text" ? section.body : "");
+
+  /**
+   * Behaves as the plugin does: a new command cancels the running one, reads the selection, refuses an empty one without
+   * a word in the panel, and otherwise shows "Predicting" and then the result, which `finish` lets through.
+   */
+  let started: string[], finish: () => void;
+  beforeEach(() => {
+    started = [];
+    const reads = new Map<number, (value: PluginSelectionSnapshot) => void>();
+    let running: { message: Message; worker: FakeWorker; name: string } | undefined;
+    const stop = () => { if (running) running.worker.settle(running.message, CANCELED); running = undefined; };
+    finish = () => {
+      const { message, worker, name } = running!;
+      running = undefined;
+      worker.show(message, report(`Shifts of ${name}`));
+      worker.settle(message, { ok: true, data: { warnings: [] } });
+    };
+    FakeWorker.answer = (message, worker) => {
+      stop();
+      const requestId = worker.ask(message, "selection", "getSelection", []);
+      reads.set(requestId, ({ molecules }) => {
+        const name = `${message.commandId === CARBON ? "carbon" : "proton"} in ${molecules[0]?.objectId}`;
+        started.push(molecules.length ? name : "refused");
+        if (!molecules.length) return worker.settle(message, NOTHING_SELECTED);
+        running = { message, worker, name };
+        worker.show(message, report("Predicting"));
+      });
+    };
+    FakeWorker.other = message => {
+      if (message.kind === "panelClosed") stop();
+      if (message.kind === "capabilityResult") reads.get(message.requestId!)?.(message.value as PluginSelectionSnapshot);
+    };
+  });
+  /** Asks without waiting for the answer. */
+  const ask = async (id: string) => {
+    const asked: { result?: unknown } = {};
+    await act(async () => {
+      void view.invokePluginCommand(id).then(result => { asked.result = result; }, error => { asked.result = error; });
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+    return asked;
+  };
+  const settle = (what: () => void) => act(async () => { what(); await new Promise(resolve => setTimeout(resolve, 0)); });
+
+  it("finishes the first when the second is refused, and leaves the first one's result in the panel", async () => {
+    await mount();
+    selection = molecule("a");
+    const carbon = await ask(CARBON);
+    expect(shown()).toEqual(["Predicting"]);
+    selection = { objectIds: [], molecules: [] };
+    const proton = await ask(PROTON);
+    expect(carbon.result).toBeUndefined();
+    expect(started).toEqual(["carbon in a"]);
+    await settle(finish);
+    expect(carbon.result).toEqual({ ok: true, data: { warnings: [] } });
+    expect(proton.result).toEqual(NOTHING_SELECTED);
+    expect(shown()).toEqual(["Shifts of carbon in a"]);
+    expect(loading.at(-1)).toBe(false);
+  });
+
+  it("runs each on what was selected when it was asked for", async () => {
+    await mount();
+    selection = molecule("a");
+    await ask(CARBON);
+    selection = molecule("b");
+    const proton = await ask(PROTON);
+    selection = molecule("c");
+    await settle(finish);
+    expect(started).toEqual(["carbon in a", "proton in b"]);
+    expect(shown()).toEqual(["Predicting"]);
+    await settle(finish);
+    expect(proton.result).toMatchObject({ ok: true });
+    expect(shown()).toEqual(["Shifts of proton in b"]);
+  });
+
+  it("cancels the running one and the waiting one when the panel closes, and takes the next one", async () => {
+    await mount();
+    selection = molecule("a");
+    const carbon = await ask(CARBON);
+    const proton = await ask(PROTON);
+    await settle(() => view.closePanel());
+    expect([carbon.result, proton.result]).toEqual([CANCELED, CANCELED]);
+    expect(started).toEqual(["carbon in a"]);
+    expect(shown()).toBeUndefined();
+    expect(loading.at(-1)).toBe(false);
+    const again = await ask(PROTON);
+    await settle(finish);
+    expect(again.result).toMatchObject({ ok: true });
+    expect(shown()).toEqual(["Shifts of proton in a"]);
+  });
+
+  it("goes on with the waiting one after the first one's worker is lost", async () => {
+    await mount();
+    selection = molecule("a");
+    const carbon = await ask(CARBON);
+    const proton = await ask(PROTON);
+    await settle(() => FakeWorker.made[0]!.send("error", undefined));
+    expect(carbon.result).toBeInstanceOf(Error);
+    expect(started).toEqual(["carbon in a", "proton in a"]);
+    await settle(finish);
+    expect(proton.result).toMatchObject({ ok: true });
+  });
+
+  it("leaves none waiting when the window goes", async () => {
+    await mount();
+    selection = molecule("a");
+    const carbon = await ask(CARBON);
+    const proton = await ask(PROTON);
+    await settle(() => root.render(null));
+    expect(carbon.result).toBeInstanceOf(Error);
+    expect(proton.result).toBeDefined();
+    expect(FakeWorker.made).toHaveLength(1);
   });
 });
 
