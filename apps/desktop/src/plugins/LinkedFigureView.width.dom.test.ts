@@ -116,7 +116,8 @@ function expectReadable(width: number): void {
 
   const height = Number(spectrum.getAttribute("height"));
   expect(height).toBeGreaterThanOrEqual(220);
-  expect(height).toBeLessThanOrEqual(440);
+  // Taller than the usual height only for the rows that peak labels need, and then no taller than 600.
+  expect(height).toBeLessThanOrEqual(600);
   const texts = (selector: string) => all<SVGTextElement>(selector).map(textBox);
   const ticks = texts(".lf-tick-label"), caption = texts(".lf-axis-caption"), peaks = texts(".lf-peak-label");
   expect(ticks.length).toBeGreaterThanOrEqual(2);
@@ -196,17 +197,36 @@ describe("the figure at its real size", () => {
     }
   });
 
-  it("uses the greater height of a wide window for more peak labels", () => {
+  it("gives every label the row it needs, up to a limit of height", () => {
     const crowded = { ...spectra["sixty peaks"], peaks: spectra["sixty peaks"].peaks.map((peak, index) => ({ ...peak, ppm: 100 + index / 1000 })) };
-    const labels = [300, 1300].map((width) => {
+    const drawn = [300, 1300].map((width) => {
       mount(figure(crowded), width);
       const count = all(".lf-peak-label").length;
       expect(all(".lf-peak")).toHaveLength(60);
+      expectReadable(width);
+      const height = Number(one(".lf-spectrum").getAttribute("height"));
       act(() => root!.unmount());
       container.remove();
-      return count;
+      return { count, height };
     });
-    expect(labels).toEqual([9, 21]);
+    // Sixty labels at one place need more rows than 600 px has: the 30 that fit are the tallest peaks'.
+    expect(drawn).toEqual([{ count: 30, height: 600 }, { count: 30, height: 600 }]);
+  });
+
+  it.each([300, 420, 700, 1300])("shows all ten labels of ten equal peaks within 0.9 ppm at %s px", (width) => {
+    const ten: PluginLinkedFigureSpectrum = {
+      ...spectra["13C"], domain: { min: 0, max: 200 },
+      peaks: Array.from({ length: 10 }, (_, index) => ({ id: `t${index}`, ppm: 120 + index / 10, intensity: 1, atomIndices: [index] }))
+    };
+    mount(figure(ten), width);
+    // The 680 x 240 drawing of before showed all ten; a narrower one needs the same ten rows.
+    expect(all(".lf-peak-label")).toHaveLength(10);
+    expectReadable(width);
+    // Nothing is made taller than the labels need: no peaks, the usual height.
+    act(() => root!.unmount());
+    container.remove();
+    mount(figure({ ...ten, peaks: ten.peaks.slice(0, 2) }), width);
+    expect(Number(one(".lf-spectrum").getAttribute("height"))).toBe(Math.round(Math.min(440, Math.max(220, width * 240 / 680))));
   });
 
   it.each([
@@ -231,6 +251,19 @@ describe("the figure at its real size", () => {
     expect(lengths[3]).toBeGreaterThan(47);
     expect(lengths).toEqual([...lengths].sort((a, b) => a - b));
     expect(lengths[0]).toBeGreaterThan(name === "octadecane" ? 12 : 26);
+  });
+
+  it("sets the lines of one atom's thousands of assignments in a single pass", () => {
+    const many: PluginLinkedFigureSpectrum = {
+      ...spectra["13C"],
+      peaks: Array.from({ length: 2000 }, (_, index) => ({ id: `m${index}`, ppm: 10 + index / 20, intensity: 1, atomIndices: [0] }))
+    };
+    const lastIndexOf = vi.spyOn(Array.prototype, "lastIndexOf");
+    mount(figure(many), 700);
+    const text = one('[data-atom-index="0"]').textContent ?? "";
+    expect((text.match(/ \/ /g) ?? []).length).toBeGreaterThan(1000);
+    // Looking up the last place of each line in the whole list of parts was one scan per line.
+    expect(lastIndexOf.mock.contexts.filter((list) => (list as unknown[]).length > 100)).toHaveLength(0);
   });
 
   it("falls back to 680 px where nothing can be measured", () => {
@@ -270,20 +303,78 @@ describe("following the width of the window", () => {
     expect(commit).toHaveBeenCalledTimes(4);
   });
 
-  it("does not follow a scroll bar that its own height brings in and out", () => {
+  it("does not follow a scroll bar that its own height brings in and out, then draws at the width the box rests at", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     mount(figure(spectra["13C"]), 700);
     const windowWidth = window.innerWidth;
     resize(685, windowWidth);
     expectReadable(685);
     for (let turn = 0; turn < 5; turn += 1) {
       resize(700, windowWidth);
+      act(() => { vi.advanceTimersByTime(60); });
       expectReadable(685);
       resize(685, windowWidth);
       expectReadable(685);
     }
-    // The user's own change counts again, to the very same width too.
-    resize(700, windowWidth + 1);
+    // The bar has gone for good, as when only the window's height changed: the box rests at 700 px.
+    resize(700, windowWidth);
+    act(() => { vi.advanceTimersByTime(60); });
+    expectReadable(685);
+    act(() => { vi.advanceTimersByTime(80); });
     expectReadable(700);
+    // The user's own change counts, to the very same width too.
+    resize(685, windowWidth + 1);
+    expectReadable(685);
+    resize(700, windowWidth + 2);
+    act(() => { vi.advanceTimersByTime(200); });
+    expectReadable(700);
+  });
+
+  it("waits once for a box to rest at its former width, so a bar and a drawing cannot take turns for ever", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    mount(figure(spectra["13C"]), 700);
+    const windowWidth = window.innerWidth;
+    resize(685, windowWidth);
+    resize(700, windowWidth);
+    act(() => { vi.advanceTimersByTime(200); });
+    expectReadable(700);
+    // The wider drawing brings the bar back: the narrower one holds, however long the box rests.
+    resize(685, windowWidth);
+    expectReadable(685);
+    resize(700, windowWidth);
+    act(() => { vi.advanceTimersByTime(500); });
+    expectReadable(685);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("stops waiting when the box moves on, and leaves no timer after unmount", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    mount(figure(spectra["13C"]), 700);
+    const windowWidth = window.innerWidth;
+    resize(685, windowWidth);
+    resize(700, windowWidth);
+    expect(vi.getTimerCount()).toBe(1);
+    resize(640, windowWidth);
+    expect(vi.getTimerCount()).toBe(0);
+    act(() => { vi.advanceTimersByTime(300); });
+    expectReadable(640);
+    resize(685, windowWidth);
+    resize(640, windowWidth);
+    resize(685, windowWidth);
+    act(() => root!.unmount());
+    root = undefined;
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("watches an element as wide as each box and without height, never the box that its drawing changes", () => {
+    mount(figure(spectra["13C"]), 420);
+    const probes = all(".lf-spectrum-box > .lf-width-probe, .lf-structure-box > .lf-width-probe");
+    expect(probes).toHaveLength(2);
+    expect([...FakeResizeObserver.live][0].targets).toEqual(new Set(probes));
+    for (const probe of probes) expect(probe.childNodes).toHaveLength(0);
+    // What the observer reports about a probe is the width of its box.
+    resize(300);
+    expectReadable(300);
   });
 
   it("keeps the ppm range in view", () => {
@@ -340,7 +431,8 @@ describe("following the width of the window", () => {
     expect(one(".lf-modal .lf-spectrum")).not.toBeNull();
     expectReadable(1300);
     expect(FakeResizeObserver.live.size).toBe(1);
-    expect([...FakeResizeObserver.live][0].targets).toEqual(new Set(all(".lf-modal .lf-spectrum-box, .lf-modal .lf-structure-box")));
+    expect([...FakeResizeObserver.live][0].targets).toEqual(new Set(all(".lf-modal .lf-width-probe")));
+    expect(all(".lf-modal .lf-width-probe")).toHaveLength(2);
     resize(1000);
     expectReadable(1000);
     boxWidth = 420;
@@ -416,6 +508,26 @@ describe("the one text size of a report", () => {
     }
     // The boxes are as wide as the window lets them, whatever they contain.
     expect(rules.find(({ selector }) => selector === ".lf-spectrum-box, .lf-structure-box")!.body).toContain("min-width: 0");
+  });
+
+  it("keeps the place of the scroll bar, and watches a probe that cannot change size", () => {
+    const declared = (selector: string): string => rules.filter((rule) => rule.selector === selector).map((rule) => rule.body).join(" ");
+    for (const selector of [".plugin-panel-content:has(.lf-root)", ".lf-modal"]) {
+      expect(declared(selector), selector).toContain("scrollbar-gutter: stable");
+      // A browser without the gutter keeps the bar's place by always showing the bar.
+      expect(declared(selector), selector).toContain("overflow-y: scroll");
+    }
+    expect(css).toMatch(/@supports not \(scrollbar-gutter: stable\)/);
+    expect(declared(".lf-width-probe")).toMatch(/position: absolute[\s\S]*height: 0/);
+    expect(declared(".lf-spectrum-box, .lf-structure-box")).toContain("position: relative");
+  });
+
+  it("lets what is under the toolbar wrap or shrink in a window of 300 px", () => {
+    const declared = (selector: string): string => rules.filter((rule) => rule.selector === selector).map((rule) => rule.body).join(" ");
+    expect(declared(".lf-meta > *")).toMatch(/min-width: 0[\s\S]*max-width: 100%[\s\S]*overflow-wrap: anywhere/);
+    expect(declared(".lf-toolbar > *")).toContain("min-width: 0");
+    expect(declared(".lf-select")).toMatch(/min-width: 0[\s\S]*max-width: 100%/);
+    expect(declared(".plugin-report-text p")).toContain("overflow-wrap: anywhere");
   });
 
   it("reaches the report through its renderer", () => {

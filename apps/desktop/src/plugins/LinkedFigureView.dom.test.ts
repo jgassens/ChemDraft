@@ -317,17 +317,18 @@ describe("LinkedFigureView", () => {
   it("keeps the tallest labels on overflow, with hover, keyboard and atom links for every peak", () => {
     const dense: PluginLinkedFigureSpectrum = {
       nucleus: "1H", domain: { min: 0, max: 8 },
-      peaks: Array.from({ length: 30 }, (_, index) => ({
+      peaks: Array.from({ length: 40 }, (_, index) => ({
         id: `dense${index}`, ppm: 4, intensity: index + 1, label: `4.00 (${index})`, atomIndices: [index % 3]
       }))
     };
     mount(createElement(LinkedFigureView, { spectrum: dense, structure }));
-    expect(container!.querySelectorAll(".lf-peak")).toHaveLength(30);
-    expect(container!.querySelectorAll(".lf-peak-label")).toHaveLength(10);
+    expect(container!.querySelectorAll(".lf-peak")).toHaveLength(40);
+    // The drawing grows to 600 px for the rows its labels need; the 30 rows there are all there are.
+    expect(container!.querySelectorAll(".lf-peak-label")).toHaveLength(30);
     expectSeparateLabels(".lf-peak-label");
-    for (let index = 0; index < 30; index += 1) {
+    for (let index = 0; index < 40; index += 1) {
       const group = container!.querySelector(`[data-peak-id="dense${index}"]`)!;
-      expect(group.querySelector(".lf-peak-label") !== null).toBe(index >= 20);
+      expect(group.querySelector(".lf-peak-label") !== null).toBe(index >= 10);
       expect(group.getAttribute("aria-label")).toBe(`4.00 (${index}) ppm`);
       expect(group.getAttribute("tabindex")).toBe("0");
     }
@@ -354,7 +355,7 @@ describe("LinkedFigureView", () => {
   });
 
   it("breaks equal-height overflow ties by ppm independently of report order", () => {
-    const peaks = Array.from({ length: 15 }, (_, index) => ({
+    const peaks = Array.from({ length: 40 }, (_, index) => ({
       id: `tie${index}`, ppm: 4 + index * 0.00001, intensity: 1, label: `peak ${index}`, atomIndices: [0]
     }));
     const spec: PluginLinkedFigureSpectrum = { nucleus: "1H", domain: { min: 0, max: 8 }, peaks: [...peaks].reverse() };
@@ -363,7 +364,7 @@ describe("LinkedFigureView", () => {
       [...container!.querySelectorAll<SVGTextElement>(".lf-peak-label")].map((node) => [node.textContent!, textBox(node)])
     );
     const before = placements();
-    expect(Object.keys(before).sort()).toEqual(peaks.slice(0, 10).map((peak) => peak.label).sort());
+    expect(Object.keys(before).sort()).toEqual(peaks.slice(0, 30).map((peak) => peak.label).sort());
     rerender(createElement(LinkedFigureView, { spectrum: { ...spec, peaks } }));
     expect(placements()).toEqual(before);
   });

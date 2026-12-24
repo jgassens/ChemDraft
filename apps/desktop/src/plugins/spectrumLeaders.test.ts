@@ -538,4 +538,31 @@ describe("spectrum structure leaders", () => {
       expect(shared.leaders[0].crossesBonds).toBe(true);
     });
   });
+
+  describe("long lists", () => {
+    it("routes one label beside 8,001 atoms and 8,000 bonds without passing the engine's argument limit", () => {
+      const atoms = Array.from({ length: 8001 }, (_, index) => ({ index, x: 100 + index % 2 * 12, y: index * 10, element: "C" }));
+      const bonds = atoms.slice(1).map((atom, index) => ({ from: index, to: atom.index }));
+      const bondLines = bonds.flatMap(({ from, to }) => annotationBondLines(atoms[from], atoms[to], 1, 1));
+      const input: RouterInput = {
+        atoms, bonds, bondLines, fitScale: 1, atomFontSize: 12, range: { left: 8, right: 392 },
+        labels: [{ index: 4000, x: 200, y: 40000 - 8, width: 40, height: 15 }]
+      };
+      const [leader] = routeAtomAnnotationLeadersMeasured(input).leaders;
+      expect(leader.index).toBe(4000);
+      visible(leader.points);
+    });
+  });
+
+  describe("without a range", () => {
+    it("sizes a letter beside a small skeleton as it always was", () => {
+      const input: RouterInput = {
+        atoms: [{ index: 0, x: 0, y: 0, element: "C" }, { index: 1, x: 20, y: 6, element: "O" }],
+        bonds: [{ from: 0, to: 1 }], bondLines: [{ x1: 0, y1: 0, x2: 20, y2: 6 }],
+        labels: [{ index: 0, x: 40, y: -4, width: 20, height: 8 }], fitScale: 0.2, atomFontSize: 12
+      };
+      const [leader] = route(input);
+      expect(leader.points[leader.points.length - 1]).toEqual({ x: 40, y: 0 });
+    });
+  });
 });

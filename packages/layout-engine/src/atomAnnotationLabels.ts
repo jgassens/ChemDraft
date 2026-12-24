@@ -317,6 +317,48 @@ const NATURAL_BOND_LENGTH_EM = 4;
 /** Shortest bond, in text sizes, accepted to leave room for labels at the sides. */
 const SHORT_BOND_LENGTH_EM = 2.4;
 
+/** Tallest drawing a fixed text size may make, in pixels. A skeleton that would be taller is
+ * scaled down to this, as a fixed-size frame would scale it. Also keeps every grid index and
+ * coordinate far inside the range where whole numbers count exactly. */
+const MAX_DRAWING_HEIGHT = 12000;
+/** Widest drawing that keeping atom letters apart may ask for. The box of the figure scrolls
+ * sideways beyond its own width, so a wider drawing is possible but not without a limit. */
+const MAX_LEGIBLE_WIDTH = 3000;
+/** Up to this many atom letters are compared in pairs; more are compared along their bonds. */
+const MAX_LETTERS_COMPARED_IN_PAIRS = 1500;
+
+/** The least scale (pixels per unit of the source drawing) at which no two atom letters of the
+ * fixed size touch, so that bonds between them stay visible. Letters that would touch even at
+ * `natural` are left as drawn: no scale a drawing can have separates them. */
+function legibleSkeletonScale(
+  atoms: readonly AnnotationAtom[], bonds: readonly { from: number; to: number }[], fontSize: number, natural: number
+): number {
+  const letters = atoms.filter((atom) => atom.element !== "C");
+  const widths = new Map(letters.map((atom) => [atom.index, estimateAnnotationTextWidth(atom.element, fontSize)]));
+  const gap = fontSize * 0.4;
+  const needY = fontSize * 1.25 + gap;
+  let needed = 0;
+  const compare = (a: AnnotationAtom, b: AnnotationAtom): void => {
+    const dx = Math.abs(a.x - b.x), dy = Math.abs(a.y - b.y);
+    const needX = (widths.get(a.index)! + widths.get(b.index)!) / 2 + gap;
+    // Apart sideways or apart in height, whichever takes less.
+    const scale = Math.min(dx > 0 ? needX / dx : Infinity, dy > 0 ? needY / dy : Infinity);
+    if (Number.isFinite(scale) && scale <= natural && scale > needed) needed = scale;
+  };
+  if (letters.length <= MAX_LETTERS_COMPARED_IN_PAIRS) {
+    for (let i = 0; i < letters.length; i += 1) {
+      for (let j = i + 1; j < letters.length; j += 1) compare(letters[i], letters[j]);
+    }
+  } else {
+    const lettersByIndex = new Map(letters.map((atom) => [atom.index, atom]));
+    for (const { from, to } of bonds) {
+      const a = lettersByIndex.get(from), b = lettersByIndex.get(to);
+      if (a && b && a !== b) compare(a, b);
+    }
+  }
+  return needed;
+}
+
 /** What a fixed text size asks of a molecule before its width is known. */
 function fixedTextPlan(input: { atoms: readonly AnnotationAtom[]; bonds: readonly { from: number; to: number }[]; fixedFontSize: number }) {
   const { fixedFontSize: fontSize } = input;
@@ -343,6 +385,8 @@ function fixedTextPlan(input: { atoms: readonly AnnotationAtom[]; bonds: readonl
     /** Size of clearances, halos and bond gaps that suits the text; see `placeAnnotations`. */
     textScale: fontSize / 15,
     natural: NATURAL_BOND_LENGTH_EM * fontSize / unit,
+    /** Least scale at which atom letters stay apart; never above `natural`. */
+    legible: legibleSkeletonScale(atoms, input.bonds, fontSize, NATURAL_BOND_LENGTH_EM * fontSize / unit),
     drawable: atoms.length > 0 && Number.isFinite(spanX) && Number.isFinite(spanY)
   };
 }
@@ -358,10 +402,9 @@ function wrapAnnotation(atom: AnnotationAtom, fontSize: number, available: numbe
     else lines.push(part);
     return lines.length - 1;
   });
-  return {
-    partLines, height: lines.length * fontSize * 1.25,
-    width: Math.max(...lines.map((line) => estimateAnnotationTextWidth(line, fontSize)))
-  };
+  let width = 0;
+  for (const line of lines) width = Math.max(width, estimateAnnotationTextWidth(line, fontSize));
+  return { partLines, height: lines.length * fontSize * 1.25, width };
 }
 
 /** The width a fixed-text layout is made for in a frame `width` wide. A wider frame than the
@@ -391,12 +434,9 @@ function layoutFixedTextAnnotations(input: Omit<AnnotationLayoutInput, "height">
   const padding = Number.isFinite(input.padding) ? input.padding! : 8;
   const plan = fixedTextPlan(input);
   const { textScale } = plan;
-  const range = { left: padding, right: input.width - padding };
-  const empty = { atoms: [], labels: [], labelFontSize: fontSize, atomFontSize: fontSize, fitScale: textScale, range };
+  const emptyRange = { left: padding, right: input.width - padding };
+  const empty = { atoms: [], labels: [], labelFontSize: fontSize, atomFontSize: fontSize, fitScale: textScale, range: emptyRange };
   if (!plan.drawable || !Number.isFinite(input.width)) return empty;
-  const inner = range.right - range.left;
-  const sizes = new Map(plan.atoms.map((atom) => [atom.index, wrapAnnotation(atom, fontSize, inner)]));
-  const widths = [...sizes.values()].flatMap((size) => size ? [size.width] : []).sort((a, b) => a - b);
   const vertexWidth = (atom: AnnotationAtom, scale: number): number =>
     Math.max(26 * scale, atom.element === "C" ? 0 : estimateAnnotationTextWidth(atom.element, fontSize) + 4 * textScale);
   let widestVertex = 0;
@@ -406,15 +446,34 @@ function layoutFixedTextAnnotations(input: Omit<AnnotationLayoutInput, "height">
   // taller than the frame.
   const short = SHORT_BOND_LENGTH_EM * fontSize / plan.unit;
   const across = (room: number): number => plan.spanX > 0 ? Math.max(0, room) / plan.spanX : Infinity;
-  const besideLabels = across(inner - 2 * ((widths[Math.floor(widths.length / 2)] ?? 0) + 16 * textScale));
-  const upright = plan.spanY > 0 ? Math.max(360, input.width) / plan.spanY : Infinity;
-  const scale = Math.min(plan.natural, across(inner - widestVertex), Math.max(short, Math.min(besideLabels, upright)));
+  const upright = (width: number): number => plan.spanY > 0 ? Math.max(360, width) / plan.spanY : Infinity;
+  // Whatever the frame, the drawing is no taller than this and, to keep atom letters apart, no wider
+  // than the box can scroll.
+  const tallest = plan.spanY > 0 ? MAX_DRAWING_HEIGHT / plan.spanY : Infinity;
+  const legible = Math.max(0, Math.min(
+    plan.legible, tallest, across(MAX_LEGIBLE_WIDTH - 2 * padding - widestVertex)
+  ));
+  const fitTo = (width: number) => {
+    const range = { left: padding, right: width - padding };
+    const inner = range.right - range.left;
+    const sizes = new Map(plan.atoms.map((atom) => [atom.index, wrapAnnotation(atom, fontSize, inner)]));
+    const widths = [...sizes.values()].flatMap((size) => size ? [size.width] : []).sort((a, b) => a - b);
+    const besideLabels = across(inner - 2 * ((widths[Math.floor(widths.length / 2)] ?? 0) + 16 * textScale));
+    const scale = Math.min(plan.natural, across(inner - widestVertex), Math.max(short, Math.min(besideLabels, upright(width))));
+    return { width, range, sizes, scale };
+  };
+  let fit = fitTo(input.width);
+  // Letters that would touch are kept apart by a wider drawing, which the box scrolls sideways.
+  if (fit.scale < legible) fit = fitTo(Math.max(input.width, Math.ceil(plan.spanX * legible + widestVertex + 2 * padding)));
+  const { range, sizes } = fit;
+  const frameWidth = fit.width;
+  const scale = Math.min(Math.max(fit.scale, legible), tallest);
   const atoms = plan.atoms.map((atom) => ({
     ...atom,
-    x: (input.width - plan.spanX * scale) / 2 + (atom.x - plan.minX) * scale,
+    x: (frameWidth - plan.spanX * scale) / 2 + (atom.x - plan.minX) * scale,
     y: (atom.y - plan.minY) * scale
   })).filter((atom) => Number.isFinite(atom.x) && Number.isFinite(atom.y));
-  if (atoms.length === 0) return empty;
+  if (atoms.length === 0) return { ...empty, range };
   // Bond gaps, halos and hover areas shrink with bonds too short for them; the text does not.
   const fitScale = Math.max(0.05, Math.min(textScale, plan.unit * scale / 45));
   const byIndex = new Map(atoms.map((atom) => [atom.index, atom]));
@@ -430,7 +489,7 @@ function layoutFixedTextAnnotations(input: Omit<AnnotationLayoutInput, "height">
       const height = atom.element === "C" ? 26 * fitScale : Math.max(26 * fitScale, fontSize * 1.25);
       return { x: atom.x - width / 2, y: atom.y - height / 2, width, height };
     }),
-    center: { x: input.width / 2, y: plan.spanY * scale / 2 },
+    center: { x: frameWidth / 2, y: plan.spanY * scale / 2 },
     sizeOf: (atom) => sizes.get(atom.index)
   });
   return {
@@ -511,8 +570,14 @@ export function annotationRingInteriorIndex(atoms: readonly AnnotationAtom[], bo
     if (area > 1e-7) faces.push(face);
   }
   const index = obstacleIndex(faces, face => {
-    const x = Math.min(...face.map(p => p.x)), y = Math.min(...face.map(p => p.y));
-    return { x, y, width: Math.max(...face.map(p => p.x)) - x, height: Math.max(...face.map(p => p.y)) - y };
+    let x = Infinity, y = Infinity, right = -Infinity, bottom = -Infinity;
+    for (const p of face) {
+      x = Math.min(x, p.x);
+      y = Math.min(y, p.y);
+      right = Math.max(right, p.x);
+      bottom = Math.max(bottom, p.y);
+    }
+    return { x, y, width: right - x, height: bottom - y };
   });
   return (box: AnnotationLabelBox): boolean => index(box, face => {
     const corners = [{ x: box.x, y: box.y }, { x: box.x + box.width, y: box.y },

@@ -20,6 +20,8 @@ export interface SpectrumGeometry {
   captionText: { size: number; y: number };
   peakText: { size: number };
   labelRows: { first: number; count: number };
+  /** Tallest the drawing may grow to, to give every peak label a row. Without it the height is fixed. */
+  tallest?: number;
   /** Room kept free on each side of a peak label. */
   labelGap: number;
   /** Least room between two ppm numbers. Without it the axis has its usual step whatever fits. */
@@ -43,16 +45,22 @@ export const EXPORT_SPECTRUM_GEOMETRY: SpectrumGeometry = {
   note: { x: 18, y: 11 }, actualSize: false
 };
 
-/** The figure on the screen at its real size: only the plot takes up a change of width. */
-export function screenSpectrumGeometry(width: number): SpectrumGeometry {
+/** Tallest the figure on the screen grows to for the rows its peak labels need. */
+const MAX_SCREEN_HEIGHT = 600;
+
+/** The figure on the screen at its real size: only the plot takes up a change of width, and the
+ * height grows, up to a limit, with the rows the labels of crowded peaks need. */
+export function screenSpectrumGeometry(width: number, height?: number): SpectrumGeometry {
   const size = REPORT_TEXT_SIZE_PX;
-  const height = Math.round(clamp(width * 240 / 680, 220, 440));
+  const usual = Math.round(clamp(width * 240 / 680, 220, 440));
+  const drawnHeight = height ?? usual;
   const margin = { top: 18, right: 18, bottom: 38, left: 18 };
-  const lowestRow = height - margin.bottom - size * 1.25 - 2;
+  const lowestRow = drawnHeight - margin.bottom - size * 1.25 - 2;
   return {
-    width, height, margin,
-    tickText: { size, y: 16 }, captionText: { size, y: height - 6 }, peakText: { size },
+    width, height: drawnHeight, margin,
+    tickText: { size, y: 16 }, captionText: { size, y: drawnHeight - 6 }, peakText: { size },
     labelRows: { first: margin.top, count: Math.floor((lowestRow - margin.top) / LABEL_ROW_PITCH) + 1 },
+    tallest: Math.max(usual, MAX_SCREEN_HEIGHT),
     // Wider than in the export: the screen's text font can be a little wider than the estimate.
     labelGap: 6, tickGap: 10, actualSize: true
   };
@@ -86,17 +94,16 @@ interface SpectrumInteraction {
 
 /** The spectrum, for the screen and for the export: only `geometry` differs between them. */
 export function SpectrumDrawing({
-  nucleus, peaks: renderPeaks, view, reversed, observeMHz, alternativeSuffix, note, activePeakIds, geometry, interaction
+  nucleus, peaks: renderPeaks, view, reversed, observeMHz, alternativeSuffix, note, activePeakIds, geometry: requested, interaction
 }: SpectrumDrawingProps & { geometry: SpectrumGeometry; interaction?: SpectrumInteraction }) {
+  // The sampled curve depends on the plot's width alone; the height may grow below to give labels rows.
+  const geometry = requested;
   const { margin } = geometry;
   const plotWidth = plotWidthOf(geometry);
-  const plotHeight = geometry.height - margin.top - margin.bottom;
-  const baseY = margin.top + plotHeight;
   const xOf = (ppm: number): number => {
     const frac = (ppm - view.min) / (view.max - view.min || 1);
     return margin.left + (reversed ? 1 - frac : frac) * plotWidth;
   };
-  const ticks = placeTicks(view, xOf, geometry);
 
   // ---- realistic (summed pseudo-Voigt) spectrum -----------------------------------------------
   const ppmPerPx = (view.max - view.min) / plotWidth;
@@ -145,6 +152,24 @@ export function SpectrumDrawing({
   let offscreenScaleReference = 1e-9;
   for (const line of spectrumLines) offscreenScaleReference = Math.max(offscreenScaleReference, line.amp);
   const normalizationMax = hasVisibleLine ? sampled.max : offscreenScaleReference;
+  // Label height comes from the true curve value at the peak's center ppm (independent of sampling).
+  const labelPlan = useMemo(() => {
+    const requests = renderPeakLayouts.flatMap(({ peak, lines }) => {
+      const x = xOf(peak.ppm);
+      if (x < margin.left - 1 || x > margin.left + plotWidth + 1) return [];
+      let apex = 0;
+      for (const line of lines) apex = Math.max(apex, envelope(line.ppm).total);
+      return [{
+        key: peak.key,
+        text: peak.variant === "alternative" ? `${peak.label}${alternativeSuffix}` : peak.label,
+        x, apex, intensity: peak.intensity, ppm: peak.ppm
+      }];
+    });
+    return fitPeakLabels(requests, geometry, normalizationMax);
+  }, [renderPeakLayouts, envelope, normalizationMax, alternativeSuffix, view.min, view.max, reversed, geometry]);
+  const { labels: peakLabels, apexes, geometry: drawn } = labelPlan;
+  const plotHeight = drawn.height - margin.top - margin.bottom;
+  const baseY = margin.top + plotHeight;
   const heightScale = (plotHeight - LABEL_HEADROOM) / normalizationMax;
   const spectrumCurvePaths = useMemo(
     () => styledSpectrumPaths(sampled, heightScale, baseY),
@@ -156,40 +181,14 @@ export function SpectrumDrawing({
     const s = sampleEnvelope(lines, view, reversed, halfWidthPpm, sampleStep, geometry);
     return spectrumPathFrom(s.xs, s.totals, heightScale, baseY);
   }, [spectrumLines, activePeakIds, view.min, view.max, reversed, halfWidthPpm, sampleStep, heightScale, geometry, baseY]);
-  // Label height comes from the true curve value at the peak's center ppm (independent of sampling).
-  const apexHeights = new Map<number, number>();
-  const apexHeight = (lines: readonly { ppm: number }[]): number => {
-    let max = 0;
-    for (const line of lines) {
-      let height = apexHeights.get(line.ppm);
-      if (height === undefined) {
-        height = envelope(line.ppm).total * heightScale;
-        apexHeights.set(line.ppm, height);
-      }
-      max = Math.max(max, height);
-    }
-    return max;
-  };
-
-  const peakLabels = placePeakLabels(renderPeakLayouts.flatMap(({ peak, lines }) => {
-    const x = xOf(peak.ppm);
-    if (x < margin.left - 1 || x > margin.left + plotWidth + 1) return [];
-    return [{
-      key: peak.key,
-      text: peak.variant === "alternative" ? `${peak.label}${alternativeSuffix}` : peak.label,
-      x,
-      apexY: baseY - apexHeight(lines),
-      intensity: peak.intensity,
-      ppm: peak.ppm
-    }];
-  }), geometry);
+  const ticks = placeTicks(view, xOf, drawn);
 
   return (
     <svg
       ref={interaction?.svgRef}
       className="lf-spectrum"
-      {...(geometry.actualSize ? { width: geometry.width, height: geometry.height } : undefined)}
-      viewBox={`0 0 ${geometry.width} ${geometry.height}`}
+      {...(drawn.actualSize ? { width: drawn.width, height: drawn.height } : undefined)}
+      viewBox={`0 0 ${drawn.width} ${drawn.height}`}
       data-observe-frequency-mhz={observeMHz === undefined ? undefined : formatObserveFrequency(observeMHz)}
       role="img"
       aria-label={`Predicted ${formatNucleus(nucleus)} spectrum; scroll to zoom, drag to pan`}
@@ -199,11 +198,11 @@ export function SpectrumDrawing({
       onPointerLeave={interaction?.onPointerEnd}
     >
       <line className="lf-axis" x1={margin.left} y1={baseY} x2={margin.left + plotWidth} y2={baseY} />
-      {geometry.note ? <text className="lf-spectrum-note" x={geometry.note.x} y={geometry.note.y}>{note}</text> : null}
+      {drawn.note ? <text className="lf-spectrum-note" x={drawn.note.x} y={drawn.note.y}>{note}</text> : null}
       {ticks.map(({ tick, x, labelX }) => (
         <g key={`t${tick}`}>
           <line className="lf-tick" x1={x} y1={baseY} x2={x} y2={baseY + 4} />
-          <text className="lf-tick-label" x={labelX} y={baseY + geometry.tickText.y} style={{ fontSize: geometry.tickText.size }} textAnchor="middle">
+          <text className="lf-tick-label" x={labelX} y={baseY + drawn.tickText.y} style={{ fontSize: drawn.tickText.size }} textAnchor="middle">
             {tick}
           </text>
         </g>
@@ -216,7 +215,7 @@ export function SpectrumDrawing({
       {renderPeakLayouts.map(({ peak, lines }) => {
         const label = peakLabels.get(peak.key);
         if (!label) return null;
-        const apexY = baseY - apexHeight(lines);
+        const apexY = baseY - (apexes.get(peak.key) ?? 0) * heightScale;
         return <line key={peak.key} className="lf-label-leader"
           x1={xOf(peak.ppm)} y1={apexY} x2={label.x + label.width / 2}
           y2={apexY < label.y ? label.y : label.y + label.height}
@@ -260,8 +259,8 @@ export function SpectrumDrawing({
                   width={label.width} height={label.height} fill="#fff" pointerEvents="none" />
                 <text
                   className={labelClass} x={label.x + label.width / 2}
-                  y={label.y + geometry.peakText.size}
-                  style={{ fontSize: geometry.peakText.size }} textAnchor="middle"
+                  y={label.y + drawn.peakText.size}
+                  style={{ fontSize: drawn.peakText.size }} textAnchor="middle"
                 >
                   {text}
                 </text>
@@ -272,7 +271,7 @@ export function SpectrumDrawing({
           </g>
         );
       })}
-      <text className="lf-axis-caption" x={margin.left + plotWidth / 2} y={geometry.captionText.y} style={{ fontSize: geometry.captionText.size }} textAnchor="middle">
+      <text className="lf-axis-caption" x={margin.left + plotWidth / 2} y={drawn.captionText.y} style={{ fontSize: drawn.captionText.size }} textAnchor="middle">
         δ (ppm){reversed ? " · high → low" : ""}
       </text>
     </svg>
@@ -290,10 +289,40 @@ export function drawSpectrumForExport(props: SpectrumDrawingProps): SVGSVGElemen
   return svg;
 }
 
+interface PeakLabelRequest {
+  key: string; text: string; x: number; intensity: number; ppm: number;
+  /** Height of the peak's apex, in the units of the envelope. */
+  apex: number;
+}
+
+/** Where the apex of a peak is in a geometry of its own height, when `normalizationMax` fills the plot. */
+const apexYOf = (geometry: SpectrumGeometry, apex: number, normalizationMax: number): number => {
+  const plotHeight = geometry.height - geometry.margin.top - geometry.margin.bottom;
+  return geometry.margin.top + plotHeight - apex * ((plotHeight - LABEL_HEADROOM) / normalizationMax);
+};
+
+/** The labels of the peaks in the rows the geometry reserves for them. A geometry that may grow
+ * (`tallest`) is made taller, a row at a time as the labels need them, until every label that could
+ * fit the plot's width has a row or the limit is reached. */
+function fitPeakLabels(requests: readonly PeakLabelRequest[], base: SpectrumGeometry, normalizationMax: number): {
+  geometry: SpectrumGeometry; labels: Map<string, AnnotationLabelBox>; apexes: Map<string, number>;
+} {
+  const apexes = new Map(requests.map((request) => [request.key, request.apex]));
+  const widthOf = (request: PeakLabelRequest) => estimateAnnotationTextWidth(request.text, base.peakText.size);
+  const fitting = requests.filter((request) => widthOf(request) <= plotWidthOf(base));
+  let geometry = base;
+  for (;;) {
+    const labels = placePeakLabels(requests.map((request) => ({ ...request, apexY: apexYOf(geometry, request.apex, normalizationMax) })), geometry);
+    const missing = fitting.filter((request) => !labels.has(request.key)).length;
+    const tallest = base.tallest ?? base.height;
+    if (missing === 0 || geometry.height >= tallest) return { geometry, labels, apexes };
+    // Each missing label needs at most one more row.
+    geometry = screenSpectrumGeometry(base.width, Math.min(tallest, geometry.height + missing * LABEL_ROW_PITCH));
+  }
+}
+
 /** Keep labels near their ppm and stagger vertically, within the rows the geometry reserves for them. */
-function placePeakLabels(peaks: {
-  key: string; text: string; x: number; apexY: number; intensity: number; ppm: number
-}[], geometry: SpectrumGeometry): Map<string, AnnotationLabelBox> {
+function placePeakLabels(peaks: (PeakLabelRequest & { apexY: number })[], geometry: SpectrumGeometry): Map<string, AnnotationLabelBox> {
   const { margin, peakText: { size }, labelRows, labelGap } = geometry;
   const placed = new Map<string, AnnotationLabelBox>();
   const sorted = [...peaks].sort((a, b) =>
@@ -305,15 +334,16 @@ function placePeakLabels(peaks: {
     const width = estimateAnnotationTextWidth(peak.text, size);
     if (width > plotWidthOf(geometry)) continue;
     const desiredTop = peak.apexY - 6 - size;
-    const candidates = [...rows].sort((a, b) => Math.abs(a - desiredTop) - Math.abs(b - desiredTop) || a - b);
-    for (const y of candidates) {
+    const candidates = rows.map((y, index) => ({ y, index }))
+      .sort((a, b) => Math.abs(a.y - desiredTop) - Math.abs(b.y - desiredTop) || a.y - b.y);
+    for (const { y, index } of candidates) {
       const box = {
         x: clamp(peak.x - width / 2, margin.left, geometry.width - margin.right - width),
         y, width, height: size * 1.25
       };
       const clearance = { ...box, x: box.x - labelGap, y: box.y - 1, width: width + labelGap * 2, height: box.height + 2 };
       // Row spacing exceeds the label height plus clearance, so only this row can collide.
-      const occupied = occupiedRows[rows.indexOf(y)];
+      const occupied = occupiedRows[index];
       if (occupied.some((other) => annotationLabelBoxesOverlap(clearance, other))) continue;
       placed.set(peak.key, box);
       occupied.push(box);

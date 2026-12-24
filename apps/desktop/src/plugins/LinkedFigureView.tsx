@@ -23,7 +23,7 @@ import {
   SpectrumDrawing,
   type SpectrumDrawingProps
 } from "./LinkedFigureSpectrum";
-import { FALLBACK_FIGURE_WIDTH, useFigureWidths, useRestedValue } from "./linkedFigureWidth";
+import { FALLBACK_FIGURE_WIDTH, useFigureWidths, useRestedValue, WIDTH_PROBE_CLASS } from "./linkedFigureWidth";
 
 import {
   copySpectrumToClipboard,
@@ -715,13 +715,16 @@ export function LinkedFigureView({
 
       <div className="lf-figures">
         <div ref={spectrumBoxRef} className="lf-spectrum-box">
+          <div className={WIDTH_PROBE_CLASS} aria-hidden="true" />
           <p className="lf-spectrum-note">{drawing.note}</p>
           {widths ? <SpectrumDrawing {...drawing} geometry={geometry} interaction={{
             svgRef: spectrumRef, onHoverPeak: setHoverPeakId, onPointerDown, onPointerMove, onPointerEnd: endDrag
           }} /> : null}
         </div>
 
-        {structure ? <div ref={structureBoxRef} className="lf-structure-box">{layout && frame ? (
+        {structure ? <div ref={structureBoxRef} className="lf-structure-box">
+          <div className={WIDTH_PROBE_CLASS} aria-hidden="true" />
+          {layout && frame ? (
           <svg className="lf-structure" width={frame.width} height={frame.height}
             viewBox={`${frame.x} ${frame.y} ${frame.width} ${frame.height}`} role="img" aria-label="Predicted structure with shifts">
             {layout.leaders.map((leader) => (
@@ -886,8 +889,14 @@ function layoutStructure(
   });
   const labelByIndex = new Map(placement.labels.map((label) => {
     const parts = shifts.get(label.index) ?? [];
-    const lines = [...new Set(label.partLines)].map((line) => {
-      const start = label.partLines.indexOf(line), end = label.partLines.lastIndexOf(line) + 1;
+    // The first and last part of each line, in one pass however many parts there are.
+    const runs = new Map<number, { start: number; end: number }>();
+    label.partLines.forEach((line, index) => {
+      const run = runs.get(line);
+      if (run) run.end = index + 1;
+      else runs.set(line, { start: index, end: index + 1 });
+    });
+    const lines = [...runs.values()].map(({ start, end }) => {
       const text = parts.slice(start, end).map((part) => part.label).join(" / ");
       return { start, end, width: estimateAnnotationTextWidth(text, placement.labelFontSize) };
     });

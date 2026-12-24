@@ -6911,6 +6911,19 @@ body.file-warnings-window {
   overflow: visible;
 }
 
+/* A taller figure can bring in the scroll bar, which narrows the figure and makes it shorter again.
+   The bar's place is kept whether or not it shows, so the width does not depend on the height. One
+   rule for each selector: a browser that lacks one of them drops only that rule. */
+.plugin-panel-content:has(.lf-root) {
+  scrollbar-gutter: stable;
+}
+
+@supports not (scrollbar-gutter: stable) {
+  .plugin-panel-content:has(.lf-root) {
+    overflow-y: scroll;
+  }
+}
+
 .plugin-panel-content button,
 .plugin-panel-content select {
   user-select: none;
@@ -7112,6 +7125,7 @@ body.file-warnings-window {
 
 .plugin-report-text p {
   margin: 0;
+  overflow-wrap: anywhere;
   line-height: 1.5;
   color: var(--cd-text-secondary);
 }
@@ -7898,6 +7912,11 @@ body.file-warnings-window {
   color: var(--cd-text-secondary);
 }
 
+.lf-toolbar > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
 .lf-toolbar-actions {
   display: flex;
   flex-wrap: wrap;
@@ -7923,6 +7942,14 @@ body.file-warnings-window {
   color: var(--cd-text-muted);
 }
 
+/* Nothing in the lines under the toolbar may keep its own width in a narrow window: a long word
+   breaks, and a list box shrinks to the room there is. */
+.lf-meta > * {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
 .lf-meta-field {
   display: inline-flex;
   flex-wrap: wrap;
@@ -7939,7 +7966,9 @@ body.file-warnings-window {
 
 /* Linux needs the native control above 20px; macOS ignores select min-height, so the row carries 20px and the select stretches to it. */
 .lf-select {
+  min-width: 0;
   max-width: 100%;
+  text-overflow: ellipsis;
   height: auto;
   min-height: 20px;
   align-self: stretch;
@@ -7988,6 +8017,7 @@ body.file-warnings-window {
    their width from the window alone, never from the drawing, and no rule may scale a drawing. */
 .lf-spectrum-box,
 .lf-structure-box {
+  position: relative;
   min-width: 0;
   max-width: 100%;
   /* Only for a single label too long for the box. */
@@ -7995,6 +8025,18 @@ body.file-warnings-window {
   border: 1px solid var(--cd-border-subtle);
   border-radius: var(--cd-radius-control);
   background: var(--cd-bg-page);
+}
+
+/* What the width observer watches: as wide as the box, with no height, so that the drawing in the
+   box cannot change its size. */
+.lf-width-probe {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 0;
+  visibility: hidden;
+  pointer-events: none;
 }
 
 .lf-spectrum-box {
@@ -8071,6 +8113,7 @@ body.file-warnings-window {
 /* The line above the spectrum wraps like other text; the drawing starts below it. */
 .lf-spectrum-note {
   margin: 0;
+  overflow-wrap: anywhere;
   padding: var(--cd-space-3) 18px 0;
   color: var(--cd-text-muted);
   line-height: 1.4;
@@ -8176,6 +8219,17 @@ body.file-warnings-window {
   background: var(--cd-bg-panel-raised);
 }
 
+/* Full size keeps the place of its scroll bar for the same reason as the panel. */
+.lf-modal {
+  scrollbar-gutter: stable;
+}
+
+@supports not (scrollbar-gutter: stable) {
+  .lf-modal {
+    overflow-y: scroll;
+  }
+}
+
 .lf-modal-close {
   position: static;
 }
@@ -8187,6 +8241,8 @@ body.file-warnings-window {
 }
 
 .lf-status {
+  min-width: 0;
+  overflow-wrap: anywhere;
   color: var(--cd-text-secondary);
 }
 
