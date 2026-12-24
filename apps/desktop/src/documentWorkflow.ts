@@ -25631,7 +25631,7 @@ export function dativeFormulaDisagreement(molecule: MoleculeObject, engineFormul
 
 /**
  * What Validate hands the engine for `molecule`. A drawn graph is read from its live atoms through
- * `analysisFacingStructure`, so a valid group is analysed as the atoms it stands for. The stored
+ * `analysisFacingStructure`, so a valid group is analyzed as the atoms it stands for. The stored
  * `structure` is never trusted for a graph: after a 3D flatten it is a molfile with a dummy "*" for
  * every group label ("OMe", "Ph"; for every label at all in a file a 1.2.4 flatten saved), and an
  * engine result for that placeholder graph would overwrite the correct formula (once a valid group no

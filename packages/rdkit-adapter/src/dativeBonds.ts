@@ -17,8 +17,7 @@
  *   3. Donor: any real atom, a metal too, but not a placeholder. In a molfile also not a thiol, a selenol or a
  *      pyrrole-type nitrogen that a dative bond joins to a metal, whichever way the arrow points.
  *   4. No unpaired-electron mark anywhere in the input.
- *   5. No atom of a SMILES written aromatic (in lower case) outside a ring, anywhere in the input. The ring's other atoms
- *      may be written either way, but an aromatic atom with no aromatic bond must have all its bonds and hydrogens.
+ *   5. Every atom of the input that is written aromatic (in lower case, in a SMILES) has an aromatic bond in a ring.
  * A dative bond to a metal that 2 does not name stays in what the engine reads, and a miscounted one beside it is
  * still left out. A miscounted bond that fails 3, tin that is not tin(IV), and anything that fails 4 or 5 hand the
  * whole input back.
@@ -149,10 +148,10 @@ export function engineInput(value: string, engine: ParsingEngine, asRead: RdkitJ
     (molfile && ((isMetalAt(acceptor) && losesHydrogenToMetal(atoms, allBonds, stated, donor)) ||
       (isMetalAt(donor) && losesHydrogenToMetal(atoms, allBonds, stated, acceptor))));
   // Where the rule does not apply the engine read the input as written, so it still does. A marked electron is
-  // outside it because the donated pair decides whether that electron stays unpaired. Writing an aromatic atom
-  // outside a ring out is fatal to the engine.
+  // outside it because the donated pair decides whether that electron stays unpaired. Writing out an aromatic
+  // atom with no aromatic ring bond can be fatal to the engine.
   if (dative.length === 0 || dative.some(outside) || atoms.some(({ nRad }) => nRad > 0) ||
-    hasAromaticAtomOutsideRing(json, allBonds)) return asWritten;
+    hasAromaticAtomWithoutRingBond(json, allBonds)) return asWritten;
 
   const leftOut = dative.map(({ atoms: [donor, acceptor] }) => `${atomName(atoms, donor)} to ${atomName(atoms, acceptor)}`);
   const acceptors = new Set(dative.map((bond) => bond.atoms[1])), ends = new Set(dative.flatMap((bond) => bond.atoms));
@@ -160,7 +159,6 @@ export function engineInput(value: string, engine: ParsingEngine, asRead: RdkitJ
   if ([...aromaticAtoms(json)].some((atom) => acceptors.has(atom))) return MISCOUNTED_DATIVE_BOND_MESSAGE;
   // An aromatic ring with no Kekulé form reads as order 0 too, and writing one is fatal to the engine.
   if (stated.length !== atoms.length || rdkitHasIndeterminateBonds(json) || hasAtomQuery(json)) return MISCOUNTED_DATIVE_BOND_MESSAGE;
-  if (hasUnfilledAromaticAtom(json, atoms, allBonds, engine)) return asWritten;
   // The engine keeps a stated count, except in a chiral bracket ("[Si@H]"), which it works out from the bonds.
   const asStated = molfile ? atoms.map(({ impHs }) => impHs) : hydrogens(text.replace(/@+(?:[A-Z]{2}\d+)?/g, ""), engine);
   // Only an acceptor that states no count needs the count that follows from its bonds, which takes a molfile written out.
@@ -284,31 +282,16 @@ const representation = (json: RdkitJson) =>
   ((json.molecules[0]!.extensions ?? []) as { name?: string; aromaticAtoms?: number[]; aromaticBonds?: number[] }[]).filter(({ name }) => name === "rdkitRepresentation");
 const aromaticAtoms = (json: RdkitJson): number[] => representation(json).flatMap((extension) => extension.aromaticAtoms ?? []);
 
-/** Whether an atom is drawn aromatic and lies in no ring. The ring's other atoms may be written either way, and a dative bond closes none. */
-function hasAromaticAtomOutsideRing(json: RdkitJson, bonds: readonly Bond[]): boolean {
+/** Whether an atom is drawn aromatic and none of its aromatic bonds lies in a ring. A dative bond closes no ring. */
+function hasAromaticAtomWithoutRingBond(json: RdkitJson, bonds: readonly Bond[]): boolean {
   const aromatic = aromaticAtoms(json);
   if (aromatic.length === 0) return false;
-  const links = bonds.filter((bond) => !isDative(bond))
-    .map(({ atoms: [from, to] }, index): MoleculeBond => ({ id: `${index}`, fromAtomId: `${from}`, toAtomId: `${to}`, order: "single" }));
-  const bridges = bridgeBondIndices(links, (index, atom) => links[index]!.fromAtomId === atom ? links[index]!.toAtomId : links[index]!.fromAtomId, () => true);
-  const inRing = new Set(links.flatMap(({ fromAtomId, toAtomId }, index) => bridges.has(index) ? [] : [fromAtomId, toAtomId]));
-  return aromatic.some((atom) => !inRing.has(`${atom}`));
-}
-
-/**
- * Whether an atom drawn aromatic, none of whose bonds is, has too few bonds and hydrogens ("[c]1CCCC1"), or the engine
- * cannot read it as an ordinary atom. The engine then finds no Kekulé form, but unlike a ring of aromatic bonds no bond
- * of order 0 says so, and writing the structure out is fatal. Read as ordinary atoms it cannot fail that way, and the
- * atom that lacks a bond shows as unpaired electrons.
- */
-function hasUnfilledAromaticAtom(json: RdkitJson, atoms: readonly Atom[], bonds: readonly Bond[], engine: ParsingEngine): boolean {
-  const inAromaticBond = new Set(representation(json).flatMap(({ aromaticBonds = [] }) => aromaticBonds.flatMap((bond) => bonds[bond]!.atoms)));
-  const alone = aromaticAtoms(json).filter((atom) => !inAromaticBond.has(atom));
-  if (alone.length === 0) return false;
-  const plain = { ...json, molecules: [{ atoms: [...atoms], bonds: bonds.filter((bond) => !isDative(bond)).map(({ bo, atoms: ends }) => ({ bo, atoms: ends })) }] };
-  const read = readAtoms(subsetRdkitJson(plain, atoms.map((_atom, index) => index)), engine);
-  // The ordinary reading rewrites a nitrogen drawn with five bonds as N+ and O-; with a hydrogen on it ("[nH]1(=O)CCCC1") it is one of these too.
-  return !read || alone.some((atom) => read[atom]!.nRad > 0 || (atoms[atom]!.impHs > 0 && read[atom]!.chg !== atoms[atom]!.chg));
+  const links = bonds.map(({ atoms: [from, to] }, index): MoleculeBond => ({ id: `${index}`, fromAtomId: `${from}`, toAtomId: `${to}`, order: "single" }));
+  const bridges = bridgeBondIndices(links, (index, atom) => links[index]!.fromAtomId === atom ? links[index]!.toAtomId : links[index]!.fromAtomId,
+    ({ id }) => !isDative(bonds[Number(id)]!));
+  const held = new Set(representation(json).flatMap(({ aromaticBonds = [] }) => aromaticBonds)
+    .flatMap((bond) => bridges.has(bond) ? [] : bonds[bond]!.atoms));
+  return aromatic.some((atom) => !held.has(atom));
 }
 
 /** A placeholder ("*", "R#") matches any atom and states nothing; every other query may state a count. */

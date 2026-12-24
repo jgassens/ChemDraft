@@ -37,11 +37,9 @@ switched off, and the module asks the engine for nothing beyond what deciding th
    engine does not. The condition is wider than the drawing's own rule: a charged atom counts here too, although the
    drawing takes no hydrogen off it.
 4. *No unpaired electron is marked anywhere in the input* (a radical in a molfile, or in a CXSMILES extension).
-5. *No atom of a SMILES is written aromatic (in lower case) outside a ring*, anywhere in the input (`n->B`,
-   `N->B.c`). The ring's other atoms may be written either way (`n1(->B)cccC=C1` is pyridine-borane, C5H8BN); a
-   dative bond closes no ring. An aromatic atom in a ring with no aromatic bond must also have all its bonds and
-   hydrogens, which `[c]1CCCC1` does not, and must not be a nitrogen with a hydrogen and five bonds
-   (`[nH]1(=O)CCCC1`). Writing out a structure that fails this condition is fatal to the engine.
+5. *Every atom written aromatic (in lower case) has an aromatic bond that lies in a ring*, anywhere in the input. The
+   ring's other atoms may be written either way (`n1(->B)cccC=C1` is pyridine-borane, C5H8BN); a dative bond closes
+   no ring. `n->B`, `N->B.cc` and `[c]1CCCC1.N->B` fail, and writing out such a structure can be fatal to the engine.
 
 A dative bond to a metal that the second condition does not name stays in what the engine reads, and a miscounted one
 beside it is still left out: `N->B.N->[Pt](Cl)Cl` is BCl2H9N2Pt, 313.88. What hands the whole input back is a
@@ -59,8 +57,7 @@ nothing compares it with anything.
 **How the rule is decided.** Every input is read the ordinary way first, and an ordinary structure costs that one
 read. Only when the text has an arrow, or a molfile shows such a bond or fails, a reading with no valence check says
 which dative bonds the input holds and what each atom has. An aromatic bond at an acceptor is declined before any
-writer is called, because writing a molfile from such a structure is fatal to the engine. An aromatic atom with no
-aromatic bond costs one more reading, as an ordinary atom, which shows whether it lacks a bond. Only an acceptor that states
+writer is called, because writing a molfile from such a structure is fatal to the engine. Only an acceptor that states
 no hydrogens needs the count that follows from its other bonds, and only then is a molfile written to take it. The
 engine is then given the structure as its own JSON without the bond, every atom's hydrogens stated: the count of a
 SMILES bracket or a molfile valence stands, any other follows from the atom's other bonds.

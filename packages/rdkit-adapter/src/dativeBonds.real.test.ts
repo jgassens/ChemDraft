@@ -176,9 +176,10 @@ const HANDED_BACK: [name: string, value: string][] = (() => {
     // Only the structure is looked at: an arrow in the text after it does not switch the rule on.
     ["CXSMILES coordinate bond with an arrow in the name", "NB |C:0.0| N->B"], ["CXSMILES label with an arrow", "NB |$a->b;$|"], ["CXSMILES, none, with an arrow in the name", "NB a->b"],
     ["a CXSMILES radical and an arrow in the name", "N->B |^1:1| a->b"],
-    // An aromatic atom outside a ring, at the bond, elsewhere, between two rings, and beside one.
-    ...["n->B", "N->B.c", "n->[BH3]", "N->b", "[nH3]->B", "N->B.cc", "N->Bc", "N->B.c1ccccc1cc1ccccc1", "c1ccccc1c.N->B"]
-      .map((smiles): [string, string] => [`an aromatic atom outside a ring, ${smiles}`, smiles]),
+    // An aromatic atom with no aromatic bond in a ring: outside a ring, and in a ring of ordinary bonds.
+    ...["n->B", "N->B.c", "n->[BH3]", "N->b", "[nH3]->B", "N->B.cc", "N->Bc", "N->B.c1ccccc1cc1ccccc1", "c1ccccc1c.N->B", "n1ccccB<-1",
+      "[c]1CCCC1.N->B", "[nH]1(=O)CCCC1.N->B", "CN1C=CN(C)[c]1->B", "C1CCcC1.N->B", "n1(->B)C=CC=CC=1", "[nH]1(->B)C=CC=C1"]
+      .map((smiles): [string, string] => [`no aromatic ring bond, ${smiles}`, smiles]),
     ["a radical on the acceptor", v3000(["N", "B RAD=2"], ["9 1 2"])], ["RAD=+2", v3000(["N", "B RAD=+2"], ["9 1 2"])],
     ["a radical on the donor", v3000(["N RAD=2", "B"], ["9 1 2"])], ["a radical elsewhere", v3000(["N", "B", "C RAD=2"], ["9 1 2"])],
     ["RAD=1", v3000(["N", "B", "C RAD=1"], ["9 1 2"])], ["RAD=3", v3000(["N", "B", "C RAD=3"], ["9 1 2"])],
@@ -859,7 +860,7 @@ describe("an arrow in the text after a SMILES", () => {
   });
 });
 
-describe("an aromatic atom outside a ring", () => {
+describe("an aromatic atom with no aromatic bond in a ring", () => {
   it("fails to parse, as without the module, and the engine goes on as the same instance", async () => {
     const instance = rdkitEngineInstanceKey(await ensureRdkit());
     for (const value of ["n->B", "N->B.c", "n->[BH3]", "[nH3]->B", "N->b", "N->B.cc", "N->Bc", "c1ccccc1c.N->B", "N->B.c1ccccc1cc1ccccc1",
@@ -880,10 +881,9 @@ describe("an aromatic atom outside a ring", () => {
     }
   });
 
-  it("asks only for a ring, whose other atoms may be written either way", async () => {
+  it("asks only for one such bond in a ring, whose other atoms may be written either way", async () => {
     const instance = rdkitEngineInstanceKey(await ensureRdkit());
-    for (const [value, formula] of [["n1(->B)cccC=C1", "C5H8BN"], ["c1cccC=C1.N->B", "C6H12BN"], ["n1(->B)C=CC=CC=1", "C5H8BN"], ["[nH]1(->B)C=CC=C1", "C4H8BN"],
-      ["C1CCcC1.N->B", "C5H16BN"], ["N->B.c1CCCCC1", "C6H18BN"], ["N->B.o1ccC=C1", "C4H10BNO"], ["n1(=O)C=CC=CC=1.N->B", "C5H11BN2O"]] as const) {
+    for (const [value, formula] of [["n1(->B)cccC=C1", "C5H8BN"], ["c1cccC=C1.N->B", "C6H12BN"], ["N->B.o1ccC=C1", "C4H10BNO"]] as const) {
       const { result, deletes } = await countingHandles(() => analyze(value));
       expect(composition(result), value).toMatchObject({ status: "ok", formula });
       expect(result.warnings.map(({ code }) => code), value).toEqual([DATIVE_BOND_LEFT_OUT_CODE]);
