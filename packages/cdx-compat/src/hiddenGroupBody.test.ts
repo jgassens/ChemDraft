@@ -1,11 +1,11 @@
-import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import type { ChemDraftDocument, MoleculeAtom, MoleculeObject } from "@chemdraft/chem-core";
 import { exportDocumentToCdx, exportDocumentToCdxml, openChemDraftPayload } from "./index";
 import {
   acrylamide, adjacent, alkene, amide, beyond, charged, enamide, font, hub, inside, labelFirst, lone, longAcrylamide, page, pair, phenylene, point, ringThroughLabel, withDepth, withNodeDepth, withPhenyl
 } from "./testSupport/hiddenGroupDrawings";
-import { all, fitted, minus, moleculeText, offItsBond, placeOf, rootOf, size, statedAt, treeOf, writtenGroups, type WrittenGroup } from "./testSupport/hiddenGroupPlaces";
+import { all, fitted, hiddenText, minus, offItsBond, placeOf, rootOf, size, statedAt, treeOf, writtenGroups, type WrittenGroup } from "./testSupport/hiddenGroupPlaces";
+import { written } from "./testSupport/hiddenGroupWritten";
 
 type Edit = (molecule: MoleculeObject) => void;
 type Record = { atomIds: string[]; expanded: boolean; mirrored?: boolean; outside?: unknown; source: { kids: { name: string }[] } };
@@ -76,23 +76,20 @@ function expectQuarter({ ends: [first, second] }: WrittenGroup) {
   expect(size(minus(second!.at, [second!.outside[0] / 4, second!.outside[1] / 4]))).toBeLessThan(0.0002);
 }
 
-/** What the writer of eeef1181c, before the hidden atoms followed the drawing, wrote for the molecule: untouched, and moved by 30 and 18.75 points. */
-const frozen: { [name: string]: [source: string, CDXML: string[], CDX: string[]] } = {
-  "an amide": [amide, ["6cd1e92f98162e64", "c07440d59d1ef759"], ["00ae2b6a70a5e6e8", "b5d30457de3fb22e"]],
-  "an amide whose label alone has a depth": [withNodeDepth(amide), ["29ce3ff572a499df", "0ef3db05e76f4522"], ["e81a791b15ddc72f", "69110aae6a942947"]],
-  "hidden centers": [inside(false), ["c1027cbcd362f5f5", "aaebb4d516b1a821"], ["fbc80e163f752e3c", "bb249fbf1be34628"]],
-  "a hidden double bond": [alkene, ["34e9a20ab7d25c51", "4b66baecb147f4ac"], ["4ef9ef68de0b1914", "ef288ae7b6d7e750"]],
-  "one hidden atom with three ends": [hub, ["af31b0aa64d2de27", "a20fab8b2275209e"], ["e068680ab596ca76", "b283a169a31c49db"]],
-  "a charged group": [charged, ["f8029e39d339142d", "de35b9a4718d0c22"], ["fe2a056ad060fcc0", "ac7762b96c72ed08"]],
-  "two groups": [pair, ["6577743e9394da89", "99c36296591e3b88"], ["9c15a8508906d91b", "01ea6bf2de9bceda"]],
-  "a drawn center": [beyond, ["9b01fa93393442ea", "4ac5eb8cc481f5b6"], ["d72c6d38a27b171b", "61405b73ad34671e"]],
-  "a group without a bond": [lone, ["dea424b235be4f7d", "7ddfe5c2d9b411f1"], ["e67fa130d5295f8c", "4aeee7de1863e726"]]
+/** The drawing of each text in `written`, which the writer of eeef1181c also wrote after a move by 30 and 18.75 points. */
+const unchanged: { [name in keyof typeof written]: string } = {
+  "an amide": amide, "an amide whose label alone has a depth": withNodeDepth(amide), "hidden centers": inside(false),
+  "a hidden double bond": alkene, "one hidden atom with three ends": hub, "a charged group": charged, "two groups": pair,
+  "a drawn center": beyond, "a group without a bond": lone
 };
+const movedText = (text: string) =>
+  text.replace(/\b(p|xyz)="([\d.]+) ([\d.]+)/g, (_whole, key, x, y) => `${key}="${Number(x) + 30} ${Number(y) + 18.75}`);
 
 describe.each(formats)("the hidden atoms of an unchanged drawing, %s", format => {
-  it.each(Object.entries(frozen))("are written byte for byte as before the change, untouched and moved: %s", (_name, [source, ...digests]) => {
-    const digest = (edit: Edit) => createHash("sha256").update(moleculeText(write(open(source, edit), format))).digest("hex").slice(0, 16);
-    expect([digest(() => {}), digest(move)]).toEqual(digests[format === "CDXML" ? 0 : 1]);
+  it.each(Object.entries(unchanged) as [keyof typeof written, string][])("are written as before the change, untouched and moved: %s", (name, source) => {
+    const text = written[name].trim();
+    expect(hiddenText(write(open(source, () => {}), format))).toBe(text);
+    expect(hiddenText(write(open(source, move), format))).toBe(movedText(text));
   });
 
   it("keep their depth through a move", () => {

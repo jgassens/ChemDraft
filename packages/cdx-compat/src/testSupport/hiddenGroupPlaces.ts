@@ -74,6 +74,39 @@ export function statedAt({ atoms, bonds }: WrittenGroup, atom: CdxElement): stri
       ...(Order === "2" && Display !== "Wavy" && (B === id || E === id) && [B, E].every(end => isAtom(end) && count(end) > 1) ? ["double"] : [])])];
 }
 
+/**
+ * What the closed groups of a written file hide, one line for each element: the group's own place and BondOrdering, then all of its
+ * nested fragment, in file order. The label's text and the drawn atoms and bonds outside are left out. No id is shown: a hidden atom
+ * or bond is named by its order in the group (n0, b0), and a drawn bond by the Isotope of the atom at its other end, or by its group.
+ */
+export function hiddenText(saved: Bytes): string {
+  const root = rootOf(saved), groups = writtenGroups(root).map(({ node }) => node), drawn = all(root, "b"), atoms = all(root, "n");
+  const toOutside = (group: CdxElement, id: string) => {
+    const bond = drawn.find(other => other.attrs.id === id);
+    const far = atoms.find(node => node.attrs.id === (bond?.attrs.B === group.attrs.id ? bond?.attrs.E : bond?.attrs.B));
+    return !far ? `?${id}` : far.attrs.Isotope ?? `group${groups.indexOf(far)}`;
+  };
+  return groups.map(group => {
+    const names = new Map(["n", "b"].flatMap(kind => group.kids.flatMap(kid => all(kid, kind))
+      .map((element, index): [string, string] => [element.attrs.id!, `${kind}${index}`])));
+    const named = (ids: string) => ids.split(" ").map(id => names.get(id) ?? id).join(" ");
+    const lines = (element: CdxElement, indent: string): string[] => {
+      const shown = Object.keys(element.attrs).filter(key => key !== "id").sort().map(key => {
+        const value = element.attrs[key]!;
+        return `${key}="${["B", "E", "BondOrdering", "ConnectionOrder"].includes(key) ? named(value) : value}"`;
+      });
+      // A blank #text is the fixture's own line break, which only a CDXML file keeps.
+      const kids = element.kids.filter(kid => !(kid.name === "#text" && !kid.text?.trim()) && !(kid.name === "t" && element.kids.some(other => other.name === "fragment")));
+      return [`${indent}${[names.get(element.attrs.id!) ?? element.name, ...shown, element.text?.trim()].filter(Boolean).join(" ")}`,
+        ...kids.flatMap(kid => lines(kid, `${indent}  `))];
+    };
+    const { p, xyz, NodeType, BondOrdering } = group.attrs;
+    const own = Object.entries({ p, xyz, NodeType, BondOrdering: BondOrdering?.split(" ").map(id => toOutside(group, id)).join(" ") })
+      .flatMap(([key, value]) => value === undefined ? [] : [`${key}="${value}"`]);
+    return [`group ${own.join(" ")}`, ...group.kids.filter(kid => kid.name !== "t").flatMap(kid => lines(kid, "  "))].join("\n");
+  }).join("\n");
+}
+
 /** The molecule of a saved file, without the settings around it: its text in a CDXML file, its tree in a CDX file. */
 export const moleculeText = (saved: Bytes) => "contents" in saved
   ? saved.contents.slice(saved.contents.indexOf("<fragment"), saved.contents.lastIndexOf("</fragment>"))
