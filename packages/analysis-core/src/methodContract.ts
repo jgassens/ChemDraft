@@ -83,6 +83,13 @@ export interface MethodContract {
    * silent-wrong-answer case.
    */
   tautomerSensitive: boolean;
+  /**
+   * `false` only for a method whose value follows from the atoms alone (a formula, a mass, an atom
+   * count). Absent means it depends on how the atoms are connected, so the method declines when a bond
+   * of the drawing was left out of what the engine read. Opt out, never in: a method added later
+   * declines until someone has thought about it.
+   */
+  dependsOnConnections?: false;
 }
 
 export const MethodImplementationSchema = z
@@ -127,7 +134,8 @@ export const MethodContractSchema = z
     citations: z.array(CitationRefSchema).default([]),
     datasets: z.array(DatasetRefSchema).default([]),
     versionIncrementTriggers: z.array(z.string().min(1)).default([]),
-    tautomerSensitive: z.boolean()
+    tautomerSensitive: z.boolean(),
+    dependsOnConnections: z.literal(false).optional()
   })
   .strict()
   .superRefine((contract, ctx) => {

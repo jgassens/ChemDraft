@@ -26189,11 +26189,16 @@ export function analysisFacingStructure(molecule: MoleculeObject, document?: Che
     const stored = storedSourceWithoutHydrogenBonds(molecule);
     return { structureFormat: stored.structureFormat, structure: stored.structure };
   }
-  // A valid group label ("OMe", "Ph") is analysed as the atoms it stands for, appended after the
+  return { structureFormat: "molfile-v3000", structure: analysisMolfile(molecule).structure };
+}
+
+/** The molfile of a drawn graph for the engine, and the atoms it holds, in its order. */
+function analysisMolfile(molecule: MoleculeObject): { structure: string; expanded: MoleculeObject } {
+  // A valid group label ("OMe", "Ph") is analyzed as the atoms it stands for, appended after the
   // drawn atoms so every drawn atom keeps its index in the engine's input.
   const { molecule: expanded, placeholderAtoms } = expandNativeMoleculeLabelGroups(molecule);
   return {
-    structureFormat: "molfile-v3000",
+    expanded,
     structure: moleculeToMolfileV3000(expanded, {
       unknownBondOrders: "refuse",
       fromDocFrame: true,
@@ -26206,8 +26211,56 @@ export function analysisFacingStructure(molecule: MoleculeObject, document?: Che
 }
 
 /**
+ * A formula's elements and counts as either writer spells it: order, isotope marks, D and T and a charge suffix do not
+ * count. A placeholder ("*", "[1*]") is not an element, so it is counted apart.
+ */
+function formulaElements(formula: string): { elements: string; placeholders: number } | undefined {
+  const text = formula.replace(/\(?(?:[+-]\d*|\d+[+-])\)?$/, ""), counts = new Map<string, number>();
+  const tokens = [...text.matchAll(/(?:\[\d*([A-Z][a-z]?|\*)\]|([A-Z][a-z]?|\*))(\d*)/g)];
+  if (tokens.map(([token]) => token).join("") !== text) return undefined;
+  let placeholders = 0;
+  for (const [, marked, plain, count] of tokens) {
+    const symbol = marked ?? plain!;
+    if (symbol === "*") {
+      placeholders += Number(count || 1);
+      continue;
+    }
+    const element = /^[DT]$/.test(symbol) ? "H" : symbol;
+    if (!nativeElementFromAtomLabel(element)) return undefined;
+    counts.set(element, (counts.get(element) ?? 0) + Number(count || 1));
+  }
+  return { elements: [...counts].sort().join(), placeholders };
+}
+
+/**
+ * Why the engine's formula cannot stand for the drawing, compared only for a drawing that holds a dative bond: it is not
+ * the drawing's own, counted on the atoms `analysisFacingStructure` sends. The sentence names both formulas and claims no
+ * cause. Undefined when they agree, with no dative bond, or when either formula is missing.
+ *
+ * A placeholder (R, a bonded "Ar", an unrecognized label) counts nothing in either formula. Which atoms the engine is sent
+ * as placeholders is read, atom by atom, from the molfile written for it. If the drawing counts one of them (a spelled
+ * label such as "NH2" on an aromatic ring with no Kekulé form), or the engine counted another number of them, the two
+ * formulas do not stand for the same atoms, and the engine's is refused even where the elements happen to agree. The
+ * reverse, a label the drawing does not count and the engine reads as an atom, shows in the elements.
+ */
+export function dativeFormulaDisagreement(molecule: MoleculeObject, engineFormula: string | null | undefined): string | undefined {
+  if (!engineFormula || !molecule.bonds.some(isDativeBond)) return undefined;
+  const drawn = nativeSingleBondGraphMetadata(molecule.atoms, molecule.bonds).formula;
+  const drawnCount = drawn && formulaElements(drawn), engineCount = formulaElements(engineFormula);
+  if (!drawnCount || !engineCount) return undefined;
+  const { structure, expanded } = analysisMolfile(molecule);
+  const placeholders = new Set([...structure.matchAll(/^M {2}V30 (\d+) R# /gm)].map(([, number]) => expanded.atoms[Number(number) - 1]!.id));
+  // The drawing's formula without those atoms, which is its own formula unless it counts one of them.
+  const known = nativeSingleBondGraphMetadata(
+    expanded.atoms.map((atom) => placeholders.has(atom.id) ? { ...atom, element: "R", labelLiteral: true } : atom), expanded.bonds).formula;
+  if (drawnCount.elements === engineCount.elements && placeholders.size === engineCount.placeholders &&
+    known !== undefined && formulaElements(known)?.elements === drawnCount.elements) return undefined;
+  return `The drawing is ${drawn}, but the chemistry engine counted ${engineFormula}. No values are given.`;
+}
+
+/**
  * What Validate hands the engine for `molecule`. A drawn graph is read from its live atoms through
- * `analysisFacingStructure`, so a valid group is analysed as the atoms it stands for. The stored
+ * `analysisFacingStructure`, so a valid group is analyzed as the atoms it stands for. The stored
  * `structure` is never trusted for a graph: after a 3D flatten it is a molfile with a dummy "*" for
  * every group label ("OMe", "Ph"; for every label at all in a file a 1.2.4 flatten saved), and an
  * engine result for that placeholder graph would overwrite the correct formula (once a valid group no

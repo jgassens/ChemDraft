@@ -173,7 +173,8 @@ export function isotopeEnvelopeContract(
       "a change in how intensities are normalized",
       "a change in what the positions mean — mass against m/z, or the electron bookkeeping behind either"
     ],
-    tautomerSensitive: false
+    tautomerSensitive: false,
+    dependsOnConnections: false
   };
 }
 
