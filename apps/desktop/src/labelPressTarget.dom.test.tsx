@@ -13,7 +13,9 @@ import {
   Acs1996StylePreset, applyPatch, ChemDraftSyntheticStylePreset, DocumentStylePreset, RscJournalStylePreset, SketchStylePreset, stylePresetToObjectStyle,
   type ChemDraftDocument, type ChemDraftStylePreset, type DocumentObject, type MoleculeObject, type Point
 } from "@chemdraft/chem-core";
-import { atomLabelInkBoxes, nativeAtomHitRadiusPx, nativeAtomLabelChargeHitBoxes, planMoleculeAtomLabels } from "@chemdraft/layout-engine";
+import {
+  atomLabelInkBoxes, atomLabelRunAdvance, atomLabelRunClipShapes, nativeAtomHitRadiusPx, nativeAtomLabelChargeHitBoxes, planMoleculeAtomLabels
+} from "@chemdraft/layout-engine";
 import { nativeMoleculeHitFromPointerTarget } from "./interaction/hitTest";
 import { MainWindow } from "./MainWindow";
 import * as workflow from "./documentWorkflow";
@@ -1947,14 +1949,17 @@ describe("a press on a label's letters", () => {
       expect(molecules(current())).toEqual([molecule]);
     });
 
-    it("the keys over the letters, with a bond tool in hand, act on what was hovered before", async () => {
+    it("the keys over the letters, with a bond tool in hand, act on the atom lit; a bond hit there keeps its own keys", async () => {
       const { document, molecule, atom, onH, overBond } = setUp();
+      const elements = (from: MoleculeObject) => from.atoms.map((candidate) => [candidate.id, candidate.element]);
+      const relabeled = elements(molecule).map(([id, element]) => [id, id === atom.id ? "O" : element]);
       await mount("tool.bond", document);
-      // No atom and no bond there: an element key relabels nothing.
+      // No atom's circle and no bond there, but the H is lit as the N's: an element key relabels the N, as it does with the
+      // pointer on the N (before the letters were lit it relabeled nothing).
       await hover(onH);
       expect(highlight()).toEqual({ atomId: atom.id, bond: false });
       await key("o");
-      expect(molecules(current())).toEqual([molecule]);
+      expect(molecules(current()).map(elements)).toEqual([relabeled]);
       // The bond's end there: 2 is that bond's key, not the atom's.
       await mount("tool.bond", document);
       await hover(overBond);
@@ -1963,13 +1968,19 @@ describe("a press on a label's letters", () => {
       const [after] = molecules(current());
       expect(after!.atoms).toHaveLength(molecule.atoms.length);
       expect(after!.bonds.find((bond) => [bond.fromAtomId, bond.toAtomId].includes(atom.id))!.order).toBe("double");
+      // The bond has no key for o, and the atom is the one lit: o is the atom's.
+      await mount("tool.bond", document);
+      await hover(overBond);
+      await key("o");
+      expect(molecules(current()).map(elements)).toEqual([relabeled]);
     });
 
-    it("a key that sprouts from the selected atom does not follow the arrow the letters show", async () => {
+    it("a key that sprouts from the atom lit, or else the selected one, does not follow the arrow the letters show", async () => {
       const { document, atom } = setUp();
       const { right, bottom } = labelOf(molecules(document)[0]!);
       const grown: MoleculeObject[][] = [];
-      // Over the 2, low on the right, where the arrow points down; and on the empty page.
+      // Over the 2, low on the right, where the arrow points down (the atom lit, which is the selected one too); and on the
+      // empty page (nothing lit: the selected atom).
       for (const point of [{ x: right - 2, y: bottom - 1 }, { x: 500, y: 100 }]) {
         // Nothing selected yet: a click on the atom of a selected molecule keeps the whole molecule.
         await mount("tool.select", selectDocumentObjects(document, document.pages[0].id, []));
@@ -1990,6 +2001,268 @@ describe("a press on a label's letters", () => {
       expect(highlight().atomId).toBe(atom.id);
       await command("tool.select");
       expect(highlight()).toEqual({ atomId: undefined, bond: false });
+    });
+  });
+  // A drawing tool lights up the atom whose letters are under the pointer, also where they lie beyond its 8 px circle (the
+  // H of an OH or an NH), and a press there starts from that atom. An element key and Backspace act on that atom too, never
+  // on another one that is selected. With nothing lit they act on the selected atom, as they always did.
+  describe("the keys act on the atom that is lit", () => {
+    const key = (value: string) => act(async () => {
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: value, bubbles: true, cancelable: true }));
+    });
+    const turned = (smiles: string, degrees: number): ChemDraftDocument => {
+      const drawn = pasted(smiles);
+      return degrees === 0 ? drawn
+        : normalizeCommittedDocument(workflow.rotateDocumentObjectsAroundPoint(drawn, [molecules(drawn)[0]!.id], { x: 300, y: 300 }, degrees));
+    };
+    /** The molecule's one label with an H, and the middle of that H: letter by letter, as the label's runs advance. */
+    function hydrogenOf(molecule: MoleculeObject) {
+      const plan = planMoleculeAtomLabels(molecule).find((candidate) => /H/.test(candidate.label))!;
+      const style = plan.drawingStyle;
+      for (const run of plan.layout.runs) {
+        const advance = atomLabelRunAdvance(run, style);
+        let x = run.textAnchor === "middle" ? run.x - advance / 2 : run.textAnchor === "end" ? run.x - advance : run.x;
+        for (const text of run.text) {
+          const letter = { ...run, text, x, textAnchor: "start" as const };
+          x += atomLabelRunAdvance(letter, style);
+          if (text !== "H") continue;
+          const { box } = atomLabelRunClipShapes([letter], style)![0]!;
+          const middle = { x: plan.anchor.x + box.x + box.width / 2, y: plan.anchor.y + box.y + box.height / 2 };
+          return { atom: plan.atom, label: plan.label, middle };
+        }
+      }
+      throw new Error(`no H drawn on ${plan.label}`);
+    }
+    const farthest = (molecule: MoleculeObject, from: Point) => molecule.atoms.reduce((far, atom) => gap(atom, from) > gap(far, from) ? atom : far);
+    /** What an atom of the drawing now is, as a short word: its element and sign, or `gone`. */
+    const atomNow = (id: string) => {
+      const atom = molecules(current())[0]?.atoms.find((candidate) => candidate.id === id);
+      return atom ? atom.element + (atom.formalCharge ? (atom.formalCharge > 0 ? "+" : "-") : "") : "gone";
+    };
+    const selectedAtom = () => (window.__CHEMDRAFT_AGENT__!.snapshot().selectedNativeMoleculePart as { atomId?: string } | undefined)?.atomId;
+
+    /**
+     * `document` shown, its far atom selected (unless `farSelected` is false), `tool` in hand, and the pointer on the
+     * middle of the H of its one label with an H, or at `where` when that is given.
+     */
+    async function aim(document: ChemDraftDocument, tool: string, { farSelected = true, where }: { farSelected?: boolean; where?: Point } = {}) {
+      const [molecule] = molecules(document);
+      const { atom, label, middle } = hydrogenOf(molecule!);
+      const far = farthest(molecule!, atom);
+      // Nothing selected yet: a click on the atom of a selected molecule keeps the whole molecule.
+      await mount("tool.select", selectDocumentObjects(document, document.pages[0].id, []));
+      if (farSelected) await click(far);
+      await command(tool);
+      await hover(where ?? middle);
+      return { molecule: molecule!, atom, far, label, middle };
+    }
+    /** The drawing after the same keys with the pointer on the atom itself, inside its circle: what a key does on an atom hovered. */
+    async function withPointerOnAtom(document: ChemDraftDocument, tool: string, keys: string[]) {
+      const { atom } = await aim(document, tool, { where: hydrogenOf(molecules(document)[0]!).atom });
+      expect(highlight().atomId).toBe(atom.id);
+      for (const value of keys) await key(value);
+      return molecules(current());
+    }
+
+    const phenols: Array<[name: string, degrees: number]> = [["phenol at 180 degrees", 180], ["phenol at 270 degrees", 270]];
+    const tools = ["tool.bond", "tool.chain", "tool.cyclohexane"];
+
+    it.each(phenols.flatMap(([name, degrees]) => tools.map((tool) => [name, degrees, tool] as const)))(
+      "%s, %s: s changes the O, Backspace acts on the O, the far carbon is untouched", async (_name, degrees, tool) => {
+        const document = turned("Oc1ccccc1", degrees);
+        const { atom, far, molecule } = await aim(document, tool);
+        expect(highlight()).toEqual({ atomId: atom.id, bond: false });
+        expect(selectedAtom()).toBe(far.id);
+        await key("s");
+        expect([atomNow(atom.id), atomNow(far.id)], "s").toEqual(["S", "C"]);
+
+        await aim(document, tool);
+        await key("Backspace");
+        // The O's label is struck; the far carbon, which is selected, is as it was.
+        expect(atomNow(atom.id), "Backspace").not.toBe("O");
+        expect(atomNow(far.id), "Backspace").toBe("C");
+        expect(molecules(current())[0]!.atoms, "Backspace").toHaveLength(molecule.atoms.length);
+        expect(molecules(current()), "Backspace").toEqual(await withPointerOnAtom(document, tool, ["Backspace"]));
+      });
+
+    // The H of a ring NH: to its right, below it, to its left, above it.
+    const pyrroles: Array<[side: string, degrees: number]> = [["right", 0], ["below", 90], ["left", 180], ["above", 270]];
+    it.each(pyrroles.flatMap(([side, degrees]) => ["tool.bond", "tool.select"].map((tool) => [side, degrees, tool] as const)))(
+      "pyrrole with its H %s of the N, %s: s changes the N, Backspace acts on the N, the far carbon is untouched", async (side, degrees, tool) => {
+        const document = turned("c1cc[nH]c1", degrees);
+        const plan = planMoleculeAtomLabels(molecules(document)[0]!).find((candidate) => /H/.test(candidate.label))!;
+        expect(plan.labelAnchor?.hydrogens ?? "right", side).toBe(side);
+        const { atom, far } = await aim(document, tool);
+        expect(highlight()).toEqual({ atomId: atom.id, bond: false });
+        await key("s");
+        expect([atomNow(atom.id), atomNow(far.id)], "s").toEqual(["S", "C"]);
+
+        await aim(document, tool);
+        await key("Backspace");
+        expect(atomNow(atom.id), "Backspace").not.toBe("N");
+        expect(atomNow(far.id), "Backspace").toBe("C");
+        expect(molecules(current()), "Backspace").toEqual(await withPointerOnAtom(document, tool, ["Backspace"]));
+      });
+
+    describe("two keys in a row, the pointer where it was", () => {
+      const cases: Array<[name: string, document: () => ChemDraftDocument, tool: string]> = [
+        ["phenol at 180 degrees, bond tool", () => turned("Oc1ccccc1", 180), "tool.bond"],
+        ["phenol at 270 degrees, chain tool", () => turned("Oc1ccccc1", 270), "tool.chain"],
+        ["phenol at 180 degrees, ring tool", () => turned("Oc1ccccc1", 180), "tool.cyclohexane"],
+        ["pyrrole, H right, bond tool", () => turned("c1cc[nH]c1", 0), "tool.bond"],
+        ["pyrrole, H below, select tool", () => turned("c1cc[nH]c1", 90), "tool.select"],
+        ["pyrrole, H left, bond tool", () => turned("c1cc[nH]c1", 180), "tool.bond"],
+        ["pyrrole, H above, select tool", () => turned("c1cc[nH]c1", 270), "tool.select"],
+        ["methylamine as H2N, bond tool", () => pasted("CN"), "tool.bond"]
+      ];
+
+      it.each(cases)("%s: s then o act on one atom, Backspace twice act on one atom", async (_name, make, tool) => {
+        const document = make();
+        const { atom, far } = await aim(document, tool);
+        expect(highlight().atomId).toBe(atom.id);
+        await key("s");
+        expect(atomNow(atom.id), "s").toBe("S");
+        // The key may have taken the letters the pointer stands on: the atom stays lit and stays the target.
+        expect(highlight().atomId, "lit after s").toBe(atom.id);
+        await key("o");
+        expect([atomNow(atom.id), atomNow(far.id)], "s then o").toEqual(["O", "C"]);
+
+        await aim(document, tool);
+        await key("Backspace");
+        const struck = molecules(current());
+        expect(struck[0]!.atoms, "the first Backspace removes no atom").toHaveLength(molecules(document)[0]!.atoms.length);
+        expect(highlight().atomId, "lit after Backspace").toBe(atom.id);
+        await key("Backspace");
+        expect(atomNow(atom.id), "second Backspace").toBe("gone");
+        expect(atomNow(far.id), "second Backspace").toBe("C");
+        // As with the pointer on the atom itself.
+        expect(molecules(current()), "twice").toEqual(await withPointerOnAtom(document, tool, ["Backspace", "Backspace"]));
+
+        // One undo step for each key.
+        await aim(document, tool);
+        await key("Backspace");
+        await key("Backspace");
+        await command("edit.undo");
+        expect(molecules(current()), "undo").toEqual(struck);
+        await command("edit.undo");
+        expect(molecules(current()), "undo twice").toEqual(molecules(document));
+      });
+
+      it("the tool changing ends it: the next key acts on the selected atom", async () => {
+        const document = turned("Oc1ccccc1", 180);
+        const { atom, far } = await aim(document, "tool.bond");
+        await key("Backspace");
+        expect(highlight().atomId).toBe(atom.id);
+        await command("tool.select");
+        expect(highlight()).toEqual({ atomId: undefined, bond: false });
+        await key("s");
+        expect([atomNow(atom.id), atomNow(far.id)]).toEqual([atomNow(atom.id), "S"]);
+        expect(atomNow(atom.id)).not.toBe("S");
+      });
+
+      it.each(cases.slice(0, 5))("%s: after a move to an empty spot the next key acts on the selected atom", async (_name, make, tool) => {
+        const document = make();
+        const { atom, far } = await aim(document, tool);
+        await key("s");
+        expect(atomNow(atom.id)).toBe("S");
+        await hover({ x: 650, y: 80 });
+        expect(highlight()).toEqual({ atomId: undefined, bond: false });
+        await key("o");
+        expect([atomNow(atom.id), atomNow(far.id)]).toEqual(["S", "O"]);
+      });
+    });
+
+    it("a click with the bond tool that adds a bond leaves the molecule selected; Backspace on the lit H acts on its atom", async () => {
+      const document = turned("Oc1ccccc1", 180);
+      const [molecule] = molecules(document);
+      const { atom, middle } = hydrogenOf(molecule!);
+      const far = farthest(molecule!, atom);
+      await mount("tool.bond", selectDocumentObjects(document, document.pages[0].id, []));
+      await click(far);
+      const grown = molecules(current())[0]!;
+      expect(grown.atoms).toHaveLength(molecule!.atoms.length + 1);
+      expect(current().selection.objectIds).toEqual([molecule!.id]);
+      await hover(middle);
+      expect(highlight().atomId).toBe(atom.id);
+      await key("Backspace");
+      expect(molecules(current())).toHaveLength(1);
+      expect(molecules(current())[0]!.atoms).toHaveLength(grown.atoms.length);
+      expect(atomNow(atom.id)).not.toBe("O");
+      expect(atomNow(far.id)).toBe("C");
+    });
+
+    it("a bond selected instead of an atom: the element key still reaches the lit atom", async () => {
+      const document = turned("Oc1ccccc1", 180);
+      const [molecule] = molecules(document);
+      const { atom, middle } = hydrogenOf(molecule!);
+      const far = farthest(molecule!, atom);
+      const bond = molecule!.bonds.find((candidate) => candidate.fromAtomId === far.id || candidate.toAtomId === far.id)!;
+      await mount("tool.select", selectDocumentObjects(document, document.pages[0].id, []));
+      await click(middleOf(molecule!, bond.id));
+      expect(container.querySelector(`[data-selected-native-bond-id="${bond.id}"]`)).not.toBeNull();
+      await command("tool.bond");
+      await hover(middle);
+      await key("s");
+      expect([atomNow(atom.id), atomNow(far.id)]).toEqual(["S", "C"]);
+    });
+
+    it("the other atom keys too: a charge, a bond grown, a label typed", async () => {
+      const document = turned("Oc1ccccc1", 180);
+      const { atom, far } = await aim(document, "tool.bond");
+      const before = molecules(current())[0]!;
+      await key("+");
+      expect([atomNow(atom.id), atomNow(far.id)], "+").toEqual(["O+", "C"]);
+
+      await aim(document, "tool.bond");
+      await key("1");
+      const grown = molecules(current())[0]!;
+      expect(grown.atoms, "1").toHaveLength(before.atoms.length + 1);
+      expect(grown.bonds.slice(before.bonds.length).flatMap((bond) => [bond.fromAtomId, bond.toAtomId]), "1").toContain(atom.id);
+      expect(atomNow(far.id), "1").toBe("C");
+      expect(grown.bonds.filter((bond) => [bond.fromAtomId, bond.toAtomId].includes(far.id)), "1").toHaveLength(
+        before.bonds.filter((bond) => [bond.fromAtomId, bond.toAtomId].includes(far.id)).length);
+
+      // m: the label Me, as it is typed on the O.
+      await aim(document, "tool.bond");
+      await key("m");
+      const typedOnO = commitNativeAtomLabelTarget(document, { objectId: before.id, kind: "atom", atomId: atom.id, distanceToPointer: 0 }, "Me");
+      expect(typedOnO.refusal).toBeUndefined();
+      expect(molecules(current())[0]!.atoms, "m").toEqual(molecules(typedOnO.document)[0]!.atoms);
+      expect(molecules(current())[0]!.atoms.find((candidate) => candidate.id === far.id), "m").toEqual(before.atoms.find((candidate) => candidate.id === far.id));
+    });
+
+    describe("nothing lit: the selected atom, as before", () => {
+      it("the pointer on an empty spot", async () => {
+        const document = turned("Oc1ccccc1", 180);
+        const { atom, far } = await aim(document, "tool.bond", { where: { x: 650, y: 80 } });
+        expect(highlight()).toEqual({ atomId: undefined, bond: false });
+        await key("s");
+        expect([atomNow(atom.id), atomNow(far.id)]).toEqual(["O", "S"]);
+        await key("Backspace");
+        expect(atomNow(far.id)).not.toBe("S");
+        expect(atomNow(atom.id)).toBe("O");
+      });
+
+      it("the select tool on the H of phenol at 180 degrees, which lights nothing", async () => {
+        const document = turned("Oc1ccccc1", 180);
+        const { atom, far } = await aim(document, "tool.select");
+        expect(highlight()).toEqual({ atomId: undefined, bond: false });
+        await key("s");
+        expect([atomNow(atom.id), atomNow(far.id)]).toEqual(["O", "S"]);
+      });
+    });
+
+    it("one undo step for a key on the lit atom, which restores the drawing exactly", async () => {
+      const document = turned("Oc1ccccc1", 180);
+      await aim(document, "tool.bond");
+      const before = molecules(current());
+      await key("s");
+      expect(molecules(current())).not.toEqual(before);
+      await command("edit.undo");
+      expect(molecules(current())).toEqual(before);
+      expect(undoable()).toBe(false);
+      await command("edit.redo");
+      expect(atomNow(hydrogenOf(before[0]!).atom.id)).toBe("S");
     });
   });
 });

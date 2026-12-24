@@ -11575,7 +11575,8 @@ function nativeAtomAtLabel(page: NativePageObjects, point: PagePoint, takesPart?
  * box and nearer to the bond's line than to the sign (`nativeBondHasSignBlank`). A drawn letter comes before the bond,
  * except at the middle of its atom's bond to another labeled atom, or no click could change that bond's order any more
  * (`nativeBondKeepsMiddleAt`). Undefined off every label, where the press is whatever `target` says.
- * Only the drawing tools read this: selection, the eraser, marks, keys and text do not (a moved H and a sign have hit boxes of
+ * Only the drawing tools read this, and the keys for an atom (an element, a label, Backspace) while one of them lights up the
+ * atom it names: selection, the eraser, marks and text do not (a moved H and a sign have hit boxes of
  * their own in the shared lookup, `findNativeMoleculeDeleteHit`).
  */
 export function nativeLabelPressTarget(
