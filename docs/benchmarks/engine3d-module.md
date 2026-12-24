@@ -13,9 +13,13 @@ transcripts on the vendored module. It then checks each one with `gateModuleTran
 (Apple silicon, Intel Mac, Windows):
 
 - **Exact:** the order of the messages, and every key at every level with its exact value. This
-  covers `protocolVersion`, `forceField.energyUnits`, the commit's `coordinateRevision`, the bond
-  and graph signatures, refusals and their errors. Only coordinates, energies and `engine` are
-  exempt. Stereo and bond orders are never compared through coordinates.
+  covers `forceField.energyUnits`, the commit's `coordinateRevision`, the bond and graph signatures,
+  refusals and their errors. Only coordinates, energies, `engine` and `protocolVersion` are exempt.
+  Stereo and bond orders are never compared through coordinates.
+- **`protocolVersion`:** the inputs and goldens carry version 2, the version they were recorded with
+  (`RECORDED_PROTOCOL_VERSION`), and are not rewritten when the protocol moves on. The module must
+  answer every line with the app's version (`Engine3DProtocolVersion`). The engine reads no version
+  from a request, so the recorded inputs still run.
 - **`engine`:** each native must report the values its own golden recorded. The module must
   report its own values: `avogadro3d-wasm`, `engine3d-module-1`, and the adapter's pinned
   avogadrolibs commit (`packages/avogadro3d-adapter/src/pins.ts`).
@@ -96,6 +100,11 @@ catches a real change in geometry or energy. The entry's `source` and `rationale
     settle must be refused as a collapse, with finite coordinates and no pair of heavy atoms that
     share no bond closer than its fold floor (or, if the drag frames already left it lower, closer
     than the last drag frame left it).
+  - *With every hydrogen, on a kept seed* (`keepSeed`, below): isopropanol, (Z)-2-butene, L-alanine and
+    glucose from committed RDKit seeds (`hydrogen-seeds.json`). Every atom is pulled outward in the
+    middle of an optimization, in both drag modes; all but glucose also get the 26-direction sweep. No
+    frame, settle or commit may invert a stereocenter or flip a double bond, and a settle may not leave
+    a bond more than 10% off or a hydrogen within 1.5 Å of an atom it is not bonded to.
   - *Pentane, C1 pulled onto C5's place and 20% past it*, is a far fold case. Every coordinate must
     stay finite. The settle is expected to be accepted; an accepted settle must leave C1 and C5 no
     closer than 2.3 Å. If a settle were refused, they must be no closer than the smaller of 2.3 Å
@@ -108,6 +117,54 @@ The tests behind it: `scripts/engine3d-module-gate.test.ts` (the CLI on recorded
 accepts and rejects the module's stereo frames exactly as each native's) and the module cases of
 `apps/desktop/src/MainWindow.interactive3dFlatten.dom.test.tsx` (the real window on the module
 transport: open, pull, release, flatten).
+
+## Kept seeds and `optimizeStep`
+
+Protocol 3 opens a session on a 3D seed without moving it (`keepSeed`) and optimizes it one chunk at a
+time (`optimizeStep`). `packages/engine3d-api/README.md` gives the contract. No golden covers either;
+the tests are `packages/avogadro3d-adapter/src/avogadro3d.keepSeed.real.test.ts` and the smoke above.
+
+### Hard pulls with every hydrogen
+
+Every atom pulled 4 Å over 6 frames and released, from RDKit seeds, in both drag modes: outward, and
+along the 26 directions of a cube (every 2nd pull for ibuprofen, every 8th for testosterone). "Before" is
+an ordinary session, "after" one that keeps its seed. Native build of the session source, Intel Mac.
+The 412 outward pulls had no refused settle and no fault either way. The sweep:
+
+| Molecule | Pulls | Settles refused | Stereocenter inverted | Double bond flipped | Bond off > 10% | Hydrogen within 1.5 Å |
+| --- | --- | --- | --- | --- | --- | --- |
+| ethanol | 468 | 0 → 0 | – | – | 0 → 0 | 3 → 0 |
+| ethylamine | 520 | 0 → 0 | – | – | 0 → 0 | 8 → 0 |
+| isopropanol | 624 | 0 → 2 | – | – | 0 → 0 | 12 → 0 |
+| butane | 728 | 0 → 1 | – | – | 0 → 0 | 7 → 0 |
+| cyclohexane | 936 | 0 → 1 | – | – | 0 → 0 | 10 → 0 |
+| L-alanine | 676 | 0 → 0 | 24 → 0 | – | 2 → 0 | 7 → 0 |
+| (E)-2-butene | 624 | 0 → 0 | – | 8 → 0 | 0 → 0 | 0 → 0 |
+| (Z)-2-butene | 624 | 0 → 2 | – | 16 → 0 | 1 → 0 | 1 → 0 |
+| glucose | 1248 | 0 → 6 | 128 → 0 | – | 0 → 0 | 0 → 0 |
+| ibuprofen | 858 | 0 → 2 | 6 → 0 | – | 0 → 0 | 5 → 0 |
+| testosterone | 320 | 0 → 3 | 17 → 0 | – | 0 → 0 | 0 → 0 |
+
+A refused settle goes back to the shape before the pull. The price of the held stereo is in the drag:
+where a pull would break it, the atom stops following the pointer. That held back 5288 of the 45756
+sweep frames (glucose 2461 of 7488), against 295 refused before, and 126 of the 2472 outward frames.
+
+### Chunk size
+
+`optimizeStep` on cyclosporin with every hydrogen (196 atoms), from an RDKit seed to convergence, each
+request's best of 3 runs, native build, Intel Mac, on a busy machine:
+
+| Iterations per request | Requests | Median (ms) | 95th percentile (ms) | Longest (ms) |
+| --- | --- | --- | --- | --- |
+| 5 | 1464 | 2.96 | 4.11 | 11.20 |
+| 10 | 355 | 5.66 | 8.38 | 12.26 |
+| 15 | 406 | 7.75 | 8.55 | 10.21 |
+| 20 | 312 | 8.54 | 10.07 | 11.32 |
+| 30 | 203 | 11.66 | 13.89 | 15.08 |
+
+**10 is the recommended size, and the default.** The module takes about 1.2 to 1.5 times as long as the
+native build for the same settle, so 10 iterations of a 196-atom molecule should take 7 to 9 ms there; the
+module's own times are not measured yet. Molecules of up to 49 atoms take about 1 ms natively.
 
 ## The bench
 

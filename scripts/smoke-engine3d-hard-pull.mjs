@@ -49,8 +49,8 @@
 //   - cyclohexane: C1 and C2. Every ring atom has the same surroundings; two of them sample the ring,
 //     they do not cover the other four's directions;
 //   - methanol with every hydrogen drawn in: C and O.
-// The trimming keeps the whole smoke near 5 s on the module (Apple silicon). Asserted: (a)-(d) as for
-// the recovery cases, and
+// The trimming keeps the recovery cases and this sweep near 5 s on the module (Apple silicon). Asserted:
+// (a)-(d) as for the recovery cases, and
 //   (i) after the settle, every two heavy atoms that share no bond are at least their fold floor apart,
 //       the floor the engine's recovery holds them to (foldsAgainstPrePullShape): for two atoms bonded
 //       to the same atom, their distance before the pull less 0.5 A (kRecoveryNonbondedMarginAngstroms);
@@ -100,6 +100,23 @@
 //       pull brought two heavy atoms three or more bonds apart closer and under 2.5 A, so the contact
 //       floor has nothing to refuse here. This case holds the outcome, whichever check keeps it.
 //
+// All-hydrogen cases. The sessions above relax their seed as they open. One opened with keepSeed does
+// not, and holds every shape to the seed's stereo, so its seeds are real 3D shapes with every hydrogen
+// (hydrogen-seeds.json, by RDKit). For isopropanol, (Z)-2-butene, L-alanine and glucose, in both drag
+// modes, each atom is pulled hard outward in the middle of an optimization (three optimizeStep requests
+// in); for all but glucose each atom is also pulled along the 26 directions from the seed itself, in the
+// default drag mode. They add about 3 s of processor time on a native Intel build. Ordinary sessions with
+// the same seeds fail that sweep (both drag modes, native build): 24 of L-alanine's 676 pulls invert its
+// stereocenter, 16 of (Z)-2-butene's 624 flip its double bond, and 12 of isopropanol's 624 leave a
+// hydrogen on an atom it is not bonded to. Asserted:
+//   (l) the session opens on the seed exactly, and letting go of an atom that was not pulled moves nothing;
+//   (m) optimizeStep requests end settled as "converged", within 100 requests of 10 iterations;
+//   (n) no frame, settle or commit inverts a stereocenter or flips a double bond;
+//   (o) after the settle every bond is within 10% of its length before the pull, and no hydrogen is
+//       closer than 1.5 A to an atom it is not bonded to;
+//   (p) an outward pull's settle is not refused, and a refused sweep settle, at most 1 in 100, leaves the
+//       shape as it was before the pull.
+//
 // It prints every refused step with the guard's reason, then every failed assertion, and exits 1 if
 // any failed. --smiles runs that one molecule as a recovery case and through the direction sweep
 // instead of the lists (--explicit-hydrogens draws its hydrogens in).
@@ -116,6 +133,7 @@ import {
   subtract,
   distance,
   isFiniteCoord,
+  hydrogenSeedFixture,
   fail
 } from "./engine3d-smoke-lib.mjs";
 
@@ -234,6 +252,12 @@ const farFoldCases = customSmiles
   ? []
   : [{ label: "pentane, C1 onto C5", smiles: "CCCCC", draggedAtomNumber: 1, towardAtomNumber: 5, fractions: [1, 1.2] }];
 
+// The all-hydrogen cases, by their name in hydrogen-seeds.json.
+const hydrogenCases = customSmiles
+  ? []
+  : [{ name: "isopropanol", sweep: true }, { name: "(Z)-2-butene", sweep: true }, { name: "L-alanine", sweep: true }, { name: "glucose" }];
+const hydrogenContactFloor = 1.5;
+
 // Every Engine 3D switch is deleted first (undefined), so none leaks in from the caller's shell
 // (moduleSwitches in engine3d-smoke-lib.mjs); then the drag mode is set.
 const noSwitches = {
@@ -331,6 +355,17 @@ for (const farFoldCase of farFoldCases) {
     }
   }
 }
+let hydrogenPulls = 0;
+for (const { name, sweep } of hydrogenCases) {
+  const fixture = hydrogenSeedFixture(name);
+  const outward = await runHydrogenCase(fixture, modes, [null]);
+  const swept = outward.opened && sweep ? await runHydrogenCase(fixture, modes.slice(0, 1), sweepDirections) : undefined;
+  hydrogenPulls += outward.pulls + (swept?.pulls ?? 0);
+  console.log(
+    `\n${name}, every hydrogen (${fixture.atomIds.length} atoms), seed kept: ${outward.pulls} outward pulls, ` +
+    `${outward.refused} settles refused` + (swept ? `; ${swept.pulls} sweep pulls, ${swept.refused} settles refused` : "")
+  );
+}
 
 if (knownFailures.length > 0) {
   console.log(`\nKnown exceptions that failed (${knownFailures.length} pulls; not counted as failures):`);
@@ -368,6 +403,10 @@ console.log(
   (farFoldCases.length > 0
     ? `; the drags of ${farFoldCases.map((farFoldCase) => farFoldCase.label).join("; ")} keep finite coordinates and ` +
       `leave the two no closer than ${contactFloor} A after an accepted settle`
+    : "") +
+  (hydrogenPulls > 0
+    ? `; the ${hydrogenPulls} pulls of ${hydrogenCases.map(({ name }) => name).join("; ")} with every hydrogen and the seed ` +
+      "kept invert no stereocenter, flip no double bond and leave no hydrogen on another atom"
     : "") +
   "."
 );
@@ -636,6 +675,124 @@ function cubeDirections() {
     }
   }
   return directions;
+}
+
+// The all-hydrogen cases: every atom pulled hard, each in a fresh session that keeps its seed. A null
+// direction is an outward pull, made in the middle of an optimization; any other is made from the seed.
+async function runHydrogenCase(fixture, caseModes, directions) {
+  const outcome = { opened: true, pulls: 0, refused: 0 };
+  const elementById = Object.fromEntries(fixture.atoms.map((atom) => [atom.id, atom.element]));
+  const hydrogenPairs = nonbondedPairs(fixture).filter((pair) => pair.some((atomId) => isHydrogen(elementById[atomId])));
+  for (const mode of caseModes) {
+    for (const atomId of fixture.atomIds) {
+      for (const direction of directions) {
+        const label = `[${mode.label}] ${fixture.name}, every hydrogen: ${atomId} (${elementById[atomId]}) ` +
+          (direction ? `pulled along ${direction.label}` : "pulled outward");
+        const session = await openModuleSession(mode.env);
+        try {
+          const created = session.send({ protocolVersion, type: "createSession", requestId: "req_create", input: fixture.sessionInput() });
+          const opened = created.filter((message) => message.eventType === "coordinatesChanged");
+          if (opened.length !== 1 || !sameCoords(opened[0].coords3dByAtomId, fixture.coords3dByAtomId)) {
+            failures.push(`${label}: (l) the session did not open on the seed exactly.`);
+            return { ...outcome, opened: false };
+          }
+          let current = opened[0].coords3dByAtomId;
+          if (!direction) {
+            if (outcome.pulls === 0) await checkHydrogenOpening(fixture, mode);
+            for (let step = 1; step <= 3; step += 1) {
+              const moved = optimizeStep(session, step).frame;
+              const problem = moved && fixture.stereoProblem(moved);
+              if (problem) failures.push(`${label}: (n) after optimizeStep ${step} ${problem}.`);
+              current = moved ?? current;
+            }
+          }
+          const pull = { atomId, distance: hardPull, kind: "hard", ...(direction ? { direction } : {}) };
+          const steps = performPull(session, { fixture }, pull, current, 0);
+          outcome.pulls += 1;
+          for (const step of steps) {
+            const problem = fixture.stereoProblem(step.coords);
+            if (problem) failures.push(`${label}: (n) after ${step.name} ${problem}.`);
+          }
+          const settle = steps.at(-1);
+          const commit = session.send({ protocolVersion, type: "commit", requestId: "req_commit_1", sessionId })
+            .find((message) => message.type === "response");
+          if (!commit?.ok || !sameCoords(commit.result?.coords3dByAtomId, settle.coords)) {
+            failures.push(`${label}: the commit is not the settled shape: ${JSON.stringify(commit).slice(0, 200)}.`);
+          }
+          const strained = fixture.bonds.filter((bond) => !(Math.abs(
+            distance(settle.coords[bond.fromAtomId], settle.coords[bond.toAtomId]) /
+            distance(current[bond.fromAtomId], current[bond.toAtomId]) - 1) <= bondTolerance));
+          if (strained.length > 0) {
+            failures.push(`${label}: (o) the settle left ${strained.map((bond) => bond.id).join(", ")} over ${bondTolerance * 100}% off.`);
+          }
+          const close = hydrogenPairs.filter(([a, b]) => !(distance(settle.coords[a], settle.coords[b]) >= hydrogenContactFloor));
+          if (close.length > 0) {
+            failures.push(`${label}: (o) the settle left ${close.map((pair) => pair.join("-")).join(", ")} under ${hydrogenContactFloor} A apart.`);
+          }
+          if (settle.status === "guarded") {
+            outcome.refused += 1;
+            console.log(`${label}: settle refused: ${settle.warning}`);
+            if (!direction) failures.push(`${label}: (p) the settle after release was refused: "${settle.warning}"`);
+            // The engine prints a frame to four decimals, and the seed exactly.
+            if (fixture.atomIds.some((id) => !(distance(settle.coords[id], current[id]) <= 2e-4))) {
+              failures.push(`${label}: (p) the refused settle did not go back to the shape before the pull.`);
+            }
+          }
+        } finally {
+          session.dispose();
+        }
+      }
+    }
+  }
+  if (outcome.refused > outcome.pulls / 100) {
+    failures.push(`${fixture.name}, every hydrogen: (p) ${outcome.refused} of ${outcome.pulls} settles were refused.`);
+  }
+  return outcome;
+}
+
+// (l) an atom let go where it was taken, and (m) an optimization from the seed to its end.
+async function checkHydrogenOpening(fixture, mode) {
+  const label = `[${mode.label}] ${fixture.name}, every hydrogen`;
+  const session = await openModuleSession(mode.env);
+  try {
+    session.send({ protocolVersion, type: "createSession", requestId: "req_create", input: fixture.sessionInput() });
+    const atomId = fixture.atomIds[0];
+    session.send({ protocolVersion, type: "beginDrag", requestId: "req_begin", sessionId, atomId });
+    const ended = stepReport(session.send({ protocolVersion, type: "endDrag", requestId: "req_end", sessionId, atomId }), "req_end", "settle");
+    if (!sameCoords(ended.coords, fixture.coords3dByAtomId)) {
+      failures.push(`${label}: (l) letting go of an atom that was not pulled moved the shape.`);
+    }
+    let result;
+    let requests = 0;
+    do {
+      requests += 1;
+      const step = optimizeStep(session, requests);
+      result = step.result;
+      const problem = step.frame && fixture.stereoProblem(step.frame);
+      if (problem) failures.push(`${label}: (n) after optimizeStep ${requests} ${problem}.`);
+    } while (result?.settled === false && requests < 100);
+    if (result?.stopReason !== "converged") {
+      failures.push(`${label}: (m) the optimization ended after ${requests} requests with ${JSON.stringify(result)}.`);
+    }
+  } finally {
+    session.dispose();
+  }
+}
+
+function optimizeStep(session, step) {
+  const requestId = `req_optimize_${step}`;
+  const lines = session.send({ protocolVersion, type: "optimizeStep", requestId, sessionId, iterations: 10 });
+  expectOk(lines, requestId);
+  return {
+    result: lines.find((message) => message.type === "response").result,
+    frame: lines.find((message) => message.reason === "optimize")?.coords3dByAtomId
+  };
+}
+
+function sameCoords(left, right) {
+  const ids = Object.keys(right);
+  return Object.keys(left ?? {}).length === ids.length &&
+    ids.every((id) => left[id]?.x === right[id].x && left[id].y === right[id].y && left[id].z === right[id].z);
 }
 
 function isHydrogen(element) {
