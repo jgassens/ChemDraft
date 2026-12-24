@@ -367,3 +367,108 @@ describe("mixed charge and radical placement", () => {
     }
   });
 });
+
+describe("a lone pair beside the H of an N-H", () => {
+  // The N's H is written beside it, so a pair that must clear that label pushes out along its ray. A pair past
+  // `electronMarkPlacementReachPx` is no longer taken for the N's by the commit normalization, which can drop it onto
+  // another atom or leave it loose; where a ray needs that, the pair first tries the directions turned from it in equal
+  // steps, inside the same gap, at the usual radius.
+  const degrees = (radians: number) => radians * 180 / Math.PI;
+  const turns = Array.from({ length: 12 }, (_, index) => index * 30);
+
+  /** The N of a ring of `size` atoms (a pyrrole when 5, a piperidine when 6), turned `turn` degrees: it points `turn` from the ring's center. */
+  function ringN(size: 5 | 6, turn: number): MoleculeObject {
+    const radius = 22 / (2 * Math.sin(Math.PI / size));
+    const center = { x: 300, y: 300 };
+    const atoms = Array.from({ length: size }, (_, index) => {
+      const angle = (turn + index * 360 / size) * Math.PI / 180;
+      return { id: index === 0 ? "n" : `c${index}`, element: index === 0 ? "N" : "C", formalCharge: 0,
+        x: center.x + radius * Math.cos(angle), y: center.y + radius * Math.sin(angle) };
+    });
+    const bonds = atoms.map((atom, index) => ({ id: `b${index}`, fromAtomId: atom.id, toAtomId: atoms[(index + 1) % size]!.id,
+      order: size === 5 && index % 2 === 1 ? "double" as const : "single" as const }));
+    return { id: "molecule", type: "molecule", x: 250, y: 250, width: 100, height: 100, rotation: 0, style: {},
+      structureFormat: "smiles", structure: "", atoms, bonds, superatoms: [], rGroups: [] };
+  }
+
+  /** A diethylamine's N with its two ethyl groups folded into a zigzag, `turn` degrees about the N. */
+  function diethylamine(turn: number): MoleculeObject {
+    const at = (from: { x: number; y: number }, angle: number) => ({ x: from.x + 22 * Math.cos(angle * Math.PI / 180), y: from.y + 22 * Math.sin(angle * Math.PI / 180) });
+    const n = { x: 300, y: 300 }, first = at(n, turn + 54.75), second = at(n, turn - 54.75);
+    const atoms = [{ id: "n", element: "N", formalCharge: 0, ...n },
+      { id: "c1", element: "C", formalCharge: 0, ...first }, { id: "c2", element: "C", formalCharge: 0, ...at(first, turn - 5.25) },
+      { id: "c3", element: "C", formalCharge: 0, ...second }, { id: "c4", element: "C", formalCharge: 0, ...at(second, turn + 5.25) }];
+    const bonds = [["n", "c1"], ["c1", "c2"], ["n", "c3"], ["c3", "c4"]].map(([from, to], index) =>
+      ({ id: `b${index}`, fromAtomId: from!, toAtomId: to!, order: "single" as const }));
+    return { id: "molecule", type: "molecule", x: 250, y: 250, width: 100, height: 100, rotation: 0, style: {},
+      structureFormat: "smiles", structure: "", atoms, bonds, superatoms: [], rGroups: [] };
+  }
+
+  const cases: [string, (turn: number) => MoleculeObject, (turn: number) => number][] = [
+    ["pyrrole", turn => ringN(5, turn), turn => turn],
+    ["piperidine", turn => ringN(6, turn), turn => turn],
+    ["diethylamine", diethylamine, turn => turn + 180]
+  ];
+
+  it.each(cases)("puts the first pair of a %s's N within the distance the N keeps it, at every 30 degrees", (_name, build, _away) => {
+    for (const turn of turns) {
+      const molecule = build(turn);
+      const atom = molecule.atoms[0]!;
+      const reach = electronMarkPlacementReachPx(molecule);
+      const plan = lonePairPlacementPlanForAtom(molecule, "n", [molecule], 792, 612)!;
+      expect(plan, `${turn}`).toBeDefined();
+      expect(Math.hypot(plan.center.x - atom.x, plan.center.y - atom.y), `${turn}`).toBeLessThanOrEqual(reach + 1e-9);
+      // Clear of its label, as a pair pushed out along its ray is.
+      const half = 9 * (Math.abs(Math.cos(plan.rotation * Math.PI / 180)) + Math.abs(Math.sin(plan.rotation * Math.PI / 180)));
+      for (const label of moleculeLayoutLabelBoxes(molecule)) {
+        expect(plan.center.x - half < label.x + label.width && plan.center.x + half > label.x &&
+          plan.center.y - half < label.y + label.height && plan.center.y + half > label.y, `${turn}`).toBe(false);
+      }
+    }
+  });
+
+  it.each(cases)("leaves a %s's pair where it was where its ray stays within that distance, and turns it in 5 degree steps where not", (_name, build, away) => {
+    let kept = 0, turned = 0;
+    for (const turn of turns) {
+      const molecule = build(turn);
+      const atom = molecule.atoms[0]!;
+      const reach = electronMarkPlacementReachPx(molecule);
+      const wanted = away(turn) * Math.PI / 180;
+      // The pair the user asks for along the ray the gap's bisector gives: never turned, as far out as the label needs.
+      const asked = lonePairPlacementPlanForAtom(molecule, "n", [molecule], 792, 612, wanted)!;
+      const plan = lonePairPlacementPlanForAtom(molecule, "n", [molecule], 792, 612)!;
+      expectDirection(asked, wanted, atom);
+      if (Math.hypot(asked.center.x - atom.x, asked.center.y - atom.y) <= reach + 1e-9) {
+        expect(plan, `${turn}`).toEqual(asked);
+        kept += 1;
+        continue;
+      }
+      const step = degrees(Math.atan2(plan.center.y - atom.y, plan.center.x - atom.x) - wanted);
+      const steps = Math.round(step / 5);
+      expect(Math.abs(steps), `${turn}`).toBeGreaterThan(0);
+      expect(Math.abs(step - steps * 5) % 360 < 1e-6 || Math.abs(Math.abs(step - steps * 5) - 360) < 1e-6, `${turn}: ${step}`).toBe(true);
+      turned += 1;
+    }
+    expect(kept + turned).toBe(12);
+    expect(turned, "some turns need it").toBeGreaterThan(0);
+  });
+
+  it.each(cases)("keeps the pairs of a %s's N clear of the pairs already there, as it turns them", (_name, build) => {
+    for (const turn of turns) {
+      const molecule = build(turn);
+      const marks: ElectronMarkObject[] = [];
+      for (let count = 0; count < 3; count++) {
+        const plan = lonePairPlacementPlanForAtom(molecule, "n", [molecule, ...marks], 792, 612);
+        if (!plan) break;
+        const mark: ElectronMarkObject = { id: `pair-${count}`, type: "electron-mark", markKind: "lone-pair", x: plan.center.x - 9, y: plan.center.y - 9,
+          width: 18, height: 18, rotation: plan.rotation, style: {}, anchor: { kind: "atom", objectId: "molecule", atomId: "n" } };
+        for (const earlier of marks) {
+          expect(Math.hypot(plan.center.x - (earlier.x + 9), plan.center.y - (earlier.y + 9)), `${turn}: pair ${count + 1} beside pair ${earlier.id}`)
+            .toBeGreaterThanOrEqual(electronMarkInkRadius(earlier) + electronMarkInkRadius(mark));
+        }
+        marks.push(mark);
+      }
+      expect(marks.length, `${turn}`).toBeGreaterThanOrEqual(2);
+    }
+  });
+});

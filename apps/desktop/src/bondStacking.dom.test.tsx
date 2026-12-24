@@ -4,6 +4,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as oclAdapter from "@chemdraft/ocl-adapter";
+import { atomLabelAtPoint, nativeAtomLabelPressBoxes } from "@chemdraft/layout-engine";
 import { applyPatch, applyPatches, type ChemDraftDocument, type ElectronMarkObject, type MoleculeBond, type MoleculeObject, type Point } from "@chemdraft/chem-core";
 import { MainWindow } from "./MainWindow";
 import * as cleanUpStereoGuard from "./cleanUpStereoGuard";
@@ -1093,9 +1094,14 @@ describe("bond-tool drags match bond clicks", () => {
       const edited = await held(7, 1.6);
       expect(edited.after[0]!.atoms).toEqual(edited.before[0]!.atoms);
       expect(middle(edited.after[0]!).order).toBe("single");
-      // The N's H, which stands below it, is the N's: let go on it the drag edits the bond as it does on the N.
-      const onH = await held(22, 1.6);
-      expect(onH.after, "22").toEqual(edited.after);
+      // The N's last letter (its H2, which this bond leaves where the label puts it, for the O has an H of its own to give and
+      // the hydrogen bond is left out of the label's layout) is the N's: let go on it the drag edits the bond as it does on the N.
+      const boxes = nativeAtomLabelPressBoxes(molecules(document)[0]!);
+      const last = boxes.labels.find(label => label.atomId === "b")!.letters.at(-1)!;
+      const letter = { x: last.x + last.width - 1, y: last.y + last.height - 1 };
+      expect(atomLabelAtPoint(boxes, letter), "on the H").toMatchObject({ atomId: "b", drawn: true });
+      const onH = await run("tool.bond", document, { from: 0, to: letter, altKey: true }, "held-on-H");
+      expect(onH.after, "on the H").toEqual(edited.after);
       // As on a plain bond of this length, a free angle that stops short of the partner is drawn as aimed: 15 degrees
       // off the bond to the other side of it, where the N has no letters.
       for (const [degrees, reach] of [[-8, 1.6], [7, 1]] as const) {

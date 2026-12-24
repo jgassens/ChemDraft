@@ -2,15 +2,16 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ChemDraftSyntheticStylePreset, createEmptyDocument, type ChemDraftDocument, type DocumentObject, type ElectronMarkObject, type MoleculeAtom,
   type MoleculeObject } from "@chemdraft/chem-core";
 import { clamp, distance, electronMarkAssociationRadiusPx, electronMarkInkRadius, electronMarkPlacementReachPx, lonePairPlacementPlanForAtom,
-  transformPointForObject, type LayoutPoint } from "@chemdraft/layout-engine";
+  planMoleculeAtomLabels, transformPointForObject, type LayoutPoint } from "@chemdraft/layout-engine";
+import { depictSmiles2D } from "@chemdraft/ocl-adapter";
 import { chargedByMark, signLabelGlyphInkGap, signMeetsLabelGlyphInk } from "../../../packages/layout-engine/src/chargeSignLabelGlyphInk.fixture";
 import { committedElectronMarkAssignments, nativeElectronMarkAtomKey, nativeSingleBondGraphMetadata, nativeSingleBondGraphSmiles,
   stereoPerceptionMolfile } from "@chemdraft/document-workflow-core";
 import { ensureRdkit, resetRdkitForTesting } from "../../../packages/rdkit-adapter/src/conformer";
 import { installRealRdkitModuleLoader } from "../../../packages/rdkit-adapter/src/testing";
 import { inspectStructureInWorker } from "./depiction2d/identityInspect";
-import { applyChargeToolAtNativeAtom, createPhase4Document, nativeChargeMarkCenter, nativeChargeMarkSizePx,
-  nativeChargePlacementPointForAtom, normalizeCommittedDocument, previewNativeMoleculeBondGrowth } from "./documentWorkflow";
+import { applyChargeToolAtNativeAtom, createPhase4Document, getSelectedMolecule, insertSmilesMolecule, nativeChargeMarkCenter, nativeChargeMarkSizePx,
+  nativeChargePlacementPointForAtom, normalizeCommittedDocument, previewNativeMoleculeBondGrowth, rotateDocumentObjectsAroundPoint } from "./documentWorkflow";
 
 const nativeBondLength = ChemDraftSyntheticStylePreset.drawing.bondLengthPx;
 
@@ -293,6 +294,31 @@ describe("lone-pair tool placement", () => {
     const next = normalizeCommittedDocument(applyChargeToolAtNativeAtom(updated, { kind: "lone-pair" }, target));
     expect(pairsIn(next)[1].rotation).toBeCloseTo(157.5, 10);
     expect(pairsIn(next)[1].anchor).toEqual(pair.anchor);
+  });
+
+  it.each([
+    { name: "pyrrole", smiles: "c1cc[nH]c1" }, { name: "indole", smiles: "c1ccc2[nH]ccc2c1" }, { name: "imidazole", smiles: "c1cnc[nH]1" },
+    { name: "piperidine", smiles: "C1CCNCC1" }, { name: "diethylamine", smiles: "CCNCC" }
+  ])("keeps the first pair on a $name's N-H within the distance the N holds it, at every 30 degrees", ({ smiles }) => {
+    // The H beside the N pushes a pair that must clear it out along its ray: 31 to 35 px, past the 24.8 px (`electronMarkPlacementReachPx`)
+    // within which the commit keeps a mark with its atom. The pair now takes the nearest direction of the same gap at the usual radius.
+    const inserted = insertSmilesMolecule(createPhase4Document("lone pair"), { x: 300, y: 300 }, depictSmiles2D(smiles), smiles);
+    const reached: number[] = [];
+    for (let degrees = 0; degrees < 360; degrees += 30) {
+      const turned = degrees === 0 ? normalizeCommittedDocument(inserted)
+        : normalizeCommittedDocument(rotateDocumentObjectsAroundPoint(inserted, [getSelectedMolecule(inserted)!.id], { x: 300, y: 300 }, degrees));
+      const molecule = getSelectedMolecule(turned)!;
+      const nitrogen = molecule.atoms.find(atom => atom.element === "N" && planMoleculeAtomLabels(molecule).some(plan => plan.atom.id === atom.id && /H/u.test(plan.label)))!;
+      const updated = normalizeCommittedDocument(applyChargeToolAtNativeAtom(turned, { kind: "lone-pair" },
+        { kind: "atom", objectId: molecule.id, atomId: nitrogen.id, distanceToPointer: 0 }));
+      const [pair] = pairsIn(updated);
+      const away = distance(nativeChargeMarkCenter(pair), transformPointForObject(molecule, nitrogen));
+      expect(away, `${degrees}`).toBeLessThanOrEqual(electronMarkPlacementReachPx(molecule) + 1e-9);
+      // Still the N's after the commit.
+      expect(pair.anchor, `${degrees}`).toEqual({ kind: "atom", objectId: molecule.id, atomId: nitrogen.id });
+      reached.push(away);
+    }
+    expect(reached).toHaveLength(12);
   });
 
   it("leaves legacy radical placement and its zero rotation unchanged", () => {

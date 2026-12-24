@@ -379,6 +379,27 @@ describe("Spin 3D overlay labels", () => {
     expect(places.size).toBeGreaterThan(1);
   });
 
+  it.each([
+    { name: "a protonated tropinone", smiles: "C[NH+]1C2CCC1CC(=O)C2" },
+    { name: "a protonated quinuclidine", smiles: "C1C[NH+]2CCC1CC2" },
+    { name: "a 7-azanorbornane", smiles: "C1CC2CCC1N2" }
+  ])("keeps a turning $name's H off the lines of the cage bonds and the letters beside it as the page does", ({ smiles }) => {
+    // A bridgehead N stands among the bonds of its cage, so which place its hydrogens take depends on the lines near it as well as on
+    // its own bonds (`hydrogenSideAnchor` reads the other bonds and labels near the atom). The overlay reads them from the same
+    // resolution of the projected atoms the page reads, so the two agree in every frame, a turn in the page and about a tilted axis.
+    for (const axis of [[0, 0, 1], [0.3, 1, 0.2]] as Vec3[]) {
+      const state = session(smiles);
+      const places = new Set<string>();
+      for (const quat of fullTurn(axis)) {
+        const projection = projectSpin(state.coords3d, state.bondPairs, quat, state.placement);
+        const labels = spinOverlayLabelLayouts(state, projection, state.drawingStyle);
+        expect(painted(labels)).toEqual(drawn(projectedMolecule(state, projection)));
+        for (const entry of labels) places.add(entry.labelAnchor?.hydrogens ?? (entry.labelAnchor ? "right" : "centered"));
+      }
+      expect(places.size, `${smiles}, axis ${axis}`).toBeGreaterThan(1);
+    }
+  });
+
   describe("beside a double bond whose recorded side the turn changes", () => {
     type Side = "left" | "right" | "center" | undefined;
     const length = DocumentStylePreset.drawing.bondLengthPx;

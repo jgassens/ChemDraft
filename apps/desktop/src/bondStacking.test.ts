@@ -227,8 +227,15 @@ describe("a freeform bond drag beside a hydrogen bond", () => {
       expect(atomLabelAtPoint(boxes, letter), name).toMatchObject({ atomId: end.id, drawn: true });
       expect(reach, name).toBeGreaterThanOrEqual(9);
       expect(growth({ ...d, molecule }, from, letter), name).toMatchObject({ existingBond: { bondId: "x" }, targetAtomId: end.id });
-      // The same distance from the atom, straight up and clear of every letter: the drag goes its own way.
-      const bare = { x: end.x, y: end.y - reach };
+      // The same distance from the atom, straight away from the H, or as near that as the paper is blank of every letter (a label
+      // centered on its atom, "OH", has its box on that side too, so the point is turned off it): the drag goes its own way.
+      const away = Math.atan2(end.y - letter.y, end.x - letter.x);
+      const aimed = (turn: number) => ({ x: end.x + Math.cos(away + turn) * reach, y: end.y + Math.sin(away + turn) * reach });
+      const turn = Array.from({ length: 37 }, (_, step) => Math.ceil(step / 2) * (step % 2 ? 1 : -1) * Math.PI / 36)
+        .find(candidate => atomLabelAtPoint(boxes, aimed(candidate)) === undefined);
+      expect(turn, `${name}: some point at that distance is on no letter`).toBeDefined();
+      expect(Math.abs(turn!), `${name}: and it is near the line away from the H`).toBeLessThanOrEqual(Math.PI / 4);
+      const bare = aimed(turn!);
       expect(atomLabelAtPoint(boxes, bare), name).toBeUndefined();
       expect(growth({ ...d, molecule }, from, bare)?.existingBond, name).toBeUndefined();
     }
@@ -287,8 +294,11 @@ describe("an unbonded atom by a hydrogen bond, or none", () => {
     JSON.stringify([preview?.existingBond, preview?.targetAtomId, preview?.newAtomPoint, preview?.customLength]);
 
   it("N-H...O with the hydrogen bond from the N, dragged from the O: to the H near it, elsewhere the hydrogen bond, as beside a plain bond", () => {
+    // Carbons stand for the N, the H and the O: a carbon draws no letter, so the aim of the drag is the atom alone. With a hydrogen
+    // bond the N draws H2N (the H turns to its acceptor) and with a plain bond HN, so with labels the two would differ by their
+    // letters, not by the bond; the labeled molecule has its own short check below.
     for (const tilt of [0, 17]) {
-      const d = drawing("NCO", [origin, polar(origin, tilt, L / 1.5), polar(origin, tilt, 2 * L)]);
+      const d = drawing("CCC", [origin, polar(origin, tilt, L / 1.5), polar(origin, tilt, 2 * L)]);
       const [n, h, o] = d.atoms;
       const withBond = (order: MoleculeBond["order"]): MoleculeObject => ({ ...d.molecule, bonds: [
         { id: "nh", fromAtomId: n!.id, toAtomId: h!.id, order: "single" }, { id: "x", fromAtomId: n!.id, toAtomId: o!.id, order }] });
@@ -311,6 +321,32 @@ describe("an unbonded atom by a hydrogen bond, or none", () => {
           expect(after.bonds, name).toEqual([...hydrogen.bonds, expect.objectContaining({ fromAtomId: o!.id, toAtomId: h!.id, order: "single" })]);
         }
         expect(Math.min(did.closed, did.edited), JSON.stringify(options)).toBeGreaterThan(options.placementAltKey ? 4 : 14);
+      }
+    }
+  });
+
+  it("N-H...O with its letters: a release on a letter reaches the atom, one on blank paper does not", () => {
+    // The H of the first test is a carbon drawn off to the side here, so the letters of the N and the O are the only thing at the
+    // N and the O: with the hydrogen bond the N draws its H toward the O, wherever the layout puts them.
+    for (const tilt of [0, 17, -40]) {
+      const d = drawing("NCO", [origin, polar(origin, tilt + 120, L), polar(origin, tilt, 2 * L)]);
+      const [n, c, o] = d.atoms;
+      const molecule: MoleculeObject = { ...d.molecule, bonds: [
+        { id: "nc", fromAtomId: n!.id, toAtomId: c!.id, order: "single" }, { id: "x", fromAtomId: n!.id, toAtomId: o!.id, order: "hydrogen" }] };
+      const boxes = nativeAtomLabelPressBoxes(molecule);
+      const lettersOf = (atomId: string) => boxes.labels.find(label => label.atomId === atomId)!.letters;
+      // Dragged from the C to the O, and from the O to the N.
+      for (const { from, end } of [{ from: 1, end: o! }, { from: 2, end: n! }]) {
+        const name = `${tilt} ${end.element}`, last = lettersOf(end.id).at(-1)!;
+        // The middle of the label's last letter, drawn where the layout puts it: the release reaches the atom.
+        const letter = { x: last.x + last.width / 2, y: last.y + last.height / 2 };
+        expect(atomLabelAtPoint(boxes, letter), name).toMatchObject({ atomId: end.id, drawn: true });
+        expect(growth({ ...d, molecule }, from, letter, { placementAltKey: true })?.targetAtomId, name).toBe(end.id);
+        // Blank paper: 14 px beyond the atom on the side away from that letter, off the label's box: no atom is reached.
+        const away = Math.atan2(end.y - letter.y, end.x - letter.x);
+        const blank = polar(letter, away * 180 / Math.PI, Math.hypot(letter.x - end.x, letter.y - end.y) + 14);
+        expect(atomLabelAtPoint(boxes, blank), name).toBeUndefined();
+        expect(growth({ ...d, molecule }, from, blank, { placementAltKey: true })?.targetAtomId, name).toBeUndefined();
       }
     }
   });

@@ -54,6 +54,23 @@ with a mass number keeps its centered layout). The label's text stays "NH"; only
 (`hydrogens` too, where the H goes to its left or on a line of its own), which the page, the exports and Spin 3D share. A label
 typed with the text tool keeps its centered layout.
 
+Three more rules sit on top of that one, each display only. (1) The H points to the acceptor of a hydrogen bond
+(`hydrogenBondSideAnchor`, owner decision 2026-12-23, replacing "a hydrogen bond counts as a bond"): where exactly one end of
+a bond of order `hydrogen` has an H to give (an element label that draws implicit hydrogens, or a label typed as one heavy
+element with hydrogens; one it cannot tell, such as `CO2H`, counts as having one), the giving atom takes, of the places where
+every ordinary bond ends at the element, the one where the dashed line ends most clearly at the H, and where no place passes
+both, the ordinary bonds come first; a hydrogen bond between two ends that both have an H is left out, and the dative and
+dashed single bonds keep the old rule. (2) The H does not land on a bond that is not its own: once the centered label has
+failed, a place whose H ink meets a line another bond draws, or another atom's label, loses to one that does not, read only
+from the bonds and labels within three em of the atom; where no place passes, the atom's own bonds come first, then the
+fewest letters on foreign ink, then the order above. (3) A lone pair put beside such an H stays within the distance the atom
+keeps its marks at: where clearing the label would push it past that along one ray, it takes the nearest clear direction of the
+same gap, turned in 5 degree steps.
+
+Known limit: where an atom has three ordinary bonds (a trimethylammonium N-H+) no place is free, so at some angles one bond
+still ends a little nearer the H than the element, because the places that keep every bond away from the H do not exist; the
+rules above then take the place where the bonds come least near, and break ties by the fewest letters on foreign lines.
+
 `src/valence.ts` is the one implementation of how many bonds an atom uses: the element table,
 `nativeAtomValenceForCharge`, and `nativeBondOrderResolution`, which replaces each aromatic bond
 (MOL type 4, CDXML Order=1.5) with its Kekulé order once per molecule. The drawn atom label, the
