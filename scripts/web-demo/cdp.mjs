@@ -2,10 +2,17 @@
  * Starts a real Chrome or Edge, headless, with a throwaway profile, and talks to it over its debugging
  * protocol on Node's built-in WebSocket. No package. Used by scripts/smoke-web-demo.mjs.
  *
- * Cleanup is part of the contract: `browser.close()` ends the one process this module started (and,
- * on Windows, the processes it started), removes the profile, and is safe to call twice. It is also
- * run when Node exits or gets Ctrl-C, so after a failed or interrupted check the browser is stopped and its
- * profile removed (a profile that cannot be removed at once is left to the system's clearing of temporary files).
+ * A browser may start itself again and let the process we started end (Edge does, from an administrator window
+ * on Windows). So the processes that are ours are the one this module started and every process whose command
+ * line has `--user-data-dir` with this run's own profile folder, matched on the folder's own random name. Never
+ * a search by program name, and never the prefix `chemdraft-smoke-` alone: another check, or the user's own
+ * Chrome or Edge, is never touched.
+ *
+ * Cleanup is part of the contract: `browser.close()` asks the browser to quit, waits until none of those
+ * processes is left, stops what remains, removes the profile, and is safe to call twice. The same stop, in
+ * a quick synchronous form, runs after a failed start and when Node exits or gets Ctrl-C, so after a failed or
+ * interrupted check the browser is stopped and its profile removed (a profile that cannot be removed at once is
+ * left to the system's clearing of temporary files).
  */
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -56,59 +63,216 @@ export function findBrowser(explicit) {
   throw new Error("no Chrome or Edge found; pass --browser <path to chrome, chromium or msedge>");
 }
 
-/** Starts the browser and the connection. Returns the browser object (see below). */
-export async function launchBrowser({ browserPath, width = 1440, height = 900, extraArgs = [] } = {}) {
+// ---------------------------------------------------------------- which processes are ours
+
+const escapeRegExp = text => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * The process numbers in `listing` that use the profile folder named `profileName`. `listing` has one process a
+ * line, `<number> <command line>` (what `ps` prints with these columns, and what the Windows script below prints;
+ * CRLF is fine, and a process with no command line, which Windows allows, has a number and nothing after it). A
+ * process is ours when its command line has `--user-data-dir=`, then a path whose last folder is `profileName`
+ * (any form of the rest of the path: quoted or not, short 8.3 names, any case of the drive letter). `ownPid`, this
+ * Node process, is never in the answer. Windows paths are not case-sensitive; the others are.
+ */
+export function profileProcessIds(listing, { profileName, ownPid = process.pid, platform = process.platform } = {}) {
+  if (!profileName) return [];
+  // The path may hold spaces and apostrophes (inside quotes, or not: ps shows no quotes), but it ends at a double quote or at the next flag.
+  const uses = new RegExp(`--user-data-dir="?(?:(?! --)[^"])*?[\\\\/]${escapeRegExp(profileName)}(?=$|["\\s\\\\/])`, platform === "win32" ? "i" : "");
+  const ids = [];
+  for (const line of String(listing).split(/\r?\n/)) {
+    const match = /^\s*(\d+)(?:\s+(.*))?$/.exec(line);
+    if (!match) continue;
+    const pid = Number(match[1]);
+    if (pid !== ownPid && uses.test(match[2] ?? "")) ids.push(pid);
+  }
+  return ids;
+}
+
+const PROFILE_NAME_VARIABLE = "CHEMDRAFT_SMOKE_PROFILE_NAME";
+// Single quotes only, so the text survives Windows' handling of a command line. The folder's name is in the
+// environment, not here, so this process's own command line never holds it. CommandLine is null for some processes.
+const WINDOWS_LISTING_SCRIPT = [
+  "Get-CimInstance Win32_Process",
+  `Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf($env:${PROFILE_NAME_VARIABLE}, [StringComparison]::OrdinalIgnoreCase) -ge 0 }`,
+  "ForEach-Object { '{0} {1}' -f $_.ProcessId, ($_.CommandLine -replace '[\\r\\n]+', ' ') }"
+].join(" | ");
+const LISTING_TIMEOUT_MS = 20_000;
+
+/**
+ * The program that lists processes in the form `profileProcessIds` reads: `ps` on macOS and Linux (BSD options
+ * without a dash, which both accept), PowerShell and CIM on Windows (it prints only the processes whose command
+ * line holds the folder's name). Returns { file, args, env }.
+ */
+export function listingCommand(profileName, platform = process.platform, env = process.env) {
+  if (platform === "win32") {
+    return { file: "powershell.exe", args: ["-NoProfile", "-NonInteractive", "-Command", WINDOWS_LISTING_SCRIPT], env: { ...env, [PROFILE_NAME_VARIABLE]: profileName } };
+  }
+  return { file: "ps", args: ["axww", "-o", "pid=", "-o", "command="], env };
+}
+
+/** The listing, waiting for it (a cleanup at exit cannot). Throws when the program cannot run or fails. */
+function listProcessesSync(profileName) {
+  const { file, args, env } = listingCommand(profileName);
+  const result = spawnSync(file, args, { env, encoding: "utf8", timeout: LISTING_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw new Error(`${file} ended with ${result.status ?? result.signal}`);
+  return result.stdout;
+}
+
+/** The same without blocking, so the process we are waiting for can end meanwhile. */
+function listProcesses(profileName) {
+  return new Promise((resolve, reject) => {
+    const { file, args, env } = listingCommand(profileName);
+    let lister;
+    try {
+      lister = spawn(file, args, { env, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
+    } catch (error) {
+      reject(error);
+      return;
+    }
+    let output = "";
+    const timer = setTimeout(() => { lister.kill(); reject(new Error(`${file} took more than ${LISTING_TIMEOUT_MS / 1000} s`)); }, LISTING_TIMEOUT_MS);
+    lister.stdout.setEncoding("utf8");
+    lister.stdout.on("data", chunk => { output += chunk; });
+    lister.once("error", error => { clearTimeout(timer); reject(error); });
+    lister.once("close", code => {
+      clearTimeout(timer);
+      if (code === 0) resolve(output);
+      else reject(new Error(`${file} ended with ${code}`));
+    });
+  });
+}
+
+/** Ends these processes, and on Windows what they started. Never this process, and never a number that could name a group. */
+function stopProcesses(pids) {
+  const targets = [...new Set(pids)].filter(pid => Number.isInteger(pid) && pid > 1 && pid !== process.pid);
+  if (targets.length === 0) return;
+  if (process.platform === "win32") {
+    spawnSync("taskkill", [...targets.flatMap(pid => ["/PID", String(pid)]), "/T", "/F"], { stdio: "ignore", windowsHide: true });
+    return;
+  }
+  for (const pid of targets) {
+    try { process.kill(pid, "SIGKILL"); } catch { /* it ended already */ }
+  }
+}
+
+const seconds = ms => `${Number((ms / 1000).toFixed(1))} s`;
+
+/**
+ * Starts the browser and the connection. Returns the browser object (see below).
+ *
+ * `argsBefore` goes in front of the browser's own arguments, so a test can start a stand-in as
+ * `node <stand-in> <the browser's arguments>` (`browserPath: process.execPath`, `argsBefore: [standIn]`).
+ * `limits` (milliseconds): `startMs` how long to wait for the debugging port (30 s); `afterExitMs` how long to keep
+ * waiting once the process we started has ended (15 s); `quitMs` how long to wait for the answer to Browser.close
+ * (3 s); `closeMs` how long `close()` waits for every process to end on its own before it stops what is left (8 s).
+ */
+export async function launchBrowser({ browserPath, width = 1440, height = 900, extraArgs = [], argsBefore = [], limits = {} } = {}) {
+  const { startMs = 30_000, afterExitMs = 15_000, quitMs = 3_000, closeMs = 8_000 } = limits;
+  const pollMs = 100;
   const executable = findBrowser(browserPath);
   const profile = mkdtempSync(path.join(os.tmpdir(), "chemdraft-smoke-"));
+  // The folder's own random name: Windows may write the rest of the path in another form.
+  const profileName = path.basename(profile);
   const isRoot = typeof process.getuid === "function" && process.getuid() === 0;
-  const child = spawn(executable, [
-    "--headless=new",
-    "--remote-debugging-port=0",
-    `--user-data-dir=${profile}`,
-    `--window-size=${width},${height}`,
-    "--no-first-run",
-    "--no-default-browser-check",
-    "--disable-extensions",
-    "--disable-background-networking",
-    "--disable-component-update",
-    "--disable-sync",
-    // A container runs as root, where Chrome refuses to start with its sandbox.
-    ...(isRoot ? ["--no-sandbox"] : []),
-    ...extraArgs,
-    "about:blank"
-  ], { stdio: "ignore" });
-
-  let closed = false;
-  let exited = false;
-  child.once("exit", () => { exited = true; });
-  child.once("error", () => { exited = true; });
-
   const removeProfile = () => rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-  const killChild = () => {
-    if (exited || child.pid === undefined) return;
-    // Only the process started here (and, on Windows, what it started). Never a search by name.
-    if (process.platform === "win32") spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" });
-    else child.kill("SIGKILL");
+
+  let child;
+  try {
+    child = spawn(executable, [
+      ...argsBefore,
+      "--headless=new",
+      "--remote-debugging-port=0",
+      `--user-data-dir=${profile}`,
+      `--window-size=${width},${height}`,
+      "--no-first-run",
+      "--no-default-browser-check",
+      "--disable-extensions",
+      "--disable-background-networking",
+      "--disable-component-update",
+      "--disable-sync",
+      // A container runs as root, where Chrome refuses to start with its sandbox.
+      ...(isRoot ? ["--no-sandbox"] : []),
+      ...extraArgs,
+      "about:blank"
+    ], { stdio: "ignore" });
+  } catch (error) {
+    // Some failures to start are thrown, others come as an "error" event; both end here.
+    try { removeProfile(); } catch { /* temp folder; the OS clears it */ }
+    throw new Error(`the browser (${executable}) could not be started: ${error.message}`);
+  }
+
+  let startError;
+  let endedAt;
+  child.on("error", error => { startError = error; });
+  child.once("exit", () => { endedAt = Date.now(); });
+  // Not an "exit" flag of our own: exitCode and signalCode are set the moment Node reaps the process, so a
+  // number that the system has handed to another process since is never taken for ours.
+  const startedIsRunning = () => child.pid !== undefined && child.exitCode === null && child.signalCode === null;
+  const startedNumbers = () => (startedIsRunning() ? [child.pid] : []);
+
+  /** The process numbers that are ours right now, or undefined as `found` when the list could not be read. */
+  const searchSync = () => {
+    try { return profileProcessIds(listProcessesSync(profileName), { profileName }); } catch { return undefined; }
   };
-  const quickCleanup = () => { killChild(); try { removeProfile(); } catch { /* temp folder; the OS clears it */ } };
+  const oursSync = () => [...new Set([...startedNumbers(), ...(searchSync() ?? [])])];
+  const oursNow = async () => {
+    let found;
+    try { found = profileProcessIds(await listProcesses(profileName), { profileName }); } catch { found = []; }
+    return [...new Set([...startedNumbers(), ...found])];
+  };
+
+  let cleaned = false;
+  const quickCleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    stopProcesses(oursSync());
+    try { removeProfile(); } catch { /* temp folder; the OS clears it */ }
+  };
   const onSignal = () => { quickCleanup(); process.exit(130); };
-  process.once("exit", quickCleanup);
-  process.once("SIGINT", onSignal);
-  process.once("SIGTERM", onSignal);
+  const attach = () => {
+    process.once("exit", quickCleanup);
+    process.once("SIGINT", onSignal);
+    process.once("SIGTERM", onSignal);
+  };
+  const detach = () => {
+    process.removeListener("exit", quickCleanup);
+    process.removeListener("SIGINT", onSignal);
+    process.removeListener("SIGTERM", onSignal);
+  };
+  attach();
+
+  /** Why there is no debugging port, in words that say which case it was. Called once, when the wait is over. */
+  const explainNoPort = () => {
+    if (endedAt === undefined) return `the browser (${executable}) did not start listening within ${seconds(startMs)}`;
+    const how = child.signalCode ? `signal ${child.signalCode}` : `code ${child.exitCode}`;
+    const waited = seconds(Date.now() - endedAt);
+    const others = searchSync();
+    if (others === undefined) {
+      return `the browser (${executable}) ended with ${how} and no debugging port appeared within ${waited} after that (the list of processes could not be read, so it is not known whether another one took over)`;
+    }
+    if (others.length > 0) return `the browser (${executable}) ended with ${how}, and the process that took over did not start listening within ${waited}`;
+    return `the browser (${executable}) ended with ${how} and nothing took over: no debugging port appeared within ${waited}, and no process uses this run's profile`;
+  };
 
   let socket;
   try {
-    // With port 0 the browser picks one and writes it to DevToolsActivePort in the profile.
+    // With port 0 the browser picks one and writes it to DevToolsActivePort in the profile. A browser that starts
+    // itself again lets the first process end, so the file is awaited after that too, but not for as long.
+    const startedAt = Date.now();
     let endpoint;
-    for (let attempt = 0; attempt < 150 && !endpoint; attempt++) {
-      if (exited) throw new Error(`the browser (${executable}) exited before it was ready`);
+    while (!endpoint) {
+      if (startError) throw new Error(`the browser (${executable}) could not be started: ${startError.message}`);
       try {
         const [port, route] = readFileSync(path.join(profile, "DevToolsActivePort"), "utf8").split("\n");
         if (port && route) endpoint = `ws://127.0.0.1:${port.trim()}${route.trim()}`;
       } catch { /* not written yet */ }
-      if (!endpoint) await sleep(200);
+      if (endpoint) break;
+      const limit = endedAt === undefined ? startedAt + startMs : Math.min(startedAt + startMs, endedAt + afterExitMs);
+      if (Date.now() >= limit) throw new Error(explainNoPort());
+      await sleep(pollMs);
     }
-    if (!endpoint) throw new Error(`the browser (${executable}) did not start listening within 30 s`);
 
     socket = new WebSocket(endpoint);
     await new Promise((resolve, reject) => {
@@ -117,6 +281,7 @@ export async function launchBrowser({ browserPath, width = 1440, height = 900, e
     });
   } catch (error) {
     quickCleanup();
+    detach();
     throw error;
   }
 
@@ -142,6 +307,33 @@ export async function launchBrowser({ browserPath, width = 1440, height = 900, e
     socket.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
   });
 
+  const shutDown = async () => {
+    // Ask politely over the connection. The browser may drop it as it quits.
+    let timer;
+    try {
+      await Promise.race([send("Browser.close"), new Promise(resolve => { timer = setTimeout(resolve, quitMs); })]);
+    } catch { /* it may drop the connection as it quits */ }
+    clearTimeout(timer);
+    try { socket.close(); } catch { /* already closed */ }
+    // Wait, up to a limit, until none of ours is left. One look at the list costs about a second on Windows, so
+    // the looks follow each other with a pause and never overlap.
+    const deadline = Date.now() + closeMs;
+    let left = await oursNow();
+    while (left.length > 0 && Date.now() < deadline) {
+      await sleep(Math.max(pollMs, 400));
+      left = await oursNow();
+    }
+    // Whatever is left is stopped. The list is read again right before: process numbers are reused.
+    if (left.length > 0) {
+      stopProcesses(oursSync());
+      for (let waited = 0; startedIsRunning() && waited < 2000; waited += 100) await sleep(100);
+    }
+    try { removeProfile(); } catch (error) { process.stderr.write(`smoke: could not remove ${profile}: ${error.message}\n`); }
+    cleaned = true;
+    detach();
+  };
+
+  let closing;
   const browser = {
     send,
     /** Calls `listener({ method, params, sessionId })` for every event. Returns a function that stops it. */
@@ -149,18 +341,10 @@ export async function launchBrowser({ browserPath, width = 1440, height = 900, e
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    async close() {
-      if (closed) return;
-      closed = true;
-      try { await Promise.race([send("Browser.close"), sleep(3000)]); } catch { /* it may drop the connection as it quits */ }
-      try { socket.close(); } catch { /* already closed */ }
-      for (let waited = 0; !exited && waited < 5000; waited += 100) await sleep(100);
-      killChild();
-      for (let waited = 0; !exited && waited < 2000; waited += 100) await sleep(100);
-      try { removeProfile(); } catch (error) { process.stderr.write(`smoke: could not remove ${profile}: ${error.message}\n`); }
-      process.removeListener("exit", quickCleanup);
-      process.removeListener("SIGINT", onSignal);
-      process.removeListener("SIGTERM", onSignal);
+    /** Stops the browser and everything that took its place, and removes the profile. A second call waits for the first. */
+    close() {
+      closing ??= shutDown();
+      return closing;
     },
     executable,
     profile

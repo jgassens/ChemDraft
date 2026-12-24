@@ -19,7 +19,7 @@ repository recommends Node 24.
 | The same for a release (no label) | `node scripts/build-web-demo.mjs --release` |
 | Drive a real Chrome or Edge through the build | `node scripts/smoke-web-demo.mjs` (add `--release` for a release build) |
 | Drive it through a copy that is already up | `node scripts/smoke-web-demo.mjs --url <address>` |
-| Test the scripts | `npx vitest run scripts/build-web-demo.test.ts --maxWorkers=4` |
+| Test the scripts | `npx vitest run scripts/build-web-demo.test.ts scripts/web-demo/cdp.test.ts --maxWorkers=4` |
 
 The Wrangler commands are in [Put it online](#put-it-online).
 
@@ -53,7 +53,8 @@ commit that has the 1.2.6 app so the page stops saying `preview`. The label is t
 | `cloudflare/demo-headers.txt` | The security headers. Copied to `_headers` in the folder. |
 | `cloudflare/demo.wrangler.jsonc` | The live Worker, `chemdraft-demo`: assets only, with the two routes on `chemdraft.ai`. |
 | `cloudflare/demo-preview.wrangler.jsonc` | The preview Worker, `chemdraft-demo-preview`: the same folder on one `workers.dev` address, and no route, in any commit. |
-| `scripts/build-web-demo.test.ts` | The tests of all of the above. |
+| `scripts/build-web-demo.test.ts` | The tests of all of the above, except the browser driver's start and stop. |
+| `scripts/web-demo/cdp.test.ts`, `fixtures/fake-browser.mjs` | The tests of the browser driver's start and stop, with a small stand-in program instead of a browser (Node only, so they run on macOS, Linux and Windows). |
 
 The demo is a Worker of its own because a website deploy (`cloudflare/wrangler.jsonc`) replaces the whole `site/`
 folder, and a demo inside it would be deleted by the next one. A website deploy does not touch these Workers, and they
@@ -113,7 +114,15 @@ without). It then prints the version and the commit it is checking. With `--url`
 It stops its own browser and its server and removes its profile and its download folder when it ends, whether every
 check passed or not. After Ctrl+C, a stop signal, or its own stop after 15 minutes, it still stops the browser and
 tries to remove the profile, but the download folder (`chemdraft-smoke-downloads-...` in the temporary folder) is left for the system's own clearing of
-temporary files; the server lives in the same process and ends with it. Options:
+temporary files; the server lives in the same process and ends with it.
+
+It also works when the browser starts itself again and lets the process the check started end, as Edge does from an
+administrator window on Windows: the check then waits for the second browser's debugging port in its own profile. It
+stops only browsers that use its own temporary profile (the process it started, and every process whose command line
+has `--user-data-dir` with that profile's folder), never by program name, and never another Chrome or Edge, the user's
+own included.
+
+Options:
 
 - `--browser <path>` names the browser; otherwise it looks in the usual places on macOS, Windows and Linux (and
   `CHROME_PATH`).
@@ -234,15 +243,17 @@ version is not out, with a build labeled `preview`. For such a build, leave `--r
    (Building the same commit again is meant to give the same files, so the value is what tells.)
 3. Look at the site as it is now, with one command that shows the page's title and the status code (404, 200 and so on):
    `curl -s -w '\n%{http_code}\n' https://chemdraft.ai/demo/ | grep -E '<title>|^[0-9]{3}$'`
-   If you have just taken the demo off, wait until this answers `404` before you go on. Write down what it shows,
+   If you have just taken the demo off, wait until this answers `404` with the website's title before you go on. Write down what it shows,
    because [Undo it](#undo-it) decides by it.
-   - `404` (the title is then the website's own): the demo was not on the site before this deploy, so there is
-     nothing to go back to. Treat this deploy as a first time, and skip `deployments list`, whatever it would show.
+   - `404` **and** the title "Page not found · ChemDraft" (the website's own 404 page): the demo was not on the site
+     before this deploy, so there is nothing to go back to. Treat this deploy as a first time, and skip
+     `deployments list`, whatever it would show.
    - `200` and a title that starts with "ChemDraft in your browser": it was live before this deploy. Run
      `npx wrangler@4 deployments list --config cloudflare/demo.wrangler.jsonc` and write down the id of the version that
      has all the traffic. That is what goes back if the deploy is undone. If that command fails, or shows no version
      with all the traffic, stop: do not deploy without knowing what to go back to.
-   - Anything else, a `200` with another title included, or no output at all: stop and find out why.
+   - Anything else: stop and find out why. That includes a `200` with another title, a `404` with another title or
+     none (a broken demo can answer `404` too), and no output at all.
 4. `npx wrangler@4 deploy --config cloudflare/demo.wrangler.jsonc`
 5. `node scripts/smoke-web-demo.mjs --release --url https://chemdraft.ai/demo/`
 6. `node scripts/smoke-web-demo.mjs --release --url https://www.chemdraft.ai/demo/`
@@ -270,7 +281,7 @@ version is not out, with a build labeled `preview`. For such a build, leave `--r
 
 Decide by the answer written down in step 3 of [Go live](#go-live), not by memory:
 
-1. **The demo was not on the site before this deploy** (`404`), so there is nothing to go back to: remove the two
+1. **The demo was not on the site before this deploy** (`404` and the website's title), so there is nothing to go back to: remove the two
    routes of the `chemdraft-demo` Worker in the Cloudflare dashboard (Workers & Pages, `chemdraft-demo`, Settings,
    Domains & Routes). The website answers those addresses again and is not touched. A later `deploy` of the live file
    puts the routes back.

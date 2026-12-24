@@ -956,6 +956,49 @@ describe("the local server for the browser check", () => {
       expect((await fetch(`${server.origin}/demo/assets/index.html`, { redirect: "manual" })).status).toBe(404);
     });
 
+    it("send /demo/index.html on to the folder's own address, whatever the text of the request path (never to another host)", async () => {
+      const server = await serveFolder(realHeaders());
+      // `fetch` and `new URL` clean a path up first. `node:http` sends it as written, which is what an attacker's client does.
+      const raw = (pathname: string) => asking(server, "chemdraft.ai", pathname);
+      const sent = [
+        "/demo/index.html",
+        "/demo//index.html",
+        "/./demo/index.html",
+        "/demo/%2e%2e/demo/index.html",
+        "/.//evil.example/..%2fdemo/index.html",
+        "/%2f%2fevil.example/..%2fdemo/index.html",
+        "/.//evil.example///..%2fdemo/index.html",
+        "/demo/..%2fdemo/index.html",
+        "/demo/\\index.html"
+      ];
+      for (const pathname of sent) {
+        const answer = await raw(pathname);
+        // Wherever it finds the file, the answer is the forward to the folder, and one slash begins it: a Location that
+        // began with two would be read as another host.
+        expect(answer.status, pathname).toBe(307);
+        expect(answer.headers.location, pathname).toBe("/demo/");
+        expect(answer.headers.location, pathname).toMatch(/^\/(?!\/)/);
+      }
+      // A request that finds nothing, or climbs out of the site, is still a 404, and the folder itself is still the page.
+      expect((await raw("/.//evil.example/nothing.js")).status).toBe(404);
+      expect((await raw("/.//evil.example//..%2f..%2fdemo/index.html")).status).toBe(404);
+      expect((await raw("/demo/")).status).toBe(200);
+    });
+
+    it("forwards an index.html at the top of the site to /, and a folder with an unusual name with its name written out", async () => {
+      const server = await serveFolder(realHeaders());
+      const root = folders.at(-1)!;
+      writeFileSync(path.join(root, "index.html"), GOOD_PAGE);
+      mkdirSync(path.join(root, "a b", "c"), { recursive: true });
+      writeFileSync(path.join(root, "a b", "c", "index.html"), GOOD_PAGE);
+      const top = await asking(server, "chemdraft.ai", "/index.html");
+      expect(top.status).toBe(307);
+      expect(top.headers.location).toBe("/");
+      const nested = await asking(server, "chemdraft.ai", "/.//a%20b//c/index.html");
+      expect(nested.status).toBe(307);
+      expect(nested.headers.location).toBe("/a%20b/c/");
+    });
+
     it("carry the preview's X-Robots-Tag on the preview host only, whatever the path", async () => {
       const server = await serveFolder(realHeaders());
       const port = Number(new URL(server.origin).port);
@@ -973,7 +1016,7 @@ describe("the local server for the browser check", () => {
     });
   });
 
-  describe("a 200 has an ETag, and the same one in If-None-Match gets a 304 (measured on the real preview, 2026-12-24)", () => {
+  describe("a 200 has an ETag, and that one tag in If-None-Match gets a 304; a list or * gets the file (measured on the real preview, 2026-12-24)", () => {
     const ask = (url: string, ifNoneMatch: string) => fetch(url, { headers: { "If-None-Match": ifNoneMatch } });
 
     it("answers 304 with no body, and says what the browser keeps", async () => {
@@ -992,14 +1035,22 @@ describe("the local server for the browser check", () => {
       expect(again.headers.get("content-security-policy")).toContain("default-src 'none'");
     });
 
-    it("takes the tag as it came, weak or not, in a list, or as *, and sends the file when the tag is another one", async () => {
+    it("takes one tag as it came, strong or weak, with a 304", async () => {
       const server = await serveFolder(realHeaders());
       const url = `${server.origin}/demo/assets/app-abc.js`;
       const etag = (await fetch(url)).headers.get("etag")!;
-      for (const sent of [etag, `W/${etag}`, `"other", ${etag}`, `${etag} , "other"`, "*"]) expect((await ask(url, sent)).status, sent).toBe(304);
-      for (const sent of ['"other"', 'W/"other"', "", `${etag}x`]) {
+      for (const sent of [etag, `W/${etag}`]) expect((await ask(url, sent)).status, sent).toBe(304);
+    });
+
+    it("sends the file with a 200 for a list of tags (the right one in it included), for *, and for another tag", async () => {
+      const server = await serveFolder(realHeaders());
+      const url = `${server.origin}/demo/assets/app-abc.js`;
+      const etag = (await fetch(url)).headers.get("etag")!;
+      const sentLists = [`"other", ${etag}`, `${etag} , "other"`, `${etag},${etag}`, `W/${etag}, ${etag}`, "*"];
+      for (const sent of [...sentLists, '"other"', 'W/"other"', "", `${etag}x`]) {
         const answer = await ask(url, sent);
         expect(answer.status, sent).toBe(200);
+        expect(answer.headers.get("etag"), sent).toBe(etag);
         expect(await answer.text(), sent).toBe("1");
       }
     });

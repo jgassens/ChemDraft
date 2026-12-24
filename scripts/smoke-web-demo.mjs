@@ -21,7 +21,8 @@
  * Exit 0 when every check passed, 1 when any failed or the check could not run. When it ends, the browser, the
  * server, the profile and the download folder are removed. After Ctrl-C, a stop signal or its own stop after 15
  * minutes the browser is still stopped and its profile removed, but the download folder is left in the temporary
- * folder. Only the process this script started is ever stopped.
+ * folder. Only browsers that use this run's own temporary profile are ever stopped: the process this script started, and
+ * any process that took its place (a browser may start itself again and end the first one). See web-demo/cdp.mjs.
  */
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";

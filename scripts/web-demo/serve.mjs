@@ -13,9 +13,11 @@
  * Measured on the real preview on 2026-12-24, and done the same here:
  *   - A 404 and a 307 carry every header the matching rules set (the /demo/* security headers under /demo/, the address
  *     rule's X-Robots-Tag, and a rule's Cache-Control), but not Cloudflare's own default Cache-Control. That default is
- *     for a 200 only.
- *   - /demo/index.html forwards to /demo/ with a 307, like /demo.
- *   - A 200 carries an ETag, and a request with the same If-None-Match gets a 304 with no body.
+ *     for a 200 and a 304.
+ *   - /demo/index.html forwards to /demo/ with a 307, like /demo. The address it forwards to is built from the file that
+ *     was found, never from the text of the request, so it always starts with exactly one slash.
+ *   - A 200 carries an ETag. An If-None-Match with that one tag, strong or weak, gets a 304 with no body, the headers
+ *     the matching rules set, and the Cache-Control of the 200. A list of tags, and `*`, get the 200 with the file.
  */
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
@@ -25,7 +27,7 @@ import path from "node:path";
 export const MAX_RULES = 100;
 export const MAX_LINE_CHARS = 2000;
 
-/** What Cloudflare sends with a 200 for a static asset when no rule says otherwise. It is not sent with a 404 or a 307. */
+/** What Cloudflare sends with a 200 or a 304 for a static asset when no rule says otherwise. It is not sent with a 404 or a 307. */
 export const CLOUDFLARE_DEFAULT_HEADERS = { "Cache-Control": "public, max-age=0, must-revalidate" };
 
 /**
@@ -170,11 +172,18 @@ function fileFor(root, pathname) {
   }
 }
 
-/** True when an If-None-Match header names `etag`, or is `*`. A weak tag (W/"...") counts, as it does for this header. */
+/**
+ * True when an If-None-Match header is exactly one tag, `etag`, strong or weak (W/"..."). Measured on the real preview: a
+ * list of tags and `*` are not answered with a 304 there, so they are not here.
+ */
 function etagMatches(header, etag) {
-  if (typeof header !== "string") return false;
-  if (header.trim() === "*") return true;
-  return header.split(",").some(tag => tag.trim().replace(/^W\//, "") === etag);
+  return typeof header === "string" && header.trim().replace(/^W\//, "") === etag;
+}
+
+/** The address of the folder that holds `file` (inside `root`), as a path with a slash at both ends: always one slash first. */
+function folderAddress(root, file) {
+  const parts = path.relative(root, path.dirname(file)).split(path.sep).filter(Boolean);
+  return `/${parts.map(part => `${encodeURIComponent(part)}/`).join("")}`;
 }
 
 /**
@@ -198,7 +207,7 @@ export async function serveSite(root, { port = 0 } = {}) {
       response.writeHead(status, headers);
       response.end(request.method === "HEAD" ? undefined : body);
     };
-    /** `own` plus every header the matching rules set, and `defaults` first (Cloudflare's own, for a 200 only). */
+    /** `own` plus every header the matching rules set, and `defaults` first (Cloudflare's own, for a 200 and a 304). */
     const withRules = (own, defaults = {}) => {
       const out = { ...own };
       for (const { name, value } of headersFor(rules, url.pathname, { host, defaults }).headers.values()) out[name] = value;
@@ -208,14 +217,17 @@ export async function serveSite(root, { port = 0 } = {}) {
     if (url.pathname === "/demo") return finish(307, withRules({ Location: "/demo/" }));
     const file = fileFor(resolvedRoot, url.pathname);
     if (!file) return finish(404, withRules({ "Content-Type": "text/plain; charset=utf-8" }), "Not found");
-    // ... and the index.html itself goes to the folder: /demo/index.html to /demo/.
+    // ... and the index.html itself goes to the folder: /demo/index.html to /demo/. The address is built from the file that
+    // was found, not from the request's path: a raw request such as /.//evil.example/..%2fdemo/index.html finds
+    // demo/index.html, and its own text would make a Location of //evil.example/..%2fdemo/, which is another host.
     if (path.basename(file) === "index.html" && !url.pathname.endsWith("/")) {
-      return finish(307, withRules({ Location: url.pathname.replace(/[^/]*$/, "") }));
+      return finish(307, withRules({ Location: folderAddress(resolvedRoot, file) }));
     }
     const body = readFileSync(file);
     const etag = `"${createHash("sha256").update(body).digest("hex").slice(0, 32)}"`;
     if (etagMatches(request.headers["if-none-match"], etag)) {
-      // Unchanged: no body, and no type or length (a 304 says only what the browser keeps).
+      // Unchanged: no body, and no type or length. A 304 says what the browser keeps: the tag, the matching rules' headers,
+      // and the Cache-Control of the 200.
       return finish(304, withRules({ ETag: etag }, CLOUDFLARE_DEFAULT_HEADERS));
     }
     const type = CONTENT_TYPES[path.extname(file).toLowerCase()] ?? "application/octet-stream";
