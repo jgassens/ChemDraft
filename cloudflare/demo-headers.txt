@@ -11,10 +11,13 @@
 #     That is wrong for every header below, so each header is set in ONE rule only.
 #   - "! Name" removes a header that Cloudflare sets by default or that an earlier-sorting
 #     rule set. The space after the ! is required. Inside a rule, removals run first.
-#   - Cloudflare sends "Cache-Control: public, max-age=0, must-revalidate" when nothing else
-#     is set. The page's rule below removes it first, so no value is joined to it. Every other
-#     file keeps it: the browser keeps the file, asks each time whether it changed, and gets a
-#     short "unchanged" (304) when it did not.
+#   - Cloudflare sends "Cache-Control: public, max-age=0, must-revalidate" with a file that exists
+#     when nothing else is set. The page's rule below removes it first, so no value is joined to
+#     it. Every other file keeps it: the browser keeps the file, asks each time whether it
+#     changed, and gets a short "unchanged" (304) when it did not.
+#   - A missing file (404) and a forward (307) get the headers of every rule that matches, and not
+#     that default. Without a Cache-Control rule, a missing file gets no Cache-Control at all
+#     (measured on the preview, 2026-12-24, for a missing file outside /demo/assets/).
 #
 # Which rule answers which address:
 #   /demo/           the page. Rules: "/demo/" and "/demo/*".
@@ -85,6 +88,8 @@
 # Cache-Control with the 404 for a missing file too (seen on the preview), and a rule cannot tell a 404 from a
 # 200, so a visitor who asks for a new file a moment too early, while an update spreads, would keep "not found"
 # for a year, and reloading would not help. Cloudflare's default costs one short 304 per file and has no such trap.
+# Without such a rule, a missing file gets no Cache-Control at all, not that default (measured for a missing file
+# outside /demo/assets/; the same is expected under it, because no rule here sets Cache-Control for it).
 
 # The preview Worker only (cloudflare/demo-preview.wrangler.jsonc): ask search engines to stay away from it.
 # This rule names a whole address, so it applies on that host and on no other. The live page on chemdraft.ai
@@ -98,9 +103,10 @@
 #     is one label. A splat (*) matches everything, and a pattern may have at most one.
 #   - Matching rules run in alphabetical (UTF-8 byte) order of their pattern, and a request that matches several
 #     gets the headers of all of them. "/" sorts before "h", so every rule above runs before this one.
-# Not in the documentation, so assumed until a preview has answered (scripts/smoke-web-demo.mjs --url checks the
-# page, a hashed file and a missing file on a workers.dev host): that this applies to the 404 for a missing file
-# (the page does not say whether _headers rules reach a 404 that has no file behind it), and to the 307 from /demo.
+# Not in the documentation, but measured on the real preview on 2026-12-24: this rule, like every rule that matches
+# the path, also applies to the 404 for a missing file and to the 307 from /demo (and from /demo/index.html), and a
+# rule's Cache-Control reaches the 404 too. scripts/smoke-web-demo.mjs --url checks the page, a hashed file and a
+# missing file on a workers.dev host each time.
 # preview_urls is false in the preview Worker, so no other host, such as a per-upload address, exists to be matched.
 https://chemdraft-demo-preview.:account.workers.dev/*
   X-Robots-Tag: noindex

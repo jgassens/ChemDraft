@@ -506,7 +506,7 @@ describe("the panel title bar and its close button", () => {
     }
   });
 
-  it("keeps each frame, but Main's, as wide as its content and inside the window", () => {
+  it("has the frame rules: the other frames' width and height, and the drag strip's smallest width for every horizontal frame, Main's included", () => {
     for (const rule of [
       '.app-shell .web-floating-palette:not([data-toolset-id="core.main"]) { width: max-content; max-width: calc(100vw - 16px); grid-template-rows: auto minmax(0, 1fr); }',
       ".app-shell .web-floating-palette .molecular-inspector-pane { max-height: 100%; }",
@@ -516,8 +516,9 @@ describe("the panel title bar and its close button", () => {
     ]) expect(demoCss).toContain(rule);
   });
 
-  it("gives the drag strip a smallest width equal to its flex basis in App.css, so Firefox counts all of it", () => {
-    // Firefox counted only the strip's 1px border for `width: max-content`, and every horizontal frame was 6px too narrow.
+  it("gives the drag strip a smallest width equal to its flex basis in App.css, so Firefox's frames match Chrome's", () => {
+    // Measured in Firefox 158: the Inspector's frame was 6px narrower than in Chrome. Likely reason (inferred): Firefox leaves
+    // out the strip's flex basis for `width: max-content`, so it counts only the 1px border.
     // The two numbers must stay equal: this fails when the strip's basis changes and the demo's rule does not.
     const appCss = readFileSync("apps/desktop/src/App.css", "utf8");
     const strip = /\n\.palette-content-drag-grip \{([^}]*)\}/.exec(appCss)?.[1];

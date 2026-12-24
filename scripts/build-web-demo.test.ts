@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { request } from "node:http";
+import { request, type IncomingHttpHeaders } from "node:http";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -641,7 +641,9 @@ describe("cloudflare/demo-headers.txt", () => {
     it("says in a comment what is known of Cloudflare's matching and what is only assumed", () => {
       expect(text).toMatch(/UTF-8 byte\) order/);
       expect(text).toMatch(/placeholder \(:name\) matches every character but the delimiter/);
-      expect(text).toMatch(/Not in the documentation, so assumed[\s\S]*404/);
+      // The 404 and the 307 are measured, not assumed (the real preview, 2026-12-24).
+      expect(text).toMatch(/Not in the documentation, but measured on the real preview[\s\S]*404/);
+      expect(text).not.toMatch(/so assumed until a preview has answered/);
     });
     it("is read by the parser as Cloudflare words it: an address must begin with https and take no port", () => {
       expect(parseHeadersFile(`${previewPattern}\n  X-Robots-Tag: noindex\n`).errors).toEqual([]);
@@ -699,6 +701,9 @@ describe("cloudflare/demo-headers.txt", () => {
     // Only the page's rule says anything about Cache-Control, so a missing file under /demo/assets/ gets no long value from a rule.
     expect(parsed.rules.filter(rule => rule.entries.some(entry => /^cache-control$/i.test(entry.name))).map(rule => rule.pattern)).toEqual(["/demo/"]);
     expect(text).toMatch(/#.*do not add "Cache-Control: public, max-age=31536000, immutable"[\s\S]*404/);
+    // Measured for a missing file outside /demo/assets/: with no such rule it gets no Cache-Control at all, not Cloudflare's default.
+    expect(text).toMatch(/a missing file gets no Cache-Control at all/);
+    expect(text).not.toMatch(/missing file[^.\n]*gets (?:the|Cloudflare's) default/i);
   });
   it("keeps no-transform off the files in /demo/assets/, so Cloudflare still compresses them", () => {
     expect(headersFor(parsed.rules, "/demo/assets/index-abc123.js").headers.get("cache-control")!.value).not.toMatch(/no-transform/);
@@ -858,15 +863,32 @@ describe("the local server for the browser check", () => {
     for (const folder of folders.splice(0)) rmSync(folder, { recursive: true, force: true });
   });
 
-  it("applies _headers, redirects /demo, serves the folder's index, hides _headers, and answers 404", async () => {
+  /** A folder like the demo's (a page, a hashed file, a `_headers`), served. `headers` is the text of its `_headers`. */
+  const serveFolder = async (headers: string | Buffer) => {
     const root = mkdtempSync(path.join(os.tmpdir(), "web-demo-serve-"));
     folders.push(root);
     mkdirSync(path.join(root, "demo", "assets"), { recursive: true });
     writeFileSync(path.join(root, "demo", "index.html"), GOOD_PAGE);
     writeFileSync(path.join(root, "demo", "assets", "app-abc.js"), "1");
-    writeFileSync(path.join(root, "_headers"), readFileSync(path.join(REPO_ROOT, "cloudflare", "demo-headers.txt")));
+    writeFileSync(path.join(root, "_headers"), headers);
     const server = await serveSite(root);
     servers.push(server);
+    return server;
+  };
+  const realHeaders = () => readFileSync(path.join(REPO_ROOT, "cloudflare", "demo-headers.txt"));
+
+  /** A request to this server that says it is for `host` (what a browser sends; fetch would not let a test set it). */
+  const asking = (server: { origin: string }, host: string, pathname: string) => new Promise<{ status: number; headers: IncomingHttpHeaders }>((resolve, reject) => {
+    const sent = request({ host: "127.0.0.1", port: Number(new URL(server.origin).port), path: pathname, headers: { Host: host } }, response => {
+      response.resume();
+      response.on("end", () => resolve({ status: response.statusCode!, headers: response.headers }));
+    });
+    sent.on("error", reject);
+    sent.end();
+  });
+
+  it("applies _headers, redirects /demo, serves the folder's index, hides _headers, and answers 404", async () => {
+    const server = await serveFolder(realHeaders());
 
     const page = await fetch(`${server.origin}/demo/`, { redirect: "manual" });
     expect(page.status).toBe(200);
@@ -885,42 +907,135 @@ describe("the local server for the browser check", () => {
     for (const missing of ["/demo/nope.js", "/_headers", "/", "/demo/assets", "/demo/assets/not-yet-abc123.js"]) {
       expect((await fetch(`${server.origin}${missing}`, { redirect: "manual" })).status, missing).toBe(404);
     }
-    // A missing hashed file is never kept by a browser: no max-age above 0 (what smoke-web-demo.mjs checks on a real address).
-    const gone = await fetch(`${server.origin}/demo/assets/not-yet-abc123.js`);
-    expect(gone.headers.get("cache-control") ?? "").not.toMatch(/max-age=[1-9]/);
+  });
+
+  describe("a 404 and a 307 (measured on the real preview, 2026-12-24)", () => {
+    it("carry the headers of every rule that matches, and not Cloudflare's own default Cache-Control", async () => {
+      const server = await serveFolder(realHeaders());
+      // A missing file under /demo/ gets the /demo/* security headers, and no Cache-Control at all: no rule sets one for it.
+      for (const missing of ["/demo/nope.js", "/demo/assets/not-yet-abc123.js"]) {
+        const gone = await fetch(`${server.origin}${missing}`);
+        expect(gone.status, missing).toBe(404);
+        expect(gone.headers.get("content-security-policy"), missing).toContain("default-src 'none'");
+        expect(gone.headers.get("x-frame-options"), missing).toBe("DENY");
+        expect(gone.headers.get("cache-control"), missing).toBeNull();
+      }
+      // Outside /demo/ no demo rule matches.
+      const elsewhere = await fetch(`${server.origin}/nope`);
+      expect(elsewhere.status).toBe(404);
+      expect(elsewhere.headers.get("content-security-policy")).toBeNull();
+      expect(elsewhere.headers.get("cache-control")).toBeNull();
+      // The forward from /demo has no default either.
+      const bare = await fetch(`${server.origin}/demo`, { redirect: "manual" });
+      expect(bare.status).toBe(307);
+      expect(bare.headers.get("cache-control")).toBeNull();
+    });
+
+    it("carry a rule's Cache-Control, so a long max-age for /demo/assets/* coming back would show in the 404 (the test above then fails)", async () => {
+      const server = await serveFolder("/demo/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n");
+      const gone = await fetch(`${server.origin}/demo/assets/not-yet-abc123.js`);
+      expect(gone.status).toBe(404);
+      expect(gone.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+      expect(gone.headers.get("cache-control")).toMatch(/max-age=[1-9]/);
+      // Only where the rule's path matches.
+      expect((await fetch(`${server.origin}/demo/nope.js`)).headers.get("cache-control")).toBeNull();
+      // A file that is there carries it joined to Cloudflare's default, as for any rule.
+      expect((await fetch(`${server.origin}/demo/assets/app-abc.js`)).headers.get("cache-control")).toBe("public, max-age=0, must-revalidate, public, max-age=31536000, immutable");
+    });
+
+    it("send /demo/index.html to /demo/ with a 307, like /demo, with the headers of the rules that match", async () => {
+      const server = await serveFolder(realHeaders());
+      const index = await fetch(`${server.origin}/demo/index.html`, { redirect: "manual" });
+      expect(index.status).toBe(307);
+      expect(index.headers.get("location")).toBe("/demo/");
+      expect(index.headers.get("content-security-policy")).toContain("default-src 'none'");
+      expect(index.headers.get("cache-control")).toBeNull();
+      expect((await index.text())).toBe("");
+      // The folder itself is still the page, and a file that is not there stays a 404.
+      expect((await fetch(`${server.origin}/demo/`, { redirect: "manual" })).status).toBe(200);
+      expect((await fetch(`${server.origin}/demo/assets/index.html`, { redirect: "manual" })).status).toBe(404);
+    });
+
+    it("carry the preview's X-Robots-Tag on the preview host only, whatever the path", async () => {
+      const server = await serveFolder(realHeaders());
+      const port = Number(new URL(server.origin).port);
+      const previewHost = "chemdraft-demo-preview.example-account.workers.dev";
+      for (const [pathname, status] of [["/demo/no-such-file.js", 404], ["/demo/assets/not-yet-abc123.js", 404], ["/nope", 404], ["/demo", 307], ["/demo/index.html", 307]] as const) {
+        const onPreview = await asking(server, previewHost, pathname);
+        expect(onPreview.status, pathname).toBe(status);
+        expect(onPreview.headers["x-robots-tag"], `${previewHost}${pathname}`).toBe("noindex");
+        for (const host of ["chemdraft.ai", "www.chemdraft.ai", `127.0.0.1:${port}`]) {
+          const answer = await asking(server, host, pathname);
+          expect(answer.status, `${host}${pathname}`).toBe(status);
+          expect(answer.headers["x-robots-tag"], `${host}${pathname}`).toBeUndefined();
+        }
+      }
+    });
+  });
+
+  describe("a 200 has an ETag, and the same one in If-None-Match gets a 304 (measured on the real preview, 2026-12-24)", () => {
+    const ask = (url: string, ifNoneMatch: string) => fetch(url, { headers: { "If-None-Match": ifNoneMatch } });
+
+    it("answers 304 with no body, and says what the browser keeps", async () => {
+      const server = await serveFolder(realHeaders());
+      const url = `${server.origin}/demo/assets/app-abc.js`;
+      const first = await fetch(url);
+      const etag = first.headers.get("etag")!;
+      expect(etag).toMatch(/^"[0-9a-f]+"$/);
+      expect(await first.text()).toBe("1");
+
+      const again = await ask(url, etag);
+      expect(again.status).toBe(304);
+      expect(await again.text()).toBe("");
+      expect(again.headers.get("etag")).toBe(etag);
+      expect(again.headers.get("cache-control")).toBe("public, max-age=0, must-revalidate");
+      expect(again.headers.get("content-security-policy")).toContain("default-src 'none'");
+    });
+
+    it("takes the tag as it came, weak or not, in a list, or as *, and sends the file when the tag is another one", async () => {
+      const server = await serveFolder(realHeaders());
+      const url = `${server.origin}/demo/assets/app-abc.js`;
+      const etag = (await fetch(url)).headers.get("etag")!;
+      for (const sent of [etag, `W/${etag}`, `"other", ${etag}`, `${etag} , "other"`, "*"]) expect((await ask(url, sent)).status, sent).toBe(304);
+      for (const sent of ['"other"', 'W/"other"', "", `${etag}x`]) {
+        const answer = await ask(url, sent);
+        expect(answer.status, sent).toBe(200);
+        expect(await answer.text(), sent).toBe("1");
+      }
+    });
+
+    it("gives each file its own tag, and the page one too, which follows its content", async () => {
+      const server = await serveFolder(realHeaders());
+      const script = (await fetch(`${server.origin}/demo/assets/app-abc.js`)).headers.get("etag");
+      const page = await fetch(`${server.origin}/demo/`);
+      const pageTag = page.headers.get("etag");
+      expect(script).toBeTruthy();
+      expect(pageTag).toBeTruthy();
+      expect(pageTag).not.toBe(script);
+      expect((await ask(`${server.origin}/demo/`, pageTag!)).status).toBe(304);
+      expect((await ask(`${server.origin}/demo/`, script!)).status).toBe(200);
+    });
+
+    it("never answers 304 for a file that is not there", async () => {
+      const server = await serveFolder(realHeaders());
+      expect((await ask(`${server.origin}/demo/nope.js`, "*")).status).toBe(404);
+    });
   });
 
   it("applies the preview's address rule (X-Robots-Tag: noindex) only to a request for that host", async () => {
-    const root = mkdtempSync(path.join(os.tmpdir(), "web-demo-serve-"));
-    folders.push(root);
-    mkdirSync(path.join(root, "demo", "assets"), { recursive: true });
-    writeFileSync(path.join(root, "demo", "index.html"), GOOD_PAGE);
-    writeFileSync(path.join(root, "demo", "assets", "app-abc.js"), "1");
-    writeFileSync(path.join(root, "_headers"), readFileSync(path.join(REPO_ROOT, "cloudflare", "demo-headers.txt")));
-    const server = await serveSite(root);
-    servers.push(server);
+    const server = await serveFolder(realHeaders());
     const port = Number(new URL(server.origin).port);
-
-    /** A request to this server that says it is for `host` (what a browser sends; fetch would not let a test set it). */
-    const asking = (host: string, pathname: string) => new Promise<{ robots: string | undefined; policy: string | undefined }>((resolve, reject) => {
-      const sent = request({ host: "127.0.0.1", port, path: pathname, headers: { Host: host } }, response => {
-        response.resume();
-        response.on("end", () => resolve({ robots: response.headers["x-robots-tag"] as string | undefined, policy: response.headers["content-security-policy"] as string | undefined }));
-      });
-      sent.on("error", reject);
-      sent.end();
-    });
 
     for (const pathname of ["/demo/", "/demo/assets/app-abc.js"]) {
       for (const host of ["chemdraft-demo-preview.example-account.workers.dev", "chemdraft-demo-preview.example-account.workers.dev:443"]) {
-        const answer = await asking(host, pathname);
-        expect(answer.robots, `${host}${pathname}`).toBe("noindex");
-        expect(answer.policy, `${host}${pathname} keeps the policy`).toContain("default-src 'none'");
+        const answer = await asking(server, host, pathname);
+        expect(answer.headers["x-robots-tag"], `${host}${pathname}`).toBe("noindex");
+        expect(answer.headers["content-security-policy"], `${host}${pathname} keeps the policy`).toContain("default-src 'none'");
       }
       for (const host of ["chemdraft.ai", "www.chemdraft.ai", `127.0.0.1:${port}`, "chemdraft-demo.example-account.workers.dev"]) {
-        const answer = await asking(host, pathname);
-        expect(answer.robots, `${host}${pathname}`).toBeUndefined();
-        expect(answer.policy, `${host}${pathname} has the policy`).toContain("default-src 'none'");
+        const answer = await asking(server, host, pathname);
+        expect(answer.headers["x-robots-tag"], `${host}${pathname}`).toBeUndefined();
+        expect(answer.headers["content-security-policy"], `${host}${pathname} has the policy`).toContain("default-src 'none'");
       }
     }
     // And a plain fetch, which says 127.0.0.1: what the browser check gets when it serves the folder itself.
@@ -963,13 +1078,5 @@ describe("the scripts' own wiring", () => {
     expect(smoke).toContain("!onPreview && tag !== null");
     // Nothing compares the address it was given with the canonical one, so https://www.chemdraft.ai/demo/ is checked as it is.
     expect(smoke).not.toContain("CANONICAL_URL");
-  });
-  it("makes the browser check require revalidation for a hashed file, never a year, and no max-age above 0 on a missing one", () => {
-    const smoke = readFileSync(path.join(here, "smoke-web-demo.mjs"), "utf8");
-    expect(smoke).toContain('if (cache !== "public, max-age=0, must-revalidate") return');
-    expect(smoke).not.toMatch(/31536000|immutable/);
-    expect(smoke).toContain("a missing file under /demo/assets/ answers 404");
-    expect(smoke).toContain("`/demo/assets/no-such-file-${Date.now()}.js`");
-    expect(smoke).toContain("(?:max-age|s-maxage)=(\\d+)");
   });
 });

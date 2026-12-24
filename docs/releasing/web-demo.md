@@ -49,7 +49,7 @@ commit that has the 1.2.6 app so the page stops saying `preview`. The label is t
 | `scripts/build-web-demo.mjs` | Builds, assembles and checks `dist/web-demo-site/`, then writes the record. |
 | `scripts/web-demo/checks.mjs` | The build's checks, as pure functions (the test feeds them a made-up folder). |
 | `scripts/smoke-web-demo.mjs` | Drives a real Chrome or Edge through the demo. |
-| `scripts/web-demo/serve.mjs`, `cdp.mjs`, `menuWords.mjs` | The local server (it applies `_headers`), the browser driver, and the words no menu may hold. |
+| `scripts/web-demo/serve.mjs`, `cdp.mjs`, `menuWords.mjs` | The local server (it applies `_headers` and answers a missing file, a forward and a 304 as Cloudflare does), the browser driver, and the words no menu may hold. |
 | `cloudflare/demo-headers.txt` | The security headers. Copied to `_headers` in the folder. |
 | `cloudflare/demo.wrangler.jsonc` | The live Worker, `chemdraft-demo`: assets only, with the two routes on `chemdraft.ai`. |
 | `cloudflare/demo-preview.wrangler.jsonc` | The preview Worker, `chemdraft-demo-preview`: the same folder on one `workers.dev` address, and no route, in any commit. |
@@ -102,6 +102,9 @@ shown is the build that goes live.
 throwaway profile, and prints one line per check (`ok`, `FAIL`, `info`). It exits 1 on any failure and needs no
 package (it uses Node's own `WebSocket`).
 
+**It drives Chrome or Edge only.** A pass says nothing about Firefox or Safari: those have to be looked at separately,
+by a person.
+
 When it serves the local folder, it first compares the folder with `dist/web-demo-site.build.json`, computing
 `filesSha256` as the build does, and stops with a message when there is no record, the folder does not match it (an
 old or changed build), or the record's label is not the one this run wants (empty with `--release`, `preview`
@@ -121,7 +124,10 @@ It checks:
 
 - **Headers:** the `/demo/` policy and no-transform, `/demo` redirecting, a 404 for a missing file, a hashed file
   with exactly `public, max-age=0, must-revalidate` (kept by the browser, asked about again each time, never a year)
-  and the policy once, and a missing file under `/demo/assets/` answering 404 with no `max-age` above 0.
+  and the policy once, a hashed file asked about again with its `ETag` in `If-None-Match` answering 304 (no `ETag` is a
+  failure; the tag goes back exactly as it came, weak or not, with the same `Accept-Encoding` as the first request),
+  and a missing file under `/demo/assets/` answering 404 with no `max-age` above 0. The 304 is what keeps a returning
+  visit short, since every file is asked about each time.
 - **Search engines:** on a `workers.dev` address, `X-Robots-Tag: noindex` on the page, on a hashed file and on a
   missing file; on any other address (this computer included), that header on none of them.
 - **The whole run:** no request to another site, no console error, nothing blocked by the policy, workers
@@ -226,13 +232,17 @@ version is not out, with a build labeled `preview`. For such a build, leave `--r
    `dist/web-demo-site.build.json` describes.
 2. Compare the record's `filesSha256` with the one the owner approved. If it differs, stop: it is a different build.
    (Building the same commit again is meant to give the same files, so the value is what tells.)
-3. Look at the site as it is now: `curl -s -o /dev/null -w '%{http_code}\n' https://chemdraft.ai/demo/`. Write the
-   answer down, because [Undo it](#undo-it) decides by it.
-   - `404`: the demo was not on the site before this deploy, so there is nothing to go back to. Treat this deploy as
-     a first time, and skip `deployments list`, whatever it would show.
-   - `200`: it was live before this deploy. Run `npx wrangler@4 deployments list --config cloudflare/demo.wrangler.jsonc`
-     and write down the id of the version that has all the traffic. That is what goes back if the deploy is undone.
-   - Anything else: stop and find out why.
+3. Look at the site as it is now, with one command that shows the page's title and the status code (404, 200 and so on):
+   `curl -s -w '\n%{http_code}\n' https://chemdraft.ai/demo/ | grep -E '<title>|^[0-9]{3}$'`
+   If you have just taken the demo off, wait until this answers `404` before you go on. Write down what it shows,
+   because [Undo it](#undo-it) decides by it.
+   - `404` (the title is then the website's own): the demo was not on the site before this deploy, so there is
+     nothing to go back to. Treat this deploy as a first time, and skip `deployments list`, whatever it would show.
+   - `200` and a title that starts with "ChemDraft in your browser": it was live before this deploy. Run
+     `npx wrangler@4 deployments list --config cloudflare/demo.wrangler.jsonc` and write down the id of the version that
+     has all the traffic. That is what goes back if the deploy is undone. If that command fails, or shows no version
+     with all the traffic, stop: do not deploy without knowing what to go back to.
+   - Anything else, a `200` with another title included, or no output at all: stop and find out why.
 4. `npx wrangler@4 deploy --config cloudflare/demo.wrangler.jsonc`
 5. `node scripts/smoke-web-demo.mjs --release --url https://chemdraft.ai/demo/`
 6. `node scripts/smoke-web-demo.mjs --release --url https://www.chemdraft.ai/demo/`
@@ -264,7 +274,7 @@ Decide by the answer written down in step 3 of [Go live](#go-live), not by memor
    routes of the `chemdraft-demo` Worker in the Cloudflare dashboard (Workers & Pages, `chemdraft-demo`, Settings,
    Domains & Routes). The website answers those addresses again and is not touched. A later `deploy` of the live file
    puts the routes back.
-2. **It was live before this deploy** (`200`): `npx wrangler@4 rollback <the noted version id> --config cloudflare/demo.wrangler.jsonc`,
+2. **It was live before this deploy** (`200` and the demo's title): `npx wrangler@4 rollback <the noted version id> --config cloudflare/demo.wrangler.jsonc`,
    always with the id from step 3. A plain `rollback` goes to the version uploaded before the latest one, which is not
    necessarily the one that was live. Rollback changes the version, not the routes.
 
@@ -272,10 +282,10 @@ Decide by the answer written down in step 3 of [Go live](#go-live), not by memor
 Workers.)
 
 **Visitors during an update.** The files in `/demo/assets/` have content hashes in their names, and an update
-replaces them. A visitor who has the demo open during an update may need to reload the first time they use a part
-that was not loaded yet (the chemistry engine, Spin 3D, an export), because the old files are gone. A reload always
-helps. The browser keeps each file under `/demo/` but asks about it again every time, and a "not found" answer is
-never kept for a year, so a visitor who asked for a new file a moment too early gets it on the next reload.
+replaces them, so the old files are gone. A page left open during an update can miss any file it asks for again, such
+as a new worker or a second Spin 3D, and not only a file it never loaded. A reload helps. The browser keeps each file
+under `/demo/` but asks about it again every time, and a "not found" answer is never kept for a year, so a visitor who
+asked for a new file a moment too early gets it on the next reload.
 
 That is why hashed files are not marked "keep for a year" (`max-age=31536000, immutable`). A `_headers` rule cannot
 tell a 404 from a 200, and Cloudflare sent that header with a 404 too (seen on the preview). The comments in

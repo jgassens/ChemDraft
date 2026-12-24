@@ -8,9 +8,16 @@
  * at most 100 rules and 2,000 characters a line; rules run in alphabetical order of their pattern; a header
  * set by two rules is joined with a comma; "! Name" removes a header set earlier (or Cloudflare's own default).
  * A pattern that starts with https:// names a host as well as a path, and applies only to requests for that host
- * (the Host header here). The server sends no `_headers` header on its 404: Cloudflare's documentation does not say
- * whether it does on its own, and `smoke-web-demo.mjs --url` is what finds out on a real preview.
+ * (the Host header here).
+ *
+ * Measured on the real preview on 2026-12-24, and done the same here:
+ *   - A 404 and a 307 carry every header the matching rules set (the /demo/* security headers under /demo/, the address
+ *     rule's X-Robots-Tag, and a rule's Cache-Control), but not Cloudflare's own default Cache-Control. That default is
+ *     for a 200 only.
+ *   - /demo/index.html forwards to /demo/ with a 307, like /demo.
+ *   - A 200 carries an ETag, and a request with the same If-None-Match gets a 304 with no body.
  */
+import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { readFileSync, statSync } from "node:fs";
 import path from "node:path";
@@ -18,7 +25,7 @@ import path from "node:path";
 export const MAX_RULES = 100;
 export const MAX_LINE_CHARS = 2000;
 
-/** What Cloudflare sends for a static asset when no rule says otherwise. */
+/** What Cloudflare sends with a 200 for a static asset when no rule says otherwise. It is not sent with a 404 or a 307. */
 export const CLOUDFLARE_DEFAULT_HEADERS = { "Cache-Control": "public, max-age=0, must-revalidate" };
 
 /**
@@ -163,6 +170,13 @@ function fileFor(root, pathname) {
   }
 }
 
+/** True when an If-None-Match header names `etag`, or is `*`. A weak tag (W/"...") counts, as it does for this header. */
+function etagMatches(header, etag) {
+  if (typeof header !== "string") return false;
+  if (header.trim() === "*") return true;
+  return header.split(",").some(tag => tag.trim().replace(/^W\//, "") === etag);
+}
+
 /**
  * Serves `root` on 127.0.0.1. Returns { origin, close(), requests } where `requests` is the list of
  * { path, status } answered (for a check that a page asked for nothing it should not).
@@ -177,22 +191,35 @@ export async function serveSite(root, { port = 0 } = {}) {
 
   const server = createServer((request, response) => {
     const url = new URL(request.url ?? "/", "http://localhost");
+    // The host the visitor asked for, as the Host header says (without a port): an address rule applies only to its own host.
+    const host = (request.headers.host ?? "").replace(/:\d+$/, "");
     const finish = (status, headers, body) => {
       requests.push({ path: url.pathname, status });
       response.writeHead(status, headers);
       response.end(request.method === "HEAD" ? undefined : body);
     };
+    /** `own` plus every header the matching rules set, and `defaults` first (Cloudflare's own, for a 200 only). */
+    const withRules = (own, defaults = {}) => {
+      const out = { ...own };
+      for (const { name, value } of headersFor(rules, url.pathname, { host, defaults }).headers.values()) out[name] = value;
+      return out;
+    };
     // html_handling "auto-trailing-slash": a folder with an index.html is served with the slash.
-    if (url.pathname === "/demo") return finish(307, { Location: "/demo/" });
+    if (url.pathname === "/demo") return finish(307, withRules({ Location: "/demo/" }));
     const file = fileFor(resolvedRoot, url.pathname);
-    if (!file) return finish(404, { "Content-Type": "text/plain; charset=utf-8" }, "Not found");
+    if (!file) return finish(404, withRules({ "Content-Type": "text/plain; charset=utf-8" }), "Not found");
+    // ... and the index.html itself goes to the folder: /demo/index.html to /demo/.
+    if (path.basename(file) === "index.html" && !url.pathname.endsWith("/")) {
+      return finish(307, withRules({ Location: url.pathname.replace(/[^/]*$/, "") }));
+    }
     const body = readFileSync(file);
-    // The host the visitor asked for, as the Host header says (without a port): an address rule applies only to its own host.
-    const host = (request.headers.host ?? "").replace(/:\d+$/, "");
-    const { headers } = headersFor(rules, url.pathname, { host });
-    const out = { "Content-Type": CONTENT_TYPES[path.extname(file).toLowerCase()] ?? "application/octet-stream", "Content-Length": body.length };
-    for (const { name, value } of headers.values()) out[name] = value;
-    return finish(200, out, body);
+    const etag = `"${createHash("sha256").update(body).digest("hex").slice(0, 32)}"`;
+    if (etagMatches(request.headers["if-none-match"], etag)) {
+      // Unchanged: no body, and no type or length (a 304 says only what the browser keeps).
+      return finish(304, withRules({ ETag: etag }, CLOUDFLARE_DEFAULT_HEADERS));
+    }
+    const type = CONTENT_TYPES[path.extname(file).toLowerCase()] ?? "application/octet-stream";
+    return finish(200, withRules({ "Content-Type": type, "Content-Length": body.length, ETag: etag }, CLOUDFLARE_DEFAULT_HEADERS), body);
   });
 
   await new Promise((resolve, reject) => {

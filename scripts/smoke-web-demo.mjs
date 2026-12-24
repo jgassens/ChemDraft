@@ -244,6 +244,23 @@ async function checkWire(origin) {
     const policy = response.headers.get("content-security-policy") ?? "";
     return policy.split("default-src").length === 2 ? true : `${asset} has ${policy.split("default-src").length - 1} policies`;
   });
+  // Every returning visitor depends on this: each file is asked about again, and only a 304 keeps that short. The
+  // tag goes back exactly as it came (Cloudflare's may be weak, W/"..."), and with the Accept-Encoding of the first
+  // request, because the tag can differ for each encoding.
+  await check("a hashed file asked about again with its ETag answers 304", async () => {
+    const page = await (await get("/demo/")).text();
+    const asset = /\/demo\/assets\/[^"']+\.js/.exec(page)?.[0];
+    if (!asset) return "the page names no file under /demo/assets/";
+    const encoding = { "Accept-Encoding": "gzip, deflate, br" };
+    const first = await get(asset, { headers: encoding });
+    await first.body?.cancel();
+    if (first.status !== 200) return `${asset} answered ${first.status}`;
+    const etag = first.headers.get("etag");
+    if (!etag) return `${asset} has no ETag, so a browser cannot ask whether it changed and every visit downloads it again`;
+    const again = await get(asset, { headers: { ...encoding, "If-None-Match": etag } });
+    await again.body?.cancel();
+    return again.status === 304 ? true : `${asset} answered ${again.status} to If-None-Match: ${etag}, not 304`;
+  });
   await check("a missing file under /demo/assets/ answers 404 and is not kept (no max-age above 0)", async () => {
     const missing = `/demo/assets/no-such-file-${Date.now()}.js`;
     const response = await get(missing);
@@ -268,7 +285,7 @@ async function checkWire(origin) {
   });
   const response = await get("/demo/");
   const ours = new Set([...headersFor(rules, "/demo/", { host }).headers.keys()]);
-  const extra = [...response.headers.keys()].filter(key => !ours.has(key) && !["content-type", "content-length", "date", "connection", "keep-alive", "transfer-encoding"].includes(key));
+  const extra = [...response.headers.keys()].filter(key => !ours.has(key) && !["content-type", "content-length", "date", "connection", "keep-alive", "transfer-encoding", "etag"].includes(key));
   info(`headers on /demo/ that demo-headers.txt does not set: ${extra.length ? extra.join(", ") : "(none)"}`);
 }
 
