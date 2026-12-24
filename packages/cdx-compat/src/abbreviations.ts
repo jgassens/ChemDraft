@@ -342,6 +342,65 @@ export const cdxmlBondKey = (bond: MoleculeBond): string => [bond.id, ...[bond.f
 /** Attributes that name objects by id, also ones outside the node that holds them. A name that no longer holds is left out. */
 const references = ["BondOrdering", "Attachments", "AltGroupID", "BasisObjects", "BracketedObjectIDs", "GraphicID", "BondID", "InnerAtomID", "SupersededBy", "ChemicalPropertyDisplayID"];
 
+/** Give absorbed source records their own IDs before combining two molecules. */
+export function remapJoinedAbbreviationSources(host: MoleculeObject, absorbed: MoleculeObject): MoleculeObject {
+  const left = host.compatibility?.unknown, right = absorbed.compatibility?.unknown;
+  if (!right || !left) return absorbed;
+  const records = (unknown: typeof right): SourceAbbreviation[] => Array.isArray(unknown.cdxmlAbbreviations)
+    ? unknown.cdxmlAbbreviations as SourceAbbreviation[] : [];
+  const trees = (unknown: typeof right) => records(unknown).map(record => record.sourceNode?.name === "n"
+    ? cdxElementFromOrderedTree([{ CDXML: [{ n: record.sourceNode.children, ":@": record.sourceNode.attributes }] }]).kids[0]
+    : record.source);
+  const walk = (node: CdxElement, visit: (node: CdxElement) => void) => {
+    if (!node?.attrs || !Array.isArray(node.kids)) return;
+    visit(node); node.kids.forEach(child => walk(child, visit));
+  };
+  const fields = ["id", "B", "E", "BondCircularOrdering", "ConnectionOrder", "CrossingBonds", ...references];
+  const ids = (unknown: typeof right, includeReferences = true) => {
+    const result = new Set<string>();
+    for (const tree of trees(unknown)) walk(tree, node => {
+      for (const field of includeReferences ? fields : ["id"]) for (const id of (node.attrs[field] ?? "").trim().split(/\s+/))
+        if (id && id !== "0") result.add(id);
+    });
+    for (const key of ["cdxmlAtomIdsByAtomId", "cdxmlBondIdsByBondId"] as const) {
+      const value = unknown[key];
+      if (value && typeof value === "object" && !Array.isArray(value))
+        for (const id of Object.values(value)) if (typeof id === "string" && id) result.add(id);
+    }
+    const bonds = unknown.cdxmlAbbreviationBonds;
+    if (bonds && typeof bonds === "object" && !Array.isArray(bonds)) Object.keys(bonds).forEach(id => result.add(id));
+    return result;
+  };
+  const used = ids(left), leftOwned = ids(left, false), rightIds = ids(right), owned = ids(right, false);
+  const reserved = new Set([...used, ...rightIds]);
+  const remap = new Map<string, string>();
+  let next = 1;
+  for (const id of rightIds) {
+    if (owned.has(id) && used.has(id)) {
+      while (reserved.has(String(next))) next++;
+      const fresh = String(next++); reserved.add(fresh); remap.set(id, fresh);
+    } else if (!owned.has(id) && leftOwned.has(id)) remap.set(id, "gone");
+  }
+  if (!remap.size) return absorbed;
+  const rewrite = (value: string) => value.split(/(\s+)/).map(id => remap.get(id) ?? id).join("");
+  const unknown = { ...right }, sourceTrees = trees(right);
+  unknown.cdxmlAbbreviations = records(right).map((record, index) => {
+    const source = structuredClone(sourceTrees[index]);
+    walk(source, node => { for (const field of fields) if (node.attrs[field]) node.attrs[field] = rewrite(node.attrs[field]); });
+    const { sourceNode: _sourceNode, ...rest } = record;
+    return { ...rest, source };
+  });
+  for (const key of ["cdxmlAtomIdsByAtomId", "cdxmlBondIdsByBondId"] as const) {
+    const value = right[key];
+    if (value && typeof value === "object" && !Array.isArray(value)) unknown[key] = Object.fromEntries(
+      Object.entries(value).map(([native, id]) => [native, typeof id === "string" ? remap.get(id) ?? id : id]));
+  }
+  const bonds = right.cdxmlAbbreviationBonds;
+  if (bonds && typeof bonds === "object" && !Array.isArray(bonds)) unknown.cdxmlAbbreviationBonds = Object.fromEntries(
+    Object.entries(bonds).map(([id, value]) => [remap.get(id) ?? id, value]));
+  return { ...absorbed, compatibility: { ...absorbed.compatibility!, unknown } };
+}
+
 /**
  * The declarations (Element, Isotope, Charge, Radical) a rebuilt connection point carries from its
  * source. The drawing never held the source connection point, so without them the rebuilt one would

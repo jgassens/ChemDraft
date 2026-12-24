@@ -210,6 +210,7 @@ import {
 } from "@chemdraft/chem-core";
 import {
   cdxmlBondKey,
+  remapJoinedAbbreviationSources,
   exportDocumentToCdxml as exportDocumentToCdxmlEnvelope,
   openChemDraftPayload,
   importCdx,
@@ -26875,6 +26876,7 @@ function mergedMoleculeAbbreviations(
     })
   }))];
 
+  absorbed = remapJoinedAbbreviationSources(host, absorbed);
   const compatibility = mergeMoleculeSourceIds(host, absorbed, atomIdMap, bondIdMap);
   const unknown = { ...compatibility?.unknown };
   const stored = absorbed.compatibility?.unknown;
@@ -26901,7 +26903,20 @@ function mergedMoleculeAbbreviations(
       ...(unknown.cdxmlAbbreviationAttachmentsByBondId as object | undefined), ...Object.fromEntries(attachments)
     };
   }
-  return { superatoms, compatibility: sources.length > 0 || attachments.length > 0
+  const record = (molecule: MoleculeObject) => {
+    const storedBonds = molecule.compatibility?.unknown.cdxmlAbbreviationBonds;
+    if (storedBonds && typeof storedBonds === "object" && !Array.isArray(storedBonds)) return storedBonds as Record<string, string>;
+    const ids = molecule.compatibility?.unknown.cdxmlBondIdsByBondId as Record<string, string> | undefined;
+    return Object.fromEntries(molecule.bonds.flatMap(bond => ids?.[bond.id] ? [[ids[bond.id], cdxmlBondKey(bond)]] : []));
+  };
+  const hasRecord = host.compatibility?.unknown.cdxmlAbbreviationBonds !== undefined || stored?.cdxmlAbbreviationBonds !== undefined;
+  if (hasRecord) {
+    const absorbedKeys = new Map(absorbed.bonds.map(bond => [cdxmlBondKey(bond), cdxmlBondKey({ ...bond,
+      id: bondIdMap.get(bond.id) ?? bond.id, fromAtomId: member(bond.fromAtomId), toAtomId: member(bond.toAtomId) })]));
+    unknown.cdxmlAbbreviationBonds = { ...record(host), ...Object.fromEntries(Object.entries(record(absorbed))
+      .map(([id, key]) => [id, key === "" || key === "gone" ? key : absorbedKeys.get(key) ?? "gone"])) };
+  }
+  return { superatoms, compatibility: sources.length > 0 || attachments.length > 0 || hasRecord
     ? { warnings: [], ...compatibility, unknown } : compatibility };
 }
 
