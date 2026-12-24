@@ -13,7 +13,7 @@ const cross = (a: Point, b: Point) => ({
   x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x
 });
 
-// Relative to a sphere's centre, keep n · p >= h.
+// Relative to a sphere's center, keep n · p >= h.
 interface Plane {
   n: Point;
   h: number;
@@ -168,7 +168,7 @@ function surface(paint: Paint, sphere: Sphere, strength: number): Contact {
   return { depth, region, outline };
 }
 
-// The tangent cone cuts the page in an ellipse, offset from the projected centre.
+// The tangent cone cuts the page in an ellipse, offset from the projected center.
 function silhouette(paint: Paint, ball: Ball, radius: number) {
   const { point: p, page } = ball;
   const { strength: k, units, origin } = paint.camera;

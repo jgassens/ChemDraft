@@ -43,7 +43,7 @@ it("omits implausible symbols and their charges from XML", () => {
 });
 
 it("keeps arbitrary prefixes distinct and XML-safe", () => {
-  const prefixes = ["A B", "A_20_B", "7model", "", "-a", ".a", "_x", "_x20", " ", "a\0", "\ud800"];
+  const prefixes = ["A B", "A_20_B", "7model", "", "-a", ".a", "_x", "_x20", " ", "a\0", "\ud800", "😀", "😁", "_xd83d"];
   const ids = prefixes.map(idPrefix => {
     const { fragments } = layoutModel3D({ ...input, idPrefix });
     const gradient = fragments[0].children[0];
@@ -54,7 +54,7 @@ it("keeps arbitrary prefixes distinct and XML-safe", () => {
   expect(new Set(ids).size).toBe(prefixes.length);
 });
 
-it("accepts the same paper colours as the layout engine", () => {
+it("accepts the same paper colors as the layout engine", () => {
   const render = (paper: string) => layoutModel3D({ ...input, view: { ...input.view, paper } });
   for (const paper of [" #aBc\t", " #FE1213 ", "rgb(0, 64, 255)", "RGBA(999,2.3,6,.4)", "#abcd", "red"]) {
     const rgb = parseCssRgbColor(paper);

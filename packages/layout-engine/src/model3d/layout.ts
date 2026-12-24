@@ -13,12 +13,19 @@ import type { Model3DAtom, Model3DBond, Model3DInput, Model3DLayout } from "./ty
 
 function hydrogenParents(atoms: Map<string, Model3DAtom>, bonds: readonly Model3DBond[]) {
   const parents = new Map<string, Model3DAtom>();
+  const rank = new Map([...atoms.keys()].map((id, i) => [id, i]));
+  const choose = (h: Model3DAtom, candidate: Model3DAtom) => {
+    const old = parents.get(h.id);
+    const polar = (a: Model3DAtom) => ["N", "O", "S"].includes(a.element);
+    if (!old || Number(polar(candidate)) > Number(polar(old))
+      || (polar(candidate) === polar(old) && rank.get(candidate.id)! < rank.get(old.id)!)) parents.set(h.id, candidate);
+  };
   for (const bond of bonds) {
     if (bond.order !== "single") continue;
     const a = atoms.get(bond.a), b = atoms.get(bond.b);
     if (a && b) {
-      if (a.element === "H") parents.set(a.id, b);
-      if (b.element === "H") parents.set(b.id, a);
+      if (a.element === "H") choose(a, b);
+      if (b.element === "H") choose(b, a);
     }
   }
   return parents;

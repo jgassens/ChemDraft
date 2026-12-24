@@ -34,7 +34,7 @@ function cylinder(paint: Paint, key: string, a: Point, b: Point, radius: number,
   const { nx, ny, bias } = litNormal(dx, dy, distance);
   const r = radius * a.scale, s = radius * b.scale;
   const x1 = b.x + nx * s, y1 = b.y + ny * s, x2 = b.x - nx * s, y2 = b.y - ny * s;
-  // The open end at the colour seam gets no transverse stroke.
+  // The open end at the color seam gets no transverse stroke.
   const left = "M" + xy(x1, y1) + "L" + xy(a.x + nx * r, a.y + ny * r);
   const right = xy(a.x - nx * r, a.y - ny * r) + "L" + xy(x2, y2);
   let join = "L";
@@ -116,7 +116,7 @@ function half(paint: Paint, key: string, ball: Ball, rail: Rail, start: Model3DP
   if (from >= 0.5) return;
   const a = camera.projectView(offset(start, v, from));
   const b = camera.projectView(offset(start, v, 0.5));
-  // An offset rail can be nearer than the centre of its own ball but behind its surface.
+  // An offset rail can be nearer than the center of its own ball but behind its surface.
   const multiple = style === "stick" && rail.radius < stickRadius;
   const sortDepth = (z: number) => style === "ball-stick" && !front ? Math.min(z, ball.page.depth) : z;
   const depth = sortDepth((a.depth + b.depth) / 2);

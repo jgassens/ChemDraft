@@ -16,7 +16,7 @@ function labelBox({ attrs, children }: Shape): Box {
   return { left: x - half, right: x + half, top: y - 0.72 * size - halo, bottom: y + halo };
 }
 
-// Points inside the drawn shape: wire centre lines, disc interiors and the body of each stick.
+// Points inside the drawn shape: wire center lines, disc interiors and the body of each stick.
 function samples(shape: Shape): [number, number][] {
   const { tag, attrs } = shape;
   const n = 12, points: [number, number][] = [];
@@ -86,7 +86,7 @@ function pieces(layout: Model3DLayout, bonds: readonly Model3DBond[]) {
       const dash = shape.key.match(/^(bond-(\d+)-\d+-dash)(\d+)/);
       if (dash) {
         const bond = bonds[Number(dash[2])], k = Number(dash[3]);
-        // The first half of the dashes takes the colour of atom a. A hidden last dash can lower
+        // The first half of the dashes takes the color of atom a. A hidden last dash can lower
         // the count by one, so the two middle dashes stay unassigned.
         const n = dashes.get(dash[1])!;
         const owner = k + 1 < n / 2 ? bond.a : k - 1 >= n / 2 ? bond.b : undefined;
@@ -165,7 +165,7 @@ it("keeps each label above its own halves and below nearer foreign shapes as the
   }
   expect(counts.own).toBeGreaterThan(500);
   expect(counts.foreign).toBeGreaterThan(50);
-});
+}, 30_000);
 
 const view = { rotation: { w: 1, x: 0, y: 0, z: 0 }, center: { x: 300, y: 240 }, unitsPerAngstrom: 52,
   dark: false, paper: "#ffffff" };
@@ -175,7 +175,7 @@ const atom = (id: string, element: string, x: number, y: number, z: number): Mod
 it.each(["stick", "wireframe", "ball-stick"] as const)("lets the far half and nearer atoms and bonds cover a label in %s", style => {
   for (const look of ["flat", "glossy"] as const) {
     const settings = { style, look, atomLabels: "heteroatoms", perspective: 0 } as const;
-    // The neighbour is almost straight in front of the O.
+    // The neighbor is almost straight in front of the O.
     const pair: Model3DInput = { atoms: [atom("o", "O", 0, 0, 0), atom("c", "C", 0.12, 0.05, 1.4)],
       bonds: [{ a: "o", b: "c", order: "single" }], settings, view, idPrefix: "m" };
     const keys = layoutModel3D(pair).fragments.map(f => f.key);

@@ -80,7 +80,7 @@ it("matches hits to the tangent outline at full perspective, including off-axis 
   }
 });
 
-it("clips a neighbour only once for coincident atoms and drops the hidden hits", () => {
+it("clips a neighbor only once for coincident atoms and drops the hidden hits", () => {
   const c = atom("c", "C", 0, 0, 0), o = atom("o", "O", 1.4, 0, 0);
   const settings = { style: "space-filling", perspective: 0 } as const;
   const single = layoutModel3D({ ...input, settings, atoms: [c, o] });

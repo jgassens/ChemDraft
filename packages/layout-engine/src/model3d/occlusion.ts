@@ -2,7 +2,7 @@ import type { Ball } from "./balls";
 import type { Model3DProjection } from "./projection";
 import type { ProjectedModel3DPoint as Point } from "./types";
 
-// Buckets contain centres in increasing depth order.
+// Buckets contain centers in increasing depth order.
 export function occluders(sorted: Ball[], camera: Model3DProjection) {
   return spatialSearch(sorted, camera.units, camera.origin);
 }

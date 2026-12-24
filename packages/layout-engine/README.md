@@ -502,22 +502,22 @@ Aromatic bonds have a dashed inner rail. Dash count follows the 3D length at ful
 and ionic connections use one dashed line each, without implying a covalent order or direction.
 Space-filling draws the exposed surfaces of van der Waals spheres. Flat outlines trace their
 visible rims and intersection seams. Enclosed spheres and empty surface patches have no hit.
-Space-filling hit centres are the centres of the projected ellipses. The semiaxes are
+Space-filling hit centers are the centers of the projected ellipses. The semiaxes are
 `radius` and `minorRadius`, with `angle` measured clockwise from page x in radians.
-Use `projection.project(position)` for the underlying atom centre, which can differ in perspective.
+Use `projection.project(position)` for the underlying atom center, which can differ in perspective.
 
 By default the view rotates around the centroid of all valid input positions, including hidden hydrogens.
 The quaternion is `{ w, x, y, z }`, with identity `{ w: 1, x: 0, y: 0, z: 0 }`. The centroid stays
 at `view.center` and the scale there stays at `view.unitsPerAngstrom`. Positive depth points
 toward the viewer. Model y points up and page y points down. Perspective scales lengths by
-`1 / (1 - 0.45 × perspective × depth / reach)`. Reach is the largest centre distance plus
+`1 / (1 - 0.45 × perspective × depth / reach)`. Reach is the largest center distance plus
 that atom's van der Waals radius, with a minimum of 1 Å. All styles use the same envelope,
 so switching styles leaves the camera fixed. Near-side magnification stays below 1.82
 even at maximum perspective. The bounds follow the ink as the model turns.
 
 For dragging or optimization, store `model3DFrame(atoms)` once and spread its result into
 `view`. The optional `view.pivot` (model coordinates) and `view.reach` (Å) fix the rotation
-centre and perspective scale across frames. A fixed reach allows lateral movement and
+center and perspective scale across frames. A fixed reach allows lateral movement and
 expands only if a surface comes closer than the frame permits, using its view depth plus
 its van der Waals radius. If only the pivot is set, reach is measured from that point.
 Use `projection.unproject(pagePoint, atom.depth)` to invert `projection.project(position)` at the same depth.
@@ -530,8 +530,8 @@ the hydrogen filter and occlusion. A growing H fully enclosed by its parent is a
 and hit data. Added hydrogens grow with cubic easing through `morph = 0.9`. Space-filling spheres
 stay opaque while their labels fade in. In the other styles added hydrogens also fade in.
 Flat outlines appear in the last quarter of the morph. Without `morph` the model is fully drawn.
-The polar filter keeps H on N, O or S, using the parent ID or a single bond.
+The polar filter uses a valid parent ID when present; otherwise it keeps H single-bonded to any N, O or S.
 Labels include supplied formal charges. Label ink and halo depend on the unfaded element
-colour and the backdrop, so they stay constant as the model turns. A label sorts at its atom's depth,
+color and the backdrop, so they stay constant as the model turns. A label sorts at its atom's depth,
 raised only above the pieces of that atom's own bond halves that touch its box, so nearer atoms and
 bonds, including the far half of its own bond, still cover it.

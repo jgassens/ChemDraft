@@ -24,7 +24,7 @@ it("limits a rail search to nearby cells and the relevant depth interval", () =>
   expect(dash.at(-1)).toBe(balls[996]);
 });
 
-it("limits a sphere search to neighbours in all three dimensions", () => {
+it("limits a sphere search to neighbors in all three dimensions", () => {
   let reads = 0;
   const spheres = Array.from({ length: 1000 }, (_, i) => {
     const page = { x: i % 2 ? 0 : 50, y: 0, depth: i - 501, radius: 1.7, scale: 1 };

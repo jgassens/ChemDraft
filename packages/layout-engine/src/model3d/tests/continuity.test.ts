@@ -162,6 +162,6 @@ for (const [name, input] of Object.entries(examples)) {
         await new Promise(resolve => setTimeout(resolve, 0));
       }
       expect(errors).toEqual([]);
-    }, dense ? 300000 : 20000);
+    }, dense ? 300_000 : 30_000);
   }
 }

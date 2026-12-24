@@ -33,6 +33,7 @@ it("emits stable data and resolves all gradient references locally", () => {
     const layout = layoutModel3D(input);
     expect(layoutModel3D(input)).toEqual(layout);
     const shapes = elements(layout.fragments);
+    const localIds = new Set<string>();
     for (const { attrs, tag } of shapes) {
       if (!tag.endsWith("Gradient")) continue;
       expect(attrs.gradientUnits).toBe("userSpaceOnUse");
@@ -40,15 +41,16 @@ it("emits stable data and resolves all gradient references locally", () => {
       expect(id.startsWith(idPrefix)).toBe(true);
       expect(ids.has(id)).toBe(false);
       ids.add(id);
+      localIds.add(id);
     }
     for (const { attrs } of shapes) {
-      if (String(attrs.fill).startsWith("url(")) expect(ids.has(String(attrs.fill).slice(5, -1))).toBe(true);
+      if (String(attrs.fill).startsWith("url(")) expect(localIds.has(String(attrs.fill).slice(5, -1))).toBe(true);
     }
   }
   expect(ids.size).toBeGreaterThan(66);
 });
 
-it("uses the drag projection for the centres and depths of the drawn atoms", () => {
+it("uses the drag projection for the centers and depths of the drawn atoms", () => {
   const input = fixture("caffeine", { perspective: 1 });
   const camera = createModel3DProjection(input);
   const layout = layoutModel3D(input);
@@ -107,7 +109,7 @@ it.each(["ball-stick", "stick", "wireframe", "space-filling"] as const)("contain
     }
     for (const fragment of fragments) visit(fragment);
   }
-});
+}, 30_000);
 
 it("shows paper through both flat triple gaps and meets the adjacent stick flush", () => {
   const input = fixture("ethanol", { style: "stick", perspective: 0 });

@@ -13,6 +13,23 @@ const input: Model3DInput = {
     rotation: { w: 1, x: 0, y: 0, z: 0 } }
 };
 
+it("keeps polar bridge hydrogen regardless of bond order", () => {
+  const base = [atom("n", -1, 0, 0, "N"), atom("b", 1, 0, 0, "B"), atom("h", 0, 1, 0, "H")];
+  const bonds: Model3DBond[] = [{ a: "n", b: "h", order: "single" }, { a: "b", b: "h", order: "single" }];
+  for (const style of ["space-filling", "ball-stick"] as const) {
+    for (const parentAtomId of [undefined, "b"]) {
+      const atoms = [base[0], base[1], { ...base[2], parentAtomId }];
+      const render = (bonds: Model3DBond[]) => layoutModel3D({ ...input, atoms, bonds, settings: { style, hydrogens: "polar", atomLabels: "all" } });
+      const forward = render(bonds), reverse = render(bonds.slice().reverse());
+      expect(forward.atoms.map(a => a.id).includes("h")).toBe(!parentAtomId);
+      expect(forward.atoms).toEqual(reverse.atoms);
+      expect(forward.fragments.some(f => f.key === "atom-2-label")).toBe(!parentAtomId);
+      expect(reverse.fragments.some(f => f.key === "atom-2-label")).toBe(!parentAtomId);
+      if (style === "space-filling") expect(forward).toEqual(reverse);
+    }
+  }
+});
+
 it("orders balls and crossing bonds from back to front", () => {
   const { fragments, atoms } = layoutModel3D({ ...input,
     atoms: [...input.atoms, atom("front", 0, 0, 1), atom("back", 0, 0, -1)] });
@@ -110,7 +127,7 @@ it("splits an inclined bond that passes behind a ball near its far end", () => {
   expect(keys.indexOf("atom-2")).toBeLessThan(keys.indexOf("bond-0-0-a"));
 });
 
-it("centres contrasting labels on light and dark balls", () => {
+it("centers contrasting labels on light and dark balls", () => {
   const { fragments, atoms } = layoutModel3D({ ...input, settings: { atomLabels: "all", depthFade: 0 },
     atoms: [atom("a", -1, 0, 0, "H"), atom("b", 1, 0, 0, "N")] });
   const labels = fragments.filter(f => f.tag === "text");
@@ -165,7 +182,7 @@ it("fades far balls toward light or dark paper", () => {
         const stop = gradient.children[1];
         if (stop.kind === "element") return Number.parseInt(String(stop.attrs["stop-color"]).slice(1), 16);
       }
-      throw new Error("Missing colour stop");
+      throw new Error("Missing color stop");
     });
   }
   expect(colors("#fff", 0)).toEqual([0x8d949b, 0x8d949b]);
@@ -213,7 +230,7 @@ it.each(["aromatic", "hydrogen", "ionic", "dative"] as const)("fits shaded %s da
   }
 });
 
-it("keeps dashes off the face of an intervening ball even when its centre is farther away", () => {
+it("keeps dashes off the face of an intervening ball even when its center is farther away", () => {
   for (const z of [-0.2, 0.2]) {
     const { fragments } = layoutModel3D({ ...input, atoms: [...input.atoms, atom("c", 0, 0, z)],
       bonds: [bond("ionic")], settings: { perspective: 0 } });
