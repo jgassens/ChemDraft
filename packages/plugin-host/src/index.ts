@@ -759,6 +759,7 @@ import type {
   PluginOverlaysAPI,
   PluginOverlayTranscriptEntry,
   PluginOverlayContentSection,
+  PluginOverlayContentPrompt,
   PluginAnalysisQuery,
   PluginAnalysisRecord,
   PluginAnalyzerContribution,
@@ -836,6 +837,8 @@ import {
   PluginOverlayTranscriptRequestSchema,
   snapshotPanelReport,
   PluginOverlayContentRequestSchema,
+  PluginCanvasOverlayHeaderSectionId,
+  overlayContentControlIds,
   PluginOverlayOpenRequestSchema,
   PluginCommandInputSchema,
   PluginPromptTextRequestSchema,
@@ -1234,7 +1237,7 @@ export interface PluginHostOptions {
   overlays?: {
     setStatus(pluginId: string, overlayId: string, text: string): void | Promise<void>;
     setTranscript?(pluginId: string, overlayId: string, entries: PluginOverlayTranscriptEntry[]): void | Promise<void>;
-    setContent?(pluginId: string, overlayId: string, sections: PluginOverlayContentSection[], prompt?: { disabled?: boolean; restoreDraft?: string }): void | Promise<void>;
+    setContent?(pluginId: string, overlayId: string, sections: PluginOverlayContentSection[], prompt?: PluginOverlayContentPrompt): void | Promise<void>;
     open?(pluginId: string, overlayId: string, focus: boolean): void | Promise<void>;
   };
   assistant?: PluginHostAssistant;
@@ -2412,14 +2415,14 @@ export class PluginHost {
       if (!overlay) throw new PluginHostError(`Plugin "${pluginId}" does not own overlay "${overlayId}".`);
       return overlay;
     };
-    const requireOwnReportCommands = (report: PluginPanelReport) => {
+    const requireOwnCommand = (commandId: string) => {
       const current = this.requireRegisteredPlugin(pluginId);
-      const requireOwnCommand = (commandId: string) => {
-        if (!current.manifest.contributes.commands.some(command => command.id === commandId)
-            || this.commands.get(commandId)?.pluginId !== pluginId) {
-          throw new PluginHostError(`Panel controls must use this plugin's own commands: "${commandId}" is not owned by "${pluginId}".`);
-        }
-      };
+      if (!current.manifest.contributes.commands.some(command => command.id === commandId)
+          || this.commands.get(commandId)?.pluginId !== pluginId) {
+        throw new PluginHostError(`Panel controls must use this plugin's own commands: "${commandId}" is not owned by "${pluginId}".`);
+      }
+    };
+    const requireOwnReportCommands = (report: PluginPanelReport) => {
       for (const section of report.sections) {
         if (section.kind === "prompt") {
           requireOwnCommand(section.commandId);
@@ -2461,12 +2464,32 @@ export class PluginHost {
             if (!snapshot.ok) throw new PluginHostError(snapshot.issue.message);
             const parsed = PluginOverlayContentRequestSchema.parse(snapshot.data);
             const overlay = requireOwnOverlay(parsed.overlayId);
-            // Content control ids must also be distinct from the permanent composer/select.
-            const report = PluginPanelReportSchema.parse({ title: overlay.title, sections: [overlay.prompt, ...parsed.sections] });
+            // Content control ids must also be distinct from the permanent composer, the live
+            // select and the header actions.
+            const select = parsed.prompt?.select === undefined ? overlay.prompt.select : parsed.prompt.select ?? undefined;
+            const ids = new Set<string>();
+            const addId = (id: string) => {
+              if (ids.has(id)) throw new PluginHostError(`Duplicate overlay control id "${id}".`);
+              ids.add(id);
+            };
+            addId(overlay.prompt.id);
+            if (select) addId(select.id);
+            if (overlay.headerActions?.length) {
+              addId(PluginCanvasOverlayHeaderSectionId);
+              overlay.headerActions.forEach(action => addId(action.id));
+            }
+            overlayContentControlIds(parsed.sections).forEach(({ id }) => addId(id));
             if (parsed.prompt?.restoreDraft !== undefined && parsed.prompt.restoreDraft.length > overlay.prompt.maxLength) {
               throw new PluginHostError(`Restored draft exceeds the overlay prompt's ${overlay.prompt.maxLength} character limit.`);
             }
-            requireOwnReportCommands(report);
+            requireOwnReportCommands({ title: overlay.title, sections: [{ ...overlay.prompt, select }, ...parsed.sections.flatMap(section =>
+              section.kind === "card"
+                ? [{ kind: "actions" as const, id: section.id, buttons: [
+                  ...(section.toggle ? [{ id: section.toggle.id, label: section.title, commandId: section.toggle.commandId,
+                    disabled: false, tone: "default" as const }] : []),
+                  ...(section.buttons ?? [])] }]
+                : [section])] });
+            for (const action of overlay.headerActions ?? []) requireOwnCommand(action.commandId);
             if (!this.overlays?.setContent) throw new PluginHostError("This host provides no canvas content.");
             await this.overlays.setContent(pluginId, parsed.overlayId, parsed.sections, parsed.prompt);
           },
@@ -3644,6 +3667,7 @@ export class PluginHost {
       check(overlay.commandId, `overlay "${overlay.id}"`);
       check(overlay.prompt.commandId, `overlay "${overlay.id}" prompt`);
       check(overlay.prompt.select?.commandId, `overlay "${overlay.id}" select`);
+      for (const action of overlay.headerActions ?? []) check(action.commandId, `overlay "${overlay.id}" header action "${action.id}"`);
     }
     for (const menu of manifest.contributes.menus) {
       check(menu.commandId, `menu "${menu.id}"`);

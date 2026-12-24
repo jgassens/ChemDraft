@@ -22,6 +22,8 @@ const overlay = PluginCanvasOverlayContributionSchema.parse({
 const storageKey = `chemdraft:canvas-overlay:main:${overlay.id}`;
 const collapsedKey = `${storageKey}:collapsed`;
 const expandedKey = `${storageKey}:expanded`;
+const sizeKey = `${storageKey}:size`;
+const savedSize = (width: number, height: number) => JSON.stringify({ version: 1, width, height });
 let container: HTMLDivElement;
 let root: Root;
 let viewport: HTMLDivElement;
@@ -41,6 +43,7 @@ let maxLength: number;
 let requestPending: boolean;
 let documentState: object;
 let contentSource: ComponentProps<typeof PluginCanvasOverlay>["contentSource"];
+let overlayExtra: Partial<typeof overlay>;
 class CanvasOverlayStatusSource {
   private readonly statuses = new Map<string, string>();
   private readonly listeners = new Set<() => void>();
@@ -96,7 +99,7 @@ function enterText(value: string, isComposing = false): void {
   textarea.dispatchEvent(new InputEvent("input", { bubbles: true, isComposing }));
 }
 async function render(windowId = "main"): Promise<void> {
-  await act(async () => root.render(<PluginCanvasOverlay overlay={{ ...overlay, showPanelLink, prompt: { ...overlay.prompt, maxLength } }} viewportRef={viewportRef}
+  await act(async () => root.render(<PluginCanvasOverlay overlay={{ ...overlay, ...overlayExtra, showPanelLink, prompt: { ...overlay.prompt, maxLength } }} viewportRef={viewportRef}
     overlayLayerRef={overlayLayerRef} statusRowRef={statusRowRef}
     gestureActive={gestureActive} status={status} onAction={action} windowId={windowId} shortcutPlatform={platform}
     documentState={documentState}
@@ -113,7 +116,7 @@ function widget(): HTMLDivElement { return container.querySelector(".plugin-canv
 
 describe("PluginCanvasOverlay", () => {
   beforeEach(async () => {
-    maxLength = 20; contentSource = undefined; requestPending = false; documentState = {};
+    maxLength = 20; contentSource = undefined; requestPending = false; documentState = {}; overlayExtra = {};
     showPanelLink = undefined;
     contentRuntime = createPluginRuntime({ getActiveDocument: () => undefined });
     contentRuntime.registerPlugin({ id: "widget", name: "Widget", version: "0", apiVersion: "^0.1.12", entry: "test.js",
@@ -145,8 +148,8 @@ describe("PluginCanvasOverlay", () => {
         width: 32, height: viewportHeight, toJSON() {} };
       if (this === rulerTop) return { x: 0, y: 0, left: 0, top: 0, right: viewportWidth - 16, bottom: 32,
         width: viewportWidth - 16, height: 32, toJSON() {} };
-      const width = this.dataset.expanded === "true" ? 300 : 36;
-      const height = this.dataset.expanded === "true" ? Math.min(Number.parseFloat(this.style.height) || 220,
+      const width = this.dataset.expanded === "true" ? Number.parseFloat(this.style.width) || 390 : 36;
+      const height = this.dataset.expanded === "true" ? Math.min(Number.parseFloat(this.style.height) || 540,
         Number.parseFloat(this.style.maxHeight) || Infinity) : 36;
       return { x: 0, y: 0, left: 0, top: 0, right: width, bottom: height, width, height, toJSON() {} };
     });
@@ -189,31 +192,28 @@ describe("PluginCanvasOverlay", () => {
     expect(action).toHaveBeenCalledTimes(1); // Only the user's original Send.
   });
 
-  it.each(["macos", "windows"] as const)("keeps the resize header below palettes and resets it on double click on %s", async targetPlatform => {
+  it.each(["macos", "windows"] as const)("keeps the window below palettes, moves it by the header and restores the default size on double click on %s", async targetPlatform => {
     platform = targetPlatform;
     await act(async () => root.unmount());
-    window.localStorage.setItem(`${storageKey}:height`, "2000");
+    window.localStorage.setItem(sizeKey, savedSize(600, 2000));
     window.localStorage.setItem(expandedKey, JSON.stringify({ version: 1, userPlaced: true, x: 150, y: 32, bottom: 0 }));
     root = createRoot(container); await render(); await expand();
-    expect(widget().style.height).toBe("272px");
-    expect(widget().style.top).toBe("104px");
-    expect(window.localStorage.getItem(`${storageKey}:height`)).toBe("2000");
+    // 552 px of drawing area wide; 272 px tall below the palette clearance.
+    expect([widget().style.width, widget().style.height]).toEqual(["552px", "272px"]);
+    expect([widget().style.left, widget().style.top]).toEqual(["32px", "104px"]);
+    expect(window.localStorage.getItem(sizeKey)).toBe(savedSize(600, 2000));
     const header = container.querySelector(".plugin-canvas-overlay-header")!;
-    await act(async () => { pointer(header, "pointerdown", 180, 104); pointer(header, "pointermove", 180, 150); pointer(header, "pointerup", 180, 150); });
-    expect(widget().style.height).toBe("226px");
-    expect(widget().style.top).toBe("150px");
-    await act(async () => { pointer(header, "pointerdown", 180, 150); pointer(header, "pointermove", 180, -2000); pointer(header, "pointerup", 180, -2000); });
-    expect(widget().style.height).toBe("272px");
-    expect(widget().style.top).toBe("104px");
+    await act(async () => { pointer(header, "pointerdown", 180, 120); pointer(header, "pointermove", 180, -2000); pointer(header, "pointerup", 180, -2000); });
+    expect([widget().style.left, widget().style.top, widget().style.height]).toEqual(["32px", "104px", "272px"]);
     await act(async () => header.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
-    expect(widget().style.height).toBe("272px");
-    expect(widget().style.top).toBe("104px");
-    expect(window.localStorage.getItem(`${storageKey}:height`)).toBe("280");
+    expect(window.localStorage.getItem(sizeKey)).toBe(savedSize(390, 540));
+    expect([widget().style.width, widget().style.height]).toEqual(["390px", "272px"]);
+    expect([widget().style.left, widget().style.top]).toEqual(["32px", "104px"]);
     viewportHeight = 300;
     await act(async () => window.dispatchEvent(new Event("resize")));
     expect(widget().style.height).toBe("172px");
     expect(widget().style.top).toBe("104px");
-    expect(window.localStorage.getItem(`${storageKey}:height`)).toBe("280");
+    expect(window.localStorage.getItem(sizeKey)).toBe(savedSize(390, 540));
     viewportHeight = 400;
     await act(async () => window.dispatchEvent(new Event("resize")));
     expect(widget().style.height).toBe("272px");
@@ -235,19 +235,22 @@ describe("PluginCanvasOverlay", () => {
       .toBe("Your request is 4,256 characters; the limit is 4,000. Shorten it to send.");
   });
 
-  it("allows shrinking and resetting a chat even when long plugin content wants to grow", async () => {
+  it("keeps its size when long plugin content arrives, scrolling the conversation and keeping the composer", async () => {
     viewportHeight = 800; await render(); await expand();
+    expect(widget().style.height).toBe("540px");
     await act(async () => { await contentRuntime.host.createCommandContext("widget").overlays!.setContent({ overlayId: overlay.id,
       sections: [{ kind: "text", body: "Long setup explanation. ".repeat(150) }] }); });
-    Object.defineProperty(container.querySelector(".plugin-canvas-overlay-content")!.firstElementChild!, "scrollHeight", { value: 1000 });
     await act(async () => window.dispatchEvent(new Event("resize")));
-    expect(widget().style.height).toBe("520px");
-    const header = container.querySelector(".plugin-canvas-overlay-header")!;
-    await act(async () => { pointer(header, "pointerdown", 300, 256); pointer(header, "pointermove", 300, 356); pointer(header, "pointerup", 300, 356); });
-    expect(widget().style.height).toBe("420px");
-    await act(async () => header.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
-    expect(widget().style.height).toBe("280px");
-    expect(window.localStorage.getItem(`${storageKey}:height`)).toBe("280");
+    expect(widget().style.height).toBe("540px");
+    const conversation = container.querySelector(".plugin-canvas-overlay-conversation")!;
+    expect(conversation.contains(container.querySelector(".plugin-canvas-overlay-content"))).toBe(true);
+    expect(conversation.contains(container.querySelector("textarea"))).toBe(false);
+    const grip = container.querySelector('.plugin-canvas-overlay-resize[data-edge="top"]')!;
+    await act(async () => { pointer(grip, "pointerdown", 300, 236); pointer(grip, "pointermove", 300, 336); pointer(grip, "pointerup", 300, 336); });
+    expect(widget().style.height).toBe("440px");
+    await act(async () => container.querySelector(".plugin-canvas-overlay-header")!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
+    expect(widget().style.height).toBe("540px");
+    expect(window.localStorage.getItem(sizeKey)).toBe(savedSize(390, 540));
   });
 
   it.each(["macos", "windows"] as const)("refuses concurrent or plugin-disabled sends inline without losing focus or drafts on %s", async targetPlatform => {
@@ -302,8 +305,11 @@ describe("PluginCanvasOverlay", () => {
       await act(async () => api.setContent({ overlayId: overlay.id, sections: [], prompt: { disabled: true } }));
       await act(async () => textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
       expect(container.querySelector("[role=alert]")?.textContent).toBe("Wait for the current request to finish, or press Stop.");
-      const stop = container.querySelector<HTMLButtonElement>(".plugin-canvas-overlay-header .plugin-report-action")!;
+      const stop = container.querySelector<HTMLButtonElement>(".plugin-canvas-overlay-composer .plugin-report-action")!;
       expect(stop.textContent).toBe("Stop");
+      // Stop takes Send's place; the header carries no request controls.
+      expect(container.querySelector(".plugin-canvas-overlay-send")).toBeNull();
+      expect(container.querySelector(".plugin-canvas-overlay-header .plugin-report-action")).toBeNull();
       if (reason === "Stop") {
         await act(async () => stop.click());
         await render();
@@ -459,28 +465,29 @@ describe("PluginCanvasOverlay", () => {
     }
   });
 
-  it.each(["macos", "windows"] as const)("defaults to room for three transcript lines and resets within the viewport cap on %s", async targetPlatform => {
+  it.each(["macos", "windows"] as const)("defaults to 390 × 540 and resets within the viewport cap on %s", async targetPlatform => {
     platform = targetPlatform;
     await act(async () => root.unmount());
-    window.localStorage.removeItem(`${storageKey}:height`);
+    window.localStorage.removeItem(sizeKey);
     viewportHeight = 800; root = createRoot(container); await render(); await expand();
-    expect(widget().style.height).toBe("280px");
+    expect([widget().style.width, widget().style.height]).toEqual(["390px", "540px"]);
     expect(widget().style.maxHeight).toBe("672px");
     expect(container.querySelector(".plugin-canvas-overlay-transcript")).toBeNull();
     await act(async () => transcriptSource.set([{ role: "assistant", text: "Reply" }]));
     expect(container.querySelector('[role="log"]')!.compareDocumentPosition(container.querySelector("textarea")!)
       & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    const header = container.querySelector(".plugin-canvas-overlay-header")!;
-    await act(async () => { pointer(header, "pointerdown", 300, 416); pointer(header, "pointermove", 300, 516); pointer(header, "pointerup", 300, 516); });
-    expect(widget().style.height).toBe("220px");
-    await act(async () => header.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
-    expect(widget().style.height).toBe("280px");
+    const grip = container.querySelector('.plugin-canvas-overlay-resize[data-edge="top"]')!;
+    await act(async () => { pointer(grip, "pointerdown", 300, 236); pointer(grip, "pointermove", 300, 2000); pointer(grip, "pointerup", 300, 2000); });
+    expect(widget().style.height).toBe("320px");
+    await act(async () => container.querySelector(".plugin-canvas-overlay-header")!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
+    expect(widget().style.height).toBe("540px");
   });
 
   it("resumes following replies after the reader submits their own prompt", async () => {
     await expand();
     await act(async () => transcriptSource.set([{ role: "assistant", text: "Previous" }]));
-    const log = container.querySelector<HTMLElement>('[role="log"]')!;
+    const log = container.querySelector<HTMLElement>(".plugin-canvas-overlay-conversation")!;
+    expect(log.contains(container.querySelector('[role="log"]'))).toBe(true);
     let scrollHeight = 200;
     Object.defineProperties(log, { scrollHeight: { get: () => scrollHeight }, clientHeight: { value: 48 } });
     await act(async () => { log.scrollTop = 20; log.dispatchEvent(new Event("scroll")); });
@@ -577,15 +584,14 @@ describe("PluginCanvasOverlay", () => {
     expect(document.activeElement).toBe(container.querySelector("textarea"));
   });
 
-  it("renders report content above the transcript, grows within the drawing area, then restores remembered height", async () => {
+  it("renders report content after the transcript in the conversation, without resizing, and keeps the draft", async () => {
     viewportHeight = 800;
     await act(async () => root.unmount());
-    window.localStorage.setItem(`${storageKey}:height`, "300");
+    window.localStorage.setItem(sizeKey, savedSize(400, 500));
     root = createRoot(container); await render();
     await expand();
     await act(async () => enterText("Draft"));
     const api = contentRuntime.host.createCommandContext("widget").overlays!;
-    const remembered = window.localStorage.getItem(`${storageKey}:height`);
     await act(async () => { await api.setContent({ overlayId: overlay.id, sections: [
       { kind: "text", body: "Choose an AI" }, { kind: "keyValue", rows: [{ label: "Status", value: "Ready" }] },
       { kind: "actions", id: "setup", buttons: [{ id: "install", label: "Install", commandId: overlay.commandId }] },
@@ -594,55 +600,50 @@ describe("PluginCanvasOverlay", () => {
     const content = container.querySelector<HTMLElement>(".plugin-canvas-overlay-content")!;
     expect(content.querySelector(".plugin-report")?.textContent).toContain("Choose an AI");
     expect(content.querySelector("img")?.alt).toBe("Preview");
-    expect(content.nextElementSibling?.getAttribute("role")).toBeNull();
     await act(async () => transcriptSource.set([{ role: "assistant", text: "Reply" }]));
-    expect(content.nextElementSibling?.getAttribute("role")).toBe("log");
-    Object.defineProperty(content.firstElementChild!, "scrollHeight", { value: 1000 });
+    expect(content.previousElementSibling?.getAttribute("role")).toBe("log");
     await act(async () => window.dispatchEvent(new Event("resize")));
-    expect(widget().style.height).toBe(`${Math.floor((800 - 32 - 24) * 0.7)}px`);
-    expect(Number.parseFloat(widget().style.top)).toBeGreaterThanOrEqual(32);
-    expect(Number.parseFloat(widget().style.top) + Number.parseFloat(widget().style.height)).toBeLessThanOrEqual(776);
-    expect(window.localStorage.getItem(`${storageKey}:height`)).toBe(remembered);
+    expect(widget().style.height).toBe("500px");
+    expect(window.localStorage.getItem(sizeKey)).toBe(savedSize(400, 500));
     expect(document.activeElement).toBe(container.querySelector("textarea"));
     await act(async () => container.querySelector<HTMLButtonElement>(".plugin-canvas-overlay-primary-actions button")!.click());
     expect(action).toHaveBeenCalledWith({ sectionId: "setup", control: "button", controlId: "install" });
     await act(async () => { await api.setContent({ overlayId: overlay.id, sections: [] }); });
-    expect(widget().style.height).toBe("300px");
+    expect(widget().style.height).toBe("500px");
     expect(container.querySelector(".plugin-canvas-overlay-content")).toBeNull();
     expect(container.querySelector("textarea")!.value).toBe("Draft");
   });
 
-  it.each(["macos", "windows"] as const)("shrinks below the default, grows upward, clamps and remembers height on %s", async targetPlatform => {
-    platform = targetPlatform; await render(); await expand();
-    expect(widget().style.height).toBe("272px");
-    expect(container.querySelector("textarea")!.rows).toBe(1);
-    const handle = container.querySelector(".plugin-canvas-overlay-resize")!;
-    const bottom = Number.parseFloat(widget().style.top) + 272;
-    await act(async () => { pointer(handle, "pointerdown", 300, 104); pointer(handle, "pointermove", 300, 116); });
-    expect(widget().style.height).toBe("260px");
-    expect(Number.parseFloat(widget().style.top) + 260).toBe(bottom);
+  it.each(["macos", "windows"] as const)("shrinks to 320, grows upward, clamps and remembers height on %s", async targetPlatform => {
+    platform = targetPlatform; viewportHeight = 900; await render(); await expand();
+    expect(widget().style.height).toBe("540px");
+    expect(container.querySelector("textarea")!.rows).toBe(2);
+    const handle = container.querySelector('.plugin-canvas-overlay-resize[data-edge="top"]')!;
+    const bottom = Number.parseFloat(widget().style.top) + 540;
+    await act(async () => { pointer(handle, "pointerdown", 300, 336); pointer(handle, "pointermove", 300, 436); });
+    expect(widget().style.height).toBe("440px");
+    expect(Number.parseFloat(widget().style.top) + 440).toBe(bottom);
+    await act(async () => pointer(handle, "pointermove", 300, 2000));
+    expect(widget().style.height).toBe("320px");
     await act(async () => pointer(handle, "pointermove", 300, -1000));
-    expect(widget().style.top).toBe("104px"); expect(widget().style.height).toBe("272px");
+    expect(widget().style.top).toBe("104px"); expect(widget().style.height).toBe("772px");
     await act(async () => pointer(handle, "pointerup", 300, -1000));
-    expect(window.localStorage.getItem(`${storageKey}:height`)).toBe("272");
+    expect(window.localStorage.getItem(sizeKey)).toBe(savedSize(390, 772));
     await act(async () => container.querySelector("textarea")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
-    await expand(); expect(widget().style.height).toBe("272px");
+    await expand(); expect(widget().style.height).toBe("772px");
     await act(async () => root.unmount()); root = createRoot(container); await render(); await expand();
-    expect(widget().style.height).toBe("272px");
+    expect(widget().style.height).toBe("772px");
     await act(async () => root.unmount()); root = createRoot(container); await render("second-window"); await expand();
-    expect(widget().style.height).toBe("272px");
-    expect(window.localStorage.getItem(`${storageKey}:height`)).toBe("272");
+    expect(widget().style.height).toBe("540px");
+    expect(window.localStorage.getItem(sizeKey)).toBe(savedSize(390, 772));
     await act(async () => root.unmount()); root = createRoot(container); await render(); await expand();
     viewportHeight = 300;
     await act(async () => window.dispatchEvent(new Event("resize")));
     expect(widget().style.maxHeight).toBe("172px"); expect(widget().style.top).toBe("104px");
     expect(widget().getBoundingClientRect().height).toBe(172);
-    viewportHeight = 400;
+    viewportHeight = 900;
     await act(async () => window.dispatchEvent(new Event("resize")));
-    expect(widget().getBoundingClientRect().height).toBe(272);
-    const restoredHandle = container.querySelector(".plugin-canvas-overlay-resize")!;
-    await act(async () => { pointer(restoredHandle, "pointerdown", 300, 32); pointer(restoredHandle, "pointermove", 300, 1000); pointer(restoredHandle, "pointerup", 300, 1000); });
-    expect(widget().style.height).toBe("220px"); expect(widget().style.top).toBe("156px");
+    expect(widget().getBoundingClientRect().height).toBe(772);
   });
 
   it("renders roles and errors, follows only a reader at the bottom, and keeps focus and drafts", async () => {
@@ -650,7 +651,7 @@ describe("PluginCanvasOverlay", () => {
     expect(container.querySelector(".plugin-canvas-overlay-transcript")).toBeNull();
     await act(async () => transcriptSource.set([{ role: "user", text: "Question" }]));
     const textarea = container.querySelector("textarea")!;
-    const log = container.querySelector<HTMLElement>('[role="log"]')!;
+    const log = container.querySelector<HTMLElement>(".plugin-canvas-overlay-conversation")!;
     let scrollHeight = 200;
     Object.defineProperties(log, { scrollHeight: { get: () => scrollHeight }, clientHeight: { value: 48 } });
     await act(async () => transcriptSource.set([
@@ -659,7 +660,11 @@ describe("PluginCanvasOverlay", () => {
     ]));
     expect(log.scrollTop).toBe(200);
     expect(log.textContent).toContain("Latest reply");
-    expect(log.querySelector('[data-role="error"]')?.classList.contains("plugin-report-composer-error")).toBe(true);
+    expect(log.querySelector('[data-role="error"]')?.classList.contains("plugin-canvas-overlay-entry")).toBe(true);
+    expect([...log.querySelectorAll("[data-role] > strong")].map(label => label.textContent))
+      .toEqual(["You: ", "Step: ", "Note: ", "Assistant: ", "Problem: "]);
+    expect(log.querySelectorAll('[data-role="tool"] svg')).toHaveLength(1);
+    expect(log.querySelector('[data-role="user"] strong')?.classList.contains("visually-hidden")).toBe(true);
     expect(document.activeElement).toBe(textarea); expect(textarea.value).toBe("Reply");
     await act(async () => { log.scrollTop = 20; log.dispatchEvent(new Event("scroll")); });
     scrollHeight = 300;
@@ -947,18 +952,22 @@ describe("PluginCanvasOverlay", () => {
     });
   });
 
-  it("resizes vertically from the header without saving position and restores height on remount", async () => {
+  it("moves from the header without resizing, remembers the position, and restores it on remount", async () => {
     await expand(); const header = container.querySelector(".plugin-canvas-overlay-header")!;
-    await act(async () => { pointer(header, "pointerdown", 310, 180); pointer(header, "pointermove", -1000, -1000); });
-    expect(widget().style.left).toBe("284px"); expect(widget().style.top).toBe("104px");
-    await act(async () => pointer(header, "pointermove", 2000, 2000));
-    expect(widget().style.left).toBe("284px"); expect(widget().style.top).toBe("156px");
-    await act(async () => pointer(header, "pointerup", 2000, 2000));
-    expect(window.localStorage.getItem(expandedKey)).toBeNull();
+    expect([widget().style.left, widget().style.top]).toEqual(["194px", "104px"]);
+    await act(async () => { pointer(header, "pointerdown", 310, 120); pointer(header, "pointermove", 312, 121); });
+    expect(window.localStorage.getItem(expandedKey)).toBeNull(); // Below the drag threshold.
+    await act(async () => pointer(header, "pointermove", -1000, -1000));
+    expect([widget().style.left, widget().style.top]).toEqual(["32px", "104px"]);
+    await act(async () => pointer(header, "pointermove", 210, 120));
+    expect([widget().style.left, widget().style.top, widget().style.height]).toEqual(["94px", "104px", "272px"]);
+    await act(async () => pointer(header, "pointerup", 210, 120));
+    expect(JSON.parse(window.localStorage.getItem(expandedKey)!)).toEqual({ version: 1, userPlaced: true, x: 94, y: 104, bottom: 0, height: 272 });
+    expect(window.localStorage.getItem(sizeKey)).toBe(savedSize(390, 540));
     await act(async () => root.unmount()); root = createRoot(container); await render();
     expect(widget().style.left).toBe("536px"); expect(widget().style.top).toBe("328px");
     await expand();
-    expect(widget().style.left).toBe("284px"); expect(widget().style.top).toBe("156px");
+    expect(widget().style.left).toBe("94px"); expect(widget().style.top).toBe("104px");
   });
 
   it("re-clamps a remembered position on load and when the visible drawing area resizes", async () => {
@@ -980,7 +989,7 @@ describe("PluginCanvasOverlay", () => {
     platform = targetPlatform;
     await act(async () => root.unmount());
     viewportHeight = 900;
-    window.localStorage.setItem(`${storageKey}:height`, "600");
+    window.localStorage.setItem(sizeKey, savedSize(390, 600));
     root = createRoot(container); await render(); await expand();
     expect(widget().style.height).toBe("600px");
     await act(async () => enterText("Still reachable"));
@@ -988,7 +997,7 @@ describe("PluginCanvasOverlay", () => {
     await act(async () => { window.innerHeight = 405; window.dispatchEvent(new Event("resize")); });
     expect(widget().style.height).toBe("301px");
     expect(Number.parseFloat(widget().style.top) + Number.parseFloat(widget().style.height)).toBeLessThanOrEqual(405);
-    expect(window.localStorage.getItem(`${storageKey}:height`)).toBe("600");
+    expect(window.localStorage.getItem(sizeKey)).toBe(savedSize(390, 600));
     expect(document.activeElement).toBe(textarea);
     expect(textarea.value).toBe("Still reachable");
     await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Collapse Assistant"]')!.click());
@@ -1008,13 +1017,13 @@ describe("PluginCanvasOverlay", () => {
       disconnect() { observers.delete(this); }
     });
     viewportHeight = 900;
-    window.localStorage.setItem(`${storageKey}:height`, "600");
+    window.localStorage.setItem(sizeKey, savedSize(390, 600));
     root = createRoot(container); await render(); await expand();
     const notifyCanvas = () => { for (const observer of [...observers]) if (observer.targets.has(viewport)) observer.callback(); };
     await act(async () => { viewportHeight = 350; notifyCanvas(); });
     expect(widget().style.height).toBe("222px");
     expect(Number.parseFloat(widget().style.top) + 222).toBeLessThanOrEqual(326);
-    expect(window.localStorage.getItem(`${storageKey}:height`)).toBe("600");
+    expect(window.localStorage.getItem(sizeKey)).toBe(savedSize(390, 600));
     await act(async () => { viewportHeight = 900; notifyCanvas(); });
     expect(widget().style.height).toBe("600px");
   });
@@ -1043,11 +1052,11 @@ describe("PluginCanvasOverlay", () => {
     expect(callbacks).toHaveLength(count);
     expect(matchMedia).toHaveBeenCalledTimes(queries);
     expect(disconnect).toHaveBeenCalledTimes(disconnections);
-    expect(widget().style.height).toBe("430px");
+    expect(widget().style.height).toBe("690px");
     await act(async () => { viewportHeight = 350; callbacks.forEach(callback => callback()); });
     expect(widget().style.height).toBe("222px");
     await act(async () => { viewportHeight = 900; callbacks.forEach(callback => callback()); });
-    expect(widget().style.height).toBe("430px");
+    expect(widget().style.height).toBe("690px");
   });
 
   it("fits on DPR changes, re-arms the resolution query, and removes its listener on teardown", async () => {
@@ -1060,7 +1069,7 @@ describe("PluginCanvasOverlay", () => {
         removeEventListener: (_: string, listener: () => void) => listeners.delete(listener) };
     });
     viewportHeight = 900;
-    window.localStorage.setItem(`${storageKey}:height`, "600");
+    window.localStorage.setItem(sizeKey, savedSize(390, 600));
     root = createRoot(container); await render(); await expand();
     const previous = queries.at(-1)!;
     expect(previous.query).toBe("(resolution: 1dppx)");
@@ -1125,7 +1134,7 @@ describe("PluginCanvasOverlay", () => {
     expect(window.localStorage.getItem(expandedKey)).toBeNull();
   });
 
-  it("remembers a drag made while small, follows its nearest edges on grow, and re-docks both modes on header reset", async () => {
+  it("remembers a drag made while small, follows its nearest edges on grow, and keeps them through a size reset", async () => {
     viewportWidth = 1000; viewportHeight = 900;
     await act(async () => window.dispatchEvent(new Event("resize")));
     viewportWidth = 500; viewportHeight = 350;
@@ -1138,6 +1147,7 @@ describe("PluginCanvasOverlay", () => {
     const savedIcon = window.localStorage.getItem(collapsedKey);
     const savedBox = window.localStorage.getItem(expandedKey);
     expect(JSON.parse(savedIcon!)).toEqual({ version: 1, userPlaced: true, x: 396, y: 258, right: 52, bottom: 32 });
+    expect(JSON.parse(savedBox!)).toEqual({ version: 1, userPlaced: true, x: 94, y: 104, right: 0, bottom: 0, height: 222 });
     viewportWidth = 1000; viewportHeight = 900;
     await act(async () => window.dispatchEvent(new Event("resize")));
     expect(widget().style.left).toBe("896px"); expect(widget().style.top).toBe("808px");
@@ -1146,22 +1156,24 @@ describe("PluginCanvasOverlay", () => {
     await act(async () => root.unmount()); root = createRoot(container); await render();
     expect(widget().style.left).toBe("896px"); expect(widget().style.top).toBe("808px");
     await expand();
-    expect(widget().style.left).toBe("684px"); expect(widget().style.top).toBe("596px");
-    const header = container.querySelector(".plugin-canvas-overlay-header")!;
+    expect(widget().style.left).toBe("594px"); expect(widget().style.top).toBe("336px");
+    const grip = container.querySelector('.plugin-canvas-overlay-resize[data-edge="top"]')!;
     await act(async () => {
-      pointer(header, "pointerdown", 700, 596); pointer(header, "pointermove", 700, 656); pointer(header, "pointerup", 700, 656);
+      pointer(grip, "pointerdown", 700, 336); pointer(grip, "pointermove", 700, 436); pointer(grip, "pointerup", 700, 436);
     });
-    expect(widget().style.height).toBe("220px");
-    expect(JSON.parse(window.localStorage.getItem(expandedKey)!)).toEqual(JSON.parse(savedBox!)); // Resizing changes height alone.
+    expect(widget().style.height).toBe("440px");
+    expect(JSON.parse(window.localStorage.getItem(expandedKey)!)).toEqual({ version: 1, userPlaced: true, x: 594, y: 436, right: 0, bottom: 0, height: 440 });
+    const header = container.querySelector(".plugin-canvas-overlay-header")!;
     await act(async () => header.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
-    expect(widget().style.height).toBe("280px");
-    expect(widget().style.left).toBe("684px"); expect(widget().style.top).toBe("596px");
-    expect(window.localStorage.getItem(expandedKey)).toBeNull();
+    // The default size returns; the bottom-right corner it was anchored by stays put.
+    expect(widget().style.height).toBe("540px");
+    expect(widget().style.left).toBe("594px"); expect(widget().style.top).toBe("336px");
+    expect(JSON.parse(window.localStorage.getItem(expandedKey)!)).toEqual({ version: 1, userPlaced: true, x: 594, y: 336, right: 0, bottom: 0, height: 540 });
     await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Collapse Assistant"]')!.click());
-    expect(widget().style.left).toBe("936px"); expect(widget().style.top).toBe("828px");
-    expect(window.localStorage.getItem(collapsedKey)).toBeNull();
+    expect(widget().style.left).toBe("896px"); expect(widget().style.top).toBe("808px");
+    expect(JSON.parse(window.localStorage.getItem(collapsedKey)!)).toEqual(JSON.parse(savedIcon!));
     await act(async () => root.unmount()); root = createRoot(container); await render();
-    expect(widget().style.left).toBe("936px"); expect(widget().style.top).toBe("828px");
+    expect(widget().style.left).toBe("896px"); expect(widget().style.top).toBe("808px");
   });
 
   it.each(["top-left", "top-right", "bottom-left", "bottom-right"] as const)("stacks two clickable launchers in plugin-id order at %s through shrink/grow and expansion", async defaultCorner => {
@@ -1223,7 +1235,7 @@ describe("PluginCanvasOverlay", () => {
       window.localStorage.setItem(collapsedKey, saved); window.localStorage.setItem(expandedKey, saved);
       root = createRoot(container); await render();
       expect(widget().style.left).toBe("536px"); expect(widget().style.top).toBe("328px");
-      await expand(); expect(widget().style.left).toBe("284px"); expect(widget().style.top).toBe("104px");
+      await expand(); expect(widget().style.left).toBe("194px"); expect(widget().style.top).toBe("104px");
       expect(window.localStorage.getItem(collapsedKey)).toBeNull(); expect(window.localStorage.getItem(expandedKey)).toBeNull();
     });
 
@@ -1237,11 +1249,11 @@ describe("PluginCanvasOverlay", () => {
     await act(async () => pointer(grip, "pointerdown", 300, 500));
     expect(setCapture).toHaveBeenCalledWith(1);
     await act(async () => pointer(document, "pointermove", 1500, 300));
-    expect(widget().style.height).toBe("480px");
+    expect(widget().style.height).toBe("740px");
     expect(container.querySelector(".plugin-canvas-overlay-resize")).toBe(grip);
     expect(captured).toBe(true);
     await act(async () => pointer(document, "pointermove", -1000, 350));
-    expect(widget().style.height).toBe("430px");
+    expect(widget().style.height).toBe("690px");
     await act(async () => {
       if (ending === "blur") window.dispatchEvent(new Event("blur"));
       else if (ending === "hover") pointer(document, "pointermove", 1400, 100, 0);
@@ -1262,7 +1274,7 @@ describe("PluginCanvasOverlay", () => {
     selection.removeAllRanges();
     const mouseDown = vi.fn();
     widget().addEventListener("mousedown", mouseDown);
-    for (const selector of [".plugin-canvas-overlay-header span", ".plugin-canvas-overlay-header button", ".plugin-canvas-overlay-resize"]) {
+    for (const selector of [".plugin-canvas-overlay-title", ".plugin-canvas-overlay-header button", ".plugin-canvas-overlay-resize"]) {
       const target = container.querySelector(selector)!;
       for (const detail of [2, 3]) {
         await act(async () => {
@@ -1306,7 +1318,7 @@ describe("PluginCanvasOverlay", () => {
     window.getSelection()!.removeAllRanges(); window.getSelection()!.addRange(range);
     await act(async () => reply.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, detail: 2 })));
     expect(window.getSelection()!.toString()).toBe("Selectable reply");
-    for (const selector of [".plugin-canvas-overlay-header span", ".plugin-canvas-overlay-resize"]) {
+    for (const selector of [".plugin-canvas-overlay-title", ".plugin-canvas-overlay-resize"]) {
       await act(async () => container.querySelector(selector)!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, detail: 2 })));
       expect(window.getSelection()!.toString()).toBe("Selectable reply");
       expect(textarea.value.slice(textarea.selectionStart, textarea.selectionEnd)).toBe("Select");
@@ -1320,10 +1332,10 @@ describe("PluginCanvasOverlay", () => {
     window.localStorage.setItem(key, JSON.stringify({ x: 120, y: 180 }));
     root = createRoot(container); await render();
     expect(widget().style.left).toBe("536px"); expect(widget().style.top).toBe("328px");
-    await expand(); expect(widget().style.left).toBe("284px"); expect(widget().style.top).toBe("104px");
+    await expand(); expect(widget().style.left).toBe("194px"); expect(widget().style.top).toBe("104px");
     expect(window.localStorage.getItem(key)).toBeNull();
     await act(async () => root.unmount()); root = createRoot(container); await render(); await expand();
-    expect(widget().style.left).toBe("284px"); expect(widget().style.top).toBe("104px");
+    expect(widget().style.left).toBe("194px"); expect(widget().style.top).toBe("104px");
   });
 
   it("keeps marked user placements per mode and scopes them to the window", async () => {
@@ -1337,7 +1349,7 @@ describe("PluginCanvasOverlay", () => {
     expect(window.localStorage.getItem(collapsedKey)).toBe(saved);
     expect(window.localStorage.getItem(expandedKey)).toBe(saved);
     await act(async () => root.unmount()); root = createRoot(container); await render("second-window");
-    await expand(); expect(widget().style.left).toBe("284px"); expect(widget().style.top).toBe("104px");
+    await expand(); expect(widget().style.left).toBe("194px"); expect(widget().style.top).toBe("104px");
     expect(window.localStorage.getItem(expandedKey)).toBe(saved);
   });
 
@@ -1357,16 +1369,18 @@ describe("PluginCanvasOverlay", () => {
       pointer(icon, "pointerup", 252, 141); icon.click();
     });
     expect(widget().dataset.expanded).toBe("true");
-    expect(widget().style.left).toBe("236px"); expect(widget().style.top).toBe("104px");
+    // The 390 px window fits beside the icon's place as far as the drawing area allows.
+    expect(widget().style.left).toBe("194px"); expect(widget().style.top).toBe("104px");
     const header = container.querySelector(".plugin-canvas-overlay-header")!;
     await act(async () => { pointer(header, "pointerdown", 250, 140); pointer(header, "pointermove", 46, 44); pointer(header, "pointerup", 46, 44); });
-    expect(JSON.parse(window.localStorage.getItem(expandedKey)!)).toEqual({ version: 1, userPlaced: true, x: 236, y: 104, right: 48, bottom: 0, height: 272 });
+    expect(JSON.parse(window.localStorage.getItem(expandedKey)!)).toEqual({ version: 1, userPlaced: true, x: 32, y: 104, bottom: 0, height: 272 });
+    // Moving the window never moves the icon's own place.
     expect(JSON.parse(window.localStorage.getItem(collapsedKey)!)).toEqual({ version: 1, userPlaced: true, x: 236, y: 128 });
     await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Collapse Assistant"]')!.click());
     expect(widget().style.left).toBe("236px"); expect(widget().style.top).toBe("128px");
     await act(async () => root.unmount()); root = createRoot(container); await render();
     expect(widget().style.left).toBe("236px"); expect(widget().style.top).toBe("128px");
-    await expand(); expect(widget().style.left).toBe("236px"); expect(widget().style.top).toBe("104px");
+    await expand(); expect(widget().style.left).toBe("32px"); expect(widget().style.top).toBe("104px");
   });
 
   it("fits both docked modes on resize, including the hidden icon, without persisting a position", async () => {
@@ -1471,6 +1485,299 @@ describe("PluginCanvasOverlay", () => {
   it("uses a generic panel label when no title is supplied", async () => {
     withPanel = true; await render(); await expand();
     expect(container.querySelector(".plugin-canvas-overlay-panel")?.textContent).toBe("Open panel");
+  });
+
+  describe("window geometry", () => {
+    const frame = () => [widget().style.left, widget().style.top, widget().style.width, widget().style.height];
+    const drag = async (selector: string, from: [number, number], ...moves: [number, number][]) => {
+      const target = container.querySelector(selector)!;
+      await act(async () => {
+        pointer(target, "pointerdown", ...from);
+        for (const move of moves) pointer(target, "pointermove", ...move);
+        pointer(target, "pointerup", ...(moves.at(-1) ?? from));
+      });
+    };
+    const edge = (name: string) => `.plugin-canvas-overlay-resize[data-edge="${name}"]`;
+    beforeEach(() => { viewportWidth = 1000; viewportHeight = 900; });
+
+    it("resizes from the left, right and top edges and both top corners, keeping the opposite edges, within the limits", async () => {
+      await render(); await expand();
+      expect(frame()).toEqual(["594px", "336px", "390px", "540px"]);
+      await drag(".plugin-canvas-overlay-header", [700, 340], [206, 340]);
+      expect(frame()).toEqual(["100px", "336px", "390px", "540px"]);
+      const right = container.querySelector(edge("right"))!;
+      await act(async () => { pointer(right, "pointerdown", 490, 600); pointer(right, "pointermove", 590, 600); });
+      expect(frame()).toEqual(["100px", "336px", "490px", "540px"]);
+      await act(async () => pointer(right, "pointermove", 2000, 600));
+      expect(frame()).toEqual(["100px", "336px", "640px", "540px"]);
+      await act(async () => { pointer(right, "pointermove", -2000, 600); pointer(right, "pointerup", -2000, 600); });
+      expect(frame()).toEqual(["100px", "336px", "320px", "540px"]);
+      // The left edge keeps the right edge (420 px) and stops at the drawing area.
+      const left = container.querySelector(edge("left"))!;
+      await act(async () => { pointer(left, "pointerdown", 100, 600); pointer(left, "pointermove", 0, 600); });
+      expect(frame()).toEqual(["32px", "336px", "388px", "540px"]);
+      await act(async () => { pointer(left, "pointermove", 150, 600); pointer(left, "pointerup", 150, 600); });
+      expect(frame()).toEqual(["100px", "336px", "320px", "540px"]);
+      // The top edge keeps the bottom edge (876 px) and stays below the palettes.
+      const top = container.querySelector(edge("top"))!;
+      await act(async () => { pointer(top, "pointerdown", 200, 336); pointer(top, "pointermove", 200, 236); });
+      expect(frame()).toEqual(["100px", "236px", "320px", "640px"]);
+      await act(async () => pointer(top, "pointermove", 200, -2000));
+      expect(frame()).toEqual(["100px", "104px", "320px", "772px"]);
+      await act(async () => { pointer(top, "pointermove", 200, 2000); pointer(top, "pointerup", 200, 2000); });
+      expect(frame()).toEqual(["100px", "556px", "320px", "320px"]);
+      await drag(edge("top-left"), [100, 556], [60, 516]);
+      expect(frame()).toEqual(["60px", "516px", "360px", "360px"]);
+      await drag(edge("top-right"), [420, 516], [470, 466]);
+      expect(frame()).toEqual(["60px", "466px", "410px", "410px"]);
+      expect(window.localStorage.getItem(sizeKey)).toBe(savedSize(410, 410));
+      expect(JSON.parse(window.localStorage.getItem(expandedKey)!)).toEqual({ version: 1, userPlaced: true, x: 60, y: 466, bottom: 0, height: 410 });
+      await act(async () => root.unmount()); root = createRoot(container); await render(); await expand();
+      expect(frame()).toEqual(["60px", "466px", "410px", "410px"]);
+    });
+
+    it("fits a small drawing area without rewriting the remembered size, even when a resize reaches the limit", async () => {
+      await act(async () => root.unmount());
+      window.localStorage.setItem(sizeKey, savedSize(600, 700));
+      root = createRoot(container); await render(); await expand();
+      expect(frame()).toEqual(["384px", "176px", "600px", "700px"]);
+      viewportWidth = 500; viewportHeight = 400;
+      await act(async () => window.dispatchEvent(new Event("resize")));
+      expect(frame()).toEqual(["32px", "104px", "452px", "272px"]);
+      expect([widget().style.maxWidth, widget().style.maxHeight]).toEqual(["452px", "272px"]);
+      // Too short for the 320 px minimum: the top edge cannot resize; the left edge is at the area's side.
+      await drag(edge("top"), [100, 104], [100, 50]);
+      await drag(edge("top-left"), [32, 104], [0, 50]);
+      await drag(edge("left"), [32, 200], [-100, 200]);
+      expect(frame()).toEqual(["32px", "104px", "452px", "272px"]);
+      expect(window.localStorage.getItem(sizeKey)).toBe(savedSize(600, 700));
+      viewportWidth = 1000; viewportHeight = 900;
+      await act(async () => window.dispatchEvent(new Event("resize")));
+      expect(frame()).toEqual(["384px", "176px", "600px", "700px"]);
+    });
+
+    it.each([[2000, 100, "640px", "320px"], [100, 5000, "320px", "772px"], [-5, 0, "390px", "540px"]])
+    ("clamps a remembered %i × %i to the width limits, the minimum height and the drawing area", async (width, height, shownWidth, shownHeight) => {
+      await act(async () => root.unmount());
+      window.localStorage.setItem(sizeKey, savedSize(width, height));
+      root = createRoot(container); await render(); await expand();
+      expect([widget().style.width, widget().style.height]).toEqual([shownWidth, shownHeight]);
+    });
+
+    it("gives a remembered old height the new default once, and never lets it shrink the window", async () => {
+      await act(async () => root.unmount());
+      window.localStorage.setItem(`${storageKey}:height`, "280");
+      window.localStorage.setItem(expandedKey, JSON.stringify({ version: 1, userPlaced: true, x: 200, y: 300, height: 280 }));
+      root = createRoot(container); await render(); await expand();
+      expect([widget().style.width, widget().style.height]).toEqual(["390px", "540px"]);
+      expect(widget().style.left).toBe("200px");
+      expect(window.localStorage.getItem(`${storageKey}:height`)).toBeNull();
+      expect(window.localStorage.getItem(sizeKey)).toBe(savedSize(390, 540));
+      await act(async () => root.unmount()); root = createRoot(container); await render(); await expand();
+      expect(widget().style.height).toBe("540px");
+    });
+
+    it("resizes width and height from the keyboard, keeping the opposite edges", async () => {
+      await render(); await expand();
+      const top = container.querySelector<HTMLElement>(edge("top"))!;
+      const left = container.querySelector<HTMLElement>(edge("left"))!;
+      expect([top.getAttribute("role"), top.getAttribute("aria-label"), top.tabIndex]).toEqual(["separator", "Resize height", 0]);
+      expect([left.getAttribute("role"), left.getAttribute("aria-label"), left.tabIndex]).toEqual(["separator", "Resize width", 0]);
+      expect(container.querySelector(edge("right"))!.getAttribute("aria-hidden")).toBe("true");
+      const key = async (target: HTMLElement, init: KeyboardEventInit) => {
+        const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
+        await act(async () => { target.focus(); target.dispatchEvent(event); });
+        return event;
+      };
+      expect((await key(top, { key: "ArrowUp" })).defaultPrevented).toBe(true);
+      expect(frame()).toEqual(["594px", "326px", "390px", "550px"]);
+      await key(top, { key: "ArrowDown", shiftKey: true });
+      expect(frame()).toEqual(["594px", "376px", "390px", "500px"]);
+      expect(top.getAttribute("aria-valuenow")).toBe("500");
+      await key(left, { key: "ArrowLeft" });
+      expect(frame()).toEqual(["584px", "376px", "400px", "500px"]);
+      await key(left, { key: "ArrowRight", shiftKey: true });
+      expect(frame()).toEqual(["634px", "376px", "350px", "500px"]);
+      expect(left.getAttribute("aria-valuenow")).toBe("350");
+      expect((await key(left, { key: "ArrowUp" })).defaultPrevented).toBe(false);
+      expect(window.localStorage.getItem(sizeKey)).toBe(savedSize(350, 500));
+      expect(document.activeElement).toBe(left);
+    });
+  });
+
+  it("grows the composer with its draft to 190 px, then scrolls inside, and never past the window", async () => {
+    await expand();
+    const textarea = container.querySelector("textarea")!;
+    expect(textarea.rows).toBe(2);
+    let scrollHeight = 120;
+    Object.defineProperty(textarea, "scrollHeight", { configurable: true, get: () => scrollHeight });
+    await act(async () => enterText("Two\nor three lines"));
+    expect(textarea.style.height).toBe("120px");
+    scrollHeight = 400;
+    await act(async () => enterText("A long request ".repeat(40)));
+    expect(textarea.style.height).toBe("190px");
+    // A short window: everything but the conversation keeps its place, and the text box gives way.
+    Object.defineProperty(container.querySelector(".plugin-canvas-overlay-chat")!, "clientHeight", { configurable: true, value: 320 });
+    Object.defineProperty(container.querySelector(".plugin-canvas-overlay-conversation")!, "offsetHeight", { configurable: true, value: 100 });
+    Object.defineProperty(textarea, "offsetHeight", { configurable: true, value: 56 });
+    await act(async () => enterText("A longer request ".repeat(40)));
+    expect(textarea.style.height).toBe("156px");
+    expect(textarea.disabled).toBe(false);
+  });
+
+  it("replaces Send with Stop while a request can be stopped, keeping the text box editable", async () => {
+    await expand();
+    await act(async () => enterText("Next request"));
+    expect(container.querySelector(".plugin-canvas-overlay-send")?.textContent).toBe("Send");
+    expect(container.querySelector(".plugin-canvas-overlay-stop")).toBeNull();
+    requestPending = true; await render();
+    const textarea = container.querySelector("textarea")!;
+    const stop = container.querySelector<HTMLButtonElement>(".plugin-canvas-overlay-stop")!;
+    expect(stop.textContent).toBe("Stop");
+    expect(container.querySelector(".plugin-canvas-overlay-send")).toBeNull();
+    expect(stop.parentElement!.classList.contains("plugin-canvas-overlay-composer-row")).toBe(true);
+    expect(textarea.disabled).toBe(false);
+    expect(container.querySelector("select")!.disabled).toBe(true);
+    await act(async () => stop.click());
+    await render();
+    expect(stop.isConnected).toBe(false);
+    expect(document.activeElement).toBe(textarea);
+    expect(container.querySelector(".plugin-canvas-overlay-send")).not.toBeNull();
+    expect(textarea.value).toBe("Next request");
+  });
+
+  it("draws the icon, a one-line title and declared header actions as labelled icon buttons, running or not", async () => {
+    await expand();
+    expect([...container.querySelectorAll(".plugin-canvas-overlay-header-action")].map(button => button.getAttribute("aria-label")))
+      .toEqual(["Collapse Assistant"]);
+    overlayExtra = { headerActions: [
+      { id: "new-chat", label: "New chat", icon: "new", commandId: overlay.commandId },
+      { id: "setup", label: "Setup", icon: "settings", commandId: overlay.commandId }
+    ] };
+    await render();
+    const header = container.querySelector(".plugin-canvas-overlay-header")!;
+    expect(header.querySelector("img")!.getAttribute("src")).toBe(overlay.icon);
+    expect(header.querySelector("h2")!.textContent).toBe("Assistant");
+    const buttons = [...header.querySelectorAll<HTMLButtonElement>("button")];
+    expect(buttons.map(button => [button.getAttribute("aria-label"), button.title]))
+      .toEqual([["New chat", "New chat"], ["Setup", "Setup"], ["Collapse Assistant", "Collapse"]]);
+    expect(buttons.every(button => button.querySelector("svg") && button.textContent === "")).toBe(true);
+    await act(async () => buttons[1]!.click());
+    expect(action).toHaveBeenLastCalledWith({ sectionId: "header", control: "button", controlId: "setup" });
+    requestPending = true; await render();
+    expect(buttons[0]!.disabled).toBe(false);
+    await act(async () => buttons[0]!.click());
+    expect(action).toHaveBeenLastCalledWith({ sectionId: "header", control: "button", controlId: "new-chat" });
+    expect(document.activeElement).toBe(container.querySelector("textarea"));
+    // Header buttons keep their own click: pressing one neither moves nor resets the window.
+    const before = [widget().style.left, widget().style.top];
+    expect(pointer(buttons[0]!, "pointerdown", 0, 0).defaultPrevented).toBe(false);
+    await act(async () => buttons[0]!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
+    expect([widget().style.left, widget().style.top]).toEqual(before);
+  });
+
+  it("draws cards with a real checkbox labelled by the title that dispatches like a button", async () => {
+    await expand();
+    let finish!: (result: { ok: true }) => void;
+    const api = contentRuntime.host.createCommandContext("widget").overlays!;
+    await act(async () => api.setContent({ overlayId: overlay.id, sections: [
+      { kind: "card", id: "claude", title: "Claude Code", body: "Made by Anthropic.", status: { text: "Ready", tone: "ok" },
+        toggle: { id: "use-claude", commandId: overlay.commandId, payload: { provider: "claude" }, checked: true },
+        buttons: [{ id: "sign-in", label: "Sign in", commandId: overlay.commandId }] },
+      { kind: "card", id: "codex", title: "Codex", toggle: { id: "use-codex", commandId: overlay.commandId, checked: false, disabled: true } },
+      { kind: "card", id: "problem", tone: "error", title: "Claude Code has reached its usage limit",
+        body: "Nothing on the page changed.", buttons: [{ id: "switch", label: "Switch to Codex", commandId: overlay.commandId, tone: "primary" }] }
+    ] }));
+    const cards = [...container.querySelectorAll<HTMLElement>(".plugin-canvas-overlay-conversation .plugin-canvas-overlay-card")];
+    expect(cards).toHaveLength(3);
+    const checkbox = cards[0]!.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    expect(checkbox.checked).toBe(true);
+    expect(document.getElementById(checkbox.getAttribute("aria-labelledby")!)!.textContent).toBe("Claude Code");
+    expect(checkbox.getAttribute("aria-describedby")!.split(" ").map(id => document.getElementById(id)!.textContent))
+      .toEqual(["Made by Anthropic.", "Ready"]);
+    expect(cards[0]!.querySelector('[data-tone="ok"]')!.textContent).toBe("Ready");
+    expect(cards[1]!.querySelector("input")!.disabled).toBe(true);
+    expect(cards[2]!.getAttribute("role")).toBe("alert");
+    expect(cards[2]!.dataset.tone).toBe("error");
+    expect(cards[0]!.getAttribute("role")).toBeNull();
+    action.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    await act(async () => checkbox.click());
+    expect(action).toHaveBeenLastCalledWith({ sectionId: "claude", control: "button", controlId: "use-claude" });
+    expect(checkbox.checked).toBe(false); // The change shows until the plugin answers.
+    await act(async () => finish({ ok: true }));
+    expect(checkbox.checked).toBe(true); // The plugin's content decides.
+    await act(async () => cards[0]!.querySelector<HTMLButtonElement>("button")!.click());
+    expect(action).toHaveBeenLastCalledWith({ sectionId: "claude", control: "button", controlId: "sign-in" });
+    await act(async () => cards[2]!.querySelector<HTMLButtonElement>("button")!.click());
+    expect(action).toHaveBeenLastCalledWith({ sectionId: "problem", control: "button", controlId: "switch" });
+  });
+
+  it("draws list actions full width in the conversation and pins no row for a plugin with header actions", async () => {
+    await expand();
+    const api = contentRuntime.host.createCommandContext("widget").overlays!;
+    const sections = [
+      { kind: "actions" as const, id: "ideas", layout: "list" as const, buttons: [
+        { id: "caffeine", label: "Draw caffeine", commandId: overlay.commandId },
+        { id: "suzuki", label: "Draw the Suzuki coupling of bromobenzene and phenylboronic acid", commandId: overlay.commandId }] },
+      { kind: "actions" as const, id: "row", buttons: [{ id: "more", label: "More", commandId: overlay.commandId }] }
+    ];
+    await act(async () => api.setContent({ overlayId: overlay.id, sections }));
+    const conversation = container.querySelector(".plugin-canvas-overlay-conversation")!;
+    const list = conversation.querySelector(".plugin-report-actions-list")!;
+    expect([...list.querySelectorAll("button")].map(button => button.textContent)).toEqual(["Draw caffeine", sections[0].buttons[1]!.label]);
+    // An older plugin's first row stays pinned above the composer; a list never pins.
+    expect(container.querySelector(".plugin-canvas-overlay-primary-actions")!.textContent).toBe("More");
+    await act(async () => list.querySelector("button")!.click());
+    expect(action).toHaveBeenLastCalledWith({ sectionId: "ideas", control: "button", controlId: "caffeine" });
+    overlayExtra = { headerActions: [{ id: "new-chat", label: "New chat", icon: "new", commandId: overlay.commandId }] };
+    await render();
+    expect(container.querySelector(".plugin-canvas-overlay-primary-actions")).toBeNull();
+    expect(conversation.querySelectorAll(".plugin-report-actions")).toHaveLength(2);
+  });
+
+  it("applies the live select, hint and placeholder, falling back to the declaration when omitted", async () => {
+    await expand();
+    const api = contentRuntime.host.createCommandContext("widget").overlays!;
+    const textarea = container.querySelector("textarea")!;
+    expect(container.querySelector<HTMLSelectElement>("select")!.getAttribute("aria-label")).toBe("Provider");
+    expect(container.querySelector(".plugin-canvas-overlay-hint")).toBeNull();
+    await act(async () => api.setContent({ overlayId: overlay.id, sections: [], prompt: {
+      select: { id: "ai", label: "AI", value: "codex", options: [{ value: "claude", label: "Claude Code" }, { value: "codex", label: "Codex" }] },
+      hint: "Your page goes to OpenAI under your account.", placeholder: "Ask for a drawing or a change"
+    } }));
+    const select = container.querySelector<HTMLSelectElement>("select")!;
+    expect([select.getAttribute("aria-label"), select.value]).toEqual(["AI", "codex"]);
+    expect(select.closest(".plugin-canvas-overlay-composer-start")).not.toBeNull();
+    expect(container.querySelector(".plugin-canvas-overlay-hint")!.textContent).toBe("Your page goes to OpenAI under your account.");
+    expect(textarea.placeholder).toBe("Ask for a drawing or a change");
+    await act(async () => enterText("Draw water"));
+    await act(async () => textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    expect(action).toHaveBeenLastCalledWith({ sectionId: "message", control: "prompt", text: "Draw water", selected: "codex" });
+    await act(async () => api.setContent({ overlayId: overlay.id, sections: [], prompt: { select: null } }));
+    expect(container.querySelector("select")).toBeNull();
+    expect(container.querySelector(".plugin-canvas-overlay-hint")).toBeNull();
+    expect(textarea.placeholder).toBe("");
+    await act(async () => api.setContent({ overlayId: overlay.id, sections: [] }));
+    expect(container.querySelector("select")!.getAttribute("aria-label")).toBe("Provider");
+    expect(container.querySelectorAll("textarea")).toHaveLength(1);
+    expect(container.querySelector("textarea")).toBe(textarea);
+  });
+
+  it("ends the conversation with one live status line, with a spinner only while a request runs", async () => {
+    await expand();
+    await act(async () => statusSource.setStatus(overlay.id, "Claude Code is ready."));
+    const status = container.querySelector<HTMLElement>("[role=status]")!;
+    expect(container.querySelector(".plugin-canvas-overlay-conversation")!.lastElementChild).toBe(status);
+    expect(status.querySelector(".plugin-canvas-overlay-spinner")).toBeNull();
+    requestPending = true; await render();
+    await act(async () => statusSource.setStatus(overlay.id, "Drawing…"));
+    expect(container.querySelectorAll("[role=status]")).toHaveLength(1);
+    expect(container.querySelector("[role=status]")).toBe(status);
+    expect(status.querySelector(".plugin-canvas-overlay-spinner")!.getAttribute("aria-hidden")).toBe("true");
+    expect(status.textContent).toBe("Drawing…");
+    requestPending = false; await render();
+    expect(status.querySelector(".plugin-canvas-overlay-spinner")).toBeNull();
+    expect(status.textContent).toBe("Drawing…");
   });
 
   it("works outside Tauri when storage is unavailable or malformed", async () => {

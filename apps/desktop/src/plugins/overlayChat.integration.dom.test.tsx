@@ -272,7 +272,7 @@ describe("Assistant overlay request lifetime", () => {
       await act(async () => invokeMenu());
       expect(request).toHaveBeenCalledOnce();
       const hostStop = button("Stop");
-      expect(hostStop.closest(".plugin-canvas-overlay-header")).not.toBeNull();
+      expect(hostStop.closest(".plugin-canvas-overlay-composer")).not.toBeNull();
       expect(overlay().textContent).not.toContain("Plugin Stop");
       await act(async () => button("Stop waiting for sign-in").click());
       expect(stopSignIn).toHaveBeenCalledWith({ provider: "codex" });
@@ -506,9 +506,10 @@ describe.each(["tauri://localhost", "http://tauri.localhost"])("Overlay chat (%s
     await type("Draw ethanol");
     await act(async () => enter());
     expect(overlay().textContent).toContain("Wait for the current request to finish, or press Stop.");
+    // Stop takes Send's place in the composer while the request runs; the next draft stays.
     const stop = button("Stop");
-    expect(stop.closest(".plugin-canvas-overlay-header")).not.toBeNull();
-    await act(async () => button("Send").click());
+    expect(stop.closest(".plugin-canvas-overlay-composer")).not.toBeNull();
+    expect([...overlay().querySelectorAll("button")].filter(item => item.textContent === "Send")).toEqual([]);
     expect(textarea.value).toBe("Draw ethanol");
     if (outcome === "stops") {
       await act(async () => stop.click());

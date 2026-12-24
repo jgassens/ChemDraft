@@ -311,7 +311,7 @@ import {
 import { isAnalysisWindowActionAuthorized, resolvePluginPanelAction } from "./plugins/pluginPanelActions";
 import { canvasOverlayDockSlots, PluginCanvasOverlay } from "./plugins/PluginCanvasOverlay";
 import { pluginPanelOpenCommand } from "./plugins/pluginPanelOpenCommand";
-import { assistantOverlayStopCommand, canvasOverlayPrompt, OVERLAY_BUSY_MESSAGE, OVERLAY_PROMPT_DISABLED_MESSAGE, pluginCanvasOverlayOpenCommand } from "./plugins/pluginCanvasOverlayControls";
+import { assistantOverlayStopCommand, canvasOverlayActionReport, canvasOverlayPrompt, OVERLAY_BUSY_MESSAGE, OVERLAY_PROMPT_DISABLED_MESSAGE, pluginCanvasOverlayOpenCommand } from "./plugins/pluginCanvasOverlayControls";
 import type { PluginPanelActionRequest, PluginPanelActionResult } from "./plugins/pluginPanelActionTypes";
 import { handleSpectrumWindowAction, saveBinaryFileHere, saveTextFileHere, spectrumToPdf } from "./plugins/spectrumExport";
 import type { QueuedProposedPatch, RequestDocument } from "@chemdraft/plugin-host";
@@ -16375,12 +16375,11 @@ export function MainWindow({
       }
       if (prompt.disabled) return { ok: false, message: OVERLAY_PROMPT_DISABLED_MESSAGE };
     }
-    // Reuse the panel validator for live limits, controls and ownership. The overlay's top-level
-    // command owns Send; its prompt.commandId is never trusted as an alternate submit route.
-    const resolved = resolvePluginPanelAction({ title: overlay.title, sections: [
-      prompt,
-      ...content
-    ] }, { ...request, panelId: "panel.overlay.input" }, commandId => {
+    // Reuse the panel validator for live limits, controls and ownership, header actions and cards
+    // included. The overlay's top-level command owns Send; its prompt.commandId is never trusted
+    // as an alternate submit route.
+    const resolved = resolvePluginPanelAction(canvasOverlayActionReport(overlay, content),
+      { ...request, panelId: "panel.overlay.input" }, commandId => {
       const command = registry.get(commandId);
       return command?.source === "plugin" && command.pluginId === pluginId
         && runtime.host.getPlugin(pluginId)?.manifest.contributes.commands.some(item => item.id === commandId) === true;
