@@ -20,7 +20,7 @@ import { createBracketCommands, setBracketRepeatLabel, prepareCleanupRepeatUnits
 import { bracketLabelPlan, bracketLabelContainsPoint, carriedElectronMarkSvgTransform, inverseTransformPointForObject, lonePairDragDirection, nativeElementWithChargeLabel, nativeRelabelElementAndCharge, transformPointForObject } from "@chemdraft/layout-engine";
 import { useCanvasHandwritingFont } from "./canvasHandwritingFont";
 import { nativeTemplateForToolCommand } from "./ringTemplates";
-import { ATOM_MAPS_REMOVED_STATUS, documentDrawingDefaults, stripSmilesAtomMaps } from "@chemdraft/document-workflow-core";
+import { ATOM_MAPS_REMOVED_STATUS, documentDrawingDefaults, stripSmilesAtomMaps, withElectronMarksOffMovedHydrogens } from "@chemdraft/document-workflow-core";
 import "./AtomProblemMarker";
 import { atomProblemCommandId, atomProblemSnapshot, type AtomProblemTarget } from "./atomProblemCommands";
 import { atomProblem, type AtomProblemAction } from "@chemdraft/document-workflow-core";
@@ -8909,8 +8909,10 @@ export function MainWindow({
     const inserted = nextDocument.pages[0]!.objects.filter(object => !existingIds.has(object.id));
     const placement = nextSelectionClipboardPastePlacement(payload, selectionClipboardPasteStateRef.current,
       page, anchor.pointer, nativePayload ? 1 : 0, { inserted, view: anchor.view });
-    const placed = translateInsertedDocumentObjects(nextDocument, inserted.map(object => object.id),
+    const translated = translateInsertedDocumentObjects(nextDocument, inserted.map(object => object.id),
       placement.point.x - payload.bounds.centerX, placement.point.y - payload.bounds.centerY, options);
+    // A drawing copied from an older version is read here as a file is: its signs slide off the H of their own atom.
+    const placed = nativePayload ? withElectronMarksOffMovedHydrogens(translated, new Set(inserted.map(object => object.id))) : translated;
     // The funnel checks the placed, normalized document: only here is it known which molecule a
     // pasted object lands beside (a loose "+" there may otherwise be re-attributed to it).
     if (!commitDocumentChange(placed, label, false, undefined, preserveChemistry("paste"), true)) return false;
