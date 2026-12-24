@@ -223,6 +223,18 @@ describe("composition results", () => {
 
     expect(parsed.kind === "composition" && parsed.hasExplicitIsotopes).toBe(true);
   });
+
+  it("keeps an unknown number of unpaired electrons apart from zero", () => {
+    const composition = (radicalElectronCount: unknown) => AnalysisResultSchema.safeParse({
+      ...base, id: "composition", label: "Composition", methodId: "rdkit.composition", kind: "composition", status: "ok", formula: "BH6N",
+      formalCharge: 0, elements: [{ symbol: "B", count: 1 }], components: [], hasExplicitIsotopes: false, radicalElectronCount
+    });
+    expect(composition(null).data).toMatchObject({ radicalElectronCount: null });
+    expect(composition(0).data).toMatchObject({ radicalElectronCount: 0 });
+    // Unknown must be said, not left out by accident.
+    expect(composition(undefined).success).toBe(false);
+    expect(composition(-1).success).toBe(false);
+  });
 });
 
 describe("bulk-payload results", () => {

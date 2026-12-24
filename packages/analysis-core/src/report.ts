@@ -317,7 +317,7 @@ export function buildAnalysisReport(run: AnalysisRun, options: { title?: string 
     if (composition) {
       rows.push({ label: "Formula", value: composition.formula ?? "—" });
       rows.push({ label: "Formal charge", value: String(composition.formalCharge ?? "—") });
-      if (composition.radicalElectronCount > 0) {
+      if (composition.radicalElectronCount) {
         rows.push({ label: "Radical electrons", value: String(composition.radicalElectronCount) });
       }
       if (composition.hasExplicitIsotopes) {
