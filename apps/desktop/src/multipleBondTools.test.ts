@@ -544,7 +544,7 @@ describe("converting a dashed bond to an ordinary bond", () => {
     const { document, target } = ammoniaBorane();
     const changed = applyNativeBondDisplayStyleTarget(document, target, bondStyle);
     expect(nativeBondEditStatus(document, changed, `Applied ${bondStyle} style`)).toBe(
-      `Applied ${bondStyle} style. The formula changed from BH6N to BH4N because a dashed bond doesn't count toward valence.`
+      `Applied ${bondStyle} style. The formula changed from BH6N to BH4N because a dative bond doesn't count toward valence.`
     );
   });
 
@@ -552,7 +552,7 @@ describe("converting a dashed bond to an ordinary bond", () => {
     const { document, target } = ammoniaBorane();
     const changed = applyNativeMoleculeBondOrderValueTarget(document, target, "single");
     expect(nativeBondEditStatus(document, changed, "Changed to a single bond")).toBe(
-      "Changed to a single bond. The formula changed from BH6N to BH4N because a dashed bond doesn't count toward valence."
+      "Changed to a single bond. The formula changed from BH6N to BH4N because a dative bond doesn't count toward valence."
     );
   });
 
@@ -565,7 +565,7 @@ describe("converting a dashed bond to an ordinary bond", () => {
     const changed = applyNativeMoleculeBondOrderValueTarget(document, fixture.target, "single");
     expect(getSelectedMolecule(changed)!.bonds[0]!.display?.bondStyle).toBeUndefined();
     expect(nativeBondEditStatus(document, changed, "Made bond plain")).toBe(
-      "Made bond plain. The formula changed from BH6N to BH4N because a dashed bond doesn't count toward valence."
+      "Made bond plain. The formula changed from BH6N to BH4N because a dative bond doesn't count toward valence."
     );
   });
 
@@ -577,7 +577,7 @@ describe("converting a dashed bond to an ordinary bond", () => {
     } }]);
     const changed = applyNativeMoleculeBondOrderValueTarget(document, fixture.target, "single");
     expect(nativeBondEditStatus(document, changed, "Made bond plain")).toBe(
-      "Made bond plain. The formula changed from BH6N to BH4N because a dashed bond doesn't count toward valence."
+      "Made bond plain. The formula changed from BH6N to BH4N because a dative bond doesn't count toward valence."
     );
   });
 
@@ -593,7 +593,7 @@ describe("converting a dashed bond to an ordinary bond", () => {
     const after = changed.pages[0]!.objects.find((object): object is MoleculeObject => object.id === molecule.id)!;
     expect(after.chemistry?.formula).toBe("BH4N");
     expect(nativeBondEditStatus(document, changed, "Made bond plain")).toBe(
-      "Made bond plain. The formula changed from BH6N to BH4N because a dashed bond doesn't count toward valence."
+      "Made bond plain. The formula changed from BH6N to BH4N because a dative bond doesn't count toward valence."
     );
   });
 
@@ -611,7 +611,7 @@ describe("converting a dashed bond to an ordinary bond", () => {
     expect(getSelectedMolecule(changed)!.bonds[0]!.display?.bondStyle).toBeUndefined();
     expect(getSelectedMolecule(changed)!.chemistry?.formula).toBeUndefined();
     expect(nativeBondEditStatus(document, changed, "Made bond plain")).toBe(
-      "Made bond plain. Hydrogens may have changed because a dashed bond doesn't count toward valence."
+      "Made bond plain. Hydrogens may have changed because a dative bond doesn't count toward valence."
     );
   });
 

@@ -42,6 +42,64 @@ the Spin 3D overlay applies the same rule each frame to its projected bonds
 (`nonElementAtomLabelPlacement`). Display only; under an explicit label alignment the old centred
 layout stays.
 
+An element label's implicit hydrogens on an atom with two or more bonds go where no bond ends at them
+(`hydrogenSideAnchor`, read from the letters' ink): the centered "NH" where it is clear, else the element
+on its atom with the H to its right or to its left (of those that clear the bonds, the farther from them, right where they
+are even), else on a line of its own below or above it (likewise, below where they are even). A place that clears the bonds
+always beats one that does not. Each line a bond draws counts, the second line of a double bond too, on the side its record
+names or the one the drawing chooses (the ring's interior, or centered), which is found from the resolution's atoms, once,
+and only where such a label stands on such a bond. A mass number stops a bond, but a bond is near the element only where it
+is near the element's own letters (`AtomLabelAnchor.massNumber`, set on the element's own label only: a group label that begins
+with a mass number keeps its centered layout). The label's text stays "NH"; only the label's `AtomLabelAnchor` changes
+(`hydrogens` too, where the H goes to its left or on a line of its own), which the page, the exports and Spin 3D share. A label
+typed with the text tool keeps its centered layout.
+
+Three more rules sit on top of that one, each display only. (1) The H points to the acceptor of a hydrogen bond
+(`hydrogenBondSideAnchor`, owner decision 2026-12-23, replacing "a hydrogen bond counts as a bond"): where an end of a bond of
+order `hydrogen` has an H to give (an element label that draws implicit hydrogens, or a label typed as one heavy element with
+hydrogens; one it cannot tell, such as `CO2H`, counts as having one) and its partner has none, the giving atom takes the place
+where no ordinary bond ends at the H, and of those the one where the most dashed lines end at it (every acceptor counts; with
+two it takes the place that serves both, else the one that serves most). No ordinary bond ever ends at an H while a place exists
+where none does. A water or an ammonium with no bond of its own is a giver too: its H turns to its acceptor, the label reading
+"OH2" or "NH4+" there (it keeps the layout it had where it has no acceptor). A hydrogen bond between two ends that both have an H
+is left out, and the dative and dashed single bonds keep the old rule. A place that would leave less of the dashed line than two
+dashes and a gap is out where another allowed place, or the centered label, leaves more. (2) The H does not land on a bond that
+is not its own: foreign lines and other atoms' letters come first, and a place whose H ink meets more of them than the centered
+label's does is out, whatever else it would give; among the rest the order above holds. A foreign line is read at its plain
+width (`bondStrokeWidthPx`), never its depth cue, so the Spin 3D overlay, whose projected bonds carry none, and the flattened
+page it becomes plan the same label; only the bonds and labels within three em of the atom are read. (3) A lone pair put beside
+such an H stays within the distance the atom keeps its marks at: where clearing the label would push it past that along one ray,
+it takes the nearest clear direction of the same gap, turned in 5 degree steps; where that gap has none, the other gaps are
+searched the same way, then every direction, and only then does the pair stand as far out as the label needs. A direction is
+clear of the molecule's own ink, of every other molecule's, and of the marks already there, as for the other mark tools. The
+limit applies only to a label that draws an H. (4) A press of the bond tool on the drawn H of such a giver reaches the atom: the
+"middle of a bond between two labels stays the bond's" rule (`nativeBondKeepsMiddleAt`) is for a bond whose middle can be
+seen, so for a hydrogen bond the letter wins and the bond stays clickable on its dashes.
+
+Known limit: where an atom has three ordinary bonds (a trimethylammonium N-H+) no place is free, so at some angles one bond
+still ends a little nearer the H than the element, because the places that keep every bond away from the H do not exist; the
+rules above then take the place where the bonds come least near, of those that keep off foreign lines and letters.
+
+The charge sign of such a label follows two more rules, both display only. (1) Where the H stands left of the element or on a
+line of its own (`AtomLabelAnchor.hydrogens`), the sign goes by one rule (`elementChargeRunClearOfBonds`, its `hydrogens`, set by
+`hydrogenSideChargeRun`). The candidates are the bare element's four places (raised, then lowered, after the letters; raised, then
+lowered, before them), each at the least move that clears every bond and the ink of the H and its count, and allowed the rise or drop
+that takes it clear of the letters' top or bottom by 0.06 em (at most 0.1 em past the usual 0.4); and two more, straight over and
+straight under the element's letters, centered on them. Each of those two is taken at the first move, in the order of
+`signPlaceOverOrUnderLetters`, that clears the bonds and keeps 0.06 em from other labels' ink: no move; then, in steps of 0.025 em, a
+rise or drop away from the letters of up to 0.4 em, alone and together with a move across of up to 0.2 em to either side (the
+farthest to the left first; no move across without one away). A candidate that does not keep every bond's gap, comes within 0.06 em of
+another label's ink, or touches the letters is dropped; then so is one whose ink's middle is not nearer the element's letters (their
+ink box) than every H letter's and count digit's ink box, so a "+" never reads as an H's. Of the rest the sign takes the one
+nearest the element's letters (the gap between the ink boxes), and of those within 0.1 em of that gap the first in the order given
+(`HYDROGEN_SIDE_SIGN_EQUAL_EM`), the two over and under the letters last. Where no candidate is left, the places of a bare
+element's sign (`elementChargeRunClearOfBonds`) decide as before. The sign of a label whose H was not moved clear of its bonds, and a
+label without a sign, are not read by this rule and keep their place. (2) The sign counts for foreign ink as the H does: a
+place whose sign lies on more lines of other bonds or letters of other atoms than the centered label's sign does is out, and
+the next place the tiers allow is taken, else the centered label. The sign's place is read only for a charged label and only
+where such ink is near, from the resolution alone (`hydrogenSideSignInk`), and a line is on the sign only where it overlaps the
+sign's glyph shapes, not the box around them.
+
 `src/valence.ts` is the one implementation of how many bonds an atom uses: the element table,
 `nativeAtomValenceForCharge`, and `nativeBondOrderResolution`, which replaces each aromatic bond
 (MOL type 4, CDXML Order=1.5) with its Kekulé order once per molecule. The drawn atom label, the
@@ -176,7 +234,12 @@ one graph, not one per bond. File import recognises a legacy radical dot at the 
 charge-tool spot, so a separate molecule beside the dot does not change its standing. Label ink is
 planned once per molecule, and only when a label is near; grid cells that cannot be counted exactly
 (coordinates near 1e18 px) are read without the grid, never looped over. A radical dot's first placement is
-unchanged; a radical dot or lone pair moved by clearing keeps its frame off the new bonds as before.
+unchanged (the scored slot, unchecked), except where its atom, drawn with the dot, writes its hydrogens clear of its bonds
+(`hydrogenSideAnchor`) and the slot is on their ink: the dot is then placed as the charge tool places its sign, which predicts
+its atom's label the same way (`moleculeWithMarkCharge`). A radical dot or lone pair moved by clearing keeps its frame off the
+new bonds as before. A charge that stands
+no nearer its own atom than a new atom is moved too when its atom writes its hydrogens clear of its bonds
+(`hydrogenSideAnchor`): the sign the charge tool put beside that H, where the added group now goes. No other mark is.
 `electronMarksClearingNewStructure` clears several atoms of one edit in one call (each atom's mark ids,
 in order): the new atoms, bonds and rings, the drawn ink and the atom positions are gathered once, and
 the ring perception `atomIdsOnRingsClosedByNewBonds` made is reused, so closing a 160-atom ring with a
@@ -387,6 +450,24 @@ the one LibreOffice bundles among its fonts, `truetype/LiberationSans-Regular.tt
 against the pin above. The generator emits numbers only, never outlines or font files, so only derived
 numbers are shipped; it keeps the Adobe notice of the AFM boxes, and records the font's version, SHA-256
 and licence in the generated header.
+
+### Label press boxes
+
+`nativeAtomLabelPressBoxes` reads each label as a press does, from the plans that draw it: the ink of every run (a
+charge sign as the box it is hit by) and the blank that is the label's own, so that `atomLabelAtPoint` can tell a letter
+from the blank beside it. The blank is the space between a label's first run and its last on the height of its letters
+(`space`), and what hangs under a bracket or a y (`hanging`). A label whose hydrogens stand on a line of their own
+(`AtomLabelAnchor.hydrogens` "below" or "above") is read as two lines: a mass number and a sign set a hair after the
+element share the element's line, each line keeps the blank between its own first run and last, and between the lines
+lies one box of its own, `gap`, from the element's ink to the H's and as wide as those two letters, no wider. A count or
+a sign standing to one side faces no letter, so the page beside either letter stays the page. A hit says whether a letter
+is drawn there (`AtomLabelHit.drawn`); on blank alone the app lets a bond the pointer has lit keep the click.
+
+A charge sign's box is its run's whole layout box. Where the hydrogens were moved clear of the bonds (`hydrogenSideAnchor`)
+the sign stands right beside a bond and that box has blank over the bond's line. On the sign's ink (`signInk`) a point is the
+atom's; in that blank it is the bond's where the bond is nearer (`chargeSignBlankDistance` against `nativeBondLineDistance`:
+the bond's path, or the second line of a multiple bond), for hover, selection, the eraser and the drawing tools alike. Every
+other sign keeps its whole box.
 
 ### Editor allowance and alignment
 

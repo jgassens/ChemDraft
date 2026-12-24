@@ -1,7 +1,8 @@
 import type { ShortcutPlatform } from "@chemdraft/shortcut-engine";
 import { createEmptyDocument } from "@chemdraft/chem-core";
 import { createQuickActions, numericAtomDrawingHotkeys, KEYBOARD_PREFERENCES_COMMAND_ID, PREFERENCES_COMMAND_ID, viewActions } from "../commands";
-import { defaultHoverHotkeyCommand, createHoverShortcutTables } from "../keybindingScheme";
+import { customHoverShortcutTables } from "../customKeyboardShortcuts";
+import { defaultHoverHotkeyCommand } from "../keybindingScheme";
 import { KEYBINDING_SCHEME, type KeybindingScheme, type KeybindingSettings } from "../keybindingSettings";
 import { createMainWindowShortcutCommands, detectDesktopShortcutPlatform } from "../keyboardShortcuts";
 import { PLUGINS_MENU_LABELS, preferencesMenuPlacement } from "../appMenu";
@@ -44,8 +45,8 @@ function defaultTourBondKey(): string | undefined {
 export type TourBondKeys = Partial<Record<KeybindingScheme, string | null>>;
 
 export function tourBondKeys(overrides?: KeybindingSettings["overrides"]): TourBondKeys {
-  // The same table the canvas reads (createHoverShortcutTables), so the tour never names a dead key.
-  const keys = [...createHoverShortcutTables(overrides?.[KEYBINDING_SCHEME]).atom]
+  // The same table the canvas reads (customHoverShortcutTables), so the tour never names a dead key.
+  const keys = [...customHoverShortcutTables(overrides?.[KEYBINDING_SCHEME]).atom]
     .filter(([, id]) => id === SINGLE_BOND_HOVER_COMMAND).map(([key]) => key);
   const preferred = defaultTourBondKey();
   return { [KEYBINDING_SCHEME]: preferred && keys.includes(preferred) ? preferred : keys[0] ?? null };

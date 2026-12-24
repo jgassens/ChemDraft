@@ -1,0 +1,17 @@
+# ChemDraft
+
+> ChemDraft is a free, open-source desktop application for drawing molecules and reaction schemes. It runs on macOS (Apple silicon and Intel), Windows and Linux. The core is licensed under Apache-2.0.
+
+## Guides
+
+- [Open a CDXML or CDX file](https://chemdraft.ai/open-cdxml): open, edit and save the drawing, or export it as a PDF
+- [Turn a SMILES into a structure](https://chemdraft.ai/smiles-to-structure): paste one SMILES, a list or a molfile
+- [Turn a chemical name into a structure](https://chemdraft.ai/name-to-structure): type an IUPAC name, a common name or a CAS number
+- [Get an exact mass and isotope pattern](https://chemdraft.ai/isotope-pattern): read the exact mass, isotope pattern and adduct m/z of a drawn molecule
+- [Draw a reaction scheme](https://chemdraft.ai/reaction-schemes): add arrows, reagents and conditions, then export the figure
+
+## For agents and developers
+
+- [Repository](https://github.com/jgassens/ChemDraft): source code, releases and issues
+- [Agent skill](https://github.com/jgassens/ChemDraft/tree/main/skills/chemdraft): teaches AI assistants to use ChemDraft's own tools
+- [MCP server](https://github.com/jgassens/ChemDraft/tree/main/packages/chemdraft-mcp): a local server that gives AI assistants those tools

@@ -136,7 +136,7 @@ async function writeMoleculeSmiles(
   if (dativeBondCount > 0) {
     warnings.push({
       code: "export.smiles_dative_bond",
-      message: `SMILES has no dative/coordination bond: ${dativeBondCount} dashed bond(s) written as plain single.`,
+      message: `SMILES has no dative/coordination bond: ${dativeBondCount} dative bond(s) written as plain single.`,
       severity: "warning",
       objectId: molecule.id
     });

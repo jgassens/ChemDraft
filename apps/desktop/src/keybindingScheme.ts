@@ -152,7 +152,9 @@ const DEFAULT_BOND_HOTKEYS: Readonly<Record<string, string>> = {
   H: "bond.setHoveredBondDisplay.hashed",
   W: "bond.setHoveredBondDisplay.hashed",
   b: "bond.setHoveredBondDisplay.bold",
-  d: "bond.setHoveredBondDisplay.dashed"
+  // d draws the dashed single bond; D the dative arrow (over an atom, D is no key of the set).
+  d: "bond.setHoveredBondDisplay.dashed",
+  D: "bond.setHoveredBondDisplay.dative"
 };
 
 /** Resolve a built-in hover hotkey to a command id, or undefined. */

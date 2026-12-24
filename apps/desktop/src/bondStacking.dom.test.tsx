@@ -4,11 +4,13 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as oclAdapter from "@chemdraft/ocl-adapter";
+import { atomLabelAtPoint, nativeAtomLabelPressBoxes } from "@chemdraft/layout-engine";
 import { applyPatch, applyPatches, type ChemDraftDocument, type ElectronMarkObject, type MoleculeBond, type MoleculeObject, type Point } from "@chemdraft/chem-core";
 import { MainWindow } from "./MainWindow";
 import * as cleanUpStereoGuard from "./cleanUpStereoGuard";
 import * as workflow from "./documentWorkflow";
 import { deferred } from "./testSupport/deferred";
+import { centerOf, letterInk, onInk } from "./testSupport/letterInk";
 import {
   applyNativeBondDisplayStyleTarget,
   createPhase4Document,
@@ -1005,12 +1007,14 @@ describe("bond-tool drags match bond clicks", () => {
     // A hydrogen bond joins C2H9NO as separate molecules; a dative arrow and an old dashed one answer alike.
     type Outcome = [bond: string, status: string, undo: string, formula: string];
     const last = "last document change";
+    const dashedSingleStatus = "Dashed single bond: counts as a real bond. For a metal use Dative Bond.";
     const refused = (noun: string): Outcome =>
       ["unchanged", `A hydrogen bond cannot be drawn as a ${noun}; make it a real bond first (key 1, 2 or 3)`, "", "C2H9NO"];
     const table: Record<string, { hydrogen: Outcome; dashedSingle: Outcome; dative: Outcome }> = {
       "tool.bond": {
         hydrogen: ["single", "Changed bond order", last, "C2H7NO"],
-        dashedSingle: ["double", "Changed bond order", last, "C2H6NO"],
+        // The Bond tool makes a dashed single bond plain, as it does an arrow or an old dashed dative bond.
+        dashedSingle: ["single", "Made bond plain", "Made bond plain", "C2H7NO"],
         dative: ["single", "Made bond plain", "Made bond plain", "C2H7NZn"]
       },
       "tool.doubleBond": {
@@ -1043,10 +1047,11 @@ describe("bond-tool drags match bond clicks", () => {
         dashedSingle: ["single bold", "Applied bold bond style", last, "C2H7NO"],
         dative: ["single bold", "Applied bold bond style", last, "C2H7NZn"]
       },
+      // The Dashed tool draws the dashed single bond: a real single bond, on a hydrogen bond, an arrow and an old dative bond too.
       "tool.dashedBond": {
-        hydrogen: refused("dashed bond"),
-        dashedSingle: ["single dashed", "Set bond to dashed (dative): no covalent valence on either atom", last, "C2H9NO"],
-        dative: ["unchanged", "dashed bond already applied", "", "C2H8NZn"]
+        hydrogen: ["single dashed-single", dashedSingleStatus, last, "C2H7NO"],
+        dashedSingle: ["unchanged", "dashed single bond already applied", "", "C2H7NO"],
+        dative: ["single dashed-single", dashedSingleStatus, last, "C2H7NZn"]
       },
       "tool.doubleBond:dashed": {
         hydrogen: ["double dashed-second-line", "Set bond to a double bond with one line dashed", last, "C2H6NO"],
@@ -1065,8 +1070,13 @@ describe("bond-tool drags match bond clicks", () => {
       const after = middle(clicked.after[0]!);
       if (bond === "unchanged") expect(clicked.after).toEqual(clicked.before);
       else expect([after.order, after.display?.bondStyle].filter(Boolean).join(" ")).toBe(bond);
+      // A status that already ends in a period (the Dashed tool's) takes the note after a space alone.
+      const joiner = statusText.endsWith(".") ? " " : ". ";
       const formulaNote = start!.chemistry!.formula === "C2H8NZn" && formula !== "C2H8NZn"
-        ? `. The formula changed from C2H8NZn to ${formula} because a dashed bond doesn't count toward valence.` : "";
+        ? `${joiner}The formula changed from C2H8NZn to ${formula} because a dative bond doesn't count toward valence.`
+        // A hydrogen bond made real: only the three kind tools say so.
+        : kind === "hydrogen bond" && tool === "tool.dashedBond"
+          ? `${joiner}The formula changed from C2H9NO to ${formula} because a hydrogen bond is not a chemical bond.` : "";
       expect([clicked.statusText, clicked.undoable, clicked.after[0]!.chemistry?.formula]).toEqual([statusText + formulaNote, undo !== "", formula]);
       if (undo) expect(clicked.undoStatus).toBe(`Undid ${undo}`);
 
@@ -1093,8 +1103,35 @@ describe("bond-tool drags match bond clicks", () => {
       const edited = await held(7, 1.6);
       expect(edited.after[0]!.atoms).toEqual(edited.before[0]!.atoms);
       expect(middle(edited.after[0]!).order).toBe("single");
-      // As on a plain bond of this length, a free angle that stops short of the partner is drawn as aimed.
-      for (const [degrees, reach] of [[22, 1.6], [7, 1]] as const) {
+      // The N's last letter (its H2, which this bond leaves where the label puts it, for the O has an H of its own to give and
+      // the hydrogen bond is left out of the label's layout) is the N's: let go on it the drag edits the bond as it does on the N.
+      const boxes = nativeAtomLabelPressBoxes(molecules(document)[0]!);
+      const last = boxes.labels.find(label => label.atomId === "b")!.letters.at(-1)!;
+      const letter = { x: last.x + last.width - 1, y: last.y + last.height - 1 };
+      expect(atomLabelAtPoint(boxes, letter), "on the H").toMatchObject({ atomId: "b", drawn: true });
+      const onH = await run("tool.bond", document, { from: 0, to: letter, altKey: true }, "held-on-H");
+      expect(onH.after, "on the H").toEqual(edited.after);
+      // The moved H itself, found in the label plans and not by the press boxes the release is judged by: let go on the middle of its
+      // letter the drag edits the bond as on the N; let go on blank paper 12 px beside it, off every letter and the line, it draws.
+      const ink = letterInk(molecules(document)[0]!);
+      const hydrogen = ink.find(box => box.atomId === "b" && box.text === "H");
+      expect(hydrogen, "the N draws an H").toBeDefined();
+      const middleOfH = centerOf(hydrogen!), nitrogen = molecules(document)[0]!.atoms.find(atom => atom.id === "b")!;
+      expect(atomLabelAtPoint(boxes, middleOfH), "on the moved H").toMatchObject({ atomId: "b", drawn: true });
+      const onMovedH = await run("tool.bond", document, { from: 0, to: middleOfH, altKey: true }, "held-on-moved-H");
+      expect(onMovedH.after, "on the moved H").toEqual(edited.after);
+      const outward = Math.atan2(middleOfH.y - nitrogen.y, middleOfH.x - nitrogen.x) * 180 / Math.PI;
+      for (const side of [-1, 1]) {
+        const beside = polar(middleOfH, outward + side * 90, 12);
+        expect(onInk(ink, beside, 1), `beside the H ${side}`).toBe(false);
+        expect(atomLabelAtPoint(boxes, beside), `beside the H ${side}`).toBeUndefined();
+        const blank = await run("tool.bond", document, { from: 0, to: beside, altKey: true }, `held-beside-H-${side}`);
+        expect(blank.after[0]!.atoms, `beside the H ${side}`).toHaveLength(5);
+        expect(middle(blank.after[0]!), `beside the H ${side}`).toEqual(middle(blank.before[0]!));
+      }
+      // As on a plain bond of this length, a free angle that stops short of the partner is drawn as aimed: 15 degrees
+      // off the bond to the other side of it, where the N has no letters.
+      for (const [degrees, reach] of [[-8, 1.6], [7, 1]] as const) {
         const { before, after, undoable } = await held(degrees, reach);
         expect(undoable, `${degrees}`).toBe(true);
         expect(after[0]!.atoms, `${degrees}`).toHaveLength(5);
@@ -1226,14 +1263,16 @@ describe("bond-tool drags match bond clicks", () => {
     });
 
     it.each(joins)("%s, atom %i: a bond begun on empty page and let go there adds one carbon and keeps the bond", async (kind, onto, away, _joined, _structure, formula) => {
-      const document = joined(kind), [held] = molecules(document), at = held!.atoms[onto]!, press = polar(at, away, L);
+      const document = joined(kind), [held] = molecules(document), at = held!.atoms[onto]!;
+      // The N's NH2 stands with its H below it and its 2 at 67 degrees, which is no empty page: that press starts at 35.
+      const toward = kind === "hydrogen bond" && onto === 1 ? 35 : away, press = polar(at, toward, L);
       for (const reach of [0.6, 1]) {
         await mount("tool.bond", document, `page-${kind}-${onto}-${reach}`);
         const surface = container.querySelector(".page")!;
         await pointer("pointerdown", press, surface);
-        await pointer("pointermove", polar(press, away + 180, reach * L), surface);
+        await pointer("pointermove", polar(press, toward + 180, reach * L), surface);
         const shown = molecules(current());
-        await pointer("pointerup", polar(press, away + 180, reach * L), surface);
+        await pointer("pointerup", polar(press, toward + 180, reach * L), surface);
         const after = molecules(current());
         expect(after).toHaveLength(1);
         expect(shown).toEqual(after);

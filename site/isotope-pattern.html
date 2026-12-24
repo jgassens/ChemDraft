@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Isotope pattern and exact mass calculator | ChemDraft</title>
+    <meta name="description" content="Draw a molecule and read its exact mass, isotope pattern and adduct m/z values. ChemDraft is free on Mac, Windows and Linux and calculates offline.">
+    <link rel="canonical" href="https://chemdraft.ai/isotope-pattern">
+    <meta property="og:type" content="article">
+    <meta property="og:site_name" content="ChemDraft">
+    <meta property="og:title" content="Isotope pattern and exact mass calculator | ChemDraft">
+    <meta property="og:description" content="Draw a molecule and read its exact mass, isotope pattern and adduct m/z values. ChemDraft is free on Mac, Windows and Linux and calculates offline.">
+    <meta property="og:url" content="https://chemdraft.ai/isotope-pattern">
+    <meta property="og:image" content="https://chemdraft.ai/assets/share-card.png">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta property="og:image:alt" content="The ChemDraft window with a Suzuki coupling drawn on the page">
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:image" content="https://chemdraft.ai/assets/share-card.png">
+    <meta name="twitter:image:alt" content="The ChemDraft window with a Suzuki coupling drawn on the page">
+    <meta name="twitter:title" content="Isotope pattern and exact mass calculator | ChemDraft">
+    <meta name="twitter:description" content="Draw a molecule and read its exact mass, isotope pattern and adduct m/z values. ChemDraft is free on Mac, Windows and Linux and calculates offline.">
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "FAQPage",
+        "url": "https://chemdraft.ai/isotope-pattern",
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "How do I get the pattern of an ion?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Draw the ion with its charge. The envelope then shows m/z, corrected for the electron mass. At 2+, M+1 sits about 0.5 above M, and a chlorine M+2 about 1."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Can I use a labeled compound?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Yes. Type D as an atom label, or paste a SMILES with [13CH3] in it. A labeled atom counts as 100% that isotope, and the rest keep their natural abundance."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Why is my M+1 peak slightly taller than the textbook value?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "ChemDraft uses the isotope tables of IsoSpec, which put carbon-13 at 1.0788%. The commonly quoted value is 1.07%, so carbon’s share of M+1 comes out 0.8% larger."
+            }
+          }
+        ]
+      }
+    </script>
+    <link rel="icon" href="assets/chemdraft-icon.png" type="image/png">
+    <link rel="preconnect" href="https://use.typekit.net">
+    <link rel="preconnect" href="https://p.typekit.net">
+    <link rel="stylesheet" href="https://use.typekit.net/yrs0uxx.css">
+    <link rel="stylesheet" href="style.css">
+  </head>
+  <body>
+    <header class="site-header">
+      <a class="brand" href="./" aria-label="ChemDraft home">
+        <img class="brand-icon" src="assets/chemdraft-icon.png" width="28" height="28" alt="">
+        <span class="brand-name">ChemDraft</span>
+      </a>
+      <nav class="site-nav" aria-label="Primary navigation">
+        <a href="./#features">Features</a>
+        <a href="./#assistants">AI assistants</a>
+        <a href="./#support">Support</a>
+        <a href="https://github.com/jgassens/ChemDraft">GitHub</a>
+      </nav>
+    </header>
+
+    <main class="project-page chemdraft-signal">
+      <section class="app-hero">
+        <p class="index-number">Guide</p>
+        <h1>Get an exact mass and isotope pattern</h1>
+        <p class="lead">Draw a molecule in ChemDraft, select it, and the Molecular Inspector shows its exact mass, average mass, isotope pattern and the m/z of its common ions. It is free and works offline.</p>
+      </section>
+
+      <article class="features guide">
+        <div class="feature-row feature-row-text">
+          <p class="index-number">Steps</p>
+          <div class="copy-stack">
+            <h2>From drawing to numbers</h2>
+            <ol class="guide-steps">
+              <li>Draw the molecule, or paste its SMILES.</li>
+              <li>Select it and choose <strong>Analyze ▸ Molecular Inspector…</strong></li>
+              <li>Click <strong>Composition</strong> for the formula, the average mass and the monoisotopic mass, which is the exact mass.</li>
+              <li>Click <strong>Mass Spec</strong> for the ions and the isotope envelope.</li>
+              <li>Click <strong>Copy</strong> for plain text or <strong>Copy as Markdown</strong> for a table. You get the section you are looking at, including the peak list with relative intensities.</li>
+            </ol>
+            <figure class="feature-shot">
+              <a class="feature-shot-link" href="assets/inspector-isotope-envelope.webp"><img src="assets/inspector-isotope-envelope.webp" width="2240" height="1067" alt="Diclofenac selected on the page beside the Molecular Inspector, open to Mass Spec, with a list of ion m/z values and a stick plot of the isotope envelope: tall peaks at 295.0167 and 297.0137 and a small one at 296.0200."></a>
+              <figcaption>Diclofenac. Its two chlorines make the M+2 peak at 297.0137 almost two thirds as tall as the first.</figcaption>
+            </figure>
+          </div>
+        </div>
+
+        <div class="feature-row feature-row-text">
+          <p class="index-number">Ions</p>
+          <div class="copy-stack">
+            <h2>Which ions are listed</h2>
+            <p>For a neutral molecule: <span class="ion">[M+H]<sup>+</sup></span>, <span class="ion">[M+Na]<sup>+</sup></span>, <span class="ion">[M+K]<sup>+</sup></span>, <span class="ion">[M+NH<sub>4</sub>]<sup>+</sup></span>, <span class="ion">[M+2H]<sup>2+</sup></span>, <span class="ion">[M−H]<sup>−</sup></span>, <span class="ion">[M+Cl]<sup>−</sup></span>, <span class="ion">[M+HCOO]<sup>−</sup></span> and <span class="ion">[M−2H]<sup>2−</sup></span>.</p>
+            <p>You also get <span class="ion">[M+H]<sup>+</sup></span> minus water, ammonia, CO, CO<sub>2</sub>, formic acid, methanol or HCl, if the formula has the atoms for it. This is arithmetic and predicts no fragments.</p>
+          </div>
+        </div>
+
+        <div class="feature-row feature-row-text">
+          <p class="index-number">Limits</p>
+          <div class="copy-stack">
+            <h2>What the envelope leaves out</h2>
+            <p>It is theoretical, with no fragments or instrument resolution. Only the 40 most intense peaks are plotted and copied, none below 0.01% of the tallest. To leave out a salt’s counterion, delete it or, if offered, pick <strong>largest organic fragment</strong> under <strong>change</strong>.</p>
+          </div>
+        </div>
+
+        <div class="feature-row feature-row-text">
+          <p class="index-number">Q&amp;A</p>
+          <div class="copy-stack">
+            <h2>Common questions</h2>
+            <h3>How do I get the pattern of an ion?</h3>
+            <p>Draw the ion with its charge. The envelope then shows m/z, corrected for the electron mass. At 2+, M+1 sits about 0.5 above M, and a chlorine M+2 about 1.</p>
+            <h3>Can I use a labeled compound?</h3>
+            <p>Yes. Type D as an atom label, or paste a SMILES with [13CH3] in it. A labeled atom counts as 100% that isotope, and the rest keep their natural abundance.</p>
+            <h3>Why is my M+1 peak slightly taller than the textbook value?</h3>
+            <p>ChemDraft uses the isotope tables of IsoSpec, which put carbon-13 at 1.0788%. The commonly quoted value is 1.07%, so carbon’s share of M+1 comes out 0.8% larger.</p>
+          </div>
+        </div>
+
+        <div class="feature-row feature-row-text">
+          <p class="index-number">Get it</p>
+          <div class="copy-stack">
+            <p>Free and open source, for Mac, Windows and Linux.</p>
+            <a class="download-box" href="./">Download ChemDraft</a>
+          </div>
+        </div>
+
+        <div class="feature-row feature-row-text">
+          <p class="index-number">More guides</p>
+          <div class="copy-stack">
+            <ul class="feature-list feature-list-columns">
+              <li><a class="text-link" href="open-cdxml">Open a CDXML or CDX file</a></li>
+              <li><a class="text-link" href="smiles-to-structure">Turn a SMILES into a structure</a></li>
+              <li><a class="text-link" href="name-to-structure">Turn a chemical name into a structure</a></li>
+              <li><a class="text-link" href="reaction-schemes">Draw a reaction scheme</a></li>
+            </ul>
+          </div>
+        </div>
+      </article>
+    </main>
+
+    <footer class="site-footer">
+      <span>ChemDraft</span>
+      <nav aria-label="Footer navigation">
+        <a href="https://github.com/jgassens/ChemDraft/issues">Support</a>
+        <a href="https://github.com/jgassens/ChemDraft">GitHub</a>
+        <a href="privacy">Privacy</a>
+      </nav>
+    </footer>
+  </body>
+</html>
