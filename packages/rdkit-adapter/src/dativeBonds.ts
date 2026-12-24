@@ -197,12 +197,20 @@ export function engineInput(value: string, engine: ParsingEngine, asRead: RdkitJ
 }
 
 /**
- * The two atoms of each dative bond that an analysis of this SMILES leaves out, donor first, numbered as in the
- * `sourceAtomIndices` of its source composition. Empty when none is left out.
+ * Whether a nonmetal donor of a dative bond that an analysis of this SMILES leaves out has an odd number of unpaired
+ * electrons without the bond. The donated pair is two of a carbene's, so an even number is no radical.
  */
-export async function leftOutDativeBondEnds(smiles: string): Promise<LeftOutBonds["ends"]> {
-  const input = engineInput(smiles, await ensureRdkit(), undefined);
-  return typeof input === "string" ? [] : input.bonds.ends;
+export async function hasRadicalDativeDonor(smiles: string): Promise<boolean> {
+  const engine = await ensureRdkit(), input = engineInput(smiles, engine, undefined);
+  if (typeof input === "string" || input.leftOut.length === 0) return false;
+  const mol = engine.get_mol(input.value);
+  if (!mol) return false;
+  try {
+    const atoms = rdkitAtoms(JSON.parse(mol.get_json!()) as RdkitJson);
+    return input.bonds.ends.some(([donor]) => atoms[donor]!.nRad % 2 !== 0 && !isMetalSymbol(elementSymbol(atoms[donor]!.z)));
+  } finally {
+    mol.delete();
+  }
 }
 
 /** Whether a molfile's ordinary reading shows a dative bond that may be miscounted. */

@@ -400,7 +400,8 @@ describe("chemdraft reaction", () => {
     const outputs: Record<string, string> = { "not-a-smiles": "bad-agent.svg", "[CH3]": "radical-agent.svg", [tempo]: "tempo-agent.svg",
       "[CH2]N->B": "dative-radical-agent.svg", "[NH2]->B": "dative-donor-radical-agent.svg",
       "[NH2]->B.[NH2]->B": "dative-two-radicals-agent.svg",
-      "Cl[Cu]Cl.[NH2]->B": "dative-radical-beside-catalyst-agent.svg" };
+      "Cl[Cu]Cl.[NH2]->B": "dative-radical-beside-catalyst-agent.svg",
+      "Cl[Cu]OCC[NH]->B": "dative-radical-on-catalyst-agent.svg", "[2H]->B": "dative-deuterium-agent.svg" };
     for (const agent of Object.keys(outputs)) {
       const out = join(outputDirectory, outputs[agent]!);
       const stdout: string[] = [];
@@ -435,8 +436,11 @@ describe("chemdraft reaction", () => {
     const formulas = {
       "CC(=O)O[Cu]OC(C)=O.c1ccn(->B)cc1": "C9H14BCuNO4", "Cl[Co]Cl.N->B": "BCl2CoH6N", "Cl[Fe](Cl)Cl.N->B": "BCl3FeH6N",
       "O=[Mn]=O.N->B": "BH6MnNO2", "N->[Cu](<-N)(Cl)Cl.N->B": "BCl2CuH12N3", "N->[Cu+2].N->B": "BCuH9N2",
-      // Equal parts share one entry, and a drawn [H] at the bond keeps its number.
-      "Cl[Cu]Cl.N->B.N->B": "B2Cl2CuH12N2", "Cl[Cu]Cl.[H]N([H])([H])->B": "BCl2CuH6N"
+      // Equal parts, and a drawn [H] at the bond.
+      "Cl[Cu]Cl.N->B.N->B": "B2Cl2CuH12N2", "Cl[Cu]Cl.[H]N([H])([H])->B": "BCl2CuH6N",
+      // The metal in one part with the bond; then a carbene, whose two electrons are the bond, and a drawn hydrogen.
+      "Cl[Cu]OCCN->B": "C2H9BClCuNO", "Cl[Fe](Cl)OCCN->B": "C2H9BCl2FeNO", "C[Al](C)OCCN->B": "C4H15AlBNO",
+      "CN1C=CN(C)[C]1->B": "C5H11BN2", "N->[H]": "H4N"
     };
     const agents = Object.keys(formulas);
     const rendered = await renderReactionScheme({ reactants: ["CCO"], products: ["CC=O"], agents });
