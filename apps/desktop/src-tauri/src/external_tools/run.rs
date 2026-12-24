@@ -10,8 +10,11 @@ use std::{
     collections::VecDeque,
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
-    sync::{Arc, Condvar, Mutex},
+    process::{ChildStdin, Command, Stdio},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Condvar, Mutex,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -176,14 +179,23 @@ pub(super) fn supervision_limit(limit: Duration) -> Duration {
 pub(super) fn poll_wait(wait_ms: u64) -> Duration {
     Duration::from_millis(wait_ms.min(1000))
 }
-// Keep credential-file lifetime within the bound run, including failed spawns.
-pub(super) struct RunConfigCleanup(pub(super) Option<PathBuf>);
+// Keep credential and attachment file lifetime within the bound run, including failed spawns.
+pub(super) struct RunConfigCleanup(pub(super) Vec<PathBuf>);
 impl Drop for RunConfigCleanup {
     fn drop(&mut self) {
-        if let Some(path) = &self.0 {
+        for path in &self.0 {
             let _ = std::fs::remove_file(path);
         }
     }
+}
+/// Sees each stdout line, bounded like the buffer, before it is buffered. Returning false stops
+/// the run.
+pub(super) type StdoutObserver = Box<dyn FnMut(&[u8]) -> bool + Send>;
+#[derive(Default)]
+pub(super) struct RunExtras {
+    /// Host-written inputs, removed when the run ends or fails to start.
+    pub(super) files: Vec<PathBuf>,
+    pub(super) stdout_observer: Option<StdoutObserver>,
 }
 
 impl ToolRun {
@@ -224,6 +236,7 @@ impl ToolRun {
             output_limit,
             None,
             codex_auth,
+            RunExtras::default(),
         )
     }
     pub(super) fn spawn_bound(
@@ -233,6 +246,7 @@ impl ToolRun {
         timeout: Duration,
         binding: Option<RunBinding>,
         codex_auth: Option<CodexAuth>,
+        extras: RunExtras,
     ) -> Result<Arc<Self>, String> {
         Self::spawn_supervised(
             rendered,
@@ -242,8 +256,10 @@ impl ToolRun {
             None,
             binding,
             codex_auth,
+            extras,
         )
     }
+    #[allow(clippy::too_many_arguments)]
     fn spawn_supervised(
         rendered: RenderedRun,
         cwd: &Path,
@@ -252,7 +268,10 @@ impl ToolRun {
         output_limit: Option<usize>,
         binding: Option<RunBinding>,
         codex_auth: Option<CodexAuth>,
+        extras: RunExtras,
     ) -> Result<Arc<Self>, String> {
+        // Armed first: every early return below removes the staged files too.
+        let attachment_cleanup = RunConfigCleanup(extras.files);
         #[cfg(test)]
         let environment = {
             super::test_support::check_path(&rendered.program)?;
@@ -272,8 +291,13 @@ impl ToolRun {
             .map(|home| home.apply(environment))
             .unwrap_or_else(|| environment.clone());
         let mut auth_cleanup = CodexAuthCleanup(codex_auth);
-        let config_cleanup =
-            RunConfigCleanup(binding.as_ref().map(|_| cwd.join("claude-mcp.json")));
+        let config_cleanup = RunConfigCleanup(
+            binding
+                .as_ref()
+                .map(|_| cwd.join("claude-mcp.json"))
+                .into_iter()
+                .collect(),
+        );
         if rendered
             .program
             .extension()
@@ -360,19 +384,20 @@ impl ToolRun {
             child.stdout.take().expect("piped stdout"),
             OutputStream::Stdout,
             shared.clone(),
+            extras.stdout_observer,
         );
         let stderr = reader(
             child.stderr.take().expect("piped stderr"),
             OutputStream::Stderr,
             shared.clone(),
+            None,
         );
-        let mut stdin = child.stdin.take().expect("piped stdin");
+        let stdin = child.stdin.take().expect("piped stdin");
         // A separate writer lets the watchdog stop a child that never consumes stdin.
-        let writer = thread::spawn(move || {
-            if let Some(text) = rendered.stdin {
-                let _ = stdin.write_all(text.as_bytes());
-            }
-            drop(stdin);
+        let stop_input = Arc::new(AtomicBool::new(false));
+        let writer = thread::spawn({
+            let stop = stop_input.clone();
+            move || write_input(stdin, rendered.stdin.as_deref().unwrap_or(""), &stop)
         });
         // Test seams: a test may hold this run's timeout until its child is ready, and observe the
         // configured timeout and terminal status of each run in its directory.
@@ -468,6 +493,9 @@ impl ToolRun {
             drop(job);
             // The child (and its Windows Job Object) has exited; discard credentials now.
             drop(config_cleanup);
+            drop(attachment_cleanup);
+            // Bounded: see write_input.
+            stop_input.store(true, Ordering::SeqCst);
             let _ = writer.join();
             let _ = stdout.join();
             let _ = stderr.join();
@@ -608,10 +636,69 @@ fn retention_expired(finished: Option<Instant>, polled: Option<Instant>, now: In
         || polled.is_some_and(|at| now.duration_since(at) >= Duration::from_secs(60))
 }
 
+/// Writes the prompt, then closes stdin. A child that exits early fails the write. On Unix the
+/// write is non-blocking and gives up once the supervisor sets `stop` after the process group is
+/// gone, so a reader that escaped the group cannot hold this thread. On Windows the Job Object is
+/// terminated before `stop` is set, which closes every reader and fails a blocked write.
+fn write_input(mut stdin: ChildStdin, text: &str, stop: &AtomicBool) {
+    #[cfg(unix)]
+    let fd = {
+        use std::os::unix::io::AsRawFd;
+        let fd = stdin.as_raw_fd();
+        // SAFETY: fd is the open pipe end this thread owns; only its status flags change.
+        unsafe {
+            let flags = libc::fcntl(fd, libc::F_GETFL);
+            if flags >= 0 {
+                libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
+            }
+        }
+        fd
+    };
+    let mut rest = text.as_bytes();
+    while !rest.is_empty() && !stop.load(Ordering::SeqCst) {
+        match stdin.write(rest) {
+            Ok(0) => break,
+            Ok(n) => rest = &rest[n..],
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => (),
+            #[cfg(unix)]
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                let mut ready = libc::pollfd {
+                    fd,
+                    events: libc::POLLOUT,
+                    revents: 0,
+                };
+                // SAFETY: one initialized pollfd for the descriptor this thread owns.
+                unsafe {
+                    libc::poll(&mut ready, 1, 50);
+                }
+            }
+            Err(_) => break,
+        }
+    }
+}
+
+fn observe(observer: &mut Option<StdoutObserver>, shared: &Shared, line: &[u8]) {
+    if observer.as_mut().is_some_and(|observe| !observe(line)) {
+        *observer = None;
+        {
+            let mut b = shared.buffer.lock().unwrap();
+            if b.status.is_running() {
+                b.cancel.get_or_insert(KillReason::Cancelled);
+            }
+        }
+        shared.push(
+            OutputStream::Stderr,
+            b"ChemDraft could not record that this run saw attached files, so it was stopped.",
+            false,
+        );
+    }
+}
+
 fn reader(
     input: impl Read + Send + 'static,
     stream: OutputStream,
     shared: Arc<Shared>,
+    mut observer: Option<StdoutObserver>,
 ) -> thread::JoinHandle<()> {
     thread::spawn(move || {
         let mut reader = BufReader::new(input);
@@ -625,6 +712,7 @@ fn reader(
             };
             if available.is_empty() {
                 if !line.is_empty() || truncated {
+                    observe(&mut observer, &shared, &line);
                     shared.push(stream, &line, truncated);
                 }
                 break;
@@ -654,6 +742,7 @@ fn reader(
                 if line.last() == Some(&b'\r') {
                     line.pop();
                 }
+                observe(&mut observer, &shared, &line);
                 shared.push(stream, &line, truncated);
                 line.clear();
                 truncated = false;

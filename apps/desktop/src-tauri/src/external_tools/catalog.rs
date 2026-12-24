@@ -248,6 +248,11 @@ pub struct ToolRunInputs<'a> {
     pub model: Option<&'a str>,
     pub effort: Option<Effort>,
     pub managed_copy: bool,
+    /// Already checked by `attachments::check`. Codex images are staged by the caller under
+    /// `attachments::codex_image_names` in the run directory.
+    pub attachments: &'a [super::attachments::Attachment],
+    /// Set for every run of a conversation that carried a file: search the web, never open pages.
+    pub block_web_fetch: bool,
 }
 #[derive(Debug, Clone)]
 pub struct RenderedRun {
@@ -290,11 +295,14 @@ pub fn render_run(spec: &ToolSpec, input: ToolRunInputs<'_>) -> Result<RenderedR
             ]);
             args.push(path(input.mcp_config_file));
             // Bare web permission names cover every domain; host-owned, never plugin input.
+            // Opening pages could carry an attached file's contents to any address.
+            let (tools, allowed) = if input.block_web_fetch {
+                ("WebSearch", "mcp__chemdraft__*,WebSearch")
+            } else {
+                ("WebSearch,WebFetch", "mcp__chemdraft__*,WebSearch,WebFetch")
+            };
+            args.extend(strings(&["--tools", tools, "--allowedTools", allowed]));
             args.extend(strings(&[
-                "--tools",
-                "WebSearch,WebFetch",
-                "--allowedTools",
-                "mcp__chemdraft__*,WebSearch,WebFetch",
                 "--permission-mode",
                 "dontAsk",
                 "--permission-prompts",
@@ -322,13 +330,24 @@ pub fn render_run(spec: &ToolSpec, input: ToolRunInputs<'_>) -> Result<RenderedR
             if let Some(effort) = input.effort {
                 args.extend(strings(&["--effort", effort.as_str()]));
             }
-            let message = serde_json::json!({"type":"user", "message":{"role":"user", "content":input.prompt_file}});
+            let content = if input.attachments.is_empty() {
+                serde_json::Value::from(input.prompt_file)
+            } else {
+                super::attachments::claude_content(input.attachments, input.prompt_file)
+            };
+            let message =
+                serde_json::json!({"type":"user", "message":{"role":"user", "content":content}});
             (args, format!("{message}\n"))
         }
         ToolId::Codex => {
             let mut args = strings(&["exec"]);
             if let Some(id) = input.resume_id {
                 args.extend(strings(&["resume", id]));
+            }
+            // One value per occurrence, attached with '=' and followed by another option, so the
+            // list can never take the trailing "-" or any other argument.
+            for name in super::attachments::codex_image_names(input.attachments) {
+                args.push(format!("--image={name}"));
             }
             args.push("--json".into());
             if input.resume_id.is_none() {
@@ -352,7 +371,11 @@ pub fn render_run(spec: &ToolSpec, input: ToolRunInputs<'_>) -> Result<RenderedR
             }
             for setting in [
                 "approval_policy=\"never\"",
-                "web_search=\"live\"",
+                if input.block_web_fetch {
+                    "web_search=\"cached\""
+                } else {
+                    "web_search=\"live\""
+                },
                 "check_for_update_on_startup=false",
                 "analytics.enabled=false",
             ] {
@@ -403,7 +426,12 @@ pub fn render_run(spec: &ToolSpec, input: ToolRunInputs<'_>) -> Result<RenderedR
                     format!("model_reasoning_effort=\"{}\"", effort.as_str()),
                 ]);
             }
-            (args, input.prompt_file.to_owned())
+            let prompt = if input.attachments.is_empty() {
+                input.prompt_file.to_owned()
+            } else {
+                super::attachments::codex_prompt(input.attachments, input.prompt_file)
+            };
+            (args, prompt)
         }
     };
     if spec.tool == ToolId::Codex {
