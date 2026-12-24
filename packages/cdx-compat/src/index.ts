@@ -88,6 +88,7 @@ import {
   writeCdx,
   type CdxElement
 } from "./cdxBinary";
+import { recordLabelEnds } from "./labelEnds";
 import { abbreviationExpansionIssue, cdxmlAtomChemistry, cdxmlAtomHydrogens, cdxmlAtomNativeState, cdxmlBondKey, cdxmlConnectionPointDeclaresAtom, cdxmlNodeIsIsotopicElement, restoreCdxmlAbbreviations } from "./abbreviations";
 export { cdxmlBondKey, remapJoinedAbbreviationSources } from "./abbreviations";
 import { cdxmlElementReading, cdxmlElementTextReading, cdxmlNodeLabelRead, cdxmlNodeOwnLabelText, cdxmlNodeTypeIsLabel, cdxmlReadsHydrogenBond, cdxmlTextShowsElement, elementFromCdxmlAtom, isCdxmlConnectionPoint, type CdxmlImportedElementAtom } from "./cdxmlNodeReading";
@@ -5849,6 +5850,7 @@ function importFragment(
       if (id) cdxmlAbbreviationBonds.set(id, named.length === 1 && !cdxmlAbbreviationBonds.has(id) ? cdxmlBondKey(named[0]) : "");
     }
   }
+  recordLabelEnds(atoms, normalizedBonds, abbreviationRecords, cdxmlAbbreviationBonds);
   const cdxmlAbbreviationAttachmentsByBondId = Object.fromEntries(bonds.flatMap((bond, index) => {
     const attrs = bondElements[index].attributes;
     return attrs.BeginAttach !== undefined || attrs.EndAttach !== undefined

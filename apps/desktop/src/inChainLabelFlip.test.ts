@@ -1,0 +1,268 @@
+// A group inside a chain, opened from a CDXML file ("CONH" between two bonds), reads with each end at its own bond after
+// every edit the app makes; nothing that is saved changes, and a second flip gives the first picture back.
+
+import { describe, expect, it } from "vitest";
+import { exportDocumentToCdx, exportDocumentToCdxml, openChemDraftPayload } from "@chemdraft/cdx-compat";
+import { deserializeDocument, serializeDocument, type ChemDraftDocument, type MoleculeAtom, type MoleculeObject } from "@chemdraft/chem-core";
+import { exportDocumentToSvg } from "@chemdraft/export-engine";
+import { withNativeLabelBondSides } from "@chemdraft/document-workflow-core";
+import { atomLabelAtPoint, nativeAtomLabelPressBoxes, planMoleculeAtomLabels } from "@chemdraft/layout-engine";
+import { inChainGroupFiles } from "../../../packages/cdx-compat/src/labelEnds.testkit";
+import {
+  applyFreeformSingleBondToolAtPoint, applyNativeAtomElementTarget, applyNativeAtomLabelDraft, applyNativeMoleculeDeleteTarget, applySingleBondToolAtNativeAtom,
+  copyAsMergedMolecule, copyAsSmiles, createSelectionClipboardPayload, duplicateSelectedDocumentObjects, finishNativeAtomLabelEdit, flipSelectedDocumentObjects,
+  insertNativeSingleBondMolecule, normalizeCommittedDocument, parseSelectionClipboardPayload, pasteSelectionClipboardPayload, rotateSelectedDocumentObjects90,
+  selectDocumentObjects, serializeSelectionClipboardPayload
+} from "./documentWorkflow";
+import { createAtomLabelDraftRollback, recordAtomLabelDraftRollback, restoreAtomLabelDraft, type AtomLabelDraftState } from "./atomLabelDraft";
+
+const moleculesOf = (document: ChemDraftDocument) =>
+  document.pages[0]!.objects.filter((object): object is MoleculeObject => object.type === "molecule");
+const moleculeOf = (document: ChemDraftDocument, index = 0) => moleculesOf(document)[index]!;
+const selected = (document: ChemDraftDocument, id = moleculeOf(document).id) => selectDocumentObjects(document, document.pages[0]!.id, [id]);
+const open = (label: string) => normalizeCommittedDocument(openChemDraftPayload(inChainGroupFiles[label]!).document!, { preserveElectronMarks: true });
+const groupOf = (molecule: MoleculeObject): MoleculeAtom => molecule.atoms.find((atom) => atom.labelLiteral)!;
+const flip = (document: ChemDraftDocument, axis: "horizontal" | "vertical" = "horizontal") =>
+  normalizeCommittedDocument(flipSelectedDocumentObjects(selected(document), axis));
+const turn = (document: ChemDraftDocument, times = 1): ChemDraftDocument =>
+  times === 0 ? document : turn(normalizeCommittedDocument(rotateSelectedDocumentObjects90(selected(document))), times - 1);
+const svg = (document: ChemDraftDocument): string => {
+  const { contents } = exportDocumentToSvg(document);
+  expect(contents).toContain("data-atom-label");
+  return contents;
+};
+const target = (document: ChemDraftDocument, atomId: string, molecule = moleculeOf(document)) =>
+  ({ kind: "atom" as const, objectId: molecule.id, atomId, distanceToPointer: 0 });
+const atomNamed = (molecule: MoleculeObject, element: string) => molecule.atoms.find((atom) => atom.element === element)!;
+/** The group's lines as drawn, top to bottom. */
+function drawn(molecule: MoleculeObject): string[] {
+  const plan = planMoleculeAtomLabels(molecule).find(({ atom }) => atom.id === groupOf(molecule).id)!;
+  const upper = plan.labelAnchor?.stacked?.upper;
+  return upper === undefined ? [plan.label] : [plan.label.slice(0, upper), plan.label.slice(upper)];
+}
+const withoutRecord = (document: ChemDraftDocument): ChemDraftDocument => {
+  const copy = structuredClone(document);
+  for (const molecule of moleculesOf(copy)) for (const atom of molecule.atoms) delete atom.labelEnds;
+  return copy;
+};
+const remove = (document: ChemDraftDocument, element: string) =>
+  normalizeCommittedDocument(applyNativeMoleculeDeleteTarget(document, target(document, atomNamed(moleculeOf(document), element).id)));
+/** A bond drawn from the group to a new atom at `dx`, `dy` from it. */
+const draw = (document: ChemDraftDocument, dx: number, dy: number) => {
+  const molecule = moleculeOf(document), group = groupOf(molecule);
+  return normalizeCommittedDocument(applyFreeformSingleBondToolAtPoint(document, molecule.id, group.id, { x: group.x + dx, y: group.y + dy }, { forceCustomLength: true }));
+};
+
+const poses: readonly [string, (document: ChemDraftDocument) => ChemDraftDocument][] = [
+  ["as opened", (document) => document], ["flipped left to right", (document) => flip(document)], ["flipped top to bottom", (document) => flip(document, "vertical")],
+  ["turned 90", (document) => turn(document)], ["turned 180", (document) => turn(document, 2)], ["turned 270", (document) => turn(document, 3)]
+];
+const turned: Readonly<Record<string, string>> = {
+  CONH: "HNOC", NHCO: "OCHN", COO: "OOC", CO2: "O2C", OCO: "OCO", SO2NH: "HNO2S", CONMe: "MeNOC", HNOC: "CONH", OCHN: "NHCO", CH2CONH: "HNOCH2C", NHCOCH2NH: "HNH2COCHN"
+};
+
+describe("an opened in-chain group", () => {
+  it.each(Object.keys(turned))("%s reads from its bonds after a flip and a half turn, and two flips give the first picture back", (label) => {
+    const document = open(label);
+    expect(drawn(moleculeOf(document))).toEqual([label]);
+    expect(svg(document)).toBe(svg(withoutRecord(document)));
+    expect(drawn(moleculeOf(flip(document)))).toEqual([turned[label]]);
+    expect(drawn(moleculeOf(turn(document, 2)))).toEqual([turned[label]]);
+    expect(svg(flip(flip(document)))).toBe(svg(document));
+    expect(svg(flip(flip(document, "vertical"), "vertical"))).toBe(svg(document));
+  });
+
+  it("stands on two lines, in the order of its bonds, when the chain runs up and down", () => {
+    const document = open("CONH");
+    // Turned clockwise F, at the CO, is above; turned the other way the NH is on top, and each line is turned to its bond.
+    expect(drawn(moleculeOf(turn(document)))).toEqual(["CO", "NH"]);
+    expect(drawn(moleculeOf(turn(document, 3)))).toEqual(["HN", "OC"]);
+  });
+
+  it.each(Object.keys(turned))("%s: no pose changes what is saved, copied or counted", async (label) => {
+    for (const [name, pose] of poses) {
+      const document = pose(open(label)), plain = withoutRecord(document), options = { embedNativePayload: false };
+      expect(groupOf(moleculeOf(document)).labelEnds, name).toBeDefined();
+      expect(exportDocumentToCdxml(document, options).contents, name).toBe(exportDocumentToCdxml(plain, options).contents);
+      expect(exportDocumentToCdx(document, options).bytes, name).toEqual(exportDocumentToCdx(plain, options).bytes);
+      const smiles = await copyAsSmiles(selected(document));
+      expect(smiles, name).toBeTruthy();
+      expect(smiles, name).toBe(await copyAsSmiles(selected(plain)));
+      const [molecule, before] = [moleculeOf(document), moleculeOf(open(label))];
+      expect(groupOf(molecule).element, name).toBe(label);
+      expect([molecule.structure, molecule.chemistry?.formula], name).toEqual([before.structure, before.chemistry?.formula]);
+    }
+  });
+
+  it("stands on its atom when turned or stacked, wherever the file drew its text, and there again when it is back as opened", () => {
+    const document = normalizeCommittedDocument(openChemDraftPayload(inChainGroupFiles.CONH!.replace('p="172.1 203.6"', 'p="162 203.6"')).document!, { preserveElectronMarks: true });
+    const planOf = (current: ChemDraftDocument) => planMoleculeAtomLabels(moleculeOf(current)).find(({ atom }) => atom.labelLiteral)!;
+    const { labelOffset } = groupOf(moleculeOf(document));
+    expect(labelOffset!.x).toBeLessThan(-13);
+    for (const [name, pose] of poses) {
+      const current = pose(document), group = groupOf(moleculeOf(current)), plan = planOf(current), asStored = name === "as opened" || name === "flipped top to bottom";
+      expect(group.labelOffset, name).toEqual(labelOffset);
+      expect(plan.anchorOffset, name).toEqual(asStored ? labelOffset : { x: 0, y: 0 });
+      // A press on the label as drawn, and one where only the file's place, 14 px to the left, would have it.
+      const boxes = nativeAtomLabelPressBoxes(moleculeOf(current));
+      const box = plan.layout.bounds, middle = { x: plan.anchor.x + box.x + box.width / 2, y: plan.anchor.y + box.y + box.height * 0.3 };
+      expect(atomLabelAtPoint(boxes, middle), name).toMatchObject({ atomId: group.id });
+      if (!asStored) expect(atomLabelAtPoint(boxes, { x: plan.anchor.x + box.x - 8, y: middle.y }), name).toBeUndefined();
+    }
+    expect(svg(flip(flip(document)))).toBe(svg(document));
+  });
+
+  it("shows its own charge and count in every pose, and saves them as before", () => {
+    for (const label of ["CONH", "SO2NH", "CO2"]) for (const [formalCharge, charge] of [[1, "+"], [-1, "-"], [2, "2+"]] as const) {
+      const opened = open(label);
+      groupOf(moleculeOf(opened)).formalCharge = formalCharge;
+      for (const [name, pose] of poses) {
+        const document = pose(opened), message = `${label} ${charge} ${name}`;
+        const { runs } = planMoleculeAtomLabels(moleculeOf(document)).find(({ atom }) => atom.labelLiteral)!.layout;
+        expect(runs.at(-1), message).toMatchObject({ text: charge, script: "superscript" });
+        expect(runs.filter((run) => run.script === "subscript").map((run) => run.text), message).toEqual(label === "SO2NH" || (label === "CO2" && !/turned (90|270)/.test(name)) ? ["2"] : []);
+        const options = { embedNativePayload: false };
+        expect(exportDocumentToCdxml(document, options).contents, message).toBe(exportDocumentToCdxml(withoutRecord(document), options).contents);
+      }
+    }
+  });
+
+  it("copies no atom without a record when a commit looks at the records", () => {
+    let copied = 0;
+    const molecule = moleculeOf(withoutRecord(open("CONH")));
+    const watched = { ...molecule, atoms: molecule.atoms.map((atom) => new Proxy(atom, { ownKeys: (of) => { copied++; return Reflect.ownKeys(of); } })) };
+    expect(withNativeLabelBondSides(watched)).toBe(watched);
+    expect(copied).toBe(0);
+  });
+
+  it("keeps its record through a native save, and is drawn the same", () => {
+    const document = flip(open("CONH")), again = normalizeCommittedDocument(deserializeDocument(serializeDocument(document)), { preserveElectronMarks: true });
+    expect(groupOf(moleculeOf(again)).labelEnds).toEqual(groupOf(moleculeOf(document)).labelEnds);
+    expect(svg(again)).toBe(svg(document));
+  });
+});
+
+describe("copies of an in-chain group", () => {
+  const flipped = flip(open("CONH"));
+
+  it("a pasted copy of a flipped amide is drawn as it is, and turns with its own bonds", () => {
+    const payload = parseSelectionClipboardPayload(serializeSelectionClipboardPayload(createSelectionClipboardPayload(selected(flipped))!))!;
+    const pasted = normalizeCommittedDocument(pasteSelectionClipboardPayload(flipped, payload, { x: 400, y: 500 }));
+    const copy = moleculeOf(pasted, 1);
+    expect(drawn(copy)).toEqual(["HNOC"]);
+    const back = normalizeCommittedDocument(flipSelectedDocumentObjects(selected(pasted, copy.id), "horizontal"));
+    expect(moleculesOf(back).map(drawn)).toEqual([["HNOC"], ["CONH"]]);
+  });
+
+  it("a duplicate is drawn as it is", () => {
+    expect(moleculesOf(normalizeCommittedDocument(duplicateSelectedDocumentObjects(selected(flipped)))).map(drawn)).toEqual([["HNOC"], ["HNOC"]]);
+  });
+
+  it("a merged copy names each neighbor by its new id", () => {
+    const merged = copyAsMergedMolecule([moleculeOf(flipped), { ...structuredClone(moleculeOf(flipped)), id: "other" }])!;
+    const groups = merged.atoms.filter((atom) => atom.labelEnds);
+    expect(groups.map((group) => group.labelEnds!.map(({ atomId }) => merged.atoms.find((atom) => atom.id === atomId)?.element))).toEqual([["F", "Cl"], ["F", "Cl"]]);
+    expect(groups[1]!.labelEnds!.every(({ atomId }) => atomId!.startsWith("m1_"))).toBe(true);
+  });
+
+  it.each([["the amide joined to another molecule", false], ["another molecule joined to the amide", true]])("%s keeps each end at its bond", (_name, amideAbsorbed) => {
+    // Ethane beside the amide's chlorine, joined to it by a bond drawn between the two.
+    const amide = moleculeOf(flipped), chlorine = atomNamed(amide, "Cl");
+    const document = normalizeCommittedDocument(insertNativeSingleBondMolecule(flipped, { x: chlorine.x - 90, y: chlorine.y + 60 }));
+    const ethane = moleculesOf(document).find((molecule) => molecule.id !== amide.id)!;
+    const carbon = [...ethane.atoms].sort((first, second) => Math.hypot(first.x - chlorine.x, first.y - chlorine.y) - Math.hypot(second.x - chlorine.x, second.y - chlorine.y))[0]!;
+    const [from, start, to] = amideAbsorbed ? [ethane, carbon, chlorine] : [amide, chlorine, carbon];
+    const joined = normalizeCommittedDocument(applyFreeformSingleBondToolAtPoint(document, from.id, start.id, to, { forceCustomLength: true }));
+    expect(moleculesOf(joined)).toHaveLength(1);
+    const molecule = moleculeOf(joined);
+    expect(groupOf(molecule).labelEnds!.map(({ text, atomId }) => [text, molecule.atoms.find((atom) => atom.id === atomId)?.element])).toEqual([["CO", "F"], ["NH", "Cl"]]);
+    if (amideAbsorbed) expect(groupOf(molecule).id).not.toBe(groupOf(amide).id);
+    expect(drawn(molecule)).toEqual(["HNOC"]);
+    expect(drawn(moleculeOf(flip(joined)))).toEqual(["CONH"]);
+  });
+});
+
+describe("the ends when a neighbor goes and a new one comes", () => {
+  /** The elements at the ends BondOrdering names, "0" where it names none, with F and Cl told apart by where they stand. */
+  const savedEnds = (document: ChemDraftDocument) => {
+    const xml = exportDocumentToCdxml(document, { embedNativePayload: false }).contents;
+    const ids = /BondOrdering="([^"]*)"/.exec(xml)?.[1]?.split(" ") ?? [];
+    return ids.map((id) => {
+      const bond = new RegExp(`<b [^>]*?id="${id}"[^>]*>`).exec(xml)?.[0];
+      const ends = bond ? [/ B="(\d+)"/.exec(bond)?.[1], / E="(\d+)"/.exec(bond)?.[1]] : undefined;
+      const node = ends?.map((end) => new RegExp(`<n [^>]*?id="${end}"[^>]*>`).exec(xml)?.[0] ?? "").find((text) => !text.includes("BondOrdering"));
+      return node ? Number(/ p="([\d.]+)/.exec(node)![1]) * 4 / 3 : "0";
+    });
+  };
+
+  it("one deleted neighbor frees its end, and a bond drawn there takes it, in the picture as in the saved BondOrdering", () => {
+    for (const [gone, freed] of [["F", 0], ["Cl", 1]] as const) {
+      const without = remove(open("CONH"), gone);
+      expect(groupOf(moleculeOf(without)).labelEnds!.map((end) => end.atomId === undefined)).toEqual([freed === 0, freed === 1]);
+      expect(savedEnds(without)[freed]).toBe("0");
+      for (const dx of [-26, 26]) {
+        // The other neighbor is moved out of the way by a flip where the new one goes to its side.
+        const free = (gone === "F") === (dx < 0) ? without : flip(without);
+        const again = draw(free, dx, 15), molecule = moleculeOf(again), group = groupOf(molecule);
+        const added = molecule.atoms.find((atom) => !["F", "Cl"].includes(atom.element) && atom.id !== group.id)!;
+        const [firstX, secondX] = savedEnds(again) as [number, number];
+        expect([firstX, secondX][freed]).toBeCloseTo(added.x, 1);
+        expect(drawn(molecule), `${gone} ${dx}`).toEqual([firstX < secondX ? "CONH" : "HNOC"]);
+        expect(drawn(moleculeOf(flip(again)))).toEqual([firstX < secondX ? "HNOC" : "CONH"]);
+      }
+    }
+  });
+
+  it("with both neighbors replaced the ends cannot be told, so the label is drawn as stored", () => {
+    let document = remove(remove(flip(open("CONH")), "F"), "Cl");
+    expect(groupOf(moleculeOf(document)).labelEnds).toEqual([{ text: "CO" }, { text: "NH" }]);
+    document = draw(draw(document, -26, 15), 26, 15);
+    expect(moleculeOf(document).atoms).toHaveLength(3);
+    // The new atoms were given the ids of the deleted ones, which the record no longer names.
+    expect(drawn(moleculeOf(document))).toEqual(["CONH"]);
+    expect(drawn(moleculeOf(flip(document)))).toEqual(["CONH"]);
+    expect(savedEnds(document)).toEqual(["0", "0"]);
+    expect(svg(document)).toBe(svg(withoutRecord(document)));
+  });
+
+  it("a bond sprouted from a neighbor leaves the ends as they are", () => {
+    const document = flip(open("CONH"));
+    const next = normalizeCommittedDocument(applySingleBondToolAtNativeAtom(document, target(document, atomNamed(moleculeOf(document), "Cl").id)));
+    expect(moleculeOf(next).atoms).toHaveLength(4);
+    expect(drawn(moleculeOf(next))).toEqual(["HNOC"]);
+  });
+});
+
+describe("relabeling an in-chain group", () => {
+  const document = flip(open("CONH")), group = groupOf(moleculeOf(document));
+
+  it("drops the record with the old label, and a retyped CONH has none", () => {
+    for (const label of ["CONMe", "NHCO", "HNOC", "O"]) {
+      const next = normalizeCommittedDocument(applyNativeAtomElementTarget(document, target(document, group.id), label, { literal: true }));
+      expect(moleculeOf(next).atoms.find((atom) => atom.id === group.id)).toMatchObject({ element: label });
+      expect(moleculeOf(next).atoms.some((atom) => atom.labelEnds)).toBe(false);
+      const back = normalizeCommittedDocument(applyNativeAtomElementTarget(next, target(next, group.id), "CONH", { literal: true }));
+      expect(drawn(moleculeOf(back))).toEqual(["CONH"]);
+    }
+  });
+
+  const start = { element: group.element, literal: true, labelEnds: group.labelEnds, formalCharge: 0 };
+  const typed = (current: ChemDraftDocument, text: string) => normalizeCommittedDocument(applyNativeAtomLabelDraft(current, target(current, group.id), text, start));
+
+  it("keeps the record when an edit comes back to the label it began with", () => {
+    const changed = typed(document, "CON");
+    expect(moleculeOf(changed).atoms.some((atom) => atom.labelEnds)).toBe(false);
+    const back = typed(changed, "CONH");
+    expect(groupOf(moleculeOf(back))).toEqual(group);
+    expect(finishNativeAtomLabelEdit(back, target(back, group.id), start)).toBe(back);
+  });
+
+  it("puts the record back when the edit is canceled", () => {
+    const before = moleculeOf(document);
+    const state: AtomLabelDraftState = { objectId: before.id, atomId: group.id, draftBeforeAtom: group, draftBeforeMolecule: before,
+      draftRollback: createAtomLabelDraftRollback(before) };
+    const changed = typed(document, "CON");
+    recordAtomLabelDraftRollback(state, before, moleculeOf(changed));
+    expect(groupOf(moleculeOf(restoreAtomLabelDraft(changed, state)))).toEqual(group);
+  });
+});

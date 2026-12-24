@@ -21,6 +21,7 @@ import {
 import { boxStrokeGap, bondEndsFastPathWorkForTesting, plannedBondStrokes } from "@chemdraft/layout-engine/testing";
 import { depictSmiles2D } from "@chemdraft/ocl-adapter";
 import { flattenNativeMolecule3d } from "../documentWorkflow";
+import { inChainGroupFiles } from "../../../../packages/cdx-compat/src/labelEnds.testkit";
 import { hydrogenBondPairsCdxml } from "../hydrogenBondPairs.fixture";
 import { projectedDoubleBondSides } from "./projectedDoubleBondSides";
 import { type Quaternion, quatFromAxisAngle, quatMultiply, quatNormalize, quatToViewMatrix, type Vec3 } from "./rotation3d";
@@ -375,6 +376,23 @@ describe("Spin 3D overlay labels", () => {
       }
       if (axis[2] === 1) expect([...places].sort()).toEqual(["above", "below", "left", "right"]);
     }
+  });
+
+  it.each([["as its file has it", 0, "172.1"], ["with a charge", 1, "172.1"], ["with a charge, its text off its atom", 1, "162"]])("turns and stacks an opened in-chain CONH as the page does, %s", (_name, formalCharge, textX) => {
+    const opened = structuredClone(openChemDraftPayload(inChainGroupFiles.CONH!.replace('p="172.1 ', `p="${textX} `)).document!.pages[0]!.objects
+      .find((object): object is MoleculeObject => object.type === "molecule")!);
+    opened.atoms.find((atom) => atom.labelLiteral)!.formalCharge = formalCharge;
+    const charge = formalCharge ? "+" : "";
+    const state = session(opened);
+    const seen = new Set<string>();
+    for (const quat of fullTurn([0, 0, 1])) {
+      const projection = projectSpin(state.coords3d, state.bondPairs, quat, state.placement);
+      const labels = spinOverlayLabelLayouts(state, projection, state.drawingStyle);
+      expect(painted(labels)).toEqual(drawn(projectedMolecule(state, projection)));
+      const group = labels.find(({ labelAnchor, label }) => labelAnchor?.stacked || label.length === 4 + charge.length)!;
+      seen.add(group.labelAnchor?.stacked ? `${group.label.slice(0, 2)}/${group.label.slice(2)}` : group.label);
+    }
+    expect([...seen].sort()).toEqual(["CO/NH", "CONH", "HN/OC", "HNOC"].map((text) => `${text}${charge}`));
   });
 
   it.each([

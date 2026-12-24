@@ -1841,7 +1841,7 @@ function isCanvasDrawingPress(canvas: HTMLElement, event: { target: EventTarget 
 function molecularInspectorSubject(molecule: MoleculeObject, document: ChemDraftDocument): string {
   return analysisSubjectKey({
     ...molecule,
-    atoms: molecule.atoms.map(({ labelVisible: _visible, labelOffset: _offset, warningSuppressed: _warning, ...atom }) => atom),
+    atoms: molecule.atoms.map(({ labelVisible: _visible, labelOffset: _offset, labelEnds: _ends, warningSuppressed: _warning, ...atom }) => atom),
     // A hydrogen bond, or a dashed single bond's style, changes no chemistry, so not the subject either.
     bonds: chemicalBonds(molecule.bonds).map(({ display, ...bond }) => ({ ...bond,
       ...(display?.bondStyle && (isDativeBond({ ...bond, display }) || ["wedge", "hashed", "wavy"].includes(display.bondStyle))
@@ -8303,6 +8303,9 @@ export function MainWindow({
       ...(continuing
         ? (continuing.initialLabelBondSide ? { initialLabelBondSide: continuing.initialLabelBondSide } : {})
         : (atom.labelBondSide ? { initialLabelBondSide: atom.labelBondSide } : {})),
+      ...(continuing
+        ? (continuing.initialLabelEnds ? { initialLabelEnds: continuing.initialLabelEnds } : {})
+        : (atom.labelEnds ? { initialLabelEnds: atom.labelEnds } : {})),
       documentIdentity: continuing?.documentIdentity ?? documentIdentityRef.current,
       historyNavigation: continuing?.historyNavigation ?? historyNavigationCountRef.current,
       // The editor opens showing the atom's current label, all of it selected (owner decision 2026-12-18), or empty on

@@ -2,7 +2,7 @@ import type { MoleculeAtom, MoleculeBond, MoleculeObject, NativeDrawingStyle } f
 import {
   type AtomLabelAnchor, type AtomLabelBondDirection, type AtomLabelBondIndex, type AtomLabelLayout,
   atomDisplayLabelPlacement, atomLabelAnchorOffset, atomLabelBondDirections, atomLabelBondIndex, atomLabelLayout, atomLabelLayoutsClearOfNeighbourLabels,
-  atomLabelReadsBondDirections, nativeBondOrderResolution
+  atomLabelReadsBondDirections, atomOfDrawnLabel, nativeBondOrderResolution
 } from "@chemdraft/layout-engine";
 import { spinFrameMolecule, type SpinAtom, type SpinProjection } from "./spinOverlay";
 
@@ -81,7 +81,7 @@ export function spinOverlayLabelLayouts(
     let bondDirections: AtomLabelBondDirection[] | undefined;
     if (drawnAtom && atomLabelReadsBondDirections(label)) {
       bondIndex ??= atomLabelBondIndex(bonds, projectedAtomById, drawingStyle);
-      bondDirections = atomLabelBondDirections(drawnAtom, bonds, projectedAtomById, labelStyle,
+      bondDirections = atomLabelBondDirections(atomOfDrawnLabel(drawnAtom, placement?.anchor), bonds, projectedAtomById, labelStyle,
         { molecule: state.sourceMolecule, bondIndex });
       signs = true;
     }
