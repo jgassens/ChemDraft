@@ -22,15 +22,31 @@ it("orders balls and crossing bonds from back to front", () => {
   expect(keys.indexOf("atom-2")).toBeGreaterThan(keys.indexOf("bond-0-0-b"));
 });
 
-it.each(["ball-stick", "stick", "wireframe"] as const)("separates rails in %s even edge-on", style => {
+it.each(["ball-stick", "stick", "wireframe"] as const)("leaves paper between %s rails five degrees from edge-on", style => {
   for (const order of ["double", "triple", "aromatic"] as const) {
-    const { fragments } = layoutModel3D({ ...input, atoms: [...input.atoms, atom("c", 1, 0, 1)],
+    const { fragments } = layoutModel3D({ ...input, atoms: [...input.atoms, atom("c", 1, 0.0875, 1)],
       bonds: [bond(order), { a: "b", b: "c", order: "single" }], settings: { style, perspective: 0 } });
     const rails = fragments.filter(f => f.key.startsWith("bond-0-")
       && (f.key.endsWith("-a") || f.key.endsWith("-dash0")));
     expect(rails).toHaveLength(order === "triple" ? 3 : 2);
-    expect(new Set(rails.map(r => r.attrs.d ?? r.attrs.y1)).size).toBe(rails.length);
-    expect(rails.some(r => r.key.includes("-dash"))).toBe(order === "aromatic");
+    const intervals = rails.map(({ tag, attrs, key }) => {
+      const ys = tag === "line" ? [Number(attrs.y1)]
+        : String(attrs.d).split(/[MLCZ ]/).filter(Boolean).map(Number).filter((_, i) => i % 2);
+      const rim = fragments.find(f => f.key === "rim");
+      const outline = rim?.children.find(f => f.key === key + "-rim");
+      const half = Number(attrs["stroke-width"] ?? 0) / 2;
+      let low = Math.min(...ys) - half, high = Math.max(...ys) + half;
+      if (outline?.kind === "element") {
+        const edge = String(outline.attrs.d).split(/[MLCZ ]/).filter(Boolean).map(Number).filter((_, i) => i % 2);
+        const pad = Number(rim?.attrs["stroke-width"]) / 2;
+        low = Math.min(low, Math.min(...edge) - pad);
+        high = Math.max(high, Math.max(...edge) + pad);
+      }
+      return [low, high];
+    }).sort((a, b) => a[0] - b[0]);
+    for (let i = 1; i < intervals.length; i++) {
+      expect(intervals[i][0] - intervals[i - 1][1], order).toBeGreaterThan(0.5);
+    }
   }
 });
 
@@ -104,7 +120,7 @@ it("puts a dashed aromatic rail inside the ring and follows its tilt", () => {
   }
   expect(gap(0)).toBeCloseTo(6);
   expect(gap(1)).toBeCloseTo(6 / Math.sqrt(2));
-  expect(gap(100)).toBeGreaterThan(2);
+  expect(gap(100)).toBeLessThan(gap(10));
 });
 
 it("fades far balls toward light or dark paper", () => {
@@ -199,4 +215,80 @@ it("uses stick shading for a hydrogen seen directly end-on", () => {
   const { fragments } = layoutModel3D({ ...input, atoms, settings: { style: "stick" } });
   expect(fragments[0].children.every(f => f.kind === "element" && f.tag === "linearGradient")).toBe(true);
   expect(fragments.at(-1)?.key).toBe("atom-1");
+});
+
+it("sorts long sloping halves locally against a crossing bond or contact", () => {
+  const atoms = [atom("a", -4, 0, -4), atom("b", 4, 0, 4), atom("c", -3, -2, -2.2), atom("d", -3, 2, -2.2)];
+  for (const order of ["single", "hydrogen"] as const) {
+    const { fragments, atoms: hits } = layoutModel3D({ ...input, atoms, settings: { perspective: 0, style: "wireframe" },
+      bonds: [bond("single"), { a: "c", b: "d", order }] });
+    const x = hits.find(a => a.id === "c")!.x;
+    const crossing = fragments.filter(({ tag, attrs }) => tag === "line"
+      && (Number(attrs.x1) - x) * (Number(attrs.x2) - x) <= 0
+      && Number(attrs.y1) * Number(attrs.y2) <= 0);
+    expect(crossing.length).toBeGreaterThan(1);
+    expect(crossing[0].key).toMatch(/^bond-0-/);
+    expect(crossing.at(-1)?.key).toMatch(/^bond-1-/);
+  }
+  const { fragments } = layoutModel3D({ ...input, atoms, settings: { perspective: 0 },
+    bonds: [bond("single"), { a: "c", b: "d", order: "single" }] });
+  const keys = fragments.map(f => f.key);
+  expect(keys.indexOf("bond-0-0-a-part1")).toBeGreaterThan(0);
+  expect(keys.indexOf("bond-0-0-a-part1")).toBeLessThan(keys.indexOf("bond-1-0-a"));
+  expect(layoutModel3D(input).fragments.filter(f => f.key.startsWith("bond-"))).toHaveLength(2);
+});
+
+it("omits an enclosed growing H from the picture and hits", () => {
+  const atoms = [atom("a", 0, 0, 0, "N"), { ...atom("b", 0, 0, 1, "H"), parentAtomId: "a" }];
+  for (const style of ["ball-stick", "space-filling"] as const) {
+    const frame = (morph: number) => layoutModel3D({ ...input, atoms, morph, settings: { style, atomLabels: "all" } });
+    expect(frame(0.25)).toEqual(frame(0));
+    expect(frame(0.75).atoms.map(a => a.id)).toEqual(["a", "b"]);
+  }
+});
+
+it("keeps the wire bundle and hit radii continuous through the view axis", () => {
+  for (const order of ["triple", "double"] as const) {
+    const frame = (x: number, y: number) => layoutModel3D({ ...input, bonds: [bond(order)],
+      atoms: [atom("a", 0, 0, -1), atom("b", x, y, 1)], settings: { style: "wireframe", perspective: 1 } });
+    const axial = frame(0, 0);
+    const lines = axial.fragments.filter(f => f.tag === "line");
+    expect(lines.length).toBeGreaterThanOrEqual(order === "triple" ? 6 : 4);
+    for (const atom of axial.atoms) expect(atom.radius).toBeCloseTo(0.02 * atom.scale);
+    for (const side of [-1e-6, 1e-6]) for (const tilted of [frame(side, 0), frame(0, side)]) {
+      for (const line of lines) {
+        const next = tilted.fragments.find(f => f.key === line.key)!;
+        for (const axis of ["x1", "y1", "x2", "y2"]) expect(next.attrs[axis]).toBeCloseTo(Number(line.attrs[axis]), 2);
+      }
+    }
+  }
+});
+
+it.each(["aromatic", "double"] as const)("closes and reopens the %s gap continuously", order => {
+  const gap = (y: number) => {
+    const { fragments } = layoutModel3D({ ...input, atoms: [...input.atoms, atom("c", 1, y, 1)],
+      bonds: [bond(order), { a: "b", b: "c", order }], settings: { style: "wireframe", perspective: 0 } });
+    const outer = fragments.find(f => f.key === "bond-0-0-a")!;
+    const inner = fragments.find(f => f.key === (order === "aromatic" ? "bond-0-1-dash0" : "bond-0-1-a"))!;
+    return Number(outer.attrs.y1) - Number(inner.attrs.y1);
+  };
+  expect(gap(0)).toBeCloseTo(0);
+  expect(gap(1e-6) - gap(-1e-6)).toBeLessThan(0.01);
+  expect(gap(0.08)).toBeGreaterThan(2);
+  expect(gap(-0.08)).toBeLessThan(-2);
+});
+
+it("keeps dash positions continuous as the projected length shortens", () => {
+  let previous: number[] = [];
+  for (let angle = 0; angle < 1; angle += 0.01) {
+    const rotation = { w: Math.cos(angle / 2), x: 0, y: Math.sin(angle / 2), z: 0 };
+    const { fragments } = layoutModel3D({ ...input, view: { ...input.view, rotation },
+      bonds: [bond("hydrogen")], settings: { style: "wireframe", perspective: 0 } });
+    const positions = fragments.filter(f => f.key.includes("dash")).map(f => Number(f.attrs.x1)).sort((a, b) => a - b);
+    if (previous.length) {
+      expect(positions.length).toBe(previous.length);
+      expect(positions.every((x, i) => Math.abs(x - previous[i]) < 0.5)).toBe(true);
+    }
+    previous = positions;
+  }
 });

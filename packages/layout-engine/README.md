@@ -411,11 +411,13 @@ only to attached conditions text, preserving the ordinary-text and table renderi
 `@chemdraft/layout-engine/model3d` exposes `layoutModel3D(input)`, `createModel3DProjection(input)`
 and `cleanModel3DSettings(unknown)`. The layout returns plain SVG fragments in paint order,
 page bounds including strokes and labels, and projected atoms from far to near. Use a distinct
-`idPrefix` per model on a page, using letters, digits, underscores, dots and hyphens.
+`idPrefix` per model on a page. The renderer encodes prefixes as XML names.
 
 `Model3DInput` takes atoms with string IDs, element symbols and `{ x, y, z }` positions in Å.
-Bonds refer to atom IDs `a` and `b`. Double and triple rails follow the local plane, with a
-minimum visible gap near edge-on. Aromatic bonds have a dashed inner rail. Hydrogen, dative
+The first valid position per ID determines the frame and drawing. Bonds to skipped IDs are
+ignored. Implausible symbols draw as unlabelled unknown atoms. Bonds refer to IDs `a` and `b`.
+Double and triple rails follow the local plane. Their gap closes smoothly at edge-on.
+Aromatic bonds have a dashed inner rail. Dash count follows the 3D length. Hydrogen, dative
 and ionic connections use one dashed line each, without implying a covalent order or direction.
 Space-filling draws the exposed surfaces of van der Waals spheres. Flat outlines trace their
 visible rims and intersection seams. Near the camera limit a sphere falls back to a disc.
@@ -436,6 +438,7 @@ that point. Use `projection.unproject(pagePoint, atom.depth)` to invert
 
 The caller mixes the drawing atoms' positions during a morph. Supply an added H at its target
 with `parentAtomId` and the layout grows it from the parent's current position, supplying a
-single bond if omitted. Hydrogens fade in with cubic easing. Flat outlines appear in the last
+single bond if omitted. A growing H fully enclosed by its parent is absent from the picture
+and hit data. Hydrogens fade in with cubic easing. Flat outlines appear in the last
 quarter of the morph. Without `morph` the model is fully drawn. The polar filter keeps H on
 N, O or S, using the parent ID or a single bond. Labels include supplied formal charges.

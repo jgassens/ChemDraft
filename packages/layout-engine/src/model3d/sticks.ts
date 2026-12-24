@@ -3,6 +3,7 @@ import { formatNumber as fmt } from "../formatNumber";
 import { drawBall, wireColor, type Ball } from "./balls";
 import { stickRadius } from "./elements";
 import { joint } from "./joints";
+import type { Occluders } from "./occlusion";
 import type { Neighbors } from "./rails";
 import { hex, svg, type Paint } from "./paint";
 import type { Model3DPoint, ProjectedModel3DPoint as Point } from "./types";
@@ -12,6 +13,7 @@ export interface Rail {
   shift: Model3DPoint;
   radius: number;
   dashed: boolean;
+  outer?: Model3DPoint;
 }
 
 const xy = (x: number, y: number) => fmt(x) + " " + fmt(y);
@@ -23,6 +25,7 @@ function litNormal(dx: number, dy: number, distance: number) {
 
 function cylinder(paint: Paint, key: string, a: Point, b: Point, radius: number,
   color: number, depth: number, opacity: number, options: {
+    outer?: Model3DPoint;
     cap?: number; split?: boolean; joint?: { ball: Ball; other: Ball; neighbors: Neighbors }; closed?: boolean;
   }) {
   const { cap, split, closed } = options;
@@ -54,7 +57,12 @@ function cylinder(paint: Paint, key: string, a: Point, b: Point, radius: number,
   let path = svg(key, "path", { d, fill });
   const { line, alpha } = paint;
   if (alpha && paint.settings.style === "stick") {
-    paint.contour.push(svg(key + "-rim", "path", { d, opacity }));
+    const shift = options.outer;
+    const outside = shift ? nx * shift.x - ny * shift.y : undefined;
+    if (outside !== 0) {
+      const edge = outside === undefined ? d : outside > 0 ? left : "M" + right;
+      paint.contour.push(svg(key + "-rim", "path", { d: edge, opacity }));
+    }
   } else if (alpha) {
     if (split) {
       const sides = left + "M" + right;
@@ -85,7 +93,7 @@ function wireSegment(paint: Paint, key: string, p: Point, q: Point, width: numbe
 }
 
 function half(paint: Paint, key: string, ball: Ball, rail: Rail, start: Model3DPoint, end: Model3DPoint,
-  opacity: number, first: boolean, balls: readonly Ball[], other: Ball, neighbors: Neighbors) {
+  opacity: number, first: boolean, candidates: Occluders, other: Ball, neighbors: Neighbors) {
   const { camera, settings: { style } } = paint;
   const v = difference(end, start);
   const distance = length(v);
@@ -111,15 +119,19 @@ function half(paint: Paint, key: string, ball: Ball, rail: Rail, start: Model3DP
   const cuts: number[] = [];
   const halfWidth = rail.radius * Math.max(a.scale, b.scale);
   const low = Math.min(a.depth, b.depth), high = Math.max(a.depth, b.depth);
-  if (high > low) for (const candidate of balls) {
-    const p = candidate.page;
-    if (candidate === ball || candidate === other || p.depth <= low || p.depth >= high) continue;
-    const pad = p.radius + halfWidth;
-    if (p.x + pad < Math.min(a.x, b.x) || p.x - pad > Math.max(a.x, b.x)
-      || p.y + pad < Math.min(a.y, b.y) || p.y - pad > Math.max(a.y, b.y)) continue;
-    cuts.push((p.depth - start.z) / v.z);
+  if (high > low) {
+    for (const candidate of candidates(a, b, halfWidth)) {
+      const p = candidate.page;
+      if (candidate === ball || candidate === other || p.depth <= low) continue;
+      cuts.push((p.depth - start.z) / v.z);
+    }
+    // Bound depth error at crossings without subdividing ordinary bonds.
+    if (high - low > 1) {
+      const count = Math.min(64, Math.ceil((high - low) / 0.5));
+      for (let i = 1; i < count; i++) cuts.push(from + (0.5 - from) * i / count);
+    }
+    cuts.sort((x, y) => x - y);
   }
-  cuts.sort((x, y) => x - y);
   const wire = style === "wireframe";
   const width = rail.radius * (a.scale + b.scale);
   if (wire && length(rail.shift) > 0) {
@@ -148,13 +160,15 @@ function half(paint: Paint, key: string, ball: Ball, rail: Rail, start: Model3DP
           if (order === "single") layer = Math.min(layer, ball.page.depth + (other.page.depth - ball.page.depth) / 4 - 0.001);
         }
       }
-      cylinder(paint, part, prev, tip, rail.radius, base, layer, opacity, { cap: i ? 0 : cap, split: i > 0, joint: join });
+      cylinder(paint, part, prev, tip, rail.radius, base, layer, opacity, {
+        cap: i ? 0 : cap, split: i > 0, joint: join, outer: rail.outer
+      });
     }
     prev = next;
   }
 }
 
-function dashes(paint: Paint, key: string, a: Ball, b: Ball, rail: Rail, balls: readonly Ball[],
+function dashes(paint: Paint, key: string, a: Ball, b: Ball, rail: Rail, candidates: Occluders,
   start: Point, end: Point, opacity: number) {
   const dx = end.x - start.x, dy = end.y - start.y, length = Math.hypot(dx, dy);
   if (length < 1e-6) return;
@@ -170,7 +184,7 @@ function dashes(paint: Paint, key: string, a: Ball, b: Ball, rail: Rail, balls: 
   }
   let from = 0, to = length;
   const blocked: [number, number][] = [];
-  for (const ball of balls) {
+  for (const ball of candidates(start, end, radius + 2 * line, rail.radius + line / Math.min(start.scale, end.scale))) {
     const p = ball.page;
     const x = p.x - start.x, y = p.y - start.y;
     const across = Math.max(0, Math.abs(x * uy - y * ux) - radius - line);
@@ -186,49 +200,80 @@ function dashes(paint: Paint, key: string, a: Ball, b: Ball, rail: Rail, balls: 
     }
   }
   const span = to - from;
-  if (span < radius) return;
-  const count = Math.max(1, Math.min(512, Math.round(span / (2.4 * rail.radius * (start.scale + end.scale)))));
+  if (span <= 0) return;
+  // Count in model space so foreshortening cannot rephase the pattern.
+  const v = difference(b.point, a.point);
+  const extent = Math.hypot(v.x, v.y, v.z) - a.page.radius / a.page.scale - b.page.radius / b.page.scale;
+  const count = Math.max(1, Math.min(512, Math.round(extent / (4.8 * rail.radius) + 1e-9)));
   const pitch = span / count;
-  for (let i = 0; i < count; i++) {
-    const low = from + (i + 0.21) * pitch, high = from + (i + 0.79) * pitch;
-    if (blocked.some(([l, h]) => low < h && high > l)) continue;
+  blocked.sort((x, y) => x[0] - y[0]);
+  function segment(i: number, low: number, high: number, suffix: string) {
     const p = at(low), q = at(high);
     const depth = (p.depth + q.depth) / 2;
     const ball = i < count / 2 ? a : b;
     const base = paint.base(ball.color, depth);
-    const part = key + "-dash" + i;
-    if (!wire) {
-      cylinder(paint, part, p, q, rail.radius, base, depth, opacity, { closed: true });
-      continue;
+    const part = key + "-dash" + i + suffix;
+    const alpha = opacity * Math.min(1, (high - low) / radius);
+    if (wire) {
+      wireSegment(paint, part, p, q, (p.scale + q.scale) * rail.radius, wireColor(ball, base), depth, alpha, false);
+    } else {
+      cylinder(paint, part, p, q, rail.radius, base, depth, alpha, { closed: true });
     }
-    wireSegment(paint, part, p, q, (p.scale + q.scale) * rail.radius, wireColor(ball, base), depth, opacity, false);
   }
+  let first = 0;
+  for (let i = 0; i < count; i++) {
+    let low = from + (i + 0.21) * pitch;
+    const high = from + (i + 0.79) * pitch;
+    while (first < blocked.length && blocked[first][1] <= low) first++;
+    for (let j = first; j < blocked.length && blocked[j][0] < high; j++) {
+      const [left, right] = blocked[j];
+      if (left > low) segment(i, low, left, "-part" + j);
+      low = Math.max(low, right);
+    }
+    if (low < high) segment(i, low, high, "");
+  }
+}
+
+// Blend the cylinder into its end disc as its projected length vanishes.
+function stickTilt(p: Point, q: Point) {
+  const t = Math.hypot(q.x - p.x, q.y - p.y) / (0.8 * stickRadius * Math.max(p.scale, q.scale));
+  return Math.min(1, t);
 }
 
 export function drawJoint(paint: Paint, key: string, ball: Ball, neighbors: Neighbors) {
   const covalent = (neighbors.get(ball) ?? []).filter(({ order }) =>
     ["single", "double", "triple", "aromatic"].includes(order));
+  if (!covalent.length) return drawBall(paint, ball, key);
   const bonds = covalent.filter(({ other }) =>
     Math.hypot(other.page.x - ball.page.x, other.page.y - ball.page.y) >= 1e-6);
-  if (!bonds.length) return drawBall(paint, ball, key, undefined, covalent.length > 0);
-  if (bonds.some(b => b.order === "single")) return;
+  if (!bonds.length) return drawBall(paint, ball, key, undefined, true);
   const multi = bonds[0];
   const p = ball.page, q = multi.other.page;
   const dx = q.x - p.x, dy = q.y - p.y, distance = Math.hypot(dx, dy);
+  const tilt = stickTilt(p, q);
+  if (bonds.length === 1 && tilt < 1) {
+    const opacity = ball.opacity * Math.min(1, 2 * (1 - tilt));
+    drawBall(paint, { ...ball, opacity }, key + "-end", undefined, true);
+  }
+  if (bonds.some(b => b.order === "single")) return;
   const d = Math.min(p.radius * 0.75, distance / 4) / distance;
   const end = { ...p, x: p.x + d * dx, y: p.y + d * dy };
   const start = bonds.length === 1 ? p : { ...p, x: p.x - d * dx, y: p.y - d * dy };
   cylinder(paint, key, start, end, stickRadius, paint.base(ball.color, p.depth), p.depth,
-    ball.opacity, { cap: bonds.length === 1 ? 1 : 0, closed: true });
+    ball.opacity * Math.min(1, 2 * tilt), { cap: bonds.length === 1 ? 1 : 0, closed: true });
 }
 
-export function drawRail(paint: Paint, key: string, a: Ball, b: Ball, rail: Rail, balls: readonly Ball[], neighbors: Neighbors) {
+export function drawRail(paint: Paint, key: string, a: Ball, b: Ball, rail: Rail, candidates: Occluders, neighbors: Neighbors) {
   const start = offset(a.point, rail.shift, 1), end = offset(b.point, rail.shift, 1);
-  const opacity = Math.min(a.opacity, b.opacity);
+  let opacity = Math.min(a.opacity, b.opacity);
   if (rail.dashed) {
-    dashes(paint, key, a, b, rail, balls, paint.camera.projectView(start), paint.camera.projectView(end), opacity);
+    dashes(paint, key, a, b, rail, candidates, paint.camera.projectView(start), paint.camera.projectView(end), opacity);
     return;
   }
-  half(paint, key + "-a", a, rail, start, end, opacity, start.z <= end.z, balls, b, neighbors);
-  half(paint, key + "-b", b, rail, end, start, opacity, end.z < start.z, balls, a, neighbors);
+  if (paint.settings.style === "stick") {
+    opacity *= Math.min(1, 2 * stickTilt(a.page, b.page));
+    if (!opacity) return;
+  }
+  half(paint, key + "-a", a, rail, start, end, opacity, start.z <= end.z, candidates, b, neighbors);
+  half(paint, key + "-b", b, rail, end, start, opacity, end.z < start.z, candidates, a, neighbors);
 }

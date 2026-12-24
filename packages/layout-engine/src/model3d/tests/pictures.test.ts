@@ -1,3 +1,4 @@
+import { Resvg } from "@resvg/resvg-js";
 import { expect, it } from "vitest";
 import { createModel3DProjection, layoutModel3D, type Model3DSettings } from "@chemdraft/layout-engine/model3d";
 import type { PageSvgElementFragment as Shape, PageSvgFragment } from "../../index";
@@ -91,5 +92,43 @@ it.each(["ball-stick", "stick", "wireframe", "space-filling"] as const)("contain
       for (const child of children) if (child.kind === "element") visit(child, stroke * 2);
     }
     for (const fragment of fragments) visit(fragment);
+  }
+});
+
+it("shows paper through both flat triple gaps and meets the adjacent stick flush", () => {
+  const input = fixture("ethanol", { style: "stick", perspective: 0 });
+  const atoms = [-2, 0, 2].map(x => ({ id: String(x), element: "C", position: { x, y: 0, z: 0 } }));
+  for (const units of [16, 40, 160]) {
+    const view = { ...input.view, rotation: { w: 1, x: 0, y: 0, z: 0 }, unitsPerAngstrom: units };
+    const layout = layoutModel3D({ ...input, view, atoms, bonds: [
+      { a: "-2", b: "0", order: "single" }, { a: "0", b: "2", order: "triple" }
+    ] });
+    layout.bounds = { x: 4, y: 4, width: 592, height: 472 };
+    const { pixels } = new Resvg(modelSvg(layout), { font: { loadSystemFonts: false } }).render();
+    const alpha = (x: number, y: number) => pixels[((240 + y) * 600 + 300 + x) * 4 + 3];
+    for (const side of [-1, 1]) {
+      expect(alpha(units, Math.floor(side * units / 16))).toBeLessThan(160);
+    }
+    const height = (x: number) => Array.from({ length: units }, (_, y) => alpha(x, y)).reverse().findIndex(a => a > 0);
+    expect(height(units)).toBe(height(-units));
+  }
+});
+
+it("keeps the same end-on stick silhouette through the view axis", () => {
+  const input = fixture("ethanol", { style: "stick", perspective: 1 });
+  const view = { ...input.view, rotation: { w: 1, x: 0, y: 0, z: 0 }, unitsPerAngstrom: 100 };
+  for (const order of ["single", "double", "triple"] as const) {
+    function frame(x: number) {
+      const atoms = [{ id: "a", element: "C", position: { x, y: 0, z: -1 } },
+        { id: "b", element: "N", position: { x: 0, y: 0, z: 1 } }];
+      const layout = layoutModel3D({ ...input, atoms, view, bonds: [{ a: "a", b: "b", order }] });
+      layout.bounds = { x: 264, y: 204, width: 72, height: 72 };
+      return new Resvg(modelSvg(layout), { font: { loadSystemFonts: false } }).render().pixels;
+    }
+    const axial = frame(0);
+    for (const offset of [-1e-6, 1e-6]) {
+      const pixels = frame(offset);
+      expect(pixels.every((p, i) => Math.abs(p - axial[i]) < 2)).toBe(true);
+    }
   }
 });

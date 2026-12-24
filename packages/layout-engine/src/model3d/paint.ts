@@ -16,14 +16,26 @@ export function mix(a: number, b: number, t: number): number {
   return (channel(16) << 16) | (channel(8) << 8) | channel(0);
 }
 
-function paperColor({ paper, dark }: Model3DView): number {
+// Keep the model subpath independent of the layout barrel.
+function paperColor(view: Model3DView): number {
+  const paper = typeof view?.paper === "string" ? view.paper.trim() : "";
   const color = paper.replace(/^#([\da-f])([\da-f])([\da-f])$/i, "#$1$1$2$2$3$3");
-  return /^#[\da-f]{6}$/i.test(color) ? parseInt(color.slice(1), 16) : dark ? 0x202428 : 0xffffff;
+  if (/^#[\da-f]{6}$/i.test(color)) return parseInt(color.slice(1), 16);
+  const rgb = paper.match(/^rgba?\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)(?:\s*,\s*\d*(?:\.\d+)?)?\s*\)$/i);
+  if (!rgb) return view?.dark ? 0x202428 : 0xffffff;
+  const channel = (i: number) => Math.min(255, Math.round(Number(rgb[i])));
+  return (channel(1) << 16) | (channel(2) << 8) | channel(3);
+}
+
+function gradientPrefix(id: string) {
+  if (typeof id !== "string") return "_x";
+  if (/^[a-z_][a-z0-9_.-]*$/i.test(id) && !id.startsWith("_x")) return id;
+  return "_x" + id.replace(/./gs, c => c.charCodeAt(0).toString(16).padStart(4, "0"));
 }
 
 export function createPaint(camera: Model3DProjection, settings: Model3DSettings,
   view: Model3DView, idPrefix: string, outline: number) {
-  const { dark } = view;
+  const dark = view?.dark;
   const paper = paperColor(view);
   const card = dark ? mix(paper, 0xffffff, 0.08) : 0xf4f6f8;
   const edge = dark ? mix(paper, 0xffffff, 0.16) : 0xe3e7ea;
@@ -35,7 +47,7 @@ export function createPaint(camera: Model3DProjection, settings: Model3DSettings
   const definitions: Shape[] = [];
   const contour: Shape[] = [];
   const layers: { depth: number; priority: number; shape: Shape }[] = [];
-  const prefix = idPrefix.replace(/[^a-z0-9_.-]/gi, c => "_" + c.charCodeAt(0).toString(16) + "_");
+  const prefix = gradientPrefix(idPrefix);
   let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
 
   function include(p: LayoutPoint, rx: number, ry = rx) {

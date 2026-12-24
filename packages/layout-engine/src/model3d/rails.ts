@@ -20,7 +20,7 @@ function localPlane(a: Ball, b: Ball, axis: Point, neighbors: Neighbors, aromati
       const v = difference(other.point, anchor.point);
       const across = offset(v, axis, -dot(v, axis));
       if (length(across) < 0.15) continue;
-      if (length(across) > length(best)) best = across;
+      if (length(across) > length(best) + 1e-9) best = across;
       if (aromatic && order === "aromatic") sum = offset(sum, unit(across), 1);
     }
   }
@@ -36,24 +36,31 @@ export function bondRails(paint: Paint, a: Ball, b: Ball, order: Model3DBond["or
   const axis = difference(b.point, a.point);
   const dx = b.page.x - a.page.x, dy = b.page.y - a.page.y;
   const distance = Math.hypot(dx, dy);
-  if (distance < 1e-6 || length(axis) < 1e-6) return [];
-  const normal = { x: -dy / distance, y: -dx / distance, z: 0 };
-  const aromatic = order === "aromatic";
-  let across = localPlane(a, b, unit(axis), neighbors, aromatic) ?? normal;
-  // Keep the plane's depth component. Open the gap only as the rails turn edge-on.
-  const mid = offset(a.point, axis, 0.5);
-  const q = paint.camera.projectView(mid), p = paint.camera.projectView(offset(mid, across, 0.1));
-  const separation = ((p.x - q.x) * normal.x - (p.y - q.y) * normal.y) / (0.1 * p.scale);
-  const triple = order === "triple";
+  if (length(axis) < 1e-6) return [];
+  const aromatic = order === "aromatic", triple = order === "triple";
+  const plane = localPlane(a, b, unit(axis), neighbors, aromatic);
+  const axial = plane ?? { x: 0, y: -1, z: 0 };
+  const normal = distance ? { x: -dy / distance, y: -dx / distance, z: 0 } : axial;
   const gap = wire ? 0.075 : triple ? 0.125 : stick ? 0.1 : 0.095;
-  const radius = wire ? 0.019 : triple ? 0.039 : stick ? 0.061 : 0.051;
-  const minimum = (radius + (stick && !triple ? 0.035 : triple ? 0.018 : 0.015)) * (triple ? 2 : 1) / gap;
-  if (stick) {
-    // Keep the ends of the bundle centred on both joints.
-    across = offset(zero, normal, Math.sign(separation || 1) * Math.max(minimum, Math.abs(separation)));
-  } else if (Math.abs(separation) < minimum) {
-    across = offset(across, normal, Math.sign(separation || 1) * minimum - separation);
+  const radius = wire ? 0.019 : triple ? (stick ? stickRadius - gap : 0.039) : stick ? 0.061 : 0.051;
+  let across = normal;
+  if (plane) {
+    const mid = offset(a.point, axis, 0.5);
+    const q = paint.camera.projectView(mid), p = paint.camera.projectView(offset(mid, plane, 0.1));
+    const separation = ((p.x - q.x) * normal.x - (p.y - q.y) * normal.y) / (0.1 * p.scale);
+    // Compress the minimum spacing within four degrees of edge-on.
+    const clearance = stick ? 0.035 : wire ? 0.015 : 0.019;
+    const minimum = Math.min(1, (radius + clearance) * (triple ? 2 : 1) / gap);
+    const t = Math.min(1, Math.abs(separation) / 0.07);
+    const opened = Math.sign(separation) * Math.max(Math.abs(separation), minimum * t * (2 - t));
+    across = stick ? offset(zero, normal, opened) : offset(plane, normal, opened - separation);
   }
-  const side = (sign: number): Rail => ({ shift: offset(zero, across, sign * gap), radius, dashed: aromatic && sign > 0 });
+  // The page normal is undefined end-on.
+  const tilt = Math.min(1, distance / (gap * (a.page.scale + b.page.scale)));
+  if (tilt < 1) across = offset(axial, difference(across, axial), tilt * tilt * (3 - 2 * tilt));
+  const side = (sign: number): Rail => ({
+    shift: offset(zero, across, sign * gap), radius, dashed: aromatic && sign > 0,
+    outer: stick && triple ? offset(zero, length(across) ? across : normal, sign) : undefined
+  });
   return triple ? [side(-1), side(0), side(1)] : [side(-1), side(1)];
 }

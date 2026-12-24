@@ -13,7 +13,7 @@ function chargeText(charge = 0): string {
 export function drawLabel(paint: Paint, ball: Ball, key: string, depth = ball.page.depth) {
   const { atomLabels, style } = paint.settings;
   const { atom, page, color, opacity } = ball;
-  if (atomLabels === "none" || (atomLabels === "heteroatoms" && (atom.element === "C" || atom.element === "H"))) return;
+  if (!atom.element || atomLabels === "none" || (atomLabels === "heteroatoms" && (atom.element === "C" || atom.element === "H"))) return;
   const text = atom.element + chargeText(atom.formalCharge);
   const small = style === "stick" || style === "wireframe";
   const em = measureTextRun(text, { fontSizePx: 1, fontWeight: 700 });
