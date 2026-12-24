@@ -35,6 +35,8 @@ export {
   resetStackOverflowMemoForTesting
 } from "./engineCallSkips";
 export * from "./composition";
+// Which atoms a left-out dative bond joins, for a caller that must judge the parts of a mixture one by one.
+export { leftOutDativeBondEnds } from "./dativeBonds";
 // The isotope envelope (docs/plans/PLANS.md §9 Release 2). Lives here rather than in `isospec-adapter` because it
 // needs RDKit's composition and IsoSpec's distribution, so neither engine owns the method.
 export * from "./envelope";

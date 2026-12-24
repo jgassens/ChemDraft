@@ -399,7 +399,8 @@ describe("chemdraft reaction", () => {
     // and the unpaired electron it finds on the other atoms is counted.
     const outputs: Record<string, string> = { "not-a-smiles": "bad-agent.svg", "[CH3]": "radical-agent.svg", [tempo]: "tempo-agent.svg",
       "[CH2]N->B": "dative-radical-agent.svg", "[NH2]->B": "dative-donor-radical-agent.svg",
-      "[NH2]->B.[NH2]->B": "dative-two-radicals-agent.svg" };
+      "[NH2]->B.[NH2]->B": "dative-two-radicals-agent.svg",
+      "Cl[Cu]Cl.[NH2]->B": "dative-radical-beside-catalyst-agent.svg" };
     for (const agent of Object.keys(outputs)) {
       const out = join(outputDirectory, outputs[agent]!);
       const stdout: string[] = [];
@@ -428,6 +429,18 @@ describe("chemdraft reaction", () => {
       ["c1ccn(->B)cc1", "C5H8BN"], ["[NH4+].[Cl-]", "ClH4N"], ["[2H]N->B", "H5DBN"]
     ]);
     expect(rendered.agentTexts.every((agent) => agent.source === "formula")).toBe(true);
+  });
+
+  it("takes a metal catalyst with an odd electron count beside a left-out dative bond", async () => {
+    const formulas = {
+      "CC(=O)O[Cu]OC(C)=O.c1ccn(->B)cc1": "C9H14BCuNO4", "Cl[Co]Cl.N->B": "BCl2CoH6N", "Cl[Fe](Cl)Cl.N->B": "BCl3FeH6N",
+      "O=[Mn]=O.N->B": "BH6MnNO2", "N->[Cu](<-N)(Cl)Cl.N->B": "BCl2CuH12N3", "N->[Cu+2].N->B": "BCuH9N2",
+      // Equal parts share one entry, and a drawn [H] at the bond keeps its number.
+      "Cl[Cu]Cl.N->B.N->B": "B2Cl2CuH12N2", "Cl[Cu]Cl.[H]N([H])([H])->B": "BCl2CuH6N"
+    };
+    const agents = Object.keys(formulas);
+    const rendered = await renderReactionScheme({ reactants: ["CCO"], products: ["CC=O"], agents });
+    expect(Object.fromEntries(rendered.agentTexts.map((agent) => [agent.smiles, agent.hillFormula]))).toEqual(formulas);
   });
 
   it("leaves the analysis of a radical dative agent as it was", async () => {

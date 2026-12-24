@@ -33,6 +33,7 @@ import { bridgeBondIndices, isMetalSymbol, molfileWithoutHydrogenBonds, type Mol
 import {
   NO_BONDS_LEFT_OUT, elementSymbol, rdkitAtoms, rdkitHasIndeterminateBonds, type LeftOutBonds, type RdkitBondJson, type RdkitJson
 } from "./composition";
+import { ensureRdkit } from "./conformer";
 import { subsetRdkitJson } from "./interpretations";
 
 /** The code of the run's warning and of each decline a left-out bond causes. */
@@ -193,6 +194,15 @@ export function engineInput(value: string, engine: ParsingEngine, asRead: RdkitJ
         bondsOf(parsed).every((bond, index) => !isDative(bond) || isDative(bonds[index]!) || counted[bond.atoms[0]]!.impHs === 0 || stated[bond.atoms[0]]);
     }
   };
+}
+
+/**
+ * The two atoms of each dative bond that an analysis of this SMILES leaves out, donor first, numbered as in the
+ * `sourceAtomIndices` of its source composition. Empty when none is left out.
+ */
+export async function leftOutDativeBondEnds(smiles: string): Promise<LeftOutBonds["ends"]> {
+  const input = engineInput(smiles, await ensureRdkit(), undefined);
+  return typeof input === "string" ? [] : input.bonds.ends;
 }
 
 /** Whether a molfile's ordinary reading shows a dative bond that may be miscounted. */
