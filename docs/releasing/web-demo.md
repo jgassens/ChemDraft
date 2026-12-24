@@ -79,10 +79,9 @@ shown is the build that goes live.
    - a text file holds the checkout's folder name or branch name, the home folder path, the checkout's path, or the
      current `CURRENT_BUILD_STAMP` and its suffix. A folder or branch name that is a plain word (`site`, `main`,
      `chemdraw`) is searched only where it is part of a path or of the `name [branch]` window label, because the
-     app's own text holds such words everywhere; the default branch is not searched. An address of the public
-     repository (`github.com/jgassens/ChemDraft/...`, which the page links to) is not looked at, because a plain
-     `git clone` makes a folder with that name. A binary file with such a path in it is only noted, since the rule is
-     for text;
+     app's own text holds such words everywhere; the default branch is not searched, nor is a folder named
+     `ChemDraft` (any case, what a plain `git clone` makes; the full path is still searched). A binary file with such
+     a path in it is only noted, since the rule is for text;
    - the automation bridge is there: `__CHEMDRAFT_AGENT__` anywhere (stricter than "assigned": the name alone means
      the code that installs it stayed), `chemdraft.agentBridge` or `chemdraftAgentBridge`;
    - `demo/index.html` has an inline script, an inline event handler, a `<base>`, a load from another site, or lacks
@@ -209,9 +208,10 @@ reach `chemdraft.ai`, and the live file always does.
 4. `npx wrangler@4 deploy --config cloudflare/demo-preview.wrangler.jsonc`. It prints the address,
    `https://chemdraft-demo-preview.<account>.workers.dev`.
 5. `node scripts/smoke-web-demo.mjs --release --url https://chemdraft-demo-preview.<account>.workers.dev/demo/`, with
-   the address it printed.
+   the address it printed (without `--release` while that version is not out).
 6. Give the owner that address and the `commit` and `filesSha256` from `dist/web-demo-site.build.json`, and wait for
-   the yes.
+   the yes. Put up no other build at that address until the owner has answered, because the yes is to what the owner
+   sees there.
 
 ### Go live
 
@@ -223,8 +223,10 @@ for a release build; the browser check refuses a folder built without `--release
 2. Compare the record's `filesSha256` with the one the owner approved. If it differs, stop: it is a different build.
    (Building the same commit again is meant to give the same files, so the value is what tells.)
 3. Note which version is live now: `npx wrangler@4 deployments list --config cloudflare/demo.wrangler.jsonc`, the id
-   of the version that has all the traffic. The first time there is none. This is what goes back if the deploy has to
-   be undone.
+   of the version that has all the traffic. This is what goes back if the deploy has to be undone. The first time, the
+   command reports that the Worker does not exist: that is expected, there is nothing to note, go on. If the demo was
+   taken off the site after an earlier attempt, the list still shows that failed version: do not note it as the one to
+   go back to; treat the deploy as a first time.
 4. `npx wrangler@4 deploy --config cloudflare/demo.wrangler.jsonc`
 5. `node scripts/smoke-web-demo.mjs --release --url https://chemdraft.ai/demo/`
 6. `node scripts/smoke-web-demo.mjs --release --url https://www.chemdraft.ai/demo/`

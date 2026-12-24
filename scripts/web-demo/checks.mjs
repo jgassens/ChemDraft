@@ -16,16 +16,6 @@ export const MAX_FILE_COUNT = 20_000;
 
 export const CANONICAL_URL = "https://chemdraft.ai/demo/";
 
-/**
- * The public repository's web address, which the page links to (the issue page, the releases). A plain `git clone`
- * puts a checkout in a folder with the repository's name, so the folder name is in every such link. That is not
- * a leak: checkLeaks cuts this address out of a text before it looks. Only the web address is cut, never the same
- * words in a folder path (`/src/github.com/jgassens/ChemDraft/...` is a checkout kept under that name, and a leak).
- * build-web-demo.test.ts checks the page's own link still starts with it.
- */
-export const PUBLIC_REPOSITORY = "https://github.com/jgassens/ChemDraft";
-const PUBLIC_REPOSITORY_ADDRESS = new RegExp(`${PUBLIC_REPOSITORY.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![A-Za-z0-9_-])`, "gi");
-
 /** The names that turn the in-app automation bridge on, or that name it. None may be in the demo. */
 export const BRIDGE_GLOBAL = "__CHEMDRAFT_AGENT__";
 export const BRIDGE_SWITCHES = ["chemdraft.agentBridge", "chemdraftAgentBridge"];
@@ -184,6 +174,9 @@ const escapeRegExp = value => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /** A name made only of letters is a word the app's own text uses ("site", "main", "chemdraw"). */
 const isOrdinaryWord = name => /^[a-z]+$/i.test(name);
 
+/** The app's own name: a plain `git clone` makes a folder with it, and the app's files hold it everywhere. */
+const APP_NAME = "chemdraft";
+
 /** Branches that say nothing about who built the file. */
 const DEFAULT_BRANCHES = new Set(["main", "master", "head"]);
 
@@ -210,7 +203,8 @@ function pathMatcher(label, folder) {
  *     a dot or a slash is searched as a whole token anywhere. A name made only of letters ("site",
  *     "chemdraft", "chemdraw") is an ordinary word in the app's own text, so it is searched only
  *     where it is part of a path (`/name/`) or of the "name [branch]" label the normal build prints
- *     on its window. The default branch ("main") is not searched at all;
+ *     on its window. The default branch ("main") is not searched at all, and neither is a folder name that is
+ *     the app's own name, in any case (the full path above still is);
  *   - the whole `CURRENT_BUILD_STAMP` and its suffix (the session's name), always as whole tokens.
  *
  * identity: { home, root, realRoot, folderName, branch, stamp, stampSuffix }; any of them may be missing.
@@ -234,7 +228,7 @@ export function leakMatchers(identity) {
     add({ label, regex: isOrdinaryWord(name) ? inAPath(name) : token(name) });
   };
 
-  addName("the checkout's folder name", identity.folderName);
+  if (identity.folderName?.toLowerCase() !== APP_NAME) addName("the checkout's folder name", identity.folderName);
   if (identity.branch && !DEFAULT_BRANCHES.has(identity.branch.toLowerCase())) addName("the branch name", identity.branch);
   if (identity.stamp) add({ label: "the build stamp (CURRENT_BUILD_STAMP)", regex: token(identity.stamp) });
   // The suffix names the session that wrote the stamp, however plain a word it is.
@@ -249,10 +243,8 @@ export function checkLeaks(textFiles, identity) {
   const matchers = leakMatchers(identity);
   const problems = [];
   for (const file of textFiles) {
-    // An address of the public repository holds the folder name a plain clone has, and is not a leak.
-    const text = file.text.replace(PUBLIC_REPOSITORY_ADDRESS, " ");
     for (const matcher of matchers) {
-      const hit = matcher.regex.exec(text);
+      const hit = matcher.regex.exec(file.text);
       if (hit) {
         problems.push({ check: "leaks", file: file.path, message: `contains ${matcher.label}: "${hit[0].slice(0, 80)}"` });
       }

@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  FLAG_TEXTS, MAX_FILE_BYTES, MAX_FILE_COUNT, OUTPUT_FOLDER, PUBLIC_REPOSITORY, REPO_ROOT, buildRecord, checkBridge, checkDemoPage, checkFlag,
+  FLAG_TEXTS, MAX_FILE_BYTES, MAX_FILE_COUNT, OUTPUT_FOLDER, REPO_ROOT, buildRecord, checkBridge, checkDemoPage, checkFlag,
   checkFolderAgainstRecord, checkLeaks, checkLimits, checkSite, checkSourceMaps, fileListSha256, folderFingerprint, labelFor,
   leakMatchers, listFiles, parseArguments, parseBuildStamp, removeOldBuild, sha256, startedAsScript
 } from "./build-web-demo.mjs";
@@ -117,31 +117,26 @@ describe("leaks of the checkout, the machine and the session", () => {
     expect(scan('const s="12.01.10.00-other"')).toEqual([]);
   });
 
-  describe("a checkout in a folder named like the public repository (what a plain git clone makes)", () => {
-    const cloned = { ...identity, home: "", root: "", realRoot: "", folderName: "ChemDraft", branch: "main", stamp: undefined, stampSuffix: undefined };
-    const links = '<a href="https://github.com/jgassens/ChemDraft/issues/new">Report</a> <a href="https://github.com/jgassens/ChemDraft">Source</a>'
-      + ' <a href="https://github.com/jgassens/ChemDraft/releases/latest">Download</a>';
-    it("is not a leak when the page links to the repository", () => {
-      expect(scan(links, cloned)).toEqual([]);
-      expect(scan(`x="${PUBLIC_REPOSITORY}.git"`, cloned)).toEqual([]);
+  describe("a checkout in a folder named like the app (what a plain git clone makes)", () => {
+    const cloned = { ...identity, home: "/Users/someone", root: "/Users/someone/code/ChemDraft", realRoot: "/Users/someone/code/ChemDraft", folderName: "ChemDraft", branch: "main", stamp: undefined, stampSuffix: undefined };
+    const usual = [
+      '<a href="https://github.com/jgassens/ChemDraft/issues/new">Report</a>', 'import "@chemdraft/chem-core";', 'p="C:\\\\Program Files\\\\ChemDraft\\\\x"',
+      'x="ChemDraft [agentctl/foo]"', 'x="/Applications/ChemDraft.app"', 'x="ChemDraft/apps"'
+    ];
+    it("passes with the app's usual texts, in any case", () => {
+      for (const folderName of ["ChemDraft", "chemdraft", "CHEMDRAFT"]) {
+        for (const text of usual) expect(scan(text, { ...cloned, folderName })).toEqual([]);
+      }
+      expect(leakMatchers(cloned).map(matcher => matcher.label)).toEqual(["the home folder path", "the checkout's folder path"]);
     });
-    it("is still a leak as a folder of this computer, even beside such a link", () => {
-      expect(scan(`${links} at "/Users/someone/ChemDraft/apps/desktop"`, cloned).length).toBeGreaterThan(0);
-      expect(scan('x="ChemDraft [agentctl/foo]"', cloned).length).toBeGreaterThan(0);
-      expect(scan('x="https://example.com/jgassens/ChemDraft/issues"', cloned).length).toBeGreaterThan(0);
+    it("still fails when the checkout's full path, or the home folder, is in a text", () => {
+      expect(scan('at "/Users/someone/code/ChemDraft/apps/desktop/src/x.ts"', cloned).map(problem => problem.message).join()).toMatch(/checkout's folder path/);
+      expect(scan('at "/Users/someone/notes.txt"', cloned).map(problem => problem.message).join()).toMatch(/home folder path/);
+      const windows = { ...cloned, home: "C:\\Users\\Chemist", root: "C:\\work\\ChemDraft", realRoot: "C:\\work\\ChemDraft" };
+      expect(scan('p="C:\\\\work\\\\ChemDraft\\\\apps"', windows).length).toBeGreaterThan(0);
     });
-    it("is a leak when the same words are a folder of this computer (a checkout kept under that name), with or without a link beside it", () => {
-      const kept = { ...cloned, root: "/src/github.com/jgassens/ChemDraft", realRoot: "/src/github.com/jgassens/ChemDraft" };
-      const inFolder = 'at "/src/github.com/jgassens/ChemDraft/apps/desktop/src/x.ts"';
-      expect(scan(inFolder, kept).map(problem => problem.message).join()).toMatch(/checkout's folder path/);
-      expect(scan(`${links} ${inFolder}`, kept).length).toBeGreaterThan(0);
-      expect(scan(inFolder, cloned).length).toBeGreaterThan(0);
-      // Only the https:// address is the page's link. The same words without it are looked at like any other text.
-      expect(scan('x="github.com/jgassens/ChemDraft/issues"', cloned).length).toBeGreaterThan(0);
-    });
-    it("names the address the demo's own issue link uses, so the two cannot drift apart", () => {
-      expect(PUBLIC_REPOSITORY).toBe("https://github.com/jgassens/ChemDraft");
-      expect(readFileSync(path.join(REPO_ROOT, "apps", "desktop", "src", "webDemo", "text.ts"), "utf8")).toContain(`${PUBLIC_REPOSITORY}/issues/new`);
+    it("still fails a distinctive folder name that only contains the app's name", () => {
+      expect(scan('x="/builds/chemdraft-agent-7/apps"', { ...cloned, folderName: "chemdraft-agent-7" }).length).toBeGreaterThan(0);
     });
   });
 
