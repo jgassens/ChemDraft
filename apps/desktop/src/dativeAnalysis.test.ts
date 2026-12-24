@@ -10,7 +10,7 @@ import {
 import { createRdkitAdapter } from "@chemdraft/rdkit-adapter/adapter";
 import { installNodeRdkitModuleLoader } from "@chemdraft/rdkit-adapter/node";
 import {
-  analysisFacingStructure, applyAnalysisToSelectedMolecule, dativeFormulaDisagreement, getSelectedMolecule,
+  analysisFacingStructure, applyAnalysisToSelectedMolecule, applyClipboardPastePayload, commitNativeAtomLabelTarget, dativeFormulaDisagreement, getSelectedMolecule,
   refreshNativeSingleBondGraph, validationFacingStructure
 } from "./documentWorkflow";
 import { formatAnalysisStatus } from "./documentWindow/status/statusText";
@@ -349,6 +349,36 @@ describe("hydrogens the drawing takes off a donor, and radicals it does not show
       expect(await outcomes(document)).toEqual(both("refused"));
     }
   });
+});
+
+// A typed label counts as the atoms it stands for, not the element with the same letters (Pr, Ac).
+it.each([
+  ["N(Pr)3->BH3", "C9H24BN", ["N", "B", "Pr", "Pr", "Pr"], [[9, 1, 2], [1, 1, 3], [1, 1, 4], [1, 1, 5]]],
+  ["(P(Pr)3)2->PtCl2", "C18H42Cl2P2Pt", ["Pt", "Cl", "Cl", "P", "Pr", "Pr", "Pr", "P", "Pr", "Pr", "Pr"],
+    [[1, 1, 2], [1, 1, 3], [9, 4, 1], [1, 4, 5], [1, 4, 6], [1, 4, 7], [9, 8, 1], [1, 8, 9], [1, 8, 10], [1, 8, 11]]],
+  ["AcNH-CH2CH2-NH2->BH3", "C4H13BN2O", ["N", "B", "C", "C", "N", "Ac"],
+    [[9, 1, 2], [1, 1, 3], [1, 3, 4], [1, 4, 5], [1, 5, 6]]]
+])("typed groups in %s retain their formula", async (_name, formula, atoms, bonds) => {
+  const labels = atoms.map((a, i) => [i, a] as const).filter(([, a]) => a === "Pr" || a === "Ac");
+  const lines = ["BEGIN CTAB", `COUNTS ${atoms.length} ${bonds.length} 0 0 0`, "BEGIN ATOM",
+    ...atoms.map((a, i) => `${i + 1} ${a === "Pr" || a === "Ac" ? "C" : a} ${(1.56 * Math.cos(i * 2.4) * Math.sqrt(i + 1)).toFixed(3)} ${(1.56 * Math.sin(i * 2.4) * Math.sqrt(i + 1)).toFixed(3)} 0 0`),
+    "END ATOM", "BEGIN BOND", ...bonds.map((b, i) => `${i + 1} ${b.join(" ")}`), "END BOND", "END CTAB"];
+  const text = ["", "  test", "", "  0  0  0     0  0            999 V3000", ...lines.map((line) => `M  V30 ${line}`), "M  END", ""].join("\n");
+  let document = applyClipboardPastePayload(createEmptyDocument(), { kind: "molfile", text, format: "molfile-v3000", warnings: [] }, { x: 300, y: 300 }).document;
+  const initial = getSelectedMolecule(document)!;
+  for (const [index, label] of labels) {
+    const result = commitNativeAtomLabelTarget(document, { objectId: initial.id, kind: "atom", atomId: initial.atoms[index]!.id, distanceToPointer: 0 }, label, { literal: true, replaceElement: true });
+    expect(result.refusal).toBeUndefined();
+    document = result.document;
+  }
+  const { molecule, run, validation } = await read(document);
+  expect(molecule.atoms.filter((a) => a.labelLiteral).map((a) => a.element)).toEqual(labels.map(([, label]) => label));
+  const composition = run.results.find((result) => result.kind === "composition");
+  const analysisFormula = composition?.kind === "composition" ? composition.formula : undefined;
+  for (const actual of [analysisFormula, validation.properties.formula]) {
+    expect(actual).toBe(formula);
+    expect(dativeFormulaDisagreement(molecule, actual)).toBeUndefined();
+  }
 });
 
 describe("where the result goes", () => {
