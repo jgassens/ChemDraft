@@ -645,4 +645,19 @@ describe("the golden replay transport", () => {
     await replay.start(create(false), {});
     expect(replay.answered("createSession")).toBe(1);
   });
+
+  it("answers a request after dispose with the engine's error, not with the golden's lines", async () => {
+    const golden = readEngine3dGolden("aarch64-apple-darwin", "handshake");
+    const replay = createEngine3dReplayTransport(golden);
+    const lineOf = (type: string) => [JSON.stringify(golden.requests.find(({ request }) => request.type === type)!.request)];
+    const { handle } = await replay.start(lineOf("createSession"), {});
+    await replay.send(handle, lineOf("dispose"));
+    for (const type of ["ping", "commit"]) {
+      const { stdoutLines } = await replay.send(handle, lineOf(type));
+      expect(stdoutLines.map(line => JSON.parse(line)), type).toEqual([
+        expect.objectContaining({ type: "response", ok: false, error: expect.stringContaining("no open session") })
+      ]);
+      expect(replay.answered(type as "ping" | "commit")).toBe(0);
+    }
+  });
 });

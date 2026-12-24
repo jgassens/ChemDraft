@@ -2,8 +2,9 @@
 // golden output (scripts/fixtures/engine3d-conformance/<platform>/<transcript>.jsonl), for tests
 // only. It never invents a frame: every line it answers with is a golden line, with only the atom
 // ids rewritten from the golden's to the app's (matched by molfile index) and the protocol version it
-// was recorded with to the app's. No golden holds an optimizeStep or a session that keeps its seed, so those
-// requests are refused as unanswered.
+// was recorded with to the app's. The one answer of its own is the engine's error for a request after
+// dispose. No golden holds an optimizeStep or a session that keeps its seed, so those requests are refused
+// as unanswered.
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -106,6 +107,8 @@ export interface Engine3dReplayTransport extends Engine3dTransport {
 
 interface ReplayHandle extends Engine3dSessionHandle {
   replies?: number;
+  /** From a dispose to the next createSession. */
+  disposed?: boolean;
 }
 
 /** Number a reply on its handle, from 1 per session in arrival order. */
@@ -156,6 +159,12 @@ export function createEngine3dReplayTransport(golden: Engine3dGolden): Engine3dR
     const ordinal = (counts.get(request.type) ?? 0) + 1;
     // Golden requests the app never sends (commit, for one) are skipped by matching on type.
     const match = golden.requests.filter(entry => entry.request.type === request.type)[ordinal - 1];
+    if (handle.disposed && request.type !== "createSession" && (match || request.type !== "dispose")) {
+      return reply([JSON.stringify({
+        protocolVersion: Engine3DProtocolVersion, requestId: request.requestId, sessionId: request.sessionId, type: "response",
+        ok: false, error: "Interactive 3D has no open session with this sessionId."
+      })]);
+    }
     if (!match) throw new Error(`Replay ${golden.transcript} has no golden answer for ${request.type} #${ordinal}`);
     // A createSession sets the id mapping for its own answer and everything after it.
     const ids = request.type === "createSession" && match.request.type === "createSession"
@@ -199,6 +208,7 @@ export function createEngine3dReplayTransport(golden: Engine3dGolden): Engine3dR
       return JSON.stringify(message);
     });
     counts.set(request.type, ordinal);
+    if (request.type === "createSession" || request.type === "dispose") handle.disposed = request.type === "dispose";
     appIds = ids.app;
     goldenIds = ids.golden;
     frames.push(...answeredFrames);

@@ -31,7 +31,11 @@ import {
 } from "./index";
 
 const SESSION_INPUT: Engine3DSessionInput = {
-  molfile: "ethanol fixture",
+  molfile: [
+    "ethanol", "  ChemDraft", "", "  3  2  0  0  0  0  0  0  0  0999 V2000",
+    "    0.0000    0.0000    0.0000 C   0  0", "    1.5000    0.0000    0.1500 C   0  0", "    2.8000    0.4000   -0.1000 O   0  0",
+    "  1  2  1  0", "  2  3  1  0", "M  END"
+  ].join("\n"),
   format: "molfile-v2000",
   atomIdByMolfileIndex: ["a1", "a2", "a3"],
   graphSignature: createEngine3DGraphSignature({
@@ -262,7 +266,10 @@ describe("Engine 3D protocol", () => {
     const created = { sessionId: "s", unheldStereo: [{ kind: "stereocenter", atomIds: ["a1"] }, { kind: "axis", atomIds: ["a1", "a2"] }] };
     expect(parseEngine3DCreateSessionResult(created)).toEqual(created);
     expect(parseEngine3DCreateSessionResult({ sessionId: "s" })).toEqual({ sessionId: "s" });
-    for (const wrong of [undefined, {}, { ...created, unheldStereo: "a1" }, { ...created, unheldStereo: [{ kind: "ring", atomIds: [] }] }]) {
+    for (const wrong of [
+      undefined, {}, { ...created, sessionId: "" }, { ...created, unheldStereo: "a1" },
+      { ...created, unheldStereo: [{ kind: "ring", atomIds: ["a1"] }] }, { ...created, unheldStereo: [{ kind: "axis", atomIds: [] }] }
+    ]) {
       expect(parseEngine3DCreateSessionResult(wrong), JSON.stringify(wrong)).toBeUndefined();
     }
     for (const pulled of [{ atomToTarget: 0 }, ...Engine3DPullHolds.map(heldBy => ({ atomToTarget: 1.5, heldBy }))]) {
@@ -292,6 +299,7 @@ describe("Engine 3D protocol", () => {
     // Asked again at rest, as the engine: nothing to do.
     expect(optimizeResult(fake.send(optimizeStepRequest("rest")))).toMatchObject({ iterationsRun: 0, maxAtomMove: 0, stopReason: "converged" });
     const other = createFakeEngine3DSession(input, "session_1");
+    other.send(createRequest(input));
     expect(optimizeResult(other.send(optimizeStepRequest("many", 1000)))?.iterationsRun).toBe(Engine3DOptimizeStepMaxIterations);
   });
 
@@ -300,7 +308,9 @@ describe("Engine 3D protocol", () => {
     const open = (extra: Partial<Engine3DSessionInput>) => createFakeEngine3DSession({ ...SESSION_INPUT, keepSeed: true, ...extra }, "session_1")
       .send(createRequest({ ...SESSION_INPUT, keepSeed: true, ...extra }));
     for (const [label, extra] of Object.entries({
-      "no coordinates at all": { coords3dByAtomId: undefined },
+      "no coordinates at all": { coords3dByAtomId: undefined, molfile: "" },
+      "coordinates by atom id, and an empty molfile": { molfile: "" },
+      "an atom id too few": { atomIdByMolfileIndex: ["a1", "a2"], coords3dByAtomId: undefined },
       "an atom missing": { coords3dByAtomId: short },
       "an atom too many": { coords3dByAtomId: { ...short, a3, a4: a3 } },
       "a coordinate that is no number": { coords3dByAtomId: { ...short, a3: { ...a3, x: null as never } } },
@@ -331,17 +341,29 @@ describe("Engine 3D protocol", () => {
     expect(fake.commit().coords3dByAtomId.a2).toEqual({ x: 3.2, y: -0.7, z: 0.9 });
   });
 
-  it("refuses a request for another session, or after dispose, in the fake", () => {
+  it("refuses a request before createSession, for another session, or after dispose, in the fake", () => {
     const fake = createFakeEngine3DSession(SESSION_INPUT, "session_1");
+    const refused = [expect.objectContaining({ ok: false, error: expect.stringContaining("no open session") })];
+    for (const request of [sessionRequest("ping", "early"), beginDragRequest("early"), optimizeStepRequest("early"), sessionRequest("dispose", "early")]) {
+      expect(fake.send(request), request.type).toEqual(refused);
+    }
+    fake.send(createRequest(SESSION_INPUT));
+    fake.send(beginDragRequest("begin"));
+    fake.send(updateDragRequest("pull"));
     expect(fake.send({ ...optimizeStepRequest("other"), sessionId: "session_0" })).toEqual([
       expect.objectContaining({ ok: false, error: expect.stringContaining("no open session") })
     ]);
     fake.send(sessionRequest("dispose", "bye"));
-    expect(fake.send(sessionRequest("commit", "late"))[0]).toMatchObject({ ok: false });
+    for (const request of [sessionRequest("commit", "late"), sessionRequest("ping", "late")]) expect(fake.send(request), request.type).toEqual(refused);
+    // A new session opens on the seed, with no atom held.
+    expect(eventByType(fake.send(createRequest(SESSION_INPUT)), "coordinatesChanged"))
+      .toMatchObject({ coords3dByAtomId: SESSION_INPUT.coords3dByAtomId });
+    expect(optimizeResult(fake.send(optimizeStepRequest("again")))).toMatchObject({ settled: false });
   });
 
   it("does not optimize the fake while an atom is held", () => {
     const fake = createFakeEngine3DSession(SESSION_INPUT, "session_1");
+    fake.send(createRequest(SESSION_INPUT));
     fake.send(beginDragRequest("req_1"));
     const held = fake.send(optimizeStepRequest("req_2"));
     expect(held).toHaveLength(1);

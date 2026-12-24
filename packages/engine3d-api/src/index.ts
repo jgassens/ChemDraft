@@ -441,11 +441,11 @@ export function parseEngine3DUpdateDragResult(value: unknown): Engine3DUpdateDra
 
 /** A `createSession` response's result, or undefined when it is not one. */
 export function parseEngine3DCreateSessionResult(value: unknown): Engine3DCreateSessionResult | undefined {
-  if (!isRecord(value) || typeof value.sessionId !== "string") return undefined;
+  if (!isRecord(value) || typeof value.sessionId !== "string" || value.sessionId === "") return undefined;
   const { unheldStereo } = value;
   const valid = unheldStereo === undefined || (Array.isArray(unheldStereo) && unheldStereo.every((unheld) =>
     isRecord(unheld) && Engine3DHeldStereoKinds.some((kind) => kind === unheld.kind) &&
-    Array.isArray(unheld.atomIds) && unheld.atomIds.every((atomId) => typeof atomId === "string")));
+    Array.isArray(unheld.atomIds) && unheld.atomIds.length > 0 && unheld.atomIds.every((atomId) => typeof atomId === "string")));
   return valid ? (value as unknown as Engine3DCreateSessionResult) : undefined;
 }
 
@@ -467,17 +467,23 @@ export const FakeEngine3DOptimizeSteps = 3;
 export function createFakeEngine3DSession(input: Engine3DSessionInput, sessionId = "fake-engine3d-session"): FakeEngine3DSession {
   const keepSeed = input.keepSeed === true;
   let coordinateRevision = 0;
-  let open = true;
+  let open = false;
   let heldAtomId: string | undefined;
   let pullStarted = false;
   let optimizeSteps = 0;
   let coords: Record<string, Engine3DCoordinate> = {};
   let forceField = fakeForceField("running");
   const seed = keepSeed ? keptSeed(input) : undefined;
-  if (typeof seed !== "string") {
-    coords = seed ?? Object.fromEntries(input.atomIdByMolfileIndex.map((atomId, index) =>
+  const openOnSeed = () => {
+    if (typeof seed === "string") return;
+    coords = seed ? { ...seed } : Object.fromEntries(input.atomIdByMolfileIndex.map((atomId, index) =>
       [atomId, input.coords3dByAtomId?.[atomId] ?? { x: index * 1.5, y: 0, z: 0 }]));
-  }
+    heldAtomId = undefined;
+    pullStarted = false;
+    optimizeSteps = 0;
+    forceField = fakeForceField("running");
+  };
+  openOnSeed();
 
   const response = (request: Engine3DRequest, result?: unknown): Engine3DResponse => ({
     protocolVersion: Engine3DProtocolVersion,
@@ -545,6 +551,8 @@ export function createFakeEngine3DSession(input: Engine3DSessionInput, sessionId
       }
       switch (request.type) {
         case "createSession":
+          open = true;
+          openOnSeed();
           return [
             response(request, { sessionId, ...(keepSeed ? { unheldStereo: [] } : {}) } satisfies Engine3DCreateSessionResult),
             event(request, "ready", {
@@ -659,12 +667,11 @@ function keptSeed(input: Engine3DSessionInput): Record<string, Engine3DCoordinat
   if (new Set(atomIds).size !== atomIds.length || atomIds.includes("")) {
     return refused("atomIdByMolfileIndex has an atom id empty or repeated");
   }
-  if (!coords3dByAtomId) {
-    const points = molfileCoordinates(input.molfile);
-    return points.length > 0 && points.length === atomIds.length && points.every(isFiniteCoordinate)
-      ? Object.fromEntries(atomIds.map((atomId, index) => [atomId, points[index]]))
-      : refused("the molfile does not give each atom its coordinates");
+  const points = molfileCoordinates(input.molfile);
+  if (points.length === 0 || points.length !== atomIds.length || !points.every(isFiniteCoordinate)) {
+    return refused("the molfile does not give each atom its coordinates");
   }
+  if (!coords3dByAtomId) return Object.fromEntries(atomIds.map((atomId, index) => [atomId, points[index]]));
   const unknown = Object.keys(coords3dByAtomId).find((atomId) => !atomIds.includes(atomId));
   if (unknown !== undefined) return refused(`coords3dByAtomId has the unknown atom id "${unknown}"`);
   const lacking = atomIds.find((atomId) => !isFiniteCoordinate(coords3dByAtomId[atomId]));
