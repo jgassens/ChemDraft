@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>SMILES to structure: paste it, then edit it | ChemDraft</title>
+    <meta name="description" content="Paste a SMILES into ChemDraft and get a drawing you can edit, free on Mac, Windows and Linux. A pasted list becomes a grid, and Copy As gives SMILES back.">
+    <link rel="canonical" href="https://chemdraft.ai/smiles-to-structure">
+    <meta property="og:type" content="article">
+    <meta property="og:site_name" content="ChemDraft">
+    <meta property="og:title" content="SMILES to structure: paste it, then edit it | ChemDraft">
+    <meta property="og:description" content="Paste a SMILES into ChemDraft and get a drawing you can edit, free on Mac, Windows and Linux. A pasted list becomes a grid, and Copy As gives SMILES back.">
+    <meta property="og:url" content="https://chemdraft.ai/smiles-to-structure">
+    <meta property="og:image" content="https://chemdraft.ai/assets/share-card.png">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta property="og:image:alt" content="The ChemDraft window with a Suzuki coupling drawn on the page">
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:image" content="https://chemdraft.ai/assets/share-card.png">
+    <meta name="twitter:image:alt" content="The ChemDraft window with a Suzuki coupling drawn on the page">
+    <meta name="twitter:title" content="SMILES to structure: paste it, then edit it | ChemDraft">
+    <meta name="twitter:description" content="Paste a SMILES into ChemDraft and get a drawing you can edit, free on Mac, Windows and Linux. A pasted list becomes a grid, and Copy As gives SMILES back.">
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "FAQPage",
+        "url": "https://chemdraft.ai/smiles-to-structure",
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "What happens to stereochemistry?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Centers marked with @ get wedges, and / and \\ set the double-bond geometry. ChemDraft cannot draw square-planar, octahedral or allene stereo, so it refuses those SMILES and says why."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Can I paste a reaction SMILES?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Not as a reaction. Paste the reactants and products as a list, then draw the arrow between them."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Can I paste an InChI?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "It lands on the page as plain text. If you know the compound’s name or CAS number, the name to structure plugin can draw it."
+            }
+          }
+        ]
+      }
+    </script>
+    <link rel="icon" href="assets/chemdraft-icon.png" type="image/png">
+    <link rel="preconnect" href="https://use.typekit.net">
+    <link rel="preconnect" href="https://p.typekit.net">
+    <link rel="stylesheet" href="https://use.typekit.net/yrs0uxx.css">
+    <link rel="stylesheet" href="style.css">
+  </head>
+  <body>
+    <header class="site-header">
+      <a class="brand" href="./" aria-label="ChemDraft home">
+        <img class="brand-icon" src="assets/chemdraft-icon.png" width="28" height="28" alt="">
+        <span class="brand-name">ChemDraft</span>
+      </a>
+      <nav class="site-nav" aria-label="Primary navigation">
+        <a href="./#features">Features</a>
+        <a href="./#assistants">AI assistants</a>
+        <a href="./#support">Support</a>
+        <a href="https://github.com/jgassens/ChemDraft">GitHub</a>
+      </nav>
+    </header>
+
+    <main class="project-page chemdraft-signal">
+      <section class="app-hero">
+        <p class="index-number">Guide</p>
+        <h1>Turn a SMILES into a structure you can edit</h1>
+        <p class="lead">Copy a SMILES, paste it into ChemDraft, and the molecule is drawn on the page as atoms and bonds you can change. ChemDraft is free.</p>
+      </section>
+
+      <article class="features guide">
+        <div class="feature-row feature-row-text">
+          <p class="index-number">Paste</p>
+          <div class="copy-stack">
+            <h2>Paste one SMILES</h2>
+            <ol class="guide-steps">
+              <li>Copy the SMILES as text.</li>
+              <li>In ChemDraft, point at the spot on the page where you want the molecule.</li>
+              <li>Press ⌘V, or Ctrl+V on Windows and Linux. <strong>Edit ▸ Paste</strong> does the same.</li>
+            </ol>
+            <p>The status line at the bottom left counts the atoms and any stereocenters, including ones the SMILES left unspecified.</p>
+            <div class="guide-example">
+              <pre class="code-block"><code>CN1C(=O)CN=C(c2ccccc2)c2cc(Cl)ccc12</code></pre>
+              <figure class="feature-shot structure-shot">
+                <img src="assets/diazepam-from-smiles.png" width="611" height="601" alt="Skeletal structure of diazepam: a chlorobenzene ring fused to a seven-membered ring with an N-methyl amide and a C=N bond, carrying a phenyl group.">
+                <figcaption>Diazepam, drawn by ChemDraft from this SMILES.</figcaption>
+              </figure>
+            </div>
+          </div>
+        </div>
+
+        <div class="feature-row feature-row-text">
+          <p class="index-number">List</p>
+          <div class="copy-stack">
+            <h2>Paste a whole list</h2>
+            <p>Put one SMILES on each line, or separate them with spaces or commas, and ChemDraft lays them out as a grid. Names after the SMILES, as in a .smi file, are skipped. A name that is also a SMILES, such as CO, can be drawn too, so delete it first.</p>
+          </div>
+        </div>
+
+        <div class="feature-row feature-row-text">
+          <p class="index-number">Molfiles</p>
+          <div class="copy-stack">
+            <h2>Start from a molfile</h2>
+            <p>Open the .mol file in a text editor, copy all of it and paste it. V2000 and V3000 both work. From an .sdf, paste one structure at a time. Atom lists and abbreviations can be lost without warning, and some atom lists are refused. Radicals are kept or reported.</p>
+          </div>
+        </div>
+
+        <div class="feature-row feature-row-text">
+          <p class="index-number">Copy</p>
+          <div class="copy-stack">
+            <h2>Go back to SMILES</h2>
+            <p>Select a molecule and choose <strong>Edit ▸ Copy As</strong>, then <strong>SMILES</strong>, <strong>InChI</strong>, <strong>InChI Key</strong>, <strong>MOL Text</strong> or <strong>CDXML Text</strong>.</p>
+          </div>
+        </div>
+
+        <div class="feature-row feature-row-text">
+          <p class="index-number">Q&amp;A</p>
+          <div class="copy-stack">
+            <h2>Common questions</h2>
+            <h3>What happens to stereochemistry?</h3>
+            <p>Centers marked with @ get wedges, and / and \ set the double-bond geometry. ChemDraft cannot draw square-planar, octahedral or allene stereo, so it refuses those SMILES and says why.</p>
+            <h3>Can I paste a reaction SMILES?</h3>
+            <p>Not as a reaction. Paste the reactants and products as a list, then draw the arrow between them.</p>
+            <h3>Can I paste an InChI?</h3>
+            <p>It lands on the page as plain text. If you know the compound’s name or CAS number, the name to structure plugin can draw it.</p>
+          </div>
+        </div>
+
+        <div class="feature-row feature-row-text">
+          <p class="index-number">Get it</p>
+          <div class="copy-stack">
+            <p>Free and open source, for Mac, Windows and Linux.</p>
+            <a class="download-box" href="./">Download ChemDraft</a>
+          </div>
+        </div>
+
+        <div class="feature-row feature-row-text">
+          <p class="index-number">More guides</p>
+          <div class="copy-stack">
+            <ul class="feature-list feature-list-columns">
+              <li><a class="text-link" href="open-cdxml">Open a CDXML or CDX file</a></li>
+              <li><a class="text-link" href="name-to-structure">Turn a chemical name into a structure</a></li>
+              <li><a class="text-link" href="isotope-pattern">Get an exact mass and isotope pattern</a></li>
+              <li><a class="text-link" href="reaction-schemes">Draw a reaction scheme</a></li>
+            </ul>
+          </div>
+        </div>
+      </article>
+    </main>
+
+    <footer class="site-footer">
+      <span>ChemDraft</span>
+      <nav aria-label="Footer navigation">
+        <a href="https://github.com/jgassens/ChemDraft/issues">Support</a>
+        <a href="https://github.com/jgassens/ChemDraft">GitHub</a>
+        <a href="privacy">Privacy</a>
+      </nav>
+    </footer>
+  </body>
+</html>
