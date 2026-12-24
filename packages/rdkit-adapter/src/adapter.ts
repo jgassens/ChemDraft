@@ -20,6 +20,7 @@ import type {
 import type { AnalysisResult, AnalysisRun } from "@chemdraft/analysis-core";
 
 import type { AnalysisInputFormat, DetailedAnalysis } from "./analysis";
+import { DATIVE_BOND_LEFT_OUT_CODE, DATIVE_BOND_UNSUPPORTED_CODE } from "./dativeBonds";
 import { PINNED_RDKIT_VERSION } from "./methods";
 
 export const rdkitAdapterStatus = "real" as const;
@@ -90,11 +91,12 @@ function toStructureProperties(detailed: DetailedAnalysis): StructureProperties 
   };
 }
 
+/** The run says once which dative bond it left out; repeating that per declined method would bury it. */
 function toWarnings(run: AnalysisRun): ChemistryWarning[] {
   return [
     ...run.warnings.map((entry) => ({ code: entry.code, message: entry.message, severity: entry.severity })),
     ...run.results.flatMap((result) =>
-      result.warnings.map((entry) => ({ code: entry.code, message: entry.message, severity: entry.severity }))
+      result.warnings.filter((entry) => entry.code !== DATIVE_BOND_LEFT_OUT_CODE).map((entry) => ({ code: entry.code, message: entry.message, severity: entry.severity }))
     )
   ];
 }
@@ -116,10 +118,11 @@ export const RDKIT_ANALYSIS_INCOMPLETE_MESSAGE =
 
 /**
  * The analysis resolved, but part of it never ran on this structure: a method threw, the engine wrote
- * an empty canonical SMILES for a structure with atoms, or a call was refused for size. Such a run is
- * not a verdict on the structure, so `analyzeStructure` rejects with this instead of reporting it valid
- * or invalid. Its message is one plain sentence (the size refusal's own, when that is the reason); the
- * raw wording, if any, stays in the run's warnings for developers.
+ * an empty canonical SMILES for a structure with atoms, a call was refused for size, or every method
+ * declined over a dative bond or an unknown bond order. Such a run is not a verdict on the structure, so
+ * `analyzeStructure` rejects with this instead of reporting it valid or invalid. Its message is one plain
+ * sentence (the refusal's own, when that is the reason); the raw wording, if any, stays in the run's
+ * warnings for developers.
  */
 export class RdkitAnalysisIncompleteError extends Error {
   readonly sizeRefusal: boolean;
@@ -134,6 +137,9 @@ function incompleteAnalysis(detailed: DetailedAnalysis): RdkitAnalysisIncomplete
   const results = detailed.run.results;
   const sized = results.flatMap((result) => result.warnings).find((entry) => entry.code === ENGINE_SIZE_REFUSAL_CODE);
   if (sized) return new RdkitAnalysisIncompleteError(sized.message, true);
+  // Every method declined over a dative bond or an unknown bond order.
+  const declined = detailed.run.warnings.find(({ code }) => code === DATIVE_BOND_UNSUPPORTED_CODE || code === "structure.unknown_bond_order");
+  if (declined) return new RdkitAnalysisIncompleteError(declined.message, false);
   const threw = results.some((result) => result.warnings.some((entry) => entry.code === "method.threw"));
   // `failed` canonical SMILES is the engine returning an empty string for a structure with atoms (the
   // run stops earlier for an empty structure); an empty identity is never a valid structure.
