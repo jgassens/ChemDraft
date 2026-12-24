@@ -64,6 +64,8 @@ export {
   type DroppedReactionStepAtomMapEdge, type ReactionStepAtomMapAttribute, type ReactionStepAtomMapEdge,
   type ReactionStepAtomMapResolution, type ReactionStepAtomRef
 } from "./reactionAtomMaps";
+import { withoutDrawnDepth } from "./writtenDepth";
+export { joinedDrawnDepth, markDrawnDepth, withoutDrawnDepth } from "./writtenDepth";
 import { cdxmlLimits } from "./cdxmlLimits";
 import {
   EMBEDDED_PICTURE_DATA_MARKER, embeddedPictureCheckBudget, embeddedPictureSourceText, readEmbeddedPicture, type EmbeddedPicture,
@@ -2650,6 +2652,7 @@ function exportMoleculeObject(
   allocator: IdAllocator,
   warnings: CompatibilityConversionWarning[]
 ): string {
+  molecule = withoutDrawnDepth(molecule);
   const fragmentId = idFor(context.ids, molecule.id, allocator);
   const atomIds = atomIdsForMolecule(molecule, context, allocator);
   const bondedAtomIds = new Set(chemicalBonds(molecule.bonds).flatMap((bond) => [bond.fromAtomId, bond.toAtomId]));
