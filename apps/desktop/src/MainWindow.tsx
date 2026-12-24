@@ -26913,6 +26913,7 @@ export function MainWindow({
                     bounds={groupSelectionBounds}
                     canProjectedPlaneTilt={groupProjectedPlaneTiltObjectIds.length > 1}
                     rotationHandlesVisible={transformRotationHandlesVisible}
+                    handlesHidden={Boolean(rotationInput || objectResizeInput)}
                     onProjectedPlaneTiltStart={handleGroupProjectedPlaneTiltPointerDown}
                     onRotateStart={handleGroupRotatePointerDown}
                     onResizeStart={handleGroupResizePointerDown}
