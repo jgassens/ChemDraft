@@ -17678,7 +17678,8 @@ export function MainWindow({
   }, [shortcutRegistry, shortcutPlatform]);
 
   useEffect(() => {
-    // `keepsAim`: the key acts on the atom lit, which stays lit after it (`rederiveNativeCanvasHoverFromLastPointer`).
+    // `keepsAim`: the key acts on the atom lit, which stays the target and stays lit after it, whatever the pointer
+    // hits then (`rederiveNativeCanvasHoverFromLastPointer`). A key that acted on a bond passes false.
     const invokeCanvasKeyCommand = (commandId: string, rehitAfterEdit: boolean, keepsAim = false) => {
       const before = documentRef.current;
       const aimed = keepsAim ? { press: hoveredLabelPressRef.current, target: hoveredNativeDeleteTargetRef.current } : undefined;
@@ -17895,8 +17896,9 @@ export function MainWindow({
         const hoveredTargetCommandId = resolved.match ?? routeFor(key);
         if (hoveredTargetCommandId) {
           event.preventDefault();
-          // Hover edits re-hit the pointer as soon as their command returns.
-          invokeCanvasKeyCommand(hoveredTargetCommandId, true, true);
+          // Hover edits re-hit the pointer as soon as their command returns. A bond's key acted on a bond, which
+          // the pointer is looked up for again; every other hover key acted on an atom, which stays the target.
+          invokeCanvasKeyCommand(hoveredTargetCommandId, true, !hoveredTargetCommandId.startsWith("bond."));
           return;
         }
       }
@@ -17949,7 +17951,7 @@ export function MainWindow({
       invokeCanvasKeyCommand(
         historyDirection ? forceDocumentHistoryCommandId(commandId) : commandId,
         Boolean(historyDirection) || hoveredNativeKeyTarget() !== undefined,
-        commandId === "edit.deleteHoveredNativeTarget"
+        commandId === "edit.deleteHoveredNativeTarget" || commandId === "edit.forwardDeleteHoveredNativeTarget"
       );
     };
 
@@ -19103,7 +19105,8 @@ export function MainWindow({
   const updateNativeCanvasHover = useCallback((
     sourceDocument: ChemDraftDocument,
     point: ClientPoint | undefined,
-    eventTarget?: EventTarget | null
+    eventTarget?: EventTarget | null,
+    aimed?: LitNativeHover
   ) => {
     hoverPagePointRef.current = point;
     if (!point) {
@@ -19145,12 +19148,26 @@ export function MainWindow({
     const labelPress = drawsFromAtomToolActive && (!overNonMolecule || pointerIsOnElectronMarkGrabArea(eventTarget, owner))
       ? nativeLabelPressTarget(sourceDocument.pages[0], point, overNonMolecule ? targetAtPoint() : target)
       : undefined;
+    // A key has just acted on the atom `aimed`, and the pointer has not moved: that atom stays the target, and stays lit,
+    // until the pointer moves, the tool changes or the atom is gone, also where its new label no longer reaches the
+    // pointer. Whatever the pointer hits now, a bond or another atom, does not take its place; gone, nothing is the target.
+    // Where the pointer hits the same atom, its own result stands (the growth arrow, the distance).
+    const aimedHit = aimed?.press ?? aimed?.target;
+    const aimedAtom = aimedHit?.kind === "atom" ? aimedHit : undefined;
     // What the tool acts on here, highlighted and used by a click alike.
     const pressTarget = labelPress ?? target;
-    assignHoveredNativeDeleteTarget(target, labelPress === target ? undefined : labelPress);
+    const holdsAim = aimedAtom !== undefined &&
+      !(pressTarget?.kind === "atom" && pressTarget.objectId === aimedAtom.objectId && pressTarget.atomId === aimedAtom.atomId);
+    if (aimedAtom && holdsAim) {
+      const stays = nativeDeleteTargetFromSelectionPart(sourceDocument, aimedAtom) !== undefined;
+      assignHoveredNativeDeleteTarget(stays && !aimed?.press ? aimedAtom : undefined, stays ? aimed?.press : undefined);
+    } else {
+      assignHoveredNativeDeleteTarget(target, labelPress === target ? undefined : labelPress);
+    }
     // Capture the hover for a template click to reuse verbatim, so the committed placement
     // matches the painted highlight (no per-object recompute that can flip bond->atom).
-    templateHoverTargetRef.current = activeNativeTemplateId && pressTarget
+    // The previews below are drawn for what the pointer hits, so none of them is drawn for an aimed atom.
+    templateHoverTargetRef.current = activeNativeTemplateId && pressTarget && !holdsAim
       ? {
           pagePoint: point,
           toolCommandId: activeToolState.activeCommandId,
@@ -19162,7 +19179,7 @@ export function MainWindow({
     // Ghost preview: the exact ring a click would place. A fuse/spiro plan is determined by its
     // target (the shared edge/atom); standalone and rejected-target fallback rings follow the
     // pointer because their clear placement starts there.
-    if (activeNativeTemplateId) {
+    if (activeNativeTemplateId && !holdsAim) {
       const placement = { point: nativeTemplateAimPoint(sourceDocument.pages[0], pressTarget, point), target: pressTarget };
       const side = nativeTemplateBondSide(sourceDocument.pages[0], pressTarget, point);
       const targetKey = `${nativeTemplatePreviewTargetKey(activeNativeTemplateId, pressTarget, point)}|${side}`;
@@ -19183,7 +19200,7 @@ export function MainWindow({
       setTemplatePreview(undefined);
     }
 
-    if (activeToolState.activeCommandId === "tool.bond" && target) {
+    if (activeToolState.activeCommandId === "tool.bond" && target && !holdsAim) {
       const object = findDocumentObject(sourceDocument, target.objectId);
       const preview = object?.type === "molecule"
         ? nativeDoubleBondSidePreviewFromHit(target.objectId, object, target, point, hitToleranceForScale(viewportRef.current.scale))
@@ -19201,7 +19218,7 @@ export function MainWindow({
       setNativeDoubleBondSidePreview(undefined);
     }
 
-    updateBondGrowthPreview(sourceDocument, pressTarget?.kind === "atom" ? pressTarget : undefined, point);
+    updateBondGrowthPreview(sourceDocument, !holdsAim && pressTarget?.kind === "atom" ? pressTarget : undefined, point);
   }, [
     activeNativeTemplateId,
     activeToolState.activeCommandId,
@@ -19231,16 +19248,12 @@ export function MainWindow({
     const eventTarget = clientPoint && typeof window.document.elementFromPoint === "function"
       ? window.document.elementFromPoint(clientPoint.x, clientPoint.y)
       : undefined;
-    updateNativeCanvasHover(sourceDocument, clientPoint ? pagePointFromClientPoint(clientPoint) : undefined, eventTarget);
     // A key that acted on the atom `aimed` may have taken away the letters the pointer stands on (a bare S, a bare corner),
-    // and the pointer has not moved: the atom stays lit, and stays the next key's target, until the pointer moves, the tool
-    // changes or the atom is gone. What the pointer hits now, if anything, is lit instead.
-    const { press, target } = aimed ?? {};
-    const lit = press ?? target;
-    if (clientPoint && lit?.kind === "atom" && !hoveredNativeKeyTarget() && nativeDeleteTargetFromSelectionPart(sourceDocument, lit)) {
-      assignHoveredNativeDeleteTarget(press ? undefined : lit, press);
-    }
-  }, [assignHoveredNativeDeleteTarget, hoveredNativeKeyTarget, isSnapshotSessionActive, pagePointFromClientPoint, updateNativeCanvasHover]);
+    // or put a bond under it, and the pointer has not moved: that atom stays the target of the next key, and stays lit,
+    // until the pointer moves, the tool changes or the atom is gone, whatever the pointer hits now (`updateNativeCanvasHover`
+    // decides). If the atom is gone, nothing is the target and nothing is lit.
+    updateNativeCanvasHover(sourceDocument, clientPoint ? pagePointFromClientPoint(clientPoint) : undefined, eventTarget, aimed);
+  }, [isSnapshotSessionActive, pagePointFromClientPoint, updateNativeCanvasHover]);
   rederiveNativeCanvasHoverRef.current = rederiveNativeCanvasHoverFromLastPointer;
 
   useEffect(() => {
