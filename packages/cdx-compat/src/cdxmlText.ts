@@ -10,8 +10,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 export function textContent(children: OrderedXmlTree): string {
   return children.map((child) => {
     const text = child["#text"];
-    // The XML parser coerces standalone numeric/boolean runs. Subscripts such as the 3 in
-    // SO3 are still text, both in atom labels and in the standalone importText path.
     if (typeof text === "string" || typeof text === "number" || typeof text === "boolean") {
       return String(text);
     }
