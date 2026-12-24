@@ -92,6 +92,8 @@ async function check(name, run) {
 const objectCount = page => page.evaluate("new Set([...document.querySelectorAll('.page-stage [data-object-id]')].map(e => e.getAttribute('data-object-id'))).size");
 const bodyText = page => page.evaluate("document.body.innerText");
 const statusText = page => page.evaluate("document.querySelector('[data-status-message]')?.textContent ?? ''");
+/** Whether the demo bar's hint is on the page now (one look; a check that needs the hint gone has to wait or look again). */
+const hintShown = async page => (await bodyText(page)).includes("Paste a SMILES such as");
 const appDrawn = "!!document.querySelector('[role=menubar]') && !!document.querySelector('[data-toolset-id=\"core.main\"]')";
 
 async function modifier(page) {
@@ -529,13 +531,32 @@ async function main() {
       return true;
     });
     await shot("ring");
-    await check("the hint is gone after the first object", async () => (await bodyText(page)).includes("Paste a SMILES such as") ? "the hint is still there" : true);
+    // The app sends the first-object event from an effect, and the demo bar then draws itself again, so the hint goes
+    // 15 to 35 ms after the ring appears (measured). Wait for it, and fail only when it is still there after 10 s.
+    await check("the hint is gone after the first object", async () => {
+      try {
+        await page.waitFor("!document.body.innerText.includes('Paste a SMILES such as')", { timeout: 10_000, what: "the hint to go away" });
+      } catch (error) {
+        // "Still there" is said only when it is. A page that could not be read keeps the message of that failure.
+        if (await hintShown(page)) return "the hint is still there, 10 s after the ring appeared";
+        throw error;
+      }
+      return true;
+    });
     await check("undo takes the ring away", async () => {
       await page.key("z", "KeyZ", 90, mod);
       await page.waitFor("new Set([...document.querySelectorAll('.page-stage [data-object-id]')].map(e => e.getAttribute('data-object-id'))).size === 0", { timeout: 10_000, what: "the page to be empty again" });
       return true;
     });
-    await check("the hint stays gone after undo", async () => (await bodyText(page)).includes("Paste a SMILES such as") ? "the hint came back" : true);
+    // A hint that came back would be drawn a moment after the undo (the demo bar redraws from an effect), so one look
+    // at once proves nothing. Look six times over about half a second; any look that finds the hint fails the check.
+    await check("the hint stays gone after undo", async () => {
+      for (let look = 0; look < 6; look++) {
+        if (look > 0) await page.sleep(100);
+        if (await hintShown(page)) return "the hint came back";
+      }
+      return true;
+    });
 
     await check(`pasting ${ASPIRIN} by a real paste`, async () => {
       await page.evaluate(`navigator.clipboard.writeText(${JSON.stringify(ASPIRIN)})`);
