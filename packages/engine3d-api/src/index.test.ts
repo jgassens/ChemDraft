@@ -1,17 +1,23 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import {
+  Engine3DConvergedForce,
+  Engine3DHeldStereoKinds,
   Engine3DOptimizeStepDefaultIterations,
   Engine3DOptimizeStepMaxIterations,
   Engine3DOptimizeStopReasons,
   Engine3DProtocolVersion,
+  Engine3DPullHolds,
+  Engine3DPullStartAngstroms,
   FakeEngine3DOptimizeSteps,
   createEngine3DBondSignature,
   createEngine3DGraphSignature,
   createFakeEngine3DSession,
   formatEngine3DMessage,
+  parseEngine3DCreateSessionResult,
   parseEngine3DMessageLine,
   parseEngine3DOptimizeStepResult,
+  parseEngine3DUpdateDragResult,
   validateEngine3DCommit,
   type Engine3DBeginDragRequest,
   type Engine3DCreateSessionRequest,
@@ -69,15 +75,19 @@ function beginDragRequest(requestId: string): Engine3DBeginDragRequest {
   };
 }
 
-function updateDragRequest(requestId: string): Engine3DUpdateDragRequest {
+function updateDragRequest(requestId: string, target = { x: 3.2, y: -0.7, z: 0.9 }): Engine3DUpdateDragRequest {
   return {
     protocolVersion: Engine3DProtocolVersion,
     type: "updateDrag",
     requestId,
     sessionId: "session_1",
     atomId: "a2",
-    target: { x: 3.2, y: -0.7, z: 0.9 }
+    target
   };
+}
+
+function createRequest(input: Engine3DSessionInput): Engine3DCreateSessionRequest {
+  return { protocolVersion: Engine3DProtocolVersion, type: "createSession", requestId: "create", input };
 }
 
 function endDragRequest(requestId: string): Engine3DEndDragRequest {
@@ -202,18 +212,65 @@ describe("Engine 3D protocol", () => {
     }
   });
 
-  it("reads an optimizeStep result, and nothing that is not one", () => {
-    const running = { iterationsRun: 10, energy: 12.5, maxForce: 3, maxAtomMove: 0.1, settled: false };
-    expect(parseEngine3DOptimizeStepResult(running)).toEqual(running);
-    for (const stopReason of Engine3DOptimizeStopReasons) {
-      const settled = { iterationsRun: 0, maxAtomMove: 0, settled: true, stopReason };
-      expect(parseEngine3DOptimizeStepResult(settled), stopReason).toEqual(settled);
+  it("refuses a keepSeed that is not true or false", () => {
+    for (const keepSeed of [true, false, undefined]) {
+      expect(parseEngine3DMessageLine(JSON.stringify(createRequest({ ...SESSION_INPUT, keepSeed })))).toMatchObject({ ok: true });
     }
+    for (const keepSeed of ["true", 1, null]) {
+      expect(parseEngine3DMessageLine(JSON.stringify(createRequest({ ...SESSION_INPUT, keepSeed: keepSeed as never }))), String(keepSeed))
+        .toMatchObject({ ok: false, error: expect.stringContaining("keepSeed") });
+    }
+  });
+
+  it("reads the optimizeStep results the engine gives", () => {
+    const running = { iterationsRun: 10, energy: 12.5, maxForce: 3, maxAtomMove: 0.1, settled: false };
+    for (const result of [
+      running,
+      { iterationsRun: 10, energy: 12.5, maxAtomMove: 0, settled: false, warning: "Rejected" },
+      { ...running, energy: undefined, warning: "Out of range" },
+      { ...running, maxForce: 0.1, settled: true, stopReason: "converged" },
+      { iterationsRun: 0, energy: 1, maxForce: 0, maxAtomMove: 0, settled: true, stopReason: "converged" },
+      { ...running, settled: true, stopReason: "no-progress" },
+      { ...running, settled: true, stopReason: "iteration-limit" },
+      { iterationsRun: 1, energy: 12.5, maxAtomMove: 0, settled: true, stopReason: "refused", warning: "Rejected" },
+      { iterationsRun: 0, maxAtomMove: 0, settled: true, stopReason: "atom-held" },
+      { iterationsRun: 0, maxAtomMove: 0, settled: true, stopReason: "unavailable", warning: "No parameters" },
+      { iterationsRun: 3, maxAtomMove: 0, settled: true, stopReason: "failed" }
+    ]) expect(parseEngine3DOptimizeStepResult(result), JSON.stringify(result)).toEqual(result);
+  });
+
+  it("reads no optimizeStep result the engine can't give", () => {
+    const running = { iterationsRun: 10, energy: 12.5, maxForce: 3, maxAtomMove: 0.1, settled: false };
+    const converged = { ...running, maxForce: 0.01, settled: true, stopReason: "converged" };
     for (const wrong of [
       undefined, null, [], { ...running, iterationsRun: 1.5 }, { ...running, maxAtomMove: -1 }, { ...running, energy: null },
       { ...running, settled: "no" }, { ...running, settled: true }, { ...running, settled: true, stopReason: "bored" },
-      { ...running, stopReason: "converged" }, { ...running, warning: 1 }
+      { ...running, stopReason: "converged" }, { ...running, warning: 1 },
+      { ...running, iterationsRun: Engine3DOptimizeStepMaxIterations + 1 },
+      { ...running, maxForce: -1 },
+      { ...running, iterationsRun: 0 },
+      { ...running, maxForce: undefined }, { ...running, energy: undefined },
+      { ...converged, maxForce: 5 }, { ...converged, maxForce: undefined }, { ...converged, energy: undefined },
+      { ...running, settled: true, stopReason: "refused" },
+      { ...running, settled: true, stopReason: "atom-held" },
+      { ...running, settled: true, stopReason: "unavailable" },
+      { ...running, settled: true, stopReason: "failed" }
     ]) expect(parseEngine3DOptimizeStepResult(wrong), JSON.stringify(wrong)).toBeUndefined();
+  });
+
+  it("reads what a session with keepSeed says of its stereo and of a pull", () => {
+    const created = { sessionId: "s", unheldStereo: [{ kind: "stereocenter", atomIds: ["a1"] }, { kind: "axis", atomIds: ["a1", "a2"] }] };
+    expect(parseEngine3DCreateSessionResult(created)).toEqual(created);
+    expect(parseEngine3DCreateSessionResult({ sessionId: "s" })).toEqual({ sessionId: "s" });
+    for (const wrong of [undefined, {}, { ...created, unheldStereo: "a1" }, { ...created, unheldStereo: [{ kind: "ring", atomIds: [] }] }]) {
+      expect(parseEngine3DCreateSessionResult(wrong), JSON.stringify(wrong)).toBeUndefined();
+    }
+    for (const pulled of [{ atomToTarget: 0 }, ...Engine3DPullHolds.map(heldBy => ({ atomToTarget: 1.5, heldBy }))]) {
+      expect(parseEngine3DUpdateDragResult(pulled)).toEqual(pulled);
+    }
+    for (const wrong of [undefined, {}, { atomToTarget: -1 }, { atomToTarget: 1, heldBy: "string" }]) {
+      expect(parseEngine3DUpdateDragResult(wrong), JSON.stringify(wrong)).toBeUndefined();
+    }
   });
 
   it("opens the fake on a kept seed and optimizes it until it settles", () => {
@@ -231,7 +288,56 @@ describe("Engine 3D protocol", () => {
     }
     expect(results.map(result => result?.settled)).toEqual([false, false, true]);
     expect(results.at(-1)).toMatchObject({ stopReason: "converged", iterationsRun: Engine3DOptimizeStepDefaultIterations });
-    expect(optimizeResult(fake.send(optimizeStepRequest("many", 1000)))?.iterationsRun).toBe(Engine3DOptimizeStepMaxIterations);
+    expect(fake.commit().forceField).toMatchObject({ status: "converged" });
+    // Asked again at rest, as the engine: nothing to do.
+    expect(optimizeResult(fake.send(optimizeStepRequest("rest")))).toMatchObject({ iterationsRun: 0, maxAtomMove: 0, stopReason: "converged" });
+    const other = createFakeEngine3DSession(input, "session_1");
+    expect(optimizeResult(other.send(optimizeStepRequest("many", 1000)))?.iterationsRun).toBe(Engine3DOptimizeStepMaxIterations);
+  });
+
+  it("refuses the seeds the engine refuses to keep, and makes none up", () => {
+    const { a3, ...short } = SESSION_INPUT.coords3dByAtomId!;
+    const open = (extra: Partial<Engine3DSessionInput>) => createFakeEngine3DSession({ ...SESSION_INPUT, keepSeed: true, ...extra }, "session_1")
+      .send(createRequest({ ...SESSION_INPUT, keepSeed: true, ...extra }));
+    for (const [label, extra] of Object.entries({
+      "no coordinates at all": { coords3dByAtomId: undefined },
+      "an atom missing": { coords3dByAtomId: short },
+      "an atom too many": { coords3dByAtomId: { ...short, a3, a4: a3 } },
+      "a coordinate that is no number": { coords3dByAtomId: { ...short, a3: { ...a3, x: null as never } } },
+      "an atom id repeated": { atomIdByMolfileIndex: ["a1", "a1", "a3"] }
+    })) {
+      const messages = open(extra);
+      expect(messages, label).toHaveLength(1);
+      expect(messages[0], label).toMatchObject({ ok: false, error: expect.stringContaining("cannot keep the seed shape") });
+    }
+    const molfile = ["", "", "", "  1  0  0  0  0  0  0  0  0  0999 V2000", "    1.0000    2.0000   -3.0000 C   0  0", "M  END"].join("\n");
+    expect(eventByType(open({ molfile, atomIdByMolfileIndex: ["a1"], coords3dByAtomId: undefined }), "coordinatesChanged"))
+      .toMatchObject({ coords3dByAtomId: { a1: { x: 1, y: 2, z: -3 } } });
+  });
+
+  it("does not move the fake's kept seed on a click, and moves it once the pointer does", () => {
+    const input = { ...SESSION_INPUT, keepSeed: true };
+    const fake = createFakeEngine3DSession(input, "session_1");
+    const at = SESSION_INPUT.coords3dByAtomId!.a2;
+    fake.send(createRequest(input));
+    expect(fake.send(updateDragRequest("early", at))[0]).toMatchObject({ ok: false });
+    fake.send(beginDragRequest("begin"));
+    fake.send(updateDragRequest("click", { ...at, x: at.x + 0.9 * Engine3DPullStartAngstroms }));
+    fake.send(endDragRequest("end"));
+    expect(fake.commit()).toMatchObject({ coords3dByAtomId: SESSION_INPUT.coords3dByAtomId, forceField: { status: "not-run" } });
+    fake.send(beginDragRequest("begin2"));
+    const [pulled] = fake.send(updateDragRequest("pull")) as { result?: unknown }[];
+    expect(parseEngine3DUpdateDragResult(pulled.result)).toEqual({ atomToTarget: 0 });
+    expect(fake.commit().coords3dByAtomId.a2).toEqual({ x: 3.2, y: -0.7, z: 0.9 });
+  });
+
+  it("refuses a request for another session, or after dispose, in the fake", () => {
+    const fake = createFakeEngine3DSession(SESSION_INPUT, "session_1");
+    expect(fake.send({ ...optimizeStepRequest("other"), sessionId: "session_0" })).toEqual([
+      expect.objectContaining({ ok: false, error: expect.stringContaining("no open session") })
+    ]);
+    fake.send(sessionRequest("dispose", "bye"));
+    expect(fake.send(sessionRequest("commit", "late"))[0]).toMatchObject({ ok: false });
   });
 
   it("does not optimize the fake while an atom is held", () => {
@@ -246,12 +352,16 @@ describe("Engine 3D protocol", () => {
 
   it("names the same numbers as the engine's source", () => {
     const source = readFileSync(new URL("../../avogadro3d-adapter/vendor/src/engine3d_session.cpp", import.meta.url), "utf8");
-    const constant = (name: string) => Number(new RegExp(`constexpr \\S+ ${name} = (\\d+);`).exec(source)?.[1]);
+    const constant = (name: string) => Number(new RegExp(`constexpr \\S+ ${name} = ([\\d.]+);`).exec(source)?.[1]);
     expect(constant("kProtocolVersion")).toBe(Engine3DProtocolVersion);
     expect(constant("kOptimizeStepDefaultIterations")).toBe(Engine3DOptimizeStepDefaultIterations);
     expect(constant("kOptimizeStepMaxIterations")).toBe(Engine3DOptimizeStepMaxIterations);
-    const answered = [...source.matchAll(/stopReason = (?:failed \? )?"([a-z-]+)"(?: : "([a-z-]+)")?/g)].flatMap(match => match.slice(1)).filter(Boolean);
-    expect([...new Set(answered)].sort()).toEqual([...Engine3DOptimizeStopReasons].sort());
+    expect(constant("kOptimizeSettledForce")).toBe(Engine3DConvergedForce);
+    expect(constant("kPullStartAngstroms")).toBe(Engine3DPullStartAngstroms);
+    const words = (pattern: RegExp) => [...new Set([...source.matchAll(pattern)].flatMap(match => match.slice(1)).filter(Boolean))].sort();
+    expect(words(/stopReason = "([a-z-]+)"/g)).toEqual([...Engine3DOptimizeStopReasons].sort());
+    expect(words(/heldBy = (?:refusedByStereo \? )?"([a-z-]+)"(?: : "([a-z-]+)")?/g)).toEqual([...Engine3DPullHolds].sort());
+    expect(words(/addElement\(\s*(?:even \? )?"([a-z-]+)"(?: : "([a-z-]+)")?/g)).toEqual([...Engine3DHeldStereoKinds].sort());
   });
 
   it("rejects sidecar commits that mutate graph identity or atom identity", () => {
