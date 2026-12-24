@@ -1,17 +1,18 @@
-import { chemicalBonds, isDativeBond, molfileWritableBonds, type MoleculeObject } from "@chemdraft/chem-core";
+import { chemicalBonds, isDativeBond, molfileWritableBonds, v3000DativeBondEnds, type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
 import {
   expandNativeMoleculeLabelGroups, moleculeSmiles, nativeElementFromAtomLabel, nativeMoleculeUnspellableLabels,
   nativeSingleBondGraphMetadata, nativeSingleHeavyElementLabelValence, type ComputeStructureIdentifiers
 } from "@chemdraft/document-workflow-core";
+import { nativeBondOrderResolution } from "@chemdraft/layout-engine";
 import { errorStatusText, isTransientEngineFailure, withoutRawEngineWording } from "./engineFailureStatus";
 
 /**
  * Clean Up's stereo guard (AGENTS.md section 7: Clean Up moves coordinates only).
  *
  * Every structure Clean Up would change is read twice, as drawn and as laid out, through the molfile
- * route of Copy As SMILES (`moleculeSmiles`, the export itself, run through a recorder). A dative bond
- * V2000 cannot represent is checked in a charge-separated form, with narrowly guarded fallbacks; the
- * export itself and the drawing stay unchanged. The RDKit graph behind
+ * route of Copy As SMILES (`moleculeSmiles`, the export itself, run through a recorder). Every readable
+ * form of a miscounted dative bond must agree before and after, and the drawn double-bond sides and
+ * wedge/hash handedness are compared independently; the export itself and the drawing stay unchanged. The RDKit graph behind
  * those SMILES is read too, atom by atom and bond by bond in the export's own atom order (the drawn
  * atoms first, in document order, then the atoms of any abbreviation): each atom's chiral tag and
  * each double bond's cis/trans. If the SMILES, any atom's tag or any bond's cis/trans differ, the
@@ -58,7 +59,9 @@ export interface CleanUpStereoReading {
   molblock: string;
 }
 
-export type CleanUpStereoReadResult = { ok: true; reading: CleanUpStereoReading } |
+export type CleanUpStereoReadResult = { ok: true; reading: CleanUpStereoReading;
+    /** Every readable form of a miscounted dative bond, not just the first. */
+    readings?: readonly CleanUpStereoReading[] } |
   { ok: false; detail: string; /** The engine failed during the read; the reading says nothing about the structure. */
     engineFailure?: true };
 /** Reads one structure's stereo as Copy As SMILES exports it. Never throws. */
@@ -135,16 +138,18 @@ async function readCleanUpStereo(
   if (!dative) return readCleanUpStereoForm(molecule, molecule, "as-written", compute, parse);
   const attempts: { input: MoleculeObject; readForm: CleanUpStereoReadForm }[] = [
     { input: dative.chargeSeparated, readForm: "charge-separated" },
-    { input: molecule, readForm: "as-written" }
+    { input: molecule, readForm: "as-written" },
+    { input: dative.bondOmitted, readForm: "bond-omitted" }
   ];
-  if (dative.bondOmitted) attempts.push({ input: dative.bondOmitted, readForm: "bond-omitted" });
+  const readings: CleanUpStereoReading[] = [];
   let ordinary: CleanUpStereoReadResult | undefined;
   for (const attempt of attempts) {
     const result = await readCleanUpStereoForm(molecule, attempt.input, attempt.readForm, compute, parse);
-    if (result.ok || result.engineFailure) return result;
-    if (attempt.readForm === "as-written") ordinary = result;
+    if (!result.ok && result.engineFailure) return result;
+    if (result.ok) readings.push(result.reading);
+    else if (attempt.readForm === "as-written") ordinary = result;
   }
-  return ordinary!;
+  return readings.length ? { ok: true, reading: readings[0]!, readings } : ordinary!;
 }
 
 async function readCleanUpStereoForm(
@@ -228,7 +233,7 @@ async function readCleanUpStereoForm(
 
 function cleanUpDativeReadForms(
   molecule: MoleculeObject, acceptorElementIsMiscounted: (element: string) => boolean
-): { chargeSeparated: MoleculeObject; bondOmitted?: MoleculeObject } | undefined {
+): { chargeSeparated: MoleculeObject; bondOmitted: MoleculeObject } | undefined {
   if (!molecule.bonds.some(isDativeBond)) return undefined;
   const { molecule: expanded } = expandNativeMoleculeLabelGroups(molecule);
   const atoms = new Map(expanded.atoms.map(atom => [atom.id, atom]));
@@ -236,18 +241,29 @@ function cleanUpDativeReadForms(
     const label = atoms.get(id)?.element ?? "";
     return nativeElementFromAtomLabel(label) ?? nativeSingleHeavyElementLabelValence(label)?.element;
   };
-  const miscounted = expanded.bonds.filter(bond => isDativeBond(bond) &&
-    element(bond.fromAtomId) !== undefined && acceptorElementIsMiscounted(element(bond.toAtomId) ?? ""));
-  if (miscounted.length === 0) return undefined;
-  const ids = new Set(miscounted.map(bond => bond.id));
+  const options = {
+    kekuleBondOrders: nativeBondOrderResolution(expanded.atoms, expanded.bonds).kekuleOrders,
+    spellLabel: nativeSingleHeavyElementLabelValence
+  };
+  const directions = new Map<string, { donorAtomId: string; acceptorAtomId: string }>();
+  for (const bond of expanded.bonds) {
+    if (!isDativeBond(bond)) continue;
+    const ends = v3000DativeBondEnds(expanded, bond, options);
+    if (element(ends.donorAtomId) !== undefined && acceptorElementIsMiscounted(element(ends.acceptorAtomId) ?? "")) {
+      directions.set(bond.id, ends);
+    }
+  }
+  if (directions.size === 0) return undefined;
+  const ids = new Set(directions.keys());
   const dative = molecule.bonds.filter(bond => ids.has(bond.id));
   if (dative.length === 0) return undefined;
 
   const deltas = new Map<string, number>();
   const addCharge = (id: string, delta: number) => deltas.set(id, (deltas.get(id) ?? 0) + delta);
   for (const bond of dative) {
-    addCharge(bond.fromAtomId, 1);
-    addCharge(bond.toAtomId, -1);
+    const ends = directions.get(bond.id)!;
+    addCharge(ends.donorAtomId, 1);
+    addCharge(ends.acceptorAtomId, -1);
   }
   const chargeSeparated: MoleculeObject = {
     ...molecule,
@@ -255,21 +271,7 @@ function cleanUpDativeReadForms(
     atoms: molecule.atoms.map(atom => ({ ...atom, formalCharge: atom.formalCharge + (deltas.get(atom.id) ?? 0) })),
     bonds: molecule.bonds.map(bond => ids.has(bond.id) ? { ...bond, display: undefined } : bond)
   };
-
-  const ends = new Set(dative.flatMap(bond => [bond.fromAtomId, bond.toAtomId]));
-  const touchesEnd = (bond: MoleculeObject["bonds"][number]) => ends.has(bond.fromAtomId) || ends.has(bond.toAtomId);
-  const marked = molecule.bonds.some(bond => touchesEnd(bond) &&
-    ["wedge", "hashed", "wavy"].includes(bond.display?.bondStyle ?? ""));
-  const neighbors = new Map(molecule.atoms.map(atom => [atom.id, new Set<string>()]));
-  for (const { fromAtomId, toAtomId } of chemicalBonds(molecule.bonds)) {
-    neighbors.get(fromAtomId)?.add(toAtomId);
-    neighbors.get(toAtomId)?.add(fromAtomId);
-  }
-  const doubleDependsOnDative = molecule.bonds.some(bond => bond.order === "double" && bond.stereo !== "either" && touchesEnd(bond) &&
-    (neighbors.get(bond.fromAtomId)?.size ?? 0) > 1 && (neighbors.get(bond.toAtomId)?.size ?? 0) > 1);
-  const bondOmitted = marked || doubleDependsOnDative ? undefined : {
-    ...molecule, structure: "", bonds: molecule.bonds.filter(bond => !ids.has(bond.id))
-  };
+  const bondOmitted = { ...molecule, structure: "", bonds: molecule.bonds.filter(bond => !ids.has(bond.id)) };
   return { chargeSeparated, bondOmitted };
 }
 
@@ -373,9 +375,10 @@ export function cleanUpNativeIdentityRefusal(before: MoleculeObject, after: Mole
 }
 
 /**
- * Whether `after` (Clean Up's layout) may replace `before` (the drawing). Undefined when both read
- * in the same form with the same isomeric SMILES, RDKit reads the same chiral tag at every atom
- * and the same cis/trans at every double bond. Otherwise "changed" with a detail naming each stereo
+ * Whether `after` (Clean Up's layout) may replace `before` (the drawing). Undefined when every form
+ * readable on either side reads the same isomeric SMILES on both, RDKit reads the same chiral tag at
+ * every atom and the same cis/trans at every double bond, and any dative drawing's own geometry agrees.
+ * Otherwise "changed" with a detail naming each stereo
  * element that would change. An unreadable layout needs identical native chemistry and no drawn
  * stereo. With no reader the caller keeps the drawing.
  */
@@ -394,12 +397,155 @@ export async function cleanUpStereoVerdict(
   }
   const laidOut = await reader(after);
   if (!laidOut.ok) return { reason: "unchecked", detail: laidOut.detail };
-  const was = drawn.reading, now = laidOut.reading;
-  if (was.readForm !== now.readForm) {
-    return { reason: "unchecked", detail: "the structure checker couldn't read this molecule (RDKit returned no usable structure)" };
+  const wasReadings = drawn.readings ?? [drawn.reading], nowReadings = laidOut.readings ?? [laidOut.reading];
+  const forms = new Set<CleanUpStereoReadForm>([...wasReadings, ...nowReadings].map(reading => reading.readForm));
+  for (const form of forms) {
+    const was = wasReadings.find(reading => reading.readForm === form);
+    const now = nowReadings.find(reading => reading.readForm === form);
+    if (!was || !now) {
+      return { reason: "unchecked", detail: "the structure checker couldn't read this molecule in the same form before and after Clean Up" };
+    }
+    if (was.smiles !== now.smiles || !sameEntries(was.centers, now.centers) || !sameEntries(was.doubleBonds, now.doubleBonds)) {
+      return { reason: "changed", detail: stereoChangeDetail(was, now) };
+    }
   }
-  if (was.smiles === now.smiles && sameEntries(was.centers, now.centers) && sameEntries(was.doubleBonds, now.doubleBonds)) return undefined;
-  return { reason: "changed", detail: stereoChangeDetail(was, now) };
+  if (drawn.readings || laidOut.readings) return cleanUpDrawnStereoRefusal(before, after);
+  return undefined;
+}
+
+type DrawnTurn = -1 | 1 | undefined;
+
+function drawnDirection(molecule: MoleculeObject, fromId: string, toId: string): [number, number] | undefined {
+  const from = molecule.atoms.find(atom => atom.id === fromId), to = molecule.atoms.find(atom => atom.id === toId);
+  if (!from || !to) return undefined;
+  const x = to.x - from.x, y = to.y - from.y, length = Math.hypot(x, y);
+  return length > 0 ? [x / length, y / length] : undefined;
+}
+
+function drawnCross(a: readonly number[], b: readonly number[]): number {
+  return a[0]! * b[1]! - a[1]! * b[0]!;
+}
+
+function drawnTurn(value: number, tolerance = 0.05): DrawnTurn {
+  return Math.abs(value) > tolerance ? value > 0 ? 1 : -1 : undefined;
+}
+
+/** The side of b=c on which a and d are drawn, with dative bonds counted as ordinary neighbors. */
+function drawnDoubleBondSide(molecule: MoleculeObject, a: string, b: string, c: string, d: string): DrawnTurn {
+  const axis = drawnDirection(molecule, b, c), first = drawnDirection(molecule, b, a), second = drawnDirection(molecule, c, d);
+  if (!axis || !first || !second) return undefined;
+  const left = drawnTurn(drawnCross(axis, first), 0.001), right = drawnTurn(drawnCross(axis, second), 0.001);
+  return left && right ? left === right ? 1 : -1 : undefined;
+}
+
+function drawnNeighborOrder(molecule: MoleculeObject): Map<string, string[]> {
+  const neighbors = new Map(molecule.atoms.map(atom => [atom.id, [] as string[]]));
+  for (const bond of chemicalBonds(molecule.bonds)) {
+    neighbors.get(bond.fromAtomId)?.push(bond.toAtomId);
+    neighbors.get(bond.toAtomId)?.push(bond.fromAtomId);
+  }
+  return neighbors;
+}
+
+/** A Kekulé double bond in an alternating five- or six-membered ring is not an E/Z mark. */
+function drawnDoubleInAlternatingRing(molecule: MoleculeObject, bond: MoleculeBond): boolean {
+  const neighbors = drawnNeighborOrder(molecule);
+  const visit = (id: string, depth: number, doubles: number, seen: ReadonlySet<string>): boolean => {
+    if (id === bond.toAtomId) return depth >= 3 && depth <= 5 && doubles >= 2;
+    if (depth === 5) return false;
+    for (const next of neighbors.get(id) ?? []) {
+      if (seen.has(next)) continue;
+      const ringBond = molecule.bonds.find(candidate => candidate.id !== bond.id &&
+        [candidate.fromAtomId, candidate.toAtomId].includes(id) && [candidate.fromAtomId, candidate.toAtomId].includes(next));
+      if (visit(next, depth + 1, doubles + (ringBond?.order === "double" ? 1 : 0), new Set([...seen, next]))) return true;
+    }
+    return false;
+  };
+  return visit(bond.fromAtomId, 0, 0, new Set([bond.fromAtomId]));
+}
+
+function drawnWedgeMarks(molecule: MoleculeObject): Map<string, Map<string, string>> {
+  const marks = new Map<string, Map<string, string>>();
+  for (const bond of molecule.bonds) {
+    const style = bond.display?.bondStyle;
+    if (style !== "wedge" && style !== "hashed") continue;
+    const center = marks.get(bond.fromAtomId) ?? new Map<string, string>();
+    center.set(bond.toAtomId, style);
+    marks.set(bond.fromAtomId, center);
+  }
+  return marks;
+}
+
+/** Handedness of one wedge/hash center, in the neighbor order supplied by the caller. */
+function drawnCenterTurn(molecule: MoleculeObject, centerId: string, order: readonly string[],
+  marks: ReadonlyMap<string, string>): DrawnTurn {
+  if (order.length !== 3 && order.length !== 4) return undefined;
+  const center = molecule.atoms.find(atom => atom.id === centerId);
+  if (!center) return undefined;
+  const flat = new Map<string, [number, number]>();
+  for (const id of order) {
+    const direction = drawnDirection(molecule, centerId, id);
+    if (!direction) return undefined;
+    flat.set(id, direction);
+  }
+  if (order.length === 3) {
+    const around = order.map((id, index) => drawnTurn(drawnCross(flat.get(id)!, flat.get(order[(index + 1) % 3]!)!)));
+    if (!around[0] || around.some(way => way !== around[0])) return undefined;
+  }
+  const readings = [...marks].map(([markedId, style]) => {
+    if (!flat.has(markedId)) return undefined;
+    const points = new Map(order.map(id => [id, [...flat.get(id)!, id === markedId ? style === "wedge" ? 1 : -1 : 0]]));
+    const implicit = [0, 1, 2].map(axis => -order.reduce((total, id) => total + points.get(id)![axis]!, 0));
+    const [p, q, r, s] = order.length === 3 ? [points.get(order[0]!)!, points.get(order[1]!)!, points.get(order[2]!)!, implicit]
+      : order.map(id => points.get(id)!);
+    const [u, v, w] = [q, r, s].map(point => point.map((value, axis) => value - p[axis]!));
+    return drawnTurn(-u[0]! * (v[1]! * w[2]! - v[2]! * w[1]!) + u[1]! * (v[0]! * w[2]! - v[2]! * w[0]!) -
+      u[2]! * drawnCross(v, w));
+  });
+  return readings.every(reading => reading === readings[0]) ? readings[0] : undefined;
+}
+
+/** Engine-free stereo evidence for a miscounted dative drawing, whose engine forms can all lose it. */
+export function cleanUpDrawnStereoRefusal(before: MoleculeObject, after: MoleculeObject): CleanUpStereoVerdict | undefined {
+  const name = (molecule: MoleculeObject, id: string) => {
+    const index = molecule.atoms.findIndex(atom => atom.id === id);
+    return index < 0 ? id : `${molecule.atoms[index]!.element}${index + 1}`;
+  };
+  const beforeNeighbors = drawnNeighborOrder(before), afterNeighbors = drawnNeighborOrder(after);
+  for (const bond of before.bonds) {
+    if (bond.order !== "double" || bond.stereo === "either" || drawnDoubleInAlternatingRing(before, bond)) continue;
+    const next = after.bonds.find(candidate => candidate.id === bond.id);
+    if (!next) return { reason: "changed", detail: "it would remove a double bond from the drawing" };
+    const first = (beforeNeighbors.get(bond.fromAtomId) ?? []).filter(id => id !== bond.toAtomId);
+    const second = (beforeNeighbors.get(bond.toAtomId) ?? []).filter(id => id !== bond.fromAtomId);
+    if (!first.length || !second.length) continue;
+    for (const a of first) for (const d of second) {
+      const was = drawnDoubleBondSide(before, a, bond.fromAtomId, bond.toAtomId, d);
+      const now = drawnDoubleBondSide(after, a, bond.fromAtomId, bond.toAtomId, d);
+      if (was === now) continue;
+      const label = `its ${name(before, bond.fromAtomId)}=${name(before, bond.toAtomId)} double bond`;
+      if (was !== undefined && now !== undefined) return { reason: "changed", detail: `it would reverse the drawn geometry of ${label}` };
+      return { reason: "unchecked", detail: `the drawn geometry of ${label} is collinear on only one side of Clean Up` };
+    }
+  }
+
+  const beforeMarks = drawnWedgeMarks(before), afterMarks = drawnWedgeMarks(after);
+  const centers = new Set([...beforeMarks.keys(), ...afterMarks.keys()]);
+  for (const center of centers) {
+    const wasMarks = beforeMarks.get(center), nowMarks = afterMarks.get(center);
+    if (!wasMarks || !nowMarks || !sameEntries(wasMarks, nowMarks)) {
+      return { reason: "changed", detail: `it would change the wedge or hash marks at ${name(before, center)}` };
+    }
+    const order = beforeNeighbors.get(center) ?? [], nextOrder = afterNeighbors.get(center) ?? [];
+    if (order.length !== nextOrder.length || order.some(id => !nextOrder.includes(id))) {
+      return { reason: "changed", detail: `it would change the neighbors at the wedge or hash center ${name(before, center)}` };
+    }
+    const was = drawnCenterTurn(before, center, order, wasMarks), now = drawnCenterTurn(after, center, order, wasMarks);
+    if (was === now) continue;
+    if (was !== undefined && now !== undefined) return { reason: "changed", detail: `it would invert the drawn handedness at ${name(before, center)}` };
+    return { reason: "unchecked", detail: `the drawn handedness at ${name(before, center)} can be read on only one side of Clean Up` };
+  }
+  return undefined;
 }
 
 function sameEntries<K>(a: ReadonlyMap<K, string>, b: ReadonlyMap<K, string>): boolean {
